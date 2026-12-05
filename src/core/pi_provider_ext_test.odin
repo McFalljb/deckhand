@@ -288,7 +288,7 @@ ppe_write_fake_pi :: proc(dir, name, log_file, prob_id, list_out, baseline_rows,
 	_ = os.write_entire_file(json_f, transmute([]u8)strings.to_string(jb))
 
 	script := fmt.tprintf(`#!/bin/sh
-printf 'CALL|PI_OFFLINE=%%s|' "$PI_OFFLINE" >> %q
+printf 'CALL|PI_OFFLINE=%%s|NO_TOOLS=%%s|' "$PI_OFFLINE" "$DECKHAND_NO_TOOLS" >> %q
 for a in "$@"; do printf '%%s ' "$a" >> %q; done
 printf '\n' >> %q
 if [ "$1" = "list" ]; then
@@ -381,6 +381,7 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 		for flag in ([]string{"--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
 			testing.expectf(t, strings.contains(l, flag), "model call missing %s: %s", flag, l)
 		}
+		testing.expectf(t, strings.contains(l, "|NO_TOOLS=1|"), "all three Atlas runs must set DECKHAND_NO_TOOLS=1: %s", l)
 		testing.expectf(t, !strings.contains(l, " -e "), "built-in model call must not pass -e: %s", l)
 		if strings.contains(l, "--mode json") do saw_investigate = true
 		else if strings.contains(l, "--print") {
@@ -968,4 +969,49 @@ fi`, pkg, gc_file)
 	testing.expect(t, ir3.ok && ir3.pending, ir3.error)
 	fin3, got3 := ppe_wait_investigate(4072)
 	testing.expectf(t, got3 && !fin3.result.ok && strings.contains(fin3.result.error, "no pi extension provides 'updprov'"), "pre-spawn check must catch removed registerProvider: %s", fin3.result.error)
+}
+
+// Round-2 #1: Synthesis provider refusal records skipped_provider (NOT step1_only) and must NOT
+// consume the cluster's 7-day cooldown, so once the provider is installed synthesis runs immediately.
+@(test)
+pi_provider_ext_synthesis_refusal_does_not_burn_cooldown :: proc(t: ^testing.T) {
+	env := ppe_setup(t, "synthcd")
+	defer ppe_teardown(env)
+	ui := Caller{kind = .UI}
+
+	rules_f := fmt.tprintf("%s/synth.rules.sh", env.root)
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	_ = os.write_entire_file(rules_f, transmute([]u8)string(""))
+	fake_pi := ppe_write_fake_pi(env.root, "synth-pi.sh", log_file, env.prob_id, "No packages installed.", "anthropic claude-haiku-4-5 200K 64K yes yes", fmt.tprintf(". %q", rules_f))
+	list_f := fmt.tprintf("%s/synth-pi.sh.list.txt", env.root)
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+	state.settings.review_model = strings.clone("synthprov/m1", runtime.heap_allocator())
+
+	// 1. Provider missing -> synthesis finishes skipped_provider without burning the 7-day cooldown.
+	sr1, _ := synthesis_run_apply(Synthesis_Run{}, ui)
+	testing.expectf(t, sr1.ok, "synthesis1 launch: %s", sr1.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis1 finishes")
+	st1, serr1 := synth_state_load(context.temp_allocator)
+	testing.expect_value(t, serr1, "")
+	testing.expect_value(t, len(st1.clusters), 1)
+	if len(st1.clusters) == 1 {
+		testing.expect_value(t, st1.clusters[0].last_status, "skipped_provider")
+		testing.expect_value(t, st1.clusters[0].last_run_ts, i64(0))
+	}
+
+	// 2. Install the provider -> next synthesis_run_apply runs the Step 2 model immediately (no 7-day wait!).
+	pkg := fmt.tprintf("%s/npm/node_modules/synth-pkg", env.agent_dir)
+	os.make_directory_all(pkg)
+	_ = os.write_entire_file(fmt.tprintf("%s/package.json", pkg), transmute([]u8)string(`{"name":"synth-pkg","version":"1.0.0"}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/index.js", pkg), transmute([]u8)string(`export default function(pi) { pi.registerProvider("synthprov", {}); }`))
+	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", env.agent_dir), transmute([]u8)string(`{"packages":["npm:synth-pkg"]}`))
+	_ = os.write_entire_file(list_f, transmute([]u8)fmt.tprintf("User packages:\n  npm:synth-pkg\n    %s\n", pkg))
+	_ = os.write_entire_file(rules_f, transmute([]u8)fmt.tprintf(`if [ "$ext" = %q ]; then printf 'synthprov m1 128K 16K yes no\n'; fi` + "\n", pkg))
+
+	_ = os.write_entire_file(log_file, nil)
+	sr2, _ := synthesis_run_apply(Synthesis_Run{}, ui)
+	testing.expectf(t, sr2.ok, "synthesis2 launch after provider installed: %s", sr2.error)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis2 finishes")
+	raw_log, _ := os.read_entire_file(log_file, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(raw_log), fmt.tprintf("|NO_TOOLS=1|--no-session --print")) && strings.contains(string(raw_log), fmt.tprintf("-e %s --model synthprov/m1", pkg)), "synthesis Step 2 must run immediately with no 7-day wait: %s", string(raw_log))
 }

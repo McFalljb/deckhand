@@ -44,6 +44,11 @@ import { type AgentAnswer, answerAgentRequest } from "./acp.ts";
 import { checkCommand as guardrailsCheck, commandVerdict, configPaths, loadRules, redact } from "./guardrails.ts";
 import { agentCredentialChecker, agentCredentialFolder, agentCredentialPath, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
 import { isBridgeMcpCall } from "./agy-mcp.ts";
+import { deckhandEnv } from "./protocol.ts";
+
+// Read once at module load before any extension can call adoptEnv(), and also consult
+// deckhandEnv() in case adoptEnv() ran earlier in this process.
+const NO_TOOLS_AT_LOAD = process.env.DECKHAND_NO_TOOLS === "1";
 
 export type ApprovalMode = "allow" | "ask";
 export const APPROVAL_MODES: readonly ApprovalMode[] = ["allow", "ask"];
@@ -96,8 +101,8 @@ export interface Decision {
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
 export const subagentChildSession = () => process.env.PI_SUBAGENT_CHILD === "1";
-export const atlasJobSession = (env?: NodeJS.ProcessEnv) => (env ? env.DECKHAND_JOB : process.env.DECKHAND_JOB)?.startsWith("atlas-") ?? false;
-export const noDelegationSession = () => readonlySession() || subagentChildSession() || atlasJobSession();
+export const noToolsSession = (env?: NodeJS.ProcessEnv) => (env ? env.DECKHAND_NO_TOOLS === "1" : NO_TOOLS_AT_LOAD || deckhandEnv("DECKHAND_NO_TOOLS") === "1");
+export const noDelegationSession = () => readonlySession() || subagentChildSession() || noToolsSession();
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);
 export const READ_KINDS = new Set(["read", "search", "think", "fetch"]);
@@ -400,8 +405,8 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ stopped: ${clip(method, 60)}`, allowed: false };
 		return { answer: CANCELLED, note: `✗ stopped: ${clip(params?.toolCall?.title || params?.toolCall?.kind || "an action")}`, allowed: false };
 	}
-	// Atlas runs (reviews, synthesis, investigations) are strictly tool-less: refuse every agy action.
-	if (atlasJobSession(c.env)) {
+	// Atlas tool-less runs (DECKHAND_NO_TOOLS=1: reviews, synthesis, investigations) refuse every agy action.
+	if (noToolsSession(c.env)) {
 		if (ELICITATION.has(method)) return { answer: { result: { action: "cancel" } }, note: "✗ refused (Atlas runs allow no tools): a question", allowed: false, refusedBy: "deckhand" };
 		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ refused (Atlas runs allow no tools): ${clip(method, 60)}`, allowed: false, refusedBy: "deckhand" };
 		return { answer: rejectOnce(params), note: `✗ refused (Atlas runs allow no tools): ${clip(params?.toolCall?.title || params?.toolCall?.kind || "an action")}`, allowed: false, refusedBy: "deckhand" };

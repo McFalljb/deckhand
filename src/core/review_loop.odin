@@ -6152,6 +6152,7 @@ review_jobs_launch_async :: proc(
 	r.provider_env = pi_provider_env_capture(alloc)
 	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-review",
+		"DECKHAND_NO_TOOLS=1",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
 	}), alloc)
@@ -6267,6 +6268,7 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 
 	env := pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-review",
+		"DECKHAND_NO_TOOLS=1",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
 	}), context.temp_allocator)

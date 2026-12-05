@@ -24,6 +24,7 @@ DESK_SET_ENV := [?]string {
 	"STATUSLINE_USER", "STATUSLINE_DEPTH", // a Claude tab's status line (usage_claude.odin) and deckhand statusline's guard
 	"APP", // app tabs
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
+	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
 }
 
 // The PI_DESK_ twins set beside the new names: the ones something outside Deckhand's own code

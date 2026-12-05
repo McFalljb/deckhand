@@ -193,7 +193,7 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 		budget_path = strings.clone(review_budget_path(context.temp_allocator), alloc), started = now, out_fd = -1, err_fd = -1,
 		timeout_override = investigator_run_timeout, investigate_ctx = ctx,
 		provider_env = pi_provider_env_capture(alloc),
-		worker_env_vars = pi_atlas_stripped_env(env_with_legacy({"DECKHAND_JOB=atlas-investigate", fmt.tprintf("DECKHAND_RUN=%s", stamp), fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir)}), alloc),
+		worker_env_vars = pi_atlas_stripped_env(env_with_legacy({"DECKHAND_JOB=atlas-investigate", "DECKHAND_NO_TOOLS=1", fmt.tprintf("DECKHAND_RUN=%s", stamp), fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir)}), alloc),
 	}
 	_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(pid, r.model, "running", 0, 0, 0, 0, 0, false, 0, "", 0, 0, ""))
 

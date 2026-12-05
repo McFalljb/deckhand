@@ -279,12 +279,21 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	deadline := time.tick_add(time.tick_now(), timeout)
 	wstatus: i32
 	for {
-		r := posix.waitpid(pid, &wstatus, {.NOHANG})
-		if r == pid {
-			if pgroup do posix.kill(-pid, .SIGKILL) // reap surviving children in probe's own process group
-			break
+		if pgroup {
+			si: posix.siginfo_t
+			wr := posix.waitid(.P_PID, posix.id_t(pid), &si, {.EXITED, .NOHANG, .NOWAIT})
+			if wr == 0 && si.si_pid == pid {
+				// Kill surviving children before reaping the leader so its PID/PGID cannot be reused.
+				posix.kill(-pid, .SIGKILL)
+				for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
+				break
+			}
+			if wr < 0 && posix.errno() != .EINTR do return "", 0, false
+		} else {
+			r := posix.waitpid(pid, &wstatus, {.NOHANG})
+			if r == pid do break
+			if r < 0 && posix.errno() != .EINTR do return "", 0, false
 		}
-		if r < 0 && posix.errno() != .EINTR do return "", 0, false
 		if (stop != nil && sync.atomic_load(stop)) || time.tick_diff(time.tick_now(), deadline) <= 0 {
 			if pgroup do review_kill_tree(pid, .SIGKILL)
 			else do posix.kill(pid, .SIGKILL) // ours and unreaped: never a reused pid

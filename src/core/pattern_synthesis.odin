@@ -2014,8 +2014,8 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 			ended := time.now()._nsec / 1_000_000_000
 			r.estimated_tokens = 0
 			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(perr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "step1_only", ended, 0, false, context.temp_allocator))
-			r.final_status, r.exit_code, r.finished_ts = "step1_only", 0, ended
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_provider", ended, 0, false, context.temp_allocator))
+			r.final_status, r.exit_code, r.finished_ts = "skipped_provider", 0, ended
 			return false
 		}
 		provider_ext = strings.clone(pe, alloc)
@@ -2253,6 +2253,7 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bo
 	r.synth_ctx = sctx
 	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-synthesis",
+		"DECKHAND_NO_TOOLS=1",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
 	}), alloc)

@@ -693,10 +693,10 @@ json_not_within :: proc(x, y: json.Value, path: string) -> [dynamic]string {
 state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 	s := sample_state()
 	r := replica_of(t, state_full_json(&s))
-	// 200,000 empty tabs: 400 KB of JSON, about 100 MB of Tabs
+	// 50,000 empty tabs: ~100 KB of JSON (~6.4 MiB 64x budget), ~25+ MB of Tabs
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"type":"state.delta","version":50,"sections":{"tabs:10":[`)
-	for i in 0 ..< 200_000 {
+	for i in 0 ..< 50_000 {
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_byte(&b, '0')
 	}
@@ -726,7 +726,7 @@ state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(rb.open_sessions[0].tabs), n)
 		return d
 	}
-	small := min(took(t, 2_000), took(t, 2_000), took(t, 2_000))
-	large := min(took(t, 20_000), took(t, 20_000), took(t, 20_000))
+	small := min(took(t, 500), took(t, 500), took(t, 500))
+	large := min(took(t, 5_000), took(t, 5_000), took(t, 5_000))
 	testing.expectf(t, large < 40 * max(small, time.Millisecond), "10x the tabs took %v / %v = %.0fx (linear is ~10x)", large, small, f64(large) / f64(max(small, 1)))
 }

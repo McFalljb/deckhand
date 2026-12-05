@@ -447,6 +447,82 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertIn("guard_fail_one guard_fail_two", out)
         self.assertIn("--no-build --only", out)
 
+    def test_batch_sweep_runs_once_for_clean_chunks(self):
+        for i in range(5):
+            self.write_test_file(f"clean_{i}_test.odin", [f"clean_{i}_one"])
+        count_driver = """
+import json, sys
+tests_dir, repo = sys.argv[1:3]
+sys.path.insert(0, tests_dir)
+import unit
+unit.ROOT = repo
+unit.PACKAGES = [("src", "build/fake-test-bin", "")]
+unit.TIMING = []
+unit.ALONE = []
+calls = []
+orig = unit.find_all_chunk_leaks
+def counted(chunks_meta):
+    meta = list(chunks_meta)
+    calls.append(len(meta))
+    return orig(meta)
+unit.find_all_chunk_leaks = counted
+sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]
+try:
+    unit.main()
+finally:
+    print(f"SWEEP_CALLS={json.dumps(calls)}", flush=True)
+"""
+        env = dict(os.environ, UNIT_TIMEOUT="10")
+        p = subprocess.run(
+            [sys.executable, "-B", "-c", count_driver, TESTS_DIR, self.tmp],
+            capture_output=True, text=True, env=env, timeout=15,
+        )
+        self.assertEqual(p.returncode, 0, f"clean batch failed:\n{p.stdout}\n{p.stderr}")
+        self.assertIn("SWEEP_CALLS=[5]", p.stdout, f"expected single batch sweep of 5 chunks:\n{p.stdout}")
+
+    def test_batch_sweep_attributes_setsid_leak_to_exact_chunk(self):
+        self.write_test_file("a_clean_test.odin", ["clean_a"])
+        self.write_test_file("b_setsid_leak_test.odin", ["leak_setsid_middle"])
+        self.write_test_file("c_clean_test.odin", ["clean_c"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_JOBS": "3", "UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self._record_pids_for_cleanup()
+        self.assertNotEqual(rc, 0, f"expected failure on middle setsid leak:\n{out}")
+        self.assertLess(secs, 10)
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path))
+        with open(pids_path) as fh:
+            _child_pid, leaked_pid = map(int, fh.read().split())
+        self.assertIn("unit: LEAK: b_setsid_leak_test", out)
+        self.assertIn("unit: FAILED: b_setsid_leak_test (LEAK)", out)
+        self.assertNotIn("a_clean_test (LEAK)", out)
+        self.assertNotIn("c_clean_test (LEAK)", out)
+        deadline = time.monotonic() + 2.0
+        while pid_alive(leaked_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(leaked_pid), f"leaked setsid pid {leaked_pid} still alive")
+
+    def test_assign_shards_balances_by_duration_weight(self):
+        sys.path.insert(0, TESTS_DIR)
+        import unit
+        # Heavy chunks with few tests (which count-based sharding would dump on one shard)
+        # alongside light chunks with many tests.
+        chunks = {
+            "holder_client_test": ["t1"],
+            "changes_test": ["t2"],
+            "socket_test": ["t3"],
+            "codex_test": ["t4"],
+            "light_many_a": [f"a{i}" for i in range(15)],
+            "light_many_b": [f"b{i}" for i in range(15)],
+        }
+        bins_a = unit.assign_shards(chunks, 2, timing_weight=unit.TIMING_WEIGHT)
+        bins_b = unit.assign_shards(chunks, 2, timing_weight=unit.TIMING_WEIGHT)
+        self.assertEqual(bins_a, bins_b)
+        flat = bins_a[0] + bins_a[1]
+        self.assertEqual(sorted(flat), sorted(chunks.keys()))
+        w0 = unit.TIMING_WEIGHT + sum(unit.chunk_weight(c, chunks[c]) for c in bins_a[0])
+        w1 = sum(unit.chunk_weight(c, chunks[c]) for c in bins_a[1])
+        self.assertLess(abs(w0 - w1), 5.0, f"shards unbalanced: shard1={w0:.1f}s shard2={w1:.1f}s bins={bins_a}")
+
 
 if __name__ == "__main__":
     unittest.main()

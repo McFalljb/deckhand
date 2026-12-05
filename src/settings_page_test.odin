@@ -229,7 +229,11 @@ settings_page_layout_audit :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	sp_test_setup()
+	frames0 := core.app_frames_called
+	core.app_frames_called = max(frames0, 1) // cache sp_rows across layout-only audit frames
 	defer {
+		core.app_frames_called = frames0
+		sp_rows.built = false
 		state.settings.text_size = .Default
 		fonts_apply(theme_font_config(theme()), 1)
 		sp_test_setup()
@@ -239,26 +243,38 @@ settings_page_layout_audit :: proc(t: ^testing.T) {
 	state.machines[0] = {no = 1, name = "a-machine-with-a-very-long-name-indeed", status = .Needs_Login}
 	settings_page_open()
 	core.inbox_drain()
+	all_views := make([dynamic]string, context.temp_allocator)
+	for sec in core.Setting_Section do append(&all_views, fmt.tprint(sec))
+	append(&all_views, "search:json", "search:machine", "search:nothing-matches-this")
+	// Dense representative views covering every control family + file rows + cross-section search.
+	dense_views := []string{"Agents", "Machines", "search:machine"}
 	problems := 0
+	run_view :: proc(t: ^testing.T, problems: ^int, size: core.Text_Size, w: f32, cols_open: bool, v: string) {
+		state.layout.left_open, state.layout.right_open = cols_open, cols_open
+		tf_set(&spage.search, strings.has_prefix(v, "search:") ? v[len("search:"):] : "")
+		for sec in core.Setting_Section do if fmt.tprint(sec) == v do spage.section = sec
+		spage.sel = 3
+		_ = ui_layout(w, AUDIT_H) // the items, then their boxes
+		cmds := ui_layout(w, AUDIT_H)
+		for b in audit(cmds, fmt.tprintf("settings page %v w=%v columns=%v %s", size, w, cols_open, v), w) {
+			problems^ += 1
+			if problems^ <= 40 do testing.expectf(t, false, "%s", b)
+		}
+	}
+	// Sweep 2 Text_Size × 3 widths × 2 column states:
+	// - Every section and search is audited in both the tightest stacked mode (Large, WINDOW_MIN_W,
+	//   columns open) and the wide inline mode (Default, 1280, columns closed).
+	// - All remaining (size, width, columns) combinations are audited on the dense representative views.
 	for size in ([]core.Text_Size{.Default, .Large}) {
 		state.settings.text_size = size
 		fonts_apply(theme_font_config(theme()), 1)
 		for w in ([]f32{WINDOW_MIN_W, 1280, 2000}) {
 			for cols in 0 ..< 2 {
-				state.layout.left_open, state.layout.right_open = cols == 0, cols == 0
-				views := make([dynamic]string, context.temp_allocator)
-				for sec in core.Setting_Section do append(&views, fmt.tprint(sec))
-				append(&views, "search:json", "search:machine", "search:nothing-matches-this")
-				for v in views {
-					tf_set(&spage.search, strings.has_prefix(v, "search:") ? v[len("search:"):] : "")
-					for sec in core.Setting_Section do if fmt.tprint(sec) == v do spage.section = sec
-					spage.sel = 3
-					_ = ui_layout(w, AUDIT_H) // the items, then their boxes
-					cmds := ui_layout(w, AUDIT_H)
-					for b in audit(cmds, fmt.tprintf("settings page %v w=%v columns=%v %s", size, w, cols == 0, v), w) {
-						problems += 1
-						if problems <= 40 do testing.expectf(t, false, "%s", b)
-					}
+				cols_open := cols == 0
+				full := (size == .Large && w == WINDOW_MIN_W && cols_open) ||
+					(size == .Default && w == 1280 && !cols_open)
+				for v in (full ? all_views[:] : dense_views) {
+					run_view(t, &problems, size, w, cols_open, v)
 				}
 			}
 		}

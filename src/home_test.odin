@@ -5,13 +5,14 @@ package main
 // thread, harmless processes (/bin/sh, `sleep`); the socket in a temp dir.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+import jg "jsonguard"
 
 @(private = "file")
 H_UI :: core.Caller{kind = .UI}
@@ -298,10 +299,29 @@ list_commands_per_caller :: proc(t: ^testing.T) {
 		r := core.run_command(core.List_Commands{}, caller)
 		m := make(map[string]string, context.temp_allocator)
 		if !r.ok do return m
-		count, _ := strconv.parse_int(core.json_path(r.data, "commands.#"))
-		for i in 0 ..< count {
-			ty := core.json_path(r.data, fmt.tprintf("commands.%d.type", i))
-			m[ty] = fmt.tprintf("%s|%s|%s|%s", core.json_path(r.data, fmt.tprintf("commands.%d.args", i)), core.json_path(r.data, fmt.tprintf("commands.%d.confirm_class", i)), core.json_path(r.data, fmt.tprintf("commands.%d.long_running", i)), core.json_path(r.data, fmt.tprintf("commands.%d.does", i)))
+		v, err := jg.parse_string(r.data, .JSON, true, context.temp_allocator)
+		if err != nil do return m
+		root, ok := v.(json.Object)
+		if !ok do return m
+		cmds, cok := root["commands"].(json.Array)
+		if !cok do return m
+		field :: proc(obj: json.Object, key: string) -> string {
+			val, has := obj[key]
+			if !has do return "<missing>"
+			#partial switch x in val {
+			case json.String:  return x
+			case json.Boolean: return x ? "true" : "false"
+			case json.Integer: return fmt.tprint(x)
+			case json.Float:   return fmt.tprint(x)
+			case json.Null:    return "null"
+			}
+			return "<object>"
+		}
+		for entry in cmds {
+			obj, eok := entry.(json.Object)
+			if !eok do continue
+			ty := field(obj, "type")
+			m[ty] = fmt.tprintf("%s|%s|%s|%s", field(obj, "args"), field(obj, "confirm_class"), field(obj, "long_running"), field(obj, "does"))
 		}
 		return m
 	}

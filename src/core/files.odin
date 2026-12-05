@@ -57,6 +57,10 @@ FILES_DIR_MAX :: 20_000 // entries shown per folder; the rest is one "N more…"
 FILES_ROWS_MAX :: 200_000 // rows in the whole tree
 FILES_FILTER_MAX :: 500 // filter matches shown
 
+when TEST_HOOKS {
+	test_files_dir_max: int // > 0: override FILES_DIR_MAX for tests (compiled out of release builds)
+}
+
 // Bumped by every change to State.files: the rows are rebuilt.
 files_state_gen: u64
 
@@ -439,6 +443,7 @@ Files_View :: struct {
 	cache_gen:    u64,
 	files_list:   rawptr, // filter mode: the project file list the results are from
 	built:        bool,
+	builds:       int, // how many rebuilds (tests)
 	repo_checked: string, // the root whose repository was registered (owned)
 	// UI state (ui_files.odin)
 	cursor:       string, // selected row's path (owned); the keyboard's row
@@ -700,6 +705,7 @@ files_rows :: proc(root: string) -> []Files_Row {
 	}
 	// listing may have bumped the cache gen: these rows are current for it
 	files_ui.state_gen, files_ui.cache_gen, files_ui.files_list, files_ui.built = files_state_gen, files_cache_gen, files_list, true
+	files_ui.builds += 1
 	return files_ui.rows[:]
 }
 
@@ -737,6 +743,8 @@ files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, 
 		append(&v.rows, Files_Row{path = strings.clone(dir, a), depth = depth, error = strings.clone(d.err, a)})
 		return
 	}
+	dir_max := FILES_DIR_MAX
+	when TEST_HOOKS do if test_files_dir_max > 0 do dir_max = test_files_dir_max
 	shown := 0
 	for e, i in d.entries {
 		r := rel == "" ? e.name : strings.concatenate({rel, "/", e.name}, context.temp_allocator)
@@ -745,7 +753,7 @@ files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, 
 			walk_hidden[full_tmp] = true
 			continue
 		}
-		if len(v.rows) >= FILES_ROWS_MAX || shown >= FILES_DIR_MAX {
+		if len(v.rows) >= FILES_ROWS_MAX || shown >= dir_max {
 			// "N more…": the entries left that would show (hidden ignored / mod-hidden ones are not counted)
 			more := 0
 			for x in d.entries[i:] {

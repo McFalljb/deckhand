@@ -847,6 +847,7 @@ review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testin
 	// 2. Fake pi script: records argv, stdin, and verifies DECKHAND_SOCKET/DECKHAND_TOKEN are NOT set.
 	fake_pi := fmt.tprintf("%s/fake-pi.sh", env.root)
 	fake_script := `#!/bin/sh
+for a in "$@"; do if [ "$a" = "--list-models" ]; then printf 'provider model context max-out thinking images\ntest review-model 200K 64K yes yes\nanthropic claude-haiku-4-5 200K 64K yes yes\n'; exit 0; fi; done
 printf '%s\n' "$@" > "$DECKHAND_RUN_DIR/argv.txt"
 printf 'SOCKET=%s\nTOKEN=%s\n' "$DECKHAND_SOCKET" "$DECKHAND_TOKEN" > "$DECKHAND_RUN_DIR/env.txt"
 cat > "$DECKHAND_RUN_DIR/stdin.txt"
@@ -937,7 +938,7 @@ printf 'diag: ok\n' >&2
 
 	// 3. Single concurrency guard (no double budget charge) & clean review_shutdown().
 	slow_pi := fmt.tprintf("%s/slow-pi.sh", env.root)
-	slow_script := "#!/bin/sh\nsleep 30\n"
+	slow_script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nsleep 30\n"
 	_ = os.write_entire_file(slow_pi, transmute([]u8)slow_script)
 	_ = posix.chmod(strings.clone_to_cstring(slow_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = slow_pi
@@ -1003,6 +1004,7 @@ review_jobs_launcher_json_proposals_e2e_dials_and_errors :: proc(t: ^testing.T) 
 	// Helper to write a fake pi script that asserts --no-tools & no socket/token env, then prints stdout_payload.
 	write_fake_pi := proc(script_path, payload_file: string) {
 		body := fmt.tprintf(`#!/bin/sh
+for a in "$@"; do if [ "$a" = "--list-models" ]; then printf 'provider model context max-out thinking images\ntest review-model 200K 64K yes yes\nanthropic claude-haiku-4-5 200K 64K yes yes\n'; exit 0; fi; done
 if [ -n "$DECKHAND_SOCKET" ] || [ -n "$DECKHAND_TOKEN" ]; then
   echo "unexpected socket/token env" >&2
   exit 2
@@ -1792,7 +1794,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	review_install_jobs_launcher()
 	count_file := fmt.tprintf("%s/wm-pi-calls.txt", env.root)
 	fake_pi := fmt.tprintf("%s/fake-wm-pi.sh", env.root)
-	fake_script := fmt.tprintf("#!/bin/sh\nprintf 'x' >> %q\ncat > /dev/null\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n", count_file)
+	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n", count_file)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
@@ -2072,7 +2074,7 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	count_file := fmt.tprintf("%s/pi-r2-calls.txt", env.root)
 	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
 	fake_pi_src := fmt.tprintf(
-		"#!/bin/sh\nif [ ! -f %q ]; then\n  sleep 2\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  sleep 2\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
 		count_file, count_file,
 	)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
@@ -3255,6 +3257,7 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 	fake_pi := fmt.tprintf("%s/fake-pi-2pass.sh", env.root)
 	fake_script := strings.concatenate({
 		"#!/bin/sh\n",
+		"for a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\n",
 		"IN=$(cat)\n",
 		"if printf '%s' \"$IN\" | grep -q \"Atlas Human-Only Lessons Review\"; then\n",
 		"  echo \"HUMAN_LESSONS\" >> '", order_log, "'\n",

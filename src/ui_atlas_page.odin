@@ -600,6 +600,7 @@ Atlas_Overview_Data :: struct {
 	rev_dismiss_dismissed: int,
 	rev_dismiss_rate_pct:  f64,
 	rev_reason:            string,
+	rev_provider_err:      string,
 	mod_tripped:          bool,
 	mod_undo_rate:        f64,
 	mod_total:            int,
@@ -1569,7 +1570,7 @@ atlas_overview_refresh :: proc(force := false) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 atlas_overview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		atlas_load_set_err(&atlas_page.ov_load, r.error != "" ? r.error : "could not load Atlas overview")
@@ -1632,6 +1633,7 @@ atlas_overview_apply :: proc(r: core.Result) {
 	ov.synthesis_last_ts = atlas_json_i64(root, "synthesis_last_ts")
 	ov.synthesis_eligible = atlas_json_int(root, "synthesis_eligible_clusters")
 	ov.synthesis_active = atlas_json_bool(root, "synthesis_active")
+	ov.rev_provider_err = atlas_json_str(root, "review_provider_error", a)
 	if wl_arr, ok := root["weekly_learned"].(json.Array); ok && len(wl_arr) > 0 {
 		rows := make([dynamic]Atlas_Weekly_Learned_Row, 0, len(wl_arr), a)
 		for item in wl_arr {
@@ -4097,6 +4099,12 @@ atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
 // Calm 1-line status ("Learning on · N waiting" or "Learning off"), expanding ONLY
 // for real exceptions (breaker tripped, budget >90%, or learning/mods paused).
 
+atlas_review_provider_err :: proc() -> string {
+	if state.settings.review_model == "" do return ""
+	if atlas_page.overview.rev_provider_err != "" do return atlas_page.overview.rev_provider_err
+	return state.review_provider_error
+}
+
 atlas_sidebar_health_card :: proc(w: f32) {
 	th := theme()
 	ov := &atlas_page.overview
@@ -4106,12 +4114,13 @@ atlas_sidebar_health_card :: proc(w: f32) {
 	limit := ov.budget_daily_limit > 0 ? ov.budget_daily_limit : 50_000
 	used := ov.budget_used_24h
 	bfrac := f32(used) / f32(max(limit, 1))
+	prov_err := atlas_review_provider_err()
 	tripped := ov.rev_tripped || ov.mod_tripped
 	paused := state.settings.learning_paused || state.settings.mods_paused
 	budget_high := bfrac >= 0.90
-	has_exception := tripped || paused || budget_high
+	has_exception := tripped || paused || budget_high || prov_err != ""
 
-	border_col := tripped ? th.error : (paused || budget_high || pending > 0 ? with_alpha(th.waiting, 0.65) : th.border)
+	border_col := (tripped || prov_err != "") ? th.error : (paused || budget_high || pending > 0 ? with_alpha(th.waiting, 0.65) : th.border)
 
 	if clay.UI(clay.ID("atlas_health_card"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
@@ -4154,6 +4163,9 @@ atlas_sidebar_health_card :: proc(w: f32) {
 				clay.TextDynamic(clip("Mods paused: undo breaker tripped", inner, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 			} else if state.settings.mods_paused {
 				clay.TextDynamic(clip("Mods paused — resume in History & Safety", inner, FONT_UI_SMALL), txt(th.waiting, FONT_UI_SMALL))
+			}
+			if prov_err != "" {
+				clay.TextDynamic(clip(prov_err, inner, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 			}
 			if budget_high {
 				clay.TextDynamic(clip(fmt.tprintf("Daily review budget: %s / %s", atlas_fmt_tokens(used), atlas_fmt_tokens(limit)), inner, FONT_UI_SMALL), txt(th.waiting, FONT_UI_SMALL))
@@ -6348,6 +6360,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 			spacer()
 			rm := state.settings.review_model != "" ? state.settings.review_model : "Pick a review model"
 			atlas_pill_btn(clay.ID("atlas_review_model"), fmt.tprintf("%s ▾", clip(rm, max(f32(80), w * 0.45), FONT_UI_SMALL)), {what = .Review_Model})
+		}
+		if prov_err := atlas_review_provider_err(); prov_err != "" {
+			clay.TextDynamic(clip(prov_err, max(f32(80), w - px(2 * SP_3)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 		}
 
 		// 24h Review Token Budget (single home)

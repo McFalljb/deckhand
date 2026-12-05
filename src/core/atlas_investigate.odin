@@ -192,15 +192,9 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 		model = strings.clone(investigator_effective_model(), alloc), pi_path = strings.clone(job_pi_path(), alloc),
 		budget_path = strings.clone(review_budget_path(context.temp_allocator), alloc), started = now, out_fd = -1, err_fd = -1,
 		timeout_override = investigator_run_timeout, investigate_ctx = ctx,
+		provider_env = pi_provider_env_capture(alloc),
+		worker_env_vars = pi_atlas_stripped_env(env_with_legacy({"DECKHAND_JOB=atlas-investigate", fmt.tprintf("DECKHAND_RUN=%s", stamp), fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir)}), alloc),
 	}
-	env_tmp := make([dynamic]string, context.temp_allocator)
-	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
-		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env_tmp, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
-	}
-	append(&env_tmp, fmt.tprintf("PATH=%s", jobs_env_path()))
-	append(&env_tmp, ..env_with_legacy({"DECKHAND_JOB=atlas-investigate", fmt.tprintf("DECKHAND_RUN=%s", stamp), fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir)}))
-	r.worker_env_vars = make([]string, len(env_tmp), alloc)
-	for ev, i in env_tmp do r.worker_env_vars[i] = strings.clone(ev, alloc)
 	_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(pid, r.model, "running", 0, 0, 0, 0, 0, false, 0, "", 0, 0, ""))
 
 	if ok, busy := review_slot_launch_investigate(r); !ok {
@@ -355,7 +349,10 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	}
 	when ODIN_TEST { if investigate_test_before_spawn != nil do investigate_test_before_spawn(r) }
 	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
-	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true)
+	provider_ext, prov_err := pi_provider_resolve_on_worker(r.model, r.provider_env, false, &r.stop_requested, context.temp_allocator)
+	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
+	if prov_err != "" do return fail_prep(r, ctx, prov_err)
+	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true, provider_ext = provider_ext)
 	if serr != "" do return fail_prep(r, ctx, serr)
 	r.pid, r.out_fd, r.err_fd = pid, out_fd, err_fd
 	return true

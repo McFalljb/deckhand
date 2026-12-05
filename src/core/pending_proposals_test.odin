@@ -11,7 +11,7 @@ import jg "../jsonguard"
 
 @(private = "file")
 pp_write_fake_pi :: proc(script_path, payload_file: string) {
-	body := fmt.tprintf("#!/bin/sh\ncat > /dev/null\ncat %q\n", payload_file)
+	body := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\ncat %q\n", payload_file)
 	_ = os.write_entire_file(script_path, transmute([]u8)body)
 	_ = posix.chmod(strings.clone_to_cstring(script_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 }

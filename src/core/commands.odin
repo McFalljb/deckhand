@@ -1920,6 +1920,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if model == state.settings.review_model do return {ok = true}, false
 		delete(state.settings.review_model)
 		state.settings.review_model = strings.clone(model)
+		pi_provider_clear_review_error()
+		atlas_live_state_sync()
+		if model != "" do pi_provider_warmup_startup()
 		return {ok = true}, true
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
@@ -1927,6 +1930,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if model == state.settings.investigator_model do return {ok = true}, false
 		delete(state.settings.investigator_model)
 		state.settings.investigator_model = strings.clone(model)
+		if model != "" do pi_provider_warmup_startup()
 		return {ok = true}, true
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)

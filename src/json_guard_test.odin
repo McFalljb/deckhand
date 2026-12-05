@@ -666,6 +666,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/term_view_stream.odin", "view_resize", "jg.unmarshal", "", ""}, // a terminal stream's RESIZE
 		{"src/core/persist.odin", "workspace_restore", "jg.parse_string", "", ""},
 		{"src/core/pi_integration.odin", "manifest_load", "jg.unmarshal", "", ""},
+		{"src/core/pi_provider_ext.odin", "pi_provider_static_ext", "jg.unmarshal", "", ""}, // bundled extensions.json providers
+		{"src/core/pi_provider_ext.odin", "pi_provider_resolve_on_worker", "jg.unmarshal", "", ""}, // in-memory provider cache JSON
+		{"src/core/pi_provider_ext.odin", "pi_provider_resolve_on_worker", "jg.unmarshal", "", ""}, // on-disk 0600 pi-provider-map.json cache
 		{"src/core/reload.odin", "settings_digest", "jg.parse", "", ""},
 		{"src/core/reload.odin", "pkg_version", "jg.parse", "", ""},
 		{"src/core/agy_detect.odin", "agy_json", "jg.parse", "", ""}, // accounts.json's agyPath, agy-seen.json (size-checked first)

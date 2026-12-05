@@ -173,6 +173,7 @@ serve_main :: proc(args: []string) -> int {
 		}
 	}
 	core.review_install_jobs_launcher()
+	core.pi_provider_warmup_startup()
 	core.update_from_window = true // the bundle it replaces is its window's (update.odin)
 	core.update_init()
 	core.core_loop_start()

@@ -197,6 +197,7 @@ init :: proc "c" () {
 		}
 	}
 	core.review_install_jobs_launcher()
+	core.pi_provider_warmup_startup()
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})
 	// `deckhand DIR` adds/selects DIR and starts a new chat there.
 	if dir != "" {

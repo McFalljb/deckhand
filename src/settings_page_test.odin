@@ -433,3 +433,40 @@ settings_page_bell_grid :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(tip, "background") && strings.contains(tip, "always"), "the rule in the tip: %q", tip)
 	}
 }
+
+// Review provider pause reason surfaces in BOTH Settings > Atlas > Review model hint and Atlas overview.
+@(test)
+settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_test_setup()
+	defer {
+		delete(state.settings.review_model); state.settings.review_model = ""
+		delete(state.review_provider_error); state.review_provider_error = ""
+		atlas_page.overview = {}
+		sp_test_setup()
+	}
+
+	s := core.setting_by_id("review_model")
+	testing.expect(t, s != nil, "review_model setting exists")
+
+	// Empty review_model -> standard paused hint.
+	_, h_empty := sp_button_text(s)
+	testing.expect_value(t, h_empty, "Not set (reviews paused)")
+
+	// Set review_model + provider error -> Settings hint includes the exact pause reason.
+	state.settings.review_model = strings.clone("missing-prov/m1")
+	state.review_provider_error = strings.clone("Reviews paused: no pi extension provides 'missing-prov'")
+	_, h_err := sp_button_text(s)
+	testing.expectf(t, strings.contains(h_err, "missing-prov/m1") && strings.contains(h_err, "Reviews paused: no pi extension provides 'missing-prov'"), "Settings hint must surface pause reason: %q", h_err)
+
+	// Atlas overview JSON parses review_provider_error and surfaces it via atlas_review_provider_err().
+	ov_json := `{"pending_mods":0,"pending_rules":0,"pending_proposals":0,"draft_skills":0,"total_pending":0,"review_budget":{"used_24h":0,"daily_limit":50000,"remaining":50000,"sessions_24h":0},"review_circuit":{"tripped":false,"undo_rate":0,"total_agent_changes":0,"reverted_changes":0},"review_provider_error":"Reviews paused: two extensions provide 'dup': /a.js, /b.js","mod_circuit":{"tripped":false,"undo_rate":0,"total_changes":0,"reverted_changes":0},"memory":{"indexing":false,"docs":0,"chunks":0,"db_bytes":0},"paths":{"user_md":"","memory_md":"","forgotten_md":"","review_prompt_md":"","curator_report_md":"","mods_dir":""}}`
+	atlas_overview_apply(core.Result{ok = true, data = ov_json})
+	testing.expect_value(t, atlas_page.overview.rev_provider_err, "Reviews paused: two extensions provide 'dup': /a.js, /b.js")
+	testing.expect_value(t, atlas_review_provider_err(), "Reviews paused: two extensions provide 'dup': /a.js, /b.js")
+
+	// Clearing review_provider_error reverts Settings hint to plain model name.
+	delete(state.review_provider_error); state.review_provider_error = ""
+	_, h_ok := sp_button_text(s)
+	testing.expect_value(t, h_ok, "missing-prov/m1")
+}

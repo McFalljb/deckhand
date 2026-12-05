@@ -3491,6 +3491,7 @@ Review_Async_Run :: struct {
 	watermarks_path:  string,
 	daily_budget:     int,
 	digest_env:       Review_Digest_Env,
+	provider_env:     Pi_Provider_Env,
 	worker_env_vars:  []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
 	surfaced_skills:   []string, // heap-owned slugs surfaced/used in the session
@@ -3580,6 +3581,7 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.budget_path, alloc)
 	delete(r.watermarks_path, alloc)
 	review_digest_env_free(&r.digest_env, alloc)
+	pi_provider_env_free(&r.provider_env, alloc)
 	for ev in r.worker_env_vars do delete(ev, alloc)
 	delete(r.worker_env_vars, alloc)
 	for sk in r.surfaced_skills do delete(sk, alloc)
@@ -3615,7 +3617,7 @@ review_meta_json :: proc(
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 review_kill_tree :: proc(pid: posix.pid_t, sig: posix.Signal) {
 	if pid <= 0 do return
 	tree := make([dynamic]posix.pid_t, 0, 16, context.temp_allocator)
@@ -3713,11 +3715,12 @@ review_spawn_pi_process :: proc(
 	pi_path, model, run_dir, prompt_path: string,
 	env_vars: []string,
 	json_mode := false,
+	provider_ext := "",
 ) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
 	out_fd = -1
 	err_fd = -1
 
-	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode)
+	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode, provider_ext = provider_ext)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 
@@ -3874,6 +3877,23 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 		insufficient_activity := r.require_tool_calls && d.tool_calls < 1 && d.user_turns < 2
 		wm_dup := r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash
+		provider_ext := ""
+		resolve_prov :: proc(r: ^Review_Async_Run) -> (string, bool) {
+			pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, context.temp_allocator)
+			if sync.atomic_load(&r.stop_requested) {
+				ended := time.now()._nsec / 1_000_000_000
+				_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+				r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
+				return "", false
+			}
+			if perr == "" do return pe, true
+			ended := time.now()._nsec / 1_000_000_000
+			r.estimated_tokens = 0
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(perr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_provider", ended, 0, false, context.temp_allocator))
+			r.final_status, r.exit_code, r.finished_ts = "skipped_provider", 0, ended
+			return "", false
+		}
 
 		if r.kind == .Human_Lessons {
 			if !r.clean_eligible || !d.transcript_interactive_human || len(d.human_lines) == 0 || d.human_digest_text == "" || insufficient_activity || wm_dup {
@@ -3885,6 +3905,9 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 				r.finished_ts = ended
 				return
 			}
+			pe, pok := resolve_prov(r)
+			if !pok do return
+			provider_ext = pe
 			delete(r.digest_text, alloc)
 			r.digest_text = strings.clone(d.human_digest_text, alloc)
 
@@ -3931,6 +3954,9 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 				r.finished_ts = ended
 				return
 			}
+			pe, pok := resolve_prov(r)
+			if !pok do return
+			provider_ext = pe
 
 			prompt_body := REVIEW_DEFAULT_PROMPT
 			if r.prompt_file != "" {
@@ -3977,10 +4003,12 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 			return
 		}
 
+		provider_ext_s := strings.clone(provider_ext, alloc)
+		defer delete(provider_ext_s, alloc)
 		// Release ~16 MB transcript/digest scratch memory before spawning and waiting on pi.
 		free_all(context.temp_allocator)
 
-		pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars)
+		pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, provider_ext = provider_ext_s)
 		if serr != "" {
 			ended := time.now()._nsec / 1_000_000_000
 			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(serr))
@@ -4468,7 +4496,7 @@ Review_Existing_Line :: struct {
 	body:    []string,
 }
 
-@(private = "file")
+@(private = "package")
 review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator, tail := false) -> (text: string, ok: bool) {
 	if path == "" do return "", false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -5854,6 +5882,7 @@ review_harvest_finished :: proc() -> bool {
 
 	review_async_run_free(r)
 	sync.atomic_store(&review_run_active, false)
+	atlas_live_state_sync()
 
 	// Immediately kick the paired Full pass queued right behind Human_Lessons so it runs
 	// without waiting for the 30s idle tick (and sees newly auto-written atlas_auto notes for dedup).
@@ -5900,6 +5929,7 @@ review_shutdown :: proc() {
 	}
 	sync.atomic_store(&review_run_active, false)
 	review_pending_clear()
+	pi_provider_shutdown()
 }
 
 @(private = "package")
@@ -6017,16 +6047,20 @@ review_launch_preflight :: proc() -> string {
 	return ""
 }
 
-// Builds pure text-in, JSON-out pi CLI arguments for an end-of-session review run (temp allocator).
-// Child pi runs with --no-tools --no-mcp --exclude-tools mcp__* and zero extensions or socket env.
+// Builds pure text-in, JSON-out pi CLI arguments for Atlas runs (reviews, synthesis, investigations).
+// All three pass --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills
+// --no-context-files --no-prompt-templates --no-themes plus at most one -e <provider_ext>.
 @(private = "package")
-review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false) -> []string {
+review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false, provider_ext := "") -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	if json_mode {
-		// Extension scoping (--no-extensions + single provider -e) lands in the follow-up PR.
-		append(&argv, pi, "--no-session", "--mode", "json", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes")
+		append(&argv, pi, "--no-session", "--mode", "json")
 	} else {
-		append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+		append(&argv, pi, "--no-session", "--print")
+	}
+	append(&argv, "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes")
+	if provider_ext != "" {
+		append(&argv, "-e", provider_ext)
 	}
 	if spec.model != "" {
 		append(&argv, "--model", spec.model)
@@ -6114,20 +6148,12 @@ review_jobs_launch_async :: proc(
 	r.daily_budget = daily_budget
 	r.digest_env = review_digest_env_capture(alloc)
 	r.digest_env.from_worker = true
-
-	env_tmp := make([dynamic]string, context.temp_allocator)
-	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
-		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env_tmp, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
-	}
-	append(&env_tmp, fmt.tprintf("PATH=%s", jobs_env_path()))
-	run_env := []string{
+	r.provider_env = pi_provider_env_capture(alloc)
+	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-review",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}
-	append(&env_tmp, ..env_with_legacy(run_env))
-	r.worker_env_vars = make([]string, len(env_tmp), alloc)
-	for ev, i in env_tmp do r.worker_env_vars[i] = strings.clone(ev, alloc)
+	}), alloc)
 
 	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
 		review_async_run_free(r)
@@ -6238,17 +6264,11 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 
-	env := make([dynamic]string, context.temp_allocator)
-	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
-		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
-	}
-	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
-	run_env := []string{
+	env := pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-review",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}
-	append(&env, ..env_with_legacy(run_env))
+	}), context.temp_allocator)
 	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
 	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
 
@@ -6396,6 +6416,7 @@ review_track_free :: proc(tr: ^Review_Session_Track) {
 // Resets in-memory review loop state (primarily for unit tests).
 review_loop_reset :: proc(budget_dir_override := "") {
 	review_shutdown()
+	pi_provider_reset()
 	review_run_timeout = REVIEW_RUN_TIMEOUT_DEFAULT
 	sync.lock(&review_budget_mu)
 	delete(review_budget_dir_override, runtime.heap_allocator())
@@ -6855,7 +6876,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools, clean_eligible)
 		return
 	}
-	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean_eligible)
+	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean_eligible, auto_trigger = true)
 	review_log_dispatch(sid, out)
 	if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools, clean_eligible)
@@ -6904,7 +6925,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 
 		fk: Maybe(Review_Run_Kind) = nil
 		if paired do fk = .Full
-		out := review_dispatch_internal(sid, h, cwd, tr_path, dry_run = false, incremental = inc, require_tool_calls = req_tools, clean_eligible = clean, force_kind = fk)
+		out := review_dispatch_internal(sid, h, cwd, tr_path, dry_run = false, incremental = inc, require_tool_calls = req_tools, clean_eligible = clean, force_kind = fk, auto_trigger = true)
 		review_log_dispatch(sid, out)
 		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			if paired {
@@ -6929,7 +6950,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		sid := fmt.tprintf("%d", sid_num)
 		req_tools := review_track_needs_tool_check(tr)
 		clean := review_session_is_clean_eligible(find_session(sid_num))
-		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean)
+		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean, auto_trigger = true)
 		review_log_dispatch(sid, out)
 		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			break
@@ -6974,6 +6995,7 @@ review_dispatch_internal :: proc(
 	require_tool_calls := false,
 	clean_eligible := false,
 	force_kind: Maybe(Review_Run_Kind) = nil,
+	auto_trigger := false,
 ) -> (out: Review_Dispatch_Outcome) {
 	out.dry_run = dry_run
 	if !state.settings.atlas_learns {
@@ -6993,6 +7015,14 @@ review_dispatch_internal :: proc(
 		out.skip_reason = REVIEW_NO_MODEL_MSG
 		out.err = REVIEW_NO_MODEL_MSG
 		return out
+	}
+	if !dry_run && auto_trigger {
+		if perr := pi_provider_review_error_cached(); perr != "" {
+			out.skipped = true
+			out.skip_reason = perr
+			out.err = perr
+			return out
+		}
 	}
 
 	out.circuit = review_check_circuit_breaker(apply_pause = true)

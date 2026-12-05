@@ -2001,6 +2001,27 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 		return false
 	}
 
+	provider_ext := ""
+	if synth_llm_test_hook == nil {
+		pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, alloc)
+		if sync.atomic_load(&r.stop_requested) {
+			ended := time.now()._nsec / 1_000_000_000
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+			r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
+			return false
+		}
+		if perr != "" {
+			ended := time.now()._nsec / 1_000_000_000
+			r.estimated_tokens = 0
+			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(perr))
+			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "step1_only", ended, 0, false, context.temp_allocator))
+			r.final_status, r.exit_code, r.finished_ts = "step1_only", 0, ended
+			return false
+		}
+		provider_ext = pe
+	}
+	defer delete(provider_ext, alloc)
+
 	// Build bounded <= 16 KB synthesis prompt for Step 2.
 	prompt_body := SYNTH_DEFAULT_PROMPT
 	if r.prompt_file != "" {
@@ -2057,7 +2078,7 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 	// Release scratch memory before spawning tool-less pi.
 	free_all(context.temp_allocator)
 
-	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars)
+	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, provider_ext = provider_ext)
 	if serr != "" {
 		ended := time.now()._nsec / 1_000_000_000
 		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(serr))
@@ -2154,6 +2175,7 @@ synth_llm_allowed_now :: proc() -> (allowed: bool, pi_path: string) {
 	if review_check_circuit_breaker(apply_pause = false).tripped do return false, ""
 	if review_effective_model() == "" do return false, ""
 	if synth_llm_test_hook != nil do return true, ""
+	if pi_provider_review_error_cached() != "" do return false, ""
 	if review_launch_preflight() != "" do return false, ""
 	return true, job_pi_path()
 }
@@ -2228,21 +2250,13 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bo
 	r.daily_budget = review_daily_budget()
 	r.digest_env = review_digest_env_capture(alloc)
 	r.digest_env.from_worker = true
+	r.provider_env = pi_provider_env_capture(alloc)
 	r.synth_ctx = sctx
-
-	env_tmp := make([dynamic]string, context.temp_allocator)
-	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
-		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env_tmp, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
-	}
-	append(&env_tmp, fmt.tprintf("PATH=%s", jobs_env_path()))
-	run_env := []string{
+	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
 		"DECKHAND_JOB=atlas-synthesis",
 		fmt.tprintf("DECKHAND_RUN=%s", stamp),
 		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}
-	append(&env_tmp, ..env_with_legacy(run_env))
-	r.worker_env_vars = make([]string, len(env_tmp), alloc)
-	for ev, i in env_tmp do r.worker_env_vars[i] = strings.clone(ev, alloc)
+	}), alloc)
 
 	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
 		review_async_run_free(r)

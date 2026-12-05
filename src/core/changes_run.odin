@@ -223,7 +223,7 @@ run_bounded :: proc(dir: string, cmd: []string, timeout: time.Duration, input :=
 // whatever the code.
 // posix_spawn, never a plain fork: a fork child runs the atfork handlers (CEF's, in the window)
 // and one that hangs there keeps our flocks (core.lock, instance.lock) after we quit (#78).
-run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "") -> (out: string, code: int, ran: bool) {
+run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", env_vars: []string = nil, pgroup := false, stop: ^bool = nil) -> (out: string, code: int, ran: bool) {
 	if len(cmd) == 0 do return "", 0, false
 	tmpdir := os.get_env("TMPDIR", context.temp_allocator)
 	if tmpdir == "" do tmpdir = "/tmp"
@@ -253,10 +253,17 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	defer posix.close(in_fd)
 	cargv := make([]cstring, len(cmd) + 1, context.temp_allocator)
 	for a, i in cmd do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+	envp := posix.environ
+	if env_vars != nil {
+		cenv := make([]cstring, len(env_vars) + 1, context.temp_allocator)
+		for e, i in env_vars do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
+		envp = raw_data(cenv)
+	}
 	attr, fa: [512]u8 // opaque (a pointer on macOS, a struct elsewhere)
 	posix_spawnattr_init(&attr)
 	defer posix_spawnattr_destroy(&attr)
-	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+	posix_spawnattr_setflags(&attr, i16(pgroup ? (POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT) : POSIX_SPAWN_CLOEXEC_DEFAULT))
+	if pgroup do posix_spawnattr_setpgroup(&attr, 0)
 	posix_spawn_file_actions_init(&fa)
 	defer posix_spawn_file_actions_destroy(&fa)
 	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
@@ -265,7 +272,7 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 	if dir != "" do posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(dir, context.temp_allocator))
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
-	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), posix.environ)
+	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
 	sync.rw_mutex_shared_unlock(&fork_lock)
 	if err != .NONE do return "", 0, false
 	deadline := time.tick_add(time.tick_now(), timeout)
@@ -274,8 +281,9 @@ run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, inp
 		r := posix.waitpid(pid, &wstatus, {.NOHANG})
 		if r == pid do break
 		if r < 0 && posix.errno() != .EINTR do return "", 0, false
-		if time.tick_diff(time.tick_now(), deadline) <= 0 {
-			posix.kill(pid, .SIGKILL) // ours and unreaped: never a reused pid
+		if (stop != nil && sync.atomic_load(stop)) || time.tick_diff(time.tick_now(), deadline) <= 0 {
+			if pgroup do review_kill_tree(pid, .SIGKILL)
+			else do posix.kill(pid, .SIGKILL) // ours and unreaped: never a reused pid
 			for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
 			return "", 0, false
 		}

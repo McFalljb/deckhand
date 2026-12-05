@@ -321,8 +321,33 @@ def kill_pids(pids, grace=KILL_GRACE):
         time.sleep(0.02)
 
 
+def reap_chunk_leaks(name, leader_pid, token, wait_grace=0.0, kill_grace=KILL_GRACE, max_passes=3):
+    """Scan-then-kill leaked children (up to max_passes) and return a summary of all leaked pids."""
+    left = find_chunk_leaks(leader_pid, token)
+    if left and wait_grace > 0:
+        deadline = time.monotonic() + wait_grace
+        while left and time.monotonic() < deadline:
+            time.sleep(0.05)
+            left = find_chunk_leaks(leader_pid, token)
+    if not left:
+        return ""
+    reported = {}
+    for _ in range(max_passes):
+        new_items = [(pid, cmd) for pid, cmd in left if pid not in reported]
+        for pid, cmd in new_items:
+            reported[pid] = cmd
+        if new_items:
+            desc = ", ".join(f"{pid} ({cmd})" for pid, cmd in new_items)
+            print(f"unit: LEAK: {name}: {desc}", flush=True)
+        kill_pids([pid for pid, _ in left], grace=kill_grace)
+        left = find_chunk_leaks(leader_pid, token)
+        if not left:
+            break
+    return ", ".join(f"{pid} ({cmd})" for pid, cmd in reported.items())
+
+
 def cleanup_live_procs(grace=KILL_GRACE):
-    """Idempotently terminate and reap every live child process group."""
+    """Idempotently terminate and reap every live child process group and any detached children."""
     global _shutting_down, _in_cleanup
     prev = _in_cleanup
     _in_cleanup = True
@@ -334,6 +359,10 @@ def cleanup_live_procs(grace=KILL_GRACE):
             if not procs:
                 return
             kill_process_groups(procs, grace=grace)
+            for p in procs:
+                tok = getattr(p, "_dh_token", "")
+                if tok:
+                    reap_chunk_leaks(getattr(p, "_dh_chunk", str(p.pid)), p.pid, tok, kill_grace=grace)
             with _live_lock:
                 for p in procs:
                     _live_procs.discard(p)
@@ -369,6 +398,8 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
                 cwd=ROOT, env=env, stdout=fh, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            p._dh_token = token
+            p._dh_chunk = name
             try:
                 _live_procs.add(p)
             except BaseException:
@@ -378,16 +409,7 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
             rc = p.wait(timeout=timeout)
             secs = time.monotonic() - t0
             if not _shutting_down:
-                left = find_chunk_leaks(p.pid, token)
-                if left:
-                    deadline = time.monotonic() + 0.2
-                    while left and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                        left = find_chunk_leaks(p.pid, token)
-                if left and not _shutting_down:
-                    leaked = ", ".join(f"{pid} ({cmd})" for pid, cmd in left)
-                    print(f"unit: LEAK: {name}: {leaked}", flush=True)
-                    kill_pids([pid for pid, _ in left])
+                leaked = reap_chunk_leaks(name, p.pid, token, wait_grace=0.2)
         except subprocess.TimeoutExpired:
             secs = time.monotonic() - t0
             if _shutting_down:
@@ -395,6 +417,7 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT):
             timed_out = True
             sample_log = capture_sample(p.pid, log)
             kill_process_group(p)
+            leaked = reap_chunk_leaks(name, p.pid, token)
             print(f"unit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}", flush=True)
         finally:
             if p is not None and p.poll() is not None:
@@ -573,6 +596,8 @@ def main():
         lines = text.splitlines()
         if timed_out:
             print(f"\nunit: TIMEOUT: {name} after {secs:.1f} s (limit {timeout:g} s) log: {log}")
+            if leaked:
+                print(f"unit: LEAK: {name}: {leaked}")
             if sample_log:
                 print(f"sample: {sample_log}")
             print("\n".join(lines[-40:]) if lines else "(log is empty)")
@@ -589,6 +614,11 @@ def main():
             print(f"\n--- {name}: FAILED ({n}/{len(names_)} tests ran) log: {log}")
             bad = [ln for ln in lines if "[ERROR]" in ln or "[FATAL]" in ln or "failed" in ln.lower()]
             print("\n".join((bad or lines)[-40:]))
+        if "unit-test spawn guard" in text:
+            print(
+                f"note: unit-test spawn guard names the spawning function, not the test; "
+                f"rerun one at a time: for t in {' '.join(names_)}; do python3 tests/unit.py --no-build --only \"$t\" || break; done"
+            )
         print(f"rerun: {bin_of.get(names_[0], '?') if names_ else '?'} -tests:{','.join(names_)}   (or tests/unit.py --only NAME)")
     over = []
     for _, _, _, _, log, _, _, _ in results:

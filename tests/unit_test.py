@@ -29,6 +29,25 @@ for a in sys.argv[1:]:
         tests_arg = a[len("-tests:"):]
 names = [t for t in tests_arg.split(",") if t]
 
+if any(n.startswith("guard_fail_") for n in names):
+    print('[FATAL] unit-test spawn guard (run_bounded_exit called from src/core/reload.odin:926 probe_worker): argv[0] "/bin/zsh" is not allowlisted', flush=True)
+    sys.exit(1)
+
+if any(n.startswith("hang_setsid_") for n in names):
+    print("[INFO ] --- Starting test runner with 1 thread.", flush=True)
+    gc = subprocess.Popen(
+        [sys.executable, "-c", "import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    gc_pid = int(gc.stdout.readline().strip())
+    gc.stdout.close()
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc_pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+    time.sleep(60)
+    sys.exit(0)
+
 if any(n.startswith("hang_") for n in names):
     print("[INFO ] --- Starting test runner with 1 thread.", flush=True)
     if any("stubborn" in n for n in names):
@@ -389,6 +408,44 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertTrue(os.path.exists(ran_path), f"next file did not run after setsid leak:\n{out}")
         with open(ran_path) as fh:
             self.assertIn("fast_followup", fh.read())
+
+    def test_timeout_reports_and_stops_setsid_child(self):
+        self.write_test_file("a_hang_setsid_test.odin", ["hang_setsid_one", "hang_setsid_two"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on setsid hang timeout:\n{out}")
+        self.assertLess(secs, 12, f"timeout took too long ({secs:.1f}s):\n{out}")
+
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"hung setsid fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            child_pid, setsid_pid = map(int, fh.read().split())
+
+        self.assertIn("unit: TIMEOUT: a_hang_setsid_test after ", out)
+        self.assertIn("unit: LEAK: a_hang_setsid_test", out)
+        self.assertIn(str(setsid_pid), out)
+        self.assertNotIn("DECKHAND_UNIT_CHUNK=", out)
+
+        deadline = time.monotonic() + 2.0
+        while (pid_alive(child_pid) or pid_alive(setsid_pid)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(child_pid), f"hung child pid {child_pid} still alive after timeout")
+        self.assertFalse(pid_alive(setsid_pid), f"detached setsid pid {setsid_pid} still alive after timeout")
+
+        ran_path = os.path.join(self.tmp, "ran.txt")
+        self.assertTrue(os.path.exists(ran_path), f"next file did not run after timeout:\n{out}")
+        with open(ran_path) as fh:
+            self.assertIn("fast_followup", fh.read())
+
+    def test_spawn_guard_failure_prints_rerun_hint(self):
+        self.write_test_file("a_guard_test.odin", ["guard_fail_one", "guard_fail_two"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on spawn guard failure:\n{out}")
+        self.assertIn("unit-test spawn guard names the spawning function, not the test", out)
+        self.assertIn("guard_fail_one guard_fail_two", out)
+        self.assertIn("--no-build --only", out)
 
 
 if __name__ == "__main__":

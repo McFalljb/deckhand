@@ -366,7 +366,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); panel_action_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), a panel action's (ui_panel.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -547,6 +547,7 @@ frame :: proc "c" () {
 	if files_drops_tick() do app.redraw = true // a Finder drop's next copy, a Finder drag's hover (ui_files_drops.odin)
 	if action_item_tick() do app.redraw = true // an action item answer finished (ui_action_item.odin)
 	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
+	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)

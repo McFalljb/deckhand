@@ -716,6 +716,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/ui_atlas_page.odin", "atlas_drift_lint_run", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_curator_run", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_review_run", "jg.parse_string", "custom", ""},
+		{"src/palette.odin", "investigate_apply_locked", "jg.unmarshal_string", "", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},

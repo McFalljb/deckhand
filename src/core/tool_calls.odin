@@ -1536,7 +1536,6 @@ ERR_SIG_FAMILIES := [?]Err_Sig_Family{
 
 // Strips ANSI CSI escape sequences while preserving newlines (run BEFORE redaction so ANSI-split
 // secrets are caught cleanly by `memory_redact`).
-@(private = "file")
 tc_strip_ansi :: proc(s: string) -> string {
 	if !strings.contains(s, "\x1b") do return s
 	b := strings.builder_make(context.temp_allocator)

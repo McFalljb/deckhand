@@ -744,12 +744,17 @@ palette_layout :: proc(w, h: f32) {
 			if clay.UI(clay.ID("palette_input"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 			}) {
-				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
+				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project" : palette.problems ? "Pick a problem to investigate" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 			gap(SP_1)
 			if len(rs) == 0 {
-				empty_state("No matches", "Try fewer letters", box_w - px(2 * SP_2))
+				if palette.problems {
+					title, sub := problem_palette_empty_state()
+					empty_state(title, sub, box_w - px(2 * SP_2))
+				} else {
+					empty_state("No matches", "Try fewer letters", box_w - px(2 * SP_2))
+				}
 			}
 			for i in palette.first ..< min(len(rs), palette.first + PALETTE_ROWS) {
 				palette_row(rs[i], i, box_w - px(2 * SP_2))

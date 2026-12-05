@@ -12,10 +12,13 @@ package main
 // (other projects' stored sessions are not scanned; that would read
 // thousands of files).
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core"
+import jg "jsonguard"
 
 Palette_Kind :: enum {
 	Action,
@@ -29,6 +32,7 @@ Palette_Kind :: enum {
 	Folder, // "Add folder on <machine>…": a path on that machine (machine_route.odin)
 	Flags, // "… with flags…": the flags of one start (ui_flags.odin)
 	Mod_Action, // registered Lua mod action (mod_host.odin; dispatches mod.action only)
+	Problem, // "Investigate a problem…": an open Atlas problem (palette.odin)
 }
 
 PALETTE_KIND_NAMES := [Palette_Kind]string {
@@ -43,6 +47,7 @@ PALETTE_KIND_NAMES := [Palette_Kind]string {
 	.Folder     = "Folder",
 	.Flags      = "Flags",
 	.Mod_Action = "Mod",
+	.Problem    = "Problem",
 }
 
 Palette_Item :: struct {
@@ -74,6 +79,7 @@ Palette :: struct {
 	pick_for: int, // ACTIONS index + 1 whose folder picker runs next (palette_run_deferred; 0 = none)
 	pick_menu: string, // the context menu row that asked for it (owned; "" = not a menu): its outcome is shown
 	files:    bool, // file mode (⌘P): only the current project's files
+	problems: bool, // problem mode ("Investigate a problem…"): open Atlas problems
 	apps:     bool, // app mode ("New app tab…"): the query is a command line to run in an app tab
 	pages:    bool, // page mode ("Open a machine's web page…"): the query is PORT[/path]
 	page_for: u64, // ...on this machine (0 = each online one)
@@ -99,6 +105,7 @@ palette_reset :: proc() {
 	tf_set(&palette.field, "")
 	palette.selected, palette.first = 0, 0
 	palette.files = false
+	palette.problems = false
 	palette.apps = false
 	palette.pages, palette.page_for = false, 0
 	palette.folder_for = 0
@@ -236,6 +243,7 @@ palette_search :: proc(query: string) -> []Palette_Item {
 
 palette_results :: proc() -> []Palette_Item {
 	if palette.files do return file_finder_results(tf_text(&palette.field))
+	if palette.problems do return problem_palette_results(tf_text(&palette.field))
 	if palette.apps do return app_palette_results(tf_text(&palette.field))
 	if palette.pages do return page_palette_results(tf_text(&palette.field))
 	if palette.folder_for != 0 do return folder_palette_results(tf_text(&palette.field))
@@ -320,6 +328,8 @@ palette_run :: proc(it: Palette_Item) {
 		// Security invariant: NEVER execute an arbitrary core command under .UI authority;
 		// ALWAYS dispatch mod.action{mod_id, action_id} so the mod acts under its own .Mod token.
 		ui_do(core.Mod_Action{mod_id = it.mod_id, action_id = it.action_id})
+	case .Problem:
+		investigate_start(it.session)
 	}
 }
 
@@ -448,4 +458,125 @@ palette_open_machines :: proc(pick: Machine_Pick) {
 	palette_reset()
 	palette.machine_pick = pick
 	palette.was_open = true
+}
+
+// ---- Atlas problem picker & on-demand investigation ----
+Palette_Problem_Row :: struct { id, title, detail: string }
+Investigate_UI :: struct {
+	mu: sync.Mutex,
+	list_req, run_req: u64,
+	list_loading, calling, done_ready, done_ok: bool,
+	list_err, done_data, done_err: string,
+	list_rows: [dynamic]Palette_Problem_Row,
+	early: [dynamic]core.Finished_Event,
+}
+investigate_ui: Investigate_UI
+
+palette_clean_problem_title :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s, _ := strings.replace_all(raw, core.MEMORY_FENCE_START, "", context.temp_allocator)
+	s, _ = strings.replace_all(s, core.MEMORY_FENCE_END, "", context.temp_allocator)
+	return core.mod_sanitize_single_line(core.tc_strip_ansi(s), 120, allocator)
+}
+
+@(private = "file")
+investigate_apply_locked :: proc(is_list: bool, res: core.Result) {
+	h := runtime.heap_allocator()
+	if !is_list {
+		delete(investigate_ui.done_data, h); delete(investigate_ui.done_err, h)
+		investigate_ui.done_ok, investigate_ui.done_data, investigate_ui.done_err, investigate_ui.done_ready = res.ok, strings.clone(res.data, h), strings.clone(res.error, h), true
+		return
+	}
+	investigate_ui.list_loading = false
+	for row in investigate_ui.list_rows { delete(row.id, h); delete(row.title, h); delete(row.detail, h) }
+	clear(&investigate_ui.list_rows); delete(investigate_ui.list_err, h); investigate_ui.list_err = ""
+	if !res.ok { investigate_ui.list_err = strings.clone(res.error != "" ? res.error : "could not load problems", h); return }
+	Resp :: struct { problems: []struct { id, detector, title, trend: string, count, sessions: int } }
+	parsed: Resp
+	if jg.unmarshal_string(res.data, &parsed, .JSON, context.temp_allocator) != nil { investigate_ui.list_err = strings.clone("could not read problem list", h); return }
+	for p in parsed.problems {
+		if p.id == "" do continue
+		t := palette_clean_problem_title(p.title, h); if t == "" do t = strings.clone(p.id, h)
+		det := fmt.aprintf("%s · %d× / %d sess · %s", core.mod_sanitize_single_line(p.detector, 40), p.count, p.sessions, core.mod_sanitize_single_line(p.trend, 16), allocator = h)
+		append(&investigate_ui.list_rows, Palette_Problem_Row{strings.clone(p.id, h), t, det})
+	}
+}
+
+@(private = "file")
+investigate_send :: proc(cmd: core.Command, is_list: bool) -> core.Result {
+	sync.lock(&investigate_ui.mu)
+	if is_list { investigate_apply_locked(true, core.Result{ok = true, data = `{"problems":[]}`}); investigate_ui.list_loading = true; investigate_ui.list_req = 0 }
+	investigate_ui.calling = true
+	for e in investigate_ui.early do core.result_free(e.result); clear(&investigate_ui.early)
+	sync.unlock(&investigate_ui.mu)
+	r, req_id := ui_send_user_cmd(cmd, PANEL_ACTION_WAIT)
+	sync.lock(&investigate_ui.mu)
+	investigate_ui.calling = false
+	if !r.ok || !r.pending {
+		if is_list || r.ok do investigate_apply_locked(is_list, r)
+	} else {
+		slot := is_list ? &investigate_ui.list_req : &investigate_ui.run_req
+		slot^ = req_id
+		for e in investigate_ui.early do if e.request_id == req_id { slot^ = 0; investigate_apply_locked(is_list, e.result); break }
+	}
+	for e in investigate_ui.early do core.result_free(e.result); clear(&investigate_ui.early)
+	sync.unlock(&investigate_ui.mu)
+	return r
+}
+
+palette_open_problems :: proc() {
+	palette_reset(); palette.problems = true; palette.was_open = true
+	if r := investigate_send(core.Atlas_Problems{limit = 25}, true); !r.ok do toast_show(r.error != "" ? r.error : "could not load problems", err = true)
+}
+
+investigate_start :: proc(problem_id: string) {
+	if r := investigate_send(core.Atlas_Investigate{problem_id = problem_id}, false); !r.ok do toast_show(r.error != "" ? r.error : "could not start investigation", err = true)
+	else if r.pending do toast_show("Investigating problem…")
+}
+
+problem_palette_empty_state :: proc() -> (string, string) {
+	sync.lock(&investigate_ui.mu); defer sync.unlock(&investigate_ui.mu)
+	if investigate_ui.list_loading do return "Loading problems…", "Scanning the last 14 days"
+	if investigate_ui.list_err != "" do return "Could not load problems", strings.clone(investigate_ui.list_err, context.temp_allocator)
+	if len(investigate_ui.list_rows) > 0 do return "No matches", "Try fewer letters"
+	return "No open problems", "Nothing to investigate in the last 14 days"
+}
+
+problem_palette_results :: proc(query: string) -> []Palette_Item {
+	out := make([dynamic]Palette_Item, context.temp_allocator)
+	sync.lock(&investigate_ui.mu); defer sync.unlock(&investigate_ui.mu)
+	for row in investigate_ui.list_rows {
+		score, mask := 0, u64(0)
+		if query != "" {
+			s1, m1, a := core.fuzzy_score(query, row.title); s2, _, b := core.fuzzy_score(query, row.detail)
+			if !a && !b do continue
+			score, mask = a ? s1 : s2, a ? m1 : 0
+		}
+		append(&out, Palette_Item{kind = .Problem, key = fmt.tprintf("problem:%s", row.id), title = strings.clone(row.title, context.temp_allocator), detail = strings.clone(row.detail, context.temp_allocator), session = strings.clone(row.id, context.temp_allocator), score = score, matched = mask, order = len(out)})
+	}
+	return out[:]
+}
+
+investigate_on_event :: proc(ev: core.Event) {
+	f, ok := ev.(core.Finished_Event); if !ok do return
+	sync.lock(&investigate_ui.mu); defer sync.unlock(&investigate_ui.mu)
+	if investigate_ui.calling {
+		if len(investigate_ui.early) < 8 do append(&investigate_ui.early, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, runtime.heap_allocator()), private = f.private})
+		return
+	}
+	if investigate_ui.list_req != 0 && f.request_id == investigate_ui.list_req { investigate_ui.list_req = 0; investigate_apply_locked(true, f.result); app.redraw = true }
+	else if investigate_ui.run_req != 0 && f.request_id == investigate_ui.run_req { investigate_ui.run_req = 0; investigate_apply_locked(false, f.result); app.redraw = true }
+}
+
+investigate_tick :: proc() -> bool {
+	h := runtime.heap_allocator()
+	sync.lock(&investigate_ui.mu)
+	if !investigate_ui.done_ready { sync.unlock(&investigate_ui.mu); return false }
+	ok, data, err := investigate_ui.done_ok, investigate_ui.done_data, investigate_ui.done_err
+	investigate_ui.done_ready, investigate_ui.done_data, investigate_ui.done_err = false, "", ""
+	sync.unlock(&investigate_ui.mu)
+	defer { delete(data, h); delete(err, h) }
+	if !ok { toast_show(err != "" ? err : "Investigation failed", err = true); return true }
+	if fmd := core.json_path(data, "finding_md_path"); fmd != "" && fmd[0] == '/' do ui_do(core.Markdown_Open{path = fmd})
+	toast_show(fmt.tprintf("Investigation (%s · %s tokens)", core.json_path(data, "finding.verdict"), core.json_path(data, "tokens")))
+	return true
 }

@@ -6,7 +6,7 @@ package core
 // Any top-level Pi tab (a project's or Atlas's) can spawn isolated peer Pi sessions behind the
 // user's view in any local Deckhand project or a git worktree of one, check their status, send
 // prompts or slash commands, receive native wakeups when a peer finishes, waits on the user,
-// errors, exits, or is adopted by the user, and close peers it spawned.
+// errors, or exits, and close peers it spawned.
 //
 // Security & isolation invariants:
 // - Ownership is bound to (owner_tab, owner_pi_session_id): a .Panel caller only sees,
@@ -17,8 +17,9 @@ package core
 //   repository (never .git, credential/account folders, or folders outside every project).
 // - Peer sessions cannot spawn nested peer tabs (depth cap = 1) and are always tainted with
 //   agent_text_delivered = true so Atlas Human_Lessons ignores agent-driven peer turns.
-// - Local .UI interaction (focus, prompt, or typing) adopts a peer session: ownership drops,
-//   the former owner receives a "adopted" peer_event, and further agent send/close are refused.
+// - Focusing or viewing a peer tab never changes ownership. Local .UI typing or prompting marks
+//   the peer as user_interacted, which refuses non-UI pi_tab_close while keeping coordinator
+//   ownership, pi_tab_status, pi_tab_send, native wakeups, and depth cap = 1 intact.
 
 import "core:fmt"
 import "core:os"
@@ -64,7 +65,7 @@ Pi_Tab_Close :: struct {
 
 @(private = "file")
 Peer_Tab_Entry :: struct {
-	owner_tab:           u64, // 0 if unbound or adopted/detached
+	owner_tab:           u64, // 0 if opened by a non-tab caller (.Control/.Script/.UI)
 	owner_pi_session_id: string, // owner's pi_session_id when opened
 	session_id:          u64, // peer Open_Session.id
 	title:               string, // requested display title (kept across Pi_Session_Update)
@@ -82,6 +83,7 @@ Peer_Tab_Entry :: struct {
 	ever_connected:      bool, // true once peer bridge reported a non-.Unknown status
 	created_at:          time.Tick,
 	closing_by_owner:    bool, // suppresses redundant "stopped" wakeup during owner pi_tab_close
+	user_interacted:     bool, // true once local UI typed or prompted in this peer (blocks non-UI pi_tab_close)
 }
 
 @(private = "file")
@@ -168,6 +170,12 @@ peer_pi_reset :: proc() {
 peer_pi_is_owned :: proc(tab_id: u64) -> bool {
 	e, ok := peer_tabs[tab_id]
 	return ok && e.owner_tab != 0
+}
+
+// Whether tab_id is currently a tracked peer tab (including tab_id=0 Control/Script peers).
+peer_pi_is_tracked :: proc(tab_id: u64) -> bool {
+	_, ok := peer_tabs[tab_id]
+	return ok
 }
 
 // Display title for a peer session (returns temp-allocated string, or "" if none).
@@ -322,8 +330,8 @@ peer_resolve_cwd :: proc(raw_cwd: string, caller: Caller) -> (proj: ^Project, at
 
 // Verifies caller ownership/access for an active peer tab entry.
 // For .Panel callers: requires matching owner_tab AND owner_pi_session_id.
-// For .Control/.Script/.Mod: requires a tracked peer tab (adopted/detached peers are removed from
-// peer_tabs on adoption/detach, so non-UI callers can never close or drive user sessions via pi_tab_*).
+// For .Control/.Script/.Mod: requires a tracked peer tab (detached peers are removed from
+// peer_tabs on owner /new or owner close, so non-UI callers can never close or drive user sessions via pi_tab_*).
 // For .UI/.Internal: allowed on any tracked peer tab.
 @(private = "file")
 peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab: ^Tab, entry: ^Peer_Tab_Entry, err: string) {
@@ -336,7 +344,7 @@ peer_target_check :: proc(tab_id: u64, caller: Caller) -> (s: ^Open_Session, tab
 	if caller.kind == .Panel {
 		if caller.claude do return nil, nil, nil, "Claude tabs cannot drive peer pi tabs"
 		if e.owner_tab == 0 || e.owner_tab != caller.tab_id {
-			return nil, nil, nil, "this peer pi tab is not owned by your tab (it may have been adopted by the user)"
+			return nil, nil, nil, "this peer pi tab is not owned by your tab"
 		}
 		own := caller_session(caller)
 		if own == nil || (e.owner_pi_session_id != "" && own.pi_session_id != e.owner_pi_session_id) {
@@ -732,6 +740,9 @@ peer_pi_close_apply :: proc(c: Pi_Tab_Close, caller: Caller) -> (Result, bool) {
 	s, tab, entry, err := peer_target_check(c.tab_id, caller)
 	if err != "" do return fail(err), false
 	if s.home do return fail("Home cannot be closed"), false
+	if entry.user_interacted && !memory_is_local_user(caller) {
+		return fail("cannot close peer tab after the user typed or prompted in it"), false
+	}
 	if len(s.comments) > 0 {
 		return fail("cannot close peer tab while the user has pending comments in it"), false
 	}
@@ -946,7 +957,7 @@ peer_pi_on_cancel :: proc(request_id: u64) -> bool {
 }
 
 // Detaches a tracked peer tab so it becomes a normal user session (removes from peer_tabs and
-// clears socket peer flag consistently across adoption, owner /new, and owner close).
+// clears socket peer flag consistently across owner /new and owner close).
 @(private = "file")
 peer_detach_entry :: proc(tab_id: u64, reason: string) {
 	e, ok := &peer_tabs[tab_id]
@@ -991,23 +1002,16 @@ peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	peer_outbox_flush(tab.id, force = true)
 }
 
-// Called when local .UI focuses, prompts, or types into a session: adopts a peer session into
-// a normal user session, notifies its former owner (if any), and removes it from peer_tabs so
-// no non-UI caller (Panel, Control, Script, Mod) can drive or close it via pi_tab_*.
-peer_pi_on_ui_interact :: proc(s: ^Open_Session, caller: Caller) {
+// Called when local .UI types or sends a prompt into a session: marks a tracked peer tab as
+// user_interacted so non-UI callers cannot close it via pi_tab_close, while keeping coordinator
+// ownership, status, send, native wakeups, and depth cap = 1 intact.
+peer_pi_on_ui_input :: proc(s: ^Open_Session, caller: Caller) {
 	if s == nil || !memory_is_local_user(caller) do return
 	tab := session_pi_tab(s)
 	if tab == nil do return
 	e, ok := &peer_tabs[tab.id]
 	if !ok do return
-
-	prev_owner := e.owner_tab
-	prev_owner_pi := strings.clone(e.owner_pi_session_id, context.temp_allocator)
-	title := strings.clone(e.title, context.temp_allocator)
-	peer_detach_entry(tab.id, "peer tab was adopted by the user")
-	if prev_owner != 0 {
-		peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, title, "adopted")
-	}
+	e.user_interacted = true
 }
 
 // Called from Tab_Exited when a peer tab exits (owner exits do NOT detach peers so pi_restart keeps them).

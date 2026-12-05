@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 import jg "../jsonguard"
 
 // Captures mock bridge traffic for peer_pi_test without starting real sockets or pi processes.
@@ -252,7 +253,7 @@ peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
 }
 
 @(test)
-peer_pi_outbox_reload_adoption_and_norun_timeout :: proc(t: ^testing.T) {
+peer_pi_outbox_reload_and_norun_timeout :: proc(t: ^testing.T) {
 	saved := state
 	state = {}
 	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
@@ -302,26 +303,185 @@ peer_pi_outbox_reload_adoption_and_norun_timeout :: proc(t: ^testing.T) {
 	testing.expect(t, replayed.tab_id == owner_tab && strings.contains(replayed.body, `"ran":false`), "replayed ran:false payload")
 	_ = run_command(Bridge_Done{request_id = replayed.request_id, ok = true}, Caller{kind = .Internal})
 
-	// Peer flag survives socket_forget_tab (hot reload / pi_restart) until session closes or user adopts!
+	// Peer flag survives socket_forget_tab (hot reload / pi_restart) until session closes or detaches.
 	socket_forget_tab(peer_tab)
 	testing.expect(t, socket_is_peer_tab(peer_tab), "socket_is_peer_tab must survive socket_forget_tab across restart/reload")
+	_ = peer_s
+}
 
-	// Local UI focuses peer session -> adopts it, clears peer flag, notifies former owner, and refuses subsequent Panel/Control/Script send/close!
-	r_focus := run_command(Focus_Session{session = peer_s.id}, Caller{kind = .UI})
-	testing.expect(t, r_focus.ok)
-	testing.expect(t, !socket_is_peer_tab(peer_tab), "adopted peer clears socket_is_peer_tab")
-	adopted_seen := false
-	for c in peer_mock_calls do if c.tab_id == owner_tab && strings.contains(c.body, `"state":"adopted"`) do adopted_seen = true
-	testing.expect(t, adopted_seen, "owner notified of user adoption")
+@(test)
+peer_pi_focus_keeps_control_and_input_protects_close :: proc(t: ^testing.T) {
+	saved := state
+	state = {}
+	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
+	os.set_env("DECKHAND_CMD", "sleep 60")
+	old_pi_send := pi_prompt_send
+	pi_prompt_send = proc(tab_id: u64, request_id: u64, cmd: Command) -> bool { return true }
+	peer_test_reset()
+	defer {
+		term_streams_window_gone()
+		close_all()
+		peer_test_restore()
+		pi_prompt_send = old_pi_send
+		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
+		else do os.set_env("DECKHAND_CMD", saved_cmd)
+		state = saved
+	}
 
-	r_send_after := run_command(Pi_Tab_Send{tab_id = peer_tab, message = "hi"}, owner, request_id = 802)
-	testing.expect(t, !r_send_after.ok, "send must be refused for Panel after user adoption")
-	r_close_after := run_command(Pi_Tab_Close{tab_id = peer_tab}, owner)
-	testing.expect(t, !r_close_after.ok, "close must be refused for Panel after user adoption")
-	r_ctrl_close := run_command(Pi_Tab_Close{tab_id = peer_tab}, Caller{kind = .Control})
-	testing.expect(t, !r_ctrl_close.ok, "Control must not close user-adopted peer without confirmation")
-	r_script_send := run_command(Pi_Tab_Send{tab_id = peer_tab, message = "hi"}, Caller{kind = .Script}, request_id = 803)
-	testing.expect(t, !r_script_send.ok, "Script must not send to user-adopted peer")
+	root, err := os.make_directory_temp("", "dh-peer-keep-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(root)
+
+	_, _, owner_tab := peer_test_setup_owner(root)
+	owner := Caller{kind = .Panel, tab_id = owner_tab}
+
+	// 1. Local UI focusing / selecting a peer session or tab NEVER changes ownership or close protection.
+	r_open_a := run_command(Pi_Tab_Open{cwd = root, title = "watch-a"}, owner)
+	testing.expectf(t, r_open_a.ok, "open peer A: %s", r_open_a.error)
+	peer_a := r_open_a.created_id
+	peer_a_s, _ := pi_tab(peer_a)
+	peer_mock_connected[peer_a] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_a, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_a})
+
+	testing.expect(t, run_command(Focus_Session{session = peer_a_s.id}, Caller{kind = .UI}).ok, "Focus_Session peer A")
+	testing.expect(t, run_command(Focus_Tab{tab_id = peer_a}, Caller{kind = .UI}).ok, "Focus_Tab peer A")
+	focus_session(peer_a_s.id, Caller{kind = .UI})
+
+	testing.expect(t, socket_is_peer_tab(peer_a), "focusing peer keeps socket_is_peer_tab")
+	testing.expect(t, peer_pi_is_owned(peer_a), "focusing peer keeps ownership")
+	for c in peer_mock_calls {
+		testing.expect(t, !strings.contains(c.body, `"state":"adopted"`), "focusing must never emit adopted event")
+	}
+	r_st_a := run_command(Pi_Tab_Status{tab_id = peer_a}, owner)
+	testing.expectf(t, r_st_a.ok, "status after focus failed: %s", r_st_a.error)
+	r_send_a := run_command(Pi_Tab_Send{tab_id = peer_a, message = "/autoresearch go"}, owner, request_id = 1101)
+	testing.expectf(t, r_send_a.ok && r_send_a.pending, "send after focus failed: %s", r_send_a.error)
+	_ = run_command(Bridge_Done{request_id = 1101, ok = true}, Caller{kind = .Internal})
+	before_w_a := len(peer_mock_calls)
+	_ = run_command(Pi_Status_Update{tab_id = peer_a, agent = .Working}, Caller{kind = .Panel, tab_id = peer_a})
+	_ = run_command(Pi_Status_Update{tab_id = peer_a, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_a})
+	testing.expect(t, len(peer_mock_calls) == before_w_a + 1 && strings.contains(peer_mock_calls[len(peer_mock_calls) - 1].body, `"state":"idle"`), "wakeup works after focus")
+	_ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal})
+	r_close_a := run_command(Pi_Tab_Close{tab_id = peer_a}, owner)
+	testing.expectf(t, r_close_a.ok, "close after focus-only must succeed: %s", r_close_a.error)
+
+	attach_peer_stream :: proc(tab_id: u64, req: string) -> u32 {
+		obj := make(json.Object, context.temp_allocator)
+		obj["tab_id"] = json.Integer(tab_id)
+		term_stream_message("term.attach", obj, req)
+		for st in term_streams() do if st.tab_id == tab_id do return st.channel
+		return 0
+	}
+
+	// 2. Terminal .Focus frames and bare focus-reporting (\x1b[I / \x1b[O) or empty .Data frames do NOT mark user_interacted.
+	r_open_b := run_command(Pi_Tab_Open{cwd = root, title = "focus-seq-b"}, owner)
+	testing.expectf(t, r_open_b.ok, "open peer B: %s", r_open_b.error)
+	peer_b := r_open_b.created_id
+	ch_b := attach_peer_stream(peer_b, "ts-b")
+	testing.expect(t, ch_b != 0, "attached term stream for peer B")
+
+	focus_in := [1]u8{1}
+	focus_out := [1]u8{0}
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Focus), payload = focus_in[:]})
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Focus), payload = focus_out[:]})
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Data), payload = nil})
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("\x1b[I")})
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("\x1b[O")})
+	term_stream_frame(cw.Frame{channel = ch_b, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("\x1b[I\x1b[O")})
+	r_close_b := run_command(Pi_Tab_Close{tab_id = peer_b}, owner)
+	testing.expectf(t, r_close_b.ok, "focus sequences and empty DATA must not block owner pi_tab_close: %s", r_close_b.error)
+
+	// 3. Real terminal .Data keystrokes mark user_interacted WITHOUT detaching (parked sends, status, send, wakeups, depth cap all survive; non-UI close refused; UI close allowed).
+	r_open_c := run_command(Pi_Tab_Open{cwd = root, title = "typed-c"}, owner)
+	testing.expectf(t, r_open_c.ok, "open peer C: %s", r_open_c.error)
+	peer_c := r_open_c.created_id
+	r_parked := run_command(Pi_Tab_Send{tab_id = peer_c, message = "initial parked"}, owner, request_id = 1102)
+	testing.expectf(t, r_parked.ok && r_parked.pending, "parked send before typing: %s", r_parked.error)
+
+	ch_c := attach_peer_stream(peer_c, "ts-c")
+	testing.expect(t, ch_c != 0, "attached term stream for peer C")
+	term_stream_frame(cw.Frame{channel = ch_c, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("steer\r")})
+
+	testing.expect(t, socket_is_peer_tab(peer_c), "typing in peer must keep socket_is_peer_tab (depth cap = 1)")
+	testing.expect(t, !run_command(Pi_Tab_Open{cwd = root}, Caller{kind = .Panel, tab_id = peer_c}).ok, "typed peer still cannot spawn nested peers")
+	for c in peer_mock_calls {
+		testing.expect(t, !strings.contains(c.body, `"state":"adopted"`), "typing must never emit adopted event")
+	}
+
+	// Parked send still flushes when peer connects and reports idle.
+	peer_mock_connected[peer_c] = true
+	calls_before_flush := len(peer_mock_calls)
+	_ = run_command(Pi_Status_Update{tab_id = peer_c, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_c})
+	testing.expect(t, len(peer_mock_calls) == calls_before_flush + 1 && peer_mock_calls[len(peer_mock_calls) - 1].request_id == 1102, "parked send flushed after user typed")
+	_ = run_command(Bridge_Done{request_id = 1102, ok = true}, Caller{kind = .Internal})
+	_ = run_command(Pi_Status_Update{tab_id = peer_c, agent = .Working}, Caller{kind = .Panel, tab_id = peer_c})
+	calls_before_wake := len(peer_mock_calls)
+	_ = run_command(Pi_Status_Update{tab_id = peer_c, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_c})
+	testing.expect(t, len(peer_mock_calls) == calls_before_wake + 1 && strings.contains(peer_mock_calls[len(peer_mock_calls) - 1].body, `"state":"idle"`), "native wakeup still delivered after user typed")
+	_ = run_command(Bridge_Done{request_id = peer_mock_calls[len(peer_mock_calls) - 1].request_id, ok = true}, Caller{kind = .Internal})
+
+	// Follow-up status and send continue working.
+	testing.expect(t, run_command(Pi_Tab_Status{tab_id = peer_c}, owner).ok, "pi_tab_status still works after user typed")
+	r_send_c := run_command(Pi_Tab_Send{tab_id = peer_c, message = "/autoresearch go"}, owner, request_id = 1103)
+	testing.expectf(t, r_send_c.ok && r_send_c.pending, "pi_tab_send still works after user typed: %s", r_send_c.error)
+	_ = run_command(Bridge_Done{request_id = 1103, ok = true}, Caller{kind = .Internal})
+
+	// Non-UI pi_tab_close is refused for Panel, Control, and Script; local UI can still close it.
+	for c in ([]Caller{owner, Caller{kind = .Control}, Caller{kind = .Script}}) {
+		r_cl := run_command(Pi_Tab_Close{tab_id = peer_c}, c)
+		testing.expect(t, !r_cl.ok, "non-UI pi_tab_close must be refused after user typed")
+		testing.expect(t, strings.contains(r_cl.error, "user typed or prompted"), "expected user-input refusal message")
+	}
+	r_ui_close_c := run_command(Pi_Tab_Close{tab_id = peer_c}, Caller{kind = .UI})
+	testing.expectf(t, r_ui_close_c.ok, "local UI pi_tab_close must still succeed: %s", r_ui_close_c.error)
+
+	// 4. Local UI Send_Text marks user_interacted; non-UI Pi_Tab_Close refused; status/send still work.
+	r_open_d := run_command(Pi_Tab_Open{cwd = root, title = "paste-d"}, owner)
+	testing.expectf(t, r_open_d.ok, "open peer D: %s", r_open_d.error)
+	peer_d := r_open_d.created_id
+	peer_mock_connected[peer_d] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_d, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_d})
+	r_paste := run_command(Send_Text{tab_id = peer_d, text = "pasted steer"}, Caller{kind = .UI})
+	testing.expectf(t, r_paste.ok, "UI Send_Text failed: %s", r_paste.error)
+	testing.expect(t, run_command(Pi_Tab_Status{tab_id = peer_d}, owner).ok, "status after UI Send_Text")
+	r_send_d := run_command(Pi_Tab_Send{tab_id = peer_d, message = "follow-up"}, owner, request_id = 1104)
+	testing.expectf(t, r_send_d.ok && r_send_d.pending, "send after UI Send_Text: %s", r_send_d.error)
+	_ = run_command(Bridge_Done{request_id = 1104, ok = true}, Caller{kind = .Internal})
+	r_close_d := run_command(Pi_Tab_Close{tab_id = peer_d}, owner)
+	testing.expect(t, !r_close_d.ok && strings.contains(r_close_d.error, "user typed or prompted"), "owner close refused after UI Send_Text")
+	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_d}, Caller{kind = .UI}).ok, "UI close after UI Send_Text")
+
+	// 5. Local UI Pi_Prompt marks user_interacted, whereas non-local Control Pi_Prompt does NOT.
+	r_open_e1 := run_command(Pi_Tab_Open{cwd = root, title = "prompt-ctrl"}, owner)
+	testing.expectf(t, r_open_e1.ok, "open peer E1: %s", r_open_e1.error)
+	peer_e1 := r_open_e1.created_id
+	peer_mock_connected[peer_e1] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_e1, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_e1})
+	testing.expect(t, run_command(Pi_Prompt{tab_id = peer_e1, text = "ctrl prompt"}, Caller{kind = .Control}, request_id = 1105).ok, "Control Pi_Prompt")
+	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_e1}, owner).ok, "Control Pi_Prompt must not block owner pi_tab_close")
+
+	r_open_e2 := run_command(Pi_Tab_Open{cwd = root, title = "prompt-ui"}, owner)
+	testing.expectf(t, r_open_e2.ok, "open peer E2: %s", r_open_e2.error)
+	peer_e2 := r_open_e2.created_id
+	peer_mock_connected[peer_e2] = true
+	_ = run_command(Pi_Status_Update{tab_id = peer_e2, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_e2})
+	testing.expect(t, run_command(Pi_Prompt{tab_id = peer_e2, text = "user prompt"}, Caller{kind = .UI}, request_id = 1106).ok, "UI Pi_Prompt")
+	testing.expect(t, run_command(Pi_Tab_Status{tab_id = peer_e2}, owner).ok, "status after UI Pi_Prompt")
+	r_close_e2 := run_command(Pi_Tab_Close{tab_id = peer_e2}, owner)
+	testing.expect(t, !r_close_e2.ok && strings.contains(r_close_e2.error, "user typed or prompted"), "owner close refused after UI Pi_Prompt")
+	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_e2}, Caller{kind = .UI}).ok, "UI close after UI Pi_Prompt")
+
+	// 6. Control (tab_id=0) opened peer + terminal .Data keystroke still protects pi_tab_close.
+	ctl := Caller{kind = .Control, tab_id = 0}
+	r_open_f := run_command(Pi_Tab_Open{cwd = root, title = "ctl-typed"}, ctl)
+	testing.expectf(t, r_open_f.ok, "open peer F: %s", r_open_f.error)
+	peer_f := r_open_f.created_id
+	ch_f := attach_peer_stream(peer_f, "ts-f")
+	testing.expect(t, ch_f != 0, "attached term stream for peer F")
+	term_stream_frame(cw.Frame{channel = ch_f, kind = u8(cw.Kind.Data), payload = transmute([]u8)string("x")})
+	r_close_f := run_command(Pi_Tab_Close{tab_id = peer_f}, ctl)
+	testing.expect(t, !r_close_f.ok && strings.contains(r_close_f.error, "user typed or prompted"), "Control close refused after user typed in tab_id=0 peer")
+	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_f}, Caller{kind = .UI}).ok, "UI close after user typed in tab_id=0 peer")
 }
 
 @(test)

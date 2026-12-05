@@ -3102,8 +3102,9 @@ In short, Atlas can:
   message when that happens and tells you (`desk_watch`; at most 5 at a time);
 - open **peer Pi tabs** behind your view (`pi_tab_open`, `pi_tab_status`, `pi_tab_send`,
   `pi_tab_close`), as any pi tab can: in any of this Mac's projects or a git worktree of one
-  (never inside `.git`), each a fresh session it can prompt and close until you take it over by
-  using it; a peer tab cannot open peers of its own;
+  (never inside `.git`), each a fresh session it can monitor and prompt even if you watch or type
+  in it (once you type or prompt in a peer tab, only you can close it); a peer tab cannot open
+  peers of its own;
 - tell you **what happened while you were away**, from the bell's entries (`desk_events`);
 - **show you a file** in a tab of a session it names (`desk_show`; see
   [Files an agent shows you](#files-an-agent-shows-you));

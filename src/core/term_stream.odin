@@ -217,9 +217,9 @@ term_stream_frame :: proc(f: cw.Frame) {
 	t := s.t
 	switch cw.Kind(f.kind) {
 	case .Data: // the user's input, encoded by the window
-		if peer_pi_is_owned(s.tab_id) {
+		if peer_pi_is_tracked(s.tab_id) && term_data_is_user_input(f.payload) {
 			if os_, _, _ := find_tab(s.tab_id); os_ != nil {
-				peer_pi_on_ui_interact(os_, Caller{kind = .UI})
+				peer_pi_on_ui_input(os_, Caller{kind = .UI})
 			}
 		}
 		if t.running && pty_open(&t.pty) do pty_write(&t.pty, f.payload)
@@ -239,6 +239,22 @@ term_stream_frame :: proc(f: cw.Frame) {
 }
 
 // ---- inside ----
+
+// True if a terminal DATA payload contains real user input rather than empty bytes or
+// bare terminal focus-reporting sequences (CSI I / CSI O, mode 1004).
+@(private = "file")
+term_data_is_user_input :: proc(payload: []u8) -> bool {
+	if len(payload) == 0 do return false
+	rem := string(payload)
+	for len(rem) > 0 {
+		if strings.has_prefix(rem, "\x1b[I") || strings.has_prefix(rem, "\x1b[O") {
+			rem = rem[3:]
+			continue
+		}
+		return true
+	}
+	return false
+}
 
 @(private = "file")
 stream_of :: proc(channel: u32) -> ^Term_Stream {

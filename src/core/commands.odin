@@ -1417,7 +1417,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
 		if s.home do return fail(HOME_NOT_A_SESSION), false
-		peer_pi_on_ui_interact(s, caller)
 		focus_session(c.session, caller)
 		if c.reopen do restart_if_dead(s, caller.kind == .UI)
 		return {ok = true}, true
@@ -1516,7 +1515,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s, tab, _ := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
 		if s.home do return fail(HOME_NOT_A_SESSION), false
-		peer_pi_on_ui_interact(s, caller)
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
 		focus_session(s.id, caller)
 		return {ok = true}, true
@@ -1561,7 +1559,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		submit := is_shell && caller.kind != .UI
 		if !guarded {
 			if s != nil && len(c.text) > 0 && memory_is_local_user(caller) {
-				peer_pi_on_ui_interact(s, caller)
+				peer_pi_on_ui_input(s, caller)
 			}
 			if s != nil && len(c.text) > 0 && !memory_is_local_user(caller) {
 				s.agent_text_delivered = true
@@ -2482,7 +2480,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if err := prompt_images_check(c.images); err != "" do return fail(err), false
 		if !pi_prompt_send(c.tab_id, request_id, cmd) do return fail("no bridge connected for this tab"), false
 		if s != nil && memory_is_local_user(caller) {
-			peer_pi_on_ui_interact(s, caller)
+			peer_pi_on_ui_input(s, caller)
 		}
 		if s != nil && !memory_is_local_user(caller) {
 			s.agent_text_delivered = true
@@ -3130,7 +3128,7 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	if state.current_session == id {
 		state.current_session = 0
 		// Prefer focusing a non-peer open session first so closing a regular session doesn't dump
-		// the user into a background peer; if only peer sessions remain, focus_session adopts it.
+		// the user into a background peer; if only peer sessions remain, focus one without changing ownership.
 		focused_next := false
 		#reverse for &o in state.open_sessions {
 			if o.home || (o.agent == .Files && len(o.tabs) == 0) do continue
@@ -3221,7 +3219,6 @@ focus_session :: proc(id: u64, caller: Caller) {
 	state.current_session = id
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)
 	if s := find_session(id); s != nil {
-		peer_pi_on_ui_interact(s, caller)
 		s.shown_at = time.now()._nsec
 	}
 	notify_seen(id) // its bell entries are read (notify.odin)

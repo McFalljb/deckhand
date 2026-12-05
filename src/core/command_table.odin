@@ -465,7 +465,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "pi_tab_open", args = "cwd, title?, model?, prompt?", does = "open a fresh, isolated peer pi tab in cwd behind the user's view (zero shared history); created_id = tab id, data {tab_id, session_id, pi_session_id, cwd, title}. Any pi tab (Atlas included) may open peers inside any local Deckhand project or a git worktree of one (max nesting depth 1)", who = .Own_Session},
 	{type = "pi_tab_status", args = "tab_id", does = "read a peer pi tab's status: data {tab_id, session_id, state (working|idle|stopped), agent, ready, waiting, question, blockers, model?, thinking?}. A pi tab sees only peers it spawned in its current conversation. Never broadcast in an event", who = .Own_Session},
 	{type = "pi_tab_send", args = "tab_id, message", does = "send a follow-up prompt or slash command (e.g. /autoresearch go, /skill:...) to an owned peer pi tab (parks while booting; slash commands require the peer to be idle)", who = .Own_Session, long_running = true},
-	{type = "pi_tab_close", args = "tab_id", does = "close an owned peer pi tab (refused if adopted by the user or if the user has pending comments in it)", who = .Own_Session},
+	{type = "pi_tab_close", args = "tab_id", does = "close an owned peer pi tab (refused if the user typed or prompted in it, or has pending comments in it)", who = .Own_Session},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

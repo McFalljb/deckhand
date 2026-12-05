@@ -55,6 +55,8 @@ test("peer-pi helpers: command builders, result formatting, slash validation, an
 	assert.equal(opened.details.tabId, 12);
 	assert.equal(opened.details.sessionId, 5);
 	assert.match(opened.text, /peer Pi tab 12/);
+	assert.match(opened.text, /idle, waits on the user, errors, or stops/);
+	assert.doesNotMatch(opened.text, /adopted/);
 
 	const status = peerStatusResult({ data: { tab_id: 12, session_id: 5, state: "working", agent: "working", ready: true, waiting: false, question: false, blockers: [] } });
 	assert.equal(status.details.state, "working");
@@ -207,6 +209,9 @@ async function withMockDeckhand(opts: { peerTab?: boolean; controlToken?: boolea
 test("bridge: regular project pi tab registers pi_tab_* tools, drives them, handles expand slash prompts and pi.peer_event wakeups", async () => {
 	await withMockDeckhand({}, async ({ tools, sentUser, sentMessages, pushFromCore, waitWire }) => {
 		assert.deepEqual([...tools.keys()].sort(), ["pi_tab_close", "pi_tab_open", "pi_tab_send", "pi_tab_status"]);
+		assert.doesNotMatch(tools.get("pi_tab_open").description, /adopted/);
+		assert.match(tools.get("pi_tab_close").description, /typed or prompted/);
+		assert.doesNotMatch(tools.get("pi_tab_close").description, /adopted/);
 
 		const opened = await tools.get("pi_tab_open").execute("c1", { cwd: "/proj/arm-a", title: "arm-a", prompt: "/autoresearch go" });
 		assert.equal(opened.details.tabId, 99);

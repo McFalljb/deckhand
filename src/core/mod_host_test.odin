@@ -466,11 +466,20 @@ mod_revert_shared_host_keeps_revoked :: proc(t: ^testing.T) {
 	testing.expect(t, has_b_after, "healthy sibling mod in shared host must keep running")
 }
 
+@(private = "package")
+mod_test_require_host_bin :: proc(t: ^testing.T) -> (string, bool) {
+	bin := "build/deckhand-mod-host"
+	if !os.is_file(bin) {
+		testing.expect(t, false, "build/deckhand-mod-host is missing: run ./build.sh test")
+		return "", false
+	}
+	return bin, true
+}
+
 @(test)
 mod_host_e2e_real_binary_roundtrip :: proc(t: ^testing.T) {
-	// Only run if build/deckhand-mod-host has been compiled (skip cleanly if absent)
-	bin := "build/deckhand-mod-host"
-	if !os.is_file(bin) do return
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
 
 	dir := mod_test_setup("e2e", no_spawn = false)
 	defer {
@@ -578,14 +587,11 @@ mod_reload_all_keeps_holds_and_syntax_error_keeps_approved :: proc(t: ^testing.T
 	testing.expect_value(t, mod_host.mods["hold_dis"].hold, Mod_Hold.Disabled)
 	testing.expect_value(t, mod_host.mods["hold_blm"].hold, Mod_Hold.Blamed)
 
-	// Corrupt good_mod/init.lua with invalid Lua syntax (if host binary is built, test real syntax check; also test invalid toml)
-	bin := "build/deckhand-mod-host"
-	if os.is_file(bin) {
-		mod_host_set_bin_override(bin)
-		_ = os.write_entire_file(fmt.tprintf("%s/mods/good_mod/init.lua", dir), transmute([]u8)string("local broken = (\n"))
-	} else {
-		_ = os.write_entire_file(fmt.tprintf("%s/mods/good_mod/mod.toml", dir), transmute([]u8)string("broken toml"))
-	}
+	// Corrupt good_mod/init.lua with invalid Lua syntax to exercise real syntax checking
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
+	mod_host_set_bin_override(bin)
+	_ = os.write_entire_file(fmt.tprintf("%s/mods/good_mod/init.lua", dir), transmute([]u8)string("local broken = (\n"))
 
 	// Reload All MUST keep both holds AND keep good_mod's approved snapshot intact and runnable!
 	r_all := run_command(Mod_Reload{}, {kind = .UI})
@@ -764,8 +770,8 @@ mod_corrupt_state_file_quarantined_and_fails_closed :: proc(t: ^testing.T) {
 
 @(test)
 mod_host_e2e_crash_error_reset_and_subscribe_replay_buffer :: proc(t: ^testing.T) {
-	bin := "build/deckhand-mod-host"
-	if !os.is_file(bin) do return
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
 
 	// Part A: verify report_ok_pending starts true on a freshly started host so a successful
 	// handler resets prior crash-induced error_count to 0!
@@ -928,8 +934,8 @@ deck.action({
 // and MUST be dispatched without waiting for another socket wake-up in poll().
 @(test)
 mod_host_drains_buffered_event_after_reply_without_wakeup :: proc(t: ^testing.T) {
-	bin := "build/deckhand-mod-host"
-	if !os.is_file(bin) do return
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
 
 	sock_dir := mod_test_tmp_dir("bufdrain")
 	defer os.remove_all(sock_dir)

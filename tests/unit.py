@@ -143,6 +143,14 @@ def main():
                 script = f"scripts/build-{lib}.sh"
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")
+            mod_host_tmp = "build/.deckhand-mod-host.new"
+            mod_host_cmd = ["odin", "build", "tools/deckhand-mod-host", "-out:" + mod_host_tmp, "-o:speed"]
+            if sys.platform == "darwin":
+                mod_host_cmd.append("-minimum-os-version:14.0")
+            if subprocess.run(mod_host_cmd).returncode != 0:
+                sys.exit("unit.py: the test build failed: build/deckhand-mod-host")
+            os.replace(mod_host_tmp, "build/deckhand-mod-host")
+            built.append("build/deckhand-mod-host")
         for pkg, binary, _ in packages():
             if subprocess.run(build_cmd(pkg, binary)).returncode != 0:
                 sys.exit(f"unit.py: the test build failed: {binary}")

@@ -264,12 +264,18 @@ if [ $WITH_CEF = 1 ]; then
   # build/deckhand (the wrapper, or a bare binary from a DECKHAND_NO_CEF build) stays until
   # bundle-app.sh rewrites it: a failed compile leaves the last working command in place
 fi
+# supervised sandboxed Lua mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
+build_mod_host() {
+  rm -f build/.deckhand-mod-host.new
+  odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
+  mv -f build/.deckhand-mod-host.new build/deckhand-mod-host
+}
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
 # (build/claude-code; bundle-app.sh copies both into the app)
 build_claude() {
   odin build tools/deckhand-cli -out:build/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
-  odin build tools/deckhand-mod-host -out:build/deckhand-mod-host $OPT -minimum-os-version:$MACOS_MIN
+  build_mod_host
   rm -rf build/claude-code build/copilot
   cp -R integrations/claude-code build/claude-code
   cp -R integrations/copilot build/copilot
@@ -427,11 +433,12 @@ case "$MODE" in
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
     mkdir -p build/test
     test_count=0 test_pids=
-    # The test-mode unit binaries do not need the optimized shipping core/CLI or plugin copies.
+    # The test-mode unit binaries need a fresh build/deckhand-mod-host, not the shipping core/CLI or plugin copies.
     # Keep the timing group and ordinary test processes away from the concurrent build jobs.
     shard=${2:-1/1}
     case "$shard" in 1/1|1/2|2/2) ;; *) echo "build.sh test: expected shard 1/2 or 2/2" >&2; exit 2 ;; esac
     test_start unit-build python3 tests/unit.py --build-only
+    test_start mod-host build_mod_host
     if [ "$shard" != 2/2 ]; then
       test_start javascript scripts/test-js.sh
       test_start guards test_guards

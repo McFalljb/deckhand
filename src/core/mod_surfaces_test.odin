@@ -543,8 +543,8 @@ mod_dogfood_examples_parse_and_validate :: proc(t: ^testing.T) {
 
 @(test)
 mod_dogfood_e2e_real_host_finished_and_bell :: proc(t: ^testing.T) {
-	bin := "build/deckhand-mod-host"
-	if !os.is_file(bin) do return
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
 
 	_ = mod_surf_setup("dogfood", no_spawn = false)
 	defer {

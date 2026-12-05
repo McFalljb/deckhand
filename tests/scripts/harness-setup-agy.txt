@@ -26,9 +26,10 @@ assert_state pending_confirmations.0.summary Install agy, Google's Antigravity C
 shot harness-setup/agy-confirm-dark
 clickid confirm_yes
 eventually 30000
-assert_toast agy 1.5.18 is at ~/.local/bin/agy
+assert_toast agy 1.5.25 is at ~/.local/bin/agy
 eventually
 assert_not_drawn Install agy…
-assert_drawn 1.5.18
+assert_not_drawn Update agy…
+assert_drawn 1.5.25
 shot harness-setup/agy-installed-dark
 quit

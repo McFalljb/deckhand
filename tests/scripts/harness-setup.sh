@@ -102,12 +102,12 @@ case "$(uname -m)" in
   *) AP=darwin_amd64 AF=darwin-x64 AT=cli_mac_x64.tar.gz ;;
 esac
 AR="$W/agy-release"
-mkdir -p "$AR/src" "$AR/manifests" "$AR/antigravity-cli/1.5.18-123/$AF"
+mkdir -p "$AR/src" "$AR/manifests" "$AR/antigravity-cli/1.5.25-123/$AF"
 printf '#!/bin/sh\necho "fixture agy (tests): never run" >&2\nexit 1\n' > "$AR/src/antigravity"
 chmod 755 "$AR/src/antigravity"
-COPYFILE_DISABLE=1 /usr/bin/tar --no-mac-metadata --no-xattrs -czf "$AR/antigravity-cli/1.5.18-123/$AF/$AT" -C "$AR/src" antigravity
-SUM=$(/usr/bin/shasum -a 512 "$AR/antigravity-cli/1.5.18-123/$AF/$AT" | cut -d' ' -f1)
-printf '{"version":"1.5.18","url":"file://%s/antigravity-cli/1.5.18-123/%s/%s","sha512":"%s"}\n' "$AR" "$AF" "$AT" "$SUM" > "$AR/manifests/$AP.json"
+COPYFILE_DISABLE=1 /usr/bin/tar --no-mac-metadata --no-xattrs -czf "$AR/antigravity-cli/1.5.25-123/$AF/$AT" -C "$AR/src" antigravity
+SUM=$(/usr/bin/shasum -a 512 "$AR/antigravity-cli/1.5.25-123/$AF/$AT" | cut -d' ' -f1)
+printf '{"version":"1.5.25","url":"file://%s/antigravity-cli/1.5.25-123/%s/%s","sha512":"%s"}\n' "$AR" "$AF" "$AT" "$SUM" > "$AR/manifests/$AP.json"
 for name in agy-refused agy; do
   H="$W/home-$name"
   fake_pi "$H" "$H/.pi/agent/lib/node_modules/@earendil-works/pi-coding-agent" 1.5.0
@@ -123,7 +123,7 @@ H6="$W/home-agy"
 run agy "$H6" DECKHAND_TEST_AGY_RELEASE="file://$AR/" DECKHAND_TEST_AGY_BIN_DIR="$H6/.local/bin" DECKHAND_TEST_AGY_SIGNED=1
 chk "agy: installed, the fixture's bytes, 0755" 'cmp -s "$H6/.local/bin/agy" "$AR/src/antigravity" && [ -x "$H6/.local/bin/agy" ] && [ "$(stat -f %Lp "$H6/.local/bin/agy")" = 755 ]'
 chk "agy: nothing else in ~/.local/bin (no private folder left)" '[ "$(ls -A "$H6/.local/bin")" = agy ]'
-chk "agy: agy-seen.json as the extension writes it" 'grep -qF "{\"path\":\"$H6/.local/bin/agy\",\"size\":$(stat -f %z "$H6/.local/bin/agy"),\"mtime\":$(stat -f %m "$H6/.local/bin/agy"),\"version\":\"1.5.18\"}" "$W/data-agy/antigravity/agy-seen.json" && [ "$(stat -f %Lp "$W/data-agy/antigravity/agy-seen.json")" = 600 ]'
+chk "agy: agy-seen.json as the extension writes it" 'grep -qF "{\"path\":\"$H6/.local/bin/agy\",\"size\":$(stat -f %z "$H6/.local/bin/agy"),\"mtime\":$(stat -f %m "$H6/.local/bin/agy"),\"version\":\"1.5.25\"}" "$W/data-agy/antigravity/agy-seen.json" && [ "$(stat -f %Lp "$W/data-agy/antigravity/agy-seen.json")" = 600 ]'
 chk "agy: accounts.json untouched" 'grep -qF "\"agyPath\":\"$H6/.local/bin/agy\"" "$W/data-agy/antigravity/accounts.json"'
 chk "agy: never run" '! grep -qs "fixture agy (tests): never run" "$W/run-agy.log" "$W/run-agy-refused.log"'
 

@@ -767,3 +767,198 @@ test_bulk_adopt_identical_harnesses_and_trust_all_edge_cases :: proc(t: ^testing
 	tr_arr := ta["trusted"].(json.Array)
 	testing.expect_value(t, cba_str(tr_arr[0].(json.Object), "name"), "dirty-sk")
 }
+
+@(test)
+test_customization_single_item_adopt_skips_unrelated_projects :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "cust_single_skip_proj")
+	defer ir_env_end(&env)
+
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.pi/agent/skills", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.agents/skills/tdd", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.gemini", fake_home))
+
+	// Home native instructions + alias symlinks
+	pi_agents := fmt.tprintf("%s/.pi/agent/AGENTS.md", fake_home)
+	claude_md := fmt.tprintf("%s/.claude/CLAUDE.md", fake_home)
+	gem_agents := fmt.tprintf("%s/.gemini/AGENTS.md", fake_home)
+	_ = os.write_entire_file(pi_agents, transmute([]u8)string("# Home rules\n- Keep builds fast.\n"))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(pi_agents, context.temp_allocator), strings.clone_to_cstring(claude_md, context.temp_allocator)) == .OK, "claude symlink")
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(pi_agents, context.temp_allocator), strings.clone_to_cstring(gem_agents, context.temp_allocator)) == .OK, "gemini symlink")
+
+	// Home native skill + alias symlink
+	agents_tdd := fmt.tprintf("%s/.agents/skills/tdd", fake_home)
+	pi_tdd := fmt.tprintf("%s/.pi/agent/skills/tdd", fake_home)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", agents_tdd),
+		transmute([]u8)string("---\nname: tdd\ndescription: Test driven workflow\n---\n\n1. Write failing test.\n"),
+	)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(agents_tdd, context.temp_allocator), strings.clone_to_cstring(pi_tdd, context.temp_allocator)) == .OK, "pi skill symlink")
+
+	// Matching registered project + unrelated registered project (both with Copilot instructions & skills)
+	match_proj := fmt.tprintf("%s/proj-match", env.root)
+	other_proj := fmt.tprintf("%s/proj-match-other", env.root) // intentionally shares string prefix to test path boundary!
+	_ = os.make_directory_all(fmt.tprintf("%s/.github/skills/repo-skill", match_proj))
+	_ = os.make_directory_all(fmt.tprintf("%s/.github/skills/other-skill", other_proj))
+
+	match_copilot_inst := fmt.tprintf("%s/.github/copilot-instructions.md", match_proj)
+	other_copilot_inst := fmt.tprintf("%s/.github/copilot-instructions.md", other_proj)
+	_ = os.write_entire_file(match_copilot_inst, transmute([]u8)string("# Match repo copilot instructions\n"))
+	_ = os.write_entire_file(other_copilot_inst, transmute([]u8)string("# Other repo copilot instructions\n"))
+
+	match_copilot_skill := fmt.tprintf("%s/.github/skills/repo-skill", match_proj)
+	other_copilot_skill := fmt.tprintf("%s/.github/skills/other-skill", other_proj)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", match_copilot_skill),
+		transmute([]u8)string("---\nname: repo-skill\ndescription: Repo copilot skill\n---\n\nUse repo conventions.\n"),
+	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", other_copilot_skill),
+		transmute([]u8)string("---\nname: other-skill\ndescription: Other repo skill\n---\n\nOther conventions.\n"),
+	)
+
+	prev_home := customization_home_override
+	customization_home_override = fake_home
+	defer customization_home_override = prev_home
+
+	// Populate state.projects with match_proj, other_proj, and 60 unrelated projects.
+	saved_projects := state.projects
+	test_projects := make([dynamic]Project, 0, 64, context.temp_allocator)
+	append(&test_projects, Project{id = 1, name = "MatchProj", cwd = match_proj})
+	append(&test_projects, Project{id = 2, name = "OtherProj", cwd = other_proj})
+	for i in 0 ..< 60 {
+		append(&test_projects, Project{id = u64(10 + i), name = fmt.tprintf("Unrelated%d", i), cwd = fmt.tprintf("%s/unrelated-%d", env.root, i)})
+	}
+	state.projects = test_projects
+	defer state.projects = saved_projects
+
+	// 1. Targeted native instruction discovery for a home file skips ALL registered projects
+	//    while preserving home alias symlinks.
+	home_insts := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = pi_agents)
+	saw_pi_home := false
+	for nf in home_insts {
+		if nf.source_path == pi_agents {
+			saw_pi_home = true
+			testing.expect_value(t, len(nf.linked_paths), 2)
+		}
+		testing.expect(t, nf.source_path != match_copilot_inst && nf.source_path != other_copilot_inst, "home adopt must skip unrelated projects")
+	}
+	testing.expect(t, saw_pi_home, "home pi AGENTS.md discovered")
+
+	// 2. Targeted native instruction discovery for match_proj finds ONLY match_proj (not prefix-similar other_proj).
+	proj_insts := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = match_copilot_inst)
+	saw_match_inst := false
+	for nf in proj_insts {
+		if nf.source_path == match_copilot_inst {
+			saw_match_inst = true
+			testing.expect_value(t, nf.harness, "copilot")
+			testing.expect_value(t, nf.account, "MatchProj")
+			testing.expect(t, nf.read_only, "project copilot instructions are read_only")
+			testing.expect(t, !nf.can_archive, "project copilot instructions cannot be archived")
+		}
+		testing.expect(t, nf.source_path != other_copilot_inst, "prefix-similar unrelated project must be skipped")
+	}
+	testing.expect(t, saw_match_inst, "matching project copilot instructions discovered")
+
+	// 3. Targeted native skill discovery for a home skill skips ALL projects while preserving alias symlinks.
+	home_skills := customization_discover_native_skills(context.temp_allocator, only_project_for_path = agents_tdd)
+	saw_home_tdd := false
+	for ns in home_skills {
+		if ns.source_path == agents_tdd {
+			saw_home_tdd = true
+			testing.expect_value(t, len(ns.linked_paths), 1)
+		}
+		testing.expect(t, ns.source_path != match_copilot_skill && ns.source_path != other_copilot_skill, "home skill adopt must skip unrelated projects")
+	}
+	testing.expect(t, saw_home_tdd, "home tdd skill discovered")
+
+	// 4. Targeted native skill discovery for match_proj finds ONLY match_proj's skill.
+	proj_skills := customization_discover_native_skills(context.temp_allocator, only_project_for_path = match_copilot_skill)
+	saw_match_skill := false
+	for ns in proj_skills {
+		if ns.source_path == match_copilot_skill {
+			saw_match_skill = true
+			testing.expect_value(t, ns.harness, "copilot")
+			testing.expect_value(t, ns.account, "MatchProj")
+			testing.expect(t, ns.read_only, "project copilot skill is read_only")
+			testing.expect(t, !ns.can_archive, "project copilot skill cannot be archived")
+		}
+		testing.expect(t, ns.source_path != other_copilot_skill, "prefix-similar unrelated project skill must be skipped")
+	}
+	testing.expect(t, saw_match_skill, "matching project copilot skill discovered")
+
+	// 5. End-to-end single-item Instructions_Adopt & Skill_Adopt classify both home sources (with
+	//    alias symlink cleanup) and matching-project Copilot sources (read_only, can_archive=false).
+	ui := Caller{kind = .UI}
+
+	// Home instruction adopt preview + execute with alias cleanup
+	dry_hi := cba_parse_data(t, run_command(Instructions_Adopt{source_path = pi_agents, target = "global"}, ui))
+	testing.expect_value(t, cba_str(dry_hi, "harness"), "pi")
+	testing.expect(t, cba_bool(dry_hi, "can_archive"), "home pi AGENTS.md archivable")
+	exec_hi := cba_parse_data(t, run_command(Instructions_Adopt{
+		source_path      = pi_agents,
+		target           = "global",
+		archive_source   = true,
+		cleanup_symlinks = true,
+		expected_digest  = cba_str(dry_hi, "digest"),
+	}, ui))
+	testing.expect(t, cba_bool(exec_hi, "archived"), "home pi AGENTS.md archived")
+	testing.expect(t, !memory_is_symlink_path(claude_md), "claude alias symlink cleaned up")
+	testing.expect(t, !memory_is_symlink_path(gem_agents), "gemini alias symlink cleaned up")
+
+	// Project Copilot instruction adopt preview (read_only, can_archive=false)
+	dry_ci := cba_parse_data(t, run_command(Instructions_Adopt{source_path = match_copilot_inst, target = "copilot"}, ui))
+	testing.expect_value(t, cba_str(dry_ci, "harness"), "copilot")
+	testing.expect_value(t, cba_str(dry_ci, "account"), "MatchProj")
+	testing.expect(t, !cba_bool(dry_ci, "can_archive"), "project copilot instructions must have can_archive=false")
+	refused_ci := run_command(Instructions_Adopt{
+		source_path     = match_copilot_inst,
+		target          = "copilot",
+		archive_source  = true,
+		expected_digest = cba_str(dry_ci, "digest"),
+	}, ui)
+	testing.expect(t, !refused_ci.ok, "archiving project copilot instructions must be refused")
+
+	// Home skill adopt preview + execute with alias cleanup
+	dry_hs := cba_parse_data(t, run_command(Skill_Adopt{source_path = agents_tdd}, ui))
+	testing.expect_value(t, cba_str(dry_hs, "harness"), "pi")
+	testing.expect(t, cba_bool(dry_hs, "can_archive"), "home tdd skill archivable")
+	exec_hs := cba_parse_data(t, run_command(Skill_Adopt{
+		source_path      = agents_tdd,
+		archive_source   = true,
+		cleanup_symlinks = true,
+		expected_digest  = cba_str(dry_hs, "digest"),
+	}, ui))
+	testing.expect(t, cba_bool(exec_hs, "archived"), "home tdd skill archived")
+	testing.expect(t, !memory_is_symlink_path(pi_tdd), "pi skill alias symlink cleaned up")
+
+	// Project Copilot skill adopt preview (read_only, can_archive=false)
+	dry_cs := cba_parse_data(t, run_command(Skill_Adopt{source_path = match_copilot_skill}, ui))
+	testing.expect_value(t, cba_str(dry_cs, "harness"), "copilot")
+	testing.expect_value(t, cba_str(dry_cs, "account"), "MatchProj")
+	testing.expect(t, !cba_bool(dry_cs, "can_archive"), "project copilot skill must have can_archive=false")
+	refused_cs := run_command(Skill_Adopt{
+		source_path     = match_copilot_skill,
+		archive_source  = true,
+		expected_digest = cba_str(dry_cs, "digest"),
+	}, ui)
+	testing.expect(t, !refused_cs.ok, "archiving project copilot skill must be refused")
+
+	// 6. Full discovery (Instructions_Get / Skills_Inventory) still discovers BOTH projects.
+	all_insts := customization_discover_native_instructions(context.temp_allocator)
+	found_m_i, found_o_i := false, false
+	for nf in all_insts {
+		if nf.source_path == match_copilot_inst do found_m_i = true
+		if nf.source_path == other_copilot_inst do found_o_i = true
+	}
+	testing.expect(t, found_m_i && found_o_i, "full instruction discovery still scans all projects")
+
+	all_skills := customization_discover_native_skills(context.temp_allocator)
+	found_m_s, found_o_s := false, false
+	for ns in all_skills {
+		if ns.source_path == match_copilot_skill do found_m_s = true
+		if ns.source_path == other_copilot_skill do found_o_s = true
+	}
+	testing.expect(t, found_m_s && found_o_s, "full skill discovery still scans all projects")
+}

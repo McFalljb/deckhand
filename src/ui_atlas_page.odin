@@ -621,7 +621,45 @@ Atlas_Overview_Data :: struct {
 }
 
 ATLAS_LOAD_TIMEOUT :: 15 * time.Second
+ATLAS_ACTION_TIMEOUT :: 30 * time.Second
 ATLAS_LOAD_HEADER_DELAY :: 150 * time.Millisecond
+
+Atlas_Inst_Adopt_Op :: enum u8 {
+	None,
+	Preview,
+	Confirm,
+}
+
+Atlas_Skill_Adopt_Op :: enum u8 {
+	None,
+	Single_Preview,
+	Single_Confirm,
+	Bulk_Preview,
+	Bulk_Confirm,
+}
+
+Atlas_Adopt_Restore_Req :: struct {
+	id:                   string, // heap
+	source_path:          string, // heap
+	dest_path:            string, // heap
+	remove_deckhand_copy: bool,
+	force_overwrite:      bool,
+	from_confirm:         bool,
+}
+
+Atlas_Skill_Scope_Req :: struct {
+	name:         string, // heap
+	label:        string, // heap
+	err_fallback: string, // heap
+}
+
+Atlas_Action_Poll_Status :: enum u8 {
+	Idle,
+	Pending,
+	Done,
+	Lost,
+	Timed_Out,
+}
 
 Atlas_Async_Load :: struct {
 	req_id:            string, // heap; non-empty while a separate-core request is in flight
@@ -786,6 +824,14 @@ Atlas_Page_State :: struct {
 	skill_filter:         Atlas_Skill_Filter,
 	skill_adopt:          Atlas_Skill_Adopt_State,
 	skills_adopt_all:     Atlas_Skills_Adopt_All_State,
+	skill_adopt_load:     Atlas_Async_Load,
+	skill_adopt_op:       Atlas_Skill_Adopt_Op,
+	skill_adopt_req_source: string, // heap
+	skill_adopt_req_slug:   string, // heap
+	skill_adopt_req_count:  int,
+	skills_trust_all_load:  Atlas_Async_Load,
+	skill_scope_load:     Atlas_Async_Load,
+	skill_scope_req:      Atlas_Skill_Scope_Req,
 	// Instructions cache (Instructions_Get)
 	inst_arena:           virtual.Arena,
 	inst_arena_init:      bool,
@@ -794,6 +840,10 @@ Atlas_Page_State :: struct {
 	inst_preview_open:    bool,
 	inst_preview_harness: int, // 0=pi, 1=claude, 2=codex
 	inst_adopt:           Atlas_Inst_Adopt_State,
+	inst_adopt_load:      Atlas_Async_Load,
+	inst_adopt_op:        Atlas_Inst_Adopt_Op,
+	inst_adopt_req_source: string, // heap
+	inst_adopt_req_target: string, // heap
 	// Adoption history cache (Adoption_List)
 	adopt_arena:          virtual.Arena,
 	adopt_arena_init:     bool,
@@ -801,6 +851,8 @@ Atlas_Page_State :: struct {
 	adopt_load:           Atlas_Async_Load,
 	adoptions:            [dynamic]Atlas_Adoption_Row,
 	adopt_confirm:        Atlas_Adoption_Confirm_State,
+	adopt_restore_load:   Atlas_Async_Load,
+	adopt_restore_req:    Atlas_Adopt_Restore_Req,
 	// Rules cache
 	rules_arena:          virtual.Arena,
 	rules_arena_init:     bool,
@@ -1083,6 +1135,12 @@ atlas_page_sync :: proc() {
 }
 
 atlas_page_close :: proc() {
+	if atlas_page.inst_adopt_op == .Preview {
+		atlas_inst_adopt_op_clear(abandon = true)
+	}
+	if atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview {
+		atlas_skill_adopt_op_clear(abandon = true)
+	}
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
 	}
@@ -1279,11 +1337,57 @@ atlas_adopt_confirm_set :: proc(id, source_path, dest_path: string, remove_copy,
 	}
 }
 
+atlas_inst_adopt_op_clear :: proc(abandon := false) {
+	atlas_load_drop(&atlas_page.inst_adopt_load, abandon = abandon)
+	atlas_load_set_err(&atlas_page.inst_adopt_load, "")
+	atlas_page.inst_adopt_op = .None
+	atlas_load_str_set(&atlas_page.inst_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.inst_adopt_req_target, "")
+}
+
+atlas_skill_adopt_op_clear :: proc(abandon := false) {
+	atlas_load_drop(&atlas_page.skill_adopt_load, abandon = abandon)
+	atlas_load_set_err(&atlas_page.skill_adopt_load, "")
+	atlas_page.skill_adopt_op = .None
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
+	atlas_page.skill_adopt_req_count = 0
+}
+
+atlas_adopt_restore_op_clear :: proc(abandon := false) {
+	atlas_load_drop(&atlas_page.adopt_restore_load, abandon = abandon)
+	atlas_load_set_err(&atlas_page.adopt_restore_load, "")
+	atlas_load_str_set(&atlas_page.adopt_restore_req.id, "")
+	atlas_load_str_set(&atlas_page.adopt_restore_req.source_path, "")
+	atlas_load_str_set(&atlas_page.adopt_restore_req.dest_path, "")
+	atlas_page.adopt_restore_req.remove_deckhand_copy = false
+	atlas_page.adopt_restore_req.force_overwrite = false
+	atlas_page.adopt_restore_req.from_confirm = false
+}
+
+atlas_skill_scope_op_clear :: proc(abandon := false) {
+	atlas_load_drop(&atlas_page.skill_scope_load, abandon = abandon)
+	atlas_load_set_err(&atlas_page.skill_scope_load, "")
+	atlas_load_str_set(&atlas_page.skill_scope_req.name, "")
+	atlas_load_str_set(&atlas_page.skill_scope_req.label, "")
+	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, "")
+}
+
 @(private = "file")
 atlas_after_file_tab_change :: proc() {
-	atlas_inst_adopt_clear()
-	atlas_skill_adopt_clear()
-	atlas_skills_adopt_all_clear()
+	if !(atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm) {
+		if atlas_page.inst_adopt_op == .Preview {
+			atlas_inst_adopt_op_clear(abandon = true)
+		}
+		atlas_inst_adopt_clear()
+	}
+	if !(atlas_page.skill_adopt_load.loading && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm)) {
+		if atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview {
+			atlas_skill_adopt_op_clear(abandon = true)
+		}
+		atlas_skill_adopt_clear()
+		atlas_skills_adopt_all_clear()
+	}
 	if atlas_page.tab == .Skills_Rules || atlas_page.prev_tab == .Skills_Rules {
 		atlas_instructions_refresh()
 		atlas_skills_refresh()
@@ -1394,8 +1498,9 @@ atlas_load_mark_mutated :: proc(l: ^Atlas_Async_Load) {
 @(private = "file")
 atlas_load_str_set :: proc(dst: ^string, val: string) {
 	heap := runtime.heap_allocator()
+	next := val != "" ? strings.clone(val, heap) : ""
 	delete(dst^, heap)
-	dst^ = val != "" ? strings.clone(val, heap) : ""
+	dst^ = next
 }
 
 @(private = "file")
@@ -1504,6 +1609,69 @@ atlas_load_poll :: proc(l: ^Atlas_Async_Load, apply: proc(core.Result), retry: p
 	return false
 }
 
+// Dispatches a one-shot user-triggered action (adopt preview/confirm, trust-all, restore, scope):
+// - In-process or unattached (tests): runs synchronously via client_run and returns ready=true.
+// - Separate core (client.sock != nil): sends non-blocking via client_send_raw (zero CLIENT_WAIT stall)
+//   so slow previews/mutations never time out at 250 ms; atlas_page_tick completes the action when its reply arrives.
+@(private = "file")
+atlas_action_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command) -> (r: core.Result, ready: bool, err: string) {
+	if !client.attached || client.sock == nil {
+		l.dirty = false
+		atlas_load_drop(l)
+		atlas_load_set_err(l, "")
+		return client_run(cmd), true, ""
+	}
+	if client_lost_refuse(note = false) {
+		l.dirty = false
+		atlas_load_drop(l, abandon = false)
+		atlas_load_set_err(l, LOST_NOTE)
+		app.redraw = true
+		return {}, false, LOST_NOTE
+	}
+	l.dirty = false
+	atlas_load_drop(l)
+	atlas_load_set_err(l, "")
+	client_facts()
+	id := client_next_id()
+	if !client_send_raw(core.window_msg_command(cmd, id)) {
+		msg := "Could not reach Deckhand's background core"
+		atlas_load_set_err(l, msg)
+		app.redraw = true
+		return {}, false, msg
+	}
+	l.req_id = strings.clone(id, runtime.heap_allocator())
+	l.sent_at = time.tick_now()
+	l.sock = rawptr(client.sock)
+	l.loading = true
+	l.header_shown = false
+	app.redraw = true
+	return {}, false, ""
+}
+
+@(private = "file")
+atlas_action_poll :: proc(l: ^Atlas_Async_Load, timeout := ATLAS_ACTION_TIMEOUT) -> (status: Atlas_Action_Poll_Status, r: core.Result) {
+	if l.req_id == "" do return .Idle, {}
+	if l.req_id in client.results {
+		res := client_take_result(l.req_id)
+		l.dirty = false
+		atlas_load_drop(l, taken = true)
+		return .Done, res
+	}
+	if rawptr(client.sock) != l.sock || (client.sock != nil && client.lost) {
+		l.dirty = false
+		atlas_load_drop(l, abandon = false)
+		atlas_load_set_err(l, LOST_NOTE)
+		return .Lost, {}
+	}
+	if time.tick_since(l.sent_at) >= timeout {
+		l.dirty = false
+		atlas_load_drop(l, abandon = true)
+		atlas_load_set_err(l, "Timed out waiting for Deckhand's background core")
+		return .Timed_Out, {}
+	}
+	return .Pending, {}
+}
+
 // Per frame (main.odin) and at layout sync (atlas_page_sync): applies arrived separate-core
 // replies (or records link-loss/timeout errors) without blocking the UI thread.
 atlas_page_tick :: proc() -> bool {
@@ -1521,6 +1689,11 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_load_poll(&atlas_page.pol_load, atlas_policies_apply, atlas_policies_refresh) do changed = true
 	if atlas_load_poll(&atlas_page.rules_load, atlas_rules_apply, atlas_rules_refresh) do changed = true
 	if atlas_load_poll(&atlas_page.led_load, atlas_ledger_apply, atlas_ledger_refresh) do changed = true
+	if atlas_inst_adopt_poll() do changed = true
+	if atlas_skill_adopt_poll() do changed = true
+	if atlas_skills_trust_all_poll() do changed = true
+	if atlas_adopt_restore_poll() do changed = true
+	if atlas_skill_scope_poll() do changed = true
 	return changed && atlas_page_shown()
 }
 
@@ -3263,15 +3436,36 @@ atlas_adoptions_apply :: proc(r: core.Result) {
 
 atlas_inst_adopt_preview :: proc(source_path, target: string) {
 	if source_path == "" do return
+	if atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm do return
 	tgt := target != "" ? target : "global"
-	r := client_run(core.Instructions_Adopt{
+	atlas_page.inst_adopt_op = .Preview
+	atlas_load_str_set(&atlas_page.inst_adopt_req_source, source_path)
+	atlas_load_str_set(&atlas_page.inst_adopt_req_target, "")
+	r, ready, err := atlas_action_start(&atlas_page.inst_adopt_load, core.Instructions_Adopt{
 		source_path     = source_path,
 		target          = tgt,
 		archive_source  = false,
 		expected_digest = "",
 	})
+	if err != "" {
+		atlas_inst_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_inst_adopt_op_clear(abandon = false)
+		atlas_inst_adopt_preview_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_inst_adopt_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview adoption", err = true)
+		return
+	}
+	if r.pending || r.data == "" {
+		toast_show("Could not preview adoption — background core reply did not finish", err = true)
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -3280,7 +3474,10 @@ atlas_inst_adopt_preview :: proc(source_path, target: string) {
 		return
 	}
 	root, rok := v.(json.Object)
-	if !rok do return
+	if !rok {
+		toast_show("Could not parse adoption preview", err = true)
+		return
+	}
 	atlas_inst_adopt_clear()
 	can_arch := atlas_json_bool(root, "can_archive")
 	atlas_page.inst_adopt = {
@@ -3300,16 +3497,120 @@ atlas_inst_adopt_preview :: proc(source_path, target: string) {
 	app.redraw = true
 }
 
+atlas_inst_adopt_confirm :: proc() {
+	if !atlas_page.inst_adopt.active || atlas_page.inst_adopt_load.loading do return
+	ia := atlas_page.inst_adopt
+	mode_arg := ""
+	if ia.target != "global" {
+		cur_mode := "inherit"
+		for hh in atlas_page.instructions.harnesses {
+			if hh.harness == ia.target && hh.mode != "" {
+				cur_mode = hh.mode
+				break
+			}
+		}
+		if cur_mode == "inherit" {
+			mode_arg = "append"
+		}
+	}
+	arch := ia.can_archive && ia.archive_source
+	target := strings.clone(ia.target, context.temp_allocator)
+	atlas_page.inst_adopt_op = .Confirm
+	atlas_load_str_set(&atlas_page.inst_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.inst_adopt_req_target, target)
+	r, ready, err := atlas_action_start(&atlas_page.inst_adopt_load, core.Instructions_Adopt{
+		source_path      = ia.source_path,
+		target           = ia.target,
+		mode             = mode_arg,
+		archive_source   = arch,
+		cleanup_symlinks = arch,
+		expected_digest  = ia.digest,
+	})
+	if err != "" {
+		atlas_inst_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_inst_adopt_op_clear(abandon = false)
+		atlas_inst_adopt_confirm_apply(r, target)
+	}
+}
+
+@(private = "file")
+atlas_inst_adopt_confirm_apply :: proc(r: core.Result, target: string) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not adopt instructions", err = true)
+		return
+	}
+	if r.pending {
+		toast_show("Could not adopt instructions — background core reply did not finish", err = true)
+		return
+	}
+	toast_show(fmt.tprintf("Adopted instructions into %s", target))
+	atlas_inst_adopt_clear()
+	atlas_load_mark_mutated(&atlas_page.inst_load)
+	atlas_load_mark_mutated(&atlas_page.adopt_load)
+	atlas_refresh_all()
+}
+
+@(private = "file")
+atlas_inst_adopt_poll :: proc() -> bool {
+	status, r := atlas_action_poll(&atlas_page.inst_adopt_load)
+	if status == .Idle || status == .Pending do return false
+	op := atlas_page.inst_adopt_op
+	target := strings.clone(atlas_page.inst_adopt_req_target, context.temp_allocator)
+	atlas_page.inst_adopt_op = .None
+	atlas_load_str_set(&atlas_page.inst_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.inst_adopt_req_target, "")
+	switch status {
+	case .Done:
+		switch op {
+		case .Preview: atlas_inst_adopt_preview_apply(r)
+		case .Confirm: atlas_inst_adopt_confirm_apply(r, target)
+		case .None:
+		}
+	case .Lost:
+		toast_show(LOST_NOTE, err = true)
+	case .Timed_Out:
+		toast_show("Timed out waiting for Deckhand's background core", err = true)
+	case .Idle, .Pending:
+	}
+	return true
+}
+
 atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	if source_path == "" do return
-	r := client_run(core.Skill_Adopt{
+	if atlas_page.skill_adopt_load.loading && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do return
+	atlas_page.skill_adopt_op = .Single_Preview
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, source_path)
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
+	atlas_page.skill_adopt_req_count = 0
+	r, ready, err := atlas_action_start(&atlas_page.skill_adopt_load, core.Skill_Adopt{
 		source_path     = source_path,
 		name            = target_name,
 		archive_source  = false,
 		expected_digest = "",
 	})
+	if err != "" {
+		atlas_skill_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skill_adopt_op_clear(abandon = false)
+		atlas_skill_adopt_preview_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview skill adoption", err = true)
+		return
+	}
+	if r.pending || r.data == "" {
+		toast_show("Could not preview skill adoption — background core reply did not finish", err = true)
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -3318,7 +3619,10 @@ atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 		return
 	}
 	root, rok := v.(json.Object)
-	if !rok do return
+	if !rok {
+		toast_show("Could not parse skill adoption preview", err = true)
+		return
+	}
 	atlas_skill_adopt_clear()
 	atlas_skills_adopt_all_clear()
 	can_arch := atlas_json_bool(root, "can_archive")
@@ -3340,14 +3644,85 @@ atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	app.redraw = true
 }
 
+atlas_skill_adopt_confirm :: proc() {
+	if !atlas_page.skill_adopt.active || atlas_page.skill_adopt_load.loading do return
+	sa := atlas_page.skill_adopt
+	arch := sa.can_archive && sa.archive_source
+	slug := strings.clone(sa.slug, context.temp_allocator)
+	atlas_page.skill_adopt_op = .Single_Confirm
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, slug)
+	atlas_page.skill_adopt_req_count = 0
+	r, ready, err := atlas_action_start(&atlas_page.skill_adopt_load, core.Skill_Adopt{
+		source_path      = sa.source_path,
+		name             = sa.slug,
+		archive_source   = arch,
+		cleanup_symlinks = arch,
+		expected_digest  = sa.digest,
+	})
+	if err != "" {
+		atlas_skill_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skill_adopt_op_clear(abandon = false)
+		atlas_skill_adopt_confirm_apply(r, slug)
+	}
+}
+
+@(private = "file")
+atlas_skill_adopt_confirm_apply :: proc(r: core.Result, slug: string) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not adopt skill", err = true)
+		return
+	}
+	if r.pending {
+		toast_show("Could not adopt skill — background core reply did not finish", err = true)
+		return
+	}
+	toast_show(fmt.tprintf("Adopted skill %s into Deckhand", slug))
+	atlas_skill_adopt_clear()
+	atlas_skills_adopt_all_clear()
+	atlas_load_mark_mutated(&atlas_page.skills_load)
+	atlas_load_mark_mutated(&atlas_page.adopt_load)
+	atlas_refresh_all()
+}
+
 atlas_skills_adopt_all_preview :: proc() {
-	r := client_run(core.Skills_Adopt_All{
+	if atlas_page.skill_adopt_load.loading {
+		if atlas_page.skill_adopt_op == .Bulk_Preview || atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm {
+			return
+		}
+	}
+	atlas_page.skill_adopt_op = .Bulk_Preview
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
+	atlas_page.skill_adopt_req_count = 0
+	r, ready, err := atlas_action_start(&atlas_page.skill_adopt_load, core.Skills_Adopt_All{
 		archive_source   = false,
 		cleanup_symlinks = false,
 		expected_digest  = "",
 	})
+	if err != "" {
+		atlas_skill_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skill_adopt_op_clear(abandon = false)
+		atlas_skills_adopt_all_preview_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_skills_adopt_all_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview bulk skill adoption", err = true)
+		return
+	}
+	if r.pending || r.data == "" {
+		toast_show("Could not preview bulk skill adoption — background core reply did not finish", err = true)
 		return
 	}
 	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -3356,7 +3731,10 @@ atlas_skills_adopt_all_preview :: proc() {
 		return
 	}
 	root, rok := v.(json.Object)
-	if !rok do return
+	if !rok {
+		toast_show("Could not parse bulk adoption preview", err = true)
+		return
+	}
 	cnt := atlas_json_int(root, "count")
 	if cnt <= 0 {
 		toast_show("No adoptable native skills found")
@@ -3379,24 +3757,48 @@ atlas_skills_adopt_all_preview :: proc() {
 }
 
 atlas_skills_adopt_all_confirm :: proc() {
-	if !atlas_page.skills_adopt_all.active do return
+	if !atlas_page.skills_adopt_all.active || atlas_page.skill_adopt_load.loading do return
 	ba := atlas_page.skills_adopt_all
-	r := client_run(core.Skills_Adopt_All{
+	expected_count := ba.count
+	atlas_page.skill_adopt_op = .Bulk_Confirm
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
+	atlas_page.skill_adopt_req_count = expected_count
+	r, ready, err := atlas_action_start(&atlas_page.skill_adopt_load, core.Skills_Adopt_All{
 		archive_source   = ba.archive_source,
 		cleanup_symlinks = ba.archive_source,
 		expected_digest  = ba.digest,
 	})
+	if err != "" {
+		atlas_skill_adopt_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skill_adopt_op_clear(abandon = false)
+		atlas_skills_adopt_all_confirm_apply(r, expected_count)
+	}
+}
+
+@(private = "file")
+atlas_skills_adopt_all_confirm_apply :: proc(r: core.Result, expected_count: int) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not bulk adopt skills", err = true)
 		return
 	}
-	adopted_n := ba.count
+	if r.pending {
+		toast_show("Could not bulk adopt skills — background core reply did not finish", err = true)
+		return
+	}
+	adopted_n := expected_count
 	failed_n := 0
-	if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			adopted_n = atlas_json_int(root, "adopted_count")
-			if fa, fok := root["failed"].(json.Array); fok {
-				failed_n = len(fa)
+	if r.data != "" {
+		if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				adopted_n = atlas_json_int(root, "adopted_count")
+				if fa, fok := root["failed"].(json.Array); fok {
+					failed_n = len(fa)
+				}
 			}
 		}
 	}
@@ -3410,25 +3812,74 @@ atlas_skills_adopt_all_confirm :: proc() {
 		toast_show(fmt.tprintf("Adopted %d native skill(s) into Deckhand", adopted_n))
 	}
 	atlas_skills_adopt_all_clear()
+	atlas_load_mark_mutated(&atlas_page.skills_load)
+	atlas_load_mark_mutated(&atlas_page.adopt_load)
 	atlas_refresh_all()
 }
 
+@(private = "file")
+atlas_skill_adopt_poll :: proc() -> bool {
+	status, r := atlas_action_poll(&atlas_page.skill_adopt_load)
+	if status == .Idle || status == .Pending do return false
+	op := atlas_page.skill_adopt_op
+	slug := strings.clone(atlas_page.skill_adopt_req_slug, context.temp_allocator)
+	expected_count := atlas_page.skill_adopt_req_count
+	atlas_page.skill_adopt_op = .None
+	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
+	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
+	atlas_page.skill_adopt_req_count = 0
+	switch status {
+	case .Done:
+		switch op {
+		case .Single_Preview: atlas_skill_adopt_preview_apply(r)
+		case .Single_Confirm: atlas_skill_adopt_confirm_apply(r, slug)
+		case .Bulk_Preview:   atlas_skills_adopt_all_preview_apply(r)
+		case .Bulk_Confirm:   atlas_skills_adopt_all_confirm_apply(r, expected_count)
+		case .None:
+		}
+	case .Lost:
+		toast_show(LOST_NOTE, err = true)
+	case .Timed_Out:
+		toast_show("Timed out waiting for Deckhand's background core", err = true)
+	case .Idle, .Pending:
+	}
+	return true
+}
+
 atlas_skills_trust_all_run :: proc() {
-	r := client_run(core.Skills_Trust_All{})
+	if atlas_page.skills_trust_all_load.loading do return
+	r, ready, err := atlas_action_start(&atlas_page.skills_trust_all_load, core.Skills_Trust_All{})
+	if err != "" {
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skills_trust_all_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_skills_trust_all_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+		return
+	}
+	if r.pending {
+		toast_show("Could not sync skill files — background core reply did not finish", err = true)
 		return
 	}
 	trusted_n := 0
 	failed_n := 0
 	parsed := false
-	if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			trusted_n = atlas_json_int(root, "trusted_count")
-			if fa, fok := root["failed"].(json.Array); fok {
-				failed_n = len(fa)
+	if r.data != "" {
+		if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8); jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				trusted_n = atlas_json_int(root, "trusted_count")
+				if fa, fok := root["failed"].(json.Array); fok {
+					failed_n = len(fa)
+				}
+				parsed = true
 			}
-			parsed = true
 		}
 	}
 	if failed_n > 0 {
@@ -3444,7 +3895,107 @@ atlas_skills_trust_all_run :: proc() {
 	} else {
 		toast_show("Synced updated skill files")
 	}
+	atlas_load_mark_mutated(&atlas_page.skills_load)
 	atlas_skills_refresh()
+}
+
+@(private = "file")
+atlas_skills_trust_all_poll :: proc() -> bool {
+	status, r := atlas_action_poll(&atlas_page.skills_trust_all_load)
+	if status == .Idle || status == .Pending do return false
+	switch status {
+	case .Done:
+		atlas_skills_trust_all_apply(r)
+	case .Lost:
+		toast_show(LOST_NOTE, err = true)
+	case .Timed_Out:
+		toast_show("Timed out waiting for Deckhand's background core", err = true)
+	case .Idle, .Pending:
+	}
+	return true
+}
+
+@(private = "file")
+atlas_adoption_restore_start :: proc(id, source_path, dest_path: string, remove_copy, force_overwrite, from_confirm: bool) {
+	if id == "" || atlas_page.adopt_restore_load.loading do return
+	id_t := strings.clone(id, context.temp_allocator)
+	src_t := strings.clone(source_path, context.temp_allocator)
+	dst_t := strings.clone(dest_path, context.temp_allocator)
+	atlas_load_str_set(&atlas_page.adopt_restore_req.id, id_t)
+	atlas_load_str_set(&atlas_page.adopt_restore_req.source_path, src_t)
+	atlas_load_str_set(&atlas_page.adopt_restore_req.dest_path, dst_t)
+	atlas_page.adopt_restore_req.remove_deckhand_copy = remove_copy
+	atlas_page.adopt_restore_req.force_overwrite = force_overwrite
+	atlas_page.adopt_restore_req.from_confirm = from_confirm
+	r, ready, err := atlas_action_start(&atlas_page.adopt_restore_load, core.Adoption_Restore{
+		id                   = id_t,
+		remove_deckhand_copy = remove_copy,
+		force_overwrite      = force_overwrite,
+	})
+	if err != "" {
+		atlas_adopt_restore_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_adopt_restore_op_clear(abandon = false)
+		atlas_adoption_restore_apply(r, id_t, src_t, dst_t, remove_copy, force_overwrite, from_confirm)
+	}
+}
+
+@(private = "file")
+atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path: string, remove_copy, force_overwrite, from_confirm: bool) {
+	if r.ok {
+		if r.pending {
+			toast_show("Could not restore adopted item — background core reply did not finish", err = true)
+			return
+		}
+		base := filepath.base(source_path)
+		msg := remove_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : fmt.tprintf("Restored original %s", base)
+		if from_confirm do atlas_adopt_confirm_clear()
+		toast_show(msg)
+		atlas_load_mark_mutated(&atlas_page.adopt_load)
+		atlas_load_mark_mutated(&atlas_page.inst_load)
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		atlas_refresh_all()
+	} else if !force_overwrite && strings.contains(r.error, "already exists at source_path") {
+		if from_confirm && atlas_page.adopt_confirm.active && atlas_page.adopt_confirm.id == id {
+			atlas_page.adopt_confirm.force_overwrite = true
+		} else {
+			atlas_adopt_confirm_set(id, source_path, dest_path, remove_copy = remove_copy, force_overwrite = true)
+		}
+		app.redraw = true
+	} else {
+		toast_show(r.error != "" ? r.error : "Could not restore adopted item", err = true)
+	}
+}
+
+@(private = "file")
+atlas_adopt_restore_poll :: proc() -> bool {
+	status, r := atlas_action_poll(&atlas_page.adopt_restore_load)
+	if status == .Idle || status == .Pending do return false
+	id := strings.clone(atlas_page.adopt_restore_req.id, context.temp_allocator)
+	src := strings.clone(atlas_page.adopt_restore_req.source_path, context.temp_allocator)
+	dst := strings.clone(atlas_page.adopt_restore_req.dest_path, context.temp_allocator)
+	rm := atlas_page.adopt_restore_req.remove_deckhand_copy
+	force_ow := atlas_page.adopt_restore_req.force_overwrite
+	from_conf := atlas_page.adopt_restore_req.from_confirm
+	atlas_load_str_set(&atlas_page.adopt_restore_req.id, "")
+	atlas_load_str_set(&atlas_page.adopt_restore_req.source_path, "")
+	atlas_load_str_set(&atlas_page.adopt_restore_req.dest_path, "")
+	atlas_page.adopt_restore_req.remove_deckhand_copy = false
+	atlas_page.adopt_restore_req.force_overwrite = false
+	atlas_page.adopt_restore_req.from_confirm = false
+	switch status {
+	case .Done:
+		atlas_adoption_restore_apply(r, id, src, dst, rm, force_ow, from_conf)
+	case .Lost:
+		toast_show(LOST_NOTE, err = true)
+	case .Timed_Out:
+		toast_show("Timed out waiting for Deckhand's background core", err = true)
+	case .Idle, .Pending:
+	}
+	return true
 }
 
 atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: bool) {
@@ -3523,8 +4074,65 @@ atlas_skill_has_harness :: proc(scope_harnesses, h: string) -> bool {
 	return false
 }
 
+@(private = "file")
+atlas_skill_scope_start :: proc(cmd: core.Skill_Set_Scope, name, label, err_fallback: string) {
+	if atlas_page.skill_scope_load.loading do return
+	name_t := strings.clone(name, context.temp_allocator)
+	lbl_t := strings.clone(label, context.temp_allocator)
+	err_t := strings.clone(err_fallback, context.temp_allocator)
+	atlas_load_str_set(&atlas_page.skill_scope_req.name, name_t)
+	atlas_load_str_set(&atlas_page.skill_scope_req.label, lbl_t)
+	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, err_t)
+	r, ready, err := atlas_action_start(&atlas_page.skill_scope_load, cmd)
+	if err != "" {
+		atlas_skill_scope_op_clear(abandon = false)
+		toast_show(err, err = true)
+		return
+	}
+	if ready {
+		atlas_skill_scope_op_clear(abandon = false)
+		atlas_skill_scope_apply(r, name_t, lbl_t, err_t)
+	}
+}
+
+@(private = "file")
+atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: string) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : err_fallback, err = true)
+	} else if r.pending {
+		toast_show(fmt.tprintf("%s — background core reply did not finish", err_fallback), err = true)
+	} else {
+		toast_show(fmt.tprintf("%s → %s", name, label))
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+	}
+	atlas_skills_refresh()
+}
+
+@(private = "file")
+atlas_skill_scope_poll :: proc() -> bool {
+	status, r := atlas_action_poll(&atlas_page.skill_scope_load)
+	if status == .Idle || status == .Pending do return false
+	name := strings.clone(atlas_page.skill_scope_req.name, context.temp_allocator)
+	lbl := strings.clone(atlas_page.skill_scope_req.label, context.temp_allocator)
+	err_fb := strings.clone(atlas_page.skill_scope_req.err_fallback, context.temp_allocator)
+	atlas_load_str_set(&atlas_page.skill_scope_req.name, "")
+	atlas_load_str_set(&atlas_page.skill_scope_req.label, "")
+	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, "")
+	switch status {
+	case .Done:
+		atlas_skill_scope_apply(r, name, lbl, err_fb)
+	case .Lost:
+		toast_show(LOST_NOTE, err = true)
+	case .Timed_Out:
+		toast_show("Timed out waiting for Deckhand's background core", err = true)
+	case .Idle, .Pending:
+	}
+	return true
+}
+
 atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
 	// code: 0=All, 1=pi, 2=claude, 3=codex, 4=agy, 5=copilot
+	if atlas_page.skill_scope_load.loading do return
 	next_h := ""
 	if code == 0 {
 		next_h = ""
@@ -3555,22 +4163,17 @@ atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
 			}
 		}
 	}
-	r := client_run(core.Skill_Set_Scope{
+	lbl := next_h == "" ? "All harnesses" : next_h
+	atlas_skill_scope_start(core.Skill_Set_Scope{
 		name             = sk.name,
 		harnesses        = next_h,
 		expected_version = sk.version,
-	})
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not update skill harnesses", err = true)
-	} else {
-		lbl := next_h == "" ? "All harnesses" : next_h
-		toast_show(fmt.tprintf("%s → %s", sk.name, lbl))
-	}
-	atlas_skills_refresh()
+	}, sk.name, lbl, "Could not update skill harnesses")
 }
 
 @(private = "file")
 atlas_skill_toggle_scope :: proc(sk: Atlas_Skill_Row) {
+	if atlas_page.skill_scope_load.loading do return
 	proj := atlas_focused_project_root(context.temp_allocator)
 	next_proj := ""
 	if strings.trim_space(sk.scope_projects) == "" {
@@ -3579,18 +4182,12 @@ atlas_skill_toggle_scope :: proc(sk: Atlas_Skill_Row) {
 	} else {
 		next_proj = ""
 	}
-	r := client_run(core.Skill_Set_Scope{
+	lbl := next_proj == "" ? "Global (all projects)" : fmt.tprintf("Only: %s", filepath.base(next_proj))
+	atlas_skill_scope_start(core.Skill_Set_Scope{
 		name             = sk.name,
 		projects         = next_proj,
 		expected_version = sk.version,
-	})
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not update skill scope", err = true)
-	} else {
-		lbl := next_proj == "" ? "Global (all projects)" : fmt.tprintf("Only: %s", filepath.base(next_proj))
-		toast_show(fmt.tprintf("%s → %s", sk.name, lbl))
-	}
-	atlas_skills_refresh()
+	}, sk.name, lbl, "Could not update skill scope")
 }
 
 atlas_skills_refresh :: proc(force := false) {
@@ -5581,7 +6178,8 @@ atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			atlas_pill_btn(clay.ID("atlas_nsk_open", u32(i)), "Open SKILL.md", {what = .Native_Skill_Open, idx = i})
-			atlas_pill_btn(clay.ID("atlas_nsk_adopt", u32(i)), "Adopt…", {what = .Native_Skill_Adopt_Start, idx = i}, active = !ns.already_in_deckhand)
+			prev_this := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Preview && atlas_page.skill_adopt_req_source == ns.source_path
+			atlas_pill_btn(clay.ID("atlas_nsk_adopt", u32(i)), prev_this ? "Previewing…" : "Adopt…", {what = .Native_Skill_Adopt_Start, idx = i}, active = !ns.already_in_deckhand && !prev_this)
 		}
 	}
 }
@@ -5749,7 +6347,8 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 					spacer()
 					clay.TextDynamic(atlas_fmt_bytes(i64(nf.bytes)), txt(th.text_muted, FONT_UI_SMALL))
 					atlas_pill_btn(clay.ID("atlas_inst_nat_open", u32(ni)), "Open", {what = .Inst_Native_Open, idx = ni})
-					atlas_pill_btn(clay.ID("atlas_inst_nat_adopt", u32(ni)), "Adopt…", {what = .Inst_Adopt_Start, idx = ni}, active = true)
+					prev_this := atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Preview && atlas_page.inst_adopt_req_source == nf.source_path
+					atlas_pill_btn(clay.ID("atlas_inst_nat_adopt", u32(ni)), prev_this ? "Previewing…" : "Adopt…", {what = .Inst_Adopt_Start, idx = ni}, active = !prev_this)
 				}
 				if nf.linked_paths != "" {
 					clay.TextDynamic(clip(fmt.tprintf("also symlinked at %s", nf.linked_paths), inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
@@ -5793,8 +6392,10 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 					clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
 				}
 				spacer()
+				busy_conf := atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm
+				busy_prev := atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Preview
 				atlas_pill_btn(clay.ID("atlas_inst_adopt_no"), "Cancel", {what = .Inst_Adopt_Cancel})
-				atlas_pill_btn(clay.ID("atlas_inst_adopt_ok"), "Confirm Adopt", {what = .Inst_Adopt_Confirm}, active = true)
+				atlas_pill_btn(clay.ID("atlas_inst_adopt_ok"), busy_conf ? "Adopting…" : (busy_prev ? "Previewing…" : "Confirm Adopt"), {what = .Inst_Adopt_Confirm}, active = !busy_conf && !busy_prev)
 			}
 		}
 	}
@@ -5974,10 +6575,12 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		if adoptable_native_n > 0 {
-			atlas_pill_btn(clay.ID("atlas_sk_adopt_all"), fmt.tprintf("Adopt all native (%d)…", adoptable_native_n), {what = .Skills_Adopt_All_Start}, active = atlas_page.skills_adopt_all.active)
+			bulk_prev := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Bulk_Preview
+			atlas_pill_btn(clay.ID("atlas_sk_adopt_all"), bulk_prev ? "Previewing…" : fmt.tprintf("Adopt all native (%d)…", adoptable_native_n), {what = .Skills_Adopt_All_Start}, active = atlas_page.skills_adopt_all.active && !bulk_prev)
 		}
 		if dirty_assets_n > 0 {
-			atlas_pill_btn(clay.ID("atlas_sk_trust_all"), fmt.tprintf("Sync all updated files (%d)", dirty_assets_n), {what = .Skills_Trust_All}, active = true)
+			syncing_all := atlas_page.skills_trust_all_load.loading
+			atlas_pill_btn(clay.ID("atlas_sk_trust_all"), syncing_all ? "Syncing…" : fmt.tprintf("Sync all updated files (%d)", dirty_assets_n), {what = .Skills_Trust_All}, active = !syncing_all)
 		}
 		spacer()
 		for flt in Atlas_Skill_Filter {
@@ -6008,8 +6611,9 @@ atlas_tab_skills_rules :: proc(w: f32) {
 				arch_lbl := ba.archive_source ? "☑ Archive native copies & clean symlinks" : "☐ Archive native copies & clean symlinks"
 				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_arch"), arch_lbl, {what = .Skills_Adopt_All_Toggle_Archive}, active = ba.archive_source)
 				spacer()
+				bulk_conf := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Bulk_Confirm
 				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_no"), "Cancel", {what = .Skills_Adopt_All_Cancel})
-				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_ok"), "Confirm Adopt All", {what = .Skills_Adopt_All_Confirm}, active = true)
+				atlas_pill_btn(clay.ID("atlas_sk_adopt_all_ok"), bulk_conf ? "Adopting…" : "Confirm Adopt All", {what = .Skills_Adopt_All_Confirm}, active = !bulk_conf)
 			}
 		}
 	}
@@ -6052,8 +6656,10 @@ atlas_tab_skills_rules :: proc(w: f32) {
 						clay.TextDynamic(why, txt(th.text_muted, FONT_UI_SMALL))
 					}
 					spacer()
+					sk_conf := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm
+					sk_prev := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Preview
 					atlas_pill_btn(clay.ID("atlas_sk_adopt_no"), "Cancel", {what = .Native_Skill_Adopt_Cancel})
-					atlas_pill_btn(clay.ID("atlas_sk_adopt_ok"), "Confirm Adopt", {what = .Native_Skill_Adopt_Confirm}, active = true)
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_ok"), sk_conf ? "Adopting…" : (sk_prev ? "Previewing…" : "Confirm Adopt"), {what = .Native_Skill_Adopt_Confirm}, active = !sk_conf && !sk_prev)
 				}
 			}
 		}
@@ -6452,8 +7058,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					spacer()
+					restoring := atlas_page.adopt_restore_load.loading
 					atlas_pill_btn(clay.ID("atlas_ad_conf_no"), "Cancel", {what = .Adoption_Restore_Cancel})
-					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), "Overwrite & Restore", {what = .Adoption_Restore_Confirm}, active = true, warn = true)
+					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), restoring ? "Restoring…" : "Overwrite & Restore", {what = .Adoption_Restore_Confirm}, active = !restoring, warn = !restoring)
 				}
 			} else {
 				clay.Text("Confirm Restore & Remove Deckhand Copy", txt(th.waiting, WEIGHT_BOLD))
@@ -6461,8 +7068,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 				clay.TextDynamic(d_msg, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					spacer()
+					restoring := atlas_page.adopt_restore_load.loading
 					atlas_pill_btn(clay.ID("atlas_ad_conf_no"), "Cancel", {what = .Adoption_Restore_Cancel})
-					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), "Confirm Restore & Remove", {what = .Adoption_Restore_Confirm}, active = true, warn = true)
+					atlas_pill_btn(clay.ID("atlas_ad_conf_ok"), restoring ? "Restoring…" : "Confirm Restore & Remove", {what = .Adoption_Restore_Confirm}, active = !restoring, warn = !restoring)
 				}
 			}
 		}
@@ -6498,7 +7106,8 @@ atlas_tab_history_safety :: proc(w: f32) {
 				}
 				if ad.archived && !ad.restored {
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-						atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), "Restore original", {what = .Adoption_Restore_Keep, idx = i}, active = true)
+						rest_this := atlas_page.adopt_restore_load.loading && atlas_page.adopt_restore_req.id == ad.id
+						atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), rest_this ? "Restoring…" : "Restore original", {what = .Adoption_Restore_Keep, idx = i}, active = !rest_this)
 						atlas_pill_btn(clay.ID("atlas_ad_rest_rm", u32(i)), "Restore & remove Deckhand copy", {what = .Adoption_Restore_Remove, idx = i})
 					}
 				}
@@ -7450,49 +8059,39 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			atlas_skill_adopt_preview(atlas_page.native_skills[h.idx].source_path)
 		}
 	case .Native_Skill_Adopt_Toggle_Archive:
-		if atlas_page.skill_adopt.active && atlas_page.skill_adopt.can_archive {
+		if atlas_page.skill_adopt.active && atlas_page.skill_adopt.can_archive && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm) {
 			atlas_page.skill_adopt.archive_source = !atlas_page.skill_adopt.archive_source
 			app.redraw = true
 		}
 	case .Native_Skill_Adopt_Rename:
-		if atlas_page.skill_adopt.active {
+		if atlas_page.skill_adopt.active && !(atlas_page.skill_adopt_load.loading && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm)) {
 			src := strings.clone(atlas_page.skill_adopt.source_path, context.temp_allocator)
 			alt := atlas_skill_alt_slug(atlas_page.skill_adopt.slug, context.temp_allocator)
 			atlas_skill_adopt_preview(src, alt)
 		}
 	case .Native_Skill_Adopt_Confirm:
-		if atlas_page.skill_adopt.active {
-			sa := atlas_page.skill_adopt
-			arch := sa.can_archive && sa.archive_source
-			r := client_run(core.Skill_Adopt{
-				source_path      = sa.source_path,
-				name             = sa.slug,
-				archive_source   = arch,
-				cleanup_symlinks = arch,
-				expected_digest  = sa.digest,
-			})
-			if r.ok {
-				toast_show(fmt.tprintf("Adopted skill %s into Deckhand", sa.slug))
-				atlas_skill_adopt_clear()
-				atlas_skills_adopt_all_clear()
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not adopt skill", err = true)
-			}
-		}
+		atlas_skill_adopt_confirm()
 	case .Native_Skill_Adopt_Cancel:
+		if atlas_page.skill_adopt_load.loading && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do break
+		if atlas_page.skill_adopt_op == .Single_Preview {
+			atlas_skill_adopt_op_clear(abandon = true)
+		}
 		atlas_skill_adopt_clear()
 		app.redraw = true
 	case .Skills_Adopt_All_Start:
 		atlas_skills_adopt_all_preview()
 	case .Skills_Adopt_All_Toggle_Archive:
-		if atlas_page.skills_adopt_all.active {
+		if atlas_page.skills_adopt_all.active && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Bulk_Confirm) {
 			atlas_page.skills_adopt_all.archive_source = !atlas_page.skills_adopt_all.archive_source
 			app.redraw = true
 		}
 	case .Skills_Adopt_All_Confirm:
 		atlas_skills_adopt_all_confirm()
 	case .Skills_Adopt_All_Cancel:
+		if atlas_page.skill_adopt_load.loading && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do break
+		if atlas_page.skill_adopt_op == .Bulk_Preview {
+			atlas_skill_adopt_op_clear(abandon = true)
+		}
 		atlas_skills_adopt_all_clear()
 		app.redraw = true
 	case .Skills_Trust_All:
@@ -7548,7 +8147,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			atlas_inst_adopt_preview(nf.source_path, "global")
 		}
 	case .Inst_Adopt_Set_Target:
-		if atlas_page.inst_adopt.active {
+		if atlas_page.inst_adopt.active && !(atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm) {
 			src := strings.clone(atlas_page.inst_adopt.source_path, context.temp_allocator)
 			tgt := h.idx == 0 ? "global" : strings.clone(atlas_page.inst_adopt.harness, context.temp_allocator)
 			if tgt == "global" || tgt == "pi" || tgt == "claude" || tgt == "codex" || tgt == "agy" || tgt == "copilot" {
@@ -7556,89 +8155,40 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			}
 		}
 	case .Inst_Adopt_Toggle_Archive:
-		if atlas_page.inst_adopt.active && atlas_page.inst_adopt.can_archive {
+		if atlas_page.inst_adopt.active && atlas_page.inst_adopt.can_archive && !(atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm) {
 			atlas_page.inst_adopt.archive_source = !atlas_page.inst_adopt.archive_source
 			app.redraw = true
 		}
 	case .Inst_Adopt_Confirm:
-		if atlas_page.inst_adopt.active {
-			ia := atlas_page.inst_adopt
-			mode_arg := ""
-			if ia.target != "global" {
-				cur_mode := "inherit"
-				for hh in atlas_page.instructions.harnesses {
-					if hh.harness == ia.target && hh.mode != "" {
-						cur_mode = hh.mode
-						break
-					}
-				}
-				if cur_mode == "inherit" {
-					mode_arg = "append"
-				}
-			}
-			arch := ia.can_archive && ia.archive_source
-			r := client_run(core.Instructions_Adopt{
-				source_path      = ia.source_path,
-				target           = ia.target,
-				mode             = mode_arg,
-				archive_source   = arch,
-				cleanup_symlinks = arch,
-				expected_digest  = ia.digest,
-			})
-			if r.ok {
-				toast_show(fmt.tprintf("Adopted instructions into %s", ia.target))
-				atlas_inst_adopt_clear()
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not adopt instructions", err = true)
-			}
-		}
+		atlas_inst_adopt_confirm()
 	case .Inst_Adopt_Cancel:
+		if atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm do break
+		if atlas_page.inst_adopt_op == .Preview {
+			atlas_inst_adopt_op_clear(abandon = true)
+		}
 		atlas_inst_adopt_clear()
 		app.redraw = true
 	case .Adoption_Restore_Keep:
+		if atlas_page.adopt_restore_load.loading do break
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
 			ad := atlas_page.adoptions[h.idx]
 			atlas_adopt_confirm_clear()
-			r := client_run(core.Adoption_Restore{id = ad.id, remove_deckhand_copy = false, force_overwrite = false})
-			if r.ok {
-				toast_show(fmt.tprintf("Restored original %s", filepath.base(ad.source_path)))
-				atlas_refresh_all()
-			} else if strings.contains(r.error, "already exists at source_path") {
-				atlas_adopt_confirm_set(ad.id, ad.source_path, ad.dest_path, remove_copy = false, force_overwrite = true)
-				app.redraw = true
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not restore adopted item", err = true)
-			}
+			atlas_adoption_restore_start(ad.id, ad.source_path, ad.dest_path, remove_copy = false, force_overwrite = false, from_confirm = false)
 		}
 	case .Adoption_Restore_Remove:
+		if atlas_page.adopt_restore_load.loading do break
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
 			ad := atlas_page.adoptions[h.idx]
 			atlas_adopt_confirm_set(ad.id, ad.source_path, ad.dest_path, remove_copy = true, force_overwrite = false)
 			app.redraw = true
 		}
 	case .Adoption_Restore_Confirm:
-		if atlas_page.adopt_confirm.active {
+		if atlas_page.adopt_confirm.active && !atlas_page.adopt_restore_load.loading {
 			ac := atlas_page.adopt_confirm
-			r := client_run(core.Adoption_Restore{
-				id                   = ac.id,
-				remove_deckhand_copy = ac.remove_deckhand_copy,
-				force_overwrite      = ac.force_overwrite,
-			})
-			if r.ok {
-				base := filepath.base(ac.source_path)
-				msg := ac.remove_deckhand_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : fmt.tprintf("Restored original %s", base)
-				atlas_adopt_confirm_clear()
-				toast_show(msg)
-				atlas_refresh_all()
-			} else if !ac.force_overwrite && strings.contains(r.error, "already exists at source_path") {
-				atlas_page.adopt_confirm.force_overwrite = true
-				app.redraw = true
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not restore adopted item", err = true)
-			}
+			atlas_adoption_restore_start(ac.id, ac.source_path, ac.dest_path, ac.remove_deckhand_copy, ac.force_overwrite, from_confirm = true)
 		}
 	case .Adoption_Restore_Cancel:
+		if atlas_page.adopt_restore_load.loading do break
 		atlas_adopt_confirm_clear()
 		app.redraw = true
 	case .Rule_Approve:

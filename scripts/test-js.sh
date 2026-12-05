@@ -2,6 +2,8 @@
 # Browser scripts on a fake DOM and the bundled pi integration on Node 22.18+ (never runs pi).
 # `pi` is the light CI lane for changes only in integrations/pi/.
 set -eu
+# Isolate from outer Deckhand/pi subagent or job environments when run from an agent tab.
+unset PI_SUBAGENT_CHILD PI_KIT_READONLY PI_KIT_NOTES_DIR DECKHAND_CONTROL_TOKEN DECKHAND_JOB DECKHAND_RUN_DIR
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 if ! command -v node >/dev/null; then

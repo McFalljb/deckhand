@@ -107,7 +107,7 @@ window_request_bound_over_the_socket :: proc(t: ^testing.T) {
 	ok := window_open_url("https://example.com")
 	took := time.tick_since(start)
 	testing.expect(t, !ok, "no answer: not opened")
-	testing.expectf(t, took >= WINDOW_REPLY_WAIT && took < WINDOW_REPLY_WAIT + 2 * time.Second, "waited %v", took)
+	testing.expectf(t, took >= WINDOW_REPLY_WAIT && took < WINDOW_REPLY_WAIT + 750 * time.Millisecond, "waited %v", took)
 	testing.expect_value(t, window_link_slow_replies, slow0 + 1)
 	// a window that answers: read its requests, reply ok (on another thread, as the window process;
 	// the first, late one is dropped by the core)

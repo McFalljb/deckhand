@@ -13,6 +13,27 @@ const stubs: Record<string, string> = {
 };
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
 
+const ENV_KEYS = ["PI_KIT_NOTES_DIR", "DECKHAND_CONTROL_TOKEN", "DECKHAND_JOB", "DECKHAND_RUN_DIR", "PI_SUBAGENT_CHILD", "PI_KIT_READONLY"] as const;
+
+async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>>, fn: () => T | Promise<T>): Promise<T> {
+	const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+	const syms = [
+		Symbol.for("deckhand.token.DECKHAND_CONTROL_TOKEN"),
+		Symbol.for("deckhand.env.DECKHAND_JOB"),
+		Symbol.for("deckhand.env.DECKHAND_RUN_DIR"),
+	];
+	const savedSyms = syms.map((s) => (globalThis as any)[s]);
+	for (const k of ENV_KEYS) delete process.env[k];
+	for (const s of syms) (globalThis as any)[s] = undefined;
+	for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;
+	try {
+		return await fn();
+	} finally {
+		for (const k of ENV_KEYS) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
+		syms.forEach((s, i) => ((globalThis as any)[s] = savedSyms[i]));
+	}
+}
+
 describe("runtime-policies state machine", () => {
 	it("normalizes tool args canonically regardless of key order", () => {
 		const a = normalizeToolArgs({ b: 2, a: 1, nested: { y: true, x: "hi" } });
@@ -156,95 +177,97 @@ describe("runtime-policies state machine", () => {
 	});
 
 	it("memory extension delivers steer nudges, ignores nested parentToolCallId, and refreshes policies on before_agent_start", async () => {
-		const loadMemory = (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+		await withEnv({}, async () => {
+			const loadMemory = (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
 
-		const ee = new EventEmitter();
-		const hooks: Record<string, Function[]> = {};
-		const sentMessages: Array<{ msg: any; opts: any }> = [];
-		const recorded: any[] = [];
-		let activePolicies: any[] = [
-			{
-				id: "pol_err",
-				kind: "error_streak_redirect",
-				threshold: 2,
-				max_triggers_per_session: 3,
-				nudge_text: "Steer nudge text",
-			},
-		];
-
-		const fakePi: any = {
-			events: {
-				on: (ev: string, fn: (...a: any[]) => void) => {
-					ee.on(ev, fn);
-					return () => ee.off(ev, fn);
+			const ee = new EventEmitter();
+			const hooks: Record<string, Function[]> = {};
+			const sentMessages: Array<{ msg: any; opts: any }> = [];
+			const recorded: any[] = [];
+			let activePolicies: any[] = [
+				{
+					id: "pol_err",
+					kind: "error_streak_redirect",
+					threshold: 2,
+					max_triggers_per_session: 3,
+					nudge_text: "Steer nudge text",
 				},
-				emit: (ev: string, ...a: any[]) => ee.emit(ev, ...a),
-			},
-			on: (ev: string, fn: Function) => {
-				(hooks[ev] ??= []).push(fn);
-			},
-			registerTool: () => {},
-			getAllTools: () => [],
-			sendMessage: async (msg: any, opts: any) => {
-				sentMessages.push({ msg, opts });
-			},
-		};
+			];
 
-		loadMemory(fakePi);
+			const fakePi: any = {
+				events: {
+					on: (ev: string, fn: (...a: any[]) => void) => {
+						ee.on(ev, fn);
+						return () => ee.off(ev, fn);
+					},
+					emit: (ev: string, ...a: any[]) => ee.emit(ev, ...a),
+				},
+				on: (ev: string, fn: Function) => {
+					(hooks[ev] ??= []).push(fn);
+				},
+				registerTool: () => {},
+				getAllTools: () => [],
+				sendMessage: async (msg: any, opts: any) => {
+					sentMessages.push({ msg, opts });
+				},
+			};
 
-		fakePi.events.on(CONTROL_EVENT, (req: any) => {
-			if (req.command.type === "policy_active") {
-				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
-					result: { ok: true, data: { policies: activePolicies } },
-				});
-			} else if (req.command.type === "policy_trigger_record") {
-				recorded.push(req.command);
-				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
-					result: { ok: true, data: { recorded: true } },
-				});
-			} else if (req.command.type === "memory_loaded") {
-				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
-					result: { ok: true, data: { enabled: false, context: "" } },
-				});
-			} else if (req.command.type === "memory_recall") {
-				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
-					result: { ok: true, data: { context: "" } },
-				});
-			}
+			loadMemory(fakePi);
+
+			fakePi.events.on(CONTROL_EVENT, (req: any) => {
+				if (req.command.type === "policy_active") {
+					fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { policies: activePolicies } },
+					});
+				} else if (req.command.type === "policy_trigger_record") {
+					recorded.push(req.command);
+					fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { recorded: true } },
+					});
+				} else if (req.command.type === "memory_loaded") {
+					fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { enabled: false, context: "" } },
+					});
+				} else if (req.command.type === "memory_recall") {
+					fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { context: "" } },
+					});
+				}
+			});
+			fakePi.events.emit(CONTROL_READY, true);
+
+			const onStart = hooks["session_start"]?.[0];
+			const onToolResult = hooks["tool_result"]?.[0];
+			const onBeforeStart = hooks["before_agent_start"]?.[0];
+			assert.ok(onStart && onToolResult && onBeforeStart, "extension must register session_start, tool_result, and before_agent_start");
+
+			onStart({}, { model: { id: "qwen3.5" } });
+			await new Promise((r) => setTimeout(r, 10));
+
+			// Nested tool calls with parentToolCallId must be ignored.
+			onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true, parentToolCallId: "parent_1" });
+			onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true, parentToolCallId: "parent_1" });
+			assert.equal(sentMessages.length, 0);
+
+			// Two top-level errors trigger steer delivery via sendMessage.
+			onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true });
+			onToolResult({ toolName: "bash", input: { cmd: "y" }, isError: true });
+			await new Promise((r) => setTimeout(r, 10));
+			assert.equal(sentMessages.length, 1);
+			assert.equal(sentMessages[0].msg.customType, "deckhand-policy-nudge");
+			assert.equal(sentMessages[0].msg.content, "Steer nudge text");
+			assert.deepEqual(sentMessages[0].opts, { deliverAs: "steer" });
+			assert.equal(recorded.length, 1);
+			assert.equal(recorded[0].policy_id, "pol_err");
+
+			// Disabling policy on core takes effect on the next before_agent_start refresh!
+			activePolicies = [];
+			await onBeforeStart({ prompt: "try again", systemPrompt: "" }, { model: { id: "qwen3.5" } });
+			await new Promise((r) => setTimeout(r, 10));
+			onToolResult({ toolName: "bash", input: { cmd: "a" }, isError: true });
+			onToolResult({ toolName: "bash", input: { cmd: "b" }, isError: true });
+			await new Promise((r) => setTimeout(r, 10));
+			assert.equal(sentMessages.length, 1, "disabled policy must not fire after before_agent_start refresh");
 		});
-		fakePi.events.emit(CONTROL_READY, true);
-
-		const onStart = hooks["session_start"]?.[0];
-		const onToolResult = hooks["tool_result"]?.[0];
-		const onBeforeStart = hooks["before_agent_start"]?.[0];
-		assert.ok(onStart && onToolResult && onBeforeStart, "extension must register session_start, tool_result, and before_agent_start");
-
-		onStart({}, { model: { id: "qwen3.5" } });
-		await new Promise((r) => setTimeout(r, 10));
-
-		// Nested tool calls with parentToolCallId must be ignored.
-		onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true, parentToolCallId: "parent_1" });
-		onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true, parentToolCallId: "parent_1" });
-		assert.equal(sentMessages.length, 0);
-
-		// Two top-level errors trigger steer delivery via sendMessage.
-		onToolResult({ toolName: "bash", input: { cmd: "x" }, isError: true });
-		onToolResult({ toolName: "bash", input: { cmd: "y" }, isError: true });
-		await new Promise((r) => setTimeout(r, 10));
-		assert.equal(sentMessages.length, 1);
-		assert.equal(sentMessages[0].msg.customType, "deckhand-policy-nudge");
-		assert.equal(sentMessages[0].msg.content, "Steer nudge text");
-		assert.deepEqual(sentMessages[0].opts, { deliverAs: "steer" });
-		assert.equal(recorded.length, 1);
-		assert.equal(recorded[0].policy_id, "pol_err");
-
-		// Disabling policy on core takes effect on the next before_agent_start refresh!
-		activePolicies = [];
-		await onBeforeStart({ prompt: "try again", systemPrompt: "" }, { model: { id: "qwen3.5" } });
-		await new Promise((r) => setTimeout(r, 10));
-		onToolResult({ toolName: "bash", input: { cmd: "a" }, isError: true });
-		onToolResult({ toolName: "bash", input: { cmd: "b" }, isError: true });
-		await new Promise((r) => setTimeout(r, 10));
-		assert.equal(sentMessages.length, 1, "disabled policy must not fire after before_agent_start refresh");
 	});
 });

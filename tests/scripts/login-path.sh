@@ -75,7 +75,13 @@ chk() { if ! eval "$2"; then echo "FAILED: $1"; fail=1; fi; }
 run() {
   : > "$FAKE_HOME/pi-ran.txt"
   : > "$FAKE_HOME/pi-env.txt"
+  RT=""
+  if [ -n "${DECKHAND_RUNTIME_DIR:-}" ]; then
+    RT="$DECKHAND_RUNTIME_DIR/r$1"
+    mkdir -p "$RT" && chmod 700 "$RT"
+  fi
   env -i HOME="$FAKE_HOME" PATH="${4:-$BARE}" SHELL="$2" DECKHAND_PATH_DIRS="$3" TMPDIR="${TMPDIR:-/tmp}" \
+    ${RT:+DECKHAND_RUNTIME_DIR="$RT"} \
     DECKHAND_GUI_LAUNCH="${5:-}" DECKHAND_REAL_PI=1 ${EXTRA_ENV:-} \
     DECKHAND_SCRIPT="tests/scripts/login-path-${6:-$1}.txt" DECKHAND_DATA_DIR="$W/data-$1" \
     build/deckhand "$PROJ" > "$W/run-$1.log" 2>&1 || true

@@ -36,7 +36,7 @@ client_wait_is_bounded :: proc(t: ^testing.T) {
 	r := client_wait("c1") // a core that never answers
 	took := time.tick_since(start)
 	testing.expect(t, r.ok && r.pending, "shows as pending")
-	testing.expectf(t, took >= CLIENT_WAIT && took < CLIENT_WAIT + 2 * time.Second, "waited %v", took)
+	testing.expectf(t, took >= CLIENT_WAIT && took < CLIENT_WAIT + 750 * time.Millisecond, "waited %v", took)
 	testing.expect_value(t, client_wait_gave_up, gave0 + 1)
 	testing.expect(t, "c1" in client.abandoned, "the late result will be dropped")
 	for k in client.abandoned do delete(k, heap)

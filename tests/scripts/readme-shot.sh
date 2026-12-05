@@ -72,10 +72,10 @@ MD
   && git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false commit -qm init)
 
 # the core and the demo pis outlive the window (sessions keep running): stop this run's ones, the
-# core and holder of its own runtime dir ($W/data/run) only, never a Deckhand the user runs from
-# this checkout's build
+# core and holder of its own runtime dir only, never a Deckhand the user runs from this checkout's build
+RUN="${DECKHAND_RUNTIME_DIR:-$W/data/run}"
 stop_left() {
-  pkill -f -- "--run $W/data/run( |$)" 2>/dev/null || true
+  pkill -f -- "--run $RUN( |$)" 2>/dev/null || true
   pkill -f "$ROOT/tests/scripts/demo-pi\.py" 2>/dev/null || true
 }
 trap stop_left EXIT

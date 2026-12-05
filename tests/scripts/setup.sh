@@ -35,7 +35,15 @@ printf '# Global rules\n\n- Work in `%s` for the repo.\n- Notes live in `%s/`, s
 cp tests/scripts/fake-pi-json.py "$FAKE_HOME/bin/pi"
 chmod 755 "$FAKE_HOME/bin/pi"
 CMD='printf "%s\n" "${PI_KIT_NOTES_DIR:-unset}" >> "$HOME/pi-env.txt"; while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600'
-env -u PI_KIT_NOTES_DIR HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_FIRST_RUN=1 \
+RT_BASE="${DECKHAND_RUNTIME_DIR:-}"
+R1="${RT_BASE:+$RT_BASE/r1}"
+R2="${RT_BASE:+$RT_BASE/r2}"
+R3="${RT_BASE:+$RT_BASE/r3}"
+if [ -n "$RT_BASE" ]; then
+  mkdir -p "$R1" "$R2" "$R3"
+  chmod 700 "$R1" "$R2" "$R3"
+fi
+env -u PI_KIT_NOTES_DIR HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$R1" DECKHAND_FIRST_RUN=1 \
   DECKHAND_CMD="$CMD" build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run.log" || true
 fail=0
@@ -58,7 +66,7 @@ chk "saved" 'grep -q "\"home_dir\":\"$VAULT\"" "$W/data/workspace.json" && grep 
 # second start: no sheet; the user's own PI_KIT_NOTES_DIR wins
 mkdir -p "$W/theirs"
 : > "$FAKE_HOME/pi-env.txt"
-PI_KIT_NOTES_DIR="$W/theirs" HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-2.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_FIRST_RUN=1 \
+PI_KIT_NOTES_DIR="$W/theirs" HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-2.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$R1" DECKHAND_FIRST_RUN=1 \
   DECKHAND_CMD="$CMD" build/deckhand "$PROJ" > "$W/run-2.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run-2.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run-2.log" || ! grep -q "done:" "$W/run-2.log"; then fail=1; fi
@@ -69,7 +77,7 @@ chk "theirs wins" 'grep -qx "$W/theirs" "$FAKE_HOME/pi-env.txt" && ! grep -qx "$
 H2="$W/home2"
 mkdir -p "$H2/proj" "$W/data2" "$H2/.claude" "$H2/.claude-work" "$H2/.config/claude-personal" "$W/outside/Team Claude" "$H2/plain-folder" "$H2/.claude-cache"
 for d in "$H2/.claude" "$H2/.claude-work" "$H2/.config/claude-personal" "$W/outside/Team Claude"; do printf '{"fake":true}\n' > "$d/.claude.json"; done
-env -u PI_KIT_NOTES_DIR -u XDG_CONFIG_HOME HOME="$H2" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-accounts.txt DECKHAND_DATA_DIR="$W/data2" DECKHAND_FIRST_RUN=1 \
+env -u PI_KIT_NOTES_DIR -u XDG_CONFIG_HOME HOME="$H2" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-accounts.txt DECKHAND_DATA_DIR="$W/data2" DECKHAND_RUNTIME_DIR="$R2" DECKHAND_FIRST_RUN=1 \
   DECKHAND_CMD="$CMD" build/deckhand "$H2/proj" > "$W/run-accounts.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run-accounts.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run-accounts.log" || ! grep -q "done:" "$W/run-accounts.log"; then fail=1; fi
@@ -79,7 +87,7 @@ chk "the account folders untouched" '[ "$(lsq "$H2/.claude-work")" = ".claude.js
 H3="$W/home3"
 mkdir -p "$H3/proj" "$W/data3" "$H3/.claude"
 printf '{"fake":true}\n' > "$H3/.claude/.claude.json"
-env -u PI_KIT_NOTES_DIR -u XDG_CONFIG_HOME HOME="$H3" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-one-account.txt DECKHAND_DATA_DIR="$W/data3" DECKHAND_FIRST_RUN=1 \
+env -u PI_KIT_NOTES_DIR -u XDG_CONFIG_HOME HOME="$H3" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-one-account.txt DECKHAND_DATA_DIR="$W/data3" DECKHAND_RUNTIME_DIR="$R3" DECKHAND_FIRST_RUN=1 \
   DECKHAND_CMD="$CMD" build/deckhand "$H3/proj" > "$W/run-one.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run-one.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run-one.log" || ! grep -q "done:" "$W/run-one.log"; then fail=1; fi

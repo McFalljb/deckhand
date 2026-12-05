@@ -279,7 +279,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	start = time.tick_now()
 	page_forwards_stop()
 	testing.expect_value(t, len(page_forwards_list()), 0)
-	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + 4 * time.Second, "stop took %v", time.tick_since(start))
+	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + 900 * time.Millisecond, "stop took %v", time.tick_since(start))
 	for p in pids do testing.expectf(t, posix.kill(p, posix.Signal(0)) != .OK, "child %d gone", p)
 	for i in 0 ..< 3 do testing.expectf(t, strings.contains(page_test_finished[u64(80 + i)], "Deckhand stopped"), "%d failed", 80 + i)
 }

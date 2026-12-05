@@ -46,6 +46,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -353,7 +354,8 @@ def core_sweep(scene=None, rt_dir=None):
     mine = [os.path.join(ROOT, "build", d) for d in dirs]
     rt_dirs = {rt_dir, os.path.realpath(rt_dir)} if rt_dir else set()
     for pid, (run, data) in core_procs().items():
-        if scene and os.path.isdir(run) and run not in rt_dirs and not any(data == d or data.startswith(d + "/") for d in mine):
+        in_rt = any(run == d or run.startswith(d + "/") for d in rt_dirs)
+        if scene and os.path.isdir(run) and not in_rt and not any(data == d or data.startswith(d + "/") for d in mine):
             continue
         try:
             os.kill(pid, signal.SIGKILL)
@@ -474,7 +476,6 @@ class Runner:
         self.results = {}  # name -> dict
         self.cv = threading.Condition()
         self.order = []
-        self.rt_seq = 0
 
     def can_start(self, s):
         # idle scenes (an idle period is what they test: browser-rlz, browser-netpolicy) sleep most
@@ -517,20 +518,14 @@ class Runner:
         except FileNotFoundError:
             pass
         rt_dir = None
-        if not os.environ.get("DECKHAND_RUNTIME_DIR"):
-            with self.cv:
-                self.rt_seq += 1
-                seq = self.rt_seq
-            rt_dir = f"/tmp/dks-{os.getpid()}-{seq}"
-            shutil.rmtree(rt_dir, ignore_errors=True)
-            os.makedirs(rt_dir, mode=0o700)
-            os.chmod(rt_dir, 0o700)
-        env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
-        if rt_dir:
-            env["DECKHAND_RUNTIME_DIR"] = rt_dir
-        if self.core_env:
-            env.update(DECKHAND_SEPARATE_CORE=self.core_env)
         try:
+            if not os.environ.get("DECKHAND_RUNTIME_DIR"):
+                rt_dir = tempfile.mkdtemp(prefix="dks-", dir="/tmp")
+            env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
+            if rt_dir:
+                env["DECKHAND_RUNTIME_DIR"] = rt_dir
+            if self.core_env:
+                env.update(DECKHAND_SEPARATE_CORE=self.core_env)
             if self.separate:
                 core_sweep(s)  # an earlier attempt's
             with open(log, "w") as fh:

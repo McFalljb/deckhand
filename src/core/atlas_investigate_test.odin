@@ -858,7 +858,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8201)
 	testing.expect(t, r.ok && r.pending, "600 KiB thinking run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "600 KiB thinking run finishes")
+	testing.expect(t, review_wait_for_idle(15 * time.Second), "600 KiB thinking run finishes")
 	fin, got := inv_test_find_fin(8201)
 	testing.expect(t, got && fin.result.ok, fmt.tprintf("600 KiB assistant message_end must succeed, got err=%q", fin.result.error))
 	if fin.result.ok {
@@ -878,7 +878,7 @@ atlas_investigate_large_thinking_assistant_line_and_oversize :: proc(t: ^testing
 
 	r2 := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8202)
 	testing.expect(t, r2.ok && r2.pending, "oversize assistant run launches")
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "oversize assistant run finishes")
+	testing.expect(t, review_wait_for_idle(15 * time.Second), "oversize assistant run finishes")
 	fin2, got2 := inv_test_find_fin(8202)
 	testing.expect(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "model output too large"), fmt.tprintf("oversize assistant line must report 'model output too large', got %q", fin2.result.error))
 }

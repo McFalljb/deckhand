@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { agyEnv } from "../lib/acp.ts";
-import { clip, credentialPath, credentialsInCommand, decide, pathsOf, ToolCallTracker } from "../lib/agy-approvals.ts";
+import { clip, credentialPath, credentialsInCommand, decide, noToolsSession, pathsOf, ToolCallTracker } from "../lib/agy-approvals.ts";
 import { adoptEnv, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { approvalsOf, dataRoot, updateAccounts } from "../lib/agy-accounts.ts";
 import { continueText, createAntigravity, isAskQuestion, parseAskQuestion } from "../lib/antigravity.ts";
@@ -904,5 +904,32 @@ test("Atlas tool-less runs (DECKHAND_NO_TOOLS=1) refuse every agy action includi
 		if (prevNoTools === undefined) delete process.env.DECKHAND_NO_TOOLS;
 		else process.env.DECKHAND_NO_TOOLS = prevNoTools;
 		await ag.closeAll();
+	}
+});
+
+test("passing a scrubbed env ({} or post-adoptEnv process.env) never bypasses DECKHAND_NO_TOOLS=1", async () => {
+	const p = project();
+	const opts = [{ optionId: "once", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }];
+	const prevNoTools = process.env.DECKHAND_NO_TOOLS;
+	process.env.DECKHAND_NO_TOOLS = "1";
+	adoptEnv();
+	try {
+		assert.equal(process.env.DECKHAND_NO_TOOLS, undefined, "adoptEnv removed DECKHAND_NO_TOOLS from process.env");
+		assert.equal(noToolsSession({}), true, "noToolsSession({}) must stay true after adoptEnv()");
+		assert.equal(noToolsSession(process.env), true, "noToolsSession(process.env) must stay true after adoptEnv()");
+		for (const scrubbed of [{}, process.env]) {
+			const d = await decide(
+				"session/request_permission",
+				{ toolCall: { toolCallId: "r", kind: "read", title: "Read file", locations: [{ path: path.join(p.cwd, "README.md") }] }, options: opts },
+				{ cwd: p.cwd, hasUI: false, readonly: false, mode: "allow", env: scrubbed },
+			);
+			assert.equal(d.allowed, false, "approval gate must still refuse when caller passes scrubbed env");
+			assert.equal(d.refusedBy, "deckhand");
+			assert.match(d.note, /Atlas runs allow no tools/);
+		}
+	} finally {
+		forgetDeckhandEnv(["DECKHAND_NO_TOOLS"]);
+		if (prevNoTools === undefined) delete process.env.DECKHAND_NO_TOOLS;
+		else process.env.DECKHAND_NO_TOOLS = prevNoTools;
 	}
 });

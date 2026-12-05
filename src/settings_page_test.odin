@@ -442,6 +442,7 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	defer {
 		delete(state.settings.review_model); state.settings.review_model = ""
 		delete(state.review_provider_error); state.review_provider_error = ""
+		state.settings.atlas_learns = false
 		atlas_page.overview = {}
 		sp_test_setup()
 	}
@@ -454,6 +455,7 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	testing.expect_value(t, h_empty, "Not set (reviews paused)")
 
 	// Set review_model + provider error -> Settings hint includes the exact pause reason.
+	state.settings.atlas_learns = true
 	state.settings.review_model = strings.clone("missing-prov/m1")
 	state.review_provider_error = strings.clone("Reviews paused: no pi extension provides 'missing-prov'")
 	_, h_err := sp_button_text(s)
@@ -463,6 +465,11 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	ov_json := `{"pending_mods":0,"pending_rules":0,"pending_proposals":0,"draft_skills":0,"total_pending":0,"review_budget":{"used_24h":0,"daily_limit":50000,"remaining":50000,"sessions_24h":0},"review_circuit":{"tripped":false,"undo_rate":0,"total_agent_changes":0,"reverted_changes":0},"review_provider_error":"Reviews paused: stale snapshot error","mod_circuit":{"tripped":false,"undo_rate":0,"total_changes":0,"reverted_changes":0},"memory":{"indexing":false,"docs":0,"chunks":0,"db_bytes":0},"paths":{"user_md":"","memory_md":"","forgotten_md":"","review_prompt_md":"","curator_report_md":"","mods_dir":""}}`
 	atlas_overview_apply(core.Result{ok = true, data = ov_json})
 	testing.expect_value(t, atlas_review_provider_err(), "Reviews paused: no pi extension provides 'missing-prov'")
+
+	// Turning Atlas learns off hides any stale review_provider_error banner.
+	state.settings.atlas_learns = false
+	testing.expect_value(t, atlas_review_provider_err(), "")
+	state.settings.atlas_learns = true
 
 	// Clearing review_provider_error reverts BOTH Settings hint and Atlas page immediately (even with stale overview JSON).
 	delete(state.review_provider_error); state.review_provider_error = ""

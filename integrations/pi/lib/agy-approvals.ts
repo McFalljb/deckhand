@@ -101,7 +101,7 @@ export interface Decision {
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
 export const subagentChildSession = () => process.env.PI_SUBAGENT_CHILD === "1";
-export const noToolsSession = (env?: NodeJS.ProcessEnv) => (env ? env.DECKHAND_NO_TOOLS === "1" : NO_TOOLS_AT_LOAD || deckhandEnv("DECKHAND_NO_TOOLS") === "1");
+export const noToolsSession = (env?: NodeJS.ProcessEnv) => NO_TOOLS_AT_LOAD || deckhandEnv("DECKHAND_NO_TOOLS") === "1" || env?.DECKHAND_NO_TOOLS === "1";
 export const noDelegationSession = () => readonlySession() || subagentChildSession() || noToolsSession();
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);

@@ -4098,7 +4098,7 @@ atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
 // for real exceptions (breaker tripped, budget >90%, or learning/mods paused).
 
 atlas_review_provider_err :: proc() -> string {
-	if state.settings.review_model == "" do return ""
+	if !state.settings.atlas_learns || state.settings.review_model == "" do return ""
 	return state.review_provider_error
 }
 

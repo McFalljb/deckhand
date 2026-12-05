@@ -6880,7 +6880,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools, clean_eligible)
 		return
 	}
-	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean_eligible, auto_trigger = true)
+	out := review_dispatch_internal(sid, h, c, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean_eligible)
 	review_log_dispatch(sid, out)
 	if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 		review_pending_enqueue(sid, h, c, tr.transcript_path, req_tools, clean_eligible)
@@ -6929,7 +6929,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 
 		fk: Maybe(Review_Run_Kind) = nil
 		if paired do fk = .Full
-		out := review_dispatch_internal(sid, h, cwd, tr_path, dry_run = false, incremental = inc, require_tool_calls = req_tools, clean_eligible = clean, force_kind = fk, auto_trigger = true)
+		out := review_dispatch_internal(sid, h, cwd, tr_path, dry_run = false, incremental = inc, require_tool_calls = req_tools, clean_eligible = clean, force_kind = fk)
 		review_log_dispatch(sid, out)
 		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			if paired {
@@ -6954,7 +6954,7 @@ review_idle_tick :: proc(now := time.Time{}) {
 		sid := fmt.tprintf("%d", sid_num)
 		req_tools := review_track_needs_tool_check(tr)
 		clean := review_session_is_clean_eligible(find_session(sid_num))
-		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean, auto_trigger = true)
+		out := review_dispatch_internal(sid, tr.harness, tr.cwd, tr.transcript_path, dry_run = false, incremental = true, require_tool_calls = req_tools, clean_eligible = clean)
 		review_log_dispatch(sid, out)
 		if out.busy || out.err == REVIEW_NO_MODEL_MSG {
 			break
@@ -6999,7 +6999,6 @@ review_dispatch_internal :: proc(
 	require_tool_calls := false,
 	clean_eligible := false,
 	force_kind: Maybe(Review_Run_Kind) = nil,
-	auto_trigger := false,
 ) -> (out: Review_Dispatch_Outcome) {
 	out.dry_run = dry_run
 	if !state.settings.atlas_learns {

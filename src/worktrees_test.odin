@@ -8,12 +8,83 @@ package main
 // refusals and its confirmation, worktree_session.
 
 import "base:runtime"
+import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
+
+when ODIN_OS == .Darwin {
+	foreign import wt_sys "system:System"
+	@(default_calling_convention = "c")
+	foreign wt_sys {
+		@(link_name = "clonefile")
+		wt_darwin_clonefile :: proc(src, dst: cstring, flags: u32) -> c.int ---
+	}
+}
+
+@(private = "file")
+wt_tmpl_root: string
+
+@(private = "file")
+wt_clone_dir :: proc(src, dst: string) -> bool {
+	when ODIN_OS == .Darwin {
+		if wt_darwin_clonefile(strings.clone_to_cstring(src, context.temp_allocator), strings.clone_to_cstring(dst, context.temp_allocator), 0) == 0 do return true
+		_, ok := core.run_bounded("", {"/bin/cp", "-pR", src, dst}, core.GIT_TIMEOUT)
+		return ok
+	} else {
+		_, ok := core.run_bounded("", {"cp", "-a", src, dst}, core.GIT_TIMEOUT)
+		return ok
+	}
+}
+
+@(private = "file")
+wt_ensure_template :: proc(tmp: string) -> bool {
+	if wt_tmpl_root != "" && os.is_dir(wt_tmpl_root) do return true
+	root := fmt.aprintf("%s/deckhand-wt-tmpl-%d-%d", strings.trim_right(tmp, "/"), posix.getpid(), time.now()._nsec)
+	os.make_directory_all(fmt.tprintf("%s/home", root))
+	os.set_env("HOME", fmt.tprintf("%s/home", root))
+	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
+	main := fmt.tprintf("%s/proj", root)
+	merged := fmt.tprintf("%s/proj-merged", root)
+	dirty := fmt.tprintf("%s/proj-dirty", root)
+	detached := fmt.tprintf("%s/proj-detached", root)
+	gone := fmt.tprintf("%s/proj-gone", root)
+	unmerged := fmt.tprintf("%s/proj-unmerged", root)
+	os.make_directory_all(main)
+	if !git_ok(main, "init", "-q") do return false
+	wt_write(fmt.tprintf("%s/a.txt", main), "a\n")
+	wt_write(fmt.tprintf("%s/.gitignore", main), "node_modules/\ndist/\n.env*\n")
+	git_ok(main, "add", ".")
+	git_ok(main, "commit", "-qm", "init")
+	git_ok(main, "branch", "-M", "main")
+	// a branch without a worktree, one commit ahead of main
+	git_ok(main, "checkout", "-q", "-b", "topic")
+	wt_write(fmt.tprintf("%s/t.txt", main), "t\n")
+	git_ok(main, "add", ".")
+	git_ok(main, "commit", "-qm", "topic work")
+	git_ok(main, "checkout", "-q", "main")
+	git_ok(main, "branch", "lonely") // merged, no worktree
+	git_ok(main, "worktree", "add", "-q", "-b", "merged-wt", merged)
+	git_ok(main, "worktree", "add", "-q", "-b", "feature", dirty)
+	wt_write(fmt.tprintf("%s/f.txt", dirty), "f\n")
+	git_ok(dirty, "add", ".")
+	git_ok(dirty, "commit", "-qm", "feature work")
+	wt_write(fmt.tprintf("%s/a.txt", dirty), "changed\n") // dirty
+	wt_write(fmt.tprintf("%s/new.txt", dirty), "untracked\n")
+	git_ok(main, "worktree", "add", "-q", "--detach", detached, "HEAD")
+	git_ok(main, "worktree", "add", "-q", "-b", "gone-wt", gone)
+	os.remove_all(gone)
+	git_ok(main, "worktree", "add", "-q", "-b", "unmerged", unmerged)
+	wt_write(fmt.tprintf("%s/u.txt", unmerged), "u\n")
+	git_ok(unmerged, "add", ".")
+	git_ok(unmerged, "commit", "-qm", "unmerged work")
+	wt_tmpl_root = root
+	return true
+}
 
 @(private = "file")
 Wt_Fixture :: struct {
@@ -51,48 +122,27 @@ wt_setup :: proc() -> (f: Wt_Fixture, ok: bool) {
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"
 	made := fmt.tprintf("%s/deckhand-wt-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(made)
-	f.root = core.fs_real(made, context.allocator)
-	ensure(strings.contains(f.root, "/deckhand-wt-test-") && os.is_directory(f.root), "worktree tests: no temp folder")
 	// a fake HOME: git reads no user config here
 	f.old_home = strings.clone(os.get_env("HOME", context.temp_allocator))
+	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
+	if !wt_ensure_template(tmp) || !wt_clone_dir(wt_tmpl_root, made) do return f, false
+	f.root = core.fs_real(made, context.allocator)
+	ensure(strings.contains(f.root, "/deckhand-wt-test-") && os.is_directory(f.root), "worktree tests: no temp folder")
 	os.make_directory_all(fmt.tprintf("%s/home", f.root))
 	os.set_env("HOME", fmt.tprintf("%s/home", f.root))
-	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
 	f.main = fmt.aprintf("%s/proj", f.root)
 	f.merged = fmt.aprintf("%s/proj-merged", f.root)
 	f.dirty = fmt.aprintf("%s/proj-dirty", f.root)
 	f.detached = fmt.aprintf("%s/proj-detached", f.root)
 	f.gone = fmt.aprintf("%s/proj-gone", f.root)
 	f.unmerged = fmt.aprintf("%s/proj-unmerged", f.root)
-	os.make_directory_all(f.main)
-	if !git_ok(f.main, "init", "-q") do return f, false
-	wt_write(fmt.tprintf("%s/a.txt", f.main), "a\n")
-	wt_write(fmt.tprintf("%s/.gitignore", f.main), "node_modules/\ndist/\n.env*\n")
-	git_ok(f.main, "add", ".")
-	git_ok(f.main, "commit", "-qm", "init")
-	git_ok(f.main, "branch", "-M", "main")
-	// a branch without a worktree, one commit ahead of main
-	git_ok(f.main, "checkout", "-q", "-b", "topic")
-	wt_write(fmt.tprintf("%s/t.txt", f.main), "t\n")
-	git_ok(f.main, "add", ".")
-	git_ok(f.main, "commit", "-qm", "topic work")
-	git_ok(f.main, "checkout", "-q", "main")
-	git_ok(f.main, "branch", "lonely") // merged, no worktree
-	git_ok(f.main, "worktree", "add", "-q", "-b", "merged-wt", f.merged)
-	git_ok(f.main, "worktree", "add", "-q", "-b", "feature", f.dirty)
-	wt_write(fmt.tprintf("%s/f.txt", f.dirty), "f\n")
-	git_ok(f.dirty, "add", ".")
-	git_ok(f.dirty, "commit", "-qm", "feature work")
-	wt_write(fmt.tprintf("%s/a.txt", f.dirty), "changed\n") // dirty
-	wt_write(fmt.tprintf("%s/new.txt", f.dirty), "untracked\n")
-	git_ok(f.main, "worktree", "add", "-q", "--detach", f.detached, "HEAD")
-	git_ok(f.main, "worktree", "add", "-q", "-b", "gone-wt", f.gone)
-	os.remove_all(f.gone)
-	git_ok(f.main, "worktree", "add", "-q", "-b", "unmerged", f.unmerged)
-	wt_write(fmt.tprintf("%s/u.txt", f.unmerged), "u\n")
-	git_ok(f.unmerged, "add", ".")
-	git_ok(f.unmerged, "commit", "-qm", "unmerged work")
+	// git worktrees store absolute paths in only two tiny files per worktree: rewrite them
+	// to this test's cloned root so every test gets a fresh, isolated 6-worktree repo.
+	for name in ([]string{"proj-merged", "proj-dirty", "proj-detached", "proj-unmerged"}) {
+		wt_write(fmt.tprintf("%s/%s/.git", f.root, name), fmt.tprintf("gitdir: %s/.git/worktrees/%s\n", f.main, name))
+		wt_write(fmt.tprintf("%s/.git/worktrees/%s/gitdir", f.main, name), fmt.tprintf("%s/%s/.git\n", f.root, name))
+	}
+	wt_write(fmt.tprintf("%s/.git/worktrees/proj-gone/gitdir", f.main), fmt.tprintf("%s/proj-gone/.git\n", f.root))
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(f.main), label = "proj"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("w-1"), project_id = state.projects[0].id, cwd = strings.clone(f.main)}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -123,10 +173,10 @@ wt_scan_now :: proc(dir: string) -> ^core.Wt_Repo {
 	}
 	r := core.wt_repo_for(dir)
 	if r == nil do return nil
-	for _ in 0 ..< 1000 {
+	for _ in 0 ..< 2000 {
 		core.inbox_drain()
 		if !r.loading && r.loaded do break
-		time.sleep(10 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	return r
 }
@@ -314,10 +364,10 @@ cleanup :: proc(path: string, token := "") -> (err, summary, tok: string) {
 	if !r.ok do return r.error, r.confirm_summary, r.confirm_token
 	if !r.pending do return "", "", ""
 	p := core.fs_real(path)
-	for _ in 0 ..< 1000 {
+	for _ in 0 ..< 2000 {
 		core.inbox_drain()
 		if !core.wt_cleanup_busy(p) do break
-		time.sleep(10 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	if e := core.wt_cleanup_error(p); e != "" do return e, "", ""
 	for c in state.pending_confirmations do if wc, is := c.command.(core.Worktree_Cleanup); is && wc.path == p do return "needs_confirmation", c.summary, c.token
@@ -355,7 +405,7 @@ wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 	os.make_directory_all(hooks)
 	marker := fmt.tprintf("%s/hook-ran", f.root)
 	wt_write(fmt.tprintf("%s/reference-transaction", hooks), fmt.tprintf("#!/bin/sh\ntouch '%s'\n", marker))
-	_, _ = core.run_bounded("", {"chmod", "+x", fmt.tprintf("%s/reference-transaction", hooks)}, core.GIT_TIMEOUT)
+	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/reference-transaction", hooks), context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	// ignored files go too: listed in the question
 	os.make_directory_all(fmt.tprintf("%s/node_modules/pkg", f.merged))
 	wt_write(fmt.tprintf("%s/node_modules/pkg/index.js", f.merged), "x")
@@ -365,10 +415,10 @@ wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 	pr := core.run_command(core.Worktree_Cleanup{path = f.merged}, {kind = .UI})
 	testing.expect(t, pr.ok && pr.pending, "checked on a worker")
 	testing.expect(t, core.wt_cleanup_busy(f.merged), "busy while git runs")
-	for _ in 0 ..< 1000 {
+	for _ in 0 ..< 2000 {
 		core.inbox_drain()
 		if !core.wt_cleanup_busy(f.merged) do break
-		time.sleep(10 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	e, summary, tok := cleanup(f.merged) // asked again: the same parked confirmation
 	testing.expect_value(t, e, "needs_confirmation")
@@ -449,7 +499,7 @@ wt_crafted_git_file_is_not_a_checkout :: proc(t: ^testing.T) {
 	// a .git symlink to the project's .git
 	link := fmt.tprintf("%s/link", f.root)
 	os.make_directory_all(link)
-	_, _ = core.run_bounded("", {"ln", "-s", fmt.tprintf("%s/.git", f.main), fmt.tprintf("%s/.git", link)}, core.GIT_TIMEOUT)
+	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/.git", f.main), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/.git", link), context.temp_allocator))
 	testing.expect(t, !core.run_command(core.Files_Set_Root{path = link}, {kind = .Script}).ok, ".git symlink")
 	// a worktree made after the last scan: a script waits for the scan to list it
 	late := fmt.tprintf("%s/proj-late", f.root)

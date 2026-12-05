@@ -171,11 +171,14 @@ when ODIN_OS == .Darwin {
 	@(private = "file")
 	lock_pids :: proc() -> []i32 {
 		out := make([dynamic]i32, context.temp_allocator)
-		entries, err := os.read_all_directory_by_path("/proc", context.temp_allocator)
-		if err != nil do return nil
-		for e in entries {
-			n, ok := strconv.parse_int(e.name, 10)
-			if ok && n > 0 && len(out) < LOCK_HOLDERS_SCAN_MAX do append(&out, i32(n))
+		d := posix.opendir("/proc")
+		if d == nil do return nil
+		defer posix.closedir(d)
+		for {
+			e := posix.readdir(d)
+			if e == nil do break
+			n, ok := strconv.parse_int(string(cstring(&e.d_name[0])), 10)
+			if ok && n > 0 && n <= int(max(i32)) && len(out) < LOCK_HOLDERS_SCAN_MAX do append(&out, i32(n))
 		}
 		return out[:]
 	}
@@ -183,11 +186,16 @@ when ODIN_OS == .Darwin {
 	@(private = "file")
 	lock_pid_has :: proc(pid: i32, dev, ino: u64) -> bool {
 		dir := fmt.tprintf("/proc/%d/fd", pid)
-		entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-		if err != nil do return false // gone, or not ours
-		for e in entries {
+		d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
+		if d == nil do return false // gone, or not ours
+		defer posix.closedir(d)
+		for {
+			e := posix.readdir(d)
+			if e == nil do break
+			name := string(cstring(&e.d_name[0]))
+			if name == "." || name == ".." do continue
 			st: posix.stat_t
-			if posix.stat(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, e.name), context.temp_allocator), &st) != .OK do continue
+			if posix.stat(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, name), context.temp_allocator), &st) != .OK do continue
 			if u64(st.st_dev) == dev && u64(st.st_ino) == ino do return true
 		}
 		return false

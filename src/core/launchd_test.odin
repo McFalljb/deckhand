@@ -298,13 +298,23 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	os.make_directory_all(data)
 	domain := fmt.tprintf("gui/%d", posix.getuid())
 
-	// the holder: src/holder built here (a second; the launchd job must exec a real binary)
-	bin := fmt.tprintf("%s/deckhand-core", d)
-	o, bst := run_group({"odin", "build", "src/holder", fmt.tprintf("-out:%s", bin), "-minimum-os-version:14.0"}, 120 * time.Second, merge_stderr = true)
-	if !testing.expectf(t, bst == .Ok, "odin build src/holder: %s", o) do return
-	// as build.sh signs it (ad hoc here, as this test binary is: the launcher checks its identifier, P8)
-	co, cst := run_group({"/usr/bin/codesign", "-f", "-s", "-", "-i", HOLDER_ID, bin}, 30 * time.Second, merge_stderr = true)
-	if !testing.expectf(t, cst == .Ok, "codesign: %s", co) do return
+	// the holder: reuse build/deckhand-core-hooks (already built & signed by `./build.sh test`)
+	// or build/deckhand-core when present, falling back to building src/holder from scratch
+	bin := ""
+	for cand in ([]string{"build/deckhand-core-hooks", "build/deckhand-core"}) {
+		if os.exists(cand) {
+			bin = launchd_realpath(cand)
+			break
+		}
+	}
+	if bin == "" {
+		bin = fmt.tprintf("%s/deckhand-core", d)
+		o, bst := run_group({"odin", "build", "src/holder", fmt.tprintf("-out:%s", bin), "-minimum-os-version:14.0"}, 120 * time.Second, merge_stderr = true)
+		if !testing.expectf(t, bst == .Ok, "odin build src/holder: %s", o) do return
+		// as build.sh signs it (ad hoc here, as this test binary is: the launcher checks its identifier, P8)
+		co, cst := run_group({"/usr/bin/codesign", "-f", "-s", "-", "-i", HOLDER_ID, bin}, 30 * time.Second, merge_stderr = true)
+		if !testing.expectf(t, cst == .Ok, "codesign: %s", co) do return
+	}
 
 	{
 		drun := fmt.tprintf("%s/drun", d)
@@ -354,9 +364,9 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	// /usr/bin/true has run and ended in both (the sweep boots out only a job that is not running)
 	for l in ([]string{old_label, new_label}) {
 		ended := false
-		for _ in 0 ..< 200 {
+		for _ in 0 ..< 1000 {
 			if ended = lt_ran_and_ended(l); ended do break
-			time.sleep(50 * time.Millisecond)
+			time.sleep(10 * time.Millisecond)
 		}
 		if !testing.expectf(t, ended, "the seeded job %s did not run and end in 10 s", l) do return
 	}
@@ -387,23 +397,28 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	// the login's end, as launchd does it to the gui/<uid> jobs: SIGTERM to the job's process
 	launchd_bootout(domain, label)
 	stopped := false
-	for _ in 0 ..< 200 {
+	for _ in 0 ..< 500 {
 		if stopped = posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK; stopped do break
-		time.sleep(25 * time.Millisecond)
+		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect(t, stopped, "booting its job out stops the holder (as a logout does)")
 
 	// the same holder signed with another identifier: the launcher refuses it before the
 	// environment (P8: its code, by the token from accept), and the launch fails
-	swapped := fmt.tprintf("%s/swapped/deckhand-core", d)
-	os.make_directory_all(fmt.tprintf("%s/swapped", d))
-	sb, _ := os.read_entire_file(bin, context.temp_allocator)
-	_ = os.write_entire_file(swapped, sb)
-	posix.chmod(strings.clone_to_cstring(swapped, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	so, sst := run_group({"/usr/bin/codesign", "-f", "-s", "-", "-i", "dev.deckhand.swapped", swapped}, 30 * time.Second, merge_stderr = true)
-	if !testing.expectf(t, sst == .Ok, "codesign: %s", so) do return
+	swapped := ""
+	if os.exists("build/deckhand-core-swapped") {
+		swapped = launchd_realpath("build/deckhand-core-swapped")
+	} else {
+		swapped = fmt.tprintf("%s/swapped/deckhand-core", d)
+		os.make_directory_all(fmt.tprintf("%s/swapped", d))
+		sb, _ := os.read_entire_file(bin, context.temp_allocator)
+		_ = os.write_entire_file(swapped, sb)
+		posix.chmod(strings.clone_to_cstring(swapped, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+		so, sst := run_group({"/usr/bin/codesign", "-f", "-s", "-", "-i", "dev.deckhand.swapped", swapped}, 30 * time.Second, merge_stderr = true)
+		if !testing.expectf(t, sst == .Ok, "codesign: %s", so) do return
+	}
 	saved := holder_ready_timeout
-	holder_ready_timeout = 3 * time.Second
+	holder_ready_timeout = clamp(elapsed * 4, 400 * time.Millisecond, 3 * time.Second)
 	defer holder_ready_timeout = saved
 	spid, slabel, sok, swhy := launchd_launch(swapped, run, data, {"LT_MARK=yes", "PATH=/usr/bin:/bin"}, TEST_LABEL_PREFIX)
 	defer if slabel != "" do launchd_bootout(domain, slabel)

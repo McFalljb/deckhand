@@ -401,7 +401,8 @@ socket_events_and_filters :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(tc_event(a2), "command.type"), "focus_tab") // a2: b's, then the ui's
 	testing.expect_value(t, core.json_path(tc_event(a2), "command.type"), "set_layout")
 	// filtered subscribers get only events tied to their session/tab
-	testing.expect_value(t, tc_recv(by_sess, 200), "")
+	testing.expect_value(t, core.json_path(tc_req(by_sess, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "type"), "result")
+	testing.expect_value(t, len(by_sess.events), 0)
 	// nothing of a's own ever arrived at a or a2: the next lines are replies
 	testing.expect_value(t, len(a.events), 0)
 	testing.expect_value(t, core.json_path(tc_cmd(a, `{"type":"get_state"}`), "type"), "result")
@@ -410,7 +411,8 @@ socket_events_and_filters :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(a2.events), 0)
 	// after unsubscribe: no more events
 	core.run_command(core.Set_Layout{left_width = 210}, sk_ui)
-	testing.expect_value(t, tc_recv(a2, 200), "")
+	testing.expect_value(t, core.json_path(tc_req(a2, "u2", `{"id":"u2","v":1,"type":"unsubscribe"}`), "type"), "result")
+	testing.expect_value(t, len(a2.events), 0)
 	for c in ([]^Tc{a, a2, b, by_tab, by_sess}) do tc_close(c)
 }
 
@@ -733,8 +735,12 @@ socket_bridge_lifecycle :: proc(t: ^testing.T) {
 	tc_close(old)
 	fin := tc_recv(ctl)
 	testing.expect_value(t, core.json_path(fin, "result.error"), "the pi tab's bridge is reconnecting")
-	// status stays while a bridge connection remains, and is unknown once none does
-	testing.expect(t, !sk_agent_is("unknown"), "still known while the new connection is open")
+	// status stays while a bridge connection remains, and is unknown once none does:
+	// an unsubscribe round-trip acquires srv.mu after old's conn_finish released it, so any
+	// Pi_Status_Update(.Unknown) old could have queued is in the inbox before inbox_drain().
+	tc_req(ctl, "sync", `{"id":"sync","v":1,"type":"unsubscribe"}`)
+	core.inbox_drain()
+	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent"), "working")
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "1") // kept while reconnecting
 	tc_close(new)
 	testing.expect(t, sk_agent_is("unknown"), "unknown after the last bridge connection closed")
@@ -838,7 +844,10 @@ socket_request_cancel :: proc(t: ^testing.T) {
 	for _ in 0 ..< 5 {
 		e := tc_event(c, 500)
 		if e == "" do break
-		if strings.contains(e, `"cancelled"`) do fin = e
+		if strings.contains(e, `"cancelled"`) {
+			fin = e
+			break
+		}
 	}
 	testing.expectf(t, fin != "", "a Finished event with cancelled")
 	// a connection closing ends what it still runs
@@ -961,35 +970,45 @@ socket_claude_token_process_tree :: proc(t: ^testing.T) {
 	os.make_directory_all(dir)
 	client := fmt.tprintf("%s/client.py", dir)
 	src := `import json, os, socket, sys, time
-out, orphan = sys.argv[1], sys.argv[2] == "orphan"
-if orphan:
+ready, ok_out, orphan_out = sys.argv[1], sys.argv[2], sys.argv[3]
+deadline = time.monotonic() + 10.0
+while not os.path.exists(ready) and time.monotonic() < deadline:
+    time.sleep(0.005)
+def probe(out):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ["DECKHAND_SOCKET"])
+    s.sendall((json.dumps({"id": "h", "v": 1, "type": "hello", "token": os.environ["DECKHAND_CLAUDE_TOKEN"]}) + "\n").encode())
+    line = s.makefile().readline()
+    s.close()
+    with open(out + ".tmp", "w") as f:
+        f.write(json.dumps({"ppid": os.getppid(), "reply": json.loads(line)}))
+    os.rename(out + ".tmp", out)
+probe(ok_out)
+pid = os.fork()
+if pid == 0:
     if os.fork() != 0:
         os._exit(0)
-    for _ in range(100):
+    for _ in range(400):
         if os.getppid() == 1:
             break
-        time.sleep(0.02)
-time.sleep(0.3)
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect(os.environ["DECKHAND_SOCKET"])
-s.sendall((json.dumps({"id": "h", "v": 1, "type": "hello", "token": os.environ["DECKHAND_CLAUDE_TOKEN"]}) + "\n").encode())
-line = s.makefile().readline()
-with open(out + ".tmp", "w") as f:
-    f.write(json.dumps({"ppid": os.getppid(), "reply": json.loads(line)}))
-os.rename(out + ".tmp", out)
+        time.sleep(0.005)
+    probe(orphan_out)
+    os._exit(0)
+os.waitpid(pid, 0)
 `
 	_ = os.write_entire_file(client, transmute([]u8)src)
-	ok_out, orphan_out := fmt.tprintf("%s/grandchild.json", dir), fmt.tprintf("%s/orphan.json", dir)
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`sh -c "sh -c 'python3 -I %s %s child'"; python3 -I %s %s orphan; exec sleep 30`, client, ok_out, client, orphan_out))
+	ready, ok_out, orphan_out := fmt.tprintf("%s/ready", dir), fmt.tprintf("%s/grandchild.json", dir), fmt.tprintf("%s/orphan.json", dir)
+	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`sh -c "sh -c 'python3 -I %s %s %s %s'"; exec sleep 30`, client, ready, ok_out, orphan_out))
 	sess, _, _ := sk_pi_tab(t, dir)
 	core.harness_found[.Claude] = .Yes // the stand-in for claude (claude.odin: claude_installed)
 	r := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, sk_ui)
 	testing.expect(t, r.ok, r.error)
+	_ = os.write_entire_file(ready, transmute([]u8)string("1"))
 	read :: proc(path: string) -> string {
-		for _ in 0 ..< 300 {
+		for _ in 0 ..< 1200 {
 			core.inbox_drain()
 			if data, err := os.read_entire_file(path, context.temp_allocator); err == nil do return string(data)
-			time.sleep(20 * time.Millisecond)
+			time.sleep(5 * time.Millisecond)
 		}
 		return ""
 	}
@@ -1010,7 +1029,8 @@ socket_panel_events_fail_closed :: proc(t: ^testing.T) {
 	c, _ := tc_hello(core.socket_mint_token({kind = .Panel, tab_id = 987654}))
 	testing.expect_value(t, core.json_path(tc_req(c, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
 	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	testing.expect_value(t, tc_event(c, 500), "")
+	testing.expect_value(t, core.json_path(tc_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "result.ok"), "true")
+	testing.expect_value(t, len(c.events), 0)
 	tc_close(c)
 }
 
@@ -1157,7 +1177,7 @@ script_wait_for_a_finished_result_times_out :: proc(t: ^testing.T) {
 		autotest.wait_request, autotest.wait_until, autotest.wait_request_deadline = was_wait, was_until, was_deadline
 		script_finish_timeout = was_timeout
 	}
-	script_finish_timeout = 200 * time.Millisecond
+	script_finish_timeout = 50 * time.Millisecond
 	run :: proc(lines: []string, ms: time.Duration) {
 		core.autotest_active, autotest.started, autotest.next, autotest.failures = true, true, 0, 0
 		autotest.wait_request, autotest.wait_until = 0, {}
@@ -1167,7 +1187,7 @@ script_wait_for_a_finished_result_times_out :: proc(t: ^testing.T) {
 		for autotest.failures == 0 && time.tick_since(start) < ms {
 			core.inbox_drain()
 			autotest_step()
-			time.sleep(10 * time.Millisecond)
+			time.sleep(5 * time.Millisecond)
 		}
 	}
 	// no timeout_ms of its own (app_call's default is 10 s): the script's ceiling
@@ -1176,8 +1196,8 @@ script_wait_for_a_finished_result_times_out :: proc(t: ^testing.T) {
 	testing.expect_value(t, autotest.wait_request, 0)
 	app_fail_pending(tab, "the test ended", "tab_gone")
 	core.inbox_drain()
-	// timeout_ms 600 s: the script still waits after its own 200 ms (until 610 s)
-	run({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never","timeout_ms":600000}}`, tab)}, 800 * time.Millisecond)
+	// timeout_ms 600 s: the script still waits past its own 50 ms ceiling (until 610 s)
+	run({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never","timeout_ms":600000}}`, tab)}, 150 * time.Millisecond)
 	testing.expect_value(t, autotest.failures, 0)
 	testing.expect(t, autotest.wait_request != 0, "still waiting for the call")
 	d := time.tick_diff(time.tick_now(), autotest.wait_request_deadline)

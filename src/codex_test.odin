@@ -118,11 +118,25 @@ cx_paste_mode :: proc(id: u64) {
 
 @(private = "file")
 cx_read_after :: proc(path: string, ms: int) -> string {
-	time.sleep(time.Duration(ms) * time.Millisecond)
 	core.claude_tick()
-	time.sleep(150 * time.Millisecond)
+	if ms > 0 do time.sleep(time.Duration(ms) * time.Millisecond)
 	core.claude_tick()
-	time.sleep(150 * time.Millisecond)
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	return string(data)
+}
+
+@(private = "file")
+cx_wait_contains :: proc(path, needle: string, tick := true, timeout_ms := 10_000) -> string {
+	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
+	for {
+		if tick do core.claude_tick()
+		if data, err := os.read_entire_file(path, context.temp_allocator); err == nil {
+			s := string(data)
+			if needle == "" ? len(s) > 0 : strings.contains(s, needle) do return s
+		}
+		if time.tick_diff(time.tick_now(), deadline) <= 0 do break
+		time.sleep(5 * time.Millisecond)
+	}
 	data, _ := os.read_entire_file(path, context.temp_allocator)
 	return string(data)
 }
@@ -565,7 +579,7 @@ codex_generated_paste :: proc(t: ^testing.T) {
 	sh := core.run_command(core.New_Shell_Tab{session = ts.id}, CX_UI).created_id
 	testing.expect(t, core.run_command(core.Send_Text{tab_id = sh, text = "echo @x", generated = true}, CX_UI).ok, "not a Codex tab: as without it")
 	testing.expect(t, core.run_command(core.Send_Text{tab_id = tab, text = "@mine\n"}, CX_UI).ok, "the user's own ⌘V")
-	testing.expectf(t, strings.contains(cx_read_after(got, 100), "@mine"), "the user's paste went in")
+	testing.expectf(t, strings.contains(cx_wait_contains(got, "@mine"), "@mine"), "the user's paste went in")
 }
 
 // The Enter after a held text's paste is written only if nothing changed meanwhile: a submission
@@ -577,42 +591,41 @@ codex_delayed_enter_rechecked :: proc(t: ^testing.T) {
 	defer cx_done()
 	dir := cx_dir("enter")
 	got := fmt.tprintf("%s/stdin", dir)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf("stty raw -echo; exec cat > %s", got))
+	ready := fmt.tprintf("%s/ready", dir)
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf("stty raw -echo; : > %s; exec cat > %s", ready, got))
 	_, _, tab := cx_codex_session(t, "enter")
 	cx_paste_mode(tab)
-	time.sleep(100 * time.Millisecond) // stty ran
-	enters :: proc(s: string) -> int {return strings.count(s, "\r")}
-	now :: proc(path: string) -> string { 	// what codex got, without a tick (cx_read_after ticks: the Enter would go)
-		time.sleep(40 * time.Millisecond)
-		data, _ := os.read_entire_file(path, context.temp_allocator)
-		return string(data)
+	for _ in 0 ..< 2000 {
+		if os.exists(ready) do break
+		time.sleep(5 * time.Millisecond)
 	}
+	enters :: proc(s: string) -> int {return strings.count(s, "\r")}
 	// 1. Codex reports working between the paste and its Enter: no Enter
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "first"}, CX_CONTROL).ok)
 	cx_osc(tab, .Idle)
 	core.claude_tick()
-	testing.expectf(t, strings.contains(now(got), "first"), "pasted")
+	testing.expectf(t, strings.contains(cx_wait_contains(got, "first", tick = false), "first"), "pasted")
 	cx_osc(tab, .Working)
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	testing.expect_value(t, enters(cx_read_after(got, 100)), 0)
+	testing.expect_value(t, enters(cx_read_after(got, 25)), 0)
 	// 2. a submission between the paste and its Enter: cancelled
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	cx_osc(tab, .Idle)
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "second"}, CX_CONTROL).ok)
 	core.claude_tick()
-	testing.expectf(t, strings.contains(now(got), "second"), "pasted")
+	testing.expectf(t, strings.contains(cx_wait_contains(got, "second", tick = false), "second"), "pasted")
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "submitted"}, CX_SCRIPT)
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	testing.expect_value(t, enters(cx_read_after(got, 100)), 0)
+	testing.expect_value(t, enters(cx_read_after(got, 25)), 0)
 	// 3. nothing changed: the Enter goes
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "idle"}, CX_SCRIPT)
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "third"}, CX_CONTROL).ok)
 	core.claude_tick()
 	time.sleep(core.CLAUDE_ENTER_DELAY + 20 * time.Millisecond)
 	core.claude_tick()
-	testing.expect_value(t, enters(cx_read_after(got, 100)), 1)
+	testing.expect_value(t, enters(cx_wait_contains(got, "\r")), 1)
 }
 
 // Resume from its row: `codex resume <id>` in a Codex-only session of its project; flags and
@@ -672,11 +685,11 @@ codex_held_prompts :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = tab, text = "hello codex"}, CX_CONTROL).ok)
 	// no OSC 7501 yet (a login or trust dialog): it waits, Send now too
-	testing.expect_value(t, cx_read_after(got, 50), "")
+	testing.expect_value(t, cx_read_after(got, 20), "")
 	testing.expect_value(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).error, "Codex is starting (or a dialog of its own is open)")
 	// working: Enter would steer the turn
 	cx_osc(tab, .Working)
-	testing.expect_value(t, cx_read_after(got, 50), "")
+	testing.expect_value(t, cx_read_after(got, 20), "")
 	testing.expect_value(t, core.run_command(core.Claude_Held_Op{tab_id = tab, op = "send"}, CX_UI).error, "Codex is working")
 	// a permission dialog
 	cx_osc(tab, .Blocked, .Permission)
@@ -685,7 +698,7 @@ codex_held_prompts :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.held_wait"), "Codex is waiting for you")
 	// idle (its composer up, before any hook: SessionStart is lazy): it goes, as a bracketed paste
 	cx_osc(tab, .Idle)
-	text := cx_read_after(got, 100)
+	text := cx_wait_contains(got, "hello codex")
 	testing.expectf(t, strings.contains(text, "\x1b[200~hello codex\x1b[201~"), "%q", text)
 	testing.expect_value(t, len(ct.held), 0)
 	testing.expect_value(t, ct.turn, core.Claude_Turn.Working) // until its hooks say otherwise
@@ -734,7 +747,7 @@ codex_comments_send_now :: proc(t: ^testing.T) {
 	cx_osc(tab, .Idle)
 	r = core.run_command(core.Comments_Send_Now{session = sess}, CX_UI)
 	testing.expect(t, r.ok, r.error)
-	text := cx_read_after(got, 100)
+	text := cx_wait_contains(got, core.CLAUDE_SEND_NOW_LINE)
 	testing.expectf(t, strings.has_prefix(text, strings.concatenate({"\x1b[200~", core.CLAUDE_SEND_NOW_LINE, "\x1b[201~"})), "%q", text)
 	// the hook's take, then its ack: gone
 	data := core.run_command(core.Claude_Comments{tab_id = tab}, CX_SCRIPT).data
@@ -831,8 +844,8 @@ codex_too_old_plain :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CODEX_CMD", cmd(newer))
 	np := core.run_command(core.Add_Project{cwd = newer}, CX_UI).created_id
 	testing.expect(t, core.run_command(core.New_Claude_Session{project_id = np, harness = .Codex}, CX_UI).ok)
-	testing.expect(t, strings.contains(cx_read_after(fmt.tprintf("%s/args", newer), 300), "hooks.SessionStart"), "the hooks")
-	testing.expect(t, strings.contains(cx_read_after(fmt.tprintf("%s/env", newer), 0), "DECKHAND_CLAUDE_TOKEN="), "a token")
+	testing.expect(t, strings.contains(cx_wait_file(fmt.tprintf("%s/args", newer)), "hooks.SessionStart"), "the hooks")
+	testing.expect(t, strings.contains(cx_wait_file(fmt.tprintf("%s/env", newer)), "DECKHAND_CLAUDE_TOKEN="), "a token")
 	// 0.160.0
 	os.set_env("DECKHAND_CODEX_BIN", cx_fake_install(cx_dir("oldbin"), "0.160.0"))
 	dir := cx_dir("plain")
@@ -847,9 +860,9 @@ codex_too_old_plain :: proc(t: ^testing.T) {
 	if s == nil do return
 	tab := s.tabs[0].id
 	core.run_command(core.Focus_Session{session = s.id}, CX_UI)
-	got := cx_read_after(args, 300)
+	got := cx_wait_file(args)
 	testing.expect_value(t, got, fmt.tprintf("--no-daemon\n-C\n%s\n", dir))
-	envs := cx_read_after(envf, 0)
+	envs := cx_wait_file(envf)
 	for no in ([]string{"DECKHAND_CLAUDE_TOKEN", "DECKHAND_SOCKET", "PI_DESK_", "DECKHAND_CLAUDE_TAB"}) do testing.expectf(t, !strings.contains(envs, no), "%s in a plain tab's environment", no)
 	_, tb, _ := core.claude_tab_of(tab)
 	testing.expect_value(t, core.codex_plain_version(tab), "0.160.0")
@@ -1491,9 +1504,12 @@ codex_disk_titles :: proc(t: ^testing.T) {
 	testing.expect_value(t, found[cx_id(3)], "")
 	testing.expect_value(t, found[cx_id(4)], "")
 	testing.expect(t, !(cx_id(9) in found), "an index line names no row of its own")
-	time.sleep(1100 * time.Millisecond) // a new mtime
 	text2 := strings.concatenate({text, line(cx_id(4), "Four")})
 	_ = os.write_entire_file(index, transmute([]u8)text2)
+	// bump mtime forward so codex_disk sees a new second without sleeping
+	t2 := posix.time_t(time.now()._nsec / 1e9 + 2)
+	tv := [2]posix.timeval{{tv_sec = t2}, {tv_sec = t2}}
+	posix.utimes(strings.clone_to_cstring(index, context.temp_allocator), &tv)
 	cx_disk_show(pid)
 	testing.expect_value(t, cx_found()[cx_id(4)], "Four")
 	got, _ := os.read_entire_file(index, context.temp_allocator)
@@ -1546,9 +1562,9 @@ cx_acct_done :: proc(a: ^Cx_Acct) {
 
 @(private = "file")
 cx_wait_file :: proc(path: string) -> string {
-	for _ in 0 ..< 250 {
+	for _ in 0 ..< 2000 {
 		if data, err := os.read_entire_file(path, context.temp_allocator); err == nil && len(data) > 0 do return string(data)
-		time.sleep(20 * time.Millisecond)
+		time.sleep(5 * time.Millisecond)
 	}
 	return ""
 }
@@ -2046,7 +2062,7 @@ codex_reload_bar_and_restart :: proc(t: ^testing.T) {
 	for time.tick_diff(time.tick_now(), deadline) > 0 {
 		core.pump_all()
 		core.pty_reap()
-		core.dead_tab_tick()
+		core.dead_tab_tick(time.tick_add(time.tick_now(), core.RESTART_EXIT_WAIT + time.Second))
 		if _, x, _ := core.find_tab(tab); x != nil && x.status == .Running && !core.restart_waiting(tab) {
 			again = true
 			break

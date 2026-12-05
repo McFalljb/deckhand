@@ -36,7 +36,13 @@ fail=0
 # run N HOME SCRIPT: Deckhand with launchd's environment and nothing else
 run() {
   mkdir -p "$W/data-$1"
+  RT=""
+  if [ -n "${DECKHAND_RUNTIME_DIR:-}" ]; then
+    RT="$DECKHAND_RUNTIME_DIR/r$1"
+    mkdir -p "$RT" && chmod 700 "$RT"
+  fi
   env -i HOME="$2" PATH="$BARE" SHELL="$W/fakesh" DECKHAND_PATH_DIRS="$W/empty" TMPDIR="${TMPDIR:-/tmp}" \
+    ${RT:+DECKHAND_RUNTIME_DIR="$RT"} \
     DECKHAND_GUI_LAUNCH=1 DECKHAND_REAL_PI=1 \
     DECKHAND_SCRIPT="tests/scripts/$3" DECKHAND_DATA_DIR="$W/data-$1" \
     build/deckhand > "$W/run-$1.log" 2>&1 || true

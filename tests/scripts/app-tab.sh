@@ -27,8 +27,14 @@ mkdir -p "$PROJ/.deckhand"
 printf '{"apps":[{"name":"fake","argv":["%s/build/fake-app"]}]}\n' "$ROOT" > "$PROJ/.deckhand/apps.json"
 printf '{"type":"session","version":3,"id":"aaaa-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_aaaa-1.jsonl"
+if [ -n "${DECKHAND_RUNTIME_DIR:-}" ]; then
+  RUN="$DECKHAND_RUNTIME_DIR"
+else
+  RUN=$(mktemp -d /tmp/dks-rt.XXXXXX) # a short runtime dir: the socket path must fit sun_path
+  trap 'rm -rf "$RUN"' EXIT
+fi
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/app-tab.txt DECKHAND_DATA_DIR="$W/data" \
-  DECKHAND_RUNTIME_DIR="$W/run" APP_TAB_ONCE="$W" \
+  DECKHAND_RUNTIME_DIR="$RUN" APP_TAB_ONCE="$W" \
   DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 &
 PID=$!
 # Deckhand's memory while the scene runs (RSS, KB): before the first app tab

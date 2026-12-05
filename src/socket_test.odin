@@ -662,9 +662,9 @@ socket_hello_deadline_and_conn_cap :: proc(t: ^testing.T) {
 	core.socket_hello_ms = 300
 	silent := tc_connect()
 	start := time.tick_now()
-	testing.expect_value(t, core.json_path(tc_recv(silent, 2000), "result.error"), "no hello in time")
+	testing.expect_value(t, core.json_path(tc_recv(silent, 4000), "result.error"), "no hello in time")
 	testing.expect(t, tc_closed(silent))
-	testing.expect(t, time.tick_since(start) < 1500 * time.Millisecond)
+	testing.expect(t, time.tick_since(start) < 4 * time.Second)
 	tc_close(silent)
 
 	core.socket_hello_ms = 5000

@@ -278,6 +278,16 @@ launchd_plist_keys :: proc(t: ^testing.T) {
 //
 // First the real holder started directly (test mode's way): it leaves its cwd (the app's) for "/",
 // so it never keeps a directory or a volume busy.
+@(private = "file")
+lt_kill_wait :: proc(pid: i32) {
+	if pid <= 0 do return
+	posix.kill(posix.pid_t(pid), .SIGKILL)
+	for _ in 0 ..< 200 {
+		if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK do return
+		time.sleep(10 * time.Millisecond)
+	}
+}
+
 @(test)
 launchd_launch_real :: proc(t: ^testing.T) {
 	d := lt_dir("ld")
@@ -301,7 +311,7 @@ launchd_launch_real :: proc(t: ^testing.T) {
 		testing.expect_value(t, runtime_dir_prepare(drun, RUNTIME_HOLDER_NEED), "")
 		dpid, dok, dwhy := holder_launch_direct(bin, drun, data, {"PATH=/usr/bin:/bin"})
 		if !testing.expectf(t, dok, "direct: %s", dwhy) do return
-		defer posix.kill(posix.pid_t(dpid), .SIGKILL)
+		defer lt_kill_wait(dpid)
 		listening := false
 		for _ in 0 ..< 300 {
 			entries, _ := os.read_all_directory_by_path(drun, context.temp_allocator)
@@ -355,9 +365,7 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	pid, label, ok, why := launchd_launch(bin, run, data, {"LT_MARK=yes", "PATH=/usr/bin:/bin"}, TEST_LABEL_PREFIX)
 	elapsed := time.tick_since(t0)
 	defer if label != "" do launchd_bootout(domain, label)
-	defer if pid > 0 {
-		posix.kill(posix.pid_t(pid), .SIGKILL)
-	}
+	defer lt_kill_wait(pid)
 	if !testing.expectf(t, ok, "launched: %s (%s)", why, label) do return
 	fmt.printfln("launchd_launch_real: launched pid %d in %v", pid, elapsed)
 	testing.expect_value(t, pid_parent(pid), i32(1))
@@ -399,7 +407,7 @@ launchd_launch_real :: proc(t: ^testing.T) {
 	defer holder_ready_timeout = saved
 	spid, slabel, sok, swhy := launchd_launch(swapped, run, data, {"LT_MARK=yes", "PATH=/usr/bin:/bin"}, TEST_LABEL_PREFIX)
 	defer if slabel != "" do launchd_bootout(domain, slabel)
-	defer if spid > 0 do posix.kill(posix.pid_t(spid), .SIGKILL)
+	defer lt_kill_wait(spid)
 	testing.expectf(t, !sok && spid == 0, "a swapped holder is refused: %v %d %s", sok, spid, swhy)
 	log, _ := os.read_entire_file(fmt.tprintf("%s/%s", run, HOLDER_LOG), context.temp_allocator)
 	testing.expectf(t, strings.contains(string(log), "ready:"), "the refused holder saw no environment: %q", string(log))

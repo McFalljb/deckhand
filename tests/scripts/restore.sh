@@ -21,9 +21,21 @@ store() { # cwd id n
 }
 store "$W/alpha" aaaa-1 01
 store "$W/beta" bbbb-2 02
+RT_BASE="${DECKHAND_RUNTIME_DIR:-}"
+rt_for() { # tag
+  if [ -n "$RT_BASE" ]; then
+    rd="$RT_BASE/$1"
+    mkdir -p "$rd" && chmod 700 "$rd"
+    printf '%s' "$rd"
+  fi
+}
 run() { # script data-dir [args]
   s=$1 d=$2; shift 2
-  HOME="$W/home" SHELL=/bin/sh DECKHAND_SCRIPT="$s" DECKHAND_DATA_DIR="$d" \
+  case "$d" in
+    "$W/data") rtag=r1 ;;
+    *) rtag=r2 ;;
+  esac
+  HOME="$W/home" SHELL=/bin/sh DECKHAND_SCRIPT="$s" DECKHAND_DATA_DIR="$d" DECKHAND_RUNTIME_DIR="$(rt_for "$rtag")" \
     DECKHAND_CMD='while [ "${1:-}" = -e ]; do shift 2; done; echo "ARGS: $*"; exec sleep 600' build/deckhand "$@"
 }
 
@@ -76,7 +88,7 @@ cp "$OLD" "$A/old.copy"
 printf '{"v":1,"projects":[],"open_sessions":[],"home":{"pi_session_id":"atlas-1"},"layout":{"left_width":300,"right_width":320,"right_open":true,"panels":[],"collapsed":[]},"settings":{"home_dir":"%s","setup_seen":true}}\n' "$MAIN" > "$A/data/workspace.json"
 atlas_run() { # log
   rm -f "$A/args"
-  HOME="$W/home" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/restore-atlas.txt DECKHAND_DATA_DIR="$A/data" \
+  HOME="$W/home" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/restore-atlas.txt DECKHAND_DATA_DIR="$A/data" DECKHAND_RUNTIME_DIR="$(rt_for r3)" \
     DECKHAND_CMD='case " $* " in *" --append-system-prompt "*) ;; *) exec sleep 600;; esac; while [ "${1:-}" = -e ]; do shift 2; done; printf "%s\n" "$@" > "'"$A"'/args.tmp"; pwd -P >> "'"$A"'/args.tmp"; mv "'"$A"'/args.tmp" "'"$A"'/args"; exec sleep 600' \
     build/deckhand > "$1" 2>&1 || { cat "$1"; exit 1; }
   grep -E "ASSERT|done:" "$1"

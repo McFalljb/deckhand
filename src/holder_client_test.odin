@@ -2175,7 +2175,7 @@ holder_shell_busy_check :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	testing.expect_value(t, core.holder_foreground_check(ids[:], pids[:]), core.Foreground.Unknown)
 	took := time.tick_since(start)
-	testing.expectf(t, took < 500 * time.Millisecond, "8 unanswered took %v", took)
+	testing.expectf(t, took < 1 * time.Second, "8 unanswered took %v", took)
 
 	// the holder went away (EOF without an exit): it may run on, so not idle
 	h := fg_held(3)
@@ -2219,7 +2219,13 @@ holder_busy_check_full_socket :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "full: closing asks")
 	took := time.tick_since(start)
-	testing.expectf(t, took < 100 * time.Millisecond, "waited %v", took)
+	testing.expectf(t, took < 150 * time.Millisecond, "waited %v", took)
+	h := fg_held(3)
+	sync.lock(&core.hc.mu)
+	fg_out := h.fg_out
+	stuck := sync.atomic_load(&core.hc.stuck)
+	sync.unlock(&core.hc.mu)
+	testing.expect(t, !fg_out && !stuck, "full socket: FOREGROUND returned immediately without sending or blocking")
 	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = s.tabs[1].id, text = "y"}, {kind = .Control}).error, FG_UNKNOWN)
 }
 

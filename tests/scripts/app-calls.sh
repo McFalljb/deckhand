@@ -59,8 +59,14 @@ S="$W/script.txt"
   done
   echo "quit"
 } > "$S"
+if [ -n "${DECKHAND_RUNTIME_DIR:-}" ]; then
+  RUN="$DECKHAND_RUNTIME_DIR"
+else
+  RUN=$(mktemp -d /tmp/dks-rt.XXXXXX) # a short runtime dir: the socket path must fit sun_path
+  trap 'rm -rf "$RUN"' EXIT
+fi
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT="$S" DECKHAND_DATA_DIR="$W/data" \
-  DECKHAND_RUNTIME_DIR="$W/run" DECKHAND_CMD='exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
+  DECKHAND_RUNTIME_DIR="$RUN" DECKHAND_CMD='exec sleep 600' build/deckhand "$PROJ" > "$W/run.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|unknown command" "$W/run.log" | head -20 || true
 if grep -qE "ASSERT FAILED|TIMEOUT|unknown command" "$W/run.log" || ! grep -q "done:" "$W/run.log"; then
   echo "app-calls scene failed (log: $W/run.log)"; exit 1

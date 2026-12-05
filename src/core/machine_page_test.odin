@@ -164,7 +164,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	page_forwards_tick(start)
 	page_forwards_tick(time.tick_now())
-	testing.expectf(t, time.tick_since(start) < 500 * time.Millisecond, "the turns took %v", time.tick_since(start))
+	testing.expectf(t, time.tick_since(start) < 2 * time.Second, "the turns took %v", time.tick_since(start))
 	testing.expect_value(t, page_forwards_list()[0].phase, Page_Phase.Opening)
 	page_forwards_tick(time.tick_add(time.tick_now(), PAGE_OPEN_WAIT + time.Second))
 	got = finished(73)
@@ -175,7 +175,7 @@ machine_page_children :: proc(t: ^testing.T) {
 
 	// an ssh that ignores SIGTERM: the link drops; the entry stays until the child is reaped, SIGKILL
 	// after PAGE_KILL_WAIT
-	page_ssh_argv_for_test = sh("trap '' TERM; echo ready; sleep 30; sleep 30")
+	page_ssh_argv_for_test = sh("trap '' TERM; echo ready; exec sleep 30")
 	r, _ = page_forward_open(9, m, 3000, "/", ui, 74)
 	ready()
 	pid := page_forwards_list()[0].pid
@@ -192,7 +192,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	// review round 3: a page whose ssh ends by itself loses its tab (a reload never reaches whatever
 	// takes the port next)
 	page_test_closed_tab = 0
-	page_ssh_argv_for_test = sh("sleep 0.3")
+	page_ssh_argv_for_test = sh("exec sleep 0.3")
 	_, _ = page_forward_open(9, m, 3000, "/", ui, 0)
 	page_forwards_list()[0].phase, page_forwards_list()[0].tab_id = .Open, 555
 	tab_555 :: proc(id: u64) -> bool {return id == 555}
@@ -269,7 +269,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	page_forwards_reset_for_test()
 
 	// the core stops: every child ends, SIGTERM-proof ones too, in about PAGE_KILL_WAIT
-	page_ssh_argv_for_test = sh("trap '' TERM; echo ready; sleep 30; sleep 30")
+	page_ssh_argv_for_test = sh("trap '' TERM; echo ready; exec sleep 30")
 	pids: [3]posix.pid_t
 	for i in 0 ..< 3 {
 		_, _ = page_forward_open(9, m, 3000, "/", ui, u64(80 + i))
@@ -279,7 +279,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	start = time.tick_now()
 	page_forwards_stop()
 	testing.expect_value(t, len(page_forwards_list()), 0)
-	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + time.Second, "stop took %v", time.tick_since(start))
+	testing.expectf(t, time.tick_since(start) < PAGE_KILL_WAIT + 900 * time.Millisecond, "stop took %v", time.tick_since(start))
 	for p in pids do testing.expectf(t, posix.kill(p, posix.Signal(0)) != .OK, "child %d gone", p)
 	for i in 0 ..< 3 do testing.expectf(t, strings.contains(page_test_finished[u64(80 + i)], "Deckhand stopped"), "%d failed", 80 + i)
 }

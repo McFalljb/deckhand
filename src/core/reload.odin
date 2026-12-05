@@ -648,6 +648,10 @@ reload_watch_dirs :: proc() -> []string {
 	return out[:]
 }
 
+// Calls to settings_credential and linear pending dedup in reload_fs_event / reload_pending_add (tests).
+reload_cred_checks: int
+reload_dedup_checks: int
+
 // A changed path from FSEvents (editor_watch.odin, main thread). Cheap per
 // path: a burst (npm install, a checkout) is many thousands.
 reload_fs_event :: proc(path: string) {
@@ -669,7 +673,10 @@ reload_fs_event :: proc(path: string) {
 		if seg == "node_modules" || seg == ".git" || seg == ".DS_Store" do return
 		start = i + 1
 	}
-	if len(rw.pending) < RELOAD_CHANGED_MAX && settings_credential(path) do return
+	if len(rw.pending) < RELOAD_CHANGED_MAX {
+		reload_cred_checks += 1
+		if settings_credential(path) do return
+	}
 	reload_pending_add(path, rw.srcs[best].scope)
 }
 
@@ -679,7 +686,10 @@ reload_pending_add :: proc(path, scope: string, at := time.Tick{}) {
 	if !slice.contains(rw.scopes[:], scope) do append(&rw.scopes, strings.clone(scope))
 	// past the list only counted (a burst: no lookups; a path seen twice counts twice)
 	if len(rw.pending) >= RELOAD_CHANGED_MAX do rw.more += 1
-	else if !slice.contains(rw.pending[:], path) do append(&rw.pending, strings.clone(path))
+	else {
+		reload_dedup_checks += 1
+		if !slice.contains(rw.pending[:], path) do append(&rw.pending, strings.clone(path))
+	}
 	rw.due = time.tick_add(now, RELOAD_DEBOUNCE)
 	rw.has_due = true
 }

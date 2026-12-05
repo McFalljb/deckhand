@@ -64,6 +64,97 @@ class CoreSelection(unittest.TestCase):
             self.assertTrue(any(scenes.fnmatch.fnmatchcase(f, g) for g in self.special["@core"]), f)
             self.assertFalse(any(scenes.fnmatch.fnmatchcase(f, g) for g in self.special["@all"]), f)
 
+    def test_area_specific_files_are_not_in_core_and_map_to_their_scenes(self):
+        expected = {
+            "src/core/login_env.odin": {"fish-shell", "login-path", "pi-login-lookup"},
+            "src/core/harness.odin": {"codex", "copilot", "fish-shell", "login-path", "pi-login-lookup", "menus"},
+            "src/core/pi_integration.odin": {"pi-chat-start", "reload", "reload-separate", "agent"},
+            "src/theme.odin": {"polish", "panels", "restore"},
+            "src/font.odin": {"polish", "editor", "markdown"},
+            "src/icons.odin": {"buttons", "sidebar", "polish"},
+        }
+        for path, must_cover in expected.items():
+            self.assertFalse(any(scenes.fnmatch.fnmatchcase(path, g) for g in self.special["@core"]), path)
+            covering = {s.name for s in self.all if s.covers(path)}
+            self.assertTrue(must_cover <= covering, f"{path}: expected {must_cover} <= {covering}")
+        for core_file in ("src/main.odin", "src/core/commands.odin", "src/core/state.odin", "src/ui.odin",
+                          "src/core/inbox.odin", "src/core/events.odin"):
+            self.assertTrue(any(scenes.fnmatch.fnmatchcase(core_file, g) for g in self.special["@core"]), core_file)
+
+    def test_strip_comment_ignores_line_comments_but_keeps_urls_in_strings(self):
+        self.assertEqual(scenes.strip_comment("foo() // mentions browser_open and machine_id"), "foo() ")
+        self.assertEqual(scenes.strip_comment("// pure comment about claude"), "")
+        self.assertEqual(scenes.strip_comment('url := "https://example.com/browser" // trailing comment'),
+                         'url := "https://example.com/browser" ')
+        self.assertEqual(scenes.strip_comment('s := "escaped \\" // still string" // comment'),
+                         's := "escaped \\" // still string" ')
+        self.assertEqual(scenes.strip_comment("raw := `a // b` // comment"), "raw := `a // b` ")
+
+    def test_mentions_requires_identifier_boundaries(self):
+        self.assertTrue(scenes.mentions("browser_open(x)", "browser"))
+        self.assertTrue(scenes.mentions("open_browser", "browser"))
+        self.assertTrue(scenes.mentions("case .claude:", "claude"))
+        self.assertFalse(scenes.mentions("panel_action_on_event", "panes"))
+        self.assertFalse(scenes.mentions("agents_md_propose", "agent"))
+        self.assertFalse(scenes.mentions("subworktree_remove", "worktrees"))
+        self.assertFalse(scenes.mentions("rebrowser", "browser"))
+
+    def test_generic_stems_are_filtered_from_area_stems(self):
+        for scene_name, forbidden in (
+            ("files", "files"),
+            ("app-tab", "frames"),
+            ("browser-g", "panes"),
+            ("sidebar", "titles"),
+            ("buttons", "actions"),
+            ("agent", "home"),
+            ("bell", "toast"),
+            ("keep-sessions", "term"),
+            ("remote-link", "socket"),
+        ):
+            stems = scenes.area_stems(self.by_name[scene_name])
+            self.assertNotIn(forbidden, stems, f"{scene_name}: generic stem {forbidden!r} should be filtered")
+        self.assertIn("worktrees", scenes.area_stems(self.by_name["worktrees"]))
+        self.assertIn("browser", scenes.area_stems(self.by_name["browser-a"]))
+        self.assertIn("machines", scenes.area_stems(self.by_name["remote-link"]))
+
+    def test_enclosing_names_stops_at_closed_blocks_and_top_level_braces(self):
+        src = """package core
+
+first_proc :: proc(x: Kind) {
+	switch x {
+	case .Claude, .Copilot:
+		do_claude()
+	}
+	after_switch()
+}
+
+second_proc :: proc() {
+	do_other()
+}
+"""
+        lines = src.split("\n")
+        # Line 8 ("after_switch()") is after the closed switch: must see first_proc, NOT .claude/.copilot
+        after_sw = scenes.enclosing_names(lines, 8)
+        self.assertIn("first_proc", after_sw)
+        self.assertNotIn(".claude", after_sw)
+        self.assertNotIn(".copilot", after_sw)
+        # Line 12 ("do_other()") is in second_proc after first_proc's top-level `}`
+        in_second = scenes.enclosing_names(lines, 12)
+        self.assertEqual(in_second, ["second_proc"])
+
+    def test_narrow_pair_isolates_edited_clause_on_single_line(self):
+        old = "test_event = proc(ev: Event) {files_drops_on_event(ev); action_item_on_event(ev); autotest_on_event(ev)}"
+        new = "test_event = proc(ev: Event) {files_drops_on_event(ev); action_item_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}"
+        a, b = scenes._narrow_pair(old, new)
+        joined = (a + "\n" + b).lower()
+        self.assertIn("investigate_on_event", joined)
+        self.assertNotIn("files_drops_on_event", joined)
+        self.assertNotIn("action_item_on_event", joined)
+        # Editing an argument keeps its enclosing call name
+        a2, b2 = scenes._narrow_pair("browser_open(a)", "browser_open(b)")
+        self.assertIn("browser_open", a2)
+        self.assertIn("browser_open", b2)
+
 
 class Freshness(unittest.TestCase):
     """The build is skipped only when nothing it is built from changed, was added or was deleted."""
@@ -219,6 +310,24 @@ class RunnerLimits(unittest.TestCase):
         with open(out) as fh:
             self.assertEqual(fh.read(), explicit)
         self.assertTrue(os.path.isdir(explicit), "caller-provided DECKHAND_RUNTIME_DIR must not be deleted")
+
+    def test_fresh_checked_exports_env_only_when_enabled(self):
+        import io, contextlib, shlex
+        old = os.environ.pop("DECKHAND_FRESH_CHECKED", None)
+        try:
+            for enabled, expected in ((True, "1"), (False, "")):
+                out = os.path.join(self.tmp, f"fresh-{enabled}.txt")
+                cmd = f"printf '%s' \"${{DECKHAND_FRESH_CHECKED:-}}\" > {shlex.quote(out)}"
+                r = scenes.Runner([self.scene(f"fc-{enabled}", cmd)], 1, 1, 0, 10, core_env="0",
+                                  fresh_checked=enabled)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    r.run()
+                self.assertEqual(r.results[f"fc-{enabled}"]["result"], "pass")
+                with open(out) as fh:
+                    self.assertEqual(fh.read(), expected)
+        finally:
+            if old is not None:
+                os.environ["DECKHAND_FRESH_CHECKED"] = old
 
 
 if __name__ == "__main__":

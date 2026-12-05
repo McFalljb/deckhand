@@ -75,7 +75,7 @@ async function drive(stream: any) {
 }
 
 let seq = 0;
-function rig(extraEnv: Record<string, string> = {}) {
+function rig(extraEnv: Record<string, string> = {}, extraOpts: Partial<Parameters<typeof createAntigravity>[0]> = {}) {
 	const cwd = mkdtempSync(path.join(TMP_ROOT, "proj-"));
 	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
 	const env = { ...agyEnv(), FAKE_AGY_LOG: log, ...extraEnv };
@@ -85,6 +85,7 @@ function rig(extraEnv: Record<string, string> = {}) {
 		cwd: () => cwd,
 		env,
 		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		...extraOpts,
 	});
 	return { cwd, log, env, read, ag };
 }
@@ -886,7 +887,7 @@ test("PiToolBridge: tracks listedVersion per connected socket so disconnect or n
 });
 
 test("bridge reconnect: disconnected agy-mcp-stdio client triggers clean session/resume remount on next turn", async () => {
-	const r = rig();
+	const r = rig({}, { listChangedWaitMs: 60 });
 	const sys = { role: "system", content: "You are pi.", toolsAdded: DECKHAND_TOOLS };
 	try {
 		const msgs: any[] = [sys, user("mcp-drop")];
@@ -919,7 +920,7 @@ test("bridge reconnect: disconnected agy-mcp-stdio client triggers clean session
 });
 
 test("bridge reconnect: agy that never connects deckhand-pi remounts at most once (no reconnect loop)", async () => {
-	const r = rig({ FAKE_AGY_SKIP_MCP: "1" });
+	const r = rig({ FAKE_AGY_SKIP_MCP: "1" }, { listChangedWaitMs: 60 });
 	const sys = { role: "system", content: "You are pi.", toolsAdded: DECKHAND_TOOLS };
 	try {
 		const msgs: any[] = [sys, user("turn 1")];

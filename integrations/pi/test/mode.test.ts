@@ -148,11 +148,12 @@ afterEach(async () => {
 });
 
 /** One pi runtime: the bridge (-e, first), then `others` (the user's packages), then session_start and resources_discover. */
-async function runtime(others: [string, (pi: any) => unknown][], reason = "startup") {
+async function runtime(others: [string, (pi: any) => unknown][], reason = "startup", bridgeOpts?: { modeWaitMs?: number; panelEveryMs?: number }) {
 	const pi = piRules();
 	live.push(pi);
 	Object.assign(pi.ctx.sessionManager, { getSessionId: () => "s1", getSessionFile: () => "" });
-	await pi.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+	const bridge = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+	await pi.load("/deckhand/pi/extensions/bridge", bridgeOpts ? (api: any) => bridge(api, bridgeOpts) : bridge);
 	for (const [p, f] of others) await pi.load(p, f);
 	const t0 = Date.now();
 	const r = await pi.start(reason);
@@ -249,12 +250,14 @@ test("mode: a listener that asks again from inside its MODE_EVENT handler gets o
 });
 
 test("mode: a Deckhand that never answers the hello holds pi's start back only up to the bridge's cap; with no Deckhand at all, the mode is false before later extensions start", async () => {
+	const { MODE_WAIT_MS } = await import("../extensions/bridge/index.ts");
+	assert.equal(MODE_WAIT_MS, 1000);
 	const dh = await fakeDeckhand({ silent: true });
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
 			const side = standInSidebar();
-			const { startMs } = await runtime([["/user/pi-kit/sidebar", side.factory]]);
-			assert.ok(startMs < 4500, `start took ${startMs} ms (the cap is 1 s, well under the 5 s hello timeout)`);
+			const { startMs } = await runtime([["/user/pi-kit/sidebar", side.factory]], "startup", { modeWaitMs: 120 });
+			assert.ok(startMs >= 80 && startMs < 1500, `start took ${startMs} ms (the cap is 120 ms here / 1 s default, well under the 5 s hello timeout)`);
 			assert.equal(side.s.column, true, "no answer yet: the sidebar draws (the bridge's later handshake or close says otherwise)");
 		});
 	} finally {
@@ -302,17 +305,20 @@ test("mode (PI_KIT_DIR): pi-kit's own sidebar, after a slow session_start, hands
  * extension after it has run its session_start (and before ours has decided to step back).
  */
 const OUR_SHELL = path.join(import.meta.dirname, "../extensions/shell/index.ts");
-const fromFile = async (file: string): Promise<[string, (pi: any) => unknown]> => [file, (await import(`${file}?${Math.random()}`)).default];
+const fromFile = async (file: string, opts?: Record<string, unknown>): Promise<[string, (pi: any) => unknown]> => {
+	const mod = (await import(`${file}?${Math.random()}`)).default;
+	return [file, opts ? (pi: any) => mod(pi, opts) : mod];
+};
 
 async function shellReachesDeckhand(shells: [string, (pi: any) => unknown][], owner: string) {
 	const dh = await fakeDeckhand();
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
-			const { pi } = await runtime([await fromFile(path.join(import.meta.dirname, "../extensions/panels/index.ts")), ...shells]);
+			const { pi } = await runtime([await fromFile(path.join(import.meta.dirname, "../extensions/panels/index.ts")), ...shells], "startup", { panelEveryMs: 40 });
 			const bg = pi.tools().find((t: any) => t.name === "bash_bg");
 			assert.equal(bg?.owner, owner);
 			await bg.tool.execute("1", { command: "sleep 5", description: "a long build" }, undefined, undefined, pi.ctx);
-			// the bridge sends panels at most once a second
+			// the bridge sends panels at most once per panelEveryMs (1 s default, 40 ms here)
 			await dh.waitFor("Shells panel.set listing sh1", (m) => m.type === "panel.set" && m.panel === "shells" && m.rows?.some((r: any) => /^sh1 /.test(r.text)));
 			await dh.waitFor("pi.status listing sh1 as a blocker", (m) => m.type === "pi.status" && m.blockers?.some((b: string) => /^shell sh1: /.test(b)));
 		});
@@ -332,7 +338,7 @@ const otherShell = (pi: any) => {
 };
 
 test("mode: our shell alone (it stands): a running shell is a Shells panel row and a blocker", async () => {
-	await shellReachesDeckhand([await fromFile(OUR_SHELL)], OUR_SHELL);
+	await shellReachesDeckhand([await fromFile(OUR_SHELL, { fastExitMs: 0 })], OUR_SHELL);
 });
 
 test("mode: next to another shell with our tool names (ours steps back) and no sidebar, its running shell is a Shells panel row and a blocker", async () => {

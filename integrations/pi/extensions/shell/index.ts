@@ -69,8 +69,8 @@ import {
 	splitLines,
 } from "../../lib/shell.ts";
 
-const POLL_MS = 250; // how often a watch reads new output
-const BATCH_MS = 1000; // a watch sends at most one notice per this window
+export const POLL_MS = 250; // how often a watch reads new output
+export const BATCH_MS = 1000; // a watch sends at most one notice per this window
 const MAX_NOTICES = 50; // per watch; then the watch ends and the task keeps running
 const KEEP_FINISHED = 20;
 // A headless session waiting on tasks or timers sends a check-in notice after this long with no
@@ -91,6 +91,8 @@ const KEY = "deckhand-shell"; // the widget, footer status and notice type (pi-k
 export interface ShellOptions {
 	fastExitMs?: number;
 	mergeWindowMs?: number;
+	pollMs?: number;
+	batchMs?: number;
 	setTimer?: typeof setTimeout;
 	clearTimer?: typeof clearTimeout;
 }
@@ -152,6 +154,8 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 
 	const fastExitMs = opts.fastExitMs ?? FAST_EXIT_MS;
 	const mergeWindowMs = opts.mergeWindowMs ?? MERGE_WINDOW_MS;
+	const pollMs = opts.pollMs ?? POLL_MS;
+	const batchMs = opts.batchMs ?? BATCH_MS;
 	const setTimer = opts.setTimer ?? setTimeout;
 	const clearTimer = opts.clearTimer ?? clearTimeout;
 
@@ -424,7 +428,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		} catch {}
 		if (final) scan(w, w.decoder.end(), true);
 		else if (w.failed) failWatch(t, w);
-		else if ((w.pending.length || w.skippedBytes) && !w.flush) w.flush = setTimeout(() => flush(t), BATCH_MS);
+		else if ((w.pending.length || w.skippedBytes) && !w.flush) w.flush = setTimeout(() => flush(t), batchMs);
 	}
 
 	/** End a watch whose pattern ran out of time; a command the monitor started is stopped too. */
@@ -506,7 +510,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			offset,
 			carry: "",
 			decoder: new StringDecoder("utf8"),
-			poll: setInterval(() => readNew(t, w, false), POLL_MS),
+			poll: setInterval(() => readNew(t, w, false), pollMs),
 		};
 		t.watch = w;
 		if (timeoutSec) {

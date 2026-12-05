@@ -7,7 +7,7 @@
 // environment are the account's (lib/agy-accounts.ts). No sign-in: auth_required, "No browser is
 // available here" (agy 1.5 without a display), or a sign-in link on agy's output.
 import { ToolCallTracker } from "./agy-approvals.ts";
-import { AcpConnection, type AcpConnectionOptions, AcpError, AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, scrubbedEnv, agyTooOld, initializeParams, SignInRequired } from "./acp.ts";
+import { AcpConnection, type AcpConnectionOptions, AcpError, AGY_MIN_VERSION, AGY_RECOMMENDED_VERSION, type CloseTimes, scrubbedEnv, agyTooOld, initializeParams, SignInRequired } from "./acp.ts";
 
 /** agy's default mode could not be confirmed (setMode): nothing is sent to that session. */
 export class ModeUnconfirmed extends AcpError {}
@@ -73,6 +73,8 @@ export interface AgySessionOptions {
 	onAgentRequest?: AcpConnectionOptions["onAgentRequest"];
 	onExit?: () => void;
 	spawnImpl?: AcpConnectionOptions["spawnImpl"];
+	/** Override shutdown wait/grace durations (tests); defaults to CLOSE_STDIN_WAIT_MS / CLOSE_TERM_GRACE_MS. */
+	closeTimes?: CloseTimes;
 }
 
 export class AgySession {
@@ -90,10 +92,12 @@ export class AgySession {
 	contextSize?: number;
 	private signInSeen = false;
 	private signInWaiters: ((url: string) => void)[] = [];
+	private readonly closeTimes?: CloseTimes;
 	busy = false;
 
-	private constructor(conn: AcpConnection) {
+	private constructor(conn: AcpConnection, closeTimes?: CloseTimes) {
 		this.conn = conn;
+		this.closeTimes = closeTimes;
 	}
 
 	/** Starts agy and opens (or resumes) a session in `default` mode. Throws SignInRequired, AcpError. */
@@ -117,13 +121,13 @@ export class AgySession {
 			onSignIn: (url) => (o.signIn ? o.signIn.showLink(url) : self?.sawSignIn(url)),
 			onExit: () => o.onExit?.(),
 		});
-		self = new AgySession(conn);
+		self = new AgySession(conn, o.closeTimes);
 		conn.start();
 		try {
 			await self.handshake(o);
 			return self;
 		} catch (e) {
-			await conn.close();
+			await conn.close(o.closeTimes);
 			throw e;
 		}
 	}
@@ -277,10 +281,10 @@ export class AgySession {
 	}
 
 	/** session/close when agy advertises it, then the process ends. */
-	async close() {
+	async close(t?: CloseTimes) {
 		if (this.conn.alive && this.initialize?.agentCapabilities?.sessionCapabilities?.close != null && this.sessionId)
 			await this.conn.request("session/close", { sessionId: this.sessionId }, 2000).catch(() => {});
-		await this.conn.close();
+		await this.conn.close(t ?? this.closeTimes);
 	}
 }
 

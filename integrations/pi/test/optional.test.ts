@@ -783,25 +783,28 @@ test("shell: invariants — shutdown/reload, /tree, /compact, abort (never start
 });
 
 test("shell: headless wake (subagent child), monitor cadence, and wake_later timer stay intact", async () => {
+	const { BATCH_MS, POLL_MS } = await import("../extensions/shell/index.ts");
+	assert.equal(POLL_MS, 250);
+	assert.equal(BATCH_MS, 1000);
 	const env = { PI_KIT_READONLY: undefined, PI_SUBAGENT_CHILD: "1", DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
 	await withEnv(env, async () => {
 		// 1. Headless / subagent child: agent_end waits via wake and unblocks immediately when last task exits
 		const f = fakePi();
 		f.ctx.hasUI = false;
 		f.ctx.mode = "print";
-		await shellIn(f, "deckhand", { fastExitMs: 0 });
+		await shellIn(f, "deckhand", { fastExitMs: 0, pollMs: 30, batchMs: 120 });
 		await f.fire("session_start");
 		assert.ok(f.tools.has("bash_bg"), "registered in subagent child");
 		const bg = f.tools.get("bash_bg")!.tool.execute;
 		await f.fire("agent_start");
-		await bg("1", { command: "sleep 0.12 && echo headless-done" }, undefined, undefined, f.ctx);
+		await bg("1", { command: "sleep 0.05 && echo headless-done" }, undefined, undefined, f.ctx);
 		const t0 = Date.now();
 		await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
 		assert.ok(Date.now() - t0 < 2000, "headless agent_end unblocked promptly via wake");
 		assert.equal(f.sent.length, 1);
 		assert.match(f.sent[0].content, /headless-done/);
 
-		// 2. monitor keeps its ~1s batch cadence and includes Output: <path> as its last line
+		// 2. monitor keeps its batch cadence (default 1 s, scaled to 120 ms here) and includes Output: <path> as its last line
 		const mon = f.tools.get("monitor")!.tool.execute;
 		const stop = f.tools.get("shell_stop")!.tool.execute;
 		await f.fire("agent_settled", { aborted: false });
@@ -810,7 +813,7 @@ test("shell: headless wake (subagent child), monitor cadence, and wake_later tim
 		const mt0 = Date.now();
 		await waitFor(() => f.sent.length >= 2, 4000, "monitor batch notice");
 		const elapsed = Date.now() - mt0;
-		assert.ok(elapsed >= 700 && elapsed < 3000, `monitor batch cadence ~1s (got ${elapsed}ms)`);
+		assert.ok(elapsed >= 80 && elapsed < 1500, `monitor batch cadence ~120ms (got ${elapsed}ms)`);
 		assert.match(f.sent[1].content, /Monitor sh2: 2 new matching lines/);
 		assert.match(f.sent[1].content, /\nOutput: .*sh2\.log$/);
 		await stop("st", { id: "sh2" }, undefined, undefined, f.ctx);

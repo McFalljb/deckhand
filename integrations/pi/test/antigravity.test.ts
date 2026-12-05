@@ -9,7 +9,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { AcpConnection, agyEnv, agyTooOld, answerAgentRequest, CLIENT_INFO, findAgy, initializeParams, NOT_FOUND, parseAgyVersion, SignInRequired, signInLink } from "../lib/acp.ts";
+import { AcpConnection, agyEnv, agyTooOld, answerAgentRequest, CLIENT_INFO, CLOSE_STDIN_WAIT_MS, CLOSE_TERM_GRACE_MS, findAgy, initializeParams, NOT_FOUND, parseAgyVersion, SignInRequired, signInLink } from "../lib/acp.ts";
 import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
 import { agyEnvFor, cachedModels, claimListing, dataRoot, linkUserConfig, loadAccounts, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, storedAccounts, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
@@ -954,13 +954,17 @@ test("gap A3: each launch's sweep prunes session records unused for 30 days and 
 });
 
 test("gap A4: ending pi's session closes its agy processes in parallel within about 3 s, even ones that ignore stdin and SIGTERM", async () => {
-	const r = rig({ FAKE_AGY_HOLD_ON: "1" });
+	assert.equal(CLOSE_STDIN_WAIT_MS, 1000);
+	assert.equal(CLOSE_TERM_GRACE_MS, 2000);
+	// Scale the 1 s + 2 s default grace down to 150 ms + 250 ms = 400 ms so parallel vs sequential
+	// (400 ms vs >=800 ms) is still cleanly separated without burning 3 s of real wall time.
+	const r = rig({ FAKE_AGY_HOLD_ON: "1" }, { closeTimes: { stdinWaitMs: 150, termGraceMs: 250 } });
 	await r.turn("one", { sessionId: "pi-1" });
 	await r.turn("two", { sessionId: "pi-2" });
 	const t0 = Date.now();
 	await r.ag.closeAll();
 	const took = Date.now() - t0;
-	assert.ok(took >= 2500 && took < 3800, `closed in ${took} ms`);
+	assert.ok(took >= 320 && took < 750, `closed in parallel in ${took} ms`);
 	assert.equal(r.f.read().filter((m) => m.event === "sigterm").length, 2, "both got SIGTERM after their stdin closed");
 });
 

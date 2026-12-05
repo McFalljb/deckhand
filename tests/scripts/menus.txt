@@ -92,7 +92,7 @@ rclickid sess 2
 toast_clear
 clipboard_clear
 clickmenu Copy session info
-wait 300
+eventually
 assert_toast Copy session info: the session file has no header
 assert_clipboard -
 shot menus/session-error-toast
@@ -103,10 +103,11 @@ assert_toast Send to Atlas: the session file has no header
 # pinned sessions: Move up / Move down
 rclickid sess 1
 clickmenu Pin
-wait 300
+eventually
+assert_state sidebar.pinned_sessions.# 1
 rclickid sess 2
 clickmenu Pin
-wait 300
+eventually
 assert_state sidebar.pinned_sessions.0 b2
 assert_state sidebar.pinned_sessions.1 b3
 assert_rows sessions Plain session,No header,Subagents ran here
@@ -125,7 +126,8 @@ eventually
 assert_state sidebar.pinned_sessions.0 b2
 rclickid sess 0
 clickmenu Unpin
-wait 300
+eventually
+assert_state sidebar.pinned_sessions.# 1
 rclickid sess 0
 clickmenu Unpin
 eventually
@@ -137,7 +139,6 @@ eventually
 assert_rows sessions Subagents ran here,No header
 # ==== the ⓘ menu: the info, Copy session info, Send to Atlas ====
 hover sess 0
-wait 300
 clickid sessinfo 0
 eventually
 assert_menurows -|Copy session info|Send to Atlas
@@ -149,14 +150,13 @@ eventually
 assert_clipboard id: b1
 assert_toast Session info copied
 hover sess 0
-wait 300
 clickid sessinfo 0
-wait 300
 clickmenu Send to Atlas
 waitfor [pasted 9 lines] 15000
 assert_state home.open true
 key j cmd
-wait 300
+eventually
+assert_state home.open false
 # ==== the sort menus (header buttons: projects, chats): orders and Show hidden ====
 clickid sort 0
 eventually
@@ -170,22 +170,18 @@ clickmenu Show again
 eventually
 assert_state sidebar.hidden_sessions.# 0
 clickid sort 0
-wait 300
 clickmenu Show hidden
 eventually
 assert_state sidebar.show_hidden false
 clickid sort 0
-wait 300
 clickmenu Name
 eventually
 assert_state sidebar.sort.projects name
 clickid sort 0
-wait 300
 clickmenu Created
 eventually
 assert_state sidebar.sort.projects created
 clickid sort 0
-wait 300
 clickmenu Recent activity
 eventually
 assert_state sidebar.sort.projects recent
@@ -196,7 +192,6 @@ clickmenu Name
 eventually
 assert_state sidebar.sort.chats name
 clickid sort 2
-wait 300
 clickmenu Recent activity
 eventually
 assert_state sidebar.sort.chats recent
@@ -232,7 +227,8 @@ clickmenu Rename…
 eventually
 assert_state focus.id rename_project
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 # pin both: Move up / Move down
 rclickid proj 1
 clickmenu Pin
@@ -254,10 +250,11 @@ eventually
 assert_rows projects ~/code/bravo,~/code/alpha
 rclickid proj 0
 clickmenu Unpin
-wait 300
+eventually
+assert_state sidebar.pinned_projects.# 1
 rclickid proj 0
 clickmenu Unpin
-wait 300
+eventually
 assert_state sidebar.pinned_projects.# 0
 assert_rows projects ~/code/alpha,~/code/bravo
 # Hide, then Show hidden and Show again
@@ -266,12 +263,14 @@ clickmenu Hide
 eventually
 assert_rows projects ~/code/alpha
 command {"type":"set_filter","show_hidden":true}
-wait 300
+eventually
+assert_rows projects ~/code/alpha,~/code/bravo
 rclickid proj 1
 clickmenu Show again
-wait 300
+eventually
+assert_state sidebar.hidden_projects.# 0
 command {"type":"set_filter","show_hidden":false}
-wait 300
+eventually
 assert_rows projects ~/code/alpha,~/code/bravo
 # New session: the harness picker (pi and Claude Code installed; harness.odin), then a pi session in alpha, current
 rclickid proj 0
@@ -295,7 +294,8 @@ clickmenu New app tab…
 eventually
 assert_state focus.id palette
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 rclickid newshell
 clickmenu New browser tab
 eventually
@@ -316,7 +316,8 @@ assert_state open_sessions.# 4
 assert_state open_sessions.3.project_id $project
 rclickid newshell
 clickmenu New chat
-wait 300
+eventually
+assert_menurows pi|Claude Code|-|With flags…
 # 1: the first choice (pi)
 key 1
 eventually
@@ -325,11 +326,11 @@ assert_state open_sessions.4.project_id $chats
 # ==== the Files tab's rows (alpha's session on screen) ====
 assert_rows open Untitled chat,Untitled session,Untitled session,Subagents ran here
 clickid open 2
-wait 500
+eventually
 assert_state current_session $session
 assert_state open_sessions.2.id $session
 clickid lefttab 1
-wait 800
+eventually
 assert_state layout.left_tab files
 assert_files sub\na.txt\nnotes.md\n
 # rows: 0 sub/, 1 a.txt, 2 notes.md
@@ -351,7 +352,7 @@ eventually
 assert_menurows Open|Open in preview|Open to the side|-|New file…|New folder…|-|Cut|Copy|Duplicate|-|Rename…|Move to Trash|-|Reveal in Finder|Copy path|Copy relative path|Open terminal here
 clipboard_clear
 clickmenu Copy path
-wait 300
+eventually
 assert_clipboard /code/alpha/a.txt
 assert_toast Path copied
 rclickid frow 1
@@ -397,13 +398,13 @@ eventually
 assert_state focus.id files_name
 type renamed
 key enter
-wait 800
+eventually
 assert_files renamed.txt\n
 assert_not_files made.txt
 # rows: 0 madedir/, 1 sub/, 2 a.txt, 3 notes.md, 4 renamed.txt
 rclickid frow 4
 clickmenu Move to Trash
-wait 800
+eventually
 assert_state pending_confirmations.# 0
 assert_not_files renamed.txt
 assert_toast Moved renamed.txt to the Trash
@@ -411,18 +412,19 @@ assert_files notes.md
 # Open: an editor tab; then its own menu
 rclickid frow 2
 clickmenu Open
-wait 800
+eventually
+assert_state open_sessions.2.tabs.# 7
+assert_state open_sessions.2.tabs.6.title a.txt
 command {"type":"editor_state","tab_id":$tab}
-assert_result data.path $homedir/code/alpha/a.txt
+waitresult 5000 data.path $homedir/code/alpha/a.txt
 # ==== the editor's text (a.txt, changed since HEAD) ====
 rclickid terminal
 eventually
 assert_menurows Cut|Copy|Paste|Select all|-|Indent|Outdent|Find…|Go to line…|-|Diff with HEAD|Reveal in Finder
 clickmenu Select all
-wait 200
 command {"type":"editor_state","tab_id":$tab}
+waitresult 3000 data.selection.to.line 4
 assert_result data.selection.from.line 1
-assert_result data.selection.to.line 4
 assert_result data.bytes 20
 rclickid terminal
 clipboard_clear
@@ -431,18 +433,17 @@ eventually
 assert_clipboard hello\nworld\nchanged\n
 rclickid terminal
 clickmenu Indent
-wait 200
 command {"type":"editor_state","tab_id":$tab}
+waitresult 3000 data.bytes 32
 assert_result data.dirty true
-assert_result data.bytes 32
 rclickid terminal
 clickmenu Outdent
-wait 200
 command {"type":"editor_state","tab_id":$tab}
-assert_result data.bytes 20
+waitresult 3000 data.bytes 20
 rclickid terminal
 clickmenu Select all
-wait 200
+command {"type":"editor_state","tab_id":$tab}
+waitresult 3000 data.selection.to.line 4
 rclickid terminal
 clipboard_clear
 clickmenu Cut
@@ -452,21 +453,22 @@ command {"type":"editor_state","tab_id":$tab}
 assert_result data.bytes 0
 rclickid terminal
 clickmenu Paste
-wait 200
 command {"type":"editor_state","tab_id":$tab}
-assert_result data.bytes 20
+waitresult 3000 data.bytes 20
 rclickid terminal
 clickmenu Find…
 eventually
 assert_state focus.id editor_find
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 rclickid terminal
 clickmenu Go to line…
 eventually
 assert_state focus.id editor_goto
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 rclickid terminal
 revealed_clear
 clickmenu Reveal in Finder
@@ -474,13 +476,13 @@ eventually
 assert_revealed /code/alpha/a.txt
 rclickid terminal
 clickmenu Diff with HEAD
-wait 800
-shot menus/diff-head
 command {"type":"editor_state","tab_id":$tab}
-assert_result data.view head
+waitresult 5000 data.view head
+shot menus/diff-head
 # ==== the worktree switcher's rows (Files tab): alpha's main checkout and alpha-wt (feature) ====
 clickid wt_switch
-wait 500
+eventually
+assert_drawn feature
 shot menus/wt-switcher
 rclickid wtrow 1
 eventually
@@ -491,14 +493,12 @@ eventually
 assert_clipboard /code/alpha-wt
 assert_toast Copied: 
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 clipboard_clear
 clickmenu Copy branch name
 eventually
 assert_clipboard feature
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 revealed_clear
 clickmenu Reveal in Finder
@@ -506,7 +506,6 @@ eventually
 assert_revealed /code/alpha-wt
 # Clean up… (merged and clean): git's checks, then the confirmation bar; No keeps it
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 clickmenu Clean up…
 eventually
@@ -516,7 +515,6 @@ clickid confirm_no
 eventually
 assert_state pending_confirmations.# 0
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 clickmenu Open terminal here
 eventually
@@ -524,7 +522,6 @@ assert_state open_sessions.2.tabs.# 9
 assert_state open_sessions.2.tabs.8.kind shell
 assert_state open_sessions.2.tabs.8.cwd $homedir/code/alpha-wt
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 clickmenu Show changes
 eventually
@@ -532,15 +529,13 @@ assert_state open_sessions.2.tabs.# 10
 assert_state open_sessions.2.tabs.9.kind changes
 # Clean up now: refused (a shell runs there), and the toast says so
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 toast_clear
 clickmenu Clean up…
-wait 1000
+eventually
 assert_toast Clean up: a shell tab runs in it
 assert_state pending_confirmations.# 0
 clickid wt_switch
-wait 500
 rclickid wtrow 1
 clickmenu New session here
 eventually
@@ -586,7 +581,8 @@ eventually
 assert_state focus.id job_sheet
 assert_drawn Edit job
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 rclickid jobrow 0
 clickmenu Open note
 eventually
@@ -622,7 +618,8 @@ waitstate 6000 jobs.# 0
 assert_not_file $homedir/notes/jobs/menu-job.md m1
 # the project menu's New job for this project… (a jobs folder now)
 clickid lefttab 0
-wait 500
+eventually
+assert_state layout.left_tab sessions
 rclickid proj 0
 eventually
 assert_menurows Pin|New session|New session with flags…|New Claude tab|New Claude tab with flags…|New job for this project…|Rename…|-|Sessions by recent activity|Sessions by name|Sessions by created|Sessions by attention|-|Reveal in Finder|Copy path|-|Hide
@@ -630,10 +627,11 @@ clickmenu New job for this project…
 eventually
 assert_state focus.id job_sheet
 clickid jspreview 0
-wait 200
+eventually
 assert_drawn for_project: ~/code/alpha
 key escape
-wait 300
+eventually
+assert_state focus.kind terminal
 # ==== Close session (a session row of an open session): asks first ====
 # bravo's rows: the new session (no file yet: no file rows in its menu), b1, b2, b3
 clickid proj 1
@@ -646,6 +644,8 @@ assert_menurows Pin|New Claude tab here|-|Peek|Mark as unread|Hide|Restart sessi
 clickmenu Close session
 eventually
 assert_state pending_confirmations.# 1
+# Delete's confirm_yes just ran: BAR_GUARD (300 ms: main.odin) refuses a rapid second confirm click
+wait 400
 clickid confirm_yes
 eventually
 assert_state open_sessions.# 5

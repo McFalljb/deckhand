@@ -9,16 +9,15 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
-// Probes the lowest available fd number by opening and closing a temporary pipe.
-// If a loop leaks fds, this high-water mark climbs monotonically.
+// Counts open file descriptors in [0, 512) via fcntl(F_GETFD).
+// Across 20 start/stop cycles a real leak adds 20-40+ open descriptors.
 @(private = "file")
-probe_next_fd :: proc() -> posix.FD {
-	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK do return -1
-	hi := max(fds[0], fds[1])
-	posix.close(fds[0])
-	posix.close(fds[1])
-	return hi
+count_open_fds :: proc() -> int {
+	n := 0
+	for fd in 0 ..< 512 {
+		if posix.fcntl(posix.FD(fd), .GETFD) >= 0 do n += 1
+	}
+	return n
 }
 
 // Self-pipe invariants: zero-value safety (never touches stdin/fd 0), FD_CLOEXEC and O_NONBLOCK
@@ -27,13 +26,14 @@ probe_next_fd :: proc() -> posix.FD {
 @(test)
 wakeup_pipe_invariants_and_no_double_close :: proc(t: ^testing.T) {
 	// Zero-initialized Wake_Pipe must be a safe no-op and never touch fd 0.
+	stdin_was_open := posix.fcntl(posix.FD(0), .GETFD) >= 0
 	z: Wake_Pipe
 	wake_pipe_signal(&z)
 	wake_pipe_drain(&z)
 	wake_pipe_close(&z)
 	testing.expect(t, !z.open, "zero wake pipe stays closed")
 	testing.expect(t, z.fds[0] == -1 && z.fds[1] == -1, "closed wake pipe fds are -1")
-	testing.expect(t, posix.fcntl(0, .GETFD) >= 0, "stdin fd 0 still open")
+	testing.expect(t, (posix.fcntl(posix.FD(0), .GETFD) >= 0) == stdin_was_open, "zero wake pipe did not touch fd 0")
 
 	// Opened pipe has FD_CLOEXEC and O_NONBLOCK on both ends.
 	p: Wake_Pipe
@@ -56,7 +56,7 @@ wakeup_pipe_invariants_and_no_double_close :: proc(t: ^testing.T) {
 	for _ in 0 ..< 100 do wake_pipe_signal(&p)
 	t0 := time.tick_now()
 	testing.expect(t, !wake_poll_readable(quiet[0], &p, 500), "wake pipe interrupts poll and returns false")
-	testing.expect(t, time.tick_since(t0) < 100 * time.Millisecond, "wake interrupted promptly")
+	perf_expect(t, "wakeup_pipe_interrupt", time.tick_since(t0), 100 * time.Millisecond)
 	// Pipe must be drained now: a 0ms poll on quiet+wake must NOT wake on stale bytes.
 	testing.expect(t, !wake_poll_readable(quiet[0], &p, 0), "no spurious readability after drain")
 	// Real data on quiet[0] still reports readable.
@@ -106,8 +106,7 @@ wakeup_socket_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 	socket_stop()
 	socket_stop() // double-stop safety
 
-	base_fd := probe_next_fd()
-	testing.expect(t, base_fd >= 0, "probe_next_fd")
+	before_open := count_open_fds()
 
 	stop_total: time.Duration
 	for i in 0 ..< 20 {
@@ -119,14 +118,9 @@ wakeup_socket_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 	}
 	socket_stop() // double-stop after cycles
 
-	testing.expectf(
-		t,
-		stop_total < 200 * time.Millisecond,
-		"5 socket_stop cycles took %v (expected < 200ms with wakeup pipe)",
-		stop_total,
-	)
-	after_fd := probe_next_fd()
-	testing.expectf(t, after_fd <= base_fd + 2, "socket start/stop leaked fds: base=%d after=%d", base_fd, after_fd)
+	perf_expect(t, "wakeup_socket_stop_5x", stop_total, 200 * time.Millisecond)
+	after_open := count_open_fds()
+	testing.expectf(t, after_open <= before_open + 2, "socket start/stop leaked fds: before=%d after=%d", before_open, after_open)
 }
 
 // Term reader_stop_and_close wakes reader_main immediately, leaks zero fds across 20 cycles,
@@ -167,12 +161,7 @@ wakeup_term_reader_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 			time.sleep(5 * time.Millisecond)
 		}
 	}
-	testing.expectf(
-		t,
-		stop_total < 200 * time.Millisecond,
-		"5 term reader_stop_and_close cycles took %v (expected < 200ms with wakeup pipe)",
-		stop_total,
-	)
+	perf_expect(t, "wakeup_term_reader_stop_5x", stop_total, 200 * time.Millisecond)
 
 	// 2. Normal exit still delivers final output bytes before EOF without truncation.
 	p_eof, eof_ok := pty_spawn({"/bin/sh", "-c", "printf 'wake-final-bytes'"}, "/", {"PATH=/usr/bin:/bin", "LC_ALL=C"}, 80, 24)
@@ -194,14 +183,16 @@ wakeup_term_reader_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 			if eof do break
 			time.sleep(5 * time.Millisecond)
 		}
-		reader_stop_and_close(&tm)
+		{
+			context.allocator = runtime.heap_allocator()
+			reader_stop_and_close(&tm)
+		}
 		pty_reap()
 		testing.expectf(t, strings.contains(strings.to_string(got), "wake-final-bytes"), "got %q", strings.to_string(got))
 	}
 
 	// 3. 20 reader_start / reader_stop_and_close cycles on a quiet pipe fd must not leak fds.
-	base_fd := probe_next_fd()
-	testing.expect(t, base_fd >= 0, "probe_next_fd")
+	before_open := count_open_fds()
 	for _ in 0 ..< 20 {
 		pfds: [2]posix.FD
 		testing.expect(t, posix.pipe(&pfds) == .OK, "pipe for reader")
@@ -213,8 +204,8 @@ wakeup_term_reader_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 		posix.close(pfds[1])
 		reader_stop_and_close(&tm) // idempotent double-stop
 	}
-	after_fd := probe_next_fd()
-	testing.expectf(t, after_fd <= base_fd + 2, "term reader start/stop leaked fds: base=%d after=%d", base_fd, after_fd)
+	after_open := count_open_fds()
+	testing.expectf(t, after_open <= before_open + 2, "term reader start/stop leaked fds: before=%d after=%d", before_open, after_open)
 }
 
 // Fake_Holder + Holder_Client connect/disconnect/stop completes rapidly with zero fd leaks across
@@ -246,8 +237,7 @@ wakeup_holder_client_and_fake_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 			cleanup_dir(&f)
 		}
 
-		base_fd := probe_next_fd()
-		testing.expect(t, base_fd >= 0, "probe_next_fd")
+		before_open := count_open_fds()
 
 		stop_total: time.Duration
 		for i in 0 ..< 20 {
@@ -267,13 +257,8 @@ wakeup_holder_client_and_fake_stop_fast_and_no_fd_leak :: proc(t: ^testing.T) {
 		}
 		os.unset_env("DECKHAND_RUNTIME_DIR")
 
-		testing.expectf(
-			t,
-			stop_total < 200 * time.Millisecond,
-			"5 holder_client + fake_holder stop cycles took %v (expected < 200ms with wakeup pipes)",
-			stop_total,
-		)
-		after_fd := probe_next_fd()
-		testing.expectf(t, after_fd <= base_fd + 2, "holder client/fake cycles leaked fds: base=%d after=%d", base_fd, after_fd)
+		perf_expect(t, "wakeup_holder_stop_5x", stop_total, 200 * time.Millisecond)
+		after_open := count_open_fds()
+		testing.expectf(t, after_open <= before_open + 2, "holder client/fake cycles leaked fds: before=%d after=%d", before_open, after_open)
 	}
 }

@@ -627,6 +627,7 @@ holder_reader :: proc() {
 			ended = d == .No_Peer
 		}
 		if why != "" {
+			if sync.atomic_load(&hc.stop) do return
 			// Check liveness before taking wmu so wmu is never held across kill(0) or /proc reads.
 			can_rejoin := ended && !sync.atomic_load(&hc.stuck) && !sync.atomic_load(&hc.handed) && holder_alive()
 			when ODIN_TEST do if holder_test_after_reader_drop != nil do holder_test_after_reader_drop()
@@ -662,6 +663,7 @@ holder_reader :: proc() {
 				}
 			case .Lose:
 			}
+			if sync.atomic_load(&hc.stop) do return
 			holder_lose(why)
 			return
 		}
@@ -1403,7 +1405,7 @@ pending_send_locked :: proc() {
 holder_reattach :: proc() -> bool {
 	old_pid := hc.pid
 	if why, done := holder_connect_again(HOLDER_REATTACH_WAIT); !done {
-		if why != "" do log_ln("Deckhand: session holder: after the upgrade:", why)
+		if why != "" && !sync.atomic_load(&hc.stop) do log_ln("Deckhand: session holder: after the upgrade:", why)
 		return false
 	}
 	sync.lock(&hc.mu)
@@ -1456,7 +1458,7 @@ holder_rejoin :: proc(why: string) -> bool {
 	}
 	sync.unlock(&hc.wmu)
 	if !done {
-		log_ln("Deckhand: session holder: could not attach again:", err == "" ? "no answer" : err)
+		if !sync.atomic_load(&hc.stop) do log_ln("Deckhand: session holder: could not attach again:", err == "" ? "no answer" : err)
 		return false
 	}
 	sync.lock(&hc.mu)

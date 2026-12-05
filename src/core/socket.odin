@@ -1174,6 +1174,7 @@ wake_poll_readable :: proc(fd: posix.FD, p: ^Wake_Pipe, timeout_ms: int) -> bool
 }
 
 // Waits up to timeout_ms, returning early (true) if p is signalled.
+// Loops on EINTR against a monotonic deadline so signals never cut waits short.
 // Falls back to time.sleep when p is not open.
 @(private)
 wake_pipe_wait :: proc(p: ^Wake_Pipe, timeout_ms: int) -> bool {
@@ -1182,12 +1183,20 @@ wake_pipe_wait :: proc(p: ^Wake_Pipe, timeout_ms: int) -> bool {
 		time.sleep(time.Duration(timeout_ms) * time.Millisecond)
 		return false
 	}
-	pfd := posix.pollfd{fd = p.fds[0], events = {.IN}}
-	if posix.poll(&pfd, 1, c.int(timeout_ms)) > 0 {
-		wake_pipe_drain(p)
-		return true
+	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
+	for {
+		left := time.tick_diff(time.tick_now(), deadline)
+		if left <= 0 do return false
+		wait_ms := max(int(time.duration_milliseconds(left)), 1)
+		pfd := posix.pollfd{fd = p.fds[0], events = {.IN}}
+		r := posix.poll(&pfd, 1, c.int(wait_ms))
+		if r > 0 {
+			wake_pipe_drain(p)
+			return true
+		}
+		if r < 0 && posix.errno() == .EINTR do continue
+		return false
 	}
-	return false
 }
 
 // ---- connections ----

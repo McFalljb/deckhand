@@ -137,6 +137,8 @@ command {"type":"new_shell_tab","session":$session}
 waitfor pi-desk $ 5000
 command {"type":"send_text","tab_id":$tab,"text":"clear; echo 'hello-world foo.bar (baz) /tmp/x_y'\n"}
 waitfor /tmp/x_y 5000
+eventually
+assert_not_screen clear; echo
 ime_mark にほんご
 wait 200
 shot polish/ime-terminal

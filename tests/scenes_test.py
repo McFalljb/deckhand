@@ -67,7 +67,7 @@ class CoreSelection(unittest.TestCase):
     def test_area_specific_files_are_not_in_core_and_map_to_their_scenes(self):
         expected = {
             "src/core/login_env.odin": {"fish-shell", "login-path", "pi-login-lookup"},
-            "src/core/harness.odin": {"codex", "copilot", "fish-shell", "login-path", "pi-login-lookup", "menus"},
+            "src/core/harness.odin": {"codex", "copilot", "claude-wait", "claude-accounts", "fish-shell", "login-path", "pi-login-lookup", "menus"},
             "src/core/pi_integration.odin": {"pi-chat-start", "reload", "reload-separate", "agent"},
             "src/theme.odin": {"polish", "panels", "restore"},
             "src/font.odin": {"polish", "editor", "markdown"},
@@ -101,10 +101,7 @@ class CoreSelection(unittest.TestCase):
 
     def test_generic_stems_are_filtered_from_area_stems(self):
         for scene_name, forbidden in (
-            ("files", "files"),
             ("app-tab", "frames"),
-            ("browser-g", "panes"),
-            ("sidebar", "titles"),
             ("buttons", "actions"),
             ("agent", "home"),
             ("bell", "toast"),
@@ -113,9 +110,51 @@ class CoreSelection(unittest.TestCase):
         ):
             stems = scenes.area_stems(self.by_name[scene_name])
             self.assertNotIn(forbidden, stems, f"{scene_name}: generic stem {forbidden!r} should be filtered")
-        self.assertIn("worktrees", scenes.area_stems(self.by_name["worktrees"]))
-        self.assertIn("browser", scenes.area_stems(self.by_name["browser-a"]))
-        self.assertIn("machines", scenes.area_stems(self.by_name["remote-link"]))
+        # Real plural feature stems stay in area_stems (matching plural, not generic singular)
+        for scene_name, kept in (
+            ("changes", "changes"),
+            ("files", "files"),
+            ("browser-g", "panes"),
+            ("sidebar", "titles"),
+            ("worktrees", "worktrees"),
+            ("browser-a", "browser"),
+            ("remote-link", "machines"),
+        ):
+            stems = scenes.area_stems(self.by_name[scene_name])
+            self.assertIn(kept, stems, f"{scene_name}: stem {kept!r} should be kept")
+
+    def test_plural_feature_stems_match_plural_but_not_generic_singular(self):
+        # Plural feature stems match their real identifiers
+        self.assertTrue(scenes.mentions("changes_discard", "changes"))
+        self.assertTrue(scenes.mentions("ui_changes", "changes"))
+        self.assertTrue(scenes.mentions("files_open", "files"))
+        self.assertTrue(scenes.mentions("files_drops", "files"))
+        self.assertTrue(scenes.mentions("titles_refresh", "titles"))
+        self.assertTrue(scenes.mentions("panes_split", "panes"))
+        # Generic singular forms do NOT match plural feature stems
+        self.assertFalse(scenes.mentions("changed", "changes"))
+        self.assertFalse(scenes.mentions("state_change", "changes"))
+        self.assertFalse(scenes.mentions("file_path", "files"))
+        self.assertFalse(scenes.mentions("open_file", "files"))
+        self.assertFalse(scenes.mentions("window_title", "titles"))
+        self.assertFalse(scenes.mentions("active_pane", "panes"))
+        self.assertFalse(scenes.mentions("panel_action", "panes"))
+        # End-to-end core_pick checks
+        changes_case = """package core
+run_cmd :: proc(c: Cmd) {
+\tswitch x in c {
+\tcase Changes_Discard:
+\t\tdiscard_now()
+\t}
+}
+"""
+        text = "discard_now()\n" + "\n".join(scenes.enclosing_names(changes_case.split("\n"), 5))
+        self.assertEqual(scenes.core_pick(self.by_name["changes"], text), "changes")
+        self.assertEqual(scenes.core_pick(self.by_name["files"], "files_open(x)"), "files")
+        self.assertIsNone(scenes.core_pick(self.by_name["files"], "file_path"))
+        self.assertIsNone(scenes.core_pick(self.by_name["changes"], "state_change"))
+        self.assertIsNone(scenes.core_pick(self.by_name["sidebar"], "window_title"))
+        self.assertIsNone(scenes.core_pick(self.by_name["browser-g"], "active_pane"))
 
     def test_enclosing_names_stops_at_closed_blocks_and_top_level_braces(self):
         src = """package core
@@ -154,6 +193,15 @@ second_proc :: proc() {
         a2, b2 = scenes._narrow_pair("browser_open(a)", "browser_open(b)")
         self.assertIn("browser_open", a2)
         self.assertIn("browser_open", b2)
+        # Constant, struct field, brace body, and numeric-only ternary edits preserve their identifiers
+        for old_ln, new_ln, ident in (
+            ("WORKTREE_MAX :: 8", "WORKTREE_MAX :: 16", "worktree_max"),
+            ("\tbrowser_tabs: [dynamic]u64,", "\tbrowser_tabs: [dynamic]u32,", "browser_tabs"),
+            ("if c.browser {x = 1}", "if c.browser {x = 2}", "browser"),
+            ("x := c.browser ? 1 : 2", "x := c.browser ? 1 : 3", "browser"),
+        ):
+            na, nb = scenes._narrow_pair(old_ln, new_ln)
+            self.assertIn(ident, (na + "\n" + nb).lower(), f"{old_ln!r} -> {new_ln!r}")
 
 
 class Freshness(unittest.TestCase):
@@ -315,18 +363,25 @@ class RunnerLimits(unittest.TestCase):
         import io, contextlib, shlex
         old = os.environ.pop("DECKHAND_FRESH_CHECKED", None)
         try:
-            for enabled, expected in ((True, "1"), (False, "")):
-                out = os.path.join(self.tmp, f"fresh-{enabled}.txt")
+            for inherited, enabled, expected in ((None, True, "1"), (None, False, ""), ("1", False, "")):
+                if inherited is None:
+                    os.environ.pop("DECKHAND_FRESH_CHECKED", None)
+                else:
+                    os.environ["DECKHAND_FRESH_CHECKED"] = inherited
+                tag = f"{inherited or 'unset'}-{enabled}"
+                out = os.path.join(self.tmp, f"fresh-{tag}.txt")
                 cmd = f"printf '%s' \"${{DECKHAND_FRESH_CHECKED:-}}\" > {shlex.quote(out)}"
-                r = scenes.Runner([self.scene(f"fc-{enabled}", cmd)], 1, 1, 0, 10, core_env="0",
+                r = scenes.Runner([self.scene(f"fc-{tag}", cmd)], 1, 1, 0, 10, core_env="0",
                                   fresh_checked=enabled)
                 with contextlib.redirect_stdout(io.StringIO()):
                     r.run()
-                self.assertEqual(r.results[f"fc-{enabled}"]["result"], "pass")
+                self.assertEqual(r.results[f"fc-{tag}"]["result"], "pass")
                 with open(out) as fh:
                     self.assertEqual(fh.read(), expected)
         finally:
-            if old is not None:
+            if old is None:
+                os.environ.pop("DECKHAND_FRESH_CHECKED", None)
+            else:
                 os.environ["DECKHAND_FRESH_CHECKED"] = old
 
 

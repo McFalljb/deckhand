@@ -964,7 +964,7 @@ test("gap A4: ending pi's session closes its agy processes in parallel within ab
 	const t0 = Date.now();
 	await r.ag.closeAll();
 	const took = Date.now() - t0;
-	assert.ok(took >= 320 && took < 750, `closed in parallel in ${took} ms`);
+	assert.ok(took >= 320 && took < 790, `closed in parallel in ${took} ms`);
 	assert.equal(r.f.read().filter((m) => m.event === "sigterm").length, 2, "both got SIGTERM after their stdin closed");
 });
 

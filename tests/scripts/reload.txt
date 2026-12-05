@@ -133,6 +133,8 @@ command {"type":"send_text","tab_id":$last,"text":"sh ~/pi-writes.sh\n"}
 wait 4000
 assert_not_drawn pi settings changed
 command {"type":"send_text","tab_id":$last,"text":"sh ~/edit-ext.sh\n"}
+eventually
+assert_drawn pi settings changed
 clickid reload_later
 eventually
 assert_state reload.dismissed true

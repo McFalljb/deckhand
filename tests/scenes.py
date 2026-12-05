@@ -131,10 +131,10 @@ PROC_RE = re.compile(r"^\s*(\w+)\s*::\s*(?:proc|struct|enum|union)\b")
 # `frame`, `title`, `pane` in main.odin/ui.odin); scenes using these files are still selected
 # directly whenever those files change, just not via incidental mentions in @core diffs.
 GENERIC_STEMS = frozenset({
-    "file", "home", "frame", "change", "pane", "title", "action", "term",
-    "socket", "state", "toast", "tab", "row", "text", "view", "line",
-    "path", "dir", "name", "list", "menu", "mode", "open", "close",
-    "copy", "drop", "edit", "save", "load", "send", "read", "run",
+    "file", "home", "frame", "frames", "change", "pane", "title", "action",
+    "actions", "term", "socket", "state", "toast", "tab", "row", "text",
+    "view", "line", "path", "dir", "name", "list", "menu", "mode", "open",
+    "close", "copy", "drop", "edit", "save", "load", "send", "read", "run",
     "wait", "time", "size", "type", "kind", "info", "data", "core",
     "main", "app", "ui", "log", "err", "cmd", "key", "pos", "box",
     "bar", "win",
@@ -167,7 +167,7 @@ def strip_comment(line):
     return "".join(out)
 
 
-def _narrow_pair(old, new, seps=";:?{}"):
+def _narrow_pair(old, new, seps=";?"):
     """For a 1-line edit, keep only the clause(s) around the changed span so adding one item to
     a one-line dispatch/ternary does not mention unrelated siblings on the same line."""
     i, n = 0, min(len(old), len(new))
@@ -184,7 +184,10 @@ def _narrow_pair(old, new, seps=";:?{}"):
             hi += 1
         return s[lo:hi]
 
-    return slice_clause(old, i, len(old) - j), slice_clause(new, i, len(new) - j)
+    a, b = slice_clause(old, i, len(old) - j), slice_clause(new, i, len(new) - j)
+    if not re.search(r"[A-Za-z_][A-Za-z0-9_]*", a + " " + b):
+        return old, new
+    return a, b
 
 
 def enclosing_names(lines, lineno, skip_self_case=False):
@@ -286,7 +289,7 @@ def area_stems(s):
             b = b[3:]
         if len(b) < 4 or "*" in b:
             continue
-        if b in GENERIC_STEMS or (b.endswith("s") and b[:-1] in GENERIC_STEMS):
+        if b in GENERIC_STEMS:
             continue
         if b not in stems:
             stems.append(b)
@@ -296,8 +299,11 @@ def area_stems(s):
 def mentions(text, stem):
     """stem matches a whole identifier or an underscore-delimited identifier token (`stem`,
     `stem_...`, `..._stem`, e.g. claude in new_claude_session, worktree in worktree_remove),
-    singular or plural, never a bare substring (pane does not match panel_action)."""
-    forms = {stem, stem[:-1]} if stem.endswith("s") and len(stem) > 4 else {stem}
+    singular or plural (unless the singular is a generic stem), never a bare substring (pane
+    does not match panel_action)."""
+    forms = {stem}
+    if stem.endswith("s") and len(stem) > 4 and stem[:-1] not in GENERIC_STEMS:
+        forms.add(stem[:-1])
     return any(re.search(r"(?<![a-z0-9])" + re.escape(f) + r"(?![a-z0-9])", text) for f in forms)
 
 
@@ -627,6 +633,8 @@ class Runner:
             env = dict(os.environ, DECKHAND_SCRIPT_STEP=step, DECKHAND_SCRIPT_FAIL_FAST="1" if self.fail_fast else "0")
             if self.fresh_checked:
                 env["DECKHAND_FRESH_CHECKED"] = "1"
+            else:
+                env.pop("DECKHAND_FRESH_CHECKED", None)
             if rt_dir:
                 env["DECKHAND_RUNTIME_DIR"] = rt_dir
             if self.core_env:

@@ -353,7 +353,8 @@ Settings :: struct {
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
 	agent_model:   string, // the agent's model, "provider/id[:thinking]" ("" = pi's default); user-only
-	review_model:  string, // model for Atlas end-of-session review runner, any pi "provider/id[:thinking]" ("" = not set, reviews paused); user-only
+	review_model:       string, // model for Atlas end-of-session review runner, any pi "provider/id[:thinking]" ("" = not set, reviews paused); user-only
+	investigator_model: string, // model for on-demand Atlas problem investigations, any pi "provider/id[:thinking]" ("" = not set, no fallback); local user only
 	notify_off:    bool, // no OS notifications from the agent while the window is in the background
 	bell_off:      bit_set[Bell_Group], // kinds the bell does not collect (notify.odin); default: all on
 	// the one switch older builds know: true while every group's macOS is never (Set_Bell keeps

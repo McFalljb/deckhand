@@ -351,7 +351,7 @@ run_event :: proc(r: ^Job_Run, line: string) {
 	case "tool_execution_end":
 		is_err, _ := o["isError"].(json.Boolean)
 		if !is_err do return
-		text := result_text(o["result"])
+		text := jobs_message_result_text(o["result"])
 		if !strings.contains(text, "Needs user approval") do return
 		tool, _ := o["toolName"].(json.String)
 		id, _ := o["toolCallId"].(json.String)
@@ -380,7 +380,7 @@ run_event :: proc(r: ^Job_Run, line: string) {
 			if cobj, cok := u["cost"].(json.Object); cok do cost = num(cobj["total"])
 			tokens = i64(num(u["totalTokens"]))
 		}
-		text := result_text(m)
+		text := jobs_message_result_text(m)
 		stop, _ := m["stopReason"].(json.String)
 		emsg, _ := m["errorMessage"].(json.String)
 		sync.lock(&r.mu)
@@ -408,8 +408,8 @@ num :: proc(v: json.Value) -> f64 {
 }
 
 // The text parts of a message or tool result ({content: [{type: text, text}]} or a string).
-@(private = "file")
-result_text :: proc(v: json.Value) -> string {
+@(private = "package")
+jobs_message_result_text :: proc(v: json.Value) -> string {
 	o, ok := v.(json.Object)
 	if !ok do return ""
 	if s, is := o["content"].(json.String); is do return string(s)

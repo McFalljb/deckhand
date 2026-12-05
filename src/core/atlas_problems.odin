@@ -1059,7 +1059,7 @@ atlas_detect_session_error_end :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Probl
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 atlas_problems_detect_ex :: proc(
 	db: ^sq.DB,
 	sc: Memory_Scope,
@@ -1169,7 +1169,7 @@ ap_json_str :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> stri
 // Read-only load from an explicit path (safe from worker threads; never reads home_root/env).
 // Returns newer_ver=true when version > ATLAS_PROBLEM_STATE_VERSION so refresh never rewrites
 // a newer build's state file and the reader falls back to derived statuses.
-@(private = "file")
+@(private = "package")
 atlas_problem_state_load_path :: proc(path: string, allocator := context.temp_allocator) -> (st: Atlas_Problem_State, exists, newer_ver: bool, err: string) {
 	st.problems = make([dynamic]Atlas_Problem_State_Entry, 0, 0, allocator)
 	if path == "" do return st, false, false, ""
@@ -1345,7 +1345,7 @@ Atlas_Prob_DB_Status :: enum {
 	Invalid,
 }
 
-@(private = "file")
+@(private = "package")
 atlas_prob_cancel_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
 	when ODIN_TEST {
 		sync.atomic_add(&atlas_problems_test_progress_cb_calls, 1)
@@ -1356,7 +1356,7 @@ atlas_prob_cancel_progress_cb :: proc "c" (userdata: rawptr) -> c.int {
 
 // Opens a dedicated read-only WAL SQLite handle for a worker thread (never shares the core-thread
 // persistent handle). Refuses symlinks/non-regular files and verifies schema version.
-@(private = "file")
+@(private = "package")
 atlas_prob_open_ro_db :: proc(db_path: string) -> (db: ^sq.DB, status: Atlas_Prob_DB_Status, err: string) {
 	if db_path == "" do return nil, .Invalid, "data directory is not available"
 	sb: posix.stat_t
@@ -1853,14 +1853,15 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 
 // ---- atlas_problem_occurrences (shared atlas_problems_pool; strictly read-only & scoped) ----
 
-@(private = "file")
+@(private = "package")
 Atlas_Problem_Occurrence :: struct {
 	session_id, parent_session_id, subagent_run, harness, project, op: string,
-	turn_idx, retry_pos:                                               int,
+	turn_idx, retry_pos, turn_count:                                   int,
 	ts, duration_ms:                                                   i64,
+	source_path, canon_proj, project_path:                             string, // internal only; never marshaled in atlas_problem_occurrences
 }
 
-@(private = "file")
+@(private = "package")
 Atlas_Problem_Occurrences_Job :: struct {
 	db_path:        string, // heap
 	problem_id:     string, // heap
@@ -1933,14 +1934,15 @@ atlas_prob_parent_in_scope :: proc(ro_db: ^sq.DB, sc: Memory_Scope, parent_sid: 
 }
 
 // Runs inside the caller's single read transaction (started in atlas_problem_occurrences_run_job).
-@(private = "file")
+@(private = "package")
 atlas_prob_occ_query :: proc(
 	ro_db: ^sq.DB,
 	job: ^Atlas_Problem_Occurrences_Job,
 	matched: Atlas_Problem,
-) -> (occs: [dynamic]Atlas_Problem_Occurrence, total: int, err: string) {
+) -> (occs: [dynamic]Atlas_Problem_Occurrence, total, last_3d: int, err: string) {
 	occs = make([dynamic]Atlas_Problem_Occurrence, 0, min(job.limit, 32), context.temp_allocator)
 	win_start_s := job.now_s - i64(job.days) * 86400
+	cut_3d_s := job.now_s - 3 * 86400
 	win_start_ms, now_ms := win_start_s * 1000, job.now_s * 1000
 	parent_cache := make(map[string]bool, 8, context.temp_allocator)
 
@@ -1955,8 +1957,8 @@ atlas_prob_occ_query :: proc(
 			  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) >= ?1
 			  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) <= ?2%s
 		`, scope_dedup)
-		cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*) %s", where_sql))
-		if cerr != "" || cst == nil do return occs, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
+		cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) >= %d THEN 1 ELSE 0 END), 0) %s", cut_3d_s, where_sql))
+		if cerr != "" || cst == nil do return occs, 0, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
 		defer sq.finalize(cst)
 		sq.bind_int64(cst, 1, win_start_s)
 		sq.bind_int64(cst, 2, enderr_cutoff_s)
@@ -1965,20 +1967,22 @@ atlas_prob_occ_query :: proc(
 		crc := sq.step(cst)
 		if crc == sq.ROW {
 			total = int(sq.column_int64(cst, 0))
+			last_3d = int(sq.column_int64(cst, 1))
 			crc = sq.step(cst)
 		}
-		if crc != sq.DONE do return occs, 0, atlas_prob_step_err(ro_db, "occ_enderr_count")
+		if crc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_enderr_count")
 
 		pst, perr := sq.prepare(ro_db, fmt.tprintf(`
 			SELECT s.session_id, s.path, s.parent_session_id, s.subagent_run, s.is_subagent,
 			       s.harness, s.canonical_project, s.project_path,
 			       COALESCE(st.turn_count, 0),
-			       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
+			       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts,
+			       COALESCE(s.turn_count, COALESCE(st.turn_count, 0))
 			%s
 			ORDER BY eff_ts DESC, s.session_id ASC
 			LIMIT %d OFFSET %d
 		`, where_sql, job.limit, job.offset))
-		if perr != "" || pst == nil do return occs, 0, perr != "" ? perr : "failed to prepare occurrence page"
+		if perr != "" || pst == nil do return occs, 0, 0, perr != "" ? perr : "failed to prepare occurrence page"
 		defer sq.finalize(pst)
 		sq.bind_int64(pst, 1, win_start_s)
 		sq.bind_int64(pst, 2, enderr_cutoff_s)
@@ -1993,7 +1997,7 @@ atlas_prob_occ_query :: proc(
 			parent_sid := ""
 			if is_sub && memory_session_id_valid(raw_parent) {
 				in_sc, pserr := atlas_prob_parent_in_scope(ro_db, job.scope, raw_parent, &parent_cache)
-				if pserr != "" do return occs, 0, pserr
+				if pserr != "" do return occs, 0, 0, pserr
 				if in_sc do parent_sid = strings.clone(raw_parent, context.temp_allocator)
 			}
 			sub_run := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 3), 64) : ""
@@ -2005,13 +2009,16 @@ atlas_prob_occ_query :: proc(
 				harness           = strings.clone(sq.column_text(pst, 5), context.temp_allocator),
 				project           = mq_project_label_from_snap(canon != "" ? canon : raw_proj, job.project_labels[:]),
 				turn_idx          = int(sq.column_int64(pst, 8)),
+				turn_count        = int(sq.column_int64(pst, 10)),
 				ts                = sq.column_int64(pst, 9),
-				duration_ms       = 0,
+				source_path       = strings.clone(raw_path, context.temp_allocator),
+				canon_proj        = strings.clone(canon, context.temp_allocator),
+				project_path      = strings.clone(raw_proj, context.temp_allocator),
 			})
 			prc = sq.step(pst)
 		}
-		if prc != sq.DONE do return occs, 0, atlas_prob_step_err(ro_db, "occ_enderr_page")
-		return occs, total, ""
+		if prc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_enderr_page")
+		return occs, total, last_3d, ""
 	}
 
 	// Tool-call detectors: recurring_failure, polling_loop, slow_step.
@@ -2026,8 +2033,8 @@ atlas_prob_occ_query :: proc(
 		det_where = "tc.is_polling = 1 AND COALESCE(op.val, 'bash') = ?3"
 	case "slow_step":
 		shell_csv, shell_set, serr := atlas_prob_lookup_string_ids(ro_db, TOOL_CALLS_SHELL_TOOLS[:])
-		if serr != "" do return occs, 0, serr
-		if len(shell_set) == 0 do return occs, 0, ""
+		if serr != "" do return occs, 0, 0, serr
+		if len(shell_set) == 0 do return occs, 0, 0, ""
 		op_name, ah, is_gen := atlas_prob_split_slow_key(matched.group_key)
 		key_text = op_name
 		if is_gen {
@@ -2038,7 +2045,7 @@ atlas_prob_occ_query :: proc(
 			det_where = fmt.tprintf("tc.dur_reliable = 1 AND tc.is_polling = 0 AND tc.duration_ms >= 0 AND tc.tool_id IN (%s) AND op.val = ?3", shell_csv)
 		}
 	case:
-		return occs, 0, "unsupported detector"
+		return occs, 0, 0, "unsupported detector"
 	}
 
 	n_fixed := has_arg_hash ? 4 : 3
@@ -2060,26 +2067,28 @@ atlas_prob_occ_query :: proc(
 		atlas_prob_bind_text(st, binds, n_fixed)
 	}
 
-	cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*) %s", where_sql))
-	if cerr != "" || cst == nil do return occs, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
+	cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*), COALESCE(SUM(CASE WHEN tc.ts_ms >= %d THEN 1 ELSE 0 END), 0) %s", cut_3d_s * 1000, where_sql))
+	if cerr != "" || cst == nil do return occs, 0, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
 	defer sq.finalize(cst)
 	bind_occ_params(cst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, binds[:], n_fixed)
 	crc := sq.step(cst)
 	if crc == sq.ROW {
 		total = int(sq.column_int64(cst, 0))
+		last_3d = int(sq.column_int64(cst, 1))
 		crc = sq.step(cst)
 	}
-	if crc != sq.DONE do return occs, 0, atlas_prob_step_err(ro_db, "occ_count")
+	if crc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_count")
 
 	pst, perr := sq.prepare(ro_db, fmt.tprintf(`
 		SELECT s.session_id, s.path, s.parent_session_id, s.subagent_run, s.is_subagent,
 		       s.harness, s.canonical_project, s.project_path,
-		       tc.turn_idx, tc.ts_ms, COALESCE(op.val, ''), tc.duration_ms, tc.retry_pos
+		       tc.turn_idx, tc.ts_ms, COALESCE(op.val, ''), tc.duration_ms, tc.retry_pos,
+		       COALESCE(s.turn_count, 0)
 		%s
 		ORDER BY tc.ts_ms DESC, tc.id DESC
 		LIMIT %d OFFSET %d
 	`, where_sql, job.limit, job.offset))
-	if perr != "" || pst == nil do return occs, 0, perr != "" ? perr : "failed to prepare occurrence page"
+	if perr != "" || pst == nil do return occs, 0, 0, perr != "" ? perr : "failed to prepare occurrence page"
 	defer sq.finalize(pst)
 	bind_occ_params(pst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, binds[:], n_fixed)
 
@@ -2092,7 +2101,7 @@ atlas_prob_occ_query :: proc(
 		parent_sid := ""
 		if is_sub && memory_session_id_valid(raw_parent) {
 			in_sc, pserr := atlas_prob_parent_in_scope(ro_db, job.scope, raw_parent, &parent_cache)
-			if pserr != "" do return occs, 0, pserr
+			if pserr != "" do return occs, 0, 0, pserr
 			if in_sc do parent_sid = strings.clone(raw_parent, context.temp_allocator)
 		}
 		sub_run := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 3), 64) : ""
@@ -2104,15 +2113,19 @@ atlas_prob_occ_query :: proc(
 			harness           = strings.clone(sq.column_text(pst, 5), context.temp_allocator),
 			project           = mq_project_label_from_snap(canon != "" ? canon : raw_proj, job.project_labels[:]),
 			turn_idx          = int(sq.column_int64(pst, 8)),
+			turn_count        = int(sq.column_int64(pst, 13)),
 			ts                = sq.column_int64(pst, 9) / 1000,
 			op                = atlas_problem_sanitize_text(sq.column_text(pst, 10), TOOL_OP_CLASS_MAX_BYTES),
 			duration_ms       = sq.column_int64(pst, 11),
 			retry_pos         = int(sq.column_int64(pst, 12)),
+			source_path       = strings.clone(raw_path, context.temp_allocator),
+			canon_proj        = strings.clone(canon, context.temp_allocator),
+			project_path      = strings.clone(raw_proj, context.temp_allocator),
 		})
 		prc = sq.step(pst)
 	}
-	if prc != sq.DONE do return occs, 0, atlas_prob_step_err(ro_db, "occ_page")
-	return occs, total, ""
+	if prc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_page")
+	return occs, total, last_3d, ""
 }
 
 @(private = "file")
@@ -2198,7 +2211,7 @@ atlas_problem_occurrences_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocat
 		if cb := atlas_problems_test_after_occ_detect_cb; cb != nil do cb()
 	}
 
-	occs, total, qerr := atlas_prob_occ_query(ro_db, job, matched)
+	occs, total, _, qerr := atlas_prob_occ_query(ro_db, job, matched)
 	if cancelled != nil && sync.atomic_load(cancelled) do return "", strings.clone("cancelled", allocator)
 	if qerr != "" do return "", strings.clone(qerr, allocator)
 

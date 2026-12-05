@@ -470,6 +470,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "policy_check", data_schema = `{"type":"object","properties":{"total_sessions":{"type":"integer","minimum":0},"would_fire":{"type":"integer","minimum":0},"clean_sessions":{"type":"integer","minimum":0},"enough_data":{"type":"boolean"},"summary_text":{"type":"string"}},"required":["total_sessions","would_fire","clean_sessions","enough_data","summary_text"]}`},
 	{type = "policy_suggest", data_schema = `{"type":"object","properties":{"checked_clusters":{"type":"integer","minimum":0},"staged":{"type":"integer","minimum":0},"already_pending":{"type":"integer","minimum":0},"skipped_rejected":{"type":"integer","minimum":0},"skipped_covered":{"type":"integer","minimum":0}},"required":["checked_clusters","staged","already_pending","skipped_rejected","skipped_covered"]}`},
 	{type = "synthesis_run", data_schema = `{"type":"object"}`},
+	{type = "atlas_investigate", data_schema = `{"type":"object"}`},
 }
 
 @(private = "file")
@@ -564,8 +565,10 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "review_digest", example = `{"type":"review_digest","harness":"pi"}`},
 	{type = "review_run", example = `{"type":"review_run","dry_run":true}`},
 	{type = "set_review_model", example = `{"type":"set_review_model","model":"anthropic/claude-haiku-4-5"}`},
+	{type = "set_investigator_model", example = `{"type":"set_investigator_model","model":"anthropic/claude-opus-4-1"}`},
 	{type = "atlas_overview", example = `{"type":"atlas_overview"}`},
 	{type = "atlas_problems", example = `{"type":"atlas_problems","days":14,"limit":20}`},
+	{type = "atlas_investigate", example = `{"type":"atlas_investigate","problem_id":"prob_err_0123456789ab"}`},
 	{type = "curator_report", example = `{"type":"curator_report"}`},
 	{type = "rule_list", example = `{"type":"rule_list","status":"pending"}`},
 	{type = "rule_propose", example = `{"type":"rule_propose","target_kind":"global","target_file":"AGENTS.md","add_lines":["- Run build.sh test before committing."],"evidence":"Caught regression twice","target_friction":"untested-commits","baseline_rate":0.25}`},

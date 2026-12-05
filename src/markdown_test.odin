@@ -260,3 +260,51 @@ markdown_pathological :: proc(t: ^testing.T) {
 		free_all(context.temp_allocator)
 	}
 }
+
+@(test)
+investigate_finding_md_is_strictly_inert :: proc(t: ^testing.T) {
+	hostile := "![x](https://example.invalid/a?b=c) ![](local.png) <img src=x onerror=alert(1)> <script>alert(1)</script> [click](https://example.invalid/phish) <https://example.invalid/auto> https://example.invalid/bare\n```\n~~~~\n~~~~~\n# Spoofed Heading\n## Fake Section"
+	refs := []core.Investigate_Evidence_Ref{
+		{session_id = "sess_0123456789abcdef", from_turn = 1, to_turn = 3, why = hostile, verified = true},
+		{session_id = hostile, from_turn = 2, to_turn = 4, why = hostile, verified = false},
+	}
+	f := core.Investigate_Finding{
+		schema_version = 1,
+		problem_id     = "prob_err_0123456789ab",
+		verdict        = "real_problem",
+		summary        = hostile,
+		cause          = hostile,
+		confidence     = "medium",
+		evidence_refs  = refs,
+		fix            = {kind = "instruction_change", target = hostile, draft = hostile},
+		prediction     = hostile,
+		falsifier      = hostile,
+	}
+	md := core.investigate_format_finding_md(f, "test/frontier", 100, 50, 150, 0.01, true, "/tmp/run-1", context.temp_allocator)
+	testing.expect(t, strings.contains(md, "Nothing was changed and nothing can be applied from this page."), "footer disclaimer present")
+	testing.expect(t, strings.contains(md, "Citations verified:** 1 of 2"), "footer citation count present")
+
+	doc := md_parse(md)
+	defer md_free(doc)
+
+	check_block :: proc(t: ^testing.T, b: ^Md_Block) {
+		testing.expectf(t, b.kind != .Html_Block, "finding.md must not produce Html_Block: %q", b.text)
+		if b.kind == .Heading {
+			ht := md_plain_text(b.inl, context.temp_allocator)
+			testing.expectf(t, ht != "Spoofed Heading" && ht != "Fake Section", "model heading spoofed into Markdown: %q", ht)
+		}
+		if b.inl != nil {
+			w := md_walk(b.inl)
+			for {
+				n, ent, ok := md_walk_next(&w)
+				if !ok do break
+				if !ent do continue
+				testing.expectf(t, n.kind != .Image, "finding.md must not contain live Image node: %q", n.url)
+				testing.expectf(t, n.kind != .Link, "finding.md must not contain live Link/autolink node: %q", n.url)
+				testing.expectf(t, n.kind != .Html, "finding.md must not contain live Html inline: %q", n.text)
+			}
+		}
+		for ch in b.children do check_block(t, ch)
+	}
+	check_block(t, doc.root)
+}

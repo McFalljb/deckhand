@@ -42,6 +42,7 @@ App_Inspect.tab_id
 App_Restart.tab_id
 App_Screenshot.rect
 App_Screenshot.tab_id
+Atlas_Investigate.problem_id
 Atlas_Problem_Occurrences.account
 Atlas_Problem_Occurrences.all_accounts
 Atlas_Problem_Occurrences.days
@@ -795,6 +796,7 @@ Set_Hidden.project_id
 Set_Home.open
 Set_Home_Dir.create
 Set_Home_Dir.path
+Set_Investigator_Model.model
 Set_Job_Limits.concurrency
 Set_Job_Limits.day
 Set_Job_Limits.fail_pause

@@ -3045,7 +3045,7 @@ Review_Budget_Entry :: struct {
 	ts:         i64,
 	tokens:     int,
 	session_id: string,
-	kind:       string, // "" / "review" | "synthesis"
+	kind:       string, // "" / "review" | "synthesis" | "investigate"
 }
 
 @(private = "file")
@@ -3143,7 +3143,10 @@ review_budget_used_24h :: proc() -> (used: int, err: string) {
 	now := time.now()._nsec / 1_000_000_000
 	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
 	if lerr != "" do return 0, lerr
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	return used, ""
 }
 
@@ -3155,11 +3158,29 @@ review_budget_sessions_24h :: proc() -> int {
 	if lerr != "" do return 0
 	seen := make(map[string]struct{}, len(entries), context.temp_allocator)
 	for e in entries {
+		if e.kind == "investigate" do continue
 		sid := strings.trim_space(e.session_id)
 		if sid == "" do continue
 		seen[sid] = {}
 	}
 	return len(seen)
+}
+
+@(private = "package")
+review_budget_record_kind_path :: proc(path: string, tokens: int, session_id, kind: string) -> (ok: bool, err: string) {
+	if tokens <= 0 do return true, ""
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	append(&entries, Review_Budget_Entry{
+		ts         = now,
+		tokens     = tokens,
+		session_id = papercut_sanitize_name(session_id),
+		kind       = kind,
+	})
+	return review_budget_save(path, entries[:])
 }
 
 review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err: string) {
@@ -3188,7 +3209,7 @@ review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget
 }
 
 // Worker-safe atomic budget check + reservation using a snapshotted budget_path and daily_budget.
-@(private = "file")
+@(private = "package")
 review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, session_id: string) -> (ok: bool, err: string) {
 	if tokens <= 0 do return true, ""
 	sync.lock(&review_budget_mu)
@@ -3197,7 +3218,10 @@ review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, 
 	entries, lerr := review_budget_load(path, now, context.temp_allocator)
 	if lerr != "" do return false, lerr
 	used := 0
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	if used >= daily_budget || used + tokens > daily_budget {
 		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, daily_budget)
 	}
@@ -3211,7 +3235,7 @@ review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, 
 
 // Atomically reserves `tokens` ONLY when BOTH `tokens` AND `headroom_tokens` fit inside `daily_budget`.
 // Used by the Human_Lessons pass so it never starves the paired Full review pass when only 1 slot remains.
-@(private = "file")
+@(private = "package")
 review_budget_try_reserve_with_headroom :: proc(
 	path: string,
 	daily_budget, tokens, headroom_tokens: int,
@@ -3224,7 +3248,10 @@ review_budget_try_reserve_with_headroom :: proc(
 	entries, lerr := review_budget_load(path, now, context.temp_allocator)
 	if lerr != "" do return false, lerr
 	used := 0
-	for e in entries do used += e.tokens
+	for e in entries {
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
 	if used >= daily_budget || used + tokens + max(0, headroom_tokens) > daily_budget {
 		return false, fmt.tprintf("insufficient daily review budget for both passes (%d/%d tokens used in last 24h)", used, daily_budget)
 	}
@@ -3266,6 +3293,7 @@ review_budget_synthesis_has_room :: proc(estimated_tokens: int) -> (ok: bool, sy
 	sync.unlock(&review_budget_mu)
 	if lerr != "" do return false, 0, synth_cap, 0, total_budget, lerr
 	for e in entries {
+		if e.kind == "investigate" do continue
 		total_used += e.tokens
 		if e.kind == "synthesis" do synth_used += e.tokens
 	}
@@ -3290,6 +3318,7 @@ review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tok
 	total_used := 0
 	synth_used := 0
 	for e in entries {
+		if e.kind == "investigate" do continue
 		total_used += e.tokens
 		if e.kind == "synthesis" do synth_used += e.tokens
 	}
@@ -3476,6 +3505,9 @@ Review_Async_Run :: struct {
 	timed_out:        bool,
 	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
 	synth_ctx:        ^Synth_Async_Context,
+	// Non-nil when this review slot is running a user-requested problem investigation.
+	investigate_ctx:  ^Investigate_Async_Context,
+	timeout_override: time.Duration, // 0 = use review_run_timeout
 }
 
 @(private = "file")
@@ -3521,6 +3553,10 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	if r.synth_ctx != nil {
 		synth_async_context_free(r.synth_ctx)
 		r.synth_ctx = nil
+	}
+	if r.investigate_ctx != nil {
+		investigate_async_context_free(r.investigate_ctx)
+		r.investigate_ctx = nil
 	}
 	delete(r.run_dir, alloc)
 	delete(r.prompt_path, alloc)
@@ -3611,15 +3647,77 @@ review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (clo
 	}
 }
 
+@(private = "file")
+investigate_flush_ndjson_line :: proc(line_buf, dst: ^[dynamic]u8, dst_cap: int, drop_line, oversize_dropped: ^bool) {
+	if !drop_line^ && len(line_buf^) > 0 && investigate_keep_ndjson_line(string(line_buf^[:])) {
+		if len(dst^) + len(line_buf^) + 1 <= dst_cap {
+			append(dst, ..line_buf^[:]); append(dst, '\n')
+		} else {
+			oversize_dropped^ = true
+		}
+	}
+	clear(line_buf)
+	drop_line^ = false
+}
+
+// Streaming NDJSON line filter for investigate runs: drops non-matching lines early from
+// their prefix and applies investigate's own per-line / kept-output caps so high-thinking
+// assistant message_end lines survive while dropped lines never accumulate.
+@(private = "file")
+investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, line_cap, dst_cap: int, drop_line, oversize_dropped: ^bool) -> (closed: bool) {
+	buf: [8192]u8
+	for {
+		n := posix.read(fd, raw_data(buf[:]), len(buf))
+		if n > 0 {
+			chunk := buf[:n]
+			for len(chunk) > 0 {
+				nl := -1
+				for b, i in chunk do if b == '\n' { nl = i; break }
+				part := nl >= 0 ? chunk[:nl] : chunk
+				if !drop_line^ && len(part) > 0 {
+					if len(line_buf^) + len(part) > line_cap {
+						if !investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
+							oversize_dropped^ = true
+						}
+						clear(line_buf); drop_line^ = true
+					} else {
+						append(line_buf, ..part)
+						if nl < 0 && len(line_buf^) >= 64 && investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
+							clear(line_buf); drop_line^ = true
+						}
+					}
+				}
+				if nl >= 0 {
+					investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
+					chunk = chunk[nl + 1:]
+				} else {
+					break
+				}
+			}
+			continue
+		}
+		if n == 0 {
+			investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
+			return true
+		}
+		err := posix.errno()
+		if err == .EINTR do continue
+		if err == .EAGAIN || err == .EWOULDBLOCK do return false
+		investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
+		return true
+	}
+}
+
 @(private = "package")
 review_spawn_pi_process :: proc(
 	pi_path, model, run_dir, prompt_path: string,
 	env_vars: []string,
+	json_mode := false,
 ) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
 	out_fd = -1
 	err_fd = -1
 
-	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model})
+	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 
@@ -3681,7 +3779,11 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	defer free_all(context.temp_allocator)
 	defer sync.atomic_store(&r.done, true)
 
-	if r.synth_ctx != nil {
+	if r.investigate_ctx != nil {
+		if !investigate_worker_prepare(r) {
+			return
+		}
+	} else if r.synth_ctx != nil {
 		if !synth_worker_prepare(r) {
 			return
 		}
@@ -3895,6 +3997,9 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
 	defer delete(stdout_buf)
+	line_buf := make([dynamic]u8, 0, r.investigate_ctx != nil ? 4096 : 0, runtime.heap_allocator())
+	defer delete(line_buf)
+	drop_line := false
 	stderr_buf := make([dynamic]u8, 0, 1024, runtime.heap_allocator())
 	defer delete(stderr_buf)
 
@@ -3909,7 +4014,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	for out_open || err_open {
 		if !killed {
 			want_stop := sync.atomic_load(&r.stop_requested)
-			over_time := review_run_timeout > 0 && time.tick_since(started_tick) >= review_run_timeout
+			run_timeout := r.timeout_override > 0 ? r.timeout_override : review_run_timeout
+			over_time := run_timeout > 0 && time.tick_since(started_tick) >= run_timeout
 			if want_stop || over_time {
 				stopped = want_stop
 				timed_out = over_time && !want_stop
@@ -3957,9 +4063,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		}
 		if pr == 0 do continue
 		if out_idx >= 0 && (.IN in pfds[out_idx].revents || .HUP in pfds[out_idx].revents || .ERR in pfds[out_idx].revents) {
-			if review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP) {
-				out_open = false
-			}
+			done_out := r.investigate_ctx != nil ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+			if done_out do out_open = false
 		}
 		if err_idx >= 0 && (.IN in pfds[err_idx].revents || .HUP in pfds[err_idx].revents || .ERR in pfds[err_idx].revents) {
 			if review_drain_fd(r.err_fd, &stderr_buf, REVIEW_RUN_STDERR_CAP) {
@@ -3969,7 +4074,11 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	}
 
 	if r.out_fd >= 0 {
-		if out_open do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+		if out_open {
+			if r.investigate_ctx != nil do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
+			else do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+		}
+		if r.investigate_ctx != nil do investigate_flush_ndjson_line(&line_buf, &stdout_buf, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
 		posix.close(r.out_fd)
 		r.out_fd = -1
 	}
@@ -4006,7 +4115,11 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	case exit_code != 0: final_status = "failed"
 	}
 	ended := time.now()._nsec / 1_000_000_000
-	_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
+	if r.investigate_ctx != nil {
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(r.investigate_ctx.problem_id, r.model, final_status, ended, exit_code, 0, 0, 0, false, 0, "", 0, 0, stopped ? "investigation cancelled" : ""))
+	} else {
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
+	}
 
 	r.stdout_raw = strings.clone(stdout_str, runtime.heap_allocator())
 	r.final_status = final_status
@@ -4059,11 +4172,12 @@ review_format_surfaced_skills_from_snaps :: proc(
 }
 
 @(private = "file")
-review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bool {
-	if project_root == "" do return true
+review_recall_line_matches_project :: proc(raw_line, project_root: string, global_only := false) -> bool {
+	if !global_only && project_root == "" do return true
 	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope {
 		if sc.invalid do return false
 		if len(sc.projects) > 0 {
+			if global_only do return false
 			// Check ONLY sc.projects (ignore sc.harnesses / sc.models so pre-PR entries
 			// stamped with harnesses=...; models=... still match the project).
 			proj_only := sc
@@ -4075,29 +4189,76 @@ review_recall_line_matches_project :: proc(raw_line, project_root: string) -> bo
 	return true
 }
 
-@(private = "file")
-review_build_inventory_impl :: proc(
+@(private = "package")
+Review_Inv_Skill_Snap :: struct {
+	name, effective_status, description, created_by, body_hash, body: string,
+	scope_projects: [dynamic]string,
+	version: int,
+	locked, scope_invalid: bool,
+}
+@(private = "package")
+Review_Inventory_Snapshot :: struct {
+	user_raw, mem_raw: string,
+	recall_raw: [4]string, // fact, lesson, preference, project
+	skills: [dynamic]Review_Inv_Skill_Snap,
+}
+
+@(private = "package")
+review_snapshot_inventory_sources :: proc(alloc := context.temp_allocator, include_skills := true) -> Review_Inventory_Snapshot {
+	snap: Review_Inventory_Snapshot
+	if mem_dir := memory_store_dir(); mem_dir != "" {
+		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir), context.temp_allocator); err == "" && ex do snap.user_raw = strings.clone(r, alloc)
+		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir), context.temp_allocator); err == "" && ex do snap.mem_raw = strings.clone(r, alloc)
+		for rkind, idx in ([4]string{"fact", "lesson", "preference", "project"}) {
+			if raw, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/recall/%s.md", strings.trim_right(mem_dir, "/"), rkind), context.temp_allocator); err == "" && ex && raw != "" {
+				snap.recall_raw[idx] = strings.clone(raw, alloc)
+			}
+		}
+	}
+	if include_skills {
+		if recs, serr := skills_list_records(context.temp_allocator); serr == "" && len(recs) > 0 {
+			snap.skills = make([dynamic]Review_Inv_Skill_Snap, 0, len(recs), alloc)
+			for rec in recs {
+				projs := make([dynamic]string, 0, len(rec.meta.scope.projects), alloc)
+				for p in rec.meta.scope.projects do append(&projs, strings.clone(p, alloc))
+				append(&snap.skills, Review_Inv_Skill_Snap{
+					strings.clone(rec.meta.name, alloc), strings.clone(rec.effective_status, alloc), strings.clone(rec.meta.description, alloc),
+					strings.clone(rec.meta.created_by, alloc), strings.clone(rec.body_hash, alloc), strings.clone(rec.body, alloc),
+					projs, rec.meta.version, rec.meta.locked || !rec.meta.allow_atlas_patches, rec.meta.scope.invalid,
+				})
+			}
+		}
+	}
+	return snap
+}
+
+@(private = "package")
+review_inventory_snapshot_free :: proc(snap: ^Review_Inventory_Snapshot, alloc: runtime.Allocator) {
+	delete(snap.user_raw, alloc); delete(snap.mem_raw, alloc)
+	for r in snap.recall_raw do delete(r, alloc)
+	for sk in snap.skills {
+		for s in ([]string{sk.name, sk.effective_status, sk.description, sk.created_by, sk.body_hash, sk.body}) do delete(s, alloc)
+		for p in sk.scope_projects do delete(p, alloc); delete(sk.scope_projects)
+	}
+	delete(snap.skills); snap^ = {}
+}
+
+@(private = "package")
+review_format_inventory_from_snapshot :: proc(
+	snap: Review_Inventory_Snapshot,
 	allocator := context.temp_allocator,
 	surfaced_skills: []string = nil,
 	project_root := "",
 	include_skills := true,
 	strict_human_sources := false,
+	global_only := false,
 ) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, REVIEW_INVENTORY_FENCE_START)
 	strings.write_byte(&b, '\n')
 
-	mem_dir := memory_store_dir()
-	user_raw := ""
-	mem_raw := ""
-	if mem_dir != "" {
-		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir), context.temp_allocator); err == "" && ex {
-			user_raw = r
-		}
-		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir), context.temp_allocator); err == "" && ex {
-			mem_raw = r
-		}
-	}
+	user_raw := snap.user_raw
+	mem_raw := snap.mem_raw
 	user_chars := utf8.rune_count_in_string(user_raw)
 	mem_chars := utf8.rune_count_in_string(mem_raw)
 
@@ -4114,11 +4275,12 @@ review_build_inventory_impl :: proc(
 
 	// Bounded redacted ^id one-liners and legacy plain bullets from Deckhand-owned USER.md & MEMORY.md ONLY.
 	loaded_b := strings.builder_make(context.temp_allocator)
-	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, strict_human: bool) {
+	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, strict_human: bool, proj_root: string, global_only: bool) {
 		if raw == "" || strings.builder_len(dst^) >= REVIEW_INVENTORY_LOADED_MAX_BYTES do return
 		wrote_hdr := false
 		for line in strings.split_lines(raw, context.temp_allocator) {
 			if memory_line_is_superseded(line) do continue
+			if (global_only || proj_root != "") && !review_recall_line_matches_project(line, proj_root, global_only) do continue
 			row := ""
 			if e, ok := memory_parse_entry_line(line); ok {
 				// Defense in depth: never feed untrusted-source bullets (including atlas_auto, job, web, pasted, tool_output) into the review prompt.
@@ -4150,22 +4312,21 @@ review_build_inventory_impl :: proc(
 			strings.write_string(dst, row)
 		}
 	}
-	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, strict_human_sources)
-	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, strict_human_sources)
+	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, strict_human_sources, project_root, global_only)
+	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, strict_human_sources, project_root, global_only)
 	if strings.builder_len(loaded_b) > 0 {
 		strings.write_string(&b, strings.to_string(loaded_b))
 	}
 
 	// Bounded existing Recall notes matching project_root (or global/unscoped), O_NOFOLLOW + redacted + fence-neutralized.
-	if mem_dir != "" {
+	{
 		recall_b := strings.builder_make(context.temp_allocator)
 		wrote_recall_hdr := false
 		recall_kinds := [4]string{"fact", "lesson", "preference", "project"}
-		for rkind in recall_kinds {
+		for rkind, ridx in recall_kinds {
 			if strings.builder_len(recall_b) >= REVIEW_INVENTORY_RECALL_MAX_BYTES do break
-			rpath := fmt.tprintf("%s/recall/%s.md", strings.trim_right(mem_dir, "/"), rkind)
-			raw, ex, err := memory_read_text_nofollow(rpath, context.temp_allocator)
-			if err != "" || !ex || raw == "" do continue
+			raw := snap.recall_raw[ridx]
+			if raw == "" do continue
 			for line in strings.split_lines(raw, context.temp_allocator) {
 				t := strings.trim_space(line)
 				if t == "" || strings.has_prefix(t, "#") || strings.has_prefix(t, "<!--") || memory_line_is_superseded(t) {
@@ -4183,7 +4344,7 @@ review_build_inventory_impl :: proc(
 				} else {
 					if strict_human_sources do continue
 				}
-				if !review_recall_line_matches_project(t, project_root) do continue
+				if !review_recall_line_matches_project(t, project_root, global_only) do continue
 				san := review_inventory_sanitize(text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
 				row := fmt.tprintf("- [%s]: %s\n", rkind, san)
@@ -4209,17 +4370,24 @@ review_build_inventory_impl :: proc(
 		agent_skills_b := strings.builder_make(context.temp_allocator)
 		user_skills_b := strings.builder_make(context.temp_allocator)
 		surf_sec := ""
-		if recs, serr := skills_list_records(context.temp_allocator); serr == "" && len(recs) > 0 {
+		if len(snap.skills) > 0 {
 			wrote_agent_hdr := false
 			wrote_user_hdr := false
-			for rec in recs {
+			for rec in snap.skills {
 				if rec.effective_status != "active" do continue
-				slug := review_inventory_sanitize(rec.meta.name, 64)
+				if len(rec.scope_projects) > 0 {
+					if global_only do continue
+					if project_root != "" {
+						proj_only := Artifact_Scope{projects = rec.scope_projects[:], invalid = rec.scope_invalid}
+						if !scope_matches(proj_only, project_root, "", "") do continue
+					}
+				}
+				slug := review_inventory_sanitize(rec.name, 64)
 				st := review_inventory_sanitize(rec.effective_status, 16)
-				desc := review_inventory_sanitize(rec.meta.description, 100)
+				desc := review_inventory_sanitize(rec.description, 100)
 				if slug == "" do continue
 				row := fmt.tprintf("- %s (%s): %s\n", slug, st, desc)
-				if rec.meta.created_by == "user" {
+				if rec.created_by == "user" {
 					hdr := wrote_user_hdr ? "" : "\n## User Skills\n"
 					if strings.builder_len(user_skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES do continue
 					if !wrote_user_hdr {
@@ -4238,16 +4406,11 @@ review_build_inventory_impl :: proc(
 				}
 			}
 			if len(surfaced_skills) > 0 {
-				snaps := make([]Review_Skill_Snap, len(recs), context.temp_allocator)
-				for rec, i in recs {
+				snaps := make([]Review_Skill_Snap, len(snap.skills), context.temp_allocator)
+				for rec, i in snap.skills {
 					snaps[i] = Review_Skill_Snap{
-						name          = rec.meta.name,
-						version       = rec.meta.version,
-						body_hash     = rec.body_hash,
-						body          = rec.body,
-						locked        = rec.meta.locked || !rec.meta.allow_atlas_patches,
-						status        = rec.effective_status,
-						scope_invalid = rec.meta.scope.invalid,
+						name = rec.name, version = rec.version, body_hash = rec.body_hash,
+						body = rec.body, locked = rec.locked, status = rec.effective_status, scope_invalid = rec.scope_invalid,
 					}
 				}
 				surf_sec = review_format_surfaced_skills_from_snaps(surfaced_skills, snaps, context.temp_allocator)
@@ -4268,9 +4431,22 @@ review_build_inventory_impl :: proc(
 	return strings.clone(strings.to_string(b), allocator)
 }
 
+@(private = "file")
+review_build_inventory_impl :: proc(
+	allocator := context.temp_allocator,
+	surfaced_skills: []string = nil,
+	project_root := "",
+	include_skills := true,
+	strict_human_sources := false,
+	global_only := false,
+) -> string {
+	snap := review_snapshot_inventory_sources(context.temp_allocator, include_skills)
+	return review_format_inventory_from_snapshot(snap, allocator, surfaced_skills, project_root, include_skills, strict_human_sources, global_only)
+}
+
 @(private = "package")
-review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "") -> string {
-	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, strict_human_sources = false)
+review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "", global_only := false) -> string {
+	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, strict_human_sources = false, global_only = global_only)
 }
 
 // Trusted-only inventory for the Human_Lessons pass:
@@ -5642,9 +5818,11 @@ review_harvest_finished :: proc() -> bool {
 		r.th = nil
 	}
 
-	was_human_pass := r.synth_ctx == nil && r.kind == .Human_Lessons
+	was_human_pass := r.synth_ctx == nil && r.investigate_ctx == nil && r.kind == .Human_Lessons
 
-	if r.synth_ctx != nil {
+	if r.investigate_ctx != nil {
+		investigate_harvest_run(r)
+	} else if r.synth_ctx != nil {
 		synth_harvest_run(r)
 	} else if r.final_status == "ok" {
 		review_apply_run_proposals(r)
@@ -5712,10 +5890,31 @@ review_shutdown :: proc() {
 	sync.unlock(&review_runner_mu)
 	if r != nil {
 		sync.atomic_store(&r.stop_requested, true)
+		if r.th != nil {
+			thread.join(r.th)
+			thread.destroy(r.th)
+			r.th = nil
+		}
+		if r.investigate_ctx != nil do investigate_harvest_run(r)
 		review_async_run_free(r)
 	}
 	sync.atomic_store(&review_run_active, false)
 	review_pending_clear()
+}
+
+@(private = "package")
+review_stop_active_investigate :: proc() {
+	sync.lock(&review_runner_mu)
+	if review_current_run != nil && review_current_run.investigate_ctx != nil {
+		sync.atomic_store(&review_current_run.stop_requested, true)
+	}
+	sync.unlock(&review_runner_mu)
+}
+
+@(private = "package")
+review_slot_is_busy :: proc() -> bool {
+	_ = review_harvest_finished()
+	return sync.atomic_load(&review_run_active)
 }
 
 // Returns whether a background review run is currently active (for unit tests).
@@ -5738,6 +5937,19 @@ review_is_synthesis_running :: proc() -> bool {
 review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
 	_ = review_harvest_finished()
 	if len(review_pending_queue) > 0 do return false, true
+	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
+		return false, true
+	}
+	sync.lock(&review_runner_mu)
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	review_current_run = r
+	sync.unlock(&review_runner_mu)
+	return true, false
+}
+
+@(private = "package")
+review_slot_launch_investigate :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
+	_ = review_harvest_finished()
 	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
 		return false, true
 	}
@@ -5808,9 +6020,14 @@ review_launch_preflight :: proc() -> string {
 // Builds pure text-in, JSON-out pi CLI arguments for an end-of-session review run (temp allocator).
 // Child pi runs with --no-tools --no-mcp --exclude-tools mcp__* and zero extensions or socket env.
 @(private = "package")
-review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec) -> []string {
+review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
-	append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+	if json_mode {
+		// Extension scoping (--no-extensions + single provider -e) lands in the follow-up PR.
+		append(&argv, pi, "--no-session", "--mode", "json", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes")
+	} else {
+		append(&argv, pi, "--no-session", "--print", "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*")
+	}
 	if spec.model != "" {
 		append(&argv, "--model", spec.model)
 	}
@@ -6330,68 +6547,77 @@ review_effective_model :: proc() -> string {
 	return strings.trim_space(state.settings.review_model)
 }
 
-// Returns true when `cwd` or `transcript_path` belongs to Deckhand's Chats (<notes_root>/chats,
-// or configured Chats folder) or Home/Atlas (<data_dir>/home, <notes_root>/atlas) folders,
-// which are excluded from automatic reviews and pattern synthesis by default.
 @(private = "package")
-review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
-	if cwd == "" && transcript_path == "" do return false
+Review_Path_Exclusions :: struct {
+	prefixes, exact: [dynamic]string,
+}
 
-	excl := make([dynamic]string, 0, 8, context.temp_allocator)
-	exact_excl := make([dynamic]string, 0, 4, context.temp_allocator)
-	add_excl :: proc(dst: ^[dynamic]string, raw: string) {
+@(private = "package")
+review_snapshot_path_exclusions :: proc(alloc := context.temp_allocator) -> Review_Path_Exclusions {
+	out := Review_Path_Exclusions{
+		prefixes = make([dynamic]string, 0, 8, alloc),
+		exact    = make([dynamic]string, 0, 4, alloc),
+	}
+	add_excl :: proc(dst: ^[dynamic]string, raw: string, alloc: runtime.Allocator) {
 		p := strings.trim_right(strings.trim_space(raw), "/")
 		if p == "" do return
-		append(dst, strings.clone(p, context.temp_allocator))
+		append(dst, strings.clone(p, alloc))
 		if r := fs_real(p); r != "" {
 			rt := strings.trim_right(r, "/")
-			if rt != "" && rt != p do append(dst, strings.clone(rt, context.temp_allocator))
+			if rt != "" && rt != p do append(dst, strings.clone(rt, alloc))
 		}
 	}
-
 	if nr := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/"); nr != "" {
-		add_excl(&excl, fmt.tprintf("%s/chats", nr))
-		add_excl(&excl, fmt.tprintf("%s/atlas", nr))
+		add_excl(&out.prefixes, fmt.tprintf("%s/chats", nr), alloc)
+		add_excl(&out.prefixes, fmt.tprintf("%s/atlas", nr), alloc)
 	}
-	if ch := folder_of(.Chats); ch != "" {
-		add_excl(&excl, ch)
-	}
-	if at := folder_of(.Atlas); at != "" {
-		add_excl(&excl, at)
-	}
+	if ch := folder_of(.Chats); ch != "" do add_excl(&out.prefixes, ch, alloc)
+	if at := folder_of(.Atlas); at != "" do add_excl(&out.prefixes, at, alloc)
 	if hc := home_cwd(); hc != "" {
-		// Match home_cwd() by exact equality only so users whose main folder is e.g. ~/code
-		// do not exclude every project checkout under it. Clone into temp_allocator before freeing.
-		add_excl(&exact_excl, hc)
+		add_excl(&out.exact, hc, alloc)
 		delete(hc)
 	}
 	if dd := strings.trim_right(data_dir(context.temp_allocator), "/"); dd != "" {
-		add_excl(&excl, fmt.tprintf("%s/home", dd))
+		add_excl(&out.prefixes, fmt.tprintf("%s/home", dd), alloc)
 	}
 	sync.lock(&review_budget_mu)
 	ov_dd := review_budget_dir_override
 	sync.unlock(&review_budget_mu)
-	if ov_dd != "" {
-		add_excl(&excl, fmt.tprintf("%s/home", strings.trim_right(ov_dd, "/")))
-	}
-	if len(excl) == 0 && len(exact_excl) == 0 do return false
+	if ov_dd != "" do add_excl(&out.prefixes, fmt.tprintf("%s/home", strings.trim_right(ov_dd, "/")), alloc)
+	return out
+}
 
+@(private = "package")
+review_path_exclusions_free :: proc(ex: ^Review_Path_Exclusions, alloc: runtime.Allocator) {
+	for s in ex.prefixes do delete(s, alloc); for s in ex.exact do delete(s, alloc)
+	delete(ex.prefixes); delete(ex.exact); ex^ = {}
+}
+
+@(private = "package")
+review_path_matches_exclusions :: proc(cwd, transcript_path: string, ex: Review_Path_Exclusions) -> bool {
+	if (cwd == "" && transcript_path == "") || (len(ex.prefixes) == 0 && len(ex.exact) == 0) do return false
 	matches_excl :: proc(path: string, excl, exact_excl: []string) -> bool {
 		p := strings.trim_right(strings.trim_space(path), "/")
 		if p == "" do return false
 		rp := fs_real(p)
 		if rp != "" do rp = strings.trim_right(rp, "/")
-		for e in exact_excl {
-			if p == e || (rp != "" && rp == e) do return true
-		}
+		for e in exact_excl do if p == e || (rp != "" && rp == e) do return true
 		for e in excl {
 			if p == e || (len(p) > len(e) && strings.has_prefix(p, e) && p[len(e)] == '/') do return true
 			if rp != "" && (rp == e || (len(rp) > len(e) && strings.has_prefix(rp, e) && rp[len(e)] == '/')) do return true
 		}
 		return false
 	}
+	return matches_excl(cwd, ex.prefixes[:], ex.exact[:]) || matches_excl(transcript_path, ex.prefixes[:], ex.exact[:])
+}
 
-	return matches_excl(cwd, excl[:], exact_excl[:]) || matches_excl(transcript_path, excl[:], exact_excl[:])
+// Returns true when `cwd` or `transcript_path` belongs to Deckhand's Chats (<notes_root>/chats,
+// or configured Chats folder) or Home/Atlas (<data_dir>/home, <notes_root>/atlas) folders,
+// which are excluded from automatic reviews and pattern synthesis by default.
+@(private = "package")
+review_path_excluded_default :: proc(cwd, transcript_path: string) -> bool {
+	if cwd == "" && transcript_path == "" do return false
+	return review_path_matches_exclusions(cwd, transcript_path, review_snapshot_path_exclusions(context.temp_allocator))
 }
 
 @(private = "package")

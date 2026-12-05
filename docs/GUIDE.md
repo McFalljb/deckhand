@@ -2574,6 +2574,13 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and
   reuses the last list's `days` if omitted; output is fenced untrusted data), while on Antigravity
   it is reached through the `deckhand_tool` gateway when the eager schema budget is full.
+  On-demand problem investigation (`atlas_investigate`, configured via `set_investigator_model` with
+  no silent fallback; local user only, requiring `Atlas learns` on and learning not paused) runs
+  one tool-less model call over up to five recent root sessions' redacted transcript windows,
+  marks citations verified or unverified, writes inert `finding.md` and `finding.json` artifacts
+  under the run directory (with no apply path), and records exact tokens in `review-budget.json`
+  under `kind = "investigate"` excluded from review totals (its window UI entry point arrives in a
+  follow-up change).
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
@@ -3004,6 +3011,7 @@ One four-step loop governs everything:
 **What stays local vs. what leaves your machine:**
 - **Stays local:** local transcript search indexing, per-session streak counts, past-session policy checks, your dismissed-suggestions list, active runtime policies, and live pi runtime nudges (zero model calls).
 - **Sent to your own model account (only when `Atlas learns` is ON):** after a session ends, a secret-redacted summary goes to the `review_model` you configured on your own account, bounded by your 24-hour token budget.
+- **Sent when you run an investigation (`atlas_investigate`):** sends, to the `investigator_model` you chose, verbatim excerpts from up to five recent sessions (your messages, the agent's replies, tool calls, and their output such as file contents and command output, each cut to a size), possibly from more than one project, after secret redaction; the problem's title and counts, which come from every session in scope; and your Atlas memory entries (`USER.md`, `MEMORY.md`, Recall) and the names and descriptions of skills that apply.
 
 **How `Applies to` scoping works:**
 - Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).

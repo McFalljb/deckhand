@@ -258,6 +258,10 @@ pi_models_local :: proc() -> []Pi_Model_Entry {
 		base, th := agent_model_split(m)
 		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
 	}
+	if m := state.settings.investigator_model; m != "" {
+		base, th := agent_model_split(m)
+		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
+	}
 	// 2. ~/.pi/agent/settings.json (mtime-cached: defaultProvider/defaultModel + enabledModels)
 	sync.lock(&pi_settings_cache.lock)
 	pi_settings_models()

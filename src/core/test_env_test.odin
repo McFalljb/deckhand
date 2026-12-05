@@ -23,6 +23,7 @@ core_fake_home_init :: proc "contextless" () {
 		buf: [posix.PATH_MAX]u8
 		if r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:])); r != nil do d = strings.clone(string(r))
 		os.set_env("HOME", d)
+		os.unset_env("SHELL")
 		os.unset_env("CLAUDE_CONFIG_DIR")
 		os.unset_env("CLAUDE_CODE_PROJECT_DIR_NAME")
 	}

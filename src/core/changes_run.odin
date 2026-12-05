@@ -77,7 +77,8 @@ changes_kill_grace := 2 * time.Second
 
 // argv[0] is looked up on PATH. stderr goes to the output with
 // merge_stderr, else nowhere.
-run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false) -> (out: string, status: Run_Status) {
+run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false, loc := #caller_location) -> (out: string, status: Run_Status) {
+	when ODIN_TEST do test_guard_argv("run_group", argv, loc, allow_tools = true)
 	// everything the child needs, before it starts
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
@@ -212,8 +213,8 @@ git_run_input :: proc(dir, input: string, args: ..string) -> (out: string, ok: b
 // Runs cmd in dir (""= ours); stdout on exit 0 (temp allocator). Killed at
 // the timeout (then not ok). Output (and input, if any) goes through
 // temporary files, so a large one never blocks the child on a full pipe.
-run_bounded :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "") -> (out: string, ok: bool) {
-	o, code, ran := run_bounded_exit(dir, cmd, timeout, input)
+run_bounded :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", loc := #caller_location) -> (out: string, ok: bool) {
+	o, code, ran := run_bounded_exit(dir, cmd, timeout, input, loc = loc)
 	if !ran || code != 0 do return "", false
 	return o, true
 }
@@ -223,8 +224,9 @@ run_bounded :: proc(dir: string, cmd: []string, timeout: time.Duration, input :=
 // whatever the code.
 // posix_spawn, never a plain fork: a fork child runs the atfork handlers (CEF's, in the window)
 // and one that hangs there keeps our flocks (core.lock, instance.lock) after we quit (#78).
-run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", env_vars: []string = nil, pgroup := false, stop: ^bool = nil, merge_stderr := false) -> (out: string, code: int, ran: bool) {
+run_bounded_exit :: proc(dir: string, cmd: []string, timeout: time.Duration, input := "", env_vars: []string = nil, pgroup := false, stop: ^bool = nil, merge_stderr := false, loc := #caller_location) -> (out: string, code: int, ran: bool) {
 	if len(cmd) == 0 do return "", 0, false
+	when ODIN_TEST do test_guard_argv("run_bounded_exit", cmd, loc, allow_tools = true)
 	tmpdir := os.get_env("TMPDIR", context.temp_allocator)
 	if tmpdir == "" do tmpdir = "/tmp"
 	path := fmt.tprintf("%s/deckhand-run-%d-%d.out", strings.trim_right(tmpdir, "/"), os.get_pid(), sync.atomic_add(&run_seq, 1))

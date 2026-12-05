@@ -33,7 +33,9 @@ Review_Test_Env :: struct {
 @(private = "file")
 review_test_setup :: proc(t: ^testing.T) -> Review_Test_Env {
 	context.allocator = runtime.heap_allocator()
-	root := fmt.aprintf("/tmp/deckhand-review-test-%d", time.now()._nsec, allocator = context.temp_allocator)
+	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	root := fmt.aprintf("%s/deckhand-review-test-%d", tmp, time.now()._nsec, allocator = context.temp_allocator)
 	notes_dir := fmt.aprintf("%s/notes", root, allocator = context.temp_allocator)
 	data_dir_path := fmt.aprintf("%s/data", root, allocator = context.temp_allocator)
 	claude_dir := fmt.aprintf("%s/claude", root, allocator = context.temp_allocator)

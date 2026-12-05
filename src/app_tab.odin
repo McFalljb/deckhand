@@ -578,7 +578,8 @@ app_spawn :: proc(a: ^App_Proc, argv: []string, cwd: string) -> bool {
 
 // The rest of app_spawn, with the app's environment (channel already opened in app_spawn).
 @(private = "file")
-app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string) -> bool {
+app_spawn_env :: proc(a: ^App_Proc, argv: []string, cwd: string, env: []string, loc := #caller_location) -> bool {
+	when ODIN_TEST do core.test_guard_argv("app_spawn_env", argv, loc)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for x, i in argv do c_argv[i] = strings.clone_to_cstring(x, context.temp_allocator)
 	c_env := make([]cstring, len(env) + 1, context.temp_allocator)

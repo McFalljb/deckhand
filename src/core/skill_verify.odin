@@ -963,6 +963,7 @@ skill_verify_run_argv :: proc(
 		if !ok do return "", .Start_Failed, false, false
 		exec_argv[0] = resolved
 	}
+	when ODIN_TEST do test_guard_argv("skill_verify_run_argv", exec_argv, allow_tools = true)
 
 	cargv := make([]cstring, len(exec_argv) + 1, context.temp_allocator)
 	for a, i in exec_argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)

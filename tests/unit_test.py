@@ -17,6 +17,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 # Executable stand-in for an Odin test binary:
 # - Chunks with "hang" in -tests: print only a runner header (no test name), spawn a grandchild
 #   (optionally ignoring SIGTERM when "stubborn" is in -tests:), record both PIDs, and sleep.
+# - Chunks with "leak_" in -tests: leave a background sleep in their process group and exit 0.
 # - Other chunks record a marker file and exit 0 with Odin's "Finished N tests in ..." summary.
 FAKE_BIN = f"""#!{sys.executable}
 import os, signal, subprocess, sys, time
@@ -27,6 +28,25 @@ for a in sys.argv[1:]:
     if a.startswith("-tests:"):
         tests_arg = a[len("-tests:"):]
 names = [t for t in tests_arg.split(",") if t]
+
+if any(n.startswith("guard_fail_") for n in names):
+    print('[FATAL] unit-test spawn guard (run_bounded_exit called from src/core/reload.odin:926 probe_worker): argv[0] "/bin/zsh" is not allowlisted', flush=True)
+    sys.exit(1)
+
+if any(n.startswith("hang_setsid_") for n in names):
+    print("[INFO ] --- Starting test runner with 1 thread.", flush=True)
+    gc = subprocess.Popen(
+        [sys.executable, "-c", "import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    gc_pid = int(gc.stdout.readline().strip())
+    gc.stdout.close()
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc_pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+    time.sleep(60)
+    sys.exit(0)
 
 if any(n.startswith("hang_") for n in names):
     print("[INFO ] --- Starting test runner with 1 thread.", flush=True)
@@ -41,6 +61,30 @@ if any(n.startswith("hang_") for n in names):
     os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
     time.sleep(60)
     sys.exit(0)
+
+if any(n.startswith("leak_setsid_") for n in names):
+    gc = subprocess.Popen(
+        [sys.executable, "-c", "import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    gc_pid = int(gc.stdout.readline().strip())
+    gc.stdout.close()
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc_pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+elif any(n.startswith("leak_pgroup_") for n in names):
+    gc = subprocess.Popen(["sleep", "60"], preexec_fn=os.setpgrp)
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc.pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
+elif any(n.startswith("leak_") for n in names):
+    gc = subprocess.Popen(["sleep", "60"])
+    pids_tmp = os.path.join(repo, "pids.tmp")
+    with open(pids_tmp, "w") as fh:
+        fh.write(f"{{os.getpid()}} {{gc.pid}}\\n")
+    os.replace(pids_tmp, os.path.join(repo, "pids.txt"))
 
 with open(os.path.join(repo, "ran.txt"), "a") as fh:
     fh.write(",".join(names) + "\\n")
@@ -281,6 +325,127 @@ class UnitRunnerTimeout(unittest.TestCase):
 
     def test_sigint_to_runner_cleans_up_children(self):
         self._assert_signal_cleans_up(signal.SIGINT, "hang_int")
+
+    def test_leaked_child_reported_and_cleaned_up(self):
+        self.write_test_file("a_leak_test.odin", ["leak_background_sleep"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on leaked child:\n{out}")
+        self.assertLess(secs, 10, f"leak handling took too long ({secs:.1f}s):\n{out}")
+
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"leaking fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            _child_pid, leaked_pid = map(int, fh.read().split())
+
+        self.assertIn("unit: LEAK: a_leak_test", out)
+        self.assertIn(str(leaked_pid), out)
+        self.assertIn("sleep", out)
+        self.assertIn("a_leak_test (LEAK)", out)
+
+        deadline = time.monotonic() + 2.0
+        while pid_alive(leaked_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(leaked_pid), f"leaked sleep pid {leaked_pid} still alive after cleanup")
+
+        ran_path = os.path.join(self.tmp, "ran.txt")
+        self.assertTrue(os.path.exists(ran_path), f"next file did not run after leak:\n{out}")
+        with open(ran_path) as fh:
+            self.assertIn("fast_followup", fh.read())
+
+    def test_leaked_pgroup_child_reported_and_cleaned_up(self):
+        self.write_test_file("a_pgroup_leak_test.odin", ["leak_pgroup_sleep"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on SETPGROUP leak:\n{out}")
+        self.assertLess(secs, 10, f"leak handling took too long ({secs:.1f}s):\n{out}")
+
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"leaking fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            _child_pid, leaked_pid = map(int, fh.read().split())
+
+        self.assertIn("unit: LEAK: a_pgroup_leak_test", out)
+        self.assertIn(str(leaked_pid), out)
+        self.assertIn("sleep", out)
+        self.assertIn("a_pgroup_leak_test (LEAK)", out)
+
+        deadline = time.monotonic() + 2.0
+        while pid_alive(leaked_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(leaked_pid), f"leaked SETPGROUP sleep pid {leaked_pid} still alive after cleanup")
+
+    def test_leaked_setsid_child_reported_and_cleaned_up(self):
+        self.write_test_file("a_setsid_leak_test.odin", ["leak_setsid_sleep"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on setsid leak:\n{out}")
+        self.assertLess(secs, 10, f"leak handling took too long ({secs:.1f}s):\n{out}")
+
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"leaking fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            _child_pid, leaked_pid = map(int, fh.read().split())
+
+        self.assertIn("unit: LEAK: a_setsid_leak_test", out)
+        self.assertIn(str(leaked_pid), out)
+        self.assertIn("a_setsid_leak_test (LEAK)", out)
+        # Never dump the process's environment into leak output.
+        self.assertNotIn("DECKHAND_UNIT_CHUNK=", out)
+
+        deadline = time.monotonic() + 2.0
+        while pid_alive(leaked_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(leaked_pid), f"leaked setsid pid {leaked_pid} still alive after cleanup")
+
+        ran_path = os.path.join(self.tmp, "ran.txt")
+        self.assertTrue(os.path.exists(ran_path), f"next file did not run after setsid leak:\n{out}")
+        with open(ran_path) as fh:
+            self.assertIn("fast_followup", fh.read())
+
+    def test_timeout_reports_and_stops_setsid_child(self):
+        self.write_test_file("a_hang_setsid_test.odin", ["hang_setsid_one", "hang_setsid_two"])
+        self.write_test_file("b_fast_test.odin", ["fast_followup"])
+        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), outer_timeout=12)
+        self._record_pids_for_cleanup()
+
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on setsid hang timeout:\n{out}")
+        self.assertLess(secs, 12, f"timeout took too long ({secs:.1f}s):\n{out}")
+
+        pids_path = os.path.join(self.tmp, "pids.txt")
+        self.assertTrue(os.path.exists(pids_path), f"hung setsid fake binary never recorded pids:\n{out}")
+        with open(pids_path) as fh:
+            child_pid, setsid_pid = map(int, fh.read().split())
+
+        self.assertIn("unit: TIMEOUT: a_hang_setsid_test after ", out)
+        self.assertIn("unit: LEAK: a_hang_setsid_test", out)
+        self.assertIn(str(setsid_pid), out)
+        self.assertNotIn("DECKHAND_UNIT_CHUNK=", out)
+
+        deadline = time.monotonic() + 2.0
+        while (pid_alive(child_pid) or pid_alive(setsid_pid)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(pid_alive(child_pid), f"hung child pid {child_pid} still alive after timeout")
+        self.assertFalse(pid_alive(setsid_pid), f"detached setsid pid {setsid_pid} still alive after timeout")
+
+        ran_path = os.path.join(self.tmp, "ran.txt")
+        self.assertTrue(os.path.exists(ran_path), f"next file did not run after timeout:\n{out}")
+        with open(ran_path) as fh:
+            self.assertIn("fast_followup", fh.read())
+
+    def test_spawn_guard_failure_prints_rerun_hint(self):
+        self.write_test_file("a_guard_test.odin", ["guard_fail_one", "guard_fail_two"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "10"}, outer_timeout=12)
+        self.assertNotEqual(rc, 0, f"expected non-zero exit on spawn guard failure:\n{out}")
+        self.assertIn("unit-test spawn guard names the spawning function, not the test", out)
+        self.assertIn("guard_fail_one guard_fail_two", out)
+        self.assertIn("--no-build --only", out)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,7 @@ setup :: proc() -> (home, proj: string) {
 	proj = core.fs_real(fmt.tprintf("%s/home/proj", base), context.allocator)
 	ensure(strings.contains(home, "/deckhand-settings-test-"), "settings tests: no temp HOME") // never the user's ~/.pi
 	os.set_env("HOME", home)
+	os.set_env("DECKHAND_PI_PACKAGE", "/nonexistent") // never run login-shell `command -v pi` probe
 	core.home_root = fmt.aprintf("%s/data", base) // Atlas's prompt file: the Settings tab's Atlas group
 	os.unset_env("PI_CODING_AGENT_DIR")
 	os.unset_env("XDG_CONFIG_HOME")

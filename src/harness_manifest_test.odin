@@ -417,15 +417,19 @@ harness_facts_from_layouts :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the checklist and the runner are global state
 	home := hm_dir("home")
 	saved := env_save("HOME", "DECKHAND_SCRIPT", "DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "PI_CODING_AGENT_DIR")
+	saved_pkg := env_save("DECKHAND_PI_PACKAGE")
 	defer {
 		env_restore(saved)
+		os.set_env("DECKHAND_PI_PACKAGE", "/nonexistent")
 		core.pi_recheck()
 		core.claude_recheck()
+		env_restore(saved_pkg)
 	}
 	os.set_env("HOME", home)
 	os.set_env("DECKHAND_SCRIPT", "unit-test") // test mode: the install folders only, never PATH
 	os.set_env("DECKHAND_CMD", "")
 	os.set_env("DECKHAND_CLAUDE_CMD", "")
+	os.set_env("DECKHAND_PI_PACKAGE", "/nonexistent") // never run login-shell `command -v pi` probe
 	os.unset_env("PI_CODING_AGENT_DIR")
 	pkg := fmt.tprintf("%s/.pi/agent/lib/node_modules/@earendil-works/pi-coding-agent", home)
 	hm_write(fmt.tprintf("%s/package.json", pkg), `{"name":"@earendil-works/pi-coding-agent","version":"1.3.0"}`)
@@ -601,15 +605,19 @@ harness_run_with_fake_command :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the checklist and the runner are global state
 	home := hm_dir("run")
 	saved := env_save("HOME", "DECKHAND_SCRIPT", "DECKHAND_CLAUDE_CMD", "DECKHAND_INSTALL_CMD")
+	saved_pkg := env_save("DECKHAND_PI_PACKAGE")
 	defer {
 		core.harness_run_dismiss()
 		env_restore(saved)
+		os.set_env("DECKHAND_PI_PACKAGE", "/nonexistent")
 		core.claude_recheck()
 		core.pi_recheck()
+		env_restore(saved_pkg)
 	}
 	os.set_env("HOME", home)
 	os.set_env("DECKHAND_SCRIPT", "unit-test")
 	os.set_env("DECKHAND_CLAUDE_CMD", "")
+	os.set_env("DECKHAND_PI_PACKAGE", "/nonexistent")
 	fake := fmt.tprintf("%s/fake-install.sh", home)
 	hm_write(fake, `#!/bin/sh
 printf '%s\n' "$@" > "$HOME/install-argv.txt"

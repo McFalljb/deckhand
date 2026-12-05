@@ -40,6 +40,7 @@ rs_reset :: proc() -> runtime.Allocator {
 		os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
 	}
 	core.claude_cli_override = "/tmp/fake-deckhand-cli"
+	core.codex_login_set(.Signed_In) // never asks (a stand-in would only sleep)
 	return runtime.heap_allocator()
 }
 
@@ -49,6 +50,7 @@ rs_done :: proc() {
 	for _, t in core.terms do core.reader_stop_and_close(t)
 	core.dead_tab_reset()
 	core.claude_cli_override = ""
+	core.codex_login_set(.Unknown)
 	core.harness_installed_probe[.Claude] = nil
 	core.harness_installed_probe[.Codex] = nil
 	core.harness_installed_probe[.Agy] = nil

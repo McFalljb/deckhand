@@ -113,7 +113,7 @@ pty_child_holds_no_job_pipe :: proc(t: ^testing.T) {
 	dir, _ := os.make_directory_temp("", "ptyjob-*", context.temp_allocator)
 	defer os.remove_all(dir)
 	r := Job_Run{dir = dir, lock_fd = -1}
-	ok := run_spawn(&r, {"/bin/sleep", "30"}, PT_ENV, "/", filepath.join({dir, "stderr.log"}, context.temp_allocator) or_else "")
+	ok := run_spawn(&r, {"/bin/sh", "-c", "exec sleep 30"}, PT_ENV, "/", filepath.join({dir, "stderr.log"}, context.temp_allocator) or_else "")
 	testing.expect(t, ok, "run_spawn")
 	if !ok do return
 	defer {

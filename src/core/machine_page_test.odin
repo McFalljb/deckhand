@@ -253,7 +253,7 @@ machine_page_children :: proc(t: ^testing.T) {
 	}
 	page_forwards_reset_for_test()
 	// and our ssh's own listener is (this test has no session: the tab cannot open, so it fails there)
-	page_ssh_argv_for_test = {"python3", "-c", "import socket,sys,time\ns=socket.socket()\ns.bind(('127.0.0.1',int(sys.argv[1])))\ns.listen()\nprint('ready',flush=True)\ntime.sleep(30)", "%PORT%"}
+	page_ssh_argv_for_test = {"/bin/sh", "-c", "exec python3 -c \"import socket,sys,time; s=socket.socket(); s.bind(('127.0.0.1',int(sys.argv[1]))); s.listen(); print('ready',flush=True); time.sleep(30)\" \"$1\"", "sh", "%PORT%"}
 	_, _ = page_forward_open(9, m, 3000, "/", ui, 77)
 	got = finished(77)
 	// (Linux has no window and no owner check: the listener is never ours there, so it fails earlier)

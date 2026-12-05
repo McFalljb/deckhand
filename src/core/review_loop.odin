@@ -3716,11 +3716,13 @@ review_spawn_pi_process :: proc(
 	env_vars: []string,
 	json_mode := false,
 	provider_ext := "",
+	loc := #caller_location,
 ) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
 	out_fd = -1
 	err_fd = -1
 
 	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode, provider_ext = provider_ext)
+	when ODIN_TEST do test_guard_argv("review_spawn_pi_process", argv[:], loc)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 
@@ -6261,6 +6263,7 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	}
 
 	argv := review_build_pi_argv(pi, spec)
+	when ODIN_TEST do test_guard_argv("review_start_async_run", argv[:])
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 

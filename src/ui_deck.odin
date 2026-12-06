@@ -92,8 +92,8 @@ deck_under :: proc() -> u64 {
 
 // Whether the deck shows: no session current, and one taken off screen by it (the core keeps which,
 // so a second window or a reattached one shows it too) or opened from the empty centre.
-// Never under the Settings or Usage page, which show in the same place: one at a time.
-deck_shown :: proc() -> bool {return core.cur_view() == nil && !spage.on && !upage.on && (deck_under() != 0 || deck.on)}
+// Never under the Settings, Usage, or Project Search page, which show in the same place: one at a time.
+deck_shown :: proc() -> bool {return core.cur_view() == nil && !spage.on && !upage.on && !psearch.on && (deck_under() != 0 || deck.on)}
 
 // Toggle Deck view (⇧⌘\, the top bar's button, View menu, palette). Pressed again before the core
 // answered (a separate core): Show_No_Session again, which does nothing; the deck shows.
@@ -105,6 +105,7 @@ deck_toggle :: proc() {
 	peek_close() // one look at a time: the deck shows them all (ui_peek.odin)
 	settings_page_off() // the Settings page gives way (the session under it stays under the deck)
 	usage_page_off() // and the Usage page
+	project_search_off() // and project search
 	deck.sel, deck.scroll, deck.top = 0, false, true
 	ui_hover = nil // the pane's hover is not the deck's
 	if state.focus_widget != "" && state.focus_widget != "agent_input" do ui_do(core.Set_Focus{""}) // a field of the panes goes with them; the drawer's stays
@@ -130,7 +131,7 @@ deck_sync :: proc() {
 		return
 	}
 	under := deck_under() != 0
-	if deck.under && !under && !spage.on do deck.on = true
+	if deck.under && !under && !spage.on && !upage.on && !psearch.on do deck.on = true
 	deck.under = under
 }
 

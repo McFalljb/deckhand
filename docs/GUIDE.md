@@ -800,7 +800,7 @@ IDLE  4 ›
   order, starting after the session you are in.
 - Each row is an open session's row, as in the Open section: its project, title, how long, what it
   asks, its mark, and the machine it runs on when you have more than one. Click a row (or press
-  Enter) to go to that session, on the tab that needs you. With the filter field focused (⇧⌘F),
+  Enter) to go to that session, on the tab that needs you. With the filter field focused (⌥⇧⌘F),
   ↑ and ↓ move through the rows. The filter and the **Running**, **Waiting** and **Pinned** chips
   work on the list too; waiting sessions always show.
 - Machine headings, Projects, Chats and **+ Add a machine…** are not shown here. The line at the
@@ -873,7 +873,7 @@ and **Close**; under it, "Looking only · ⌘↩ to open" ("Open to answer" when
 is waiting for you).
 
 - **To peek**, press Space on the row you picked with ↑ and ↓ in the Attention view (filter field
-  focused, ⇧⌘F); or hover a row of the Attention view, of the centre's list (with no session open)
+  focused, ⌥⇧⌘F); or hover a row of the Attention view, of the centre's list (with no session open)
   or of the notifications and click its eye; or choose **Peek** in an open session's **…** menu
   (this Mac's open sessions and an online machine's).
   **Peek at next needing you** (⌃⌥⌘A, Window menu or the palette) peeks at where ⌥⌘A would go.
@@ -970,7 +970,7 @@ is waiting for you).
   Needs attention (sessions waiting for you or stopped with an error first, then those that
   finished while you were away, then working ones, then the rest).
 - **To fold** a section, click its heading. A folded Open section still shows waiting sessions.
-- **To filter**, press ⇧⌘F (or click the Filter field) and type: words match project names and
+- **To filter**, press ⌥⇧⌘F (or click the Filter field) and type: words match project names and
   paths and session titles, loosely. The **Running**, **Waiting** and **Pinned** chips under it
   narrow the list further. Esc in the field clears it.
 - **New sessions** started outside Deckhand (pi, Claude Code or Codex in a terminal, Codex
@@ -1936,6 +1936,16 @@ Deckhand has a small code editor with syntax highlighting.
 - **To open a file**, click it in the Files tab (a single click opens a *preview* tab that the
   next click replaces; double-click, Enter or editing keeps it), or press ⌘P and type part of its
   name. A double-click on a preview tab keeps it too.
+- **To jump to a symbol** in the active editor tab, press ⇧⌘O (**Go to symbol…**) or type `@` in
+  ⌘P (for example `@init`): Deckhand lists functions, methods, structs, types, classes, constants,
+  top-level keys and Markdown headings from the file's syntax tree, and selecting one jumps straight
+  to its line.
+- **To search across the project**, press ⇧⌘F (**Search in project…**): opens a full-centre search
+  view over the current project's files (respecting `.gitignore`, skipping binary files, files over
+  1 MB, credentials and `.git`). Toggle **Aa** for case-sensitive matching, **.\*** for regular
+  expressions, and optionally narrow by file path or glob (`*.odin`, `src/`). Use ↑ and ↓ to move
+  across grouped file matches, Enter (or click) to open the file at that exact line, and Esc (or
+  ⇧⌘F again) to return; your last query and results stay remembered for the project.
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
@@ -3549,7 +3559,7 @@ adding or removing machines, **Continue this conversation on <machine>**, the Se
 | Bigger, smaller, actual terminal text | ⌘+, ⌘−, ⌘0 | the same (not the page's zoom) |
 
 The other shortcuts the browser has match the window's (⌘K, ⌘B, ⌥⌘B, ⌘J, ⌘,, ⌘D, ⇧⌘D, ⇧⌘↩,
-⇧⌘], ⇧⌘[, ⌥⌘↓, ⌥⌘↑, ⌥⌘A, ⇧⌘F). On Windows and Linux, ⌘ is Ctrl+Shift (⌥ is Alt): Ctrl+Shift+K
+⇧⌘], ⇧⌘[, ⌥⌘↓, ⌥⌘↑, ⌥⌘A, ⌥⇧⌘F). On Windows and Linux, ⌘ is Ctrl+Shift (⌥ is Alt): Ctrl+Shift+K
 opens the palette. Shortcuts that use ⇧ on a Mac have no key there; use the palette. Ctrl
 without Shift goes to the terminal (Ctrl+S in a file tab saves).
 
@@ -3935,7 +3945,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | New browser tab |  | a blank page, its address field ready |
 | Add project… |  | |
 | Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
-| Open file… | ⌘P | the current project's files |
+| Open file… | ⌘P | the current project's files (prefix `@` for symbols in the active editor) |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: hide the drawer |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
@@ -3958,8 +3968,10 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Search in project… | ⇧⌘F | search file contents across the current project |
 | Go to line… | ⌘L | in a browser tab: its address field |
-| Filter projects and sessions | ⇧⌘F | |
+| Go to symbol… | ⇧⌘O | jump to a symbol in the active editor (same as ⌘P `@`) |
+| Filter projects and sessions | ⌥⇧⌘F | |
 
 **View**
 
@@ -4042,6 +4054,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘F, ⌥⌘F | Find in file, find and replace |
 | ⌘G, ⇧⌘G | Next match, previous match |
 | ⌘L, ⌃G | Go to line… (⌘L in a browser tab: its address field) |
+| ⇧⌘O | Go to symbol… (or type `@` in ⌘P) |
+| ⇧⌘F | Search in project… |
 | ⌘/ | Editor: toggle comment |
 | ⌘], ⌘[ | Editor: indent, outdent |
 | ⌘↑, ⌘↓ | Editor: start, end of the file |
@@ -4207,7 +4221,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Restart all Claude tabs |  | every running Claude tab; asks first |
 | Add project… |  | pick a folder |
 | Rename project |  | rename the selected project |
-| Filter projects and sessions | ⇧⌘F | |
+| Filter projects and sessions | ⌥⇧⌘F | |
+| Search in project… | ⇧⌘F | search file contents across the current project |
 | Clear filter |  | |
 | Filter: running, Filter: waiting for you, Filter: pinned |  | the quick filters |
 | Show hidden projects and sessions |  | |
@@ -4223,6 +4238,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Go to line… | ⌘L | |
+| Go to symbol… | ⇧⌘O | jump to a symbol in the active editor (same as ⌘P `@`) |
 | Toggle soft wrap |  | |
 | Diff with HEAD |  | |
 | Files | ⇧⌘E | the Files tab |

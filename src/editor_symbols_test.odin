@@ -1,0 +1,342 @@
+package main
+
+// Unit tests for Tree-sitter document symbols (editor_symbols.odin),
+// ⌘P `@` fuzzy filtering (editor_finder.odin), and ⇧⌘O "Go to symbol…"
+// action enablement & jump-to-line behavior (zero memory leaks).
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import "core"
+
+@(private = "file")
+has_symbol :: proc(syms: []Document_Symbol, name: string, kind: Symbol_Kind, line: int) -> bool {
+	for s in syms {
+		if s.name == name && s.kind == kind && s.line == line do return true
+	}
+	return false
+}
+
+@(private = "file")
+extract_and_check_leaks :: proc(t: ^testing.T, lang_name, src: string, loc := #caller_location) -> []Document_Symbol {
+	// Verify zero leaks on a tracked extraction pass.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+
+	b: Text_Buffer
+	tb_init(&b, transmute([]u8)strings.clone(src))
+	defer tb_destroy(&b)
+
+	lang := lang_name != "" ? language_by_name(lang_name) : nil
+	syms := editor_symbols_extract(lang, nil, &b, ta)
+	for s in syms {
+		delete(s.name, ta)
+		delete(s.detail, ta)
+	}
+	delete(syms, ta)
+	testing.expectf(t, len(track.allocation_map) == 0, "%s: symbol extraction leaked %d allocations", lang_name, len(track.allocation_map), loc = loc)
+
+	// Return temp-allocated symbols for assertions.
+	return editor_symbols_extract(lang, nil, &b, context.temp_allocator)
+}
+
+@(test)
+symbols_extract_multi_language :: proc(t: ^testing.T) {
+	// Odin: procs, structs, enums, unions, constants.
+	odin_src := `package demo
+
+MAX_ITEMS :: 64
+
+Config :: struct {
+	name: string,
+}
+
+Mode :: enum {
+	Fast,
+	Safe,
+}
+
+Value :: union {
+	int,
+	string,
+}
+
+run_task :: proc(c: Config) -> int {
+	return MAX_ITEMS
+}
+`
+	odin_syms := extract_and_check_leaks(t, "odin", odin_src)
+	testing.expect(t, has_symbol(odin_syms, "MAX_ITEMS", .Const, 3), "odin const")
+	testing.expect(t, has_symbol(odin_syms, "Config", .Struct, 5), "odin struct")
+	testing.expect(t, has_symbol(odin_syms, "Mode", .Enum, 9), "odin enum")
+	testing.expect(t, has_symbol(odin_syms, "Value", .Type, 14), "odin union")
+	testing.expect(t, has_symbol(odin_syms, "run_task", .Fn, 19), "odin proc")
+
+	// Python: classes, methods, top-level functions.
+	py_src := `class Worker:
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+def helper_fn(x):
+    return x + 1
+`
+	py_syms := extract_and_check_leaks(t, "python", py_src)
+	testing.expect(t, has_symbol(py_syms, "Worker", .Class, 1), "python class")
+	testing.expect(t, has_symbol(py_syms, "start", .Method, 2), "python method start")
+	testing.expect(t, has_symbol(py_syms, "stop", .Method, 5), "python method stop")
+	testing.expect(t, has_symbol(py_syms, "helper_fn", .Fn, 8), "python top-level def")
+
+	// TypeScript: interface, type alias, class, method, function, arrow function.
+	ts_src := `export interface User {
+  id: string;
+}
+
+export type UserId = string;
+
+export class UserService {
+  fetchUser(id: UserId): User | null {
+    return null;
+  }
+}
+
+export function createService(): UserService {
+  return new UserService();
+}
+
+const formatName = (u: User) => u.id;
+`
+	ts_syms := extract_and_check_leaks(t, "typescript", ts_src)
+	testing.expect(t, has_symbol(ts_syms, "User", .Interface, 1), "ts interface")
+	testing.expect(t, has_symbol(ts_syms, "UserId", .Type, 5), "ts type alias")
+	testing.expect(t, has_symbol(ts_syms, "UserService", .Class, 7), "ts class")
+	testing.expect(t, has_symbol(ts_syms, "fetchUser", .Method, 8), "ts method")
+	testing.expect(t, has_symbol(ts_syms, "createService", .Fn, 13), "ts function")
+	testing.expect(t, has_symbol(ts_syms, "formatName", .Fn, 17), "ts arrow fn")
+
+	// Go: struct, interface, function, method, const.
+	go_src := `package srv
+
+const Version = "1.0"
+
+type Server struct {
+	Port int
+}
+
+type Runner interface {
+	Run() error
+}
+
+func NewServer() *Server {
+	return &Server{}
+}
+
+func (s *Server) Start() error {
+	return nil
+}
+`
+	go_syms := extract_and_check_leaks(t, "go", go_src)
+	testing.expect(t, has_symbol(go_syms, "Version", .Const, 3), "go const")
+	testing.expect(t, has_symbol(go_syms, "Server", .Struct, 5), "go struct")
+	testing.expect(t, has_symbol(go_syms, "Runner", .Interface, 9), "go interface")
+	testing.expect(t, has_symbol(go_syms, "NewServer", .Fn, 13), "go func")
+	testing.expect(t, has_symbol(go_syms, "Start", .Method, 17), "go method")
+
+	// Rust: struct, enum, trait, impl method, top-level fn.
+	rs_src := `pub struct Cache {
+    cap: usize,
+}
+
+pub enum Status {
+    Ok,
+    Err,
+}
+
+pub trait Store {
+    fn get(&self, k: &str) -> Option<String>;
+}
+
+impl Cache {
+    pub fn clear(&mut self) {}
+}
+
+pub fn init_cache() {}
+`
+	rs_syms := extract_and_check_leaks(t, "rust", rs_src)
+	testing.expect(t, has_symbol(rs_syms, "Cache", .Struct, 1), "rust struct")
+	testing.expect(t, has_symbol(rs_syms, "Status", .Enum, 5), "rust enum")
+	testing.expect(t, has_symbol(rs_syms, "Store", .Interface, 10), "rust trait")
+	testing.expect(t, has_symbol(rs_syms, "clear", .Method, 15), "rust impl method")
+	testing.expect(t, has_symbol(rs_syms, "init_cache", .Fn, 18), "rust fn")
+
+	// Markdown: ATX headings #..######, skipping fenced code comments & YAML frontmatter.
+	md_src := `---
+title: Notes
+---
+# Overview
+
+Some text.
+
+` + "```bash\n# not a heading\n```" + `
+
+## Architecture
+
+### Deep Dive ###
+
+###### Footnote
+`
+	md_syms := extract_and_check_leaks(t, "markdown", md_src)
+	testing.expect_value(t, len(md_syms), 4)
+	testing.expect(t, has_symbol(md_syms, "Overview", .Heading, 4), "md h1")
+	testing.expect(t, has_symbol(md_syms, "Architecture", .Heading, 12), "md h2")
+	testing.expect(t, has_symbol(md_syms, "Deep Dive", .Heading, 14), "md h3 with closing hashes")
+	testing.expect(t, has_symbol(md_syms, "Footnote", .Heading, 16), "md h6")
+
+	// Shell function, C/C++ declarations, JSON top-level keys & unsupported plain text.
+	sh_syms := extract_and_check_leaks(t, "shell", "deploy_app() {\n  echo hi\n}\n")
+	testing.expect(t, has_symbol(sh_syms, "deploy_app", .Fn, 1), "shell function")
+
+	cpp_src := `namespace engine {
+struct Point {
+    int x;
+};
+class Renderer {
+public:
+    void draw() {}
+};
+}
+int main(void) { return 0; }
+`
+	cpp_syms := extract_and_check_leaks(t, "cpp", cpp_src)
+	testing.expect(t, has_symbol(cpp_syms, "engine", .Module, 1), "cpp namespace")
+	testing.expect(t, has_symbol(cpp_syms, "Point", .Struct, 2), "cpp struct")
+	testing.expect(t, has_symbol(cpp_syms, "Renderer", .Class, 5), "cpp class")
+	testing.expect(t, has_symbol(cpp_syms, "draw", .Method, 7), "cpp method")
+	testing.expect(t, has_symbol(cpp_syms, "main", .Fn, 10), "cpp fn")
+
+	json_syms := extract_and_check_leaks(t, "json", "{\n  \"name\": \"deckhand\",\n  \"scripts\": {\n    \"test\": \"ok\"\n  }\n}\n")
+	testing.expect(t, has_symbol(json_syms, "name", .Key, 2), "json top-level key name")
+	testing.expect(t, has_symbol(json_syms, "scripts", .Key, 3), "json top-level key scripts")
+	testing.expect_value(t, len(json_syms), 2)
+
+	plain_syms := extract_and_check_leaks(t, "", "just some plain text\nno grammar here\n")
+	testing.expect_value(t, len(plain_syms), 0)
+}
+
+@(test)
+symbols_palette_at_prefix_and_goto_symbol_action :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer editor_symbols_clear()
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-sym-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	os.make_directory_all(dir)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("symproj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-sym"), cwd = strings.clone(real_dir), title = strings.clone("Sym")}
+	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	core.session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+
+	// No editor tab active: goto_symbol MUST be disabled!
+	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled without active editor")
+
+	// Open an Odin file in an editor tab.
+	path := fmt.tprintf("%s/demo.odin", real_dir)
+	src := `package demo
+
+Alpha_Config :: struct {
+	x: int,
+}
+
+build_alpha :: proc() {
+}
+
+zebra_runner :: proc() {
+}
+`
+	_ = os.write_entire_file(path, transmute([]u8)src)
+	r := core.run_command(core.Open_File{path = path}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	ed := editor_of(r.created_id)
+	if !testing.expect(t, ed != nil, "editor opened") do return
+	defer editor_drop(ed.tab_id)
+
+	// Now goto_symbol MUST be enabled!
+	testing.expect(t, action_ok("goto_symbol"), "goto_symbol enabled with active editor")
+
+	// Running goto_symbol opens palette in file/symbol mode pre-filled with "@".
+	action_run("goto_symbol")
+	core.inbox_drain()
+	testing.expect(t, palette_is_open() && palette.files, "palette open in file/symbol mode")
+	testing.expect_value(t, tf_text(&palette.field), "@")
+
+	// `@` lists all 3 symbols in document order.
+	all := file_finder_results("@")
+	testing.expect_value(t, len(all), 3)
+	if len(all) == 3 {
+		testing.expect_value(t, all[0].kind, Palette_Kind.Symbol)
+		testing.expect_value(t, all[0].title, "Alpha_Config")
+		testing.expect_value(t, all[0].hint, "struct")
+		testing.expect_value(t, all[0].line, 3)
+		testing.expect_value(t, all[1].title, "build_alpha")
+		testing.expect_value(t, all[1].hint, "fn")
+		testing.expect_value(t, all[1].line, 7)
+		testing.expect_value(t, all[2].title, "zebra_runner")
+		testing.expect_value(t, all[2].line, 10)
+	}
+
+	// Fuzzy filter `@zrun` narrows to zebra_runner (line 10).
+	filtered := file_finder_results("@zrun")
+	testing.expect_value(t, len(filtered), 1)
+	if len(filtered) == 1 {
+		testing.expect_value(t, filtered[0].title, "zebra_runner")
+		testing.expect_value(t, filtered[0].line, 10)
+		// Selecting the symbol jumps the active editor directly to line 10!
+		palette_run(filtered[0])
+		core.inbox_drain()
+		testing.expect(t, !palette_is_open(), "palette closed after jump")
+		line, _ := ed_line_col(ed, ed.cursor)
+		testing.expect_value(t, line, 10)
+	}
+
+	// Live edit appends a new top-level symbol at EOF and re-querying `@added_live` picks it up immediately.
+	ed_set_cursor(ed, tb_len(&ed.buf), false)
+	ed_insert(ed, "\nadded_live_proc :: proc() {}\n")
+	added := file_finder_results("@added_live")
+	testing.expect_value(t, len(added), 1)
+	if len(added) == 1 {
+		testing.expect_value(t, added[0].title, "added_live_proc")
+		testing.expect_value(t, added[0].hint, "fn")
+	}
+}

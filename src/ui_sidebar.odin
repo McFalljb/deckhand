@@ -959,7 +959,7 @@ tree_list :: proc(cs: ^core.Open_Session, text_w_max, row_w: f32) {
 	machines_sections(cs, text_w_max) // other machines, each under its name (Machines over SSH)
 }
 
-// The filter field: text and placeholder, ⇧⌘F, a clear button while it holds text.
+// The filter field: text and placeholder, ⌥⇧⌘F, a clear button while it holds text.
 @(private = "file")
 filter_row :: proc(row_w: f32) {
 	th := theme()
@@ -981,7 +981,7 @@ filter_row :: proc(row_w: f32) {
 				field_text(clay.ID("filter_text"), &filter_field, "Filter projects and sessions")
 			} else {
 				text := state.sidebar.filter
-				room := row_w - px(3 * SP_2 + SP_6 + ICON_SIZE_SM) - text_w("⇧⌘F")
+				room := row_w - px(3 * SP_2 + SP_6 + ICON_SIZE_SM) - text_w("⌥⇧⌘F")
 				if text != "" do clay.TextDynamic(clip(text, room), txt(th.text))
 				else do clay.TextDynamic(clip("Filter", room), txt(th.text_muted))
 			}
@@ -997,7 +997,7 @@ filter_row :: proc(row_w: f32) {
 					icon(.Close, mix(th.text_muted, th.text, em), ICON_SIZE_SM - 2)
 				}
 			} else if !focused {
-				clay.Text("⇧⌘F", txt(th.text_muted, FONT_UI_SMALL))
+				clay.Text("⌥⇧⌘F", txt(th.text_muted, FONT_UI_SMALL))
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_1)), clay.SizingFit()}}}) {}
 			}
 		}
@@ -2001,7 +2001,7 @@ session_row_project :: proc(sid: string) -> u64 {
 	return state.selected_project
 }
 
-// The keyboard into the filter field (⇧⌘F, a click on it).
+// The keyboard into the filter field (⌥⇧⌘F, a click on it).
 filter_focus :: proc() {
 	if state.focus_widget != "sidebar_filter" do tf_set(&filter_field, state.sidebar.filter)
 	tf_select_all(&filter_field)

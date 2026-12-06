@@ -622,6 +622,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
+	project_search_sync() // and project search (project_search.odin)
 	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
@@ -694,6 +695,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
+	case "project_search": return project_search_field() // query or file-path filter (project_search.odin)
 	case "files_name":     return &files_name_field, clay.ID("files_name_text"), clay.ID("files_name_box")
 	case "changes_message": return &changes_message_field, fid("ch_field_text"), fid("ch_field")
 	case "comment_edit":   return &comment_edit_field, clay.ID("cm_edit_text"), clay.ID("cm_edit_box")
@@ -751,7 +753,7 @@ palette_layout :: proc(w, h: f32) {
 			if clay.UI(clay.ID("palette_input"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 			}) {
-				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
+				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project (or @ for symbols)" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 			gap(SP_1)
@@ -824,6 +826,7 @@ centre :: proc(cs: ^core.Open_Session) {
 			if atlas_page_shown() do atlas_page_layout() // dedicated Atlas Page (ui_atlas_page.odin)
 			else if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
 			else if usage_page_shown() do usage_page_layout() // full Usage page (ui_usage_page.odin)
+			else if project_search_shown() do project_search_layout() // project-wide search (project_search.odin)
 			else if deck_shown() do deck_layout()
 			// zoomed (zoom_pane): that pane alone fills the area; the others are not laid out (not drawn, not hit)
 			else if zp := core.session_pane(cs, core.session_zoomed(cs)); zp != nil do pane_layout(cs, zp)
@@ -1572,6 +1575,7 @@ Hit :: union {
 	Hit_Deck_Card, // a card of the Deck view (ui_deck.odin)
 	Hit_Deck_More, // its "…"
 	Hit_Spage, // an item of the Settings page (ui_settings_page.odin)
+	Hit_Project_Search, // project-wide search controls and results (project_search.odin)
 }
 Hit_Attention :: distinct int // a core.Sidebar_View (the switch), ATTN_HIT_IDLE, ATTN_HIT_FOOTER
 Hit_Editor_Tool :: distinct int // button index
@@ -1648,6 +1652,7 @@ ui_hit :: proc() -> Hit {
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
 	if h := settings_page_hit(); h != nil do return h // the Settings page (ui_settings_page.odin)
 	if h := usage_page_hit(); h != nil do return h // the Usage page (ui_usage_page.odin)
+	if h := project_search_hit(); h != nil do return h // project-wide search (project_search.odin)
 	if h := empty_hit(); h != nil do return h
 	if clay.PointerOver(clay.ID("new")) do return Hit_New{}
 	if len(state.pending_confirmations) > 0 {

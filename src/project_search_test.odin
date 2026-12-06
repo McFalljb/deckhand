@@ -1,0 +1,355 @@
+package main
+
+// Unit tests for project-wide content search (project_search.odin):
+// plain case-insensitive, case-sensitive (Aa), regex (.*), invalid regex,
+// path/glob filter, binary/large/secret/.git skip, match & file caps,
+// background worker + atomic generation cancellation, keyboard navigation,
+// opening a match via Show_File at exact 1-based line, shortcut remapping,
+// and clean teardown with zero memory leaks.
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:time"
+import "core"
+import sapp "../vendor/sokol-odin/sokol/app"
+
+@(private = "file")
+ps_test_dir :: proc(tag: string) -> string {
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-psearch-%s-%d", strings.trim_right(tmp, "/"), tag, time.now()._nsec)
+	os.make_directory_all(dir)
+	return dir
+}
+
+@(private = "file")
+ps_write :: proc(path, content: string) {
+	_ = os.write_entire_file(path, transmute([]u8)content)
+}
+
+@(private = "file")
+ps_test_reset :: proc() {
+	context.allocator = runtime.heap_allocator()
+	project_search_shutdown()
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}, wake = proc() {}, notify = proc(title, body: string) {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+	deck = {cards = deck.cards}
+	spage.on = false
+	upage.on = false
+	ui_hover = nil
+}
+
+@(test)
+project_search_plain_case_regex_and_filters :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("match")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	os.make_directory_all(fmt.tprintf("%s/src", dir))
+	os.make_directory_all(fmt.tprintf("%s/docs", dir))
+	os.make_directory_all(fmt.tprintf("%s/.git", dir))
+
+	ps_write(fmt.tprintf("%s/src/alpha.odin", dir), "package alpha\n\n// Needle here\nfoo_needle :: proc() {\n\treturn\n}\n")
+	ps_write(fmt.tprintf("%s/docs/readme.md", dir), "# Guide\nFind NEEDLE in docs\nSecond line\n")
+	// Files that MUST be skipped:
+	// 1. .git directory contents
+	ps_write(fmt.tprintf("%s/.git/config", dir), "needle inside git config\n")
+	// 2. Binary file (contains NUL bytes)
+	bin_data := []u8{'n', 'e', 'e', 'd', 'l', 'e', 0, 1, 2, 3, 'x', 'y', 'z'}
+	_ = os.write_entire_file(fmt.tprintf("%s/src/blob.bin", dir), bin_data)
+	// 3. Secret/credential file (.pem)
+	ps_write(fmt.tprintf("%s/src/private.pem", dir), "needle secret key\n")
+	// 4. Oversized file (> 1 MiB)
+	big := make([]u8, PS_MAX_FILE_BYTES + 128)
+	defer delete(big)
+	for &b in big do b = 'a'
+	copy(big[:6], "needle")
+	_ = os.write_entire_file(fmt.tprintf("%s/src/huge.txt", dir), big)
+
+	// 1) Plain case-insensitive search (default): finds alpha.odin (lines 3 & 4) + readme.md (line 2).
+	res := project_search_run_sync(dir, "needle", case_sensitive = false, use_regex = false)
+	defer search_results_free(&res)
+	testing.expect_value(t, res.regex_err, "")
+	testing.expect_value(t, res.files_with_hits, 2)
+	testing.expect_value(t, res.total_matches, 3)
+	// Verify grouping, 1-based line numbers, and highlighted match span.
+	found_alpha, found_docs := false, false
+	for g in res.groups {
+		testing.expect(t, !strings.contains(g.rel_path, ".git"), "must skip .git")
+		testing.expect(t, !strings.has_suffix(g.rel_path, ".bin"), "must skip binary")
+		testing.expect(t, !strings.has_suffix(g.rel_path, ".pem"), "must skip secret .pem")
+		testing.expect(t, !strings.has_suffix(g.rel_path, "huge.txt"), "must skip >1MiB file")
+		if g.rel_path == "src/alpha.odin" {
+			found_alpha = true
+			testing.expect_value(t, len(g.matches), 2)
+			if len(g.matches) == 2 {
+				testing.expect_value(t, g.matches[0].line, 3)
+				testing.expect_value(t, g.matches[0].excerpt[g.matches[0].match_lo:g.matches[0].match_hi], "Needle")
+				testing.expect_value(t, g.matches[1].line, 4)
+				testing.expect_value(t, g.matches[1].excerpt[g.matches[1].match_lo:g.matches[1].match_hi], "needle")
+			}
+		}
+		if g.rel_path == "docs/readme.md" {
+			found_docs = true
+			testing.expect_value(t, len(g.matches), 1)
+			if len(g.matches) == 1 {
+				testing.expect_value(t, g.matches[0].line, 2)
+				testing.expect_value(t, g.matches[0].excerpt[g.matches[0].match_lo:g.matches[0].match_hi], "NEEDLE")
+			}
+		}
+	}
+	testing.expect(t, found_alpha && found_docs, "both expected file groups present")
+
+	// 2) Case-sensitive search: only exact lowercase "needle" on alpha.odin line 4.
+	res_cs := project_search_run_sync(dir, "needle", case_sensitive = true, use_regex = false)
+	defer search_results_free(&res_cs)
+	testing.expect_value(t, res_cs.files_with_hits, 1)
+	testing.expect_value(t, res_cs.total_matches, 1)
+	if len(res_cs.groups) == 1 && len(res_cs.groups[0].matches) == 1 {
+		testing.expect_value(t, res_cs.groups[0].rel_path, "src/alpha.odin")
+		testing.expect_value(t, res_cs.groups[0].matches[0].line, 4)
+	}
+
+	// 3) Regex search: match `foo_[a-z]+`.
+	res_re := project_search_run_sync(dir, `foo_[a-z]+`, case_sensitive = false, use_regex = true)
+	defer search_results_free(&res_re)
+	testing.expect_value(t, res_re.regex_err, "")
+	testing.expect_value(t, res_re.total_matches, 1)
+	if len(res_re.groups) == 1 && len(res_re.groups[0].matches) == 1 {
+		m := res_re.groups[0].matches[0]
+		testing.expect_value(t, m.line, 4)
+		testing.expect_value(t, m.excerpt[m.match_lo:m.match_hi], "foo_needle")
+	}
+
+	// 4) Invalid regex returns an inline error cleanly without crashing.
+	res_bad := project_search_run_sync(dir, "[unclosed(", case_sensitive = false, use_regex = true)
+	defer search_results_free(&res_bad)
+	testing.expect(t, res_bad.regex_err != "", "invalid regex should report error")
+	testing.expect_value(t, res_bad.total_matches, 0)
+
+	// 5) Path filter: glob `*.md` matches only docs/readme.md; substring `src/` matches only src/alpha.odin.
+	res_glob := project_search_run_sync(dir, "needle", path_filter = "*.md")
+	defer search_results_free(&res_glob)
+	testing.expect_value(t, res_glob.files_with_hits, 1)
+	if len(res_glob.groups) == 1 do testing.expect_value(t, res_glob.groups[0].rel_path, "docs/readme.md")
+
+	res_sub := project_search_run_sync(dir, "needle", path_filter = "src/")
+	defer search_results_free(&res_sub)
+	testing.expect_value(t, res_sub.files_with_hits, 1)
+	if len(res_sub.groups) == 1 do testing.expect_value(t, res_sub.groups[0].rel_path, "src/alpha.odin")
+}
+
+@(test)
+project_search_match_and_file_caps :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("caps")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	for i in 0 ..< 5 {
+		ps_write(fmt.tprintf("%s/file_%d.txt", dir, i), "hit 1\nhit 2\nhit 3\n")
+	}
+
+	// Match cap: 4 matches max across 5 files (15 total hits).
+	r1 := project_search_run_sync(dir, "hit", max_matches = 4, max_files = 100)
+	defer search_results_free(&r1)
+	testing.expect(t, r1.capped_matches, "match cap flag set")
+	testing.expect_value(t, r1.total_matches, 4)
+
+	// File cap: 2 files max.
+	r2 := project_search_run_sync(dir, "hit", max_matches = 100, max_files = 2)
+	defer search_results_free(&r2)
+	testing.expect(t, r2.capped_files, "file cap flag set")
+	testing.expect_value(t, r2.files_with_hits, 2)
+}
+
+@(private = "file")
+ps_test_wakes: i32
+
+@(test)
+project_search_background_worker_cancellation_and_show_file :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	dir := ps_test_dir("async")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+	for i in 0 ..< 10 {
+		ps_write(fmt.tprintf("%s/mod_%02d.odin", dir, i), fmt.tprintf("package p\n// common_token %d\n", i))
+	}
+	target_file := fmt.tprintf("%s/target.odin", dir)
+	ps_write(target_file, "package p\nline two\nline three\nunique_final_target :: proc() {}\nline five\n")
+
+	// Set up a project and an open session on this Mac.
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("proj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(real_dir), title = strings.clone("Work")}
+	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	core.session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+
+	sync.atomic_store(&ps_test_wakes, 0)
+	core.platform.wake = proc() {sync.atomic_add(&ps_test_wakes, 1)}
+
+	// Open project search via action (⇧⌘F).
+	action_run("search_project")
+	core.inbox_drain()
+	testing.expect(t, project_search_shown(), "project search view is shown")
+	testing.expect_value(t, state.focus_widget, "project_search")
+	testing.expect(t, core.cur_view() == nil, "no session shown under project search")
+
+	// Rapidly supersede queries to test atomic generation cancellation.
+	tf_set(&psearch.query_field, "common_token")
+	project_search_start()
+	tf_set(&psearch.query_field, "package")
+	project_search_start()
+	tf_set(&psearch.query_field, "unique_final_target")
+	project_search_start()
+
+	// Wait for the latest generation's results to arrive via project_search_tick().
+	got := core.wait_until(3000, proc() -> bool {
+		if project_search_tick() && psearch.results.query == "unique_final_target" do return true
+		return psearch.results.query == "unique_final_target" && !project_search_is_searching()
+	})
+	testing.expect(t, got, "background search completed with latest query")
+	testing.expect(t, sync.atomic_load(&ps_test_wakes) > 0, "platform.wake was signalled")
+	testing.expect_value(t, psearch.results.query, "unique_final_target")
+	testing.expect_value(t, psearch.results.total_matches, 1)
+	testing.expect_value(t, psearch.results.files_with_hits, 1)
+	testing.expect(t, psearch.sel >= 0 && psearch.sel < len(psearch.rows), "first match auto-selected")
+
+	// Open selected match (Enter): dispatches Show_File at exact 1-based line 4 and dismisses view!
+	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	testing.expect(t, project_search_key(&enter), "Enter handled by project search")
+	core.inbox_drain()
+
+	testing.expect(t, !project_search_shown(), "search view dismissed after opening match")
+	testing.expect_value(t, state.current_session, u64(10))
+	ed := tab_editor()
+	testing.expect(t, ed != nil, "editor tab opened for matched file")
+	if ed != nil {
+		testing.expect_value(t, core.fs_real(ed.path), core.fs_real(target_file))
+		line, _ := ed_line_col(ed, ed.cursor)
+		testing.expect_value(t, line, 4) // exact 1-based line!
+		editor_drop(ed.tab_id)
+	}
+
+	// Re-opening remembers last query and results for the same project root!
+	project_search_open()
+	core.inbox_drain()
+	testing.expect(t, project_search_shown(), "re-opened")
+	testing.expect_value(t, tf_text(&psearch.query_field), "unique_final_target")
+	testing.expect_value(t, psearch.results.total_matches, 1)
+
+	// Escape dismisses and returns to the session.
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, project_search_key(&esc), "Esc handled")
+	core.inbox_drain()
+	testing.expect(t, !project_search_shown(), "Esc dismissed search view")
+	testing.expect_value(t, state.current_session, u64(10))
+}
+
+@(test)
+project_search_and_filter_shortcut_remapping :: proc(t: ^testing.T) {
+	S, SH, A := u32(sapp.MODIFIER_SUPER), u32(sapp.MODIFIER_SHIFT), u32(sapp.MODIFIER_ALT)
+	testing.expect_value(t, action_by_id("search_project").keys, "⇧⌘F")
+	testing.expect_value(t, action_by_id("filter").keys, "⌥⇧⌘F")
+	testing.expect_value(t, action_by_id("goto_symbol").keys, "⇧⌘O")
+	testing.expect_value(t, menubar_key_action(.F, S | SH), "search_project")
+	testing.expect_value(t, menubar_key_action(.F, S | SH | A), "filter")
+	testing.expect_value(t, menubar_key_action(.O, S | SH), "goto_symbol")
+}
+
+@(test)
+project_search_layout_collapse_and_navigation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("layout")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+	ps_write(fmt.tprintf("%s/a.odin", dir), "package a\nmatch_one\nmatch_two\n")
+	ps_write(fmt.tprintf("%s/b.odin", dir), "package b\nmatch_three\n")
+
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("proj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+
+	project_search_open()
+	core.inbox_drain()
+	tf_set(&psearch.query_field, "match_")
+	project_search_start()
+	got := core.wait_until(3000, proc() -> bool {
+		if project_search_tick() && psearch.results.total_matches == 3 do return true
+		return psearch.results.total_matches == 3 && !project_search_is_searching()
+	})
+	testing.expect(t, got, "3 matches found")
+	// 2 file headers + 3 match rows = 5 rows.
+	testing.expect_value(t, len(psearch.rows), 5)
+	testing.expect_value(t, psearch.sel, 1) // first match row (index 0 is header a.odin)
+
+	// Step down skips file header of b.odin and lands on match_two (2), then match_three (4).
+	down := sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
+	up := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	testing.expect(t, project_search_key(&down))
+	testing.expect_value(t, psearch.sel, 2)
+	testing.expect(t, project_search_key(&down))
+	testing.expect_value(t, psearch.sel, 4)
+	testing.expect(t, project_search_key(&up))
+	testing.expect_value(t, psearch.sel, 2)
+
+	// Layout at normal and minimum window sizes renders cleanly.
+	_ = ui_layout(1400, 860)
+	_ = ui_layout(f32(WINDOW_MIN_W), f32(WINDOW_MIN_H))
+
+	// Clicking file header 0 (a.odin) collapses its 2 matches -> 3 rows remain (hdr a, hdr b, match b).
+	project_search_click(0)
+	testing.expect_value(t, len(psearch.rows), 3)
+	testing.expect_value(t, psearch.sel, 2) // moved to first remaining visible match
+
+	// Clicking file header 0 again expands it back to 5 rows.
+	project_search_click(0)
+	testing.expect_value(t, len(psearch.rows), 5)
+
+	// Tab switches between query and path-filter fields.
+	tab := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
+	testing.expect_value(t, psearch.active_field, PS_Field_Kind.Query)
+	testing.expect(t, project_search_key(&tab))
+	testing.expect_value(t, psearch.active_field, PS_Field_Kind.Path_Filter)
+	testing.expect(t, project_search_key(&tab))
+	testing.expect_value(t, psearch.active_field, PS_Field_Kind.Query)
+}

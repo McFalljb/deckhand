@@ -622,10 +622,15 @@ ACTIONS := [?]Action {
 		return core.Set_Focus{"rename_project"}, true
 	}},
 	// the left column (sidebar.odin): pins, hiding, filter, sort
-	{id = "filter", label = "Filter projects and sessions", keys = "⇧⌘F", prepare = proc() {
+	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", prepare = proc() {
 		tf_set(&filter_field, state.sidebar.filter)
 		tf_select_all(&filter_field)
 	}, make = proc() -> (core.Command, bool) {return core.Set_Focus{"sidebar_filter"}, true}},
+	// project-wide content search (project_search.odin)
+	{id = "search_project", label = "Search in project…", keys = "⇧⌘F", make = proc() -> (core.Command, bool) {
+		if project_search_shown() || project_search_root() != "" do return nil, true
+		return nil, false
+	}, ui = project_search_toggle},
 	{id = "clear_filter", label = "Clear filter", make = proc() -> (core.Command, bool) {
 		if !core.sidebar_filtering() do return nil, false
 		return core.Set_Filter{text = "", running = false, waiting = false, pinned = false}, true
@@ -853,6 +858,14 @@ ACTIONS := [?]Action {
 			e.bar = .Goto
 			tf_set(&e.find.goto_line, "")
 		}
+	}},
+	{id = "goto_symbol", label = "Go to symbol…", keys = "⇧⌘O", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
+		e := tab_editor()
+		if e == nil || e.refused != "" || e.image_tab do return nil, false
+		return core.Set_Focus{"palette"}, true
+	}, prepare = proc() {
+		if !atlas_page_shown() do palette_open_symbols_prepare()
 	}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {
 		e := active_editor()

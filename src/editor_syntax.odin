@@ -86,12 +86,17 @@ foreign tslib {
 	ts_tree_delete :: proc(t: TS_Tree) ---
 	ts_tree_edit :: proc(t: TS_Tree, edit: ^TS_Input_Edit) ---
 	ts_tree_root_node :: proc(t: TS_Tree) -> TS_Node ---
+	ts_node_type :: proc(n: TS_Node) -> cstring ---
+	ts_node_is_null :: proc(n: TS_Node) -> bool ---
 	ts_node_start_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_end_byte :: proc(n: TS_Node) -> u32 ---
+	ts_node_start_point :: proc(n: TS_Node) -> TS_Point ---
 	ts_node_has_error :: proc(n: TS_Node) -> bool ---
-	ts_node_type :: proc(n: TS_Node) -> cstring ---
+	ts_node_child_count :: proc(n: TS_Node) -> u32 ---
+	ts_node_child :: proc(n: TS_Node, index: u32) -> TS_Node ---
 	ts_node_named_child_count :: proc(n: TS_Node) -> u32 ---
 	ts_node_named_child :: proc(n: TS_Node, index: u32) -> TS_Node ---
+	ts_node_child_by_field_name :: proc(n: TS_Node, name: [^]u8, name_length: u32) -> TS_Node ---
 	ts_query_new :: proc(l: TS_Language, source: [^]u8, len: u32, error_offset: ^u32, error_type: ^c.int) -> TS_Query ---
 	ts_query_delete :: proc(q: TS_Query) ---
 	ts_query_pattern_count :: proc(q: TS_Query) -> u32 ---

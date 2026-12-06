@@ -21,7 +21,7 @@ import { pairScreen } from "../ui/pair.ts";
 import { SettingsPage } from "./Settings.tsx";
 import { JobSheet } from "./JobSheet.tsx";
 import { Peek } from "./Peek.tsx";
-import { desktopLeaveAtlasCmd, forgetTypingMode } from "./phone.ts";
+import { desktopLeaveAtlasCmd, forgetTypingMode, initialPhoneScreen } from "./phone.ts";
 import { storageGet, storageRemove } from "../ui/dom.ts";
 
 const PHONE = "(max-width: 760px)";
@@ -44,6 +44,7 @@ function Root() {
   const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches);
   const [route, setRoute] = useState<App["route"]>(() => parseHash());
   const toastId = useRef(0);
+  const initialRouteDone = useRef(false);
   // a browser left in the old saved text-box mode types straight in again, once (phone.ts)
   useEffect(() => {
     if (forgetTypingMode({ get: storageGet, remove: storageRemove }))
@@ -156,7 +157,10 @@ function Root() {
     window.visualViewport?.addEventListener("scroll", vv);
     window.addEventListener("resize", vv);
     vv();
-    const onHash = () => setRoute(parseHash());
+    const onHash = () => {
+      initialRouteDone.current = true;
+      setRoute(parseHash());
+    };
     window.addEventListener("hashchange", onHash);
     return () => {
       mq.removeEventListener("change", onMq);
@@ -181,6 +185,23 @@ function Root() {
 
   useAppearance(link.store.settings.appearance, link.store.settings.theme);
 
+  // Attention-first Deck on phone open: one-shot on default root route once initial state is ready.
+  useEffect(() => {
+    if (screen.kind !== "main") return;
+    const res = initialPhoneScreen({
+      phone,
+      ready: link.store.ready,
+      web: link.store.web,
+      hash: location.hash,
+      currentScreen: route.screen,
+      alreadyResolved: initialRouteDone.current,
+    });
+    if (res.resolved) initialRouteDone.current = true;
+    if (res.nextScreen && res.nextScreen !== route.screen) {
+      setRoute((r) => ({ ...r, screen: res.nextScreen! }));
+    }
+  }, [screen.kind, phone, link.store.ready, link.store.web, route.screen]);
+
   const app: App = {
     link,
     store: link.store,
@@ -196,6 +217,7 @@ function Root() {
     setOverlay: (o) => setOverlayState((x) => ({ ...x, ...o })),
     route,
     go: (r) => {
+      initialRouteDone.current = true;
       const closeAtlas = desktopLeaveAtlasCmd(phone, link.store.homeOpen);
       if (closeAtlas) void link.run(closeAtlas);
       const next = { ...route, ...r };

@@ -1,6 +1,21 @@
 // The phone's choices that need no DOM (Phone.tsx, Palette.tsx, Files.tsx use them; tests too).
 
-import { agentTabKind, isClaudeFamilyTab, tabKind, isTerminalTab, type Panel, type Tab, type WebView } from "../state.ts";
+import {
+  agentTabKind,
+  isClaudeFamilyTab,
+  tabKind,
+  isTerminalTab,
+  type ActionItem,
+  type AgentTabKind,
+  type Panel,
+  type PendingConfirmation,
+  type Store,
+  type Tab,
+  type WebAttention,
+  type WebView,
+} from "../state.ts";
+import { tabView, type Dot } from "../status.ts";
+import type { WebBar } from "./bars.ts";
 import type { MenuItem, Overlay } from "./ctx.ts";
 
 // ---- agent tabs & composer ----
@@ -458,4 +473,290 @@ export async function readClipboardForComposer(opts: {
       message: "Clipboard paste was blocked — tap the message box and use your phone's Paste.",
     };
   }
+}
+
+// ---- attention-first initial phone route ----
+// When the phone web app opens on the default root route (no explicit #s/<id>, #deck, #jobs, or
+// #settings hash), land directly on the Deck once initial state arrives if any session needs
+// attention. One-shot: once resolved or once the user explicitly navigates, never hijack back.
+export function hasDeckAttention(web: WebView | null | undefined): boolean {
+  if (!web) return false;
+  if ((web.fleet?.waiting ?? 0) > 0 || (web.fleet?.errors ?? 0) > 0) return true;
+  return Array.isArray(web.deck) && web.deck.some((r) => r.group === "needs_you");
+}
+
+export function initialPhoneScreen(opts: {
+  phone: boolean;
+  ready: boolean;
+  web: WebView | null;
+  hash: string;
+  currentScreen: "home" | "session" | "deck" | "jobs" | "settings";
+  alreadyResolved: boolean;
+}): { resolved: boolean; nextScreen: "deck" | null } {
+  if (opts.alreadyResolved) return { resolved: true, nextScreen: null };
+  const cleanHash = opts.hash.replace(/^#/, "");
+  if (cleanHash !== "" || opts.currentScreen !== "home") {
+    return { resolved: true, nextScreen: null };
+  }
+  if (!opts.ready || !opts.web) return { resolved: false, nextScreen: null };
+  if (opts.phone && hasDeckAttention(opts.web)) {
+    return { resolved: true, nextScreen: "deck" };
+  }
+  return { resolved: true, nextScreen: null };
+}
+
+// ---- inline Needs-you actions on Deck cards ----
+// Builds the safe Confirm command for a parked confirmation matching Overlays.tsx ConfirmBar:
+// verifies the token is still pending and has a command object before returning { ...cmd, confirm }.
+export function confirmPendingCommand(
+  confirmations: readonly PendingConfirmation[],
+  token: string,
+): { ok: true; command: Record<string, unknown>; fsChanged: boolean } | { ok: false; stale?: boolean; error?: string } {
+  const c = confirmations.find((x) => x.token === token);
+  if (!c) return { ok: false, stale: true };
+  if (!c.command || typeof c.command !== "object") {
+    return { ok: false, error: "This needs a newer page to confirm: cancel it, or confirm it at the Mac" };
+  }
+  const cmd = c.command as { type?: string };
+  return {
+    ok: true,
+    command: { ...c.command, confirm: token },
+    fsChanged: cmd.type === "delete_path" || cmd.type === "rename_path",
+  };
+}
+
+// Finds a pending confirmation belonging to a session or one of its tabs (preferring preferredTabId).
+export function sessionPendingConfirmation(
+  confirmations: readonly PendingConfirmation[],
+  sessionId: number,
+  tabIds: ReadonlySet<number>,
+  preferredTabId = 0,
+): PendingConfirmation | null {
+  const matchesTab = (c: PendingConfirmation, tid: number): boolean => {
+    if (!tid) return false;
+    const cmdTab = typeof c.command?.tab_id === "number" ? c.command.tab_id : 0;
+    const callerTab = typeof c.caller?.tab_id === "number" ? c.caller.tab_id : 0;
+    return cmdTab === tid || callerTab === tid;
+  };
+  if (preferredTabId) {
+    const exact = confirmations.find((c) => matchesTab(c, preferredTabId));
+    if (exact) return exact;
+  }
+  for (const c of confirmations) {
+    const cmdTab = typeof c.command?.tab_id === "number" ? c.command.tab_id : 0;
+    const callerTab = typeof c.caller?.tab_id === "number" ? c.caller.tab_id : 0;
+    const cmdSession = typeof c.command?.session === "number" ? c.command.session : 0;
+    if ((cmdTab && tabIds.has(cmdTab)) || (callerTab && tabIds.has(callerTab)) || cmdSession === sessionId) {
+      return c;
+    }
+  }
+  return null;
+}
+
+export interface SessionActionItem {
+  tabId: number;
+  item: ActionItem;
+}
+
+// Open (unanswered) action items published across a session's tabs, preferring preferredTabId first.
+export function sessionActionItems(
+  tabs: readonly Tab[],
+  itemsOf: (tabId: number) => readonly ActionItem[],
+  preferredTabId = 0,
+): SessionActionItem[] {
+  const ordered = preferredTabId
+    ? [...tabs.filter((t) => t.id === preferredTabId), ...tabs.filter((t) => t.id !== preferredTabId)]
+    : tabs;
+  const out: SessionActionItem[] = [];
+  for (const t of ordered) {
+    for (const it of itemsOf(t.id)) {
+      if (it.status === "open") out.push({ tabId: t.id, item: it });
+    }
+  }
+  return out;
+}
+
+export type DeckCardAction =
+  | { kind: "confirmation"; confirmation: PendingConfirmation }
+  | { kind: "bar"; bar: WebBar }
+  | { kind: "action_item"; tabId: number; item: ActionItem; more: number; previewOptions: string[] }
+  | { kind: "jump"; label: "Reply" | "Open" }
+  | { kind: "none" };
+
+// Decides the compact inline action strip for a Needs-you Deck card.
+// Safety rules:
+// - Never sends blind raw terminal input ("y"/"\r") from a Deck card.
+// - Never sends action_item_answer from web (core enforces who = .User_Here for local Mac only):
+//   surfaces the open action item preview + "Answer" jump into the session/Panels view instead.
+// - Per-tab webbars only (b.tab === targetTab.id, never harness-wide b.tab === 0).
+export function deckCardAction(opts: {
+  group: WebAttention["group"];
+  sessionId: number;
+  tabs: readonly Tab[];
+  targetTab: Tab | undefined;
+  confirmations: readonly PendingConfirmation[];
+  tabBars: readonly WebBar[];
+  openActionItems: readonly SessionActionItem[];
+  dot: Dot;
+  phone: boolean;
+}): DeckCardAction {
+  if (opts.group !== "needs_you") return { kind: "none" };
+  const tabIds = new Set(opts.tabs.map((t) => t.id));
+  const preferredTabId = opts.targetTab?.id ?? 0;
+
+  const conf = sessionPendingConfirmation(opts.confirmations, opts.sessionId, tabIds, preferredTabId);
+  if (conf) return { kind: "confirmation", confirmation: conf };
+
+  if (preferredTabId) {
+    const bar = opts.tabBars.find((b) => b.tab === preferredTabId && b.actions.length > 0);
+    if (bar) return { kind: "bar", bar };
+  }
+
+  if (opts.openActionItems.length > 0) {
+    const first = opts.openActionItems[0];
+    const options = Array.isArray(first.item.options) ? first.item.options : [];
+    const previewOptions =
+      (first.item.mode === "single" || first.item.mode === "multi") && options.length > 0
+        ? options.slice(0, 3).map((o) => o.label)
+        : [];
+    return {
+      kind: "action_item",
+      tabId: first.tabId,
+      item: first.item,
+      more: opts.openActionItems.length - 1,
+      previewOptions,
+    };
+  }
+
+  if (opts.phone) {
+    return { kind: "jump", label: opts.dot === "error" ? "Open" : "Reply" };
+  }
+  return { kind: "none" };
+}
+
+// ---- agent-aware waiting key bar ----
+// Keeps ↑, ↓, Enter, Esc, and ^C always accessible alongside quick answers (1, 2, 3, y, n),
+// ordered by each harness's highest-frequency prompts so key controls sit immediately on screen.
+export type WaitingBarKey =
+  | { kind: "seq"; label: string; seq: string; aria?: string; wide?: boolean }
+  | { kind: "arrow"; label: "↑" | "↓"; dir: "A" | "B"; aria: "Up" | "Down" }
+  | { kind: "ctrl_c"; label: "^C"; aria: "Control C" };
+
+const WK_1: WaitingBarKey = { kind: "seq", label: "1", seq: "1" };
+const WK_2: WaitingBarKey = { kind: "seq", label: "2", seq: "2" };
+const WK_3: WaitingBarKey = { kind: "seq", label: "3", seq: "3" };
+const WK_Y: WaitingBarKey = { kind: "seq", label: "y", seq: "y" };
+const WK_N: WaitingBarKey = { kind: "seq", label: "n", seq: "n" };
+const WK_UP: WaitingBarKey = { kind: "arrow", label: "↑", dir: "A", aria: "Up" };
+const WK_DOWN: WaitingBarKey = { kind: "arrow", label: "↓", dir: "B", aria: "Down" };
+const WK_ENTER: WaitingBarKey = { kind: "seq", label: "Enter", seq: "\r", wide: true };
+const WK_ESC: WaitingBarKey = { kind: "seq", label: "Esc", seq: "\x1b" };
+const WK_CTRL_C: WaitingBarKey = { kind: "ctrl_c", label: "^C", aria: "Control C" };
+
+const WAITING_CLAUDE_CODEX: readonly WaitingBarKey[] = [WK_1, WK_2, WK_3, WK_UP, WK_DOWN, WK_ENTER, WK_ESC, WK_CTRL_C, WK_Y, WK_N];
+const WAITING_PI_FAMILY: readonly WaitingBarKey[] = [WK_Y, WK_N, WK_UP, WK_DOWN, WK_ENTER, WK_ESC, WK_CTRL_C, WK_1, WK_2, WK_3];
+const WAITING_SHELL: readonly WaitingBarKey[] = [WK_Y, WK_N, WK_ENTER, WK_CTRL_C, WK_ESC, WK_UP, WK_DOWN, WK_1, WK_2, WK_3];
+
+export function waitingBarKeys(harness: AgentTabKind | null | undefined): readonly WaitingBarKey[] {
+  if (harness === "claude" || harness === "codex") return WAITING_CLAUDE_CODEX;
+  if (harness === "pi" || harness === "agy" || harness === "copilot") return WAITING_PI_FAMILY;
+  return WAITING_SHELL;
+}
+
+// ---- "Next waiting" navigation & guarded header swipe ----
+export interface WaitingTargetResult {
+  target: WebAttention | null;
+  count: number;
+}
+
+export function nextWaitingTarget(
+  deckRows: readonly WebAttention[] | null | undefined,
+  currentSessionId: number,
+  currentTabId = 0,
+  direction: 1 | -1 = 1,
+): WaitingTargetResult {
+  const needs = (deckRows ?? []).filter((r) => r.group === "needs_you");
+  if (needs.length === 0) return { target: null, count: 0 };
+
+  const isCurrent = (r: WebAttention): boolean =>
+    r.session === currentSessionId && (r.tab === 0 || currentTabId === 0 || r.tab === currentTabId);
+
+  const othersCount = needs.reduce((n, r) => n + (isCurrent(r) ? 0 : 1), 0);
+  if (othersCount === 0) return { target: null, count: 0 };
+
+  const curIdx = needs.findIndex(isCurrent);
+  if (curIdx < 0) {
+    return { target: direction >= 0 ? needs[0] : needs[needs.length - 1], count: othersCount };
+  }
+
+  const step = direction >= 0 ? 1 : -1;
+  for (let offset = 1; offset < needs.length; offset++) {
+    const idx = (curIdx + step * offset + needs.length) % needs.length;
+    if (!isCurrent(needs[idx])) return { target: needs[idx], count: othersCount };
+  }
+  return { target: null, count: 0 };
+}
+
+export const HEADER_SWIPE_MIN_X = 48;
+export const HEADER_SWIPE_MAX_MS = 600;
+export const HEADER_SWIPE_AXIS_RATIO = 1.5;
+
+export interface HeaderSwipeInput {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  elapsedMs: number;
+  multiTouch?: boolean;
+}
+
+// Guarded horizontal swipe on PhoneSession's header (.phone-bar):
+// Returns +1 (swipe left -> next waiting), -1 (swipe right -> previous waiting), or 0.
+export function detectHeaderSwipe(ev: HeaderSwipeInput): -1 | 0 | 1 {
+  if (ev.multiTouch) return 0;
+  if (ev.elapsedMs < 0 || ev.elapsedMs > HEADER_SWIPE_MAX_MS) return 0;
+  const dx = ev.endX - ev.startX;
+  const dy = ev.endY - ev.startY;
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (ax < HEADER_SWIPE_MIN_X) return 0;
+  if (ax <= ay * HEADER_SWIPE_AXIS_RATIO) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
+// ---- PhoneHome Atlas header status ----
+export interface AtlasHeaderStatus {
+  dot: "waiting" | "error" | "working" | "unseen" | "none";
+  unread: number;
+}
+
+export function atlasHeaderStatus(store: Store): AtlasHeaderStatus {
+  const unread = Math.max(0, Number(store.agent?.unread ?? 0));
+  const home = store.session(store.homeSession);
+  const tab = home ? store.tabs(home.id)[0] : undefined;
+  if (!tab) return { dot: "none", unread };
+  const tv = tabView(store, tab);
+  if (tv.dot === "waiting" || tv.dot === "question" || tab.waiting || tab.question) {
+    return { dot: "waiting", unread };
+  }
+  if (tv.dot === "error" || tab.agent === "error") {
+    return { dot: "error", unread };
+  }
+  if (tv.dot === "working" || tab.agent === "working") {
+    return { dot: "working", unread };
+  }
+  if (tv.dot === "unseen" || tab.unseen) {
+    return { dot: "unseen", unread };
+  }
+  return { dot: "none", unread };
+}
+
+export function atlasButtonLabel(name: string, status: AtlasHeaderStatus): string {
+  const parts = [name];
+  if (status.dot === "waiting") parts.push("needs you");
+  else if (status.dot === "error") parts.push("error");
+  else if (status.dot === "working") parts.push("working");
+  else if (status.dot === "unseen") parts.push("finished");
+  if (status.unread > 0) parts.push(`${status.unread} unread`);
+  return parts.join(", ");
 }

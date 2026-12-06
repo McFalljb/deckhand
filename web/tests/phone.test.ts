@@ -4,24 +4,35 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  atlasButtonLabel,
+  atlasHeaderStatus,
   COMPOSER_MAX_HEIGHT,
   COMPOSER_MIN_HEIGHT,
   ComposerDrafts,
   ComposerModes,
   composerHeight,
   composeSend,
+  confirmPendingCommand,
+  deckCardAction,
+  detectHeaderSwipe,
   exitBar,
   forgetTypingMode,
+  hasDeckAttention,
+  initialPhoneScreen,
   insertPath,
   insertTextAt,
   isAgentTab,
   isComposerSendKey,
+  nextWaitingTarget,
   OLD_TYPING_KEY,
   paletteShows,
   phoneSessionItems,
   readClipboardForComposer,
+  sessionActionItems,
+  sessionPendingConfirmation,
+  waitingBarKeys,
 } from "../src/app/phone.ts";
-import type { Tab } from "../src/state.ts";
+import { Store, type ActionItem, type PendingConfirmation, type Tab, type WebAttention, type WebView } from "../src/state.ts";
 
 const tab = (id: number, kind: string, status = "running", extra: Partial<Tab> = {}): Tab => ({
   id,
@@ -524,4 +535,301 @@ test("readClipboardForComposer pastes clipboard text or falls back gracefully", 
   });
   assert.equal(denied.kind, "fallback");
   assert.match(denied.message, /Paste/);
+});
+
+test("attention-first initial phone route: lands on Deck once when attention is needed on root route, never hijacks deep links, desktop, or later updates", () => {
+  const mkWeb = (over: Partial<WebView> = {}): WebView => ({
+    fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 },
+    next: 0,
+    open: [],
+    attention: [],
+    deck: [],
+    filtered: 0,
+    here: { name: "mac", label: "mac" },
+    watch: [],
+    ...over,
+  });
+
+  assert.equal(hasDeckAttention(null), false);
+  assert.equal(hasDeckAttention(mkWeb()), false);
+  assert.equal(hasDeckAttention(mkWeb({ fleet: { waiting: 1, errors: 0, unseen: 0, working: 0 } })), true);
+  assert.equal(hasDeckAttention(mkWeb({ fleet: { waiting: 0, errors: 1, unseen: 0, working: 0 } })), true);
+  assert.equal(hasDeckAttention(mkWeb({ deck: [{ session: 2, group: "needs_you", tab: 5 }] })), true);
+  assert.equal(hasDeckAttention(mkWeb({ deck: [{ session: 2, group: "working", tab: 5 }] })), false);
+
+  // Not ready yet: stays unresolved until store.ready && store.web.
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: false, web: null, hash: "", currentScreen: "home", alreadyResolved: false }),
+    { resolved: false, nextScreen: null },
+  );
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: true, web: null, hash: "", currentScreen: "home", alreadyResolved: false }),
+    { resolved: false, nextScreen: null },
+  );
+
+  // Phone + root route + waiting session -> one-shot redirect to Deck.
+  const waitingWeb = mkWeb({ fleet: { waiting: 2, errors: 0, unseen: 0, working: 0 } });
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }),
+    { resolved: true, nextScreen: "deck" },
+  );
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "#", currentScreen: "home", alreadyResolved: false }),
+    { resolved: true, nextScreen: "deck" },
+  );
+
+  // One-shot guard: once resolved (e.g., user tapped Sessions), never hijack back to Deck.
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: true }),
+    { resolved: true, nextScreen: null },
+  );
+
+  // Phone + root route + no attention -> stays on home and marks resolved so later waiting never hijacks.
+  assert.deepEqual(
+    initialPhoneScreen({ phone: true, ready: true, web: mkWeb(), hash: "", currentScreen: "home", alreadyResolved: false }),
+    { resolved: true, nextScreen: null },
+  );
+
+  // Explicit deep links are preserved untouched.
+  for (const hash of ["#s/7", "#jobs", "#settings", "#deck"]) {
+    assert.deepEqual(
+      initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash, currentScreen: "home", alreadyResolved: false }),
+      { resolved: true, nextScreen: null },
+      hash,
+    );
+  }
+
+  // Desktop routing is completely unchanged.
+  assert.deepEqual(
+    initialPhoneScreen({ phone: false, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }),
+    { resolved: true, nextScreen: null },
+  );
+});
+
+test("Deck inline actions: confirmation matching/safety, per-tab bars, open action items, and safe jump fallback", () => {
+  const t1 = tab(10, "pi_tab");
+  const t2 = tab(11, "claude_tab");
+  const conf: PendingConfirmation = {
+    token: "tok-1",
+    summary: "Close running tab?",
+    command: { type: "close_tab", tab_id: 11 },
+    class: "tab_close",
+    caller: { kind: "control" },
+  };
+  const fsConf: PendingConfirmation = {
+    token: "tok-fs",
+    summary: "Move to Trash?",
+    command: { type: "delete_path", session: 5, path: "a.ts" },
+    class: "fs_delete",
+    caller: { kind: "ui" },
+  };
+  const badConf: PendingConfirmation = {
+    token: "tok-bad",
+    summary: "Future command?",
+    command: null,
+    class: "unknown",
+    caller: { kind: "control" },
+  };
+
+  // Safe confirmation command builder mirrors ConfirmBar semantics.
+  assert.deepEqual(confirmPendingCommand([conf], "tok-1"), {
+    ok: true,
+    command: { type: "close_tab", tab_id: 11, confirm: "tok-1" },
+    fsChanged: false,
+  });
+  assert.deepEqual(confirmPendingCommand([fsConf], "tok-fs"), {
+    ok: true,
+    command: { type: "delete_path", session: 5, path: "a.ts", confirm: "tok-fs" },
+    fsChanged: true,
+  });
+  assert.deepEqual(confirmPendingCommand([conf], "gone"), { ok: false, stale: true });
+  assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);
+
+  // Matching confirmation prefers preferredTabId, then any session tab or session id.
+  assert.equal(sessionPendingConfirmation([conf, fsConf], 5, new Set([10, 11]), 11), conf);
+  assert.equal(sessionPendingConfirmation([fsConf], 5, new Set([10, 11]), 10), fsConf);
+  assert.equal(sessionPendingConfirmation([conf], 99, new Set([999]), 999), null);
+
+  // Action items reader filters to open items only and prefers target tab.
+  const openItem: ActionItem = {
+    id: "ai-1",
+    rev: 2,
+    title: "Rollout strategy",
+    mode: "single",
+    options: [{ label: "Canary" }, { label: "Full" }, { label: "Skip" }, { label: "Hold" }],
+    status: "open",
+  };
+  const pendingItem: ActionItem = { ...openItem, id: "ai-2", status: "answered_pending" };
+  const items = sessionActionItems([t1, t2], (id) => (id === 10 ? [pendingItem] : [openItem]), 11);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].item.id, "ai-1");
+
+  // Priority: confirmation > per-tab bar > open action item > phone jump fallback; non-needs_you -> none.
+  assert.equal(
+    deckCardAction({
+      group: "working",
+      sessionId: 5,
+      tabs: [t1, t2],
+      targetTab: t2,
+      confirmations: [conf],
+      tabBars: [],
+      openActionItems: items,
+      dot: "working",
+      phone: true,
+    }).kind,
+    "none",
+  );
+
+  const actConf = deckCardAction({
+    group: "needs_you",
+    sessionId: 5,
+    tabs: [t1, t2],
+    targetTab: t2,
+    confirmations: [conf],
+    tabBars: [{ tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 held", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] }],
+    openActionItems: items,
+    dot: "waiting",
+    phone: true,
+  });
+  assert.equal(actConf.kind, "confirmation");
+
+  // Harness-wide reload bar (tab: 0) is ignored; per-tab bar (tab: 11) is surfaced.
+  const actBar = deckCardAction({
+    group: "needs_you",
+    sessionId: 5,
+    tabs: [t1, t2],
+    targetTab: t2,
+    confirmations: [],
+    tabBars: [
+      { tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] },
+      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Drop", command: { type: "claude_held", tab_id: 11, op: "drop" } }, { label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
+    ],
+    openActionItems: items,
+    dot: "waiting",
+    phone: true,
+  });
+  assert.equal(actBar.kind, "bar");
+  if (actBar.kind === "bar") assert.equal(actBar.bar.kind, "held");
+
+  // Open action item surfaces preview + up to 3 option labels (no doomed action_item_answer command).
+  const actItem = deckCardAction({
+    group: "needs_you",
+    sessionId: 5,
+    tabs: [t1, t2],
+    targetTab: t2,
+    confirmations: [],
+    tabBars: [{ tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] }],
+    openActionItems: [
+      ...items,
+      { tabId: 10, item: { id: "ai-3", rev: 1, title: "Second Q", mode: "open", status: "open" } },
+    ],
+    dot: "question",
+    phone: true,
+  });
+  assert.equal(actItem.kind, "action_item");
+  if (actItem.kind === "action_item") {
+    assert.equal(actItem.item.id, "ai-1");
+    assert.equal(actItem.more, 1);
+    assert.deepEqual(actItem.previewOptions, ["Canary", "Full", "Skip"]);
+  }
+
+  // Waiting terminal prompt fallback: Reply / Open on phone, crisp none on desktop.
+  assert.deepEqual(
+    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: true }),
+    { kind: "jump", label: "Reply" },
+  );
+  assert.deepEqual(
+    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "error", phone: true }),
+    { kind: "jump", label: "Open" },
+  );
+  assert.deepEqual(
+    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: false }),
+    { kind: "none" },
+  );
+});
+
+test("waitingBarKeys: agent-aware ordering always keeps arrows, Enter, Esc, ^C, and quick answers available", () => {
+  const labels = (h: Parameters<typeof waitingBarKeys>[0]) => waitingBarKeys(h).map((k) => k.label);
+  assert.deepEqual(labels("claude"), ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]);
+  assert.deepEqual(labels("codex"), ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]);
+  assert.deepEqual(labels("pi"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
+  assert.deepEqual(labels("agy"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
+  assert.deepEqual(labels("copilot"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
+  assert.deepEqual(labels(null), ["y", "n", "Enter", "^C", "Esc", "↑", "↓", "1", "2", "3"]);
+
+  for (const h of ["claude", "codex", "pi", "agy", "copilot", null] as const) {
+    const keys = waitingBarKeys(h);
+    assert.ok(keys.some((k) => k.kind === "arrow" && k.dir === "A"), `${String(h)} has Up arrow`);
+    assert.ok(keys.some((k) => k.kind === "arrow" && k.dir === "B"), `${String(h)} has Down arrow`);
+    assert.ok(keys.some((k) => k.kind === "ctrl_c"), `${String(h)} has ^C`);
+    assert.ok(keys.some((k) => k.kind === "seq" && k.seq === "\r"), `${String(h)} has Enter`);
+    assert.ok(keys.some((k) => k.kind === "seq" && k.seq === "\x1b"), `${String(h)} has Esc`);
+  }
+});
+
+test("nextWaitingTarget: skips current (session, tab), wraps forward/backward in Deck attention order, and counts other targets", () => {
+  const rows: WebAttention[] = [
+    { session: 1, group: "needs_you", tab: 10 },
+    { session: 2, group: "needs_you", tab: 20 },
+    { session: 3, group: "needs_you", tab: 30 },
+    { session: 4, group: "working", tab: 40 },
+    { session: 5, group: "idle", tab: 50 },
+  ];
+
+  assert.deepEqual(nextWaitingTarget([], 1, 10), { target: null, count: 0 });
+  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 10), { target: null, count: 0 }, "only current waiting -> none");
+  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 11), { target: rows[0], count: 1 }, "another waiting tab in same session -> returned");
+
+  // Forward and backward cycling with wrap-around.
+  assert.deepEqual(nextWaitingTarget(rows, 1, 10, 1), { target: rows[1], count: 2 });
+  assert.deepEqual(nextWaitingTarget(rows, 3, 30, 1), { target: rows[0], count: 2 });
+  assert.deepEqual(nextWaitingTarget(rows, 1, 10, -1), { target: rows[2], count: 2 });
+  assert.deepEqual(nextWaitingTarget(rows, 2, 20, -1), { target: rows[0], count: 2 });
+
+  // Current session is not waiting -> forward picks first, backward picks last.
+  assert.deepEqual(nextWaitingTarget(rows, 4, 40, 1), { target: rows[0], count: 3 });
+  assert.deepEqual(nextWaitingTarget(rows, 4, 40, -1), { target: rows[2], count: 3 });
+});
+
+test("detectHeaderSwipe: guards minimum travel, horizontal axis dominance, duration, and multi-touch", () => {
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 152, endY: 25, elapsedMs: 180 }), 1, "swipe left 48px -> next");
+  assert.equal(detectHeaderSwipe({ startX: 100, startY: 20, endX: 148, endY: 22, elapsedMs: 180 }), -1, "swipe right 48px -> prev");
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 153, endY: 20, elapsedMs: 180 }), 0, "47px too short");
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 140, endY: 60, elapsedMs: 180 }), 0, "diagonal |dx| == |dy|*1.5 rejected");
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 601 }), 0, "too slow (>600ms)");
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: -1 }), 0, "negative elapsed");
+  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 150, multiTouch: true }), 0, "multi-touch ignored");
+});
+
+test("atlasHeaderStatus & atlasButtonLabel: reflects waiting/error/working/unseen status and unread count", () => {
+  const s = new Store();
+  const baseState = (tabOver: Partial<Tab> = {}, mark?: [string, string, number, string?], unread = 0) => ({
+    sessions: {
+      home: 100,
+      open_sessions: [{ id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 500, home: true, title: "Atlas" }],
+    },
+    notifications: { agent: { unread } },
+    "tabs:100": [tab(500, "pi_tab", "running", tabOver)],
+    ...(mark ? { "webst:100": { from: 500, tabs: { "500": mark } } } : {}),
+  });
+
+  s.applyFull({ version: 1, state: baseState() });
+  assert.deepEqual(atlasHeaderStatus(s), { dot: "none", unread: 0 });
+  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas");
+
+  s.applyFull({ version: 2, state: baseState({ waiting: true }, ["waiting", "waiting", -1, "Approve?"], 3) });
+  assert.deepEqual(atlasHeaderStatus(s), { dot: "waiting", unread: 3 });
+  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, needs you, 3 unread");
+
+  s.applyFull({ version: 3, state: baseState({ agent: "error" }, ["error", "error", -1], 0) });
+  assert.deepEqual(atlasHeaderStatus(s), { dot: "error", unread: 0 });
+  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, error");
+
+  s.applyFull({ version: 4, state: baseState({ agent: "working" }, undefined, 1) });
+  assert.deepEqual(atlasHeaderStatus(s), { dot: "working", unread: 1 });
+  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, working, 1 unread");
+
+  s.applyFull({ version: 5, state: baseState({ unseen: true }, ["unseen", "done", -1], 0) });
+  assert.deepEqual(atlasHeaderStatus(s), { dot: "unseen", unread: 0 });
+  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, finished");
 });

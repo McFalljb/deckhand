@@ -8,6 +8,8 @@ import { ago, menuAt, useApp, shownSession } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
 import { focusSession, newChat, openHarness, sessionItems } from "./Sidebar.tsx";
 import { peekProps } from "./Peek.tsx";
+import { barPrimary, barsFor } from "./bars.ts";
+import { confirmPendingCommand, deckCardAction, sessionActionItems } from "./phone.ts";
 
 const GROUPS = [
   ["needs_you", "Needs you"],
@@ -81,6 +83,7 @@ function Card({ r }: { r: WebAttention }) {
   if (!s) return null;
   const tabs = store.tabs(s.id);
   const from = r.tab ? tabs.find((t) => t.id === r.tab) : undefined;
+  const targetTab = from ?? tabs.find((t) => t.id === store.markFrom(s.id)) ?? tabs.find((t) => t.id === s.active_tab) ?? tabs[0];
   const v = from ? tabView(store, from) : sessionView(store, s);
   const w = store.webTitle(s.id);
   const need = r.group === "needs_you";
@@ -89,6 +92,22 @@ function Card({ r }: { r: WebAttention }) {
   const age = v.dot !== "none" ? ago(v.since) : w ? (w.at ? ago(w.at) : "new") : "";
   const others = tabs.length > 1 ? tabs.filter((t) => t !== from).map((t) => tabView(store, t).dot) : [];
   const dots = (["waiting", "error", "unseen", "working"] as const).filter((d) => others.includes(d));
+  const inline = need
+    ? deckCardAction({
+        group: r.group,
+        sessionId: s.id,
+        tabs,
+        targetTab,
+        confirmations: store.confirmations,
+        tabBars: targetTab ? barsFor(store, targetTab) : [],
+        openActionItems: sessionActionItems(tabs, (tid) => store.actionItems(tid), targetTab?.id ?? 0),
+        dot: v.dot,
+        phone: app.phone,
+      })
+    : { kind: "none" as const };
+  const stopKey = (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") e.stopPropagation();
+  };
   return (
     <div
       class={"card g-" + r.group + (v.dot === "error" ? " err" : "") + (shownSession(app) === s.id ? " current" : "")}
@@ -121,6 +140,112 @@ function Card({ r }: { r: WebAttention }) {
         </button>
       </div>
       {lines ? <div class={"card-body l" + lines + (need ? "" : " quiet")}>{words(v)}</div> : null}
+      {inline.kind === "confirmation" ? (
+        <div class="card-actions" role="group" aria-label="Confirmation actions" onPointerDown={(e) => e.stopPropagation()}>
+          {inline.confirmation.summary ? <div class="card-action-note">{inline.confirmation.summary}</div> : null}
+          <div class="card-action-btns">
+            <button
+              type="button"
+              class="btn small"
+              onKeyDown={stopKey}
+              onClick={(e) => {
+                e.stopPropagation();
+                void app.run({ type: "cancel_confirmation", token: inline.confirmation.token });
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="btn small primary"
+              onKeyDown={stopKey}
+              onClick={(e) => {
+                e.stopPropagation();
+                const plan = confirmPendingCommand(app.store.confirmations, inline.confirmation.token);
+                if (!plan.ok) {
+                  if (plan.error) app.toast(plan.error, true);
+                  return;
+                }
+                void app.run(plan.command).then((res) => {
+                  if (plan.fsChanged) {
+                    window.dispatchEvent(new CustomEvent("deckhand:fs-changed", { detail: { token: inline.confirmation.token, result: res } }));
+                  }
+                });
+              }}
+            >
+              Confirm
+            </button>
+          </div>
+        </div>
+      ) : inline.kind === "bar" ? (
+        <div class="card-actions" role="group" aria-label="Tab actions" onPointerDown={(e) => e.stopPropagation()}>
+          {inline.bar.text ? <div class="card-action-note">{inline.bar.text}</div> : null}
+          <div class="card-action-btns">
+            {inline.bar.actions.map((a, k) => (
+              <button
+                type="button"
+                key={a.label}
+                class={"btn small" + (k === barPrimary(inline.bar) ? " primary" : "")}
+                onKeyDown={stopKey}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (a.command) void app.run(a.command);
+                  else if (a.copy !== undefined) app.setOverlay({ copy: a.copy });
+                  else if (a.settings) app.go({ screen: "settings" });
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : inline.kind === "action_item" ? (
+        <div class="card-actions" role="group" aria-label="Open question" onPointerDown={(e) => e.stopPropagation()}>
+          <div class="card-action-note">
+            {inline.item.title}
+            {inline.more > 0 ? ` (+${inline.more} more)` : ""}
+          </div>
+          {inline.previewOptions.length ? (
+            <div class="card-action-chips" aria-label="Options">
+              {inline.previewOptions.map((opt) => (
+                <span key={opt} class="card-opt-chip">
+                  {opt}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div class="card-action-btns">
+            <button
+              type="button"
+              class="btn small primary"
+              onKeyDown={stopKey}
+              onClick={(e) => {
+                e.stopPropagation();
+                focusSession(app, s.id, inline.tabId || undefined);
+                if (app.phone) app.setOverlay({ panels: s.id });
+              }}
+            >
+              Answer
+            </button>
+          </div>
+        </div>
+      ) : inline.kind === "jump" ? (
+        <div class="card-actions" onPointerDown={(e) => e.stopPropagation()}>
+          <div class="card-action-btns">
+            <button
+              type="button"
+              class="btn small primary"
+              onKeyDown={stopKey}
+              onClick={(e) => {
+                e.stopPropagation();
+                focusSession(app, s.id, r.tab || undefined);
+              }}
+            >
+              {inline.label}
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div class="card-meta">
         {s.agent === "files" ? <Icon name="folder" size={12} /> : <HarnessIcon harness={harness} size={12} />}
         <span>{s.agent === "files" ? "Files" : harness === "pi" ? "pi" : harness === "claude" ? "Claude Code" : harness === "codex" ? "Codex" : harness === "agy" ? "Antigravity" : "Copilot"}</span>

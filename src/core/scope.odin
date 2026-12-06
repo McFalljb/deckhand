@@ -635,6 +635,9 @@ scope_append_invalid_line :: proc(scope: ^Artifact_Scope, raw_line: string, allo
 	scope.invalid = true
 	clean := one_line(raw_line, allocator)
 	if clean == "" do return
+	if raw_data(clean) == raw_data(raw_line) && allocator != context.temp_allocator {
+		clean = strings.clone(clean, allocator)
+	}
 	next := make([]string, len(scope.raw_invalid_lines) + 1, allocator)
 	copy(next, scope.raw_invalid_lines)
 	next[len(scope.raw_invalid_lines)] = clean

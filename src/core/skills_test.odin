@@ -3,6 +3,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -1482,6 +1483,50 @@ skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t:
 		testing.expect_value(t, recs2[0].meta.description, "Externally fixed skill")
 	}
 	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 3)
+}
+
+@(test)
+skills_snapshot_no_dangling_temp_allocator_strings :: proc(t: ^testing.T) {
+	env := sk_env_begin(t, "snap-no-temp-uaf")
+	defer sk_env_end(&env)
+
+	foo_dir := fmt.tprintf("%s/skills/temp-check", env.notes)
+	os.make_directory_all(foo_dir)
+	foo_md := fmt.tprintf("%s/SKILL.md", foo_dir)
+	skill_text := "---\nname: temp-check\ndescription: 'plain single quoted'\ncreated_by: user\nstatus: active\nscope_projects: relative/path\n---\n\nBody text.\n"
+	_ = os.write_entire_file(foo_md, transmute([]u8)skill_text)
+	skills_snapshot_reset_for_test()
+
+	// Populate skills_snapshot using a dedicated growing virtual arena as context.temp_allocator,
+	// then destroy (unmap) that arena so any string stored in skills_snapshot pointing into
+	// context.temp_allocator immediately faults on read.
+	{
+		tmp_arena: virtual.Arena
+		_ = virtual.arena_init_growing(&tmp_arena)
+		saved_temp := context.temp_allocator
+		context.temp_allocator = virtual.arena_allocator(&tmp_arena)
+		recs0, err0 := skills_scan_all(context.temp_allocator)
+		context.temp_allocator = saved_temp
+		testing.expect_value(t, err0, "")
+		testing.expect_value(t, len(recs0), 1)
+		virtual.arena_destroy(&tmp_arena)
+	}
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
+
+	// Warm-cache hit clones every field out of skills_snapshot; must not fault or read freed memory.
+	recs1, err1 := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, err1, "")
+	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
+	if testing.expect_value(t, len(recs1), 1) {
+		testing.expect_value(t, recs1[0].meta.name, "temp-check")
+		testing.expect_value(t, recs1[0].meta.description, "plain single quoted")
+		testing.expect_value(t, recs1[0].meta.created_by, "user")
+		testing.expect_value(t, recs1[0].meta.status, "active")
+		testing.expect(t, recs1[0].meta.scope.invalid, "relative scope_projects must be marked invalid")
+		if testing.expect_value(t, len(recs1[0].meta.scope.raw_invalid_lines), 1) {
+			testing.expect_value(t, recs1[0].meta.scope.raw_invalid_lines[0], "scope_projects: relative/path")
+		}
+	}
 }
 
 @(test)

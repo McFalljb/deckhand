@@ -216,6 +216,35 @@ mod_crash_pause_and_core_idle_facts :: proc(t: ^testing.T) {
 }
 
 @(test)
+mod_crash_pause_resume_with_zero_mods_and_hc_previous_crash :: proc(t: ^testing.T) {
+	dir := mod_test_setup("crash-zero")
+	defer mod_test_teardown()
+
+	// Simulate fresh core restart after a crash with ZERO Lua mods installed and hc.previous == "crash".
+	saved_prev := hc.previous
+	hc.previous = strings.clone("crash")
+	defer {
+		delete(hc.previous)
+		hc.previous = saved_prev
+	}
+
+	mod_host_reset(dir, no_spawn = true)
+	state.settings.mods_enabled = true
+	state.settings.mods_paused = false
+	mod_host_on_startup(after_crash = true)
+	testing.expect(t, state.settings.mods_paused, "mod_host_on_startup(true) must pause mods")
+	notices_after_crash := len(state.notices.items)
+
+	// Clicking Resume with 0 mods installed must actually unpause mods and NOT re-trigger crash-pause.
+	r_unpause := run_command(Set_Mods_Paused{paused = false}, {kind = .UI})
+	testing.expectf(t, r_unpause.ok, "unpause failed: %s", r_unpause.error)
+	testing.expect(t, !state.settings.mods_paused, "mods_paused must be false after user resume with 0 mods and hc.previous == crash")
+	testing.expect_value(t, len(state.notices.items), notices_after_crash)
+	r_list := run_command(Mod_List{}, {kind = .UI})
+	testing.expect(t, strings.contains(r_list.data, `"paused":false`), r_list.data)
+}
+
+@(test)
 mod_blame_auto_disable_and_failed_reload :: proc(t: ^testing.T) {
 	dir := mod_test_setup("blame")
 	defer mod_test_teardown()

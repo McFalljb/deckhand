@@ -245,7 +245,10 @@ skill_unquote_yaml :: proc(raw: string, allocator := context.temp_allocator) -> 
 	}
 	if len(s) >= 2 && s[0] == '\'' && s[len(s) - 1] == '\'' {
 		inner := s[1:len(s) - 1]
-		out, _ := strings.replace_all(inner, "''", "'", allocator)
+		out, was_alloc := strings.replace_all(inner, "''", "'", allocator)
+		if !was_alloc && allocator != context.temp_allocator {
+			return strings.clone(out, allocator)
+		}
 		return out
 	}
 	return allocator == context.temp_allocator ? s : strings.clone(s, allocator)
@@ -486,11 +489,11 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 			i += 1
 		case "created_by":
 			cb := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
-			if cb == "user" || cb == "agent" do meta.created_by = cb
+			if cb == "user" || cb == "agent" do meta.created_by = strings.clone(cb, allocator)
 			i += 1
 		case "status":
 			st := strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator)
-			if skill_status_ok(st) do meta.status = st
+			if skill_status_ok(st) do meta.status = strings.clone(st, allocator)
 			i += 1
 		case "locked":
 			meta.locked = strings.to_lower(skill_unquote_yaml(v, context.temp_allocator), context.temp_allocator) == "true"

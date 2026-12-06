@@ -11,6 +11,7 @@ import type { OpenSession, Tab } from "../state.ts";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { reviewPrompt } from "./review.ts";
+import { defaultDiffWrap, detectDiffSwipe, joinCheckoutPath, stagedLabel } from "./reading.ts";
 
 interface ChangeFile {
   path: string;
@@ -74,9 +75,11 @@ function rows(l: ChangesList): Row[] {
 }
 
 const same = (f: ChangeFile, sel: { path: string; scope: string; status: string }) => f.path === sel.path && f.scope === sel.scope && f.status === sel.status;
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
-export function ChangesView({ s, tab }: { s: OpenSession; tab: Tab }) {
+export function ChangesView({ s, tab, phone }: { s: OpenSession; tab: Tab; phone?: boolean }) {
   const app = useApp();
+  const isPhone = phone ?? app.phone;
   const { store } = app;
   const sec: ChangesSec | undefined = store.sections.get("webchg:" + tab.id);
   const diff: DiffSec | undefined = store.sections.get("webdiff:" + tab.id);
@@ -87,7 +90,30 @@ export function ChangesView({ s, tab }: { s: OpenSession; tab: Tab }) {
   const sel = wished(selKey, coreSel, (a, b) => a.path === b.path && a.scope === b.scope && a.status === b.status);
   const all = l ? rows(l) : [];
   const files = all.filter((r): r is { file: ChangeFile } => "file" in r).map((r) => r.file);
-  const f = files.find((x) => same(x, sel));
+  const activeIndex = files.findIndex((x) => same(x, sel));
+  const f = activeIndex >= 0 ? files[activeIndex] : undefined;
+  const [wrap, setWrap] = useState(() => defaultDiffWrap(isPhone));
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [commitOpen, setCommitOpen] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  useEffect(() => {
+    setWrap(defaultDiffWrap(isPhone));
+  }, [isPhone]);
+  useEffect(() => {
+    setConfirmDiscard(false);
+  }, [sel.path, sel.scope, sel.status]);
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [sheetOpen]);
+
   const select = (x: ChangeFile) => {
     app.wish(selKey, { path: x.path, scope: x.scope, status: x.status });
     app.run({ type: "changes_select", tab_id: tab.id, path: x.path, scope: x.scope, status: x.status });
@@ -105,6 +131,213 @@ export function ChangesView({ s, tab }: { s: OpenSession; tab: Tab }) {
     if (e.key === "j" || e.key === "ArrowDown") (step(1), e.preventDefault());
     else if (e.key === "k" || e.key === "ArrowUp") (step(-1), e.preventDefault());
   };
+
+  if (isPhone) {
+    const fileLabel = f ? baseName(f.path) : files.length ? "Pick a file" : l?.loading ? "Reading…" : "No changes";
+    const countLabel = files.length ? `(${activeIndex >= 0 ? activeIndex + 1 : 0}/${files.length})` : "";
+    const canPrev = files.length > 1 && activeIndex > 0;
+    const canNext = files.length > 0 && (activeIndex < 0 || activeIndex < files.length - 1);
+    const canOpen = !!f && !!l?.root && f.status !== "D";
+    return (
+      <div class="changes changes-phone">
+        <div class="ch-phone-bar">
+          <button
+            type="button"
+            class="icon-btn ch-phone-nav"
+            aria-label="Previous file"
+            disabled={!canPrev}
+            onClick={() => step(-1)}
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            class="ch-phone-picker"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen ? "true" : "false"}
+            onClick={() => setSheetOpen(true)}
+          >
+            {f ? <span class={"ch-letter st-" + (f.status === "untracked" ? "q" : f.status)}>{letter(f.status)}</span> : null}
+            <span class="ch-phone-name">{fileLabel}</span>
+            {countLabel ? <span class="ch-phone-count">{countLabel}</span> : null}
+            <Icon name="chevron-down" size={14} class="muted ch-phone-caret" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn ch-phone-nav"
+            aria-label="Next file"
+            disabled={!canNext}
+            onClick={() => step(1)}
+          >
+            ›
+          </button>
+          <button
+            type="button"
+            class={"btn ch-phone-toggle" + (wrap ? " on" : "")}
+            aria-pressed={wrap ? "true" : "false"}
+            onClick={() => setWrap((w) => !w)}
+          >
+            Wrap
+          </button>
+          <button
+            type="button"
+            class={"btn ch-phone-toggle" + (commitOpen ? " on" : "")}
+            aria-pressed={commitOpen ? "true" : "false"}
+            onClick={() => setCommitOpen((o) => !o)}
+          >
+            Commit
+          </button>
+        </div>
+        {commitOpen ? (
+          <div class="ch-phone-commit">
+            <CommitRow tab={tab} busy={!!busy} phone />
+          </div>
+        ) : null}
+        {notice ? (
+          <div class={"ch-notice" + (sec?.notice_err && !busy ? " err" : "")}>
+            <span class={"chip-dot " + (sec?.notice_err && !busy ? "error" : busy ? "running" : "done")} />
+            <span>{notice}</span>
+          </div>
+        ) : null}
+        <div class="ch-phone-main">
+          {!l || (l.loading && !l.files.length) ? (
+            <Empty title="Reading the changes…" text="git status runs" />
+          ) : l.error ? (
+            <div class="ch-phone-empty">
+              <Empty title="Could not read the changes" text={l.error} />
+              <button type="button" class="btn ch-phone-action" onClick={() => app.run({ type: "changes_select", tab_id: tab.id, refresh: true })}>Refresh</button>
+            </div>
+          ) : !all.length ? (
+            <div class="ch-phone-empty">
+              <Empty title="No changes" text={l.default_branch && l.branch !== l.default_branch ? `Nothing uncommitted, nothing ahead of ${l.default_branch}` : "Nothing uncommitted"} />
+              <button type="button" class="btn ch-phone-action" onClick={() => app.run({ type: "changes_select", tab_id: tab.id, refresh: true })}>Refresh</button>
+            </div>
+          ) : (
+            <DiffView tab={tab} d={diff} sel={sel} file={f} wrap={wrap} phone onSwipeStep={step} />
+          )}
+        </div>
+        {f ? (
+          <div class="ch-phone-actions">
+            {confirmDiscard && f.scope === "uncommitted" ? (
+              <>
+                <span class="ch-phone-confirm-msg">Discard {baseName(f.path)}?</span>
+                <span class="spacer" />
+                <button type="button" class="btn ch-phone-action" onClick={() => setConfirmDiscard(false)}>Cancel</button>
+                <button
+                  type="button"
+                  class="btn danger ch-phone-action"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setConfirmDiscard(false);
+                    app.run({ type: "changes_discard", tab_id: tab.id, path: f.path, status: f.status });
+                  }}
+                >
+                  Confirm discard
+                </button>
+              </>
+            ) : (
+              <>
+                {f.scope === "uncommitted" ? (
+                  <>
+                    {f.staged !== "all" ? (
+                      <button
+                        type="button"
+                        class="btn ch-phone-action primary"
+                        disabled={!!busy}
+                        onClick={() => app.run({ type: "changes_stage", tab_id: tab.id, path: f.path, status: f.status })}
+                      >
+                        Stage
+                      </button>
+                    ) : null}
+                    {f.staged && f.staged !== "none" ? (
+                      <button
+                        type="button"
+                        class="btn ch-phone-action"
+                        disabled={!!busy}
+                        onClick={() => app.run({ type: "changes_unstage", tab_id: tab.id, path: f.path, status: f.status })}
+                      >
+                        Unstage
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      class="btn danger ch-phone-action"
+                      disabled={!!busy}
+                      onClick={() => setConfirmDiscard(true)}
+                    >
+                      Discard
+                    </button>
+                  </>
+                ) : (
+                  <ReviewButton s={s} list={l} cls="btn ch-phone-action" />
+                )}
+                <span class="spacer" />
+                <button
+                  type="button"
+                  class="btn ch-phone-action"
+                  disabled={!canOpen}
+                  onClick={() => l?.root && app.run({ type: "show_file", path: joinCheckoutPath(l.root, f.path), session: s.id })}
+                >
+                  Open
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
+        {sheetOpen ? (
+          <div class="scrim ch-phone-sheet-scrim" onMouseDown={() => setSheetOpen(false)} onClick={() => setSheetOpen(false)}>
+            <div class="sheet bottom ch-phone-sheet" role="dialog" aria-label="Changed files" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+              <div class="ch-phone-sheet-head">
+                <Icon name="branch" size={14} class="muted" />
+                <span class="ch-branch">{l ? branchText(l) : "Changes"}</span>
+                <span class="spacer" />
+                <button type="button" class="icon-btn ch-phone-nav" aria-label="Close" onClick={() => setSheetOpen(false)}>
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+              <div class="ch-phone-sheet-tools">
+                <button
+                  type="button"
+                  class="btn ch-phone-action"
+                  onClick={() => app.run({ type: "changes_select", tab_id: tab.id, refresh: true })}
+                >
+                  {l?.loading ? "Refreshing…" : "Refresh"}
+                </button>
+                <ReviewButton s={s} list={l} cls="btn ch-phone-action" />
+              </div>
+              <div class="ch-phone-sheet-list">
+                {!l || (l.loading && !l.files.length) ? (
+                  <Empty title="Reading the changes…" text="git status runs" />
+                ) : l.error ? (
+                  <Empty title="Could not read the changes" text={l.error} />
+                ) : !all.length ? (
+                  <Empty title="No changes" text={l.default_branch && l.branch !== l.default_branch ? `Nothing uncommitted, nothing ahead of ${l.default_branch}` : "Nothing uncommitted"} />
+                ) : (
+                  all.map((r) =>
+                    "head" in r ? (
+                      <div class={"ch-head" + (r.scope ? " scope" : "")}>{r.head}</div>
+                    ) : (
+                      <FileRow
+                        f={r.file}
+                        on={same(r.file, sel)}
+                        phone
+                        pick={() => {
+                          select(r.file);
+                          setSheetOpen(false);
+                        }}
+                      />
+                    ),
+                  )
+                )}
+                {l?.truncated ? <div class="ch-head">More files than shown</div> : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div class="changes">
       <div class="ch-bar">
@@ -163,8 +396,8 @@ export function ChangesView({ s, tab }: { s: OpenSession; tab: Tab }) {
   );
 }
 
-function FileRow({ f, on, pick }: { f: ChangeFile; on: boolean; pick: () => void }) {
-  const name = f.path.slice(f.path.lastIndexOf("/") + 1);
+function FileRow({ f, on, pick, phone = false }: { f: ChangeFile; on: boolean; pick: () => void; phone?: boolean }) {
+  const name = baseName(f.path);
   const dir = f.path.slice(0, f.path.length - name.length).replace(/\/$/, "");
   return (
     <div class={"row ch-row" + (on ? " current" : "")} role="button" tabIndex={-1} onClick={pick}>
@@ -174,32 +407,144 @@ function FileRow({ f, on, pick }: { f: ChangeFile; on: boolean; pick: () => void
       <span class="spacer" />
       {f.binary ? <span class="ch-count">bin</span> : f.added !== undefined ? <span class="ch-count add">+{f.added}</span> : null}
       {!f.binary && f.removed ? <span class="ch-count del">−{f.removed}</span> : null}
-      {f.staged && f.staged !== "none" ? <span class={"ch-staged" + (f.staged === "partly" ? " partly" : "")} title={f.staged === "all" ? "Staged" : "Partly staged"} /> : null}
+      {phone && f.scope === "uncommitted" ? (
+        <span class={"ch-staged-pill" + (f.staged === "all" ? " staged" : f.staged === "partly" ? " partly" : "")}>
+          {stagedLabel(f.staged)}
+        </span>
+      ) : f.staged && f.staged !== "none" ? (
+        <span class={"ch-staged" + (f.staged === "partly" ? " partly" : "")} title={f.staged === "all" ? "Staged" : "Partly staged"} />
+      ) : null}
     </div>
   );
 }
 
 // The diff: hunks with their lines coloured; a message instead when there is none to show.
-function DiffView({ tab, d, sel }: { tab: Tab; d?: DiffSec; sel: { path: string } }) {
+function DiffView({
+  tab,
+  d,
+  sel,
+  file,
+  wrap = false,
+  phone = false,
+  onSwipeStep,
+}: {
+  tab: Tab;
+  d?: DiffSec;
+  sel: { path: string };
+  file?: ChangeFile;
+  wrap?: boolean;
+  phone?: boolean;
+  onSwipeStep?: (dir: -1 | 1) => void;
+}) {
   const app = useApp();
   const box = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef(wrap);
+  wrapRef.current = wrap;
+  const swipeRef = useRef(onSwipeStep);
+  swipeRef.current = onSwipeStep;
+
   useEffect(() => {
-    if (box.current) box.current.scrollTop = 0;
+    if (box.current) {
+      box.current.scrollTop = 0;
+      box.current.scrollLeft = 0;
+    }
   }, [sel.path]);
-  if (!d || d.path !== sel.path || (d.loading && !d.text)) return <div class="ch-diff"><div class="ch-msg muted-text">{sel.path ? "Reading the diff…" : "Pick a file on the left"}</div></div>;
-  if (!d.text) return <div class="ch-diff"><div class="ch-msg"><div>{d.msg || "No content changes"}</div>{d.path ? <div class="muted-text small">{d.path}</div> : null}</div></div>;
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !phone || !swipeRef.current) return;
+    let touch: { x: number; y: number; t: number; sl: number; maxSl: number } | null = null;
+    const start = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        touch = null;
+        return;
+      }
+      const p = e.touches[0];
+      const sl = el.scrollLeft || 0;
+      const maxSl = Math.max(0, (el.scrollWidth || 0) - (el.clientWidth || 0));
+      touch = { x: p.clientX, y: p.clientY, t: performance.now(), sl, maxSl };
+    };
+    const move = (e: TouchEvent) => {
+      if (e.touches.length !== 1) touch = null;
+    };
+    const end = (e: TouchEvent) => {
+      const cur = touch;
+      touch = null;
+      if (!cur || !swipeRef.current) return;
+      const p = e.changedTouches[0];
+      if (!p) return;
+      const hasSel = typeof document !== "undefined" && !!(document.getSelection?.()?.toString());
+      const dir = detectDiffSwipe({
+        startX: cur.x,
+        startY: cur.y,
+        endX: p.clientX,
+        endY: p.clientY,
+        elapsedMs: performance.now() - cur.t,
+        wrapped: wrapRef.current,
+        startScrollLeft: cur.sl,
+        endScrollLeft: el.scrollLeft || 0,
+        maxScrollLeft: cur.maxSl,
+        hasSelection: hasSel,
+      });
+      if (dir !== 0) swipeRef.current(dir);
+    };
+    const cancel = () => {
+      touch = null;
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: true });
+    el.addEventListener("touchend", end, { passive: true });
+    el.addEventListener("touchcancel", cancel, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+      el.removeEventListener("touchcancel", cancel);
+    };
+  }, [phone, !!onSwipeStep]);
+
+  if (!d || d.path !== sel.path || (d.loading && !d.text)) {
+    return (
+      <div class="ch-diff" ref={box}>
+        <div class="ch-msg muted-text">{sel.path ? "Reading the diff…" : phone ? "Tap the file header to pick a file" : "Pick a file on the left"}</div>
+      </div>
+    );
+  }
+  if (!d.text) {
+    return (
+      <div class="ch-diff" ref={box}>
+        <div class="ch-msg">
+          <div>{d.msg || "No content changes"}</div>
+          {d.path ? <div class="muted-text small">{d.path}</div> : null}
+        </div>
+      </div>
+    );
+  }
   const lines = d.text.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
   const more = d.lines > d.shown && !d.cut;
   return (
     <div class="ch-diff" ref={box}>
-      <pre class="diff-text">
+      {phone && file ? (
+        <div class="ch-phone-subpath">
+          <span class="ch-path">{file.path + (file.old_path ? ` ← ${file.old_path}` : "")}</span>
+          <span class="spacer" />
+          {file.binary ? <span class="ch-count">bin</span> : file.added !== undefined ? <span class="ch-count add">+{file.added}</span> : null}
+          {!file.binary && file.removed ? <span class="ch-count del">−{file.removed}</span> : null}
+          {file.scope === "uncommitted" ? (
+            <span class={"ch-staged-pill" + (file.staged === "all" ? " staged" : file.staged === "partly" ? " partly" : "")}>
+              {stagedLabel(file.staged)}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      <pre class={"diff-text" + (wrap ? " wrapped" : "")}>
         {lines.map((ln) => (
           <div class={"dl" + (ln.startsWith("@@") ? " hunk" : ln[0] === "+" ? " add" : ln[0] === "-" ? " del" : "")}>{ln || " "}</div>
         ))}
       </pre>
       {more ? (
-        <button type="button" class="btn small ch-more" onClick={() => app.run({ type: "changes_select", tab_id: tab.id, more: true })}>
+        <button type="button" class={"btn ch-more" + (phone ? " ch-phone-action" : " small")} onClick={() => app.run({ type: "changes_select", tab_id: tab.id, more: true })}>
           Show more ({d.lines - d.shown} more lines)
         </button>
       ) : d.cut ? (
@@ -209,7 +554,7 @@ function DiffView({ tab, d, sel }: { tab: Tab; d?: DiffSec; sel: { path: string 
   );
 }
 
-function CommitRow({ tab, busy }: { tab: Tab; busy: boolean }) {
+function CommitRow({ tab, busy, phone = false }: { tab: Tab; busy: boolean; phone?: boolean }) {
   const app = useApp();
   const [msg, setMsg] = useState("");
   const commit = async () => {
@@ -231,7 +576,7 @@ function CommitRow({ tab, busy }: { tab: Tab; busy: boolean }) {
           if (e.key === "Escape") (e.target as HTMLInputElement).blur();
         }}
       />
-      <button type="button" class="btn small primary" disabled={busy || !msg.trim()} title="Commit the staged files (your git hooks run)" onClick={commit}>
+      <button type="button" class={"btn primary" + (phone ? " ch-phone-action" : " small")} disabled={busy || !msg.trim()} title="Commit the staged files (your git hooks run)" onClick={commit}>
         Commit
       </button>
     </div>
@@ -239,7 +584,7 @@ function CommitRow({ tab, busy }: { tab: Tab; busy: boolean }) {
 }
 
 // "Ask pi to review" (the session's pi, or its Claude): the window's prompt, as it sends it.
-function ReviewButton({ s, list }: { s: OpenSession; list: ChangesList | null | undefined }) {
+function ReviewButton({ s, list, cls = "btn small" }: { s: OpenSession; list: ChangesList | null | undefined; cls?: string }) {
   const app = useApp();
   const tabs = app.store.tabs(s.id);
   const claude = s.agent === "claude";
@@ -252,7 +597,7 @@ function ReviewButton({ s, list }: { s: OpenSession; list: ChangesList | null | 
   return (
     <button
       type="button"
-      class="btn small"
+      class={cls}
       disabled={!!why || !list}
       title={why || `Ask this session's ${word} to review these changes`}
       onClick={() => {

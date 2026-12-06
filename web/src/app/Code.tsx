@@ -9,9 +9,11 @@
 // \r\n (paintable), or that the lexer fails on is the plain textarea as before.
 
 import type { ComponentChildren } from "preact";
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { highlightable, langForFence, langForPath, Lines, paintable, type Span } from "./highlight.ts";
 import { codeMetrics } from "./phone.ts";
+import { touchDistance } from "../termtouch.ts";
+import { clampCodeFont, CODE_FONT_DEFAULT, codeLineHeight, pinchCodeFont } from "./reading.ts";
 
 // The lexer's spans, or null (plain text) should it ever throw: a lexer bug never blanks the page.
 function lexed(lexer: Lines, lines: string[], upTo: number): Span[][] | null {
@@ -129,4 +131,136 @@ export function CodeBlock({ text, lang }: { text: string; lang: string }) {
     return lines.map((ln, k) => [paint(ln, spans[k]), k < lines.length - 1 ? "\n" : ""]);
   }, [text, lang]);
   return <pre class="md-code"><code>{body}</code></pre>;
+}
+
+const CODE_VIEW_CHUNK = 2000; // lines shown initially in read-only mode on phones
+
+// Read-only syntax-highlighted code view for phones: selectable and scrollable without ever
+// mounting a textarea or raising the soft keyboard. Supports line wrapping and two-finger pinch
+// font resizing.
+export function CodeView({
+  text,
+  path,
+  wrap = true,
+  fontSize = CODE_FONT_DEFAULT,
+  onFontSize,
+}: {
+  text: string;
+  path: string;
+  wrap?: boolean;
+  fontSize?: number;
+  onFontSize?: (px: number) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [limit, setLimit] = useState(CODE_VIEW_CHUNK);
+  useEffect(() => {
+    setLimit(CODE_VIEW_CHUNK);
+    if (box.current) {
+      box.current.scrollTop = 0;
+      box.current.scrollLeft = 0;
+    }
+  }, [path]);
+
+  const size = clampCodeFont(fontSize);
+  const lineH = codeLineHeight(size);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const onFontSizeRef = useRef(onFontSize);
+  onFontSizeRef.current = onFontSize;
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !onFontSizeRef.current) return;
+    let pinching = false;
+    let startDist = 0;
+    let startFont = sizeRef.current;
+    let lastFont = startFont;
+
+    const start = (e: TouchEvent) => {
+      if (e.touches.length === 2 && onFontSizeRef.current) {
+        pinching = true;
+        startDist = touchDistance(e.touches[0], e.touches[1]);
+        startFont = sizeRef.current;
+        lastFont = startFont;
+      } else {
+        pinching = false;
+      }
+    };
+    const move = (e: TouchEvent) => {
+      if (!pinching || e.touches.length !== 2 || !onFontSizeRef.current) return;
+      if (e.cancelable) e.preventDefault();
+      const dist = touchDistance(e.touches[0], e.touches[1]);
+      if (startDist < 10) {
+        if (dist >= 10) {
+          startDist = dist;
+          startFont = sizeRef.current;
+          lastFont = startFont;
+        }
+        return;
+      }
+      const next = pinchCodeFont(startFont, startDist, dist);
+      if (next !== null && next !== lastFont) {
+        lastFont = next;
+        onFontSizeRef.current(next);
+      }
+    };
+    const end = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinching = false;
+        startDist = 0;
+      }
+    };
+    const gesture = (e: Event) => {
+      if (onFontSizeRef.current && e.cancelable) e.preventDefault();
+    };
+
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: false });
+    el.addEventListener("touchend", end, { passive: true });
+    el.addEventListener("touchcancel", end, { passive: true });
+    el.addEventListener("gesturestart", gesture, { passive: false });
+    el.addEventListener("gesturechange", gesture, { passive: false });
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+      el.removeEventListener("touchcancel", end);
+      el.removeEventListener("gesturestart", gesture);
+      el.removeEventListener("gesturechange", gesture);
+    };
+  }, [!!onFontSize]);
+
+  const lines = useMemo(() => text.split("\n"), [text]);
+  const visibleCount = Math.min(lines.length, limit);
+  const lang = langForPath(path);
+  const lexerRef = useRef<Lines | null>(null);
+  const spans = useMemo(() => {
+    if (!lang || !highlightable(text, lines.length) || !paintable(text) || visibleCount === 0) return null;
+    if (lexerRef.current?.lang !== lang) lexerRef.current = new Lines(lang);
+    return lexed(lexerRef.current, lines, visibleCount - 1);
+  }, [text, lines, lang, visibleCount]);
+
+  const remaining = lines.length - visibleCount;
+  return (
+    <div
+      ref={box}
+      class={"code-view" + (wrap ? " wrapped" : "")}
+      data-font-size={String(size)}
+      style={{ fontSize: `${size}px`, lineHeight: `${lineH}px` }}
+    >
+      <div class="code-view-lines">
+        {lines.slice(0, visibleCount).map((ln, i) => (
+          <div class="code-view-row" key={i}>
+            <span class="code-view-num" aria-hidden="true">{i + 1}</span>
+            <span class="code-view-code">{spans ? paint(ln, spans[i]) : ln}</span>
+          </div>
+        ))}
+      </div>
+      {remaining > 0 ? (
+        <button type="button" class="btn code-view-more" onClick={() => setLimit((n) => n + CODE_VIEW_CHUNK)}>
+          Show more ({remaining} more {remaining === 1 ? "line" : "lines"})
+        </button>
+      ) : null}
+    </div>
+  );
 }

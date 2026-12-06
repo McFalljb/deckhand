@@ -28,7 +28,8 @@ import { Icon } from "./icons.tsx";
 import { markdownImagePath, parseMarkdown, safeHref, type Block, type Inline } from "./markdown.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import { FileReads, fileForPath, knowFile, knownFile, type KnownFile } from "./filecache.ts";
-import { CodeBlock, CodeEdit } from "./Code.tsx";
+import { CodeBlock, CodeEdit, CodeView } from "./Code.tsx";
+import { CODE_FONT_MAX, CODE_FONT_MIN, loadCodeFont, saveCodeFont } from "./reading.ts";
 import { longPressProps } from "./Peek.tsx";
 import { fileTabPath } from "./Panes.tsx";
 import { cancelCut, clipItems, dropHidden, confirmed as fsConfirmed, copyInto, created, deleting, hasClip, isCut, moved, resetFor, rootClipItems, take, treeKey, type Tree } from "./fileops.ts";
@@ -1201,15 +1202,15 @@ function useFile(app: App, path: string) {
     const t = window.setInterval(() => read(), 2500);
     return () => window.clearInterval(t);
   }, [path]);
-  const save = async (force = false) => {
-    if (draft === null || !cur.current || !fileForPath(cur.current, path)) return;
+  const save = async (force = false): Promise<boolean> => {
+    if (draft === null || !cur.current || !fileForPath(cur.current, path)) return false;
     const ticket = reads.ticket;
     const r = await app.link.run({ type: "file_save", path, text: draft, base: cur.current.hash, force });
-    if (!reads.current(ticket)) return; // another file shows now
+    if (!reads.current(ticket)) return false; // another file shows now
     if (!r.ok) {
       if (json(r.data)?.code === "changed") setChanged(true);
       else app.toast(r.error || "Could not save it", true);
-      return;
+      return false;
     }
     const d: KnownFile = json(r.data);
     cur.current = { ...d, text: draft };
@@ -1217,6 +1218,7 @@ function useFile(app: App, path: string) {
     setFile(cur.current);
     setDraft(null);
     setChanged(false);
+    return true;
   };
   const reload = () => {
     setDraft(null);
@@ -1239,8 +1241,19 @@ function TextFileTab({ tab, path, markdown }: { s: OpenSession; tab: Tab; path: 
   const app = useApp();
   const f = useFile(app, path);
   const [source, setSource] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [wrap, setWrap] = useState(true);
+  const [fontSize, setFontSize] = useState(() => loadCodeFont());
+  const [leaveDirty, setLeaveDirty] = useState(false);
   const dirty = f.draft !== null && f.draft !== f.file?.text;
   const text = f.draft ?? f.file?.text ?? "";
+  useEffect(() => {
+    setEditing(false);
+    setLeaveDirty(false);
+  }, [path]);
+  useEffect(() => {
+    if (!dirty) setLeaveDirty(false);
+  }, [dirty]);
   // ⌘S saves (the page keeps ⌘S from the browser while a file tab shows)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1254,18 +1267,95 @@ function TextFileTab({ tab, path, markdown }: { s: OpenSession; tab: Tab; path: 
   });
   const name = path.slice(path.lastIndexOf("/") + 1);
   const svg = isSvgPath(path); // its text, previewed as an image (an <img>, never markup)
+  const preview = (markdown || svg) && !source;
+  const updateFontSize = (px: number) => setFontSize(saveCodeFont(px));
+  const doneEditing = () => {
+    if (dirty) {
+      setLeaveDirty(true);
+      return;
+    }
+    setEditing(false);
+    setLeaveDirty(false);
+  };
+  const saveAndDone = async () => {
+    const ok = await f.save();
+    if (ok) {
+      setEditing(false);
+      setLeaveDirty(false);
+    }
+  };
   return (
-    <div class="file-tab">
-      <div class="ch-file-bar">
-        <Icon name="file" size={14} class="muted" />
-        <span class="ch-path" title={path}>{name}{dirty ? " •" : ""}</span>
-        <span class="spacer" />
-        {markdown || svg ? (
-          <button type="button" class="btn small" onClick={() => setSource(!source)}>{source ? "Preview" : "Source"}</button>
-        ) : null}
-        {dirty ? <button type="button" class="btn small" onClick={() => f.setDraft(null)}>Revert</button> : null}
-        <button type="button" class="btn small primary" disabled={!dirty} title={`Save (${IS_MAC ? "⌘S" : "Ctrl+S"})`} onClick={() => f.save()}>Save</button>
-      </div>
+    <div class={"file-tab" + (app.phone ? " file-tab-phone" : "")}>
+      {app.phone ? (
+        <div class="ch-file-bar file-phone-bar">
+          <Icon name="file" size={14} class="muted" />
+          <span class="ch-path" title={path}>{name}{dirty ? " •" : ""}</span>
+          <span class="spacer" />
+          {(markdown || svg) && !editing ? (
+            <button type="button" class="btn file-phone-btn" onClick={() => setSource(!source)}>{source ? "Preview" : "Source"}</button>
+          ) : null}
+          {!preview && !editing ? (
+            <>
+              <button
+                type="button"
+                class="btn file-phone-btn file-phone-font"
+                aria-label="Smaller text"
+                disabled={fontSize <= CODE_FONT_MIN}
+                onClick={() => updateFontSize(fontSize - 1)}
+              >
+                A−
+              </button>
+              <button
+                type="button"
+                class="btn file-phone-btn file-phone-font"
+                aria-label="Larger text"
+                disabled={fontSize >= CODE_FONT_MAX}
+                onClick={() => updateFontSize(fontSize + 1)}
+              >
+                A+
+              </button>
+              <button
+                type="button"
+                class={"btn file-phone-btn" + (wrap ? " on" : "")}
+                aria-pressed={wrap ? "true" : "false"}
+                onClick={() => setWrap((w) => !w)}
+              >
+                Wrap
+              </button>
+              <button type="button" class="btn file-phone-btn primary" onClick={() => setEditing(true)}>
+                Edit
+              </button>
+            </>
+          ) : null}
+          {!preview && editing ? (
+            <>
+              <button type="button" class="btn file-phone-btn" onClick={doneEditing}>Done</button>
+              {dirty ? <button type="button" class="btn file-phone-btn" onClick={() => { f.setDraft(null); setLeaveDirty(false); }}>Revert</button> : null}
+              <button type="button" class="btn file-phone-btn primary" disabled={!dirty} onClick={() => void f.save()}>Save</button>
+            </>
+          ) : null}
+        </div>
+      ) : (
+        <div class="ch-file-bar">
+          <Icon name="file" size={14} class="muted" />
+          <span class="ch-path" title={path}>{name}{dirty ? " •" : ""}</span>
+          <span class="spacer" />
+          {markdown || svg ? (
+            <button type="button" class="btn small" onClick={() => setSource(!source)}>{source ? "Preview" : "Source"}</button>
+          ) : null}
+          {dirty ? <button type="button" class="btn small" onClick={() => f.setDraft(null)}>Revert</button> : null}
+          <button type="button" class="btn small primary" disabled={!dirty} title={`Save (${IS_MAC ? "⌘S" : "Ctrl+S"})`} onClick={() => f.save()}>Save</button>
+        </div>
+      )}
+      {app.phone && editing && leaveDirty && dirty ? (
+        <div class="ch-notice err file-dirty-guard" role="alert">
+          <span>Unsaved changes</span>
+          <span class="spacer" />
+          <button type="button" class="btn file-phone-btn primary" onClick={() => void saveAndDone()}>Save &amp; Done</button>
+          <button type="button" class="btn file-phone-btn danger" onClick={() => { f.setDraft(null); setEditing(false); setLeaveDirty(false); }}>Discard</button>
+          <button type="button" class="btn file-phone-btn" onClick={() => setLeaveDirty(false)}>Keep editing</button>
+        </div>
+      ) : null}
       {f.changed ? (
         <div class="ch-notice err">
           <span>The file changed on disk{dirty ? " while you edited it" : ""}.</span>
@@ -1282,6 +1372,8 @@ function TextFileTab({ tab, path, markdown }: { s: OpenSession; tab: Tab; path: 
         <MarkdownView key={tab.id + ":" + path} app={app} text={text} path={path} />
       ) : svg && !source ? (
         <SvgPreview text={text} name={name} />
+      ) : app.phone && !editing ? (
+        <CodeView key={tab.id + ":" + path} text={text} path={path} wrap={wrap} fontSize={fontSize} onFontSize={updateFontSize} />
       ) : (
         <CodeEdit key={tab.id + ":" + path} text={text} path={path} phone={app.phone} onEdit={(t) => f.setDraft(t)} />
       )}

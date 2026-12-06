@@ -811,6 +811,18 @@ ACTIONS := [?]Action {
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_find"}, true
 	}, prepare = proc() {if !atlas_page_shown() {if e := tab_editor(); e != nil do e.bar = .Find}}},
+	// terminal search and OSC 133 prompt jumping (term_search.odin): ⌘F opens the find bar on a
+	// terminal/agent tab (same shortcut as Find in file); ⇧⌘↑ / ⇧⌘↓ jump between shell prompts.
+	{id = "term_find", label = "Find in terminal", make = proc() -> (core.Command, bool) {
+		if term_search_target() == nil do return nil, false
+		return core.Set_Focus{"term_find"}, true
+	}, prepare = proc() {term_search_prepare(term_search_target())}},
+	{id = "term_prev_prompt", label = "Previous prompt", keys = "⇧⌘↑", make = proc() -> (core.Command, bool) {
+		return nil, term_search_target() != nil
+	}, ui = proc() {term_jump_prompt(term_search_target(), -1)}},
+	{id = "term_next_prompt", label = "Next prompt", keys = "⇧⌘↓", make = proc() -> (core.Command, bool) {
+		return nil, term_search_target() != nil
+	}, ui = proc() {term_jump_prompt(term_search_target(), 1)}},
 	{id = "goto_line", label = "Go to line…", keys = "⌘L", make = proc() -> (core.Command, bool) {
 		if atlas_page_shown() do return nil, false
 		e := tab_editor()

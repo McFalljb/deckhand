@@ -4817,6 +4817,7 @@ atlas_page_layout :: proc() {
 							}
 						}
 					}
+					atlas_term_search_bar_layout()
 				}
 			}
 		} else if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse {

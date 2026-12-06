@@ -550,6 +550,8 @@ export interface AntigravityOptions {
 	spawnImpl?: Parameters<typeof AgySession.open>[0]["spawnImpl"];
 	cancelWaitMs?: number;
 	compactTimeoutMs?: number;
+	/** Override post-tool settle window before mid-turn auto-compaction cancels (tests); defaults to MID_TURN_SETTLE_MS. */
+	midTurnSettleMs?: number;
 	/** Override agy shutdown wait/grace durations (tests); defaults to CLOSE_STDIN_WAIT_MS / CLOSE_TERM_GRACE_MS. */
 	closeTimes?: CloseTimes;
 	/** Idle duration in ms before closing an idle agy process to reclaim RAM (defaults to DEFAULT_IDLE_TIMEOUT_MS; 0 disables). */
@@ -609,6 +611,8 @@ interface ActiveTurn {
 	flushTimer?: NodeJS.Timeout;
 	aborted: boolean;
 	compacting?: boolean;
+	/** True once a mid-turn auto-compaction cancel has been issued on the current leg. */
+	midTurnCancelling?: boolean;
 	/** Enqueues a bridged MCP tool call on this active turn and schedules flushing it to pi. */
 	enqueue: (call: ParkedCall) => void;
 	/** Aborts the turn: cancels agy, settles any parked MCP promises with error, wakes the turn loop. */
@@ -1333,12 +1337,26 @@ export function createAntigravity(o: AntigravityOptions) {
 		let resolveDone!: () => void;
 		const done = new Promise<void>((r) => (resolveDone = r));
 
+		let midTurnSettleTimer: NodeJS.Timeout | undefined;
+		const clearMidTurnSettle = () => {
+			if (midTurnSettleTimer) {
+				clearTimeout(midTurnSettleTimer);
+				midTurnSettleTimer = undefined;
+			}
+		};
+
 		const activeTurn: ActiveTurn = {
 			answer,
 			parked: new Map(),
 			queued: [],
 			aborted: false,
+			midTurnCancelling: false,
 			enqueue(call) {
+				clearMidTurnSettle();
+				if (activeTurn.midTurnCancelling) {
+					call.resolve({ content: [{ type: "text", text: "Antigravity turn cancelled for auto-compaction" }], isError: true });
+					return;
+				}
 				activeTurn.parked.set(call.id, call);
 				activeTurn.queued.push(call);
 				scheduleFlush();
@@ -1452,6 +1470,7 @@ export function createAntigravity(o: AntigravityOptions) {
 							(name, args) => {
 								const turn = st!.activeTurn;
 								if (!turn || turn.aborted || turn.compacting) return Promise.resolve({ content: [{ type: "text", text: "No active pi turn" }], isError: true });
+								if (turn.midTurnCancelling) return Promise.resolve({ content: [{ type: "text", text: "Antigravity turn cancelled for auto-compaction" }], isError: true });
 								const id = `agy_mcp_${++st!.toolCallSeq}`;
 								if (st!.activeTools?.has(name)) {
 									return new Promise<McpCallResult>((resolve) => turn.enqueue({ id, name, args, resolve }));
@@ -1584,15 +1603,8 @@ export function createAntigravity(o: AntigravityOptions) {
 			let legId = 0;
 			let legActive = false;
 			let midTurnCompactRequested = false;
-			let midTurnSettleTimer: NodeJS.Timeout | undefined;
 			let midTurnCancelTimer: NodeJS.Timeout | undefined;
 			let resolveMidTurnTimeout: ((v: typeof GONE) => void) | undefined;
-			const clearMidTurnSettle = () => {
-				if (midTurnSettleTimer) {
-					clearTimeout(midTurnSettleTimer);
-					midTurnSettleTimer = undefined;
-				}
-			};
 			const markModelStep = () => {
 				clearMidTurnSettle();
 				if (toolFinishedSinceStep) {
@@ -1618,11 +1630,26 @@ export function createAntigravity(o: AntigravityOptions) {
 			const triggerMidTurnCompact = (expectedLeg: number) => {
 				if (expectedLeg !== legId || !shouldMidTurnCompact()) return;
 				midTurnCompactRequested = true;
+				activeTurn.midTurnCancelling = true;
 				midTurnCancelTimer = setTimeout(() => {
 					midTurnCancelTimer = undefined;
 					resolveMidTurnTimeout?.(GONE);
 				}, o.cancelWaitMs ?? CANCEL_WAIT_MS);
 				agy.cancel();
+			};
+			const scheduleMidTurnCompact = () => {
+				if (!legActive || titles.size > 0 || !toolFinishedSinceStep) return;
+				// Defer via microtask + brief settle window so same-chunk or back-to-back pipe
+				// writes (next tool_call, final text answer, or end_turn) are observed first.
+				const expectedLeg = legId;
+				clearMidTurnSettle();
+				queueMicrotask(() => {
+					if (expectedLeg !== legId || !shouldMidTurnCompact()) return;
+					midTurnSettleTimer = setTimeout(() => {
+						midTurnSettleTimer = undefined;
+						triggerMidTurnCompact(expectedLeg);
+					}, o.midTurnSettleMs ?? MID_TURN_SETTLE_MS);
+				});
 			};
 			if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 			st.sink = {
@@ -1641,6 +1668,7 @@ export function createAntigravity(o: AntigravityOptions) {
 							if (hasUsage && agy.contextUsed !== undefined) {
 								const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
 								if (threshold !== undefined && agy.contextUsed <= threshold) st!.compactHighWater = undefined;
+								else if (shouldMidTurnCompact()) scheduleMidTurnCompact();
 							}
 							break;
 						}
@@ -1693,19 +1721,7 @@ export function createAntigravity(o: AntigravityOptions) {
 								refusedCallIds.delete(id);
 								bridgedCallIds.delete(id);
 								if (question?.id === id) question = undefined;
-								if (titles.size === 0 && legActive) {
-									// Defer via microtask + brief settle window so same-chunk or back-to-back pipe
-									// writes (next tool_call, final text answer, or end_turn) are observed first.
-									const expectedLeg = legId;
-									clearMidTurnSettle();
-									queueMicrotask(() => {
-										if (expectedLeg !== legId || !shouldMidTurnCompact()) return;
-										midTurnSettleTimer = setTimeout(() => {
-											midTurnSettleTimer = undefined;
-											triggerMidTurnCompact(expectedLeg);
-										}, MID_TURN_SETTLE_MS);
-									});
-								}
+								if (titles.size === 0 && legActive) scheduleMidTurnCompact();
 							}
 							break;
 						}
@@ -1748,6 +1764,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				refused = undefined;
 				question = undefined;
 				midTurnCompactRequested = false;
+				activeTurn.midTurnCancelling = false;
 				legId++;
 				if (follow) {
 					inferenceRounds++;
@@ -1846,6 +1863,11 @@ export function createAntigravity(o: AntigravityOptions) {
 				// Mid-turn auto-compaction: we cancelled cleanly at a post-tool boundary because context
 				// crossed the configured threshold; run /compact and continue the task on the next leg.
 				if (midTurnCompactRequested && response?.stopReason === "cancelled" && !refused && !activeTurn.aborted && !activeTurn.legSignal?.aborted && !st.closed) {
+					if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) {
+						// A bridged MCP call raced and parked/detached pi's Answer leg before cancel settled:
+						// never run /compact or send a continuation on a detached answer.
+						return finishCurrent("error", "Antigravity cancelled the turn", false, turnUsage());
+					}
 					midTurnCompacts++;
 					titles.clear();
 					refusedCallIds.clear();

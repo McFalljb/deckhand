@@ -1294,7 +1294,7 @@ test("mid-turn auto-compaction triggers at post-tool boundary, restores sink, co
 test("mid-turn auto-compaction waits for parallel tools to finish and never interrupts a text-only final answer", async () => {
 	// 1. Parallel tools: waits until BOTH finish before cancelling.
 	{
-		const r = rig({}, { compactionThreshold: () => 400_000 });
+		const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 		try {
 			const { msg } = await r.turn("midturn:parallel");
 			assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1309,7 +1309,7 @@ test("mid-turn auto-compaction waits for parallel tools to finish and never inte
 	}
 	// 2. Text-only final answer over threshold with no tool calls: never cancelled mid-turn; compacts at end_turn.
 	{
-		const r = rig({}, { compactionThreshold: () => 400_000 });
+		const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 		try {
 			const { msg } = await r.turn("midturn:text-only");
 			assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1329,6 +1329,7 @@ test("mid-turn auto-compaction respects user abort during compaction and during 
 		const ac = new AbortController();
 		const r = rig({ FAKE_AGY_COMPACT: "slow" }, {
 			compactionThreshold: () => 400_000,
+			midTurnSettleMs: 5,
 			compactTimeoutMs: 500,
 			cancelWaitMs: 200,
 			status: (t: string) => {
@@ -1347,31 +1348,34 @@ test("mid-turn auto-compaction respects user abort during compaction and during 
 	// 2. User aborts while waiting for mid-turn cancel to settle.
 	{
 		const ac = new AbortController();
-		let aborted = false;
 		const r = rig({}, {
 			compactionThreshold: () => 400_000,
+			midTurnSettleMs: 5,
 			cancelWaitMs: 500,
-			status: (t: string) => {
-				if (!aborted && t === "Antigravity: Read slowcancel.ts") {
-					aborted = true;
-					setTimeout(() => ac.abort(), 40);
-				}
-			},
 		});
+		let poll: ReturnType<typeof setInterval> | undefined;
 		try {
+			poll = setInterval(() => {
+				if (r.f.read().some((m) => m.midturnEvent === "slow_cancel_received")) {
+					clearInterval(poll);
+					poll = undefined;
+					ac.abort();
+				}
+			}, 5);
 			const { msg } = await r.turn("midturn:slow-cancel", { options: { signal: ac.signal }, keep: false });
 			assert.equal(msg.stopReason, "aborted", "user abort during cancel wait must abort turn");
 			assert.equal(compactPrompts(r.f).length, 0, "must NEVER run /compact after user abort");
 			assert.equal(r.prompts().length, 1, "must NEVER send continuation prompt after user abort");
 			assert.ok(r.f.read().some((m) => m.midturnEvent === "slow_cancel_received"), "mid-turn cancel was actually in flight when user aborted");
 		} finally {
+			if (poll) clearInterval(poll);
 			await r.ag.closeAll();
 		}
 	}
 });
 
 test("mid-turn auto-compaction handles race where agy returns end_turn before cancel takes effect", async () => {
-	const r = rig({}, { compactionThreshold: () => 400_000, cancelWaitMs: 500 });
+	const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5, cancelWaitMs: 500 });
 	try {
 		const { msg } = await r.turn("midturn:race-end-turn");
 		assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1388,7 +1392,7 @@ test("mid-turn auto-compaction handles race where agy returns end_turn before ca
 test("mid-turn auto-compaction respects compactHighWater cooldown and MID_TURN_COMPACTS_MAX cap", async () => {
 	// 1. After noop /compact, compactHighWater prevents immediate re-trigger on <20k growth and still completes turn.
 	{
-		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000 });
+		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 		try {
 			const { msg } = await r.turn("midturn:loop-noop");
 			assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1402,7 +1406,7 @@ test("mid-turn auto-compaction respects compactHighWater cooldown and MID_TURN_C
 	}
 	// 2. Even if occupancy grows >20k every leg while /compact stays noop, MID_TURN_COMPACTS_MAX caps mid-turn loops.
 	{
-		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000 });
+		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 		try {
 			const { msg } = await r.turn("midturn:loop-max");
 			assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1415,7 +1419,7 @@ test("mid-turn auto-compaction respects compactHighWater cooldown and MID_TURN_C
 });
 
 test("mid-turn auto-compaction clears compactHighWater when occupancy drops below threshold so a second compaction can fire later in the same turn", async () => {
-	const r = rig({ FAKE_AGY_COMPACT: "summarizer" }, { compactionThreshold: () => 400_000 });
+	const r = rig({ FAKE_AGY_COMPACT: "summarizer" }, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 	try {
 		const { msg } = await r.turn("midturn:two-compacts");
 		assert.equal(msg.stopReason, "stop", msg.errorMessage);
@@ -1425,6 +1429,115 @@ test("mid-turn auto-compaction clears compactHighWater when occupancy drops belo
 		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 2);
 		const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
 		assert.deepEqual(events, [], "must not cancel early while at 120k");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction drops session and errors cleanly when cancel watchdog times out", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5, cancelWaitMs: 80 });
+	try {
+		const { msg } = await r.turn("midturn:stubborn-cancel", { keep: false });
+		assert.equal(msg.stopReason, "error");
+		assert.match(msg.errorMessage ?? "", /mid-turn compaction cancel/i);
+		assert.equal(compactPrompts(r.f).length, 0);
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 1);
+		assert.equal(r.ag.sessions.get("pi-1")?.agy, undefined, "stubborn session must be dropped after cancel watchdog timeout");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction blocks cancel while a permission approval is pending", async () => {
+	let confirmCalls = 0;
+	const r = rig({}, {
+		compactionThreshold: () => 400_000,
+		midTurnSettleMs: 5,
+		approvals: () => ({
+			cwd: process.cwd(),
+			hasUI: true,
+			readonly: false,
+			mode: "ask" as const,
+			ui: {
+				confirm: async () => {
+					confirmCalls++;
+					// Hold approval open well past midTurnSettleMs (5ms) while titles.size === 0.
+					await new Promise((resolve) => setTimeout(resolve, 60));
+					return true;
+				},
+			},
+		}),
+	});
+	try {
+		const { msg } = await r.turn("midturn:approval");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.equal(confirmCalls, 1);
+		assert.equal(textOfMsg(msg), "approval-continued");
+		assert.equal(msg.usage.totalTokens, 70_000);
+		const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
+		assert.deepEqual(events, ["approval_resolved", "cancelled_after_approval"], "must never cancel while approval is open");
+		assert.equal(compactPrompts(r.f).length, 1);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction blocks cancel while bridged MCP call is parked and rejects late MCP calls racing cancel", async () => {
+	const sys = { ...SYS, toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
+	// 1. Parked bridged MCP call blocks mid-turn cancel even when another tool finishes with titles.size === 0.
+	{
+		const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+		try {
+			const messages = [sys, user("midturn:mcp-parked")];
+			const opts = { sessionId: "pi-mcp-parked" };
+			const first = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
+			assert.equal(first.msg.stopReason, "toolUse", first.msg.errorMessage);
+			// Wait well past midTurnSettleMs while aux_1 completes and desk_state remains parked.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 0, "must not cancel while bridged MCP call is parked");
+			const { id, name } = first.msg.content.find((b: any) => b.type === "toolCall");
+			const result = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "desk ready" }], timestamp: clock++ };
+			const last = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...messages, first.msg, result] }, opts));
+			assert.equal(last.msg.stopReason, "stop", last.msg.errorMessage);
+			assert.equal(textOfMsg(last.msg), "mcp-parked-continued");
+			assert.equal(last.msg.usage.totalTokens, 65_000);
+			const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
+			assert.deepEqual(events, ["mcp_resolved", "cancelled_after_mcp"]);
+			assert.equal(compactPrompts(r.f).length, 1);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+	// 2. Late bridged MCP call arriving after midTurnCompactRequested is rejected cleanly without detaching Answer.
+	{
+		const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+		try {
+			const messages = [sys, user("midturn:mcp-late-race")];
+			const opts = { sessionId: "pi-mcp-late" };
+			const done = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
+			assert.equal(done.msg.stopReason, "stop", done.msg.errorMessage ?? `expected stop, got ${done.msg.stopReason}`);
+			assert.equal(textOfMsg(done.msg), "late-race-continued");
+			assert.equal(done.msg.usage.totalTokens, 55_000);
+			const lateRes = r.f.read().find((m) => m.midturnEvent === "late_mcp_result");
+			assert.ok(lateRes, "late MCP call ran during cancel settlement");
+			assert.equal(lateRes.isError, true, "late bridged MCP call must be rejected with isError");
+			assert.match(lateRes.text, /cancelled for auto-compaction/i);
+			assert.equal(compactPrompts(r.f).length, 1);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("mid-turn auto-compaction also triggers when usage_update crosses threshold right after tool_call_update completes", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+	try {
+		const { msg } = await r.turn("midturn:usage-after-tool");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.equal(textOfMsg(msg), "usage-after-tool-continued");
+		assert.equal(msg.usage.totalTokens, 50_000);
+		assert.equal(compactPrompts(r.f).length, 1);
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 1);
 	} finally {
 		await r.ag.closeAll();
 	}

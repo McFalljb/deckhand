@@ -50,7 +50,7 @@ export interface StatusStepInfo {
 }
 export interface StatusInfo {
 	mode?: string; outputFile?: string; sessionFile?: string;
-	totalTokens?: StatusTokens; steps?: StatusStepInfo[];
+	contextLimit?: number; totalTokens?: StatusTokens; steps?: StatusStepInfo[];
 }
 export interface SubagentCardTarget {
 	rowId: string; runId: string; isMultiStep: boolean; live: boolean;
@@ -74,6 +74,7 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 		mode: optStr(raw.mode),
 		outputFile: optStr(raw.outputFile),
 		sessionFile: optStr(raw.sessionFile),
+		contextLimit: posInt(raw.contextLimit),
 		totalTokens: parseTokens(raw.totalTokens),
 	};
 	if (Array.isArray(raw.steps)) {
@@ -197,7 +198,14 @@ export class SubagentStatusCache {
 		let cacheMtime = st.mtimeMs;
 		let cacheSize = st.size;
 		try {
-			fd = fs.openSync(checked.path, "r");
+			const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+			try {
+				fd = fs.openSync(checked.path, openFlags);
+			} catch (e: unknown) {
+				const code = (e as { code?: unknown } | undefined)?.code;
+				if (code === "EINVAL" || code === "ERR_INVALID_ARG_TYPE") fd = fs.openSync(checked.path, "r");
+				else throw e;
+			}
 			const fst = fs.fstatSync(fd);
 			if (fst.isFile() && fst.size > 0) {
 				cacheMtime = fst.mtimeMs;
@@ -231,7 +239,15 @@ export class SubagentStatusCache {
 
 	private withSessionOccupancy(info: StatusInfo, liveSessions: Set<string>): StatusInfo {
 		const steps = info.steps;
-		if (!steps?.length) return info;
+		if (!steps?.length) {
+			if (!info.sessionFile || !info.totalTokens) return info;
+			liveSessions.add(info.sessionFile);
+			const usage = this.readSessionUsage(info.sessionFile);
+			if (!usage) return info;
+			const overLimit = info.totalTokens.window !== undefined && info.contextLimit !== undefined && info.totalTokens.window > info.contextLimit;
+			if (!usage.isAgy && !(overLimit && usage.totalTokens < info.totalTokens.window!)) return info;
+			return { ...info, totalTokens: { ...info.totalTokens, window: usage.totalTokens } };
+		}
 		const isSingle = steps.length === 1;
 		let changed = false;
 		let singleOverride: number | undefined;

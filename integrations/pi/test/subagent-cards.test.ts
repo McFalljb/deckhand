@@ -731,6 +731,15 @@ test("SubagentStatusCache: overrides Antigravity cumulative window with sessionF
 		const wfStatuses = cache.sync(["run-wf-agy"]);
 		assert.equal(wfStatuses.get("run-wf-agy")?.steps?.[0]?.tokens?.window, 114_797);
 		assert.equal(wfStatuses.get("run-wf-agy")?.steps?.[1]?.tokens?.window, 80_000);
+
+		// Step-less top-level status.json with sessionFile + totalTokens still overrides totalTokens.window for Antigravity.
+		writeRunStatus(asyncRoot, "run-stepless", {
+			mode: "single",
+			sessionFile: sessOver,
+			totalTokens: { window: 2_656_745, total: 2_700_000 },
+		});
+		const steplessStatuses = cache.sync(["run-stepless"]);
+		assert.equal(steplessStatuses.get("run-stepless")?.totalTokens?.window, 114_797);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

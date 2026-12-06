@@ -435,6 +435,38 @@ function serve() {
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parallel-continued" } });
 			return end("end_turn", { inputTokens: 150, outputTokens: 15, cachedReadTokens: 25 });
 		}
+		if (s.midturnStage === "after-approval") {
+			s.midturnStage = undefined;
+			s.used = 70_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "approval-continued" } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
+		if (s.midturnStage === "after-mcp-parked") {
+			s.midturnStage = undefined;
+			s.used = 65_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "mcp-parked-continued" } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
+		if (s.midturnStage === "after-late-race") {
+			s.midturnStage = undefined;
+			s.used = 55_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-race-continued" } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
+		if (s.midturnStage === "after-usage-after-tool") {
+			s.midturnStage = undefined;
+			s.used = 50_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "usage-after-tool-continued" } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
 		if (s.midturnStage === "noop-leg2") {
 			s.midturnStage = undefined;
 			s.used = 425_000;
@@ -450,7 +482,7 @@ function serve() {
 			turn.timer = setTimeout(() => {
 				update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "noop-finished" } });
 				end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
-			}, 70);
+			}, 50);
 			return;
 		}
 		if (s.midturnStage === "loop-max") {
@@ -468,11 +500,13 @@ function serve() {
 				}
 				end(reason);
 			};
+			// Legs 1..5 expect mid-turn cancel (generous 5s safety timeout); leg 6 expects NO cancel (50ms window).
+			const waitMs = (s.midturnCount ?? 0) < 6 ? 5000 : 50;
 			turn.timer = setTimeout(() => {
 				s.midturnStage = undefined;
 				update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `max-reached:${s.midturnCount ?? 0}` } });
 				end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
-			}, 70);
+			}, waitMs);
 			return;
 		}
 		if (s.midturnStage === "two-leg2") {
@@ -500,7 +534,7 @@ function serve() {
 					s.midturnStage = undefined;
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "two-missed-second-compact" } });
 					end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
-				}, 80);
+				}, 5000);
 			}, 40);
 			return;
 		}
@@ -531,7 +565,7 @@ function serve() {
 					update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "uncompacted-finish" } });
 					end("end_turn", { inputTokens: 900, outputTokens: 90, cachedReadTokens: 500 });
-				}, 80);
+				}, 5000);
 				return;
 			}
 			if (sc === "parallel") {
@@ -558,7 +592,7 @@ function serve() {
 					turn.timer = setTimeout(() => {
 						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "parallel-no-compact" } });
 						end("end_turn");
-					}, 80);
+					}, 5000);
 				}, 50);
 				return;
 			}
@@ -581,14 +615,20 @@ function serve() {
 			if (sc === "race-end-turn") {
 				s.used = 420_000;
 				s.size = 1_000_000;
-				turn.stubborn = true; // simulates agy committing end_turn before cancel takes effect
 				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
 				update(sid, { sessionUpdate: "tool_call", toolCallId: "race_1", title: "Read race.ts", kind: "read", status: "in_progress" });
 				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "race_1", status: "completed" });
-				turn.timer = setTimeout(() => {
+				// Deterministic race: as soon as session/cancel arrives, answer end_turn instead of cancelled
+				// (simulating agy having already committed its final end_turn before seeing session/cancel).
+				turn.end = () => {
+					clearTimeout(turn.timer);
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "raced-final-answer" } });
 					end("end_turn");
-				}, 40);
+				};
+				turn.timer = setTimeout(() => {
+					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "race-timed-out" } });
+					end("end_turn");
+				}, 5000);
 				return;
 			}
 			if (sc === "loop-noop") {
@@ -605,7 +645,7 @@ function serve() {
 				turn.timer = setTimeout(() => {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "noop-no-compact" } });
 					end("end_turn");
-				}, 80);
+				}, 5000);
 				return;
 			}
 			if (sc === "loop-max") {
@@ -627,7 +667,7 @@ function serve() {
 				turn.timer = setTimeout(() => {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "max-no-compact" } });
 					end("end_turn");
-				}, 80);
+				}, 5000);
 				return;
 			}
 			if (sc === "two-compacts") {
@@ -644,7 +684,7 @@ function serve() {
 				turn.timer = setTimeout(() => {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "two-no-compact" } });
 					end("end_turn");
-				}, 80);
+				}, 5000);
 				return;
 			}
 			if (sc === "slow-cancel") {
@@ -660,7 +700,7 @@ function serve() {
 						if (cancelScheduled) return;
 						cancelScheduled = true;
 						log({ midturnEvent: "slow_cancel_received" });
-						turn.timer = setTimeout(() => end("cancelled"), 120);
+						turn.timer = setTimeout(() => end("cancelled"), 250);
 						return;
 					}
 					end(reason);
@@ -668,7 +708,138 @@ function serve() {
 				turn.timer = setTimeout(() => {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "slow-cancel-finished" } });
 					end("end_turn");
-				}, 250);
+				}, 5000);
+				return;
+			}
+			if (sc === "stubborn-cancel") {
+				s.used = 420_000;
+				s.size = 1_000_000;
+				turn.stubborn = true;
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "st_1", title: "Read stubborn.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "st_1", status: "completed" });
+				turn.timer = setTimeout(() => end("end_turn"), 10_000);
+				return;
+			}
+			if (sc === "approval") {
+				s.used = 420_000;
+				s.size = 1_000_000;
+				let approved = false;
+				const opts = [
+					{ optionId: "once", name: "Allow", kind: "allow_once" },
+					{ optionId: "deny", name: "Deny", kind: "reject_once" },
+				];
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				// Open a permission request WITHOUT adding its id to titles, then finish a separate tool
+				// so titles.size === 0 while pendingApprovals === 1.
+				const permPromise = ask("session/request_permission", {
+					sessionId: sid,
+					toolCall: { toolCallId: "ap_perm", title: "run_command", kind: "execute", status: "pending", rawInput: { CommandLine: "echo hi", Cwd: process.cwd() } },
+					options: opts,
+				});
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "ap_1", title: "Read ap1.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "ap_1", status: "completed" });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: approved ? "cancelled_after_approval" : "cancelled_during_approval" });
+						if (approved) s.midturnStage = "after-approval";
+					}
+					end(reason);
+				};
+				void permPromise.then(() => {
+					if (turn.cancelled) return;
+					approved = true;
+					log({ midturnEvent: "approval_resolved" });
+					update(sid, { sessionUpdate: "tool_call", toolCallId: "ap_2", title: "Read ap2.ts", kind: "read", status: "in_progress" });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId: "ap_2", status: "completed" });
+					turn.timer = setTimeout(() => {
+						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "approval-no-compact" } });
+						end("end_turn");
+					}, 5000);
+				});
+				return;
+			}
+			if (sc === "mcp-parked") {
+				const client = [...s.mcpClients.values()][0];
+				s.used = 420_000;
+				s.size = 1_000_000;
+				let mcpDone = false;
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: mcpDone ? "cancelled_after_mcp" : "cancelled_while_mcp_parked" });
+						if (mcpDone) s.midturnStage = "after-mcp-parked";
+					}
+					end(reason);
+				};
+				const mcpCall = client.req("tools/call", { name: "desk_state", arguments: {} });
+				// Complete a non-MCP tool while desk_state is parked so titles.size === 0 during park.
+				setTimeout(() => {
+					if (turn.cancelled || mcpDone) return;
+					update(sid, { sessionUpdate: "tool_call", toolCallId: "aux_1", title: "Read aux.ts", kind: "read", status: "in_progress" });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId: "aux_1", status: "completed" });
+				}, 15);
+				void mcpCall.then(() => {
+					if (turn.cancelled) return;
+					mcpDone = true;
+					log({ midturnEvent: "mcp_resolved" });
+					update(sid, { sessionUpdate: "tool_call", toolCallId: "post_mcp", title: "Read post.ts", kind: "read", status: "in_progress" });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId: "post_mcp", status: "completed" });
+					turn.timer = setTimeout(() => {
+						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "mcp-parked-no-compact" } });
+						end("end_turn");
+					}, 5000);
+				});
+				return;
+			}
+			if (sc === "mcp-late-race") {
+				const client = [...s.mcpClients.values()][0];
+				s.used = 420_000;
+				s.size = 1_000_000;
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "lr_1", title: "Read late.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "lr_1", status: "completed" });
+				let handlingCancel = false;
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						if (handlingCancel) return;
+						handlingCancel = true;
+						void client.req("tools/call", { name: "desk_state", arguments: {} }).then((res) => {
+							const txt = (res?.content ?? []).filter((b) => b.type === "text").map((b) => b.text).join("|");
+							log({ midturnEvent: "late_mcp_result", isError: res?.isError === true, text: txt });
+							s.midturnStage = "after-late-race";
+							end("cancelled");
+						});
+						return;
+					}
+					end(reason);
+				};
+				turn.timer = setTimeout(() => {
+					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-race-no-compact" } });
+					end("end_turn");
+				}, 5000);
+				return;
+			}
+			if (sc === "usage-after-tool") {
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "uat_1", title: "Read uat.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "uat_1", status: "completed" });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") s.midturnStage = "after-usage-after-tool";
+					end(reason);
+				};
+				turn.timer = setTimeout(() => {
+					s.used = 420_000;
+					s.size = 1_000_000;
+					update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+					turn.timer = setTimeout(() => {
+						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "usage-after-tool-no-compact" } });
+						end("end_turn");
+					}, 5000);
+				}, 20);
 				return;
 			}
 		}

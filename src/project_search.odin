@@ -175,7 +175,6 @@ project_search_open :: proc() {
 		deck.on = false
 		settings_page_off()
 		usage_page_off()
-		if state.home_open do ui_do(core.Set_Home{open = false})
 		if core.cur_view() != nil do ui_run(core.Show_No_Session{})
 		psearch.on = true
 	}
@@ -1105,7 +1104,7 @@ project_search_event :: proc(e: ^sapp.Event) -> bool {
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT) != 0 do return false
 		return project_search_key(e)
 	case .MOUSE_SCROLL:
-		if !inside(clay.ID("psearch"), e.mouse_x, e.mouse_y) || atlas_page_shown() do return false
+		if !inside(clay.ID("psearch"), e.mouse_x, e.mouse_y) do return false
 		chrome_scroll_event(e)
 		app.redraw = true
 		return true

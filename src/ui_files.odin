@@ -1220,7 +1220,7 @@ files_error_row :: proc(slot: int) -> (core.Files_Row, bool) {
 // The session files open in: the one on screen (0 = the command's default).
 @(private = "file")
 files_session :: proc() -> u64 {
-	if cs := core.cur(); cs != nil && !cs.home do return cs.id
+	if cs := core.cur(); cs != nil do return cs.id
 	return 0
 }
 

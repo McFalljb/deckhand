@@ -183,7 +183,7 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	// 1. Instruction adopt preview: non-blocking dispatch, no parse error toast while pending,
@@ -316,7 +316,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	// 1. Instruction adopt confirm: non-blocking, guards double-submit, refreshes ONLY after reply.
@@ -564,7 +564,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	// 1. Confirm error keeps banner open and toasts the error.
@@ -751,7 +751,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	append(&small_projs, core.Project{id = 9012, group = .Projects, name = "focused-app", cwd = "/fake/workspace/focused-app"})
 	state.projects = small_projs
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
@@ -885,7 +885,7 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	// 1. Parse inventory containing active + archived Deckhand skills and removable dir + symlink + read-only native skills.
@@ -1052,7 +1052,7 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	state.home_open = true
 	state.focus_widget = ""
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 	defer {
 		client.attached = false
@@ -1270,7 +1270,7 @@ atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
 	state.open_sessions = {}
 	state.sidebar.pinned_projects = {}
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer aa_atlas_cleanup()
 
 	_ = virtual.arena_init_growing(&atlas_page.skills_arena)

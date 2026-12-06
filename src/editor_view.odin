@@ -373,7 +373,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		sub = 0
 	}
 	// cursor(s) (and an input method's composition at primary)
-	focused := state.focus_widget == "" && (e.tab_id == 0 ? (atlas_page_shown() && atlas_active_file() != nil && atlas_active_file().ed == e) : core.tab_focused(e.tab_id)) // no field (the agent's included) has the keyboard, and its pane/Atlas tab has (panes.odin)
+	focused := state.focus_widget == "" && core.tab_focused(e.tab_id) // no field has the keyboard, and its pane has (panes.odin)
 	caret_col := focused ? core.term_colors().cursor : th.text_muted
 	caret_w := max(px(CARET_W), 1)
 	if !e.readonly {
@@ -526,10 +526,9 @@ editors_frame_begin :: proc() {
 	for _, e in editors do e.area_drawn = false
 }
 
-// The point is over editor e's text, in its pane (panes.odin), not under the drawer or the palette.
+// The point is over editor e's text, in its pane (panes.odin), not under the palette.
 editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	if e == nil || !e.area_drawn do return false
-	if atlas_page_shown() do return false
 	if palette_is_open() do return false
 	s := core.cur()
 	p := core.pane_of_tab(s, e.tab_id)
@@ -537,68 +536,40 @@ editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	return pane_inside(p, pid(p, "terminal"), mx, my)
 }
 
-// Clay id for editor bar/toolbar elements: Atlas embedded editors (tab_id == 0)
-// live outside pane_layout so they use un-slotted clay.ID directly.
 @(private = "file")
 ed_cid :: proc(e: ^Editor, name: string, i: u32 = 0) -> clay.ElementId {
-	if e != nil && e.tab_id == 0 do return clay.ID(name, i)
 	return cid(name, i)
 }
 
 editor_save_for :: proc(e: ^Editor) {
-	if e == nil do return
-	if e.tab_id != 0 {
-		ui_do(core.Save_File{e.tab_id})
-		return
-	}
-	atlas_file_save_editor(e)
+	if e == nil || e.tab_id == 0 do return
+	ui_do(core.Save_File{e.tab_id})
 }
 
 editor_reload_for :: proc(e: ^Editor) {
-	if e == nil do return
-	if e.tab_id != 0 {
-		ui_do(core.Reload_File{tab_id = e.tab_id})
-		return
-	}
-	if e.view != .File || e.refused != "" do return
-	if e.disk_changed && (e.disk_text != "" || e.disk_refused != "") {
-		editor_take_disk(e)
-	} else {
-		editor_reopen(e)
-	}
-	if e.refused == "" do e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0
-	if ft := atlas_file_for_editor(e); ft != nil {
-		ft.confirm_close = false
-		if e.refused != "" do ft.md_preview = false
-	}
-	app.redraw = true
+	if e == nil || e.tab_id == 0 do return
+	ui_do(core.Reload_File{tab_id = e.tab_id})
 }
 
 editor_keep_buffer_for :: proc(e: ^Editor) {
-	if e == nil do return
-	if e.tab_id != 0 {
-		ui_do(core.Keep_Buffer{e.tab_id})
-		return
-	}
-	if !e.disk_changed do return
-	editor_keep_mine(e)
+	if e == nil || e.tab_id == 0 do return
+	ui_do(core.Keep_Buffer{e.tab_id})
 }
 
 // ---- input ----
 
-// Shared input handler for both pane editor tabs and embedded Atlas file tabs.
-@(private = "file")
-editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: clay.ElementId = {}) -> bool {
+// Input for the active editor tab: keys while it has the keyboard, mouse
+// and wheel over it. True if consumed.
+editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	if e == nil do return false
 	#partial switch ev.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
 		if state.focus_widget != "" do return false
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:
-		if palette_is_open() || (!embedded && atlas_page_shown()) do return false
+		if palette_is_open() do return false
 		if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) do return true
-		hit := embedded ? (e.area_drawn && inside(box_id, ev.mouse_x, ev.mouse_y)) : editor_text_hit(e, ev.mouse_x, ev.mouse_y)
-		if !hit do return false
+		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		right := ev.mouse_button == .RIGHT || (ev.mouse_button == .LEFT && ev.modifiers & sapp.MODIFIER_CTRL != 0)
 		if right {
 			// the menu acts on the selection, or where the click was
@@ -612,8 +583,7 @@ editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: c
 		}
 		if ev.mouse_button != .LEFT do return false
 		if e.refused != "" do return true
-		if !embedded && editor_gutter_comment_click(e, ev.mouse_x, ev.mouse_y) do return true
-		if !embedded && state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false}) // as for terminals: a sliding drawer goes away
+		if editor_gutter_comment_click(e, ev.mouse_x, ev.mouse_y) do return true
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
 		if ev.modifiers & sapp.MODIFIER_ALT != 0 && !e.readonly {
@@ -643,8 +613,7 @@ editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: c
 		e.dragging = false
 		return true
 	case .MOUSE_SCROLL:
-		hit := embedded ? (e.area_drawn && inside(box_id, ev.mouse_x, ev.mouse_y)) : editor_text_hit(e, ev.mouse_x, ev.mouse_y)
-		if !hit do return false
+		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		m := e.area
 		dy, dx := ev.scroll_y, ev.scroll_x
 		if ev.modifiers & sapp.MODIFIER_SHIFT != 0 && dx == 0 do dx, dy = dy, 0
@@ -656,26 +625,11 @@ editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: c
 	return false
 }
 
-// Input for the active editor tab: keys while it has the keyboard, mouse
-// and wheel over it. True if consumed.
-editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
-	return editor_event_impl(e, ev, embedded = false)
-}
-
-// Input for an embedded Editor hosted inside another page (e.g. Atlas file tabs).
-editor_event_embedded :: proc(e: ^Editor, box_id: clay.ElementId, ev: ^sapp.Event) -> bool {
-	return editor_event_impl(e, ev, embedded = true, box_id = box_id)
-}
-
 // The metrics keys move by: where e was last drawn; never drawn yet (a key before its first
-// frame), its pane's or Atlas box's rect now.
+// frame), its pane's rect now.
 @(private = "file")
 key_metrics :: proc(e: ^Editor) -> Layout_Metrics {
 	if e.area.lh > 0 do return e.area
-	if e.tab_id == 0 {
-		if _, x, y, w, h, ok := atlas_file_editor_rect(); ok do return metrics(e, x, y, w, h)
-		return metrics(e, 0, 0, max(centre_width(), 400), 400)
-	}
 	r := tab_rect(e.tab_id)
 	return metrics(e, r.x, r.y, r.z, r.w)
 }
@@ -1262,12 +1216,11 @@ editor_takes_cmd_d :: proc() -> bool {
 // Every editor action has a button or a menu row as well as its shortcut;
 // the toolbar's tooltips name the shortcut.
 
-Menu_Editor :: distinct u64 // tab id (0 = active in-Atlas file tab): the right-click menu over its text
+Menu_Editor :: distinct u64 // tab id: the right-click menu over its text
 
 @(private = "file")
 editor_for_menu :: proc(tab_id: u64) -> ^Editor {
 	if tab_id != 0 do return editor_of(tab_id)
-	if atlas_page_shown() do if ft := atlas_active_file(); ft != nil do return ft.ed
 	return nil
 }
 

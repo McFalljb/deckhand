@@ -132,12 +132,11 @@ key_view :: proc() -> ^Term_View {
 	if tab := core.key_tab_view(); tab != nil do return term_view_of(tab.id)
 	return nil
 }
-// Atlas's, in the drawer: attached only while the drawer is open (it still draws while it slides
-// shut, from the view it had).
+// Atlas's Chat terminal view: attached when shown in a pane of the current session.
 agent_view :: proc() -> ^Term_View {
 	tab := core.home_tab()
 	if tab == nil do return nil
-	return state.home_open ? term_view_of(tab.id) : term_view_peek(tab.id)
+	return core.session_tab_shown(core.cur_view(), tab.id) ? term_view_of(tab.id) : term_view_peek(tab.id)
 }
 pane_view :: proc(p: ^core.Pane) -> ^Term_View {
 	if tab := core.pane_tab(core.cur_view(), p); tab != nil do return term_view_of(tab.id)
@@ -196,10 +195,9 @@ term_fits_forget :: proc() {for _, &f in term_fits do f.cols = 0}
 // snapshot's history decodes a little; a new look's colours reach every copy.
 term_views_tick :: proc() {
 	now := time.tick_now()
-	home := core.home_tab()
 	gone := make([dynamic]^Term_View, context.temp_allocator)
 	for id, v in term_views {
-		on := core.session_tab_shown(core.cur_view(), id) || (home != nil && id == home.id && state.home_open) || (id == core.harness_run.term_id && setup_open()) || (peek_is_open() && id == peek.tab)
+		on := core.session_tab_shown(core.cur_view(), id) || (id == core.harness_run.term_id && setup_open()) || (peek_is_open() && id == peek.tab)
 		if on do v.shown = now
 		// a snapshot that does not decode: attached again once a second, never every frame (the
 		// core encodes each one anew)

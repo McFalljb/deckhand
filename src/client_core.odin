@@ -816,7 +816,7 @@ client_live_mirror :: proc(at: time.Tick = {}) {
 		live_watch_roots_has = true
 	} else if roots_sig != live_watch_roots_sig {
 		live_watch_roots_sig = roots_sig
-		if len(editors) > 0 || len(atlas_page.file_tabs) > 0 do roots_changed = true
+		if len(editors) > 0 do roots_changed = true
 	}
 	if watch_changed || roots_changed || watch_retry_due(at) do watch_sync(at)
 }

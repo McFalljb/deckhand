@@ -188,7 +188,7 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer {
 		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
 		if atlas_page.inst_arena_init do virtual.arena_destroy(&atlas_page.inst_arena)
@@ -375,7 +375,7 @@ atlas_skills_force_refresh_abandon_and_link_lost :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer {
 		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
 		delete(atlas_page.skills_load.req_id, heap)
@@ -465,7 +465,7 @@ atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer {
 		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
 		delete(atlas_page.skills_load.req_id, heap)
@@ -712,7 +712,7 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Browse}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
 
 	// Dispatch overview, proposals, rejections, mods, memory browse, memory search without blocking.
@@ -857,9 +857,30 @@ atlas_overview_sync_in_flight_guard :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
+	hs := core.Open_Session{id = 9001, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 9010, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	hs.active_tab = 9010
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home = 9001
+	state.current_session = 9001
 	state.home_open = true
-	atlas_page = {tab = .Chat, prev_tab = .Chat, active_file = -1, inbox_expanded = -1}
-	defer test_atlas_page_cleanup()
+	atlas_page = {tab = .Chat, inbox_expanded = -1}
+	defer {
+		test_atlas_page_cleanup()
+		if len(state.open_sessions) > 0 {
+			for &s in state.open_sessions {
+				delete(s.tabs)
+				delete(s.panes)
+				delete(s.nodes)
+				delete(s.pane_mru)
+			}
+			clear(&state.open_sessions)
+		}
+		state.home = 0
+		state.current_session = 0
+		state.home_open = false
+	}
 
 	// Simulate 4 layout frames before the first overview reply arrives.
 	t0 := time.tick_now()
@@ -943,7 +964,7 @@ atlas_memory_search_supersede_both_orders :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Search}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
 
 	// Order 1: A in flight, B issued, replies arrive A then B -> rows are B's.
@@ -1032,7 +1053,7 @@ atlas_memory_browse_load_more_after_reset :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Browse}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
 
 	// Load page 1 with has_more=true.
@@ -1149,7 +1170,7 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Search}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
 
 	_ = virtual.arena_init_growing(&atlas_page.mem_arena)
@@ -1261,7 +1282,7 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer test_atlas_page_cleanup()
 
 	// Seed one policy (enabled=true), one skill (assets_dirty=true), one instruction harness (mode="inherit").
@@ -1489,7 +1510,7 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Browse}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
 
 	// Seed 3 items loaded over 2 pages (page 1 = m1,m2; load-more page 2 = m3) so mem_rows has 4 rows
@@ -1645,10 +1666,32 @@ atlas_overview_error_does_not_block_sync :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
+	hs := core.Open_Session{id = 9002, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 9020, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 9021, title = "Inbox", kind = core.Atlas_View_Tab{view = .Inbox}, pinned = true, status = .Running})
+	hs.active_tab = 9021
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home = 9002
+	state.current_session = 9002
 	state.home_open = true
 	state.atlas_pending = 0
-	atlas_page = {tab = .Inbox, prev_tab = .Inbox, active_file = -1, inbox_expanded = -1}
-	defer test_atlas_page_cleanup()
+	atlas_page = {tab = .Inbox, inbox_expanded = -1}
+	defer {
+		test_atlas_page_cleanup()
+		if len(state.open_sessions) > 0 {
+			for &s in state.open_sessions {
+				delete(s.tabs)
+				delete(s.panes)
+				delete(s.nodes)
+				delete(s.pane_mru)
+			}
+			clear(&state.open_sessions)
+		}
+		state.home = 0
+		state.current_session = 0
+		state.home_open = false
+	}
 
 	// First sync dispatches overview + Inbox loaders.
 	atlas_page_sync()
@@ -1738,7 +1781,7 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Inbox, prev_tab = .Inbox, active_file = -1, inbox_expanded = -1}
+	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer test_atlas_page_cleanup()
 
 	// Seed 1 weekly_learned row (change_id path) and 1 mod row.
@@ -1829,7 +1872,7 @@ atlas_memory_search_hides_stale_hits_on_new_query :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	atlas_page = {tab = .Memory, prev_tab = .Memory, active_file = -1, inbox_expanded = -1, mem_mode = .Search}
+	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
 
 	// Search query A and populate hits.

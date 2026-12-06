@@ -612,8 +612,6 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
 	animating, pulsing, ages_shown = false, false, false
 	flash_lit_n, shine_drawn = 0, false
-	drawer_laid_out = false
-	atlas_page.laid_out = false
 	usage_section_shown = false // usage_section sets it again (ui_usage.odin)
 	pulse_drawn = pulse_step()
 	age_minute_drawn = age_minute()
@@ -642,7 +640,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 			mod_bars_layout(cs)
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
 				centre(cs)
-				if right_column_shown() do right_column(atlas_page_shown() ? core.home_session() : cs, h)
+				if right_column_shown() do right_column(cs, h)
 			}
 		}
 		files_drag_layout()
@@ -720,13 +718,8 @@ fid :: proc(name: string) -> clay.ElementId {return pid(core.focused_pane(), nam
 // there); the others anywhere on their box.
 field_inside :: proc(box_id: clay.ElementId, x, y: f32) -> bool {
 	switch state.focus_widget {
-	case "changes_message", "browser_url", "browser_find", "browser_prompt":
+	case "changes_message", "browser_url", "browser_find", "browser_prompt", "editor_find", "editor_replace", "editor_goto", "term_find":
 		return pane_inside(core.focused_pane(), box_id, x, y)
-	case "editor_find", "editor_replace", "editor_goto":
-		if atlas_page_shown() do return inside(box_id, x, y)
-		return pane_inside(core.focused_pane(), box_id, x, y)
-	case "term_find":
-		return atlas_page_shown() ? inside(box_id, x, y) : pane_inside(core.focused_pane(), box_id, x, y)
 	}
 	return inside(box_id, x, y)
 }
@@ -822,11 +815,11 @@ centre :: proc(cs: ^core.Open_Session) {
 		claude_reload_bars() // and Claude Code's (ui_claude_reload.odin)
 		comments_bars() // pending comments: the close prompt, the strip and its list (ui_comments.odin)
 		machine_bar() // another machine's session while it is not online (ui_dead_tab.odin)
+		if cs != nil && cs.home do atlas_notes_warning(centre_width()) // Atlas main-folder setup notice
 		// the session's panes (panes.odin): its layout tree, or its one (implicit) pane; with no
 		// session current, the Deck view in the empty centre's place (ui_deck.odin)
 		if clay.UI(clay.ID("panes"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {
-			if atlas_page_shown() do atlas_page_layout() // dedicated Atlas Page (ui_atlas_page.odin)
-			else if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
+			if settings_page_shown() do settings_page_layout() // Settings (ui_settings_page.odin): no pane under it
 			else if usage_page_shown() do usage_page_layout() // full Usage page (ui_usage_page.odin)
 			else if project_search_shown() do project_search_layout() // project-wide search (project_search.odin)
 			else if deck_shown() do deck_layout()
@@ -930,7 +923,16 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 	defer ids_pane_end(old)
 	split := cs != nil && len(cs.panes) > 1
 	shown := core.pane_tab(cs, p) // another machine's too: its terminals are relayed
-	empty := (shown == nil || !shown.has_term) && pane_editor(p) == nil && pane_browser(p) == nil && pane_app(p) == nil
+	av, is_av := core.Atlas_View_Tab{}, false
+	is_home_pi := false
+	if shown != nil {
+		av, is_av = shown.kind.(core.Atlas_View_Tab)
+		if _, is_pi := shown.kind.(core.Pi_Tab); is_pi && cs != nil && cs.home {
+			is_home_pi = true
+		}
+	}
+	atlas_chat_empty := is_home_pi && (!shown.has_term || shown.status != .Running || atlas_restarting())
+	empty := !is_av && (shown == nil || !shown.has_term) && pane_editor(p) == nil && pane_browser(p) == nil && pane_app(p) == nil
 	if clay.UI(pid(p, "pane"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
 		if split do pane_strip_layout(cs, p)
 		// the tab's bars, clipped across: a bar wider than a narrow pane (its buttons, an agent's
@@ -944,42 +946,48 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 			changes_bars_layout(p) // a Changes tab: branch, actions, commit (ui_changes.odin)
 			editor_bars_layout(p) // find, replace, go to line, changed on disk (editor_view.odin)
 		}
-		// a Changes tab's file list sits left of its diff (ui_changes.odin); other tabs: the pane alone
+		// a Changes tab's file list sits left of its diff (ui_changes.odin); an Atlas view fills the pane; other tabs: the pane alone
 		if clay.UI(pid(p, "pane_body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {
-			changes_list_layout(p)
-			if clay.UI(pid(p, "centre_main"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
-				changes_file_bar_layout(p)
-				if clay.UI(pid(p, "terminal"))({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2), childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = cc(th.bg_app),
-				}) {
-					if empty && cs != nil && cs.missing {
-						clay.Text("Session gone", txt(th.text_secondary))
-						clay.Text("Its session file or folder no longer exists", txt(th.text_muted))
-						action_button(.Empty_Close, false)
-					} else if b := pane_browser(p); b != nil && b.message != "" {
-						clay.TextDynamic(b.message, txt(th.text_secondary))
-						if b.closed_by_page do browser_reload_button() // browser.odin
-					} else if away := core.pane_shown(p); empty && away != nil && core.tab_held_away(away) != 0 {
-						clay.Text("Still running in the session holder", txt(th.text_secondary))
-						clay.Text(core.HELD_AWAY_TEXT, txt(th.text_muted))
-					} else if empty && cs != nil && cs.machine != 0 {
-						// another machine's session: its terminals are relayed; its other tabs show there only
-						clay.Text("Shown on its machine only", txt(th.text_secondary))
-						clay.TextDynamic(fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), txt(th.text_muted))
-					} else if empty && cs == nil && core.fleet_any(fleet) {
-						fleet_empty_layout() // what runs and what needs you, instead of the bare prompt (ui_fleet.odin)
-					} else if empty {
-						clay.Text("No session open", txt(th.text_secondary))
-						clay.Text("Pick one on the left, or start a new chat", txt(th.text_muted))
-						if clay.UI()({layout = {childGap = pu(SP_2)}}) {
-							if button_enabled(.Empty_New_Chat) do action_button(.Empty_New_Chat, true)
-							action_button(.Empty_Add_Project, false) // "Add project…", as the Projects header's "+"
+			if is_av {
+				atlas_view_pane_layout(av.view, pane_width())
+			} else {
+				changes_list_layout(p)
+				if clay.UI(pid(p, "centre_main"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
+					changes_file_bar_layout(p)
+					if clay.UI(pid(p, "terminal"))({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2), childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = cc(th.bg_app),
+					}) {
+						if atlas_chat_empty {
+							atlas_chat_empty_layout()
+						} else if empty && cs != nil && cs.missing {
+							clay.Text("Session gone", txt(th.text_secondary))
+							clay.Text("Its session file or folder no longer exists", txt(th.text_muted))
+							action_button(.Empty_Close, false)
+						} else if b := pane_browser(p); b != nil && b.message != "" {
+							clay.TextDynamic(b.message, txt(th.text_secondary))
+							if b.closed_by_page do browser_reload_button() // browser.odin
+						} else if away := core.pane_shown(p); empty && away != nil && core.tab_held_away(away) != 0 {
+							clay.Text("Still running in the session holder", txt(th.text_secondary))
+							clay.Text(core.HELD_AWAY_TEXT, txt(th.text_muted))
+						} else if empty && cs != nil && cs.machine != 0 {
+							// another machine's session: its terminals are relayed; its other tabs show there only
+							clay.Text("Shown on its machine only", txt(th.text_secondary))
+							clay.TextDynamic(fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), txt(th.text_muted))
+						} else if empty && cs == nil && core.fleet_any(fleet) {
+							fleet_empty_layout() // what runs and what needs you, instead of the bare prompt (ui_fleet.odin)
+						} else if empty {
+							clay.Text("No session open", txt(th.text_secondary))
+							clay.Text("Pick one on the left, or start a new chat", txt(th.text_muted))
+							if clay.UI()({layout = {childGap = pu(SP_2)}}) {
+								if button_enabled(.Empty_New_Chat) do action_button(.Empty_New_Chat, true)
+								action_button(.Empty_Add_Project, false) // "Add project…", as the Projects header's "+"
+							}
 						}
+						term_search_bar_layout(p) // floating ⌘F find bar over the terminal (term_search.odin)
 					}
-					term_search_bar_layout(p) // floating ⌘F find bar over the terminal (term_search.odin)
+					changes_more_layout(p)
 				}
-				changes_more_layout(p)
 			}
 		}
 	}
@@ -1132,7 +1140,13 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 			}
 			if len(cs.panes) <= 1 {
 				left, _ := column_widths()
-				strip_tabs(cs, nil, w - left * app.dpi - top_bar_fixed_w() - marker_w)
+				tabs_room := max(f32(0), w - left * app.dpi - top_bar_fixed_w() - marker_w)
+				if clay.UI(clay.ID("tabs_scroll"))({
+					clip = {horizontal = true},
+					layout = {sizing = {clay.SizingFit({max = tabs_room}), clay.SizingFixed(px(TAB_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+				}) {
+					strip_tabs(cs, nil, tabs_room)
+				}
 			}
 			tool_button(.New_Tab)
 			tool_button(.New_Menu, menu.open && menu.target == Menu_Target(Menu_New{}))
@@ -1158,23 +1172,105 @@ remote_marker_w :: proc(cs: ^core.Open_Session) -> f32 {
 	return text_w(clip(fmt.tprintf("on %s", core.machine_name(cs.machine)), px(140), FONT_UI_SMALL), FONT_UI_SMALL) + px(2 * SP_2 + SP_1)
 }
 
+// Whether a tab is pinned in its strip (no close button, compact width, stays ahead of dynamic tabs).
+tab_is_pinned :: proc(cs: ^core.Open_Session, tab: core.Tab, idx: int) -> bool {
+	return tab.pinned || (cs != nil && cs.home && idx == 0)
+}
+
+// Compact badge for the pinned Atlas Inbox tab (pending approval count, or "!" when paused/tripped).
+atlas_inbox_tab_badge :: proc() -> (label: string, is_err: bool) {
+	if n := atlas_pending_count(); n > 0 {
+		return n > 99 ? "99+" : fmt.tprint(n), false
+	}
+	if atlas_page.overview.rev_tripped || atlas_page.overview.mod_tripped {
+		return "!", true
+	}
+	if state.settings.learning_paused || state.settings.mods_paused {
+		return "!", false
+	}
+	return "", false
+}
+
+@(private = "file")
+tab_inbox_badge :: proc(tab: core.Tab) -> (label: string, is_err: bool) {
+	if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av && av.view == .Inbox {
+		return atlas_inbox_tab_badge()
+	}
+	return "", false
+}
+
+@(private = "file")
+inbox_badge_w :: proc(badge: string) -> f32 {
+	if badge == "" do return 0
+	return max(px(16), text_w(badge, FONT_UI_SMALL | FONT_BOLD) + px(8))
+}
+
+// Display label for a tab in a strip: shortens the two long Atlas view names when squeezed.
+tab_display_label :: proc(cs: ^core.Open_Session, tab: core.Tab, squeezed: bool) -> (ic: core.Icon, label, extra: string) {
+	ic, label, extra = tab_label(cs, tab)
+	if squeezed {
+		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av {
+			#partial switch av.view {
+			case .Skills_Rules:   label = "Skills"
+			case .History_Safety: label = "Safety"
+			}
+		}
+	}
+	return
+}
+
+// Fixed width of a compact pinned tab besides its title (no close button, tight padding/gaps).
+@(private = "file")
+pinned_tab_fixed_w :: proc(ic: core.Icon, show_mark, dirty: bool, extra, badge, inbox_badge: string) -> f32 {
+	w := px(2 * SP_2)
+	if show_mark do w += px(MARK + SP_1)
+	if dirty do w += px(DOT + SP_1)
+	if ic != .None do w += px(KIND_ICON + SP_1)
+	if badge != "" do w += text_w(badge, FONT_UI_SMALL) + px(SP_1)
+	if extra != "" do w += text_w(extra) + px(SP_1)
+	if inbox_badge != "" do w += inbox_badge_w(inbox_badge) + px(SP_1)
+	return w
+}
+
+TAB_PIN_DIV_W :: core.BORDER_W + 2 * SP_1 // 1px vertical divider + SP_1 padding on each side
+
 // The tabs of a strip: every tab of cs (p nil: the top bar of a session with one pane) or pane p's
 // (its own strip, when split), in room px. Ids are by index in cs.tabs, unique across strips.
 @(private = "file")
 strip_tabs :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 	th := theme()
-	max_tab, squeezed := tab_max_w(cs, room, p)
+	max_tab, pin_max, squeezed, _ := tab_strip_metrics(cs, room, p)
+	has_pinned := false
+	divider_drawn := false
 	for tab, i in cs.tabs {
 		if p != nil && tab.pane != p.id do continue
+		pinned := tab_is_pinned(cs, tab, i)
+		if pinned {
+			has_pinned = true
+		} else if has_pinned && !divider_drawn {
+			divider_drawn = true
+			if clay.UI(p == nil ? clay.ID("tab_pin_div") : pid(p, "tab_pin_div"))({
+				layout = {
+					sizing = {clay.SizingFixed(px(TAB_PIN_DIV_W)), clay.SizingFixed(px(TAB_H - 10))},
+					padding = {pu(SP_1), pu(SP_1), 0, 0},
+					childAlignment = {x = .Center, y = .Center},
+				},
+			}) {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFixed(px(core.BORDER_W)), clay.SizingGrow()}},
+					backgroundColor = cc(th.border),
+				}) {}
+			}
+		}
 		id := clay.ID("tab", u32(i))
 		active := p != nil ? tab.id == p.active : tab.id == cs.active_tab
 		// an unfocused pane's shown tab: a quieter tint than the focused one's
 		quiet := active && p != nil && p.id != cs.focused_pane
 		close_id := clay.ID("tabclose", u32(i))
-		close_hover := ui_hover == Hit(Hit_Close_Tab(tab.id))
+		close_hover := !pinned && ui_hover == Hit(Hit_Close_Tab(tab.id))
 		hovered := ui_hover == Hit(Hit_Tab(tab.id)) || close_hover
 		bg, em := overlay(id, active && !quiet, hovered || quiet)
-		ic, label, extra := tab_label(cs, tab)
+		ic, label, extra := tab_display_label(cs, tab, squeezed)
 		view := tab_strip_view(tab, active)
 		show_mark := tab_shows_mark(tab)
 		// it turned waiting, finished or error just now: a brief wash, its mark pops
@@ -1183,18 +1279,34 @@ strip_tabs :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 		dirty := editor_dirty(editor_of(tab.id))
 		font: u16 = WEIGHT_REGULAR
 		if et, is := tab.kind.(core.Editor_Tab); is && et.preview do font |= FONT_ITALIC // a preview: the next one replaces it
-		// the title is cut to the widest a tab may be; a short tab is padded to TAB_MIN_W
-		// squeezed: only the active tab keeps its close button (the others: ⌘W once active)
-		close := !squeezed || active
+		// pinned tabs never show a close button; dynamic tabs hide inactive close buttons when squeezed
+		close := !pinned && (!squeezed || active)
 		badge, warn := tab_badge(tab) // a harness tab's permission mode, when not the default (claude_mode.odin)
-		fixed := tab_fixed_w(ic, show_mark, dirty, extra, close, badge)
-		room := max_tab + (close ? tab_close_w() : 0) - fixed
-		title := clip(label, room, font)
+		inbox_badge, inbox_err := tab_inbox_badge(tab)
+		title: string
+		tab_sizing: clay.SizingAxis
+		tab_pad: clay.Padding
+		tab_gap: u16
+		if pinned {
+			fixed := pinned_tab_fixed_w(ic, show_mark, dirty, extra, badge, inbox_badge)
+			room_txt := pin_max - fixed
+			title = room_txt >= text_w("…", font) ? clip(label, room_txt, font) : ""
+			tab_sizing = clay.SizingFit({max = pin_max})
+			tab_pad = {pu(SP_2), pu(SP_2), 0, 0}
+			tab_gap = pu(SP_1)
+		} else {
+			fixed := tab_fixed_w(ic, show_mark, dirty, extra, close, badge)
+			title_room := max_tab + (close ? tab_close_w() : 0) - fixed
+			title = clip(label, title_room, font)
+			tab_sizing = clay.SizingFit({min = px(TAB_MIN_W)})
+			tab_pad = {pu(SP_3), pu(SP_1), 0, 0}
+			tab_gap = pu(SP_2)
+		}
 		if clay.UI(id)({
 			layout = {
-				sizing = {clay.SizingFit({min = px(TAB_MIN_W)}), clay.SizingFixed(px(TAB_H))},
-				padding = {pu(SP_3), pu(SP_1), 0, 0},
-				childGap = pu(SP_2),
+				sizing = {tab_sizing, clay.SizingFixed(px(TAB_H))},
+				padding = tab_pad,
+				childGap = tab_gap,
 				childAlignment = {y = .Center},
 			},
 			backgroundColor = bg,
@@ -1205,11 +1317,20 @@ strip_tabs :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 			col := mix(th.text_secondary, th.text, em)
 			if tab.status != .Running do col = th.text_muted
 			if ic != .None do icon(ic, col, KIND_ICON)
-			clay.TextDynamic(title, txt(col, font))
+			if title != "" do clay.TextDynamic(title, txt(col, font))
+			if inbox_badge != "" {
+				if clay.UI(clay.ID("tab_inbox_badge"))({
+					layout = {sizing = {clay.SizingFit({min = px(16)}), clay.SizingFixed(px(16))}, padding = {pu(4), pu(4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = cc(inbox_err ? th.error : th.waiting),
+					cornerRadius = clay.CornerRadiusAll(px(8)),
+				}) {
+					clay.TextDynamic(inbox_badge, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
+				}
+			}
 			if badge != "" do clay.TextDynamic(badge, txt(warn ? th.waiting : th.text_muted, FONT_UI_SMALL))
 			if extra != "" do clay.TextDynamic(extra, txt(th.text_muted))
-			spacer() // the close button sits at the right edge of a padded tab
 			if close {
+				spacer() // the close button sits at the right edge of a padded tab
 				cbg, _ := overlay(close_id, false, close_hover)
 				show := max(em, f32(active ? 1 : 0))
 				if clay.UI(close_id)({
@@ -1255,26 +1376,105 @@ tab_label :: proc(cs: ^core.Open_Session, tab: core.Tab) -> (ic: core.Icon, labe
 	return
 }
 
-// The widest a tab may be now (its close button aside): TAB_MAX_W, less when
-// the session's tabs would not fit the top bar beside its buttons (never
-// under TAB_MIN_W). Squeezed: they do not fit at their natural widths; only
-// the active tab keeps its close button then.
-tab_max_w :: proc(cs: ^core.Open_Session, room: f32, p: ^core.Pane = nil) -> (max_w: f32, squeezed: bool) {
-	if cs == nil || len(cs.tabs) == 0 do return px(TAB_MAX_W), false
-	n: f32 = 0
-	for tab in cs.tabs do if p == nil || tab.pane == p.id do n += 1
-	if n == 0 do return px(TAB_MAX_W), false
-	avail := room - n * px(SP_1)
-	natural: f32 = 0
-	for tab in cs.tabs {
+// Computes the space budget for a tab strip (compact pinned tabs + optional vertical divider +
+// dynamic tabs). When everything fits at natural widths, squeezed is false; otherwise squeezed is
+// true (long Atlas view labels shorten and inactive dynamic tabs hide their close buttons).
+tab_strip_metrics :: proc(cs: ^core.Open_Session, room: f32, p: ^core.Pane = nil) -> (max_w, pin_max_w: f32, squeezed: bool, used_w: f32) {
+	if cs == nil || len(cs.tabs) == 0 do return px(TAB_MAX_W), px(TAB_MAX_W), false, 0
+	n_pin, n_dyn: int
+	pinned_full, pinned_short, dyn_nat: f32
+	active_is_dyn := false
+	for tab, i in cs.tabs {
 		if p != nil && tab.pane != p.id do continue
+		active := p != nil ? tab.id == p.active : tab.id == cs.active_tab
+		badge, _ := tab_badge(tab)
+		if tab_is_pinned(cs, tab, i) {
+			n_pin += 1
+			inbox_badge, _ := tab_inbox_badge(tab)
+			ic, l_full, extra := tab_display_label(cs, tab, false)
+			_, l_short, _ := tab_display_label(cs, tab, true)
+			fixed := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra, badge, inbox_badge)
+			pinned_full += min(text_w(l_full) + fixed, px(TAB_MAX_W))
+			pinned_short += min(text_w(l_short) + fixed, px(TAB_MAX_W))
+		} else {
+			n_dyn += 1
+			if active do active_is_dyn = true
+			ic, label, extra := tab_label(cs, tab)
+			dyn_nat += clamp(text_w(label) + tab_fixed_w(ic, tab_shows_mark(tab), false, extra, close = true, badge = badge), px(TAB_MIN_W), px(TAB_MAX_W) + tab_close_w())
+		}
+	}
+	n_total := n_pin + n_dyn
+	if n_total == 0 do return px(TAB_MAX_W), px(TAB_MAX_W), false, 0
+	div_w := n_pin > 0 && n_dyn > 0 ? px(TAB_PIN_DIV_W + SP_1) : 0
+	gaps := f32(max(n_total - 1, 0)) * px(SP_1)
+	total_full := pinned_full + div_w + dyn_nat + gaps
+	if total_full <= room {
+		return px(TAB_MAX_W), px(TAB_MAX_W), false, total_full
+	}
+	active_close := active_is_dyn ? tab_close_w() : 0
+	pin_max_w = px(TAB_MAX_W)
+	pinned_used := pinned_short
+	if n_pin > 0 {
+		pin_budget := max(f32(0), room - div_w - f32(n_dyn) * px(TAB_MIN_W) - active_close - gaps)
+		if pinned_short > pin_budget {
+			// Narrow window (e.g. 800px): cap pinned tabs evenly so they stay inside tabs_scroll cleanly.
+			pin_max_w = max(px(28), pin_budget / f32(n_pin))
+			pinned_used = 0
+			for tab, i in cs.tabs {
+				if p != nil && tab.pane != p.id do continue
+				if !tab_is_pinned(cs, tab, i) do continue
+				badge, _ := tab_badge(tab)
+				inbox_badge, _ := tab_inbox_badge(tab)
+				ic, l_short, extra := tab_display_label(cs, tab, true)
+				fixed := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra, badge, inbox_badge)
+				pinned_used += min(text_w(l_short) + fixed, pin_max_w)
+			}
+		}
+	}
+	dyn_avail := room - pinned_used - div_w - gaps - active_close
+	max_w = n_dyn > 0 ? clamp(dyn_avail / f32(n_dyn), px(TAB_MIN_W), px(TAB_MAX_W)) : px(TAB_MAX_W)
+	dyn_used: f32
+	for tab, i in cs.tabs {
+		if p != nil && tab.pane != p.id do continue
+		if tab_is_pinned(cs, tab, i) do continue
+		active := p != nil ? tab.id == p.active : tab.id == cs.active_tab
 		ic, label, extra := tab_label(cs, tab)
 		badge, _ := tab_badge(tab)
-		// as drawn (strip_tabs): its title up to TAB_MAX_W besides its parts, and its close button
-		natural += clamp(text_w(label) + tab_fixed_w(ic, tab_shows_mark(tab), false, extra, badge = badge), px(TAB_MIN_W), px(TAB_MAX_W) + tab_close_w())
+		fixed := tab_fixed_w(ic, tab_shows_mark(tab), false, extra, close = active, badge = badge)
+		dyn_used += clamp(text_w(label) + fixed, px(TAB_MIN_W), max_w + (active ? tab_close_w() : 0))
 	}
-	if natural <= avail do return px(TAB_MAX_W), false
-	return clamp((avail - tab_close_w()) / n, px(TAB_MIN_W), px(TAB_MAX_W)), true
+	used_w = pinned_used + div_w + dyn_used + gaps
+	return max_w, pin_max_w, true, used_w
+}
+
+// Minimum width needed by cs's top-bar tabs (used by fleet_pill_decide and changes_button_decide).
+tab_strip_min_w :: proc(cs: ^core.Open_Session) -> f32 {
+	if cs == nil || len(cs.panes) > 1 || len(cs.tabs) == 0 do return 0
+	n_pin, n_dyn: int
+	pinned_short: f32
+	for tab, i in cs.tabs {
+		if tab_is_pinned(cs, tab, i) {
+			n_pin += 1
+			badge, _ := tab_badge(tab)
+			inbox_badge, _ := tab_inbox_badge(tab)
+			ic, l_short, extra := tab_display_label(cs, tab, true)
+			fixed := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra, badge, inbox_badge)
+			pinned_short += min(text_w(l_short) + fixed, px(TAB_MAX_W))
+		} else {
+			n_dyn += 1
+		}
+	}
+	div_w := n_pin > 0 && n_dyn > 0 ? px(TAB_PIN_DIV_W + SP_1) : 0
+	return pinned_short + div_w + f32(n_dyn) * px(TAB_MIN_W) + (n_dyn > 0 ? tab_close_w() : 0) + f32(n_pin + n_dyn) * px(SP_1)
+}
+
+// The widest a dynamic tab may be now (its close button aside): TAB_MAX_W, less when
+// the session's tabs would not fit the top bar beside its buttons (never
+// under TAB_MIN_W). Squeezed: they do not fit at their natural widths; only
+// the active dynamic tab keeps its close button then and long Atlas view titles shorten.
+tab_max_w :: proc(cs: ^core.Open_Session, room: f32, p: ^core.Pane = nil) -> (max_w: f32, squeezed: bool) {
+	mw, _, sq, _ := tab_strip_metrics(cs, room, p)
+	return mw, sq
 }
 
 // A narrow top bar (under TOP_BAR_COMPACT_W): the agent's button shows its
@@ -1315,45 +1515,6 @@ tab_fixed_w :: proc(ic: core.Icon, show_mark, dirty: bool, extra: string, close 
 	if dirty do w += px(DOT + SP_2)
 	if extra != "" do w += text_w(extra) + px(SP_2)
 	return w
-}
-
-// The top bar's agent button (also ⌘J): its initial, name and status dot,
-// selected while the drawer shows. Shut, it carries the unread count and a
-// gentle waiting tint while the agent needs the user (a dialog in its pi,
-// from its bridge status).
-@(private = "file")
-agent_button :: proc() {
-	th := theme()
-	id := clay.ID("homebutton")
-	ch := &state.agent
-	if !core.atlas_offered() do return // Atlas runs on pi: without it, no button (harness.odin; ⌘J says why)
-	needs := !state.home_open && core.agent_needs_user()
-	bg, em := overlay(id, state.home_open, ui_hover == Hit(Hit_Home{}))
-	if needs do bg = cc(mix(to_rgba(bg), with_alpha(th.waiting, 1), 0.14))
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(TAB_H))}, padding = {pu(SP_2), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-		border = {color = cc(needs ? with_alpha(th.waiting, 0.6) : {}), width = needs ? {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0} : {}},
-	}) {
-		avatar(AVATAR - 6)
-		if !bar_compact do clay.TextDynamic(core.agent_name(), txt(needs ? th.waiting : mix(th.text_secondary, th.text, em)))
-		// its status mark's box in every state (top_bar_fixed_w counts it): nothing moves when it changes
-		v := core.Tab_Status_View{progress = -1}
-		if ht := core.home_tab(); ht != nil && !needs do v = core.tab_status_view(ht^)
-		if v.dot != .None do status_mark_el(v)
-		else if clay.UI()({layout = {sizing = {clay.SizingFixed(px(MARK)), clay.SizingFixed(px(MARK))}}}) {}
-		if !state.home_open && ch.unread > 0 {
-			n := ch.unread > 99 ? "99+" : fmt.tprint(ch.unread)
-			if clay.UI(clay.ID("agent_unread"))({
-				layout = {sizing = {clay.SizingFit({min = px(BADGE_H)}), clay.SizingFixed(px(BADGE_H))}, padding = {pu(SP_1 + 1), pu(SP_1 + 1), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = cc(th.accent),
-				cornerRadius = clay.CornerRadiusAll(px(BADGE_H / 2)),
-			}) {
-				clay.TextDynamic(n, {textColor = cc(th.text_on_accent), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
-			}
-		}
-	}
 }
 
 // The open session of a listed pi session in a project (0 = not open).
@@ -1416,14 +1577,14 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
-			if atlas_page_shown() {
+			if cs != nil && cs.home {
 				atlas_sidebar_health_card(inner_w)
 				gap(SP_2)
 			}
 			mod_panel_n := mod_panels_for_session_count(cs)
 			has_action_items := pt != nil && len(pt.action_items) > 0
 			if (pt == nil || (len(pt.panels) == 0 && !has_action_items)) && mod_panel_n == 0 {
-				if atlas_page_shown() do empty_state("Nothing running", "Atlas subagents, shells and todos show here", inner_w)
+				if cs != nil && cs.home do empty_state("Nothing running", "Atlas subagents, shells and todos show here", inner_w)
 				else if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
 				else do empty_state("Nothing running", RIGHT_EMPTY_HINT, inner_w)
 			} else {
@@ -1532,7 +1693,6 @@ Hit :: union {
 	Hit_Menu_Row,
 	Hit_Divider,
 	Hit_Waiting_Filtered,
-	Hit_Agent,
 	Hit_Atlas,
 	Hit_More_Project,
 	Hit_More_Session,
@@ -1663,7 +1823,7 @@ ui_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("confirm_no")) do return Hit_Cancel(token)
 	}
 	if h := comments_hit(); h != nil do return h
-	if !atlas_page_shown() && pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}
+	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
 	if h := mod_bars_hit(); h != nil do return h
@@ -1680,7 +1840,7 @@ ui_hit :: proc() -> Hit {
 	if state.layout.right_open {
 		if h := usage_hit(); h != nil do return h
 		if h := mod_panels_hit(); h != nil do return h
-		right_cs := atlas_page_shown() ? core.home_session() : core.cur_view()
+		right_cs := core.cur_view()
 		if pt := core.right_panels_tab(right_cs); pt != nil {
 			if h := action_item_sidebar_hit(right_cs, pt); h != nil do return h
 			for p, i in pt.panels do if panel_has_body(p) && clay.PointerOver(clay.ID("panelhead", u32(i))) do return Hit_Panel_Head(p.id)
@@ -1688,8 +1848,11 @@ ui_hit :: proc() -> Hit {
 		}
 	}
 	if cs := core.cur(); cs != nil {
-		for t, i in cs.tabs do if clay.PointerOver(clay.ID("tabclose", u32(i))) do return Hit_Close_Tab(t.id)
-		for t, i in cs.tabs do if clay.PointerOver(clay.ID("tab", u32(i))) do return Hit_Tab(t.id)
+		tabs_ok := len(cs.panes) > 1 || !clay.GetElementData(clay.ID("tabs_scroll")).found || clay.PointerOver(clay.ID("tabs_scroll"))
+		if tabs_ok {
+			for t, i in cs.tabs do if !tab_is_pinned(cs, t, i) && clay.PointerOver(clay.ID("tabclose", u32(i))) do return Hit_Close_Tab(t.id)
+			for t, i in cs.tabs do if clay.PointerOver(clay.ID("tab", u32(i))) do return Hit_Tab(t.id)
+		}
 	}
 	return nil
 }
@@ -1764,9 +1927,11 @@ field_offset_at :: proc(f: ^Text_Field, text_id: clay.ElementId, x: f32) -> int 
 	return text_offset_at(tf_text(f), x - d.boundingBox.x, .UI)
 }
 
-// The focused pane's content rect (its "terminal" element) at the last layout.
+// The focused pane's content rect (its "terminal" element, or "pane_body" on Atlas views) at the last layout.
 ui_terminal_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
-	d := clay.GetElementData(pid(core.focused_pane(), "terminal"))
+	p := core.focused_pane()
+	d := clay.GetElementData(pid(p, "terminal"))
+	if !d.found do d = clay.GetElementData(pid(p, "pane_body"))
 	if !d.found do return
 	b := d.boundingBox
 	return b.x, b.y, b.width, b.height, true

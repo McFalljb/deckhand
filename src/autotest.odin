@@ -1578,6 +1578,7 @@ expand_vars :: proc(s: string) -> string {
 		{"$pisession", pisession},
 		{"$session", fmt.tprint(state.current_session)},
 		{"$pitab", fmt.tprint(pitab)},
+		{"$homesess", fmt.tprint(state.home)},
 		{"$hometab", fmt.tprint(core.home_tab() != nil ? core.home_tab().id : 0)},
 		{"$tab", fmt.tprint(tab)},
 		{"$chats", fmt.tprint(core.chats_project() != nil ? core.chats_project().id : 0)},

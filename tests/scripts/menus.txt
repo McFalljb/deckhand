@@ -39,7 +39,6 @@ rclickid open 0
 clickmenu Send to Atlas
 waitfor [pasted 9 lines] 15000
 assert_state home.open true
-assert_state focus.id agent_input
 assert_screen id: b1
 assert_screen title: Subagents ran here
 key j cmd

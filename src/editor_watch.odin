@@ -109,12 +109,6 @@ watch_sync :: proc(at: time.Tick = {}) {
 		if too_wide(d, home) || !in_project(d, &roots, &roots_ready) do continue
 		append(&want, d)
 	}
-	for ft in atlas_page.file_tabs {
-		if ft.ed == nil || ft.ed.view != .File || ft.ed.path == "" do continue
-		d := core.fs_real(dir_of(ft.ed.path))
-		if too_wide(d, home) || !in_project(d, &roots, &roots_ready) do continue
-		append(&want, d)
-	}
 	keep := make([dynamic]string, context.temp_allocator)
 	outer: for f, i in want {
 		for g, j in want {
@@ -242,18 +236,11 @@ editor_tick :: proc() {
 		delete(paths)
 		app.redraw = true
 	}
-	if (len(editors) > 0 || len(atlas_page.file_tabs) > 0) && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
+	if len(editors) > 0 && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
 		watch.last_poll = time.tick_now()
 		for id, e in editors {
 			editor_check_disk(e)
 			md_embeds_check_disk(md_view_of(id), e)
-		}
-		for &ft in atlas_page.file_tabs {
-			if ft.ed != nil {
-				editor_check_disk(ft.ed)
-				if ft.ed.refused != "" do ft.md_preview = false
-				md_embeds_check_disk(ft.md, ft.ed)
-			}
 		}
 	}
 	// every editor on screen (any pane's: an outside change shows in its gutter there too)
@@ -263,13 +250,6 @@ editor_tick :: proc() {
 		git_gutter_update(e)
 		// a slow reparse waited for typing to pause (editor_syntax.odin): now
 		if e.sx.stale && e.sx.tree != nil && !syntax_deferring(&e.sx) do app.redraw = true
-	}
-	if atlas_page_shown() {
-		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
-			e := ft.ed
-			git_gutter_update(e)
-			if e.sx.stale && e.sx.tree != nil && !syntax_deferring(&e.sx) do app.redraw = true
-		}
 	}
 }
 
@@ -281,20 +261,6 @@ editor_path_changed :: proc(path: string, flags: u32 = 0) {
 	in_git := strings.contains(path, "/.git/") || strings.has_suffix(path, "/.git")
 	for _, e in editors {
 		if e.view != .File do continue
-		rp := core.fs_real(e.path)
-		if in_git {
-			repo := path[:strings.index(path, "/.git")]
-			if strings.has_prefix(rp, repo) {
-				e.git.head_stale = true
-				e.git.stale = true
-			}
-			continue
-		}
-		if rp == path || e.path == path || dir_of(rp) == path do editor_check_disk(e)
-	}
-	for ft in atlas_page.file_tabs {
-		e := ft.ed
-		if e == nil || e.view != .File do continue
 		rp := core.fs_real(e.path)
 		if in_git {
 			repo := path[:strings.index(path, "/.git")]

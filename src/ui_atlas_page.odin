@@ -1,18 +1,16 @@
 package main
 
-// Full-Width Atlas Control Center + Dedicated Atlas Right Sidebar Health Card.
+// Unified Atlas Control Center + Dedicated Atlas Right Sidebar Health Card.
 //
-// When state.home_open is true:
-//   - Centre pane (100% width, no internal 40% inspector):
-//       - Clean top header bar: Atlas icon + name + live status + Model + Start/Restart + Close (×)
-//       - Full-width navigation tabs: Chat | Inbox | Memory | Instructions & Skills | Mods | Jobs | History & Safety
-//         plus closable in-Atlas file tabs (USER.md, MEMORY.md, FORGOTTEN.md, SKILL.md, init.lua, …)
-//         so opening Atlas files never closes Atlas or hijacks project selection.
-//       - Chat tab renders the full-width Atlas pi terminal ("atlas_term" Clay ID); atlas_term_rect()
-//         returns ok = false on all other tabs and whenever an in-Atlas file tab is active.
+// Atlas is a first-class multi-tab session (home_session()) using Deckhand's standard
+// top tab bar and pane/tab engine:
+//   - Pinned tabs: Chat (Pi_Tab) + 6 management views (Inbox, Memory, Instructions & Skills,
+//     Mods, Jobs, History & Safety as core.Atlas_View_Tab) rendered directly inside pane_layout().
+//   - Dynamic tabs (files, shells, Claude/Codex, browser, changes, app) open beside the pinned
+//     tabs after a subtle vertical divider and support full split-pane and ⌘W/⇧⌘T workflows.
 //   - Dedicated Atlas Right Sidebar (reusing Deckhand's real right_column in ui.odin):
-//       - Top: atlas_sidebar_health_card() — calm 1-line status ("Learning on · N waiting" /
-//         "Learning off"), expanding ONLY for real exceptions (breaker tripped, budget >90%, paused).
+//       - Top: atlas_sidebar_health_card() — Atlas status + Model button + calm 1-line learning
+//         status, expanding ONLY for real exceptions (breaker tripped, budget >90%, paused).
 //       - Middle: Atlas's own live session panels (Subagents, Shells, Todos + mod panels).
 //       - Bottom: Deckhand's standard Usage section.
 
@@ -51,18 +49,9 @@ ATLAS_TAB_LABELS := [Atlas_Tab]string {
 }
 
 Atlas_Hit_Kind :: enum u8 {
-	Close,
 	Model,
-	Restart,
 	Start,
 	Notes,
-	Term,
-	Tab,
-	File_Tab,
-	File_Tab_Close,
-	File_Tab_Discard,
-	File_Save,
-	File_Open_Project,
 	Open_Inbox,
 	Open_Skills_Rules,
 	Dial_Area,
@@ -190,15 +179,6 @@ Hit_Atlas :: struct {
 	what: Atlas_Hit_Kind,
 	idx:  int,
 	uval: u64,
-}
-
-Atlas_File_Tab :: struct {
-	path:          string, // owned
-	label:         string, // owned
-	ed:            ^Editor, // owned (freed via editor_free)
-	md:            ^Md_View, // owned (freed via md_view_free); created on Markdown Preview toggle
-	md_preview:    bool, // true when showing rendered Markdown preview instead of Source
-	confirm_close: bool, // true after user tried closing while dirty
 }
 
 Atlas_Tab_Scope_Filter :: struct {
@@ -764,7 +744,6 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Prune,
-	File_Open_Project,
 	Job_Open,
 }
 
@@ -824,12 +803,10 @@ Atlas_Mem_Browse_Stage :: struct {
 }
 
 Atlas_Page_State :: struct {
-	tab:                  Atlas_Tab,
-	prev_tab:             Atlas_Tab,
-	file_tabs:            [dynamic]Atlas_File_Tab,
-	active_file:          int, // -1 when a built-in Atlas_Tab is active
-	mouse:                bool, // mouse drag active in Atlas terminal
-	laid_out:             bool,
+	tab:                  Atlas_Tab, // mirrors the focused pane's Atlas view (or .Chat)
+	visible_views:        bit_set[core.Atlas_View], // views visible across panes on the last sync
+	pending_tab:          Atlas_Tab, // deferred Focus_Tab target while home_session materializes
+	has_pending_tab:      bool,
 	last_memory_sync_gen: u64,
 	last_atlas_pending:   int,
 	// Inbox keyboard triage state (pinned by proposal id across refreshes)
@@ -988,199 +965,83 @@ ATLAS_INBOX_PAGE_SIZE :: 40
 
 atlas_page: Atlas_Page_State = {
 	tab                 = .Chat,
-	prev_tab            = .Chat,
-	active_file         = -1,
 	inbox_expanded      = -1,
 	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
 }
 
-atlas_page_shown :: proc() -> bool {
-	return state.home_open
-}
-
-atlas_active_file :: proc() -> ^Atlas_File_Tab {
-	if atlas_page.active_file >= 0 && atlas_page.active_file < len(atlas_page.file_tabs) {
-		return &atlas_page.file_tabs[atlas_page.active_file]
+atlas_tab_to_view :: proc(tab: Atlas_Tab) -> (core.Atlas_View, bool) {
+	switch tab {
+	case .Chat:           return {}, false
+	case .Inbox:          return .Inbox, true
+	case .Memory:         return .Memory, true
+	case .Skills_Rules:   return .Skills_Rules, true
+	case .Mods:           return .Mods, true
+	case .Jobs:           return .Jobs, true
+	case .History_Safety: return .History_Safety, true
 	}
-	return nil
+	return {}, false
 }
 
-atlas_file_for_editor :: proc(e: ^Editor) -> ^Atlas_File_Tab {
-	if e == nil do return nil
-	for &ft in atlas_page.file_tabs {
-		if ft.ed == e do return &ft
+atlas_view_to_tab :: proc(v: core.Atlas_View) -> Atlas_Tab {
+	switch v {
+	case .Inbox:          return .Inbox
+	case .Memory:         return .Memory
+	case .Skills_Rules:   return .Skills_Rules
+	case .Mods:           return .Mods
+	case .Jobs:           return .Jobs
+	case .History_Safety: return .History_Safety
 	}
-	return nil
+	return .Chat
 }
 
-atlas_editors_frame_begin :: proc() {
-	for &ft in atlas_page.file_tabs {
-		if ft.ed != nil do ft.ed.area_drawn = false
+atlas_scroll_id :: proc(v: core.Atlas_View) -> clay.ElementId {
+	return clay.ID("atlas_tab_scroll", u32(v))
+}
+
+// True when Atlas is the active centre session and not covered by a full-centre page.
+atlas_session_active :: proc() -> bool {
+	cs := core.cur_view()
+	return cs != nil && cs.home && !settings_page_shown() && !usage_page_shown() && !project_search_shown() && !deck_shown()
+}
+
+// The Atlas_View shown in the focused pane of the active Atlas session, if any.
+atlas_active_view :: proc() -> (core.Atlas_View, bool) {
+	if !atlas_session_active() do return {}, false
+	cs := core.cur_view()
+	if tab := core.pane_tab(cs, core.session_focused_pane(cs)); tab != nil {
+		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av do return av.view, true
 	}
+	return {}, false
 }
 
-atlas_file_box_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
-	if !atlas_page.laid_out || !state.home_open do return
-	if atlas_active_file() == nil do return
-	d := clay.GetElementData(clay.ID("atlas_file_ed"))
-	if !d.found || d.boundingBox.width < 1 || d.boundingBox.height < 1 do return
-	b := d.boundingBox
-	return b.x, b.y, b.width, b.height, true
-}
-
-atlas_file_editor_rect :: proc() -> (ed: ^Editor, x, y, w, h: f32, ok: bool) {
-	if !atlas_page.laid_out || !state.home_open do return
-	ft := atlas_active_file()
-	if ft == nil || ft.ed == nil do return
-	if ft.ed.refused != "" do ft.md_preview = false
-	if ft.md_preview do return
-	rx, ry, rw, rh, bok := atlas_file_box_rect()
-	if !bok do return
-	return ft.ed, rx, ry, rw, rh, true
-}
-
-atlas_file_save_editor :: proc(e: ^Editor) {
-	if e == nil do return
-	ft := atlas_file_for_editor(e)
-	lbl := ft != nil ? ft.label : filepath.base(e.path)
-	editor_check_disk(e)
-	if e.disk_changed {
-		toast_show("File changed on disk — Reload or Keep mine first", err = true)
-		app.redraw = true
-		return
-	}
-	if kind := core.settings_json_kind(e.path); kind != .None {
-		if jerr := core.json_check(tb_text(&e.buf, context.temp_allocator), comments = kind == .Comments); jerr != "" {
-			msg := fmt.tprintf("not saved: invalid JSON at %s", jerr)
-			delete(e.notice)
-			e.notice = strings.clone(msg)
-			toast_show(msg, err = true)
-			app.redraw = true
-			return
+// True when view v is currently shown in ANY visible pane of the active Atlas session (supports split panes).
+atlas_view_visible :: proc(v: core.Atlas_View) -> bool {
+	if !atlas_session_active() do return false
+	cs := core.cur_view()
+	if cs == nil do return false
+	if len(cs.panes) > 1 {
+		for &p in cs.panes {
+			if core.pane_zoom_hidden(cs, p.id) do continue
+			if tab := core.pane_tab(cs, &p); tab != nil {
+				if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av && av.view == v do return true
+			}
 		}
-	}
-	if err := editor_save(e); err != "" {
-		delete(e.notice)
-		e.notice = strings.clone(err)
-		toast_show(err, err = true)
-	} else {
-		if ft != nil do ft.confirm_close = false
-		toast_show(fmt.tprintf("Saved %s", lbl))
-		atlas_after_file_tab_change()
-	}
-	app.redraw = true
-}
-
-atlas_file_save_active :: proc() {
-	if ft := atlas_active_file(); ft != nil && ft.ed != nil do atlas_file_save_editor(ft.ed)
-}
-
-atlas_file_toggle_preview :: proc(ft: ^Atlas_File_Tab) {
-	if ft == nil || ft.ed == nil do return
-	e := ft.ed
-	if e.refused != "" {
-		ft.md_preview = false
-		app.redraw = true
-		return
-	}
-	if e.view != .File || !core.md_is_markdown_path(e.path) do return
-	if !ft.md_preview {
-		if ft.md == nil do ft.md = md_view_alloc()
-		ft.md_preview = true
-		ft.md.want_line = e.top + 1
-		if e.bar == .Replace {
-			e.bar = .Find
-			if state.focus_widget == "editor_replace" do ui_do(core.Set_Focus{"editor_find"})
-		} else if e.bar == .Goto {
-			close_bar(e)
-		}
-	} else {
-		ft.md_preview = false
-		if ft.md != nil && ft.md.laid {
-			ed_goto(e, md_line_at(ft.md, ft.md.scroll + px(SP_2)), 1)
-			e.top = max(tb_line_of(&e.buf, e.cursor) - 1, 0)
-			e.top_sub, e.frac = 0, 0
-			e.follow = false
-		}
-	}
-	delete(e.find.key)
-	e.find.key = ""
-	app.redraw = true
-}
-
-atlas_file_open :: proc(path: string, label := "", line := 0) -> bool {
-	if path == "" do return false
-	for ft, i in atlas_page.file_tabs {
-		if ft.path == path {
-			if line > 0 && ft.ed != nil do ed_goto(ft.ed, line, 1)
-			if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
-			atlas_page.active_file = i
-			if state.focus_widget != "" do ui_do(core.Set_Focus{""})
-			app.redraw = true
-			return true
-		}
-	}
-	e := new(Editor)
-	e.view = .File
-	e.wrap = true
-	_ = editor_load(e, path)
-	if line > 0 do ed_goto(e, line, 1)
-	lbl := label != "" ? label : filepath.base(path)
-	append(&atlas_page.file_tabs, Atlas_File_Tab{
-		path  = strings.clone(path),
-		label = strings.clone(lbl),
-		ed    = e,
-	})
-	if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
-	atlas_page.active_file = len(atlas_page.file_tabs) - 1
-	if state.focus_widget != "" do ui_do(core.Set_Focus{""})
-	watch_sync()
-	app.redraw = true
-	return true
-}
-
-atlas_file_close :: proc(idx: int, force := false) -> bool {
-	if idx < 0 || idx >= len(atlas_page.file_tabs) do return false
-	ft := &atlas_page.file_tabs[idx]
-	if !force && ft.ed != nil && editor_dirty(ft.ed) {
-		ft.confirm_close = true
-		if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
-		atlas_page.active_file = idx
-		toast_show("Unsaved changes — press Save (⌘S) or click Discard unsaved? to close", err = true)
-		app.redraw = true
 		return false
 	}
-	delete(ft.path)
-	delete(ft.label)
-	if ft.md != nil do md_view_free(ft.md)
-	if ft.ed != nil do editor_free(ft.ed)
-	was_active := atlas_page.active_file == idx
-	ordered_remove(&atlas_page.file_tabs, idx)
-	if was_active {
-		atlas_page.active_file = -1
-		atlas_page.tab = atlas_page.prev_tab
-	} else if atlas_page.active_file > idx {
-		atlas_page.active_file -= 1
+	if tab := core.pane_tab(cs, core.session_focused_pane(cs)); tab != nil {
+		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av && av.view == v do return true
 	}
-	if was_active && editor_bar_focused() do ui_do(core.Set_Focus{""})
-	if atlas_page.active_file < 0 && atlas_page.tab == .Skills_Rules {
-		atlas_after_file_tab_change()
-	}
-	watch_sync()
-	app.redraw = true
-	return true
+	return false
 }
 
-atlas_file_close_all :: proc() {
-	for ft in atlas_page.file_tabs {
-		delete(ft.path)
-		delete(ft.label)
-		if ft.md != nil do md_view_free(ft.md)
-		if ft.ed != nil do editor_free(ft.ed)
+@(private = "file")
+atlas_target_tab_id :: proc(tab: Atlas_Tab) -> u64 {
+	if v, is_v := atlas_tab_to_view(tab); is_v {
+		if vt := core.home_view_tab(v); vt != nil do return vt.id
+		return 0
 	}
-	clear(&atlas_page.file_tabs)
-	atlas_page.active_file = -1
-	if editor_bar_focused() do ui_do(core.Set_Focus{""})
+	if ht := core.home_tab(); ht != nil do return ht.id
+	return 0
 }
 
 atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
@@ -1189,22 +1050,32 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	project_search_off()
 	deck.on = false
 	atlas_page.tab = tab
-	atlas_page.prev_tab = tab
-	atlas_page.active_file = -1
 	if tab == .Inbox {
 		atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
 	}
-	if !state.home_open {
+	if state.home == 0 {
+		if !client_separate() {
+			r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+			if !r.ok {
+				atlas_page.has_pending_tab = false
+				return
+			}
+		} else {
+			ui_do(core.Set_Home{open = true})
+		}
+	} else if !state.home_open {
 		ui_do(core.Set_Home{open = true})
 	}
-	if tab != .Chat {
-		// Set_Home{open=true} focuses "agent_input"; clear it immediately on non-Chat tabs so
-		// the hidden Atlas terminal cannot capture keyboard input.
-		ui_do(core.Set_Focus{""})
+	if tid := atlas_target_tab_id(tab); tid != 0 {
+		atlas_page.has_pending_tab = false
+		ui_do(core.Focus_Tab{tid})
+	} else {
+		atlas_page.pending_tab = tab
+		atlas_page.has_pending_tab = true
 	}
 	atlas_page.last_memory_sync_gen = state.memory_sync_gen
 	atlas_page.last_atlas_pending = state.atlas_pending
-	atlas_refresh_all()
+	atlas_refresh_tab(tab)
 	app.redraw = true
 }
 
@@ -1307,41 +1178,70 @@ atlas_open_applied_to_tab :: proc() {
 
 // Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
 atlas_page_sync :: proc() {
-	if !atlas_page_shown() do return
-	if atlas_page_tick() do app.redraw = true
-	// If anything (Agent_Model_Picker, ⌘J, external caller) focused Atlas's terminal while on a
-	// non-Chat tab or file tab, switch to Chat so hidden-terminal focus can never occur.
-	if (atlas_page.tab != .Chat || atlas_page.active_file >= 0) && state.focus_widget == "agent_input" {
-		atlas_page.active_file = -1
-		atlas_page.tab = .Chat
-		app.redraw = true
+	if !atlas_session_active() {
+		atlas_page.visible_views = {}
+		if !client_separate() do atlas_page.has_pending_tab = false
+		atlas_clear_atlas_focus()
+		return
 	}
-	if !atlas_page.overview.loaded {
-		if atlas_page.ov_load.loading {
-			return
+	if atlas_page_tick() do app.redraw = true
+	if atlas_page.has_pending_tab {
+		if tid := atlas_target_tab_id(atlas_page.pending_tab); tid != 0 {
+			atlas_page.has_pending_tab = false
+			ui_do(core.Focus_Tab{tid})
 		}
+	}
+	if av, has_av := atlas_active_view(); has_av {
+		atlas_page.tab = atlas_view_to_tab(av)
+	} else {
+		atlas_page.tab = .Chat
+	}
+	// Clear Atlas field focus if the user switched away from the view owning that field.
+	if state.focus_widget == "atlas_memory_search" && !atlas_view_visible(.Memory) {
+		ui_do(core.Set_Focus{""})
+	} else if (state.focus_widget == "atlas_sr_search" || state.focus_widget == "atlas_skill_proj_filter") && !atlas_view_visible(.Skills_Rules) {
+		ui_do(core.Set_Focus{""})
+	}
+
+	cur_views: bit_set[core.Atlas_View]
+	for v in core.Atlas_View do if atlas_view_visible(v) do cur_views += {v}
+	newly_shown := cur_views - atlas_page.visible_views
+	if .Skills_Rules not_in cur_views {
+		atlas_skill_picker_clear()
+		atlas_skill_remove_confirm_clear()
+	}
+	atlas_page.visible_views = cur_views
+
+	if !atlas_page.overview.loaded {
+		if atlas_page.ov_load.loading do return
 		if atlas_page.ov_load.err == "" {
 			atlas_page.last_memory_sync_gen = state.memory_sync_gen
 			atlas_page.last_atlas_pending = state.atlas_pending
-			atlas_refresh_all()
+			atlas_overview_refresh()
+			for v in cur_views do atlas_refresh_tab(atlas_view_to_tab(v), refresh_overview = false)
 			return
 		}
 	}
+	for v in newly_shown {
+		if v == .Inbox do atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
+		atlas_refresh_tab(atlas_view_to_tab(v))
+	}
 	if state.atlas_pending != atlas_page.last_atlas_pending {
 		atlas_page.last_atlas_pending = state.atlas_pending
-		atlas_refresh_tab(atlas_page.tab)
+		atlas_overview_refresh()
+		for v in cur_views do atlas_refresh_tab(atlas_view_to_tab(v), refresh_overview = false)
 	}
 	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
 		atlas_page.last_memory_sync_gen = state.memory_sync_gen
 		atlas_overview_refresh()
-		if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse {
+		if .Memory in cur_views && atlas_page.mem_mode == .Browse {
 			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
 		}
 		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
 			atlas_memory_do_search()
 		}
 	}
-	if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse && !atlas_page.mem_browse_loaded && !atlas_page.mem_browse_load.loading && atlas_page.mem_browse_load.err == "" {
+	if .Memory in cur_views && atlas_page.mem_mode == .Browse && !atlas_page.mem_browse_loaded && !atlas_page.mem_browse_load.loading && atlas_page.mem_browse_load.err == "" {
 		atlas_memory_browse_refresh(reset = true, reset_scroll = true)
 	}
 }
@@ -1356,46 +1256,12 @@ atlas_page_close :: proc() {
 	atlas_op_cancel(.Policy_Check)
 	atlas_skill_picker_clear()
 	atlas_skill_remove_confirm_clear()
+	atlas_page.has_pending_tab = false
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
 	}
 	app.redraw = true
-}
-
-atlas_select_tab :: proc(tab: Atlas_Tab) {
-	atlas_page.active_file = -1
-	atlas_page.tab = tab
-	atlas_page.prev_tab = tab
-	if editor_bar_focused() do ui_do(core.Set_Focus{""})
-	if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
-	if atlas_page.tab != .Skills_Rules {
-		atlas_skill_picker_clear()
-		atlas_skill_remove_confirm_clear()
-	}
-	if atlas_page.tab != .Chat {
-		if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
-	}
-	if atlas_page.tab == .Inbox {
-		atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
-	}
-	atlas_refresh_tab(atlas_page.tab)
-	app.redraw = true
-}
-
-atlas_cycle_tab :: proc(delta: int) {
-	n := len(Atlas_Tab)
-	cur := atlas_page.active_file >= 0 ? int(atlas_page.prev_tab) : int(atlas_page.tab)
-	next := (cur + delta + n) %% n
-	atlas_select_tab(Atlas_Tab(next))
-}
-
-atlas_term_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
-	if !atlas_page.laid_out || !state.home_open || atlas_page.tab != .Chat || atlas_page.active_file >= 0 do return
-	d := clay.GetElementData(clay.ID("atlas_term"))
-	if !d.found || d.boundingBox.width < 1 || d.boundingBox.height < 1 do return
-	b := d.boundingBox
-	return b.x, b.y, b.width, b.height, true
 }
 
 // ---- data loading (via client_run + jsonguard) ----
@@ -1654,7 +1520,6 @@ atlas_skill_scope_op_clear :: proc(abandon := false) {
 	atlas_page.skill_scope_req.from_picker = false
 }
 
-@(private = "file")
 atlas_after_file_tab_change :: proc() {
 	if !(atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm) {
 		if atlas_page.inst_adopt_op == .Preview {
@@ -1671,10 +1536,9 @@ atlas_after_file_tab_change :: proc() {
 	}
 	atlas_skill_picker_clear()
 	atlas_skill_remove_confirm_clear()
-	if atlas_page.tab == .Skills_Rules || atlas_page.prev_tab == .Skills_Rules {
-		atlas_instructions_refresh()
-		atlas_skills_refresh()
-	}
+	atlas_overview_refresh()
+	atlas_instructions_refresh()
+	atlas_skills_refresh()
 }
 
 @(private = "file")
@@ -1978,7 +1842,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_adopt_restore_poll() do changed = true
 	if atlas_skill_scope_poll() do changed = true
 	if atlas_ops_poll() do changed = true
-	return changed && atlas_page_shown()
+	return changed && atlas_session_active()
 }
 
 // ---- non-blocking Atlas action runner (backed by Client_Async) ----
@@ -2509,21 +2373,11 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		toast_show("Checked 90-day rule pruning candidates")
 		atlas_refresh_all()
 		return true
-	case .File_Open_Project:
-		if !r.ok {
-			toast_show(r.error != "" ? r.error : "Could not open file in project tab", err = true)
-			return false
-		}
-		// Open_File routes core -> window over WINDOW_REPLY_WAIT, so {ok=true, pending=true}
-		// means accepted and completing in the window; close Atlas if it is still shown.
-		if atlas_page_shown() do atlas_page_close()
-		return true
 	case .Job_Open:
 		if !r.ok {
 			toast_show(r.error != "" ? r.error : "Could not open job note", err = true)
 			return false
 		}
-		if atlas_page_shown() do atlas_page_close()
 		return true
 	}
 	return false
@@ -2531,8 +2385,8 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 
 // Lazy active-tab refresh: always refreshes atlas_overview + ONLY the currently active tab's data,
 // avoiding 8 sequential blocking client_run() IPCs on every open/sync/click.
-atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false) {
-	atlas_overview_refresh(force)
+atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true) {
+	if refresh_overview do atlas_overview_refresh(force)
 	switch tab {
 	case .Chat, .Jobs:
 		// Overview only (Jobs reads state.jobs).
@@ -3758,7 +3612,7 @@ atlas_memory_browse_refresh :: proc(reset := true, reset_scroll := false, preser
 
 @(private = "file")
 atlas_memory_browse_refresh_with_target :: proc(reset := true, reset_scroll := false, preserve_pages := false, force := false, min_target := 0) {
-	if atlas_page.tab != .Memory || atlas_page.mem_mode != .Browse do return
+	if (!atlas_view_visible(.Memory) && atlas_page.tab != .Memory) || atlas_page.mem_mode != .Browse do return
 	// Disarm any pending Forget confirmation whenever the list refreshes so sync shifts can never confirm the wrong entry.
 	atlas_mem_set_forget_confirm("")
 
@@ -3979,7 +3833,7 @@ atlas_memory_open_selected_file :: proc() {
 	root := core.memory_notes_root_dir(context.temp_allocator)
 	if root == "" do return
 	abs_path := fmt.tprintf("%s/%s", root, it.file)
-	_ = atlas_file_open(abs_path, filepath.base(it.file), it.line)
+	atlas_open_file_path(abs_path, filepath.base(it.file), it.line)
 }
 
 atlas_ledger_refresh :: proc(force := false) {
@@ -6008,11 +5862,20 @@ atlas_synthesis_apply :: proc(r: core.Result) {
 	app.redraw = true
 }
 
-// Opens a file as a closable tab inside Atlas (does NOT close Atlas or jump the sidebar).
+// Opens a file as a standard dynamic Editor tab inside the Atlas session (never leaves Atlas).
 @(private = "file")
-atlas_open_file_path :: proc(path: string, label := "") {
+atlas_open_file_path :: proc(path: string, label := "", line := 0) {
 	if path == "" do return
-	_ = atlas_file_open(path, label)
+	sid := state.home
+	if sid == 0 {
+		if !client_separate() {
+			_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+			sid = state.home
+		} else {
+			ui_do(core.Set_Home{open = true})
+		}
+	}
+	ui_do(core.Open_File{path = path, session = sid, line = line})
 }
 
 // ---- helpers ----
@@ -6067,7 +5930,6 @@ atlas_status_text :: proc() -> (string, core.Rgba) {
 	return "ready", th.text_muted
 }
 
-@(private = "file")
 atlas_pending_count :: proc() -> int {
 	return state.atlas_pending
 }
@@ -6278,7 +6140,23 @@ atlas_sidebar_health_card :: proc(w: f32) {
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(border_col), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
-		// Compact 1-line status row (clickable badge opens Inbox)
+		// Compact Atlas status + Model selector row (keeps Model 1 click away without a duplicate centre header)
+		status, scol := atlas_status_text()
+		ht := core.home_tab()
+		if clay.UI(clay.ID("atlas_sb_status"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), 0, 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+		}) {
+			if ht != nil && ht.agent == .Working {
+				status_mark_el({dot = .Running, progress = -1})
+			} else {
+				dot(scol)
+			}
+			clay.TextDynamic(clip(fmt.tprintf("%s · %s", core.agent_name(), status), max(f32(50), inner - px(64)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+			spacer()
+			atlas_pill_btn(clay.ID("atlas_model"), "Model", {what = .Model})
+		}
+
+		// Compact 1-line learning status row (clickable badge opens Inbox)
 		status_s: string
 		if !state.settings.atlas_learns {
 			status_s = pending > 0 ? fmt.tprintf("Learning off · %d waiting", pending) : "Learning off"
@@ -6324,70 +6202,55 @@ atlas_sidebar_health_card :: proc(w: f32) {
 	}
 }
 
-// ---- full-width centre layout ----
+// ---- pane-hosted Atlas views and Chat empty state ----
 
-atlas_page_layout :: proc() {
-	atlas_page.laid_out = true
+// Rendered inside pane_layout()'s "terminal" box when Atlas Chat is not running or restarting.
+atlas_chat_empty_layout :: proc() {
 	th := theme()
-	centre_w := centre_width()
-	content_w := max(f32(200), centre_w - px(2 * SP_4))
+	ht := core.home_tab()
+	if atlas_restarting() {
+		clay.TextDynamic(fmt.tprintf("Restarting %s…", core.agent_name()), txt(th.text_secondary))
+		clay.Text("Stopping the old process and starting a fresh one", txt(th.text_muted, FONT_UI_SMALL))
+	} else if ht != nil && ht.status == .Running {
+		clay.TextDynamic(fmt.tprintf("Starting %s…", core.agent_name()), txt(th.text_secondary))
+		clay.Text("Atlas is starting in the background", txt(th.text_muted, FONT_UI_SMALL))
+	} else {
+		icon(.File_Agent, th.accent, 28)
+		clay.TextDynamic(fmt.tprintf("%s is not running", core.agent_name()), txt(th.text, WEIGHT_BOLD))
+		clay.Text("Start Atlas to chat, search memory, and manage your workspace", txt(th.text_muted, FONT_UI_SMALL))
+		start_id := clay.ID("atlas_start_btn")
+		shov := atlas_hovered({what = .Start})
+		if clay.UI(start_id)({
+			layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(ROW_H + 2))}, padding = {pu(SP_4), pu(SP_4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+			backgroundColor = cc(shov ? mix(th.accent, th.text_on_accent, 0.12) : th.accent),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		}) {
+			clay.TextDynamic(fmt.tprintf("Start %s", core.agent_name()), txt(th.text_on_accent, WEIGHT_BOLD))
+		}
+	}
+}
 
-	if clay.UI(clay.ID("atlas_page"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
+// Rendered directly inside pane_layout()'s "pane_body" for any core.Atlas_View_Tab.
+// Uses per-view scroll container IDs so two different Atlas views can sit side-by-side in split panes.
+atlas_view_pane_layout :: proc(view: core.Atlas_View, avail_w: f32) {
+	th := theme()
+	content_w := max(f32(200), avail_w - px(2 * SP_4))
+	if clay.UI(clay.ID("atlas_view_pane", u32(view)))({
+		layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_app),
 	}) {
-		atlas_header_layout(centre_w)
-		atlas_notes_warning(centre_w)
-		atlas_tabs_bar_layout(centre_w)
-
-		if ft := atlas_active_file(); ft != nil {
-			atlas_file_tab_layout(ft, centre_w)
-		} else if atlas_page.tab == .Chat {
-			if clay.UI(clay.ID("atlas_term_wrap"))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
-				backgroundColor = cc(th.bg_app),
-			}) {
-				if clay.UI(clay.ID("atlas_term"))({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2), childAlignment = {x = .Center, y = .Center}},
-				}) {
-					if !agent_running() {
-						ht := core.home_tab()
-						if atlas_restarting() {
-							clay.TextDynamic(fmt.tprintf("Restarting %s…", core.agent_name()), txt(th.text_secondary))
-							clay.Text("Stopping the old process and starting a fresh one", txt(th.text_muted, FONT_UI_SMALL))
-						} else if ht != nil && ht.status == .Running {
-							clay.TextDynamic(fmt.tprintf("Starting %s…", core.agent_name()), txt(th.text_secondary))
-							clay.Text("Atlas is starting in the background", txt(th.text_muted, FONT_UI_SMALL))
-						} else {
-							icon(.File_Agent, th.accent, 28)
-							clay.TextDynamic(fmt.tprintf("%s is not running", core.agent_name()), txt(th.text, WEIGHT_BOLD))
-							clay.Text("Start Atlas to chat, search memory, and manage your workspace", txt(th.text_muted, FONT_UI_SMALL))
-							start_id := clay.ID("atlas_start_btn")
-							shov := atlas_hovered({what = .Start})
-							if clay.UI(start_id)({
-								layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(ROW_H + 2))}, padding = {pu(SP_4), pu(SP_4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-								backgroundColor = cc(shov ? mix(th.accent, th.text_on_accent, 0.12) : th.accent),
-								cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-							}) {
-								clay.TextDynamic(fmt.tprintf("Start %s", core.agent_name()), txt(th.text_on_accent, WEIGHT_BOLD))
-							}
-						}
-					}
-					atlas_term_search_bar_layout()
-				}
-			}
-		} else if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse {
+		if view == .Memory && atlas_page.mem_mode == .Browse {
 			if clay.UI(clay.ID("atlas_mem_browse_wrap"))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
 			}) {
 				atlas_tab_memory_browse(content_w)
 			}
 		} else {
-			if clay.UI(clay.ID("atlas_tab_scroll"))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_3), layoutDirection = .TopToBottom},
+			if clay.UI(atlas_scroll_id(view))({
+				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_3), layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
-				#partial switch atlas_page.tab {
+				switch view {
 				case .Inbox:          atlas_tab_inbox(content_w)
 				case .Memory:         atlas_tab_memory(content_w)
 				case .Skills_Rules:   atlas_tab_skills_rules(content_w)
@@ -6400,175 +6263,6 @@ atlas_page_layout :: proc() {
 	}
 }
 
-@(private = "file")
-atlas_file_tab_layout :: proc(ft: ^Atlas_File_Tab, avail_w: f32) {
-	th := theme()
-	if ft.ed != nil && ft.ed.refused != "" do ft.md_preview = false
-	dirty := ft.ed != nil && editor_dirty(ft.ed)
-	ro := ft.ed != nil && ft.ed.readonly
-
-	if clay.UI(clay.ID("atlas_file_bar"))({
-		clip = {horizontal = true},
-		layout = {
-			sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + 4))},
-			padding = {pu(SP_3), pu(SP_3), 0, 0},
-			childGap = pu(SP_2),
-			childAlignment = {y = .Center},
-		},
-		backgroundColor = cc(th.bg_panel),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		clay.TextDynamic(clip(core.fs_display(ft.path), max(f32(80), avail_w - px(240)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-		if dirty {
-			atlas_badge("unsaved", th.waiting)
-		} else if ro {
-			atlas_badge("read-only", th.text_muted)
-		}
-		spacer()
-		if ft.confirm_close && dirty {
-			atlas_pill_btn(clay.ID("atlas_file_discard"), "Discard unsaved?", {what = .File_Tab_Discard, idx = atlas_page.active_file}, active = true, warn = true)
-		}
-		atlas_pill_btn(clay.ID("atlas_file_ext"), "Open in project tab", {what = .File_Open_Project})
-		atlas_pill_btn(clay.ID("atlas_file_close_btn"), "Close", {what = .File_Tab_Close, idx = atlas_page.active_file})
-	}
-	// Shared built-in editor toolbar, changed-on-disk banner, and Find/Replace/Go to line bar
-	editor_bars_layout_for(ft.ed, avail_w, true)
-	if clay.UI(clay.ID("atlas_file_ed"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
-		backgroundColor = cc(th.bg_app),
-	}) {}
-}
-
-@(private = "file")
-atlas_header_layout :: proc(avail_w: f32) {
-	th := theme()
-	ht := core.home_tab()
-	status, scol := atlas_status_text()
-
-	if clay.UI(clay.ID("atlas_head"))({
-		clip = {horizontal = true},
-		layout = {
-			sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H + SP_3))},
-			padding = {pu(SP_3), pu(SP_3), 0, 0},
-			childGap = pu(SP_2),
-			childAlignment = {y = .Center},
-		},
-		backgroundColor = cc(th.bg_panel),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		avatar(AVATAR)
-		clay.TextDynamic(core.agent_name(), txt(th.text, WEIGHT_BOLD))
-		if ht != nil && ht.agent == .Working do status_mark_el({dot = .Running, progress = -1})
-		if status != "" do atlas_badge(status, scol)
-
-		spacer()
-
-		restarting := atlas_restarting()
-		can_restart := agent_running() || (ht != nil && ht.status == .Running)
-		atlas_pill_btn(clay.ID("atlas_model"), "Model", {what = .Model})
-		atlas_pill_btn(clay.ID("atlas_restart"), restarting ? "Restarting…" : can_restart ? "Restart" : "Start", {what = (restarting || can_restart) ? .Restart : .Start})
-
-		cid := clay.ID("atlas_close")
-		cbg, cem := overlay(cid, false, atlas_hovered({what = .Close}))
-		if clay.UI(cid)({
-			layout = {sizing = {clay.SizingFixed(px(TAB_H)), clay.SizingFixed(px(TAB_H))}, childAlignment = {x = .Center, y = .Center}},
-			backgroundColor = cbg,
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-		}) {
-			clay.Text("×", txt(mix(th.text_muted, th.text, cem)))
-		}
-	}
-}
-
-@(private = "file")
-atlas_tabs_bar_layout :: proc(avail_w: f32) {
-	th := theme()
-	pending := atlas_pending_count()
-	sec_count := len(Atlas_Tab)
-	per_tab := max(f32(42), (avail_w - px(2 * SP_3 + f32(max(0, sec_count - 1)) * SP_1)) / f32(max(1, sec_count)))
-
-	if clay.UI(clay.ID("atlas_tabs"))({
-		clip = {horizontal = true},
-		layout = {
-			sizing = {clay.SizingGrow(), clay.SizingFixed(px(TAB_STRIP_H))},
-			padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_1)},
-			childGap = pu(SP_1),
-			childAlignment = {y = .Center},
-		},
-		backgroundColor = cc(th.bg_panel),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		for tab in Atlas_Tab {
-			tid := clay.ID("atlas_tab", u32(tab))
-			on := atlas_page.active_file < 0 && atlas_page.tab == tab
-			hov := atlas_hovered({what = .Tab, idx = int(tab)})
-			bg := on ? cc(mix(th.bg_elevated, th.text, TINT_SEGMENT)) : (hov ? cc(mix(th.bg_panel, th.text, TINT_BUTTON)) : clay.Color{})
-			fg := on ? th.text : (hov ? th.text_secondary : th.text_muted)
-			show_badge := tab == .Inbox && pending > 0
-			badge_s := show_badge ? (pending > 99 ? "99+" : fmt.tprint(pending)) : ""
-			label_max := show_badge ? max(f32(28), per_tab - px(26)) : per_tab
-			if clay.UI(tid)({
-				layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(SP_2 + 2), pu(SP_2 + 2), 0, 0}, childGap = pu(SP_1), childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				clay.TextDynamic(clip(ATLAS_TAB_LABELS[tab], label_max, FONT_UI_SMALL), txt(fg, on ? WEIGHT_BOLD : FONT_UI_SMALL))
-				if show_badge {
-					if clay.UI()({
-						layout = {sizing = {clay.SizingFit({min = px(16)}), clay.SizingFixed(px(16))}, padding = {pu(4), pu(4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-						backgroundColor = cc(th.waiting),
-						cornerRadius = clay.CornerRadiusAll(px(8)),
-					}) {
-						clay.TextDynamic(badge_s, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
-					}
-				}
-			}
-		}
-	}
-
-	// Compact secondary strip for open in-Atlas file tabs (closable, never leaves Atlas)
-	if len(atlas_page.file_tabs) > 0 {
-		fn := len(atlas_page.file_tabs)
-		per_file := max(f32(64), (avail_w - px(2 * SP_3 + f32(max(0, fn - 1)) * SP_1)) / f32(max(1, fn)))
-		if clay.UI(clay.ID("atlas_file_tabs"))({
-			clip = {horizontal = true},
-			layout = {
-				sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))},
-				padding = {pu(SP_3), pu(SP_3), pu(3), pu(3)},
-				childGap = pu(SP_1),
-				childAlignment = {y = .Center},
-			},
-			backgroundColor = cc(mix(th.bg_panel, th.bg_app, 0.35)),
-			border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-		}) {
-			for ft, i in atlas_page.file_tabs {
-				on := atlas_page.active_file == i
-				hov := atlas_hovered({what = .File_Tab, idx = i})
-				chov := atlas_hovered({what = .File_Tab_Close, idx = i})
-				bg := on ? cc(mix(th.bg_elevated, th.text, TINT_SEGMENT)) : (hov ? cc(mix(th.bg_panel, th.text, TINT_BUTTON)) : clay.Color{})
-				fg := on ? th.text : (hov ? th.text_secondary : th.text_muted)
-				dirty := ft.ed != nil && editor_dirty(ft.ed)
-				lbl := dirty ? fmt.tprintf("• %s", ft.label) : ft.label
-				if clay.UI(clay.ID("atlas_ftab", u32(i)))({
-					layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(SP_2), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = bg,
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					clay.TextDynamic(clip(lbl, max(f32(42), per_file - px(22)), FONT_UI_SMALL), txt(fg, on ? WEIGHT_BOLD : FONT_UI_SMALL))
-					if clay.UI(clay.ID("atlas_ftab_x", u32(i)))({
-						layout = {sizing = {clay.SizingFixed(px(16)), clay.SizingFixed(px(16))}, childAlignment = {x = .Center, y = .Center}},
-						backgroundColor = chov ? cc(mix(th.bg_elevated, th.text, TINT_BUTTON_HOVER)) : clay.Color{},
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.Text("×", txt(chov ? th.text : th.text_muted, FONT_UI_SMALL))
-					}
-				}
-			}
-		}
-	}
-}
-
-@(private = "file")
 atlas_notes_warning :: proc(avail_w: f32) {
 	msg := core.agent_prompt_warning()
 	if msg == "" do return
@@ -7235,25 +6929,32 @@ atlas_mem_cap_meter :: proc(label: string, used, cap: int, meter_w: f32) {
 }
 
 @(private = "file")
-atlas_mem_mode_bar :: proc() {
+atlas_mem_mode_bar :: proc(w: f32) {
 	th := theme()
+	narrow := w < px(640)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		atlas_pill_btn(clay.ID("atlas_mem_mode_browse"), "What Atlas knows", {what = .Mem_Mode_Browse}, active = atlas_page.mem_mode == .Browse)
 		atlas_pill_btn(clay.ID("atlas_mem_mode_search"), "Search", {what = .Mem_Mode_Search}, active = atlas_page.mem_mode == .Search)
-		if atlas_page.mem_mode == .Browse {
+		if atlas_page.mem_mode == .Browse && !narrow {
 			gap(SP_2)
 			atlas_pill_btn(clay.ID("atlas_mem_f_all"), "All", {what = .Mem_Filter_All}, active = atlas_page.mem_filter == .All)
 			atlas_pill_btn(clay.ID("atlas_mem_f_loaded"), "Every session", {what = .Mem_Filter_Loaded}, active = atlas_page.mem_filter == .Loaded)
 			atlas_pill_btn(clay.ID("atlas_mem_f_recall"), "Only when relevant", {what = .Mem_Filter_Recall}, active = atlas_page.mem_filter == .Recall)
-			spacer()
+		}
+		spacer()
+		if atlas_page.mem_mode == .Browse {
 			if atlas_page.mem_browse_loaded && atlas_load_show_header(atlas_page.mem_browse_load) {
 				clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
 			}
 			clay.TextDynamic(fmt.tprintf("%d entries", atlas_page.mem_total), txt(th.text_muted, FONT_UI_SMALL))
-			atlas_pill_btn(clay.ID("atlas_mem_refresh"), "Refresh", {what = .Ledger_Refresh})
-		} else {
-			spacer()
-			atlas_pill_btn(clay.ID("atlas_mem_refresh"), "Refresh", {what = .Ledger_Refresh})
+		}
+		atlas_pill_btn(clay.ID("atlas_mem_refresh"), "Refresh", {what = .Ledger_Refresh})
+	}
+	if atlas_page.mem_mode == .Browse && narrow {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			atlas_pill_btn(clay.ID("atlas_mem_f_all"), "All", {what = .Mem_Filter_All}, active = atlas_page.mem_filter == .All)
+			atlas_pill_btn(clay.ID("atlas_mem_f_loaded"), "Every session", {what = .Mem_Filter_Loaded}, active = atlas_page.mem_filter == .Loaded)
+			atlas_pill_btn(clay.ID("atlas_mem_f_recall"), "Only when relevant", {what = .Mem_Filter_Recall}, active = atlas_page.mem_filter == .Recall)
 		}
 	}
 }
@@ -7261,7 +6962,7 @@ atlas_mem_mode_bar :: proc() {
 @(private = "file")
 atlas_tab_memory_browse :: proc(w: f32) {
 	th := theme()
-	atlas_mem_mode_bar()
+	atlas_mem_mode_bar(w)
 
 	// Compact capacity meters for User profile (1,500) and Long-term memory (4,000)
 	user_cap := atlas_page.mem_user_cap > 0 ? atlas_page.mem_user_cap : core.MEMORY_USER_CAP
@@ -7456,7 +7157,7 @@ atlas_tab_memory :: proc(w: f32) {
 	ov := &atlas_page.overview
 	indexing := atlas_is_indexing()
 
-	atlas_mem_mode_bar()
+	atlas_mem_mode_bar(w)
 
 	// Full-width search bar + Search + Rebuild Index
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -7943,7 +7644,7 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 			clay.TextDynamic(meta, txt(th.text_muted, FONT_UI_SMALL))
 			atlas_pill_btn(clay.ID("atlas_inst_edit_global"), "Edit AGENTS.md", {what = .Inst_Edit_Global}, active = true)
 		}
-		clay.Text("Shared baseline instructions sent to pi, Claude Code, and Codex. Repo AGENTS.md / CLAUDE.md files layer on top.", txt(th.text_muted, FONT_UI_SMALL))
+		clay.Text("Shared baseline instructions sent to pi, Claude Code, and Codex. Repo AGENTS.md / CLAUDE.md files layer on top.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
 	}
 
 	// Per-Harness Override rows (pi, Claude Code, Codex) + read-only Antigravity row
@@ -8478,7 +8179,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			// Error already shown above; do not show empty-state copy.
 		} else {
 			msg := len(atlas_page.policies) == 0 ? "No runtime policies or guardrails active yet. Check past sessions to detect recurring loops or prose-rule violations." : "No runtime policies match this filter."
-			clay.TextDynamic(msg, txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(msg, {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
 		}
 	}
 }
@@ -8832,7 +8533,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		} else if !atlas_page.adopt_loaded && atlas_page.adopt_load.err != "" {
 			// Error already shown above; do not show empty-state copy.
 		} else {
-			clay.Text("No archived or removed files or skills. Adopting with “Archive native copy” or removing a skill saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("No archived or removed files or skills. Adopting with “Archive native copy” or removing a skill saves a reversible backup here.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
 		}
 	} else {
 		for ad, i in atlas_page.adoptions {
@@ -8940,7 +8641,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		} else if !atlas_page.led_loaded && atlas_page.led_load.err != "" {
 			// Error already shown above; do not show empty-state copy.
 		} else {
-			clay.Text("No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
 		}
 		return
 	}
@@ -9083,39 +8784,26 @@ atlas_proposal_triage_apply :: proc(r: core.Result, prop_id, verb, label: string
 // ---- hit testing, click, tips, events ----
 
 atlas_page_hit :: proc() -> Hit {
-	if !atlas_page_shown() do return nil
-	// Right sidebar Atlas Health card
+	cs := core.cur_view()
+	if cs == nil || !cs.home do return nil
+	// Right sidebar Atlas Health card (visible even when Settings/Usage/Deck covers centre)
 	if clay.PointerOver(clay.ID("atlas_sb_pending")) do return Hit_Atlas{what = .Open_Inbox}
-
-	// Top header & tabs
-	if clay.PointerOver(clay.ID("atlas_close")) do return Hit_Atlas{what = .Close}
 	if clay.PointerOver(clay.ID("atlas_model")) do return Hit_Atlas{what = .Model}
-	if clay.PointerOver(clay.ID("atlas_restart")) {
-		ht := core.home_tab()
-		can_restart := atlas_restarting() || agent_running() || (ht != nil && ht.status == .Running)
-		return Hit_Atlas{what = can_restart ? .Restart : .Start}
-	}
+	if !atlas_session_active() do return nil
+
 	if clay.PointerOver(clay.ID("atlas_start_btn")) do return Hit_Atlas{what = .Start}
 	if clay.PointerOver(clay.ID("atlas_notes")) do return Hit_Atlas{what = .Notes}
-	for tab in Atlas_Tab {
-		if clay.PointerOver(clay.ID("atlas_tab", u32(tab))) do return Hit_Atlas{what = .Tab, idx = int(tab)}
-	}
-	for i in 0 ..< len(atlas_page.file_tabs) {
-		if clay.PointerOver(clay.ID("atlas_ftab_x", u32(i))) do return Hit_Atlas{what = .File_Tab_Close, idx = i}
-		if clay.PointerOver(clay.ID("atlas_ftab", u32(i))) do return Hit_Atlas{what = .File_Tab, idx = i}
-	}
 
-	if atlas_active_file() != nil {
-		if clay.PointerOver(clay.ID("atlas_file_discard")) do return Hit_Atlas{what = .File_Tab_Discard, idx = atlas_page.active_file}
-		if clay.PointerOver(clay.ID("atlas_file_ext")) do return Hit_Atlas{what = .File_Open_Project}
-		if clay.PointerOver(clay.ID("atlas_file_close_btn")) do return Hit_Atlas{what = .File_Tab_Close, idx = atlas_page.active_file}
-		if h := editor_tool_hit(); h != nil do return h
-		return nil
+	for v in core.Atlas_View {
+		if !atlas_view_visible(v) do continue
+		if h := atlas_view_hit(v); h != nil do return h
 	}
+	return nil
+}
 
-	switch atlas_page.tab {
-	case .Chat:
-		if clay.PointerOver(clay.ID("atlas_term")) do return Hit_Atlas{what = .Term}
+@(private = "file")
+atlas_view_hit :: proc(v: core.Atlas_View) -> Hit {
+	switch v {
 	case .Inbox:
 		if clay.PointerOver(clay.ID("atlas_inbox_refresh")) do return Hit_Atlas{what = .Ledger_Refresh}
 		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Resume_Learning}
@@ -9358,53 +9046,17 @@ atlas_rules_hit :: proc(ns: string) -> Hit {
 
 atlas_page_click :: proc(h: Hit_Atlas) {
 	switch h.what {
-	case .Close:
-		atlas_page_close()
 	case .Open_Inbox:
 		atlas_page_open(.Inbox)
 	case .Open_Skills_Rules:
 		atlas_page_open(.Skills_Rules)
 	case .Model:
-		atlas_page.active_file = -1
-		atlas_page.tab = .Chat
+		if ht := core.home_tab(); ht != nil do ui_do(core.Focus_Tab{ht.id})
 		action_run("agent_model")
 	case .Start:
 		if !atlas_restarting() do ui_do(core.Start_Home{})
-	case .Restart:
-		if atlas_restarting() do return
-		if hs := core.home_session(); hs != nil && core.restart_session_offered(hs) {
-			ui_do(core.Restart_Session{session = hs.id})
-		} else if core.home_tab() == nil {
-			ui_do(core.Start_Home{})
-		}
 	case .Notes:
 		action_run("setup")
-	case .Term:
-		if state.focus_widget != "agent_input" do ui_do(core.Set_Focus{"agent_input"})
-	case .Tab:
-		atlas_select_tab(Atlas_Tab(h.idx))
-	case .File_Tab:
-		if h.idx >= 0 && h.idx < len(atlas_page.file_tabs) {
-			if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
-			atlas_page.active_file = h.idx
-			if state.focus_widget != "" do ui_do(core.Set_Focus{""})
-		}
-	case .File_Tab_Close:
-		_ = atlas_file_close(h.idx)
-	case .File_Tab_Discard:
-		_ = atlas_file_close(h.idx, force = true)
-	case .File_Save:
-		atlas_file_save_active()
-	case .File_Open_Project:
-		if ft := atlas_active_file(); ft != nil {
-			if ft.ed != nil && editor_dirty(ft.ed) {
-				toast_show("Save (⌘S) before opening in a project tab", err = true)
-				break
-			}
-			if atlas_op_in_flight(.File_Open_Project) do break
-			path_t := strings.clone(ft.path, context.temp_allocator)
-			_ = atlas_op_start(.File_Open_Project, core.Open_File{path = path_t}, key = path_t, now = true)
-		}
 	case .Dial_Area:
 		area := core.Safety_Area(h.idx / 4)
 		lvl := core.Safety_Dial(h.idx % 4)
@@ -9971,13 +9623,8 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	#partial switch h.what {
 	case .Model:             return "Change the model: pi's model selector", "⌃L"
-	case .Restart:           return "Stop and restart Atlas fresh on the same conversation", ""
 	case .Start:             return "Start Atlas", ""
-	case .Close:             return "Close Atlas Control Center", "⌘J"
 	case .Open_Inbox:        return "Open Atlas Inbox (pending approvals)", ""
-	case .File_Save:         return "Save file", "⌘S"
-	case .File_Open_Project: return "Open this file in a regular project editor tab", ""
-	case .File_Tab_Close:    return "Close file tab", ""
 	case .Pause_Learning:    return (state.settings.learning_paused || atlas_page.overview.rev_tripped) ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
 	case .Pause_Mods:        return (state.settings.mods_paused || atlas_page.overview.mod_tripped) ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
 	case .Mod_Restart_Safe:  return "Pause all mods and stop running mod hosts", ""
@@ -9987,7 +9634,7 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 }
 
 atlas_page_event :: proc(e: ^sapp.Event) -> bool {
-	if !atlas_page_shown() do return false
+	if !atlas_session_active() do return false
 
 	// Memory / Skills & Rules search & project-scope filter Enter / Escape handling
 	if (state.focus_widget == "atlas_memory_search" || state.focus_widget == "atlas_sr_search" || state.focus_widget == "atlas_skill_proj_filter") && e.type == .KEY_DOWN {
@@ -10004,6 +9651,29 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 	}
+
+	// Wheel scroll over any visible Atlas view pane (works across split panes even when unfocused)
+	if e.type == .MOUSE_SCROLL && !over_overlay() {
+		if atlas_view_visible(.Memory) && atlas_page.mem_mode == .Browse && inside(clay.ID("atlas_mem_list"), e.mouse_x, e.mouse_y) {
+			atlas_page.mem_scroll -= e.scroll_y * SCROLL_STEP
+			_, _, atlas_page.mem_scroll = core.files_visible(len(atlas_page.mem_rows), atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
+			app.redraw = true
+			return true
+		}
+		for v in core.Atlas_View {
+			if !atlas_view_visible(v) do continue
+			if inside(atlas_scroll_id(v), e.mouse_x, e.mouse_y) {
+				chrome_scroll_event(e)
+				app.redraw = true
+				return true
+			}
+		}
+	}
+
+	// Keyboard handling ONLY when the focused pane shows an Atlas_View_Tab (never on Chat/Shell/Editor/Claude/Browser).
+	av, has_av := atlas_active_view()
+	if !has_av do return false
+
 	if atlas_page.skill_picker.mode != .None && state.focus_widget == "" && e.type == .KEY_DOWN && e.key_code == .ESCAPE {
 		if atlas_skill_picker_interactive() {
 			atlas_skill_picker_clear()
@@ -10012,74 +9682,8 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		return true
 	}
 
-	// Keyboard tab cycling while Atlas is open (⌃Tab / ⌃⇧Tab; ⌘[ / ⌘] outside text fields & file editors)
-	if e.type == .KEY_DOWN && !over_overlay() {
-		mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT)
-		if e.key_code == .TAB && (state.focus_widget == "" || state.focus_widget == "agent_input") {
-			if mods == sapp.MODIFIER_CTRL {
-				atlas_cycle_tab(1)
-				return true
-			}
-			if mods == (sapp.MODIFIER_CTRL | sapp.MODIFIER_SHIFT) {
-				atlas_cycle_tab(-1)
-				return true
-			}
-		}
-		if atlas_active_file() == nil && state.focus_widget == "" && mods == sapp.MODIFIER_SUPER {
-			if e.key_code == .LEFT_BRACKET {
-				atlas_cycle_tab(-1)
-				return true
-			}
-			if e.key_code == .RIGHT_BRACKET {
-				atlas_cycle_tab(1)
-				return true
-			}
-		}
-	}
-
-	// Active in-Atlas file tab editor / Markdown preview input (keys, bars, toolbar, right-click, scroll)
-	if ft := atlas_active_file(); ft != nil && ft.ed != nil && !over_overlay() {
-		if ft.ed.refused != "" do ft.md_preview = false
-		if e.type == .KEY_DOWN && md_takes_keys() && e.key_code == .V && (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT | sapp.MODIFIER_CTRL)) == (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT) {
-			if ft.ed.view == .File && ft.ed.refused == "" && core.md_is_markdown_path(ft.ed.path) {
-				atlas_file_toggle_preview(ft)
-				return true
-			}
-		}
-		if ft.md_preview && ft.md != nil {
-			if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && editor_bar_click(ft.ed, e.mouse_x, e.mouse_y) do return true
-			if e.type == .CLIPBOARD_PASTED do return true
-			if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 {
-				alt := e.modifiers & sapp.MODIFIER_ALT != 0
-				shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
-				ctrl := e.modifiers & sapp.MODIFIER_CTRL != 0
-				#partial switch e.key_code {
-				case .S:
-					editor_save_for(ft.ed)
-					return true
-				case .X, .V, .C, .Z, .SLASH, .BACKSPACE, .LEFT, .RIGHT:
-					return true
-				case .L:
-					if !alt && !shift && !ctrl do return true
-				case .A:
-					if !alt do return true // keep ⌥⌘A / ⌥⇧⌘A (next/prev needing you)
-				case .LEFT_BRACKET, .RIGHT_BRACKET:
-					if !shift do return true // keep ⇧⌘[ / ⇧⌘] (prev/next tab)
-				}
-			}
-			if md_preview_event(ft.md, ft.ed, e, in_atlas = true) do return true
-		} else {
-			if editor_event_embedded(ft.ed, clay.ID("atlas_file_ed"), e) do return true
-		}
-		// Never leak unhandled non-Super keyboard input to a hidden project tab.
-		if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && (e.modifiers & sapp.MODIFIER_SUPER) == 0 {
-			return true
-		}
-		return false
-	}
-
 	// Inbox keyboard triage when no text field has focus and no modifiers are held
-	if atlas_page.tab == .Inbox && state.focus_widget == "" && !over_overlay() && e.type == .KEY_DOWN {
+	if av == .Inbox && state.focus_widget == "" && !over_overlay() && e.type == .KEY_DOWN {
 		no_mod := (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT)) == 0
 		if no_mod && len(atlas_page.proposals) > 0 {
 			#partial switch e.key_code {
@@ -10112,62 +9716,43 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 	}
 
-	// Escape when not typing in Atlas's terminal or a field closes the Atlas Page
+	// Escape in an Atlas view clears inline pickers/overlays/filters/focus — does NOT leave Atlas.
 	if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" && !over_overlay() {
-		atlas_page_close()
+		cleared := false
+		if atlas_page.inst_adopt.active {
+			if atlas_page.inst_adopt_op == .Preview do atlas_inst_adopt_op_clear(abandon = true)
+			atlas_inst_adopt_clear()
+			cleared = true
+		}
+		if atlas_page.skill_adopt.active {
+			if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
+			atlas_skill_adopt_clear()
+			cleared = true
+		}
+		if atlas_page.skills_adopt_all.active {
+			if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
+			atlas_skills_adopt_all_clear()
+			cleared = true
+		}
+		if atlas_page.skill_remove_confirm.active {
+			atlas_skill_remove_confirm_clear()
+			cleared = true
+		}
+		if atlas_page.adopt_confirm.active {
+			atlas_adopt_confirm_clear()
+			cleared = true
+		}
+		if av == .Skills_Rules && atlas_page.tab_scope_filter.active {
+			atlas_clear_tab_scope_filter()
+			cleared = true
+		}
+		if cleared do app.redraw = true
 		return true
 	}
 
-	// On any non-Chat tab (or Chat without "agent_input" focus), consume all non-Super keyboard
-	// events (KEY_DOWN, KEY_UP, CHAR) and CLIPBOARD_PASTED so nothing can ever leak into a hidden project tab.
+	// On Atlas management views, consume non-Super keyboard events and paste so they stay local.
 	if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR || e.type == .CLIPBOARD_PASTED) && !over_overlay() {
-		if (e.type == .CLIPBOARD_PASTED || (e.modifiers & sapp.MODIFIER_SUPER) == 0) && (atlas_page.tab != .Chat || state.focus_widget != "agent_input") {
-			return true
-		}
-	}
-
-	t := atlas_page.tab == .Chat ? agent_view() : nil
-	in_term := t != nil && inside(clay.ID("atlas_term"), e.mouse_x, e.mouse_y) && !over_overlay()
-	#partial switch e.type {
-	case .MOUSE_DOWN:
-		if !in_term do return false
-		app.pointer = {e.mouse_x, e.mouse_y}
-		if term_link_mouse_down(t, e) do return true
-		if e.mouse_button != .LEFT do return false
-		if state.focus_widget != "agent_input" do ui_do(core.Set_Focus{"agent_input"})
-		term_mouse_down(t, e, app.clicks)
-		atlas_page.mouse = true
-		app.redraw = true
-		return true
-	case .MOUSE_MOVE:
-		if atlas_page.mouse || in_term {
-			app.pointer = {e.mouse_x, e.mouse_y}
-			if t != nil do term_mouse_move(t, e)
-			set_hover(nil, true)
-			term_links_frame()
-			return true
-		}
-	case .MOUSE_UP:
-		if atlas_page.mouse {
-			atlas_page.mouse = false
-			if t != nil do term_mouse_up(t, e)
-			return true
-		}
-	case .MOUSE_SCROLL:
-		if in_term {
-			term_scroll(t, e)
-			app.redraw = true
-			return true
-		}
-		if atlas_page.tab == .Memory && atlas_page.mem_mode == .Browse && inside(clay.ID("atlas_mem_list"), e.mouse_x, e.mouse_y) && !over_overlay() {
-			atlas_page.mem_scroll -= e.scroll_y * SCROLL_STEP
-			_, _, atlas_page.mem_scroll = core.files_visible(len(atlas_page.mem_rows), atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
-			app.redraw = true
-			return true
-		}
-		if atlas_page.tab != .Chat && inside(clay.ID("atlas_tab_scroll"), e.mouse_x, e.mouse_y) && !over_overlay() {
-			chrome_scroll_event(e)
-			app.redraw = true
+		if e.type == .CLIPBOARD_PASTED || (e.modifiers & sapp.MODIFIER_SUPER) == 0 {
 			return true
 		}
 	}

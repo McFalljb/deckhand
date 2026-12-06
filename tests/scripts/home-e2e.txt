@@ -7,7 +7,6 @@ ui_command {"type":"set_agent_model","model":"opencode-go/deepseek-v4.1-flash"}
 key j cmd
 wait 12000
 assert_state home.open true
-assert_state focus.id agent_input
 assert_state open_sessions.1.tabs.0.agent idle
 shot home/e2e-start
 type What is your name? Reply with just the name.

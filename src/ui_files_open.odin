@@ -22,5 +22,7 @@ files_reveals :: proc(file, root: string) -> bool {
 // The Files tree shows s's own folder (not a project selected since), and s can hold a terminal
 // (not a Files session): "Open terminal here" is offered only then.
 files_tree_is_session :: proc(s: ^core.Open_Session) -> bool {
-	return s != nil && !s.home && s.agent != .Files && s.cwd != "" && core.files_base() == core.fs_real(s.cwd)
+	if s == nil || s.agent == .Files do return false
+	dir := s.home ? core.home_files_dir() : s.cwd
+	return dir != "" && core.files_base() == core.fs_real(dir)
 }

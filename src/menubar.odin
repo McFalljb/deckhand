@@ -211,15 +211,8 @@ Edit_Target :: enum {
 
 edit_target :: proc() -> Edit_Target {
 	if f, _, _ := focused_field(); f != nil do return .Field
-	if atlas_page_shown() {
-		if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
-		if atlas_active_file() == nil && atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
-			if kt := core.key_tab(); kt != nil && kt.has_term do return .Terminal
-		}
-		return .None
-	}
 	if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
-	if kt := core.key_tab(); kt != nil && kt.has_term && (state.focus_widget == "" || state.focus_widget == "agent_input") do return .Terminal
+	if kt := core.key_tab(); kt != nil && kt.has_term && state.focus_widget == "" do return .Terminal
 	return .None
 }
 

@@ -129,14 +129,8 @@ tab_editor :: proc() -> ^Editor {
 	return nil
 }
 
-// The editor on screen: an active in-Atlas file tab when Atlas is open
-// (nil on other Atlas tabs so hidden project editors are never touched),
-// otherwise the current project tab's editor.
+// The editor on screen (the focused pane's active tab).
 active_editor :: proc() -> ^Editor {
-	if atlas_page_shown() {
-		if ft := atlas_active_file(); ft != nil do return ft.ed
-		return nil
-	}
 	return tab_editor()
 }
 
@@ -1758,6 +1752,5 @@ is_space_rune :: proc(r: rune) -> bool {return unicode.is_space(r)}
 editors_unsaved :: proc() -> int {
 	n := 0
 	for _, e in editors do if editor_dirty(e) do n += 1
-	for ft in atlas_page.file_tabs do if ft.ed != nil && editor_dirty(ft.ed) do n += 1
 	return n
 }

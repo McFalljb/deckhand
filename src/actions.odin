@@ -137,7 +137,6 @@ ACTIONS := [?]Action {
 		core.chats_instructions_ensure(core.date_stamp())
 	}},
 	{id = "new_shell_tab", label = "New shell tab", keys = "⌘T", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
 		cs := core.cur_view() // another machine's session: a shell there (machine_route.odin)
 		if cs == nil do return nil, false
 		return core.New_Shell_Tab{session = cs.id}, true
@@ -145,48 +144,48 @@ ACTIONS := [?]Action {
 	// Claude Code (claude.odin): claude with Deckhand's plugin, in the session on screen's folder
 	{id = "new_claude_tab", label = "New Claude tab", keys = "⌥⌘T", title = proc() -> string {return core.claude_label("New Claude tab")}, make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing do return nil, false // in chats too
+		if cs == nil || cs.missing do return nil, false // in chats and Atlas too
 		if cs.machine != 0 && !core.claude_offered(cs.id) do return nil, false // another machine's: its Claude Code (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Claude}, true
 	}},
 	// Codex (codex.odin): codex in the session on screen's folder
 	{id = "new_codex_tab", label = "New Codex tab", title = proc() -> string {return core.codex_label("New Codex tab")}, make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing do return nil, false
+		if cs == nil || cs.missing do return nil, false
 		if cs.machine != 0 && !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Codex}, true
 	}},
 	// Antigravity (agy.odin): agy in the session on screen's folder, this Mac's only
 	{id = "new_agy_tab", label = "New Antigravity tab", title = proc() -> string {return core.agy_label("New Antigravity tab")}, make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
+		if cs == nil || cs.missing || !core.agy_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
 	}},
 	// Copilot (copilot.odin): copilot in the session on screen's folder, this Mac's only
 	{id = "new_copilot_tab", label = "New Copilot tab", title = proc() -> string {return core.copilot_label("New Copilot tab")}, make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.copilot_offered(cs.id) do return nil, false
+		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
 	}},
 	// the same starts with the user's flags first (ui_flags.odin): the palette asks for them
 	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.claude_offered(cs.id) do return nil, false // another machine's: its Claude Code (harness.odin)
+		if cs == nil || cs.missing || !core.claude_offered(cs.id) do return nil, false // another machine's: its Claude Code (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Claude}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Claude})}},
 	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
+		if cs == nil || cs.missing || !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
 		return core.New_Claude_Tab{session = cs.id, harness = .Codex}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Codex})}},
 	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.agy_offered(cs.id) do return nil, false
+		if cs == nil || cs.missing || !core.agy_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Agy})}},
 	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || cs.missing || !core.copilot_offered(cs.id) do return nil, false
+		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
 	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Copilot})}},
 	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
@@ -208,7 +207,7 @@ ACTIONS := [?]Action {
 	// browser tabs (browser_nav.odin): a blank page in the session on screen, its URL field focused
 	{id = "new_browser_tab", label = "New browser tab", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home do return nil, false
+		if cs == nil do return nil, false
 		return core.Browser_Open{session = cs.id}, true
 	}},
 	{id = "browser_back", label = "Browser: back", make = proc() -> (core.Command, bool) {
@@ -273,33 +272,20 @@ ACTIONS := [?]Action {
 		return core.Browser_Download{download_id = 0, op = .Reveal}, true
 	}},
 	{id = "close_tab", label = "Close tab", keys = "⌘W", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() {
-			if atlas_active_file() != nil || state.focus_widget == "agent_input" do return nil, true
-			return nil, false
-		}
 		cs := core.cur_view() // another machine's: closed there
-		if cs == nil || len(cs.tabs) == 0 || cs.active_tab == core.session_main_tab(cs) do return nil, false // the pi tab stays (a Files session has none)
-		return core.Close_Tab{tab_id = cs.active_tab}, true
+		if cs == nil || len(cs.tabs) == 0 do return nil, false
+		tab := core.active_tab_view()
+		if tab == nil || tab.pinned || tab.id == core.session_main_tab(cs) do return nil, false // pinned and main tabs stay
+		return core.Close_Tab{tab_id = tab.id}, true
 	}, prepare = proc() {
 		// the user's own close (the menu bar's, the palette's): ⇧⌘T reopens it (closed_tabs.odin);
 		// only the user runs actions (agents, scripts and control callers send Close_Tab)
-		if !atlas_page_shown() {
-			if cs := core.cur_view(); cs != nil do closed_tab_record(cs.active_tab)
-		}
-	}, ui = proc() {
-		if atlas_page_shown() {
-			if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
-			else if state.focus_widget == "agent_input" do atlas_page_close()
-			return
-		}
-		if cs := core.cur_view(); cs != nil && len(cs.tabs) > 0 && cs.active_tab != core.session_main_tab(cs) {
-			ui_do(core.Close_Tab{tab_id = cs.active_tab})
-		}
+		if tab := core.active_tab_view(); tab != nil do closed_tab_record(tab.id)
 	}},
 	// the Changes tab (changes.odin): the session's checkout
 	{id = "changes_open", label = "Show changes", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home || core.changes_root_of(cs.cwd) == "" do return nil, false
+		if cs == nil || core.changes_root_of(cs.cwd) == "" do return nil, false
 		return core.Changes_Open{session = cs.id}, true
 	}, detail = proc() -> string {
 		cs := core.cur()
@@ -316,15 +302,15 @@ ACTIONS := [?]Action {
 	}},
 	{id = "close_session", label = "Close session", make = proc() -> (core.Command, bool) {
 		cs := core.cur_view() // another machine's: closed there
-		if cs == nil do return nil, false
+		if cs == nil || cs.home do return nil, false
 		return core.Close_Session{session = cs.id}, true
 	}},
 	// the window remembers the tabs the user closed by hand (closed_tabs.odin): "No closed tab to reopen" when none
 	{id = "reopen_closed_tab", label = "Reopen closed tab", keys = "⇧⌘T", make = proc() -> (core.Command, bool) {return nil, true}, ui = closed_tab_reopen},
 	{id = "ask_agent", label = "Ask Atlas…", title = proc() -> string {return fmt.tprintf("Ask %s…", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false // Atlas runs on pi (harness.odin)
-		return core.Set_Home{open = true}, true // its terminal takes the keyboard
-	}},
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Chat)}},
 	// pi's own model selector in Atlas's terminal (agent.odin)
 	{id = "agent_model", title = proc() -> string {return core.setting_title("atlas_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
@@ -395,15 +381,18 @@ ACTIONS := [?]Action {
 		return nil, true
 	}, ui = atlas_open_applied_to_tab},
 	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		av, ok := atlas_active_view()
+		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
 	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		av, ok := atlas_active_view()
+		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
 	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() || !atlas_page_shown() || atlas_page.tab != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
+		av, ok := atlas_active_view()
+		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
 		return nil, true
 	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
@@ -738,7 +727,6 @@ ACTIONS := [?]Action {
 	{id = "split_right", label = "Split pane right", keys = "⌘D", make = proc() -> (core.Command, bool) {return pane_split_action(.Right)}},
 	{id = "split_down", label = "Split pane down", keys = "⇧⌘D", make = proc() -> (core.Command, bool) {return pane_split_action(.Down)}},
 	{id = "close_pane", label = "Close pane (its tabs stay)", keys = "⇧⌘W", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
 		cs := core.cur()
 		if cs == nil || len(cs.panes) <= 1 do return nil, false
 		return core.Close_Pane{pane = cs.focused_pane}, true
@@ -798,40 +786,21 @@ ACTIONS := [?]Action {
 		if core.cur() == nil || p == "" || !os.exists(p) do return nil, false
 		return core.Markdown_Open{path = p}, true
 	}},
-	// the Markdown tab (markdown_view.odin): an editor's .md file as a document, a Markdown tab's other view,
-	// or an in-Atlas .md file tab's Preview/Source toggle
+	// the Markdown tab (markdown_view.odin): an editor's .md file as a document, or a Markdown tab's other view
 	{id = "markdown_preview", label = "Markdown preview", keys = "⇧⌘V", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() {
-			ft := atlas_active_file()
-			if ft == nil || ft.ed == nil || ft.ed.view != .File || ft.ed.refused != "" || !core.md_is_markdown_path(ft.ed.path) do return nil, false
-			return nil, true
-		}
 		tab := core.active_tab()
 		if tab == nil do return nil, false
 		if mt, is := tab.kind.(core.Markdown_Tab); is do return core.Markdown_Set_View{tab_id = tab.id, source = !mt.source}, true
 		e := tab_editor()
 		if e == nil || e.view != .File || e.refused != "" || !core.md_is_markdown_path(e.path) do return nil, false
 		return core.Markdown_Open{path = e.path}, true
-	}, ui = proc() {
-		if atlas_page_shown() {
-			atlas_file_toggle_preview(atlas_active_file())
-			return
-		}
-		if a := action_by_id("markdown_preview"); a != nil {
-			if cmd, ok := a.make(); ok && cmd != nil do ui_do(cmd)
-		}
 	}, detail = proc() -> string {
-		if atlas_page_shown() {
-			if ft := atlas_active_file(); ft != nil do return ft.md_preview ? "show the source" : "show the preview"
-			return ""
-		}
 		tab := core.active_tab()
 		if tab == nil do return ""
 		if mt, is := tab.kind.(core.Markdown_Tab); is do return mt.source ? "show the preview" : "show the source"
 		return "open in a Markdown tab"
 	}},
 	{id = "markdown_edit", label = "Open in editor", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
 		tab := core.active_tab()
 		if tab == nil do return nil, false
 		mt, is := tab.kind.(core.Markdown_Tab)
@@ -846,7 +815,7 @@ ACTIONS := [?]Action {
 	// app tabs (app_tab.odin): the palette asks for a command line, or lists .deckhand/apps.json's
 	{id = "new_app_tab", label = "New app tab…", make = proc() -> (core.Command, bool) {
 		cs := core.cur()
-		if cs == nil || cs.home do return nil, false
+		if cs == nil do return nil, false
 		return core.Set_Focus{"palette"}, true
 	}, prepare = proc() {
 		palette_reset()
@@ -873,10 +842,7 @@ ACTIONS := [?]Action {
 	{id = "save_file", label = "Save", keys = "⌘S", make = proc() -> (core.Command, bool) {
 		e := active_editor()
 		if e == nil || e.view != .File || e.refused != "" do return nil, false
-		if e.tab_id == 0 do return nil, true
 		return core.Save_File{e.tab_id}, true
-	}, ui = proc() {
-		editor_save_for(active_editor())
 	}},
 	{id = "find_in_file", label = "Find in file", keys = "⌘F", make = proc() -> (core.Command, bool) {
 		e := active_editor()
@@ -947,19 +913,7 @@ ACTIONS := [?]Action {
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {
 		e := active_editor()
 		if e == nil || md_preview_for(e) != nil do return nil, false
-		if e.tab_id == 0 do return nil, true
 		return core.Set_Wrap{e.tab_id, !e.wrap}, true
-	}, ui = proc() {
-		e := active_editor()
-		if e == nil do return
-		if e.tab_id == 0 {
-			e.wrap = !e.wrap
-			e.scroll_x, e.top_sub = 0, 0
-			e.follow = true
-			app.redraw = true
-		} else {
-			ui_do(core.Set_Wrap{e.tab_id, !e.wrap})
-		}
 	}, detail = proc() -> string {
 		e := active_editor()
 		return e != nil && e.wrap ? "on" : "off"
@@ -1045,10 +999,8 @@ ACTIONS := [?]Action {
 	}, done = proc() -> string {return "Mods paused"}},
 }
 
-// The tab `d` steps from the focused one, within the focused pane's strip (panes.odin),
-// or across Atlas's section tabs while Atlas is open.
+// The tab `d` steps from the focused one, within the focused pane's strip (panes.odin).
 tab_step :: proc(d: int) -> (core.Command, bool) {
-	if atlas_page_shown() do return nil, true
 	cs := core.cur()
 	if cs == nil do return nil, false
 	p := core.session_focused_pane(cs)
@@ -1059,16 +1011,11 @@ tab_step :: proc(d: int) -> (core.Command, bool) {
 }
 
 tab_step_run :: proc(d: int) {
-	if atlas_page_shown() {
-		atlas_cycle_tab(d)
-		return
-	}
 	if cmd, ok := tab_step(d); ok do ui_do(cmd)
 }
 
-// The focused pane's i-th tab (panes.odin), or Atlas's i-th section tab (⌘1–7) while Atlas is open.
+// The focused pane's i-th tab (panes.odin).
 tab_nth :: proc(i: int) -> (core.Command, bool) {
-	if atlas_page_shown() do return nil, i >= 0 && i < len(Atlas_Tab)
 	cs := core.cur_view() // another machine's: its tab there
 	if cs == nil do return nil, false
 	strip := core.pane_strip(cs, core.session_focused_pane(cs))
@@ -1077,10 +1024,6 @@ tab_nth :: proc(i: int) -> (core.Command, bool) {
 }
 
 tab_nth_run :: proc(i: int) {
-	if atlas_page_shown() {
-		if i >= 0 && i < len(Atlas_Tab) do atlas_select_tab(Atlas_Tab(i))
-		return
-	}
 	if cmd, ok := tab_nth(i); ok do ui_do(cmd)
 }
 

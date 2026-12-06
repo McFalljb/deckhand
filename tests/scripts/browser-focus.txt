@@ -8,16 +8,17 @@ web_click 170 130
 type ab
 web_title v=ab
 web_assert focused yes
-# Atlas's drawer has the keyboard: typing goes there, not into the page
+# Atlas is active: typing goes there, not into the page
 key j cmd
-assert_state focus.id agent_input
+assert_state home.open true
 wait 100
-web_assert focused no
 type zz
 key backspace
+key j cmd
+assert_state home.open false
+wait 100
 web_js document.title = 'chk1 v=' + document.getElementById('field').value + ' z=' + keys.includes('KeyZ') + ' bs=' + keys.includes('Backspace')
 web_title chk1 v=ab z=false bs=false
-key j cmd
 # the palette is open: a click on the page does not reach it
 key k cmd
 assert_state focus.id palette

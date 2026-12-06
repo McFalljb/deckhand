@@ -211,7 +211,7 @@ mod_bars_layout :: proc(cs: ^core.Open_Session) {
 }
 
 mod_panels_hit :: proc() -> Hit {
-	cs := atlas_page_shown() ? core.home_session() : core.cur_view()
+	cs := core.cur_view()
 	for p in state.mod_panels {
 		if p.session_id != 0 && (cs == nil || p.session_id != cs.id) do continue
 		if p.kind != "buttons" do continue

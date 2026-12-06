@@ -315,7 +315,7 @@ panel_timer_tick_gating :: proc(t: ^testing.T) {
 	panel_window_hidden = proc() -> bool {return false}
 	testing.expect(t, panel_has_live_timer(), "visible again has live timer")
 
-	// 6. Full pages (Deck view, Settings page, Usage page, Atlas page over project session) -> no tick.
+	// 6. Full pages (Deck view, Settings page, Usage page) and switching to Atlas (no running cards) -> no tick.
 	saved_cur := state.current_session
 	state.current_session = 0
 	deck.on = true
@@ -327,10 +327,17 @@ panel_timer_tick_gating :: proc(t: ^testing.T) {
 	upage.on = true
 	testing.expect(t, usage_page_shown() && !panel_has_live_timer(), "no tick while Usage page is shown")
 	upage.on = false
-	state.current_session = saved_cur
+	home := core.Open_Session{id = core.new_id(), home = true, cwd = "/home"}
+	home_pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "Chat", pinned = true, status = .Running}
+	append(&home.tabs, home_pi)
+	home.active_tab = home_pi.id
+	append(&state.open_sessions, home)
+	state.home = home.id
+	state.current_session = home.id
 	state.home_open = true
-	testing.expect(t, atlas_page_shown() && !panel_has_live_timer(), "no tick for project session card while Atlas page is shown")
+	testing.expect(t, atlas_session_active() && !panel_has_live_timer(), "no tick for project session card while Atlas session is active")
 	state.home_open = false
+	state.current_session = saved_cur
 }
 
 // Verifies right-click context menu items (declared actions + Copy id) and async failure toast.

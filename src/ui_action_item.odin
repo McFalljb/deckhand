@@ -257,10 +257,10 @@ ai_drafts_prune :: proc(now: time.Time = {}) {
 	}
 }
 
-// Active local session shown by the right sidebar (Atlas Control Center or current local view).
+// Active local session shown by the right sidebar.
 // Returns nil for another machine's session (where core refuses local User_Here answers).
 action_item_active_session :: proc() -> ^core.Open_Session {
-	cs := atlas_page_shown() ? core.home_session() : core.cur_view()
+	cs := core.cur_view()
 	if cs == nil || cs.machine != 0 do return nil
 	return cs
 }

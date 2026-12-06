@@ -54,16 +54,18 @@ Drop_Tab :: struct {
 }
 
 Drop_Pane :: struct {
-	id:    u64,
-	zone:  [4]f32, // the body the edge and centre zones divide (the pane less its strip)
-	strip: [4]f32, // its tab strip ({}: none)
-	tabs:  []Drop_Tab, // its tabs in strip order
-	room:  [core.Pane_Dir]bool, // it can be split that way (min sizes)
+	id:           u64,
+	zone:         [4]f32, // the body the edge and centre zones divide (the pane less its strip)
+	strip:        [4]f32, // its tab strip ({}: none)
+	tabs:         []Drop_Tab, // its tabs in strip order
+	pinned_count: int, // leading pinned tabs in this strip (dynamic tabs never drop before them)
+	room:         [core.Pane_Dir]bool, // it can be split that way (min sizes)
 }
 
 Tab_Drop_Input :: struct {
 	panes:         []Drop_Pane,
 	tab:           u64, // the dragged tab
+	is_pinned:     bool, // dragged tab is pinned (no same-strip reorder; may move/split across panes)
 	from:          u64, // its pane
 	from_count:    int, // how many tabs its pane holds
 	main:          u64, // the session's pi/main tab (tabs[0])
@@ -119,7 +121,7 @@ tab_drop_at :: proc(input: Tab_Drop_Input, x, y: f32) -> Tab_Drop {
 }
 
 // A drop in pane p's strip at x: the gap between the tabs whose centres are left of x and the
-// rest. Never before the main tab (it stays first); the main tab itself always goes first.
+// rest. Never before pinned tabs or the main tab; pinned tabs never reorder within their own strip.
 @(private = "file")
 strip_drop :: proc(input: Tab_Drop_Input, p: Drop_Pane, x: f32) -> Tab_Drop {
 	d := Tab_Drop{kind = .Strip, pane = p.id}
@@ -128,10 +130,23 @@ strip_drop :: proc(input: Tab_Drop_Input, p: Drop_Pane, x: f32) -> Tab_Drop {
 		if t.id == input.tab do own = i
 		if x > t.rect.x + t.rect.z / 2 do d.gap += 1
 	}
+	if input.is_pinned {
+		if own >= 0 {
+			d.gap = own
+			d.index = own
+			d.noop = true
+			return d
+		}
+		d.gap = input.tab == input.main ? 0 : p.pinned_count
+		d.index = d.gap
+		return d
+	}
 	if input.tab == input.main {
 		d.gap = 0
-	} else if len(p.tabs) > 0 && p.tabs[0].id == input.main {
-		d.gap = max(d.gap, 1)
+	} else {
+		min_gap := p.pinned_count
+		if min_gap == 0 && len(p.tabs) > 0 && p.tabs[0].id == input.main do min_gap = 1
+		d.gap = max(d.gap, min_gap)
 	}
 	d.index = d.gap
 	if own >= 0 {
@@ -220,7 +235,7 @@ tab_drag: Tab_Drag
 // A press on a tab (the click has already focused it): a drag may follow.
 tab_drag_arm :: proc(tab_id: u64, x, y: f32) {
 	s := core.cur()
-	if s == nil || s.home do return
+	if s == nil do return
 	core.session_panes_init(s)
 	tab_drag = {tab = tab_id, session = s.id, from = {x, y}, at = {x, y}}
 }
@@ -333,6 +348,10 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 		edge_max = px(TAB_DROP_EDGE_MAX),
 		mark_w   = px(TAB_DROP_MARK_W),
 	}
+	for t, i in s.tabs do if t.id == tab_id {
+		input.is_pinned = tab_is_pinned(s, t, i)
+		break
+	}
 	if p := core.pane_of_tab(s, tab_id); p != nil {
 		input.from = p.id
 		input.from_count = core.pane_tab_count(s, p.id)
@@ -343,7 +362,10 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 		dp := Drop_Pane{id = p.id, zone = p.frame.z > 0 ? p.frame : p.rect}
 		tabs := make([dynamic]Drop_Tab, context.temp_allocator)
 		for t, i in s.tabs do if t.pane == p.id {
-			if r := box(clay.ID("tab", u32(i))); r.z > 0 do append(&tabs, Drop_Tab{id = t.id, rect = r})
+			if r := box(clay.ID("tab", u32(i))); r.z > 0 {
+				append(&tabs, Drop_Tab{id = t.id, rect = r})
+				if tab_is_pinned(s, t, i) do dp.pinned_count += 1
+			}
 		}
 		dp.tabs = tabs[:]
 		if split {

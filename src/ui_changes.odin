@@ -85,7 +85,7 @@ active_changes :: proc() -> ^core.Changes_View {
 
 // The checkout of the session on screen and its model (nil = none).
 session_repo :: proc(cs: ^core.Open_Session) -> ^core.Changes_Repo {
-	if cs == nil || cs.home || cs.missing || cs.machine != 0 do return nil // another machine's folder is not this Mac's
+	if cs == nil || cs.missing || cs.machine != 0 do return nil // another machine's folder is not this Mac's
 	return core.changes_repo(core.changes_root_of(cs.cwd))
 }
 
@@ -110,8 +110,7 @@ changes_button_decide :: proc(cs: ^core.Open_Session, bar_w: f32) {
 	changes_btn_shown = false
 	bw := changes_button_w(cs)
 	if bw == 0 do return
-	need := top_bar_fixed_w() + bw + tab_close_w() + px(SP_4)
-	for _ in cs.tabs do need += px(TAB_MIN_W + SP_1)
+	need := top_bar_fixed_w() + bw + tab_strip_min_w(cs) + px(SP_4)
 	changes_btn_shown = need <= bar_w
 }
 

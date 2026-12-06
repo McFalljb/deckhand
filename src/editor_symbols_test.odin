@@ -378,13 +378,7 @@ symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer {
-		for &ft in atlas_page.file_tabs {
-			delete(ft.path)
-			delete(ft.label)
-			if ft.ed != nil do editor_free(ft.ed)
-		}
-		clear(&atlas_page.file_tabs)
-		atlas_page.active_file = -1
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		state.home_open = false
 	}
 
@@ -430,35 +424,36 @@ symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 	defer editor_drop(proj_ed.tab_id)
 	ed_goto(proj_ed, 1, 1)
 
-	// Open Atlas on Chat (non-file tab): hidden project editor must NOT be exposed or mutated!
+	// Switch to Atlas on Chat (non-editor tab): inactive project editor must NOT be exposed or mutated!
+	hs := core.Open_Session{id = 20, home = true, cwd = strings.clone(real_dir)}
+	append(&hs.tabs, core.Tab{id = 21, kind = core.Pi_Tab{}, title = strings.clone("Chat"), pinned = true, status = .Running})
+	hs.active_tab = 21
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home = 20
+	state.current_session = 20
 	state.home_open = true
-	atlas_page.tab = .Chat
-	atlas_page.active_file = -1
 
 	testing.expect(t, active_editor() == nil, "no active editor on Atlas Chat tab")
 	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled on Atlas Chat tab")
 	testing.expect_value(t, len(symbol_finder_results("")), 0)
 	testing.expect_value(t, len(file_finder_results("@hidden_proj_proc")), 0)
 
-	// Even running a stale .Symbol item for the hidden project editor must NOT move its cursor.
+	// Even running a stale .Symbol item for the inactive project editor must NOT move its cursor.
 	palette_run(Palette_Item{kind = .Symbol, id = proj_ed.tab_id, path = proj_ed.path, line = 3})
 	core.inbox_drain()
 	line, _ := ed_line_col(proj_ed, proj_ed.cursor)
 	testing.expect_value(t, line, 1)
 
-	// Now open an in-Atlas file tab: symbol jump targets the Atlas file editor, leaving proj_ed untouched.
+	// Now open a real Editor_Tab inside Atlas: symbol jump targets the Atlas file editor, leaving proj_ed untouched.
 	atlas_file := fmt.tprintf("%s/atlas.odin", real_dir)
 	atlas_src := "package a\n\natlas_only_proc :: proc() {}\n"
-	atlas_ed := new(Editor)
-	atlas_ed.path = strings.clone(atlas_file)
-	tb_init(&atlas_ed.buf, transmute([]u8)strings.clone(atlas_src))
-	syntax_open(&atlas_ed.sx, language_by_name("odin"), &atlas_ed.buf)
-	append(&atlas_page.file_tabs, Atlas_File_Tab{
-		path  = strings.clone(atlas_file),
-		label = strings.clone("atlas.odin"),
-		ed    = atlas_ed,
-	})
-	atlas_page.active_file = 0
+	_ = os.write_entire_file(atlas_file, transmute([]u8)atlas_src)
+	ar := core.run_command(core.Open_File{path = atlas_file, session = state.home}, {kind = .UI})
+	testing.expect(t, ar.ok, ar.error)
+	atlas_ed := editor_of(ar.created_id)
+	if !testing.expect(t, atlas_ed != nil, "Atlas Editor_Tab opened") do return
+	defer editor_drop(atlas_ed.tab_id)
 
 	testing.expect(t, active_editor() == atlas_ed, "active_editor returns Atlas file tab editor")
 	testing.expect(t, action_ok("goto_symbol"), "goto_symbol enabled on Atlas file tab")

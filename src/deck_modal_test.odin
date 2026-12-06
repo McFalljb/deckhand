@@ -246,12 +246,10 @@ deck_modal_esc_returns :: proc(t: ^testing.T) {
 	_ = ui_layout(1600, 900)
 	testing.expect_value(t, state.current_session, u64(100))
 	testing.expect(t, !deck_shown(), "the toggle closes it")
-	// the drawer's field keeps the keyboard (it stays on screen)
-	state.home_open = true
-	state.focus_widget = "agent_input"
+	// Opening the deck clears any active focus widget cleanly.
+	state.focus_widget = "sidebar_filter"
 	dc_open()
-	testing.expect_value(t, state.focus_widget, "agent_input")
-	state.focus_widget = ""
+	testing.expect_value(t, state.focus_widget, "")
 	dc_key(.ESCAPE)
 	core.inbox_drain()
 	testing.expect_value(t, state.current_session, u64(100))
@@ -406,8 +404,8 @@ deck_modal_agent_focus_before_layout :: proc(t: ^testing.T) {
 	testing.expect(t, !deck_shown(), "the deck does not come back by itself")
 }
 
-// Round 3, 3: with Atlas's drawer open over the centre, the wheel and a right-click over the
-// drawer are the drawer's, never the cards'.
+// Switching to Atlas while Deck view is open replaces Deck view with the Atlas session,
+// so wheel and right-click events in Atlas are never intercepted by deck_event.
 @(test)
 deck_modal_drawer_over_the_deck :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -418,19 +416,28 @@ deck_modal_drawer_over_the_deck :: proc(t: ^testing.T) {
 	state.current_session = 100
 	_ = ui_layout(1600, 900)
 	dc_open()
-	// Atlas: a Home session with its pi tab (never started here), dedicated Atlas Page open in place
-	home := dc_session(900, core.Tab{id = 901, kind = core.Pi_Tab{}, title = strings.clone("Atlas", runtime.heap_allocator()), status = .Not_Started})
+	// Atlas: a Home session with its pinned Chat and Inbox tabs
+	home := dc_session(900,
+		core.Tab{id = 901, kind = core.Pi_Tab{}, title = strings.clone("Chat", runtime.heap_allocator()), pinned = true, status = .Running},
+		core.Tab{id = 902, kind = core.Atlas_View_Tab{view = .Inbox}, title = strings.clone("Inbox", runtime.heap_allocator()), pinned = true, status = .Running},
+	)
 	home.home = true
-	state.home, state.home_open = 900, true
+	home.active_tab = 902
+	if len(home.panes) > 0 do home.panes[0].active = 902
+	state.home = 900
+	ui_do(core.Set_Home{open = true})
+	core.inbox_drain()
 	_ = ui_layout(1600, 900)
-	d := clay.GetElementData(clay.ID("atlas_page"))
-	if !testing.expect(t, d.found, "the fixture: the Atlas Page is laid out") do return
+	testing.expect(t, !deck_shown(), "switching to Atlas hides Deck view")
+	d := clay.GetElementData(atlas_scroll_id(.Inbox))
+	if !testing.expect(t, d.found, "the fixture: Atlas Inbox view is laid out in the centre pane") do return
 	p := [2]f32{d.boundingBox.x + d.boundingBox.width / 2, d.boundingBox.y + d.boundingBox.height / 2}
 	wheel := sapp.Event{type = .MOUSE_SCROLL, mouse_x = p.x, mouse_y = p.y, scroll_y = -3}
-	testing.expect(t, !deck_event(&wheel), "the wheel over the Atlas Page is not the deck's")
+	testing.expect(t, !deck_event(&wheel), "the wheel over Atlas is not the deck's")
 	right := sapp.Event{type = .MOUSE_DOWN, mouse_x = p.x, mouse_y = p.y, mouse_button = .RIGHT}
-	testing.expect(t, !deck_event(&right), "a right-click over the Atlas Page is not the deck's")
-	state.home_open = false
+	testing.expect(t, !deck_event(&right), "a right-click over Atlas is not the deck's")
+	ui_do(core.Set_Home{open = false})
+	core.inbox_drain()
 	_ = ui_layout(1600, 900)
 }
 

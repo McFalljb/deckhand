@@ -540,15 +540,13 @@ frame :: proc "c" () {
 	browser_debug_tick() // DECKHAND_DEBUG_BROWSER (browser.odin, spike)
 	t := active_view() // the window's copies of the terminals it shows (term_view_stream.odin)
 	// Output-driven redraws are capped near 60 Hz; input redraws at once.
-	at := agent_view() // Atlas's terminal in the drawer (also while it slides out)
 	pv := peek_view() // a peeked tab's, over the centre (ui_peek.odin)
 	drags_follow_focus()
 	left_down := win_os.left_button == nil || win_os.left_button()
 	if t != nil do term_drag_tick(t, left_down) // a selection dragged past the grid's edge scrolls
-	if at != nil do term_drag_tick(at, left_down)
 	shown_changed := false // a terminal in another pane on screen (panes.odin)
 	for x in views_on_screen() do if x != t && x.changed do shown_changed = true
-	if ((t != nil && t.changed) || shown_changed || (at != nil && at.changed && atlas_page.laid_out) || (pv != nil && pv.changed)) && time.tick_since(app.last_draw) > OUTPUT_FRAME do app.redraw = true
+	if ((t != nil && t.changed) || shown_changed || (pv != nil && pv.changed)) && time.tick_since(app.last_draw) > OUTPUT_FRAME do app.redraw = true
 	if ui_wants_frame() do app.redraw = true // a fade or a running dot is moving
 	if tip_due() do app.redraw = true // the pointer rested on a control: one frame for its tooltip
 	if toast_tick() do app.redraw = true // a menu choice's outcome went away (toast.odin)
@@ -591,9 +589,6 @@ frame :: proc "c" () {
 	cmds := ui_layout(w, h)
 	bar_layout_done()
 	peek_after_layout() // the peeked terminal's place in its panel; a tab never laid out gets its grid (ui_peek.odin)
-	if at != nil {
-		if x, y, tw, th, ok := atlas_term_rect(); ok do term_fit_rect(at.tab_id, x, y, tw, th)
-	}
 	harness_run_keep_sheet() // a running install keeps the setup sheet (harness_install.odin)
 	harness_term_layout() // the setup sheet's install terminal (ui_harness.odin)
 	if x, y, tw, th, ok := ui_terminal_rect(); ok {
@@ -621,38 +616,20 @@ frame :: proc "c" () {
 	}
 
 	editors_frame_begin() // an editor takes hits only where this frame draws it (editor_view.odin)
-	atlas_editors_frame_begin() // embedded Atlas file tabs (ui_atlas_page.odin)
 	annot_frame_begin() // and comment badges where this frame draws them (browser_annotate.odin)
 	draw_begin(w, h)
-	// chrome, the current tab (or Atlas Page), then a tab drag's drop indicator and ghost, the palette, menus, popover, sheet, tooltip
+	// chrome, the current panes, then a tab drag's drop indicator and ghost, the palette, menus, popover, sheet, tooltip
 	overlay := frame_overlay_start(cmds)
 	ui_draw(cmds, 0, overlay)
 	typing := state.focus_widget == "" // no text field has the keyboard
-	if !atlas_page_shown() {
-		// the tab each pane shows, in its pane (pages and apps too); marked text in the focused one's (panes.odin)
-		if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
-			panes_draw(cs, t, typing) // and their dim, the focus line, a zoom's outline (ui_pane_motion.odin)
-		} else if p := core.focused_pane(); p != nil {
-			pane_draw(p, t, typing)
-		} else if vs := core.cur_view(); vs != nil && vs.machine != 0 {
-			pane_draw(core.session_focused_pane(vs), t, typing) // another machine's: its one pane, a relayed terminal
-		} // else the layout's empty state shows
-	}
-	if atlas_page_shown() {
-		if at != nil && agent_running() {
-			if _, _, tw, th, ok := atlas_term_rect(); ok && tw > 0 && th > 0 {
-				term_draw(at)
-				if state.focus_widget == "agent_input" do term_draw_marked(at, ime.marked, ime.caret)
-			}
-		}
-		if ft := atlas_active_file(); ft != nil && ft.ed != nil && ft.md_preview && ft.md != nil && ft.ed.refused == "" {
-			if ex, ey, ew, eh, ok := atlas_file_box_rect(); ok && ew > 0 && eh > 0 {
-				md_draw(ft.md, ft.ed, ex, ey, ew, eh)
-			}
-		} else if ed, ex, ey, ew, eh, ok := atlas_file_editor_rect(); ok && ew > 0 && eh > 0 {
-			editor_draw(ed, ex, ey, ew, eh)
-		}
-	}
+	// the tab each pane shows, in its pane (pages and apps too); marked text in the focused one's (panes.odin)
+	if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
+		panes_draw(cs, t, typing) // and their dim, the focus line, a zoom's outline (ui_pane_motion.odin)
+	} else if p := core.focused_pane(); p != nil {
+		pane_draw(p, t, typing)
+	} else if vs := core.cur_view(); vs != nil && vs.machine != 0 {
+		pane_draw(core.session_focused_pane(vs), t, typing) // another machine's: its one pane, a relayed terminal
+	} // else the layout's empty state shows
 	if peek_is_open() {
 		// the palette and popovers, then the peek's scrim and panel with its terminal (all at its
 		// fade), then what is above it (the toast, tooltips)
@@ -684,7 +661,6 @@ frame :: proc "c" () {
 	images_frame_done() // closed or reloaded image tabs' textures (image_view.odin)
 	if t != nil do t.changed = false
 	for x in views_on_screen() do x.changed = false // every pane's terminal was drawn
-	if at != nil do at.changed = false
 	if v := peek_view(); v != nil do v.changed = false // (looked up again: a pump since may have dropped it)
 	app.frames_drawn += 1
 	platform_frame_drawn()
@@ -795,16 +771,12 @@ event :: proc(e: ^sapp.Event) {
 		app.key_taken = true
 		return
 	}
-	// ⌘J shows or hides the agent's drawer from anywhere (the palette
-	// closes); an open drawer without the keyboard (pinned) gets it first
+	// ⌘J switches between Atlas and the previous session from anywhere (closing the palette).
 	if e.type == .KEY_DOWN && e.key_code == .J && only_cmd {
 		ime_cancel()
-		was_palette := palette_is_open()
-		if was_palette do ui_do(core.Set_Focus{""})
-		if state.home_open && state.focus_widget != "agent_input" && !was_palette && core.home_tab() != nil && core.home_tab().status == .Running {
-			atlas_page.tab = .Chat
-			ui_do(core.Set_Focus{"agent_input"})
-		} else do ui_do(core.Set_Home{open = !state.home_open})
+		if palette_is_open() do ui_do(core.Set_Focus{""})
+		if state.home_open do atlas_page_close()
+		else do ui_do(core.Set_Home{open = true})
 		return
 	}
 	// ⌘, the Settings page with the keyboard (again: back to the session it
@@ -848,8 +820,8 @@ event :: proc(e: ^sapp.Event) {
 		return
 	}
 	// the panes' keys (ui_panes.odin): ⌘D ⇧⌘D split, ⌃⌘arrows focus, ⌃⇧⌘arrows move the tab,
-	// ⇧⌘W unsplit; from anywhere but a text field (never into hidden project panes while Atlas is shown)
-	if e.type == .KEY_DOWN && state.focus_widget == "" && !atlas_page_shown() && pane_key(e) {
+	// ⇧⌘W unsplit; from anywhere but a text field
+	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
 		ime_cancel()
 		if menu.open do menu_close()
 		app.key_taken = true
@@ -918,14 +890,14 @@ event :: proc(e: ^sapp.Event) {
 	if bell_open() && bell_event(e) do return
 	// a press on a pane divider drags it; a press in a pane without the keyboard focuses it first,
 	// then acts in it, a page or an app too (click-through: ui_panes.odin)
-	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !over_overlay() && !atlas_page_shown() {
+	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !over_overlay() {
 		if split := pane_divider_at(e.mouse_x, e.mouse_y); split != 0 {
 			pane_divider_press(split, app.clicks)
 			app.redraw = true
 			return
 		}
 	}
-	if e.type == .MOUSE_DOWN && !over_overlay() && !atlas_page_shown() do pane_press(e)
+	if e.type == .MOUSE_DOWN && !over_overlay() do pane_press(e)
 	// the per-tab handlers get the pane the event is for: the pointer's (the press's while a
 	// button is held), the focused one's for keys; their Clay ids are its (cid)
 	fp := event_pane(e)
@@ -937,26 +909,24 @@ event :: proc(e: ^sapp.Event) {
 	if changes_field_key(e) do return // the commit message's Enter and Esc (ui_changes.odin)
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
-	if !atlas_page_shown() && browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
+	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
 	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
 	if state.focus_widget != "" && widget_event(e) do return
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
 	if (state.focus_widget == "" || state.focus_widget == "settings_page") && settings_page_event(e) do return // the Settings page: its keys without its field, wheel (ui_settings_page.odin)
-	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats Atlas terminal hover/mouse
-	if atlas_page_event(e) do return // the dedicated Atlas Page: terminal mouse, wheel, Esc, memory search
+	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats pane hover/mouse
+	if atlas_page_event(e) do return // Atlas view tabs: Inbox triage, search fields, view scroll
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
-	if !atlas_page_shown() {
-		if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
-		if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
-		// an editor tab: its keys while it has the keyboard, mouse and wheel over it
-		// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
-		if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
-		if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
-		if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
-		if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
-	}
+	if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
+	if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
+	// an editor tab: its keys while it has the keyboard, mouse and wheel over it
+	// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
+	if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
+	if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
+	if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
+	if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
 	// the session on screen's, whichever machine's: another machine's terminals are relayed copies
 	// and its tabs' commands run there (machine_route.odin)
 	t := active_view()
@@ -974,25 +944,16 @@ event :: proc(e: ^sapp.Event) {
 			// ⌘N: a chat (Chats; the harness picker, harness.odin); ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
 			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("new_chat")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
-				if atlas_page_shown() {
-					// never open/reopen tabs in the hidden project session behind Atlas
-				} else if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
+				if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
 					if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("reopen_closed_tab")
 				} else if e.modifiers & sapp.MODIFIER_ALT != 0 do action_run("new_claude_tab")
 				else if cs != nil do ui_do(core.New_Shell_Tab{session = cs.id})
 			case .L: // a browser tab: its URL field (browser_nav.odin); else the menu bar's (Go to line)
-				if !atlas_page_shown() && tab_browser() != nil do browser_url_focus()
+				if tab_browser() != nil do browser_url_focus()
 				else if id := menubar_key_action(e.key_code, e.modifiers); id != "" do action_run(id)
 			case .W:
-				if atlas_page_shown() {
-					if e.modifiers & sapp.MODIFIER_SHIFT == 0 {
-						if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
-						else if state.focus_widget == "agent_input" do atlas_page_close()
-					}
-				} else if state.focus_widget == "agent_input" {
-					ui_do(core.Set_Home{open = false}) // the drawer, never the tab under it
-				} else if tab != nil {
-					close_tab_click(tab.id) // like its ×
+				if e.modifiers & sapp.MODIFIER_SHIFT == 0 && tab != nil {
+					close_tab_click(tab.id) // like its × (no-op on pinned tabs)
 				}
 			case .B:
 				if e.modifiers & sapp.MODIFIER_ALT != 0 do ui_do(core.Set_Layout{right_open = !state.layout.right_open})
@@ -1022,9 +983,8 @@ event :: proc(e: ^sapp.Event) {
 	case .CHAR:
 		if kt != nil && e.modifiers & sapp.MODIFIER_SUPER == 0 do term_char(kt, e)
 	case .CLIPBOARD_PASTED:
-		if atlas_page_shown() && (atlas_active_file() != nil || atlas_page.tab != .Chat || state.focus_widget != "agent_input") do return
 		core.claude_note_typed(ktab)
-		if ktab != nil do ui_do(core.Send_Text{tab_id = ktab.id, text = clipboard_text()})
+		if ktab != nil && ktab.has_term do ui_do(core.Send_Text{tab_id = ktab.id, text = clipboard_text()})
 	case .FILES_DROPPED:
 		paths := make([]string, sapp.get_num_dropped_files(), context.temp_allocator)
 		for &p, i in paths do p = string(sapp.get_dropped_file_path(i32(i)))
@@ -1035,8 +995,7 @@ event :: proc(e: ^sapp.Event) {
 			divider_press(d, e.mouse_x, app.clicks)
 			return
 		}
-		if !atlas_page_shown() && mt != nil && in_pane(mt, e.mouse_x, e.mouse_y) {
-			if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
+		if mt != nil && in_pane(mt, e.mouse_x, e.mouse_y) {
 			if term_link_mouse_down(mt, e) do return // ⌘-click or right-click on a link (term_links.odin)
 			term_mouse_down(mt, e, app.clicks)
 			return
@@ -1064,13 +1023,10 @@ event :: proc(e: ^sapp.Event) {
 		switch hit in hit {
 		case Hit_Project:   project_row_click(u64(hit)) // select and expand; again: fold
 		case Hit_Session:
-			if state.home_open do ui_do(core.Set_Home{open = false})
 			ui_do(core.Open_Session_Cmd{state.selected_project, string(hit)})
 		case Hit_New:
-			if state.home_open do ui_do(core.Set_Home{open = false})
 			new_session_ui(state.selected_project, at = [2]f32{e.mouse_x, e.mouse_y}) // the harness picker (harness.odin)
 		case Hit_Tab:
-			if state.home_open do ui_do(core.Set_Home{open = false})
 			ui_do(core.Focus_Tab{u64(hit)})
 			tab_drag_arm(u64(hit), e.mouse_x, e.mouse_y) // moved a few px, it drags (panes_drag.odin)
 			// a double-click keeps a preview tab
@@ -1104,13 +1060,18 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Palette_Row: // only while the palette has focus (widget_event)
 		case Hit_Home:
 			if state.home_open do atlas_page_close()
-			else do atlas_page_open()
+			else {
+				settings_page_off()
+				usage_page_off()
+				project_search_off()
+				deck.on = false
+				ui_do(core.Set_Home{open = true})
+			}
 		case Hit_Close_Session: ui_do(core.Close_Session{session = u64(hit)})
 		case Hit_Chat, Hit_Open_Row, Hit_Pin_Project, Hit_Pin_Session, Hit_New_In, Hit_Add_Project, Hit_Sort, Hit_Fold, Hit_Filter, Hit_Filter_Clear, Hit_Quick, Hit_Waiting_Filtered, Hit_More_Project, Hit_More_Session, Hit_More_Open, Hit_Show_More, Hit_Group, Hit_Kids, Hit_Info_Session, Hit_New_Job_In, Hit_Machine, Hit_Machine_Head, Hit_Machine_More, Hit_Machine_Add, Hit_Machine_Add_Folder, Hit_Attention:
 			sidebar_click(hit, app.pointer)
 		case Hit_Usage_Row, Hit_Usage_Open: usage_page_open() // open the full Usage page (ui_usage_page.odin)
 		case Hit_Upage:     usage_page_click(int(hit)) // the full Usage page (ui_usage_page.odin)
-		case Hit_Agent:     drawer_click(hit)
 		case Hit_Atlas:     atlas_page_click(hit)
 		case Hit_Files: // files_event took it
 		case Hit_Reload:    reload_click(hit) // the hot-reload bars
@@ -1147,13 +1108,7 @@ event :: proc(e: ^sapp.Event) {
 			set_hover(Hit_Pane_Divider(split), false)
 			return
 		}
-		in_atlas_ed := false
-		if atlas_page_shown() {
-			if ft := atlas_active_file(); ft != nil && !ft.md_preview && ft.ed != nil && ft.ed.area_drawn && inside(clay.ID("atlas_file_ed"), e.mouse_x, e.mouse_y) {
-				in_atlas_ed = true
-			}
-		}
-		in_term := in_atlas_ed || (!atlas_page_shown() && ((mt != nil && in_pane(mt, e.mouse_x, e.mouse_y)) || editor_text_hit(pane_editor(fp), e.mouse_x, e.mouse_y)))
+		in_term := (mt != nil && in_pane(mt, e.mouse_x, e.mouse_y)) || editor_text_hit(pane_editor(fp), e.mouse_x, e.mouse_y)
 		set_hover(in_term ? nil : chrome_hit(app.pointer), in_term)
 		markdown_hover(e.mouse_x, e.mouse_y) // a link under the pointer (markdown_view.odin)
 		// ⌘ held over a terminal's link: underlined, a hand and its URL (term_links.odin)
@@ -1246,8 +1201,12 @@ bar_click_ok :: proc(token: string) -> bool {
 
 // Pane p's tab at its draw rect; IME marked text when its terminal (t) has the keyboard.
 pane_draw :: proc(p: ^core.Pane, t: ^Term_View, typing: bool) {
-	tab := core.pane_tab(core.cur_view(), p) // another machine's: only its terminals draw (no editor, page or app of it here)
+	cs := core.cur_view()
+	tab := core.pane_tab(cs, p) // another machine's: only its terminals draw (no editor, page or app of it here)
 	if tab == nil || (!tab.has_term && editor_of(tab.id) == nil && browser_of(tab.id) == nil && app_of(tab.id) == nil) do return
+	if cs != nil && cs.home {
+		if _, is_pi := tab.kind.(core.Pi_Tab); is_pi && (tab.status != .Running || atlas_restarting()) do return
+	}
 	r := pane_draw_rect(p)
 	if r.z <= 0 || r.w <= 0 do return
 	v := tab_view(tab.kind) // nil: a kind this window does not know (a newer core's; nothing to draw)
@@ -1617,15 +1576,6 @@ ime_commit :: proc(text: string) {
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
 		if state.focus_widget == "project_search" do project_search_on_edit()
 	} else if action_item_open() { // modal overlay with non-text focus: never leak IME text to terminal behind scrim
-	} else if atlas_page_shown() {
-		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
-			editor_ime_commit(ft.ed, text)
-		} else if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
-			if t := key_view(); t != nil {
-				core.claude_note_typed(core.key_tab())
-				term_text_input(t, text)
-			}
-		}
 	} else if t := key_view(); t != nil {
 		core.claude_note_typed(core.key_tab())
 		term_text_input(t, text)
@@ -1664,19 +1614,11 @@ ime_os_cancel :: proc() {
 // Option starts dead keys (é, ü) in text fields; in a terminal it is Alt.
 ime_option_composes :: proc() -> bool {
 	if state.focus_widget != "" do return true
-	if atlas_page_shown() do return atlas_active_file() != nil
 	return active_editor() != nil
 }
 
 // The candidate window's anchor: the field caret, else the terminal cursor.
 ime_anchor :: proc() -> [4]f32 {
-	if atlas_page_shown() {
-		if atlas_active_file() != nil do return ime.caret_rect
-		if atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
-			if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
-		}
-		return ime.caret_rect
-	}
 	if state.focus_widget == "" {
 		if t := key_view(); t != nil do return {t.cursor_px.x, t.cursor_px.y, font.cell_w, font.cell_h}
 	}

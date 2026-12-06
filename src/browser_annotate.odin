@@ -815,7 +815,7 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		return true
 	}
 	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
-	covered := overlay || atlas_page_shown()
+	covered := overlay
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !covered {
 		if cinside("annot_toggle", e.mouse_x, e.mouse_y) {
 			annot_set(b, !a.on)
@@ -865,7 +865,6 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_DOWN:
 		if !inside_page do return false
-		if state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false})
 		if e.mouse_button == .LEFT {
 			a.press, a.press_at, a.dragging = true, pt, false
 			a.ptr = pt

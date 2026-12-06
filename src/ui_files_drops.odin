@@ -36,36 +36,8 @@ Pane_Drop_Target :: struct {
 	action: core.Pane_Drop,
 }
 
-@(private = "file")
-atlas_drop_rect, drawer_drop_rect: [4]f32 // cached after clay.EndLayout for mid-layout ring/ghost checks
-
-// Refreshes cached Atlas/drawer terminal rects right after clay.EndLayout so files_pane_drop_layout
-// (which runs before EndLayout on the next frame) still sees valid boxes.
-files_drop_cache_rects :: proc() {
-	if ax, ay, aw, ah, ok := atlas_term_rect(); ok do atlas_drop_rect = {ax, ay, aw, ah}
-	else do atlas_drop_rect = {}
-	if dx, dy, dw, dh, ok := drawer_term_rect(); ok do drawer_drop_rect = {dx, dy, dw, dh}
-	else do drawer_drop_rect = {}
-}
-
-// Live Atlas Chat terminal rect, falling back to the last laid-out rect while inside ui_layout.
-@(private = "file")
-atlas_drop_box :: proc() -> (r: [4]f32, ok: bool) {
-	if ax, ay, aw, ah, live := atlas_term_rect(); live do return {ax, ay, aw, ah}, true
-	if atlas_page.laid_out && state.home_open && atlas_page.tab == .Chat && atlas_page.active_file < 0 && atlas_drop_rect.z >= 1 && atlas_drop_rect.w >= 1 {
-		return atlas_drop_rect, true
-	}
-	return {}, false
-}
-
-@(private = "file")
-drawer_drop_box :: proc() -> (r: [4]f32, ok: bool) {
-	if dx, dy, dw, dh, live := drawer_term_rect(); live do return {dx, dy, dw, dh}, true
-	if drawer_laid_out && state.home_open && drawer_drop_rect.z >= 1 && drawer_drop_rect.w >= 1 {
-		return drawer_drop_rect, true
-	}
-	return {}, false
-}
+// Refreshes cached drop rects after clay.EndLayout (no-op now that Atlas uses standard panes).
+files_drop_cache_rects :: proc() {}
 
 // The pane of the current session under (x, y) and what a drop there does. Nothing over the left
 // column, under an overlay (browser_annotate's list, a peek, the notifications), or
@@ -73,23 +45,6 @@ drawer_drop_box :: proc() -> (r: [4]f32, ok: bool) {
 files_pane_target :: proc(x, y: f32) -> Pane_Drop_Target {
 	if over_sidebar(x) do return {}
 	if over_overlay() || bell_open() do return {}
-	if atlas_page_shown() {
-		if r, ok := atlas_drop_box(); ok && x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w {
-			tab := core.home_tab()
-			if tab == nil do return {}
-			kind := core.pane_drop_tab_of(tab)
-			return {rect = r, tab_id = tab.id, tab = kind, action = core.pane_drop_action(kind)}
-		}
-		return {}
-	}
-	if state.home_open {
-		if r, ok := drawer_drop_box(); ok && x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w {
-			tab := core.home_tab()
-			if tab == nil do return {}
-			kind := core.pane_drop_tab_of(tab)
-			return {rect = r, tab_id = tab.id, tab = kind, action = core.pane_drop_action(kind)}
-		}
-	}
 	s := core.cur()
 	if s == nil do return {}
 	for &p in s.panes {
@@ -97,6 +52,9 @@ files_pane_target :: proc(x, y: f32) -> Pane_Drop_Target {
 		r := p.frame.z > 0 ? p.frame : p.rect
 		if r.z <= 0 || !(x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w) do continue
 		tab := core.pane_tab(s, &p)
+		if tab != nil {
+			if _, is_av := tab.kind.(core.Atlas_View_Tab); is_av do return {}
+		}
 		kind := core.pane_drop_tab_of(tab)
 		return {pane = p.id, rect = r, tab_id = tab != nil ? tab.id : 0, tab = kind, action = core.pane_drop_action(kind)}
 	}

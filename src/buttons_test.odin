@@ -317,10 +317,9 @@ hide_left_during_drag_keeps_width :: proc(t: ^testing.T) {
 	testing.expect(t, !divider.active)
 }
 
-// The agent drawer's left edge is a column divider (2) in both modes: a
-// press there resizes the drawer even over Atlas's running terminal (which
-// Dedicated Atlas Page replaces the old slide-out drawer: opening Set_Home lays out
-// atlas_page, atlas_head, atlas_term, and atlas_inspector in the centre, and closing hides it.
+// Unified Atlas session: Set_Home opens Atlas as the active session with its 7 pinned tabs
+// in the main top tab bar (no close buttons), Chat renders in the standard terminal pane,
+// switching to Inbox renders the Inbox view in the centre pane, and Set_Home{open=false} leaves Atlas.
 @(test)
 drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
@@ -338,33 +337,35 @@ drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, core.agent_term() != nil, "Atlas's terminal")
-	atlas_page.tab = .Chat
+	testing.expect(t, atlas_session_active(), "Atlas session is active")
 	_ = ui_layout(1600, 900)
-	p := clay.GetElementData(clay.ID("atlas_page"))
-	term := clay.GetElementData(clay.ID("atlas_term"))
-	head := clay.GetElementData(clay.ID("atlas_head"))
-	tabs := clay.GetElementData(clay.ID("atlas_tabs"))
-	testing.expect(t, p.found && term.found && head.found && tabs.found, "Atlas Control Center laid out with header, tabs, and terminal")
-	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
-	_, _, tw, th, tok := atlas_term_rect()
-	testing.expect(t, tok && tw > 100 && th > 100, "Atlas terminal has a valid bounding rect on Chat tab")
-	// Switching away from Chat tab hides the terminal rect
-	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Inbox)})
+	tabs := clay.GetElementData(clay.ID("tabs"))
+	term := clay.GetElementData(clay.ID("terminal"))
+	testing.expect(t, tabs.found && term.found, "Unified Atlas lays out top tab bar and terminal pane")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_page")).found, "legacy atlas_page overlay retired")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_head")).found, "legacy atlas_head retired")
+	testing.expect(t, !clay.GetElementData(clay.ID("tabclose", 0)).found, "pinned Atlas Chat tab has no close button")
+	_, _, tw, th, tok := ui_terminal_rect()
+	testing.expect(t, tok && tw > 100 && th > 100, "Atlas Chat terminal has a valid bounding rect")
+	// Switching to Inbox tab renders the Atlas_View_Tab inside the centre pane (no terminal element)
+	atlas_page_open(.Inbox)
+	core.inbox_drain()
+	atlas_page_sync()
 	_ = ui_layout(1600, 900)
-	_, _, _, _, inbox_tok := atlas_term_rect()
-	testing.expect(t, !inbox_tok, "Atlas terminal rect must be false on non-Chat tabs")
-	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Chat)})
-	// Closing Atlas Page removes it from layout
+	testing.expect(t, clay.GetElementData(atlas_scroll_id(.Inbox)).found, "Inbox view laid out in pane")
+	testing.expect(t, !clay.GetElementData(clay.ID("terminal")).found, "terminal element hidden on Inbox view")
+	atlas_page_open(.Chat)
+	core.inbox_drain()
+	// Closing Atlas returns to no-session (no prior session)
 	r = core.run_command(core.Set_Home{open = false}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	_ = ui_layout(1600, 900)
-	_, _, _, _, still := atlas_term_rect()
-	testing.expect(t, !still, "Atlas terminal rect is gone once Atlas Page closes")
+	testing.expect(t, !atlas_session_active(), "Atlas session is no longer active")
 }
 
 // Regression test for P1/P2 review fixes:
-// - Opening Atlas via Open_Inbox clears "agent_input" focus so the hidden Atlas terminal never captures keyboard input.
-// - Focusing "agent_input" (e.g. via Agent_Model_Picker / ⌘J) while on a non-Chat tab switches back to Chat in atlas_page_sync().
+// - Opening Atlas via Open_Inbox activates the Inbox pinned tab so Chat terminal never captures keys.
+// - Switching to Chat via atlas_page_open(.Chat) focuses Atlas's Chat terminal (key_tab() == home_tab()).
 // - Clicking Resume_Learning / Resume_Mods explicitly sets paused=false instead of toggling.
 @(test)
 atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
@@ -381,16 +382,19 @@ atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
 		core.home_root = ""
 	}
 
-	// Open directly to Inbox: must NOT leave focus_widget == "agent_input" or key_tab() == home_tab().
+	// Open directly to Inbox: active tab is Inbox, NOT Chat, so Chat terminal does not receive key_tab().
 	atlas_page_click({what = .Open_Inbox})
-	testing.expect(t, state.home_open, "Atlas Page opened")
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Inbox)
-	testing.expect(t, state.focus_widget != "agent_input", "Inbox must not leave hidden Atlas terminal focused")
+	core.inbox_drain()
+	atlas_page_sync()
+	testing.expect(t, atlas_session_active(), "Atlas session opened")
+	av, is_av := atlas_active_view()
+	testing.expect(t, is_av && av == .Inbox, "Inbox tab is active")
 	testing.expect(t, core.home_tab() != nil, "home tab exists")
-	testing.expect(t, core.key_tab() != core.home_tab(), "hidden Atlas terminal must not receive key_tab() on Inbox")
+	testing.expect(t, core.key_tab() != core.home_tab(), "Chat terminal must not receive key_tab() on Inbox")
 
-	// External focus of agent_input (e.g. Agent_Model_Picker) recovers Chat tab on atlas_page_sync().
-	_ = core.run_command(core.Set_Focus{"agent_input"}, {kind = .UI})
+	// Switching back to Chat focuses Atlas's Chat terminal.
+	atlas_page_open(.Chat)
+	core.inbox_drain()
 	atlas_page_sync()
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Chat)
 	testing.expect(t, core.key_tab() == core.home_tab(), "Chat tab focuses Atlas terminal")
@@ -434,7 +438,7 @@ atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
 	// When Atlas is working (e.g. stuck on a tool), Restart asks to confirm Restart_Session
 	// instead of silently writing "/reload\r" to the wedged terminal.
 	ht.agent = .Working
-	atlas_page_click({what = .Restart})
+	action_run("restart_session")
 	core.inbox_drain()
 	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
 	pc := state.pending_confirmations[0]
@@ -458,7 +462,7 @@ atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
 
 	// When Atlas is idle, Restart immediately stops and respawns a fresh PID without confirmation.
 	ht.agent = .Idle
-	atlas_page_click({what = .Restart})
+	action_run("restart_session")
 	core.inbox_drain()
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 	deadline = time.tick_add(time.tick_now(), 4 * time.Second)
@@ -485,73 +489,74 @@ atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
 	core.dead_tab_reset()
 }
 
-// Self-Improving Harness v2: opening MEMORY.md from Atlas opens an in-Atlas closable file tab
-// without closing Atlas, and closing it returns cleanly to the previous Atlas tab.
+// Unified Atlas tabs: opening MEMORY.md from Atlas opens a real closable Editor_Tab
+// right inside Atlas's top tab bar without leaving Atlas, and closing it keeps Atlas active.
 @(test)
 atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
 	dir := fmt.aprintf("%s/pd-atlas-ftab-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(dir)
+	old_home := core.home_root
+	old_notes := state.settings.home_dir
+	core.home_root = dir
+	state.settings.home_dir = dir
 	mem_path := fmt.aprintf("%s/MEMORY.md", dir)
 	_ = os.write_entire_file(mem_path, transmute([]u8)string("# Memory\n- test note\n"))
 	defer {
-		atlas_file_close_all()
+		for _, ed in editors do if ed != nil do editor_free(ed)
+		clear(&editors)
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		state.home_open = false
 		atlas_page.tab = .Chat
 		atlas_page.overview.memory_md = ""
-		os.remove(mem_path)
-		os.remove(dir)
+		core.home_root = old_home
+		state.settings.home_dir = old_notes
+		os.remove_all(dir)
 	}
 
-	state.home_open = true
-	atlas_page.tab = .Memory
+	old_win := core.window
+	core.window = window_hooks_app()
+	defer core.window = old_win
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	atlas_page_open(.Memory)
+	core.inbox_drain()
+	atlas_page_sync()
 	atlas_page.overview.loaded = true
 	atlas_page.overview.memory_md = mem_path
 
 	atlas_page_click({what = .Quick_File, idx = 1})
-	testing.expect(t, atlas_page_shown(), "opening MEMORY.md must NOT close Atlas")
-	testing.expect(t, atlas_active_file() != nil, "in-Atlas file tab opened")
-	testing.expect_value(t, atlas_page.active_file, 0)
+	core.inbox_drain()
+	testing.expect(t, atlas_session_active(), "opening MEMORY.md must NOT leave Atlas")
+	ed := active_editor()
+	testing.expect(t, ed != nil, "real Editor_Tab opened inside Atlas")
+	if ed == nil do return
+	ftab_id := ed.tab_id
 
 	_ = ui_layout(1600, 900)
-	_, _, _, _, term_ok := atlas_term_rect()
-	testing.expect(t, !term_ok, "Atlas terminal must not draw over active file tab")
-	ed, _, _, ew, eh, ed_ok := atlas_file_editor_rect()
-	testing.expect(t, ed_ok && ed != nil && ew > 100 && eh > 100, "embedded file editor has a valid rect")
+	testing.expect(t, clay.GetElementData(clay.ID("tab_pin_div")).found, "vertical divider separates pinned Atlas views from dynamic Editor_Tab")
+	testing.expect(t, clay.GetElementData(clay.ID("ed_tools")).found, "standard editor toolbar laid out in Atlas")
 
-	// Closing the file tab returns cleanly to the previous Atlas tab (.Memory).
-	atlas_page_click({what = .File_Tab_Close, idx = 0})
-	testing.expect(t, atlas_page_shown(), "closing file tab keeps Atlas open")
-	testing.expect(t, atlas_active_file() == nil, "no active file tab after close")
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Memory)
+	// Closing the clean file tab keeps Atlas active and returns to a pinned tab.
+	ui_do(core.Close_Tab{tab_id = ftab_id})
+	core.inbox_drain()
+	testing.expect(t, atlas_session_active(), "closing file tab keeps Atlas active")
+	testing.expect(t, active_editor() == nil, "no active editor after close")
 
-	// Dirty-close & unsaved-on-quit protection (P1-2):
-	// Re-open MEMORY.md, edit buffer so it's dirty, and verify:
-	//   1) tab_views_unsaved_paths() and editors_unsaved() include it
-	//   2) File_Tab_Close refuses to silently discard it (sets confirm_close = true)
-	//   3) File_Open_Project refuses while dirty
-	//   4) File_Tab_Discard explicitly closes it
+	// Dirty-close & unsaved-on-quit protection:
 	atlas_page_click({what = .Quick_File, idx = 1})
-	ft := atlas_active_file()
-	testing.expect(t, ft != nil && ft.ed != nil, "reopened MEMORY.md")
-	ed_insert(ft.ed, "\n- unsaved edit", .Typing)
-	testing.expect(t, editor_dirty(ft.ed), "Atlas file tab buffer is dirty")
-	testing.expect(t, editors_unsaved() >= 1, "editors_unsaved includes dirty Atlas file tab")
+	core.inbox_drain()
+	ed = active_editor()
+	testing.expect(t, ed != nil, "reopened MEMORY.md")
+	if ed == nil do return
+	ed_insert(ed, "\n- unsaved edit", .Typing)
+	testing.expect(t, editor_dirty(ed), "Atlas Editor_Tab buffer is dirty")
+	testing.expect(t, editors_unsaved() >= 1, "editors_unsaved includes dirty Atlas Editor_Tab")
 	unsaved := tab_views_unsaved_paths()
 	found_unsaved := false
-	for up in unsaved do if up == mem_path do found_unsaved = true
-	testing.expect(t, found_unsaved, "tab_views_unsaved_paths includes dirty Atlas file tab")
-
-	atlas_page_click({what = .File_Tab_Close, idx = 0})
-	testing.expect(t, atlas_active_file() != nil, "dirty Atlas file tab must NOT silently close")
-	testing.expect(t, atlas_active_file().confirm_close, "dirty close sets confirm_close for explicit Discard")
-
-	atlas_page_click({what = .File_Open_Project})
-	testing.expect(t, atlas_page_shown() && atlas_active_file() != nil, "File_Open_Project refused while dirty")
-
-	atlas_page_click({what = .File_Tab_Discard, idx = 0})
-	testing.expect(t, atlas_active_file() == nil, "explicit Discard closes dirty Atlas file tab")
+	for up in unsaved do if up == ed.path do found_unsaved = true
+	testing.expect(t, found_unsaved, "tab_views_unsaved_paths includes dirty Atlas Editor_Tab")
 }
 
 // Self-Improving Harness v2.1: Inbox keyboard triage (↑/↓/j/k, Enter, A Turn on, X Dismiss,
@@ -569,7 +574,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	core.home_root = dir
 	state.settings.home_dir = notes_root
 	defer {
-		atlas_file_close_all()
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		atlas_clear_tab_scope_filter()
 		state.home_open = false
 		atlas_page.tab = .Chat
@@ -618,9 +623,11 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, e3 == "" && p3_id != "", "stage p3")
 
-	state.home_open = true
+	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	atlas_page_open(.Inbox)
+	core.inbox_drain()
+	atlas_page_sync()
 	state.focus_widget = ""
-	atlas_page.tab = .Inbox
 	atlas_page.overview.loaded = true
 	atlas_proposals_refresh()
 	testing.expect_value(t, len(atlas_page.proposals), 3)
@@ -689,7 +696,9 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 
 	// P1-6 regression: real scope filtering via core.scope_matches for a worktree/repo + pi + qwen tab.
 	atlas_open_applied_to_tab()
-	testing.expect(t, atlas_page_shown(), "atlas_applied_to_tab opens Atlas")
+	core.inbox_drain()
+	atlas_page_sync()
+	testing.expect(t, atlas_session_active(), "atlas_applied_to_tab opens Atlas")
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
 	testing.expect(t, atlas_page.tab_scope_filter.active, "tab_scope_filter is active")
 
@@ -719,7 +728,6 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	core.home_root = dir
 	state.settings.home_dir = notes_root
 	defer {
-		atlas_file_close_all()
 		state.home_open = false
 		atlas_page.tab = .Chat
 		atlas_inbox_set_selected(0)
@@ -905,19 +913,19 @@ atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 	append(&state.open_sessions, ps)
 	state.current_session = 10
 
-	hs := core.Open_Session{id = 11, cwd = "/tmp"}
-	append(&hs.tabs, core.Tab{id = 502, kind = core.Pi_Tab{}, has_term = true, status = .Running})
-	hs.active_tab = 502
+	hs := core.Open_Session{id = 11, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 502, title = "Chat", kind = core.Pi_Tab{}, pinned = true, has_term = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 504, title = "Memory", kind = core.Atlas_View_Tab{view = .Memory}, pinned = true})
+	append(&hs.tabs, core.Tab{id = 505, title = "Inbox", kind = core.Atlas_View_Tab{view = .Inbox}, pinned = true})
+	hs.active_tab = 504
+	core.session_panes_init(&hs)
 	append(&state.open_sessions, hs)
 	state.home = 11
 
-	// Open Atlas on Memory (focus_widget == ""), then click Chat tab (still focus_widget == "").
+	// Open Atlas on Memory (no terminal focused): IME commit must NOT leak to inactive project tab or Chat tab.
+	state.current_session = 11
 	state.home_open = true
 	state.focus_widget = ""
-	atlas_page.tab = .Memory
-	atlas_page_click({what = .Tab, idx = int(Atlas_Tab.Chat)})
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Chat)
-	testing.expect_value(t, state.focus_widget, "")
 
 	ime.caret_rect = {10, 20, 2, 16}
 	ime_commit("你好")
@@ -926,8 +934,9 @@ atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 	anchor_unfocused := ime_anchor()
 	testing.expect_value(t, anchor_unfocused, ime.caret_rect)
 
-	// Focusing Atlas's terminal routes IME commit and candidate anchor to Atlas (never hidden project tab).
-	state.focus_widget = "agent_input"
+	// Switching to Atlas Chat tab routes IME commit and candidate anchor to Atlas (never inactive project tab).
+	ui_do(core.Focus_Tab{502})
+	core.inbox_drain()
 	ime_commit("你好")
 	testing.expect_value(t, string(got_proj[:]), "")
 	testing.expect_value(t, string(got_home[:]), "你好")
@@ -935,10 +944,11 @@ atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 	testing.expect_value(t, anchor_focused.x, f32(111))
 	testing.expect_value(t, anchor_focused.y, f32(222))
 
-	// With a hidden project editor active behind Atlas, goto_line and find_in_file must do nothing.
+	// With an inactive project editor active in another session, goto_line and find_in_file on Atlas Inbox must do nothing.
 	state.open_sessions[0].active_tab = 503
 	state.focus_widget = ""
-	atlas_page.tab = .Inbox
+	ui_do(core.Focus_Tab{505})
+	core.inbox_drain()
 	action_run("goto_line")
 	action_run("find_in_file")
 	core.inbox_drain()
@@ -1314,7 +1324,9 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 	core.home_root = dir
 	state.settings.home_dir = notes_root
 	defer {
-		atlas_file_close_all()
+		for _, ed in editors do if ed != nil do editor_free(ed)
+		clear(&editors)
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		atlas_adopt_confirm_clear()
 		atlas_inst_adopt_clear()
 		atlas_skill_adopt_clear()
@@ -1327,6 +1339,8 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 		os.remove_all(dir)
 	}
 
+	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+
 	// 1. Externally-created AGENTS.md must NOT be truncated when stale global_exists is false.
 	agents_md := fmt.aprintf("%s/AGENTS.md", inst_dir)
 	orig_content := "# External Global Instructions\nKeep tests green.\n"
@@ -1335,11 +1349,13 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 	atlas_page.instructions.global_path = ""
 
 	atlas_inst_edit_target("global", "", "AGENTS.md", false)
+	core.inbox_drain()
 	got_bytes, rerr := os.read_entire_file(agents_md, context.temp_allocator)
 	testing.expect(t, rerr == nil, "AGENTS.md readable after edit click")
 	testing.expect_value(t, string(got_bytes), orig_content)
-	testing.expect(t, atlas_active_file() != nil, "AGENTS.md opened in Atlas_File_Tab")
-	atlas_file_close_all()
+	cur_t := core.active_tab()
+	_, is_ed := cur_t.kind.(core.Editor_Tab)
+	testing.expect(t, is_ed, "AGENTS.md opened as an Editor_Tab in Atlas")
 
 	// 2. atlas_skills_refresh parses scope_models, and atlas_skill_toggle_harness toggles harnesses.
 	_ = os.write_entire_file(

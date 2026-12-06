@@ -33,13 +33,13 @@ DEAD_LABELS := [Dead_Part]string {
 @(private = "file")
 DEAD_MODEL_SHORT :: "Model…" // the narrow bar's
 
-// The tab pane p shows when it is a dead pi or Claude tab (Home is the
-// drawer's, with its own "stopped").
+// The tab pane p shows when it is a dead pi or Claude tab (Atlas Chat uses its Start Atlas empty state).
 @(private = "file")
 dead_shown :: proc(p: ^core.Pane) -> ^core.Tab {
 	s := core.cur()
-	if s == nil || s.home do return nil
+	if s == nil do return nil
 	tab := core.pane_shown(p)
+	if tab == nil || (s.home && tab.id == core.session_main_tab(s)) do return nil
 	if !core.tab_is_dead(tab) do return nil
 	return tab
 }
@@ -47,8 +47,8 @@ dead_shown :: proc(p: ^core.Pane) -> ^core.Tab {
 dead_tab_bar_layout :: proc(p: ^core.Pane) {
 	th := theme()
 	// a restart waiting for the old process: said, no buttons
-	if s := core.cur(); s != nil && !s.home {
-		if tab := core.pane_shown(p); tab != nil && tab.status == .Exited && core.restart_waiting(tab.id) {
+	if s := core.cur(); s != nil {
+		if tab := core.pane_shown(p); tab != nil && !(s.home && tab.id == core.session_main_tab(s)) && tab.status == .Exited && core.restart_waiting(tab.id) {
 			if clay.UI(cid("dead_bar"))({
 				clip = {horizontal = true}, // its pane's width at most (bar_w)
 				layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -64,8 +64,8 @@ dead_tab_bar_layout :: proc(p: ^core.Pane) {
 		}
 	}
 	// its process runs on in a holder that stopped answering: said, no Restart (a second copy)
-	if s := core.cur(); s != nil && !s.home {
-		if tab := core.pane_shown(p); tab != nil && tab.status == .Exited && core.tab_held_away(tab) != 0 {
+	if s := core.cur(); s != nil {
+		if tab := core.pane_shown(p); tab != nil && !(s.home && tab.id == core.session_main_tab(s)) && tab.status == .Exited && core.tab_held_away(tab) != 0 {
 			if clay.UI(cid("dead_bar"))({
 				clip = {horizontal = true},
 				layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},

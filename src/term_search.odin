@@ -52,9 +52,8 @@ Term_Search :: struct {
 	regex:               bool,
 	matches:             [dynamic]Term_Match,
 	current:             int, // index into matches (-1 = none)
-	capped:              bool,
-	error:               string, // bad regex (owned)
-	restore_agent_input: bool, // opened from Atlas Chat terminal: return focus to "agent_input"
+	capped:         bool,
+	error:          string, // bad regex (owned)
 
 	// Cached scrollback text (rebuilt only when terminal content changes)
 	text:                string, // owned
@@ -702,13 +701,9 @@ term_jump_prompt :: proc(t: ^Term_View, delta: int) -> bool {
 
 // ---- target resolution & lifecycle ----
 
-// The focused terminal view eligible for ⌘F / prompt jumping (regular pane terminal or Atlas Chat).
+// The focused terminal view eligible for ⌘F / prompt jumping (any pane terminal, including Atlas Chat).
 term_search_target :: proc() -> ^Term_View {
-	if atlas_page_shown() {
-		if atlas_page.tab == .Chat && atlas_page.active_file < 0 do return agent_view()
-		return nil
-	}
-	if deck_shown() || usage_page_shown() || settings_page_shown() do return nil
+	if deck_shown() || usage_page_shown() || settings_page_shown() || project_search_shown() do return nil
 	return active_view()
 }
 
@@ -729,7 +724,6 @@ term_search_prepare :: proc(t: ^Term_View) {
 		tf_select_all(&s.query)
 	}
 	s.open = true
-	s.restore_agent_input = atlas_page_shown() && atlas_page.tab == .Chat
 	term_search_update(t, jump = true, force = true)
 	t.changed = true
 	app.redraw = true
@@ -743,7 +737,6 @@ term_search_open :: proc() {
 term_search_close :: proc(t: ^Term_View) {
 	if t == nil do return
 	s := &t.search
-	restore_agent := s.restore_agent_input
 	s.open = false
 	s.current = -1
 	clear(&s.matches)
@@ -754,7 +747,7 @@ term_search_close :: proc(t: ^Term_View) {
 	s.match_valid = false
 	s.pending_sync = false
 	if state.focus_widget == "term_find" {
-		ui_do(core.Set_Focus{restore_agent && atlas_page_shown() && atlas_page.tab == .Chat ? "agent_input" : ""})
+		ui_do(core.Set_Focus{""})
 	}
 	t.changed = true
 	app.redraw = true
@@ -797,9 +790,6 @@ term_search_tick :: proc() {
 term_search_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	t := term_search_target()
 	if t == nil || !t.search.open do return nil, {}, {}
-	if atlas_page_shown() {
-		return &t.search.query, clay.ID("atlas_term_find_text"), clay.ID("atlas_term_find_box")
-	}
 	p := core.focused_pane()
 	return &t.search.query, pid(p, "term_find_text"), pid(p, "term_find_box")
 }
@@ -851,12 +841,11 @@ term_search_draw_highlights :: proc(t: ^Term_View, ox, oy: f32) {
 // ---- floating find bar UI ----
 
 @(private = "file")
-term_find_shadow :: proc(p: ^core.Pane, atlas: bool) {
+term_find_shadow :: proc(p: ^core.Pane) {
 	col := theme().shadow
 	for layer in 0 ..< 2 {
 		spread := px(SHADOW_SPREAD * f32(2 - layer))
-		id := atlas ? clay.ID("atlas_term_find_shadow", u32(layer)) : pidi(p, "term_find_shadow", layer)
-		if clay.UI(id)({
+		if clay.UI(pidi(p, "term_find_shadow", layer))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
 			backgroundColor = cc(with_alpha(col, layer == 0 ? 0.5 : 1)),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD) + spread),
@@ -866,29 +855,24 @@ term_find_shadow :: proc(p: ^core.Pane, atlas: bool) {
 }
 
 @(private = "file")
-term_find_id :: proc(p: ^core.Pane, atlas: bool, pane_name, atlas_name: string) -> clay.ElementId {
-	return atlas ? clay.ID(atlas_name) : pid(p, pane_name)
-}
-
-@(private = "file")
-term_find_bar_draw :: proc(t: ^Term_View, p: ^core.Pane, atlas: bool, avail_w: f32) {
+term_find_bar_draw :: proc(t: ^Term_View, p: ^core.Pane, avail_w: f32) {
 	if t == nil || !t.search.open do return
 	term_search_update(t, jump = false)
 	s := &t.search
 	th := theme()
-	focused := state.focus_widget == "term_find" && (atlas ? atlas_page_shown() : core.pane_keys(p))
+	focused := state.focus_widget == "term_find" && core.pane_keys(p)
 
 	max_bar := max(avail_w - px(2 * SP_2), px(220))
 	field_w := clamp(max_bar - px(260), px(110), px(EDITOR_FIELD_W))
 
-	bar_id := term_find_id(p, atlas, "term_find_bar", "atlas_term_find_bar")
-	box_id := term_find_id(p, atlas, "term_find_box", "atlas_term_find_box")
-	text_id := term_find_id(p, atlas, "term_find_text", "atlas_term_find_text")
-	case_id := term_find_id(p, atlas, "term_find_case", "atlas_term_find_case")
-	regex_id := term_find_id(p, atlas, "term_find_regex", "atlas_term_find_regex")
-	prev_id := term_find_id(p, atlas, "term_find_prev", "atlas_term_find_prev")
-	next_id := term_find_id(p, atlas, "term_find_next", "atlas_term_find_next")
-	close_id := term_find_id(p, atlas, "term_find_close", "atlas_term_find_close")
+	bar_id := pid(p, "term_find_bar")
+	box_id := pid(p, "term_find_box")
+	text_id := pid(p, "term_find_text")
+	case_id := pid(p, "term_find_case")
+	regex_id := pid(p, "term_find_regex")
+	prev_id := pid(p, "term_find_prev")
+	next_id := pid(p, "term_find_next")
+	close_id := pid(p, "term_find_close")
 
 	if clay.UI(bar_id)({
 		clip = {horizontal = true},
@@ -908,7 +892,7 @@ term_find_bar_draw :: proc(t: ^Term_View, p: ^core.Pane, atlas: bool, avail_w: f
 			zIndex = TERM_FIND_Z,
 		},
 	}) {
-		term_find_shadow(p, atlas)
+		term_find_shadow(p)
 		// Query field
 		if clay.UI(box_id)({
 			clip = {horizontal = true},
@@ -979,17 +963,7 @@ term_find_button :: proc(id: clay.ElementId, label: string) {
 term_search_bar_layout :: proc(p: ^core.Pane) {
 	t := pane_view(p)
 	if t == nil || !t.search.open do return
-	term_find_bar_draw(t, p, false, pane_width())
-}
-
-// Clay: floating find bar inside Atlas Chat's "atlas_term" element (ui_atlas_page.odin).
-atlas_term_search_bar_layout :: proc() {
-	if !atlas_page_shown() || atlas_page.tab != .Chat || atlas_page.active_file >= 0 do return
-	t := agent_view()
-	if t == nil || !t.search.open do return
-	w := centre_width()
-	if _, _, tw, _, ok := atlas_term_rect(); ok && tw > 0 do w = tw
-	term_find_bar_draw(t, nil, true, w)
+	term_find_bar_draw(t, p, pane_width())
 }
 
 // Earliest Clay command index for any visible terminal find bar/shadow so main.odin draws it above terminals.
@@ -1002,13 +976,6 @@ term_search_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> i
 				return
 			}
 		}
-	}
-	if atlas_page_shown() {
-		if t := agent_view(); t != nil && t.search.open {
-			check_id(cmds, clay.ID("atlas_term_find_shadow", 0), &best)
-			check_id(cmds, clay.ID("atlas_term_find_bar"), &best)
-		}
-		return best
 	}
 	cs := core.cur_view()
 	if cs == nil do return best
@@ -1034,15 +1001,7 @@ term_search_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> i
 // Returns true if consumed (preventing clicks/keys from leaking to the underlying PTY).
 term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 	if over_overlay() do return false
-	atlas := atlas_page_shown()
-	t: ^Term_View
-	if atlas {
-		if atlas_page.tab != .Chat || atlas_page.active_file >= 0 do return false
-		t = agent_view()
-	} else {
-		if e.type == .KEY_DOWN do t = term_search_target()
-		else do t = pane_view(pn)
-	}
+	t := e.type == .KEY_DOWN ? term_search_target() : pane_view(pn)
 	if t == nil do return false
 
 	mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT)
@@ -1052,7 +1011,7 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 	#partial switch e.type {
 	case .KEY_DOWN:
 		w := state.focus_widget
-		term_keys := w == "" || w == "term_find" || (atlas && w == "agent_input")
+		term_keys := w == "" || w == "term_find"
 		if term_keys && mods & sapp.MODIFIER_SUPER != 0 {
 			#partial switch e.key_code {
 			case .F:
@@ -1110,29 +1069,25 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 
 	case .MOUSE_DOWN:
 		if !t.search.open do return false
-		bar_hit :: proc(pn: ^core.Pane, atlas: bool, pane_name, atlas_name: string, mx, my: f32) -> bool {
-			if atlas do return inside(clay.ID(atlas_name), mx, my)
-			return pane_inside(pn, pid(pn, pane_name), mx, my)
-		}
-		if !bar_hit(pn, atlas, "term_find_bar", "atlas_term_find_bar", e.mouse_x, e.mouse_y) do return false
+		if !pane_inside(pn, pid(pn, "term_find_bar"), e.mouse_x, e.mouse_y) do return false
 		if e.mouse_button != .LEFT do return true // swallow right/middle click on bar so it doesn't reach PTY
 
 		switch {
-		case bar_hit(pn, atlas, "term_find_prev", "atlas_term_find_prev", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_prev"), e.mouse_x, e.mouse_y):
 			term_search_step(t, -1)
-		case bar_hit(pn, atlas, "term_find_next", "atlas_term_find_next", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_next"), e.mouse_x, e.mouse_y):
 			term_search_step(t, 1)
-		case bar_hit(pn, atlas, "term_find_case", "atlas_term_find_case", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_case"), e.mouse_x, e.mouse_y):
 			t.search.case_sensitive = !t.search.case_sensitive
 			term_search_update(t, jump = true, force = true)
 			t.changed = true
-		case bar_hit(pn, atlas, "term_find_regex", "atlas_term_find_regex", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_regex"), e.mouse_x, e.mouse_y):
 			t.search.regex = !t.search.regex
 			term_search_update(t, jump = true, force = true)
 			t.changed = true
-		case bar_hit(pn, atlas, "term_find_close", "atlas_term_find_close", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_close"), e.mouse_x, e.mouse_y):
 			term_search_close(t)
-		case bar_hit(pn, atlas, "term_find_box", "atlas_term_find_box", e.mouse_x, e.mouse_y):
+		case pane_inside(pn, pid(pn, "term_find_box"), e.mouse_x, e.mouse_y):
 			if state.focus_widget != "term_find" {
 				ui_do(core.Set_Focus{"term_find"})
 			}
@@ -1144,9 +1099,8 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 
 	case .MOUSE_MOVE:
 		if !t.search.open || t.selecting || app.field_drag do return false
-		over := atlas ? inside(clay.ID("atlas_term_find_bar"), e.mouse_x, e.mouse_y) : pane_inside(pn, pid(pn, "term_find_bar"), e.mouse_x, e.mouse_y)
-		if !over do return false
-		over_box := atlas ? inside(clay.ID("atlas_term_find_box"), e.mouse_x, e.mouse_y) : pane_inside(pn, pid(pn, "term_find_box"), e.mouse_x, e.mouse_y)
+		if !pane_inside(pn, pid(pn, "term_find_bar"), e.mouse_x, e.mouse_y) do return false
+		over_box := pane_inside(pn, pid(pn, "term_find_box"), e.mouse_x, e.mouse_y)
 		app.pointer = {e.mouse_x, e.mouse_y}
 		clay.SetPointerState(app.pointer, false)
 		cursor: sapp.Mouse_Cursor = over_box ? .IBEAM : .POINTING_HAND
@@ -1156,8 +1110,7 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 
 	case .MOUSE_SCROLL:
 		if !t.search.open do return false
-		over := atlas ? inside(clay.ID("atlas_term_find_bar"), e.mouse_x, e.mouse_y) : pane_inside(pn, pid(pn, "term_find_bar"), e.mouse_x, e.mouse_y)
-		if over do return true
+		if pane_inside(pn, pid(pn, "term_find_bar"), e.mouse_x, e.mouse_y) do return true
 	}
 	return false
 }

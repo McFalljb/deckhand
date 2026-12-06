@@ -345,7 +345,7 @@ panel_action_on_event :: proc(ev: core.Event) {
 panel_has_live_timer :: proc() -> bool {
 	if !right_column_shown() do return false
 	if deck_shown() || settings_page_shown() || usage_page_shown() || project_search_shown() do return false
-	right_cs := atlas_page_shown() ? core.home_session() : core.cur_view()
+	right_cs := core.cur_view()
 	pt := core.right_panels_tab(right_cs)
 	if pt == nil do return false
 	has_running := false

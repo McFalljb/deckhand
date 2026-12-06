@@ -149,9 +149,9 @@ palette_items :: proc() -> [dynamic]Palette_Item {
 	}
 	cs := core.cur()
 	for &s in state.open_sessions {
-		if s.home do continue // the agent has its own actions
 		stitle := core.open_session_title(&s)
 		for tab in s.tabs {
+			if s.home && tab.pinned do continue // Atlas pinned views have their own actions
 			detail := stitle
 			if cs != nil && s.id == cs.id do detail = fmt.tprintf("%s · current session", stitle)
 			append(&items, Palette_Item{kind = .Tab, key = fmt.tprintf("tab:%d", tab.id), title = tab.title, detail = on_machine(detail, s.machine), id = tab.id})

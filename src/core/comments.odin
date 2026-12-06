@@ -368,7 +368,7 @@ bridge_forgot :: proc(s: ^Open_Session) {
 // clear goes: a new pi.attach would queue its images ahead of pi.prompt's on the same connection;
 // the rest go once the bridge answered (comments_bridge_done).
 comments_sync :: proc(s: ^Open_Session, handshake := false) {
-	if s == nil || s.home do return
+	if s == nil do return
 	pt := session_pi_tab(s)
 	refs := make([dynamic]Comment_Ref, context.temp_allocator)
 	for c in s.comments do if !c.resolved && !in_refs(s.attach.sending_refs[:], c.id) do append(&refs, Comment_Ref{c.id, c.rev})
@@ -570,7 +570,6 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 			return fail(msg), false
 		}
 		if tab == nil do return refuse(crop, "no such tab")
-		if s.home do return refuse(crop, "Home has only its pi tab")
 		if why := files_only_refusal(s, "comments to an agent"); why != "" do return refuse(crop, why) // no agent to take them
 		switch c.source {
 		case .Browser: if _, is := tab.kind.(Browser_Tab); !is do return refuse(crop, "not a browser tab")
@@ -905,7 +904,7 @@ comments_claude_attached :: proc(s: ^Open_Session, attachment_id: u64) -> bool {
 // When s.agent == .Pi this always returns nil; for a Copilot-only session (s.agent == .Claude)
 // it returns the Copilot main tab so Send now refuses cleanly via claude_send_refusal.
 comments_claude_main :: proc(s: ^Open_Session) -> ^Tab {
-	if s == nil || s.home || s.agent != .Claude || len(s.tabs) == 0 do return nil
+	if s == nil || s.agent != .Claude || len(s.tabs) == 0 do return nil
 	tab := &s.tabs[0]
 	if tab.status != .Running do return nil
 	if _, is := tab.kind.(Claude_Tab); !is do return nil
@@ -916,7 +915,7 @@ comments_claude_main :: proc(s: ^Open_Session) -> ^Tab {
 // (like a shell tab), while in a Copilot-only session (s.agent == .Claude) return it so Send now
 // refuses cleanly with "Copilot tabs don't attach comments yet".
 comments_claude_target :: proc(s: ^Open_Session) -> ^Tab {
-	if s == nil || s.home do return nil
+	if s == nil do return nil
 	_, tab, _ := find_tab(s.active_tab)
 	if tab == nil || tab.status != .Running do return nil
 	ct, is := tab.kind.(Claude_Tab)

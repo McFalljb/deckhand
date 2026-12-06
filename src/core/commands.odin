@@ -491,9 +491,10 @@ Restore_Tab :: struct {
 	args:  []string, // Claude tabs: the user's extra flags
 	account: string, // Claude tabs: its account's config folder (claude_accounts.odin; "" = the default)
 	harness: Harness, // Claude tabs: .Claude, or .Codex: a Codex tab (codex.odin; saved as kind "codex")
-	pane:  Maybe(int), // with a layout: its saved pane, an index into the layout's panes (nil, unset = not known: the focused pane)
+	pane:       Maybe(int), // with a layout: its saved pane, an index into the layout's panes (nil, unset = not known: the focused pane)
 	pane_active: bool, // with a layout: the tab its pane showed
-	held:  u32, // its process runs in the session holder's terminal `held` (adopted at launch)
+	held:       u32, // its process runs in the session holder's terminal `held` (adopted at launch)
+	atlas_view: Atlas_View, // Atlas_View tabs: which pinned Atlas view (persist.odin)
 }
 // A restored session's saved panes (persist.odin panes_parse; restored by restore_panes in
 // panes_restore.odin). nodes[0] is the tree's root; no nodes: one pane holding every tab.
@@ -1315,6 +1316,8 @@ tab_close_asks :: proc(tab: Tab, ids: ^[dynamic]u32, pids: ^[dynamic]i32) -> boo
 			// unknown until its plugin's hooks report: ask to be safe (as pi); a held text is lost
 			ct := tab.kind.(Claude_Tab)
 			return ct.turn != .Idle || len(ct.held) > 0
+		case Atlas_View_Tab:
+			return false // pinned management view: nothing to lose
 		}
 	}
 	return true
@@ -1419,13 +1422,13 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Focus_Session:
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		focus_session(c.session, caller)
 		if c.reopen do restart_if_dead(s, caller.kind == .UI)
 		return {ok = true}, true
 	case Show_No_Session:
 		if state.current_session == 0 do return {ok = true}, false
 		state.shown_before, state.current_session = state.current_session, 0
+		sync_home_open()
 		return {ok = true}, true
 	case Next_Needing_You:
 		s, tab := next_needing_target(c.back, hub = caller_from_hub(caller))
@@ -1466,7 +1469,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case New_Shell_Tab:
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
-		if s.home do return fail("Home has only its pi tab"), false
 		cwd := s.cwd
 		if c.cwd != "" {
 			p, _, err := fs_check(c.cwd, caller, allow_root = true)
@@ -1485,6 +1487,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		s, tab, i := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
 		if i == 0 && s.agent != .Files do return fail(s.agent == .Claude ? "a Claude session's main tab cannot be closed: close the session" : "a session's pi tab cannot be closed"), false
+		if tab.pinned do return fail("a pinned tab cannot be closed"), false
 		// (an app tab in its own session: app_close, a session's agents closing what they opened)
 		_, is_app := tab.kind.(App_Tab)
 		if owns_tab(caller, c.tab_id) && !(is_app && c.tab_id != caller.tab_id) do return fail("a caller cannot close its own tab"), false
@@ -1517,7 +1520,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Focus_Tab:
 		s, tab, _ := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
 		focus_session(s.id, caller)
 		return {ok = true}, true
@@ -1732,20 +1734,25 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// itself, other agents cannot hide it either
 		if caller.kind == .Panel || home_bound(caller) || (caller.kind == .Control && !c.open) do return fail("only the user shows or hides the agent's drawer"), false
 		if !c.open {
-			if !state.home_open do return {ok = true}, false
-			state.home_open = false
+			if state.current_session != state.home && !state.home_open do return {ok = true}, false
 			if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
 				state.focus_widget = ""
+			}
+			prev := state.last_non_home_session
+			state.last_non_home_session = 0
+			if prev != 0 && prev != state.home && find_session(prev) != nil {
+				focus_session(prev, caller)
+			} else {
+				state.current_session = 0
+				sync_home_open()
 			}
 			return {ok = true}, true
 		}
 		ht, sr := home_start(caller)
 		if ht == nil do return sr, false
-		state.agent.unread = 0
-		state.home_open = true
-		// its terminal has the keyboard, when the user opens it (only the user
-		// moves the keyboard there; a script's open leaves it where it is)
-		if (caller.kind == .UI || caller.kind == .Internal) && !harness_run_holds_sheet() do state.focus_widget = "agent_input"
+		focus_session(state.home, caller)
+		if hs := home_session(); hs != nil && session_tab_shown(hs, ht.id) do state.agent.unread = 0
+		if state.focus_widget == "agent_input" do state.focus_widget = ""
 		if ht.status != .Running do return {ok = false, error = "could not start the agent's pi", created_id = ht.id}, true
 		return {ok = true, created_id = ht.id}, true
 	case Start_Home:
@@ -2099,13 +2106,19 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		state.settings.agent_model = strings.clone(model)
 		return {ok = true}, true // Atlas uses it from its next start
 	case Agent_Model_Picker:
-		// the drawer shows with the keyboard in Atlas's terminal, then pi's
+		// Atlas shows with Chat active and keyboard focus on its terminal, then pi's
 		// model selector opens there (once pi is up, if it is just starting)
 		if harness_run_holds_sheet() do return fail("an install is running on the setup sheet: wait for it, or ⌃C in its terminal"), false
 		r := run_command(Set_Home{open = true}, caller)
 		if !r.ok do return r, true
-		state.focus_widget = "agent_input"
+		hs := home_session()
 		ht := home_tab()
+		if hs != nil && ht != nil {
+			session_show_tab(hs, ht.id)
+			state.agent.unread = 0
+			status_seen(hs)
+		}
+		if (caller.kind == .UI || caller.kind == .Internal) && !harness_run_holds_sheet() do state.focus_widget = ""
 		if ht == nil || ht.status != .Running do return fail("the agent's pi is not running"), true
 		// Ctrl+L would land in pi's open dialog
 		if ht.waiting do return fail(fmt.tprintf("%s is waiting for you", agent_name())), true
@@ -2263,7 +2276,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		ts, tab, _ := find_tab(c.tab_id)
 		if tab == nil || tab.status == .Exited do return {ok = true}, false
 		notify_tab_exited(ts, tab, c.exit) // the bell (notify.odin)
-		if ts.home do home_fork_exited(ts, tab) // a fork pi did not write: back to the old session (home.odin)
+		if ts.home {
+			if _, is_pi := tab.kind.(Pi_Tab); is_pi do home_fork_exited(ts, tab) // a fork pi did not write: back to the old session (home.odin)
+		}
 		tab.status = .Exited
 		tab.exit = c.exit // shown by its bar and tooltips (dead_tab.odin); logged with this command
 		if agent_picker.tab == tab.id do agent_picker = {}
@@ -2637,11 +2652,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			if c.pi_session_id == "" do return fail("pi_session_id is empty"), false
 			if home_root == "" do return fail("Home is not available (no data dir)"), false
 			s := Open_Session{id = new_id(), pi_session_id = strings.clone(c.pi_session_id), session_dir = home_dir(), cwd = home_cwd(), home = true, restored = true}
-			append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "Home", status = .Not_Started, held = c.pi_held})
+			append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "Chat", status = .Not_Started, held = c.pi_held, pinned = true})
+			home_ensure_pinned_tabs(&s)
 			s.active_tab = s.tabs[0].id
-			session_panes_init(&s)
+			restore_tabs(&s, c.tabs, c.layout, c.pi_pane, c.pi_active)
+			if s.active_tab == 0 do session_show_tab(&s, s.tabs[0].id)
 			append(&state.open_sessions, s)
 			state.home = s.id
+			sync_home_open()
 			emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 			return {ok = true, created_id = s.id}, true
 		}
@@ -2685,8 +2703,28 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 restore_tabs :: proc(s: ^Open_Session, tabs: []Restore_Tab, layout: Restore_Layout = {}, pi_pane: Maybe(int) = nil, pi_active := false) {
 	session_panes_init(s) // one pane (a Claude-only session's: empty until its main tab)
 	places := make([dynamic]Restore_Place, context.temp_allocator)
-	for t in s.tabs do append(&places, Restore_Place{tab = t.id, pane = pi_pane.? or_else -1, active = pi_active})
+	for t, i in s.tabs {
+		if i == 0 {
+			append(&places, Restore_Place{tab = t.id, pane = pi_pane.? or_else -1, active = pi_active})
+		} else {
+			append(&places, Restore_Place{tab = t.id, pane = -1, active = false})
+		}
+	}
 	for rt in tabs {
+		if rt.kind == .Atlas_View {
+			for t in s.tabs {
+				if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == rt.atlas_view {
+					for &pl in places do if pl.tab == t.id {
+						pl.pane = rt.pane.? or_else -1
+						pl.active = rt.pane_active
+						break
+					}
+					if rt.active do session_show_tab(s, t.id)
+					break
+				}
+			}
+			continue
+		}
 		added := restore_tab(s, rt)
 		if added == 0 do continue
 		if rt.held != 0 do for &t in s.tabs do if t.id == added do t.held = rt.held // terminal tabs only (holder_adopt_all)
@@ -2727,7 +2765,7 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 		return pane_add_tab(s, Tab{id = new_id(), kind = Claude_Tab{session_id = strings.clone(rt.claude_id), args = args, account = strings.clone(acct), harness = rt.harness}, title = strings.clone(harness_short(rt.harness)), status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
 	}
 	if rt.kind != .Shell do return 0
-	title := rt.title != "" ? strings.clone(rt.title) : fmt.aprintf("shell %d", len(s.tabs))
+	title := rt.title != "" ? strings.clone(rt.title) : fmt.aprintf("shell %d", max(1, len(s.tabs) - session_pinned_count(s) + 1))
 	return pane_add_tab(s, Tab{id = new_id(), kind = Shell_Tab{}, title = title, status = .Not_Started, cwd = strings.clone(rt.cwd)}).id
 }
 
@@ -3051,7 +3089,8 @@ home_start :: proc(caller: Caller) -> (^Tab, Result) {
 			cwd           = home_cwd(),
 			home          = true,
 		}
-		append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "Home", status = .Not_Started})
+		append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "Chat", status = .Not_Started, pinned = true})
+		home_ensure_pinned_tabs(&s)
 		s.active_tab = s.tabs[0].id
 		session_panes_init(&s)
 		append(&state.open_sessions, s)
@@ -3059,6 +3098,7 @@ home_start :: proc(caller: Caller) -> (^Tab, Result) {
 		emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
 	}
 	hs := home_session()
+	home_ensure_pinned_tabs(hs)
 	ht := session_pi_tab(hs)
 	if reload_step_is(ht, true) || restart_waiting(ht.id) do return nil, fail("Atlas is restarting")
 	if ht.status == .Exited {
@@ -3076,6 +3116,22 @@ home_start :: proc(caller: Caller) -> (^Tab, Result) {
 home_bound :: proc(caller: Caller) -> bool {
 	ht := home_tab()
 	return caller.tab_id != 0 && ht != nil && caller.tab_id == ht.id
+}
+
+// Whether caller is bound to Atlas's main tab (tabs[0] of Home), as opposed to a dynamic
+// Claude/Codex/Shell tab opened inside Atlas.
+caller_is_home_main :: proc(caller: Caller) -> bool {
+	if caller.tab_id == 0 do return false
+	if home_bound(caller) do return true
+	s, tab, idx := find_tab(caller.tab_id)
+	if s == nil || !s.home || idx != 0 || tab == nil do return false
+	if _, is_cl := tab.kind.(Claude_Tab); is_cl do return false
+	return true
+}
+
+// Keeps state.home_open synchronized as a derived mirror of (state.home != 0 && state.current_session == state.home).
+sync_home_open :: proc() {
+	state.home_open = state.home != 0 && state.current_session == state.home
 }
 
 PENDING_PER_CALLER :: 3 // confirmations one caller (not the user) may have waiting at once
@@ -3133,8 +3189,10 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		break
 	}
 	if state.shown_before == id do state.shown_before = 0
+	if state.last_non_home_session == id do state.last_non_home_session = 0
 	if state.current_session == id {
 		state.current_session = 0
+		sync_home_open()
 		// Prefer focusing a non-peer open session first so closing a regular session doesn't dump
 		// the user into a background peer; if only peer sessions remain, focus one without changing ownership.
 		focused_next := false
@@ -3221,10 +3279,19 @@ refresh_listing :: proc(s: ^Open_Session) {
 // (or Deckhand itself, or a test script) shows the session.
 focus_session :: proc(id: u64, caller: Caller) {
 	prev := state.current_session
+	if id == state.home && prev != 0 && prev != state.home {
+		state.last_non_home_session = prev
+	}
+	if prev == state.home && id != state.home {
+		if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
+			state.focus_widget = ""
+		}
+	}
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)
 	if id != state.current_session do if s := find_session(id); s != nil do for &p in s.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
+	sync_home_open()
 	state.shown_before = 0 // a session on screen: the Deck view's is over (Show_No_Session)
 	if s := find_session(id); s != nil {
 		s.shown_at = time.now()._nsec
@@ -3274,6 +3341,10 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false) {
 			tab.status = .Running
 			continue
 		}
+		if _, is_av := tab.kind.(Atlas_View_Tab); is_av {
+			tab.status = .Running
+			continue
+		}
 		t := new_term(tab.id)
 		ok: bool
 		switch _ in tab.kind {
@@ -3319,7 +3390,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false) {
 			// Claude Code again, resuming its session (--resume) when its plugin reported one
 			cwd := tab.cwd != "" && os.is_dir(tab.cwd) ? tab.cwd : s.cwd
 			ok, _ = claude_start(s, t, tab.id, &tab.kind.(Claude_Tab), cwd, defaults = true) // shown by the user (an agent's focus leaves it not started): the default flags as set now
-		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab: // handled above; Changes and app tabs are not kept
+		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab: // handled above; Changes and app tabs are not kept
 		}
 		if ok do tab.status = .Running
 		else do drop_term(tab.id)
@@ -3441,7 +3512,7 @@ pi_readonly_too_old :: proc() -> bool {
 shell_tab_start :: proc(s: ^Open_Session, cwd: string, pane: u64 = 0, argv: []string = nil, title := "") -> (u64, string) {
 	if s.machine != 0 do return 0, "this session runs on another machine" // never a local shell in it (machine_mirror.odin)
 	if why := files_only_refusal(s, "a terminal"); why != "" do return 0, why // a Files session runs nothing (files_session.odin)
-	tab := Tab{id = new_id(), kind = Shell_Tab{}, title = title != "" ? strings.clone(title) : fmt.aprintf("shell %d", len(s.tabs))}
+	tab := Tab{id = new_id(), kind = Shell_Tab{}, title = title != "" ? strings.clone(title) : fmt.aprintf("shell %d", max(1, len(s.tabs) - session_pinned_count(s) + 1))}
 	if cwd != s.cwd do tab.cwd = strings.clone(cwd)
 	id := pane_add_tab(s, tab, pane = pane).id // first: its terminal is sized to its pane (tab_rect)
 	t := new_term(id)

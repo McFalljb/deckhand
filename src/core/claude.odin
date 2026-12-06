@@ -1067,7 +1067,6 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				s = find_session(rr.created_id)
 			}
 		} else do return fail("session or project_id is needed"), false
-		if s.home do return fail("Home has only its pi tab"), false
 		if s.missing do return fail("this session is gone"), false
 		if len(c.args) > 0 && caller.kind != .UI && caller.kind != .Script && caller.kind != .Internal do return fail(fmt.tprintf("only the user sets %s's flags", harness_title(c.harness))), false
 		if e := harness_tab_args_check(c.harness, c.args); e != "" do return fail(e), false

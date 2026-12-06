@@ -308,7 +308,7 @@ panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 	defer delete(p.shown_tabs)
 
 	if !c.ok || c.focus_tab_id == 0 do return false
-	viewing := state.home_open ? (p.session_id == state.home) : (state.current_session == p.session_id)
+	viewing := state.current_session == p.session_id
 	if !viewing do return false
 	allowed := false
 	for id in p.shown_tabs do if id == c.focus_tab_id {

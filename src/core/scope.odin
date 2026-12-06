@@ -927,7 +927,7 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 			case Claude_Tab:
 				out.harness = harness_word(claude_kind_harness(tk.harness))
 				if tk.model != "" do out.model = tk.model
-			case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab:
+			case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 			}
 			if s != nil {
 				if !s.home && s.cwd != "" {

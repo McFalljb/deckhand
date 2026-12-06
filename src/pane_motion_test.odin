@@ -154,15 +154,20 @@ pane_zoom_authority :: proc(t: ^testing.T) {
 		z, is := cmd.(core.Zoom_Pane)
 		testing.expectf(t, is && z.pane == c.want.pane && maybe_bool(z.zoom) == maybe_bool(c.want.zoom), "%s: %v", c.text, cmd)
 	}
-	// Home: one pane, refused
-	hs := core.Open_Session{id = core.new_id(), home = true, cwd = "/tmp/pt"}
-	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "agent", status = .Not_Started})
+	// Home: one pane says nothing to zoom; split panes can zoom
+	hs := core.Open_Session{id = core.new_id(), home = true, cwd = strings.clone("/tmp/pt")}
+	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "Chat", status = .Running, pinned = true})
+	core.home_ensure_pinned_tabs(&hs)
 	hs.active_tab = hs.tabs[0].id
 	core.session_panes_init(&hs)
 	hp := hs.panes[0].id
 	append(&state.open_sessions, hs)
+	state.home = hs.id
 	x.s = &state.open_sessions[0]
-	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = hp}, PT_UI).error, core.HOME_NOT_A_SESSION)
+	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = hp}, PT_UI).error, "one pane: nothing to zoom")
+	r_sp := core.run_command(core.Split_Pane{pane = hp, direction = .Right, tab_id = state.open_sessions[len(state.open_sessions) - 1].tabs[1].id}, PT_UI)
+	testing.expect(t, r_sp.ok)
+	testing.expect(t, core.run_command(core.Zoom_Pane{pane = hp}, PT_UI).ok)
 }
 
 @(private = "file")

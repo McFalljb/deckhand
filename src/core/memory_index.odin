@@ -4460,18 +4460,20 @@ memory_is_local_user :: proc(caller: Caller) -> bool {
 	return false
 }
 
-// Determines whether a caller is bound to a non-Home project tab.
-// Home's own .Panel tab (s != nil && s.home) is NOT treated as a restricted project tab.
+// Determines whether a caller is bound to a non-Atlas-main tab.
+// Only Atlas's own main pi tab (caller_is_home_main) is NOT treated as a restricted project tab;
+// dynamic Claude/Codex tabs opened inside Atlas are scoped like any project tab.
 @(private = "package")
 memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_project_tab: bool) {
 	if caller.kind == .Panel {
+		if caller_is_home_main(caller) do return nil, false
 		s = caller_session(caller)
-		if s != nil && s.home do return nil, false
 		return s, true
 	}
 	if caller.tab_id != 0 && caller.kind != .UI && caller.kind != .Internal && caller.kind != .Script {
+		if caller_is_home_main(caller) do return nil, false
 		s = caller_session(caller)
-		if s != nil && !s.home do return s, true
+		if s != nil do return s, true
 	}
 	return nil, false
 }

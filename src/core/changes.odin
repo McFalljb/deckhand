@@ -1050,9 +1050,7 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 	#partial switch c in cmd {
 	case Changes_Open:
 		s := c.session != 0 ? find_session(c.session) : caller_session(caller)
-		if s != nil && s.home && c.session == 0 do s = cur() // Home's control: the session on screen
 		if s == nil do return fail("no open session to show the changes in"), false
-		if s.home do return fail("Home has only its pi tab"), false
 		dir := c.path != "" ? c.path : s.cwd
 		if caller.kind != .UI && caller.kind != .Internal && c.path != "" {
 			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" do return fail(err), false
@@ -1085,8 +1083,8 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 			dir := c.path
 			if dir == "" {
 				s := caller_session(caller)
-				if s == nil || s.home do s = cur()
-				if s == nil || s.home do return fail("no session: give a path"), false
+				if s == nil do s = cur()
+				if s == nil do return fail("no session: give a path"), false
 				dir = s.cwd
 			} else if caller.kind != .UI && caller.kind != .Internal {
 				if _, _, err := fs_check(dir, caller, allow_root = true); err != "" do return fail(err), false

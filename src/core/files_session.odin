@@ -56,6 +56,9 @@ files_tree_follows_session :: proc(cs: ^Open_Session) -> bool {
 files_tree_name :: proc() -> string {
 	base := files_base()
 	if base == "" do return ""
+	if cs := cur(); cs != nil && cs.home && files_tree_follows_session(cs) {
+		if hf := home_files_dir(); hf != "" && base == fs_real(hf) do return agent_name()
+	}
 	if p := file_project(strings.concatenate({base, "/x"}, context.temp_allocator)); p != nil do return project_display(p^)
 	return filepath.base(base)
 }
@@ -66,9 +69,17 @@ FILES_TABS_MAX :: 64
 
 // s holds file p: inside its folder, its project's, or the folder its project's Files tree shows
 // (a checkout). A file a nested project or a worktree inside it also holds stays in s.
+// For Atlas (s.home), files inside s.cwd, home_atlas_dir(), home_files_dir(), folder_of(.Atlas),
+// or notes_root() also stay in Atlas.
 session_holds_file :: proc(s: ^Open_Session, p: string) -> bool {
 	rp := fs_real(p)
 	if s.cwd != "" && within(rp, fs_real(s.cwd)) do return true // no folder: none of it
+	if s.home {
+		if ad := home_atlas_dir(); ad != "" && within(rp, fs_real(ad)) do return true
+		if hf := home_files_dir(); hf != "" && within(rp, fs_real(hf)) do return true
+		if fa := folder_of(.Atlas); fa != "" && within(rp, fs_real(fa)) do return true
+		if nr := notes_root(); nr != "" && within(rp, fs_real(nr)) do return true
+	}
 	if proj := find_project(s.project_id); proj != nil && proj.machine == 0 {
 		root := fs_real(proj.cwd)
 		if within(rp, root) || within(rp, files_root_for(root)) do return true
@@ -188,6 +199,18 @@ session_main_tab :: proc(s: ^Open_Session) -> u64 {
 // session.
 session_main_count :: proc(s: ^Open_Session) -> int {
 	return s.agent == .Files ? 0 : min(1, len(s.tabs))
+}
+
+// How many leading tabs of s are pinned (stay at the front of s.tabs, in order, and cannot be
+// closed): counts leading t.pinned tabs, with minimum session_main_count(s).
+session_pinned_count :: proc(s: ^Open_Session) -> int {
+	if s == nil do return 0
+	n := 0
+	for t in s.tabs {
+		if !t.pinned do break
+		n += 1
+	}
+	return max(n, session_main_count(s))
 }
 
 // A saved file tab comes back when the normal open rules still allow it: a regular file, never an

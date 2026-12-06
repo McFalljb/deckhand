@@ -758,7 +758,11 @@ watch_roots_sig :: proc() -> u64 {
 	}
 	h = mix(h, "|s")
 	for s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
+		if s.machine != 0 do continue
+		if s.home {
+			if hf := core.home_files_dir(); hf != "" do h = mix(h, hf)
+			continue
+		}
 		h = mix(h, s.cwd)
 	}
 	h = mix(h, "|c")

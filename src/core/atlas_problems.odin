@@ -1578,19 +1578,17 @@ atlas_caller_may_problem_occurrences :: proc(caller: Caller, c: Atlas_Problem_Oc
 	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
 }
 
-@(private = "file")
+@(private = "package")
 atlas_caller_may_include_resolved :: proc(caller: Caller, sc: Memory_Scope, c: Atlas_Problems) -> bool {
 	if sc.is_project_tab || sc.project_path != "" || c.account != "" || c.all_accounts do return false
 	if memory_is_local_user(caller) do return true
 	if caller.kind == .Panel {
-		s := caller_session(caller)
-		return s != nil && s.home
+		return caller_is_home_main(caller)
 	}
 	// Sessionless .Control is treated as non-local (matching memory_sessions / memory_resolve_search_scope);
-	// only a .Control caller belonging to the Home/Atlas session receives resolved entries.
+	// only a .Control caller belonging to Atlas's main pi tab receives resolved entries.
 	if caller.kind == .Control && !caller_from_hub(caller) && !caller_from_web(caller) {
-		s := caller_session(caller)
-		return s != nil && s.home
+		return caller_is_home_main(caller)
 	}
 	return false
 }

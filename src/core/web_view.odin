@@ -332,8 +332,14 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 
 	// ---- webo:<id>: an open session's title row ----
 	for &s in state.open_sessions {
-		if s.home do continue
 		b = strings.builder_make(context.temp_allocator)
+		if s.home {
+			strings.write_string(&b, `{"title":`)
+			json_quote(&b, agent_name())
+			fmt.sbprintf(&b, `,"place":"","chat":false,"at":%d}}`, web_view_stamp(&s))
+			put(out, fmt.tprintf("webo:%d", s.id), &b)
+			continue
+		}
 		ic, place := session_place(&s)
 		strings.write_string(&b, `{"title":`)
 		json_quote(&b, open_session_title(&s, refresh = false))

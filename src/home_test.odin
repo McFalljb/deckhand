@@ -198,7 +198,8 @@ home_control_token_bound_to_its_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, st, "true")
 	testing.expect_value(t, core.json_path(core.state_json(), "home.tab_id"), fmt.tprint(tab))
 	testing.expect_value(t, core.json_path(core.state_json(), "home.open"), "true")
-	testing.expect_value(t, core.json_path(core.state_json(), "focus.id"), "agent_input")
+	testing.expect_value(t, state.current_session, state.home)
+	testing.expect_value(t, state.focus_widget, "")
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.home"), "true")
 	// the control token dies with Home's tab
 	core.run_command(core.Tab_Exited{tab_id = tab})
@@ -233,8 +234,15 @@ home_self_protection :: proc(t: ^testing.T) {
 	refused(t, c, fmt.tprintf(`{{"type":"pi_wait_idle","tab_id":%d}}`, tab), "a caller cannot act on its own tab")
 	refused(t, c, fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"x"}}`, tab), "a caller cannot act on its own tab")
 	refused(t, c, fmt.tprintf(`{{"type":"close_session","session":%d}}`, state.home), "Home cannot be closed")
-	refused(t, c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, state.home), "Home has only its pi tab")
-	refused(t, c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab), core.HOME_NOT_A_SESSION)
+	// Pinned Atlas view tabs cannot be closed either
+	inbox := core.home_view_tab(.Inbox)
+	testing.expect(t, inbox != nil)
+	if inbox != nil do refused(t, c, fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, inbox.id), "a pinned tab cannot be closed")
+	// Atlas is a multi-tab session: new_shell_tab and focus_tab work on Home
+	r_sh := hc_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, state.home))
+	testing.expect_value(t, core.json_path(r_sh, "result.ok"), "true")
+	r_ft := hc_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab))
+	testing.expect_value(t, core.json_path(r_ft, "result.ok"), "true")
 	// Home may act on other tabs
 	r := hc_cmd(c, fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"echo hi\n"}}`, shell))
 	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
@@ -472,19 +480,19 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 	testing.expect_value(t, hs.pi_session_id, hid)
 	testing.expect(t, hs.tabs[0].status == .Not_Started && !state.home_open)
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.1.tabs.0.status"), "not_started")
-	// Home is never the current session and is not focusable as one
-	testing.expect_value(t, core.run_command(core.Focus_Session{session = hs.id}, H_UI).error, core.HOME_NOT_A_SESSION)
+	// Home is focusable as a real session and starts its pi with its saved session id
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s/args.tmp; mv %s/args.tmp %s/args; exec sleep 30`, h_dir, h_dir, h_dir))
-	testing.expect(t, core.run_command(core.Set_Home{open = true}, H_UI).ok)
+	testing.expect(t, core.run_command(core.Focus_Session{session = hs.id}, H_UI).ok)
+	testing.expect(t, state.current_session == hs.id && state.home_open)
 	for _ in 0 ..< 800 {
 		if os.exists(fmt.tprintf("%s/args", h_dir)) do break
 		time.sleep(5 * time.Millisecond)
 	}
 	args, _ := os.read_entire_file(fmt.tprintf("%s/args", h_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(args), fmt.tprintf("--session-id\n%s", hid)), string(args))
-	// set_home false hides the pane; Home keeps running
+	// set_home false hides Atlas; Home keeps running
 	testing.expect(t, core.run_command(core.Set_Home{open = false}, H_UI).ok)
-	testing.expect(t, !state.home_open && core.home_tab().status == .Running)
+	testing.expect(t, !state.home_open && state.current_session != hs.id && core.home_tab().status == .Running)
 }
 
 // ---- review round 1 ----
@@ -619,8 +627,11 @@ home_keeps_the_keyboard :: proc(t: ^testing.T) {
 	home := core.Caller{kind = .Control, tab_id = core.home_tab().id}
 	testing.expect_value(t, core.run_command(core.Set_Home{open = false}, home).error, "only the user shows or hides the agent's drawer")
 	testing.expect_value(t, core.run_command(core.Set_Home{open = false}, {kind = .Control}).error, "only the user shows or hides the agent's drawer")
+	testing.expect(t, !core.run_command(core.Set_Focus{widget = "palette"}, home).ok)
+	testing.expect(t, state.home_open && state.current_session == state.home && state.focus_widget == "")
+	// Legacy agent_input focus still prevents control callers from stealing focus if set explicitly
+	testing.expect(t, core.run_command(core.Set_Focus{widget = "agent_input"}, H_UI).ok)
 	testing.expect_value(t, core.run_command(core.Set_Focus{widget = "palette"}, home).error, "the agent's terminal has the keyboard")
-	testing.expect(t, state.home_open && state.focus_widget == "agent_input")
 	testing.expect(t, core.run_command(core.Set_Home{open = false}, H_UI).ok)
 	testing.expect(t, core.run_command(core.Set_Focus{widget = "rename_project"}, {kind = .Control}).ok, "pane shut: as before")
 	testing.expect(t, !core.run_command(core.Set_Focus{widget = "palette"}, {kind = .Control}).ok, "the palette is the user's (it takes their keys)")
@@ -676,10 +687,11 @@ open_session_skips_home :: proc(t: ^testing.T) {
 	defer h_stop()
 	testing.expect(t, core.run_command(core.Set_Home{open = true}, H_UI).ok)
 	hs := core.home_session()
+	testing.expect(t, core.run_command(core.Set_Home{open = false}, H_UI).ok)
 	p := core.run_command(core.Add_Project{cwd = hs.cwd}, H_UI).created_id
 	r := core.run_command(core.Open_Session_Cmd{project_id = p, pi_session_id = hs.pi_session_id}, H_UI)
-	testing.expect(t, r.created_id != state.home, "not Home")
-	testing.expect(t, state.current_session != state.home, "Home never current")
+	testing.expect(t, !r.ok && r.created_id != state.home, "open_session never matches Home")
+	testing.expect(t, state.current_session != state.home, "open_session did not focus Home")
 }
 
 // A long session title is cut in confirmation summaries (the bar keeps its buttons).

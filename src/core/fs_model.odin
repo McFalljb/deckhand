@@ -180,14 +180,27 @@ fs_base_roots :: proc() -> []string {
 		if p.missing && !os.exists(p.cwd) do continue
 		add(&out, &seen, p.cwd)
 	}
-	for s in state.open_sessions do if !s.home && s.machine == 0 do add(&out, &seen, s.cwd)
+	for s in state.open_sessions {
+		if s.machine != 0 do continue
+		if s.home {
+			add(&out, &seen, home_files_dir())
+			continue
+		}
+		add(&out, &seen, s.cwd)
+	}
 	return out[:]
 }
 
 // The folder relative paths start from: the current session's, else the
 // selected project's ("" = none).
 fs_base_dir :: proc() -> string {
-	if cs := cur(); cs != nil && !cs.home do return cs.cwd
+	if cs := cur(); cs != nil {
+		if cs.home {
+			if hf := home_files_dir(); hf != "" do return hf
+			return cs.cwd
+		}
+		return cs.cwd
+	}
 	if p := find_project(state.selected_project); p != nil && p.machine == 0 do return p.cwd // another machine's folder is not this Mac's
 	return ""
 }

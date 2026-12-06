@@ -50,6 +50,82 @@ home_cwd :: proc() -> string {
 	return home_dir()
 }
 
+// <home_root>/atlas (where ATLAS.md lives when no main folder is set), temp allocator, or "".
+home_atlas_dir :: proc() -> string {
+	if home_root == "" do return ""
+	d, _ := filepath.join({home_root, "atlas"}, context.temp_allocator)
+	return d
+}
+
+// The folder the Files sidebar shows for Atlas (temp allocator; "" = none):
+// the user's main folder when set and reachable (and not $HOME), else <home_root>/atlas
+// (where ATLAS.md lives; never <home_root>/home, which holds raw .jsonl transcripts).
+home_files_dir :: proc() -> string {
+	if m := state.settings.home_dir; m != "" && os.is_dir(m) {
+		h := os.get_env("HOME", context.temp_allocator)
+		if h == "" || real_path(m) != real_path(h) do return m
+	}
+	return home_atlas_dir()
+}
+
+// Display title for each pinned Atlas management view tab.
+atlas_view_title :: proc(v: Atlas_View) -> string {
+	switch v {
+	case .Inbox:          return "Inbox"
+	case .Memory:         return "Memory"
+	case .Skills_Rules:   return "Instructions & Skills"
+	case .Mods:           return "Mods"
+	case .Jobs:           return "Jobs"
+	case .History_Safety: return "History & Safety"
+	}
+	return ""
+}
+
+// The pinned Atlas_View_Tab for view `v` inside home_session(), or nil.
+home_view_tab :: proc(v: Atlas_View) -> ^Tab {
+	hs := home_session()
+	if hs == nil do return nil
+	for &t in hs.tabs {
+		if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == v do return &t
+	}
+	return nil
+}
+
+// Ensures s (the Atlas/Home session) has its 7 leading pinned tabs in canonical order:
+// tabs[0] = Chat (Pi_Tab, pinned = true), followed by the 6 Atlas_View_Tabs in enum order.
+// Idempotent: existing pinned view tabs are kept in place and marked pinned/.Running.
+home_ensure_pinned_tabs :: proc(s: ^Open_Session) {
+	if s == nil || !s.home do return
+	if len(s.tabs) > 0 {
+		if _, is_pi := s.tabs[0].kind.(Pi_Tab); is_pi {
+			s.tabs[0].pinned = true
+		}
+	}
+	default_pane := len(s.panes) > 0 ? s.panes[0].id : u64(0)
+	for v in Atlas_View {
+		found := false
+		for &t in s.tabs {
+			if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == v {
+				t.pinned = true
+				t.status = .Running
+				if t.pane == 0 && default_pane != 0 do t.pane = default_pane
+				found = true
+				break
+			}
+		}
+		if found do continue
+		slot := min(1 + int(v), len(s.tabs))
+		inject_at(&s.tabs, slot, Tab{
+			id     = new_id(),
+			kind   = Atlas_View_Tab{view = v},
+			title  = atlas_view_title(v),
+			status = .Running,
+			pinned = true,
+			pane   = default_pane,
+		})
+	}
+}
+
 // The oldest pi with `--fork <file> --session-id <id>` (both in 0.76 and later; checked in
 // 1.4.0's source, PI_MIN_VERSION). A pi known to be older: Atlas resumes, never forks.
 PI_FORK_MIN_PI :: "1.4.0"

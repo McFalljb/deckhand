@@ -353,7 +353,7 @@ claude_status_dismiss :: proc(tab: ^Tab, now := time.Tick{}) {
 claude_status_turn :: proc(s: ^Open_Session, tab: ^Tab, was: Claude_Turn, st: string, idle_prompt: bool) -> bool {
 	if tab.status != .Running do return false
 	changed := st == "idle" && !idle_prompt && claude_work_turn_end(tab)
-	if s == nil || s.home || tab.prog.state != .None do return changed
+	if s == nil || tab.prog.state != .None do return changed
 	switch st {
 	case "submitted":
 		if !tab.unseen do return changed

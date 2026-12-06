@@ -504,9 +504,9 @@ files_session_pending_opens_and_landing :: proc(t: ^testing.T) {
 	core.files_sessions_sweep(0)
 	testing.expect(t, core.find_session(e) == nil)
 
-	// Home on screen: a tree click opens by the file's project
+	// Home on screen: a file in Atlas's folder opens in Atlas; a file in another project opens in that project's Files session
 	h := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("home-1"), home = true, cwd = strings.clone(dir)}
-	append(&h.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("Home"), status = .Running})
+	append(&h.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("Chat"), status = .Running, pinned = true})
 	h.active_tab = h.tabs[0].id
 	core.session_panes_init(&h)
 	append(&state.open_sessions, h)
@@ -514,7 +514,12 @@ files_session_pending_opens_and_landing :: proc(t: ^testing.T) {
 	state.current_session = h.id
 	files_open(fmt.tprintf("%s/a.txt", dir))
 	testing.expect_value(t, toast.text, "")
-	testing.expect(t, core.files_session_of(state.projects[0].id) != nil)
+	testing.expect_value(t, state.current_session, h.id)
+	testing.expect_value(t, len(core.home_session().tabs), 2)
+	// File outside Atlas's folder (in project 1) still routes to project 1's Files session
+	files_open(fmt.tprintf("%s/o.txt", other))
+	testing.expect_value(t, toast.text, "")
+	testing.expect(t, core.files_session_of(state.projects[1].id) != nil)
 }
 
 // Review P3 (iv): ⇧⌘T after closing a Files session's last tab opens the file again, in its

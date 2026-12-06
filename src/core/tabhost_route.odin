@@ -555,7 +555,6 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 	case Browser_Open:
 		s, err := browser_open_session(caller, c.session)
 		if s == nil do return fail(err), false
-		if s.home do return fail("Home has only its pi tab"), false
 		if why := files_only_refusal(s, "a browser tab"); why != "" do return fail(why), false
 		if c.url == "" {
 			if caller.kind != .UI do return fail("url is needed"), false
@@ -649,7 +648,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		}
 		if tab.machine != 0 && !tab.has_term do return fail("not a terminal tab"), false
 		if !term_url_allowed(c.url) do return fail("only http, https and mailto links open from a terminal"), false
-		if tab.machine == 0 && !ascii_prefix(c.url, "mailto:") && !c.external && !s.home && tab_host_up() {
+		if tab.machine == 0 && !ascii_prefix(c.url, "mailto:") && !c.external && tab_host_up() {
 			if r, ch := routed(cmd, caller, request_id, new_id()); r.ok do return r, ch
 		}
 		// the user's ⌘-click: there is a window (a hub's opens nothing for this core: §8.2)
@@ -747,7 +746,6 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 // A browser tab at url in session s, as browser_open (its checks) with the tab's id known up front
 // (machine_page.odin keeps its forward with it, even when the window answers pending).
 browser_open_tab :: proc(s: ^Open_Session, url: string, caller: Caller, request_id: u64) -> (r: Result, changed: bool, tab_id: u64) {
-	if s.home do return fail("Home has only its pi tab"), false, 0
 	if why := files_only_refusal(s, "a browser tab"); why != "" do return fail(why), false, 0
 	nurl, uerr := browser_url_normalize(url)
 	if uerr != "" do return fail(uerr), false, 0
@@ -1013,7 +1011,6 @@ browser_popup_open :: proc(c: Browser_Popup_Open) -> (Result, bool) {
 	s, tab, _ := find_tab(c.opener)
 	if tab == nil do return fail("no such tab"), false
 	if _, is := tab.kind.(Browser_Tab); !is do return fail("not a browser tab"), false
-	if s.home do return fail("Home has only its pi tab"), false
 	// a file: address opens from a file: page only (the window checks it too)
 	if bt, _ := tab.kind.(Browser_Tab); !browser_file_link_ok(bt.url, c.url) do return fail("file: addresses open from a file: page only"), false
 	pane := c.pane
@@ -1065,7 +1062,6 @@ app_target :: proc(caller: Caller, tab_id: u64) -> (Result, bool) {
 app_new_resolve :: proc(c: New_App_Tab, caller: Caller) -> (x: New_App_Tab, r: Result, bad: bool) {
 	s, serr := app_session(caller, c.session)
 	if s == nil do return {}, fail(serr), true
-	if s.home do return {}, fail("Home has only its pi tab"), true
 	if why := files_only_refusal(s, "an app tab"); why != "" do return {}, fail(why), true
 	agent := caller.kind == .Panel
 
@@ -1194,14 +1190,11 @@ editor_command_tab :: proc(cmd: Command) -> u64 {
 @(private = "file")
 file_open_target :: proc(caller: Caller, session: u64, path: string) -> (s: ^Open_Session, p: string, files: ^Project, err: string) {
 	s = session != 0 ? find_session(session) : caller_session(caller)
-	if s != nil && s.home && session == 0 do s = cur()
 	create := files_session_may_create(caller) && (s == nil || s.agent == .Files || session == 0)
-	if create && s != nil && s.home do s = nil // Home holds only its pi tab: the file's project decides
 	if s == nil && !create {
 		if caller.kind == .UI do return nil, "", nil, no_session_for_file(path) // the user's, over a hub link
 		return nil, "", nil, "no open session to open the file in"
 	}
-	if s != nil && s.home do return nil, "", nil, "Home has only its pi tab"
 	if path == "" do return nil, "", nil, "path is empty"
 	p = path
 	if strings.has_prefix(p, "~/") do p = strings.concatenate({os.get_env("HOME", context.temp_allocator), p[1:]}, context.temp_allocator)

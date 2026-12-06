@@ -27,7 +27,7 @@ Restore_Place :: struct {
 // layout. No layout, or one pane: s stays as it is.
 restore_panes :: proc(s: ^Open_Session, layout: Restore_Layout, places: []Restore_Place) {
 	n := layout.panes
-	if len(layout.nodes) == 0 || n <= 1 || n > PANES_MAX || len(layout.nodes) != 2 * n - 1 || s.home do return
+	if len(layout.nodes) == 0 || n <= 1 || n > PANES_MAX || len(layout.nodes) != 2 * n - 1 do return
 	one_pane_active := s.active_tab
 
 	// the tree, checked again: a tree (each node below its parent, one parent each), every pane one leaf

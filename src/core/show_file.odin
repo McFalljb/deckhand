@@ -56,7 +56,6 @@ show_session :: proc(caller: Caller, session: u64, path := "") -> (^Open_Session
 	case .App, .Tab_Host, .None:
 		return nil, "not allowed for this caller"
 	}
-	if s.home do return nil, "Home has only its pi tab: name a session (session) to show the file in"
 	return s, ""
 }
 

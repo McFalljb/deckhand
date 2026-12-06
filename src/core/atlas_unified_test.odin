@@ -1,0 +1,471 @@
+package core
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import cw "../corewire"
+
+@(private = "file")
+AU_UI :: Caller{kind = .UI}
+
+@(private = "file")
+Au_Env :: struct {
+	dir:               string,
+	old_home_root:     string,
+	old_shell:         string,
+	old_cmd:           string,
+	old_claude_cmd:    string,
+	old_claude_plugin: string,
+	old_claude_found:  Claude_Found,
+	old_state:         State,
+	old_persist:       Persist,
+	with_tab_host:     bool,
+}
+
+@(private = "file")
+au_host_end: cw.Mem_End
+
+@(private = "file")
+au_on_frames :: proc() {
+	for {
+		f, err := cw.mem_recv(au_host_end, context.temp_allocator)
+		if err != .None do return
+		text := string(f.payload)
+		if json_path(text, "type") != "tab_host.call" do continue
+		c, perr := tab_host_call_parse(text)
+		if perr != "" do panic(perr)
+		r := Result{ok = true, created_id = c.tab_id}
+		msg := tab_host_msg_finished(c.id, r, true)
+		assert(cw.mem_send(au_host_end, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None)
+	}
+}
+
+@(private = "file")
+au_setup :: proc(t: ^testing.T, with_tab_host := false) -> Au_Env {
+	e: Au_Env
+	e.old_home_root = home_root
+	e.old_shell = strings.clone(os.get_env("SHELL", context.temp_allocator))
+	e.old_cmd = strings.clone(os.get_env("DECKHAND_CMD", context.temp_allocator))
+	e.old_claude_cmd = strings.clone(os.get_env("DECKHAND_CLAUDE_CMD", context.temp_allocator))
+	e.old_claude_plugin = strings.clone(os.get_env("DECKHAND_CLAUDE_PLUGIN", context.temp_allocator))
+	e.old_claude_found = harness_found[.Claude]
+	e.old_state = state
+	e.old_persist = persist
+	e.with_tab_host = with_tab_host
+
+	e.dir = fmt.aprintf("/tmp/dh-atlas-unified-%d-%d", os.get_pid(), time.now()._nsec)
+	os.make_directory_all(e.dir)
+	home_root = e.dir
+	state = State{}
+	persist = Persist{}
+	persist_init(e.dir)
+	os.set_env("SHELL", "/bin/sh")
+	os.set_env("DECKHAND_CMD", "sleep 30")
+	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	harness_found[.Claude] = .Yes
+	if with_tab_host do au_host_end, _ = core_attach_window(au_on_frames)
+	return e
+}
+
+@(private = "file")
+au_teardown :: proc(e: ^Au_Env) {
+	if e.with_tab_host do core_detach_window()
+	for s in state.open_sessions {
+		for tab in s.tabs do drop_term(tab.id)
+	}
+	persist = e.old_persist
+	state = e.old_state
+	home_root = e.old_home_root
+	if e.old_shell == "" do os.unset_env("SHELL")
+	else do os.set_env("SHELL", e.old_shell)
+	if e.old_cmd == "" do os.unset_env("DECKHAND_CMD")
+	else do os.set_env("DECKHAND_CMD", e.old_cmd)
+	if e.old_claude_cmd == "" do os.unset_env("DECKHAND_CLAUDE_CMD")
+	else do os.set_env("DECKHAND_CLAUDE_CMD", e.old_claude_cmd)
+	if e.old_claude_plugin == "" do os.unset_env("DECKHAND_CLAUDE_PLUGIN")
+	else do os.set_env("DECKHAND_CLAUDE_PLUGIN", e.old_claude_plugin)
+	harness_found[.Claude] = e.old_claude_found
+	delete(e.old_shell)
+	delete(e.old_cmd)
+	delete(e.old_claude_cmd)
+	delete(e.old_claude_plugin)
+	os.remove_all(e.dir)
+	delete(e.dir)
+}
+
+// 1. Atlas has 7 leading pinned tabs (Chat + 6 Atlas_View_Tabs); Close_Tab refuses closing
+// tabs[0] and any pinned Atlas_View_Tab, and allows closing dynamic tabs.
+// Atlas_View_Tabs never count as running processes in any_running() / quit_would_stop().
+@(test)
+atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	// Restore Atlas without starting pi: Chat is .Not_Started, 6 views are .Running
+	r := run_command(Restore_Session{pi_session_id = "atlas-pinned-1", home = true}, {kind = .Internal})
+	testing.expectf(t, r.ok, "restore home: %s", r.error)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	testing.expect_value(t, len(hs.tabs), 7)
+	testing.expect_value(t, session_pinned_count(hs), 7)
+	testing.expect_value(t, hs.tabs[0].title, "Chat")
+	testing.expect(t, hs.tabs[0].pinned, "Chat tab is pinned")
+	_, is_pi := hs.tabs[0].kind.(Pi_Tab)
+	testing.expect(t, is_pi)
+	testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
+
+	// Static Atlas_View_Tabs do not count as running processes for quit confirmation
+	testing.expect(t, !any_running(), "Atlas_View_Tabs alone do not trigger any_running")
+	testing.expect(t, !quit_would_stop(false), "quit_would_stop(false) false without running processes")
+	testing.expect(t, !quit_would_stop(true), "quit_would_stop(true) false without running processes")
+
+	// All 6 views exist in canonical enum order, marked pinned + .Running, and home_view_tab finds each
+	for v in Atlas_View {
+		idx := 1 + int(v)
+		tab := hs.tabs[idx]
+		av, is_av := tab.kind.(Atlas_View_Tab)
+		testing.expect(t, is_av, "pinned slot is Atlas_View_Tab")
+		testing.expect_value(t, av.view, v)
+		testing.expect_value(t, tab.title, atlas_view_title(v))
+		testing.expect(t, tab.pinned)
+		testing.expect_value(t, tab.status, Tab_Status.Running)
+		found := home_view_tab(v)
+		testing.expect(t, found != nil && found.id == tab.id)
+	}
+
+	// Close_Tab refuses tabs[0] with the exact existing error, and refuses every pinned Atlas_View_Tab
+	testing.expect_value(t, run_command(Close_Tab{tab_id = hs.tabs[0].id}, AU_UI).error, "a session's pi tab cannot be closed")
+	for v in Atlas_View {
+		vt := home_view_tab(v)
+		testing.expect_value(t, run_command(Close_Tab{tab_id = vt.id}, AU_UI).error, "a pinned tab cannot be closed")
+	}
+
+	// Dynamic tab (Shell_Tab) opens after all 7 pinned tabs and CAN be closed
+	sh := run_command(New_Shell_Tab{session = hs.id}, AU_UI)
+	testing.expectf(t, sh.ok && sh.created_id != 0, "new shell in Atlas: %s", sh.error)
+	testing.expect_value(t, len(hs.tabs), 8)
+	testing.expect_value(t, hs.tabs[7].id, sh.created_id)
+	testing.expect(t, !hs.tabs[7].pinned)
+	testing.expect_value(t, hs.tabs[7].title, "shell 1")
+	hs.tabs[7].status = .Exited // no busy-process confirmation needed
+	cl := run_command(Close_Tab{tab_id = sh.created_id}, AU_UI)
+	testing.expectf(t, cl.ok, "close dynamic tab: %s", cl.error)
+	testing.expect_value(t, len(hs.tabs), 7)
+}
+
+// 2. Unified selection: Set_Home{open=true/false} saves & restores last_non_home_session and
+// keeps state.home_open == (state.home != 0 && state.current_session == state.home).
+@(test)
+atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	// Create a regular project session and focus it
+	proj_dir := fmt.aprintf("%s/proj", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+	s1 := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	testing.expect(t, s1 != 0)
+	testing.expect_value(t, state.current_session, s1)
+	testing.expect(t, !state.home_open)
+
+	// Set_Home{open=true} selects Atlas, sets home_open=true, and remembers s1
+	r_open := run_command(Set_Home{open = true}, AU_UI)
+	testing.expectf(t, r_open.ok, "Set_Home open: %s", r_open.error)
+	testing.expect_value(t, state.current_session, state.home)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, state.last_non_home_session, s1)
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, key_tab(), home_tab())
+
+	// Switching to a pinned view tab via Focus_Tab keeps Atlas current
+	mem := home_view_tab(.Memory)
+	testing.expect(t, run_command(Focus_Tab{tab_id = mem.id}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, state.home)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, home_session().active_tab, mem.id)
+
+	// Set_Home{open=false} returns to last_non_home_session (s1)
+	testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, s1)
+	testing.expect(t, !state.home_open)
+
+	// Focus_Session directly on Atlas sets home_open=true and saves s1
+	testing.expect(t, run_command(Focus_Session{session = state.home}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, state.home)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, state.last_non_home_session, s1)
+
+	// Show_No_Session clears current_session and home_open
+	testing.expect(t, run_command(Show_No_Session{}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, u64(0))
+	testing.expect(t, !state.home_open)
+
+	// Close s1 while Atlas is open; Set_Home{open=false} then returns to Deck (0)
+	testing.expect(t, run_command(Focus_Session{session = s1}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect_value(t, state.last_non_home_session, s1)
+	find_session(s1).tabs[0].status = .Exited
+	testing.expect(t, run_command(Close_Session{session = s1}, AU_UI).ok)
+	testing.expect_value(t, state.last_non_home_session, u64(0))
+	testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, u64(0))
+	testing.expect(t, !state.home_open)
+}
+
+// 3. Multi-tab operations + pinned tab ordering invariant across pane splits and moves.
+@(test)
+atlas_unified_multitab_and_pinned_pane_invariants :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t, with_tab_host = true)
+	defer au_teardown(&e)
+
+	// Prepare a sample file inside Atlas's folder for Open_File / Show_File
+	main_dir := fmt.aprintf("%s/main", e.dir)
+	defer delete(main_dir)
+	os.make_directory_all(main_dir)
+	note := fmt.aprintf("%s/note.md", main_dir)
+	defer delete(note)
+	_ = os.write_entire_file(note, transmute([]u8)string("# Hello\n"))
+	code_file := fmt.aprintf("%s/main.txt", main_dir)
+	defer delete(code_file)
+	_ = os.write_entire_file(code_file, transmute([]u8)string("hello\n"))
+	testing.expect(t, run_command(Set_Home_Dir{path = main_dir}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	p0 := hs.panes[0].id
+	atlas_ctl := Caller{kind = .Control, tab_id = hs.tabs[0].id}
+
+	// Dynamic tabs: Shell, Claude, Browser, Open_File, Show_File (without session) all succeed in Atlas
+	r_sh := run_command(New_Shell_Tab{session = hs.id}, AU_UI)
+	testing.expectf(t, r_sh.ok, "New_Shell_Tab: %s", r_sh.error)
+	r_cl := run_command(New_Claude_Tab{session = hs.id, harness = .Claude}, AU_UI)
+	testing.expectf(t, r_cl.ok, "New_Claude_Tab: %s", r_cl.error)
+	r_br := run_command(Browser_Open{url = "https://example.com"}, atlas_ctl)
+	testing.expectf(t, r_br.ok, "Browser_Open: %s", r_br.error)
+	r_of := run_command(Open_File{path = code_file}, AU_UI)
+	testing.expectf(t, r_of.ok, "Open_File: %s", r_of.error)
+	s_ed, _, _ := find_tab(r_of.created_id)
+	testing.expect(t, s_ed != nil && s_ed.id == hs.id, "Open_File opened inside Atlas")
+	r_sf := run_command(Show_File{path = note}, atlas_ctl)
+	testing.expectf(t, r_sf.ok, "Show_File: %s", r_sf.error)
+	s_of, _, _ := find_tab(r_sf.created_id)
+	testing.expect(t, s_of != nil && s_of.id == hs.id, "Show_File opened inside Atlas")
+
+	// Pinned invariant on pane_add_tab even when `after` points to a pinned tab
+	dyn := pane_add_tab(hs, Tab{id = new_id(), kind = Shell_Tab{}, title = "dyn-after", status = .Exited}, after = hs.tabs[1].id)
+	dyn_id := dyn.id
+	_, _, dyn_idx := find_tab(dyn_id)
+	testing.expectf(t, dyn_idx >= session_pinned_count(hs), "dynamic tab placed at %d >= pinned %d", dyn_idx, session_pinned_count(hs))
+
+	// Pinned invariant on pane_move_tab: moving a dynamic tab to index 0 stays at >= pinned count
+	testing.expect(t, run_command(Move_Tab{tab_id = dyn_id, pane = p0, index = 0}, AU_UI).ok)
+	_, _, dyn_idx2 := find_tab(dyn_id)
+	testing.expect_value(t, dyn_idx2, session_pinned_count(hs))
+
+	// Split a pinned Atlas_View_Tab (Memory at index 2) into pane 2: its slot in s.tabs stays 2
+	mem_id := home_view_tab(.Memory).id
+	r_sp := run_command(Split_Pane{pane = p0, direction = .Right, tab_id = mem_id}, AU_UI)
+	testing.expectf(t, r_sp.ok && r_sp.created_id != 0, "Split_Pane on Atlas: %s", r_sp.error)
+	p1 := r_sp.created_id
+	testing.expect_value(t, len(hs.panes), 2)
+	_, _, mem_idx_split := find_tab(mem_id)
+	testing.expect_value(t, mem_idx_split, 2)
+	testing.expect_value(t, hs.tabs[2].pane, p1)
+	testing.expect_value(t, session_check(hs), "")
+
+	// Closing pane 2 returns Memory to pane 0 at its exact canonical slot (index 2)
+	testing.expect(t, run_command(Close_Pane{pane = p1}, AU_UI).ok)
+	testing.expect_value(t, len(hs.panes), 1)
+	_, _, mem_idx_back := find_tab(mem_id)
+	testing.expect_value(t, mem_idx_back, 2)
+	testing.expect_value(t, hs.tabs[2].pane, p0)
+	testing.expect_value(t, session_check(hs), "")
+}
+
+// 4. Security regression: dynamic Claude_Tab inside Atlas cannot bypass project memory scoping
+// or read resolved problems, and exiting a dynamic tab in Atlas never triggers home_fork_exited.
+@(test)
+atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	proj_dir := fmt.aprintf("%s/other-proj", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	other_pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	main_tab_id := hs.tabs[0].id
+
+	r_cl := run_command(New_Claude_Tab{session = hs.id, harness = .Claude}, AU_UI)
+	testing.expectf(t, r_cl.ok, "New_Claude_Tab in Atlas: %s", r_cl.error)
+	claude_tab_id := r_cl.created_id
+
+	// Atlas's main Pi_Tab is exempt from project scoping and may see resolved problems
+	atlas_main_ctl := Caller{kind = .Control, tab_id = main_tab_id}
+	atlas_main_panel := Caller{kind = .Panel, tab_id = main_tab_id}
+	_, main_ctl_proj := memory_caller_project_session(atlas_main_ctl)
+	_, main_panel_proj := memory_caller_project_session(atlas_main_panel)
+	testing.expect(t, !main_ctl_proj, "Atlas main .Control is not restricted to project tab")
+	testing.expect(t, !main_panel_proj, "Atlas main .Panel is not restricted to project tab")
+	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_ctl, Memory_Scope{}, Atlas_Problems{}))
+	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_panel, Memory_Scope{}, Atlas_Problems{}))
+
+	// Dynamic Claude_Tab inside Atlas MUST be treated as a restricted project tab
+	for dyn_caller in ([]Caller{{kind = .Panel, tab_id = claude_tab_id}, {kind = .Control, tab_id = claude_tab_id}}) {
+		ds, is_proj := memory_caller_project_session(dyn_caller)
+		testing.expect(t, is_proj && ds == hs, "dynamic Claude tab in Atlas is project-scoped")
+		testing.expect(t, !memory_caller_may_scoped_query(dyn_caller, other_pid, "", false), "cannot query another project_id")
+		testing.expect(t, !memory_caller_may_scoped_query(dyn_caller, 0, "Work", false), "cannot query another account")
+		sc, serr := memory_resolve_search_scope(dyn_caller, Memory_Search{query = "test"})
+		testing.expect_value(t, serr, "")
+		testing.expect(t, sc.is_project_tab && sc.project_path != "", "scoped to Atlas cwd, never unscoped")
+		testing.expect(t, !atlas_caller_may_include_resolved(dyn_caller, Memory_Scope{}, Atlas_Problems{}), "dynamic tab cannot include resolved problems")
+	}
+
+	// Exiting a dynamic tab inside Atlas MUST NOT trigger home_fork_exited
+	orig_id := strings.clone(hs.pi_session_id)
+	defer delete(orig_id)
+	fake_from := fmt.aprintf("%s/2026-11-01T00-00-00-000Z_old-fork.jsonl", home_dir())
+	state.home_fork_from = fake_from // owned by state
+	r_exit := run_command(Tab_Exited{tab_id = claude_tab_id, exit = {known = true, code = 1}}, {kind = .Internal})
+	testing.expect(t, r_exit.ok)
+	testing.expect_value(t, state.home_fork_from, fake_from)
+	testing.expect_value(t, hs.pi_session_id, orig_id)
+	delete(state.home_fork_from)
+	state.home_fork_from = ""
+}
+
+// 5. Files sidebar & Atlas folder: home_files_dir(), files_base(), files_tree_name(),
+// fs_base_roots(), and immediate hs.cwd update on Set_Home_Dir.
+@(test)
+atlas_unified_files_sidebar_and_home_dir :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+
+	// Without main folder: home_files_dir() is <home_root>/atlas (NOT <home_root>/home)
+	atlas_dir := fs_real(fmt.tprintf("%s/atlas", e.dir))
+	raw_home := fs_real(home_dir())
+	testing.expect_value(t, fs_real(home_files_dir()), atlas_dir)
+	testing.expect_value(t, files_base(), atlas_dir)
+	testing.expect_value(t, files_tree_name(), agent_name())
+	roots := fs_base_roots()
+	has_atlas, has_raw_home := false, false
+	for r in roots {
+		if r == atlas_dir do has_atlas = true
+		if r == raw_home do has_raw_home = true
+	}
+	testing.expect(t, has_atlas, "fs_base_roots includes <home_root>/atlas")
+	testing.expect(t, !has_raw_home, "fs_base_roots does not expose raw <home_root>/home transcripts")
+
+	// Set_Home_Dir updates hs.cwd, home_files_dir(), files_base(), and fs_base_roots() immediately
+	main_dir := fmt.aprintf("%s/my-desk", e.dir)
+	defer delete(main_dir)
+	os.make_directory_all(main_dir)
+	testing.expect(t, run_command(Set_Home_Dir{path = main_dir}, AU_UI).ok)
+	real_main := fs_real(main_dir)
+	testing.expect_value(t, fs_real(hs.cwd), real_main)
+	testing.expect_value(t, fs_real(home_files_dir()), real_main)
+	testing.expect_value(t, files_base(), real_main)
+	testing.expect_value(t, files_tree_name(), agent_name())
+	roots2 := fs_base_roots()
+	has_main := false
+	for r in roots2 do if r == real_main do has_main = true
+	testing.expect(t, has_main, "fs_base_roots includes new main folder")
+}
+
+// 6. Persistence round-trip: default Atlas writes minimal "home" JSON; Atlas with dynamic tabs,
+// non-zero active_tab, and split panes saves & restores completely (preserving active_tab when drawer_open).
+@(test)
+atlas_unified_persistence_roundtrip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	// Default Atlas state -> minimal "home":{"pi_session_id":"..."} (no "tabs", no "panes")
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	hid := strings.clone(hs.pi_session_id)
+	defer delete(hid)
+	min_json := strings.clone(workspace_json())
+	defer delete(min_json)
+	testing.expect(t, strings.contains(min_json, fmt.tprintf(`"home":{{"pi_session_id":"%s"}}`, hid)), min_json)
+
+	// Add dynamic tabs (Shell + Editor) and split panes (Memory + Shell in pane 1, focused on Memory)
+	sh_r := run_command(New_Shell_Tab{session = hs.id}, AU_UI)
+	testing.expectf(t, sh_r.ok, "shell tab: %s", sh_r.error)
+	sample := fmt.aprintf("%s/doc.txt", e.dir)
+	defer delete(sample)
+	_ = os.write_entire_file(sample, transmute([]u8)string("hi\n"))
+	ed_tab := pane_add_tab(hs, Tab{id = new_id(), kind = Editor_Tab{path = strings.clone(sample)}, title = "doc.txt", status = .Running})
+	ed_id := ed_tab.id
+
+	p0 := hs.panes[0].id
+	mem_id := home_view_tab(.Memory).id
+	sp_r := run_command(Split_Pane{pane = p0, direction = .Right, tab_id = mem_id}, AU_UI)
+	testing.expectf(t, sp_r.ok, "split: %s", sp_r.error)
+	p1 := sp_r.created_id
+	testing.expect(t, run_command(Move_Tab{tab_id = sh_r.created_id, pane = p1, index = -1}, AU_UI).ok)
+	testing.expect(t, run_command(Focus_Tab{tab_id = mem_id}, AU_UI).ok)
+	testing.expect_value(t, hs.active_tab, mem_id)
+	testing.expect_value(t, hs.focused_pane, p1)
+	testing.expect_value(t, session_check(hs), "")
+
+	rich_json := strings.clone(workspace_json())
+	defer delete(rich_json)
+	testing.expect(t, strings.contains(rich_json, `"kind":"atlas_view","view":"memory"`), rich_json)
+	testing.expect(t, strings.contains(rich_json, `"panes":{`), rich_json)
+	testing.expect(t, strings.contains(rich_json, `"drawer_open":true`), rich_json)
+
+	// Reset and restore from rich_json
+	for s in state.open_sessions do for tab in s.tabs do drop_term(tab.id)
+	state = State{}
+	persist = Persist{}
+	persist_init(e.dir)
+
+	err := workspace_restore(rich_json)
+	testing.expect_value(t, err, "")
+	hs2 := home_session()
+	if !testing.expect(t, hs2 != nil) do return
+	testing.expect_value(t, hs2.pi_session_id, hid)
+	testing.expect_value(t, state.current_session, hs2.id)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, len(hs2.tabs), 9) // 7 pinned + 1 shell + 1 editor
+	testing.expect_value(t, session_pinned_count(hs2), 7)
+	testing.expect_value(t, len(hs2.panes), 2)
+	testing.expect_value(t, session_check(hs2), "")
+
+	// Active tab is preserved as Memory (NOT clobbered back to Chat tabs[0]!)
+	mem2 := home_view_tab(.Memory)
+	testing.expect(t, mem2 != nil && hs2.active_tab == mem2.id, "restored active_tab preserved as Memory")
+	testing.expect(t, hs2.focused_pane == mem2.pane && mem2.pane != hs2.tabs[0].pane, "Memory restored in second pane with focus")
+	// Verify dynamic Shell and Editor tabs came back
+	found_sh, found_ed := false, false
+	for tab in hs2.tabs {
+		if _, ok := tab.kind.(Shell_Tab); ok && tab.pane == mem2.pane do found_sh = true
+		if et, ok := tab.kind.(Editor_Tab); ok && et.path == sample && ed_id != 0 do found_ed = true
+	}
+	testing.expect(t, found_sh, "dynamic Shell_Tab restored into second pane")
+	testing.expect(t, found_ed, "dynamic Editor_Tab restored")
+}

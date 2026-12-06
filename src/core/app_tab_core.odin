@@ -218,7 +218,6 @@ app_session :: proc(caller: Caller, session: u64) -> (^Open_Session, string) {
 		return own, ""
 	}
 	s := session != 0 ? find_session(session) : caller_session(caller)
-	if s != nil && s.home && session == 0 do s = cur()
 	if s == nil do return nil, "no open session to open the app in"
 	return s, ""
 }

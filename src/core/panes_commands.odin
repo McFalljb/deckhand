@@ -14,7 +14,6 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 	case Split_Pane:
 		s, p := pane_find(c.pane)
 		if p == nil do return fail("no such pane"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		moving: ^Tab
 		leaving: u64 // the pane the moving tab empties (it closes): the split adds no pane then
 		if c.tab_id != 0 {
@@ -78,14 +77,12 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			}
 			if target == 0 || target == fp.id do return fail("no pane that way"), false
 		}
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		pane_focus(s, target)
 		focus_session(s.id, caller)
 		return {ok = true}, true
 	case Move_Tab:
 		s, tab, _ := find_tab(c.tab_id)
 		if tab == nil do return fail("no such tab"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		if session_pane(s, c.pane) == nil do return fail("not a pane of the tab's session"), false
 		was_focused := session_focused_id(s) == c.tab_id
 		pane_move_tab(s, c.tab_id, c.pane, c.index)
@@ -103,13 +100,11 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 	case Equalize_Panes:
 		s := c.session != 0 ? find_session(c.session) : cur()
 		if s == nil do return fail("no such session"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		panes_equalize(s)
 		return {ok = true}, true
 	case Zoom_Pane:
 		s, p := pane_find(c.pane)
 		if p == nil do return fail("no such pane"), false
-		if s.home do return fail(HOME_NOT_A_SESSION), false
 		zoomed := session_zoomed(s)
 		want := c.zoom.? or_else (zoomed != p.id) // unset: toggle this pane's zoom
 		if !want {

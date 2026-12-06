@@ -125,7 +125,7 @@ browser_open_session_per_caller :: proc(t: ^testing.T) {
 	r = open({kind = .Control}, b)
 	testing.expect(t, r.ok && bn_session_of(r.created_id) == b, r.error)
 	r = open({kind = .Control, tab_id = bn_pi(home)}, 0)
-	testing.expect(t, !r.ok && strings.contains(r.error, "Home"), r.error)
+	testing.expect(t, r.ok && bn_session_of(r.created_id) == home, r.error)
 	r = open({kind = .Control, tab_id = bn_pi(home)}, a)
 	testing.expect(t, r.ok && bn_session_of(r.created_id) == a, r.error)
 	// Deckhand itself names it; an app's program sends no commands
@@ -133,8 +133,9 @@ browser_open_session_per_caller :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok, "internal: the session is needed")
 	r = open({kind = .App, tab_id = 1}, a)
 	testing.expect(t, !r.ok && r.error == "not allowed for this caller", r.error)
-	// Home and unknown sessions are refused; the URL is checked
-	testing.expect(t, !open({kind = .UI}, home).ok, "Home has no browser tabs")
+	// Home accepts browser tabs; unknown sessions are refused; the URL is checked
+	r = open({kind = .UI}, home)
+	testing.expect(t, r.ok && bn_session_of(r.created_id) == home, r.error)
 	testing.expect(t, !open({kind = .UI}, 999999).ok, "no such session")
 	r = open({kind = .UI}, a, "two words")
 	testing.expect(t, !r.ok && strings.contains(r.error, "not a web address"), r.error)

@@ -473,7 +473,7 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		was := tab.prog.state
 		now := sum.state
 		changed := prog_summary_differs(tab.prog, sum) || tab.prog.progress != sum.progress
-		if !s.home && !status_bridge_owns(tab^) && was != now {
+		if !status_bridge_owns(tab^) && was != now {
 			busy :: proc(x: Prog_State) -> bool {return x == .Working || x == .Blocked}
 			switch {
 			case busy(now):
@@ -511,9 +511,8 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		return {ok = true}, changed
 	case Set_Unread:
 		if c.tab_id != 0 {
-			s, tab, _ := find_tab(c.tab_id)
+			_, tab, _ := find_tab(c.tab_id)
 			if tab == nil do return fail("no such tab"), false
-			if s.home do return fail(HOME_NOT_A_SESSION), false
 			if !tab_is_terminal(tab^) do return fail("not a terminal tab"), false
 			if tab.unseen == c.unread do return {ok = true}, false
 			tab.unseen = c.unread
@@ -521,7 +520,7 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		}
 		if c.pi_session_id == "" do return fail("give tab_id or pi_session_id"), false
 		for &s in state.open_sessions {
-			if s.home || s.pi_session_id != c.pi_session_id do continue
+			if s.pi_session_id != c.pi_session_id do continue
 			changed := false
 			// the tab it marks: the active one if it is a terminal, else the pi tab
 			mark := s.tabs[0].id
@@ -570,14 +569,17 @@ prog_summary_free :: proc(p: ^Prog_Summary) {
 // panes shows it (focused or not: panes.odin), and the window is in front
 // (the bell's rule).
 status_on_screen :: proc(s: ^Open_Session, tab_id: u64) -> bool {
-	return s != nil && !s.home && state.current_session == s.id && session_tab_shown(s, tab_id) && notify_window_active()
+	return s != nil && state.current_session == s.id && session_tab_shown(s, tab_id) && notify_window_active()
 }
 
 // The user looks at the session's shown tabs now (focus_session, a closed
 // tab handing over): they are seen. Inside run_command.
 status_seen :: proc(s: ^Open_Session) {
-	if s == nil || s.home || !notify_window_active() do return
+	if s == nil || !notify_window_active() do return
 	for &t in s.tabs do if session_tab_shown(s, t.id) do t.unseen = false
+	if s.home {
+		if ht := session_pi_tab(s); ht != nil && session_tab_shown(s, ht.id) do state.agent.unread = 0
+	}
 }
 
 // The tabs on screen that are unseen (main.odin: the window coming to the
@@ -585,7 +587,7 @@ status_seen :: proc(s: ^Open_Session) {
 status_wants_seen :: proc() -> []u64 {
 	out := make([dynamic]u64, context.temp_allocator)
 	s := cur()
-	if s == nil || s.home do return out[:]
+	if s == nil do return out[:]
 	for t in s.tabs do if t.unseen && session_tab_shown(s, t.id) do append(&out, t.id)
 	return out[:]
 }
@@ -596,7 +598,7 @@ status_wants_seen :: proc() -> []u64 {
 status_bridge_report :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State) {
 	if agent == .Unknown do return
 	tab.bridge_at = time.now()
-	if s == nil || s.home do return
+	if s == nil do return
 	if agent == .Working do tab.unseen = false
 	else if tab.agent == .Working && agent == .Idle && !status_on_screen(s, tab.id) && !peer_pi_suppress_notify(tab.id) do tab.unseen = true
 }

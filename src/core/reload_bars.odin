@@ -107,7 +107,7 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 	case .Claude, .Pi:
 	}
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue // another machine's tabs are its core's
+		if s.machine != 0 do continue // another machine's tabs are its core's
 		for &t in s.tabs {
 			if ct, is := t.kind.(Claude_Tab); !is || t.machine != 0 || claude_kind_harness(ct.harness) != want do continue
 			if t.status == .Exited && restart_waiting(t.id) && strings.has_prefix(t.reload.note, "restarting") {
@@ -158,7 +158,6 @@ claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
 // subagent silent for 2h 05m"): the bar offers Restart anyway for it (the window's, a browser's).
 claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 	for &s in state.open_sessions {
-		if s.home do continue
 		for &t in s.tabs {
 			if ct, is := t.kind.(Claude_Tab); !is || !harness_is_claude(ct.harness) || t.status != .Running || t.reload.queued != .Restart do continue
 			if update ? !claude_reload_outdated(&t) : !t.reload.stale do continue

@@ -457,7 +457,12 @@ tabs_belong_to_one_session :: proc(t: ^testing.T) {
 	append(&home.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, status = .Running})
 	append(&state.open_sessions, home)
 	id, err = open(home.id, "file:///z.html")
-	testing.expect(t, id == 0, "Home has only its pi tab")
+	testing.expect(t, id != 0, err)
+	if id != 0 {
+		defer core.drop_term(id)
+		hs_of, _, _ := core.find_tab(id)
+		testing.expect(t, hs_of != nil && hs_of.id == home.id, "opened in Home")
+	}
 	// no command moves tabs between sessions: none is named for it but move_tab (between the panes
 	// of one session), and none takes a tab and another session
 	for spec in core.COMMAND_SPECS {

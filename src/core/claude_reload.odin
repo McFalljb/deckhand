@@ -523,7 +523,7 @@ running_harness :: proc(harness: Harness) -> []Claude_Running {
 	h := claude_kind_harness(harness)
 	out := make([dynamic]Claude_Running, context.temp_allocator)
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue // another machine's tabs are its core's (machine_mirror.odin)
+		if s.machine != 0 do continue // another machine's tabs are its core's (machine_mirror.odin)
 		for &t in s.tabs {
 			if ct, is := t.kind.(Claude_Tab); is && t.machine == 0 && claude_kind_harness(ct.harness) == h && t.status == .Running do append(&out, Claude_Running{&s, &t})
 		}

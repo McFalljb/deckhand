@@ -79,7 +79,7 @@ tab_is_dead :: proc(tab: ^Tab) -> bool {
 	if tab.machine != 0 do return false // another machine's (machine_mirror.odin): never restarted here
 	switch _ in tab.kind {
 	case Pi_Tab, Claude_Tab:
-	case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab:
+	case Shell_Tab, Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 		return false
 	}
 	return !reload_step_is(tab, true) && !restart_waiting(tab.id)

@@ -1409,8 +1409,13 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 				if s, has := t.obj["app_status"].(json.String); has do for name, k in APP_STATUS_NAMES do if name == s do at.app_status = k
 				if _, has := t.obj["exit_code"]; has do at.exit_code = int(get_u64(&t, "exit_code"))
 				tab.kind = at
+			case "atlas_view":
+				av: Atlas_View_Tab
+				if v, has := t.obj["view"].(json.String); has do for name, k in ATLAS_VIEW_NAMES do if name == v do av.view = k
+				tab.kind = av
 			case:         return s, "unknown tab kind"
 			}
+			if p, has := t.obj["pinned"].(json.Boolean); has do tab.pinned = bool(p)
 			status, _ := t.obj["status"].(json.String)
 			for name, st in TAB_STATUS_NAMES do if name == status do tab.status = st
 			if _, has := t.obj["agent"]; has do tab.agent = get_enum(&t, "agent", AGENT_NAMES)

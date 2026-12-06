@@ -313,7 +313,7 @@ pane_add_tab :: proc(s: ^Open_Session, tab: Tab, pane: u64 = 0, after: u64 = 0) 
 		fp := session_focused_pane(s)
 		t.pane = fp != nil ? fp.id : 0
 	}
-	at = max(at, session_main_count(s)) // the main tab stays tabs[0] (a Files session has none)
+	at = max(at, session_pinned_count(s)) // pinned leading tabs stay at the front in canonical order
 	inject_at(&s.tabs, at, t)
 	if p := session_pane(s, t.pane); p != nil && p.active == 0 do p.active = t.id // an empty pane (being built) shows it
 	mirror_sync(s)
@@ -360,7 +360,7 @@ pane_next_tab :: proc(s: ^Open_Session, pane_id, gone: u64) -> u64 {
 // only when the caller then closes one). The caller gives the new
 // pane a tab (pane_add_tab or pane_move_tab) before anything reads it.
 pane_split :: proc(s: ^Open_Session, pane_id: u64, dir: Split_Dir, first := false, limit := PANES_MAX) -> u64 {
-	if s == nil || s.home || len(s.panes) >= limit do return 0
+	if s == nil || len(s.panes) >= limit do return 0
 	session_panes_init(s)
 	leaf := node_of_pane(s, pane_id)
 	if leaf < 0 do return 0
@@ -455,7 +455,8 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 	if from != to {
 		if p := session_pane(s, from); p != nil && p.active == tab_id do p.active = pane_next_tab(s, from, tab_id)
 	}
-	if from_i > 0 || s.agent == .Files {
+	pinned := session_pinned_count(s)
+	if from_i >= pinned {
 		tab := s.tabs[from_i]
 		ordered_remove(&s.tabs, from_i)
 		// strip position `index` in `to` (without the tab): before the index-th tab of that pane, else after its last
@@ -468,11 +469,11 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 			last = i
 		}
 		if at < 0 do at = last >= 0 ? last + 1 : len(s.tabs)
-		at = max(at, session_main_count(s))
+		at = max(at, session_pinned_count(s))
 		tab.pane = to
 		inject_at(&s.tabs, at, tab)
 	} else {
-		s.tabs[0].pane = to
+		s.tabs[from_i].pane = to
 	}
 	if tp := session_pane(s, to); tp != nil do tp.active = tab_id
 	if from != to && remove_empty {
@@ -665,7 +666,6 @@ nodes_drop :: proc(s: ^Open_Session, drop: []int) {
 session_check :: proc(s: ^Open_Session) -> string {
 	if s == nil || len(s.panes) == 0 do return "" // no panes yet: its implicit one, whole by definition
 	if len(s.panes) > PANES_MAX do return fmt.tprintf("%d panes", len(s.panes))
-	if s.home && len(s.panes) != 1 do return "Home split"
 	for t in s.tabs do if session_pane(s, t.pane) == nil do return fmt.tprintf("tab %d in no pane (%d)", t.id, t.pane)
 	for p in s.panes {
 		n := pane_tab_count(s, p.id)

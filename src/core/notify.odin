@@ -396,7 +396,10 @@ notify_drop_machine :: proc(no: u64) {
 // tab takes it): a dialog that opens, an error, or a run that ended makes
 // an entry.
 notify_pi_status :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State, waiting, question: bool) {
-	if s == nil || tab == nil || s.home || agent == .Unknown do return
+	if s == nil || tab == nil || agent == .Unknown do return
+	if s.home {
+		if ht := session_pi_tab(s); ht != nil && tab.id == ht.id do return
+	}
 	// unknown: no bridge yet, or it reconnects; its first report restates
 	// where pi is, it is not a change
 	if tab.agent == .Unknown do return
@@ -411,7 +414,10 @@ notify_pi_status :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State, waitin
 
 // A tab's process exited (Tab_Exited): pi's makes an entry.
 notify_tab_exited :: proc(s: ^Open_Session, tab: ^Tab, exit: Exit_Info = {}) {
-	if s == nil || tab == nil || s.home do return
+	if s == nil || tab == nil do return
+	if s.home {
+		if ht := session_pi_tab(s); ht != nil && tab.id == ht.id do return
+	}
 	// a Claude tab's error exit; not the user's own /exit (0) nor "not installed" (127: no restart loop)
 	if _, is_claude := tab.kind.(Claude_Tab); is_claude {
 		if exit.known && exit.signal == 0 && exit.code != 0 && exit.code != 127 do notify_session(s, tab, .Exited, claude = true)

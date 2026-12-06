@@ -42,7 +42,18 @@ function words(v: TabView): string {
 
 export function Deck() {
   const app = useApp();
-  const pressedConfirm = useRef<string | null>(null);
+  const pressedConfirm = useRef<{ token: string; gen: number } | null>(null);
+  const pressedGen = useRef(0);
+  const armConfirm = (token: string) => {
+    pressedConfirm.current = { token, gen: ++pressedGen.current };
+  };
+  const disarmAfterClick = () => {
+    const g = pressedConfirm.current?.gen;
+    if (g == null) return;
+    window.setTimeout(() => {
+      if (pressedConfirm.current?.gen === g) pressedConfirm.current = null;
+    }, 0);
+  };
   const rows = app.store.web?.deck ?? [];
   if (!app.store.web) return <div class="deck"><p class="empty">Loading…</p></div>;
   if (!rows.length)
@@ -57,7 +68,14 @@ export function Deck() {
       </div>
     );
   return (
-    <div class="deck" onPointerDown={() => { pressedConfirm.current = ""; }}>
+    <div
+      class="deck"
+      onPointerDown={() => armConfirm("")}
+      onPointerUp={disarmAfterClick}
+      onPointerCancel={() => {
+        pressedConfirm.current = null;
+      }}
+    >
       {GROUPS.map(([g, title]) => {
         const mine = rows.filter((r) => r.group === g);
         if (!mine.length) return null;
@@ -68,7 +86,7 @@ export function Deck() {
             </h3>
             <div class="deck-grid">
               {mine.map((r) => (
-                <Card key={`${r.session}:${r.tab}`} r={r} pressedConfirm={pressedConfirm} />
+                <Card key={`${r.session}:${r.tab}`} r={r} pressedConfirm={pressedConfirm} armConfirm={armConfirm} />
               ))}
             </div>
           </section>
@@ -78,7 +96,15 @@ export function Deck() {
   );
 }
 
-function Card({ r, pressedConfirm }: { r: WebAttention; pressedConfirm: { current: string | null } }) {
+function Card({
+  r,
+  pressedConfirm,
+  armConfirm,
+}: {
+  r: WebAttention;
+  pressedConfirm: { current: { token: string; gen: number } | null };
+  armConfirm: (token: string) => void;
+}) {
   const app = useApp();
   const { store } = app;
   const s = store.session(r.session);
@@ -111,7 +137,7 @@ function Card({ r, pressedConfirm }: { r: WebAttention; pressedConfirm: { curren
   };
   const stopActionPointer = (e: PointerEvent) => {
     e.stopPropagation();
-    pressedConfirm.current = "";
+    armConfirm("");
   };
   return (
     <div
@@ -168,15 +194,18 @@ function Card({ r, pressedConfirm }: { r: WebAttention; pressedConfirm: { curren
               class="btn small primary"
               onPointerDown={(e) => {
                 e.stopPropagation();
-                pressedConfirm.current = inline.confirmation.token;
+                armConfirm(inline.confirmation.token);
               }}
               onPointerCancel={() => {
                 pressedConfirm.current = null;
               }}
+              onPointerLeave={() => {
+                if (pressedConfirm.current?.token === inline.confirmation.token) pressedConfirm.current = null;
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.stopPropagation();
-                  pressedConfirm.current = inline.confirmation.token;
+                  armConfirm(inline.confirmation.token);
                 }
               }}
               onClick={(e) => {
@@ -185,7 +214,7 @@ function Card({ r, pressedConfirm }: { r: WebAttention; pressedConfirm: { curren
                 const armed = pressedConfirm.current;
                 pressedConfirm.current = null;
                 // Never confirm what replaced the one the user pressed down on (Overlays.tsx ConfirmBar).
-                if (armed !== null && armed !== token) return;
+                if (armed !== null && armed.token !== token) return;
                 const current = sessionPendingConfirmation(
                   app.store.confirmations,
                   new Set(app.store.tabs(s.id).map((t) => t.id)),

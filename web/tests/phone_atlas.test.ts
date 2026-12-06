@@ -155,7 +155,9 @@ class FakeElement extends FakeNode {
   // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
   onclick: unknown = null;
   onpointerdown: unknown = null;
+  onpointerup: unknown = null;
   onpointercancel: unknown = null;
+  onpointerleave: unknown = null;
   onmousedown: unknown = null;
   onkeydown: unknown = null;
   oninput: unknown = null;
@@ -1897,6 +1899,17 @@ test("Deck inline Confirm refuses to approve a replaced confirmation when Deck r
 
     // 3. A fresh pointerdown + click on tok-B2 succeeds cleanly.
     swappedConfirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);
+
+    // 4. After clicking/scrolling elsewhere in Deck (pointerdown + pointerup), a subsequent bare
+    // accessibility click (no pointerdown, e.g. VoiceOver / button.click()) still succeeds.
+    const deckEl = root.find((el) => el.hasClass("deck"))!;
+    deckEl.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true }));
+    deckEl.dispatchEvent(new FakeEvent("pointerup", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    commands.length = 0;
     swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);

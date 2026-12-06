@@ -6,6 +6,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -1089,9 +1090,10 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, widget_event(&enter_ev), "ENTER consumed by widget_event")
 	core.inbox_drain()
 
+	canon42 := core.scope_canonical_project("/tmp/dh-rev-proj/proj-0042", context.temp_allocator)
 	testing.expect_value(t, state.focus_widget, "atlas_skill_proj_filter")
 	testing.expect_value(t, state.projects[0].name, "proj-0000")
-	testing.expect(t, atlas_skill_picker_has_selected(atlas_page.skill_picker.selected[:], "/tmp/dh-rev-proj/proj-0042"), "ENTER on sole visible match must toggle proj-0042")
+	testing.expect(t, atlas_skill_picker_has_selected(atlas_page.skill_picker.selected[:], canon42), "ENTER on sole visible match must toggle proj-0042")
 
 	// Verify picker visible cache (item 7): calling ensure_visible repeatedly without changes does NOT recompute!
 	atlas_skill_picker_ensure_visible()
@@ -1164,7 +1166,7 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
 	atlas_skill_picker_toggle_path("/tmp/dh-rev-proj/proj-0042")
-	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/dh-rev-proj/proj-0042")
+	testing.expect_value(t, atlas_page.skill_adopt.projects, canon42)
 
 	// Start Single_Confirm -> in flight!
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
@@ -1177,7 +1179,7 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Skill_Picker_Global})
 	atlas_page_click({what = .Skill_Picker_Cancel})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
-	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/dh-rev-proj/proj-0042")
+	testing.expect_value(t, atlas_page.skill_adopt.projects, canon42)
 
 	ad_id, _ := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":false,"slug":"lock-tool"}}}}}}`, ad_id))
@@ -1218,4 +1220,101 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_archived_skills_count("nomatch"), 0)
 
 	client.sock = nil
+}
+
+@(test)
+atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	tmp_root := fmt.tprintf("/tmp/dh-sk-sym-%d", time.now()._nsec)
+	real_dir := fmt.tprintf("%s/real-repo", tmp_root)
+	link_dir := fmt.tprintf("%s/link-repo", tmp_root)
+	testing.expect(t, os.make_directory_all(real_dir) == nil, "mkdir real_dir")
+	defer os.remove_all(tmp_root)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(real_dir, context.temp_allocator), strings.clone_to_cstring(link_dir, context.temp_allocator)) == .OK, "symlink link_dir -> real_dir")
+
+	saved_client := client
+	saved_atlas := atlas_page
+	saved_redraw := app.redraw
+	saved_toast := toast
+	saved_state := state^
+	toast = {}
+	defer {
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		atlas_page = saved_atlas
+		app.redraw = saved_redraw
+		state^ = saved_state
+	}
+
+	client = {}
+	client.attached = false
+	client.main = sync.current_thread_id()
+
+	canon := core.scope_canonical_project(real_dir, context.temp_allocator)
+	testing.expect(t, canon != "" && canon != link_dir, fmt.tprintf("expected canonical real path distinct from symlink, got canon=%q link=%q", canon, link_dir))
+
+	projs := make([dynamic]core.Project, 0, 1, context.temp_allocator)
+	append(&projs, core.Project{
+		id     = 31001,
+		group  = .Projects,
+		name   = "Symlinked App",
+		cwd    = link_dir,
+		newest = time.Time{_nsec = 5000},
+	})
+	state.projects = projs
+	state.selected_project = 31001
+	state.home_open = true
+	state.focus_widget = ""
+	state.open_sessions = {}
+	state.sidebar.pinned_projects = {}
+
+	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	defer aa_atlas_cleanup()
+
+	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
+	atlas_page.skills_arena_init = true
+	sa := virtual.arena_allocator(&atlas_page.skills_arena)
+	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 1, sa)
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name           = strings.clone("sym-sk", sa),
+		version        = 1,
+		status         = strings.clone("active", sa),
+		scope_projects = strings.clone(canon, sa),
+	})
+
+	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	testing.expect_value(t, len(atlas_page.skill_picker.all_options), 1)
+	testing.expect_value(t, len(atlas_page.skill_picker.visible), 1)
+	if len(atlas_page.skill_picker.visible) == 1 {
+		row := atlas_page.skill_picker.visible[0]
+		testing.expect(t, row.selected, "single canonical row must be selected")
+		testing.expect(t, row.focused, "single canonical row must keep focused badge")
+		testing.expect_value(t, row.name, "Symlinked App")
+		testing.expect_value(t, row.canonical, canon)
+	}
+
+	// "Only <name>" pill matches the single canonical selected project, and clicking it keeps the same canonical path.
+	focused_proj := core.scope_canonical_project(link_dir, context.temp_allocator)
+	testing.expect_value(t, focused_proj, canon)
+	testing.expect(t, len(atlas_page.skill_picker.selected) == 1 && atlas_page.skill_picker.selected[0] == focused_proj, "Only <name> must be active")
+
+	// Toggling row 0 deselects the single canonical entry, and toggling again re-selects it.
+	atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 0)
+	atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+	if len(atlas_page.skill_picker.selected) == 1 {
+		testing.expect_value(t, atlas_page.skill_picker.selected[0], canon)
+	}
+	// Clicking "Only <name>" also sets the exact same single canonical selection.
+	atlas_page_click({what = .Skill_Picker_Global})
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 0)
+	atlas_page_click({what = .Skill_Picker_Only_Focused})
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+	if len(atlas_page.skill_picker.selected) == 1 {
+		testing.expect_value(t, atlas_page.skill_picker.selected[0], canon)
+	}
 }

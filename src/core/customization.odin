@@ -1759,9 +1759,14 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 
 		saved_spath := fmt.tprintf("%s/skill-stats.json", entry_dir)
 		saved_stats := skills_stats_load_locked(context.temp_allocator, path_override = saved_spath)
+		stats := skills_stats_load_locked(context.temp_allocator)
 		if saved_st, has_st := saved_stats[restored_skill_slug]; has_st {
-			stats := skills_stats_load_locked(context.temp_allocator)
 			stats[restored_skill_slug] = saved_st
+			_, _ = skills_stats_save_locked(stats)
+		} else if _, has_live := stats[restored_skill_slug]; has_live {
+			// Backup has no saved stats: purge any stale live entry (e.g. after manual disk delete)
+			// so an older draft backup can never inherit stale graduation state.
+			delete_key(&stats, restored_skill_slug)
 			_, _ = skills_stats_save_locked(stats)
 		}
 

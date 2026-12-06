@@ -400,11 +400,15 @@ skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 	fmt.sbprintf(b, "description: %s\n", skill_quote_yaml(desc))
 }
 
-// Fallback check for `locked: true` inside YAML frontmatter delimiters (`---` ... `---`)
-// when full frontmatter parsing fails (e.g., corrupt YAML elsewhere in the block).
+// Fallback check for `locked: true` inside YAML frontmatter when full frontmatter parsing fails
+// (e.g., missing closing `---`, leading UTF-8 BOM, or corrupt YAML elsewhere in the block).
 @(private = "package")
 skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
-	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
+	s := raw
+	if strings.has_prefix(s, "\xef\xbb\xbf") {
+		s = s[3:]
+	}
+	norm, _ := strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
 	nl := strings.index_byte(norm, '\n')
 	if nl < 0 || strings.trim_right(norm[:nl], " \t\r") != "---" do return false
 	rest := norm[nl + 1:]
@@ -416,8 +420,8 @@ skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
 			break
 		}
 	}
-	if end_idx < 0 do return false
-	for l in lines[:end_idx] {
+	scan_lines := end_idx >= 0 ? lines[:end_idx] : lines[:]
+	for l in scan_lines {
 		t := strings.trim_space(l)
 		if t == "" || strings.has_prefix(t, "#") do continue
 		colon := strings.index_byte(t, ':')

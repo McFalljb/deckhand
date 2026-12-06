@@ -2015,6 +2015,51 @@ skill_remove_cleans_stats_and_prevents_dial_bypass :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found2, "manual-del re-added")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/manual-del/SKILL.md", exp_root)), "manual-del must NOT inherit stale graduation after op=add")
+
+	// 5. Restoring an older draft backup without skill-stats.json after manual deletion must clear stale graduation stats!
+	r_add3, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "restore-stale-stats",
+		description = "Initial ungraduated draft",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add3.ok, "add3 failed: %s", r_add3.error)
+	r_rm3, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "restore-stale-stats"}, ui)
+	testing.expectf(t, r_rm3.ok, "rm3 failed: %s", r_rm3.error)
+	rm3_o := p2b_parse_data(t, r_rm3)
+	draft_bak := p2b_str(rm3_o, "backup_id")
+	testing.expect(t, draft_bak != "", "draft_bak created")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s/skill-stats.json", adoption_backups_root(context.temp_allocator), draft_bak)), "ungraduated draft backup has no skill-stats.json")
+
+	// Re-add and graduate the same slug, then manually delete its directory (leaving stale live skill-stats.json behind).
+	r_add3b, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "restore-stale-stats",
+		description = "Graduated replacement",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add3b.ok, "add3b failed: %s", r_add3b.error)
+	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
+		ru, _ := skill_record_use_apply(Skill_Record_Use{name = "restore-stale-stats", trigger = "agent", harness = "pi"}, agent)
+		testing.expectf(t, ru.ok, "record_use3 failed: %s", ru.error)
+	}
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/restore-stale-stats/SKILL.md", exp_root)), "replacement graduated and exported")
+	os.remove_all(fmt.tprintf("%s/skills/restore-stale-stats", env.notes))
+	skills_snapshot_reset_for_test()
+
+	// Restoring the older draft backup (no skill-stats.json) MUST purge stale stats and keep it unexported draft!
+	r_rest3, _ := adoption_restore_apply(Adoption_Restore{id = draft_bak}, ui)
+	testing.expectf(t, r_rest3.ok, "restore draft_bak failed: %s", r_rest3.error)
+	recs3, _ := skills_list_records(context.temp_allocator)
+	found3 := false
+	for rec in recs3 {
+		if rec.meta.name == "restore-stale-stats" {
+			found3 = true
+			testing.expect_value(t, rec.effective_status, "draft")
+		}
+	}
+	testing.expect(t, found3, "restored draft present")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/restore-stale-stats/SKILL.md", exp_root)), "restored draft without skill-stats.json must NOT inherit stale graduation or export")
 }
 
 @(test)
@@ -2052,13 +2097,25 @@ skill_restore_force_overwrite_locks_and_backups :: proc(t: ^testing.T) {
 	cur_bytes, _ := os.read_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(cur_bytes), "Locked body"), "locked skill untouched")
 
-	// 3. Corrupt frontmatter containing `locked: true` MUST be refused by both skill_remove AND force_overwrite restore!
-	corrupt_locked_md := "---\nname: ov-sk\nlocked: true\nversion: not-a-number\n---\n\nCorrupt locked body\n"
-	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)corrupt_locked_md)
+	// 3. Corrupt/unclosed or UTF-8 BOM frontmatter containing `locked: true` (where skill_parse_frontmatter returns fm_ok == false)
+	// MUST be refused by both skill_remove AND force_overwrite restore!
+	unclosed_locked_md := "---\nname: ov-sk\nlocked: true\n\nUnclosed locked body\n"
+	_, _, unclosed_fm_ok, _ := skill_parse_frontmatter(unclosed_locked_md, context.temp_allocator)
+	testing.expect(t, !unclosed_fm_ok, "unclosed frontmatter must fail skill_parse_frontmatter")
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)unclosed_locked_md)
 	r_corrupt_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
 	testing.expect(t, !r_corrupt_rm.ok && strings.contains(r_corrupt_rm.error, "locked"), r_corrupt_rm.error)
 	r_corrupt_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
 	testing.expect(t, !r_corrupt_ov.ok && strings.contains(r_corrupt_ov.error, "locked"), r_corrupt_ov.error)
+
+	bom_locked_md := "\xef\xbb\xbf---\nname: ov-sk\nlocked: true\n---\n\nBOM locked body\n"
+	_, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
+	testing.expect(t, !bom_fm_ok, "UTF-8 BOM frontmatter must fail skill_parse_frontmatter")
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)bom_locked_md)
+	r_bom_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
+	testing.expect(t, !r_bom_rm.ok && strings.contains(r_bom_rm.error, "locked"), r_bom_rm.error)
+	r_bom_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
+	testing.expect(t, !r_bom_ov.ok && strings.contains(r_bom_ov.error, "locked"), r_bom_ov.error)
 
 	// 4. Replace with an UNLOCKED skill ("Displaced V2") -> force_overwrite succeeds, backs up Displaced V2, restores Original V1 & stats!
 	displaced_md := "---\nname: ov-sk\ndescription: Displaced V2\nversion: 2\ncreated_by: user\nstatus: active\nlocked: false\n---\n\nDisplaced V2 body\n"

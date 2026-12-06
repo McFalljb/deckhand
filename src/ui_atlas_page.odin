@@ -5122,11 +5122,14 @@ atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
 	}, sk.name, lbl, "Could not update skill harnesses")
 }
 
-// Cheap zero-syscall lexical path normalization for UI project picker deduplication.
-// Core canonicalizes selected paths on Apply (Skill_Set_Scope / Skill_Adopt).
+// Canonicalizes a project path identically to Core (resolving symlinks and mapping git worktrees
+// to their main repository root via Core's bounded 4096-entry TTL cache). Called only on picker
+// open/collect/toggle/apply — never per frame (visible rows are cached in skill_picker.visible).
 atlas_skill_canonical_project :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	t := strings.trim_space(raw)
 	if t == "" do return ""
+	canon := core.scope_canonical_project(t, allocator)
+	if canon != "" do return canon
 	cleaned, _ := filepath.clean(t, context.temp_allocator)
 	trimmed := strings.trim_right(cleaned, "/")
 	if trimmed == "" || trimmed == "." do return ""
@@ -7642,7 +7645,7 @@ atlas_skill_picker_layout :: proc(w: f32, focused_proj: string, for_adopt: bool)
 			is_global := len(p.selected) == 0
 			atlas_pill_btn(clay.ID("atlas_sk_pick_global"), "Global (all projects)", {what = .Skill_Picker_Global}, active = is_global && interactive)
 			if focused_proj != "" {
-				is_only_f := len(p.selected) == 1 && p.selected[0] == atlas_skill_canonical_project(focused_proj, context.temp_allocator)
+				is_only_f := len(p.selected) == 1 && p.selected[0] == focused_proj
 				atlas_pill_btn(clay.ID("atlas_sk_pick_focused"), clip(fmt.tprintf("Only %s", filepath.base(focused_proj)), max(f32(80), inner_w * 0.4), FONT_UI_SMALL), {what = .Skill_Picker_Only_Focused}, active = is_only_f && interactive)
 			}
 			spacer()

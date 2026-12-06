@@ -7,6 +7,7 @@ import {
   COMPOSER_MAX_HEIGHT,
   COMPOSER_MIN_HEIGHT,
   ComposerDrafts,
+  ComposerModes,
   composerHeight,
   composeSend,
   exitBar,
@@ -403,9 +404,12 @@ test("isAgentTab classifies all agent harnesses and excludes shell and non-termi
   assert.equal(isAgentTab(null), false);
 });
 
-test("composer helpers: persistent send keeps agent composer open, Enter inserts newline, Cmd/Ctrl+Enter sends", () => {
+test("composer helpers: persistent send keeps agent composer open, empty/whitespace persistent send is a no-op, Enter inserts newline, Cmd/Ctrl+Enter sends", () => {
   assert.deepEqual(composeSend("line 1\nline 2", true, true), { paste: "line 1\nline 2", enter: true, close: false });
-  assert.deepEqual(composeSend("", true, true), { paste: null, enter: true, close: false });
+  assert.deepEqual(composeSend("", true, true), { noop: true }, "empty persistent composer must never send bare CR");
+  assert.deepEqual(composeSend("   \n\t ", true, true), { noop: true }, "whitespace-only persistent composer is a no-op");
+  assert.deepEqual(composeSend("", false, true), { noop: true }, "empty persistent composer is a no-op even when detached");
+  assert.deepEqual(composeSend("", true, false), { paste: null, enter: true, close: true }, "shell one-shot box preserves empty Enter send");
   assert.deepEqual(composeSend("ls -la", true, false), { paste: "ls -la", enter: true, close: true });
   assert.deepEqual(composeSend("line 1\nline 2", false, true), {
     keep: true,
@@ -479,6 +483,25 @@ test("ComposerDrafts persists drafts per tab, appends file paths with spacing, a
 
   drafts.set(2, "");
   assert.equal(drafts.size, 0, "setting empty string drops the entry");
+});
+
+test("ComposerModes stores per-tab composer/keys overrides and prunes closed tabs", () => {
+  const modes = new ComposerModes();
+  assert.equal(modes.get(1), undefined);
+  modes.set(1, false);
+  modes.set(2, true);
+  assert.equal(modes.get(1), false);
+  assert.equal(modes.get(2), true);
+  assert.equal(modes.size, 2);
+
+  modes.prune(new Set([1]));
+  assert.equal(modes.get(1), false);
+  assert.equal(modes.get(2), undefined);
+  assert.equal(modes.size, 1);
+
+  modes.clear(1);
+  assert.equal(modes.get(1), undefined);
+  assert.equal(modes.size, 0);
 });
 
 test("readClipboardForComposer pastes clipboard text or falls back gracefully", async () => {

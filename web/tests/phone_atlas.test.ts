@@ -427,6 +427,7 @@ interface LoadedBundle {
   PhoneSession: import("preact").FunctionComponent<{ id: number }>;
   AppCtx: any;
   composerDrafts: import("../src/app/phone.ts").ComposerDrafts;
+  composerModes: import("../src/app/phone.ts").ComposerModes;
 }
 
 let bundlePromise: Promise<LoadedBundle> | null = null;
@@ -451,7 +452,7 @@ async function loadPhoneBundle(): Promise<LoadedBundle> {
           export { h, render } from "preact";
           export { PhoneHome, PhoneSession } from "./Phone.tsx";
           export { AppCtx } from "./ctx.ts";
-          export { composerDrafts } from "./phone.ts";
+          export { composerDrafts, composerModes } from "./phone.ts";
         `,
         resolveDir: appDir,
         loader: "ts",
@@ -548,6 +549,7 @@ async function withPhoneDom(
   };
   const bundle = await loadPhoneBundle();
   bundle.composerDrafts.reset();
+  bundle.composerModes.reset();
 
   const makeApp = (opts: {
     atlasOpen: boolean;
@@ -680,6 +682,7 @@ async function withPhoneDom(
   } finally {
     bundle.render(null, root as unknown as Element);
     bundle.composerDrafts.reset();
+    bundle.composerModes.reset();
     await flush();
     g.document = saved.document;
     g.window = saved.window;
@@ -1250,5 +1253,146 @@ test("phone composer: waiting state keeps quick-reply buttons above composer wit
       if (origNav) Object.defineProperty(g, "navigator", origNav);
       else delete g.navigator;
     }
+  });
+});
+
+test("phone composer safety: empty or whitespace-only Send is disabled and sends nothing while waiting", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, sentInput } = makeApp({
+      atlasOpen: false,
+      sessionId: 83,
+      sessionTabs: [{ kind: { claude_tab: {} }, title: "claude", waiting: true }],
+    });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 83 })), root as unknown as Element);
+    await flush();
+
+    const composer = findComposer(root)!;
+    const sendBtn = findSend(root)!;
+    assert.ok(composer && sendBtn);
+    assert.equal(sendBtn.disabled, true, "Send button is disabled when persistent composer is empty");
+
+    // Even if Send click or Cmd+Enter is dispatched on empty or whitespace-only draft, NOTHING is sent.
+    sentInput.length = 0;
+    sendBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    composer.dispatchEvent(new FakeEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", metaKey: true }));
+    await flush();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(sentInput.length, 0, "empty Send must never send bare CR into a waiting permission prompt");
+    assert.equal(termRecords[0].pasteCalls.length, 0);
+
+    composer.value = "   \n  ";
+    composer.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    await flush();
+    assert.equal(findSend(root)!.disabled, true, "Send button stays disabled for whitespace-only draft");
+    findSend(root)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    composer.dispatchEvent(new FakeEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ctrlKey: true }));
+    await flush();
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(sentInput.length, 0, "whitespace-only Send must never send bare CR");
+
+    // Once real text is entered, Send enables and submits cleanly.
+    composer.value = "check logs";
+    composer.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    await flush();
+    assert.equal(findSend(root)!.disabled, false, "Send button enables for non-whitespace text");
+  });
+});
+
+test("phone composer: per-tab Keys/Composer mode persists across tab switches, prunes closed tabs, and Compose toggle hands off keyboard focus smoothly", async () => {
+  await withPhoneDom(async ({ doc, root, bundle, makeApp }) => {
+    const { app, store, tabIds } = makeApp({
+      atlasOpen: false,
+      sessionId: 84,
+      sessionTabs: [
+        { kind: { pi_tab: {} }, title: "pi" },
+        { kind: { claude_tab: { codex: true } }, title: "codex" },
+      ],
+    });
+    const [piId, codexId] = tabIds;
+
+    const rerender = () =>
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 84 })), root as unknown as Element);
+    const switchTab = async (nextId: number) => {
+      const open = store.openSessions.map((s) => (s.id === 84 ? { ...s, active_tab: nextId } : s));
+      store.applyDelta({ version: store.version + 1, sections: { sessions: { open_sessions: open, current_session: 84, home: 100 } } });
+      rerender();
+      await flush();
+    };
+
+    rerender();
+    await flush();
+
+    // Switch tab A (pi) to Keys mode.
+    findKeysToggle(root)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(findComposer(root), null, "tab A switched to Keys mode");
+    assert.equal(bundle.composerModes.get(piId), false);
+
+    // Visit tab B (codex): stays in its default Composer mode.
+    await switchTab(codexId);
+    assert.ok(findComposer(root), "tab B keeps default Composer mode");
+
+    // Return to tab A: remembers tab A's Keys mode!
+    await switchTab(piId);
+    assert.equal(findComposer(root), null, "returning to tab A remembers Keys mode");
+    const composeBtn = findComposeToggle(root)!;
+    assert.ok(composeBtn);
+
+    // Tapping Compose calls view.showKeyboard() synchronously in the click gesture and focuses the composer textarea.
+    const rec = termRecords[0]; // Tab A's kept terminal was restored on switchTab(piId)
+    const beforeCalls = rec.showKeyboardCalls;
+    composeBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.equal(rec.showKeyboardCalls, beforeCalls + 1, "Compose toggle invokes showKeyboard() synchronously to keep iOS keyboard open");
+    await flush();
+    assert.equal(doc.activeElement, findComposer(root), "composer textarea takes focus after switching from Keys");
+    assert.equal(bundle.composerModes.get(piId), undefined, "returning to default mode clears override entry");
+
+    // Switch tab B to Keys, switch back to tab A, then close tab B: tab B's mode override is pruned.
+    await switchTab(codexId);
+    findKeysToggle(root)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(bundle.composerModes.get(codexId), false);
+
+    await switchTab(piId);
+    const remaining = store.tabs(84).filter((t) => t.id !== codexId);
+    store.applyDelta({ version: store.version + 1, sections: { "tabs:84": remaining } });
+    rerender();
+    await flush();
+    assert.equal(bundle.composerModes.get(codexId), undefined, "closed tab mode override is pruned");
+    assert.equal(bundle.composerModes.size, 0);
+  });
+});
+
+test("phone composer: surfaces toast if terminal detaches before the 30 ms Enter submit fires", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, sentInput, toasts } = makeApp({
+      atlasOpen: false,
+      sessionId: 85,
+      sessionTabs: [{ kind: { pi_tab: {} }, title: "pi" }],
+    });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 85 })), root as unknown as Element);
+    await flush();
+
+    const composer = findComposer(root)!;
+    composer.value = "run tests";
+    composer.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    await flush();
+
+    sentInput.length = 0;
+    toasts.length = 0;
+    findSend(root)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    // Simulate link disconnect immediately after paste, before the 30 ms CR timeout fires.
+    app.link.serial += 1;
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.deepEqual(
+      sentInput.map((b) => new TextDecoder().decode(b)),
+      ["run tests"],
+      "no CR sent once detached",
+    );
+    assert.ok(
+      toasts.some((t) => t.err && /Disconnected before sending Enter/.test(t.text)),
+      "toast alerts user when disconnected before Enter fires",
+    );
   });
 });

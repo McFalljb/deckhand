@@ -1367,8 +1367,9 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
     bottom: auto;
   }
   body:has(.inputrow.composer) .toasts {
-    top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - 116px - env(safe-area-inset-bottom));
+    top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 60px);
     bottom: auto;
+    transform: translateX(-50%);
   }
   .status-line { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top)); }
 

@@ -26,6 +26,7 @@ import {
   atlasShown,
   composerDrafts,
   composerHeight,
+  composerModes,
   composeSend,
   drawerShown,
   insertTextAt,
@@ -88,8 +89,8 @@ export function PhoneSession({ id }: { id: number }) {
   const { store } = app;
   const s = store.session(id);
   const term = useRef<TermHandle | null>(null);
-  // Per-tab composer override (null = tab default: composer on agent tabs, raw typing on shells).
-  const [composeOverride, setComposeOverride] = useState<{ tabId: number; on: boolean } | null>(null);
+  // Per-tab composer/keys mode overrides live in composerModes (pruned with drafts when tabs close).
+  const [, setModeTick] = useState(0);
   const [focusComposerReq, setFocusComposerReq] = useState(0);
   // the session's Files (the desktop's sidebar tab) in place of its tab; a file opened from it
   // opens in a tab, which then shows
@@ -122,9 +123,14 @@ export function PhoneSession({ id }: { id: number }) {
   const w = store.webTitle(s.id);
   const terminal = !!tab && isTerminalTab(tab);
   const activeTabId = tab?.id ?? 0;
-  const composing = terminal && (composeOverride && composeOverride.tabId === activeTabId ? composeOverride.on : isAgentTab(tab));
+  const defaultCompose = isAgentTab(tab);
+  const composing = terminal && (composerModes.get(activeTabId) ?? defaultCompose);
   const setComposing = (on: boolean, focus = false) => {
-    if (activeTabId) setComposeOverride({ tabId: activeTabId, on });
+    if (activeTabId) {
+      if (on === defaultCompose) composerModes.clear(activeTabId);
+      else composerModes.set(activeTabId, on);
+      setModeTick((n) => n + 1);
+    }
     if (on && focus) setFocusComposerReq((n) => n + 1);
   };
   const hasFiles = !s.home && !s.machine && !!s.cwd;
@@ -236,16 +242,18 @@ export function PhoneTerminal(props: {
   const app = useApp();
   const { tab, term } = props;
   const agent = isAgentTab(tab);
-  const [localCompose, setLocalCompose] = useState<{ tabId: number; on: boolean } | null>(null);
+  const [, setLocalModeTick] = useState(0);
   const [localFocusReq, setLocalFocusReq] = useState(0);
   const controlled = props.compose !== undefined;
-  const composing = controlled ? !!props.compose : localCompose && localCompose.tabId === tab.id ? localCompose.on : agent;
+  const composing = controlled ? !!props.compose : (composerModes.get(tab.id) ?? agent);
   const focusReq = controlled ? (props.focusComposerReq ?? 0) : localFocusReq;
   const setComposing = (on: boolean, focus = false) => {
     if (controlled) {
       props.setCompose?.(on, focus);
     } else {
-      setLocalCompose({ tabId: tab.id, on });
+      if (on === agent) composerModes.clear(tab.id);
+      else composerModes.set(tab.id, on);
+      setLocalModeTick((n) => n + 1);
       if (on && focus) setLocalFocusReq((n) => n + 1);
     }
   };
@@ -269,7 +277,7 @@ export function PhoneTerminal(props: {
   const waiting = tabView(app.store, tab).dot === "waiting";
   const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
 
-  // Prune drafts for tabs that have closed so the draft map never leaks.
+  // Prune drafts and mode overrides for tabs that have closed so neither map leaks.
   useEffect(() => {
     if (!app.store.ready) return;
     const live = new Set<number>([tab.id]);
@@ -277,6 +285,7 @@ export function PhoneTerminal(props: {
       for (const t of app.store.tabs(s.id)) live.add(t.id);
     }
     composerDrafts.prune(live);
+    composerModes.prune(live);
   }, [app.store.version, tab.id]);
 
   const syncHeight = () => {
@@ -365,6 +374,7 @@ export function PhoneTerminal(props: {
     const text = f ? f.value : composerDrafts.get(tab.id);
     const t = term.current;
     const plan = composeSend(text, !!t?.stream.attached, agent);
+    if ("noop" in plan) return;
     if ("keep" in plan) return void app.toast(plan.error, true);
     composerDrafts.clear(tab.id);
     setDraftTick((n) => n + 1);
@@ -381,6 +391,8 @@ export function PhoneTerminal(props: {
         if (t.stream.attached) {
           t.view.resetField();
           t.stream.input(enc.encode("\r"));
+        } else {
+          app.toast("Disconnected before sending Enter — check prompt", true);
         }
       }, 30); // Enter after the paste, apart
     } else {
@@ -575,7 +587,14 @@ export function PhoneTerminal(props: {
                 }
               }}
             />
-            <button type="button" class="btn primary send" aria-label="Send" onPointerDown={(e) => e.preventDefault()} onClick={send}>
+            <button
+              type="button"
+              class="btn primary send"
+              aria-label="Send"
+              disabled={agent && draft.trim().length === 0}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={send}
+            >
               <Icon name="send" size={16} />
             </button>
           </div>
@@ -614,7 +633,11 @@ export function PhoneTerminal(props: {
                 class={"btn composer-toggle" + (draft ? " has-draft" : "")}
                 aria-label="Switch to message composer"
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => setComposing(true, true)}
+                onClick={() => {
+                  // Keep iOS soft-keyboard activation inside the tap gesture while switching to composer.
+                  term.current?.view.showKeyboard();
+                  setComposing(true, true);
+                }}
               >
                 <Icon name="compose" size={16} />
                 <span>Compose</span>

@@ -89,6 +89,7 @@ MENUBAR := [?]Bar_Item {
 		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None || files_tree_keys()}},
 		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly || files_tree_keys() && files_clip_has()}},
 		{id = "select_all", title = "Select all", keys = "⌘A", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Editor}},
+		{action = "select_all_occurrences"},
 		SEP,
 		{action = "find_in_file", title = "Find…"},
 		{id = "find_replace", title = "Find and replace…", keys = "⌥⌘F", ok = edit_replace_ok},

@@ -12,6 +12,8 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 has_symbol :: proc(syms: []Document_Symbol, name: string, kind: Symbol_Kind, line: int) -> bool {
@@ -234,7 +236,6 @@ int main(void) { return 0; }
 @(test)
 symbols_palette_at_prefix_and_goto_symbol_action :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	defer editor_symbols_clear()
 
 	saved_win := core.window
 	defer core.window = saved_win
@@ -344,7 +345,6 @@ zebra_runner :: proc() {
 @(test)
 symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	defer editor_symbols_clear()
 
 	src := "package demo\n\nfoo :: proc() {}\nbar :: struct { x: int }\n"
 	e := new(Editor)
@@ -378,7 +378,6 @@ symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer {
-		editor_symbols_clear()
 		for &ft in atlas_page.file_tabs {
 			delete(ft.path)
 			delete(ft.label)
@@ -475,4 +474,440 @@ symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 	}
 	pline, _ := ed_line_col(proj_ed, proj_ed.cursor)
 	testing.expect_value(t, pline, 1)
+}
+
+@(test)
+symbols_breadcrumbs_nested_code_and_markdown :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	crumb_names :: proc(crumbs: []Document_Symbol) -> string {
+		sb := strings.builder_make(context.temp_allocator)
+		for c, i in crumbs {
+			if i > 0 do strings.write_string(&sb, " > ")
+			strings.write_string(&sb, c.name)
+		}
+		return strings.to_string(sb)
+	}
+
+	// Python: nested class -> method + top-level function.
+	py_src := `class Worker:
+    def start(self):
+        x = 1
+        return x
+
+    def stop(self):
+        pass
+
+def helper_fn(v):
+    return v + 1
+`
+	py_syms := extract_and_check_leaks(t, "python", py_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(py_syms, 1)), "Worker")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(py_syms, 3)), "Worker > start")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(py_syms, 7)), "Worker > stop")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(py_syms, 10)), "helper_fn")
+
+	// TypeScript: class -> method.
+	ts_src := `export class UserService {
+  fetchUser(id: string): string {
+    return id;
+  }
+}
+`
+	ts_syms := extract_and_check_leaks(t, "typescript", ts_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(ts_syms, 3)), "UserService > fetchUser")
+
+	// C++: namespace -> class -> method.
+	cpp_src := `namespace engine {
+class Renderer {
+public:
+    void draw() {
+        int a = 1;
+    }
+};
+}
+`
+	cpp_syms := extract_and_check_leaks(t, "cpp", cpp_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(cpp_syms, 5)), "engine > Renderer > draw")
+
+	// Go & Odin enclosing ranges.
+	go_src := `package srv
+
+type Server struct {
+	Port int
+}
+
+func (s *Server) Start() error {
+	return nil
+}
+`
+	go_syms := extract_and_check_leaks(t, "go", go_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(go_syms, 4)), "Server")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(go_syms, 8)), "Start")
+
+	odin_src := `package demo
+
+Config :: struct {
+	x: int,
+}
+
+handle_event :: proc() {
+	y := 1
+}
+`
+	odin_syms := extract_and_check_leaks(t, "odin", odin_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(odin_syms, 4)), "Config")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(odin_syms, 8)), "handle_event")
+
+	// Markdown: nested heading sections (# -> ## -> ###, then sibling ##).
+	md_src := `# Guide
+intro line
+## Editor
+editor body
+### Search
+search body
+## Terminal
+terminal body
+`
+	md_syms := extract_and_check_leaks(t, "markdown", md_src)
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(md_syms, 2)), "Guide")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(md_syms, 4)), "Guide > Editor")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(md_syms, 6)), "Guide > Editor > Search")
+	testing.expect_value(t, crumb_names(symbols_breadcrumbs(md_syms, 8)), "Guide > Terminal")
+	// Check heading depth for outline indentation.
+	testing.expect_value(t, md_syms[0].depth, 0)
+	testing.expect_value(t, md_syms[1].depth, 1)
+	testing.expect_value(t, md_syms[2].depth, 2)
+	testing.expect_value(t, md_syms[3].depth, 1)
+
+	// Cached stability, zero heap allocations on cursor movement, and sx.timed_out safety.
+	e := new(Editor)
+	defer editor_free(e)
+	e.tab_id = 9099
+	e.view = .File
+	e.path = strings.clone("/tmp/crumbs.py")
+	tb_init(&e.buf, transmute([]u8)strings.clone(py_src))
+	syntax_open(&e.sx, language_by_name("python"), &e.buf)
+
+	// Warm symbol cache once.
+	_ = editor_symbols(e)
+	sx_gen_before := e.sx.gen
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	saved_alloc := context.allocator
+	context.allocator = mem.tracking_allocator(&track)
+	buf: [BREADCRUMBS_MAX]Document_Symbol
+	for ln in 1 ..= 10 {
+		_ = editor_breadcrumbs_into(e, ln, buf[:])
+	}
+	context.allocator = saved_alloc
+	testing.expect_value(t, e.sx.gen, sx_gen_before) // zero extra Tree-sitter parses!
+	testing.expectf(t, len(track.allocation_map) == 0, "cached breadcrumbs_into allocated %d heap blocks", len(track.allocation_map))
+
+	// When sx.timed_out is true, editor_breadcrumbs returns nil safely without reparsing.
+	syntax_close(&e.sx)
+	e.sx.timed_out = true
+	e.gen += 1
+	testing.expect_value(t, len(editor_breadcrumbs(e, 3)), 0)
+}
+
+@(test)
+symbols_breadcrumbs_bar_and_outline_popover :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer {
+		ed_outline_close()
+	}
+	if font.size == 0 {
+		app.dpi = 1
+		font.size = ATLAS_MIN
+		font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
+		if !fonts_apply(theme_font_config(theme()), 1) do return
+		ui_init()
+	}
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-outline-ui-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	os.make_directory_all(dir)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("outproj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-out"), cwd = strings.clone(real_dir), title = strings.clone("Out")}
+	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	core.session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+
+	path := fmt.tprintf("%s/app.py", real_dir)
+	src := "class Service:\n    def alpha(self):\n        pass\n\n    def beta(self):\n        pass\n"
+	_ = os.write_entire_file(path, transmute([]u8)src)
+	r := core.run_command(core.Open_File{path = path}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	ed := editor_of(r.created_id)
+	if !testing.expect(t, ed != nil, "editor opened") do return
+	defer editor_drop(ed.tab_id)
+
+	ed_goto(ed, 3, 1)
+	_ = ui_layout(1400, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("ed_crumbs")).found, "breadcrumbs bar laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("ed_outline_btn")).found, "Outline button laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("ed_crumb", 0)).found, "outer breadcrumb laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("ed_crumb", 1)).found, "inner breadcrumb laid out")
+
+	// Click Outline button -> opens popover above editor canvas.
+	btn := clay.GetElementData(clay.ID("ed_outline_btn")).boundingBox
+	click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = btn.x + btn.width / 2, mouse_y = btn.y + btn.height / 2}
+	event(&click)
+	core.inbox_drain()
+	testing.expect(t, ed_outline.open, "outline popover opened")
+	testing.expect(t, over_overlay(), "over_overlay true while outline popover open")
+
+	cmds := ui_layout(1400, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("ed_outline")).found, "outline popover laid out")
+	testing.expect(t, ui_overlay_start(cmds, "ed_outline") < cmds.length, "outline popover in overlay pass")
+	row2 := clay.GetElementData(clay.ID("ed_out_row", 2))
+	testing.expect(t, row2.found, "3rd symbol row (beta) laid out")
+
+	// Click 3rd symbol row (beta, line 5) -> jumps cursor and closes popover!
+	rclick := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = row2.boundingBox.x + 10, mouse_y = row2.boundingBox.y + row2.boundingBox.height / 2}
+	event(&rclick)
+	core.inbox_drain()
+	testing.expect(t, !ed_outline.open, "outline closed after jump")
+	cur_l, _ := ed_line_col(ed, ed.cursor)
+	testing.expect_value(t, cur_l, 5)
+
+	// Re-open via breadcrumb click, then close via Esc.
+	_ = ui_layout(1400, 800)
+	c0 := clay.GetElementData(clay.ID("ed_crumb", 0)).boundingBox
+	cclick := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = c0.x + c0.width / 2, mouse_y = c0.y + c0.height / 2}
+	event(&cclick)
+	core.inbox_drain()
+	testing.expect(t, ed_outline.open, "breadcrumb click opens outline")
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	event(&esc)
+	core.inbox_drain()
+	testing.expect(t, !ed_outline.open, "Esc closes outline")
+
+	// Re-open, then click outside closes outline.
+	_ = ui_layout(1400, 800)
+	event(&cclick)
+	core.inbox_drain()
+	testing.expect(t, ed_outline.open, "re-opened")
+	_ = ui_layout(1400, 800)
+	out_click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = 10, mouse_y = 790}
+	event(&out_click)
+	core.inbox_drain()
+	testing.expect(t, !ed_outline.open, "click outside closes outline")
+
+	// Hidden on refused/image tabs.
+	ed.image_tab = true
+	_ = ui_layout(1400, 800)
+	testing.expect(t, !clay.GetElementData(clay.ID("ed_crumbs")).found, "breadcrumbs hidden on image tab")
+	ed.image_tab = false
+}
+
+@(test)
+symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
+	// Part 1: Tracking allocator verifies two editors keep independent cached symbols
+	// without invalidating/freeing each other and with zero leaks or bad frees.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+	{
+		saved_alloc := context.allocator
+		context.allocator = ta
+		defer context.allocator = saved_alloc
+
+		a := new(Editor)
+		defer editor_free(a)
+		a.tab_id = 5001
+		a.view = .File
+		a.path = strings.clone("/tmp/a.odin")
+		tb_init(&a.buf, transmute([]u8)strings.clone("package a\n\nalpha_fn :: proc() {}\n"))
+		syntax_open(&a.sx, language_by_name("odin"), &a.buf)
+
+		b := new(Editor)
+		defer editor_free(b)
+		b.tab_id = 5002
+		b.view = .File
+		b.path = strings.clone("/tmp/b.odin")
+		tb_init(&b.buf, transmute([]u8)strings.clone("package b\n\nbeta_struct :: struct { v: int }\n"))
+		syntax_open(&b.sx, language_by_name("odin"), &b.buf)
+
+		syms_a := editor_symbols(a)
+		testing.expect_value(t, len(syms_a), 1)
+		testing.expect_value(t, a.sym_cache.extracts, u64(1))
+		ptr_a := raw_data(syms_a[0].name)
+
+		// Extracting symbols for editor B must NOT free or invalidate editor A's cached strings!
+		syms_b := editor_symbols(b)
+		testing.expect_value(t, len(syms_b), 1)
+		testing.expect_value(t, b.sym_cache.extracts, u64(1))
+		testing.expect_value(t, syms_a[0].name, "alpha_fn")
+		testing.expect_value(t, syms_b[0].name, "beta_struct")
+		testing.expect_value(t, raw_data(editor_symbols(a)[0].name), ptr_a)
+
+		// Repeated interleaved queries stay cache-warm (zero re-extractions).
+		for _ in 0 ..< 4 {
+			testing.expect_value(t, editor_symbols(a)[0].name, "alpha_fn")
+			testing.expect_value(t, editor_symbols(b)[0].name, "beta_struct")
+		}
+		testing.expect_value(t, a.sym_cache.extracts, u64(1))
+		testing.expect_value(t, b.sym_cache.extracts, u64(1))
+	}
+	testing.expectf(t, len(track.allocation_map) == 0, "split-pane symbol cache leaked %d allocations", len(track.allocation_map))
+	testing.expectf(t, len(track.bad_free_array) == 0, "split-pane symbol cache had %d bad frees", len(track.bad_free_array))
+
+	// Part 2: Full Clay split-pane layout with two editors + Outline open in the same frame.
+	context.allocator = runtime.heap_allocator()
+	defer ed_outline_close()
+	if font.size == 0 {
+		app.dpi = 1
+		font.size = ATLAS_MIN
+		font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
+		if !fonts_apply(theme_font_config(theme()), 1) do return
+		ui_init()
+	}
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+
+	pa, pb := core.new_id(), core.new_id()
+	split := core.new_id()
+	ta_id, tb_id := core.new_id(), core.new_id()
+
+	ed_a := new(Editor)
+	ed_a.tab_id = ta_id
+	ed_a.view = .File
+	ed_a.path = strings.clone("/tmp/split_a.odin")
+	tb_init(&ed_a.buf, transmute([]u8)strings.clone("package a\n\nsplit_alpha :: proc() {\n\tx := 1\n}\n"))
+	syntax_open(&ed_a.sx, language_by_name("odin"), &ed_a.buf)
+	ed_goto(ed_a, 3, 1)
+	editors[ta_id] = ed_a
+	defer editor_drop(ta_id)
+
+	ed_b := new(Editor)
+	ed_b.tab_id = tb_id
+	ed_b.view = .File
+	ed_b.path = strings.clone("/tmp/split_b.odin")
+	tb_init(&ed_b.buf, transmute([]u8)strings.clone("package b\n\nsplit_beta :: proc() {\n\ty := 2\n}\n"))
+	syntax_open(&ed_b.sx, language_by_name("odin"), &ed_b.buf)
+	ed_goto(ed_b, 3, 1)
+	editors[tb_id] = ed_b
+	defer editor_drop(tb_id)
+
+	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-split-sym"), cwd = strings.clone("/tmp"), title = strings.clone("Split")}
+	append(&s.tabs, core.Tab{id = ta_id, kind = core.Editor_Tab{path = strings.clone(ed_a.path)}, title = strings.clone("split_a.odin"), status = .Running, pane = pa})
+	append(&s.tabs, core.Tab{id = tb_id, kind = core.Editor_Tab{path = strings.clone(ed_b.path)}, title = strings.clone("split_b.odin"), status = .Running, pane = pb})
+	append(&s.panes, core.Pane{id = pa, active = ta_id, slot = 0}, core.Pane{id = pb, active = tb_id, slot = 1})
+	append(&s.nodes, core.Layout_Node{id = split, dir = .Right, ratio = 0.5, a = 1, b = 2, parent = -1})
+	append(&s.nodes, core.Layout_Node{id = pa, leaf = true, pane = pa, parent = 0}, core.Layout_Node{id = pb, leaf = true, pane = pb, parent = 0})
+	s.root = 0
+	s.focused_pane = pb
+	append(&s.pane_mru, pa, pb)
+	s.active_tab = tb_id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	// Lay out both panes twice and open Outline on the focused pane: each editor extracts ONCE.
+	_ = ui_layout(1400, 800)
+	_ = ui_layout(1400, 800)
+	pane_a := &state.open_sessions[0].panes[0]
+	pane_b := &state.open_sessions[0].panes[1]
+	testing.expect(t, clay.GetElementData(pidi(pane_a, "ed_crumbs", 0)).found, "pane A breadcrumbs laid out")
+	testing.expect(t, clay.GetElementData(pidi(pane_b, "ed_crumbs", 0)).found, "pane B breadcrumbs laid out")
+	testing.expect_value(t, ed_a.sym_cache.extracts, u64(1))
+	testing.expect_value(t, ed_b.sym_cache.extracts, u64(1))
+
+	// Click Outline button on pane B -> Outline lays out in same frame with zero extra extractions!
+	btn := clay.GetElementData(pidi(pane_b, "ed_outline_btn", 0)).boundingBox
+	click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = btn.x + btn.width / 2, mouse_y = btn.y + btn.height / 2}
+	event(&click)
+	core.inbox_drain()
+	testing.expect(t, ed_outline.open && ed_outline.editor == ed_b, "outline opened for pane B")
+	_ = ui_layout(1400, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("ed_outline")).found, "outline popover laid out")
+	testing.expect_value(t, ed_a.sym_cache.extracts, u64(1))
+	testing.expect_value(t, ed_b.sym_cache.extracts, u64(1))
+}
+
+@(test)
+symbols_respect_syntax_deferring_during_typing :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	e := new(Editor)
+	defer editor_free(e)
+	e.tab_id = 9102
+	e.view = .File
+	e.eol = "\n"
+	e.path = strings.clone("/tmp/slow.odin")
+	tb_init(&e.buf, transmute([]u8)strings.clone("package slow\n\nalpha :: proc() {}\n"))
+	syntax_open(&e.sx, language_by_name("odin"), &e.buf)
+
+	// Initial extraction warms the per-editor cache with "alpha".
+	initial := editor_symbols(e)
+	testing.expect_value(t, len(initial), 1)
+	testing.expect_value(t, initial[0].name, "alpha")
+	testing.expect_value(t, e.sym_cache.extracts, u64(1))
+
+	// Simulate a slow-reparse file while typing: edit sets sx.stale = true,
+	// parse_cost > SYNTAX_SLOW and edited_at = now makes syntax_deferring(&e.sx) == true.
+	ed_set_cursor(e, tb_len(&e.buf), false)
+	ed_insert(e, "\nbeta :: proc() {}\n")
+	e.sx.parse_cost = SYNTAX_SLOW + time.Millisecond
+	e.sx.edited_at = time.tick_now()
+	sx_gen_before := e.sx.gen
+	testing.expect(t, e.sx.stale, "edit marked syntax stale")
+	testing.expect(t, syntax_deferring(&e.sx), "syntax is currently deferring")
+
+	// Calling editor_symbols while deferring MUST return previous cached symbols
+	// WITHOUT clearing sx.stale, WITHOUT calling syntax_reparse, and WITHOUT re-extracting!
+	deferred := editor_symbols(e)
+	testing.expect_value(t, len(deferred), 1)
+	testing.expect_value(t, deferred[0].name, "alpha")
+	testing.expect(t, e.sx.stale, "sx.stale remains true while deferring")
+	testing.expect_value(t, e.sx.gen, sx_gen_before)
+	testing.expect_value(t, e.sym_cache.extracts, u64(1))
+
+	// Once the deferral pause expires, editor_symbols reparses and picks up "beta".
+	e.sx.edited_at = time.tick_add(time.tick_now(), -(SYNTAX_IDLE + time.Millisecond))
+	testing.expect(t, !syntax_deferring(&e.sx), "deferral pause ended")
+	fresh := editor_symbols(e)
+	testing.expect(t, !e.sx.stale, "sx.stale cleared after reparse")
+	testing.expect(t, e.sx.gen > sx_gen_before, "syntax_reparse ran")
+	testing.expect_value(t, e.sym_cache.extracts, u64(2))
+	testing.expect_value(t, len(fresh), 2)
+	testing.expect(t, has_symbol(fresh, "alpha", .Fn, 3), "alpha kept")
+	testing.expect(t, has_symbol(fresh, "beta", .Fn, 5), "beta extracted after deferral")
 }

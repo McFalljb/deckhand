@@ -6,8 +6,9 @@ package main
 // syntax tree (reusing e.sx.tree when current, or parsing on demand if stale
 // or deferred), plus Markdown headings (#..######).
 //
-// Results are cached per (tab_id, buf gen, syntax gen) on the heap so typing
-// after `@` in ⌘P fuzzy-filters instantaneously without re-walking the AST.
+// Results are cached per-editor on `Editor.sym_cache` (keyed by buf gen, syntax
+// gen, and path) so split panes never thrash or free each other's symbol strings,
+// and typing after `@` in ⌘P fuzzy-filters instantaneously without re-walking the AST.
 
 import "base:runtime"
 import "core:fmt"
@@ -45,10 +46,12 @@ SYMBOL_KIND_LABELS := [Symbol_Kind]string {
 }
 
 Document_Symbol :: struct {
-	name:   string, // symbol name
-	kind:   Symbol_Kind,
-	line:   int, // 1-based line number
-	detail: string, // optional context (e.g. enclosing class, H1..H6)
+	name:     string, // symbol name
+	kind:     Symbol_Kind,
+	line:     int, // 1-based start line number
+	end_line: int, // 1-based inclusive end line number
+	depth:    int, // nesting depth (0 = top-level)
+	detail:   string, // optional context (e.g. enclosing class, H1..H6)
 }
 
 @(private = "file")
@@ -56,61 +59,63 @@ SYMBOLS_MAX :: 2000
 @(private = "file")
 SYMBOL_WALK_MAX_DEPTH :: 32
 
-@(private = "file")
 Symbol_Cache :: struct {
-	editor_ptr: rawptr,
-	tab_id:     u64,
-	buf_gen:    u64,
-	sx_gen:     u64,
-	path:       string, // owned
-	items:      [dynamic]Document_Symbol, // name & detail owned
+	valid:     bool,
+	buf_gen:   u64,
+	sx_gen:    u64,
+	extracts:  u64, // incremented whenever symbols are re-extracted
+	path:      string, // owned
+	items:     [dynamic]Document_Symbol, // name & detail owned
+	allocator: runtime.Allocator,
 }
 
-@(private = "file")
-sym_cache: Symbol_Cache
-
-// Frees all heap memory held by the symbol cache (teardown & tests).
-editor_symbols_clear :: proc() {
-	h := runtime.heap_allocator()
-	for it in sym_cache.items {
-		delete(it.name, h)
-		delete(it.detail, h)
+// Frees all heap memory held by a per-editor symbol cache.
+editor_symbols_free :: proc(c: ^Symbol_Cache) {
+	if c == nil do return
+	a := c.allocator.procedure != nil ? c.allocator : context.allocator
+	for it in c.items {
+		delete(it.name, a)
+		delete(it.detail, a)
 	}
-	delete(sym_cache.items)
-	delete(sym_cache.path, h)
-	sym_cache = {}
+	delete(c.items)
+	delete(c.path, a)
+	c^ = {}
 }
 
-// Symbols of editor e, cached across keystrokes while e's text and tree do not change.
+// Symbols of editor e, cached per-editor across frames while e's text and tree do not change.
 editor_symbols :: proc(e: ^Editor) -> []Document_Symbol {
 	if e == nil || e.refused != "" || e.image_tab || e.sx.timed_out do return nil
 	lang := e.sx.lang != nil ? e.sx.lang : language_for_path(e.path)
-	// Reparse if deferred/stale so newly typed symbols show immediately.
+	// Respect slow-reparse deferral while typing: return the editor's last cached
+	// symbols without forcing a synchronous reparse until the deferral pause ends.
 	if e.sx.parser != nil && e.sx.stale {
+		if syntax_deferring(&e.sx) do return e.sym_cache.items[:]
 		syntax_reparse(&e.sx, &e.buf)
 		if e.sx.timed_out do return nil
 	}
-	if sym_cache.editor_ptr == rawptr(e) && sym_cache.tab_id == e.tab_id && sym_cache.buf_gen == e.gen && sym_cache.sx_gen == e.sx.gen && sym_cache.path == e.path {
-		return sym_cache.items[:]
+	c := &e.sym_cache
+	if c.valid && c.buf_gen == e.gen && c.sx_gen == e.sx.gen && c.path == e.path {
+		return c.items[:]
 	}
-	h := runtime.heap_allocator()
-	for it in sym_cache.items {
-		delete(it.name, h)
-		delete(it.detail, h)
+	a := c.allocator.procedure != nil ? c.allocator : context.allocator
+	c.allocator = a
+	for it in c.items {
+		delete(it.name, a)
+		delete(it.detail, a)
 	}
-	clear(&sym_cache.items)
-	delete(sym_cache.path, h)
-	sym_cache.editor_ptr = rawptr(e)
-	sym_cache.tab_id = e.tab_id
-	sym_cache.buf_gen = e.gen
-	sym_cache.sx_gen = e.sx.gen
-	sym_cache.path = strings.clone(e.path, h)
-	if sym_cache.items.allocator.procedure == nil do sym_cache.items.allocator = h
+	clear(&c.items)
+	delete(c.path, a)
+	c.valid = true
+	c.buf_gen = e.gen
+	c.sx_gen = e.sx.gen
+	c.extracts += 1
+	c.path = strings.clone(e.path, a)
+	if c.items.allocator.procedure == nil do c.items.allocator = a
 
-	extracted := editor_symbols_extract(lang, &e.sx, &e.buf, h)
-	defer delete(extracted, h)
-	for it in extracted do append(&sym_cache.items, it)
-	return sym_cache.items[:]
+	extracted := editor_symbols_extract(lang, &e.sx, &e.buf, a)
+	defer delete(extracted, a)
+	for it in extracted do append(&c.items, it)
+	return c.items[:]
 }
 
 // Extracts document symbols from buffer b (using sx.tree when available, or
@@ -174,7 +179,7 @@ editor_symbols_extract :: proc(lang: ^Language, sx: ^Syntax, b: ^Text_Buffer, al
 		out       = &out,
 		allocator = allocator,
 	}
-	walk_node(&ctx, root, 0, "")
+	walk_node(&ctx, root, 0, "", 0)
 	return out[:]
 }
 
@@ -229,15 +234,30 @@ node_line :: proc(n: TS_Node) -> int {
 }
 
 @(private = "file")
-emit_symbol :: proc(ctx: ^Sym_Walk_Ctx, name: string, kind: Symbol_Kind, line: int, detail := "") {
+node_end_line :: proc(n: TS_Node) -> int {
+	sp := ts_node_start_point(n)
+	ep := ts_node_end_point(n)
+	start_line := int(sp.row) + 1
+	end_line := int(ep.row) + 1
+	// If a node ends at column 0 of a later line (trailing newline), the inclusive last line is the line before.
+	if ep.column == 0 && ep.row > sp.row do end_line = int(ep.row)
+	return max(end_line, start_line)
+}
+
+@(private = "file")
+emit_symbol :: proc(ctx: ^Sym_Walk_Ctx, name: string, kind: Symbol_Kind, n: TS_Node, sym_depth: int, detail := "") {
 	if len(ctx.out^) >= SYMBOLS_MAX do return
 	clean := strings.trim_space(name)
 	if clean == "" do return
+	line := max(node_line(n), 1)
+	end_line := max(node_end_line(n), line)
 	append(ctx.out, Document_Symbol{
-		name   = strings.clone(clean, ctx.allocator),
-		kind   = kind,
-		line   = max(line, 1),
-		detail = detail != "" ? strings.clone(detail, ctx.allocator) : "",
+		name     = strings.clone(clean, ctx.allocator),
+		kind     = kind,
+		line     = line,
+		end_line = end_line,
+		depth    = max(sym_depth, 0),
+		detail   = detail != "" ? strings.clone(detail, ctx.allocator) : "",
 	})
 }
 
@@ -278,38 +298,38 @@ unquote_key :: proc(s: string) -> string {
 }
 
 @(private = "file")
-walk_children :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, depth: int, parent: string) {
+walk_children :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, depth: int, parent: string, sym_depth: int) {
 	if depth >= SYMBOL_WALK_MAX_DEPTH || len(ctx.out^) >= SYMBOLS_MAX do return
 	count := ts_node_named_child_count(n)
 	for i in 0 ..< count {
 		if len(ctx.out^) >= SYMBOLS_MAX do break
-		walk_node(ctx, ts_node_named_child(n, i), depth + 1, parent)
+		walk_node(ctx, ts_node_named_child(n, i), depth + 1, parent, sym_depth)
 	}
 }
 
 @(private = "file")
-walk_node :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, depth: int, parent: string) {
+walk_node :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, depth: int, parent: string, sym_depth: int) {
 	if ts_node_is_null(n) || depth > SYMBOL_WALK_MAX_DEPTH || len(ctx.out^) >= SYMBOLS_MAX do return
 	t := node_type_str(n)
 	switch ctx.lang {
 	case "odin":
-		walk_odin(ctx, n, t, depth, parent)
+		walk_odin(ctx, n, t, depth, parent, sym_depth)
 	case "go":
-		walk_go(ctx, n, t, depth, parent)
+		walk_go(ctx, n, t, depth, parent, sym_depth)
 	case "rust":
-		walk_rust(ctx, n, t, depth, parent)
+		walk_rust(ctx, n, t, depth, parent, sym_depth)
 	case "python":
-		walk_python(ctx, n, t, depth, parent)
+		walk_python(ctx, n, t, depth, parent, sym_depth)
 	case "javascript", "typescript", "tsx":
-		walk_js_ts(ctx, n, t, depth, parent)
+		walk_js_ts(ctx, n, t, depth, parent, sym_depth)
 	case "c", "cpp", "objc":
-		walk_c_family(ctx, n, t, depth, parent)
+		walk_c_family(ctx, n, t, depth, parent, sym_depth)
 	case "zig":
-		walk_zig(ctx, n, t, depth, parent)
+		walk_zig(ctx, n, t, depth, parent, sym_depth)
 	case "shell":
-		walk_shell(ctx, n, t, depth, parent)
+		walk_shell(ctx, n, t, depth, parent, sym_depth)
 	case "lua":
-		walk_lua(ctx, n, t, depth, parent)
+		walk_lua(ctx, n, t, depth, parent, sym_depth)
 	case "json":
 		walk_json(ctx, n, t, depth)
 	case "yaml":
@@ -321,31 +341,31 @@ walk_node :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, depth: int, parent: string) {
 	case "make":
 		walk_make(ctx, n, t, depth)
 	case:
-		walk_generic(ctx, n, t, depth, parent)
+		walk_generic(ctx, n, t, depth, parent, sym_depth)
 	}
 }
 
 @(private = "file")
-walk_odin :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_odin :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "procedure_declaration", "overloaded_procedure_declaration":
 		if id := first_child_of_type(n, "identifier"); !ts_node_is_null(id) {
-			emit_symbol(ctx, node_text(ctx, id), .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, id), .Fn, n, sym_depth, parent)
 		}
 		return // don't spam local nested procs unless desired; keeps outline crisp
 	case "struct_declaration":
 		if id := first_child_of_type(n, "identifier"); !ts_node_is_null(id) {
-			emit_symbol(ctx, node_text(ctx, id), .Struct, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, id), .Struct, n, sym_depth, parent)
 		}
 		return
 	case "enum_declaration":
 		if id := first_child_of_type(n, "identifier"); !ts_node_is_null(id) {
-			emit_symbol(ctx, node_text(ctx, id), .Enum, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, id), .Enum, n, sym_depth, parent)
 		}
 		return
 	case "union_declaration", "bit_field_declaration", "const_type_declaration":
 		if id := first_child_of_type(n, "identifier"); !ts_node_is_null(id) {
-			emit_symbol(ctx, node_text(ctx, id), .Type, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, id), .Type, n, sym_depth, parent)
 		}
 		return
 	case "const_declaration":
@@ -362,27 +382,27 @@ walk_odin :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent:
 					case "union_type", "distinct_type", "bit_set_type", "bit_field_type": kind = .Type
 					}
 				}
-				emit_symbol(ctx, node_text(ctx, id), kind, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, id), kind, n, sym_depth, parent)
 			}
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_go :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_go :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "function_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n))
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth)
 		}
 		return
 	case "method_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			recv := ""
 			if r := node_field(n, "receiver"); !ts_node_is_null(r) do recv = strings.clone(node_text(ctx, r), context.temp_allocator)
-			emit_symbol(ctx, node_text(ctx, nm), .Method, node_line(n), recv)
+			emit_symbol(ctx, node_text(ctx, nm), .Method, n, sym_depth, recv)
 		}
 		return
 	case "type_spec", "type_alias":
@@ -394,43 +414,43 @@ walk_go :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: s
 				case "interface_type": kind = .Interface
 				}
 			}
-			emit_symbol(ctx, node_text(ctx, nm), kind, node_line(n))
+			emit_symbol(ctx, node_text(ctx, nm), kind, n, sym_depth)
 		}
 		return
 	case "const_spec":
 		if depth <= 3 {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Const, node_line(n))
+				emit_symbol(ctx, node_text(ctx, nm), .Const, n, sym_depth)
 			}
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_rust :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_rust :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "function_item", "function_signature_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, n, sym_depth, parent)
 		}
 		return
 	case "struct_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Struct, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Struct, n, sym_depth, parent)
 		}
 		return
 	case "enum_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Enum, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Enum, n, sym_depth, parent)
 		}
 		return
 	case "trait_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Interface, node_line(n), parent)
-			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+			emit_symbol(ctx, name, .Interface, n, sym_depth, parent)
+			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "impl_item":
@@ -443,102 +463,102 @@ walk_rust :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent:
 			} else {
 				label = ty_s
 			}
-			emit_symbol(ctx, fmt.tprintf("impl %s", label), .Type, node_line(n), parent)
+			emit_symbol(ctx, fmt.tprintf("impl %s", label), .Type, n, sym_depth, parent)
 		}
-		if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, label)
+		if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, label, sym_depth + 1)
 		return
 	case "type_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Type, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Type, n, sym_depth, parent)
 		}
 		return
 	case "const_item", "static_item":
 		if depth <= 2 {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Const, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Const, n, sym_depth, parent)
 			}
 		}
 		return
 	case "mod_item":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Module, node_line(n), parent)
-			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+			emit_symbol(ctx, name, .Module, n, sym_depth, parent)
+			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "macro_definition":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_python :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_python :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "class_definition":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Class, node_line(n), parent)
-			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+			emit_symbol(ctx, name, .Class, n, sym_depth, parent)
+			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "function_definition":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, n, sym_depth, parent)
 		}
 		return
 	case "type_alias_statement":
 		if ch := first_child_of_type(n, "type", "identifier"); !ts_node_is_null(ch) {
-			emit_symbol(ctx, node_text(ctx, ch), .Type, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, ch), .Type, n, sym_depth, parent)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_js_ts :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_js_ts :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "function_declaration", "generator_function_declaration", "function_signature":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 		}
 		return
 	case "class_declaration", "abstract_class_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Class, node_line(n), parent)
-			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+			emit_symbol(ctx, name, .Class, n, sym_depth, parent)
+			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "method_definition", "method_signature", "abstract_method_signature":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Method, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Method, n, sym_depth, parent)
 		}
 		return
 	case "interface_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Interface, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Interface, n, sym_depth, parent)
 		}
 		return
 	case "type_alias_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Type, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Type, n, sym_depth, parent)
 		}
 		return
 	case "enum_declaration":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Enum, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Enum, n, sym_depth, parent)
 		}
 		return
 	case "internal_module", "module":
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Module, node_line(n), parent)
-			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+			emit_symbol(ctx, name, .Module, n, sym_depth, parent)
+			if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "variable_declarator":
@@ -550,28 +570,28 @@ walk_js_ts :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent
 				vt := node_type_str(val)
 				switch vt {
 				case "arrow_function", "function_expression", "generator_function":
-					emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+					emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 				case "class":
 					name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-					emit_symbol(ctx, name, .Class, node_line(n), parent)
-					if body := node_field(val, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name)
+					emit_symbol(ctx, name, .Class, n, sym_depth, parent)
+					if body := node_field(val, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 				case:
-					emit_symbol(ctx, node_text(ctx, nm), .Const, node_line(n), parent)
+					emit_symbol(ctx, node_text(ctx, nm), .Const, n, sym_depth, parent)
 				}
 			}
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_c_family :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_c_family :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "function_definition":
 		if decl := node_field(n, "declarator"); !ts_node_is_null(decl) {
 			if nm := unwrap_c_declarator(decl); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), parent != "" ? .Method : .Fn, n, sym_depth, parent)
 			}
 		}
 		return
@@ -580,8 +600,8 @@ walk_c_family :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, par
 			nm := node_field(n, "name")
 			if !ts_node_is_null(nm) {
 				name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-				emit_symbol(ctx, name, .Struct, node_line(n), parent)
-				if ctx.lang == "cpp" do walk_children(ctx, body, depth + 1, name)
+				emit_symbol(ctx, name, .Struct, n, sym_depth, parent)
+				if ctx.lang == "cpp" do walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 			}
 		}
 		return
@@ -589,75 +609,75 @@ walk_c_family :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, par
 		if body := node_field(n, "body"); !ts_node_is_null(body) {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 				name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-				emit_symbol(ctx, name, .Class, node_line(n), parent)
-				walk_children(ctx, body, depth + 1, name)
+				emit_symbol(ctx, name, .Class, n, sym_depth, parent)
+				walk_children(ctx, body, depth + 1, name, sym_depth + 1)
 			}
 		}
 		return
 	case "union_specifier":
 		if body := node_field(n, "body"); !ts_node_is_null(body) {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Type, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Type, n, sym_depth, parent)
 			}
 		}
 		return
 	case "enum_specifier":
 		if body := node_field(n, "body"); !ts_node_is_null(body) {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Enum, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Enum, n, sym_depth, parent)
 			}
 		}
 		return
 	case "type_definition":
 		if decl := node_field(n, "declarator"); !ts_node_is_null(decl) {
 			if nm := unwrap_c_declarator(decl); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Type, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Type, n, sym_depth, parent)
 			}
 		}
 		return
 	case "namespace_definition":
 		nm := node_field(n, "name")
 		name := !ts_node_is_null(nm) ? strings.clone(node_text(ctx, nm), context.temp_allocator) : ""
-		if name != "" do emit_symbol(ctx, name, .Module, node_line(n), parent)
-		if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name != "" ? name : parent)
+		if name != "" do emit_symbol(ctx, name, .Module, n, sym_depth, parent)
+		if body := node_field(n, "body"); !ts_node_is_null(body) do walk_children(ctx, body, depth + 1, name != "" ? name : parent, name != "" ? sym_depth + 1 : sym_depth)
 		return
 	case "preproc_def":
 		if depth <= 2 {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Const, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Const, n, sym_depth, parent)
 			}
 		}
 		return
 	case "preproc_function_def":
 		if depth <= 2 {
 			if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-				emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 			}
 		}
 		return
 	case "class_interface", "class_implementation", "protocol_declaration":
 		if nm := first_child_of_type(n, "identifier"); !ts_node_is_null(nm) {
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, t == "protocol_declaration" ? .Interface : .Class, node_line(n), parent)
-			walk_children(ctx, n, depth + 1, name)
+			emit_symbol(ctx, name, t == "protocol_declaration" ? .Interface : .Class, n, sym_depth, parent)
+			walk_children(ctx, n, depth + 1, name, sym_depth + 1)
 		}
 		return
 	case "method_definition", "method_declaration":
 		if nm := first_child_of_type(n, "identifier", "method_identifier"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Method, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Method, n, sym_depth, parent)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_zig :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_zig :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	switch t {
 	case "function_declaration":
 		nm := node_field(n, "name")
 		if ts_node_is_null(nm) do nm = first_child_of_type(n, "identifier")
-		if !ts_node_is_null(nm) do emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+		if !ts_node_is_null(nm) do emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 		return
 	case "variable_declaration":
 		if depth <= 2 {
@@ -673,39 +693,39 @@ walk_zig :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: 
 					case "union_declaration":  kind = .Type
 					}
 				}
-				emit_symbol(ctx, node_text(ctx, nm), kind, node_line(n), parent)
+				emit_symbol(ctx, node_text(ctx, nm), kind, n, sym_depth, parent)
 			}
 		}
 		return
 	case "test_declaration":
 		if nm := first_child_of_type(n, "string", "identifier"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, unquote_key(node_text(ctx, nm)), .Fn, node_line(n), "test")
+			emit_symbol(ctx, unquote_key(node_text(ctx, nm)), .Fn, n, sym_depth, "test")
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_shell :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_shell :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	if t == "function_definition" {
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n))
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
-walk_lua :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_lua :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	if t == "function_declaration" {
 		if nm := node_field(n, "name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n))
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 @(private = "file")
@@ -713,11 +733,11 @@ walk_json :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int) {
 	// Top-level object keys: document -> object -> pair (depth == 2).
 	if t == "pair" && depth <= 2 {
 		if k := node_field(n, "key"); !ts_node_is_null(k) {
-			emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, node_line(n))
+			emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, n, 0)
 		}
 		return
 	}
-	if depth < 2 do walk_children(ctx, n, depth, "")
+	if depth < 2 do walk_children(ctx, n, depth, "", 0)
 }
 
 @(private = "file")
@@ -725,11 +745,11 @@ walk_yaml :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int) {
 	// Top-level mapping pairs: stream -> document -> block_node -> block_mapping -> block_mapping_pair.
 	if t == "block_mapping_pair" {
 		if k := node_field(n, "key"); !ts_node_is_null(k) {
-			emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, node_line(n))
+			emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, n, 0)
 		}
 		return // don't descend into nested keys
 	}
-	if depth < 6 do walk_children(ctx, n, depth, "")
+	if depth < 6 do walk_children(ctx, n, depth, "", 0)
 }
 
 @(private = "file")
@@ -737,80 +757,81 @@ walk_toml :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int) {
 	switch t {
 	case "table", "table_array_element":
 		if hdr := first_child_of_type(n, "bare_key", "dotted_key", "quoted_key"); !ts_node_is_null(hdr) {
-			emit_symbol(ctx, unquote_key(node_text(ctx, hdr)), .Key, node_line(n))
+			emit_symbol(ctx, unquote_key(node_text(ctx, hdr)), .Key, n, 0)
 		}
 		return
 	case "pair":
 		if depth <= 1 {
 			if k := first_child_of_type(n, "bare_key", "dotted_key", "quoted_key"); !ts_node_is_null(k) {
-				emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, node_line(n))
+				emit_symbol(ctx, unquote_key(node_text(ctx, k)), .Key, n, 0)
 			}
 		}
 		return
 	}
-	walk_children(ctx, n, depth, "")
+	walk_children(ctx, n, depth, "", 0)
 }
 
 @(private = "file")
 walk_ini :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int) {
 	if t == "section" {
 		if nm := first_child_of_type(n, "section_name"); !ts_node_is_null(nm) {
-			emit_symbol(ctx, node_text(ctx, nm), .Key, node_line(n))
+			emit_symbol(ctx, node_text(ctx, nm), .Key, n, 0)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, "")
+	walk_children(ctx, n, depth, "", 0)
 }
 
 @(private = "file")
 walk_make :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int) {
 	if t == "rule" {
 		if tg := first_child_of_type(n, "targets"); !ts_node_is_null(tg) {
-			emit_symbol(ctx, node_text(ctx, tg), .Fn, node_line(n))
+			emit_symbol(ctx, node_text(ctx, tg), .Fn, n, 0)
 		}
 		return
 	}
-	walk_children(ctx, n, depth, "")
+	walk_children(ctx, n, depth, "", 0)
 }
 
 // Generic fallback for any other Tree-sitter grammar: never crashes, picks up
 // standard *_declaration / *_definition / *_item nodes with a "name" field.
 @(private = "file")
-walk_generic :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string) {
+walk_generic :: proc(ctx: ^Sym_Walk_Ctx, n: TS_Node, t: string, depth: int, parent: string, sym_depth: int) {
 	if nm := node_field(n, "name"); !ts_node_is_null(nm) {
 		switch {
 		case strings.contains(t, "function") || strings.contains(t, "proc"):
-			emit_symbol(ctx, node_text(ctx, nm), .Fn, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Fn, n, sym_depth, parent)
 			return
 		case strings.contains(t, "method"):
-			emit_symbol(ctx, node_text(ctx, nm), .Method, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Method, n, sym_depth, parent)
 			return
 		case strings.contains(t, "struct"):
-			emit_symbol(ctx, node_text(ctx, nm), .Struct, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Struct, n, sym_depth, parent)
 			return
 		case strings.contains(t, "class"):
 			name := strings.clone(node_text(ctx, nm), context.temp_allocator)
-			emit_symbol(ctx, name, .Class, node_line(n), parent)
-			walk_children(ctx, n, depth + 1, name)
+			emit_symbol(ctx, name, .Class, n, sym_depth, parent)
+			walk_children(ctx, n, depth + 1, name, sym_depth + 1)
 			return
 		case strings.contains(t, "interface") || strings.contains(t, "trait") || strings.contains(t, "protocol"):
-			emit_symbol(ctx, node_text(ctx, nm), .Interface, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Interface, n, sym_depth, parent)
 			return
 		case strings.contains(t, "enum"):
-			emit_symbol(ctx, node_text(ctx, nm), .Enum, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Enum, n, sym_depth, parent)
 			return
 		case strings.contains(t, "type"):
-			emit_symbol(ctx, node_text(ctx, nm), .Type, node_line(n), parent)
+			emit_symbol(ctx, node_text(ctx, nm), .Type, n, sym_depth, parent)
 			return
 		}
 	}
-	walk_children(ctx, n, depth, parent)
+	walk_children(ctx, n, depth, parent, sym_depth)
 }
 
 // Markdown heading extractor (#..###### and Setext === / ---), skipping fenced code blocks and YAML frontmatter.
 @(private = "file")
 extract_markdown_headings :: proc(b: ^Text_Buffer, out: ^[dynamic]Document_Symbol, allocator: runtime.Allocator) {
 	text := tb_text(b, context.temp_allocator)
+	levels := make([dynamic]int, 0, 32, context.temp_allocator)
 	in_fence := false
 	fence_ch: u8
 	fence_len := 0
@@ -885,11 +906,14 @@ extract_markdown_headings :: proc(b: ^Text_Buffer, out: ^[dynamic]Document_Symbo
 				if title != "" {
 					H_LEVELS := [6]string{"H1", "H2", "H3", "H4", "H5", "H6"}
 					append(out, Document_Symbol{
-						name   = strings.clone(title, allocator),
-						kind   = .Heading,
-						line   = line_no,
-						detail = strings.clone(H_LEVELS[lvl - 1], allocator),
+						name     = strings.clone(title, allocator),
+						kind     = .Heading,
+						line     = line_no,
+						end_line = line_no,
+						depth    = lvl - 1,
+						detail   = strings.clone(H_LEVELS[lvl - 1], allocator),
 					})
+					append(&levels, lvl)
 				}
 				prev_line = ""
 				continue
@@ -903,12 +927,16 @@ extract_markdown_headings :: proc(b: ^Text_Buffer, out: ^[dynamic]Document_Symbo
 			trimmed := strings.trim_right(rest, " \t")
 			for j in 0 ..< len(trimmed) do if trimmed[j] != ch { ok = false; break }
 			if ok && len(trimmed) > 0 {
+				lvl := ch == '=' ? 1 : 2
 				append(out, Document_Symbol{
-					name   = strings.clone(prev_line, allocator),
-					kind   = .Heading,
-					line   = prev_line_no,
-					detail = strings.clone(ch == '=' ? "H1" : "H2", allocator),
+					name     = strings.clone(prev_line, allocator),
+					kind     = .Heading,
+					line     = prev_line_no,
+					end_line = prev_line_no,
+					depth    = lvl - 1,
+					detail   = strings.clone(ch == '=' ? "H1" : "H2", allocator),
 				})
+				append(&levels, lvl)
 				prev_line = ""
 				continue
 			}
@@ -922,6 +950,80 @@ extract_markdown_headings :: proc(b: ^Text_Buffer, out: ^[dynamic]Document_Symbo
 			prev_line = ""
 		}
 	}
+
+	// Compute section end_line for every Markdown heading in O(N) using a monotonic stack:
+	// each heading spans until the line before the next heading of equal or higher level.
+	total_lines := max(tb_line_count(b), line_no, 1)
+	stack := make([dynamic]int, 0, 8, context.temp_allocator)
+	for i in 0 ..< len(out^) {
+		lvl := levels[i]
+		for len(stack) > 0 && levels[stack[len(stack) - 1]] >= lvl {
+			top := pop(&stack)
+			out[top].end_line = max(out[top].line, out[i].line - 1)
+		}
+		append(&stack, i)
+	}
+	for idx in stack {
+		out[idx].end_line = max(out[idx].line, total_lines)
+	}
+}
+
+// ---- document breadcrumbs (O(N) over cached symbols; zero extra Tree-sitter parses) ----
+
+BREADCRUMBS_MAX :: 16
+
+// Computes the outermost-to-innermost enclosing symbol chain for 1-based `line` into `buf` (zero allocations).
+symbols_breadcrumbs_into :: proc(syms: []Document_Symbol, line: int, buf: []Document_Symbol) -> []Document_Symbol {
+	if len(syms) == 0 || line < 1 || len(buf) == 0 do return nil
+	n := 0
+	for s in syms {
+		if s.line > line do continue
+		end_l := max(s.end_line, s.line)
+		if line > end_l do continue
+		// Pop any previous entries that do not enclose `s` (e.g. a sibling at the same depth).
+		for n > 0 {
+			top := buf[n - 1]
+			top_end := max(top.end_line, top.line)
+			encloses := top.line <= s.line && end_l <= top_end && (s.depth > top.depth || s.line > top.line || end_l < top_end)
+			if encloses do break
+			n -= 1
+		}
+		if n < len(buf) {
+			buf[n] = s
+			n += 1
+		}
+	}
+	return buf[:n]
+}
+
+// Enclosing symbol chain for 1-based `line` from pre-extracted `syms`.
+symbols_breadcrumbs :: proc(syms: []Document_Symbol, line: int, allocator := context.temp_allocator) -> []Document_Symbol {
+	tmp: [BREADCRUMBS_MAX]Document_Symbol
+	got := symbols_breadcrumbs_into(syms, line, tmp[:])
+	if len(got) == 0 do return nil
+	return slice.clone(got, allocator)
+}
+
+// Enclosing symbol chain for 1-based `line` in editor `e`, reusing cached `editor_symbols(e)`
+// (O(N) over cached symbols, zero extra Tree-sitter parses on cursor movement).
+editor_breadcrumbs_into :: proc(e: ^Editor, line: int, buf: []Document_Symbol) -> []Document_Symbol {
+	syms := editor_symbols(e)
+	return symbols_breadcrumbs_into(syms, line, buf)
+}
+
+editor_breadcrumbs :: proc(e: ^Editor, line: int, allocator := context.temp_allocator) -> []Document_Symbol {
+	syms := editor_symbols(e)
+	return symbols_breadcrumbs(syms, line, allocator)
+}
+
+// Index of the innermost enclosing symbol in `syms` for 1-based `line`, or -1 if none.
+symbols_enclosing_index :: proc(syms: []Document_Symbol, line: int) -> int {
+	if len(syms) == 0 || line < 1 do return -1
+	best := -1
+	for s, i in syms {
+		if s.line <= line && line <= max(s.end_line, s.line) do best = i
+	}
+	return best
 }
 
 // ---- ⌘P `@` symbol results ----

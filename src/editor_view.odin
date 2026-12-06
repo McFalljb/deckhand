@@ -227,6 +227,10 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 
 	sel_lo, sel_hi := ed_selection(e)
 	cur_line := tb_line_of(&e.buf, e.cursor)
+	has_extra := len(e.extra_cursors) > 0
+	all_cur := has_extra ? ed_all_cursors_sorted(e, context.temp_allocator) : nil
+	extra_placed := has_extra ? make([]bool, len(e.extra_cursors), context.temp_allocator) : nil
+	extra_carets := has_extra ? make([dynamic][2]f32, 0, len(e.extra_cursors), context.temp_allocator) : nil
 	baseline := math.round((m.lh - font.cell_h) / 2) + font.baseline
 	first_col := int(e.scroll_x / m.cw)
 	ox := m.x - (e.wrap ? 0 : e.scroll_x)
@@ -258,6 +262,17 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		le := tb_line_end(&e.buf, line)
 		text := tb_line(&e.buf, line, &e.scratch_draw)
 		row_breaks(e, text, m.cols, &e.breaks)
+		line_has_caret := false
+		if !has_extra {
+			line_has_caret = line == cur_line && sel_lo == sel_hi
+		} else {
+			for c in all_cur {
+				if c.pos == c.anchor && c.pos >= ls && c.pos <= le {
+					line_has_caret = true
+					break
+				}
+			}
+		}
 		for ; sub < len(e.breaks) && row_y < m.y + m.h; sub += 1 {
 			rs := e.breaks[sub]
 			re := sub + 1 < len(e.breaks) ? e.breaks[sub + 1] : len(text)
@@ -266,8 +281,8 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 			row_y += m.lh
 			if ry + m.lh <= m.y do continue
 			append(&rows, Row{line, sub, ry})
-			// current line, find matches, selection
-			if line == cur_line && sel_lo == sel_hi do draw_rect(m.x - px(SP_1), ry, m.w + px(SP_2), m.lh, ec.current_line)
+			// current line, find matches, selection(s)
+			if line_has_caret do draw_rect(m.x - px(SP_1), ry, m.w + px(SP_2), m.lh, ec.current_line)
 			span_rect :: proc(text: string, a, b, rs, re, base_col: int, ox, ry: f32, m: Layout_Metrics, col: core.Rgba, past_end: bool) {
 				lo, hi := max(a, rs), min(b, re)
 				if lo > hi || (lo == hi && !past_end) do return
@@ -283,9 +298,19 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 				if k == e.find.current do col = th.selection
 				span_rect(text, a, b, rs, re, base_col, ox, ry, m, col, false)
 			}
-			if sel_hi > sel_lo && sel_lo <= ls + re && sel_hi >= ls + rs {
-				past := sel_hi > le && sub == len(e.breaks) - 1
-				span_rect(text, sel_lo - ls, sel_hi - ls, rs, re, base_col, ox, ry, m, th.selection, past)
+			if !has_extra {
+				if sel_hi > sel_lo && sel_lo <= ls + re && sel_hi >= ls + rs {
+					past := sel_hi > le && sub == len(e.breaks) - 1
+					span_rect(text, sel_lo - ls, sel_hi - ls, rs, re, base_col, ox, ry, m, th.selection, past)
+				}
+			} else {
+				for c in all_cur {
+					clo, chi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+					if chi > clo && clo <= ls + re && chi >= ls + rs {
+						past := chi > le && sub == len(e.breaks) - 1
+						span_rect(text, clo - ls, chi - ls, rs, re, base_col, ox, ry, m, th.selection, past)
+					}
+				}
 			}
 			// glyphs
 			dcol := base_col
@@ -322,16 +347,41 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 					draw_run(run, ox + f32(dcol - base_col) * m.cw, ry + baseline, col)
 				}
 				if ls + i == e.cursor do cursor_xy = {ox + f32(dcol - base_col) * m.cw, ry}
+				if has_extra {
+					gx := ox + f32(dcol - base_col) * m.cw
+					for ec_cur, ei in e.extra_cursors {
+						if !extra_placed[ei] && ls + i == ec_cur.pos {
+							extra_placed[ei] = true
+							append(&extra_carets, [2]f32{gx, ry})
+						}
+					}
+				}
 				dcol += span
 				i = j
 			}
-			if cursor_xy.x < 0 && e.cursor == ls + re && (sub == len(e.breaks) - 1 || e.cursor < ls + le) do cursor_xy = {ox + f32(dcol - base_col) * m.cw, ry}
+			end_x := ox + f32(dcol - base_col) * m.cw
+			if cursor_xy.x < 0 && e.cursor == ls + re && (sub == len(e.breaks) - 1 || e.cursor < ls + le) do cursor_xy = {end_x, ry}
+			if has_extra {
+				for ec_cur, ei in e.extra_cursors {
+					if !extra_placed[ei] && ec_cur.pos == ls + re && (sub == len(e.breaks) - 1 || ec_cur.pos < ls + le) {
+						extra_placed[ei] = true
+						append(&extra_carets, [2]f32{end_x, ry})
+					}
+				}
+			}
 		}
 		line += 1
 		sub = 0
 	}
-	// cursor (and an input method's composition there)
+	// cursor(s) (and an input method's composition at primary)
 	focused := state.focus_widget == "" && (e.tab_id == 0 ? (atlas_page_shown() && atlas_active_file() != nil && atlas_active_file().ed == e) : core.tab_focused(e.tab_id)) // no field (the agent's included) has the keyboard, and its pane/Atlas tab has (panes.odin)
+	caret_col := focused ? core.term_colors().cursor : th.text_muted
+	caret_w := max(px(CARET_W), 1)
+	if !e.readonly {
+		for xy in extra_carets {
+			draw_rect(xy.x, xy.y, caret_w, m.lh, caret_col)
+		}
+	}
 	if cursor_xy.x >= 0 && !e.readonly {
 		cx, cy := cursor_xy.x, cursor_xy.y
 		if focused && ime.marked != "" {
@@ -341,7 +391,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 			draw_rect(cx, cy + m.lh - font.line_thick, mw, font.line_thick, th.text)
 			cx += text_width(ime.marked[:clamp(ime.caret, 0, len(ime.marked))], .Mono)
 		}
-		draw_rect(cx, cy, max(px(CARET_W), 1), m.lh, focused ? core.term_colors().cursor : th.text_muted)
+		draw_rect(cx, cy, caret_w, m.lh, caret_col)
 		ime.caret_rect = {cx, cy, font.cell_w, m.lh}
 	}
 	sgl_scissor(0, 0, 1 << 15, 1 << 15)
@@ -407,7 +457,18 @@ draw_status_line :: proc(e: ^Editor, x, y, w, h: f32) {
 	l, c := ed_line_col(e, e.cursor)
 	lo, hi := ed_selection(e)
 	pos := fmt.tprintf("Ln %d, Col %d", l, c)
-	if hi > lo do pos = fmt.tprintf("%s (%d selected)", pos, strings.rune_count(tb_slice(&e.buf, lo, min(hi - lo, 1 << 20), &e.scratch2)))
+	if len(e.extra_cursors) > 0 {
+		total_sel := hi > lo ? strings.rune_count(tb_slice(&e.buf, lo, min(hi - lo, 1 << 20), &e.scratch2)) : 0
+		for ec_cur in e.extra_cursors {
+			elo, ehi := min(ec_cur.pos, ec_cur.anchor), max(ec_cur.pos, ec_cur.anchor)
+			if ehi > elo do total_sel += strings.rune_count(tb_slice(&e.buf, elo, min(ehi - elo, 1 << 20), &e.scratch2))
+		}
+		cursors_lbl := fmt.tprintf("%d cursors", 1 + len(e.extra_cursors))
+		if total_sel > 0 do pos = fmt.tprintf("%s · %s (%d selected)", cursors_lbl, pos, total_sel)
+		else do pos = fmt.tprintf("%s · %s", cursors_lbl, pos)
+	} else if hi > lo {
+		pos = fmt.tprintf("%s (%d selected)", pos, strings.rune_count(tb_slice(&e.buf, lo, min(hi - lo, 1 << 20), &e.scratch2)))
+	}
 	parts := [?]string {
 		pos,
 		e.eol == "\r\n" ? "CRLF" : "LF",
@@ -551,6 +612,11 @@ editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: c
 		if !embedded && state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false}) // as for terminals: a sliding drawer goes away
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
+		if ev.modifiers & sapp.MODIFIER_ALT != 0 && !e.readonly {
+			ed_toggle_cursor_at(e, offset_at(e, ev.mouse_x, ev.mouse_y))
+			app.redraw = true
+			return true
+		}
 		ed_click(e, offset_at(e, ev.mouse_x, ev.mouse_y), app.clicks, ev.modifiers & sapp.MODIFIER_SHIFT != 0)
 		e.dragging = true
 		app.redraw = true
@@ -621,7 +687,7 @@ editor_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	#partial switch ev.type {
 	case .CLIPBOARD_PASTED:
 		if e.readonly do return true
-		ed_insert(e, clipboard_text(), .Other)
+		ed_paste(e, clipboard_text())
 		return true
 	case .CHAR:
 		if cmd || ctrl do return true
@@ -645,27 +711,38 @@ editor_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		case .A:
 			if alt do return false // ⌥⌘A ⌥⇧⌘A: next, previous needing you (menubar.odin)
 			ed_select_all(e)
-		case .C:     if s := copy_text(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
+		case .C:     if s := ed_copy_text(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
 		case .X:
 			if e.readonly do return true
-			lo, hi := ed_copy_range(e)
-			if win_os.set_clipboard != nil do win_os.set_clipboard(tb_copy(&e.buf, lo, hi - lo, context.temp_allocator))
-			ed_replace(e, lo, hi, "", .Other)
+			if s := ed_cut(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
+		case .D:
+			if alt || ctrl || shift || e.readonly || e.refused != "" do return false
+			ed_select_next_occurrence(e)
 		case .Z:      if shift do ed_redo(e); else do ed_undo(e)
 		case .S:      editor_save_for(e)
 		case .F:      open_bar(e, alt ? .Replace : .Find)
 		case .G:      find_step(e, shift ? -1 : 1)
 		case .L:
-			if alt || ctrl || shift || e.refused != "" do return false
-			open_bar(e, .Goto)
+			if alt || ctrl || e.refused != "" do return false
+			if shift {
+				if e.readonly do return false
+				ed_select_all_occurrences(e)
+			} else {
+				open_bar(e, .Goto)
+			}
 		case .SLASH:  if !e.readonly do ed_toggle_comment(e)
 		case .LEFT:   ed_line_home(e, shift)
 		case .RIGHT:  ed_line_end_move(e, shift)
 		case .UP, .DOWN:
-			if alt do return false // ⌥⌘↑ ⌥⌘↓: previous, next session (menubar.odin)
+			if alt {
+				if shift || ctrl || e.readonly || e.refused != "" do return false // ⌥⌘↑ ⌥⌘↓: previous, next session in read-only/other views
+				ed_add_cursor_vertical(e, ev.key_code == .UP ? -1 : 1)
+				return true
+			}
+			if ed_has_extra_cursors(e) do ed_clear_extra_cursors(e)
 			ed_set_cursor(e, ev.key_code == .UP ? 0 : tb_len(&e.buf), shift)
 		case .BACKSPACE:
-			if !e.readonly do ed_delete_to(e, tb_line_start(&e.buf, tb_line_of(&e.buf, e.cursor)))
+			if !e.readonly do ed_delete_line_start(e)
 		case .RIGHT_BRACKET, .LEFT_BRACKET:
 			if shift do return false // ⇧⌘] ⇧⌘[: next, previous tab (menubar.odin)
 			if !e.readonly do ed_indent_lines(e, ev.key_code == .LEFT_BRACKET)
@@ -697,24 +774,19 @@ editor_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	case .HOME:      ed_line_home(e, shift)
 	case .END:       ed_line_end_move(e, shift)
 	case .ESCAPE:
-		if e.bar != .None do close_bar(e)
+		if ed_has_extra_cursors(e) do ed_clear_extra_cursors(e)
+		else if e.bar != .None do close_bar(e)
 		else do ed_set_cursor(e, e.cursor, false)
 	case:
 		if e.readonly do return true
 		#partial switch ev.key_code {
 		case .ENTER, .KP_ENTER: ed_newline(e)
 		case .TAB:       if shift do ed_indent_lines(e, true); else do ed_tab(e)
-		case .BACKSPACE: if alt do ed_delete_to(e, ed_word_from(e, e.cursor, -1)); else do ed_backspace(e)
-		case .DELETE:    if alt do ed_delete_to(e, ed_word_from(e, e.cursor, 1)); else do ed_delete_forward(e)
+		case .BACKSPACE: if alt do ed_delete_word(e, -1); else do ed_backspace(e)
+		case .DELETE:    if alt do ed_delete_word(e, 1); else do ed_delete_forward(e)
 		}
 	}
 	return true
-}
-
-@(private = "file")
-copy_text :: proc(e: ^Editor) -> string {
-	lo, hi := ed_copy_range(e)
-	return tb_copy(&e.buf, lo, hi - lo, context.temp_allocator)
 }
 
 // An input method committed text / is composing (main.odin's ime_* hooks).
@@ -860,6 +932,8 @@ find_step :: proc(e: ^Editor, dir: int) {
 		if pick < 0 do pick = len(f.matches) - 1
 	}
 	f.current = pick
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	e.anchor, e.cursor = f.matches[pick][0], f.matches[pick][1]
 	e.follow = true
 	e.break_group = true
@@ -895,6 +969,8 @@ replace_all :: proc(e: ^Editor) -> int {
 		at = mm[1]
 	}
 	n := len(f.matches)
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	ed_replace(e, first, last, strings.to_string(sb), .Other)
 	return n
 }
@@ -986,6 +1062,7 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 	th := theme()
 	bw := clay.SizingGrow({max = avail_w})
 	if e.view != .Changes do toolbar_layout(e, avail_w) // a Changes tab has its own bars (ui_changes.odin)
+	if e.view == .File && !e.image_tab && e.refused == "" do breadcrumbs_layout(e, avail_w)
 	if e.disk_changed {
 		{
 			if clay.UI(ed_cid(e, "ed_banner"))({
@@ -1114,6 +1191,10 @@ editor_bar_click :: proc(e: ^Editor, mx, my: f32) -> bool {
 		app.redraw = true
 		return true
 	}
+	if breadcrumbs_click(e) {
+		app.redraw = true
+		return true
+	}
 	hit :: proc(e: ^Editor, name: string) -> bool {return clay.PointerOver(ed_cid(e, name))}
 	switch {
 	case hit(e, "ed_reload"):  editor_reload_for(e)
@@ -1163,7 +1244,14 @@ find_regex :: proc(f: ^Find, text, q: string) {
 editor_takes_cmd_slash :: proc() -> bool {
 	e := active_editor()
 	// read-only views (diffs, refused files, Markdown previews) have nothing to comment: the sheet
-	return e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && state.focus_widget == "" && !menu.open
+	return e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab && state.focus_widget == "" && !menu.open && !ed_outline.open
+}
+
+// Whether ⌘D selects the next occurrence in the shown editor (else it splits the pane
+// or duplicates in Files). False on Markdown preview, read-only, refused, image, or non-editor tabs.
+editor_takes_cmd_d :: proc() -> bool {
+	e := active_editor()
+	return e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab && state.focus_widget == "" && !menu.open && !ed_outline.open
 }
 
 // ---- buttons: the toolbar and the right-click menu ----
@@ -1187,13 +1275,11 @@ editor_run_action_for :: proc(e: ^Editor, a: core.Editor_Action) {
 	case .None:
 	case .Undo:           ed_undo(e)
 	case .Redo:           ed_redo(e)
-	case .Copy:           if s := copy_text(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
+	case .Copy:           if s := ed_copy_text(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
 	case .Cut:
 		if ro do break
-		lo, hi := ed_copy_range(e)
-		if win_os.set_clipboard != nil do win_os.set_clipboard(tb_copy(&e.buf, lo, hi - lo, context.temp_allocator))
-		ed_replace(e, lo, hi, "", .Other)
-	case .Paste:          if !ro do ed_insert(e, clipboard_text(), .Other)
+		if s := ed_cut(e); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
+	case .Paste:          if !ro do ed_paste(e, clipboard_text())
 	case .Select_All:     ed_select_all(e)
 	case .Toggle_Comment: if !ro do ed_toggle_comment(e)
 	case .Indent:         if !ro do ed_indent_lines(e, false)
@@ -1373,4 +1459,459 @@ toolbar_click :: proc(e: ^Editor) -> bool {
 		return true
 	}
 	return clay.PointerOver(ed_cid(e, "ed_tools"))
+}
+
+// ---- breadcrumbs bar & interactive document outline popover ----
+
+ED_OUTLINE_W :: 340
+ED_OUTLINE_W_MAX :: 460
+ED_OUTLINE_ROW_H :: 26
+ED_OUTLINE_HEAD_H :: 26
+ED_OUTLINE_MAX_ROWS :: 14
+
+Ed_Outline :: struct {
+	open:     bool,
+	editor:   ^Editor,
+	selected: int, // keyboard-selected symbol index (-1 = none)
+	hovered:  int, // pointer-hovered symbol index (-1 = none)
+	scroll:   int, // first visible symbol row index
+	visible:  int, // rows drawn in the last layout
+	at:       [2]f32, // framebuffer px anchor below breadcrumbs bar
+	align_r:  bool, // anchor right-aligned to the Outline button when opened from it
+}
+
+ed_outline: Ed_Outline
+
+ed_outline_close :: proc() {
+	if !ed_outline.open do return
+	ed_outline = {selected = -1, hovered = -1}
+	app.redraw = true
+}
+
+ed_outline_close_for :: proc(e: ^Editor) {
+	if ed_outline.open && ed_outline.editor == e do ed_outline_close()
+}
+
+@(private = "file")
+editor_current_line :: proc(e: ^Editor) -> int {
+	if e == nil do return 1
+	if v := md_preview_for(e); v != nil && v.laid {
+		return max(md_line_at(v, v.scroll + px(SP_2)), 1)
+	}
+	return ed_line_of(e, e.cursor) + 1
+}
+
+@(private = "file")
+ed_outline_toggle :: proc(e: ^Editor, at: [2]f32, align_r: bool) {
+	if e == nil || e.view != .File || e.image_tab || e.refused != "" do return
+	if ed_outline.open && ed_outline.editor == e {
+		ed_outline_close()
+		return
+	}
+	syms := editor_symbols(e)
+	cur_line := editor_current_line(e)
+	enc := symbols_enclosing_index(syms, cur_line)
+	if enc < 0 && len(syms) > 0 do enc = 0
+	vis := min(len(syms), ED_OUTLINE_MAX_ROWS)
+	scroll := 0
+	if enc >= vis && vis > 0 do scroll = clamp(enc - vis / 2, 0, max(len(syms) - vis, 0))
+	ed_outline = Ed_Outline{
+		open     = true,
+		editor   = e,
+		selected = enc,
+		hovered  = -1,
+		scroll   = scroll,
+		visible  = vis,
+		at       = at,
+		align_r  = align_r,
+	}
+	app.redraw = true
+}
+
+@(private = "file")
+ed_outline_jump :: proc(e: ^Editor, sym: Document_Symbol) {
+	if e == nil do return
+	ed_goto(e, sym.line, 1)
+	if v := md_preview_for(e); v != nil {
+		v.want_line = sym.line
+	}
+	ed_outline_close()
+	app.redraw = true
+}
+
+@(private = "file")
+symbol_kind_badge :: proc(s: Document_Symbol) -> string {
+	if s.kind == .Heading && s.detail != "" do return s.detail
+	return SYMBOL_KIND_LABELS[s.kind]
+}
+
+@(private = "file")
+symbol_kind_color :: proc(k: Symbol_Kind) -> core.Rgba {
+	ec := editor_colors()
+	switch k {
+	case .Fn, .Method:                            return ec.syntax[.Function]
+	case .Struct, .Type, .Class, .Interface, .Enum: return ec.syntax[.Type]
+	case .Const:                                  return ec.syntax[.Constant]
+	case .Module:                                 return ec.syntax[.Keyword]
+	case .Heading:                                return ec.syntax[.Heading]
+	case .Key:                                    return ec.syntax[.Property]
+	}
+	return theme().text_muted
+}
+
+@(private = "file")
+breadcrumbs_display_path :: proc(e: ^Editor) -> string {
+	if e == nil || e.path == "" do return ""
+	base_dir := ""
+	if cs := core.cur(); cs != nil && cs.cwd != "" do base_dir = cs.cwd
+	if base_dir == "" do base_dir = core.fs_base_dir()
+	if base_dir != "" {
+		clean_base := strings.trim_right(base_dir, "/")
+		if strings.has_prefix(e.path, clean_base) && len(e.path) > len(clean_base) && e.path[len(clean_base)] == '/' {
+			return e.path[len(clean_base) + 1:]
+		}
+	}
+	return filepath.base(e.path)
+}
+
+// Clay: slim document breadcrumbs & Outline toggle bar below the editor toolbar.
+@(private = "file")
+breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
+	th := theme()
+	syms := editor_symbols(e)
+	cur_line := editor_current_line(e)
+	crumb_buf: [BREADCRUMBS_MAX]Document_Symbol
+	crumbs := symbols_breadcrumbs_into(syms, cur_line, crumb_buf[:])
+
+	outline_open := ed_outline.open && ed_outline.editor == e
+	out_label := len(syms) > 0 ? fmt.tprintf("Outline (%d) %s", len(syms), outline_open ? "▴" : "▾") : fmt.tprintf("Outline %s", outline_open ? "▴" : "▾")
+	out_w := text_w(out_label, FONT_UI_SMALL) + px(2 * SP_2)
+	avail := max(host_w - px(2 * TERM_PAD) - out_w - px(SP_2), f32(0))
+
+	path_lbl := breadcrumbs_display_path(e)
+	sep_w := text_w("›", FONT_UI_SMALL) + px(2 * SP_1)
+
+	if clay.UI(ed_cid(e, "ed_crumbs"))({
+		clip = {horizontal = true},
+		layout = {
+			sizing = {clay.SizingGrow({max = host_w}), clay.SizingFixed(px(EDITOR_BREADCRUMBS_H))},
+			padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0},
+			childGap = pu(SP_1),
+			childAlignment = {y = .Center},
+		},
+		backgroundColor = cc(th.bg_app),
+		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+	}) {
+		used: f32 = 0
+		if path_lbl != "" && avail > px(SP_6) {
+			max_path_w := len(crumbs) > 0 ? min(avail * 0.42, text_w(path_lbl, FONT_UI_SMALL) + px(2)) : avail
+			shown_path := strings.clone(clip(path_lbl, max_path_w, FONT_UI_SMALL), context.temp_allocator)
+			clay.TextDynamic(shown_path, txt(th.text_muted, FONT_UI_SMALL))
+			used += text_w(shown_path, FONT_UI_SMALL) + px(SP_1)
+		}
+		for c, i in crumbs {
+			room_left := avail - used - sep_w
+			if room_left < px(48) do break
+			clay.Text("›", txt(th.text_muted, FONT_UI_SMALL))
+			used += sep_w
+
+			badge := strings.clone(symbol_kind_badge(c), context.temp_allocator)
+			badge_w := text_w(badge, FONT_UI_SMALL) + px(SP_1)
+			rem := max(room_left - badge_w - px(SP_2), px(24))
+			per_crumb := i < len(crumbs) - 1 ? min(rem, px(180)) : rem
+			shown_name := strings.clone(clip(c.name, per_crumb, FONT_UI_SMALL), context.temp_allocator)
+
+			cid_crumb := ed_cid(e, "ed_crumb", u32(i))
+			hov := clay.PointerOver(cid_crumb)
+			bg := hov ? mix(th.bg_app, th.text, TINT_BUTTON_HOVER) : core.Rgba{}
+			name_col := (i == len(crumbs) - 1 || hov) ? th.text : th.text_secondary
+			if clay.UI(cid_crumb)({
+				layout = {
+					sizing = {clay.SizingFit(), clay.SizingFixed(px(EDITOR_BREADCRUMBS_H - 6))},
+					padding = {pu(SP_1), pu(SP_1), 0, 0},
+					childGap = pu(SP_1),
+					childAlignment = {y = .Center},
+				},
+				backgroundColor = cc(bg),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(badge, txt(with_alpha(symbol_kind_color(c.kind), 0.85), FONT_UI_SMALL))
+				clay.TextDynamic(shown_name, txt(name_col, FONT_UI_SMALL))
+			}
+			used += badge_w + text_w(shown_name, FONT_UI_SMALL) + px(2 * SP_1 + SP_1)
+		}
+		grow()
+		oid := ed_cid(e, "ed_outline_btn")
+		ohov := clay.PointerOver(oid)
+		obg := outline_open ? with_alpha(th.accent, 0.28) : (ohov ? mix(th.bg_app, th.text, TINT_BUTTON_HOVER) : core.Rgba{})
+		ocol := (outline_open || ohov) ? th.text : (len(syms) > 0 ? th.text_secondary : th.text_muted)
+		if clay.UI(oid)({
+			layout = {
+				sizing = {clay.SizingFit(), clay.SizingFixed(px(EDITOR_BREADCRUMBS_H - 6))},
+				padding = {pu(SP_2), pu(SP_2), 0, 0},
+				childAlignment = {y = .Center},
+			},
+			backgroundColor = cc(obg),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		}) {
+			clay.TextDynamic(out_label, txt(ocol, FONT_UI_SMALL))
+		}
+	}
+}
+
+// Click on the breadcrumbs strip or its Outline button. True if consumed.
+@(private = "file")
+breadcrumbs_click :: proc(e: ^Editor) -> bool {
+	if e == nil || e.view != .File || e.image_tab || e.refused != "" do return false
+	oid := ed_cid(e, "ed_outline_btn")
+	if clay.PointerOver(oid) {
+		at := [2]f32{0, 0}
+		if d := clay.GetElementData(oid); d.found {
+			at = {d.boundingBox.x + d.boundingBox.width, d.boundingBox.y + d.boundingBox.height + px(SP_1)}
+		}
+		ed_outline_toggle(e, at, align_r = true)
+		return true
+	}
+	for i in 0 ..< BREADCRUMBS_MAX {
+		cid_crumb := ed_cid(e, "ed_crumb", u32(i))
+		if clay.PointerOver(cid_crumb) {
+			at := [2]f32{0, 0}
+			if d := clay.GetElementData(cid_crumb); d.found {
+				at = {d.boundingBox.x, d.boundingBox.y + d.boundingBox.height + px(SP_1)}
+			}
+			ed_outline_toggle(e, at, align_r = false)
+			return true
+		}
+	}
+	return clay.PointerOver(ed_cid(e, "ed_crumbs"))
+}
+
+// Floating interactive Document Outline dropdown/popover (drawn in ui.odin above editors).
+ed_outline_layout :: proc(w, h: f32) {
+	if !ed_outline.open do return
+	e := ed_outline.editor
+	if e == nil || e != active_editor() || e.view != .File || e.image_tab || e.refused != "" {
+		ed_outline_close()
+		return
+	}
+	th := theme()
+	syms := editor_symbols(e)
+	cur_line := editor_current_line(e)
+	enclosing := symbols_enclosing_index(syms, cur_line)
+
+	max_w := max(min(px(ED_OUTLINE_W_MAX), w - px(2 * SP_2)), px(120))
+	box_w := clamp(px(ED_OUTLINE_W), min(px(260), max_w), max_w)
+	x := ed_outline.align_r ? ed_outline.at.x - box_w : ed_outline.at.x
+	x = clamp(x, px(SP_2), max(w - box_w - px(SP_2), px(SP_2)))
+	y := clamp(ed_outline.at.y, px(SP_2), max(h - px(120), px(SP_2)))
+
+	avail_h := max(h - y - px(SP_3 + 2 * PAD_OVERLAY + ED_OUTLINE_HEAD_H + SP_1), px(ED_OUTLINE_ROW_H))
+	max_rows := min(ED_OUTLINE_MAX_ROWS, max(int(avail_h / px(ED_OUTLINE_ROW_H)), 1))
+	vis := min(len(syms), max_rows)
+	ed_outline.visible = vis
+	max_scroll := max(len(syms) - vis, 0)
+	ed_outline.scroll = clamp(ed_outline.scroll, 0, max_scroll)
+	if len(syms) == 0 {
+		ed_outline.selected = -1
+	} else {
+		ed_outline.selected = clamp(ed_outline.selected, 0, len(syms) - 1)
+	}
+
+	inner_w := box_w - px(2 * PAD_OVERLAY)
+	if clay.UI(clay.ID("ed_outline"))({
+		layout = {
+			sizing = {clay.SizingFixed(box_w), clay.SizingFit()},
+			layoutDirection = .TopToBottom,
+			padding = clay.PaddingAll(pu(PAD_OVERLAY)),
+			childGap = pu(2),
+		},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
+		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+	}) {
+		overlay_shadow("ed_outline_shadow", 8)
+		// Header row
+		if clay.UI()({
+			layout = {
+				sizing = {clay.SizingGrow(), clay.SizingFixed(px(ED_OUTLINE_HEAD_H))},
+				padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0},
+				childAlignment = {y = .Center},
+			},
+		}) {
+			clay.Text("Outline", txt(th.text_secondary, FONT_UI_SMALL | FONT_BOLD))
+			grow()
+			count_lbl := len(syms) == 1 ? "1 symbol" : fmt.tprintf("%d symbols", len(syms))
+			clay.TextDynamic(count_lbl, txt(th.text_muted, FONT_UI_SMALL))
+		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
+		if len(syms) == 0 {
+			if clay.UI()({
+				layout = {
+					sizing = {clay.SizingGrow(), clay.SizingFixed(px(ED_OUTLINE_ROW_H + SP_2))},
+					padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0},
+					childAlignment = {y = .Center},
+				},
+			}) {
+				clay.Text("No symbols in this file", txt(th.text_muted, FONT_UI_SMALL))
+			}
+			return
+		}
+		for r in 0 ..< vis {
+			idx := ed_outline.scroll + r
+			sym := syms[idx]
+			rid := clay.ID("ed_out_row", u32(idx))
+			is_sel := idx == ed_outline.selected
+			is_hov := idx == ed_outline.hovered
+			is_cur := idx == enclosing
+			bg := core.Rgba{}
+			if is_sel || is_hov {
+				bg = with_alpha(th.selected, is_sel ? 0.9 : 0.55)
+			} else if is_cur {
+				bg = with_alpha(th.accent, 0.16)
+			}
+			indent_px := f32(min(sym.depth, 5)) * px(12)
+			badge := strings.clone(symbol_kind_badge(sym), context.temp_allocator)
+			line_lbl := fmt.tprintf(":%d", sym.line)
+			line_w := text_w(line_lbl, FONT_UI_SMALL)
+			badge_w := px(42)
+			name_room := max(inner_w - px(2 * PAD_ROW) - indent_px - badge_w - line_w - px(2 * SP_2), px(40))
+			shown_name := strings.clone(clip(sym.name, name_room, FONT_UI_SMALL), context.temp_allocator)
+			if clay.UI(rid)({
+				layout = {
+					sizing = {clay.SizingGrow(), clay.SizingFixed(px(ED_OUTLINE_ROW_H))},
+					padding = {u16(math.round(px(PAD_ROW) + indent_px)), pu(PAD_ROW), 0, 0},
+					childGap = pu(SP_1),
+					childAlignment = {y = .Center},
+				},
+				backgroundColor = cc(bg),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(badge_w), clay.SizingFit()}}}) {
+					clay.TextDynamic(badge, txt(with_alpha(symbol_kind_color(sym.kind), 0.9), FONT_UI_SMALL))
+				}
+				clay.TextDynamic(shown_name, txt(is_cur || is_sel ? th.text : th.text_secondary, FONT_UI_SMALL))
+				grow()
+				clay.TextDynamic(line_lbl, txt(th.text_muted, FONT_UI_SMALL))
+			}
+		}
+		if max_scroll > 0 {
+			if clay.UI()({
+				layout = {
+					sizing = {clay.SizingGrow(), clay.SizingFixed(px(20))},
+					padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0},
+					childAlignment = {y = .Center},
+				},
+			}) {
+				hint := fmt.tprintf("%d–%d of %d", ed_outline.scroll + 1, ed_outline.scroll + vis, len(syms))
+				clay.TextDynamic(hint, txt(th.text_muted, FONT_UI_SMALL))
+			}
+		}
+	}
+}
+
+@(private = "file")
+ed_outline_step :: proc(d: int) {
+	e := ed_outline.editor
+	if e == nil do return
+	syms := editor_symbols(e)
+	if len(syms) == 0 do return
+	n := len(syms)
+	if ed_outline.selected < 0 do ed_outline.selected = 0
+	else do ed_outline.selected = (ed_outline.selected + d + n) %% n
+	vis := max(ed_outline.visible, 1)
+	if ed_outline.selected < ed_outline.scroll {
+		ed_outline.scroll = ed_outline.selected
+	} else if ed_outline.selected >= ed_outline.scroll + vis {
+		ed_outline.scroll = ed_outline.selected - vis + 1
+	}
+	app.redraw = true
+}
+
+// Input while the Document Outline popover is open: consumes clicks, wheel, and navigation keys.
+ed_outline_event :: proc(ev: ^sapp.Event) -> bool {
+	if !ed_outline.open do return false
+	e := ed_outline.editor
+	if e == nil || e != active_editor() {
+		ed_outline_close()
+		return false
+	}
+	syms := editor_symbols(e)
+	#partial switch ev.type {
+	case .KEY_DOWN:
+		app.redraw = true
+		#partial switch ev.key_code {
+		case .ESCAPE:
+			ed_outline_close()
+		case .UP:
+			ed_outline_step(-1)
+		case .DOWN, .TAB:
+			ed_outline_step(1)
+		case .PAGE_UP:
+			ed_outline_step(-max(ed_outline.visible - 1, 1))
+		case .PAGE_DOWN:
+			ed_outline_step(max(ed_outline.visible - 1, 1))
+		case .HOME:
+			if len(syms) > 0 {
+				ed_outline.selected = 0
+				ed_outline.scroll = 0
+			}
+		case .END:
+			if len(syms) > 0 {
+				ed_outline.selected = len(syms) - 1
+				ed_outline.scroll = max(len(syms) - max(ed_outline.visible, 1), 0)
+			}
+		case .ENTER, .KP_ENTER:
+			if ed_outline.selected >= 0 && ed_outline.selected < len(syms) {
+				ed_outline_jump(e, syms[ed_outline.selected])
+			} else {
+				ed_outline_close()
+			}
+		}
+		return true
+	case .MOUSE_MOVE:
+		app.pointer = {ev.mouse_x, ev.mouse_y}
+		clay.SetPointerState({ev.mouse_x, ev.mouse_y}, false)
+		hov := -1
+		end_i := min(len(syms), ed_outline.scroll + ed_outline.visible)
+		for idx in ed_outline.scroll ..< end_i {
+			if clay.PointerOver(clay.ID("ed_out_row", u32(idx))) {
+				hov = idx
+				break
+			}
+		}
+		if hov != ed_outline.hovered {
+			ed_outline.hovered = hov
+			app.redraw = true
+		}
+		return true
+	case .MOUSE_SCROLL:
+		clay.SetPointerState({ev.mouse_x, ev.mouse_y}, false)
+		if clay.PointerOver(clay.ID("ed_outline")) && len(syms) > ed_outline.visible {
+			step := int(math.round(-ev.scroll_y))
+			if step == 0 && ev.scroll_y != 0 do step = ev.scroll_y > 0 ? -1 : 1
+			max_scroll := max(len(syms) - max(ed_outline.visible, 1), 0)
+			ns := clamp(ed_outline.scroll + step, 0, max_scroll)
+			if ns != ed_outline.scroll {
+				ed_outline.scroll = ns
+				app.redraw = true
+			}
+		}
+		return true
+	case .MOUSE_DOWN:
+		clay.SetPointerState({ev.mouse_x, ev.mouse_y}, false)
+		end_i := min(len(syms), ed_outline.scroll + ed_outline.visible)
+		for idx in ed_outline.scroll ..< end_i {
+			if clay.PointerOver(clay.ID("ed_out_row", u32(idx))) {
+				ed_outline_jump(e, syms[idx])
+				return true
+			}
+		}
+		if clay.PointerOver(clay.ID("ed_outline")) do return true
+		ed_outline_close()
+		return true
+	case .KEY_UP, .CHAR, .CLIPBOARD_PASTED, .MOUSE_UP:
+		return true
+	}
+	return false
 }

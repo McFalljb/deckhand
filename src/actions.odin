@@ -912,6 +912,38 @@ ACTIONS := [?]Action {
 	}, prepare = proc() {
 		if active_editor() != nil do palette_open_symbols_prepare()
 	}},
+	{id = "select_next_occurrence", label = "Select next occurrence", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		return nil, e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab
+	}, ui = proc() {
+		if e := active_editor(); e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab {
+			ed_select_next_occurrence(e)
+		}
+	}, detail = proc() -> string {return "⌘D"}},
+	{id = "select_all_occurrences", label = "Select all occurrences", keys = "⇧⌘L", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		return nil, e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab
+	}, ui = proc() {
+		if e := active_editor(); e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab {
+			ed_select_all_occurrences(e)
+		}
+	}},
+	{id = "add_cursor_above", label = "Add cursor above", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		return nil, e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab
+	}, ui = proc() {
+		if e := active_editor(); e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab {
+			ed_add_cursor_vertical(e, -1)
+		}
+	}, detail = proc() -> string {return "⌥⌘↑"}},
+	{id = "add_cursor_below", label = "Add cursor below", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		return nil, e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab
+	}, ui = proc() {
+		if e := active_editor(); e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && !e.image_tab {
+			ed_add_cursor_vertical(e, 1)
+		}
+	}, detail = proc() -> string {return "⌥⌘↓"}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {
 		e := active_editor()
 		if e == nil || md_preview_for(e) != nil do return nil, false
@@ -1159,6 +1191,9 @@ SHORTCUTS_EXTRA := [?]struct {
 	{"Terminal", "Terminal: word back, word forward", "⌥←, ⌥→"},
 	{"Terminal", "Terminal: open a link in the default browser (hold ⌘ to see it; ⇧: a browser tab)", "⌘-click, ⇧⌘-click"},
 	{"Editor", "Editor: toggle comment (⌘/ opens the shortcuts elsewhere)", "⌘/"},
+	{"Editor", "Editor: select next occurrence (⌘D splits panes elsewhere)", "⌘D"},
+	{"Editor", "Editor: add cursor above, below (⌥⌘↑, ⌥⌘↓ switch sessions elsewhere)", "⌥⌘↑, ⌥⌘↓"},
+	{"Editor", "Editor: add or remove cursor at click", "⌥-click"},
 	{"Editor", "Editor: go to line (as ⌘L)", "⌃G"},
 	{"Editor", "Editor: indent, outdent", "⌘], ⌘["},
 	{"Editor", "Editor: start, end of the file", "⌘↑, ⌘↓"},

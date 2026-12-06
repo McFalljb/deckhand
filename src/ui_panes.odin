@@ -263,8 +263,10 @@ pane_key :: proc(e: ^sapp.Event) -> bool {
 	id := ""
 	#partial switch e.key_code {
 	case .D:
-		if m == CMD do id = "split_right"
-		else if m == CMD | SH do id = "split_down"
+		if m == CMD {
+			if editor_takes_cmd_d() do return false // focused editable code editor: select next occurrence
+			id = "split_right"
+		} else if m == CMD | SH do id = "split_down"
 	case .W:
 		if m == CMD | SH do id = "close_pane"
 	case .ENTER, .KP_ENTER:

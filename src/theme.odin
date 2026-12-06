@@ -473,6 +473,7 @@ EDITOR_DIFF_W :: 3 // git change bar in the gutter
 EDITOR_TAB_WIDTH :: 4 // columns per tab stop when showing tabs
 EDITOR_BAR_H :: 36 // find / replace / go-to bar and the changed-on-disk banner
 EDITOR_TOOLBAR_H :: 34 // the editor's own buttons (Save, Undo, Find…) above its text
+EDITOR_BREADCRUMBS_H :: 26 // slim breadcrumbs & outline bar below the editor toolbar
 EDITOR_FIELD_W :: 280 // find and replace fields
 EDITOR_SCROLL_MARGIN :: 3 // lines kept visible above/below the cursor
 EDITOR_UNDO_BURST :: 1000 * time.Millisecond // typing within this joins one undo step

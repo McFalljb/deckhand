@@ -127,6 +127,7 @@ Job_Sheet_UI :: struct {
 	choices:      [dynamic]Sheet_Owner, // owner options for Menu_Job_Owner
 	caret_shown:  string, // the focused field's text as laid out this frame (temp allocator; "" = none)
 	caret_at:     int, // the caret's byte offset in caret_shown
+	save_op:      Client_Async, // in-flight separate-core Job_Save (double-submit guard & error recovery)
 }
 Sheet_Owner :: struct {
 	label, value, folder: string, // heap
@@ -254,14 +255,26 @@ job_sheet_close_menus :: proc() {
 	}
 }
 
+// Non-blocking focus take/release on separate core (avoids 250ms self-deadlock while core awaits
+// window_requests replies); synchronous in-process so existing unit tests see state.focus_widget at once.
+@(private = "file")
+job_sheet_focus :: proc(cmd: core.Command) {
+	if client.attached && client.sock != nil {
+		client_internal(cmd)
+		return
+	}
+	client_call(cmd, .Internal)
+}
+
 // The job_sheet command (commands.odin): open (new or edit) or close.
 job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result, bool) {
 	u := &job_sheet
 	if !c.open {
 		if !job_sheet_open() do return {ok = true}, false
 		job_sheet_close_menus()
+		client_async_drop(&u.save_op)
 		u.open = false
-		client_call(core.Focus_Release{widget = "job_sheet"}, .Internal)
+		job_sheet_focus(core.Focus_Release{widget = "job_sheet"})
 		return {ok = true}, true
 	}
 	if core.harness_run_holds_sheet() do return core.fail("an install is running on the setup sheet: wait for it, or ⌃C in its terminal"), false
@@ -269,6 +282,7 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 	if job_sheet_open() do return core.fail("the job sheet is open (save or cancel it first)"), false
 	if core.folder_of(.Jobs) == "" do return core.fail("no main folder (Set up Deckhand…, in the Jobs tab)"), false
 	core.pi_models_refresh()
+	client_async_drop(&u.save_op)
 	set_s(&u.err, "")
 	set_s(&u.path, "")
 	set_s(&u.orig, "")
@@ -293,7 +307,7 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 	set_s(&u.start, sheet_now_text())
 	u.discard, u.stale, u.reload_armed, u.open_armed = false, false, false, false
 	u.open = true
-	client_call(core.Focus_Take{widget = "job_sheet"}, .Internal)
+	job_sheet_focus(core.Focus_Take{widget = "job_sheet"})
 	app.redraw = true
 	return {ok = true}, true
 }
@@ -348,6 +362,7 @@ sheet_reload :: proc() {
 // job's row open; or why not (the note changed on disk: Reload shows; the fields stay).
 job_sheet_saved :: proc(path, err: string) -> bool {
 	if !job_sheet_open() do return false
+	client_async_drop(&job_sheet.save_op)
 	if err == core.JOB_NOTE_STALE {
 		job_sheet.stale = true
 		set_s(&job_sheet.err, "")
@@ -359,7 +374,7 @@ job_sheet_saved :: proc(path, err: string) -> bool {
 	}
 	job_sheet_close_menus()
 	job_sheet.open = false
-	client_call(core.Focus_Release{widget = "job_sheet"}, .Internal)
+	job_sheet_focus(core.Focus_Release{widget = "job_sheet"})
 	if data, rerr := os.read_entire_file(path, context.temp_allocator); rerr == nil {
 		if vals, _, ok := core.note_front_values(string(data)); ok do jobs_ui_set(vals["id"], false)
 	}
@@ -370,6 +385,7 @@ job_sheet_saved :: proc(path, err: string) -> bool {
 @(private = "file")
 sheet_save :: proc() {
 	u := &job_sheet
+	if u.save_op.active do return // double-submit guard while in flight on separate core
 	text, err := job_sheet_note()
 	if err != "" {
 		set_s(&u.err, err)
@@ -379,7 +395,40 @@ sheet_save :: proc() {
 	// main thread) when the file changed since: job_sheet_saved
 	based_on := u.path != "" ? core.job_note_hash(u.orig) : ""
 	set_s(&u.err, "")
+	if client.attached && client.sock != nil {
+		_, _, aerr := client_async_start(&u.save_op, core.Job_Save{path = u.path, text = text, based_on = based_on})
+		if aerr != "" {
+			set_s(&u.err, aerr)
+			toast_show(aerr, true)
+		}
+		app.redraw = true
+		return
+	}
 	ui_do(core.Job_Save{path = u.path, text = text, based_on = based_on})
+}
+
+// Polls an in-flight separate-core Job_Save (called each frame via ui_async_tick).
+job_sheet_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	status, r := client_async_poll(&job_sheet.save_op, timeout)
+	if status == .Idle || status == .Pending do return false
+	#partial switch status {
+	case .Done:
+		if !r.ok && job_sheet_open() && !job_sheet.stale && job_sheet.err == "" {
+			set_s(&job_sheet.err, r.error != "" ? r.error : "Could not save job")
+		}
+	case .Lost:
+		if job_sheet_open() do set_s(&job_sheet.err, LOST_NOTE)
+		toast_show(LOST_NOTE, true)
+	case .Timed_Out:
+		msg := "Timed out waiting for Deckhand's background core"
+		if job_sheet_open() do set_s(&job_sheet.err, msg)
+		toast_show(msg, true)
+	}
+	return true
+}
+
+job_sheet_async_clear :: proc(abandon := false) {
+	client_async_drop(&job_sheet.save_op, abandon = abandon)
 }
 
 // The note as the sheet shows it now (the form's, leniently; or the text).

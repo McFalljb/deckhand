@@ -34,6 +34,7 @@ package main
 // put on one line and quoted (annot_pick_what), so it reads as a name in the block pi gets,
 // never as a line of its own (comments_block).
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core"
@@ -277,19 +278,64 @@ annot_pick_free :: proc(p: ^Annot_Pick) {
 	free(p)
 }
 
+@(private = "file")
+Annot_Add_Op :: struct {
+	async:    Client_Async,
+	tab_id:   u64,
+	kind:     Annot_Kind,
+	seq:      int,
+	selector: string, // heap
+	url:      string, // heap (already without fragment)
+	doc:      [4]f32,
+	crop:     string, // heap (removed on error reply)
+}
+
+@(private = "file")
+annot_add_ops: [dynamic]Annot_Add_Op
+
+@(private = "file")
+annot_add_op_free :: proc(op: ^Annot_Add_Op, abandon := true) {
+	heap := runtime.heap_allocator()
+	client_async_drop(&op.async, abandon = abandon)
+	delete(op.selector, heap)
+	delete(op.url, heap)
+	delete(op.crop, heap)
+	op.selector, op.url, op.crop = "", "", ""
+}
+
 // The new-comment bar's Add for a pick (ui_comments.odin): the comment for the tab's session's pi
 // with the crop taken at the pick (the comment owns its file now, or it is removed on a refusal),
-// and its marker.
+// and its marker. On a separate core, dispatches asynchronously via Client_Async and registers the
+// marker (or cleans up the crop & toasts) when the reply arrives in annot_async_tick.
 annot_pick_add :: proc(tab_id: u64, p: ^Annot_Pick, text, crop: string) -> (id: u64, err: string) {
-	r := client_call(core.Comment_Add{source = .Browser, tab_id = tab_id, what = annot_pick_what(p), text = text, crop = crop}, .Internal)
+	doc := [4]f32{p.box.x + p.scroll.x, p.box.y + p.scroll.y, p.box[2], p.box[3]}
+	a: Client_Async
+	r, ready, aerr := client_async_start(&a, core.Comment_Add{source = .Browser, tab_id = tab_id, what = annot_pick_what(p), text = text, crop = crop}, now = true, kind = .Internal)
+	if aerr != "" {
+		if crop != "" do os.remove(crop)
+		toast_show(aerr, true)
+		return 0, aerr
+	}
+	if !ready {
+		heap := runtime.heap_allocator()
+		if annot_add_ops == nil do annot_add_ops = make([dynamic]Annot_Add_Op, 0, 2, heap)
+		append(&annot_add_ops, Annot_Add_Op{
+			async    = a,
+			tab_id   = tab_id,
+			kind     = p.kind,
+			seq      = p.seq,
+			selector = p.selector != "" ? strings.clone(p.selector, heap) : "",
+			url      = strings.clone(annot_url_key(p.url), heap),
+			doc      = doc,
+			crop     = crop != "" ? strings.clone(crop, heap) : "",
+		})
+		return 0, ""
+	}
 	if !r.ok {
 		if crop != "" do os.remove(crop)
 		return 0, r.error
 	}
-	// a separate core that did not answer in time: the comment comes (or not) in the state; no
-	// marker, it would be filed under id 0 (the crop is the command's now)
 	if r.pending do return 0, ""
-	doc := [4]f32{p.box.x + p.scroll.x, p.box.y + p.scroll.y, p.box[2], p.box[3]}
 	annot_markers[r.created_id] = {
 		tab_id   = tab_id,
 		kind     = p.kind,
@@ -301,6 +347,58 @@ annot_pick_add :: proc(tab_id: u64, p: ^Annot_Pick, text, crop: string) -> (id: 
 	}
 	app.redraw = true
 	return r.created_id, ""
+}
+
+// Polls in-flight separate-core Comment_Add calls (called each frame via ui_async_tick).
+annot_async_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	if len(annot_add_ops) == 0 do return false
+	changed := false
+	i := 0
+	for i < len(annot_add_ops) {
+		status, r := client_async_poll(&annot_add_ops[i].async, timeout)
+		if status == .Pending {
+			i += 1
+			continue
+		}
+		op := annot_add_ops[i]
+		selector_t := strings.clone(op.selector, context.temp_allocator)
+		url_t := strings.clone(op.url, context.temp_allocator)
+		crop_t := strings.clone(op.crop, context.temp_allocator)
+		annot_add_op_free(&annot_add_ops[i], abandon = false)
+		ordered_remove(&annot_add_ops, i)
+		changed = true
+		switch status {
+		case .Done:
+			if !r.ok {
+				if crop_t != "" do os.remove(crop_t)
+				toast_show(r.error != "" ? r.error : "Could not add comment", true)
+			} else if r.created_id != 0 {
+				if old, had := annot_markers[r.created_id]; had do marker_free(old)
+				annot_markers[r.created_id] = {
+					tab_id   = op.tab_id,
+					kind     = op.kind,
+					seq      = op.seq,
+					selector = strings.clone(selector_t),
+					url      = strings.clone(url_t),
+					doc      = op.doc,
+					found    = true,
+				}
+				app.redraw = true
+			}
+		case .Lost:
+			toast_show(LOST_NOTE, true)
+		case .Timed_Out:
+			toast_show("Timed out waiting for Deckhand's background core", true)
+		case .Idle, .Pending:
+		}
+	}
+	return changed
+}
+
+annot_async_clear :: proc(abandon := false) {
+	for &op in annot_add_ops do annot_add_op_free(&op, abandon = abandon)
+	delete(annot_add_ops)
+	annot_add_ops = {}
 }
 
 @(private = "file")

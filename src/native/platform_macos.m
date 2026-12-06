@@ -858,6 +858,35 @@ static void replace(Class cls, SEL sel, IMP imp, IMP* orig) {
 // The left mouse button is down right now (a drag whose mouseUp: we missed).
 int dh_mac_left_button_down(void) { return ([NSEvent pressedMouseButtons] & 1) != 0; }
 
+// ---- scroll wheel precision & momentum (src/scroll.odin, src/platform_darwin.odin) ----
+//
+// sokol multiplies precise trackpad deltas by 0.1 and drops hasPreciseScrollingDeltas, phase and
+// momentumPhase. Called on the main thread during sokol's MOUSE_SCROLL callback, while AppKit's
+// currentEvent is the live NSEventTypeScrollWheel: zero swizzling, vendor files untouched.
+// Non-scroll or synthetic events safely return valid = 0.
+
+typedef struct {
+    int valid;
+    int precise;
+    float delta_x;
+    float delta_y;
+    uint32_t phase;
+    uint32_t momentum_phase;
+} dh_mac_scroll_info;
+
+void dh_mac_scroll_info_get(dh_mac_scroll_info* out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    NSEvent* e = NSApp ? NSApp.currentEvent : nil;
+    if (!e || e.type != NSEventTypeScrollWheel) return;
+    out->valid = 1;
+    out->precise = e.hasPreciseScrollingDeltas ? 1 : 0;
+    out->delta_x = (float)e.scrollingDeltaX;
+    out->delta_y = (float)e.scrollingDeltaY;
+    out->phase = (uint32_t)e.phase;
+    out->momentum_phase = (uint32_t)e.momentumPhase;
+}
+
 // ---- the clipboard's change count (browser_act.odin: a page changing it during an agent's
 // input is told to the user; nothing of its contents is read) ----
 

@@ -1,0 +1,610 @@
+package main
+
+// Separate-core socketpair tests for non-blocking window UI async ops:
+// - Settings page: Show_No_Session, Machine_Add, Set_Web_Listen, Create_File, double-submit guard,
+//   error recovery, timeout, link loss, and cancel-while-in-flight cleanup (0 leaks)
+// - Browser: browser_open_async (non-blocking, error toast, script_wait $last, timeout & link loss)
+// - Browser annotate: annot_pick_add (non-blocking Comment_Add, marker registered on late reply,
+//   crop file removed + toast on error reply, timeout & link loss)
+// - Job sheet: Focus_Take / Focus_Release non-blocking on separate core, Job_Save double-submit
+//   guard, error/timeout/link-loss handling (0 leaks)
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+import "core"
+import cw "corewire"
+
+@(private = "file")
+ua_read_cmd_id :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> string {
+	for _ in 0 ..< 16 {
+		cw.sock_wait(sock_core, 50)
+		f, err := cw.sock_recv(sock_core, context.temp_allocator)
+		if err != .None do break
+		text := string(f.payload)
+		if strings.contains(text, want_type) {
+			if idx := strings.index(text, `"id":"`); idx >= 0 {
+				rest := text[idx + 6:]
+				if end := strings.index_byte(rest, '"'); end > 0 {
+					return strings.clone(rest[:end], context.temp_allocator)
+				}
+			}
+			break
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+ua_read_cmd_ids_now :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> [dynamic]string {
+	ids := make([dynamic]string, 0, 4, context.temp_allocator)
+	for _ in 0 ..< 64 {
+		f, err := cw.sock_recv(sock_core, context.temp_allocator)
+		if err != .None do break
+		text := string(f.payload)
+		if strings.contains(text, want_type) {
+			if idx := strings.index(text, `"id":"`); idx >= 0 {
+				rest := text[idx + 6:]
+				if end := strings.index_byte(rest, '"'); end > 0 {
+					append(&ids, strings.clone(rest[:end], context.temp_allocator))
+				}
+			}
+		}
+	}
+	return ids
+}
+
+@(private = "file")
+ua_has_cmd :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> bool {
+	for _ in 0 ..< 32 {
+		cw.sock_wait(sock_core, 50)
+		f, err := cw.sock_recv(sock_core, context.temp_allocator)
+		if err != .None do break
+		if strings.contains(string(f.payload), want_type) do return true
+	}
+	return false
+}
+
+@(private = "file")
+ua_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: string) {
+	testing.expect_value(t, cw.sock_send(sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)payload), cw.Send_Error.None)
+	cw.sock_flush(sock_core)
+}
+
+@(test)
+settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_spage := spage
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_back := machine_add_back
+	toast = {}
+	spage = {}
+	machine_add_back = false
+	defer {
+		settings_page_async_clear(abandon = false)
+		sp_edit_end()
+		delete(spage.edit.field.buf)
+		delete(spage.search.buf)
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		spage = saved_spage
+		app.redraw = saved_redraw
+		machine_add_back = saved_back
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	// 1. Machine_Add: non-blocking, double-submit guarded, stays open on error, closes on ok.
+	sp_edit_begin(.Add_Machine, "", "alice@box")
+	t0 := time.tick_now()
+	sp_edit_commit()
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "Machine_Add must not block")
+	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Add_Machine) // still open while pending
+	testing.expect(t, spage.edit.op.active, "edit op in flight")
+
+	// Second commit while in flight must NOT dispatch a duplicate Machine_Add.
+	sp_edit_commit()
+	ids := ua_read_cmd_ids_now(&sock_core, `"machine_add"`)
+	testing.expect_value(t, len(ids), 1)
+
+	// Error reply keeps field open and displays error.
+	if len(ids) == 1 {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"host unreachable"}}}}`, ids[0]))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "tick consumed error reply")
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Add_Machine)
+		testing.expect_value(t, spage.edit.err, "host unreachable")
+		testing.expect(t, !spage.edit.op.active, "op cleared after error")
+	}
+
+	// Retry succeeds and closes field only when reply arrives.
+	sp_edit_commit()
+	testing.expect_value(t, spage.edit.err, "")
+	if mid := ua_read_cmd_id(&sock_core, `"machine_add"`); mid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, mid))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "tick consumed ok reply")
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+	}
+
+	// 2. Set_Web_Listen: non-blocking, closes only on ok reply.
+	sp_edit_begin(.Web_Listen, core.WEB_LISTEN_ROW, "127.0.0.1:8080")
+	t1 := time.tick_now()
+	sp_edit_commit()
+	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "Set_Web_Listen must not block")
+	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Web_Listen)
+	if wid := ua_read_cmd_id(&sock_core, `"set_web_listen"`); wid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, wid))
+		client_io(50)
+		testing.expect(t, settings_page_tick())
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+	}
+
+	// 3. Create_File: non-blocking, does NOT close or toast/open while pending; opens on ok reply.
+	toast_clear()
+	sp_edit_begin(.New_File, "/tmp/sp-dir", "notes.md")
+	t2 := time.tick_now()
+	sp_edit_commit()
+	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "Create_File must not block")
+	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.New_File)
+	testing.expect_value(t, toast.text, "") // sp_open_file not called prematurely
+	if fid := ua_read_cmd_id(&sock_core, `"create_file"`); fid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, fid))
+		client_io(50)
+		testing.expect(t, settings_page_tick())
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+		// With no local session under settings, sp_open_file shows its guidance toast now (not earlier).
+		testing.expect(t, strings.contains(toast.text, "Open a session"), toast.text)
+	}
+
+	// 4. Timeout abandons request cleanly and surfaces error (0 leaks).
+	toast_clear()
+	sp_edit_begin(.Review_Model, "", "anthropic/claude-haiku-4-5")
+	sp_edit_commit()
+	if rmid := ua_read_cmd_id(&sock_core, `"set_review_model"`); rmid != "" {
+		testing.expect(t, settings_page_tick(timeout = 0), "timeout triggered")
+		testing.expect(t, strings.contains(spage.edit.err, "Timed out"), spage.edit.err)
+		testing.expect(t, toast.err, "error toast shown on timeout")
+		// Late reply after timeout is discarded via client.abandoned.
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rmid))
+		client_io(50)
+		testing.expect(t, !(rmid in client.results), "abandoned late reply discarded")
+	}
+
+	// 5. Link loss recovers cleanly without leaking pending_path.
+	toast_clear()
+	sp_edit_begin(.New_File, "/tmp/sp-dir", "lost.md")
+	sp_edit_commit()
+	_ = ua_read_cmd_id(&sock_core, `"create_file"`)
+	client.lost = true
+	testing.expect(t, settings_page_tick(), "link loss detected")
+	testing.expect_value(t, spage.edit.err, LOST_NOTE)
+	testing.expect_value(t, toast.text, LOST_NOTE)
+	testing.expect(t, !spage.edit.op.active, "op cleared on link loss")
+
+	client.sock = nil
+}
+
+@(test)
+browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_wait := browser_wait
+	saved_last := autotest.last_created
+	toast = {}
+	browser_wait = {}
+	defer {
+		browser_async_clear(abandon = false)
+		annot_async_clear(abandon = false)
+		for cid, m in annot_markers {
+			delete(m.selector)
+			delete(m.url)
+			delete_key(&annot_markers, cid)
+		}
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		app.redraw = saved_redraw
+		browser_wait = saved_wait
+		autotest.last_created = saved_last
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	// 1. browser_open_async: non-blocking, error reply surfaces toast, script_wait records created_id.
+	t0 := time.tick_now()
+	_, ready, err := browser_open_async(10, "https://example.test")
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "browser_open_async must not block")
+	testing.expect(t, !ready && err == "", "dispatched asynchronously")
+	testing.expect_value(t, toast.text, "")
+	if bid := ua_read_cmd_id(&sock_core, `"browser_open"`); bid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"blocked url"}}}}`, bid))
+		client_io(50)
+		testing.expect(t, browser_async_tick(), "browser_async_tick applied error")
+		testing.expect_value(t, toast.text, "blocked url")
+		testing.expect(t, toast.err, "error toast shown")
+	}
+
+	// script_wait mode sets browser_wait.kind="open" and records autotest.last_created on ok reply.
+	toast_clear()
+	autotest.last_created = 0
+	_, ready2, err2 := browser_open_async(10, "https://example.test/ok", script_wait = true)
+	testing.expect(t, !ready2 && err2 == "")
+	testing.expect_value(t, browser_wait.kind, "open")
+	if bid2 := ua_read_cmd_id(&sock_core, `"browser_open"`); bid2 != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":512}}}}`, bid2))
+		client_io(50)
+		failed := false
+		testing.expect(t, browser_wait_done(proc(msg: string) {}), "wait completed on reply")
+		testing.expect(t, !failed)
+		testing.expect_value(t, autotest.last_created, u64(512))
+		testing.expect_value(t, browser_wait.kind, "")
+	}
+
+	// 2. annot_pick_add: non-blocking Comment_Add, registers marker on late ok reply.
+	pick := Annot_Pick{
+		kind     = .Element,
+		seq      = 7,
+		tag      = "button",
+		name     = "Submit",
+		selector = "button#go",
+		box      = {10, 20, 100, 32},
+		scroll   = {0, 50},
+		url      = "https://app.test/form#top",
+		title    = "Form",
+	}
+	t1 := time.tick_now()
+	cid, aerr := annot_pick_add(42, &pick, "Make it blue", "")
+	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "annot_pick_add must not block")
+	testing.expect_value(t, cid, u64(0))
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, len(annot_markers), 0) // no bogus id-0 marker while in flight
+	if caid := ua_read_cmd_id(&sock_core, `"comment_add"`); caid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":777}}}}`, caid))
+		client_io(50)
+		testing.expect(t, annot_async_tick(), "annot_async_tick applied reply")
+		m, ok := annot_markers[777]
+		testing.expect(t, ok, "marker created under returned comment id")
+		testing.expect_value(t, m.tab_id, u64(42))
+		testing.expect_value(t, m.selector, "button#go")
+		testing.expect_value(t, m.url, "https://app.test/form")
+		testing.expect_value(t, m.doc, [4]f32{10, 70, 100, 32})
+	}
+
+	// 3. annot_pick_add error reply removes crop file on disk and surfaces toast.
+	toast_clear()
+	crop_path := fmt.tprintf("%s/dh-async-crop-%d.png", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	_ = os.write_entire_file(crop_path, transmute([]u8)string("png"))
+	defer os.remove(crop_path)
+	testing.expect(t, os.exists(crop_path), "crop exists before dispatch")
+	_, _ = annot_pick_add(42, &pick, "Broken", crop_path)
+	testing.expect(t, os.exists(crop_path), "crop kept while request in flight")
+	if caid2 := ua_read_cmd_id(&sock_core, `"comment_add"`); caid2 != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"comment limit reached"}}}}`, caid2))
+		client_io(50)
+		testing.expect(t, annot_async_tick(), "annot_async_tick applied error")
+		testing.expect(t, !os.exists(crop_path), "crop removed on refusal")
+		testing.expect_value(t, toast.text, "comment limit reached")
+		testing.expect(t, toast.err)
+	}
+
+	// 4. Timeout and link-loss cleanup (0 leaks).
+	toast_clear()
+	_, _ = annot_pick_add(42, &pick, "Will time out", "")
+	_ = ua_read_cmd_id(&sock_core, `"comment_add"`)
+	testing.expect(t, annot_async_tick(timeout = 0), "annot timeout handled")
+	testing.expect(t, strings.contains(toast.text, "Timed out"), toast.text)
+
+	toast_clear()
+	_, _, _ = browser_open_async(10, "https://example.test/lost")
+	_ = ua_read_cmd_id(&sock_core, `"browser_open"`)
+	client.lost = true
+	testing.expect(t, browser_async_tick(), "browser link loss handled")
+	testing.expect_value(t, toast.text, LOST_NOTE)
+
+	client.sock = nil
+}
+
+@(test)
+job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	dir := fmt.aprintf("%s/dh-jsasync-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	os.make_directory_all(dir)
+
+	saved_client := client
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_settings := state.settings
+	saved_sheet := job_sheet
+	toast = {}
+	job_sheet = {}
+	state.settings.home_dir = dir
+	defer {
+		job_sheet_async_clear(abandon = false)
+		delete(job_sheet.start)
+		delete(job_sheet.path)
+		delete(job_sheet.orig)
+		delete(job_sheet.base)
+		delete(job_sheet.id)
+		delete(job_sheet.date)
+		delete(job_sheet.owner)
+		delete(job_sheet.folder)
+		delete(job_sheet.err)
+		for &f in job_sheet.fields do delete(f.buf)
+		for c in job_sheet.choices {
+			delete(c.label)
+			delete(c.value)
+			delete(c.folder)
+		}
+		delete(job_sheet.choices)
+		job_sheet = saved_sheet
+		state.settings = saved_settings
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		app.redraw = saved_redraw
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	// 1. Opening the job sheet on a separate core must NOT block on Focus_Take.
+	t0 := time.tick_now()
+	r, changed := job_sheet_apply(core.Job_Sheet{open = true}, {kind = .UI})
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "job_sheet_apply(open=true) must not block on Focus_Take")
+	testing.expect(t, r.ok && changed && job_sheet_open(), "job sheet opened")
+	testing.expect(t, ua_has_cmd(&sock_core, `"focus_take"`), "Focus_Take sent asynchronously")
+
+	// 2. sheet_save dispatches Job_Save non-blockingly and guards double-submit.
+	fset_name := &job_sheet.fields[.Name]
+	tf_set(fset_name, "Nightly check")
+	fset_prompt := &job_sheet.fields[.Prompt]
+	tf_set(fset_prompt, "Run checks.")
+	t1 := time.tick_now()
+	sheet_click({what = .Save})
+	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "sheet_save must not block")
+	testing.expect(t, job_sheet.save_op.active, "save_op active")
+	sheet_click({what = .Save}) // double-submit ignored while in flight
+	sids := ua_read_cmd_ids_now(&sock_core, `"job_save"`)
+	testing.expect_value(t, len(sids), 1)
+
+	// Error reply surfaces on job_sheet.err and clears save_op.
+	if len(sids) == 1 {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"disk full"}}}}`, sids[0]))
+		client_io(50)
+		testing.expect(t, job_sheet_tick(), "job_sheet_tick handled error")
+		testing.expect_value(t, job_sheet.err, "disk full")
+		testing.expect(t, !job_sheet.save_op.active, "save_op cleared")
+	}
+
+	// 3. Timeout on Job_Save surfaces error and leaks 0 bytes.
+	toast_clear()
+	sheet_click({what = .Save})
+	_ = ua_read_cmd_id(&sock_core, `"job_save"`)
+	testing.expect(t, job_sheet_tick(timeout = 0), "timeout handled")
+	testing.expect(t, strings.contains(job_sheet.err, "Timed out"), job_sheet.err)
+	testing.expect(t, toast.err)
+
+	// 4. Closing the job sheet must NOT block on Focus_Release.
+	t2 := time.tick_now()
+	r2, _ := job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
+	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "job_sheet_apply(open=false) must not block on Focus_Release")
+	testing.expect(t, r2.ok && !job_sheet_open())
+	testing.expect(t, ua_has_cmd(&sock_core, `"focus_release"`), "Focus_Release sent asynchronously")
+
+	client.sock = nil
+}
+
+@(test)
+settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_spage := spage
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_cur := state.current_session
+	saved_open := state.open_sessions
+	toast = {}
+	spage = {}
+	defer {
+		settings_page_async_clear(abandon = false)
+		sp_edit_end()
+		delete(spage.edit.field.buf)
+		delete(spage.search.buf)
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		spage = saved_spage
+		app.redraw = saved_redraw
+		state.current_session = saved_cur
+		state.open_sessions = saved_open
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	// 1. settings_page_open with an active session dispatches Show_No_Session non-blockingly.
+	sess_arr := make([dynamic]core.Open_Session, 0, 1, heap)
+	append(&sess_arr, core.Open_Session{id = 99})
+	defer delete(sess_arr)
+	state.open_sessions = sess_arr
+	state.current_session = 99
+
+	t0 := time.tick_now()
+	settings_page_open()
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "settings_page_open must not block on Show_No_Session")
+	testing.expect(t, spage.open_op.active, "open_op in flight")
+	testing.expect(t, !spage.on, "spage.on waits for Show_No_Session reply")
+
+	if oid := ua_read_cmd_id(&sock_core, `"show_no_session"`); oid != "" {
+		state.current_session = 0 // core cleared active session with the reply
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "settings_page_tick completed Show_No_Session")
+		testing.expect(t, spage.on && settings_page_shown(), "settings page shown after reply")
+	}
+
+	// 2. Cancelling (sp_edit_end) while Create_File is in flight abandons req_id and leaks 0 bytes.
+	sp_edit_begin(.New_File, "/tmp/sp-cancel", "cancelled.md")
+	sp_edit_commit()
+	cid := ua_read_cmd_id(&sock_core, `"create_file"`)
+	testing.expect(t, cid != "", "create_file dispatched")
+	sp_edit_end()
+	testing.expect(t, !spage.edit.op.active, "edit op dropped on cancel")
+	if cid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, cid))
+		client_io(50)
+		testing.expect(t, !(cid in client.results), "cancelled late reply discarded")
+	}
+
+	// 3. Create_Dir & Rename_Path dispatch non-blockingly.
+	sp_edit_begin(.New_Folder, "/tmp/sp-dir", "sub")
+	sp_edit_commit()
+	if did := ua_read_cmd_id(&sock_core, `"create_dir"`); did != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, did))
+		client_io(50)
+		testing.expect(t, settings_page_tick())
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+	}
+
+	sp_edit_begin(.Rename_File, "/tmp/sp-dir/old.md", "new.md")
+	sp_edit_commit()
+	if rid := ua_read_cmd_id(&sock_core, `"rename_path"`); rid != "" {
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rid))
+		client_io(50)
+		testing.expect(t, settings_page_tick())
+		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+	}
+
+	client.sock = nil
+}

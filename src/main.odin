@@ -560,6 +560,7 @@ frame :: proc "c" () {
 	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
 	if project_search_tick() do app.redraw = true // background project search results arrived (project_search.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
+	if ui_async_tick() do app.redraw = true // non-blocking settings, browser, annotate and job-sheet replies (client_async.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
 	dh_cef_pump_due() // CEF's pump when its timer is overdue (cef_macos.m)
@@ -728,6 +729,8 @@ event_os :: proc "c" (e: ^sapp.Event) {
 event :: proc(e: ^sapp.Event) {
 	client.busy += 1 // as in frame(): no release mid-event (client_on_drain)
 	defer client.busy -= 1
+	if e.type == .MOUSE_SCROLL do scroll_info_begin()
+	defer if e.type == .MOUSE_SCROLL do scroll_info_end()
 	client_before_event() // the replica holds what timers did since the last frame (client.odin)
 	defer client_drain()
 	// the press's pane lets go (ui_panes.odin); leaving the window keeps it (the release may come back)
@@ -1697,6 +1700,7 @@ utf8_string :: proc(r: rune) -> string {
 cleanup :: proc "c" () {
 	context = core.app_context
 	if client_separate() { // the core's things are the core process's
+		ui_async_shutdown()
 		project_search_shutdown()
 		editor_symbols_clear()
 		cw.sock_flush(client.sock)
@@ -1724,6 +1728,7 @@ cleanup :: proc "c" () {
 	app_shutdown() // app tabs' processes (app_tab.odin)
 	core.comments_shutdown() // this run's crops (comments.odin)
 	comments_draft_shutdown() // and the comment bar's (ui_comments.odin)
+	ui_async_shutdown() // pending window async ops (client_async.odin)
 	project_search_shutdown() // background search worker & heap results (project_search.odin)
 	editor_symbols_clear() // cached document symbols (editor_symbols.odin)
 	sgl.shutdown()

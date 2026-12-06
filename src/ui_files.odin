@@ -607,6 +607,8 @@ FILES_EDGE_SPEED :: 600
 // and only once the pointer has stayed at the edge this long
 FILES_EDGE_DELAY :: 300 * time.Millisecond
 
+files_drag_active :: proc() -> bool {return fu.press || fu.dragging}
+
 // Every event while a Files drag is on, first in event() (main.odin), before the global
 // shortcuts: keys, a paste and files dropped from Finder go nowhere (Esc cancels the drag), so
 // none acts mid-drag or reaches a terminal; the window losing focus ends it. The pointer's

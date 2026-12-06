@@ -404,3 +404,83 @@ files_drops_queue_never_sticks :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(toast.text, "a.txt"), toast.text)
 	}
 }
+
+// Finder drops (sidebar_drop) and Files-tree drags onto Atlas's Chat terminal paste the
+// shell-quoted path into Atlas's home tab; non-Chat Atlas tabs (Inbox, open file tabs) and
+// overlays never leak drops into Atlas or the hidden project session.
+@(test)
+files_drop_into_atlas_chat_and_not_other_tabs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	when !core.TEST_HOOKS do return
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		atlas_page.tab = .Chat
+		core.after_command_check = nil
+		pk_reset()
+	}
+	dir := fx_setup("atlasdrop")
+	defer os.remove_all(dir)
+	ap := fx_write(dir, "a.txt")
+	sp := fx_write(dir, "my notes.md")
+
+	// Add an in-memory Atlas home session (tab 199, Pi_Tab, running) with a view.
+	ht := pk_tab(199)
+	ht.kind = core.Pi_Tab{}
+	ht.status = .Running
+	pk_session(190, "Atlas", ht)
+	for &s in state.open_sessions do if s.id == 190 do s.home = true
+	state.home = 190
+	_ = pk_view(199, 80, 24)
+
+	state.home_open = true
+	atlas_page.tab = .Chat
+	fx_lay()
+	ax, ay, aw, ah, ok := atlas_term_rect()
+	if !testing.expect(t, ok && aw > 50 && ah > 50, "Atlas Chat terminal laid out") do return
+	cx, cy := ax + aw / 2, ay + ah / 2
+
+	// 1. Finder drop onto Atlas Chat pastes shell-quoted paths into Atlas (tab 199), not project tab 101.
+	clear(&fx_sent)
+	sidebar_drop({ap, sp}, cx, cy)
+	testing.expectf(t, len(fx_sent) == 1 && fx_sent[0] == fmt.tprintf("199:'%s' '%s' ", ap, sp), "Finder drop into Atlas Chat: got %v", fx_sent[:])
+
+	// 2. Files-tree target, hover ring, & drag onto Atlas Chat targets Atlas (tab 199) with Insert_Prompt.
+	tgt := files_pane_target(cx, cy)
+	testing.expect_value(t, tgt.tab_id, u64(199))
+	testing.expect_value(t, tgt.action, core.Pane_Drop.Insert_Prompt)
+	clear(&fx_sent)
+	rx, ry, rok := fx_row("/a.txt")
+	if !testing.expect(t, rok, "Files row drawn") do return
+	app.last_click = {}
+	fx_ev(.MOUSE_DOWN, rx, ry)
+	fx_lay()
+	fx_ev(.MOUSE_MOVE, rx, ry + 12, sapp.MODIFIER_LMB)
+	fx_lay()
+	fx_ev(.MOUSE_MOVE, cx, cy, sapp.MODIFIER_LMB)
+	fx_lay()
+	ring := clay.GetElementData(clay.ID("files_pane_drop"))
+	testing.expect(t, ring.found && ring.boundingBox.width > 50, "Atlas Chat terminal is ringed while dragging")
+	testing.expect_value(t, files_pane_drop_label(), "Insert into prompt")
+	fx_ev(.MOUSE_UP, cx, cy)
+	testing.expectf(t, len(fx_sent) == 1 && fx_sent[0] == fmt.tprintf("199:'%s' ", ap), "Tree drag into Atlas Chat: got %v", fx_sent[:])
+
+	// 3. Overlay open over Atlas Chat blocks both Finder drop and tree drop.
+	clear(&fx_sent)
+	ui_do(core.Set_Focus{"palette"})
+	core.inbox_drain()
+	sidebar_drop({ap}, cx, cy)
+	testing.expect_value(t, len(fx_sent), 0)
+	testing.expect_value(t, files_pane_target(cx, cy).tab_id, u64(0))
+	ui_do(core.Set_Focus{""})
+	core.inbox_drain()
+
+	// 4. Non-Chat Atlas tab (Inbox) does NOT accept Finder or tree drops into Atlas or the hidden project tab.
+	atlas_page.tab = .Inbox
+	fx_lay()
+	clear(&fx_sent)
+	sidebar_drop({ap}, cx, cy)
+	testing.expect_value(t, len(fx_sent), 0)
+	testing.expect_value(t, files_pane_target(cx, cy).tab_id, u64(0))
+}

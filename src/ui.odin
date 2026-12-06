@@ -662,6 +662,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		tooltip_layout(w, h)
 	}
 	cmds := clay.EndLayout(0)
+	files_drop_cache_rects()
 	spinning, flash_seen = motion_visible(cmds, w, h) // frames for a turning mark or a flash only where it is seen
 	pane_motion_layout(cs) // split panes: dim, the focus line's glide, a zoom's outline (ui_pane_motion.odin)
 	if panels_scroll_clamp() do panels_clamped = true // drawn again at the clamped offset (ui_wants_frame)

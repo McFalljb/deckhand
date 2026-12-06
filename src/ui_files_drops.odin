@@ -36,13 +36,60 @@ Pane_Drop_Target :: struct {
 	action: core.Pane_Drop,
 }
 
+@(private = "file")
+atlas_drop_rect, drawer_drop_rect: [4]f32 // cached after clay.EndLayout for mid-layout ring/ghost checks
+
+// Refreshes cached Atlas/drawer terminal rects right after clay.EndLayout so files_pane_drop_layout
+// (which runs before EndLayout on the next frame) still sees valid boxes.
+files_drop_cache_rects :: proc() {
+	if ax, ay, aw, ah, ok := atlas_term_rect(); ok do atlas_drop_rect = {ax, ay, aw, ah}
+	else do atlas_drop_rect = {}
+	if dx, dy, dw, dh, ok := drawer_term_rect(); ok do drawer_drop_rect = {dx, dy, dw, dh}
+	else do drawer_drop_rect = {}
+}
+
+// Live Atlas Chat terminal rect, falling back to the last laid-out rect while inside ui_layout.
+@(private = "file")
+atlas_drop_box :: proc() -> (r: [4]f32, ok: bool) {
+	if ax, ay, aw, ah, live := atlas_term_rect(); live do return {ax, ay, aw, ah}, true
+	if atlas_page.laid_out && state.home_open && atlas_page.tab == .Chat && atlas_page.active_file < 0 && atlas_drop_rect.z >= 1 && atlas_drop_rect.w >= 1 {
+		return atlas_drop_rect, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+drawer_drop_box :: proc() -> (r: [4]f32, ok: bool) {
+	if dx, dy, dw, dh, live := drawer_term_rect(); live do return {dx, dy, dw, dh}, true
+	if drawer_laid_out && state.home_open && drawer_drop_rect.z >= 1 && drawer_drop_rect.w >= 1 {
+		return drawer_drop_rect, true
+	}
+	return {}, false
+}
+
 // The pane of the current session under (x, y) and what a drop there does. Nothing over the left
-// column, the drawer, under an overlay (browser_annotate's list, a peek, the notifications), or
+// column, under an overlay (browser_annotate's list, a peek, the notifications), or
 // where no pane is laid out (never the focused pane instead).
 files_pane_target :: proc(x, y: f32) -> Pane_Drop_Target {
 	if over_sidebar(x) do return {}
-	if palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open() || peek_is_open() || bell_open() do return {}
-	if atlas_page_shown() && inside(clay.ID("atlas_page"), x, y) do return {}
+	if over_overlay() || bell_open() do return {}
+	if atlas_page_shown() {
+		if r, ok := atlas_drop_box(); ok && x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w {
+			tab := core.home_tab()
+			if tab == nil do return {}
+			kind := core.pane_drop_tab_of(tab)
+			return {rect = r, tab_id = tab.id, tab = kind, action = core.pane_drop_action(kind)}
+		}
+		return {}
+	}
+	if state.home_open {
+		if r, ok := drawer_drop_box(); ok && x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w {
+			tab := core.home_tab()
+			if tab == nil do return {}
+			kind := core.pane_drop_tab_of(tab)
+			return {rect = r, tab_id = tab.id, tab = kind, action = core.pane_drop_action(kind)}
+		}
+	}
 	s := core.cur()
 	if s == nil do return {}
 	for &p in s.panes {
@@ -147,7 +194,7 @@ DROPS_LIST_MAX :: 4 // names a toast lists
 files_pane_drop_layout :: proc() {
 	if over_sidebar(app.pointer.x) do return
 	t := files_pane_target(app.pointer.x, app.pointer.y)
-	if t.pane == 0 || t.action == .None do return
+	if (t.pane == 0 && t.tab_id == 0) || t.action == .None do return
 	th := theme()
 	if clay.UI(clay.ID("files_pane_drop"))({
 		layout = {sizing = {clay.SizingFixed(t.rect.z), clay.SizingFixed(t.rect.w)}},

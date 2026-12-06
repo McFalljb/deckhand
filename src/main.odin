@@ -901,6 +901,7 @@ event :: proc(e: ^sapp.Event) {
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "settings_page") && settings_page_event(e) do return // the Settings page: its keys without its field, wheel (ui_settings_page.odin)
+	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats Atlas terminal hover/mouse
 	if atlas_page_event(e) do return // the dedicated Atlas Page: terminal mouse, wheel, Esc, memory search
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
 	if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)

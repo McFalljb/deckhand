@@ -2033,15 +2033,27 @@ add_project_dialog :: proc() {
 // the current tab's terminal the paths are pasted shell-quoted,
 // as other terminals do. Anywhere else: nothing.
 sidebar_drop :: proc(paths: []string, x, y: f32) {
-	if job_sheet_open() || action_item_open() do return // modal sheets: nothing behind them takes files
+	if job_sheet_open() || mod_prompt_open() || action_item_open() do return // modal sheets: nothing behind them takes files
 	if over_sidebar(x) {
 		if files_finder_drop(paths, x, y) do return
 		for p in paths do if os.is_dir(p) do ui_do(core.Add_Project{cwd = p})
 		return
 	}
+	if over_overlay() || bell_open() do return
 	tab: ^core.Tab
-	if !atlas_page_shown() {
-		if t := active_view(); t != nil && in_pane(t, x, y) do tab = core.active_tab()
+	if atlas_page_shown() {
+		if ax, ay, aw, ah, ok := atlas_term_rect(); ok && x >= ax && y >= ay && x < ax + aw && y < ay + ah {
+			tab = core.home_tab()
+		}
+	} else {
+		if state.home_open {
+			if dx, dy, dw, dh, ok := drawer_term_rect(); ok && x >= dx && y >= dy && x < dx + dw && y < dy + dh {
+				tab = core.home_tab()
+			}
+		}
+		if tab == nil {
+			if t := active_view(); t != nil && in_pane(t, x, y) do tab = core.active_tab()
+		}
 	}
 	if tab == nil || len(paths) == 0 do return
 	b := strings.builder_make(context.temp_allocator)

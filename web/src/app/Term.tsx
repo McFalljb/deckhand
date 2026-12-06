@@ -6,7 +6,8 @@ import { createTerm, type Fit, type TermView } from "../term.ts";
 import { TermStream } from "../termstream.ts";
 import { ReopenGuard } from "../state.ts";
 import { useApp } from "./ctx.ts";
-import { covering, drawerShown } from "./phone.ts";
+import { AT_BOTTOM, covering, drawerShown, nextScrollBackState, type ScrollBackState } from "./phone.ts";
+import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { storageGet, storageSet } from "../ui/dom.ts";
 import { barsFor } from "./bars.ts";
 
@@ -51,16 +52,16 @@ function useTouchTyping(): boolean {
   return on;
 }
 
-export function termFontSize(phone: boolean): number {
+export function termFontSize(_phone: boolean): number {
   const saved = Number(storageGet("deckhand.termFont"));
-  if (saved >= 8 && saved <= 24) return saved;
-  return phone ? 12 : 13;
+  if (saved >= TERM_FONT_MIN && saved <= TERM_FONT_MAX) return saved;
+  return 13;
 }
 
 // Every terminal's text size at once (this browser's choice; 0: back to the default).
 const allViews = new Set<TermHandle>();
 export function setTermFont(px: number): void {
-  if (px) px = Math.max(8, Math.min(24, px));
+  if (px) px = Math.max(TERM_FONT_MIN, Math.min(TERM_FONT_MAX, px));
   storageSet("deckhand.termFont", px ? String(px) : "");
   const size = termFontSize(window.matchMedia("(max-width: 760px)").matches);
   for (const t of allViews) {
@@ -79,6 +80,7 @@ export function TermPane(props: {
   onInput?: (b: Uint8Array) => Uint8Array; // the phone's sticky modifiers
   armed?: () => boolean; // one of them is down for the next typed character
   disarm?: () => void; // let them go
+  onScrollBack?: (s: ScrollBackState) => void;
   handleRef?: (h: TermHandle | null) => void;
 }) {
   const app = useApp();
@@ -103,7 +105,9 @@ export function TermPane(props: {
     held.disarm = () => latest.current.disarm?.();
     held.onNote = setNote;
     held.onClosed = () => reopen();
+    held.onScrollBack = (s) => latest.current.onScrollBack?.(s);
     setNote(held.note);
+    latest.current.onScrollBack?.(held.scrollBack);
     box.current!.appendChild(held.el);
     if (!held.mounted) {
       held.view.mount(held.el); // xterm.js measures its cells in the page
@@ -121,11 +125,13 @@ export function TermPane(props: {
     if (focusedHandle === held) focusedHandle = null;
     held.onNote = () => {};
     held.onClosed = () => {};
+    held.onScrollBack = () => {};
     held.input = () => {};
     held.plain = () => {};
     held.armed = () => false;
     held.disarm = () => {};
     held.el.remove();
+    latest.current.onScrollBack?.(AT_BOTTOM);
     props.handleRef?.(null);
     if (keep && held.stream.attached && held.stream.tabId) keepTerm(held, app.phone);
     else dropTerm(held);
@@ -202,7 +208,8 @@ export function TermPane(props: {
   const reports = props.focused && !covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
   useEffect(() => {
     h.current?.view.setScrollReports(reports);
-  }, [reports, props.tabId]);
+    h.current?.view.setPinch(app.phone && reports);
+  }, [reports, props.tabId, app.phone]);
   // a bar that asks something (a permission) comes up over the tab: a coast stops there
   const found = app.store.tab(props.tabId);
   const bars = found ? barsFor(app.store, found.tab).length : 0;
@@ -238,6 +245,8 @@ interface Held extends TermHandle {
   plain: (b: Uint8Array) => void;
   armed: () => boolean;
   disarm: () => void;
+  scrollBack: ScrollBackState;
+  onScrollBack: (s: ScrollBackState) => void;
 }
 
 const KEEP_DESKTOP = 6;
@@ -249,12 +258,42 @@ function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
   el.className = "term-fill";
   const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize(phone) });
   const stream = new TermStream(app.link, view);
-  const held: Held = { view, stream, el, mounted: false, note: "", onNote: () => {}, onClosed: () => {}, guard: new ReopenGuard(), input: () => {}, plain: () => {}, armed: () => false, disarm: () => {} };
+  const held: Held = {
+    view,
+    stream,
+    el,
+    mounted: false,
+    note: "",
+    onNote: () => {},
+    onClosed: () => {},
+    guard: new ReopenGuard(),
+    input: () => {},
+    plain: () => {},
+    armed: () => false,
+    disarm: () => {},
+    scrollBack: AT_BOTTOM,
+    onScrollBack: () => {},
+  };
   view.onInput((b) => held.input(b));
   view.onPlainInput((b) => held.plain(b));
   view.onArmed(() => held.armed());
   view.onDisarm(() => held.disarm());
   view.onScrollInput((b) => held.stream.input(b)); // only while shown: kept ones have reports off
+  view.onScrollState((s) => {
+    const next = nextScrollBackState(held.scrollBack, s ? { kind: "scroll", ...s } : { kind: "reset" });
+    if (next !== held.scrollBack) {
+      held.scrollBack = next;
+      held.onScrollBack(next);
+    }
+  });
+  view.onOutput((lines) => {
+    const next = nextScrollBackState(held.scrollBack, { kind: "output", lines });
+    if (next !== held.scrollBack) {
+      held.scrollBack = next;
+      held.onScrollBack(next);
+    }
+  });
+  view.onPinch((px) => setTermFont(px));
   view.onLink((url) => app.setOverlay({ link: url }));
   stream.events((e) => {
     held.note = e.kind === "error" ? "No terminal for this tab yet." : e.kind === "closed" ? "This tab's terminal closed." : "";
@@ -269,6 +308,7 @@ function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
 function keepTerm(held: Held, phone: boolean): void {
   held.view.setKeyboard(false);
   held.view.setScrollReports(false);
+  held.view.setPinch(false);
   held.stream.focus(false);
   const tab = held.stream.tabId;
   const old = kept.get(tab);

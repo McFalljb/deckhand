@@ -29,3 +29,13 @@ export function bufferText(src: RowSource, max: number): string {
   while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
   return lines.join("\n");
 }
+
+// Count real new lines produced by a write while scrolled up: prefers actual scrollback growth
+// (so in-place spinner/status redraws report 0), falling back to raw LF bytes only once baseY
+// reaches the scrollback cap and can no longer grow.
+export function scrollBackOutputLines(prevBaseY: number, nextBaseY: number, scrollbackCap: number, newlines: number): number {
+  const grown = Math.max(0, nextBaseY - prevBaseY);
+  if (grown > 0) return grown;
+  if (nextBaseY >= scrollbackCap && newlines > 0) return newlines;
+  return 0;
+}

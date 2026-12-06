@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installTouchScroll } from "../src/termtouch.ts";
+import { installTouchScroll, pinchFontSize, TERM_FONT_MAX, TERM_FONT_MIN } from "../src/termtouch.ts";
 
 interface FakeTouch {
   identifier: number;
@@ -222,6 +222,108 @@ test("multi-touch cancels scroll and dispose removes listeners", () => {
     assert.equal(evAfter1.defaultPrevented, false, "first finger does not re-enter scroll after pinch");
     assert.equal(evAfter2.defaultPrevented, false, "subsequent move stays ignored after pinch");
     assert.equal(lines.length, 0, "second finger cancels scroll");
+
+    handle.dispose();
+    for (const set of el.listeners.values()) assert.equal(set.size, 0);
+    for (const set of doc.listeners.values()) assert.equal(set.size, 0);
+  });
+});
+
+test("pinchFontSize scales and clamps terminal font size cleanly", () => {
+  assert.equal(pinchFontSize(13, 100, 100), 13);
+  assert.equal(pinchFontSize(13, 100, 150), 20);
+  assert.equal(pinchFontSize(13, 100, 50), 8, "clamps at TERM_FONT_MIN");
+  assert.equal(pinchFontSize(13, 100, 300), TERM_FONT_MAX, "clamps at TERM_FONT_MAX");
+  assert.equal(pinchFontSize(13, 100, 10), TERM_FONT_MIN);
+  assert.equal(pinchFontSize(13, 5, 100), null, "ignores degenerate start distance");
+  assert.equal(pinchFontSize(13, 100, 0), null, "ignores zero distance");
+});
+
+test("two-finger pinch resizes terminal font without scrolling or synthetic click, and leaves single-finger scroll intact", () => {
+  withDom(({ el, doc, setNow }) => {
+    const lines: number[] = [];
+    const fonts: number[] = [];
+    let font = 13;
+    let enabled = true;
+    const handle = installTouchScroll(el as unknown as HTMLElement, {
+      cellH: () => 16,
+      scroll: (n) => {
+        lines.push(n);
+        return true;
+      },
+      coasts: () => true,
+      pinch: {
+        enabled: () => enabled,
+        fontSize: () => font,
+        setFontSize: (px) => {
+          font = px;
+          fonts.push(px);
+        },
+      },
+    });
+
+    // Two fingers start 100 px apart, spread to 150 px (13 * 1.5 -> 20), then pinch to 50 px (clamped 8).
+    const a0 = { identifier: 1, clientX: 100, clientY: 200 };
+    const b0 = { identifier: 2, clientX: 200, clientY: 200 };
+    setNow(1000);
+    el.emit("touchstart", makeTouchEvent([a0], [a0]));
+    setNow(1010);
+    el.emit("touchstart", makeTouchEvent([a0, b0], [b0]));
+
+    const b1 = { identifier: 2, clientX: 250, clientY: 200 };
+    setNow(1026);
+    const evSpread = makeTouchEvent([a0, b1], [b1]);
+    el.emit("touchmove", evSpread);
+    assert.equal(evSpread.defaultPrevented, true, "pinch move must preventDefault to stop browser zoom");
+    assert.equal(font, 20);
+
+    const b2 = { identifier: 2, clientX: 150, clientY: 200 };
+    setNow(1042);
+    const evPinch = makeTouchEvent([a0, b2], [b2]);
+    el.emit("touchmove", evPinch);
+    assert.equal(evPinch.defaultPrevented, true);
+    assert.equal(font, 8);
+    assert.deepEqual(fonts, [20, 8]);
+    assert.equal(lines.length, 0, "pinch never emits scroll lines");
+
+    // Lifting fingers after pinch prevents synthetic click and does not scroll on the remaining finger.
+    setNow(1060);
+    const evLift1 = makeTouchEvent([a0], [b2]);
+    el.emit("touchend", evLift1);
+    assert.equal(evLift1.defaultPrevented, true);
+
+    const aDrift = { identifier: 1, clientX: 100, clientY: 120 };
+    setNow(1076);
+    const evDrift = makeTouchEvent([aDrift], [aDrift]);
+    el.emit("touchmove", evDrift);
+    assert.equal(lines.length, 0, "trailing finger drag after pinch does not scroll");
+
+    setNow(1090);
+    const evLift2 = makeTouchEvent([], [aDrift]);
+    el.emit("touchend", evLift2);
+    assert.equal(evLift2.defaultPrevented, true);
+
+    // Safari gesturestart/gesturechange are prevented when pinch is enabled, ignored when disabled.
+    const gOn = makeTouchEvent([], []);
+    el.emit("gesturestart", gOn);
+    assert.equal(gOn.defaultPrevented, true);
+    enabled = false;
+    const gOff = makeTouchEvent([], []);
+    el.emit("gesturestart", gOff);
+    assert.equal(gOff.defaultPrevented, false);
+
+    // Single-finger scroll still works normally right after a pinch.
+    enabled = true;
+    const s0 = { identifier: 5, clientX: 120, clientY: 300 };
+    setNow(1200);
+    el.emit("touchstart", makeTouchEvent([s0], [s0]));
+    const s1 = { identifier: 5, clientX: 120, clientY: 280 };
+    setNow(1216);
+    el.emit("touchmove", makeTouchEvent([s1], [s1]));
+    const s2 = { identifier: 5, clientX: 120, clientY: 248 };
+    setNow(1232);
+    el.emit("touchmove", makeTouchEvent([s2], [s2]));
+    assert.deepEqual(lines, [2], "single-finger scroll works cleanly after pinch");
 
     handle.dispose();
     for (const set of el.listeners.values()) assert.equal(set.size, 0);

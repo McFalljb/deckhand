@@ -5,6 +5,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useApp } from "./ctx.ts";
 import { Icon, StatusMark } from "./icons.tsx";
 import { focusSession } from "./Sidebar.tsx";
+import { bellNotificationRoute } from "./phone.ts";
 import type { Mark } from "../status.ts";
 
 interface Entry {
@@ -81,8 +82,12 @@ export function Bell() {
               onClick={() => {
                 close();
                 app.run({ type: "notifications_mark_read", id: x.id });
-                if (x.session_id && app.store.session(x.session_id)) focusSession(app, x.session_id, x.tab_id || undefined);
-                else if (x.job_id) app.run({ type: "set_left_tab", tab: "jobs" }).then(() => app.go({ screen: "home" }));
+                const r = bellNotificationRoute(x, !!(x.session_id && app.store.session(x.session_id)), app.phone);
+                if (r.kind === "session") focusSession(app, r.sessionId, r.tabId);
+                else if (r.kind === "jobs") {
+                  if (r.setLeftTab) app.run({ type: "set_left_tab", tab: "jobs" }).then(() => app.go({ screen: r.screen }));
+                  else app.go({ screen: r.screen });
+                }
               }}
             >
               <span class="bell-mark">{x.job_id ? <Icon name="clock" size={14} /> : <StatusMark mark={KIND_MARK[x.kind] ?? "idle"} />}</span>

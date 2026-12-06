@@ -255,3 +255,119 @@ test("Atlas desktop navigation: leaving Atlas sends set_home{open:false} on desk
   assert.equal(desktopLeaveAtlasCmd(false, false), null, "already closed: no command");
   assert.equal(desktopLeaveAtlasCmd(true, true), null, "phone never alters core home_open");
 });
+
+test("Bell notification routing: job notifications on phone route to Jobs screen without touching Mac sidebar", async () => {
+  const { bellNotificationRoute } = await import("../src/app/phone.ts");
+  assert.deepEqual(bellNotificationRoute({ job_id: "nightly" }, false, true), { kind: "jobs", screen: "jobs", setLeftTab: false });
+  assert.deepEqual(bellNotificationRoute({ job_id: "nightly" }, false, false), { kind: "jobs", screen: "home", setLeftTab: true });
+  assert.deepEqual(bellNotificationRoute({ session_id: 7, tab_id: 12, job_id: "nightly" }, true, true), { kind: "session", sessionId: 7, tabId: 12 });
+  assert.deepEqual(bellNotificationRoute({ session_id: 7, job_id: "nightly" }, false, true), { kind: "jobs", screen: "jobs", setLeftTab: false });
+  assert.deepEqual(bellNotificationRoute({ session_id: 99 }, false, true), { kind: "none" });
+});
+
+test("Atlas tabs: phone uses crisp short labels, desktop keeps full labels", async () => {
+  const { atlasTabs } = await import("../src/app/phone.ts");
+  assert.deepEqual(
+    atlasTabs(true).map(([, label]) => label),
+    ["Chat", "Inbox", "Skills", "Mods", "Memory", "Safety"],
+  );
+  assert.deepEqual(
+    atlasTabs(false).map(([, label]) => label),
+    ["Chat", "Inbox", "Instructions & Skills", "Mods", "Memory", "History & Safety"],
+  );
+  assert.deepEqual(
+    atlasTabs(true).map(([id]) => id),
+    atlasTabs(false).map(([id]) => id),
+    "same 6 tab ids in both modes",
+  );
+});
+
+test("phone terminal scroll-back state: tracks scrolled-up state, new output counts, alt-screen and reset", async () => {
+  const { AT_BOTTOM, newestButtonLabel, nextScrollBackState } = await import("../src/app/phone.ts");
+  let s = AT_BOTTOM;
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 5 }), AT_BOTTOM, "output at bottom stays at bottom");
+  assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 50, alternate: false }), AT_BOTTOM);
+
+  s = nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 20, alternate: false });
+  assert.deepEqual(s, { scrolledUp: true, newOutput: 0 });
+  assert.equal(newestButtonLabel(s), "↓ Newest");
+
+  s = nextScrollBackState(s, { kind: "output", lines: 3 });
+  assert.deepEqual(s, { scrolledUp: true, newOutput: 3 });
+  assert.equal(newestButtonLabel(s), "↓ Newest · 3");
+
+  // Zero-line writes (spinner/status redraws) are a no-op and preserve reference equality.
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 0 }), s);
+  assert.equal(nextScrollBackState(s, { kind: "output" }), s);
+
+  // Staying scrolled up keeps accumulated newOutput.
+  assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 53, viewportY: 20, alternate: false }), s);
+
+  s = nextScrollBackState(s, { kind: "output", lines: 120 });
+  assert.equal(newestButtonLabel(s), "↓ Newest · 99+");
+
+  // Entering alternate screen or returning to bottom clears state.
+  assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 0, viewportY: 0, alternate: true }), AT_BOTTOM);
+  assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 173, viewportY: 173, alternate: false }), AT_BOTTOM);
+  assert.deepEqual(nextScrollBackState(s, { kind: "reset" }), AT_BOTTOM);
+});
+
+test("scrollBackOutputLines ignores in-place spinner redraws and counts real new lines", async () => {
+  const { scrollBackOutputLines } = await import("../src/termtext.ts");
+  // Spinner / progress redraw with no newlines and no baseY growth -> 0
+  assert.equal(scrollBackOutputLines(100, 100, 5000, 0), 0);
+  // Multi-line in-place TUI redraw below scrollback cap (baseY unchanged) -> 0
+  assert.equal(scrollBackOutputLines(100, 100, 5000, 3), 0);
+  // Real new lines growing scrollback -> exact baseY delta
+  assert.equal(scrollBackOutputLines(100, 104, 5000, 4), 4);
+  // At scrollback cap (baseY can no longer grow): real newlines count, spinner ticks still report 0
+  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 0), 0);
+  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 2), 2);
+});
+
+test("phone key bar: Shift+Tab sends CSI Z and Paste reads clipboard with graceful fallback", async () => {
+  const { readClipboardForPaste, SHIFT_TAB } = await import("../src/app/phone.ts");
+  assert.equal(SHIFT_TAB, "\x1b[Z");
+
+  assert.deepEqual(
+    await readClipboardForPaste({ readText: async () => "hello world", secureContext: true, attached: true, canCompose: true }),
+    { kind: "pasted", text: "hello world" },
+  );
+  assert.deepEqual(
+    await readClipboardForPaste({ readText: async () => "", secureContext: true, attached: true, canCompose: true }),
+    { kind: "empty", message: "Clipboard is empty." },
+  );
+  assert.deepEqual(
+    await readClipboardForPaste({ readText: async () => "x", secureContext: true, attached: false, canCompose: true }),
+    { kind: "empty", message: "Terminal is not connected." },
+  );
+
+  // Safari / non-secure context fallback: opens compose box when available.
+  const insecure = await readClipboardForPaste({ readText: null, secureContext: false, attached: true, canCompose: true });
+  assert.equal(insecure.kind, "fallback");
+  assert.equal(insecure.openCompose, true);
+
+  // Clipboard permission denied: opens compose box in session, or shows clear instruction in drawer.
+  const deniedSession = await readClipboardForPaste({
+    readText: async () => {
+      throw new Error("NotAllowedError");
+    },
+    secureContext: true,
+    attached: true,
+    canCompose: true,
+  });
+  assert.equal(deniedSession.kind, "fallback");
+  assert.equal(deniedSession.openCompose, true);
+
+  const deniedDrawer = await readClipboardForPaste({
+    readText: async () => {
+      throw new Error("NotAllowedError");
+    },
+    secureContext: true,
+    attached: true,
+    canCompose: false,
+  });
+  assert.equal(deniedDrawer.kind, "fallback");
+  assert.equal(deniedDrawer.openCompose, false);
+  assert.match(deniedDrawer.message, /Paste/);
+});

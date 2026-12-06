@@ -15,7 +15,7 @@ import { IconButton } from "./Sidebar.tsx";
 import { TermPane, type TermHandle } from "./Term.tsx";
 import { PhoneTerminal } from "./Phone.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
-import { ATLAS_START, atlasNeedsStart } from "./phone.ts";
+import { ATLAS_START, atlasNeedsStart, atlasTabs } from "./phone.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import {
   adoptionStatusLabel,
@@ -677,23 +677,14 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
           <span class="pop-title">{name}</span>
         </span>
         <div class="segmented atlas-page-tabs" role="tablist">
-          {(
-            [
-              ["chat", "Chat"],
-              ["inbox", "Inbox"],
-              ["instructions", "Instructions & Skills"],
-              ["mods", "Mods"],
-              ["memory", "Memory"],
-              ["history", "History & Safety"],
-            ] as const
-          ).map(([id, label]) => (
+          {atlasTabs(!!phone).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id ? "true" : "false"} class={tab === id ? "on" : ""} onClick={() => setTab(id)}>
               {id === "inbox" && inboxWaiting > 0 ? `${label} (${inboxWaiting})` : label}
             </button>
           ))}
         </div>
         <span class="spacer" />
-        <IconButton small icon="close" label={`Close ${name}`} run={closePage} />
+        <IconButton small={!phone} icon="close" label={`Close ${name}`} run={closePage} />
       </header>
 
       <div class="atlas-page-body">
@@ -735,7 +726,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                 {propLoading ? "Loading…" : "Refresh"}
               </button>
             </div>
-            <p class="muted small">Review and approve on your Mac.</p>
+            <p class="muted small">
+              {phone
+                ? "Read-only on phone — approve in Deckhand on your Mac (click Take Back there while this phone holds the view)."
+                : "Review and approve on your Mac (click Take Back there if this browser holds the view)."}
+            </p>
             {propMsg ? <p class="muted small">{propMsg}</p> : null}
             {proposals.length === 0 && !propLoading ? (
               <div class="atlas-card">
@@ -812,7 +807,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                         <div class="small muted">Replaces an existing note in {targetFile}</div>
                       ) : null}
                       <div class="atlas-card-row">
-                        <span class="muted small">Review and approve on your Mac</span>
+                        <span class="muted small">{phone ? "Approve on your Mac (Take Back first)" : "Review and approve on your Mac"}</span>
                         <span class="spacer" />
                         <button
                           type="button"
@@ -888,7 +883,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                 {custLoading ? "Loading…" : "Refresh"}
               </button>
             </div>
-            <p class="muted small">Editing instructions and adopting native files require your Mac (local confirmation).</p>
+            <p class="muted small">
+              {phone
+                ? "Read-only on phone — editing instructions and adopting native files require Deckhand on your Mac (click Take Back there while this phone holds the view)."
+                : "Editing instructions and adopting native files require your Mac (local confirmation)."}
+            </p>
             {custMsg ? <p class="muted small">{custMsg}</p> : null}
 
             {/* ---- Instructions Section ---- */}
@@ -1219,7 +1218,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                 {modsLoading ? "Loading…" : "Refresh"}
               </button>
             </div>
-            <p class="muted small">Approving & reloading mods requires approval at your Mac.</p>
+            <p class="muted small">
+              {phone
+                ? "Approving & reloading mods requires Deckhand on your Mac (click Take Back there while this phone holds the view)."
+                : "Approving & reloading mods requires approval at your Mac."}
+            </p>
             {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
             {mods.length === 0 && !modsLoading ? (
               <p class="muted small">No Lua mods installed yet.</p>
@@ -1476,7 +1479,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                   if (!selected) {
                     return (
                       <div class="atlas-card atlas-mem-detail">
-                        <div class="muted small">Select a memory entry above to inspect it. Manage on your Mac.</div>
+                        <div class="muted small">
+                          {phone
+                            ? "Select a memory entry above to inspect it. Manage in Deckhand on your Mac (click Take Back there first)."
+                            : "Select a memory entry above to inspect it. Manage on your Mac."}
+                        </div>
                       </div>
                     );
                   }
@@ -1493,7 +1500,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
                         </span>
                       </div>
                       <div class="small">{selected.text}</div>
-                      <div class="muted small">Manage on your Mac (lock, move, forget, or edit in Deckhand).</div>
+                      <div class="muted small">
+                        {phone
+                          ? "Manage in Deckhand on your Mac (click Take Back there to lock, move, forget, or edit)."
+                          : "Manage on your Mac (lock, move, forget, or edit in Deckhand)."}
+                      </div>
                     </div>
                   );
                 })()}
@@ -1519,7 +1530,11 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
 
             <div class="atlas-card">
               <h3>Safety Dials & Master Switches</h3>
-              <p class="muted small">Local Mac only — view current settings here, change them in the Deckhand app on your Mac.</p>
+              <p class="muted small">
+                {phone
+                  ? "Read-only on phone — view current settings here, or click Take Back in Deckhand on your Mac to change them."
+                  : "Local Mac only — view current settings here, change them in the Deckhand app on your Mac."}
+              </p>
               <div class="atlas-kv-list">
                 <div class="atlas-kv">
                   <span>Atlas learns</span>

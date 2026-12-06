@@ -160,6 +160,9 @@ function Root() {
     window.addEventListener("hashchange", onHash);
     return () => {
       mq.removeEventListener("change", onMq);
+      window.visualViewport?.removeEventListener("resize", vv);
+      window.visualViewport?.removeEventListener("scroll", vv);
+      window.removeEventListener("resize", vv);
       window.removeEventListener("hashchange", onHash);
     };
   }, []);

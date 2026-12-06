@@ -243,17 +243,28 @@ interface FakeTermRecord {
   keyboardCalls: Array<{ on: boolean; viaField: boolean }>;
   showKeyboardCalls: number;
   activeElementAtShowKeyboard: Array<FakeElement | null>;
+  scrollToBottomCalls: number;
+  pinchCalls: boolean[];
+  emitScroll: (s: { baseY: number; viewportY: number; alternate: boolean } | null) => void;
+  emitOutput: (lines: number) => void;
 }
 
 const termRecords: FakeTermRecord[] = [];
 
 function createFakeTerm(): TermView {
+  let scrollStateFn: ((s: { baseY: number; viewportY: number; alternate: boolean } | null) => void) | null = null;
+  let outputFn: ((lines: number) => void) | null = null;
+  let inputFn: ((b: Uint8Array) => void) | null = null;
   const rec: FakeTermRecord = {
     host: null,
     field: null,
     keyboardCalls: [],
     showKeyboardCalls: 0,
     activeElementAtShowKeyboard: [],
+    scrollToBottomCalls: 0,
+    pinchCalls: [],
+    emitScroll: (s) => scrollStateFn?.(s),
+    emitOutput: (lines) => outputFn?.(lines),
   };
   termRecords.push(rec);
 
@@ -287,7 +298,10 @@ function createFakeTerm(): TermView {
       done?.();
     },
     fit: () => ({ cols: 80, rows: 24, cellW: 8, cellH: 16 }),
-    scrollToBottom() {},
+    scrollToBottom() {
+      rec.scrollToBottomCalls++;
+      scrollStateFn?.({ baseY: 100, viewportY: 100, alternate: false });
+    },
     focus() {
       fallbackTextarea?.focus();
     },
@@ -319,13 +333,21 @@ function createFakeTerm(): TermView {
     },
     setScrollReports() {},
     stopScroll() {},
+    setPinch(on) {
+      rec.pinchCalls.push(on);
+    },
     screenText: () => "",
     allText: () => "",
-    paste() {},
+    paste(text) {
+      // Mirrors web/src/term.ts where term.paste emits synchronously through term.onData -> inputFn
+      inputFn?.(new TextEncoder().encode(text));
+    },
     appCursor: () => false,
     setLight() {},
     setFontSize() {},
-    onInput() {},
+    onInput(fn) {
+      inputFn = fn;
+    },
     onScrollInput() {},
     onPlainInput() {},
     onArmed() {},
@@ -333,6 +355,13 @@ function createFakeTerm(): TermView {
     resetField() {
       if (fieldOn) rec.field?.resetField();
     },
+    onScrollState(fn) {
+      scrollStateFn = fn;
+    },
+    onOutput(fn) {
+      outputFn = fn;
+    },
+    onPinch() {},
     onLink() {},
     dispose() {
       rec.field?.dispose();
@@ -418,7 +447,7 @@ async function withPhoneDom(
     doc: FakeDocument;
     root: FakeElement;
     bundle: LoadedBundle;
-    makeApp: (opts: { atlasOpen: boolean; homeStatus?: string; sessionId?: number }) => { app: App; store: Store; commands: object[] };
+    makeApp: (opts: { atlasOpen: boolean; homeStatus?: string; sessionId?: number }) => { app: App; store: Store; commands: object[]; sentInput: Uint8Array[] };
   }) => Promise<void>,
 ) {
   const g = globalThis as any;
@@ -519,6 +548,9 @@ async function withPhoneDom(
     store.applyFull({ version: 1, state: sections });
 
     const commands: object[] = [];
+    const sentInput: Uint8Array[] = [];
+    const jsonListeners = new Map<string, Set<(m: any) => void>>();
+    let nextChan = 1;
     const link: any = {
       up: true,
       serial: 1,
@@ -527,10 +559,22 @@ async function withPhoneDom(
         commands.push(cmd);
         return { ok: true, data: {} };
       },
-      onJson: () => () => {},
+      onJson: (type: string, fn: (m: any) => void) => {
+        let set = jsonListeners.get(type);
+        if (!set) jsonListeners.set(type, (set = new Set()));
+        set.add(fn);
+        return () => set!.delete(fn);
+      },
       onChannel: () => () => {},
-      sendJson() {},
-      sendFrame() {},
+      sendJson(m: any) {
+        if (m?.type === "term.attach") {
+          const reply = { type: "term.attached", id: m.id, tab_id: m.tab_id, channel: nextChan++ };
+          for (const fn of [...(jsonListeners.get("term.attached") ?? [])]) fn(reply);
+        }
+      },
+      sendFrame(_ch: number, kind: number, payload: Uint8Array) {
+        if (kind === 1) sentInput.push(payload); // Kind.Data
+      },
     };
 
     const overlay: Overlay = { ...NO_OVERLAY, atlas: opts.atlasOpen };
@@ -552,7 +596,7 @@ async function withPhoneDom(
       wish() {},
       async unpair() {},
     };
-    return { app, store, commands };
+    return { app, store, commands, sentInput };
   };
 
   try {
@@ -711,5 +755,118 @@ test("phone Atlas shows Start Atlas when not started and Restart bar when exited
       "exited Atlas on phone offers Restart",
     );
     assert.ok(atlasPage.find((el) => el.hasClass("show-kb")), "exited Atlas still uses PhoneTerminal");
+  });
+});
+
+test("phone Atlas renders crisp short mobile tab labels, Take Back notice, Shift+Tab/Paste keys, and floating Newest button", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app } = makeApp({ atlasOpen: true, homeStatus: "running" });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneHome, {})), root as unknown as Element);
+    await flush();
+
+    const atlasPage = root.find((el) => el.hasClass("atlas-page") && el.hasClass("phone"));
+    assert.ok(atlasPage);
+
+    const tabs = atlasPage
+      .findAll((el) => el.localName === "button" && el.getAttribute("role") === "tab")
+      .map((el) => el.textContent);
+    assert.deepEqual(tabs, ["Chat", "Inbox", "Skills", "Mods", "Memory", "Safety"]);
+
+    const keybar = atlasPage.find((el) => el.hasClass("keybar"));
+    assert.ok(keybar);
+    const keyLabels = keybar.findAll((el) => el.localName === "button").map((el) => el.textContent);
+    assert.deepEqual(keyLabels.slice(0, 7), ["Esc", "Tab", "←", "↓", "↑", "→", "^C"], "core keys including ^C stay visible up front");
+    assert.ok(keyLabels.includes("⇧Tab"), "key bar includes Shift+Tab");
+    assert.ok(keyLabels.includes("Paste"), "key bar includes Paste");
+
+    // Floating "↓ Newest" appears when scrolled up, counts new output, and jumps to bottom on tap.
+    assert.equal(atlasPage.find((el) => el.hasClass("term-newest")), null, "hidden at bottom");
+    const rec = termRecords[0];
+    rec.emitScroll({ baseY: 120, viewportY: 80, alternate: false });
+    await flush();
+    let newest = atlasPage.find((el) => el.hasClass("term-newest"));
+    assert.ok(newest, "floating Newest button shown when scrolled up");
+    assert.equal(newest.textContent, "↓ Newest");
+
+    rec.emitOutput(4);
+    await flush();
+    newest = atlasPage.find((el) => el.hasClass("term-newest"));
+    assert.ok(newest);
+    assert.equal(newest.textContent, "↓ Newest · 4");
+
+    newest.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(rec.scrollToBottomCalls, 1, "tapping Newest calls scrollToBottom()");
+    assert.equal(atlasPage.find((el) => el.hasClass("term-newest")), null, "hides once back at bottom");
+
+    // Inbox on phone clearly mentions Take Back on your Mac.
+    const inboxBtn = atlasPage.find((el) => el.localName === "button" && el.getAttribute("role") === "tab" && el.textContent.startsWith("Inbox"));
+    assert.ok(inboxBtn);
+    inboxBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.match(atlasPage.textContent, /Take Back/, "phone Atlas Inbox notice mentions Take Back on Mac");
+  });
+});
+
+test("phone key bar Paste clears toggled Alt/Ctrl synchronously before view.paste()", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const g = globalThis as any;
+    const origNav = Object.getOwnPropertyDescriptor(g, "navigator");
+    let clipText = "a";
+    Object.defineProperty(g, "navigator", {
+      configurable: true,
+      value: { clipboard: { readText: async () => clipText } },
+    });
+    g.window.isSecureContext = true;
+    try {
+      const { app, sentInput } = makeApp({ atlasOpen: true, homeStatus: "running" });
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneHome, {})), root as unknown as Element);
+      await flush();
+
+      const atlasPage = root.find((el) => el.hasClass("atlas-page") && el.hasClass("phone"));
+      assert.ok(atlasPage);
+      const keyBtn = (label: string) =>
+        atlasPage.find((el) => el.localName === "button" && el.hasClass("key") && el.textContent === label);
+
+      const altBtn = keyBtn("Alt");
+      const ctrlBtn = keyBtn("Ctrl");
+      const pasteBtn = keyBtn("Paste");
+      assert.ok(altBtn && ctrlBtn && pasteBtn);
+
+      // Arm Alt, then tap Paste for a 1-char string: must send raw "a", not ESC+"a".
+      altBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+      await flush();
+      assert.equal(altBtn.hasClass("on"), true);
+
+      sentInput.length = 0;
+      clipText = "a";
+      pasteBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+      await flush();
+      assert.deepEqual(
+        sentInput.map((b) => [...b]),
+        [[0x61]],
+        "Alt must be cleared synchronously before paste so 1-char paste is not prefixed with ESC",
+      );
+      assert.equal(altBtn.hasClass("on"), false);
+
+      // Arm Ctrl, then tap Paste for a 1-char string: must send raw "a", not 0x01 (^A).
+      ctrlBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+      await flush();
+      assert.equal(ctrlBtn.hasClass("on"), true);
+
+      sentInput.length = 0;
+      clipText = "a";
+      pasteBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+      await flush();
+      assert.deepEqual(
+        sentInput.map((b) => [...b]),
+        [[0x61]],
+        "Ctrl must be cleared synchronously before paste so 1-char paste is not turned into Ctrl-A",
+      );
+      assert.equal(ctrlBtn.hasClass("on"), false);
+    } finally {
+      if (origNav) Object.defineProperty(g, "navigator", origNav);
+      else delete g.navigator;
+    }
   });
 });

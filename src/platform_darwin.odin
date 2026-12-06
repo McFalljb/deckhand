@@ -179,6 +179,16 @@ Mac_Note_Response :: struct {
 }
 
 @(private = "file")
+Mac_Scroll_Info :: struct {
+	valid:          c.int,
+	precise:        c.int,
+	delta_x:        f32,
+	delta_y:        f32,
+	phase:          u32,
+	momentum_phase: u32,
+}
+
+@(private = "file")
 Ime_Callbacks :: struct {
 	insert:          proc "c" (utf8: [^]u8, n: c.int),
 	marked:          proc "c" (utf8: [^]u8, n: c.int, caret: c.int),
@@ -218,6 +228,7 @@ foreign pdplatform {
 	dh_mac_hide_windows :: proc() ---
 	dh_mac_test_scale :: proc(scale: f64) ---
 	dh_mac_left_button_down :: proc() -> c.int ---
+	dh_mac_scroll_info_get :: proc(out: ^Mac_Scroll_Info) ---
 	dh_mac_pasteboard_count :: proc() -> c.long ---
 	dh_mac_pasteboard_set_secret :: proc(text: cstring) -> c.long ---
 	dh_mac_pasteboard_clear_if :: proc(count: c.long) ---
@@ -383,6 +394,21 @@ platform_frame_drawn :: proc() {dh_mac_place_lights()}
 
 // The left mouse button as the OS sees it now (not from our events).
 platform_left_button :: proc() -> bool {return dh_mac_left_button_down() != 0}
+
+// Live macOS scroll wheel precision, point deltas and momentum phase during .MOUSE_SCROLL.
+platform_scroll_info :: proc() -> Native_Scroll_Info {
+	raw: Mac_Scroll_Info
+	dh_mac_scroll_info_get(&raw)
+	if raw.valid == 0 do return {}
+	return {
+		valid          = true,
+		precise        = raw.precise != 0,
+		delta_x        = raw.delta_x,
+		delta_y        = raw.delta_y,
+		phase          = raw.phase,
+		momentum_phase = raw.momentum_phase,
+	}
+}
 platform_clipboard_count :: proc() -> int {return int(dh_mac_pasteboard_count())}
 platform_clipboard_set_secret :: proc(text: string) -> int {return int(dh_mac_pasteboard_set_secret(strings.clone_to_cstring(text, context.temp_allocator)))}
 platform_clipboard_clear_if :: proc(count: int) {dh_mac_pasteboard_clear_if(c.long(count))}

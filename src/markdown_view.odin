@@ -1608,6 +1608,24 @@ md_follow_atlas :: proc(v: ^Md_View, doc_path, url: string) {
 	_ = atlas_file_open(p)
 }
 
+// Scroll delta in document framebuffer px for a Markdown preview wheel / trackpad event.
+// Precise macOS trackpad deltas (points) map 1:1 to physical scroll distance (scaled by dpi)
+// including native momentumPhase coasting; discrete wheels and fallback events step by MD_SCROLL_LINE.
+md_scroll_delta_px :: proc(ev: ^sapp.Event, info: Native_Scroll_Info, dpi: f32) -> f32 {
+	scale := dpi > 0 ? dpi : 1
+	if info.valid && info.precise {
+		return -info.delta_y * scale
+	}
+	dy := info.valid ? info.delta_y : ev.scroll_y
+	return -dy * f32(MD_SCROLL_LINE) * scale
+}
+
+md_preview_scroll :: proc(v: ^Md_View, ev: ^sapp.Event, info: Native_Scroll_Info) {
+	h := v.area[3]
+	v.scroll = clamp(v.scroll + md_scroll_delta_px(ev, info, app.dpi), 0, md_scroll_max(v, h))
+	app.redraw = true
+}
+
 // Shared preview input handler for both pane Markdown tabs and in-Atlas Markdown previews.
 md_preview_event :: proc(v: ^Md_View, e: ^Editor, ev: ^sapp.Event, in_atlas: bool, tab_id: u64 = 0) -> bool {
 	if v == nil || e == nil do return false
@@ -1617,8 +1635,7 @@ md_preview_event :: proc(v: ^Md_View, e: ^Editor, ev: ^sapp.Event, in_atlas: boo
 	#partial switch ev.type {
 	case .MOUSE_SCROLL:
 		if !over_md_view(v, ev.mouse_x, ev.mouse_y, in_atlas) do return false
-		v.scroll = clamp(v.scroll - ev.scroll_y * px(MD_SCROLL_LINE), 0, md_scroll_max(v, h))
-		app.redraw = true
+		md_preview_scroll(v, ev, scroll_info_current())
 		return true
 	case .MOUSE_DOWN:
 		v.pressed = -1

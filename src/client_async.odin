@@ -52,12 +52,20 @@ client_async_drop :: proc(a: ^Client_Async, taken := false, abandon := true) {
 
 // Dispatches cmd. When ready=true, r holds the synchronous result (in-process / tests).
 // When ready=false and err=="", the request is in flight on client.sock and must be polled.
-client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false) -> (r: core.Result, ready: bool, err: string) {
+client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI) -> (r: core.Result, ready: bool, err: string) {
+	assert(kind == .UI || kind == .Internal)
 	if !client.attached || client.sock == nil {
 		client_async_drop(a)
-		return now ? client_call(cmd) : client_run(cmd), true, ""
+		if kind == .Internal || now do return client_call(cmd, kind), true, ""
+		return client_run(cmd), true, ""
 	}
-	if client_lost_refuse(note = false) {
+	if kind == .UI {
+		if client_lost_refuse(note = false) {
+			client_async_drop(a, abandon = false)
+			app.redraw = true
+			return {}, false, LOST_NOTE
+		}
+	} else if client.lost {
 		client_async_drop(a, abandon = false)
 		app.redraw = true
 		return {}, false, LOST_NOTE
@@ -65,7 +73,18 @@ client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false) ->
 	client_async_drop(a)
 	client_facts()
 	id := client_next_id()
-	if !client_send_raw(core.window_msg_command(cmd, id, now = now)) {
+	text: string
+	if kind == .UI {
+		text = core.window_msg_command(cmd, id, now = now)
+	} else {
+		ok: bool
+		text, ok = core.window_msg_internal(cmd, id, now = now)
+		if !ok {
+			app.redraw = true
+			return {}, false, "not a window command"
+		}
+	}
+	if !client_send_raw(text) {
 		app.redraw = true
 		return {}, false, "Could not reach Deckhand's background core"
 	}
@@ -94,4 +113,22 @@ client_async_poll :: proc(a: ^Client_Async, timeout := CLIENT_ASYNC_DEFAULT_TIME
 		return .Timed_Out, {}
 	}
 	return .Pending, {}
+}
+
+// Polls all non-Atlas window async operations each frame (main.odin).
+ui_async_tick :: proc() -> bool {
+	changed := false
+	if settings_page_tick() do changed = true
+	if browser_async_tick() do changed = true
+	if annot_async_tick() do changed = true
+	if job_sheet_tick() do changed = true
+	return changed
+}
+
+// Frees all pending window async state on shutdown (main.odin cleanup).
+ui_async_shutdown :: proc() {
+	settings_page_async_clear(abandon = false)
+	browser_async_clear(abandon = false)
+	annot_async_clear(abandon = false)
+	job_sheet_async_clear(abandon = false)
 }

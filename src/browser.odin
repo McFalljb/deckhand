@@ -35,6 +35,7 @@ package main
 // What the page makes (pending comments, comments.odin) goes to its session's
 // pi, whichever session is on screen.
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core"
@@ -545,6 +546,7 @@ release_input :: proc(b: ^Browser) {
 // pane), and wrap a new texture when the shim made one. Only the focused
 // pane's page has the keyboard.
 browser_tick :: proc() {
+	_ = browser_async_tick()
 	browser_url_check() // the URL field belongs to the tab it was opened on (browser_nav.odin)
 	if len(browsers) == 0 do return
 	now := time.tick_now()
@@ -714,8 +716,100 @@ browser_drop :: proc(tab_id: u64) {
 
 // Quit: every browser closes, then CEF shuts down (before sokol's).
 browser_shutdown :: proc() {
+	browser_async_clear(abandon = false)
 	if cef_state == .Running do dh_cef_shutdown()
 	cef_state = .Failed
+}
+
+// ---- non-blocking Browser_Open (Client_Async) ----
+
+@(private = "file")
+Browser_Open_Op :: struct {
+	async:       Client_Async,
+	script_wait: bool,
+}
+
+@(private = "file")
+browser_open_ops: [dynamic]Browser_Open_Op
+@(private = "file")
+browser_open_wait_done: bool
+@(private = "file")
+browser_open_wait_err: string // heap
+
+// Dispatches Browser_Open via Client_Async: synchronous in-process, non-blocking on separate core.
+browser_open_async :: proc(session_id: u64, url: string, script_wait := false) -> (r: core.Result, ready: bool, err: string) {
+	a: Client_Async
+	r, ready, err = client_async_start(&a, core.Browser_Open{session = session_id, url = url}, now = true)
+	if err != "" {
+		if !script_wait do toast_show(err, true)
+		return {}, false, err
+	}
+	if ready {
+		if !r.ok && !script_wait do toast_show(r.error != "" ? r.error : "Could not open browser tab", true)
+		return r, true, ""
+	}
+	heap := runtime.heap_allocator()
+	if browser_open_ops == nil do browser_open_ops = make([dynamic]Browser_Open_Op, 0, 2, heap)
+	append(&browser_open_ops, Browser_Open_Op{async = a, script_wait = script_wait})
+	if script_wait {
+		browser_open_wait_done = false
+		delete(browser_open_wait_err, heap)
+		browser_open_wait_err = ""
+		wait_set("open", 10000)
+	}
+	return {}, false, ""
+}
+
+browser_async_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	if len(browser_open_ops) == 0 do return false
+	heap := runtime.heap_allocator()
+	changed := false
+	i := 0
+	for i < len(browser_open_ops) {
+		status, r := client_async_poll(&browser_open_ops[i].async, timeout)
+		if status == .Pending {
+			i += 1
+			continue
+		}
+		op := browser_open_ops[i]
+		ordered_remove(&browser_open_ops, i)
+		changed = true
+		switch status {
+		case .Done:
+			if op.script_wait {
+				if r.ok {
+					autotest.last_created = r.created_id
+				} else {
+					delete(browser_open_wait_err, heap)
+					browser_open_wait_err = strings.clone(r.error != "" ? r.error : "failed", heap)
+				}
+				browser_open_wait_done = true
+			} else if !r.ok {
+				toast_show(r.error != "" ? r.error : "Could not open browser tab", true)
+			}
+		case .Lost, .Timed_Out:
+			msg := status == .Lost ? LOST_NOTE : "Timed out waiting for Deckhand's background core"
+			if op.script_wait {
+				delete(browser_open_wait_err, heap)
+				browser_open_wait_err = strings.clone(msg, heap)
+				browser_open_wait_done = true
+			} else {
+				toast_show(msg, true)
+			}
+		case .Idle, .Pending:
+		}
+	}
+	return changed
+}
+
+browser_async_clear :: proc(abandon := false) {
+	heap := runtime.heap_allocator()
+	for &op in browser_open_ops do client_async_drop(&op.async, abandon = abandon)
+	delete(browser_open_ops)
+	browser_open_ops = {}
+	delete(browser_open_wait_err, heap)
+	browser_open_wait_err = ""
+	browser_open_wait_done = false
 }
 
 // ---- input (event(): after Deckhand's own shortcuts and open widgets) ----
@@ -983,6 +1077,26 @@ rgb_near :: proc(a, b: u32) -> bool {
 browser_wait_done :: proc(fail: proc(msg: string)) -> bool {
 	w := &browser_wait
 	if w.kind == "" do return true
+	if w.kind == "open" {
+		_ = browser_async_tick()
+		if browser_open_wait_done {
+			browser_open_wait_done = false
+			w.kind = ""
+			if browser_open_wait_err != "" {
+				err_t := strings.clone(browser_open_wait_err, context.temp_allocator)
+				delete(browser_open_wait_err, runtime.heap_allocator())
+				browser_open_wait_err = ""
+				fail(fmt.tprintf("web_open: %s", err_t))
+			}
+			return true
+		}
+		if time.tick_diff(w.deadline, time.tick_now()) > 0 {
+			w.kind = ""
+			fail("ASSERT FAILED web_open: timed out")
+			return true
+		}
+		return false
+	}
 	b := script_browser()
 	done := false
 	got := ""
@@ -1028,9 +1142,12 @@ browser_script :: proc(cmd: string, args: []string, rest: string) -> (msg: strin
 		// the test's own session: the one on screen (a user's action)
 		cs := core.cur()
 		if cs == nil do return "web_open: no session", false
-		r := client_call(core.Browser_Open{session = cs.id, url = url}) // the user's (tabhost_route.odin)
-		if !r.ok do return fmt.tprintf("web_open: %s", r.error), false
-		autotest.last_created = r.created_id // $last
+		r, ready, err := browser_open_async(cs.id, url, script_wait = true) // the user's (tabhost_route.odin)
+		if err != "" do return fmt.tprintf("web_open: %s", err), false
+		if ready {
+			if !r.ok do return fmt.tprintf("web_open: %s", r.error), false
+			autotest.last_created = r.created_id // $last
+		}
 		return "", true
 	case "web_waitpaint":
 		wait_set("paint", arg_ms(args, 0, 10000))
@@ -1215,7 +1332,7 @@ browser_debug_tick :: proc() {
 	cs := core.cur()
 	if cs == nil do return
 	done = true
-	client_call(core.Browser_Open{session = cs.id, url = url}) // the session on screen: as if the user opened it there
+	_, _, _ = browser_open_async(cs.id, url) // the session on screen: as if the user opened it there
 }
 
 

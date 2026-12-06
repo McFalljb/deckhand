@@ -102,11 +102,15 @@ Spage :: struct {
 	arena:   virtual.Arena, // their strings
 	more:    map[string]bool, // the cards showing all their files (owned keys)
 	edit:    struct {
-		kind:   Sp_Edit_Kind,
-		target: string, // the row's path (owned)
-		field:  Text_Field,
-		err:    string, // why the last try failed (owned)
+		kind:         Sp_Edit_Kind,
+		target:       string, // the row's path (owned)
+		field:        Text_Field,
+		err:          string, // why the last try failed (owned)
+		op:           Client_Async, // in-flight separate-core commit
+		pending_kind: Sp_Edit_Kind, // kind of in-flight commit
+		pending_path: string, // heap; for .New_File to open on success
 	},
+	open_op: Client_Async, // in-flight Show_No_Session on separate core
 	// a card shown on purpose (settings_page_open_card): scrolled into view, its border lit a while
 	card:      string, // its title ("" = none; a literal)
 	card_at:   time.Tick, // when it was asked for
@@ -170,6 +174,39 @@ sp_card_scroll :: proc() {
 
 @(private = "file")
 sp_open :: proc(section: Maybe(core.Setting_Section)) {
+	if !settings_page_shown() {
+		// as the Deck view: no session on screen, so no pane is laid out or gets a key (on a
+		// separate core, dispatched asynchronously so opening Settings never stalls the UI thread).
+		// Dispatch Show_No_Session before tearing down overlays/home so a lost core or refusal
+		// never leaves the UI half-changed.
+		opened_now := false
+		if core.cur_view() != nil {
+			r, ready, err := client_async_start(&spage.open_op, core.Show_No_Session{})
+			if err != "" {
+				toast_show(err, true)
+				app.redraw = true
+				return
+			}
+			if ready {
+				if !r.ok {
+					toast_show(r.error != "" ? r.error : "Could not open Settings", true)
+					app.redraw = true
+					return
+				}
+				opened_now = true
+			}
+		} else {
+			client_async_drop(&spage.open_op)
+			opened_now = true
+		}
+		ui_hover = nil // the pane's hover is not the page's
+		deck.on = false // the Deck view gives way; the session under it stays under the page
+		usage_page_off() // and the Usage page
+		project_search_off() // and project search
+		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
+		spage.sel, spage.top = -1, true
+		if opened_now do spage.on = true
+	}
 	peek_close() // one look at a time (ui_peek.odin)
 	spage.card, spage.card_find, spage.card_moved = "", 0, false // settings_page_open_card sets them after
 	if sec, ok := section.?; ok && sec != spage.section {
@@ -177,19 +214,7 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 		spage.top = true
 		tf_set(&spage.search, "")
 	}
-	if !settings_page_shown() {
-		ui_hover = nil // the pane's hover is not the page's
-		deck.on = false // the Deck view gives way; the session under it stays under the page
-		usage_page_off() // and the Usage page
-		project_search_off() // and project search
-		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
-		spage.sel, spage.top = -1, true
-		// as the Deck view: no session on screen, so no pane is laid out or gets a key (waits for
-		// the core's answer: the page shows at once, on a separate core too)
-		if core.cur_view() != nil do ui_run(core.Show_No_Session{})
-		spage.on = true
-	}
-	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+	if spage.on && state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	app.redraw = true
 }
 
@@ -199,6 +224,7 @@ settings_page_open_default :: proc() {settings_page_open()}
 // Off without going anywhere (the Deck view opening in its place).
 settings_page_off :: proc() {
 	spage.on = false
+	client_async_drop(&spage.open_op)
 	sp_edit_end()
 }
 
@@ -217,7 +243,7 @@ settings_page_close :: proc() {
 settings_page_sync :: proc() {
 	if spage.on && core.cur_view() != nil do settings_page_off()
 	core.settings_watch = settings_page_shown() // its folders are polled (settings_poll)
-	if !settings_page_shown() && state.focus_widget == "settings_page" && client.focus_wait == "" do ui_do(core.Set_Focus{""})
+	if !settings_page_shown() && !spage.open_op.active && state.focus_widget == "settings_page" && client.focus_wait == "" do ui_do(core.Set_Focus{""})
 }
 
 // The focused field (ui.odin focused_field): the add/rename field while one is open, else the search.
@@ -240,6 +266,10 @@ sp_edit_begin :: proc(kind: Sp_Edit_Kind, target, text: string) {
 }
 
 sp_edit_end :: proc() {
+	client_async_drop(&spage.edit.op)
+	delete(spage.edit.pending_path, runtime.heap_allocator())
+	spage.edit.pending_path = ""
+	spage.edit.pending_kind = .None
 	spage.edit.kind = .None
 	delete(spage.edit.target)
 	delete(spage.edit.err)
@@ -247,61 +277,160 @@ sp_edit_end :: proc() {
 	app.redraw = true
 }
 
+@(private = "file")
+sp_edit_set_err :: proc(msg: string) {
+	delete(spage.edit.err)
+	spage.edit.err = msg != "" ? strings.clone(msg) : ""
+	app.redraw = true
+}
+
+@(private = "file")
+sp_edit_apply :: proc(kind: Sp_Edit_Kind, r: core.Result, new_file_path: string) {
+	if !r.ok {
+		sp_edit_set_err(r.error != "" ? r.error : "Action failed")
+		return
+	}
+	if kind == .New_File && new_file_path != "" {
+		path_t := strings.clone(new_file_path, context.temp_allocator)
+		sp_edit_end()
+		sp_open_file(path_t) // made: then opened, as the Files tab's New file…
+		return
+	}
+	back := machine_add_back && kind == .Add_Machine // added from the sidebar or the palette: back there
+	machine_add_back = false
+	sp_edit_end()
+	if back do settings_page_close()
+}
+
 // Enter in the field: the same commands as the old Settings tab's name field (ui_files.odin).
+// Separate-core mutations run non-blockingly via Client_Async and are polled in settings_page_tick.
 sp_edit_commit :: proc() {
+	if spage.edit.kind == .None do return
+	if spage.edit.op.active do return // double-submit guard while in flight
 	name := strings.trim_space(tf_text(&spage.edit.field))
-	r := core.Result{ok = true}
+	cmd: core.Command
+	has_cmd := false
+	new_file_path := ""
 	switch spage.edit.kind {
 	case .None:
 		return
 	case .Add_Machine: // empty: the core says what to type
-		r = ui_run(core.Machine_Add{target = name})
+		cmd, has_cmd = core.Machine_Add{target = name}, true
 	case .Rename_Machine:
-		if name == "" do break
-		if no, ok := core.machine_row_no(spage.edit.target); ok do r = ui_run(core.Machine_Rename{no = no, name = name})
+		if name != "" {
+			if no, ok := core.machine_row_no(spage.edit.target); ok {
+				cmd, has_cmd = core.Machine_Rename{no = no, name = name}, true
+			}
+		}
 	case .Web_Listen: // "" = the default
-		r = ui_run(core.Set_Web_Listen{address = name})
+		cmd, has_cmd = core.Set_Web_Listen{address = name}, true
 	case .Review_Model: // "" = not set (reviews paused)
-		r = ui_run(core.Set_Review_Model{model = name})
+		cmd, has_cmd = core.Set_Review_Model{model = name}, true
 	case .Investigator_Model: // "" = unset
-		r = ui_run(core.Set_Investigator_Model{model = name})
+		cmd, has_cmd = core.Set_Investigator_Model{model = name}, true
 	case .Harness_Flags: // "" = none; the core says why it refuses
-		if h, ok := flags_edit_harness(spage.edit.target); ok do r = ui_run(core.Set_Harness_Flags{harness = h, flags = name})
+		if h, ok := flags_edit_harness(spage.edit.target); ok {
+			cmd, has_cmd = core.Set_Harness_Flags{harness = h, flags = name}, true
+		}
 	case .Rename_Account:
-		if name == "" do break
-		if strings.has_prefix(spage.edit.target, core.AGY_ACCOUNT_ROW) do r = ui_run(core.Rename_Antigravity_Account{account = spage.edit.target[len(core.AGY_ACCOUNT_ROW):], label = name})
-		else if strings.has_prefix(spage.edit.target, core.CODEX_ACCOUNT_ROW) do r = ui_run(core.Rename_Claude_Account{account = spage.edit.target[len(core.CODEX_ACCOUNT_ROW):], label = name, harness = .Codex})
-		else do r = ui_run(core.Rename_Claude_Account{account = spage.edit.target[len(core.CLAUDE_ACCOUNT_ROW):], label = name, harness = .Claude})
+		if name != "" {
+			if strings.has_prefix(spage.edit.target, core.AGY_ACCOUNT_ROW) {
+				cmd, has_cmd = core.Rename_Antigravity_Account{account = spage.edit.target[len(core.AGY_ACCOUNT_ROW):], label = name}, true
+			} else if strings.has_prefix(spage.edit.target, core.CODEX_ACCOUNT_ROW) {
+				cmd, has_cmd = core.Rename_Claude_Account{account = spage.edit.target[len(core.CODEX_ACCOUNT_ROW):], label = name, harness = .Codex}, true
+			} else {
+				cmd, has_cmd = core.Rename_Claude_Account{account = spage.edit.target[len(core.CLAUDE_ACCOUNT_ROW):], label = name, harness = .Claude}, true
+			}
+		}
 	case .New_File, .New_Folder, .Rename_File:
 		if err := files_name_error(name); err != "" {
-			r = {error = err}
-			break
+			sp_edit_set_err(err)
+			return
 		}
 		if spage.edit.kind == .Rename_File && name == filepath.base(spage.edit.target) do break
 		dir := spage.edit.kind == .Rename_File ? filepath.dir(spage.edit.target) : spage.edit.target
 		path := strings.concatenate({dir, "/", name}, context.temp_allocator)
 		#partial switch spage.edit.kind {
 		case .New_File:
-			r = ui_run(core.Create_File{path = path})
-			if r.ok {
-				sp_edit_end()
-				sp_open_file(path) // made: then opened, as the Files tab's New file…
-				return
-			}
-		case .New_Folder:  r = ui_run(core.Create_Dir{path = path})
-		case .Rename_File: r = ui_run(core.Rename_Path{from = spage.edit.target, to = path})
+			cmd, has_cmd = core.Create_File{path = path}, true
+			new_file_path = path
+		case .New_Folder:
+			cmd, has_cmd = core.Create_Dir{path = path}, true
+		case .Rename_File:
+			cmd, has_cmd = core.Rename_Path{from = spage.edit.target, to = path}, true
 		}
 	}
-	if !r.ok {
-		delete(spage.edit.err)
-		spage.edit.err = strings.clone(r.error)
-		app.redraw = true
+	if !has_cmd {
+		sp_edit_apply(spage.edit.kind, {ok = true}, "")
 		return
 	}
-	back := machine_add_back && spage.edit.kind == .Add_Machine // added from the sidebar or the palette: back there
-	machine_add_back = false
-	sp_edit_end()
-	if back do settings_page_close()
+	sp_edit_set_err("")
+	r, ready, err := client_async_start(&spage.edit.op, cmd)
+	if err != "" {
+		sp_edit_set_err(err)
+		return
+	}
+	if ready {
+		sp_edit_apply(spage.edit.kind, r, new_file_path)
+		return
+	}
+	spage.edit.pending_kind = spage.edit.kind
+	heap := runtime.heap_allocator()
+	delete(spage.edit.pending_path, heap)
+	spage.edit.pending_path = new_file_path != "" ? strings.clone(new_file_path, heap) : ""
+	app.redraw = true
+}
+
+// Polls in-flight separate-core Settings page requests (called each frame via ui_async_tick).
+settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	changed := false
+	if status, r := client_async_poll(&spage.open_op, timeout); status != .Idle && status != .Pending {
+		changed = true
+		#partial switch status {
+		case .Done:
+			if r.ok {
+				if core.cur_view() == nil {
+					spage.on = true
+					if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+				}
+			} else {
+				toast_show(r.error != "" ? r.error : "Could not open Settings", true)
+			}
+		case .Lost:
+			toast_show(LOST_NOTE, true)
+		case .Timed_Out:
+			toast_show("Timed out waiting for Deckhand's background core", true)
+		}
+	}
+	if status, r := client_async_poll(&spage.edit.op, timeout); status != .Idle && status != .Pending {
+		changed = true
+		heap := runtime.heap_allocator()
+		kind := spage.edit.pending_kind
+		path_t := spage.edit.pending_path != "" ? strings.clone(spage.edit.pending_path, context.temp_allocator) : ""
+		delete(spage.edit.pending_path, heap)
+		spage.edit.pending_path = ""
+		spage.edit.pending_kind = .None
+		#partial switch status {
+		case .Done:
+			sp_edit_apply(kind, r, path_t)
+		case .Lost:
+			sp_edit_set_err(LOST_NOTE)
+			toast_show(LOST_NOTE, true)
+		case .Timed_Out:
+			msg := "Timed out waiting for Deckhand's background core"
+			sp_edit_set_err(msg)
+			toast_show(msg, true)
+		}
+	}
+	return changed
+}
+
+settings_page_async_clear :: proc(abandon := false) {
+	client_async_drop(&spage.open_op, abandon = abandon)
+	client_async_drop(&spage.edit.op, abandon = abandon)
+	delete(spage.edit.pending_path, runtime.heap_allocator())
+	spage.edit.pending_path = ""
+	spage.edit.pending_kind = .None
 }
 
 // ---- items ----
@@ -1196,7 +1325,7 @@ sp_edit_row :: proc(title, placeholder: string) {
 		}) {
 			field_text(clay.ID("sp_edit_text"), &spage.edit.field, placeholder)
 		}
-		sp_button(sp_item({do_ = .Edit_Save}), "Save", primary = true)
+		sp_button(sp_item({do_ = .Edit_Save}), spage.edit.op.active ? "Saving…" : "Save", primary = true)
 		sp_button(sp_item({do_ = .Edit_Cancel}), "Cancel")
 	}
 }

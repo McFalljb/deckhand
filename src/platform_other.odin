@@ -48,6 +48,7 @@ test_light :: proc() -> (x, y: f32) {return}
 test_ime :: proc(kind: int, text: string, key_code := 0, alt := false, repeat := false, ops := "", flags := 0) {}
 platform_frame_drawn :: proc() {}
 platform_left_button :: proc() -> bool {return true}
+platform_scroll_info :: proc() -> Native_Scroll_Info {return {}}
 platform_clipboard_count :: proc() -> int {return 0}
 platform_clipboard_set_secret :: proc(text: string) -> int {return 0}
 platform_clipboard_clear_if :: proc(count: int) {}

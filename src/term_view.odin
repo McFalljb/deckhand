@@ -31,6 +31,7 @@ term_view_init :: proc(t: ^Term_View) {
 // Frees what term_view_init made, a drag's tracked ends and the link, then the view's copy of the
 // terminal (and a snapshot's history still decoding into it).
 term_view_free :: proc(t: ^Term_View) {
+	if last_scroll_term == t do last_scroll_term = nil
 	drag_end(t)
 	term_link_clear(t)
 	term_search_free(&t.search)
@@ -758,15 +759,65 @@ term_draw_marked :: proc(t: ^Term_View, marked: string, caret: int) {
 	draw_rect(x + text_width(marked[:clamp(caret, 0, len(marked))], .Mono), y, max(1, font.line_thick), font.cell_h, tc.cursor)
 }
 
-// Wheel: to the app as button 4/5 when it tracks the mouse, as arrow keys on
-// the alternate screen, else scrolls our scrollback. Trackpads deliver
-// fractional deltas, so whole steps are accumulated.
-term_scroll :: proc(t: ^Term_View, e: ^sapp.Event) {
-	if t.gt == nil do return
-	t.scroll_acc += e.scroll_y
+@(private = "file")
+last_scroll_term: ^Term_View
+
+// Converts a scroll wheel / trackpad event into whole terminal line steps.
+// Precise macOS trackpad gestures accumulate raw points in t.scroll_px_acc and divide by cell
+// height in points (font.cell_h / dpi) so physical trackpad motion maps 1:1 to terminal lines,
+// preserving sub-cell remainders across frames and momentumPhase coasting while resetting cleanly
+// on NSEventPhaseBegan, direction reversal, or pane switch. Discrete notched wheels and synthetic
+// fallback events use line-based accumulation in t.scroll_acc.
+term_scroll_steps :: proc(t: ^Term_View, e: ^sapp.Event, info: Native_Scroll_Info, cell_h, dpi: f32) -> int {
+	if last_scroll_term != t {
+		t.scroll_px_acc = 0
+		t.scroll_acc = 0
+		last_scroll_term = t
+	}
+	if info.valid && info.precise {
+		t.scroll_acc = 0
+		if info.momentum_phase == NATIVE_SCROLL_PHASE_NONE && (info.phase & (NATIVE_SCROLL_PHASE_BEGAN | NATIVE_SCROLL_PHASE_MAY_BEGIN)) != 0 {
+			t.scroll_px_acc = 0
+		}
+		if (t.scroll_px_acc > 0 && info.delta_y < 0) || (t.scroll_px_acc < 0 && info.delta_y > 0) {
+			t.scroll_px_acc = 0
+		}
+		scale := dpi > 0 ? dpi : 1
+		cell_h_pt := cell_h > 0 ? cell_h / scale : 16
+		t.scroll_px_acc += info.delta_y
+		steps := int(t.scroll_px_acc / cell_h_pt)
+		if steps != 0 {
+			t.scroll_px_acc -= f32(steps) * cell_h_pt
+		}
+		if (info.phase & NATIVE_SCROLL_PHASE_CANCELLED) != 0 ||
+		   (info.momentum_phase & (NATIVE_SCROLL_PHASE_ENDED | NATIVE_SCROLL_PHASE_CANCELLED)) != 0 {
+			t.scroll_px_acc = 0
+		}
+		return steps
+	}
+	t.scroll_px_acc = 0
+	dy := info.valid ? info.delta_y : e.scroll_y
+	if (t.scroll_acc > 0 && dy < 0) || (t.scroll_acc < 0 && dy > 0) {
+		t.scroll_acc = 0
+	}
+	t.scroll_acc += dy
 	steps := int(t.scroll_acc)
+	if steps != 0 {
+		t.scroll_acc -= f32(steps)
+	}
+	return steps
+}
+
+// Wheel: to the app as button 4/5 when it tracks the mouse, as arrow keys on
+// the alternate screen, else scrolls our scrollback.
+term_scroll :: proc(t: ^Term_View, e: ^sapp.Event) {
+	term_scroll_with_info(t, e, scroll_info_current())
+}
+
+term_scroll_with_info :: proc(t: ^Term_View, e: ^sapp.Event, info: Native_Scroll_Info) {
+	if t.gt == nil do return
+	steps := term_scroll_steps(t, e, info, font.cell_h, app.dpi)
 	if steps == 0 do return
-	t.scroll_acc -= f32(steps)
 	mods := to_mods(e.modifiers)
 	if app_tracks_mouse(t) {
 		for _ in 0 ..< abs(steps) do send_mouse(t, .Press, steps > 0 ? .Four : .Five, e.mouse_x, e.mouse_y, mods)

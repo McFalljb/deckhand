@@ -71,6 +71,7 @@ Term_View :: struct {
 	mouse_button: gh.Mouse_Button, // the press reported to the app (its drags carry it)
 	mouse_cell:   [2]i32,
 	scroll_acc:   f32,
+	scroll_px_acc: f32, // macOS precise trackpad accumulator in points (term_view.odin)
 	focused:      bool,
 	drawn_selected: int, // selected cells in the last drawn frame (test mode reads it)
 	copies:       i64, // selections copied (term_view_copied): each one's shine (term_draw)
@@ -470,6 +471,8 @@ view_replace_gt :: proc(v: ^Term_View, gt: gh.Terminal) {
 	if v.gt != nil do gh.terminal_free(v.gt)
 	v.gt = gt
 	v.cont_fed = 0
+	v.scroll_acc = 0
+	v.scroll_px_acc = 0
 }
 
 @(private = "file")
@@ -535,6 +538,8 @@ term_view_copied :: proc(tab_id: u64) {
 
 view_scroll_bottom :: proc(v: ^Term_View) {
 	if v.gt == nil do return
+	v.scroll_acc = 0
+	v.scroll_px_acc = 0
 	sv := gh.Scroll_Viewport{tag = .Bottom}
 	gh.terminal_scroll_viewport(v.gt, sv)
 	v.changed = true

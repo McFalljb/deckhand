@@ -424,3 +424,92 @@ atlas_file_tab_markdown_preview_disk_banner_and_deferred_syntax :: proc(t: ^test
 	testing.expect(t, atlas_file_close(0), "close clean file tab")
 	testing.expect(t, atlas_active_file() == nil, "no active file tab")
 }
+
+// 4) Regression tests for P1 (Atlas Markdown Preview shortcut/clipboard/menubar isolation)
+//    and P2 (refused file clears/bypasses Markdown Preview so refused banner shows cleanly).
+@(test)
+atlas_file_tab_preview_isolation_and_refused_fallback :: proc(t: ^testing.T) {
+	context.allocator = aep_reset()
+	if !testing.expect(t, aep_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/pd-aep-iso-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	_ = os.make_directory_all(dir)
+	md_path := fmt.aprintf("%s/README.md", dir)
+	_ = os.write_entire_file(md_path, transmute([]u8)string("# Preview\n\nSome body text.\n"))
+	hidden_ed, hidden_path := aep_setup_hidden_editor(dir)
+	hidden_before := strings.clone(tb_text(&hidden_ed.buf, context.temp_allocator))
+	defer {
+		atlas_file_close_all()
+		state.home_open = false
+		state.focus_widget = ""
+		atlas_page.tab = .Chat
+		aep_teardown_hidden_editor(hidden_ed, hidden_path)
+		delete(hidden_before)
+		os.remove(md_path)
+		os.remove(dir)
+		delete(md_path)
+		delete(dir)
+	}
+
+	// Select text in hidden editor so ⌘X / ⌘V / ⌘A / ⌘/ would visibly mutate it if leaked.
+	ed_select_all(hidden_ed)
+	hidden_anchor, hidden_cursor := hidden_ed.anchor, hidden_ed.cursor
+
+	state.home_open = true
+	atlas_page.tab = .Memory
+	testing.expect(t, atlas_file_open(md_path, "README.md"), "open README.md in Atlas")
+	ft := atlas_active_file()
+	testing.expect(t, ft != nil && ft.ed != nil, "active file")
+	_ = ui_layout(1600, 900)
+
+	// Switch to Markdown Preview mode.
+	aep_key(.V, sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT)
+	testing.expect(t, ft.md_preview && ft.md != nil, "in Preview mode")
+	_ = ui_layout(1600, 900)
+
+	// Menubar Edit items (Cut, Paste, Select All, Undo, Redo, Find & Replace, Go to line) must be disabled in Preview.
+	for id in ([]string{"cut", "paste", "select_all", "undo", "redo", "find_replace", "goto_line"}) {
+		it := menubar_find(id)
+		testing.expectf(t, it != nil, "menubar item %s exists", id)
+		en, _ := menubar_state(menubar_tag(it))
+		testing.expectf(t, !en, "menubar item %s must be disabled in Atlas Markdown Preview", id)
+	}
+	// Find remains enabled in Preview.
+	find_it := menubar_find("find_in_file")
+	find_en, _ := menubar_state(menubar_tag(find_it))
+	testing.expect(t, find_en, "find_in_file enabled in Atlas Markdown Preview")
+
+	// Send ⌘X, CLIPBOARD_PASTED, ⌘A, ⌘L, ⌘], ⌘Z, and ⌘/ while in Atlas Markdown Preview:
+	// none may mutate or focus the hidden project editor or open an invisible goto bar.
+	aep_key(.X, sapp.MODIFIER_SUPER)
+	paste_ev := sapp.Event{type = .CLIPBOARD_PASTED}
+	event(&paste_ev)
+	core.inbox_drain()
+	aep_key(.A, sapp.MODIFIER_SUPER)
+	aep_key(.L, sapp.MODIFIER_SUPER)
+	aep_key(.RIGHT_BRACKET, sapp.MODIFIER_SUPER)
+	aep_key(.Z, sapp.MODIFIER_SUPER)
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, ft.ed.bar, Editor_Bar.None)
+	testing.expect_value(t, hidden_ed.bar, Editor_Bar.None)
+	testing.expect_value(t, tb_text(&hidden_ed.buf, context.temp_allocator), hidden_before)
+	testing.expect(t, !editor_dirty(hidden_ed), "hidden editor must remain clean")
+	testing.expect_value(t, hidden_ed.anchor, hidden_anchor)
+	testing.expect_value(t, hidden_ed.cursor, hidden_cursor)
+
+	// ⌘/ in Preview must NOT comment/mutate hidden editor (opens shortcuts sheet instead).
+	aep_key(.SLASH, sapp.MODIFIER_SUPER)
+	testing.expect_value(t, tb_text(&hidden_ed.buf, context.temp_allocator), hidden_before)
+	testing.expect(t, !editor_dirty(hidden_ed), "⌘/ in Preview must not mutate hidden editor")
+	ui_do(core.Set_Focus{""})
+	core.inbox_drain()
+
+	// P2: if the file becomes refused (e.g. binary/oversized on reload), Preview clears/bypasses
+	// so the refused banner in editor_draw is shown cleanly.
+	delete(ft.ed.refused)
+	ft.ed.refused = strings.clone("Binary file: not shown")
+	testing.expect(t, md_preview_for(ft.ed) == nil, "md_preview_for returns nil for refused file")
+	_ = ui_layout(1600, 900)
+	testing.expect(t, !ft.md_preview, "layout clears md_preview when file is refused")
+	ed, _, _, ew, eh, ed_ok := atlas_file_editor_rect()
+	testing.expect(t, ed_ok && ed == ft.ed && ew > 100 && eh > 100, "refused file falls back to editor_draw rect")
+}

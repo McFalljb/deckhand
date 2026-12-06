@@ -248,9 +248,10 @@ editor_tick :: proc() {
 			editor_check_disk(e)
 			md_embeds_check_disk(md_view_of(id), e)
 		}
-		for ft in atlas_page.file_tabs {
+		for &ft in atlas_page.file_tabs {
 			if ft.ed != nil {
 				editor_check_disk(ft.ed)
+				if ft.ed.refused != "" do ft.md_preview = false
 				md_embeds_check_disk(ft.md, ft.ed)
 			}
 		}

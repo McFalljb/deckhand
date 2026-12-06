@@ -89,6 +89,9 @@ foreign tslib {
 	ts_node_start_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_end_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_has_error :: proc(n: TS_Node) -> bool ---
+	ts_node_type :: proc(n: TS_Node) -> cstring ---
+	ts_node_named_child_count :: proc(n: TS_Node) -> u32 ---
+	ts_node_named_child :: proc(n: TS_Node, index: u32) -> TS_Node ---
 	ts_query_new :: proc(l: TS_Language, source: [^]u8, len: u32, error_offset: ^u32, error_type: ^c.int) -> TS_Query ---
 	ts_query_delete :: proc(q: TS_Query) ---
 	ts_query_pattern_count :: proc(q: TS_Query) -> u32 ---
@@ -520,14 +523,14 @@ predicates_pass :: proc(l: ^Language, m: ^TS_Query_Match, b: ^Text_Buffer, scrat
 
 MD_INJECT_MAX_BYTES :: 256 << 10 // cap per embedded fence/frontmatter parse
 MD_FRONTMATTER_MAX_LINES :: 512
+MD_INLINE_LINE_MAX :: 4096 // skip inline regex/delimiter scan on very long lines
+MD_LINK_SCAN_MAX :: 512 // cap per-[ bracket/url scan on a line
 
 @(private = "file")
 Md_Block_Query :: struct {
 	loaded:       bool,
 	query:        TS_Query,
 	cap_fence:    u32,
-	cap_info:     u32,
-	cap_code:     u32,
 	cap_indented: u32,
 }
 
@@ -538,7 +541,7 @@ md_block_query: Md_Block_Query
 md_block_query_get :: proc() -> ^Md_Block_Query {
 	if md_block_query.loaded do return &md_block_query
 	md_block_query.loaded = true
-	src := "(fenced_code_block) @fence\n(info_string) @info\n(code_fence_content) @code\n(indented_code_block) @indented\n"
+	src := "(fenced_code_block) @fence\n(indented_code_block) @indented\n"
 	err_off: u32
 	err_type: c.int
 	q := ts_query_new(tree_sitter_markdown(), raw_data(src), u32(len(src)), &err_off, &err_type)
@@ -550,8 +553,6 @@ md_block_query_get :: proc() -> ^Md_Block_Query {
 		p := ts_query_capture_name_for_id(q, i, &n)
 		switch string(p[:n]) {
 		case "fence":    md_block_query.cap_fence = i
-		case "info":     md_block_query.cap_info = i
-		case "code":     md_block_query.cap_code = i
 		case "indented": md_block_query.cap_indented = i
 		}
 	}
@@ -709,22 +710,24 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 			if e <= fm_end do continue
 			switch cap.index {
 			case bq.cap_fence:
-				append(&fences, Md_Fence_Span{fence_lo = s, fence_hi = e})
+				// Inspect the fenced_code_block node's own named children directly so
+				// info_string and code_fence_content stay resolved even when the opening
+				// ```lang line has scrolled above lo (outside the query cursor byte range).
+				f := Md_Fence_Span{fence_lo = s, fence_hi = e}
+				nch := ts_node_named_child_count(cap.node)
+				for ci_ch in 0 ..< nch {
+					ch := ts_node_named_child(cap.node, ci_ch)
+					switch string(ts_node_type(ch)) {
+					case "info_string":
+						f.info_lo = int(ts_node_start_byte(ch))
+						f.info_hi = int(ts_node_end_byte(ch))
+					case "code_fence_content":
+						f.code_lo = int(ts_node_start_byte(ch))
+						f.code_hi = int(ts_node_end_byte(ch))
+					}
+				}
+				append(&fences, f)
 				append(&skip, [2]int{s, e})
-			case bq.cap_info:
-				#reverse for &f in fences {
-					if s >= f.fence_lo && e <= f.fence_hi {
-						f.info_lo, f.info_hi = s, e
-						break
-					}
-				}
-			case bq.cap_code:
-				#reverse for &f in fences {
-					if s >= f.fence_lo && e <= f.fence_hi {
-						f.code_lo, f.code_hi = s, e
-						break
-					}
-				}
 			case bq.cap_indented:
 				append(&skip, [2]int{s, e})
 			}
@@ -745,21 +748,53 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 
 	// 3. Inline Markdown on visible bytes (outside frontmatter and code blocks):
 	//    <!-- comments -->, `code`, [label](url), <https://...>, **bold**, __bold__
+	//    Bounded to O(n) even on pathological lines of unclosed delimiters, skipping
+	//    lines over MD_INLINE_LINE_MAX and checking deadline between lines.
 	vis := tb_copy(b, lo, hi - lo, context.temp_allocator)
 	n := len(vis)
+	no_comment_until := -1
+	line_start := 0
+	line_end := -1
+	line_checked := false
+	no_star_line := false
+	no_under_line := false
+	no_tick1_line := false
+	last_link_mid := -2 // -2 = not computed for current line, -1 = none
 	i := 0
 	for i < n {
 		if end, skipped := md_in_skip(lo + i, skip[:]); skipped {
 			i = min(end - lo, n)
+			line_checked = false
 			continue
 		}
+		if !line_checked || i > line_end {
+			if time.tick_diff(deadline, time.tick_now()) > 0 do break
+			line_start = i
+			le := strings.index_byte(vis[i:], '\n')
+			line_end = le < 0 ? n : i + le
+			line_checked = true
+			no_star_line = false
+			no_under_line = false
+			no_tick1_line = false
+			last_link_mid = -2
+			if line_end - line_start > MD_INLINE_LINE_MAX {
+				i = line_end + 1
+				line_checked = false
+				continue
+			}
+		}
 		c := vis[i]
-		if c == '\\' && i + 1 < n && vis[i + 1] != '\n' {
+		if c == '\n' {
+			i += 1
+			line_checked = false
+			continue
+		}
+		if c == '\\' && i + 1 < line_end {
 			i += 2
 			continue
 		}
 		// HTML comments: <!-- ... -->
-		if c == '<' && i + 4 <= n && vis[i:i + 4] == "<!--" {
+		if c == '<' && i >= no_comment_until && i + 4 <= n && vis[i:i + 4] == "<!--" {
 			k := i + 4
 			found := -1
 			for k + 3 <= n {
@@ -773,14 +808,16 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 			if found > i {
 				for p in i ..< found do sx.hl[p] = .Comment
 				i = found
+				if i > line_end do line_checked = false
 				continue
 			}
+			no_comment_until = max(no_comment_until, k)
 		}
 		// Autolinks: <http://...> or <https://...>
-		if c == '<' && (strings.has_prefix(vis[i + 1:], "http://") || strings.has_prefix(vis[i + 1:], "https://")) {
+		if c == '<' && (strings.has_prefix(vis[i + 1:line_end], "http://") || strings.has_prefix(vis[i + 1:line_end], "https://")) {
 			k := i + 1
-			for k < n && vis[k] != '>' && vis[k] != '\n' && vis[k] != ' ' && vis[k] != '\t' do k += 1
-			if k < n && vis[k] == '>' {
+			for k < line_end && vis[k] != '>' && vis[k] != ' ' && vis[k] != '\t' do k += 1
+			if k < line_end && vis[k] == '>' {
 				for p in i ..= k do sx.hl[p] = .Link
 				i = k + 1
 				continue
@@ -789,14 +826,19 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 		// Inline code: `...` (or multi-backtick ``...``) on the same line
 		if c == '`' {
 			j := i
-			for j < n && vis[j] == '`' do j += 1
+			for j < line_end && vis[j] == '`' do j += 1
 			ticks := j - i
+			if ticks == 1 && no_tick1_line {
+				i = j
+				continue
+			}
 			k := j
+			limit := ticks == 1 ? line_end : min(line_end, j + MD_LINK_SCAN_MAX)
 			found := -1
-			for k < n && vis[k] != '\n' {
+			for k < limit {
 				if vis[k] == '`' {
 					m := k
-					for m < n && vis[m] == '`' do m += 1
+					for m < line_end && vis[m] == '`' do m += 1
 					if m - k == ticks {
 						found = m
 						break
@@ -811,48 +853,57 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 				i = found
 				continue
 			}
+			if ticks == 1 do no_tick1_line = true
 			i = j
 			continue
 		}
 		// Links [label](url) and images ![alt](url) on the same line
-		if c == '[' || (c == '!' && i + 1 < n && vis[i + 1] == '[') {
-			open_b := c == '!' ? i + 1 : i
-			k := open_b + 1
-			depth := 1
-			for k < n && vis[k] != '\n' && depth > 0 {
-				if vis[k] == '\\' && k + 1 < n {
-					k += 2
-					continue
-				}
-				if vis[k] == '[' do depth += 1
-				else if vis[k] == ']' do depth -= 1
-				if depth > 0 do k += 1
+		if c == '[' || (c == '!' && i + 1 < line_end && vis[i + 1] == '[') {
+			if last_link_mid == -2 {
+				idx := strings.last_index(vis[line_start:line_end], "](")
+				last_link_mid = idx < 0 ? -1 : line_start + idx
 			}
-			if depth == 0 && k < n && k + 1 < n && vis[k + 1] == '(' {
-				p := k + 2
-				pdepth := 1
-				for p < n && vis[p] != '\n' && pdepth > 0 {
-					if vis[p] == '\\' && p + 1 < n {
-						p += 2
+			if last_link_mid > i {
+				open_b := c == '!' ? i + 1 : i
+				k := open_b + 1
+				b_limit := min(last_link_mid + 1, open_b + MD_LINK_SCAN_MAX)
+				depth := 1
+				for k < b_limit && depth > 0 {
+					if vis[k] == '\\' && k + 1 < b_limit {
+						k += 2
 						continue
 					}
-					if vis[p] == '(' do pdepth += 1
-					else if vis[p] == ')' do pdepth -= 1
-					if pdepth > 0 do p += 1
+					if vis[k] == '[' do depth += 1
+					else if vis[k] == ']' do depth -= 1
+					if depth > 0 do k += 1
 				}
-				if pdepth == 0 && p < n && p > k + 2 {
-					for q in i ..= p do sx.hl[q] = .Link
-					i = p + 1
-					continue
+				if depth == 0 && k + 1 < line_end && vis[k + 1] == '(' {
+					p := k + 2
+					p_limit := min(line_end, p + MD_LINK_SCAN_MAX)
+					pdepth := 1
+					for p < p_limit && pdepth > 0 {
+						if vis[p] == '\\' && p + 1 < p_limit {
+							p += 2
+							continue
+						}
+						if vis[p] == '(' do pdepth += 1
+						else if vis[p] == ')' do pdepth -= 1
+						if pdepth > 0 do p += 1
+					}
+					if pdepth == 0 && p < line_end && p > k + 2 {
+						for q in i ..= p do sx.hl[q] = .Link
+						i = p + 1
+						continue
+					}
 				}
 			}
 		}
 		// Bold: **text**
-		if c == '*' && i + 2 < n && vis[i + 1] == '*' && vis[i + 2] != '*' && vis[i + 2] != ' ' && vis[i + 2] != '\t' && vis[i + 2] != '\n' {
+		if !no_star_line && c == '*' && i + 2 < line_end && vis[i + 1] == '*' && vis[i + 2] != '*' && vis[i + 2] != ' ' && vis[i + 2] != '\t' {
 			k := i + 2
 			found := -1
-			for k + 1 < n && vis[k] != '\n' {
-				if vis[k] == '\\' && k + 1 < n {
+			for k + 1 < line_end {
+				if vis[k] == '\\' && k + 1 < line_end {
 					k += 2
 					continue
 				}
@@ -867,17 +918,18 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 				i = found
 				continue
 			}
+			no_star_line = true
 		}
 		// Bold: __text__ (word-bounded so snake__case isn't matched)
-		if c == '_' && i + 2 < n && vis[i + 1] == '_' && (i == 0 || !md_is_word_byte(vis[i - 1])) && vis[i + 2] != '_' && vis[i + 2] != ' ' && vis[i + 2] != '\t' && vis[i + 2] != '\n' {
+		if !no_under_line && c == '_' && i + 2 < line_end && vis[i + 1] == '_' && (i == line_start || !md_is_word_byte(vis[i - 1])) && vis[i + 2] != '_' && vis[i + 2] != ' ' && vis[i + 2] != '\t' {
 			k := i + 2
 			found := -1
-			for k + 1 < n && vis[k] != '\n' {
-				if vis[k] == '\\' && k + 1 < n {
+			for k + 1 < line_end {
+				if vis[k] == '\\' && k + 1 < line_end {
 					k += 2
 					continue
 				}
-				if vis[k] == '_' && vis[k + 1] == '_' && vis[k - 1] != ' ' && vis[k - 1] != '\t' && vis[k - 1] != '_' && (k + 2 >= n || !md_is_word_byte(vis[k + 2])) {
+				if vis[k] == '_' && vis[k + 1] == '_' && vis[k - 1] != ' ' && vis[k - 1] != '\t' && vis[k - 1] != '_' && (k + 2 >= line_end || !md_is_word_byte(vis[k + 2])) {
 					found = k + 2
 					break
 				}
@@ -888,6 +940,7 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 				i = found
 				continue
 			}
+			no_under_line = true
 		}
 		i += 1
 	}

@@ -643,7 +643,7 @@ frame :: proc "c" () {
 				if state.focus_widget == "agent_input" do term_draw_marked(at, ime.marked, ime.caret)
 			}
 		}
-		if ft := atlas_active_file(); ft != nil && ft.ed != nil && ft.md_preview && ft.md != nil {
+		if ft := atlas_active_file(); ft != nil && ft.ed != nil && ft.md_preview && ft.md != nil && ft.ed.refused == "" {
 			if ex, ey, ew, eh, ok := atlas_file_box_rect(); ok && ew > 0 && eh > 0 {
 				md_draw(ft.md, ft.ed, ex, ey, ew, eh)
 			}
@@ -921,14 +921,16 @@ event :: proc(e: ^sapp.Event) {
 	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats Atlas terminal hover/mouse
 	if atlas_page_event(e) do return // the dedicated Atlas Page: terminal mouse, wheel, Esc, memory search
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
-	if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
-	if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
-	// an editor tab: its keys while it has the keyboard, mouse and wheel over it
-	// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
-	if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
-	if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
-	if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
-	if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
+	if !atlas_page_shown() {
+		if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
+		if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
+		// an editor tab: its keys while it has the keyboard, mouse and wheel over it
+		// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
+		if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
+		if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
+		if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
+		if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
+	}
 	// the session on screen's, whichever machine's: another machine's terminals are relayed copies
 	// and its tabs' commands run there (machine_route.odin)
 	t := active_view()

@@ -239,3 +239,89 @@ See [Deckhand](https://example.com/docs) or <https://example.org>.
 		{"[not link](x)", 0, .Comment},
 	})
 }
+
+// Scrolling into the middle of a fenced code block (lo past the opening ```python line)
+// must still resolve info_string from the fenced_code_block node and highlight Python tokens.
+@(test)
+syntax_markdown_mid_fence_scroll :: proc(t: ^testing.T) {
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	strings.write_string(&sb, "```python\n")
+	for i in 0 ..< 40 {
+		fmt.sbprintf(&sb, "x_%d = %d\n", i, i)
+	}
+	mid_line := "def scrolled_fn(val):\n    return 'mid' # comment\n"
+	mid_off := strings.builder_len(sb)
+	strings.write_string(&sb, mid_line)
+	strings.write_string(&sb, "```\n")
+	src := strings.to_string(sb)
+
+	b: Text_Buffer
+	tb_init(&b, transmute([]u8)strings.clone(src))
+	defer tb_destroy(&b)
+	sx: Syntax
+	syntax_open(&sx, language_by_name("markdown"), &b)
+	defer syntax_close(&sx)
+	testing.expect(t, sx.tree != nil, "markdown tree parsed")
+
+	scratch: [dynamic]u8
+	defer delete(scratch)
+	lo := mid_off
+	hi := mid_off + len(mid_line)
+	toks := syntax_tokens(&sx, &b, lo, hi, &scratch)
+	testing.expect(t, toks != nil && len(toks) == hi - lo, "mid-fence tokens returned")
+	if toks == nil do return
+
+	at_in_mid :: proc(mid, needle: string, toks: []Syntax_Token) -> Syntax_Token {
+		idx := strings.index(mid, needle)
+		if idx < 0 || idx >= len(toks) do return .Plain
+		return toks[idx]
+	}
+	testing.expect_value(t, at_in_mid(mid_line, "def", toks), Syntax_Token.Keyword)
+	testing.expect_value(t, at_in_mid(mid_line, "scrolled_fn", toks), Syntax_Token.Function)
+	testing.expect_value(t, at_in_mid(mid_line, "'mid'", toks), Syntax_Token.String)
+	testing.expect_value(t, at_in_mid(mid_line, "# comment", toks), Syntax_Token.Comment)
+	testing.expect_value(t, at_in_mid(mid_line, "val", toks), Syntax_Token.Plain)
+}
+
+// Pathological long lines of unclosed inline delimiters ([[[[..., ****..., <!--...)
+// must complete rapidly in O(n) without hanging.
+@(test)
+syntax_markdown_pathological_inline_fast :: proc(t: ^testing.T) {
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	// Several lines just under MD_INLINE_LINE_MAX (4096) AND one line well over it,
+	// exercising unclosed [, unclosed **x, unclosed __x, unclosed <!--, and [[...](x).
+	for _ in 0 ..< 3000 do strings.write_byte(&sb, '[')
+	strings.write_string(&sb, "\n")
+	for _ in 0 ..< 3000 do strings.write_byte(&sb, '[')
+	strings.write_string(&sb, "](x)\n")
+	for _ in 0 ..< 800 do strings.write_string(&sb, "**a ")
+	strings.write_string(&sb, "\n")
+	for _ in 0 ..< 800 do strings.write_string(&sb, "__a ")
+	strings.write_string(&sb, "\n")
+	for _ in 0 ..< 10_000 do strings.write_byte(&sb, '[')
+	strings.write_string(&sb, "\n\n# After\n\n")
+	for _ in 0 ..< 800 do strings.write_string(&sb, "<!--")
+	strings.write_string(&sb, "\n")
+	src := strings.to_string(sb)
+
+	b: Text_Buffer
+	tb_init(&b, transmute([]u8)strings.clone(src))
+	defer tb_destroy(&b)
+	sx: Syntax
+	syntax_open(&sx, language_by_name("markdown"), &b)
+	defer syntax_close(&sx)
+	testing.expect(t, sx.tree != nil, "markdown tree parsed")
+
+	scratch: [dynamic]u8
+	defer delete(scratch)
+	t0 := time.tick_now()
+	toks := syntax_tokens(&sx, &b, 0, tb_len(&b), &scratch)
+	elapsed := time.tick_since(t0)
+	testing.expect(t, toks != nil, "tokens returned")
+	testing.expectf(t, elapsed < 50 * time.Millisecond, "pathological inline took %v (want < 50ms)", elapsed)
+	// Heading after pathological lines is still highlighted cleanly.
+	after_idx := strings.index(src, "After")
+	testing.expect(t, after_idx >= 0 && toks[after_idx] == .Heading, "heading after pathological lines still highlighted")
+}

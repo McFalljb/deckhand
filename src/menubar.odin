@@ -91,7 +91,7 @@ MENUBAR := [?]Bar_Item {
 		{id = "select_all", title = "Select all", keys = "⌘A", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Editor}},
 		SEP,
 		{action = "find_in_file", title = "Find…"},
-		{id = "find_replace", title = "Find and replace…", keys = "⌥⌘F", ok = edit_find_ok},
+		{id = "find_replace", title = "Find and replace…", keys = "⌥⌘F", ok = edit_replace_ok},
 		{id = "find_next", title = "Find next", keys = "⌘G", ok = find_next_ok},
 		{id = "find_prev", title = "Find previous", keys = "⇧⌘G", ok = find_next_ok},
 		{action = "browser_find", title = "Find in page"},
@@ -208,7 +208,14 @@ Edit_Target :: enum {
 
 edit_target :: proc() -> Edit_Target {
 	if f, _, _ := focused_field(); f != nil do return .Field
-	if state.focus_widget == "" && active_editor() != nil do return .Editor
+	if atlas_page_shown() {
+		if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
+		if atlas_active_file() == nil && atlas_page.tab == .Chat && state.focus_widget == "agent_input" {
+			if kt := core.key_tab(); kt != nil && kt.has_term do return .Terminal
+		}
+		return .None
+	}
+	if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
 	if kt := core.key_tab(); kt != nil && kt.has_term && (state.focus_widget == "" || state.focus_widget == "agent_input") do return .Terminal
 	return .None
 }
@@ -225,6 +232,12 @@ edit_find_ok :: proc() -> bool {
 @(private = "file")
 find_next_ok :: proc() -> bool {
 	return edit_find_ok() || term_search_can_step()
+}
+
+@(private = "file")
+edit_replace_ok :: proc() -> bool {
+	e := active_editor()
+	return e != nil && e.refused == "" && !e.readonly && md_preview_for(e) == nil
 }
 
 // ---- the items, flattened (tag = index) ----

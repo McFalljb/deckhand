@@ -503,7 +503,10 @@ editor_reload_for :: proc(e: ^Editor) {
 		editor_reopen(e)
 	}
 	if e.refused == "" do e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0
-	if ft := atlas_file_for_editor(e); ft != nil do ft.confirm_close = false
+	if ft := atlas_file_for_editor(e); ft != nil {
+		ft.confirm_close = false
+		if e.refused != "" do ft.md_preview = false
+	}
 	app.redraw = true
 }
 

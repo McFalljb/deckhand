@@ -912,7 +912,9 @@ atlas_file_box_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
 atlas_file_editor_rect :: proc() -> (ed: ^Editor, x, y, w, h: f32, ok: bool) {
 	if !atlas_page.laid_out || !state.home_open do return
 	ft := atlas_active_file()
-	if ft == nil || ft.ed == nil || ft.md_preview do return
+	if ft == nil || ft.ed == nil do return
+	if ft.ed.refused != "" do ft.md_preview = false
+	if ft.md_preview do return
 	rx, ry, rw, rh, bok := atlas_file_box_rect()
 	if !bok do return
 	return ft.ed, rx, ry, rw, rh, true
@@ -957,7 +959,12 @@ atlas_file_save_active :: proc() {
 atlas_file_toggle_preview :: proc(ft: ^Atlas_File_Tab) {
 	if ft == nil || ft.ed == nil do return
 	e := ft.ed
-	if e.view != .File || e.refused != "" || !core.md_is_markdown_path(e.path) do return
+	if e.refused != "" {
+		ft.md_preview = false
+		app.redraw = true
+		return
+	}
+	if e.view != .File || !core.md_is_markdown_path(e.path) do return
 	if !ft.md_preview {
 		if ft.md == nil do ft.md = md_view_alloc()
 		ft.md_preview = true
@@ -4935,6 +4942,7 @@ atlas_page_layout :: proc() {
 @(private = "file")
 atlas_file_tab_layout :: proc(ft: ^Atlas_File_Tab, avail_w: f32) {
 	th := theme()
+	if ft.ed != nil && ft.ed.refused != "" do ft.md_preview = false
 	dirty := ft.ed != nil && editor_dirty(ft.ed)
 	ro := ft.ed != nil && ft.ed.readonly
 
@@ -8354,6 +8362,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 
 	// Active in-Atlas file tab editor / Markdown preview input (keys, bars, toolbar, right-click, scroll)
 	if ft := atlas_active_file(); ft != nil && ft.ed != nil && !over_overlay() {
+		if ft.ed.refused != "" do ft.md_preview = false
 		if e.type == .KEY_DOWN && md_takes_keys() && e.key_code == .V && (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT | sapp.MODIFIER_CTRL)) == (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT) {
 			if ft.ed.view == .File && ft.ed.refused == "" && core.md_is_markdown_path(ft.ed.path) {
 				atlas_file_toggle_preview(ft)
@@ -8362,9 +8371,24 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 		if ft.md_preview && ft.md != nil {
 			if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && editor_bar_click(ft.ed, e.mouse_x, e.mouse_y) do return true
-			if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 && e.key_code == .S {
-				editor_save_for(ft.ed)
-				return true
+			if e.type == .CLIPBOARD_PASTED do return true
+			if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 {
+				alt := e.modifiers & sapp.MODIFIER_ALT != 0
+				shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+				ctrl := e.modifiers & sapp.MODIFIER_CTRL != 0
+				#partial switch e.key_code {
+				case .S:
+					editor_save_for(ft.ed)
+					return true
+				case .X, .V, .C, .Z, .SLASH, .BACKSPACE, .LEFT, .RIGHT:
+					return true
+				case .L:
+					if !alt && !shift && !ctrl do return true
+				case .A:
+					if !alt do return true // keep ⌥⌘A / ⌥⇧⌘A (next/prev needing you)
+				case .LEFT_BRACKET, .RIGHT_BRACKET:
+					if !shift do return true // keep ⇧⌘[ / ⇧⌘] (prev/next tab)
+				}
 			}
 			if md_preview_event(ft.md, ft.ed, e, in_atlas = true) do return true
 		} else {

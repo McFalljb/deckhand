@@ -227,7 +227,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	case "create_file", "create_dir", "rename_path", "delete_path", "fs_copy",
 	     "save_file", "reload_file", "keep_buffer", "job_create", "job_delete",
 	     "add_project", "rename_project", "pi_rename", "claude_rename",
-	     "comment_edit", "comment_delete", "comments_clear":
+	     "comment_edit", "comment_delete", "comment_resolve", "comments_clear":
 		return .File_Write, true
 
 	// .Network: browser navigation, reading, and interaction

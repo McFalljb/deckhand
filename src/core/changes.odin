@@ -74,6 +74,14 @@ Changes_Unstage :: struct {
 	path:   string,
 	status: string `cmd:"omit"`, // "M" "A" "D" "R" "U" "untracked": which entry when a path has two ("" = its only one)
 }
+// Stages (reverse = false) or unstages (reverse = true) one unified diff hunk of a listed file.
+Changes_Stage_Hunk :: struct {
+	tab_id:  u64,
+	path:    string,
+	status:  string `cmd:"omit"`, // as for Changes_Stage
+	hunk:    string `cmd:"red=bytes"`, // the "@@ -a,b +c,d @@..." header line of the hunk to stage/unstage
+	reverse: bool `cmd:"omit"`,
+}
 // Discards a file's uncommitted changes (back to HEAD). Confirms (class
 // delete); a file git does not have (untracked, newly added, a rename's new
 // name) is moved to the Trash and confirms a second time (second).
@@ -147,17 +155,19 @@ Change_Staged :: enum u8 {
 }
 
 Change_File :: struct {
-	path:       string, // relative to the checkout
-	old_path:   string, // a rename's old name
-	status:     u8, // 'M' 'A' 'D' 'R' '?' (untracked) 'U' (conflict)
-	scope:      Change_Scope,
-	staged:     Change_Staged,
-	unstaged:   bool, // work-tree changes not staged (untracked counts)
-	in_head:    bool, // HEAD has path (discard restores it; else it goes to the Trash)
-	added:      int, // lines; -1 = unknown
-	removed:    int,
-	binary:     bool,
-	credential: bool,
+	path:         string, // relative to the checkout
+	old_path:     string, // a rename's old name
+	status:       u8, // 'M' 'A' 'D' 'R' '?' (untracked) 'U' (conflict)
+	index_status: u8, // raw git porcelain X ('M', 'A', 'D', 'R', 'T', ' ', '?')
+	work_status:  u8, // raw git porcelain Y ('M', 'D', 'T', ' ', '?')
+	scope:        Change_Scope,
+	staged:       Change_Staged,
+	unstaged:     bool, // work-tree changes not staged (untracked counts)
+	in_head:      bool, // HEAD has path (discard restores it; else it goes to the Trash)
+	added:        int, // lines; -1 = unknown
+	removed:      int,
+	binary:       bool,
+	credential:   bool,
 }
 
 Changes_Repo :: struct {
@@ -211,6 +221,8 @@ Changes_View :: struct {
 	drawn_n:      int,
 	rows_fit:     int,
 	laid_pass:    u64, // the layout pass that last laid it out (ui_layout_pass): 0 = never
+	split_mode:   bool, // true = side-by-side split diff, false = unified diff
+	diff_staged:  bool, // for partly-staged files: true = staged hunks (index vs HEAD), false = unstaged (worktree vs index)
 }
 
 changes_views: map[u64]^Changes_View
@@ -577,6 +589,8 @@ changes_scan_done :: proc(c: Changes_Scan_Done) {
 				binary   = bin,
 			}
 			if cf.scope == .Uncommitted {
+				cf.index_status = x
+				cf.work_status = y
 				staged_x := x != ' ' && x != '?'
 				cf.unstaged = y != ' ' || x == '?'
 				cf.staged = !staged_x ? .None : (cf.unstaged ? .Partly : .All)
@@ -768,6 +782,7 @@ changes_select :: proc(v: ^Changes_View, path: string, scope: Change_Scope, stat
 		v.sel_scope = scope
 		v.sel_status = status
 		v.shown = CHANGES_LINES_STEP
+		v.diff_staged = false
 		// the old file's diff goes: never shown under the new path while its own is read
 		delete(v.diff)
 		delete(v.msg)
@@ -842,6 +857,12 @@ changes_view_follow :: proc(v: ^Changes_View, r: ^Changes_Repo) {
 	changes_select(v, r.files[pick].path, r.files[pick].scope, r.files[pick].status)
 }
 
+// Whether the Changes diff view is showing staged hunks (index vs HEAD) for f.
+changes_view_showing_staged :: proc(v: ^Changes_View, f: ^Change_File) -> bool {
+	if v == nil || f == nil || f.scope != .Uncommitted || f.status == '?' do return false
+	return f.staged == .All || (f.staged == .Partly && v.diff_staged)
+}
+
 // Reads the selected file's diff on a worker (Changes_Diff_Done); binary
 // and credential files are never read.
 changes_diff_start :: proc(v: ^Changes_View) {
@@ -873,14 +894,18 @@ changes_diff_start :: proc(v: ^Changes_View) {
 		root, path, old, base: string,
 		scope:                 Change_Scope,
 		status:                u8,
+		staged:                bool,
+		combined:              bool,
 	}
 	h := runtime.heap_allocator()
 	base := r.has_head ? "HEAD" : EMPTY_TREE
 	if f.scope == .Committed do base = r.merge_base
-	job := new_clone(Job{v.tab_id, v.diff_gen, strings.clone(v.root, h), strings.clone(f.path, h), strings.clone(f.old_path, h), strings.clone(base, h), f.scope, f.status}, h)
+	combined := window_link_web() && f.scope == .Uncommitted && f.staged == .Partly
+	staged := !combined && changes_view_showing_staged(v, f)
+	job := new_clone(Job{v.tab_id, v.diff_gen, strings.clone(v.root, h), strings.clone(f.path, h), strings.clone(f.old_path, h), strings.clone(base, h), f.scope, f.status, staged, combined}, h)
 	thread.run_with_poly_data(job, proc(job: ^Job) {
 		h := runtime.heap_allocator()
-		text, err := changes_diff_read(job.root, job.path, job.old, job.base, job.scope, job.status)
+		text, err := changes_diff_read(job.root, job.path, job.old, job.base, job.scope, job.status, job.staged, job.combined)
 		inbox_submit(Changes_Diff_Done{tab_id = job.tab_id, gen = job.gen, text = text, err = err}, {kind = .Internal}) // copied
 		delete(job.root, h)
 		delete(job.path, h)
@@ -891,9 +916,9 @@ changes_diff_start :: proc(v: ^Changes_View) {
 	})
 }
 
-// One file's unified diff without git's file headers: its hunks (temp
-// allocator; any thread). An untracked file is read and shown as added.
-changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, status: u8) -> (text, err: string) {
+// One file's unified diff (its hunks, from the first `@@ `) in the temp allocator (any thread).
+// An untracked file is read and shown as added.
+changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, status: u8, staged := false, combined := false) -> (text, err: string) {
 	if status == '?' {
 		full := strings.concatenate({root, "/", path}, context.temp_allocator)
 		fi, ferr := os.lstat(full, context.temp_allocator)
@@ -914,8 +939,14 @@ changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, st
 		return strings.to_string(b), ""
 	}
 	args := make([dynamic]string, context.temp_allocator)
-	append(&args, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base)
-	if scope == .Committed do append(&args, "HEAD")
+	append(&args, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M")
+	if scope == .Committed {
+		append(&args, base, "HEAD")
+	} else if combined {
+		append(&args, base)
+	} else if staged {
+		append(&args, "--cached", base)
+	}
 	append(&args, "--", path)
 	if old != "" do append(&args, old)
 	out, dst := git_group(root, GIT_TIMEOUT, CHANGES_DIFF_BYTES_MAX, ..args[:])
@@ -927,7 +958,8 @@ changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, st
 		if old != "" do return "", fmt.tprintf("Renamed from %s, no content changes", old)
 		return "", "No content changes (mode or type only)"
 	}
-	return at < 0 ? out : out[at + 1:], ""
+	if at < 0 do return out, ""
+	return out[at + 1:], ""
 }
 
 // A diff arrived for a tab (main thread): shown up to v.shown lines.
@@ -1092,6 +1124,41 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		}
 		if f.old_path != "" do append(&args, f.old_path)
 		changes_op_start(v, request_id, stage ? "stage" : "unstage", args[:], "")
+		return {ok = true, pending = true}, false
+	case Changes_Stage_Hunk:
+		v, repo, f, err := changes_target(c.tab_id, c.path, c.status)
+		if err != "" do return fail(err), false
+		if v.busy != "" do return fail("another action on this checkout is running"), false
+		if f.credential do return fail("credentials file: not staged by hunk"), false
+		if f.status == '?' do return fail("untracked file: stage the whole file instead"), false
+		if f.status == 'U' do return fail("a conflicted file: resolve it in a terminal"), false
+		if f.index_status == 'T' || f.work_status == 'T' do return fail("type-changed file: stage or unstage the whole file instead"), false
+		if strings.trim_space(c.hunk) == "" || !strings.has_prefix(c.hunk, "@@ ") do return fail("invalid hunk header"), false
+		if c.reverse && f.staged == .None do return fail("nothing staged"), false
+		if !c.reverse && !f.unstaged do return fail("nothing to stage"), false
+		// Whole-file cases route directly to whole-file stage/unstage (exact modes & renames preserved).
+		// Check raw porcelain X/Y rather than folded status so e.g. MD (staged edit + worktree delete)
+		// still unstages individual staged hunks instead of wiping the whole staged file.
+		if c.reverse && (f.index_status == 'A' || f.index_status == 'C' || f.index_status == 'D') {
+			args := make([dynamic]string, context.temp_allocator)
+			if repo.has_head {
+				append(&args, "--literal-pathspecs", "restore", "--staged", "--", f.path)
+			} else {
+				append(&args, "--literal-pathspecs", "rm", "--cached", "-q", "--", f.path)
+			}
+			if f.old_path != "" do append(&args, f.old_path)
+			changes_op_start(v, request_id, "unstage", args[:], "")
+			return {ok = true, pending = true}, false
+		}
+		if !c.reverse && (f.work_status == 'D' || !changes_on_disk(strings.concatenate({v.root, "/", f.path}, context.temp_allocator))) {
+			args := make([dynamic]string, context.temp_allocator)
+			append(&args, "--literal-pathspecs", "add", "-A", "--", f.path)
+			if f.old_path != "" do append(&args, f.old_path)
+			changes_op_start(v, request_id, "stage", args[:], "")
+			return {ok = true, pending = true}, false
+		}
+		base := repo.has_head ? "HEAD" : EMPTY_TREE
+		changes_hunk_op_start(v, request_id, f.path, f.old_path, base, f.status, c.hunk, c.reverse)
 		return {ok = true, pending = true}, false
 	case Changes_Discard:
 		v, repo, f, err := changes_target(c.tab_id, c.path, c.status)
@@ -1260,6 +1327,140 @@ changes_op_start :: proc(v: ^Changes_View, request_id: u64, what: string, args: 
 		delete(job.args, h)
 		delete(job.root, h)
 		delete(job.trash, h)
+		free(job, h)
+		free_all(context.temp_allocator)
+	})
+}
+
+// C-quotes prefix + path for a unified diff header (`"a/..."` / `"b/..."`) so git apply
+// parses spaces, quotes, backslashes, control chars, and non-ASCII UTF-8 regardless of core.quotePath.
+@(private = "file")
+git_quote_path :: proc(b: ^strings.Builder, prefix, p: string) {
+	write_part :: proc(b: ^strings.Builder, s: string) {
+		for i in 0 ..< len(s) {
+			c := s[i]
+			switch c {
+			case '\\': strings.write_string(b, `\\`)
+			case '"':  strings.write_string(b, `\"`)
+			case '\t': strings.write_string(b, `\t`)
+			case '\n': strings.write_string(b, `\n`)
+			case '\r': strings.write_string(b, `\r`)
+			case:
+				if c < 0x20 || c == 0x7f {
+					fmt.sbprintf(b, "\\%03o", c)
+				} else {
+					strings.write_byte(b, c)
+				}
+			}
+		}
+	}
+	strings.write_byte(b, '"')
+	write_part(b, prefix)
+	write_part(b, p)
+	strings.write_byte(b, '"')
+}
+
+// Re-reads the complete, uncut git diff for (path, old_path, staged = reverse), locates the
+// single hunk matching hunk_header, synthesizes a deterministic C-quoted plain-edit patch for
+// path, and applies it to the index via `git apply --cached --whitespace=nowarn` (plus `-R`
+// when reverse = true). Never uses --recount or --unidiff-zero; never trusts caller patch bytes.
+changes_stage_hunk :: proc(root, path, old_path, base: string, status: u8, hunk_header: string, reverse := false) -> (err: string) {
+	if root == "" || wt_verified(root) == "" do return "not a git checkout"
+	if path == "" do return "invalid path"
+	want := strings.trim_right(hunk_header, "\r\n")
+	if !strings.has_prefix(want, "@@ ") do return "invalid hunk header"
+	diff_text, derr := changes_diff_read(root, path, old_path, base, .Uncommitted, status, staged = reverse, combined = false)
+	if derr != "" do return derr
+	hunk := ""
+	pos := 0
+	for pos < len(diff_text) {
+		nl := strings.index_byte(diff_text[pos:], '\n')
+		line_end := nl >= 0 ? pos + nl : len(diff_text)
+		next_pos := nl >= 0 ? line_end + 1 : len(diff_text)
+		line := strings.trim_right(diff_text[pos:line_end], "\r")
+		if line == want {
+			rest := diff_text[next_pos:]
+			end := len(diff_text)
+			if strings.has_prefix(rest, "@@ ") || strings.has_prefix(rest, "diff --git ") {
+				end = next_pos
+			} else {
+				if nxt := strings.index(rest, "\n@@ "); nxt >= 0 {
+					end = min(end, next_pos + nxt + 1)
+				}
+				if nxt := strings.index(rest, "\ndiff --git "); nxt >= 0 {
+					end = min(end, next_pos + nxt + 1)
+				}
+			}
+			hunk = diff_text[pos:end]
+			break
+		}
+		pos = next_pos
+	}
+	if hunk == "" do return "the diff changed; try again"
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "diff --git ")
+	git_quote_path(&b, "a/", path)
+	strings.write_byte(&b, ' ')
+	git_quote_path(&b, "b/", path)
+	strings.write_string(&b, "\n--- ")
+	git_quote_path(&b, "a/", path)
+	strings.write_string(&b, "\n+++ ")
+	git_quote_path(&b, "b/", path)
+	strings.write_byte(&b, '\n')
+	strings.write_string(&b, hunk)
+	if !strings.has_suffix(hunk, "\n") do strings.write_byte(&b, '\n')
+	patch := strings.to_string(b)
+	cmd := make([dynamic]string, context.temp_allocator)
+	flags := GIT_FLAGS
+	append(&cmd, ..flags[:])
+	append(&cmd, "-C", root, "apply", "--cached", "--whitespace=nowarn")
+	if reverse do append(&cmd, "-R")
+	out, code, ran := run_bounded_exit("", cmd[:], CHANGES_OP_TIMEOUT, input = patch, pgroup = true, merge_stderr = true)
+	if !ran {
+		return changes_lock_note(root, reverse ? "git apply -R timed out" : "git apply timed out")
+	}
+	if code != 0 {
+		return changes_last_lines(out, reverse ? "could not unstage hunk" : "could not stage hunk")
+	}
+	return ""
+}
+
+// Runs changes_stage_hunk on a worker thread; Changes_Op_Done refreshes the tab.
+@(private = "file")
+changes_hunk_op_start :: proc(v: ^Changes_View, request_id: u64, path, old_path, base: string, status: u8, hunk_header: string, reverse: bool) {
+	delete(v.notice)
+	v.notice, v.notice_err = "", false
+	what := reverse ? "unstage" : "stage"
+	v.busy = op_busy(what)
+	window_state_changed()
+	Job :: struct {
+		tab_id, request_id:                    u64,
+		root, path, old_path, base, hunk, what: string,
+		status:                                u8,
+		reverse:                               bool,
+	}
+	h := runtime.heap_allocator()
+	job := new_clone(Job {
+		tab_id     = v.tab_id,
+		request_id = request_id,
+		root       = strings.clone(v.root, h),
+		path       = strings.clone(path, h),
+		old_path   = strings.clone(old_path, h),
+		base       = strings.clone(base, h),
+		hunk       = strings.clone(hunk_header, h),
+		what       = what,
+		status     = status,
+		reverse    = reverse,
+	}, h)
+	thread.run_with_poly_data(job, proc(job: ^Job) {
+		h := runtime.heap_allocator()
+		err := changes_stage_hunk(job.root, job.path, job.old_path, job.base, job.status, job.hunk, job.reverse)
+		inbox_submit(Changes_Op_Done{tab_id = job.tab_id, root = job.root, request_id = job.request_id, what = job.what, err = err}, {kind = .Internal})
+		delete(job.root, h)
+		delete(job.path, h)
+		delete(job.old_path, h)
+		delete(job.base, h)
+		delete(job.hunk, h)
 		free(job, h)
 		free_all(context.temp_allocator)
 	})

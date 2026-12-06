@@ -59,6 +59,7 @@ view_goto :: proc(tab_id: u64, kind: core.Tab_Kind, line: int, anchor: string) {
 // window.view_drop: whatever view the tab had (drop_term).
 tab_view_drop :: proc(tab_id: u64) {
 	editor_drop(tab_id) // an editor tab's buffer (editor_commands.odin)
+	diff_view_drop(tab_id) // a Changes tab's parsed rich diff cache (diff_view.odin)
 	md_drop(tab_id) // a Markdown tab's view (markdown_view.odin)
 	browser_drop(tab_id) // a browser tab's page (browser.odin)
 	client_facts_forget(tab_id) // its facts as last sent to the core (client.odin)
@@ -102,6 +103,10 @@ tab_view_changes_rewind :: proc(tab_id: u64) {
 	if e == nil do return
 	e.top, e.top_sub, e.frac, e.scroll_x = 0, 0, 0, 0
 	e.cursor, e.anchor = 0, 0
+	if doc, ok := diff_docs[tab_id]; ok {
+		doc.split_top = 0
+		doc.split_frac = 0
+	}
 }
 
 // The buffers with unsaved changes, each as its file's path ("" = none yet), for the core's facts

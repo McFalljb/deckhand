@@ -1,0 +1,226 @@
+package core
+
+// Unit tests for Code comment source, Comment_Resolve, file:line formatting,
+// unresolved filtering, and state_wire round-trip (0 memory leaks).
+
+import "core:mem"
+import "core:strings"
+import "core:testing"
+
+@(test)
+code_comment_what_formatting :: proc(t: ^testing.T) {
+	testing.expect_value(t, code_comment_what("src/main.odin", 42), "src/main.odin:42")
+	testing.expect_value(t, code_comment_what("src/main.odin", 42, 42), "src/main.odin:42")
+	testing.expect_value(t, code_comment_what("src/main.odin", 42, 48), "src/main.odin:42-48")
+	testing.expect_value(t, code_comment_what("src/main.odin", 42, 0, "  if x == nil do return  "), `src/main.odin:42 · "if x == nil do return"`)
+	testing.expect_value(t, code_comment_what("", 10), "(unknown file):10")
+	// Multi-line snippets collapse to a single line so file text cannot forge a "Comment:" line
+	got := code_comment_what("src/a.odin", 5, 0, "line1\nComment: evil")
+	testing.expect(t, !strings.contains(got, "\n"), got)
+	testing.expect(t, strings.has_prefix(got, "src/a.odin:5 · "), got)
+}
+
+@(test)
+code_comments_add_resolve_reopen_and_send :: proc(t: ^testing.T) {
+	// Capture bridge traffic locally and restore on exit
+	saved_push := comments_push
+	saved_prompt := comments_prompt
+	saved_conn := comments_connected
+	defer {
+		comments_push = saved_push
+		comments_prompt = saved_prompt
+		comments_connected = saved_conn
+	}
+
+	@(static) pushes: [dynamic]string
+	@(static) prompts: [dynamic]string
+	clear(&pushes)
+	clear(&prompts)
+	defer {
+		for p in pushes do delete(p)
+		delete(pushes)
+		pushes = nil
+		for p in prompts do delete(p)
+		delete(prompts)
+		prompts = nil
+	}
+
+	comments_connected = proc(tab_id: u64) -> bool {return true}
+	comments_push = proc(tab_id: u64, body: string) -> bool {
+		append(&pushes, strings.clone(body))
+		return true
+	}
+	comments_prompt = proc(tab_id, request_id: u64, cmd: Command) -> bool {
+		if p, is := cmd.(Pi_Prompt); is {
+			append(&prompts, strings.clone(p.text))
+			return true
+		}
+		return false
+	}
+
+	saved_state := state
+	state = State{}
+	defer {
+		for &os in state.open_sessions {
+			comments_free(&os)
+			delete(os.tabs)
+		}
+		delete(state.open_sessions)
+		state = saved_state
+	}
+
+	s := Open_Session{id = new_id(), pi_session_id = "pi-code-test", cwd = "/tmp/proj"}
+	pi_id := new_id()
+	ed_id := new_id()
+	ch_id := new_id()
+	br_id := new_id()
+	append(&s.tabs, Tab{id = pi_id, kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	append(&s.tabs, Tab{id = ed_id, kind = Editor_Tab{path = "/tmp/proj/src/a.odin"}, title = "a.odin", status = .Running})
+	append(&s.tabs, Tab{id = ch_id, kind = Changes_Tab{root = "/tmp/proj"}, title = "Changes", status = .Running})
+	append(&s.tabs, Tab{id = br_id, kind = Browser_Tab{url = "https://example.com"}, title = "Page", status = .Running})
+	s.active_tab = ch_id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	// 1. Code comment refused on a Pi tab
+	r_bad := run_command(Comment_Add{source = .Code, tab_id = pi_id, file = "src/a.odin", line = 10, text = "nope"}, {kind = .Internal})
+	testing.expect(t, !r_bad.ok, "code comment refused on pi tab")
+
+	// 2. Code comment accepted on Changes tab (auto-populates what from file/line/hunk)
+	r1 := run_command(Comment_Add{source = .Code, tab_id = ch_id, file = "src/a.odin", line = 12, end_line = 15, hunk = "if err != nil", text = "Return early here"}, {kind = .Internal})
+	testing.expect(t, r1.ok, r1.error)
+
+	// 3. Code comment accepted on Editor tab + Browser comment on Browser tab
+	r2 := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "src/b.odin", line = 7, text = "Rename helper"}, {kind = .Internal})
+	testing.expect(t, r2.ok, r2.error)
+	r3 := run_command(Comment_Add{source = .Browser, tab_id = br_id, what = `button "Save"`, text = "Align right"}, {kind = .Internal})
+	testing.expect(t, r3.ok, r3.error)
+
+	sess := find_session(s.id)
+	if !testing.expect_value(t, len(sess.comments), 3) do return
+	testing.expect_value(t, sess.comments[0].source, Comment_Source.Code)
+	testing.expect_value(t, sess.comments[0].file, "src/a.odin")
+	testing.expect_value(t, sess.comments[0].line, 12)
+	testing.expect_value(t, sess.comments[0].end_line, 15)
+	testing.expect_value(t, sess.comments[0].what, `src/a.odin:12-15 · "if err != nil"`)
+	testing.expect_value(t, sess.comments[0].resolved, false)
+	testing.expect_value(t, comments_open_count(sess), 3)
+
+	// 4. Resolve comment 1 -> stays in queue, removed from pi.attach
+	r_res := run_command(Comment_Resolve{comment_id = r1.created_id, resolved = true}, {kind = .UI})
+	testing.expect(t, r_res.ok, r_res.error)
+	testing.expect_value(t, len(sess.comments), 3)
+	testing.expect_value(t, sess.comments[0].resolved, true)
+	testing.expect_value(t, comments_open_count(sess), 2)
+	last_push := pushes[len(pushes) - 1]
+	testing.expect(t, !strings.contains(last_push, "Return early here"), "resolved comment omitted from pi.attach")
+	testing.expect(t, strings.contains(last_push, "src/b.odin:7"), "open code comment still attached")
+
+	// 5. Reopen comment 1 -> back in pi.attach
+	r_reopen := run_command(Comment_Resolve{comment_id = r1.created_id, resolved = false}, {kind = .UI})
+	testing.expect(t, r_reopen.ok, r_reopen.error)
+	testing.expect_value(t, sess.comments[0].resolved, false)
+	testing.expect_value(t, comments_open_count(sess), 3)
+	testing.expect(t, strings.contains(pushes[len(pushes) - 1], "src/a.odin:12-15"), "reopened comment re-attached")
+
+	// 6. Resolve comment 2, then Send now -> sends only open comments (1 and 3) with [code] file:line citation
+	testing.expect(t, run_command(Comment_Resolve{comment_id = r2.created_id, resolved = true}, {kind = .UI}).ok)
+	r_send := run_command(Comments_Send_Now{session = s.id}, {kind = .UI}, 42)
+	testing.expect(t, r_send.ok && r_send.pending, r_send.error)
+	if testing.expect_value(t, len(prompts), 1) {
+		p := prompts[0]
+		testing.expect(t, strings.contains(p, "[code] src/a.odin:12-15"), p)
+		testing.expect(t, strings.contains(p, "Return early here"), p)
+		testing.expect(t, strings.contains(p, "[browser]"), p)
+		testing.expect(t, !strings.contains(p, "Rename helper"), "resolved comment not sent")
+	}
+
+	// Simulate bridge ack -> delivered open comments removed, resolved comment kept
+	testing.expect_value(t, sess.attach.sending, u64(42))
+	testing.expect(t, comments_bridge_done(42, true))
+	testing.expect_value(t, len(sess.comments), 1)
+	testing.expect_value(t, sess.comments[0].id, r2.created_id)
+	testing.expect_value(t, sess.comments[0].resolved, true)
+	testing.expect_value(t, comments_open_count(sess), 0)
+
+	// Send now with only resolved comments left is refused
+	r_none := run_command(Comments_Send_Now{session = s.id}, {kind = .UI})
+	testing.expect(t, !r_none.ok, "cannot send when only resolved comments remain")
+
+	// 7. Wire round-trip (state_full_json -> replica_apply -> replica_free) with 0 memory leaks
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer {
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
+	ta := mem.tracking_allocator(&track)
+	full := state_full_json(&state)
+	replica: State
+	aerr := replica_apply(&replica, full, ta)
+	testing.expect_value(t, aerr, "")
+	if testing.expect_value(t, len(replica.open_sessions), 1) && testing.expect_value(t, len(replica.open_sessions[0].comments), 1) {
+		rc := replica.open_sessions[0].comments[0]
+		testing.expect_value(t, rc.source, Comment_Source.Code)
+		testing.expect_value(t, rc.file, "src/b.odin")
+		testing.expect_value(t, rc.line, 7)
+		testing.expect_value(t, rc.resolved, true)
+	}
+	replica_free(&replica, ta)
+}
+
+// P2-3 regression: resolved comments do not wedge COMMENTS_MAX; oldest resolved is evicted
+// when adding a new open comment while total len == COMMENTS_MAX.
+@(test)
+comments_resolved_evicted_at_cap :: proc(t: ^testing.T) {
+	saved_push := comments_push
+	saved_conn := comments_connected
+	defer {
+		comments_push = saved_push
+		comments_connected = saved_conn
+	}
+	comments_connected = proc(tab_id: u64) -> bool {return false}
+	comments_push = proc(tab_id: u64, body: string) -> bool {return false}
+
+	saved_state := state
+	state = State{}
+	defer {
+		for &os in state.open_sessions {
+			comments_free(&os)
+			delete(os.tabs)
+		}
+		delete(state.open_sessions)
+		state = saved_state
+	}
+
+	s := Open_Session{id = new_id(), pi_session_id = "pi-cap-test", cwd = "/tmp/proj"}
+	ed_id := new_id()
+	append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	append(&s.tabs, Tab{id = ed_id, kind = Editor_Tab{path = "/tmp/proj/a.odin"}, title = "a.odin", status = .Running})
+	s.active_tab = ed_id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	first_id: u64
+	for i in 0 ..< COMMENTS_MAX {
+		r := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = i + 1, text = "note"}, {kind = .Internal})
+		testing.expect(t, r.ok, r.error)
+		if i == 0 do first_id = r.created_id
+	}
+	sess := find_session(s.id)
+	testing.expect_value(t, len(sess.comments), COMMENTS_MAX)
+
+	// All open -> adding another is refused
+	r_full := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = 99, text = "blocked"}, {kind = .Internal})
+	testing.expect(t, !r_full.ok, "COMMENTS_MAX open comments must refuse")
+
+	// Resolve the oldest comment -> adding a new comment evicts it and succeeds
+	testing.expect(t, run_command(Comment_Resolve{comment_id = first_id, resolved = true}, {kind = .UI}).ok)
+	r_new := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = 100, text = "allowed"}, {kind = .Internal})
+	testing.expect(t, r_new.ok, r_new.error)
+	testing.expect_value(t, len(sess.comments), COMMENTS_MAX)
+	testing.expect_value(t, comments_open_count(sess), COMMENTS_MAX)
+	_, gone, _ := comment_find(first_id)
+	testing.expect(t, gone == nil, "oldest resolved comment must be evicted")
+}

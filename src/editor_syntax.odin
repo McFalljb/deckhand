@@ -953,3 +953,99 @@ md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[d
 		i += 1
 	}
 }
+
+// ---- one-shot string syntax highlighting (used by diff_view.odin) ----
+
+@(private = "file")
+ts_read_str :: proc "c" (payload: rawptr, byte_index: u32, position: TS_Point, bytes_read: ^u32) -> [^]u8 {
+	s := (^string)(payload)^
+	idx := int(byte_index)
+	if idx >= len(s) {
+		bytes_read^ = 0
+		return nil
+	}
+	bytes_read^ = u32(len(s) - idx)
+	return raw_data(s[idx:])
+}
+
+@(private = "file")
+capture_text_str :: proc(m: ^TS_Query_Match, id: u32, src: string) -> (string, bool) {
+	for i in 0 ..< int(m.capture_count) {
+		cap := m.captures[i]
+		if cap.index != id do continue
+		s, e := int(ts_node_start_byte(cap.node)), int(ts_node_end_byte(cap.node))
+		if s < 0 || e > len(src) || e < s || e - s > 4096 do return "", false
+		return src[s:e], true
+	}
+	return "", false
+}
+
+@(private = "file")
+predicates_pass_str :: proc(l: ^Language, m: ^TS_Query_Match, src: string) -> bool {
+	for &p in l.preds[m.pattern_index] {
+		text, ok := capture_text_str(m, p.capture, src)
+		if !ok do continue
+		pass := false
+		switch p.op {
+		case .Eq:
+			if p.other >= 0 {
+				o, ook := capture_text_str(m, u32(p.other), src)
+				pass = ook && o == text
+			} else do pass = text == p.text
+		case .Match:
+			if !p.re_ok do return false
+			_, pass = regex.match_and_allocate_capture(p.re, text, context.temp_allocator)
+		case .Any_Of:
+			for a in p.any do if a == text do pass = true
+		}
+		if pass == p.negate do return false
+	}
+	return true
+}
+
+// One-shot bounded Tree-sitter syntax highlighting for a source string (e.g. virtual diff
+// streams). Skips cleanly (returns nil, false) when lang is nil, src exceeds SYNTAX_MAX_BYTES,
+// budget is non-positive, or the parse exceeds budget.
+syntax_highlight_string :: proc(lang: ^Language, src: string, budget := time.Duration(0), allocator := context.allocator) -> (tokens: []Syntax_Token, ok: bool) {
+	b := budget
+	if b == 0 do b = syntax_budget
+	if lang == nil || len(src) == 0 || len(src) > SYNTAX_MAX_BYTES || b < 0 do return nil, false
+	if !language_load(lang) do return nil, false
+	parser := ts_parser_new()
+	if parser == nil do return nil, false
+	defer ts_parser_delete(parser)
+	if !ts_parser_set_language(parser, lang.ts()) do return nil, false
+	s_copy := src
+	input := TS_Input{payload = &s_copy, read = ts_read_str}
+	deadline := time.tick_add(time.tick_now(), b)
+	opts := TS_Parse_Options{payload = &deadline, progress_callback = proc "c" (st: ^TS_Parse_State) -> bool {
+		return time.tick_diff((^time.Tick)(st.payload)^, time.tick_now()) > 0
+	}}
+	tree := ts_parser_parse_with_options(parser, nil, input, opts)
+	if tree == nil do return nil, false
+	defer ts_tree_delete(tree)
+	cursor := ts_query_cursor_new()
+	if cursor == nil do return nil, false
+	defer ts_query_cursor_delete(cursor)
+	tokens = make([]Syntax_Token, len(src), allocator)
+	ts_query_cursor_set_byte_range(cursor, 0, u32(len(src)))
+	ts_query_cursor_exec(cursor, lang.query, ts_tree_root_node(tree))
+	m: TS_Query_Match
+	ci: u32
+	steps := 0
+	for ts_query_cursor_next_capture(cursor, &m, &ci) {
+		steps += 1
+		if steps & 0xff == 0 && time.tick_diff(deadline, time.tick_now()) > 0 {
+			delete(tokens, allocator)
+			return nil, false
+		}
+		cap := m.captures[ci]
+		tok := lang.tokens[cap.index]
+		if tok == .Plain do continue
+		if !predicates_pass_str(lang, &m, src) do continue
+		lo := clamp(int(ts_node_start_byte(cap.node)), 0, len(src))
+		hi := clamp(int(ts_node_end_byte(cap.node)), lo, len(src))
+		for i in lo ..< hi do tokens[i] = tok
+	}
+	return tokens, true
+}

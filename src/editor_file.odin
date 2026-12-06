@@ -279,7 +279,11 @@ editor_reopen :: proc(e: ^Editor) {
 	editor_drop_disk_text(e)
 	delete(e.path)
 	delete(e.refused)
+	delete(e.comment_file)
+	delete(e.comment_file_of)
 	e.path, e.refused = "", ""
+	e.comment_file, e.comment_file_of = "", ""
+	e.comment_file_tab, e.comment_file_ok = 0, false
 	e.readonly = e.always_readonly
 	e.cursor, e.anchor, e.top, e.top_sub, e.frac, e.scroll_x = 0, 0, 0, 0, 0, 0
 	clear(&e.extra_cursors)

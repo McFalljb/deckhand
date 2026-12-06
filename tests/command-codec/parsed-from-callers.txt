@@ -165,6 +165,11 @@ Changes_Select.tab_id
 Changes_Stage.path
 Changes_Stage.status
 Changes_Stage.tab_id
+Changes_Stage_Hunk.hunk
+Changes_Stage_Hunk.path
+Changes_Stage_Hunk.reverse
+Changes_Stage_Hunk.status
+Changes_Stage_Hunk.tab_id
 Changes_Unstage.path
 Changes_Unstage.status
 Changes_Unstage.tab_id
@@ -255,6 +260,8 @@ Close_Tab.tab_id
 Comment_Delete.comment_id
 Comment_Edit.comment_id
 Comment_Edit.text
+Comment_Resolve.comment_id
+Comment_Resolve.resolved
 Comments_Clear.session
 Comments_Send_Now.session
 Comments_Send_Now.tab_id

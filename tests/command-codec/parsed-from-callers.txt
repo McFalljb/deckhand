@@ -901,6 +901,11 @@ Skill_Record_Use.harness
 Skill_Record_Use.name
 Skill_Record_Use.trigger
 Skill_Record_Use.version
+Skill_Remove.cleanup_symlinks
+Skill_Remove.expected_version
+Skill_Remove.kind
+Skill_Remove.name
+Skill_Remove.source_path
 Skill_Set_Scope.allow_atlas_patches
 Skill_Set_Scope.expected_version
 Skill_Set_Scope.harnesses

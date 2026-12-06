@@ -22,6 +22,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "core"
@@ -133,12 +134,28 @@ Atlas_Hit_Kind :: enum u8 {
 	Skill_Graduate,
 	Skill_Open,
 	Skill_Archive,
+	Skill_Unarchive,
+	Skill_Remove_Start,
+	Native_Skill_Remove_Start,
+	Skill_Remove_Toggle_Symlinks,
+	Skill_Remove_Confirm,
+	Skill_Remove_Cancel,
 	Skill_Filter,
 	Skill_Harness_Toggle,
 	Skill_Scope_Toggle,
+	Skill_Picker_Filter_Box,
+	Skill_Picker_Filter_Clear,
+	Skill_Picker_Global,
+	Skill_Picker_Only_Focused,
+	Skill_Picker_Toggle_Row,
+	Skill_Picker_Apply,
+	Skill_Picker_Cancel,
 	Skill_Trust_Assets,
 	Native_Skill_Open,
 	Native_Skill_Adopt_Start,
+	Native_Skill_Adopt_Scope_Global,
+	Native_Skill_Adopt_Scope_Focused,
+	Native_Skill_Adopt_Scope_Pick,
 	Native_Skill_Adopt_Toggle_Archive,
 	Native_Skill_Adopt_Rename,
 	Native_Skill_Adopt_Confirm,
@@ -376,6 +393,7 @@ Atlas_Skill_Filter :: enum u8 {
 	Native,
 	Atlas_Learned,
 	Shadowed,
+	Archived,
 }
 
 ATLAS_SKILL_FILTER_LABELS := [Atlas_Skill_Filter]string {
@@ -384,6 +402,7 @@ ATLAS_SKILL_FILTER_LABELS := [Atlas_Skill_Filter]string {
 	.Native        = "Native",
 	.Atlas_Learned = "Atlas learned",
 	.Shadowed      = "Shadowed",
+	.Archived      = "Archived",
 }
 
 Atlas_Skill_Shadow :: struct {
@@ -428,10 +447,12 @@ Atlas_Native_Skill_Row :: struct {
 	is_symlink:           bool,
 	has_symlink_ancestor: bool,
 	can_archive:          bool,
+	can_remove:           bool,
 	already_in_deckhand:  bool,
 	file_count:           int,
 	asset_files:          string,
 	linked_paths:         string,
+	mutating:             bool,
 }
 
 Atlas_Native_Inst_File :: struct {
@@ -512,11 +533,51 @@ Atlas_Skill_Adopt_State :: struct {
 	account:              string, // owned
 	digest:               string, // owned
 	asset_files:          string, // owned
+	projects:             string, // owned (canonical CSV)
 	file_count:           int,
 	conflict:             bool,
 	has_symlink_ancestor: bool,
 	can_archive:          bool,
 	archive_source:       bool,
+}
+
+ATLAS_SKILL_PICKER_MAX_ROWS :: 12
+
+Atlas_Skill_Scope_Picker_Mode :: enum u8 {
+	None,
+	Deckhand_Skill,
+	Adopt_Single,
+}
+
+Atlas_Skill_Project_Option :: struct {
+	canonical:  string, // heap
+	name:       string, // heap
+	short_path: string, // heap
+	selected:   bool,
+	focused:    bool,
+	open:       bool,
+	pinned:     bool,
+	newest_ns:  i64,
+}
+
+Atlas_Skill_Scope_Picker :: struct {
+	mode:          Atlas_Skill_Scope_Picker_Mode,
+	skill_name:    string,                             // heap
+	selected:      [dynamic]string,                    // heap
+	all_options:   [dynamic]Atlas_Skill_Project_Option, // heap
+	visible_paths: [dynamic]string,                    // heap
+	filter:        Text_Field,
+}
+
+Atlas_Skill_Remove_Confirm :: struct {
+	active:           bool,
+	kind:             string, // heap: "deckhand" | "native"
+	name:             string, // heap
+	source_path:      string, // heap
+	expected_version: int,
+	is_symlink:       bool,
+	has_linked_paths: bool,
+	cleanup_symlinks: bool,
 }
 
 Atlas_Adoption_Row :: struct {
@@ -685,6 +746,8 @@ Atlas_Op_Kind :: enum u8 {
 	Mod_Revert,
 	Skill_Graduate,
 	Skill_Archive,
+	Skill_Unarchive,
+	Skill_Remove,
 	Skill_Trust_Assets,
 	Inst_Set_Mode,
 	Rule_Approve,
@@ -875,6 +938,8 @@ Atlas_Page_State :: struct {
 	skills_trust_all_load:  Atlas_Async_Load,
 	skill_scope_load:     Atlas_Async_Load,
 	skill_scope_req:      Atlas_Skill_Scope_Req,
+	skill_picker:         Atlas_Skill_Scope_Picker,
+	skill_remove_confirm: Atlas_Skill_Remove_Confirm,
 	// Instructions cache (Instructions_Get)
 	inst_arena:           virtual.Arena,
 	inst_arena_init:      bool,
@@ -1278,6 +1343,8 @@ atlas_page_close :: proc() {
 		atlas_skill_adopt_op_clear(abandon = true)
 	}
 	atlas_op_cancel(.Policy_Check)
+	atlas_skill_picker_clear()
+	atlas_skill_remove_confirm_clear()
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
@@ -1291,6 +1358,10 @@ atlas_select_tab :: proc(tab: Atlas_Tab) {
 	atlas_page.prev_tab = tab
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
+	if atlas_page.tab != .Skills_Rules {
+		atlas_skill_picker_clear()
+		atlas_skill_remove_confirm_clear()
+	}
 	if atlas_page.tab != .Chat {
 		if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
 	}
@@ -1465,7 +1536,41 @@ atlas_skill_adopt_clear :: proc() {
 	delete(s.account)
 	delete(s.digest)
 	delete(s.asset_files)
+	delete(s.projects)
 	s^ = {}
+	if atlas_page.skill_picker.mode == .Adopt_Single {
+		atlas_skill_picker_clear()
+	}
+}
+
+atlas_skill_picker_clear :: proc() {
+	heap := runtime.heap_allocator()
+	p := &atlas_page.skill_picker
+	delete(p.skill_name, heap)
+	for s in p.selected do delete(s, heap)
+	delete(p.selected)
+	for o in p.all_options {
+		delete(o.canonical, heap)
+		delete(o.name, heap)
+		delete(o.short_path, heap)
+	}
+	delete(p.all_options)
+	for v in p.visible_paths do delete(v, heap)
+	delete(p.visible_paths)
+	delete(p.filter.buf)
+	p^ = {}
+	if state.focus_widget == "atlas_skill_proj_filter" {
+		ui_do(core.Set_Focus{""})
+	}
+}
+
+atlas_skill_remove_confirm_clear :: proc() {
+	heap := runtime.heap_allocator()
+	rc := &atlas_page.skill_remove_confirm
+	delete(rc.kind, heap)
+	delete(rc.name, heap)
+	delete(rc.source_path, heap)
+	rc^ = {}
 }
 
 atlas_skills_adopt_all_clear :: proc() {
@@ -1549,6 +1654,8 @@ atlas_after_file_tab_change :: proc() {
 		atlas_skill_adopt_clear()
 		atlas_skills_adopt_all_clear()
 	}
+	atlas_skill_picker_clear()
+	atlas_skill_remove_confirm_clear()
 	if atlas_page.tab == .Skills_Rules || atlas_page.prev_tab == .Skills_Rules {
 		atlas_instructions_refresh()
 		atlas_skills_refresh()
@@ -1901,7 +2008,11 @@ atlas_mod_op_in_flight :: proc(id: string) -> bool {
 
 @(private = "file")
 atlas_skill_op_in_flight :: proc(name: string) -> bool {
-	return atlas_op_in_flight(.Skill_Graduate, name) || atlas_op_in_flight(.Skill_Archive, name) || atlas_op_in_flight(.Skill_Trust_Assets, name)
+	return atlas_op_in_flight(.Skill_Graduate, name) ||
+		atlas_op_in_flight(.Skill_Archive, name) ||
+		atlas_op_in_flight(.Skill_Unarchive, name) ||
+		atlas_op_in_flight(.Skill_Remove, name) ||
+		atlas_op_in_flight(.Skill_Trust_Assets, name)
 }
 
 @(private = "file")
@@ -1974,11 +2085,27 @@ atlas_op_set_mutating :: proc(kind: Atlas_Op_Kind, key: string, uval: u64, arg1:
 				break
 			}
 		}
-	case .Skill_Graduate, .Skill_Archive, .Skill_Trust_Assets:
+	case .Skill_Graduate, .Skill_Archive, .Skill_Unarchive, .Skill_Trust_Assets:
 		for &sk in atlas_page.skills {
 			if sk.name == key {
 				sk.mutating = on
 				break
+			}
+		}
+	case .Skill_Remove:
+		if arg1 == "native" {
+			for &ns in atlas_page.native_skills {
+				if ns.source_path == key {
+					ns.mutating = on
+					break
+				}
+			}
+		} else {
+			for &sk in atlas_page.skills {
+				if sk.name == key {
+					sk.mutating = on
+					break
+				}
 			}
 		}
 	case .Inst_Set_Mode:
@@ -2233,6 +2360,54 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		atlas_load_mark_mutated(&atlas_page.skills_load)
 		toast_show(fmt.tprintf("Archived skill %s", key))
 		atlas_refresh_all()
+		return true
+	case .Skill_Unarchive:
+		if !r.ok {
+			atlas_op_set_mutating(.Skill_Unarchive, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Unarchive failed", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Skill_Unarchive, key, 0, "", false)
+			toast_show("Unarchive did not finish", err = true)
+			return false
+		}
+		atlas_op_set_mutating(.Skill_Unarchive, key, 0, "", false)
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		toast_show(fmt.tprintf("Unarchived skill %s", key))
+		atlas_refresh_all()
+		return true
+	case .Skill_Remove:
+		if !r.ok {
+			atlas_op_set_mutating(.Skill_Remove, key, 0, arg1, false)
+			toast_show(r.error != "" ? r.error : "Could not remove skill", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Skill_Remove, key, 0, arg1, false)
+			toast_show("Could not remove skill — background core reply did not finish", err = true)
+			return false
+		}
+		atlas_op_set_mutating(.Skill_Remove, key, 0, arg1, false)
+		if atlas_page.skill_remove_confirm.active && atlas_page.skill_remove_confirm.kind == arg1 {
+			if (arg1 == "deckhand" && atlas_page.skill_remove_confirm.name == key) ||
+			   (arg1 == "native" && atlas_page.skill_remove_confirm.source_path == key) {
+				atlas_skill_remove_confirm_clear()
+			}
+		}
+		if arg1 == "deckhand" && atlas_page.skill_picker.mode == .Deckhand_Skill && atlas_page.skill_picker.skill_name == key {
+			atlas_skill_picker_clear()
+		}
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		atlas_load_mark_mutated(&atlas_page.adopt_load)
+		lbl := arg2 != "" ? arg2 : key
+		if arg1 == "native" && bval {
+			toast_show(fmt.tprintf("Removed symlink for %s (restorable in History & Safety)", lbl))
+		} else {
+			toast_show(fmt.tprintf("Removed skill %s (restorable in History & Safety)", lbl))
+		}
+		atlas_skills_refresh()
+		atlas_adoptions_refresh()
 		return true
 	case .Skill_Trust_Assets:
 		if !r.ok {
@@ -4325,18 +4500,24 @@ atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
 		toast_show("Could not parse skill adoption preview", err = true)
 		return
 	}
+	prev_projects := ""
+	new_src := atlas_json_str(root, "source_path", context.temp_allocator)
+	if atlas_page.skill_adopt.active && atlas_page.skill_adopt.source_path == new_src && atlas_page.skill_adopt.projects != "" {
+		prev_projects = strings.clone(atlas_page.skill_adopt.projects, context.temp_allocator)
+	}
 	atlas_skill_adopt_clear()
 	atlas_skills_adopt_all_clear()
 	can_arch := atlas_json_bool(root, "can_archive")
 	atlas_page.skill_adopt = {
 		active               = true,
-		source_path          = strings.clone(atlas_json_str(root, "source_path", context.temp_allocator)),
+		source_path          = strings.clone(new_src),
 		slug                 = strings.clone(atlas_json_str(root, "slug", context.temp_allocator)),
 		description          = strings.clone(atlas_json_str(root, "description", context.temp_allocator)),
 		harness              = strings.clone(atlas_json_str(root, "harness", context.temp_allocator)),
 		account              = strings.clone(atlas_json_str(root, "account", context.temp_allocator)),
 		digest               = strings.clone(atlas_json_str(root, "digest", context.temp_allocator)),
 		asset_files          = strings.clone(atlas_json_csv(root["asset_files"], context.temp_allocator)),
+		projects             = prev_projects != "" ? strings.clone(prev_projects) : "",
 		file_count           = atlas_json_int(root, "file_count"),
 		conflict             = atlas_json_bool(root, "conflict"),
 		has_symlink_ancestor = atlas_json_bool(root, "has_symlink_ancestor"),
@@ -4358,6 +4539,7 @@ atlas_skill_adopt_confirm :: proc() {
 	r, ready, err := atlas_action_start(&atlas_page.skill_adopt_load, core.Skill_Adopt{
 		source_path      = sa.source_path,
 		name             = sa.slug,
+		projects         = sa.projects,
 		archive_source   = arch,
 		cleanup_symlinks = arch,
 		expected_digest  = sa.digest,
@@ -4653,7 +4835,7 @@ atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path:
 			return
 		}
 		base := filepath.base(source_path)
-		msg := remove_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : fmt.tprintf("Restored original %s", base)
+		msg := remove_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : (dest_path == "" ? fmt.tprintf("Restored %s", base) : fmt.tprintf("Restored original %s", base))
 		if from_confirm do atlas_adopt_confirm_clear()
 		toast_show(msg)
 		atlas_load_mark_mutated(&atlas_page.adopt_load)
@@ -4782,6 +4964,11 @@ atlas_focused_project_root :: proc(allocator := context.temp_allocator) -> strin
 	if cwd == "" {
 		if cs := core.cur_view(); cs != nil do cwd = cs.cwd
 	}
+	if cwd == "" && state.selected_project != 0 {
+		if p := core.find_project(state.selected_project); p != nil && p.machine == 0 && p.group == .Projects && !p.temp && p.cwd != "" {
+			cwd = p.cwd
+		}
+	}
 	if cwd == "" do return ""
 	return core.scope_canonical_project(cwd, allocator)
 }
@@ -4893,23 +5080,437 @@ atlas_skill_toggle_harness :: proc(sk: Atlas_Skill_Row, code: int) {
 	}, sk.name, lbl, "Could not update skill harnesses")
 }
 
-@(private = "file")
-atlas_skill_toggle_scope :: proc(sk: Atlas_Skill_Row) {
-	if atlas_page.skill_scope_load.loading do return
-	proj := atlas_focused_project_root(context.temp_allocator)
-	next_proj := ""
-	if strings.trim_space(sk.scope_projects) == "" {
-		if proj == "" do return
-		next_proj = proj
-	} else {
-		next_proj = ""
+atlas_skill_canonical_project :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	t := strings.trim_space(raw)
+	if t == "" do return ""
+	canon := core.scope_canonical_project(t, allocator)
+	if canon != "" do return canon
+	trimmed := strings.trim_right(t, "/")
+	if trimmed == "" do return ""
+	return strings.clone(trimmed, allocator)
+}
+
+atlas_skill_scope_pill_label :: proc(sk: Atlas_Skill_Row, allocator := context.temp_allocator) -> string {
+	if sk.scope_invalid {
+		return strings.clone("Scope: Invalid — Fix ▾", allocator)
 	}
-	lbl := next_proj == "" ? "Global (all projects)" : fmt.tprintf("Only: %s", filepath.base(next_proj))
-	atlas_skill_scope_start(core.Skill_Set_Scope{
-		name             = sk.name,
-		projects         = next_proj,
+	s := strings.trim_space(sk.scope_projects)
+	if s == "" {
+		return strings.clone("Scope: Global ▾", allocator)
+	}
+	bases := make([dynamic]string, 0, 4, context.temp_allocator)
+	for tok in strings.split_iterator(&s, ",") {
+		t := strings.trim_space(tok)
+		if t == "" do continue
+		b := filepath.base(t)
+		if b == "" || b == "/" || b == "." do b = t
+		append(&bases, b)
+	}
+	switch len(bases) {
+	case 0:
+		return strings.clone("Scope: Global ▾", allocator)
+	case 1:
+		return fmt.aprintf("Scope: %s ▾", bases[0], allocator = allocator)
+	case 2:
+		return fmt.aprintf("Scope: %s, %s ▾", bases[0], bases[1], allocator = allocator)
+	case:
+		return fmt.aprintf("Scope: %d projects ▾", len(bases), allocator = allocator)
+	}
+}
+
+atlas_skill_picker_has_selected :: proc(selected: []string, canon: string) -> bool {
+	if canon == "" do return false
+	for s in selected {
+		if s == canon do return true
+	}
+	return false
+}
+
+atlas_skill_picker_selected_csv :: proc(selected: []string, allocator := context.temp_allocator) -> string {
+	if len(selected) == 0 do return ""
+	sb := strings.builder_make(allocator)
+	for s, i in selected {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, s)
+	}
+	return strings.to_string(sb)
+}
+
+// Collects all deduplicated canonical project options: currently selected projects first
+// (keeping missing/moved/hidden assigned projects removable), plus all local projects
+// (machine == 0 && group == .Projects && !temp && cwd != "") and the focused project.
+atlas_skill_picker_collect_all :: proc(selected: []string, focused_proj: string, allocator := context.temp_allocator) -> [dynamic]Atlas_Skill_Project_Option {
+	out := make([dynamic]Atlas_Skill_Project_Option, 0, max(16, len(selected) + 16), allocator)
+	idx_by_canon := make(map[string]int, max(16, len(state.projects) + len(selected)), context.temp_allocator)
+
+	focused := atlas_skill_canonical_project(focused_proj, context.temp_allocator)
+
+	open_set := make(map[string]bool, max(4, len(state.open_sessions)), context.temp_allocator)
+	for s in state.open_sessions {
+		if s.home || s.machine != 0 || s.cwd == "" do continue
+		if c := atlas_skill_canonical_project(s.cwd, context.temp_allocator); c != "" {
+			open_set[c] = true
+		}
+	}
+
+	pinned_set := make(map[string]bool, max(4, len(state.sidebar.pinned_projects)), context.temp_allocator)
+	for pp in state.sidebar.pinned_projects {
+		if c := atlas_skill_canonical_project(pp, context.temp_allocator); c != "" {
+			pinned_set[c] = true
+		}
+	}
+
+	// 1. Currently selected projects (always included even if hidden or moved/missing on disk).
+	for raw in selected {
+		c := atlas_skill_canonical_project(raw, context.temp_allocator)
+		if c == "" || (c in idx_by_canon) do continue
+		nm := filepath.base(c)
+		if nm == "" || nm == "/" || nm == "." do nm = c
+		idx_by_canon[c] = len(out)
+		append(&out, Atlas_Skill_Project_Option{
+			canonical  = strings.clone(c, allocator),
+			name       = strings.clone(nm, allocator),
+			short_path = strings.clone(core.path_tilde(c), allocator),
+			selected   = true,
+			focused    = focused != "" && c == focused,
+			open       = open_set[c],
+			pinned     = pinned_set[c],
+		})
+	}
+
+	// 2. All local projects from state.projects.
+	for p in state.projects {
+		if p.machine != 0 || p.group != .Projects || p.temp || p.cwd == "" do continue
+		c := atlas_skill_canonical_project(p.cwd, context.temp_allocator)
+		if c == "" do continue
+		nm := core.project_name(p)
+		if nm == "" {
+			nm = filepath.base(c)
+			if nm == "" || nm == "/" || nm == "." do nm = c
+		}
+		is_focused := focused != "" && c == focused
+		is_open := open_set[c]
+		is_pinned := pinned_set[c] || core.project_pinned(p) >= 0
+		newest_ns := p.newest._nsec
+		if idx, exists := idx_by_canon[c]; exists {
+			opt := &out[idx]
+			if nm != "" && opt.name != nm {
+				delete(opt.name, allocator)
+				opt.name = strings.clone(nm, allocator)
+			}
+			opt.focused = opt.focused || is_focused
+			opt.open = opt.open || is_open
+			opt.pinned = opt.pinned || is_pinned
+			if newest_ns > opt.newest_ns do opt.newest_ns = newest_ns
+		} else {
+			idx_by_canon[c] = len(out)
+			append(&out, Atlas_Skill_Project_Option{
+				canonical  = strings.clone(c, allocator),
+				name       = strings.clone(nm, allocator),
+				short_path = strings.clone(core.path_tilde(c), allocator),
+				selected   = false,
+				focused    = is_focused,
+				open       = is_open,
+				pinned     = is_pinned,
+				newest_ns  = newest_ns,
+			})
+		}
+	}
+
+	// 3. Ensure focused project itself is present even if not yet in state.projects.
+	if focused != "" && !(focused in idx_by_canon) {
+		nm := filepath.base(focused)
+		if nm == "" || nm == "/" || nm == "." do nm = focused
+		append(&out, Atlas_Skill_Project_Option{
+			canonical  = strings.clone(focused, allocator),
+			name       = strings.clone(nm, allocator),
+			short_path = strings.clone(core.path_tilde(focused), allocator),
+			selected   = false,
+			focused    = true,
+			open       = open_set[focused],
+			pinned     = pinned_set[focused],
+		})
+	}
+
+	return out
+}
+
+// Filters across all collected project options, sorts deterministically (selected first,
+// then focused / open / pinned, then most recent newest, then name), and caps to max_rows.
+atlas_skill_picker_filter_and_cap :: proc(
+	all_opts: []Atlas_Skill_Project_Option,
+	selected: []string,
+	filter_q: string,
+	max_rows := ATLAS_SKILL_PICKER_MAX_ROWS,
+	allocator := context.temp_allocator,
+) -> (visible: []Atlas_Skill_Project_Option, total_matches: int) {
+	q := strings.trim_space(filter_q)
+	matches := make([dynamic]Atlas_Skill_Project_Option, 0, min(len(all_opts), 64), allocator)
+	for opt in all_opts {
+		if q != "" && !atlas_search_matches(q, opt.name, opt.short_path, opt.canonical) {
+			continue
+		}
+		item := opt
+		item.selected = atlas_skill_picker_has_selected(selected, item.canonical)
+		append(&matches, item)
+	}
+	total_matches = len(matches)
+	if total_matches == 0 do return nil, 0
+
+	slice.sort_by(matches[:], proc(a, b: Atlas_Skill_Project_Option) -> bool {
+		if a.selected != b.selected do return a.selected
+		tier :: proc(o: Atlas_Skill_Project_Option) -> int {
+			if o.focused do return 0
+			if o.open do return 1
+			if o.pinned do return 2
+			return 3
+		}
+		ta, tb := tier(a), tier(b)
+		if ta != tb do return ta < tb
+		if a.newest_ns != b.newest_ns do return a.newest_ns > b.newest_ns
+		la := strings.to_lower(a.name, context.temp_allocator)
+		lb := strings.to_lower(b.name, context.temp_allocator)
+		if la != lb do return la < lb
+		return a.canonical < b.canonical
+	})
+
+	cap_n := max_rows > 0 ? min(len(matches), max_rows) : len(matches)
+	return matches[:cap_n], total_matches
+}
+
+@(private = "file")
+atlas_skill_picker_init_selection_from_csv :: proc(p: ^Atlas_Skill_Scope_Picker, csv: string) {
+	heap := runtime.heap_allocator()
+	for s in p.selected do delete(s, heap)
+	clear(&p.selected)
+	s := strings.trim_space(csv)
+	for tok in strings.split_iterator(&s, ",") {
+		c := atlas_skill_canonical_project(tok, context.temp_allocator)
+		if c == "" || atlas_skill_picker_has_selected(p.selected[:], c) do continue
+		append(&p.selected, strings.clone(c, heap))
+	}
+}
+
+atlas_skill_picker_open_for_skill :: proc(sk: Atlas_Skill_Row) {
+	heap := runtime.heap_allocator()
+	if atlas_page.skill_picker.mode == .Deckhand_Skill && atlas_page.skill_picker.skill_name == sk.name {
+		atlas_skill_picker_clear()
+		app.redraw = true
+		return
+	}
+	sname := strings.clone(sk.name, context.temp_allocator)
+	sproj := strings.clone(sk.scope_projects, context.temp_allocator)
+	atlas_skill_picker_clear()
+	p := &atlas_page.skill_picker
+	p.mode = .Deckhand_Skill
+	p.skill_name = strings.clone(sname, heap)
+	p.selected = make([dynamic]string, 0, 4, heap)
+	atlas_skill_picker_init_selection_from_csv(p, sproj)
+	focused_proj := atlas_focused_project_root(context.temp_allocator)
+	p.all_options = atlas_skill_picker_collect_all(p.selected[:], focused_proj, heap)
+	p.visible_paths = make([dynamic]string, 0, ATLAS_SKILL_PICKER_MAX_ROWS, heap)
+	tf_set(&p.filter, "")
+	app.redraw = true
+}
+
+atlas_skill_picker_open_for_adopt :: proc() {
+	heap := runtime.heap_allocator()
+	if !atlas_page.skill_adopt.active do return
+	if atlas_page.skill_picker.mode == .Adopt_Single {
+		atlas_skill_picker_clear()
+		app.redraw = true
+		return
+	}
+	cur_proj := strings.clone(atlas_page.skill_adopt.projects, context.temp_allocator)
+	atlas_skill_picker_clear()
+	p := &atlas_page.skill_picker
+	p.mode = .Adopt_Single
+	p.selected = make([dynamic]string, 0, 4, heap)
+	atlas_skill_picker_init_selection_from_csv(p, cur_proj)
+	focused_proj := atlas_focused_project_root(context.temp_allocator)
+	p.all_options = atlas_skill_picker_collect_all(p.selected[:], focused_proj, heap)
+	p.visible_paths = make([dynamic]string, 0, ATLAS_SKILL_PICKER_MAX_ROWS, heap)
+	tf_set(&p.filter, "")
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_skill_picker_sync_adopt_projects :: proc() {
+	if atlas_page.skill_picker.mode != .Adopt_Single || !atlas_page.skill_adopt.active do return
+	csv := atlas_skill_picker_selected_csv(atlas_page.skill_picker.selected[:], context.temp_allocator)
+	delete(atlas_page.skill_adopt.projects)
+	atlas_page.skill_adopt.projects = csv != "" ? strings.clone(csv) : ""
+}
+
+atlas_skill_picker_toggle_path :: proc(raw_path: string) {
+	heap := runtime.heap_allocator()
+	p := &atlas_page.skill_picker
+	if p.mode == .None do return
+	c := atlas_skill_canonical_project(raw_path, context.temp_allocator)
+	if c == "" do return
+	for s, i in p.selected {
+		if s == c {
+			delete(s, heap)
+			ordered_remove(&p.selected, i)
+			atlas_skill_picker_sync_adopt_projects()
+			app.redraw = true
+			return
+		}
+	}
+	append(&p.selected, strings.clone(c, heap))
+	atlas_skill_picker_sync_adopt_projects()
+	app.redraw = true
+}
+
+atlas_skill_picker_set_global :: proc() {
+	heap := runtime.heap_allocator()
+	p := &atlas_page.skill_picker
+	if p.mode == .None do return
+	for s in p.selected do delete(s, heap)
+	clear(&p.selected)
+	atlas_skill_picker_sync_adopt_projects()
+	app.redraw = true
+}
+
+atlas_skill_picker_set_only_focused :: proc() {
+	heap := runtime.heap_allocator()
+	p := &atlas_page.skill_picker
+	if p.mode == .None do return
+	focused := atlas_focused_project_root(context.temp_allocator)
+	if focused == "" do return
+	for s in p.selected do delete(s, heap)
+	clear(&p.selected)
+	append(&p.selected, strings.clone(focused, heap))
+	atlas_skill_picker_sync_adopt_projects()
+	app.redraw = true
+}
+
+atlas_skill_picker_apply_deckhand :: proc() {
+	p := &atlas_page.skill_picker
+	if p.mode != .Deckhand_Skill || atlas_page.skill_scope_load.loading do return
+	sk: Atlas_Skill_Row
+	found := false
+	for row in atlas_page.skills {
+		if row.name == p.skill_name {
+			sk = row
+			found = true
+			break
+		}
+	}
+	if !found {
+		atlas_skill_picker_clear()
+		app.redraw = true
+		return
+	}
+	csv := atlas_skill_picker_selected_csv(p.selected[:], context.temp_allocator)
+	sname := strings.clone(sk.name, context.temp_allocator)
+	shar := strings.clone(sk.scope_harnesses, context.temp_allocator)
+	lbl := "Global (all projects)"
+	if len(p.selected) == 1 {
+		lbl = fmt.tprintf("Only: %s", filepath.base(p.selected[0]))
+	} else if len(p.selected) == 2 {
+		lbl = fmt.tprintf("Only: %s, %s", filepath.base(p.selected[0]), filepath.base(p.selected[1]))
+	} else if len(p.selected) >= 3 {
+		lbl = fmt.tprintf("Only: %d projects", len(p.selected))
+	}
+	lbl_t := strings.clone(lbl, context.temp_allocator)
+	cmd := core.Skill_Set_Scope{
+		name             = sname,
+		projects         = csv,
 		expected_version = sk.version,
-	}, sk.name, lbl, "Could not update skill scope")
+	}
+	if sk.scope_invalid {
+		cmd.harnesses = shar
+	}
+	atlas_skill_picker_clear()
+	atlas_skill_scope_start(cmd, sname, lbl_t, "Could not update skill scope")
+}
+
+@(private = "file")
+atlas_skill_remove_start_deckhand :: proc(sk: Atlas_Skill_Row) {
+	if sk.locked || sk.mutating || atlas_skill_op_in_flight(sk.name) do return
+	heap := runtime.heap_allocator()
+	if atlas_page.skill_remove_confirm.active && atlas_page.skill_remove_confirm.kind == "deckhand" && atlas_page.skill_remove_confirm.name == sk.name {
+		atlas_skill_remove_confirm_clear()
+		app.redraw = true
+		return
+	}
+	sname := strings.clone(sk.name, context.temp_allocator)
+	spath := strings.clone(sk.path, context.temp_allocator)
+	ver := sk.version
+	atlas_skill_remove_confirm_clear()
+	atlas_page.skill_remove_confirm = {
+		active           = true,
+		kind             = strings.clone("deckhand", heap),
+		name             = strings.clone(sname, heap),
+		source_path      = strings.clone(spath, heap),
+		expected_version = ver,
+	}
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_skill_remove_start_native :: proc(ns: Atlas_Native_Skill_Row) {
+	if !ns.can_remove || ns.mutating || atlas_op_in_flight(.Skill_Remove, ns.source_path) do return
+	heap := runtime.heap_allocator()
+	if atlas_page.skill_remove_confirm.active && atlas_page.skill_remove_confirm.kind == "native" && atlas_page.skill_remove_confirm.source_path == ns.source_path {
+		atlas_skill_remove_confirm_clear()
+		app.redraw = true
+		return
+	}
+	sname := strings.clone(ns.name, context.temp_allocator)
+	spath := strings.clone(ns.source_path, context.temp_allocator)
+	is_sym := ns.is_symlink
+	has_links := ns.linked_paths != ""
+	atlas_skill_remove_confirm_clear()
+	atlas_page.skill_remove_confirm = {
+		active           = true,
+		kind             = strings.clone("native", heap),
+		name             = strings.clone(sname, heap),
+		source_path      = strings.clone(spath, heap),
+		is_symlink       = is_sym,
+		has_linked_paths = has_links,
+		cleanup_symlinks = has_links,
+	}
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_skill_remove_confirm :: proc() {
+	rc := atlas_page.skill_remove_confirm
+	if !rc.active do return
+	if rc.kind == "deckhand" {
+		if rc.name == "" || atlas_skill_op_in_flight(rc.name) do return
+		sname := strings.clone(rc.name, context.temp_allocator)
+		for &sk in atlas_page.skills {
+			if sk.name == sname {
+				sk.mutating = true
+				break
+			}
+		}
+		_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
+			kind             = "deckhand",
+			name             = sname,
+			expected_version = rc.expected_version,
+		}, key = sname, arg1 = "deckhand", arg2 = sname)
+	} else if rc.kind == "native" {
+		if rc.source_path == "" || atlas_op_in_flight(.Skill_Remove, rc.source_path) do return
+		spath := strings.clone(rc.source_path, context.temp_allocator)
+		sname := strings.clone(rc.name, context.temp_allocator)
+		clean_syms := !rc.is_symlink && rc.has_linked_paths && rc.cleanup_symlinks
+		is_sym := rc.is_symlink
+		for &ns in atlas_page.native_skills {
+			if ns.source_path == spath {
+				ns.mutating = true
+				break
+			}
+		}
+		_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
+			kind             = "native",
+			source_path      = spath,
+			cleanup_symlinks = clean_syms,
+		}, key = spath, arg1 = "native", arg2 = sname, bval = is_sym)
+	}
 }
 
 atlas_skills_refresh :: proc(force := false) {
@@ -4918,7 +5519,7 @@ atlas_skills_refresh :: proc(force := false) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 atlas_skills_apply :: proc(r: core.Result) {
 	if !r.ok {
 		atlas_load_set_err(&atlas_page.skills_load, r.error != "" ? r.error : "could not load skills")
@@ -4995,20 +5596,23 @@ atlas_skills_apply :: proc(r: core.Result) {
 		for item in narr {
 			o, ook := item.(json.Object)
 			if !ook do continue
+			src_p := atlas_json_str(o, "source_path", a)
 			append(&atlas_page.native_skills, Atlas_Native_Skill_Row{
 				name                 = atlas_json_str(o, "name", a),
 				description          = atlas_json_str(o, "description", a),
 				harness              = atlas_json_str(o, "harness", a),
 				also_codex           = atlas_json_bool(o, "also_codex"),
 				account              = atlas_json_str(o, "account", a),
-				source_path          = atlas_json_str(o, "source_path", a),
+				source_path          = src_p,
 				is_symlink           = atlas_json_bool(o, "is_symlink"),
 				has_symlink_ancestor = atlas_json_bool(o, "has_symlink_ancestor"),
 				can_archive          = atlas_json_bool(o, "can_archive"),
+				can_remove           = atlas_json_bool(o, "can_remove"),
 				already_in_deckhand  = atlas_json_bool(o, "already_in_deckhand"),
 				file_count           = atlas_json_int(o, "file_count"),
 				asset_files          = atlas_json_csv(o["asset_files"], a),
 				linked_paths         = atlas_json_csv(o["linked_paths"], a),
+				mutating             = src_p != "" && atlas_op_in_flight(.Skill_Remove, src_p),
 			})
 		}
 	}
@@ -6863,6 +7467,108 @@ atlas_policy_card :: proc(p: Atlas_Policy_Row, i: int, w: f32) {
 }
 
 @(private = "file")
+atlas_skill_picker_layout :: proc(w: f32, focused_proj: string, for_adopt: bool) {
+	th := theme()
+	heap := runtime.heap_allocator()
+	p := &atlas_page.skill_picker
+	inner_w := max(f32(80), w - px(2 * SP_2))
+	q := strings.trim_space(tf_text(&p.filter))
+	focused := state.focus_widget == "atlas_skill_proj_filter"
+
+	visible, total_matches := atlas_skill_picker_filter_and_cap(p.all_options[:], p.selected[:], q, ATLAS_SKILL_PICKER_MAX_ROWS, context.temp_allocator)
+
+	// Record currently rendered canonical paths for hit-to-click mapping.
+	for vp in p.visible_paths do delete(vp, heap)
+	clear(&p.visible_paths)
+	for opt in visible {
+		append(&p.visible_paths, strings.clone(opt.canonical, heap))
+	}
+
+	if clay.UI(clay.ID("atlas_sk_picker"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_field),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		border = {color = cc(with_alpha(th.accent, 0.55)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		// Quick scope pills row
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			is_global := len(p.selected) == 0
+			atlas_pill_btn(clay.ID("atlas_sk_pick_global"), "Global (all projects)", {what = .Skill_Picker_Global}, active = is_global)
+			if focused_proj != "" {
+				is_only_f := len(p.selected) == 1 && p.selected[0] == focused_proj
+				atlas_pill_btn(clay.ID("atlas_sk_pick_focused"), clip(fmt.tprintf("Only %s", filepath.base(focused_proj)), max(f32(80), inner_w * 0.4), FONT_UI_SMALL), {what = .Skill_Picker_Only_Focused}, active = is_only_f)
+			}
+			spacer()
+			sel_lbl := is_global ? "All projects" : (len(p.selected) == 1 ? "1 project selected" : fmt.tprintf("%d projects selected", len(p.selected)))
+			clay.TextDynamic(sel_lbl, txt(th.text_muted, FONT_UI_SMALL))
+		}
+
+		// Filter box + Clear pill
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			if clay.UI(clay.ID("atlas_sk_proj_box"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H - 4))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+				backgroundColor = cc(th.bg_elevated),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				border = {color = cc(focused ? th.accent : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+			}) {
+				if q == "" && !focused {
+					clay.Text("Filter projects by name or path…", txt(th.text_muted, FONT_UI_SMALL))
+				} else {
+					if clay.UI(clay.ID("atlas_sk_proj_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
+						clay.TextDynamic(tf_text(&p.filter), txt(th.text, FONT_UI_SMALL))
+					}
+				}
+			}
+			if q != "" {
+				atlas_pill_btn(clay.ID("atlas_sk_proj_clear"), "Clear", {what = .Skill_Picker_Filter_Clear})
+			}
+		}
+
+		// Project checklist rows (capped at ATLAS_SKILL_PICKER_MAX_ROWS)
+		if len(visible) == 0 {
+			clay.Text(len(p.all_options) == 0 ? "No local projects found yet." : "No matching projects.", txt(th.text_muted, FONT_UI_SMALL))
+		} else {
+			for opt, ri in visible {
+				hov := atlas_hovered({what = .Skill_Picker_Toggle_Row, idx = ri})
+				bg := opt.selected ? with_alpha(th.accent, hov ? 0.18 : 0.11) : (hov ? mix(th.bg_elevated, th.text, TINT_BUTTON) : th.bg_elevated)
+				if clay.UI(clay.ID("atlas_sk_pick_row", u32(ri)))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+					backgroundColor = cc(bg),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					box_lbl := opt.selected ? "☑" : "☐"
+					clay.TextDynamic(box_lbl, txt(opt.selected ? th.accent : th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip(opt.name, max(f32(80), inner_w * 0.35), opt.selected ? WEIGHT_BOLD : FONT_UI_SMALL), txt(th.text, opt.selected ? WEIGHT_BOLD : FONT_UI_SMALL))
+					if opt.focused {
+						atlas_badge("focused", th.accent)
+					} else if opt.open {
+						atlas_badge("open", th.done)
+					}
+					spacer()
+					clay.TextDynamic(clip(opt.short_path, max(f32(60), inner_w * 0.45), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				}
+			}
+		}
+
+		if total_matches > len(visible) {
+			clay.TextDynamic(fmt.tprintf("Showing %d of %d matching projects — type to narrow", len(visible), total_matches), txt(th.text_muted, FONT_UI_SMALL))
+		}
+
+		// Footer actions
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			spacer()
+			if for_adopt {
+				atlas_pill_btn(clay.ID("atlas_sk_pick_cancel"), "Done", {what = .Skill_Picker_Cancel}, active = true)
+			} else {
+				applying := atlas_page.skill_scope_load.loading
+				atlas_pill_btn(clay.ID("atlas_sk_pick_cancel"), "Cancel", {what = .Skill_Picker_Cancel})
+				atlas_pill_btn(clay.ID("atlas_sk_pick_apply"), applying ? "Applying…" : "Apply", {what = .Skill_Picker_Apply}, active = !applying)
+			}
+		}
+	}
+}
+
+@(private = "file")
 atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focused_proj := "") {
 	th := theme()
 	inner_w := max(f32(60), w - px(2 * SP_2))
@@ -6874,11 +7580,13 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 	origin_col := sk.created_by == "user" ? th.accent : th.text_muted
 	scope_txt := atlas_scope_label(sk.scope_projects, sk.scope_harnesses, sk.scope_models)
 	is_dirty := !is_archived && sk.assets_dirty
+	picker_open_here := ns == "sr" && !is_archived && atlas_page.skill_picker.mode == .Deckhand_Skill && atlas_page.skill_picker.skill_name == sk.name
+	rm_confirm_here := atlas_page.skill_remove_confirm.active && atlas_page.skill_remove_confirm.kind == "deckhand" && atlas_page.skill_remove_confirm.name == sk.name
 	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_sk", ns), u32(i)))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-		border = {color = cc(is_draft || len(sk.shadowed_by) > 0 || is_dirty ? with_alpha(th.waiting, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+		border = {color = cc(is_draft || len(sk.shadowed_by) > 0 || is_dirty || sk.scope_invalid ? with_alpha(th.waiting, 0.7) : th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			clay.TextDynamic(clip(sk.name, max(f32(60), w - px(260)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
@@ -6896,7 +7604,7 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			clay.TextDynamic(desc, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
 		}
 
-		// Harness toggle pills + Scope display/toggle (shown on Instructions & Skills tab)
+		// Harness toggle pills + always-clickable Scope picker pill (shown on Instructions & Skills tab)
 		if ns == "sr" && !is_archived {
 			all_h := strings.trim_space(sk.scope_harnesses) == ""
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
@@ -6908,13 +7616,11 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * ATLAS_SKILL_HARNESS_STRIDE + 4)), "Antigravity", {what = .Skill_Harness_Toggle, idx = i, uval = 4}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "agy"))
 				atlas_pill_btn(clay.ID("atlas_sr_sk_har", u32(i * ATLAS_SKILL_HARNESS_STRIDE + 5)), "Copilot", {what = .Skill_Harness_Toggle, idx = i, uval = 5}, active = !all_h && atlas_skill_has_harness(sk.scope_harnesses, "copilot"))
 				spacer()
-				is_global := strings.trim_space(sk.scope_projects) == ""
-				if !is_global || focused_proj != "" {
-					sc_lbl := is_global ? fmt.tprintf("Scope: Global → Only %s", filepath.base(focused_proj)) : fmt.tprintf("Scope: %s → Global", atlas_scope_label(sk.scope_projects, "", ""))
-					atlas_pill_btn(clay.ID("atlas_sr_sk_scope", u32(i)), clip(sc_lbl, max(f32(80), w * 0.35), FONT_UI_SMALL), {what = .Skill_Scope_Toggle, idx = i})
-				} else {
-					clay.Text("Scope: Global", txt(th.text_muted, FONT_UI_SMALL))
-				}
+				sc_lbl := atlas_skill_scope_pill_label(sk, context.temp_allocator)
+				atlas_pill_btn(clay.ID("atlas_sr_sk_scope", u32(i)), clip(sc_lbl, max(f32(80), w * 0.35), FONT_UI_SMALL), {what = .Skill_Scope_Toggle, idx = i}, active = picker_open_here, warn = sk.scope_invalid && !picker_open_here)
+			}
+			if picker_open_here {
+				atlas_skill_picker_layout(inner_w, focused_proj, for_adopt = false)
 			}
 		} else {
 			clay.TextDynamic(clip(fmt.tprintf("Applies to: %s", scope_txt), inner_w, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
@@ -6939,6 +7645,9 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			if is_draft {
 				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i)), sk.mutating ? "Updating…" : "Turn on", {what = .Skill_Graduate, idx = i}, active = !sk.mutating)
 			}
+			if is_archived {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_unarch", ns), u32(i)), sk.mutating ? "Updating…" : "Unarchive", {what = .Skill_Unarchive, idx = i}, active = !sk.mutating)
+			}
 			if ns == "sr" && sk.assets_has_assets && is_dirty {
 				atlas_pill_btn(clay.ID("atlas_sr_sk_trust", u32(i)), sk.mutating ? "Updating…" : "Sync updated files", {what = .Skill_Trust_Assets, idx = i}, active = !sk.mutating, warn = !sk.mutating)
 			}
@@ -6948,6 +7657,27 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 			if !is_archived && !sk.locked {
 				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i)), sk.mutating ? "Updating…" : "Archive", {what = .Skill_Archive, idx = i})
 			}
+			if !sk.locked {
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_rm", ns), u32(i)), "Remove…", {what = .Skill_Remove_Start, idx = i}, active = rm_confirm_here)
+			}
+		}
+
+		// Inline reversible Remove confirmation
+		if rm_confirm_here {
+			if clay.UI(clay.ID("atlas_sk_rm_confirm"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+				backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				border = {color = cc(with_alpha(th.waiting, 0.7)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+			}) {
+				msg, _ := wrap_clip(fmt.tprintf("Move skills/%s/ to a reversible backup (restorable in History & Safety) and remove its harness exports?", sk.name), max(f32(60), inner_w - px(2 * SP_2)), 3, FONT_UI_SMALL)
+				clay.TextDynamic(msg, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_sk_rm_no"), "Cancel", {what = .Skill_Remove_Cancel})
+					atlas_pill_btn(clay.ID("atlas_sk_rm_ok"), sk.mutating ? "Removing…" : "Confirm Remove", {what = .Skill_Remove_Confirm}, active = !sk.mutating, warn = !sk.mutating)
+				}
+			}
 		}
 	}
 }
@@ -6956,6 +7686,8 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 	th := theme()
 	inner_w := max(f32(60), w - px(2 * SP_2))
+	rc := &atlas_page.skill_remove_confirm
+	rm_confirm_here := rc.active && rc.kind == "native" && rc.source_path == ns.source_path
 	if clay.UI(clay.ID("atlas_nsk", u32(i)))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_elevated),
@@ -6968,7 +7700,7 @@ atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 			if ns.file_count > 0 {
 				atlas_badge(ns.file_count == 1 ? "+1 file" : fmt.tprintf("+%d files", ns.file_count), th.text_muted)
 			}
-			if ns.has_symlink_ancestor {
+			if ns.has_symlink_ancestor || ns.is_symlink {
 				atlas_badge("Symlink", th.waiting)
 			}
 			if ns.already_in_deckhand {
@@ -6988,6 +7720,36 @@ atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 			atlas_pill_btn(clay.ID("atlas_nsk_open", u32(i)), "Open SKILL.md", {what = .Native_Skill_Open, idx = i})
 			prev_this := atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Preview && atlas_page.skill_adopt_req_source == ns.source_path
 			atlas_pill_btn(clay.ID("atlas_nsk_adopt", u32(i)), prev_this ? "Previewing…" : "Adopt…", {what = .Native_Skill_Adopt_Start, idx = i}, active = !ns.already_in_deckhand && !prev_this)
+			if ns.can_remove {
+				rm_lbl := ns.is_symlink ? "Remove link…" : "Remove…"
+				atlas_pill_btn(clay.ID("atlas_nsk_rm", u32(i)), rm_lbl, {what = .Native_Skill_Remove_Start, idx = i}, active = rm_confirm_here)
+			}
+		}
+
+		// Inline reversible Remove confirmation for writable native skill
+		if rm_confirm_here {
+			if clay.UI(clay.ID("atlas_sk_rm_confirm"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+				backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				border = {color = cc(with_alpha(th.waiting, 0.7)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+			}) {
+				body_msg := fmt.tprintf("Move %s to a reversible backup (restorable in History & Safety)?", ns.source_path)
+				if ns.is_symlink {
+					body_msg = fmt.tprintf("Unlink only the symlink %s? The target folder will not be touched, and you can recreate the symlink in History & Safety.", ns.source_path)
+				}
+				msg, _ := wrap_clip(body_msg, max(f32(60), inner_w - px(2 * SP_2)), 3, FONT_UI_SMALL)
+				clay.TextDynamic(msg, {textColor = cc(th.text), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+					if !ns.is_symlink && ns.linked_paths != "" {
+						sym_lbl := rc.cleanup_symlinks ? "☑ Also unlink alias symlinks" : "☐ Also unlink alias symlinks"
+						atlas_pill_btn(clay.ID("atlas_sk_rm_sym"), sym_lbl, {what = .Skill_Remove_Toggle_Symlinks}, active = rc.cleanup_symlinks)
+					}
+					spacer()
+					atlas_pill_btn(clay.ID("atlas_sk_rm_no"), "Cancel", {what = .Skill_Remove_Cancel})
+					atlas_pill_btn(clay.ID("atlas_sk_rm_ok"), ns.mutating ? "Removing…" : "Confirm Remove", {what = .Skill_Remove_Confirm}, active = !ns.mutating, warn = !ns.mutating)
+				}
+			}
 		}
 	}
 }
@@ -7374,8 +8136,13 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		adoptable_native_n += 1
 	}
 	dirty_assets_n := 0
+	archived_sk_n := 0
 	for sk in atlas_page.skills {
-		if sk.status != "archived" && sk.assets_dirty do dirty_assets_n += 1
+		if sk.status == "archived" {
+			archived_sk_n += 1
+		} else if sk.assets_dirty {
+			dirty_assets_n += 1
+		}
 	}
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		clay.Text("Skills", txt(th.text, WEIGHT_BOLD))
@@ -7392,7 +8159,8 @@ atlas_tab_skills_rules :: proc(w: f32) {
 		}
 		spacer()
 		for flt in Atlas_Skill_Filter {
-			atlas_pill_btn(clay.ID("atlas_sk_filter", u32(flt)), ATLAS_SKILL_FILTER_LABELS[flt], {what = .Skill_Filter, idx = int(flt)}, active = atlas_page.skill_filter == flt)
+			flbl := (flt == .Archived && archived_sk_n > 0) ? fmt.tprintf("Archived (%d)", archived_sk_n) : ATLAS_SKILL_FILTER_LABELS[flt]
+			atlas_pill_btn(clay.ID("atlas_sk_filter", u32(flt)), flbl, {what = .Skill_Filter, idx = int(flt)}, active = atlas_page.skill_filter == flt)
 		}
 	}
 	if atlas_page.skills_load.err != "" {
@@ -7455,6 +8223,27 @@ atlas_tab_skills_rules :: proc(w: f32) {
 					atlas_pill_btn(clay.ID("atlas_sk_adopt_no"), "Cancel", {what = .Native_Skill_Adopt_Cancel})
 				}
 			} else {
+				// Target project scope selector for adopted skill
+				adopt_picker_open := atlas_page.skill_picker.mode == .Adopt_Single
+				is_sa_global := strings.trim_space(sa.projects) == ""
+				is_sa_focused := focused_proj != "" && strings.trim_space(sa.projects) == focused_proj
+				is_sa_custom := !is_sa_global && !is_sa_focused
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+					clay.Text("Scope:", txt(th.text_muted, FONT_UI_SMALL))
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_sc_global"), "Global", {what = .Native_Skill_Adopt_Scope_Global}, active = is_sa_global && !adopt_picker_open)
+					if focused_proj != "" {
+						atlas_pill_btn(clay.ID("atlas_sk_adopt_sc_focused"), clip(fmt.tprintf("Only %s", filepath.base(focused_proj)), max(f32(80), inner_w * 0.35), FONT_UI_SMALL), {what = .Native_Skill_Adopt_Scope_Focused}, active = is_sa_focused && !adopt_picker_open)
+					}
+					pick_lbl := "Choose projects…"
+					if is_sa_custom {
+						n_sel := strings.count(sa.projects, ",") + 1
+						pick_lbl = n_sel == 1 ? fmt.tprintf("Only %s ▾", filepath.base(sa.projects)) : fmt.tprintf("%d projects ▾", n_sel)
+					}
+					atlas_pill_btn(clay.ID("atlas_sk_adopt_sc_pick"), pick_lbl, {what = .Native_Skill_Adopt_Scope_Pick}, active = adopt_picker_open || is_sa_custom)
+				}
+				if adopt_picker_open {
+					atlas_skill_picker_layout(inner_w, focused_proj, for_adopt = true)
+				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					if sa.can_archive {
 						arch_lbl := sa.archive_source ? "☑ Archive native copy (recommended)" : "☐ Archive native copy"
@@ -7479,6 +8268,12 @@ atlas_tab_skills_rules :: proc(w: f32) {
 	shown_sk := 0
 	if show_deckhand {
 		for sk, i in atlas_page.skills {
+			is_arch := sk.status == "archived"
+			if atlas_page.skill_filter == .Archived {
+				if !is_arch do continue
+			} else {
+				if is_arch do continue
+			}
 			if !sk.matches_tab_scope do continue
 			if atlas_page.skill_filter == .Atlas_Learned && sk.created_by == "user" do continue
 			if atlas_page.skill_filter == .Shadowed && len(sk.shadowed_by) == 0 do continue
@@ -7834,9 +8629,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 		}
 	}
 
-	// Adopted Native Files & Skills (Adoption_List + Adoption_Restore)
+	// Adopted & Removed Files & Skills (Adoption_List + Adoption_Restore)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Adopted Native Files & Skills", txt(th.text, WEIGHT_BOLD))
+		clay.Text("Adopted & Removed Files & Skills", txt(th.text, WEIGHT_BOLD))
 		if len(atlas_page.adoptions) > 0 {
 			atlas_badge(fmt.tprintf("%d", len(atlas_page.adoptions)), th.text_muted)
 		}
@@ -7889,12 +8684,14 @@ atlas_tab_history_safety :: proc(w: f32) {
 		} else if !atlas_page.adopt_loaded && atlas_page.adopt_load.err != "" {
 			// Error already shown above; do not show empty-state copy.
 		} else {
-			clay.Text("No archived native files or skills. Adopting with “Archive native copy” saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
+			clay.Text("No archived or removed files or skills. Adopting with “Archive native copy” or removing a skill saves a reversible backup here.", txt(th.text_muted, FONT_UI_SMALL))
 		}
 	} else {
 		for ad, i in atlas_page.adoptions {
-			scol := ad.restored ? th.text_muted : (ad.archived ? th.done : th.text_muted)
-			st_lbl := ad.restored ? "Restored" : (ad.archived ? "Archived" : "Copied")
+			is_removed := ad.kind == "skill_removed" || ad.kind == "native_skill_removed"
+			kind_lbl := ad.kind == "skill_removed" ? "removed skill" : (ad.kind == "native_skill_removed" ? "removed native" : (ad.kind != "" ? ad.kind : "adoption"))
+			scol := ad.restored ? th.text_muted : (is_removed ? th.waiting : (ad.archived ? th.done : th.text_muted))
+			st_lbl := ad.restored ? "Restored" : (is_removed ? "Removed" : (ad.archived ? "Archived" : "Copied"))
 			if clay.UI(clay.ID("atlas_ad", u32(i)))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 				backgroundColor = cc(th.bg_elevated),
@@ -7902,7 +8699,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 				border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 			}) {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-					atlas_badge(ad.kind != "" ? ad.kind : "adoption", th.accent)
+					atlas_badge(kind_lbl, th.accent)
 					atlas_badge(fmt.tprintf("%s · %s", ad.harness, ad.account), th.text_secondary)
 					atlas_badge(st_lbl, scol)
 					spacer()
@@ -7915,8 +8712,12 @@ atlas_tab_history_safety :: proc(w: f32) {
 				if ad.archived && !ad.restored {
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 						rest_this := atlas_page.adopt_restore_load.loading && atlas_page.adopt_restore_req.id == ad.id
-						atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), rest_this ? "Restoring…" : "Restore original", {what = .Adoption_Restore_Keep, idx = i}, active = !rest_this)
-						atlas_pill_btn(clay.ID("atlas_ad_rest_rm", u32(i)), "Restore & remove Deckhand copy", {what = .Adoption_Restore_Remove, idx = i})
+						if ad.dest_path == "" {
+							atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), rest_this ? "Restoring…" : "Restore", {what = .Adoption_Restore_Keep, idx = i}, active = !rest_this)
+						} else {
+							atlas_pill_btn(clay.ID("atlas_ad_rest_keep", u32(i)), rest_this ? "Restoring…" : "Restore original", {what = .Adoption_Restore_Keep, idx = i}, active = !rest_this)
+							atlas_pill_btn(clay.ID("atlas_ad_rest_rm", u32(i)), "Restore & remove Deckhand copy", {what = .Adoption_Restore_Remove, idx = i})
+						}
 					}
 				}
 			}
@@ -8278,14 +9079,34 @@ atlas_page_hit :: proc() -> Hit {
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_all_no")) do return Hit_Atlas{what = .Skills_Adopt_All_Cancel}
 		}
 		if atlas_page.skill_adopt.active {
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_sc_global")) do return Hit_Atlas{what = .Native_Skill_Adopt_Scope_Global}
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_sc_focused")) do return Hit_Atlas{what = .Native_Skill_Adopt_Scope_Focused}
+			if clay.PointerOver(clay.ID("atlas_sk_adopt_sc_pick")) do return Hit_Atlas{what = .Native_Skill_Adopt_Scope_Pick}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_arch")) do return Hit_Atlas{what = .Native_Skill_Adopt_Toggle_Archive}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_rename")) do return Hit_Atlas{what = .Native_Skill_Adopt_Rename}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_ok")) do return Hit_Atlas{what = .Native_Skill_Adopt_Confirm}
 			if clay.PointerOver(clay.ID("atlas_sk_adopt_no")) do return Hit_Atlas{what = .Native_Skill_Adopt_Cancel}
 		}
+		if atlas_page.skill_picker.mode != .None {
+			if clay.PointerOver(clay.ID("atlas_sk_proj_box")) do return Hit_Atlas{what = .Skill_Picker_Filter_Box}
+			if clay.PointerOver(clay.ID("atlas_sk_proj_clear")) do return Hit_Atlas{what = .Skill_Picker_Filter_Clear}
+			if clay.PointerOver(clay.ID("atlas_sk_pick_global")) do return Hit_Atlas{what = .Skill_Picker_Global}
+			if clay.PointerOver(clay.ID("atlas_sk_pick_focused")) do return Hit_Atlas{what = .Skill_Picker_Only_Focused}
+			if clay.PointerOver(clay.ID("atlas_sk_pick_apply")) do return Hit_Atlas{what = .Skill_Picker_Apply}
+			if clay.PointerOver(clay.ID("atlas_sk_pick_cancel")) do return Hit_Atlas{what = .Skill_Picker_Cancel}
+			for ri in 0 ..< len(atlas_page.skill_picker.visible_paths) {
+				if clay.PointerOver(clay.ID("atlas_sk_pick_row", u32(ri))) do return Hit_Atlas{what = .Skill_Picker_Toggle_Row, idx = ri}
+			}
+		}
+		if atlas_page.skill_remove_confirm.active {
+			if clay.PointerOver(clay.ID("atlas_sk_rm_sym")) do return Hit_Atlas{what = .Skill_Remove_Toggle_Symlinks}
+			if clay.PointerOver(clay.ID("atlas_sk_rm_ok")) do return Hit_Atlas{what = .Skill_Remove_Confirm}
+			if clay.PointerOver(clay.ID("atlas_sk_rm_no")) do return Hit_Atlas{what = .Skill_Remove_Cancel}
+		}
 		for ni in 0 ..< len(atlas_page.native_skills) {
 			if clay.PointerOver(clay.ID("atlas_nsk_open", u32(ni))) do return Hit_Atlas{what = .Native_Skill_Open, idx = ni}
 			if clay.PointerOver(clay.ID("atlas_nsk_adopt", u32(ni))) do return Hit_Atlas{what = .Native_Skill_Adopt_Start, idx = ni}
+			if clay.PointerOver(clay.ID("atlas_nsk_rm", u32(ni))) do return Hit_Atlas{what = .Native_Skill_Remove_Start, idx = ni}
 		}
 		for p, i in atlas_page.policies {
 			if clay.PointerOver(clay.ID("atlas_pol_tog", u32(i))) do return Hit_Atlas{what = .Policy_Toggle, idx = i}
@@ -8332,7 +9153,7 @@ atlas_page_hit :: proc() -> Hit {
 		for ad, i in atlas_page.adoptions {
 			if ad.archived && !ad.restored {
 				if clay.PointerOver(clay.ID("atlas_ad_rest_keep", u32(i))) do return Hit_Atlas{what = .Adoption_Restore_Keep, idx = i}
-				if clay.PointerOver(clay.ID("atlas_ad_rest_rm", u32(i))) do return Hit_Atlas{what = .Adoption_Restore_Remove, idx = i}
+				if ad.dest_path != "" && clay.PointerOver(clay.ID("atlas_ad_rest_rm", u32(i))) do return Hit_Atlas{what = .Adoption_Restore_Remove, idx = i}
 			}
 		}
 		for i in 0 ..< len(atlas_page.rejections) {
@@ -8363,8 +9184,10 @@ atlas_mods_hit :: proc(ns: string) -> Hit {
 atlas_skills_hit :: proc(ns: string) -> Hit {
 	for i in 0 ..< len(atlas_page.skills) {
 		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i))) do return Hit_Atlas{what = .Skill_Graduate, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_unarch", ns), u32(i))) do return Hit_Atlas{what = .Skill_Unarchive, idx = i}
 		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_open", ns), u32(i))) do return Hit_Atlas{what = .Skill_Open, idx = i}
 		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i))) do return Hit_Atlas{what = .Skill_Archive, idx = i}
+		if clay.PointerOver(clay.ID(fmt.tprintf("atlas_%s_sk_rm", ns), u32(i))) do return Hit_Atlas{what = .Skill_Remove_Start, idx = i}
 		if ns == "sr" {
 			if clay.PointerOver(clay.ID("atlas_sr_sk_trust", u32(i))) do return Hit_Atlas{what = .Skill_Trust_Assets, idx = i}
 			if clay.PointerOver(clay.ID("atlas_sr_sk_scope", u32(i))) do return Hit_Atlas{what = .Skill_Scope_Toggle, idx = i}
@@ -8750,8 +9573,34 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			atlas_page.skills[h.idx].mutating = true
 			_ = atlas_op_start(.Skill_Archive, core.Skill_Write{op = "archive", name = sname, expected_version = sk.version}, key = sname)
 		}
+	case .Skill_Unarchive:
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
+			sk := atlas_page.skills[h.idx]
+			if sk.mutating || sk.status != "archived" || atlas_skill_op_in_flight(sk.name) do break
+			sname := strings.clone(sk.name, context.temp_allocator)
+			atlas_page.skills[h.idx].mutating = true
+			_ = atlas_op_start(.Skill_Unarchive, core.Skill_Write{op = "unarchive", name = sname, expected_version = sk.version}, key = sname)
+		}
+	case .Skill_Remove_Start:
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
+			atlas_skill_remove_start_deckhand(atlas_page.skills[h.idx])
+		}
+	case .Native_Skill_Remove_Start:
+		if h.idx >= 0 && h.idx < len(atlas_page.native_skills) {
+			atlas_skill_remove_start_native(atlas_page.native_skills[h.idx])
+		}
+	case .Skill_Remove_Toggle_Symlinks:
+		if atlas_page.skill_remove_confirm.active && atlas_page.skill_remove_confirm.kind == "native" && !atlas_page.skill_remove_confirm.is_symlink && atlas_page.skill_remove_confirm.has_linked_paths {
+			atlas_page.skill_remove_confirm.cleanup_symlinks = !atlas_page.skill_remove_confirm.cleanup_symlinks
+			app.redraw = true
+		}
+	case .Skill_Remove_Confirm:
+		atlas_skill_remove_confirm()
+	case .Skill_Remove_Cancel:
+		atlas_skill_remove_confirm_clear()
+		app.redraw = true
 	case .Skill_Filter:
-		if h.idx >= 0 && h.idx <= int(Atlas_Skill_Filter.Shadowed) {
+		if h.idx >= 0 && h.idx < len(Atlas_Skill_Filter) {
 			atlas_page.skill_filter = Atlas_Skill_Filter(h.idx)
 			app.redraw = true
 		}
@@ -8761,8 +9610,26 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Skill_Scope_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
-			atlas_skill_toggle_scope(atlas_page.skills[h.idx])
+			atlas_skill_picker_open_for_skill(atlas_page.skills[h.idx])
 		}
+	case .Skill_Picker_Filter_Box:
+		ui_do(core.Set_Focus{"atlas_skill_proj_filter"})
+	case .Skill_Picker_Filter_Clear:
+		tf_set(&atlas_page.skill_picker.filter, "")
+		if state.focus_widget == "atlas_skill_proj_filter" do ui_do(core.Set_Focus{""})
+	case .Skill_Picker_Global:
+		atlas_skill_picker_set_global()
+	case .Skill_Picker_Only_Focused:
+		atlas_skill_picker_set_only_focused()
+	case .Skill_Picker_Toggle_Row:
+		if h.idx >= 0 && h.idx < len(atlas_page.skill_picker.visible_paths) {
+			atlas_skill_picker_toggle_path(atlas_page.skill_picker.visible_paths[h.idx])
+		}
+	case .Skill_Picker_Apply:
+		atlas_skill_picker_apply_deckhand()
+	case .Skill_Picker_Cancel:
+		atlas_skill_picker_clear()
+		app.redraw = true
 	case .Skill_Trust_Assets:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
@@ -8781,6 +9648,26 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Native_Skill_Adopt_Start:
 		if h.idx >= 0 && h.idx < len(atlas_page.native_skills) {
 			atlas_skill_adopt_preview(atlas_page.native_skills[h.idx].source_path)
+		}
+	case .Native_Skill_Adopt_Scope_Global:
+		if atlas_page.skill_adopt.active && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm) {
+			delete(atlas_page.skill_adopt.projects)
+			atlas_page.skill_adopt.projects = ""
+			if atlas_page.skill_picker.mode == .Adopt_Single do atlas_skill_picker_clear()
+			app.redraw = true
+		}
+	case .Native_Skill_Adopt_Scope_Focused:
+		if atlas_page.skill_adopt.active && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm) {
+			if fp := atlas_focused_project_root(context.temp_allocator); fp != "" {
+				delete(atlas_page.skill_adopt.projects)
+				atlas_page.skill_adopt.projects = strings.clone(fp)
+				if atlas_page.skill_picker.mode == .Adopt_Single do atlas_skill_picker_clear()
+				app.redraw = true
+			}
+		}
+	case .Native_Skill_Adopt_Scope_Pick:
+		if atlas_page.skill_adopt.active && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm) {
+			atlas_skill_picker_open_for_adopt()
 		}
 	case .Native_Skill_Adopt_Toggle_Archive:
 		if atlas_page.skill_adopt.active && atlas_page.skill_adopt.can_archive && !(atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm) {
@@ -8950,16 +9837,25 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	if !atlas_page_shown() do return false
 
-	// Memory / Skills & Rules search field Enter / Escape handling
-	if (state.focus_widget == "atlas_memory_search" || state.focus_widget == "atlas_sr_search") && e.type == .KEY_DOWN {
+	// Memory / Skills & Rules search & project-scope filter Enter / Escape handling
+	if (state.focus_widget == "atlas_memory_search" || state.focus_widget == "atlas_sr_search" || state.focus_widget == "atlas_skill_proj_filter") && e.type == .KEY_DOWN {
 		if e.key_code == .ENTER || e.key_code == .KP_ENTER {
-			if state.focus_widget == "atlas_memory_search" do atlas_memory_do_search(force = true)
+			if state.focus_widget == "atlas_memory_search" {
+				atlas_memory_do_search(force = true)
+			} else if state.focus_widget == "atlas_skill_proj_filter" && len(atlas_page.skill_picker.visible_paths) == 1 {
+				atlas_skill_picker_toggle_path(atlas_page.skill_picker.visible_paths[0])
+			}
 			return true
 		}
 		if e.key_code == .ESCAPE {
 			ui_do(core.Set_Focus{""})
 			return true
 		}
+	}
+	if atlas_page.skill_picker.mode != .None && state.focus_widget == "" && e.type == .KEY_DOWN && e.key_code == .ESCAPE {
+		atlas_skill_picker_clear()
+		app.redraw = true
+		return true
 	}
 
 	// Keyboard tab cycling while Atlas is open (⌃Tab / ⌃⇧Tab; ⌘[ / ⌘] outside text fields & file editors)

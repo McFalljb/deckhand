@@ -1969,9 +1969,9 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
-	case "add", "update", "archive":
+	case "add", "update", "archive", "unarchive":
 	case:
-		return fail("op must be add, update, or archive"), false
+		return fail("op must be add, update, archive, or unarchive"), false
 	}
 
 	name := strings.trim_space(c.name)
@@ -2003,9 +2003,9 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	abs_path, rel_path, perr := skills_resolve_file_path(skills_dir, name)
 	if perr != "" do return fail(perr), false
 
-	if op == "update" || op == "archive" {
+	if op == "update" || op == "archive" || op == "unarchive" {
 		if c.expected_version <= 0 {
-			return fail("expected_version (> 0) is required for compare-and-swap on update and archive"), false
+			return fail("expected_version (> 0) is required for compare-and-swap on update, archive, and unarchive"), false
 		}
 	}
 
@@ -2174,6 +2174,29 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 		next_meta.pinned = false
 		next_body = existing_body
 		summary = fmt.tprintf("archive skill:%s v%d", name, next_meta.version)
+
+	case "unarchive":
+		if !prev_exists {
+			return fail(fmt.tprintf("skill %q not found", name)), false
+		}
+		if existing_meta.version != c.expected_version {
+			return fail(fmt.tprintf("version conflict: expected v%d, current is v%d", c.expected_version, existing_meta.version)), false
+		}
+		if existing_meta.status != "archived" {
+			return fail(fmt.tprintf("skill %q is not archived", name)), false
+		}
+		if existing_meta.locked && !is_local {
+			return fail("skill is locked; only the local user can unarchive it"), false
+		}
+		if !is_local && dial == .Balanced && existing_meta.created_by == "user" {
+			return fail("balanced mode refuses agent unarchiving of user-owned skills"), false
+		}
+		next_meta = existing_meta
+		next_meta.name = name
+		next_meta.version += 1
+		next_meta.status = is_local ? "active" : "draft"
+		next_body = existing_body
+		summary = fmt.tprintf("unarchive skill:%s v%d (%s)", name, next_meta.version, next_meta.status)
 	}
 
 	next_raw := skill_format_markdown(next_meta, next_body)
@@ -2196,8 +2219,8 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, ledger_who, why, summary)
 	if cerr != "" do return fail(cerr), false
 
-	// Reset curator first_seen_ts when a skill is freshly written or revised outside the curator.
-	if op == "add" || op == "update" {
+	// Reset curator first_seen_ts when a skill is freshly written, revised, or unarchived outside the curator.
+	if op == "add" || op == "update" || op == "unarchive" {
 		stats := skills_stats_load_locked(context.temp_allocator)
 		if st, has := stats[name]; has && st.first_seen_ts > 0 {
 			st.first_seen_ts = 0

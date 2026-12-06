@@ -106,6 +106,8 @@ ap_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: str
 ap_atlas_cleanup :: proc() {
 	heap := runtime.heap_allocator()
 	atlas_ops_clear()
+	atlas_skill_picker_clear()
+	atlas_skill_remove_confirm_clear()
 	atlas_file_close_all()
 	if atlas_page.ov_arena_init do virtual.arena_destroy(&atlas_page.ov_arena)
 	if atlas_page.prop_arena_init do virtual.arena_destroy(&atlas_page.prop_arena)

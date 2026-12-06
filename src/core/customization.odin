@@ -1536,13 +1536,14 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	if !mok {
 		return fail("invalid adoption manifest"), false
 	}
-	if !m.archived || m.backup_rel == "" {
+	symlink_only := m.backup_rel == "" && len(m.removed_symlinks) > 0
+	if !m.archived || (m.backup_rel == "" && !symlink_only) {
 		return fail("adoption has no archived payload to restore"), false
 	}
 	if m.restored {
 		return fail("adoption was already restored"), false
 	}
-	if customization_path_has_dotdot(m.backup_rel) || strings.has_prefix(m.backup_rel, "/") {
+	if !symlink_only && (customization_path_has_dotdot(m.backup_rel) || strings.has_prefix(m.backup_rel, "/")) {
 		return fail("invalid backup_rel in manifest"), false
 	}
 	if m.source_path == "" || !strings.has_prefix(m.source_path, "/") || customization_path_has_dotdot(m.source_path) {
@@ -1552,53 +1553,103 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		return fail("refused restore to credential or agy profile path"), false
 	}
 
-	payload_path := fmt.tprintf("%s/%s", entry_dir, m.backup_rel)
-	pst: posix.stat_t
-	cpayload := strings.clone_to_cstring(payload_path, context.temp_allocator)
-	if posix.lstat(cpayload, &pst) != .OK || posix.S_ISLNK(pst.st_mode) {
-		return fail("adoption backup payload is missing or invalid"), false
-	}
-
 	src_parent := filepath.dir(m.source_path)
 	if path_has_symlink_ancestor(src_parent, stop_at_home = true) {
 		return fail("refused restore into a symlinked parent directory"), false
 	}
 
-	// Non-clobber guard: refuse to overwrite an existing file or directory at source_path unless force_overwrite is true.
-	// When force_overwrite is true, move the existing occupant aside to a temporary sibling FIRST,
-	// move payload into place, and only delete the temp sibling after the restore succeeds (rolling back on failure).
-	csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
-	sst: posix.stat_t
-	src_occupied := posix.lstat(csrc, &sst) == .OK
-	prev_sibling := ""
-	if src_occupied {
-		if !c.force_overwrite {
-			return fail("a file or directory already exists at source_path; pass force_overwrite=true to overwrite"), false
-		}
-		if posix.S_ISLNK(sst.st_mode) {
-			return fail("refused to overwrite symlink at source_path"), false
-		}
-		prev_sibling = fmt.tprintf("%s.deckhand-restore-prev-%d", m.source_path, time.now()._nsec)
-		if serr2 := adoption_move_path(m.source_path, prev_sibling); serr2 != "" {
-			return fail(serr2), false
-		}
-	}
-
-	if _, perr := memory_ensure_dir_nofollow(src_parent); perr != "" {
-		if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
-		return fail(perr), false
-	}
-	if merr := adoption_move_path(payload_path, m.source_path); merr != "" {
-		if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
-		return fail(merr), false
-	}
-	if prev_sibling != "" {
-		_ = adoption_remove_recursive_nofollow(prev_sibling)
-	}
-
 	restored_symlinks := 0
-	if len(m.removed_symlinks) > 0 {
+	if symlink_only {
+		csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
+		sst: posix.stat_t
+		if posix.lstat(csrc, &sst) == .OK {
+			if !c.force_overwrite {
+				return fail("a file or directory already exists at source_path; pass force_overwrite=true to overwrite"), false
+			}
+			if !posix.S_ISLNK(sst.st_mode) {
+				return fail("refused to overwrite non-symlink at source_path"), false
+			}
+		}
 		restored_symlinks = customization_recreate_alias_symlinks(m.removed_symlinks, c.force_overwrite)
+		if restored_symlinks == 0 {
+			return fail("could not restore removed symlink"), false
+		}
+	} else {
+		payload_path := fmt.tprintf("%s/%s", entry_dir, m.backup_rel)
+		pst: posix.stat_t
+		cpayload := strings.clone_to_cstring(payload_path, context.temp_allocator)
+		if posix.lstat(cpayload, &pst) != .OK || posix.S_ISLNK(pst.st_mode) {
+			return fail("adoption backup payload is missing or invalid"), false
+		}
+
+		// Non-clobber guard: refuse to overwrite an existing file or directory at source_path unless force_overwrite is true.
+		// When force_overwrite is true, move the existing occupant aside to a temporary sibling FIRST,
+		// move payload into place, and only delete the temp sibling after the restore succeeds (rolling back on failure).
+		csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
+		sst: posix.stat_t
+		src_occupied := posix.lstat(csrc, &sst) == .OK
+		prev_sibling := ""
+		if src_occupied {
+			if !c.force_overwrite {
+				return fail("a file or directory already exists at source_path; pass force_overwrite=true to overwrite"), false
+			}
+			if posix.S_ISLNK(sst.st_mode) {
+				return fail("refused to overwrite symlink at source_path"), false
+			}
+			prev_sibling = fmt.tprintf("%s.deckhand-restore-prev-%d", m.source_path, time.now()._nsec)
+			if serr2 := adoption_move_path(m.source_path, prev_sibling); serr2 != "" {
+				return fail(serr2), false
+			}
+		}
+
+		if _, perr := memory_ensure_dir_nofollow(src_parent); perr != "" {
+			if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+			return fail(perr), false
+		}
+		if merr := adoption_move_path(payload_path, m.source_path); merr != "" {
+			if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+			return fail(merr), false
+		}
+		if prev_sibling != "" {
+			_ = adoption_remove_recursive_nofollow(prev_sibling)
+		}
+
+		if len(m.removed_symlinks) > 0 {
+			restored_symlinks = customization_recreate_alias_symlinks(m.removed_symlinks, c.force_overwrite)
+		}
+	}
+
+	// If we restored a removed Deckhand skill directory under <notes_root>/skills/,
+	// refresh the skills cache, re-track SKILL.md in the ledger, and re-sync harness exports.
+	if !symlink_only {
+		nroot := memory_notes_root_dir(context.temp_allocator)
+		if nroot != "" {
+			real_nroot := strings.trim_right(fs_real(nroot), "/")
+			clean_src, _ := filepath.clean(m.source_path, context.temp_allocator)
+			skill_prefix := fmt.tprintf("%s/skills/", real_nroot)
+			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
+			in_skills := (real_nroot != "" && strings.has_prefix(clean_src, skill_prefix)) || strings.has_prefix(clean_src, raw_skill_prefix)
+			if in_skills && !customization_path_has_dotdot(clean_src) {
+				sync.lock(&skills_mu)
+				defer sync.unlock(&skills_mu)
+				slug := filepath.base(clean_src)
+				skill_md := fmt.tprintf("%s/SKILL.md", clean_src)
+				if skill_name_ok(slug) && os.exists(skill_md) && !memory_is_symlink_path(skill_md) {
+					items := [1]Ledger_Record_Item{{
+						id           = fmt.tprintf("skill:%s", slug),
+						kind         = .Skill,
+						path         = skill_md,
+						who          = "user_direct",
+						why          = fmt.tprintf("restored removed skill from backup %s", m.id),
+						diff_summary = fmt.tprintf("restored skills/%s from backup", slug),
+					}}
+					_, _, _ = ledger_record_batch_internal(items[:])
+				}
+				skills_snapshot_invalidate_locked()
+				memory_sync_trigger()
+				_, _ = skills_sync_harnesses_locked()
+			}
+		}
 	}
 
 	removed_copy := false

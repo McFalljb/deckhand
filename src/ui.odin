@@ -694,6 +694,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
 	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
 	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
+	case "atlas_skill_proj_filter": return &atlas_page.skill_picker.filter, clay.ID("atlas_sk_proj_text"), clay.ID("atlas_sk_proj_box")
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
 	case "project_search": return project_search_field() // query or file-path filter (project_search.odin)

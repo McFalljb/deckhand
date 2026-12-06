@@ -697,6 +697,8 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 
 	pi.on("session_shutdown", () => {
 		if (closed || !ctx) return;
+		ready = false;
+		calls.failAll("session shut down");
 		closed = true;
 		modeKnown?.();
 		clearTimeout(retry);
@@ -706,7 +708,6 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		clearTimeout(idleTimer);
 		for (const t of waiters.values()) clearTimeout(t);
 		waiters.clear();
-		calls.failAll("the Deckhand connection closed before the result");
 		if (reloadId === undefined) sock?.end(); // else the reload command answers, then closes it
 		ctx = undefined;
 	});

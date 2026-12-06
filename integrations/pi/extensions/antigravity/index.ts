@@ -215,7 +215,12 @@ export default function antigravity(pi: ExtensionAPI) {
 		const ag = createAntigravity({
 			agyPath: agyPath!,
 			cwd: () => cwd,
-			status: (t) => setStatus?.(t),
+			status: (t) => {
+				if (stopped) return;
+				try {
+					setStatus?.(t);
+				} catch {}
+			},
 			providerId,
 			compactionThreshold: (modelId, window) => compactionThreshold(`${providerId}/${modelId}`, window),
 			account: a.name,
@@ -293,6 +298,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			try {
 				setStatus?.(undefined);
 			} catch {}
+			setStatus = undefined;
 			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
 		});
 

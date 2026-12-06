@@ -533,6 +533,35 @@ test("reload: bridge with an in-flight deckhand:command never throws on invalida
 	}
 });
 
+test("reload: bridge fails in-flight deckhand:command immediately on session_shutdown before timeout and still does not throw after pi.invalidate()", async () => {
+	const dh = await fakeDeckhand({ holdCommands: true });
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const { pi } = await runtime([]);
+			await dh.waitFor("pi.status", (m) => m.type === "pi.status");
+
+			const replies: any[] = [];
+			pi.events.on(`${COMMAND_EVENT}:reply:req-shutdown`, (reply: any) => replies.push(reply));
+			pi.events.emit(COMMAND_EVENT, { requestId: "req-shutdown", command: { type: "show_file", path: "README.md" }, timeoutMs: 5000 });
+			await dh.waitFor("show_file command", (m) => m.type === "command" && m.command?.type === "show_file");
+
+			const t0 = Date.now();
+			await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			const elapsed = Date.now() - t0;
+
+			assert.equal(replies.length, 1, "in-flight COMMAND_EVENT receives an error reply during session_shutdown");
+			assert.match(String(replies[0]?.error ?? ""), /session shut down/);
+			assert.ok(elapsed < 1000, `expected immediate settlement on session_shutdown, took ${elapsed}ms`);
+
+			pi.invalidate();
+			await sleep(80);
+			assert.equal(replies.length, 1, "socket close after invalidate does not emit a second reply");
+		});
+	} finally {
+		dh.close();
+	}
+});
+
 test("reload: desk (Home/Atlas) never throws mid-reload on invalidated pi 1.8 runtime, with or without an in-flight CONTROL_EVENT", async () => {
 	const dh = await fakeDeckhand({ holdCommands: true });
 	try {
@@ -561,38 +590,42 @@ test("reload: desk (Home/Atlas) never throws mid-reload on invalidated pi 1.8 ru
 });
 
 test("reload: browser and memory tool abort after session_shutdown + pi.invalidate() never throws on :cancel emit", async () => {
-	const dh = await fakeDeckhand({ holdCommands: true });
-	try {
-		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
-			const { pi } = await runtime([
-				await fromFile(path.join(import.meta.dirname, "../extensions/browser/index.ts")),
-				await fromFile(path.join(import.meta.dirname, "../extensions/memory/index.ts")),
-			]);
-			await dh.waitFor("pi.status", (m) => m.type === "pi.status");
-			const show = pi.tools().find((t: any) => t.name === "desk_show");
-			const memSearch = pi.tools().find((t: any) => t.name === "memory_search");
-			assert.ok(show && memSearch, "both desk_show and memory_search registered");
+	await withEnv({ DECKHAND_SOCKET: path.join(TMP_ROOT, "silent.sock"), DECKHAND_TOKEN: "t" }, async () => {
+		// Load browser and memory without bridge so their COMMAND_EVENT calls stay in flight across
+		// session_shutdown + pi.invalidate() and actually exercise the post-invalidation abort path.
+		const pi = piRules();
+		live.push(pi);
+		const sent: string[] = [];
+		pi.events.on(COMMAND_EVENT, (req: any) => sent.push(String(req?.command?.type ?? "")));
+		for (const [p, f] of [
+			await fromFile(path.join(import.meta.dirname, "../extensions/browser/index.ts")),
+			await fromFile(path.join(import.meta.dirname, "../extensions/memory/index.ts")),
+		]) {
+			await pi.load(p, f);
+		}
+		assert.deepEqual(await pi.start(), { exitCode: 0, errors: [] });
+		sent.length = 0;
 
-			const ac1 = new AbortController();
-			const ac2 = new AbortController();
-			const p1 = show.tool.execute("b1", { path: "README.md" }, ac1.signal, undefined, pi.ctx).catch((e: Error) => e);
-			const p2 = memSearch.tool.execute("m1", { query: "test" }, ac2.signal, undefined, pi.ctx).catch((e: Error) => e);
-			await dh.waitFor("desk_show sent", (m) => m.type === "command" && m.command?.type === "show_file");
+		const show = pi.tools().find((t: any) => t.name === "desk_show");
+		const memSearch = pi.tools().find((t: any) => t.name === "memory_search");
+		assert.ok(show && memSearch, "both desk_show and memory_search registered");
 
-			await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
-			pi.invalidate();
+		const ac1 = new AbortController();
+		const ac2 = new AbortController();
+		const p1 = show.tool.execute("b1", { path: "README.md" }, ac1.signal, undefined, pi.ctx).catch((e: Error) => e);
+		const p2 = memSearch.tool.execute("m1", { query: "test" }, ac2.signal, undefined, pi.ctx).catch((e: Error) => e);
+		assert.deepEqual(sent, ["show_file", "memory_search"]);
 
-			// Aborting after invalidation must not synchronously throw on pi.events.emit(":cancel").
-			assert.doesNotThrow(() => ac1.abort());
-			assert.doesNotThrow(() => ac2.abort());
-			const [e1, e2] = await Promise.all([p1, p2]);
-			assert.match(String((e1 as Error)?.message ?? e1), /cancelled/);
-			assert.match(String((e2 as Error)?.message ?? e2), /cancelled/);
-			await sleep(80);
-		});
-	} finally {
-		dh.close();
-	}
+		await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+		pi.invalidate();
+
+		// Aborting after invalidation must not synchronously throw on pi.events.emit(":cancel").
+		assert.doesNotThrow(() => ac1.abort());
+		assert.doesNotThrow(() => ac2.abort());
+		const [e1, e2] = await Promise.all([p1, p2]);
+		assert.match(String((e1 as Error)?.message ?? e1), /cancelled/);
+		assert.match(String((e2 as Error)?.message ?? e2), /cancelled/);
+	});
 });
 
 test("reload: shell panel.action timeout after session_shutdown + pi.invalidate() never throws on :cancel emit", async () => {

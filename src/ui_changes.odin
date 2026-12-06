@@ -24,7 +24,7 @@ import sapp "../vendor/sokol-odin/sokol/app"
 
 changes_host := Tab_View {
 	display = .Drawn,
-	draw = proc(tab_id: u64, x, y, w, h: f32) {if e := editor_of(tab_id); e != nil do editor_draw(e, x, y, w, h)},
+	draw = diff_view_draw,
 }
 
 Changes_Hit_Kind :: enum u8 {
@@ -46,6 +46,8 @@ Changes_Tool :: enum u8 {
 	Commit,
 	Prev,
 	Next,
+	Diff_Side,
+	Split,
 	Open,
 	Stage,
 	Unstage,
@@ -55,17 +57,19 @@ Changes_Tool :: enum u8 {
 
 @(private = "file")
 TOOL_LABEL := [Changes_Tool]string {
-	.Refresh = "Refresh",
-	.Review  = "Ask pi to review",
-	.Merge   = "Merge into main…",
-	.Commit  = "Commit",
-	.Prev    = "↑",
-	.Next    = "↓",
-	.Open    = "Open",
-	.Stage   = "Stage",
-	.Unstage = "Unstage",
-	.Discard = "Discard…",
-	.More    = "Show more",
+	.Refresh   = "Refresh",
+	.Review    = "Ask pi to review",
+	.Merge     = "Merge into main…",
+	.Commit    = "Commit",
+	.Prev      = "↑",
+	.Next      = "↓",
+	.Diff_Side = "Unstaged",
+	.Split     = "Split",
+	.Open      = "Open",
+	.Stage     = "Stage",
+	.Unstage   = "Unstage",
+	.Discard   = "Discard…",
+	.More      = "Show more",
 }
 
 
@@ -148,6 +152,12 @@ tool_label :: proc(t: Changes_Tool) -> string {
 			if r := core.changes_repo(v.root); r != nil && r.default_branch != "" do return fmt.tprintf("Merge into %s…", r.default_branch)
 		}
 	}
+	if t == .Split {
+		if v := active_changes(); v != nil && v.split_mode do return "Unified"
+	}
+	if t == .Diff_Side {
+		if v := active_changes(); v != nil && v.diff_staged do return "Staged"
+	}
 	return TOOL_LABEL[t]
 }
 
@@ -183,6 +193,11 @@ changes_tool_state :: proc(v: ^core.Changes_View, t: Changes_Tool) -> (enabled: 
 		return true, ""
 	case .Prev, .Next:
 		return r != nil && len(r.files) > 0, ""
+	case .Diff_Side:
+		if f == nil || f.scope != .Uncommitted || f.staged != .Partly do return false, "only for partly staged files"
+		return true, ""
+	case .Split:
+		return f != nil && !f.credential && !f.binary, f == nil ? "no file selected" : ""
 	case .Open:
 		if f == nil do return false, "no file selected"
 		if f.credential do return false, "credentials file: not opened"
@@ -465,7 +480,18 @@ changes_file_bar_layout :: proc(p: ^core.Pane) {
 	avail := pane_width() - list_w() - px(2 * TERM_PAD)
 	if clay.UI(cid("ch_file"))(bar(cid("ch_file"), EDITOR_TOOLBAR_H)) {
 		nav := []Changes_Tool{.Prev, .Next}
-		acts := []Changes_Tool{.Open, .Stage, .Unstage, .Discard}
+		acts_buf := [6]Changes_Tool{}
+		acts_n := 0
+		if f != nil && f.scope == .Uncommitted && f.staged == .Partly {
+			acts_buf[acts_n] = .Diff_Side
+			acts_n += 1
+		}
+		acts_buf[acts_n] = .Split; acts_n += 1
+		acts_buf[acts_n] = .Open; acts_n += 1
+		acts_buf[acts_n] = .Stage; acts_n += 1
+		acts_buf[acts_n] = .Unstage; acts_n += 1
+		acts_buf[acts_n] = .Discard; acts_n += 1
+		acts := acts_buf[:acts_n]
 		nn := fit(nav, avail)
 		for t in nav[:nn] do tool(v, t)
 		used: f32 = 0
@@ -510,7 +536,7 @@ changes_status_text :: proc(tab_id: u64) -> string {
 	if f.scope == .Committed do return fmt.tprintf("Committed on %s, against %s (read-only)", r.branch != "" ? r.branch : "HEAD", r.default_branch)
 	switch f.staged {
 	case .All:    return "Uncommitted, staged (read-only)"
-	case .Partly: return "Uncommitted, partly staged (read-only)"
+	case .Partly: return v.diff_staged ? "Uncommitted, partly staged — showing staged hunks (read-only)" : "Uncommitted, partly staged — showing unstaged hunks (read-only)"
 	case .None:
 	}
 	return f.status == '?' ? "Untracked (read-only)" : "Uncommitted (read-only)"
@@ -590,6 +616,8 @@ changes_tip :: proc(h: Hit_Changes) -> (label, keys: string) {
 		case .Commit:  tip, keys = "Commit the staged files (your git hooks run)", "Enter"
 		case .Prev:    tip, keys = "Previous file", "K"
 		case .Next:    tip, keys = "Next file", "J"
+		case .Diff_Side: tip = v.diff_staged ? "Showing staged hunks — click for unstaged hunks" : "Showing unstaged hunks — click for staged hunks"
+		case .Split:   tip = v.split_mode ? "Switch to unified diff" : "Switch to side-by-side split diff"
 		case .Open:    tip = "Open the file at this hunk in an editor tab"
 		case .Stage:   tip = "Stage this file (git add)"
 		case .Unstage: tip = "Unstage this file"
@@ -618,6 +646,11 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 		if state.focus_widget == "changes_message" do ui_do(core.Set_Focus{""})
 	case .Prev:    core.changes_step(v, -1)
 	case .Next:    core.changes_step(v, 1)
+	case .Diff_Side:
+		v.diff_staged = !v.diff_staged
+		core.changes_diff_start(v)
+	case .Split:
+		v.split_mode = !v.split_mode
 	case .Open:
 		if f != nil && s != nil do ui_do(core.Open_File{path = strings.concatenate({v.root, "/", f.path}, context.temp_allocator), line = changes_line_at_cursor(v), session = s.id})
 	case .Stage:   if f != nil do ui_do(core.Changes_Stage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
@@ -671,11 +704,13 @@ changes_field_key :: proc(e: ^sapp.Event) -> bool {
 // j/k and ↑/↓ (main.odin, after the focused field's handling). True if consumed.
 changes_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	#partial switch e.type {
+	case .MOUSE_MOVE:
+		return diff_view_event(p, e)
 	case .MOUSE_DOWN:
 		if palette_is_open() || menu.open do return false
 		clay.SetPointerState({e.mouse_x, e.mouse_y}, false)
 		h, ok := changes_hit().(Hit_Changes)
-		if !ok do return false
+		if !ok do return diff_view_event(p, e)
 		if e.mouse_button != .LEFT do return true
 		app.redraw = true
 		tip_dismiss()
@@ -699,7 +734,8 @@ changes_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_SCROLL:
 		v := core.pane_changes(p)
-		if v == nil || !cinside("ch_list", e.mouse_x, e.mouse_y) do return false
+		if v == nil do return false
+		if !cinside("ch_list", e.mouse_x, e.mouse_y) do return diff_view_event(p, e)
 		v.list_scroll_acc += e.scroll_y
 		steps := int(v.list_scroll_acc)
 		if steps != 0 {

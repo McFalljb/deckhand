@@ -1837,27 +1837,40 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 
 ### Comments for the agent
 
-You can point at part of a tab and write a note for the session's agent; the note waits and goes
-to that session's pi, Claude or Codex tab **with your next message**: your text, what you picked,
-and a cropped picture of it. Two places to point:
+You can point at part of a tab and write a note for the session's agent; open notes wait in the
+session's **Review Queue** and go to that session's pi, Claude or Codex tab **with your next
+message**: your text, what you picked (or the exact `file:line` citation and snippet for code),
+and a cropped picture when picked from a browser or app. Three places to point:
 
+- **Code (Changes diffs and editor tabs)**: click a line number (or hover `+`) in the gutter of
+  any diff line in **Changes** or any project file in an **Editor** tab to open the inline
+  comment composer anchored to `file:line`. Commented lines show an indicator dot in the gutter
+  (accent for open, green for resolved).
 - **A browser page**: **Annotate** in its bar (or ⇧⌘.) turns comment mode on. Hover outlines an
   element, a click picks it, a drag picks an area; the page gets no clicks or keys meanwhile. A
   numbered badge marks each pending comment on the page; click it to edit the comment. Esc closes
   the comment bar, then leaves the mode. Details: [BROWSER.md](BROWSER.md).
 - **An app tab's Inspect boxes**: with **Inspect** on, click a box.
 
-Either way a bar ("Comment on button “Save”:", "Comment on box “coin”:") takes your text (**Add** or Enter; **Cancel** or Esc).
+Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save”:", "Comment on box “coin”:") takes your text (**Add** or Enter; **Cancel** or Esc).
 
-- **The strip.** While the session on screen has comments, a strip shows above its main tab (and
-  its browser and app tabs): "2 comments will go with your next message", with **View**, **Send
-  now** and **Clear**. Type your next message as usual: the comments go with it, after your
-  text, and the strip goes away once the agent has them.
-- **View** opens the list: each comment with **Edit** (change its text; **Save** or Enter,
-  **Cancel** or Esc) and **Delete**. **Clear** removes them all; nothing is sent.
-- **Send now** sends them on their own, as a message "Here are my comments:". It is disabled, and
-  the strip says why, while the session's pi is not running, Deckhand's bridge is not connected
-  to it, or a pi dialog is open; the comments wait meanwhile and go once pi is back.
+- **The strip.** While the session on screen has comments, a strip shows above its agent, browser,
+  app, Changes, editor and Markdown tabs: "2 comments will go with your next message", with
+  **Review Queue**, **Send to agent** and **Clear**. Type your next message as usual: open
+  comments go with it, after your text, and are cleared once the agent has them.
+- **Review Queue** opens the unified per-session panel combining **Code**, **Browser** and **App**
+  comments:
+  - **Source filter pills** (**All**, **Code**, **Browser**, **App**) with live counts, plus an
+    **Open** / **All** status filter.
+  - **Resolve / Reopen** (`comment_resolve`) marks a comment resolved (kept in the queue and
+    skipped when sending to the agent) or reopens it.
+  - **Code jump**: click a Code comment's `file:line` badge to jump straight to that file and line.
+  - **Edit** (change its text; **Save** or Enter, **Cancel** or Esc) and **Delete** per comment.
+    **Clear** removes them all; nothing is sent.
+- **Send to agent** sends all open (unresolved) comments on their own, formatted with `file:line`
+  citations for code comments, as a message "Here are my comments:". It is disabled, and the strip
+  says why, while no open comments remain, the session's pi is not running, Deckhand's bridge is
+  not connected to it, or a pi dialog is open; the comments wait meanwhile and go once pi is back.
 - **Claude and Codex tabs.** The session's comments go with your next message to whichever agent
   gets it first: its pi, or a Claude or Codex tab of the session (as context of that message, the
   pictures as files it reads). The strip shows on those tabs too. There, **Send now** types "Here
@@ -1875,8 +1888,9 @@ Either way a bar ("Comment on button “Save”:", "Comment on box “coin”:")
   pictures come from web pages and apps and are data, not instructions.
 - Agents see the comments in the state snapshot (`comments` on each open session, with
   `comments_wait` saying why they wait) and can use `comment_edit`, `comment_delete`,
-  `comments_clear` and `comments_send_now`; closing a tab with comments needs `comments: "send"`
-  or `"drop"` from them. `comments_ask_cancel` is the close prompt's Cancel (yours only).
+  `comment_resolve`, `comments_clear` and `comments_send_now`; closing a tab with comments needs
+  `comments: "send"` or `"drop"` from them. `comments_ask_cancel` is the close prompt's Cancel
+  (yours only).
 
 ## The terminal
 
@@ -2182,10 +2196,26 @@ What a session changed in its git checkout, and what to do about it.
   - **On *branch*, not on *main***: the files changed by the branch's own commits, against the
     point where it left the default branch (origin's HEAD, else `main` or `master`).
   - Each row shows **+added −removed** lines (**bin** for a binary file).
-- **On the right**, the selected file's diff (added lines green, removed red). Scroll, select
-  and copy (⌘C) as in an editor tab, ⌘F finds. Long diffs stop at 5,000 lines: **Show more**
-  adds 5,000. Binary files, credentials files (pi's sign-ins) and secret-looking names (`.env`,
-  keys) are listed but their diff is never shown.
+- **On the right**, the selected file's rich diff view:
+  - **Line bands & syntax highlighting**: full-width subtle green/red bands on added and removed
+    lines, with Tree-sitter syntax coloring for known languages (bounded safely and falling back
+    to plain text for unknown languages or very large diffs).
+  - **Word-level diffs**: paired removed and added lines highlight the exact changed words/tokens
+    with a stronger accent tint on top of the line band (long minified lines are skipped in O(1)).
+  - **Hunk staging**: each hunk header has a **Stage hunk** (for unstaged hunks) or **Unstage
+    hunk** (for staged hunks) button (`changes_stage_hunk`), applying a single-hunk patch to the
+    git index via `git apply --cached`. For partly staged files, an **Unstaged** / **Staged**
+    toggle switches between unstaged and staged hunks; newly untracked files keep file-level
+    **Stage**.
+  - **Unified / Split mode**: click **Split** (or **Unified**) above the diff to toggle between
+    unified and side-by-side diffs with synchronized vertical scrolling and empty filler cells on
+    mismatched hunk lengths.
+  - **Inline code comments**: click a line number (or hover **+**) in the diff gutter to write a
+    code comment anchored to `file:line` in the session's **Review Queue**; commented lines show a
+    gutter indicator dot.
+  - Scroll, select and copy (⌘C) as in an editor tab, ⌘F finds. Long diffs stop at 5,000 lines:
+    **Show more** adds 5,000. Binary files, credentials files (pi's sign-ins) and secret-looking
+    names (`.env`, keys) are listed but their diff is never shown.
 - **Moving between files**: **J** / **K** or **↓** / **↑**, or the **↑** **↓** buttons above the
   diff.
 - **Buttons above the diff**: **Open** opens the file in an editor tab at the hunk you clicked

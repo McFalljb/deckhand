@@ -37,21 +37,28 @@ import "core:time"
 Comment_Source :: enum u8 {
 	Browser, // a browser tab's page (browser_comment_add)
 	App, // an app tab's frame, an Inspect box (app_comment_add)
+	Code, // a diff or editor line (code_comment_add)
 }
 COMMENT_SOURCE_NAMES := [Comment_Source]string {
 	.Browser = "browser",
 	.App     = "app",
+	.Code    = "code",
 }
 
 Pending_Comment :: struct {
-	id:      u64, // a runtime id (new_id)
-	rev:     u32, // bumped by every edit: an attachment acknowledged for an older text keeps it
-	source:  Comment_Source,
-	tab_id:  u64, // the tab it was made on (it may have closed since)
-	what:    string, // what was picked: an element, an area, a box label (one line)
-	text:    string, // what the user wrote
-	crop:    string, // a PNG file of the picked part ("" = none); removed with the comment
-	created: time.Time,
+	id:       u64, // a runtime id (new_id)
+	rev:      u32, // bumped by every edit: an attachment acknowledged for an older text keeps it
+	source:   Comment_Source,
+	tab_id:   u64, // the tab it was made on (it may have closed since)
+	what:     string, // what was picked: an element, an area, a box label, or file:line (one line)
+	text:     string, // what the user wrote
+	crop:     string, // a PNG file of the picked part ("" = none); removed with the comment
+	created:  time.Time,
+	file:     string, // relative file path for .Code comments ("" for non-code)
+	line:     int, // 1-based start line for .Code comments (0 for non-code)
+	end_line: int, // 1-based end line for .Code comments (0 or == line for single line)
+	hunk:     string, // optional hunk header or short code snippet (one line)
+	resolved: bool, // resolved in the Review Queue (skipped when sending to the agent)
 }
 
 Comment_Ref :: struct {
@@ -108,11 +115,15 @@ Comments_Ask :: struct {
 // Internal only: a source adds a comment. crop is a PNG file it wrote at comments_crop_path();
 // the comment owns it from now on (removed on a refusal too).
 Comment_Add :: struct {
-	source: Comment_Source `cmd:"names=comment_source"`,
-	tab_id: u64,
-	what:   string,
-	text:   string `cmd:"red=bytes"`,
-	crop:   string `cmd:"omit"`,
+	source:   Comment_Source `cmd:"names=comment_source"`,
+	tab_id:   u64,
+	what:     string,
+	text:     string `cmd:"red=bytes"`,
+	crop:     string `cmd:"omit"`,
+	file:     string `cmd:"omit,red=path"`,
+	line:     int `cmd:"omit,nonneg"`,
+	end_line: int `cmd:"omit,nonneg"`,
+	hunk:     string `cmd:"omit,red=bytes"`,
 }
 Comment_Edit :: struct {
 	comment_id: u64,
@@ -120,6 +131,10 @@ Comment_Edit :: struct {
 }
 Comment_Delete :: struct {
 	comment_id: u64,
+}
+Comment_Resolve :: struct {
+	comment_id: u64,
+	resolved:   bool,
 }
 Comments_Clear :: struct {
 	session: u64,
@@ -183,6 +198,20 @@ comments_of_tab :: proc(s: ^Open_Session, tab_id: u64) -> int {
 	return n
 }
 
+// Unresolved comments of the session (those waiting to go to its agent).
+comments_open_count :: proc(s: ^Open_Session) -> int {
+	n := 0
+	if s != nil do for c in s.comments do if !c.resolved do n += 1
+	return n
+}
+
+// Unresolved comments made on tab_id.
+comments_open_of_tab :: proc(s: ^Open_Session, tab_id: u64) -> int {
+	n := 0
+	if s != nil do for c in s.comments do if c.tab_id == tab_id && !c.resolved do n += 1
+	return n
+}
+
 // Whether the session's pi can take comments now; why not, for the strip and refusals.
 comments_ready :: proc(s: ^Open_Session) -> (ok: bool, why: string) {
 	pt := session_pi_tab(s)
@@ -197,7 +226,7 @@ comments_ready :: proc(s: ^Open_Session) -> (ok: bool, why: string) {
 // tab's comments (the close prompt's Send): always pi's path, since Claude's hook takes all of the
 // session's comments.
 comments_can_send :: proc(s: ^Open_Session, for_tab := false) -> (ok: bool, why: string) {
-	if s == nil || len(s.comments) == 0 do return false, "no comments to send"
+	if s == nil || comments_open_count(s) == 0 do return false, "no comments to send"
 	// a Claude-only session has no pi: one tab's comments (Send and close) go to its main Claude
 	// tab, whose hook takes all of the session's with that message
 	if for_tab && s.agent == .Claude {
@@ -342,7 +371,7 @@ comments_sync :: proc(s: ^Open_Session, handshake := false) {
 	if s == nil || s.home do return
 	pt := session_pi_tab(s)
 	refs := make([dynamic]Comment_Ref, context.temp_allocator)
-	for c in s.comments do if !in_refs(s.attach.sending_refs[:], c.id) do append(&refs, Comment_Ref{c.id, c.rev})
+	for c in s.comments do if !c.resolved && !in_refs(s.attach.sending_refs[:], c.id) do append(&refs, Comment_Ref{c.id, c.rev})
 	ready, _ := comments_ready(s)
 	if len(refs) == 0 || s.attach.sending != 0 {
 		if (s.attach.sent_id != 0 || handshake) && ready do comments_push(pt.id, `"pi.attach_clear"`)
@@ -412,6 +441,8 @@ comment_remove :: proc(s: ^Open_Session, i: int) {
 	delete(c.what)
 	delete(c.text)
 	delete(c.crop)
+	delete(c.file)
+	delete(c.hunk)
 	ordered_remove(&s.comments, i)
 }
 
@@ -465,8 +496,8 @@ comments_bridge_done :: proc(request_id: u64, ok: bool) -> bool {
 comments_settled :: proc(s: ^Open_Session) {
 	a := state.comments_ask
 	if a.session != s.id do return
-	if a.tab_id != 0 && comments_of_tab(s, a.tab_id) == 0 do state.comments_ask = {}
-	if a.tab_id == 0 && len(s.comments) == 0 do state.comments_ask = {}
+	if a.tab_id != 0 && comments_open_of_tab(s, a.tab_id) == 0 do state.comments_ask = {}
+	if a.tab_id == 0 && comments_open_count(s) == 0 do state.comments_ask = {}
 }
 
 // Starts Send now for refs: the attachment drops them first (same connection, in order), then
@@ -495,7 +526,7 @@ send_now :: proc(s: ^Open_Session, refs: []Comment_Ref, request_id: u64) -> (r: 
 // closes again from it; other callers must choose. Nothing is sent or dropped yet: the close may
 // still wait for its confirmation (comments_close_act does it once it goes ahead).
 comments_close_check :: proc(s: ^Open_Session, tab_id: u64, choice: Comments_Choice, caller: Caller) -> (r: Result, proceed: bool, changed: bool) {
-	n := tab_id != 0 ? comments_of_tab(s, tab_id) : len(s.comments)
+	n := tab_id != 0 ? comments_open_of_tab(s, tab_id) : comments_open_count(s)
 	if n == 0 do return {}, true, false
 	what := tab_id != 0 ? "this tab" : "this session"
 	switch choice {
@@ -517,12 +548,12 @@ comments_close_check :: proc(s: ^Open_Session, tab_id: u64, choice: Comments_Cho
 // event is the send's) or dropped. A session's go with it (comments_free).
 comments_close_act :: proc(s: ^Open_Session, tab_id: u64, choice: Comments_Choice) {
 	if state.comments_ask.session == s.id && state.comments_ask.tab_id == tab_id do state.comments_ask = {}
-	if comments_of_tab(s, tab_id) == 0 do return
+	if comments_open_of_tab(s, tab_id) == 0 do return
 	#partial switch choice {
 	case .Send:
 		inbox_submit(Comments_Send_Now{session = s.id, tab_id = tab_id}, {kind = .Internal})
 	case .Drop:
-		for i := len(s.comments) - 1; i >= 0; i -= 1 do if s.comments[i].tab_id == tab_id do comment_remove(s, i)
+		for i := len(s.comments) - 1; i >= 0; i -= 1 do if s.comments[i].tab_id == tab_id && !s.comments[i].resolved do comment_remove(s, i)
 		comments_sync(s)
 	}
 }
@@ -544,19 +575,36 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 		switch c.source {
 		case .Browser: if _, is := tab.kind.(Browser_Tab); !is do return refuse(crop, "not a browser tab")
 		case .App:     if _, is := tab.kind.(App_Tab); !is do return refuse(crop, "not an app tab")
+		case .Code:
+			_, is_ed := tab.kind.(Editor_Tab)
+			_, is_ch := tab.kind.(Changes_Tab)
+			_, is_md := tab.kind.(Markdown_Tab)
+			if !is_ed && !is_ch && !is_md do return refuse(crop, "not an editor or changes tab")
 		}
 		text := strings.trim_space(c.text)
 		if text == "" do return refuse(crop, "the comment is empty")
 		if len(s.comments) >= COMMENTS_MAX do return refuse(crop, fmt.tprintf("too many comments waiting for this session's pi (max %d): send or clear them first", COMMENTS_MAX))
+		file := cut_utf8(strings.trim_space(one_line(c.file, context.temp_allocator)), COMMENT_WHAT_MAX)
+		line := max(c.line, 0)
+		end_line := line > 0 ? max(c.end_line, line) : 0
+		hunk := cut_utf8(strings.trim_space(one_line(c.hunk, context.temp_allocator)), COMMENT_WHAT_MAX)
+		what_raw := strings.trim_space(one_line(c.what, context.temp_allocator))
+		if what_raw == "" && c.source == .Code && file != "" {
+			what_raw = code_comment_what(file, line, end_line, hunk)
+		}
 		pc := Pending_Comment {
-			id      = new_id(),
-			rev     = 1,
-			source  = c.source,
-			tab_id  = c.tab_id,
-			what    = strings.clone(cut_utf8(strings.trim_space(one_line(c.what, context.temp_allocator)), COMMENT_WHAT_MAX)),
-			text    = strings.clone(cut_utf8(text, COMMENT_TEXT_MAX)),
-			crop    = strings.clone(crop),
-			created = time.now(),
+			id       = new_id(),
+			rev      = 1,
+			source   = c.source,
+			tab_id   = c.tab_id,
+			what     = strings.clone(cut_utf8(what_raw, COMMENT_WHAT_MAX)),
+			text     = strings.clone(cut_utf8(text, COMMENT_TEXT_MAX)),
+			crop     = strings.clone(crop),
+			created  = time.now(),
+			file     = strings.clone(file),
+			line     = line,
+			end_line = end_line,
+			hunk     = strings.clone(hunk),
 		}
 		append(&s.comments, pc)
 		comments_sync(s)
@@ -580,6 +628,15 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 		comments_settled(s)
 		comments_sync(s)
 		return {ok = true}, true
+	case Comment_Resolve:
+		s, pc, _ := comment_find(c.comment_id)
+		if pc == nil do return fail("no such comment"), false
+		if pc.resolved == c.resolved do return {ok = true}, false
+		pc.resolved = c.resolved
+		pc.rev += 1
+		comments_settled(s)
+		comments_sync(s)
+		return {ok = true}, true
 	case Comments_Clear:
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
@@ -592,7 +649,7 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 		s := find_session(c.session)
 		if s == nil do return fail("no such session"), false
 		refs := make([dynamic]Comment_Ref, context.temp_allocator)
-		for x in s.comments do if c.tab_id == 0 || x.tab_id == c.tab_id do append(&refs, Comment_Ref{x.id, x.rev})
+		for x in s.comments do if !x.resolved && (c.tab_id == 0 || x.tab_id == c.tab_id) do append(&refs, Comment_Ref{x.id, x.rev})
 		if len(refs) == 0 do return fail("no comments to send"), false
 		if ok, why := comments_can_send(s, for_tab = c.tab_id != 0); !ok do return fail(why), false
 		if owns_session(caller, s.id) do return fail("a caller cannot act on its own tab"), false
@@ -692,6 +749,24 @@ app_comment_what :: proc(box_id, label: string, rect: App_Rect) -> string {
 	return fmt.tprintf("box %q (%q) at %d,%d %d×%d", label != "" ? label : box_id, box_id, int(rect.x), int(rect.y), int(rect.w), int(rect.h))
 }
 
+// What a code comment names (diffs and editors): unambiguous `file:line` (or `file:line-end_line`)
+// citation plus an optional trimmed one-line snippet/hunk preview (quoted as data). Temp allocator.
+code_comment_what :: proc(file: string, line: int, end_line := 0, snippet := "") -> string {
+	f := strings.trim_space(one_line(file, context.temp_allocator))
+	if f == "" do f = "(unknown file)"
+	loc := f
+	if line > 0 {
+		if end_line > line do loc = fmt.tprintf("%s:%d-%d", f, line, end_line)
+		else do loc = fmt.tprintf("%s:%d", f, line)
+	}
+	sn := strings.trim_space(one_line(snippet, context.temp_allocator))
+	if sn != "" {
+		if len(sn) > 120 do sn = fmt.tprintf("%s…", cut_utf8(sn, 120))
+		return fmt.tprintf("%s · %q", loc, sn)
+	}
+	return loc
+}
+
 // Deckhand quits: this run's crops go (comments are not kept across runs yet).
 comments_shutdown :: proc() {
 	for &s in state.open_sessions do for &c in s.comments do if c.crop != "" {
@@ -725,10 +800,10 @@ copy_private :: proc(from, to: string) -> bool {
 }
 
 comments_claude_take :: proc(s: ^Open_Session, limit: int) -> Result {
-	if s == nil || len(s.comments) == 0 do return {ok = true, data = `{"count":0}`}
+	if s == nil || comments_open_count(s) == 0 do return {ok = true, data = `{"count":0}`}
 	list := make([dynamic]Pending_Comment, context.temp_allocator)
 	for c in s.comments {
-		if in_refs(s.attach.sending_refs[:], c.id) do continue // Send now has them on their way to pi
+		if c.resolved || in_refs(s.attach.sending_refs[:], c.id) do continue // resolved, or Send now has them on their way to pi
 		append(&list, c)
 	}
 	if len(list) == 0 do return {ok = true, data = `{"count":0}`}

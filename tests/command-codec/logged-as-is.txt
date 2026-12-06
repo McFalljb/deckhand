@@ -49,6 +49,7 @@ Changes_Select.scope
 Changes_Select.status
 Changes_Stage.path
 Changes_Stage.status
+Changes_Stage_Hunk.path
 Changes_Unstage.path
 Changes_Unstage.status
 Claude_Held_Op.op

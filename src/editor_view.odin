@@ -345,23 +345,27 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		ime.caret_rect = {cx, cy, font.cell_w, m.lh}
 	}
 	sgl_scissor(0, 0, 1 << 15, 1 << 15)
-	// gutter: line numbers on each line's first row, git marks
-	if e.view == .File do for r in rows {
-		if r.line == cur_line && sel_lo == sel_hi do draw_rect(m.gutter_x, r.y, m.x - px(SP_1) - m.gutter_x, m.lh, ec.current_line)
-		if r.sub == 0 {
-			num := fmt.tprint(r.line + 1)
-			nx := m.gutter_x + px(EDITOR_GUTTER_PAD) + f32(m.digits - len(num)) * m.cw
-			ncol := r.line == cur_line ? th.text_secondary : ec.line_number
-			for ch, i in num do draw_cell(ch, nx + f32(i) * m.cw, r.y + baseline, ncol)
-		}
-		if e.git.in_repo && r.line < len(e.git.marks) {
-			bx := m.x - px(SP_2) - px(EDITOR_DIFF_W)
-			switch e.git.marks[r.line] {
-			case .Added:    draw_rect(bx, r.y, px(EDITOR_DIFF_W), m.lh, ec.diff_added)
-			case .Modified: draw_rect(bx, r.y, px(EDITOR_DIFF_W), m.lh, ec.diff_modified)
-			case .None:
+	// gutter: line numbers on each line's first row, git marks, code comment indicators
+	if e.view == .File {
+		rel_file, has_rel := code_comment_rel_path(e.tab_id, e.path)
+		for r in rows {
+			if r.line == cur_line && sel_lo == sel_hi do draw_rect(m.gutter_x, r.y, m.x - px(SP_1) - m.gutter_x, m.lh, ec.current_line)
+			if r.sub == 0 {
+				if has_rel do editor_gutter_draw_comment_dot(e.tab_id, rel_file, r.line + 1, m.gutter_x, r.y, m.lh)
+				num := fmt.tprint(r.line + 1)
+				nx := m.gutter_x + px(EDITOR_GUTTER_PAD) + f32(m.digits - len(num)) * m.cw
+				ncol := r.line == cur_line ? th.text_secondary : ec.line_number
+				for ch, i in num do draw_cell(ch, nx + f32(i) * m.cw, r.y + baseline, ncol)
 			}
-			if r.sub == 0 && r.line < len(e.git.removed) && e.git.removed[r.line] do draw_rect(bx - px(1), r.y - px(1), px(EDITOR_DIFF_W + 3), px(2), ec.diff_removed)
+			if e.git.in_repo && r.line < len(e.git.marks) {
+				bx := m.x - px(SP_2) - px(EDITOR_DIFF_W)
+				switch e.git.marks[r.line] {
+				case .Added:    draw_rect(bx, r.y, px(EDITOR_DIFF_W), m.lh, ec.diff_added)
+				case .Modified: draw_rect(bx, r.y, px(EDITOR_DIFF_W), m.lh, ec.diff_modified)
+				case .None:
+				}
+				if r.sub == 0 && r.line < len(e.git.removed) && e.git.removed[r.line] do draw_rect(bx - px(1), r.y - px(1), px(EDITOR_DIFF_W + 3), px(2), ec.diff_removed)
+			}
 		}
 	}
 	draw_status_line(e, x, y + h - m.lh, w, m.lh)
@@ -548,6 +552,7 @@ editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: c
 		}
 		if ev.mouse_button != .LEFT do return false
 		if e.refused != "" do return true
+		if !embedded && editor_gutter_comment_click(e, ev.mouse_x, ev.mouse_y) do return true
 		if !embedded && state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false}) // as for terminals: a sliding drawer goes away
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()

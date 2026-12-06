@@ -235,13 +235,15 @@ web_devices_encode :: proc(list: []Web_Device) -> string {
 }
 
 // Drops tokens unused for WEB_DEVICE_IDLE_S (web.mu held). True: one went.
+// If expired is non-nil, appends each expired device's id (temp allocator) for cleanup outside web.mu.
 @(private = "file")
-web_expire_locked :: proc(now: i64) -> bool {
+web_expire_locked :: proc(now: i64, expired: ^[dynamic]string = nil) -> bool {
 	gone := false
 	for i := len(web.devices) - 1; i >= 0; i -= 1 {
 		d := web.devices[i]
 		seen := max(d.last_seen, d.paired)
 		if now - seen <= WEB_DEVICE_IDLE_S do continue
+		if expired != nil do append(expired, strings.clone(d.id, context.temp_allocator))
 		web_device_free(&web.devices[i])
 		ordered_remove(&web.devices, i)
 		gone = true
@@ -341,21 +343,27 @@ web_device_release :: proc() {
 }
 
 // Forgets the browser of tok (an unpair over HTTP, any thread): its live link closes at the next
-// tick. False: no such token.
+// tick and its Web Push subscriptions are deleted. False: no such token.
 web_token_forget :: proc(tok: string) -> bool {
 	if !hex64_ok(tok) do return false
 	h := token_hash(tok)
-	sync.guard(&web.mu)
-	web_load_locked()
-	for &d, i in web.devices do if crypto.compare_constant_time(h[:], d.hash[:]) == 1 {
-		if web.kick == nil do web.kick = make([dynamic]string, runtime.heap_allocator())
-		append(&web.kick, strings.clone(d.id, runtime.heap_allocator()))
-		web_device_free(&d)
-		ordered_remove(&web.devices, i)
-		web.dirty = true
-		return true
+	revoked_id := ""
+	{
+		sync.guard(&web.mu)
+		web_load_locked()
+		for &d, i in web.devices do if crypto.compare_constant_time(h[:], d.hash[:]) == 1 {
+			if web.kick == nil do web.kick = make([dynamic]string, runtime.heap_allocator())
+			append(&web.kick, strings.clone(d.id, runtime.heap_allocator()))
+			revoked_id = strings.clone(d.id, context.temp_allocator)
+			web_device_free(&d)
+			ordered_remove(&web.devices, i)
+			web.dirty = true
+			break
+		}
 	}
-	return false
+	if revoked_id == "" do return false
+	web_push_revoke_device(revoked_id)
+	return true
 }
 
 // ---- pairing ----
@@ -514,6 +522,7 @@ web_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 			}
 		}
 		if !found do return fail("no paired browser with that id"), false
+		web_push_revoke_device(c.id)
 		window_link_web_revoked(c.id) // its live link closes
 		web_save()
 		window_state_changed()
@@ -557,14 +566,16 @@ web_tick :: proc() {
 		}
 	}
 	kicked: [dynamic]string
+	expired := make([dynamic]string, context.temp_allocator)
 	{
 		sync.guard(&web.mu)
 		kicked, web.kick = web.kick, nil
 		if web.expired_at == {} || time.tick_since(web.expired_at) >= time.Hour {
 			web.expired_at = time.tick_now()
-			if web_expire_locked(time.to_unix_seconds(time.now())) do web.dirty = true
+			if web_expire_locked(time.to_unix_seconds(time.now()), &expired) do web.dirty = true
 		}
 	}
+	for id in expired do web_push_revoke_device(id)
 	for id in kicked {
 		window_link_web_revoked(id)
 		delete(id, runtime.heap_allocator())
@@ -573,9 +584,10 @@ web_tick :: proc() {
 	web_save()
 }
 
-// The core stops (serve_stop): the listener goes.
+// The core stops (serve_stop): the listener and push worker go.
 web_stop :: proc() {
 	web_listen_stop()
+	web_push_stop()
 	web_save()
 }
 

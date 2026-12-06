@@ -483,5 +483,12 @@ web_asset_caching :: proc(t: ^testing.T) {
 		testing.expect(t, atiok && ati.status == 200 && ati.ctype == "image/png" && ati.cache == "no-cache" && len(ati.data) > 8 && ati.data[0] == 0x89 && ati.data[1] == 'P', "apple-touch-icon served as PNG")
 		ati304, _ := web_asset_reply("/apple-touch-icon.png", "", ati.etag)
 		testing.expect(t, ati304.status == 304 && len(ati304.data) == 0, "apple-touch-icon 304 on ETag")
+		// Service Worker & notification icon
+		sw, swok := web_asset_reply("/sw.js", "gzip", "")
+		testing.expect(t, swok && sw.status == 200 && sw.ctype == "application/javascript; charset=utf-8" && sw.cache == "no-cache" && sw.sw_allowed == "/" && sw.etag != "", "sw.js served with Service-Worker-Allowed and no-cache")
+		sw304, _ := web_asset_reply("/sw.js", "gzip", sw.etag)
+		testing.expect(t, sw304.status == 304 && len(sw304.data) == 0, "sw.js 304 on ETag")
+		ic192, icok := web_asset_reply("/icon-192.png", "", "")
+		testing.expect(t, icok && ic192.status == 200 && ic192.ctype == "image/png" && len(ic192.data) > 8, "root /icon-192.png served for sw.js")
 	}
 }

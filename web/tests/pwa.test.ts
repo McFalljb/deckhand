@@ -54,4 +54,15 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
   assert.ok(html.includes('name="theme-color"') && html.includes("(prefers-color-scheme: dark)") && html.includes("(prefers-color-scheme: light)"));
   assert.ok(html.includes('<meta name="apple-mobile-web-app-capable" content="yes"'));
   assert.ok(html.includes('<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"'));
+
+  const swPath = join(distDir, "sw.js");
+  assert.ok(existsSync(swPath), "sw.js exists in web/dist");
+  const sw = readFileSync(swPath, "utf8");
+  assert.ok(sw.includes('addEventListener("push"'), "sw.js handles push events");
+  assert.ok(sw.includes('addEventListener("notificationclick"'), "sw.js handles notificationclick events");
+  assert.ok(!sw.includes('addEventListener("fetch"') && !sw.includes("addEventListener('fetch'"), "sw.js registers no fetch caching handler");
+
+  const rootIcon192 = join(distDir, "icon-192.png");
+  assert.ok(existsSync(rootIcon192), "root icon-192.png exists in web/dist for sw.js notifications");
+  assert.deepEqual(pngDimensions(readFileSync(rootIcon192)), { width: 192, height: 192 });
 });

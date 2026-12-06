@@ -3492,10 +3492,29 @@ Over HTTPS the page is a secure context: **Copy** puts text on the clipboard dir
 the box, and you can install Deckhand as a standalone Home Screen app (on iOS Safari: Share › **Add
 to Home Screen**; on Android Chrome: **Add to Home screen** / **Install app**). Deckhand serves a
 web app manifest (`/manifest.webmanifest`), PNG app icons (including a 180×180 Apple touch icon),
-and light/dark `theme-color` metadata so it launches full screen without browser chrome. Pairing
-storage is separate from Safari tabs on iOS, so pair once after opening the Home Screen icon.
-Notifications still show only in the page and the bell: Deckhand doesn't send system or push
-notifications to a browser yet.
+light/dark `theme-color` metadata so it launches full screen without browser chrome, and a
+push-only service worker (`/sw.js`). Pairing storage is separate from Safari tabs on iOS, so pair
+once after opening the Home Screen icon.
+
+### Push notifications
+
+Opt-in Web Push notifications can alert your phone or desktop browser when an agent is waiting for
+you, hits an error, or a job needs attention, following your notification settings in
+Settings › Notifications:
+
+1. **HTTPS is required.** Serve Deckhand over HTTPS (for example via [HTTPS with Tailscale
+   Serve](#https-with-tailscale-serve) or another HTTPS reverse proxy). Plain HTTP pages cannot
+   register a push subscription.
+2. **On iOS, install to Home Screen first.** Open the `https://` address in Safari, choose
+   Share › **Add to Home Screen**, open the installed Deckhand icon, and pair it.
+3. **Turn it on per browser.** Open Settings › Notifications › **Push notifications** in the
+   paired browser and tap **Enable**. Use **Send test notification** to verify delivery; tapping a
+   notification jumps straight to the session (`/#s/<id>`) or Jobs (`/#jobs`).
+4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Unpairing a
+   browser or clicking **Revoke** in Settings › Machines › **Paired browsers** also deletes all
+   push subscriptions for that browser automatically. Deckhand encrypts push payloads end-to-end
+   (`aes128gcm` / RFC 8291) with a locally generated VAPID keypair (`web_push_vapid.json`, mode
+   `0600`) and sends only short titles and labels.
 
 ### One view at a time
 

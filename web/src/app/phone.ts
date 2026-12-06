@@ -3,6 +3,7 @@
 import {
   agentTabKind,
   isClaudeFamilyTab,
+  isPinnedTab,
   tabKind,
   isTerminalTab,
   type ActionItem,
@@ -183,7 +184,7 @@ export function phoneSessionItems(o: {
     }
   }
   items.push({ sep: true });
-  if (o.tab && tabKind(o.tab) !== "pi_tab") items.push({ label: "Close this tab", run: o.closeTab });
+  if (o.tab && !isPinnedTab(o.tab) && tabKind(o.tab) !== "pi_tab") items.push({ label: "Close this tab", run: o.closeTab });
   items.push({ label: "Close session", run: o.closeSession });
   return items;
 }
@@ -251,31 +252,33 @@ export function insertPath(tabs: Tab[], active: number, path: string): InsertPat
 }
 
 // ---- what covers a terminal ----
-// A menu, sheet, the palette, another overlay or the agent drawer is over the page: nothing types
-// into or scrolls a terminal's program under it. The drawer's own terminal (inDrawer) is not under
-// it: it types and scrolls (a menu over it still covers it).
-export function covering(o: Overlay, homeOpen: boolean, inDrawer = false): boolean {
-  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.select !== null && o.select !== undefined || (homeOpen && !inDrawer));
+// A menu, sheet, the palette, another overlay or the phone's Atlas overlay is over the page:
+// nothing types into or scrolls a terminal's program under it. The phone Atlas overlay's own
+// terminal (inDrawer) is not under it: it types and scrolls (a menu over it still covers it).
+// On desktop, Atlas renders as a regular session inside <SessionPanes> (drawerShown is false),
+// so Atlas's Chat, Shell, and Claude terminals receive full keyboard and scroll input.
+export function covering(o: Overlay, atlasOverlayShown: boolean, inDrawer = false): boolean {
+  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.select !== null && o.select !== undefined || (atlasOverlayShown && !inDrawer));
 }
 
-// Whether the Atlas drawer shows. The core's home_open is one flag for the Mac's window (an agent
-// may set it too): a phone follows it no more, or a drawer opened at the Mac would cover the phone
-// whole. A phone shows its own (Overlay.atlas), opened and closed from the phone.
-export function drawerShown(phone: boolean, o: Overlay, homeOpen: boolean): boolean {
-  return phone ? !!o.atlas : homeOpen;
+// Whether an Atlas overlay drawer covers the underlying view. Only a phone shows Atlas as an overlay
+// (Overlay.atlas, independent of the Mac's current_session / home_open). Desktop renders Atlas
+// directly inside <SessionPanes> like any other session, never as a covering overlay.
+export function drawerShown(phone: boolean, o: Overlay, _homeOpen = false): boolean {
+  return phone && !!o.atlas;
 }
 
 // Atlas shown or hidden from a button or the palette. A phone opens and closes its own (never the
-// core's home_open: the Mac's drawer). The desktop follows the core (set_home).
+// core's home_open: the Mac's current session). The desktop toggles Atlas as current_session via set_home.
 export function atlasToggle(phone: boolean, localOpen: boolean, homeOpen: boolean): { atlas: boolean; cmd: { type: "set_home"; open: boolean } | null } {
   if (phone) return { atlas: !localOpen, cmd: null };
   return { atlas: false, cmd: { type: "set_home", open: !homeOpen } };
 }
 
-// Navigating away from Atlas on desktop web closes the core's home_open so the clicked view renders
-// immediately instead of staying hidden behind AtlasPage. On a phone, core's home_open is untouched.
-export function desktopLeaveAtlasCmd(phone: boolean, homeOpen: boolean): { type: "set_home"; open: false } | null {
-  return !phone && homeOpen ? { type: "set_home", open: false } : null;
+// On desktop, focusing another session already clears home_open in core, and switching sidebar tabs
+// (Files, Jobs, Settings) keeps Atlas active; on a phone, core's home_open is untouched.
+export function desktopLeaveAtlasCmd(_phone: boolean, _homeOpen: boolean): null {
+  return null;
 }
 
 // Atlas's pi is not running yet (never started, or restored and not started): a phone shows Start

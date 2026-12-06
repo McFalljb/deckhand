@@ -3,13 +3,14 @@
 // and file tabs have their own views; browser and app tabs say they are at the Mac only.
 
 import { useRef } from "preact/hooks";
-import { agentTabKind, isClaudeFamilyTab, isTerminalTab, tabKind, type AgentTabKind, type LayoutNode, type OpenSession, type Panes, type Tab } from "../state.ts";
+import { agentTabKind, atlasInboxBadge, atlasViewOf, isClaudeFamilyTab, isPinnedTab, isTerminalTab, tabKind, type AgentTabKind, type LayoutNode, type OpenSession, type Panes, type Tab } from "../state.ts";
 import { stripView } from "../status.ts";
 import { keysLabel, menuAt, useApp, wished, type App, type MenuItem } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
 import { TermPane } from "./Term.tsx";
 import { ChangesView } from "./Changes.tsx";
 import { FileTab } from "./Files.tsx";
+import { AtlasViewPanel } from "./AtlasPage.tsx";
 
 // An editor tab's (its file view) or a Markdown tab's file ("" = another kind or view).
 export function fileTabPath(t: Tab): string {
@@ -118,6 +119,7 @@ function PaneView(props: { s: OpenSession; paneId: number; tabs: Tab[]; active: 
   // a clicked tab shows at once (wished), the core's focus_tab confirms it
   const active = wished(`tab:${s.id}:${paneId}`, props.active);
   const tab = tabs.find((t) => t.id === active) ?? tabs[0];
+  const atlasView = atlasViewOf(tab);
   const focusPane = () => {
     if (!props.focused && paneId) app.run({ type: "focus_pane", pane: paneId });
   };
@@ -128,6 +130,8 @@ function PaneView(props: { s: OpenSession; paneId: number; tabs: Tab[]; active: 
       <div class="pane-body">
         {!tab ? (
           <div class="pane-note">No tabs here.</div>
+        ) : atlasView ? (
+          <AtlasViewPanel view={atlasView} />
         ) : tabKind(tab) === "changes_tab" ? (
           <ChangesView s={s} tab={tab} />
         ) : fileTabPath(tab) ? (
@@ -175,51 +179,69 @@ export function ExitedBar({ tab }: { tab: Tab }) {
 
 function TabStrip({ s, paneId, tabs, active, only }: { s: OpenSession; paneId: number; tabs: Tab[]; active: number; only: boolean }) {
   const app = useApp();
+  let hasPinned = false;
+  let dividerDrawn = false;
   return (
     <div class="tabstrip" role="tablist">
       <div class="tabs-scroll">
         {tabs.map((t) => {
           const v = stripView(app.store, t);
           const h = tabHarness(t);
+          const av = atlasViewOf(t);
+          const pinned = isPinnedTab(t, s);
+          const closable = !pinned && tabKind(t) !== "pi_tab";
           const on = t.id === active;
           const mode = modeBadge(t.kind);
+          const inboxBadge = av === "inbox" ? atlasInboxBadge(app.store) : null;
+          let showDivider = false;
+          if (pinned) {
+            hasPinned = true;
+          } else if (hasPinned && !dividerDrawn) {
+            dividerDrawn = true;
+            showDivider = true;
+          }
           return (
-            <div
-              class={"tab" + (on ? " on" : "")}
-              role="tab"
-              aria-selected={on ? "true" : "false"}
-              tabIndex={0}
-              title={mode ? `${tabTitle(t)} · ${mode.label} mode` : tabTitle(t)}
-              onClick={() => {
-                app.wish(`tab:${s.id}:${paneId}`, t.id);
-                app.run({ type: "focus_tab", tab_id: t.id });
-              }}
-              onAuxClick={(e) => {
-                if ((e as MouseEvent).button === 1 && tabKind(t) !== "pi_tab") app.run({ type: "close_tab", tab_id: t.id });
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                menuAt(app, e, tabItems(app, s, t, paneId, only));
-              }}
-            >
-              {v.dot !== "none" ? <StatusMark mark={v.mark} progress={v.progress} /> : null}
-              {h && h !== "shell" ? <HarnessIcon harness={h} size={13} /> : !h ? <Icon name={KIND_ICON[tabKind(t)] ?? "file"} size={13} /> : null}
-              <span class="tab-title">{tabTitle(t)}</span>
-              {mode ? <span class={"tab-mode" + (mode.warn ? " warn" : "")}>{mode.label}</span> : null}
-              {tabKind(t) !== "pi_tab" || tabs.length > 1 ? (
-                <button
-                  type="button"
-                  class="tab-close"
-                  aria-label="Close tab"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    app.run({ type: "close_tab", tab_id: t.id });
-                  }}
-                >
-                  <Icon name="close" size={12} />
-                </button>
-              ) : null}
-            </div>
+            <>
+              {showDivider ? <span key={`div:${t.id}`} class="tab-pin-divider" aria-hidden="true" /> : null}
+              <div
+                key={t.id}
+                class={"tab" + (on ? " on" : "") + (pinned ? " pinned" : "")}
+                role="tab"
+                aria-selected={on ? "true" : "false"}
+                tabIndex={0}
+                title={mode ? `${tabTitle(t)} · ${mode.label} mode` : tabTitle(t)}
+                onClick={() => {
+                  app.wish(`tab:${s.id}:${paneId}`, t.id);
+                  app.run({ type: "focus_tab", tab_id: t.id });
+                }}
+                onAuxClick={(e) => {
+                  if ((e as MouseEvent).button === 1 && closable) app.run({ type: "close_tab", tab_id: t.id });
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  menuAt(app, e, tabItems(app, s, t, paneId, only));
+                }}
+              >
+                {v.dot !== "none" ? <StatusMark mark={v.mark} progress={v.progress} /> : null}
+                {h && h !== "shell" ? <HarnessIcon harness={h} size={13} /> : !h && !av ? <Icon name={KIND_ICON[tabKind(t)] ?? "file"} size={13} /> : null}
+                <span class="tab-title">{tabTitle(t)}</span>
+                {inboxBadge ? <span class={"tab-badge" + (inboxBadge.warn ? " warn" : "")}>{inboxBadge.label}</span> : null}
+                {mode ? <span class={"tab-mode" + (mode.warn ? " warn" : "")}>{mode.label}</span> : null}
+                {closable ? (
+                  <button
+                    type="button"
+                    class="tab-close"
+                    aria-label="Close tab"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      app.run({ type: "close_tab", tab_id: t.id });
+                    }}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                ) : null}
+              </div>
+            </>
           );
         })}
         <button type="button" class="icon-btn small strip-add" title="New tab" aria-label="New tab" onClick={(e) => menuAt(app, e, newTabItems(app, s, paneId))}>
@@ -243,6 +265,8 @@ export function newTabItems(app: App, s: OpenSession, paneId?: number): MenuItem
 
 function tabItems(app: App, s: OpenSession, t: Tab, paneId: number, only: boolean): MenuItem[] {
   const k = tabKind(t);
+  const av = atlasViewOf(t);
+  const pinned = isPinnedTab(t, s);
   const items: MenuItem[] = [];
   if (paneId) {
     items.push({ label: "Split right", run: () => app.run({ type: "split_pane", pane: paneId, direction: "right", tab_id: t.id }) });
@@ -255,10 +279,17 @@ function tabItems(app: App, s: OpenSession, t: Tab, paneId: number, only: boolea
   }
   if (k === "pi_tab") items.push({ label: "Restart pi", run: () => app.run({ type: "pi_restart", tab_id: t.id }) });
   if (isClaudeFamilyTab(k)) items.push({ label: "Restart", run: () => app.run({ type: "claude_restart", tab_id: t.id }) });
-  if (t.unseen) items.push({ label: "Mark as read", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: false }) });
-  else items.push({ label: "Mark as unread", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: true }) });
-  items.push({ sep: true });
-  items.push({ label: "Close tab", run: () => app.run({ type: "close_tab", tab_id: t.id }) });
-  items.push({ label: "Close session", run: () => app.run({ type: "close_session", session: s.id }) });
+  if (!av) {
+    if (t.unseen) items.push({ label: "Mark as read", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: false }) });
+    else items.push({ label: "Mark as unread", run: () => app.run({ type: "set_unread", tab_id: t.id, unread: true }) });
+  }
+  const closeItems: MenuItem[] = [];
+  if (!pinned && k !== "pi_tab") closeItems.push({ label: "Close tab", run: () => app.run({ type: "close_tab", tab_id: t.id }) });
+  if (!s.home) closeItems.push({ label: "Close session", run: () => app.run({ type: "close_session", session: s.id }) });
+  if (closeItems.length) {
+    if (items.length && !items[items.length - 1].sep) items.push({ sep: true });
+    items.push(...closeItems);
+  }
+  if (items.length && items[items.length - 1].sep) items.pop();
   return items;
 }

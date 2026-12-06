@@ -245,6 +245,7 @@ web_view_cached :: proc(sections: [][2]string) -> [][2]string {
 	h = hash.fnv64a(mem.ptr_to_bytes(&nk), h)
 	// the tabs' bars: some change with time alone (a Claude tab's hooks silent past their grace)
 	h = hash.fnv64a(transmute([]u8)web_bars_json(), h)
+	h = hash.fnv64a(transmute([]u8)home_files_dir(), h)
 	if web_view_last.builds > 0 && h == web_view_last.key do return web_view_last.sections[:]
 	heap := runtime.heap_allocator()
 	for x in web_view_last.sections {
@@ -324,6 +325,8 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 	strings.write_string(&b, `],"new":`)
 	web_view_new_choices(&b)
 	fmt.sbprintf(&b, `,"atlas":%v`, atlas_offered()) // Atlas's button before its first start (pi: web_view_new_key)
+	strings.write_string(&b, `,"atlas_files_dir":`)
+	json_quote(&b, home_files_dir())
 	strings.write_string(&b, `,"filter":{"text":`)
 	json_quote(&b, wf.text)
 	fmt.sbprintf(&b, `,"running":%v,"waiting":%v,"pinned":%v}}`, wf.running, wf.waiting, wf.pinned)

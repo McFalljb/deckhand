@@ -512,3 +512,34 @@ project_display_cached_and_many_missing :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(by_key[fmt.tprintf("webp:%d", p_renamed.id)], `"name":"Custom App"`), "renamed project")
 	testing.expect(t, fmt.tprintf("webp:%d", state.projects[len(state.projects) - 1].id) in by_key, "missing project webp section present")
 }
+
+@(test)
+web_view_atlas_files_dir :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	old_state := state
+	old_root := home_root
+	defer {
+		state = old_state
+		home_root = old_root
+	}
+	state = State{}
+	dir := fmt.tprintf("/tmp/deckhand-web-view-atlas-%d", os.get_pid())
+	main_dir := fmt.tprintf("%s/main", dir)
+	os.make_directory_all(main_dir)
+	defer os.remove_all(dir)
+	home_root = dir
+
+	read_dir :: proc() -> string {
+		secs := state_sections(&state)
+		for x in web_view_cached(secs[:]) do if x[0] == "web" {
+			v, _ := json.parse_string(x[1], allocator = context.temp_allocator)
+			s, ok := v.(json.Object)["atlas_files_dir"].(json.String)
+			return ok ? s : ""
+		}
+		return ""
+	}
+	testing.expect_value(t, read_dir(), fmt.tprintf("%s/atlas", dir))
+	state.settings.home_dir = main_dir
+	testing.expect_value(t, read_dir(), main_dir)
+}

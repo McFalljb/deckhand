@@ -11,7 +11,6 @@ import { Sidebar } from "./Sidebar.tsx";
 import { SessionPanes } from "./Panes.tsx";
 import { Deck } from "./Deck.tsx";
 import { ModHintBars, RightPanels, TopBar } from "./Bars.tsx";
-import { AtlasPage } from "./AtlasPage.tsx";
 import { ModPromptModal, Palette, useShortcuts } from "./Palette.tsx";
 import { Bell } from "./Bell.tsx";
 import { ConfirmBar, CopySheet, LinkSheet, Menu, Sheet, Toasts, type ToastItem } from "./Overlays.tsx";
@@ -21,7 +20,7 @@ import { pairScreen } from "../ui/pair.ts";
 import { SettingsPage } from "./Settings.tsx";
 import { JobSheet } from "./JobSheet.tsx";
 import { Peek } from "./Peek.tsx";
-import { desktopLeaveAtlasCmd, forgetTypingMode, initialPhoneScreen } from "./phone.ts";
+import { forgetTypingMode, initialPhoneScreen } from "./phone.ts";
 import { storageGet, storageRemove } from "../ui/dom.ts";
 
 const PHONE = "(max-width: 760px)";
@@ -219,8 +218,6 @@ function Root() {
     route,
     go: (r) => {
       initialRouteDone.current = true;
-      const closeAtlas = desktopLeaveAtlasCmd(phone, link.store.homeOpen);
-      if (closeAtlas) void link.run(closeAtlas);
       const next = { ...route, ...r };
       const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" ? next.screen : "";
       if (location.hash.slice(1) !== hash) location.hash = hash;
@@ -374,8 +371,8 @@ function Main() {
           <TopBar />
           <ModHintBars />
           <div class="centre-body">
-            <div class="panes">{store.homeOpen ? <AtlasPage /> : settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs && !cs.home ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
-            {layout.right_open && cs && !cs.home && !settings && !store.homeOpen ? <RightPanels /> : null}
+            <div class="panes">{settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
+            {layout.right_open && cs && !settings ? <RightPanels /> : null}
           </div>
         </div>
       </div>

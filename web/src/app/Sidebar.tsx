@@ -18,7 +18,7 @@ import { Windowed, type WItem } from "./Windowed.tsx";
 import { infoItems, infoMenu, peekItem, renameItem } from "./SessionExtras.tsx";
 import { peekProps } from "./Peek.tsx";
 import { AtlasSidebarButton } from "./AtlasPage.tsx";
-import { atlasShown, desktopLeaveAtlasCmd } from "./phone.ts";
+import { atlasShown } from "./phone.ts";
 
 const SORTS = [
   ["recent", "Recent activity", "Sessions by recent activity"],
@@ -51,12 +51,7 @@ export function Sidebar({ width, onResize, forceSessions }: { width: number; onR
               if (t === "settings") {
                 app.go({ screen: "settings" });
               } else {
-                if (app.route.screen === "settings") {
-                  app.go({ screen: "home" });
-                } else {
-                  const closeAtlas = desktopLeaveAtlasCmd(app.phone, store.homeOpen);
-                  if (closeAtlas) void app.run(closeAtlas);
-                }
+                if (app.route.screen === "settings") app.go({ screen: "home" });
                 app.run({ type: "set_left_tab", tab: t });
               }
             }}
@@ -456,7 +451,9 @@ function ProjectRow({ r, expanded, kidsOpen, mark, onToggle, remote }: { r: WebP
   const p = store.project(r.id);
   if (!p) return null;
   const cs = store.session(shownSession(app));
-  const current = !!cs && cs.project_id === p.id && !expanded && !store.webTitle(cs.id)?.chat;
+  const atlasActive = !app.phone && !!cs?.home;
+  const current = !atlasActive && !!cs && cs.project_id === p.id && !expanded && !store.webTitle(cs.id)?.chat;
+  const highlight = expanded && !atlasActive;
   const n = mark?.n ?? 0;
   return (
     <div
@@ -472,8 +469,8 @@ function ProjectRow({ r, expanded, kidsOpen, mark, onToggle, remote }: { r: WebP
       }}
     >
       <Icon name={expanded ? "chevron-down" : "chevron-right"} size={12} class="chev" />
-      <Icon name="folder" size={14} class={expanded ? "secondary" : "muted"} />
-      <span class={"title" + (expanded ? " bold" : "")}>{r.name}</span>
+      <Icon name="folder" size={14} class={highlight ? "secondary" : "muted"} />
+      <span class={"title" + (highlight ? " bold" : "")}>{r.name}</span>
       <span class="spacer" />
       {r.kids > 0 ? (
         <button

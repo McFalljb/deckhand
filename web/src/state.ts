@@ -40,11 +40,16 @@ export interface ProgSummary {
   at?: number;
 }
 
+export interface AtlasViewTabKind {
+  view: string;
+}
+
 export interface Tab {
   id: number;
   machine: number;
-  kind: Record<string, Json> | null;
+  kind: (Record<string, Json> & { atlas_view_tab?: AtlasViewTabKind }) | null;
   title: string;
+  pinned?: boolean;
   pane?: number;
   exit?: { known: boolean; code: number; signal: number };
   live?: Json;
@@ -204,6 +209,7 @@ export interface WebView {
   watch: number[];
   new?: WebNewChoices[]; // the New session picker's harnesses, per machine (web_view_new_choices)
   atlas?: boolean; // Atlas is offered (pi installed, or Atlas open or running): its button before its first start
+  atlas_files_dir?: string; // Atlas's folder for the Files tree (home_files_dir: main folder else <data>/atlas)
   filter?: WebFilter; // this browser's own filter and quick filters (web_filters), never the Mac's
 }
 export interface WebFilter {
@@ -446,6 +452,9 @@ export class Store {
   get homeOpen(): boolean {
     return !!this.sec("view").home_open;
   }
+  get atlasPending(): number {
+    return Number(this.sec("view").atlas_pending ?? 0);
+  }
   get memorySyncGen(): number {
     return Number(this.sec("view").memory_sync_gen ?? 0);
   }
@@ -558,10 +567,41 @@ export function agentTabKind(t: Tab | undefined | null): AgentTabKind | null {
   return null;
 }
 
+// The Atlas management view name for an atlas_view_tab ("inbox" | "memory" | "skills_rules" |
+// "mods" | "jobs" | "history_safety"), or null for any other tab kind.
+export function atlasViewOf(t: Tab | undefined | null): string | null {
+  if (!t || tabKind(t) !== "atlas_view_tab") return null;
+  const v = t.kind?.atlas_view_tab?.view;
+  return typeof v === "string" && v ? v : null;
+}
+
+// Whether a tab is pinned in its strip (leading non-closable tabs: Atlas Chat and Atlas management views).
+export function isPinnedTab(t: Tab | undefined | null, s?: OpenSession): boolean {
+  if (!t) return false;
+  return Boolean(t.pinned) || (Boolean(s?.home) && tabKind(t) === "pi_tab");
+}
+
 // A tab whose program runs in a terminal the core can stream.
 export function isTerminalTab(t: Tab): boolean {
   const k = tabKind(t);
+  if (k === "atlas_view_tab") return false;
   return k === "pi_tab" || k === "shell_tab" || isClaudeFamilyTab(k) || !!t.has_term;
+}
+
+// The folder the Files sidebar shows for a local session (Atlas uses home_files_dir from web view,
+// falling back to s.cwd; remote sessions return "").
+export function sessionFilesDir(store: Store, s: OpenSession | undefined): string {
+  if (!s || s.machine) return "";
+  if (s.home) return store.web?.atlas_files_dir || s.cwd;
+  return s.cwd;
+}
+
+// Compact badge for the pinned Atlas Inbox tab (pending approval count, or "!" when paused).
+export function atlasInboxBadge(store: Store): { label: string; warn: boolean } | null {
+  const pending = store.atlasPending;
+  if (pending > 0) return { label: pending > 99 ? "99+" : String(pending), warn: true };
+  if (store.settings.learning_paused || store.settings.mods_paused) return { label: "!", warn: true };
+  return null;
 }
 
 export function sessionTitle(store: Store, s: OpenSession): string {

@@ -181,6 +181,7 @@ export default function (pi: ExtensionAPI) {
 		clearTimeout(expiry);
 		const at = nextHide(data, Date.now());
 		expiry = at === undefined ? undefined : setTimeout(() => ((expiry = undefined), publish()), Math.min(at - Date.now(), 15 * 60_000) + 100);
+		expiry?.unref?.();
 	}
 
 	pi.events.on(CAPS_CLAIM, (c) => {
@@ -231,12 +232,20 @@ export default function (pi: ExtensionAPI) {
 
 	function readSubagents() {
 		subTimer = undefined;
+		if (!active) return;
 		if (stopRead) return void (again = true);
 		const requestId = randomUUID();
+		let done = false;
+		let off: (() => void) | undefined;
 		const finish = (reply?: unknown) => {
-			off();
+			if (done) return;
+			done = true;
+			try {
+				off?.();
+			} catch {}
 			clearTimeout(timeout);
-			stopRead = undefined;
+			if (stopRead === finish) stopRead = undefined;
+			if (!active) return;
 			const r = reply as { success?: boolean; data?: { asyncSnapshot?: { runs?: unknown } } } | undefined;
 			if (r?.success) {
 				const now = Date.now();
@@ -255,13 +264,22 @@ export default function (pi: ExtensionAPI) {
 				subagentsChanged();
 			}
 		};
-		const off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
 		const timeout = setTimeout(finish, 5000); // no pi-subagents, or it did not answer
+		timeout.unref?.();
 		stopRead = finish;
-		pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status" });
+		try {
+			off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
+			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status" });
+		} catch {
+			finish();
+		}
 	}
 	// Events come in bursts: one status read per 250 ms.
-	const subagentsChanged = () => void (active && (subTimer ??= setTimeout(readSubagents, 250)));
+	const subagentsChanged = () => {
+		if (!active || subTimer) return;
+		subTimer = setTimeout(readSubagents, 250);
+		subTimer.unref?.();
+	};
 	for (const name of SUBAGENT_EVENTS) pi.events.on(name, subagentsChanged);
 	pi.events.on(SUBAGENT_CONTROL_EVENT, (raw: unknown) => {
 		if (!active || !subagentCardsAllowed()) return;
@@ -304,7 +322,9 @@ export default function (pi: ExtensionAPI) {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
-				offReply?.();
+				try {
+					offReply?.();
+				} catch {}
 				if ("error" in o) return req.reply!({ ok: false, error: o.error });
 				const res = o.result;
 				if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open subagent file") });
@@ -313,6 +333,7 @@ export default function (pi: ExtensionAPI) {
 			};
 			const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
 			const timer = setTimeout(() => finish({ error: "timed out opening subagent file" }), 5000);
+			timer.unref?.();
 			pi.events.emit(COMMAND_EVENT, { requestId, command: { type: "show_file", path: file.path }, timeoutMs: 5000 });
 			return;
 		}
@@ -328,7 +349,9 @@ export default function (pi: ExtensionAPI) {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
-				offRpc?.();
+				try {
+					offRpc?.();
+				} catch {}
 				const r = reply as { success?: boolean; error?: { message?: string } } | undefined;
 				if (r?.success) {
 					subagentsChanged();
@@ -338,6 +361,7 @@ export default function (pi: ExtensionAPI) {
 			};
 			const offRpc = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
 			const timer = setTimeout(() => finish({ success: false, error: { message: `Timed out waiting for subagent ${method}` } }), 5000);
+			timer.unref?.();
 			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: { id: liveTarget.runId } });
 			return;
 		}

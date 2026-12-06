@@ -31,15 +31,41 @@ type Ext = { path: string; tools: Map<string, any>; commands: Map<string, any>; 
 export function piRules() {
 	const exts: Ext[] = [];
 	let loading = true;
+	let staleMessage: string | undefined;
+	let onSendUserMessage: ((content: any, opts?: any) => unknown) | undefined;
 	const listeners = new Map<string, ((x: any) => void)[]>();
+	const unsubscribers = new Set<() => void>();
 	const emitted: [string, any][] = [];
+	const assertActive = () => {
+		if (staleMessage) throw new Error(staleMessage);
+	};
 	const events = {
-		on: (e: string, f: any) => (listeners.set(e, [...(listeners.get(e) ?? []), f]), () => listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f))),
+		on: (e: string, f: any) => {
+			assertActive();
+			listeners.set(e, [...(listeners.get(e) ?? []), f]);
+			let active = true;
+			const off = () => {
+				if (!active) return;
+				active = false;
+				unsubscribers.delete(off);
+				listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f));
+			};
+			unsubscribers.add(off);
+			return off;
+		},
 		emit: (e: string, x: any) => {
+			assertActive();
 			emitted.push([e, x]);
 			for (const f of listeners.get(e) ?? []) f(x);
 		},
 	};
+	/** Matches pi 1.7+/1.8's oldRunner.invalidate() after session_shutdown on /reload. */
+	function invalidate(message = "This extension ctx is stale after session replacement or reload.") {
+		if (staleMessage) return;
+		staleMessage = message;
+		for (const off of [...unsubscribers]) off();
+		unsubscribers.clear();
+	}
 	const notInitialized = () => {
 		throw new Error("Extension runtime not initialized. Action methods cannot be called during extension loading.");
 	};
@@ -75,20 +101,51 @@ export function piRules() {
 		const x: Ext = { path, tools: new Map(), commands: new Map(), flags: new Map(), handlers: new Map(), providers: [], unregistered: [] };
 		exts.push(x);
 		const api = {
-			registerTool: (t: any) => void x.tools.set(t.name, t),
-			registerCommand: (name: string, c: any) => void x.commands.set(name, { name, ...c }),
-			registerFlag: (name: string, f: any) => void x.flags.set(name, f),
-			registerShortcut: () => {},
+			registerTool: (t: any) => {
+				assertActive();
+				x.tools.set(t.name, t);
+			},
+			registerCommand: (name: string, c: any) => {
+				assertActive();
+				x.commands.set(name, { name, ...c });
+			},
+			registerFlag: (name: string, f: any) => {
+				assertActive();
+				x.flags.set(name, f);
+			},
+			registerShortcut: () => {
+				assertActive();
+			},
 			// pi queues registrations made while loading and applies them once the runner starts
 			// (runner.js); a provider id registered twice: the later replaces the earlier
-			registerProvider: (p: any, config?: any) => void x.providers.push(config ? { id: p, ...config } : p),
-			unregisterProvider: (id: string) => void x.unregistered.push(id),
-			on: (e: string, f: any) => void x.handlers.set(e, [...(x.handlers.get(e) ?? []), f]),
+			registerProvider: (p: any, config?: any) => {
+				assertActive();
+				x.providers.push(config ? { id: p, ...config } : p);
+			},
+			unregisterProvider: (id: string) => {
+				assertActive();
+				x.unregistered.push(id);
+			},
+			on: (e: string, f: any) => {
+				assertActive();
+				x.handlers.set(e, [...(x.handlers.get(e) ?? []), f]);
+			},
 			events,
-			getAllTools: () => (loading ? notInitialized() : allTools().map(({ name, sourceInfo }) => ({ name, sourceInfo }))),
-			getCommands: () => (loading ? notInitialized() : allCommands()),
-			sendMessage: () => {},
-			sendUserMessage: () => {},
+			getAllTools: () => {
+				assertActive();
+				return loading ? notInitialized() : allTools().map(({ name, sourceInfo }) => ({ name, sourceInfo }));
+			},
+			getCommands: () => {
+				assertActive();
+				return loading ? notInitialized() : allCommands();
+			},
+			sendMessage: () => {
+				assertActive();
+			},
+			sendUserMessage: (content: any, opts?: any) => {
+				assertActive();
+				return onSendUserMessage?.(content, opts);
+			},
 		};
 		await factory(api);
 	}
@@ -115,5 +172,19 @@ export function piRules() {
 		for (const x of exts) for (const f of x.handlers.get(e) ?? []) out.push(await f(ev, ctx));
 		return out;
 	}
-	return { load, start, fire, ctx, notices, widgets, emitted, events, tools: allTools, commands: allCommands, extensions: exts };
+	return {
+		load,
+		start,
+		fire,
+		invalidate,
+		setSendUserMessage: (fn: ((content: any, opts?: any) => unknown) | undefined) => void (onSendUserMessage = fn),
+		ctx,
+		notices,
+		widgets,
+		emitted,
+		events,
+		tools: allTools,
+		commands: allCommands,
+		extensions: exts,
+	};
 }

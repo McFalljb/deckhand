@@ -200,7 +200,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	function refresh() {
 		if (closed || off || !registered) return;
 		rows = allRows();
-		pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true })); // tagged: lib/protocol.ts shellRows
+		try {
+			pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true })); // tagged: lib/protocol.ts shellRows
+		} catch {}
 		const run = running();
 		const elsewhere = sidebar || panels;
 		try {
@@ -242,8 +244,10 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const finish = (o: CommandOutcome) => {
 			if (settled) return;
 			settled = true;
-			clearTimeout(timer);
-			offReply?.();
+			clearTimer(timer);
+			try {
+				offReply?.();
+			} catch {}
 			if ("error" in o) return req.reply!({ ok: false, error: o.error });
 			const res = o.result;
 			if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open shell output log") });
@@ -251,10 +255,15 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			req.reply!({ ok: true, ...(tabId ? { data: { focus_tab_id: tabId } } : {}) });
 		};
 		const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
-		const timer = setTimeout(() => {
-			pi.events.emit(`${COMMAND_EVENT}:cancel`, { requestId });
+		const timer = setTimer(() => {
+			if (!closed) {
+				try {
+					pi.events.emit(`${COMMAND_EVENT}:cancel`, { requestId });
+				} catch {}
+			}
 			finish({ error: "timed out opening shell output log" });
 		}, 10_000);
+		timer.unref?.();
 		pi.events.emit(COMMAND_EVENT, { requestId, command: { type: "show_file", path: t.out }, timeoutMs: 10_000 });
 	});
 

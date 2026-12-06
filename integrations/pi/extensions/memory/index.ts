@@ -522,6 +522,7 @@ export default function memory(pi: ExtensionAPI) {
 	const isSubagentChild = process.env.PI_SUBAGENT_CHILD === "1";
 
 	let control = false;
+	let closed = false;
 	let yielded = "";
 	let registered = false;
 	let frozenSnapshot: string | undefined;
@@ -548,31 +549,48 @@ export default function memory(pi: ExtensionAPI) {
 		control = next;
 	});
 
+	pi.on("session_shutdown", () => {
+		closed = true;
+	});
+
 	const hasCoreConnection = () => control || inDesk();
 
 	function callCore(command: R, ms = CORE_MEMORY_TIMEOUT_MS, signal?: AbortSignal): Promise<R> {
+		if (closed) return Promise.reject(new Error("Deckhand: session shut down"));
 		const ev = control ? CONTROL_EVENT : COMMAND_EVENT;
 		const requestId = randomUUID();
 		return new Promise((resolve, reject) => {
 			let finished = false;
+			let off: (() => void) | undefined;
 			const finish = (o: CommandOutcome) => {
 				if (finished) return;
 				finished = true;
-				off();
+				try {
+					off?.();
+				} catch {}
 				clearTimeout(timer);
 				signal?.removeEventListener("abort", abort);
 				if ("error" in o) reject(new Error(`Deckhand: ${o.error}`));
 				else resolve(o.result ?? {});
 			};
-			const off = pi.events.on(`${ev}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
 			const timer = setTimeout(() => finish({ error: "no answer from Deckhand memory index" }), ms);
+			timer.unref?.();
 			const abort = () => {
-				pi.events.emit(`${ev}:cancel`, { requestId });
+				if (!closed) {
+					try {
+						pi.events.emit(`${ev}:cancel`, { requestId });
+					} catch {}
+				}
 				finish({ error: "cancelled" });
 			};
 			if (signal?.aborted) return abort();
 			signal?.addEventListener("abort", abort, { once: true });
-			pi.events.emit(ev, { requestId, command, timeoutMs: ms });
+			try {
+				off = pi.events.on(`${ev}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
+				pi.events.emit(ev, { requestId, command, timeoutMs: ms });
+			} catch {
+				finish({ error: "session shut down" });
+			}
 		});
 	}
 

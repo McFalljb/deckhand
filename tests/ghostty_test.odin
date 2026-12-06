@@ -108,6 +108,8 @@ abi_matches_c :: proc(t: ^testing.T) {
 		{"Cell_Data.Protected value", int(gh.Cell_Data.Protected)},
 		{"Cell_Data.Semantic_Content value", int(gh.Cell_Data.Semantic_Content)},
 		{"Grid_Row_Data.Semantic_Prompt value", int(gh.Grid_Row_Data.Semantic_Prompt)},
+		{"Grid_Row_Data.Grapheme value", int(gh.Grid_Row_Data.Grapheme)},
+		{"Scroll_Viewport_Tag.Delta_Prompt value", int(gh.Scroll_Viewport_Tag.Delta_Prompt)},
 		{"Snapshot_Decoder_Option.Retain_Continuation value", int(gh.Snapshot_Decoder_Option.Retain_Continuation)},
 		{"Snapshot_Decoder_Option.Compress_History value", int(gh.Snapshot_Decoder_Option.Compress_History)},
 		{"Snapshot_Decoder_Data.Source_Offset value", int(gh.Snapshot_Decoder_Data.Source_Offset)},

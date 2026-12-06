@@ -81,6 +81,9 @@ Term_View :: struct {
 	link_key:     core.Link_Key, // what that lookup depended on
 	link_scanned: bool, // link_key is current
 	link_scans:   int, // lookups made (tests)
+	// scrollback search (term_search.odin)
+	search:       Term_Search,
+	search_gen:   u64, // bumped on VT data, resize, snapshot, history decode
 }
 
 // What the window asked the core to size a tab's terminal to (term_fit_rect), by tab: asked
@@ -345,6 +348,7 @@ term_view_frame :: proc(f: cw.Frame) {
 			v.offset += u64(len(f.payload))
 			v.cont_fed += len(f.payload)
 			if v.cont_fed >= core.CONT_TRIM_EVERY && core.term_continuation_trim(v.gt) do v.cont_fed = 0
+			v.search_gen += 1
 			v.changed = true
 		}
 		if !term_view_credit_off {
@@ -418,6 +422,7 @@ view_snapshot :: proc(v: ^Term_View, blob: []u8) {
 	gh.terminal_get(v.gt, .Rows, &v.rows)
 	// the core sized it otherwise meanwhile (a holder adopt): the next layout asks again
 	if f, ok := &term_fits[v.tab_id]; ok && (f.cols != v.cols || f.rows != v.rows) do f.cols = 0
+	v.search_gen += 1
 	v.changed = true
 }
 
@@ -426,6 +431,7 @@ view_snapshot :: proc(v: ^Term_View, blob: []u8) {
 view_history_step :: proc(v: ^Term_View) {
 	if v.dec == nil do return
 	if r := gh.snapshot_decoder_next(v.dec); r == .Success {
+		v.search_gen += 1
 		v.changed = true
 		return
 	} else if r != .No_Value {
@@ -459,6 +465,7 @@ view_snap_failed :: proc(v: ^Term_View) {
 view_replace_gt :: proc(v: ^Term_View, gt: gh.Terminal) {
 	term_cancel_drag(v) // its tracked ends belong to the old terminal
 	term_link_clear(v)
+	term_search_invalidate(v)
 	view_history_end(v)
 	if v.gt != nil do gh.terminal_free(v.gt)
 	v.gt = gt
@@ -485,6 +492,7 @@ view_resize :: proc(v: ^Term_View, payload: []u8) {
 	term_view_history_finish(v)
 	gh.terminal_resize(v.gt, r.cols, r.rows, r.xpixel / u32(r.cols), r.ypixel / u32(r.rows))
 	v.cols, v.rows = r.cols, r.rows
+	v.search_gen += 1
 	v.changed = true
 }
 

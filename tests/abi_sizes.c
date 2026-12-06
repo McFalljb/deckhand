@@ -92,6 +92,8 @@ int main(void) {
   printf("Cell_Data.Protected value %d\n", (int)GHOSTTY_CELL_DATA_PROTECTED);
   printf("Cell_Data.Semantic_Content value %d\n", (int)GHOSTTY_CELL_DATA_SEMANTIC_CONTENT);
   printf("Grid_Row_Data.Semantic_Prompt value %d\n", (int)GHOSTTY_ROW_DATA_SEMANTIC_PROMPT);
+  printf("Grid_Row_Data.Grapheme value %d\n", (int)GHOSTTY_ROW_DATA_GRAPHEME);
+  printf("Scroll_Viewport_Tag.Delta_Prompt value %d\n", (int)GHOSTTY_SCROLL_VIEWPORT_DELTA_PROMPT);
   printf("Snapshot_Decoder_Option.Retain_Continuation value %d\n", (int)GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION);
   printf("Snapshot_Decoder_Option.Compress_History value %d\n", (int)GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY);
   printf("Snapshot_Decoder_Data.Source_Offset value %d\n", (int)GHOSTTY_SNAPSHOT_DECODER_DATA_SOURCE_OFFSET);

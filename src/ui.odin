@@ -700,6 +700,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "browser_url":    return &browser_url_field, fid("br_url_text"), fid("br_url_box") // browser_nav.odin
 	case "browser_find":   return &page_find_field, fid("pg_find_text"), fid("pg_find_box") // browser_polish.odin
 	case "browser_prompt": return &page_prompt_field, fid("pg_prompt_text"), fid("pg_prompt_box")
+	case "term_find":      return term_search_focused_field() // term_search.odin
 	case:                  return editor_focused_field()
 	}
 }
@@ -716,6 +717,8 @@ field_inside :: proc(box_id: clay.ElementId, x, y: f32) -> bool {
 	switch state.focus_widget {
 	case "changes_message", "browser_url", "browser_find", "browser_prompt", "editor_find", "editor_replace", "editor_goto":
 		return pane_inside(core.focused_pane(), box_id, x, y)
+	case "term_find":
+		return atlas_page_shown() ? inside(box_id, x, y) : pane_inside(core.focused_pane(), box_id, x, y)
 	}
 	return inside(box_id, x, y)
 }
@@ -965,6 +968,7 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 							action_button(.Empty_Add_Project, false) // "Add project…", as the Projects header's "+"
 						}
 					}
+					term_search_bar_layout(p) // floating ⌘F find bar over the terminal (term_search.odin)
 				}
 				changes_more_layout(p)
 			}

@@ -92,9 +92,12 @@ MENUBAR := [?]Bar_Item {
 		SEP,
 		{action = "find_in_file", title = "Find…"},
 		{id = "find_replace", title = "Find and replace…", keys = "⌥⌘F", ok = edit_find_ok},
-		{id = "find_next", title = "Find next", keys = "⌘G", ok = edit_find_ok},
-		{id = "find_prev", title = "Find previous", keys = "⇧⌘G", ok = edit_find_ok},
+		{id = "find_next", title = "Find next", keys = "⌘G", ok = find_next_ok},
+		{id = "find_prev", title = "Find previous", keys = "⇧⌘G", ok = find_next_ok},
 		{action = "browser_find", title = "Find in page"},
+		{action = "term_find", title = "Find in terminal"},
+		{action = "term_prev_prompt"},
+		{action = "term_next_prompt"},
 		{action = "goto_line"},
 		SEP,
 		{action = "filter"},
@@ -217,6 +220,11 @@ edit_undo_ok :: proc() -> bool {return edit_target() == .Editor && !tab_editor()
 edit_find_ok :: proc() -> bool {
 	e := tab_editor()
 	return e != nil && e.refused == ""
+}
+
+@(private = "file")
+find_next_ok :: proc() -> bool {
+	return edit_find_ok() || term_search_can_step()
 }
 
 // ---- the items, flattened (tag = index) ----

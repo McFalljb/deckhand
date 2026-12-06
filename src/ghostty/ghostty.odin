@@ -179,6 +179,7 @@ Grid_Row :: u64
 Grid_Row_Data :: enum c.int {
 	Wrap              = 1, // bool: the row soft-wraps into the next
 	Wrap_Continuation = 2, // bool: the row continues the one above
+	Grapheme          = 3, // bool: some cell has a multi-codepoint grapheme cluster
 	Hyperlink         = 5, // bool: some cell has a hyperlink (may be a false positive)
 	Semantic_Prompt   = 6, // c.int (GhosttyRowSemanticPrompt): OSC 133 marks
 }
@@ -253,18 +254,20 @@ Terminal_Screen :: enum c.int {
 }
 
 Scroll_Viewport_Tag :: enum c.int {
-	Top    = 0,
-	Bottom = 1,
-	Delta  = 2,
-	Row    = 3,
+	Top          = 0,
+	Bottom       = 1,
+	Delta        = 2,
+	Row          = 3,
+	Delta_Prompt = 4,
 }
 
 Scroll_Viewport :: struct {
 	tag:   Scroll_Viewport_Tag,
 	value: struct #raw_union {
-		delta:    int,
-		row:      uint,
-		_padding: [2]u64,
+		delta:        int,
+		row:          uint,
+		delta_prompt: int,
+		_padding:     [2]u64,
 	},
 }
 

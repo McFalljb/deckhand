@@ -501,6 +501,7 @@ FRAME_OVERLAY_NAMES := [?]string{
 frame_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> i32 {
 	overlay := cmds.length
 	for name in FRAME_OVERLAY_NAMES do overlay = min(overlay, ui_overlay_start(cmds, name))
+	overlay = min(overlay, term_search_overlay_start(cmds))
 	return overlay
 }
 
@@ -596,6 +597,7 @@ frame :: proc "c" () {
 	browser_tick() // browser tabs follow the pane; new textures (browser.odin)
 	annot_tick() // their annotation overlays and markers (browser_annotate.odin)
 	browser_polish_tick() // their zoom, bars and fields (browser_polish.odin)
+	term_search_tick() // release terminal find focus if the tab changed (term_search.odin)
 	// the harness is chosen once pi's detection settled (launch_settled): kept pending till then
 	if app.pending_start && app.pane.z > 0 && launch_settled(app_args.claude) {
 		app.pending_start = false
@@ -897,6 +899,7 @@ event :: proc(e: ^sapp.Event) {
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
 	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
+	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
 	if state.focus_widget != "" && widget_event(e) do return
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
@@ -1337,6 +1340,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 		if in_filter && state.focus_widget == "sidebar_filter" && tf_text(f) != before do ui_do(core.Set_Filter{text = tf_text(f)})
 		if in_files_filter && state.focus_widget == "files_filter" && tf_text(f) != before do ui_do(core.Set_Files_Filter{text = tf_text(f)})
 		if in_filter && tf_text(f) != before do attention_keyed = false // typed in: Space is a space again
+		if state.focus_widget == "term_find" && tf_text(f) != before do term_search_query_changed()
 		platform_ime_caret_moved()
 	}
 	#partial switch e.type {

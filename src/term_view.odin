@@ -33,6 +33,7 @@ term_view_init :: proc(t: ^Term_View) {
 term_view_free :: proc(t: ^Term_View) {
 	drag_end(t)
 	term_link_clear(t)
+	term_search_free(&t.search)
 	if t.dec != nil do gh.snapshot_decoder_free(t.dec)
 	t.dec = nil
 	if t.dec_blob != nil do delete(t.dec_blob, runtime.heap_allocator())
@@ -203,6 +204,7 @@ term_draw :: proc(t: ^Term_View) {
 		}
 		shine_frame() // the next frame too, while it runs and is seen (ui.odin ui_wants_frame)
 	}
+	term_search_draw_highlights(t, ox, oy)
 	for g in glyphs do draw_run(g.run, g.x, g.y + font.baseline, g.col)
 	term_link_draw(t, ox, oy, rgba(colors.foreground)) // a link under the pointer while ⌘ is held
 

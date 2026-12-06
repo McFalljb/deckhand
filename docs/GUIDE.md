@@ -1889,6 +1889,14 @@ as it does anywhere else.
 - When the program uses the mouse (pi does), drags go to it: pi selects in its own view as you
   drag. Hold **Shift** while dragging to select in the terminal instead.
 - **To copy**, press ⌘C (the copied text shines once). **To paste**, press ⌘V.
+- **Find in terminal**: press ⌘F (or **Edit ▸ Find in terminal**) in any shell or agent tab (pi,
+  Claude Code, Codex, Copilot, Antigravity, or Atlas's Chat) to search the screen and scrollback.
+  A single-line selection pre-fills the query. Toggle `Aa` for case sensitivity and `.*` for
+  regular expressions; **Enter** / **⌘G** (or **↓**) jumps to the next match, **Shift+Enter** /
+  **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
+  on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
+- **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
+  jump between shell prompts marked with OSC 133 semantic prompt integration.
 - **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
@@ -3938,8 +3946,11 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Select all | ⌘A | a text field or the editor |
 | Find… | ⌘F | Find in file, in the editor |
 | Find and replace… | ⌥⌘F | |
-| Find next, Find previous | ⌘G, ⇧⌘G | |
+| Find next, Find previous | ⌘G, ⇧⌘G | in the editor or terminal find bar |
 | Find in page | ⌘F | the browser tab on screen: the find bar |
+| Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Filter projects and sessions | ⇧⌘F | |
 
@@ -4003,6 +4014,9 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 |---|---|
 | ⌘C | Copy the selection |
 | ⌘V | Paste |
+| ⌘F | Find in terminal (screen and scrollback; single-line selection pre-fills) |
+| ⌘G, ⇧⌘G | Next match, previous match (while terminal find is open) |
+| ⇧⌘↑, ⇧⌘↓ | Previous prompt, Next prompt (OSC 133 shell prompt markers) |
 | Shift+drag | Select while the program uses the mouse |
 | Shift+click | Extend the selection |
 | ⌘⌫, ⌥⌫ | Terminal: delete to line start, word back |
@@ -4198,6 +4212,9 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Open file… | ⌘P | |
 | Save | ⌘S | |
 | Find in file | ⌘F | |
+| Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
+| Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
+| Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Go to line… | ⌘L | |
 | Toggle soft wrap |  | |
 | Diff with HEAD |  | |

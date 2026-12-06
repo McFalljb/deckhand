@@ -308,7 +308,8 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
   **`/antigravity approvals`** alone shows each account's setting.
 - **`/antigravity compact`** compacts the live Antigravity context on the current branch without
   cutting pi's transcript, even if the visible conversation is short. Antigravity also compacts
-  automatically after a completed turn when its context crosses pi's `compaction` threshold:
+  automatically when its context crosses pi's `compaction` threshold—both at safe post-tool
+  boundaries mid-turn during long tool loops and after a completed turn:
   the model's context window minus `reserveTokens` (or its `<provider>/<modelId>` override in
   `modelOverrides`), keeping pi's visible transcript intact (when `agy` compacts silently without
   immediately reporting the reduced occupancy, Deckhand records a non-cutting compaction marker in

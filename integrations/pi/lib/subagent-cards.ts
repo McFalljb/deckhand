@@ -29,6 +29,9 @@ export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
 export const ATTENTION_GRACE_MS = 5_000; // grace window when a control event arrives before the snapshot shows needs_attention
 
 const STATUS_MAX_BYTES = 256 * 1024;
+const SESSION_TAIL_BYTES = 512 * 1024;
+const AGY_MODEL_RE = /^antigravity(?:$|-|\/)/i;
+const AGY_PROVIDER_RE = /^antigravity(?:$|-)/i;
 const ROW_ID_RE = /^[A-Za-z0-9_.:-]+$/;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 const INVISIBLE_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
@@ -47,7 +50,7 @@ export interface StatusStepInfo {
 }
 export interface StatusInfo {
 	mode?: string; outputFile?: string; sessionFile?: string;
-	totalTokens?: StatusTokens; steps?: StatusStepInfo[];
+	contextLimit?: number; totalTokens?: StatusTokens; steps?: StatusStepInfo[];
 }
 export interface SubagentCardTarget {
 	rowId: string; runId: string; isMultiStep: boolean; live: boolean;
@@ -71,6 +74,7 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 		mode: optStr(raw.mode),
 		outputFile: optStr(raw.outputFile),
 		sessionFile: optStr(raw.sessionFile),
+		contextLimit: posInt(raw.contextLimit),
 		totalTokens: parseTokens(raw.totalTokens),
 	};
 	if (Array.isArray(raw.steps)) {
@@ -125,19 +129,155 @@ export function defaultPiSessionsDir(): string {
 
 const safeSegment = (id: string) => id.length > 0 && id.length <= 128 && id !== "." && id !== ".." && SAFE_SEGMENT_RE.test(id);
 
+interface SessionUsage {
+	totalTokens: number;
+	isAgy: boolean;
+}
+
+function parseLatestSessionUsage(text: string): SessionUsage | undefined {
+	let end = text.length;
+	while (end > 0) {
+		const nl = text.lastIndexOf("\n", end - 1);
+		const line = text.slice(nl + 1, end).trim();
+		end = nl;
+		if (!line || line[0] !== "{") continue;
+		let entry: unknown;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		if (!isObj(entry) || entry.type !== "message" || !isObj(entry.message)) continue;
+		const msg = entry.message;
+		if (msg.role !== "assistant" || !isObj(msg.usage)) continue;
+		const rawTotal = msg.usage.totalTokens;
+		if (typeof rawTotal !== "number" || !Number.isFinite(rawTotal) || !Number.isInteger(rawTotal) || rawTotal <= 0) continue;
+		const isAgy = msg.api === "antigravity-acp" || AGY_PROVIDER_RE.test(String(msg.provider ?? ""));
+		return { totalTokens: rawTotal, isAgy };
+	}
+	return undefined;
+}
+
 /** Bounded, mtime+size-cached reader for `<asyncRoot>/<runId>/status.json` (listed runs only, <=256 KiB, no symlinks). */
 export class SubagentStatusCache {
 	readonly root: string;
+	readonly sessionsDir: string;
 	private readonly onRead?: () => void;
 	private readonly entries = new Map<string, { mtimeMs: number; size: number; data?: StatusInfo }>();
+	private readonly sessionEntries = new Map<string, { realPath: string; mtimeMs: number; size: number; usage?: SessionUsage }>();
 
-	constructor(asyncRoot?: string, onRead?: () => void) {
+	constructor(asyncRoot?: string, onRead?: () => void, sessionsDir?: string) {
 		this.root = path.resolve(asyncRoot ?? defaultAsyncRunsRoot());
 		this.onRead = onRead;
+		this.sessionsDir = path.resolve(sessionsDir ?? defaultPiSessionsDir());
+	}
+
+	private readSessionUsage(sessionFile: string): SessionUsage | undefined {
+		const checked = checkContainedFile(sessionFile, this.sessionsDir, false);
+		if (checked.status !== "ok") {
+			this.sessionEntries.delete(sessionFile);
+			return undefined;
+		}
+		let st: fs.Stats;
+		try {
+			st = fs.lstatSync(checked.path);
+		} catch {
+			this.sessionEntries.delete(sessionFile);
+			return undefined;
+		}
+		if (!st.isFile() || st.size <= 0) {
+			this.sessionEntries.delete(sessionFile);
+			return undefined;
+		}
+		const prev = this.sessionEntries.get(sessionFile);
+		if (prev && prev.realPath === checked.path && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+			return prev.usage;
+		}
+		let usage: SessionUsage | undefined;
+		let fd: number | undefined;
+		let cacheMtime = st.mtimeMs;
+		let cacheSize = st.size;
+		try {
+			const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+			try {
+				fd = fs.openSync(checked.path, openFlags);
+			} catch (e: unknown) {
+				const code = (e as { code?: unknown } | undefined)?.code;
+				if (code === "EINVAL" || code === "ERR_INVALID_ARG_TYPE") fd = fs.openSync(checked.path, "r");
+				else throw e;
+			}
+			const fst = fs.fstatSync(fd);
+			if (fst.isFile() && fst.size > 0) {
+				cacheMtime = fst.mtimeMs;
+				cacheSize = fst.size;
+				const readLen = Math.min(fst.size, SESSION_TAIL_BYTES);
+				const offset = fst.size - readLen;
+				const buf = Buffer.allocUnsafe(readLen);
+				let got = 0;
+				while (got < readLen) {
+					const n = fs.readSync(fd, buf, got, readLen - got, offset + got);
+					if (n <= 0) break;
+					got += n;
+				}
+				if (got > 0) {
+					let text = buf.subarray(0, got).toString("utf8");
+					if (offset > 0) {
+						const nl = text.indexOf("\n");
+						text = nl >= 0 ? text.slice(nl + 1) : "";
+					}
+					usage = parseLatestSessionUsage(text);
+				}
+			}
+		} catch {
+			usage = undefined;
+		} finally {
+			if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+		}
+		this.sessionEntries.set(sessionFile, { realPath: checked.path, mtimeMs: cacheMtime, size: cacheSize, usage });
+		return usage;
+	}
+
+	private withSessionOccupancy(info: StatusInfo, liveSessions: Set<string>): StatusInfo {
+		const steps = info.steps;
+		if (!steps?.length) {
+			if (!info.sessionFile || !info.totalTokens) return info;
+			liveSessions.add(info.sessionFile);
+			const usage = this.readSessionUsage(info.sessionFile);
+			if (!usage) return info;
+			const overLimit = info.totalTokens.window !== undefined && info.contextLimit !== undefined && info.totalTokens.window > info.contextLimit;
+			if (!usage.isAgy && !(overLimit && usage.totalTokens < info.totalTokens.window!)) return info;
+			return { ...info, totalTokens: { ...info.totalTokens, window: usage.totalTokens } };
+		}
+		const isSingle = steps.length === 1;
+		let changed = false;
+		let singleOverride: number | undefined;
+		const nextSteps = steps.map((step) => {
+			const sf = isSingle ? (step.sessionFile ?? info.sessionFile) : step.sessionFile;
+			if (!sf) return step;
+			const tok = step.tokens ?? (isSingle ? info.totalTokens : undefined);
+			const overLimit = tok?.window !== undefined && step.contextLimit !== undefined && tok.window > step.contextLimit;
+			const isAgyModel = step.model !== undefined && AGY_MODEL_RE.test(step.model);
+			if (!isAgyModel && !overLimit) return step;
+			liveSessions.add(sf);
+			const usage = this.readSessionUsage(sf);
+			if (!usage) return step;
+			const shouldApply = usage.isAgy || (overLimit && tok?.window !== undefined && usage.totalTokens < tok.window);
+			if (!shouldApply) return step;
+			changed = true;
+			if (isSingle) singleOverride = usage.totalTokens;
+			return { ...step, tokens: { ...(step.tokens ?? {}), window: usage.totalTokens } };
+		});
+		if (!changed) return info;
+		return {
+			...info,
+			steps: nextSteps,
+			...(singleOverride !== undefined && info.totalTokens ? { totalTokens: { ...info.totalTokens, window: singleOverride } } : {}),
+		};
 	}
 
 	sync(runIds: Iterable<string>): Map<string, StatusInfo> {
 		const live = new Set<string>();
+		const liveSessions = new Set<string>();
 		const out = new Map<string, StatusInfo>();
 		for (const rawId of runIds) {
 			if (typeof rawId !== "string" || !safeSegment(rawId)) continue;
@@ -150,7 +290,7 @@ export class SubagentStatusCache {
 			if (!st.isFile() || st.size <= 0 || st.size > STATUS_MAX_BYTES) { this.entries.delete(rawId); continue; }
 			const prev = this.entries.get(rawId);
 			if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
-				if (prev.data) out.set(rawId, prev.data);
+				if (prev.data) out.set(rawId, this.withSessionOccupancy(prev.data, liveSessions));
 				continue;
 			}
 			let parsed: StatusInfo | undefined;
@@ -168,13 +308,17 @@ export class SubagentStatusCache {
 				if (fd !== undefined) try { fs.closeSync(fd); } catch {}
 			}
 			this.entries.set(rawId, { mtimeMs: st.mtimeMs, size: st.size, data: parsed });
-			if (parsed) out.set(rawId, parsed);
+			if (parsed) out.set(rawId, this.withSessionOccupancy(parsed, liveSessions));
 		}
 		for (const id of this.entries.keys()) if (!live.has(id)) this.entries.delete(id);
+		for (const sf of this.sessionEntries.keys()) if (!liveSessions.has(sf)) this.sessionEntries.delete(sf);
 		return out;
 	}
 
-	clear(): void { this.entries.clear(); }
+	clear(): void {
+		this.entries.clear();
+		this.sessionEntries.clear();
+	}
 }
 
 /** Deterministic, valid panel row id derived from runId + optional step key (never array position). */

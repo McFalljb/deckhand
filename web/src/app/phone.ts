@@ -1,7 +1,105 @@
 // The phone's choices that need no DOM (Phone.tsx, Palette.tsx, Files.tsx use them; tests too).
 
-import { isClaudeFamilyTab, tabKind, isTerminalTab, type Panel, type Tab, type WebView } from "../state.ts";
+import { agentTabKind, isClaudeFamilyTab, tabKind, isTerminalTab, type Panel, type Tab, type WebView } from "../state.ts";
 import type { MenuItem, Overlay } from "./ctx.ts";
+
+// ---- agent tabs & composer ----
+// Agent tabs (pi, Claude, Codex, Antigravity, Copilot) default to the persistent multi-line
+// message composer on phones; shell tabs keep raw terminal typing as the default.
+export function isAgentTab(tab: Tab | undefined | null): boolean {
+  return agentTabKind(tab) !== null;
+}
+
+export const COMPOSER_MIN_HEIGHT = 44;
+export const COMPOSER_MAX_HEIGHT = 132; // ~5 lines at 16px * 1.35 + padding
+
+export function composerHeight(
+  scrollHeight: number,
+  minHeight = COMPOSER_MIN_HEIGHT,
+  maxHeight = COMPOSER_MAX_HEIGHT,
+): { height: number; overflowY: "hidden" | "auto" } {
+  const height = Math.max(minHeight, Math.min(scrollHeight, maxHeight));
+  return { height, overflowY: scrollHeight > maxHeight ? "auto" : "hidden" };
+}
+
+export function insertTextAt(draft: string, start: number, end: number, text: string): { text: string; cursor: number } {
+  const s = Math.max(0, Math.min(start, draft.length));
+  const e = Math.max(s, Math.min(end, draft.length));
+  return {
+    text: draft.slice(0, s) + text + draft.slice(e),
+    cursor: s + text.length,
+  };
+}
+
+// Inside the phone composer, plain Return/Enter inserts a real newline (\n);
+// Cmd+Enter or Ctrl+Enter sends from an external hardware keyboard.
+export function isComposerSendKey(e: { key: string; metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean }): boolean {
+  return e.key === "Enter" && !e.isComposing && !!(e.metaKey || e.ctrlKey);
+}
+
+// Unsent composer drafts per tab id, surviving tab switches, Files/Changes/Deck navigation, and
+// Atlas drawer switches, and pruned whenever tabs disappear so the map never leaks.
+export class ComposerDrafts {
+  private m = new Map<number, string>();
+  get(tabId: number): string {
+    return this.m.get(tabId) ?? "";
+  }
+  set(tabId: number, text: string): void {
+    if (text) this.m.set(tabId, text);
+    else this.m.delete(tabId);
+  }
+  appendPath(tabId: number, formattedPath: string): string {
+    const cur = this.get(tabId);
+    const sep = cur && !/\s$/.test(cur) ? " " : "";
+    const next = cur + sep + formattedPath;
+    this.set(tabId, next);
+    return next;
+  }
+  clear(tabId: number): void {
+    this.m.delete(tabId);
+  }
+  prune(liveTabIds: ReadonlySet<number>): void {
+    for (const id of this.m.keys()) {
+      if (!liveTabIds.has(id)) this.m.delete(id);
+    }
+  }
+  get size(): number {
+    return this.m.size;
+  }
+  reset(): void {
+    this.m.clear();
+  }
+}
+
+export const composerDrafts = new ComposerDrafts();
+
+// Per-tab composer/keys mode overrides, pruned alongside drafts when tabs disappear so switching
+// tab A to Keys, visiting tab B, and returning to tab A remembers tab A's mode.
+export class ComposerModes {
+  private m = new Map<number, boolean>();
+  get(tabId: number): boolean | undefined {
+    return this.m.get(tabId);
+  }
+  set(tabId: number, on: boolean): void {
+    this.m.set(tabId, on);
+  }
+  clear(tabId: number): void {
+    this.m.delete(tabId);
+  }
+  prune(liveTabIds: ReadonlySet<number>): void {
+    for (const id of this.m.keys()) {
+      if (!liveTabIds.has(id)) this.m.delete(id);
+    }
+  }
+  get size(): number {
+    return this.m.size;
+  }
+  reset(): void {
+    this.m.clear();
+  }
+}
+
+export const composerModes = new ComposerModes();
 
 // ---- typing ----
 // A phone types straight into the terminal (its hidden field: termfield.ts). The text box is a
@@ -28,22 +126,27 @@ export function forgetTypingMode(store: { get(k: string): string | null; remove(
 }
 
 // The compose box's Send: its text goes once as a paste (bracketed when the program asked), then
-// Enter apart; an empty box sends Enter alone. The box closes after either. While the terminal is
-// not attached (a reconnect, a tab starting) nothing goes: the box stays open with its text.
-export type ComposePlan = { paste: string | null; enter: true; close: true } | { keep: true; error: string };
-export function composeSend(text: string, attached: boolean): ComposePlan {
+// Enter apart. In persistent composer mode (agent tabs), an empty or whitespace-only send is a
+// no-op so an accidental tap never sends bare Enter into a waiting permission prompt; in a shell's
+// one-time text box, an empty box sends Enter alone and closes. While the terminal is not attached
+// (a reconnect, a tab starting) nothing goes: the box stays open with its text.
+export type ComposePlan = { paste: string | null; enter: true; close: boolean } | { noop: true } | { keep: true; error: string };
+export function composeSend(text: string, attached: boolean, persistent = false): ComposePlan {
+  if (persistent && text.trim().length === 0) return { noop: true };
   if (!attached) return { keep: true, error: "Not sent: this tab's terminal is not connected. Your text is still in the box." };
-  return { paste: text ? text : null, enter: true, close: true };
+  return { paste: text ? text : null, enter: true, close: !persistent };
 }
 
 // The session's ⋯ menu on a phone.
 export function phoneSessionItems(o: {
   tab: Tab | undefined;
   terminal: boolean; // the tab on screen is a terminal (the text box types into it)
+  composing?: boolean; // the tab currently shows the composer / text box
   smaller(): void;
   larger(): void;
   copy(): void;
   compose(): void;
+  toggleCompose?: () => void;
   select(): void; // the terminal's text in a sheet to select from (Phone.tsx SelectSheet)
   closeTab(): void;
   closeSession(): void;
@@ -53,7 +156,17 @@ export function phoneSessionItems(o: {
     { label: "Text larger", run: o.larger },
     { label: "Copy screen text", run: o.copy },
   ];
-  if (o.terminal) items.push({ label: "Select text", run: o.select }, { label: "Type in a text box", run: o.compose });
+  if (o.terminal) {
+    items.push({ label: "Select text", run: o.select });
+    if (isAgentTab(o.tab)) {
+      const toggle = o.toggleCompose ?? o.compose;
+      items.push({ label: o.composing ? "Terminal keys" : "Message composer", run: toggle });
+    } else if (o.composing) {
+      items.push({ label: "Terminal keys", run: o.toggleCompose ?? o.compose });
+    } else {
+      items.push({ label: "Type in a text box", run: o.compose });
+    }
+  }
   items.push({ sep: true });
   if (o.tab && tabKind(o.tab) !== "pi_tab") items.push({ label: "Close this tab", run: o.closeTab });
   items.push({ label: "Close session", run: o.closeSession });
@@ -116,7 +229,7 @@ export function insertPath(tabs: Tab[], active: number, path: string): InsertPat
   const t = tabs.find((x) => x.id === active);
   if (!t || !isTerminalTab(t) || t.status !== "running") return null;
   if (CONTROL.test(path)) return { error: "a name has a control character" };
-  const shell = tabKind(t) !== "pi_tab" && !isClaudeFamilyTab(tabKind(t));
+  const shell = !isAgentTab(t);
   const quote = shell || MUST_QUOTE.test(path) || "/!$@".includes(path[0] ?? "");
   const text = (quote ? "'" + path.replaceAll("'", "'\\''") + "'" : path) + " ";
   return { cmd: { type: "send_text", tab_id: t.id, text, generated: true } };
@@ -319,6 +432,30 @@ export async function readClipboardForPaste(opts: {
       message: opts.canCompose
         ? "Clipboard paste was blocked — paste into the text box below."
         : "Clipboard paste was blocked — tap the terminal and use your phone's Paste.",
+    };
+  }
+}
+
+export async function readClipboardForComposer(opts: {
+  readText?: (() => Promise<string>) | null;
+  secureContext: boolean;
+}): Promise<PasteResult> {
+  if (!opts.secureContext || !opts.readText) {
+    return {
+      kind: "fallback",
+      openCompose: false,
+      message: "Clipboard access isn't available here — tap the message box and use your phone's Paste.",
+    };
+  }
+  try {
+    const text = await opts.readText();
+    if (!text) return { kind: "empty", message: "Clipboard is empty." };
+    return { kind: "pasted", text };
+  } catch {
+    return {
+      kind: "fallback",
+      openCompose: false,
+      message: "Clipboard paste was blocked — tap the message box and use your phone's Paste.",
     };
   }
 }

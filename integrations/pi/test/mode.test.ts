@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import * as protocol from "../lib/protocol.ts";
-import { MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT } from "../lib/protocol.ts";
+import { COMMAND_EVENT, CONTROL_EVENT, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT, RELOAD_COMMAND, SHELL_ROWS_EVENT } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
 
 const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), "deckhand-test-"));
@@ -53,7 +53,7 @@ async function withEnv<T>(env: Record<string, string>, f: () => T | Promise<T>):
 }
 
 /** A fake Deckhand: answers a pi tab's hello after `delay` ms (never, if `silent`) with the panels capability, and every other request ok. */
-async function fakeDeckhand(opts: { delay?: number; silent?: boolean } = {}) {
+async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdCommands?: boolean } = {}) {
 	const dir = mkdtempSync(path.join(TMP_ROOT, "m-"));
 	const sock = path.join(dir, "s");
 	const hellos: string[] = [];
@@ -79,7 +79,7 @@ async function fakeDeckhand(opts: { delay?: number; silent?: boolean } = {}) {
 				} else {
 					got.push(m);
 					for (const w of [...waiters]) w();
-					if (m.type !== "result") reply({ result: { ok: true } }); // the bridge's answers to our requests (send) are not answered
+					if (m.type !== "result" && !(opts.holdCommands && m.type === "command")) reply({ result: { ok: true } }); // the bridge's answers to our requests (send) are not answered
 				}
 			}
 		});
@@ -461,4 +461,208 @@ test("bridge: desk_show in a pi tab reaches Deckhand as show_file over the tab's
 	} finally {
 		dh.close();
 	}
+});
+
+test("reload: bridge pi.reload and manual /reload never throw on invalidated pi 1.8 runtime when old socket closes", async () => {
+	const dh = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi1 = piRules();
+			live.push(pi1);
+			Object.assign(pi1.ctx.sessionManager, { getSessionId: () => "s1", getSessionFile: () => "" });
+			let reloadPromise: Promise<unknown> | undefined;
+			pi1.setSendUserMessage((content: any) => {
+				if (content === `/${RELOAD_COMMAND}`) {
+					const cmd = pi1.commands().find((c: any) => c.name === RELOAD_COMMAND);
+					assert.ok(cmd, "bridge registers RELOAD_COMMAND");
+					reloadPromise = cmd.handler("", {
+						...pi1.ctx,
+						reload: async () => {
+							await pi1.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+							pi1.invalidate();
+							// Start the replacement runtime (as pi's session.reload() does before returning).
+							const pi2 = piRules();
+							live.push(pi2);
+							Object.assign(pi2.ctx.sessionManager, { getSessionId: () => "s2", getSessionFile: () => "" });
+							await pi2.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+							assert.deepEqual(await pi2.start("reload"), { exitCode: 0, errors: [] });
+							await dh.waitFor("s2 session", (m) => m.type === "pi.session" && m.pi_session_id === "s2");
+							// Also exercise manual /reload (reloadId === undefined) on pi2 after reload completes.
+							return pi2;
+						},
+					});
+				}
+			});
+			await pi1.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			assert.deepEqual(await pi1.start(), { exitCode: 0, errors: [] });
+			await dh.waitFor("pi.status s1", (m) => m.type === "pi.status");
+
+			dh.send({ id: "rel-1", type: "pi.reload" });
+			const res = await dh.waitFor("pi.reload result", (m) => m.type === "result" && m.id === "rel-1");
+			assert.deepEqual(res.result, { ok: true });
+			await reloadPromise;
+			// Let the old bridge socket's asynchronous "close" event fire on the invalidated pi1 runtime.
+			await sleep(80);
+
+			// Manual /reload on the active runtime (reloadId === undefined): session_shutdown calls sock.end(),
+			// then pi invalidates oldRunner immediately before the socket's async "close" fires.
+			const pi2 = live.at(-1)!;
+			await pi2.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			pi2.invalidate();
+			await sleep(80);
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("reload: bridge with an in-flight deckhand:command never throws on invalidated pi 1.8 runtime when socket closes", async () => {
+	const dh = await fakeDeckhand({ holdCommands: true });
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const { pi } = await runtime([]);
+			await dh.waitFor("pi.status", (m) => m.type === "pi.status");
+			pi.events.emit(COMMAND_EVENT, { requestId: "req-inflight", command: { type: "show_file", path: "README.md" }, timeoutMs: 5000 });
+			await dh.waitFor("show_file command", (m) => m.type === "command" && m.command?.type === "show_file");
+			await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			pi.invalidate();
+			await sleep(80);
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("reload: bridge fails in-flight deckhand:command immediately on session_shutdown before timeout and still does not throw after pi.invalidate()", async () => {
+	const dh = await fakeDeckhand({ holdCommands: true });
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const { pi } = await runtime([]);
+			await dh.waitFor("pi.status", (m) => m.type === "pi.status");
+
+			const replies: any[] = [];
+			pi.events.on(`${COMMAND_EVENT}:reply:req-shutdown`, (reply: any) => replies.push(reply));
+			pi.events.emit(COMMAND_EVENT, { requestId: "req-shutdown", command: { type: "show_file", path: "README.md" }, timeoutMs: 5000 });
+			await dh.waitFor("show_file command", (m) => m.type === "command" && m.command?.type === "show_file");
+
+			const t0 = Date.now();
+			await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			const elapsed = Date.now() - t0;
+
+			assert.equal(replies.length, 1, "in-flight COMMAND_EVENT receives an error reply during session_shutdown");
+			assert.match(String(replies[0]?.error ?? ""), /session shut down/);
+			assert.ok(elapsed < 1000, `expected immediate settlement on session_shutdown, took ${elapsed}ms`);
+
+			pi.invalidate();
+			await sleep(80);
+			assert.equal(replies.length, 1, "socket close after invalidate does not emit a second reply");
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("reload: desk (Home/Atlas) never throws mid-reload on invalidated pi 1.8 runtime, with or without an in-flight CONTROL_EVENT", async () => {
+	const dh = await fakeDeckhand({ holdCommands: true });
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			Object.assign(pi.ctx.sessionManager, { getSessionId: () => "atlas-1", getSessionFile: () => "" });
+			await pi.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			await pi.load("/deckhand/pi/extensions/desk", (await import(`../extensions/desk/index.ts?${Math.random()}`)).default);
+			assert.deepEqual(await pi.start(), { exitCode: 0, errors: [] });
+			await dh.waitFor("desk subscribe", (m) => m.type === "subscribe");
+
+			// Start an in-flight CONTROL_EVENT call so s.on("close") settles its promise after invalidate().
+			pi.events.emit(CONTROL_EVENT, { requestId: "ctl-inflight", command: { type: "show_file", path: "README.md" }, timeoutMs: 5000 });
+			await dh.waitFor("control show_file", (m) => m.type === "command" && m.command?.type === "show_file");
+
+			// Simulate pi 1.8 /reload: session_shutdown closes desk socket, then oldRunner.invalidate() runs
+			// immediately while c.reload() awaits resource reloading.
+			await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+			pi.invalidate();
+			await sleep(80);
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("reload: browser and memory tool abort after session_shutdown + pi.invalidate() never throws on :cancel emit", async () => {
+	await withEnv({ DECKHAND_SOCKET: path.join(TMP_ROOT, "silent.sock"), DECKHAND_TOKEN: "t" }, async () => {
+		// Load browser and memory without bridge so their COMMAND_EVENT calls stay in flight across
+		// session_shutdown + pi.invalidate() and actually exercise the post-invalidation abort path.
+		const pi = piRules();
+		live.push(pi);
+		const sent: string[] = [];
+		pi.events.on(COMMAND_EVENT, (req: any) => sent.push(String(req?.command?.type ?? "")));
+		for (const [p, f] of [
+			await fromFile(path.join(import.meta.dirname, "../extensions/browser/index.ts")),
+			await fromFile(path.join(import.meta.dirname, "../extensions/memory/index.ts")),
+		]) {
+			await pi.load(p, f);
+		}
+		assert.deepEqual(await pi.start(), { exitCode: 0, errors: [] });
+		sent.length = 0;
+
+		const show = pi.tools().find((t: any) => t.name === "desk_show");
+		const memSearch = pi.tools().find((t: any) => t.name === "memory_search");
+		assert.ok(show && memSearch, "both desk_show and memory_search registered");
+
+		const ac1 = new AbortController();
+		const ac2 = new AbortController();
+		const p1 = show.tool.execute("b1", { path: "README.md" }, ac1.signal, undefined, pi.ctx).catch((e: Error) => e);
+		const p2 = memSearch.tool.execute("m1", { query: "test" }, ac2.signal, undefined, pi.ctx).catch((e: Error) => e);
+		assert.deepEqual(sent, ["show_file", "memory_search"]);
+
+		await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+		pi.invalidate();
+
+		// Aborting after invalidation must not synchronously throw on pi.events.emit(":cancel").
+		assert.doesNotThrow(() => ac1.abort());
+		assert.doesNotThrow(() => ac2.abort());
+		const [e1, e2] = await Promise.all([p1, p2]);
+		assert.match(String((e1 as Error)?.message ?? e1), /cancelled/);
+		assert.match(String((e2 as Error)?.message ?? e2), /cancelled/);
+	});
+});
+
+test("reload: shell panel.action timeout after session_shutdown + pi.invalidate() never throws on :cancel emit", async () => {
+	const scheduled: (() => void)[] = [];
+	const setTimer = ((fn: () => void) => {
+		scheduled.push(fn);
+		return { unref() {} } as unknown as NodeJS.Timeout;
+	}) as typeof setTimeout;
+	const clearTimer = (() => {}) as typeof clearTimeout;
+
+	const pi = piRules();
+	live.push(pi);
+	await pi.load("/deckhand/pi/extensions/shell", (api: any) =>
+		import(`../extensions/shell/index.ts?${Math.random()}`).then((m) => m.default(api, { fastExitMs: 0, setTimer, clearTimer })),
+	);
+	assert.deepEqual(await pi.start(), { exitCode: 0, errors: [] });
+
+	const bashBg = pi.tools().find((t: any) => t.name === "bash_bg");
+	assert.ok(bashBg, "bash_bg registered");
+	await bashBg.tool.execute("bg1", { command: "echo hi" }, undefined, undefined, pi.ctx);
+
+	const replies: any[] = [];
+	pi.events.emit(PANEL_ACTION_EVENT, {
+		panel: "shells",
+		row: "sh1",
+		action: "default",
+		handled: false,
+		reply: (res: any) => replies.push(res),
+	});
+	assert.ok(scheduled.length > 0, "panel.action scheduled a timeout timer");
+	const timeoutCb = scheduled.at(-1)!;
+
+	await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
+	pi.invalidate();
+
+	// Firing the stale 10s panel.action timer after reload invalidation must not throw on pi.events.emit(":cancel").
+	assert.doesNotThrow(() => timeoutCb());
+	assert.equal(replies.length, 1);
+	assert.equal(replies[0].ok, false);
 });

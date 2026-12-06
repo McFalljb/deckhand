@@ -215,7 +215,12 @@ export default function antigravity(pi: ExtensionAPI) {
 		const ag = createAntigravity({
 			agyPath: agyPath!,
 			cwd: () => cwd,
-			status: (t) => setStatus?.(t),
+			status: (t) => {
+				if (stopped) return;
+				try {
+					setStatus?.(t);
+				} catch {}
+			},
 			providerId,
 			compactionThreshold: (modelId, window) => compactionThreshold(`${providerId}/${modelId}`, window),
 			account: a.name,
@@ -235,7 +240,11 @@ export default function antigravity(pi: ExtensionAPI) {
 			getExtraPiTools: readExtraPiTools,
 			deferredProxyTool: DEFERRED_PROXY_TOOL,
 			onCompacted: ({ sessionId, piWillEmitCompact }) => {
-				if (!stopped) pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
+				if (!stopped) {
+					try {
+						pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
+					} catch {}
+				}
 			},
 		});
 		ag.bind(registry);
@@ -286,7 +295,10 @@ export default function antigravity(pi: ExtensionAPI) {
 			stopped = true;
 			probeKill?.();
 			KILLERS.delete(kill);
-			setStatus?.(undefined);
+			try {
+				setStatus?.(undefined);
+			} catch {}
+			setStatus = undefined;
 			await Promise.all([...live.values()].map(({ ag }) => ag.closeAll()));
 		});
 
@@ -884,7 +896,11 @@ export default function antigravity(pi: ExtensionAPI) {
 					const ag = activeProvider(ctx);
 					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
 					const { r } = await compactActive(ag, ctx, ctx.signal);
-					if (!stopped && r.status === "compacted") pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default", deferred: false });
+					if (!stopped && r.status === "compacted") {
+						try {
+							pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default", deferred: false });
+						} catch {}
+					}
 					return ctx.ui.notify(compactionNotice(r), r.status === "compacted" || r.status === "cancelled" ? "info" : "warning");
 				}
 				default:

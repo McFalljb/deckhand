@@ -64,33 +64,50 @@ const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], de
 export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	let control = false; // Home's control connection is up (desk extension)
+	let closed = false;
 	pi.events.on(CONTROL_READY, (up) => void (control = up === true));
+	pi.on("session_shutdown", () => {
+		closed = true;
+	});
 
 	/** One Deckhand command (a long one's finished result), or a thrown Error if Deckhand is not reachable. */
 	function call(command: R, ms: number, signal?: AbortSignal): Promise<R> {
+		if (closed) return Promise.reject(new Error("Deckhand: session shut down"));
 		const ev = control ? CONTROL_EVENT : COMMAND_EVENT;
 		const requestId = randomUUID();
 		return new Promise((resolve, reject) => {
 			let finished = false;
+			let off: (() => void) | undefined;
 			const finish = (o: CommandOutcome) => {
 				if (finished) return;
 				finished = true;
-				off();
+				try {
+					off?.();
+				} catch {}
 				clearTimeout(timer);
 				signal?.removeEventListener("abort", abort);
 				if ("error" in o) reject(new Error(`Deckhand: ${o.error}`));
 				else resolve(o.result ?? {});
 			};
-			const off = pi.events.on(`${ev}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
 			// nobody answered (no bridge in this pi): a little longer than Deckhand's own limit
 			const timer = setTimeout(() => finish({ error: "no answer (is this pi running in a Deckhand tab?)" }), ms + 5000);
+			timer.unref?.();
 			const abort = () => {
-				pi.events.emit(`${ev}:cancel`, { requestId });
+				if (!closed) {
+					try {
+						pi.events.emit(`${ev}:cancel`, { requestId });
+					} catch {}
+				}
 				finish({ error: "cancelled" });
 			};
 			if (signal?.aborted) return abort();
 			signal?.addEventListener("abort", abort, { once: true });
-			pi.events.emit(ev, { requestId, command, timeoutMs: ms });
+			try {
+				off = pi.events.on(`${ev}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
+				pi.events.emit(ev, { requestId, command, timeoutMs: ms });
+			} catch {
+				finish({ error: "session shut down" });
+			}
 		});
 	}
 	/** A command's text: `ok` on success, errorText (fenced) otherwise. */

@@ -100,6 +100,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	let error = false;
 	let question = false;
 	let subTimer: NodeJS.Timeout | undefined;
+	let stopSubRead: (() => void) | undefined;
 	let reloadId: unknown; // a pi.reload waiting for its result
 	let selected: unknown; // the model pi's last model_select named (ctx.model may be a snapshot)
 	let thinking: unknown; // and its last thinking_level_select's level
@@ -121,13 +122,19 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	});
 	const callIds = new Map<string, string>(); // requestId -> our line id
 
+	const safeEmit = (channel: string, data: unknown) => {
+		if (closed) return;
+		try {
+			pi.events.emit(channel, data);
+		} catch {}
+	};
 	const send = (msg: Record<string, unknown>) => {
 		if (sock && ready && !sock.destroyed) sock.write(line({ id: `b${++seq}`, ...msg }));
 	};
 	const sayMode = (on: boolean) => {
 		mode = on;
 		modeKnown?.();
-		pi.events.emit(MODE_EVENT, on);
+		safeEmit(MODE_EVENT, on);
 	};
 	const answer = (id: unknown, result: { ok: boolean; error?: string; data?: Record<string, unknown> }) => {
 		if (sock && !sock.destroyed) sock.write(reply(id, result));
@@ -213,6 +220,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	}
 
 	function handle(m: Record<string, any>) {
+		if (closed) return;
 		if (m.type === "result") {
 			if (actionItemsReqId && m.id === actionItemsReqId) {
 				actionItemsReqId = "";
@@ -302,6 +310,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		if (m.type === "pi.wait_idle") {
 			const ms = Number(m.timeout_ms);
 			const t = ms > 0 ? setTimeout(() => waiters.delete(m.id) && answer(m.id, { ok: false, error: "timeout" }), ms) : undefined;
+			t?.unref?.();
 			waiters.set(m.id, t);
 			return update();
 		}
@@ -339,6 +348,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		const hello = new HelloFlow("DECKHAND_TOKEN", `b${++seq}`, deskToken()!);
 		let buf = "";
 		const helloTimer = setTimeout(() => s.destroy(), HELLO_TIMEOUT_MS);
+		helloTimer.unref?.();
 		s.setEncoding("utf8");
 		s.on("connect", () => s.write(hello.first));
 		s.on("data", (chunk: string) => {
@@ -366,7 +376,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 						isPeerTab = data?.peer_tab === true;
 						if (!isPeerTab) registerPeerTools();
 						sayMode(panelsOn);
-						pi.events.emit(TAB_EVENT, data?.tab_id); // Home's desk extension never targets its own tab
+						safeEmit(TAB_EVENT, data?.tab_id); // Home's desk extension never targets its own tab
 						ready = connected = true;
 						attempt = 0;
 						sent = "";
@@ -378,8 +388,8 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 						sendSession();
 						update();
 						flushPanels();
-						pi.events.emit(BRIDGE_READY_EVENT, true);
-						pi.events.emit(ACTION_ITEMS_SYNC_EVENT, undefined);
+						safeEmit(BRIDGE_READY_EVENT, true);
+						safeEmit(ACTION_ITEMS_SYNC_EVENT, undefined);
 						if (actionItems.length > 0) flushActionItems();
 					} else handle(m);
 				} catch {}
@@ -391,7 +401,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 			if (sock !== s) return;
 			sock = undefined;
 			ready = false;
-			pi.events.emit(BRIDGE_READY_EVENT, false);
+			safeEmit(BRIDGE_READY_EVENT, false);
 			for (const t of waiters.values()) clearTimeout(t); // their connection is gone
 			waiters.clear();
 			calls.failAll("the Deckhand connection closed before the result");
@@ -406,16 +416,33 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 
 	function readSubagents() {
 		subTimer = undefined;
+		if (closed) return;
+		stopSubRead?.();
 		const requestId = randomUUID();
+		let done = false;
+		let off: (() => void) | undefined;
 		const finish = (r?: any) => {
-			off();
+			if (done) return;
+			done = true;
+			if (stopSubRead === cancel) stopSubRead = undefined;
 			clearTimeout(timeout);
+			try {
+				off?.();
+			} catch {}
+			if (closed) return;
 			if (r?.success) runs = arr(r.data?.asyncSnapshot?.runs);
 			update();
 		};
-		const off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
+		const cancel = () => finish();
 		const timeout = setTimeout(finish, 5000); // no pi-subagents, or it did not answer
-		pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status" });
+		timeout.unref?.();
+		stopSubRead = cancel;
+		try {
+			off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
+			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method: "status" });
+		} catch {
+			finish();
+		}
 	}
 	const subagentsChanged = () => void (ctx && !closed && (subTimer ??= setTimeout(readSubagents, 250)));
 	for (const name of SUBAGENT_EVENTS) pi.events.on(name, subagentsChanged);
@@ -438,7 +465,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	// Other extensions' Deckhand commands (desk-browser), over this connection.
 	pi.events.on(COMMAND_EVENT, (req: any) => {
 		const requestId = String(req?.requestId ?? "");
-		const answer = (o: CommandOutcome) => pi.events.emit(`${COMMAND_EVENT}:reply:${requestId}`, o);
+		const answer = (o: CommandOutcome) => safeEmit(`${COMMAND_EVENT}:reply:${requestId}`, o);
 		if (!requestId) return answer({ error: "a requestId is required" });
 		const why = browserRefusal(req?.command);
 		if (why) return answer({ error: why });
@@ -446,6 +473,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		const id = `b${++seq}`;
 		const ms = Number(req.timeoutMs) > 0 ? Number(req.timeoutMs) : COMMAND_TIMEOUT_MS;
 		const timer = setTimeout(() => calls.cancel(id, { error: `Deckhand did not answer within ${Math.round(ms / 1000)}s` }), ms);
+		timer.unref?.();
 		callIds.set(requestId, id);
 		calls.start(id, (o) => {
 			clearTimeout(timer);
@@ -601,18 +629,18 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		if (answering || !ctx || closed || mode === undefined) return;
 		answering = true;
 		try {
-			pi.events.emit(MODE_EVENT, mode);
+			safeEmit(MODE_EVENT, mode);
 		} finally {
 			answering = false;
 		}
 	};
 	pi.on("resources_discover", () => {
 		sayModeAgain();
-		if (ctx && !closed) pi.events.emit(BRIDGE_READY_EVENT, ready);
+		if (ctx && !closed) safeEmit(BRIDGE_READY_EVENT, ready);
 	});
 	pi.events.on(MODE_QUERY, sayModeAgain);
 	pi.events.on(BRIDGE_READY_QUERY, () => {
-		if (ctx && !closed) pi.events.emit(BRIDGE_READY_EVENT, ready);
+		if (ctx && !closed) safeEmit(BRIDGE_READY_EVENT, ready);
 	});
 	// The user's next typed message takes Deckhand's pending comments; pi.attached tells Deckhand to
 	// clear them (Attacher: at once if queued, else when the message starts).
@@ -669,10 +697,13 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 
 	pi.on("session_shutdown", () => {
 		if (closed || !ctx) return;
+		ready = false;
+		calls.failAll("session shut down");
 		closed = true;
 		modeKnown?.();
 		clearTimeout(retry);
 		clearTimeout(subTimer);
+		stopSubRead?.();
 		clearTimeout(panelTimer);
 		clearTimeout(idleTimer);
 		for (const t of waiters.values()) clearTimeout(t);

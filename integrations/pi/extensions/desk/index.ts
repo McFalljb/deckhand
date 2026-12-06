@@ -84,6 +84,12 @@ export default function (pi: ExtensionAPI) {
 	const own = () => new Set([controlTab, bridgeTab].filter((t) => t > 0));
 	const rechecks = new Set<() => void>(); // confirmation waits: look at the state again
 	let described = ""; // desk_run's current description
+	const safeEmit = (channel: string, data: unknown) => {
+		if (closed) return;
+		try {
+			pi.events.emit(channel, data);
+		} catch {}
+	};
 
 	function request(msg: R, signal?: AbortSignal, ms = REQUEST_TIMEOUT_MS, cancelOnAbort = false): Promise<R> {
 		if (signal?.aborted) return Promise.reject(new Error("cancelled"));
@@ -285,6 +291,7 @@ export default function (pi: ExtensionAPI) {
 		let buf = "";
 		let closeReason: string | undefined;
 		const helloTimer = setTimeout(() => s.destroy(), HELLO_TIMEOUT_MS);
+		helloTimer.unref?.();
 		s.setEncoding("utf8");
 		s.on("connect", () => s.write(hello.first));
 		s.on("data", (chunk: string) => {
@@ -315,7 +322,7 @@ export default function (pi: ExtensionAPI) {
 						if ("fail" in step) return void s.destroy(); // wrong token or version, or not our Deckhand: retried with backoff
 						controlTab = Number(step.ok.data?.tab_id) || 0;
 						ready = true;
-						pi.events.emit(CONTROL_READY, true);
+						safeEmit(CONTROL_READY, true);
 						void setup();
 					} else if (m.type === "result") {
 						if (typeof m.id === "string" && cancelLate.delete(m.id)) {
@@ -335,7 +342,7 @@ export default function (pi: ExtensionAPI) {
 			if (sock !== s) return;
 			sock = undefined;
 			ready = false;
-			pi.events.emit(CONTROL_READY, false);
+			safeEmit(CONTROL_READY, false);
 			for (const r of [...replies.values()]) r.reject(new Error(closeReason ?? "The Deckhand connection closed before the reply; check desk_state."));
 			replies.clear();
 			cancelLate.clear();
@@ -421,7 +428,11 @@ export default function (pi: ExtensionAPI) {
 	}
 	function setCommands(list: Cmd[]) {
 		const desc = runDescription(list);
-		if (desc !== described && ctx && !closed) registerRun(desc);
+		if (desc !== described && ctx && !closed) {
+			try {
+				registerRun(desc);
+			} catch {}
+		}
 	}
 
 	function registerTools() {
@@ -641,7 +652,7 @@ export default function (pi: ExtensionAPI) {
 	const cancels = new Map<string, AbortController>();
 	pi.events.on(CONTROL_EVENT, (req: any) => {
 		const requestId = String(req?.requestId ?? "");
-		const answer = (o: { result: R } | { error: string }) => pi.events.emit(`${CONTROL_EVENT}:reply:${requestId}`, o);
+		const answer = (o: { result: R } | { error: string }) => safeEmit(`${CONTROL_EVENT}:reply:${requestId}`, o);
 		if (!requestId) return answer({ error: "a requestId is required" });
 		// the allowlisted pi-extension commands only (BROWSER_COMMANDS), and never on Home's own tab (as desk_run)
 		const why = browserRefusal(req?.command) ?? refusal(req.command, undefined, own());
@@ -659,6 +670,8 @@ export default function (pi: ExtensionAPI) {
 		if (closed || !ctx) return;
 		closed = true;
 		clearTimeout(retry);
+		for (const ac of cancels.values()) ac.abort();
+		cancels.clear();
 		sock?.end();
 		ctx = undefined;
 	});

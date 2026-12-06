@@ -643,7 +643,11 @@ frame :: proc "c" () {
 				if state.focus_widget == "agent_input" do term_draw_marked(at, ime.marked, ime.caret)
 			}
 		}
-		if ed, ex, ey, ew, eh, ok := atlas_file_editor_rect(); ok && ew > 0 && eh > 0 {
+		if ft := atlas_active_file(); ft != nil && ft.ed != nil && ft.md_preview && ft.md != nil && ft.ed.refused == "" {
+			if ex, ey, ew, eh, ok := atlas_file_box_rect(); ok && ew > 0 && eh > 0 {
+				md_draw(ft.md, ft.ed, ex, ey, ew, eh)
+			}
+		} else if ed, ex, ey, ew, eh, ok := atlas_file_editor_rect(); ok && ew > 0 && eh > 0 {
 			editor_draw(ed, ex, ey, ew, eh)
 		}
 	}
@@ -904,7 +908,7 @@ event :: proc(e: ^sapp.Event) {
 	old_ids := ids_pane_begin(fp)
 	defer ids_pane_end(old_ids)
 	// the editor's find/replace/go-to fields take Enter, Esc and ⌘G first
-	if editor_bar_focused() && editor_bar_event(core.focused_pane(), e) do return // its field has the keyboard
+	if editor_bar_focused() && editor_bar_key(active_editor(), e) do return // its field has the keyboard
 	if changes_field_key(e) do return // the commit message's Enter and Esc (ui_changes.odin)
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
@@ -917,14 +921,16 @@ event :: proc(e: ^sapp.Event) {
 	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats Atlas terminal hover/mouse
 	if atlas_page_event(e) do return // the dedicated Atlas Page: terminal mouse, wheel, Esc, memory search
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
-	if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
-	if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
-	// an editor tab: its keys while it has the keyboard, mouse and wheel over it
-	// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
-	if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
-	if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
-	if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
-	if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
+	if !atlas_page_shown() {
+		if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)
+		if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
+		// an editor tab: its keys while it has the keyboard, mouse and wheel over it
+		// (under a Markdown preview only its toolbar and find bar: the source editor is hidden)
+		if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
+		if annot_event(fp, e) do return // a browser tab's Annotate, badges, comment mode (browser_annotate.odin)
+		if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
+		if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
+	}
 	// the session on screen's, whichever machine's: another machine's terminals are relayed copies
 	// and its tabs' commands run there (machine_route.odin)
 	t := active_view()
@@ -947,7 +953,7 @@ event :: proc(e: ^sapp.Event) {
 				} else if e.modifiers & sapp.MODIFIER_ALT != 0 do action_run("new_claude_tab")
 				else if cs != nil do ui_do(core.New_Shell_Tab{session = cs.id})
 			case .L: // a browser tab: its URL field (browser_nav.odin); else the menu bar's (Go to line)
-				if tab_browser() != nil do browser_url_focus()
+				if !atlas_page_shown() && tab_browser() != nil do browser_url_focus()
 				else if id := menubar_key_action(e.key_code, e.modifiers); id != "" do action_run(id)
 			case .W:
 				if state.focus_widget == "agent_input" do ui_do(core.Set_Home{open = false}) // the drawer, never the tab under it
@@ -1101,7 +1107,13 @@ event :: proc(e: ^sapp.Event) {
 			set_hover(Hit_Pane_Divider(split), false)
 			return
 		}
-		in_term := !atlas_page_shown() && ((mt != nil && in_pane(mt, e.mouse_x, e.mouse_y)) || editor_text_hit(pane_editor(fp), e.mouse_x, e.mouse_y))
+		in_atlas_ed := false
+		if atlas_page_shown() {
+			if ft := atlas_active_file(); ft != nil && !ft.md_preview && ft.ed != nil && ft.ed.area_drawn && inside(clay.ID("atlas_file_ed"), e.mouse_x, e.mouse_y) {
+				in_atlas_ed = true
+			}
+		}
+		in_term := in_atlas_ed || (!atlas_page_shown() && ((mt != nil && in_pane(mt, e.mouse_x, e.mouse_y)) || editor_text_hit(pane_editor(fp), e.mouse_x, e.mouse_y)))
 		set_hover(in_term ? nil : chrome_hit(app.pointer), in_term)
 		markdown_hover(e.mouse_x, e.mouse_y) // a link under the pointer (markdown_view.odin)
 		// ⌘ held over a terminal's link: underlined, a hand and its URL (term_links.odin)

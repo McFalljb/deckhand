@@ -248,8 +248,12 @@ editor_tick :: proc() {
 			editor_check_disk(e)
 			md_embeds_check_disk(md_view_of(id), e)
 		}
-		for ft in atlas_page.file_tabs {
-			if ft.ed != nil do editor_check_disk(ft.ed)
+		for &ft in atlas_page.file_tabs {
+			if ft.ed != nil {
+				editor_check_disk(ft.ed)
+				if ft.ed.refused != "" do ft.md_preview = false
+				md_embeds_check_disk(ft.md, ft.ed)
+			}
 		}
 	}
 	// every editor on screen (any pane's: an outside change shows in its gutter there too)
@@ -259,6 +263,13 @@ editor_tick :: proc() {
 		git_gutter_update(e)
 		// a slow reparse waited for typing to pause (editor_syntax.odin): now
 		if e.sx.stale && e.sx.tree != nil && !syntax_deferring(&e.sx) do app.redraw = true
+	}
+	if atlas_page_shown() {
+		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
+			e := ft.ed
+			git_gutter_update(e)
+			if e.sx.stale && e.sx.tree != nil && !syntax_deferring(&e.sx) do app.redraw = true
+		}
 	}
 }
 

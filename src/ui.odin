@@ -716,7 +716,10 @@ fid :: proc(name: string) -> clay.ElementId {return pid(core.focused_pane(), nam
 // there); the others anywhere on their box.
 field_inside :: proc(box_id: clay.ElementId, x, y: f32) -> bool {
 	switch state.focus_widget {
-	case "changes_message", "browser_url", "browser_find", "browser_prompt", "editor_find", "editor_replace", "editor_goto":
+	case "changes_message", "browser_url", "browser_find", "browser_prompt":
+		return pane_inside(core.focused_pane(), box_id, x, y)
+	case "editor_find", "editor_replace", "editor_goto":
+		if atlas_page_shown() do return inside(box_id, x, y)
 		return pane_inside(core.focused_pane(), box_id, x, y)
 	case "term_find":
 		return atlas_page_shown() ? inside(box_id, x, y) : pane_inside(core.focused_pane(), box_id, x, y)

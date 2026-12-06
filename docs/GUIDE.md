@@ -1930,7 +1930,8 @@ Deckhand has a small code editor with syntax highlighting.
 
 - **Highlighted languages**: C, C++, Objective-C, Odin, Go, Rust, Zig, Python, JavaScript,
   TypeScript (and JSX/TSX), Lua, shell, Makefiles, Dockerfiles, HTML, CSS, JSON, YAML, TOML, INI
-  and Markdown, in editor tabs and in Markdown code blocks. Other files show as plain text.
+  and Markdown (including YAML frontmatter, fenced code blocks, inline code, bold, links and HTML
+  comments), in editor tabs, in-Atlas file tabs and Markdown code blocks. Other files show as plain text.
 
 - **To open a file**, click it in the Files tab (a single click opens a *preview* tab that the
   next click replaces; double-click, Enter or editing keeps it), or press ⌘P and type part of its
@@ -2988,7 +2989,7 @@ when the build session finishes").
 
 - **To open or close the Atlas Control Center**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (clicking its amber pending badge jumps straight to **Inbox**), or press ⌘J. Selecting any project or session in the sidebar, clicking **×**, or pressing Escape (when not typing in Atlas's terminal or a file tab) returns to your session. ⌘W also closes it when Atlas's terminal has keyboard focus. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
 - **The header** stays focused on Atlas's status (starting…, restarting…, working…, needs you, error, stopped), **Model**, **Restart** / **Start**, and **×**.
-- **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file as a closable tab right beside Atlas's own tabs—you can read, edit, and save (⌘S) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
+- **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file as a closable tab right beside Atlas's own tabs using the same built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files)—you can read, edit, and save (⌘S) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
 - **Dedicated Atlas Right Sidebar** (toggled with ⌥⌘B and resized with the same right divider): shows a calm one-line status (`Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
 - The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).

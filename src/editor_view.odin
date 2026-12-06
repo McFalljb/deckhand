@@ -331,7 +331,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 		sub = 0
 	}
 	// cursor (and an input method's composition there)
-	focused := state.focus_widget == "" && core.tab_focused(e.tab_id) // no field (the agent's included) has the keyboard, and its pane has (panes.odin)
+	focused := state.focus_widget == "" && (e.tab_id == 0 ? (atlas_page_shown() && atlas_active_file() != nil && atlas_active_file().ed == e) : core.tab_focused(e.tab_id)) // no field (the agent's included) has the keyboard, and its pane/Atlas tab has (panes.odin)
 	if cursor_xy.x >= 0 && !e.readonly {
 		cx, cy := cursor_xy.x, cursor_xy.y
 		if focused && ime.marked != "" {
@@ -473,19 +473,68 @@ editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	return pane_inside(p, pid(p, "terminal"), mx, my)
 }
 
+// Clay id for editor bar/toolbar elements: Atlas embedded editors (tab_id == 0)
+// live outside pane_layout so they use un-slotted clay.ID directly.
+@(private = "file")
+ed_cid :: proc(e: ^Editor, name: string, i: u32 = 0) -> clay.ElementId {
+	if e != nil && e.tab_id == 0 do return clay.ID(name, i)
+	return cid(name, i)
+}
+
+editor_save_for :: proc(e: ^Editor) {
+	if e == nil do return
+	if e.tab_id != 0 {
+		ui_do(core.Save_File{e.tab_id})
+		return
+	}
+	atlas_file_save_editor(e)
+}
+
+editor_reload_for :: proc(e: ^Editor) {
+	if e == nil do return
+	if e.tab_id != 0 {
+		ui_do(core.Reload_File{tab_id = e.tab_id})
+		return
+	}
+	if e.view != .File || e.refused != "" do return
+	if e.disk_changed && (e.disk_text != "" || e.disk_refused != "") {
+		editor_take_disk(e)
+	} else {
+		editor_reopen(e)
+	}
+	if e.refused == "" do e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0
+	if ft := atlas_file_for_editor(e); ft != nil {
+		ft.confirm_close = false
+		if e.refused != "" do ft.md_preview = false
+	}
+	app.redraw = true
+}
+
+editor_keep_buffer_for :: proc(e: ^Editor) {
+	if e == nil do return
+	if e.tab_id != 0 {
+		ui_do(core.Keep_Buffer{e.tab_id})
+		return
+	}
+	if !e.disk_changed do return
+	editor_keep_mine(e)
+}
+
 // ---- input ----
 
-// Input for the active editor tab: keys while it has the keyboard, mouse
-// and wheel over it. True if consumed.
-editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
+// Shared input handler for both pane editor tabs and embedded Atlas file tabs.
+@(private = "file")
+editor_event_impl :: proc(e: ^Editor, ev: ^sapp.Event, embedded: bool, box_id: clay.ElementId = {}) -> bool {
+	if e == nil do return false
 	#partial switch ev.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
 		if state.focus_widget != "" do return false
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:
-		if palette_is_open() || atlas_page_shown() do return false
-		if ev.mouse_button == .LEFT && bar_click(e, ev.mouse_x, ev.mouse_y) do return true
-		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
+		if palette_is_open() || (!embedded && atlas_page_shown()) do return false
+		if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) do return true
+		hit := embedded ? (e.area_drawn && inside(box_id, ev.mouse_x, ev.mouse_y)) : editor_text_hit(e, ev.mouse_x, ev.mouse_y)
+		if !hit do return false
 		right := ev.mouse_button == .RIGHT || (ev.mouse_button == .LEFT && ev.modifiers & sapp.MODIFIER_CTRL != 0)
 		if right {
 			// the menu acts on the selection, or where the click was
@@ -499,11 +548,12 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		}
 		if ev.mouse_button != .LEFT do return false
 		if e.refused != "" do return true
-		if state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false}) // as for terminals: a sliding drawer goes away
+		if !embedded && state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false}) // as for terminals: a sliding drawer goes away
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
 		ed_click(e, offset_at(e, ev.mouse_x, ev.mouse_y), app.clicks, ev.modifiers & sapp.MODIFIER_SHIFT != 0)
 		e.dragging = true
+		app.redraw = true
 		return true
 	case .MOUSE_MOVE:
 		if !e.dragging do return false
@@ -516,13 +566,15 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		if ev.mouse_y > m.y + m.h do editor_scroll_by(e, m.lh, m.lh, m.cols)
 		ed_drag(e, offset_at(e, ev.mouse_x, ev.mouse_y))
 		e.follow = false
+		app.redraw = true
 		return true
 	case .MOUSE_UP:
 		if !e.dragging do return false
 		e.dragging = false
 		return true
 	case .MOUSE_SCROLL:
-		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
+		hit := embedded ? (e.area_drawn && inside(box_id, ev.mouse_x, ev.mouse_y)) : editor_text_hit(e, ev.mouse_x, ev.mouse_y)
+		if !hit do return false
 		m := e.area
 		dy, dx := ev.scroll_y, ev.scroll_x
 		if ev.modifiers & sapp.MODIFIER_SHIFT != 0 && dx == 0 do dx, dy = dy, 0
@@ -534,74 +586,26 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	return false
 }
 
-// Input for an embedded Editor hosted inside another page (e.g. Atlas file tabs):
-// keys while no Clay text field has focus (with ⌘S saving directly), mouse & wheel inside box_id.
+// Input for the active editor tab: keys while it has the keyboard, mouse
+// and wheel over it. True if consumed.
+editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
+	return editor_event_impl(e, ev, embedded = false)
+}
+
+// Input for an embedded Editor hosted inside another page (e.g. Atlas file tabs).
 editor_event_embedded :: proc(e: ^Editor, box_id: clay.ElementId, ev: ^sapp.Event) -> bool {
-	if e == nil do return false
-	#partial switch ev.type {
-	case .KEY_DOWN, .CHAR, .KEY_UP, .CLIPBOARD_PASTED:
-		if state.focus_widget != "" do return false
-		if ev.type == .KEY_DOWN {
-			cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
-			ctrl := ev.modifiers & sapp.MODIFIER_CTRL != 0
-			// Embedded Atlas file tabs do not host the pane-only find/replace/go-to bars.
-			if (cmd && (ev.key_code == .F || ev.key_code == .L)) || (ctrl && ev.key_code == .G) do return true
-			if cmd && ev.key_code == .S {
-				if err := editor_save(e); err != "" {
-					toast_show(err, err = true)
-				} else {
-					toast_show(fmt.tprintf("Saved %s", filepath.base(e.path)))
-				}
-				app.redraw = true
-				return true
-			}
-		}
-		return editor_key(e, ev)
-	case .MOUSE_DOWN:
-		if !e.area_drawn || !inside(box_id, ev.mouse_x, ev.mouse_y) do return false
-		if ev.mouse_button != .LEFT do return false
-		if e.refused != "" do return true
-		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
-		ime_cancel()
-		ed_click(e, offset_at(e, ev.mouse_x, ev.mouse_y), app.clicks, ev.modifiers & sapp.MODIFIER_SHIFT != 0)
-		e.dragging = true
-		app.redraw = true
-		return true
-	case .MOUSE_MOVE:
-		if !e.dragging do return false
-		if ev.modifiers & sapp.MODIFIER_LMB == 0 {
-			e.dragging = false
-			return false
-		}
-		m := e.area
-		if ev.mouse_y < m.y do editor_scroll_by(e, -m.lh, m.lh, m.cols)
-		if ev.mouse_y > m.y + m.h do editor_scroll_by(e, m.lh, m.lh, m.cols)
-		ed_drag(e, offset_at(e, ev.mouse_x, ev.mouse_y))
-		e.follow = false
-		app.redraw = true
-		return true
-	case .MOUSE_UP:
-		if !e.dragging do return false
-		e.dragging = false
-		return true
-	case .MOUSE_SCROLL:
-		if !e.area_drawn || !inside(box_id, ev.mouse_x, ev.mouse_y) do return false
-		m := e.area
-		dy, dx := ev.scroll_y, ev.scroll_x
-		if ev.modifiers & sapp.MODIFIER_SHIFT != 0 && dx == 0 do dx, dy = dy, 0
-		if dy != 0 do editor_scroll_by(e, -dy * m.lh, m.lh, m.cols)
-		if dx != 0 && !e.wrap do e.scroll_x = max(e.scroll_x - dx * m.cw * 2, 0)
-		app.redraw = true
-		return true
-	}
-	return false
+	return editor_event_impl(e, ev, embedded = true, box_id = box_id)
 }
 
 // The metrics keys move by: where e was last drawn; never drawn yet (a key before its first
-// frame), its pane's rect now.
+// frame), its pane's or Atlas box's rect now.
 @(private = "file")
 key_metrics :: proc(e: ^Editor) -> Layout_Metrics {
 	if e.area.lh > 0 do return e.area
+	if e.tab_id == 0 {
+		if _, x, y, w, h, ok := atlas_file_editor_rect(); ok do return metrics(e, x, y, w, h)
+		return metrics(e, 0, 0, max(centre_width(), 400), 400)
+	}
 	r := tab_rect(e.tab_id)
 	return metrics(e, r.x, r.y, r.z, r.w)
 }
@@ -648,9 +652,12 @@ editor_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 			if win_os.set_clipboard != nil do win_os.set_clipboard(tb_copy(&e.buf, lo, hi - lo, context.temp_allocator))
 			ed_replace(e, lo, hi, "", .Other)
 		case .Z:      if shift do ed_redo(e); else do ed_undo(e)
-		case .S:      ui_do(core.Save_File{e.tab_id})
+		case .S:      editor_save_for(e)
 		case .F:      open_bar(e, alt ? .Replace : .Find)
 		case .G:      find_step(e, shift ? -1 : 1)
+		case .L:
+			if alt || ctrl || shift || e.refused != "" do return false
+			open_bar(e, .Goto)
 		case .SLASH:  if !e.readonly do ed_toggle_comment(e)
 		case .LEFT:   ed_line_home(e, shift)
 		case .RIGHT:  ed_line_end_move(e, shift)
@@ -774,7 +781,7 @@ close_bar :: proc(e: ^Editor) {
 // Recomputes the matches when the query, its flags or the text changed.
 // A Markdown preview searches the text as shown instead (markdown_view.odin).
 find_update :: proc(e: ^Editor) {
-	if v := md_preview(e.tab_id); v != nil {
+	if v := md_preview_for(e); v != nil {
 		md_find_update(v, e)
 		return
 	}
@@ -829,7 +836,7 @@ find_matches :: proc(f: ^Find, text, q: string) {
 
 // Selects the next (dir > 0) or previous match after the cursor.
 find_step :: proc(e: ^Editor, dir: int) {
-	if v := md_preview(e.tab_id); v != nil {
+	if v := md_preview_for(e); v != nil {
 		md_find_step(v, e, dir)
 		return
 	}
@@ -905,6 +912,14 @@ goto_run :: proc(e: ^Editor) {
 editor_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	e := active_editor()
 	if e == nil do return nil, {}, {}
+	if e.tab_id == 0 {
+		switch state.focus_widget {
+		case "editor_find":    return &e.find.query, clay.ID("ed_find_text"), clay.ID("ed_find_box")
+		case "editor_replace": return &e.find.replace, clay.ID("ed_replace_text"), clay.ID("ed_replace_box")
+		case "editor_goto":    return &e.find.goto_line, clay.ID("ed_goto_text"), clay.ID("ed_goto_box")
+		}
+		return nil, {}, {}
+	}
 	p := core.focused_pane() // the focused pane's ids (its editor has the keyboard), wherever the pointer is
 	switch state.focus_widget {
 	case "editor_find":    return &e.find.query, pid(p, "ed_find_text"), pid(p, "ed_find_box")
@@ -917,15 +932,13 @@ editor_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.Element
 editor_bar_focused :: proc() -> bool {return strings.has_prefix(state.focus_widget, "editor_")}
 
 // Keys of a bar field before the generic text-field handling (main.odin):
-// Enter, Esc, Tab between fields, ⌘G, ⌥⌘F, ⌘S. True if consumed.
-editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
+// Enter, Esc, Tab between fields, ⌘G, ⌥⌘F, ⌘L, ⌘S. True if consumed.
+editor_bar_key :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 	if ev.type != .KEY_DOWN do return false // keys only: the pointer over another pane keeps the field
-	e := pane_editor(p)
 	if e == nil {
 		if editor_bar_focused() do ui_do(core.Set_Focus{""})
 		return false
 	}
-	if ev.type != .KEY_DOWN do return false
 	shift := ev.modifiers & sapp.MODIFIER_SHIFT != 0
 	alt := ev.modifiers & sapp.MODIFIER_ALT != 0
 	cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
@@ -933,8 +946,9 @@ editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 	if cmd {
 		#partial switch ev.key_code {
 		case .G: find_step(e, shift ? -1 : 1)
-		case .F: if alt do e.bar = .Replace
-		case .S: ui_do(core.Save_File{e.tab_id})
+		case .F: if alt && !e.readonly && md_preview_for(e) == nil do e.bar = .Replace
+		case .L: if !alt && !shift && md_preview_for(e) == nil do open_bar(e, .Goto)
+		case .S: editor_save_for(e)
 		case .Z: if shift do ed_redo(e); else do ed_undo(e)
 		case:    return false
 		}
@@ -943,6 +957,7 @@ editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 	#partial switch ev.key_code {
 	case .ESCAPE:
 		close_bar(e)
+		app.key_taken = true
 		return true
 	case .ENTER, .KP_ENTER:
 		switch state.focus_widget {
@@ -961,71 +976,85 @@ editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 	return false
 }
 
-// Clay: the bars above the editor text (called inside ui.odin's centre
-// column, before the "terminal" element that becomes the text area).
-editor_bars_layout :: proc(p: ^core.Pane) {
-	e := pane_editor(p)
+editor_bar_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
+	return editor_bar_key(pane_editor(p), ev)
+}
+
+// Clay: the bars above the editor text for any Editor (pane or embedded Atlas tab).
+editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 	if e == nil do return
 	th := theme()
-	if e.view != .Changes do toolbar_layout(e) // a Changes tab has its own bars (ui_changes.odin)
+	bw := clay.SizingGrow({max = avail_w})
+	if e.view != .Changes do toolbar_layout(e, avail_w) // a Changes tab has its own bars (ui_changes.odin)
 	if e.disk_changed {
 		{
-			if clay.UI(cid("ed_banner"))({
-				clip = {horizontal = true}, // its pane's width at most (bar_w)
-				layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+			if clay.UI(ed_cid(e, "ed_banner"))({
+				clip = {horizontal = true}, // its host's width at most
+				layout = {sizing = {bw, clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 				backgroundColor = cc(th.bg_elevated),
 				border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 			}) {
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(DOT)), clay.SizingFixed(px(DOT))}}, backgroundColor = cc(th.waiting), cornerRadius = clay.CornerRadiusAll(px(DOT / 2))}) {}
 				// cut to the room left of the buttons: a long file name never pushes them out of the window
-				used := px(2 * TERM_PAD + DOT + 5 * SP_2 + 6 * SP_3) + text_w("Compare") + text_w("Keep mine") + text_w("Reload", WEIGHT_BOLD)
-				clay.TextDynamic(clip(fmt.tprintf("%s changed on disk. You have unsaved changes.", filepath.base(e.path)), max(pane_width() - used, 0)), txt(th.text)) // a narrow pane: the buttons first
+				has_compare := e.tab_id != 0
+				used := px(2 * TERM_PAD + DOT + (has_compare ? 5 : 4) * SP_2 + (has_compare ? 6 : 4) * SP_3) + (has_compare ? text_w("Compare") : 0) + text_w("Keep mine") + text_w("Reload", WEIGHT_BOLD)
+				clay.TextDynamic(clip(fmt.tprintf("%s changed on disk. You have unsaved changes.", filepath.base(e.path)), max(avail_w - used, 0)), txt(th.text)) // a narrow pane: the buttons first
 				grow()
-				bar_button(cid("ed_compare"), "Compare", false)
-				bar_button(cid("ed_keep"), "Keep mine", false)
-				bar_button(cid("ed_reload"), "Reload", true)
+				if has_compare do bar_button(ed_cid(e, "ed_compare"), "Compare", false)
+				bar_button(ed_cid(e, "ed_keep"), "Keep mine", false)
+				bar_button(ed_cid(e, "ed_reload"), "Reload", true)
 			}
 		}
 	}
 	if e.bar == .None do return
-	if clay.UI(cid("ed_bar"))({
-		clip = {horizontal = true}, // its pane's width at most (bar_w)
-		layout = {sizing = {bar_w(), clay.SizingFit()}, padding = {pu(TERM_PAD), pu(TERM_PAD), pu(SP_1), pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
+	if (e.bar == .Find || e.bar == .Replace) && md_preview_for(e) == nil do find_update(e)
+	if clay.UI(ed_cid(e, "ed_bar"))({
+		clip = {horizontal = true}, // its host's width at most
+		layout = {sizing = {bw, clay.SizingFit()}, padding = {pu(TERM_PAD), pu(TERM_PAD), pu(SP_1), pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_elevated),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {
 		if e.bar == .Goto {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				clay.Text("Go to line", txt(th.text_secondary))
-				bar_field(cid("ed_goto_box"), cid("ed_goto_text"), &e.find.goto_line, "line or line:column", state.focus_widget == "editor_goto" && core.pane_keys(p))
+				bar_field(ed_cid(e, "ed_goto_box"), ed_cid(e, "ed_goto_text"), &e.find.goto_line, "line or line:column", state.focus_widget == "editor_goto" && has_keys)
 				clay.TextDynamic(fmt.tprintf("1–%d", tb_line_count(&e.buf)), txt(th.text_muted))
 			}
 			return
 		}
 		f := &e.find
+		in_preview := md_preview_for(e) != nil
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			bar_field(cid("ed_find_box"), cid("ed_find_text"), &f.query, "Find", state.focus_widget == "editor_find" && core.pane_keys(p))
-			bar_toggle(cid("ed_case"), "Aa", f.case_sensitive)
-			bar_toggle(cid("ed_regex"), ".*", f.regex)
+			bar_field(ed_cid(e, "ed_find_box"), ed_cid(e, "ed_find_text"), &f.query, "Find", state.focus_widget == "editor_find" && has_keys)
+			bar_toggle(ed_cid(e, "ed_case"), "Aa", f.case_sensitive)
+			bar_toggle(ed_cid(e, "ed_regex"), ".*", f.regex)
 			count := "No results"
 			if f.error != "" do count = f.error
 			else if len(f.matches) > 0 do count = fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), f.capped ? "+" : "")
 			else if tf_text(&f.query) == "" do count = ""
 			clay.TextDynamic(count, txt(f.error != "" ? th.error : th.text_muted))
 			grow()
-			bar_button(cid("ed_prev"), "↑", false)
-			bar_button(cid("ed_next"), "↓", false)
-			bar_button(cid("ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", false)
-			bar_button(cid("ed_close"), "×", false)
+			bar_button(ed_cid(e, "ed_prev"), "↑", false)
+			bar_button(ed_cid(e, "ed_next"), "↓", false)
+			if !in_preview do bar_button(ed_cid(e, "ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", false)
+			bar_button(ed_cid(e, "ed_close"), "×", false)
 		}
-		if e.bar == .Replace {
+		if e.bar == .Replace && !in_preview {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				bar_field(cid("ed_replace_box"), cid("ed_replace_text"), &f.replace, "Replace", state.focus_widget == "editor_replace" && core.pane_keys(p))
-				bar_button(cid("ed_replace_one"), "Replace", false)
-				bar_button(cid("ed_replace_all"), "All", false)
+				bar_field(ed_cid(e, "ed_replace_box"), ed_cid(e, "ed_replace_text"), &f.replace, "Replace", state.focus_widget == "editor_replace" && has_keys)
+				bar_button(ed_cid(e, "ed_replace_one"), "Replace", false)
+				bar_button(ed_cid(e, "ed_replace_all"), "All", false)
 			}
 		}
 	}
+}
+
+// Clay: the bars above the editor text (called inside ui.odin's centre
+// column, before the "terminal" element that becomes the text area).
+editor_bars_layout :: proc(p: ^core.Pane) {
+	e := pane_editor(p)
+	if e == nil do return
+	editor_bars_layout_for(e, pane_width(), core.pane_keys(p))
 }
 
 @(private = "file")
@@ -1078,31 +1107,31 @@ bar_toggle :: proc(id: clay.ElementId, label: string, on: bool) {
 }
 
 // A click on a bar's buttons. True if it hit one.
-@(private = "file")
-bar_click :: proc(e: ^Editor, mx, my: f32) -> bool {
+editor_bar_click :: proc(e: ^Editor, mx, my: f32) -> bool {
+	if e == nil do return false
 	clay.SetPointerState({mx, my}, false)
 	if toolbar_click(e) {
 		app.redraw = true
 		return true
 	}
-	hit :: proc(name: string) -> bool {return clay.PointerOver(cid(name))}
+	hit :: proc(e: ^Editor, name: string) -> bool {return clay.PointerOver(ed_cid(e, name))}
 	switch {
-	case hit("ed_reload"):  ui_do(core.Reload_File{tab_id = e.tab_id})
-	case hit("ed_keep"):    ui_do(core.Keep_Buffer{e.tab_id})
-	case hit("ed_compare"): ui_do(core.Diff_File{e.tab_id, .Diff_Disk})
-	case hit("ed_prev"):    find_step(e, -1)
-	case hit("ed_next"):    find_step(e, 1)
-	case hit("ed_close"):   close_bar(e)
-	case hit("ed_case"):    e.find.case_sensitive = !e.find.case_sensitive
-	case hit("ed_regex"):   e.find.regex = !e.find.regex
-	case hit("ed_replace_toggle"):
-		e.bar = e.bar == .Replace ? .Find : .Replace
-	case hit("ed_replace_one"): replace_one(e)
-	case hit("ed_replace_all"): replace_all(e)
-	case hit("ed_find_box"):    if state.focus_widget != "editor_find" do ui_do(core.Set_Focus{"editor_find"})
-	case hit("ed_replace_box"): if state.focus_widget != "editor_replace" do ui_do(core.Set_Focus{"editor_replace"})
-	case hit("ed_goto_box"):    if state.focus_widget != "editor_goto" do ui_do(core.Set_Focus{"editor_goto"})
-	case hit("ed_bar"), hit("ed_banner"):
+	case hit(e, "ed_reload"):  editor_reload_for(e)
+	case hit(e, "ed_keep"):    editor_keep_buffer_for(e)
+	case hit(e, "ed_compare"): if e.tab_id != 0 do ui_do(core.Diff_File{e.tab_id, .Diff_Disk})
+	case hit(e, "ed_prev"):    find_step(e, -1)
+	case hit(e, "ed_next"):    find_step(e, 1)
+	case hit(e, "ed_close"):   close_bar(e)
+	case hit(e, "ed_case"):    e.find.case_sensitive = !e.find.case_sensitive
+	case hit(e, "ed_regex"):   e.find.regex = !e.find.regex
+	case hit(e, "ed_replace_toggle"):
+		if md_preview_for(e) == nil do e.bar = e.bar == .Replace ? .Find : .Replace
+	case hit(e, "ed_replace_one"): replace_one(e)
+	case hit(e, "ed_replace_all"): replace_all(e)
+	case hit(e, "ed_find_box"):    if state.focus_widget != "editor_find" do ui_do(core.Set_Focus{"editor_find"})
+	case hit(e, "ed_replace_box"): if state.focus_widget != "editor_replace" do ui_do(core.Set_Focus{"editor_replace"})
+	case hit(e, "ed_goto_box"):    if state.focus_widget != "editor_goto" do ui_do(core.Set_Focus{"editor_goto"})
+	case hit(e, "ed_bar"), hit(e, "ed_banner"):
 	case:
 		return false
 	}
@@ -1132,20 +1161,26 @@ find_regex :: proc(f: ^Find, text, q: string) {
 // Whether ⌘/ toggles a comment in the shown editor (else it opens the
 // shortcuts sheet).
 editor_takes_cmd_slash :: proc() -> bool {
-	e := tab_editor()
-	// read-only views (diffs, refused files) have nothing to comment: the sheet
-	return e != nil && !e.readonly && e.refused == "" && state.focus_widget == "" && !menu.open
+	e := active_editor()
+	// read-only views (diffs, refused files, Markdown previews) have nothing to comment: the sheet
+	return e != nil && md_preview_for(e) == nil && !e.readonly && e.refused == "" && state.focus_widget == "" && !menu.open
 }
 
 // ---- buttons: the toolbar and the right-click menu ----
 // Every editor action has a button or a menu row as well as its shortcut;
 // the toolbar's tooltips name the shortcut.
 
-Menu_Editor :: distinct u64 // tab id: the right-click menu over its text
+Menu_Editor :: distinct u64 // tab id (0 = active in-Atlas file tab): the right-click menu over its text
 
-// Runs an editor step from a button or menu row.
-editor_run_action :: proc(tab_id: u64, a: core.Editor_Action) {
-	e := editor_of(tab_id)
+@(private = "file")
+editor_for_menu :: proc(tab_id: u64) -> ^Editor {
+	if tab_id != 0 do return editor_of(tab_id)
+	if atlas_page_shown() do if ft := atlas_active_file(); ft != nil do return ft.ed
+	return nil
+}
+
+// Runs an editor step on e from a button or menu row.
+editor_run_action_for :: proc(e: ^Editor, a: core.Editor_Action) {
 	if e == nil do return
 	ro := e.readonly
 	switch a {
@@ -1170,9 +1205,13 @@ editor_run_action :: proc(tab_id: u64, a: core.Editor_Action) {
 	app.redraw = true
 }
 
-// The right-click menu's rows (ui_sidebar.odin's menu draws and runs them).
-editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item) {
-	e := editor_of(tab_id)
+// Runs an editor step from a button or menu row.
+editor_run_action :: proc(tab_id: u64, a: core.Editor_Action) {
+	editor_run_action_for(editor_for_menu(tab_id), a)
+}
+
+// The right-click menu's rows for e (ui_sidebar.odin's menu draws and runs them).
+editor_menu_items_for :: proc(e: ^Editor, items: ^[dynamic]core.Menu_Item) {
 	if e == nil do return
 	ro := e.readonly || e.refused != ""
 	if e.refused == "" {
@@ -1189,9 +1228,14 @@ editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item) {
 	}
 	if e.view == .File {
 		append(items, core.Menu_Item{sep = true})
-		if e.git.in_repo && e.refused == "" do append(items, core.Menu_Item{label = "Diff with HEAD", cmd = core.Diff_File{e.tab_id, .Diff_Head}})
+		if e.tab_id != 0 && e.git.in_repo && e.refused == "" do append(items, core.Menu_Item{label = "Diff with HEAD", cmd = core.Diff_File{e.tab_id, .Diff_Head}})
 		append(items, core.Menu_Item{label = "Reveal in Finder", cmd = core.Reveal_In_Finder{path = e.path}})
 	}
+}
+
+// The right-click menu's rows (ui_sidebar.odin's menu draws and runs them).
+editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item) {
+	editor_menu_items_for(editor_for_menu(tab_id), items)
 }
 
 @(private = "file")
@@ -1212,7 +1256,7 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 	out := make([dynamic]Tool, context.temp_allocator)
 	file := e.view == .File && e.refused == ""
 	text := e.refused == ""
-	if md_view_of(e.tab_id) != nil {
+	if e.tab_id != 0 && md_view_of(e.tab_id) != nil {
 		// a Markdown tab (markdown_view.odin): read-only; the toggle, find, the editor
 		preview := md_preview(e.tab_id) != nil
 		if text do append(&out, Tool{label = preview ? "Source" : "Preview", act = "markdown_preview", enabled = true})
@@ -1225,35 +1269,38 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 		append(&out, Tool{label = "Reveal", act = "reveal_file", enabled = true})
 		return out[:]
 	}
+	preview := md_preview_for(e) != nil
 	if file do append(&out, Tool{label = "Save", act = "save_file", enabled = editor_dirty(e) || e.missing})
-	if text && !e.readonly {
+	if text && !e.readonly && !preview {
 		append(&out, Tool{label = "Undo", tip = "Undo", keys = "⌘Z", enabled = len(e.undo) > 0, step = .Undo, gap = true})
 		append(&out, Tool{label = "Redo", tip = "Redo", keys = "⇧⌘Z", enabled = len(e.redo) > 0, step = .Redo})
 	}
 	if text {
 		append(&out, Tool{label = "Find", act = "find_in_file", enabled = true, on = e.bar == .Find, step = .Find, gap = true})
-		if !e.readonly do append(&out, Tool{label = "Replace", tip = "Find and replace", keys = "⌥⌘F", enabled = true, on = e.bar == .Replace, step = .Replace})
-		append(&out, Tool{label = "Go to line", act = "goto_line", enabled = true, on = e.bar == .Goto, step = .Goto})
-		append(&out, Tool{label = "Wrap", act = "toggle_wrap", enabled = true, on = e.wrap, gap = true})
+		if !e.readonly && !preview do append(&out, Tool{label = "Replace", tip = "Find and replace", keys = "⌥⌘F", enabled = true, on = e.bar == .Replace, step = .Replace})
+		if !preview {
+			append(&out, Tool{label = "Go to line", act = "goto_line", enabled = true, on = e.bar == .Goto, step = .Goto})
+			append(&out, Tool{label = "Wrap", act = "toggle_wrap", enabled = true, on = e.wrap, gap = true})
+		}
 	}
-	if file && e.git.in_repo do append(&out, Tool{label = "Diff", act = "diff_head", enabled = true})
-	if file && core.md_is_markdown_path(e.path) do append(&out, Tool{label = "Preview", act = "markdown_preview", enabled = true})
+	if file && e.tab_id != 0 && e.git.in_repo do append(&out, Tool{label = "Diff", act = "diff_head", enabled = true})
+	if file && core.md_is_markdown_path(e.path) do append(&out, Tool{label = preview ? "Source" : "Preview", act = "markdown_preview", enabled = true, on = preview, gap = preview})
 	if e.view == .File do append(&out, Tool{label = "Reveal", act = "reveal_file", enabled = true})
 	return out[:]
 }
 
 // The toolbar button under the pointer (ui_hit), as a Hit for hover and tooltips.
 editor_tool_hit :: proc() -> Hit {
-	e := tab_editor()
+	e := active_editor()
 	if e == nil do return nil
-	for _, i in editor_tools(e) do if clay.PointerOver(cid("ed_tool", u32(i))) do return Hit_Editor_Tool(i)
+	for _, i in editor_tools(e) do if clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do return Hit_Editor_Tool(i)
 	return nil
 }
 
 // A toolbar button's tooltip: the action table's label and shortcut where it
 // runs an action (hit_tip, ui_toolbar.odin).
 editor_tool_tip :: proc(i: int) -> (label, keys: string) {
-	e := tab_editor()
+	e := active_editor()
 	if e == nil do return "", ""
 	tools := editor_tools(e)
 	if i < 0 || i >= len(tools) do return "", ""
@@ -1264,27 +1311,28 @@ editor_tool_tip :: proc(i: int) -> (label, keys: string) {
 
 // Clay: the toolbar row (first of the editor's bars): button groups split by
 // a thin separator, then the file's path on the right. Groups that do not fit
-// the centre's width are left out from the end (their actions stay in the
+// the host's width are left out from the end (their actions stay in the
 // palette, the right-click menu and the shortcuts); the path is cut first.
 @(private = "file")
-toolbar_layout :: proc(e: ^Editor) {
+toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 	th := theme()
 	tools := editor_tools(e)
-	avail := pane_width() - px(2 * TERM_PAD)
+	avail := host_w - px(2 * TERM_PAD)
 	shown := len(tools)
 	for shown > 0 && toolbar_width(tools[:shown]) > avail do shown -= 1
 	for shown > 0 && shown < len(tools) && !tools[shown].gap do shown -= 1 // whole groups
-	path := core.fs_display(e.path)
-	path_room := avail - toolbar_width(tools[:shown]) - px(GAP_GROUP)
-	if clay.UI(cid("ed_tools"))({
-		clip = {horizontal = true}, // its pane's width at most (bar_w)
-		layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_TOOLBAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
+	show_path := e.tab_id != 0 // Atlas file header already displays the file path
+	path := show_path ? core.fs_display(e.path) : ""
+	path_room := show_path ? avail - toolbar_width(tools[:shown]) - px(GAP_GROUP) : 0
+	if clay.UI(ed_cid(e, "ed_tools"))({
+		clip = {horizontal = true}, // its host's width at most
+		layout = {sizing = {clay.SizingGrow({max = host_w}), clay.SizingFixed(px(EDITOR_TOOLBAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_app),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {
 		for t, i in tools[:shown] {
 			if t.gap && i > 0 do group_separator()
-			id := cid("ed_tool", u32(i))
+			id := ed_cid(e, "ed_tool", u32(i))
 			hovered := ui_hover == Hit(Hit_Editor_Tool(i)) && t.enabled
 			bg := t.on ? with_alpha(th.accent, 0.3) : (hovered ? mix(th.bg_app, th.text, TINT_BUTTON_HOVER) : core.Rgba{})
 			col := !t.enabled ? th.text_muted : (hovered || t.on ? th.text : th.text_secondary)
@@ -1297,7 +1345,7 @@ toolbar_layout :: proc(e: ^Editor) {
 			}
 		}
 		grow()
-		if path_room > px(SP_6) do clay.TextDynamic(clip(path, path_room), txt(th.text_muted))
+		if show_path && path_room > px(SP_6) do clay.TextDynamic(clip(path, path_room), txt(th.text_muted))
 	}
 }
 
@@ -1317,12 +1365,12 @@ toolbar_width :: proc(tools: []Tool) -> f32 {
 @(private = "file")
 toolbar_click :: proc(e: ^Editor) -> bool {
 	for t, i in editor_tools(e) {
-		if !clay.PointerOver(cid("ed_tool", u32(i))) do continue
+		if !clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do continue
 		if !t.enabled do return true
 		tip_dismiss()
 		if t.act != "" do action_run(t.act) // as from the palette (prepare included)
-		else if t.step != .None do editor_run_action(e.tab_id, t.step)
+		else if t.step != .None do editor_run_action_for(e, t.step)
 		return true
 	}
-	return clay.PointerOver(cid("ed_tools"))
+	return clay.PointerOver(ed_cid(e, "ed_tools"))
 }

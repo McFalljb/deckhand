@@ -879,7 +879,9 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.inbox_expanded, 2)
 	testing.expect_value(t, atlas_page.inbox_expanded_id, "p-2")
 
-	if aid := ap_read_cmd_id(&sock_core, `"proposal_approve"`); aid != "" {
+	aid := ap_read_cmd_id(&sock_core, `"proposal_approve"`)
+	testing.expect(t, aid != "", "proposal_approve sent to core")
+	if aid != "" {
 		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, aid))
 		client_io(50)
 		_ = atlas_page_tick()
@@ -918,13 +920,27 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	atlas_page_click({what = .File_Open_Project})
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "File_Open_Project must not block")
 	testing.expect(t, state.home_open, "Atlas stays open while Open_File is in flight")
-	if of_id := ap_read_cmd_id(&sock_core, `"open_file"`); of_id != "" {
+	of_id := ap_read_cmd_id(&sock_core, `"open_file"`)
+	testing.expect(t, of_id != "", "open_file sent to core")
+	if of_id != "" {
 		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot open"}}}}`, of_id))
 		client_io(50)
 		_ = atlas_page_tick()
 		testing.expect(t, state.home_open, "Atlas stays open on Open_File error")
 		testing.expect_value(t, toast.text, "cannot open")
 		testing.expect(t, toast.err, "Open_File error toast")
+	}
+	// Pending ok reply on routed Open_File still closes Atlas without false error toast.
+	toast_clear()
+	atlas_page_click({what = .File_Open_Project})
+	of_id2 := ap_read_cmd_id(&sock_core, `"open_file"`)
+	testing.expect(t, of_id2 != "", "second open_file sent to core")
+	if of_id2 != "" {
+		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"pending":true}}}}`, of_id2))
+		client_io(50)
+		_ = atlas_page_tick()
+		testing.expect(t, !toast.err && toast.text == "", "pending ok Open_File does not show error toast")
+		testing.expect(t, ap_has_cmd(&sock_core, `"set_home"`), "pending ok Open_File closes Atlas (set_home)")
 	}
 
 	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)
@@ -937,7 +953,9 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Job_Open, idx = 0})
 	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "Job_Open must not block")
 	testing.expect(t, state.home_open, "Atlas stays open while Job_Open is in flight")
-	if jo_id := ap_read_cmd_id(&sock_core, `"job_open"`); jo_id != "" {
+	jo_id := ap_read_cmd_id(&sock_core, `"job_open"`)
+	testing.expect(t, jo_id != "", "job_open sent to core")
+	if jo_id != "" {
 		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, jo_id))
 		client_io(50)
 		_ = atlas_page_tick()

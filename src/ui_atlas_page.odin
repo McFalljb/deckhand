@@ -2321,22 +2321,16 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 			toast_show(r.error != "" ? r.error : "Could not open file in project tab", err = true)
 			return false
 		}
-		if r.pending {
-			toast_show("Could not open file in project tab — background core reply did not finish", err = true)
-			return false
-		}
-		atlas_page_close()
+		// Open_File routes core -> window over WINDOW_REPLY_WAIT, so {ok=true, pending=true}
+		// means accepted and completing in the window; close Atlas if it is still shown.
+		if atlas_page_shown() do atlas_page_close()
 		return true
 	case .Job_Open:
 		if !r.ok {
 			toast_show(r.error != "" ? r.error : "Could not open job note", err = true)
 			return false
 		}
-		if r.pending {
-			toast_show("Could not open job note — background core reply did not finish", err = true)
-			return false
-		}
-		atlas_page_close()
+		if atlas_page_shown() do atlas_page_close()
 		return true
 	}
 	return false

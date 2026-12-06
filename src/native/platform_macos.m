@@ -579,11 +579,13 @@ static NSString* const DH_NOTE_ACTION_REPLY    = @"deckhand.action.reply";
 typedef struct {
     uint64_t session_id;
     uint64_t tab_id;
+    uint64_t action_item_rev;
     char     kind[32];
     char     action_item_id[64];
     char     job_id[256];
     char     action[32];      // "default", "open", "reply"
     char     user_text[4097]; // UTF-8, NUL-terminated (ACTION_ITEM_ANSWER_TEXT_MAX = 4096)
+    uint8_t  reply_truncated; // 1 if user_text exceeded ACTION_ITEM_ANSWER_TEXT_MAX bytes
 } dh_note_response;
 
 #define DH_NOTE_QUEUE_CAP 32
@@ -593,20 +595,24 @@ static int              note_q_head;
 static int              note_q_count;
 static void (*note_wake_cb)(void);
 
-static void copy_utf8_trunc(char* dst, size_t cap, NSString* s) {
-    if (!dst || cap == 0) return;
+// Copies s into dst (NUL-terminated, never splitting a UTF-8 codepoint). Returns YES if truncated.
+static BOOL copy_utf8_trunc(char* dst, size_t cap, NSString* s) {
+    if (!dst || cap == 0) return NO;
     dst[0] = '\0';
-    if (!s || s.length == 0) return;
+    if (!s || s.length == 0) return NO;
     const char* u = s.UTF8String;
-    if (!u) return;
+    if (!u) return NO;
     size_t n = strlen(u);
+    BOOL truncated = NO;
     if (n >= cap) {
+        truncated = YES;
         n = cap - 1;
         // Back up past UTF-8 continuation bytes so we never split a codepoint.
         while (n > 0 && ((unsigned char)u[n] & 0xC0) == 0x80) n--;
     }
     memcpy(dst, u, n);
     dst[n] = '\0';
+    return truncated;
 }
 
 @interface DHNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -636,6 +642,8 @@ didReceiveNotificationResponse:(UNNotificationResponse*)response
     if ([sid isKindOfClass:[NSNumber class]]) ev.session_id = [sid unsignedLongLongValue];
     id tid = info[@"tab_id"];
     if ([tid isKindOfClass:[NSNumber class]]) ev.tab_id = [tid unsignedLongLongValue];
+    id rev = info[@"action_item_rev"];
+    if ([rev isKindOfClass:[NSNumber class]]) ev.action_item_rev = [rev unsignedLongLongValue];
     if ([info[@"kind"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.kind, sizeof(ev.kind), info[@"kind"]);
     if ([info[@"action_item_id"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.action_item_id, sizeof(ev.action_item_id), info[@"action_item_id"]);
     if ([info[@"job_id"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.job_id, sizeof(ev.job_id), info[@"job_id"]);
@@ -644,7 +652,7 @@ didReceiveNotificationResponse:(UNNotificationResponse*)response
     if ([actionId isEqualToString:DH_NOTE_ACTION_REPLY] && [response isKindOfClass:[UNTextInputNotificationResponse class]]) {
         copy_utf8_trunc(ev.action, sizeof(ev.action), @"reply");
         NSString* text = [(UNTextInputNotificationResponse*)response userText];
-        copy_utf8_trunc(ev.user_text, sizeof(ev.user_text), text);
+        ev.reply_truncated = copy_utf8_trunc(ev.user_text, sizeof(ev.user_text), text) ? 1 : 0;
     } else if ([actionId isEqualToString:DH_NOTE_ACTION_OPEN]) {
         copy_utf8_trunc(ev.action, sizeof(ev.action), @"open");
         activate = YES;
@@ -713,7 +721,8 @@ static void note_ensure_center(void) {
 }
 
 // Registers the notification center delegate, interactive categories, and main-loop wake callback
-// at startup (does not prompt for notification authorization until a notification is actually sent).
+// before applicationDidFinishLaunching completes (does not prompt for notification authorization
+// until a notification is actually sent).
 void dh_mac_notify_init(void (*wake)(void)) {
     os_unfair_lock_lock(&note_lock);
     note_wake_cb = wake;
@@ -746,6 +755,7 @@ void dh_mac_notify_rich(
     uint64_t tab_id,
     const char* kind,
     const char* action_item_id,
+    uint64_t action_item_rev,
     const char* job_id
 ) {
     NSString* t = [NSString stringWithUTF8String:(title ? title : "")] ?: @"";
@@ -766,7 +776,7 @@ void dh_mac_notify_rich(
     content.title = t;
     content.body = b;
 
-    BOOL has_action_item = (action_item_id && action_item_id[0] != '\0');
+    BOOL has_action_item = (action_item_id && action_item_id[0] != '\0' && action_item_rev > 0);
     BOOL is_job = (job_id && job_id[0] != '\0') || (kind && strcmp(kind, "job") == 0);
     BOOL is_atlas = (kind && strcmp(kind, "atlas") == 0);
 
@@ -793,7 +803,10 @@ void dh_mac_notify_rich(
     if (session_id != 0) info[@"session_id"] = @(session_id);
     if (tab_id != 0) info[@"tab_id"] = @(tab_id);
     if (kind && kind[0]) info[@"kind"] = [NSString stringWithUTF8String:kind] ?: @"";
-    if (has_action_item) info[@"action_item_id"] = [NSString stringWithUTF8String:action_item_id] ?: @"";
+    if (has_action_item) {
+        info[@"action_item_id"] = [NSString stringWithUTF8String:action_item_id] ?: @"";
+        info[@"action_item_rev"] = @(action_item_rev);
+    }
     if (job_id && job_id[0]) info[@"job_id"] = [NSString stringWithUTF8String:job_id] ?: @"";
     if (info.count > 0) content.userInfo = info;
 
@@ -803,7 +816,7 @@ void dh_mac_notify_rich(
 
 // Backward-compatible wrapper without metadata.
 void dh_mac_notify(const char* title, const char* body, int front) {
-    dh_mac_notify_rich(title, body, front, 0, 0, "", "", "");
+    dh_mac_notify_rich(title, body, front, 0, 0, "", "", 0, "");
 }
 
 // ---- quiet test mode (DECKHAND_SCRIPT, unless DECKHAND_QUIET=0) ----

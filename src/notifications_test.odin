@@ -14,6 +14,7 @@ import "core"
 notif_test_reset :: proc() {
 	context.allocator = runtime.heap_allocator()
 	if action_item_open() do action_item_close(save_draft = false)
+	notification_replies_reset()
 	core.inbox_drain()
 	state^ = core.State {
 		layout = {
@@ -137,11 +138,14 @@ notification_click_job_opens_jobs_view :: proc(t: ^testing.T) {
 
 @(private = "file")
 notif_bridge_calls: [dynamic]string
+@(private = "file")
+notif_bridge_last_rid: u64
 
 @(private = "file")
 notif_bridge_clear :: proc() {
 	for s in notif_bridge_calls do delete(s)
 	clear(&notif_bridge_calls)
+	notif_bridge_last_rid = 0
 }
 
 @(test)
@@ -151,6 +155,7 @@ notification_reply_answers_open_action_item :: proc(t: ^testing.T) {
 	notif_bridge_clear()
 	old_send := core.action_item_bridge_send
 	core.action_item_bridge_send = proc(tab_id: u64, request_id: u64, payload: string) -> bool {
+		notif_bridge_last_rid = request_id
 		append(&notif_bridge_calls, fmt.aprintf("%d|%s", tab_id, payload))
 		return true
 	}
@@ -172,12 +177,13 @@ notification_reply_answers_open_action_item :: proc(t: ^testing.T) {
 	})
 
 	ok := notification_response_handle(Notification_Response{
-		session_id     = 30,
-		tab_id         = 300,
-		kind           = "waiting",
-		action_item_id = "q1",
-		action         = .Reply,
-		user_text      = "Go ahead and deploy",
+		session_id      = 30,
+		tab_id          = 300,
+		action_item_rev = 3,
+		kind            = "waiting",
+		action_item_id  = "q1",
+		action          = .Reply,
+		user_text       = "Go ahead and deploy",
 	})
 	testing.expect(t, ok, "inline reply submitted")
 	testing.expect_value(t, len(notif_bridge_calls), 1)
@@ -193,15 +199,211 @@ notification_reply_answers_open_action_item :: proc(t: ^testing.T) {
 	// Fallback resolution via session_id when tab_id == 0
 	notif_bridge_clear()
 	ok2 := notification_response_handle(Notification_Response{
-		session_id     = 30,
-		tab_id         = 0,
-		kind           = "waiting",
-		action_item_id = "q1",
-		action         = .Reply,
-		user_text      = "Second reply",
+		session_id      = 30,
+		tab_id          = 0,
+		action_item_rev = 3,
+		kind            = "waiting",
+		action_item_id  = "q1",
+		action          = .Reply,
+		user_text       = "Second reply",
 	})
 	testing.expect(t, ok2, "fallback via session_id succeeded")
 	testing.expect_value(t, len(notif_bridge_calls), 1)
+}
+
+// Regression test: replying from an old notification banner (rev 1) after the agent updated the
+// action item in place (rev 2) MUST be refused instead of answering rev 2.
+@(test)
+notification_reply_refuses_stale_or_missing_rev :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	notif_test_reset()
+	notif_bridge_clear()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = proc(tab_id: u64, request_id: u64, payload: string) -> bool {
+		append(&notif_bridge_calls, strings.clone(payload))
+		return true
+	}
+	defer {
+		core.action_item_bridge_send = old_send
+		notif_bridge_clear()
+		notif_test_reset()
+	}
+
+	notif_make_session(31, 310)
+	tab := &core.find_session(31).tabs[0]
+	append(&tab.action_items, core.Action_Item{
+		id              = strings.clone("q-rev"),
+		rev             = 2,
+		title           = strings.clone("Updated question"),
+		mode            = .Open,
+		allow_free_text = true,
+		status          = .Open,
+	})
+
+	// Banner carried rev = 1, item is now rev = 2 -> refused with error toast
+	ok_stale := notification_response_handle(Notification_Response{
+		session_id      = 31,
+		tab_id          = 310,
+		action_item_rev = 1,
+		kind            = "waiting",
+		action_item_id  = "q-rev",
+		action          = .Reply,
+		user_text       = "Old answer",
+	})
+	testing.expect(t, !ok_stale, "stale revision banner refused")
+	testing.expect_value(t, len(notif_bridge_calls), 0)
+	testing.expect(t, toast.err, "error toast shown for stale revision")
+	testing.expect(t, strings.contains(toast.text, "changed this question"), toast.text)
+
+	// Missing revision (0) -> refused with error toast
+	toast = {}
+	ok_zero := notification_response_handle(Notification_Response{
+		session_id      = 31,
+		tab_id          = 310,
+		action_item_rev = 0,
+		kind            = "waiting",
+		action_item_id  = "q-rev",
+		action          = .Reply,
+		user_text       = "No rev answer",
+	})
+	testing.expect(t, !ok_zero, "missing revision refused")
+	testing.expect_value(t, len(notif_bridge_calls), 0)
+	testing.expect(t, toast.err, "error toast shown for missing revision")
+}
+
+// Regression test: pending Action_Item_Answer does not falsely toast "Reply sent" before bridge
+// confirmation, and late bridge rejection surfaces an error toast via Finished_Event.
+@(test)
+notification_reply_tracks_pending_and_surfaces_late_failure :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	notif_test_reset()
+	notif_bridge_clear()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = proc(tab_id: u64, request_id: u64, payload: string) -> bool {
+		notif_bridge_last_rid = request_id
+		append(&notif_bridge_calls, strings.clone(payload))
+		return true
+	}
+	defer {
+		core.action_item_bridge_send = old_send
+		notif_bridge_clear()
+		notif_test_reset()
+	}
+
+	notif_make_session(32, 320)
+	tab := &core.find_session(32).tabs[0]
+	append(&tab.action_items, core.Action_Item{
+		id              = strings.clone("q-pend"),
+		rev             = 1,
+		title           = strings.clone("Pending question"),
+		mode            = .Open,
+		allow_free_text = true,
+		status          = .Open,
+	})
+
+	ok := notification_response_handle(Notification_Response{
+		session_id      = 32,
+		tab_id          = 320,
+		action_item_rev = 1,
+		kind            = "waiting",
+		action_item_id  = "q-pend",
+		action          = .Reply,
+		user_text       = "Ship it",
+	})
+	testing.expect(t, ok, "pending reply accepted")
+	testing.expect(t, notif_bridge_last_rid != 0, "request_id recorded")
+	testing.expect_value(t, toast.text, "") // must NOT falsely claim "Reply sent" while pending
+
+	// Late rejection arrives from bridge
+	notification_on_event(core.Finished_Event{
+		request_id = notif_bridge_last_rid,
+		result     = {ok = false, error = "The agent withdrew this question"},
+	})
+	testing.expect(t, notification_responses_tick(), "tick settled late failure")
+	testing.expect(t, toast.err, "late failure surfaced as error toast")
+	testing.expect(t, strings.contains(toast.text, "Action item reply failed"), toast.text)
+	testing.expect(t, strings.contains(toast.text, "withdrew this question"), toast.text)
+
+	// Second pending reply succeeds late -> shows "Reply sent"
+	toast = {}
+	ok2 := notification_response_handle(Notification_Response{
+		session_id      = 32,
+		tab_id          = 320,
+		action_item_rev = 1,
+		kind            = "waiting",
+		action_item_id  = "q-pend",
+		action          = .Reply,
+		user_text       = "Retry",
+	})
+	testing.expect(t, ok2, "second pending reply accepted")
+	testing.expect_value(t, toast.text, "")
+	notification_on_event(core.Finished_Event{
+		request_id = notif_bridge_last_rid,
+		result     = {ok = true},
+	})
+	testing.expect(t, notification_responses_tick(), "tick settled late success")
+	testing.expect(t, !toast.err, "success toast is non-error")
+	testing.expect_value(t, toast.text, "Reply sent")
+}
+
+// Regression test: replies exceeding 4096 bytes (marked reply_truncated by native bridge or raw len)
+// are refused with an error toast instead of silently sending a truncated answer.
+@(test)
+notification_reply_refuses_truncated_text :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	notif_test_reset()
+	notif_bridge_clear()
+	old_send := core.action_item_bridge_send
+	core.action_item_bridge_send = proc(tab_id: u64, request_id: u64, payload: string) -> bool {
+		append(&notif_bridge_calls, strings.clone(payload))
+		return true
+	}
+	defer {
+		core.action_item_bridge_send = old_send
+		notif_bridge_clear()
+		notif_test_reset()
+	}
+
+	notif_make_session(33, 330)
+	tab := &core.find_session(33).tabs[0]
+	append(&tab.action_items, core.Action_Item{
+		id              = strings.clone("q-trunc"),
+		rev             = 1,
+		title           = strings.clone("Long question"),
+		mode            = .Open,
+		allow_free_text = true,
+		status          = .Open,
+	})
+
+	ok1 := notification_response_handle(Notification_Response{
+		session_id      = 33,
+		tab_id          = 330,
+		action_item_rev = 1,
+		kind            = "waiting",
+		action_item_id  = "q-trunc",
+		action          = .Reply,
+		user_text       = "partial reply",
+		reply_truncated = true,
+	})
+	testing.expect(t, !ok1, "reply_truncated flag refused")
+	testing.expect_value(t, len(notif_bridge_calls), 0)
+	testing.expect(t, toast.err, "error toast shown for truncated reply")
+	testing.expect(t, strings.contains(toast.text, "too long"), toast.text)
+
+	toast = {}
+	too_long := strings.repeat("a", core.ACTION_ITEM_ANSWER_TEXT_MAX + 1, context.temp_allocator)
+	ok2 := notification_response_handle(Notification_Response{
+		session_id      = 33,
+		tab_id          = 330,
+		action_item_rev = 1,
+		kind            = "waiting",
+		action_item_id  = "q-trunc",
+		action          = .Reply,
+		user_text       = too_long,
+	})
+	testing.expect(t, !ok2, "over-limit user_text refused")
+	testing.expect_value(t, len(notif_bridge_calls), 0)
+	testing.expect(t, toast.err, "error toast shown for over-limit reply")
 }
 
 @(test)
@@ -256,19 +458,19 @@ notification_ignores_stale_and_invalid_responses :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, u64(40))
 
 	// Already answered item
-	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "answered", action = .Reply, user_text = "late"}), "answered item ignored")
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "answered", action_item_rev = 1, action = .Reply, user_text = "late"}), "answered item ignored")
 
 	// Withdrawn/non-existent item
-	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "withdrawn", action = .Reply, user_text = "late"}), "missing item ignored")
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "withdrawn", action_item_rev = 1, action = .Reply, user_text = "late"}), "missing item ignored")
 
 	// Strict single-choice item (disallows free text)
-	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "strict", action = .Reply, user_text = "free text"}), "strict choice ignored")
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "strict", action_item_rev = 1, action = .Reply, user_text = "free text"}), "strict choice ignored")
 
 	// Whitespace-only reply
-	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "strict", action = .Reply, user_text = "  \n\t "}), "empty reply ignored")
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 40, tab_id = 400, action_item_id = "strict", action_item_rev = 1, action = .Reply, user_text = "  \n\t "}), "empty reply ignored")
 
 	// Remote machine session action item
-	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 50, tab_id = 500, action_item_id = "remote-q", action = .Reply, user_text = "hi"}), "remote item ignored")
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 50, tab_id = 500, action_item_id = "remote-q", action_item_rev = 1, action = .Reply, user_text = "hi"}), "remote item ignored")
 
 	testing.expect_value(t, len(notif_bridge_calls), 0)
 }

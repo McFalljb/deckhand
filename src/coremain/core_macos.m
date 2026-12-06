@@ -31,8 +31,26 @@ int dh_core_trash(const char *path, char *where, int where_len) {
     }
 }
 
+static BOOL core_launch_bundle_id(NSString *bundleId) {
+    @try {
+        NSTask *task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        task.arguments = @[@"-b", bundleId];
+        task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+        task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        task.standardError = [NSFileHandle fileHandleWithNullDevice];
+        if (![task launchAndReturnError:nil]) return NO;
+        [task waitUntilExit];
+        return task.terminationStatus == 0;
+    } @catch (NSException *ex) {
+        (void)ex;
+        return NO;
+    }
+}
+
 // When no GUI window is attached and the user clicks a banner posted by Deckhand Core,
 // bring up Deckhand.app so they land right in their workspace.
+// Deckhand's shipped bundle ID is dev.pi-desk.app (scripts/bundle-app.sh), with dev.deckhand.app as fallback.
 @interface DHCoreNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 @implementation DHCoreNoteDelegate
@@ -47,34 +65,45 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))completionHandler {
     NSString *actionId = response.actionIdentifier ?: @"";
     if (![actionId isEqualToString:UNNotificationDismissActionIdentifier]) {
-        @try {
-            NSTask *task = [[NSTask alloc] init];
-            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
-            task.arguments = @[@"-b", @"dev.deckhand.app"];
-            task.standardInput = [NSFileHandle fileHandleWithNullDevice];
-            task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
-            task.standardError = [NSFileHandle fileHandleWithNullDevice];
-            [task launchAndReturnError:nil];
-        } @catch (NSException *ex) {
-            (void)ex;
-        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            if (!core_launch_bundle_id(@"dev.pi-desk.app")) {
+                core_launch_bundle_id(@"dev.deckhand.app");
+            }
+        });
     }
     if (completionHandler) completionHandler();
 }
 @end
+
+static void core_note_ensure_delegate(void) {
+    if (NSBundle.mainBundle.bundleIdentifier == nil) return;
+    static BOOL installed;
+    static DHCoreNoteDelegate *delegate;
+    if (installed) return;
+    installed = YES;
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    delegate = [DHCoreNoteDelegate new]; // center keeps it weakly
+    center.delegate = delegate;
+}
+
+// Installs Deckhand Core's UNUserNotificationCenterDelegate at startup (without prompting
+// for notification authorization until a banner is actually posted).
+void dh_core_notify_init(void) {
+    @autoreleasepool {
+        core_note_ensure_delegate();
+    }
+}
 
 // A banner from Deckhand Core (no window attached) with thread grouping and metadata,
 // asking for permission once. 0: not shown (a bare binary has no bundle to post as).
 int dh_core_notify_rich(const char *title, const char *body, uint64_t session_id, uint64_t tab_id, const char *kind, const char *job_id) {
     @autoreleasepool {
         if (NSBundle.mainBundle.bundleIdentifier == nil) return 0;
+        core_note_ensure_delegate();
         UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
         static BOOL asked;
-        static DHCoreNoteDelegate *delegate;
         if (!asked) {
             asked = YES;
-            delegate = [DHCoreNoteDelegate new]; // center keeps it weakly
-            center.delegate = delegate;
             [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                                   completionHandler:^(BOOL granted, NSError *error) {}];
         }

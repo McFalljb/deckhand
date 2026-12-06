@@ -15,12 +15,13 @@ import "core:time"
 // Rich metadata attached to an OS notification (notify.odin, window_hooks.odin).
 // Kept grow-only (optional fields on Window_Request .Notify).
 Notify_Meta :: struct {
-	front:          bool, // shown also while Deckhand is in front (macOS: always)
-	session_id:     u64, // originating open session (0 if non-session)
-	tab_id:         u64, // originating tab (0 if unspecified)
-	kind:           string, // "waiting", "finished", "error", "exited", "job", "atlas", "info"
-	action_item_id: string, // non-empty only when the waiting tab has one open action item accepting free text
-	job_id:         string, // originating job id ("" if not a job notice)
+	front:           bool, // shown also while Deckhand is in front (macOS: always)
+	session_id:      u64, // originating open session (0 if non-session)
+	tab_id:          u64, // originating tab (0 if unspecified)
+	kind:            string, // "waiting", "finished", "error", "exited", "job", "atlas", "info"
+	action_item_id:  string, // non-empty only when the waiting tab has one open action item accepting free text
+	action_item_rev: u64, // exact revision of action_item_id when the notification was raised (0 if none)
+	job_id:          string, // originating job id ("" if not a job notice)
 }
 
 Platform :: struct {

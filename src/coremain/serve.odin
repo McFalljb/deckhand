@@ -208,6 +208,7 @@ serve_platform :: proc() -> bool {
 	loop.wake_r, loop.wake_w = fds[0], fds[1]
 	loop.later = make([dynamic]proc(), runtime.heap_allocator())
 	core.output_wake_on = true
+	if !core.autotest_active do dh_core_notify_init()
 	core.platform = {
 		quit = proc() {
 			core.app_quitting = true

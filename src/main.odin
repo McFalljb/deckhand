@@ -110,7 +110,6 @@ init :: proc "c" () {
 		platform_watch_appearance()
 		finder_drag_watch() // a Finder drag hovering the Files tree (files_drops_darwin.odin)
 		autotest_init()
-		if !core.autotest_active do platform_notify_init()
 	}
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
@@ -234,7 +233,6 @@ init_separate :: proc(note := "") -> bool {
 	platform_watch_appearance()
 	finder_drag_watch() // a Finder drag hovering the Files tree (files_drops_darwin.odin)
 	autotest_init()
-	if !core.autotest_active do platform_notify_init()
 	script_drain = client_drain // the script's commands go over core.sock
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
@@ -375,7 +373,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -533,6 +531,7 @@ frame :: proc "c" () {
 	} else do core.core_tick() // inbox, the test step, terminals, persistence, jobs, Claude (core_loop.odin)
 	client_after_tick() // what the tick changed, into the window's replica (client.odin)
 	if notification_responses_drain() do app.redraw = true // interactive macOS notifications (notifications.odin)
+	if notification_responses_tick() do app.redraw = true // pending inline reply completions (notifications.odin)
 	closed_tabs_settle() // the user's closes that went through (closed_tabs.odin)
 	term_views_tick() // hidden tabs' terminal copies detach; a snapshot's history (term_view_stream.odin)
 	peek_tick() // a peek whose tab, session or machine went closes (ui_peek.odin)
@@ -1771,6 +1770,8 @@ main :: proc() {
 		}
 	}
 	platform_display_hook() // sokol's display link: the window's screen's rate (platform_macos.m)
+	// Install UNUserNotificationCenterDelegate before sapp.run (before applicationDidFinishLaunching completes).
+	if core.hook_env(.Script) == "" do platform_notify_init()
 	sapp.run({
 		init_cb = init,
 		frame_cb = frame,

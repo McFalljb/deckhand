@@ -339,10 +339,11 @@ window_notify_meta_round_trip :: proc(t: ^testing.T) {
 	defer core_detach_window()
 
 	window_notify("proj · sess", "Waiting for you: Deploy?", front = true, meta = {
-		session_id     = 42,
-		tab_id         = 99,
-		kind           = "waiting",
-		action_item_id = "ai-1",
+		session_id      = 42,
+		tab_id          = 99,
+		kind            = "waiting",
+		action_item_id  = "ai-1",
+		action_item_rev = 7,
 	})
 	testing.expect_value(t, fw.last.op, Window_Op.Notify)
 	testing.expect_value(t, fw.last.text, "proj · sess")
@@ -353,6 +354,7 @@ window_notify_meta_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, fw.last.notify_meta.tab_id, u64(99))
 	testing.expect_value(t, fw.last.notify_meta.kind, "waiting")
 	testing.expect_value(t, fw.last.notify_meta.action_item_id, "ai-1")
+	testing.expect_value(t, fw.last.notify_meta.action_item_rev, u64(7))
 
 	window_notify("Nightly", "Job needs you", meta = {kind = "job", job_id = "nightly-1"})
 	testing.expect_value(t, fw.last.op, Window_Op.Notify)
@@ -369,5 +371,6 @@ window_notify_meta_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, q.message, "Body")
 	testing.expect_value(t, q.count, 1)
 	testing.expect_value(t, q.notify_meta.session_id, u64(0))
+	testing.expect_value(t, q.notify_meta.action_item_rev, u64(0))
 	testing.expect_value(t, q.notify_meta.kind, "")
 }

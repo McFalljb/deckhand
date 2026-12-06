@@ -797,6 +797,7 @@ bell_rich_notify_meta :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.meta.tab_id, n_tab(b))
 		testing.expect_value(t, r.meta.kind, "waiting")
 		testing.expect_value(t, r.meta.action_item_id, "")
+		testing.expect_value(t, r.meta.action_item_rev, u64(0))
 		testing.expect_value(t, r.meta.job_id, "")
 		testing.expect_value(t, r.meta.front, false)
 	}
@@ -815,6 +816,7 @@ bell_rich_notify_meta :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.meta.tab_id, tb.id)
 		testing.expect_value(t, r.meta.kind, "waiting")
 		testing.expect_value(t, r.meta.action_item_id, "ai-open")
+		testing.expect_value(t, r.meta.action_item_rev, u64(1))
 		testing.expect(t, strings.contains(r.body, "Deploy to prod?"), r.body)
 	}
 
@@ -841,6 +843,7 @@ bell_rich_notify_meta :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(n_rich), 1)
 	if len(n_rich) == 1 {
 		testing.expect_value(t, n_rich[0].meta.action_item_id, "ai-single-ft")
+		testing.expect_value(t, n_rich[0].meta.action_item_rev, u64(2))
 	}
 
 	// 5. Two open action items -> ambiguous, action_item_id stays empty
@@ -909,6 +912,7 @@ bell_rich_notify_meta :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.meta.tab_id, u64(0))
 		testing.expect_value(t, r.meta.kind, "info")
 		testing.expect_value(t, r.meta.action_item_id, "")
+		testing.expect_value(t, r.meta.action_item_rev, u64(0))
 		testing.expect_value(t, r.meta.job_id, "")
 	}
 }

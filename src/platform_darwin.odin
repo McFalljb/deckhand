@@ -64,6 +64,7 @@ on_wake :: proc "c" (ctx: rawptr) {
 		if notification_responses_drain() {
 			client_drain()
 		}
+		if notification_responses_tick() do app.redraw = true
 	}
 }
 
@@ -166,13 +167,15 @@ foreign import pdplatform {
 
 @(private = "file")
 Mac_Note_Response :: struct {
-	session_id:     u64,
-	tab_id:         u64,
-	kind:           [32]u8,
-	action_item_id: [64]u8,
-	job_id:         [256]u8,
-	action:         [32]u8,
-	user_text:      [4097]u8,
+	session_id:      u64,
+	tab_id:          u64,
+	action_item_rev: u64,
+	kind:            [32]u8,
+	action_item_id:  [64]u8,
+	job_id:          [256]u8,
+	action:          [32]u8,
+	user_text:       [4097]u8,
+	reply_truncated: u8,
 }
 
 @(private = "file")
@@ -207,7 +210,7 @@ foreign pdplatform {
 	dh_mac_test_ime :: proc(kind: c.int, text: cstring, key_code: c.int, alt: c.int, ops: cstring) ---
 	dh_mac_notify :: proc(title, body: cstring, front: c.int) ---
 	dh_mac_notify_init :: proc(wake: proc "c" ()) ---
-	dh_mac_notify_rich :: proc(title, body: cstring, front: c.int, session_id, tab_id: u64, kind, action_item_id, job_id: cstring) ---
+	dh_mac_notify_rich :: proc(title, body: cstring, front: c.int, session_id, tab_id: u64, kind, action_item_id: cstring, action_item_rev: u64, job_id: cstring) ---
 	dh_mac_notify_poll :: proc(out: ^Mac_Note_Response) -> c.int ---
 	dh_mac_quiet :: proc() ---
 	dh_mac_alert :: proc(title, text, button: cstring) ---
@@ -295,6 +298,7 @@ platform_notify_rich :: proc(title, body: string, meta: core.Notify_Meta) {
 		meta.tab_id,
 		strings.clone_to_cstring(meta.kind, t),
 		strings.clone_to_cstring(meta.action_item_id, t),
+		meta.action_item_rev,
 		strings.clone_to_cstring(meta.job_id, t),
 	)
 }
@@ -324,13 +328,15 @@ platform_notify_poll :: proc() -> (resp: Notification_Response, ok: bool) {
 	case "reply": act = .Reply
 	}
 	return Notification_Response {
-		session_id     = raw.session_id,
-		tab_id         = raw.tab_id,
-		kind           = c_buf_str(raw.kind[:]),
-		action_item_id = c_buf_str(raw.action_item_id[:]),
-		job_id         = c_buf_str(raw.job_id[:]),
-		action         = act,
-		user_text      = c_buf_str(raw.user_text[:]),
+		session_id      = raw.session_id,
+		tab_id          = raw.tab_id,
+		action_item_rev = raw.action_item_rev,
+		kind            = c_buf_str(raw.kind[:]),
+		action_item_id  = c_buf_str(raw.action_item_id[:]),
+		job_id          = c_buf_str(raw.job_id[:]),
+		action          = act,
+		user_text       = c_buf_str(raw.user_text[:]),
+		reply_truncated = raw.reply_truncated != 0,
 	}, true
 }
 

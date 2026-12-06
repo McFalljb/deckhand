@@ -615,6 +615,7 @@ notice_notify_meta :: proc(n: Notice, front: bool) -> (meta: Notify_Meta, item_t
 				}
 				if open_n == 1 && sole != nil && (sole.mode == .Open || sole.allow_free_text) {
 					meta.action_item_id = sole.id
+					meta.action_item_rev = sole.rev > 0 ? sole.rev : 1
 					item_title = sole.title
 				}
 			}
@@ -647,6 +648,7 @@ notify_os :: proc(n: Notice, ch: Notice_Channels) {
 			title := n.place != "" ? fmt.tprintf("%s · %s", n.place, n.title) : n.title
 			meta, _ := notice_notify_meta(n, ch.front)
 			meta.action_item_id = "" // mod notices never bind to pi action items
+			meta.action_item_rev = 0
 			platform_send_notify(title, notice_label(n), meta)
 			ns.os_sent += 1
 		}

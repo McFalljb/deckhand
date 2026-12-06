@@ -1070,6 +1070,7 @@ atlas_file_close_all :: proc() {
 atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	settings_page_off()
 	usage_page_off()
+	project_search_off()
 	deck.on = false
 	atlas_page.tab = tab
 	atlas_page.active_file = -1

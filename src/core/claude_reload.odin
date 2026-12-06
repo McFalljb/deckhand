@@ -210,7 +210,6 @@ claude_config_dirs :: proc() -> []string {
 
 // Whether p (under the config folder c) is the user's config: a CONFIG_FILES file at its top,
 // or anything in a CLAUDE_CONFIG_FOLDERS folder.
-@(private = "file")
 claude_config_entry :: proc(p, c: string) -> bool {
 	first, _, rest := strings.partition(p[len(c) + 1:], "/")
 	for f in CLAUDE_CONFIG_FOLDERS do if first == f do return true
@@ -223,6 +222,16 @@ claude_config_entry :: proc(p, c: string) -> bool {
 user_home :: proc(d: string) -> bool {
 	parent := filepath.dir(d)
 	return parent == "/Users" || parent == "/home" || d == "/root" || d == "/var/root"
+}
+
+// Uncached stat-only check whether folder d directly holds Claude's sign-in or account file.
+// Thread-safe: touches no globals.
+claude_dir_marked :: proc(d: string) -> bool {
+	if d == "" do return false
+	for f in ([2]string{".credentials.json", ".claude.json"}) {
+		if k, _ := path_stat(strings.concatenate({d, "/", f}, context.temp_allocator)); k == .File do return true
+	}
+	return false
 }
 
 // Whether folder d directly holds Claude's sign-in or account file (stat only, never read);
@@ -239,10 +248,7 @@ claude_marked :: proc(d: string) -> bool {
 		marks_at = time.tick_now()
 	}
 	if v, ok := marks[d]; ok do return v
-	v := false
-	for f in ([2]string{".credentials.json", ".claude.json"}) {
-		if k, _ := path_stat(strings.concatenate({d, "/", f}, context.temp_allocator)); k == .File do v = true
-	}
+	v := claude_dir_marked(d)
 	if marks == nil do marks = make(map[string]bool, runtime.heap_allocator())
 	if len(marks) < 4096 do marks[strings.clone(d, runtime.heap_allocator())] = v
 	return v

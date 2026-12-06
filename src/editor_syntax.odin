@@ -86,12 +86,17 @@ foreign tslib {
 	ts_tree_delete :: proc(t: TS_Tree) ---
 	ts_tree_edit :: proc(t: TS_Tree, edit: ^TS_Input_Edit) ---
 	ts_tree_root_node :: proc(t: TS_Tree) -> TS_Node ---
+	ts_node_type :: proc(n: TS_Node) -> cstring ---
+	ts_node_is_null :: proc(n: TS_Node) -> bool ---
 	ts_node_start_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_end_byte :: proc(n: TS_Node) -> u32 ---
+	ts_node_start_point :: proc(n: TS_Node) -> TS_Point ---
 	ts_node_has_error :: proc(n: TS_Node) -> bool ---
-	ts_node_type :: proc(n: TS_Node) -> cstring ---
+	ts_node_child_count :: proc(n: TS_Node) -> u32 ---
+	ts_node_child :: proc(n: TS_Node, index: u32) -> TS_Node ---
 	ts_node_named_child_count :: proc(n: TS_Node) -> u32 ---
 	ts_node_named_child :: proc(n: TS_Node, index: u32) -> TS_Node ---
+	ts_node_child_by_field_name :: proc(n: TS_Node, name: [^]u8, name_length: u32) -> TS_Node ---
 	ts_query_new :: proc(l: TS_Language, source: [^]u8, len: u32, error_offset: ^u32, error_type: ^c.int) -> TS_Query ---
 	ts_query_delete :: proc(q: TS_Query) ---
 	ts_query_pattern_count :: proc(q: TS_Query) -> u32 ---
@@ -342,11 +347,12 @@ syntax_token_for :: proc(name: string) -> Syntax_Token {
 // ---- per editor ----
 
 Syntax :: struct {
-	lang:   ^Language,
-	parser: TS_Parser,
-	tree:   TS_Tree,
-	stale:  bool, // edited since the last parse
-	gen:    u64, // bumped by every parse and edit
+	lang:      ^Language,
+	parser:    TS_Parser,
+	tree:      TS_Tree,
+	stale:     bool, // edited since the last parse
+	timed_out: bool, // last parse exceeded syntax_budget: stay plain text / skip symbol reparse
+	gen:       u64, // bumped by every parse and edit
 	// A reparse costs about 0.25 µs per top-level item (tree-sitter walks the
 	// root's children), so a file with ~100k of them takes ~25 ms. When the
 	// last parse was that slow, typing does not wait for it: the edited old
@@ -435,6 +441,7 @@ syntax_reparse :: proc(sx: ^Syntax, b: ^Text_Buffer) {
 	t := ts_parser_parse_with_options(sx.parser, sx.tree, input, opts)
 	if t == nil {
 		syntax_close(sx) // over budget: plain text from now on
+		sx.timed_out = true
 		return
 	}
 	sx.parse_cost = time.tick_since(t0)

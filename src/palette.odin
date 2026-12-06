@@ -33,6 +33,7 @@ Palette_Kind :: enum {
 	Flags, // "… with flags…": the flags of one start (ui_flags.odin)
 	Mod_Action, // registered Lua mod action (mod_host.odin; dispatches mod.action only)
 	Problem, // "Investigate a problem…": an open Atlas problem (palette.odin)
+	Symbol, // ⌘P `@` / ⇧⌘O: a document symbol in the active editor (editor_symbols.odin)
 }
 
 PALETTE_KIND_NAMES := [Palette_Kind]string {
@@ -48,6 +49,7 @@ PALETTE_KIND_NAMES := [Palette_Kind]string {
 	.Flags      = "Flags",
 	.Mod_Action = "Mod",
 	.Problem    = "Problem",
+	.Symbol     = "Symbol",
 }
 
 Palette_Item :: struct {
@@ -64,6 +66,7 @@ Palette_Item :: struct {
 	order:     int, // position before ranking (stable ties)
 	matched:   u64, // title runes that matched (bit i = rune i, first 64)
 	path:      string, // files: absolute path
+	line:      int, // symbols: 1-based line number to jump to
 	chat:      bool, // a session in Chats (a bubble), not in a project (a folder)
 	why:       string, // flags: why it cannot start ("" = it can)
 	mod_id:    string, // Mod_Action: owning mod id
@@ -330,6 +333,11 @@ palette_run :: proc(it: Palette_Item) {
 		ui_do(core.Mod_Action{mod_id = it.mod_id, action_id = it.action_id})
 	case .Problem:
 		investigate_start(it.session)
+	case .Symbol:
+		e := active_editor()
+		if e != nil && it.line > 0 && (it.id == 0 || e.tab_id == it.id) && (it.path == "" || e.path == it.path) {
+			ed_goto(e, it.line, 1)
+		}
 	}
 }
 

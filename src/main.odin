@@ -558,6 +558,7 @@ frame :: proc "c" () {
 	if action_item_tick() do app.redraw = true // an action item answer finished (ui_action_item.odin)
 	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
 	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
+	if project_search_tick() do app.redraw = true // background project search results arrived (project_search.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -783,6 +784,14 @@ event :: proc(e: ^sapp.Event) {
 		palette_open_files()
 		return
 	}
+	// ⇧⌘O opens symbol jump (palette pre-filled with "@") for the active editor, and closes it
+	if e.type == .KEY_DOWN && e.key_code == .O && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
+		ime_cancel()
+		if menu.open do menu_close()
+		palette_open_symbols()
+		app.key_taken = true
+		return
+	}
 	// ⌘J shows or hides the agent's drawer from anywhere (the palette
 	// closes); an open drawer without the keyboard (pinned) gets it first
 	if e.type == .KEY_DOWN && e.key_code == .J && only_cmd {
@@ -810,8 +819,17 @@ event :: proc(e: ^sapp.Event) {
 		app.key_taken = true
 		return
 	}
-	// ⇧⌘F: the left column's filter, from anywhere
+	// ⇧⌘F: project-wide content search (project_search.odin), from anywhere
 	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
+		ime_cancel()
+		if menu.open do menu_close()
+		if palette_is_open() do ui_do(core.Set_Focus{""})
+		project_search_toggle()
+		app.key_taken = true
+		return
+	}
+	// ⌥⇧⌘F: the left column's filter, from anywhere
+	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT {
 		ime_cancel()
 		if menu.open do menu_close()
 		filter_focus()
@@ -917,6 +935,7 @@ event :: proc(e: ^sapp.Event) {
 	if state.focus_widget != "" && widget_event(e) do return
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
+	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
 	if (state.focus_widget == "" || state.focus_widget == "settings_page") && settings_page_event(e) do return // the Settings page: its keys without its field, wheel (ui_settings_page.odin)
 	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats Atlas terminal hover/mouse
 	if atlas_page_event(e) do return // the dedicated Atlas Page: terminal mouse, wheel, Esc, memory search
@@ -1091,6 +1110,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Peek: // peek_event takes the panel's clicks first
 		case Hit_Deck_Card, Hit_Deck_More: deck_click(hit, app.pointer) // the Deck view's cards (ui_deck.odin)
 		case Hit_Spage:     settings_page_click(int(hit)) // the Settings page (ui_settings_page.odin)
+		case Hit_Project_Search: project_search_click(int(hit)) // project search view (project_search.odin)
 		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
 		}
 		clay.SetPointerState(app.pointer, false)
@@ -1351,6 +1371,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 	in_files_filter := state.focus_widget == "files_filter"
 	in_files_name := state.focus_widget == "files_name"
 	in_spage := state.focus_widget == "settings_page"
+	in_psearch := state.focus_widget == "project_search"
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
 	alt := e.modifiers & sapp.MODIFIER_ALT != 0
@@ -1364,6 +1385,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 		if in_files_filter && state.focus_widget == "files_filter" && tf_text(f) != before do ui_do(core.Set_Files_Filter{text = tf_text(f)})
 		if in_filter && tf_text(f) != before do attention_keyed = false // typed in: Space is a space again
 		if state.focus_widget == "term_find" && tf_text(f) != before do term_search_query_changed()
+		if in_psearch && state.focus_widget == "project_search" && tf_text(f) != before do project_search_on_edit()
 		platform_ime_caret_moved()
 	}
 	#partial switch e.type {
@@ -1393,6 +1415,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 		}
 		if in_files_filter && files_filter_key(e.key_code) do return true
 		if in_spage && settings_page_key(e) do return true // Esc, Enter, Tab, the arrows across its controls
+		if in_psearch && project_search_key(e) do return true // Esc, Enter, Tab, ↑/↓ across matches (project_search.odin)
 		if in_files_name {
 			#partial switch e.key_code {
 			case .ENTER, .KP_ENTER:
@@ -1470,6 +1493,11 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			// the Settings page keeps the keyboard for its field while its controls are clicked
 			ime_cancel()
 			if !settings_page_shown() || !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) do ui_do(core.Set_Focus{""})
+			return false
+		} else if in_psearch && !field_inside(box_id, e.mouse_x, e.mouse_y) {
+			// project search keeps focus when clicking its other field, toggles, or results
+			ime_cancel()
+			if !project_search_shown() || !inside(clay.ID("psearch"), e.mouse_x, e.mouse_y) do ui_do(core.Set_Focus{""})
 			return false
 		} else if !field_inside(box_id, e.mouse_x, e.mouse_y) {
 			// a click outside the field ends editing (and is handled normally)
@@ -1560,6 +1588,7 @@ ime_commit :: proc(text: string) {
 		}
 		if state.focus_widget == "palette" do palette_edited()
 		if state.focus_widget == "sidebar_filter" do attention_keyed = false // typed in: Space is a space again (ui_peek.odin)
+		if state.focus_widget == "project_search" do project_search_on_edit()
 	} else if action_item_open() { // modal overlay with non-text focus: never leak IME text to terminal behind scrim
 	} else if atlas_page_shown() {
 		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
@@ -1650,6 +1679,8 @@ utf8_string :: proc(r: rune) -> string {
 cleanup :: proc "c" () {
 	context = core.app_context
 	if client_separate() { // the core's things are the core process's
+		project_search_shutdown()
+		editor_symbols_clear()
 		cw.sock_flush(client.sock)
 		browser_shutdown()
 		app_shutdown()
@@ -1675,6 +1706,8 @@ cleanup :: proc "c" () {
 	app_shutdown() // app tabs' processes (app_tab.odin)
 	core.comments_shutdown() // this run's crops (comments.odin)
 	comments_draft_shutdown() // and the comment bar's (ui_comments.odin)
+	project_search_shutdown() // background search worker & heap results (project_search.odin)
+	editor_symbols_clear() // cached document symbols (editor_symbols.odin)
 	sgl.shutdown()
 	sg.shutdown()
 	if autotest.failures > 0 do os.exit(1)

@@ -842,8 +842,7 @@ agy_profile_dirs :: proc() -> []string {
 
 // Whether p (under the profile d) is the user's own config agy reads: GEMINI.md and AGENTS.md at its
 // top, its skills (config/skills/, antigravity-cli/skills/, config/skills.json).
-@(private = "file")
-config_entry :: proc(p, d: string) -> bool {
+agy_config_entry :: proc(p, d: string) -> bool {
 	rel := p[len(d) + 1:]
 	switch rel {
 	case "GEMINI.md", "AGENTS.md", "config/skills.json": return true
@@ -894,11 +893,11 @@ agy_credential :: proc(p: string) -> bool {
 		if c == profiles || c == fs_real(profiles) do return true // all of it
 		// the user's own config there: not the profile's, but it may hold another profile (a
 		// folder of skills that is one): kept looking
-		if !config_entry(p, c) do return true
+		if !agy_config_entry(p, c) do return true
 	}
 	for d := filepath.dir(p); !home_or_above(d, homes); d = filepath.dir(d) {
 		if user_home_dir(d) do continue
-		if agy_marked_cached(d) && !config_entry(p, d) do return true
+		if agy_marked_cached(d) && !agy_config_entry(p, d) do return true
 	}
 	return false
 }

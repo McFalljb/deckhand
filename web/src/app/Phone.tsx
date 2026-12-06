@@ -4,11 +4,11 @@
 // key bar. The same components as the desktop underneath.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { isTerminalTab, tabKind, type OpenSession, type Tab } from "../state.ts";
+import { agentTabKind, isTerminalTab, tabKind, type OpenSession, type Tab } from "../state.ts";
 import { stripView, tabView } from "../status.ts";
 import { menuAt, useApp, wished } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
-import { IconButton, Sidebar } from "./Sidebar.tsx";
+import { focusSession, IconButton, Sidebar } from "./Sidebar.tsx";
 import { ChangesView } from "./Changes.tsx";
 import { Deck } from "./Deck.tsx";
 import { JobsPanel } from "./Jobs.tsx";
@@ -17,29 +17,35 @@ import { FilesPanel, FileTab } from "./Files.tsx";
 import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
 import { agentName, toggleAtlas } from "./Bars.tsx";
-import { AtlasPage, AtlasSidebarButton } from "./AtlasPage.tsx";
+import { AtlasPage } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge } from "./harness.ts";
 import {
   AT_BOTTOM,
+  atlasButtonLabel,
+  atlasHeaderStatus,
   atlasShown,
   composerDrafts,
   composerHeight,
   composerModes,
   composeSend,
+  detectHeaderSwipe,
   drawerShown,
   insertTextAt,
   isAgentTab,
   isComposerSendKey,
   newestButtonLabel,
+  nextWaitingTarget,
   PanelFolds,
   panelView,
   phoneSessionItems,
   readClipboardForComposer,
   readClipboardForPaste,
+  sessionActionItems,
   sessionPanels,
   SHIFT_TAB,
+  waitingBarKeys,
   type ScrollBackState,
 } from "./phone.ts";
 
@@ -51,6 +57,10 @@ export function PhoneHome() {
   const deck = app.route.screen === "deck";
   const jobs = app.route.screen === "jobs";
   const fleet = app.store.web?.fleet;
+  const showAtlas = atlasShown(app.store.homeSession, app.store.web);
+  const atlasName = showAtlas ? agentName(app) : "";
+  const atlasOpen = !!app.overlay.atlas;
+  const atlasStatus = showAtlas ? atlasHeaderStatus(app.store) : null;
   return (
     <div class="phone-screen">
       <header class="phone-bar">
@@ -59,9 +69,25 @@ export function PhoneHome() {
         <IconButton icon="search" label="Search or run a command" run={() => app.setOverlay({ palette: true })} />
         <IconButton icon="bell" label="Notifications" badge={unreadCount(app)} run={() => app.setOverlay({ bell: true })} />
         <IconButton icon="sliders" label="Settings" run={() => app.go({ screen: "settings" })} />
-        {atlasShown(app.store.homeSession, app.store.web) ? (
-          <button type="button" class="agent-btn" aria-label={agentName(app)} onClick={() => toggleAtlas(app)}>
-            <span class="agent-avatar">{agentName(app)[0]}</span>
+        {showAtlas && atlasStatus ? (
+          <button
+            type="button"
+            class={"agent-btn" + (atlasOpen ? " on" : "") + (atlasStatus.dot !== "none" ? " has-" + atlasStatus.dot : "")}
+            aria-label={atlasButtonLabel(atlasName, atlasStatus)}
+            aria-pressed={atlasOpen ? "true" : "false"}
+            onClick={() => toggleAtlas(app)}
+          >
+            <span class="agent-avatar">{atlasName[0]}</span>
+            {atlasStatus.dot !== "none" ? (
+              <span
+                class={
+                  "agent-status-dot " +
+                  (atlasStatus.dot === "unseen" ? "done" : atlasStatus.dot === "working" ? "running" : atlasStatus.dot)
+                }
+                aria-hidden="true"
+              />
+            ) : null}
+            {!atlasOpen && atlasStatus.unread > 0 ? <span class="badge">{atlasStatus.unread > 99 ? "99+" : atlasStatus.unread}</span> : null}
           </button>
         ) : null}
       </header>
@@ -77,7 +103,6 @@ export function PhoneHome() {
           Jobs
         </button>
       </div>
-      {atlasShown(app.store.homeSession, app.store.web) ? <div class="phone-atlas-bar"><AtlasSidebarButton compact /></div> : null}
       <div class="phone-body">{deck ? <Deck /> : jobs ? <div class="sidebar"><JobsPanel /></div> : <Sidebar width={0} onResize={() => {}} forceSessions />}</div>
       {drawerShown(app.phone, app.overlay, !!app.store.homeOpen) ? <AtlasPage phone /> : null}
     </div>
@@ -89,6 +114,8 @@ export function PhoneSession({ id }: { id: number }) {
   const { store } = app;
   const s = store.session(id);
   const term = useRef<TermHandle | null>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const swipeJumpRef = useRef<(dir: -1 | 1) => void>(() => {});
   // Per-tab composer/keys mode overrides live in composerModes (pruned with drafts when tabs close).
   const [, setModeTick] = useState(0);
   const [focusComposerReq, setFocusComposerReq] = useState(0);
@@ -104,6 +131,53 @@ export function PhoneSession({ id }: { id: number }) {
   useEffect(() => {
     if (app.link.up && store.currentSession !== id) app.run({ type: "focus_session", session: id });
   }, [id, app.link.up]);
+
+  // Guarded horizontal swipe on the session header jumps to the next / previous waiting target.
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    let touch: { x: number; y: number; t: number; multi: boolean } | null = null;
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) {
+        touch = null;
+        return;
+      }
+      const p = e.touches[0];
+      touch = { x: p.clientX, y: p.clientY, t: performance.now(), multi: false };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1 && touch) touch.multi = true;
+    };
+    const onEnd = (e: TouchEvent) => {
+      const cur = touch;
+      touch = null;
+      if (!cur) return;
+      const p = e.changedTouches[0];
+      if (!p) return;
+      const dir = detectHeaderSwipe({
+        startX: cur.x,
+        startY: cur.y,
+        endX: p.clientX,
+        endY: p.clientY,
+        elapsedMs: performance.now() - cur.t,
+        multiTouch: cur.multi,
+      });
+      if (dir !== 0) swipeJumpRef.current(dir);
+    };
+    const onCancel = () => {
+      touch = null;
+    };
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: true });
+    el.addEventListener("touchend", onEnd, { passive: true });
+    el.addEventListener("touchcancel", onCancel, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onCancel);
+    };
+  }, [!!s]);
 
   if (!s) {
     return (
@@ -135,6 +209,13 @@ export function PhoneSession({ id }: { id: number }) {
   };
   const hasFiles = !s.home && !s.machine && !!s.cwd;
   const panels = sessionPanels(tabs, (t) => store.panels(t));
+  const openActions = sessionActionItems(tabs, (t) => store.actionItems(t), activeTabId);
+  const panelsBadge = panels.length + openActions.length;
+  const nextWaiting = nextWaitingTarget(store.web?.deck, s.id, activeTabId, 1);
+  swipeJumpRef.current = (dir: -1 | 1) => {
+    const res = nextWaitingTarget(store.web?.deck, s.id, activeTabId, dir);
+    if (res.target) focusSession(app, res.target.session, res.target.tab || undefined);
+  };
 
   const menu = (e: MouseEvent) =>
     menuAt(
@@ -169,13 +250,25 @@ export function PhoneSession({ id }: { id: number }) {
 
   return (
     <div class="phone-screen session">
-      <header class="phone-bar">
+      <header class="phone-bar" ref={headerRef}>
         <IconButton icon="back" label="Back" run={() => app.go({ screen: "home" })} />
         <div class="bar-text">
           <div class="bar-title">{w?.title ?? s.title}</div>
           <div class="bar-sub">{[w?.chat ? "Chats" : w?.place, store.machineName(s.machine)].filter(Boolean).join(" · ")}</div>
         </div>
-        {panels.length ? <IconButton icon="sidebar-right" label="Panels" badge={panels.length} run={() => app.setOverlay({ panels: s.id })} /> : null}
+        {nextWaiting.target ? (
+          <button
+            type="button"
+            class="phone-next-waiting"
+            aria-label="Next waiting session"
+            title={`Next waiting (${nextWaiting.count})`}
+            onClick={() => focusSession(app, nextWaiting.target!.session, nextWaiting.target!.tab || undefined)}
+          >
+            <span class="chip-dot waiting" aria-hidden="true" />
+            <span>Next{nextWaiting.count > 1 ? ` · ${nextWaiting.count}` : ""}</span>
+          </button>
+        ) : null}
+        {panelsBadge ? <IconButton icon="sidebar-right" label="Panels" badge={panelsBadge} run={() => app.setOverlay({ panels: s.id })} /> : null}
         <IconButton icon="folder" label={files ? "Back to the tab" : "Files"} on={files} run={() => setFiles(!files)} />
         <IconButton icon="more" label="Session menu" run={menu} />
       </header>
@@ -333,7 +426,7 @@ export function PhoneTerminal(props: {
     const ro = new ResizeObserver(syncKeybarEdge);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [waiting, composing]);
+  }, [waiting, composing, tab.id]);
 
   const clearMods = () => {
     if (!modsRef.current.ctrl && !modsRef.current.alt) return;
@@ -475,15 +568,18 @@ export function PhoneTerminal(props: {
     app.toast(res.message);
   };
   const K = (label: string, fn: () => void, cls = "", aria?: string) => (
-    <button type="button" class={"key " + cls} aria-label={aria ?? label} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
+    <button key={label} type="button" class={"key " + cls} aria-label={aria ?? label} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
       {label}
     </button>
   );
+  const harness = agentTabKind(tab);
   const waitingKeys = (
     <>
-      {["1", "2", "3", "y", "n"].map((k) => K(k, () => key(k), "wide"))}
-      {K("Enter", () => key("\r"), "wide")}
-      {K("Esc", () => key("\x1b"))}
+      {waitingBarKeys(harness).map((wk) => {
+        if (wk.kind === "arrow") return K(wk.label, () => arrow(wk.dir), "", wk.aria);
+        if (wk.kind === "ctrl_c") return K(wk.label, () => (clearMods(), input(new Uint8Array([3]))), "", wk.aria);
+        return K(wk.label, () => key(wk.seq), wk.wide ? "wide" : "", wk.aria);
+      })}
     </>
   );
 
@@ -696,13 +792,41 @@ export function PanelsSheet() {
   if (id === null) return null;
   const close = () => app.setOverlay({ panels: null });
   const s = app.store.session(id);
-  const panels = s ? sessionPanels(app.store.tabs(s.id), (t) => app.store.panels(t)) : [];
+  const tabs = s ? app.store.tabs(s.id) : [];
+  const panels = s ? sessionPanels(tabs, (t) => app.store.panels(t)) : [];
+  const openActions = s ? sessionActionItems(tabs, (t) => app.store.actionItems(t)) : [];
   return (
     <div class="scrim" onMouseDown={close}>
       <div class="sheet bottom panels-sheet" role="dialog" aria-label="Panels" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">Panels</div>
         <div class="panels-scroll">
-          {panels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
+          {openActions.length > 0 ? (
+            <section class="panel action-items-panel">
+              <div class="panel-head">
+                <span>Action items ({openActions.length})</span>
+              </div>
+              <p class="muted small action-items-note">
+                Answer in Deckhand on your Mac (tap Take Back there while this phone holds the view).
+              </p>
+              {openActions.map(({ tabId, item }) => (
+                <div class="action-item-card" key={`${tabId}:${item.id}`}>
+                  <div class="action-item-title">{item.title}</div>
+                  {item.context ? <div class="action-item-ctx">{item.context}</div> : null}
+                  {item.options && item.options.length > 0 ? (
+                    <div class="card-action-chips">
+                      {item.options.map((o) => (
+                        <span key={o.label} class="card-opt-chip">
+                          {o.label}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {item.default_plan ? <div class="muted small">Default: {item.default_plan}</div> : null}
+                </div>
+              ))}
+            </section>
+          ) : null}
+          {panels.length === 0 && openActions.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
           {panels.map((p) => {
             const shut = folds.has(id, p.id);
             const { head, rows } = panelView(p);

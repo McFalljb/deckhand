@@ -260,6 +260,25 @@ export interface Panel {
   rows: { text: string; tone: string; head: boolean }[];
 }
 
+export interface ActionItemOption {
+  label: string;
+  description?: string;
+}
+
+export interface ActionItem {
+  id: string;
+  rev: number;
+  title: string;
+  context?: string;
+  mode: "open" | "single" | "multi";
+  options?: ActionItemOption[];
+  allow_free_text?: boolean;
+  default_plan?: string;
+  status: "open" | "answered_pending";
+  answer_selected?: number[];
+  answer_text?: string;
+}
+
 export class Store {
   version = 0;
   stale = false;
@@ -457,6 +476,9 @@ export class Store {
   }
   panels(tabId: number): Panel[] {
     return this.sections.get("panels:" + tabId) ?? [];
+  }
+  actionItems(tabId: number): ActionItem[] {
+    return this.sections.get("action_items:" + tabId) ?? [];
   }
 
   tabs(sessionId: number): Tab[] {

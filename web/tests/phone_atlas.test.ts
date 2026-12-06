@@ -23,6 +23,7 @@ class FakeEvent {
   bubbles: boolean;
   cancelable: boolean;
   defaultPrevented = false;
+  propagationStopped = false;
   target: FakeNode | null = null;
   currentTarget: FakeNode | null = null;
   key?: string;
@@ -30,6 +31,8 @@ class FakeEvent {
   ctrlKey?: boolean;
   shiftKey?: boolean;
   isComposing?: boolean;
+  touches: Array<{ clientX: number; clientY: number }> = [];
+  changedTouches: Array<{ clientX: number; clientY: number }> = [];
   constructor(
     type: string,
     init: {
@@ -40,6 +43,8 @@ class FakeEvent {
       ctrlKey?: boolean;
       shiftKey?: boolean;
       isComposing?: boolean;
+      touches?: Array<{ clientX: number; clientY: number }>;
+      changedTouches?: Array<{ clientX: number; clientY: number }>;
     } = {},
   ) {
     this.type = type;
@@ -50,11 +55,15 @@ class FakeEvent {
     this.ctrlKey = init.ctrlKey;
     this.shiftKey = init.shiftKey;
     this.isComposing = init.isComposing;
+    this.touches = init.touches ?? [];
+    this.changedTouches = init.changedTouches ?? [];
   }
   preventDefault() {
     if (this.cancelable) this.defaultPrevented = true;
   }
-  stopPropagation() {}
+  stopPropagation() {
+    this.propagationStopped = true;
+  }
 }
 
 class FakeNode {
@@ -146,6 +155,9 @@ class FakeElement extends FakeNode {
   // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
   onclick: unknown = null;
   onpointerdown: unknown = null;
+  onpointerup: unknown = null;
+  onpointercancel: unknown = null;
+  onpointerleave: unknown = null;
   onmousedown: unknown = null;
   onkeydown: unknown = null;
   oninput: unknown = null;
@@ -184,8 +196,15 @@ class FakeElement extends FakeNode {
   }
   dispatchEvent(ev: FakeEvent): boolean {
     ev.target = this;
-    ev.currentTarget = this;
-    for (const fn of [...(this.listeners.get(ev.type) ?? [])]) fn.call(this, ev);
+    let cur: FakeNode | null = this;
+    while (cur) {
+      if (cur instanceof FakeElement) {
+        ev.currentTarget = cur;
+        for (const fn of [...(cur.listeners.get(ev.type) ?? [])]) fn.call(cur, ev);
+      }
+      if (!ev.bubbles || ev.propagationStopped) break;
+      cur = cur.parentNode;
+    }
     return !ev.defaultPrevented;
   }
   focus(_opts?: { preventScroll?: boolean }) {
@@ -285,6 +304,7 @@ class FakeDocument extends FakeNode {
 interface FakeTermRecord {
   host: FakeElement | null;
   field: TermField | null;
+  appCursorMode: boolean;
   keyboardCalls: Array<{ on: boolean; viaField: boolean }>;
   showKeyboardCalls: number;
   activeElementAtShowKeyboard: Array<FakeElement | null>;
@@ -304,6 +324,7 @@ function createFakeTerm(): TermView {
   const rec: FakeTermRecord = {
     host: null,
     field: null,
+    appCursorMode: false,
     keyboardCalls: [],
     showKeyboardCalls: 0,
     activeElementAtShowKeyboard: [],
@@ -326,7 +347,7 @@ function createFakeTerm(): TermView {
       armed: () => false,
       disarm: () => {},
       focused: () => {},
-      appCursor: () => false,
+      appCursor: () => rec.appCursorMode,
       cursorAt: () => ({ left: 0, top: 0, height: 18 }),
     });
     return rec.field;
@@ -390,7 +411,7 @@ function createFakeTerm(): TermView {
       // Mirrors web/src/term.ts where term.paste emits synchronously through term.onData -> inputFn
       inputFn?.(new TextEncoder().encode(text));
     },
-    appCursor: () => false,
+    appCursor: () => rec.appCursorMode,
     setLight() {},
     setFontSize() {},
     onInput(fn) {
@@ -425,6 +446,8 @@ interface LoadedBundle {
   render: typeof import("preact").render;
   PhoneHome: import("preact").FunctionComponent<{}>;
   PhoneSession: import("preact").FunctionComponent<{ id: number }>;
+  PanelsSheet: import("preact").FunctionComponent<{}>;
+  Deck: import("preact").FunctionComponent<{}>;
   AppCtx: any;
   composerDrafts: import("../src/app/phone.ts").ComposerDrafts;
   composerModes: import("../src/app/phone.ts").ComposerModes;
@@ -450,7 +473,8 @@ async function loadPhoneBundle(): Promise<LoadedBundle> {
       stdin: {
         contents: `
           export { h, render } from "preact";
-          export { PhoneHome, PhoneSession } from "./Phone.tsx";
+          export { PanelsSheet, PhoneHome, PhoneSession } from "./Phone.tsx";
+          export { Deck } from "./Deck.tsx";
           export { AppCtx } from "./ctx.ts";
           export { composerDrafts, composerModes } from "./phone.ts";
         `,
@@ -500,11 +524,25 @@ async function withPhoneDom(
     bundle: LoadedBundle;
     makeApp: (opts: {
       atlasOpen: boolean;
+      phone?: boolean;
       homeStatus?: string;
+      homeTabOver?: Record<string, any>;
+      homeMark?: [string, string, number, string?];
+      agentUnread?: number;
       sessionId?: number;
       sessionTabs?: Array<{ id?: number; kind: Record<string, any>; title: string; status?: string; waiting?: boolean }>;
+      deck?: Array<{ session: number; group: "needs_you" | "finished" | "working" | "idle"; tab: number }>;
+      extraSections?: Record<string, any>;
       attach?: boolean;
-    }) => { app: App; store: Store; commands: object[]; sentInput: Uint8Array[]; toasts: Array<{ text: string; err: boolean }>; tabIds: number[] };
+    }) => {
+      app: App;
+      store: Store;
+      commands: object[];
+      sentInput: Uint8Array[];
+      toasts: Array<{ text: string; err: boolean }>;
+      goCalls: Array<Partial<App["route"]>>;
+      tabIds: number[];
+    };
   }) => Promise<void>,
 ) {
   const g = globalThis as any;
@@ -553,9 +591,15 @@ async function withPhoneDom(
 
   const makeApp = (opts: {
     atlasOpen: boolean;
+    phone?: boolean;
     homeStatus?: string;
+    homeTabOver?: Record<string, any>;
+    homeMark?: [string, string, number, string?];
+    agentUnread?: number;
     sessionId?: number;
     sessionTabs?: Array<{ id?: number; kind: Record<string, any>; title: string; status?: string; waiting?: boolean }>;
+    deck?: Array<{ session: number; group: "needs_you" | "finished" | "working" | "idle"; tab: number }>;
+    extraSections?: Record<string, any>;
     attach?: boolean;
   }) => {
     const store = new Store();
@@ -583,7 +627,8 @@ async function withPhoneDom(
       sessions: { open_sessions: openSessions, current_session: opts.sessionId ?? 0, home: 100 },
       view: { home_open: false, layout: { left_open: true, right_open: false, left_width: 300, right_width: 320, left_tab: "sessions", collapsed: [] } },
       settings: { settings: { agent_name: "Atlas" } },
-      web: { atlas: true, open: [], watch: [] },
+      notifications: { agent: { unread: opts.agentUnread ?? 0 } },
+      web: { atlas: true, open: [], watch: [], deck: opts.deck ?? [], fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 } },
       "tabs:100": [
         {
           id: homeTabId,
@@ -596,9 +641,13 @@ async function withPhoneDom(
           question: false,
           unseen: false,
           has_term: true,
+          ...(opts.homeTabOver ?? {}),
         },
       ],
     };
+    if (opts.homeMark) {
+      sections["webst:100"] = { from: homeTabId, tabs: { [String(homeTabId)]: opts.homeMark } };
+    }
     if (opts.sessionId) {
       openSessions.push({
         id: opts.sessionId,
@@ -619,11 +668,15 @@ async function withPhoneDom(
         sections[`webst:${opts.sessionId}`] = { from: Number(Object.keys(marks)[0]), tabs: marks };
       }
     }
+    if (opts.extraSections) {
+      Object.assign(sections, opts.extraSections);
+    }
     store.applyFull({ version: 1, state: sections });
 
     const commands: object[] = [];
     const sentInput: Uint8Array[] = [];
     const toasts: Array<{ text: string; err: boolean }> = [];
+    const goCalls: Array<Partial<App["route"]>> = [];
     const jsonListeners = new Map<string, Set<(m: any) => void>>();
     let nextChan = 1;
     const attach = opts.attach ?? true;
@@ -657,7 +710,7 @@ async function withPhoneDom(
     const app: App = {
       link,
       store,
-      phone: true,
+      phone: opts.phone ?? true,
       run: link.run,
       toast(text, err = false) {
         toasts.push({ text, err: !!err });
@@ -669,12 +722,15 @@ async function withPhoneDom(
       route: opts.sessionId
         ? { screen: "session", session: opts.sessionId, project: 0 }
         : { screen: "home", session: 0, project: 0 },
-      go() {},
+      go(r) {
+        goCalls.push(r);
+        Object.assign(app.route, r);
+      },
       fit: () => null,
       wish() {},
       async unpair() {},
     };
-    return { app, store, commands, sentInput, toasts, tabIds };
+    return { app, store, commands, sentInput, toasts, goCalls, tabIds };
   };
 
   try {
@@ -1201,7 +1257,7 @@ test("phone composer: waiting state keeps quick-reply buttons above composer wit
       const waitingBar = root.find((el) => el.hasClass("waiting-bar"));
       assert.ok(waitingBar, "waiting state renders quick-reply bar above composer");
       const waitingLabels = waitingBar.findAll((el) => el.localName === "button").map((el) => el.textContent);
-      assert.deepEqual(waitingLabels, ["1", "2", "3", "y", "n", "Enter", "Esc"]);
+      assert.deepEqual(waitingLabels, ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
 
       const composer = findComposer(root)!;
       assert.ok(composer, "composer remains visible while agent is waiting");
@@ -1394,5 +1450,468 @@ test("phone composer: surfaces toast if terminal detaches before the 30 ms Enter
       toasts.some((t) => t.err && /Disconnected before sending Enter/.test(t.text)),
       "toast alerts user when disconnected before Enter fires",
     );
+  });
+});
+
+test("PhoneHome consolidates Atlas into the header button with live status dot, unread badge, and no duplicate bar", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app } = makeApp({
+      atlasOpen: false,
+      homeStatus: "running",
+      homeTabOver: { waiting: true },
+      homeMark: ["waiting", "waiting", -1, "Need review"],
+      agentUnread: 4,
+    });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneHome, {})), root as unknown as Element);
+    await flush();
+
+    // Duplicate .phone-atlas-bar strip is gone; only one Atlas trigger exists in .phone-bar.
+    assert.equal(root.find((el) => el.hasClass("phone-atlas-bar")), null, "no duplicate .phone-atlas-bar strip");
+    assert.equal(root.find((el) => el.hasClass("atlas-sidebar-btn")), null, "no compact AtlasSidebarButton on PhoneHome");
+
+    const atlasBtn = root.find((el) => el.localName === "button" && el.hasClass("agent-btn"));
+    assert.ok(atlasBtn, "header renders consolidated .agent-btn");
+    assert.equal(atlasBtn.getAttribute("aria-label"), "Atlas, needs you, 4 unread");
+    assert.equal(atlasBtn.getAttribute("aria-pressed"), "false");
+    assert.ok(atlasBtn.find((el) => el.hasClass("agent-status-dot") && el.hasClass("waiting")), "waiting status dot shown");
+    const badge = atlasBtn.find((el) => el.hasClass("badge"));
+    assert.ok(badge && badge.textContent === "4", "unread badge shown");
+
+    atlasBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.equal(app.overlay.atlas, true, "tapping header Atlas button opens phone Atlas drawer");
+  });
+});
+
+test("agent-aware waiting bar keeps ↑/↓ (DECCKM aware) and ^C (clears mods) in both Composer and Keys modes", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, sentInput } = makeApp({
+      atlasOpen: false,
+      sessionId: 90,
+      sessionTabs: [{ kind: { claude_tab: {} }, title: "claude", waiting: true }],
+    });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 90 })), root as unknown as Element);
+    await flush();
+
+    // Claude waiting bar above composer orders choice-menu keys first and keeps ↑/↓/^C.
+    const wb = root.find((el) => el.hasClass("waiting-bar"))!;
+    assert.ok(wb);
+    assert.deepEqual(
+      wb.findAll((el) => el.localName === "button").map((el) => el.textContent),
+      ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"],
+    );
+
+    // Switch to raw Keys mode: waiting bar STILL keeps ↑, ↓, Enter, Esc, ^C available.
+    findKeysToggle(root)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    const keybar = root.find((el) => el.hasClass("keybar"))!;
+    const labels = keybar.findAll((el) => el.localName === "button").map((el) => el.textContent);
+    assert.deepEqual(labels, ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]);
+
+    const btn = (l: string) => keybar.find((el) => el.localName === "button" && el.textContent === l)!;
+
+    // Normal cursor mode: ↑ sends CSI A, ↓ sends CSI B.
+    termRecords[0].appCursorMode = false;
+    sentInput.length = 0;
+    btn("↑").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    btn("↓").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(
+      sentInput.map((b) => new TextDecoder().decode(b)),
+      ["\x1b[A", "\x1b[B"],
+    );
+
+    // DECCKM app-cursor mode: ↑ sends SS3 A, ↓ sends SS3 B.
+    termRecords[0].appCursorMode = true;
+    sentInput.length = 0;
+    btn("↑").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    btn("↓").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(
+      sentInput.map((b) => new TextDecoder().decode(b)),
+      ["\x1bOA", "\x1bOB"],
+    );
+
+    // ^C sends 0x03.
+    sentInput.length = 0;
+    btn("^C").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(
+      sentInput.map((b) => [...b]),
+      [[3]],
+    );
+  });
+
+  // Arm Ctrl in non-waiting Keys mode, flip tab to waiting, tap ^C -> clears Ctrl and sends [3].
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, store, sentInput, tabIds } = makeApp({
+      atlasOpen: false,
+      sessionId: 902,
+      sessionTabs: [{ kind: { shell_tab: {} }, title: "zsh", waiting: false }],
+    });
+    const rerender = () =>
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 902 })), root as unknown as Element);
+    rerender();
+    await flush();
+
+    const ctrlBtn = root.find((el) => el.localName === "button" && el.hasClass("key") && el.textContent === "Ctrl")!;
+    ctrlBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(ctrlBtn.hasClass("on"), true, "Ctrl armed");
+
+    // Tab enters waiting state while Ctrl is armed.
+    store.applyDelta({ version: 2, sections: { "webst:902": { from: tabIds[0], tabs: { [String(tabIds[0])]: ["waiting", "waiting", -1, "Continue?"] } } } });
+    rerender();
+    await flush();
+
+    sentInput.length = 0;
+    const ctrlC = root.find((el) => el.localName === "button" && el.hasClass("key") && el.textContent === "^C")!;
+    assert.ok(ctrlC);
+    ctrlC.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(sentInput.map((b) => [...b]), [[3]], "^C sends 0x03");
+
+    // Leave waiting state: Ctrl modifier must have been cleared by ^C.
+    store.applyDelta({ version: 3, sections: { "webst:902": { from: 0, tabs: {} } } });
+    rerender();
+    await flush();
+    const ctrlAfter = root.find((el) => el.localName === "button" && el.hasClass("key") && el.textContent === "Ctrl")!;
+    assert.equal(ctrlAfter.hasClass("on"), false, "^C cleared armed Ctrl modifier");
+  });
+});
+
+test("PhoneSession Next waiting pill button and guarded horizontal header swipe jump to other waiting targets", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands, goCalls, tabIds } = makeApp({
+      atlasOpen: false,
+      sessionId: 91,
+      sessionTabs: [{ kind: { pi_tab: {} }, title: "pi", waiting: true }],
+      deck: [
+        { session: 91, group: "needs_you", tab: 0 },
+        { session: 92, group: "needs_you", tab: 920 },
+        { session: 93, group: "needs_you", tab: 930 },
+        { session: 94, group: "working", tab: 940 },
+      ],
+    });
+    // Set exact tab id on row 0 to match current tab.
+    app.store.web!.deck[0].tab = tabIds[0];
+
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 91 })), root as unknown as Element);
+    await flush();
+
+    const nextBtn = root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Next waiting session");
+    assert.ok(nextBtn, "Next waiting pill shown when other sessions wait");
+    assert.equal(nextBtn.textContent, "Next · 2");
+
+    commands.length = 0;
+    goCalls.length = 0;
+    nextBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "focus_session", session: 92 },
+      { type: "focus_tab", tab_id: 920 },
+    ]);
+    assert.deepEqual(goCalls, [{ screen: "session", session: 92 }]);
+
+    // Guarded swipe left on header -> next waiting (92); swipe right -> previous waiting (93).
+    const header = root.find((el) => el.localName === "header" && el.hasClass("phone-bar"))!;
+    assert.ok(header);
+
+    commands.length = 0;
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 220, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 140, clientY: 24 }] }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "focus_session", session: 92 },
+      { type: "focus_tab", tab_id: 920 },
+    ]);
+
+    commands.length = 0;
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 100, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 180, clientY: 22 }] }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "focus_session", session: 93 },
+      { type: "focus_tab", tab_id: 930 },
+    ]);
+
+    // Left-edge swipe (iOS back-swipe), multi-touch, or short swipe does NOT jump.
+    commands.length = 0;
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 12, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 120, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 200, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchmove", { touches: [{ clientX: 180, clientY: 20 }, { clientX: 190, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 100, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 200, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 170, clientY: 20 }] }));
+    await flush();
+    assert.deepEqual(commands, [], "left-edge, multi-touch, and short swipes ignored");
+  });
+
+  // When only the current session/tab is waiting, the Next pill is hidden.
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, tabIds } = makeApp({
+      atlasOpen: false,
+      sessionId: 95,
+      sessionTabs: [{ kind: { pi_tab: {} }, title: "pi", waiting: true }],
+      deck: [{ session: 95, group: "needs_you", tab: 0 }],
+    });
+    app.store.web!.deck[0].tab = tabIds[0];
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 95 })), root as unknown as Element);
+    await flush();
+    assert.equal(root.find((el) => el.getAttribute("aria-label") === "Next waiting session"), null);
+  });
+});
+
+test("Deck inline Needs-you actions: confirmations, held bars, open action items + PanelsSheet, and safe Reply fallback", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands, goCalls } = makeApp({
+      atlasOpen: false,
+      phone: true,
+      deck: [
+        { session: 201, group: "needs_you", tab: 2010 },
+        { session: 202, group: "needs_you", tab: 2020 },
+        { session: 203, group: "needs_you", tab: 2030 },
+        { session: 204, group: "needs_you", tab: 2040 },
+      ],
+      extraSections: {
+        sessions: {
+          home: 100,
+          current_session: 0,
+          open_sessions: [
+            { id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 99, home: true, title: "Atlas" },
+            { id: 201, machine: 0, agent: "pi", pi_session_id: "s1", project_id: 1, cwd: "/a", active_tab: 2010, title: "Confirm card" },
+            { id: 202, machine: 0, agent: "claude", pi_session_id: "s2", project_id: 1, cwd: "/a", active_tab: 2020, title: "Held card" },
+            { id: 203, machine: 0, agent: "pi", pi_session_id: "s3", project_id: 1, cwd: "/a", active_tab: 2030, title: "Question card" },
+            { id: 204, machine: 0, agent: "claude", pi_session_id: "s4", project_id: 1, cwd: "/a", active_tab: 2040, title: "Prompt card" },
+          ],
+        },
+        "tabs:201": [{ id: 2010, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "tabs:202": [{ id: 2020, machine: 0, kind: { claude_tab: {} }, title: "claude", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "tabs:203": [{ id: 2030, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: false, question: true, unseen: false }],
+        "tabs:204": [{ id: 2040, machine: 0, kind: { claude_tab: {} }, title: "claude", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "webst:201": { from: 2010, tabs: { "2010": ["waiting", "waiting", -1, "Needs confirm"] } },
+        "webst:202": { from: 2020, tabs: { "2020": ["waiting", "waiting", -1, "Held message"] } },
+        "webst:203": { from: 2030, tabs: { "2030": ["question", "question", -1, "1 open action item"] } },
+        "webst:204": { from: 2040, tabs: { "2040": ["waiting", "waiting", -1, "Run npm test?"] } },
+        confirmations: {
+          pending_confirmations: [
+            {
+              token: "tok-201",
+              summary: "Close running tab?",
+              command: { type: "close_tab", tab_id: 2010 },
+              class: "tab_close",
+              caller: { kind: "panel", tab_id: 2010 },
+            },
+          ],
+        },
+        webbars: [
+          {
+            tab: 2020,
+            harness: "claude",
+            kind: "held",
+            tone: "waiting",
+            text: "1 message from Atlas waits",
+            actions: [
+              { label: "Drop", command: { type: "claude_held", tab_id: 2020, op: "drop" } },
+              { label: "Send now", command: { type: "claude_held", tab_id: 2020, op: "send" } },
+            ],
+          },
+        ],
+        "action_items:2030": [
+          {
+            id: "ai-1",
+            rev: 3,
+            title: "Choose rollout strategy",
+            context: "Canary rolls out to 10% first.",
+            mode: "single",
+            options: [{ label: "Canary" }, { label: "Full" }],
+            status: "open",
+          },
+        ],
+      },
+    });
+
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Deck, {})), root as unknown as Element);
+    await flush();
+
+    const cards = root.findAll((el) => el.hasClass("card"));
+    assert.equal(cards.length, 4);
+
+    // Card 1: Pending confirmation -> Confirm & Cancel act inline without opening session, and pointerdown stops Peek propagation.
+    const cancelBtn = cards[0].find((el) => el.localName === "button" && el.textContent === "Cancel")!;
+    const confirmBtn = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.ok(cancelBtn && confirmBtn);
+    const pd = new FakeEvent("pointerdown", { bubbles: true, cancelable: true });
+    confirmBtn.dispatchEvent(pd);
+    assert.equal(pd.propagationStopped, true, "pointerdown on inline action stops propagation so Peek long-press does not fire");
+    commands.length = 0;
+    goCalls.length = 0;
+    cancelBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    confirmBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "cancel_confirmation", token: "tok-201" },
+      { type: "close_tab", tab_id: 2010, confirm: "tok-201" },
+    ]);
+    assert.deepEqual(goCalls, [], "inline confirmation buttons must not navigate into session");
+
+    // Card 2: Per-tab held bar -> Drop & Send now act inline without opening session.
+    const dropBtn = cards[1].find((el) => el.localName === "button" && el.textContent === "Drop")!;
+    const sendNowBtn = cards[1].find((el) => el.localName === "button" && el.textContent === "Send now")!;
+    assert.ok(dropBtn && sendNowBtn);
+    commands.length = 0;
+    goCalls.length = 0;
+    dropBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    sendNowBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "claude_held", tab_id: 2020, op: "drop" },
+      { type: "claude_held", tab_id: 2020, op: "send" },
+    ]);
+    assert.deepEqual(goCalls, [], "inline tab bar buttons must not navigate into session");
+
+    // Card 3: Open action item -> shows title + option preview chips + Answer button; never sends action_item_answer.
+    assert.match(cards[2].textContent, /Choose rollout strategy/);
+    assert.deepEqual(
+      cards[2].findAll((el) => el.hasClass("card-opt-chip")).map((el) => el.textContent),
+      ["Canary", "Full"],
+    );
+    const answerBtn = cards[2].find((el) => el.localName === "button" && el.textContent === "Answer")!;
+    assert.ok(answerBtn);
+    commands.length = 0;
+    goCalls.length = 0;
+    answerBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(commands.some((c: any) => c.type === "action_item_answer"), false, "never sends User_Here action_item_answer from web");
+    assert.deepEqual(goCalls, [{ screen: "session", session: 203 }]);
+    assert.equal(app.overlay.panels, 203, "phone opens Panels sheet for open action item");
+
+    // Card 4: Plain waiting prompt -> safe Reply button opens session/tab (never sends raw y/Enter).
+    const replyBtn = cards[3].find((el) => el.localName === "button" && el.textContent === "Reply")!;
+    assert.ok(replyBtn);
+    commands.length = 0;
+    goCalls.length = 0;
+    replyBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [
+      { type: "focus_session", session: 204 },
+      { type: "focus_tab", tab_id: 2040 },
+    ]);
+    assert.deepEqual(goCalls, [{ screen: "session", session: 204 }]);
+
+    // PanelsSheet renders the open action item with read-only Mac notice.
+    app.overlay.panels = 203;
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PanelsSheet, {})), root as unknown as Element);
+    await flush();
+    assert.match(root.textContent, /Action items \(1\)/);
+    assert.match(root.textContent, /Choose rollout strategy/);
+    assert.match(root.textContent, /Canary rolls out to 10% first/);
+    assert.match(root.textContent, /Answer in Deckhand on your Mac/);
+  });
+});
+
+test("Deck inline Confirm refuses to approve a replaced confirmation when Deck reorders or swaps tokens between pointerdown and click", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, store, commands } = makeApp({
+      atlasOpen: false,
+      phone: true,
+      deck: [
+        { session: 301, group: "needs_you", tab: 3010 },
+        { session: 302, group: "needs_you", tab: 3020 },
+      ],
+      extraSections: {
+        sessions: {
+          home: 100,
+          current_session: 0,
+          open_sessions: [
+            { id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 99, home: true, title: "Atlas" },
+            { id: 301, machine: 0, agent: "pi", pi_session_id: "s1", project_id: 1, cwd: "/a", active_tab: 3010, title: "Card A" },
+            { id: 302, machine: 0, agent: "pi", pi_session_id: "s2", project_id: 1, cwd: "/a", active_tab: 3020, title: "Card B" },
+          ],
+        },
+        "tabs:301": [{ id: 3010, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "tabs:302": [{ id: 3020, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "webst:301": { from: 3010, tabs: { "3010": ["waiting", "waiting", -1, "Confirm A"] } },
+        "webst:302": { from: 3020, tabs: { "3020": ["waiting", "waiting", -1, "Confirm B"] } },
+        confirmations: {
+          pending_confirmations: [
+            { token: "tok-A", summary: "Run A?", command: { type: "panel_action", tab_id: 3010, action: "a" }, class: "panel_action", caller: { kind: "panel", tab_id: 3010 } },
+            { token: "tok-B", summary: "Delete B?", command: { type: "close_tab", tab_id: 3020 }, class: "tab_close", caller: { kind: "panel", tab_id: 3020 } },
+          ],
+        },
+      },
+    });
+
+    const rerender = () =>
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Deck, {})), root as unknown as Element);
+    rerender();
+    await flush();
+
+    // 1. User presses pointerdown on Card A's Confirm (tok-A) in slot 0.
+    let cards = root.findAll((el) => el.hasClass("card"));
+    const cardAConfirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.ok(cardAConfirm);
+    cardAConfirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+
+    // Before click fires, Deck reorders Card B into slot 0!
+    store.applyDelta({
+      version: 2,
+      sections: {
+        web: {
+          ...store.web!,
+          deck: [
+            { session: 302, group: "needs_you", tab: 3020 },
+            { session: 301, group: "needs_you", tab: 3010 },
+          ],
+        },
+      },
+    });
+    rerender();
+    await flush();
+
+    // Click lands on the Confirm button now occupying slot 0 (Card B, tok-B): must NOT confirm tok-B!
+    cards = root.findAll((el) => el.hasClass("card"));
+    const slot0Confirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.notEqual(slot0Confirm, cardAConfirm, "keyed Card and Confirm button are distinct DOM nodes after reorder");
+    commands.length = 0;
+    slot0Confirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [], "reordered Card B confirmation must NOT execute when pointerdown targeted tok-A");
+
+    // 2. Token swap on the same card (Card B) between pointerdown (tok-B) and click (tok-B2): must NOT confirm tok-B2!
+    slot0Confirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+    store.applyDelta({
+      version: 3,
+      sections: {
+        confirmations: {
+          pending_confirmations: [
+            { token: "tok-B2", summary: "Dangerous B2?", command: { type: "close_session", session: 302 }, class: "tab_close", caller: { kind: "panel", tab_id: 3020 } },
+          ],
+        },
+      },
+    });
+    rerender();
+    await flush();
+
+    cards = root.findAll((el) => el.hasClass("card"));
+    const swappedConfirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.notEqual(swappedConfirm, slot0Confirm, "keyed Confirm button remounts when token swaps");
+    commands.length = 0;
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [], "replaced tok-B2 must NOT execute after pointerdown on tok-B");
+
+    // 3. A fresh pointerdown + click on tok-B2 succeeds cleanly.
+    swappedConfirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);
+
+    // 4. After clicking/scrolling elsewhere in Deck (pointerdown + pointerup), a subsequent bare
+    // accessibility click (no pointerdown, e.g. VoiceOver / button.click()) still succeeds.
+    const deckEl = root.find((el) => el.hasClass("deck"))!;
+    deckEl.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true }));
+    deckEl.dispatchEvent(new FakeEvent("pointerup", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 10));
+    commands.length = 0;
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);
   });
 });

@@ -3581,7 +3581,17 @@ without Shift goes to the terminal (Ctrl+S in a file tab saves).
 ### On a phone
 
 Below 760 pixels wide the page is the phone's: the left column full width (or the Deck), then a
-session one tab at a time. **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
+session one tab at a time. Opening Deckhand on a phone without an explicit link (`#s/…`, `#deck`,
+`#jobs`, `#settings`) lands directly on the **Deck** once initial state arrives whenever any
+session needs your attention (and stays where you navigate afterwards without hijacking you back).
+On **Needs you** Deck cards, structured confirmations (**Confirm** / **Cancel**) and tab bar
+actions (such as held messages' **Send now** / **Drop**) act inline without leaving the Deck, open
+action items show a preview with **Answer** to open the session and its Panels sheet (action items
+are answered at your Mac), and waiting terminal prompts offer **Reply** / **Open** to jump straight
+into that tab without sending blind keystrokes from the Deck. Inside a session, when another
+session or tab needs attention, a **Next** pill in the header (or a horizontal swipe across the
+session header bar) jumps straight to the next or previous waiting target in Deck attention order.
+**Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
 terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,
 **Return / Enter** inserts a newline so you can write multi-line prompts; tap **Send** (or press
@@ -3592,8 +3602,11 @@ Changes or the Deck. Compact controls above the composer offer **`/`** (insert a
 **`Paste`** (paste clipboard text at the cursor) and **`Keys`** (also **Terminal keys** /
 **Message composer** in the session menu ⋯) to switch temporarily to raw terminal typing with the
 full key bar and **Show keyboard** — tap **Compose** to return without losing your draft. While an
-agent waits for you, the quick-reply bar (`1`, `2`, `3`, `y`, `n`, `Enter`, `Esc`) appears above the
-composer without hiding it or clearing your draft. **Shell tabs** keep raw terminal typing and the
+agent waits for you, an agent-aware quick-reply bar keeping **`↑`**, **`↓`**, **`Enter`**,
+**`Esc`**, and **`^C`** available alongside **`1`**, **`2`**, **`3`**, **`y`**, and **`n`**
+(ordered for Claude/Codex choice menus or pi/shell prompts, with horizontal scroll for overflow)
+appears above the composer without hiding it or clearing your draft, and stays available in raw
+**Keys** mode too. **Shell tabs** keep raw terminal typing and the
 key bar by default (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down for the next key,
 and Paste): tap the terminal, or **Show keyboard** under it, to type straight in as on a desktop (a
 menu, a sheet or another tab stops the typing until you tap again), or pick **Type in a text box**
@@ -3607,11 +3620,11 @@ sends there; while scrolled back, a floating **↓ Newest** button jumps back to
 two fingers on a terminal to adjust its text size (saved in this browser, as **Text smaller** / **Text larger**
 in the session menu). A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
 pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
-Subagents and Background), the panels button in the session's bar shows how many and opens them
+Subagents and Background) or open action items, the panels button in the session's bar shows how many and opens them
 in a sheet, kept up to date; folding one there doesn't fold it at the Mac. A long press on a Deck card peeks at that session; on a row of the Files view
 (the folder button) it opens that row's menu as a sheet, where **Insert path** inserts that file's
 path into the composer draft (or types it straight into the terminal when using terminal keys,
-as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its button on the home screen, or the palette) opens full screen with its
+as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its consolidated header button with a live status dot and unread badge on the home screen, or the palette) opens full screen with its
 tabs (**Chat**, **Inbox**, **Skills**, **Mods**, **Memory**, **Safety** on phones; full names on desktop);
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never opens or closes Atlas's drawer at the Mac. When Atlas isn't

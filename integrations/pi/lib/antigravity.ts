@@ -31,8 +31,9 @@
 // - Abort sends session/cancel and waits for agy to end the turn (10 s, then the process stops).
 // - Usage is agy's per-turn PromptResponse.usage (input without the cached part, as Antigravity
 //   1.5 reports it: t3code geminiPromptUsage); cost 0 (a subscription).
-// - agy owns compaction. After a real turn over pi's configured threshold, send agy a bare
-//   /compact without cutting pi's transcript. pi's branch summaries still use a local note.
+// - agy owns compaction. When occupancy crosses pi's configured threshold (at a safe post-tool
+//   boundary mid-turn or after a completed turn), send agy a bare /compact without cutting pi's
+//   transcript. pi's branch summaries still use a local note.
 // - Replays (options.disableContinuation: pi's cache warming, which needs a model promptCache this
 //   provider never sets) are refused.
 import fs from "node:fs";
@@ -72,6 +73,16 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const CANCEL_WAIT_MS = 10_000;
 const COMPACT_TIMEOUT_MS = 90_000;
 const COMPACT_RETRY_GROWTH = 20_000;
+/** Brief settle window after a tool batch completes so back-to-back pipe writes (next tool_call or final answer) are never spuriously cancelled. */
+const MID_TURN_SETTLE_MS = 15;
+/** Maximum automatic mid-turn compactions inside a single user turn (prevents infinite loops). */
+export const MID_TURN_COMPACTS_MAX = 6;
+/** Continuation prompt sent after a mid-turn auto-compaction succeeds. */
+export const MID_TURN_COMPACT_CONTINUE =
+	"[Deckhand] Context was auto-compacted at your configured limit. Continue your task from where you left off without repeating completed work.";
+/** Continuation prompt sent to resume a cancelled leg when mid-turn compaction did not reduce context. */
+const MID_TURN_COMPACT_RESUME =
+	"[Deckhand] Continue your task from where you left off without repeating completed work.";
 /** Coalescing window so parallel bridged MCP tool calls land in one pi toolUse batch. */
 const FLUSH_COALESCE_MS = 50;
 /** Default idle duration before closing an idle agy process to reclaim RAM (0 disables). */
@@ -574,7 +585,7 @@ export interface AntigravityOptions {
 	writeDenyFile?: (tmp: string, dest: string, content: string) => void;
 	/** Optional bridge factory override for tests (e.g. holding a turn across closeAll). */
 	createBridge?: typeof createPiToolBridge;
-	/** Called when `agy` auto-compacts at `end_turn` (`piWillEmitCompact`: true when pi's post-turn threshold hook will also record a compaction). */
+	/** Called when `agy` auto-compacts mid-turn or at `end_turn` (`piWillEmitCompact`: true when deferred or pi's post-turn threshold hook will also record a compaction). */
 	onCompacted?: (info: { sessionId: string; piWillEmitCompact: boolean }) => void;
 }
 
@@ -1568,11 +1579,50 @@ export function createAntigravity(o: AntigravityOptions) {
 			let inferenceRounds = 1;
 			let sawTurnUsage = false;
 			let toolFinishedSinceStep = false;
+			let pendingApprovals = 0;
+			let midTurnCompacts = 0;
+			let legId = 0;
+			let legActive = false;
+			let midTurnCompactRequested = false;
+			let midTurnSettleTimer: NodeJS.Timeout | undefined;
+			let midTurnCancelTimer: NodeJS.Timeout | undefined;
+			let resolveMidTurnTimeout: ((v: typeof GONE) => void) | undefined;
+			const clearMidTurnSettle = () => {
+				if (midTurnSettleTimer) {
+					clearTimeout(midTurnSettleTimer);
+					midTurnSettleTimer = undefined;
+				}
+			};
 			const markModelStep = () => {
+				clearMidTurnSettle();
 				if (toolFinishedSinceStep) {
 					inferenceRounds++;
 					toolFinishedSinceStep = false;
 				}
+			};
+			const shouldMidTurnCompact = (): boolean => {
+				if (!legActive || midTurnCompactRequested || !toolFinishedSinceStep) return false;
+				if (midTurnCompacts >= MID_TURN_COMPACTS_MAX) return false;
+				if (titles.size > 0 || pendingApprovals > 0) return false;
+				if (activeTurn.parked.size > 0 || activeTurn.queued.length > 0 || !activeTurn.answer) return false;
+				if (refused || question) return false;
+				if (activeTurn.aborted || activeTurn.legSignal?.aborted || st!.closed || activeTurn.compacting) return false;
+				if (!sawTurnUsage) return false;
+				const used = agy.contextUsed;
+				if (used === undefined) return false;
+				const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
+				if (threshold === undefined || used <= threshold) return false;
+				if (st!.compactHighWater !== undefined && used < st!.compactHighWater + COMPACT_RETRY_GROWTH) return false;
+				return true;
+			};
+			const triggerMidTurnCompact = (expectedLeg: number) => {
+				if (expectedLeg !== legId || !shouldMidTurnCompact()) return;
+				midTurnCompactRequested = true;
+				midTurnCancelTimer = setTimeout(() => {
+					midTurnCancelTimer = undefined;
+					resolveMidTurnTimeout?.(GONE);
+				}, o.cancelWaitMs ?? CANCEL_WAIT_MS);
+				agy.cancel();
 			};
 			if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
 			st.sink = {
@@ -1584,10 +1634,16 @@ export function createAntigravity(o: AntigravityOptions) {
 					if (refused && u?.sessionUpdate === "agent_message_chunk" && String(u.content?.text ?? "").trim()) refused = undefined;
 					void options.onProviderStreamEvent?.(u, model);
 					switch (u?.sessionUpdate) {
-						case "usage_update":
-							sawTurnUsage ||= hasContextUsage(u);
+						case "usage_update": {
+							const hasUsage = hasContextUsage(u);
+							sawTurnUsage ||= hasUsage;
 							if (agy.contextSize) noteContextWindow(model.id, agy.contextSize);
+							if (hasUsage && agy.contextUsed !== undefined) {
+								const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, agy.contextSize, model.contextWindow));
+								if (threshold !== undefined && agy.contextUsed <= threshold) st!.compactHighWater = undefined;
+							}
 							break;
+						}
 						case "current_mode_update":
 						case "config_option_update": {
 							if (u?.sessionUpdate === "config_option_update") {
@@ -1636,8 +1692,21 @@ export function createAntigravity(o: AntigravityOptions) {
 								titles.delete(id);
 								refusedCallIds.delete(id);
 								bridgedCallIds.delete(id);
+								if (question?.id === id) question = undefined;
+								if (titles.size === 0 && legActive) {
+									// Defer via microtask + brief settle window so same-chunk or back-to-back pipe
+									// writes (next tool_call, final text answer, or end_turn) are observed first.
+									const expectedLeg = legId;
+									clearMidTurnSettle();
+									queueMicrotask(() => {
+										if (expectedLeg !== legId || !shouldMidTurnCompact()) return;
+										midTurnSettleTimer = setTimeout(() => {
+											midTurnSettleTimer = undefined;
+											triggerMidTurnCompact(expectedLeg);
+										}, MID_TURN_SETTLE_MS);
+									});
+								}
 							}
-							if (question?.id === id && (u.status === "completed" || u.status === "failed")) question = undefined;
 							break;
 						}
 						case "plan":
@@ -1652,17 +1721,22 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 				},
 				answer: async (method: string, params: any) => {
-					const c = o.approvals?.() ?? { cwd: o.cwd(), hasUI: false, readonly: readonlySession(), mode: "allow" as const };
-					const bridgeMcp = st!.bridge ? { server: st!.bridge.serverName, hasTool: (n: string) => st!.bridge!.hasTool(n) } : undefined;
-					const d = await decide(method, params, { ...c, bridgeMcp, signal: turnSignal });
-					const callId = typeof params?.toolCall?.toolCallId === "string" ? params.toolCall.toolCallId : "";
-					if (!d.allowed && callId) refusedCallIds.add(callId);
-					const ans = activeTurn.answer;
-					if (ans && ans.msg.stopReason === "pending" && !d.quiet) ans.note(d.note); // the turn may have ended while a dialog was open
-					// Keep an unhandled refusal across concurrent approvals in a parallel batch; a user
-					// decline takes precedence over an automatic Deckhand refusal.
-					if (d.refusedBy && (!refused || d.refusedBy === "user")) refused = d;
-					return d.answer;
+					pendingApprovals++;
+					try {
+						const c = o.approvals?.() ?? { cwd: o.cwd(), hasUI: false, readonly: readonlySession(), mode: "allow" as const };
+						const bridgeMcp = st!.bridge ? { server: st!.bridge.serverName, hasTool: (n: string) => st!.bridge!.hasTool(n) } : undefined;
+						const d = await decide(method, params, { ...c, bridgeMcp, signal: turnSignal });
+						const callId = typeof params?.toolCall?.toolCallId === "string" ? params.toolCall.toolCallId : "";
+						if (!d.allowed && callId) refusedCallIds.add(callId);
+						const ans = activeTurn.answer;
+						if (ans && ans.msg.stopReason === "pending" && !d.quiet) ans.note(d.note); // the turn may have ended while a dialog was open
+						// Keep an unhandled refusal across concurrent approvals in a parallel batch; a user
+						// decline takes precedence over an automatic Deckhand refusal.
+						if (d.refusedBy && (!refused || d.refusedBy === "user")) refused = d;
+						return d.answer;
+					} finally {
+						pendingApprovals--;
+					}
 				},
 			};
 			let response: any, endedTurn = false;
@@ -1673,19 +1747,36 @@ export function createAntigravity(o: AntigravityOptions) {
 			for (let follow = false; ; follow = true) {
 				refused = undefined;
 				question = undefined;
+				midTurnCompactRequested = false;
+				legId++;
 				if (follow) {
 					inferenceRounds++;
 					toolFinishedSinceStep = false;
-					// a follow-up prompt (after a refusal, an answer) as the first: agy's default mode set
+					if (activeTurn.aborted || activeTurn.legSignal?.aborted || st.closed) {
+						return finishCurrent("aborted", "Request was aborted", false, turnUsage());
+					}
+					// a follow-up prompt (after a refusal, an answer, or mid-turn compaction) as the first: agy's default mode set
 					// again (it may have left it), refused if it cannot be, the chosen model and thinking
 					try {
 						await agy.setMode("default");
 						await agy.selectModel(model.id);
 						await agy.selectThinking(options.reasoning);
 					} catch (e) {
+						if (activeTurn.aborted || activeTurn.legSignal?.aborted || st.closed) {
+							return finishCurrent("aborted", "Request was aborted", false, turnUsage());
+						}
 						return finishCurrent("error", explain((e as Error).message), false, turnUsage());
 					}
 				}
+				const midTurnTimeout = new Promise<typeof GONE>((r) => (resolveMidTurnTimeout = r));
+				const stopLeg = () => {
+					legActive = false;
+					clearMidTurnSettle();
+					if (midTurnCancelTimer) {
+						clearTimeout(midTurnCancelTimer);
+						midTurnCancelTimer = undefined;
+					}
+				};
 				try {
 					if (!busyLedgerId) {
 						busyLedgerId = agy.sessionId;
@@ -1693,9 +1784,12 @@ export function createAntigravity(o: AntigravityOptions) {
 					}
 					dispatched = true;
 					st.waitingForQuestion = false;
+					legActive = true;
 					const turn = agy.prompt(blocks);
-					response = await Promise.race([turn, abortSeen]);
+					void turn.then(stopLeg, stopLeg);
+					response = await Promise.race([turn, abortSeen, midTurnTimeout]);
 					if (response === ABORT) {
+						stopLeg();
 						// session/cancel went out (onAbort): agy ends the turn with stopReason cancelled
 						let timer: NodeJS.Timeout | undefined;
 						response = await Promise.race([turn.catch(() => GONE), new Promise((r) => (timer = setTimeout(() => r(GONE), o.cancelWaitMs ?? CANCEL_WAIT_MS)))]);
@@ -1704,6 +1798,9 @@ export function createAntigravity(o: AntigravityOptions) {
 				} catch (e) {
 					if (activeTurn.aborted) return finishCurrent("aborted", "Request was aborted", false);
 					return finishCurrent("error", explain((e as Error).message), false);
+				} finally {
+					stopLeg();
+					resolveMidTurnTimeout = undefined;
 				}
 				if (activeTurn.aborted) {
 					if (response === GONE) {
@@ -1715,6 +1812,10 @@ export function createAntigravity(o: AntigravityOptions) {
 						shouldRecordSections = false;
 					}
 					return finishCurrent("aborted", "Request was aborted", false);
+				}
+				if (response === GONE) {
+					drop(st);
+					return finishCurrent("error", "Antigravity did not respond to mid-turn compaction cancel", false, turnUsage());
 				}
 				if (!follow && shouldRecordSections) {
 					st.lastSystemSections = pendingSystemSections;
@@ -1741,6 +1842,47 @@ export function createAntigravity(o: AntigravityOptions) {
 						activeTurn.answer?.note(`Antigravity stopped after a refused action (Deckhand asked it to carry on ${AUTO_CONTINUES} times)`);
 						response = { ...response, stopReason: "end_turn" };
 					}
+				}
+				// Mid-turn auto-compaction: we cancelled cleanly at a post-tool boundary because context
+				// crossed the configured threshold; run /compact and continue the task on the next leg.
+				if (midTurnCompactRequested && response?.stopReason === "cancelled" && !refused && !activeTurn.aborted && !activeTurn.legSignal?.aborted && !st.closed) {
+					midTurnCompacts++;
+					titles.clear();
+					refusedCallIds.clear();
+					bridgedCallIds.clear();
+					const savedSink = st.sink;
+					activeTurn.compacting = true;
+					let r: CompactResult;
+					try {
+						r = await runAgyCompact(st, agy, {
+							signal: turnSignal,
+							timeoutMs: o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS,
+							modelId: model.id,
+							contextWindow: model.contextWindow,
+						});
+					} finally {
+						activeTurn.compacting = false;
+						st.sink = savedSink;
+					}
+					if (activeTurn.aborted || activeTurn.legSignal?.aborted || st.closed) {
+						return finishCurrent("aborted", "Request was aborted", false, turnUsage());
+					}
+					if (!agy.conn.alive || st.agy !== agy) {
+						return finishCurrent("error", "Antigravity compaction failed mid-turn", false, turnUsage());
+					}
+					o.status?.(undefined);
+					if (r.status === "compacted") {
+						activeTurn.answer?.note(`↻ ${compactionNotice(r)}`);
+						activeTurn.answer?.gap();
+						sawTurnUsage = false;
+						try {
+							o.onCompacted?.({ sessionId: key, piWillEmitCompact: true });
+						} catch {}
+						blocks = [{ type: "text", text: MID_TURN_COMPACT_CONTINUE }];
+						continue;
+					}
+					blocks = [{ type: "text", text: MID_TURN_COMPACT_RESUME }];
+					continue;
 				}
 				// an ask_question agy waits on: its choices in a picker, the pick sent as the next prompt
 				if (question && endedTurn) {

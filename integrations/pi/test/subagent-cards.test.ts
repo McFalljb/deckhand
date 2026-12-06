@@ -657,6 +657,186 @@ test("SubagentStatusCache: validates path segments, enforces size cap, ignores s
 	}
 });
 
+test("SubagentStatusCache: overrides Antigravity cumulative window with sessionFile totalTokens (over limit, under limit, and omitted tokens)", () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-agy-meter-"));
+	const asyncRoot = path.join(tmpDir, "async-subagent-runs");
+	const sessionsDir = path.join(tmpDir, "sessions");
+	const projDir = path.join(sessionsDir, "proj");
+	fs.mkdirSync(projDir, { recursive: true });
+	try {
+		const sessOver = path.join(projDir, "agy-over.jsonl");
+		const sessUnder = path.join(projDir, "agy-under.jsonl");
+		const sessOmitted = path.join(projDir, "agy-omitted.jsonl");
+		const agyMsg = (totalTokens: number, provider = "antigravity", api = "antigravity-acp") =>
+			JSON.stringify({ type: "message", message: { role: "assistant", provider, api, usage: { input: 200_000, cacheRead: 2_456_745, totalTokens } } });
+
+		fs.writeFileSync(sessOver, `${JSON.stringify({ type: "session" })}\n${agyMsg(95_000)}\n${agyMsg(114_797)}\n`);
+		fs.writeFileSync(sessUnder, `${agyMsg(140_000)}\n`);
+		// Latest assistant entry has totalTokens: 0 (bridged toolUse leg), earlier one has 140_000 -> picks 140_000.
+		fs.writeFileSync(sessOmitted, `${agyMsg(140_000)}\n${agyMsg(0)}\n`);
+
+		writeRunStatus(asyncRoot, "run-over", {
+			mode: "single",
+			sessionFile: sessOver,
+			totalTokens: { window: 2_656_745, total: 2_700_000 },
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_656_745 } }],
+		});
+		writeRunStatus(asyncRoot, "run-under", {
+			mode: "single",
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 750_000 }, sessionFile: sessUnder }],
+		});
+		writeRunStatus(asyncRoot, "run-omitted", {
+			mode: "single",
+			steps: [{ agent: "deckhand.worker", model: "antigravity-work/gemini-4-neon", contextLimit: 1_000_000, sessionFile: sessOmitted }],
+		});
+
+		let statusReads = 0;
+		const cache = new SubagentStatusCache(asyncRoot, () => { statusReads += 1; }, sessionsDir);
+		const statuses = cache.sync(["run-over", "run-under", "run-omitted"]);
+		assert.equal(statusReads, 3, "onRead counts only status.json reads, never sessionFile reads");
+		assert.equal(statuses.get("run-over")?.steps?.[0]?.tokens?.window, 114_797);
+		assert.equal(statuses.get("run-over")?.totalTokens?.window, 114_797);
+		assert.equal(statuses.get("run-under")?.steps?.[0]?.tokens?.window, 140_000);
+		assert.equal(statuses.get("run-omitted")?.steps?.[0]?.tokens?.window, 140_000);
+
+		const now = 1_700_000_100_000;
+		const { rows } = subagentCardRows(
+			{
+				runs: [
+					singleRun({ id: "run-over", agent: "deckhand.worker", state: "running", startedAt: now - 30_000, model: "antigravity/gemini-4-neon" }),
+					singleRun({ id: "run-under", agent: "deckhand.worker", state: "running", startedAt: now - 20_000, model: "antigravity/gemini-4-neon" }),
+					singleRun({ id: "run-omitted", agent: "deckhand.worker", state: "running", startedAt: now - 10_000, model: "antigravity-work/gemini-4-neon" }),
+				],
+				todos: [],
+				shells: [],
+				statuses,
+			},
+			now,
+		);
+		const overCard = rows.find((r) => r.id === "run-over")!;
+		assert.deepEqual(overCard.chips?.find((c) => c.label.includes("/")), { label: "115k/1M", tone: "dim" });
+		const underCard = rows.find((r) => r.id === "run-under")!;
+		assert.deepEqual(underCard.chips?.find((c) => c.label.includes("/")), { label: "140k/1M", tone: "dim" });
+		const omittedCard = rows.find((r) => r.id === "run-omitted")!;
+		assert.deepEqual(omittedCard.chips?.find((c) => c.label.includes("/")), { label: "140k/1M", tone: "dim" });
+
+		// Multi-step workflow: per-step sessionFile overrides only the Antigravity step (and an over-limit step), leaving normal steps untouched.
+		writeRunStatus(asyncRoot, "run-wf-agy", {
+			mode: "workflow",
+			steps: [
+				{ workflowKey: "task-1", agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_656_745 }, sessionFile: sessOver },
+				{ workflowKey: "task-2", agent: "worker", model: "anthropic/claude-sonnet-4-5", contextLimit: 200_000, tokens: { window: 80_000 }, sessionFile: sessUnder },
+			],
+		});
+		const wfStatuses = cache.sync(["run-wf-agy"]);
+		assert.equal(wfStatuses.get("run-wf-agy")?.steps?.[0]?.tokens?.window, 114_797);
+		assert.equal(wfStatuses.get("run-wf-agy")?.steps?.[1]?.tokens?.window, 80_000);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("SubagentStatusCache: skips sessionFile I/O for normal non-Antigravity runs and refuses outside/escaping sessionFiles", (t) => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-agy-sec-"));
+	const asyncRoot = path.join(tmpDir, "async-subagent-runs");
+	const sessionsDir = path.join(tmpDir, "sessions");
+	const outsideDir = path.join(tmpDir, "outside");
+	fs.mkdirSync(path.join(sessionsDir, "proj"), { recursive: true });
+	fs.mkdirSync(outsideDir, { recursive: true });
+	try {
+		const normalSess = path.join(sessionsDir, "proj", "claude.jsonl");
+		const outsideSess = path.join(outsideDir, "secret.jsonl");
+		const escapeLink = path.join(sessionsDir, "proj", "escape.jsonl");
+		const line = JSON.stringify({ type: "message", message: { role: "assistant", provider: "antigravity", api: "antigravity-acp", usage: { totalTokens: 50_000 } } });
+		fs.writeFileSync(normalSess, `${line}\n`);
+		fs.writeFileSync(outsideSess, `${line}\n`);
+		fs.symlinkSync(outsideSess, escapeLink);
+
+		writeRunStatus(asyncRoot, "run-claude", {
+			mode: "single",
+			steps: [{ agent: "worker", model: "anthropic/claude-sonnet-4-5", contextLimit: 200_000, tokens: { window: 90_000 }, sessionFile: normalSess }],
+		});
+		writeRunStatus(asyncRoot, "run-outside", {
+			mode: "single",
+			steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: outsideSess }],
+		});
+		writeRunStatus(asyncRoot, "run-symlink", {
+			mode: "single",
+			steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_500_000 }, sessionFile: escapeLink }],
+		});
+
+		const origOpen = fs.openSync;
+		const opened: string[] = [];
+		const openMock = t.mock.method(fs, "openSync", ((p: any, ...rest: any[]) => {
+			opened.push(String(p));
+			return origOpen(p, ...rest);
+		}) as any);
+
+		const cache = new SubagentStatusCache(asyncRoot, undefined, sessionsDir);
+		const statuses = cache.sync(["run-claude", "run-outside", "run-symlink"]);
+		openMock.mock.restore();
+
+		assert.equal(statuses.get("run-claude")?.steps?.[0]?.tokens?.window, 90_000, "non-Antigravity run keeps status.json window");
+		assert.equal(statuses.get("run-outside")?.steps?.[0]?.tokens?.window, 2_500_000, "outside sessionFile refused safely");
+		assert.equal(statuses.get("run-symlink")?.steps?.[0]?.tokens?.window, 2_500_000, "escaping symlink refused safely");
+		assert.ok(!opened.some((p) => p.includes("claude.jsonl")), "normal non-Antigravity run must not open sessionFile");
+		assert.ok(!opened.some((p) => p.includes("secret.jsonl") || p.includes("escape.jsonl")), "outside/escaping sessionFile must never be opened");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("SubagentStatusCache: handles >512 KiB sessionFile tail read and mtime+size cache hit/invalidation on growth", (t) => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-agy-tail-"));
+	const asyncRoot = path.join(tmpDir, "async-subagent-runs");
+	const sessionsDir = path.join(tmpDir, "sessions");
+	fs.mkdirSync(path.join(sessionsDir, "proj"), { recursive: true });
+	try {
+		const bigSess = path.join(sessionsDir, "proj", "big.jsonl");
+		const fillerLine = `${JSON.stringify({ type: "message", message: { role: "user", content: "x".repeat(4000) } })}\n`;
+		const agyMsg = (totalTokens: number) =>
+			`${JSON.stringify({ type: "message", message: { role: "assistant", provider: "antigravity", api: "antigravity-acp", usage: { totalTokens } } })}\n`;
+		// > 600 KiB file so tail read exercises offset > 0 and dropping partial leading line.
+		fs.writeFileSync(bigSess, fillerLine.repeat(160) + agyMsg(123_456));
+		assert.ok(fs.statSync(bigSess).size > 512 * 1024);
+
+		writeRunStatus(asyncRoot, "run-big", {
+			mode: "single",
+			steps: [{ agent: "worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 3_000_000 }, sessionFile: bigSess }],
+		});
+
+		const origOpen = fs.openSync;
+		let sessionOpens = 0;
+		const openMock = t.mock.method(fs, "openSync", ((p: any, ...rest: any[]) => {
+			if (String(p).endsWith("big.jsonl")) sessionOpens += 1;
+			return origOpen(p, ...rest);
+		}) as any);
+
+		let statusReads = 0;
+		const cache = new SubagentStatusCache(asyncRoot, () => { statusReads += 1; }, sessionsDir);
+		const m1 = cache.sync(["run-big"]);
+		assert.equal(m1.get("run-big")?.steps?.[0]?.tokens?.window, 123_456);
+		assert.equal(statusReads, 1);
+		assert.equal(sessionOpens, 1);
+
+		// Second sync with unchanged status.json AND unchanged sessionFile -> zero reads on both.
+		const m2 = cache.sync(["run-big"]);
+		assert.equal(m2.get("run-big")?.steps?.[0]?.tokens?.window, 123_456);
+		assert.equal(statusReads, 1);
+		assert.equal(sessionOpens, 1, "mtime+size cache hit skips sessionFile open");
+
+		// Grow sessionFile while status.json stays unchanged -> re-reads sessionFile only and updates window!
+		fs.appendFileSync(bigSess, agyMsg(245_000));
+		const m3 = cache.sync(["run-big"]);
+		openMock.mock.restore();
+		assert.equal(m3.get("run-big")?.steps?.[0]?.tokens?.window, 245_000);
+		assert.equal(statusReads, 1, "status.json remained cached");
+		assert.equal(sessionOpens, 2, "sessionFile re-read on size/mtime growth");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
 test("resolveSubagentFile: enforces real run folder (N2), PI_CODING_AGENT_DIR sessions root, accurate ELOOP/EACCES errors (N6), zero existsSync, 3 fallbacks in order", (t) => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-resolve-"));
 	const asyncRoot = path.join(tmpDir, "async-subagent-runs");

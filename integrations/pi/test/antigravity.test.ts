@@ -1267,6 +1267,169 @@ const thinkingOf = (m: any) => m.content.filter((b: any) => b.type === "thinking
 const COMPACT_PROMPT = [{ type: "text", text: "/compact" }];
 const compactPrompts = (f: ReturnType<typeof fake>) => f.read().filter((m) => m.method === "session/prompt" && m.params.prompt[0]?.text === "/compact");
 
+test("mid-turn auto-compaction triggers at post-tool boundary, restores sink, continues and finishes with shrunk occupancy", async () => {
+	const compactedEvents: { sessionId: string; piWillEmitCompact: boolean }[] = [];
+	const r = rig({}, {
+		compactionThreshold: () => 400_000,
+		onCompacted: (ev) => compactedEvents.push(ev),
+	});
+	try {
+		const { msg } = await r.turn("midturn:steps");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.match(textOfMsg(msg), /continued-done:.*\[Deckhand\].*auto-compacted/i, "continuation prompt ran and streamed back through restored sink");
+		assert.doesNotMatch(textOfMsg(msg), /uncompacted-finish/, "must not let uncompacted turn climb to 820k");
+		assert.match(thinkingOf(msg), /Antigravity compacted context \(420,000 → 35,000 tokens\)/);
+		assert.equal(msg.usage.totalTokens, 85_000, "post-compaction occupancy from continuation leg");
+		assert.equal(compactPrompts(r.f).length, 1, "exactly one mid-turn /compact");
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 1, "one session/cancel at post-tool boundary");
+		assert.deepEqual(compactedEvents, [{ sessionId: "pi-1", piWillEmitCompact: true }], "onCompacted deferred so panels does not call sendMessage mid-stream");
+		const prompts = r.prompts();
+		assert.equal(prompts.length, 3, "initial prompt, /compact, continuation prompt");
+		assert.deepEqual(prompts[1], COMPACT_PROMPT);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction waits for parallel tools to finish and never interrupts a text-only final answer", async () => {
+	// 1. Parallel tools: waits until BOTH finish before cancelling.
+	{
+		const r = rig({}, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("midturn:parallel");
+			assert.equal(msg.stopReason, "stop", msg.errorMessage);
+			assert.equal(textOfMsg(msg), "parallel-continued");
+			assert.equal(msg.usage.totalTokens, 60_000);
+			const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
+			assert.deepEqual(events, ["par_1_done", "par_2_done", "cancelled_after_both"], "must wait for both parallel tools before cancelling");
+			assert.equal(compactPrompts(r.f).length, 1);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+	// 2. Text-only final answer over threshold with no tool calls: never cancelled mid-turn; compacts at end_turn.
+	{
+		const r = rig({}, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("midturn:text-only");
+			assert.equal(msg.stopReason, "stop", msg.errorMessage);
+			assert.equal(textOfMsg(msg), "part1 part2");
+			assert.equal(msg.usage.totalTokens, 35_000);
+			assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 0, "must never cancel text-only answer");
+			assert.equal(compactPrompts(r.f).length, 1, "end-turn compaction still runs");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("mid-turn auto-compaction respects user abort during compaction and during cancel wait", async () => {
+	// 1. User aborts during mid-turn /compact.
+	{
+		const ac = new AbortController();
+		const r = rig({ FAKE_AGY_COMPACT: "slow" }, {
+			compactionThreshold: () => 400_000,
+			compactTimeoutMs: 500,
+			cancelWaitMs: 200,
+			status: (t: string) => {
+				if (t === "Antigravity: compacting…") setImmediate(() => ac.abort());
+			},
+		});
+		try {
+			const { msg } = await r.turn("midturn:steps", { options: { signal: ac.signal }, keep: false });
+			assert.equal(msg.stopReason, "aborted", "user abort during mid-turn compact must abort turn");
+			assert.equal(compactPrompts(r.f).length, 1);
+			assert.equal(r.prompts().length, 2, "must NEVER send a continuation prompt after user abort");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+	// 2. User aborts while waiting for mid-turn cancel to settle.
+	{
+		const ac = new AbortController();
+		let aborted = false;
+		const r = rig({}, {
+			compactionThreshold: () => 400_000,
+			cancelWaitMs: 500,
+			status: (t: string) => {
+				if (!aborted && t === "Antigravity: Read slowcancel.ts") {
+					aborted = true;
+					setTimeout(() => ac.abort(), 40);
+				}
+			},
+		});
+		try {
+			const { msg } = await r.turn("midturn:slow-cancel", { options: { signal: ac.signal }, keep: false });
+			assert.equal(msg.stopReason, "aborted", "user abort during cancel wait must abort turn");
+			assert.equal(compactPrompts(r.f).length, 0, "must NEVER run /compact after user abort");
+			assert.equal(r.prompts().length, 1, "must NEVER send continuation prompt after user abort");
+			assert.ok(r.f.read().some((m) => m.midturnEvent === "slow_cancel_received"), "mid-turn cancel was actually in flight when user aborted");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("mid-turn auto-compaction handles race where agy returns end_turn before cancel takes effect", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000, cancelWaitMs: 500 });
+	try {
+		const { msg } = await r.turn("midturn:race-end-turn");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.equal(textOfMsg(msg), "raced-final-answer");
+		assert.equal(msg.usage.totalTokens, 35_000, "end-turn compaction runs normally");
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 1, "mid-turn cancel was attempted");
+		assert.equal(r.prompts().length, 2, "initial prompt + end-turn /compact only; NO spurious continuation prompt");
+		assert.deepEqual(r.prompts()[1], COMPACT_PROMPT);
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction respects compactHighWater cooldown and MID_TURN_COMPACTS_MAX cap", async () => {
+	// 1. After noop /compact, compactHighWater prevents immediate re-trigger on <20k growth and still completes turn.
+	{
+		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("midturn:loop-noop");
+			assert.equal(msg.stopReason, "stop", msg.errorMessage);
+			assert.equal(textOfMsg(msg), "noop-finished");
+			assert.equal(compactPrompts(r.f).length, 1, "only one compact; cooldown blocks immediate repeat");
+			const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
+			assert.deepEqual(events, [], "leg 2 must not be cancelled under cooldown");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+	// 2. Even if occupancy grows >20k every leg while /compact stays noop, MID_TURN_COMPACTS_MAX caps mid-turn loops.
+	{
+		const r = rig({ FAKE_AGY_COMPACT: "noop" }, { compactionThreshold: () => 400_000 });
+		try {
+			const { msg } = await r.turn("midturn:loop-max");
+			assert.equal(msg.stopReason, "stop", msg.errorMessage);
+			assert.equal(textOfMsg(msg), "max-reached:6", "mid-turn compaction capped at MID_TURN_COMPACTS_MAX (6)");
+			assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 6);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});
+
+test("mid-turn auto-compaction clears compactHighWater when occupancy drops below threshold so a second compaction can fire later in the same turn", async () => {
+	const r = rig({ FAKE_AGY_COMPACT: "summarizer" }, { compactionThreshold: () => 400_000 });
+	try {
+		const { msg } = await r.turn("midturn:two-compacts");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.equal(textOfMsg(msg), "two-compacts-done");
+		assert.equal(msg.usage.totalTokens, 90_000);
+		assert.equal(compactPrompts(r.f).length, 2, "two mid-turn compactions in the same long turn");
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 2);
+		const events = r.f.read().map((m) => m.midturnEvent).filter(Boolean);
+		assert.deepEqual(events, [], "must not cancel early while at 120k");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
 test("auto-compaction shrinks occupancy before the answer finishes and keeps the same live agy session", async () => {
 	const r = rig({ FAKE_AGY_DRIFT_DURING: "mode" }, { compactionThreshold: () => 400_000 });
 	try {

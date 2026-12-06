@@ -13,6 +13,7 @@ import "core:testing"
 import "core:time"
 import "core"
 import cw "corewire"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 aa_read_cmd_frame :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> (id: string, payload: string) {
@@ -779,7 +780,8 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	atlas_skill_picker_toggle_path("/fake/workspace/focused-app")
 	atlas_skill_picker_toggle_path("/fake/workspace/open-app")
 	atlas_page_click({what = .Skill_Picker_Apply})
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	testing.expect(t, atlas_page.skill_picker.applying, "picker stays open with applying=true while in flight")
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
@@ -788,6 +790,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"multi-sk","version":3}}}}}}`, sc_id))
 	client_io(50)
 	_ = atlas_page_tick()
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
 	testing.expect(t, !atlas_page.skill_scope_load.loading, "scope load cleared")
 	testing.expect(t, strings.contains(toast.text, "multi-sk"), toast.text)
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
@@ -960,6 +963,9 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.native_skills[0].mutating, "native mutating cleared on error")
 	testing.expect(t, atlas_page.skill_remove_confirm.active, "confirm stays open on error so user can cancel or retry")
 	testing.expect(t, toast.err && toast.text == "permission denied", toast.text)
+	testing.expect(t, atlas_page.skills_load.loading, "skills_load refresh triggered on Skill_Remove error")
+	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
+	aa_load_clear(&atlas_page.skills_load)
 
 	// 6. Native direct symlink Skill_Remove -> toast mentions symlink and refreshes skills_load + adopt_load.
 	toast_clear()
@@ -975,6 +981,241 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.skill_remove_confirm.active, "symlink confirm cleared")
 	testing.expect(t, strings.contains(toast.text, "Removed symlink for nat-link"), toast.text)
 	testing.expect(t, atlas_page.skills_load.loading && atlas_page.adopt_load.loading, "skills_load and adopt_load refreshed after symlink removal")
+
+	client.sock = nil
+}
+
+@(test)
+atlas_skills_review_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_atlas := atlas_page
+	saved_redraw := app.redraw
+	saved_toast := toast
+	saved_state := state^
+	toast = {}
+	defer {
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		atlas_page = saved_atlas
+		app.redraw = saved_redraw
+		state^ = saved_state
+	}
+
+	client = {}
+	client.attached = false
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		delete(client.focus_wait, heap)
+		client.focus_wait = ""
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+
+	// Build 1,200 projects for end-to-end focus/filter/Enter regression test.
+	projs := make([dynamic]core.Project, 0, 1200, context.temp_allocator)
+	for i in 0 ..< 1200 {
+		append(&projs, core.Project{
+			id     = u64(20000 + i),
+			group  = .Projects,
+			name   = fmt.tprintf("proj-%04d", i),
+			cwd    = fmt.tprintf("/tmp/dh-rev-proj/proj-%04d", i),
+			newest = time.Time{_nsec = i64(1000 + i)},
+		})
+	}
+	state.projects = projs
+	state.selected_project = projs[0].id
+	state.home_open = true
+	state.focus_widget = ""
+
+	atlas_page = {tab = .Skills_Rules, prev_tab = .Skills_Rules, active_file = -1, inbox_expanded = -1}
+	defer aa_atlas_cleanup()
+	defer {
+		client.attached = false
+		client.sock = nil
+	}
+
+	// 1. In-process Core (`client.attached = false`): open picker on a skill at version 2,
+	// focus "atlas_skill_proj_filter", type "proj-0042", and press ENTER via widget_event.
+	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
+	atlas_page.skills_arena_init = true
+	sa := virtual.arena_allocator(&atlas_page.skills_arena)
+	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 2, sa)
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name           = strings.clone("cas-sk", sa),
+		version        = 2,
+		status         = strings.clone("active", sa),
+		scope_projects = strings.clone("", sa),
+	})
+	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+
+	// Set_Focus{"atlas_skill_proj_filter"} MUST be accepted by Core (FOCUS_WIDGETS).
+	focus_res := core.run_command(core.Set_Focus{"atlas_skill_proj_filter"}, core.Caller{kind = .UI})
+	testing.expectf(t, focus_res.ok, "Set_Focus atlas_skill_proj_filter must succeed: %s", focus_res.error)
+	testing.expect_value(t, state.focus_widget, "atlas_skill_proj_filter")
+
+	// Type "proj-0042" via widget_event, then press ENTER via widget_event.
+	// Must toggle proj-0042, keep focus on atlas_skill_proj_filter, and NOT rename state.projects[0]!
+	for ch in "proj-0042" {
+		cev := sapp.Event{type = .CHAR, char_code = u32(ch)}
+		testing.expect(t, widget_event(&cev), "CHAR consumed by widget_event")
+	}
+	testing.expect_value(t, tf_text(&atlas_page.skill_picker.filter), "proj-0042")
+	enter_ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	testing.expect(t, widget_event(&enter_ev), "ENTER consumed by widget_event")
+	core.inbox_drain()
+
+	testing.expect_value(t, state.focus_widget, "atlas_skill_proj_filter")
+	testing.expect_value(t, state.projects[0].name, "proj-0000")
+	testing.expect(t, atlas_skill_picker_has_selected(atlas_page.skill_picker.selected[:], "/tmp/dh-rev-proj/proj-0042"), "ENTER on sole visible match must toggle proj-0042")
+
+	// Verify picker visible cache (item 7): calling ensure_visible repeatedly without changes does NOT recompute!
+	atlas_skill_picker_ensure_visible()
+	rc_before := atlas_page.skill_picker.recompute_count
+	atlas_skill_picker_ensure_visible()
+	atlas_skill_picker_ensure_visible()
+	testing.expect_value(t, atlas_page.skill_picker.recompute_count, rc_before)
+	tf_set(&atlas_page.skill_picker.filter, "proj-0099")
+	atlas_skill_picker_ensure_visible()
+	testing.expect_value(t, atlas_page.skill_picker.recompute_count, rc_before + 1)
+	testing.expect_value(t, len(atlas_page.skill_picker.visible), 1)
+	testing.expect_value(t, atlas_page.skill_picker.visible[0].name, "proj-0099")
+
+	// Clear focus before switching to attached socketpair mode so no synchronous Set_Focus runs without a responder.
+	unfocus_res := core.run_command(core.Set_Focus{""}, core.Caller{kind = .UI})
+	testing.expectf(t, unfocus_res.ok, "Set_Focus clear must succeed: %s", unfocus_res.error)
+	testing.expect_value(t, state.focus_widget, "")
+
+	// Switch to attached socketpair mode for async Apply / Adopt tests.
+	client.attached = true
+	client.sock = &sock_win
+
+	// 2. CAS expected_version captured on open (item 5) + picker stays open while applying and on error (item 6).
+	atlas_page.skills[0].version = 5
+	atlas_page_click({what = .Skill_Picker_Apply})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+
+	// While Apply is in flight, toggling/canceling must be ignored.
+	atlas_page_click({what = .Skill_Picker_Cancel})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	atlas_page_click({what = .Skill_Picker_Global})
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+
+	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
+	testing.expect(t, sc_id != "", "sent skill_set_scope")
+	testing.expect(t, strings.contains(sc_payload, `"expected_version":2`), fmt.tprintf("must send captured expected_version 2, got: %s", sc_payload))
+
+	// Reply with CAS error -> picker MUST stay open with selections intact, error toasted, skills_load refreshed.
+	toast_clear()
+	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"version mismatch for skill cas-sk"}}}}`, sc_id))
+	client_io(50)
+	_ = atlas_page_tick()
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+	testing.expect(t, toast.err && strings.contains(toast.text, "version mismatch"), toast.text)
+	testing.expect(t, atlas_page.skills_load.loading, "skills_load refreshed on Apply error")
+	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
+	aa_load_clear(&atlas_page.skills_load)
+
+	// Retry Apply -> reply ok -> picker MUST close!
+	atlas_page_click({what = .Skill_Picker_Apply})
+	sc2_id, _ := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
+	testing.expect(t, sc2_id != "", "sent retry skill_set_scope")
+	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"cas-sk","version":3}}}}}}`, sc2_id))
+	client_io(50)
+	_ = atlas_page_tick()
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
+	aa_load_clear(&atlas_page.skills_load)
+
+	// 3. Single_Confirm adopt in flight locks picker row toggles / pills / cancel (item 10).
+	atlas_page.skill_adopt = {
+		active         = true,
+		source_path    = strings.clone("/tmp/home/.agents/skills/lock-tool"),
+		slug           = strings.clone("lock-tool"),
+		digest         = strings.clone("dig-lock-1"),
+		can_archive    = true,
+		archive_source = true,
+	}
+	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
+	atlas_skill_picker_toggle_path("/tmp/dh-rev-proj/proj-0042")
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/dh-rev-proj/proj-0042")
+
+	// Start Single_Confirm -> in flight!
+	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
+	testing.expect(t, atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm, "Single_Confirm in flight")
+
+	// Attempts to toggle rows / set global / cancel picker MUST be ignored while Single_Confirm is in flight!
+	if len(atlas_page.skill_picker.visible_paths) > 0 {
+		atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
+	}
+	atlas_page_click({what = .Skill_Picker_Global})
+	atlas_page_click({what = .Skill_Picker_Cancel})
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/dh-rev-proj/proj-0042")
+
+	ad_id, _ := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
+	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":false,"slug":"lock-tool"}}}}}}`, ad_id))
+	client_io(50)
+	_ = atlas_page_tick()
+	testing.expect(t, !atlas_page.skill_adopt.active, "adopt cleared on reply")
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+
+	// 4. Archived (N) count respects matches_tab_scope and search query q (item 11).
+	clear(&atlas_page.skills)
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name              = strings.clone("arch-match-a", sa),
+		description       = strings.clone("deploy helper", sa),
+		status            = strings.clone("archived", sa),
+		matches_tab_scope = true,
+	})
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name              = strings.clone("arch-out-of-scope", sa),
+		description       = strings.clone("deploy other", sa),
+		status            = strings.clone("archived", sa),
+		matches_tab_scope = false,
+	})
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name              = strings.clone("arch-match-b", sa),
+		description       = strings.clone("lint helper", sa),
+		status            = strings.clone("archived", sa),
+		matches_tab_scope = true,
+	})
+	append(&atlas_page.skills, Atlas_Skill_Row{
+		name              = strings.clone("active-deploy", sa),
+		description       = strings.clone("deploy active", sa),
+		status            = strings.clone("active", sa),
+		matches_tab_scope = true,
+	})
+	testing.expect_value(t, atlas_archived_skills_count(""), 2)
+	testing.expect_value(t, atlas_archived_skills_count("deploy"), 1)
+	testing.expect_value(t, atlas_archived_skills_count("lint"), 1)
+	testing.expect_value(t, atlas_archived_skills_count("nomatch"), 0)
 
 	client.sock = nil
 }

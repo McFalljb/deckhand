@@ -790,8 +790,13 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 			if c.expected_version > 0 && meta.version != c.expected_version {
 				return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
 			}
-		} else if c.expected_version > 0 {
-			return fail("cannot verify expected_version on skill with invalid frontmatter"), false
+		} else {
+			if skill_raw_frontmatter_is_locked(prev_raw) {
+				return fail("skill is locked; unlock it before removing"), false
+			}
+			if c.expected_version > 0 {
+				return fail("cannot verify expected_version on skill with invalid frontmatter"), false
+			}
 		}
 	} else if c.expected_version > 0 {
 		return fail(fmt.tprintf("skill %q has no SKILL.md", name)), false
@@ -836,11 +841,25 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 		return fail(merr2), false
 	}
 
-	// Clean asset trust manifest for this slug if present.
+	// Preserve asset trust manifest entry in backup dir before pruning from live store.
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
-	if _, has_m := manifests[name]; has_m {
+	if saved_m, has_m := manifests[name]; has_m {
+		one_m := make(map[string]Skill_Asset_Manifest, 1, context.temp_allocator)
+		one_m[name] = saved_m
+		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/asset-manifest.json", backup_entry_dir), skills_asset_manifests_format_json(one_m, context.temp_allocator))
 		delete_key(&manifests, name)
 		_, _ = skills_asset_manifests_save_locked(manifests)
+	}
+
+	// Preserve skill usage/graduation stats in backup dir and purge live entry so a future op=add
+	// under the same slug can never inherit stale graduation state.
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if saved_st, has_st := stats[name]; has_st {
+		one_st := make(map[string]Skill_Stat, 1, context.temp_allocator)
+		one_st[name] = saved_st
+		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/skill-stats.json", backup_entry_dir), skills_stats_format_json(one_st, context.temp_allocator))
+		delete_key(&stats, name)
+		_, _ = skills_stats_save_locked(stats)
 	}
 
 	_, _ = ledger_record_removal_internal(

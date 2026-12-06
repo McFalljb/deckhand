@@ -291,9 +291,9 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 // ---- trusted asset manifest store (<data_dir>/skill-asset-manifests.json) ----
 
 @(private = "package")
-skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator) -> map[string]Skill_Asset_Manifest {
+skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Asset_Manifest {
 	out := make(map[string]Skill_Asset_Manifest, 16, allocator)
-	p := skills_asset_manifests_path(context.temp_allocator)
+	p := path_override != "" ? path_override : skills_asset_manifests_path(context.temp_allocator)
 	if p == "" do return out
 	raw, exists, rerr := memory_read_text_nofollow(p, context.temp_allocator)
 	if rerr != "" || !exists || strings.trim_space(raw) == "" do return out
@@ -327,15 +327,12 @@ skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator) 
 }
 
 @(private = "package")
-skills_asset_manifests_save_locked :: proc(manifests: map[string]Skill_Asset_Manifest) -> (ok: bool, err: string) {
-	base := skills_data_base_dir(context.temp_allocator)
-	if base == "" do return false, "data directory is not available"
-	p := skills_asset_manifests_path(context.temp_allocator)
+skills_asset_manifests_format_json :: proc(manifests: map[string]Skill_Asset_Manifest, allocator := context.temp_allocator) -> string {
 	keys := make([dynamic]string, 0, len(manifests), context.temp_allocator)
 	for k in manifests do append(&keys, k)
 	slice.sort(keys[:])
 
-	b := strings.builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator)
 	strings.write_byte(&b, '{')
 	for k, i in keys {
 		if i > 0 do strings.write_byte(&b, ',')
@@ -346,7 +343,15 @@ skills_asset_manifests_save_locked :: proc(manifests: map[string]Skill_Asset_Man
 		fmt.sbprintf(&b, `,"file_count":%d,"updated_ts":%d}}`, m.file_count, m.updated_ts)
 	}
 	strings.write_string(&b, "}\n")
-	return memory_write_atomic(base, p, strings.to_string(b))
+	return strings.to_string(b)
+}
+
+@(private = "package")
+skills_asset_manifests_save_locked :: proc(manifests: map[string]Skill_Asset_Manifest) -> (ok: bool, err: string) {
+	base := skills_data_base_dir(context.temp_allocator)
+	if base == "" do return false, "data directory is not available"
+	p := skills_asset_manifests_path(context.temp_allocator)
+	return memory_write_atomic(base, p, skills_asset_manifests_format_json(manifests, context.temp_allocator))
 }
 
 // Records the current sibling assets of a user-owned skill as trusted in

@@ -400,6 +400,43 @@ skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 	fmt.sbprintf(b, "description: %s\n", skill_quote_yaml(desc))
 }
 
+// Fallback check for `locked: true` inside YAML frontmatter delimiters (`---` ... `---`)
+// when full frontmatter parsing fails (e.g., corrupt YAML elsewhere in the block).
+@(private = "package")
+skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
+	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
+	nl := strings.index_byte(norm, '\n')
+	if nl < 0 || strings.trim_right(norm[:nl], " \t\r") != "---" do return false
+	rest := norm[nl + 1:]
+	lines := strings.split(rest, "\n", context.temp_allocator)
+	end_idx := -1
+	for l, idx in lines {
+		if strings.trim_right(l, " \t\r") == "---" {
+			end_idx = idx
+			break
+		}
+	}
+	if end_idx < 0 do return false
+	for l in lines[:end_idx] {
+		t := strings.trim_space(l)
+		if t == "" || strings.has_prefix(t, "#") do continue
+		colon := strings.index_byte(t, ':')
+		if colon <= 0 do continue
+		k := strings.to_lower(strings.trim_space(t[:colon]), context.temp_allocator)
+		if k != "locked" do continue
+		v := strings.trim_space(t[colon + 1:])
+		if len(v) > 0 && v[0] != '"' && v[0] != '\'' {
+			if hash := strings.index_byte(v, '#'); hash >= 0 {
+				v = strings.trim_space(v[:hash])
+			}
+		}
+		v = strings.trim(v, "\"'")
+		v = strings.to_lower(strings.trim_space(v), context.temp_allocator)
+		if v == "true" do return true
+	}
+	return false
+}
+
 skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
 	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
 	if !strings.has_prefix(norm, "---\n") {
@@ -860,10 +897,10 @@ skill_lint_markdown :: proc(content: string, allocator := context.temp_allocator
 // Stored separately from SKILL.md so skill_record_use NEVER modifies SKILL.md out-of-band
 // and ledger_check always stays clean!
 
-@(private = "file")
-skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[string]Skill_Stat {
+@(private = "package")
+skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Stat {
 	stats := make(map[string]Skill_Stat, 16, allocator)
-	p := skills_stats_path()
+	p := path_override != "" ? path_override : skills_stats_path()
 	if p == "" do return stats
 	raw, exists, err := memory_read_text_nofollow(p)
 	if err != "" || !exists || strings.trim_space(raw) == "" do return stats
@@ -893,16 +930,13 @@ skills_stats_load_locked :: proc(allocator := context.temp_allocator) -> map[str
 	return stats
 }
 
-@(private = "file")
-skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err: string) {
-	mdir := skills_metrics_dir()
-	if mdir == "" do return false, "data directory is not available"
-	p := skills_stats_path()
+@(private = "package")
+skills_stats_format_json :: proc(stats: map[string]Skill_Stat, allocator := context.temp_allocator) -> string {
 	keys := make([dynamic]string, 0, len(stats), context.temp_allocator)
 	for k in stats do append(&keys, k)
 	slice.sort(keys[:])
 
-	b := strings.builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator)
 	strings.write_byte(&b, '{')
 	for k, i in keys {
 		if i > 0 do strings.write_byte(&b, ',')
@@ -912,7 +946,15 @@ skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err
 			st.usage_count, st.last_used_ts, st.first_seen_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
-	wok, werr := memory_write_atomic(mdir, p, strings.to_string(b))
+	return strings.to_string(b)
+}
+
+@(private = "package")
+skills_stats_save_locked :: proc(stats: map[string]Skill_Stat) -> (ok: bool, err: string) {
+	mdir := skills_metrics_dir()
+	if mdir == "" do return false, "data directory is not available"
+	p := skills_stats_path()
+	wok, werr := memory_write_atomic(mdir, p, skills_stats_format_json(stats, context.temp_allocator))
 	if wok {
 		skills_snapshot_invalidate_locked()
 	}
@@ -2216,11 +2258,20 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	}
 
 	ledger_who := agent_proposed ? "atlas" : who
-	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, ledger_who, why, summary)
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, ledger_who, why, summary, sync_harnesses = op != "add")
 	if cerr != "" do return fail(cerr), false
 
-	// Reset curator first_seen_ts when a skill is freshly written, revised, or unarchived outside the curator.
-	if op == "add" || op == "update" || op == "unarchive" {
+	// On fresh op=add, unconditionally purge any stale skill-stats.json entry (e.g. from prior removal
+	// or manual disk deletion) BEFORE syncing harnesses so a new draft can never inherit stale graduation.
+	if op == "add" {
+		stats := skills_stats_load_locked(context.temp_allocator)
+		if _, has := stats[name]; has {
+			delete_key(&stats, name)
+			_, _ = skills_stats_save_locked(stats)
+		}
+		_, _ = skills_sync_harnesses_locked()
+	} else if op == "update" || op == "unarchive" {
+		// Reset curator first_seen_ts when a skill is revised or unarchived outside the curator.
 		stats := skills_stats_load_locked(context.temp_allocator)
 		if st, has := stats[name]; has && st.first_seen_ts > 0 {
 			st.first_seen_ts = 0

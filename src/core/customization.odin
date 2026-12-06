@@ -1558,6 +1558,40 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		return fail("refused restore into a symlinked parent directory"), false
 	}
 
+	// Detect restoring a Deckhand skill directory under <notes_root>/skills/<slug> BEFORE
+	// occupancy checks so skills_mu protects the entire check -> backup -> move -> resync flow.
+	clean_src, _ := filepath.clean(m.source_path, context.temp_allocator)
+	clean_src = strings.trim_right(clean_src, "/")
+	is_deckhand_skill_restore := false
+	restored_skill_slug := ""
+	if !symlink_only {
+		nroot := memory_notes_root_dir(context.temp_allocator)
+		if nroot != "" && !customization_path_has_dotdot(clean_src) {
+			real_nroot := strings.trim_right(fs_real(nroot), "/")
+			raw_nroot := strings.trim_right(nroot, "/")
+			skill_prefix := fmt.tprintf("%s/skills/", real_nroot)
+			raw_skill_prefix := fmt.tprintf("%s/skills/", raw_nroot)
+			in_skills := (real_nroot != "" && strings.has_prefix(clean_src, skill_prefix)) || strings.has_prefix(clean_src, raw_skill_prefix)
+			if in_skills {
+				cand_slug := filepath.base(clean_src)
+				parent_dir := strings.trim_right(filepath.dir(clean_src), "/")
+				parent_matches := (real_nroot != "" && parent_dir == fmt.tprintf("%s/skills", real_nroot)) ||
+					parent_dir == fmt.tprintf("%s/skills", raw_nroot)
+				if parent_matches && skill_name_ok(cand_slug) {
+					is_deckhand_skill_restore = true
+					restored_skill_slug = cand_slug
+				}
+			}
+		}
+	}
+
+	skills_locked := false
+	if is_deckhand_skill_restore {
+		sync.lock(&skills_mu)
+		skills_locked = true
+	}
+	defer if skills_locked do sync.unlock(&skills_mu)
+
 	restored_symlinks := 0
 	if symlink_only {
 		csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
@@ -1583,12 +1617,15 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		}
 
 		// Non-clobber guard: refuse to overwrite an existing file or directory at source_path unless force_overwrite is true.
-		// When force_overwrite is true, move the existing occupant aside to a temporary sibling FIRST,
-		// move payload into place, and only delete the temp sibling after the restore succeeds (rolling back on failure).
+		// For Deckhand skills, refuse overwriting a locked skill and reversibly back up an unlocked displaced skill
+		// instead of permanently deleting it.
 		csrc := strings.clone_to_cstring(m.source_path, context.temp_allocator)
 		sst: posix.stat_t
 		src_occupied := posix.lstat(csrc, &sst) == .OK
 		prev_sibling := ""
+		displaced_entry_dir := ""
+		displaced_dst := ""
+		displaced_id := ""
 		if src_occupied {
 			if !c.force_overwrite {
 				return fail("a file or directory already exists at source_path; pass force_overwrite=true to overwrite"), false
@@ -1596,21 +1633,107 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			if posix.S_ISLNK(sst.st_mode) {
 				return fail("refused to overwrite symlink at source_path"), false
 			}
-			prev_sibling = fmt.tprintf("%s.deckhand-restore-prev-%d", m.source_path, time.now()._nsec)
-			if serr2 := adoption_move_path(m.source_path, prev_sibling); serr2 != "" {
-				return fail(serr2), false
+			if is_deckhand_skill_restore {
+				occ_md := fmt.tprintf("%s/SKILL.md", clean_src)
+				if !memory_is_symlink_path(occ_md) {
+					occ_raw, occ_exists, occ_err := memory_read_text_nofollow(occ_md, context.temp_allocator)
+					if occ_err != "" {
+						return fail(occ_err), false
+					}
+					if occ_exists {
+						if occ_meta, _, fm_ok, _ := skill_parse_frontmatter(occ_raw, context.temp_allocator); fm_ok {
+							if occ_meta.locked {
+								return fail("existing skill at destination is locked; unlock it before overwriting"), false
+							}
+						} else if skill_raw_frontmatter_is_locked(occ_raw) {
+							return fail("existing skill at destination is locked; unlock it before overwriting"), false
+						}
+					}
+				}
+				real_broot, berr := memory_ensure_dir_nofollow(broot)
+				if berr != "" {
+					return fail(berr), false
+				}
+				displaced_id = rule_gen_id("rm", context.temp_allocator)
+				displaced_entry_dir = fmt.tprintf("%s/%s", real_broot, displaced_id)
+				displaced_payload_dir := fmt.tprintf("%s/payload", displaced_entry_dir)
+				if _, perr := memory_ensure_dir_nofollow(displaced_payload_dir); perr != "" {
+					return fail(perr), false
+				}
+				displaced_dst = fmt.tprintf("%s/%s", displaced_payload_dir, restored_skill_slug)
+				if serr2 := adoption_move_path(m.source_path, displaced_dst); serr2 != "" {
+					_ = adoption_remove_recursive_nofollow(displaced_entry_dir)
+					return fail(serr2), false
+				}
+			} else {
+				prev_sibling = fmt.tprintf("%s.deckhand-restore-prev-%d", m.source_path, time.now()._nsec)
+				if serr2 := adoption_move_path(m.source_path, prev_sibling); serr2 != "" {
+					return fail(serr2), false
+				}
 			}
 		}
 
 		if _, perr := memory_ensure_dir_nofollow(src_parent); perr != "" {
-			if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+			if displaced_dst != "" {
+				_ = adoption_move_path(displaced_dst, m.source_path)
+				_ = adoption_remove_recursive_nofollow(displaced_entry_dir)
+			} else if prev_sibling != "" {
+				_ = adoption_move_path(prev_sibling, m.source_path)
+			}
 			return fail(perr), false
 		}
 		if merr := adoption_move_path(payload_path, m.source_path); merr != "" {
-			if prev_sibling != "" do _ = adoption_move_path(prev_sibling, m.source_path)
+			if displaced_dst != "" {
+				_ = adoption_move_path(displaced_dst, m.source_path)
+				_ = adoption_remove_recursive_nofollow(displaced_entry_dir)
+			} else if prev_sibling != "" {
+				_ = adoption_move_path(prev_sibling, m.source_path)
+			}
 			return fail(merr), false
 		}
-		if prev_sibling != "" {
+		if displaced_dst != "" {
+			disp_manifest := Adoption_Manifest{
+				id          = displaced_id,
+				kind        = "skill_removed",
+				harness     = "deckhand",
+				account     = "default",
+				source_path = clean_src,
+				dest_path   = "",
+				archived    = true,
+				backup_rel  = fmt.tprintf("payload/%s", restored_skill_slug),
+				ts          = time.now()._nsec / 1_000_000_000,
+				restored    = false,
+				restored_ts = 0,
+			}
+			dmb := strings.builder_make(context.temp_allocator)
+			adoption_write_manifest_json(&dmb, disp_manifest)
+			strings.write_byte(&dmb, '\n')
+			dmpath := fmt.tprintf("%s/manifest.json", displaced_entry_dir)
+			if dmok, dmerr := memory_write_atomic(displaced_entry_dir, dmpath, strings.to_string(dmb)); !dmok {
+				_ = adoption_move_path(m.source_path, payload_path)
+				_ = adoption_move_path(displaced_dst, m.source_path)
+				_ = adoption_remove_recursive_nofollow(displaced_entry_dir)
+				return fail(dmerr), false
+			}
+			// Save displaced skill's asset manifest & stats into its backup entry and clear live entries
+			// so the restored backup never inherits the displaced skill's trust or graduation state.
+			manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+			if disp_m, has_dm := manifests[restored_skill_slug]; has_dm {
+				one_m := make(map[string]Skill_Asset_Manifest, 1, context.temp_allocator)
+				one_m[restored_skill_slug] = disp_m
+				_, _ = memory_write_atomic(displaced_entry_dir, fmt.tprintf("%s/asset-manifest.json", displaced_entry_dir), skills_asset_manifests_format_json(one_m, context.temp_allocator))
+				delete_key(&manifests, restored_skill_slug)
+				_, _ = skills_asset_manifests_save_locked(manifests)
+			}
+			stats := skills_stats_load_locked(context.temp_allocator)
+			if disp_st, has_ds := stats[restored_skill_slug]; has_ds {
+				one_st := make(map[string]Skill_Stat, 1, context.temp_allocator)
+				one_st[restored_skill_slug] = disp_st
+				_, _ = memory_write_atomic(displaced_entry_dir, fmt.tprintf("%s/skill-stats.json", displaced_entry_dir), skills_stats_format_json(one_st, context.temp_allocator))
+				delete_key(&stats, restored_skill_slug)
+				_, _ = skills_stats_save_locked(stats)
+			}
+		} else if prev_sibling != "" {
 			_ = adoption_remove_recursive_nofollow(prev_sibling)
 		}
 
@@ -1619,37 +1742,46 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		}
 	}
 
-	// If we restored a removed Deckhand skill directory under <notes_root>/skills/,
-	// refresh the skills cache, re-track SKILL.md in the ledger, and re-sync harness exports.
-	if !symlink_only {
-		nroot := memory_notes_root_dir(context.temp_allocator)
-		if nroot != "" {
-			real_nroot := strings.trim_right(fs_real(nroot), "/")
-			clean_src, _ := filepath.clean(m.source_path, context.temp_allocator)
-			skill_prefix := fmt.tprintf("%s/skills/", real_nroot)
-			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
-			in_skills := (real_nroot != "" && strings.has_prefix(clean_src, skill_prefix)) || strings.has_prefix(clean_src, raw_skill_prefix)
-			if in_skills && !customization_path_has_dotdot(clean_src) {
-				sync.lock(&skills_mu)
-				defer sync.unlock(&skills_mu)
-				slug := filepath.base(clean_src)
-				skill_md := fmt.tprintf("%s/SKILL.md", clean_src)
-				if skill_name_ok(slug) && os.exists(skill_md) && !memory_is_symlink_path(skill_md) {
-					items := [1]Ledger_Record_Item{{
-						id           = fmt.tprintf("skill:%s", slug),
-						kind         = .Skill,
-						path         = skill_md,
-						who          = "user_direct",
-						why          = fmt.tprintf("restored removed skill from backup %s", m.id),
-						diff_summary = fmt.tprintf("restored skills/%s from backup", slug),
-					}}
-					_, _, _ = ledger_record_batch_internal(items[:])
-				}
-				skills_snapshot_invalidate_locked()
-				memory_sync_trigger()
-				_, _ = skills_sync_harnesses_locked()
+	// If we restored a removed Deckhand skill directory under <notes_root>/skills/<slug>,
+	// restore verified asset manifest & saved stats, re-track SKILL.md in the ledger, and re-sync harness exports.
+	if is_deckhand_skill_restore {
+		saved_mpath := fmt.tprintf("%s/asset-manifest.json", entry_dir)
+		saved_manifests := skills_asset_manifests_load_locked(context.temp_allocator, path_override = saved_mpath)
+		if saved_m, has_sm := saved_manifests[restored_skill_slug]; has_sm {
+			// Re-scan & re-hash the restored sibling assets on disk and ONLY trust if hash & file count match.
+			scan, serr := skill_scan_assets(clean_src, context.temp_allocator)
+			if serr == "" && len(scan.files) == saved_m.file_count && scan.manifest_sha256 == saved_m.manifest_sha256 {
+				manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+				manifests[restored_skill_slug] = saved_m
+				_, _ = skills_asset_manifests_save_locked(manifests)
 			}
 		}
+
+		saved_spath := fmt.tprintf("%s/skill-stats.json", entry_dir)
+		saved_stats := skills_stats_load_locked(context.temp_allocator, path_override = saved_spath)
+		if saved_st, has_st := saved_stats[restored_skill_slug]; has_st {
+			stats := skills_stats_load_locked(context.temp_allocator)
+			stats[restored_skill_slug] = saved_st
+			_, _ = skills_stats_save_locked(stats)
+		}
+
+		skill_md := fmt.tprintf("%s/SKILL.md", clean_src)
+		if os.exists(skill_md) && !memory_is_symlink_path(skill_md) {
+			items := [1]Ledger_Record_Item{{
+				id           = fmt.tprintf("skill:%s", restored_skill_slug),
+				kind         = .Skill,
+				path         = skill_md,
+				who          = "user_direct",
+				why          = fmt.tprintf("restored removed skill from backup %s", m.id),
+				diff_summary = fmt.tprintf("restored skills/%s from backup", restored_skill_slug),
+			}}
+			_, _, _ = ledger_record_batch_internal(items[:])
+		}
+		skills_snapshot_invalidate_locked()
+		memory_sync_trigger()
+		_, _ = skills_sync_harnesses_locked()
+		sync.unlock(&skills_mu)
+		skills_locked = false
 	}
 
 	removed_copy := false

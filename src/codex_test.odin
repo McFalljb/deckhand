@@ -72,7 +72,9 @@ cx_reset :: proc(version := "0.167.2") -> runtime.Allocator {
 	// build/claude-code next to the test binary there); never the user's real Claude folder
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
-	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/deckhand-cx-no-claude-config", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")))
+	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/deckhand-cx-no-claude-config", tmp))
+	state.settings.home_dir = strings.clone(fmt.tprintf("%s/deckhand-cx-no-home", tmp))
 	core.harness_found[.Claude] = .Yes
 	core.harness_found[.Codex] = .Yes
 	core.codex_login_set(.Signed_In) // never asks (a stand-in would only sleep)
@@ -85,6 +87,8 @@ cx_reset :: proc(version := "0.167.2") -> runtime.Allocator {
 
 @(private = "file")
 cx_done :: proc() {
+	delete(state.settings.home_dir)
+	state.settings.home_dir = ""
 	core.claude_cli_override = ""
 	core.codex_login_set(.Unknown)
 	os.unset_env("DECKHAND_CODEX_BIN")

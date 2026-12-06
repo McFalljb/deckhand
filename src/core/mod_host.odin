@@ -522,8 +522,7 @@ mod_host_resume :: proc() {
 	mod_host_ensure_init()
 	if !mods_active() do return
 	if len(mod_host.mods) == 0 {
-		mod_host_on_startup()
-		return
+		mod_host_scan_disk()
 	}
 	mod_host_reconcile()
 }
@@ -1953,7 +1952,8 @@ mod_host_apply_crash_pause :: proc() {
 	notify_failed("Mods", "Deckhand recovered from a crash — mods are paused. Re-enable in Atlas → Safety when ready.")
 }
 
-mod_host_on_startup :: proc(after_crash := false) {
+@(private = "file")
+mod_host_scan_disk :: proc() {
 	mod_host_ensure_init()
 	persisted_hashes := mod_state_load()
 
@@ -1975,6 +1975,10 @@ mod_host_on_startup :: proc(after_crash := false) {
 		mod_state_save()
 		mod_host.state_corrupt = false
 	}
+}
+
+mod_host_on_startup :: proc(after_crash := false) {
+	mod_host_scan_disk()
 
 	if after_crash || hc.previous == "crash" {
 		mod_host_apply_crash_pause()

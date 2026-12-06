@@ -1,7 +1,7 @@
 // The phone's screens (below 760 px): home is the left column full width (or the Deck), a session
-// is one tab at a time with a key bar; the phone's keyboard types straight into the terminal, and a
-// text box (dictation, autocorrect, a long message) is a one-time compose from the session menu.
-// The same components as the desktop underneath.
+// is one tab at a time. Agent tabs default to a persistent auto-growing multi-line message composer
+// with one-tap switching to raw terminal keys; shell tabs default to raw terminal typing with the
+// key bar. The same components as the desktop underneath.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { isTerminalTab, tabKind, type OpenSession, type Tab } from "../state.ts";
@@ -24,12 +24,18 @@ import { modeBadge } from "./harness.ts";
 import {
   AT_BOTTOM,
   atlasShown,
+  composerDrafts,
+  composerHeight,
   composeSend,
   drawerShown,
+  insertTextAt,
+  isAgentTab,
+  isComposerSendKey,
   newestButtonLabel,
   PanelFolds,
   panelView,
   phoneSessionItems,
+  readClipboardForComposer,
   readClipboardForPaste,
   sessionPanels,
   SHIFT_TAB,
@@ -82,16 +88,15 @@ export function PhoneSession({ id }: { id: number }) {
   const { store } = app;
   const s = store.session(id);
   const term = useRef<TermHandle | null>(null);
-  // the text box: a one-time compose from the session menu (dictation, autocorrect, a long message,
-  // iOS Paste), closed once it sends; never a saved mode (phone.ts)
-  const [compose, setCompose] = useState(false);
+  // Per-tab composer override (null = tab default: composer on agent tabs, raw typing on shells).
+  const [composeOverride, setComposeOverride] = useState<{ tabId: number; on: boolean } | null>(null);
+  const [focusComposerReq, setFocusComposerReq] = useState(0);
   // the session's Files (the desktop's sidebar tab) in place of its tab; a file opened from it
   // opens in a tab, which then shows
   const [files, setFiles] = useState(false);
   const activeTab = store.session(id)?.active_tab ?? 0;
   useEffect(() => {
     setFiles(false);
-    setCompose(false);
   }, [activeTab]);
 
   // makes it current at the core, which starts its restored tabs
@@ -116,6 +121,13 @@ export function PhoneSession({ id }: { id: number }) {
   const tab = tabs.find((t) => t.id === shownTab) ?? tabs[0];
   const w = store.webTitle(s.id);
   const terminal = !!tab && isTerminalTab(tab);
+  const activeTabId = tab?.id ?? 0;
+  const composing = terminal && (composeOverride && composeOverride.tabId === activeTabId ? composeOverride.on : isAgentTab(tab));
+  const setComposing = (on: boolean, focus = false) => {
+    if (activeTabId) setComposeOverride({ tabId: activeTabId, on });
+    if (on && focus) setFocusComposerReq((n) => n + 1);
+  };
+  const hasFiles = !s.home && !s.machine && !!s.cwd;
   const panels = sessionPanels(tabs, (t) => store.panels(t));
 
   const menu = (e: MouseEvent) =>
@@ -125,6 +137,7 @@ export function PhoneSession({ id }: { id: number }) {
       phoneSessionItems({
         tab,
         terminal: terminal && !files,
+        composing,
         smaller: () => setTermFont(termFontSize(true) - 1),
         larger: () => setTermFont(termFontSize(true) + 1),
         copy: () => app.setOverlay({ copy: term.current?.view.screenText() ?? "" }),
@@ -133,7 +146,15 @@ export function PhoneSession({ id }: { id: number }) {
           // still the tap's own handler: the terminal's field takes the focus now, so iOS raises
           // its keyboard; the box takes the focus from it once it shows (the keyboard stays up)
           term.current?.view.showKeyboard();
-          setCompose(true);
+          setComposing(true, true);
+        },
+        toggleCompose: () => {
+          if (composing) {
+            setComposing(false);
+          } else {
+            term.current?.view.showKeyboard();
+            setComposing(true, true);
+          }
         },
         closeTab: () => tab && app.run({ type: "close_tab", tab_id: tab.id }),
         closeSession: () => app.run({ type: "close_session", session: s.id }).then((r) => r.ok && app.go({ screen: "home" })),
@@ -157,7 +178,18 @@ export function PhoneSession({ id }: { id: number }) {
       {files ? (
         <div class="phone-term">
           <div class="sidebar phone-files">
-            <FilesPanel onOpen={() => setFiles(false)} />
+            <FilesPanel
+              onOpen={() => setFiles(false)}
+              onInsertPath={
+                composing && tab
+                  ? (formatted) => {
+                      composerDrafts.appendPath(tab.id, formatted);
+                      setFiles(false);
+                      return true;
+                    }
+                  : undefined
+              }
+            />
           </div>
         </div>
       ) : !tab ? (
@@ -165,7 +197,14 @@ export function PhoneSession({ id }: { id: number }) {
           <div class="pane-note">No tabs.</div>
         </div>
       ) : terminal ? (
-        <PhoneTerminal tab={tab} term={term} compose={compose} setCompose={setCompose} />
+        <PhoneTerminal
+          tab={tab}
+          term={term}
+          compose={composing}
+          setCompose={setComposing}
+          focusComposerReq={focusComposerReq}
+          onPickFile={hasFiles ? () => setFiles(true) : undefined}
+        />
       ) : (
         <div class="phone-term">
           {tabKind(tab) === "changes_tab" ? (
@@ -182,12 +221,44 @@ export function PhoneSession({ id }: { id: number }) {
   );
 }
 
-// A terminal tab on the phone: the terminal, its key bar, and Show keyboard (or the compose box).
-// Typing goes straight into the terminal through its own hidden field (termfield.ts): a tap on the
-// terminal or Show keyboard focuses it, in the tap's own handler, so iOS raises its keyboard.
-export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | null }; inDrawer?: boolean; compose?: boolean; setCompose?: (on: boolean) => void }) {
+// A terminal tab on the phone: agent tabs dock the persistent multi-line composer by default (with
+// a one-tap Keys toggle to switch to raw terminal typing + full key bar); shell tabs keep raw
+// terminal typing (through the terminal's own hidden field: termfield.ts) by default.
+export function PhoneTerminal(props: {
+  tab: Tab;
+  term: { current: TermHandle | null };
+  inDrawer?: boolean;
+  compose?: boolean;
+  setCompose?: (on: boolean, focus?: boolean) => void;
+  focusComposerReq?: number;
+  onPickFile?: () => void;
+}) {
   const app = useApp();
   const { tab, term } = props;
+  const agent = isAgentTab(tab);
+  const [localCompose, setLocalCompose] = useState<{ tabId: number; on: boolean } | null>(null);
+  const [localFocusReq, setLocalFocusReq] = useState(0);
+  const controlled = props.compose !== undefined;
+  const composing = controlled ? !!props.compose : localCompose && localCompose.tabId === tab.id ? localCompose.on : agent;
+  const focusReq = controlled ? (props.focusComposerReq ?? 0) : localFocusReq;
+  const setComposing = (on: boolean, focus = false) => {
+    if (controlled) {
+      props.setCompose?.(on, focus);
+    } else {
+      setLocalCompose({ tabId: tab.id, on });
+      if (on && focus) setLocalFocusReq((n) => n + 1);
+    }
+  };
+
+  const [, setDraftTick] = useState(0);
+  const draft = composerDrafts.get(tab.id);
+  const setTabDraft = (tabId: number, text: string) => {
+    composerDrafts.set(tabId, text);
+    setDraftTick((n) => n + 1);
+  };
+  const tabIdRef = useRef(tab.id);
+  tabIdRef.current = tab.id;
+
   const [mods, setMods] = useState({ ctrl: false, alt: false });
   const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
   const [keybarEdge, setKeybarEdge] = useState({ left: false, right: false });
@@ -197,10 +268,44 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
   const keybarRef = useRef<HTMLDivElement>(null);
   const waiting = tabView(app.store, tab).dot === "waiting";
   const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
-  // the compose box takes the focus from the terminal's field once it shows
+
+  // Prune drafts for tabs that have closed so the draft map never leaks.
   useEffect(() => {
-    if (props.compose) field.current?.focus();
-  }, [props.compose]);
+    if (!app.store.ready) return;
+    const live = new Set<number>([tab.id]);
+    for (const s of app.store.openSessions) {
+      for (const t of app.store.tabs(s.id)) live.add(t.id);
+    }
+    composerDrafts.prune(live);
+  }, [app.store.version, tab.id]);
+
+  const syncHeight = () => {
+    const f = field.current;
+    if (!f) return;
+    f.style.height = "auto";
+    const sh = f.scrollHeight || 0;
+    if (sh > 0) {
+      const m = composerHeight(sh);
+      f.style.height = `${m.height}px`;
+      f.style.overflowY = m.overflowY;
+    } else {
+      f.style.height = "";
+      f.style.overflowY = "hidden";
+    }
+  };
+  useEffect(() => {
+    if (composing) syncHeight();
+  }, [composing, tab.id, draft]);
+
+  // Focus the composer only when explicitly opened (e.g. Compose button, session menu, or Paste fallback),
+  // never unexpectedly on initial tab open or tab switch.
+  const lastFocusReq = useRef(focusReq);
+  useEffect(() => {
+    if (focusReq !== lastFocusReq.current) {
+      lastFocusReq.current = focusReq;
+      if (composing) field.current?.focus();
+    }
+  }, [focusReq, composing]);
 
   const syncKeybarEdge = () => {
     const el = keybarRef.current;
@@ -219,7 +324,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
     const ro = new ResizeObserver(syncKeybarEdge);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [waiting]);
+  }, [waiting, composing]);
 
   const clearMods = () => {
     if (!modsRef.current.ctrl && !modsRef.current.alt) return;
@@ -227,6 +332,10 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
     modsRef.current = next;
     setMods(next);
   };
+  useEffect(() => {
+    if (composing) clearMods();
+  }, [composing]);
+
   const toggleMod = (k: "ctrl" | "alt") => {
     const next = { ...modsRef.current, [k]: !modsRef.current[k] };
     modsRef.current = next;
@@ -253,27 +362,87 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
   };
   const send = () => {
     const f = field.current;
-    if (!f) return;
-    const plan = composeSend(f.value, !!term.current?.stream.attached);
+    const text = f ? f.value : composerDrafts.get(tab.id);
+    const t = term.current;
+    const plan = composeSend(text, !!t?.stream.attached, agent);
     if ("keep" in plan) return void app.toast(plan.error, true);
-    f.value = "";
+    composerDrafts.clear(tab.id);
+    setDraftTick((n) => n + 1);
+    if (f) {
+      f.value = "";
+      syncHeight();
+    }
     clearMods();
-    props.setCompose?.(false);
-    if (!term.current) return;
+    if (plan.close) setComposing(false);
+    if (!t) return;
     if (plan.paste) {
-      term.current.view.paste(plan.paste); // bracketed when the program asked; out through onInput
-      window.setTimeout(() => input(enc.encode("\r")), 30); // Enter after the paste, apart
-    } else input(enc.encode("\r"));
+      t.view.paste(plan.paste); // bracketed when the program asked; out through onInput
+      window.setTimeout(() => {
+        if (t.stream.attached) {
+          t.view.resetField();
+          t.stream.input(enc.encode("\r"));
+        }
+      }, 30); // Enter after the paste, apart
+    } else {
+      t.view.resetField();
+      t.stream.input(enc.encode("\r"));
+    }
   };
-  const paste = async () => {
-    const canCompose = !!props.setCompose;
+  const insertSlash = () => {
+    const f = field.current;
+    const cur = f ? f.value : composerDrafts.get(tab.id);
+    const focused = !!f && document.activeElement === f;
+    const hasSel = typeof f?.selectionStart === "number";
+    const start = cur.length === 0 ? 0 : focused && hasSel ? f!.selectionStart : hasSel ? f!.selectionStart : cur.length;
+    const end = focused && typeof f?.selectionEnd === "number" ? f!.selectionEnd : start;
+    const next = insertTextAt(cur, start, end, "/");
+    setTabDraft(tab.id, next.text);
+    if (f) {
+      f.value = next.text;
+      syncHeight();
+      if (!focused) f.focus();
+      f.setSelectionRange(next.cursor, next.cursor);
+    }
+  };
+  const pasteIntoComposer = async () => {
+    const tabId = tab.id;
+    const f = field.current;
+    const cur = f ? f.value : composerDrafts.get(tabId);
+    const focused = !!f && document.activeElement === f;
+    const start = focused && typeof f?.selectionStart === "number" ? f.selectionStart : cur.length;
+    const end = focused && typeof f?.selectionEnd === "number" ? f.selectionEnd : start;
+    const hasClipboard = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
+    const secure = typeof window !== "undefined" && !!window.isSecureContext;
+    const res = await readClipboardForComposer({
+      readText: hasClipboard ? () => navigator.clipboard.readText() : null,
+      secureContext: secure,
+    });
+    if (res.kind === "pasted") {
+      const base = composerDrafts.get(tabId);
+      const next = insertTextAt(base, start, end, res.text);
+      setTabDraft(tabId, next.text);
+      if (field.current && tabIdRef.current === tabId) {
+        field.current.value = next.text;
+        syncHeight();
+        field.current.focus();
+        field.current.setSelectionRange(next.cursor, next.cursor);
+      }
+      return;
+    }
+    if (res.kind === "fallback" && tabIdRef.current === tabId) {
+      field.current?.focus();
+    }
+    app.toast(res.message);
+  };
+  const pasteRaw = async () => {
+    const canCompose = true;
     const hasClipboard = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
     const secure = typeof window !== "undefined" && !!window.isSecureContext;
     const attached = !!term.current?.stream.attached;
-    if (attached && canCompose && (!secure || !hasClipboard)) {
+    if (attached && (!secure || !hasClipboard)) {
       // synchronously inside the tap gesture so iOS raises the keyboard for the compose box
       term.current?.view.showKeyboard();
-      props.setCompose?.(true);
+      setComposing(true, true);
     }
     const res = await readClipboardForPaste({
       readText: hasClipboard ? () => navigator.clipboard.readText() : null,
@@ -288,7 +457,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
       return;
     }
     if (res.kind === "fallback" && res.openCompose) {
-      props.setCompose?.(true);
+      setComposing(true, true);
     }
     app.toast(res.message);
   };
@@ -296,6 +465,13 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
     <button type="button" class={"key " + cls} aria-label={aria ?? label} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
       {label}
     </button>
+  );
+  const waitingKeys = (
+    <>
+      {["1", "2", "3", "y", "n"].map((k) => K(k, () => key(k), "wide"))}
+      {K("Enter", () => key("\r"), "wide")}
+      {K("Esc", () => key("\x1b"))}
+    </>
   );
 
   return (
@@ -305,7 +481,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
           tabId={tab.id}
           attachable={tab.status !== "not_started"}
           focused
-          keyboard={!covered}
+          keyboard={!covered && !composing}
           inDrawer={props.inDrawer}
           armed={() => modsRef.current.ctrl || modsRef.current.alt}
           disarm={clearMods}
@@ -330,71 +506,123 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
         {tab.status === "not_started" ? <div class="pane-note over">Starting…</div> : null}
         {tab.status === "exited" ? <ExitedBar tab={tab} /> : null}
       </div>
-      <div class={"keybar-wrap" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
-        <div class="keybar" ref={keybarRef} onScroll={syncKeybarEdge}>
+      {composing ? (
+        <>
           {waiting ? (
-            <>
-              {["1", "2", "3", "y", "n"].map((k) => K(k, () => key(k), "wide"))}
-              {K("Enter", () => key("\r"), "wide")}
-              {K("Esc", () => key("\x1b"))}
-            </>
-          ) : (
-            <>
-              {K("Esc", () => key("\x1b"))}
-              {K("Tab", () => key("\t"))}
-              {K("←", () => arrow("D"), "", "Left")}
-              {K("↓", () => arrow("B"), "", "Down")}
-              {K("↑", () => arrow("A"), "", "Up")}
-              {K("→", () => arrow("C"), "", "Right")}
-              {K("^C", () => (clearMods(), input(new Uint8Array([3]))), "", "Control C")}
-              {K("⇧Tab", () => (clearMods(), input(enc.encode(SHIFT_TAB))), "", "Shift Tab")}
-              {K("Ctrl", () => toggleMod("ctrl"), mods.ctrl ? "on" : "")}
-              {K("Alt", () => toggleMod("alt"), mods.alt ? "on" : "")}
-              {K("Paste", () => void paste(), "", "Paste from clipboard")}
-            </>
-          )}
-        </div>
-      </div>
-      <div class="inputrow">
-        {props.compose ? (
-          <>
-            <IconButton icon="close" label="Close the text box" run={() => props.setCompose?.(false)} />
+            <div class={"keybar-wrap waiting-bar" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
+              <div class="keybar" ref={keybarRef} onScroll={syncKeybarEdge}>
+                {waitingKeys}
+              </div>
+            </div>
+          ) : null}
+          <div class="composer-bar" role="toolbar" aria-label="Message tools">
+            {agent ? (
+              <>
+                <button type="button" class="composer-pill mono" aria-label="Insert slash command" onPointerDown={(e) => e.preventDefault()} onClick={insertSlash}>
+                  /
+                </button>
+                {props.onPickFile ? (
+                  <button type="button" class="composer-pill" aria-label="Insert file path" onPointerDown={(e) => e.preventDefault()} onClick={props.onPickFile}>
+                    @ File
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  class="composer-pill mono"
+                  aria-label="Shift Tab"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => (clearMods(), input(enc.encode(SHIFT_TAB)))}
+                >
+                  ⇧Tab
+                </button>
+              </>
+            ) : null}
+            <button type="button" class="composer-pill" aria-label="Paste into composer" onPointerDown={(e) => e.preventDefault()} onClick={() => void pasteIntoComposer()}>
+              Paste
+            </button>
+            <button
+              type="button"
+              class="composer-pill mode-btn"
+              aria-label="Switch to terminal keys"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => setComposing(false)}
+            >
+              <Icon name="keyboard" size={14} />
+              <span>Keys</span>
+            </button>
+          </div>
+          <div class="inputrow composer">
             <textarea
               ref={field}
-              class="field input"
+              class="field input composer-input"
               rows={1}
-              placeholder="Type or dictate…"
+              value={draft}
+              placeholder={agent ? "Message or dictate…" : "Type or dictate…"}
               autocomplete="off"
+              autocorrect="on"
               autocapitalize="sentences"
-              enterkeyhint="send"
-              aria-label="Text for the terminal"
+              spellcheck={true}
+              enterkeyhint="enter"
+              aria-label={agent ? "Message composer" : "Text for the terminal"}
+              onInput={(e) => {
+                setTabDraft(tab.id, (e.currentTarget as HTMLTextAreaElement).value);
+                syncHeight();
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                if (isComposerSendKey(e)) {
                   e.preventDefault();
                   send();
                 }
               }}
-              onBeforeInput={(e) => {
-                // sticky Ctrl or Alt, then a letter typed in the box: that key goes at once
-                const ie = e as InputEvent;
-                const m = modsRef.current;
-                if ((m.ctrl || m.alt) && ie.inputType === "insertText" && ie.data && [...ie.data].length === 1) {
-                  e.preventDefault();
-                  input(withMods(enc.encode(ie.data)));
-                }
-              }}
             />
-            <button type="button" class="btn primary send" aria-label="Send" onClick={send}>
+            <button type="button" class="btn primary send" aria-label="Send" onPointerDown={(e) => e.preventDefault()} onClick={send}>
               <Icon name="send" size={16} />
             </button>
-          </>
-        ) : (
-          <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
-            <Icon name="keyboard" size={18} />
-            <span>Show keyboard</span>
-          </button>
-        )}
-      </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div class={"keybar-wrap" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
+            <div class="keybar" ref={keybarRef} onScroll={syncKeybarEdge}>
+              {waiting ? (
+                waitingKeys
+              ) : (
+                <>
+                  {K("Esc", () => key("\x1b"))}
+                  {K("Tab", () => key("\t"))}
+                  {K("←", () => arrow("D"), "", "Left")}
+                  {K("↓", () => arrow("B"), "", "Down")}
+                  {K("↑", () => arrow("A"), "", "Up")}
+                  {K("→", () => arrow("C"), "", "Right")}
+                  {K("^C", () => (clearMods(), input(new Uint8Array([3]))), "", "Control C")}
+                  {K("⇧Tab", () => (clearMods(), input(enc.encode(SHIFT_TAB))), "", "Shift Tab")}
+                  {K("Ctrl", () => toggleMod("ctrl"), mods.ctrl ? "on" : "")}
+                  {K("Alt", () => toggleMod("alt"), mods.alt ? "on" : "")}
+                  {K("Paste", () => void pasteRaw(), "", "Paste from clipboard")}
+                </>
+              )}
+            </div>
+          </div>
+          <div class="inputrow">
+            <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
+              <Icon name="keyboard" size={18} />
+              <span>Show keyboard</span>
+            </button>
+            {agent ? (
+              <button
+                type="button"
+                class={"btn composer-toggle" + (draft ? " has-draft" : "")}
+                aria-label="Switch to message composer"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => setComposing(true, true)}
+              >
+                <Icon name="compose" size={16} />
+                <span>Compose</span>
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
     </>
   );
 }

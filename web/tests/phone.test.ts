@@ -3,7 +3,23 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { composeSend, exitBar, forgetTypingMode, insertPath, OLD_TYPING_KEY, paletteShows, phoneSessionItems } from "../src/app/phone.ts";
+import {
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  ComposerDrafts,
+  composerHeight,
+  composeSend,
+  exitBar,
+  forgetTypingMode,
+  insertPath,
+  insertTextAt,
+  isAgentTab,
+  isComposerSendKey,
+  OLD_TYPING_KEY,
+  paletteShows,
+  phoneSessionItems,
+  readClipboardForComposer,
+} from "../src/app/phone.ts";
 import type { Tab } from "../src/state.ts";
 
 const tab = (id: number, kind: string, status = "running", extra: Partial<Tab> = {}): Tab => ({
@@ -370,4 +386,119 @@ test("phone key bar: Shift+Tab sends CSI Z and Paste reads clipboard with gracef
   assert.equal(deniedDrawer.kind, "fallback");
   assert.equal(deniedDrawer.openCompose, false);
   assert.match(deniedDrawer.message, /Paste/);
+});
+
+test("isAgentTab classifies all agent harnesses and excludes shell and non-terminal tabs", () => {
+  assert.equal(isAgentTab(tab(1, "pi_tab")), true);
+  assert.equal(isAgentTab(tab(2, "claude_tab")), true);
+  assert.equal(isAgentTab({ ...tab(3, "claude_tab"), kind: { claude_tab: { codex: true } } }), true);
+  assert.equal(isAgentTab(tab(4, "agy_tab")), true);
+  assert.equal(isAgentTab(tab(5, "copilot_tab")), true);
+
+  assert.equal(isAgentTab(tab(6, "shell_tab")), false);
+  assert.equal(isAgentTab(tab(7, "changes_tab")), false);
+  assert.equal(isAgentTab(tab(8, "editor_tab")), false);
+  assert.equal(isAgentTab(tab(9, "markdown_tab")), false);
+  assert.equal(isAgentTab(undefined), false);
+  assert.equal(isAgentTab(null), false);
+});
+
+test("composer helpers: persistent send keeps agent composer open, Enter inserts newline, Cmd/Ctrl+Enter sends", () => {
+  assert.deepEqual(composeSend("line 1\nline 2", true, true), { paste: "line 1\nline 2", enter: true, close: false });
+  assert.deepEqual(composeSend("", true, true), { paste: null, enter: true, close: false });
+  assert.deepEqual(composeSend("ls -la", true, false), { paste: "ls -la", enter: true, close: true });
+  assert.deepEqual(composeSend("line 1\nline 2", false, true), {
+    keep: true,
+    error: "Not sent: this tab's terminal is not connected. Your text is still in the box.",
+  });
+
+  // Return/Enter inserts a newline instead of sending; Cmd+Enter / Ctrl+Enter sends.
+  assert.equal(isComposerSendKey({ key: "Enter" }), false);
+  assert.equal(isComposerSendKey({ key: "Enter", metaKey: false, ctrlKey: false }), false);
+  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true }), true);
+  assert.equal(isComposerSendKey({ key: "Enter", ctrlKey: true }), true);
+  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true, isComposing: true }), false);
+  assert.equal(isComposerSendKey({ key: "a", metaKey: true }), false);
+
+  // Auto-grow height clamps cleanly between min and max (~5 lines) with internal scroll beyond max.
+  assert.deepEqual(composerHeight(28), { height: COMPOSER_MIN_HEIGHT, overflowY: "hidden" });
+  assert.deepEqual(composerHeight(88), { height: 88, overflowY: "hidden" });
+  assert.deepEqual(composerHeight(240), { height: COMPOSER_MAX_HEIGHT, overflowY: "auto" });
+
+  // Cursor text insertion (for "/" and Paste).
+  assert.deepEqual(insertTextAt("", 0, 0, "/"), { text: "/", cursor: 1 });
+  assert.deepEqual(insertTextAt("hello world", 5, 11, " deckhand"), { text: "hello deckhand", cursor: 14 });
+  assert.deepEqual(insertTextAt("abc", 1, 1, "/"), { text: "a/bc", cursor: 2 });
+});
+
+test("phoneSessionItems offers Terminal keys / Message composer on agent tabs and preserves Type in a text box on shells", () => {
+  const calls: string[] = [];
+  const f = (n: string) => () => void calls.push(n);
+  const base = { smaller: f("s"), larger: f("l"), copy: f("c"), compose: f("compose"), toggleCompose: f("toggle"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
+
+  const agentComposing = phoneSessionItems({ ...base, tab: tab(1, "pi_tab"), terminal: true, composing: true });
+  assert.ok(agentComposing.some((i) => i.label === "Terminal keys"));
+  agentComposing.find((i) => i.label === "Terminal keys")!.run!();
+
+  const agentKeys = phoneSessionItems({ ...base, tab: tab(2, "claude_tab"), terminal: true, composing: false });
+  assert.ok(agentKeys.some((i) => i.label === "Message composer"));
+  agentKeys.find((i) => i.label === "Message composer")!.run!();
+
+  const shellRaw = phoneSessionItems({ ...base, tab: tab(3, "shell_tab"), terminal: true, composing: false });
+  assert.ok(shellRaw.some((i) => i.label === "Type in a text box"));
+  shellRaw.find((i) => i.label === "Type in a text box")!.run!();
+
+  const shellBox = phoneSessionItems({ ...base, tab: tab(3, "shell_tab"), terminal: true, composing: true });
+  assert.ok(shellBox.some((i) => i.label === "Terminal keys"));
+
+  assert.deepEqual(calls, ["toggle", "toggle", "compose"]);
+});
+
+test("ComposerDrafts persists drafts per tab, appends file paths with spacing, and prunes closed tabs", () => {
+  const drafts = new ComposerDrafts();
+  drafts.set(1, "draft one");
+  drafts.set(2, "draft two");
+  assert.equal(drafts.get(1), "draft one");
+  assert.equal(drafts.get(2), "draft two");
+  assert.equal(drafts.get(3), "");
+  assert.equal(drafts.size, 2);
+
+  assert.equal(drafts.appendPath(1, "src/app.ts "), "draft one src/app.ts ");
+  assert.equal(drafts.appendPath(1, "src/foo.ts "), "draft one src/app.ts src/foo.ts ");
+  assert.equal(drafts.appendPath(3, "README.md "), "README.md ");
+
+  drafts.clear(1);
+  assert.equal(drafts.get(1), "");
+  assert.equal(drafts.get(2), "draft two");
+
+  // Pruning removes closed tabs and keeps live ones.
+  drafts.prune(new Set([2]));
+  assert.equal(drafts.get(2), "draft two");
+  assert.equal(drafts.get(3), "");
+  assert.equal(drafts.size, 1);
+
+  drafts.set(2, "");
+  assert.equal(drafts.size, 0, "setting empty string drops the entry");
+});
+
+test("readClipboardForComposer pastes clipboard text or falls back gracefully", async () => {
+  assert.deepEqual(
+    await readClipboardForComposer({ readText: async () => "multi\nline", secureContext: true }),
+    { kind: "pasted", text: "multi\nline" },
+  );
+  assert.deepEqual(
+    await readClipboardForComposer({ readText: async () => "", secureContext: true }),
+    { kind: "empty", message: "Clipboard is empty." },
+  );
+  const insecure = await readClipboardForComposer({ readText: null, secureContext: false });
+  assert.equal(insecure.kind, "fallback");
+  assert.equal(insecure.openCompose, false);
+  const denied = await readClipboardForComposer({
+    readText: async () => {
+      throw new Error("NotAllowedError");
+    },
+    secureContext: true,
+  });
+  assert.equal(denied.kind, "fallback");
+  assert.match(denied.message, /Paste/);
 });

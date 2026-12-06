@@ -147,6 +147,7 @@ function toggle(app: App, path: string) {
 
 
 let opened = () => {}; // a phone: back from the Files view to the tab
+let inserted: ((formattedText: string) => boolean) | undefined;
 
 function openFile(app: App, path: string, quiet = false) {
   (quiet ? app.link.run({ type: "show_file", path }) : app.run({ type: "show_file", path })).then((r) => r.ok && opened());
@@ -166,7 +167,11 @@ function insertItem(app: App, path: string): MenuItem | null {
   if (!ins) return null;
   return {
     label: "Insert path",
-    run: () => ("error" in ins ? app.toast(`Not inserted: ${ins.error}`, true) : app.run(ins.cmd).then((r) => r.ok && opened())),
+    run: () => {
+      if ("error" in ins) return void app.toast(`Not inserted: ${ins.error}`, true);
+      if (inserted?.(ins.cmd.text)) return;
+      app.run(ins.cmd).then((r) => r.ok && opened());
+    },
   };
 }
 
@@ -506,9 +511,16 @@ function showMenu(app: App, title: string, items: MenuItem[], at: { clientX: num
   else app.setOverlay({ menu: { items, x: at.clientX, y: at.clientY } });
 }
 
-export function FilesPanel({ onOpen }: { onOpen?: () => void } = {}) {
+export function FilesPanel({ onOpen, onInsertPath }: { onOpen?: () => void; onInsertPath?: (formattedText: string) => boolean } = {}) {
   const app = useApp();
   opened = onOpen ?? (() => {});
+  inserted = onInsertPath;
+  useEffect(
+    () => () => {
+      if (inserted === onInsertPath) inserted = undefined;
+    },
+    [onInsertPath],
+  );
   const { store } = app;
   const [, set] = useState(0);
   bump = () => set((x) => x + 1);

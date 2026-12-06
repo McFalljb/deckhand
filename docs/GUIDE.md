@@ -3555,13 +3555,24 @@ without Shift goes to the terminal (Ctrl+S in a file tab saves).
 ### On a phone
 
 Below 760 pixels wide the page is the phone's: the left column full width (or the Deck), then a
-session one tab at a time. Under a terminal: a key bar (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down
-for the next key, and Paste; 1, 2, 3, y, n and Enter while the agent waits for you).
-Tap the terminal, or **Show keyboard** under it, to type: each key goes straight in, as on a desktop (a
-menu, a sheet or another tab stops the typing until you tap again); the phone's keyboard may learn
-the words typed there, as in any text field. For dictation, autocorrect, a long message, or a
-long-press Paste (or when the browser denies clipboard access to **Paste**), the session menu (⋯) has **Type in a text box**: a box under the terminal whose
-text goes in once with Enter, then the box closes. To copy part of a terminal, **Select text** in
+session one tab at a time. **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
+**Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
+terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,
+**Return / Enter** inserts a newline so you can write multi-line prompts; tap **Send** (or press
+⌘Enter / Ctrl+Enter on a hardware keyboard) to submit the whole message as one prompt, and the
+composer stays open. Unsent drafts are preserved per tab while you switch tabs or visit Files,
+Changes or the Deck. Compact controls above the composer offer **`/`** (insert a slash command),
+**`@ File`** (open Files to insert a file path into your draft), **`⇧Tab`** (toggle agent mode),
+**`Paste`** (paste clipboard text at the cursor) and **`Keys`** (also **Terminal keys** /
+**Message composer** in the session menu ⋯) to switch temporarily to raw terminal typing with the
+full key bar and **Show keyboard** — tap **Compose** to return without losing your draft. While an
+agent waits for you, the quick-reply bar (`1`, `2`, `3`, `y`, `n`, `Enter`, `Esc`) appears above the
+composer without hiding it or clearing your draft. **Shell tabs** keep raw terminal typing and the
+key bar by default (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down for the next key,
+and Paste): tap the terminal, or **Show keyboard** under it, to type straight in as on a desktop (a
+menu, a sheet or another tab stops the typing until you tap again), or pick **Type in a text box**
+in the session menu (⋯) for a one-time compose box (dictation, autocorrect, or long-press Paste)
+that closes after sending. To copy part of a terminal, **Select text** in
 the same menu shows its scrollback and screen (the last 5,000 rows, a wrapped line joined) as text:
 touch and hold to select with the phone's own handles, then **Copy** (or **Copy all** with nothing
 selected); **Copy screen text** copies the rows on screen. Drag a terminal up or down to scroll it as the
@@ -3572,11 +3583,11 @@ in the session menu). A tab whose program exited shows **Restart** (an agent's) 
 pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
 Subagents and Background), the panels button in the session's bar shows how many and opens them
 in a sheet, kept up to date; folding one there doesn't fold it at the Mac. A long press on a Deck card peeks at that session; on a row of the Files view
-(the folder button) it opens that row's menu as a sheet, where **Insert path** types that file's
-path into the tab as a drop on it does at the Mac (never Enter; a name with a control character
-is refused). **Atlas** (its button on the home screen, or the palette) opens full screen with its
+(the folder button) it opens that row's menu as a sheet, where **Insert path** inserts that file's
+path into the composer draft (or types it straight into the terminal when using terminal keys,
+as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its button on the home screen, or the palette) opens full screen with its
 tabs (**Chat**, **Inbox**, **Skills**, **Mods**, **Memory**, **Safety** on phones; full names on desktop);
-its **Chat** tab has the key bar and **Show keyboard** button, typed into like a session. It is the
+its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never opens or closes Atlas's drawer at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
 Mac or taking the Mac's keyboard. The filter box and its chips (Running,

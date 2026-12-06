@@ -179,6 +179,8 @@ Atlas_File_Tab :: struct {
 	path:          string, // owned
 	label:         string, // owned
 	ed:            ^Editor, // owned (freed via editor_free)
+	md:            ^Md_View, // owned (freed via md_view_free); created on Markdown Preview toggle
+	md_preview:    bool, // true when showing rendered Markdown preview instead of Source
 	confirm_close: bool, // true after user tried closing while dirty
 }
 
@@ -884,20 +886,100 @@ atlas_active_file :: proc() -> ^Atlas_File_Tab {
 	return nil
 }
 
+atlas_file_for_editor :: proc(e: ^Editor) -> ^Atlas_File_Tab {
+	if e == nil do return nil
+	for &ft in atlas_page.file_tabs {
+		if ft.ed == e do return &ft
+	}
+	return nil
+}
+
 atlas_editors_frame_begin :: proc() {
 	for &ft in atlas_page.file_tabs {
 		if ft.ed != nil do ft.ed.area_drawn = false
 	}
 }
 
-atlas_file_editor_rect :: proc() -> (ed: ^Editor, x, y, w, h: f32, ok: bool) {
+atlas_file_box_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
 	if !atlas_page.laid_out || !state.home_open do return
-	ft := atlas_active_file()
-	if ft == nil || ft.ed == nil do return
+	if atlas_active_file() == nil do return
 	d := clay.GetElementData(clay.ID("atlas_file_ed"))
 	if !d.found || d.boundingBox.width < 1 || d.boundingBox.height < 1 do return
 	b := d.boundingBox
-	return ft.ed, b.x, b.y, b.width, b.height, true
+	return b.x, b.y, b.width, b.height, true
+}
+
+atlas_file_editor_rect :: proc() -> (ed: ^Editor, x, y, w, h: f32, ok: bool) {
+	if !atlas_page.laid_out || !state.home_open do return
+	ft := atlas_active_file()
+	if ft == nil || ft.ed == nil || ft.md_preview do return
+	rx, ry, rw, rh, bok := atlas_file_box_rect()
+	if !bok do return
+	return ft.ed, rx, ry, rw, rh, true
+}
+
+atlas_file_save_editor :: proc(e: ^Editor) {
+	if e == nil do return
+	ft := atlas_file_for_editor(e)
+	lbl := ft != nil ? ft.label : filepath.base(e.path)
+	editor_check_disk(e)
+	if e.disk_changed {
+		toast_show("File changed on disk — Reload or Keep mine first", err = true)
+		app.redraw = true
+		return
+	}
+	if kind := core.settings_json_kind(e.path); kind != .None {
+		if jerr := core.json_check(tb_text(&e.buf, context.temp_allocator), comments = kind == .Comments); jerr != "" {
+			msg := fmt.tprintf("not saved: invalid JSON at %s", jerr)
+			delete(e.notice)
+			e.notice = strings.clone(msg)
+			toast_show(msg, err = true)
+			app.redraw = true
+			return
+		}
+	}
+	if err := editor_save(e); err != "" {
+		delete(e.notice)
+		e.notice = strings.clone(err)
+		toast_show(err, err = true)
+	} else {
+		if ft != nil do ft.confirm_close = false
+		toast_show(fmt.tprintf("Saved %s", lbl))
+		atlas_after_file_tab_change()
+	}
+	app.redraw = true
+}
+
+atlas_file_save_active :: proc() {
+	if ft := atlas_active_file(); ft != nil && ft.ed != nil do atlas_file_save_editor(ft.ed)
+}
+
+atlas_file_toggle_preview :: proc(ft: ^Atlas_File_Tab) {
+	if ft == nil || ft.ed == nil do return
+	e := ft.ed
+	if e.view != .File || e.refused != "" || !core.md_is_markdown_path(e.path) do return
+	if !ft.md_preview {
+		if ft.md == nil do ft.md = md_view_alloc()
+		ft.md_preview = true
+		ft.md.want_line = e.top + 1
+		if e.bar == .Replace {
+			e.bar = .Find
+			if state.focus_widget == "editor_replace" do ui_do(core.Set_Focus{"editor_find"})
+		} else if e.bar == .Goto {
+			close_bar(e)
+		}
+	} else {
+		ft.md_preview = false
+		if ft.md != nil && ft.md.laid {
+			ed_goto(e, md_line_at(ft.md, ft.md.scroll + px(SP_2)), 1)
+			e.top = max(tb_line_of(&e.buf, e.cursor) - 1, 0)
+			e.top_sub, e.frac = 0, 0
+			e.follow = false
+		}
+	}
+	delete(e.find.key)
+	e.find.key = ""
+	app.redraw = true
 }
 
 atlas_file_open :: proc(path: string, label := "", line := 0) -> bool {
@@ -944,7 +1026,9 @@ atlas_file_close :: proc(idx: int, force := false) -> bool {
 	}
 	delete(ft.path)
 	delete(ft.label)
+	if ft.md != nil do md_view_free(ft.md)
 	if ft.ed != nil do editor_free(ft.ed)
+	was_active := atlas_page.active_file == idx
 	ordered_remove(&atlas_page.file_tabs, idx)
 	if len(atlas_page.file_tabs) == 0 {
 		atlas_page.active_file = -1
@@ -955,6 +1039,7 @@ atlas_file_close :: proc(idx: int, force := false) -> bool {
 	} else if atlas_page.active_file > idx {
 		atlas_page.active_file -= 1
 	}
+	if was_active && editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if atlas_page.active_file < 0 && atlas_page.tab == .Skills_Rules {
 		atlas_after_file_tab_change()
 	}
@@ -967,10 +1052,12 @@ atlas_file_close_all :: proc() {
 	for ft in atlas_page.file_tabs {
 		delete(ft.path)
 		delete(ft.label)
+		if ft.md != nil do md_view_free(ft.md)
 		if ft.ed != nil do editor_free(ft.ed)
 	}
 	clear(&atlas_page.file_tabs)
 	atlas_page.active_file = -1
+	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 }
 
 atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
@@ -1141,6 +1228,7 @@ atlas_page_close :: proc() {
 	if atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview {
 		atlas_skill_adopt_op_clear(abandon = true)
 	}
+	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
 	}
@@ -4861,22 +4949,21 @@ atlas_file_tab_layout :: proc(ft: ^Atlas_File_Tab, avail_w: f32) {
 		backgroundColor = cc(th.bg_panel),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {
-		clay.TextDynamic(clip(core.fs_display(ft.path), max(f32(80), avail_w - px(280)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+		clay.TextDynamic(clip(core.fs_display(ft.path), max(f32(80), avail_w - px(240)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
 		if dirty {
 			atlas_badge("unsaved", th.waiting)
 		} else if ro {
 			atlas_badge("read-only", th.text_muted)
 		}
 		spacer()
-		if !ro {
-			atlas_pill_btn(clay.ID("atlas_file_save"), dirty ? "Save (⌘S)" : "Saved", {what = .File_Save}, active = dirty)
-		}
 		if ft.confirm_close && dirty {
 			atlas_pill_btn(clay.ID("atlas_file_discard"), "Discard unsaved?", {what = .File_Tab_Discard, idx = atlas_page.active_file}, active = true, warn = true)
 		}
 		atlas_pill_btn(clay.ID("atlas_file_ext"), "Open in project tab", {what = .File_Open_Project})
 		atlas_pill_btn(clay.ID("atlas_file_close_btn"), "Close", {what = .File_Tab_Close, idx = atlas_page.active_file})
 	}
+	// Shared built-in editor toolbar, changed-on-disk banner, and Find/Replace/Go to line bar
+	editor_bars_layout_for(ft.ed, avail_w, true)
 	if clay.UI(clay.ID("atlas_file_ed"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
 		backgroundColor = cc(th.bg_app),
@@ -7335,10 +7422,10 @@ atlas_page_hit :: proc() -> Hit {
 	}
 
 	if atlas_active_file() != nil {
-		if clay.PointerOver(clay.ID("atlas_file_save")) do return Hit_Atlas{what = .File_Save}
 		if clay.PointerOver(clay.ID("atlas_file_discard")) do return Hit_Atlas{what = .File_Tab_Discard, idx = atlas_page.active_file}
 		if clay.PointerOver(clay.ID("atlas_file_ext")) do return Hit_Atlas{what = .File_Open_Project}
 		if clay.PointerOver(clay.ID("atlas_file_close_btn")) do return Hit_Atlas{what = .File_Tab_Close, idx = atlas_page.active_file}
+		if h := editor_tool_hit(); h != nil do return h
 		return nil
 	}
 
@@ -7591,6 +7678,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Tab:
 		atlas_page.active_file = -1
 		atlas_page.tab = Atlas_Tab(h.idx)
+		if editor_bar_focused() do ui_do(core.Set_Focus{""})
 		if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
 		if atlas_page.tab != .Chat {
 			if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
@@ -7610,15 +7698,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .File_Tab_Discard:
 		_ = atlas_file_close(h.idx, force = true)
 	case .File_Save:
-		if ft := atlas_active_file(); ft != nil && ft.ed != nil {
-			if err := editor_save(ft.ed); err != "" {
-				toast_show(err, err = true)
-			} else {
-				ft.confirm_close = false
-				toast_show(fmt.tprintf("Saved %s", ft.label))
-				atlas_after_file_tab_change()
-			}
-		}
+		atlas_file_save_active()
 	case .File_Open_Project:
 		if ft := atlas_active_file(); ft != nil {
 			if ft.ed != nil && editor_dirty(ft.ed) {
@@ -8272,20 +8352,24 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 	}
 
-	// Active in-Atlas file tab editor input (keys, ⌘S, mouse, scroll)
+	// Active in-Atlas file tab editor / Markdown preview input (keys, bars, toolbar, right-click, scroll)
 	if ft := atlas_active_file(); ft != nil && ft.ed != nil && !over_overlay() {
-		if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 && e.key_code == .S {
-			if err := editor_save(ft.ed); err != "" {
-				toast_show(err, err = true)
-			} else {
-				ft.confirm_close = false
-				toast_show(fmt.tprintf("Saved %s", ft.label))
-				atlas_after_file_tab_change()
+		if e.type == .KEY_DOWN && md_takes_keys() && e.key_code == .V && (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT | sapp.MODIFIER_CTRL)) == (sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT) {
+			if ft.ed.view == .File && ft.ed.refused == "" && core.md_is_markdown_path(ft.ed.path) {
+				atlas_file_toggle_preview(ft)
+				return true
 			}
-			app.redraw = true
-			return true
 		}
-		if editor_event_embedded(ft.ed, clay.ID("atlas_file_ed"), e) do return true
+		if ft.md_preview && ft.md != nil {
+			if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && editor_bar_click(ft.ed, e.mouse_x, e.mouse_y) do return true
+			if e.type == .KEY_DOWN && state.focus_widget == "" && (e.modifiers & sapp.MODIFIER_SUPER) != 0 && e.key_code == .S {
+				editor_save_for(ft.ed)
+				return true
+			}
+			if md_preview_event(ft.md, ft.ed, e, in_atlas = true) do return true
+		} else {
+			if editor_event_embedded(ft.ed, clay.ID("atlas_file_ed"), e) do return true
+		}
 		// Never leak unhandled non-Super keyboard input to a hidden project tab.
 		if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && (e.modifiers & sapp.MODIFIER_SUPER) == 0 {
 			return true

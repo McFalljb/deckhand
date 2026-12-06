@@ -79,15 +79,15 @@ MENUBAR := [?]Bar_Item {
 		{action = "close_session"},
 		{action = "reopen_closed_tab"},
 		SEP,
-		{action = "save_file", ok = proc() -> bool {return editor_dirty(tab_editor())}},
+		{action = "save_file", ok = proc() -> bool {return editor_dirty(active_editor())}},
 	}},
 	{title = "Edit", sub = []Bar_Item {
 		{id = "undo", title = "Undo", keys = "⌘Z", ok = proc() -> bool {return edit_undo_ok() || files_undo_ok()}}, // the Files tree's too (ui_files_undo.odin)
 		{id = "redo", title = "Redo", keys = "⇧⌘Z", ok = edit_undo_ok},
 		SEP,
-		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !tab_editor().readonly || files_tree_keys()}},
+		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !active_editor().readonly || files_tree_keys()}},
 		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None || files_tree_keys()}},
-		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !tab_editor().readonly || files_tree_keys() && files_clip_has()}},
+		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly || files_tree_keys() && files_clip_has()}},
 		{id = "select_all", title = "Select all", keys = "⌘A", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Editor}},
 		SEP,
 		{action = "find_in_file", title = "Find…"},
@@ -208,17 +208,17 @@ Edit_Target :: enum {
 
 edit_target :: proc() -> Edit_Target {
 	if f, _, _ := focused_field(); f != nil do return .Field
-	if state.focus_widget == "" && tab_editor() != nil do return .Editor
+	if state.focus_widget == "" && active_editor() != nil do return .Editor
 	if kt := core.key_tab(); kt != nil && kt.has_term && (state.focus_widget == "" || state.focus_widget == "agent_input") do return .Terminal
 	return .None
 }
 
 @(private = "file")
-edit_undo_ok :: proc() -> bool {return edit_target() == .Editor && !tab_editor().readonly}
+edit_undo_ok :: proc() -> bool {e := active_editor(); return edit_target() == .Editor && e != nil && !e.readonly && md_preview_for(e) == nil}
 
 @(private = "file")
 edit_find_ok :: proc() -> bool {
-	e := tab_editor()
+	e := active_editor()
 	return e != nil && e.refused == ""
 }
 

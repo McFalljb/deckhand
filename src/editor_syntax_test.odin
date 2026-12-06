@@ -151,3 +151,91 @@ syntax_large_parse :: proc(t: ^testing.T) {
 	fmt.printf("syntax: 50k-line C file parsed in %v, reparsed after one edit in %v\n", first, again)
 	core.perf_expect(t, "syntax_large_parse: incremental reparse of a 50k-line C file", again, 50 * time.Millisecond)
 }
+
+// Enriched raw Markdown highlighting: YAML frontmatter (--- / ...), fenced code blocks
+// via their tree-sitter language grammars, and inline code / bold / links / HTML comments.
+@(test)
+syntax_markdown_enriched :: proc(t: ^testing.T) {
+	// 1. YAML frontmatter (--- ... ---) + heading + inline spans
+	src := `---
+name: atlas-helper
+description: "Helps with tasks"
+enabled: true
+count: 42
+# yaml note
+---
+
+# Heading
+
+Use ` + "`editor_save`" + ` with **strong text** and __under bold__ and snake__case__id.
+See [Deckhand](https://example.com/docs) or <https://example.org>.
+<!-- html comment -->
+`
+	check_lang(t, "markdown", src, {
+		{"---", 0, .Punctuation},
+		{"name", 0, .Property},
+		{"\"Helps with tasks\"", 0, .String},
+		{"true", 0, .Constant},
+		{"42", 0, .Number},
+		{"# yaml note", 0, .Comment},
+		{"---", 1, .Punctuation},
+		{"Heading", 0, .Heading},
+		{"`editor_save`", 0, .String},
+		{"editor_save", 0, .String},
+		{"**strong text**", 0, .Heading},
+		{"strong text", 0, .Heading},
+		{"__under bold__", 0, .Heading},
+		{"snake__case__id", 0, .Plain},
+		{"[Deckhand](https://example.com/docs)", 0, .Link},
+		{"Deckhand", 0, .Link},
+		{"<https://example.org>", 0, .Link},
+		{"<!-- html comment -->", 0, .Comment},
+	})
+
+	// 2. YAML frontmatter closed with "..."
+	src_dots := "---\ntitle: \"Guide\"\n...\n\n# Intro\n"
+	check_lang(t, "markdown", src_dots, {
+		{"title", 0, .Property},
+		{"\"Guide\"", 0, .String},
+		{"...", 0, .Punctuation},
+		{"Intro", 0, .Heading},
+	})
+
+	// 3. Thematic breaks without YAML key: value are NOT treated as frontmatter
+	src_hr := "---\n\nPlain paragraph\n\n---\n"
+	check_lang(t, "markdown", src_hr, {
+		{"Plain", 0, .Plain},
+	})
+
+	// 4. Fenced code blocks highlighted by their language grammar (odin, json, sh, ~~~python)
+	src_fences := "```odin\nmain :: proc() {\n\tx := 99 // odin comment\n}\n```\n\n" +
+		"```json\n{\"key\": [123, false, \"val\"]}\n```\n\n" +
+		"```sh\n# shell comment\necho \"hello\"\n```\n\n" +
+		"~~~python\ndef greet(arg):\n    return 'ok'\n~~~\n"
+	check_lang(t, "markdown", src_fences, {
+		{"odin", 0, .Type},
+		{"proc", 0, .Keyword},
+		{"99", 0, .Number},
+		{"// odin comment", 0, .Comment},
+		{"json", 0, .Type},
+		{"123", 0, .Number},
+		{"false", 0, .Constant},
+		{"\"val\"", 0, .String},
+		{"sh", 0, .Type},
+		{"# shell comment", 0, .Comment},
+		{"\"hello\"", 0, .String},
+		{"python", 0, .Type},
+		{"def", 0, .Keyword},
+		{"greet", 0, .Function},
+		{"arg", 0, .Plain}, // confirms (fenced_code_block) @text.literal was cleared before injection
+		{"'ok'", 0, .String},
+	})
+
+	// 5. Inline pass must NOT alter text inside fenced code blocks
+	src_fence_inline := "```odin\n// **not bold** `not inline` [not link](x)\n```\n"
+	check_lang(t, "markdown", src_fence_inline, {
+		{"**not bold**", 0, .Comment},
+		{"`not inline`", 0, .Comment},
+		{"[not link](x)", 0, .Comment},
+	})
+}

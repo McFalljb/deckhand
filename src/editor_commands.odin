@@ -141,9 +141,17 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 	case core.Git_Head_Done:
 		// only the newest load's result counts; one for a path the tab no
 		// longer has (renamed) ends the load and asks again
-		if e := editor_of(c.tab_id); e != nil && c.gen == e.git.load_gen {
-			if e.path == c.path do git_head_set(e, c.in_repo, c.tracked, c.head)
-			else do e.git.loading, e.git.head_stale = false, true
+		if c.tab_id != 0 {
+			if e := editor_of(c.tab_id); e != nil && c.gen == e.git.load_gen {
+				if e.path == c.path do git_head_set(e, c.in_repo, c.tracked, c.head)
+				else do e.git.loading, e.git.head_stale = false, true
+			}
+		} else {
+			for ft in atlas_page.file_tabs {
+				if e := ft.ed; e != nil && e.path == c.path && c.gen == e.git.load_gen {
+					git_head_set(e, c.in_repo, c.tracked, c.head)
+				}
+			}
 		}
 		return {ok = true}, false
 	}

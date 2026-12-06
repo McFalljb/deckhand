@@ -747,21 +747,40 @@ ACTIONS := [?]Action {
 		if core.cur() == nil || p == "" || !os.exists(p) do return nil, false
 		return core.Markdown_Open{path = p}, true
 	}},
-	// the Markdown tab (markdown_view.odin): an editor's .md file as a document, or a Markdown tab's other view
+	// the Markdown tab (markdown_view.odin): an editor's .md file as a document, a Markdown tab's other view,
+	// or an in-Atlas .md file tab's Preview/Source toggle
 	{id = "markdown_preview", label = "Markdown preview", keys = "⇧⌘V", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() {
+			ft := atlas_active_file()
+			if ft == nil || ft.ed == nil || ft.ed.view != .File || ft.ed.refused != "" || !core.md_is_markdown_path(ft.ed.path) do return nil, false
+			return nil, true
+		}
 		tab := core.active_tab()
 		if tab == nil do return nil, false
 		if mt, is := tab.kind.(core.Markdown_Tab); is do return core.Markdown_Set_View{tab_id = tab.id, source = !mt.source}, true
 		e := tab_editor()
 		if e == nil || e.view != .File || e.refused != "" || !core.md_is_markdown_path(e.path) do return nil, false
 		return core.Markdown_Open{path = e.path}, true
+	}, ui = proc() {
+		if atlas_page_shown() {
+			atlas_file_toggle_preview(atlas_active_file())
+			return
+		}
+		if a := action_by_id("markdown_preview"); a != nil {
+			if cmd, ok := a.make(); ok && cmd != nil do ui_do(cmd)
+		}
 	}, detail = proc() -> string {
+		if atlas_page_shown() {
+			if ft := atlas_active_file(); ft != nil do return ft.md_preview ? "show the source" : "show the preview"
+			return ""
+		}
 		tab := core.active_tab()
 		if tab == nil do return ""
 		if mt, is := tab.kind.(core.Markdown_Tab); is do return mt.source ? "show the preview" : "show the source"
 		return "open in a Markdown tab"
 	}},
 	{id = "markdown_edit", label = "Open in editor", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		tab := core.active_tab()
 		if tab == nil do return nil, false
 		mt, is := tab.kind.(core.Markdown_Tab)
@@ -801,16 +820,18 @@ ACTIONS := [?]Action {
 		palette.was_open = true
 	}},
 	{id = "save_file", label = "Save", keys = "⌘S", make = proc() -> (core.Command, bool) {
-		e := tab_editor()
+		e := active_editor()
 		if e == nil || e.view != .File || e.refused != "" do return nil, false
+		if e.tab_id == 0 do return nil, true
 		return core.Save_File{e.tab_id}, true
+	}, ui = proc() {
+		editor_save_for(active_editor())
 	}},
 	{id = "find_in_file", label = "Find in file", keys = "⌘F", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
-		e := tab_editor()
+		e := active_editor()
 		if e == nil || e.refused != "" do return nil, false
 		return core.Set_Focus{"editor_find"}, true
-	}, prepare = proc() {if !atlas_page_shown() {if e := tab_editor(); e != nil do e.bar = .Find}}},
+	}, prepare = proc() {if e := active_editor(); e != nil do e.bar = .Find}},
 	// terminal search and OSC 133 prompt jumping (term_search.odin): ⌘F opens the find bar on a
 	// terminal/agent tab (same shortcut as Find in file); ⇧⌘↑ / ⇧⌘↓ jump between shell prompts.
 	{id = "term_find", label = "Find in terminal", make = proc() -> (core.Command, bool) {
@@ -824,29 +845,38 @@ ACTIONS := [?]Action {
 		return nil, term_search_target() != nil
 	}, ui = proc() {term_jump_prompt(term_search_target(), 1)}},
 	{id = "goto_line", label = "Go to line…", keys = "⌘L", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
-		e := tab_editor()
-		if e == nil || e.refused != "" do return nil, false
+		e := active_editor()
+		if e == nil || e.refused != "" || md_preview_for(e) != nil do return nil, false
 		return core.Set_Focus{"editor_goto"}, true
 	}, prepare = proc() {
-		if !atlas_page_shown() {
-			if e := tab_editor(); e != nil {
-				e.bar = .Goto
-				tf_set(&e.find.goto_line, "")
-			}
+		if e := active_editor(); e != nil {
+			e.bar = .Goto
+			tf_set(&e.find.goto_line, "")
 		}
 	}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {
-		e := tab_editor()
-		if e == nil do return nil, false
+		e := active_editor()
+		if e == nil || md_preview_for(e) != nil do return nil, false
+		if e.tab_id == 0 do return nil, true
 		return core.Set_Wrap{e.tab_id, !e.wrap}, true
+	}, ui = proc() {
+		e := active_editor()
+		if e == nil do return
+		if e.tab_id == 0 {
+			e.wrap = !e.wrap
+			e.scroll_x, e.top_sub = 0, 0
+			e.follow = true
+			app.redraw = true
+		} else {
+			ui_do(core.Set_Wrap{e.tab_id, !e.wrap})
+		}
 	}, detail = proc() -> string {
-		e := tab_editor()
+		e := active_editor()
 		return e != nil && e.wrap ? "on" : "off"
 	}},
 	{id = "diff_head", label = "Diff with HEAD", make = proc() -> (core.Command, bool) {
-		e := tab_editor()
-		if e == nil || e.view != .File || e.refused != "" || !e.git.in_repo do return nil, false
+		e := active_editor()
+		if e == nil || e.tab_id == 0 || e.view != .File || e.refused != "" || !e.git.in_repo do return nil, false
 		return core.Diff_File{e.tab_id, .Diff_Head}, true
 	}},
 	// the Files tab (ui_files.odin)
@@ -898,7 +928,7 @@ ACTIONS := [?]Action {
 		return core.Reveal_In_Finder{path = p}, true
 	}},
 	{id = "files_reveal_active", label = "Reveal active file in Files", make = proc() -> (core.Command, bool) {
-		e := tab_editor()
+		e := active_editor()
 		if e == nil || e.view != .File do return nil, false
 		return core.Files_Reveal{path = e.path}, true
 	}, prepare = proc() {
@@ -916,7 +946,7 @@ ACTIONS := [?]Action {
 		core.settings_gen += 1
 	}},
 	{id = "reveal_file", label = "Reveal in Finder", make = proc() -> (core.Command, bool) {
-		e := tab_editor()
+		e := active_editor()
 		if e == nil || e.view != .File do return nil, false
 		return core.Reveal_In_Finder{path = e.path}, true
 	}},

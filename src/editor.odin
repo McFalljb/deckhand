@@ -111,9 +111,14 @@ tab_editor :: proc() -> ^Editor {
 	return nil
 }
 
-// The editor on screen (the current tab's); the agent's drawer may slide
-// over part of it, but the tab stays shown.
+// The editor on screen: an active in-Atlas file tab when Atlas is open
+// (nil on other Atlas tabs so hidden project editors are never touched),
+// otherwise the current project tab's editor.
 active_editor :: proc() -> ^Editor {
+	if atlas_page_shown() {
+		if ft := atlas_active_file(); ft != nil do return ft.ed
+		return nil
+	}
 	return tab_editor()
 }
 

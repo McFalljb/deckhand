@@ -477,15 +477,16 @@ syntax_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[dyna
 		e := min(int(ts_node_end_byte(cap.node)), hi)
 		for i in s ..< e do sx.hl[i - lo] = tok
 	}
+	if l.name == "markdown" do md_enrich_tokens(sx, b, lo, hi, scratch)
 	return sx.hl[:]
 }
 
 @(private = "file")
-capture_text :: proc(m: ^TS_Query_Match, id: u32, b: ^Text_Buffer, scratch: ^[dynamic]u8) -> (string, bool) {
+capture_text :: proc(m: ^TS_Query_Match, id: u32, b: ^Text_Buffer, scratch: ^[dynamic]u8, base := 0) -> (string, bool) {
 	for i in 0 ..< int(m.capture_count) {
 		cap := m.captures[i]
 		if cap.index != id do continue
-		s, e := int(ts_node_start_byte(cap.node)), int(ts_node_end_byte(cap.node))
+		s, e := base + int(ts_node_start_byte(cap.node)), base + int(ts_node_end_byte(cap.node))
 		if e - s > 4096 do return "", false // predicates are for names, not bodies
 		return strings.clone(tb_slice(b, s, e - s, scratch), context.temp_allocator), true
 	}
@@ -493,15 +494,15 @@ capture_text :: proc(m: ^TS_Query_Match, id: u32, b: ^Text_Buffer, scratch: ^[dy
 }
 
 @(private = "file")
-predicates_pass :: proc(l: ^Language, m: ^TS_Query_Match, b: ^Text_Buffer, scratch: ^[dynamic]u8) -> bool {
+predicates_pass :: proc(l: ^Language, m: ^TS_Query_Match, b: ^Text_Buffer, scratch: ^[dynamic]u8, base := 0) -> bool {
 	for &p in l.preds[m.pattern_index] {
-		text, ok := capture_text(m, p.capture, b, scratch)
+		text, ok := capture_text(m, p.capture, b, scratch, base)
 		if !ok do continue
 		pass := false
 		switch p.op {
 		case .Eq:
 			if p.other >= 0 {
-				o, ook := capture_text(m, u32(p.other), b, scratch)
+				o, ook := capture_text(m, u32(p.other), b, scratch, base)
 				pass = ook && o == text
 			} else do pass = text == p.text
 		case .Match:
@@ -513,4 +514,381 @@ predicates_pass :: proc(l: ^Language, m: ^TS_Query_Match, b: ^Text_Buffer, scrat
 		if pass == p.negate do return false
 	}
 	return true
+}
+
+// ---- raw Markdown enrichment: YAML frontmatter, fenced code blocks, inline spans ----
+
+MD_INJECT_MAX_BYTES :: 256 << 10 // cap per embedded fence/frontmatter parse
+MD_FRONTMATTER_MAX_LINES :: 512
+
+@(private = "file")
+Md_Block_Query :: struct {
+	loaded:       bool,
+	query:        TS_Query,
+	cap_fence:    u32,
+	cap_info:     u32,
+	cap_code:     u32,
+	cap_indented: u32,
+}
+
+@(private = "file")
+md_block_query: Md_Block_Query
+
+@(private = "file")
+md_block_query_get :: proc() -> ^Md_Block_Query {
+	if md_block_query.loaded do return &md_block_query
+	md_block_query.loaded = true
+	src := "(fenced_code_block) @fence\n(info_string) @info\n(code_fence_content) @code\n(indented_code_block) @indented\n"
+	err_off: u32
+	err_type: c.int
+	q := ts_query_new(tree_sitter_markdown(), raw_data(src), u32(len(src)), &err_off, &err_type)
+	if q == nil do return &md_block_query
+	md_block_query.query = q
+	ncap := ts_query_capture_count(q)
+	for i in 0 ..< ncap {
+		n: u32
+		p := ts_query_capture_name_for_id(q, i, &n)
+		switch string(p[:n]) {
+		case "fence":    md_block_query.cap_fence = i
+		case "info":     md_block_query.cap_info = i
+		case "code":     md_block_query.cap_code = i
+		case "indented": md_block_query.cap_indented = i
+		}
+	}
+	return &md_block_query
+}
+
+@(private = "file")
+Sub_Read :: struct {
+	b:    ^Text_Buffer,
+	base: int,
+	len:  int,
+}
+
+@(private = "file")
+ts_read_sub :: proc "c" (payload: rawptr, byte_index: u32, position: TS_Point, bytes_read: ^u32) -> [^]u8 {
+	context = runtime.default_context()
+	sr := (^Sub_Read)(payload)
+	idx := int(byte_index)
+	if idx >= sr.len {
+		bytes_read^ = 0
+		return nil
+	}
+	ch := tb_chunk(sr.b, sr.base + idx)
+	n := min(len(ch), sr.len - idx)
+	bytes_read^ = u32(n)
+	return raw_data(ch)
+}
+
+// Parses b[sub_lo:sub_hi] with lang and paints visible bytes overlapping [lo, hi) into hl.
+@(private = "file")
+highlight_subrange :: proc(
+	lang: ^Language,
+	b: ^Text_Buffer,
+	sub_lo, sub_hi: int,
+	lo, hi: int,
+	hl: []Syntax_Token,
+	scratch: ^[dynamic]u8,
+	parser: ^TS_Parser,
+	cursor: ^TS_Query_Cursor,
+	deadline: time.Tick,
+) {
+	if lang == nil || sub_hi <= sub_lo || sub_hi <= lo || sub_lo >= hi do return
+	sub_len := sub_hi - sub_lo
+	if sub_len > MD_INJECT_MAX_BYTES do return
+	if time.tick_diff(deadline, time.tick_now()) > 0 do return
+	if !language_load(lang) do return
+	if parser^ == nil do parser^ = ts_parser_new()
+	if cursor^ == nil do cursor^ = ts_query_cursor_new()
+	if !ts_parser_set_language(parser^, lang.ts()) do return
+	sr := Sub_Read{b = b, base = sub_lo, len = sub_len}
+	input := TS_Input{payload = &sr, read = ts_read_sub}
+	dl := deadline
+	opts := TS_Parse_Options{payload = &dl, progress_callback = proc "c" (st: ^TS_Parse_State) -> bool {
+		return time.tick_diff((^time.Tick)(st.payload)^, time.tick_now()) > 0
+	}}
+	tree := ts_parser_parse_with_options(parser^, nil, input, opts)
+	if tree == nil do return
+	defer ts_tree_delete(tree)
+	q_lo := u32(max(lo - sub_lo, 0))
+	q_hi := u32(min(hi - sub_lo, sub_len))
+	ts_query_cursor_set_byte_range(cursor^, q_lo, q_hi)
+	ts_query_cursor_exec(cursor^, lang.query, ts_tree_root_node(tree))
+	m: TS_Query_Match
+	ci: u32
+	for ts_query_cursor_next_capture(cursor^, &m, &ci) {
+		cap := m.captures[ci]
+		tok := lang.tokens[cap.index]
+		if tok == .Plain do continue
+		if !predicates_pass(lang, &m, b, scratch, sub_lo) do continue
+		s := max(sub_lo + int(ts_node_start_byte(cap.node)), lo)
+		e := min(sub_lo + int(ts_node_end_byte(cap.node)), hi)
+		for i in s ..< e do hl[i - lo] = tok
+	}
+}
+
+@(private = "file")
+paint_range :: proc(hl: []Syntax_Token, lo, hi, s, e: int, tok: Syntax_Token) {
+	a := max(s, lo)
+	b := min(e, hi)
+	for i in a ..< b do hl[i - lo] = tok
+}
+
+@(private = "file")
+md_is_word_byte :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+@(private = "file")
+md_in_skip :: proc(pos: int, skip: [][2]int) -> (int, bool) {
+	for r in skip {
+		if pos >= r[0] && pos < r[1] do return r[1], true
+	}
+	return pos, false
+}
+
+@(private = "file")
+md_enrich_tokens :: proc(sx: ^Syntax, b: ^Text_Buffer, lo, hi: int, scratch: ^[dynamic]u8) {
+	if hi <= lo do return
+	deadline := time.tick_add(time.tick_now(), syntax_budget)
+	sub_parser: TS_Parser
+	sub_cursor: TS_Query_Cursor
+	defer {
+		if sub_cursor != nil do ts_query_cursor_delete(sub_cursor)
+		if sub_parser != nil do ts_parser_delete(sub_parser)
+	}
+	skip := make([dynamic][2]int, context.temp_allocator)
+
+	// 1. YAML frontmatter: "---" on line 1 through closing "---" or "..."
+	fm_end := 0
+	nlines := tb_line_count(b)
+	if nlines >= 2 && strings.trim_right(tb_line(b, 0, scratch), " \t") == "---" {
+		limit := min(nlines, MD_FRONTMATTER_MAX_LINES)
+		has_kv := false
+		for li in 1 ..< limit {
+			ln := tb_line(b, li, scratch)
+			tr := strings.trim_right(ln, " \t")
+			if tr == "---" || tr == "..." {
+				if has_kv {
+					fm_body_lo := tb_line_start(b, 1)
+					fm_body_hi := tb_line_start(b, li)
+					fm_end = li + 1 < nlines ? tb_line_start(b, li + 1) : tb_len(b)
+					append(&skip, [2]int{0, fm_end})
+					if fm_end > lo && 0 < hi {
+						paint_range(sx.hl[:], lo, hi, 0, fm_end, .Plain)
+						paint_range(sx.hl[:], lo, hi, 0, tb_line_end(b, 0), .Punctuation)
+						paint_range(sx.hl[:], lo, hi, tb_line_start(b, li), tb_line_end(b, li), .Punctuation)
+						if fm_body_hi > fm_body_lo {
+							highlight_subrange(language_by_name("yaml"), b, fm_body_lo, fm_body_hi, lo, hi, sx.hl[:], scratch, &sub_parser, &sub_cursor, deadline)
+						}
+					}
+				}
+				break
+			}
+			lt := strings.trim_left(ln, " \t")
+			if lt != "" && lt[0] != '#' && strings.index_byte(lt, ':') > 0 do has_kv = true
+		}
+	}
+
+	// 2. Fenced code blocks (```lang / ~~~lang) & indented code blocks overlapping [lo, hi)
+	Md_Fence_Span :: struct {
+		fence_lo, fence_hi: int,
+		info_lo, info_hi:   int,
+		code_lo, code_hi:   int,
+	}
+	fences := make([dynamic]Md_Fence_Span, context.temp_allocator)
+	if bq := md_block_query_get(); bq.query != nil {
+		ts_query_cursor_set_byte_range(sx.cursor, u32(lo), u32(hi))
+		ts_query_cursor_exec(sx.cursor, bq.query, ts_tree_root_node(sx.tree))
+		m: TS_Query_Match
+		ci: u32
+		for ts_query_cursor_next_capture(sx.cursor, &m, &ci) {
+			cap := m.captures[ci]
+			s := int(ts_node_start_byte(cap.node))
+			e := int(ts_node_end_byte(cap.node))
+			if e <= fm_end do continue
+			switch cap.index {
+			case bq.cap_fence:
+				append(&fences, Md_Fence_Span{fence_lo = s, fence_hi = e})
+				append(&skip, [2]int{s, e})
+			case bq.cap_info:
+				#reverse for &f in fences {
+					if s >= f.fence_lo && e <= f.fence_hi {
+						f.info_lo, f.info_hi = s, e
+						break
+					}
+				}
+			case bq.cap_code:
+				#reverse for &f in fences {
+					if s >= f.fence_lo && e <= f.fence_hi {
+						f.code_lo, f.code_hi = s, e
+						break
+					}
+				}
+			case bq.cap_indented:
+				append(&skip, [2]int{s, e})
+			}
+		}
+	}
+	for f in fences {
+		if f.info_hi > f.info_lo {
+			paint_range(sx.hl[:], lo, hi, f.info_lo, f.info_hi, .Type)
+		}
+		if f.info_hi > f.info_lo && f.code_hi > f.code_lo {
+			info := strings.trim_space(tb_slice(b, f.info_lo, min(f.info_hi - f.info_lo, 256), scratch))
+			if lang := md_code_language(info); lang != nil && lang.name != "markdown" {
+				paint_range(sx.hl[:], lo, hi, f.code_lo, f.code_hi, .Plain)
+				highlight_subrange(lang, b, f.code_lo, f.code_hi, lo, hi, sx.hl[:], scratch, &sub_parser, &sub_cursor, deadline)
+			}
+		}
+	}
+
+	// 3. Inline Markdown on visible bytes (outside frontmatter and code blocks):
+	//    <!-- comments -->, `code`, [label](url), <https://...>, **bold**, __bold__
+	vis := tb_copy(b, lo, hi - lo, context.temp_allocator)
+	n := len(vis)
+	i := 0
+	for i < n {
+		if end, skipped := md_in_skip(lo + i, skip[:]); skipped {
+			i = min(end - lo, n)
+			continue
+		}
+		c := vis[i]
+		if c == '\\' && i + 1 < n && vis[i + 1] != '\n' {
+			i += 2
+			continue
+		}
+		// HTML comments: <!-- ... -->
+		if c == '<' && i + 4 <= n && vis[i:i + 4] == "<!--" {
+			k := i + 4
+			found := -1
+			for k + 3 <= n {
+				if _, sk := md_in_skip(lo + k, skip[:]); sk do break
+				if vis[k:k + 3] == "-->" {
+					found = k + 3
+					break
+				}
+				k += 1
+			}
+			if found > i {
+				for p in i ..< found do sx.hl[p] = .Comment
+				i = found
+				continue
+			}
+		}
+		// Autolinks: <http://...> or <https://...>
+		if c == '<' && (strings.has_prefix(vis[i + 1:], "http://") || strings.has_prefix(vis[i + 1:], "https://")) {
+			k := i + 1
+			for k < n && vis[k] != '>' && vis[k] != '\n' && vis[k] != ' ' && vis[k] != '\t' do k += 1
+			if k < n && vis[k] == '>' {
+				for p in i ..= k do sx.hl[p] = .Link
+				i = k + 1
+				continue
+			}
+		}
+		// Inline code: `...` (or multi-backtick ``...``) on the same line
+		if c == '`' {
+			j := i
+			for j < n && vis[j] == '`' do j += 1
+			ticks := j - i
+			k := j
+			found := -1
+			for k < n && vis[k] != '\n' {
+				if vis[k] == '`' {
+					m := k
+					for m < n && vis[m] == '`' do m += 1
+					if m - k == ticks {
+						found = m
+						break
+					}
+					k = m
+					continue
+				}
+				k += 1
+			}
+			if found > j {
+				for p in i ..< found do sx.hl[p] = .String
+				i = found
+				continue
+			}
+			i = j
+			continue
+		}
+		// Links [label](url) and images ![alt](url) on the same line
+		if c == '[' || (c == '!' && i + 1 < n && vis[i + 1] == '[') {
+			open_b := c == '!' ? i + 1 : i
+			k := open_b + 1
+			depth := 1
+			for k < n && vis[k] != '\n' && depth > 0 {
+				if vis[k] == '\\' && k + 1 < n {
+					k += 2
+					continue
+				}
+				if vis[k] == '[' do depth += 1
+				else if vis[k] == ']' do depth -= 1
+				if depth > 0 do k += 1
+			}
+			if depth == 0 && k < n && k + 1 < n && vis[k + 1] == '(' {
+				p := k + 2
+				pdepth := 1
+				for p < n && vis[p] != '\n' && pdepth > 0 {
+					if vis[p] == '\\' && p + 1 < n {
+						p += 2
+						continue
+					}
+					if vis[p] == '(' do pdepth += 1
+					else if vis[p] == ')' do pdepth -= 1
+					if pdepth > 0 do p += 1
+				}
+				if pdepth == 0 && p < n && p > k + 2 {
+					for q in i ..= p do sx.hl[q] = .Link
+					i = p + 1
+					continue
+				}
+			}
+		}
+		// Bold: **text**
+		if c == '*' && i + 2 < n && vis[i + 1] == '*' && vis[i + 2] != '*' && vis[i + 2] != ' ' && vis[i + 2] != '\t' && vis[i + 2] != '\n' {
+			k := i + 2
+			found := -1
+			for k + 1 < n && vis[k] != '\n' {
+				if vis[k] == '\\' && k + 1 < n {
+					k += 2
+					continue
+				}
+				if vis[k] == '*' && vis[k + 1] == '*' && vis[k - 1] != ' ' && vis[k - 1] != '\t' && vis[k - 1] != '*' {
+					found = k + 2
+					break
+				}
+				k += 1
+			}
+			if found > i + 2 {
+				for q in i ..< found do sx.hl[q] = .Heading
+				i = found
+				continue
+			}
+		}
+		// Bold: __text__ (word-bounded so snake__case isn't matched)
+		if c == '_' && i + 2 < n && vis[i + 1] == '_' && (i == 0 || !md_is_word_byte(vis[i - 1])) && vis[i + 2] != '_' && vis[i + 2] != ' ' && vis[i + 2] != '\t' && vis[i + 2] != '\n' {
+			k := i + 2
+			found := -1
+			for k + 1 < n && vis[k] != '\n' {
+				if vis[k] == '\\' && k + 1 < n {
+					k += 2
+					continue
+				}
+				if vis[k] == '_' && vis[k + 1] == '_' && vis[k - 1] != ' ' && vis[k - 1] != '\t' && vis[k - 1] != '_' && (k + 2 >= n || !md_is_word_byte(vis[k + 2])) {
+					found = k + 2
+					break
+				}
+				k += 1
+			}
+			if found > i + 2 {
+				for q in i ..< found do sx.hl[q] = .Heading
+				i = found
+				continue
+			}
+		}
+		i += 1
+	}
 }

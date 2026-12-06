@@ -219,16 +219,40 @@ md_of_pane :: proc(p: ^core.Pane) -> (^Md_View, ^Editor, ^core.Tab) {
 	return v, e, tab
 }
 
+// The view of an editor showing its Markdown preview (pane Markdown tab or
+// in-Atlas Markdown file tab in Preview mode; nil otherwise).
+md_preview_for :: proc(e: ^Editor) -> ^Md_View {
+	if e == nil || e.refused != "" do return nil
+	if e.tab_id != 0 do return md_preview(e.tab_id)
+	if ft := atlas_file_for_editor(e); ft != nil && ft.md_preview do return ft.md
+	return nil
+}
+
+md_view_alloc :: proc() -> ^Md_View {
+	v := new(Md_View)
+	v.hover = -1
+	v.pressed = -1
+	return v
+}
+
+md_view_free :: proc(v: ^Md_View) {
+	if v == nil do return
+	md_free(v.doc)
+	lay_free(&v.lay)
+	md_embeds_reset(v)
+	delete(v.want)
+	delete(v.notice)
+	free(v)
+}
+
 // The runtime side of a Markdown tab: its read-only editor and its view.
 md_view_new :: proc(tab_id: u64, path: string) -> ^Md_View {
 	e := editor_new(tab_id, path)
 	e.readonly = true
 	e.always_readonly = true
 	e.wrap = true
-	v := new(Md_View)
+	v := md_view_alloc()
 	v.tab_id = tab_id
-	v.hover = -1
-	v.pressed = -1
 	md_views[tab_id] = v
 	return v
 }
@@ -237,12 +261,7 @@ md_view_new :: proc(tab_id: u64, path: string) -> ^Md_View {
 md_drop :: proc(tab_id: u64) {
 	v := md_view_of(tab_id)
 	if v == nil do return
-	md_free(v.doc)
-	lay_free(&v.lay)
-	md_embeds_reset(v)
-	delete(v.want)
-	delete(v.notice)
-	free(v)
+	md_view_free(v)
 	delete_key(&md_views, tab_id)
 }
 
@@ -1538,41 +1557,75 @@ md_link_at :: proc(v: ^Md_View, mx, my: f32) -> i32 {
 }
 
 @(private = "file")
-over_pane :: proc(v: ^Md_View, mx, my: f32) -> bool {
+over_md_view :: proc(v: ^Md_View, mx, my: f32, in_atlas: bool) -> bool {
 	a := v.area
 	if mx < a[0] || mx >= a[0] + a[2] || my < a[1] || my >= a[1] + a[3] do return false
-	if atlas_page_shown() do return false
+	if in_atlas != atlas_page_shown() do return false
 	return !palette_is_open() && !menu.open
 }
 
-// The preview's input: wheel and keys scroll, links follow, ⌘F/⌘G find,
-// ⇧⌘V shows the source. True if consumed. In the source view only ⇧⌘V is
-// taken here (the editor has the rest).
-markdown_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
-	v, e, tab := md_of_pane(p)
-	if v == nil do return false
-	mt := tab.kind.(core.Markdown_Tab)
+// Follows a link clicked in an in-Atlas Markdown preview (no core tab_id).
+@(private = "file")
+md_follow_atlas :: proc(v: ^Md_View, doc_path, url: string) {
+	if strings.has_prefix(url, "#") {
+		a := percent_decode(url[1:])
+		if v.laid {
+			if _, ok := v.lay.anchors[a]; !ok {
+				set_notice(v, fmt.tprintf("No heading #%s", a))
+				return
+			}
+		}
+		delete(v.want)
+		v.want = strings.clone(a)
+		app.redraw = true
+		return
+	}
+	if scheme, has := url_scheme(url); has {
+		switch scheme {
+		case "http", "https", "mailto":
+			if win_os.open_url == nil || !win_os.open_url(url) do set_notice(v, fmt.tprintf("Could not open: %s", url))
+			return
+		}
+		set_notice(v, fmt.tprintf("Not opened: %s: links", scheme))
+		return
+	}
+	p := url
+	if i := strings.index_byte(p, '#'); i >= 0 do p = p[:i]
+	if i := strings.index_byte(p, '?'); i >= 0 do p = p[:i]
+	p = percent_decode(p)
+	if p == "" do return
+	if !filepath.is_abs(p) do p, _ = filepath.join({filepath.dir(doc_path), p}, context.temp_allocator)
+	p, _ = filepath.clean(p, context.temp_allocator)
+	kind := core.path_kind(p)
+	if kind == .Missing {
+		set_notice(v, fmt.tprintf("No such file: %s", url))
+		return
+	}
+	if kind == .Dir {
+		fs_reveal(p)
+		return
+	}
+	_ = atlas_file_open(p)
+}
+
+// Shared preview input handler for both pane Markdown tabs and in-Atlas Markdown previews.
+md_preview_event :: proc(v: ^Md_View, e: ^Editor, ev: ^sapp.Event, in_atlas: bool, tab_id: u64 = 0) -> bool {
+	if v == nil || e == nil do return false
 	cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
 	shift := ev.modifiers & sapp.MODIFIER_SHIFT != 0
-	if ev.type == .KEY_DOWN && cmd && shift && ev.key_code == .V {
-		if !md_takes_keys() do return false
-		action_run("markdown_preview")
-		return true
-	}
-	if mt.source || md_preview(tab.id) == nil do return false
 	h := v.area[3]
 	#partial switch ev.type {
 	case .MOUSE_SCROLL:
-		if !over_pane(v, ev.mouse_x, ev.mouse_y) do return false
+		if !over_md_view(v, ev.mouse_x, ev.mouse_y, in_atlas) do return false
 		v.scroll = clamp(v.scroll - ev.scroll_y * px(MD_SCROLL_LINE), 0, md_scroll_max(v, h))
 		app.redraw = true
 		return true
 	case .MOUSE_DOWN:
 		v.pressed = -1
-		if !over_pane(v, ev.mouse_x, ev.mouse_y) do return false
+		if !over_md_view(v, ev.mouse_x, ev.mouse_y, in_atlas) do return false
 		if ev.mouse_button != .LEFT do return true
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
-		if state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false})
+		if !in_atlas && state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false})
 		// a link follows when the button comes up on it; ⌃-click is a right click
 		v.pressed = ev.modifiers & sapp.MODIFIER_CTRL != 0 ? -1 : md_link_at(v, ev.mouse_x, ev.mouse_y)
 		return true
@@ -1580,7 +1633,10 @@ markdown_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 		l := v.pressed
 		v.pressed = -1
 		if l < 0 || ev.mouse_button != .LEFT do return false
-		if ev.modifiers & sapp.MODIFIER_CTRL == 0 && md_link_at(v, ev.mouse_x, ev.mouse_y) == l do ui_do(core.Markdown_Follow{tab_id = tab.id, url = v.lay.links[l]})
+		if ev.modifiers & sapp.MODIFIER_CTRL == 0 && md_link_at(v, ev.mouse_x, ev.mouse_y) == l {
+			if in_atlas do md_follow_atlas(v, e.path, v.lay.links[l])
+			else do ui_do(core.Markdown_Follow{tab_id = tab_id, url = v.lay.links[l]})
+		}
 		return true
 	case .KEY_DOWN:
 		if state.focus_widget != "" || menu.open do return false
@@ -1615,12 +1671,37 @@ markdown_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 	return false
 }
 
+// The preview's input: wheel and keys scroll, links follow, ⌘F/⌘G find,
+// ⇧⌘V shows the source. True if consumed. In the source view only ⇧⌘V is
+// taken here (the editor has the rest).
+markdown_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
+	v, e, tab := md_of_pane(p)
+	if v == nil do return false
+	mt := tab.kind.(core.Markdown_Tab)
+	cmd := ev.modifiers & sapp.MODIFIER_SUPER != 0
+	shift := ev.modifiers & sapp.MODIFIER_SHIFT != 0
+	if ev.type == .KEY_DOWN && cmd && shift && ev.key_code == .V {
+		if !md_takes_keys() do return false
+		action_run("markdown_preview")
+		return true
+	}
+	if mt.source || md_preview(tab.id) == nil do return false
+	return md_preview_event(v, e, ev, in_atlas = false, tab_id = tab.id)
+}
+
 // The pointer moved: a link under it is underlined and the pointer becomes a hand.
 markdown_hover :: proc(mx, my: f32) {
-	v, _, tab := md_active()
-	if v == nil || md_preview(tab.id) == nil do return
+	v: ^Md_View
+	in_atlas := atlas_page_shown()
+	if in_atlas {
+		if ft := atlas_active_file(); ft != nil && ft.md_preview && ft.md != nil && ft.ed != nil && ft.ed.refused == "" do v = ft.md
+	} else {
+		mv, _, tab := md_active()
+		if mv != nil && md_preview(tab.id) != nil do v = mv
+	}
+	if v == nil do return
 	l: i32 = -1
-	if over_pane(v, mx, my) do l = md_link_at(v, mx, my)
+	if over_md_view(v, mx, my, in_atlas) do l = md_link_at(v, mx, my)
 	if l != v.hover {
 		v.hover = l
 		app.redraw = true

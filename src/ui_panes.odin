@@ -285,12 +285,14 @@ pane_key :: proc(e: ^sapp.Event) -> bool {
 
 // ⌘D / ⇧⌘D: the focused pane splits; a new shell opens in the new pane.
 pane_split_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, false
 	cs := core.cur()
 	if cs == nil || cs.home || len(cs.panes) >= core.PANES_MAX do return nil, false
 	return core.Split_Pane{direction = d}, true
 }
 
 pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, false
 	cs := core.cur()
 	if cs == nil || len(cs.panes) <= 1 do return nil, false
 	if core.pane_neighbour(cs, cs.focused_pane, d) == 0 do return nil, false
@@ -300,6 +302,7 @@ pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 // ⌃⇧⌘arrows: the focused tab moves to the neighbouring pane, or into a new pane that way when
 // there is none (not a pane's only tab, not the main tab... it may: a pi tab moves like any).
 pane_move_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, false
 	cs := core.cur()
 	if cs == nil || cs.home do return nil, false
 	core.session_panes_init(cs)

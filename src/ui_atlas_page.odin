@@ -690,6 +690,8 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Prune,
+	File_Open_Project,
+	Job_Open,
 }
 
 Atlas_Async_Op :: struct {
@@ -1078,10 +1080,7 @@ atlas_file_close :: proc(idx: int, force := false) -> bool {
 	if ft.ed != nil do editor_free(ft.ed)
 	was_active := atlas_page.active_file == idx
 	ordered_remove(&atlas_page.file_tabs, idx)
-	if len(atlas_page.file_tabs) == 0 {
-		atlas_page.active_file = -1
-		atlas_page.tab = atlas_page.prev_tab
-	} else if atlas_page.active_file == idx {
+	if was_active {
 		atlas_page.active_file = -1
 		atlas_page.tab = atlas_page.prev_tab
 	} else if atlas_page.active_file > idx {
@@ -1113,6 +1112,7 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	usage_page_off()
 	deck.on = false
 	atlas_page.tab = tab
+	atlas_page.prev_tab = tab
 	atlas_page.active_file = -1
 	if tab == .Inbox {
 		atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
@@ -1287,6 +1287,7 @@ atlas_page_close :: proc() {
 atlas_select_tab :: proc(tab: Atlas_Tab) {
 	atlas_page.active_file = -1
 	atlas_page.tab = tab
+	atlas_page.prev_tab = tab
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
 	if atlas_page.tab != .Chat {
@@ -1997,13 +1998,13 @@ atlas_op_set_mutating :: proc(kind: Atlas_Op_Kind, key: string, uval: u64, arg1:
 }
 
 @(private = "file")
-atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false) -> bool {
+atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
 	heap := runtime.heap_allocator()
 	key_t := strings.clone(key, context.temp_allocator)
 	arg1_t := strings.clone(arg1, context.temp_allocator)
 	arg2_t := strings.clone(arg2, context.temp_allocator)
 	a: Client_Async
-	r, ready, err := client_async_start(&a, cmd)
+	r, ready, err := client_async_start(&a, cmd, now = now)
 	if err != "" {
 		atlas_op_set_mutating(kind, key_t, uval, arg1_t, false)
 		if kind == .Memory_Curate {
@@ -2063,7 +2064,10 @@ atlas_ops_poll :: proc() -> bool {
 			msg := "Timed out waiting for Deckhand's background core"
 			atlas_op_set_mutating(op.kind, key_t, op.uval, arg1_t, false)
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
-			if op.kind != .Policy_Check do toast_show(msg, err = true)
+			if op.kind != .Policy_Check {
+				toast_show(msg, err = true)
+				atlas_refresh_all()
+			}
 		case .Idle, .Pending:
 		}
 		app.redraw = true
@@ -2311,6 +2315,28 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		}
 		toast_show("Checked 90-day rule pruning candidates")
 		atlas_refresh_all()
+		return true
+	case .File_Open_Project:
+		if !r.ok {
+			toast_show(r.error != "" ? r.error : "Could not open file in project tab", err = true)
+			return false
+		}
+		if r.pending {
+			toast_show("Could not open file in project tab — background core reply did not finish", err = true)
+			return false
+		}
+		atlas_page_close()
+		return true
+	case .Job_Open:
+		if !r.ok {
+			toast_show(r.error != "" ? r.error : "Could not open job note", err = true)
+			return false
+		}
+		if r.pending {
+			toast_show("Could not open job note — background core reply did not finish", err = true)
+			return false
+		}
+		atlas_page_close()
 		return true
 	}
 	return false
@@ -8090,9 +8116,19 @@ atlas_proposal_triage_apply :: proc(r: core.Result, prop_id, verb, label: string
 		toast_show("Hidden — you can restore it in History & Safety → Dismissed")
 	}
 	if cur_idx >= 0 {
+		was_selected := atlas_page.inbox_selected == cur_idx || (atlas_page.inbox_selected_id != "" && atlas_page.inbox_selected_id == prop_id)
+		was_expanded := atlas_page.inbox_expanded == cur_idx || (atlas_page.inbox_expanded_id != "" && atlas_page.inbox_expanded_id == prop_id)
 		ordered_remove(&atlas_page.proposals, cur_idx)
-		atlas_inbox_set_expanded(-1)
-		atlas_inbox_set_selected(cur_idx)
+		if was_expanded {
+			atlas_inbox_set_expanded(-1)
+		} else if atlas_page.inbox_expanded > cur_idx {
+			atlas_inbox_set_expanded(atlas_page.inbox_expanded - 1)
+		}
+		if was_selected {
+			atlas_inbox_set_selected(cur_idx)
+		} else if atlas_page.inbox_selected > cur_idx {
+			atlas_inbox_set_selected(atlas_page.inbox_selected - 1)
+		}
 	}
 	atlas_load_mark_mutated(&atlas_page.prop_load)
 	atlas_refresh_all()
@@ -8399,12 +8435,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 				toast_show("Save (⌘S) before opening in a project tab", err = true)
 				break
 			}
-			r := client_call(core.Open_File{path = ft.path})
-			if r.ok {
-				atlas_page_close()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not open file in project tab", err = true)
-			}
+			if atlas_op_in_flight(.File_Open_Project) do break
+			path_t := strings.clone(ft.path, context.temp_allocator)
+			_ = atlas_op_start(.File_Open_Project, core.Open_File{path = path_t}, key = path_t, now = true)
 		}
 	case .Dial_Area:
 		area := core.Safety_Area(h.idx / 4)
@@ -8524,9 +8557,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Job_Open:
 		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
-			r := client_call(core.Job_Open{job = atlas_page.job_ids[h.idx], what = "note"})
-			if r.ok do atlas_page_close()
-			else do toast_show(r.error != "" ? r.error : "Could not open job note", err = true)
+			if atlas_op_in_flight(.Job_Open) do break
+			jid := strings.clone(atlas_page.job_ids[h.idx], context.temp_allocator)
+			_ = atlas_op_start(.Job_Open, core.Job_Open{job = jid, what = "note"}, key = jid, now = true)
 		}
 	case .Curator_Report_Open:
 		atlas_open_file_path(atlas_page.overview.curator_report_md, "curator-latest.md")

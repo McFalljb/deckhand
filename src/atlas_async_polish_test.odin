@@ -39,6 +39,25 @@ ap_ui :: proc() -> bool {
 }
 
 @(private = "file")
+ap_load_clear :: proc(l: ^Atlas_Async_Load) {
+	heap := runtime.heap_allocator()
+	delete(l.req_id, heap)
+	delete(l.err, heap)
+	l^ = {}
+}
+
+@(private = "file")
+ap_has_cmd :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> bool {
+	for _ in 0 ..< 32 {
+		cw.sock_wait(sock_core, 50)
+		f, err := cw.sock_recv(sock_core, context.temp_allocator)
+		if err != .None do break
+		if strings.contains(string(f.payload), want_type) do return true
+	}
+	return false
+}
+
+@(private = "file")
 ap_read_cmd_id :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> string {
 	for _ in 0 ..< 16 {
 		cw.sock_wait(sock_core, 50)
@@ -679,6 +698,42 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(atlas_page.file_tabs), 0)
 	testing.expect_value(t, atlas_page.active_file, -1)
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
+
+	// 6. Closing a background file tab from the secondary strip while viewing another section
+	//    must keep the currently viewed section active (Memory -> open file -> ⌘6 Jobs -> × -> stays on Jobs).
+	atlas_select_tab(.Memory)
+	testing.expect(t, atlas_file_open(tmp_path, "TEST.md"), "opened Atlas file tab from Memory")
+	testing.expect_value(t, atlas_page.active_file, 0)
+	ev_6 := sapp.Event{type = .KEY_DOWN, key_code = ._6, modifiers = sapp.MODIFIER_SUPER}
+	event(&ev_6)
+	core.inbox_drain()
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Jobs)
+	testing.expect_value(t, atlas_page.active_file, -1)
+	atlas_page_click({what = .File_Tab_Close, idx = 0})
+	testing.expect_value(t, len(atlas_page.file_tabs), 0)
+	testing.expect_value(t, atlas_page.active_file, -1)
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Jobs)
+
+	// 7. Hidden-project pane & tab shortcuts (⌘D, ⇧⌘D, ⇧⌘W, ⌃⌘←, ⌘T, ⇧⌘T) must NEVER mutate
+	//    the hidden project session's panes or tabs while Atlas is open.
+	state.focus_widget = ""
+	pane_ev_d := sapp.Event{type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SUPER}
+	event(&pane_ev_d)
+	pane_ev_sd := sapp.Event{type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT}
+	event(&pane_ev_sd)
+	pane_ev_sw := sapp.Event{type = .KEY_DOWN, key_code = .W, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT}
+	event(&pane_ev_sw)
+	pane_ev_l := sapp.Event{type = .KEY_DOWN, key_code = .LEFT, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL}
+	event(&pane_ev_l)
+	ev_t := sapp.Event{type = .KEY_DOWN, key_code = .T, modifiers = sapp.MODIFIER_SUPER}
+	event(&ev_t)
+	ev_st := sapp.Event{type = .KEY_DOWN, key_code = .T, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT}
+	event(&ev_st)
+	core.inbox_drain()
+	testing.expect_value(t, len(state.open_sessions[0].panes), 1)
+	testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
+	testing.expect(t, !action_ok("split_right"), "split_right disabled while Atlas is shown")
+	testing.expect(t, !action_ok("new_shell_tab"), "new_shell_tab disabled while Atlas is shown")
 }
 
 // Peek "Answer…" button for local tabs with open action items: closes Peek and opens the
@@ -748,4 +803,149 @@ peek_answer_button_opens_action_item_overlay :: proc(t: ^testing.T) {
 	_ = ui_layout(1200, 800)
 	peek_after_layout()
 	testing.expect(t, !clay.GetElementData(clay.ID("peek_answer")).found, "remote tab must not offer Answer…")
+}
+
+// Regression tests for PR #385 review findings:
+// - P1: Async inbox triage reply for row 0 must preserve user's moved selection & expanded row 2.
+// - P2: .File_Open_Project and .Job_Open run non-blocking; errors toast without closing Atlas.
+// - P2: .Timed_Out clears mutating, shows error toast, and triggers atlas_refresh_all().
+@(test)
+atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_atlas := atlas_page
+	saved_state := state^
+	saved_redraw := app.redraw
+	saved_toast := toast
+	toast = {}
+	defer {
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		atlas_page = saved_atlas
+		state^ = saved_state
+		app.redraw = saved_redraw
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	state.home_open = true
+	atlas_page = {tab = .Inbox, prev_tab = .Inbox, active_file = -1, inbox_expanded = -1}
+	defer ap_atlas_cleanup()
+	_ = virtual.arena_init_growing(&atlas_page.prop_arena)
+	atlas_page.prop_arena_init = true
+	pa := virtual.arena_allocator(&atlas_page.prop_arena)
+	atlas_page.proposals = make([dynamic]Atlas_Proposal_Row, 0, 3, pa)
+	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-0", kind = "memory", summary = "First"})
+	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-1", kind = "memory", summary = "Second"})
+	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-2", kind = "memory", summary = "Third"})
+
+	// 1. P1: Approve row 0, then move selection to row 2 and expand row 2 while row 0 is in flight.
+	atlas_inbox_set_selected(0)
+	testing.expect(t, atlas_inbox_triage("approve"), "approve dispatched for row 0")
+	atlas_inbox_set_selected(2)
+	atlas_inbox_set_expanded(2)
+	testing.expect_value(t, atlas_page.inbox_selected, 2)
+	testing.expect_value(t, atlas_page.inbox_selected_id, "p-2")
+	testing.expect_value(t, atlas_page.inbox_expanded, 2)
+	testing.expect_value(t, atlas_page.inbox_expanded_id, "p-2")
+
+	if aid := ap_read_cmd_id(&sock_core, `"proposal_approve"`); aid != "" {
+		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, aid))
+		client_io(50)
+		_ = atlas_page_tick()
+		testing.expect_value(t, len(atlas_page.proposals), 2)
+		testing.expect_value(t, atlas_page.proposals[1].id, "p-2")
+		testing.expect_value(t, atlas_page.inbox_selected, 1)
+		testing.expect_value(t, atlas_page.inbox_selected_id, "p-2")
+		testing.expect_value(t, atlas_page.inbox_expanded, 1)
+		testing.expect_value(t, atlas_page.inbox_expanded_id, "p-2")
+	}
+
+	// 2. P2: .Timed_Out clears mutating, toasts error, and triggers refresh to reconcile UI.
+	// Clear prior refresh loads first so we can verify Timed_Out starts a fresh one.
+	ap_load_clear(&atlas_page.ov_load)
+	ap_load_clear(&atlas_page.prop_load)
+	toast_clear()
+	atlas_inbox_set_selected(0) // p-1
+	testing.expect(t, atlas_inbox_triage("dismiss_once"), "dismiss_once dispatched")
+	testing.expect(t, atlas_page.proposals[0].mutating, "p-1 mutating while in flight")
+	testing.expect_value(t, len(atlas_page.ops), 1)
+	// Backdate sent_at past ATLAS_ACTION_TIMEOUT to trigger .Timed_Out deterministically.
+	atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	_ = atlas_page_tick()
+	testing.expect(t, !atlas_page.proposals[0].mutating, "mutating cleared on timeout")
+	testing.expect(t, toast.err && strings.contains(toast.text, "Timed out"), "timeout error toast shown")
+	testing.expect(t, atlas_page.ov_load.loading && atlas_page.prop_load.loading, "atlas_refresh_all triggered after timeout")
+
+	// 3. P2: .File_Open_Project and .Job_Open are non-blocking async; error keeps Atlas open, ok closes Atlas.
+	tmp_path := fmt.tprintf("/tmp/atlas_async_open_test_%d.md", os.get_pid())
+	_ = os.write_entire_file(tmp_path, transmute([]u8)string("# Open test\n"))
+	defer os.remove(tmp_path)
+	testing.expect(t, atlas_file_open(tmp_path, "OPEN.md"), "opened Atlas file tab")
+
+	toast_clear()
+	t0 := time.tick_now()
+	atlas_page_click({what = .File_Open_Project})
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "File_Open_Project must not block")
+	testing.expect(t, state.home_open, "Atlas stays open while Open_File is in flight")
+	if of_id := ap_read_cmd_id(&sock_core, `"open_file"`); of_id != "" {
+		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot open"}}}}`, of_id))
+		client_io(50)
+		_ = atlas_page_tick()
+		testing.expect(t, state.home_open, "Atlas stays open on Open_File error")
+		testing.expect_value(t, toast.text, "cannot open")
+		testing.expect(t, toast.err, "Open_File error toast")
+	}
+
+	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)
+	atlas_page.jobs_arena_init = true
+	ja := virtual.arena_allocator(&atlas_page.jobs_arena)
+	atlas_page.job_ids = make([dynamic]string, 0, 1, ja)
+	append(&atlas_page.job_ids, strings.clone("daily-check", ja))
+	toast_clear()
+	t1 := time.tick_now()
+	atlas_page_click({what = .Job_Open, idx = 0})
+	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "Job_Open must not block")
+	testing.expect(t, state.home_open, "Atlas stays open while Job_Open is in flight")
+	if jo_id := ap_read_cmd_id(&sock_core, `"job_open"`); jo_id != "" {
+		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, jo_id))
+		client_io(50)
+		_ = atlas_page_tick()
+		// atlas_page_close sends Set_Home{open=false} over client.sock when attached.
+		testing.expect(t, ap_has_cmd(&sock_core, `"set_home"`), "Job_Open success triggers atlas_page_close (set_home)")
+	}
+	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
+	atlas_page.jobs_arena_init = false
+
+	client.sock = nil
 }

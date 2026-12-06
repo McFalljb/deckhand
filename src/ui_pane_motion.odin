@@ -187,6 +187,7 @@ panes_draw :: proc(cs: ^core.Open_Session, t: ^Term_View, typing: bool) {
 // takes the pane focused when it runs, so a pane's "+" menu, which focuses its pane first, zooms
 // that one).
 pane_zoom_action :: proc() -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, false
 	cs := core.cur()
 	if cs == nil || cs.home || len(cs.panes) <= 1 do return nil, false
 	return core.Zoom_Pane{}, true

@@ -827,8 +827,8 @@ event :: proc(e: ^sapp.Event) {
 		return
 	}
 	// the panes' keys (ui_panes.odin): ⌘D ⇧⌘D split, ⌃⌘arrows focus, ⌃⇧⌘arrows move the tab,
-	// ⇧⌘W unsplit; from anywhere but a text field
-	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
+	// ⇧⌘W unsplit; from anywhere but a text field (never into hidden project panes while Atlas is shown)
+	if e.type == .KEY_DOWN && state.focus_widget == "" && !atlas_page_shown() && pane_key(e) {
 		ime_cancel()
 		if menu.open do menu_close()
 		app.key_taken = true
@@ -948,7 +948,9 @@ event :: proc(e: ^sapp.Event) {
 			// ⌘N: a chat (Chats; the harness picker, harness.odin); ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
 			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("new_chat")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
-				if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
+				if atlas_page_shown() {
+					// never open/reopen tabs in the hidden project session behind Atlas
+				} else if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
 					if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("reopen_closed_tab")
 				} else if e.modifiers & sapp.MODIFIER_ALT != 0 do action_run("new_claude_tab")
 				else if cs != nil do ui_do(core.New_Shell_Tab{session = cs.id})
@@ -957,8 +959,10 @@ event :: proc(e: ^sapp.Event) {
 				else if id := menubar_key_action(e.key_code, e.modifiers); id != "" do action_run(id)
 			case .W:
 				if atlas_page_shown() {
-					if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
-					else if state.focus_widget == "agent_input" do atlas_page_close()
+					if e.modifiers & sapp.MODIFIER_SHIFT == 0 {
+						if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
+						else if state.focus_widget == "agent_input" do atlas_page_close()
+					}
 				} else if state.focus_widget == "agent_input" {
 					ui_do(core.Set_Home{open = false}) // the drawer, never the tab under it
 				} else if tab != nil {

@@ -137,6 +137,7 @@ ACTIONS := [?]Action {
 		core.chats_instructions_ensure(core.date_stamp())
 	}},
 	{id = "new_shell_tab", label = "New shell tab", keys = "⌘T", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		cs := core.cur_view() // another machine's session: a shell there (machine_route.odin)
 		if cs == nil do return nil, false
 		return core.New_Shell_Tab{session = cs.id}, true
@@ -732,6 +733,7 @@ ACTIONS := [?]Action {
 	{id = "split_right", label = "Split pane right", keys = "⌘D", make = proc() -> (core.Command, bool) {return pane_split_action(.Right)}},
 	{id = "split_down", label = "Split pane down", keys = "⇧⌘D", make = proc() -> (core.Command, bool) {return pane_split_action(.Down)}},
 	{id = "close_pane", label = "Close pane (its tabs stay)", keys = "⇧⌘W", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() do return nil, false
 		cs := core.cur()
 		if cs == nil || len(cs.panes) <= 1 do return nil, false
 		return core.Close_Pane{pane = cs.focused_pane}, true

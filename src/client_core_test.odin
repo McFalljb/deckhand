@@ -615,7 +615,7 @@ test_atlas_page_cleanup :: proc() {
 	if atlas_page.adopt_arena_init do virtual.arena_destroy(&atlas_page.adopt_arena)
 	if atlas_page.rules_arena_init do virtual.arena_destroy(&atlas_page.rules_arena)
 	if atlas_page.led_arena_init do virtual.arena_destroy(&atlas_page.led_arena)
-	loads := [13]^Atlas_Async_Load{
+	loads := [18]^Atlas_Async_Load{
 		&atlas_page.ov_load,
 		&atlas_page.prop_load,
 		&atlas_page.pol_load,
@@ -629,11 +629,30 @@ test_atlas_page_cleanup :: proc() {
 		&atlas_page.adopt_load,
 		&atlas_page.rules_load,
 		&atlas_page.led_load,
+		&atlas_page.inst_adopt_load,
+		&atlas_page.skill_adopt_load,
+		&atlas_page.skills_trust_all_load,
+		&atlas_page.adopt_restore_load,
+		&atlas_page.skill_scope_load,
 	}
 	for l in loads {
 		delete(l.req_id, heap)
 		delete(l.err, heap)
 	}
+	atlas_inst_adopt_clear()
+	atlas_skill_adopt_clear()
+	atlas_skills_adopt_all_clear()
+	atlas_adopt_confirm_clear()
+	delete(atlas_page.inst_adopt_req_source, heap)
+	delete(atlas_page.inst_adopt_req_target, heap)
+	delete(atlas_page.skill_adopt_req_source, heap)
+	delete(atlas_page.skill_adopt_req_slug, heap)
+	delete(atlas_page.adopt_restore_req.id, heap)
+	delete(atlas_page.adopt_restore_req.source_path, heap)
+	delete(atlas_page.adopt_restore_req.dest_path, heap)
+	delete(atlas_page.skill_scope_req.name, heap)
+	delete(atlas_page.skill_scope_req.label, heap)
+	delete(atlas_page.skill_scope_req.err_fallback, heap)
 	delete(atlas_page.mem_search_req_query, heap)
 	delete(atlas_page.mem_search_shown_query, heap)
 	delete(atlas_page.mem_search_pending_q, heap)

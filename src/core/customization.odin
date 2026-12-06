@@ -675,7 +675,37 @@ customization_scan_copilot_instructions_dir :: proc(
 }
 
 @(private = "package")
-customization_discover_native_instructions :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Instruction_File {
+customization_project_matches_target :: proc(project_cwd, target_clean, target_real: string) -> bool {
+	if target_clean == "" && target_real == "" do return false
+	under :: proc(cand, root: string) -> bool {
+		if cand == "" || root == "" do return false
+		if cand == root do return true
+		return len(cand) > len(root) && strings.has_prefix(cand, root) && cand[len(root)] == '/'
+	}
+	strip_private :: proc(p: string) -> string {
+		when ODIN_OS == .Darwin {
+			if strings.has_prefix(p, "/private/var/") || p == "/private/var" ||
+			   strings.has_prefix(p, "/private/tmp/") || p == "/private/tmp" ||
+			   strings.has_prefix(p, "/private/etc/") || p == "/private/etc" {
+				return p[len("/private"):]
+			}
+		}
+		return p
+	}
+	pr := strings.trim_right(project_cwd, "/")
+	if strings.contains(pr, "//") || strings.contains(pr, "/.") {
+		c, _ := filepath.clean(pr, context.temp_allocator)
+		pr = strings.trim_right(c, "/")
+	}
+	if pr == "" do return false
+	pr_norm := strip_private(pr)
+	if under(target_clean, pr) || under(strip_private(target_clean), pr_norm) do return true
+	if target_real != "" && (under(target_real, pr) || under(strip_private(target_real), pr_norm)) do return true
+	return false
+}
+
+@(private = "package")
+customization_discover_native_instructions :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Instruction_File {
 	raw := make([dynamic]Native_Instruction_File, 0, 8, context.temp_allocator)
 	seen := make(map[string]bool, 16, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
@@ -727,9 +757,18 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		rem := 64
 		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", cdir), "default", 0, &rem, allocator)
 	}
+	target_clean := ""
+	target_real := ""
+	if only_project_for_path != "" {
+		tc, _ := filepath.clean(only_project_for_path, context.temp_allocator)
+		target_clean = strings.trim_right(tc, "/")
+		target_real = strings.trim_right(fs_real(target_clean), "/")
+	}
 	for p in state.projects {
-		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if p.machine != 0 || p.cwd == "" do continue
 		pr := strings.trim_right(p.cwd, "/")
+		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
+		if show_slow_path(p.cwd) do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, allocator)
 		rem := 64
@@ -1230,7 +1269,7 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 	}
 	digest := customization_sha256_hex(src_text, context.temp_allocator)
 
-	natives := customization_discover_native_instructions(context.temp_allocator)
+	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = src_path)
 	harness_lbl, account_lbl := customization_classify_source(src_path, natives[:])
 	src_read_only := harness_lbl == "copilot" || copilot_path_in_home(src_path)
 	for nf in natives {

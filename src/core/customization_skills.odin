@@ -265,7 +265,7 @@ customization_dedup_native_skills :: proc(
 }
 
 @(private = "package")
-customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
+customization_discover_native_skills_raw :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Skill_Item {
 	raw := make([dynamic]Native_Skill_Item, 0, 16, allocator)
 	seen := make(map[string]bool, 32, context.temp_allocator)
 	home := customization_home_dir(context.temp_allocator)
@@ -313,9 +313,18 @@ customization_discover_native_skills_raw :: proc(allocator := context.temp_alloc
 	if cdir != "" {
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/skills", cdir), "copilot", false, "default", true, allocator)
 	}
+	target_clean := ""
+	target_real := ""
+	if only_project_for_path != "" {
+		tc, _ := filepath.clean(only_project_for_path, context.temp_allocator)
+		target_clean = strings.trim_right(tc, "/")
+		target_real = strings.trim_right(fs_real(target_clean), "/")
+	}
 	for p in state.projects {
-		if p.machine != 0 || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if p.machine != 0 || p.cwd == "" do continue
 		pr := strings.trim_right(p.cwd, "/")
+		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
+		if show_slow_path(p.cwd) do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.github/skills", pr), "copilot", false, plabel, true, allocator)
 		native_skill_scan_dir(&raw, &seen, fmt.tprintf("%s/.copilot/skills", pr), "copilot", false, plabel, true, allocator)
@@ -436,8 +445,8 @@ customization_discover_native_skills_for_session :: proc(
 }
 
 @(private = "package")
-customization_discover_native_skills :: proc(allocator := context.temp_allocator) -> [dynamic]Native_Skill_Item {
-	raw := customization_discover_native_skills_raw(context.temp_allocator)
+customization_discover_native_skills :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Skill_Item {
+	raw := customization_discover_native_skills_raw(context.temp_allocator, only_project_for_path = only_project_for_path)
 	return customization_dedup_native_skills(raw[:], allocator)
 }
 
@@ -1011,7 +1020,7 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 
 	digest := skill_adopt_combined_digest(src_text, asset_scan.manifest_sha256, context.temp_allocator)
 
-	natives := customization_discover_native_skills(context.temp_allocator)
+	natives := customization_discover_native_skills(context.temp_allocator, only_project_for_path = src_dir)
 	harness_lbl, account_lbl := skill_classify_native_source(src_dir, natives[:])
 	src_read_only := harness_lbl == "copilot" || copilot_path_in_home(src_dir) || copilot_path_in_home(real_s)
 	for ns in natives {

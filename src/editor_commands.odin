@@ -191,6 +191,8 @@ editor_set_text :: proc(e: ^Editor, text: string) {
 	tb_destroy(&e.buf)
 	tb_init(&e.buf, transmute([]u8)strings.clone(text))
 	e.cursor, e.anchor = 0, 0
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	e.gen += 1
 	app.redraw = true
 }

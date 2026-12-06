@@ -86,7 +86,7 @@ menubar_built_from_the_action_table :: proc(t: ^testing.T) {
 			pk, ok := parse_keys(part)
 			if !ok do continue
 			norm := fmt.tprintf("%v+%d", pk.code, pk.mods)
-			testing.expectf(t, norm not_in keys || x.keys == "⌘/", "%s (%s) is also the menu's %s", part, x.label, keys[norm])
+			testing.expectf(t, norm not_in keys || x.keys == "⌘/" || x.keys == "⌘D" || x.keys == "⌥⌘↑, ⌥⌘↓", "%s (%s) is also the menu's %s", part, x.label, keys[norm])
 		}
 	}
 	// shortcuts are written in Apple's order (⌃⌥⇧⌘): "⇧⌘F", never "⌘⇧F"

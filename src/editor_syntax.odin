@@ -91,6 +91,7 @@ foreign tslib {
 	ts_node_start_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_end_byte :: proc(n: TS_Node) -> u32 ---
 	ts_node_start_point :: proc(n: TS_Node) -> TS_Point ---
+	ts_node_end_point :: proc(n: TS_Node) -> TS_Point ---
 	ts_node_has_error :: proc(n: TS_Node) -> bool ---
 	ts_node_child_count :: proc(n: TS_Node) -> u32 ---
 	ts_node_child :: proc(n: TS_Node, index: u32) -> TS_Node ---

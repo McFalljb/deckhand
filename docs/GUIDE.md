@@ -1940,6 +1940,23 @@ Deckhand has a small code editor with syntax highlighting.
   ⌘P (for example `@init`): Deckhand lists functions, methods, structs, types, classes, constants,
   top-level keys and Markdown headings from the file's syntax tree, and selecting one jumps straight
   to its line.
+- **Document breadcrumbs and Outline**: a slim breadcrumbs strip sits below the editor toolbar (in
+  both project file tabs and in-Atlas file tabs, hidden in images and refused files) showing the
+  file path and enclosing Tree-sitter symbol chain (or nested Markdown headings) at the cursor line.
+  Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
+  Outline popover; click any symbol (or press Enter) to jump to its line, or press Esc / click
+  outside to close.
+- **Multi-cursor editing**: in any focused editable code editor (not Markdown preview, read-only
+  diffs, refused files, or images), press ⌘D (**Select next occurrence**) to select the word under
+  the cursor and add each next case-sensitive occurrence (wrapping around), ⇧⌘L (**Select all
+  occurrences**) to select every occurrence at once, ⌥-click to add a cursor (or remove one by
+  ⌥-clicking it again), and ⌥⌘↑ / ⌥⌘↓ (**Add cursor above** / **Add cursor below**) to add cursors
+  vertically while keeping the column. Typing, Enter, Tab / ⇧Tab, Backspace, Delete, word/line
+  edits, navigation, Copy/Cut (joining selections with newlines), and Paste (distributing one line
+  per cursor when line counts match) apply across all cursors as one atomic undo step (⌘Z / ⇧⌘Z).
+  The status bar shows the active cursor count; press Esc or click normally to collapse back to a
+  single cursor. Elsewhere, ⌘D still splits panes (or duplicates in Files) and ⌥⌘↑ / ⌥⌘↓ still
+  switch sessions.
 - **To search across the project**, press ⇧⌘F (**Search in project…**): opens a full-centre search
   view over the current project's files (respecting `.gitignore`, skipping binary files, files over
   1 MB, credentials and `.git`). Toggle **Aa** for case-sensitive matching, **.\*** for regular
@@ -4001,6 +4018,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Copy | ⌘C | a text field, the editor or the terminal's selection |
 | Paste | ⌘V | a text field, the editor or the terminal |
 | Select all | ⌘A | a text field or the editor |
+| Select all occurrences | ⇧⌘L | select every occurrence of the selection or word in the active editor |
 | Find… | ⌘F | Find in file, in the editor |
 | Find and replace… | ⌥⌘F | |
 | Find next, Find previous | ⌘G, ⇧⌘G | in the editor or terminal find bar |
@@ -4011,6 +4029,10 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Search in project… | ⇧⌘F | search file contents across the current project |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Go to symbol… | ⇧⌘O | jump to a symbol in the active editor (same as ⌘P `@`) |
+| Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
+| Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
+| Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
+| Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Filter projects and sessions | ⌥⇧⌘F | |
 
 **View**
@@ -4097,6 +4119,10 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⇧⌘O | Go to symbol… (or type `@` in ⌘P) |
 | ⇧⌘F | Search in project… |
 | ⌘/ | Editor: toggle comment |
+| ⌘D | Editor: select next occurrence (splits panes elsewhere; duplicates in Files) |
+| ⇧⌘L | Editor: select all occurrences |
+| ⌥⌘↑, ⌥⌘↓ | Editor: add cursor above, below (switches sessions elsewhere) |
+| ⌥-click | Editor: add or remove cursor at click |
 | ⌘], ⌘[ | Editor: indent, outdent |
 | ⌘↑, ⌘↓ | Editor: start, end of the file |
 | ⌘A, ⌘X | Select all, cut |
@@ -4279,6 +4305,10 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
 | Go to line… | ⌘L | |
 | Go to symbol… | ⇧⌘O | jump to a symbol in the active editor (same as ⌘P `@`) |
+| Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
+| Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
+| Add cursor above | ⌥⌘↑ in editor | add a cursor on the line above the topmost cursor |
+| Add cursor below | ⌥⌘↓ in editor | add a cursor on the line below the bottommost cursor |
 | Toggle soft wrap |  | |
 | Diff with HEAD |  | |
 | Files | ⇧⌘E | the Files tab |

@@ -165,6 +165,7 @@ too_large :: proc(size, limit: i64) -> string {
 // file cannot be shown; the tab still opens and says why.
 editor_load :: proc(e: ^Editor, path: string) -> bool {
 	e.goal_col = -1
+	e.mc_search_pos = -1
 	e.eol = "\n"
 	e.indent_w = 4
 	e.path = strings.clone(path)
@@ -279,6 +280,8 @@ editor_reopen :: proc(e: ^Editor) {
 	e.path, e.refused = "", ""
 	e.readonly = e.always_readonly
 	e.cursor, e.anchor, e.top, e.top_sub, e.frac, e.scroll_x = 0, 0, 0, 0, 0, 0
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	e.saved_group = 0
 	e.gen += 1
 	e.git.stale = true
@@ -364,6 +367,14 @@ editor_reload_text :: proc(e: ^Editor, text: string) {
 		return min(pos, lo + n)
 	}
 	a, c := map_pos(e.anchor, lo, hi, len(ins)), map_pos(e.cursor, lo, hi, len(ins))
+	extras := make([]Ed_Cursor, len(e.extra_cursors), context.temp_allocator)
+	for ec, i in e.extra_cursors {
+		extras[i] = Ed_Cursor{
+			pos      = map_pos(ec.pos, lo, hi, len(ins)),
+			anchor   = map_pos(ec.anchor, lo, hi, len(ins)),
+			goal_col = -1,
+		}
+	}
 	top, sub, frac := e.top, e.top_sub, e.frac
 	was_readonly := e.readonly
 	e.readonly = false
@@ -372,6 +383,9 @@ editor_reload_text :: proc(e: ^Editor, text: string) {
 	e.readonly = was_readonly
 	e.break_group = true
 	e.anchor, e.cursor = a, c
+	clear(&e.extra_cursors)
+	for ec in extras do append(&e.extra_cursors, ec)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
 	e.top, e.top_sub, e.frac = min(top, tb_line_count(&e.buf) - 1), sub, frac
 	e.follow = false
 	e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0

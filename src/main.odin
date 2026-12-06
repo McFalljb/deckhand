@@ -499,7 +499,7 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 
 // First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
 FRAME_OVERLAY_NAMES := [?]string{
-	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "menu_shadow", "menu",
+	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
 	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
 	"jobsheet_scrim", "act_scrim", "peek_scrim", "files_pane_drop", "files_drag", "linktip", "toast",
 	"tooltip", "pg_tooltip", "mod_prompt_scrim",
@@ -876,6 +876,10 @@ event :: proc(e: ^sapp.Event) {
 		return
 	}
 	if wt_menu.open && wt_menu_event(e) { 	// the Files tab's checkout switcher (ui_worktrees.odin)
+		if e.type == .KEY_DOWN do app.key_taken = true
+		return
+	}
+	if ed_outline.open && ed_outline_event(e) { 	// the editor's document outline popover (editor_view.odin)
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return
 	}

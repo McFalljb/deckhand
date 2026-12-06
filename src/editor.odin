@@ -11,11 +11,20 @@ package main
 // step for the cursor. Agents see lines and columns 1-based, columns in
 // characters (code points).
 
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:unicode"
 import "core:unicode/utf8"
 import "core"
+
+EDITOR_CURSORS_MAX :: 500 // primary + secondary cursors cap
+
+Ed_Cursor :: struct {
+	pos:      int,
+	anchor:   int,
+	goal_col: int, // display column kept by up/down (-1 = none)
+}
 
 Edit_Kind :: enum u8 {
 	Other, // paste, cut, indent, reload: never merged
@@ -31,12 +40,14 @@ Edit_Op :: struct {
 }
 
 Undo_Group :: struct {
-	id:     u64,
-	kind:   Edit_Kind,
-	ops:    [dynamic]Edit_Op,
-	before: [2]int, // anchor, cursor
-	after:  [2]int,
-	last:   time.Tick,
+	id:           u64,
+	kind:         Edit_Kind,
+	ops:          [dynamic]Edit_Op,
+	before:       [2]int, // anchor, cursor
+	after:        [2]int,
+	before_extra: []Ed_Cursor, // owned; nil for single-cursor edits
+	after_extra:  []Ed_Cursor, // owned; nil for single-cursor edits
+	last:         time.Tick,
 }
 
 UNDO_MAX :: 1000 // groups kept
@@ -46,9 +57,11 @@ Editor :: struct {
 	path:        string, // absolute (owned)
 	view:        core.Editor_View,
 	buf:         Text_Buffer,
-	cursor:      int,
-	anchor:      int, // == cursor: no selection
-	goal_col:    int, // display column kept by up/down (-1 = none)
+	cursor:        int,
+	anchor:        int, // == cursor: no selection
+	goal_col:      int, // display column kept by up/down (-1 = none)
+	extra_cursors: [dynamic]Ed_Cursor, // secondary cursors, sorted & non-overlapping
+	mc_search_pos: int, // next byte offset for ⌘D wrap-around search (-1 = from primary)
 	// mouse: unit of the press (1 char, 2 word, 3 line) and what it selected
 	unit:        int,
 	unit_lo:     int,
@@ -131,12 +144,14 @@ editor_dirty :: proc(e: ^Editor) -> bool {
 top_group :: proc(e: ^Editor) -> u64 {return len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0}
 
 editor_free :: proc(e: ^Editor) {
+	ed_outline_close_for(e)
 	tb_destroy(&e.buf)
 	syntax_close(&e.sx)
 	clear_groups(&e.undo)
 	clear_groups(&e.redo)
 	delete(e.undo)
 	delete(e.redo)
+	delete(e.extra_cursors)
 	delete(e.path)
 	delete(e.refused)
 	delete(e.disk_text)
@@ -159,6 +174,8 @@ group_free :: proc(g: ^Undo_Group) {
 		delete(op.inserted)
 	}
 	delete(g.ops)
+	delete(g.before_extra)
+	delete(g.after_extra)
 }
 
 @(private = "file")
@@ -271,7 +288,396 @@ ed_prev :: proc(e: ^Editor, off: int) -> int {
 	return i
 }
 
+// ---- multi-cursor helpers ----
+
+Cursor_Entry :: struct {
+	pos:      int,
+	anchor:   int,
+	goal_col: int,
+	primary:  bool,
+}
+
+ed_has_extra_cursors :: proc(e: ^Editor) -> bool {
+	return e != nil && len(e.extra_cursors) > 0
+}
+
+ed_cursor_count :: proc(e: ^Editor) -> int {
+	if e == nil do return 0
+	return 1 + len(e.extra_cursors)
+}
+
+ed_clear_extra_cursors :: proc(e: ^Editor) {
+	if e == nil do return
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
+	e.break_group = true
+	app.redraw = true
+}
+
+// All cursors (primary + secondary) sorted by ascending byte range (lo, hi).
+ed_all_cursors_sorted :: proc(e: ^Editor, allocator := context.temp_allocator) -> []Cursor_Entry {
+	n := 1 + len(e.extra_cursors)
+	out := make([]Cursor_Entry, n, allocator)
+	out[0] = {pos = e.cursor, anchor = e.anchor, goal_col = e.goal_col, primary = true}
+	for c, i in e.extra_cursors {
+		out[i + 1] = {pos = c.pos, anchor = c.anchor, goal_col = c.goal_col, primary = false}
+	}
+	slice.sort_by(out, proc(a, b: Cursor_Entry) -> bool {
+		alo, ahi := min(a.pos, a.anchor), max(a.pos, a.anchor)
+		blo, bhi := min(b.pos, b.anchor), max(b.pos, b.anchor)
+		if alo != blo do return alo < blo
+		if ahi != bhi do return ahi < bhi
+		return a.primary && !b.primary
+	})
+	return out
+}
+
+// Sorts, clamps, deduplicates and merges overlapping cursors, writing them back
+// to (e.cursor, e.anchor, e.goal_col) and e.extra_cursors (capped at EDITOR_CURSORS_MAX).
+ed_normalize_cursors :: proc(e: ^Editor) {
+	limit := tb_len(&e.buf)
+	e.cursor = clamp(e.cursor, 0, limit)
+	e.anchor = clamp(e.anchor, 0, limit)
+	if len(e.extra_cursors) == 0 do return
+
+	for &c in e.extra_cursors {
+		c.pos = clamp(c.pos, 0, limit)
+		c.anchor = clamp(c.anchor, 0, limit)
+	}
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	merged := make([dynamic]Cursor_Entry, 0, len(all), context.temp_allocator)
+	for cur in all {
+		if len(merged) == 0 {
+			append(&merged, cur)
+			continue
+		}
+		prev := &merged[len(merged) - 1]
+		plo, phi := min(prev.pos, prev.anchor), max(prev.pos, prev.anchor)
+		clo, chi := min(cur.pos, cur.anchor), max(cur.pos, cur.anchor)
+		p_empty := plo == phi
+		c_empty := clo == chi
+		// Two adjacent non-empty selections [0,3] and [3,6] stay distinct;
+		// overlapping selections, identical carets, or a caret touching/inside a selection merge.
+		overlaps := clo < phi || (clo == phi && (p_empty || c_empty))
+		if overlaps {
+			nlo, nhi := min(plo, clo), max(phi, chi)
+			keep_rev := cur.primary ? (cur.pos < cur.anchor) : (prev.pos < prev.anchor)
+			if keep_rev {
+				prev.anchor, prev.pos = nhi, nlo
+			} else {
+				prev.anchor, prev.pos = nlo, nhi
+			}
+			if cur.primary {
+				prev.primary = true
+				prev.goal_col = cur.goal_col
+			} else if !prev.primary {
+				prev.goal_col = -1
+			}
+		} else {
+			append(&merged, cur)
+		}
+	}
+
+	clear(&e.extra_cursors)
+	found_primary := false
+	for m in merged {
+		if m.primary && !found_primary {
+			e.cursor, e.anchor, e.goal_col = m.pos, m.anchor, m.goal_col
+			found_primary = true
+		} else if len(e.extra_cursors) < EDITOR_CURSORS_MAX - 1 {
+			append(&e.extra_cursors, Ed_Cursor{pos = m.pos, anchor = m.anchor, goal_col = m.goal_col})
+		}
+	}
+	if !found_primary && len(merged) > 0 {
+		e.cursor, e.anchor, e.goal_col = merged[0].pos, merged[0].anchor, merged[0].goal_col
+		if len(e.extra_cursors) > 0 do ordered_remove(&e.extra_cursors, 0)
+	}
+}
+
+// Identifier/word around off for ⌘D / ⇧⌘L: prefers word runes at or immediately before off.
+@(private = "file")
+ed_ident_word_at :: proc(e: ^Editor, off: int) -> (lo, hi: int) {
+	l := tb_line_of(&e.buf, off)
+	s := tb_line_start(&e.buf, l)
+	text := tb_line(&e.buf, l, &e.scratch)
+	if len(text) == 0 do return off, off
+	at := clamp(off - s, 0, len(text))
+	hit := -1
+	if at < len(text) {
+		r, _ := utf8.decode_rune(text[at:])
+		if core.is_word_rune(r) do hit = at
+	}
+	if hit < 0 && at > 0 {
+		r, n := utf8.decode_last_rune(text[:at])
+		if core.is_word_rune(r) do hit = at - n
+	}
+	if hit < 0 do return off, off
+	a, b := hit, hit
+	for a > 0 {
+		r, n := utf8.decode_last_rune(text[:a])
+		if !core.is_word_rune(r) do break
+		a -= n
+	}
+	for b < len(text) {
+		r, n := utf8.decode_rune(text[b:])
+		if !core.is_word_rune(r) do break
+		b += n
+	}
+	return s + a, s + b
+}
+
+// ⌘D: select the word under cursor if no selection, or add the next case-sensitive
+// occurrence in the buffer (wrapping around and skipping already-selected matches).
+ed_select_next_occurrence :: proc(e: ^Editor) -> bool {
+	if e == nil || e.refused != "" || e.image_tab do return false
+	lo, hi := ed_selection(e)
+	if lo == hi && len(e.extra_cursors) == 0 {
+		wlo, whi := ed_ident_word_at(e, e.cursor)
+		if wlo == whi do return false
+		e.anchor, e.cursor = wlo, whi
+		e.goal_col = -1
+		e.mc_search_pos = whi
+		e.break_group = true
+		e.follow = true
+		app.redraw = true
+		return true
+	}
+	// If multiple carets exist with no selection, select the word at each caret.
+	if lo == hi {
+		changed := false
+		wlo, whi := ed_ident_word_at(e, e.cursor)
+		if wlo != whi {
+			e.anchor, e.cursor = wlo, whi
+			changed = true
+		}
+		for &c in e.extra_cursors {
+			if c.pos == c.anchor {
+				clo, chi := ed_ident_word_at(e, c.pos)
+				if clo != chi {
+					c.anchor, c.pos = clo, chi
+					changed = true
+				}
+			}
+		}
+		if changed {
+			ed_normalize_cursors(e)
+			e.goal_col = -1
+			e.mc_search_pos = -1
+			e.break_group = true
+			e.follow = true
+			app.redraw = true
+		}
+		return changed
+	}
+	if 1 + len(e.extra_cursors) >= EDITOR_CURSORS_MAX do return false
+	needle := tb_copy(&e.buf, lo, hi - lo, context.temp_allocator)
+	if len(needle) == 0 do return false
+
+	already_selected :: proc(e: ^Editor, mlo, mhi: int) -> bool {
+		plo, phi := ed_selection(e)
+		if mlo < phi && mhi > plo do return true
+		for c in e.extra_cursors {
+			clo, chi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+			if mlo < chi && mhi > clo do return true
+		}
+		return false
+	}
+
+	buf_len := tb_len(&e.buf)
+	start := hi
+	if len(e.extra_cursors) > 0 && e.mc_search_pos >= 0 && e.mc_search_pos <= buf_len {
+		start = e.mc_search_pos
+	}
+	// Search [start, buf_len), then wrap around to [0, start).
+	at := start
+	wrapped := false
+	for {
+		m := tb_find(&e.buf, needle, at, &e.scratch)
+		if m < 0 {
+			if wrapped || start == 0 do return false
+			wrapped = true
+			at = 0
+			continue
+		}
+		if wrapped && m >= start do return false
+		mhi := m + len(needle)
+		if !already_selected(e, m, mhi) {
+			append(&e.extra_cursors, Ed_Cursor{anchor = m, pos = mhi, goal_col = -1})
+			ed_normalize_cursors(e)
+			e.mc_search_pos = mhi
+			e.break_group = true
+			e.follow = true
+			app.redraw = true
+			return true
+		}
+		at = mhi
+		if wrapped && at >= start do return false
+	}
+}
+
+// ⇧⌘L: select all case-sensitive occurrences of the current selection (or word under cursor).
+ed_select_all_occurrences :: proc(e: ^Editor) -> int {
+	if e == nil || e.refused != "" || e.image_tab do return 0
+	lo, hi := ed_selection(e)
+	if lo == hi {
+		wlo, whi := ed_ident_word_at(e, e.cursor)
+		if wlo == whi do return 0
+		e.anchor, e.cursor = wlo, whi
+		lo, hi = wlo, whi
+	}
+	needle := tb_copy(&e.buf, lo, hi - lo, context.temp_allocator)
+	if len(needle) == 0 do return 0
+	clear(&e.extra_cursors)
+	at := 0
+	for 1 + len(e.extra_cursors) < EDITOR_CURSORS_MAX {
+		m := tb_find(&e.buf, needle, at, &e.scratch)
+		if m < 0 do break
+		mhi := m + len(needle)
+		if !(m < hi && mhi > lo) {
+			append(&e.extra_cursors, Ed_Cursor{anchor = m, pos = mhi, goal_col = -1})
+		}
+		at = mhi
+	}
+	ed_normalize_cursors(e)
+	e.goal_col = -1
+	e.mc_search_pos = -1
+	e.break_group = true
+	e.follow = true
+	app.redraw = true
+	return 1 + len(e.extra_cursors)
+}
+
+// ⌥Click: add a cursor at off, or remove an existing cursor if clicking directly on one
+// (always keeping at least 1 cursor).
+ed_toggle_cursor_at :: proc(e: ^Editor, off: int) {
+	if e == nil || e.refused != "" || e.image_tab do return
+	o := clamp(off, 0, tb_len(&e.buf))
+	// Check secondary cursors first.
+	for c, i in e.extra_cursors {
+		clo, chi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if o >= clo && o <= chi {
+			ordered_remove(&e.extra_cursors, i)
+			e.mc_search_pos = -1
+			e.break_group = true
+			app.redraw = true
+			return
+		}
+	}
+	// Check primary cursor (only remove if at least one secondary exists to take over).
+	plo, phi := ed_selection(e)
+	if o >= plo && o <= phi {
+		if len(e.extra_cursors) > 0 {
+			c := e.extra_cursors[0]
+			e.cursor, e.anchor, e.goal_col = c.pos, c.anchor, c.goal_col
+			ordered_remove(&e.extra_cursors, 0)
+			e.mc_search_pos = -1
+			e.break_group = true
+			app.redraw = true
+		}
+		return
+	}
+	if 1 + len(e.extra_cursors) >= EDITOR_CURSORS_MAX do return
+	append(&e.extra_cursors, Ed_Cursor{pos = o, anchor = o, goal_col = -1})
+	ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.break_group = true
+	app.redraw = true
+}
+
+// ⌥⌘↑ (dir = -1) / ⌥⌘↓ (dir = +1): add a cursor on the line above the topmost
+// or below the bottommost cursor, preserving display column.
+ed_add_cursor_vertical :: proc(e: ^Editor, dir: int) -> bool {
+	if e == nil || e.refused != "" || e.image_tab do return false
+	if dir == 0 || 1 + len(e.extra_cursors) >= EDITOR_CURSORS_MAX do return false
+	// Find extreme cursor (topmost for dir < 0, bottommost for dir > 0).
+	ext_idx := -1 // -1 = primary, >= 0 = index into extra_cursors
+	ext_pos := e.cursor
+	ext_line := tb_line_of(&e.buf, ext_pos)
+	ext_col := e.goal_col
+	for c, i in e.extra_cursors {
+		cl := tb_line_of(&e.buf, c.pos)
+		if (dir < 0 && cl < ext_line) || (dir > 0 && cl > ext_line) {
+			ext_idx = i
+			ext_pos = c.pos
+			ext_line = cl
+			ext_col = c.goal_col
+		}
+	}
+	target := ext_line + dir
+	if target < 0 || target >= tb_line_count(&e.buf) do return false
+	if ext_col < 0 {
+		ext_col = disp_col(tb_line(&e.buf, ext_line, &e.scratch), ext_pos - tb_line_start(&e.buf, ext_line))
+		if ext_idx < 0 do e.goal_col = ext_col
+		else do e.extra_cursors[ext_idx].goal_col = ext_col
+	}
+	ttext := tb_line(&e.buf, target, &e.scratch)
+	new_off := tb_line_start(&e.buf, target) + byte_at_col(ttext, ext_col)
+	append(&e.extra_cursors, Ed_Cursor{pos = new_off, anchor = new_off, goal_col = ext_col})
+	ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.break_group = true
+	app.redraw = true
+	return true
+}
+
 // ---- edits ----
+
+@(private = "file")
+Batch_Edit :: struct {
+	lo:       int,
+	hi:       int,
+	text:     string,
+	new_pos:  int, // relative to lo
+	new_anch: int, // relative to lo
+	primary:  bool,
+	goal_col: int,
+}
+
+// Applies non-overlapping edits (sorted in ascending byte order) back-to-front in ONE atomic undo group.
+@(private = "file")
+ed_apply_batch :: proc(e: ^Editor, edits: []Batch_Edit, kind: Edit_Kind) {
+	if e.readonly || len(edits) == 0 do return
+	before := [2]int{e.anchor, e.cursor}
+	before_extra := len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
+
+	ops := make([dynamic]Edit_Op, 0, len(edits), context.temp_allocator)
+	#reverse for ed in edits {
+		lo, hi := clamp(ed.lo, 0, tb_len(&e.buf)), clamp(ed.hi, 0, tb_len(&e.buf))
+		if lo > hi do lo, hi = hi, lo
+		if lo == hi && ed.text == "" do continue
+		removed := tb_copy(&e.buf, lo, hi - lo)
+		apply_raw(e, lo, hi, ed.text)
+		append(&ops, Edit_Op{at = lo, removed = removed, inserted = strings.clone(ed.text)})
+	}
+	if len(ops) == 0 {
+		delete(before_extra)
+		return
+	}
+
+	clear(&e.extra_cursors)
+	delta := 0
+	found_primary := false
+	for ed in edits {
+		base := ed.lo + delta
+		npos := base + ed.new_pos
+		nanch := base + ed.new_anch
+		delta += len(ed.text) - (ed.hi - ed.lo)
+		if ed.primary && !found_primary {
+			e.cursor, e.anchor, e.goal_col = npos, nanch, ed.goal_col
+			found_primary = true
+		} else {
+			append(&e.extra_cursors, Ed_Cursor{pos = npos, anchor = nanch, goal_col = ed.goal_col})
+		}
+	}
+	if !found_primary && len(e.extra_cursors) > 0 {
+		c := e.extra_cursors[0]
+		e.cursor, e.anchor, e.goal_col = c.pos, c.anchor, c.goal_col
+		ordered_remove(&e.extra_cursors, 0)
+	}
+	ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	record_multi(e, ops[:], kind, before, before_extra)
+}
 
 // The one way the text changes: replaces [lo, hi) with text, records undo,
 // tells the syntax tree. kind decides undo merging.
@@ -281,11 +687,13 @@ ed_replace :: proc(e: ^Editor, lo, hi: int, text: string, kind := Edit_Kind.Othe
 	if lo > hi do lo, hi = hi, lo
 	if lo == hi && text == "" do return
 	before := [2]int{e.anchor, e.cursor}
+	before_extra := len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
 	removed := tb_copy(&e.buf, lo, hi - lo)
 	apply_raw(e, lo, hi, text)
 	e.cursor = lo + len(text)
 	e.anchor = e.cursor
-	record(e, Edit_Op{at = lo, removed = removed, inserted = strings.clone(text)}, kind, before)
+	e.mc_search_pos = -1
+	record(e, Edit_Op{at = lo, removed = removed, inserted = strings.clone(text)}, kind, before, before_extra)
 }
 
 // The text change itself, with the syntax edit; no undo, no cursor.
@@ -304,30 +712,97 @@ apply_raw :: proc(e: ^Editor, lo, hi: int, text: string) {
 }
 
 @(private = "file")
-record :: proc(e: ^Editor, op: Edit_Op, kind: Edit_Kind, before: [2]int) {
+record :: proc(e: ^Editor, op: Edit_Op, kind: Edit_Kind, before: [2]int, before_extra: []Ed_Cursor = nil) {
+	clear_groups(&e.redo)
+	now := time.tick_now()
+	if !e.break_group && len(e.undo) > 0 && kind != .Other && before_extra == nil && len(e.extra_cursors) == 0 {
+		g := &e.undo[len(e.undo) - 1]
+		if g.before_extra == nil && g.after_extra == nil && len(g.ops) > 0 {
+			last := g.ops[len(g.ops) - 1]
+			joins := g.kind == kind && time.tick_diff(g.last, now) < EDITOR_UNDO_BURST
+			switch kind {
+			case .Typing:      joins = joins && op.at == last.at + len(last.inserted) && len(op.removed) == 0 && !strings.contains(op.inserted, "\n")
+			case .Delete_Back: joins = joins && op.at + len(op.removed) == last.at && op.inserted == ""
+			case .Delete_Fwd:  joins = joins && op.at == last.at && op.inserted == ""
+			case .Other:       joins = false
+			}
+			if joins {
+				append(&g.ops, op)
+				g.after = {e.anchor, e.cursor}
+				g.last = now
+				return
+			}
+		}
+	}
+	e.break_group = false
+	e.next_group += 1
+	after_extra := len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
+	g := Undo_Group{
+		id           = e.next_group,
+		kind         = kind,
+		before       = before,
+		after        = {e.anchor, e.cursor},
+		before_extra = before_extra,
+		after_extra  = after_extra,
+		last         = now,
+	}
+	append(&g.ops, op)
+	append(&e.undo, g)
+	if len(e.undo) > UNDO_MAX {
+		group_free(&e.undo[0])
+		ordered_remove(&e.undo, 0)
+	}
+}
+
+@(private = "file")
+record_multi :: proc(e: ^Editor, ops: []Edit_Op, kind: Edit_Kind, before: [2]int, before_extra: []Ed_Cursor) {
 	clear_groups(&e.redo)
 	now := time.tick_now()
 	if !e.break_group && len(e.undo) > 0 && kind != .Other {
 		g := &e.undo[len(e.undo) - 1]
-		last := g.ops[len(g.ops) - 1]
-		joins := g.kind == kind && time.tick_diff(g.last, now) < EDITOR_UNDO_BURST
-		switch kind {
-		case .Typing:      joins = joins && op.at == last.at + len(last.inserted) && len(op.removed) == 0 && !strings.contains(op.inserted, "\n")
-		case .Delete_Back: joins = joins && op.at + len(op.removed) == last.at && op.inserted == ""
-		case .Delete_Fwd:  joins = joins && op.at == last.at && op.inserted == ""
-		case .Other:       joins = false
+		joins := g.kind == kind && time.tick_diff(g.last, now) < EDITOR_UNDO_BURST && len(g.after_extra) == len(before_extra) && len(e.extra_cursors) == len(before_extra)
+		if joins {
+			switch kind {
+			case .Typing:
+				for op in ops {
+					if len(op.removed) > 0 || strings.contains(op.inserted, "\n") {
+						joins = false
+						break
+					}
+				}
+			case .Delete_Back, .Delete_Fwd:
+				for op in ops {
+					if op.inserted != "" {
+						joins = false
+						break
+					}
+				}
+			case .Other:
+				joins = false
+			}
 		}
 		if joins {
-			append(&g.ops, op)
+			for op in ops do append(&g.ops, op)
+			delete(before_extra)
+			delete(g.after_extra)
 			g.after = {e.anchor, e.cursor}
+			g.after_extra = len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
 			g.last = now
 			return
 		}
 	}
 	e.break_group = false
 	e.next_group += 1
-	g := Undo_Group{id = e.next_group, kind = kind, before = before, after = {e.anchor, e.cursor}, last = now}
-	append(&g.ops, op)
+	g := Undo_Group{
+		id           = e.next_group,
+		kind         = kind,
+		before       = before,
+		after        = {e.anchor, e.cursor},
+		before_extra = before_extra,
+		after_extra  = len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil,
+		last         = now,
+	}
+	for op in ops do append(&g.ops, op)
 	append(&e.undo, g)
 	if len(e.undo) > UNDO_MAX {
 		group_free(&e.undo[0])
@@ -340,6 +815,10 @@ ed_undo :: proc(e: ^Editor) -> bool {
 	g := pop(&e.undo)
 	#reverse for op in g.ops do apply_raw(e, op.at, op.at + len(op.inserted), op.removed)
 	e.anchor, e.cursor = g.before[0], g.before[1]
+	e.goal_col = -1
+	clear(&e.extra_cursors)
+	for c in g.before_extra do append(&e.extra_cursors, c)
+	e.mc_search_pos = -1
 	append(&e.redo, g)
 	e.break_group = true
 	return true
@@ -350,6 +829,10 @@ ed_redo :: proc(e: ^Editor) -> bool {
 	g := pop(&e.redo)
 	for op in g.ops do apply_raw(e, op.at, op.at + len(op.removed), op.inserted)
 	e.anchor, e.cursor = g.after[0], g.after[1]
+	e.goal_col = -1
+	clear(&e.extra_cursors)
+	for c in g.after_extra do append(&e.extra_cursors, c)
+	e.mc_search_pos = -1
 	append(&e.undo, g)
 	e.break_group = true
 	return true
@@ -372,45 +855,185 @@ ed_normalize_eol :: proc(e: ^Editor, text: string) -> string {
 	return t
 }
 
-// Typed or pasted text over the selection.
+// Typed or pasted text over the selection(s).
 ed_insert :: proc(e: ^Editor, text: string, kind := Edit_Kind.Typing) {
-	lo, hi := ed_selection(e)
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_selection(e)
+		k := kind
+		if lo != hi do k = .Other
+		ed_replace(e, lo, hi, ed_normalize_eol(e, text), k)
+		e.goal_col = -1
+		return
+	}
+	if e.readonly do return
+	norm := ed_normalize_eol(e, text)
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
 	k := kind
-	if lo != hi do k = .Other
-	ed_replace(e, lo, hi, ed_normalize_eol(e, text), k)
-	e.goal_col = -1
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo != hi do k = .Other
+		edits[i] = {lo = lo, hi = hi, text = norm, new_pos = len(norm), new_anch = len(norm), primary = c.primary, goal_col = -1}
+	}
+	ed_apply_batch(e, edits, k)
+}
+
+// Paste: when multiple cursors are active and pasted line count equals cursor count,
+// distributes one line per cursor; otherwise pastes the full text at every cursor.
+ed_paste :: proc(e: ^Editor, text: string) {
+	if e.readonly do return
+	if len(e.extra_cursors) == 0 {
+		ed_insert(e, text, .Other)
+		return
+	}
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	// Normalize line endings to \n to count pasted lines.
+	lf, _ := strings.replace_all(text, "\r\n", "\n", context.temp_allocator)
+	lf, _ = strings.replace_all(lf, "\r", "\n", context.temp_allocator)
+	lines := strings.split(lf, "\n", context.temp_allocator)
+	distribute := len(lines) == len(all)
+	full := distribute ? "" : ed_normalize_eol(e, text)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		ins := distribute ? ed_normalize_eol(e, lines[i]) : full
+		edits[i] = {lo = lo, hi = hi, text = ins, new_pos = len(ins), new_anch = len(ins), primary = c.primary, goal_col = -1}
+	}
+	ed_apply_batch(e, edits, .Other)
+}
+
+// Copy text across all cursors (single cursor: selection or whole line;
+// multi-cursor: joins each cursor's selection, or each cursor's line when none selected, with "\n").
+ed_copy_text :: proc(e: ^Editor, allocator := context.temp_allocator) -> string {
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_copy_range(e)
+		return tb_copy(&e.buf, lo, hi - lo, allocator)
+	}
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	any_sel := false
+	for c in all do if c.pos != c.anchor { any_sel = true; break }
+	sb := strings.builder_make(allocator)
+	for c, i in all {
+		if i > 0 do strings.write_byte(&sb, '\n')
+		if any_sel {
+			lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+			if hi > lo do strings.write_string(&sb, tb_copy(&e.buf, lo, hi - lo, context.temp_allocator))
+		} else {
+			l := tb_line_of(&e.buf, c.pos)
+			strings.write_string(&sb, tb_line(&e.buf, l, &e.scratch))
+		}
+	}
+	return strings.to_string(sb)
+}
+
+// Cut across all cursors (one atomic undo group); returns the copied clipboard text.
+ed_cut :: proc(e: ^Editor, allocator := context.temp_allocator) -> string {
+	if e.readonly do return ""
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_copy_range(e)
+		copied := tb_copy(&e.buf, lo, hi - lo, allocator)
+		ed_replace(e, lo, hi, "", .Other)
+		return copied
+	}
+	copied := ed_copy_text(e, allocator)
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	any_sel := false
+	for c in all do if c.pos != c.anchor { any_sel = true; break }
+	edits := make([dynamic]Batch_Edit, 0, len(all), context.temp_allocator)
+	for c in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if !any_sel do lo, hi = ed_line_at(e, c.pos)
+		if len(edits) > 0 && lo < edits[len(edits) - 1].hi {
+			edits[len(edits) - 1].hi = max(edits[len(edits) - 1].hi, hi)
+			if c.primary do edits[len(edits) - 1].primary = true
+		} else {
+			append(&edits, Batch_Edit{lo = lo, hi = hi, text = "", new_pos = 0, new_anch = 0, primary = c.primary, goal_col = -1})
+		}
+	}
+	ed_apply_batch(e, edits[:], .Other)
+	return copied
 }
 
 ed_backspace :: proc(e: ^Editor) {
-	lo, hi := ed_selection(e)
-	if lo != hi {
-		ed_replace(e, lo, hi, "", .Other)
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_selection(e)
+		if lo != hi {
+			ed_replace(e, lo, hi, "", .Other)
+			return
+		}
+		if lo == 0 do return
+		from := ed_prev(e, lo)
+		// soft tabs: inside leading spaces, back to the previous indent stop
+		if !e.indent_tabs {
+			l := tb_line_of(&e.buf, lo)
+			s := tb_line_start(&e.buf, l)
+			head := tb_slice(&e.buf, s, lo - s, &e.scratch)
+			if len(head) > 0 && strings.trim_left(head, " ") == "" {
+				n := (len(head) - 1) % e.indent_w + 1
+				from = lo - n
+			}
+		}
+		ed_replace(e, from, lo, "", .Delete_Back)
+		e.goal_col = -1
 		return
 	}
-	if lo == 0 do return
-	from := ed_prev(e, lo)
-	// soft tabs: inside leading spaces, back to the previous indent stop
-	if !e.indent_tabs {
-		l := tb_line_of(&e.buf, lo)
-		s := tb_line_start(&e.buf, l)
-		head := tb_slice(&e.buf, s, lo - s, &e.scratch)
-		if len(head) > 0 && strings.trim_left(head, " ") == "" {
-			n := (len(head) - 1) % e.indent_w + 1
-			from = lo - n
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
+	k := Edit_Kind.Delete_Back
+	prev_hi := 0
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo != hi {
+			k = .Other
+		} else if lo > 0 {
+			from := ed_prev(e, lo)
+			if !e.indent_tabs {
+				l := tb_line_of(&e.buf, lo)
+				s := tb_line_start(&e.buf, l)
+				head := tb_slice(&e.buf, s, lo - s, &e.scratch)
+				if len(head) > 0 && strings.trim_left(head, " ") == "" {
+					n := (len(head) - 1) % e.indent_w + 1
+					from = lo - n
+				}
+			}
+			lo = max(from, prev_hi)
 		}
+		prev_hi = hi
+		edits[i] = {lo = lo, hi = hi, text = "", new_pos = 0, new_anch = 0, primary = c.primary, goal_col = -1}
 	}
-	ed_replace(e, from, lo, "", .Delete_Back)
-	e.goal_col = -1
+	ed_apply_batch(e, edits, k)
 }
 
 ed_delete_forward :: proc(e: ^Editor) {
-	lo, hi := ed_selection(e)
-	if lo != hi {
-		ed_replace(e, lo, hi, "", .Other)
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_selection(e)
+		if lo != hi {
+			ed_replace(e, lo, hi, "", .Other)
+			return
+		}
+		ed_replace(e, lo, ed_next(e, lo), "", .Delete_Fwd)
+		e.goal_col = -1
 		return
 	}
-	ed_replace(e, lo, ed_next(e, lo), "", .Delete_Fwd)
-	e.goal_col = -1
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
+	k := Edit_Kind.Delete_Fwd
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo != hi {
+			k = .Other
+		} else {
+			hi = ed_next(e, lo)
+			if i + 1 < len(all) {
+				next_lo := min(all[i + 1].pos, all[i + 1].anchor)
+				hi = min(hi, next_lo)
+			}
+		}
+		edits[i] = {lo = lo, hi = hi, text = "", new_pos = 0, new_anch = 0, primary = c.primary, goal_col = -1}
+	}
+	ed_apply_batch(e, edits, k)
 }
 
 // Deletes from the cursor to `to` (word or line start/end), or the selection.
@@ -421,32 +1044,110 @@ ed_delete_to :: proc(e: ^Editor, to: int) {
 	e.goal_col = -1
 }
 
+// Deletes word back (dir < 0) or forward (dir > 0) at every cursor (or each cursor's selection).
+ed_delete_word :: proc(e: ^Editor, dir: int) {
+	if len(e.extra_cursors) == 0 {
+		ed_delete_to(e, ed_word_from(e, e.cursor, dir))
+		return
+	}
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([dynamic]Batch_Edit, 0, len(all), context.temp_allocator)
+	for c in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo == hi {
+			to := ed_word_from(e, c.pos, dir)
+			lo, hi = min(c.pos, to), max(c.pos, to)
+		}
+		if len(edits) > 0 && lo < edits[len(edits) - 1].hi {
+			edits[len(edits) - 1].hi = max(edits[len(edits) - 1].hi, hi)
+			if c.primary do edits[len(edits) - 1].primary = true
+		} else {
+			append(&edits, Batch_Edit{lo = lo, hi = hi, text = "", new_pos = 0, new_anch = 0, primary = c.primary, goal_col = -1})
+		}
+	}
+	ed_apply_batch(e, edits[:], .Other)
+}
+
+// Deletes to the start of the line at every cursor (⌘⌫), or each cursor's selection.
+ed_delete_line_start :: proc(e: ^Editor) {
+	if len(e.extra_cursors) == 0 {
+		ed_delete_to(e, tb_line_start(&e.buf, tb_line_of(&e.buf, e.cursor)))
+		return
+	}
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([dynamic]Batch_Edit, 0, len(all), context.temp_allocator)
+	for c in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo == hi {
+			to := tb_line_start(&e.buf, tb_line_of(&e.buf, c.pos))
+			lo, hi = min(c.pos, to), max(c.pos, to)
+		}
+		if len(edits) > 0 && lo < edits[len(edits) - 1].hi {
+			edits[len(edits) - 1].hi = max(edits[len(edits) - 1].hi, hi)
+			if c.primary do edits[len(edits) - 1].primary = true
+		} else {
+			append(&edits, Batch_Edit{lo = lo, hi = hi, text = "", new_pos = 0, new_anch = 0, primary = c.primary, goal_col = -1})
+		}
+	}
+	ed_apply_batch(e, edits[:], .Other)
+}
+
 // Enter: a line break plus the current line's indentation, one level more
 // after an opening bracket (or ':' in Python and YAML); between a bracket
 // pair the closer moves to its own line.
 ed_newline :: proc(e: ^Editor) {
-	lo, hi := ed_selection(e)
-	l := tb_line_of(&e.buf, lo)
-	s := tb_line_start(&e.buf, l)
-	head := tb_slice(&e.buf, s, lo - s, &e.scratch)
-	indent := head[:len(head) - len(strings.trim_left(head, " \t"))]
-	indent = strings.clone(indent, context.temp_allocator)
-	trimmed := strings.trim_right(head, " \t")
-	last := len(trimmed) > 0 ? trimmed[len(trimmed) - 1] : 0
-	opens := last == '{' || last == '(' || last == '['
-	if last == ':' && e.sx.lang != nil && (e.sx.lang.name == "python" || e.sx.lang.name == "yaml") do opens = true
-	next := tb_byte(&e.buf, hi)
-	unit := ed_indent_unit(e)
-	if opens && ((last == '{' && next == '}') || (last == '(' && next == ')') || (last == '[' && next == ']')) {
-		inner := strings.concatenate({e.eol, indent, unit}, context.temp_allocator)
-		text := strings.concatenate({inner, e.eol, indent}, context.temp_allocator)
-		ed_replace(e, lo, hi, text, .Other)
-		e.cursor = lo + len(inner)
-		e.anchor = e.cursor
-	} else {
-		ed_replace(e, lo, hi, strings.concatenate({e.eol, indent, opens ? unit : ""}, context.temp_allocator), .Other)
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_selection(e)
+		l := tb_line_of(&e.buf, lo)
+		s := tb_line_start(&e.buf, l)
+		head := tb_slice(&e.buf, s, lo - s, &e.scratch)
+		indent := head[:len(head) - len(strings.trim_left(head, " \t"))]
+		indent = strings.clone(indent, context.temp_allocator)
+		trimmed := strings.trim_right(head, " \t")
+		last := len(trimmed) > 0 ? trimmed[len(trimmed) - 1] : 0
+		opens := last == '{' || last == '(' || last == '['
+		if last == ':' && e.sx.lang != nil && (e.sx.lang.name == "python" || e.sx.lang.name == "yaml") do opens = true
+		next := tb_byte(&e.buf, hi)
+		unit := ed_indent_unit(e)
+		if opens && ((last == '{' && next == '}') || (last == '(' && next == ')') || (last == '[' && next == ']')) {
+			inner := strings.concatenate({e.eol, indent, unit}, context.temp_allocator)
+			text := strings.concatenate({inner, e.eol, indent}, context.temp_allocator)
+			ed_replace(e, lo, hi, text, .Other)
+			e.cursor = lo + len(inner)
+			e.anchor = e.cursor
+		} else {
+			ed_replace(e, lo, hi, strings.concatenate({e.eol, indent, opens ? unit : ""}, context.temp_allocator), .Other)
+		}
+		e.goal_col = -1
+		return
 	}
-	e.goal_col = -1
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
+	unit := ed_indent_unit(e)
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		l := tb_line_of(&e.buf, lo)
+		s := tb_line_start(&e.buf, l)
+		head := tb_slice(&e.buf, s, lo - s, &e.scratch)
+		indent := strings.clone(head[:len(head) - len(strings.trim_left(head, " \t"))], context.temp_allocator)
+		trimmed := strings.trim_right(head, " \t")
+		last := len(trimmed) > 0 ? trimmed[len(trimmed) - 1] : 0
+		opens := last == '{' || last == '(' || last == '['
+		if last == ':' && e.sx.lang != nil && (e.sx.lang.name == "python" || e.sx.lang.name == "yaml") do opens = true
+		next := tb_byte(&e.buf, hi)
+		if opens && ((last == '{' && next == '}') || (last == '(' && next == ')') || (last == '[' && next == ']')) {
+			inner := strings.concatenate({e.eol, indent, unit}, context.temp_allocator)
+			text := strings.concatenate({inner, e.eol, indent}, context.temp_allocator)
+			edits[i] = {lo = lo, hi = hi, text = text, new_pos = len(inner), new_anch = len(inner), primary = c.primary, goal_col = -1}
+		} else {
+			text := strings.concatenate({e.eol, indent, opens ? unit : ""}, context.temp_allocator)
+			edits[i] = {lo = lo, hi = hi, text = text, new_pos = len(text), new_anch = len(text), primary = c.primary, goal_col = -1}
+		}
+	}
+	ed_apply_batch(e, edits, .Other)
 }
 
 ed_indent_unit :: proc(e: ^Editor) -> string {
@@ -458,11 +1159,32 @@ ed_indent_unit :: proc(e: ^Editor) -> string {
 // selection's lines, not counting a last line the selection only touches at
 // its start.
 ed_selected_lines :: proc(e: ^Editor) -> (first, last: int) {
-	lo, hi := ed_selection(e)
+	return ed_range_lines(e, e.anchor, e.cursor)
+}
+
+@(private = "file")
+ed_range_lines :: proc(e: ^Editor, a, b: int) -> (first, last: int) {
+	lo, hi := min(a, b), max(a, b)
 	first = tb_line_of(&e.buf, lo)
 	last = tb_line_of(&e.buf, hi)
 	if last > first && tb_line_start(&e.buf, last) == hi do last -= 1
 	return
+}
+
+// Disjoint sorted line ranges covered by all cursors.
+@(private = "file")
+ed_all_line_ranges :: proc(e: ^Editor, allocator := context.temp_allocator) -> [][2]int {
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	out := make([dynamic][2]int, 0, len(all), allocator)
+	for c in all {
+		f, l := ed_range_lines(e, c.anchor, c.pos)
+		if len(out) > 0 && f <= out[len(out) - 1][1] {
+			out[len(out) - 1][1] = max(out[len(out) - 1][1], l)
+		} else {
+			append(&out, [2]int{f, l})
+		}
+	}
+	return out[:]
 }
 
 // Replaces whole lines [first, last] with new text, keeping the selection
@@ -496,45 +1218,174 @@ replace_lines :: proc(e: ^Editor, first, last: int, lines: []string) {
 	e.goal_col = -1
 }
 
-// Tab with a multi-line selection (or shift: always) indents/outdents lines.
-ed_indent_lines :: proc(e: ^Editor, outdent: bool) {
-	first, last := ed_selected_lines(e)
-	lines := make([]string, last - first + 1, context.temp_allocator)
-	unit := ed_indent_unit(e)
-	for i in first ..= last {
-		t := strings.clone(tb_line(&e.buf, i, &e.scratch), context.temp_allocator)
-		if outdent {
-			switch {
-			case strings.has_prefix(t, "\t"): t = t[1:]
-			case:
-				n := 0
-				for n < len(t) && n < e.indent_w && t[n] == ' ' do n += 1
-				t = t[n:]
-			}
-		} else if t != "" {
-			t = strings.concatenate({unit, t}, context.temp_allocator)
-		}
-		lines[i - first] = t
+// Replaces multiple disjoint line ranges in one atomic undo group and remaps all cursors.
+@(private = "file")
+replace_line_ranges :: proc(e: ^Editor, ranges: [][2]int, new_lines: [][]string) {
+	if e.readonly || len(ranges) == 0 do return
+	before := [2]int{e.anchor, e.cursor}
+	before_extra := len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
+
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	Saved :: struct {
+		al, ac, cl, cc: int,
+		primary:        bool,
 	}
-	replace_lines(e, first, last, lines)
+	saved := make([]Saved, len(all), context.temp_allocator)
+	for cur, i in all {
+		al := ed_line_of(e, cur.anchor)
+		cl := ed_line_of(e, cur.pos)
+		saved[i] = {
+			al      = al,
+			ac      = cur.anchor - tb_line_start(&e.buf, al),
+			cl      = cl,
+			cc      = cur.pos - tb_line_start(&e.buf, cl),
+			primary = cur.primary,
+		}
+	}
+
+	line_deltas := make(map[int]int, len(ranges) * 2, context.temp_allocator)
+	line_new_lens := make(map[int]int, len(ranges) * 2, context.temp_allocator)
+	for rg, ri in ranges {
+		for l in rg[0] ..= rg[1] {
+			old_l := tb_line_end(&e.buf, l) - tb_line_start(&e.buf, l)
+			new_l := len(new_lines[ri][l - rg[0]])
+			line_deltas[l] = new_l - old_l
+			line_new_lens[l] = new_l
+		}
+	}
+
+	ops := make([dynamic]Edit_Op, 0, len(ranges), context.temp_allocator)
+	#reverse for rg, ri in ranges {
+		s := tb_line_start(&e.buf, rg[0])
+		end := tb_line_end(&e.buf, rg[1])
+		text := strings.join(new_lines[ri], e.eol, context.temp_allocator)
+		removed := tb_copy(&e.buf, s, end - s)
+		if removed == text {
+			delete(removed)
+			continue
+		}
+		apply_raw(e, s, end, text)
+		append(&ops, Edit_Op{at = s, removed = removed, inserted = strings.clone(text)})
+	}
+	if len(ops) == 0 {
+		delete(before_extra)
+		return
+	}
+
+	remap_lc :: proc(e: ^Editor, line, col: int, deltas, new_lens: map[int]int, keep_zero: bool) -> int {
+		if keep_zero && col == 0 do return tb_line_start(&e.buf, line)
+		d, ok := deltas[line]
+		if !ok do return tb_line_start(&e.buf, line) + col
+		return tb_line_start(&e.buf, line) + clamp(col + d, 0, new_lens[line])
+	}
+	clear(&e.extra_cursors)
+	found_primary := false
+	for sv in saved {
+		na := remap_lc(e, sv.al, sv.ac, line_deltas, line_new_lens, true)
+		nc := remap_lc(e, sv.cl, sv.cc, line_deltas, line_new_lens, false)
+		if sv.primary && !found_primary {
+			e.anchor, e.cursor, e.goal_col = na, nc, -1
+			found_primary = true
+		} else {
+			append(&e.extra_cursors, Ed_Cursor{anchor = na, pos = nc, goal_col = -1})
+		}
+	}
+	ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	record_multi(e, ops[:], .Other, before, before_extra)
 }
 
-// Tab: indents the selected lines, or inserts one indent at the cursor
+// Tab with a multi-line selection (or shift: always) indents/outdents lines.
+ed_indent_lines :: proc(e: ^Editor, outdent: bool) {
+	if len(e.extra_cursors) == 0 {
+		first, last := ed_selected_lines(e)
+		lines := make([]string, last - first + 1, context.temp_allocator)
+		unit := ed_indent_unit(e)
+		for i in first ..= last {
+			t := strings.clone(tb_line(&e.buf, i, &e.scratch), context.temp_allocator)
+			if outdent {
+				switch {
+				case strings.has_prefix(t, "\t"): t = t[1:]
+				case:
+					n := 0
+					for n < len(t) && n < e.indent_w && t[n] == ' ' do n += 1
+					t = t[n:]
+				}
+			} else if t != "" {
+				t = strings.concatenate({unit, t}, context.temp_allocator)
+			}
+			lines[i - first] = t
+		}
+		replace_lines(e, first, last, lines)
+		return
+	}
+	ranges := ed_all_line_ranges(e, context.temp_allocator)
+	blocks := make([][]string, len(ranges), context.temp_allocator)
+	unit := ed_indent_unit(e)
+	for rg, ri in ranges {
+		lines := make([]string, rg[1] - rg[0] + 1, context.temp_allocator)
+		for l in rg[0] ..= rg[1] {
+			t := strings.clone(tb_line(&e.buf, l, &e.scratch), context.temp_allocator)
+			if outdent {
+				switch {
+				case strings.has_prefix(t, "\t"): t = t[1:]
+				case:
+					n := 0
+					for n < len(t) && n < e.indent_w && t[n] == ' ' do n += 1
+					t = t[n:]
+				}
+			} else if t != "" {
+				t = strings.concatenate({unit, t}, context.temp_allocator)
+			}
+			lines[l - rg[0]] = t
+		}
+		blocks[ri] = lines
+	}
+	replace_line_ranges(e, ranges, blocks)
+}
+
+// Tab: indents the selected lines, or inserts one indent at the cursor(s)
 // (spaces up to the next stop in space-indented files).
 ed_tab :: proc(e: ^Editor) {
-	lo, hi := ed_selection(e)
-	if lo != hi && tb_line_of(&e.buf, lo) != tb_line_of(&e.buf, hi) {
-		ed_indent_lines(e, false)
+	if len(e.extra_cursors) == 0 {
+		lo, hi := ed_selection(e)
+		if lo != hi && tb_line_of(&e.buf, lo) != tb_line_of(&e.buf, hi) {
+			ed_indent_lines(e, false)
+			return
+		}
+		if e.indent_tabs {
+			ed_insert(e, "\t", .Other)
+			return
+		}
+		l := tb_line_of(&e.buf, lo)
+		col := disp_col(tb_line(&e.buf, l, &e.scratch), lo - tb_line_start(&e.buf, l))
+		n := e.indent_w - col % e.indent_w
+		ed_insert(e, strings.repeat(" ", n, context.temp_allocator), .Other)
 		return
+	}
+	if e.readonly do return
+	all := ed_all_cursors_sorted(e, context.temp_allocator)
+	for c in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		if lo != hi && tb_line_of(&e.buf, lo) != tb_line_of(&e.buf, hi) {
+			ed_indent_lines(e, false)
+			return
+		}
 	}
 	if e.indent_tabs {
 		ed_insert(e, "\t", .Other)
 		return
 	}
-	l := tb_line_of(&e.buf, lo)
-	col := disp_col(tb_line(&e.buf, l, &e.scratch), lo - tb_line_start(&e.buf, l))
-	n := e.indent_w - col % e.indent_w
-	ed_insert(e, strings.repeat(" ", n, context.temp_allocator), .Other)
+	edits := make([]Batch_Edit, len(all), context.temp_allocator)
+	for c, i in all {
+		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+		l := tb_line_of(&e.buf, lo)
+		col := disp_col(tb_line(&e.buf, l, &e.scratch), lo - tb_line_start(&e.buf, l))
+		n := e.indent_w - col % e.indent_w
+		sp := strings.repeat(" ", n, context.temp_allocator)
+		edits[i] = {lo = lo, hi = hi, text = sp, new_pos = len(sp), new_anch = len(sp), primary = c.primary, goal_col = -1}
+	}
+	ed_apply_batch(e, edits, .Other)
 }
 
 // ⌘/: comments out the selected lines with the language's line comment, or
@@ -542,51 +1393,96 @@ ed_tab :: proc(e: ^Editor) {
 ed_toggle_comment :: proc(e: ^Editor) -> bool {
 	lang := e.sx.lang
 	if lang == nil do return false
-	first, last := ed_selected_lines(e)
-	lines := make([]string, last - first + 1, context.temp_allocator)
-	for i in first ..= last do lines[i - first] = strings.clone(tb_line(&e.buf, i, &e.scratch), context.temp_allocator)
-	if lang.comment == "" {
-		// block comment around the lines (markdown)
-		open, close := lang.block[0], lang.block[1]
-		all := strings.has_prefix(strings.trim_left(lines[0], " \t"), strings.trim_space(open)) && strings.has_suffix(strings.trim_right(lines[len(lines) - 1], " \t"), strings.trim_space(close))
-		if all {
-			l0 := lines[0]
-			i := strings.index(l0, strings.trim_space(open))
-			rest := l0[i + len(strings.trim_space(open)):]
-			lines[0] = strings.concatenate({l0[:i], strings.trim_prefix(rest, " ")}, context.temp_allocator)
-			ln := lines[len(lines) - 1]
-			j := strings.last_index(ln, strings.trim_space(close))
-			lines[len(lines) - 1] = strings.trim_right(ln[:j], " ")
-		} else {
-			lines[0] = strings.concatenate({open, lines[0]}, context.temp_allocator)
-			lines[len(lines) - 1] = strings.concatenate({lines[len(lines) - 1], close}, context.temp_allocator)
+	if len(e.extra_cursors) == 0 {
+		first, last := ed_selected_lines(e)
+		lines := make([]string, last - first + 1, context.temp_allocator)
+		for i in first ..= last do lines[i - first] = strings.clone(tb_line(&e.buf, i, &e.scratch), context.temp_allocator)
+		if lang.comment == "" {
+			// block comment around the lines (markdown)
+			open, close := lang.block[0], lang.block[1]
+			all := strings.has_prefix(strings.trim_left(lines[0], " \t"), strings.trim_space(open)) && strings.has_suffix(strings.trim_right(lines[len(lines) - 1], " \t"), strings.trim_space(close))
+			if all {
+				l0 := lines[0]
+				i := strings.index(l0, strings.trim_space(open))
+				rest := l0[i + len(strings.trim_space(open)):]
+				lines[0] = strings.concatenate({l0[:i], strings.trim_prefix(rest, " ")}, context.temp_allocator)
+				ln := lines[len(lines) - 1]
+				j := strings.last_index(ln, strings.trim_space(close))
+				lines[len(lines) - 1] = strings.trim_right(ln[:j], " ")
+			} else {
+				lines[0] = strings.concatenate({open, lines[0]}, context.temp_allocator)
+				lines[len(lines) - 1] = strings.concatenate({lines[len(lines) - 1], close}, context.temp_allocator)
+			}
+			replace_lines(e, first, last, lines)
+			return true
+		}
+		tok := lang.comment
+		min_indent := max(int)
+		all := true
+		for t in lines {
+			body := strings.trim_left(t, " \t")
+			if body == "" do continue
+			min_indent = min(min_indent, len(t) - len(body))
+			if !strings.has_prefix(body, tok) do all = false
+		}
+		if min_indent == max(int) do return false // only blank lines
+		for &t in lines {
+			body := strings.trim_left(t, " \t")
+			if body == "" do continue
+			ind := len(t) - len(body)
+			if all {
+				rest := body[len(tok):]
+				if strings.has_prefix(rest, " ") do rest = rest[1:]
+				t = strings.concatenate({t[:ind], rest}, context.temp_allocator)
+			} else {
+				t = strings.concatenate({t[:min_indent], tok, " ", t[min_indent:]}, context.temp_allocator)
+			}
 		}
 		replace_lines(e, first, last, lines)
 		return true
 	}
+	if lang.comment == "" do return false
+	ranges := ed_all_line_ranges(e, context.temp_allocator)
+	blocks := make([][]string, len(ranges), context.temp_allocator)
 	tok := lang.comment
-	min_indent := max(int)
-	all := true
-	for t in lines {
-		body := strings.trim_left(t, " \t")
-		if body == "" do continue
-		min_indent = min(min_indent, len(t) - len(body))
-		if !strings.has_prefix(body, tok) do all = false
+	all_commented := true
+	any_nonblank := false
+	for rg, ri in ranges {
+		lines := make([]string, rg[1] - rg[0] + 1, context.temp_allocator)
+		for l in rg[0] ..= rg[1] {
+			t := strings.clone(tb_line(&e.buf, l, &e.scratch), context.temp_allocator)
+			lines[l - rg[0]] = t
+			body := strings.trim_left(t, " \t")
+			if body != "" {
+				any_nonblank = true
+				if !strings.has_prefix(body, tok) do all_commented = false
+			}
+		}
+		blocks[ri] = lines
 	}
-	if min_indent == max(int) do return false // only blank lines
-	for &t in lines {
-		body := strings.trim_left(t, " \t")
-		if body == "" do continue
-		ind := len(t) - len(body)
-		if all {
-			rest := body[len(tok):]
-			if strings.has_prefix(rest, " ") do rest = rest[1:]
-			t = strings.concatenate({t[:ind], rest}, context.temp_allocator)
-		} else {
-			t = strings.concatenate({t[:min_indent], tok, " ", t[min_indent:]}, context.temp_allocator)
+	if !any_nonblank do return false
+	for &lines in blocks {
+		min_indent := max(int)
+		for t in lines {
+			body := strings.trim_left(t, " \t")
+			if body == "" do continue
+			min_indent = min(min_indent, len(t) - len(body))
+		}
+		if min_indent == max(int) do continue
+		for &t in lines {
+			body := strings.trim_left(t, " \t")
+			if body == "" do continue
+			ind := len(t) - len(body)
+			if all_commented {
+				rest := body[len(tok):]
+				if strings.has_prefix(rest, " ") do rest = rest[1:]
+				t = strings.concatenate({t[:ind], rest}, context.temp_allocator)
+			} else {
+				t = strings.concatenate({t[:min_indent], tok, " ", t[min_indent:]}, context.temp_allocator)
+			}
 		}
 	}
-	replace_lines(e, first, last, lines)
+	replace_line_ranges(e, ranges, blocks)
 	return true
 }
 
@@ -595,6 +1491,7 @@ ed_toggle_comment :: proc(e: ^Editor) -> bool {
 ed_set_cursor :: proc(e: ^Editor, off: int, extend: bool) {
 	e.cursor = clamp(off, 0, tb_len(&e.buf))
 	if !extend do e.anchor = e.cursor
+	e.mc_search_pos = -1
 	e.follow = true
 	e.break_group = true
 	app.redraw = true
@@ -602,19 +1499,40 @@ ed_set_cursor :: proc(e: ^Editor, off: int, extend: bool) {
 
 // ← → (collapse a selection to its edge first, as text fields do).
 ed_move_char :: proc(e: ^Editor, dir: int, extend: bool) {
-	lo, hi := ed_selection(e)
-	e.goal_col = -1
-	if !extend && lo != hi {
-		ed_set_cursor(e, dir < 0 ? lo : hi, false)
-		return
+	step_one :: proc(e: ^Editor, pos, anchor: ^int, goal_col: ^int, dir: int, extend: bool) {
+		lo, hi := min(pos^, anchor^), max(pos^, anchor^)
+		goal_col^ = -1
+		if !extend && lo != hi {
+			pos^ = dir < 0 ? lo : hi
+			anchor^ = pos^
+			return
+		}
+		pos^ = clamp(dir < 0 ? ed_prev(e, pos^) : ed_next(e, pos^), 0, tb_len(&e.buf))
+		if !extend do anchor^ = pos^
 	}
-	ed_set_cursor(e, dir < 0 ? ed_prev(e, e.cursor) : ed_next(e, e.cursor), extend)
+	step_one(e, &e.cursor, &e.anchor, &e.goal_col, dir, extend)
+	for &c in e.extra_cursors do step_one(e, &c.pos, &c.anchor, &c.goal_col, dir, extend)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.follow = true
+	e.break_group = true
+	app.redraw = true
 }
 
 // ⌥← ⌥→: word starts/ends within the line, then across line ends.
 ed_move_word :: proc(e: ^Editor, dir: int, extend: bool) {
-	e.goal_col = -1
-	ed_set_cursor(e, ed_word_from(e, e.cursor, dir), extend)
+	step_one :: proc(e: ^Editor, pos, anchor: ^int, goal_col: ^int, dir: int, extend: bool) {
+		goal_col^ = -1
+		pos^ = clamp(ed_word_from(e, pos^, dir), 0, tb_len(&e.buf))
+		if !extend do anchor^ = pos^
+	}
+	step_one(e, &e.cursor, &e.anchor, &e.goal_col, dir, extend)
+	for &c in e.extra_cursors do step_one(e, &c.pos, &c.anchor, &c.goal_col, dir, extend)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.follow = true
+	e.break_group = true
+	app.redraw = true
 }
 
 ed_word_from :: proc(e: ^Editor, off, dir: int) -> int {
@@ -632,40 +1550,70 @@ ed_word_from :: proc(e: ^Editor, off, dir: int) -> int {
 
 // ⌘← / Home: the first non-blank character, then the line start.
 ed_line_home :: proc(e: ^Editor, extend: bool) {
-	l := tb_line_of(&e.buf, e.cursor)
-	s := tb_line_start(&e.buf, l)
-	text := tb_line(&e.buf, l, &e.scratch)
-	first := s + len(text) - len(strings.trim_left(text, " \t"))
-	e.goal_col = -1
-	ed_set_cursor(e, e.cursor == first ? s : first, extend)
+	step_one :: proc(e: ^Editor, pos, anchor: ^int, goal_col: ^int, extend: bool) {
+		l := tb_line_of(&e.buf, pos^)
+		s := tb_line_start(&e.buf, l)
+		text := tb_line(&e.buf, l, &e.scratch)
+		first := s + len(text) - len(strings.trim_left(text, " \t"))
+		goal_col^ = -1
+		pos^ = pos^ == first ? s : first
+		if !extend do anchor^ = pos^
+	}
+	step_one(e, &e.cursor, &e.anchor, &e.goal_col, extend)
+	for &c in e.extra_cursors do step_one(e, &c.pos, &c.anchor, &c.goal_col, extend)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.follow = true
+	e.break_group = true
+	app.redraw = true
 }
 
 ed_line_end_move :: proc(e: ^Editor, extend: bool) {
-	e.goal_col = -1
-	ed_set_cursor(e, tb_line_end(&e.buf, tb_line_of(&e.buf, e.cursor)), extend)
+	step_one :: proc(e: ^Editor, pos, anchor: ^int, goal_col: ^int, extend: bool) {
+		goal_col^ = -1
+		pos^ = tb_line_end(&e.buf, tb_line_of(&e.buf, pos^))
+		if !extend do anchor^ = pos^
+	}
+	step_one(e, &e.cursor, &e.anchor, &e.goal_col, extend)
+	for &c in e.extra_cursors do step_one(e, &c.pos, &c.anchor, &c.goal_col, extend)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.follow = true
+	e.break_group = true
+	app.redraw = true
 }
 
-// ↑ ↓ PgUp PgDn: by lines, keeping the display column.
+// ↑ ↓ PgUp PgDn: by lines, keeping each cursor's display column.
 ed_move_lines :: proc(e: ^Editor, n: int, extend: bool) {
-	lo, hi := ed_selection(e)
-	from := e.cursor
-	if !extend && lo != hi do from = n < 0 ? lo : hi
-	l := tb_line_of(&e.buf, from)
-	if e.goal_col < 0 do e.goal_col = disp_col(tb_line(&e.buf, l, &e.scratch), from - tb_line_start(&e.buf, l))
-	target := l + n
-	if target < 0 {
-		ed_set_cursor(e, 0, extend)
-		return
+	step_one :: proc(e: ^Editor, pos, anchor: ^int, goal_col: ^int, n: int, extend: bool) {
+		lo, hi := min(pos^, anchor^), max(pos^, anchor^)
+		from := pos^
+		if !extend && lo != hi do from = n < 0 ? lo : hi
+		l := tb_line_of(&e.buf, from)
+		if goal_col^ < 0 do goal_col^ = disp_col(tb_line(&e.buf, l, &e.scratch), from - tb_line_start(&e.buf, l))
+		target := l + n
+		if target < 0 {
+			pos^ = 0
+		} else if target >= tb_line_count(&e.buf) {
+			pos^ = tb_len(&e.buf)
+		} else {
+			text := tb_line(&e.buf, target, &e.scratch)
+			pos^ = tb_line_start(&e.buf, target) + byte_at_col(text, goal_col^)
+		}
+		if !extend do anchor^ = pos^
 	}
-	if target >= tb_line_count(&e.buf) {
-		ed_set_cursor(e, tb_len(&e.buf), extend)
-		return
-	}
-	text := tb_line(&e.buf, target, &e.scratch)
-	ed_set_cursor(e, tb_line_start(&e.buf, target) + byte_at_col(text, e.goal_col), extend)
+	step_one(e, &e.cursor, &e.anchor, &e.goal_col, n, extend)
+	for &c in e.extra_cursors do step_one(e, &c.pos, &c.anchor, &c.goal_col, n, extend)
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.mc_search_pos = -1
+	e.follow = true
+	e.break_group = true
+	app.redraw = true
 }
 
 ed_select_all :: proc(e: ^Editor) {
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	e.anchor, e.cursor = 0, tb_len(&e.buf)
 	e.break_group = true
 	app.redraw = true
@@ -686,7 +1634,10 @@ ed_line_at :: proc(e: ^Editor, off: int) -> (lo, hi: int) {
 }
 
 // A press at off: 1 places the caret (extend: Shift), 2 selects the word, 3 the line.
+// Plain click collapses any secondary cursors back to a single cursor.
 ed_click :: proc(e: ^Editor, off, clicks: int, extend: bool) {
+	clear(&e.extra_cursors)
+	e.mc_search_pos = -1
 	o := clamp(off, 0, tb_len(&e.buf))
 	e.unit = clamp(clicks, 1, 3)
 	e.goal_col = -1
@@ -732,6 +1683,7 @@ ed_copy_range :: proc(e: ^Editor) -> (lo, hi: int) {
 
 // Goes to a 1-based line and column and shows it.
 ed_goto :: proc(e: ^Editor, line, col: int) {
+	clear(&e.extra_cursors)
 	ed_set_cursor(e, ed_offset_of(e, line, max(col, 1)), false)
 	e.goal_col = -1
 }

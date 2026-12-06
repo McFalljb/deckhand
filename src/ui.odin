@@ -20,6 +20,7 @@ import "core:time"
 import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 import sgl "../vendor/sokol-odin/sokol/gl"
 
 // Renaming the selected project (its row in the left column).
@@ -1140,13 +1141,22 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 			}
 			if len(cs.panes) <= 1 {
 				left, _ := column_widths()
-				tabs_room := max(f32(0), w - left * app.dpi - top_bar_fixed_w() - marker_w)
+				tabs_room := max(f32(0), w - left * app.dpi - top_bar_fixed_w() - marker_w - 2 * px(SP_1))
+				tabs_scroll_sync(cs, tabs_room)
+				can_left := tabs_scroll.x > 1
+				can_right := tabs_scroll.x + tabs_scroll.room_w < tabs_scroll.content_w - 1
 				if clay.UI(clay.ID("tabs_scroll"))({
-					clip = {horizontal = true},
+					clip = {horizontal = true, childOffset = {-tabs_scroll.x, 0}},
 					layout = {sizing = {clay.SizingFit({max = tabs_room}), clay.SizingFixed(px(TAB_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+					border = (can_left || can_right) ? {
+						color = cc(with_alpha(th.text_muted, 0.45)),
+						width = {left = can_left ? pu(2) : 0, right = can_right ? pu(2) : 0},
+					} : {},
 				}) {
 					strip_tabs(cs, nil, tabs_room)
 				}
+			} else {
+				tabs_scroll.content_w, tabs_scroll.room_w, tabs_scroll.x = 0, 0, 0
 			}
 			tool_button(.New_Tab)
 			tool_button(.New_Menu, menu.open && menu.target == Menu_Target(Menu_New{}))
@@ -1205,10 +1215,113 @@ inbox_badge_w :: proc(badge: string) -> f32 {
 	return max(px(16), text_w(badge, FONT_UI_SMALL | FONT_BOLD) + px(8))
 }
 
-// Display label for a tab in a strip: shortens the two long Atlas view names when squeezed.
+// Top tab bar horizontal scroll state (for single-pane `tabs_scroll` when tabs overflow).
+Tab_Strip_Scroll :: struct {
+	x:          f32, // horizontal scroll offset (framebuffer px, >= 0)
+	content_w:  f32, // total content width of all tabs + divider + gaps (framebuffer px)
+	room_w:     f32, // visible viewport width of tabs_scroll (framebuffer px)
+	session_id: u64, // last laid-out session (resets x on switch)
+	active_tab: u64, // last laid-out active_tab (auto-scrolls active tab into view when changed)
+}
+tabs_scroll: Tab_Strip_Scroll
+
+// Handles mouse wheel scrolling over the top tab bar (`tabs_scroll`) when tabs overflow.
+tabs_scroll_event :: proc(e: ^sapp.Event) -> bool {
+	if e.type != .MOUSE_SCROLL || over_overlay() do return false
+	if !inside(clay.ID("tabs_scroll"), e.mouse_x, e.mouse_y) do return false
+	max_x := max(f32(0), tabs_scroll.content_w - tabs_scroll.room_w)
+	if max_x <= 0.5 do return false
+	delta := e.scroll_x != 0 ? -e.scroll_x : -e.scroll_y
+	if delta == 0 do return false
+	next := clamp(tabs_scroll.x + delta * px(24), 0, max_x)
+	if next != tabs_scroll.x {
+		tabs_scroll.x = next
+		app.redraw = true
+	}
+	return true
+}
+
+// Updates `tabs_scroll` before laying out `tabs_scroll`: resets on session change, computes exact
+// total strip width and active tab bounds, auto-scrolls the active tab into view when it changes,
+// and clamps `tabs_scroll.x` to `[0, max(0, content_w - room)]`.
+@(private = "file")
+tabs_scroll_sync :: proc(cs: ^core.Open_Session, room: f32) {
+	if cs == nil || len(cs.tabs) == 0 || room <= 0 {
+		tabs_scroll = {}
+		return
+	}
+	if cs.id != tabs_scroll.session_id {
+		tabs_scroll.session_id = cs.id
+		tabs_scroll.x = 0
+		tabs_scroll.active_tab = 0
+	}
+	max_tab, pin_max, squeezed, _ := tab_strip_metrics(cs, room, nil)
+	cursor: f32 = 0
+	gap := px(SP_1)
+	has_pinned := false
+	divider_drawn := false
+	act_left, act_right: f32 = 0, 0
+	found_act := false
+	for tab, i in cs.tabs {
+		pinned := tab_is_pinned(cs, tab, i)
+		if pinned {
+			has_pinned = true
+		} else if has_pinned && !divider_drawn {
+			divider_drawn = true
+			if cursor > 0 do cursor += gap
+			cursor += px(TAB_PIN_DIV_W)
+		}
+		if cursor > 0 do cursor += gap
+		active := tab.id == cs.active_tab
+		ic, label, extra := tab_display_label(cs, tab, squeezed)
+		show_mark := tab_shows_mark(tab)
+		dirty := editor_dirty(editor_of(tab.id))
+		font: u16 = WEIGHT_REGULAR
+		if et, is := tab.kind.(core.Editor_Tab); is && et.preview do font |= FONT_ITALIC
+		close := !pinned && (!squeezed || active)
+		badge, _ := tab_badge(tab)
+		inbox_badge, _ := tab_inbox_badge(tab)
+		w: f32
+		if pinned {
+			fixed := pinned_tab_fixed_w(ic, show_mark, dirty, extra, badge, inbox_badge)
+			room_txt := max(pin_max - fixed, text_w("…", font))
+			title := clip(label, room_txt, font)
+			w = text_w(title, font) + fixed
+		} else {
+			fixed := tab_fixed_w(ic, show_mark, dirty, extra, close, badge)
+			title_room := max_tab + (close ? tab_close_w() : 0) - fixed
+			title := clip(label, title_room, font)
+			w = max(px(TAB_MIN_W), text_w(title, font) + fixed)
+		}
+		if active {
+			act_left = cursor
+			act_right = cursor + w
+			found_act = true
+		}
+		cursor += w
+	}
+	prev_room := tabs_scroll.room_w
+	tabs_scroll.content_w = cursor
+	tabs_scroll.room_w = room
+	max_x := max(f32(0), cursor - room)
+	if cs.active_tab != tabs_scroll.active_tab || abs(room - prev_room) > 0.5 {
+		tabs_scroll.active_tab = cs.active_tab
+		if found_act {
+			if act_right > tabs_scroll.x + room do tabs_scroll.x = act_right - room
+			if act_left < tabs_scroll.x do tabs_scroll.x = act_left
+		}
+	}
+	tabs_scroll.x = clamp(tabs_scroll.x, 0, max_x)
+}
+
+// Display label for a tab in a strip: shortens the two long Atlas view names and suppresses
+// verbose status suffixes on pinned tabs when squeezed.
 tab_display_label :: proc(cs: ^core.Open_Session, tab: core.Tab, squeezed: bool) -> (ic: core.Icon, label, extra: string) {
 	ic, label, extra = tab_label(cs, tab)
 	if squeezed {
+		if tab.pinned || (cs != nil && cs.home && len(cs.tabs) > 0 && cs.tabs[0].id == tab.id) {
+			extra = ""
+		}
 		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av {
 			#partial switch av.view {
 			case .Skills_Rules:   label = "Skills"
@@ -1289,9 +1402,10 @@ strip_tabs :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 		tab_gap: u16
 		if pinned {
 			fixed := pinned_tab_fixed_w(ic, show_mark, dirty, extra, badge, inbox_badge)
-			room_txt := pin_max - fixed
-			title = room_txt >= text_w("…", font) ? clip(label, room_txt, font) : ""
-			tab_sizing = clay.SizingFit({max = pin_max})
+			room_txt := max(pin_max - fixed, text_w("…", font))
+			title = clip(label, room_txt, font)
+			tab_w := text_w(title, font) + fixed
+			tab_sizing = clay.SizingFixed(tab_w)
 			tab_pad = {pu(SP_2), pu(SP_2), 0, 0}
 			tab_gap = pu(SP_1)
 		} else {
@@ -1303,6 +1417,7 @@ strip_tabs :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 			tab_gap = pu(SP_2)
 		}
 		if clay.UI(id)({
+			clip = pinned ? clay.ClipElementConfig{horizontal = true} : {},
 			layout = {
 				sizing = {tab_sizing, clay.SizingFixed(px(TAB_H))},
 				padding = tab_pad,
@@ -1391,11 +1506,12 @@ tab_strip_metrics :: proc(cs: ^core.Open_Session, room: f32, p: ^core.Pane = nil
 		if tab_is_pinned(cs, tab, i) {
 			n_pin += 1
 			inbox_badge, _ := tab_inbox_badge(tab)
-			ic, l_full, extra := tab_display_label(cs, tab, false)
-			_, l_short, _ := tab_display_label(cs, tab, true)
-			fixed := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra, badge, inbox_badge)
-			pinned_full += min(text_w(l_full) + fixed, px(TAB_MAX_W))
-			pinned_short += min(text_w(l_short) + fixed, px(TAB_MAX_W))
+			ic, l_full, extra_full := tab_display_label(cs, tab, false)
+			_, l_short, extra_short := tab_display_label(cs, tab, true)
+			fixed_full := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra_full, badge, inbox_badge)
+			fixed_short := pinned_tab_fixed_w(ic, tab_shows_mark(tab), false, extra_short, badge, inbox_badge)
+			pinned_full += min(text_w(l_full) + fixed_full, px(TAB_MAX_W))
+			pinned_short += min(text_w(l_short) + fixed_short, px(TAB_MAX_W))
 		} else {
 			n_dyn += 1
 			if active do active_is_dyn = true
@@ -1415,10 +1531,10 @@ tab_strip_metrics :: proc(cs: ^core.Open_Session, room: f32, p: ^core.Pane = nil
 	pin_max_w = px(TAB_MAX_W)
 	pinned_used := pinned_short
 	if n_pin > 0 {
-		pin_budget := max(f32(0), room - div_w - f32(n_dyn) * px(TAB_MIN_W) - active_close - gaps)
+		// Keep pinned tabs readable (never crushed to blank 28px pills); tabs_scroll handles overflow.
+		pin_budget := max(f32(0), room - f32(max(n_pin - 1, 0)) * px(SP_1))
 		if pinned_short > pin_budget {
-			// Narrow window (e.g. 800px): cap pinned tabs evenly so they stay inside tabs_scroll cleanly.
-			pin_max_w = max(px(28), pin_budget / f32(n_pin))
+			pin_max_w = max(px(56), pin_budget / f32(n_pin))
 			pinned_used = 0
 			for tab, i in cs.tabs {
 				if p != nil && tab.pane != p.id do continue
@@ -2091,6 +2207,8 @@ ui_overlay_start :: proc(cmds: clay.ClayArray(clay.RenderCommand), name: string)
 
 // Draws Clay's commands [from, to) (inside draw_begin/draw_end).
 ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
+	scissor_stack: [dynamic][4]f32
+	scissor_stack.allocator = context.temp_allocator
 	for i in from ..< to {
 		cmd := &cmds.internalArray[i]
 		b := cmd.boundingBox
@@ -2109,11 +2227,23 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:
 			sgl.end()
-			sgl.scissor_rect(i32(b.x), i32(b.y), i32(b.width), i32(b.height), true)
+			next := [4]f32{b.x, b.y, b.x + b.width, b.y + b.height}
+			if len(scissor_stack) > 0 {
+				cur_s := scissor_stack[len(scissor_stack) - 1]
+				next = {max(cur_s[0], next[0]), max(cur_s[1], next[1]), min(cur_s[2], next[2]), min(cur_s[3], next[3])}
+			}
+			append(&scissor_stack, next)
+			sgl.scissor_rect(i32(next[0]), i32(next[1]), i32(max(f32(0), next[2] - next[0])), i32(max(f32(0), next[3] - next[1])), true)
 			sgl.begin_quads()
 		case .ScissorEnd:
 			sgl.end()
-			sgl.scissor_rect(0, 0, 1 << 15, 1 << 15, true)
+			if len(scissor_stack) > 0 do pop(&scissor_stack)
+			if len(scissor_stack) > 0 {
+				cur_s := scissor_stack[len(scissor_stack) - 1]
+				sgl.scissor_rect(i32(cur_s[0]), i32(cur_s[1]), i32(max(f32(0), cur_s[2] - cur_s[0])), i32(max(f32(0), cur_s[3] - cur_s[1])), true)
+			} else {
+				sgl.scissor_rect(0, 0, 1 << 15, 1 << 15, true)
+			}
 			sgl.begin_quads()
 		case .Custom:
 			ic, col, param := icon_of_command(cmd)

@@ -917,6 +917,7 @@ event :: proc(e: ^sapp.Event) {
 	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
 	if (state.focus_widget == "" || state.focus_widget == "settings_page") && settings_page_event(e) do return // the Settings page: its keys without its field, wheel (ui_settings_page.odin)
 	if files_drag_active() && files_event(e) do return // an in-flight Files drag beats pane hover/mouse
+	if tabs_scroll_event(e) do return // horizontal wheel scrolling over an overflowing top tab bar
 	if atlas_page_event(e) do return // Atlas view tabs: Inbox triage, search fields, view scroll
 	if files_event(e) do return // the Files tab: rows, drag, its keys (ui_files.odin)
 	if changes_event(fp, e) do return // the Changes tab's list, bars and keys, the "±" button (ui_changes.odin)

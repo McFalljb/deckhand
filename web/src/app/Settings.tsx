@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
-import { atlasViewOf } from "../state.ts";
+import { openDesktopAtlasView } from "./atlasNav.ts";
 import { requestAtlasTab } from "./AtlasPage.tsx";
 import {
   currentPushEnv,
@@ -282,10 +282,7 @@ function Section({ set, id }: { set: WebSet; id: string }) {
       return;
     }
     app.go({ screen: "home" });
-    await app.run({ type: "set_home", open: true });
-    const hid = app.store.homeSession;
-    const skillsTab = hid ? app.store.tabs(hid).find((t) => atlasViewOf(t) === "skills_rules") : undefined;
-    if (skillsTab) void app.run({ type: "focus_tab", tab_id: skillsTab.id });
+    await openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "skills_rules");
   };
   return (
     <>

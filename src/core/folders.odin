@@ -215,6 +215,7 @@ home_dir_apply :: proc(c: Set_Home_Dir, caller: Caller) -> (r: Result, changed: 
 		}
 		changed = true
 	}
+	home_files_dir_invalidate()
 	if caller.kind != .Internal {
 		folders_make()
 		chats_instructions_ensure(date_stamp())

@@ -66,7 +66,7 @@ needing_you :: proc(hub := false, working := false) -> []Needing {
 	out := make([dynamic]Needing, context.temp_allocator)
 	add :: proc(out: ^[dynamic]Needing, no: u64, working: bool) {
 		for &s in state.open_sessions {
-			if s.home || s.machine != no do continue
+			if s.machine != no do continue
 			best := session_need(&s)
 			if best == NEED_WORKING && !working do continue
 			if best != NEED_NONE do append(out, Needing{session = &s, tier = best, since = session_need_since(&s, best)})
@@ -97,6 +97,7 @@ session_need_since :: proc(s: ^Open_Session, tier: int) -> time.Time {
 // first in tab order; nil: none is.
 session_tier_tab :: proc(s: ^Open_Session, tier: int) -> (best: ^Tab) {
 	for &t in s.tabs {
+		if is_home_main_tab(s, t) do continue
 		if tab_tier(t) != tier do continue
 		if best == nil || (t.status_since != {} && (best.status_since == {} || t.status_since._nsec < best.status_since._nsec)) do best = &t
 	}
@@ -169,7 +170,7 @@ next_needing_target :: proc(back := false, hub := false) -> (s: ^Open_Session, t
 	if s.id == state.current_session {
 		// the only one: its needing tabs in turn, by tier then tab order, from the focused one on
 		tabs := make([dynamic]^Tab, context.temp_allocator)
-		for tier in NEED_WAITING ..= NEED_UNSEEN do for &t in s.tabs do if tab_need(t) == tier do append(&tabs, &t)
+		for tier in NEED_WAITING ..= NEED_UNSEEN do for &t in s.tabs do if !is_home_main_tab(s, t) && tab_need(t) == tier do append(&tabs, &t)
 		m := len(tabs)
 		j := -1
 		for t, i in tabs do if focused != nil && t.id == focused.id do j = i
@@ -192,15 +193,21 @@ tab_tier :: proc(t: Tab) -> int {
 // A session's tier: its most urgent tab's (NEED_NONE: nothing needs the user and nothing works).
 session_need :: proc(s: ^Open_Session) -> int {
 	best := NEED_NONE
-	for t in s.tabs do if n := tab_tier(t); n != NEED_NONE && (best == NEED_NONE || n < best) do best = n
+	for t in s.tabs {
+		if is_home_main_tab(s, t) do continue
+		if n := tab_tier(t); n != NEED_NONE && (best == NEED_NONE || n < best) do best = n
+	}
 	return best
 }
 
 // The tab of s that has its tier: the focused tab when it does, else the first in tab order (nil:
 // none does).
 session_need_tab :: proc(s: ^Open_Session, tier: int) -> ^Tab {
-	if f := session_focused_tab(s); f != nil && tab_tier(f^) == tier do return f
-	for &t in s.tabs do if tab_tier(t) == tier do return &t
+	if f := session_focused_tab(s); f != nil && !is_home_main_tab(s, f^) && tab_tier(f^) == tier do return f
+	for &t in s.tabs {
+		if is_home_main_tab(s, t) do continue
+		if tab_tier(t) == tier do return &t
+	}
 	return nil
 }
 
@@ -224,7 +231,6 @@ fleet_any :: proc(f: Fleet) -> bool {return f.waiting + f.errors + f.unseen + f.
 fleet_tally :: proc(per: []Fleet = nil) -> (all: Fleet) {
 	for &f in per do f = {}
 	for &s in state.open_sessions {
-		if s.home do continue
 		k := 0 // per's index: this Mac's
 		if s.machine != 0 {
 			k = -1

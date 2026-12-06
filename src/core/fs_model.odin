@@ -181,14 +181,56 @@ fs_base_roots :: proc() -> []string {
 		add(&out, &seen, p.cwd)
 	}
 	for s in state.open_sessions {
-		if s.machine != 0 do continue
-		if s.home {
-			add(&out, &seen, home_files_dir())
-			continue
-		}
+		if s.home || s.machine != 0 do continue
 		add(&out, &seen, s.cwd)
 	}
 	return out[:]
+}
+
+// Known roots for `caller` (temp allocator): fs_roots(), plus home_files_dir() ONLY for:
+// - the local desktop user at this Mac (fs_user_here: full browse/write/shell in Atlas's folder), or
+// - a paired web UI (allow_home_read: read-only browse in home_files_dir(); writes: only when
+//   state.settings.home_dir is explicitly configured, and never under <data>/atlas or ATLAS.md).
+// Mods, control callers, panel tabs, scripts and hubs NEVER get home_files_dir() implicitly.
+fs_roots_for :: proc(caller: Caller, allow_home_read := false) -> []string {
+	base := fs_roots()
+	extra := ""
+	if fs_user_here(caller) {
+		extra = home_files_dir()
+	} else if caller.kind == .UI && caller_from_web(caller) {
+		dir, is_main := home_files_dir_info()
+		if allow_home_read || is_main do extra = dir
+	}
+	if extra == "" do return base
+	re := fs_real(extra)
+	if re == "" || list_index(base, re) >= 0 do return base
+	out := make([dynamic]string, 0, len(base) + 1, context.temp_allocator)
+	append(&out, ..base)
+	append(&out, re)
+	return out[:]
+}
+
+// Whether caller may write `path` under Atlas's folder: the local desktop user always may;
+// any other caller (including paired web) is refused inside <home_root>/atlas and on
+// ATLAS.md / HEARTBEAT.md inside home_files_dir().
+atlas_home_write_allowed :: proc(caller: Caller, path: string) -> bool {
+	if fs_user_here(caller) do return true
+	if path == "" do return true
+	cleaned, _ := filepath.clean(path, context.temp_allocator)
+	parent := fs_real(filepath.dir(cleaned))
+	rp := parent != "" ? strings.concatenate({strings.trim_right(parent, "/"), "/", filepath.base(cleaned)}, context.temp_allocator) : cleaned
+	if ad := home_atlas_dir(); ad != "" {
+		rad := fs_real(ad)
+		if rad != "" && within(rp, rad) do return false
+	}
+	if hf := home_files_dir(); hf != "" {
+		rhf := fs_real(hf)
+		if rhf != "" && within(rp, rhf) {
+			base := filepath.base(rp)
+			if strings.equal_fold(base, "ATLAS.md") || strings.equal_fold(base, "HEARTBEAT.md") do return false
+		}
+	}
+	return true
 }
 
 // The folder relative paths start from: the current session's, else the
@@ -266,13 +308,13 @@ fs_abs :: proc(path: string, caller := Caller{kind = .UI}) -> string {
 // decides (a symlinked folder cannot lead outside). Returns the absolute
 // path, its project root, or an error. A pi tab's bridge (panel caller)
 // stays inside its own session's project.
-fs_check :: proc(path: string, caller: Caller, allow_root := false) -> (abs, root: string, err: string) {
+fs_check :: proc(path: string, caller: Caller, allow_root := false, allow_home_read := false) -> (abs, root: string, err: string) {
 	abs = fs_abs(path, caller)
 	if abs == "" do return "", "", "path is empty (or relative with no project selected)"
 	parent := fs_real(filepath.dir(abs))
 	full, _ := filepath.join({parent, filepath.base(abs)}, context.temp_allocator)
 	if allow_root do full = fs_real(abs)
-	roots := fs_roots()
+	roots := fs_roots_for(caller, allow_home_read)
 	// any project's own folder, also one inside another project (whose root would match first);
 	// but the user here may act on one inside another project like any folder (a folder a session
 	// once ran in is a project too), that project then its root
@@ -336,6 +378,9 @@ fs_check_write :: proc(path: string, caller: Caller) -> (abs, root: string, err:
 	}
 	if err == "" && !review_prompt_write_allowed(caller, abs) {
 		return "", "", "only the local user can modify Atlas review prompts under prompts/"
+	}
+	if err == "" && !atlas_home_write_allowed(caller, abs) {
+		return "", "", "only the local user can modify Atlas files under atlas/"
 	}
 	return
 }
@@ -562,7 +607,7 @@ git_ignored :: proc(dir: string, names: []string) -> map[string]bool {
 // inside its project gets its own tree).
 fs_root_longest :: proc(path: string) -> string {
 	best := ""
-	for r in fs_roots() do if within(path, r) && len(r) > len(best) do best = r
+	for r in fs_roots_for(Caller{kind = .UI}) do if within(path, r) && len(r) > len(best) do best = r
 	return best
 }
 
@@ -570,14 +615,14 @@ fs_root_longest :: proc(path: string) -> string {
 // folder's open state is kept (files_expand_key). Path as written.
 fs_root_above :: proc(path: string) -> string {
 	best := ""
-	for r in fs_roots() do if path != r && within(path, r) && len(r) > len(best) do best = r
+	for r in fs_roots_for(Caller{kind = .UI}) do if path != r && within(path, r) && len(r) > len(best) do best = r
 	return best
 }
 
 // The project folder holding path ("" = none).
 fs_root_of :: proc(path: string) -> string {
 	r := fs_real(path)
-	for root in fs_roots() do if within(r, root) do return root
+	for root in fs_roots_for(Caller{kind = .UI}) do if within(r, root) do return root
 	return ""
 }
 
@@ -932,7 +977,7 @@ fs_delete_merge :: proc(paths: []string) -> []string {
 fs_delete_summary :: proc(plan: []string) -> string {
 	if len(plan) == 1 do return fmt.tprintf("move %s to the Trash?", plan[0])
 	root := ""
-	for r in fs_roots() do if within(plan[0], r) && len(r) > len(root) do root = r
+	for r in fs_roots_for(Caller{kind = .UI}) do if within(plan[0], r) && len(r) > len(root) do root = r
 	for p in plan do if root != "" && !within(p, root) do root = ""
 	shown :: proc(s: string, max: int, tail := false) -> string {
 		s := one_line(s, context.temp_allocator)
@@ -1334,7 +1379,7 @@ fs_find_files :: proc(root, query: string, limit: int, caller: Caller) -> (data:
 	if base == "" do return "", "no project here: give root"
 	p, top, e := fs_check_read(base, caller, allow_root = true) // a listed checkout of a known project too (fs_read.odin)
 	if e != "" do return "", e
-	if list_index(fs_roots(), p) < 0 && p != top do return "", "root must be a project folder"
+	if list_index(fs_roots_for(caller, allow_home_read = true), p) < 0 && p != top do return "", "root must be a project folder"
 	n := limit <= 0 ? FIND_FILES_DEFAULT : min(limit, FIND_FILES_MAX)
 	user := fs_user_here(caller)
 	b := strings.builder_make(context.temp_allocator)

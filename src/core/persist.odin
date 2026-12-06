@@ -413,10 +413,13 @@ workspace_json :: proc() -> string {
 	w.first = true
 	k(&w, "open_sessions")
 	strings.write_byte(&w.b, '[')
+	target_saved_cur := state.current_session
+	if target_saved_cur == 0 do target_saved_cur = state.shown_before
+	else if target_saved_cur == state.home do target_saved_cur = state.last_non_home_session
 	current := -1
 	for s, i in saved {
 		if i > 0 do strings.write_string(&w.b, ",\n")
-		if s.id == state.current_session || (state.current_session == 0 && s.id == state.shown_before) do current = i // the Deck view's: the session under it
+		if target_saved_cur != 0 && s.id == target_saved_cur do current = i // the Deck view's or Atlas's: the session under it
 		p := find_project(s.project_id)
 		open_obj(&w)
 		if s.agent == .Claude {
@@ -1167,11 +1170,13 @@ workspace_restore :: proc(text: string) -> string {
 		run(sl)
 		// Atlas was open: restore it as current_session and start its tabs (preserving active_tab/panes)
 		if b, bok := l["drawer_open"].(json.Boolean); bok && b && state.home != 0 {
+			saved_last := u64(0)
 			if persist.focus_tab != 0 {
-				if ps, _, _ := find_tab(persist.focus_tab); ps != nil && !ps.home do state.last_non_home_session = ps.id
+				if ps, _, _ := find_tab(persist.focus_tab); ps != nil && !ps.home do saved_last = ps.id
 				persist.focus_tab = 0
 			}
 			run(Set_Home{open = true})
+			if saved_last != 0 do state.last_non_home_session = saved_last
 		}
 	}
 

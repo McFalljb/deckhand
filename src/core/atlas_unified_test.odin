@@ -375,10 +375,10 @@ atlas_unified_files_sidebar_and_home_dir :: proc(t: ^testing.T) {
 		if r == atlas_dir do has_atlas = true
 		if r == raw_home do has_raw_home = true
 	}
-	testing.expect(t, has_atlas, "fs_base_roots includes <home_root>/atlas")
+	testing.expect(t, !has_atlas, "fs_base_roots does not expose <home_root>/atlas to non-users")
 	testing.expect(t, !has_raw_home, "fs_base_roots does not expose raw <home_root>/home transcripts")
 
-	// Set_Home_Dir updates hs.cwd, home_files_dir(), files_base(), and fs_base_roots() immediately
+	// Set_Home_Dir updates hs.cwd, home_files_dir(), and files_base() immediately (without polluting fs_base_roots)
 	main_dir := fmt.aprintf("%s/my-desk", e.dir)
 	defer delete(main_dir)
 	os.make_directory_all(main_dir)
@@ -391,7 +391,7 @@ atlas_unified_files_sidebar_and_home_dir :: proc(t: ^testing.T) {
 	roots2 := fs_base_roots()
 	has_main := false
 	for r in roots2 do if r == real_main do has_main = true
-	testing.expect(t, has_main, "fs_base_roots includes new main folder")
+	testing.expect(t, !has_main, "fs_base_roots does not expose main folder unless registered as a project")
 }
 
 // 6. Persistence round-trip: default Atlas writes minimal "home" JSON; Atlas with dynamic tabs,
@@ -468,4 +468,252 @@ atlas_unified_persistence_roundtrip :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_sh, "dynamic Shell_Tab restored into second pane")
 	testing.expect(t, found_ed, "dynamic Editor_Tab restored")
+}
+
+// 7. Non-user callers (.Mod, project .Panel) cannot focus/start/manipulate Atlas, and non-user
+// callers (.Control, .Mod, .Panel) cannot steal focus away from Atlas while the user views it.
+@(test)
+atlas_unified_caller_gates_and_no_focus_steal :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	proj_dir := fmt.aprintf("%s/proj", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+	proj_sess := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	ps := find_session(proj_sess)
+	if !testing.expect(t, ps != nil) do return
+	proj_tab := ps.tabs[0].id
+
+	// Restore Atlas in .Not_Started state without focusing it
+	r_res := run_command(Restore_Session{pi_session_id = "atlas-gate-1", home = true}, {kind = .Internal})
+	testing.expectf(t, r_res.ok, "restore home: %s", r_res.error)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	ht := &hs.tabs[0]
+	testing.expect_value(t, ht.status, Tab_Status.Not_Started)
+	testing.expect_value(t, state.current_session, proj_sess)
+
+	// .Mod with Focus + Run_Process cannot focus/start/split/open tabs on Atlas
+	mod := Caller{kind = .Mod, mod_id = "test-mod", mod_caps = {.Focus, .Run_Process}}
+	r1 := run_command(Focus_Session{session = hs.id}, mod)
+	testing.expect(t, !r1.ok, "Mod must not focus Atlas")
+	testing.expect_value(t, ht.status, Tab_Status.Not_Started)
+	testing.expect_value(t, state.current_session, proj_sess)
+
+	r2 := run_command(Focus_Tab{tab_id = ht.id}, mod)
+	testing.expect(t, !r2.ok, "Mod must not focus Atlas tab")
+	testing.expect_value(t, ht.status, Tab_Status.Not_Started)
+
+	r3 := run_command(Split_Pane{pane = hs.panes[0].id, direction = .Right}, mod)
+	testing.expect(t, !r3.ok, "Mod must not split Atlas pane")
+
+	r4 := run_command(New_Shell_Tab{session = hs.id}, mod)
+	testing.expect(t, !r4.ok, "Mod must not open shell tab in Atlas")
+
+	r5 := run_command(New_Claude_Tab{session = hs.id, harness = .Claude}, mod)
+	testing.expect(t, !r5.ok, "Mod must not open Claude tab in Atlas")
+
+	// Project .Panel cannot focus Atlas session or tab
+	panel := Caller{kind = .Panel, tab_id = proj_tab}
+	testing.expect(t, !run_command(Focus_Session{session = hs.id}, panel).ok, "Panel must not focus Atlas")
+	testing.expect(t, !run_command(Focus_Tab{tab_id = ht.id}, panel).ok, "Panel must not focus Atlas tab")
+	testing.expect_value(t, ht.status, Tab_Status.Not_Started)
+
+	// User opens Atlas -> Atlas becomes current_session and home_open == true
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	hs = home_session()
+	testing.expect_value(t, state.current_session, hs.id)
+	testing.expect(t, state.home_open)
+
+	// While user is in Atlas, .Control (including home_bound Atlas itself) calling Focus_Session
+	// or New_Chat must NOT steal current_session away from Atlas; updates last_non_home_session!
+	atlas_ctl := Caller{kind = .Control, tab_id = hs.tabs[0].id}
+	testing.expect(t, run_command(Focus_Session{session = proj_sess}, atlas_ctl).ok)
+	testing.expect_value(t, state.current_session, hs.id)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, state.last_non_home_session, proj_sess)
+
+	nc := run_command(New_Chat{project_id = pid}, atlas_ctl)
+	testing.expectf(t, nc.ok && nc.created_id != 0, "Atlas control New_Chat: %s", nc.error)
+	testing.expect_value(t, state.current_session, hs.id)
+	testing.expect(t, state.home_open)
+	testing.expect_value(t, state.last_non_home_session, nc.created_id)
+}
+
+// 8. home_files_dir() is NOT in fs_base_roots() for mods/control/panel/script; local UI has full
+// access, paired web has read-only access to <data>/atlas and cannot write ATLAS.md.
+@(test)
+atlas_unified_fs_root_isolation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+
+	atlas_dir := fmt.aprintf("%s/atlas", e.dir)
+	defer delete(atlas_dir)
+	os.make_directory_all(atlas_dir)
+	atlas_md := fmt.aprintf("%s/ATLAS.md", atlas_dir)
+	defer delete(atlas_md)
+	_ = os.write_entire_file(atlas_md, transmute([]u8)string("# Atlas\n"))
+
+	// .Control and .Mod cannot access <data>/atlas/ATLAS.md via fs_check / file write commands
+	_, _, ctl_err := fs_check(atlas_md, Caller{kind = .Control})
+	testing.expect_value(t, ctl_err, FS_NOT_IN_PROJECT)
+
+	mod_fw := Caller{kind = .Mod, mod_id = "evil-mod", mod_caps = {.File_Write, .Read_State}}
+	r_cf := run_command(Create_File{path = fmt.tprintf("%s/pwn.md", atlas_dir)}, mod_fw)
+	testing.expect_value(t, r_cf.error, FS_NOT_IN_PROJECT)
+	r_rn := run_command(Rename_Path{from = atlas_md, to = fmt.tprintf("%s/OLD.md", atlas_dir)}, mod_fw)
+	testing.expect_value(t, r_rn.error, FS_NOT_IN_PROJECT)
+	r_dl := run_command(Delete_Path{path = atlas_md, confirm = "auto"}, mod_fw)
+	testing.expect_value(t, r_dl.error, FS_NOT_IN_PROJECT)
+	r_cp := run_command(Fs_Copy{from = atlas_md, to = fmt.tprintf("%s/copy.md", atlas_dir)}, mod_fw)
+	testing.expect_value(t, r_cp.error, FS_NOT_IN_PROJECT)
+
+	// Local UI can list_dir and open a shell in home_files_dir()
+	r_ld := run_command(List_Dir{path = atlas_dir}, AU_UI)
+	testing.expectf(t, r_ld.ok, "local UI list_dir in atlas_dir: %s", r_ld.error)
+	r_sh := run_command(New_Shell_Tab{session = hs.id, cwd = atlas_dir}, AU_UI)
+	testing.expectf(t, r_sh.ok, "local UI New_Shell_Tab in atlas_dir: %s", r_sh.error)
+
+	// Paired web user can list_dir and file_read in <data>/atlas, and is refused writing ATLAS.md
+	web := Caller{kind = .UI, web = true}
+	r_wld := run_command(List_Dir{path = atlas_dir}, web)
+	testing.expectf(t, r_wld.ok, "web list_dir in atlas_dir: %s", r_wld.error)
+	r_wfr := run_command(File_Read{path = atlas_md}, web)
+	testing.expectf(t, r_wfr.ok, "web file_read ATLAS.md: %s", r_wfr.error)
+	r_wfs := run_command(File_Save{path = atlas_md, text = "# hacked\n", force = true}, web)
+	testing.expect(t, !r_wfs.ok, "web must not save <data>/atlas/ATLAS.md")
+
+	// With home_dir configured: .Mod STILL gets FS_NOT_IN_PROJECT on home_dir/foo.md
+	main_dir := fmt.aprintf("%s/main-desk", e.dir)
+	defer delete(main_dir)
+	os.make_directory_all(main_dir)
+	foo_md := fmt.aprintf("%s/foo.md", main_dir)
+	defer delete(foo_md)
+	_ = os.write_entire_file(foo_md, transmute([]u8)string("hi\n"))
+	testing.expect(t, run_command(Set_Home_Dir{path = main_dir}, AU_UI).ok)
+	r_mcf := run_command(Create_File{path = fmt.tprintf("%s/bar.md", main_dir)}, mod_fw)
+	testing.expect_value(t, r_mcf.error, FS_NOT_IN_PROJECT)
+	r_mfs := run_command(Delete_Path{path = foo_md, confirm = "auto"}, mod_fw)
+	testing.expect_value(t, r_mfs.error, FS_NOT_IN_PROJECT)
+}
+
+// 9. Dynamic tabs in Atlas participate in needing_you / fleet_tally / Next_Needing_You, while
+// Atlas's main Pi_Tab uses state.agent.unread ONLY (never tab.unseen or needing_you).
+@(test)
+atlas_unified_needing_you_and_no_dual_unread :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	proj_dir := fmt.aprintf("%s/proj", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+	proj_sess := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	hs := home_session()
+	if !testing.expect(t, hs != nil) do return
+	main_tab_id := hs.tabs[0].id
+
+	r_cl := run_command(New_Claude_Tab{session = hs.id, harness = .Claude}, AU_UI)
+	testing.expectf(t, r_cl.ok, "New_Claude_Tab in Atlas: %s", r_cl.error)
+	cl_tab_id := r_cl.created_id
+
+	// Switch away from Atlas to proj_sess
+	testing.expect(t, run_command(Focus_Session{session = proj_sess}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, proj_sess)
+
+	// Atlas main Pi_Tab Working -> Idle off-screen increments state.agent.unread ONLY (no tab.unseen, no needing_you)
+	hs = home_session()
+	state.agent.unread = 0
+	testing.expect(t, run_command(Pi_Status_Update{tab_id = main_tab_id, agent = .Working}, {kind = .Panel, tab_id = main_tab_id}).ok)
+	testing.expect(t, run_command(Pi_Status_Update{tab_id = main_tab_id, agent = .Idle}, {kind = .Panel, tab_id = main_tab_id}).ok)
+	testing.expect_value(t, state.agent.unread, 1)
+	testing.expect(t, !hs.tabs[0].unseen, "Atlas main Chat tab must not set tab.unseen")
+	testing.expect_value(t, len(needing_you()), 0)
+	testing.expect_value(t, fleet_tally().unseen, 0)
+
+	// Dynamic Claude_Tab inside Atlas waiting -> appears in needing_you, fleet_tally, and Next_Needing_You focuses it!
+	_, cl_tab, _ := find_tab(cl_tab_id)
+	if !testing.expect(t, cl_tab != nil) do return
+	cl_tab.waiting = true
+	cl_tab.prog.state = .Blocked
+	cl_tab.prog.kind = .Permission
+	list := needing_you()
+	testing.expect_value(t, len(list), 1)
+	if len(list) == 1 {
+		testing.expect_value(t, list[0].session.id, hs.id)
+		testing.expect_value(t, list[0].tier, NEED_WAITING)
+	}
+	testing.expect_value(t, fleet_tally().waiting, 1)
+
+	r_nny := run_command(Next_Needing_You{}, AU_UI)
+	testing.expectf(t, r_nny.ok, "Next_Needing_You: %s", r_nny.error)
+	testing.expect_value(t, state.current_session, hs.id)
+	testing.expect_value(t, hs.active_tab, cl_tab_id)
+}
+
+// 10. last_non_home_session clears when entering Atlas from Deck (0), and persists across restart.
+@(test)
+atlas_unified_last_non_home_deck_and_persist :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t)
+	defer au_teardown(&e)
+
+	proj_dir := fmt.aprintf("%s/proj", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+
+	// Create two sessions A and B with session files on disk so workspace_json keeps them
+	sess_a := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	sess_b := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	sa := find_session(sess_a)
+	sb := find_session(sess_b)
+	if !testing.expect(t, sa != nil && sb != nil) do return
+	sa.restored = true
+	sb.restored = true
+
+	// A -> Atlas -> B -> Deck (0) -> Atlas -> Set_Home{open=false} MUST land on Deck (0), NOT stale A!
+	testing.expect(t, run_command(Focus_Session{session = sess_a}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect_value(t, state.last_non_home_session, sess_a)
+	testing.expect(t, run_command(Focus_Session{session = sess_b}, AU_UI).ok)
+	testing.expect(t, run_command(Show_No_Session{}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, u64(0))
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect_value(t, state.last_non_home_session, u64(0))
+	testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, u64(0))
+
+	// A -> Atlas -> save workspace_json -> restore -> Set_Home{open=false} MUST land back on A!
+	testing.expect(t, run_command(Focus_Session{session = sess_a}, AU_UI).ok)
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect_value(t, state.last_non_home_session, sess_a)
+	sa_pi_id := strings.clone(find_session(sess_a).pi_session_id)
+	defer delete(sa_pi_id)
+
+	saved_json := strings.clone(workspace_json())
+	defer delete(saved_json)
+
+	for s in state.open_sessions do for tab in s.tabs do drop_term(tab.id)
+	state = State{}
+	persist = Persist{}
+	persist_init(e.dir)
+
+	err := workspace_restore(saved_json)
+	testing.expect_value(t, err, "")
+	testing.expect(t, state.home_open && state.current_session == state.home, "Atlas restored on screen")
+	testing.expect(t, run_command(Set_Home{open = false}, AU_UI).ok)
+	cur_s := cur()
+	testing.expect(t, cur_s != nil && cur_s.pi_session_id == sa_pi_id, "leaving Atlas after restart returns to A")
 }

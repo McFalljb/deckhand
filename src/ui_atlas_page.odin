@@ -1520,6 +1520,60 @@ atlas_skill_scope_op_clear :: proc(abandon := false) {
 	atlas_page.skill_scope_req.from_picker = false
 }
 
+// Returns true ONLY when `path` is an Atlas-managed file (under memory/, skills/, instructions/,
+// mods/, prompts/, jobs/, or root-level Atlas files, or a path tracked by Atlas views).
+// Unrelated files opened from the Files sidebar (e.g. notes/scratch.md) return false so saving
+// them does not clear an in-progress adopt preview or skill picker.
+atlas_is_managed_path :: proc(path: string) -> bool {
+	if path == "" do return false
+	rp := core.fs_real(path)
+	if rp == "" do rp = path
+	same_path :: proc(a, b: string) -> bool {
+		if a == "" || b == "" do return false
+		if a == b do return true
+		rb := core.fs_real(b)
+		return rb != "" && a == rb
+	}
+	ov := &atlas_page.overview
+	for p in ([]string{ov.user_md, ov.memory_md, ov.forgotten_md, ov.review_prompt_md, ov.curator_report_md}) {
+		if same_path(rp, p) do return true
+	}
+	if ov.mods_dir != "" {
+		if md := core.fs_real(ov.mods_dir); md != "" && core.within(rp, md) do return true
+	}
+	if same_path(rp, atlas_page.instructions.global_path) do return true
+	for h in atlas_page.instructions.harnesses {
+		if same_path(rp, h.override_path) do return true
+		for nf in h.native_files do if same_path(rp, nf.source_path) do return true
+	}
+	for nf in atlas_page.instructions.all_native_files do if same_path(rp, nf.source_path) do return true
+	for sk in atlas_page.skills do if same_path(rp, sk.path) do return true
+	for ns in atlas_page.native_skills do if same_path(rp, ns.source_path) do return true
+
+	managed_subs := [?]string{"memory", "skills", "instructions", "mods", "prompts", "jobs"}
+	roots := [3]string{core.notes_root(), core.home_root, core.home_files_dir()}
+	for r in roots {
+		if r == "" do continue
+		rr := core.fs_real(r)
+		if rr == "" do continue
+		rr_trim := strings.trim_right(rr, "/")
+		for sub in managed_subs {
+			dir := strings.concatenate({rr_trim, "/", sub}, context.temp_allocator)
+			if core.within(rp, dir) do return true
+		}
+		base := filepath.base(rp)
+		is_atlas_root_file := strings.equal_fold(base, "ATLAS.md") || strings.equal_fold(base, "HEARTBEAT.md") ||
+			strings.equal_fold(base, "MEMORY.md") || strings.equal_fold(base, "USER.md") || strings.equal_fold(base, "AGENTS.md")
+		if is_atlas_root_file {
+			parent := strings.trim_right(filepath.dir(rp), "/")
+			if parent == rr_trim do return true
+			atlas_sub := strings.concatenate({rr_trim, "/atlas"}, context.temp_allocator)
+			if parent == atlas_sub do return true
+		}
+	}
+	return false
+}
+
 atlas_after_file_tab_change :: proc() {
 	if !(atlas_page.inst_adopt_load.loading && atlas_page.inst_adopt_op == .Confirm) {
 		if atlas_page.inst_adopt_op == .Preview {
@@ -9673,6 +9727,9 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	// Keyboard handling ONLY when the focused pane shows an Atlas_View_Tab (never on Chat/Shell/Editor/Claude/Browser).
 	av, has_av := atlas_active_view()
 	if !has_av do return false
+
+	// Never eat keyboard/paste events when a non-Atlas widget (e.g. Files sidebar, sidebar filter) has focus.
+	if state.focus_widget != "" && !strings.has_prefix(state.focus_widget, "atlas_") do return false
 
 	if atlas_page.skill_picker.mode != .None && state.focus_widget == "" && e.type == .KEY_DOWN && e.key_code == .ESCAPE {
 		if atlas_skill_picker_interactive() {

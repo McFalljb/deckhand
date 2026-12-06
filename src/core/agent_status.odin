@@ -511,9 +511,10 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		return {ok = true}, changed
 	case Set_Unread:
 		if c.tab_id != 0 {
-			_, tab, _ := find_tab(c.tab_id)
+			s, tab, _ := find_tab(c.tab_id)
 			if tab == nil do return fail("no such tab"), false
 			if !tab_is_terminal(tab^) do return fail("not a terminal tab"), false
+			if is_home_main_tab(s, tab^) do return {ok = true}, false // Atlas's main Chat tab uses state.agent.unread
 			if tab.unseen == c.unread do return {ok = true}, false
 			tab.unseen = c.unread
 			return {ok = true}, true
@@ -526,6 +527,7 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			mark := s.tabs[0].id
 			for t in s.tabs do if t.id == s.active_tab && tab_is_terminal(t) do mark = t.id
 			for &t in s.tabs {
+				if is_home_main_tab(&s, t) do continue
 				want := c.unread ? (t.id == mark || t.unseen) : false
 				if t.unseen != want {
 					t.unseen = want
@@ -598,7 +600,7 @@ status_wants_seen :: proc() -> []u64 {
 status_bridge_report :: proc(s: ^Open_Session, tab: ^Tab, agent: Agent_State) {
 	if agent == .Unknown do return
 	tab.bridge_at = time.now()
-	if s == nil do return
+	if s == nil || is_home_main_tab(s, tab^) do return // Atlas's main Chat tab uses state.agent.unread
 	if agent == .Working do tab.unseen = false
 	else if tab.agent == .Working && agent == .Idle && !status_on_screen(s, tab.id) && !peer_pi_suppress_notify(tab.id) do tab.unseen = true
 }

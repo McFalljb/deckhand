@@ -4,7 +4,7 @@ Deckhand is a desktop app for coding agents: [pi](https://pi.dev),
 [Claude Code](https://code.claude.com) and [Codex](https://github.com/openai/codex). It keeps your
 projects and their sessions in one window:
 the list on the left, the agent's normal terminal screen in the middle, more tabs (shells, files,
-web pages) beside it, a built-in assistant, **Atlas**, in a drawer on the right, and **jobs**:
+web pages) beside it, a built-in assistant, **Atlas**, in its own unified session, and **jobs**:
 prompts that pi runs for you on a schedule.
 
 This guide covers what is in Deckhand today. Developers: the wire protocol and every command are in
@@ -187,7 +187,7 @@ Deckhand finds more than one Claude Code account):
    it says so too (see [pi in Deckhand](#pi-in-deckhand)).
 
 **Skip for now** (or Esc on the first step) closes it for good: jobs stay off, and the Jobs tab
-and Atlas's drawer offer **Set up Deckhand…**. Reopen it any time from Settings › Deckhand
+and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Deckhand
 (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…), or, while no
 main folder is set, Settings › **Folders**. It starts at the coding agents with your current
 folders filled in, and Esc there closes it without changing anything. Enter goes to the next step (Done on the
@@ -953,7 +953,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   **Send to Atlas**. The same two are on the session's right-click menu. The info is a short
   block of `key: value` lines that Atlas can use to look the session up; Deckhand reads only the
   session file's first line (its header) and the file's dates, never the conversation. **Send to
-  Atlas** opens Atlas's drawer and puts the block into Atlas's input without sending it: type
+  Atlas** switches to Atlas's Chat tab and puts the block into Atlas's input without sending it: type
   your question after it and press Enter. While Atlas's pi is starting the block waits for it.
   When it cannot go in (Atlas waits for you, its model selector is opening, or its input does
   not take pasted text), the block is copied to the clipboard instead and the bell says why.
@@ -2075,8 +2075,8 @@ Sessions.
     here, unless it is that pane's only tab. A file Deckhand will not open (a credential, for
     example) is named in a toast.
 
-  A tab whose program has exited takes nothing. Letting go over no pane (the title bar, the
-  drawer) does nothing; **Esc** cancels. A name with a control character (a newline) is never
+  A tab whose program has exited takes nothing. Letting go over no pane (the title bar or
+  sidebar) does nothing; **Esc** cancels. A name with a control character (a newline) is never
   typed anywhere.
 - **To copy files in from Finder**, drop them on the Files tab's list: onto a folder to copy into
   it, onto a file to copy next to it, below the last row to copy to the top of the project. The
@@ -3047,7 +3047,7 @@ Deckhand for you ("open the api project's last session", "which sessions are wai
 when the build session finishes").
 
 - **To switch to or from Atlas**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (clicking its amber pending badge jumps straight to **Inbox**), or press ⌘J (pressing ⌘J again returns to your previous session; you can also jump directly to any view from ⌘K: **Atlas: Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Instructions & Skills**, **Atlas: Mods**, **Atlas: Jobs**, **Atlas: History & Safety**). While Atlas is active, the **Atlas** button is highlighted, project rows clear their active highlight, and the **Files** sidebar shows Atlas's folder. Selecting any project or session in the sidebar switches straight back to it. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
-- **Unified top tab bar & panes**: Atlas uses the same top tab bar and pane engine as project sessions. Its seven permanent pinned tabs (**Chat**, **Inbox**, **Memory**, **Instructions & Skills**, **Mods**, **Jobs**, **History & Safety**) sit compactly on the left with no close buttons (narrow windows shorten **Instructions & Skills** to **Skills** and **History & Safety** to **Safety**, and **Inbox** shows its pending count or pause badge), separated by a subtle vertical divider from any dynamic tabs you open inside Atlas (files, Markdown previews, shells ⌘T, Claude/Codex/Antigravity/Copilot tabs, browsers, apps, or Changes). Press ⌘1–⌘9 to jump to tabs, cycle with ⌃Tab / ⌃⇧Tab or ⇧⌘[ / ⇧⌘], and split panes with ⌘D / ⇧⌘D (you can even place Chat, an Atlas view, and an editor side by side). ⌘W closes the active dynamic tab (prompting if unsaved; ⇧⌘T reopens it), leaves pinned Atlas views intact, and never closes Atlas itself.
+- **Unified top tab bar & panes**: Atlas uses the same top tab bar and pane engine as project sessions. Its seven permanent pinned tabs (**Chat**, **Inbox**, **Memory**, **Instructions & Skills**, **Mods**, **Jobs**, **History & Safety**) sit compactly on the left with no close buttons (narrow windows shorten **Instructions & Skills** to **Skills** and **History & Safety** to **Safety**, and **Inbox** shows its pending count or pause badge), separated by a subtle vertical divider from any dynamic tabs you open inside Atlas (files, Markdown previews, shells ⌘T, Claude/Codex/Antigravity/Copilot tabs, browsers, apps, or Changes). Press ⌘1–⌘9 to jump to tabs, cycle with ⇧⌘[ / ⇧⌘], and split panes with ⌘D / ⇧⌘D (you can even place Chat, an Atlas view, and an editor side by side). ⌘W closes the active dynamic tab (prompting if unsaved; ⇧⌘T reopens it), leaves pinned Atlas views intact, and never closes Atlas itself.
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - **Dedicated Atlas Right Sidebar** (toggled with ⌥⌘B and resized with the same right divider): shows a calm status card (Atlas's running/working status, **Model** picker button, and `Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
 - The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
@@ -3148,7 +3148,7 @@ new session with; when it changes, Atlas uses it from its next start.
 - **ATLAS.md** is added to pi's system prompt for Atlas only. It lives in the atlas folder
   (`<main folder>/atlas/ATLAS.md`) once the main folder is set (Deckhand copies the data dir's
   `atlas/ATLAS.md` there the first time, never over a file, and keeps the old one as a
-  fallback); without a main folder, the data dir's copy is used and the drawer says so in a
+  fallback); without a main folder, the data dir's copy is used and Atlas says so in a
   line with **Set up Deckhand…**. Edit it in Settings › Atlas & jobs, or with the palette's "Atlas: edit prompt". Save, then
   click **Reload** in the [hot-reload bar](#hot-reload) ("Atlas's prompt changed").
 - Your global **APPEND_SYSTEM.md** (pi's folder) is still added for Atlas, before ATLAS.md, as
@@ -3196,7 +3196,7 @@ What it cannot do:
   reloading pi, deleting files) shows the confirmation bar, and by default only you can click
   Confirm.
 - Change your own settings that limit it (its model, its name, notifications, confirmation
-  rules), hide its own drawer, or act on its own session.
+  rules), leave or steal focus from Atlas, or act on its own session.
 - See credentials: it never gets tokens, and Deckhand never shows sign-in files.
 - Know about changes by itself. Deckhand never pushes status updates to Atlas; you see them in
   the bell. Atlas only hears about a session when you asked it to watch it.
@@ -3244,7 +3244,7 @@ group folds.
 Jobs are grouped by **who they belong to**: each of your projects that has jobs (by name), then
 **Atlas**, **Chats** and **Other**. A group's row shows its name and how many jobs it has (a dot
 while one has an unread run). Click its chevron to fold it; click the row to go to the project
-(its sessions in the Sessions tab), to Atlas (the drawer) or to Chats; on Other it folds. Hover it
+(its sessions in the Sessions tab), to Atlas or to Chats; on Other it folds. Hover it
 for **+**: a new job for that group. Folding lasts until Deckhand quits.
 
 A job belongs to:
@@ -3606,7 +3606,7 @@ views this one.
 
 The browser has the window's layout: the left column (Sessions, Files, Jobs), the session's tabs
 and terminals, split panes, the Deck, the palette, the bell, the right column's panels, Atlas's
-drawer, Jobs and the job sheet, the Changes tab, the Files tab, and file tabs (Markdown rendered,
+unified session, Jobs and the job sheet, the Changes tab, the Files tab, and file tabs (Markdown rendered,
 editor tabs with line numbers, syntax colours and editing; ⌘S saves, Ctrl+S off a Mac; images
 as pictures, WebP too, up to 8 MB; an SVG has **Preview**/**Source**). A file changed on disk follows
 when you have not edited it, and asks when you have. In the Files tab the arrows, Home and End move
@@ -3696,7 +3696,7 @@ path into the composer draft (or types it straight into the terminal when using 
 as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its consolidated header button with a live status dot and unread badge on the home screen, or the palette) opens full screen with its
 tabs (**Chat**, **Inbox**, **Skills**, **Mods**, **Memory**, **Safety** on phones; full names on desktop);
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
-phone's own: opening or closing it never opens or closes Atlas's drawer at the Mac. When Atlas isn't
+phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
 Mac or taking the Mac's keyboard. The filter box and its chips (Running,
 Waiting, Pinned) are the phone's own: they never change the Mac's left column, nor another
@@ -4040,7 +4040,7 @@ pi tab), and switches show a checkmark (the columns, Atlas, the appearance and t
 
 A shortcut works the same whether you press it or pick its menu item, and it goes first to
 whatever has the keyboard: ⌘C copies from the text field, the editor or the terminal you are in;
-⌘W in Atlas's drawer hides the drawer. Keys that belong to the terminal (⌘⌫, ⌘←, ⌘→ and the ⌥
+⌘W in Atlas closes the active dynamic tab (and leaves pinned Atlas tabs intact). Keys that belong to the terminal (⌘⌫, ⌘←, ⌘→ and the ⌥
 keys) have no menu item and always reach the terminal. The tables below follow the menus.
 
 **Deckhand**
@@ -4068,7 +4068,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Add project… |  | |
 | Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
 | Open file… | ⌘P | the current project's files (prefix `@` for symbols in the active editor) |
-| Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: hide the drawer |
+| Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
 | Reopen closed tab | ⇧⌘T | the last tab you closed yourself: its ×, ⌘W, its menu, File › Close Tab or the palette (up to 10; [To reopen a tab you closed](#tabs)) |
@@ -4170,7 +4170,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌘←, ⌘→ | Terminal: line start, line end |
 | ⌥←, ⌥→ | Terminal: word back, word forward |
 | ⌘-click, ⇧⌘-click | Terminal: open a web link in the default browser or a local file path in Deckhand (hold ⌘ to see it; ⇧: a browser tab for web links); right-click it for its menu |
-| Esc | goes to the program: in pi, interrupt (also in Atlas's drawer, which stays open) |
+| Esc | goes to the program: in pi, interrupt (also in Atlas's Chat tab, which stays open) |
 
 **Editor**
 
@@ -4217,7 +4217,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | ⌥ while dragging | Files: copy instead of move |
 | Esc | Clear a selection of several, then a cut, else give the keyboard back (while dragging: cancel the move) |
 
-**Atlas's drawer**: ⌃L opens pi's model selector (the Model button).
+**Atlas's Chat tab**: ⌃L opens pi's model selector (the Model button).
 
 ## All palette actions
 
@@ -4266,7 +4266,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Close session |  | close the session on screen (asks) |
 | Reopen closed tab | ⇧⌘T | the last tab you closed (its file, address or conversation; a shell: a new one in its folder) |
 | Show changes |  | the Changes tab of the session's checkout |
-| Ask Atlas… |  | open the drawer with the keyboard in it |
+| Ask Atlas… |  | switch to Atlas's Chat tab with the keyboard in it |
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
 | Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs, Atlas: History & Safety |  | switch to Atlas and open that pinned tab |
@@ -4274,8 +4274,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas Inbox: turn on selected |  | turn on the selected suggestion in Atlas → Inbox (key `A`) |
 | Atlas Inbox: dismiss |  | dismiss and remember the selected suggestion in Atlas → Inbox (key `D`) |
 | Atlas Inbox: not now |  | dismiss the selected suggestion from Atlas → Inbox once without remembering it (key `X` or `Shift+D`) |
-| Toggle Atlas | ⌘J | show or hide the drawer |
-| Dock the agent's drawer |  | pin or unpin the drawer |
+| Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
+| Dock the agent's drawer |  | legacy alias kept for older scripts and saved workspaces |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |
 | Notifications |  | open the bell |
 | Notifications: mark all read |  | |

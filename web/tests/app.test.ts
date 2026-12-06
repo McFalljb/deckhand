@@ -344,3 +344,44 @@ test("tab badge: auto and an unknown mode get the warning colour; Codex's other 
   assert.deepEqual(modeBadge({ claude_tab: { permission_mode: "codex-approves" } }), { label: "approves for you", warn: true });
   assert.equal(modeBadge({ claude_tab: { permission_mode: "codex-read-only" } }), null); // never a safer-sounding Codex badge
 });
+
+import { openDesktopAtlasView } from "../src/app/atlasNav.ts";
+
+test("openDesktopAtlasView: cold start waits for state stream homeSession + tabs:<hid> before focus_tab", async () => {
+  const s = new Store();
+  s.applyFull({ version: 1, state: { sessions: { current_session: 0, home: 0 } } });
+  const sent: object[] = [];
+  const run = (cmd: object) => {
+    sent.push(cmd);
+    return Promise.resolve({ ok: true });
+  };
+
+  // Start opening Instructions & Skills while homeSession is still 0 (cold start)
+  const pending = openDesktopAtlasView(s, run, "skills_rules", 2000);
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ type: "set_home", open: true }], "set_home sent first; focus_tab waits for tabs");
+
+  // State delta arrives later with home session + pinned Atlas view tabs
+  s.applyDelta({
+    version: 2,
+    sections: {
+      sessions: { current_session: 42, home: 42 },
+      "tabs:42": [
+        { id: 100, kind: { pi_tab: {} }, title: "Chat", status: "running", pinned: true },
+        { id: 101, kind: { atlas_view_tab: { view: "inbox" } }, title: "Inbox", status: "running", pinned: true },
+        { id: 103, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", status: "running", pinned: true },
+      ],
+    },
+  });
+
+  const focused = await pending;
+  assert.equal(focused, true, "resolved true once skills_rules tab arrived");
+  assert.deepEqual(sent, [
+    { type: "set_home", open: true },
+    { type: "focus_tab", tab_id: 103 },
+  ]);
+
+  // Further store updates must not re-fire focus_tab (listener cleaned up)
+  s.applyDelta({ version: 3, sections: { sessions: { current_session: 42, home: 42 } } });
+  assert.equal(sent.length, 2, "one-shot listener cleaned up after focus_tab");
+});

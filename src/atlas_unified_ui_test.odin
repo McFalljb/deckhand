@@ -39,6 +39,7 @@ auu_setup :: proc(t: ^testing.T, tag: string) -> (dir: string, proj_dir: string,
 	}
 	menu_close()
 	toast_clear()
+	tabs_scroll = {}
 	atlas_page.has_pending_tab = false
 	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {}}
@@ -366,4 +367,215 @@ atlas_unified_file_open_and_save_refresh :: proc(t: ^testing.T) {
 	testing.expect(t, !editor_dirty(ed), "editor is clean after Save_File")
 	testing.expect(t, atlas_page.overview.loaded && atlas_page.instructions.loaded,
 		"Save_File on an Atlas Editor_Tab triggers atlas_after_file_tab_change()")
+}
+
+@(test)
+atlas_unified_files_focus_not_eaten_by_atlas_page_event :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	dir, _, _ := auu_setup(t, "filesfocus")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	hs := core.home_session()
+	if !testing.expect(t, hs != nil && len(hs.tabs) >= 2, "Atlas initialized") do return
+	// Focus Inbox view tab
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = hs.tabs[1].id}, {kind = .UI}).ok)
+	atlas_page_sync()
+
+	// When Files sidebar holds focus, atlas_page_event must NOT eat Down, Enter, or letter keys
+	state.focus_widget = "files"
+	defer state.focus_widget = ""
+	ev_down := sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
+	ev_enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	ev_char := sapp.Event{type = .CHAR, char_code = 'a'}
+	ev_paste := sapp.Event{type = .CLIPBOARD_PASTED}
+	testing.expect(t, !atlas_page_event(&ev_down), "atlas_page_event must not eat DOWN when files has focus")
+	testing.expect(t, !atlas_page_event(&ev_enter), "atlas_page_event must not eat ENTER when files has focus")
+	testing.expect(t, !atlas_page_event(&ev_char), "atlas_page_event must not eat CHAR when files has focus")
+	testing.expect(t, !atlas_page_event(&ev_paste), "atlas_page_event must not eat PASTE when files has focus")
+}
+
+@(test)
+atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	dir, _, _ := auu_setup(t, "tabscroll")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	hs := core.home_session()
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+
+	// Open 8 dynamic tabs inside Atlas; the 8th dynamic tab (index 14) is active
+	last_tab_id: u64
+	for i in 0 ..< 8 {
+		f := fmt.tprintf("%s/atlas/doc-%d.md", dir, i)
+		_ = os.write_entire_file(f, transmute([]u8)string("# doc\n"))
+		or := core.run_command(core.Open_File{path = f, session = hs.id}, {kind = .UI})
+		testing.expect(t, or.ok, or.error)
+		last_tab_id = or.created_id
+	}
+	testing.expect_value(t, hs.active_tab, last_tab_id)
+
+	// At 1280px and 1000px:
+	// 1) With Chat focused (scrolled left), all 7 pinned tabs render readable non-empty text (never blank 28px boxes).
+	// 2) With the 8th dynamic tab (index 14) focused, tabs_scroll auto-scrolls to keep it visible,
+	//    panes_drag strip drop rect stays clamped inside tabs_scroll's right edge, and mouse wheel scrolls tabs_scroll.x.
+	for win_w in ([]f32{1280, 1000}) {
+		testing.expect(t, core.run_command(core.Focus_Tab{tab_id = hs.tabs[0].id}, {kind = .UI}).ok)
+		cmds_left := ui_layout(win_w, 900)
+		// Every pinned tab (0..6) must have a non-empty text command inside its box
+		for i in u32(0) ..< 7 {
+			tb := clay.GetElementData(clay.ID("tab", i))
+			if !testing.expectf(t, tb.found, "pinned tab %d found at %.0f", i, win_w) do continue
+			has_txt := false
+			for ci in 0 ..< cmds_left.length {
+				c := &cmds_left.internalArray[ci]
+				if c.commandType != .Text do continue
+				tx := c.renderData.text
+				if tx.stringContents.length == 0 do continue
+				cx := c.boundingBox.x + c.boundingBox.width / 2
+				cy := c.boundingBox.y + c.boundingBox.height / 2
+				if cx >= tb.boundingBox.x - 1 && cx <= tb.boundingBox.x + tb.boundingBox.width + 1 &&
+					cy >= tb.boundingBox.y - 1 && cy <= tb.boundingBox.y + tb.boundingBox.height + 1 {
+					has_txt = true
+					break
+				}
+			}
+			testing.expectf(t, has_txt, "pinned tab %d renders readable text at %.0f (w=%.1f)", i, win_w, tb.boundingBox.width)
+		}
+
+		testing.expect(t, core.run_command(core.Focus_Tab{tab_id = last_tab_id}, {kind = .UI}).ok)
+		_ = ui_layout(win_w, 900)
+		sb := clay.GetElementData(clay.ID("tabs_scroll"))
+		if !testing.expectf(t, sb.found && sb.boundingBox.width > 0, "tabs_scroll laid out at %.0f", win_w) do continue
+		scroll_right := sb.boundingBox.x + sb.boundingBox.width
+
+		// Active 8th dynamic tab (index 14) must be scrolled into tabs_scroll's visible bounds
+		act_tb := clay.GetElementData(clay.ID("tab", 14))
+		if testing.expectf(t, act_tb.found, "active tab 14 found at %.0f", win_w) {
+			testing.expectf(t, act_tb.boundingBox.x >= sb.boundingBox.x - 1 && act_tb.boundingBox.x + act_tb.boundingBox.width <= scroll_right + 1,
+				"active tab 14 (%.1f..%.1f) visible inside tabs_scroll (%.1f..%.1f) at %.0f",
+				act_tb.boundingBox.x, act_tb.boundingBox.x + act_tb.boundingBox.width, sb.boundingBox.x, scroll_right, win_w)
+		}
+
+		// panes_drag strip drop rect must stay clamped inside tabs_scroll's right edge
+		inp := tab_drop_input(hs, last_tab_id)
+		if testing.expect(t, len(inp.panes) == 1, "single pane") {
+			st := inp.panes[0].strip
+			testing.expectf(t, st.x + st.z <= scroll_right + 1,
+				"panes_drag strip right (%.1f) <= tabs_scroll right (%.1f) at %.0f", st.x + st.z, scroll_right, win_w)
+		}
+
+		// Mouse wheel over tabs_scroll scrolls tabs_scroll.x smoothly
+		before_x := tabs_scroll.x
+		testing.expectf(t, before_x > 0, "tabs_scroll auto-scrolled to show active 8th dynamic tab at %.0f (x=%.1f)", win_w, before_x)
+		wheel := sapp.Event{
+			type     = .MOUSE_SCROLL,
+			mouse_x  = sb.boundingBox.x + sb.boundingBox.width / 2,
+			mouse_y  = sb.boundingBox.y + sb.boundingBox.height / 2,
+			scroll_y = 2, // positive scroll_y scrolls back left (reduces tabs_scroll.x)
+		}
+		testing.expectf(t, tabs_scroll_event(&wheel), "tabs_scroll_event consumes wheel over tabs_scroll at %.0f", win_w)
+		testing.expectf(t, tabs_scroll.x < before_x, "wheel scrolled tabs_scroll.x from %.1f to %.1f at %.0f", before_x, tabs_scroll.x, win_w)
+	}
+}
+
+@(test)
+atlas_unified_save_unrelated_file_preserves_pickers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	dir, _, _ := auu_setup(t, "scope")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	hs := core.home_session()
+	if !testing.expect(t, hs != nil, "Atlas initialized") do return
+
+	// 1. Unrelated file inside notes/scratch.md
+	notes_dir := fmt.tprintf("%s/atlas/notes", dir)
+	_ = os.make_directory_all(notes_dir)
+	scratch := fmt.tprintf("%s/scratch.md", notes_dir)
+	_ = os.write_entire_file(scratch, transmute([]u8)string("# scratch\n"))
+
+	or1 := core.run_command(core.Open_File{path = scratch, session = hs.id}, {kind = .UI})
+	testing.expect(t, or1.ok, or1.error)
+	ed1 := editor_of(or1.created_id)
+	if !testing.expect(t, ed1 != nil, "scratch editor opened") do return
+
+	atlas_page.skill_picker.mode = .Deckhand_Skill
+	atlas_page.adopt_confirm.active = true
+	atlas_page.overview.loaded = false
+	defer {
+		atlas_skill_picker_clear()
+		atlas_adopt_confirm_clear()
+	}
+
+	ed_insert(ed1, "edit\n", .Typing)
+	sr1 := core.run_command(core.Save_File{tab_id = ed1.tab_id}, {kind = .UI})
+	testing.expect(t, sr1.ok, sr1.error)
+	testing.expect(t, atlas_page.skill_picker.mode == .Deckhand_Skill, "saving unrelated note must not clear skill_picker")
+	testing.expect(t, atlas_page.adopt_confirm.active, "saving unrelated note must not clear adopt_confirm")
+	testing.expect(t, !atlas_page.overview.loaded, "saving unrelated note must not trigger atlas_after_file_tab_change")
+
+	// 2. Managed Atlas file memory/USER.md DOES trigger reload
+	mem_dir := fmt.tprintf("%s/atlas/memory", dir)
+	_ = os.make_directory_all(mem_dir)
+	user_md := fmt.tprintf("%s/USER.md", mem_dir)
+	_ = os.write_entire_file(user_md, transmute([]u8)string("# User\n"))
+
+	or2 := core.run_command(core.Open_File{path = user_md, session = hs.id}, {kind = .UI})
+	testing.expect(t, or2.ok, or2.error)
+	ed2 := editor_of(or2.created_id)
+	if !testing.expect(t, ed2 != nil, "USER.md editor opened") do return
+
+	ed_insert(ed2, "- pref\n", .Typing)
+	sr2 := core.run_command(core.Save_File{tab_id = ed2.tab_id}, {kind = .UI})
+	testing.expect(t, sr2.ok, sr2.error)
+	testing.expect(t, atlas_page.skill_picker.mode == .None, "saving memory/USER.md clears skill_picker")
+	testing.expect(t, atlas_page.overview.loaded, "saving memory/USER.md triggers atlas_after_file_tab_change")
+}
+
+@(test)
+atlas_unified_browser_focus_blurs_on_atlas_open :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	dir, _, proj_sess := auu_setup(t, "brfocus")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	ps := core.find_session(proj_sess)
+	if !testing.expect(t, ps != nil, "project session exists") do return
+	br_id := core.new_id()
+	bt := core.Tab{id = br_id, kind = core.Browser_Tab{url = strings.clone("https://example.com")}, title = strings.clone("Example"), status = .Running, pane = ps.panes[0].id}
+	append(&ps.tabs, bt)
+	core.session_show_tab(ps, br_id)
+	br := new(Browser)
+	br.tab_id = br_id
+	br.focused = true
+	browsers[br_id] = br
+	defer {
+		delete_key(&browsers, br_id)
+		free(br)
+	}
+
+	testing.expect(t, browser_wants_keys(br), "browser has keys while project browser tab is focused")
+	testing.expect(t, core.run_command(core.Set_Home{open = true}, {kind = .UI}).ok)
+	testing.expect(t, !browser_wants_keys(br), "browser loses keys when switching to Atlas")
+	testing.expect(t, !core.tab_on_screen(br_id), "project browser tab is hidden when Atlas is active")
+
+	// Returning from Atlas restores browser keyboard focus
+	testing.expect(t, core.run_command(core.Set_Home{open = false}, {kind = .UI}).ok)
+	testing.expect(t, browser_wants_keys(br), "browser regains keys when leaving Atlas back to project session")
 }

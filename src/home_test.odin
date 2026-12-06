@@ -238,11 +238,11 @@ home_self_protection :: proc(t: ^testing.T) {
 	inbox := core.home_view_tab(.Inbox)
 	testing.expect(t, inbox != nil)
 	if inbox != nil do refused(t, c, fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, inbox.id), "a pinned tab cannot be closed")
-	// Atlas is a multi-tab session: new_shell_tab and focus_tab work on Home
-	r_sh := hc_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, state.home))
-	testing.expect_value(t, core.json_path(r_sh, "result.ok"), "true")
-	r_ft := hc_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab))
-	testing.expect_value(t, core.json_path(r_ft, "result.ok"), "true")
+	// Atlas's own control token cannot act on or focus Atlas's session; the user can
+	refused(t, c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, state.home), core.HOME_CALLER_REFUSED)
+	refused(t, c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab), core.HOME_CALLER_REFUSED)
+	testing.expect(t, core.run_command(core.New_Shell_Tab{session = state.home}, H_UI).ok)
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = tab}, H_UI).ok)
 	// Home may act on other tabs
 	r := hc_cmd(c, fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"echo hi\n"}}`, shell))
 	testing.expect_value(t, core.json_path(r, "result.ok"), "true")

@@ -53,7 +53,7 @@ async function withEnv<T>(env: Record<string, string>, f: () => T | Promise<T>):
 }
 
 /** A fake Deckhand: answers a pi tab's hello after `delay` ms (never, if `silent`) with the panels capability, and every other request ok. */
-async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdCommands?: boolean } = {}) {
+async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdCommands?: boolean; onMessage?: (m: any) => void } = {}) {
 	const dir = mkdtempSync(path.join(TMP_ROOT, "m-"));
 	const sock = path.join(dir, "s");
 	const hellos: string[] = [];
@@ -78,6 +78,7 @@ async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdComman
 					if (!opts.silent) setTimeout(() => reply({ result: { ok: true, data: { tab_id: 4, reconnect_token: `r${hellos.length}`, capabilities: ["pi_tab", "panels", "state", "events"] } } }), opts.delay ?? 0);
 				} else {
 					got.push(m);
+					opts.onMessage?.(m);
 					for (const w of [...waiters]) w();
 					if (m.type !== "result" && !(opts.holdCommands && m.type === "command")) reply({ result: { ok: true } }); // the bridge's answers to our requests (send) are not answered
 				}
@@ -85,8 +86,11 @@ async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdComman
 		});
 	});
 	await new Promise<void>((r) => server.listen(sock, r));
-	const close = () => {
+	const dropConns = () => {
 		for (const c of conns) c.destroy();
+	};
+	const close = () => {
+		dropConns();
 		server.close();
 	};
 	/** The first message so far or to come that `match` accepts; fails after `ms` saying `what`. */
@@ -107,7 +111,12 @@ async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdComman
 	const send = (o: any) => {
 		for (const c of conns) if (!c.destroyed) c.write(JSON.stringify({ v: 1, ...o }) + "\n");
 	};
-	return { sock, hellos, got, waitFor, close, send };
+	/** A request from Deckhand to only the most recently connected bridge socket (as Core routes on reload overlap). */
+	const sendLast = (o: any) => {
+		const last = [...conns].at(-1);
+		if (last && !last.destroyed) last.write(JSON.stringify({ v: 1, ...o }) + "\n");
+	};
+	return { sock, hellos, got, waitFor, close, dropConns, send, sendLast };
 }
 
 /**
@@ -513,6 +522,337 @@ test("reload: bridge pi.reload and manual /reload never throw on invalidated pi 
 		});
 	} finally {
 		dh.close();
+	}
+});
+
+test("bridge: defers initial pi.status and pi.wait_idle, and queues early pi.prompt until after resources_discover and post-discover resource extension; live reconnects still send pi.status immediately", async () => {
+	const events: string[] = [];
+	const dh = await fakeDeckhand({
+		onMessage: (m) => {
+			if (m.type === "pi.session" || m.type === "pi.status") events.push(`deckhand:${m.type}`);
+			if (m.type === "result" && m.id === "p1" && m.result?.ok) events.push("deckhand:p1_ok");
+		},
+	});
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			Object.assign(pi.ctx.sessionManager, { getSessionId: () => "s1", getSessionFile: () => "" });
+			// Answer bridge's 250 ms subagents probe promptly so its 5 s fallback timer does not keep Node open.
+			pi.events.on("subagents:rpc:v1:request", (req: any) => pi.events.emit(`subagents:rpc:v1:reply:${req.requestId}`, { success: false }));
+			let statusReads = 0;
+			pi.ctx.isIdle = () => {
+				statusReads++;
+				if (statusReads === 1) events.push("bridge:status_read");
+				return true;
+			};
+
+			const sentPrompts: { content: unknown; options: unknown }[] = [];
+			let discoveredCommands: { name: string }[] = [];
+			const bridge = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await pi.load("/deckhand/pi/extensions/bridge", (api: any) =>
+				bridge({
+					...api,
+					getCommands: () => discoveredCommands,
+					sendUserMessage: (content: unknown, options: unknown) => {
+						sentPrompts.push({ content, options });
+						events.push("pi:sendUserMessage");
+					},
+				}),
+			);
+			await pi.load("/user/slow-start", (api: any) => {
+				api.on("session_start", async () => {
+					await sleep(40);
+					assert.ok(dh.got.some((m) => m.type === "pi.session"), "pi.session is sent immediately during session_start");
+					assert.equal(
+						dh.got.some((m) => m.type === "pi.status"),
+						false,
+						"pi.status must not be sent during session_start before resources_discover",
+					);
+					dh.send({ id: "w1", type: "pi.wait_idle", timeout_ms: 4000 });
+					dh.send({ id: "p1", type: "pi.prompt", expand: true, text: "/delegate hi" });
+					await sleep(15);
+					assert.equal(
+						dh.got.some((m) => m.type === "result" && m.id === "p1"),
+						false,
+						"early pi.prompt must be queued during session_start, not rejected or answered early",
+					);
+					assert.equal(sentPrompts.length, 0, "early pi.prompt must not reach sendUserMessage before resources_discover");
+					assert.equal(
+						dh.got.some((m) => m.type === "result" && m.id === "w1"),
+						false,
+						"pi.wait_idle must not settle during session_start",
+					);
+					events.push("slow_start:done");
+				});
+			});
+			await pi.load("/deckhand/pi/extensions/agents", (api: any) => {
+				api.on("resources_discover", () => {
+					events.push("agents:resources_discover");
+					assert.equal(
+						events.includes("bridge:status_read"),
+						false,
+						"bridge must not read/send initial pi.status before later resources_discover handlers finish",
+					);
+					return { skillPaths: ["/deckhand/skills"], promptPaths: ["/deckhand/prompts"] };
+				});
+			});
+
+			const r = await pi.start("startup");
+			assert.deepEqual(r, { exitCode: 0, errors: [] });
+			// pi's synchronous extendResources() + _rebuildSystemPrompt() run right after emitResourcesDiscover resolves,
+			// in the same microtask chain before any setTimeout(..., 0) macrotask.
+			discoveredCommands = [{ name: "delegate" }];
+			events.push("pi:extend_resources_done");
+			assert.equal(
+				events.includes("bridge:status_read"),
+				false,
+				"bridge must wait a macrotask so synchronous extendResources() + _rebuildSystemPrompt() finish before pi.status",
+			);
+			assert.equal(sentPrompts.length, 0, "queued pi.prompt must wait until after extendResources() + _rebuildSystemPrompt()");
+			assert.equal(dh.got.some((m) => m.type === "pi.status"), false);
+
+			const st = await dh.waitFor("initial pi.status", (m) => m.type === "pi.status" && m.agent === "idle");
+			assert.equal(st.agent, "idle");
+			const p1 = await dh.waitFor("queued pi.prompt delivered after startup", (m) => m.type === "result" && m.id === "p1");
+			assert.deepEqual(p1.result, { ok: true });
+			assert.deepEqual(sentPrompts, [{ content: "/delegate hi", options: { expandPromptTemplates: true, deliverAs: "followUp" } }]);
+			const w1 = await dh.waitFor("wait_idle settled after startup", (m) => m.type === "result" && m.id === "w1");
+			assert.deepEqual(w1.result, { ok: true });
+
+			const idx = (name: string) => events.indexOf(name);
+			assert.ok(idx("deckhand:pi.session") >= 0 && idx("deckhand:pi.session") < idx("slow_start:done"), `order: ${events.join(" -> ")}`);
+			assert.ok(idx("slow_start:done") < idx("agents:resources_discover"), `order: ${events.join(" -> ")}`);
+			assert.ok(idx("agents:resources_discover") < idx("pi:extend_resources_done"), `order: ${events.join(" -> ")}`);
+			assert.ok(idx("pi:extend_resources_done") < idx("bridge:status_read"), `order: ${events.join(" -> ")}`);
+			assert.ok(idx("bridge:status_read") < idx("pi:sendUserMessage"), `order: ${events.join(" -> ")}`);
+			assert.ok(idx("pi:sendUserMessage") < idx("deckhand:p1_ok"), `order: ${events.join(" -> ")}`);
+
+			// Once startup is ready, subsequent pi.prompt calls are delivered immediately.
+			dh.send({ id: "p2", type: "pi.prompt", text: "hi" });
+			const p2 = await dh.waitFor("answer for pi.prompt after startup", (m) => m.type === "result" && m.id === "p2");
+			assert.deepEqual(p2.result, { ok: true });
+			assert.equal(sentPrompts.length, 2);
+
+			// Live socket reconnect after startup emits pi.status immediately without another resources_discover.
+			const statusBefore = dh.got.filter((m) => m.type === "pi.status").length;
+			dh.dropConns();
+			await dh.waitFor("pi.status after live reconnect", () => dh.got.filter((m) => m.type === "pi.status").length > statusBefore);
+			assert.deepEqual(dh.hellos, ["t", "r1"]);
+		});
+	} finally {
+		dh.close();
+	}
+});
+
+test("bridge: queued early pi.prompt is dropped on socket close, failed on session_shutdown, and delivered across reload overlap", async () => {
+	// 1. Socket closes before resources_discover: queued prompt is dropped and NOT delivered to sendUserMessage later.
+	const dh1 = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh1.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			Object.assign(pi.ctx.sessionManager, { getSessionId: () => "s-drop", getSessionFile: () => "" });
+			const sentPrompts: unknown[] = [];
+			const bridge = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await pi.load("/deckhand/pi/extensions/bridge", (api: any) => bridge({ ...api, sendUserMessage: (c: unknown) => sentPrompts.push(c) }));
+			await pi.fire("session_start", { type: "session_start", reason: "startup" });
+			await dh1.waitFor("pi.session s-drop", (m) => m.type === "pi.session" && m.pi_session_id === "s-drop");
+
+			dh1.send({ id: "p-drop", type: "pi.prompt", text: "orphaned prompt" });
+			await sleep(20);
+			assert.equal(sentPrompts.length, 0);
+
+			dh1.dropConns();
+			await sleep(20);
+			await pi.fire("resources_discover", { type: "resources_discover", cwd: pi.ctx.cwd, reason: "startup" });
+			await sleep(30);
+			assert.equal(sentPrompts.length, 0, "prompt from closed socket must never be delivered after resources_discover");
+			await pi.fire("session_shutdown");
+		});
+	} finally {
+		dh1.close();
+	}
+
+	// 2. session_shutdown before resources_discover: queued prompt receives { ok: false, error: "session shut down" } and is NOT delivered.
+	const dh2 = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh2.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			Object.assign(pi.ctx.sessionManager, { getSessionId: () => "s-shut", getSessionFile: () => "" });
+			const sentPrompts: unknown[] = [];
+			const bridge = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await pi.load("/deckhand/pi/extensions/bridge", (api: any) => bridge({ ...api, sendUserMessage: (c: unknown) => sentPrompts.push(c) }));
+			await pi.fire("session_start", { type: "session_start", reason: "startup" });
+			await dh2.waitFor("pi.session s-shut", (m) => m.type === "pi.session" && m.pi_session_id === "s-shut");
+
+			dh2.send({ id: "p-shut", type: "pi.prompt", text: "interrupted prompt" });
+			await sleep(20);
+			await pi.fire("session_shutdown");
+
+			const res = await dh2.waitFor("shutdown error for queued pi.prompt", (m) => m.type === "result" && m.id === "p-shut");
+			assert.deepEqual(res.result, { ok: false, error: "session shut down" });
+			assert.equal(sentPrompts.length, 0, "prompt must not be delivered when session shuts down before resources_discover");
+		});
+	} finally {
+		dh2.close();
+	}
+
+	// 3. Reload overlap: new runtime connects while old runtime is still open and receives an early pi.prompt before resources_discover.
+	const dh3 = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh3.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const oldSent: unknown[] = [];
+			const oldPi = piRules();
+			live.push(oldPi);
+			Object.assign(oldPi.ctx.sessionManager, { getSessionId: () => "s-old", getSessionFile: () => "" });
+			const bridge1 = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await oldPi.load("/deckhand/pi/extensions/bridge", (api: any) => bridge1({ ...api, sendUserMessage: (c: unknown) => oldSent.push(c) }));
+			assert.deepEqual(await oldPi.start("startup"), { exitCode: 0, errors: [] });
+			await dh3.waitFor("old pi.status", (m) => m.type === "pi.status");
+
+			// New runtime starts BEFORE oldPi shuts down (reload overlap).
+			const newSent: { content: unknown; options: unknown }[] = [];
+			let newCommands: { name: string }[] = [];
+			const newPi = piRules();
+			live.push(newPi);
+			Object.assign(newPi.ctx.sessionManager, { getSessionId: () => "s-new", getSessionFile: () => "" });
+			const bridge2 = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await newPi.load("/deckhand/pi/extensions/bridge", (api: any) =>
+				bridge2({
+					...api,
+					getCommands: () => newCommands,
+					sendUserMessage: (content: unknown, options: unknown) => newSent.push({ content, options }),
+				}),
+			);
+			await newPi.load("/user/slow-reload", (api: any) => {
+				api.on("session_start", async () => {
+					await dh3.waitFor("new pi.session", (m) => m.type === "pi.session" && m.pi_session_id === "s-new");
+					// Core routes pi.prompt to the new bridge socket while oldPi is still connected and newPi is still in session_start.
+					dh3.sendLast({ id: "p-reload", type: "pi.prompt", expand: true, text: "/delegate after-reload" });
+					await sleep(30);
+					assert.equal(oldSent.length, 0);
+					assert.equal(newSent.length, 0, "new runtime must hold early prompt until resources_discover finishes");
+					assert.equal(dh3.got.some((m) => m.type === "result" && m.id === "p-reload"), false);
+				});
+			});
+			await newPi.load("/deckhand/pi/extensions/agents", (api: any) => {
+				api.on("resources_discover", () => ({ skillPaths: ["/deckhand/skills"], promptPaths: ["/deckhand/prompts"] }));
+			});
+
+			assert.deepEqual(await newPi.start("reload"), { exitCode: 0, errors: [] });
+			newCommands = [{ name: "delegate" }];
+			await oldPi.fire("session_shutdown");
+
+			const res = await dh3.waitFor("reload pi.prompt delivered", (m) => m.type === "result" && m.id === "p-reload");
+			assert.deepEqual(res.result, { ok: true });
+			assert.deepEqual(newSent, [{ content: "/delegate after-reload", options: { expandPromptTemplates: true, deliverAs: "followUp" } }]);
+			assert.equal(oldSent.length, 0);
+			assert.deepEqual(dh3.hellos, ["t", "r1"]);
+		});
+	} finally {
+		dh3.close();
+	}
+
+	// 4. Draining multiple queued plain prompts: an invalid leading prompt does not mark a run started,
+	// prompt #1 sends with options === undefined while idle, and prompt #2 sends with { deliverAs: "followUp" }
+	// even though ctx.isIdle() is still true synchronously during drain.
+	const dh4 = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh4.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi = piRules();
+			live.push(pi);
+			Object.assign(pi.ctx.sessionManager, { getSessionId: () => "s-multi", getSessionFile: () => "" });
+			const sentPrompts: { content: unknown; options: unknown }[] = [];
+			const bridge = (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default;
+			await pi.load("/deckhand/pi/extensions/bridge", (api: any) =>
+				bridge({
+					...api,
+					sendUserMessage: (content: unknown, options: unknown) => sentPrompts.push({ content, options }),
+				}),
+			);
+			await pi.fire("session_start", { type: "session_start", reason: "startup" });
+			await dh4.waitFor("pi.session s-multi", (m) => m.type === "pi.session" && m.pi_session_id === "s-multi");
+
+			dh4.send({ id: "p-bad", type: "pi.prompt", text: "   " });
+			dh4.send({ id: "p-one", type: "pi.prompt", text: "first plain prompt" });
+			dh4.send({ id: "p-two", type: "pi.prompt", text: "second plain prompt" });
+			await sleep(20);
+			assert.equal(sentPrompts.length, 0);
+
+			await pi.fire("resources_discover", { type: "resources_discover", cwd: pi.ctx.cwd, reason: "startup" });
+			const rBad = await dh4.waitFor("bad prompt result", (m) => m.type === "result" && m.id === "p-bad");
+			const rOne = await dh4.waitFor("first prompt result", (m) => m.type === "result" && m.id === "p-one");
+			const rTwo = await dh4.waitFor("second prompt result", (m) => m.type === "result" && m.id === "p-two");
+
+			assert.equal(rBad.result.ok, false);
+			assert.deepEqual(rOne.result, { ok: true });
+			assert.deepEqual(rTwo.result, { ok: true });
+			assert.deepEqual(sentPrompts, [
+				{ content: "first plain prompt", options: undefined },
+				{ content: "second plain prompt", options: { deliverAs: "followUp" } },
+			]);
+			await pi.fire("session_shutdown");
+		});
+	} finally {
+		dh4.close();
+	}
+});
+
+test("bridge: agent_start marks startup ready if resources_discover never fired, and session_shutdown cancels a pending startup timer", async () => {
+	const dh = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			// 1. agent_start fallback (e.g., manual user submit or older pi without resources_discover)
+			const pi1 = piRules();
+			live.push(pi1);
+			Object.assign(pi1.ctx.sessionManager, { getSessionId: () => "s-fallback", getSessionFile: () => "" });
+			await pi1.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			await pi1.fire("session_start", { type: "session_start", reason: "startup" });
+			await dh.waitFor("pi.session s-fallback", (m) => m.type === "pi.session" && m.pi_session_id === "s-fallback");
+			await sleep(30);
+			assert.equal(dh.got.some((m) => m.type === "pi.status"), false, "no pi.status before resources_discover or agent_start");
+
+			pi1.ctx.isIdle = () => false;
+			await pi1.fire("agent_start", {});
+			const working = await dh.waitFor("working pi.status after agent_start", (m) => m.type === "pi.status" && m.agent === "working");
+			assert.equal(working.agent, "working");
+			await pi1.fire("session_shutdown");
+
+			// 2. session_shutdown right after resources_discover cancels the pending macrotask timer
+			const statusBeforeShutdown = dh.got.filter((m) => m.type === "pi.status").length;
+			const pi2 = piRules();
+			live.push(pi2);
+			Object.assign(pi2.ctx.sessionManager, { getSessionId: () => "s-shutdown", getSessionFile: () => "" });
+			await pi2.load("/deckhand/pi/extensions/bridge", (await import(`../extensions/bridge/index.ts?${Math.random()}`)).default);
+			await pi2.fire("session_start", { type: "session_start", reason: "startup" });
+			await dh.waitFor("pi.session s-shutdown", (m) => m.type === "pi.session" && m.pi_session_id === "s-shutdown");
+			await pi2.fire("resources_discover", { type: "resources_discover", cwd: pi2.ctx.cwd, reason: "startup" });
+			await pi2.fire("session_shutdown");
+			await sleep(30);
+			assert.equal(
+				dh.got.filter((m) => m.type === "pi.status").length,
+				statusBeforeShutdown,
+				"session_shutdown must cancel pending startup timer so no stale pi.status is sent",
+			);
+		});
+	} finally {
+		dh.close();
+	}
+
+	// 3. If resources_discover finishes before Deckhand answers hello, pi.status is sent as soon as hello completes
+	const slowDh = await fakeDeckhand({ delay: 60 });
+	try {
+		await withEnv({ DECKHAND_SOCKET: slowDh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const { pi } = await runtime([], "startup", { modeWaitMs: 20 });
+			assert.equal(slowDh.got.some((m) => m.type === "pi.status"), false, "hello has not answered yet");
+			const st = await slowDh.waitFor("pi.status once slow hello completes", (m) => m.type === "pi.status" && m.agent === "idle");
+			assert.equal(st.agent, "idle");
+			await pi.fire("session_shutdown");
+		});
+	} finally {
+		slowDh.close();
 	}
 });
 

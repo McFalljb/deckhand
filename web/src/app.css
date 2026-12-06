@@ -1375,3 +1375,326 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
   .atlas-search-input { height: 40px; min-width: 0; }
   .phone-files .files-filter { height: 40px; }
 }
+
+/* ---- phone reading mode (Changes.tsx, Code.tsx, Files.tsx) ---- */
+
+.diff-text.wrapped .dl {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.changes-phone {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ch-phone-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: calc(var(--tap) + 8px);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.ch-phone-nav {
+  flex: none;
+  width: var(--tap);
+  height: var(--tap);
+  font-size: 20px;
+  color: var(--text);
+}
+
+.ch-phone-picker {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ch-phone-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.ch-phone-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ch-phone-caret {
+  flex: none;
+}
+
+.ch-phone-toggle {
+  flex: none;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ch-phone-toggle.on,
+.file-phone-btn.on {
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-elevated));
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ch-phone-commit .ch-commit {
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.ch-phone-commit .ch-commit .field {
+  height: var(--tap);
+  font-size: 16px;
+}
+
+.ch-phone-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ch-phone-main .ch-diff {
+  padding-bottom: 12px;
+}
+
+.ch-phone-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+}
+
+.ch-phone-subpath {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  font-size: 12px;
+}
+
+.ch-phone-subpath .ch-path {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-phone-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.ch-phone-action {
+  min-height: var(--tap);
+  padding: 0 12px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.ch-phone-confirm-msg {
+  flex: 1 1 120px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--error);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-staged-pill {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ch-staged-pill.staged {
+  color: var(--done);
+  border-color: color-mix(in srgb, var(--done) 50%, transparent);
+  background: color-mix(in srgb, var(--done) 14%, transparent);
+}
+
+.ch-staged-pill.partly {
+  color: var(--waiting);
+  border-color: color-mix(in srgb, var(--waiting) 50%, transparent);
+  background: color-mix(in srgb, var(--waiting) 14%, transparent);
+}
+
+.ch-phone-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-phone-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tap);
+}
+
+.ch-phone-sheet-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ch-phone-sheet-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  max-height: min(calc(var(--vvh, 100dvh) * 0.62), 540px);
+  margin: 0 -8px;
+  padding: 0 8px;
+}
+
+.ch-phone-sheet .ch-row {
+  min-height: var(--tap);
+  height: auto;
+  padding: 6px 8px;
+  font-size: 15px;
+}
+
+.ch-phone-sheet .ch-row.current {
+  background: var(--selected);
+}
+
+.code-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--font-mono);
+  color: var(--syn-plain, var(--text));
+  padding: 8px 0 calc(16px + env(safe-area-inset-bottom));
+}
+
+.code-view-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+}
+
+.code-view.wrapped .code-view-lines {
+  min-width: 0;
+  width: 100%;
+}
+
+.code-view-row {
+  display: flex;
+  align-items: flex-start;
+  padding-right: 12px;
+}
+
+.code-view-num {
+  flex: 0 0 auto;
+  min-width: 40px;
+  padding: 0 10px 0 8px;
+  color: var(--line-number);
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+  border-right: 1px solid var(--border);
+  margin-right: 10px;
+}
+
+.code-view-code {
+  flex: 1;
+  min-width: 0;
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.code-view.wrapped .code-view-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.code-view-more {
+  margin: 12px;
+  min-height: var(--tap);
+}
+
+.file-phone-bar {
+  min-height: calc(var(--tap) + 8px);
+  padding: 4px 8px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.file-phone-bar .ch-path {
+  flex: 1 1 100px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.file-phone-btn {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 0 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.file-phone-font {
+  padding: 0 8px;
+  font-weight: 600;
+}
+
+.file-dirty-guard {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+}
+
+@media (max-width: 760px) {
+  body:has(.ch-phone-actions) .toasts {
+    top: calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - 72px - env(safe-area-inset-bottom));
+    bottom: auto;
+  }
+}

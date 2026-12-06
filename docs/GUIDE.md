@@ -3585,6 +3585,20 @@ Waiting, Pinned) are the phone's own: they never change the Mac's left column, n
 browser's. The palette leaves out what would only change the Mac's window: split panes, the
 columns, dim panes, Show changes, Show hidden and the left column's sorts.
 
+**Reading diffs and code on a phone.** Open **Changes** from the session's **+** button (New tab).
+A Changes tab on a phone uses the full height for the diff, with lines wrapped by default (tap
+**Wrap** to switch back to horizontal scrolling). Tap the file picker header (`<file> (N/M) ▾`) to
+open the changed-files bottom sheet (status badge, filename, staged/unstaged state, **Refresh**,
+and **Ask <agent> to review**), tap **‹** / **›** or swipe left and right on the diff (when wrapped,
+or at the horizontal edge when unwrapped) to move between files, and tap **Commit** to toggle the
+commit message bar. A 44 px bottom action bar sits above the home indicator with **Stage** /
+**Unstage**, **Discard** (with confirmation before discarding), and **Open**. Opening a code file on
+a phone shows a read-only syntax-highlighted view by default with wrapped lines, selectable and
+scrollable without raising the keyboard, at 13 px text size by default (**A−** / **A+** or a
+two-finger pinch adjusts it from 10 to 22 px and remembers it in this browser, and **Wrap** toggles
+line wrapping). Tap **Edit** to switch to the editor, and **Done** or **Save** to return to reading
+mode (unsaved edits ask before leaving so changes are never silently discarded).
+
 ### From a terminal (Linux)
 
 A Linux machine has no window, so web access is set from a shell there, which must be an ssh

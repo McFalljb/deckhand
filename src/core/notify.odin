@@ -569,6 +569,60 @@ notice_post :: proc(n: Notice, any_group := false) -> bool {
 	return true
 }
 
+// Builds rich OS notification metadata for a bell entry (session/tab grouping, kind,
+// and an unambiguous open free-text action item id when applicable).
+notice_notify_meta :: proc(n: Notice, front: bool) -> (meta: Notify_Meta, item_title: string) {
+	meta = Notify_Meta {
+		front      = front,
+		session_id = n.session,
+		tab_id     = n.tab_id,
+		job_id     = n.job_id,
+	}
+	switch {
+	case n.job_id != "" || n.kind == .Job_Finished || n.kind == .Job_Needs_You || n.kind == .Job_Failed:
+		meta.kind = "job"
+	case n.kind == .Waiting:
+		meta.kind = "waiting"
+	case n.kind == .Finished:
+		meta.kind = n.session == 0 ? "info" : "finished"
+	case n.kind == .Error:
+		meta.kind = "error"
+	case n.kind == .Exited:
+		meta.kind = "exited"
+	case:
+		meta.kind = "info"
+	}
+	// Inline Notification Center reply is only offered when a local waiting session's tab has
+	// exactly one open action item that accepts free-text replies (unambiguous and validated
+	// via Action_Item_Answer). Never for remote sessions (core refuses User_Here answers).
+	if n.kind == .Waiting && n.session != 0 && n.machine == 0 {
+		tab: ^Tab
+		if n.tab_id != 0 {
+			_, tab, _ = find_tab(n.tab_id)
+		} else if s := find_session(n.session); s != nil {
+			tab = session_pi_tab(s)
+		}
+		if tab != nil {
+			if meta.tab_id == 0 do meta.tab_id = tab.id
+			if tab.status == .Running {
+				open_n := 0
+				sole: ^Action_Item
+				for &it in tab.action_items {
+					if it.status == .Open {
+						open_n += 1
+						sole = &it
+					}
+				}
+				if open_n == 1 && sole != nil && (sole.mode == .Open || sole.allow_free_text) {
+					meta.action_item_id = sole.id
+					item_title = sole.title
+				}
+			}
+		}
+	}
+	return
+}
+
 // The entry's macOS notification and sound (notice_channels). At most one
 // per session (or job) per NOTICE_COALESCE, whatever the kind; of a burst
 // (NOTICE_BURST_SINGLE + 1 or more wanted within NOTICE_BURST) the first
@@ -577,7 +631,7 @@ notice_post :: proc(n: Notice, any_group := false) -> bool {
 // SOUND_FLOOR.
 @(private = "file")
 notify_os :: proc(n: Notice, ch: Notice_Channels) {
-	os := ch.os && platform.notify != nil
+	os := ch.os && platform_notify_ready()
 	sound := ch.sound != .None && sound_reaches_window()
 	if !os && !sound do return
 	ns := &state.notices
@@ -587,12 +641,13 @@ notify_os :: proc(n: Notice, ch: Notice_Channels) {
 	}
 	for r in ns.os_recent do if r.from_mod == n.from_mod && ((n.session != 0 && r.session == n.session) || (n.job_id != "" && r.job_id == n.job_id)) do return
 	append(&ns.os_recent, Os_Recent{session = n.session, job_id = strings.clone(n.job_id), from_mod = n.from_mod, at = n.at})
-	notify := ch.front && platform.notify_front != nil ? platform.notify_front : platform.notify
 	// Mod-posted notices must never consume core burst/sound slots and suppress core "needs you" alerts.
 	if n.from_mod {
 		if os {
 			title := n.place != "" ? fmt.tprintf("%s · %s", n.place, n.title) : n.title
-			notify(title, notice_label(n))
+			meta, _ := notice_notify_meta(n, ch.front)
+			meta.action_item_id = "" // mod notices never bind to pi action items
+			platform_send_notify(title, notice_label(n), meta)
 			ns.os_sent += 1
 		}
 		window_state_changed()
@@ -606,7 +661,9 @@ notify_os :: proc(n: Notice, ch: Notice_Channels) {
 	switch {
 	case ns.burst_n <= NOTICE_BURST_SINGLE:
 		title := n.place != "" ? fmt.tprintf("%s · %s", n.place, n.title) : n.title
-		if os do notify(title, notice_label(n))
+		meta, item_title := notice_notify_meta(n, ch.front)
+		body := item_title != "" ? fmt.tprintf("Waiting for you: %s", item_title) : notice_label(n)
+		if os do platform_send_notify(title, body, meta)
 	case ns.burst_n == NOTICE_BURST_SINGLE + 1:
 		// the rest of the burst in one, in words for what it holds; the bell lists them
 		fin := ns.burst_n - ns.burst_need
@@ -616,7 +673,7 @@ notify_os :: proc(n: Notice, ch: Notice_Channels) {
 		case ns.burst_need == 0: text = fmt.tprintf("%d sessions finished", fin)
 		case: text = fmt.tprintf("%d sessions need you, %d finished", ns.burst_need, fin)
 		}
-		if os do notify("Deckhand", text)
+		if os do platform_send_notify("Deckhand", text, {front = ch.front, kind = "info"})
 	case:
 		return
 	}

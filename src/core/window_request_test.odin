@@ -328,3 +328,46 @@ window_reply_behind_the_cap :: proc(t: ^testing.T) {
 	count, marked := window_clipboard_secret("export X=1")
 	testing.expect(t, marked && count == 41, "the reply came")
 }
+
+// .Notify carries optional rich Notify_Meta round-trip and stays backward-compatible with
+// legacy .Notify frames that omit notify_meta.
+@(test)
+window_notify_meta_round_trip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	state = State{}
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+
+	window_notify("proj · sess", "Waiting for you: Deploy?", front = true, meta = {
+		session_id     = 42,
+		tab_id         = 99,
+		kind           = "waiting",
+		action_item_id = "ai-1",
+	})
+	testing.expect_value(t, fw.last.op, Window_Op.Notify)
+	testing.expect_value(t, fw.last.text, "proj · sess")
+	testing.expect_value(t, fw.last.message, "Waiting for you: Deploy?")
+	testing.expect_value(t, fw.last.count, 1)
+	testing.expect_value(t, fw.last.notify_meta.front, true)
+	testing.expect_value(t, fw.last.notify_meta.session_id, u64(42))
+	testing.expect_value(t, fw.last.notify_meta.tab_id, u64(99))
+	testing.expect_value(t, fw.last.notify_meta.kind, "waiting")
+	testing.expect_value(t, fw.last.notify_meta.action_item_id, "ai-1")
+
+	window_notify("Nightly", "Job needs you", meta = {kind = "job", job_id = "nightly-1"})
+	testing.expect_value(t, fw.last.op, Window_Op.Notify)
+	testing.expect_value(t, fw.last.count, 0)
+	testing.expect_value(t, fw.last.notify_meta.kind, "job")
+	testing.expect_value(t, fw.last.notify_meta.job_id, "nightly-1")
+
+	// Legacy .Notify JSON (no notify_meta field) decodes cleanly with zeroed notify_meta.
+	id, q, err := window_request_parse(`{"v":1,"type":"window.request","id":"","request":{"op":"notify","text":"Legacy","message":"Body","count":1}}`)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, id, "")
+	testing.expect_value(t, q.op, Window_Op.Notify)
+	testing.expect_value(t, q.text, "Legacy")
+	testing.expect_value(t, q.message, "Body")
+	testing.expect_value(t, q.count, 1)
+	testing.expect_value(t, q.notify_meta.session_id, u64(0))
+	testing.expect_value(t, q.notify_meta.kind, "")
+}

@@ -3,6 +3,8 @@
 // attached (Deckhand Core's own banners). Never linked into src/core.
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
+#include <stdint.h>
+#include <string.h>
 
 static id core_activity;
 
@@ -29,23 +31,79 @@ int dh_core_trash(const char *path, char *where, int where_len) {
     }
 }
 
-// A banner from Deckhand Core (no window attached), asking for permission once. 0: not shown (a
-// bare binary has no bundle to post as).
-int dh_core_notify(const char *title, const char *body) {
+// When no GUI window is attached and the user clicks a banner posted by Deckhand Core,
+// bring up Deckhand.app so they land right in their workspace.
+@interface DHCoreNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation DHCoreNoteDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))handler {
+    handler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    NSString *actionId = response.actionIdentifier ?: @"";
+    if (![actionId isEqualToString:UNNotificationDismissActionIdentifier]) {
+        @try {
+            NSTask *task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+            task.arguments = @[@"-b", @"dev.deckhand.app"];
+            task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+            task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+            task.standardError = [NSFileHandle fileHandleWithNullDevice];
+            [task launchAndReturnError:nil];
+        } @catch (NSException *ex) {
+            (void)ex;
+        }
+    }
+    if (completionHandler) completionHandler();
+}
+@end
+
+// A banner from Deckhand Core (no window attached) with thread grouping and metadata,
+// asking for permission once. 0: not shown (a bare binary has no bundle to post as).
+int dh_core_notify_rich(const char *title, const char *body, uint64_t session_id, uint64_t tab_id, const char *kind, const char *job_id) {
     @autoreleasepool {
         if (NSBundle.mainBundle.bundleIdentifier == nil) return 0;
         UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
         static BOOL asked;
+        static DHCoreNoteDelegate *delegate;
         if (!asked) {
             asked = YES;
+            delegate = [DHCoreNoteDelegate new]; // center keeps it weakly
+            center.delegate = delegate;
             [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                                   completionHandler:^(BOOL granted, NSError *error) {}];
         }
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-        content.title = [NSString stringWithUTF8String:title] ?: @"";
-        content.body = [NSString stringWithUTF8String:body] ?: @"";
+        content.title = [NSString stringWithUTF8String:(title ? title : "")] ?: @"";
+        content.body = [NSString stringWithUTF8String:(body ? body : "")] ?: @"";
+        BOOL is_job = (job_id && job_id[0]) || (kind && strcmp(kind, "job") == 0);
+        BOOL is_atlas = (kind && strcmp(kind, "atlas") == 0);
+        if (session_id != 0) {
+            content.threadIdentifier = [NSString stringWithFormat:@"deckhand.session.%llu", (unsigned long long)session_id];
+        } else if (is_job) {
+            content.threadIdentifier = @"deckhand.jobs";
+        } else if (is_atlas) {
+            content.threadIdentifier = @"deckhand.atlas";
+        } else {
+            content.threadIdentifier = @"deckhand.general";
+        }
+        NSMutableDictionary *info = [NSMutableDictionary dictionary];
+        if (session_id != 0) info[@"session_id"] = @(session_id);
+        if (tab_id != 0) info[@"tab_id"] = @(tab_id);
+        if (kind && kind[0]) info[@"kind"] = [NSString stringWithUTF8String:kind] ?: @"";
+        if (job_id && job_id[0]) info[@"job_id"] = [NSString stringWithUTF8String:job_id] ?: @"";
+        if (info.count > 0) content.userInfo = info;
         UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString] content:content trigger:nil];
         [center addNotificationRequest:req withCompletionHandler:nil];
         return 1;
     }
+}
+
+int dh_core_notify(const char *title, const char *body) {
+    return dh_core_notify_rich(title, body, 0, 0, "", "");
 }

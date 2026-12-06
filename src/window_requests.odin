@@ -96,7 +96,10 @@ window_request_run :: proc(q: core.Window_Request) -> (r: core.Window_Reply) {
 		r.ok = job_sheet_holds_quit()
 	case .Notify:
 		// a separate core's (its own platform); count 1: an "always" one, shown also in front
-		if q.count == 1 && core.platform.notify_front != nil do core.platform.notify_front(q.text, q.message)
+		meta := q.notify_meta
+		if q.count == 1 do meta.front = true
+		if core.platform.notify_rich != nil do core.platform.notify_rich(q.text, q.message, meta)
+		else if meta.front && core.platform.notify_front != nil do core.platform.notify_front(q.text, q.message)
 		else if core.platform.notify != nil do core.platform.notify(q.text, q.message)
 	case .Quit:
 		client_core_quit(q.text) // the core ends on purpose, or another window took over: no reconnect (client_core.odin)

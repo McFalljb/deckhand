@@ -877,3 +877,12 @@ jobs_ui_set :: proc(expanded: string, limits: bool) {
 	ju.expanded = strings.clone(expanded)
 	ju.limits_open = limits
 }
+
+// Expands a job's row if that job exists (interactive notification click).
+jobs_expand :: proc(id: string) {
+	if id == "" || job_row_of(id) == nil do return
+	delete(ju.expanded)
+	ju.expanded = strings.clone(id)
+}
+
+jobs_expanded :: proc() -> string {return ju.expanded}

@@ -70,6 +70,9 @@ test_menu_dump :: proc() -> string {return ""}
 platform_reveal :: proc(path: string) {}
 platform_notify :: proc(title, body: string) {}
 platform_notify_front :: proc(title, body: string) {}
+platform_notify_rich :: proc(title, body: string, meta: core.Notify_Meta) {}
+platform_notify_init :: proc() {}
+platform_notify_poll :: proc() -> (Notification_Response, bool) {return {}, false}
 platform_quiet :: proc() {}
 
 platform_activity :: proc(on: bool) {}

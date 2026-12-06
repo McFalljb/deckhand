@@ -110,9 +110,13 @@ init :: proc "c" () {
 		platform_watch_appearance()
 		finder_drag_watch() // a Finder drag hovering the Files tree (files_drops_darwin.odin)
 		autotest_init()
+		if !core.autotest_active do platform_notify_init()
 	}
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
+	if core.autotest_active do core.platform.notify_rich = proc(title, body: string, meta: core.Notify_Meta) {
+		fmt.println(meta.front ? "[autotest] notify (front):" : "[autotest] notify:", title, "-", body)
+	}
 	// test mode keeps its log out of the user's data dir
 	if core.autotest_active && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -230,9 +234,13 @@ init_separate :: proc(note := "") -> bool {
 	platform_watch_appearance()
 	finder_drag_watch() // a Finder drag hovering the Files tree (files_drops_darwin.odin)
 	autotest_init()
+	if !core.autotest_active do platform_notify_init()
 	script_drain = client_drain // the script's commands go over core.sock
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
+	if core.autotest_active do core.platform.notify_rich = proc(title, body: string, meta: core.Notify_Meta) {
+		fmt.println(meta.front ? "[autotest] notify (front):" : "[autotest] notify:", title, "-", body)
+	}
 	if core.autotest_active && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
 		core.home_root = strings.concatenate({cwd, "/build/test-data"})
@@ -316,6 +324,7 @@ platform_app :: proc() -> core.Platform {
 		run_later = platform_run_later,
 		notify = platform_notify,
 		notify_front = platform_notify_front,
+		notify_rich = platform_notify_rich,
 		trash = fs_trash, // editor_platform_*.odin
 		activity = platform_activity,
 		core_timer = platform_core_timer,
@@ -523,6 +532,7 @@ frame :: proc "c" () {
 		autotest_step()
 	} else do core.core_tick() // inbox, the test step, terminals, persistence, jobs, Claude (core_loop.odin)
 	client_after_tick() // what the tick changed, into the window's replica (client.odin)
+	if notification_responses_drain() do app.redraw = true // interactive macOS notifications (notifications.odin)
 	closed_tabs_settle() // the user's closes that went through (closed_tabs.odin)
 	term_views_tick() // hidden tabs' terminal copies detach; a snapshot's history (term_view_stream.odin)
 	peek_tick() // a peek whose tab, session or machine went closes (ui_peek.odin)

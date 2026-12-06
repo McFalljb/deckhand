@@ -3543,25 +3543,27 @@ without Shift goes to the terminal (Ctrl+S in a file tab saves).
 ### On a phone
 
 Below 760 pixels wide the page is the phone's: the left column full width (or the Deck), then a
-session one tab at a time. Under a terminal: a key bar (Esc, Tab, Ctrl and Alt that stay down
-for the next key, the arrows, ^C; 1, 2, 3, y, n and Enter while the agent waits for you). Tap
-the terminal, or **Show keyboard** under it, to type: each key goes straight in, as on a desktop (a
+session one tab at a time. Under a terminal: a key bar (Esc, Tab, ⇧Tab, Ctrl and Alt that stay down
+for the next key, the arrows, ^C, and Paste; 1, 2, 3, y, n and Enter while the agent waits for you).
+Tap the terminal, or **Show keyboard** under it, to type: each key goes straight in, as on a desktop (a
 menu, a sheet or another tab stops the typing until you tap again); the phone's keyboard may learn
 the words typed there, as in any text field. For dictation, autocorrect, a long message, or a
-long-press Paste, the session menu (⋯) has **Type in a text box**: a box under the terminal whose
+long-press Paste (or when the browser denies clipboard access to **Paste**), the session menu (⋯) has **Type in a text box**: a box under the terminal whose
 text goes in once with Enter, then the box closes. To copy part of a terminal, **Select text** in
 the same menu shows its scrollback and screen (the last 5,000 rows, a wrapped line joined) as text:
 touch and hold to select with the phone's own handles, then **Copy** (or **Copy all** with nothing
 selected); **Copy screen text** copies the rows on screen. Drag a terminal up or down to scroll it as the
 mouse wheel would: its scrollback, or inside a full-screen program (less, an agent) what the wheel
-sends there. A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
+sends there; while scrolled back, a floating **↓ Newest** button jumps back to the bottom. Pinch with
+two fingers on a terminal to adjust its text size (saved in this browser, as **Text smaller** / **Text larger**
+in the session menu). A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
 pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
 Subagents and Background), the panels button in the session's bar shows how many and opens them
 in a sheet, kept up to date; folding one there doesn't fold it at the Mac. A long press on a Deck card peeks at that session; on a row of the Files view
 (the folder button) it opens that row's menu as a sheet, where **Insert path** types that file's
 path into the tab as a drop on it does at the Mac (never Enter; a name with a control character
 is refused). **Atlas** (its button on the home screen, or the palette) opens full screen with its
-tabs (**Chat**, **Inbox**, **Instructions & Skills**, **Mods**, **Memory**, **History & Safety**);
+tabs (**Chat**, **Inbox**, **Skills**, **Mods**, **Memory**, **Safety** on phones; full names on desktop);
 its **Chat** tab has the key bar and **Show keyboard** button, typed into like a session. It is the
 phone's own: opening or closing it never opens or closes Atlas's drawer at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the

@@ -205,3 +205,119 @@ export function panelView(p: Panel): { head: string; rows: Panel["rows"] } {
 export function codeMetrics(phone: boolean): { cls: string; lineH: number } {
   return phone ? { cls: "code-edit phone", lineH: 22 } : { cls: "code-edit", lineH: 18 };
 }
+
+// ---- Atlas mobile tabs ----
+// Narrow phone screens use crisp short labels so all 6 tabs fit cleanly in a horizontal strip.
+export type AtlasTabId = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+
+export function atlasTabs(phone: boolean): ReadonlyArray<readonly [AtlasTabId, string]> {
+  return phone
+    ? [
+        ["chat", "Chat"],
+        ["inbox", "Inbox"],
+        ["instructions", "Skills"],
+        ["mods", "Mods"],
+        ["memory", "Memory"],
+        ["history", "Safety"],
+      ]
+    : [
+        ["chat", "Chat"],
+        ["inbox", "Inbox"],
+        ["instructions", "Instructions & Skills"],
+        ["mods", "Mods"],
+        ["memory", "Memory"],
+        ["history", "History & Safety"],
+      ];
+}
+
+// ---- Bell notification routing ----
+// On a phone, job notifications open the phone's Jobs screen directly without changing the Mac's
+// sidebar tab; on desktop, they switch the left column to Jobs and show home.
+export type BellRoute =
+  | { kind: "session"; sessionId: number; tabId?: number }
+  | { kind: "jobs"; screen: "jobs" | "home"; setLeftTab: boolean }
+  | { kind: "none" };
+
+export function bellNotificationRoute(
+  entry: { session_id?: number; tab_id?: number; job_id?: string },
+  hasSession: boolean,
+  phone: boolean,
+): BellRoute {
+  if (entry.session_id && hasSession) {
+    return { kind: "session", sessionId: entry.session_id, tabId: entry.tab_id || undefined };
+  }
+  if (entry.job_id) {
+    return phone
+      ? { kind: "jobs", screen: "jobs", setLeftTab: false }
+      : { kind: "jobs", screen: "home", setLeftTab: true };
+  }
+  return { kind: "none" };
+}
+
+// ---- phone terminal scroll-back ("↓ Newest") ----
+export interface ScrollBackState {
+  scrolledUp: boolean;
+  newOutput: number;
+}
+
+export const AT_BOTTOM: ScrollBackState = { scrolledUp: false, newOutput: 0 };
+
+export function nextScrollBackState(
+  prev: ScrollBackState,
+  ev: { kind: "scroll"; baseY: number; viewportY: number; alternate: boolean } | { kind: "output"; lines?: number } | { kind: "reset" },
+): ScrollBackState {
+  if (ev.kind === "reset") return prev.scrolledUp || prev.newOutput ? AT_BOTTOM : prev;
+  if (ev.kind === "output") {
+    if (!prev.scrolledUp) return prev;
+    return { scrolledUp: true, newOutput: prev.newOutput + Math.max(1, ev.lines ?? 1) };
+  }
+  const scrolledUp = !ev.alternate && ev.baseY > ev.viewportY;
+  if (!scrolledUp) return prev.scrolledUp || prev.newOutput ? AT_BOTTOM : prev;
+  return prev.scrolledUp ? prev : { scrolledUp: true, newOutput: 0 };
+}
+
+export function newestButtonLabel(state: ScrollBackState): string {
+  if (state.newOutput <= 0) return "↓ Newest";
+  return `↓ Newest · ${state.newOutput > 99 ? "99+" : state.newOutput}`;
+}
+
+// ---- phone key bar: Shift+Tab & Paste ----
+export const SHIFT_TAB = "\x1b[Z";
+
+export type PasteResult =
+  | { kind: "pasted"; text: string }
+  | { kind: "empty"; message: string }
+  | { kind: "fallback"; openCompose: boolean; message: string };
+
+export async function readClipboardForPaste(opts: {
+  readText?: (() => Promise<string>) | null;
+  secureContext: boolean;
+  attached: boolean;
+  canCompose: boolean;
+}): Promise<PasteResult> {
+  if (!opts.attached) {
+    return { kind: "empty", message: "Terminal is not connected." };
+  }
+  if (!opts.secureContext || !opts.readText) {
+    return {
+      kind: "fallback",
+      openCompose: opts.canCompose,
+      message: opts.canCompose
+        ? "Clipboard access isn't available here — paste into the text box below."
+        : "Clipboard access isn't available here — tap the terminal and use your phone's Paste.",
+    };
+  }
+  try {
+    const text = await opts.readText();
+    if (!text) return { kind: "empty", message: "Clipboard is empty." };
+    return { kind: "pasted", text };
+  } catch {
+    return {
+      kind: "fallback",
+      openCompose: opts.canCompose,
+      message: opts.canCompose
+        ? "Clipboard paste was blocked — paste into the text box below."
+        : "Clipboard paste was blocked — tap the terminal and use your phone's Paste.",
+    };
+  }
+}

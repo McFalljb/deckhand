@@ -243,17 +243,27 @@ interface FakeTermRecord {
   keyboardCalls: Array<{ on: boolean; viaField: boolean }>;
   showKeyboardCalls: number;
   activeElementAtShowKeyboard: Array<FakeElement | null>;
+  scrollToBottomCalls: number;
+  pinchCalls: boolean[];
+  emitScroll: (s: { baseY: number; viewportY: number; alternate: boolean } | null) => void;
+  emitOutput: (lines: number) => void;
 }
 
 const termRecords: FakeTermRecord[] = [];
 
 function createFakeTerm(): TermView {
+  let scrollStateFn: ((s: { baseY: number; viewportY: number; alternate: boolean } | null) => void) | null = null;
+  let outputFn: ((lines: number) => void) | null = null;
   const rec: FakeTermRecord = {
     host: null,
     field: null,
     keyboardCalls: [],
     showKeyboardCalls: 0,
     activeElementAtShowKeyboard: [],
+    scrollToBottomCalls: 0,
+    pinchCalls: [],
+    emitScroll: (s) => scrollStateFn?.(s),
+    emitOutput: (lines) => outputFn?.(lines),
   };
   termRecords.push(rec);
 
@@ -287,7 +297,10 @@ function createFakeTerm(): TermView {
       done?.();
     },
     fit: () => ({ cols: 80, rows: 24, cellW: 8, cellH: 16 }),
-    scrollToBottom() {},
+    scrollToBottom() {
+      rec.scrollToBottomCalls++;
+      scrollStateFn?.({ baseY: 100, viewportY: 100, alternate: false });
+    },
     focus() {
       fallbackTextarea?.focus();
     },
@@ -319,6 +332,9 @@ function createFakeTerm(): TermView {
     },
     setScrollReports() {},
     stopScroll() {},
+    setPinch(on) {
+      rec.pinchCalls.push(on);
+    },
     screenText: () => "",
     allText: () => "",
     paste() {},
@@ -333,6 +349,13 @@ function createFakeTerm(): TermView {
     resetField() {
       if (fieldOn) rec.field?.resetField();
     },
+    onScrollState(fn) {
+      scrollStateFn = fn;
+    },
+    onOutput(fn) {
+      outputFn = fn;
+    },
+    onPinch() {},
     onLink() {},
     dispose() {
       rec.field?.dispose();
@@ -711,5 +734,54 @@ test("phone Atlas shows Start Atlas when not started and Restart bar when exited
       "exited Atlas on phone offers Restart",
     );
     assert.ok(atlasPage.find((el) => el.hasClass("show-kb")), "exited Atlas still uses PhoneTerminal");
+  });
+});
+
+test("phone Atlas renders crisp short mobile tab labels, Take Back notice, Shift+Tab/Paste keys, and floating Newest button", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app } = makeApp({ atlasOpen: true, homeStatus: "running" });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneHome, {})), root as unknown as Element);
+    await flush();
+
+    const atlasPage = root.find((el) => el.hasClass("atlas-page") && el.hasClass("phone"));
+    assert.ok(atlasPage);
+
+    const tabs = atlasPage
+      .findAll((el) => el.localName === "button" && el.getAttribute("role") === "tab")
+      .map((el) => el.textContent);
+    assert.deepEqual(tabs, ["Chat", "Inbox", "Skills", "Mods", "Memory", "Safety"]);
+
+    const keybar = atlasPage.find((el) => el.hasClass("keybar"));
+    assert.ok(keybar);
+    const keyLabels = keybar.findAll((el) => el.localName === "button").map((el) => el.textContent);
+    assert.ok(keyLabels.includes("⇧Tab"), "key bar includes Shift+Tab");
+    assert.ok(keyLabels.includes("Paste"), "key bar includes Paste");
+
+    // Floating "↓ Newest" appears when scrolled up, counts new output, and jumps to bottom on tap.
+    assert.equal(atlasPage.find((el) => el.hasClass("term-newest")), null, "hidden at bottom");
+    const rec = termRecords[0];
+    rec.emitScroll({ baseY: 120, viewportY: 80, alternate: false });
+    await flush();
+    let newest = atlasPage.find((el) => el.hasClass("term-newest"));
+    assert.ok(newest, "floating Newest button shown when scrolled up");
+    assert.equal(newest.textContent, "↓ Newest");
+
+    rec.emitOutput(4);
+    await flush();
+    newest = atlasPage.find((el) => el.hasClass("term-newest"));
+    assert.ok(newest);
+    assert.equal(newest.textContent, "↓ Newest · 4");
+
+    newest.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(rec.scrollToBottomCalls, 1, "tapping Newest calls scrollToBottom()");
+    assert.equal(atlasPage.find((el) => el.hasClass("term-newest")), null, "hides once back at bottom");
+
+    // Inbox on phone clearly mentions Take Back on your Mac.
+    const inboxBtn = atlasPage.find((el) => el.localName === "button" && el.getAttribute("role") === "tab" && el.textContent.startsWith("Inbox"));
+    assert.ok(inboxBtn);
+    inboxBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.match(atlasPage.textContent, /Take Back/, "phone Atlas Inbox notice mentions Take Back on Mac");
   });
 });

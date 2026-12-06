@@ -46,6 +46,8 @@ export interface TermView {
   setScrollReports(on: boolean): void;
   // a touch scroll's coast ends now
   stopScroll(): void;
+  // two-finger pinch to resize terminal text (phones)
+  setPinch(on: boolean): void;
   // the rows on screen as text (Copy, where selecting is awkward)
   screenText(): string;
   // the scrollback and the screen as text, at most the last `max` rows (termtext.ts): Select text
@@ -67,6 +69,9 @@ export interface TermView {
   onDisarm(fn: () => void): void;
   // the key bar is about to send a key: the phone field's composition ends, the field empties
   resetField(): void;
+  onScrollState(fn: (s: { baseY: number; viewportY: number; alternate: boolean } | null) => void): void;
+  onOutput(fn: (lines: number) => void): void;
+  onPinch(fn: (px: number) => void): void;
   onLink(fn: (url: string) => void): void;
   dispose(): void;
 }
@@ -116,7 +121,29 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
   const touchWheel = new WheelWindow(); // a touch scroll's wheel events being handled: output to scrollFn
   let touch: TouchScrolling | null = null;
   let linkFn: ((url: string) => void) | null = null;
+  let disposed = false;
+  let lastScroll: { baseY: number; viewportY: number; alternate: boolean } | null = null;
+  let scrollStateFn: ((s: { baseY: number; viewportY: number; alternate: boolean } | null) => void) | null = null;
+  let outputFn: ((lines: number) => void) | null = null;
+  let pinchEnabled = false;
+  let pinchFn: ((px: number) => void) | null = null;
   const subs: IDisposable[] = [];
+
+  const isScrolledUp = () => {
+    const b = term.buffer.active;
+    return b.type !== "alternate" && b.baseY > b.viewportY;
+  };
+  const syncScroll = () => {
+    if (disposed) return;
+    const b = term.buffer.active;
+    const alt = b.type === "alternate";
+    const scrolledUp = !alt && b.baseY > b.viewportY;
+    const prevUp = lastScroll ? !lastScroll.alternate && lastScroll.baseY > lastScroll.viewportY : false;
+    if (!scrolledUp && !prevUp) return;
+    if (lastScroll && lastScroll.baseY === b.baseY && lastScroll.viewportY === b.viewportY && lastScroll.alternate === alt) return;
+    lastScroll = { baseY: b.baseY, viewportY: b.viewportY, alternate: alt };
+    scrollStateFn?.(lastScroll);
+  };
 
   // ---- never answer: the core does ----
   const swallow = () => true;
@@ -151,6 +178,9 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       for (let i = 0; i < d.length; i++) b[i] = d.charCodeAt(i) & 0xff;
       (touchWheel.active ? scrollFn : plainOut ? plainFn : inputFn)?.(b);
     }),
+    term.onScroll(() => syncScroll()),
+    term.onWriteParsed(() => syncScroll()),
+    term.buffer.onBufferChange(() => syncScroll()),
   );
 
   // plain URLs in the output: a tap shows the address first (no web-links addon)
@@ -187,6 +217,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     if (r0 === "scrollback") {
       const before = term.buffer.active.viewportY;
       term.scrollLines(lines);
+      syncScroll();
       return term.buffer.active.viewportY !== before;
     }
     const el = term.element;
@@ -231,6 +262,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     vvH = h;
     if (!field?.focused()) return;
     term.scrollToBottom();
+    syncScroll();
     field.place();
   };
   const pastePlain = (text: string) => {
@@ -276,16 +308,39 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       host = el;
       term.open(el);
       if (term.textarea && term.options.disableStdin) term.textarea.inputMode = "none";
-      if (term.element && !touch) touch = installTouchScroll(term.element, { cellH, scroll: touchLines, coasts: () => routeCoasts(route()) });
+      if (term.element && !touch)
+        touch = installTouchScroll(term.element, {
+          cellH,
+          scroll: touchLines,
+          coasts: () => routeCoasts(route()),
+          pinch: {
+            enabled: () => pinchEnabled,
+            fontSize: () => term.options.fontSize ?? opts.fontSize,
+            setFontSize: (px) => pinchFn?.(px),
+          },
+        });
     },
     reset() {
       term.reset();
+      lastScroll = null;
+      scrollStateFn?.(null);
     },
     resize(cols, rows) {
       if (cols >= 2 && rows >= 2 && (cols !== term.cols || rows !== term.rows)) term.resize(cols, rows);
     },
     write(data, done) {
-      term.write(data, done);
+      let nl = 0;
+      if (data.length > 0 && isScrolledUp()) {
+        for (let i = 0; i < data.length; i++) if (data[i] === 10) nl++;
+        if (nl === 0) nl = 1;
+      }
+      term.write(data, () => {
+        if (!disposed) {
+          syncScroll();
+          if (nl > 0 && isScrolledUp()) outputFn?.(nl);
+        }
+        done?.();
+      });
     },
     fit() {
       const d = fit.proposeDimensions();
@@ -298,6 +353,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     },
     scrollToBottom() {
       term.scrollToBottom();
+      syncScroll();
     },
     focus() {
       term.focus();
@@ -336,6 +392,9 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     },
     stopScroll() {
       touch?.stop();
+    },
+    setPinch(on) {
+      pinchEnabled = on;
     },
     setScrollReports(on) {
       if (!on) touch?.stop();
@@ -394,10 +453,20 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     resetField() {
       field?.resetField();
     },
+    onScrollState(fn) {
+      scrollStateFn = fn;
+    },
+    onOutput(fn) {
+      outputFn = fn;
+    },
+    onPinch(fn) {
+      pinchFn = fn;
+    },
     onLink(fn) {
       linkFn = fn;
     },
     dispose() {
+      disposed = true;
       touch?.dispose();
       fieldOn = false;
       host?.removeEventListener("focusin", redirect, true);

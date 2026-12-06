@@ -21,7 +21,20 @@ import { AtlasPage, AtlasSidebarButton } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge } from "./harness.ts";
-import { atlasShown, composeSend, drawerShown, PanelFolds, panelView, phoneSessionItems, sessionPanels } from "./phone.ts";
+import {
+  AT_BOTTOM,
+  atlasShown,
+  composeSend,
+  drawerShown,
+  newestButtonLabel,
+  PanelFolds,
+  panelView,
+  phoneSessionItems,
+  readClipboardForPaste,
+  sessionPanels,
+  SHIFT_TAB,
+  type ScrollBackState,
+} from "./phone.ts";
 
 const enc = new TextEncoder();
 const SELECT_ROWS = 5000; // Select text: the last rows of the scrollback and the screen
@@ -176,6 +189,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
   const app = useApp();
   const { tab, term } = props;
   const [mods, setMods] = useState({ ctrl: false, alt: false });
+  const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
   const modsRef = useRef(mods);
   modsRef.current = mods;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -218,6 +232,33 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
       window.setTimeout(() => input(enc.encode("\r")), 30); // Enter after the paste, apart
     } else input(enc.encode("\r"));
   };
+  const paste = async () => {
+    const canCompose = !!props.setCompose;
+    const hasClipboard = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
+    const secure = typeof window !== "undefined" && !!window.isSecureContext;
+    const attached = !!term.current?.stream.attached;
+    if (attached && canCompose && (!secure || !hasClipboard)) {
+      // synchronously inside the tap gesture so iOS raises the keyboard for the compose box
+      term.current?.view.showKeyboard();
+      props.setCompose?.(true);
+    }
+    const res = await readClipboardForPaste({
+      readText: hasClipboard ? () => navigator.clipboard.readText() : null,
+      secureContext: secure,
+      attached,
+      canCompose,
+    });
+    if (res.kind === "pasted") {
+      setMods({ ctrl: false, alt: false });
+      term.current?.view.resetField();
+      term.current?.view.paste(res.text);
+      return;
+    }
+    if (res.kind === "fallback" && res.openCompose) {
+      props.setCompose?.(true);
+    }
+    app.toast(res.message);
+  };
   const K = (label: string, fn: () => void, cls = "", aria?: string) => (
     <button type="button" class={"key " + cls} aria-label={aria ?? label} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
       {label}
@@ -236,8 +277,23 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
           armed={() => modsRef.current.ctrl || modsRef.current.alt}
           disarm={() => (modsRef.current.ctrl || modsRef.current.alt) && setMods({ ctrl: false, alt: false })}
           onInput={withMods}
+          onScrollBack={setScrollBack}
           handleRef={(h) => (term.current = h)}
         />
+        {scrollBack.scrolledUp ? (
+          <button
+            type="button"
+            class={"term-newest" + (tab.status === "exited" ? " above-exited" : "") + (scrollBack.newOutput > 0 ? " has-new" : "")}
+            aria-label="Jump to newest output"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              term.current?.view.stopScroll();
+              term.current?.view.scrollToBottom();
+            }}
+          >
+            {newestButtonLabel(scrollBack)}
+          </button>
+        ) : null}
         {tab.status === "not_started" ? <div class="pane-note over">Starting…</div> : null}
         {tab.status === "exited" ? <ExitedBar tab={tab} /> : null}
       </div>
@@ -252,6 +308,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
           <>
             {K("Esc", () => key("\x1b"))}
             {K("Tab", () => key("\t"))}
+            {K("⇧Tab", () => (setMods({ ctrl: false, alt: false }), input(enc.encode(SHIFT_TAB))), "", "Shift Tab")}
             {K("Ctrl", () => setMods((m) => ({ ...m, ctrl: !m.ctrl })), mods.ctrl ? "on" : "")}
             {K("Alt", () => setMods((m) => ({ ...m, alt: !m.alt })), mods.alt ? "on" : "")}
             {K("←", () => arrow("D"), "", "Left")}
@@ -259,6 +316,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
             {K("↑", () => arrow("A"), "", "Up")}
             {K("→", () => arrow("C"), "", "Right")}
             {K("^C", () => input(new Uint8Array([3])), "", "Control C")}
+            {K("Paste", () => void paste(), "", "Paste from clipboard")}
           </>
         )}
       </div>
@@ -332,8 +390,8 @@ function PhoneStrip({ s, active }: { s: OpenSession; active: number }) {
             </button>
           );
         })}
-        <button type="button" class="icon-btn small strip-add" aria-label="New tab" onClick={(e) => menuAt(app, e as unknown as MouseEvent, newTabItems(app, s))}>
-          <Icon name="plus" size={14} />
+        <button type="button" class="icon-btn strip-add" aria-label="New tab" onClick={(e) => menuAt(app, e as unknown as MouseEvent, newTabItems(app, s))}>
+          <Icon name="plus" size={16} />
         </button>
       </div>
     </div>

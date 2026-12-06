@@ -382,7 +382,7 @@ export function ModPromptModal() {
 
   return (
     <div class="scrim" onMouseDown={() => reply(false)}>
-      <div class="palette" role="dialog" aria-label={prompt.prompt} onMouseDown={(e) => e.stopPropagation()}>
+      <div class={"palette" + (app.phone ? " phone" : "")} role="dialog" aria-label={prompt.prompt} onMouseDown={(e) => e.stopPropagation()}>
         <div class="pal-field">
           <span class="pal-label">[mod:{prompt.mod_id}] {prompt.prompt}</span>
         </div>

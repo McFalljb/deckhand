@@ -583,7 +583,19 @@ comments_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Res
 		}
 		text := strings.trim_space(c.text)
 		if text == "" do return refuse(crop, "the comment is empty")
-		if len(s.comments) >= COMMENTS_MAX do return refuse(crop, fmt.tprintf("too many comments waiting for this session's pi (max %d): send or clear them first", COMMENTS_MAX))
+		if comments_open_count(s) >= COMMENTS_MAX do return refuse(crop, fmt.tprintf("too many comments waiting for this session's pi (max %d): send or clear them first", COMMENTS_MAX))
+		// Keep total stored comments bounded at COMMENTS_MAX by evicting the oldest resolved one.
+		for len(s.comments) >= COMMENTS_MAX {
+			evicted := false
+			for x, i in s.comments {
+				if x.resolved {
+					comment_remove(s, i)
+					evicted = true
+					break
+				}
+			}
+			if !evicted do break
+		}
 		file := cut_utf8(strings.trim_space(one_line(c.file, context.temp_allocator)), COMMENT_WHAT_MAX)
 		line := max(c.line, 0)
 		end_line := line > 0 ? max(c.end_line, line) : 0

@@ -168,6 +168,7 @@ Changes_Stage.tab_id
 Changes_Stage_Hunk.patch
 Changes_Stage_Hunk.path
 Changes_Stage_Hunk.reverse
+Changes_Stage_Hunk.status
 Changes_Stage_Hunk.tab_id
 Changes_Unstage.path
 Changes_Unstage.status

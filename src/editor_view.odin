@@ -68,7 +68,6 @@ metrics :: proc(e: ^Editor, x, y, w, h: f32) -> (m: Layout_Metrics) {
 
 // Row starts (byte offsets into text) of a line when soft-wrapped at cols:
 // at the last space before the edge, else at the edge. {0} without wrap.
-@(private = "file")
 row_breaks :: proc(e: ^Editor, text: string, cols: int, out: ^[dynamic]int) {
 	clear(out)
 	append(out, 0)

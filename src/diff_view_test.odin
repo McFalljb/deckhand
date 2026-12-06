@@ -202,43 +202,51 @@ diff_hunk_stage_and_unstage_roundtrip :: proc(t: ^testing.T) {
 	}
 	_ = os.write_entire_file(fpath, transmute([]u8)strings.to_string(b_mod))
 
-	diff_text, derr := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
+	diff_text, diff_hdr, derr := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
 	testing.expect_value(t, derr, "")
+	testing.expect(t, strings.contains(diff_hdr, "--- a/demo.txt"), diff_hdr)
 	doc := diff_parse(diff_text, "demo.txt", -1, a)
 	defer diff_doc_destroy(&doc)
 	if !testing.expect_value(t, len(doc.hunks), 2) do return
+	testing.expect(t, doc.hunks[0].complete && doc.hunks[1].complete, "full hunks are marked complete")
 
 	// Stage ONLY hunk 0
 	hk0 := doc.hunks[0]
-	patch0 := diff_build_hunk_patch("demo.txt", "", doc.raw[hk0.raw_start:hk0.raw_end], a)
+	patch0 := diff_build_hunk_patch("demo.txt", "", doc.raw[hk0.raw_start:hk0.raw_end], diff_hdr, a)
 	defer delete(patch0, a)
 	testing.expect(t, core.changes_patch_path_ok(patch0, "demo.txt", ""), "patch0 is structurally valid")
 	err := core.changes_stage_hunk(repo, patch0, reverse = false)
 	testing.expect_value(t, err, "")
 
 	// Index now has hunk 0 staged, worktree still has hunk 1 unstaged
-	staged_diff, s_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = true)
+	staged_diff, staged_hdr, s_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = true)
 	testing.expect_value(t, s_err, "")
 	testing.expect(t, strings.contains(staged_diff, "+--- heading"), staged_diff)
 	testing.expect(t, !strings.contains(staged_diff, "+line 19 edited"), staged_diff)
 
-	unstaged_diff, u_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
+	unstaged_diff, _, u_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
 	testing.expect_value(t, u_err, "")
 	testing.expect(t, !strings.contains(unstaged_diff, "+--- heading"), unstaged_diff)
 	testing.expect(t, strings.contains(unstaged_diff, "+line 19 edited"), unstaged_diff)
+
+	// Web combined mode on a partly-staged file returns BOTH hunks (worktree vs HEAD)
+	combined_diff, _, c_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false, combined = true)
+	testing.expect_value(t, c_err, "")
+	testing.expect(t, strings.contains(combined_diff, "+--- heading"), combined_diff)
+	testing.expect(t, strings.contains(combined_diff, "+line 19 edited"), combined_diff)
 
 	// Unstage hunk 0 back out of the index (reverse = true)
 	doc_staged := diff_parse(staged_diff, "demo.txt", -1, a)
 	defer diff_doc_destroy(&doc_staged)
 	if !testing.expect_value(t, len(doc_staged.hunks), 1) do return
 	hk_rev := doc_staged.hunks[0]
-	patch_rev := diff_build_hunk_patch("demo.txt", "", doc_staged.raw[hk_rev.raw_start:hk_rev.raw_end], a)
+	patch_rev := diff_build_hunk_patch("demo.txt", "", doc_staged.raw[hk_rev.raw_start:hk_rev.raw_end], staged_hdr, a)
 	defer delete(patch_rev, a)
 	err = core.changes_stage_hunk(repo, patch_rev, reverse = true)
 	testing.expect_value(t, err, "")
 
 	// Nothing staged now
-	staged_after, _ := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = true)
+	staged_after, _, _ := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = true)
 	testing.expect_value(t, staged_after, "")
 
 	// Path-traversal and multi-file injection patches are refused cleanly
@@ -303,4 +311,206 @@ diff_syntax_highlight_bounded :: proc(t: ^testing.T) {
 		toks, ok := syntax_highlight_string(lang, string(big), DIFF_SYNTAX_BUDGET, a)
 		testing.expect(t, !ok && toks == nil, "oversized string skipped")
 	}
+}
+
+// P1-1 regression: authentic git headers prevent empty-file deletion, empty-file add failures,
+// and executable mode (100755) loss when unstaging deletions.
+@(test)
+diff_hunk_empty_and_exec_mode_roundtrip :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer {
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
+	a := mem.tracking_allocator(&track)
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-diff-p1-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec, allocator = a)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir, a)
+	}
+	_ = os.make_directory_all(dir)
+	repo := core.fs_real(dir, a)
+	defer delete(repo, a)
+
+	git_do :: proc(r: string, args: ..string) -> (string, bool) {
+		full := make([dynamic]string, context.temp_allocator)
+		append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
+		append(&full, ..args)
+		return core.git_run(r, ..full[:])
+	}
+	_, ok := git_do(repo, "init", "-q")
+	if !testing.expect(t, ok, "git init") do return
+
+	_ = os.write_entire_file(fmt.tprintf("%s/tracked.txt", repo), transmute([]u8)string("one\ntwo\nthree\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/empty.txt", repo), nil)
+	run_sh := fmt.tprintf("%s/run.sh", repo)
+	_ = os.write_entire_file(run_sh, transmute([]u8)string("#!/bin/sh\necho hi\n"))
+	_ = os.chmod(run_sh, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other})
+	_, ok = git_do(repo, "add", "tracked.txt", "empty.txt", "run.sh")
+	testing.expect(t, ok, "git add")
+	_, ok = git_do(repo, "commit", "-qm", "init")
+	testing.expect(t, ok, "git commit")
+
+	// Case 1: Emptying a tracked 3-line file (@@ -1,3 +0,0 @@) stages an empty file, NOT a deletion.
+	_ = os.write_entire_file(fmt.tprintf("%s/tracked.txt", repo), nil)
+	d1, h1, e1 := core.changes_diff_read(repo, "tracked.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
+	testing.expect_value(t, e1, "")
+	testing.expect(t, !strings.contains(h1, "deleted file mode"), h1)
+	p1 := diff_build_hunk_patch("tracked.txt", "", d1, h1, a)
+	defer delete(p1, a)
+	testing.expect_value(t, core.changes_stage_hunk(repo, p1, reverse = false), "")
+	ls1, ls1_ok := git_do(repo, "ls-files", "--stage", "tracked.txt")
+	testing.expect(t, ls1_ok && strings.contains(ls1, "tracked.txt"), "tracked.txt must remain in index (not deleted)")
+	show1, show1_ok := git_do(repo, "show", ":tracked.txt")
+	testing.expect(t, show1_ok && show1 == "", "tracked.txt staged content must be empty")
+	// Also verify fallback without header never guesses deleted/new file mode
+	p1_no_hdr := diff_build_hunk_patch("tracked.txt", "", d1, "", a)
+	defer delete(p1_no_hdr, a)
+	testing.expect(t, !strings.contains(p1_no_hdr, "deleted file mode"), p1_no_hdr)
+
+	// Case 2: Adding lines to an empty tracked file (@@ -0,0 +1,2 @@) succeeds cleanly.
+	_ = os.write_entire_file(fmt.tprintf("%s/empty.txt", repo), transmute([]u8)string("alpha\nbeta\n"))
+	d2, h2, e2 := core.changes_diff_read(repo, "empty.txt", "", "HEAD", .Uncommitted, 'M', staged = false)
+	testing.expect_value(t, e2, "")
+	testing.expect(t, !strings.contains(h2, "new file mode"), h2)
+	p2 := diff_build_hunk_patch("empty.txt", "", d2, h2, a)
+	defer delete(p2, a)
+	testing.expect_value(t, core.changes_stage_hunk(repo, p2, reverse = false), "")
+	show2, show2_ok := git_do(repo, "show", ":empty.txt")
+	testing.expect(t, show2_ok && show2 == "alpha\nbeta\n", show2)
+
+	// Case 3: Deleting & staging a 0755 executable file, then unstaging its hunk preserves mode 100755.
+	_, ok = git_do(repo, "rm", "-q", "run.sh")
+	testing.expect(t, ok, "git rm run.sh")
+	d3, h3, e3 := core.changes_diff_read(repo, "run.sh", "", "HEAD", .Uncommitted, 'D', staged = true)
+	testing.expect_value(t, e3, "")
+	testing.expect(t, strings.contains(h3, "deleted file mode 100755"), h3)
+	p3 := diff_build_hunk_patch("run.sh", "", d3, h3, a)
+	defer delete(p3, a)
+	testing.expect_value(t, core.changes_stage_hunk(repo, p3, reverse = true), "")
+	ls3, ls3_ok := git_do(repo, "ls-files", "--stage", "run.sh")
+	testing.expect(t, ls3_ok && strings.has_prefix(ls3, "100755 "), ls3)
+}
+
+// P1-2 regression: truncated hunks are marked complete == false and strictly rejected by changes_stage_hunk.
+@(test)
+diff_truncated_hunk_rejected :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer {
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
+	a := mem.tracking_allocator(&track)
+
+	// Parse check: header declares 5 old & 5 new lines, but diff is cut off after 2 lines
+	trunc := "@@ -1,5 +1,5 @@\n line 1\n-line 2\n"
+	doc := diff_parse(trunc, "big.txt", -1, a)
+	defer diff_doc_destroy(&doc)
+	if testing.expect_value(t, len(doc.hunks), 1) {
+		testing.expect(t, !doc.hunks[0].complete, "truncated hunk must have complete == false")
+	}
+
+	// Real git repo check: changes_stage_hunk rejects truncated patch (no --recount / --unidiff-zero)
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-diff-trunc-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec, allocator = a)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir, a)
+	}
+	_ = os.make_directory_all(dir)
+	repo := core.fs_real(dir, a)
+	defer delete(repo, a)
+
+	git_do :: proc(r: string, args: ..string) -> (string, bool) {
+		full := make([dynamic]string, context.temp_allocator)
+		append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
+		append(&full, ..args)
+		return core.git_run(r, ..full[:])
+	}
+	_, ok := git_do(repo, "init", "-q")
+	if !testing.expect(t, ok, "git init") do return
+	_ = os.write_entire_file(fmt.tprintf("%s/big.txt", repo), transmute([]u8)string("line 1\nline 2\nline 3\nline 4\nline 5\n"))
+	_, _ = git_do(repo, "add", "big.txt")
+	_, _ = git_do(repo, "commit", "-qm", "init")
+	_ = os.write_entire_file(fmt.tprintf("%s/big.txt", repo), transmute([]u8)string("line 1\nLINE 2\nline 3\nline 4\nline 5\n"))
+
+	bad_patch := diff_build_hunk_patch("big.txt", "", trunc, "", a)
+	defer delete(bad_patch, a)
+	testing.expect(t, core.changes_stage_hunk(repo, bad_patch, reverse = false) != "", "git apply must reject truncated hunk")
+	staged, _, _ := core.changes_diff_read(repo, "big.txt", "", "HEAD", .Uncommitted, 'M', staged = true)
+	testing.expect_value(t, staged, "")
+}
+
+// P2-1 regression: soft-wrap gutter hit-testing uses row_breaks() word-wrap at spaces.
+@(test)
+editor_gutter_soft_wrap_word_break :: proc(t: ^testing.T) {
+	ed := Editor {
+		wrap = true,
+		area = Layout_Metrics{y = 0, h = 200, lh = 20, cols = 10},
+	}
+	tb_init(&ed.buf, transmute([]u8)strings.clone("aaaaaa bbbbbbbbbbbbb\nsecond line\n"))
+	defer {
+		tb_destroy(&ed.buf)
+		delete(ed.scratch_draw)
+		delete(ed.breaks)
+	}
+	// Line 0 wraps at the space after "aaaaaa " into 3 rows: "aaaaaa ", "bbbbbbbbbb", "bbb"
+	testing.expect_value(t, editor_gutter_line_at_y(&ed, 5), 0)
+	testing.expect_value(t, editor_gutter_line_at_y(&ed, 25), 0)
+	testing.expect_value(t, editor_gutter_line_at_y(&ed, 45), 0)
+	testing.expect_value(t, editor_gutter_line_at_y(&ed, 65), 1)
+}
+
+// P2-2 regression: diff comment anchor strictly uses dl.new_line > 0 (never old_line on Removed).
+@(test)
+diff_comment_anchor_strictly_new_line :: proc(t: ^testing.T) {
+	raw := "@@ -10,3 +20,3 @@\n ctx_before\n-removed_line\n+added_line\n ctx_after\n"
+	doc := diff_parse(raw, "a.odin", -1)
+	defer diff_doc_destroy(&doc)
+	if !testing.expect_value(t, len(doc.lines), 5) do return
+	testing.expect_value(t, diff_comment_anchor_line(doc.lines[0]), 0) // hunk header
+	testing.expect_value(t, diff_comment_anchor_line(doc.lines[1]), 20) // context (old=10, new=20)
+	testing.expect_value(t, diff_comment_anchor_line(doc.lines[2]), 0) // removed (old=11, new=0 -> no anchor)
+	testing.expect_value(t, diff_comment_anchor_line(doc.lines[3]), 21) // added (new=21)
+	testing.expect_value(t, diff_comment_anchor_line(doc.lines[4]), 22) // context (old=12, new=22)
+}
+
+// P2-7 regression: diff_doc_ensure skips rebuilding when e.gen bumped on unchanged diff text.
+@(test)
+diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
+	tab_id := u64(999_123)
+	defer {
+		diff_view_drop(tab_id)
+		delete(diff_docs)
+		diff_docs = nil
+	}
+
+	ed := Editor{tab_id = tab_id, path = strings.clone("demo.odin"), gen = 1}
+	tb_init(&ed.buf, transmute([]u8)strings.clone("@@ -1,1 +1,1 @@\n-a\n+b\n"))
+	defer {
+		tb_destroy(&ed.buf)
+		delete(ed.path)
+	}
+
+	doc1 := diff_doc_ensure(tab_id, &ed)
+	raw_ptr1 := raw_data(doc1.raw)
+	ed.gen = 2 // simulated no-op file-watcher refresh with identical text
+	doc2 := diff_doc_ensure(tab_id, &ed)
+	testing.expect(t, doc1 == doc2 && raw_data(doc2.raw) == raw_ptr1, "unchanged text must reuse parsed Diff_Doc")
+	testing.expect_value(t, doc2.gen, u64(2))
+
+	// Actual content change rebuilds the doc
+	tb_destroy(&ed.buf)
+	tb_init(&ed.buf, transmute([]u8)strings.clone("@@ -1,1 +1,1 @@\n-a\n+c\n"))
+	ed.gen = 3
+	doc3 := diff_doc_ensure(tab_id, &ed)
+	testing.expect(t, strings.contains(doc3.raw, "+c"), "changed text must rebuild Diff_Doc")
 }

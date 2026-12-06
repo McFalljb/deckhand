@@ -692,7 +692,11 @@ edit_save :: proc() {
 @(private = "file")
 code_comment_jump :: proc(s: ^core.Open_Session, pc: ^core.Pending_Comment) {
 	if s == nil || pc == nil || pc.file == "" do return
-	root := core.changes_root_of(s.cwd)
+	root := ""
+	if pc.tab_id != 0 {
+		if v := core.changes_view(pc.tab_id); v != nil && v.root != "" do root = v.root
+	}
+	if root == "" do root = core.changes_root_of(s.cwd)
 	if root == "" do root = s.cwd
 	full := filepath.is_abs(pc.file) ? pc.file : strings.concatenate({root, "/", pc.file}, context.temp_allocator)
 	if os.exists(full) {
@@ -705,9 +709,13 @@ code_comment_jump :: proc(s: ^core.Open_Session, pc: ^core.Pending_Comment) {
 			ui_do(core.Focus_Tab{tab_id = tab.id})
 			if v := core.changes_view(tab.id); v != nil {
 				r := core.changes_repo(v.root)
-				if f := core.changes_find(r, pc.file, .Uncommitted); f != nil {
+				rel := pc.file
+				if filepath.is_abs(rel) && core.within_dir(rel, v.root) && len(rel) > len(v.root) + 1 {
+					rel = rel[len(v.root) + 1:]
+				}
+				if f := core.changes_find(r, rel, .Uncommitted); f != nil {
 					core.changes_select(v, f.path, f.scope, f.status)
-				} else if f2 := core.changes_find(r, pc.file, .Committed); f2 != nil {
+				} else if f2 := core.changes_find(r, rel, .Committed); f2 != nil {
 					core.changes_select(v, f2.path, f2.scope, f2.status)
 				}
 			}
@@ -845,7 +853,7 @@ code_comment_rel_path :: proc(tab_id: u64, abs_path: string) -> (rel: string, ok
 	if cwd != "" && core.within_dir(real, cwd) && len(real) > len(cwd) + 1 {
 		return strings.clone(real[len(cwd) + 1:], context.temp_allocator), true
 	}
-	return strings.clone(core.fs_display(abs_path), context.temp_allocator), true
+	return strings.clone(real, context.temp_allocator), true
 }
 
 // Counts open and resolved Code comments in tab_id's session covering (rel_file, line).
@@ -880,6 +888,32 @@ code_comment_add :: proc(tab_id: u64, file: string, line: int, end_line: int, sn
 	return r.created_id, r.error
 }
 
+// Maps a vertical pixel coordinate in editor e's gutter to its 0-based buffer line (-1 = none),
+// using row_breaks() so soft-wrapped lines match editor_view.odin word wrapping exactly.
+editor_gutter_line_at_y :: proc(e: ^Editor, my: f32) -> int {
+	if e == nil do return -1
+	m := e.area
+	if my < m.y || my >= m.y + m.h || m.lh <= 0 do return -1
+	n := tb_line_count(&e.buf)
+	ry := m.y - e.frac
+	line, sub := e.top, e.top_sub
+	for line < n && ry < m.y + m.h {
+		rows := 1
+		if e.wrap {
+			text := tb_line(&e.buf, line, &e.scratch_draw)
+			row_breaks(e, text, m.cols, &e.breaks)
+			rows = max(len(e.breaks), 1)
+		}
+		for ; sub < rows && ry < m.y + m.h; sub += 1 {
+			if my >= ry && my < ry + m.lh do return line
+			ry += m.lh
+		}
+		line += 1
+		sub = 0
+	}
+	return -1
+}
+
 // Minimal gutter click hook for editor_view.odin: clicking the line-number gutter on a project
 // file tab opens the Code comment composer for (rel_path, line). Returns true if consumed.
 editor_gutter_comment_click :: proc(e: ^Editor, mx, my: f32) -> bool {
@@ -888,37 +922,7 @@ editor_gutter_comment_click :: proc(e: ^Editor, mx, my: f32) -> bool {
 	if mx < m.gutter_x || mx >= m.x || my < m.y || my >= m.y + m.h do return false
 	rel, ok := code_comment_rel_path(e.tab_id, e.path)
 	if !ok do return false
-	// Find the 0-based buffer line rendered at my
-	n := tb_line_count(&e.buf)
-	ry := m.y - e.frac
-	line, sub := e.top, e.top_sub
-	hit_line := -1
-	for line < n && ry < m.y + m.h {
-		text := tb_line(&e.buf, line, &e.scratch_draw)
-		rows := 1
-		if e.wrap {
-			// soft-wrap: count wrapped rows for this line
-			col, row_start := 0, 0
-			for r, i in text {
-				next := r == '\t' ? (col / EDITOR_TAB_WIDTH + 1) * EDITOR_TAB_WIDTH : col + rune_cols(r)
-				if next - disp_col(text, row_start) > m.cols && i > row_start {
-					rows += 1
-					row_start = i
-				}
-				col = next
-			}
-		}
-		for ; sub < rows && ry < m.y + m.h; sub += 1 {
-			if my >= ry && my < ry + m.lh {
-				hit_line = line
-				break
-			}
-			ry += m.lh
-		}
-		if hit_line >= 0 do break
-		line += 1
-		sub = 0
-	}
+	hit_line := editor_gutter_line_at_y(e, my)
 	if hit_line < 0 do return false
 	snippet := tb_line(&e.buf, hit_line, &e.scratch_draw)
 	comments_draft_code(e.tab_id, rel, hit_line + 1, 0, snippet)

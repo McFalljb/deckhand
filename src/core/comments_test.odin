@@ -169,3 +169,58 @@ code_comments_add_resolve_reopen_and_send :: proc(t: ^testing.T) {
 	}
 	replica_free(&replica, ta)
 }
+
+// P2-3 regression: resolved comments do not wedge COMMENTS_MAX; oldest resolved is evicted
+// when adding a new open comment while total len == COMMENTS_MAX.
+@(test)
+comments_resolved_evicted_at_cap :: proc(t: ^testing.T) {
+	saved_push := comments_push
+	saved_conn := comments_connected
+	defer {
+		comments_push = saved_push
+		comments_connected = saved_conn
+	}
+	comments_connected = proc(tab_id: u64) -> bool {return false}
+	comments_push = proc(tab_id: u64, body: string) -> bool {return false}
+
+	saved_state := state
+	state = State{}
+	defer {
+		for &os in state.open_sessions {
+			comments_free(&os)
+			delete(os.tabs)
+		}
+		delete(state.open_sessions)
+		state = saved_state
+	}
+
+	s := Open_Session{id = new_id(), pi_session_id = "pi-cap-test", cwd = "/tmp/proj"}
+	ed_id := new_id()
+	append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	append(&s.tabs, Tab{id = ed_id, kind = Editor_Tab{path = "/tmp/proj/a.odin"}, title = "a.odin", status = .Running})
+	s.active_tab = ed_id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	first_id: u64
+	for i in 0 ..< COMMENTS_MAX {
+		r := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = i + 1, text = "note"}, {kind = .Internal})
+		testing.expect(t, r.ok, r.error)
+		if i == 0 do first_id = r.created_id
+	}
+	sess := find_session(s.id)
+	testing.expect_value(t, len(sess.comments), COMMENTS_MAX)
+
+	// All open -> adding another is refused
+	r_full := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = 99, text = "blocked"}, {kind = .Internal})
+	testing.expect(t, !r_full.ok, "COMMENTS_MAX open comments must refuse")
+
+	// Resolve the oldest comment -> adding a new comment evicts it and succeeds
+	testing.expect(t, run_command(Comment_Resolve{comment_id = first_id, resolved = true}, {kind = .UI}).ok)
+	r_new := run_command(Comment_Add{source = .Code, tab_id = ed_id, file = "a.odin", line = 100, text = "allowed"}, {kind = .Internal})
+	testing.expect(t, r_new.ok, r_new.error)
+	testing.expect_value(t, len(sess.comments), COMMENTS_MAX)
+	testing.expect_value(t, comments_open_count(sess), COMMENTS_MAX)
+	_, gone, _ := comment_find(first_id)
+	testing.expect(t, gone == nil, "oldest resolved comment must be evicted")
+}

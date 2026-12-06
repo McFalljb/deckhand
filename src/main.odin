@@ -845,8 +845,8 @@ event :: proc(e: ^sapp.Event) {
 		return
 	}
 	// the panes' keys (ui_panes.odin): ⌘D ⇧⌘D split, ⌃⌘arrows focus, ⌃⇧⌘arrows move the tab,
-	// ⇧⌘W unsplit; from anywhere but a text field
-	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
+	// ⇧⌘W unsplit; from anywhere but a text field (never into hidden project panes while Atlas is shown)
+	if e.type == .KEY_DOWN && state.focus_widget == "" && !atlas_page_shown() && pane_key(e) {
 		ime_cancel()
 		if menu.open do menu_close()
 		app.key_taken = true
@@ -930,7 +930,7 @@ event :: proc(e: ^sapp.Event) {
 	if changes_field_key(e) do return // the commit message's Enter and Esc (ui_changes.odin)
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
-	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
+	if !atlas_page_shown() && browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
 	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
 	if state.focus_widget != "" && widget_event(e) do return
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
@@ -967,7 +967,9 @@ event :: proc(e: ^sapp.Event) {
 			// ⌘N: a chat (Chats; the harness picker, harness.odin); ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
 			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("new_chat")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
-				if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
+				if atlas_page_shown() {
+					// never open/reopen tabs in the hidden project session behind Atlas
+				} else if e.modifiers & sapp.MODIFIER_SHIFT != 0 {
 					if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("reopen_closed_tab")
 				} else if e.modifiers & sapp.MODIFIER_ALT != 0 do action_run("new_claude_tab")
 				else if cs != nil do ui_do(core.New_Shell_Tab{session = cs.id})
@@ -975,15 +977,25 @@ event :: proc(e: ^sapp.Event) {
 				if !atlas_page_shown() && tab_browser() != nil do browser_url_focus()
 				else if id := menubar_key_action(e.key_code, e.modifiers); id != "" do action_run(id)
 			case .W:
-				if state.focus_widget == "agent_input" do ui_do(core.Set_Home{open = false}) // the drawer, never the tab under it
-				else if tab != nil do close_tab_click(tab.id) // like its ×
+				if atlas_page_shown() {
+					if e.modifiers & sapp.MODIFIER_SHIFT == 0 {
+						if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
+						else if state.focus_widget == "agent_input" do atlas_page_close()
+					}
+				} else if state.focus_widget == "agent_input" {
+					ui_do(core.Set_Home{open = false}) // the drawer, never the tab under it
+				} else if tab != nil {
+					close_tab_click(tab.id) // like its ×
+				}
 			case .B:
 				if e.modifiers & sapp.MODIFIER_ALT != 0 do ui_do(core.Set_Layout{right_open = !state.layout.right_open})
 				else do ui_do(core.Set_Layout{left_open = !state.layout.left_open})
 			case ._1 ..= ._9:
 				if e.modifiers & sapp.MODIFIER_ALT != 0 { 	// ⌥⌘1–⌥⌘6: the Open section's rows (actions.odin)
 					if id := menubar_key_action(e.key_code, e.modifiers); id != "" do action_run(id)
-				} else if cmd, ok := tab_nth(int(e.key_code) - int(sapp.Keycode._1)); ok do ui_do(cmd) // in the focused pane (actions.odin)
+				} else {
+					tab_nth_run(int(e.key_code) - int(sapp.Keycode._1)) // focused pane or Atlas section tab (actions.odin)
+				}
 			case .BACKSPACE, .LEFT, .RIGHT: // ⌘⌫ ⌘← ⌘→ alone: line editing (term.odin, mac_key_text)
 				if kt != nil && mac_key_text(e.key_code, e.modifiers, false) != "" {
 					core.claude_note_typed(ktab)
@@ -1003,6 +1015,7 @@ event :: proc(e: ^sapp.Event) {
 	case .CHAR:
 		if kt != nil && e.modifiers & sapp.MODIFIER_SUPER == 0 do term_char(kt, e)
 	case .CLIPBOARD_PASTED:
+		if atlas_page_shown() && (atlas_active_file() != nil || atlas_page.tab != .Chat || state.focus_widget != "agent_input") do return
 		core.claude_note_typed(ktab)
 		if ktab != nil do ui_do(core.Send_Text{tab_id = ktab.id, text = clipboard_text()})
 	case .FILES_DROPPED:
@@ -1529,8 +1542,13 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 		}
 	case .MOUSE_SCROLL:
 		if in_palette {
-			palette.first = clamp(palette.first - int(e.scroll_y), 0, max(len(palette_results()) - PALETTE_ROWS, 0))
-			app.redraw = true
+			palette.scroll_acc += e.scroll_y
+			steps := int(palette.scroll_acc)
+			if steps != 0 {
+				palette.scroll_acc -= f32(steps)
+				palette.first = clamp(palette.first - steps, 0, max(len(palette_results()) - PALETTE_ROWS, 0))
+				app.redraw = true
+			}
 			return true
 		}
 	}

@@ -36,6 +36,7 @@ package main
 
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "core:time"
 import "core"
 import clay "../build/clay-odin"
@@ -46,6 +47,7 @@ Peek_Button :: enum u8 {
 	None,
 	Open,
 	Close,
+	Answer,
 }
 Hit_Peek :: distinct Peek_Button // the panel's header buttons
 Hit_Peek_Row :: distinct u64 // a row's eye button: peek at that open session
@@ -168,6 +170,25 @@ peek_go :: proc() {
 	}
 	ui_do(core.Focus_Session{session = sid})
 	if focused != tid do ui_do(core.Focus_Tab{tab_id = tid})
+}
+
+// Answer…: closes Peek and opens the existing action-item answer overlay for the peeked local
+// tab's first open action item (keeping Peek itself look-only while letting you answer in one click).
+peek_answer_open :: proc() -> bool {
+	s, tab, _ := find_tab(peek.tab)
+	if s == nil || s.machine != 0 || tab == nil do return false
+	order := action_item_order(tab)
+	item_id := ""
+	for idx in order {
+		if tab.action_items[idx].status == .Open {
+			item_id = strings.clone(tab.action_items[idx].id, context.temp_allocator)
+			break
+		}
+	}
+	if item_id == "" do return false
+	tid := tab.id
+	peek_close()
+	return action_item_open_for(tid, item_id)
 }
 
 // Peek at next needing you (⌃⌥⌘A; ⌥⌘A and ⇧⌥⌘A while peeking): the next session in needing_you's
@@ -307,6 +328,7 @@ peek_layout :: proc(w, h: f32) {
 	th := theme()
 	e := peek_progress()
 	waiting := core.tab_need(tab^) == core.NEED_WAITING
+	open_ai := s.machine == 0 ? core.tab_open_action_items_count(tab^) : 0
 	b := peek_box(w, h, term_view_peek(peek.tab), remote = s.machine != 0)
 	b.y += math.round((1 - e) * px(PEEK_RISE))
 	if clay.UI(clay.ID("peek_scrim"))({
@@ -322,12 +344,29 @@ peek_layout :: proc(w, h: f32) {
 		floating = {attachTo = .Root, offset = {b.x, b.y}, zIndex = PEEK_Z_BOX},
 	}) {
 		overlay_shadow("peek_shadow", PEEK_Z_BOX)
-		peek_header(s, tab, b.z - 2 * px(PEEK_PAD))
-		// always: peek is for looking (it waits for an answer: answering is Open's)
+		inner_w := b.z - 2 * px(PEEK_PAD)
+		peek_header(s, tab, inner_w)
+		// always: peek is for looking (an open action item offers Answer… to close Peek and open its overlay)
 		if clay.UI(clay.ID("peek_note"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PEEK_NOTE_H))}, padding = {pu(SP_2), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PEEK_NOTE_H))}, padding = {pu(SP_2), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		}) {
-			clay.TextDynamic(waiting ? "Open to answer" : "Looking only · ⌘↩ to open", txt(th.text_muted, FONT_UI_SMALL))
+			if open_ai > 0 {
+				answer_lbl := "Answer…"
+				answer_w := text_w(answer_lbl, FONT_UI_SMALL | FONT_BOLD) + px(2 * SP_2)
+				note := open_ai == 1 ? "Action item waiting · looking only" : fmt.tprintf("%d action items waiting · looking only", open_ai)
+				clay.TextDynamic(clip(note, max(f32(40), inner_w - px(SP_2 + SP_1 + SP_2) - answer_w), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				spacer()
+				ahov := ui_hover == Hit(Hit_Peek(.Answer))
+				if clay.UI(clay.ID("peek_answer"))({
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(PEEK_NOTE_H - 4))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = cc(ahov ? mix(th.accent, th.text_on_accent, 0.14) : th.accent),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					clay.Text(answer_lbl, {textColor = cc(th.text_on_accent), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
+				}
+			} else {
+				clay.TextDynamic(waiting ? "Open to answer" : "Looking only · ⌘↩ to open", txt(th.text_muted, FONT_UI_SMALL))
+			}
 		}
 		if clay.UI(clay.ID("peek_term"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
@@ -434,13 +473,15 @@ peek_commands :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> (from, to: i3
 peek_hit :: proc() -> Hit {
 	if clay.PointerOver(clay.ID("peek_open")) do return Hit_Peek(.Open)
 	if clay.PointerOver(clay.ID("peek_close")) do return Hit_Peek(.Close)
+	if clay.PointerOver(clay.ID("peek_answer")) do return Hit_Peek(.Answer)
 	return nil
 }
 
 peek_tip :: proc(h: Hit_Peek) -> (string, string) {
 	#partial switch Peek_Button(h) {
-	case .Open:  return "Open it here: the tab on screen", "⌘↩"
-	case .Close: return "Close the peek", "Esc"
+	case .Open:   return "Open it here: the tab on screen", "⌘↩"
+	case .Close:  return "Close the peek", "Esc"
+	case .Answer: return "Close Peek and open the action item to answer", ""
 	}
 	return "", ""
 }
@@ -511,8 +552,9 @@ peek_event :: proc(e: ^sapp.Event) -> bool {
 	return popover_event(e, close = peek_close, keys = proc(e: ^sapp.Event) {}, click = proc(h: Hit) -> bool {
 		if b, ok := h.(Hit_Peek); ok {
 			#partial switch Peek_Button(b) {
-			case .Open:  peek_go()
-			case .Close: peek_close()
+			case .Open:   peek_go()
+			case .Close:  peek_close()
+			case .Answer: _ = peek_answer_open()
 			}
 			return true
 		}

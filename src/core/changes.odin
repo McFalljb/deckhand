@@ -194,7 +194,8 @@ Changes_View :: struct {
 	sel_path:     string, // owned; "" = none
 	sel_scope:    Change_Scope,
 	sel_status:   u8, // a path may have two entries (D and ??): the row is path, scope and status
-	list_top:     int, // the list's first shown row
+	list_top:        int, // the list's first shown row
+	list_scroll_acc: f32, // trackpad scroll remainder (fractional deltas accumulate to whole rows)
 	diff:         string, // the selected file's whole diff (owned)
 	diff_lines:   int,
 	shown:        int, // lines shown (CHANGES_LINES_STEP, more per "Show more")
@@ -800,6 +801,7 @@ changes_keep_visible :: proc(v: ^Changes_View) {
 	fit := max(v.rows_fit > 0 ? v.rows_fit : 20, 1) // rows that fit at its last layout
 	if at - 1 < v.list_top do v.list_top = max(at - 1, 0) // its header too, if it is right above
 	if at >= v.list_top + fit do v.list_top = at - fit + 1
+	v.list_scroll_acc = 0
 }
 
 // Whether f is the selected entry (path, scope and status).

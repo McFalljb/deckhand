@@ -643,6 +643,7 @@ test_atlas_page_cleanup :: proc() {
 	atlas_skill_adopt_clear()
 	atlas_skills_adopt_all_clear()
 	atlas_adopt_confirm_clear()
+	atlas_ops_clear()
 	delete(atlas_page.inst_adopt_req_source, heap)
 	delete(atlas_page.inst_adopt_req_target, heap)
 	delete(atlas_page.skill_adopt_req_source, heap)
@@ -1280,17 +1281,23 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	atlas_page.instructions.loaded = true
 	atlas_page.instructions.harnesses[0] = Atlas_Harness_Inst{harness = "pi", mode = strings.clone("inherit", ia)}
 
-	// --- 1. Policy_Toggle: Gap (a) pending mutation + Gap (b) stale in-flight Policy_List ---
+	// --- 1. Policy_Toggle: Gap (a) in-flight async mutation + Gap (b) stale in-flight Policy_List ---
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
 	first_ps_ids := test_read_cmd_ids_now(&sock_core, `"policy_set"`)
 	testing.expect_value(t, len(first_ps_ids), 1)
+	testing.expect(t, atlas_page.policies[0].mutating, "policy marked mutating while in flight")
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
 	second_ps_ids := test_read_cmd_ids_now(&sock_core, `"policy_set"`)
 	testing.expect_value(t, len(second_ps_ids), 0)
 
-	// Drain any pending policy_list (sent by atlas_refresh_all) and apply enabled=false reply so row unlocks.
+	// Complete the in-flight Policy_Toggle -> triggers follow-up policy_list; apply reply so row unlocks.
+	if len(first_ps_ids) == 1 {
+		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":false}}}}}}}}`, first_ps_ids[0]))
+		client_io(50)
+		_ = atlas_page_tick()
+	}
 	pol_req := strings.clone(atlas_page.pol_load.req_id, context.temp_allocator)
-	testing.expect(t, pol_req != "", "policy_list follow-up in flight after pending Policy_Toggle")
+	testing.expect(t, pol_req != "", "policy_list follow-up in flight after Policy_Toggle completes")
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":false,"threshold":3}}]}}}}}}`, pol_req))
 	client_io(50)
 	_ = atlas_page_tick()
@@ -1306,6 +1313,8 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	next_ps_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":true}}}}}}}}`, next_ps_id))
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.policies[0].enabled, "policy updated in place to true")
 
 	// Stale pre-mutation Policy_List (enabled=false) arrives: must NOT revert enabled to false!
@@ -1321,7 +1330,7 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.policies[0].enabled && !atlas_page.pol_load.loading, "follow-up applied and loading cleared")
 
-	// --- 2. Skill_Trust_Assets: Gap (a) pending + Gap (b) stale in-flight Skills_Inventory ---
+	// --- 2. Skill_Trust_Assets: Gap (a) in-flight async + Gap (b) stale in-flight Skills_Inventory ---
 	// Drain any skills_load (and coalesced follow-up) left over from Policy_Toggle's atlas_refresh_all().
 	for atlas_page.skills_load.req_id != "" {
 		sk_drain := strings.clone(atlas_page.skills_load.req_id, context.temp_allocator)
@@ -1331,14 +1340,19 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	}
 	_ = test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
 
-	atlas_page_click({what = .Skill_Trust_Assets, idx = 0}) // pending
+	atlas_page_click({what = .Skill_Trust_Assets, idx = 0}) // in flight
 	sk_mut_1 := test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
 	testing.expect_value(t, len(sk_mut_1), 1)
 	atlas_page_click({what = .Skill_Trust_Assets, idx = 0}) // must ignore while mutating
 	sk_mut_2 := test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
 	testing.expect_value(t, len(sk_mut_2), 0)
 
-	// Finish the refresh so sk1 unlocks (with dirty=true) to test Gap (b).
+	// Finish the in-flight mutation and refresh so sk1 unlocks (with dirty=true) to test Gap (b).
+	if len(sk_mut_1) == 1 {
+		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, sk_mut_1[0]))
+		client_io(50)
+		_ = atlas_page_tick()
+	}
 	for atlas_page.skills_load.req_id != "" {
 		sk_req := strings.clone(atlas_page.skills_load.req_id, context.temp_allocator)
 		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_req))
@@ -1351,6 +1365,8 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	next_sk_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_sk_id))
 	atlas_page_click({what = .Skill_Trust_Assets, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skills[0].assets_dirty && atlas_page.skills[0].assets_trusted, "skill assets updated in place")
 	// Stale skills_inventory (dirty=true) arrives -> must NOT revert assets_dirty to true!
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_stale))
@@ -1358,7 +1374,7 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skills[0].assets_dirty, "stale skills_inventory must not revert assets_dirty")
 
-	// --- 3. Inst_Set_Mode: Gap (a) pending + Gap (b) stale in-flight Instructions_Get ---
+	// --- 3. Inst_Set_Mode: Gap (a) in-flight async + Gap (b) stale in-flight Instructions_Get ---
 	for atlas_page.inst_load.req_id != "" {
 		in_drain := strings.clone(atlas_page.inst_load.req_id, context.temp_allocator)
 		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_drain))
@@ -1367,13 +1383,18 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	}
 	_ = test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
 
-	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append (pending)
+	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append (in flight)
 	in_mut_1 := test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
 	testing.expect_value(t, len(in_mut_1), 1)
 	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // must ignore while mutating
 	in_mut_2 := test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
 	testing.expect_value(t, len(in_mut_2), 0)
 
+	if len(in_mut_1) == 1 {
+		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, in_mut_1[0]))
+		client_io(50)
+		_ = atlas_page_tick()
+	}
 	for atlas_page.inst_load.req_id != "" {
 		in_req := strings.clone(atlas_page.inst_load.req_id, context.temp_allocator)
 		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_req))
@@ -1385,7 +1406,9 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	in_stale := strings.clone(atlas_page.inst_load.req_id, context.temp_allocator)
 	next_in_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_in_id))
-	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append (fast ok)
+	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.instructions.harnesses[0].mode, "append")
 	// Stale instructions_get (mode=inherit) arrives -> must NOT revert mode to inherit!
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_stale))
@@ -1407,6 +1430,8 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	next_pr_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_pr_id))
 	atlas_page_click({what = .Proposal_Approve, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.proposals), 1)
 	if len(atlas_page.proposals) == 1 do testing.expect_value(t, atlas_page.proposals[0].id, "p2")
 	// Stale proposal_list still containing p1 & p2 arrives -> must NOT resurrect p1!
@@ -1733,6 +1758,8 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	fail_undo_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo_id))
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.overview.weekly_learned[0].mutating, "failed weekly_learned undo must not disable row")
 	_ = test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
 
@@ -1740,6 +1767,8 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	ok_undo_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, ok_undo_id))
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	retry_undo_ids := test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
 	testing.expect_value(t, len(retry_undo_ids), 1)
 	testing.expect(t, atlas_page.overview.weekly_learned[0].mutating, "successful weekly_learned undo marks row mutating until refresh")
@@ -1748,6 +1777,8 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	fail_mod_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"mod changed"}}}}`, fail_mod_id))
 	atlas_page_click({what = .Mod_Approve, idx = 0})
+	client_io(50)
+	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.mods[0].mutating, "failed mod approve must not disable row")
 
 	client.sock = nil

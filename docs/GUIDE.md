@@ -870,7 +870,7 @@ they are, dimmed behind the panel. It shows the tab that needs you (the one its 
 shows; for an idle session, its focused tab). The panel's header has its mark, its project and
 title, the machine it runs on when you have more than one, how long it has been so, and **Open**
 and **Close**; under it, "Looking only · ⌘↩ to open" ("Open to answer" when the session
-is waiting for you).
+is waiting for you, or an **Answer…** button when a local tab has an open action item—clicking **Answer…** closes Peek and opens the action-item answer overlay directly without leaving your current session).
 
 - **To peek**, press Space on the row you picked with ↑ and ↓ in the Attention view (filter field
   focused, ⌥⇧⌘F); or hover a row of the Attention view, of the centre's list (with no session open)
@@ -2997,9 +2997,9 @@ button is hidden and ⌘J says so), running in the drawer, that can see and driv
 Deckhand for you ("open the api project's last session", "which sessions are waiting?", "tell me
 when the build session finishes").
 
-- **To open or close the Atlas Control Center**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (clicking its amber pending badge jumps straight to **Inbox**), or press ⌘J. Selecting any project or session in the sidebar, clicking **×**, or pressing Escape (when not typing in Atlas's terminal or a file tab) returns to your session. ⌘W also closes it when Atlas's terminal has keyboard focus. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
+- **To open or close the Atlas Control Center**, click the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (clicking its amber pending badge jumps straight to **Inbox**), or press ⌘J (or jump directly to any section from ⌘K: **Atlas: Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Instructions & Skills**, **Atlas: Mods**, **Atlas: Jobs**, **Atlas: History & Safety**). While Atlas is open, press ⌘1–⌘7 to jump directly to its seven tabs, or cycle them with ⌃Tab / ⌃⇧Tab, ⇧⌘[ / ⇧⌘], or ⌘[ / ⌘] (outside text fields and file editors). Selecting any project or session in the sidebar, clicking **×**, or pressing Escape (when not typing in Atlas's terminal or a file tab) returns to your session. ⌘W closes the active in-Atlas file tab (prompting if unsaved), closes Atlas when Atlas's terminal has focus, and never closes a hidden project tab behind Atlas. (Older scripts and saved workspaces that reference "Dock the agent's drawer" remain supported.)
 - **The header** stays focused on Atlas's status (starting…, restarting…, working…, needs you, error, stopped), **Model**, **Restart** / **Start**, and **×**.
-- **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file as a closable tab right beside Atlas's own tabs using the same built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files)—you can read, edit, and save (⌘S) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
+- **In-Atlas file tabs**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `prompts/review.md`, `curator-latest.md`, a skill's `SKILL.md`, or a mod's `init.lua` opens the file in a compact secondary file-tab strip right below Atlas's seven section tabs using the same built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files)—you can read, edit, save (⌘S), and close (⌘W) without closing Atlas or losing your place, or click **Open in project tab** if you want a regular editor tab.
 - **Dedicated Atlas Right Sidebar** (toggled with ⌥⌘B and resized with the same right divider): shows a calm one-line status (`Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
 - The sidebar's blue **Atlas** button shows Atlas's live working/waiting status dot and counts runs that finished while Atlas was closed. While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
@@ -4191,6 +4191,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Ask Atlas… |  | open the drawer with the keyboard in it |
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
+| Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs, Atlas: History & Safety |  | open the Atlas Control Center directly to that section |
 | Atlas: what's applied to this tab |  | open Atlas → Instructions & Skills filtered for the focused tab's project, harness, and model |
 | Atlas Inbox: turn on selected |  | turn on the selected suggestion in Atlas → Inbox (key `A`) |
 | Atlas Inbox: dismiss |  | dismiss and remember the selected suggestion in Atlas → Inbox (key `D`) |

@@ -16,6 +16,7 @@ import "core:fmt"
 import "core:hash"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
@@ -273,6 +274,7 @@ editor_reopen :: proc(e: ^Editor) {
 	e.image_tab = false
 	tb_destroy(&e.buf)
 	syntax_close(&e.sx)
+	editor_symbols_free(&e.sym_cache)
 	ed_clear_history(e)
 	editor_drop_disk_text(e)
 	delete(e.path)
@@ -386,6 +388,12 @@ editor_reload_text :: proc(e: ^Editor, text: string) {
 	clear(&e.extra_cursors)
 	for ec in extras do append(&e.extra_cursors, ec)
 	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	if len(e.undo) > 0 {
+		g := &e.undo[len(e.undo) - 1]
+		g.after = {e.anchor, e.cursor}
+		delete(g.after_extra)
+		g.after_extra = len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
+	}
 	e.top, e.top_sub, e.frac = min(top, tb_line_count(&e.buf) - 1), sub, frac
 	e.follow = false
 	e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0

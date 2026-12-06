@@ -1684,7 +1684,6 @@ cleanup :: proc "c" () {
 	context = core.app_context
 	if client_separate() { // the core's things are the core process's
 		project_search_shutdown()
-		editor_symbols_clear()
 		cw.sock_flush(client.sock)
 		browser_shutdown()
 		app_shutdown()
@@ -1711,7 +1710,6 @@ cleanup :: proc "c" () {
 	core.comments_shutdown() // this run's crops (comments.odin)
 	comments_draft_shutdown() // and the comment bar's (ui_comments.odin)
 	project_search_shutdown() // background search worker & heap results (project_search.odin)
-	editor_symbols_clear() // cached document symbols (editor_symbols.odin)
 	sgl.shutdown()
 	sg.shutdown()
 	if autotest.failures > 0 do os.exit(1)

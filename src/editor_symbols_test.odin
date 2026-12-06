@@ -236,7 +236,6 @@ int main(void) { return 0; }
 @(test)
 symbols_palette_at_prefix_and_goto_symbol_action :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	defer editor_symbols_clear()
 
 	saved_win := core.window
 	defer core.window = saved_win
@@ -346,7 +345,6 @@ zebra_runner :: proc() {
 @(test)
 symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	defer editor_symbols_clear()
 
 	src := "package demo\n\nfoo :: proc() {}\nbar :: struct { x: int }\n"
 	e := new(Editor)
@@ -380,7 +378,6 @@ symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer {
-		editor_symbols_clear()
 		for &ft in atlas_page.file_tabs {
 			delete(ft.path)
 			delete(ft.label)
@@ -482,7 +479,6 @@ symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 @(test)
 symbols_breadcrumbs_nested_code_and_markdown :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	defer editor_symbols_clear()
 
 	crumb_names :: proc(crumbs: []Document_Symbol) -> string {
 		sb := strings.builder_make(context.temp_allocator)
@@ -622,7 +618,6 @@ symbols_breadcrumbs_bar_and_outline_popover :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer {
 		ed_outline_close()
-		editor_symbols_clear()
 	}
 	if font.size == 0 {
 		app.dpi = 1
@@ -730,4 +725,189 @@ symbols_breadcrumbs_bar_and_outline_popover :: proc(t: ^testing.T) {
 	_ = ui_layout(1400, 800)
 	testing.expect(t, !clay.GetElementData(clay.ID("ed_crumbs")).found, "breadcrumbs hidden on image tab")
 	ed.image_tab = false
+}
+
+@(test)
+symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
+	// Part 1: Tracking allocator verifies two editors keep independent cached symbols
+	// without invalidating/freeing each other and with zero leaks or bad frees.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+	{
+		saved_alloc := context.allocator
+		context.allocator = ta
+		defer context.allocator = saved_alloc
+
+		a := new(Editor)
+		defer editor_free(a)
+		a.tab_id = 5001
+		a.view = .File
+		a.path = strings.clone("/tmp/a.odin")
+		tb_init(&a.buf, transmute([]u8)strings.clone("package a\n\nalpha_fn :: proc() {}\n"))
+		syntax_open(&a.sx, language_by_name("odin"), &a.buf)
+
+		b := new(Editor)
+		defer editor_free(b)
+		b.tab_id = 5002
+		b.view = .File
+		b.path = strings.clone("/tmp/b.odin")
+		tb_init(&b.buf, transmute([]u8)strings.clone("package b\n\nbeta_struct :: struct { v: int }\n"))
+		syntax_open(&b.sx, language_by_name("odin"), &b.buf)
+
+		syms_a := editor_symbols(a)
+		testing.expect_value(t, len(syms_a), 1)
+		testing.expect_value(t, a.sym_cache.extracts, u64(1))
+		ptr_a := raw_data(syms_a[0].name)
+
+		// Extracting symbols for editor B must NOT free or invalidate editor A's cached strings!
+		syms_b := editor_symbols(b)
+		testing.expect_value(t, len(syms_b), 1)
+		testing.expect_value(t, b.sym_cache.extracts, u64(1))
+		testing.expect_value(t, syms_a[0].name, "alpha_fn")
+		testing.expect_value(t, syms_b[0].name, "beta_struct")
+		testing.expect_value(t, raw_data(editor_symbols(a)[0].name), ptr_a)
+
+		// Repeated interleaved queries stay cache-warm (zero re-extractions).
+		for _ in 0 ..< 4 {
+			testing.expect_value(t, editor_symbols(a)[0].name, "alpha_fn")
+			testing.expect_value(t, editor_symbols(b)[0].name, "beta_struct")
+		}
+		testing.expect_value(t, a.sym_cache.extracts, u64(1))
+		testing.expect_value(t, b.sym_cache.extracts, u64(1))
+	}
+	testing.expectf(t, len(track.allocation_map) == 0, "split-pane symbol cache leaked %d allocations", len(track.allocation_map))
+	testing.expectf(t, len(track.bad_free_array) == 0, "split-pane symbol cache had %d bad frees", len(track.bad_free_array))
+
+	// Part 2: Full Clay split-pane layout with two editors + Outline open in the same frame.
+	context.allocator = runtime.heap_allocator()
+	defer ed_outline_close()
+	if font.size == 0 {
+		app.dpi = 1
+		font.size = ATLAS_MIN
+		font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
+		if !fonts_apply(theme_font_config(theme()), 1) do return
+		ui_init()
+	}
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+
+	pa, pb := core.new_id(), core.new_id()
+	split := core.new_id()
+	ta_id, tb_id := core.new_id(), core.new_id()
+
+	ed_a := new(Editor)
+	ed_a.tab_id = ta_id
+	ed_a.view = .File
+	ed_a.path = strings.clone("/tmp/split_a.odin")
+	tb_init(&ed_a.buf, transmute([]u8)strings.clone("package a\n\nsplit_alpha :: proc() {\n\tx := 1\n}\n"))
+	syntax_open(&ed_a.sx, language_by_name("odin"), &ed_a.buf)
+	ed_goto(ed_a, 3, 1)
+	editors[ta_id] = ed_a
+	defer editor_drop(ta_id)
+
+	ed_b := new(Editor)
+	ed_b.tab_id = tb_id
+	ed_b.view = .File
+	ed_b.path = strings.clone("/tmp/split_b.odin")
+	tb_init(&ed_b.buf, transmute([]u8)strings.clone("package b\n\nsplit_beta :: proc() {\n\ty := 2\n}\n"))
+	syntax_open(&ed_b.sx, language_by_name("odin"), &ed_b.buf)
+	ed_goto(ed_b, 3, 1)
+	editors[tb_id] = ed_b
+	defer editor_drop(tb_id)
+
+	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-split-sym"), cwd = strings.clone("/tmp"), title = strings.clone("Split")}
+	append(&s.tabs, core.Tab{id = ta_id, kind = core.Editor_Tab{path = strings.clone(ed_a.path)}, title = strings.clone("split_a.odin"), status = .Running, pane = pa})
+	append(&s.tabs, core.Tab{id = tb_id, kind = core.Editor_Tab{path = strings.clone(ed_b.path)}, title = strings.clone("split_b.odin"), status = .Running, pane = pb})
+	append(&s.panes, core.Pane{id = pa, active = ta_id, slot = 0}, core.Pane{id = pb, active = tb_id, slot = 1})
+	append(&s.nodes, core.Layout_Node{id = split, dir = .Right, ratio = 0.5, a = 1, b = 2, parent = -1})
+	append(&s.nodes, core.Layout_Node{id = pa, leaf = true, pane = pa, parent = 0}, core.Layout_Node{id = pb, leaf = true, pane = pb, parent = 0})
+	s.root = 0
+	s.focused_pane = pb
+	append(&s.pane_mru, pa, pb)
+	s.active_tab = tb_id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	// Lay out both panes twice and open Outline on the focused pane: each editor extracts ONCE.
+	_ = ui_layout(1400, 800)
+	_ = ui_layout(1400, 800)
+	pane_a := &state.open_sessions[0].panes[0]
+	pane_b := &state.open_sessions[0].panes[1]
+	testing.expect(t, clay.GetElementData(pidi(pane_a, "ed_crumbs", 0)).found, "pane A breadcrumbs laid out")
+	testing.expect(t, clay.GetElementData(pidi(pane_b, "ed_crumbs", 0)).found, "pane B breadcrumbs laid out")
+	testing.expect_value(t, ed_a.sym_cache.extracts, u64(1))
+	testing.expect_value(t, ed_b.sym_cache.extracts, u64(1))
+
+	// Click Outline button on pane B -> Outline lays out in same frame with zero extra extractions!
+	btn := clay.GetElementData(pidi(pane_b, "ed_outline_btn", 0)).boundingBox
+	click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = btn.x + btn.width / 2, mouse_y = btn.y + btn.height / 2}
+	event(&click)
+	core.inbox_drain()
+	testing.expect(t, ed_outline.open && ed_outline.editor == ed_b, "outline opened for pane B")
+	_ = ui_layout(1400, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("ed_outline")).found, "outline popover laid out")
+	testing.expect_value(t, ed_a.sym_cache.extracts, u64(1))
+	testing.expect_value(t, ed_b.sym_cache.extracts, u64(1))
+}
+
+@(test)
+symbols_respect_syntax_deferring_during_typing :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	e := new(Editor)
+	defer editor_free(e)
+	e.tab_id = 9102
+	e.view = .File
+	e.eol = "\n"
+	e.path = strings.clone("/tmp/slow.odin")
+	tb_init(&e.buf, transmute([]u8)strings.clone("package slow\n\nalpha :: proc() {}\n"))
+	syntax_open(&e.sx, language_by_name("odin"), &e.buf)
+
+	// Initial extraction warms the per-editor cache with "alpha".
+	initial := editor_symbols(e)
+	testing.expect_value(t, len(initial), 1)
+	testing.expect_value(t, initial[0].name, "alpha")
+	testing.expect_value(t, e.sym_cache.extracts, u64(1))
+
+	// Simulate a slow-reparse file while typing: edit sets sx.stale = true,
+	// parse_cost > SYNTAX_SLOW and edited_at = now makes syntax_deferring(&e.sx) == true.
+	ed_set_cursor(e, tb_len(&e.buf), false)
+	ed_insert(e, "\nbeta :: proc() {}\n")
+	e.sx.parse_cost = SYNTAX_SLOW + time.Millisecond
+	e.sx.edited_at = time.tick_now()
+	sx_gen_before := e.sx.gen
+	testing.expect(t, e.sx.stale, "edit marked syntax stale")
+	testing.expect(t, syntax_deferring(&e.sx), "syntax is currently deferring")
+
+	// Calling editor_symbols while deferring MUST return previous cached symbols
+	// WITHOUT clearing sx.stale, WITHOUT calling syntax_reparse, and WITHOUT re-extracting!
+	deferred := editor_symbols(e)
+	testing.expect_value(t, len(deferred), 1)
+	testing.expect_value(t, deferred[0].name, "alpha")
+	testing.expect(t, e.sx.stale, "sx.stale remains true while deferring")
+	testing.expect_value(t, e.sx.gen, sx_gen_before)
+	testing.expect_value(t, e.sym_cache.extracts, u64(1))
+
+	// Once the deferral pause expires, editor_symbols reparses and picks up "beta".
+	e.sx.edited_at = time.tick_add(time.tick_now(), -(SYNTAX_IDLE + time.Millisecond))
+	testing.expect(t, !syntax_deferring(&e.sx), "deferral pause ended")
+	fresh := editor_symbols(e)
+	testing.expect(t, !e.sx.stale, "sx.stale cleared after reparse")
+	testing.expect(t, e.sx.gen > sx_gen_before, "syntax_reparse ran")
+	testing.expect_value(t, e.sym_cache.extracts, u64(2))
+	testing.expect_value(t, len(fresh), 2)
+	testing.expect(t, has_symbol(fresh, "alpha", .Fn, 3), "alpha kept")
+	testing.expect(t, has_symbol(fresh, "beta", .Fn, 5), "beta extracted after deferral")
 }

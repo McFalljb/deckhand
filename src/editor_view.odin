@@ -1605,7 +1605,7 @@ breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
 		used: f32 = 0
 		if path_lbl != "" && avail > px(SP_6) {
 			max_path_w := len(crumbs) > 0 ? min(avail * 0.42, text_w(path_lbl, FONT_UI_SMALL) + px(2)) : avail
-			shown_path := clip(path_lbl, max_path_w, FONT_UI_SMALL)
+			shown_path := strings.clone(clip(path_lbl, max_path_w, FONT_UI_SMALL), context.temp_allocator)
 			clay.TextDynamic(shown_path, txt(th.text_muted, FONT_UI_SMALL))
 			used += text_w(shown_path, FONT_UI_SMALL) + px(SP_1)
 		}
@@ -1615,11 +1615,11 @@ breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
 			clay.Text("›", txt(th.text_muted, FONT_UI_SMALL))
 			used += sep_w
 
-			badge := symbol_kind_badge(c)
+			badge := strings.clone(symbol_kind_badge(c), context.temp_allocator)
 			badge_w := text_w(badge, FONT_UI_SMALL) + px(SP_1)
 			rem := max(room_left - badge_w - px(SP_2), px(24))
 			per_crumb := i < len(crumbs) - 1 ? min(rem, px(180)) : rem
-			shown_name := clip(c.name, per_crumb, FONT_UI_SMALL)
+			shown_name := strings.clone(clip(c.name, per_crumb, FONT_UI_SMALL), context.temp_allocator)
 
 			cid_crumb := ed_cid(e, "ed_crumb", u32(i))
 			hov := clay.PointerOver(cid_crumb)
@@ -1771,11 +1771,12 @@ ed_outline_layout :: proc(w, h: f32) {
 				bg = with_alpha(th.accent, 0.16)
 			}
 			indent_px := f32(min(sym.depth, 5)) * px(12)
-			badge := symbol_kind_badge(sym)
+			badge := strings.clone(symbol_kind_badge(sym), context.temp_allocator)
 			line_lbl := fmt.tprintf(":%d", sym.line)
 			line_w := text_w(line_lbl, FONT_UI_SMALL)
 			badge_w := px(42)
 			name_room := max(inner_w - px(2 * PAD_ROW) - indent_px - badge_w - line_w - px(2 * SP_2), px(40))
+			shown_name := strings.clone(clip(sym.name, name_room, FONT_UI_SMALL), context.temp_allocator)
 			if clay.UI(rid)({
 				layout = {
 					sizing = {clay.SizingGrow(), clay.SizingFixed(px(ED_OUTLINE_ROW_H))},
@@ -1789,7 +1790,7 @@ ed_outline_layout :: proc(w, h: f32) {
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(badge_w), clay.SizingFit()}}}) {
 					clay.TextDynamic(badge, txt(with_alpha(symbol_kind_color(sym.kind), 0.9), FONT_UI_SMALL))
 				}
-				clay.TextDynamic(clip(sym.name, name_room, FONT_UI_SMALL), txt(is_cur || is_sel ? th.text : th.text_secondary, FONT_UI_SMALL))
+				clay.TextDynamic(shown_name, txt(is_cur || is_sel ? th.text : th.text_secondary, FONT_UI_SMALL))
 				grow()
 				clay.TextDynamic(line_lbl, txt(th.text_muted, FONT_UI_SMALL))
 			}

@@ -93,6 +93,7 @@ Editor :: struct {
 	disk_changed: bool, // changed on disk while the buffer was dirty: the banner shows
 	missing:     bool, // deleted on disk (the buffer is kept)
 	sx:          Syntax,
+	sym_cache:   Symbol_Cache,
 	git:         Git_Gutter,
 	// view (editor_view.odin)
 	top:         int, // first shown line
@@ -147,6 +148,7 @@ editor_free :: proc(e: ^Editor) {
 	ed_outline_close_for(e)
 	tb_destroy(&e.buf)
 	syntax_close(&e.sx)
+	editor_symbols_free(&e.sym_cache)
 	clear_groups(&e.undo)
 	clear_groups(&e.redo)
 	delete(e.undo)
@@ -818,6 +820,7 @@ ed_undo :: proc(e: ^Editor) -> bool {
 	e.goal_col = -1
 	clear(&e.extra_cursors)
 	for c in g.before_extra do append(&e.extra_cursors, c)
+	ed_normalize_cursors(e)
 	e.mc_search_pos = -1
 	append(&e.redo, g)
 	e.break_group = true
@@ -832,6 +835,7 @@ ed_redo :: proc(e: ^Editor) -> bool {
 	e.goal_col = -1
 	clear(&e.extra_cursors)
 	for c in g.after_extra do append(&e.extra_cursors, c)
+	ed_normalize_cursors(e)
 	e.mc_search_pos = -1
 	append(&e.undo, g)
 	e.break_group = true
@@ -879,7 +883,8 @@ ed_insert :: proc(e: ^Editor, text: string, kind := Edit_Kind.Typing) {
 }
 
 // Paste: when multiple cursors are active and pasted line count equals cursor count,
-// distributes one line per cursor; otherwise pastes the full text at every cursor.
+// distributes one line per cursor (preserving trailing line endings on whole-line pastes);
+// otherwise pastes the full text at every cursor.
 ed_paste :: proc(e: ^Editor, text: string) {
 	if e.readonly do return
 	if len(e.extra_cursors) == 0 {
@@ -890,20 +895,29 @@ ed_paste :: proc(e: ^Editor, text: string) {
 	// Normalize line endings to \n to count pasted lines.
 	lf, _ := strings.replace_all(text, "\r\n", "\n", context.temp_allocator)
 	lf, _ = strings.replace_all(lf, "\r", "\n", context.temp_allocator)
-	lines := strings.split(lf, "\n", context.temp_allocator)
+	has_eol := strings.has_suffix(lf, "\n")
+	body := has_eol ? lf[:len(lf) - 1] : lf
+	lines := strings.split(body, "\n", context.temp_allocator)
 	distribute := len(lines) == len(all)
 	full := distribute ? "" : ed_normalize_eol(e, text)
+	eol := e.eol != "" ? e.eol : "\n"
 	edits := make([]Batch_Edit, len(all), context.temp_allocator)
 	for c, i in all {
 		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
-		ins := distribute ? ed_normalize_eol(e, lines[i]) : full
+		ins: string
+		if distribute {
+			ins = has_eol ? strings.concatenate({lines[i], eol}, context.temp_allocator) : lines[i]
+		} else {
+			ins = full
+		}
 		edits[i] = {lo = lo, hi = hi, text = ins, new_pos = len(ins), new_anch = len(ins), primary = c.primary, goal_col = -1}
 	}
 	ed_apply_batch(e, edits, .Other)
 }
 
 // Copy text across all cursors (single cursor: selection or whole line;
-// multi-cursor: joins each cursor's selection, or each cursor's line when none selected, with "\n").
+// multi-cursor: joins each cursor's selection with "\n", or when none selected,
+// copies each distinct cursor line with its trailing newline).
 ed_copy_text :: proc(e: ^Editor, allocator := context.temp_allocator) -> string {
 	if len(e.extra_cursors) == 0 {
 		lo, hi := ed_copy_range(e)
@@ -913,15 +927,22 @@ ed_copy_text :: proc(e: ^Editor, allocator := context.temp_allocator) -> string 
 	any_sel := false
 	for c in all do if c.pos != c.anchor { any_sel = true; break }
 	sb := strings.builder_make(allocator)
-	for c, i in all {
-		if i > 0 do strings.write_byte(&sb, '\n')
-		if any_sel {
+	if any_sel {
+		for c, i in all {
+			if i > 0 do strings.write_byte(&sb, '\n')
 			lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
 			if hi > lo do strings.write_string(&sb, tb_copy(&e.buf, lo, hi - lo, context.temp_allocator))
-		} else {
-			l := tb_line_of(&e.buf, c.pos)
-			strings.write_string(&sb, tb_line(&e.buf, l, &e.scratch))
 		}
+		return strings.to_string(sb)
+	}
+	eol := e.eol != "" ? e.eol : "\n"
+	prev_line := -1
+	for c in all {
+		l := tb_line_of(&e.buf, c.pos)
+		if l == prev_line do continue
+		prev_line = l
+		strings.write_string(&sb, tb_line(&e.buf, l, &e.scratch))
+		strings.write_string(&sb, eol)
 	}
 	return strings.to_string(sb)
 }
@@ -943,7 +964,7 @@ ed_cut :: proc(e: ^Editor, allocator := context.temp_allocator) -> string {
 	for c in all {
 		lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
 		if !any_sel do lo, hi = ed_line_at(e, c.pos)
-		if len(edits) > 0 && lo < edits[len(edits) - 1].hi {
+		if len(edits) > 0 && (lo < edits[len(edits) - 1].hi || (!any_sel && lo == edits[len(edits) - 1].lo && hi == edits[len(edits) - 1].hi)) {
 			edits[len(edits) - 1].hi = max(edits[len(edits) - 1].hi, hi)
 			if c.primary do edits[len(edits) - 1].primary = true
 		} else {
@@ -1398,17 +1419,21 @@ ed_toggle_comment :: proc(e: ^Editor) -> bool {
 		lines := make([]string, last - first + 1, context.temp_allocator)
 		for i in first ..= last do lines[i - first] = strings.clone(tb_line(&e.buf, i, &e.scratch), context.temp_allocator)
 		if lang.comment == "" {
-			// block comment around the lines (markdown)
+			if lang.block[0] == "" || lang.block[1] == "" do return false
+			// block comment around the lines (markdown, html, css)
 			open, close := lang.block[0], lang.block[1]
-			all := strings.has_prefix(strings.trim_left(lines[0], " \t"), strings.trim_space(open)) && strings.has_suffix(strings.trim_right(lines[len(lines) - 1], " \t"), strings.trim_space(close))
+			open_t, close_t := strings.trim_space(open), strings.trim_space(close)
+			all := strings.has_prefix(strings.trim_left(lines[0], " \t"), open_t) && strings.has_suffix(strings.trim_right(lines[len(lines) - 1], " \t"), close_t)
 			if all {
 				l0 := lines[0]
-				i := strings.index(l0, strings.trim_space(open))
-				rest := l0[i + len(strings.trim_space(open)):]
-				lines[0] = strings.concatenate({l0[:i], strings.trim_prefix(rest, " ")}, context.temp_allocator)
+				if i := strings.index(l0, open_t); i >= 0 {
+					rest := l0[i + len(open_t):]
+					lines[0] = strings.concatenate({l0[:i], strings.trim_prefix(rest, " ")}, context.temp_allocator)
+				}
 				ln := lines[len(lines) - 1]
-				j := strings.last_index(ln, strings.trim_space(close))
-				lines[len(lines) - 1] = strings.trim_right(ln[:j], " ")
+				if j := strings.last_index(ln, close_t); j >= 0 {
+					lines[len(lines) - 1] = strings.trim_right(ln[:j], " ")
+				}
 			} else {
 				lines[0] = strings.concatenate({open, lines[0]}, context.temp_allocator)
 				lines[len(lines) - 1] = strings.concatenate({lines[len(lines) - 1], close}, context.temp_allocator)
@@ -1441,9 +1466,42 @@ ed_toggle_comment :: proc(e: ^Editor) -> bool {
 		replace_lines(e, first, last, lines)
 		return true
 	}
-	if lang.comment == "" do return false
 	ranges := ed_all_line_ranges(e, context.temp_allocator)
 	blocks := make([][]string, len(ranges), context.temp_allocator)
+	if lang.comment == "" {
+		if lang.block[0] == "" || lang.block[1] == "" do return false
+		open, close := lang.block[0], lang.block[1]
+		open_t, close_t := strings.trim_space(open), strings.trim_space(close)
+		all_commented := true
+		for rg, ri in ranges {
+			lines := make([]string, rg[1] - rg[0] + 1, context.temp_allocator)
+			for l in rg[0] ..= rg[1] {
+				lines[l - rg[0]] = strings.clone(tb_line(&e.buf, l, &e.scratch), context.temp_allocator)
+			}
+			if !(strings.has_prefix(strings.trim_left(lines[0], " \t"), open_t) && strings.has_suffix(strings.trim_right(lines[len(lines) - 1], " \t"), close_t)) {
+				all_commented = false
+			}
+			blocks[ri] = lines
+		}
+		for &lines in blocks {
+			if all_commented {
+				l0 := lines[0]
+				if i := strings.index(l0, open_t); i >= 0 {
+					rest := l0[i + len(open_t):]
+					lines[0] = strings.concatenate({l0[:i], strings.trim_prefix(rest, " ")}, context.temp_allocator)
+				}
+				ln := lines[len(lines) - 1]
+				if j := strings.last_index(ln, close_t); j >= 0 {
+					lines[len(lines) - 1] = strings.trim_right(ln[:j], " ")
+				}
+			} else {
+				lines[0] = strings.concatenate({open, lines[0]}, context.temp_allocator)
+				lines[len(lines) - 1] = strings.concatenate({lines[len(lines) - 1], close}, context.temp_allocator)
+			}
+		}
+		replace_line_ranges(e, ranges, blocks)
+		return true
+	}
 	tok := lang.comment
 	all_commented := true
 	any_nonblank := false

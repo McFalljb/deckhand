@@ -394,3 +394,128 @@ multicursor_cmd_d_guard_and_actions :: proc(t: ^testing.T) {
 	defer editor_drop(rm.created_id)
 	testing.expect(t, !editor_takes_cmd_d(), "Markdown preview: Cmd+D not taken")
 }
+
+@(test)
+multicursor_reload_shorter_text_undo_redo :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+	context.allocator = ta
+
+	{
+		orig := "aaaa1111\nbbbb2222\ncccc3333\ndddd4444\n"
+		e := mc_make_editor(orig, "/tmp/reload_mc.odin", ta)
+		defer editor_free(e)
+
+		// Place 3 cursors across lines 0, 2, 3 (offsets far past shorter text's length).
+		l2 := tb_line_start(&e.buf, 2) + 4
+		l3 := tb_line_start(&e.buf, 3) + 6
+		ed_set_cursor(e, 2, false)
+		ed_toggle_cursor_at(e, l2)
+		ed_toggle_cursor_at(e, l3)
+		testing.expect_value(t, ed_cursor_count(e), 3)
+
+		// Reload much shorter text from disk.
+		short := "a\nb\n"
+		editor_reload_text(e, short)
+		testing.expect_value(t, mc_text(e), short)
+		limit := tb_len(&e.buf)
+		testing.expect(t, e.cursor >= 0 && e.cursor <= limit && e.anchor >= 0 && e.anchor <= limit, "primary clamped after reload")
+		for c in e.extra_cursors {
+			testing.expect(t, c.pos >= 0 && c.pos <= limit && c.anchor >= 0 && c.anchor <= limit, "extra cursor clamped after reload")
+		}
+
+		// Undo restores original text and all 3 cursors.
+		testing.expect(t, ed_undo(e))
+		testing.expect_value(t, mc_text(e), orig)
+		testing.expect_value(t, ed_cursor_count(e), 3)
+
+		// Redo restores shorter text with in-bounds, normalized cursors (never stale out-of-bounds offsets!).
+		testing.expect(t, ed_redo(e))
+		testing.expect_value(t, mc_text(e), short)
+		limit = tb_len(&e.buf)
+		testing.expect(t, e.cursor >= 0 && e.cursor <= limit && e.anchor >= 0 && e.anchor <= limit, "primary in-bounds after redo")
+		prev_hi := -1
+		for c in ed_all_cursors_sorted(e) {
+			lo, hi := min(c.pos, c.anchor), max(c.pos, c.anchor)
+			testing.expect(t, lo >= 0 && hi <= limit, "all cursors in-bounds after redo")
+			testing.expect(t, lo > prev_hi, "all cursors strictly normalized after redo")
+			prev_hi = hi
+		}
+
+		// Subsequent multi-cursor insert works cleanly.
+		ed_insert(e, "!")
+		testing.expect(t, strings.contains(mc_text(e), "!"), "post-redo insert succeeded")
+	}
+
+	testing.expectf(t, len(track.allocation_map) == 0, "reload undo/redo leaked %d allocations", len(track.allocation_map))
+	testing.expectf(t, len(track.bad_free_array) == 0, "reload undo/redo had %d bad frees", len(track.bad_free_array))
+}
+
+@(test)
+multicursor_whole_line_copy_cut_paste_roundtrip :: proc(t: ^testing.T) {
+	// Case 1: Two carets on line 0 + one caret on line 2 (no selections).
+	// Copy/cut must deduplicate line 0 and include trailing newlines so Cut -> Paste round-trips cleanly.
+	e := mc_make_editor("alpha\nbeta\ngamma\n")
+	defer editor_free(e)
+
+	l2 := tb_line_start(&e.buf, 2)
+	ed_set_cursor(e, 1, false)
+	ed_toggle_cursor_at(e, 4) // second caret on line 0
+	ed_toggle_cursor_at(e, l2 + 2) // third caret on line 2
+	testing.expect_value(t, ed_cursor_count(e), 3)
+
+	copied := ed_copy_text(e)
+	testing.expect_value(t, copied, "alpha\ngamma\n")
+
+	cut := ed_cut(e)
+	testing.expect_value(t, cut, "alpha\ngamma\n")
+	testing.expect_value(t, mc_text(e), "beta\n")
+	testing.expect_value(t, ed_cursor_count(e), 2)
+
+	// Pasting back into the 2 remaining cursors distributes whole lines cleanly without gluing.
+	ed_paste(e, cut)
+	testing.expect_value(t, mc_text(e), "alpha\nbeta\ngamma\n")
+
+	// Case 2: Adjacent lines (line 0 and line 1) cut -> cursors merge to 1 caret -> Paste round-trips without gluing!
+	e2 := mc_make_editor("alpha\nbeta\ngamma\n")
+	defer editor_free(e2)
+	ed_set_cursor(e2, 2, false)
+	ed_toggle_cursor_at(e2, tb_line_start(&e2.buf, 1) + 2)
+	cut2 := ed_cut(e2)
+	testing.expect_value(t, cut2, "alpha\nbeta\n")
+	testing.expect_value(t, mc_text(e2), "gamma\n")
+	testing.expect_value(t, ed_cursor_count(e2), 1)
+	ed_paste(e2, cut2)
+	testing.expect_value(t, mc_text(e2), "alpha\nbeta\ngamma\n")
+}
+
+@(test)
+multicursor_toggle_comment_block_language_markdown :: proc(t: ^testing.T) {
+	e := mc_make_editor("first line\nsecond line\nthird line\n", "/tmp/notes.md")
+	defer editor_free(e)
+	syntax_open(&e.sx, language_by_name("markdown"), &e.buf)
+
+	// Two carets on line 0 (must deduplicate, not double-wrap) + one caret on line 2.
+	l2 := tb_line_start(&e.buf, 2)
+	ed_set_cursor(e, 1, false)
+	ed_toggle_cursor_at(e, 6)
+	ed_toggle_cursor_at(e, l2 + 2)
+	testing.expect_value(t, ed_cursor_count(e), 3)
+
+	// Toggle comment ON across all distinct cursor line ranges in one atomic undo group.
+	testing.expect(t, ed_toggle_comment(e), "markdown multi-cursor block comment ON")
+	testing.expect_value(t, mc_text(e), "<!-- first line -->\nsecond line\n<!-- third line -->\n")
+	testing.expect_value(t, len(e.undo), 1)
+
+	// Toggle comment OFF cleanly removes block comments on both lines.
+	testing.expect(t, ed_toggle_comment(e), "markdown multi-cursor block comment OFF")
+	testing.expect_value(t, mc_text(e), "first line\nsecond line\nthird line\n")
+
+	// Undo restores commented form; second undo restores original.
+	testing.expect(t, ed_undo(e))
+	testing.expect_value(t, mc_text(e), "<!-- first line -->\nsecond line\n<!-- third line -->\n")
+	testing.expect(t, ed_undo(e))
+	testing.expect_value(t, mc_text(e), "first line\nsecond line\nthird line\n")
+}

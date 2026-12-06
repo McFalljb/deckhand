@@ -6,8 +6,9 @@ package main
 // syntax tree (reusing e.sx.tree when current, or parsing on demand if stale
 // or deferred), plus Markdown headings (#..######).
 //
-// Results are cached per (tab_id, buf gen, syntax gen) on the heap so typing
-// after `@` in ⌘P fuzzy-filters instantaneously without re-walking the AST.
+// Results are cached per-editor on `Editor.sym_cache` (keyed by buf gen, syntax
+// gen, and path) so split panes never thrash or free each other's symbol strings,
+// and typing after `@` in ⌘P fuzzy-filters instantaneously without re-walking the AST.
 
 import "base:runtime"
 import "core:fmt"
@@ -58,61 +59,63 @@ SYMBOLS_MAX :: 2000
 @(private = "file")
 SYMBOL_WALK_MAX_DEPTH :: 32
 
-@(private = "file")
 Symbol_Cache :: struct {
-	editor_ptr: rawptr,
-	tab_id:     u64,
-	buf_gen:    u64,
-	sx_gen:     u64,
-	path:       string, // owned
-	items:      [dynamic]Document_Symbol, // name & detail owned
+	valid:     bool,
+	buf_gen:   u64,
+	sx_gen:    u64,
+	extracts:  u64, // incremented whenever symbols are re-extracted
+	path:      string, // owned
+	items:     [dynamic]Document_Symbol, // name & detail owned
+	allocator: runtime.Allocator,
 }
 
-@(private = "file")
-sym_cache: Symbol_Cache
-
-// Frees all heap memory held by the symbol cache (teardown & tests).
-editor_symbols_clear :: proc() {
-	h := runtime.heap_allocator()
-	for it in sym_cache.items {
-		delete(it.name, h)
-		delete(it.detail, h)
+// Frees all heap memory held by a per-editor symbol cache.
+editor_symbols_free :: proc(c: ^Symbol_Cache) {
+	if c == nil do return
+	a := c.allocator.procedure != nil ? c.allocator : context.allocator
+	for it in c.items {
+		delete(it.name, a)
+		delete(it.detail, a)
 	}
-	delete(sym_cache.items)
-	delete(sym_cache.path, h)
-	sym_cache = {}
+	delete(c.items)
+	delete(c.path, a)
+	c^ = {}
 }
 
-// Symbols of editor e, cached across keystrokes while e's text and tree do not change.
+// Symbols of editor e, cached per-editor across frames while e's text and tree do not change.
 editor_symbols :: proc(e: ^Editor) -> []Document_Symbol {
 	if e == nil || e.refused != "" || e.image_tab || e.sx.timed_out do return nil
 	lang := e.sx.lang != nil ? e.sx.lang : language_for_path(e.path)
-	// Reparse if deferred/stale so newly typed symbols show immediately.
+	// Respect slow-reparse deferral while typing: return the editor's last cached
+	// symbols without forcing a synchronous reparse until the deferral pause ends.
 	if e.sx.parser != nil && e.sx.stale {
+		if syntax_deferring(&e.sx) do return e.sym_cache.items[:]
 		syntax_reparse(&e.sx, &e.buf)
 		if e.sx.timed_out do return nil
 	}
-	if sym_cache.editor_ptr == rawptr(e) && sym_cache.tab_id == e.tab_id && sym_cache.buf_gen == e.gen && sym_cache.sx_gen == e.sx.gen && sym_cache.path == e.path {
-		return sym_cache.items[:]
+	c := &e.sym_cache
+	if c.valid && c.buf_gen == e.gen && c.sx_gen == e.sx.gen && c.path == e.path {
+		return c.items[:]
 	}
-	h := runtime.heap_allocator()
-	for it in sym_cache.items {
-		delete(it.name, h)
-		delete(it.detail, h)
+	a := c.allocator.procedure != nil ? c.allocator : context.allocator
+	c.allocator = a
+	for it in c.items {
+		delete(it.name, a)
+		delete(it.detail, a)
 	}
-	clear(&sym_cache.items)
-	delete(sym_cache.path, h)
-	sym_cache.editor_ptr = rawptr(e)
-	sym_cache.tab_id = e.tab_id
-	sym_cache.buf_gen = e.gen
-	sym_cache.sx_gen = e.sx.gen
-	sym_cache.path = strings.clone(e.path, h)
-	if sym_cache.items.allocator.procedure == nil do sym_cache.items.allocator = h
+	clear(&c.items)
+	delete(c.path, a)
+	c.valid = true
+	c.buf_gen = e.gen
+	c.sx_gen = e.sx.gen
+	c.extracts += 1
+	c.path = strings.clone(e.path, a)
+	if c.items.allocator.procedure == nil do c.items.allocator = a
 
-	extracted := editor_symbols_extract(lang, &e.sx, &e.buf, h)
-	defer delete(extracted, h)
-	for it in extracted do append(&sym_cache.items, it)
-	return sym_cache.items[:]
+	extracted := editor_symbols_extract(lang, &e.sx, &e.buf, a)
+	defer delete(extracted, a)
+	for it in extracted do append(&c.items, it)
+	return c.items[:]
 }
 
 // Extracts document symbols from buffer b (using sx.tree when available, or

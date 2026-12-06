@@ -155,17 +155,19 @@ Change_Staged :: enum u8 {
 }
 
 Change_File :: struct {
-	path:       string, // relative to the checkout
-	old_path:   string, // a rename's old name
-	status:     u8, // 'M' 'A' 'D' 'R' '?' (untracked) 'U' (conflict)
-	scope:      Change_Scope,
-	staged:     Change_Staged,
-	unstaged:   bool, // work-tree changes not staged (untracked counts)
-	in_head:    bool, // HEAD has path (discard restores it; else it goes to the Trash)
-	added:      int, // lines; -1 = unknown
-	removed:    int,
-	binary:     bool,
-	credential: bool,
+	path:         string, // relative to the checkout
+	old_path:     string, // a rename's old name
+	status:       u8, // 'M' 'A' 'D' 'R' '?' (untracked) 'U' (conflict)
+	index_status: u8, // raw git porcelain X ('M', 'A', 'D', 'R', 'T', ' ', '?')
+	work_status:  u8, // raw git porcelain Y ('M', 'D', 'T', ' ', '?')
+	scope:        Change_Scope,
+	staged:       Change_Staged,
+	unstaged:     bool, // work-tree changes not staged (untracked counts)
+	in_head:      bool, // HEAD has path (discard restores it; else it goes to the Trash)
+	added:        int, // lines; -1 = unknown
+	removed:      int,
+	binary:       bool,
+	credential:   bool,
 }
 
 Changes_Repo :: struct {
@@ -587,6 +589,8 @@ changes_scan_done :: proc(c: Changes_Scan_Done) {
 				binary   = bin,
 			}
 			if cf.scope == .Uncommitted {
+				cf.index_status = x
+				cf.work_status = y
 				staged_x := x != ' ' && x != '?'
 				cf.unstaged = y != ' ' || x == '?'
 				cf.staged = !staged_x ? .None : (cf.unstaged ? .Partly : .All)
@@ -1128,12 +1132,14 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		if f.credential do return fail("credentials file: not staged by hunk"), false
 		if f.status == '?' do return fail("untracked file: stage the whole file instead"), false
 		if f.status == 'U' do return fail("a conflicted file: resolve it in a terminal"), false
-		if f.status == 'T' do return fail("type-changed file: stage or unstage the whole file instead"), false
+		if f.index_status == 'T' || f.work_status == 'T' do return fail("type-changed file: stage or unstage the whole file instead"), false
 		if strings.trim_space(c.hunk) == "" || !strings.has_prefix(c.hunk, "@@ ") do return fail("invalid hunk header"), false
 		if c.reverse && f.staged == .None do return fail("nothing staged"), false
 		if !c.reverse && !f.unstaged do return fail("nothing to stage"), false
 		// Whole-file cases route directly to whole-file stage/unstage (exact modes & renames preserved).
-		if c.reverse && (f.status == 'A' || f.status == 'D') {
+		// Check raw porcelain X/Y rather than folded status so e.g. MD (staged edit + worktree delete)
+		// still unstages individual staged hunks instead of wiping the whole staged file.
+		if c.reverse && (f.index_status == 'A' || f.index_status == 'C' || f.index_status == 'D') {
 			args := make([dynamic]string, context.temp_allocator)
 			if repo.has_head {
 				append(&args, "--literal-pathspecs", "restore", "--staged", "--", f.path)
@@ -1144,7 +1150,7 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 			changes_op_start(v, request_id, "unstage", args[:], "")
 			return {ok = true, pending = true}, false
 		}
-		if !c.reverse && (f.status == 'D' || !changes_on_disk(strings.concatenate({v.root, "/", f.path}, context.temp_allocator))) {
+		if !c.reverse && (f.work_status == 'D' || !changes_on_disk(strings.concatenate({v.root, "/", f.path}, context.temp_allocator))) {
 			args := make([dynamic]string, context.temp_allocator)
 			append(&args, "--literal-pathspecs", "add", "-A", "--", f.path)
 			if f.old_path != "" do append(&args, f.old_path)
@@ -1375,10 +1381,15 @@ changes_stage_hunk :: proc(root, path, old_path, base: string, status: u8, hunk_
 		if line == want {
 			rest := diff_text[next_pos:]
 			end := len(diff_text)
-			if strings.has_prefix(rest, "@@ ") {
+			if strings.has_prefix(rest, "@@ ") || strings.has_prefix(rest, "diff --git ") {
 				end = next_pos
-			} else if nxt := strings.index(rest, "\n@@ "); nxt >= 0 {
-				end = next_pos + nxt + 1
+			} else {
+				if nxt := strings.index(rest, "\n@@ "); nxt >= 0 {
+					end = min(end, next_pos + nxt + 1)
+				}
+				if nxt := strings.index(rest, "\ndiff --git "); nxt >= 0 {
+					end = min(end, next_pos + nxt + 1)
+				}
 			}
 			hunk = diff_text[pos:end]
 			break

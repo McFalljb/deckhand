@@ -579,6 +579,66 @@ diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
 
 	ls, ls_ok := dv_git(repo, "ls-files", "--stage", "run.sh")
 	testing.expect(t, ls_ok && strings.has_prefix(ls, "100755 "), ls)
+
+	// Typechange (empty regular file replaced by symlink -> porcelain " T"): refused by hunk staging.
+	tc_file := fmt.tprintf("%s/linkme", repo)
+	_ = os.write_entire_file(tc_file, "")
+	_, ok = dv_git(repo, "add", "linkme")
+	testing.expect(t, ok, "git add linkme")
+	_, ok = dv_git(repo, "commit", "-qm", "add empty linkme")
+	testing.expect(t, ok, "git commit linkme")
+	_ = os.remove(tc_file)
+	sym_ok := os.symlink("target", tc_file) == nil
+	if testing.expect(t, sym_ok, "symlink linkme") {
+		core.changes_refresh(core.changes_repo(repo))
+		settle_tab(repo, tab_id)
+		tc_diff, tc_derr := core.changes_diff_read(repo, "linkme", "", "HEAD", .Uncommitted, 'M', staged = false)
+		testing.expect_value(t, tc_derr, "")
+		tc_doc := diff_parse(tc_diff, "linkme", -1)
+		defer diff_doc_destroy(&tc_doc)
+		if testing.expect(t, len(tc_doc.hunks) >= 1, "symlink diff has hunk") {
+			tc_res := core.run_command(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = "linkme", status = "M", hunk = tc_doc.hunks[0].header, reverse = false}, {kind = .UI})
+			testing.expect(t, !tc_res.ok && strings.contains(tc_res.error, "type-changed"), tc_res.error)
+		}
+		ls_tc, _ := dv_git(repo, "ls-files", "--stage", "linkme")
+		testing.expect(t, strings.has_prefix(ls_tc, "100644 e69de29"), ls_tc) // index stayed empty regular file
+	}
+
+	// MD (2-hunk staged modification + worktree deletion): Unstage hunk 1 must keep hunk 2 staged.
+	md_file := fmt.tprintf("%s/md.txt", repo)
+	b0 := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 30 do fmt.sbprintf(&b0, "line %d\n", i)
+	_ = os.write_entire_file(md_file, transmute([]u8)strings.to_string(b0))
+	_, ok = dv_git(repo, "add", "md.txt")
+	testing.expect(t, ok, "git add md.txt")
+	_, ok = dv_git(repo, "commit", "-qm", "add md.txt")
+	testing.expect(t, ok, "git commit md.txt")
+
+	b1 := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 30 {
+		if i == 2 do fmt.sbprintln(&b1, "line 2 STAGED_ONE")
+		else if i == 28 do fmt.sbprintln(&b1, "line 28 STAGED_TWO")
+		else do fmt.sbprintf(&b1, "line %d\n", i)
+	}
+	_ = os.write_entire_file(md_file, transmute([]u8)strings.to_string(b1))
+	_, ok = dv_git(repo, "add", "md.txt")
+	testing.expect(t, ok, "git add md.txt edits")
+	_ = os.remove(md_file) // now git status is "MD" (staged edits + worktree deletion)
+
+	core.changes_refresh(core.changes_repo(repo))
+	settle_tab(repo, tab_id)
+	md_diff, md_derr := core.changes_diff_read(repo, "md.txt", "", "HEAD", .Uncommitted, 'D', staged = true)
+	testing.expect_value(t, md_derr, "")
+	md_doc := diff_parse(md_diff, "md.txt", -1)
+	defer diff_doc_destroy(&md_doc)
+	if testing.expect_value(t, len(md_doc.hunks), 2) {
+		md_res := core.run_command(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = "md.txt", status = "D", hunk = md_doc.hunks[0].header, reverse = true}, {kind = .UI})
+		testing.expect(t, md_res.ok && md_res.pending, md_res.error)
+		settle_tab(repo, tab_id)
+		staged_after, _ := core.changes_diff_read(repo, "md.txt", "", "HEAD", .Uncommitted, 'D', staged = true)
+		testing.expect(t, !strings.contains(staged_after, "STAGED_ONE"), "hunk 1 must be unstaged")
+		testing.expect(t, strings.contains(staged_after, "STAGED_TWO"), "hunk 2 must remain staged")
+	}
 }
 
 // Regression 7: Truncated hunks are marked complete == false (Stage/Unstage hunk button hidden).

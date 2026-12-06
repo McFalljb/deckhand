@@ -820,7 +820,7 @@ diff_view_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 	if v != nil do vbusy, _, _ = core.changes_status(v)
 	busy := vbusy != ""
 	showing_staged := core.changes_view_showing_staged(v, f)
-	can_stage_hunk := f != nil && f.scope == .Uncommitted && f.status != '?' && f.status != 'U' && f.status != 'T' && !f.credential
+	can_stage_hunk := f != nil && f.scope == .Uncommitted && f.status != '?' && f.status != 'U' && f.index_status != 'T' && f.work_status != 'T' && !f.credential
 	rel_file, can_comment := "", false
 	if v != nil && f != nil {
 		rel_file, can_comment = editor_comment_file(e)

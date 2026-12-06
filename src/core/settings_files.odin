@@ -208,8 +208,10 @@ credential_inode :: proc(dev, inode: u64, ids: []Cred_Id = nil) -> bool {
 
 // Thread-safe, read-only snapshot of credential directories, files, and sign-in
 // inodes. Built once on the main thread (credential_snapshot) and queried on
-// background worker threads via credential_path_snap with zero global reads and
-// zero syscalls.
+// background worker threads via credential_path_snap with zero global reads.
+// Pass a job-owned Credential_Mark_Cache so per-directory folder-marker stats
+// (.credentials.json/.claude.json and AGY_GUARD_MARKS) happen at most once per
+// unique directory without touching global mark caches.
 Credential_Snapshot :: struct {
 	home:                      string,
 	real_home:                 string,
@@ -327,9 +329,67 @@ credential_snapshot_free :: proc(snap: ^Credential_Snapshot, allocator := contex
 	snap^ = {}
 }
 
-// Pure, read-only credential path check against a Credential_Snapshot (zero global
-// reads, zero syscalls). Mirrors settings_credential_name (pi, Claude, Codex, Agy, Copilot).
-credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot) -> bool {
+// Job-owned, thread-safe per-directory folder-marker cache for credential_path_snap.
+// Avoids touching the main-thread global mark maps in claude_reload.odin / agy_accounts.odin.
+Credential_Mark_Cache :: struct {
+	dirs:      map[string]u8,
+	allocator: runtime.Allocator,
+}
+
+@(private = "file")
+CRED_MARK_CLAUDE :: u8(1 << 0)
+@(private = "file")
+CRED_MARK_AGY :: u8(1 << 1)
+
+credential_mark_cache_init :: proc(allocator := context.allocator) -> Credential_Mark_Cache {
+	return Credential_Mark_Cache{
+		dirs      = make(map[string]u8, 64, allocator),
+		allocator = allocator,
+	}
+}
+
+credential_mark_cache_free :: proc(cache: ^Credential_Mark_Cache) {
+	if cache == nil do return
+	alloc := cache.allocator.procedure != nil ? cache.allocator : context.allocator
+	for k in cache.dirs do delete(k, alloc)
+	delete(cache.dirs)
+	cache^ = {}
+}
+
+@(private = "file")
+cred_dir_marks :: proc(cache: ^Credential_Mark_Cache, d: string) -> u8 {
+	if bits, ok := cache.dirs[d]; ok do return bits
+	bits: u8 = 0
+	if claude_dir_marked(d) do bits |= CRED_MARK_CLAUDE
+	if agy_profile_guarded(d) do bits |= CRED_MARK_AGY
+	alloc := cache.allocator.procedure != nil ? cache.allocator : context.allocator
+	if cache.dirs == nil {
+		cache.allocator = alloc
+		cache.dirs = make(map[string]u8, 64, alloc)
+	}
+	if len(cache.dirs) < 16384 {
+		cache.dirs[strings.clone(d, alloc)] = bits
+	}
+	return bits
+}
+
+@(private = "file")
+cred_claude_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
+	if marks == nil do return claude_dir_marked(d)
+	return (cred_dir_marks(marks, d) & CRED_MARK_CLAUDE) != 0
+}
+
+@(private = "file")
+cred_agy_marked :: proc(d: string, marks: ^Credential_Mark_Cache) -> bool {
+	if marks == nil do return agy_profile_guarded(d)
+	return (cred_dir_marks(marks, d) & CRED_MARK_AGY) != 0
+}
+
+// Thread-safe credential path check against a Credential_Snapshot (zero global reads).
+// Mirrors settings_credential_name (pi, Claude, Codex, Agy, Copilot), including the
+// parent-directory folder-marker walks of claude_credential and agy_credential.
+// When marks is non-nil, each directory's marker stat is cached once per job.
+credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot, marks: ^Credential_Mark_Cache = nil) -> bool {
 	if path == "" || snap == nil do return false
 	clean, _ := filepath.clean(path, context.temp_allocator)
 	lp := strings.to_lower(clean, context.temp_allocator)
@@ -362,19 +422,25 @@ credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot) -> bool {
 		}
 	}
 
-	// 2) Claude Code rules (mirrors claude_credential)
+	// 2) Claude Code rules (mirrors claude_credential, including parent-dir marker walk)
 	if lbase == ".credentials.json" || lbase == ".claude.json" || strings.has_prefix(lbase, ".claude.json.") do return true
+	claude_matched := false
 	for c in snap.claude_dirs {
 		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
-		first, _, rest := strings.partition(clean[len(c) + 1:], "/")
-		allowed := false
-		for f in CLAUDE_CONFIG_FOLDERS do if first == f do allowed = true
-		if !allowed && rest == "" {
-			for f in ([4]string{"settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"}) {
-				if first == f do allowed = true
+		if !claude_config_entry(clean, c) do return true
+		claude_matched = true
+		break
+	}
+	if !claude_matched {
+		for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
+			if !user_home_dir(d) && cred_claude_marked(d, marks) {
+				if !claude_config_entry(clean, d) do return true
+				break
 			}
+			next := filepath.dir(d)
+			if next == d do break
+			d = next
 		}
-		if !allowed do return true
 	}
 
 	// 3) Codex rules (mirrors codex_credential)
@@ -393,17 +459,20 @@ credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot) -> bool {
 		if !allowed do return true
 	}
 
-	// 4) Antigravity / agy rules (mirrors agy_credential)
+	// 4) Antigravity / agy rules (mirrors agy_credential, including parent-dir marker walk)
 	for f in ([3]string{"acp_token.json", "oauth_creds.json", "google_accounts.json"}) {
 		if strings.equal_fold(base, f) do return true
 	}
 	for c in snap.agy_dirs {
 		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
 		if (snap.agy_profiles_root != "" && c == snap.agy_profiles_root) || (snap.agy_profiles_root_real != "" && c == snap.agy_profiles_root_real) do return true
-		rel := clean[len(c) + 1:]
-		allowed := rel == "GEMINI.md" || rel == "AGENTS.md" || rel == "config/skills.json" ||
-			strings.has_prefix(rel, "config/skills/") || strings.has_prefix(rel, "antigravity-cli/skills/")
-		if !allowed do return true
+		if !agy_config_entry(clean, c) do return true
+	}
+	for d := filepath.dir(clean); !home_or_above(d, snap.home, snap.real_home); {
+		if !user_home_dir(d) && cred_agy_marked(d, marks) && !agy_config_entry(clean, d) do return true
+		next := filepath.dir(d)
+		if next == d do break
+		d = next
 	}
 
 	// 5) Copilot rules (mirrors copilot_credential, case-insensitive)

@@ -619,3 +619,152 @@ project_search_unicode_case_folding_exact_offsets :: proc(t: ^testing.T) {
 		testing.expect_value(t, m.col, want_col)
 	}
 }
+
+@(test)
+project_search_skips_copied_claude_and_agy_profile_folders :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	base := ps_test_dir("copied-profiles")
+	defer {
+		os.remove_all(base)
+		delete(base)
+	}
+	fake_home := fmt.tprintf("%s/home", base)
+	proj := fmt.tprintf("%s/proj", base)
+	os.make_directory_all(fake_home)
+	os.make_directory_all(proj)
+
+	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	saved_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator))
+	restore_env :: proc(k, v: string) {
+		if v != "" do os.set_env(k, v)
+		else do os.unset_env(k)
+	}
+	defer {
+		restore_env("HOME", saved_home)
+		restore_env("CLAUDE_CONFIG_DIR", saved_claude)
+		delete(saved_home)
+		delete(saved_claude)
+	}
+	os.set_env("HOME", fake_home)
+	os.unset_env("CLAUDE_CONFIG_DIR")
+
+	// Copied Claude profile folder inside the project (not under ~/.claude or CLAUDE_CONFIG_DIR).
+	os.make_directory_all(fmt.tprintf("%s/old-profile/projects/-x", proj))
+	claude_marker := fmt.tprintf("%s/old-profile/.claude.json", proj)
+	claude_hist := fmt.tprintf("%s/old-profile/history.jsonl", proj)
+	claude_transcript := fmt.tprintf("%s/old-profile/projects/-x/abc.jsonl", proj)
+	claude_allowed := fmt.tprintf("%s/old-profile/CLAUDE.md", proj)
+	ps_write(claude_marker, `{"token":"PROFILE_SECRET_777"}` + "\n")
+	ps_write(claude_hist, `{"secret":"PROFILE_SECRET_777"}` + "\n")
+	ps_write(claude_transcript, `{"msg":"PROFILE_SECRET_777"}` + "\n")
+	ps_write(claude_allowed, "# Instructions ALLOWED_CONFIG_888\n")
+
+	// Copied Agy profile folder inside the project (antigravity-acp marker + sensitive file + allowed GEMINI.md).
+	os.make_directory_all(fmt.tprintf("%s/old-agy/antigravity-acp", proj))
+	os.make_directory_all(fmt.tprintf("%s/old-agy/conversations", proj))
+	agy_marker := fmt.tprintf("%s/old-agy/antigravity-acp/installation_id", proj)
+	agy_conv := fmt.tprintf("%s/old-agy/conversations/chat.jsonl", proj)
+	agy_allowed := fmt.tprintf("%s/old-agy/GEMINI.md", proj)
+	ps_write(agy_marker, "install-id-123\n")
+	ps_write(agy_conv, `{"secret":"PROFILE_SECRET_777"}` + "\n")
+	ps_write(agy_allowed, "# Gemini rules ALLOWED_CONFIG_888\n")
+
+	// Copied Antigravity IDE-marked folder (antigravity/installation_id guard mark).
+	os.make_directory_all(fmt.tprintf("%s/old-agy-ide/antigravity", proj))
+	agy_ide_marker := fmt.tprintf("%s/old-agy-ide/antigravity/installation_id", proj)
+	agy_ide_state := fmt.tprintf("%s/old-agy-ide/state.json", proj)
+	ps_write(agy_ide_marker, "ide-id-456\n")
+	ps_write(agy_ide_state, `{"secret":"PROFILE_SECRET_777"}` + "\n")
+
+	// Ordinary project file.
+	normal_file := fmt.tprintf("%s/main.odin", proj)
+	ps_write(normal_file, "package main // ALLOWED_CONFIG_888\n")
+	testing.expect(t, os.exists(claude_marker), "claude marker file created")
+	testing.expect(t, os.exists(agy_marker), "agy marker file created")
+	testing.expect(t, os.exists(agy_ide_marker), "agy ide marker file created")
+
+	// 1) Search must skip all sensitive files inside the copied Claude and Agy profile folders.
+	res_secret := project_search_run_sync(proj, "PROFILE_SECRET_777")
+	defer search_results_free(&res_secret)
+	testing.expect_value(t, res_secret.total_matches, 0)
+	testing.expect_value(t, res_secret.files_with_hits, 0)
+
+	// 2) Allowed config entries (CLAUDE.md, GEMINI.md) and ordinary project files are still searchable.
+	res_allowed := project_search_run_sync(proj, "ALLOWED_CONFIG_888")
+	defer search_results_free(&res_allowed)
+	testing.expect_value(t, res_allowed.total_matches, 3)
+	testing.expect_value(t, res_allowed.files_with_hits, 3)
+
+	// 3) Verify credential_path_snap matches settings_credential_name (with and without Credential_Mark_Cache)
+	// and verify zero leaks on both snapshot and mark cache.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+
+	snap := core.credential_snapshot(ta)
+	marks := core.credential_mark_cache_init(ta)
+	cases := [?]struct {
+		path: string,
+		want: bool,
+	}{
+		{claude_marker, true},
+		{claude_hist, true},
+		{claude_transcript, true},
+		{claude_allowed, false},
+		{agy_conv, true},
+		{agy_allowed, false},
+		{agy_ide_state, true},
+		{normal_file, false},
+	}
+	for c in cases {
+		got_cached := core.credential_path_snap(c.path, &snap, &marks)
+		got_uncached := core.credential_path_snap(c.path, &snap)
+		got_live := core.settings_credential_name(c.path)
+		testing.expectf(t, got_cached == c.want, "credential_path_snap cached(%q) = %v, want %v", c.path, got_cached, c.want)
+		testing.expectf(t, got_uncached == c.want, "credential_path_snap uncached(%q) = %v, want %v", c.path, got_uncached, c.want)
+		testing.expectf(t, got_cached == got_live, "parity mismatch for %q: snap=%v live=%v", c.path, got_cached, got_live)
+	}
+	// Second pass exercises cache hits for already-walked directories.
+	for c in cases {
+		testing.expect_value(t, core.credential_path_snap(c.path, &snap, &marks), c.want)
+	}
+	core.credential_mark_cache_free(&marks)
+	core.credential_snapshot_free(&snap, ta)
+	testing.expectf(t, len(track.allocation_map) == 0, "credential snapshot/marks leaked %d allocations", len(track.allocation_map))
+}
+
+@(test)
+project_search_run_sync_preserves_caller_temp_allocations :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("sync-temp")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	// Create > 64 files to exceed the old periodic free_all(context.temp_allocator) batch size.
+	for i in 0 ..< 75 {
+		ps_write(fmt.tprintf("%s/f%02d.txt", dir, i), fmt.tprintf("line %d NEEDLE_SYNC\n", i))
+	}
+
+	// Allocate a sentinel string in context.temp_allocator BEFORE calling project_search_run_sync.
+	sentinel := fmt.tprintf("CALLER_TEMP_SENTINEL_%d_%s", 12345, "intact")
+
+	res := project_search_run_sync(dir, "NEEDLE_SYNC")
+	defer search_results_free(&res)
+	testing.expect_value(t, res.total_matches, 75)
+	testing.expect_value(t, res.files_with_hits, 75)
+
+	// Allocate more temp memory after the call: if project_search_run_sync had wiped
+	// context.temp_allocator, these allocations would overwrite sentinel's backing bytes.
+	for i in 0 ..< 16 {
+		_ = fmt.tprintf("OVERWRITE_BUFFER_%04d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", i)
+	}
+	testing.expect_value(t, sentinel, "CALLER_TEMP_SENTINEL_12345_intact")
+}

@@ -541,6 +541,7 @@ ps_fold_string :: proc(s: string, allocator: runtime.Allocator) -> string {
 
 @(private = "file")
 ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8, orig_map: ^[dynamic][2]int) -> (res: Search_Results, cancelled: bool) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	h := runtime.heap_allocator()
 	res.gen = job.gen
 	res.root = strings.clone(job.root, h)
@@ -589,17 +590,21 @@ ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8, orig
 		delete(patterns, h)
 	}
 
-	for rel, fi in job.files_rel {
-		if (fi & 63) == 63 do free_all(context.temp_allocator)
+	// Job-owned per-directory folder-marker cache (claude/agy); never touches global caches.
+	mark_cache := core.credential_mark_cache_init(h)
+	defer core.credential_mark_cache_free(&mark_cache)
+
+	for rel in job.files_rel {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		if sync.atomic_load(&psearch.gen) != job.gen do return res, true
 		if len(patterns) > 0 && !ps_path_matches_any(rel, patterns) do continue
 
 		abs := strings.concatenate({job.root, "/", rel}, context.temp_allocator)
-		if core.credential_path_snap(abs, &job.creds) || core.show_secret(abs, job.creds.real_home) do continue
+		if core.credential_path_snap(abs, &job.creds, &mark_cache) || core.show_secret(abs, job.creds.real_home) do continue
 
 		// O_NOFOLLOW + O_NONBLOCK + fstat + fd_real_path: skips symlinks, pipes/devices/dirs,
 		// > 1 MiB files, credential inodes, and symlinked parent dirs pointing to credentials/secrets.
-		data, read_ok := ps_read_text_file(abs, &job.creds, file_buf)
+		data, read_ok := ps_read_text_file(abs, &job.creds, &mark_cache, file_buf)
 		if !read_ok do continue
 		res.files_scanned += 1
 
@@ -663,6 +668,7 @@ ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8, orig
 
 // Synchronous helper for unit tests and direct inspection (allocates with runtime.heap_allocator).
 project_search_run_sync :: proc(root, query: string, case_sensitive := false, use_regex := false, path_filter := "", max_matches := PS_MAX_MATCHES, max_files := PS_MAX_FILES) -> Search_Results {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	real_root := core.fs_real(root)
 	files := core.fs_project_files(real_root)
 	h := runtime.heap_allocator()
@@ -714,7 +720,7 @@ project_search_run_sync :: proc(root, query: string, case_sensitive := false, us
 }
 
 @(private = "file")
-ps_read_text_file :: proc(abs_path: string, creds: ^core.Credential_Snapshot, buf: ^[dynamic]u8) -> ([]u8, bool) {
+ps_read_text_file :: proc(abs_path: string, creds: ^core.Credential_Snapshot, marks: ^core.Credential_Mark_Cache, buf: ^[dynamic]u8) -> ([]u8, bool) {
 	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
 	// Refuse direct file symlinks (O_NOFOLLOW) and never block on FIFOs (O_NONBLOCK).
 	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
@@ -730,7 +736,7 @@ ps_read_text_file :: proc(abs_path: string, creds: ^core.Credential_Snapshot, bu
 	// credential or secret folders (fail closed if kernel cannot resolve path).
 	real := core.fd_real_path(fd)
 	if real == "" do return nil, false
-	if core.show_secret(real, creds.real_home) || core.credential_path_snap(real, creds) do return nil, false
+	if core.show_secret(real, creds.real_home) || core.credential_path_snap(real, creds, marks) do return nil, false
 
 	want := int(sb.st_size)
 	resize(buf, want)

@@ -1300,6 +1300,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .settings-phone .set-row .switch { width: 44px; height: 26px; border-radius: 13px; }
 .settings-phone .set-row .switch::after { width: 22px; height: 22px; }
 .settings-phone .set-row .switch.on::after { transform: translateX(18px); }
+.settings-phone .push-btn { min-height: 44px; padding: 0 14px; font-size: 14px; }
 .settings-phone .set-grid-row { grid-template-columns: minmax(0, 1fr) 48px 84px 64px; }
 .settings-phone .set-chip { min-width: 0; }
 

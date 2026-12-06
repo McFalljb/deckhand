@@ -10,6 +10,15 @@ import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
 import { requestAtlasTab } from "./AtlasPage.tsx";
+import {
+  currentPushEnv,
+  disablePush,
+  enablePush,
+  fetchPushConfig,
+  pushSupportState,
+  sendTestPush,
+  type PushSupportState,
+} from "../push.ts";
 
 export interface WebSetItem {
   label: string;
@@ -282,6 +291,7 @@ function Section({ set, id }: { set: WebSet; id: string }) {
           {c.list.map((s) => (s.kind === "grid" ? <Grid s={s} /> : <SettingRows s={s} />))}
         </Card>
       ))}
+      {sec.id === "notifications" ? <PushNotificationsCard /> : null}
       {sec.id === "agents" ? (
         <Card title="Deckhand Instructions & Skills">
           <Row
@@ -674,5 +684,156 @@ function Grid({ s }: { s: WebSetting }) {
       ))}
       {!s.web ? <div class="set-hint at-mac set-grid-note">{AT_MAC}</div> : null}
     </div>
+  );
+}
+
+// Opt-in Web Push card in Settings › Notifications (this paired browser only).
+function PushNotificationsCard() {
+  const app = useApp();
+  const [support, setSupport] = useState<PushSupportState>(() => pushSupportState(currentPushEnv()));
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [subscribed, setSubscribed] = useState(false);
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    const st = pushSupportState(currentPushEnv());
+    setSupport(st);
+    if (st !== "ready") {
+      setLoading(false);
+      return;
+    }
+    (async () => {
+      const cfg = await fetchPushConfig();
+      let hasLocal = false;
+      try {
+        const reg = await navigator.serviceWorker?.getRegistration?.("/");
+        const sub = await reg?.pushManager?.getSubscription?.();
+        hasLocal = !!sub;
+      } catch {
+        hasLocal = false;
+      }
+      if (!alive) return;
+      if (cfg.ok && cfg.data) {
+        setSubscribed(cfg.data.subscribed && hasLocal);
+      } else if (cfg.error) {
+        setErr(cfg.error);
+      }
+      setLoading(false);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggle = async () => {
+    setBusy(true);
+    setErr("");
+    setNote("");
+    if (subscribed) {
+      const r = await disablePush();
+      setBusy(false);
+      if (r.ok) {
+        setSubscribed(false);
+        setNote("Push notifications disabled for this browser.");
+        app.toast("Push notifications disabled");
+      } else {
+        setErr(r.error ?? "Could not disable push notifications");
+      }
+      return;
+    }
+    const r = await enablePush();
+    setBusy(false);
+    if (r.ok) {
+      setSubscribed(true);
+      setSupport(pushSupportState(currentPushEnv()));
+      setNote("Push notifications enabled on this browser.");
+      app.toast("Push notifications enabled");
+    } else {
+      if (r.denied) setSupport("denied");
+      setErr(r.error ?? "Could not enable push notifications");
+    }
+  };
+
+  const sendTest = async () => {
+    setTesting(true);
+    setErr("");
+    setNote("");
+    const r = await sendTestPush();
+    setTesting(false);
+    if (r.ok) {
+      setNote("Test notification sent.");
+      app.toast("Test notification sent");
+    } else {
+      setErr(r.error ?? "Could not send test notification");
+    }
+  };
+
+  let statusLabel = "Push notifications";
+  let statusHint = "Receive alerts on this device when an agent is waiting for you, hits an error, or a job needs attention.";
+  switch (support) {
+    case "insecure":
+      statusHint = "Requires HTTPS. Open Deckhand over HTTPS (for example, via Tailscale Serve) to enable push notifications on this device.";
+      break;
+    case "ios-install-needed":
+      statusHint = "On iOS, add Deckhand to your Home Screen first (Share → Add to Home Screen), then open the Home Screen app to enable push notifications.";
+      break;
+    case "unsupported":
+      statusHint = "This browser does not support Web Push notifications.";
+      break;
+    case "denied":
+      statusHint = "Notifications are blocked for this site in your browser settings. Allow notifications there and reload.";
+      break;
+    case "ready":
+      statusHint = loading
+        ? "Checking push notification status…"
+        : subscribed
+          ? "Enabled on this browser. Alerts follow your notification preferences above."
+          : "Receive alerts on this device when an agent is waiting for you, hits an error, or a job needs attention.";
+      break;
+  }
+
+  return (
+    <Card title="Push notifications">
+      <Row label={statusLabel} hint={statusHint} stack={support === "ready" && subscribed}>
+        {support === "ready" ? (
+          <>
+            <button
+              type="button"
+              class={"btn small push-btn" + (subscribed ? "" : " primary")}
+              disabled={loading || busy}
+              onClick={toggle}
+            >
+              {busy ? (subscribed ? "Disabling…" : "Enabling…") : subscribed ? "Disable" : "Enable"}
+            </button>
+            {subscribed ? (
+              <button
+                type="button"
+                class="btn small push-btn"
+                disabled={busy || testing}
+                onClick={sendTest}
+              >
+                {testing ? "Sending…" : "Send test notification"}
+              </button>
+            ) : null}
+          </>
+        ) : (
+          <span class="set-badge">
+            {support === "insecure"
+              ? "HTTPS required"
+              : support === "ios-install-needed"
+                ? "Add to Home Screen"
+                : support === "denied"
+                  ? "Blocked"
+                  : "Unavailable"}
+          </span>
+        )}
+      </Row>
+      {note ? <div class="set-row"><div class="set-hint">{note}</div></div> : null}
+      {err ? <div class="set-row"><div class="set-hint error-ink">{err}</div></div> : null}
+    </Card>
   );
 }

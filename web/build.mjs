@@ -46,6 +46,7 @@ copyFileSync(join(web, "..", "assets", "icon", "deckhand.svg"), join(dist, "icon
 copyFileSync(join(web, "public", "apple-touch-icon.png"), join(dist, "apple-touch-icon.png"));
 copyFileSync(join(web, "public", "icon-192.png"), join(dist, "icon-192.png"));
 copyFileSync(join(web, "public", "icon-512.png"), join(dist, "icon-512.png"));
+copyFileSync(join(web, "public", "sw.js"), join(dist, "sw.js"));
 
 // each hashed asset named by its content's hash (base.<10 hex>.ext)
 const names = [];
@@ -76,6 +77,7 @@ for (const f of ["app.js", "app.css", "icon.svg"]) {
 writeFileSync(join(dist, "index.html"), html);
 
 const icon192 = hashAsset("icon-192.png");
+copyFileSync(join(web, "public", "icon-192.png"), join(dist, "icon-192.png")); // stable root path for sw.js notification icon/badge
 const icon512 = hashAsset("icon-512.png");
 const manifest = {
   name: "Deckhand",
@@ -92,7 +94,7 @@ const manifest = {
 };
 writeFileSync(join(dist, "manifest.webmanifest"), JSON.stringify(manifest, null, 2) + "\n");
 
-for (const f of ["index.html", "manifest.webmanifest", "apple-touch-icon.png", ...names]) {
+for (const f of ["index.html", "manifest.webmanifest", "apple-touch-icon.png", "icon-192.png", "sw.js", ...names]) {
   const n = statSync(join(dist, f)).size;
   console.log(`dist/${f}  ${(n / 1024).toFixed(1)} KiB`);
 }

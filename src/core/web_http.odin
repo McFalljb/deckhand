@@ -492,6 +492,16 @@ web_conn :: proc(fd: Sock_Fd, epoch: u64) {
 		}
 		web_send(fd, 200, "application/json", `{"paired":false}`, clear_cookie = true)
 		return
+	case "/api/push/config", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test":
+		st, reply, handled := web_push_http_handle(req, string(body), now)
+		if handled {
+			if st == 405 {
+				web_send(fd, 405, "text/plain; charset=utf-8", "method not allowed here")
+			} else {
+				web_send(fd, st, "application/json", reply)
+			}
+			return
+		}
 	case "/ws":
 		if req.method != "GET" do break
 		if why := ws_upgrade_problem(req); why != "" {
@@ -565,6 +575,7 @@ web_send :: proc(fd: Sock_Fd, status: int, ctype: string, body: string, cookie :
 	case 411: reason = "Length Required"
 	case 413: reason = "Content Too Large"
 	case 431: reason = "Request Header Fields Too Large"
+	case 500: reason = "Internal Server Error"
 	case 503: reason = "Service Unavailable"
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -599,6 +610,7 @@ web_send_asset :: proc(fd: Sock_Fd, a: Web_Asset, host: string) {
 	if a.etag != "" do fmt.sbprintf(&b, "ETag: %s\r\n", a.etag)
 	if a.encoding != "" do fmt.sbprintf(&b, "Content-Encoding: %s\r\n", a.encoding)
 	if a.vary do strings.write_string(&b, "Vary: Accept-Encoding\r\n")
+	if a.sw_allowed != "" do fmt.sbprintf(&b, "Service-Worker-Allowed: %s\r\n", a.sw_allowed)
 	strings.write_string(&b, "Connection: close\r\n\r\n")
 	if a.status != 304 do strings.write_bytes(&b, a.data)
 	sock_write_all(fd, b.buf[:])

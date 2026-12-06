@@ -68,13 +68,14 @@ web_file :: proc(name: string) -> ([]u8, bool) {
 // unhashed name are revalidated each time (no-cache), index.html by its ETag. A .gz copy goes to a
 // browser that takes gzip (Vary: Accept-Encoding); .gz names themselves are not served.
 Web_Asset :: struct {
-	status:   int, // 200 or 304
-	data:     []u8,
-	ctype:    string,
-	encoding: string, // "" or "gzip"
-	cache:    string, // Cache-Control
-	etag:     string, // "" = none
-	vary:     bool, // Vary: Accept-Encoding (it has a .gz copy)
+	status:     int, // 200 or 304
+	data:       []u8,
+	ctype:      string,
+	encoding:   string, // "" or "gzip"
+	cache:      string, // Cache-Control
+	etag:       string, // "" = none
+	vary:       bool, // Vary: Accept-Encoding (it has a .gz copy)
+	sw_allowed: string, // Service-Worker-Allowed ("" = omitted)
 }
 
 WEB_CACHE_IMMUTABLE :: "public, max-age=31536000, immutable"
@@ -93,7 +94,15 @@ web_asset_reply :: proc(path, accept, if_none_match: string) -> (a: Web_Asset, o
 		if http_etag_match(if_none_match, a.etag) do a.status, a.data = 304, nil
 		return a, true
 	}
-	if path == "/manifest.webmanifest" || path == "/apple-touch-icon.png" {
+	if path == "/sw.js" {
+		d, found := web_file("sw.js")
+		if !found do return {}, false
+		a = {status = 200, data = d, ctype = "application/javascript; charset=utf-8", cache = "no-cache", sw_allowed = "/"}
+		a.etag = fmt.tprintf(`"%016x"`, hash.fnv64a(d))
+		if http_etag_match(if_none_match, a.etag) do a.status, a.data = 304, nil
+		return a, true
+	}
+	if path == "/manifest.webmanifest" || path == "/apple-touch-icon.png" || path == "/icon-192.png" {
 		name := path[1:]
 		d, found := web_file(name)
 		if !found do return {}, false

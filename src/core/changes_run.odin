@@ -77,7 +77,7 @@ changes_kill_grace := 2 * time.Second
 
 // argv[0] is looked up on PATH. stderr goes to the output with
 // merge_stderr, else nowhere.
-run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false, loc := #caller_location) -> (out: string, status: Run_Status) {
+run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false, stop: ^bool = nil, loc := #caller_location) -> (out: string, status: Run_Status) {
 	when ODIN_TEST do test_guard_argv("run_group", argv, loc, allow_tools = true)
 	// everything the child needs, before it starts
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
@@ -148,7 +148,7 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 		}
 		if !exited && posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
 		if exited && !open do break
-		if time.tick_now()._nsec > deadline {
+		if (stop != nil && sync.atomic_load(stop)) || time.tick_now()._nsec > deadline {
 			status = .Timed_Out
 			break
 		}

@@ -542,6 +542,7 @@ notice_post :: proc(n: Notice, any_group := false) -> bool {
 	if !any_group && !ch.bell {
 		n.at = notice_now()
 		notify_os(n, ch)
+		web_push_notify_notice(n)
 		notice_free(&n)
 		return false
 	}
@@ -565,7 +566,10 @@ notice_post :: proc(n: Notice, any_group := false) -> bool {
 		notice_free(&items[0])
 		ordered_remove(items, 0)
 	}
-	if !repeat do notify_os(n, ch)
+	if !repeat {
+		notify_os(n, ch)
+		web_push_notify_notice(n)
+	}
 	return true
 }
 

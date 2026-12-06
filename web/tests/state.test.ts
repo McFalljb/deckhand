@@ -80,3 +80,46 @@ test("status dots: the core's (webst:<session>), kept across deltas, gone with t
   assert.ok(s.applyDelta({ version: 12, sections: { "webst:3": null } }));
   assert.equal(tabView(s, s.tabs(3)[0]).dot, "none", "no marks: none");
 });
+
+test("stale-while-reconnecting: markStale keeps snapshot intact until fresh state.full arrives", () => {
+  const s = new Store();
+  let changes = 0;
+  s.subscribe(() => changes++);
+  // cold start: marking stale before ready is a no-op
+  s.markStale(true);
+  assert.equal(s.ready, false);
+  assert.equal(s.stale, false);
+  assert.equal(changes, 0);
+
+  // initial full snapshot
+  assert.ok(s.applyFull(full()));
+  assert.equal(s.ready, true);
+  assert.equal(s.stale, false);
+  assert.equal(s.session(3)?.title, "fix link");
+
+  // disconnect marks stale without wiping sections
+  s.markStale(true);
+  assert.equal(s.ready, true);
+  assert.equal(s.stale, true);
+  assert.equal(s.session(3)?.title, "fix link");
+  assert.equal(s.tabs(3).length, 2);
+
+  // duplicate markStale(true) does not spam listeners
+  const before = changes;
+  s.markStale(true);
+  assert.equal(changes, before);
+
+  // fresh state.full replaces sections in-place and clears stale
+  const next = full();
+  (next.state as any).sessions.open_sessions[0].title = "reconnected";
+  assert.ok(s.applyFull(next));
+  assert.equal(s.ready, true);
+  assert.equal(s.stale, false);
+  assert.equal(s.session(3)?.title, "reconnected");
+
+  // clear resets both sections and stale
+  s.markStale(true);
+  s.clear();
+  assert.equal(s.ready, false);
+  assert.equal(s.stale, false);
+});

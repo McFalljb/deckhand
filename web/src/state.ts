@@ -262,6 +262,7 @@ export interface Panel {
 
 export class Store {
   version = 0;
+  stale = false;
   sections = new Map<string, Json>();
   private listeners = new Set<() => void>();
 
@@ -272,6 +273,7 @@ export class Store {
     this.rowsStamp++;
     this.marksStamp++;
     this.version = Number(msg.version) || 0;
+    this.stale = false;
     this.changed();
     return true;
   }
@@ -292,10 +294,18 @@ export class Store {
     return true;
   }
 
+  markStale(v: boolean): void {
+    const next = v && this.ready;
+    if (this.stale === next) return;
+    this.stale = next;
+    this.changed();
+  }
+
   clear(): void {
     this.sections.clear();
     this.marksStamp++;
     this.version = 0;
+    this.stale = false;
     this.changed();
   }
 

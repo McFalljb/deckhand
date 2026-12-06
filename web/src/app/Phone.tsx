@@ -386,9 +386,10 @@ export function PhoneTerminal(props: {
     if (plan.close) setComposing(false);
     if (!t) return;
     if (plan.paste) {
+      const sentSerial = app.link.serial;
       t.view.paste(plan.paste); // bracketed when the program asked; out through onInput
       window.setTimeout(() => {
-        if (t.stream.attached) {
+        if (t.stream.attached && app.link.serial === sentSerial) {
           t.view.resetField();
           t.stream.input(enc.encode("\r"));
         } else {

@@ -1877,7 +1877,9 @@ an event: `web_pair`'s result goes to its caller only.
 3. Every message either way is one binary WebSocket message holding exactly one frame:
    `[channel u32 LE][kind u8][len u32 LE][payload]`, channel 0 DATA a JSON message. A text
    message, a fragment, an unmasked frame, RSV bits, a message that is not exactly one frame or
-   over 9 B + 16 MiB closes the link. The core pings every 30 s and closes a browser silent for 90 s.
+   over 9 B + 16 MiB closes the link. The core pings every 30 s and closes a browser silent for 90 s;
+   after the hello, the browser may also send `{"v":1,"type":"ping"}` on channel 0 and the relay
+   answers directly with `{"v":1,"type":"pong"}` so mobile wake detects half-open sockets in 2–3 s.
 4. The browser's first message: `{"v":1,"id":"hello","type":"hello","key":<its key>}`, with
    `"take":true` when its user asked for the view (see *One link per core*; other fields
    ignored), at most 16 KiB; anything else, or a wrong key, closes with `4401`. The

@@ -59,7 +59,9 @@ const RECONNECT_FIRST = 100; // a link that was up a while dials again this soon
 const UP_STEADY = 1000; // up at least this long: a drop is a blip (shorter: a core dropping each link backs off)
 const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 15000;
-const HIDDEN_STALE = 30000; // hidden longer than this: the socket is suspect (phones drop them silently)
+export const PING_WAKE_TIMEOUT = 2500; // foreground/online/pageshow: wait this long for pong or any frame before reconnecting
+export const HEARTBEAT_INTERVAL = 22000; // while visible and idle: send a heartbeat ping this often
+export const HEARTBEAT_TIMEOUT = 3000; // periodic heartbeat deadline before forcing reconnect
 const COMMAND_TIMEOUT = 30000;
 const TAKE_FOR = 20000; // a View here's redials say take this long after the tap, then a plain hello
 
@@ -67,6 +69,7 @@ export class Link {
   readonly store = new Store();
   private ws: WebSocket | null = null;
   private helloDone = false;
+  private awaitingFull = false; // hello succeeded on this socket, waiting for its state.full (stale snapshot kept in place)
   private core = ""; // the hello's core id this page was loaded against
   private nextId = 1;
   private waiting = new Map<string, { resolve: (r: Result) => void; timer: number }>();
@@ -79,19 +82,27 @@ export class Link {
   private retryMs = RECONNECT_MIN;
   private upAt = 0; // when this connection's state.full came (0: not yet)
   private retryTimer = 0;
-  private hiddenAt = 0;
+  private heartbeatTimer = 0;
+  private pingTimer = 0;
+  private pingDeadline = 0;
   private hold = false; // displaced, unpaired or stopped: no reconnect until asked
   // when the user asked for the view (View here, Take back, just paired; 0: not): each hello says
   // take until one is answered, for TAKE_FOR at most and not once the page was hidden, so a redial
   // of the back-off, the network coming back or the phone waking never takes it without a tap
   private takeAt = 0;
   private statusNow: LinkStatus = { kind: "connecting" };
+  private readonly handleVisibility = () => this.onVisibility();
+  private readonly handleOnline = () => this.wake();
+  private readonly handlePageShow = (ev?: PageTransitionEvent) => {
+    if (ev?.persisted || this.helloDone || this.store.ready) this.wake();
+  };
 
   private hooks: LinkHooks;
   constructor(hooks: LinkHooks) {
     this.hooks = hooks;
-    document.addEventListener("visibilitychange", () => this.onVisibility());
-    window.addEventListener("online", () => this.kick());
+    document.addEventListener("visibilitychange", this.handleVisibility);
+    window.addEventListener("online", this.handleOnline);
+    window.addEventListener("pageshow", this.handlePageShow);
   }
 
   get status(): LinkStatus {
@@ -99,7 +110,17 @@ export class Link {
   }
 
   get up(): boolean {
-    return this.helloDone && this.ws?.readyState === WebSocket.OPEN;
+    return this.helloDone && !this.awaitingFull && this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  dispose(): void {
+    this.hold = true;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.dropSocket();
+    document.removeEventListener?.("visibilitychange", this.handleVisibility);
+    window.removeEventListener?.("online", this.handleOnline);
+    window.removeEventListener?.("pageshow", this.handlePageShow);
   }
 
   // take: the user started it (just paired): the view comes here even from the Mac's window.
@@ -171,7 +192,12 @@ export class Link {
     this.dropSocket();
     this.serial++;
     this.channels.clear(); // the old socket's streams went with it
-    this.setStatus(this.store.ready ? { kind: "reconnecting", why: "" } : { kind: "connecting" });
+    if (this.store.ready) {
+      this.store.markStale(true);
+      this.setStatus({ kind: "reconnecting", why: "" });
+    } else {
+      this.setStatus({ kind: "connecting" });
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     let ws: WebSocket;
     try {
@@ -183,6 +209,7 @@ export class Link {
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.helloDone = false;
+    this.awaitingFull = false;
     this.upAt = 0; // per connection: one that closes before its state.full backs off
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -201,11 +228,13 @@ export class Link {
         this.retry("a broken frame from Deckhand");
         return;
       }
+      this.clearPing();
       if (f.channel === JSON_CHANNEL) {
         if (f.kind === Kind.Data) this.onJsonFrame(f.payload);
-        return;
+      } else {
+        this.channels.get(f.channel)?.(f);
       }
-      this.channels.get(f.channel)?.(f);
+      if (this.ws === ws && this.helloDone && !this.hold) this.scheduleHeartbeat();
     };
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
@@ -214,8 +243,10 @@ export class Link {
         return;
       }
       const wasUp = this.helloDone;
+      this.clearHeartbeat();
       this.ws = null;
       this.helloDone = false;
+      this.awaitingFull = false;
       this.failWaiting();
       if (this.hold) return;
       if (!wasUp) {
@@ -223,6 +254,7 @@ export class Link {
         whoami().then((w) => {
           if (w && !w.paired) {
             this.hold = true;
+            this.store.clear();
             this.setStatus({ kind: "unpaired" });
           } else this.retry("Deckhand is not answering");
         });
@@ -238,14 +270,19 @@ export class Link {
   private unpaired(): void {
     forgetKey();
     this.hold = true;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
     this.dropSocket();
+    this.store.clear();
     this.setStatus({ kind: "unpaired" });
   }
 
   private dropSocket(): void {
+    this.clearHeartbeat();
     const ws = this.ws;
     this.ws = null;
     this.helloDone = false;
+    this.awaitingFull = false;
     if (ws) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
       try {
@@ -261,37 +298,80 @@ export class Link {
   private retry(why: string, soon = false): void {
     this.dropSocket();
     if (this.hold) return;
+    if (this.store.ready) this.store.markStale(true);
     this.setStatus({ kind: "reconnecting", why });
     window.clearTimeout(this.retryTimer);
     this.retryTimer = window.setTimeout(() => this.connect(), soon ? RECONNECT_FIRST : this.retryMs);
     if (!soon) this.retryMs = Math.min(this.retryMs * 2, RECONNECT_MAX);
   }
 
-  // Back in front, or the network came back: dial now instead of waiting out the back-off.
-  private kick(): void {
+  private clearPing(): void {
+    if (this.pingTimer) {
+      window.clearTimeout(this.pingTimer);
+      this.pingTimer = 0;
+    }
+    this.pingDeadline = 0;
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      window.clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = 0;
+    }
+    this.clearPing();
+  }
+
+  private scheduleHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      window.clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = 0;
+    }
+    if (this.hold || !this.helloDone || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (document.visibilityState === "hidden") return;
+    this.heartbeatTimer = window.setTimeout(() => {
+      this.heartbeatTimer = 0;
+      this.probe(HEARTBEAT_TIMEOUT);
+    }, HEARTBEAT_INTERVAL);
+  }
+
+  // Verify the socket is alive: reconnect at once if closed, else send an application-level ping
+  // (once hello is done) and force reconnect if no server frame arrives within timeoutMs.
+  private probe(timeoutMs: number): void {
     if (this.hold) return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
       this.retryMs = RECONNECT_MIN;
       this.connect();
+      return;
     }
+    const deadline = Date.now() + timeoutMs;
+    if (this.helloDone && this.ws.readyState === WebSocket.OPEN && (!this.pingTimer || deadline < this.pingDeadline)) {
+      this.sendJson({ type: "ping" });
+    }
+    if (this.pingTimer && this.pingDeadline <= deadline) return;
+    this.clearPing();
+    this.pingDeadline = deadline;
+    this.pingTimer = window.setTimeout(() => {
+      this.pingTimer = 0;
+      this.pingDeadline = 0;
+      if (this.hold) return;
+      this.retryMs = RECONNECT_MIN;
+      this.connect();
+    }, timeoutMs);
+  }
+
+  // Back in front, network came back, or bfcache restore: dial now or probe for a half-open socket.
+  private wake(): void {
+    if (this.hold) return;
+    this.probe(PING_WAKE_TIMEOUT);
   }
 
   private onVisibility(): void {
     if (document.visibilityState === "hidden") {
-      this.hiddenAt = Date.now();
       this.takeAt = 0; // a tap's take ends with the page out of sight
+      this.clearHeartbeat();
       return;
     }
-    const away = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
-    this.hiddenAt = 0;
-    if (this.hold) return;
-    if (away > HIDDEN_STALE && this.ws) {
-      // a phone may have dropped the socket without telling: start again from a fresh state.full
-      this.retryMs = RECONNECT_MIN;
-      this.connect();
-      return;
-    }
-    this.kick();
+    this.wake();
   }
 
   private failWaiting(): void {
@@ -311,6 +391,8 @@ export class Link {
 
   private displaced(by: string): void {
     this.hold = true;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
     this.dropSocket();
     this.setStatus({ kind: "displaced", by });
   }
@@ -326,6 +408,8 @@ export class Link {
     }
     if (!m || typeof m !== "object") return;
     switch (m.type) {
+      case "pong":
+        return;
       case "result":
         if (m.id === "hello" && !this.helloDone) this.onHello(m.result ?? {});
         else this.onResult(m);
@@ -340,6 +424,7 @@ export class Link {
       }
       case "state.full":
         if (this.store.applyFull(m)) {
+          this.awaitingFull = false;
           this.retryMs = RECONNECT_MIN;
           this.upAt = Date.now();
           this.setStatus({ kind: "up" });
@@ -347,6 +432,7 @@ export class Link {
         }
         return;
       case "state.delta":
+        if (this.awaitingFull) return;
         if (!this.store.applyDelta(m)) this.sendJson({ type: "state.subscribe" }); // ask for state.full again
         return;
       case "toast":
@@ -367,6 +453,8 @@ export class Link {
         return;
       case "web.closed":
         this.hold = true;
+        window.clearTimeout(this.retryTimer);
+        this.retryTimer = 0;
         this.dropSocket();
         this.setStatus({ kind: "stopped", why: "Web access was turned off at the Mac." });
         return;
@@ -377,6 +465,8 @@ export class Link {
   private onHello(r: any): void {
     if (!r.ok) {
       this.hold = true;
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = 0;
       this.dropSocket();
       this.setStatus({ kind: "stopped", why: String(r.error ?? "Deckhand refused this browser") });
       return;
@@ -389,8 +479,8 @@ export class Link {
     }
     if (core) this.core = core;
     this.helloDone = true;
+    this.awaitingFull = true;
     this.takeAt = 0; // answered: the view is here (or the Mac kept it: web.taken follows)
-    this.store.clear();
     this.sendJson({ type: "state.subscribe" });
   }
 

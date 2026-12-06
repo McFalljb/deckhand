@@ -30,7 +30,7 @@ web_key() {
     node --version
     shasum -a 256 package.json package-lock.json index.html build.mjs ../scripts/build-web.sh \
       ../src/theme.odin ../src/core/term_palette.odin ../assets/icon/deckhand.svg
-    find src tools -type f ! -name 'theme.gen.*' -exec shasum -a 256 {} + | LC_ALL=C sort
+    find src tools public -type f ! -name 'theme.gen.*' -exec shasum -a 256 {} + | LC_ALL=C sort
     shasum -a 256 dist/*
   } | shasum -a 256
 }

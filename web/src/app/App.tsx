@@ -177,7 +177,8 @@ function Root() {
       if (w && !w.paired) setScreen({ kind: "pair" });
       else if (!keyed) link.start(); // unreachable: the link keeps trying and says so
     })();
-  }, []);
+    return () => link.dispose();
+  }, [link]);
 
   useAppearance(link.store.settings.appearance, link.store.settings.theme);
 
@@ -230,7 +231,12 @@ function Root() {
       ) : (
         <Main />
       )}
-      {reconnecting ? <div class="status-line" role="status">Reconnecting…</div> : null}
+      {reconnecting && screen.kind === "main" ? (
+        <div class="status-line" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true" />
+          Reconnecting…
+        </div>
+      ) : null}
       {screen.kind === "main" ? (
         <>
           <ConfirmBar />
@@ -312,32 +318,43 @@ function Main() {
   const { store } = app;
   const [leftW, setLeftW] = useState<number | null>(null);
   if (!store.ready) return <div class="loading">Connecting…</div>;
+  const stale = store.stale || app.link.status.kind === "reconnecting";
   if (app.phone) {
-    if (app.route.screen === "settings") return <SettingsPage onClose={() => app.go({ screen: "home" })} />;
-    if (app.route.screen === "session" && app.route.session) return <PhoneSession id={app.route.session} />;
-    return <PhoneHome />;
+    return (
+      <div class={"main-shell" + (stale ? " stale" : "")}>
+        {app.route.screen === "settings" ? (
+          <SettingsPage onClose={() => app.go({ screen: "home" })} />
+        ) : app.route.screen === "session" && app.route.session ? (
+          <PhoneSession id={app.route.session} />
+        ) : (
+          <PhoneHome />
+        )}
+      </div>
+    );
   }
   const layout = store.layout;
   const width = leftW ?? Math.round(Number(layout.left_width) || 300);
   const cs = store.session(shownSession(app));
   const settings = app.route.screen === "settings";
   return (
-    <div class={"window" + (layout.left_open ? "" : " no-left") + (layout.right_open ? "" : " no-right")} style={{ "--left-w": width + "px", "--right-w": Math.round(Number(layout.right_width) || 320) + "px" }}>
-      {layout.left_open ? (
-        <Sidebar
-          width={width}
-          onResize={(w, done) => {
-            setLeftW(done ? null : w);
-            if (done) app.run({ type: "set_layout", left_width: w });
-          }}
-        />
-      ) : null}
-      <div class="centre">
-        <TopBar />
-        <ModHintBars />
-        <div class="centre-body">
-          <div class="panes">{store.homeOpen ? <AtlasPage /> : settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs && !cs.home ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
-          {layout.right_open && cs && !cs.home && !settings && !store.homeOpen ? <RightPanels /> : null}
+    <div class={"main-shell" + (stale ? " stale" : "")}>
+      <div class={"window" + (layout.left_open ? "" : " no-left") + (layout.right_open ? "" : " no-right")} style={{ "--left-w": width + "px", "--right-w": Math.round(Number(layout.right_width) || 320) + "px" }}>
+        {layout.left_open ? (
+          <Sidebar
+            width={width}
+            onResize={(w, done) => {
+              setLeftW(done ? null : w);
+              if (done) app.run({ type: "set_layout", left_width: w });
+            }}
+          />
+        ) : null}
+        <div class="centre">
+          <TopBar />
+          <ModHintBars />
+          <div class="centre-body">
+            <div class="panes">{store.homeOpen ? <AtlasPage /> : settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs && !cs.home ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
+            {layout.right_open && cs && !cs.home && !settings && !store.homeOpen ? <RightPanels /> : null}
+          </div>
         </div>
       </div>
     </div>

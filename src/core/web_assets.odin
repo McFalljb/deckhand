@@ -1,8 +1,10 @@
 package core
 
 // The web client's files, embedded in the core at build time: web/dist/ as the web client's own
-// build makes it (`cd web && npm ci && npm run build`; flat: index.html, app.<hash>.js,
-// app.<hash>.css, icon.<hash>.svg and their .gz copies). GET / is index.html, GET /assets/<name>
+// build makes it (`cd web && npm ci && npm run build`; flat: index.html, manifest.webmanifest,
+// apple-touch-icon.png, app.<hash>.js, app.<hash>.css, icon.<hash>.svg, icon-192/512.<hash>.png
+// and their .gz copies). GET / is index.html, GET /manifest.webmanifest and
+// GET /apple-touch-icon.png serve their root PWA files, and GET /assets/<name> serves
 // web/dist/<name> (names starting with a dot, and .gz names, are not served: web_asset_reply).
 // web/dist is not committed: a build without it (no Node) embeds WEB_PLACEHOLDER, a page that says
 // so, and no assets.
@@ -87,6 +89,15 @@ web_asset_reply :: proc(path, accept, if_none_match: string) -> (a: Web_Asset, o
 			return a, true
 		}
 		a.data = d
+		a.etag = fmt.tprintf(`"%016x"`, hash.fnv64a(d))
+		if http_etag_match(if_none_match, a.etag) do a.status, a.data = 304, nil
+		return a, true
+	}
+	if path == "/manifest.webmanifest" || path == "/apple-touch-icon.png" {
+		name := path[1:]
+		d, found := web_file(name)
+		if !found do return {}, false
+		a = {status = 200, data = d, ctype = web_content_type(name), cache = "no-cache"}
 		a.etag = fmt.tprintf(`"%016x"`, hash.fnv64a(d))
 		if http_etag_match(if_none_match, a.etag) do a.status, a.data = 304, nil
 		return a, true

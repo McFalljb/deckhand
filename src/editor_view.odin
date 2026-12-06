@@ -346,7 +346,7 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 	sgl_scissor(0, 0, 1 << 15, 1 << 15)
 	// gutter: line numbers on each line's first row, git marks, code comment indicators
 	if e.view == .File {
-		rel_file, has_rel := code_comment_rel_path(e.tab_id, e.path)
+		rel_file, has_rel := editor_comment_file(e)
 		for r in rows {
 			if r.line == cur_line && sel_lo == sel_hi do draw_rect(m.gutter_x, r.y, m.x - px(SP_1) - m.gutter_x, m.lh, ec.current_line)
 			if r.sub == 0 {

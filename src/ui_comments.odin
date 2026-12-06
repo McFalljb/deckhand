@@ -692,13 +692,7 @@ edit_save :: proc() {
 @(private = "file")
 code_comment_jump :: proc(s: ^core.Open_Session, pc: ^core.Pending_Comment) {
 	if s == nil || pc == nil || pc.file == "" do return
-	root := ""
-	if pc.tab_id != 0 {
-		if v := core.changes_view(pc.tab_id); v != nil && v.root != "" do root = v.root
-	}
-	if root == "" do root = core.changes_root_of(s.cwd)
-	if root == "" do root = s.cwd
-	full := filepath.is_abs(pc.file) ? pc.file : strings.concatenate({root, "/", pc.file}, context.temp_allocator)
+	full := code_comment_full_path(s, pc.file)
 	if os.exists(full) {
 		ui_do(core.Open_File{path = full, line = max(pc.line, 1), session = s.id})
 		return
@@ -706,20 +700,22 @@ code_comment_jump :: proc(s: ^core.Open_Session, pc: ^core.Pending_Comment) {
 	// Deleted or non-disk path: focus Changes tab and select the file if listed
 	for tab in s.tabs {
 		if _, is := tab.kind.(core.Changes_Tab); is {
-			ui_do(core.Focus_Tab{tab_id = tab.id})
 			if v := core.changes_view(tab.id); v != nil {
 				r := core.changes_repo(v.root)
 				rel := pc.file
-				if filepath.is_abs(rel) && core.within_dir(rel, v.root) && len(rel) > len(v.root) + 1 {
-					rel = rel[len(v.root) + 1:]
+				if core.within_dir(full, v.root) && len(full) > len(v.root) + 1 {
+					rel = full[len(v.root) + 1:]
 				}
 				if f := core.changes_find(r, rel, .Uncommitted); f != nil {
+					ui_do(core.Focus_Tab{tab_id = tab.id})
 					core.changes_select(v, f.path, f.scope, f.status)
+					return
 				} else if f2 := core.changes_find(r, rel, .Committed); f2 != nil {
+					ui_do(core.Focus_Tab{tab_id = tab.id})
 					core.changes_select(v, f2.path, f2.scope, f2.status)
+					return
 				}
 			}
-			return
 		}
 	}
 }
@@ -838,22 +834,58 @@ comments_field_key :: proc(e: ^sapp.Event) -> bool {
 
 // ---- code comments & editor gutter helpers ----
 
-// Relative path of abs_path within the tab's session checkout/cwd (temp allocator).
+// Canonical base folder for Code comment paths in session s (temp allocator):
+// the checkout root holding s.cwd when inside a git repo, else realpath(s.cwd).
+code_comment_base :: proc(s: ^core.Open_Session) -> string {
+	if s == nil || s.cwd == "" do return ""
+	if root := core.changes_root_of(s.cwd); root != "" do return root
+	return core.fs_real(s.cwd)
+}
+
+// Resolves a stored Code comment path (relative to code_comment_base(s) or absolute)
+// to its full path on disk (temp allocator).
+code_comment_full_path :: proc(s: ^core.Open_Session, file: string) -> string {
+	if file == "" do return ""
+	if filepath.is_abs(file) do return file
+	base := code_comment_base(s)
+	if base == "" do return file
+	return strings.concatenate({base, "/", file}, context.temp_allocator)
+}
+
+// Relative path of abs_path within the tab's session code_comment_base (temp allocator).
 // Returns ok = false for Atlas embedded tabs (tab_id == 0), Home, or Files-only sessions.
 code_comment_rel_path :: proc(tab_id: u64, abs_path: string) -> (rel: string, ok: bool) {
 	if tab_id == 0 || abs_path == "" do return "", false
 	s, _, _ := find_tab(tab_id)
 	if s == nil || s.home || s.agent == .Files do return "", false
 	real := core.fs_real(abs_path)
-	root := core.changes_root_of(s.cwd)
-	if root != "" && core.within_dir(real, root) && len(real) > len(root) + 1 {
-		return strings.clone(real[len(root) + 1:], context.temp_allocator), true
-	}
-	cwd := core.fs_real(s.cwd)
-	if cwd != "" && core.within_dir(real, cwd) && len(real) > len(cwd) + 1 {
-		return strings.clone(real[len(cwd) + 1:], context.temp_allocator), true
+	base := code_comment_base(s)
+	if base != "" && core.within_dir(real, base) && len(real) > len(base) + 1 {
+		return strings.clone(real[len(base) + 1:], context.temp_allocator), true
 	}
 	return strings.clone(real, context.temp_allocator), true
+}
+
+// Cached relative path for code comments on Editor e (zero per-frame realpath syscalls).
+// Recomputes only when e.path or e.tab_id changes.
+editor_comment_file :: proc(e: ^Editor) -> (rel: string, ok: bool) {
+	if e == nil do return "", false
+	if e.tab_id == e.comment_file_tab && e.path == e.comment_file_of {
+		return e.comment_file, e.comment_file_ok
+	}
+	delete(e.comment_file)
+	delete(e.comment_file_of)
+	e.comment_file = ""
+	e.comment_file_of = ""
+	e.comment_file_tab = e.tab_id
+	e.comment_file_ok = false
+	if e.path != "" {
+		e.comment_file_of = strings.clone(e.path)
+		r, rok := code_comment_rel_path(e.tab_id, e.path)
+		e.comment_file_ok = rok
+		if rok && r != "" do e.comment_file = strings.clone(r)
+	}
+	return e.comment_file, e.comment_file_ok
 }
 
 // Counts open and resolved Code comments in tab_id's session covering (rel_file, line).
@@ -920,7 +952,7 @@ editor_gutter_comment_click :: proc(e: ^Editor, mx, my: f32) -> bool {
 	if e == nil || e.tab_id == 0 || e.view != .File || e.refused != "" || e.image_tab || e.img != nil do return false
 	m := e.area
 	if mx < m.gutter_x || mx >= m.x || my < m.y || my >= m.y + m.h do return false
-	rel, ok := code_comment_rel_path(e.tab_id, e.path)
+	rel, ok := editor_comment_file(e)
 	if !ok do return false
 	hit_line := editor_gutter_line_at_y(e, my)
 	if hit_line < 0 do return false

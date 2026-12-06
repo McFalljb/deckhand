@@ -4,7 +4,7 @@ package main
 // - Theme-aware full-width line bands for added (+) and removed (-) lines (dark & light)
 // - Bounded Tree-sitter syntax highlighting on context, added and removed code lines
 // - Bounded O(1)-capped word/token-level intra-line diff highlights on paired -/+ runs
-// - Per-hunk "Stage hunk" / "Unstage hunk" buttons reconstructing minimal single-hunk patches
+// - Per-hunk "Stage hunk" / "Unstage hunk" buttons sending hunk header identity to core
 // - Unified vs Side-by-side (Split) mode with synchronized vertical scroll and filler cells
 // - Gutter line numbers with hover "+" click-to-comment and open/resolved comment indicators
 
@@ -58,8 +58,6 @@ Diff_View_Hunk :: struct {
 	new_start:   int,
 	new_count:   int,
 	header:      string, // slice into Diff_Doc.raw
-	raw_start:   int, // byte offset in Diff_Doc.raw
-	raw_end:     int,
 	complete:    bool, // true iff actual old/new line counts match @@ -os,oc +ns,nc @@ (false if truncated)
 }
 
@@ -134,7 +132,7 @@ diff_doc_destroy :: proc(doc: ^Diff_Doc) {
 	doc^ = {}
 }
 
-// ---- hunk header & patch reconstruction ----
+// ---- hunk header parsing ----
 
 // Parses "@@ -old_start[,old_count] +new_start[,new_count] @@..." cleanly.
 diff_parse_hunk_header :: proc(head: string) -> (old_start, old_count, new_start, new_count: int, ok: bool) {
@@ -163,29 +161,6 @@ diff_parse_hunk_header :: proc(head: string) -> (old_start, old_count, new_start
 	ns_v, nc_v, ok2 := parse_pair(parts[1])
 	if !ok1 || !ok2 do return
 	return os_v, oc_v, ns_v, nc_v, true
-}
-
-// Reconstructs a minimal valid single-hunk unified patch suitable for `git apply --cached`.
-// When git's authentic file `header` is provided (from changes_diff_read), it is preserved verbatim
-// so modes (`new file mode 100755`, `deleted file mode 100755`, renames, empty-file edits) stay exact.
-// Without `header`, standard modify headers (`--- a/...` / `+++ b/...`) are emitted — never guessing
-// new/deleted file mode from `-0,0` / `+0,0` hunk ranges.
-diff_build_hunk_patch :: proc(path, old_path, hunk_text: string, header := "", allocator := context.temp_allocator) -> string {
-	if (path == "" && header == "") || hunk_text == "" do return ""
-	first_nl := strings.index_byte(hunk_text, '\n')
-	head := first_nl >= 0 ? hunk_text[:first_nl] : hunk_text
-	if _, _, _, _, ok := diff_parse_hunk_header(head); !ok do return ""
-	b := strings.builder_make(allocator)
-	if header != "" {
-		strings.write_string(&b, header)
-		if !strings.has_suffix(header, "\n") do strings.write_byte(&b, '\n')
-	} else {
-		a_path := old_path != "" ? old_path : path
-		fmt.sbprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n", a_path, path, a_path, path)
-	}
-	strings.write_string(&b, hunk_text)
-	if !strings.has_suffix(hunk_text, "\n") do strings.write_byte(&b, '\n')
-	return strings.to_string(b)
 }
 
 // Strict new-file line anchor for diff comments: only Added and Context lines (new_line > 0)
@@ -399,7 +374,6 @@ diff_parse :: proc(raw: string, file_path: string, syntax_budget_override := tim
 			os_v, oc_v, ns_v, nc_v, ok := diff_parse_hunk_header(text)
 			if cur_hunk >= 0 {
 				doc.hunks[cur_hunk].end_line = len(doc.lines)
-				doc.hunks[cur_hunk].raw_end = pos
 				doc.hunks[cur_hunk].complete = cur_hunk_ok && seen_old == doc.hunks[cur_hunk].old_count && seen_new == doc.hunks[cur_hunk].new_count
 			}
 			cur_hunk = len(doc.hunks)
@@ -413,8 +387,6 @@ diff_parse :: proc(raw: string, file_path: string, syntax_budget_override := tim
 				new_start   = ok ? ns_v : 1,
 				new_count   = ok ? nc_v : 0,
 				header      = text,
-				raw_start   = pos,
-				raw_end     = next_pos,
 			})
 			old_ln = ok ? os_v : 1
 			new_ln = ok ? ns_v : 1
@@ -459,7 +431,6 @@ diff_parse :: proc(raw: string, file_path: string, syntax_budget_override := tim
 	}
 	if cur_hunk >= 0 {
 		doc.hunks[cur_hunk].end_line = len(doc.lines)
-		doc.hunks[cur_hunk].raw_end = len(s)
 		doc.hunks[cur_hunk].complete = cur_hunk_ok && seen_old == doc.hunks[cur_hunk].old_count && seen_new == doc.hunks[cur_hunk].new_count
 	}
 
@@ -849,11 +820,10 @@ diff_view_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 	if v != nil do vbusy, _, _ = core.changes_status(v)
 	busy := vbusy != ""
 	showing_staged := core.changes_view_showing_staged(v, f)
-	can_stage_hunk := f != nil && f.scope == .Uncommitted && f.status != '?' && f.status != 'U' && !f.credential
+	can_stage_hunk := f != nil && f.scope == .Uncommitted && f.status != '?' && f.status != 'U' && f.status != 'T' && !f.credential
 	rel_file, can_comment := "", false
 	if v != nil && f != nil {
-		abs := strings.concatenate({v.root, "/", f.path}, context.temp_allocator)
-		rel_file, can_comment = code_comment_rel_path(tab_id, abs)
+		rel_file, can_comment = editor_comment_file(e)
 	}
 
 	if v != nil && v.split_mode {
@@ -1169,11 +1139,8 @@ diff_view_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 				_, f := core.changes_selected(v)
 				if f != nil && b.hunk_idx >= 0 && b.hunk_idx < len(doc.hunks) {
 					hk := doc.hunks[b.hunk_idx]
-					if hk.complete {
-						patch := diff_build_hunk_patch(f.path, f.old_path, doc.raw[hk.raw_start:hk.raw_end], v.diff_header, context.temp_allocator)
-						if patch != "" {
-							ui_do(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status), patch = patch, reverse = b.reverse})
-						}
+					if hk.complete && hk.header != "" {
+						ui_do(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status), hunk = hk.header, reverse = b.reverse})
 					}
 				}
 				app.redraw = true
@@ -1185,8 +1152,7 @@ diff_view_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 			if mx >= g.x && mx < g.x + g.w && my >= g.y && my < g.y + g.h {
 				_, f := core.changes_selected(v)
 				if f != nil && g.line > 0 {
-					abs := strings.concatenate({v.root, "/", f.path}, context.temp_allocator)
-					if rel, ok := code_comment_rel_path(v.tab_id, abs); ok {
+					if rel, ok := editor_comment_file(e); ok {
 						snippet := ""
 						if g.line_idx >= 0 && g.line_idx < len(doc.lines) do snippet = doc.lines[g.line_idx].code
 						comments_draft_code(v.tab_id, rel, g.line, 0, snippet)

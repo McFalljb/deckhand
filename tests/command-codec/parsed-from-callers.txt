@@ -165,7 +165,7 @@ Changes_Select.tab_id
 Changes_Stage.path
 Changes_Stage.status
 Changes_Stage.tab_id
-Changes_Stage_Hunk.patch
+Changes_Stage_Hunk.hunk
 Changes_Stage_Hunk.path
 Changes_Stage_Hunk.reverse
 Changes_Stage_Hunk.status

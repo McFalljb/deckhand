@@ -94,8 +94,12 @@ Editor :: struct {
 	find:        Find,
 	bar:         Editor_Bar,
 	last_edit:   time.Tick,
-	notice:      string, // shown in the status line (a failed save); owned
-	scratch:     [dynamic]u8,
+	notice:           string, // shown in the status line (a failed save); owned
+	comment_file:     string, // cached relative path for code comments (owned)
+	comment_file_of:  string, // e.path when comment_file was computed (owned)
+	comment_file_tab: u64, // e.tab_id when comment_file was computed
+	comment_file_ok:  bool,
+	scratch:          [dynamic]u8,
 	scratch_draw: [dynamic]u8,
 	breaks:      [dynamic]int, // soft-wrap row starts of one line (drawing)
 	scratch2:    [dynamic]u8,
@@ -146,6 +150,8 @@ editor_free :: proc(e: ^Editor) {
 	delete(e.scratch_draw)
 	delete(e.breaks)
 	delete(e.notice)
+	delete(e.comment_file)
+	delete(e.comment_file_of)
 	git_gutter_free(&e.git)
 	find_free(&e.find)
 	image_free(e)

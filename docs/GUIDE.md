@@ -2203,10 +2203,12 @@ What a session changed in its git checkout, and what to do about it.
   - **Word-level diffs**: paired removed and added lines highlight the exact changed words/tokens
     with a stronger accent tint on top of the line band (long minified lines are skipped in O(1)).
   - **Hunk staging**: each hunk header has a **Stage hunk** (for unstaged hunks) or **Unstage
-    hunk** (for staged hunks) button (`changes_stage_hunk`), applying a single-hunk patch to the
-    git index via `git apply --cached`. For partly staged files, an **Unstaged** / **Staged**
-    toggle switches between unstaged and staged hunks; newly untracked files keep file-level
-    **Stage**.
+    hunk** (for staged hunks) button (`changes_stage_hunk`), which re-reads the current diff in
+    core and applies that single hunk to the git index via `git apply --cached` (staging or
+    unstaging a whole-file add or delete routes to file-level stage/unstage so file modes and
+    renames stay intact). For partly staged files, an **Unstaged** / **Staged** toggle switches
+    between unstaged and staged hunks; newly untracked, conflicted, and type-changed files keep
+    file-level **Stage**.
   - **Unified / Split mode**: click **Split** (or **Unified**) above the diff to toggle between
     unified and side-by-side diffs with synchronized vertical scrolling and empty filler cells on
     mismatched hunk lengths.

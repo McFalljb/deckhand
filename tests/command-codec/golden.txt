@@ -6642,35 +6642,35 @@ Changes_Unstage.c	dump	Changes_Unstage{tab_id=5000000621, path="https://user:pas
 Changes_Unstage.c	p.wire	=dump
 Changes_Unstage.c	ui.wire	=p.wire
 Changes_Unstage.c	clone	same
-Changes_Stage_Hunk.zero	log	{"type":"changes_stage_hunk","tab_id":0,"path":"","patch":""}
-Changes_Stage_Hunk.zero	red	{"type":"changes_stage_hunk","tab_id":0,"path":"","patch_bytes":0}
+Changes_Stage_Hunk.zero	log	{"type":"changes_stage_hunk","tab_id":0,"path":"","hunk":""}
+Changes_Stage_Hunk.zero	red	{"type":"changes_stage_hunk","tab_id":0,"path":"","hunk":"<redacted 0 bytes>"}
 Changes_Stage_Hunk.zero	wire	=log
-Changes_Stage_Hunk.zero	var	{"changes_stage_hunk":{"tab_id":0,"path":"","status":"","patch":"","reverse":false}}
-Changes_Stage_Hunk.zero	dump	Changes_Stage_Hunk{tab_id=0, path="", status="", patch="", reverse=false}
+Changes_Stage_Hunk.zero	var	{"changes_stage_hunk":{"tab_id":0,"path":"","status":"","hunk":"","reverse":false}}
+Changes_Stage_Hunk.zero	dump	Changes_Stage_Hunk{tab_id=0, path="", status="", hunk="", reverse=false}
 Changes_Stage_Hunk.zero	p.wire	=dump
 Changes_Stage_Hunk.zero	ui.wire	=p.wire
 Changes_Stage_Hunk.zero	clone	same
-Changes_Stage_Hunk.a	log	{"type":"changes_stage_hunk","tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","patch":"s627 \"q\\\" \n\t ✓","reverse":true}
-Changes_Stage_Hunk.a	red	{"type":"changes_stage_hunk","tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","patch_bytes":16,"reverse":true}
+Changes_Stage_Hunk.a	log	{"type":"changes_stage_hunk","tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","hunk":"s627 \"q\\\" \n\t ✓","reverse":true}
+Changes_Stage_Hunk.a	red	{"type":"changes_stage_hunk","tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","hunk":"<redacted 16 bytes>","reverse":true}
 Changes_Stage_Hunk.a	wire	=log
-Changes_Stage_Hunk.a	var	{"changes_stage_hunk":{"tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","patch":"s627 \"q\\\" \n\t ✓","reverse":true}}
-Changes_Stage_Hunk.a	dump	Changes_Stage_Hunk{tab_id=25, path="s625 \"q\\\" \n\t ✓", status="s626 \"q\\\" \n\t ✓", patch="s627 \"q\\\" \n\t ✓", reverse=true}
+Changes_Stage_Hunk.a	var	{"changes_stage_hunk":{"tab_id":25,"path":"s625 \"q\\\" \n\t ✓","status":"s626 \"q\\\" \n\t ✓","hunk":"s627 \"q\\\" \n\t ✓","reverse":true}}
+Changes_Stage_Hunk.a	dump	Changes_Stage_Hunk{tab_id=25, path="s625 \"q\\\" \n\t ✓", status="s626 \"q\\\" \n\t ✓", hunk="s627 \"q\\\" \n\t ✓", reverse=true}
 Changes_Stage_Hunk.a	p.wire	=dump
 Changes_Stage_Hunk.a	ui.wire	=p.wire
 Changes_Stage_Hunk.a	clone	same
-Changes_Stage_Hunk.b	log	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","patch":"subagent"}
-Changes_Stage_Hunk.b	red	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","patch_bytes":8}
+Changes_Stage_Hunk.b	log	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","hunk":"subagent"}
+Changes_Stage_Hunk.b	red	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","hunk":"<redacted 8 bytes>"}
 Changes_Stage_Hunk.b	wire	=log
-Changes_Stage_Hunk.b	var	{"changes_stage_hunk":{"tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","patch":"subagent","reverse":false}}
-Changes_Stage_Hunk.b	dump	Changes_Stage_Hunk{tab_id=5000000624, path="shell sh625: run it", status="https://user:pw@host626.example/p?q=1#f", patch="subagent", reverse=false}
+Changes_Stage_Hunk.b	var	{"changes_stage_hunk":{"tab_id":5000000624,"path":"shell sh625: run it","status":"https://user:pw@host626.example/p?q=1#f","hunk":"subagent","reverse":false}}
+Changes_Stage_Hunk.b	dump	Changes_Stage_Hunk{tab_id=5000000624, path="shell sh625: run it", status="https://user:pw@host626.example/p?q=1#f", hunk="subagent", reverse=false}
 Changes_Stage_Hunk.b	p.wire	=dump
 Changes_Stage_Hunk.b	ui.wire	=p.wire
 Changes_Stage_Hunk.b	clone	same
-Changes_Stage_Hunk.c	log	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","patch":"https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag"}
-Changes_Stage_Hunk.c	red	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","patch_bytes":117}
+Changes_Stage_Hunk.c	log	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","hunk":"https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag"}
+Changes_Stage_Hunk.c	red	{"type":"changes_stage_hunk","tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","hunk":"<redacted 117 bytes>"}
 Changes_Stage_Hunk.c	wire	=log
-Changes_Stage_Hunk.c	var	{"changes_stage_hunk":{"tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","patch":"https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag","reverse":false}}
-Changes_Stage_Hunk.c	dump	Changes_Stage_Hunk{tab_id=5000000624, path="https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag", status="https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag", patch="https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag", reverse=false}
+Changes_Stage_Hunk.c	var	{"changes_stage_hunk":{"tab_id":5000000624,"path":"https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag","status":"https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag","hunk":"https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag","reverse":false}}
+Changes_Stage_Hunk.c	dump	Changes_Stage_Hunk{tab_id=5000000624, path="https://user:pass@host625.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret625#frag", status="https://user:pass@host626.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret626#frag", hunk="https://user:pass@host627.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret627#frag", reverse=false}
 Changes_Stage_Hunk.c	p.wire	=dump
 Changes_Stage_Hunk.c	ui.wire	=p.wire
 Changes_Stage_Hunk.c	clone	same
@@ -6805,32 +6805,32 @@ Changes_Scan_Done.c	clone	same
 Changes_Diff_Done.zero	log	{"type":"changes_diff_done","tab_id":0}
 Changes_Diff_Done.zero	red	=log
 Changes_Diff_Done.zero	wire	=log
-Changes_Diff_Done.zero	var	{"changes_diff_done":{"tab_id":0,"gen":0,"text":"","header":"","err":""}}
-Changes_Diff_Done.zero	dump	Changes_Diff_Done{tab_id=0, gen=0, text="", header="", err=""}
+Changes_Diff_Done.zero	var	{"changes_diff_done":{"tab_id":0,"gen":0,"text":"","err":""}}
+Changes_Diff_Done.zero	dump	Changes_Diff_Done{tab_id=0, gen=0, text="", err=""}
 Changes_Diff_Done.zero	p.wire	err unknown command changes_diff_done
 Changes_Diff_Done.zero	ui.wire	=p.wire
 Changes_Diff_Done.zero	clone	same
 Changes_Diff_Done.a	log	{"type":"changes_diff_done","tab_id":40}
 Changes_Diff_Done.a	red	=log
 Changes_Diff_Done.a	wire	=log
-Changes_Diff_Done.a	var	{"changes_diff_done":{"tab_id":40,"gen":41,"text":"s641 \"q\\\" \n\t ✓","header":"s642 \"q\\\" \n\t ✓","err":"s643 \"q\\\" \n\t ✓"}}
-Changes_Diff_Done.a	dump	Changes_Diff_Done{tab_id=40, gen=41, text="s641 \"q\\\" \n\t ✓", header="s642 \"q\\\" \n\t ✓", err="s643 \"q\\\" \n\t ✓"}
+Changes_Diff_Done.a	var	{"changes_diff_done":{"tab_id":40,"gen":41,"text":"s641 \"q\\\" \n\t ✓","err":"s642 \"q\\\" \n\t ✓"}}
+Changes_Diff_Done.a	dump	Changes_Diff_Done{tab_id=40, gen=41, text="s641 \"q\\\" \n\t ✓", err="s642 \"q\\\" \n\t ✓"}
 Changes_Diff_Done.a	p.wire	err unknown command changes_diff_done
 Changes_Diff_Done.a	ui.wire	=p.wire
 Changes_Diff_Done.a	clone	same
 Changes_Diff_Done.b	log	{"type":"changes_diff_done","tab_id":5000000639}
 Changes_Diff_Done.b	red	=log
 Changes_Diff_Done.b	wire	=log
-Changes_Diff_Done.b	var	{"changes_diff_done":{"tab_id":5000000639,"gen":5000000640,"text":"https://user:pw@host641.example/p?q=1#f","header":"subagent","err":"timer wk643: wait"}}
-Changes_Diff_Done.b	dump	Changes_Diff_Done{tab_id=5000000639, gen=5000000640, text="https://user:pw@host641.example/p?q=1#f", header="subagent", err="timer wk643: wait"}
+Changes_Diff_Done.b	var	{"changes_diff_done":{"tab_id":5000000639,"gen":5000000640,"text":"https://user:pw@host641.example/p?q=1#f","err":"subagent"}}
+Changes_Diff_Done.b	dump	Changes_Diff_Done{tab_id=5000000639, gen=5000000640, text="https://user:pw@host641.example/p?q=1#f", err="subagent"}
 Changes_Diff_Done.b	p.wire	err unknown command changes_diff_done
 Changes_Diff_Done.b	ui.wire	=p.wire
 Changes_Diff_Done.b	clone	same
 Changes_Diff_Done.c	log	{"type":"changes_diff_done","tab_id":5000000639}
 Changes_Diff_Done.c	red	=log
 Changes_Diff_Done.c	wire	=log
-Changes_Diff_Done.c	var	{"changes_diff_done":{"tab_id":5000000639,"gen":5000000640,"text":"https://user:pass@host641.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret641#frag","header":"https://user:pass@host642.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret642#frag","err":"https://user:pass@host643.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret643#frag"}}
-Changes_Diff_Done.c	dump	Changes_Diff_Done{tab_id=5000000639, gen=5000000640, text="https://user:pass@host641.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret641#frag", header="https://user:pass@host642.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret642#frag", err="https://user:pass@host643.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret643#frag"}
+Changes_Diff_Done.c	var	{"changes_diff_done":{"tab_id":5000000639,"gen":5000000640,"text":"https://user:pass@host641.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret641#frag","err":"https://user:pass@host642.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret642#frag"}}
+Changes_Diff_Done.c	dump	Changes_Diff_Done{tab_id=5000000639, gen=5000000640, text="https://user:pass@host641.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret641#frag", err="https://user:pass@host642.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret642#frag"}
 Changes_Diff_Done.c	p.wire	err unknown command changes_diff_done
 Changes_Diff_Done.c	ui.wire	=p.wire
 Changes_Diff_Done.c	clone	same
@@ -13518,7 +13518,7 @@ changes_open	parse.digest	e89f319b970c9b65 31
 changes_list	parse.digest	b3505821c3608cfa 31
 changes_stage	parse.digest	ef7351781d8d8281 41
 changes_unstage	parse.digest	c88e59ced8a3d493 41
-changes_stage_hunk	parse.digest	3e6f16df852a1cc4 61
+changes_stage_hunk	parse.digest	05f99cb9de84f54e 61
 changes_discard	parse.digest	0063e20904f8ffe2 61
 changes_select	parse.digest	eacf0ccd948c498f 71
 changes_commit	parse.digest	4bb487173dd8abaf 31

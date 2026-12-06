@@ -65,6 +65,23 @@ export function urlBase64ToUint8Array(b64url: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+// Byte-for-byte comparison between a PushSubscription's applicationServerKey and our decoded VAPID key.
+export function applicationServerKeysEqual(
+  existing: ArrayBuffer | ArrayBufferView | null | undefined,
+  want: Uint8Array,
+): boolean {
+  if (!existing) return false;
+  const got =
+    existing instanceof ArrayBuffer
+      ? new Uint8Array(existing)
+      : new Uint8Array(existing.buffer, existing.byteOffset, existing.byteLength);
+  if (got.length !== want.length) return false;
+  for (let i = 0; i < want.length; i++) {
+    if (got[i] !== want[i]) return false;
+  }
+  return true;
+}
+
 export function isIosUserAgent(ua: string, maxTouchPoints = 0): boolean {
   if (/iPhone|iPad|iPod/.test(ua)) return true;
   if (/\bMacintosh\b/.test(ua) && maxTouchPoints > 1) return true;
@@ -260,13 +277,27 @@ export async function enablePush(deps: PushEnableDeps = {}): Promise<PushApiResu
     return { ok: false, error: "Could not register the notification service worker" };
   }
 
+  let wantKey: Uint8Array<ArrayBuffer>;
+  try {
+    wantKey = urlBase64ToUint8Array(cfg.data.vapid_public_key);
+  } catch {
+    return { ok: false, error: "Server returned an invalid VAPID public key" };
+  }
+
   let sub: PushSubscription | null = null;
   try {
     sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      const existingKey = sub.options?.applicationServerKey;
+      if (existingKey && !applicationServerKeysEqual(existingKey, wantKey)) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(cfg.data.vapid_public_key),
+        applicationServerKey: wantKey,
       });
     }
   } catch {

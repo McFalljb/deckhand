@@ -37,9 +37,10 @@ import jg "../jsonguard"
 
 WEB_PUSH_VAPID_FILE :: "web_push_vapid.json"
 WEB_PUSH_SUBS_FILE :: "web_push_subscriptions.json"
-WEB_PUSH_VAPID_SUBJECT :: "mailto:deckhand@local.invalid"
+WEB_PUSH_VAPID_SUBJECT :: "https://github.com/McFalljb/deckhand"
 WEB_PUSH_JWT_TTL_S :: 12 * 3600
 WEB_PUSH_SUBS_MAX :: 16
+WEB_PUSH_PER_DEVICE_MAX :: 4
 WEB_PUSH_QUEUE_MAX :: 64
 WEB_PUSH_ENDPOINT_MAX :: 2048
 WEB_PUSH_PLAINTEXT_MAX :: 3000
@@ -73,9 +74,11 @@ when TEST_HOOKS {
 
 @(private = "file")
 web_push: struct {
+	save_mu:        sync.Mutex, // strict lock order: save_mu BEFORE mu (never nested with web.mu)
 	mu:             sync.Mutex,
 	cond:           sync.Cond,
 	loaded:         bool,
+	loaded_atomic:  bool, // atomic mirror of loaded for lock-free fast path in notify.odin
 	has_vapid:      bool,
 	vapid_priv:     [32]u8,
 	vapid_pub:      [65]u8,
@@ -87,6 +90,7 @@ web_push: struct {
 	worker_running: bool,
 	in_flight:      bool,
 	stopping:       bool,
+	stop_flag:      bool, // atomic: cancels an in-flight curl child via run_group(stop = ...)
 }
 
 // ---- base64url helpers (RFC 4648 §5, no padding on encode) ----
@@ -129,7 +133,7 @@ web_push_endpoint_origin :: proc(endpoint: string, allocator := context.temp_all
 	for ch in transmute([]u8)endpoint {
 		if ch <= 0x20 || ch >= 0x7f do return "", false
 		switch ch {
-		case '"', '\\', '\'', '#', '`':
+		case '"', '\\', '\'', '#', '`', '{', '}', '[', ']':
 			return "", false
 		}
 	}
@@ -565,43 +569,115 @@ web_push_load_locked :: proc() {
 		delete(list, heap)
 	}
 	sync.atomic_store(&web_push.sub_count, len(web_push.subs))
+	sync.atomic_store(&web_push.loaded_atomic, true)
 }
 
-// Ensures VAPID keypair exists (generating & saving on first setup). web_push.mu held.
+// Serialized atomic save of web_push_subscriptions.json (strict lock order: save_mu -> mu -> unlock mu -> disk).
+// Guarantees concurrent mutations can never overwrite a newer file with an older snapshot.
 @(private = "file")
-web_push_ensure_vapid_locked :: proc() -> (pub_b64: string, to_save_path, to_save_body: string, ok: bool) {
+web_push_save_subs :: proc() {
+	sync.guard(&web_push.save_mu)
+	path := web_push_subs_path()
+	if path == "" do return
+	text: string
+	{
+		sync.guard(&web_push.mu)
+		text = web_push_subs_encode(web_push.subs[:])
+	}
+	if !web_push_write_0600(path, transmute([]u8)text) {
+		log_ln("Deckhand: cannot write", path)
+	}
+}
+
+// Serialized atomic save of web_push_vapid.json (strict lock order: save_mu -> mu -> unlock mu -> disk).
+@(private = "file")
+web_push_save_vapid :: proc() {
+	sync.guard(&web_push.save_mu)
+	path := web_push_vapid_path()
+	if path == "" do return
+	text: string
+	{
+		sync.guard(&web_push.mu)
+		if !web_push.has_vapid do return
+		text = web_push_vapid_encode(web_push.vapid_priv, web_push.vapid_pub)
+	}
+	if !web_push_write_0600(path, transmute([]u8)text) {
+		log_ln("Deckhand: cannot write", path)
+	}
+}
+
+@(private = "file")
+web_push_id_in :: proc(id: string, list: []string) -> bool {
+	for x in list do if x == id do return true
+	return false
+}
+
+// Removes subscriptions whose device_id is not in paired (web_push.mu held). True if any removed.
+@(private = "file")
+web_push_prune_unpaired_locked :: proc(paired: []string) -> bool {
+	pruned := false
+	for i := len(web_push.subs) - 1; i >= 0; i -= 1 {
+		if web_push_id_in(web_push.subs[i].device_id, paired) do continue
+		web_push_sub_free(&web_push.subs[i])
+		ordered_remove(&web_push.subs, i)
+		pruned = true
+	}
+	sync.atomic_store(&web_push.sub_count, len(web_push.subs))
+	return pruned
+}
+
+// Loads persisted push state at startup (or first notice after restart) and prunes any subscriptions
+// belonging to devices that are no longer paired or expired on load. Never nests web.mu and web_push.mu.
+web_push_startup_load :: proc(now_unix := i64(0)) {
+	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
+	paired := web_paired_device_ids(now, context.temp_allocator)
+	pruned := false
+	{
+		sync.guard(&web_push.mu)
+		web_push_load_locked()
+		pruned = web_push_prune_unpaired_locked(paired)
+	}
+	if pruned do web_push_save_subs()
+}
+
+// Fast-path one-time load before checking sub_count in notify.odin.
+@(private = "file")
+web_push_ensure_loaded :: proc() {
+	if sync.atomic_load(&web_push.loaded_atomic) do return
+	web_push_startup_load()
+}
+
+// Ensures VAPID keypair exists (generating on first setup). web_push.mu held.
+@(private = "file")
+web_push_ensure_vapid_locked :: proc() -> (pub_b64: string, created: bool, ok: bool) {
 	web_push_load_locked()
 	if web_push.has_vapid {
-		return strings.clone(web_push.vapid_pub_b64, context.temp_allocator), "", "", true
+		return strings.clone(web_push.vapid_pub_b64, context.temp_allocator), false, true
 	}
 	priv, pub, gok := web_push_vapid_generate()
-	if !gok do return "", "", "", false
+	if !gok do return "", false, false
 	heap := runtime.heap_allocator()
 	web_push.vapid_priv = priv
 	web_push.vapid_pub = pub
 	delete(web_push.vapid_pub_b64, heap)
 	web_push.vapid_pub_b64 = web_push_b64url_encode(pub[:], heap)
 	web_push.has_vapid = true
-	return strings.clone(web_push.vapid_pub_b64, context.temp_allocator), web_push_vapid_path(), web_push_vapid_encode(priv, pub), true
+	return strings.clone(web_push.vapid_pub_b64, context.temp_allocator), true, true
 }
 
 // ---- HTTP API handlers (called from web_http.odin; thread-safe) ----
 
 // GET /api/push/config
 web_push_config_for :: proc(device_id: string) -> (pub_b64: string, subscribed: bool, count: int, ok: bool) {
-	save_path, save_body: string
+	created := false
 	{
 		sync.guard(&web_push.mu)
-		pub_b64, save_path, save_body, ok = web_push_ensure_vapid_locked()
+		pub_b64, created, ok = web_push_ensure_vapid_locked()
 		if !ok do return "", false, 0, false
 		for s in web_push.subs do if s.device_id == device_id do count += 1
 		subscribed = count > 0
 	}
-	if save_path != "" && save_body != "" {
-		if !web_push_write_0600(save_path, transmute([]u8)save_body) {
-			log_ln("Deckhand: cannot write", save_path)
-		}
-	}
+	if created do web_push_save_vapid()
 	return pub_b64, subscribed, count, true
 }
 
@@ -638,9 +714,11 @@ web_push_unsubscribe_parse :: proc(body: string) -> (endpoint: string, ok: bool)
 	return "", true
 }
 
-// POST /api/push/subscribe: validates endpoint & keys, stores bound to device_id (deduped by endpoint, cap 16).
+// POST /api/push/subscribe: validates endpoint & keys, stores bound to device_id
+// (deduped by endpoint, per-device cap WEB_PUSH_PER_DEVICE_MAX, global cap WEB_PUSH_SUBS_MAX).
+// Closes TOCTOU revoke race without nesting locks by verifying web_device_is_paired before and after.
 web_push_subscribe :: proc(device_id, body: string, now_unix: i64) -> (status: int, err_msg: string, count: int) {
-	if device_id == "" do return 401, "not paired", 0
+	if device_id == "" || !web_device_is_paired(device_id, now_unix) do return 401, "not paired", 0
 	endpoint, p256_s, auth_s, pok := web_push_subscribe_parse(body)
 	if !pok do return 400, "invalid subscription payload", 0
 	if _, eok := web_push_endpoint_origin(endpoint, context.temp_allocator); !eok {
@@ -649,16 +727,23 @@ web_push_subscribe :: proc(device_id, body: string, now_unix: i64) -> (status: i
 	p256, auth, kok := web_push_validate_keys(p256_s, auth_s)
 	if !kok do return 400, "invalid push encryption keys", 0
 
-	vapid_path, vapid_body, subs_path, subs_body: string
+	vapid_created := false
 	{
 		sync.guard(&web_push.mu)
-		_, vapid_path, vapid_body, _ = web_push_ensure_vapid_locked()
+		_, vapid_created, _ = web_push_ensure_vapid_locked()
 		heap := runtime.heap_allocator()
 		updated := false
 		for &s in web_push.subs {
 			if s.endpoint == endpoint {
-				delete(s.device_id, heap)
-				s.device_id = strings.clone(device_id, heap)
+				if s.device_id != device_id {
+					dev_n := 0
+					for o in web_push.subs do if o.device_id == device_id do dev_n += 1
+					if dev_n >= WEB_PUSH_PER_DEVICE_MAX {
+						return 400, "too many push subscriptions for this browser (limit 4)", 0
+					}
+					delete(s.device_id, heap)
+					s.device_id = strings.clone(device_id, heap)
+				}
 				s.p256dh = p256
 				s.auth = auth
 				s.created = now_unix
@@ -667,6 +752,11 @@ web_push_subscribe :: proc(device_id, body: string, now_unix: i64) -> (status: i
 			}
 		}
 		if !updated {
+			dev_n := 0
+			for s in web_push.subs do if s.device_id == device_id do dev_n += 1
+			if dev_n >= WEB_PUSH_PER_DEVICE_MAX {
+				return 400, "too many push subscriptions for this browser (limit 4)", 0
+			}
 			if len(web_push.subs) >= WEB_PUSH_SUBS_MAX {
 				return 400, "too many push subscriptions (limit 16)", 0
 			}
@@ -680,14 +770,14 @@ web_push_subscribe :: proc(device_id, body: string, now_unix: i64) -> (status: i
 		}
 		sync.atomic_store(&web_push.sub_count, len(web_push.subs))
 		for s in web_push.subs do if s.device_id == device_id do count += 1
-		subs_path = web_push_subs_path()
-		subs_body = web_push_subs_encode(web_push.subs[:])
 	}
-	if vapid_path != "" && vapid_body != "" {
-		if !web_push_write_0600(vapid_path, transmute([]u8)vapid_body) do log_ln("Deckhand: cannot write", vapid_path)
-	}
-	if subs_path != "" {
-		if !web_push_write_0600(subs_path, transmute([]u8)subs_body) do log_ln("Deckhand: cannot write", subs_path)
+	if vapid_created do web_push_save_vapid()
+	web_push_save_subs()
+
+	// Recheck pairing after storing (without holding web_push.mu) to close the revoke TOCTOU window.
+	if !web_device_is_paired(device_id, now_unix) {
+		web_push_revoke_device(device_id)
+		return 401, "not paired", 0
 	}
 	return 200, "", count
 }
@@ -698,7 +788,6 @@ web_push_unsubscribe :: proc(device_id, body: string) -> (status: int, err_msg: 
 	endpoint, ok := web_push_unsubscribe_parse(body)
 	if !ok do return 400, "invalid unsubscribe payload", 0, 0
 
-	subs_path, subs_body: string
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
@@ -712,21 +801,14 @@ web_push_unsubscribe :: proc(device_id, body: string) -> (status: int, err_msg: 
 		}
 		sync.atomic_store(&web_push.sub_count, len(web_push.subs))
 		for s in web_push.subs do if s.device_id == device_id do remaining += 1
-		if removed > 0 {
-			subs_path = web_push_subs_path()
-			subs_body = web_push_subs_encode(web_push.subs[:])
-		}
 	}
-	if removed > 0 && subs_path != "" {
-		if !web_push_write_0600(subs_path, transmute([]u8)subs_body) do log_ln("Deckhand: cannot write", subs_path)
-	}
+	if removed > 0 do web_push_save_subs()
 	return 200, "", removed, remaining
 }
 
 // Removes all push subscriptions owned by a revoked/unpaired/expired browser (called from web.odin).
 web_push_revoke_device :: proc(device_id: string) -> (removed: int) {
 	if device_id == "" do return 0
-	subs_path, subs_body: string
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
@@ -737,14 +819,8 @@ web_push_revoke_device :: proc(device_id: string) -> (removed: int) {
 			removed += 1
 		}
 		sync.atomic_store(&web_push.sub_count, len(web_push.subs))
-		if removed > 0 {
-			subs_path = web_push_subs_path()
-			subs_body = web_push_subs_encode(web_push.subs[:])
-		}
 	}
-	if removed > 0 && subs_path != "" {
-		if !web_push_write_0600(subs_path, transmute([]u8)subs_body) do log_ln("Deckhand: cannot write", subs_path)
-	}
+	if removed > 0 do web_push_save_subs()
 	return removed
 }
 
@@ -753,7 +829,6 @@ web_push_revoke_device :: proc(device_id: string) -> (removed: int) {
 web_push_prune_endpoint :: proc(endpoint: string) -> bool {
 	if endpoint == "" do return false
 	removed := false
-	subs_path, subs_body: string
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
@@ -764,14 +839,8 @@ web_push_prune_endpoint :: proc(endpoint: string) -> bool {
 			removed = true
 		}
 		sync.atomic_store(&web_push.sub_count, len(web_push.subs))
-		if removed {
-			subs_path = web_push_subs_path()
-			subs_body = web_push_subs_encode(web_push.subs[:])
-		}
 	}
-	if removed && subs_path != "" {
-		if !web_push_write_0600(subs_path, transmute([]u8)subs_body) do log_ln("Deckhand: cannot write", subs_path)
-	}
+	if removed do web_push_save_subs()
 	return removed
 }
 
@@ -841,7 +910,7 @@ web_push_http_handle :: proc(req: Http_Request, body: string, now: i64) -> (stat
 		}
 		return 200, fmt.tprintf(`{{"ok":true,"removed":%d,"subscribed":%v,"count":%d}}`, removed, remaining > 0, remaining), true
 	case "/api/push/test":
-		st, emsg, queued := web_push_send_test(id)
+		st, emsg, queued := web_push_send_test(id, now)
 		if st != 200 {
 			b := strings.builder_make(context.temp_allocator)
 			strings.write_string(&b, `{"ok":false,"error":`)
@@ -855,18 +924,21 @@ web_push_http_handle :: proc(req: Http_Request, body: string, now: i64) -> (stat
 }
 
 // POST /api/push/test: enqueues a single test push for device_id's subscription(s).
-web_push_send_test :: proc(device_id: string) -> (status: int, err_msg: string, queued: int) {
+web_push_send_test :: proc(device_id: string, now_unix := i64(0)) -> (status: int, err_msg: string, queued: int) {
 	if device_id == "" do return 401, "not paired", 0
 	payload := web_push_payload_json("Deckhand", "Push notifications are active", "deckhand-test", "/#deck", context.temp_allocator)
-	queued = web_push_enqueue_payload(payload, device_id)
+	queued = web_push_enqueue_payload(payload, device_id, now_unix)
 	if queued == 0 do return 400, "no push subscription for this browser", 0
 	return 200, "", queued
 }
 
 // Hook called from notify.odin when a non-repeated notice is emitted.
-// Non-blocking: lock-free atomic fast-path when no browser is subscribed, respects notification
+// Non-blocking: skips when web_access is off, ensures saved subscriptions are loaded once after
+// restart, uses a lock-free atomic fast-path when no browser is subscribed, respects notification
 // prefs, and enqueues onto the bounded background worker queue.
 web_push_notify_notice :: proc(n: Notice) {
+	if !state.settings.web_access do return
+	web_push_ensure_loaded()
 	if sync.atomic_load(&web_push.sub_count) <= 0 do return
 	if n.kind == .Job_Finished do return
 	g := notice_group(n.kind)
@@ -904,49 +976,56 @@ web_push_notify_notice :: proc(n: Notice) {
 	web_push_enqueue_payload(payload)
 }
 
-// Enqueues payload for all subscriptions (device_id == "") or only one paired browser's subscriptions.
+// Enqueues payload for all live paired subscriptions (only_device == "") or only one paired browser's
+// subscriptions. Snapshots live paired device IDs outside web_push.mu and prunes any unpaired orphans.
 @(private = "file")
-web_push_enqueue_payload :: proc(payload: string, only_device := "") -> (queued: int) {
-	vapid_path, vapid_body: string
+web_push_enqueue_payload :: proc(payload: string, only_device := "", now_unix := i64(0)) -> (queued: int) {
+	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
+	paired := web_paired_device_ids(now, context.temp_allocator)
+	vapid_created := false
+	pruned := false
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
-		if len(web_push.subs) == 0 || web_push.stopping do return 0
-		if !web_push.has_vapid {
-			ok: bool
-			_, vapid_path, vapid_body, ok = web_push_ensure_vapid_locked()
-			if !ok do return 0
-		}
-		heap := runtime.heap_allocator()
-		if web_push.queue == nil do web_push.queue = make([dynamic]Web_Push_Job, heap)
-		for s in web_push.subs {
-			if only_device != "" && s.device_id != only_device do continue
-			if len(web_push.queue) >= WEB_PUSH_QUEUE_MAX {
-				web_push_job_free(&web_push.queue[0])
-				ordered_remove(&web_push.queue, 0)
+		pruned = web_push_prune_unpaired_locked(paired)
+		if len(web_push.subs) == 0 || web_push.stopping {
+			// Skip enqueueing; still persist any pruned orphans outside lock below.
+		} else {
+			if !web_push.has_vapid {
+				ok: bool
+				_, vapid_created, ok = web_push_ensure_vapid_locked()
+				if !ok do return 0
 			}
-			append(&web_push.queue, Web_Push_Job{
-				endpoint = strings.clone(s.endpoint, heap),
-				p256dh   = s.p256dh,
-				auth     = s.auth,
-				payload  = strings.clone(payload, heap),
-			})
-			queued += 1
-		}
-		if queued > 0 {
-			if !web_push.worker_running {
-				web_push.worker_running = true
-				web_push.worker = thread.create_and_start(web_push_worker_loop)
-				if web_push.worker == nil {
-					web_push.worker_running = false
+			heap := runtime.heap_allocator()
+			if web_push.queue == nil do web_push.queue = make([dynamic]Web_Push_Job, heap)
+			for s in web_push.subs {
+				if only_device != "" && s.device_id != only_device do continue
+				if len(web_push.queue) >= WEB_PUSH_QUEUE_MAX {
+					web_push_job_free(&web_push.queue[0])
+					ordered_remove(&web_push.queue, 0)
 				}
+				append(&web_push.queue, Web_Push_Job{
+					endpoint = strings.clone(s.endpoint, heap),
+					p256dh   = s.p256dh,
+					auth     = s.auth,
+					payload  = strings.clone(payload, heap),
+				})
+				queued += 1
 			}
-			sync.cond_signal(&web_push.cond)
+			if queued > 0 {
+				if !web_push.worker_running {
+					web_push.worker_running = true
+					web_push.worker = thread.create_and_start(web_push_worker_loop)
+					if web_push.worker == nil {
+						web_push.worker_running = false
+					}
+				}
+				sync.cond_signal(&web_push.cond)
+			}
 		}
 	}
-	if vapid_path != "" && vapid_body != "" {
-		if !web_push_write_0600(vapid_path, transmute([]u8)vapid_body) do log_ln("Deckhand: cannot write", vapid_path)
-	}
+	if vapid_created do web_push_save_vapid()
+	if pruned do web_push_save_subs()
 	return queued
 }
 
@@ -1013,6 +1092,29 @@ web_push_deliver_one :: proc(job: Web_Push_Job, vapid_priv: [32]u8, vapid_pub: [
 	return web_push_curl_send(job.endpoint, auth_hdr, encrypted)
 }
 
+// Builds the hardened /usr/bin/curl argv for Web Push delivery (temp allocator).
+web_push_curl_argv :: proc(body_path: string, allocator := context.temp_allocator) -> []string {
+	args := make([dynamic]string, 0, 20, allocator)
+	append(&args,
+		"/usr/bin/curl",
+		"-q",
+		"--silent",
+		"--show-error",
+		"--globoff",
+		"--proto", "=https",
+		"--proto-redir", "=https",
+		"--max-redirs", "0",
+		"--connect-timeout", "10",
+		"--max-time", "15",
+		"--request", "POST",
+		"--config", "-",
+		"--data-binary", fmt.aprintf("@%s", body_path, allocator = allocator),
+		"--output", "/dev/null",
+		"--write-out", "%{http_code}",
+	)
+	return args[:]
+}
+
 // Sends encrypted Web Push body via /usr/bin/curl.
 // Passes URL and Authorization/TTL/Content-Encoding headers via stdin (`--config -`) so VAPID JWTs
 // never appear in ps argv or on disk; encrypted ciphertext goes via a 0600 temp file unlinked on return.
@@ -1043,23 +1145,8 @@ web_push_curl_send :: proc(endpoint, auth_header: string, encrypted_body: []u8) 
 		endpoint,
 		auth_header,
 	)
-	argv := []string{
-		"/usr/bin/curl",
-		"-q",
-		"--silent",
-		"--show-error",
-		"--proto", "=https",
-		"--proto-redir", "=https",
-		"--max-redirs", "0",
-		"--connect-timeout", "10",
-		"--max-time", "15",
-		"--request", "POST",
-		"--config", "-",
-		"--data-binary", fmt.tprintf("@%s", body_path),
-		"--output", "/dev/null",
-		"--write-out", "%{http_code}",
-	}
-	out, st := run_group(argv, 20 * time.Second, input = cfg, cap = 64, merge_stderr = false)
+	argv := web_push_curl_argv(body_path, context.temp_allocator)
+	out, st := run_group(argv, 20 * time.Second, input = cfg, cap = 64, merge_stderr = false, stop = &web_push.stop_flag)
 	if st != .Ok && out == "" do return 0, false
 	code, cok := strconv.parse_int(strings.trim_space(out), 10)
 	if !cok do return 0, false
@@ -1067,7 +1154,9 @@ web_push_curl_send :: proc(endpoint, auth_header: string, encrypted_body: []u8) 
 }
 
 // Joins the background delivery worker cleanly on core shutdown (called from web_stop).
+// Sets stop_flag first so any in-flight curl child is cancelled promptly instead of blocking quit.
 web_push_stop :: proc() {
+	sync.atomic_store(&web_push.stop_flag, true)
 	w: ^thread.Thread
 	{
 		sync.guard(&web_push.mu)
@@ -1087,6 +1176,7 @@ web_push_stop :: proc() {
 		web_push.worker_running = false
 		web_push.stopping = false
 	}
+	sync.atomic_store(&web_push.stop_flag, false)
 }
 
 when TEST_HOOKS {
@@ -1104,6 +1194,7 @@ when TEST_HOOKS {
 		web_push.vapid_pub_b64 = ""
 		web_push.has_vapid = false
 		web_push.loaded = true
+		sync.atomic_store(&web_push.loaded_atomic, true)
 	}
 
 	web_push_reload_for_test :: proc() {
@@ -1119,6 +1210,7 @@ when TEST_HOOKS {
 		web_push.vapid_pub_b64 = ""
 		web_push.has_vapid = false
 		web_push.loaded = false
+		sync.atomic_store(&web_push.loaded_atomic, false)
 	}
 
 	web_push_sub_count_for_test :: proc() -> int {

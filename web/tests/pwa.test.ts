@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 const webDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const distDir = join(webDir, "dist");
@@ -65,4 +66,82 @@ test("built web/dist has valid manifest.webmanifest, Home Screen meta tags, and 
   const rootIcon192 = join(distDir, "icon-192.png");
   assert.ok(existsSync(rootIcon192), "root icon-192.png exists in web/dist for sw.js notifications");
   assert.deepEqual(pngDimensions(readFileSync(rootIcon192)), { width: 192, height: 192 });
+});
+
+test("sw.js sanitizes cross-origin/protocol-relative URLs and focuses before navigating", async () => {
+  const swCode = readFileSync(join(distDir, "sw.js"), "utf8");
+  const listeners = new Map<string, (ev: any) => void>();
+  const shown: { title: string; opts: any }[] = [];
+  const opened: string[] = [];
+  const callOrder: string[] = [];
+  let matchedClients: any[] = [];
+
+  const sandbox: Record<string, unknown> = {
+    URL,
+    Promise,
+    self: {
+      location: { origin: "https://mac.tailnet.ts.net" },
+      skipWaiting: () => {},
+      addEventListener: (type: string, fn: (ev: any) => void) => listeners.set(type, fn),
+      registration: {
+        showNotification: async (title: string, opts: any) => {
+          shown.push({ title, opts });
+        },
+      },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => matchedClients,
+        openWindow: async (url: string) => {
+          opened.push(url);
+          return null;
+        },
+      },
+    },
+  };
+  vm.runInNewContext(swCode, sandbox);
+  assert.equal(listeners.has("fetch"), false, "no fetch handler registered");
+
+  // Push event rejects protocol-relative //evil.example URLs
+  let waitP: Promise<unknown> = Promise.resolve();
+  listeners.get("push")!({
+    data: { json: () => ({ title: "Deckhand", body: "Hi", url: "//evil.example/phish" }) },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.equal(shown[0]?.opts?.data?.url, "/#deck");
+
+  // notificationclick rejects //evil.example when opening a new window
+  matchedClients = [];
+  listeners.get("notificationclick")!({
+    notification: { close: () => {}, data: { url: "//evil.example/phish" } },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.equal(opened[0], "https://mac.tailnet.ts.net/#deck");
+
+  // notificationclick calls client.focus() BEFORE client.navigate(target)
+  const fakeClient = {
+    url: "https://mac.tailnet.ts.net/#deck",
+    focus: async () => {
+      callOrder.push("focus");
+      return fakeClient;
+    },
+    navigate: async (url: string) => {
+      callOrder.push(`navigate:${url}`);
+      return fakeClient;
+    },
+  };
+  matchedClients = [fakeClient];
+  listeners.get("notificationclick")!({
+    notification: { close: () => {}, data: { url: "/#s/42" } },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.deepEqual(callOrder, ["focus", "navigate:https://mac.tailnet.ts.net/#s/42"]);
 });

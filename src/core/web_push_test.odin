@@ -14,6 +14,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 // Test-only independent RFC 8291 + RFC 8188 aes128gcm decryptor.
@@ -257,6 +258,8 @@ web_push_endpoint_ssrf_validation :: proc(t: ^testing.T) {
 		"https://fcm.googleapis.com/push\r\nX-Inject: 1",
 		"https://fcm.googleapis.com/push with space",
 		"https://fcm.googleapis.com/push\"quote",
+		"https://fcm.googleapis.com/push/{a,b}",
+		"https://fcm.googleapis.com/push/[1-9]",
 		"https://fcm.googleapis.com:0/push",
 		"https://fcm.googleapis.com:99999/push",
 		"https://.fcm.googleapis.com/push",
@@ -268,6 +271,17 @@ web_push_endpoint_ssrf_validation :: proc(t: ^testing.T) {
 		_, ok := web_push_endpoint_origin(b, context.temp_allocator)
 		testing.expectf(t, !ok, "SSRF endpoint must be rejected: %q", b)
 	}
+
+	// Verify hardened curl argv flags (including --globoff, https-only, no redirects, stdin config).
+	argv := web_push_curl_argv("/tmp/body.bin", context.temp_allocator)
+	has_flag :: proc(args: []string, flag: string) -> bool {
+		for a in args do if a == flag do return true
+		return false
+	}
+	testing.expect(t, has_flag(argv, "--globoff"), "curl uses --globoff")
+	testing.expect(t, has_flag(argv, "--config") && has_flag(argv, "-"), "curl reads config from stdin")
+	testing.expect(t, has_flag(argv, "--max-redirs") && has_flag(argv, "0"), "curl forbids redirects")
+	testing.expect(t, has_flag(argv, "=https"), "curl restricts proto to https")
 }
 
 when TEST_HOOKS {
@@ -418,17 +432,38 @@ web_push_http_routes_and_revocation :: proc(t: ^testing.T) {
 	testing.expect(t, res.ok, "revoked device 2")
 	testing.expect_value(t, web_push_sub_count_for_test(), 0)
 
-	// Subscription cap at WEB_PUSH_SUBS_MAX (16).
-	_, tok3, key3 := test_pair_browser("Cap Test", now)
-	for i in 0 ..< WEB_PUSH_SUBS_MAX {
-		body := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/cap-%d","keys":{{"p256dh":"%s","auth":"%s"}}}}`, i, p256_b64, auth_b64)
+	// Per-device cap at WEB_PUSH_PER_DEVICE_MAX (4), and global cap at WEB_PUSH_SUBS_MAX (16).
+	_, tok3, key3 := test_pair_browser("Cap 1", now)
+	for i in 0 ..< WEB_PUSH_PER_DEVICE_MAX {
+		body := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/dev3-%d","keys":{{"p256dh":"%s","auth":"%s"}}}}`, i, p256_b64, auth_b64)
 		st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/subscribe", tok3, key3, host, origin), body, now)
-		testing.expectf(t, st == 200, "sub %d accepted", i)
+		testing.expectf(t, st == 200, "dev3 sub %d accepted", i)
 	}
-	over := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/cap-over","keys":{{"p256dh":"%s","auth":"%s"}}}}`, p256_b64, auth_b64)
-	st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/subscribe", tok3, key3, host, origin), over, now)
+	over_dev := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/dev3-over","keys":{{"p256dh":"%s","auth":"%s"}}}}`, p256_b64, auth_b64)
+	st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/subscribe", tok3, key3, host, origin), over_dev, now)
+	testing.expect_value(t, st, 400)
+
+	// Fill remaining 12 slots across 3 more paired browsers to hit global cap 16.
+	for d in 0 ..< 3 {
+		_, dtok, dkey := test_pair_browser(fmt.tprintf("Cap %d", d + 2), now)
+		for i in 0 ..< WEB_PUSH_PER_DEVICE_MAX {
+			body := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/glob-%d-%d","keys":{{"p256dh":"%s","auth":"%s"}}}}`, d, i, p256_b64, auth_b64)
+			st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/subscribe", dtok, dkey, host, origin), body, now)
+			testing.expectf(t, st == 200, "glob sub %d-%d accepted", d, i)
+		}
+	}
+	testing.expect_value(t, web_push_sub_count_for_test(), WEB_PUSH_SUBS_MAX)
+
+	// A 5th browser cannot exceed the global cap of 16.
+	_, tok5, key5 := test_pair_browser("Cap 5", now)
+	over_glob := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/cap-over","keys":{{"p256dh":"%s","auth":"%s"}}}}`, p256_b64, auth_b64)
+	st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/subscribe", tok5, key5, host, origin), over_glob, now)
 	testing.expect_value(t, st, 400)
 	testing.expect_value(t, web_push_sub_count_for_test(), WEB_PUSH_SUBS_MAX)
+
+	// Direct subscribe for a non-paired device id is refused with 401.
+	st, _, _ = web_push_subscribe("deadbeef0000", sub1, now)
+	testing.expect_value(t, st, 401)
 }
 
 @(private = "file")
@@ -497,7 +532,8 @@ web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 
 	web_push_test_sender = push_capture_sender
 
-	now: i64 = 1_800_000_000
+	now := time.to_unix_seconds(time.now())
+	state.settings.web_access = true
 	dev_id, tok, key := test_pair_browser("Pixel", now)
 	ua_priv, ua_pub, auth, p256_b64, auth_b64 := test_make_ua_keys()
 	ep := "https://fcm.googleapis.com/fcm/send/live-sub"
@@ -553,6 +589,18 @@ web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 	}
 	state.settings.bell_os[.Waiting] = .Default
 
+	// 3b. When web_access is disabled, no push notifications are queued.
+	push_capture_reset(201)
+	state.settings.web_access = false
+	notice_test_now = time.unix(now + 120, 0)
+	notify_session(&state.open_sessions[0], &state.open_sessions[0].tabs[0], .Waiting)
+	testing.expect(t, web_push_wait_idle_for_test(), "drained")
+	{
+		sync.guard(&push_cap.mu)
+		testing.expect_value(t, push_cap.calls, 0)
+	}
+	state.settings.web_access = true
+
 	// 4. HTTP 410 Gone prunes the dead subscription automatically.
 	push_capture_reset(410)
 	st, _, _ = web_push_http_handle(test_push_req("POST", "/api/push/test", tok, key, "mac.ts.net", "https://mac.ts.net"), "{}", now)
@@ -560,5 +608,216 @@ web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 	testing.expect(t, web_push_wait_idle_for_test(), "410 delivery drained")
 	testing.expect_value(t, web_push_sub_count_for_test(), 0)
 	_ = dev_id
+}
+
+// Regression (P1-1): after a cold restart (without hitting /api/push/*), web_push_notify_notice
+// loads persisted subscriptions from disk and delivers the push.
+@(test)
+web_push_cold_restart_loads_and_delivers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_home := home_root
+	tmp_dir := fmt.tprintf("%s/dk-push-cold-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(tmp_dir)
+	home_root = tmp_dir
+	state = State{}
+	core_detach_window()
+	web_reset_for_test()
+	web_push_reload_for_test()
+	push_capture_reset(201)
+	defer {
+		web_push_reset_for_test()
+		push_capture_reset(201)
+		web_reset_for_test()
+		core_detach_window()
+		state = State{}
+		home_root = saved_home
+		remove_tree(tmp_dir)
+	}
+
+	now := time.to_unix_seconds(time.now())
+	dev_id, _, _ := test_pair_browser("iPhone Cold", now)
+	// Persist paired device to disk as core would before restart.
+	_ = os.write_entire_file(web_devices_path(), transmute([]u8)web_devices_encode(web_devices_for_test()))
+	ua_priv, ua_pub, auth, p256_b64, auth_b64 := test_make_ua_keys()
+	ep := "https://web.push.apple.com/cold-restart-sub"
+	sub_body := fmt.tprintf(`{{"endpoint":"%s","keys":{{"p256dh":"%s","auth":"%s"}}}}`, ep, p256_b64, auth_b64)
+	st, _, _ := web_push_subscribe(dev_id, sub_body, now)
+	testing.expect_value(t, st, 200)
+
+	// Simulate cold restart: both web devices and web push memory cleared, loaded = false.
+	web_reload_for_test()
+	web_push_reload_for_test()
+	testing.expect_value(t, web_push_sub_count_for_test(), 0)
+
+	web_push_test_sender = push_capture_sender
+	state.settings.web_access = true
+	web_push_notify_notice(Notice{kind = .Waiting, session = 55, title = "Restart test"})
+	testing.expect(t, web_push_wait_idle_for_test(), "cold-restart push drained")
+	testing.expect_value(t, web_push_sub_count_for_test(), 1)
+	{
+		sync.guard(&push_cap.mu)
+		testing.expect_value(t, push_cap.calls, 1)
+		testing.expect_value(t, push_cap.endpoint, ep)
+		plain, dok := test_decrypt_aes128gcm(ua_priv, ua_pub, auth, push_cap.body, context.temp_allocator)
+		testing.expect(t, dok && strings.contains(string(plain), `"url":"/#s/55"`), string(plain))
+	}
+}
+
+// Regression (P1-2): devices expired during web_load_locked and orphaned device_ids are pruned
+// before enqueueing and never receive pushes, even across restart.
+@(test)
+web_push_startup_expiry_and_orphan_pruning :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_home := home_root
+	tmp_dir := fmt.tprintf("%s/dk-push-exp-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(tmp_dir)
+	home_root = tmp_dir
+	state = State{}
+	core_detach_window()
+	web_reset_for_test()
+	web_push_reload_for_test()
+	push_capture_reset(201)
+	defer {
+		web_push_reset_for_test()
+		push_capture_reset(201)
+		web_reset_for_test()
+		core_detach_window()
+		state = State{}
+		home_root = saved_home
+		remove_tree(tmp_dir)
+	}
+
+	now := time.to_unix_seconds(time.now())
+	live_id, _, _ := test_pair_browser("Live Phone", now)
+	exp_id, _, _ := test_pair_browser("Old Phone", now)
+	_, _, _, p256_b64, auth_b64 := test_make_ua_keys()
+	ep_live := "https://fcm.googleapis.com/fcm/send/live-only"
+	ep_exp := "https://fcm.googleapis.com/fcm/send/expired-dev"
+	ep_orphan := "https://fcm.googleapis.com/fcm/send/orphan-dev"
+
+	// Persist devices where exp_id is older than WEB_DEVICE_IDLE_S.
+	devs := web_devices_for_test()
+	for &d in devs {
+		if d.id == exp_id {
+			d.paired = now - WEB_DEVICE_IDLE_S - 1000
+			d.last_seen = d.paired
+		}
+	}
+	_ = os.write_entire_file(web_devices_path(), transmute([]u8)web_devices_encode(devs))
+
+	// Persist subscriptions for live_id, exp_id, and an unknown orphan device id.
+	p256, auth, _ := web_push_validate_keys(p256_b64, auth_b64)
+	subs := [3]Web_Push_Sub{
+		{device_id = live_id, endpoint = ep_live, p256dh = p256, auth = auth, created = now},
+		{device_id = exp_id, endpoint = ep_exp, p256dh = p256, auth = auth, created = now},
+		{device_id = "000000orphan", endpoint = ep_orphan, p256dh = p256, auth = auth, created = now},
+	}
+	_ = os.write_entire_file(web_push_subs_path(), transmute([]u8)web_push_subs_encode(subs[:]))
+	priv, pub, _ := web_push_vapid_generate()
+	_ = os.write_entire_file(web_push_vapid_path(), transmute([]u8)web_push_vapid_encode(priv, pub))
+
+	// Simulate cold restart and fire a notice.
+	web_reload_for_test()
+	web_push_reload_for_test()
+	web_push_test_sender = push_capture_sender
+	state.settings.web_access = true
+	web_push_notify_notice(Notice{kind = .Waiting, session = 99, title = "Expiry check"})
+	testing.expect(t, web_push_wait_idle_for_test(), "drained")
+
+	// Only live_id received the push; expired & orphaned subscriptions were pruned from memory and disk.
+	testing.expect_value(t, web_push_sub_count_for_test(), 1)
+	{
+		sync.guard(&push_cap.mu)
+		testing.expect_value(t, push_cap.calls, 1)
+		testing.expect_value(t, push_cap.endpoint, ep_live)
+	}
+	disk_bytes, rerr := os.read_entire_file(web_push_subs_path(), context.temp_allocator)
+	testing.expect(t, rerr == nil, "subs file exists on disk")
+	disk_subs := web_push_subs_decode(string(disk_bytes), context.temp_allocator)
+	testing.expect(t, len(disk_subs) == 1 && disk_subs[0].endpoint == ep_live, "disk pruned to live device only")
+}
+
+// Regression (P1-3): concurrent subscribe/revoke/unsubscribe operations serialize disk writes so
+// web_push_subscriptions.json always matches the final in-memory state.
+@(test)
+web_push_concurrent_saves_serialized :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_home := home_root
+	tmp_dir := fmt.tprintf("%s/dk-push-race-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(tmp_dir)
+	home_root = tmp_dir
+	web_reset_for_test()
+	web_push_reload_for_test()
+	defer {
+		web_push_reset_for_test()
+		web_reset_for_test()
+		home_root = saved_home
+		remove_tree(tmp_dir)
+	}
+
+	now := time.to_unix_seconds(time.now())
+	id_a, _, _ := test_pair_browser("Dev A", now)
+	id_b, _, _ := test_pair_browser("Dev B", now)
+	_, _, _, p256_b64, auth_b64 := test_make_ua_keys()
+
+	Worker_Ctx :: struct {
+		dev_id:   string,
+		prefix:   string,
+		p256_b64: string,
+		auth_b64: string,
+		now:      i64,
+		revoke:   bool,
+	}
+	ctx_a := Worker_Ctx{dev_id = id_a, prefix = "a", p256_b64 = p256_b64, auth_b64 = auth_b64, now = now, revoke = true}
+	ctx_b := Worker_Ctx{dev_id = id_b, prefix = "b", p256_b64 = p256_b64, auth_b64 = auth_b64, now = now, revoke = false}
+
+	worker_fn :: proc(raw: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		c := (^Worker_Ctx)(raw)
+		for i in 0 ..< 3 {
+			body := fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/%s-%d","keys":{{"p256dh":"%s","auth":"%s"}}}}`, c.prefix, i, c.p256_b64, c.auth_b64)
+			_, _, _ = web_push_subscribe(c.dev_id, body, c.now)
+		}
+		if c.revoke {
+			_ = web_push_revoke_device(c.dev_id)
+		} else {
+			_, _, _, _ = web_push_unsubscribe(c.dev_id, fmt.tprintf(`{{"endpoint":"https://fcm.googleapis.com/fcm/send/%s-0"}}`, c.prefix))
+		}
+		free_all(context.temp_allocator)
+	}
+
+	t1 := thread.create_and_start_with_data(&ctx_a, worker_fn)
+	t2 := thread.create_and_start_with_data(&ctx_b, worker_fn)
+	thread.join(t1)
+	thread.destroy(t1)
+	thread.join(t2)
+	thread.destroy(t2)
+
+	// Dev A was revoked (0 remaining); Dev B added 3 and removed 1 (2 remaining).
+	testing.expect_value(t, web_push_sub_count_for_test(), 2)
+	disk_bytes, rerr := os.read_entire_file(web_push_subs_path(), context.temp_allocator)
+	testing.expect(t, rerr == nil, "subs file readable")
+	disk_subs := web_push_subs_decode(string(disk_bytes), context.temp_allocator)
+	testing.expect_value(t, len(disk_subs), 2)
+	for s in disk_subs {
+		testing.expect_value(t, s.device_id, id_b)
+	}
+}
+
+// Regression (P2-7): run_group cancellation via stop flag terminates an in-flight child promptly.
+@(test)
+web_push_run_group_fast_cancel :: proc(t: ^testing.T) {
+	stop_flag := false
+	killer := thread.create_and_start_with_data(&stop_flag, proc(p: rawptr) {
+		time.sleep(100 * time.Millisecond)
+		sync.atomic_store((^bool)(p), true)
+	})
+	start := time.tick_now()
+	_, st := run_group({"/bin/sleep", "30"}, 10 * time.Second, stop = &stop_flag)
+	elapsed := time.tick_since(start)
+	thread.join(killer)
+	thread.destroy(killer)
+	testing.expect_value(t, st, Run_Status.Timed_Out)
+	testing.expectf(t, elapsed < 2 * time.Second, "cancelled child exited promptly (%v)", elapsed)
 }
 } // when TEST_HOOKS

@@ -3512,9 +3512,10 @@ Settings › Notifications:
    notification jumps straight to the session (`/#s/<id>`) or Jobs (`/#jobs`).
 4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Unpairing a
    browser or clicking **Revoke** in Settings › Machines › **Paired browsers** also deletes all
-   push subscriptions for that browser automatically. Deckhand encrypts push payloads end-to-end
-   (`aes128gcm` / RFC 8291) with a locally generated VAPID keypair (`web_push_vapid.json`, mode
-   `0600`) and sends only short titles and labels.
+   push subscriptions for that browser automatically, and turning **Web access** off pauses push
+   delivery. Deckhand encrypts push payloads end-to-end (`aes128gcm` / RFC 8291) with a locally
+   generated VAPID keypair (`web_push_vapid.json`, mode `0600`) and sends only short titles and
+   labels.
 
 ### One view at a time
 

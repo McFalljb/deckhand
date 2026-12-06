@@ -105,7 +105,8 @@ web: struct {
 	devices:   [dynamic]Web_Device,
 	dirty:     bool, // devices changed: the main thread saves
 	code:      Web_Code,
-	kick:      [dynamic]string, // heap: devices whose live link must close (an unpair over HTTP)
+	kick:         [dynamic]string, // heap: devices whose live link must close (an unpair over HTTP)
+	expired_push: [dynamic]string, // heap: expired devices whose push subscriptions must be revoked outside web.mu
 	// the listener (main thread; the accept thread reads fd and epoch)
 	fd:        Sock_Fd,
 	bound:     string, // heap: the address it listens on
@@ -235,20 +236,72 @@ web_devices_encode :: proc(list: []Web_Device) -> string {
 }
 
 // Drops tokens unused for WEB_DEVICE_IDLE_S (web.mu held). True: one went.
-// If expired is non-nil, appends each expired device's id (temp allocator) for cleanup outside web.mu.
+// Records expired device ids in web.expired_push so push subscriptions are revoked outside web.mu.
 @(private = "file")
-web_expire_locked :: proc(now: i64, expired: ^[dynamic]string = nil) -> bool {
+web_expire_locked :: proc(now: i64) -> bool {
 	gone := false
+	heap := runtime.heap_allocator()
 	for i := len(web.devices) - 1; i >= 0; i -= 1 {
 		d := web.devices[i]
 		seen := max(d.last_seen, d.paired)
 		if now - seen <= WEB_DEVICE_IDLE_S do continue
-		if expired != nil do append(expired, strings.clone(d.id, context.temp_allocator))
+		if web.expired_push == nil do web.expired_push = make([dynamic]string, heap)
+		append(&web.expired_push, strings.clone(d.id, heap))
 		web_device_free(&web.devices[i])
 		ordered_remove(&web.devices, i)
 		gone = true
 	}
 	return gone
+}
+
+// Revokes push subscriptions for any devices expired during web_load_locked or web_tick (never holds web.mu).
+web_drain_expired_push :: proc() {
+	expired: [dynamic]string
+	{
+		sync.guard(&web.mu)
+		expired, web.expired_push = web.expired_push, nil
+	}
+	if len(expired) == 0 do return
+	heap := runtime.heap_allocator()
+	for id in expired {
+		web_push_revoke_device(id)
+		delete(id, heap)
+	}
+	delete(expired)
+}
+
+// Whether device_id is currently paired and not expired (any thread; never nests web.mu and web_push.mu).
+web_device_is_paired :: proc(device_id: string, now: i64) -> bool {
+	if device_id == "" do return false
+	live := false
+	{
+		sync.guard(&web.mu)
+		web_load_locked()
+		for d in web.devices {
+			if d.id == device_id {
+				live = now - max(d.last_seen, d.paired) <= WEB_DEVICE_IDLE_S
+				break
+			}
+		}
+	}
+	web_drain_expired_push()
+	return live
+}
+
+// Snapshot of all currently paired, non-expired device ids (any thread; never nests web.mu and web_push.mu).
+web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	{
+		sync.guard(&web.mu)
+		web_load_locked()
+		for d in web.devices {
+			if now - max(d.last_seen, d.paired) <= WEB_DEVICE_IDLE_S {
+				append(&out, strings.clone(d.id, allocator))
+			}
+		}
+	}
+	web_drain_expired_push()
+	return out[:]
 }
 
 @(private = "file")
@@ -566,16 +619,15 @@ web_tick :: proc() {
 		}
 	}
 	kicked: [dynamic]string
-	expired := make([dynamic]string, context.temp_allocator)
 	{
 		sync.guard(&web.mu)
 		kicked, web.kick = web.kick, nil
 		if web.expired_at == {} || time.tick_since(web.expired_at) >= time.Hour {
 			web.expired_at = time.tick_now()
-			if web_expire_locked(time.to_unix_seconds(time.now()), &expired) do web.dirty = true
+			if web_expire_locked(time.to_unix_seconds(time.now())) do web.dirty = true
 		}
 	}
-	for id in expired do web_push_revoke_device(id)
+	web_drain_expired_push()
 	for id in kicked {
 		window_link_web_revoked(id)
 		delete(id, runtime.heap_allocator())
@@ -618,6 +670,7 @@ web_listen_start :: proc(addr: string) {
 	epoch := sync.atomic_load(&web.epoch)
 	sync.unlock(&web.mu)
 	web.accept = thread.create_and_start_with_poly_data2(fd, epoch, web_accept_loop)
+	web_push_startup_load()
 	log_fln("Deckhand: web access listens on %s (plain HTTP)", addr)
 	window_state_changed()
 }
@@ -663,6 +716,20 @@ when TEST_HOOKS {
 		web.code = {}
 		for k in web.kick do delete(k, runtime.heap_allocator())
 		clear(&web.kick)
+		for k in web.expired_push do delete(k, runtime.heap_allocator())
+		clear(&web.expired_push)
+	}
+	web_reload_for_test :: proc() {
+		sync.guard(&web.mu)
+		for &d in web.devices do web_device_free(&d)
+		clear(&web.devices)
+		web.loaded = false
+		web.dirty = false
+		web.code = {}
+		for k in web.kick do delete(k, runtime.heap_allocator())
+		clear(&web.kick)
+		for k in web.expired_push do delete(k, runtime.heap_allocator())
+		clear(&web.expired_push)
 	}
 	web_device_count_for_test :: proc() -> int {
 		sync.guard(&web.mu)

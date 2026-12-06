@@ -2,6 +2,20 @@
 // Intentionally registers NO fetch handler so live Deckhand assets, API calls, and auth cookies
 // are never intercepted or cached stale.
 
+function safeSameOriginUrl(raw, origin) {
+  const fallback = new URL("/#deck", origin).href;
+  if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(raw, origin);
+    if (parsed.origin !== origin) return fallback;
+    return parsed.href;
+  } catch {
+    return fallback;
+  }
+}
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -27,7 +41,9 @@ self.addEventListener("push", (event) => {
   const title = typeof data.title === "string" && data.title ? data.title : "Deckhand";
   const body = typeof data.body === "string" ? data.body : "";
   const tag = typeof data.tag === "string" && data.tag ? data.tag : "deckhand";
-  const url = typeof data.url === "string" && data.url.startsWith("/") ? data.url : "/#deck";
+  const rawUrl = typeof data.url === "string" ? data.url : "/#deck";
+  const safeHref = safeSameOriginUrl(rawUrl, self.location.origin);
+  const url = safeHref.slice(self.location.origin.length) || "/#deck";
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
@@ -42,10 +58,10 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const rawUrl =
-    event.notification.data && typeof event.notification.data.url === "string" && event.notification.data.url.startsWith("/")
+    event.notification.data && typeof event.notification.data.url === "string"
       ? event.notification.data.url
       : "/#deck";
-  const targetUrl = new URL(rawUrl, self.location.origin).href;
+  const targetUrl = safeSameOriginUrl(rawUrl, self.location.origin);
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
@@ -54,11 +70,16 @@ self.addEventListener("notificationclick", (event) => {
         } catch {
           continue;
         }
-        const nav =
-          typeof client.navigate === "function"
-            ? client.navigate(targetUrl).catch(() => client)
-            : Promise.resolve(client);
-        return nav.then((c) => (c && typeof c.focus === "function" ? c.focus() : client.focus()));
+        // Focus before navigating so browser user-activation isn't lost before focus() runs.
+        return Promise.resolve(typeof client.focus === "function" ? client.focus() : client)
+          .catch(() => client)
+          .then((focused) => {
+            const target = focused || client;
+            if (typeof target.navigate === "function") {
+              return target.navigate(targetUrl).catch(() => target);
+            }
+            return target;
+          });
       }
       return self.clients.openWindow(targetUrl);
     })

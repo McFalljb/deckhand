@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  applicationServerKeysEqual,
   disablePush,
   enablePush,
   fetchPushConfig,
@@ -255,4 +256,69 @@ test("enablePush and disablePush orchestrate permission, PushManager, and /api/p
   assert.equal(unsubscribed, true);
   assert.equal(posted[1].url, "/api/push/unsubscribe");
   assert.equal(JSON.parse(posted[1].body).endpoint, "https://web.push.apple.com/sub-1");
+});
+
+test("enablePush unsubscribes and re-subscribes when browser applicationServerKey differs from server VAPID key", async () => {
+  const oldKey = new Uint8Array(65);
+  oldKey[0] = 0x04;
+  oldKey[1] = 0x11;
+  const newKey = new Uint8Array(65);
+  newKey[0] = 0x04;
+  newKey[1] = 0x22;
+  const newKeyB64 = Buffer.from(newKey).toString("base64url");
+
+  assert.equal(applicationServerKeysEqual(oldKey.buffer, oldKey), true);
+  assert.equal(applicationServerKeysEqual(oldKey.buffer, newKey), false);
+  assert.equal(applicationServerKeysEqual(null, newKey), false);
+
+  let oldUnsubscribed = false;
+  let subscribeCalls = 0;
+  const staleSub = {
+    endpoint: "https://web.push.apple.com/stale",
+    options: { applicationServerKey: oldKey.buffer },
+    toJSON: () => ({ endpoint: "https://web.push.apple.com/stale", keys: { p256dh: "old", auth: "old" } }),
+    unsubscribe: async () => {
+      oldUnsubscribed = true;
+      return true;
+    },
+  } as unknown as PushSubscription;
+
+  const freshSub = {
+    endpoint: "https://web.push.apple.com/fresh",
+    options: { applicationServerKey: newKey.buffer },
+    toJSON: () => ({ endpoint: "https://web.push.apple.com/fresh", keys: { p256dh: "newp256", auth: "newauth" } }),
+    unsubscribe: async () => true,
+  } as unknown as PushSubscription;
+
+  const fakeReg = {
+    pushManager: {
+      getSubscription: async () => staleSub,
+      subscribe: async () => {
+        subscribeCalls += 1;
+        return freshSub;
+      },
+    },
+  } as unknown as ServiceWorkerRegistration;
+
+  const fakeFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url === "/api/push/config") {
+      return new Response(JSON.stringify({ vapid_public_key: newKeyB64, subscribed: false, count: 0 }), { status: 200 });
+    }
+    if (url === "/api/push/subscribe") {
+      return new Response(JSON.stringify({ ok: true, subscribed: true, count: 1 }), { status: 200 });
+    }
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+
+  const res = await enablePush({
+    fetch: fakeFetch,
+    getKey: () => "c".repeat(64),
+    getPermission: () => "granted",
+    registerServiceWorker: async () => fakeReg,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(oldUnsubscribed, true, "stale subscription with old VAPID key was unsubscribed");
+  assert.equal(subscribeCalls, 1, "created fresh subscription with current VAPID key");
+  assert.equal(res.data?.endpoint, "https://web.push.apple.com/fresh");
 });

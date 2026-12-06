@@ -99,19 +99,20 @@ Window_Op :: enum u8 {
 }
 
 Window_Request :: struct {
-	op:        Window_Op,
-	tab_id:    u64,
-	text:      string,
-	path:      string,
-	message:   string,
-	count:     int,
-	line:      int,
-	anchor:    string,
-	kind:      Tab_Kind,
-	mode:      Appearance,
-	setup:     Setup_Sheet_Op,
-	job_sheet: Job_Sheet,
-	caller:    Caller,
+	op:          Window_Op,
+	tab_id:      u64,
+	text:        string,
+	path:        string,
+	message:     string,
+	count:       int,
+	line:        int,
+	anchor:      string,
+	kind:        Tab_Kind,
+	mode:        Appearance,
+	setup:       Setup_Sheet_Op,
+	job_sheet:   Job_Sheet,
+	caller:      Caller,
+	notify_meta: Notify_Meta, // .Notify: optional rich notification metadata (additive, grow-only)
 }
 
 Window_Reply :: struct {
@@ -202,7 +203,11 @@ window_open_url :: proc(url: string) -> bool {
 window_reveal :: proc(path: string) {ask({op = .Reveal, path = path})}
 // A separate core's OS notification goes through the window (none attached: serve shows its own).
 // front: one macOS shows also while Deckhand is in front (count 1; a bell kind whose macOS says always).
-window_notify :: proc(title, body: string, front := false) {ask({op = .Notify, text = title, message = body, count = front ? 1 : 0})}
+window_notify :: proc(title, body: string, front := false, meta: Notify_Meta = {}) {
+	m := meta
+	if front do m.front = true
+	ask({op = .Notify, text = title, message = body, count = m.front ? 1 : 0, notify_meta = m})
+}
 // A bell entry's sound (notify.odin's notify_os: once per entry, paced): the window plays it.
 window_sound :: proc(name: string) {ask({op = .Sound, text = name})}
 // A separate core: the window goes too (it must not reconnect). why: for its log.

@@ -1382,8 +1382,8 @@ jobs_deliver :: proc(j: ^Job, e: Job_Event, nudge: bool) {
 		notify_job_finished({job_id = e.job, title = e.title, status = st, summary = e.headline, run_dir = e.run_dir})
 	}
 	// push implies the bell (notify is not .Never), which notifies what needs attention itself
-	if push && !attention do jobs_notify(fmt.tprintf("%s: %s", e.title, e.status), e.headline, attention)
-	if nudge do jobs_notify(fmt.tprintf("%s is paused", e.title), fmt.tprintf("%d failures in a row. Resume it in the Jobs tab.", j.failures), true)
+	if push && !attention do jobs_notify(fmt.tprintf("%s: %s", e.title, e.status), e.headline, attention, e.job)
+	if nudge do jobs_notify(fmt.tprintf("%s is paused", e.title), fmt.tprintf("%d failures in a row. Resume it in the Jobs tab.", j.failures), true, e.job)
 }
 
 // Runs older than RUNS_KEEP_DAYS or beyond the newest RUNS_KEEP go (§3.5).
@@ -1437,14 +1437,14 @@ job_mark_read :: proc(j: ^Job, run: string) -> int {
 // A macOS notification while Deckhand is in the background: attention
 // (needs you, failures, safety stops) always, others at most one per 5 s.
 @(private = "file")
-jobs_notify :: proc(title, body: string, urgent: bool) {
-	if platform.notify == nil do return
+jobs_notify :: proc(title, body: string, urgent: bool, job_id := "") {
+	if !platform_notify_ready() do return
 	if bell_os_when(state.settings, .Jobs) == .Never do return // the gear's Jobs row: no banners
 	if window_attached() && window_is_active() do return
 	if !urgent && sched.last_notify != {} && time.tick_since(sched.last_notify) < NOTIFY_GAP do return
 	sched.last_notify = time.tick_now()
 	state.jobs_notified += 1
-	platform.notify(title, body)
+	platform_send_notify(title, body, {kind = "job", job_id = job_id})
 }
 
 // ---- creating a job (a draft) ----

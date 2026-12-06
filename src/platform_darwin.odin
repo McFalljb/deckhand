@@ -61,6 +61,10 @@ on_wake :: proc "c" (ctx: rawptr) {
 	if app.ready {
 		core.core_loop_wake() // work came in: the core loop's timer at its fast pace
 		client_drain() // the core's inbox (in process), or what the core sent (separate: client.odin)
+		if notification_responses_drain() {
+			client_drain()
+		}
+		if notification_responses_tick() do app.redraw = true
 	}
 }
 
@@ -162,6 +166,19 @@ foreign import pdplatform {
 }
 
 @(private = "file")
+Mac_Note_Response :: struct {
+	session_id:      u64,
+	tab_id:          u64,
+	action_item_rev: u64,
+	kind:            [32]u8,
+	action_item_id:  [64]u8,
+	job_id:          [256]u8,
+	action:          [32]u8,
+	user_text:       [4097]u8,
+	reply_truncated: u8,
+}
+
+@(private = "file")
 Ime_Callbacks :: struct {
 	insert:          proc "c" (utf8: [^]u8, n: c.int),
 	marked:          proc "c" (utf8: [^]u8, n: c.int, caret: c.int),
@@ -192,6 +209,9 @@ foreign pdplatform {
 	dh_mac_test_window_light :: proc() -> c.int ---
 	dh_mac_test_ime :: proc(kind: c.int, text: cstring, key_code: c.int, alt: c.int, ops: cstring) ---
 	dh_mac_notify :: proc(title, body: cstring, front: c.int) ---
+	dh_mac_notify_init :: proc(wake: proc "c" ()) ---
+	dh_mac_notify_rich :: proc(title, body: cstring, front: c.int, session_id, tab_id: u64, kind, action_item_id: cstring, action_item_rev: u64, job_id: cstring) ---
+	dh_mac_notify_poll :: proc(out: ^Mac_Note_Response) -> c.int ---
 	dh_mac_quiet :: proc() ---
 	dh_mac_alert :: proc(title, text, button: cstring) ---
 	dh_mac_ask :: proc(title, text, yes, no: cstring) -> c.int ---
@@ -265,6 +285,59 @@ platform_notify :: proc(title, body: string) {
 // One macOS shows also while Deckhand is in front (a bell kind whose macOS says always).
 platform_notify_front :: proc(title, body: string) {
 	dh_mac_notify(strings.clone_to_cstring(title, context.temp_allocator), strings.clone_to_cstring(body, context.temp_allocator), 1)
+}
+
+// Rich macOS notification with per-session thread grouping, routing userInfo, and interactive categories.
+platform_notify_rich :: proc(title, body: string, meta: core.Notify_Meta) {
+	t := context.temp_allocator
+	dh_mac_notify_rich(
+		strings.clone_to_cstring(title, t),
+		strings.clone_to_cstring(body, t),
+		meta.front ? 1 : 0,
+		meta.session_id,
+		meta.tab_id,
+		strings.clone_to_cstring(meta.kind, t),
+		strings.clone_to_cstring(meta.action_item_id, t),
+		meta.action_item_rev,
+		strings.clone_to_cstring(meta.job_id, t),
+	)
+}
+
+// Installs UNUserNotificationCenterDelegate, interactive categories, and main-loop wake callback.
+platform_notify_init :: proc() {
+	dh_mac_notify_init(proc "c" () {
+		context = core.app_context
+		platform_wake()
+	})
+}
+
+@(private = "file")
+c_buf_str :: proc(buf: []u8) -> string {
+	n := 0
+	for n < len(buf) && buf[n] != 0 do n += 1
+	return strings.clone(string(buf[:n]), context.temp_allocator)
+}
+
+// Pops the next queued notification response (temp-allocated strings).
+platform_notify_poll :: proc() -> (resp: Notification_Response, ok: bool) {
+	raw: Mac_Note_Response
+	if dh_mac_notify_poll(&raw) == 0 do return {}, false
+	act := Notification_Action.Default
+	switch c_buf_str(raw.action[:]) {
+	case "open":  act = .Open
+	case "reply": act = .Reply
+	}
+	return Notification_Response {
+		session_id      = raw.session_id,
+		tab_id          = raw.tab_id,
+		action_item_rev = raw.action_item_rev,
+		kind            = c_buf_str(raw.kind[:]),
+		action_item_id  = c_buf_str(raw.action_item_id[:]),
+		job_id          = c_buf_str(raw.job_id[:]),
+		action          = act,
+		user_text       = c_buf_str(raw.user_text[:]),
+		reply_truncated = raw.reply_truncated != 0,
+	}, true
 }
 
 // Blended title bar and input methods; call once the window exists.

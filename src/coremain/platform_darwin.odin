@@ -20,6 +20,8 @@ foreign shim {
 	dh_core_activity :: proc(on: c.int) ---
 	dh_core_trash :: proc(path: cstring, where_: [^]u8, where_len: c.int) -> c.int ---
 	dh_core_notify :: proc(title, body: cstring) -> c.int ---
+	dh_core_notify_init :: proc() ---
+	dh_core_notify_rich :: proc(title, body: cstring, session_id, tab_id: u64, kind, job_id: cstring) -> c.int ---
 }
 _ :: foundation
 

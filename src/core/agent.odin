@@ -541,12 +541,12 @@ agent_status_changed :: proc(was: Agent_State, was_waiting: bool, now: Agent_Sta
 
 @(private = "file")
 agent_notify :: proc(body: string, urgent: bool) {
-	if state.settings.notify_off || platform.notify == nil do return
+	if state.settings.notify_off || !platform_notify_ready() do return
 	if window_attached() && window_is_active() do return
 	if !urgent && agent_rt.last_notify != {} && time.tick_since(agent_rt.last_notify) < NOTIFY_GAP do return
 	agent_rt.last_notify = time.tick_now()
 	state.agent.notified += 1
-	platform.notify(agent_name(), body)
+	platform_send_notify(agent_name(), body, {kind = "atlas"})
 }
 
 // The agent waits for the user: a dialog in its pi.

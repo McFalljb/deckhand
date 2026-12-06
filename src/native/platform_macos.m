@@ -26,7 +26,10 @@
 #import <UserNotifications/UserNotifications.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <os/lock.h>
 #import <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
 
 typedef struct {
     void (*insert)(const char* utf8, int len);              // committed text
@@ -563,6 +566,55 @@ int dh_mac_test_has_input_context(void) { return view.inputContext != nil; }
 // so: only those sent as "always" ones (the bell's kinds whose macOS says
 // always: userInfo front) show while Deckhand is in front; any other that
 // arrives just as Deckhand comes to the front goes to Notification Center only.
+//
+// Clicking a notification or choosing an action button queues a dh_note_response
+// in a lock-protected ring buffer and wakes the Odin main loop.
+
+static NSString* const DH_NOTE_CAT_SESSION     = @"deckhand.session";
+static NSString* const DH_NOTE_CAT_ACTION_ITEM = @"deckhand.action_item";
+static NSString* const DH_NOTE_CAT_JOB         = @"deckhand.job";
+static NSString* const DH_NOTE_ACTION_OPEN     = @"deckhand.action.open";
+static NSString* const DH_NOTE_ACTION_REPLY    = @"deckhand.action.reply";
+
+typedef struct {
+    uint64_t session_id;
+    uint64_t tab_id;
+    uint64_t action_item_rev;
+    char     kind[32];
+    char     action_item_id[64];
+    char     job_id[256];
+    char     action[32];      // "default", "open", "reply"
+    char     user_text[4097]; // UTF-8, NUL-terminated (ACTION_ITEM_ANSWER_TEXT_MAX = 4096)
+    uint8_t  reply_truncated; // 1 if user_text exceeded ACTION_ITEM_ANSWER_TEXT_MAX bytes
+} dh_note_response;
+
+#define DH_NOTE_QUEUE_CAP 32
+static os_unfair_lock   note_lock = OS_UNFAIR_LOCK_INIT;
+static dh_note_response note_q[DH_NOTE_QUEUE_CAP];
+static int              note_q_head;
+static int              note_q_count;
+static void (*note_wake_cb)(void);
+
+// Copies s into dst (NUL-terminated, never splitting a UTF-8 codepoint). Returns YES if truncated.
+static BOOL copy_utf8_trunc(char* dst, size_t cap, NSString* s) {
+    if (!dst || cap == 0) return NO;
+    dst[0] = '\0';
+    if (!s || s.length == 0) return NO;
+    const char* u = s.UTF8String;
+    if (!u) return NO;
+    size_t n = strlen(u);
+    BOOL truncated = NO;
+    if (n >= cap) {
+        truncated = YES;
+        n = cap - 1;
+        // Back up past UTF-8 continuation bytes so we never split a codepoint.
+        while (n > 0 && ((unsigned char)u[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(dst, u, n);
+    dst[n] = '\0';
+    return truncated;
+}
+
 @interface DHNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 @implementation DHNoteDelegate
@@ -572,34 +624,199 @@ int dh_mac_test_has_input_context(void) { return view.inputContext != nil; }
     BOOL front = [notification.request.content.userInfo[@"front"] boolValue];
     handler(front ? (UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList) : UNNotificationPresentationOptionNone);
 }
+
+- (void)userNotificationCenter:(UNUserNotificationCenter*)center
+didReceiveNotificationResponse:(UNNotificationResponse*)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+    NSDictionary* info = response.notification.request.content.userInfo;
+    NSString* actionId = response.actionIdentifier ?: @"";
+
+    if ([actionId isEqualToString:UNNotificationDismissActionIdentifier]) {
+        if (completionHandler) completionHandler();
+        return;
+    }
+
+    dh_note_response ev;
+    memset(&ev, 0, sizeof(ev));
+    id sid = info[@"session_id"];
+    if ([sid isKindOfClass:[NSNumber class]]) ev.session_id = [sid unsignedLongLongValue];
+    id tid = info[@"tab_id"];
+    if ([tid isKindOfClass:[NSNumber class]]) ev.tab_id = [tid unsignedLongLongValue];
+    id rev = info[@"action_item_rev"];
+    if ([rev isKindOfClass:[NSNumber class]]) ev.action_item_rev = [rev unsignedLongLongValue];
+    if ([info[@"kind"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.kind, sizeof(ev.kind), info[@"kind"]);
+    if ([info[@"action_item_id"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.action_item_id, sizeof(ev.action_item_id), info[@"action_item_id"]);
+    if ([info[@"job_id"] isKindOfClass:[NSString class]]) copy_utf8_trunc(ev.job_id, sizeof(ev.job_id), info[@"job_id"]);
+
+    BOOL activate = NO;
+    if ([actionId isEqualToString:DH_NOTE_ACTION_REPLY] && [response isKindOfClass:[UNTextInputNotificationResponse class]]) {
+        copy_utf8_trunc(ev.action, sizeof(ev.action), @"reply");
+        NSString* text = [(UNTextInputNotificationResponse*)response userText];
+        ev.reply_truncated = copy_utf8_trunc(ev.user_text, sizeof(ev.user_text), text) ? 1 : 0;
+    } else if ([actionId isEqualToString:DH_NOTE_ACTION_OPEN]) {
+        copy_utf8_trunc(ev.action, sizeof(ev.action), @"open");
+        activate = YES;
+    } else {
+        copy_utf8_trunc(ev.action, sizeof(ev.action), @"default");
+        activate = YES;
+    }
+
+    os_unfair_lock_lock(&note_lock);
+    if (note_q_count < DH_NOTE_QUEUE_CAP) {
+        note_q[(note_q_head + note_q_count) % DH_NOTE_QUEUE_CAP] = ev;
+        note_q_count++;
+    } else {
+        note_q[note_q_head] = ev;
+        note_q_head = (note_q_head + 1) % DH_NOTE_QUEUE_CAP;
+    }
+    void (*wake)(void) = note_wake_cb;
+    os_unfair_lock_unlock(&note_lock);
+
+    if (activate) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp unhide:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+            if (win) {
+                if ([win isMiniaturized]) [win deminiaturize:nil];
+                [win makeKeyAndOrderFront:nil];
+            }
+        });
+    }
+    if (wake) wake();
+    if (completionHandler) completionHandler();
+}
 @end
 
-// An OS notification from the agent. A bundled app (an identifier) uses the
-// user notification center, asking for permission once; a bare binary (the
-// dev build) cannot, so the Dock icon bounces once instead.
-void dh_mac_notify(const char* title, const char* body, int front) {
-    NSString* t = [NSString stringWithUTF8String:title] ?: @"";
-    NSString* b = [NSString stringWithUTF8String:body] ?: @"";
+static void note_ensure_center(void) {
+    if (NSBundle.mainBundle.bundleIdentifier == nil) return;
+    static BOOL installed;
+    static DHNoteDelegate* delegate;
+    if (installed) return;
+    installed = YES;
+    UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
+    delegate = [DHNoteDelegate new]; // the center keeps it weakly
+    center.delegate = delegate;
+
+    UNNotificationAction* openAction = [UNNotificationAction actionWithIdentifier:DH_NOTE_ACTION_OPEN
+                                                                            title:@"Open"
+                                                                          options:UNNotificationActionOptionForeground];
+    UNTextInputNotificationAction* replyAction = [UNTextInputNotificationAction actionWithIdentifier:DH_NOTE_ACTION_REPLY
+                                                                                               title:@"Reply"
+                                                                                             options:UNNotificationActionOptionNone
+                                                                                textInputButtonTitle:@"Send"
+                                                                                textInputPlaceholder:@"Type a reply…"];
+    UNNotificationCategory* sessionCat = [UNNotificationCategory categoryWithIdentifier:DH_NOTE_CAT_SESSION
+                                                                                actions:@[openAction]
+                                                                      intentIdentifiers:@[]
+                                                                                options:UNNotificationCategoryOptionNone];
+    UNNotificationCategory* actionItemCat = [UNNotificationCategory categoryWithIdentifier:DH_NOTE_CAT_ACTION_ITEM
+                                                                                   actions:@[replyAction, openAction]
+                                                                         intentIdentifiers:@[]
+                                                                                   options:UNNotificationCategoryOptionNone];
+    UNNotificationCategory* jobCat = [UNNotificationCategory categoryWithIdentifier:DH_NOTE_CAT_JOB
+                                                                            actions:@[openAction]
+                                                                  intentIdentifiers:@[]
+                                                                            options:UNNotificationCategoryOptionNone];
+    [center setNotificationCategories:[NSSet setWithObjects:sessionCat, actionItemCat, jobCat, nil]];
+}
+
+// Registers the notification center delegate, interactive categories, and main-loop wake callback
+// before applicationDidFinishLaunching completes (does not prompt for notification authorization
+// until a notification is actually sent).
+void dh_mac_notify_init(void (*wake)(void)) {
+    os_unfair_lock_lock(&note_lock);
+    note_wake_cb = wake;
+    os_unfair_lock_unlock(&note_lock);
+    note_ensure_center();
+}
+
+// Pops the next queued notification response into out (1 = popped, 0 = empty).
+int dh_mac_notify_poll(dh_note_response* out) {
+    if (!out) return 0;
+    os_unfair_lock_lock(&note_lock);
+    if (note_q_count == 0) {
+        os_unfair_lock_unlock(&note_lock);
+        return 0;
+    }
+    *out = note_q[note_q_head];
+    note_q_head = (note_q_head + 1) % DH_NOTE_QUEUE_CAP;
+    note_q_count--;
+    os_unfair_lock_unlock(&note_lock);
+    return 1;
+}
+
+// An OS notification with per-session grouping, routing userInfo, and interactive category.
+// A bundled app uses UNUserNotificationCenter (asking permission once); a bare binary bounces Dock.
+void dh_mac_notify_rich(
+    const char* title,
+    const char* body,
+    int front,
+    uint64_t session_id,
+    uint64_t tab_id,
+    const char* kind,
+    const char* action_item_id,
+    uint64_t action_item_rev,
+    const char* job_id
+) {
+    NSString* t = [NSString stringWithUTF8String:(title ? title : "")] ?: @"";
+    NSString* b = [NSString stringWithUTF8String:(body ? body : "")] ?: @"";
     if (NSBundle.mainBundle.bundleIdentifier == nil) {
         [NSApp requestUserAttention:NSInformationalRequest];
         return;
     }
+    note_ensure_center();
     UNUserNotificationCenter* center = [UNUserNotificationCenter currentNotificationCenter];
     static BOOL asked;
-    static DHNoteDelegate* delegate;
     if (!asked) {
         asked = YES;
-        delegate = [DHNoteDelegate new]; // the center keeps it weakly
-        center.delegate = delegate;
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                               completionHandler:^(BOOL granted, NSError* error) {}];
     }
     UNMutableNotificationContent* content = [UNMutableNotificationContent new];
     content.title = t;
     content.body = b;
-    if (front) content.userInfo = @{@"front" : @YES};
+
+    BOOL has_action_item = (action_item_id && action_item_id[0] != '\0' && action_item_rev > 0);
+    BOOL is_job = (job_id && job_id[0] != '\0') || (kind && strcmp(kind, "job") == 0);
+    BOOL is_atlas = (kind && strcmp(kind, "atlas") == 0);
+
+    if (session_id != 0) {
+        content.threadIdentifier = [NSString stringWithFormat:@"deckhand.session.%llu", (unsigned long long)session_id];
+    } else if (is_job) {
+        content.threadIdentifier = @"deckhand.jobs";
+    } else if (is_atlas) {
+        content.threadIdentifier = @"deckhand.atlas";
+    } else {
+        content.threadIdentifier = @"deckhand.general";
+    }
+
+    if (has_action_item) {
+        content.categoryIdentifier = DH_NOTE_CAT_ACTION_ITEM;
+    } else if (session_id != 0) {
+        content.categoryIdentifier = DH_NOTE_CAT_SESSION;
+    } else if (is_job) {
+        content.categoryIdentifier = DH_NOTE_CAT_JOB;
+    }
+
+    NSMutableDictionary* info = [NSMutableDictionary dictionary];
+    if (front) info[@"front"] = @YES;
+    if (session_id != 0) info[@"session_id"] = @(session_id);
+    if (tab_id != 0) info[@"tab_id"] = @(tab_id);
+    if (kind && kind[0]) info[@"kind"] = [NSString stringWithUTF8String:kind] ?: @"";
+    if (has_action_item) {
+        info[@"action_item_id"] = [NSString stringWithUTF8String:action_item_id] ?: @"";
+        info[@"action_item_rev"] = @(action_item_rev);
+    }
+    if (job_id && job_id[0]) info[@"job_id"] = [NSString stringWithUTF8String:job_id] ?: @"";
+    if (info.count > 0) content.userInfo = info;
+
     UNNotificationRequest* req = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString] content:content trigger:nil];
     [center addNotificationRequest:req withCompletionHandler:nil];
+}
+
+// Backward-compatible wrapper without metadata.
+void dh_mac_notify(const char* title, const char* body, int front) {
+    dh_mac_notify_rich(title, body, front, 0, 0, "", "", 0, "");
 }
 
 // ---- quiet test mode (DECKHAND_SCRIPT, unless DECKHAND_QUIET=0) ----

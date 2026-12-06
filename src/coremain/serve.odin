@@ -208,6 +208,7 @@ serve_platform :: proc() -> bool {
 	loop.wake_r, loop.wake_w = fds[0], fds[1]
 	loop.later = make([dynamic]proc(), runtime.heap_allocator())
 	core.output_wake_on = true
+	if !core.autotest_active do dh_core_notify_init()
 	core.platform = {
 		quit = proc() {
 			core.app_quitting = true
@@ -231,6 +232,22 @@ serve_platform :: proc() -> bool {
 			if core.window_link_web() do core.window_notify(title, body, front = true)
 			if core.window_attached() && !core.window_link_hub() && !core.window_link_web() do core.window_notify(title, body, front = true)
 			else if !core.autotest_active do dh_core_notify(strings.clone_to_cstring(title, context.temp_allocator), strings.clone_to_cstring(body, context.temp_allocator)) // the core is never in front
+		},
+		notify_rich = proc(title, body: string, meta: core.Notify_Meta) {
+			if core.autotest_active do fmt.println(meta.front ? "[autotest] notify (front):" : "[autotest] notify:", title, "-", body, core.window_attached() ? "" : "(Deckhand Core)")
+			if core.window_link_web() do core.window_notify(title, body, meta.front, meta) // a browser is told, and the core shows its own banner too
+			if core.window_attached() && !core.window_link_hub() && !core.window_link_web() do core.window_notify(title, body, meta.front, meta) // a hub drops it: the core's own banner
+			else if !core.autotest_active {
+				t := context.temp_allocator
+				dh_core_notify_rich(
+					strings.clone_to_cstring(title, t),
+					strings.clone_to_cstring(body, t),
+					meta.session_id,
+					meta.tab_id,
+					strings.clone_to_cstring(meta.kind, t),
+					strings.clone_to_cstring(meta.job_id, t),
+				)
+			}
 		},
 		trash = proc(path: string) -> bool {
 			buf: [4096]u8

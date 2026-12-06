@@ -12,12 +12,25 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
+// Rich metadata attached to an OS notification (notify.odin, window_hooks.odin).
+// Kept grow-only (optional fields on Window_Request .Notify).
+Notify_Meta :: struct {
+	front:           bool, // shown also while Deckhand is in front (macOS: always)
+	session_id:      u64, // originating open session (0 if non-session)
+	tab_id:          u64, // originating tab (0 if unspecified)
+	kind:            string, // "waiting", "finished", "error", "exited", "job", "atlas", "info"
+	action_item_id:  string, // non-empty only when the waiting tab has one open action item accepting free text
+	action_item_rev: u64, // exact revision of action_item_id when the notification was raised (0 if none)
+	job_id:          string, // originating job id ("" if not a job notice)
+}
+
 Platform :: struct {
 	quit:           proc(), // the user confirmed: close the app
 	wake:           proc(), // any thread: get the main thread to drain the inbox soon
 	run_later:      proc(p: proc()), // main thread: runs p soon from the main run loop, outside any event or frame callback
 	notify:         proc(title, body: string), // an OS notification (the agent, while the window is in the background)
 	notify_front:   proc(title, body: string), // one that macOS shows also while Deckhand is in front (a bell kind whose macOS says always; nil: notify)
+	notify_rich:    proc(title, body: string, meta: Notify_Meta), // rich OS notification with grouping/action metadata (nil: falls back to notify_front/notify)
 	trash:          proc(path: string) -> bool, // moves path to the Trash; nil or false: not moved
 	activity:       proc(on: bool), // holds off App Nap while on (activity_hold: jobs, recent output); nil: nothing
 	// main thread: calls fire every `every` from the main run loop, outside sokol's callbacks, also
@@ -33,6 +46,24 @@ Platform :: struct {
 // with a window.request (window_hooks.odin).
 
 platform: Platform
+
+// True when the platform has any OS notification handler wired.
+platform_notify_ready :: proc() -> bool {
+	return platform.notify_rich != nil || platform.notify != nil
+}
+
+// Dispatches an OS notification with metadata, falling back to notify_front/notify when notify_rich is nil.
+platform_send_notify :: proc(title, body: string, meta: Notify_Meta) {
+	if platform.notify_rich != nil {
+		platform.notify_rich(title, body, meta)
+		return
+	}
+	if meta.front && platform.notify_front != nil {
+		platform.notify_front(title, body)
+	} else if platform.notify != nil {
+		platform.notify(title, body)
+	}
+}
 
 // Why App Nap is held off: running jobs (jobs.odin), a terminal's output in the last 2 s
 // (core_loop.odin, Q11).

@@ -113,6 +113,9 @@ init :: proc "c" () {
 	}
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
+	if core.autotest_active do core.platform.notify_rich = proc(title, body: string, meta: core.Notify_Meta) {
+		fmt.println(meta.front ? "[autotest] notify (front):" : "[autotest] notify:", title, "-", body)
+	}
 	// test mode keeps its log out of the user's data dir
 	if core.autotest_active && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -233,6 +236,9 @@ init_separate :: proc(note := "") -> bool {
 	script_drain = client_drain // the script's commands go over core.sock
 	if core.autotest_active do core.platform.notify = proc(title, body: string) {fmt.println("[autotest] notify:", title, "-", body)}
 	if core.autotest_active do core.platform.notify_front = proc(title, body: string) {fmt.println("[autotest] notify (front):", title, "-", body)}
+	if core.autotest_active do core.platform.notify_rich = proc(title, body: string, meta: core.Notify_Meta) {
+		fmt.println(meta.front ? "[autotest] notify (front):" : "[autotest] notify:", title, "-", body)
+	}
 	if core.autotest_active && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
 		core.home_root = strings.concatenate({cwd, "/build/test-data"})
@@ -316,6 +322,7 @@ platform_app :: proc() -> core.Platform {
 		run_later = platform_run_later,
 		notify = platform_notify,
 		notify_front = platform_notify_front,
+		notify_rich = platform_notify_rich,
 		trash = fs_trash, // editor_platform_*.odin
 		activity = platform_activity,
 		core_timer = platform_core_timer,
@@ -366,7 +373,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -523,6 +530,8 @@ frame :: proc "c" () {
 		autotest_step()
 	} else do core.core_tick() // inbox, the test step, terminals, persistence, jobs, Claude (core_loop.odin)
 	client_after_tick() // what the tick changed, into the window's replica (client.odin)
+	if notification_responses_drain() do app.redraw = true // interactive macOS notifications (notifications.odin)
+	if notification_responses_tick() do app.redraw = true // pending inline reply completions (notifications.odin)
 	closed_tabs_settle() // the user's closes that went through (closed_tabs.odin)
 	term_views_tick() // hidden tabs' terminal copies detach; a snapshot's history (term_view_stream.odin)
 	peek_tick() // a peek whose tab, session or machine went closes (ui_peek.odin)
@@ -1762,6 +1771,8 @@ main :: proc() {
 		}
 	}
 	platform_display_hook() // sokol's display link: the window's screen's rate (platform_macos.m)
+	// Install UNUserNotificationCenterDelegate before sapp.run (before applicationDidFinishLaunching completes).
+	if core.hook_env(.Script) == "" do platform_notify_init()
 	sapp.run({
 		init_cb = init,
 		frame_cb = frame,

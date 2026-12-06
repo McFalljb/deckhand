@@ -743,3 +743,176 @@ bell_review_front_only_always :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(n_front), 1)
 	testing.expect_value(t, len(n_os), 1)
 }
+
+@(private = "file")
+Rich_Note :: struct {
+	title: string,
+	body:  string,
+	meta:  Notify_Meta,
+}
+
+@(private = "file")
+n_rich: [dynamic]Rich_Note
+
+@(private = "file")
+n_rich_clear :: proc() {
+	for x in n_rich {
+		delete(x.title)
+		delete(x.body)
+		delete(x.meta.kind)
+		delete(x.meta.action_item_id)
+		delete(x.meta.job_id)
+	}
+	clear(&n_rich)
+}
+
+@(private = "file")
+n_rich_capture :: proc(title, body: string, meta: Notify_Meta) {
+	m := meta
+	m.kind = strings.clone(meta.kind)
+	m.action_item_id = strings.clone(meta.action_item_id)
+	m.job_id = strings.clone(meta.job_id)
+	append(&n_rich, Rich_Note{title = strings.clone(title), body = strings.clone(body), meta = m})
+}
+
+@(test)
+bell_rich_notify_meta :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, b := n_reset()
+	defer {
+		n_rich_clear()
+		n_done()
+	}
+	n_rich_clear()
+	platform.notify_rich = n_rich_capture
+	n_set_active(false)
+
+	// 1. Plain waiting notice (no action items)
+	n_status(b, .Working)
+	n_status(b, .Idle, waiting = true)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		r := n_rich[0]
+		testing.expect_value(t, r.meta.session_id, b)
+		testing.expect_value(t, r.meta.tab_id, n_tab(b))
+		testing.expect_value(t, r.meta.kind, "waiting")
+		testing.expect_value(t, r.meta.action_item_id, "")
+		testing.expect_value(t, r.meta.action_item_rev, u64(0))
+		testing.expect_value(t, r.meta.job_id, "")
+		testing.expect_value(t, r.meta.front, false)
+	}
+
+	// 2. Waiting notice with a single open .Open action item -> sets action_item_id and includes title
+	n_rich_clear()
+	n_later(11 * time.Second)
+	tb := &find_session(b).tabs[0]
+	append(&tb.action_items, Action_Item{id = strings.clone("ai-open"), rev = 1, title = strings.clone("Deploy to prod?"), mode = .Open, allow_free_text = true, status = .Open})
+	n_status(b, .Working)
+	n_status(b, .Idle) // idle with open action item triggers .Waiting
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		r := n_rich[0]
+		testing.expect_value(t, r.meta.session_id, b)
+		testing.expect_value(t, r.meta.tab_id, tb.id)
+		testing.expect_value(t, r.meta.kind, "waiting")
+		testing.expect_value(t, r.meta.action_item_id, "ai-open")
+		testing.expect_value(t, r.meta.action_item_rev, u64(1))
+		testing.expect(t, strings.contains(r.body, "Deploy to prod?"), r.body)
+	}
+
+	// 3. Single choice item WITHOUT free text -> action_item_id stays empty
+	n_rich_clear()
+	n_later(11 * time.Second)
+	tab_clear_action_items(tb)
+	append(&tb.action_items, Action_Item{id = strings.clone("ai-strict"), rev = 1, title = strings.clone("Pick one"), mode = .Single, allow_free_text = false, status = .Open})
+	n_status(b, .Working)
+	n_status(b, .Idle)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.action_item_id, "")
+	}
+
+	// 4. Single choice item WITH allow_free_text + an Answered_Pending item -> sole open item picked
+	n_rich_clear()
+	n_later(11 * time.Second)
+	tab_clear_action_items(tb)
+	append(&tb.action_items, Action_Item{id = strings.clone("ai-done"), rev = 1, title = strings.clone("Done"), mode = .Open, allow_free_text = true, status = .Answered_Pending})
+	append(&tb.action_items, Action_Item{id = strings.clone("ai-single-ft"), rev = 2, title = strings.clone("Pick or explain"), mode = .Single, allow_free_text = true, status = .Open})
+	n_status(b, .Working)
+	n_status(b, .Idle)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.action_item_id, "ai-single-ft")
+		testing.expect_value(t, n_rich[0].meta.action_item_rev, u64(2))
+	}
+
+	// 5. Two open action items -> ambiguous, action_item_id stays empty
+	n_rich_clear()
+	n_later(11 * time.Second)
+	append(&tb.action_items, Action_Item{id = strings.clone("ai-second"), rev = 1, title = strings.clone("Another Q"), mode = .Open, allow_free_text = true, status = .Open})
+	n_status(b, .Working)
+	n_status(b, .Idle)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.action_item_id, "")
+	}
+	tab_clear_action_items(tb)
+
+	// 6. Error & Finished (with Always -> front=true) & Exited
+	n_rich_clear()
+	n_later(11 * time.Second)
+	n_status(b, .Error)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.kind, "error")
+		testing.expect_value(t, n_rich[0].meta.session_id, b)
+	}
+
+	n_rich_clear()
+	n_later(11 * time.Second)
+	run_command(Set_Bell{macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Always}}, N_UI)
+	n_status(b, .Working)
+	n_status(b, .Idle)
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.kind, "finished")
+		testing.expect_value(t, n_rich[0].meta.front, true)
+	}
+
+	n_rich_clear()
+	n_later(11 * time.Second)
+	run_command(Tab_Exited{tab_id = tb.id}, {kind = .Internal})
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		testing.expect_value(t, n_rich[0].meta.kind, "exited")
+	}
+
+	// 7. Job notice carries job_id and kind == "job"
+	n_rich_clear()
+	n_later(11 * time.Second)
+	run_command(Notify_Post{job = {job_id = "nightly-audit", title = "Nightly", status = .Needs_You, summary = "check deps"}}, {kind = .Internal})
+	testing.expect_value(t, len(n_rich), 1)
+	if len(n_rich) == 1 {
+		r := n_rich[0]
+		testing.expect_value(t, r.meta.session_id, u64(0))
+		testing.expect_value(t, r.meta.kind, "job")
+		testing.expect_value(t, r.meta.job_id, "nightly-audit")
+	}
+
+	// 8. Burst summary carries kind == "info" and no session/job/action_item
+	n_rich_clear()
+	n_later(11 * time.Second)
+	for i in 0 ..< 3 {
+		notify_remote(Notice{kind = .Waiting, machine = 7, title = fmt.aprintf("s%d", i), place = strings.clone("nuc")})
+	}
+	testing.expect_value(t, len(n_rich), 3)
+	if len(n_rich) == 3 {
+		r := n_rich[2]
+		testing.expect_value(t, r.meta.session_id, u64(0))
+		testing.expect_value(t, r.meta.tab_id, u64(0))
+		testing.expect_value(t, r.meta.kind, "info")
+		testing.expect_value(t, r.meta.action_item_id, "")
+		testing.expect_value(t, r.meta.action_item_rev, u64(0))
+		testing.expect_value(t, r.meta.job_id, "")
+	}
+}

@@ -5,7 +5,7 @@
 // terminal: docs/PROTOCOL.md §5a "Terminal streams") and never sizes itself (the core sends
 // RESIZE). Input leaves through onInput as bytes for the terminal's channel.
 
-import { bufferText } from "./termtext.ts";
+import { bufferText, scrollBackOutputLines } from "./termtext.ts";
 import { Terminal, type IDisposable, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERM_LOOKS, type TermColors } from "./theme.gen.ts";
@@ -123,6 +123,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
   let linkFn: ((url: string) => void) | null = null;
   let disposed = false;
   let lastScroll: { baseY: number; viewportY: number; alternate: boolean } | null = null;
+  let lastBaseY = 0;
   let scrollStateFn: ((s: { baseY: number; viewportY: number; alternate: boolean } | null) => void) | null = null;
   let outputFn: ((lines: number) => void) | null = null;
   let pinchEnabled = false;
@@ -139,7 +140,11 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     const alt = b.type === "alternate";
     const scrolledUp = !alt && b.baseY > b.viewportY;
     const prevUp = lastScroll ? !lastScroll.alternate && lastScroll.baseY > lastScroll.viewportY : false;
-    if (!scrolledUp && !prevUp) return;
+    if (!scrolledUp && !prevUp) {
+      lastBaseY = b.baseY;
+      return;
+    }
+    if (!prevUp && scrolledUp) lastBaseY = b.baseY;
     if (lastScroll && lastScroll.baseY === b.baseY && lastScroll.viewportY === b.viewportY && lastScroll.alternate === alt) return;
     lastScroll = { baseY: b.baseY, viewportY: b.viewportY, alternate: alt };
     scrollStateFn?.(lastScroll);
@@ -323,6 +328,7 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     reset() {
       term.reset();
       lastScroll = null;
+      lastBaseY = 0;
       scrollStateFn?.(null);
     },
     resize(cols, rows) {
@@ -332,12 +338,15 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       let nl = 0;
       if (data.length > 0 && isScrolledUp()) {
         for (let i = 0; i < data.length; i++) if (data[i] === 10) nl++;
-        if (nl === 0) nl = 1;
       }
       term.write(data, () => {
         if (!disposed) {
+          const wasUp = isScrolledUp();
           syncScroll();
-          if (nl > 0 && isScrolledUp()) outputFn?.(nl);
+          const b = term.buffer.active;
+          const lines = wasUp && isScrolledUp() ? scrollBackOutputLines(lastBaseY, b.baseY, term.options.scrollback ?? 5000, nl) : 0;
+          lastBaseY = b.baseY;
+          if (lines > 0) outputFn?.(lines);
         }
         done?.();
       });

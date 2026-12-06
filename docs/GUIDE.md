@@ -3543,8 +3543,8 @@ without Shift goes to the terminal (Ctrl+S in a file tab saves).
 ### On a phone
 
 Below 760 pixels wide the page is the phone's: the left column full width (or the Deck), then a
-session one tab at a time. Under a terminal: a key bar (Esc, Tab, ⇧Tab, Ctrl and Alt that stay down
-for the next key, the arrows, ^C, and Paste; 1, 2, 3, y, n and Enter while the agent waits for you).
+session one tab at a time. Under a terminal: a key bar (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down
+for the next key, and Paste; 1, 2, 3, y, n and Enter while the agent waits for you).
 Tap the terminal, or **Show keyboard** under it, to type: each key goes straight in, as on a desktop (a
 menu, a sheet or another tab stops the typing until you tap again); the phone's keyboard may learn
 the words typed there, as in any text field. For dictation, autocorrect, a long message, or a

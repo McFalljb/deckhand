@@ -296,6 +296,10 @@ test("phone terminal scroll-back state: tracks scrolled-up state, new output cou
   assert.deepEqual(s, { scrolledUp: true, newOutput: 3 });
   assert.equal(newestButtonLabel(s), "↓ Newest · 3");
 
+  // Zero-line writes (spinner/status redraws) are a no-op and preserve reference equality.
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 0 }), s);
+  assert.equal(nextScrollBackState(s, { kind: "output" }), s);
+
   // Staying scrolled up keeps accumulated newOutput.
   assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 53, viewportY: 20, alternate: false }), s);
 
@@ -306,6 +310,19 @@ test("phone terminal scroll-back state: tracks scrolled-up state, new output cou
   assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 0, viewportY: 0, alternate: true }), AT_BOTTOM);
   assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 173, viewportY: 173, alternate: false }), AT_BOTTOM);
   assert.deepEqual(nextScrollBackState(s, { kind: "reset" }), AT_BOTTOM);
+});
+
+test("scrollBackOutputLines ignores in-place spinner redraws and counts real new lines", async () => {
+  const { scrollBackOutputLines } = await import("../src/termtext.ts");
+  // Spinner / progress redraw with no newlines and no baseY growth -> 0
+  assert.equal(scrollBackOutputLines(100, 100, 5000, 0), 0);
+  // Multi-line in-place TUI redraw below scrollback cap (baseY unchanged) -> 0
+  assert.equal(scrollBackOutputLines(100, 100, 5000, 3), 0);
+  // Real new lines growing scrollback -> exact baseY delta
+  assert.equal(scrollBackOutputLines(100, 104, 5000, 4), 4);
+  // At scrollback cap (baseY can no longer grow): real newlines count, spinner ticks still report 0
+  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 0), 0);
+  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 2), 2);
 });
 
 test("phone key bar: Shift+Tab sends CSI Z and Paste reads clipboard with graceful fallback", async () => {

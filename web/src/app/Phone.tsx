@@ -190,9 +190,11 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
   const { tab, term } = props;
   const [mods, setMods] = useState({ ctrl: false, alt: false });
   const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
+  const [keybarEdge, setKeybarEdge] = useState({ left: false, right: false });
   const modsRef = useRef(mods);
   modsRef.current = mods;
   const field = useRef<HTMLTextAreaElement>(null);
+  const keybarRef = useRef<HTMLDivElement>(null);
   const waiting = tabView(app.store, tab).dot === "waiting";
   const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
   // the compose box takes the focus from the terminal's field once it shows
@@ -200,10 +202,41 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
     if (props.compose) field.current?.focus();
   }, [props.compose]);
 
+  const syncKeybarEdge = () => {
+    const el = keybarRef.current;
+    if (!el) return;
+    const sw = el.scrollWidth || 0;
+    const cw = el.clientWidth || 0;
+    const sl = el.scrollLeft || 0;
+    const left = sl > 2;
+    const right = sw > cw + 2 && sl + cw < sw - 2;
+    setKeybarEdge((cur) => (cur.left === left && cur.right === right ? cur : { left, right }));
+  };
+  useEffect(() => {
+    syncKeybarEdge();
+    const el = keybarRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncKeybarEdge);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [waiting]);
+
+  const clearMods = () => {
+    if (!modsRef.current.ctrl && !modsRef.current.alt) return;
+    const next = { ctrl: false, alt: false };
+    modsRef.current = next;
+    setMods(next);
+  };
+  const toggleMod = (k: "ctrl" | "alt") => {
+    const next = { ...modsRef.current, [k]: !modsRef.current[k] };
+    modsRef.current = next;
+    setMods(next);
+  };
+
   const withMods = (b: Uint8Array): Uint8Array => {
     const m = modsRef.current;
     if (!m.ctrl && !m.alt) return b;
-    setMods({ ctrl: false, alt: false });
+    clearMods();
     return applyMods(b, m);
   };
   // a key-bar key: any word the phone keyboard is composing ends first (never sent again after it)
@@ -215,7 +248,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
   const arrow = (d: "A" | "B" | "C" | "D") => {
     const m = modsRef.current;
     const mod = m.ctrl ? 5 : m.alt ? 3 : 0;
-    setMods({ ctrl: false, alt: false });
+    clearMods();
     input(enc.encode(mod ? `\x1b[1;${mod}${d}` : term.current?.view.appCursor() ? `\x1bO${d}` : `\x1b[${d}`));
   };
   const send = () => {
@@ -224,7 +257,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
     const plan = composeSend(f.value, !!term.current?.stream.attached);
     if ("keep" in plan) return void app.toast(plan.error, true);
     f.value = "";
-    setMods({ ctrl: false, alt: false });
+    clearMods();
     props.setCompose?.(false);
     if (!term.current) return;
     if (plan.paste) {
@@ -249,7 +282,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
       canCompose,
     });
     if (res.kind === "pasted") {
-      setMods({ ctrl: false, alt: false });
+      clearMods();
       term.current?.view.resetField();
       term.current?.view.paste(res.text);
       return;
@@ -275,7 +308,7 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
           keyboard={!covered}
           inDrawer={props.inDrawer}
           armed={() => modsRef.current.ctrl || modsRef.current.alt}
-          disarm={() => (modsRef.current.ctrl || modsRef.current.alt) && setMods({ ctrl: false, alt: false })}
+          disarm={clearMods}
           onInput={withMods}
           onScrollBack={setScrollBack}
           handleRef={(h) => (term.current = h)}
@@ -297,28 +330,30 @@ export function PhoneTerminal(props: { tab: Tab; term: { current: TermHandle | n
         {tab.status === "not_started" ? <div class="pane-note over">Starting…</div> : null}
         {tab.status === "exited" ? <ExitedBar tab={tab} /> : null}
       </div>
-      <div class="keybar">
-        {waiting ? (
-          <>
-            {["1", "2", "3", "y", "n"].map((k) => K(k, () => key(k), "wide"))}
-            {K("Enter", () => key("\r"), "wide")}
-            {K("Esc", () => key("\x1b"))}
-          </>
-        ) : (
-          <>
-            {K("Esc", () => key("\x1b"))}
-            {K("Tab", () => key("\t"))}
-            {K("⇧Tab", () => (setMods({ ctrl: false, alt: false }), input(enc.encode(SHIFT_TAB))), "", "Shift Tab")}
-            {K("Ctrl", () => setMods((m) => ({ ...m, ctrl: !m.ctrl })), mods.ctrl ? "on" : "")}
-            {K("Alt", () => setMods((m) => ({ ...m, alt: !m.alt })), mods.alt ? "on" : "")}
-            {K("←", () => arrow("D"), "", "Left")}
-            {K("↓", () => arrow("B"), "", "Down")}
-            {K("↑", () => arrow("A"), "", "Up")}
-            {K("→", () => arrow("C"), "", "Right")}
-            {K("^C", () => input(new Uint8Array([3])), "", "Control C")}
-            {K("Paste", () => void paste(), "", "Paste from clipboard")}
-          </>
-        )}
+      <div class={"keybar-wrap" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
+        <div class="keybar" ref={keybarRef} onScroll={syncKeybarEdge}>
+          {waiting ? (
+            <>
+              {["1", "2", "3", "y", "n"].map((k) => K(k, () => key(k), "wide"))}
+              {K("Enter", () => key("\r"), "wide")}
+              {K("Esc", () => key("\x1b"))}
+            </>
+          ) : (
+            <>
+              {K("Esc", () => key("\x1b"))}
+              {K("Tab", () => key("\t"))}
+              {K("←", () => arrow("D"), "", "Left")}
+              {K("↓", () => arrow("B"), "", "Down")}
+              {K("↑", () => arrow("A"), "", "Up")}
+              {K("→", () => arrow("C"), "", "Right")}
+              {K("^C", () => (clearMods(), input(new Uint8Array([3]))), "", "Control C")}
+              {K("⇧Tab", () => (clearMods(), input(enc.encode(SHIFT_TAB))), "", "Shift Tab")}
+              {K("Ctrl", () => toggleMod("ctrl"), mods.ctrl ? "on" : "")}
+              {K("Alt", () => toggleMod("alt"), mods.alt ? "on" : "")}
+              {K("Paste", () => void paste(), "", "Paste from clipboard")}
+            </>
+          )}
+        </div>
       </div>
       <div class="inputrow">
         {props.compose ? (

@@ -268,8 +268,9 @@ export function nextScrollBackState(
 ): ScrollBackState {
   if (ev.kind === "reset") return prev.scrolledUp || prev.newOutput ? AT_BOTTOM : prev;
   if (ev.kind === "output") {
-    if (!prev.scrolledUp) return prev;
-    return { scrolledUp: true, newOutput: prev.newOutput + Math.max(1, ev.lines ?? 1) };
+    const lines = ev.lines ?? 0;
+    if (!prev.scrolledUp || lines <= 0) return prev;
+    return { scrolledUp: true, newOutput: prev.newOutput + lines };
   }
   const scrolledUp = !ev.alternate && ev.baseY > ev.viewportY;
   if (!scrolledUp) return prev.scrolledUp || prev.newOutput ? AT_BOTTOM : prev;

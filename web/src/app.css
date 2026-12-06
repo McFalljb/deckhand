@@ -977,9 +977,14 @@ a { color: inherit; }
 .phone-term { position: relative; flex: 1; min-height: 0; }
 .phone-term .term { inset: 4px 2px 0 6px; }
 
-.keybar { flex: none; display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+.keybar-wrap { position: relative; flex: none; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+.keybar-wrap::before, .keybar-wrap::after { content: ""; position: absolute; top: 0; bottom: 0; width: 24px; pointer-events: none; opacity: 0; transition: opacity 120ms var(--ease); z-index: 1; }
+.keybar-wrap::before { left: 0; background: linear-gradient(to right, var(--bg-sidebar) 20%, transparent); }
+.keybar-wrap::after { right: 0; background: linear-gradient(to left, var(--bg-sidebar) 20%, transparent); }
+.keybar-wrap.more-left::before, .keybar-wrap.more-right::after { opacity: 1; }
+.keybar { display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .keybar::-webkit-scrollbar { display: none; }
-.key { flex: 1 0 auto; min-width: var(--tap); height: var(--tap); padding: 0 10px; white-space: nowrap; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font: 13px var(--font-mono); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.key { flex: 1 0 auto; min-width: var(--tap); height: var(--tap); padding: 0 6px; white-space: nowrap; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font: 13px var(--font-mono); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .key:active { background: var(--selected); }
 .key.on { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
 .key.wide { flex-grow: 1.4; }

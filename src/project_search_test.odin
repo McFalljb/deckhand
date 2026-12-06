@@ -9,9 +9,11 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
@@ -352,4 +354,268 @@ project_search_layout_collapse_and_navigation :: proc(t: ^testing.T) {
 	testing.expect_value(t, psearch.active_field, PS_Field_Kind.Path_Filter)
 	testing.expect(t, project_search_key(&tab))
 	testing.expect_value(t, psearch.active_field, PS_Field_Kind.Query)
+}
+
+@(test)
+project_search_skips_symlinks_to_credentials_and_secrets :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	base := ps_test_dir("symlinks")
+	defer {
+		os.remove_all(base)
+		delete(base)
+	}
+	fake_home := fmt.tprintf("%s/home", base)
+	proj := fmt.tprintf("%s/proj", base)
+	ssh_dir := fmt.tprintf("%s/.ssh", fake_home)
+	claude_proj := fmt.tprintf("%s/.claude/projects/-x", fake_home)
+	os.make_directory_all(ssh_dir)
+	os.make_directory_all(claude_proj)
+	os.make_directory_all(proj)
+
+	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	defer {
+		if saved_home != "" do os.set_env("HOME", saved_home)
+		else do os.unset_env("HOME")
+		delete(saved_home)
+	}
+	os.set_env("HOME", fake_home)
+
+	secret_key := fmt.tprintf("%s/id_ed25519", ssh_dir)
+	secret_claude := fmt.tprintf("%s/abc.jsonl", claude_proj)
+	ps_write(secret_key, "SECRET_LEAK_TOKEN_999 private key\n")
+	ps_write(secret_claude, `{"secret":"SECRET_LEAK_TOKEN_999"}` + "\n")
+	ps_write(fmt.tprintf("%s/safe.txt", proj), "SAFE_TOKEN_111 regular file\n")
+
+	// (a) Direct file symlinks inside project pointing to ~/.ssh and ~/.claude transcripts.
+	_ = posix.symlink(strings.clone_to_cstring(secret_claude, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/notes.jsonl", proj), context.temp_allocator))
+	_ = posix.symlink(strings.clone_to_cstring(secret_key, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/key.txt", proj), context.temp_allocator))
+	// (b) Symlinked subdirectories pointing to credential/secret folders.
+	_ = posix.symlink(strings.clone_to_cstring(claude_proj, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/linked_claude", proj), context.temp_allocator))
+	_ = posix.symlink(strings.clone_to_cstring(ssh_dir, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/linked_ssh", proj), context.temp_allocator))
+
+	// Searching for the secret token must find ZERO matches (both direct symlinks and symlinked subdirs skipped).
+	res_secret := project_search_run_sync(proj, "SECRET_LEAK_TOKEN_999")
+	defer search_results_free(&res_secret)
+	testing.expect_value(t, res_secret.total_matches, 0)
+	testing.expect_value(t, res_secret.files_with_hits, 0)
+
+	// Regular project files still match normally.
+	res_safe := project_search_run_sync(proj, "SAFE_TOKEN_111")
+	defer search_results_free(&res_safe)
+	testing.expect_value(t, res_safe.total_matches, 1)
+	testing.expect_value(t, res_safe.files_with_hits, 1)
+}
+
+@(test)
+credential_snapshot_matches_settings_credential_name :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base := ps_test_dir("credsnap")
+	defer {
+		os.remove_all(base)
+		delete(base)
+	}
+	fake_home := fmt.tprintf("%s/home", base)
+	copilot_home := fmt.tprintf("%s/copilot-custom", base)
+	os.make_directory_all(fmt.tprintf("%s/.pi/agent/intercom", fake_home))
+	os.make_directory_all(fmt.tprintf("%s/.claude/projects/-p", fake_home))
+	os.make_directory_all(fmt.tprintf("%s/.codex/sessions", fake_home))
+	os.make_directory_all(copilot_home)
+
+	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	saved_pi := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator))
+	saved_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator))
+	saved_codex := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator))
+	saved_copilot := strings.clone(os.get_env("COPILOT_HOME", context.temp_allocator))
+	restore_env :: proc(k, v: string) {
+		if v != "" do os.set_env(k, v)
+		else do os.unset_env(k)
+	}
+	defer {
+		restore_env("HOME", saved_home)
+		restore_env("PI_CODING_AGENT_DIR", saved_pi)
+		restore_env("CLAUDE_CONFIG_DIR", saved_claude)
+		restore_env("CODEX_HOME", saved_codex)
+		restore_env("COPILOT_HOME", saved_copilot)
+		delete(saved_home)
+		delete(saved_pi)
+		delete(saved_claude)
+		delete(saved_codex)
+		delete(saved_copilot)
+	}
+	os.set_env("HOME", fake_home)
+	os.unset_env("PI_CODING_AGENT_DIR")
+	os.unset_env("CLAUDE_CONFIG_DIR")
+	os.unset_env("CODEX_HOME")
+	os.set_env("COPILOT_HOME", copilot_home)
+
+	// Build and free snapshot under a tracking allocator to verify zero leaks.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	ta := mem.tracking_allocator(&track)
+
+	snap := core.credential_snapshot(ta)
+	cases := [?]struct {
+		path: string,
+		want: bool,
+	}{
+		// Pi sign-in & secret files vs user config
+		{fmt.tprintf("%s/.pi/agent/auth.json", fake_home), true},
+		{fmt.tprintf("%s/.pi/agent/intercom/msg.json", fake_home), true},
+		{fmt.tprintf("%s/.pi/agent/secrets/api.txt", fake_home), true},
+		{fmt.tprintf("%s/.pi/agent/settings.json", fake_home), false},
+		// Claude credentials & transcripts vs user config
+		{fmt.tprintf("%s/.claude/.credentials.json", fake_home), true},
+		{fmt.tprintf("%s/.claude.json", fake_home), true},
+		{fmt.tprintf("%s/.claude/projects/-p/abc.jsonl", fake_home), true},
+		{fmt.tprintf("%s/.claude/settings.json", fake_home), false},
+		{fmt.tprintf("%s/.claude/skills/my/SKILL.md", fake_home), false},
+		// Codex auth & sessions vs user config
+		{fmt.tprintf("%s/.codex/auth.json", fake_home), true},
+		{fmt.tprintf("%s/.codex/sessions/rollout.jsonl", fake_home), true},
+		{fmt.tprintf("%s/.codex/config.toml", fake_home), false},
+		// Agy token files
+		{fmt.tprintf("%s/proj/acp_token.json", base), true},
+		{fmt.tprintf("%s/proj/oauth_creds.json", base), true},
+		// Copilot sensitive files & state vs user config
+		{fmt.tprintf("%s/config.json", copilot_home), true},
+		{fmt.tprintf("%s/mcp-secrets/tok.json", copilot_home), true},
+		{fmt.tprintf("%s/settings.json", copilot_home), false},
+		// Ordinary project code
+		{fmt.tprintf("%s/proj/main.odin", base), false},
+	}
+	for c in cases {
+		got_snap := core.credential_path_snap(c.path, &snap)
+		got_live := core.settings_credential_name(c.path)
+		testing.expectf(t, got_snap == c.want, "credential_path_snap(%q) = %v, want %v", c.path, got_snap, c.want)
+		testing.expectf(t, got_snap == got_live, "parity mismatch for %q: snap=%v live=%v", c.path, got_snap, got_live)
+	}
+
+	core.credential_snapshot_free(&snap, ta)
+	testing.expectf(t, len(track.allocation_map) == 0, "credential_snapshot leaked %d allocations", len(track.allocation_map))
+}
+
+@(test)
+project_search_reopen_after_esc_cancel_reruns_stale_query :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("reopen")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+	ps_write(fmt.tprintf("%s/a.odin", dir), "package a\nalpha_token :: 1\nbeta_token :: 2\n")
+
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("proj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(real_dir), title = strings.clone("Work")}
+	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	core.session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+
+	// 1) Complete a search for alpha_token.
+	project_search_open()
+	core.inbox_drain()
+	tf_set(&psearch.query_field, "alpha_token")
+	project_search_start()
+	got1 := core.wait_until(3000, proc() -> bool {
+		if project_search_tick() && psearch.results.query == "alpha_token" do return true
+		return psearch.results.query == "alpha_token" && !project_search_is_searching()
+	})
+	testing.expect(t, got1, "initial alpha_token search completed")
+	testing.expect_value(t, psearch.results.query, "alpha_token")
+
+	// 2) Edit query to beta_token, start search, and immediately dismiss with Esc before consuming results.
+	tf_set(&psearch.query_field, "beta_token")
+	project_search_start()
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, project_search_key(&esc), "Esc closes search")
+	core.inbox_drain()
+	testing.expect(t, !project_search_shown(), "closed")
+	testing.expect_value(t, psearch.results.query, "alpha_token") // still holding older results
+
+	// 3) Reopen on the same project root: must detect stale/cancelled query and re-run beta_token!
+	project_search_open()
+	core.inbox_drain()
+	testing.expect(t, project_search_shown(), "reopened")
+	got2 := core.wait_until(3000, proc() -> bool {
+		if project_search_tick() && psearch.results.query == "beta_token" do return true
+		return psearch.results.query == "beta_token" && !project_search_is_searching()
+	})
+	testing.expect(t, got2, "reopen restarted cancelled beta_token search")
+	testing.expect_value(t, psearch.results.query, "beta_token")
+	testing.expect_value(t, psearch.results.total_matches, 1)
+}
+
+@(test)
+project_search_unicode_case_folding_exact_offsets :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ps_test_reset()
+	defer project_search_shutdown()
+
+	dir := ps_test_dir("unicode")
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	// İ (U+0130, 2 UTF-8 bytes -> 'i', 1 byte) and K (U+212A Kelvin sign, 3 UTF-8 bytes -> 'k', 1 byte).
+	line1 := "\u0130 alpha target"
+	line2 := "\u212Aelvin_scale \u212A beta"
+	line3 := "prefix \u0130\u212A match_after_unicode"
+	ps_write(fmt.tprintf("%s/uni.txt", dir), fmt.tprintf("%s\n%s\n%s\n", line1, line2, line3))
+
+	// 1) Match ASCII "target" after İ (2 bytes -> 1 byte): byte col must not skew!
+	r1 := project_search_run_sync(dir, "target", case_sensitive = false)
+	defer search_results_free(&r1)
+	testing.expect_value(t, r1.total_matches, 1)
+	if len(r1.groups) == 1 && len(r1.groups[0].matches) == 1 {
+		m := r1.groups[0].matches[0]
+		testing.expect_value(t, m.line, 1)
+		testing.expect_value(t, m.excerpt[m.match_lo:m.match_hi], "target")
+		want_col := strings.index(line1, "target") + 1
+		testing.expect_value(t, m.col, want_col)
+	}
+
+	// 2) Case-insensitive "i alpha" matches "İ alpha" with exact original UTF-8 slice.
+	r2 := project_search_run_sync(dir, "i alpha", case_sensitive = false)
+	defer search_results_free(&r2)
+	testing.expect_value(t, r2.total_matches, 1)
+	if len(r2.groups) == 1 && len(r2.groups[0].matches) == 1 {
+		m := r2.groups[0].matches[0]
+		testing.expect_value(t, m.line, 1)
+		testing.expect_value(t, m.excerpt[m.match_lo:m.match_hi], "\u0130 alpha")
+		testing.expect_value(t, m.col, 1)
+	}
+
+	// 3) Case-insensitive "kelvin" matches "Kelvin" (3-byte Kelvin sign -> 1-byte 'k').
+	r3 := project_search_run_sync(dir, "kelvin", case_sensitive = false)
+	defer search_results_free(&r3)
+	testing.expect_value(t, r3.total_matches, 1)
+	if len(r3.groups) == 1 && len(r3.groups[0].matches) == 1 {
+		m := r3.groups[0].matches[0]
+		testing.expect_value(t, m.line, 2)
+		testing.expect_value(t, m.excerpt[m.match_lo:m.match_hi], "\u212Aelvin")
+		testing.expect_value(t, m.col, 1)
+	}
+
+	// 4) Match "match_after_unicode" after both İ and K on line 3: exact original byte column.
+	r4 := project_search_run_sync(dir, "match_after_unicode", case_sensitive = false)
+	defer search_results_free(&r4)
+	testing.expect_value(t, r4.total_matches, 1)
+	if len(r4.groups) == 1 && len(r4.groups[0].matches) == 1 {
+		m := r4.groups[0].matches[0]
+		testing.expect_value(t, m.line, 3)
+		testing.expect_value(t, m.excerpt[m.match_lo:m.match_hi], "match_after_unicode")
+		want_col := strings.index(line3, "match_after_unicode") + 1
+		testing.expect_value(t, m.col, want_col)
+	}
 }

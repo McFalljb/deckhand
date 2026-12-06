@@ -347,11 +347,12 @@ syntax_token_for :: proc(name: string) -> Syntax_Token {
 // ---- per editor ----
 
 Syntax :: struct {
-	lang:   ^Language,
-	parser: TS_Parser,
-	tree:   TS_Tree,
-	stale:  bool, // edited since the last parse
-	gen:    u64, // bumped by every parse and edit
+	lang:      ^Language,
+	parser:    TS_Parser,
+	tree:      TS_Tree,
+	stale:     bool, // edited since the last parse
+	timed_out: bool, // last parse exceeded syntax_budget: stay plain text / skip symbol reparse
+	gen:       u64, // bumped by every parse and edit
 	// A reparse costs about 0.25 µs per top-level item (tree-sitter walks the
 	// root's children), so a file with ~100k of them takes ~25 ms. When the
 	// last parse was that slow, typing does not wait for it: the edited old
@@ -440,6 +441,7 @@ syntax_reparse :: proc(sx: ^Syntax, b: ^Text_Buffer) {
 	t := ts_parser_parse_with_options(sx.parser, sx.tree, input, opts)
 	if t == nil {
 		syntax_close(sx) // over budget: plain text from now on
+		sx.timed_out = true
 		return
 	}
 	sx.parse_cost = time.tick_since(t0)

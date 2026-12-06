@@ -334,8 +334,10 @@ palette_run :: proc(it: Palette_Item) {
 	case .Problem:
 		investigate_start(it.session)
 	case .Symbol:
-		e := it.id != 0 ? editor_of(it.id) : tab_editor()
-		if e != nil && it.line > 0 do ed_goto(e, it.line, 1)
+		e := active_editor()
+		if e != nil && it.line > 0 && (it.id == 0 || e.tab_id == it.id) && (it.path == "" || e.path == it.path) {
+			ed_goto(e, it.line, 1)
+		}
 	}
 }
 

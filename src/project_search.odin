@@ -13,13 +13,13 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:text/regex"
 import "core:thread"
+import "core:unicode"
 import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
@@ -95,12 +95,11 @@ Search_Job :: struct {
 	root:           string, // owned (heap)
 	query:          string, // owned (heap)
 	path_filter:    string, // owned (heap)
-	real_home:      string, // owned (heap)
 	case_sensitive: bool,
 	use_regex:      bool,
 	files_buf:      []u8, // contiguous storage for files_rel (owned, heap)
 	files_rel:      []string, // slices into files_buf (owned, heap)
-	cred_ids:       []core.Cred_Id, // snapshot from main thread (owned, heap)
+	creds:          core.Credential_Snapshot, // read-only snapshot built once on main thread (heap)
 	max_matches:    int,
 	max_files:      int,
 }
@@ -113,6 +112,7 @@ Project_Search :: struct {
 	case_sensitive: bool,
 	use_regex:      bool,
 	last_root:      string, // owned (heap)
+	needs_rerun:    bool, // true when an in-flight scan was cancelled on close/off
 	// Current results shown on screen (main thread only)
 	results:        Search_Results,
 	collapsed:      map[string]bool, // rel_path (owned) -> collapsed
@@ -182,17 +182,36 @@ project_search_open :: proc() {
 	psearch.active_field = .Query
 	tf_select_all(&psearch.query_field)
 
-	// Remember query & results for the same root; re-search if project changed.
+	// Remember query & results for the same root; re-search if project changed,
+	// or if a prior in-flight search was cancelled on Esc/close or diverged.
 	if root != psearch.last_root {
 		h := runtime.heap_allocator()
 		delete(psearch.last_root, h)
 		psearch.last_root = strings.clone(root, h)
 		ps_clear_collapsed()
 		psearch.top = true
+		psearch.needs_rerun = false
 		if tf_text(&psearch.query_field) != "" {
 			project_search_start()
 		} else {
 			ps_cancel_and_clear_results()
+		}
+	} else {
+		q := tf_text(&psearch.query_field)
+		pf := strings.trim_space(tf_text(&psearch.filter_field))
+		stale := psearch.needs_rerun ||
+			psearch.results.root != root ||
+			psearch.results.query != q ||
+			psearch.results.path_filter != pf ||
+			psearch.results.case_sensitive != psearch.case_sensitive ||
+			psearch.results.use_regex != psearch.use_regex
+		if stale {
+			psearch.needs_rerun = false
+			if q != "" {
+				project_search_start()
+			} else {
+				ps_cancel_and_clear_results()
+			}
 		}
 	}
 	if state.focus_widget != "project_search" do ui_do(core.Set_Focus{"project_search"})
@@ -205,8 +224,15 @@ project_search_off :: proc() {
 	psearch.on = false
 	sync.atomic_add(&psearch.gen, 1) // cancel any in-flight scan
 	sync.lock(&psearch.res_mu)
+	was_searching := psearch.searching
 	psearch.searching = false
+	if psearch.pending_ready {
+		search_results_free(&psearch.pending)
+		psearch.pending_ready = false
+		was_searching = true
+	}
 	sync.unlock(&psearch.res_mu)
+	if was_searching do psearch.needs_rerun = true
 }
 
 // Esc or ⇧⌘F again: return to the session it was opened from (or empty centre).
@@ -274,6 +300,7 @@ project_search_shutdown :: proc() {
 	delete(psearch.filter_field.buf)
 	psearch.filter_field = {}
 	psearch.on = false
+	psearch.needs_rerun = false
 	psearch.sel = -1
 	psearch.vis_lo, psearch.vis_hi = 0, 0
 }
@@ -302,10 +329,9 @@ search_job_free :: proc(j: ^Search_Job) {
 	delete(j.root, h)
 	delete(j.query, h)
 	delete(j.path_filter, h)
-	delete(j.real_home, h)
 	delete(j.files_buf, h)
 	delete(j.files_rel, h)
-	delete(j.cred_ids, h)
+	core.credential_snapshot_free(&j.creds, h)
 	j^ = {}
 }
 
@@ -335,6 +361,7 @@ ps_cancel_and_clear_results :: proc() {
 
 // Starts a new background search for the current query/filter/options.
 project_search_start :: proc(max_matches := PS_MAX_MATCHES, max_files := PS_MAX_FILES) {
+	psearch.needs_rerun = false
 	q := tf_text(&psearch.query_field)
 	if q == "" {
 		ps_cancel_and_clear_results()
@@ -350,17 +377,16 @@ project_search_start :: proc(max_matches := PS_MAX_MATCHES, max_files := PS_MAX_
 
 	gen := sync.atomic_add(&psearch.gen, 1) + 1
 
-	// Gather project file list & credential snapshot on main thread (race-free).
+	// Gather project file list & read-only credential snapshot ONCE on main thread
+	// (zero per-file syscalls on the UI thread; credential filtering runs on the worker).
 	files := core.fs_project_files(root)
 	h := runtime.heap_allocator()
 
-	// Pack filtered relative file paths into one contiguous buffer (2 heap allocations total).
+	// Pack relative file paths into one contiguous buffer (2 heap allocations total).
 	kept := make([dynamic]string, 0, len(files), context.temp_allocator)
 	total_bytes := 0
 	for rel in files {
 		if rel == "" || core.fs_in_git(rel) do continue
-		abs := strings.concatenate({root, "/", rel}, context.temp_allocator)
-		if core.settings_credential_name(abs) do continue
 		append(&kept, rel)
 		total_bytes += len(rel)
 	}
@@ -373,22 +399,17 @@ project_search_start :: proc(max_matches := PS_MAX_MATCHES, max_files := PS_MAX_
 		off += len(rel)
 	}
 
-	creds_tmp := core.credential_ids()
-	cred_ids := make([]core.Cred_Id, len(creds_tmp), h)
-	copy(cred_ids, creds_tmp)
-
-	real_home := core.fs_real(os.get_env("HOME", context.temp_allocator))
+	creds := core.credential_snapshot(h)
 	job := Search_Job {
 		gen            = gen,
 		root           = strings.clone(root, h),
 		query          = strings.clone(q, h),
 		path_filter    = strings.clone(strings.trim_space(tf_text(&psearch.filter_field)), h),
-		real_home      = strings.clone(real_home, h),
 		case_sensitive = psearch.case_sensitive,
 		use_regex      = psearch.use_regex,
 		files_buf      = files_buf,
 		files_rel      = files_rel,
-		cred_ids       = cred_ids,
+		creds          = creds,
 		max_matches    = max_matches > 0 ? max_matches : PS_MAX_MATCHES,
 		max_files      = max_files > 0 ? max_files : PS_MAX_FILES,
 	}
@@ -457,6 +478,9 @@ ps_worker_proc :: proc(t: ^thread.Thread) {
 	lower_scratch: [dynamic]u8
 	lower_scratch.allocator = runtime.heap_allocator()
 	defer delete(lower_scratch)
+	orig_map: [dynamic][2]int
+	orig_map.allocator = runtime.heap_allocator()
+	defer delete(orig_map)
 
 	for {
 		sync.lock(&psearch.job_mu)
@@ -472,7 +496,7 @@ ps_worker_proc :: proc(t: ^thread.Thread) {
 		psearch.has_job = false
 		sync.unlock(&psearch.job_mu)
 
-		res, cancelled := ps_execute_job(&job, &scratch, &lower_scratch)
+		res, cancelled := ps_execute_job(&job, &scratch, &lower_scratch, &orig_map)
 		search_job_free(&job)
 		free_all(context.temp_allocator)
 
@@ -500,7 +524,23 @@ ps_worker_proc :: proc(t: ^thread.Thread) {
 // ---- core matching engine (also callable synchronously in unit tests) ----
 
 @(private = "file")
-ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8) -> (res: Search_Results, cancelled: bool) {
+ps_fold_rune :: proc(r: rune) -> rune {
+	if r == '\u212A' do return 'k' // Kelvin sign K (3 UTF-8 bytes -> 1 byte 'k')
+	return unicode.to_lower(r)
+}
+
+@(private = "file")
+ps_fold_string :: proc(s: string, allocator: runtime.Allocator) -> string {
+	b := strings.builder_make(0, len(s), allocator)
+	for r in s {
+		enc, n := utf8.encode_rune(ps_fold_rune(r))
+		strings.write_bytes(&b, enc[:n])
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8, orig_map: ^[dynamic][2]int) -> (res: Search_Results, cancelled: bool) {
 	h := runtime.heap_allocator()
 	res.gen = job.gen
 	res.root = strings.clone(job.root, h)
@@ -533,27 +573,33 @@ ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8) -> (
 		regex.destroy(re_cap)
 	}
 
-	// Precompute lowercase query for case-insensitive plain search.
+	// Precompute folded query for case-insensitive plain search.
 	query_lower := ""
 	query_ascii := true
 	if !job.use_regex && !job.case_sensitive {
 		for i in 0 ..< len(job.query) do if job.query[i] >= 0x80 { query_ascii = false; break }
-		query_lower = strings.to_lower(job.query, h)
+		query_lower = ps_fold_string(job.query, h)
 	}
 	defer delete(query_lower, h)
 
-	// Pre-split comma/space-separated path filter patterns.
-	patterns := ps_split_path_patterns(job.path_filter, context.temp_allocator)
+	// Pre-split comma-separated path filter patterns (heap-owned so periodic temp resets are safe).
+	patterns := ps_split_path_patterns(job.path_filter, h)
+	defer {
+		for p in patterns do delete(p, h)
+		delete(patterns, h)
+	}
 
-	for rel in job.files_rel {
+	for rel, fi in job.files_rel {
+		if (fi & 63) == 63 do free_all(context.temp_allocator)
 		if sync.atomic_load(&psearch.gen) != job.gen do return res, true
 		if len(patterns) > 0 && !ps_path_matches_any(rel, patterns) do continue
 
 		abs := strings.concatenate({job.root, "/", rel}, context.temp_allocator)
-		if core.show_secret(abs, job.real_home) do continue
+		if core.credential_path_snap(abs, &job.creds) || core.show_secret(abs, job.creds.real_home) do continue
 
-		// Non-blocking open + fstat: skips pipes/devices/dirs, > 1 MiB, credential inodes.
-		data, read_ok := ps_read_text_file(abs, job.cred_ids, file_buf)
+		// O_NOFOLLOW + O_NONBLOCK + fstat + fd_real_path: skips symlinks, pipes/devices/dirs,
+		// > 1 MiB files, credential inodes, and symlinked parent dirs pointing to credentials/secrets.
+		data, read_ok := ps_read_text_file(abs, &job.creds, file_buf)
 		if !read_ok do continue
 		res.files_scanned += 1
 
@@ -577,7 +623,7 @@ ps_execute_job :: proc(job: ^Search_Job, file_buf, lower_buf: ^[dynamic]u8) -> (
 			pos = end < len(data) ? end + 1 : len(data)
 			line_no += 1
 
-			lo, hi, matched := ps_match_line(line, job.query, query_lower, query_ascii, job.case_sensitive, job.use_regex, re, &re_cap, lower_buf)
+			lo, hi, matched := ps_match_line(line, job.query, query_lower, query_ascii, job.case_sensitive, job.use_regex, re, &re_cap, lower_buf, orig_map)
 			if !matched do continue
 
 			if res.total_matches >= job.max_matches {
@@ -624,8 +670,6 @@ project_search_run_sync :: proc(root, query: string, case_sensitive := false, us
 	total_bytes := 0
 	for rel in files {
 		if rel == "" || core.fs_in_git(rel) do continue
-		abs := strings.concatenate({real_root, "/", rel}, context.temp_allocator)
-		if core.settings_credential_name(abs) do continue
 		append(&kept, rel)
 		total_bytes += len(rel)
 	}
@@ -637,22 +681,19 @@ project_search_run_sync :: proc(root, query: string, case_sensitive := false, us
 		files_rel[i] = string(files_buf[off : off + len(rel)])
 		off += len(rel)
 	}
-	creds_tmp := core.credential_ids()
-	cred_ids := make([]core.Cred_Id, len(creds_tmp), h)
-	copy(cred_ids, creds_tmp)
 
+	creds := core.credential_snapshot(h)
 	gen := sync.atomic_load(&psearch.gen)
 	job := Search_Job {
 		gen            = gen,
 		root           = strings.clone(real_root, h),
 		query          = strings.clone(query, h),
 		path_filter    = strings.clone(strings.trim_space(path_filter), h),
-		real_home      = strings.clone(core.fs_real(os.get_env("HOME", context.temp_allocator)), h),
 		case_sensitive = case_sensitive,
 		use_regex      = use_regex,
 		files_buf      = files_buf,
 		files_rel      = files_rel,
-		cred_ids       = cred_ids,
+		creds          = creds,
 		max_matches    = max_matches,
 		max_files      = max_files,
 	}
@@ -664,35 +705,56 @@ project_search_run_sync :: proc(root, query: string, case_sensitive := false, us
 	lower_buf: [dynamic]u8
 	lower_buf.allocator = h
 	defer delete(lower_buf)
+	orig_map: [dynamic][2]int
+	orig_map.allocator = h
+	defer delete(orig_map)
 
-	res, _ := ps_execute_job(&job, &file_buf, &lower_buf)
+	res, _ := ps_execute_job(&job, &file_buf, &lower_buf, &orig_map)
 	return res
 }
 
 @(private = "file")
-ps_read_text_file :: proc(abs_path: string, cred_ids: []core.Cred_Id, buf: ^[dynamic]u8) -> ([]u8, bool) {
-	f, oerr := os.open(abs_path, {.Read, .Non_Blocking})
-	if oerr != nil do return nil, false
-	defer os.close(f)
+ps_read_text_file :: proc(abs_path: string, creds: ^core.Credential_Snapshot, buf: ^[dynamic]u8) -> ([]u8, bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	// Refuse direct file symlinks (O_NOFOLLOW) and never block on FIFOs (O_NONBLOCK).
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return nil, false
+	defer posix.close(fd)
 
 	sb: posix.stat_t
-	if posix.fstat(posix.FD(os.fd(f)), &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
 	if sb.st_size <= 0 || i64(sb.st_size) > PS_MAX_FILE_BYTES do return nil, false
-	if core.credential_inode(u64(sb.st_dev), u64(sb.st_ino), cred_ids) do return nil, false
+	if core.credential_inode(u64(sb.st_dev), u64(sb.st_ino), creds.ids) do return nil, false
+
+	// Resolve real path of the open fd to catch symlinked parent directories pointing into
+	// credential or secret folders (fail closed if kernel cannot resolve path).
+	real := core.fd_real_path(fd)
+	if real == "" do return nil, false
+	if core.show_secret(real, creds.real_home) || core.credential_path_snap(real, creds) do return nil, false
 
 	want := int(sb.st_size)
 	resize(buf, want)
 	got := 0
 	for got < want {
-		n, rerr := os.read(f, buf[got:want])
-		if n > 0 do got += n
-		if rerr == .EOF || n <= 0 do break
-		if rerr != nil do return nil, false
+		n := posix.read(fd, raw_data(buf[got:want]), uint(want - got))
+		if n > 0 {
+			got += int(n)
+			continue
+		}
+		if n == 0 do break
+		if posix.errno() == .EINTR do continue
+		return nil, false
 	}
 	if got <= 0 do return nil, false
 	data := buf[:got]
 	if core.looks_binary(data) do return nil, false
 	return data, true
+}
+
+@(private = "file")
+ps_is_ascii :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) do if s[i] >= 0x80 do return false
+	return true
 }
 
 @(private = "file")
@@ -702,6 +764,7 @@ ps_match_line :: proc(
 	re: regex.Regular_Expression,
 	cap: ^regex.Capture,
 	lower_buf: ^[dynamic]u8,
+	orig_map: ^[dynamic][2]int,
 ) -> (lo, hi: int, ok: bool) {
 	if use_regex {
 		n, hit := regex.match_with_preallocated_capture(re, line, cap)
@@ -715,18 +778,36 @@ ps_match_line :: proc(
 		if idx < 0 do return 0, 0, false
 		return idx, idx + len(query), true
 	}
-	if query_ascii {
+	if query_ascii && ps_is_ascii(line) {
 		return ps_ascii_index_fold(line, query_lower)
 	}
-	// General Unicode case-insensitive match via lowercasing line into reusable buffer.
+	// Unicode case-insensitive match: fold rune-by-rune into reusable buffers
+	// (zero temp allocator growth) and map lowered byte indices back to exact
+	// original UTF-8 byte offsets in `line`.
+	return ps_unicode_index_fold(line, query_lower, lower_buf, orig_map)
+}
+
+@(private = "file")
+ps_unicode_index_fold :: proc(line, query_lower: string, lower_buf: ^[dynamic]u8, orig_map: ^[dynamic][2]int) -> (lo, hi: int, ok: bool) {
+	if len(query_lower) == 0 || len(line) == 0 do return 0, 0, false
 	clear(lower_buf)
-	low := strings.to_lower(line, context.temp_allocator)
-	idx := strings.index(low, query_lower)
+	clear(orig_map)
+	for i := 0; i < len(line); {
+		r, rn := utf8.decode_rune_in_string(line[i:])
+		if rn <= 0 do rn = 1
+		end := min(i + rn, len(line))
+		enc, en := utf8.encode_rune(ps_fold_rune(r))
+		for k in 0 ..< en {
+			append(lower_buf, enc[k])
+			append(orig_map, [2]int{i, end})
+		}
+		i = end
+	}
+	idx := strings.index(string(lower_buf[:]), query_lower)
 	if idx < 0 do return 0, 0, false
-	// Map byte offset cleanly when lengths match (common case), else clamp safely to line bounds.
-	s := min(idx, len(line))
-	e := min(idx + len(query_lower), len(line))
-	return s, e, true
+	end_idx := idx + len(query_lower) - 1
+	if idx >= len(orig_map) || end_idx >= len(orig_map) do return 0, 0, false
+	return orig_map[idx][0], orig_map[end_idx][1], true
 }
 
 // Fast zero-allocation ASCII case-insensitive substring search (needle must already be lowercase ASCII).

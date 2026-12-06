@@ -13,6 +13,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "core:time"
 import "core"
 
 Symbol_Kind :: enum u8 {
@@ -57,11 +58,12 @@ SYMBOL_WALK_MAX_DEPTH :: 32
 
 @(private = "file")
 Symbol_Cache :: struct {
-	tab_id:  u64,
-	buf_gen: u64,
-	sx_gen:  u64,
-	path:    string, // owned
-	items:   [dynamic]Document_Symbol, // name & detail owned
+	editor_ptr: rawptr,
+	tab_id:     u64,
+	buf_gen:    u64,
+	sx_gen:     u64,
+	path:       string, // owned
+	items:      [dynamic]Document_Symbol, // name & detail owned
 }
 
 @(private = "file")
@@ -81,11 +83,14 @@ editor_symbols_clear :: proc() {
 
 // Symbols of editor e, cached across keystrokes while e's text and tree do not change.
 editor_symbols :: proc(e: ^Editor) -> []Document_Symbol {
-	if e == nil || e.refused != "" || e.image_tab do return nil
+	if e == nil || e.refused != "" || e.image_tab || e.sx.timed_out do return nil
 	lang := e.sx.lang != nil ? e.sx.lang : language_for_path(e.path)
 	// Reparse if deferred/stale so newly typed symbols show immediately.
-	if e.sx.parser != nil && e.sx.stale do syntax_reparse(&e.sx, &e.buf)
-	if sym_cache.tab_id == e.tab_id && sym_cache.buf_gen == e.gen && sym_cache.sx_gen == e.sx.gen && sym_cache.path == e.path {
+	if e.sx.parser != nil && e.sx.stale {
+		syntax_reparse(&e.sx, &e.buf)
+		if e.sx.timed_out do return nil
+	}
+	if sym_cache.editor_ptr == rawptr(e) && sym_cache.tab_id == e.tab_id && sym_cache.buf_gen == e.gen && sym_cache.sx_gen == e.sx.gen && sym_cache.path == e.path {
 		return sym_cache.items[:]
 	}
 	h := runtime.heap_allocator()
@@ -95,6 +100,7 @@ editor_symbols :: proc(e: ^Editor) -> []Document_Symbol {
 	}
 	clear(&sym_cache.items)
 	delete(sym_cache.path, h)
+	sym_cache.editor_ptr = rawptr(e)
 	sym_cache.tab_id = e.tab_id
 	sym_cache.buf_gen = e.gen
 	sym_cache.sx_gen = e.sx.gen
@@ -108,10 +114,12 @@ editor_symbols :: proc(e: ^Editor) -> []Document_Symbol {
 }
 
 // Extracts document symbols from buffer b (using sx.tree when available, or
-// parsing on demand for lang when sx has no tree yet). Returns a newly allocated
-// slice whose name and detail strings are allocated with `allocator`.
+// parsing on demand for lang within syntax_budget when sx has no tree yet).
+// Returns a newly allocated slice whose name and detail strings are allocated
+// with `allocator`.
 editor_symbols_extract :: proc(lang: ^Language, sx: ^Syntax, b: ^Text_Buffer, allocator := context.temp_allocator) -> []Document_Symbol {
 	if b == nil || tb_len(b) == 0 do return nil
+	if sx != nil && sx.timed_out do return nil
 	out := make([dynamic]Document_Symbol, allocator)
 
 	// Markdown: scan ATX (#..######) and Setext headings directly, skipping fenced code blocks.
@@ -122,7 +130,7 @@ editor_symbols_extract :: proc(lang: ^Language, sx: ^Syntax, b: ^Text_Buffer, al
 
 	if lang == nil do return out[:]
 
-	// Reuse existing tree if present and current; else parse on demand with a temporary parser.
+	// Reuse existing tree if present and current; else parse on demand with a budgeted temporary parser.
 	tree: TS_Tree
 	temp_parser: TS_Parser
 	temp_tree: TS_Tree
@@ -133,13 +141,22 @@ editor_symbols_extract :: proc(lang: ^Language, sx: ^Syntax, b: ^Text_Buffer, al
 
 	if sx != nil && sx.parser != nil {
 		if sx.stale do syntax_reparse(sx, b)
+		if sx.timed_out do return out[:]
 		tree = sx.tree
 	}
 	if tree == nil && tb_len(b) <= SYNTAX_MAX_BYTES {
 		temp_parser = ts_parser_new()
 		if temp_parser != nil && ts_parser_set_language(temp_parser, lang.ts()) {
 			input := TS_Input{payload = b, read = sym_ts_read}
-			temp_tree = ts_parser_parse(temp_parser, nil, input)
+			deadline := time.tick_add(time.tick_now(), syntax_budget)
+			opts := TS_Parse_Options{payload = &deadline, progress_callback = proc "c" (st: ^TS_Parse_State) -> bool {
+				return time.tick_diff((^time.Tick)(st.payload)^, time.tick_now()) > 0
+			}}
+			temp_tree = ts_parser_parse_with_options(temp_parser, nil, input, opts)
+			if temp_tree == nil {
+				if sx != nil do sx.timed_out = true
+				return out[:]
+			}
 			tree = temp_tree
 		}
 	}
@@ -916,9 +933,9 @@ Sym_Ranked :: struct {
 	matched: u64,
 }
 
-// Fuzzy-filtered symbols of the active editor (query has the leading '@' stripped).
+// Fuzzy-filtered symbols of the active on-screen editor (query has the leading '@' stripped).
 symbol_finder_results :: proc(query: string) -> []Palette_Item {
-	e := tab_editor()
+	e := active_editor()
 	if e == nil || e.refused != "" || e.image_tab do return nil
 	syms := editor_symbols(e)
 	if len(syms) == 0 do return nil
@@ -973,6 +990,7 @@ symbol_finder_results :: proc(query: string) -> []Palette_Item {
 			detail  = det,
 			hint    = SYMBOL_KIND_LABELS[s.kind],
 			id      = e.tab_id,
+			path    = strings.clone(e.path, context.temp_allocator),
 			line    = s.line,
 			matched = r.matched,
 			order   = i,

@@ -860,12 +860,11 @@ ACTIONS := [?]Action {
 		}
 	}},
 	{id = "goto_symbol", label = "Go to symbol…", keys = "⇧⌘O", make = proc() -> (core.Command, bool) {
-		if atlas_page_shown() do return nil, false
-		e := tab_editor()
+		e := active_editor()
 		if e == nil || e.refused != "" || e.image_tab do return nil, false
 		return core.Set_Focus{"palette"}, true
 	}, prepare = proc() {
-		if !atlas_page_shown() do palette_open_symbols_prepare()
+		if active_editor() != nil do palette_open_symbols_prepare()
 	}},
 	{id = "toggle_wrap", label = "Toggle soft wrap", make = proc() -> (core.Command, bool) {
 		e := active_editor()

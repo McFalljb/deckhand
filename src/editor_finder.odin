@@ -35,7 +35,7 @@ palette_open_files :: proc() {
 		ui_do(core.Set_Focus{""})
 		return
 	}
-	if core.fs_base_dir() == "" && tab_editor() == nil do return
+	if core.fs_base_dir() == "" && active_editor() == nil do return
 	palette_reset()
 	palette.files = true
 	palette.was_open = true
@@ -51,14 +51,13 @@ palette_open_symbols_prepare :: proc() {
 	tf_end(&palette.field, false)
 }
 
-// ⇧⌘O: opens the palette in symbol mode ("@") for the active editor (or closes it).
+// ⇧⌘O: opens the palette in symbol mode ("@") for the active on-screen editor (or closes it).
 palette_open_symbols :: proc() {
 	if palette_is_open() && palette.files && strings.has_prefix(tf_text(&palette.field), "@") {
 		ui_do(core.Set_Focus{""})
 		return
 	}
-	if atlas_page_shown() do return
-	e := tab_editor()
+	e := active_editor()
 	if e == nil || e.refused != "" || e.image_tab do return
 	palette_open_symbols_prepare()
 	ui_do(core.Set_Focus{"palette"})

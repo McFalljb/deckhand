@@ -340,3 +340,139 @@ zebra_runner :: proc() {
 		testing.expect_value(t, added[0].hint, "fn")
 	}
 }
+
+@(test)
+symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer editor_symbols_clear()
+
+	src := "package demo\n\nfoo :: proc() {}\nbar :: struct { x: int }\n"
+	e := new(Editor)
+	defer editor_free(e)
+	e.tab_id = 9001
+	e.path = strings.clone("/tmp/demo.odin")
+	tb_init(&e.buf, transmute([]u8)strings.clone(src))
+
+	// Normal parse produces symbols.
+	syntax_open(&e.sx, language_by_name("odin"), &e.buf)
+	testing.expect(t, !e.sx.timed_out, "normal parse does not time out")
+	syms := editor_symbols(e)
+	testing.expect_value(t, len(syms), 2)
+
+	// Simulate syntax_reparse hitting syntax_budget: syntax_close zeroes parser/tree and sets timed_out.
+	syntax_close(&e.sx)
+	e.sx.timed_out = true
+	e.gen += 1
+	testing.expect_value(t, len(editor_symbols(e)), 0)
+	direct := editor_symbols_extract(language_by_name("odin"), &e.sx, &e.buf, context.temp_allocator)
+	testing.expect_value(t, len(direct), 0)
+
+	// Re-opening syntax clears timed_out and restores symbol extraction.
+	syntax_open(&e.sx, language_by_name("odin"), &e.buf)
+	testing.expect(t, !e.sx.timed_out, "syntax_open clears timed_out")
+	e.gen += 1
+	testing.expect_value(t, len(editor_symbols(e)), 2)
+}
+
+@(test)
+symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer {
+		editor_symbols_clear()
+		for &ft in atlas_page.file_tabs {
+			delete(ft.path)
+			delete(ft.label)
+			if ft.ed != nil do editor_free(ft.ed)
+		}
+		clear(&atlas_page.file_tabs)
+		atlas_page.active_file = -1
+		state.home_open = false
+	}
+
+	saved_win := core.window
+	defer core.window = saved_win
+	core.window = window_hooks_app()
+
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	core.inbox_drain()
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	core.platform = {quit = proc() {}}
+	win_os = {set_clipboard = proc(s: string) {}}
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	dir := fmt.aprintf("%s/deckhand-sym-atlas-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	os.make_directory_all(dir)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	real_dir := core.fs_real(dir)
+
+	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("symproj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-sym"), cwd = strings.clone(real_dir), title = strings.clone("Sym")}
+	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	core.session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+
+	// Open a project editor tab (cursor starts at line 1).
+	proj_file := fmt.tprintf("%s/proj.odin", real_dir)
+	_ = os.write_entire_file(proj_file, transmute([]u8)string("package p\n\nhidden_proj_proc :: proc() {}\n"))
+	r := core.run_command(core.Open_File{path = proj_file}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	proj_ed := editor_of(r.created_id)
+	if !testing.expect(t, proj_ed != nil, "project editor opened") do return
+	defer editor_drop(proj_ed.tab_id)
+	ed_goto(proj_ed, 1, 1)
+
+	// Open Atlas on Chat (non-file tab): hidden project editor must NOT be exposed or mutated!
+	state.home_open = true
+	atlas_page.tab = .Chat
+	atlas_page.active_file = -1
+
+	testing.expect(t, active_editor() == nil, "no active editor on Atlas Chat tab")
+	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled on Atlas Chat tab")
+	testing.expect_value(t, len(symbol_finder_results("")), 0)
+	testing.expect_value(t, len(file_finder_results("@hidden_proj_proc")), 0)
+
+	// Even running a stale .Symbol item for the hidden project editor must NOT move its cursor.
+	palette_run(Palette_Item{kind = .Symbol, id = proj_ed.tab_id, path = proj_ed.path, line = 3})
+	core.inbox_drain()
+	line, _ := ed_line_col(proj_ed, proj_ed.cursor)
+	testing.expect_value(t, line, 1)
+
+	// Now open an in-Atlas file tab: symbol jump targets the Atlas file editor, leaving proj_ed untouched.
+	atlas_file := fmt.tprintf("%s/atlas.odin", real_dir)
+	atlas_src := "package a\n\natlas_only_proc :: proc() {}\n"
+	atlas_ed := new(Editor)
+	atlas_ed.path = strings.clone(atlas_file)
+	tb_init(&atlas_ed.buf, transmute([]u8)strings.clone(atlas_src))
+	syntax_open(&atlas_ed.sx, language_by_name("odin"), &atlas_ed.buf)
+	append(&atlas_page.file_tabs, Atlas_File_Tab{
+		path  = strings.clone(atlas_file),
+		label = strings.clone("atlas.odin"),
+		ed    = atlas_ed,
+	})
+	atlas_page.active_file = 0
+
+	testing.expect(t, active_editor() == atlas_ed, "active_editor returns Atlas file tab editor")
+	testing.expect(t, action_ok("goto_symbol"), "goto_symbol enabled on Atlas file tab")
+	atlas_syms := file_finder_results("@atlas_only")
+	testing.expect_value(t, len(atlas_syms), 1)
+	if len(atlas_syms) == 1 {
+		testing.expect_value(t, atlas_syms[0].title, "atlas_only_proc")
+		testing.expect_value(t, atlas_syms[0].line, 3)
+		palette_run(atlas_syms[0])
+		core.inbox_drain()
+		aline, _ := ed_line_col(atlas_ed, atlas_ed.cursor)
+		testing.expect_value(t, aline, 3)
+	}
+	pline, _ := ed_line_col(proj_ed, proj_ed.cursor)
+	testing.expect_value(t, pline, 1)
+}

@@ -206,6 +206,225 @@ credential_inode :: proc(dev, inode: u64, ids: []Cred_Id = nil) -> bool {
 	return false
 }
 
+// Thread-safe, read-only snapshot of credential directories, files, and sign-in
+// inodes. Built once on the main thread (credential_snapshot) and queried on
+// background worker threads via credential_path_snap with zero global reads and
+// zero syscalls.
+Credential_Snapshot :: struct {
+	home:                      string,
+	real_home:                 string,
+	pi_agent_dirs:             [dynamic]string, // lowercase, trimmed
+	claude_dirs:               [dynamic]string, // trimmed
+	codex_dirs:                [dynamic]string, // trimmed
+	codex_auth_files:          [dynamic]string,
+	agy_dirs:                  [dynamic]string, // trimmed
+	agy_profiles_root:         string,
+	agy_profiles_root_real:    string,
+	copilot_dirs:              [dynamic]string, // lowercase, trimmed
+	copilot_sensitive_files:   [dynamic]string, // lowercase
+	copilot_sensitive_folders: [dynamic]string, // lowercase, trimmed
+	ids:                       []Cred_Id,
+}
+
+credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapshot {
+	snap: Credential_Snapshot
+	snap.pi_agent_dirs.allocator = allocator
+	snap.claude_dirs.allocator = allocator
+	snap.codex_dirs.allocator = allocator
+	snap.codex_auth_files.allocator = allocator
+	snap.agy_dirs.allocator = allocator
+	snap.copilot_dirs.allocator = allocator
+	snap.copilot_sensitive_files.allocator = allocator
+	snap.copilot_sensitive_folders.allocator = allocator
+
+	add_uniq :: proc(list: ^[dynamic]string, val: string, lower: bool, alloc: runtime.Allocator) {
+		v := strings.trim_right(val, "/")
+		if v == "" do return
+		if lower do v = strings.to_lower(v, context.temp_allocator)
+		for existing in list do if existing == v do return
+		append(list, strings.clone(v, alloc))
+	}
+
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	snap.home = strings.clone(home, allocator)
+	snap.real_home = strings.clone(strings.trim_right(fs_real(home), "/"), allocator)
+
+	// Pi agent dir (both logical and real paths, lowercased)
+	ad := pi_agent_dir()
+	add_uniq(&snap.pi_agent_dirs, ad, true, allocator)
+	add_uniq(&snap.pi_agent_dirs, fs_real(ad), true, allocator)
+
+	// Claude config dirs
+	for cfg in claude_config_dirs() {
+		add_uniq(&snap.claude_dirs, cfg, false, allocator)
+		add_uniq(&snap.claude_dirs, fs_real(cfg), false, allocator)
+	}
+
+	// Codex dirs and auth.json
+	if a := codex_auth_file(); a != "" {
+		add_uniq(&snap.codex_auth_files, a, false, allocator)
+		add_uniq(&snap.codex_auth_files, fs_real(a), false, allocator)
+	}
+	for ch in claude_account_dirs(harness = .Codex) {
+		add_uniq(&snap.codex_dirs, ch, false, allocator)
+		add_uniq(&snap.codex_dirs, fs_real(ch), false, allocator)
+	}
+
+	// Agy profile dirs & profiles root
+	apr := strings.trim_right(agy_profiles_root(), "/")
+	snap.agy_profiles_root = strings.clone(apr, allocator)
+	snap.agy_profiles_root_real = strings.clone(strings.trim_right(fs_real(apr), "/"), allocator)
+	for ap in agy_profile_dirs() {
+		add_uniq(&snap.agy_dirs, ap, false, allocator)
+		add_uniq(&snap.agy_dirs, fs_real(ap), false, allocator)
+	}
+
+	// Copilot dirs & COPILOT_HOME sensitive files/folders (lowercased for APFS parity)
+	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+		ch, _ := filepath.clean(h, context.temp_allocator)
+		base := strings.trim_right(ch, "/")
+		for f in COPILOT_SENSITIVE_FILES {
+			a := strings.concatenate({base, "/", f}, context.temp_allocator)
+			add_uniq(&snap.copilot_sensitive_files, a, true, allocator)
+			add_uniq(&snap.copilot_sensitive_files, fs_real(a), true, allocator)
+		}
+		for d in COPILOT_SENSITIVE_FOLDERS {
+			a := strings.concatenate({base, "/", d}, context.temp_allocator)
+			add_uniq(&snap.copilot_sensitive_folders, a, true, allocator)
+			add_uniq(&snap.copilot_sensitive_folders, fs_real(a), true, allocator)
+		}
+	}
+	for dir in copilot_dirs() {
+		add_uniq(&snap.copilot_dirs, dir, true, allocator)
+		add_uniq(&snap.copilot_dirs, fs_real(dir), true, allocator)
+	}
+
+	// Sign-in file device+inode snapshot
+	creds := credential_ids()
+	snap.ids = make([]Cred_Id, len(creds), allocator)
+	copy(snap.ids, creds)
+	return snap
+}
+
+credential_snapshot_free :: proc(snap: ^Credential_Snapshot, allocator := context.allocator) {
+	free_list :: proc(list: ^[dynamic]string, alloc: runtime.Allocator) {
+		for s in list do delete(s, alloc)
+		delete(list^)
+	}
+	delete(snap.home, allocator)
+	delete(snap.real_home, allocator)
+	free_list(&snap.pi_agent_dirs, allocator)
+	free_list(&snap.claude_dirs, allocator)
+	free_list(&snap.codex_dirs, allocator)
+	free_list(&snap.codex_auth_files, allocator)
+	free_list(&snap.agy_dirs, allocator)
+	delete(snap.agy_profiles_root, allocator)
+	delete(snap.agy_profiles_root_real, allocator)
+	free_list(&snap.copilot_dirs, allocator)
+	free_list(&snap.copilot_sensitive_files, allocator)
+	free_list(&snap.copilot_sensitive_folders, allocator)
+	delete(snap.ids, allocator)
+	snap^ = {}
+}
+
+// Pure, read-only credential path check against a Credential_Snapshot (zero global
+// reads, zero syscalls). Mirrors settings_credential_name (pi, Claude, Codex, Agy, Copilot).
+credential_path_snap :: proc(path: string, snap: ^Credential_Snapshot) -> bool {
+	if path == "" || snap == nil do return false
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	lp := strings.to_lower(clean, context.temp_allocator)
+	base := filepath.base(clean)
+	lbase := strings.to_lower(base, context.temp_allocator)
+
+	snap_under :: proc(p, dir: string) -> bool {
+		return dir != "" && len(p) > len(dir) && strings.has_prefix(p, dir) && p[len(dir)] == '/'
+	}
+	home_or_above :: proc(d, home, real_home: string) -> bool {
+		if d == "" || d == "/" || d == "." do return true
+		for h in ([2]string{home, real_home}) {
+			if h != "" && (d == h || snap_under(h, d)) do return true
+		}
+		return false
+	}
+
+	// 1) Pi agent dir rules (mirrors credential_path)
+	for ad in snap.pi_agent_dirs {
+		if !snap_under(lp, ad) do continue
+		rel := lp[len(ad) + 1:]
+		if rel == "intercom" || strings.has_prefix(rel, "intercom/") do return true
+		if strings.index_byte(rel, '/') < 0 {
+			for f in PI_SIGN_IN_FILES do if rel == f do return true
+			if strings.has_prefix(rel, "cursor-sdk") && strings.has_suffix(rel, ".json") do return true
+		}
+		parts := strings.split(rel, "/", context.temp_allocator)
+		for part, i in parts {
+			if i == len(parts) - 1 ? secret_looking_name(part) : secret_folder(part) do return true
+		}
+	}
+
+	// 2) Claude Code rules (mirrors claude_credential)
+	if lbase == ".credentials.json" || lbase == ".claude.json" || strings.has_prefix(lbase, ".claude.json.") do return true
+	for c in snap.claude_dirs {
+		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
+		first, _, rest := strings.partition(clean[len(c) + 1:], "/")
+		allowed := false
+		for f in CLAUDE_CONFIG_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" {
+			for f in ([4]string{"settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"}) {
+				if first == f do allowed = true
+			}
+		}
+		if !allowed do return true
+	}
+
+	// 3) Codex rules (mirrors codex_credential)
+	if strings.equal_fold(base, "auth.json") && strings.equal_fold(filepath.base(filepath.dir(clean)), ".codex") do return true
+	for af in snap.codex_auth_files {
+		if af != "" && clean == af do return true
+	}
+	for c in snap.codex_dirs {
+		if !snap_under(clean, c) do continue
+		first, _, rest := strings.partition(clean[len(c) + 1:], "/")
+		allowed := false
+		for f in CODEX_CONFIG_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" do for f in CODEX_CONFIG_FILES do if first == f do allowed = true
+		for f in CODEX_VIEW_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" do for f in CODEX_VIEW_FILES do if first == f do allowed = true
+		if !allowed do return true
+	}
+
+	// 4) Antigravity / agy rules (mirrors agy_credential)
+	for f in ([3]string{"acp_token.json", "oauth_creds.json", "google_accounts.json"}) {
+		if strings.equal_fold(base, f) do return true
+	}
+	for c in snap.agy_dirs {
+		if home_or_above(c, snap.home, snap.real_home) || !snap_under(clean, c) do continue
+		if (snap.agy_profiles_root != "" && c == snap.agy_profiles_root) || (snap.agy_profiles_root_real != "" && c == snap.agy_profiles_root_real) do return true
+		rel := clean[len(c) + 1:]
+		allowed := rel == "GEMINI.md" || rel == "AGENTS.md" || rel == "config/skills.json" ||
+			strings.has_prefix(rel, "config/skills/") || strings.has_prefix(rel, "antigravity-cli/skills/")
+		if !allowed do return true
+	}
+
+	// 5) Copilot rules (mirrors copilot_credential, case-insensitive)
+	for f in snap.copilot_sensitive_files {
+		if f != "" && lp == f do return true
+	}
+	for d in snap.copilot_sensitive_folders {
+		if d != "" && (lp == d || snap_under(lp, d)) do return true
+	}
+	for c in snap.copilot_dirs {
+		if !snap_under(lp, c) do continue
+		first, _, rest := strings.partition(lp[len(c) + 1:], "/")
+		allowed := false
+		for f in COPILOT_CONFIG_FOLDERS do if first == f do allowed = true
+		if !allowed && rest == "" do for f in COPILOT_CONFIG_FILES do if first == f do allowed = true
+		if !allowed do return true
+	}
+
+	return false
+}
+
 // ---- the list ----
 
 Settings_File_Kind :: enum u8 {

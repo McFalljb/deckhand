@@ -272,13 +272,28 @@ ACTIONS := [?]Action {
 		return core.Browser_Download{download_id = 0, op = .Reveal}, true
 	}},
 	{id = "close_tab", label = "Close tab", keys = "⌘W", make = proc() -> (core.Command, bool) {
+		if atlas_page_shown() {
+			if atlas_active_file() != nil || state.focus_widget == "agent_input" do return nil, true
+			return nil, false
+		}
 		cs := core.cur_view() // another machine's: closed there
 		if cs == nil || len(cs.tabs) == 0 || cs.active_tab == core.session_main_tab(cs) do return nil, false // the pi tab stays (a Files session has none)
 		return core.Close_Tab{tab_id = cs.active_tab}, true
 	}, prepare = proc() {
 		// the user's own close (the menu bar's, the palette's): ⇧⌘T reopens it (closed_tabs.odin);
 		// only the user runs actions (agents, scripts and control callers send Close_Tab)
-		if cs := core.cur_view(); cs != nil do closed_tab_record(cs.active_tab)
+		if !atlas_page_shown() {
+			if cs := core.cur_view(); cs != nil do closed_tab_record(cs.active_tab)
+		}
+	}, ui = proc() {
+		if atlas_page_shown() {
+			if atlas_active_file() != nil do _ = atlas_file_close(atlas_page.active_file)
+			else if state.focus_widget == "agent_input" do atlas_page_close()
+			return
+		}
+		if cs := core.cur_view(); cs != nil && len(cs.tabs) > 0 && cs.active_tab != core.session_main_tab(cs) {
+			ui_do(core.Close_Tab{tab_id = cs.active_tab})
+		}
 	}},
 	// the Changes tab (changes.odin): the session's checkout
 	{id = "changes_open", label = "Show changes", make = proc() -> (core.Command, bool) {
@@ -344,6 +359,35 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
+	// Direct section jump actions for Atlas Control Center
+	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Chat)}},
+	{id = "atlas_tab_inbox", label = "Atlas: Inbox", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Inbox)}},
+	{id = "atlas_tab_memory", label = "Atlas: Memory", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Memory)}},
+	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Skills_Rules)}},
+	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Mods)}},
+	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.Jobs)}},
+	{id = "atlas_tab_history_safety", label = "Atlas: History & Safety", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {atlas_page_open(.History_Safety)}},
 	// Self-Improving Harness v2: inspect what applies to the focused tab + Inbox triage palette entries
 	{id = "atlas_applied_to_tab", label = "Atlas: what's applied to this tab", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
@@ -708,17 +752,17 @@ ACTIONS := [?]Action {
 	{id = "move_tab_up", label = "Move tab to the pane above", keys = "⌃⇧⌘↑", make = proc() -> (core.Command, bool) {return pane_move_action(.Up)}},
 	{id = "move_tab_down", label = "Move tab to the pane below", keys = "⌃⇧⌘↓", make = proc() -> (core.Command, bool) {return pane_move_action(.Down)}},
 	// tabs and sessions in order (the Window menu)
-	{id = "next_tab", label = "Next tab", keys = "⇧⌘]", make = proc() -> (core.Command, bool) {return tab_step(1)}},
-	{id = "prev_tab", label = "Previous tab", keys = "⇧⌘[", make = proc() -> (core.Command, bool) {return tab_step(-1)}},
-	{id = "tab_1", label = "Tab 1", keys = "⌘1", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(0)}},
-	{id = "tab_2", label = "Tab 2", keys = "⌘2", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(1)}},
-	{id = "tab_3", label = "Tab 3", keys = "⌘3", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(2)}},
-	{id = "tab_4", label = "Tab 4", keys = "⌘4", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(3)}},
-	{id = "tab_5", label = "Tab 5", keys = "⌘5", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(4)}},
-	{id = "tab_6", label = "Tab 6", keys = "⌘6", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(5)}},
-	{id = "tab_7", label = "Tab 7", keys = "⌘7", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(6)}},
-	{id = "tab_8", label = "Tab 8", keys = "⌘8", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(7)}},
-	{id = "tab_9", label = "Tab 9", keys = "⌘9", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(8)}},
+	{id = "next_tab", label = "Next tab", keys = "⇧⌘]", make = proc() -> (core.Command, bool) {return tab_step(1)}, ui = proc() {tab_step_run(1)}},
+	{id = "prev_tab", label = "Previous tab", keys = "⇧⌘[", make = proc() -> (core.Command, bool) {return tab_step(-1)}, ui = proc() {tab_step_run(-1)}},
+	{id = "tab_1", label = "Tab 1", keys = "⌘1", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(0)}, ui = proc() {tab_nth_run(0)}},
+	{id = "tab_2", label = "Tab 2", keys = "⌘2", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(1)}, ui = proc() {tab_nth_run(1)}},
+	{id = "tab_3", label = "Tab 3", keys = "⌘3", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(2)}, ui = proc() {tab_nth_run(2)}},
+	{id = "tab_4", label = "Tab 4", keys = "⌘4", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(3)}, ui = proc() {tab_nth_run(3)}},
+	{id = "tab_5", label = "Tab 5", keys = "⌘5", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(4)}, ui = proc() {tab_nth_run(4)}},
+	{id = "tab_6", label = "Tab 6", keys = "⌘6", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(5)}, ui = proc() {tab_nth_run(5)}},
+	{id = "tab_7", label = "Tab 7", keys = "⌘7", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(6)}, ui = proc() {tab_nth_run(6)}},
+	{id = "tab_8", label = "Tab 8", keys = "⌘8", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(7)}, ui = proc() {tab_nth_run(7)}},
+	{id = "tab_9", label = "Tab 9", keys = "⌘9", no_palette = true, make = proc() -> (core.Command, bool) {return tab_nth(8)}, ui = proc() {tab_nth_run(8)}},
 	{id = "next_session", label = "Next session", keys = "⌥⌘↓", make = proc() -> (core.Command, bool) {return session_step(1)}},
 	{id = "prev_session", label = "Previous session", keys = "⌥⌘↑", make = proc() -> (core.Command, bool) {return session_step(-1)}},
 	// the core picks where (core/needing_you.odin): "Nothing needs you" when nothing does
@@ -955,9 +999,10 @@ ACTIONS := [?]Action {
 	}, done = proc() -> string {return "Mods paused"}},
 }
 
-// The tab `d` steps from the current one, round the session's tabs.
-// The tab `d` steps from the focused one, within the focused pane's strip (panes.odin).
+// The tab `d` steps from the focused one, within the focused pane's strip (panes.odin),
+// or across Atlas's section tabs while Atlas is open.
 tab_step :: proc(d: int) -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, true
 	cs := core.cur()
 	if cs == nil do return nil, false
 	p := core.session_focused_pane(cs)
@@ -967,13 +1012,30 @@ tab_step :: proc(d: int) -> (core.Command, bool) {
 	return core.Focus_Tab{strip[0]}, true
 }
 
-// The focused pane's i-th tab (panes.odin).
+tab_step_run :: proc(d: int) {
+	if atlas_page_shown() {
+		atlas_cycle_tab(d)
+		return
+	}
+	if cmd, ok := tab_step(d); ok do ui_do(cmd)
+}
+
+// The focused pane's i-th tab (panes.odin), or Atlas's i-th section tab (⌘1–7) while Atlas is open.
 tab_nth :: proc(i: int) -> (core.Command, bool) {
+	if atlas_page_shown() do return nil, i >= 0 && i < len(Atlas_Tab)
 	cs := core.cur_view() // another machine's: its tab there
 	if cs == nil do return nil, false
 	strip := core.pane_strip(cs, core.session_focused_pane(cs))
 	if i >= len(strip) do return nil, false
 	return core.Focus_Tab{strip[i]}, true
+}
+
+tab_nth_run :: proc(i: int) {
+	if atlas_page_shown() {
+		if i >= 0 && i < len(Atlas_Tab) do atlas_select_tab(Atlas_Tab(i))
+		return
+	}
+	if cmd, ok := tab_nth(i); ok do ui_do(cmd)
 }
 
 // The open session `d` steps from the current one, in the Open section's order.

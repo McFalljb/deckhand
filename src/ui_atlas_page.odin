@@ -663,6 +663,45 @@ Atlas_Action_Poll_Status :: enum u8 {
 	Timed_Out,
 }
 
+Atlas_Op_Kind :: enum u8 {
+	Policy_Check,
+	Policy_Suggest,
+	Memory_Curate,
+	Ledger_Check,
+	Ledger_Undo,
+	Inst_Edit_Refresh,
+	Inst_Edit_Create,
+	Drift_Lint,
+	Curator_Run,
+	Review_Run,
+	Proposal_Triage,
+	Synthesis_Run,
+	Weekly_Learned_Undo,
+	Policy_Toggle,
+	Rejection_Restore,
+	Mod_Restart_Safe,
+	Mod_Approve,
+	Mod_Disable,
+	Mod_Revert,
+	Skill_Graduate,
+	Skill_Archive,
+	Skill_Trust_Assets,
+	Inst_Set_Mode,
+	Rule_Approve,
+	Rule_Reject,
+	Rule_Prune,
+}
+
+Atlas_Async_Op :: struct {
+	kind:  Atlas_Op_Kind,
+	async: Client_Async,
+	key:   string, // heap; item id / target / proposal id for per-item in-flight guards
+	arg1:  string, // heap; verb / op / label / mode
+	arg2:  string, // heap; target / summary / path
+	uval:  u64,    // change_id, etc.
+	bval:  bool,   // refresh / next_enabled / broad_projects
+}
+
 Atlas_Async_Load :: struct {
 	req_id:            string, // heap; non-empty while a separate-core request is in flight
 	sent_at:           time.Tick,
@@ -863,6 +902,8 @@ Atlas_Page_State :: struct {
 	rule_proposals:       [dynamic]Atlas_Rule_Proposal_Row,
 	tracked_rules:        [dynamic]Atlas_Tracked_Rule_Row,
 	drift_summary:        string,
+	// Non-blocking user-triggered actions (backed by Client_Async)
+	ops:                  [dynamic]Atlas_Async_Op,
 }
 
 ATLAS_INBOX_PAGE_SIZE :: 40
@@ -1235,11 +1276,34 @@ atlas_page_close :: proc() {
 	if atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview {
 		atlas_skill_adopt_op_clear(abandon = true)
 	}
+	atlas_op_cancel(.Policy_Check)
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
 	}
 	app.redraw = true
+}
+
+atlas_select_tab :: proc(tab: Atlas_Tab) {
+	atlas_page.active_file = -1
+	atlas_page.tab = tab
+	if editor_bar_focused() do ui_do(core.Set_Focus{""})
+	if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
+	if atlas_page.tab != .Chat {
+		if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
+	}
+	if atlas_page.tab == .Inbox {
+		atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
+	}
+	atlas_refresh_tab(atlas_page.tab)
+	app.redraw = true
+}
+
+atlas_cycle_tab :: proc(delta: int) {
+	n := len(Atlas_Tab)
+	cur := atlas_page.active_file >= 0 ? int(atlas_page.prev_tab) : int(atlas_page.tab)
+	next := (cur + delta + n) %% n
+	atlas_select_tab(Atlas_Tab(next))
 }
 
 atlas_term_rect :: proc() -> (x, y, w, h: f32, ok: bool) {
@@ -1789,7 +1853,467 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_skills_trust_all_poll() do changed = true
 	if atlas_adopt_restore_poll() do changed = true
 	if atlas_skill_scope_poll() do changed = true
+	if atlas_ops_poll() do changed = true
 	return changed && atlas_page_shown()
+}
+
+// ---- non-blocking Atlas action runner (backed by Client_Async) ----
+
+@(private = "file")
+atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
+	heap := runtime.heap_allocator()
+	client_async_drop(&op.async, abandon = abandon)
+	delete(op.key, heap)
+	delete(op.arg1, heap)
+	delete(op.arg2, heap)
+	op.key = ""
+	op.arg1 = ""
+	op.arg2 = ""
+}
+
+atlas_ops_clear :: proc(abandon := false) {
+	heap := runtime.heap_allocator()
+	for &op in atlas_page.ops {
+		atlas_op_free_fields(&op, abandon = abandon)
+	}
+	delete(atlas_page.ops)
+	atlas_page.ops = {}
+	_ = heap
+}
+
+@(private = "file")
+atlas_op_in_flight :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0) -> bool {
+	for &op in atlas_page.ops {
+		if op.kind != kind do continue
+		if key != "" && op.key != key do continue
+		if uval != 0 && op.uval != uval do continue
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+atlas_mod_op_in_flight :: proc(id: string) -> bool {
+	return atlas_op_in_flight(.Mod_Approve, id) || atlas_op_in_flight(.Mod_Disable, id) || atlas_op_in_flight(.Mod_Revert, id)
+}
+
+@(private = "file")
+atlas_skill_op_in_flight :: proc(name: string) -> bool {
+	return atlas_op_in_flight(.Skill_Graduate, name) || atlas_op_in_flight(.Skill_Archive, name) || atlas_op_in_flight(.Skill_Trust_Assets, name)
+}
+
+@(private = "file")
+atlas_rule_op_in_flight :: proc(id: string) -> bool {
+	return atlas_op_in_flight(.Rule_Approve, id) || atlas_op_in_flight(.Rule_Reject, id)
+}
+
+@(private = "file")
+atlas_op_cancel :: proc(kind: Atlas_Op_Kind, key := "") {
+	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
+		op := &atlas_page.ops[i]
+		if op.kind != kind do continue
+		if key != "" && op.key != key do continue
+		atlas_op_free_fields(op, abandon = true)
+		ordered_remove(&atlas_page.ops, i)
+	}
+}
+
+@(private = "file")
+atlas_op_set_mutating :: proc(kind: Atlas_Op_Kind, key: string, uval: u64, arg1: string, on: bool) {
+	#partial switch kind {
+	case .Memory_Curate:
+		for &it in atlas_page.mem_items {
+			if it.id == key {
+				it.mutating = on
+				break
+			}
+		}
+	case .Proposal_Triage:
+		for &p in atlas_page.proposals {
+			if p.id == key {
+				p.mutating = on
+				break
+			}
+		}
+	case .Weekly_Learned_Undo:
+		for &wl in atlas_page.overview.weekly_learned {
+			if wl.id == key {
+				wl.mutating = on
+				break
+			}
+		}
+	case .Ledger_Undo:
+		if arg1 == "weekly" && uval > 0 {
+			for &wl in atlas_page.overview.weekly_learned {
+				if wl.change_id == uval {
+					wl.mutating = on
+					break
+				}
+			}
+		}
+	case .Policy_Toggle:
+		for &p in atlas_page.policies {
+			if p.id == key {
+				p.mutating = on
+				break
+			}
+		}
+	case .Rejection_Restore:
+		for &rej in atlas_page.rejections {
+			if rej.id == key {
+				rej.mutating = on
+				break
+			}
+		}
+	case .Mod_Approve, .Mod_Disable, .Mod_Revert:
+		for &m in atlas_page.mods {
+			if m.id == key {
+				m.mutating = on
+				break
+			}
+		}
+	case .Skill_Graduate, .Skill_Archive, .Skill_Trust_Assets:
+		for &sk in atlas_page.skills {
+			if sk.name == key {
+				sk.mutating = on
+				break
+			}
+		}
+	case .Inst_Set_Mode:
+		for &h in atlas_page.instructions.harnesses {
+			if h.harness == key {
+				h.mutating = on
+				break
+			}
+		}
+	case .Rule_Approve, .Rule_Reject:
+		for &p in atlas_page.rule_proposals {
+			if p.id == key {
+				p.mutating = on
+				break
+			}
+		}
+	}
+}
+
+@(private = "file")
+atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false) -> bool {
+	heap := runtime.heap_allocator()
+	key_t := strings.clone(key, context.temp_allocator)
+	arg1_t := strings.clone(arg1, context.temp_allocator)
+	arg2_t := strings.clone(arg2, context.temp_allocator)
+	a: Client_Async
+	r, ready, err := client_async_start(&a, cmd)
+	if err != "" {
+		atlas_op_set_mutating(kind, key_t, uval, arg1_t, false)
+		if kind == .Memory_Curate {
+			atlas_mem_set_curate_err(err)
+		}
+		if kind != .Policy_Check {
+			toast_show(err, err = true)
+		}
+		app.redraw = true
+		return false
+	}
+	if ready {
+		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
+	}
+	if atlas_page.ops == nil {
+		atlas_page.ops = make([dynamic]Atlas_Async_Op, 0, 4, heap)
+	}
+	append(&atlas_page.ops, Atlas_Async_Op{
+		kind  = kind,
+		async = a,
+		key   = key_t != "" ? strings.clone(key_t, heap) : "",
+		arg1  = arg1_t != "" ? strings.clone(arg1_t, heap) : "",
+		arg2  = arg2_t != "" ? strings.clone(arg2_t, heap) : "",
+		uval  = uval,
+		bval  = bval,
+	})
+	app.redraw = true
+	return true
+}
+
+@(private = "file")
+atlas_ops_poll :: proc() -> bool {
+	if len(atlas_page.ops) == 0 do return false
+	changed := false
+	i := 0
+	for i < len(atlas_page.ops) {
+		status, r := client_async_poll(&atlas_page.ops[i].async, ATLAS_ACTION_TIMEOUT)
+		if status == .Pending {
+			i += 1
+			continue
+		}
+		op := atlas_page.ops[i]
+		key_t := strings.clone(op.key, context.temp_allocator)
+		arg1_t := strings.clone(op.arg1, context.temp_allocator)
+		arg2_t := strings.clone(op.arg2, context.temp_allocator)
+		atlas_op_free_fields(&atlas_page.ops[i], abandon = false)
+		ordered_remove(&atlas_page.ops, i)
+		changed = true
+		switch status {
+		case .Done:
+			_ = atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
+		case .Lost:
+			atlas_op_set_mutating(op.kind, key_t, op.uval, arg1_t, false)
+			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
+			if op.kind != .Policy_Check do toast_show(LOST_NOTE, err = true)
+		case .Timed_Out:
+			msg := "Timed out waiting for Deckhand's background core"
+			atlas_op_set_mutating(op.kind, key_t, op.uval, arg1_t, false)
+			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
+			if op.kind != .Policy_Check do toast_show(msg, err = true)
+		case .Idle, .Pending:
+		}
+		app.redraw = true
+	}
+	return changed
+}
+
+@(private = "file")
+atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
+	switch kind {
+	case .Policy_Check:
+		atlas_policy_check_apply(r, key, bval)
+		return r.ok && !r.pending
+	case .Policy_Suggest:
+		atlas_policy_suggest_apply(r)
+		return r.ok && !r.pending
+	case .Memory_Curate:
+		atlas_memory_curate_apply(r, key, arg1, arg2)
+		return r.ok && !r.pending
+	case .Ledger_Check:
+		atlas_ledger_check_apply(r)
+		return r.ok && !r.pending
+	case .Ledger_Undo:
+		return atlas_ledger_undo_apply(r, uval, bval, arg1 == "weekly")
+	case .Inst_Edit_Refresh:
+		atlas_inst_edit_refresh_apply(r, key, arg1)
+		return r.ok && !r.pending
+	case .Inst_Edit_Create:
+		atlas_inst_edit_create_apply(r, key, arg1, arg2)
+		return r.ok && !r.pending
+	case .Drift_Lint:
+		atlas_drift_lint_apply(r)
+		return r.ok && !r.pending
+	case .Curator_Run:
+		atlas_curator_apply(r)
+		return r.ok && !r.pending
+	case .Review_Run:
+		atlas_review_apply(r)
+		return r.ok && !r.pending
+	case .Proposal_Triage:
+		return atlas_proposal_triage_apply(r, key, arg1, arg2)
+	case .Synthesis_Run:
+		atlas_synthesis_apply(r)
+		return r.ok && !r.pending
+	case .Weekly_Learned_Undo:
+		if !r.ok {
+			atlas_op_set_mutating(.Weekly_Learned_Undo, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Undo failed", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Weekly_Learned_Undo, key, 0, "", false)
+			toast_show("Undo did not finish", err = true)
+			return false
+		}
+		atlas_op_set_mutating(.Weekly_Learned_Undo, key, 0, "", true)
+		atlas_load_mark_mutated(&atlas_page.ov_load)
+		toast_show("Reverted learned note")
+		atlas_refresh_all()
+		return true
+	case .Policy_Toggle:
+		if !r.ok {
+			atlas_op_set_mutating(.Policy_Toggle, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Could not update policy", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Policy_Toggle, key, 0, "", false)
+			toast_show("Could not update policy — background core reply did not finish", err = true)
+			return false
+		}
+		for &p in atlas_page.policies {
+			if p.id == key {
+				p.enabled = bval
+				p.mutating = false
+				break
+			}
+		}
+		atlas_load_mark_mutated(&atlas_page.pol_load)
+		toast_show(bval ? "Turned on runtime policy" : "Turned off runtime policy")
+		atlas_refresh_all()
+		return true
+	case .Rejection_Restore:
+		if !r.ok {
+			atlas_op_set_mutating(.Rejection_Restore, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Could not restore dismissed item", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Rejection_Restore, key, 0, "", false)
+			toast_show("Could not restore dismissed item — background core reply did not finish", err = true)
+			return false
+		}
+		for rej, i in atlas_page.rejections {
+			if rej.id == key {
+				ordered_remove(&atlas_page.rejections, i)
+				break
+			}
+		}
+		atlas_load_mark_mutated(&atlas_page.rej_load)
+		toast_show("Restored — Deckhand can suggest this pattern again")
+		atlas_refresh_all()
+		return true
+	case .Mod_Restart_Safe:
+		if !r.ok {
+			toast_show(r.error != "" ? r.error : "Restart without mods failed", err = true)
+			return false
+		}
+		if r.pending {
+			toast_show("Restart without mods did not finish", err = true)
+			return false
+		}
+		atlas_load_mark_mutated(&atlas_page.mods_load)
+		atlas_load_mark_mutated(&atlas_page.ov_load)
+		toast_show("Mods paused & hosts stopped")
+		atlas_refresh_all()
+		return true
+	case .Mod_Approve, .Mod_Disable, .Mod_Revert:
+		fallback := kind == .Mod_Approve ? "Could not approve mod" : (kind == .Mod_Disable ? "Could not disable mod" : "Could not revert mod")
+		if !r.ok {
+			atlas_op_set_mutating(kind, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : fallback, err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(kind, key, 0, "", false)
+			toast_show(fmt.tprintf("%s — background core reply did not finish", fallback), err = true)
+			return false
+		}
+		atlas_op_set_mutating(kind, key, 0, "", true)
+		atlas_load_mark_mutated(&atlas_page.mods_load)
+		atlas_refresh_all()
+		return true
+	case .Skill_Graduate:
+		if !r.ok {
+			atlas_op_set_mutating(.Skill_Graduate, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Graduate failed", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Skill_Graduate, key, 0, "", false)
+			toast_show("Graduate did not finish", err = true)
+			return false
+		}
+		atlas_op_set_mutating(.Skill_Graduate, key, 0, "", false)
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		toast_show(fmt.tprintf("Turned on skill %s", key))
+		atlas_refresh_all()
+		return true
+	case .Skill_Archive:
+		if !r.ok {
+			atlas_op_set_mutating(.Skill_Archive, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Archive failed", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Skill_Archive, key, 0, "", false)
+			toast_show("Archive did not finish", err = true)
+			return false
+		}
+		atlas_op_set_mutating(.Skill_Archive, key, 0, "", false)
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		toast_show(fmt.tprintf("Archived skill %s", key))
+		atlas_refresh_all()
+		return true
+	case .Skill_Trust_Assets:
+		if !r.ok {
+			atlas_op_set_mutating(.Skill_Trust_Assets, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Skill_Trust_Assets, key, 0, "", false)
+			toast_show("Could not sync skill files — background core reply did not finish", err = true)
+			return false
+		}
+		for &sk in atlas_page.skills {
+			if sk.name == key {
+				sk.assets_dirty = false
+				sk.assets_trusted = true
+				sk.mutating = false
+				break
+			}
+		}
+		atlas_load_mark_mutated(&atlas_page.skills_load)
+		toast_show(fmt.tprintf("Synced updated files for %s", key))
+		atlas_skills_refresh()
+		return true
+	case .Inst_Set_Mode:
+		if !r.ok {
+			atlas_op_set_mutating(.Inst_Set_Mode, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : "Could not update instruction mode", err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(.Inst_Set_Mode, key, 0, "", false)
+			toast_show("Could not update instruction mode — background core reply did not finish", err = true)
+			return false
+		}
+		for &h in atlas_page.instructions.harnesses {
+			if h.harness == key {
+				if atlas_page.inst_arena_init {
+					h.mode = strings.clone(arg1, virtual.arena_allocator(&atlas_page.inst_arena))
+				}
+				h.mutating = false
+				break
+			}
+		}
+		atlas_load_mark_mutated(&atlas_page.inst_load)
+		toast_show(fmt.tprintf("%s instructions → %s", key, arg1))
+		atlas_instructions_refresh()
+		return true
+	case .Rule_Approve, .Rule_Reject:
+		reject := kind == .Rule_Reject
+		fallback := reject ? "Reject failed" : "Approve failed"
+		if !r.ok {
+			atlas_op_set_mutating(kind, key, 0, "", false)
+			toast_show(r.error != "" ? r.error : fallback, err = true)
+			return false
+		}
+		if r.pending {
+			atlas_op_set_mutating(kind, key, 0, "", false)
+			toast_show(fmt.tprintf("%s — background core reply did not finish", fallback), err = true)
+			return false
+		}
+		for &p in atlas_page.rule_proposals {
+			if p.id == key {
+				p.status = reject ? "rejected" : "approved"
+				p.mutating = false
+				break
+			}
+		}
+		atlas_load_mark_mutated(&atlas_page.rules_load)
+		toast_show(reject ? fmt.tprintf("Dismissed rule %s", key) : fmt.tprintf("Turned on rule %s", key))
+		atlas_refresh_all()
+		return true
+	case .Rule_Prune:
+		if !r.ok {
+			toast_show(r.error != "" ? r.error : "Rule prune check failed", err = true)
+			return false
+		}
+		if r.pending {
+			toast_show("Rule prune check did not finish", err = true)
+			return false
+		}
+		toast_show("Checked 90-day rule pruning candidates")
+		atlas_refresh_all()
+		return true
+	}
+	return false
 }
 
 // Lazy active-tab refresh: always refreshes atlas_overview + ONLY the currently active tab's data,
@@ -1905,15 +2429,18 @@ atlas_overview_apply :: proc(r: core.Result) {
 		for item in wl_arr {
 			o, ook := item.(json.Object)
 			if !ook do continue
+			wid := atlas_json_str(o, "id", a)
 			cid := atlas_json_i64(o, "change_id")
+			ucid := cid > 0 ? u64(cid) : 0
 			append(&rows, Atlas_Weekly_Learned_Row{
-				id        = atlas_json_str(o, "id", a),
+				id        = wid,
 				text      = atlas_json_str(o, "text", a),
 				why       = atlas_json_str(o, "why", a),
 				kind      = atlas_json_str(o, "kind", a),
 				project   = atlas_json_str(o, "project", a),
 				ts        = atlas_json_i64(o, "ts"),
-				change_id = cid > 0 ? u64(cid) : 0,
+				change_id = ucid,
+				mutating  = (wid != "" && atlas_op_in_flight(.Weekly_Learned_Undo, wid)) || (ucid > 0 && atlas_op_in_flight(.Ledger_Undo, uval = ucid)),
 			})
 		}
 		ov.weekly_learned = rows[:]
@@ -2101,6 +2628,9 @@ atlas_proposals_apply :: proc(r: core.Result) {
 				row.live_check_summary = strings.clone(prev.live_check_summary, a)
 			}
 		}
+		if pid != "" && atlas_op_in_flight(.Proposal_Triage, pid) {
+			row.mutating = true
+		}
 		append(&atlas_page.proposals, row)
 	}
 
@@ -2181,8 +2711,9 @@ atlas_policies_apply :: proc(r: core.Result) {
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
+		pid := atlas_json_str(o, "id", a)
 		append(&atlas_page.policies, Atlas_Policy_Row {
-			id                       = atlas_json_str(o, "id", a),
+			id                       = pid,
 			kind                     = atlas_json_str(o, "kind", a),
 			rule                     = atlas_json_str(o, "rule", a),
 			enabled                  = atlas_json_bool(o, "enabled"),
@@ -2201,6 +2732,7 @@ atlas_policies_apply :: proc(r: core.Result) {
 			nudge_text               = atlas_json_str(o, "nudge_text", a),
 			created_ts               = atlas_json_i64(o, "created_ts"),
 			updated_ts               = atlas_json_i64(o, "updated_ts"),
+			mutating                 = pid != "" && atlas_op_in_flight(.Policy_Toggle, pid),
 		})
 	}
 	atlas_recompute_tab_scope_matches()
@@ -2249,14 +2781,16 @@ atlas_rejections_apply :: proc(r: core.Result) {
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
+		rid := atlas_json_str(o, "id", a)
 		append(&atlas_page.rejections, Atlas_Rejection_Row {
-			id             = atlas_json_str(o, "id", a),
+			id             = rid,
 			signature      = atlas_json_str(o, "signature", a),
 			target_surface = atlas_json_str(o, "target_surface", a),
 			scope_key      = atlas_json_str(o, "scope_key", a),
 			summary        = atlas_json_str(o, "summary", a),
 			reason         = atlas_json_str(o, "reason", a),
 			created_ts     = atlas_json_i64(o, "created_ts"),
+			mutating       = rid != "" && atlas_op_in_flight(.Rejection_Restore, rid),
 		})
 	}
 	app.redraw = true
@@ -2269,24 +2803,34 @@ atlas_proposal_set_broad_projects :: proc(idx: int, broad: bool) {
 	p.broad_projects = broad
 	if p.kind == "policy" && p.policy_kind != core.POLICY_KIND_COMMAND_GUARD {
 		sp := p.broad_projects ? "" : p.scope_projects
-		r := client_run(core.Policy_Check{
+		pid := strings.clone(p.id, context.temp_allocator)
+		atlas_op_cancel(.Policy_Check, pid)
+		_ = atlas_op_start(.Policy_Check, core.Policy_Check{
 			kind            = p.policy_kind,
 			threshold       = p.policy_threshold,
 			scope_projects  = sp,
 			scope_harnesses = p.scope_harnesses,
 			scope_models    = p.scope_models,
 			days            = 30,
-		})
-		if r.ok && r.data != "" {
-			v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
-			if jerr == nil {
-				if root, rok := v.(json.Object); rok && atlas_page.prop_arena_init {
-					p.live_check_summary = atlas_json_str(root, "summary_text", virtual.arena_allocator(&atlas_page.prop_arena))
-				}
-			}
-		}
+		}, key = pid, bval = broad)
 	}
 	app.redraw = true
+}
+
+@(private = "file")
+atlas_policy_check_apply :: proc(r: core.Result, prop_id: string, broad: bool) {
+	if !r.ok || r.pending || r.data == "" do return
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil do return
+	root, rok := v.(json.Object)
+	if !rok || !atlas_page.prop_arena_init do return
+	for &p in atlas_page.proposals {
+		if p.id == prop_id && p.broad_projects == broad {
+			p.live_check_summary = atlas_json_str(root, "summary_text", virtual.arena_allocator(&atlas_page.prop_arena))
+			app.redraw = true
+			break
+		}
+	}
 }
 
 atlas_proposal_toggle_scope :: proc(idx: int) {
@@ -2295,20 +2839,31 @@ atlas_proposal_toggle_scope :: proc(idx: int) {
 }
 
 atlas_policy_suggest_run :: proc() {
-	r := client_run(core.Policy_Suggest{days = 30})
+	if atlas_op_in_flight(.Policy_Suggest) do return
+	_ = atlas_op_start(.Policy_Suggest, core.Policy_Suggest{days = 30})
+}
+
+@(private = "file")
+atlas_policy_suggest_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not check past sessions", err = true)
 		return
 	}
+	if r.pending {
+		toast_show("Could not check past sessions — background core reply did not finish", err = true)
+		return
+	}
 	msg := "Checked past sessions for loops"
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
-	if jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			staged := atlas_json_int(root, "staged")
-			if staged > 0 {
-				msg = fmt.tprintf("Found %d recurring loop pattern(s) — added to Inbox", staged)
-			} else {
-				msg = "No new recurring loop patterns found in recent pi sessions"
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				staged := atlas_json_int(root, "staged")
+				if staged > 0 {
+					msg = fmt.tprintf("Found %d recurring loop pattern(s) — added to Inbox", staged)
+				} else {
+					msg = "No new recurring loop patterns found in recent pi sessions"
+				}
 			}
 		}
 	}
@@ -2864,6 +3419,7 @@ atlas_memory_browse_apply_page :: proc(r: core.Result, req: Atlas_Mem_Browse_Req
 				line_chars = atlas_json_int(o, "line_chars"),
 				preview    = atlas_json_str(o, "preview", a),
 				text       = atlas_json_str(o, "text", a),
+				mutating   = atlas_op_in_flight(.Memory_Curate, id_s),
 			})
 			added += 1
 		}
@@ -3150,10 +3706,19 @@ atlas_fmt_commas :: proc(n: int) -> string {
 @(private = "file")
 atlas_memory_curate :: proc(op: string, to := "") {
 	it, idx, ok := atlas_memory_selected_item_idx()
-	if !ok || it.mutating do return
+	if !ok || it.mutating || atlas_op_in_flight(.Memory_Curate, it.id) do return
 	atlas_mem_set_curate_err("")
-	r := client_run(core.Memory_Curate{op = op, id = it.id, version = it.version, to = to})
+	if idx >= 0 && idx < len(atlas_page.mem_items) && atlas_page.mem_items[idx].id == it.id {
+		atlas_page.mem_items[idx].mutating = true
+	}
+	id_t := strings.clone(it.id, context.temp_allocator)
+	_ = atlas_op_start(.Memory_Curate, core.Memory_Curate{op = op, id = id_t, version = it.version, to = to}, key = id_t, arg1 = op, arg2 = to)
+}
+
+@(private = "file")
+atlas_memory_curate_apply :: proc(r: core.Result, item_id, op, to: string) {
 	if !r.ok {
+		atlas_op_set_mutating(.Memory_Curate, item_id, 0, "", false)
 		msg := r.error != "" ? r.error : "Memory update failed"
 		if r.data != "" {
 			if v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 6); jerr == nil {
@@ -3172,14 +3737,20 @@ atlas_memory_curate :: proc(op: string, to := "") {
 		app.redraw = true
 		return
 	}
-	if idx >= 0 && idx < len(atlas_page.mem_items) && atlas_page.mem_items[idx].id == it.id {
-		atlas_page.mem_items[idx].mutating = true
+	if r.pending {
+		atlas_op_set_mutating(.Memory_Curate, item_id, 0, "", false)
+		msg := "Memory update did not finish"
+		atlas_mem_set_curate_err(msg)
+		toast_show(msg, err = true)
+		app.redraw = true
+		return
 	}
+	atlas_op_set_mutating(.Memory_Curate, item_id, 0, "", true)
 	atlas_load_mark_mutated(&atlas_page.mem_browse_load)
 	switch op {
-	case "lock":   toast_show("Memory entry locked")
-	case "unlock": toast_show("Memory entry unlocked")
-	case "forget": toast_show("Memory entry forgotten")
+	case "lock":    toast_show("Memory entry locked")
+	case "unlock":  toast_show("Memory entry unlocked")
+	case "forget":  toast_show("Memory entry forgotten")
 	case "archive": toast_show("Memory entry archived")
 	case "move":
 		dest_lbl := to == "user" ? "User profile" : (to == "memory" ? "Long-term memory" : "Recall")
@@ -3254,23 +3825,34 @@ atlas_ledger_apply :: proc(r: core.Result) {
 }
 
 atlas_ledger_check :: proc() {
-	r := client_run(core.Ledger_Check{})
+	if atlas_op_in_flight(.Ledger_Check) do return
+	_ = atlas_op_start(.Ledger_Check, core.Ledger_Check{})
+}
+
+@(private = "file")
+atlas_ledger_check_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Integrity check failed", err = true)
 		return
 	}
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			checked := atlas_json_int(root, "checked")
-			clean := atlas_json_int(root, "clean")
-			oob := max(0, checked - clean)
-			atlas_page.led_oob_count = oob
-			atlas_page.led_checked = true
-			if oob == 0 {
-				toast_show(fmt.tprintf("Integrity OK (%d checked)", checked))
-			} else {
-				toast_show(fmt.tprintf("%d out-of-band edit(s) found", oob), err = true)
+	if r.pending {
+		toast_show("Integrity check did not finish", err = true)
+		return
+	}
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				checked := atlas_json_int(root, "checked")
+				clean := atlas_json_int(root, "clean")
+				oob := max(0, checked - clean)
+				atlas_page.led_oob_count = oob
+				atlas_page.led_checked = true
+				if oob == 0 {
+					toast_show(fmt.tprintf("Integrity OK (%d checked)", checked))
+				} else {
+					toast_show(fmt.tprintf("%d out-of-band edit(s) found", oob), err = true)
+				}
 			}
 		}
 	}
@@ -3278,12 +3860,31 @@ atlas_ledger_check :: proc() {
 	atlas_overview_refresh()
 }
 
-atlas_ledger_undo :: proc(change_id: u64, refresh := true) -> bool {
-	r := client_run(core.Ledger_Undo{change_id = change_id})
+atlas_ledger_undo :: proc(change_id: u64, refresh := true, from_weekly := false) -> bool {
+	if change_id == 0 || atlas_op_in_flight(.Ledger_Undo, uval = change_id) do return false
+	if from_weekly {
+		atlas_op_set_mutating(.Ledger_Undo, "", change_id, "weekly", true)
+	}
+	return atlas_op_start(.Ledger_Undo, core.Ledger_Undo{change_id = change_id}, arg1 = from_weekly ? "weekly" : "", uval = change_id, bval = refresh)
+}
+
+@(private = "file")
+atlas_ledger_undo_apply :: proc(r: core.Result, change_id: u64, refresh: bool, from_weekly: bool) -> bool {
 	if !r.ok {
+		if from_weekly do atlas_op_set_mutating(.Ledger_Undo, "", change_id, "weekly", false)
 		toast_show(r.error != "" ? r.error : "Undo failed", err = true)
 		return false
 	}
+	if r.pending {
+		if from_weekly do atlas_op_set_mutating(.Ledger_Undo, "", change_id, "weekly", false)
+		toast_show("Undo did not finish", err = true)
+		return false
+	}
+	if from_weekly {
+		atlas_op_set_mutating(.Ledger_Undo, "", change_id, "weekly", true)
+		atlas_load_mark_mutated(&atlas_page.ov_load)
+	}
+	atlas_load_mark_mutated(&atlas_page.led_load)
 	toast_show(fmt.tprintf("Reverted change #%d", change_id))
 	if refresh do atlas_refresh_all()
 	return true
@@ -3331,8 +3932,9 @@ atlas_mods_apply :: proc(r: core.Result) {
 	for item in arr {
 		o, ook := item.(json.Object)
 		if !ook do continue
+		mid := atlas_json_str(o, "id", a)
 		row := Atlas_Mod_Row {
-			id           = atlas_json_str(o, "id", a),
+			id           = mid,
 			name         = atlas_json_str(o, "name", a),
 			version      = atlas_json_str(o, "version", a),
 			description  = atlas_json_str(o, "description", a),
@@ -3346,6 +3948,7 @@ atlas_mods_apply :: proc(r: core.Result) {
 			errors       = atlas_json_int(o, "errors"),
 			caps         = atlas_json_csv(o["caps"], a),
 			pending_caps = atlas_json_csv(o["pending_caps"], a),
+			mutating     = mid != "" && atlas_mod_op_in_flight(mid),
 		}
 		append(&atlas_page.mods, row)
 	}
@@ -3356,25 +3959,6 @@ atlas_instructions_refresh :: proc(force := false) {
 	if r, ready := atlas_load_start(&atlas_page.inst_load, core.Instructions_Get{}, force); ready {
 		atlas_instructions_apply(r)
 	}
-}
-
-@(private = "file")
-atlas_instructions_refresh_sync :: proc() -> bool {
-	atlas_page.inst_load.dirty = false
-	atlas_load_drop(&atlas_page.inst_load)
-	atlas_load_set_err(&atlas_page.inst_load, "")
-	r: core.Result
-	if client.attached && client.sock != nil {
-		if client_lost_refuse(note = false) {
-			atlas_load_set_err(&atlas_page.inst_load, LOST_NOTE)
-			return false
-		}
-		r, _ = client_call_wait(core.Instructions_Get{}, 2 * time.Second)
-	} else {
-		r = client_run(core.Instructions_Get{})
-	}
-	atlas_instructions_apply(r)
-	return atlas_page.inst_load.err == "" && atlas_page.instructions.loaded
 }
 
 @(private = "file")
@@ -3446,6 +4030,7 @@ atlas_instructions_apply :: proc(r: core.Result) {
 			if !ok {
 				inst.harnesses[hi].harness = hk
 				inst.harnesses[hi].mode = "inherit"
+				inst.harnesses[hi].mutating = atlas_op_in_flight(.Inst_Set_Mode, hk)
 				continue
 			}
 			inst.harnesses[hi] = Atlas_Harness_Inst{
@@ -3462,6 +4047,7 @@ atlas_instructions_apply :: proc(r: core.Result) {
 				hook_cap_warning  = atlas_json_bool(ho, "hook_cap_warning"),
 				duplicate_warning = atlas_json_bool(ho, "duplicate_warning"),
 				native_files      = parse_native_files(ho["native_files"], &inst.all_native_files, a),
+				mutating          = atlas_op_in_flight(.Inst_Set_Mode, hk),
 			}
 			if inst.harnesses[hi].mode == "" do inst.harnesses[hi].mode = "inherit"
 		}
@@ -4094,53 +4680,73 @@ atlas_adopt_restore_poll :: proc() -> bool {
 }
 
 atlas_inst_edit_target :: proc(target, existing_path, label: string, exists: bool) {
-	path := existing_path
-	now_exists := exists
-	if !now_exists || path == "" {
-		// Re-check disk via a fresh Instructions_Get AND os.exists(path) before creating
-		// a missing file so an externally-created file is never truncated to empty.
-		if !atlas_instructions_refresh_sync() {
-			toast_show(fmt.tprintf("Could not check %s — click Refresh and try again", label), err = true)
-			return
-		}
-		if target == "global" {
-			path = atlas_page.instructions.global_path
-			now_exists = atlas_page.instructions.global_exists
-		} else {
-			for h in atlas_page.instructions.harnesses {
-				if h.harness == target {
-					path = h.override_path
-					now_exists = h.override_exists
-					break
-				}
+	if exists && existing_path != "" {
+		atlas_open_file_path(existing_path, label)
+		return
+	}
+	if atlas_op_in_flight(.Inst_Edit_Refresh, target) || atlas_op_in_flight(.Inst_Edit_Create, target) do return
+	// Re-check disk via a fresh Instructions_Get AND os.exists(path) before creating
+	// a missing file so an externally-created file is never truncated to empty.
+	_ = atlas_op_start(.Inst_Edit_Refresh, core.Instructions_Get{}, key = target, arg1 = label)
+}
+
+@(private = "file")
+atlas_inst_edit_refresh_apply :: proc(r: core.Result, target, label: string) {
+	atlas_instructions_apply(r)
+	if atlas_page.inst_load.err != "" || !atlas_page.instructions.loaded {
+		toast_show(fmt.tprintf("Could not check %s — click Refresh and try again", label), err = true)
+		return
+	}
+	path := ""
+	now_exists := false
+	if target == "global" {
+		path = atlas_page.instructions.global_path
+		now_exists = atlas_page.instructions.global_exists
+	} else {
+		for h in atlas_page.instructions.harnesses {
+			if h.harness == target {
+				path = h.override_path
+				now_exists = h.override_exists
+				break
 			}
-		}
-		if path != "" && os.exists(path) {
-			now_exists = true
-		}
-		if !now_exists {
-			r := client_run(core.Instructions_Set{target = target, text = ""})
-			if !r.ok {
-				toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
-				return
-			}
-			if path == "" && r.data != "" {
-				path = core.json_path(r.data, "path")
-			}
-			if target == "global" {
-				atlas_page.instructions.global_exists = true
-			} else {
-				for &h in atlas_page.instructions.harnesses {
-					if h.harness == target {
-						h.override_exists = true
-						break
-					}
-				}
-			}
-			atlas_load_mark_mutated(&atlas_page.inst_load)
-			atlas_instructions_refresh()
 		}
 	}
+	if path != "" && os.exists(path) {
+		now_exists = true
+	}
+	if now_exists {
+		if path != "" do atlas_open_file_path(path, label)
+		return
+	}
+	_ = atlas_op_start(.Inst_Edit_Create, core.Instructions_Set{target = target, text = ""}, key = target, arg1 = label, arg2 = path)
+}
+
+@(private = "file")
+atlas_inst_edit_create_apply :: proc(r: core.Result, target, label, existing_path: string) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
+		return
+	}
+	if r.pending {
+		toast_show(fmt.tprintf("Could not create %s — background core reply did not finish", label), err = true)
+		return
+	}
+	path := existing_path
+	if path == "" && r.data != "" {
+		path = core.json_path(r.data, "path")
+	}
+	if target == "global" {
+		atlas_page.instructions.global_exists = true
+	} else {
+		for &h in atlas_page.instructions.harnesses {
+			if h.harness == target {
+				h.override_exists = true
+				break
+			}
+		}
+	}
+	atlas_load_mark_mutated(&atlas_page.inst_load)
+	atlas_instructions_refresh()
 	if path != "" {
 		atlas_open_file_path(path, label)
 	}
@@ -4322,8 +4928,9 @@ atlas_skills_apply :: proc(r: core.Result) {
 		for item in arr {
 			o, ook := item.(json.Object)
 			if !ook do continue
+			sname := atlas_json_str(o, "name", a)
 			row := Atlas_Skill_Row {
-				name                = atlas_json_str(o, "name", a),
+				name                = sname,
 				description         = atlas_json_str(o, "description", a),
 				status              = atlas_json_str(o, "status", a),
 				created_by          = atlas_json_str(o, "created_by", a),
@@ -4337,6 +4944,7 @@ atlas_skills_apply :: proc(r: core.Result) {
 				locked              = atlas_json_bool(o, "locked"),
 				pinned              = atlas_json_bool(o, "pinned"),
 				allow_atlas_patches = atlas_json_bool(o, "allow_atlas_patches"),
+				mutating            = sname != "" && atlas_skill_op_in_flight(sname),
 			}
 			if ast, astok := o["assets"].(json.Object); astok {
 				row.assets_file_count = atlas_json_int(ast, "file_count")
@@ -4438,8 +5046,9 @@ atlas_rules_apply :: proc(r: core.Result) {
 			sb := strings.builder_make(context.temp_allocator)
 			join_lines(o["add_lines"], "+ ", &sb)
 			join_lines(o["remove_lines"], "- ", &sb)
+			rpid := atlas_json_str(o, "id", a)
 			append(&atlas_page.rule_proposals, Atlas_Rule_Proposal_Row {
-				id               = atlas_json_str(o, "id", a),
+				id               = rpid,
 				status           = atlas_json_str(o, "status", a),
 				target_kind      = atlas_json_str(o, "target_kind", a),
 				target_file      = atlas_json_str(o, "target_file", a),
@@ -4451,6 +5060,7 @@ atlas_rules_apply :: proc(r: core.Result) {
 				safety_loosening = atlas_json_bool(o, "safety_loosening"),
 				line_delta       = atlas_json_int(o, "line_delta"),
 				created_ts       = atlas_json_i64(o, "created_ts"),
+				mutating         = rpid != "" && atlas_rule_op_in_flight(rpid),
 			})
 		}
 	}
@@ -4483,39 +5093,61 @@ atlas_rules_apply :: proc(r: core.Result) {
 }
 
 atlas_drift_lint_run :: proc() {
-	r := client_run(core.Rule_Drift_Lint{})
+	if atlas_op_in_flight(.Drift_Lint) do return
+	_ = atlas_op_start(.Drift_Lint, core.Rule_Drift_Lint{})
+}
+
+@(private = "file")
+atlas_drift_lint_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Drift lint failed", err = true)
 		return
 	}
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			scanned := atlas_json_int(root, "files_scanned")
-			warns := atlas_json_int(root, "warning_count")
-			msg := warns == 0 ? fmt.tprintf("Drift lint clean (%d files scanned)", scanned) : fmt.tprintf("Drift lint: %d warning(s) across %d files", warns, scanned)
-			if atlas_page.rules_arena_init {
-				atlas_page.drift_summary = strings.clone(msg, virtual.arena_allocator(&atlas_page.rules_arena))
+	if r.pending {
+		toast_show("Drift lint did not finish", err = true)
+		return
+	}
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				scanned := atlas_json_int(root, "files_scanned")
+				warns := atlas_json_int(root, "warning_count")
+				msg := warns == 0 ? fmt.tprintf("Drift lint clean (%d files scanned)", scanned) : fmt.tprintf("Drift lint: %d warning(s) across %d files", warns, scanned)
+				if atlas_page.rules_arena_init {
+					atlas_page.drift_summary = strings.clone(msg, virtual.arena_allocator(&atlas_page.rules_arena))
+				}
+				toast_show(msg, err = warns > 0)
 			}
-			toast_show(msg, err = warns > 0)
 		}
 	}
 	app.redraw = true
 }
 
 atlas_curator_run :: proc() {
-	r := client_run(core.Curator_Report{apply_archival = false})
+	if atlas_op_in_flight(.Curator_Run) do return
+	_ = atlas_op_start(.Curator_Run, core.Curator_Report{apply_archival = false})
+}
+
+@(private = "file")
+atlas_curator_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Curator report failed", err = true)
 		return
 	}
+	if r.pending {
+		toast_show("Curator report did not finish", err = true)
+		return
+	}
 	msg := "Curator report generated"
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			if ss, sok := root["skills_summary"].(json.Object); sok {
-				stale := atlas_json_int(ss, "stale_candidates")
-				msg = fmt.tprintf("Curator report ready (%d stale skill candidate(s))", stale)
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				if ss, sok := root["skills_summary"].(json.Object); sok {
+					stale := atlas_json_int(ss, "stale_candidates")
+					msg = fmt.tprintf("Curator report ready (%d stale skill candidate(s))", stale)
+				}
 			}
 		}
 	}
@@ -4525,25 +5157,74 @@ atlas_curator_run :: proc() {
 }
 
 atlas_review_run :: proc() {
-	r := client_run(core.Review_Run{})
+	if atlas_op_in_flight(.Review_Run) do return
+	_ = atlas_op_start(.Review_Run, core.Review_Run{})
+}
+
+@(private = "file")
+atlas_review_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Session review failed", err = true)
 		return
 	}
+	if r.pending {
+		toast_show("Session review did not finish", err = true)
+		return
+	}
 	msg := "Session review complete"
-	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
-	if jerr == nil {
-		if root, rok := v.(json.Object); rok {
-			if atlas_json_bool(root, "skipped") {
-				reason := atlas_json_str(root, "skip_reason", context.temp_allocator)
-				msg = reason != "" ? fmt.tprintf("Review skipped: %s", reason) : "Review skipped"
-			} else if atlas_json_bool(root, "launched") {
-				msg = atlas_json_int(root, "signal_count") == 0 ? "Session review queued" : "Session review launched"
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 10)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				if atlas_json_bool(root, "skipped") {
+					reason := atlas_json_str(root, "skip_reason", context.temp_allocator)
+					msg = reason != "" ? fmt.tprintf("Review skipped: %s", reason) : "Review skipped"
+				} else if atlas_json_bool(root, "launched") {
+					msg = atlas_json_int(root, "signal_count") == 0 ? "Session review queued" : "Session review launched"
+				}
 			}
 		}
 	}
 	toast_show(msg)
 	atlas_refresh_all()
+	app.redraw = true
+}
+
+atlas_synthesis_run :: proc() {
+	if atlas_page.overview.synthesis_active || atlas_op_in_flight(.Synthesis_Run) do return
+	_ = atlas_op_start(.Synthesis_Run, core.Synthesis_Run{})
+}
+
+@(private = "file")
+atlas_synthesis_apply :: proc(r: core.Result) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Could not check patterns", err = true)
+		return
+	}
+	if r.pending {
+		toast_show("Could not check patterns — background core reply did not finish", err = true)
+		return
+	}
+	msg := "Checked recurring session patterns"
+	if r.data != "" {
+		v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+		if jerr == nil {
+			if root, rok := v.(json.Object); rok {
+				if atlas_json_bool(root, "launched") {
+					atlas_page.overview.synthesis_active = true
+					atlas_load_mark_mutated(&atlas_page.ov_load)
+					msg = "Checking recurring session patterns in the background"
+				} else if atlas_json_bool(root, "busy") {
+					msg = "A session review or pattern check is already running"
+				} else if _, has_elig := root["eligible_count"]; has_elig && atlas_json_int(root, "eligible_count") == 0 {
+					msg = "No new recurring pattern clusters ready yet"
+				}
+			}
+		}
+	}
+	toast_show(msg)
+	atlas_overview_refresh()
+	atlas_proposals_refresh()
 	app.redraw = true
 }
 
@@ -5023,8 +5704,8 @@ atlas_header_layout :: proc(avail_w: f32) {
 atlas_tabs_bar_layout :: proc(avail_w: f32) {
 	th := theme()
 	pending := atlas_pending_count()
-	total_tabs := len(Atlas_Tab) + len(atlas_page.file_tabs)
-	per_tab := max(f32(42), (avail_w - px(2 * SP_3 + f32(max(0, total_tabs - 1)) * SP_1)) / f32(max(1, total_tabs)))
+	sec_count := len(Atlas_Tab)
+	per_tab := max(f32(42), (avail_w - px(2 * SP_3 + f32(max(0, sec_count - 1)) * SP_1)) / f32(max(1, sec_count)))
 
 	if clay.UI(clay.ID("atlas_tabs"))({
 		clip = {horizontal = true},
@@ -5063,13 +5744,23 @@ atlas_tabs_bar_layout :: proc(avail_w: f32) {
 				}
 			}
 		}
+	}
 
-		// Open in-Atlas file tabs (closable, never leaves Atlas)
-		if len(atlas_page.file_tabs) > 0 {
-			if clay.UI()({
-				layout = {sizing = {clay.SizingFixed(px(1)), clay.SizingFixed(px(16))}},
-				backgroundColor = cc(th.border),
-			}) {}
+	// Compact secondary strip for open in-Atlas file tabs (closable, never leaves Atlas)
+	if len(atlas_page.file_tabs) > 0 {
+		fn := len(atlas_page.file_tabs)
+		per_file := max(f32(64), (avail_w - px(2 * SP_3 + f32(max(0, fn - 1)) * SP_1)) / f32(max(1, fn)))
+		if clay.UI(clay.ID("atlas_file_tabs"))({
+			clip = {horizontal = true},
+			layout = {
+				sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))},
+				padding = {pu(SP_3), pu(SP_3), pu(3), pu(3)},
+				childGap = pu(SP_1),
+				childAlignment = {y = .Center},
+			},
+			backgroundColor = cc(mix(th.bg_panel, th.bg_app, 0.35)),
+			border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+		}) {
 			for ft, i in atlas_page.file_tabs {
 				on := atlas_page.active_file == i
 				hov := atlas_hovered({what = .File_Tab, idx = i})
@@ -5083,7 +5774,7 @@ atlas_tabs_bar_layout :: proc(avail_w: f32) {
 					backgroundColor = bg,
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				}) {
-					clay.TextDynamic(clip(lbl, max(f32(36), per_tab - px(18)), FONT_UI_SMALL), txt(fg, on ? WEIGHT_BOLD : FONT_UI_SMALL))
+					clay.TextDynamic(clip(lbl, max(f32(42), per_file - px(22)), FONT_UI_SMALL), txt(fg, on ? WEIGHT_BOLD : FONT_UI_SMALL))
 					if clay.UI(clay.ID("atlas_ftab_x", u32(i)))({
 						layout = {sizing = {clay.SizingFixed(px(16)), clay.SizingFixed(px(16))}, childAlignment = {x = .Center, y = .Center}},
 						backgroundColor = chov ? cc(mix(th.bg_elevated, th.text, TINT_BUTTON_HOVER)) : clay.Color{},
@@ -5564,8 +6255,8 @@ atlas_tab_inbox :: proc(w: f32) {
 		}
 		spacer()
 		if state.settings.atlas_learns {
-			atlas_pill_btn(clay.ID("atlas_inb_synth"), ov.synthesis_active ? "Checking patterns…" : "Check patterns", {what = .Synthesis_Run})
-			atlas_pill_btn(clay.ID("atlas_inb_review"), "Review now", {what = .Review_Run})
+			atlas_pill_btn(clay.ID("atlas_inb_synth"), (ov.synthesis_active || atlas_op_in_flight(.Synthesis_Run)) ? "Checking patterns…" : "Check patterns", {what = .Synthesis_Run})
+			atlas_pill_btn(clay.ID("atlas_inb_review"), atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review now", {what = .Review_Run})
 		}
 		atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
 	}
@@ -6225,7 +6916,7 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			if is_draft {
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i)), "Turn on", {what = .Skill_Graduate, idx = i}, active = true)
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_grad", ns), u32(i)), sk.mutating ? "Updating…" : "Turn on", {what = .Skill_Graduate, idx = i}, active = !sk.mutating)
 			}
 			if ns == "sr" && sk.assets_has_assets && is_dirty {
 				atlas_pill_btn(clay.ID("atlas_sr_sk_trust", u32(i)), sk.mutating ? "Updating…" : "Sync updated files", {what = .Skill_Trust_Assets, idx = i}, active = !sk.mutating, warn = !sk.mutating)
@@ -6234,7 +6925,7 @@ atlas_skill_card :: proc(sk: Atlas_Skill_Row, i: int, w: f32, ns: string, focuse
 				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_open", ns), u32(i)), "Edit SKILL.md", {what = .Skill_Open, idx = i})
 			}
 			if !is_archived && !sk.locked {
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i)), "Archive", {what = .Skill_Archive, idx = i})
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_sk_arch", ns), u32(i)), sk.mutating ? "Updating…" : "Archive", {what = .Skill_Archive, idx = i})
 			}
 		}
 	}
@@ -6591,8 +7282,8 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
-		atlas_pill_btn(clay.ID("atlas_rule_lint"), "Run Drift Lint", {what = .Rule_Drift_Lint})
-		atlas_pill_btn(clay.ID("atlas_rule_prune"), "Check Pruning", {what = .Rule_Prune})
+		atlas_pill_btn(clay.ID("atlas_rule_lint"), atlas_op_in_flight(.Drift_Lint) ? "Linting…" : "Run Drift Lint", {what = .Rule_Drift_Lint})
+		atlas_pill_btn(clay.ID("atlas_rule_prune"), atlas_op_in_flight(.Rule_Prune) ? "Checking…" : "Check Pruning", {what = .Rule_Prune})
 	}
 	if atlas_page.rules_load.err != "" {
 		clay.TextDynamic(clip(fmt.tprintf("Could not load tracked rules: %s — click Refresh to retry.", atlas_page.rules_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
@@ -6804,7 +7495,7 @@ atlas_tab_skills_rules :: proc(w: f32) {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
-		atlas_pill_btn(clay.ID("atlas_sr_suggest"), "Check past sessions for loops", {what = .Policy_Suggest})
+		atlas_pill_btn(clay.ID("atlas_sr_suggest"), atlas_op_in_flight(.Policy_Suggest) ? "Checking…" : "Check past sessions for loops", {what = .Policy_Suggest})
 	}
 	if atlas_page.pol_load.err != "" {
 		clay.TextDynamic(clip(fmt.tprintf("Could not load policies: %s — click Refresh to retry.", atlas_page.pol_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
@@ -6898,7 +7589,7 @@ atlas_tab_mods :: proc(w: f32) {
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_mod_reload_all"), "Reload all", {what = .Mod_Reload_All})
 		atlas_pill_btn(clay.ID("atlas_mod_refresh"), "Refresh", {what = .Ledger_Refresh})
-		atlas_pill_btn(clay.ID("atlas_mod_safe"), "Restart without mods", {what = .Mod_Restart_Safe}, warn = true)
+		atlas_pill_btn(clay.ID("atlas_mod_safe"), atlas_op_in_flight(.Mod_Restart_Safe) ? "Stopping…" : "Restart without mods", {what = .Mod_Restart_Safe}, warn = true)
 	}
 	if atlas_page.ov_load.err != "" {
 		clay.TextDynamic(clip(fmt.tprintf("Could not load Atlas overview: %s — click Refresh to retry.", atlas_page.ov_load.err), w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
@@ -7114,8 +7805,8 @@ atlas_tab_history_safety :: proc(w: f32) {
 			atlas_pill_btn(clay.ID("atlas_card_pl"), lp ? "Resume Learning" : "Pause Learning", {what = .Pause_Learning}, active = lp, warn = lp)
 			atlas_pill_btn(clay.ID("atlas_card_pm"), mp ? "Resume Mods" : "Pause Mods", {what = .Pause_Mods}, active = mp, warn = mp)
 			spacer()
-			atlas_pill_btn(clay.ID("atlas_hs_review"), "Review last session now", {what = .Review_Run})
-			atlas_pill_btn(clay.ID("atlas_hs_curator_run"), "Run Curator report", {what = .Curator_Run})
+			atlas_pill_btn(clay.ID("atlas_hs_review"), atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review last session now", {what = .Review_Run})
+			atlas_pill_btn(clay.ID("atlas_hs_curator_run"), atlas_op_in_flight(.Curator_Run) ? "Running…" : "Run Curator report", {what = .Curator_Run})
 			if ov.curator_report_md != "" {
 				atlas_pill_btn(clay.ID("atlas_hs_curator_open"), "Open latest report", {what = .Curator_Report_Open})
 			}
@@ -7266,7 +7957,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
 		}
 		spacer()
-		atlas_pill_btn(clay.ID("atlas_led_check"), "Check Integrity", {what = .Ledger_Check})
+		atlas_pill_btn(clay.ID("atlas_led_check"), atlas_op_in_flight(.Ledger_Check) ? "Checking…" : "Check Integrity", {what = .Ledger_Check})
 		atlas_pill_btn(clay.ID("atlas_led_refresh"), "Refresh", {what = .Ledger_Refresh})
 	}
 
@@ -7300,7 +7991,8 @@ atlas_tab_history_safety :: proc(w: f32) {
 				spacer()
 				clay.TextDynamic(atlas_rel_ts(ch.ts), txt(th.text_muted, FONT_UI_SMALL))
 				if ch.undoable {
-					atlas_pill_btn(clay.ID("atlas_undo", u32(i)), "Undo", {what = .Ledger_Undo, uval = ch.change_id}, active = true)
+					undoing := atlas_op_in_flight(.Ledger_Undo, uval = ch.change_id)
+					atlas_pill_btn(clay.ID("atlas_undo", u32(i)), undoing ? "Undoing…" : "Undo", {what = .Ledger_Undo, uval = ch.change_id}, active = !undoing)
 				}
 			}
 			meta := fmt.tprintf("#%d · %s · %s", ch.change_id, ch.action, ch.who)
@@ -7321,10 +8013,12 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	if len(atlas_page.proposals) == 0 do return false
 	idx := clamp(atlas_page.inbox_selected, 0, len(atlas_page.proposals) - 1)
 	p := atlas_page.proposals[idx]
-	if p.mutating {
+	if p.mutating || atlas_op_in_flight(.Proposal_Triage, p.id) {
 		toast_show("Already updating this item…")
 		return true
 	}
+	pid := strings.clone(p.id, context.temp_allocator)
+	label := strings.clone(p.summary != "" ? p.summary : p.id, context.temp_allocator)
 	switch verb {
 	case "approve":
 		if p.kind == "skill" && p.skill_op != "" {
@@ -7344,64 +8038,66 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 		if p.kind == "skill" && p.skill_op != "" {
 			bhash = p.current_body_hash != "" ? p.current_body_hash : p.skill_base_hash
 		}
-		r := client_run(core.Proposal_Approve{
-			id              = p.id,
+		atlas_page.proposals[idx].mutating = true
+		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Approve{
+			id              = pid,
 			scope_projects  = sp,
 			scope_harnesses = sh,
 			target          = tgt,
 			base_hash       = bhash,
-		})
-		if r.ok {
-			toast_show(fmt.tprintf("Turned on: %s (undo anytime in History & Safety)", p.summary != "" ? p.summary : p.id))
-			if !r.pending {
-				ordered_remove(&atlas_page.proposals, idx)
-				atlas_inbox_set_expanded(-1)
-				atlas_inbox_set_selected(idx)
-			} else {
-				atlas_page.proposals[idx].mutating = true
-			}
-			atlas_load_mark_mutated(&atlas_page.prop_load)
-		} else {
-			toast_show(r.error != "" ? r.error : "Could not turn on suggestion", err = true)
-		}
-		atlas_refresh_all()
+		}, key = pid, arg1 = "approve", arg2 = label)
 		return true
 	case "dismiss_once":
-		r := client_run(core.Proposal_Dismiss{id = p.id, remember = false})
-		if r.ok {
-			toast_show("Dismissed from Inbox")
-			if !r.pending {
-				ordered_remove(&atlas_page.proposals, idx)
-				atlas_inbox_set_expanded(-1)
-				atlas_inbox_set_selected(idx)
-			} else {
-				atlas_page.proposals[idx].mutating = true
-			}
-			atlas_load_mark_mutated(&atlas_page.prop_load)
-		} else {
-			toast_show(r.error != "" ? r.error : "Could not dismiss suggestion", err = true)
-		}
-		atlas_refresh_all()
+		atlas_page.proposals[idx].mutating = true
+		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = false}, key = pid, arg1 = "dismiss_once", arg2 = label)
 		return true
 	case "dismiss":
-		r := client_run(core.Proposal_Dismiss{id = p.id, remember = true})
-		if r.ok {
-			toast_show("Hidden — you can restore it in History & Safety → Dismissed")
-			if !r.pending {
-				ordered_remove(&atlas_page.proposals, idx)
-				atlas_inbox_set_expanded(-1)
-				atlas_inbox_set_selected(idx)
-			} else {
-				atlas_page.proposals[idx].mutating = true
-			}
-			atlas_load_mark_mutated(&atlas_page.prop_load)
-		} else {
-			toast_show(r.error != "" ? r.error : "Could not dismiss suggestion", err = true)
-		}
-		atlas_refresh_all()
+		atlas_page.proposals[idx].mutating = true
+		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = true}, key = pid, arg1 = "dismiss", arg2 = label)
 		return true
 	}
 	return false
+}
+
+@(private = "file")
+atlas_proposal_triage_apply :: proc(r: core.Result, prop_id, verb, label: string) -> bool {
+	cur_idx := -1
+	for row, i in atlas_page.proposals {
+		if row.id == prop_id {
+			cur_idx = i
+			break
+		}
+	}
+	err_fb := verb == "approve" ? "Could not turn on suggestion" : "Could not dismiss suggestion"
+	if !r.ok {
+		if cur_idx >= 0 do atlas_page.proposals[cur_idx].mutating = false
+		toast_show(r.error != "" ? r.error : err_fb, err = true)
+		app.redraw = true
+		return false
+	}
+	if r.pending {
+		if cur_idx >= 0 do atlas_page.proposals[cur_idx].mutating = false
+		toast_show(fmt.tprintf("%s — background core reply did not finish", err_fb), err = true)
+		app.redraw = true
+		return false
+	}
+	switch verb {
+	case "approve":
+		toast_show(fmt.tprintf("Turned on: %s (undo anytime in History & Safety)", label != "" ? label : prop_id))
+	case "dismiss_once":
+		toast_show("Dismissed from Inbox")
+	case "dismiss":
+		toast_show("Hidden — you can restore it in History & Safety → Dismissed")
+	}
+	if cur_idx >= 0 {
+		ordered_remove(&atlas_page.proposals, cur_idx)
+		atlas_inbox_set_expanded(-1)
+		atlas_inbox_set_selected(cur_idx)
+	}
+	atlas_load_mark_mutated(&atlas_page.prop_load)
+	atlas_refresh_all()
+	app.redraw = true
+	return true
 }
 
 // ---- hit testing, click, tips, events ----
@@ -7445,7 +8141,7 @@ atlas_page_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("atlas_inb_res_learn")) do return Hit_Atlas{what = .Resume_Learning}
 		if clay.PointerOver(clay.ID("atlas_inb_res_mods")) do return Hit_Atlas{what = .Resume_Mods}
 		if clay.PointerOver(clay.ID("atlas_inb_enable")) do return Hit_Atlas{what = .Atlas_Learns}
-		if !atlas_page.overview.synthesis_active && clay.PointerOver(clay.ID("atlas_inb_synth")) do return Hit_Atlas{what = .Synthesis_Run}
+		if !atlas_page.overview.synthesis_active && !atlas_op_in_flight(.Synthesis_Run) && clay.PointerOver(clay.ID("atlas_inb_synth")) do return Hit_Atlas{what = .Synthesis_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_review")) do return Hit_Atlas{what = .Review_Run}
 		if clay.PointerOver(clay.ID("atlas_inb_more")) do return Hit_Atlas{what = .Inbox_Show_More}
 		vis_props := min(len(atlas_page.proposals), max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit))
@@ -7684,17 +8380,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Term:
 		if state.focus_widget != "agent_input" do ui_do(core.Set_Focus{"agent_input"})
 	case .Tab:
-		atlas_page.active_file = -1
-		atlas_page.tab = Atlas_Tab(h.idx)
-		if editor_bar_focused() do ui_do(core.Set_Focus{""})
-		if atlas_page.tab != .Memory && atlas_page.tab != .Skills_Rules do atlas_clear_atlas_focus()
-		if atlas_page.tab != .Chat {
-			if state.focus_widget == "agent_input" do ui_do(core.Set_Focus{""})
-		}
-		if atlas_page.tab == .Inbox {
-			atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
-		}
-		atlas_refresh_tab(atlas_page.tab)
+		atlas_select_tab(Atlas_Tab(h.idx))
 	case .File_Tab:
 		if h.idx >= 0 && h.idx < len(atlas_page.file_tabs) {
 			if atlas_page.active_file < 0 do atlas_page.prev_tab = atlas_page.tab
@@ -7849,25 +8535,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Review_Run:
 		atlas_review_run()
 	case .Synthesis_Run:
-		if atlas_page.overview.synthesis_active do return
-		r := client_run(core.Synthesis_Run{})
-		if !r.ok {
-			toast_show(r.error != "" ? r.error : "Could not check patterns", err = true)
-		} else {
-			if strings.contains(r.data, `"launched":true`) {
-				atlas_page.overview.synthesis_active = true
-				atlas_load_mark_mutated(&atlas_page.ov_load)
-				toast_show("Checking recurring session patterns in the background")
-			} else if strings.contains(r.data, `"busy":true`) {
-				toast_show("A session review or pattern check is already running")
-			} else if strings.contains(r.data, `"eligible_count":0`) {
-				toast_show("No new recurring pattern clusters ready yet")
-			} else {
-				toast_show("Checked recurring session patterns")
-			}
-			atlas_overview_refresh()
-			atlas_proposals_refresh()
-		}
+		atlas_synthesis_run()
 	case .Review_Model:
 		pos := app.pointer
 		if d := clay.GetElementData(clay.ID("atlas_review_model")); d.found {
@@ -7938,39 +8606,33 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			wl := atlas_page.overview.weekly_learned[h.idx]
 			if wl.mutating do break
 			if wl.id != "" {
-				r := client_run(core.Memory_Write{
+				if atlas_op_in_flight(.Weekly_Learned_Undo, wl.id) do break
+				wid := strings.clone(wl.id, context.temp_allocator)
+				atlas_page.overview.weekly_learned[h.idx].mutating = true
+				_ = atlas_op_start(.Weekly_Learned_Undo, core.Memory_Write{
 					op      = "archive",
 					target  = "recall",
 					kind    = wl.kind != "" ? wl.kind : "lesson",
-					id      = wl.id,
+					id      = wid,
 					version = 1,
 					why     = "Reverted from Learned this week",
-				})
-				if !r.ok {
-					toast_show(r.error != "" ? r.error : "Undo failed", err = true)
-				} else {
-					atlas_page.overview.weekly_learned[h.idx].mutating = true
-					atlas_load_mark_mutated(&atlas_page.ov_load)
-					toast_show("Reverted learned note")
-					atlas_refresh_all()
-				}
+				}, key = wid)
 			} else if wl.change_id > 0 {
-				if atlas_ledger_undo(wl.change_id, refresh = false) {
-					atlas_page.overview.weekly_learned[h.idx].mutating = true
-					atlas_load_mark_mutated(&atlas_page.ov_load)
-					atlas_refresh_all()
-				}
+				_ = atlas_ledger_undo(wl.change_id, refresh = true, from_weekly = true)
 			}
 		}
 	case .Policy_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.policies) {
 			p := atlas_page.policies[h.idx]
-			if p.mutating do break
-			r := client_run(core.Policy_Set{
-				id                       = p.id,
+			if p.mutating || atlas_op_in_flight(.Policy_Toggle, p.id) do break
+			pid := strings.clone(p.id, context.temp_allocator)
+			next_en := !p.enabled
+			atlas_page.policies[h.idx].mutating = true
+			_ = atlas_op_start(.Policy_Toggle, core.Policy_Set{
+				id                       = pid,
 				kind                     = p.kind,
 				rule                     = p.rule,
-				enabled                  = !p.enabled,
+				enabled                  = next_en,
 				threshold                = p.threshold,
 				max_triggers_per_session = p.max_triggers_per_session,
 				scope_projects           = p.scope_projects,
@@ -7978,92 +8640,48 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 				scope_models             = p.scope_models,
 				shadow_mode              = p.shadow_mode,
 				why                      = p.why,
-			})
-			if r.ok {
-				if !r.pending {
-					atlas_page.policies[h.idx].enabled = !p.enabled
-				} else {
-					atlas_page.policies[h.idx].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.pol_load)
-				toast_show(p.enabled ? "Turned off runtime policy" : "Turned on runtime policy")
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not update policy", err = true)
-			}
-			atlas_refresh_all()
+			}, key = pid, bval = next_en)
 		}
 	case .Policy_Undo:
-		atlas_ledger_undo(h.uval)
+		_ = atlas_ledger_undo(h.uval)
 	case .Rejection_Restore:
 		if h.idx >= 0 && h.idx < len(atlas_page.rejections) {
 			rej := atlas_page.rejections[h.idx]
-			if rej.mutating do break
-			r := client_run(core.Rejection_Restore{id = rej.id})
-			if r.ok {
-				if !r.pending {
-					ordered_remove(&atlas_page.rejections, h.idx)
-				} else {
-					atlas_page.rejections[h.idx].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.rej_load)
-				toast_show("Restored — Deckhand can suggest this pattern again")
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not restore dismissed item", err = true)
-			}
-			atlas_refresh_all()
+			if rej.mutating || atlas_op_in_flight(.Rejection_Restore, rej.id) do break
+			rid := strings.clone(rej.id, context.temp_allocator)
+			atlas_page.rejections[h.idx].mutating = true
+			_ = atlas_op_start(.Rejection_Restore, core.Rejection_Restore{id = rid}, key = rid)
 		}
 	case .Mod_Reload_All:
 		ui_do(core.Mod_Reload{})
 		atlas_mods_refresh()
 		atlas_overview_refresh()
 	case .Mod_Restart_Safe:
-		r := client_run(core.Restart_Without_Mods{})
-		if r.ok {
-			atlas_load_mark_mutated(&atlas_page.mods_load)
-			atlas_load_mark_mutated(&atlas_page.ov_load)
-			toast_show("Mods paused & hosts stopped")
-		} else {
-			toast_show(r.error != "" ? r.error : "Restart without mods failed", err = true)
-		}
-		atlas_refresh_all()
+		if atlas_op_in_flight(.Mod_Restart_Safe) do break
+		_ = atlas_op_start(.Mod_Restart_Safe, core.Restart_Without_Mods{})
 	case .Mod_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if m.mutating do break
-			r := client_run(core.Mod_Approve{id = m.id, hash = m.hash})
-			if r.ok {
-				atlas_page.mods[h.idx].mutating = true
-				atlas_load_mark_mutated(&atlas_page.mods_load)
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not approve mod", err = true)
-			}
+			if m.mutating || atlas_mod_op_in_flight(m.id) do break
+			mid := strings.clone(m.id, context.temp_allocator)
+			atlas_page.mods[h.idx].mutating = true
+			_ = atlas_op_start(.Mod_Approve, core.Mod_Approve{id = mid, hash = m.hash}, key = mid)
 		}
 	case .Mod_Disable:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if m.mutating do break
-			r := client_run(core.Mod_Disable{id = m.id})
-			if r.ok {
-				atlas_page.mods[h.idx].mutating = true
-				atlas_load_mark_mutated(&atlas_page.mods_load)
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not disable mod", err = true)
-			}
+			if m.mutating || atlas_mod_op_in_flight(m.id) do break
+			mid := strings.clone(m.id, context.temp_allocator)
+			atlas_page.mods[h.idx].mutating = true
+			_ = atlas_op_start(.Mod_Disable, core.Mod_Disable{id = mid}, key = mid)
 		}
 	case .Mod_Revert:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if m.mutating do break
-			r := client_run(core.Mod_Revert{id = m.id})
-			if r.ok {
-				atlas_page.mods[h.idx].mutating = true
-				atlas_load_mark_mutated(&atlas_page.mods_load)
-				atlas_refresh_all()
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not revert mod", err = true)
-			}
+			if m.mutating || atlas_mod_op_in_flight(m.id) do break
+			mid := strings.clone(m.id, context.temp_allocator)
+			atlas_page.mods[h.idx].mutating = true
+			_ = atlas_op_start(.Mod_Revert, core.Mod_Revert{id = mid}, key = mid)
 		}
 	case .Mod_Reload:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
@@ -8079,10 +8697,10 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Skill_Graduate:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			r := client_run(core.Skill_Graduate{name = sk.name, expected_version = sk.version})
-			if r.ok do toast_show(fmt.tprintf("Turned on skill %s", sk.name))
-			else do toast_show(r.error != "" ? r.error : "Graduate failed", err = true)
-			atlas_refresh_all()
+			if sk.mutating || atlas_skill_op_in_flight(sk.name) do break
+			sname := strings.clone(sk.name, context.temp_allocator)
+			atlas_page.skills[h.idx].mutating = true
+			_ = atlas_op_start(.Skill_Graduate, core.Skill_Graduate{name = sname, expected_version = sk.version}, key = sname)
 		}
 	case .Skill_Open:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
@@ -8099,10 +8717,10 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Skill_Archive:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			r := client_run(core.Skill_Write{op = "archive", name = sk.name, expected_version = sk.version})
-			if r.ok do toast_show(fmt.tprintf("Archived skill %s", sk.name))
-			else do toast_show(r.error != "" ? r.error : "Archive failed", err = true)
-			atlas_refresh_all()
+			if sk.mutating || atlas_skill_op_in_flight(sk.name) do break
+			sname := strings.clone(sk.name, context.temp_allocator)
+			atlas_page.skills[h.idx].mutating = true
+			_ = atlas_op_start(.Skill_Archive, core.Skill_Write{op = "archive", name = sname, expected_version = sk.version}, key = sname)
 		}
 	case .Skill_Filter:
 		if h.idx >= 0 && h.idx <= int(Atlas_Skill_Filter.Shadowed) {
@@ -8120,21 +8738,10 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Skill_Trust_Assets:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			if sk.mutating || !sk.assets_dirty do break
-			r := client_run(core.Skill_Trust_Assets{name = sk.name})
-			if r.ok {
-				if !r.pending {
-					atlas_page.skills[h.idx].assets_dirty = false
-					atlas_page.skills[h.idx].assets_trusted = true
-				} else {
-					atlas_page.skills[h.idx].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.skills_load)
-				toast_show(fmt.tprintf("Synced updated files for %s", sk.name))
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
-			}
-			atlas_skills_refresh()
+			if sk.mutating || !sk.assets_dirty || atlas_skill_op_in_flight(sk.name) do break
+			sname := strings.clone(sk.name, context.temp_allocator)
+			atlas_page.skills[h.idx].mutating = true
+			_ = atlas_op_start(.Skill_Trust_Assets, core.Skill_Trust_Assets{name = sname}, key = sname)
 		}
 	case .Native_Skill_Open:
 		if h.idx >= 0 && h.idx < len(atlas_page.native_skills) {
@@ -8199,23 +8806,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		hi := h.idx / 4
 		mi := h.idx % 4
 		if hi >= 0 && hi < ATLAS_HARNESS_COUNT && mi >= 0 && mi < 3 {
-			if atlas_page.instructions.harnesses[hi].mutating do break
 			targets := [ATLAS_HARNESS_COUNT]string{"pi", "claude", "codex", "agy", "copilot"}
 			modes := [3]string{"inherit", "append", "replace"}
+			if atlas_page.instructions.harnesses[hi].mutating || atlas_op_in_flight(.Inst_Set_Mode, targets[hi]) do break
 			if atlas_page.instructions.harnesses[hi].mode == modes[mi] do break
-			r := client_run(core.Instructions_Set{target = targets[hi], mode = modes[mi]})
-			if r.ok {
-				if !r.pending {
-					atlas_page.instructions.harnesses[hi].mode = modes[mi]
-				} else {
-					atlas_page.instructions.harnesses[hi].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.inst_load)
-				toast_show(fmt.tprintf("%s instructions → %s", targets[hi], modes[mi]))
-			} else {
-				toast_show(r.error != "" ? r.error : "Could not update instruction mode", err = true)
-			}
-			atlas_instructions_refresh()
+			atlas_page.instructions.harnesses[hi].mutating = true
+			_ = atlas_op_start(.Inst_Set_Mode, core.Instructions_Set{target = targets[hi], mode = modes[mi]}, key = targets[hi], arg1 = modes[mi])
 		}
 	case .Inst_Preview_Toggle:
 		atlas_page.inst_preview_open = !atlas_page.inst_preview_open
@@ -8283,46 +8879,24 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Rule_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
 			p := atlas_page.rule_proposals[h.idx]
-			if p.mutating || p.status != "pending" do break
-			r := client_run(core.Rule_Approve{proposal_id = p.id, reject = false})
-			if r.ok {
-				if !r.pending {
-					atlas_page.rule_proposals[h.idx].status = "approved"
-				} else {
-					atlas_page.rule_proposals[h.idx].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.rules_load)
-				toast_show(fmt.tprintf("Turned on rule %s", p.id))
-			} else {
-				toast_show(r.error != "" ? r.error : "Approve failed", err = true)
-			}
-			atlas_refresh_all()
+			if p.mutating || p.status != "pending" || atlas_rule_op_in_flight(p.id) do break
+			pid := strings.clone(p.id, context.temp_allocator)
+			atlas_page.rule_proposals[h.idx].mutating = true
+			_ = atlas_op_start(.Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = false}, key = pid)
 		}
 	case .Rule_Reject:
 		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
 			p := atlas_page.rule_proposals[h.idx]
-			if p.mutating || p.status != "pending" do break
-			r := client_run(core.Rule_Approve{proposal_id = p.id, reject = true})
-			if r.ok {
-				if !r.pending {
-					atlas_page.rule_proposals[h.idx].status = "rejected"
-				} else {
-					atlas_page.rule_proposals[h.idx].mutating = true
-				}
-				atlas_load_mark_mutated(&atlas_page.rules_load)
-				toast_show(fmt.tprintf("Dismissed rule %s", p.id))
-			} else {
-				toast_show(r.error != "" ? r.error : "Reject failed", err = true)
-			}
-			atlas_refresh_all()
+			if p.mutating || p.status != "pending" || atlas_rule_op_in_flight(p.id) do break
+			pid := strings.clone(p.id, context.temp_allocator)
+			atlas_page.rule_proposals[h.idx].mutating = true
+			_ = atlas_op_start(.Rule_Reject, core.Rule_Approve{proposal_id = pid, reject = true}, key = pid)
 		}
 	case .Rule_Drift_Lint:
 		atlas_drift_lint_run()
 	case .Rule_Prune:
-		r := client_run(core.Rule_Prune{min_age_days = 90})
-		if r.ok do toast_show("Checked 90-day rule pruning candidates")
-		else do toast_show(r.error != "" ? r.error : "Rule prune check failed", err = true)
-		atlas_refresh_all()
+		if atlas_op_in_flight(.Rule_Prune) do break
+		_ = atlas_op_start(.Rule_Prune, core.Rule_Prune{min_age_days = 90})
 	}
 	app.redraw = true
 }
@@ -8357,6 +8931,31 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		if e.key_code == .ESCAPE {
 			ui_do(core.Set_Focus{""})
 			return true
+		}
+	}
+
+	// Keyboard tab cycling while Atlas is open (⌃Tab / ⌃⇧Tab; ⌘[ / ⌘] outside text fields & file editors)
+	if e.type == .KEY_DOWN && !over_overlay() {
+		mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT)
+		if e.key_code == .TAB && (state.focus_widget == "" || state.focus_widget == "agent_input") {
+			if mods == sapp.MODIFIER_CTRL {
+				atlas_cycle_tab(1)
+				return true
+			}
+			if mods == (sapp.MODIFIER_CTRL | sapp.MODIFIER_SHIFT) {
+				atlas_cycle_tab(-1)
+				return true
+			}
+		}
+		if atlas_active_file() == nil && state.focus_widget == "" && mods == sapp.MODIFIER_SUPER {
+			if e.key_code == .LEFT_BRACKET {
+				atlas_cycle_tab(-1)
+				return true
+			}
+			if e.key_code == .RIGHT_BRACKET {
+				atlas_cycle_tab(1)
+				return true
+			}
 		}
 	}
 
@@ -8442,9 +9041,9 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	}
 
 	// On any non-Chat tab (or Chat without "agent_input" focus), consume all non-Super keyboard
-	// events (KEY_DOWN, KEY_UP, CHAR) so nothing can ever leak into a hidden project tab.
-	if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR) && !over_overlay() {
-		if (e.modifiers & sapp.MODIFIER_SUPER) == 0 && (atlas_page.tab != .Chat || state.focus_widget != "agent_input") {
+	// events (KEY_DOWN, KEY_UP, CHAR) and CLIPBOARD_PASTED so nothing can ever leak into a hidden project tab.
+	if (e.type == .KEY_DOWN || e.type == .KEY_UP || e.type == .CHAR || e.type == .CLIPBOARD_PASTED) && !over_overlay() {
+		if (e.type == .CLIPBOARD_PASTED || (e.modifiers & sapp.MODIFIER_SUPER) == 0) && (atlas_page.tab != .Chat || state.focus_widget != "agent_input") {
 			return true
 		}
 	}

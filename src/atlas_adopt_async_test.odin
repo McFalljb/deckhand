@@ -112,6 +112,7 @@ aa_atlas_cleanup :: proc() {
 	atlas_skill_adopt_clear()
 	atlas_skills_adopt_all_clear()
 	atlas_adopt_confirm_clear()
+	atlas_ops_clear()
 	delete(atlas_page.inst_adopt_req_source, heap)
 	delete(atlas_page.inst_adopt_req_target, heap)
 	delete(atlas_page.skill_adopt_req_source, heap)

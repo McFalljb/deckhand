@@ -700,10 +700,13 @@ changes_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		v := core.pane_changes(p)
 		if v == nil || !cinside("ch_list", e.mouse_x, e.mouse_y) do return false
-		step := int(-e.scroll_y)
-		if step == 0 do step = e.scroll_y < 0 ? 1 : (e.scroll_y > 0 ? -1 : 0)
-		v.list_top = max(v.list_top + step, 0) // clamped at the next layout
-		app.redraw = true
+		v.list_scroll_acc += e.scroll_y
+		steps := int(v.list_scroll_acc)
+		if steps != 0 {
+			v.list_scroll_acc -= f32(steps)
+			v.list_top = max(v.list_top - steps, 0) // clamped at the next layout
+			app.redraw = true
+		}
 		return true
 	case .KEY_DOWN, .CHAR:
 		v := core.pane_changes(p)

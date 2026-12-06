@@ -72,9 +72,10 @@ Palette_Item :: struct {
 
 Palette :: struct {
 	field:    Text_Field,
-	selected: int,
-	first:    int, // first visible row
-	recent:   [dynamic]string, // item keys, most recent first (owned)
+	selected:   int,
+	first:      int, // first visible row
+	scroll_acc: f32, // trackpad scroll remainder (fractional deltas accumulate to whole rows)
+	recent:     [dynamic]string, // item keys, most recent first (owned)
 	was_open: bool,
 	pick_for: int, // ACTIONS index + 1 whose folder picker runs next (palette_run_deferred; 0 = none)
 	pick_menu: string, // the context menu row that asked for it (owned; "" = not a menu): its outcome is shown
@@ -104,6 +105,7 @@ palette_is_open :: proc() -> bool {return state.focus_widget == "palette"}
 palette_reset :: proc() {
 	tf_set(&palette.field, "")
 	palette.selected, palette.first = 0, 0
+	palette.scroll_acc = 0
 	palette.files = false
 	palette.problems = false
 	palette.apps = false
@@ -117,6 +119,7 @@ palette_reset :: proc() {
 palette_sync :: proc() {
 	open := palette_is_open()
 	if open && !palette.was_open do palette_reset()
+	if !open && palette.was_open do palette.scroll_acc = 0
 	palette.was_open = open
 }
 
@@ -255,6 +258,7 @@ palette_results :: proc() -> []Palette_Item {
 // Moves the selection by d rows (clamped) and keeps it visible.
 palette_move :: proc(d: int) {
 	n := len(palette_results())
+	palette.scroll_acc = 0
 	palette.selected = clamp(palette.selected + d, 0, max(n - 1, 0))
 	palette_keep_visible()
 }
@@ -267,6 +271,7 @@ palette_keep_visible :: proc() {
 // The query changed: back to the best match.
 palette_edited :: proc() {
 	palette.selected, palette.first = 0, 0
+	palette.scroll_acc = 0
 }
 
 // Runs result i: closes the palette, then submits the item's command as the

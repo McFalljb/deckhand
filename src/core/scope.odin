@@ -26,7 +26,7 @@ import "core:time"
 
 SCOPE_GIT_FILE_MAX :: 4096
 SCOPE_GIT_WALK_MAX :: 64
-SCOPE_CANON_CACHE_CAP :: 256
+SCOPE_CANON_CACHE_CAP :: 4096
 SCOPE_CANON_CACHE_TTL :: 30 * time.Second
 
 @(private = "file")
@@ -149,7 +149,7 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 		}
 	}
 
-	// Fast bounded 256-entry TTL cache (thread-safe: called from both core thread and sync worker).
+	// Fast bounded 4096-entry TTL cache (thread-safe: called from both core thread and sync worker).
 	now := time.tick_now()
 	sync.lock(&scope_canon_cache.mu)
 	if entry, ok := scope_canon_cache.entries[raw]; ok && now._nsec < entry.expires_at._nsec {

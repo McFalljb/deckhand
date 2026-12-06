@@ -56,6 +56,14 @@ Skills_Trust_All :: struct {
 	expected_digest: string `cmd:"omit,red=bytes"`,
 }
 
+Skill_Remove :: struct {
+	kind:             string `cmd:"red=bytes"`,      // "deckhand" | "native"
+	name:             string `cmd:"omit,red=bytes"`, // for kind="deckhand"
+	source_path:      string `cmd:"omit,red=path"`,  // for kind="native"
+	expected_version: int    `cmd:"omit,nonneg"`,    // for kind="deckhand" (optional CAS; >0 enforces)
+	cleanup_symlinks: bool   `cmd:"omit"`,           // for kind="native"
+}
+
 // ---- constants & data structures ----
 
 NATIVE_SKILL_DIR_MAX :: 256
@@ -695,10 +703,12 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		fmt.sbprintf(&b, `,"also_codex":%s`, ns.also_codex ? "true" : "false")
 		strings.write_string(&b, `,"account":`); json_quote(&b, ns.account)
 		strings.write_string(&b, `,"source_path":`); json_quote(&b, ns.source_path)
-		fmt.sbprintf(&b, `,"is_symlink":%s,"has_symlink_ancestor":%s,"can_archive":%s,"file_count":%d,"asset_files":[`,
+		can_rm := native_skill_can_remove(ns)
+		fmt.sbprintf(&b, `,"is_symlink":%s,"has_symlink_ancestor":%s,"can_archive":%s,"can_remove":%s,"file_count":%d,"asset_files":[`,
 			ns.is_symlink ? "true" : "false",
 			ns.has_symlink_ancestor ? "true" : "false",
 			ns.can_archive ? "true" : "false",
+			can_rm ? "true" : "false",
 			ns.file_count)
 		for af, ai in ns.asset_files {
 			if ai > 0 do strings.write_byte(&b, ',')
@@ -712,6 +722,383 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		fmt.sbprintf(&b, `],"already_in_deckhand":%s}}`, dh_slugs[ns.name] ? "true" : "false")
 	}
 	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+native_skill_can_remove :: proc(ns: Native_Skill_Item) -> bool {
+	if ns.read_only || ns.harness == "copilot" || copilot_path_in_home(ns.source_path) {
+		return false
+	}
+	if !customization_is_writable_harness_path(ns.source_path) {
+		return false
+	}
+	parent := filepath.dir(ns.source_path)
+	if path_has_symlink_ancestor(parent, stop_at_home = true) {
+		return false
+	}
+	return ns.can_archive || memory_is_symlink_path(ns.source_path)
+}
+
+skill_remove_apply :: proc(c: Skill_Remove, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can remove skills"), false
+	}
+	kind := strings.to_lower(strings.trim_space(c.kind), context.temp_allocator)
+	switch kind {
+	case "deckhand":
+		return skill_remove_deckhand(c)
+	case "native":
+		return skill_remove_native(c)
+	case:
+		return fail("kind must be deckhand or native"), false
+	}
+}
+
+@(private = "file")
+skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+
+	raw_dir := skills_store_dir(context.temp_allocator)
+	if raw_dir == "" do return fail("skills directory is not configured"), false
+
+	backups_root := adoption_backups_root(context.temp_allocator)
+	if backups_root == "" do return fail("data directory is not available for reversible backup"), false
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	real_sdir, derr := memory_ensure_dir_nofollow(raw_dir)
+	if derr != "" do return fail(derr), false
+
+	skill_dir := fmt.tprintf("%s/%s", real_sdir, name)
+	if memory_is_symlink_path(skill_dir) do return fail("refused symlink in skills directory"), false
+	if !os.is_dir(skill_dir) do return fail(fmt.tprintf("skill %q not found", name)), false
+
+	skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+	if memory_is_symlink_path(skill_md) do return fail("refused symlink for SKILL.md"), false
+	prev_raw, prev_exists, rerr := memory_read_text_nofollow(skill_md, context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+	if prev_exists {
+		if meta, _, fm_ok, _ := skill_parse_frontmatter(prev_raw, context.temp_allocator); fm_ok {
+			if meta.locked {
+				return fail("skill is locked; unlock it before removing"), false
+			}
+			if c.expected_version > 0 && meta.version != c.expected_version {
+				return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
+			}
+		} else {
+			if skill_raw_frontmatter_is_locked(prev_raw) {
+				return fail("skill is locked; unlock it before removing"), false
+			}
+			if c.expected_version > 0 {
+				return fail("cannot verify expected_version on skill with invalid frontmatter"), false
+			}
+		}
+	} else if c.expected_version > 0 {
+		return fail(fmt.tprintf("skill %q has no SKILL.md", name)), false
+	}
+
+	real_broot, berr := memory_ensure_dir_nofollow(backups_root)
+	if berr != "" do return fail(berr), false
+
+	backup_id := rule_gen_id("rm", context.temp_allocator)
+	backup_entry_dir := fmt.tprintf("%s/%s", real_broot, backup_id)
+	payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
+	if _, perr := memory_ensure_dir_nofollow(payload_dir); perr != "" {
+		return fail(perr), false
+	}
+	backup_dst := fmt.tprintf("%s/%s", payload_dir, name)
+	if merr := adoption_move_path(skill_dir, backup_dst); merr != "" {
+		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		return fail(merr), false
+	}
+
+	now := time.now()._nsec / 1_000_000_000
+	manifest := Adoption_Manifest{
+		id          = backup_id,
+		kind        = "skill_removed",
+		harness     = "deckhand",
+		account     = "default",
+		source_path = skill_dir,
+		dest_path   = "",
+		archived    = true,
+		backup_rel  = fmt.tprintf("payload/%s", name),
+		ts          = now,
+		restored    = false,
+		restored_ts = 0,
+	}
+	mb := strings.builder_make(context.temp_allocator)
+	adoption_write_manifest_json(&mb, manifest)
+	strings.write_byte(&mb, '\n')
+	mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+	if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
+		_ = adoption_move_path(backup_dst, skill_dir)
+		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		return fail(merr2), false
+	}
+
+	// Preserve asset trust manifest entry in backup dir before pruning from live store.
+	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+	if saved_m, has_m := manifests[name]; has_m {
+		one_m := make(map[string]Skill_Asset_Manifest, 1, context.temp_allocator)
+		one_m[name] = saved_m
+		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/asset-manifest.json", backup_entry_dir), skills_asset_manifests_format_json(one_m, context.temp_allocator))
+		delete_key(&manifests, name)
+		_, _ = skills_asset_manifests_save_locked(manifests)
+	}
+
+	// Preserve skill usage/graduation stats in backup dir and purge live entry so a future op=add
+	// under the same slug can never inherit stale graduation state.
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if saved_st, has_st := stats[name]; has_st {
+		one_st := make(map[string]Skill_Stat, 1, context.temp_allocator)
+		one_st[name] = saved_st
+		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/skill-stats.json", backup_entry_dir), skills_stats_format_json(one_st, context.temp_allocator))
+		delete_key(&stats, name)
+		_, _ = skills_stats_save_locked(stats)
+	}
+
+	_, _ = ledger_record_removal_internal(
+		fmt.tprintf("skill:%s", name),
+		.Skill,
+		"user_direct",
+		"user removed skill",
+		fmt.tprintf("removed skills/%s (backup %s)", name, backup_id),
+	)
+	skills_snapshot_invalidate_locked()
+	memory_sync_trigger()
+	_, _ = skills_sync_harnesses_locked()
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"kind":"deckhand","name":`); json_quote(&b, name)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, skill_dir)
+	strings.write_string(&b, `,"backup_id":`); json_quote(&b, backup_id)
+	strings.write_string(&b, `,"archived":true,"was_symlink":false}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+@(private = "file")
+skill_remove_native :: proc(c: Skill_Remove) -> (Result, bool) {
+	raw_src := strings.trim_space(c.source_path)
+	if raw_src == "" || !strings.has_prefix(raw_src, "/") || strings.index_byte(raw_src, 0) >= 0 || customization_path_has_dotdot(raw_src) {
+		return fail("source_path must be a clean absolute path"), false
+	}
+	clean_src, _ := filepath.clean(raw_src, context.temp_allocator)
+	src_dir := strings.equal_fold(filepath.base(clean_src), "SKILL.md") ? filepath.dir(clean_src) : clean_src
+	src_dir = strings.trim_right(src_dir, "/")
+	if src_dir == "" || src_dir == "/" {
+		return fail("invalid skill source directory"), false
+	}
+
+	if customization_is_agy_profile_path(src_dir) {
+		return fail("antigravity profile paths are refused"), false
+	}
+	if settings_credential_name(src_dir) || settings_credential(src_dir) {
+		return fail("credential path refused"), false
+	}
+	if customization_is_deckhand_owned_path(src_dir) {
+		return fail("use kind=deckhand to remove a Deckhand skill"), false
+	}
+	if copilot_path_in_home(src_dir) {
+		return fail("cannot remove read-only Copilot native skill"), false
+	}
+	if !customization_is_writable_harness_path(src_dir) {
+		return fail("source_path is not inside a writable native harness skills directory"), false
+	}
+	src_parent := filepath.dir(src_dir)
+	if path_has_symlink_ancestor(src_parent, stop_at_home = true) {
+		return fail("cannot remove skill inside a symlinked parent directory"), false
+	}
+
+	// Verify src_dir matches a discovered writable native skill (guarantees it is a real
+	// <harness>/skills/<entry> containing a valid regular SKILL.md, never an arbitrary folder).
+	raw_natives := customization_discover_native_skills_raw(context.temp_allocator, only_project_for_path = src_dir)
+	matched := false
+	matched_ns: Native_Skill_Item
+	for ns in raw_natives {
+		if ns.source_path == src_dir {
+			matched = true
+			matched_ns = ns
+			break
+		}
+	}
+	if !matched {
+		return fail("native skill not found in any writable harness skills directory"), false
+	}
+	if matched_ns.read_only || matched_ns.harness == "copilot" {
+		return fail("cannot remove read-only native skill"), false
+	}
+
+	backups_root := adoption_backups_root(context.temp_allocator)
+	if backups_root == "" do return fail("data directory is not available for reversible backup"), false
+	real_broot, berr := memory_ensure_dir_nofollow(backups_root)
+	if berr != "" do return fail(berr), false
+
+	csrc := strings.clone_to_cstring(src_dir, context.temp_allocator)
+	st: posix.stat_t
+	if posix.lstat(csrc, &st) != .OK {
+		return fail("source skill directory does not exist"), false
+	}
+
+	now := time.now()._nsec / 1_000_000_000
+	backup_id := rule_gen_id("rm", context.temp_allocator)
+	backup_entry_dir := fmt.tprintf("%s/%s", real_broot, backup_id)
+
+	// Direct symlink: unlink ONLY the symlink (never touches the target directory) and record
+	// it in manifest.json so History & Safety can recreate the symlink cleanly.
+	if posix.S_ISLNK(st.st_mode) {
+		buf: [4096]u8
+		n := posix.readlink(csrc, raw_data(buf[:]), len(buf))
+		if n <= 0 || int(n) >= len(buf) {
+			return fail("cannot read symlink target"), false
+		}
+		raw_target := string(buf[:n])
+		if _, berr2 := memory_ensure_dir_nofollow(backup_entry_dir); berr2 != "" {
+			return fail(berr2), false
+		}
+		if posix.unlink(csrc) != .OK {
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			return fail(fmt.tprintf("cannot unlink symlink: %s", posix.strerror(posix.errno()))), false
+		}
+		rem_syms := [1]Adoption_Removed_Symlink{{link_path = src_dir, target = raw_target}}
+		manifest := Adoption_Manifest{
+			id               = backup_id,
+			kind             = "native_skill_removed",
+			harness          = matched_ns.harness,
+			account          = matched_ns.account,
+			source_path      = src_dir,
+			dest_path        = "",
+			archived         = true,
+			backup_rel       = "",
+			ts               = now,
+			restored         = false,
+			restored_ts      = 0,
+			removed_symlinks = rem_syms[:],
+		}
+		mb := strings.builder_make(context.temp_allocator)
+		adoption_write_manifest_json(&mb, manifest)
+		strings.write_byte(&mb, '\n')
+		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
+			ctgt := strings.clone_to_cstring(raw_target, context.temp_allocator)
+			_ = posix.symlink(ctgt, csrc)
+			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+			return fail(merr2), false
+		}
+
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"kind":"native","name":`); json_quote(&b, matched_ns.name)
+		strings.write_string(&b, `,"source_path":`); json_quote(&b, src_dir)
+		strings.write_string(&b, `,"backup_id":`); json_quote(&b, backup_id)
+		strings.write_string(&b, `,"archived":true,"was_symlink":true,"removed_symlinks":[`)
+		json_quote(&b, src_dir)
+		strings.write_string(&b, `]}`)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+
+	if !posix.S_ISDIR(st.st_mode) {
+		return fail("source skill path must be a regular directory or symlink"), false
+	}
+
+	real_s := strings.trim_right(fs_real(src_dir), "/")
+	if real_s == "" {
+		return fail("cannot resolve source skill directory"), false
+	}
+	if customization_is_agy_profile_path(real_s) || settings_credential_name(real_s) || settings_credential(real_s) || customization_is_deckhand_owned_path(real_s) || copilot_path_in_home(real_s) {
+		return fail("refused path"), false
+	}
+	skill_md := fmt.tprintf("%s/SKILL.md", src_dir)
+	if memory_is_symlink_path(skill_md) || path_has_symlink_ancestor(skill_md, stop_at_home = true) {
+		return fail("cannot remove skill with symlinked SKILL.md"), false
+	}
+
+	// Collect verified alias symlinks BEFORE moving src_dir so realpath resolution succeeds.
+	planned_symlinks: [dynamic]Adoption_Removed_Symlink
+	kept_symlinks: [dynamic]string
+	if c.cleanup_symlinks {
+		dedup := customization_dedup_native_skills(raw_natives[:], context.temp_allocator)
+		cand_links := make([dynamic]string, 0, 4, context.temp_allocator)
+		for ns in dedup {
+			ns_real := strings.trim_right(fs_real(ns.source_path), "/")
+			if ns.source_path == src_dir || (ns_real != "" && ns_real == real_s) {
+				if ns.source_path != src_dir {
+					append(&cand_links, ns.source_path)
+				}
+				for lp in ns.linked_paths {
+					append(&cand_links, lp)
+				}
+			}
+		}
+		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_s, cand_links[:], context.temp_allocator)
+	}
+
+	payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
+	if _, perr := memory_ensure_dir_nofollow(payload_dir); perr != "" {
+		return fail(perr), false
+	}
+	base := filepath.base(src_dir)
+	backup_dst := fmt.tprintf("%s/%s", payload_dir, base)
+	if merr := adoption_move_path(src_dir, backup_dst); merr != "" {
+		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		return fail(merr), false
+	}
+
+	removed_symlinks: [dynamic]Adoption_Removed_Symlink
+	if c.cleanup_symlinks && len(planned_symlinks) > 0 {
+		removed_symlinks = customization_unlink_alias_symlinks(planned_symlinks[:], context.temp_allocator)
+	}
+
+	manifest := Adoption_Manifest{
+		id               = backup_id,
+		kind             = "native_skill_removed",
+		harness          = matched_ns.harness,
+		account          = matched_ns.account,
+		source_path      = src_dir,
+		dest_path        = "",
+		archived         = true,
+		backup_rel       = fmt.tprintf("payload/%s", base),
+		ts               = now,
+		restored         = false,
+		restored_ts      = 0,
+		removed_symlinks = removed_symlinks[:],
+	}
+	mb := strings.builder_make(context.temp_allocator)
+	adoption_write_manifest_json(&mb, manifest)
+	strings.write_byte(&mb, '\n')
+	mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+	if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
+		_ = adoption_move_path(backup_dst, src_dir)
+		_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
+		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+		return fail(merr2), false
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"kind":"native","name":`); json_quote(&b, matched_ns.name)
+	strings.write_string(&b, `,"source_path":`); json_quote(&b, src_dir)
+	strings.write_string(&b, `,"backup_id":`); json_quote(&b, backup_id)
+	strings.write_string(&b, `,"archived":true,"was_symlink":false`)
+	if len(removed_symlinks) > 0 {
+		strings.write_string(&b, `,"removed_symlinks":[`)
+		for rs, i in removed_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, rs.link_path)
+		}
+		strings.write_byte(&b, ']')
+	}
+	if len(kept_symlinks) > 0 {
+		strings.write_string(&b, `,"kept_symlinks":[`)
+		for kp, i in kept_symlinks {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, kp)
+		}
+		strings.write_byte(&b, ']')
+	}
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 

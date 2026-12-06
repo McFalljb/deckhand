@@ -700,7 +700,7 @@ skills_inventory_native_dedup_json_pinned :: proc(t: ^testing.T) {
 
 	// The reply for one multi-file skill reached through three roots, plus two skills whose assets are refused
 	// (a credential-named asset, a symlinked asset): pinned so a change to discovery or dedup shows here.
-	expected_json := `{"deckhand_skills":[],"native_skills":[{"name":"bad-cred-sk","description":"Has secret","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-cred-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"bad-sym-sk","description":"Has symlink asset","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-sym-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"multi-tool","description":"Multi-file native skill","harness":"pi","also_codex":true,"account":"default","source_path":"<HOME>/.agents/skills/multi-tool","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":3,"asset_files":["references/notes.txt","scripts/run.sh","templates/prompt.md"],"linked_paths":["<HOME>/.pi/agent/skills/multi-tool","<HOME>/.claude/skills/multi-tool"],"already_in_deckhand":false}]}`
+	expected_json := `{"deckhand_skills":[],"native_skills":[{"name":"bad-cred-sk","description":"Has secret","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-cred-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"can_remove":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"bad-sym-sk","description":"Has symlink asset","harness":"pi","also_codex":false,"account":"default","source_path":"<HOME>/.pi/agent/skills/bad-sym-sk","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"can_remove":true,"file_count":0,"asset_files":[],"linked_paths":[],"already_in_deckhand":false},{"name":"multi-tool","description":"Multi-file native skill","harness":"pi","also_codex":true,"account":"default","source_path":"<HOME>/.agents/skills/multi-tool","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"can_remove":true,"file_count":3,"asset_files":["references/notes.txt","scripts/run.sh","templates/prompt.md"],"linked_paths":["<HOME>/.pi/agent/skills/multi-tool","<HOME>/.claude/skills/multi-tool"],"already_in_deckhand":false}]}`
 	norm, _ := strings.replace_all(r.data, fake_home, "<HOME>", context.temp_allocator)
 	testing.expect_value(t, norm, expected_json)
 }
@@ -1509,4 +1509,648 @@ skills_inventory_session_scope_production_roots :: proc(t: ^testing.T) {
 	r_cop_rem, _ := skills_inventory_apply(Skills_Inventory{}, Caller{kind = .Panel, tab_id = 804, claude = true})
 	testing.expectf(t, r_cop_rem.ok, "remote Copilot session inventory failed: %s", r_cop_rem.error)
 	testing.expect(t, !strings.contains(r_cop_rem.data, "proj-a-cop-skill"), "remote Copilot session (machine != 0) must not scan local .github/skills")
+}
+
+@(test)
+skill_write_unarchive_cas_rules_and_export :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "sk-unarchive")
+	defer ir_env_end(&env)
+
+	prev_learns := state.settings.atlas_learns
+	prev_dial := state.settings.dial_atlas_skills
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_skills = .Balanced
+	defer {
+		state.settings.atlas_learns = prev_learns
+		state.settings.dial_atlas_skills = prev_dial
+	}
+
+	ui := Caller{kind = .UI}
+	agent := Caller{kind = .Panel, tab_id = 42}
+
+	body := "1. Run `echo ok` and check exit 0.\n2. Run `ls` and verify files.\n\n## Error Recovery\n- Inspect stderr and fix path.\n"
+
+	// 1. Add user skill, verify unarchive on active (non-archived) fails.
+	add_r, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "user-sk",
+		description = "User owned skill",
+		body        = body,
+	}, ui)
+	testing.expectf(t, add_r.ok, "add user-sk failed: %s", add_r.error)
+
+	not_arch_r, _ := skill_write_apply(Skill_Write{
+		op               = "unarchive",
+		name             = "user-sk",
+		expected_version = 1,
+	}, ui)
+	testing.expect(t, !not_arch_r.ok && strings.contains(not_arch_r.error, "not archived"), not_arch_r.error)
+
+	// Archive user-sk (v1 -> v2) and verify export removed.
+	arch_r, _ := skill_write_apply(Skill_Write{
+		op               = "archive",
+		name             = "user-sk",
+		expected_version = 1,
+	}, ui)
+	testing.expectf(t, arch_r.ok, "archive user-sk failed: %s", arch_r.error)
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/user-sk/SKILL.md", exp_root)), "archived skill must not be exported")
+
+	// Set a non-zero first_seen_ts to verify unarchive resets it.
+	skills_record_first_seen("user-sk", 1700000000)
+
+	// 2. Missing/wrong CAS expected_version fails.
+	no_cas, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "user-sk", expected_version = 0}, ui)
+	testing.expect(t, !no_cas.ok && strings.contains(no_cas.error, "expected_version"), no_cas.error)
+	bad_cas, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "user-sk", expected_version = 1}, ui)
+	testing.expect(t, !bad_cas.ok && strings.contains(bad_cas.error, "version conflict"), bad_cas.error)
+
+	// 3. Balanced mode refuses agent unarchiving user-owned skill.
+	ag_user_r, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "user-sk", expected_version = 2}, agent)
+	testing.expect(t, !ag_user_r.ok && strings.contains(ag_user_r.error, "balanced mode refuses"), ag_user_r.error)
+
+	// 4. Local user unarchives user-sk (v2 -> v3): status=active, first_seen_ts reset, re-exported to harness-skills, ledger clean.
+	unarch_r, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "user-sk", expected_version = 2}, ui)
+	unarch_o := p2b_parse_data(t, unarch_r)
+	testing.expect_value(t, p2b_str(unarch_o, "status"), "active")
+	testing.expect_value(t, p2b_int(unarch_o, "version"), 3)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/user-sk/SKILL.md", exp_root)), "unarchived skill must re-export to harness-skills/pi")
+	{
+		recs, _ := skills_list_records(context.temp_allocator)
+		found_u := false
+		for rec in recs {
+			if rec.meta.name == "user-sk" {
+				found_u = true
+				testing.expect_value(t, rec.first_seen_ts, i64(0))
+			}
+		}
+		testing.expect(t, found_u, "user-sk present in skills_list_records")
+	}
+	chk := run_command(Ledger_Check{id = "skill:user-sk"}, ui)
+	testing.expectf(t, chk.ok && strings.contains(chk.data, `"out_of_band":[]`), "ledger clean after unarchive: %s", chk.data)
+
+	// 5. Locked archived skill: agent refused even in Free mode; local user allowed.
+	locked_dir := fmt.tprintf("%s/skills/locked-arch", env.notes)
+	os.make_directory_all(locked_dir)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", locked_dir),
+		transmute([]u8)string("---\nname: locked-arch\ndescription: Locked archived skill\nversion: 2\ncreated_by: agent\nstatus: archived\nlocked: true\n---\n\n1. Run `true`.\n2. Run `ls`.\n\n## Error Recovery\n- Check error output.\n"),
+	)
+	skills_snapshot_reset_for_test()
+	state.settings.dial_atlas_skills = .Free
+	ag_lock_r, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "locked-arch", expected_version = 2}, agent)
+	testing.expect(t, !ag_lock_r.ok && strings.contains(ag_lock_r.error, "locked"), ag_lock_r.error)
+
+	ui_lock_r, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "locked-arch", expected_version = 2}, ui)
+	ui_lock_o := p2b_parse_data(t, ui_lock_r)
+	testing.expect_value(t, p2b_str(ui_lock_o, "status"), "active")
+	testing.expect_value(t, p2b_int(ui_lock_o, "version"), 3)
+
+	// 6. Agent-owned archived unlocked skill in Balanced mode: agent unarchive succeeds and restores to draft.
+	state.settings.dial_atlas_skills = .Balanced
+	ag_dir := fmt.tprintf("%s/skills/agent-arch", env.notes)
+	os.make_directory_all(ag_dir)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", ag_dir),
+		transmute([]u8)string("---\nname: agent-arch\ndescription: Agent archived skill\nversion: 2\ncreated_by: agent\nstatus: archived\n---\n\n1. Run `true`.\n2. Run `ls`.\n\n## Error Recovery\n- Check error output.\n"),
+	)
+	skills_snapshot_reset_for_test()
+	ag_ok_r, _ := skill_write_apply(Skill_Write{op = "unarchive", name = "agent-arch", expected_version = 2}, agent)
+	ag_ok_o := p2b_parse_data(t, ag_ok_r)
+	testing.expect_value(t, p2b_str(ag_ok_o, "status"), "draft")
+	testing.expect_value(t, p2b_int(ag_ok_o, "version"), 3)
+}
+
+@(test)
+skill_remove_deckhand_backup_cleanup_and_restore :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "sk-rm-dh")
+	defer ir_env_end(&env)
+	defer scope_canonical_project_cache_reset()
+
+	ui := Caller{kind = .UI}
+
+	// 1. Global Deckhand skill with trusted sibling asset.
+	g_dir := fmt.tprintf("%s/skills/global-rm", env.notes)
+	os.make_directory_all(fmt.tprintf("%s/scripts", g_dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", g_dir),
+		transmute([]u8)string("---\nname: global-rm\ndescription: Global removable skill\nversion: 2\ncreated_by: user\nstatus: active\n---\n\n# Global\n"),
+	)
+	_ = os.write_entire_file(fmt.tprintf("%s/scripts/run.sh", g_dir), transmute([]u8)string("#!/bin/sh\necho ok\n"))
+	_, _, terr := skill_assets_trust_slug("global-rm")
+	testing.expectf(t, terr == "", "trust failed: %s", terr)
+
+	// 2. Project-scoped Deckhand skill.
+	proj_dir := fmt.tprintf("%s/my-proj", env.root)
+	os.make_directory_all(proj_dir)
+	canon_proj := scope_canonical_project(proj_dir, context.temp_allocator)
+	p_dir := fmt.tprintf("%s/skills/proj-rm", env.notes)
+	os.make_directory_all(p_dir)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", p_dir),
+		transmute([]u8)fmt.tprintf("---\nname: proj-rm\ndescription: Project removable skill\nversion: 1\ncreated_by: user\nstatus: active\nscope_projects: %s\n---\n\n# Project\n", canon_proj),
+	)
+
+	// 3. Locked Deckhand skill.
+	l_dir := fmt.tprintf("%s/skills/locked-rm", env.notes)
+	os.make_directory_all(l_dir)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/SKILL.md", l_dir),
+		transmute([]u8)string("---\nname: locked-rm\ndescription: Locked skill\nversion: 1\ncreated_by: user\nstatus: active\nlocked: true\n---\n\n# Locked\n"),
+	)
+
+	skills_snapshot_reset_for_test()
+	_, _ = skills_sync_harnesses()
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	phash := skill_project_hash(canon_proj, context.temp_allocator)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/global-rm/SKILL.md", exp_root)), "global-rm exported to pi")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/global-rm/scripts/run.sh", exp_root)), "global-rm asset exported to pi")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi-projects/%s/proj-rm/SKILL.md", exp_root, phash)), "proj-rm exported to pi-projects")
+
+	// Refusals: non-local callers (panel, mod, web, hub, control), locked, CAS mismatch.
+	for bad_caller in ([?]Caller{
+		{kind = .Panel, tab_id = 7},
+		{kind = .Mod},
+		{kind = .UI, web = true},
+		{kind = .UI, hub = true},
+		{kind = .Control},
+	}) {
+		r_bad := run_command(Skill_Remove{kind = "deckhand", name = "global-rm"}, bad_caller)
+		testing.expectf(t, !r_bad.ok, "non-local caller %v must be refused", bad_caller)
+	}
+
+	r_lock, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "locked-rm"}, ui)
+	testing.expect(t, !r_lock.ok && strings.contains(r_lock.error, "locked"), r_lock.error)
+
+	r_cas, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "global-rm", expected_version = 99}, ui)
+	testing.expect(t, !r_cas.ok && strings.contains(r_cas.error, "version mismatch"), r_cas.error)
+
+	// Remove global-rm -> moves to backup, cleans asset manifest, cleans harness export, records ledger removal.
+	r_g, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "global-rm", expected_version = 2}, ui)
+	g_obj := p2b_parse_data(t, r_g)
+	g_bak_id := p2b_str(g_obj, "backup_id")
+	testing.expect(t, g_bak_id != "", "backup_id returned")
+	testing.expect_value(t, p2b_str(g_obj, "kind"), "deckhand")
+	testing.expect(t, p2b_bool(g_obj, "archived") && !p2b_bool(g_obj, "was_symlink"), "archived=true, was_symlink=false")
+	testing.expect(t, !os.exists(g_dir), "global-rm directory moved aside")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/global-rm", exp_root)), "global-rm harness export cleaned")
+	{
+		sync.lock(&skills_mu)
+		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+		sync.unlock(&skills_mu)
+		_, still_m := manifests["global-rm"]
+		testing.expect(t, !still_m, "asset trust manifest pruned on removal")
+	}
+
+	// Remove proj-rm -> cleans project-scoped harness export too.
+	r_p, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "proj-rm", expected_version = 1}, ui)
+	testing.expectf(t, r_p.ok, "proj-rm remove failed: %s", r_p.error)
+	testing.expect(t, !os.exists(p_dir), "proj-rm directory moved aside")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi-projects/%s/proj-rm", exp_root, phash)), "proj-rm project export cleaned")
+
+	// Appears in adoption_list with kind="skill_removed" and dest_path="".
+	al_r, _ := adoption_list_apply(Adoption_List{}, ui)
+	al_o := p2b_parse_data(t, al_r)
+	found_g := false
+	for item in al_o["adoptions"].(json.Array) {
+		ao := item.(json.Object)
+		if p2b_str(ao, "id") == g_bak_id {
+			found_g = true
+			testing.expect_value(t, p2b_str(ao, "kind"), "skill_removed")
+			testing.expect_value(t, p2b_str(ao, "dest_path"), "")
+			testing.expect(t, p2b_bool(ao, "archived") && !p2b_bool(ao, "restored"), "archived=true, restored=false")
+		}
+	}
+	testing.expect(t, found_g, "removed Deckhand skill appears in adoption_list")
+
+	// Restore global-rm via adoption_restore -> restores dir + SKILL.md + assets, keeps ledger_check clean, re-exports SKILL.md AND verified trusted sibling assets to harness-skills!
+	rest_r, _ := adoption_restore_apply(Adoption_Restore{id = g_bak_id}, ui)
+	rest_o := p2b_parse_data(t, rest_r)
+	testing.expect(t, p2b_bool(rest_o, "restored"), "expected restored=true")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/SKILL.md", g_dir)), "global-rm SKILL.md restored")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/scripts/run.sh", g_dir)), "global-rm sibling script restored")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/global-rm/SKILL.md", exp_root)), "restored global-rm re-exported to harness-skills/pi")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/global-rm/scripts/run.sh", exp_root)), "restored global-rm trusted sibling asset re-exported to harness-skills/pi")
+
+	chk := run_command(Ledger_Check{id = "skill:global-rm"}, ui)
+	testing.expectf(t, chk.ok && strings.contains(chk.data, `"out_of_band":[]`), "ledger clean after restore: %s", chk.data)
+
+	// Tamper check: remove global-rm again, modify backed-up scripts/run.sh, restore -> SKILL.md restored, tampered asset NOT auto-trusted/exported!
+	r_g2, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "global-rm"}, ui)
+	g2_obj := p2b_parse_data(t, r_g2)
+	g2_bak_id := p2b_str(g2_obj, "backup_id")
+	tampered_asset := fmt.tprintf("%s/%s/payload/global-rm/scripts/run.sh", adoption_backups_root(context.temp_allocator), g2_bak_id)
+	_ = os.write_entire_file(tampered_asset, transmute([]u8)string("#!/bin/sh\necho tampered\n"))
+	rest_r2, _ := adoption_restore_apply(Adoption_Restore{id = g2_bak_id}, ui)
+	testing.expectf(t, rest_r2.ok, "tampered-asset restore should still restore files: %s", rest_r2.error)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/global-rm/SKILL.md", exp_root)), "SKILL.md re-exported")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/global-rm/scripts/run.sh", exp_root)), "tampered sibling asset must NOT be auto-trusted or exported")
+}
+
+@(test)
+skill_remove_native_dir_symlink_restore_and_security :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "sk-rm-nat")
+	defer ir_env_end(&env)
+
+	real_root := strings.trim_right(fs_real(env.root), "/")
+	if real_root == "" do real_root = strings.trim_right(env.root, "/")
+	fake_home := fmt.tprintf("%s/fake-home", real_root)
+	os.make_directory_all(fake_home)
+	prev_home := customization_home_override
+	customization_home_override = fake_home
+	defer { customization_home_override = prev_home }
+
+	ui := Caller{kind = .UI}
+
+	// 1. Regular writable native skill in ~/.agents/skills/nat-dir with alias symlinks in pi & claude.
+	nat_dir := fmt.tprintf("%s/.agents/skills/nat-dir", fake_home)
+	os.make_directory_all(nat_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nat_dir), transmute([]u8)string("---\nname: nat-dir\ndescription: Regular native skill\n---\nBody\n"))
+	pi_root := fmt.tprintf("%s/.pi/agent/skills", fake_home)
+	cl_root := fmt.tprintf("%s/.claude/skills", fake_home)
+	os.make_directory_all(pi_root)
+	os.make_directory_all(cl_root)
+	pi_alias := fmt.tprintf("%s/nat-dir", pi_root)
+	cl_alias := fmt.tprintf("%s/nat-dir", cl_root)
+	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(nat_dir, context.temp_allocator), strings.clone_to_cstring(pi_alias, context.temp_allocator)), posix.result.OK)
+	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(nat_dir, context.temp_allocator), strings.clone_to_cstring(cl_alias, context.temp_allocator)), posix.result.OK)
+
+	// 2. Direct native symlink in ~/.claude/skills/ext-link -> external target outside harness roots.
+	ext_target := fmt.tprintf("%s/external-repo/ext-link", real_root)
+	os.make_directory_all(ext_target)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ext_target), transmute([]u8)string("---\nname: ext-link\ndescription: External symlinked skill\n---\nExternal body\n"))
+	direct_link := fmt.tprintf("%s/ext-link", cl_root)
+	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(ext_target, context.temp_allocator), strings.clone_to_cstring(direct_link, context.temp_allocator)), posix.result.OK)
+
+	// 3. Read-only Copilot native skill (~/.copilot/skills/cop-sk).
+	cop_dir := fmt.tprintf("%s/.copilot/skills/cop-sk", fake_home)
+	os.make_directory_all(cop_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cop_dir), transmute([]u8)string("---\nname: cop-sk\ndescription: Read-only copilot skill\n---\nBody\n"))
+
+	// 4. Symlinked ancestor directory: ~/.codex/skills is a symlink to external dir.
+	real_cx_skills := fmt.tprintf("%s/ext-codex-skills", real_root)
+	cx_sk_dir := fmt.tprintf("%s/sym-anc-sk", real_cx_skills)
+	os.make_directory_all(cx_sk_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", cx_sk_dir), transmute([]u8)string("---\nname: sym-anc-sk\ndescription: Inside symlinked skills dir\n---\nBody\n"))
+	os.make_directory_all(fmt.tprintf("%s/.codex", fake_home))
+	testing.expect_value(t, posix.symlink(
+		strings.clone_to_cstring(real_cx_skills, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/.codex/skills", fake_home), context.temp_allocator),
+	), posix.result.OK)
+	sym_anc_path := fmt.tprintf("%s/.codex/skills/sym-anc-sk", fake_home)
+
+	// Verify skills_inventory can_remove accuracy for all four cases.
+	inv_r, _ := skills_inventory_apply(Skills_Inventory{}, ui)
+	inv_o := p2b_parse_data(t, inv_r)
+	saw_nat, saw_link, saw_cop, saw_anc := false, false, false, false
+	for item in inv_o["native_skills"].(json.Array) {
+		no := item.(json.Object)
+		switch p2b_str(no, "name") {
+		case "nat-dir":
+			saw_nat = true
+			testing.expect(t, p2b_bool(no, "can_remove") && p2b_bool(no, "can_archive"), "regular native skill must have can_remove=true")
+		case "ext-link":
+			saw_link = true
+			testing.expect(t, p2b_bool(no, "is_symlink") && !p2b_bool(no, "can_archive") && p2b_bool(no, "can_remove"), "direct native symlink must have is_symlink=true, can_archive=false, can_remove=true")
+		case "cop-sk":
+			saw_cop = true
+			testing.expect(t, !p2b_bool(no, "can_remove"), "Copilot read-only skill must have can_remove=false")
+		case "sym-anc-sk":
+			saw_anc = true
+			testing.expect(t, !p2b_bool(no, "can_remove"), "skill under symlinked ancestor must have can_remove=false")
+		}
+	}
+	testing.expect(t, saw_nat && saw_link && saw_cop && saw_anc, "all four test native skills discovered")
+
+	// Remove regular native skill with cleanup_symlinks=true -> backup + unlink aliases -> restore brings back dir & aliases!
+	rm_nat, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = nat_dir, cleanup_symlinks = true}, ui)
+	rm_nat_o := p2b_parse_data(t, rm_nat)
+	nat_bak_id := p2b_str(rm_nat_o, "backup_id")
+	testing.expect(t, nat_bak_id != "" && !p2b_bool(rm_nat_o, "was_symlink"), "regular native removal returns backup_id and was_symlink=false")
+	testing.expect(t, !os.exists(nat_dir), "native skill dir moved to backup")
+	testing.expect(t, !memory_is_symlink_path(pi_alias) && !memory_is_symlink_path(cl_alias), "alias symlinks unlinked")
+
+	rest_nat, _ := adoption_restore_apply(Adoption_Restore{id = nat_bak_id}, ui)
+	rest_nat_o := p2b_parse_data(t, rest_nat)
+	testing.expect(t, p2b_bool(rest_nat_o, "restored") && p2b_int(rest_nat_o, "restored_symlinks") == 2, "restored dir and both alias symlinks")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/SKILL.md", nat_dir)), "native dir restored")
+	testing.expect(t, memory_is_symlink_path(pi_alias) && memory_is_symlink_path(cl_alias), "alias symlinks recreated")
+
+	// Remove direct native symlink -> unlinks ONLY symlink, leaves external target untouched!
+	rm_link, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = direct_link}, ui)
+	rm_link_o := p2b_parse_data(t, rm_link)
+	link_bak_id := p2b_str(rm_link_o, "backup_id")
+	testing.expect(t, link_bak_id != "" && p2b_bool(rm_link_o, "was_symlink"), "direct symlink removal returns was_symlink=true")
+	testing.expect(t, !memory_is_symlink_path(direct_link), "direct symlink unlinked")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/SKILL.md", ext_target)), "external target directory MUST remain untouched")
+
+	// Symlink-only adoption_restore non-clobber guard: refuses when a regular dir occupies source_path (even with force_overwrite=true).
+	os.make_directory_all(direct_link)
+	r_clob1, _ := adoption_restore_apply(Adoption_Restore{id = link_bak_id, force_overwrite = false}, ui)
+	testing.expect(t, !r_clob1.ok && strings.contains(r_clob1.error, "already exists"), r_clob1.error)
+	r_clob2, _ := adoption_restore_apply(Adoption_Restore{id = link_bak_id, force_overwrite = true}, ui)
+	testing.expect(t, !r_clob2.ok && strings.contains(r_clob2.error, "non-symlink"), r_clob2.error)
+	os.remove_all(direct_link)
+
+	// Now symlink-only adoption_restore recreates the symlink cleanly.
+	rest_link, _ := adoption_restore_apply(Adoption_Restore{id = link_bak_id}, ui)
+	rest_link_o := p2b_parse_data(t, rest_link)
+	testing.expect(t, p2b_bool(rest_link_o, "restored") && p2b_int(rest_link_o, "restored_symlinks") == 1, "symlink restored")
+	testing.expect(t, memory_is_symlink_path(direct_link), "direct symlink recreated")
+
+	// Security refusals:
+	// (a) Copilot read-only
+	r_cop, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = cop_dir}, ui)
+	testing.expect(t, !r_cop.ok, "Copilot native skill removal must be refused")
+	testing.expect(t, os.exists(cop_dir), "Copilot dir untouched")
+
+	// (b) <data_dir>/antigravity/profiles/
+	agy_prof := fmt.tprintf("%s/antigravity/profiles/default/skills/bad-prof", strings.trim_right(data_dir(context.temp_allocator), "/"))
+	os.make_directory_all(agy_prof)
+	r_agy_p, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = agy_prof}, ui)
+	testing.expect(t, !r_agy_p.ok && strings.contains(r_agy_p.error, "antigravity profile"), r_agy_p.error)
+
+	// (c) Symlinked ancestor directory (both external target and symlink to another writable root)
+	r_anc, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = sym_anc_path}, ui)
+	testing.expect(t, !r_anc.ok, "symlinked ancestor dir must be refused")
+	testing.expect(t, os.exists(cx_sk_dir), "target behind symlinked ancestor untouched")
+
+	// Symlinked ancestor whose target IS inside a writable harness root still hits symlinked parent check.
+	os.remove(fmt.tprintf("%s/.codex/skills", fake_home))
+	testing.expect_value(t, posix.symlink(
+		strings.clone_to_cstring(fmt.tprintf("%s/.agents/skills", fake_home), context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/.codex/skills", fake_home), context.temp_allocator),
+	), posix.result.OK)
+	r_anc2, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = fmt.tprintf("%s/.codex/skills/nat-dir", fake_home)}, ui)
+	testing.expect(t, !r_anc2.ok && strings.contains(r_anc2.error, "symlinked parent"), r_anc2.error)
+
+	// (d) Arbitrary non-skill directory inside writable harness root (no SKILL.md)
+	arb_dir := fmt.tprintf("%s/not-a-skill", cl_root)
+	os.make_directory_all(arb_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", arb_dir), transmute([]u8)string("keep me\n"))
+	r_arb, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = arb_dir}, ui)
+	testing.expect(t, !r_arb.ok, "arbitrary non-skill dir must be refused")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/notes.txt", arb_dir)), "arbitrary dir untouched")
+
+	// (e) Deckhand-owned directory refused for kind="native"
+	dh_dir := fmt.tprintf("%s/skills/owned-dh", env.notes)
+	os.make_directory_all(dh_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dh_dir), transmute([]u8)string("---\nname: owned-dh\ndescription: DH owned\nversion: 1\ncreated_by: user\nstatus: active\n---\nBody\n"))
+	r_dh_nat, _ := skill_remove_apply(Skill_Remove{kind = "native", source_path = dh_dir}, ui)
+	testing.expect(t, !r_dh_nat.ok && strings.contains(r_dh_nat.error, "kind=deckhand"), r_dh_nat.error)
+
+	// (f) Non-local callers refused for kind="native"
+	for bad_caller in ([?]Caller{
+		{kind = .Panel, tab_id = 7},
+		{kind = .Mod},
+		{kind = .UI, web = true},
+		{kind = .UI, hub = true},
+	}) {
+		r_bad := run_command(Skill_Remove{kind = "native", source_path = nat_dir}, bad_caller)
+		testing.expectf(t, !r_bad.ok, "non-local caller %v must be refused for native removal", bad_caller)
+	}
+}
+
+@(test)
+skill_remove_cleans_stats_and_prevents_dial_bypass :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "sk-dial-bypass")
+	defer ir_env_end(&env)
+
+	prev_dial := state.settings.dial_atlas_skills
+	state.settings.dial_atlas_skills = .Balanced
+	defer { state.settings.dial_atlas_skills = prev_dial }
+
+	ui := Caller{kind = .UI}
+	agent := Caller{kind = .Panel, tab_id = 17}
+	valid_body := "1. Run `echo check` and verify exit 0.\n2. Run `echo done` and verify output.\n\n## Error Recovery\n- If exit code is non-zero, rerun with `--verbose` and inspect stderr.\n"
+
+	// 1. Agent adds draft skill v1 under Balanced.
+	r_add, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "dial-bypass",
+		description = "First agent draft",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add.ok, "agent add failed: %s", r_add.error)
+
+	// Graduate it at v1 via SKILL_GRADUATE_MIN_USES real usage records.
+	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
+		ru, _ := skill_record_use_apply(Skill_Record_Use{name = "dial-bypass", trigger = "agent", harness = "pi"}, agent)
+		testing.expectf(t, ru.ok, "record_use failed: %s", ru.error)
+	}
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/dial-bypass/SKILL.md", exp_root)), "graduated v1 skill exported before removal")
+
+	// 2. Local user removes dial-bypass.
+	r_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "dial-bypass"}, ui)
+	testing.expectf(t, r_rm.ok, "remove failed: %s", r_rm.error)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/dial-bypass", exp_root)), "export removed")
+
+	// 3. Agent re-creates the SAME slug via op="add" -> MUST remain draft and MUST NOT export!
+	r_readd, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "dial-bypass",
+		description = "Sneaky second draft",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_readd.ok, "agent re-add failed: %s", r_readd.error)
+
+	recs, _ := skills_list_records(context.temp_allocator)
+	found := false
+	for rec in recs {
+		if rec.meta.name == "dial-bypass" {
+			found = true
+			testing.expect_value(t, rec.effective_status, "draft")
+		}
+	}
+	testing.expect(t, found, "re-added skill present")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/dial-bypass/SKILL.md", exp_root)), "re-added draft skill must NOT inherit stale graduation or export")
+
+	// 4. Defense-in-depth: even after manual disk deletion (bypassing skill_remove), op="add" clears stale stats!
+	r_add2, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "manual-del",
+		description = "Will be deleted manually",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add2.ok, "add2 failed: %s", r_add2.error)
+	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
+		ru, _ := skill_record_use_apply(Skill_Record_Use{name = "manual-del", trigger = "agent", harness = "pi"}, agent)
+		testing.expectf(t, ru.ok, "record_use2 failed: %s", ru.error)
+	}
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/manual-del/SKILL.md", exp_root)), "manual-del graduated and exported")
+	os.remove_all(fmt.tprintf("%s/skills/manual-del", env.notes))
+	skills_snapshot_reset_for_test()
+
+	r_readd2, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "manual-del",
+		description = "Re-added after manual disk delete",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_readd2.ok, "readd2 failed: %s", r_readd2.error)
+	recs2, _ := skills_list_records(context.temp_allocator)
+	found2 := false
+	for rec in recs2 {
+		if rec.meta.name == "manual-del" {
+			found2 = true
+			testing.expect_value(t, rec.effective_status, "draft")
+		}
+	}
+	testing.expect(t, found2, "manual-del re-added")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/manual-del/SKILL.md", exp_root)), "manual-del must NOT inherit stale graduation after op=add")
+
+	// 5. Restoring an older draft backup without skill-stats.json after manual deletion must clear stale graduation stats!
+	r_add3, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "restore-stale-stats",
+		description = "Initial ungraduated draft",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add3.ok, "add3 failed: %s", r_add3.error)
+	r_rm3, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "restore-stale-stats"}, ui)
+	testing.expectf(t, r_rm3.ok, "rm3 failed: %s", r_rm3.error)
+	rm3_o := p2b_parse_data(t, r_rm3)
+	draft_bak := p2b_str(rm3_o, "backup_id")
+	testing.expect(t, draft_bak != "", "draft_bak created")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s/skill-stats.json", adoption_backups_root(context.temp_allocator), draft_bak)), "ungraduated draft backup has no skill-stats.json")
+
+	// Re-add and graduate the same slug, then manually delete its directory (leaving stale live skill-stats.json behind).
+	r_add3b, _ := skill_write_apply(Skill_Write{
+		op          = "add",
+		name        = "restore-stale-stats",
+		description = "Graduated replacement",
+		body        = valid_body,
+	}, agent)
+	testing.expectf(t, r_add3b.ok, "add3b failed: %s", r_add3b.error)
+	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
+		ru, _ := skill_record_use_apply(Skill_Record_Use{name = "restore-stale-stats", trigger = "agent", harness = "pi"}, agent)
+		testing.expectf(t, ru.ok, "record_use3 failed: %s", ru.error)
+	}
+	testing.expect(t, os.is_file(fmt.tprintf("%s/pi/restore-stale-stats/SKILL.md", exp_root)), "replacement graduated and exported")
+	os.remove_all(fmt.tprintf("%s/skills/restore-stale-stats", env.notes))
+	skills_snapshot_reset_for_test()
+
+	// Restoring the older draft backup (no skill-stats.json) MUST purge stale stats and keep it unexported draft!
+	r_rest3, _ := adoption_restore_apply(Adoption_Restore{id = draft_bak}, ui)
+	testing.expectf(t, r_rest3.ok, "restore draft_bak failed: %s", r_rest3.error)
+	recs3, _ := skills_list_records(context.temp_allocator)
+	found3 := false
+	for rec in recs3 {
+		if rec.meta.name == "restore-stale-stats" {
+			found3 = true
+			testing.expect_value(t, rec.effective_status, "draft")
+		}
+	}
+	testing.expect(t, found3, "restored draft present")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/restore-stale-stats/SKILL.md", exp_root)), "restored draft without skill-stats.json must NOT inherit stale graduation or export")
+}
+
+@(test)
+skill_restore_force_overwrite_locks_and_backups :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := ir_env_begin(t, "sk-restore-ov")
+	defer ir_env_end(&env)
+
+	ui := Caller{kind = .UI}
+
+	// 1. Create ov-sk v1 with recorded usage stats, then remove it into bak1.
+	ov_dir := fmt.tprintf("%s/skills/ov-sk", env.notes)
+	os.make_directory_all(ov_dir)
+	orig_md := "---\nname: ov-sk\ndescription: Original V1\nversion: 1\ncreated_by: user\nstatus: active\n---\n\nOriginal V1 body\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)orig_md)
+	skills_snapshot_reset_for_test()
+	ru, _ := skill_record_use_apply(Skill_Record_Use{name = "ov-sk", trigger = "user", harness = "pi"}, ui)
+	testing.expectf(t, ru.ok, "record_use failed: %s", ru.error)
+
+	r_rm1, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
+	rm1_o := p2b_parse_data(t, r_rm1)
+	bak1 := p2b_str(rm1_o, "backup_id")
+	testing.expect(t, bak1 != "", "bak1 created")
+
+	// 2. Put a LOCKED skill at ov-sk -> force_overwrite MUST be refused!
+	os.make_directory_all(ov_dir)
+	locked_md := "---\nname: ov-sk\ndescription: Locked occupant\nversion: 1\ncreated_by: user\nstatus: active\nlocked: true\n---\n\nLocked body\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)locked_md)
+	skills_snapshot_reset_for_test()
+	r_ov_lock, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
+	testing.expect(t, !r_ov_lock.ok && strings.contains(r_ov_lock.error, "locked"), r_ov_lock.error)
+	cur_bytes, _ := os.read_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(cur_bytes), "Locked body"), "locked skill untouched")
+
+	// 3. Corrupt/unclosed or UTF-8 BOM frontmatter containing `locked: true` (where skill_parse_frontmatter returns fm_ok == false)
+	// MUST be refused by both skill_remove AND force_overwrite restore!
+	unclosed_locked_md := "---\nname: ov-sk\nlocked: true\n\nUnclosed locked body\n"
+	_, _, unclosed_fm_ok, _ := skill_parse_frontmatter(unclosed_locked_md, context.temp_allocator)
+	testing.expect(t, !unclosed_fm_ok, "unclosed frontmatter must fail skill_parse_frontmatter")
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)unclosed_locked_md)
+	r_corrupt_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
+	testing.expect(t, !r_corrupt_rm.ok && strings.contains(r_corrupt_rm.error, "locked"), r_corrupt_rm.error)
+	r_corrupt_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
+	testing.expect(t, !r_corrupt_ov.ok && strings.contains(r_corrupt_ov.error, "locked"), r_corrupt_ov.error)
+
+	bom_locked_md := "\xef\xbb\xbf---\nname: ov-sk\nlocked: true\n---\n\nBOM locked body\n"
+	_, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
+	testing.expect(t, !bom_fm_ok, "UTF-8 BOM frontmatter must fail skill_parse_frontmatter")
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)bom_locked_md)
+	r_bom_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
+	testing.expect(t, !r_bom_rm.ok && strings.contains(r_bom_rm.error, "locked"), r_bom_rm.error)
+	r_bom_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
+	testing.expect(t, !r_bom_ov.ok && strings.contains(r_bom_ov.error, "locked"), r_bom_ov.error)
+
+	// 4. Replace with an UNLOCKED skill ("Displaced V2") -> force_overwrite succeeds, backs up Displaced V2, restores Original V1 & stats!
+	displaced_md := "---\nname: ov-sk\ndescription: Displaced V2\nversion: 2\ncreated_by: user\nstatus: active\nlocked: false\n---\n\nDisplaced V2 body\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)displaced_md)
+	skills_snapshot_reset_for_test()
+
+	r_ov_ok, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
+	testing.expectf(t, r_ov_ok.ok, "force_overwrite unlocked failed: %s", r_ov_ok.error)
+	restored_bytes, _ := os.read_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), context.temp_allocator)
+	testing.expect(t, strings.contains(string(restored_bytes), "Original V1 body"), "original V1 restored")
+
+	// Verify restored usage_count from saved skill-stats.json.
+	recs, _ := skills_list_records(context.temp_allocator)
+	restored_uses := 0
+	for rec in recs {
+		if rec.meta.name == "ov-sk" do restored_uses = rec.meta.usage_count
+	}
+	testing.expect_value(t, restored_uses, 1)
+
+	// Verify displaced V2 was saved as a reversible skill_removed backup in adoption_list!
+	al_r, _ := adoption_list_apply(Adoption_List{}, ui)
+	al_o := p2b_parse_data(t, al_r)
+	found_displaced := false
+	for item in al_o["adoptions"].(json.Array) {
+		ao := item.(json.Object)
+		aid := p2b_str(ao, "id")
+		if aid != bak1 && p2b_str(ao, "kind") == "skill_removed" && !p2b_bool(ao, "restored") {
+			disp_path := fmt.tprintf("%s/%s/payload/ov-sk/SKILL.md", adoption_backups_root(context.temp_allocator), aid)
+			if db, ok := os.read_entire_file(disp_path, context.temp_allocator); ok == nil && strings.contains(string(db), "Displaced V2 body") {
+				found_displaced = true
+			}
+		}
+	}
+	testing.expect(t, found_displaced, "displaced unlocked skill must be backed up reversibly instead of destroyed")
+
+	chk := run_command(Ledger_Check{id = "skill:ov-sk"}, ui)
+	testing.expectf(t, chk.ok && strings.contains(chk.data, `"out_of_band":[]`), "ledger clean after force_overwrite restore: %s", chk.data)
 }

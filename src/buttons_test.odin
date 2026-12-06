@@ -1318,6 +1318,8 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 		atlas_adopt_confirm_clear()
 		atlas_inst_adopt_clear()
 		atlas_skill_adopt_clear()
+		atlas_skill_picker_clear()
+		atlas_skill_remove_confirm_clear()
 		state.home_open = false
 		atlas_page.tab = .Chat
 		core.home_root = old_home

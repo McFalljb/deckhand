@@ -174,22 +174,12 @@ sp_card_scroll :: proc() {
 
 @(private = "file")
 sp_open :: proc(section: Maybe(core.Setting_Section)) {
-	peek_close() // one look at a time (ui_peek.odin)
-	spage.card, spage.card_find, spage.card_moved = "", 0, false // settings_page_open_card sets them after
-	if sec, ok := section.?; ok && sec != spage.section {
-		spage.section = sec
-		spage.top = true
-		tf_set(&spage.search, "")
-	}
 	if !settings_page_shown() {
-		ui_hover = nil // the pane's hover is not the page's
-		deck.on = false // the Deck view gives way; the session under it stays under the page
-		usage_page_off() // and the Usage page
-		project_search_off() // and project search
-		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
-		spage.sel, spage.top = -1, true
 		// as the Deck view: no session on screen, so no pane is laid out or gets a key (on a
-		// separate core, dispatched asynchronously so opening Settings never stalls the UI thread)
+		// separate core, dispatched asynchronously so opening Settings never stalls the UI thread).
+		// Dispatch Show_No_Session before tearing down overlays/home so a lost core or refusal
+		// never leaves the UI half-changed.
+		opened_now := false
 		if core.cur_view() != nil {
 			r, ready, err := client_async_start(&spage.open_op, core.Show_No_Session{})
 			if err != "" {
@@ -203,12 +193,26 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 					app.redraw = true
 					return
 				}
-				spage.on = true
+				opened_now = true
 			}
 		} else {
 			client_async_drop(&spage.open_op)
-			spage.on = true
+			opened_now = true
 		}
+		ui_hover = nil // the pane's hover is not the page's
+		deck.on = false // the Deck view gives way; the session under it stays under the page
+		usage_page_off() // and the Usage page
+		project_search_off() // and project search
+		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
+		spage.sel, spage.top = -1, true
+		if opened_now do spage.on = true
+	}
+	peek_close() // one look at a time (ui_peek.odin)
+	spage.card, spage.card_find, spage.card_moved = "", 0, false // settings_page_open_card sets them after
+	if sec, ok := section.?; ok && sec != spage.section {
+		spage.section = sec
+		spage.top = true
+		tf_set(&spage.search, "")
 	}
 	if spage.on && state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	app.redraw = true
@@ -385,8 +389,10 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		#partial switch status {
 		case .Done:
 			if r.ok {
-				spage.on = true
-				if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+				if core.cur_view() == nil {
+					spage.on = true
+					if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+				}
 			} else {
 				toast_show(r.error != "" ? r.error : "Could not open Settings", true)
 			}

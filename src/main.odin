@@ -723,14 +723,14 @@ event_os :: proc "c" (e: ^sapp.Event) {
 			return
 		}
 	}
+	if e.type == .MOUSE_SCROLL && !core.autotest_active do scroll_info_begin()
+	defer if e.type == .MOUSE_SCROLL do scroll_info_end()
 	event(e)
 }
 
 event :: proc(e: ^sapp.Event) {
 	client.busy += 1 // as in frame(): no release mid-event (client_on_drain)
 	defer client.busy -= 1
-	if e.type == .MOUSE_SCROLL do scroll_info_begin()
-	defer if e.type == .MOUSE_SCROLL do scroll_info_end()
 	client_before_event() // the replica holds what timers did since the last frame (client.odin)
 	defer client_drain()
 	// the press's pane lets go (ui_panes.odin); leaving the window keeps it (the release may come back)

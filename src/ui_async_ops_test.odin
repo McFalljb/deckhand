@@ -608,3 +608,115 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 
 	client.sock = nil
 }
+
+@(test)
+settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_spage := spage
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_cur := state.current_session
+	saved_open := state.open_sessions
+	saved_focus := state.focus_widget
+	saved_home := state.home_open
+	saved_deck := deck.on
+	saved_upage := upage.on
+	saved_psearch := psearch.on
+	toast = {}
+	spage = {}
+	state.focus_widget = ""
+	defer {
+		settings_page_async_clear(abandon = false)
+		sp_edit_end()
+		delete(spage.edit.field.buf)
+		delete(spage.search.buf)
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		spage = saved_spage
+		app.redraw = saved_redraw
+		state.current_session = saved_cur
+		state.open_sessions = saved_open
+		state.focus_widget = saved_focus
+		state.home_open = saved_home
+		deck.on = saved_deck
+		upage.on = saved_upage
+		psearch.on = saved_psearch
+	}
+
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results {
+			core.result_free(r)
+			delete(k, heap)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+	}
+
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	sess_arr := make([dynamic]core.Open_Session, 0, 1, heap)
+	append(&sess_arr, core.Open_Session{id = 99})
+	defer delete(sess_arr)
+	state.open_sessions = sess_arr
+	state.current_session = 99
+
+	// 1. Race guard: if user switched to / kept a session while Show_No_Session was in flight
+	// (core.cur_view() != nil when .Done arrives), settings_page_tick must NOT open Settings or steal focus.
+	settings_page_open()
+	testing.expect(t, spage.open_op.active, "open_op in flight")
+	oid := ua_read_cmd_id(&sock_core, `"show_no_session"`)
+	testing.expect(t, oid != "", "show_no_session dispatched")
+	// Drain any queued frames before delivering reply.
+	_ = ua_read_cmd_ids_now(&sock_core, `"set_focus"`)
+	if oid != "" {
+		// core.cur_view() is still non-nil (session 99 active) when .Done arrives!
+		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "tick consumed Show_No_Session reply")
+		testing.expect(t, !spage.on && !settings_page_shown(), "spage stays closed when a session is active")
+		testing.expect_value(t, state.focus_widget, "")
+		focus_ids := ua_read_cmd_ids_now(&sock_core, `"set_focus"`)
+		testing.expect_value(t, len(focus_ids), 0)
+	}
+
+	// 2. Failure preservation: if Show_No_Session fails to start (e.g. lost separate core),
+	// overlays and Atlas home_open must remain intact and spage.on stays false.
+	toast_clear()
+	deck.on = true
+	upage.on = true
+	psearch.on = true
+	state.home_open = true
+	client.lost = true
+	settings_page_open()
+	testing.expect(t, !spage.on && !spage.open_op.active, "spage did not open on lost core")
+	testing.expect_value(t, toast.text, LOST_NOTE)
+	testing.expect(t, deck.on, "deck.on preserved on open failure")
+	testing.expect(t, upage.on, "upage.on preserved on open failure")
+	testing.expect(t, psearch.on, "psearch.on preserved on open failure")
+	testing.expect(t, state.home_open, "home_open preserved on open failure")
+
+	client.sock = nil
+}

@@ -2,10 +2,11 @@ package main
 
 // Native macOS scroll wheel metadata forwarded past sokol (src/native/platform_macos.m).
 //
-// During a real AppKit MOUSE_SCROLL dispatch, main.odin captures platform_scroll_info() into
-// scroll_event_info so term_view.odin and markdown_view.odin can distinguish precise trackpad
-// point deltas (and native momentumPhase coasting) from discrete notched mouse wheels and
-// synthetic test events.
+// During a real AppKit MOUSE_SCROLL dispatch in event_os(), main.odin captures
+// platform_scroll_info() into scroll_event_info so term_view.odin and markdown_view.odin can
+// distinguish precise trackpad point deltas (and native momentumPhase coasting) from discrete
+// notched mouse wheels and synthetic test events. Direct event() callers (autotest, web_scroll,
+// unit tests) never populate scroll_event_info.
 
 import "core"
 
@@ -30,22 +31,23 @@ Native_Scroll_Info :: struct {
 @(private = "file")
 scroll_event_info: Native_Scroll_Info
 
-// Captures the live native scroll event at the start of event() for .MOUSE_SCROLL.
-// Synthetic autotest events always leave valid = false so they fall back to sokol's deltas.
+// Captures the live native scroll event at the start of event_os() for real OS .MOUSE_SCROLL
+// dispatches. Any call while autotest mode is active leaves valid = false so synthetic events
+// always fall back to sokol's deltas and never read a stale NSApp.currentEvent.
 scroll_info_begin :: proc() {
-	if core.autotest_active && autotest.injecting {
+	if core.autotest_active {
 		scroll_event_info = {}
 		return
 	}
 	scroll_event_info = platform_scroll_info()
 }
 
-// Clears the captured scroll info when event() finishes.
+// Clears the captured scroll info when event_os() finishes.
 scroll_info_end :: proc() {
 	scroll_event_info = {}
 }
 
-// Returns the scroll info captured for the active .MOUSE_SCROLL dispatch ({} outside it).
+// Returns the scroll info captured for the active OS .MOUSE_SCROLL dispatch ({} outside event_os()).
 scroll_info_current :: proc() -> Native_Scroll_Info {
 	return scroll_event_info
 }

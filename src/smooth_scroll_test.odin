@@ -214,3 +214,27 @@ smooth_scroll_markdown_precise_discrete_and_fallback :: proc(t: ^testing.T) {
 	md_preview_scroll(&v, &ev, {valid = true, precise = true, delta_y = 900.0})
 	testing.expect_value(t, v.scroll, f32(0.0))
 }
+
+@(test)
+smooth_scroll_info_guarded_outside_os_events :: proc(t: ^testing.T) {
+	saved_autotest := core.autotest_active
+	saved_injecting := autotest.injecting
+	defer {
+		scroll_info_end()
+		core.autotest_active = saved_autotest
+		autotest.injecting = saved_injecting
+	}
+
+	// Outside event_os(), scroll_info_current() is always invalid (direct event() callers fall back).
+	testing.expect(t, !scroll_info_current().valid, "invalid outside event_os")
+
+	// Under autotest mode, scroll_info_begin() must leave valid == false even when injecting == false
+	// (so autotest's `scroll` and `web_scroll` can never pick up a stale NSApp.currentEvent).
+	core.autotest_active = true
+	autotest.injecting = false
+	scroll_info_begin()
+	testing.expect(t, !scroll_info_current().valid, "autotest mode never captures native scroll info")
+
+	scroll_info_end()
+	testing.expect(t, !scroll_info_current().valid, "cleared after scroll_info_end")
+}

@@ -14,8 +14,11 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:text/regex"
+import regex_vm "core:text/regex/virtual_machine"
+import "core:time"
 import "core:unicode"
 import "core:unicode/utf8"
 import "core"
@@ -25,6 +28,7 @@ import clay "../build/clay-odin"
 
 TERM_FIND_MAX :: 10_000
 TERM_FIND_MAX_ROWS :: 50_000 // cap very deep scrollbacks to the most recent rows
+TERM_FIND_THROTTLE :: 250 * time.Millisecond // rate-limit automatic live-output rebuilds while streaming
 TERM_FIND_Z :: i16(6) // above terminals, below tab drag (7), menus (8), palette (10), tooltips (30)
 
 Term_Match :: struct {
@@ -62,6 +66,8 @@ Term_Search :: struct {
 	content_screen:      gh.Terminal_Screen,
 	content_valid:       bool,
 	extract_count:       int, // extraction passes run (tests)
+	last_extract:        time.Tick, // last scrollback extraction (throttles live streaming rebuilds)
+	pending_sync:        bool, // live output changed while throttled; term_search_pending_tick wakes redraw
 
 	// Match cache key (query + flags + content snapshot)
 	query_key:           string, // owned
@@ -191,6 +197,22 @@ col_for_byte_end :: proc(cells: []Cell_Byte, byte_off: int, cols: u16) -> u16 {
 	return min(end_col, cols)
 }
 
+// True when t.gt's content/dimensions/screen differ from the cached extraction.
+@(private = "file")
+term_search_content_dirty :: proc(t: ^Term_View) -> bool {
+	if t == nil || t.gt == nil do return false
+	s := &t.search
+	if !s.content_valid || s.content_gen != t.search_gen do return true
+	cols, vrows: u16
+	total_rows: c.size_t
+	screen: gh.Terminal_Screen
+	gh.terminal_get(t.gt, .Cols, &cols)
+	gh.terminal_get(t.gt, .Rows, &vrows)
+	gh.terminal_get(t.gt, .Total_Rows, &total_rows)
+	gh.terminal_get(t.gt, .Active_Screen, &screen)
+	return s.content_rows != u64(total_rows) || s.content_cols != cols || s.content_vrows != vrows || s.content_screen != screen
+}
+
 // Rebuilds s.text and s.row_spans from t.gt when terminal content has changed.
 @(private = "file")
 term_search_extract :: proc(t: ^Term_View) -> bool {
@@ -200,6 +222,7 @@ term_search_extract :: proc(t: ^Term_View) -> bool {
 		s.text = ""
 		clear(&s.row_spans)
 		s.content_valid = false
+		s.pending_sync = false
 		return false
 	}
 	cols, vrows: u16
@@ -216,6 +239,7 @@ term_search_extract :: proc(t: ^Term_View) -> bool {
 	   s.content_cols == cols &&
 	   s.content_vrows == vrows &&
 	   s.content_screen == screen {
+		s.pending_sync = false
 		return false
 	}
 
@@ -229,6 +253,8 @@ term_search_extract :: proc(t: ^Term_View) -> bool {
 	s.content_screen = screen
 	s.content_valid = true
 	s.extract_count += 1
+	s.last_extract = time.tick_now()
+	s.pending_sync = false
 
 	if cols == 0 || total_rows == 0 do return true
 
@@ -271,12 +297,113 @@ term_search_extract :: proc(t: ^Term_View) -> bool {
 // ---- byte-range search (plain + regex) ----
 
 @(private = "file")
-term_find_byte_ranges :: proc(s: ^Term_Search, text, q: string) -> [][2]int {
-	out := make([dynamic][2]int, context.temp_allocator)
+is_ascii_string :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) {
+		if s[i] >= 0x80 do return false
+	}
+	return true
+}
+
+// Runs a compiled regex VM across str without slicing str, preserving string_pointer,
+// last_rune, and current_rune so ^, \A, \b, and \B never spuriously re-match after earlier hits.
+@(private = "file")
+regex_find_in_str :: proc(vm: ^regex_vm.Machine, threads: int, str: string, base_off: int, out: ^[dynamic][2]int, limit: int) {
+	vm.memory = str
+	at := 0
+	for at <= len(str) && len(out) < limit {
+		vm.string_pointer = at
+		vm.top_thread = 0
+		vm.current_rune_size = 0
+		if at > 0 {
+			prev_r, _ := utf8.decode_last_rune(str[:at])
+			vm.last_rune = prev_r
+			vm.current_rune = prev_r
+		} else {
+			vm.last_rune = 0
+			vm.current_rune = 0
+		}
+		for i in 0 ..< threads {
+			vm.threads[i] = {}
+			vm.next_threads[i] = {}
+		}
+		saved: ^[20]int
+		ok: bool
+		{
+			context.allocator = context.temp_allocator
+			saved, ok = regex_vm.run(vm, true)
+		}
+		if !ok || saved == nil do break
+		lo, hi := saved[0], saved[1]
+		if lo < 0 || hi < 0 do break
+		if hi > lo {
+			append(out, [2]int{base_off + lo, base_off + hi})
+			at = hi
+		} else {
+			// Zero-width match: advance by one UTF-8 rune so we never loop or split a rune.
+			if lo >= len(str) do break
+			_, sz := utf8.decode_rune(str[lo:])
+			at = lo + max(sz, 1)
+		}
+	}
+}
+
+@(private = "file")
+plain_find_in_line :: proc(line: string, base_off: int, q: string, needle_lower: string, q_ascii: bool, case_sensitive: bool, out: ^[dynamic][2]int) {
+	if case_sensitive {
+		at := 0
+		for {
+			i := strings.index(line[at:], q)
+			if i < 0 do break
+			append(out, [2]int{base_off + at + i, base_off + at + i + len(q)})
+			at += i + max(len(q), 1)
+		}
+		return
+	}
+	if needle_lower == "" do return
+	// Pure-ASCII fast path: ASCII lowercasing is strictly 1-to-1 on byte offsets.
+	if q_ascii && is_ascii_string(line) {
+		hay := strings.to_lower(line, context.temp_allocator)
+		at := 0
+		for {
+			i := strings.index(hay[at:], needle_lower)
+			if i < 0 do break
+			append(out, [2]int{base_off + at + i, base_off + at + i + len(needle_lower)})
+			at += i + max(len(needle_lower), 1)
+		}
+		return
+	}
+	// Non-ASCII: map every lowercased UTF-8 byte back to its exact original byte offset in line.
+	lb := strings.builder_make(0, len(line), context.temp_allocator)
+	orig := make([dynamic]int, 0, len(line) + 1, context.temp_allocator)
+	for r, idx in line {
+		lr := unicode.to_lower(r)
+		buf, sz := utf8.encode_rune(lr)
+		strings.write_bytes(&lb, buf[:sz])
+		for _ in 0 ..< sz do append(&orig, idx)
+	}
+	append(&orig, len(line))
+	lhay := strings.to_string(lb)
+	at := 0
+	for {
+		i := strings.index(lhay[at:], needle_lower)
+		if i < 0 do break
+		lo_l := at + i
+		hi_l := lo_l + len(needle_lower)
+		if hi_l < len(orig) && orig[hi_l] > orig[lo_l] {
+			append(out, [2]int{base_off + orig[lo_l], base_off + orig[hi_l]})
+		}
+		at = max(hi_l, lo_l + 1)
+	}
+}
+
+// Searches logical lines from newest (bottom) to oldest (top) up to max_matches, then reverses
+// into chronological order so the match cap always preserves the newest/visible matches.
+@(private = "file")
+term_find_byte_ranges :: proc(s: ^Term_Search, text, q: string, max_matches := TERM_FIND_MAX) -> [][2]int {
 	delete(s.error)
 	s.error = ""
 	s.capped = false
-	if q == "" || text == "" do return out[:]
+	if q == "" || text == "" || max_matches <= 0 do return nil
 
 	if s.regex {
 		flags := regex.Flags{.Multiline, .Unicode}
@@ -284,76 +411,75 @@ term_find_byte_ranges :: proc(s: ^Term_Search, text, q: string) -> [][2]int {
 		re, err := regex.create(q, flags, context.temp_allocator, context.temp_allocator)
 		if err != nil {
 			s.error = strings.clone("bad pattern")
-			return out[:]
+			return nil
 		}
-		at := 0
-		for at <= len(text) && len(out) < TERM_FIND_MAX {
-			cap, ok := regex.match_and_allocate_capture(re, text[at:], context.temp_allocator)
-			if !ok || len(cap.pos) == 0 do break
-			lo, hi := at + cap.pos[0][0], at + cap.pos[0][1]
-			if hi > lo {
-				append(&out, [2]int{lo, hi})
-				at = hi
-			} else {
-				if lo >= len(text) do break
-				_, sz := utf8.decode_rune(text[lo:])
-				at = lo + max(sz, 1)
+		vm := regex_vm.create(re.program, "", context.temp_allocator)
+		vm.class_data = re.class_data
+		threads := max(1, regex_vm.opcode_count(vm.code) - 1)
+
+		// Explicit multi-line patterns (\n / \r) run across the full text keeping the newest max_matches.
+		if strings.contains(q, "\\n") || strings.contains(q, "\\r") || strings.contains_any(q, "\r\n") {
+			all := make([dynamic][2]int, context.temp_allocator)
+			regex_find_in_str(&vm, threads, text, 0, &all, max(int))
+			if len(all) > max_matches {
+				s.capped = true
+				return all[len(all) - max_matches:]
 			}
+			return all[:]
 		}
-		s.capped = len(out) >= TERM_FIND_MAX
-		return out[:]
+
+		rev_out := make([dynamic][2]int, context.temp_allocator)
+		line_matches := make([dynamic][2]int, context.temp_allocator)
+		end := len(text)
+		for end >= 0 {
+			start := strings.last_index_byte(text[:end], '\n') + 1
+			line := text[start:end]
+			if len(line) > 0 {
+				clear(&line_matches)
+				regex_find_in_str(&vm, threads, line, start, &line_matches, max_matches + 1)
+				#reverse for m in line_matches {
+					if len(rev_out) >= max_matches {
+						s.capped = true
+						break
+					}
+					append(&rev_out, m)
+				}
+				if s.capped do break
+			}
+			if start == 0 do break
+			end = start - 1
+		}
+		slice.reverse(rev_out[:])
+		return rev_out[:]
 	}
 
-	if s.case_sensitive {
-		at := 0
-		for len(out) < TERM_FIND_MAX {
-			i := strings.index(text[at:], q)
-			if i < 0 do break
-			append(&out, [2]int{at + i, at + i + len(q)})
-			at += i + max(len(q), 1)
-		}
-		s.capped = len(out) >= TERM_FIND_MAX
-		return out[:]
-	}
+	q_ascii := is_ascii_string(q)
+	needle_lower := s.case_sensitive ? q : strings.to_lower(q, context.temp_allocator)
+	if !s.case_sensitive && needle_lower == "" do return nil
 
-	// Case-insensitive plain search: fast path when UTF-8 lowercasing keeps byte offsets identical,
-	// with a rune-tracked fallback for length-changing Unicode foldings (e.g. U+0130 'İ').
-	hay := strings.to_lower(text, context.temp_allocator)
-	needle := strings.to_lower(q, context.temp_allocator)
-	if needle == "" do return out[:]
-	if len(hay) == len(text) {
-		at := 0
-		for len(out) < TERM_FIND_MAX {
-			i := strings.index(hay[at:], needle)
-			if i < 0 do break
-			append(&out, [2]int{at + i, at + i + len(needle)})
-			at += i + max(len(needle), 1)
-		}
-	} else {
-		lb := strings.builder_make(0, len(text), context.temp_allocator)
-		orig := make([dynamic]int, 0, len(text) + 1, context.temp_allocator)
-		for r, idx in text {
-			lr := unicode.to_lower(r)
-			buf, sz := utf8.encode_rune(lr)
-			strings.write_bytes(&lb, buf[:sz])
-			for _ in 0 ..< sz do append(&orig, idx)
-		}
-		append(&orig, len(text))
-		lhay := strings.to_string(lb)
-		at := 0
-		for len(out) < TERM_FIND_MAX {
-			i := strings.index(lhay[at:], needle)
-			if i < 0 do break
-			lo_l := at + i
-			hi_l := lo_l + len(needle)
-			if hi_l < len(orig) && orig[hi_l] > orig[lo_l] {
-				append(&out, [2]int{orig[lo_l], orig[hi_l]})
+	rev_out := make([dynamic][2]int, context.temp_allocator)
+	line_matches := make([dynamic][2]int, context.temp_allocator)
+	end := len(text)
+	for end >= 0 {
+		start := strings.last_index_byte(text[:end], '\n') + 1
+		line := text[start:end]
+		if len(line) > 0 {
+			clear(&line_matches)
+			plain_find_in_line(line, start, q, needle_lower, q_ascii, s.case_sensitive, &line_matches)
+			#reverse for m in line_matches {
+				if len(rev_out) >= max_matches {
+					s.capped = true
+					break
+				}
+				append(&rev_out, m)
 			}
-			at = hi_l
+			if s.capped do break
 		}
+		if start == 0 do break
+		end = start - 1
 	}
-	s.capped = len(out) >= TERM_FIND_MAX
-	return out[:]
+	slice.reverse(rev_out[:])
+	return rev_out[:]
 }
 
 @(private = "file")
@@ -423,15 +549,47 @@ term_map_matches :: proc(t: ^Term_View, ranges: [][2]int) {
 }
 
 // Recomputes matches if the query, flags, or terminal content changed.
+// Empty queries exit immediately without formatting scrollback. Automatic live-output rebuilds
+// (force == false) are throttled by TERM_FIND_THROTTLE while output streams; explicit query/option
+// edits and navigation (force == true) rebuild immediately.
 // When jump is true and matches exist, selects the match nearest the viewport (preferring the
 // latest match at or above the bottom of the current viewport) and scrolls to bring it into view.
-term_search_update :: proc(t: ^Term_View, jump := false) {
+term_search_update :: proc(t: ^Term_View, jump := false, force := false, max_matches := TERM_FIND_MAX) {
 	if t == nil || t.gt == nil do return
 	s := &t.search
-	content_changed := term_search_extract(t)
 	q := tf_text(&s.query)
-	key := fmt.tprintf("%v|%v|%s", s.case_sensitive, s.regex, q)
+	if q == "" {
+		clear(&s.matches)
+		delete(s.error)
+		s.error = ""
+		delete(s.query_key)
+		s.query_key = ""
+		s.capped = false
+		s.current = -1
+		s.match_valid = false
+		s.pending_sync = false
+		return
+	}
+
+	key := fmt.tprintf("%v|%v|%d|%s", s.case_sensitive, s.regex, max_matches, q)
 	query_changed := !s.match_valid || key != s.query_key
+	content_dirty := term_search_content_dirty(t)
+	if !content_dirty && !query_changed {
+		s.pending_sync = false
+		return
+	}
+
+	content_changed := false
+	if content_dirty {
+		if !force && !query_changed && s.content_valid && s.last_extract != {} && time.tick_since(s.last_extract) < TERM_FIND_THROTTLE {
+			s.pending_sync = true
+			return
+		}
+		content_changed = term_search_extract(t)
+	} else {
+		s.pending_sync = false
+	}
+
 	if !content_changed && !query_changed do return
 
 	prev_match: Term_Match
@@ -449,8 +607,7 @@ term_search_update :: proc(t: ^Term_View, jump := false) {
 	s.capped = false
 	s.current = -1
 
-	if q == "" do return
-	ranges := term_find_byte_ranges(s, s.text, q)
+	ranges := term_find_byte_ranges(s, s.text, q, max_matches)
 	term_map_matches(t, ranges)
 	if len(s.matches) == 0 do return
 
@@ -510,7 +667,7 @@ term_search_step :: proc(t: ^Term_View, dir: int) {
 	if t == nil || t.gt == nil do return
 	s := &t.search
 	if tf_text(&s.query) == "" do return
-	term_search_update(t, jump = false)
+	term_search_update(t, jump = false, force = true)
 	n := len(s.matches)
 	if n == 0 do return
 	if s.current < 0 || s.current >= n {
@@ -573,7 +730,7 @@ term_search_prepare :: proc(t: ^Term_View) {
 	}
 	s.open = true
 	s.restore_agent_input = atlas_page_shown() && atlas_page.tab == .Chat
-	term_search_update(t, jump = true)
+	term_search_update(t, jump = true, force = true)
 	t.changed = true
 	app.redraw = true
 }
@@ -595,6 +752,7 @@ term_search_close :: proc(t: ^Term_View) {
 	delete(s.query_key)
 	s.query_key = ""
 	s.match_valid = false
+	s.pending_sync = false
 	if state.focus_widget == "term_find" {
 		ui_do(core.Set_Focus{restore_agent && atlas_page_shown() && atlas_page.tab == .Chat ? "agent_input" : ""})
 	}
@@ -606,9 +764,25 @@ term_search_close :: proc(t: ^Term_View) {
 term_search_query_changed :: proc() {
 	t := term_search_target()
 	if t == nil || !t.search.open do return
-	term_search_update(t, jump = true)
+	term_search_update(t, jump = true, force = true)
 	t.changed = true
 	app.redraw = true
+}
+
+// Called before frame()'s redraw gate: returns true once a throttled live-output search rebuild
+// becomes due so search results settle smoothly after streaming slows down.
+term_search_pending_tick :: proc() -> bool {
+	now := time.tick_now()
+	due := false
+	for _, v in term_views {
+		if v == nil || !v.search.open || !v.search.pending_sync do continue
+		if v.search.last_extract == {} || time.tick_diff(v.search.last_extract, now) >= TERM_FIND_THROTTLE {
+			v.search.pending_sync = false
+			v.changed = true
+			due = true
+		}
+	}
+	return due
 }
 
 // Per-frame upkeep: release "term_find" focus if the user switched away from a terminal with open search.
@@ -909,11 +1083,24 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 		}
 		if w == "term_find" && t.search.open {
 			shift := mods & sapp.MODIFIER_SHIFT != 0
+			no_mod := mods == 0
 			#partial switch e.key_code {
 			case .ENTER, .KP_ENTER:
 				term_search_step(t, shift ? -1 : 1)
 				app.key_taken = true
 				return true
+			case .UP:
+				if no_mod {
+					term_search_step(t, -1)
+					app.key_taken = true
+					return true
+				}
+			case .DOWN:
+				if no_mod {
+					term_search_step(t, 1)
+					app.key_taken = true
+					return true
+				}
 			case .ESCAPE:
 				term_search_close(t)
 				app.key_taken = true
@@ -937,11 +1124,11 @@ term_search_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 			term_search_step(t, 1)
 		case bar_hit(pn, atlas, "term_find_case", "atlas_term_find_case", e.mouse_x, e.mouse_y):
 			t.search.case_sensitive = !t.search.case_sensitive
-			term_search_update(t, jump = true)
+			term_search_update(t, jump = true, force = true)
 			t.changed = true
 		case bar_hit(pn, atlas, "term_find_regex", "atlas_term_find_regex", e.mouse_x, e.mouse_y):
 			t.search.regex = !t.search.regex
-			term_search_update(t, jump = true)
+			term_search_update(t, jump = true, force = true)
 			t.changed = true
 		case bar_hit(pn, atlas, "term_find_close", "atlas_term_find_close", e.mouse_x, e.mouse_y):
 			term_search_close(t)

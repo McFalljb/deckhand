@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "core"
 import gh "ghostty"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -91,7 +92,7 @@ term_search_plain_and_case_sensitivity :: proc(t: ^testing.T) {
 	extracts_before := tv.search.extract_count
 
 	ts_write(&tv, "\r\nmore ALPHA output")
-	term_search_update(&tv, jump = false)
+	term_search_update(&tv, jump = false, force = true)
 	testing.expect_value(t, tv.search.extract_count, extracts_before + 1)
 	testing.expect_value(t, len(tv.search.matches), 5)
 }
@@ -331,12 +332,18 @@ term_search_actions_dispatch_and_selection_prefill :: proc(t: ^testing.T) {
 	testing.expect(t, term_search_event(nil, &ev), "⇧⌘G consumed")
 	testing.expect_value(t, tv.search.current, 1)
 
-	// Enter / Shift+Enter step matches
+	// Enter / Shift+Enter and Down / Up arrows step matches
 	ev = sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
 	testing.expect(t, term_search_event(nil, &ev), "Enter consumed")
 	testing.expect_value(t, tv.search.current, 0)
 	ev = sapp.Event{type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SHIFT}
 	testing.expect(t, term_search_event(nil, &ev), "Shift+Enter consumed")
+	testing.expect_value(t, tv.search.current, 1)
+	ev = sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
+	testing.expect(t, term_search_event(nil, &ev), "Down arrow consumed")
+	testing.expect_value(t, tv.search.current, 0)
+	ev = sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	testing.expect(t, term_search_event(nil, &ev), "Up arrow consumed")
 	testing.expect_value(t, tv.search.current, 1)
 
 	// Esc closes find bar and returns focus to terminal ("")
@@ -475,4 +482,173 @@ term_search_bar_overlay_and_mouse_isolation :: proc(t: ^testing.T) {
 	click_el(t, fp, "term_find_close")
 	testing.expect(t, !tv.search.open, "× closed find bar")
 	testing.expect_value(t, ts_pty_bytes, 0)
+}
+
+@(test)
+term_search_empty_query_and_streaming_throttle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	term_views_drop_all()
+	defer term_views_drop_all()
+
+	tv := new(Term_View, runtime.heap_allocator())
+	tv.tab_id = 9001
+	ts_make_term(tv, 40, 5)
+	term_views[tv.tab_id] = tv
+
+	tv.search.open = true
+	// (a) Empty query must NEVER extract scrollback even as output streams in.
+	for i in 0 ..< 5 {
+		ts_write(tv, fmt.tprintf("streaming line %d\r\n", i))
+		term_search_update(tv, jump = false, force = false)
+	}
+	testing.expect_value(t, tv.search.extract_count, 0)
+	testing.expect(t, !tv.search.pending_sync, "no pending sync for empty query")
+
+	// (b) First non-empty query extracts once; rapid streaming updates inside TERM_FIND_THROTTLE do not re-extract.
+	tf_set(&tv.search.query, "line")
+	term_search_update(tv, jump = false, force = false)
+	testing.expect_value(t, tv.search.extract_count, 1)
+	testing.expect_value(t, len(tv.search.matches), 5)
+
+	for i in 5 ..< 10 {
+		ts_write(tv, fmt.tprintf("streaming line %d\r\n", i))
+		term_search_update(tv, jump = false, force = false)
+	}
+	testing.expect_value(t, tv.search.extract_count, 1)
+	testing.expect(t, tv.search.pending_sync, "deferred update marked pending")
+	testing.expect(t, !term_search_pending_tick(), "tick does not fire before throttle elapses")
+
+	// Once throttle elapses, term_search_pending_tick wakes redraw and next update re-extracts.
+	tv.search.last_extract = time.tick_add(tv.search.last_extract, -(TERM_FIND_THROTTLE + time.Millisecond))
+	testing.expect(t, term_search_pending_tick(), "tick wakes redraw once throttle elapses")
+	term_search_update(tv, jump = false, force = false)
+	testing.expect_value(t, tv.search.extract_count, 2)
+	testing.expect_value(t, len(tv.search.matches), 10)
+
+	// (c) Explicit query change rebuilds immediately even inside the throttle window.
+	ts_write(tv, "brand new token\r\n")
+	tf_set(&tv.search.query, "token")
+	term_search_update(tv, jump = false, force = false)
+	testing.expect_value(t, tv.search.extract_count, 3)
+	testing.expect_value(t, len(tv.search.matches), 1)
+}
+
+@(test)
+term_search_cap_keeps_newest_matches :: proc(t: ^testing.T) {
+	tv: Term_View
+	ts_make_term(&tv, 100, 5)
+	defer term_view_free(&tv)
+
+	for i in 0 ..< 20 {
+		ts_write(&tv, fmt.tprintf("row %02d hit\r\n", i))
+	}
+
+	tv.search.open = true
+	tf_set(&tv.search.query, "hit")
+	term_search_update(&tv, jump = false, force = true, max_matches = 5)
+	testing.expect(t, tv.search.capped, "capped at 5")
+	testing.expect_value(t, len(tv.search.matches), 5)
+	if len(tv.search.matches) == 5 {
+		// Must keep the 5 newest rows (15..19) in chronological order, not rows 0..4.
+		for k in 0 ..< 5 {
+			testing.expect_value(t, tv.search.matches[k].start_row, u32(15 + k))
+		}
+	}
+
+	// Same newest-first guarantee for regex search.
+	tv.search.regex = true
+	tf_set(&tv.search.query, "h[a-z]+")
+	term_search_update(&tv, jump = false, force = true, max_matches = 5)
+	testing.expect(t, tv.search.capped, "regex capped at 5")
+	testing.expect_value(t, len(tv.search.matches), 5)
+	if len(tv.search.matches) == 5 {
+		for k in 0 ..< 5 {
+			testing.expect_value(t, tv.search.matches[k].start_row, u32(15 + k))
+		}
+	}
+
+	// Full TERM_FIND_MAX (10,000) cap with >10,000 matches keeps newest bottom rows.
+	tv2: Term_View
+	ts_make_term(&tv2, 100, 5)
+	defer term_view_free(&tv2)
+	line100 := strings.repeat("a", 100, context.temp_allocator)
+	for i in 0 ..< 110 {
+		ts_write(&tv2, line100)
+		if i + 1 < 110 do ts_write(&tv2, "\r\n")
+	}
+	tv2.search.open = true
+	tf_set(&tv2.search.query, "a")
+	term_search_update(&tv2, jump = false, force = true)
+	testing.expect(t, tv2.search.capped, "capped at TERM_FIND_MAX")
+	testing.expect_value(t, len(tv2.search.matches), TERM_FIND_MAX)
+	if len(tv2.search.matches) == TERM_FIND_MAX {
+		testing.expect_value(t, tv2.search.matches[0].start_row, u32(10))
+		testing.expect_value(t, tv2.search.matches[TERM_FIND_MAX - 1].start_row, u32(109))
+	}
+}
+
+@(test)
+term_search_regex_anchors_and_word_boundaries :: proc(t: ^testing.T) {
+	tv: Term_View
+	ts_make_term(&tv, 40, 5)
+	defer term_view_free(&tv)
+
+	ts_write(&tv, "foofoo\r\nfoo bar\r\nabab ab")
+	tv.search.open = true
+	tv.search.regex = true
+
+	// ^foo must match once on "foofoo" (col 0..3) and once on "foo bar" (col 0..3), NOT twice on "foofoo".
+	tf_set(&tv.search.query, "^foo")
+	term_search_update(&tv, jump = false, force = true)
+	testing.expect_value(t, len(tv.search.matches), 2)
+	if len(tv.search.matches) == 2 {
+		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 0, end_row = 0, end_col = 3})
+		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 1, start_col = 0, end_row = 1, end_col = 3})
+	}
+
+	// \bab must match at col 0..2 and col 5..7 on "abab ab", NOT at col 2..4 inside "abab".
+	tf_set(&tv.search.query, "\\bab")
+	term_search_update(&tv, jump = false, force = true)
+	testing.expect_value(t, len(tv.search.matches), 2)
+	if len(tv.search.matches) == 2 {
+		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 2, start_col = 0, end_row = 2, end_col = 2})
+		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 2, start_col = 5, end_row = 2, end_col = 7})
+	}
+
+	// foo$ must match only the trailing "foo" on "foofoo".
+	tf_set(&tv.search.query, "foo$")
+	term_search_update(&tv, jump = false, force = true)
+	testing.expect_value(t, len(tv.search.matches), 1)
+	if len(tv.search.matches) == 1 {
+		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 3, end_row = 0, end_col = 6})
+	}
+}
+
+@(test)
+term_search_unicode_case_insensitive_offset_alignment :: proc(t: ^testing.T) {
+	tv: Term_View
+	ts_make_term(&tv, 40, 5)
+	defer term_view_free(&tv)
+
+	// U+0130 ('İ', 2 bytes -> 'i', 1 byte) and U+023A ('Ⱥ', 2 bytes -> 'ⱥ', 3 bytes) have
+	// opposite byte-length deltas under unicode.to_lower so total byte length is unchanged,
+	// yet intermediate byte offsets shift. Pure-ASCII fast path must NOT trigger here.
+	// Columns: col 0 'İ', col 1 ' ', col 2 'A', col 3 'B', col 4 ' ', col 5 'Ⱥ', col 6 ' ', col 7..12 "ALPHA".
+	ts_write(&tv, "\u0130 AB \u023a ALPHA")
+	tv.search.open = true
+	tv.search.case_sensitive = false
+
+	tf_set(&tv.search.query, "ab")
+	term_search_update(&tv, jump = false, force = true)
+	testing.expect_value(t, len(tv.search.matches), 1)
+	if len(tv.search.matches) == 1 {
+		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 2, end_row = 0, end_col = 4})
+	}
+
+	tf_set(&tv.search.query, "alpha")
+	term_search_update(&tv, jump = false, force = true)
+	testing.expect_value(t, len(tv.search.matches), 1)
+	if len(tv.search.matches) == 1 {
+		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 7, end_row = 0, end_col = 12})
+	}
 }

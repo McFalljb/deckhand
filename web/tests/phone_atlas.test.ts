@@ -155,6 +155,7 @@ class FakeElement extends FakeNode {
   // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
   onclick: unknown = null;
   onpointerdown: unknown = null;
+  onpointercancel: unknown = null;
   onmousedown: unknown = null;
   onkeydown: unknown = null;
   oninput: unknown = null;
@@ -1627,15 +1628,17 @@ test("PhoneSession Next waiting pill button and guarded horizontal header swipe 
       { type: "focus_tab", tab_id: 930 },
     ]);
 
-    // Multi-touch or short swipe does NOT jump.
+    // Left-edge swipe (iOS back-swipe), multi-touch, or short swipe does NOT jump.
     commands.length = 0;
+    header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 12, clientY: 20 }] }));
+    header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 120, clientY: 20 }] }));
     header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 200, clientY: 20 }] }));
     header.dispatchEvent(new FakeEvent("touchmove", { touches: [{ clientX: 180, clientY: 20 }, { clientX: 190, clientY: 20 }] }));
     header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 100, clientY: 20 }] }));
     header.dispatchEvent(new FakeEvent("touchstart", { touches: [{ clientX: 200, clientY: 20 }] }));
     header.dispatchEvent(new FakeEvent("touchend", { changedTouches: [{ clientX: 170, clientY: 20 }] }));
     await flush();
-    assert.deepEqual(commands, [], "multi-touch and short swipes ignored");
+    assert.deepEqual(commands, [], "left-edge, multi-touch, and short swipes ignored");
   });
 
   // When only the current session/tab is waiting, the Next pill is hidden.
@@ -1691,7 +1694,7 @@ test("Deck inline Needs-you actions: confirmations, held bars, open action items
               summary: "Close running tab?",
               command: { type: "close_tab", tab_id: 2010 },
               class: "tab_close",
-              caller: { kind: "control" },
+              caller: { kind: "panel", tab_id: 2010 },
             },
           ],
         },
@@ -1798,5 +1801,104 @@ test("Deck inline Needs-you actions: confirmations, held bars, open action items
     assert.match(root.textContent, /Choose rollout strategy/);
     assert.match(root.textContent, /Canary rolls out to 10% first/);
     assert.match(root.textContent, /Answer in Deckhand on your Mac/);
+  });
+});
+
+test("Deck inline Confirm refuses to approve a replaced confirmation when Deck reorders or swaps tokens between pointerdown and click", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, store, commands } = makeApp({
+      atlasOpen: false,
+      phone: true,
+      deck: [
+        { session: 301, group: "needs_you", tab: 3010 },
+        { session: 302, group: "needs_you", tab: 3020 },
+      ],
+      extraSections: {
+        sessions: {
+          home: 100,
+          current_session: 0,
+          open_sessions: [
+            { id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 99, home: true, title: "Atlas" },
+            { id: 301, machine: 0, agent: "pi", pi_session_id: "s1", project_id: 1, cwd: "/a", active_tab: 3010, title: "Card A" },
+            { id: 302, machine: 0, agent: "pi", pi_session_id: "s2", project_id: 1, cwd: "/a", active_tab: 3020, title: "Card B" },
+          ],
+        },
+        "tabs:301": [{ id: 3010, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "tabs:302": [{ id: 3020, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: true, question: false, unseen: false }],
+        "webst:301": { from: 3010, tabs: { "3010": ["waiting", "waiting", -1, "Confirm A"] } },
+        "webst:302": { from: 3020, tabs: { "3020": ["waiting", "waiting", -1, "Confirm B"] } },
+        confirmations: {
+          pending_confirmations: [
+            { token: "tok-A", summary: "Run A?", command: { type: "panel_action", tab_id: 3010, action: "a" }, class: "panel_action", caller: { kind: "panel", tab_id: 3010 } },
+            { token: "tok-B", summary: "Delete B?", command: { type: "close_tab", tab_id: 3020 }, class: "tab_close", caller: { kind: "panel", tab_id: 3020 } },
+          ],
+        },
+      },
+    });
+
+    const rerender = () =>
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Deck, {})), root as unknown as Element);
+    rerender();
+    await flush();
+
+    // 1. User presses pointerdown on Card A's Confirm (tok-A) in slot 0.
+    let cards = root.findAll((el) => el.hasClass("card"));
+    const cardAConfirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.ok(cardAConfirm);
+    cardAConfirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+
+    // Before click fires, Deck reorders Card B into slot 0!
+    store.applyDelta({
+      version: 2,
+      sections: {
+        web: {
+          ...store.web!,
+          deck: [
+            { session: 302, group: "needs_you", tab: 3020 },
+            { session: 301, group: "needs_you", tab: 3010 },
+          ],
+        },
+      },
+    });
+    rerender();
+    await flush();
+
+    // Click lands on the Confirm button now occupying slot 0 (Card B, tok-B): must NOT confirm tok-B!
+    cards = root.findAll((el) => el.hasClass("card"));
+    const slot0Confirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.notEqual(slot0Confirm, cardAConfirm, "keyed Card and Confirm button are distinct DOM nodes after reorder");
+    commands.length = 0;
+    slot0Confirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [], "reordered Card B confirmation must NOT execute when pointerdown targeted tok-A");
+
+    // 2. Token swap on the same card (Card B) between pointerdown (tok-B) and click (tok-B2): must NOT confirm tok-B2!
+    slot0Confirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+    store.applyDelta({
+      version: 3,
+      sections: {
+        confirmations: {
+          pending_confirmations: [
+            { token: "tok-B2", summary: "Dangerous B2?", command: { type: "close_session", session: 302 }, class: "tab_close", caller: { kind: "panel", tab_id: 3020 } },
+          ],
+        },
+      },
+    });
+    rerender();
+    await flush();
+
+    cards = root.findAll((el) => el.hasClass("card"));
+    const swappedConfirm = cards[0].find((el) => el.localName === "button" && el.textContent === "Confirm")!;
+    assert.notEqual(swappedConfirm, slot0Confirm, "keyed Confirm button remounts when token swaps");
+    commands.length = 0;
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [], "replaced tok-B2 must NOT execute after pointerdown on tok-B");
+
+    // 3. A fresh pointerdown + click on tok-B2 succeeds cleanly.
+    swappedConfirm.dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, cancelable: true }));
+    swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);
   });
 });

@@ -525,30 +525,23 @@ export function confirmPendingCommand(
   };
 }
 
-// Finds a pending confirmation belonging to a session or one of its tabs (preferring preferredTabId).
+// Finds a pending confirmation originated by one of this session's tabs (preferring preferredTabId).
+// Matches caller.tab_id only (never target command.tab_id / command.session) so a foreign caller
+// targeting this session cannot hijack its Needs-you card.
 export function sessionPendingConfirmation(
   confirmations: readonly PendingConfirmation[],
-  sessionId: number,
   tabIds: ReadonlySet<number>,
   preferredTabId = 0,
 ): PendingConfirmation | null {
-  const matchesTab = (c: PendingConfirmation, tid: number): boolean => {
-    if (!tid) return false;
-    const cmdTab = typeof c.command?.tab_id === "number" ? c.command.tab_id : 0;
-    const callerTab = typeof c.caller?.tab_id === "number" ? c.caller.tab_id : 0;
-    return cmdTab === tid || callerTab === tid;
-  };
-  if (preferredTabId) {
-    const exact = confirmations.find((c) => matchesTab(c, preferredTabId));
+  const callerTabId = (c: PendingConfirmation): number =>
+    typeof c.caller?.tab_id === "number" ? c.caller.tab_id : 0;
+  if (preferredTabId && tabIds.has(preferredTabId)) {
+    const exact = confirmations.find((c) => callerTabId(c) === preferredTabId);
     if (exact) return exact;
   }
   for (const c of confirmations) {
-    const cmdTab = typeof c.command?.tab_id === "number" ? c.command.tab_id : 0;
-    const callerTab = typeof c.caller?.tab_id === "number" ? c.caller.tab_id : 0;
-    const cmdSession = typeof c.command?.session === "number" ? c.command.session : 0;
-    if ((cmdTab && tabIds.has(cmdTab)) || (callerTab && tabIds.has(callerTab)) || cmdSession === sessionId) {
-      return c;
-    }
+    const tid = callerTabId(c);
+    if (tid && tabIds.has(tid)) return c;
   }
   return null;
 }
@@ -588,10 +581,12 @@ export type DeckCardAction =
 // - Never sends blind raw terminal input ("y"/"\r") from a Deck card.
 // - Never sends action_item_answer from web (core enforces who = .User_Here for local Mac only):
 //   surfaces the open action item preview + "Answer" jump into the session/Panels view instead.
-// - Per-tab webbars only (b.tab === targetTab.id, never harness-wide b.tab === 0).
+// - Only attaches confirmations originated by this session's tabs (caller.tab_id).
+// - Only surfaces waiting-tone per-tab webbars (b.tab === targetTab.id && b.tone === "waiting"),
+//   never info/error bars (such as Restart/Reload) or harness-wide bars (b.tab === 0), and ranks
+//   open action items ahead of waiting bars.
 export function deckCardAction(opts: {
   group: WebAttention["group"];
-  sessionId: number;
   tabs: readonly Tab[];
   targetTab: Tab | undefined;
   confirmations: readonly PendingConfirmation[];
@@ -604,13 +599,8 @@ export function deckCardAction(opts: {
   const tabIds = new Set(opts.tabs.map((t) => t.id));
   const preferredTabId = opts.targetTab?.id ?? 0;
 
-  const conf = sessionPendingConfirmation(opts.confirmations, opts.sessionId, tabIds, preferredTabId);
+  const conf = sessionPendingConfirmation(opts.confirmations, tabIds, preferredTabId);
   if (conf) return { kind: "confirmation", confirmation: conf };
-
-  if (preferredTabId) {
-    const bar = opts.tabBars.find((b) => b.tab === preferredTabId && b.actions.length > 0);
-    if (bar) return { kind: "bar", bar };
-  }
 
   if (opts.openActionItems.length > 0) {
     const first = opts.openActionItems[0];
@@ -626,6 +616,11 @@ export function deckCardAction(opts: {
       more: opts.openActionItems.length - 1,
       previewOptions,
     };
+  }
+
+  if (preferredTabId) {
+    const bar = opts.tabBars.find((b) => b.tab === preferredTabId && b.tone === "waiting" && b.actions.length > 0);
+    if (bar) return { kind: "bar", bar };
   }
 
   if (opts.phone) {
@@ -700,6 +695,7 @@ export function nextWaitingTarget(
 export const HEADER_SWIPE_MIN_X = 48;
 export const HEADER_SWIPE_MAX_MS = 600;
 export const HEADER_SWIPE_AXIS_RATIO = 1.5;
+export const HEADER_SWIPE_EDGE_PX = 24;
 
 export interface HeaderSwipeInput {
   startX: number;
@@ -712,8 +708,10 @@ export interface HeaderSwipeInput {
 
 // Guarded horizontal swipe on PhoneSession's header (.phone-bar):
 // Returns +1 (swipe left -> next waiting), -1 (swipe right -> previous waiting), or 0.
+// Ignores swipes starting within the left screen edge (< 24px, e.g. iOS Safari back-swipe).
 export function detectHeaderSwipe(ev: HeaderSwipeInput): -1 | 0 | 1 {
   if (ev.multiTouch) return 0;
+  if (ev.startX < HEADER_SWIPE_EDGE_PX) return 0;
   if (ev.elapsedMs < 0 || ev.elapsedMs > HEADER_SWIPE_MAX_MS) return 0;
   const dx = ev.endX - ev.startX;
   const dy = ev.endY - ev.startY;

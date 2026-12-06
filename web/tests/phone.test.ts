@@ -606,15 +606,22 @@ test("attention-first initial phone route: lands on Deck once when attention is 
   );
 });
 
-test("Deck inline actions: confirmation matching/safety, per-tab bars, open action items, and safe jump fallback", () => {
+test("Deck inline actions: confirmation caller-only matching, open action items ahead of waiting bars, info/error bars excluded, and safe jump fallback", () => {
   const t1 = tab(10, "pi_tab");
   const t2 = tab(11, "claude_tab");
-  const conf: PendingConfirmation = {
+  const confOwn: PendingConfirmation = {
     token: "tok-1",
     summary: "Close running tab?",
     command: { type: "close_tab", tab_id: 11 },
     class: "tab_close",
-    caller: { kind: "control" },
+    caller: { kind: "panel", tab_id: 11 },
+  };
+  const confOtherTab: PendingConfirmation = {
+    token: "tok-10",
+    summary: "Run panel action?",
+    command: { type: "panel_action", tab_id: 10 },
+    class: "panel_action",
+    caller: { kind: "panel", tab_id: 10 },
   };
   const fsConf: PendingConfirmation = {
     token: "tok-fs",
@@ -623,16 +630,30 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
     class: "fs_delete",
     caller: { kind: "ui" },
   };
+  const foreignCallerConf: PendingConfirmation = {
+    token: "tok-foreign",
+    summary: "Close tab 11 from another session?",
+    command: { type: "close_tab", tab_id: 11, session: 5 },
+    class: "tab_close",
+    caller: { kind: "panel", tab_id: 999 },
+  };
+  const modCallerConf: PendingConfirmation = {
+    token: "tok-mod",
+    summary: "Mod action targeting session 5?",
+    command: { type: "close_session", session: 5 },
+    class: "tab_close",
+    caller: { kind: "mod", mod_id: "helper" },
+  };
   const badConf: PendingConfirmation = {
     token: "tok-bad",
     summary: "Future command?",
     command: null,
     class: "unknown",
-    caller: { kind: "control" },
+    caller: { kind: "panel", tab_id: 11 },
   };
 
   // Safe confirmation command builder mirrors ConfirmBar semantics.
-  assert.deepEqual(confirmPendingCommand([conf], "tok-1"), {
+  assert.deepEqual(confirmPendingCommand([confOwn], "tok-1"), {
     ok: true,
     command: { type: "close_tab", tab_id: 11, confirm: "tok-1" },
     fsChanged: false,
@@ -642,13 +663,22 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
     command: { type: "delete_path", session: 5, path: "a.ts", confirm: "tok-fs" },
     fsChanged: true,
   });
-  assert.deepEqual(confirmPendingCommand([conf], "gone"), { ok: false, stale: true });
+  assert.deepEqual(confirmPendingCommand([confOwn], "gone"), { ok: false, stale: true });
   assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);
 
-  // Matching confirmation prefers preferredTabId, then any session tab or session id.
-  assert.equal(sessionPendingConfirmation([conf, fsConf], 5, new Set([10, 11]), 11), conf);
-  assert.equal(sessionPendingConfirmation([fsConf], 5, new Set([10, 11]), 10), fsConf);
-  assert.equal(sessionPendingConfirmation([conf], 99, new Set([999]), 999), null);
+  // Matching confirmation uses caller.tab_id ONLY (prefers preferredTabId, never foreign/target callers).
+  assert.equal(sessionPendingConfirmation([confOtherTab, confOwn], new Set([10, 11]), 11), confOwn);
+  assert.equal(sessionPendingConfirmation([confOtherTab], new Set([10, 11]), 11), confOtherTab);
+  assert.equal(
+    sessionPendingConfirmation([foreignCallerConf], new Set([10, 11]), 11),
+    null,
+    "confirmation from another session's caller targeting session B's tab must NOT attach to session B's card",
+  );
+  assert.equal(
+    sessionPendingConfirmation([modCallerConf, fsConf], new Set([10, 11]), 11),
+    null,
+    "non-tab caller targeting this session must NOT attach to this session's card",
+  );
 
   // Action items reader filters to open items only and prefers target tab.
   const openItem: ActionItem = {
@@ -664,14 +694,13 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
   assert.equal(items.length, 1);
   assert.equal(items[0].item.id, "ai-1");
 
-  // Priority: confirmation > per-tab bar > open action item > phone jump fallback; non-needs_you -> none.
+  // Priority: confirmation > open action item > waiting per-tab bar > phone jump fallback; non-needs_you -> none.
   assert.equal(
     deckCardAction({
       group: "working",
-      sessionId: 5,
       tabs: [t1, t2],
       targetTab: t2,
-      confirmations: [conf],
+      confirmations: [confOwn],
       tabBars: [],
       openActionItems: items,
       dot: "working",
@@ -682,10 +711,9 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
 
   const actConf = deckCardAction({
     group: "needs_you",
-    sessionId: 5,
     tabs: [t1, t2],
     targetTab: t2,
-    confirmations: [conf],
+    confirmations: [confOwn],
     tabBars: [{ tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 held", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] }],
     openActionItems: items,
     dot: "waiting",
@@ -693,32 +721,15 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
   });
   assert.equal(actConf.kind, "confirmation");
 
-  // Harness-wide reload bar (tab: 0) is ignored; per-tab bar (tab: 11) is surfaced.
-  const actBar = deckCardAction({
+  // Open action item ranks ahead of waiting/info webbars (and never sends doomed action_item_answer).
+  const actItemOverBar = deckCardAction({
     group: "needs_you",
-    sessionId: 5,
     tabs: [t1, t2],
     targetTab: t2,
     confirmations: [],
     tabBars: [
-      { tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] },
-      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Drop", command: { type: "claude_held", tab_id: 11, op: "drop" } }, { label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
+      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
     ],
-    openActionItems: items,
-    dot: "waiting",
-    phone: true,
-  });
-  assert.equal(actBar.kind, "bar");
-  if (actBar.kind === "bar") assert.equal(actBar.bar.kind, "held");
-
-  // Open action item surfaces preview + up to 3 option labels (no doomed action_item_answer command).
-  const actItem = deckCardAction({
-    group: "needs_you",
-    sessionId: 5,
-    tabs: [t1, t2],
-    targetTab: t2,
-    confirmations: [],
-    tabBars: [{ tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] }],
     openActionItems: [
       ...items,
       { tabId: 10, item: { id: "ai-3", rev: 1, title: "Second Q", mode: "open", status: "open" } },
@@ -726,24 +737,62 @@ test("Deck inline actions: confirmation matching/safety, per-tab bars, open acti
     dot: "question",
     phone: true,
   });
-  assert.equal(actItem.kind, "action_item");
-  if (actItem.kind === "action_item") {
-    assert.equal(actItem.item.id, "ai-1");
-    assert.equal(actItem.more, 1);
-    assert.deepEqual(actItem.previewOptions, ["Canary", "Full", "Skip"]);
+  assert.equal(actItemOverBar.kind, "action_item");
+  if (actItemOverBar.kind === "action_item") {
+    assert.equal(actItemOverBar.item.id, "ai-1");
+    assert.equal(actItemOverBar.more, 1);
+    assert.deepEqual(actItemOverBar.previewOptions, ["Canary", "Full", "Skip"]);
   }
+
+  // Per-tab waiting bar (tab: 11, tone: "waiting") surfaces when there is no confirmation or open action item;
+  // harness-wide bars (tab: 0) and non-waiting bars (tone: "info" / "error") are ignored.
+  const actBar = deckCardAction({
+    group: "needs_you",
+    tabs: [t1, t2],
+    targetTab: t2,
+    confirmations: [],
+    tabBars: [
+      { tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] },
+      { tab: 11, harness: "claude", kind: "claude_update", tone: "info", text: "Restart available", actions: [{ label: "Restart", command: { type: "claude_restart_changed" } }] },
+      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Drop", command: { type: "claude_held", tab_id: 11, op: "drop" } }, { label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
+    ],
+    openActionItems: [],
+    dot: "waiting",
+    phone: true,
+  });
+  assert.equal(actBar.kind, "bar");
+  if (actBar.kind === "bar") assert.equal(actBar.bar.kind, "held");
+
+  // Waiting tab with an "info" Restart bar (or "error" bar) still gets its safe Reply jump instead of Restart.
+  assert.deepEqual(
+    deckCardAction({
+      group: "needs_you",
+      tabs: [t2],
+      targetTab: t2,
+      confirmations: [],
+      tabBars: [
+        { tab: 11, harness: "claude", kind: "claude_reload", tone: "info", text: "Restart available", actions: [{ label: "Restart", command: { type: "claude_restart_changed" } }] },
+        { tab: 11, harness: "claude", kind: "status", tone: "error", text: "Hooks silent", actions: [{ label: "Show settings", settings: "agents" }] },
+      ],
+      openActionItems: [],
+      dot: "waiting",
+      phone: true,
+    }),
+    { kind: "jump", label: "Reply" },
+    "waiting tab with info Restart bar or error bar keeps Reply jump instead of surfacing unrelated bar",
+  );
 
   // Waiting terminal prompt fallback: Reply / Open on phone, crisp none on desktop.
   assert.deepEqual(
-    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: true }),
+    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: true }),
     { kind: "jump", label: "Reply" },
   );
   assert.deepEqual(
-    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "error", phone: true }),
+    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "error", phone: true }),
     { kind: "jump", label: "Open" },
   );
   assert.deepEqual(
-    deckCardAction({ group: "needs_you", sessionId: 5, tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: false }),
+    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: false }),
     { kind: "none" },
   );
 });
@@ -791,9 +840,13 @@ test("nextWaitingTarget: skips current (session, tab), wraps forward/backward in
   assert.deepEqual(nextWaitingTarget(rows, 4, 40, -1), { target: rows[2], count: 3 });
 });
 
-test("detectHeaderSwipe: guards minimum travel, horizontal axis dominance, duration, and multi-touch", () => {
+test("detectHeaderSwipe: guards left screen edge, minimum travel, horizontal axis dominance, duration, and multi-touch", () => {
   assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 152, endY: 25, elapsedMs: 180 }), 1, "swipe left 48px -> next");
-  assert.equal(detectHeaderSwipe({ startX: 100, startY: 20, endX: 148, endY: 22, elapsedMs: 180 }), -1, "swipe right 48px -> prev");
+  assert.equal(detectHeaderSwipe({ startX: 60, startY: 20, endX: 120, endY: 22, elapsedMs: 180 }), -1, "swipe right from x=60 -> prev");
+  assert.equal(detectHeaderSwipe({ startX: 60, startY: 20, endX: 10, endY: 22, elapsedMs: 180 }), 1, "swipe left from x=60 -> next");
+  assert.equal(detectHeaderSwipe({ startX: 12, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }), 0, "left edge startX=12 ignored (iOS Safari back-swipe)");
+  assert.equal(detectHeaderSwipe({ startX: 23, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }), 0, "left edge startX=23 ignored");
+  assert.equal(detectHeaderSwipe({ startX: 24, startY: 20, endX: 72, endY: 20, elapsedMs: 180 }), -1, "startX=24 allowed");
   assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 153, endY: 20, elapsedMs: 180 }), 0, "47px too short");
   assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 140, endY: 60, elapsedMs: 180 }), 0, "diagonal |dx| == |dy|*1.5 rejected");
   assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 601 }), 0, "too slow (>600ms)");

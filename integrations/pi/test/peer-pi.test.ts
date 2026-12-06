@@ -170,6 +170,8 @@ async function withMockDeckhand(opts: { peerTab?: boolean; controlToken?: boolea
 		sessionManager: { getSessionId: () => "owner-uuid", getSessionFile: () => "" },
 	};
 	for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+	for (const fn of handlers.get("resources_discover") ?? []) await fn({ type: "resources_discover", cwd: dir, reason: "startup" }, ctx);
+	await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 	const waitWire = (pred: (m: any) => boolean) => {
 		const hit = wire.find(pred);

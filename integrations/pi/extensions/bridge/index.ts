@@ -63,6 +63,7 @@ const COMMAND_TIMEOUT_MS = 60_000; // a deckhand:command without timeoutMs
 export const MODE_WAIT_MS = 1000; // session_start waits this long at most for the first handshake (the mode)
 const NAME_MAX = 200; // pi.name: Deckhand sends at most 80 characters
 const PROMPT_TITLE_MAX = 80; // first-line preview carried once on pi.status (Deckhand redacts and caps it further)
+const PENDING_PROMPTS_MAX = 16; // max early pi.prompt calls queued while startup resources_discover finishes
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 const promptTitleOf = (text: unknown): string => {
 	if (typeof text !== "string") return "";
@@ -82,6 +83,9 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	let ctx: ExtensionContext | undefined; // set while active
 	let sock: net.Socket | undefined;
 	let ready = false; // handshake done on the current connection
+	let startupReady = false; // initial resources_discover (+ post-discover tick) or first agent_start completed
+	let startupTimer: NodeJS.Timeout | undefined;
+	const pendingPrompts: { msg: Record<string, any>; sock: net.Socket }[] = []; // early pi.prompt calls queued until startupReady
 	let panelsOn = false; // the current connection's Deckhand draws panels
 	let isPeerTab = false; // Deckhand says this tab was spawned via pi_tab_open (no nested peer tools)
 	let peerToolsRegistered = false;
@@ -161,9 +165,31 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	}
 	const notIdle = () => busyReasons(current(), ctx!.hasPendingMessages());
 
+	/** Mark startup complete, flush deferred pi.status / wait_idle updates, and drain early pi.prompt calls. */
+	function markStartupReady() {
+		clearTimeout(startupTimer);
+		startupTimer = undefined;
+		if (closed || !ctx) return;
+		startupReady = true;
+		update();
+		if (pendingPrompts.length) {
+			const queued = pendingPrompts.splice(0);
+			let delivered = false;
+			for (const entry of queued) {
+				if (closed || !ctx) break;
+				if (entry.sock !== sock || !sock || sock.destroyed) continue;
+				try {
+					if (deliverPrompt(entry.msg, delivered)) delivered = true;
+				} catch (e) {
+					answer(entry.msg.id, { ok: false, error: e instanceof Error ? e.message : String(e) });
+				}
+			}
+		}
+	}
+
 	/** Send pi.status if it changed; answer wait_idle requests once pi is idle. */
 	function update() {
-		if (!ctx || closed) return;
+		if (!ctx || closed || !startupReady) return;
 		try {
 			const cur = current();
 			const s = JSON.stringify({ ...cur, ...modelInfo() });
@@ -179,7 +205,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	function answerIdle() {
 		idleTimer = undefined;
 		try {
-			if (!ctx || closed || notIdle().length) return; // the next update() checks again
+			if (!ctx || closed || !startupReady || notIdle().length) return; // the next update() checks again
 			for (const [id, t] of waiters) clearTimeout(t), answer(id, { ok: true });
 			waiters.clear();
 		} catch {}
@@ -219,6 +245,42 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		send({ type: "pi.session", pi_session_id: sm.getSessionId(), session_file: sm.getSessionFile() ?? "", cwd: ctx!.cwd });
 	}
 
+	function deliverPrompt(m: Record<string, any>, forceFollowUp = false): boolean {
+		if (typeof m.text !== "string" || !m.text.trim()) {
+			answer(m.id, { ok: false, error: "text is required" });
+			return false;
+		}
+		const images = wireImages(m.images);
+		if (typeof images === "string") {
+			answer(m.id, { ok: false, error: images });
+			return false;
+		}
+		const refused = promptRefusal({ dialogs, compacting });
+		if (refused) {
+			answer(m.id, { ok: false, error: refused });
+			return false;
+		}
+		const expand = m.expand === true;
+		if (expand) {
+			const getCmds = (pi as unknown as { getCommands?: () => { name?: unknown }[] }).getCommands;
+			const badSlash = typeof getCmds === "function" ? unknownSlashError(m.text, getCmds.call(pi)) : undefined;
+			if (badSlash) {
+				answer(m.id, { ok: false, error: badSlash });
+				return false;
+			}
+		}
+		const pt = promptTitleOf(m.text);
+		if (pt) pendingPromptTitle = pt;
+		if (expand) {
+			// Always pass deliverAs: "followUp" (pi ignores it while idle, and safely queues if a run is starting).
+			pi.sendUserMessage(promptContent(m.text, images ?? []), { expandPromptTemplates: true, deliverAs: "followUp" });
+		} else {
+			pi.sendUserMessage(promptContent(m.text, images ?? []), forceFollowUp || !ctx!.isIdle() ? { deliverAs: "followUp" } : undefined);
+		}
+		answer(m.id, { ok: true });
+		return true;
+	}
+
 	function handle(m: Record<string, any>) {
 		if (closed) return;
 		if (m.type === "result") {
@@ -242,26 +304,16 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		if (m.type === "event" && m.event === "finished") return void calls.onFinished(m);
 		if (m.id === undefined) return; // other events: none expected
 		if (m.type === "pi.prompt") {
-			if (typeof m.text !== "string" || !m.text.trim()) return answer(m.id, { ok: false, error: "text is required" });
-			const images = wireImages(m.images);
-			if (typeof images === "string") return answer(m.id, { ok: false, error: images });
-			const refused = promptRefusal({ dialogs, compacting });
-			if (refused) return answer(m.id, { ok: false, error: refused });
-			const expand = m.expand === true;
-			if (expand) {
-				const getCmds = (pi as unknown as { getCommands?: () => { name?: unknown }[] }).getCommands;
-				const badSlash = typeof getCmds === "function" ? unknownSlashError(m.text, getCmds.call(pi)) : undefined;
-				if (badSlash) return answer(m.id, { ok: false, error: badSlash });
+			if (!startupReady) {
+				if (!sock || sock.destroyed) return;
+				if (pendingPrompts.length >= PENDING_PROMPTS_MAX) {
+					return answer(m.id, { ok: false, error: "too many prompts queued during startup" });
+				}
+				pendingPrompts.push({ msg: m, sock });
+				return;
 			}
-			const pt = promptTitleOf(m.text);
-			if (pt) pendingPromptTitle = pt;
-			if (expand) {
-				// Always pass deliverAs: "followUp" (pi ignores it while idle, and safely queues if a run is starting).
-				pi.sendUserMessage(promptContent(m.text, images ?? []), { expandPromptTemplates: true, deliverAs: "followUp" });
-			} else {
-				pi.sendUserMessage(promptContent(m.text, images ?? []), ctx!.isIdle() ? undefined : { deliverAs: "followUp" });
-			}
-			return answer(m.id, { ok: true });
+			deliverPrompt(m);
+			return;
 		}
 		if (m.type === "pi.peer_event") {
 			pi.events.emit("deckhand:peer_event", m);
@@ -398,6 +450,9 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		s.on("error", () => {}); // "close" follows
 		s.on("close", () => {
 			clearTimeout(helloTimer);
+			for (let i = pendingPrompts.length - 1; i >= 0; i--) {
+				if (pendingPrompts[i].sock === s) pendingPrompts.splice(i, 1);
+			}
 			if (sock !== s) return;
 			sock = undefined;
 			ready = false;
@@ -609,6 +664,10 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	pi.on("session_start", async (_e, c) => {
 		if (c.mode !== "tui" || !deskSocket() || !deskToken(true)) return;
 		ctx = c;
+		startupReady = false;
+		clearTimeout(startupTimer);
+		startupTimer = undefined;
+		pendingPrompts.length = 0;
 		selected = thinking = undefined; // this runtime's model: ctx.model until a switch
 		// The extensions after us start once the first handshake says the mode (or it fails, or
 		// MODE_WAIT_MS): the repeat on resources_discover then reaches a sidebar among them.
@@ -637,6 +696,12 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	pi.on("resources_discover", () => {
 		sayModeAgain();
 		if (ctx && !closed) safeEmit(BRIDGE_READY_EVENT, ready);
+		if (!ctx || closed || startupReady || startupTimer) return;
+		// Defer initial pi.status by one macrotask so later synchronous resources_discover handlers
+		// (such as extensions/agents) and pi's synchronous extendResources() + _rebuildSystemPrompt()
+		// finish before Deckhand receives pi.status { agent: "idle" } and flushes parked prompts.
+		startupTimer = setTimeout(markStartupReady, 0);
+		startupTimer.unref?.();
 	});
 	pi.events.on(MODE_QUERY, sayModeAgain);
 	pi.events.on(BRIDGE_READY_QUERY, () => {
@@ -670,7 +735,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 	pi.on("before_agent_start", () => update());
 	pi.on("agent_start", () => {
 		error = question = false;
-		update();
+		markStartupReady();
 	});
 	pi.on("agent_end", (e) => {
 		({ error, question } = runOutcome(e.messages));
@@ -699,7 +764,15 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		if (closed || !ctx) return;
 		ready = false;
 		calls.failAll("session shut down");
+		for (const entry of pendingPrompts.splice(0)) {
+			if (entry.sock === sock && sock && !sock.destroyed) {
+				answer(entry.msg.id, { ok: false, error: "session shut down" });
+			}
+		}
 		closed = true;
+		startupReady = false;
+		clearTimeout(startupTimer);
+		startupTimer = undefined;
 		modeKnown?.();
 		clearTimeout(retry);
 		clearTimeout(subTimer);

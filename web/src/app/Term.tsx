@@ -166,6 +166,7 @@ export function TermPane(props: {
 
   // the tab it shows; again after the link came back (a fresh channel and snapshot)
   const linkUp = app.link.up;
+  const linkSerial = app.link.serial;
   useEffect(() => {
     if (!linkUp) dropKept(); // their channels went with the link
     let t = h.current;
@@ -185,14 +186,15 @@ export function TermPane(props: {
     }
     for (const [k, v] of byTab) if (v === t) byTab.delete(k);
     byTab.set(props.tabId, t);
-    if (!props.attachable || !linkUp) {
+    if (!props.attachable) {
       t.stream.detach();
       return;
     }
+    if (!linkUp) return;
     if (t.stream.tabId === props.tabId && t.stream.attached) return;
     if (t.stream.tabId === props.tabId) t.stream.reattach();
     else t.stream.attach(props.tabId);
-  }, [props.tabId, props.attachable, linkUp]);
+  }, [props.tabId, props.attachable, linkUp, linkSerial]);
 
   useEffect(() => {
     const t = h.current;
@@ -326,6 +328,10 @@ function keepTerm(held: Held, phone: boolean): void {
 function takeKept(tab: number): Held | null {
   const held = kept.get(tab) ?? null;
   kept.delete(tab);
+  if (held && !held.stream.attached) {
+    dropTerm(held);
+    return null;
+  }
   return held;
 }
 

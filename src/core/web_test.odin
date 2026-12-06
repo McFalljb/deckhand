@@ -393,10 +393,40 @@ web_hello_key_taken :: proc(t: ^testing.T) {
 	testing.expect(t, why != "", "not one whole frame")
 }
 
+// Application-level WebSocket heartbeat: channel 0 {"type":"ping"} replies with framed {"v":1,"type":"pong"};
+// other messages, terminal channels, and malformed frames are left alone.
+@(test)
+web_ws_ping_pong :: proc(t: ^testing.T) {
+	pong, ok := web_ping_reply(hello_frame(0, `{"v":1,"type":"ping"}`))
+	testing.expect(t, ok, "ping gets a pong")
+	testing.expect_value(t, ws_frame_problem(pong), "")
+	f, _, ferr := cw.next_frame(pong)
+	testing.expect(t, ferr == .None && f.channel == 0 && f.kind == u8(cw.Kind.Data), "channel 0 JSON frame")
+	v, err := json.parse_string(string(f.payload), .JSON, true, context.temp_allocator)
+	testing.expect(t, err == nil, "pong is JSON")
+	o, _ := v.(json.Object)
+	testing.expect_value(t, o["type"].(json.String) or_else "", "pong")
+	testing.expect_value(t, o["v"].(json.Integer) or_else 0, i64(PROTOCOL_VERSION))
+
+	_, ok = web_ping_reply(hello_frame(0, `{"type":"ping"}`))
+	testing.expect(t, ok, "ping without v still works")
+	_, ok = web_ping_reply(hello_frame(0, `{"v":1,"type":"state.subscribe"}`))
+	testing.expect(t, !ok, "other channel 0 messages pass through")
+	_, ok = web_ping_reply(hello_frame(0, `{"v":1,"type":"command","command":{"type":"ping"}}`))
+	testing.expect(t, !ok, "nested ping string is not a top-level ping")
+	_, ok = web_ping_reply(hello_frame(2, `{"v":1,"type":"ping"}`))
+	testing.expect(t, !ok, "terminal channels pass through")
+	_, ok = web_ping_reply(hello_frame(0, `not json "ping"`))
+	testing.expect(t, !ok, "invalid JSON passes through")
+}
+
 // Assets (#148 performance): a hashed name cached for good and its .gz copy to a browser that
 // takes gzip; index.html revalidated by its ETag (304); .gz names and unhashed names as before.
 @(test)
 web_asset_caching :: proc(t: ^testing.T) {
+	testing.expect_value(t, web_content_type("manifest.webmanifest"), "application/manifest+json")
+	testing.expect_value(t, web_content_type("apple-touch-icon.png"), "image/png")
+	testing.expect_value(t, web_content_type("icon-192.a1b2c3d4e5.png"), "image/png")
 	r, _, st := req("GET / HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip, deflate, br\r\nIf-None-Match: \"abc\"\r\n\r\n")
 	testing.expect_value(t, st, Http_Parse.Ok)
 	testing.expect_value(t, r.accept_encoding, "gzip, deflate, br")
@@ -430,5 +460,28 @@ web_asset_caching :: proc(t: ^testing.T) {
 		testing.expect(t, plain.encoding == "" && plain.vary && len(plain.data) > len(gz.data), "no gzip: the plain bytes")
 		_, gzname := web_asset_reply(strings.concatenate({js, ".gz"}, context.temp_allocator), "", "")
 		testing.expect(t, !gzname, "a .gz name is not served")
+		// PWA manifest & icons
+		mf, mfok := web_asset_reply("/manifest.webmanifest", "gzip", "")
+		testing.expect(t, mfok && mf.status == 200 && mf.ctype == "application/manifest+json" && mf.cache == "no-cache" && mf.etag != "", "manifest served with MIME and ETag")
+		mf304, _ := web_asset_reply("/manifest.webmanifest", "gzip", mf.etag)
+		testing.expect(t, mf304.status == 304 && len(mf304.data) == 0, "manifest 304 on ETag")
+		mv, merr := json.parse(mf.data, .JSON, true, context.temp_allocator)
+		testing.expect(t, merr == nil, "manifest is valid JSON")
+		if mo, is_obj := mv.(json.Object); is_obj {
+			testing.expect_value(t, mo["display"].(json.String) or_else "", "standalone")
+			if icons, is_arr := mo["icons"].(json.Array); is_arr {
+				testing.expect(t, len(icons) >= 2, "manifest lists PNG icons")
+				for ic in icons {
+					io, _ := ic.(json.Object)
+					src := io["src"].(json.String) or_else ""
+					ia, iok := web_asset_reply(src, "", "")
+					testing.expectf(t, iok && ia.status == 200 && ia.ctype == "image/png" && ia.cache == WEB_CACHE_IMMUTABLE, "icon %s served as immutable PNG", src)
+				}
+			}
+		}
+		ati, atiok := web_asset_reply("/apple-touch-icon.png", "", "")
+		testing.expect(t, atiok && ati.status == 200 && ati.ctype == "image/png" && ati.cache == "no-cache" && len(ati.data) > 8 && ati.data[0] == 0x89 && ati.data[1] == 'P', "apple-touch-icon served as PNG")
+		ati304, _ := web_asset_reply("/apple-touch-icon.png", "", ati.etag)
+		testing.expect(t, ati304.status == 304 && len(ati304.data) == 0, "apple-touch-icon 304 on ETag")
 	}
 }

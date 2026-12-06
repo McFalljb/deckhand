@@ -3489,8 +3489,13 @@ browser's `Host` header: the page refuses a connection whose origin is not the a
 opened at, so a proxy that rewrites `Host` shows the page but never connects.
 
 Over HTTPS the page is a secure context: **Copy** puts text on the clipboard directly, without
-the box. Notifications still show only in the page and the bell: Deckhand doesn't send system or
-push notifications to a browser yet.
+the box, and you can install Deckhand as a standalone Home Screen app (on iOS Safari: Share › **Add
+to Home Screen**; on Android Chrome: **Add to Home screen** / **Install app**). Deckhand serves a
+web app manifest (`/manifest.webmanifest`), PNG app icons (including a 180×180 Apple touch icon),
+and light/dark `theme-color` metadata so it launches full screen without browser chrome. Pairing
+storage is separate from Safari tabs on iOS, so pair once after opening the Home Screen icon.
+Notifications still show only in the page and the bell: Deckhand doesn't send system or push
+notifications to a browser yet.
 
 ### One view at a time
 
@@ -3504,6 +3509,16 @@ connects. When the window, another machine or another browser takes the view fro
 browser shows **Take back**. When the browser has lost Deckhand altogether (web access turned
 off, Deckhand stopped), it shows **Disconnected** with **Try again here**, which connects again
 and shows the sessions in the browser. Your sessions keep running either way.
+
+When a browser already has a view and the connection drops or the phone wakes from sleep, the
+page keeps showing the last-known session, Files view and drafts subtly dimmed with a compact
+**Reconnecting…** pill at the top instead of blanking back to **Connecting…**, and reconciles in
+place once the fresh snapshot arrives. Returning to the foreground (after any pause), coming back
+online, or restoring from the back/forward cache immediately probes the WebSocket with a
+lightweight `ping`/`pong` heartbeat (2.5 s timeout, plus a periodic 22 s idle heartbeat while
+visible) so silently dropped mobile sockets reconnect in 2–3 seconds instead of hanging. If the
+Mac took the view while the phone was away, the reconnected browser still shows **Your Mac is
+showing these sessions** with **View here**.
 
 While a browser has the view, an agent's commands on browser tabs fail, as when another machine
 views this one.

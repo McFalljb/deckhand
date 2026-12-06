@@ -54,6 +54,7 @@ WEB_PING :: 30 * time.Second
 WEB_SILENT :: 90 * time.Second
 WEB_COOKIE :: "deckhand_web"
 WEB_HELLO_MAX :: 16 * 1024 // the first message, before the key is checked
+WEB_PING_MAX :: 256 // an application-level channel 0 {"type":"ping"} frame
 WEB_CLOSE_KEY :: 4401 // the close code of a hello without this browser's key: the page pairs again
 WS_GUID :: "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -698,7 +699,9 @@ web_relay :: proc(fd: Sock_Fd, epoch: u64, key: string, early: []u8, id, name: s
 					close_code = 1003
 					break loop
 				}
-				if !sock_write_all(sp[0], f.payload) do break loop
+				if pong, is_ping := web_ping_reply(f.payload); is_ping {
+					if !ws_send(fd, .Binary, pong) do break loop
+				} else if !sock_write_all(sp[0], f.payload) do break loop
 			case .Text:
 				log_ln("Deckhand: a browser sent a text message (binary frames only)")
 				close_code = 1003
@@ -788,6 +791,24 @@ web_hello_key :: proc(msg: []u8, allocator := context.allocator) -> (key: string
 	take = bool(o["take"].(json.Boolean) or_else false)
 	id = strings.clone(string(o["id"].(json.String) or_else ""), allocator)
 	return strings.clone(k, allocator), buf[:], take, id, ""
+}
+
+// A browser's application-level heartbeat ping (channel 0 JSON {"type":"ping"}): answered directly
+// at the WebSocket relay with a framed {"v":1,"type":"pong"} so mobile wake detects half-open
+// sockets in 2-3 s (JS WebSockets cannot send RFC 6455 Ping control frames).
+web_ping_reply :: proc(msg: []u8, allocator := context.temp_allocator) -> (pong: []u8, ok: bool) {
+	if len(msg) > WEB_PING_MAX do return nil, false
+	f, _, ferr := cw.next_frame(msg)
+	if ferr != .None || f.channel != cw.JSON_CHANNEL || f.kind != u8(cw.Kind.Data) do return nil, false
+	if !strings.contains(string(f.payload), `"ping"`) do return nil, false
+	v, err := jg.parse_string(string(f.payload), .JSON, true, context.temp_allocator)
+	if err != nil do return nil, false
+	o, is_obj := v.(json.Object)
+	if !is_obj do return nil, false
+	if t, _ := o["type"].(json.String); t != "ping" do return nil, false
+	buf := make([dynamic]u8, allocator)
+	cw.encode(&buf, cw.JSON_CHANNEL, .Data, transmute([]u8)fmt.tprintf(`{{"v":%d,"type":"pong"}}`, PROTOCOL_VERSION))
+	return buf[:], true
 }
 
 // One unmasked message to the browser. False: the socket failed.

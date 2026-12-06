@@ -690,6 +690,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web.odin", "web_devices_decode", "jg.parse_string", "", ""}, // web-devices.json
 		{"src/core/web_http.odin", "web_pair_body", "jg.parse_string", "", ""}, // a browser's /api/pair body (at most WEB_BODY_MAX)
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)
+		{"src/core/web_http.odin", "web_ping_reply", "jg.parse_string", "", ""}, // a browser's channel 0 heartbeat ping (at most WEB_PING_MAX)
 		{"src/core/update.odin", "update_load", "jg.parse", "", ""},
 		{"src/ui_atlas_page.odin", "atlas_overview_apply", "jg.parse_string", "custom", ""},
 		{"src/ui_atlas_page.odin", "atlas_proposals_apply", "jg.parse_string", "custom", ""},

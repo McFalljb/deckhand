@@ -1,7 +1,8 @@
-// Builds Deckhand's browser client into web/dist/: index.html, app.<hash>.js (one bundle),
-// app.<hash>.css (one stylesheet) and icon.<hash>.svg, each with a .gz copy. The core serves
-// index.html at / (no-cache, an ETag) and the others at /assets/<name>: a name with its content's
-// hash is cached for good (immutable), and its .gz copy goes to a browser that takes gzip.
+// Builds Deckhand's browser client into web/dist/: index.html, manifest.webmanifest,
+// apple-touch-icon.png, app.<hash>.js (one bundle), app.<hash>.css (one stylesheet),
+// icon.<hash>.svg, and icon-192/512.<hash>.png, each with a .gz copy when smaller. The core
+// serves index.html at /, manifest.webmanifest and apple-touch-icon.png at root (no-cache, an
+// ETag), and the hashed assets at /assets/<name> (immutable, gzip when taken).
 // Nothing comes from a CDN; xterm.js is bundled from node_modules (pinned in package-lock.json).
 //
 //   npm ci && npm run build        (from web/)
@@ -42,24 +43,56 @@ await build({
 });
 
 copyFileSync(join(web, "..", "assets", "icon", "deckhand.svg"), join(dist, "icon.svg")); // the tab's icon (the app's)
+copyFileSync(join(web, "public", "apple-touch-icon.png"), join(dist, "apple-touch-icon.png"));
+copyFileSync(join(web, "public", "icon-192.png"), join(dist, "icon-192.png"));
+copyFileSync(join(web, "public", "icon-512.png"), join(dist, "icon-512.png"));
 
-// each asset named by its content's hash (base.<10 hex>.ext), index.html pointing at them
-let html = readFileSync(join(web, "index.html"), "utf8");
+// each hashed asset named by its content's hash (base.<10 hex>.ext)
 const names = [];
-for (const f of ["app.js", "app.css", "icon.svg"]) {
+const hashed = new Map();
+const hashAsset = (f) => {
   const data = readFileSync(join(dist, f));
   const dot = f.lastIndexOf(".");
   const name = `${f.slice(0, dot)}.${createHash("sha256").update(data).digest("hex").slice(0, 10)}${f.slice(dot)}`;
   renameSync(join(dist, f), join(dist, name));
+  hashed.set(f, name);
+  names.push(name);
+  if (!f.endsWith(".png")) {
+    const gz = gzipSync(data, { level: 9 });
+    if (gz.length < data.length) {
+      writeFileSync(join(dist, name + ".gz"), gz);
+      names.push(name + ".gz");
+    }
+  }
+  return name;
+};
+
+let html = readFileSync(join(web, "index.html"), "utf8");
+for (const f of ["app.js", "app.css", "icon.svg"]) {
+  const name = hashAsset(f);
   if (!html.includes(`/assets/${f}"`)) throw new Error(`index.html does not name /assets/${f}`);
   html = html.replace(`/assets/${f}"`, `/assets/${name}"`);
-  const gz = gzipSync(data, { level: 9 });
-  if (gz.length < data.length) writeFileSync(join(dist, name + ".gz"), gz);
-  names.push(name, name + ".gz");
 }
 writeFileSync(join(dist, "index.html"), html);
 
-for (const f of ["index.html", ...names]) {
+const icon192 = hashAsset("icon-192.png");
+const icon512 = hashAsset("icon-512.png");
+const manifest = {
+  name: "Deckhand",
+  short_name: "Deckhand",
+  start_url: "/",
+  scope: "/",
+  display: "standalone",
+  background_color: "#17171a",
+  theme_color: "#17171a",
+  icons: [
+    { src: `/assets/${icon192}`, sizes: "192x192", type: "image/png", purpose: "any maskable" },
+    { src: `/assets/${icon512}`, sizes: "512x512", type: "image/png", purpose: "any maskable" },
+  ],
+};
+writeFileSync(join(dist, "manifest.webmanifest"), JSON.stringify(manifest, null, 2) + "\n");
+
+for (const f of ["index.html", "manifest.webmanifest", "apple-touch-icon.png", ...names]) {
   const n = statSync(join(dist, f)).size;
   console.log(`dist/${f}  ${(n / 1024).toFixed(1)} KiB`);
 }

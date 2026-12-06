@@ -88,7 +88,7 @@ export class TermStream {
   // on the link's socket now: a channel from before a reconnect (a Take back while the pane was
   // not shown, its terminal kept) is gone, and its number may be another stream's now
   get attached(): boolean {
-    return this.channel !== 0 && this.serial === this.link.serial;
+    return this.channel !== 0 && this.serial === this.link.serial && this.link.up;
   }
 
   input(b: Uint8Array): void {

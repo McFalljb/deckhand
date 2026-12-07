@@ -1,12 +1,11 @@
 // The top bar (src/ui_toolbar.odin), the right column's panels (the focused tab's, published by
 // its bridge) and the Atlas drawer (the Home session's pi tab).
 
-import { useApp, shownSession } from "./ctx.ts";
+import { useApp, shownSession, wishes } from "./ctx.ts";
 import { keysLabel, menuAt } from "./ctx.ts";
-import { Icon, Logo } from "./icons.tsx";
+import { Icon } from "./icons.tsx";
 import { IconButton, newSession } from "./Sidebar.tsx";
 import { newTabItems } from "./Panes.tsx";
-import { TermPane } from "./Term.tsx";
 import { unreadCount } from "./Bell.tsx";
 import type { Panel } from "../state.ts";
 import { atlasToggle, panelView, sessionPanels } from "./phone.ts";
@@ -16,11 +15,21 @@ export function agentName(app: ReturnType<typeof useApp>): string {
   return String(app.store.settings.agent_name || "Atlas");
 }
 
-// Atlas's drawer shown or hidden (phone.ts atlasToggle): the desktop follows the core's home_open;
-// a phone opens and closes its own and never the Mac's drawer.
+// Atlas shown or hidden (phone.ts atlasToggle): the desktop toggles Atlas as current_session via
+// set_home (and leaves Settings if open); a phone opens and closes its own local overlay.
 export function toggleAtlas(app: ReturnType<typeof useApp>): void {
+  if (!app.phone && app.route.screen === "settings") {
+    app.go({ screen: "home" });
+    if (app.store.homeSession) app.wish("session", app.store.homeSession);
+    app.run({ type: "set_home", open: true });
+    return;
+  }
   const t = atlasToggle(app.phone, !!app.overlay.atlas, !!app.store.homeOpen);
-  if (t.cmd) app.run(t.cmd);
+  if (t.cmd) {
+    if (t.cmd.open && app.store.homeSession) app.wish("session", app.store.homeSession);
+    else wishes.delete("session");
+    app.run(t.cmd);
+  }
   if (app.phone) app.setOverlay({ atlas: t.atlas });
 }
 
@@ -179,28 +188,6 @@ export function RightPanels() {
           ) : null}
         </section>
       ))}
-    </aside>
-  );
-}
-
-export function AgentDrawer() {
-  const app = useApp();
-  const { store } = app;
-  const home = store.session(store.homeSession);
-  if (!home) return null;
-  const tab = store.tabs(home.id)[0];
-  const name = agentName(app);
-  return (
-    <aside class={"drawer" + (app.phone ? " phone" : "")}>
-      <div class="drawer-head">
-        <Logo name="pi" size={14} />
-        <span class="pop-title">{name}</span>
-        <span class="spacer" />
-        <IconButton small icon="close" label={`Close ${name}`} run={() => app.run({ type: "set_home", open: false })} />
-      </div>
-      <div class="drawer-body">
-        {tab ? <TermPane tabId={tab.id} attachable={tab.status !== "not_started"} focused keyboard={!app.phone} inDrawer /> : <p class="empty">Starting {name}…</p>}
-      </div>
     </aside>
   );
 }

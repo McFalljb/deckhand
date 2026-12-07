@@ -209,18 +209,17 @@ app_not_declared :: proc(cwd, name: string) -> string {
 }
 
 // The session new_app_tab and app_declared act in: a pi or Claude tab's own, never another;
-// else the one named, or the caller's (Home's and an unbound caller's: the one on screen).
+// else the one named, or the caller's (Atlas's own control token opens apps quietly in Atlas;
+// non-user callers outside Atlas cannot target Atlas).
 app_session :: proc(caller: Caller, session: u64) -> (^Open_Session, string) {
 	if caller.kind == .Panel {
 		own := caller_session(caller)
 		if own == nil do return nil, "the calling tab has no session"
 		if session != 0 && session != own.id do return nil, "a pi or Claude tab opens and lists apps in its own session only"
+		if own.home && !home_target_allowed(caller) do return nil, HOME_CALLER_REFUSED
 		return own, ""
 	}
-	s := session != 0 ? find_session(session) : caller_session(caller)
-	if s != nil && s.home && session == 0 do s = cur()
-	if s == nil do return nil, "no open session to open the app in"
-	return s, ""
+	return caller_target_session(caller, session, allow_own_home = true, no_session_err = "no open session to open the app in")
 }
 
 

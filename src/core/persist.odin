@@ -305,6 +305,63 @@ write_panes :: proc(w: ^W, s: ^Open_Session) {
 	close_obj(w)
 }
 
+// Writes a session's "tabs" array and returns the index of its active tab.
+@(private = "file")
+write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
+	k(w, "tabs")
+	strings.write_byte(&w.b, '[')
+	for tab, j in s.tabs {
+		if j > 0 do strings.write_byte(&w.b, ',')
+		if tab.id == s.active_tab do active = j
+		open_obj(w)
+		if av, is_av := tab.kind.(Atlas_View_Tab); is_av {
+			ks(w, "kind", "atlas_view")
+			ks(w, "view", ATLAS_VIEW_NAMES[av.view])
+			close_obj(w)
+			continue
+		}
+		// a Codex tab (codex.odin) is "codex": an older Deckhand drops it rather than start claude on its id
+		kind := TAB_KIND_NAMES[tab_kind_id(tab.kind)]
+		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
+			switch ct.harness {
+			case .Codex:       kind = "codex"
+			case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
+			case .Copilot:     kind = "copilot" // an older Deckhand drops it too (never claude on its id)
+			case .Claude, .Pi:
+			}
+		}
+		ks(w, "kind", kind)
+		if held := tab_held(tab.id); held != 0 {
+			ki(w, "held", int(held)) // its process runs on in the session holder
+		}
+		if _, is_shell := tab.kind.(Shell_Tab); is_shell {
+			ks(w, "title", tab.title)
+			ks(w, "cwd", shell_cwd(s^, tab))
+		}
+		if et, is_ed := tab.kind.(Editor_Tab); is_ed && et.view == .File do ks(w, "path", et.path) // diff views are not kept
+		if mt, is_md := tab.kind.(Markdown_Tab); is_md do ks(w, "path", mt.path)
+		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
+			// Claude Code (claude.odin): its session (resumed on restore), folder and the user's flags
+			if ct.session_id != "" do ks(w, "claude_session_id", ct.session_id)
+			ks(w, "cwd", tab.cwd != "" ? tab.cwd : s.cwd)
+
+			if ct.account != "" do ks(w, "account", ct.account) // its Claude Code account's folder (claude_accounts.odin)
+			if len(ct.args) > 0 {
+				k(w, "args")
+				write_strings(&w.b, ct.args)
+			}
+		}
+		if bt, is_web := tab.kind.(Browser_Tab); is_web {
+			// its address now and its title (browser_nav.odin); the back/forward list is not kept
+			ks(w, "url", bt.url)
+			ks(w, "title", tab.title)
+		}
+		close_obj(w)
+	}
+	strings.write_byte(&w.b, ']')
+	return active
+}
+
 // The workspace file's content (temp allocator). See docs/PERSISTENCE.md.
 workspace_json :: proc() -> string {
 	w := W{b = strings.builder_make(context.temp_allocator)}
@@ -356,10 +413,13 @@ workspace_json :: proc() -> string {
 	w.first = true
 	k(&w, "open_sessions")
 	strings.write_byte(&w.b, '[')
+	target_saved_cur := state.current_session
+	if target_saved_cur == 0 do target_saved_cur = state.shown_before
+	else if target_saved_cur == state.home do target_saved_cur = state.last_non_home_session
 	current := -1
 	for s, i in saved {
 		if i > 0 do strings.write_string(&w.b, ",\n")
-		if s.id == state.current_session || (state.current_session == 0 && s.id == state.shown_before) do current = i // the Deck view's: the session under it
+		if target_saved_cur != 0 && s.id == target_saved_cur do current = i // the Deck view's or Atlas's: the session under it
 		p := find_project(s.project_id)
 		open_obj(&w)
 		if s.agent == .Claude {
@@ -374,52 +434,7 @@ workspace_json :: proc() -> string {
 		ks(&w, "session_dir", s.session_dir)
 		ks(&w, "project", p != nil ? p.cwd : s.cwd)
 		if p != nil && p.group == .Chats do kb(&w, "chat", true)
-		k(&w, "tabs")
-		strings.write_byte(&w.b, '[')
-		active := 0
-		for tab, j in s.tabs {
-			if j > 0 do strings.write_byte(&w.b, ',')
-			if tab.id == s.active_tab do active = j
-			open_obj(&w)
-			// a Codex tab (codex.odin) is "codex": an older Deckhand drops it rather than start claude on its id
-			kind := TAB_KIND_NAMES[tab_kind_id(tab.kind)]
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
-				switch ct.harness {
-				case .Codex:       kind = "codex"
-				case .Agy:         kind = "agy" // an older Deckhand drops it too (never claude on its id)
-				case .Copilot:     kind = "copilot" // an older Deckhand drops it too (never claude on its id)
-				case .Claude, .Pi:
-				}
-			}
-			ks(&w, "kind", kind)
-			if held := tab_held(tab.id); held != 0 {
-				ki(&w, "held", int(held)) // its process runs on in the session holder
-			}
-			if _, is_shell := tab.kind.(Shell_Tab); is_shell {
-				ks(&w, "title", tab.title)
-				ks(&w, "cwd", shell_cwd(s^, tab))
-			}
-			if et, is_ed := tab.kind.(Editor_Tab); is_ed && et.view == .File do ks(&w, "path", et.path) // diff views are not kept
-			if mt, is_md := tab.kind.(Markdown_Tab); is_md do ks(&w, "path", mt.path)
-			if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
-				// Claude Code (claude.odin): its session (resumed on restore), folder and the user's flags
-				if ct.session_id != "" do ks(&w, "claude_session_id", ct.session_id)
-				ks(&w, "cwd", tab.cwd != "" ? tab.cwd : s.cwd)
-
-				if ct.account != "" do ks(&w, "account", ct.account) // its Claude Code account's folder (claude_accounts.odin)
-				if len(ct.args) > 0 {
-					k(&w, "args")
-					write_strings(&w.b, ct.args)
-				}
-			}
-			if bt, is_web := tab.kind.(Browser_Tab); is_web {
-				// its address now and its title (browser_nav.odin); the back/forward list is not kept
-				ks(&w, "url", bt.url)
-				ks(&w, "title", tab.title)
-			}
-			close_obj(&w)
-		}
-		strings.write_byte(&w.b, ']')
+		active := write_session_tabs(&w, s)
 		ki(&w, "active_tab", active)
 		if len(s.panes) > 1 do write_panes(&w, s) // one pane: no key (the file as before panes)
 		close_obj(&w)
@@ -431,7 +446,7 @@ workspace_json :: proc() -> string {
 		ks(&w, "current_machine_session", s.pi_session_id)
 	}
 	write_files_sessions(&w)
-	// Home: only its pi session id (its dir and cwd are Deckhand's own)
+	// Home: minimal JSON in default state; full tabs/active_tab/panes when dynamic tabs, split panes, or non-Chat active tab exist.
 	if hs := home_session(); hs != nil {
 		strings.write_string(&w.b, ",\n")
 		w.first = true
@@ -441,6 +456,12 @@ workspace_json :: proc() -> string {
 		if len(hs.tabs) > 0 { if held := tab_held(hs.tabs[0].id); held != 0 do ki(&w, "held", int(held)) }
 		if state.home_model != "" do ks(&w, "model_applied", state.home_model) // the --model of its last start
 		if state.home_fork_from != "" do ks(&w, "fork_from", state.home_fork_from) // a fork pi has not written yet (home.odin)
+		non_default := len(hs.tabs) > session_pinned_count(hs) || len(hs.panes) > 1 || (len(hs.tabs) > 0 && hs.active_tab != hs.tabs[0].id)
+		if non_default {
+			active := write_session_tabs(&w, hs)
+			ki(&w, "active_tab", active)
+			if len(hs.panes) > 1 do write_panes(&w, hs)
+		}
 		close_obj(&w)
 	}
 
@@ -1066,9 +1087,62 @@ workspace_restore :: proc(text: string) -> string {
 	persist.focus_machine = ""
 	if fm, fok := root["current_machine_session"].(json.String); fok && !has_current && len(fm) <= 256 do persist.focus_machine = strings.clone(string(fm))
 
-	// Home, not started until its pane opens
+	// Home, not started until opened
 	if h, is := root["home"].(json.Object); is {
-		if id, iok := h["pi_session_id"].(json.String); iok && id != "" do run(Restore_Session{pi_session_id = id, home = true, pi_held = held_of(h)})
+		if id, iok := h["pi_session_id"].(json.String); iok && id != "" {
+			tabs := make([dynamic]Restore_Tab, context.temp_allocator)
+			want_active, _ := h["active_tab"].(json.Integer)
+			saved_tabs, _ := h["tabs"].(json.Array)
+			layout, tab_pane, pane_active := panes_parse(h["panes"], len(saved_tabs))
+			pi_pane: Maybe(int)
+			pi_active := false
+			pi_held := held_of(h)
+			for tv, j in saved_tabs {
+				to, _ := tv.(json.Object)
+				kind, _ := to["kind"].(json.String)
+				held := held_of(to)
+				if j == 0 && kind == "pi" {
+					pi_pane, pi_active = known(tab_pane[0]), pane_active[0]
+					if held != 0 do pi_held = held
+					continue
+				}
+				if kind == "atlas_view" {
+					if v, vok := enum_of(to, "view", ATLAS_VIEW_NAMES); vok {
+						append(&tabs, Restore_Tab{kind = .Atlas_View, atlas_view = v, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					}
+					continue
+				}
+				if kind == "editor" {
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Editor, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					continue
+				}
+				if kind == "markdown" {
+					if path, _ := to["path"].(json.String); strings.has_prefix(path, "/") do append(&tabs, Restore_Tab{kind = .Markdown, cwd = path, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					continue
+				}
+				if kind == "browser" {
+					url, _ := to["url"].(json.String)
+					title, _ := to["title"].(json.String)
+					if url != "" do append(&tabs, Restore_Tab{kind = .Browser, cwd = url, title = one_line(title, context.temp_allocator), active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
+					continue
+				}
+				if kind == "claude" || kind == "codex" || kind == "agy" || kind == "copilot" {
+					cid, _ := to["claude_session_id"].(json.String)
+					cwd, _ := to["cwd"].(json.String)
+					args := make([dynamic]string, context.temp_allocator)
+					if a, aok := to["args"].(json.Array); aok do for v in a do if x, xok := v.(json.String); xok do append(&args, string(x))
+					acct, _ := to["account"].(json.String)
+					hr := kind == "codex" ? Harness.Codex : kind == "agy" ? Harness.Agy : kind == "copilot" ? Harness.Copilot : Harness.Claude
+					append(&tabs, Restore_Tab{kind = .Claude, cwd = cwd, claude_id = cid, args = args[:], account = string(acct), harness = hr, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
+					continue
+				}
+				if kind != "shell" do continue
+				title, _ := to["title"].(json.String)
+				cwd, _ := to["cwd"].(json.String)
+				append(&tabs, Restore_Tab{kind = .Shell, title = one_line(title, context.temp_allocator), cwd = cwd, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j], held = held})
+			}
+			run(Restore_Session{pi_session_id = id, home = true, tabs = tabs[:], layout = layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held})
+		}
 		if m, mok := h["model_applied"].(json.String); mok {
 			delete(state.home_model)
 			state.home_model = strings.clone(string(m))
@@ -1094,8 +1168,16 @@ workspace_restore :: proc(text: string) -> string {
 		if n, nok := num_of(l, "drawer_width"); nok do sl.drawer_width = n
 		if b, bok := l["drawer_pinned"].(json.Boolean); bok do sl.drawer_pinned = bool(b)
 		run(sl)
-		// the drawer was open: the agent starts with the app
-		if b, bok := l["drawer_open"].(json.Boolean); bok && b && state.home != 0 do run(Set_Home{open = true})
+		// Atlas was open: restore it as current_session and start its tabs (preserving active_tab/panes)
+		if b, bok := l["drawer_open"].(json.Boolean); bok && b && state.home != 0 {
+			saved_last := u64(0)
+			if persist.focus_tab != 0 {
+				if ps, _, _ := find_tab(persist.focus_tab); ps != nil && !ps.home do saved_last = ps.id
+				persist.focus_tab = 0
+			}
+			run(Set_Home{open = true})
+			if saved_last != 0 do state.last_non_home_session = saved_last
+		}
 	}
 
 	// the Files tab's expanded folders (ones gone since are dropped); the

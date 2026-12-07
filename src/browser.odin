@@ -852,7 +852,7 @@ browser_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	// drawer.odin's over_overlay (file-private there): the palette, a menu, a popover, a sheet;
 	// the job sheet is modal (main.odin's event() takes its input first; this holds without that)
 	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
-	covered := overlay || atlas_page_shown()
+	covered := overlay
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP:
 		if state.focus_widget != "" do return false
@@ -868,8 +868,7 @@ browser_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	#partial switch e.type {
 	case .MOUSE_DOWN:
 		if !in_page(r, e.mouse_x, e.mouse_y) do return false
-		// a click in the page takes the keyboard back; a sliding drawer goes away
-		if state.home_open && !state.layout.drawer_pinned do ui_do(core.Set_Home{open = false})
+		// a click in the page takes the keyboard back
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
 		b.buttons |= flag

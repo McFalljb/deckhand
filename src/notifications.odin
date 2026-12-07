@@ -147,7 +147,6 @@ notification_responses_tick :: proc() -> bool {
 // Closes overlays/pages that would obscure the navigated session or Jobs view.
 @(private = "file")
 notification_clear_overlays :: proc() {
-	if state.home_open do atlas_page_close()
 	if settings_page_shown() do settings_page_off()
 	usage_page_off()
 	deck.on = false

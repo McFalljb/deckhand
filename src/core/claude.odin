@@ -1049,25 +1049,28 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 	#partial switch c in cmd {
 	case New_Claude_Tab:
 		claude_harness_check(c.harness)
-		if c.session != 0 do if why := files_only_refusal(find_session(c.session), harness_title(claude_kind_harness(c.harness))); why != "" do return fail(why), false
-		if mr, missing := claude_harness_missing(c.harness, caller); missing do return mr, false
 		s: ^Open_Session
 		if c.session != 0 {
-			s = find_session(c.session)
-			if s == nil do return fail("no such session"), false
-		} else if c.project_id != 0 {
-			p := find_project(c.project_id)
-			if p == nil do return fail("no such project"), false
-			if p.group == .Chats do return fail(CHATS_NOT_A_PROJECT), false
-			s = claude_host(p)
-			if s == nil {
-				// no session of the project is open: a new one holds the tab
-				rr, ch := open_new_session(p^, new_uuid(), "")
-				if !rr.ok do return rr, ch
-				s = find_session(rr.created_id)
-			}
-		} else do return fail("session or project_id is needed"), false
-		if s.home do return fail("Home has only its pi tab"), false
+			serr: string
+			s, serr = caller_target_session(caller, c.session)
+			if s == nil do return fail(serr), false
+			if why := files_only_refusal(s, harness_title(claude_kind_harness(c.harness))); why != "" do return fail(why), false
+		}
+		if mr, missing := claude_harness_missing(c.harness, caller); missing do return mr, false
+		if s == nil {
+			if c.project_id != 0 {
+				p := find_project(c.project_id)
+				if p == nil do return fail("no such project"), false
+				if p.group == .Chats do return fail(CHATS_NOT_A_PROJECT), false
+				s = claude_host(p)
+				if s == nil {
+					// no session of the project is open: a new one holds the tab
+					rr, ch := open_new_session(p^, new_uuid(), "", caller = caller)
+					if !rr.ok do return rr, ch
+					s = find_session(rr.created_id)
+				}
+			} else do return fail("session or project_id is needed"), false
+		}
 		if s.missing do return fail("this session is gone"), false
 		if len(c.args) > 0 && caller.kind != .UI && caller.kind != .Script && caller.kind != .Internal do return fail(fmt.tprintf("only the user sets %s's flags", harness_title(c.harness))), false
 		if e := harness_tab_args_check(c.harness, c.args); e != "" do return fail(e), false

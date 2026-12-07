@@ -21,7 +21,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { OpenSession, Tab } from "../state.ts";
+import { sessionFilesDir, type OpenSession, type Tab } from "../state.ts";
 import { IS_MAC, shownSession, useApp, wished, type App, type MenuItem } from "./ctx.ts";
 import { insertPath } from "./phone.ts";
 import { Icon } from "./icons.tsx";
@@ -528,7 +528,7 @@ export function FilesPanel({ onOpen, onInsertPath }: { onOpen?: () => void; onIn
   const nav = useRef<HTMLDivElement>(null);
   const s = store.session(shownSession(app));
   const p = store.project(store.selectedProject);
-  const home = s && !s.home && !s.machine ? s.cwd : p && !p.machine ? p.cwd : "";
+  const home = sessionFilesDir(store, s) || (p && !p.machine ? p.cwd : "");
   // the checkout the page shows (the switcher; read-only when it is not home), and the filter over it
   const co = useCheckout(app, home);
   const root = co.root;

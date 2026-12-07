@@ -191,10 +191,10 @@ cpu_end app tab hidden
 command {"type":"focus_tab","tab_id":$last}
 app_waitlog visible: true 3000
 app_waitframe 3
-# ---- Atlas's drawer has the keyboard: typing goes there, never to the app
+# ---- Atlas is active: typing goes there, never to the app
 key j cmd
 wait 600
-assert_state focus.id agent_input
+assert_state home.open true
 assert_app_log "event":"focus","focused":false
 type qz
 wait 300

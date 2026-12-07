@@ -130,7 +130,7 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		}
 		return {ok = true}, false
 	case Files_Reveal:
-		p, _, err := fs_check(c.path, caller, allow_root = true)
+		p, _, err := fs_check(c.path, caller, allow_root = true, allow_home_read = true)
 		if err != "" do return fail(err), false
 		// every folder above it opens, up to the outermost known folder
 		// (a nested project's folder opens in its parent's tree too)
@@ -156,7 +156,7 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 // of the Settings tab's folders in pi's agent folder (settings_tree_root,
 // as written: prompts/, skills/, extensions/ and below).
 files_tree_check :: proc(path: string, caller: Caller) -> (abs, root, err: string) {
-	p, _, e := fs_check(path, caller, allow_root = true)
+	p, _, e := fs_check(path, caller, allow_root = true, allow_home_read = true)
 	if e == "" do return p, fs_root_longest(p), ""
 	if caller.kind != .Panel {
 		a := fs_abs(path, caller)
@@ -276,7 +276,13 @@ files_expanded_dirs :: proc(root: string) -> []string {
 // selected project's ("" = none). Real path. A project selected after the session was shown
 // wins (files_tree_follows_session, files_session.odin).
 files_base :: proc() -> string {
-	if cs := cur(); cs != nil && !cs.home && cs.cwd != "" && files_tree_follows_session(cs) do return fs_real(cs.cwd)
+	if cs := cur(); cs != nil && files_tree_follows_session(cs) {
+		if cs.home {
+			if hf := home_files_dir(); hf != "" do return fs_real(hf)
+		} else if cs.cwd != "" {
+			return fs_real(cs.cwd)
+		}
+	}
 	if p := find_project(state.selected_project); p != nil && p.machine == 0 do return fs_real(p.cwd) // another machine's folder is not this Mac's
 	return ""
 }
@@ -683,7 +689,7 @@ files_rows :: proc(root: string) -> []Files_Row {
 	} else {
 		open := make(map[string]bool, context.temp_allocator)
 		for d in files_expanded_dirs(root) do open[d] = true
-		walk_roots = fs_roots() // once per rebuild (realpath per project)
+		walk_roots = fs_roots_for(Caller{kind = .UI}) // once per rebuild (realpath per project)
 		walk_hide = state.files.hide_ignored
 		walk_hidden = make(map[string]bool, context.temp_allocator)
 		files_walk(&files_ui, root, "", 0, false, open, a)

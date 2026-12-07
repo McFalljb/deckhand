@@ -140,11 +140,7 @@ fleet_pill_decide :: proc(cs: ^core.Open_Session, bar_w: f32) {
 	pill_compact, pill_hidden = bar_compact, false
 	deck_btn_shown = true
 	changes_btn_shown = false // decided after it (changes_button_decide): the "±" gives way first
-	room := bar_w - remote_marker_w(cs)
-	if cs != nil && len(cs.panes) <= 1 && len(cs.tabs) > 0 {
-		for _ in cs.tabs do room -= px(TAB_MIN_W + SP_1)
-		room -= tab_close_w()
-	}
+	room := bar_w - remote_marker_w(cs) - tab_strip_min_w(cs)
 	if top_bar_fixed_w() <= room do return
 	if core.fleet_any(fleet) {
 		pill_compact = true

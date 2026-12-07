@@ -215,11 +215,21 @@ home_dir_apply :: proc(c: Set_Home_Dir, caller: Caller) -> (r: Result, changed: 
 		}
 		changed = true
 	}
+	home_files_dir_invalidate()
 	if caller.kind != .Internal {
 		folders_make()
 		chats_instructions_ensure(date_stamp())
 	}
-	if changed do folders_changed(before)
+	if changed {
+		if hs := home_session(); hs != nil {
+			cwd := home_cwd()
+			if cwd != hs.cwd {
+				delete(hs.cwd)
+				hs.cwd = cwd
+			} else do delete(cwd)
+		}
+		folders_changed(before)
+	}
 	return {ok = true}, changed
 }
 

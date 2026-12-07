@@ -12,12 +12,12 @@ wait 500
 assert_state home.open true
 assert_state open_sessions.1.home true
 assert_state open_sessions.1.project_id 0
-assert_state open_sessions.1.tabs.0.title Home
+assert_state open_sessions.1.tabs.0.title Chat
 # no main folder: Atlas works in the data dir's home/, never in $HOME (macOS privacy prompts)
 assert_state open_sessions.1.cwd $datadir/home
 assert_state open_sessions.1.tabs.0.status running
-assert_state focus.id agent_input
-assert_state current_session $session
+assert_state focus.id <missing>
+assert_state current_session $homesess
 assert_state agent.model 
 # typing goes to Atlas's terminal, not the session's
 type hello home
@@ -34,21 +34,25 @@ wait 200
 command {"type":"pi.status","tab_id":$hometab,"agent":"idle","waiting":false}
 wait 300
 assert_screen ^L
-assert_state focus.id agent_input
+assert_state focus.id <missing>
 shot home/model-key
 key a cmd
 key backspace
-# ⌘W while the field has the keyboard closes the drawer, never the hidden tab
-command {"type":"new_shell_tab","session":$session}
-assert_state home.open true
+# ⌘W on pinned Atlas Chat tab is a safe no-op (never closes Atlas or the inactive project tab)
 key w cmd
 wait 300
-assert_state home.open false
-assert_state open_sessions.0.tabs.# 2
+assert_state home.open true
+assert_state open_sessions.1.tabs.# 7
 assert_state pending_confirmations.# 0
-key j cmd
+# dynamic tab in Atlas: opens in the unified top tab bar and closes cleanly via ⌘W
+command {"type":"new_shell_tab","session":$homesess}
+assert_state open_sessions.1.tabs.# 8
+key w cmd
 wait 300
-# Esc is pi's (it stays open); ⌘J closes it, and the keyboard goes back to the terminal
+assert_state home.open true
+assert_state open_sessions.1.tabs.# 7
+assert_state pending_confirmations.# 0
+# Esc is pi's (Atlas stays active); ⌘J returns to the previous project session
 key escape
 wait 300
 assert_state home.open true
@@ -59,7 +63,7 @@ assert_state focus.tab_id $tab
 type in the session
 wait 300
 assert_screen in the session
-# the top bar's Home button and the palette open it again
+# the sidebar's Atlas button and the palette switch to Atlas again
 clickid homebutton
 wait 300
 assert_state home.open true
@@ -71,10 +75,14 @@ type ask atlas
 key enter
 wait 300
 assert_state home.open true
-assert_state focus.id agent_input
-# the agent is no session tab
+assert_state focus.id <missing>
+# focusing Atlas's Chat tab via focus_tab switches cleanly to Atlas
+key j cmd
+wait 300
+assert_state home.open false
 command {"type":"focus_tab","tab_id":$hometab}
-assert_result error the agent is not a session tab: show it with set_home
+assert_result ok true
+assert_state home.open true
 key j cmd
 wait 300
 assert_state home.open false

@@ -176,7 +176,7 @@ details_list :: proc(kind: Bar_Kind) {
 	}
 	tabs := make([dynamic]string, context.temp_allocator)
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue // another machine's tabs are its core's
+		if s.machine != 0 do continue // another machine's tabs are its core's
 		for &t in s.tabs {
 			if ct, is := t.kind.(core.Claude_Tab); !is || t.machine != 0 || t.status != .Running || core.claude_kind_harness(ct.harness) != want_h do continue
 			if l := tab_line(&s, &t, update); l != "" do append(&tabs, l)

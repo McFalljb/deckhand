@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
+import { openDesktopAtlasView } from "./atlasNav.ts";
 import { requestAtlasTab } from "./AtlasPage.tsx";
 import {
   currentPushEnv,
@@ -273,14 +274,15 @@ function Section({ set, id }: { set: WebSet; id: string }) {
   const app = useApp();
   const sec = set.sections.find((s) => s.id === id) ?? set.sections[0];
   if (!sec) return null;
-  const openAtlasInstructions = () => {
-    requestAtlasTab("instructions");
+  const openAtlasInstructions = async () => {
     if (app.phone) {
+      requestAtlasTab("instructions");
       app.go({ screen: "home" });
       app.setOverlay({ atlas: true });
-    } else {
-      void app.run({ type: "set_home", open: true });
+      return;
     }
+    app.go({ screen: "home" });
+    await openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "skills_rules");
   };
   return (
     <>

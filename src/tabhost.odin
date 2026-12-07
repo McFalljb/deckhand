@@ -49,6 +49,8 @@ tab_view :: proc(kind: core.Tab_Kind) -> ^Tab_View {
 		return &browser_host // browser.odin
 	case core.App_Tab:
 		return &app_host // app_tab.odin
+	case core.Atlas_View_Tab:
+		return nil // drawn by Atlas view UI (Stage 2)
 	}
 	return nil
 }

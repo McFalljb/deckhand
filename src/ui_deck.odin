@@ -108,7 +108,7 @@ deck_toggle :: proc() {
 	project_search_off() // and project search
 	deck.sel, deck.scroll, deck.top = 0, false, true
 	ui_hover = nil // the pane's hover is not the deck's
-	if state.focus_widget != "" && state.focus_widget != "agent_input" do ui_do(core.Set_Focus{""}) // a field of the panes goes with them; the drawer's stays
+	if state.focus_widget != "" do ui_do(core.Set_Focus{""}) // a field of the panes goes with them
 	if core.cur_view() != nil do ui_do(core.Show_No_Session{})
 	else do deck.on = true
 	app.redraw = true
@@ -623,6 +623,6 @@ deck_event :: proc(e: ^sapp.Event) -> bool {
 	return false
 }
 
-// The pointer is over Atlas's drawer (open, sliding over the centre): its, not the cards'.
+// Legacy hook (Atlas is now a normal session, never an overlay over the Deck view).
 @(private = "file")
-deck_under_drawer :: proc(e: ^sapp.Event) -> bool {return atlas_page_shown()}
+deck_under_drawer :: proc(e: ^sapp.Event) -> bool {return false}

@@ -9,9 +9,11 @@
 //     Adopted Native Files & Skills from adoption_list, and Change Log with one-click Undo)
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { useApp } from "./ctx.ts";
+import { tabKind } from "../state.ts";
+import { shownSession, useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
+import { JobsPanel } from "./Jobs.tsx";
 import { TermPane, type TermHandle } from "./Term.tsx";
 import { PhoneTerminal } from "./Phone.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
@@ -41,6 +43,28 @@ import {
 } from "./atlas_customization.ts";
 
 export type AtlasTab = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+export type AtlasViewId = "inbox" | "memory" | "skills_rules" | "mods" | "jobs" | "history_safety";
+
+export function normalizeAtlasView(view: string): AtlasViewId | null {
+  switch (view) {
+    case "inbox":
+      return "inbox";
+    case "memory":
+      return "memory";
+    case "skills_rules":
+    case "instructions":
+      return "skills_rules";
+    case "mods":
+      return "mods";
+    case "jobs":
+      return "jobs";
+    case "history_safety":
+    case "history":
+      return "history_safety";
+    default:
+      return null;
+  }
+}
 
 let pendingAtlasTab: AtlasTab | null = null;
 const atlasTabListeners = new Set<(t: AtlasTab) => void>();
@@ -296,10 +320,11 @@ export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
   const app = useApp();
   const { store } = app;
   const name = agentName(app);
-  const active = app.phone ? !!app.overlay.atlas : !!store.homeOpen;
+  const cs = store.session(shownSession(app));
+  const active = app.phone ? !!app.overlay.atlas : app.route.screen !== "settings" && (cs ? !!cs.home : !!store.homeOpen);
   const unread = Number(store.agent?.unread ?? 0);
   const home = store.session(store.homeSession);
-  const tab = home ? store.tabs(home.id)[0] : undefined;
+  const tab = home ? (store.tabs(home.id).find((t) => tabKind(t) === "pi_tab") ?? store.tabs(home.id)[0]) : undefined;
   const working = tab?.agent === "working";
   const waiting = !!tab?.waiting;
 
@@ -319,6 +344,42 @@ export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
   );
 }
 
+// Standalone Atlas management view rendered inside a desktop pane (no duplicate header/tab bar)
+// or inside the phone AtlasPage body.
+export function AtlasViewPanel({
+  view,
+  phone,
+  onInboxWaitingChange,
+}: {
+  view: string;
+  phone?: boolean;
+  onInboxWaitingChange?: (count: number) => void;
+}) {
+  const normalized = normalizeAtlasView(view);
+  return (
+    <div class="atlas-view-pane" data-atlas-view={normalized ?? view}>
+      {normalized === "inbox" ? (
+        <AtlasInboxPanel phone={phone} onWaitingChange={onInboxWaitingChange} />
+      ) : normalized === "skills_rules" ? (
+        <AtlasInstructionsPanel phone={phone} />
+      ) : normalized === "mods" ? (
+        <AtlasModsPanel phone={phone} />
+      ) : normalized === "memory" ? (
+        <AtlasMemoryPanel phone={phone} />
+      ) : normalized === "jobs" ? (
+        <AtlasJobsPanel />
+      ) : normalized === "history_safety" ? (
+        <AtlasHistoryPanel phone={phone} />
+      ) : (
+        <div class="pane-note">
+          <Icon name="file-agent" size={20} />
+          <div>Unknown Atlas view: {view}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AtlasPage({ phone }: { phone?: boolean }) {
   const app = useApp();
   const { store } = app;
@@ -328,6 +389,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     return p || "chat";
   });
   const [starting, setStarting] = useState(false);
+  const [overviewWaiting, setOverviewWaiting] = useState<number | null>(null);
   const atlasTerm = useRef<TermHandle | null>(null);
 
   useEffect(() => {
@@ -341,333 +403,15 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
     };
   }, []);
 
-  // Inbox (pending proposals)
-  const [proposals, setProposals] = useState<ProposalItem[]>([]);
-  const [propLoading, setPropLoading] = useState(false);
-  const [propMsg, setPropMsg] = useState("");
-  const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
-  const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
-
-  // Instructions, Skills & Runtime Policies
-  const [instructions, setInstructions] = useState<InstructionsData | null>(null);
-  const [skillsInv, setSkillsInv] = useState<SkillsInventoryData>({ deckhand_skills: [], native_skills: [] });
-  const [custLoading, setCustLoading] = useState(false);
-  const [custMsg, setCustMsg] = useState("");
-  const [previewHarness, setPreviewHarness] = useState<SupportedHarness>("pi");
-  const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
-  const [skillQuery, setSkillQuery] = useState("");
-  const [policies, setPolicies] = useState<PolicyItem[]>([]);
-  const [polMsg, setPolMsg] = useState("");
-  const custSeqRef = useRef(0);
-
-  // Dismissed patterns, Adopted Native Files & Skills, + Change Log
-  const [rejections, setRejections] = useState<RejectionItem[]>([]);
-  const [adoptions, setAdoptions] = useState<AdoptionItem[]>([]);
-  const [changes, setChanges] = useState<LedgerChange[]>([]);
-  const [ledgerLoading, setLedgerLoading] = useState(false);
-  const [ledgerMsg, setLedgerMsg] = useState("");
-  const [undoBusy, setUndoBusy] = useState<number | null>(null);
-
-  // Mods state
-  const [mods, setMods] = useState<ModItem[]>([]);
-  const [modsLoading, setModsLoading] = useState(false);
-  const [modsMsg, setModsMsg] = useState("");
-
-  // Memory search & "What Atlas knows" browser state
-  const [memMode, setMemMode] = useState<"browse" | "search">("browse");
-  const [memTier, setMemTier] = useState<"" | "loaded" | "recall">("");
-  const [memBrowseItems, setMemBrowseItems] = useState<MemoryBrowseItem[]>([]);
-  const [memBrowseTotal, setMemBrowseTotal] = useState(0);
-  const [memBrowseHasMore, setMemBrowseHasMore] = useState(false);
-  const [memBrowseCursor, setMemBrowseCursor] = useState("");
-  const [memCaps, setMemCaps] = useState<MemoryCapacities>({ user_used: 0, user_cap: 1500, memory_used: 0, memory_cap: 4000 });
-  const [memBrowseLoading, setMemBrowseLoading] = useState(false);
-  const [memBrowseErr, setMemBrowseErr] = useState("");
-  const [memSelectedId, setMemSelectedId] = useState<string>("");
-  const [query, setQuery] = useState("");
-  const [memHits, setMemHits] = useState<MemoryHit[]>([]);
-  const [memNote, setMemNote] = useState("");
-  const [memSearched, setMemSearched] = useState(false);
-  const [memBusy, setMemBusy] = useState(false);
-  const [openHitId, setOpenHitId] = useState<string | null>(null);
-  const [openHitBody, setOpenHitBody] = useState("");
-  const searchSeqRef = useRef(0);
-  const openSeqRef = useRef(0);
-  const browseSeqRef = useRef(0);
-
   const name = agentName(app);
   const home = store.session(store.homeSession);
-  const homeTab = home ? store.tabs(home.id)[0] : undefined;
-
-  const loadProposals = async () => {
-    setPropLoading(true);
-    const [r, ov] = await Promise.all([
-      app.run({ type: "proposal_list", brief: true }),
-      app.run({ type: "atlas_overview" }),
-    ]);
-    setPropLoading(false);
-    if (!r.ok) {
-      setPropMsg(r.error || "Could not load Inbox suggestions");
-      return;
-    }
-    const data = (r.data || {}) as ProposalListData;
-    setProposals(Array.isArray(data.proposals) ? data.proposals : []);
-    setPropMsg("");
-    if (ov.ok && ov.data) {
-      setOverview(ov.data as AtlasOverviewData);
-    }
-  };
-
-  const loadInstructionsAndSkills = async () => {
-    const seq = ++custSeqRef.current;
-    setCustLoading(true);
-    const [ir, sr, pr] = await Promise.all([
-      app.run({ type: "instructions_get" }),
-      app.run({ type: "skills_inventory" }),
-      app.run({ type: "policy_list" }),
-    ]);
-    if (seq !== custSeqRef.current) return;
-    setCustLoading(false);
-
-    const errs: string[] = [];
-    if (!ir.ok) {
-      errs.push(ir.error || "Could not load instructions");
-    } else {
-      setInstructions(parseInstructionsData(ir.data));
-    }
-
-    if (!sr.ok) {
-      errs.push(sr.error || "Could not load skills inventory");
-    } else {
-      setSkillsInv(parseSkillsInventory(sr.data));
-    }
-    setCustMsg(errs.join(" · "));
-
-    if (!pr.ok) {
-      setPolMsg(pr.error || "Could not load runtime policies");
-    } else {
-      const data = (pr.data || {}) as PolicyListData;
-      setPolicies(Array.isArray(data.policies) ? data.policies : []);
-      setPolMsg("");
-    }
-  };
-
-  const loadHistory = async () => {
-    setLedgerLoading(true);
-    const [lr, rr, ar] = await Promise.all([
-      app.run({ type: "ledger_list", limit: 50 }),
-      app.run({ type: "rejection_list" }),
-      app.run({ type: "adoption_list" }),
-    ]);
-    setLedgerLoading(false);
-    if (!lr.ok) {
-      setLedgerMsg(lr.error || "Could not load change log");
-    } else {
-      const data = (lr.data || {}) as LedgerListData;
-      setChanges(Array.isArray(data.changes) ? data.changes : []);
-      setLedgerMsg("");
-    }
-    if (rr.ok) {
-      const rdata = (rr.data || {}) as RejectionListData;
-      setRejections(Array.isArray(rdata.entries) ? rdata.entries : []);
-    }
-    if (ar.ok) {
-      setAdoptions(parseAdoptionList(ar.data));
-    }
-  };
-
-  const loadMods = async () => {
-    setModsLoading(true);
-    const r = await app.run({ type: "mod_list" });
-    setModsLoading(false);
-    if (!r.ok) {
-      setModsMsg(r.error || "Could not load mods");
-      return;
-    }
-    const data = (r.data || {}) as ModListData;
-    setMods(Array.isArray(data.mods) ? data.mods : []);
-    setModsMsg("");
-  };
-
-  useEffect(() => {
-    void loadProposals();
-  }, []);
-
-  const loadMemoryBrowse = async (reset: boolean, tierOverride?: "" | "loaded" | "recall") => {
-    const seq = ++browseSeqRef.current;
-    const tier = tierOverride !== undefined ? tierOverride : memTier;
-    const after = reset ? "" : memBrowseCursor;
-    setMemBrowseLoading(true);
-    const cmd: Record<string, unknown> = { type: "memory_list", limit: 100 };
-    if (tier) cmd.tier = tier;
-    if (after) cmd.after = after;
-    const r = await app.run(cmd);
-    if (seq !== browseSeqRef.current) return;
-    setMemBrowseLoading(false);
-    if (!r.ok) {
-      setMemBrowseErr(r.error || "Could not load memory entries");
-      return;
-    }
-    const d = (r.data || {}) as MemoryListData;
-    const nextItems = Array.isArray(d.items) ? d.items : [];
-    const merged: MemoryBrowseItem[] = [];
-    const seen = new Set<string>();
-    for (const it of reset ? nextItems : [...memBrowseItems, ...nextItems]) {
-      if (!it.id || seen.has(it.id)) continue;
-      seen.add(it.id);
-      merged.push(it);
-    }
-    setMemBrowseItems(merged);
-    setMemBrowseTotal(Number(d.total ?? merged.length));
-    setMemBrowseHasMore(!!d.has_more);
-    setMemBrowseCursor(String(d.next_cursor || ""));
-    if (d.capacities) {
-      setMemCaps({
-        user_used: Number(d.capacities.user_used ?? 0),
-        user_cap: Number(d.capacities.user_cap ?? 1500),
-        memory_used: Number(d.capacities.memory_used ?? 0),
-        memory_cap: Number(d.capacities.memory_cap ?? 4000),
-      });
-    }
-    setMemBrowseErr("");
-    if (reset) {
-      setMemSelectedId((cur) => (cur && merged.some((it) => it.id === cur) ? cur : ""));
-    }
-  };
-
-  const memorySyncGen = store.memorySyncGen;
-
-  useEffect(() => {
-    if (tab === "inbox") void loadProposals();
-    if (tab === "instructions") void loadInstructionsAndSkills();
-    if (tab === "history") void loadHistory();
-    if (tab === "mods") void loadMods();
-    if (tab === "memory" && memMode === "browse") void loadMemoryBrowse(true);
-  }, [tab, memMode, memorySyncGen]);
-
-  const disableMod = async (id: string) => {
-    const r = await app.run({ type: "mod_disable", id });
-    if (!r.ok) app.toast(r.error || "Could not disable mod", true);
-    else {
-      app.toast(`Disabled mod ${id}`);
-      await loadMods();
-    }
-  };
-
-  const revertMod = async (id: string) => {
-    const r = await app.run({ type: "mod_revert", id });
-    if (!r.ok) app.toast(r.error || "Could not revert mod", true);
-    else {
-      app.toast(`Reverted mod ${id}`);
-      await loadMods();
-    }
-  };
-
-  const checkIntegrity = async () => {
-    const r = await app.run({ type: "ledger_check" });
-    if (!r.ok) {
-      app.toast(r.error || "Integrity check failed", true);
-      return;
-    }
-    const d = (r.data || {}) as { checked?: number; clean?: number; ok?: boolean };
-    const checked = Number(d.checked ?? 0);
-    const clean = Number(d.clean ?? 0);
-    const oob = Math.max(0, checked - clean);
-    app.toast(oob === 0 ? `Integrity OK (${checked} checked)` : `${oob} out-of-band edit(s) found`, oob > 0);
-    await loadHistory();
-  };
-
-  const runUndo = async (changeId: number) => {
-    setUndoBusy(changeId);
-    const r = await app.run({ type: "ledger_undo", change_id: changeId });
-    setUndoBusy(null);
-    if (!r.ok) {
-      app.toast(r.error || "Undo failed", true);
-      return;
-    }
-    app.toast(`Reverted change #${changeId}`);
-    await loadHistory();
-  };
-
-  const runSearch = async (e?: Event) => {
-    e?.preventDefault();
-    const q = query.trim();
-    if (!q) return;
-    const seq = ++searchSeqRef.current;
-    openSeqRef.current += 1;
-    setMemBusy(true);
-    setMemSearched(true);
-    setOpenHitId(null);
-    setOpenHitBody("");
-    const r = await app.run({ type: "memory_search", query: q, limit: 20 });
-    if (seq !== searchSeqRef.current) return;
-    setMemBusy(false);
-    if (!r.ok) {
-      setMemNote(r.error || "Memory search failed");
-      setMemHits([]);
-      return;
-    }
-    const d = (r.data || {}) as MemorySearchData;
-    setMemHits(Array.isArray(d.hits) ? d.hits : []);
-    setMemNote(d.note || "");
-  };
-
-  const toggleHit = async (id: string) => {
-    if (openHitId === id) {
-      openSeqRef.current += 1;
-      setOpenHitId(null);
-      setOpenHitBody("");
-      return;
-    }
-    const seq = ++openSeqRef.current;
-    setOpenHitId(id);
-    setOpenHitBody("Loading…");
-    const r = await app.run({ type: "memory_open", id, before: 3, after: 3 });
-    if (seq !== openSeqRef.current) return;
-    if (!r.ok) {
-      setOpenHitBody(r.error || "Could not open hit");
-      return;
-    }
-    const d = (r.data || {}) as { content?: string };
-    setOpenHitBody(String(d.content || ""));
-  };
-
-  const rebuildIndex = async () => {
-    const r = await app.run({ type: "memory_rebuild", full: false });
-    if (!r.ok) app.toast(r.error || "Memory rebuild failed", true);
-    else app.toast("Memory index rebuilt");
-  };
+  const homeTab = home ? (store.tabs(home.id).find((t) => tabKind(t) === "pi_tab") ?? store.tabs(home.id)[0]) : undefined;
+  const inboxWaiting = overviewWaiting !== null ? overviewWaiting : store.atlasPending;
 
   const closePage = () => {
     if (phone) app.setOverlay({ atlas: false });
     else app.run({ type: "set_home", open: false });
   };
-
-  const s = store.settings;
-  const dialMem = String(s.dial_atlas_memory || "balanced");
-  const dialSkills = String(s.dial_atlas_skills || "balanced");
-  const dialMods = String(s.dial_mods || "balanced");
-  const atlasLearns = !!s.atlas_learns;
-  const modsEnabled = !!s.mods_enabled;
-  const learningPaused = !!s.learning_paused;
-  const modsPaused = !!s.mods_paused;
-
-  const pauseLearning = async () => {
-    const r = await app.run({ type: "set_learning_paused", paused: true });
-    if (!r.ok) app.toast(r.error || "Could not pause learning", true);
-    else app.toast("Atlas learning paused");
-  };
-
-  const pauseMods = async () => {
-    const r = await app.run({ type: "set_mods_paused", paused: true });
-    if (!r.ok) app.toast(r.error || "Could not pause mods", true);
-    else app.toast("Lua mods paused");
-  };
-
-  const inboxWaiting = overview?.total_pending !== undefined ? Number(overview.total_pending) : proposals.length;
-  const pendingRulesCount = Number(overview?.pending_rules ?? 0);
-  const pendingModsCount = Number(overview?.pending_mods ?? 0);
-  const sessionsReviewed24h = Number(overview?.review_budget?.sessions_24h ?? 0);
 
   return (
     <section class={"atlas-page" + (phone ? " phone" : "")} aria-label={name}>
@@ -714,9 +458,62 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             )}
           </div>
-        ) : null}
+        ) : (
+          <AtlasViewPanel view={tab} phone={phone} onInboxWaitingChange={setOverviewWaiting} />
+        )}
+      </div>
+    </section>
+  );
+}
 
-        {tab === "inbox" ? (
+function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; onWaitingChange?: (n: number) => void }) {
+  const app = useApp();
+  const { store } = app;
+  const [proposals, setProposals] = useState<ProposalItem[]>([]);
+  const [propLoading, setPropLoading] = useState(false);
+  const [propMsg, setPropMsg] = useState("");
+  const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
+  const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  const loadProposals = async () => {
+    const seq = ++seqRef.current;
+    setPropLoading(true);
+    const [r, ov] = await Promise.all([
+      app.run({ type: "proposal_list", brief: true }),
+      app.run({ type: "atlas_overview" }),
+    ]);
+    if (seq !== seqRef.current) return;
+    setPropLoading(false);
+    if (!r.ok) {
+      setPropMsg(r.error || "Could not load Inbox suggestions");
+      return;
+    }
+    const data = (r.data || {}) as ProposalListData;
+    const nextProposals = Array.isArray(data.proposals) ? data.proposals : [];
+    setProposals(nextProposals);
+    setPropMsg("");
+    if (ov.ok && ov.data) {
+      const ovData = ov.data as AtlasOverviewData;
+      setOverview(ovData);
+      const waiting = ovData.total_pending !== undefined ? Number(ovData.total_pending) : nextProposals.length;
+      onWaitingChange?.(waiting);
+    } else {
+      onWaitingChange?.(nextProposals.length);
+    }
+  };
+
+  useEffect(() => {
+    void loadProposals();
+  }, []);
+
+  const atlasLearns = !!store.settings.atlas_learns;
+  const inboxWaiting = overview?.total_pending !== undefined ? Number(overview.total_pending) : proposals.length;
+  const pendingRulesCount = Number(overview?.pending_rules ?? 0);
+  const pendingModsCount = Number(overview?.pending_mods ?? 0);
+  const sessionsReviewed24h = Number(overview?.review_budget?.sessions_24h ?? 0);
+
+  return (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
               <h3>Inbox</h3>
@@ -872,9 +669,61 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             )}
           </div>
-        ) : null}
+  );
+}
 
-        {tab === "instructions" ? (
+function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
+  const app = useApp();
+  const [instructions, setInstructions] = useState<InstructionsData | null>(null);
+  const [skillsInv, setSkillsInv] = useState<SkillsInventoryData>({ deckhand_skills: [], native_skills: [] });
+  const [custLoading, setCustLoading] = useState(false);
+  const [custMsg, setCustMsg] = useState("");
+  const [previewHarness, setPreviewHarness] = useState<SupportedHarness>("pi");
+  const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
+  const [skillQuery, setSkillQuery] = useState("");
+  const [policies, setPolicies] = useState<PolicyItem[]>([]);
+  const [polMsg, setPolMsg] = useState("");
+  const custSeqRef = useRef(0);
+
+  const loadInstructionsAndSkills = async () => {
+    const seq = ++custSeqRef.current;
+    setCustLoading(true);
+    const [ir, sr, pr] = await Promise.all([
+      app.run({ type: "instructions_get" }),
+      app.run({ type: "skills_inventory" }),
+      app.run({ type: "policy_list" }),
+    ]);
+    if (seq !== custSeqRef.current) return;
+    setCustLoading(false);
+
+    const errs: string[] = [];
+    if (!ir.ok) {
+      errs.push(ir.error || "Could not load instructions");
+    } else {
+      setInstructions(parseInstructionsData(ir.data));
+    }
+
+    if (!sr.ok) {
+      errs.push(sr.error || "Could not load skills inventory");
+    } else {
+      setSkillsInv(parseSkillsInventory(sr.data));
+    }
+    setCustMsg(errs.join(" · "));
+
+    if (!pr.ok) {
+      setPolMsg(pr.error || "Could not load runtime policies");
+    } else {
+      const data = (pr.data || {}) as PolicyListData;
+      setPolicies(Array.isArray(data.policies) ? data.policies : []);
+      setPolMsg("");
+    }
+  };
+
+  useEffect(() => {
+    void loadInstructionsAndSkills();
+  }, []);
+
+  return (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
               <h3>Instructions &amp; Skills</h3>
@@ -1207,9 +1056,54 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             )}
           </div>
-        ) : null}
+  );
+}
 
-        {tab === "mods" ? (
+function AtlasModsPanel({ phone }: { phone?: boolean }) {
+  const app = useApp();
+  const [mods, setMods] = useState<ModItem[]>([]);
+  const [modsLoading, setModsLoading] = useState(false);
+  const [modsMsg, setModsMsg] = useState("");
+  const seqRef = useRef(0);
+
+  const loadMods = async () => {
+    const seq = ++seqRef.current;
+    setModsLoading(true);
+    const r = await app.run({ type: "mod_list" });
+    if (seq !== seqRef.current) return;
+    setModsLoading(false);
+    if (!r.ok) {
+      setModsMsg(r.error || "Could not load mods");
+      return;
+    }
+    const data = (r.data || {}) as ModListData;
+    setMods(Array.isArray(data.mods) ? data.mods : []);
+    setModsMsg("");
+  };
+
+  useEffect(() => {
+    void loadMods();
+  }, []);
+
+  const disableMod = async (id: string) => {
+    const r = await app.run({ type: "mod_disable", id });
+    if (!r.ok) app.toast(r.error || "Could not disable mod", true);
+    else {
+      app.toast(`Disabled mod ${id}`);
+      await loadMods();
+    }
+  };
+
+  const revertMod = async (id: string) => {
+    const r = await app.run({ type: "mod_revert", id });
+    if (!r.ok) app.toast(r.error || "Could not revert mod", true);
+    else {
+      app.toast(`Reverted mod ${id}`);
+      await loadMods();
+    }
+  };
+
+  return (
           <div class="atlas-panel-scroll">
             <div class="atlas-panel-bar">
               <h3>Lua Mods</h3>
@@ -1248,9 +1142,139 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             )}
           </div>
-        ) : null}
+  );
+}
 
-        {tab === "memory" ? (
+function AtlasJobsPanel() {
+  return (
+    <div class="atlas-jobs-pane">
+      <JobsPanel />
+    </div>
+  );
+}
+
+function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
+  const app = useApp();
+  const { store } = app;
+  const [memMode, setMemMode] = useState<"browse" | "search">("browse");
+  const [memTier, setMemTier] = useState<"" | "loaded" | "recall">("");
+  const [memBrowseItems, setMemBrowseItems] = useState<MemoryBrowseItem[]>([]);
+  const [memBrowseTotal, setMemBrowseTotal] = useState(0);
+  const [memBrowseHasMore, setMemBrowseHasMore] = useState(false);
+  const [memBrowseCursor, setMemBrowseCursor] = useState("");
+  const [memCaps, setMemCaps] = useState<MemoryCapacities>({ user_used: 0, user_cap: 1500, memory_used: 0, memory_cap: 4000 });
+  const [memBrowseLoading, setMemBrowseLoading] = useState(false);
+  const [memBrowseErr, setMemBrowseErr] = useState("");
+  const [memSelectedId, setMemSelectedId] = useState<string>("");
+  const [query, setQuery] = useState("");
+  const [memHits, setMemHits] = useState<MemoryHit[]>([]);
+  const [memNote, setMemNote] = useState("");
+  const [memSearched, setMemSearched] = useState(false);
+  const [memBusy, setMemBusy] = useState(false);
+  const [openHitId, setOpenHitId] = useState<string | null>(null);
+  const [openHitBody, setOpenHitBody] = useState("");
+  const searchSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
+  const browseSeqRef = useRef(0);
+
+  const loadMemoryBrowse = async (reset: boolean, tierOverride?: "" | "loaded" | "recall") => {
+    const seq = ++browseSeqRef.current;
+    const tier = tierOverride !== undefined ? tierOverride : memTier;
+    const after = reset ? "" : memBrowseCursor;
+    setMemBrowseLoading(true);
+    const cmd: Record<string, unknown> = { type: "memory_list", limit: 100 };
+    if (tier) cmd.tier = tier;
+    if (after) cmd.after = after;
+    const r = await app.run(cmd);
+    if (seq !== browseSeqRef.current) return;
+    setMemBrowseLoading(false);
+    if (!r.ok) {
+      setMemBrowseErr(r.error || "Could not load memory entries");
+      return;
+    }
+    const d = (r.data || {}) as MemoryListData;
+    const nextItems = Array.isArray(d.items) ? d.items : [];
+    const merged: MemoryBrowseItem[] = [];
+    const seen = new Set<string>();
+    for (const it of reset ? nextItems : [...memBrowseItems, ...nextItems]) {
+      if (!it.id || seen.has(it.id)) continue;
+      seen.add(it.id);
+      merged.push(it);
+    }
+    setMemBrowseItems(merged);
+    setMemBrowseTotal(Number(d.total ?? merged.length));
+    setMemBrowseHasMore(!!d.has_more);
+    setMemBrowseCursor(String(d.next_cursor || ""));
+    if (d.capacities) {
+      setMemCaps({
+        user_used: Number(d.capacities.user_used ?? 0),
+        user_cap: Number(d.capacities.user_cap ?? 1500),
+        memory_used: Number(d.capacities.memory_used ?? 0),
+        memory_cap: Number(d.capacities.memory_cap ?? 4000),
+      });
+    }
+    setMemBrowseErr("");
+    if (reset) {
+      setMemSelectedId((cur) => (cur && merged.some((it) => it.id === cur) ? cur : ""));
+    }
+  };
+
+  const memorySyncGen = store.memorySyncGen;
+
+  useEffect(() => {
+    if (memMode === "browse") void loadMemoryBrowse(true);
+  }, [memMode, memorySyncGen]);
+
+  const runSearch = async (e?: Event) => {
+    e?.preventDefault();
+    const q = query.trim();
+    if (!q) return;
+    const seq = ++searchSeqRef.current;
+    openSeqRef.current += 1;
+    setMemBusy(true);
+    setMemSearched(true);
+    setOpenHitId(null);
+    setOpenHitBody("");
+    const r = await app.run({ type: "memory_search", query: q, limit: 20 });
+    if (seq !== searchSeqRef.current) return;
+    setMemBusy(false);
+    if (!r.ok) {
+      setMemNote(r.error || "Memory search failed");
+      setMemHits([]);
+      return;
+    }
+    const d = (r.data || {}) as MemorySearchData;
+    setMemHits(Array.isArray(d.hits) ? d.hits : []);
+    setMemNote(d.note || "");
+  };
+
+  const toggleHit = async (id: string) => {
+    if (openHitId === id) {
+      openSeqRef.current += 1;
+      setOpenHitId(null);
+      setOpenHitBody("");
+      return;
+    }
+    const seq = ++openSeqRef.current;
+    setOpenHitId(id);
+    setOpenHitBody("Loading…");
+    const r = await app.run({ type: "memory_open", id, before: 3, after: 3 });
+    if (seq !== openSeqRef.current) return;
+    if (!r.ok) {
+      setOpenHitBody(r.error || "Could not open hit");
+      return;
+    }
+    const d = (r.data || {}) as { content?: string };
+    setOpenHitBody(String(d.content || ""));
+  };
+
+  const rebuildIndex = async () => {
+    const r = await app.run({ type: "memory_rebuild", full: false });
+    if (!r.ok) app.toast(r.error || "Memory rebuild failed", true);
+    else app.toast("Memory index rebuilt");
+  };
+
+  return (
           <div class="atlas-mem-pane">
             <div class="atlas-panel-scroll">
               <div class="atlas-card-row">
@@ -1511,9 +1535,98 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             ) : null}
           </div>
-        ) : null}
+  );
+}
 
-        {tab === "history" ? (
+function AtlasHistoryPanel({ phone }: { phone?: boolean }) {
+  const app = useApp();
+  const { store } = app;
+  const [rejections, setRejections] = useState<RejectionItem[]>([]);
+  const [adoptions, setAdoptions] = useState<AdoptionItem[]>([]);
+  const [changes, setChanges] = useState<LedgerChange[]>([]);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerMsg, setLedgerMsg] = useState("");
+  const [undoBusy, setUndoBusy] = useState<number | null>(null);
+  const seqRef = useRef(0);
+
+  const loadHistory = async () => {
+    const seq = ++seqRef.current;
+    setLedgerLoading(true);
+    const [lr, rr, ar] = await Promise.all([
+      app.run({ type: "ledger_list", limit: 50 }),
+      app.run({ type: "rejection_list" }),
+      app.run({ type: "adoption_list" }),
+    ]);
+    if (seq !== seqRef.current) return;
+    setLedgerLoading(false);
+    if (!lr.ok) {
+      setLedgerMsg(lr.error || "Could not load change log");
+    } else {
+      const data = (lr.data || {}) as LedgerListData;
+      setChanges(Array.isArray(data.changes) ? data.changes : []);
+      setLedgerMsg("");
+    }
+    if (rr.ok) {
+      const rdata = (rr.data || {}) as RejectionListData;
+      setRejections(Array.isArray(rdata.entries) ? rdata.entries : []);
+    }
+    if (ar.ok) {
+      setAdoptions(parseAdoptionList(ar.data));
+    }
+  };
+
+  useEffect(() => {
+    void loadHistory();
+  }, []);
+
+  const checkIntegrity = async () => {
+    const r = await app.run({ type: "ledger_check" });
+    if (!r.ok) {
+      app.toast(r.error || "Integrity check failed", true);
+      return;
+    }
+    const d = (r.data || {}) as { checked?: number; clean?: number; ok?: boolean };
+    const checked = Number(d.checked ?? 0);
+    const clean = Number(d.clean ?? 0);
+    const oob = Math.max(0, checked - clean);
+    app.toast(oob === 0 ? `Integrity OK (${checked} checked)` : `${oob} out-of-band edit(s) found`, oob > 0);
+    await loadHistory();
+  };
+
+  const runUndo = async (changeId: number) => {
+    setUndoBusy(changeId);
+    const r = await app.run({ type: "ledger_undo", change_id: changeId });
+    setUndoBusy(null);
+    if (!r.ok) {
+      app.toast(r.error || "Undo failed", true);
+      return;
+    }
+    app.toast(`Reverted change #${changeId}`);
+    await loadHistory();
+  };
+
+  const s = store.settings;
+  const dialMem = String(s.dial_atlas_memory || "balanced");
+  const dialSkills = String(s.dial_atlas_skills || "balanced");
+  const dialMods = String(s.dial_mods || "balanced");
+  const atlasLearns = !!s.atlas_learns;
+  const modsEnabled = !!s.mods_enabled;
+  const learningPaused = !!s.learning_paused;
+  const modsPaused = !!s.mods_paused;
+
+  const pauseLearning = async () => {
+    const r = await app.run({ type: "set_learning_paused", paused: true });
+    if (!r.ok) app.toast(r.error || "Could not pause learning", true);
+    else app.toast("Atlas learning paused");
+  };
+
+  const pauseMods = async () => {
+    const r = await app.run({ type: "set_mods_paused", paused: true });
+    if (!r.ok) app.toast(r.error || "Could not pause mods", true);
+    else app.toast("Lua mods paused");
+  };
+
+  return (
           <div class="atlas-panel-scroll">
             <div class="atlas-card">
               <h3>Emergency Pauses</h3>
@@ -1651,8 +1764,5 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
               </div>
             )}
           </div>
-        ) : null}
-      </div>
-    </section>
   );
 }

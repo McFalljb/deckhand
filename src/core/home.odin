@@ -18,12 +18,14 @@ package core
 // (agent_env): the hello result's tab_id is Home's tab, and that tab and
 // session are off limits to it (owns_tab).
 
+import "base:runtime"
 import "core:crypto/hash"
 import "core:encoding/uuid"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 
 // Deckhand's data dir as the app uses it (set at startup; test mode: the
 // test data dir). "" = no Home.
@@ -48,6 +50,148 @@ home_cwd :: proc() -> string {
 		if h == "" || real_path(m) != real_path(h) do return strings.clone(m)
 	}
 	return home_dir()
+}
+
+// <home_root>/atlas (where ATLAS.md lives when no main folder is set), temp allocator, or "".
+home_atlas_dir :: proc() -> string {
+	if home_root == "" do return ""
+	d, _ := filepath.join({home_root, "atlas"}, context.temp_allocator)
+	return d
+}
+
+@(private = "file")
+Home_Files_Cache :: struct {
+	valid:    bool,
+	at:       time.Tick,
+	home_dir: string,
+	root:     string,
+	env_home: string,
+	result:   string,
+	is_main:  bool, // true when result came from state.settings.home_dir (not <home_root>/atlas)
+}
+
+@(private = "file")
+home_files_cache: Home_Files_Cache
+
+HOME_FILES_CACHE_TTL :: 5 * time.Second
+
+home_files_dir_invalidate :: proc() {
+	home_files_cache.valid = false
+}
+
+// The folder the Files sidebar shows for Atlas (temp allocator; "" = none) and whether it came
+// from the configured main folder (state.settings.home_dir) rather than <home_root>/atlas.
+// Cached for HOME_FILES_CACHE_TTL keyed by (state.settings.home_dir, home_root, $HOME) so per-tick
+// callers avoid repeated os.is_dir + real_path syscalls.
+home_files_dir_info :: proc() -> (dir: string, is_main: bool) {
+	m := state.settings.home_dir
+	h := os.get_env("HOME", context.temp_allocator)
+	if home_files_cache.valid &&
+		home_files_cache.result != "" &&
+		home_files_cache.home_dir == m &&
+		home_files_cache.root == home_root &&
+		home_files_cache.env_home == h &&
+		time.tick_since(home_files_cache.at) < HOME_FILES_CACHE_TTL {
+		return strings.clone(home_files_cache.result, context.temp_allocator), home_files_cache.is_main
+	}
+	res := ""
+	main := false
+	if m != "" && os.is_dir(m) {
+		if h == "" || real_path(m) != real_path(h) {
+			res = m
+			main = true
+		}
+	}
+	if res == "" {
+		res = home_atlas_dir()
+	}
+	alloc := runtime.heap_allocator()
+	delete(home_files_cache.home_dir, alloc)
+	delete(home_files_cache.root, alloc)
+	delete(home_files_cache.env_home, alloc)
+	delete(home_files_cache.result, alloc)
+	home_files_cache = {
+		valid    = res != "",
+		at       = time.tick_now(),
+		home_dir = strings.clone(m, alloc),
+		root     = strings.clone(home_root, alloc),
+		env_home = strings.clone(h, alloc),
+		result   = strings.clone(res, alloc),
+		is_main  = main,
+	}
+	return res, main
+}
+
+// The folder the Files sidebar shows for Atlas (temp allocator; "" = none):
+// the user's main folder when set and reachable (and not $HOME), else <home_root>/atlas
+// (where ATLAS.md lives; never <home_root>/home, which holds raw .jsonl transcripts).
+home_files_dir :: proc() -> string {
+	dir, _ := home_files_dir_info()
+	return dir
+}
+
+// Whether tab is Atlas's main Chat tab (tabs[0] of Home): it uses state.agent.unread /
+// state.agent.needs_user rather than tab.unseen or needing_you.
+is_home_main_tab :: proc(s: ^Open_Session, tab: Tab) -> bool {
+	return s != nil && s.home && len(s.tabs) > 0 && s.tabs[0].id == tab.id
+}
+
+// Display title for each pinned Atlas management view tab.
+atlas_view_title :: proc(v: Atlas_View) -> string {
+	switch v {
+	case .Inbox:          return "Inbox"
+	case .Memory:         return "Memory"
+	case .Skills_Rules:   return "Instructions & Skills"
+	case .Mods:           return "Mods"
+	case .Jobs:           return "Jobs"
+	case .History_Safety: return "History & Safety"
+	}
+	return ""
+}
+
+// The pinned Atlas_View_Tab for view `v` inside home_session(), or nil.
+home_view_tab :: proc(v: Atlas_View) -> ^Tab {
+	hs := home_session()
+	if hs == nil do return nil
+	for &t in hs.tabs {
+		if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == v do return &t
+	}
+	return nil
+}
+
+// Ensures s (the Atlas/Home session) has its 7 leading pinned tabs in canonical order:
+// tabs[0] = Chat (Pi_Tab, pinned = true), followed by the 6 Atlas_View_Tabs in enum order.
+// Idempotent: existing pinned view tabs are kept in place and marked pinned/.Running.
+home_ensure_pinned_tabs :: proc(s: ^Open_Session) {
+	if s == nil || !s.home do return
+	if len(s.tabs) > 0 {
+		if _, is_pi := s.tabs[0].kind.(Pi_Tab); is_pi {
+			s.tabs[0].pinned = true
+		}
+	}
+	default_pane := len(s.panes) > 0 ? s.panes[0].id : u64(0)
+	for v in Atlas_View {
+		found := false
+		for &t in s.tabs {
+			if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == v {
+				t.pinned = true
+				t.status = .Running
+				if t.pane == 0 && default_pane != 0 do t.pane = default_pane
+				found = true
+				break
+			}
+		}
+		if found do continue
+		slot := min(1 + int(v), len(s.tabs))
+		inject_at(&s.tabs, slot, Tab{
+			id     = new_id(),
+			kind   = Atlas_View_Tab{view = v},
+			title  = atlas_view_title(v),
+			status = .Running,
+			pinned = true,
+			pane   = default_pane,
+		})
+	}
 }
 
 // The oldest pi with `--fork <file> --session-id <id>` (both in 0.76 and later; checked in

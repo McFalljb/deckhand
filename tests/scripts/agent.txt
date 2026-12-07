@@ -19,7 +19,7 @@ assert_screen pi-desk env: 0
 assert_screen model: opencode-go/deepseek-v4.1-flash
 assert_screen prompt: # Atlas
 assert_state home.open true
-assert_state focus.id agent_input
+assert_state focus.id <missing>
 assert_state agent.model opencode-go/deepseek-v4.1-flash
 shot agent/open
 # Send to Atlas: a session's info goes into Atlas's input, pasted, not sent
@@ -36,7 +36,7 @@ ui_command {"type":"session_info","project_id":$project,"pi_session_id":"demo-1"
 assert_result ok true
 waitfor [pasted 9 lines] 8000
 assert_state home.open true
-assert_state focus.id agent_input
+assert_state focus.id <missing>
 assert_screen id: demo-1
 assert_screen title: Fix the demo build
 assert_screen project: demo
@@ -44,7 +44,7 @@ shot agent/send-to-atlas
 # the Model button: pi's selector in Atlas's terminal
 clickid atlas_model
 waitfor [model selector] 5000
-assert_state focus.id agent_input
+assert_state focus.id <missing>
 shot agent/model-selector
 # the palette does the same (its title is the setting's, "Atlas's model…", since #124)
 key k cmd
@@ -52,9 +52,9 @@ type atlas model
 assert_palette 0 action:agent_model
 key escape
 wait 200
-clickid atlas_term
+clickid terminal
 eventually
-assert_state focus.id agent_input
+assert_state focus.id <missing>
 # a run that ends while the drawer is shut: unread, read on opening
 type go
 key enter
@@ -81,11 +81,11 @@ key enter
 eventually
 assert_state agent.needs_user false
 assert_screen answered: main
-# toggle the Atlas companion inspector panel
-clickid atlas_insp_toggle
+# toggle the right sidebar on Atlas (⌥⌘B)
+key b cmd alt
 wait 200
 shot agent/inspector-hidden
-clickid atlas_insp_toggle
+key b cmd alt
 wait 200
 # the Settings page's Atlas & jobs: the prompt file, the model
 key comma cmd
@@ -97,11 +97,11 @@ assert_drawn Atlas's model
 shot agent/settings-group
 key escape
 wait 300
-# the palette's "edit prompt": the prompt file in an editor tab
+# the palette's "edit prompt": opens ATLAS.md as an editor tab inside Atlas
 key k cmd
 type edit prompt
 key enter
 eventually
-assert_state open_sessions.0.tabs.1.title ATLAS.md
+assert_state open_sessions.1.tabs.7.title ATLAS.md
 shot agent/prompt
 quit

@@ -531,7 +531,8 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		if s == nil do return fail(serr), false
 		return {ok = true, data = app_declared_json(s)}, false
 	case Keep_Tab:
-		_, tab, _ := find_tab(c.tab_id)
+		_, tab, _, terr := caller_target_tab(caller, c.tab_id, allow_own_home = true)
+		if terr == HOME_CALLER_REFUSED do return fail(terr), false
 		if tab == nil do return fail("no such editor tab"), false
 		if _, is := tab.kind.(Editor_Tab); !is do return fail("no such editor tab"), false
 		return keep_tab(tab)
@@ -555,7 +556,6 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 	case Browser_Open:
 		s, err := browser_open_session(caller, c.session)
 		if s == nil do return fail(err), false
-		if s.home do return fail("Home has only its pi tab"), false
 		if why := files_only_refusal(s, "a browser tab"); why != "" do return fail(why), false
 		if c.url == "" {
 			if caller.kind != .UI do return fail("url is needed"), false
@@ -640,8 +640,8 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		// pages could reach this Mac's network); its URL is that machine's output, checked as any.
 		// A hub's (another machine viewing this one) never opens anything here.
 		if caller_from_hub(caller) do return no_window(), false
-		s, tab, _ := find_tab(c.tab_id)
-		if tab == nil do return fail("no such tab"), false
+		_, tab, _, terr := caller_target_tab(caller, c.tab_id, allow_own_home = true)
+		if tab == nil do return fail(terr), false
 		#partial switch _ in tab.kind {
 		case Pi_Tab, Shell_Tab, Claude_Tab:
 		case:
@@ -649,7 +649,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		}
 		if tab.machine != 0 && !tab.has_term do return fail("not a terminal tab"), false
 		if !term_url_allowed(c.url) do return fail("only http, https and mailto links open from a terminal"), false
-		if tab.machine == 0 && !ascii_prefix(c.url, "mailto:") && !c.external && !s.home && tab_host_up() {
+		if tab.machine == 0 && !ascii_prefix(c.url, "mailto:") && !c.external && tab_host_up() {
 			if r, ch := routed(cmd, caller, request_id, new_id()); r.ok do return r, ch
 		}
 		// the user's ⌘-click: there is a window (a hub's opens nothing for this core: §8.2)
@@ -747,7 +747,7 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 // A browser tab at url in session s, as browser_open (its checks) with the tab's id known up front
 // (machine_page.odin keeps its forward with it, even when the window answers pending).
 browser_open_tab :: proc(s: ^Open_Session, url: string, caller: Caller, request_id: u64) -> (r: Result, changed: bool, tab_id: u64) {
-	if s.home do return fail("Home has only its pi tab"), false, 0
+	if s.home && !home_target_allowed(caller) do return fail(HOME_CALLER_REFUSED), false, 0
 	if why := files_only_refusal(s, "a browser tab"); why != "" do return fail(why), false, 0
 	nurl, uerr := browser_url_normalize(url)
 	if uerr != "" do return fail(uerr), false, 0
@@ -918,27 +918,16 @@ browser_open_session :: proc(caller: Caller, session: u64) -> (^Open_Session, st
 		own := caller_session(caller)
 		if own == nil do return nil, "the calling pi tab has no session"
 		if session != 0 && session != own.id do return nil, "a pi tab opens browser tabs in its own session only"
+		if own.home && !home_target_allowed(caller) do return nil, HOME_CALLER_REFUSED
 		return own, ""
 	case .UI, .Script:
-		s := session != 0 ? find_session(session) : cur()
-		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
-		return s, ""
+		return caller_target_session(caller, session, allow_own_home = true, no_session_err = "no session on screen")
 	case .Control, .Mod:
-		if session != 0 {
-			s := find_session(session)
-			if s == nil do return nil, "no such session"
-			return s, ""
-		}
-		if caller.tab_id != 0 {
-			s := caller_session(caller)
-			if s == nil do return nil, "no such session"
-			return s, ""
-		}
-		return nil, "session is needed (which session the browser tab belongs to)"
+		if session == 0 && caller.tab_id == 0 do return nil, "session is needed (which session the browser tab belongs to)"
+		return caller_target_session(caller, session, allow_own_home = true)
 	case .Internal:
-		s := find_session(session)
-		if s == nil do return nil, "no such session"
-		return s, ""
+		if session == 0 do return nil, "no such session"
+		return caller_target_session(caller, session, allow_own_home = true)
 	case .App, .Tab_Host, .None:
 	}
 	return nil, "not allowed for this caller"
@@ -947,8 +936,8 @@ browser_open_session :: proc(caller: Caller, session: u64) -> (^Open_Session, st
 // A browser tab a caller may drive: a pi tab only its own session's (an explicit exception to
 // PROTOCOL.md §2's self-reference rule; closing them is still close_tab, which it may not send).
 browser_target :: proc(caller: Caller, tab_id: u64) -> (s: ^Open_Session, tab: ^Tab, bt: ^Browser_Tab, err: string) {
-	s, tab, _ = find_tab(tab_id)
-	if tab == nil do return nil, nil, nil, "no such tab"
+	s, tab, _, err = caller_target_tab(caller, tab_id, allow_own_home = true)
+	if tab == nil do return nil, nil, nil, err
 	is: bool
 	bt, is = &tab.kind.(Browser_Tab)
 	if !is do return nil, nil, nil, "not a browser tab"
@@ -1013,7 +1002,6 @@ browser_popup_open :: proc(c: Browser_Popup_Open) -> (Result, bool) {
 	s, tab, _ := find_tab(c.opener)
 	if tab == nil do return fail("no such tab"), false
 	if _, is := tab.kind.(Browser_Tab); !is do return fail("not a browser tab"), false
-	if s.home do return fail("Home has only its pi tab"), false
 	// a file: address opens from a file: page only (the window checks it too)
 	if bt, _ := tab.kind.(Browser_Tab); !browser_file_link_ok(bt.url, c.url) do return fail("file: addresses open from a file: page only"), false
 	pane := c.pane
@@ -1049,12 +1037,13 @@ app_tab_of :: proc(id: u64) -> (^Open_Session, ^Tab, ^App_Tab) {
 // tabs.
 @(private = "file")
 app_target :: proc(caller: Caller, tab_id: u64) -> (Result, bool) {
-	ts, tab, _ := app_tab_of(tab_id)
+	ts, tab, _, terr := caller_target_tab(caller, tab_id, allow_own_home = true)
+	if terr == HOME_CALLER_REFUSED do return fail(terr), true
 	if tab == nil do return fail("no such app tab"), true
+	if _, is := tab.kind.(App_Tab); !is do return fail("no such app tab"), true
 	if caller.kind == .Panel {
 		own := caller_session(caller)
 		if own == nil || ts != own do return fail("a pi or Claude tab reaches only its own session's app tabs"), true
-
 	}
 	return {}, false
 }
@@ -1065,7 +1054,6 @@ app_target :: proc(caller: Caller, tab_id: u64) -> (Result, bool) {
 app_new_resolve :: proc(c: New_App_Tab, caller: Caller) -> (x: New_App_Tab, r: Result, bad: bool) {
 	s, serr := app_session(caller, c.session)
 	if s == nil do return {}, fail(serr), true
-	if s.home do return {}, fail("Home has only its pi tab"), true
 	if why := files_only_refusal(s, "an app tab"); why != "" do return {}, fail(why), true
 	agent := caller.kind == .Panel
 
@@ -1184,7 +1172,7 @@ editor_command_tab :: proc(cmd: Command) -> u64 {
 }
 
 // Where open_file and markdown_open open: the caller's own session (a tab-bound caller), else the
-// one on screen (Home has only its pi tab, so Home's control opens files in the one on screen),
+// one on screen (Atlas's own control token opens files quietly in Atlas without stealing focus),
 // and the file, absolute (a relative path: from the named session's folder, else the caller's).
 // The user's open (files_session_may_create) goes by the file's project: in the session on
 // screen when it is that project's (agent or Files), else (none on screen, another project's,
@@ -1193,15 +1181,14 @@ editor_command_tab :: proc(cmd: Command) -> u64 {
 // that names an agent session, and everyone else's, keep their session.
 @(private = "file")
 file_open_target :: proc(caller: Caller, session: u64, path: string) -> (s: ^Open_Session, p: string, files: ^Project, err: string) {
-	s = session != 0 ? find_session(session) : caller_session(caller)
-	if s != nil && s.home && session == 0 do s = cur()
+	serr: string
+	s, serr = caller_target_session(caller, session, allow_own_home = true, no_session_err = "no open session to open the file in")
+	if serr == HOME_CALLER_REFUSED do return nil, "", nil, serr
 	create := files_session_may_create(caller) && (s == nil || s.agent == .Files || session == 0)
-	if create && s != nil && s.home do s = nil // Home holds only its pi tab: the file's project decides
 	if s == nil && !create {
 		if caller.kind == .UI do return nil, "", nil, no_session_for_file(path) // the user's, over a hub link
 		return nil, "", nil, "no open session to open the file in"
 	}
-	if s != nil && s.home do return nil, "", nil, "Home has only its pi tab"
 	if path == "" do return nil, "", nil, "path is empty"
 	p = path
 	if strings.has_prefix(p, "~/") do p = strings.concatenate({os.get_env("HOME", context.temp_allocator), p[1:]}, context.temp_allocator)

@@ -26,7 +26,7 @@ import "core:path/filepath"
 FS_NOT_IN_PROJECT :: "only inside a project folder" // fs_check's answer for a path in no project folder
 
 fs_check_read :: proc(path: string, caller: Caller, allow_root := false) -> (abs, root: string, err: string) {
-	abs, root, err = fs_check(path, caller, allow_root)
+	abs, root, err = fs_check(path, caller, allow_root, allow_home_read = true)
 	if err != FS_NOT_IN_PROJECT || caller.kind == .Panel do return
 	a := fs_abs(path, caller)
 	// as fs_check: the parent's real path decides (the path itself too when it may be the root)

@@ -1049,10 +1049,8 @@ diff_hunk_start :: proc(head: string) -> int {
 changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Changes_Open:
-		s := c.session != 0 ? find_session(c.session) : caller_session(caller)
-		if s != nil && s.home && c.session == 0 do s = cur() // Home's control: the session on screen
-		if s == nil do return fail("no open session to show the changes in"), false
-		if s.home do return fail("Home has only its pi tab"), false
+		s, serr := caller_target_session(caller, c.session, allow_own_home = true, no_session_err = "no open session to show the changes in")
+		if s == nil do return fail(serr), false
 		dir := c.path != "" ? c.path : s.cwd
 		if caller.kind != .UI && caller.kind != .Internal && c.path != "" {
 			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" do return fail(err), false
@@ -1078,15 +1076,16 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 	case Changes_List:
 		root := ""
 		if c.tab_id != 0 {
+			_, _, _, terr := caller_target_tab(caller, c.tab_id, allow_own_home = true)
+			if terr == HOME_CALLER_REFUSED do return fail(terr), false
 			v := changes_view(c.tab_id)
 			if v == nil do return fail("no such changes tab"), false
 			root = v.root
 		} else {
 			dir := c.path
 			if dir == "" {
-				s := caller_session(caller)
-				if s == nil || s.home do s = cur()
-				if s == nil || s.home do return fail("no session: give a path"), false
+				s, serr := caller_target_session(caller, 0, allow_own_home = true, no_session_err = "no session: give a path")
+				if s == nil do return fail(serr), false
 				dir = s.cwd
 			} else if caller.kind != .UI && caller.kind != .Internal {
 				if _, _, err := fs_check(dir, caller, allow_root = true); err != "" do return fail(err), false

@@ -4,7 +4,7 @@
 // key bar. The same components as the desktop underneath.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { agentTabKind, isTerminalTab, tabKind, type OpenSession, type Tab } from "../state.ts";
+import { agentTabKind, atlasInboxBadge, atlasViewOf, isTerminalTab, sessionFilesDir, tabKind, type OpenSession, type Tab } from "../state.ts";
 import { stripView, tabView } from "../status.ts";
 import { menuAt, useApp, wished } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
@@ -17,7 +17,7 @@ import { FilesPanel, FileTab } from "./Files.tsx";
 import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
 import { agentName, toggleAtlas } from "./Bars.tsx";
-import { AtlasPage } from "./AtlasPage.tsx";
+import { AtlasPage, AtlasViewPanel } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge } from "./harness.ts";
@@ -207,7 +207,7 @@ export function PhoneSession({ id }: { id: number }) {
     }
     if (on && focus) setFocusComposerReq((n) => n + 1);
   };
-  const hasFiles = !s.home && !s.machine && !!s.cwd;
+  const hasFiles = !!sessionFilesDir(store, s);
   const panels = sessionPanels(tabs, (t) => store.panels(t));
   const openActions = sessionActionItems(tabs, (t) => store.actionItems(t), activeTabId);
   const panelsBadge = panels.length + openActions.length;
@@ -306,7 +306,9 @@ export function PhoneSession({ id }: { id: number }) {
         />
       ) : (
         <div class="phone-term">
-          {tabKind(tab) === "changes_tab" ? (
+          {atlasViewOf(tab) ? (
+            <AtlasViewPanel view={atlasViewOf(tab)!} phone />
+          ) : tabKind(tab) === "changes_tab" ? (
             <ChangesView s={s} tab={tab} />
           ) : fileTabPath(tab) ? (
             <FileTab s={s} tab={tab} path={fileTabPath(tab)} markdown={tabKind(tab) === "markdown_tab"} />
@@ -760,7 +762,9 @@ function PhoneStrip({ s, active }: { s: OpenSession; active: number }) {
         {tabs.map((t) => {
           const v = stripView(app.store, t);
           const h = tabHarness(t);
+          const av = atlasViewOf(t);
           const mode = modeBadge(t.kind);
+          const inboxBadge = av === "inbox" ? atlasInboxBadge(app.store) : null;
           return (
             <button type="button" role="tab" aria-selected={t.id === active ? "true" : "false"} class={"tab" + (t.id === active ? " on" : "")} onClick={() => {
                 app.wish(`ptab:${s.id}`, t.id);
@@ -769,6 +773,7 @@ function PhoneStrip({ s, active }: { s: OpenSession; active: number }) {
               {v.dot !== "none" ? <StatusMark mark={v.mark} progress={v.progress} /> : null}
               {h && h !== "shell" ? <HarnessIcon harness={h} size={13} /> : null}
               <span class="tab-title">{tabTitle(t)}</span>
+              {inboxBadge ? <span class={"tab-badge" + (inboxBadge.warn ? " warn" : "")}>{inboxBadge.label}</span> : null}
               {mode ? <span class={"tab-mode" + (mode.warn ? " warn" : "")}>{mode.label}</span> : null}
             </button>
           );

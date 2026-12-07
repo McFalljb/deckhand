@@ -95,6 +95,9 @@ fs_copy_paths :: proc(from, to: string, caller: Caller) -> (a, b: string, err: s
 	if !review_prompt_write_allowed(caller, b) {
 		return "", "", "only the local user can modify Atlas review prompts under prompts/"
 	}
+	if !atlas_home_write_allowed(caller, b) {
+		return "", "", "only the local user can modify Atlas files under atlas/"
+	}
 	return a, b, ""
 }
 
@@ -117,7 +120,7 @@ fs_copy_outside_source :: proc(from: string, caller: Caller) -> (abs, err: strin
 	parent := fs_real(filepath.dir(from))
 	if parent == "" do return "", "", false
 	full := parent == "/" ? strings.concatenate({"/", base}, context.temp_allocator) : strings.concatenate({parent, "/", base}, context.temp_allocator)
-	roots := fs_roots()
+	roots := fs_roots_for(caller)
 	for r in roots do if within(full, r) do return "", "", false
 	// nor one reached through a project (a link in it that leads out): every folder on the path as
 	// given, by its real path too

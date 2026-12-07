@@ -117,7 +117,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const tab = Type.Number({ description: "The browser tab's id (browser_tabs)" });
-	const session = Type.Optional(Type.Number({ description: "Home (Atlas) only: an open session id. A pi tab always uses its own session" }));
+	const session = Type.Optional(Type.Number({ description: "Home (Atlas) only: an open session id (omit to use Atlas's own session). A pi tab always uses its own session" }));
 
 	function register() {
 		pi.registerTool({

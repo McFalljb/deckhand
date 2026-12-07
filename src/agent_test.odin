@@ -298,7 +298,7 @@ agent_model_picker_key :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CMD", fmt.tprintf("stty raw -echo; exec cat > '%s'", out))
 	r := core.run_command(core.Agent_Model_Picker{}, A_UI)
 	testing.expect(t, r.ok, r.error)
-	testing.expect(t, state.home_open && state.focus_widget == "agent_input", "drawer shown with the keyboard")
+	testing.expect(t, state.home_open && state.current_session == state.home && state.focus_widget == "" && core.key_tab() == core.home_tab(), "Atlas Chat shown with the keyboard")
 	testing.expect(t, core.agent_picker.tab != 0, "waits for pi")
 	time.sleep(200 * time.Millisecond) // stty ran
 	core.run_command(core.Pi_Status_Update{tab_id = core.home_tab().id, agent = .Idle}, {kind = .Panel, tab_id = core.home_tab().id})

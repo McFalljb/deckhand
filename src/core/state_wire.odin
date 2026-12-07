@@ -58,6 +58,7 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"State", "next_id", .Core_Only, "ids are the core's to make; a window never makes one"},
 	{"State", "home_model", .Core_Only, "agent.odin's memory of the model Atlas last started with (whether --model goes again)"},
 	{"State", "home_fork_from", .Core_Only, "home.odin's old session file while Atlas's fork is not on disk yet"},
+	{"State", "last_non_home_session", .Core_Only, "the non-Home session remembered when entering Atlas so Set_Home{open=false} returns there"},
 	{"Open_Session", "checked", .Core_Only, "the session-file poll's last tick (a monotonic clock of the core's process)"},
 	{"Open_Session", "title_size", .Core_Only, "the title cache: session_file's size when the title was read"},
 	{"Open_Session", "mtime", .Core_Only, "the title cache: session_file's modification time then"},

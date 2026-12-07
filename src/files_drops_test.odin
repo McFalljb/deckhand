@@ -406,15 +406,14 @@ files_drops_queue_never_sticks :: proc(t: ^testing.T) {
 }
 
 // Finder drops (sidebar_drop) and Files-tree drags onto Atlas's Chat terminal paste the
-// shell-quoted path into Atlas's home tab; non-Chat Atlas tabs (Inbox, open file tabs) and
-// overlays never leak drops into Atlas or the hidden project session.
+// shell-quoted path into Atlas's home tab; non-Chat Atlas tabs (Inbox) and
+// overlays never leak drops into Atlas or the inactive project session.
 @(test)
 files_drop_into_atlas_chat_and_not_other_tabs :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	when !core.TEST_HOOKS do return
 	defer {
-		atlas_file_close_all()
 		state.home_open = false
 		atlas_page.tab = .Chat
 		core.after_command_check = nil
@@ -425,19 +424,24 @@ files_drop_into_atlas_chat_and_not_other_tabs :: proc(t: ^testing.T) {
 	ap := fx_write(dir, "a.txt")
 	sp := fx_write(dir, "my notes.md")
 
-	// Add an in-memory Atlas home session (tab 199, Pi_Tab, running) with a view.
+	// Add an in-memory Atlas home session (tab 199 = Chat, tab 198 = Inbox) with a terminal view.
 	ht := pk_tab(199)
 	ht.kind = core.Pi_Tab{}
 	ht.status = .Running
-	pk_session(190, "Atlas", ht)
-	for &s in state.open_sessions do if s.id == 190 do s.home = true
+	ht.pinned = true
+	inbox := core.Tab{id = 198, kind = core.Atlas_View_Tab{view = .Inbox}, title = strings.clone("Inbox", runtime.heap_allocator()), pinned = true}
+	pk_session(190, "Atlas", ht, inbox)
+	for &s in state.open_sessions do if s.id == 190 {
+		s.home = true
+		s.active_tab = 199
+	}
 	state.home = 190
 	_ = pk_view(199, 80, 24)
 
+	state.current_session = 190
 	state.home_open = true
-	atlas_page.tab = .Chat
 	fx_lay()
-	ax, ay, aw, ah, ok := atlas_term_rect()
+	ax, ay, aw, ah, ok := ui_terminal_rect()
 	if !testing.expect(t, ok && aw > 50 && ah > 50, "Atlas Chat terminal laid out") do return
 	cx, cy := ax + aw / 2, ay + ah / 2
 
@@ -476,8 +480,9 @@ files_drop_into_atlas_chat_and_not_other_tabs :: proc(t: ^testing.T) {
 	ui_do(core.Set_Focus{""})
 	core.inbox_drain()
 
-	// 4. Non-Chat Atlas tab (Inbox) does NOT accept Finder or tree drops into Atlas or the hidden project tab.
-	atlas_page.tab = .Inbox
+	// 4. Non-Chat Atlas tab (Inbox) does NOT accept Finder or tree drops into Atlas or the inactive project tab.
+	ui_do(core.Focus_Tab{198})
+	core.inbox_drain()
 	fx_lay()
 	clear(&fx_sent)
 	sidebar_drop({ap}, cx, cy)

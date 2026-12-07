@@ -204,7 +204,8 @@ tab_kind_bare :: proc(k: Tab_Kind) -> Tab_Kind {
 	case Changes_Tab:  return Changes_Tab{}
 	case Markdown_Tab: return Markdown_Tab{}
 	case Browser_Tab:  return Browser_Tab{}
-	case App_Tab:      return App_Tab{}
+	case App_Tab:        return App_Tab{}
+	case Atlas_View_Tab: return k.(Atlas_View_Tab)
 	case Claude_Tab:
 		// its hooks' turn and how its last turn ended: what its dot is made of (claude_status_dot,
 		// tab_status_view), so its row and next_needing_you see a permission or an error

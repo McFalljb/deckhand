@@ -57,7 +57,7 @@ sf_reset :: proc(t: ^testing.T) -> (a, b, home: u64, dir, outside: string) {
 @(private = "file")
 sf_done :: proc(dir: string) {
 	for &s in state.open_sessions {
-		for tab in s.tabs {
+		#reverse for tab in s.tabs {
 			#partial switch _ in tab.kind {
 			case core.Editor_Tab, core.Markdown_Tab: core.run_command(core.Close_Tab{tab_id = tab.id}, {kind = .Internal})
 			}
@@ -247,10 +247,13 @@ show_file_callers_and_no_agent_edits :: proc(t: ^testing.T) {
 	s, _, _ := core.find_tab(r.created_id)
 	testing.expect(t, s != nil && s.id == b, "in the session on screen")
 	testing.expect_value(t, core.find_session(b).active_tab, r.created_id)
-	// Home's agent (control, bound to Home): must name a session; behind the user's view there
+	// Home's agent (control, bound to Home): defaults to Atlas's own session when session is omitted, or opens in a named session; behind the user's view
 	atlas := core.Caller{kind = .Control, tab_id = sf_tab(home, 0)}
 	r = core.run_command(core.Show_File{path = fmt.tprintf("%s/README.md", sa.cwd)}, atlas)
-	testing.expectf(t, !r.ok && strings.contains(r.error, "session"), "Home has no tabs to show it in: %s", r.error)
+	testing.expectf(t, r.ok, "Atlas shows a file in its own session: %s", r.error)
+	s, _, _ = core.find_tab(r.created_id)
+	testing.expect(t, s != nil && s.id == home, "opened in Atlas's own session")
+	testing.expect_value(t, state.current_session, b)
 	active := core.find_session(a).active_tab
 	r = core.run_command(core.Show_File{path = fmt.tprintf("%s/README.md", sa.cwd), session = a}, atlas)
 	testing.expectf(t, r.ok, "Atlas names a session: %s", r.error)

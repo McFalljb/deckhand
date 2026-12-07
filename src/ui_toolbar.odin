@@ -101,12 +101,12 @@ button_click :: proc(b: Button) {
 	}
 }
 
-// A tab's × (and ⌘W on the current tab). A pi tab cannot close alone: it
-// closes its whole session, which always asks first (repeated ⌘W on shell
-// tabs must never close a session silently once the pi tab is current).
+// A tab's × (and ⌘W on the current tab). Pinned tabs (including Atlas's Chat and
+// management views) never close; a non-home pi tab closes its whole session (asking first).
 close_tab_click :: proc(tab_id: u64) {
-	s, _, i := find_tab(tab_id)
-	if s == nil do return
+	s, tab, i := find_tab(tab_id)
+	if s == nil || tab == nil do return
+	if tab_is_pinned(s, tab^, i) do return
 	if i == 0 && core.session_main_tab(s) != 0 do ui_do(core.Close_Session{session = s.id, ask = true})
 	else {
 		closed_tab_record(tab_id) // the user's own close: ⇧⌘T reopens it (closed_tabs.odin)
@@ -180,18 +180,12 @@ lights_buttons :: proc(lead: f32, trail: f32 = 0) {
 }
 
 // Room in the top bar for the wide search pill (the tabs' width estimated
-// from their titles).
+// from their titles, accounting for compact pinned tabs and divider).
 search_wide :: proc(cs: ^core.Open_Session, bar_w: f32) -> bool {
-	used := top_bar_fixed_w()
+	fixed := top_bar_fixed_w() + remote_marker_w(cs)
+	used := fixed
 	if cs != nil && len(cs.panes) <= 1 { // split: the tabs are in the panes' strips
-		max_tab, squeezed := tab_max_w(cs, bar_w - top_bar_fixed_w())
-		for tab in cs.tabs {
-			ic, label, extra := tab_label(cs, tab)
-			close := !squeezed || tab.id == cs.active_tab
-			badge, _ := tab_badge(tab)
-			fixed := tab_fixed_w(ic, tab_shows_mark(tab), false, extra, close, badge)
-			used += clamp(text_w(label) + fixed, px(TAB_MIN_W), max_tab + (close ? tab_close_w() : 0)) + px(SP_1)
-		}
+		used += tab_strip_plan(cs, nil, max(f32(0), bar_w - fixed)).content_w
 	}
 	return bar_w - used >= px(SEARCH_W + SEARCH_MIN_ROOM)
 }
@@ -854,8 +848,6 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		if Button(x) == .New_Menu do return NEW_MENU_TIP, ""
 		if Button(x) == .Fleet do return fleet_tip()
 		return act(BUTTONS[Button(x)].action)
-	case Hit_Agent:
-		return drawer_tip(x)
 	case Hit_Atlas:
 		return atlas_page_tip(x)
 	case Hit_Home: // the agent's button (far right)
@@ -938,13 +930,28 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return dead_tab_tip_for(x)
 	case Hit_Tab:
 		// a dead pi tab: how it ended; else its status dot's source and age (agent_status.odin)
-		ts, tab, _ := find_tab(u64(x))
+		ts, tab, idx := find_tab(u64(x))
 		if tip := dead_tab_hover_tip(tab); tip != "" do return tip, ""
 		if tab != nil {
+			if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av {
+				keys := ""
+				if ts != nil {
+					strip := core.pane_strip(ts, core.pane_of_tab(ts, tab.id))
+					for sid, pos in strip do if sid == tab.id && pos < 9 {
+						keys = fmt.tprintf("⌘%d", pos + 1)
+						break
+					}
+				}
+				return core.atlas_view_title(av.view), keys
+			}
 			// a Claude tab: its model too (claude_rows.odin)
 			st, model := core.status_explain(tab^), core.claude_tab_tip(tab^)
 			tip := model != "" ? model : st
 			if st != "" && model != "" do tip = fmt.tprintf("%s — %s", model, st)
+			if ts != nil && ts.home && idx == 0 {
+				if tip == "" do tip = fmt.tprintf("%s Chat", core.agent_name())
+				return tip, "⌘1"
+			}
 			// another machine's tab: where it runs, first
 			if ts != nil && ts.machine != 0 do tip = tip != "" ? fmt.tprintf("On %s · %s", core.machine_name(ts.machine), tip) : fmt.tprintf("On %s", core.machine_name(ts.machine))
 			return tip, ""

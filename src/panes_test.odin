@@ -244,11 +244,16 @@ panes_limits_and_rects :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(s.panes), core.PANES_MAX)
 	testing.expect_value(t, core.pane_split(s, s.panes[0].id, .Right), 0) // at most PANES_MAX
 	testing.expect_value(t, core.session_check(s), "")
-	// Home is never split
+	// Home splits like any other session
 	h := core.Open_Session{id = core.new_id(), home = true}
-	append(&h.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}})
+	append(&h.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, pinned = true})
+	core.home_ensure_pinned_tabs(&h)
 	core.session_panes_init(&h)
-	testing.expect_value(t, core.pane_split(&h, h.panes[0].id, .Right), 0)
+	hp2 := core.pane_split(&h, h.panes[0].id, .Right)
+	testing.expect(t, hp2 != 0, "Home can split")
+	core.pane_move_tab(&h, h.tabs[1].id, hp2)
+	testing.expect_value(t, len(h.panes), 2)
+	testing.expect_value(t, core.session_check(&h), "")
 	// rects: [a | b] in 1000×600 with a 2 px divider, then a ratio past the minimum is held at it
 	s2 := pt_one(1)
 	a := s2.panes[0].id
@@ -843,20 +848,24 @@ panes_cmd_callers_and_home :: proc(t: ^testing.T) {
 	r := core.run_command(core.Focus_Pane{pane = x.a}, {kind = .Control})
 	testing.expectf(t, r.ok, "control: %s", r.error)
 	testing.expect_value(t, x.s.focused_pane, x.a)
-	// Home
-	hs := core.Open_Session{id = core.new_id(), home = true, cwd = "/tmp/pt"}
-	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "agent", status = .Not_Started})
+	// Home supports split panes, focus, move_tab, and equalize
+	hs := core.Open_Session{id = core.new_id(), home = true, cwd = strings.clone("/tmp/pt")}
+	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "Chat", status = .Running, pinned = true})
+	core.home_ensure_pinned_tabs(&hs)
 	hs.active_tab = hs.tabs[0].id
 	core.session_panes_init(&hs)
 	hp := hs.panes[0].id
 	append(&state.open_sessions, hs)
+	state.home = hs.id
 	x.s = &state.open_sessions[0]
 	h := &state.open_sessions[1]
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = hp, direction = .Right, tab_id = h.tabs[0].id}, PT_UI).error, core.HOME_NOT_A_SESSION)
-	testing.expect_value(t, core.run_command(core.Focus_Pane{pane = hp}, PT_UI).error, core.HOME_NOT_A_SESSION)
-	testing.expect_value(t, core.run_command(core.Move_Tab{tab_id = h.tabs[0].id, pane = hp, index = -1}, PT_UI).error, core.HOME_NOT_A_SESSION)
-	testing.expect_value(t, core.run_command(core.Equalize_Panes{session = h.id}, PT_UI).error, core.HOME_NOT_A_SESSION)
+	r_sp := core.run_command(core.Split_Pane{pane = hp, direction = .Right, tab_id = h.tabs[1].id}, PT_UI)
+	testing.expectf(t, r_sp.ok && r_sp.created_id != 0, "Home splits: %s", r_sp.error)
+	testing.expect_value(t, len(h.panes), 2)
+	testing.expect(t, core.run_command(core.Focus_Pane{pane = hp}, PT_UI).ok)
+	testing.expect(t, core.run_command(core.Move_Tab{tab_id = h.tabs[1].id, pane = hp, index = -1}, PT_UI).ok)
 	testing.expect_value(t, len(h.panes), 1)
+	testing.expect(t, core.run_command(core.Equalize_Panes{session = h.id}, PT_UI).ok)
 	// unknown ids
 	testing.expect_value(t, core.run_command(core.Close_Pane{pane = 999}, PT_UI).error, "no such pane")
 	testing.expect_value(t, core.run_command(core.Focus_Pane{pane = 999}, PT_UI).error, "no such pane")

@@ -1403,8 +1403,8 @@ browser_polish_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 		}
 	case .MOUSE_DOWN:
 		page_pointer_in = false // a click hides the page's tooltip
-		// what is over the bars takes the click: an overlay, Atlas's drawer (browser.odin's covered)
-		if over_overlay() || atlas_page_shown() do return false
+		// what is over the bars takes the click: an overlay (browser.odin's covered)
+		if over_overlay() do return false
 		if e.mouse_button != .LEFT do return false
 		// the tab's bars changed or came on screen just now: the click is ignored (bars_click_ok)
 		if bar := pg_bar_at(e); bar != .None && !bars_click_ok(b.tab_id, time.tick_now()) {
@@ -1464,7 +1464,7 @@ browser_polish_event :: proc(pn: ^core.Pane, e: ^sapp.Event) -> bool {
 		// the page's pointer shape and tooltip while the pointer is over it (the page gets the move)
 		pane := pane_rect(pn)
 		in_pg := pane.z > 0 && e.mouse_x >= pane.x && e.mouse_y >= pane.y && e.mouse_x < pane.x + pane.z && e.mouse_y < pane.y + pane.w
-		in_pg = in_pg && !over_overlay() && !atlas_page_shown()
+		in_pg = in_pg && !over_overlay()
 		if in_pg != page_pointer_in || (in_pg && p.tooltip != "") do app.redraw = true
 		if in_pg && page_pointer_tab != b.tab_id do app.redraw = true // another pane's page
 		page_pointer_in, page_pointer = in_pg, {e.mouse_x, e.mouse_y}

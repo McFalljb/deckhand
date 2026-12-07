@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store } from "../src/state.ts";
+import { atlasInboxBadge, atlasViewOf, isPinnedTab, isTerminalTab, sessionFilesDir, Store, type OpenSession, type Tab } from "../src/state.ts";
 import { sessionView, tabView } from "../src/status.ts";
 
 const tab = (id: number, extra: object = {}) => ({
@@ -122,4 +122,107 @@ test("stale-while-reconnecting: markStale keeps snapshot intact until fresh stat
   s.clear();
   assert.equal(s.ready, false);
   assert.equal(s.stale, false);
+});
+
+test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, sessionFilesDir, atlasInboxBadge", () => {
+  const atlasSession: OpenSession = {
+    id: 100,
+    machine: 0,
+    agent: "pi",
+    pi_session_id: "home-1",
+    project_id: 0,
+    cwd: "/data/home",
+    active_tab: 1,
+    home: true,
+    title: "Atlas",
+  };
+  const projSession: OpenSession = {
+    id: 200,
+    machine: 0,
+    agent: "pi",
+    pi_session_id: "p-1",
+    project_id: 1,
+    cwd: "/work/app",
+    active_tab: 20,
+    title: "App",
+  };
+  const remoteSession: OpenSession = { ...projSession, id: 300, machine: 2 };
+
+  const mkTab = (id: number, kind: Record<string, any>, extra: Partial<Tab> = {}): Tab => ({
+    id,
+    machine: 0,
+    kind,
+    title: "",
+    status: "running",
+    agent: "idle",
+    waiting: false,
+    question: false,
+    unseen: false,
+    ...extra,
+  });
+
+  // All 6 core Atlas_View wire values
+  const views = ["inbox", "memory", "skills_rules", "mods", "jobs", "history_safety"] as const;
+  for (const [i, v] of views.entries()) {
+    const t = mkTab(10 + i, { atlas_view_tab: { view: v } }, { pinned: true });
+    assert.equal(atlasViewOf(t), v);
+    assert.equal(isPinnedTab(t, atlasSession), true);
+    assert.equal(isTerminalTab(t), false, `atlas_view_tab(${v}) is not a terminal`);
+    assert.equal(isTerminalTab({ ...t, has_term: true }), false, `atlas_view_tab(${v}) stays non-terminal even with has_term`);
+  }
+
+  // Atlas Chat (pi_tab) is pinned and a terminal; even without explicit pinned flag when s.home is true
+  const atlasChat = mkTab(1, { pi_tab: {} }, { title: "Chat", pinned: true });
+  const atlasChatLegacy = mkTab(2, { pi_tab: {} }, { title: "Chat" });
+  const projPi = mkTab(20, { pi_tab: {} }, { title: "pi" });
+  assert.equal(atlasViewOf(atlasChat), null);
+  assert.equal(isPinnedTab(atlasChat, atlasSession), true);
+  assert.equal(isPinnedTab(atlasChatLegacy, atlasSession), true, "s.home pi_tab is pinned even if pinned omitted");
+  assert.equal(isPinnedTab(projPi, projSession), false, "project pi_tab is not pinned");
+  assert.equal(isTerminalTab(atlasChat), true);
+
+  // Dynamic tabs in Atlas are not pinned; terminal dynamic tabs remain terminals
+  for (const [kind, term] of [
+    [{ shell_tab: {} }, true],
+    [{ claude_tab: {} }, true],
+    [{ agy_tab: {} }, true],
+    [{ copilot_tab: {} }, true],
+    [{ editor_tab: { path: "/data/atlas/ATLAS.md" } }, false],
+    [{ markdown_tab: { path: "/data/atlas/ATLAS.md" } }, false],
+    [{ browser_tab: {} }, false],
+    [{ changes_tab: {} }, false],
+    [{ app_tab: {} }, false],
+  ] as const) {
+    const t = mkTab(50, kind, { pinned: false });
+    assert.equal(atlasViewOf(t), null);
+    assert.equal(isPinnedTab(t, atlasSession), false);
+    assert.equal(isTerminalTab(t), term);
+  }
+
+  // sessionFilesDir resolves Atlas's folder via web.atlas_files_dir (falling back to s.cwd)
+  const store = new Store();
+  store.applyFull({
+    version: 1,
+    state: {
+      view: { atlas_pending: 0 },
+      settings: { settings: { learning_paused: false, mods_paused: false } },
+      web: { atlas_files_dir: "/data/atlas" },
+    },
+  });
+  assert.equal(sessionFilesDir(store, atlasSession), "/data/atlas");
+  assert.equal(sessionFilesDir(store, projSession), "/work/app");
+  assert.equal(sessionFilesDir(store, remoteSession), "");
+  assert.equal(sessionFilesDir(store, undefined), "");
+
+  store.applyDelta({ version: 2, sections: { web: { atlas_files_dir: "" } } });
+  assert.equal(sessionFilesDir(store, atlasSession), "/data/home", "falls back to s.cwd when atlas_files_dir absent");
+
+  // atlasInboxBadge: pending count > paused indicator > none
+  assert.equal(atlasInboxBadge(store), null);
+  store.applyDelta({ version: 3, sections: { settings: { settings: { learning_paused: true, mods_paused: false } } } });
+  assert.deepEqual(atlasInboxBadge(store), { label: "!", warn: true });
+  store.applyDelta({ version: 4, sections: { view: { atlas_pending: 4 } } });
+  assert.deepEqual(atlasInboxBadge(store), { label: "4", warn: true });
+  store.applyDelta({ version: 5, sections: { view: { atlas_pending: 120 } } });
+  assert.deepEqual(atlasInboxBadge(store), { label: "99+", warn: true });
 });

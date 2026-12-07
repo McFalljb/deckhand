@@ -126,13 +126,21 @@ test("Atlas drawer: its own terminal is not covered by the drawer (typing, touch
   assert.equal(covering(none, false), false);
 });
 
-test("Atlas drawer: on a phone it shows only when this phone opened it (the core's home_open is the Mac window's, or an agent's set_home)", async () => {
-  const { drawerShown } = await import("../src/app/phone.ts");
-  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null, atlas: false } as any;
-  assert.equal(drawerShown(true, none, true), false, "the Mac's drawer does not cover the phone");
-  assert.equal(drawerShown(true, { ...none, atlas: true }, false), true);
-  assert.equal(drawerShown(false, none, true), true, "the desktop follows the core");
+test("Atlas overlay: only phone overlay.atlas covers underlying terminals; desktop Atlas in SessionPanes is never covered by homeOpen", async () => {
+  const { covering, drawerShown } = await import("../src/app/phone.ts");
+  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null } as any;
+
+  // Phone: Mac's home_open does not cover phone; phone's own overlay.atlas covers underlying terminal but not inDrawer
+  assert.equal(drawerShown(true, none, true), false, "the Mac's home_open does not cover the phone");
+  assert.equal(drawerShown(true, { ...none, atlas: true }, false), true, "phone's own overlay.atlas shows drawer");
+  assert.equal(covering(none, drawerShown(true, { ...none, atlas: true }, false), false), true, "underlying phone terminal is covered while phone Atlas is open");
+  assert.equal(covering(none, drawerShown(true, { ...none, atlas: true }, false), true), false, "phone Atlas's own inDrawer terminal is not covered");
+
+  // Desktop: Atlas renders inside SessionPanes (drawerShown is false even when homeOpen is true)
+  assert.equal(drawerShown(false, none, true), false, "desktop renders Atlas inside SessionPanes, not as a covering overlay");
   assert.equal(drawerShown(false, { ...none, atlas: true }, false), false);
+  assert.equal(covering(none, drawerShown(false, none, true), false), false, "desktop Atlas terminals accept input and scroll while homeOpen is true");
+  assert.equal(covering({ ...none, palette: true }, drawerShown(false, none, true), false), true, "real overlays like palette still cover desktop terminals");
 });
 
 test("exit bar: after Restart the pane attaches to the new process (its old terminal's close is not the end)", async () => {
@@ -277,10 +285,10 @@ test("panels on a phone: a fold is that session's own, never another session's",
   assert.equal(f.has(1, "todos"), false);
 });
 
-test("Atlas desktop navigation: leaving Atlas sends set_home{open:false} on desktop only when homeOpen is true", async () => {
+test("Atlas desktop navigation: desktopLeaveAtlasCmd never emits redundant set_home{open:false} (core syncs home_open on session focus)", async () => {
   const { desktopLeaveAtlasCmd } = await import("../src/app/phone.ts");
-  assert.deepEqual(desktopLeaveAtlasCmd(false, true), { type: "set_home", open: false });
-  assert.equal(desktopLeaveAtlasCmd(false, false), null, "already closed: no command");
+  assert.equal(desktopLeaveAtlasCmd(false, true), null, "desktop sidebar tab switches and session focus need no extra set_home");
+  assert.equal(desktopLeaveAtlasCmd(false, false), null);
   assert.equal(desktopLeaveAtlasCmd(true, true), null, "phone never alters core home_open");
 });
 

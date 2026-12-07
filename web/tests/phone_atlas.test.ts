@@ -27,6 +27,7 @@ class FakeEvent {
   target: FakeNode | null = null;
   currentTarget: FakeNode | null = null;
   key?: string;
+  button?: number;
   metaKey?: boolean;
   ctrlKey?: boolean;
   shiftKey?: boolean;
@@ -39,6 +40,7 @@ class FakeEvent {
       bubbles?: boolean;
       cancelable?: boolean;
       key?: string;
+      button?: number;
       metaKey?: boolean;
       ctrlKey?: boolean;
       shiftKey?: boolean;
@@ -51,6 +53,7 @@ class FakeEvent {
     this.bubbles = !!init.bubbles;
     this.cancelable = init.cancelable ?? true;
     this.key = init.key;
+    this.button = init.button;
     this.metaKey = init.metaKey;
     this.ctrlKey = init.ctrlKey;
     this.shiftKey = init.shiftKey;
@@ -151,9 +154,12 @@ class FakeElement extends FakeNode {
   disabled = false;
   selectionStart = 0;
   selectionEnd = 0;
+  scrollTop = 0;
+  clientHeight = 600;
   scrollHeight = 44;
   // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
   onclick: unknown = null;
+  onauxclick: unknown = null;
   onpointerdown: unknown = null;
   onpointerup: unknown = null;
   onpointercancel: unknown = null;
@@ -309,6 +315,7 @@ interface FakeTermRecord {
   showKeyboardCalls: number;
   activeElementAtShowKeyboard: Array<FakeElement | null>;
   scrollToBottomCalls: number;
+  scrollReportsCalls: boolean[];
   pinchCalls: boolean[];
   pasteCalls: string[];
   emitScroll: (s: { baseY: number; viewportY: number; alternate: boolean } | null) => void;
@@ -329,6 +336,7 @@ function createFakeTerm(): TermView {
     showKeyboardCalls: 0,
     activeElementAtShowKeyboard: [],
     scrollToBottomCalls: 0,
+    scrollReportsCalls: [],
     pinchCalls: [],
     pasteCalls: [],
     emitScroll: (s) => scrollStateFn?.(s),
@@ -399,7 +407,9 @@ function createFakeTerm(): TermView {
       else fallbackTextarea?.focus();
       rec.activeElementAtShowKeyboard.push((document as unknown as FakeDocument).activeElement);
     },
-    setScrollReports() {},
+    setScrollReports(on) {
+      rec.scrollReportsCalls.push(on);
+    },
     stopScroll() {},
     setPinch(on) {
       rec.pinchCalls.push(on);
@@ -448,6 +458,8 @@ interface LoadedBundle {
   PhoneSession: import("preact").FunctionComponent<{ id: number }>;
   PanelsSheet: import("preact").FunctionComponent<{}>;
   Deck: import("preact").FunctionComponent<{}>;
+  SessionPanes: import("preact").FunctionComponent<{ s: any }>;
+  Sidebar: import("preact").FunctionComponent<{ width: number; onResize: (w: number, done: boolean) => void; forceSessions?: boolean }>;
   AppCtx: any;
   composerDrafts: import("../src/app/phone.ts").ComposerDrafts;
   composerModes: import("../src/app/phone.ts").ComposerModes;
@@ -475,6 +487,8 @@ async function loadPhoneBundle(): Promise<LoadedBundle> {
           export { h, render } from "preact";
           export { PanelsSheet, PhoneHome, PhoneSession } from "./Phone.tsx";
           export { Deck } from "./Deck.tsx";
+          export { SessionPanes } from "./Panes.tsx";
+          export { Sidebar } from "./Sidebar.tsx";
           export { AppCtx } from "./ctx.ts";
           export { composerDrafts, composerModes } from "./phone.ts";
         `,
@@ -1913,5 +1927,176 @@ test("Deck inline Confirm refuses to approve a replaced confirmation when Deck r
     swappedConfirm.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.deepEqual(commands, [{ type: "close_session", session: 302, confirm: "tok-B2" }]);
+  });
+});
+
+test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynamic tabs, protects pinned tabs from close, and keeps terminals uncovered while homeOpen is true", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const atlasTabs = [
+      { id: 1001, machine: 0, kind: { pi_tab: {} }, title: "Chat", pinned: true, pane: 1, status: "running", agent: "idle", waiting: false, question: false, unseen: false, has_term: true },
+      { id: 1002, machine: 0, kind: { atlas_view_tab: { view: "inbox" } }, title: "Inbox", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1003, machine: 0, kind: { atlas_view_tab: { view: "memory" } }, title: "Memory", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1004, machine: 0, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1005, machine: 0, kind: { atlas_view_tab: { view: "mods" } }, title: "Mods", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1006, machine: 0, kind: { atlas_view_tab: { view: "jobs" } }, title: "Jobs", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1007, machine: 0, kind: { atlas_view_tab: { view: "history_safety" } }, title: "History & Safety", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1008, machine: 0, kind: { shell_tab: {} }, title: "zsh", pinned: false, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false, has_term: true },
+    ];
+    const atlasSession = {
+      id: 100,
+      machine: 0,
+      agent: "pi",
+      pi_session_id: "home-1",
+      project_id: 0,
+      cwd: "/data/home",
+      active_tab: 1001,
+      home: true,
+      title: "Atlas",
+    };
+    const { app, store, commands } = makeApp({
+      atlasOpen: false,
+      phone: false,
+      extraSections: {
+        sessions: { open_sessions: [atlasSession], current_session: 100, home: 100 },
+        view: {
+          home_open: true,
+          atlas_pending: 3,
+          layout: { left_open: true, right_open: false, left_width: 300, right_width: 320, left_tab: "sessions", collapsed: [] },
+        },
+        "tabs:100": atlasTabs,
+        "panes:100": {
+          panes: [{ id: 1, active: 1001, slot: 0 }],
+          nodes: [{ id: 1, leaf: true, pane: 1, dir: "right", ratio: 0.5, a: 0, b: 0, parent: -1 }],
+          root: 0,
+          focused_pane: 1,
+          zoomed_pane: 0,
+        },
+        jobs: { jobs: [{ id: "daily", name: "Daily Check", schedule: "0 9 * * *", enabled: true }], machine_jobs: [] },
+      },
+    });
+    const renderAtlas = () =>
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SessionPanes, { s: store.session(100)! })), root as unknown as Element);
+
+    renderAtlas();
+    await flush();
+
+    // Tab strip renders 7 pinned tabs, 1 divider, 1 dynamic shell tab.
+    const tabEls = root.findAll((el) => el.getAttribute("role") === "tab");
+    assert.equal(tabEls.length, 8);
+    assert.equal(root.findAll((el) => el.hasClass("tab-pin-divider")).length, 1, "vertical divider between pinned and dynamic tabs");
+
+    // Pinned tabs have no close button and ignore middle-click; dynamic shell tab has close button and responds to middle-click.
+    for (let i = 0; i < 7; i++) {
+      assert.equal(tabEls[i].hasClass("pinned"), true, `tab ${i} is pinned`);
+      assert.equal(tabEls[i].find((el) => el.hasClass("tab-close")), null, `pinned tab ${i} has no close button`);
+    }
+    const inboxBadge = tabEls[1].find((el) => el.hasClass("tab-badge"));
+    assert.ok(inboxBadge, "Inbox pinned tab shows pending badge");
+    assert.equal(inboxBadge.textContent, "3");
+
+    const shellTabEl = tabEls[7];
+    assert.equal(shellTabEl.hasClass("pinned"), false);
+    const shellClose = shellTabEl.find((el) => el.hasClass("tab-close"));
+    assert.ok(shellClose, "dynamic shell tab shows close button");
+
+    commands.length = 0;
+    tabEls[1].dispatchEvent(new FakeEvent("auxclick", { bubbles: true, button: 1 }));
+    await flush();
+    assert.deepEqual(commands, [], "middle-clicking a pinned tab does not close it");
+
+    shellTabEl.dispatchEvent(new FakeEvent("auxclick", { bubbles: true, button: 1 }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "close_tab", tab_id: 1008 }], "middle-clicking a dynamic tab closes it");
+
+    // Active Chat terminal on desktop receives keyboard + scroll reports even when store.homeOpen === true!
+    assert.equal(termRecords.length, 1);
+    assert.deepEqual(termRecords[0].keyboardCalls[termRecords[0].keyboardCalls.length - 1], { on: true, viaField: false });
+    assert.equal(termRecords[0].scrollReportsCalls[termRecords[0].scrollReportsCalls.length - 1], true, "desktop Atlas terminal must NOT be covered by homeOpen");
+
+    // Switching to each of the 6 Atlas management views renders AtlasViewPanel cleanly with no duplicate header.
+    const expectedChecks: Array<[number, string, RegExp]> = [
+      [1002, "inbox", /Inbox/],
+      [1003, "memory", /What Atlas knows/],
+      [1004, "skills_rules", /Instructions & Skills/],
+      [1005, "mods", /Lua Mods/],
+      [1006, "jobs", /Daily Check/],
+      [1007, "history_safety", /Emergency Pauses/],
+    ];
+    for (const [tabId, view, textRe] of expectedChecks) {
+      store.applyDelta({
+        version: store.version + 1,
+        sections: {
+          "panes:100": {
+            panes: [{ id: 1, active: tabId, slot: 0 }],
+            nodes: [{ id: 1, leaf: true, pane: 1, dir: "right", ratio: 0.5, a: 0, b: 0, parent: -1 }],
+            root: 0,
+            focused_pane: 1,
+            zoomed_pane: 0,
+          },
+        },
+      });
+      renderAtlas();
+      await flush();
+      const viewPane = root.find((el) => el.hasClass("atlas-view-pane"));
+      assert.ok(viewPane, `atlas-view-pane rendered for ${view}`);
+      assert.equal(viewPane.getAttribute("data-atlas-view"), view);
+      assert.equal(root.find((el) => el.hasClass("atlas-page-head")), null, `no duplicate atlas-page-head inside desktop pane for ${view}`);
+      assert.match(viewPane.textContent, textRe, `expected content for ${view}`);
+    }
+  });
+});
+
+test("desktop Sidebar clears project highlight when Atlas is active and keeps Atlas open when clicking Files tab", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const atlasSession = {
+      id: 100,
+      machine: 0,
+      agent: "pi",
+      pi_session_id: "home-1",
+      project_id: 0,
+      cwd: "/data/home",
+      active_tab: 1001,
+      home: true,
+      title: "Atlas",
+    };
+    const { app, commands } = makeApp({
+      atlasOpen: false,
+      phone: false,
+      extraSections: {
+        projects: {
+          projects: [{ id: 1, machine: 0, group: "projects", name: "alpha", cwd: "/alpha", label: "alpha" }],
+          selected_project: 1,
+        },
+        sessions: { open_sessions: [atlasSession], current_session: 100, home: 100 },
+        view: {
+          home_open: true,
+          layout: { left_open: true, right_open: false, left_width: 300, right_width: 320, left_tab: "sessions", collapsed: [] },
+        },
+        web: { atlas: true, atlas_files_dir: "/data/atlas", open: [], watch: [], deck: [], fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 } },
+        webtree: ["1"],
+        "webp:1": { id: 1, name: "alpha", path: "/alpha", pin: -1, hidden: false },
+      },
+    });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Sidebar, { width: 300, onResize: () => {} })), root as unknown as Element);
+    await flush();
+
+    const atlasBtn = root.find((el) => el.hasClass("atlas-sidebar-btn"));
+    assert.ok(atlasBtn);
+    assert.equal(atlasBtn.hasClass("active"), true, "AtlasSidebarButton is highlighted when Atlas is active");
+
+    const projRow = root.find((el) => el.hasClass("project-row"));
+    assert.ok(projRow);
+    assert.equal(projRow.hasClass("current"), false, "project row has no .current highlight while Atlas is active");
+    const projTitle = projRow.find((el) => el.hasClass("title"));
+    assert.ok(projTitle);
+    assert.equal(projTitle.hasClass("bold"), false, "project row title is not bold while Atlas is active");
+
+    // Clicking Files tab switches left_tab without sending set_home{open: false}.
+    const filesTabBtn = root.find((el) => el.localName === "button" && el.textContent === "Files");
+    assert.ok(filesTabBtn);
+    commands.length = 0;
+    filesTabBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "set_left_tab", tab: "files" }]);
   });
 });

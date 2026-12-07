@@ -41,7 +41,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 		if e.view == .File do git_gutter_update(e, force = true)
 		return {ok = true, data = strings.clone(editor_state_json(e))}, false
 	case core.Save_File:
-		_, _, e := editor_tab(c.tab_id)
+		s, _, e := editor_tab(c.tab_id)
 		if e == nil do return core.fail("no such editor tab"), false
 		if e.view != .File do return core.fail("a diff view cannot be saved"), false
 		// never over a write we have not seen (the watcher may not have told us yet)
@@ -62,6 +62,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 			e.notice = strings.clone(err)
 			return core.fail(err), false
 		}
+		if s != nil && s.home && atlas_is_managed_path(e.path) do atlas_after_file_tab_change()
 		return {ok = true}, true // the core offers a reload for a file pi reads at start
 	case core.Goto_Line:
 		_, _, e := editor_tab(c.tab_id)
@@ -145,12 +146,6 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 			if e := editor_of(c.tab_id); e != nil && c.gen == e.git.load_gen {
 				if e.path == c.path do git_head_set(e, c.in_repo, c.tracked, c.head)
 				else do e.git.loading, e.git.head_stale = false, true
-			}
-		} else {
-			for ft in atlas_page.file_tabs {
-				if e := ft.ed; e != nil && e.path == c.path && c.gen == e.git.load_gen {
-					git_head_set(e, c.in_repo, c.tracked, c.head)
-				}
 			}
 		}
 		return {ok = true}, false

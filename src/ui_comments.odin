@@ -138,7 +138,7 @@ comments_draft_pick :: proc(tab_id: u64, pick: ^Annot_Pick, crop: string) {
 comments_draft_code :: proc(tab_id: u64, file: string, line: int, end_line := 0, snippet := "") {
 	if tab_id == 0 || file == "" || line <= 0 do return
 	s, _, _ := find_tab(tab_id)
-	if s == nil || s.home || s.agent == .Files do return
+	if s == nil || s.agent == .Files do return
 	comments_draft_end()
 	comments_ui.draft = {
 		tab_id   = tab_id,
@@ -207,7 +207,7 @@ draft_shown :: proc() -> bool {
 // app, Changes, editor or Markdown tab is active. Never another session's comments.
 comments_strip_session :: proc() -> ^core.Open_Session {
 	s := core.cur()
-	if s == nil || s.home || len(s.comments) == 0 do return nil
+	if s == nil || len(s.comments) == 0 do return nil
 	t := core.active_tab()
 	if t == nil do return nil
 	#partial switch _ in t.kind {
@@ -853,11 +853,11 @@ code_comment_full_path :: proc(s: ^core.Open_Session, file: string) -> string {
 }
 
 // Relative path of abs_path within the tab's session code_comment_base (temp allocator).
-// Returns ok = false for Atlas embedded tabs (tab_id == 0), Home, or Files-only sessions.
+// Returns ok = false for Files-only sessions or missing tabs.
 code_comment_rel_path :: proc(tab_id: u64, abs_path: string) -> (rel: string, ok: bool) {
 	if tab_id == 0 || abs_path == "" do return "", false
 	s, _, _ := find_tab(tab_id)
-	if s == nil || s.home || s.agent == .Files do return "", false
+	if s == nil || s.agent == .Files do return "", false
 	real := core.fs_real(abs_path)
 	base := code_comment_base(s)
 	if base != "" && core.within_dir(real, base) && len(real) > len(base) + 1 {

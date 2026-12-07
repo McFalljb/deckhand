@@ -62,7 +62,7 @@ pieces :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> [dynamic]Piece {
 		b := box_of(cmd.boundingBox)
 		#partial switch cmd.commandType {
 		case .ScissorStart:
-			append(&scissor, b)
+			append(&scissor, len(scissor) > 0 ? meet(scissor[len(scissor) - 1], b) : b)
 		case .ScissorEnd:
 			if len(scissor) > 0 do pop(&scissor)
 		case .Text, .Custom:
@@ -105,9 +105,39 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 		for name in ([]string{"menurow", "wtrow", "wtmore", "wthead", "bellrow", "bell_group", "setupopt", "setupbtn"}) do for i in u32(0) ..< 64 do if !one(&out, name, i) && i > 16 do break
 		return out
 	}
-	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "drawer_notes_line", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box"}) do one(&out, name)
+	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "tabs_scroll", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "atlas_notes_line", "atlas_health_card", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box"}) do one(&out, name)
+	cs := core.cur_view()
+	scroll_box: Box
+	if sb := clay.GetElementData(clay.ID("tabs_scroll")); sb.found && sb.boundingBox.width > 0 do scroll_box = box_of(sb.boundingBox)
+	if cs != nil && len(cs.panes) > 1 {
+		for &p in cs.panes {
+			if sb := clay.GetElementData(pid(&p, "pane_tabs_scroll")); sb.found && sb.boundingBox.width > 0 do append(&out, box_of(sb.boundingBox))
+		}
+	}
 	for name in ([]string{"open", "proj", "sess", "chat", "tab", "ed_tool", "chip", "lefttab", "filestool", "settool", "frow", "fcreate", "fmore", "freset", "freveal", "navhead", "showmore", "panelhead", "jobrow", "jobmore", "jobstool", "jobbtn", "joblimit", "spi", "spfile"}) {
-		for i in u32(0) ..< 400 do if !one(&out, name, i) && i > 2 do break
+		for i in u32(0) ..< 400 {
+			d := clay.GetElementData(clay.ID(name, i))
+			if !d.found {
+				if i > 2 do break
+				continue
+			}
+			if d.boundingBox.width <= 0 do continue
+			b := box_of(d.boundingBox)
+			// Tabs clipped inside tabs_scroll / pane_tabs_scroll only exist visually within their clip box.
+			if name == "tab" {
+				clip_box := scroll_box
+				if cs != nil && len(cs.panes) > 1 && int(i) < len(cs.tabs) {
+					if p := core.session_pane(cs, cs.tabs[i].pane); p != nil {
+						if psb := clay.GetElementData(pid(p, "pane_tabs_scroll")); psb.found && psb.boundingBox.width > 0 do clip_box = box_of(psb.boundingBox)
+					}
+				}
+				if clip_box.x1 > clip_box.x0 && b.y0 >= clip_box.y0 - 2 && b.y1 <= clip_box.y1 + 2 {
+					b = meet(b, clip_box)
+					if empty(b) do continue
+				}
+			}
+			append(&out, b)
+		}
 	}
 	return out
 }
@@ -506,21 +536,21 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						ui_hover = nil
 						state.current_session = prev
 					}
-					// Dedicated Atlas Page: its header and companion inspector, idle and working
-					state.home_open = true
+					// Unified Atlas session: top tab strip + right sidebar health card, idle and working
+					prev_atlas_cur := state.current_session
+					_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
 					state.settings.reduce_motion = true
 					for working in ([]bool{false, true}) {
 						if ht := core.home_tab(); ht != nil do ht.agent = working ? .Working : .Idle
 						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d atlas working=%v", w, look, light ? "light" : "dark", cols, working), w, "atlas_head", 3, {"atlas_model", "atlas_restart", "atlas_close"})[:], &problems)
+						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d atlas working=%v", w, look, light ? "light" : "dark", cols, working), w)[:], &problems)
 					}
-					_, _, _, _, shown := atlas_term_rect()
-					testing.expectf(t, shown, "w=%.0f: Atlas terminal has a rect while Atlas Page is open", w)
+					_, _, _, _, shown := ui_terminal_rect()
+					testing.expectf(t, shown, "w=%.0f: Atlas Chat terminal has a rect while Atlas is active", w)
 					if ht := core.home_tab(); ht != nil do ht.agent = .Idle
-					state.home_open = false
+					_ = core.run_command(core.Set_Home{open = false}, {kind = .UI})
+					if state.current_session == 0 do state.current_session = prev_atlas_cur
 					_ = ui_layout(w, AUDIT_H)
-					_, _, _, _, out := atlas_term_rect()
-					testing.expectf(t, !out, "w=%.0f: no Atlas terminal once Atlas Page is closed", w)
 					state.settings.reduce_motion = false
 					// the Files tab's checkout switcher open (rows hovered), and a worktree's actions
 					if state.layout.left_open {
@@ -1102,49 +1132,56 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 
 @(test)
 atlas_control_center_layout_and_right_sidebar :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
+	dir := fmt.aprintf("%s/pd-audit-cc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(dir)
+	context.allocator = au_reset(dir)
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	defer {
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		state.home_open = false
 		atlas_page.tab = .Chat
 		state.layout.right_open = true
+		os.remove_all(dir)
 	}
 
 	state.layout.left_open = true
 	state.layout.right_open = true
-	state.home_open = true
-	atlas_page.tab = .Chat
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
 
-	// Option A invariant: right_column_shown() == state.layout.right_open on the Atlas Page,
-	// with no internal duplicate 40% inspector.
-	testing.expect(t, right_column_shown(), "right sidebar stays shown while Atlas Page is open")
+	// Right sidebar follows state.layout.right_open on Atlas, with no duplicate inspector.
+	testing.expect(t, right_column_shown(), "right sidebar stays shown while Atlas is active")
 	_, right_w := column_widths()
-	testing.expect(t, right_w > 0, "right sidebar width is non-zero while Atlas Page is open")
+	testing.expect(t, right_w > 0, "right sidebar width is non-zero while Atlas is active")
 
 	cmds := ui_layout(1280, AUDIT_H)
-	for b in audit(cmds, "atlas control center chat", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_page")).found, "atlas_page should be drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_head")).found, "atlas_head should be drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_tabs")).found, "atlas_tabs should be drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_term")).found, "atlas_term should be drawn on Chat tab")
+	for b in audit(cmds, "atlas unified chat", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("tabs")).found, "unified top tab strip drawn")
+	testing.expect(t, clay.GetElementData(clay.ID("terminal")).found, "Chat terminal drawn in standard pane")
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_page")).found, "legacy atlas_page overlay removed")
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
 	testing.expect(t, clay.GetElementData(clay.ID("right")).found, "dedicated Atlas right sidebar should be drawn")
 	testing.expect(t, clay.GetElementData(clay.ID("atlas_health_card")).found, "Atlas Health card should be drawn in right sidebar")
-	_, _, _, _, chat_term_ok := atlas_term_rect()
-	testing.expect(t, chat_term_ok, "atlas_term_rect ok on Chat tab")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_model")).found, "Atlas Model button should be drawn in right sidebar health card")
+	_, _, _, _, chat_term_ok := ui_terminal_rect()
+	testing.expect(t, chat_term_ok, "ui_terminal_rect ok on Chat tab")
 
-	// Non-Chat tabs: audit passes and atlas_term_rect() MUST return ok = false.
+	// All 6 pinned Atlas_View_Tabs lay out cleanly in the centre pane with zero terminal element.
 	for tab in Atlas_Tab {
 		if tab == .Chat do continue
-		atlas_page.tab = tab
+		atlas_page_open(tab)
+		core.inbox_drain()
+		atlas_page_sync()
 		tcmds := ui_layout(1280, AUDIT_H)
 		for b in audit(tcmds, fmt.tprintf("atlas tab %v", tab), 1280) do testing.expectf(t, false, "%s", b)
-		_, _, _, _, tok := atlas_term_rect()
-		testing.expectf(t, !tok, "atlas_term_rect must be false on tab %v", tab)
+		v, ok := atlas_tab_to_view(tab)
+		testing.expect(t, ok && clay.GetElementData(clay.ID("atlas_view_pane", u32(v))).found, "Atlas view pane laid out")
+		testing.expectf(t, !clay.GetElementData(clay.ID("terminal")).found, "terminal element must not lay out on tab %v", tab)
 	}
 
-	// Toggling right_open hides the right sidebar on Atlas Page, identical to normal sessions.
-	atlas_page.tab = .Chat
+	// Toggling right_open hides the right sidebar on Atlas, identical to normal sessions.
+	atlas_page_open(.Chat)
+	core.inbox_drain()
 	state.layout.right_open = false
 	testing.expect(t, !right_column_shown(), "right_column_shown follows state.layout.right_open")
 	_ = ui_layout(1280, AUDIT_H)
@@ -1153,26 +1190,33 @@ atlas_control_center_layout_and_right_sidebar :: proc(t: ^testing.T) {
 
 @(test)
 atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
+	dir := fmt.aprintf("%s/pd-audit-mem-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(dir)
+	context.allocator = au_reset(dir)
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	tmp_path := fmt.aprintf("%s/pd-audit-mem-%d.md", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	state.settings.home_dir = dir
+	tmp_path := fmt.aprintf("%s/MEMORY.md", dir)
 	_ = os.write_entire_file(tmp_path, transmute([]u8)string("# Memory\n- line 1\n"))
 	defer {
-		atlas_file_close_all()
+		for _, ed in editors do if ed != nil do editor_free(ed)
+		clear(&editors)
+		for _, x in core.terms do core.reader_stop_and_close(x)
 		state.home_open = false
 		atlas_page.tab = .Chat
 		atlas_page.inbox_selected = 0
 		atlas_page.inbox_expanded = -1
 		tf_set(&atlas_page.sr_field, "")
 		_ = atlas_prop_reset_arena()
-		os.remove(tmp_path)
+		os.remove_all(dir)
 	}
 
 	state.layout.left_open = true
 	state.layout.right_open = true
-	state.home_open = true
+	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	atlas_page_open(.Inbox)
+	core.inbox_drain()
+	atlas_page_sync()
 	atlas_page.overview.loaded = true
-	atlas_page.tab = .Inbox
 
 	// Audit Inbox with populated memory (supersede + capacity + conflict) and pi policy cards, collapsed & expanded
 	a := atlas_prop_reset_arena()
@@ -1223,10 +1267,14 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_dismiss", 0)).found, "Dismiss X button laid out")
 	atlas_page.inbox_expanded = -1
 
-	// Audit in-Atlas file tab open
-	testing.expect(t, atlas_file_open(tmp_path, "MEMORY.md"), "open file tab in Atlas")
+	// Audit real Editor_Tab open inside Atlas's unified top tab bar
+	old_win := core.window
+	core.window = window_hooks_app()
+	defer core.window = old_win
+	r := core.run_command(core.Open_File{path = tmp_path, session = state.home}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
 	fcmds := ui_layout(1280, AUDIT_H)
 	for b in audit(fcmds, "atlas v2 file tab", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_file_bar")).found, "atlas_file_bar laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_file_ed")).found, "atlas_file_ed laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("ed_tools")).found, "standard editor toolbar laid out")
+	testing.expect(t, clay.GetElementData(clay.ID("tab_pin_div")).found, "divider separates pinned Atlas views from file tab")
 }

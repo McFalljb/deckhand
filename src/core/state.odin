@@ -32,6 +32,17 @@ Pi_Tab :: struct {
 	thinking: string,
 }
 Shell_Tab :: struct {}
+Atlas_View :: enum u8 {
+	Inbox,
+	Memory,
+	Skills_Rules,
+	Mods,
+	Jobs,
+	History_Safety,
+}
+Atlas_View_Tab :: struct {
+	view: Atlas_View,
+}
 Tab_Kind :: union {
 	Pi_Tab,
 	Shell_Tab,
@@ -41,6 +52,7 @@ Tab_Kind :: union {
 	Browser_Tab, // a web page (browser.odin; CEF, docs/BROWSER.md)
 	App_Tab, // a program rendering into the tab (app_tab.odin; docs/ENGINE-BRIDGE.md)
 	Claude_Tab, // Claude Code in a terminal, with Deckhand's plugin (claude.odin; docs/CLAUDE-TABS.md)
+	Atlas_View_Tab, // a pinned Atlas management view (home.odin)
 }
 
 Tab_Status :: enum {
@@ -73,6 +85,7 @@ Tab :: struct {
 	kind:     Tab_Kind,
 	title:    string,
 	status:   Tab_Status,
+	pinned:   bool, // leading pinned tabs stay at the front of s.tabs, in order, and cannot be closed
 	exit:     Exit_Info, // status Exited: how its process ended (dead_tab.odin)
 	cwd:      string, // shell tabs: where the shell starts ("" = the session's cwd)
 	// pi tabs only, from the bridge
@@ -333,6 +346,7 @@ Tab_Kind_Id :: enum {
 	Browser,
 	App,
 	Claude,
+	Atlas_View,
 }
 
 // User settings. confirm and confirm_close are user-only (an agent can never
@@ -485,7 +499,8 @@ State :: struct {
 	pending_confirmations: [dynamic]Pending_Confirmation,
 	settings:              Settings,
 	home:                  u64, // the Home session (open session id; 0 = not made yet): Deckhand's own agent
-	home_open:             bool, // the agent's chat drawer shows
+	home_open:             bool, // derived mirror: state.home != 0 && state.current_session == state.home
+	last_non_home_session: u64, // core-only: non-Home session remembered when entering Atlas so Set_Home{open=false} returns there
 	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
 	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
 	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes
@@ -566,16 +581,13 @@ find_tab :: proc(id: u64) -> (s: ^Open_Session, t: ^Tab, index: int) {
 home_session :: proc() -> ^Open_Session {return find_session(state.home)}
 home_tab :: proc() -> ^Tab {return session_pi_tab(home_session())}
 
-// The terminal that gets the keyboard: the agent's while its drawer has the
-// keyboard (focus widget agent_input), else the current tab's.
+// The terminal that gets the keyboard: the current tab's.
 key_term :: proc() -> ^Term {
-	if state.focus_widget == "agent_input" && state.home_open do return agent_term()
 	return active_term()
 }
 
 // The tab whose terminal gets the keyboard (as key_term).
 key_tab :: proc() -> ^Tab {
-	if state.focus_widget == "agent_input" && state.home_open do return home_tab()
 	return active_tab()
 }
 
@@ -606,7 +618,6 @@ active_tab_view :: proc() -> ^Tab {
 
 // key_tab, whichever machine's (as active_tab_view).
 key_tab_view :: proc() -> ^Tab {
-	if state.focus_widget == "agent_input" && state.home_open do return home_tab()
 	return active_tab_view()
 }
 
@@ -625,33 +636,37 @@ project_name :: proc(p: Project) -> string {
 
 tab_kind_id :: proc(k: Tab_Kind) -> Tab_Kind_Id {
 	switch _ in k {
-	case Pi_Tab:     return .Pi
-	case Shell_Tab:  return .Shell
-	case Editor_Tab: return .Editor
-	case Changes_Tab: return .Changes
-	case Markdown_Tab: return .Markdown
-	case Browser_Tab: return .Browser
-	case App_Tab: return .App
-	case Claude_Tab: return .Claude
+	case Pi_Tab:         return .Pi
+	case Shell_Tab:      return .Shell
+	case Editor_Tab:     return .Editor
+	case Changes_Tab:    return .Changes
+	case Markdown_Tab:   return .Markdown
+	case Browser_Tab:    return .Browser
+	case App_Tab:        return .App
+	case Claude_Tab:     return .Claude
+	case Atlas_View_Tab: return .Atlas_View
 	}
 	return .Shell
 }
 
 any_running :: proc() -> bool {
-	for s in state.open_sessions do for t in s.tabs do if t.status == .Running && t.machine == 0 do return true // another machine's runs there
+	for s in state.open_sessions do for t in s.tabs {
+		if _, is_av := t.kind.(Atlas_View_Tab); is_av do continue
+		if t.status == .Running && t.machine == 0 do return true // another machine's runs there
+	}
 	return false
 }
 
 // Whether quitting stops something running: any running tab (as any_running), except, when
 // keeps (the session holder keeps sessions at this quit), terminal tabs whose process runs in
-// the holder and tabs that come back by themselves (editors, Markdown, browser pages, Changes:
-// unsaved edits are asked about apart).
+// the holder and tabs that come back by themselves (editors, Markdown, browser pages, Changes,
+// Atlas views: unsaved edits are asked about apart).
 quit_would_stop :: proc(keeps: bool) -> bool {
 	if !keeps do return any_running()
 	for s in state.open_sessions do for t in s.tabs {
 		if t.status != .Running || t.machine != 0 do continue
 		switch _ in t.kind {
-		case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab:
+		case Editor_Tab, Markdown_Tab, Browser_Tab, Changes_Tab, Atlas_View_Tab:
 			continue
 		case Shell_Tab, Pi_Tab, Claude_Tab, App_Tab:
 		}

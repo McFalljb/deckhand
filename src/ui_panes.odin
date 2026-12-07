@@ -61,7 +61,7 @@ hit_pane :: proc() -> ^core.Pane {
 pane_press :: proc(e: ^sapp.Event) {
 	s := core.cur()
 	if s == nil || len(s.panes) <= 1 do return
-	if over_overlay() || atlas_page_shown() do return
+	if over_overlay() do return
 	p := pane_at(e.mouse_x, e.mouse_y)
 	if p == nil {
 		pointer_capture = {window = true}
@@ -237,15 +237,16 @@ tab_context :: proc(tab_id: u64, at: [2]f32) {
 	menu_open(Menu_Tab(tab_id), at)
 }
 
-// What the panes' actions do to the focused tab, then its ×'s close (a pi tab's closes its session,
-// asking first, as the × does).
+// What the panes' actions do to the focused tab, then its ×'s close (pinned tabs stay; a non-home pi tab closes its session).
 tab_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item) {
-	s, _, i := find_tab(tab_id)
-	if s == nil do return
+	s, tab, i := find_tab(tab_id)
+	if s == nil || tab == nil do return
 	action_items(items, {"split_right", "split_down", "move_tab_left", "move_tab_right", "move_tab_up", "move_tab_down"})
-	if len(items) > 0 do append(items, core.Menu_Item{sep = true})
-	if i == 0 && core.session_main_tab(s) != 0 do append(items, core.Menu_Item{label = "Close session", cmd = core.Close_Session{session = s.id, ask = true}})
-	else do append(items, core.Menu_Item{label = "Close tab", keys = "⌘W", cmd = core.Close_Tab{tab_id = tab_id}})
+	if !tab_is_pinned(s, tab^, i) {
+		if len(items) > 0 do append(items, core.Menu_Item{sep = true})
+		if i == 0 && core.session_main_tab(s) != 0 do append(items, core.Menu_Item{label = "Close session", cmd = core.Close_Session{session = s.id, ask = true}})
+		else do append(items, core.Menu_Item{label = "Close tab", keys = "⌘W", cmd = core.Close_Tab{tab_id = tab_id}})
+	}
 }
 
 // The terminal throttles PTY resizes while a divider (a column's or a pane's) is dragged.
@@ -287,14 +288,12 @@ pane_key :: proc(e: ^sapp.Event) -> bool {
 
 // ⌘D / ⇧⌘D: the focused pane splits; a new shell opens in the new pane.
 pane_split_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	if atlas_page_shown() do return nil, false
 	cs := core.cur()
-	if cs == nil || cs.home || len(cs.panes) >= core.PANES_MAX do return nil, false
+	if cs == nil || len(cs.panes) >= core.PANES_MAX do return nil, false
 	return core.Split_Pane{direction = d}, true
 }
 
 pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	if atlas_page_shown() do return nil, false
 	cs := core.cur()
 	if cs == nil || len(cs.panes) <= 1 do return nil, false
 	if core.pane_neighbour(cs, cs.focused_pane, d) == 0 do return nil, false
@@ -304,9 +303,8 @@ pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 // ⌃⇧⌘arrows: the focused tab moves to the neighbouring pane, or into a new pane that way when
 // there is none (not a pane's only tab, not the main tab... it may: a pi tab moves like any).
 pane_move_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
-	if atlas_page_shown() do return nil, false
 	cs := core.cur()
-	if cs == nil || cs.home do return nil, false
+	if cs == nil do return nil, false
 	core.session_panes_init(cs)
 	tab := core.session_focused_id(cs)
 	if tab == 0 do return nil, false
@@ -392,6 +390,7 @@ pane_width :: proc() -> f32 {
 	// wider than the pane would feed back into)
 	if app.centre.z > 0 do for r in core.pane_rects(s, app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect.z
 	if p.rect.z > 0 do return p.rect.z
+	for r in core.pane_rects(s, {0, 0, centre_width(), 600}, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect.z
 	return centre_width()
 }
 

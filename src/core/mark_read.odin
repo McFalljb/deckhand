@@ -20,11 +20,16 @@ Mark_All_Read :: struct {}
 mark_all_read_apply :: proc(caller: Caller, request_id: u64 = 0) -> (Result, bool) {
 	n := 0
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
+		if s.machine != 0 do continue
 		marked := false
 		for &t in s.tabs {
+			if is_home_main_tab(&s, t) do continue
 			if !t.unseen || tab_status_view(t).dot != .Unseen do continue
 			t.unseen = false
+			marked = true
+		}
+		if s.home && state.agent.unread > 0 {
+			state.agent.unread = 0
 			marked = true
 		}
 		if marked do n += 1

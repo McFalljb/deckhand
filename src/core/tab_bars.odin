@@ -77,7 +77,7 @@ web_bars_json :: proc() -> string {
 		return strings.to_string(q)
 	}
 	for &s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
+		if s.machine != 0 do continue
 		for &t in s.tabs {
 			if t.machine != 0 do continue
 			#partial switch &k in t.kind {

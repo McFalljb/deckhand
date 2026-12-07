@@ -372,7 +372,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 			case .Copilot:     kind = .Copilot
 			case .Claude, .Pi: kind = .Claude
 			}
-		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab:
+		case Editor_Tab, Changes_Tab, Markdown_Tab, Browser_Tab, App_Tab, Atlas_View_Tab:
 			continue
 		}
 		// what the terminal was started as (the MAC'd tokens.json): never into another kind of

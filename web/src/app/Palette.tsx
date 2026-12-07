@@ -3,7 +3,7 @@
 // page's shortcuts (keysMatch).
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { OpenSession } from "../state.ts";
+import { isPinnedTab, type OpenSession } from "../state.ts";
 import { sessionView } from "../status.ts";
 import { keysLabel, keysMatch, useApp, type App, type Keys } from "./ctx.ts";
 import { score } from "./match.ts";
@@ -78,9 +78,9 @@ export const ACTIONS: Action[] = [
   { id: "new_claude_tab", label: "New Claude tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "claude", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id }) },
   { id: "new_codex_tab", label: "New Codex tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "codex", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id, harness: "codex" }) },
   { id: "new_copilot_tab", label: "New Copilot tab", when: (app) => !!cur(app) && newTabChoices(app.store, cur(app)!.machine, { session: cur(app)!.id }, "copilot", "").length > 0, run: (app) => app.run({ type: "new_claude_tab", session: cur(app)!.id, harness: "copilot" }) },
-  { id: "show_changes", label: "Show changes", when: (app) => !!cur(app) && !cur(app)!.machine && !cur(app)!.home, run: (app) => app.run({ type: "changes_open", session: cur(app)!.id }) },
-  { id: "close_tab", label: "Close tab", when: (app) => !!curTab(app), run: (app) => app.run({ type: "close_tab", tab_id: curTab(app)!.id }) },
-  { id: "close_session", label: "Close session", when: (app) => !!cur(app), run: (app) => app.run({ type: "close_session", session: cur(app)!.id }) },
+  { id: "show_changes", label: "Show changes", when: (app) => !!cur(app) && !cur(app)!.machine, run: (app) => app.run({ type: "changes_open", session: cur(app)!.id }) },
+  { id: "close_tab", label: "Close tab", when: (app) => { const s = cur(app); const t = curTab(app); return !!t && !isPinnedTab(t, s); }, run: (app) => app.run({ type: "close_tab", tab_id: curTab(app)!.id }) },
+  { id: "close_session", label: "Close session", when: (app) => !!cur(app) && !cur(app)!.home, run: (app) => app.run({ type: "close_session", session: cur(app)!.id }) },
   {
     id: "toggle_agent",
     label: (app) => `Toggle ${app.store.settings.agent_name || "Atlas"}`,

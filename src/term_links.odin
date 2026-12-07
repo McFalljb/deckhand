@@ -17,7 +17,7 @@ package main
 // https and mailto ever pass term_url_allowed, so file:, javascript:, data:
 // and custom schemes are never handed to the OS. Local file links are verified
 // to exist as regular non-credential files on disk (never resolved for remote
-// machine tabs) and open inside Deckhand via Show_File (or atlas_file_open).
+// machine tabs) and open inside Deckhand via Show_File.
 
 import "core:c"
 import "core:fmt"
@@ -594,25 +594,22 @@ term_link_clear :: proc(t: ^Term_View) {
 }
 
 // Before each layout and after pointer or ⌘ changes: the terminal on screen
-// and Atlas's look up the link under the pointer (each only while the
-// pointer is over it); every other terminal has none. The pointer becomes a
-// hand over one.
+// looks up the link under the pointer (only while the pointer is over it);
+// every other terminal has none. The pointer becomes a hand over one.
 term_links_frame :: proc() {
-	t, at := pane_view(hit_pane()), agent_view() // the terminal of the pane under the pointer (panes.odin)
+	t := pane_view(hit_pane()) // the terminal of the pane under the pointer (panes.odin)
 	p := app.pointer
 	none := [2]f32{-1e9, -1e9}
-	in_atlas := atlas_page_shown()
 	on := false
-	if t != nil && term_link_tick(t, in_atlas || over_overlay() ? none : p) do on = true
-	if at != nil && term_link_tick(at, in_atlas && inside(clay.ID("atlas_term"), p.x, p.y) && !over_overlay() ? p : none) do on = true
-	for _, x in term_views do if x != t && x != at && x.link_on do term_link_clear(x)
+	if t != nil && term_link_tick(t, over_overlay() ? none : p) do on = true
+	for _, x in term_views do if x != t && x.link_on do term_link_clear(x)
 	if on {
 		link_cursor = true
 		if sapp.get_mouse_cursor() != .POINTING_HAND do sapp.set_mouse_cursor(.POINTING_HAND)
 	} else if link_cursor {
 		link_cursor = false
 		// back to the text cursor only over a terminal's text (elsewhere the chrome sets it)
-		over := (t != nil && !in_atlas && in_pane(t, p.x, p.y)) || (at != nil && in_atlas && inside(clay.ID("atlas_term"), p.x, p.y))
+		over := t != nil && in_pane(t, p.x, p.y)
 		if over && !over_overlay() && sapp.get_mouse_cursor() == .POINTING_HAND do sapp.set_mouse_cursor(.IBEAM)
 	}
 }
@@ -620,20 +617,10 @@ term_links_frame :: proc() {
 // The tab a terminal belongs to (0: none).
 term_tab_id :: proc(t: ^Term_View) -> u64 {return t.tab_id}
 
-// Opens a file link from tab_id's terminal inside Deckhand: in the session's
-// Markdown/Editor tab (Show_File), or inside Atlas's own file tab when clicked
-// from Atlas's terminal while the Atlas page is open.
+// Opens a file link from tab_id's terminal inside Deckhand via Show_File in that session.
 term_link_open_file :: proc(tab_id: u64, path: string, line: int, anchor: string) {
 	if core.term_file_precheck_refused(path) || core.term_file_refused(path) do return
 	s, _, _ := find_tab(tab_id) // the replica (state_view.odin)
-	if s != nil && s.home {
-		if atlas_page_shown() {
-			atlas_file_open(path, line = line)
-			return
-		}
-		ui_do(core.Show_File{path = path, line = line, anchor = anchor})
-		return
-	}
 	sid := s != nil ? s.id : 0
 	ui_do(core.Show_File{path = path, line = line, anchor = anchor, session = sid})
 }
@@ -708,7 +695,7 @@ term_file_revealable :: proc(path: string) -> bool {
 // draws "linktip" above the terminals).
 term_link_tip_layout :: proc() {
 	t: ^Term_View
-	for x in ([]^Term_View{active_view(), agent_view()}) do if x != nil && x.link_on {
+	for x in views_on_screen() do if x != nil && x.link_on {
 		t = x
 		break
 	}
@@ -748,12 +735,8 @@ term_link_menu_items :: proc(m: Menu_Term_Link, items: ^[dynamic]core.Menu_Item)
 		append(items, core.Menu_Item{label = shown, note = true})
 		append(items, core.Menu_Item{sep = true})
 		s, _, _ := find_tab(m.tab_id) // the replica (state_view.odin)
-		if s != nil && s.home && atlas_page_shown() {
-			append(items, core.Menu_Item{label = "Open in Deckhand", keys = "⌘-click"})
-		} else {
-			sid := s != nil && !s.home ? s.id : 0
-			append(items, core.Menu_Item{label = "Open in Deckhand", keys = "⌘-click", cmd = core.Show_File{path = m.url, line = m.line, anchor = m.anchor, session = sid}})
-		}
+		sid := s != nil ? s.id : 0
+		append(items, core.Menu_Item{label = "Open in Deckhand", keys = "⌘-click", cmd = core.Show_File{path = m.url, line = m.line, anchor = m.anchor, session = sid}})
 		if term_file_revealable(m.url) {
 			append(items, core.Menu_Item{label = "Reveal in Finder", cmd = core.Reveal_In_Finder{path = m.url}})
 		}
@@ -782,7 +765,7 @@ browser_usable :: proc() -> bool {return CEF_BUILT_IN && cef_state != .Failed}
 term_link_tab_possible :: proc(tab_id: u64) -> bool {
 	if !browser_usable() || core.id_machine(tab_id) != 0 do return false
 	s, _, _ := find_tab(tab_id) // the replica (state_view.odin)
-	return s != nil && !s.home
+	return s != nil
 }
 
 // The window's part of terminal_link (the core checked the tab and the URL: tabhost_route.odin): an

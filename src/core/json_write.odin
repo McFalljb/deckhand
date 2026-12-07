@@ -122,14 +122,23 @@ TAB_STATUS_NAMES := [Tab_Status]string {
 	.Not_Started = "not_started",
 }
 TAB_KIND_NAMES := [Tab_Kind_Id]string {
-	.Pi     = "pi",
-	.Shell  = "shell",
-	.Editor = "editor",
-	.Changes = "changes",
-	.Markdown = "markdown",
-	.Browser = "browser",
-	.App = "app",
-	.Claude = "claude",
+	.Pi         = "pi",
+	.Shell      = "shell",
+	.Editor     = "editor",
+	.Changes    = "changes",
+	.Markdown   = "markdown",
+	.Browser    = "browser",
+	.App        = "app",
+	.Claude     = "claude",
+	.Atlas_View = "atlas_view",
+}
+ATLAS_VIEW_NAMES := [Atlas_View]string {
+	.Inbox          = "inbox",
+	.Memory         = "memory",
+	.Skills_Rules   = "skills_rules",
+	.Mods           = "mods",
+	.Jobs           = "jobs",
+	.History_Safety = "history_safety",
 }
 SORT_SECTION_NAMES := [Sort_Section]string {
 	.Projects = "projects",
@@ -893,14 +902,15 @@ reply_json :: proc(id: string, r: Result, request_id: u64 = 0) -> string {
 
 tab_kind_name :: proc(k: Tab_Kind) -> string {
 	switch _ in k {
-	case Pi_Tab:     return "pi"
-	case Shell_Tab:  return "shell"
-	case Editor_Tab: return "editor"
-	case Changes_Tab: return "changes"
-	case Markdown_Tab: return "markdown"
-	case Browser_Tab: return "browser"
-	case App_Tab: return "app"
-	case Claude_Tab: return "claude"
+	case Pi_Tab:         return "pi"
+	case Shell_Tab:      return "shell"
+	case Editor_Tab:     return "editor"
+	case Changes_Tab:    return "changes"
+	case Markdown_Tab:   return "markdown"
+	case Browser_Tab:    return "browser"
+	case App_Tab:        return "app"
+	case Claude_Tab:     return "claude"
+	case Atlas_View_Tab: return "atlas_view"
 	}
 	return ""
 }
@@ -1085,6 +1095,8 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			kv_str(&to, "kind", tab_kind_name(t.kind))
 			kv_str(&to, "title", t.title)
 			kv_str(&to, "status", TAB_STATUS_NAMES[t.status])
+			if t.pinned do kv_bool(&to, "pinned", true)
+			if av, is_av := t.kind.(Atlas_View_Tab); is_av do kv_str(&to, "view", ATLAS_VIEW_NAMES[av.view])
 			{
 				sos := os
 				pn := session_pane(&sos, t.pane)
@@ -1232,7 +1244,10 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		h := obj_begin(b)
 		kv_u64(&h, "session", s.home)
 		tab: u64
-		for os in s.open_sessions do if os.id == s.home && len(os.tabs) > 0 do tab = os.tabs[0].id
+		for &os in s.open_sessions do if os.id == s.home {
+			if ht := session_pi_tab(&os); ht != nil do tab = ht.id
+			break
+		}
 		kv_u64(&h, "tab_id", tab)
 		kv_bool(&h, "open", s.home_open)
 		obj_end(&h)

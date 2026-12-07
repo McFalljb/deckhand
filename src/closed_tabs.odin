@@ -71,7 +71,7 @@ closed_tab_free :: proc(x: Closed_Tab) {
 // The user closes tab_id by hand (its ×, ⌘W, its menu's Close tab).
 closed_tab_record :: proc(tab_id: u64) {
 	s, tab, i := find_tab(tab_id)
-	if s == nil || tab == nil || (i == 0 && core.session_main_tab(s) != 0) || s.home || s.machine != 0 || tab.machine != 0 do return // a Files session's first tab is any file
+	if s == nil || tab == nil || tab.pinned || (i == 0 && core.session_main_tab(s) != 0) || s.machine != 0 || tab.machine != 0 do return // pinned and main tabs stay; a Files session's first tab is any file
 	x := Closed_Tab{tab_id = tab_id, session = s.id, files = s.agent == .Files}
 	#partial switch k in tab.kind {
 	case core.Shell_Tab:    x.kind, x.what = .Shell, tab.cwd != "" ? tab.cwd : s.cwd
@@ -170,7 +170,7 @@ closed_tab_reopen :: proc() {
 			ui_do(x.kind == .Editor ? core.Command(core.Open_File{path = x.what}) : core.Command(core.Markdown_Open{path = x.what}))
 			return
 		}
-		if s == nil || s.home || s.missing do continue
+		if s == nil || s.missing do continue
 		open: core.Command
 		switch x.kind {
 		case .Shell:    open = core.New_Shell_Tab{session = s.id, cwd = x.what}

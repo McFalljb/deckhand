@@ -76,8 +76,8 @@ the pipe: the program's features are its own.
 A **browser tab** is a web page (Chromium) in a session; it belongs to that session for good.
 The `browser_*` tools are in every pi tab too: there they see only their own session's tabs. You
 (Atlas) may name any session.
-- `browser_tabs` lists them (every session's, or `session`'s). `browser_open {url, session}`
-  opens a page **behind** the user's view (you must name the session: Atlas has no browser tabs);
+- `browser_tabs` lists them (every session's, or `session`'s). `browser_open {url, session?}`
+  opens a page **behind** the user's view (omit `session` to open in Atlas's own session, or name another session);
   `browser_navigate` loads another address; then `browser_wait {for: "load"}`.
 - **Read** with `browser_read`: `text` (default), `outline` (roles, names, link targets, refs
   `e3` usable as `selector: "ref=e3"`), `html` (one element's markup); `selector` reads a part,

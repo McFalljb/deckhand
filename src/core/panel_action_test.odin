@@ -678,9 +678,9 @@ panel_action_n5_home_atlas_focus_and_n3_more_count :: proc(t: ^testing.T) {
 	home_s.home = true
 	// Add a file tab to Home session and record it as opened during Home's panel.action.
 	append(&home_s.tabs, Tab{id = 202, kind = Editor_Tab{path = strings.clone(log_path), view = .File}, title = strings.clone("home.log"), status = .Running})
-	state.current_session = proj_s.id
 	state.home = home_s.id
-	state.home_open = true // Atlas page showing Home panels while current_session is still proj_s
+	state.current_session = home_s.id
+	state.home_open = true // Atlas is current_session while proj_s is backgrounded
 
 	ui := Caller{kind = .UI}
 	bh := Caller{kind = .Panel, tab_id = home_t.id}

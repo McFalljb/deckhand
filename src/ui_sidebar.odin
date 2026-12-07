@@ -851,7 +851,8 @@ atlas_sidebar_button :: proc(row_w: f32) {
 	th := theme()
 	id := clay.ID("homebutton")
 	ch := &state.agent
-	active := state.home_open
+	cs := core.cur_view()
+	active := cs != nil && cs.home
 	hov := ui_hover == Hit(Hit_Home{})
 	needs := !active && core.agent_needs_user()
 
@@ -1347,8 +1348,10 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 	hovered := !remote && (row_hover || ui_hover == Hit(Hit_Kids(p.id)) || pin_hover || new_hover || more_hover) // its buttons show
 	selected := p.id == state.selected_project
 	expanded := selected && !tree.folded
-	// the expanded project is not "selected" in colour: its sessions carry the selection
-	current := cs != nil && !core.open_session_is_chat(cs) && cs.project_id == p.id && !expanded
+	show_selected := selected && (cs == nil || !cs.home)
+	// the expanded project is not "selected" in colour: its sessions carry the selection;
+	// while Atlas is active, no project row carries the active highlight
+	current := cs != nil && !cs.home && !core.open_session_is_chat(cs) && cs.project_id == p.id && !expanded
 	bg, em := overlay(id, current, row_hover || hovered)
 	cfg := row_cfg(bg)
 	cfg.layout.padding.left = pu(PAD_ROW + indent)
@@ -1388,8 +1391,8 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(TREE_CHEVRON)), clay.SizingFit()}, childAlignment = {x = .Center, y = .Center}}}) {
 			icon(expanded ? .Chevron_Down : .Chevron_Right, th.text_muted, TREE_CHEVRON)
 		}
-		icon(.Folder, selected ? th.text_secondary : th.text_muted, KIND_ICON)
-		clay.TextDynamic(clip(core.project_display_cached(p^, display_bases), room), txt(col, selected ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		icon(.Folder, show_selected ? th.text_secondary : th.text_muted, KIND_ICON)
+		clay.TextDynamic(clip(core.project_display_cached(p^, display_bases), room), txt(col, show_selected ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		spacer()
 		if kids != "" {
 			if clay.UI(clay.ID("projkids", u32(i)))({layout = {childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
@@ -1828,7 +1831,6 @@ sidebar_hit :: proc() -> Hit {
 sidebar_click :: proc(hit: Hit, at: [2]f32) {
 	#partial switch h in hit {
 	case Hit_Chat:
-		if state.home_open do ui_do(core.Set_Home{open = false})
 		if c := core.chats_project(); c != nil do ui_do(core.Open_Session_Cmd{c.id, string(h)})
 	case Hit_Group:
 		path := string(h)
@@ -1861,7 +1863,6 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 		case:                 ui_do(core.Set_Sidebar_View{view = core.Sidebar_View(h)})
 		}
 	case Hit_Open_Row:
-		if state.home_open do ui_do(core.Set_Home{open = false})
 		// the Attention view's: where ⌥⌘A would go in it (its tab of its tier)
 		if state.sidebar.view == .Attention {
 			attention_go(u64(h))
@@ -2041,19 +2042,11 @@ sidebar_drop :: proc(paths: []string, x, y: f32) {
 	}
 	if over_overlay() || bell_open() do return
 	tab: ^core.Tab
-	if atlas_page_shown() {
-		if ax, ay, aw, ah, ok := atlas_term_rect(); ok && x >= ax && y >= ay && x < ax + aw && y < ay + ah {
-			tab = core.home_tab()
-		}
-	} else {
-		if state.home_open {
-			if dx, dy, dw, dh, ok := drawer_term_rect(); ok && x >= dx && y >= dy && x < dx + dw && y < dy + dh {
-				tab = core.home_tab()
-			}
-		}
-		if tab == nil {
-			if t := active_view(); t != nil && in_pane(t, x, y) do tab = core.active_tab()
-		}
+	cs := core.cur_view()
+	if p := pane_at(x, y); p != nil {
+		if t := core.pane_tab(cs, p); t != nil && t.has_term do tab = t
+	} else if t := active_view(); t != nil && in_pane(t, x, y) {
+		tab = core.active_tab()
 	}
 	if tab == nil || len(paths) == 0 do return
 	b := strings.builder_make(context.temp_allocator)

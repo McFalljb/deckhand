@@ -228,7 +228,14 @@ PASTE_WAIT :: 2 * time.Second
 // Atlas's pi is starting it waits for pi's first status (PICKER_WAIT).
 agent_send :: proc(text: string, caller: Caller) -> Result {
 	r := run_command(Set_Home{open = true}, caller)
+	hs := home_session()
 	ht := home_tab()
+	if hs != nil && ht != nil {
+		session_show_tab(hs, ht.id)
+		state.agent.unread = 0
+		status_seen(hs)
+	}
+	if (caller.kind == .UI || caller.kind == .Internal) && !harness_run_holds_sheet() do state.focus_widget = ""
 	if ht == nil || ht.status != .Running do return agent_send_failed(text, r.ok ? fmt.tprintf("%s's pi is not running", agent_name()) : r.error)
 	if ht.waiting do return agent_send_failed(text, fmt.tprintf("%s is waiting for you", agent_name()))
 	if ht.agent == .Unknown && time.tick_since(agent_started) < PICKER_WAIT {

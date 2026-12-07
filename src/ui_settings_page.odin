@@ -203,7 +203,6 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 		deck.on = false // the Deck view gives way; the session under it stays under the page
 		usage_page_off() // and the Usage page
 		project_search_off() // and project search
-		if state.home_open do ui_do(core.Set_Home{open = false}) // and the Atlas Page
 		spage.sel, spage.top = -1, true
 		if opened_now do spage.on = true
 	}
@@ -605,7 +604,7 @@ settings_page_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 	case .MOUSE_SCROLL:
-		if !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) || atlas_page_shown() do return false
+		if !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) do return false
 		chrome_scroll_event(e) // applied at the next layout (chrome_scroll.odin)
 		app.redraw = true
 		return true

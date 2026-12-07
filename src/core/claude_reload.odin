@@ -730,6 +730,7 @@ Src_Kind :: enum u8 {
 	Exists, // only whether the folder is there
 	Keys, // a settings file: its stamp, then the digest of its CLAUDE_RESTART_KEYS' values
 	Toml, // Codex's config.toml: its stamp, then codex_config_digest
+	Subagent_Profiles, // <notes_root>/instructions/agents/: digest of effective Claude subagent payloads
 }
 
 @(private = "file")
@@ -863,6 +864,14 @@ claude_reload_note_save :: proc(path: string) {
 	if adir := subagent_profiles_dir(context.temp_allocator); adir != "" {
 		real_adir := fs_real(adir)
 		if under(p, adir) || (real_adir != "" && under(p, real_adir)) do in_profiles = true
+	}
+	if in_profiles {
+		for &s in w.srcs do if s.kind == .Subagent_Profiles {
+			d := subagent_profiles_claude_effective_digest()
+			if d == s.digest do return
+			s.digest = d
+			break
+		}
 	}
 	in_plugin := plugin != "" && (under(p, plugin) || (fs_real(plugin) != "" && under(p, fs_real(plugin))))
 	if !in_config && !in_plugin && !in_profiles {
@@ -1097,6 +1106,11 @@ claude_reload_poll :: proc(h: Harness) {
 			pending_add(w, s.path, s.scope, now)
 		case .Keys, .Toml:
 			if keys_changed(&s) do pending_add(w, s.path, s.scope, now)
+		case .Subagent_Profiles:
+			d := subagent_profiles_claude_effective_digest()
+			if d == s.digest do continue
+			s.digest = d
+			pending_add(w, s.path, s.scope, now)
 		}
 	}
 	if h != .Claude do return // only Claude has a version bar
@@ -1160,7 +1174,7 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
-			add(w, fmt.tprintf("%s/agents", idir), "", .Folder, ids)
+			add(w, fmt.tprintf("%s/agents", idir), "", .Subagent_Profiles, ids)
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 			add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)
@@ -1455,6 +1469,9 @@ add :: proc(w: ^Watcher, path, scope: string, kind: Src_Kind, ids: []Cred_Id) {
 	case .Toml:
 		src.pk, src.stamp = path_stat(p)
 		src.digest, src.keys_ok = codex_config_digest(p)
+	case .Subagent_Profiles:
+		src.pk = path_kind(p)
+		src.digest = subagent_profiles_claude_effective_digest()
 	}
 	append(&w.srcs, src)
 }

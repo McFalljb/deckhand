@@ -12,6 +12,7 @@ package core
 
 import "core:crypto"
 import "core:crypto/sha2"
+import "core:encoding/endian"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
@@ -20,6 +21,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:time"
 
 // ---- commands ----
 
@@ -118,6 +120,14 @@ Subagent_Custom_File :: struct {
 	lines:            int,
 	estimated_tokens: int,
 }
+
+// Grace age before GC deletes an untracked staged plugin dir (protects live held Claude
+// tabs re-attached across a core restart/upgrade or running in another Deckhand process).
+CLAUDE_STAGED_GC_MAX_AGE_SECS :: 7 * 24 * 60 * 60
+
+// Package-private test hook: when >= 0, overrides CLAUDE_STAGED_GC_MAX_AGE_SECS in GC.
+@(private = "package")
+claude_staged_gc_max_age_override: i64 = -1
 
 // Live Claude tab -> staged plugin content hash (16 hex chars) for safe GC.
 @(private = "file")
@@ -383,9 +393,9 @@ subagent_load_role_profile :: proc(m: Subagent_Role_Meta, allocator := context.t
 	}
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
-	if notes_root == "" || memory_is_symlink_path(notes_root) do return view
+	if notes_root == "" do return view
 	real_notes := strings.trim_right(fs_real(notes_root), "/")
-	if real_notes == "" do return view
+	if real_notes == "" || !os.is_dir(real_notes) do return view
 
 	idir := fmt.tprintf("%s/instructions", real_notes)
 	inst_ok, inst_dev, inst_ino := subagent_verify_dir_nofollow(idir)
@@ -538,28 +548,6 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-@(private = "file")
-subagent_unlink_profile_safe :: proc(abs_path: string) -> string {
-	if abs_path == "" do return "invalid path"
-	if path_has_symlink_ancestor(abs_path, stop_at_home = false) {
-		return "refused symlink in subagent profile path"
-	}
-	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) != .OK {
-		if posix.errno() == .ENOENT do return ""
-		return fmt.tprintf("cannot stat subagent profile: %s", posix.strerror(posix.errno()))
-	}
-	if posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) {
-		return "refused non-regular subagent profile file"
-	}
-	if posix.unlink(cpath) != .OK {
-		if posix.errno() == .ENOENT do return ""
-		return fmt.tprintf("cannot remove subagent profile: %s", posix.strerror(posix.errno()))
-	}
-	return ""
-}
-
 subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
 		return fail("only the local user can modify Deckhand subagent profiles"), false
@@ -578,10 +566,9 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
 	if notes_root == "" do return fail("notes root is not configured"), false
-	if memory_is_symlink_path(notes_root) do return fail("notes root is a symlink"), false
 
 	real_notes := strings.trim_right(fs_real(notes_root), "/")
-	if real_notes == "" do return fail("cannot resolve notes root"), false
+	if real_notes == "" || !os.is_dir(real_notes) do return fail("cannot resolve notes root"), false
 
 	idir := fmt.tprintf("%s/instructions", real_notes)
 	adir := fmt.tprintf("%s/agents", idir)
@@ -635,20 +622,13 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 	if c.reset {
 		if prev_exists {
 			lid := fmt.tprintf("rule:agents/%s.md", meta.role)
-			if !ledger_has_entry(lid) {
-				base_items := [1]Ledger_Record_Item{{
-					id           = lid,
-					kind         = .Prompt,
-					path         = abs_path,
-					who          = "baseline",
-					why          = "initial pre-reset subagent profile snapshot",
-					diff_summary = "baseline",
-				}}
-				_, _, _ = ledger_record_batch_internal(base_items[:])
+			diff_s := fmt.tprintf("reset agents/%s.md to built-in default", meta.role)
+			cid, uok, uerr := ledger_record_undoable_removal_internal(lid, .Prompt, abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s)
+			if !uok {
+				return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before reset"), false
 			}
-			if uerr := subagent_unlink_profile_safe(abs_path); uerr != "" {
-				return fail(uerr), false
-			}
+			change_id = cid
+			memory_sync_trigger()
 		}
 	} else {
 		cleaned, _ := strings.remove_all(new_text, "\x00", context.temp_allocator)
@@ -658,9 +638,14 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 		norm := subagent_normalize_body(cleaned, context.temp_allocator)
 		if norm == "" {
 			if prev_exists {
-				if uerr := subagent_unlink_profile_safe(abs_path); uerr != "" {
-					return fail(uerr), false
+				lid := fmt.tprintf("rule:agents/%s.md", meta.role)
+				diff_s := fmt.tprintf("cleared agents/%s.md to built-in default", meta.role)
+				cid, uok, uerr := ledger_record_undoable_removal_internal(lid, .Prompt, abs_path, "user_direct", "user cleared subagent profile", diff_s)
+				if !uok {
+					return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 				}
+				change_id = cid
+				memory_sync_trigger()
 			}
 		} else {
 			real_idir, derr1 := memory_ensure_dir_nofollow(idir)
@@ -740,6 +725,27 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 	return strings.to_string(b)
 }
 
+// Deterministic SHA-256 digest (truncated to u64) over the 4 effective Claude subagent
+// payloads. Seeding a byte-identical default file or resetting an unmodified file leaves
+// this digest unchanged (preventing false Claude Restart bars); actual body customizations
+// change it immediately.
+@(private = "package")
+subagent_profiles_claude_effective_digest :: proc() -> u64 {
+	hctx: sha2.Context_256
+	sha2.init_256(&hctx)
+	for m in SUBAGENT_ROLES {
+		rendered := subagent_render_claude_agent_md(m, context.temp_allocator)
+		hdr := fmt.tprintf("claude-subprof\x00%s\x00%d\x00", m.role, len(rendered))
+		sha2.update(&hctx, transmute([]u8)hdr)
+		sha2.update(&hctx, transmute([]u8)rendered)
+		sha2.update(&hctx, []u8{0})
+	}
+	digest: [sha2.DIGEST_SIZE_256]u8
+	sha2.final(&hctx, digest[:])
+	v, _ := endian.get_u64(digest[:8], .Little)
+	return v
+}
+
 @(private = "file")
 claude_stage_write_all_fd :: proc(fd: posix.FD, bytes: []u8) -> bool {
 	written := 0
@@ -799,9 +805,39 @@ claude_staged_forget :: proc(tab_id: u64) {
 }
 
 @(private = "file")
-claude_staged_track_and_collect_live :: proc(tab_id: u64, cur_hash: string, allocator := context.temp_allocator) -> map[string]bool {
-	keep := make(map[string]bool, 8, allocator)
-	keep[strings.clone(cur_hash, allocator)] = true
+claude_stage_touch_mtime :: proc(path: string) {
+	now_sec := time.now()._nsec / 1_000_000_000
+	times := [2]posix.timespec{
+		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
+		{tv_sec = posix.time_t(now_sec), tv_nsec = 0},
+	}
+	_ = posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(path, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
+}
+
+@(private = "file")
+claude_staged_gc_locked :: proc(real_stage_root: string, keep: map[string]bool) {
+	max_age := claude_staged_gc_max_age_override >= 0 ? claude_staged_gc_max_age_override : CLAUDE_STAGED_GC_MAX_AGE_SECS
+	now_sec := time.now()._nsec / 1_000_000_000
+	if entries, derr := os.read_all_directory_by_path(real_stage_root, context.temp_allocator); derr == nil {
+		for e in entries {
+			if e.name == "." || e.name == ".." || strings.has_prefix(e.name, ".tmp-") do continue
+			if !claude_stage_hash_is_hex16(e.name) do continue
+			if keep[e.name] do continue
+			stale := fmt.tprintf("%s/%s", real_stage_root, e.name)
+			st: posix.stat_t
+			if posix.lstat(strings.clone_to_cstring(stale, context.temp_allocator), &st) != .OK do continue
+			if posix.S_ISLNK(st.st_mode) || !posix.S_ISDIR(st.st_mode) do continue
+			age := now_sec - i64(st.st_mtim.tv_sec)
+			if age < max_age do continue
+			skill_remove_tree_nofollow(real_stage_root, stale)
+		}
+	}
+}
+
+@(private = "file")
+claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: string) {
+	keep := make(map[string]bool, 8, context.temp_allocator)
+	keep[strings.clone(cur_hash, context.temp_allocator)] = true
 
 	sync.lock(&claude_staged_mu)
 	defer sync.unlock(&claude_staged_mu)
@@ -819,7 +855,7 @@ claude_staged_track_and_collect_live :: proc(tab_id: u64, cur_hash: string, allo
 	stale_ids := make([dynamic]u64, 0, 4, context.temp_allocator)
 	for tid, h in claude_staged_tabs {
 		if tid == tab_id {
-			keep[strings.clone(h, allocator)] = true
+			keep[strings.clone(h, context.temp_allocator)] = true
 			continue
 		}
 		_, tab, _ := find_tab(tid)
@@ -830,7 +866,7 @@ claude_staged_track_and_collect_live :: proc(tab_id: u64, cur_hash: string, allo
 			}
 		}
 		if alive {
-			keep[strings.clone(h, allocator)] = true
+			keep[strings.clone(h, context.temp_allocator)] = true
 		} else {
 			append(&stale_ids, tid)
 		}
@@ -841,7 +877,8 @@ claude_staged_track_and_collect_live :: proc(tab_id: u64, cur_hash: string, allo
 			delete_key(&claude_staged_tabs, tid)
 		}
 	}
-	return keep
+
+	claude_staged_gc_locked(real_stage_root, keep)
 }
 
 // Always stages an immutable content-addressed Claude Code plugin directory
@@ -930,7 +967,9 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		}
 	}
 
-	if !target_ready {
+	if target_ready {
+		claude_stage_touch_mtime(target_dir)
+	} else {
 		rnd: [6]u8
 		crypto.rand_bytes(rnd[:])
 		tmp_dir := fmt.tprintf("%s/.tmp-%d-%s", real_stage_root, int(posix.getpid()), string(hex.encode(rnd[:], context.temp_allocator)))
@@ -971,17 +1010,8 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		return strings.clone(bundled_plugin, allocator)
 	}
 
-	// Track live tab's hash and GC stale immutable stage directories.
-	keep := claude_staged_track_and_collect_live(tab_id, sha16, context.temp_allocator)
-	if entries, derr := os.read_all_directory_by_path(real_stage_root, context.temp_allocator); derr == nil {
-		for e in entries {
-			if e.name == "." || e.name == ".." || strings.has_prefix(e.name, ".tmp-") do continue
-			if !claude_stage_hash_is_hex16(e.name) do continue
-			if keep[e.name] do continue
-			stale := fmt.tprintf("%s/%s", real_stage_root, e.name)
-			skill_remove_tree_nofollow(real_stage_root, stale)
-		}
-	}
+	// Track live tab's hash and GC expired unreferenced stage directories.
+	claude_staged_track_and_gc(tab_id, sha16, real_stage_root)
 
 	return strings.clone(target_dir, allocator)
 }

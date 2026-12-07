@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type DeckhandAgentRole, hasCustomizedAgentProfile } from "../../lib/agents.ts";
+import { isCustomizedDeckhandChildPrompt } from "../../lib/agents.ts";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, parseClaim } from "../../lib/claims.ts";
 import { redact } from "../../lib/guardrails.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
@@ -408,16 +408,14 @@ function formatWorkerBrief(instRaw: string, memRaw: string): string | undefined 
 	return memClip ? wrapMem(memClip) : undefined;
 }
 
-const ACTIVE_DECKHAND_AGENT_RE = /<active_agent\s+name="deckhand\.(worker|reviewer|researcher|simplifier)"\s*\/>/;
-
-function activeDeckhandAgentRole(event: any): DeckhandAgentRole | undefined {
-	const candidates = [event?.systemPrompt, event?.systemPromptOptions?.customPrompt];
-	for (const raw of candidates) {
-		if (typeof raw !== "string") continue;
-		const m = ACTIVE_DECKHAND_AGENT_RE.exec(raw);
-		if (m) return m[1] as DeckhandAgentRole;
+function isCustomizedDeckhandChildEvent(event: any): boolean {
+	// Decide from the prompt the child was actually launched with (never re-read disk at a
+	// different time than the parent registered the agent, which would allow parent/child drift).
+	const customPrompt = event?.systemPromptOptions?.customPrompt;
+	if (typeof customPrompt === "string" && customPrompt.includes("<active_agent")) {
+		return isCustomizedDeckhandChildPrompt(customPrompt);
 	}
-	return undefined;
+	return isCustomizedDeckhandChildPrompt(event?.systemPrompt);
 }
 
 function buildWorkerBriefFromCore(data: R, opts?: { skipInstructions?: boolean }): string | undefined {
@@ -667,8 +665,7 @@ export default function memory(pi: ExtensionAPI) {
 
 		pi.on("before_agent_start", async (event, ctx) => {
 			if (yielded) return undefined;
-			const role = activeDeckhandAgentRole(event);
-			const skipInstructions = role !== undefined && hasCustomizedAgentProfile(role, notesRootFromEnv());
+			const skipInstructions = isCustomizedDeckhandChildEvent(event);
 			const brief = await loadFrozenWorkerBrief(modelNameOf(ctx), skipInstructions);
 			if (!brief) return undefined;
 			// Write into pi's structured sections when available and no earlier handler forced a flat

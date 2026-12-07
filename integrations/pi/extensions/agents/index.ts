@@ -43,10 +43,13 @@ export default function deckhandAgents(pi: any) {
 
 	const register = () => {
 		const notesDir = notesDirFromEnv();
+		// Capture the profile signature BEFORE reading profiles so an edit that lands mid-read
+		// is never absorbed into lastSig and skipped on the next turn.
+		const sig = agentProfilesSignature(notesDir);
 		if (active) active.disposeAll();
 		active = registerDeckhandAgents(pi, INTEGRATION_DIR, undefined, notesDir);
 		lastNotesDir = notesDir;
-		lastSig = agentProfilesSignature(notesDir);
+		lastSig = sig;
 	};
 
 	pi.on("resources_discover", () => discoverDeckhandResources(INTEGRATION_DIR, isPiKitLoaded(pi)));

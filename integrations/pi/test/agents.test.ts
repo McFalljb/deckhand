@@ -9,11 +9,13 @@ import { test } from "node:test";
 import { CAPS_CLAIM, GUARDRAILS_CAP } from "../lib/claims.ts";
 import {
 	agentProfilesSignature,
+	composeDefaultSystemPrompt,
 	DECKHAND_AGENT_ROLES,
 	deckhandAgentSpecs,
 	defaultAgentBody,
 	discoverDeckhandResources,
 	hasCustomizedAgentProfile,
+	isCustomizedDeckhandChildPrompt,
 	loadUserAgentProfiles,
 	registerDeckhandAgents,
 	RESEARCHER_WEB_TOOLS,
@@ -411,6 +413,18 @@ test("subagent profile sanitization: frontmatter, NUL stripping, CRLF, secret re
 	assert.equal(stripYamlFrontmatter("---\nname: x\n---"), "");
 	assert.equal(stripYamlFrontmatter("---\nname: x\n---\nPart 1\n---\nPart 2"), "Part 1\n---\nPart 2");
 	assert.equal(stripYamlFrontmatter("Body\n---\nSection\n---"), "Body\n---\nSection\n---");
+	// Markdown starting with a horizontal rule (blank line after --- or no key: value line) must NOT be stripped
+	assert.equal(stripYamlFrontmatter("---\n\nBody para\n\n---\n\nRest"), "---\n\nBody para\n\n---\n\nRest");
+	assert.equal(stripYamlFrontmatter("---\nJust a heading line\n---\nRest"), "---\nJust a heading line\n---\nRest");
+
+	// isCustomizedDeckhandChildPrompt decides from launched prompt (no disk TOCTOU)
+	const defWorker = composeDefaultSystemPrompt("worker");
+	assert.equal(isCustomizedDeckhandChildPrompt(`<active_agent name="deckhand.worker"/>\n\n${defWorker}\n\n<project_context>repo</project_context>`), false);
+	assert.equal(
+		isCustomizedDeckhandChildPrompt(`<active_agent name="deckhand.worker"/>\n\n${defaultAgentBody("worker")}\n- Extra line.\n\nFooter`),
+		true,
+	);
+	assert.equal(isCustomizedDeckhandChildPrompt(`<active_agent name="blender-artist"/>\n\nCustom 3D artist`), false);
 
 	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-sanitize-"));
 	try {

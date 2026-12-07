@@ -31,7 +31,10 @@ const PI_KIT_OVERLAP_SKILLS = new Set(["delegate", "adversarial-review", "worktr
 const PI_KIT_OVERLAP_PROMPTS = new Set(["delegate.md", "review.md"]);
 
 const AGENT_DEFAULTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "agent-defaults");
-const YAML_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
+const YAML_EMPTY_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/;
+const YAML_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const YAML_KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/m;
+const ACTIVE_DECKHAND_AGENT_RE = /<active_agent\s+name="deckhand\.(worker|reviewer|researcher|simplifier)"\s*\/>/;
 
 const defaultBodyCache: Partial<Record<DeckhandAgentRole, string>> = {};
 
@@ -167,9 +170,18 @@ export function defaultAgentBody(role: DeckhandAgentRole): string {
 	return text;
 }
 
-/** Strips optional leading YAML frontmatter (`--- ... ---`) from markdown text. */
+/**
+ * Strips optional leading YAML frontmatter (`--- ... ---`) from markdown text.
+ * Leaves ordinary markdown starting with a horizontal rule (`---\n\n...`) untouched by requiring
+ * either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
+ */
 export function stripYamlFrontmatter(text: string): string {
-	return text.replace(YAML_FRONTMATTER_RE, "");
+	if (YAML_EMPTY_FRONTMATTER_RE.test(text)) {
+		return text.replace(YAML_EMPTY_FRONTMATTER_RE, "");
+	}
+	const m = YAML_FRONTMATTER_RE.exec(text);
+	if (!m || !YAML_KEY_LINE_RE.test(m[1])) return text;
+	return text.slice(m[0].length);
 }
 
 function isValidSystemPrompt(prompt: unknown): prompt is string {
@@ -178,6 +190,29 @@ function isValidSystemPrompt(prompt: unknown): prompt is string {
 
 function composeSystemPrompt(role: DeckhandAgentRole, body: string): string {
 	return `${body.trim()}\n\n${ROLE_FOOTERS[role]}`;
+}
+
+/** Composes the built-in default system prompt (default role body + code-owned pi runtime footer). */
+export function composeDefaultSystemPrompt(role: DeckhandAgentRole): string {
+	return composeSystemPrompt(role, defaultAgentBody(role));
+}
+
+/**
+ * Determines from a subagent child's actual launched system prompt whether it is running a
+ * customized `deckhand.<role>` 1-file profile (so parent and child always agree even if disk files
+ * change mid-turn). Returns `false` for unmodified Deckhand roles and non-Deckhand agents.
+ */
+export function isCustomizedDeckhandChildPrompt(prompt: unknown): boolean {
+	if (typeof prompt !== "string") return false;
+	const m = ACTIVE_DECKHAND_AGENT_RE.exec(prompt);
+	if (!m) return false;
+	const role = m[1] as DeckhandAgentRole;
+	const afterTag = prompt
+		.slice(m.index + m[0].length)
+		.replace(/\r\n/g, "\n")
+		.trimStart();
+	const def = composeDefaultSystemPrompt(role);
+	return !afterTag.startsWith(def);
 }
 
 function trimIncompleteTrailingUtf8(buf: Buffer): Buffer {

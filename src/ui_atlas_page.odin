@@ -1439,7 +1439,6 @@ atlas_inst_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
-@(private = "file")
 atlas_subprof_reset_arena :: proc() -> runtime.Allocator {
 	if atlas_page.subprof_arena_init do virtual.arena_destroy(&atlas_page.subprof_arena)
 	_ = virtual.arena_init_growing(&atlas_page.subprof_arena)
@@ -7980,6 +7979,8 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q: string) {
 					spacer()
 					stats := fmt.tprintf("%d lines · %s · ~%s tokens", p.lines, atlas_fmt_bytes(i64(p.bytes)), atlas_fmt_tokens(p.estimated_tokens))
 					clay.TextDynamic(stats, txt(th.text_muted, FONT_UI_SMALL))
+				}
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 					if p.mutating {
 						atlas_updating_label()
 					} else {
@@ -8034,14 +8035,16 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q: string) {
 				}
 				for cf, ci in sp.custom_files {
 					if !atlas_search_matches(q, cf.harness, cf.name, cf.path) do continue
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-						atlas_badge(cf.harness == "claude" ? "Claude" : "pi", th.text_muted)
-						clay.TextDynamic(cf.name, txt(th.text, WEIGHT_BOLD))
-						clay.TextDynamic(clip(core.path_tilde(cf.path), max(f32(80), inner_w * 0.45), FONT_MONO), txt(th.text_muted, FONT_MONO))
-						spacer()
-						cstats := fmt.tprintf("%d lines · %s · ~%s tokens", cf.lines, atlas_fmt_bytes(i64(cf.bytes)), atlas_fmt_tokens(cf.estimated_tokens))
-						clay.TextDynamic(cstats, txt(th.text_muted, FONT_UI_SMALL))
-						atlas_pill_btn(clay.ID("atlas_subprof_custom_open", u32(ci)), "Open", {what = .Subprof_Custom_Open, idx = ci})
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+							atlas_badge(cf.harness == "claude" ? "Claude" : "pi", th.text_muted)
+							clay.TextDynamic(clip(cf.name, max(f32(60), inner_w - px(280)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+							spacer()
+							cstats := fmt.tprintf("%d lines · %s · ~%s tokens", cf.lines, atlas_fmt_bytes(i64(cf.bytes)), atlas_fmt_tokens(cf.estimated_tokens))
+							clay.TextDynamic(cstats, txt(th.text_muted, FONT_UI_SMALL))
+							atlas_pill_btn(clay.ID("atlas_subprof_custom_open", u32(ci)), "Open", {what = .Subprof_Custom_Open, idx = ci})
+						}
+						clay.TextDynamic(clip(core.path_tilde(cf.path), max(f32(80), inner_w - px(2 * SP_2)), FONT_MONO), txt(th.text_muted, FONT_MONO))
 					}
 				}
 			}

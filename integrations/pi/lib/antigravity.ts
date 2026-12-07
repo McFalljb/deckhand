@@ -36,11 +36,12 @@
 //   transcript. pi's branch summaries still use a local note.
 // - Replays (options.disableContinuation: pi's cache warming, which needs a model promptCache this
 //   provider never sets) are refused.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
-import { fileLedger, type Ledger } from "./agy-ledger.ts";
+import { fileLedger, type Ledger, type SectionHashes } from "./agy-ledger.ts";
 import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession, subagentChildSession } from "./agy-approvals.ts";
 import { AcpError, answerAgentRequest, type CloseTimes, RESOURCE_NOT_FOUND, scrubbedEnv, SignInRequired } from "./acp.ts";
 import {
@@ -51,7 +52,7 @@ import {
 	type DenyListFile,
 	EXCLUDED_TOOLS,
 	extractPiSystemPrompt,
-	extractPiSystemPromptSections,
+	extractPiSystemPromptSectionMap,
 	extractPiTools,
 	extractTrailingToolResults,
 	isBridgeMcpCall,
@@ -60,8 +61,31 @@ import {
 	type PiToolBridge,
 	type PiToolDef,
 	planBridgeTools,
+	stripVolatileLoadedMemory,
 } from "./agy-mcp.ts";
 
+
+const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
+
+function diffSystemSections(
+	curSections: Record<string, string>,
+	curHashes: SectionHashes,
+	known: SectionHashes,
+): string | undefined {
+	const parts: string[] = [];
+	for (const [k, text] of Object.entries(curSections)) {
+		if (!text) continue;
+		if (curHashes[k] !== known[k]) parts.push(text);
+	}
+	for (const [k, prevHash] of Object.entries(known)) {
+		if (!prevHash) continue;
+		if (!curSections[k]) {
+			parts.push(`[Section ${k} removed — ignore prior ${k} instructions]`);
+		}
+	}
+	if (parts.length === 0) return undefined;
+	return `[Deckhand pi session instructions updated]\n${parts.join("\n\n")}`;
+}
 
 export const PROVIDER_ID = "antigravity";
 export const API = "antigravity-acp";
@@ -670,8 +694,10 @@ interface SessionState {
 	activeTools?: Set<string>;
 	/** Names of currently bridged `exposure: "deferred"` pi tools routed via `deferredProxyTool`. */
 	deferredTools?: Set<string>;
-	/** Non-tool-list pi system prompt sections last sent to this agy session (detects mid-session changes like /autoresearch). */
-	lastSystemSections?: string;
+	/** SHA-256 hashes of non-volatile pi system prompt sections delivered via systemPrompt.append at session start/fork (survives compaction). */
+	baseSectionHashes?: SectionHashes;
+	/** SHA-256 hashes of non-volatile pi system prompt sections last delivered to this agy session. */
+	lastSectionHashes?: SectionHashes;
 	/** Whether we already emitted a thinking note that this agy cannot refresh stale tools via session/resume. */
 	staleToolsWarned?: boolean;
 	/** Whether we already attempted a session/resume remount for the current stale bridge state without seeing a fresh tools/list. */
@@ -866,6 +892,16 @@ export function createAntigravity(o: AntigravityOptions) {
 		};
 	};
 
+	const resetSectionHashesOnCompact = (st: SessionState, agySessionId: string) => {
+		if (ledger) {
+			const base = ledger.resetSectionHashesToBase(agySessionId);
+			st.baseSectionHashes = base ? { ...base } : undefined;
+			st.lastSectionHashes = base ? { ...base } : undefined;
+		} else {
+			st.lastSectionHashes = st.baseSectionHashes ? { ...st.baseSectionHashes } : undefined;
+		}
+	};
+
 	const effectiveContextWindow = (modelId: string, agySize: number | undefined, modelWindow: number | undefined) => {
 		const reported = agySize ?? contextWindows.get(modelId);
 		if (typeof modelWindow === "number" && modelWindow > 0 && typeof reported === "number" && reported > 0) return Math.min(modelWindow, reported);
@@ -995,6 +1031,9 @@ export function createAntigravity(o: AntigravityOptions) {
 			status = "noop";
 		}
 
+		if (status === "compacted") {
+			resetSectionHashesOnCompact(st, agy.sessionId);
+		}
 		if (status === "compacted" && afterUsed !== undefined) {
 			const threshold = o.compactionThreshold?.(modelId, effectiveContextWindow(modelId, agy.contextSize, contextWindow));
 			st.compactHighWater = threshold !== undefined && afterUsed > threshold ? afterUsed : undefined;
@@ -1196,6 +1235,8 @@ export function createAntigravity(o: AntigravityOptions) {
 			st.compactHighWater = undefined;
 			st.waitingForQuestion = false;
 			st.failedSent = undefined;
+			st.baseSectionHashes = undefined;
+			st.lastSectionHashes = undefined;
 		}
 		if (plan.mode === "new") {
 			st.bridgeRemountTried = false;
@@ -1207,6 +1248,9 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (agy.forked && wantedFork) {
 				st.produced = [...(ledger?.read(wantedFork) ?? [])];
 				ledger?.write(agy.sessionId, st.produced);
+				if (!agy.systemPromptApplied) {
+					ledger?.copySectionHashes(wantedFork, agy.sessionId);
+				}
 			} else {
 				// resumed from the record (another process, or before a restart): its answers so far
 				st.produced = plan.mode === "resume" && agy.sessionId === resumeId ? ledger?.read(agy.sessionId) ?? [] : [];
@@ -1283,7 +1327,15 @@ export function createAntigravity(o: AntigravityOptions) {
 		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
 		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
 			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook, noDelegation);
-		const piSystemSections = extractPiSystemPromptSections(context, nativePluginSkills) ?? "";
+		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
+		const curSections: Record<string, string> = {};
+		const curHashes: SectionHashes = {};
+		for (const [name, text] of rawSectionMap) {
+			const stable = stripVolatileLoadedMemory(name, text).trim();
+			if (!stable) continue;
+			curSections[name] = stable;
+			curHashes[name] = sha256Hex(stable);
+		}
 		st.activeTools = activeNames;
 		st.deferredTools = deferredNames;
 
@@ -1584,20 +1636,53 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (st.closed || activeTurn.aborted || signal?.aborted) return finishCurrent("aborted", "Request was aborted", false);
 			// pi's auto-retry sends a failed turn's message again; agy may have it already.
 			// Compute sentKey from baseBlocks BEFORE prepending any dynamic section-delta note so
-			// retry detection stays stable if this turn fails and retries; advance st.lastSystemSections
+			// retry detection stays stable if this turn fails and retries; commit section hashes
 			// only once agy accepts the prompt (not before an abort or pre-dispatch failure).
 			const baseBlocks = sessionSystemPrompt && !agy.systemPromptApplied && (plan.mode === "new" || gotLost) ? [{ type: "text", text: sessionSystemPrompt }, ...plan.blocks] : plan.blocks;
 			let firstBlocks = baseBlocks;
-			let pendingSystemSections: string | undefined;
+			let pendingHashes: SectionHashes | undefined;
+			let pendingSetBase = false;
 			let shouldRecordSections = false;
-			if (plan.mode === "new" || gotLost || st.lastSystemSections === undefined) {
-				pendingSystemSections = piSystemSections;
+			let shouldPersistHashes = false;
+			const isFresh = plan.mode === "new" || gotLost || (plan.mode === "fork" && agy.systemPromptApplied);
+			if (isFresh) {
+				pendingHashes = curHashes;
+				pendingSetBase = true;
 				shouldRecordSections = true;
-			} else if (piSystemSections && piSystemSections !== st.lastSystemSections) {
-				firstBlocks = [{ type: "text", text: `[Deckhand pi session instructions updated]\n${piSystemSections}` }, ...baseBlocks];
-				pendingSystemSections = piSystemSections;
-				shouldRecordSections = true;
+				shouldPersistHashes = true;
+			} else {
+				const known = st.lastSectionHashes ?? ledger?.readSectionHashes(agy.sessionId);
+				if (known !== undefined || ledger !== undefined) {
+					const delta = diffSystemSections(curSections, curHashes, known ?? {});
+					if (delta) {
+						firstBlocks = [{ type: "text", text: delta }, ...baseBlocks];
+						pendingHashes = curHashes;
+						shouldRecordSections = true;
+						shouldPersistHashes = true;
+					} else if (known === undefined) {
+						pendingHashes = curHashes;
+						shouldRecordSections = true;
+						shouldPersistHashes = true;
+					} else if (st.lastSectionHashes === undefined) {
+						pendingHashes = known;
+						shouldRecordSections = true;
+						shouldPersistHashes = false;
+					}
+				} else {
+					pendingHashes = curHashes;
+					shouldRecordSections = true;
+					shouldPersistHashes = false;
+				}
 			}
+			const commitSectionHashes = () => {
+				if (!shouldRecordSections || !pendingHashes) return;
+				shouldRecordSections = false;
+				st!.lastSectionHashes = { ...pendingHashes };
+				if (pendingSetBase) st!.baseSectionHashes = { ...pendingHashes };
+				if (shouldPersistHashes) {
+					ledger?.writeSectionHashes(agy.sessionId, pendingHashes, { setBase: pendingSetBase });
+				}
+			};
 			sentKey = JSON.stringify(baseBlocks);
 			const retried = plan.mode !== "new" && st.failedSent === sentKey;
 			let payload: any = { sessionId: agy.sessionId, prompt: retried ? [{ type: "text", text: RETRY_NOTE }, ...firstBlocks] : firstBlocks };
@@ -1855,9 +1940,8 @@ export function createAntigravity(o: AntigravityOptions) {
 						drop(st); // agy did not end the turn: its process goes
 					} else if (!follow && shouldRecordSections && dispatched) {
 						// Prompt already reached agy and cancel was acknowledged on the live session:
-						// record the sections agy received so a subsequent turn detects later section changes.
-						st.lastSystemSections = pendingSystemSections;
-						shouldRecordSections = false;
+						// record the section hashes agy received so a subsequent turn detects later changes.
+						commitSectionHashes();
 					}
 					return finishCurrent("aborted", "Request was aborted", false);
 				}
@@ -1866,8 +1950,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					return finishCurrent("error", "Antigravity did not respond to mid-turn compaction cancel", false, turnUsage());
 				}
 				if (!follow && shouldRecordSections) {
-					st.lastSystemSections = pendingSystemSections;
-					shouldRecordSections = false;
+					commitSectionHashes();
 				}
 				for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (typeof response?.usage?.[k] === "number") usage[k] += response.usage[k];
 				endedTurn = response?.stopReason === "end_turn";

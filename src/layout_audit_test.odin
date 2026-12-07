@@ -1278,3 +1278,83 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 	testing.expect(t, clay.GetElementData(clay.ID("ed_tools")).found, "standard editor toolbar laid out")
 	testing.expect(t, clay.GetElementData(clay.ID("tab_pin_div")).found, "divider separates pinned Atlas views from file tab")
 }
+
+@(test)
+atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("%s/pd-audit-subprof-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(dir)
+	context.allocator = au_reset(dir)
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	state.settings.home_dir = dir
+	defer {
+		for _, x in core.terms do core.reader_stop_and_close(x)
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_page.subprof_preview_open = false
+		atlas_subprof_reset_confirm_clear()
+		_ = atlas_subprof_reset_arena()
+		os.remove_all(dir)
+	}
+
+	state.layout.left_open = true
+	state.layout.right_open = true
+	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	atlas_page_open(.Skills_Rules)
+	core.inbox_drain()
+	atlas_page_sync()
+
+	// Populate all 4 profiles as customized (so Reset buttons + long labels + stats all render)
+	// plus a read-only custom subagent file with a long path.
+	a := atlas_subprof_reset_arena()
+	atlas_page.subagent_profiles.loaded = true
+	atlas_page.subagent_profiles.agents_dir = strings.clone(fmt.tprintf("%s/instructions/agents", dir), a)
+	atlas_page.subagent_profiles.profile_cnt = 4
+	roles := [4]struct{ role, title: string, ro: bool }{
+		{"worker", "Worker", false},
+		{"reviewer", "Reviewer", true},
+		{"researcher", "Researcher", true},
+		{"simplifier", "Simplifier", true},
+	}
+	for r, idx in roles {
+		atlas_page.subagent_profiles.profiles[idx] = Atlas_Subagent_Profile{
+			role             = strings.clone(r.role, a),
+			title            = strings.clone(r.title, a),
+			read_only        = r.ro,
+			path             = strings.clone(fmt.tprintf("%s/instructions/agents/%s.md", dir, r.role), a),
+			exists           = true,
+			customized       = true,
+			text             = strings.clone("Custom subagent instructions for layout verification.\nRule 1: stay surgical.\n", a),
+			bytes            = 3276,
+			lines            = 18,
+			estimated_tokens = 819,
+		}
+	}
+	append(&atlas_page.subagent_profiles.custom_files, Atlas_Subagent_Custom_File{
+		harness          = strings.clone("claude", a),
+		name             = strings.clone("blender-stylized-asset-artist", a),
+		path             = strings.clone("/Users/someone/.claude/agents/blender-stylized-asset-artist.md", a),
+		bytes            = 4096,
+		lines            = 42,
+		estimated_tokens = 1024,
+	})
+
+	// Standard Atlas width (1280px with both sidebars open) and narrower window (1024px with right sidebar closed).
+	cases := [2]struct{ w: f32, right_open: bool }{{1280, true}, {1024, false}}
+	for tc in cases {
+		state.layout.right_open = tc.right_open
+		cmds := ui_layout(tc.w, AUDIT_H)
+		for b in audit(cmds, fmt.tprintf("atlas subagent profiles w=%.0f right=%v", tc.w, tc.right_open), tc.w) do testing.expectf(t, false, "%s", b)
+		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_card")).found, "Subagent Profiles card laid out")
+		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_reset", 2)).found, "researcher Reset button laid out")
+		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_custom_open", 0)).found, "custom subagent Open button laid out")
+	}
+	state.layout.right_open = true
+
+	// Open Preview + Reset confirmation banner for researcher and verify zero overlap.
+	atlas_page.subprof_preview_open = true
+	atlas_page.subprof_preview_idx = 2
+	atlas_subprof_reset_confirm_set("researcher")
+	ocmds := ui_layout(1280, AUDIT_H)
+	for b in audit(ocmds, "atlas subagent profiles preview+confirm", 1280) do testing.expectf(t, false, "%s", b)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_reset_confirm")).found, "Reset confirmation banner laid out")
+}

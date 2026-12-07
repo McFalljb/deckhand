@@ -129,6 +129,49 @@ export function defaultPiSessionsDir(): string {
 
 const safeSegment = (id: string) => id.length > 0 && id.length <= 128 && id !== "." && id !== ".." && SAFE_SEGMENT_RE.test(id);
 
+function normalizeSessionDirs(sessionsDir?: string | readonly string[]): string[] {
+	const raw = sessionsDir === undefined ? [defaultPiSessionsDir()] : typeof sessionsDir === "string" ? [sessionsDir] : sessionsDir;
+	const home = path.resolve(os.homedir());
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const dir of raw) {
+		if (typeof dir !== "string" || !dir.trim()) continue;
+		const resolved = path.resolve(dir);
+		if (resolved === path.parse(resolved).root || resolved === home) continue;
+		if (!seen.has(resolved)) {
+			seen.add(resolved);
+			out.push(resolved);
+		}
+	}
+	if (!out.length) out.push(path.resolve(defaultPiSessionsDir()));
+	return out;
+}
+
+/**
+ * Builds allowed session directories: default pi sessions dir plus an optional active custom
+ * session root (e.g. Atlas Home). When `sessionFile` is known, scopes to its per-parent child dir
+ * (`<dirname>/<stem>`) matching pi-subagents' layout rather than widening to the whole parent dir.
+ */
+export function subagentSessionDirs(sessionDir?: string, sessionFile?: string, defaultDir = defaultPiSessionsDir()): string[] {
+	const extra: string[] = [];
+	if (typeof sessionFile === "string" && path.isAbsolute(sessionFile)) {
+		const dir = path.dirname(path.resolve(sessionFile));
+		const stem = path.basename(sessionFile, ".jsonl");
+		if (dir !== path.parse(dir).root && stem && stem !== "." && stem !== "..") extra.push(path.join(dir, stem));
+	} else if (typeof sessionDir === "string" && path.isAbsolute(sessionDir)) {
+		extra.push(sessionDir);
+	}
+	return normalizeSessionDirs([defaultDir, ...extra]);
+}
+
+function overrideWindowTokens(base: StatusTokens | undefined, nextWindow: number, limit?: number): StatusTokens {
+	const out: StatusTokens = { ...(base ?? {}), window: nextWindow };
+	if (out.windowPeak !== undefined && (out.windowPeak === base?.window || (limit !== undefined && out.windowPeak > limit))) {
+		out.windowPeak = nextWindow;
+	}
+	return out;
+}
+
 interface SessionUsage {
 	totalTokens: number;
 	isAgy: boolean;
@@ -162,18 +205,20 @@ function parseLatestSessionUsage(text: string): SessionUsage | undefined {
 export class SubagentStatusCache {
 	readonly root: string;
 	readonly sessionsDir: string;
+	readonly sessionsDirs: readonly string[];
 	private readonly onRead?: () => void;
 	private readonly entries = new Map<string, { mtimeMs: number; size: number; data?: StatusInfo }>();
 	private readonly sessionEntries = new Map<string, { realPath: string; mtimeMs: number; size: number; usage?: SessionUsage }>();
 
-	constructor(asyncRoot?: string, onRead?: () => void, sessionsDir?: string) {
+	constructor(asyncRoot?: string, onRead?: () => void, sessionsDir?: string | readonly string[]) {
 		this.root = path.resolve(asyncRoot ?? defaultAsyncRunsRoot());
 		this.onRead = onRead;
-		this.sessionsDir = path.resolve(sessionsDir ?? defaultPiSessionsDir());
+		this.sessionsDirs = normalizeSessionDirs(sessionsDir);
+		this.sessionsDir = this.sessionsDirs[0]!;
 	}
 
 	private readSessionUsage(sessionFile: string): SessionUsage | undefined {
-		const checked = checkContainedFile(sessionFile, this.sessionsDir, false);
+		const checked = checkContainedInAny(sessionFile, this.sessionsDirs, false);
 		if (checked.status !== "ok") {
 			this.sessionEntries.delete(sessionFile);
 			return undefined;
@@ -246,7 +291,7 @@ export class SubagentStatusCache {
 			if (!usage) return info;
 			const overLimit = info.totalTokens.window !== undefined && info.contextLimit !== undefined && info.totalTokens.window > info.contextLimit;
 			if (!usage.isAgy && !(overLimit && usage.totalTokens < info.totalTokens.window!)) return info;
-			return { ...info, totalTokens: { ...info.totalTokens, window: usage.totalTokens } };
+			return { ...info, totalTokens: overrideWindowTokens(info.totalTokens, usage.totalTokens, info.contextLimit) };
 		}
 		const isSingle = steps.length === 1;
 		let changed = false;
@@ -265,13 +310,15 @@ export class SubagentStatusCache {
 			if (!shouldApply) return step;
 			changed = true;
 			if (isSingle) singleOverride = usage.totalTokens;
-			return { ...step, tokens: { ...(step.tokens ?? {}), window: usage.totalTokens } };
+			return { ...step, tokens: overrideWindowTokens(step.tokens, usage.totalTokens, step.contextLimit) };
 		});
 		if (!changed) return info;
 		return {
 			...info,
 			steps: nextSteps,
-			...(singleOverride !== undefined && info.totalTokens ? { totalTokens: { ...info.totalTokens, window: singleOverride } } : {}),
+			...(singleOverride !== undefined && info.totalTokens
+				? { totalTokens: overrideWindowTokens(info.totalTokens, singleOverride, steps[0]?.contextLimit ?? info.contextLimit) }
+				: {}),
 		};
 	}
 
@@ -740,29 +787,44 @@ function checkContainedFile(candidate: string, allowedRoot: string, requireRealD
 	return { status: "ok", path: real };
 }
 
+function checkContainedInAny(candidate: string, allowedRoots: readonly string[], requireRealDir = false): ContainResult {
+	let sawMissing = false;
+	let lastErr: string | undefined;
+	for (const root of allowedRoots) {
+		const r = checkContainedFile(candidate, root, requireRealDir);
+		if (r.status === "ok") return r;
+		if (r.status === "error") lastErr = r.message;
+		else if (r.status === "missing") sawMissing = true;
+	}
+	if (lastErr) return { status: "error", message: lastErr };
+	if (sawMissing) return { status: "missing" };
+	return { status: "outside" };
+}
+
 /**
  * Resolves the best allowed file to open for a subagent card: outputFile (inside that real run folder)
- * -> transcriptPath (inside pi's sessions dir) -> sessionFile (inside pi's sessions dir).
+ * -> transcriptPath (inside allowed session dirs) -> sessionFile (inside allowed session dirs).
  * Refuses paths outside those roots without touching the filesystem on them.
  */
 export function resolveSubagentFile(
 	target: SubagentCardTarget,
 	asyncRoot = defaultAsyncRunsRoot(),
-	sessionsDir = defaultPiSessionsDir(),
+	sessionsDir: string | readonly string[] = defaultPiSessionsDir(),
 ): { path?: string; error?: string } {
 	const runDir = safeSegment(target.runId) ? path.join(path.resolve(asyncRoot), target.runId) : undefined;
-	const checks: [string | undefined, string | undefined, boolean][] = [
-		[target.outputFile, runDir, true],
-		[target.transcriptPath, sessionsDir, false],
-		[target.sessionFile, sessionsDir, false],
+	const sessionRoots = normalizeSessionDirs(sessionsDir);
+	const checks: [string | undefined, readonly string[], boolean][] = [
+		[target.outputFile, runDir ? [runDir] : [], true],
+		[target.transcriptPath, sessionRoots, false],
+		[target.sessionFile, sessionRoots, false],
 	];
 	let sawOutside = false;
 	let sawMissing = false;
 	let lastErr: string | undefined;
-	for (const [candidate, root, realDir] of checks) {
+	for (const [candidate, roots, realDir] of checks) {
 		if (typeof candidate !== "string" || !candidate) continue;
-		if (!root) { sawOutside = true; continue; }
-		const r = checkContainedFile(candidate, root, realDir);
+		if (!roots.length) { sawOutside = true; continue; }
+		const r = checkContainedInAny(candidate, roots, realDir);
 		if (r.status === "ok") return { path: r.path };
 		if (r.status === "error") lastErr = r.message;
 		else if (r.status === "outside") sawOutside = true;

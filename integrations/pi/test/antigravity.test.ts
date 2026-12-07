@@ -3364,6 +3364,7 @@ test("bridged MCP toolUse leg still stamps contextUsed when below compaction thr
 		const first = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
 		assert.equal(first.msg.stopReason, "toolUse", first.msg.errorMessage);
 		assert.equal(first.msg.usage.totalTokens, 350_000);
+		assert.equal(first.msg.usage.cacheRead, 0, "interactive mode does not stamp synthetic cacheRead on intermediate toolUse legs");
 		const { id, name } = first.msg.content.find((b: any) => b.type === "toolCall");
 		const result = { role: "toolResult", toolCallId: id, toolName: name, content: [{ type: "text", text: "ok" }], timestamp: clock++ };
 		const last = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...messages, first.msg, result] }, opts));
@@ -3373,6 +3374,39 @@ test("bridged MCP toolUse leg still stamps contextUsed when below compaction thr
 	} finally {
 		await r.ag.closeAll();
 	}
+});
+
+test("antigravity extension bounds input + cacheRead in headless/subagent sessions (hasUI: false) while keeping cumulative totals in interactive tabs (hasUI: true)", async () => {
+	const f1 = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f1.log }).env, async () => {
+		const pi = await loadExtension();
+		pi.ctx.hasUI = false;
+		await pi.start();
+		try {
+			const { turn } = extensionConversation(pi);
+			const msg = await turn("usage-update");
+			assert.equal(msg.usage.totalTokens, 184_000);
+			assert.equal(msg.usage.input + msg.usage.cacheRead, 184_000, "headless/foreground subagent bounds input + cacheRead to occupancy");
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+
+	const f2 = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f2.log }).env, async () => {
+		const pi = await loadExtension();
+		pi.ctx.hasUI = true;
+		await pi.start();
+		try {
+			const { turn } = extensionConversation(pi);
+			const msg = await turn("usage-update");
+			assert.equal(msg.usage.totalTokens, 184_000);
+			assert.equal(msg.usage.input, 655_853, "interactive TUI tab keeps cumulative input");
+			assert.equal(msg.usage.cacheRead, 14_862_409, "interactive TUI tab keeps cumulative cacheRead");
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
 });
 
 test("thinkingLevelMapOf and modelList expose xhigh/max from agy thought_level and hide unsupported levels", () => {

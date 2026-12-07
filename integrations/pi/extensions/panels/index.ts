@@ -38,6 +38,7 @@ import {
 	subagentCardRows,
 	subagentCardTasks,
 	subagentCardTasksFromBranch,
+	subagentSessionDirs,
 } from "../../lib/subagent-cards.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
@@ -314,7 +315,7 @@ export default function (pi: ExtensionAPI) {
 		if (!target) return req.reply({ ok: false, error: "Subagent is no longer listed" });
 
 		if (action === "default" || action === "open") {
-			const file = resolveSubagentFile(target, statusCache.root);
+			const file = resolveSubagentFile(target, statusCache.root, statusCache.sessionsDirs);
 			if (!file.path) return req.reply({ ok: false, error: file.error ?? "No output file available" });
 			const requestId = randomUUID();
 			let settled = false;
@@ -384,7 +385,8 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.mode !== "tui" || !inDesk()) return;
 		active = true;
 		sessionCtx = ctx;
-		statusCache = new SubagentStatusCache();
+		const sm = ctx.sessionManager as { getSessionDir?: () => string; getSessionFile?: () => string | undefined } | undefined;
+		statusCache = new SubagentStatusCache(undefined, undefined, subagentSessionDirs(sm?.getSessionDir?.(), sm?.getSessionFile?.()));
 		attention.clear();
 		subagentTargets.clear();
 		treeBoundaryIdx = -1;

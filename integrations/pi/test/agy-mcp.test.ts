@@ -3705,3 +3705,92 @@ test("Atlas DECKHAND_NO_TOOLS=1 agent file & agyArgs: creates 0600 deckhand-noto
 		"login omits both noTools flags",
 	);
 });
+
+test("context usage (window-bounded subagent mode): bounds input + cacheRead to actual context occupancy and stamps cacheRead on bridged toolUse legs", async () => {
+	// Real Neon subagent numbers where PromptResponse.usage summed internal tool steps (2.2M / 63.2M)
+	// while actual window occupancy (usage_update.used) was 137k / 515k.
+	const u1 = usageOf({ inputTokens: 149_867, outputTokens: 39_437, cachedReadTokens: 2_064_598 }, 136_843, 20, 1_000_000, true);
+	assert.equal(u1.totalTokens, 136_843);
+	assert.equal(u1.input + u1.cacheRead, 136_843, "pi-subagents window (input + cacheRead) matches real occupancy");
+	assert.equal(u1.output, 39_437);
+
+	const u2 = usageOf({ inputTokens: 1_092_436, outputTokens: 304_480, cachedReadTokens: 62_111_832 }, 515_324, 60, 1_000_000, true);
+	assert.equal(u2.totalTokens, 515_324);
+	assert.equal(u2.input + u2.cacheRead, 515_324);
+
+	// Fallback multi-round without usage_update also bounds input + cacheRead to averaged occupancy
+	const uFallback = usageOf({ inputTokens: 600_000, outputTokens: 60_000, cachedReadTokens: 1_140_000 }, undefined, 6, 1_000_000, true);
+	assert.equal(uFallback.totalTokens, 300_000);
+	assert.equal(uFallback.input + uFallback.cacheRead, 300_000);
+
+	// Zero PromptResponse input/cacheRead with known usage_update.used populates cacheRead (not input)
+	const uZero = usageOf({}, 150_000, 1, 1_000_000, true);
+	assert.equal(uZero.input, 0);
+	assert.equal(uZero.cacheRead, 150_000);
+	assert.equal(uZero.totalTokens, 150_000);
+
+	// Small 1-round turn stays untouched
+	const uSmall = usageOf({ inputTokens: 1200, outputTokens: 80, cachedReadTokens: 300 }, undefined, 1, 1_000_000, true);
+	assert.equal(uSmall.input, 1200);
+	assert.equal(uSmall.cacheRead, 300);
+	assert.equal(uSmall.totalTokens, 1580);
+
+	// End-to-end createAntigravity with windowBoundedUsage + bridged MCP toolUse legs (under & over threshold)
+	const cwd = mkdtempSync(path.join(TMP_ROOT, "sub-usage-"));
+	const log = path.join(TMP_ROOT, `log-${seq++}.jsonl`);
+	const ag = createAntigravity({
+		agyPath: FAKE,
+		cwd: () => cwd,
+		env: { ...agyEnv(), FAKE_AGY_LOG: log },
+		approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
+		compactionThreshold: () => 400_000,
+		windowBoundedUsage: () => true,
+	});
+	try {
+		const res = await drive(ag.provider.streamSimple(MODEL, { messages: [user("usage-update")] }, { sessionId: "pi-sub-ctx-1" }));
+		assert.equal(res.msg.stopReason, "stop");
+		assert.equal(res.msg.usage.totalTokens, 184_000);
+		assert.equal(res.msg.usage.input + res.msg.usage.cacheRead, 184_000, "end_turn bounds input + cacheRead to 184k (not 15.5M)");
+
+		const sys = { role: "system", content: "You are pi.", toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
+		const msgsBelow = [sys, user("occupancy:350000\nmcp-call: desk_state {}")];
+		const leg1 = await drive(ag.provider.streamSimple(MODEL, { messages: msgsBelow }, { sessionId: "pi-sub-ctx-2" }));
+		assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+		assert.equal(leg1.msg.usage.totalTokens, 350_000);
+		assert.equal(leg1.msg.usage.input, 0, "intermediate toolUse leg does not inflate cumulative input");
+		assert.equal(leg1.msg.usage.cacheRead, 350_000, "intermediate toolUse leg stamps cacheRead so pi-subagents window updates live");
+		const tc1 = leg1.msg.content.find((b: any) => b.type === "toolCall");
+		const leg1Done = await drive(
+			ag.provider.streamSimple(MODEL, { messages: [...msgsBelow, leg1.msg, toolResult(tc1.id, tc1.name, [{ type: "text", text: "ok" }])] }, { sessionId: "pi-sub-ctx-2" }),
+		);
+		assert.equal(leg1Done.msg.stopReason, "stop");
+		assert.equal(leg1Done.msg.usage.totalTokens, 350_000);
+
+		const msgsOver = [sys, user("occupancy:450000\nmcp-call: desk_state {}")];
+		const legOver = await drive(ag.provider.streamSimple(MODEL, { messages: msgsOver }, { sessionId: "pi-sub-ctx-3" }));
+		assert.equal(legOver.msg.stopReason, "toolUse", legOver.msg.errorMessage);
+		assert.equal(legOver.msg.usage.totalTokens, 0, "over-threshold toolUse leg still omits totalTokens");
+		assert.equal(legOver.msg.usage.cacheRead, 0, "over-threshold toolUse leg also omits cacheRead");
+		const tc2 = legOver.msg.content.find((b: any) => b.type === "toolCall");
+		await drive(
+			ag.provider.streamSimple(MODEL, { messages: [...msgsOver, legOver.msg, toolResult(tc2.id, tc2.name, [{ type: "text", text: "ok" }])] }, { sessionId: "pi-sub-ctx-3" }),
+		);
+	} finally {
+		await ag.closeAll();
+	}
+
+	// Default behavior when PI_SUBAGENT_CHILD=1 (no explicit windowBoundedUsage option)
+	const prevChild = process.env.PI_SUBAGENT_CHILD;
+	process.env.PI_SUBAGENT_CHILD = "1";
+	const rChild = rig();
+	try {
+		const res = await drive(rChild.ag.provider.streamSimple(MODEL, { messages: [user("usage-update")] }, { sessionId: "pi-sub-env-1" }));
+		assert.equal(res.msg.stopReason, "stop");
+		assert.equal(res.msg.usage.totalTokens, 184_000);
+		assert.equal(res.msg.usage.input + res.msg.usage.cacheRead, 184_000);
+	} finally {
+		await rChild.ag.closeAll();
+		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
+		else process.env.PI_SUBAGENT_CHILD = prevChild;
+	}
+});

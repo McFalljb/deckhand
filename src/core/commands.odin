@@ -1420,24 +1420,24 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		// kept with the project's sessions (its store), running in the checkout
 		return open_new_session(p^, new_uuid(), "", cwd = at, session_dir = p.dir != "" ? p.dir : pi_store_dir(p.cwd), extra = extra, caller = caller)
 	case Focus_Session:
-		s := find_session(c.session)
-		if s == nil do return fail("no such session"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		if c.session == 0 do return fail("no such session"), false
+		s, err := caller_target_session(caller, c.session)
+		if s == nil do return fail(err), false
 		focus_session(c.session, caller)
 		if c.reopen do restart_if_dead(s, caller.kind == .UI)
 		return {ok = true}, true
 	case Show_No_Session:
+		if state.home != 0 && state.current_session == state.home && !caller_is_user(caller) do return fail(HOME_CALLER_REFUSED), false
 		if state.current_session == 0 do return {ok = true}, false
 		state.shown_before, state.current_session = state.current_session, 0
 		sync_home_open()
 		return {ok = true}, true
 	case Next_Needing_You:
-		s, tab := next_needing_target(c.back, hub = caller_from_hub(caller))
+		s, tab := next_needing_target(c.back, hub = caller_from_hub(caller), allow_home = home_caller_allowed(caller))
 		if s == nil || tab == nil {
 			if caller.kind == .UI do window_toast("Nothing needs you")
 			return {ok = true}, false
 		}
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
 		data := fmt.tprintf(`{{"session":%d,"tab_id":%d}}`, s.id, tab.id)
 		if s.machine == 0 { 	// as focus_tab
 			session_show_tab(s, tab.id)
@@ -1469,9 +1469,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Restart_Session:
 		return restart_session_apply(cmd, c, caller)
 	case New_Shell_Tab:
-		s := find_session(c.session)
-		if s == nil do return fail("no such session"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		if c.session == 0 do return fail("no such session"), false
+		s, serr := caller_target_session(caller, c.session)
+		if s == nil do return fail(serr), false
 		cwd := s.cwd
 		if c.cwd != "" {
 			p, _, err := fs_check(c.cwd, caller, allow_root = true)
@@ -1521,9 +1521,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if shown && s.id == state.current_session do status_seen(s) // the tab that shows now is seen (agent_status.odin)
 		return {ok = true}, true
 	case Focus_Tab:
-		s, tab, _ := find_tab(c.tab_id)
-		if tab == nil do return fail("no such tab"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		s, tab, _, terr := caller_target_tab(caller, c.tab_id)
+		if tab == nil do return fail(terr), false
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
 		focus_session(s.id, caller)
 		return {ok = true}, true
@@ -3077,17 +3076,31 @@ HOME_NOT_A_SESSION :: "the agent is not a session tab: show it with set_home"
 HOME_CALLER_REFUSED :: "only the user shows or acts on Atlas"
 CHATS_NOT_A_PROJECT :: "Chats is not a project: its sessions are in state.chats (new_chat with its project_id starts one)"
 
-// Whether caller may show or act on Atlas's session (focus, tabs, panes).
-// .UI, .Internal, .Script are allowed; .Control (not Atlas itself) is allowed ONLY when
-// allow_control_open is true (Set_Home{open=true} / Start_Home). .Mod, .Panel, .App are refused.
+// Allow-list of user-privileged callers: local/web UI, Deckhand internal, and test scripts.
+caller_is_user :: proc(caller: Caller) -> bool {
+	return caller.kind == .UI || caller.kind == .Internal || caller.kind == .Script
+}
+
+// Whether caller is bound to a tab inside Atlas's session (Atlas's own control token, or a
+// dynamic agent tab's bridge inside Atlas).
+caller_in_home :: proc(caller: Caller) -> bool {
+	if caller.tab_id == 0 || state.home == 0 do return false
+	s, _, _ := find_tab(caller.tab_id)
+	return s != nil && s.home
+}
+
+// Whether caller may open content/display tabs in Atlas (show_file, open_file, markdown_open,
+// browser_open, new_app_tab, changes): user callers or a caller bound to a tab inside Atlas.
+home_target_allowed :: proc(caller: Caller) -> bool {
+	return caller_is_user(caller) || caller_in_home(caller)
+}
+
+// Whether caller may show, focus, or manage Atlas's session (focus, shell/claude tabs, panes).
+// User callers are allowed; unbound .Control is allowed ONLY when allow_control_open is true
+// (Set_Home{open=true} / Start_Home). home_bound, .Mod, .Panel, .App, .Tab_Host are refused.
 home_caller_allowed :: proc(caller: Caller, allow_control_open := false) -> bool {
-	#partial switch caller.kind {
-	case .UI, .Internal, .Script:
-		return true
-	case .Control:
-		return allow_control_open && !home_bound(caller)
-	}
-	return false
+	if caller_is_user(caller) do return true
+	return caller.kind == .Control && allow_control_open && !home_bound(caller)
 }
 
 // Makes Home's session on first use and starts its pi when it is not running (set_home's open,
@@ -3294,19 +3307,26 @@ refresh_listing :: proc(s: ^Open_Session) {
 
 // caller: who brings it up. An agent's (control) never starts restored Claude tabs: they would
 // run with the user's saved flags (docs/CLAUDE-TABS.md §3, §4); they stay not started until the user
-// (or Deckhand itself, or a test script) shows the session.
-focus_session :: proc(id: u64, caller: Caller) {
+// (or Deckhand itself, or a test script) shows the session. Returns false when focus did not move
+// (symmetric Atlas gating: non-user callers neither pull the user into Atlas nor steal the user away).
+focus_session :: proc(id: u64, caller: Caller) -> bool {
 	prev := state.current_session
-	// When the user is viewing Atlas, a non-user caller (.Control, .Mod, .Panel, .App)
-	// must not steal focus away from Atlas: keep Atlas on screen, remember the target as
-	// last_non_home_session, update shown_at, and start its restored tabs in the background.
-	if state.home != 0 && prev == state.home && id != state.home && caller.kind != .UI && caller.kind != .Internal && caller.kind != .Script {
+	// Entering Atlas: require home_caller_allowed(allow_control_open = true). Refuses .Mod,
+	// .Panel, .App, .Tab_Host, and home_bound(caller) so neither a mod nor Atlas's own background
+	// file/app opens hijack current_session away from the user's active project.
+	if state.home != 0 && id == state.home && prev != state.home {
+		if !home_caller_allowed(caller, allow_control_open = true) do return false
+	}
+	// Leaving Atlas: when the user is viewing Atlas, non-user callers leave Atlas on screen,
+	// remember the target as last_non_home_session, update shown_at, and start its restored tabs
+	// quietly in the background.
+	if state.home != 0 && prev == state.home && id != state.home && !caller_is_user(caller) {
 		if id != 0 do state.last_non_home_session = id
 		if s := find_session(id); s != nil {
 			s.shown_at = time.now()._nsec
-			start_restored_tabs(s, claude = false)
+			start_restored_tabs(s, claude = false, allow_home_pi = false)
 		}
-		return
+		return false
 	}
 	if state.home != 0 && id == state.home && prev != state.home {
 		state.last_non_home_session = prev
@@ -3327,7 +3347,7 @@ focus_session :: proc(id: u64, caller: Caller) {
 	}
 	notify_seen(id) // its bell entries are read (notify.odin)
 	status_seen(find_session(id)) // its tab on screen is seen (agent_status.odin)
-	if s := find_session(id); s != nil do start_restored_tabs(s, claude = caller.kind != .Control && caller.kind != .Panel && caller.kind != .App, allow_home_pi = home_caller_allowed(caller, allow_control_open = true))
+	if s := find_session(id); s != nil do start_restored_tabs(s, claude = caller_is_user(caller), allow_home_pi = home_caller_allowed(caller, allow_control_open = true))
 	if s := find_session(id); s != nil do for tab in s.tabs do if session_tab_shown(s, tab.id) {
 		if t := term_of(tab.id); t != nil do t.changed = true // drawn again (every pane's)
 	}
@@ -3338,6 +3358,7 @@ focus_session :: proc(id: u64, caller: Caller) {
 			ts         = time.now(),
 		})
 	}
+	return true
 }
 
 // Lazy restore: starts the tabs of a restored session that have not started
@@ -3348,6 +3369,7 @@ focus_session :: proc(id: u64, caller: Caller) {
 @(private = "file")
 start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := false) {
 	if s.missing || s.machine != 0 do return // gone, or another machine's: nothing of it runs here (machine_mirror.odin)
+	if s.home && !allow_home_pi do return // non-user caller never starts ANY restored tab in Atlas
 	for &tab in s.tabs {
 		if tab.status != .Not_Started do continue
 		if tab_held_away(&tab) != 0 do continue // it runs on in the session holder (holder_client.odin)

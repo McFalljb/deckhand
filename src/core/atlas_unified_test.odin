@@ -717,3 +717,240 @@ atlas_unified_last_non_home_deck_and_persist :: proc(t: ^testing.T) {
 	cur_s := cur()
 	testing.expect(t, cur_s != nil && cur_s.pi_session_id == sa_pi_id, "leaving Atlas after restart returns to A")
 }
+
+// 11. Table-driven security matrix: every untrusted caller (.Mod, outside .Panel, home_bound .Control)
+// across every session/tab/pane command targeting Atlas (both while user is in project B and while
+// cur == Atlas with session/pane == 0), plus Next_Needing_You filtering and Set_Unread refusal.
+@(test)
+atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := au_setup(t, with_tab_host = true)
+	defer au_teardown(&e)
+
+	proj_dir := fmt.aprintf("%s/proj-b", e.dir)
+	defer delete(proj_dir)
+	os.make_directory_all(proj_dir)
+	pid := run_command(Add_Project{cwd = proj_dir}, AU_UI).created_id
+	proj_sess := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	ps := find_session(proj_sess)
+	if !testing.expect(t, ps != nil) do return
+	proj_tab := ps.tabs[0].id
+
+	// Sample files inside Atlas's folder and project B's folder
+	atlas_dir := fmt.aprintf("%s/main", e.dir)
+	defer delete(atlas_dir)
+	os.make_directory_all(atlas_dir)
+	txt_file := fmt.aprintf("%s/sample.txt", atlas_dir)
+	defer delete(txt_file)
+	md_file := fmt.aprintf("%s/notes.md", atlas_dir)
+	defer delete(md_file)
+	_ = os.write_entire_file(txt_file, transmute([]u8)string("hello\n"))
+	_ = os.write_entire_file(md_file, transmute([]u8)string("# notes\n"))
+	testing.expect(t, run_command(Set_Home_Dir{path = atlas_dir}, AU_UI).ok)
+
+	// Restore Atlas in .Not_Started state with an extra restored .Not_Started shell tab too,
+	// so we verify non-user callers NEVER start ANY restored tab in Atlas.
+	r_res := run_command(Restore_Session{
+		pi_session_id = "atlas-matrix-1",
+		home          = true,
+		tabs          = {{kind = .Shell, title = "restored-sh"}},
+	}, {kind = .Internal})
+	testing.expectf(t, r_res.ok, "restore home: %s", r_res.error)
+	hs := home_session()
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 8) do return
+	ht_id := hs.tabs[0].id
+	restored_sh_id := hs.tabs[7].id
+	hp0 := hs.panes[0].id
+	testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
+	testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+	testing.expect_value(t, state.current_session, proj_sess)
+
+	mod_all := Caller{kind = .Mod, mod_id = "matrix-mod", mod_caps = {.Focus, .Run_Process, .Network, .File_Write}}
+	outside_panel := Caller{kind = .Panel, tab_id = proj_tab}
+	unbound_ctl := Caller{kind = .Control}
+	home_ctl := Caller{kind = .Control, tab_id = ht_id}
+
+	// (A) User is in project B: .Mod, outside .Panel, and unbound .Control MUST be refused on EVERY
+	// Atlas-targeting command; current_session stays on project B and NO Atlas tab starts.
+	explicit_cmds := []Command{
+		Focus_Session{session = hs.id},
+		Focus_Tab{tab_id = ht_id},
+		New_Shell_Tab{session = hs.id},
+		New_Claude_Tab{session = hs.id, harness = .Claude},
+		Open_File{path = txt_file, session = hs.id},
+		Markdown_Open{path = md_file, session = hs.id},
+		Show_File{path = txt_file, session = hs.id},
+		Browser_Open{session = hs.id, url = "https://example.com"},
+		Changes_Open{session = hs.id},
+		New_App_Tab{session = hs.id, argv = {"/bin/echo", "hi"}},
+		Split_Pane{pane = hp0, direction = .Right},
+		Focus_Pane{pane = hp0},
+		Move_Tab{tab_id = restored_sh_id, pane = hp0, index = 7},
+		Equalize_Panes{session = hs.id},
+		Zoom_Pane{pane = hp0},
+	}
+	for caller_case in ([]struct{ name: string, caller: Caller }{
+		{"mod", mod_all},
+		{"outside_panel", outside_panel},
+		{"unbound_ctl", unbound_ctl},
+	}) {
+		for cmd in explicit_cmds {
+			r := run_command(cmd, caller_case.caller)
+			testing.expectf(t, !r.ok, "%s must be refused for %s on Atlas (got ok)", caller_case.name, command_type(cmd))
+			testing.expect_value(t, state.current_session, proj_sess)
+			testing.expect(t, !state.home_open)
+			testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
+			testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+		}
+	}
+
+	// (B) Atlas's own home_bound .Control while user is in project B:
+	// - Focus / shell / claude / pane commands on Atlas are REFUSED and never steal focus or start Atlas.
+	home_ctl_refused := []Command{
+		Focus_Session{session = hs.id},
+		Focus_Tab{tab_id = ht_id},
+		New_Shell_Tab{session = hs.id},
+		New_Claude_Tab{session = hs.id, harness = .Claude},
+		Split_Pane{pane = hp0, direction = .Right},
+		Focus_Pane{pane = hp0},
+		Move_Tab{tab_id = restored_sh_id, pane = hp0, index = 7},
+		Equalize_Panes{session = hs.id},
+		Zoom_Pane{pane = hp0},
+	}
+	for cmd in home_ctl_refused {
+		r := run_command(cmd, home_ctl)
+		testing.expectf(t, !r.ok, "home_bound ctl must be refused for %s on Atlas", command_type(cmd))
+		testing.expect_value(t, state.current_session, proj_sess)
+		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+	}
+
+	// - Content opens (Show_File, Open_File, Markdown_Open, Browser_Open, New_App_Tab) with no session
+	//   open quietly INSIDE Atlas WITHOUT hijacking current_session away from project B!
+	quiet_cmds := []Command{
+		Show_File{path = txt_file},
+		Open_File{path = txt_file},
+		Markdown_Open{path = md_file},
+		Browser_Open{url = "https://example.com"},
+		New_App_Tab{argv = {"/bin/echo", "hi"}},
+	}
+	for cmd in quiet_cmds {
+		r := run_command(cmd, home_ctl)
+		testing.expectf(t, r.ok && r.created_id != 0, "home_bound ctl quiet %s: %s", command_type(cmd), r.error)
+		tab_s, _, _ := find_tab(r.created_id)
+		testing.expectf(t, tab_s != nil && tab_s.id == hs.id, "home_bound ctl %s opened in Atlas", command_type(cmd))
+		testing.expect_value(t, state.current_session, proj_sess)
+		testing.expect(t, !state.home_open)
+		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+	}
+
+	// (C) User switches into Atlas (cur() == Atlas): .Mod, outside .Panel, and unbound .Control
+	// calling session=0 / pane=0 / Show_No_Session MUST be refused and leave Atlas on screen!
+	testing.expect(t, run_command(Set_Home{open = true}, AU_UI).ok)
+	testing.expect_value(t, state.current_session, hs.id)
+	implicit_cmds := []Command{
+		Show_No_Session{},
+		Open_File{path = txt_file},
+		Markdown_Open{path = md_file},
+		Changes_Open{},
+		New_App_Tab{argv = {"/bin/echo", "hi"}},
+		Split_Pane{pane = 0, direction = .Right},
+		Focus_Pane{direction = "next"},
+		Equalize_Panes{session = 0},
+		Zoom_Pane{pane = 0},
+	}
+	for caller_case in ([]struct{ name: string, caller: Caller }{
+		{"mod", mod_all},
+		{"outside_panel", outside_panel},
+		{"unbound_ctl", unbound_ctl},
+	}) {
+		for cmd in implicit_cmds {
+			r := run_command(cmd, caller_case.caller)
+			testing.expectf(t, !r.ok, "%s implicit %s with cur=Atlas must be refused", caller_case.name, command_type(cmd))
+			testing.expect_value(t, state.current_session, hs.id)
+			testing.expect(t, state.home_open)
+		}
+	}
+	// home_bound .Control also cannot hide Atlas via Show_No_Session
+	testing.expect(t, !run_command(Show_No_Session{}, home_ctl).ok, "home_bound ctl cannot Show_No_Session on Atlas")
+	testing.expect_value(t, state.current_session, hs.id)
+
+	// (D) Next_Needing_You for .Mod skips Atlas's dynamic waiting tab BEFORE choosing,
+	// and cleanly jumps to the next eligible project session instead of returning HOME_CALLER_REFUSED.
+	proj_sess2 := run_command(New_Chat{project_id = pid}, AU_UI).created_id
+	testing.expect(t, run_command(Focus_Session{session = proj_sess}, AU_UI).ok)
+	hs = home_session()
+	_, sh_tab, _ := find_tab(restored_sh_id)
+	if !testing.expect(t, sh_tab != nil) do return
+	sh_tab.waiting = true
+	sh_tab.prog.state = .Blocked
+	sh_tab.prog.kind = .Permission
+	sh_tab.status_since = time.Time{_nsec = 100} // earlier than proj_sess2 so Atlas sorts FIRST in needing_you!
+	ps2 := find_session(proj_sess2)
+	ps2.tabs[0].waiting = true
+	ps2.tabs[0].prog.state = .Blocked
+	ps2.tabs[0].prog.kind = .Permission
+	ps2.tabs[0].status_since = time.Time{_nsec = 200}
+
+	r_mod_nny := run_command(Next_Needing_You{}, mod_all)
+	testing.expectf(t, r_mod_nny.ok, "Mod Next_Needing_You skips Atlas cleanly: %s", r_mod_nny.error)
+	testing.expect_value(t, state.current_session, proj_sess2)
+
+	// (E) Set_Unread on Atlas's pi_session_id or main Chat tab returns HOME_NOT_A_SESSION,
+	// while Set_Unread on a dynamic terminal tab in Atlas still succeeds.
+	testing.expect_value(t, run_command(Set_Unread{pi_session_id = hs.pi_session_id, unread = true}, AU_UI).error, HOME_NOT_A_SESSION)
+	testing.expect_value(t, run_command(Set_Unread{tab_id = ht_id, unread = true}, AU_UI).error, HOME_NOT_A_SESSION)
+	r_dyn_unread := run_command(Set_Unread{tab_id = restored_sh_id, unread = true}, AU_UI)
+	testing.expectf(t, r_dyn_unread.ok, "Set_Unread on dynamic Atlas shell tab: %s", r_dyn_unread.error)
+	testing.expect(t, sh_tab.unseen)
+}
+
+// 12. Source-scan guard: audited session/tab/pane resolver files route through caller_target_*
+// rather than bypassing Atlas caller gating with unguarded find_session/find_tab/pane_find calls.
+@(test)
+atlas_unified_source_scan_no_unguarded_resolvers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	read_src :: proc(t: ^testing.T, wd, rel: string) -> string {
+		path := fmt.tprintf("%s/%s", wd, rel)
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		testing.expectf(t, err == nil, "read %s", path)
+		return string(data)
+	}
+	section :: proc(src, start_marker, end_marker: string) -> string {
+		i := strings.index(src, start_marker)
+		if i < 0 do return ""
+		rest := src[i:]
+		if end_marker != "" {
+			if j := strings.index(rest, end_marker); j >= 0 do return rest[:j]
+		}
+		return rest
+	}
+	// show_file.odin, changes.odin, app_tab_core.odin must not call raw find_session( anywhere
+	for rel in ([]string{"src/core/show_file.odin", "src/core/changes.odin", "src/core/app_tab_core.odin"}) {
+		src := read_src(t, wd, rel)
+		testing.expectf(t, !strings.contains(src, "find_session("), "%s must use caller_target_session instead of raw find_session(", rel)
+	}
+	// panes_commands.odin's panes_apply must not call raw find_session(, find_tab(, or pane_find(
+	panes_src := read_src(t, wd, "src/core/panes_commands.odin")
+	panes_apply_src := section(panes_src, "panes_apply :: proc", "// The open session holding pane")
+	testing.expect(t, panes_apply_src != "", "located panes_apply")
+	for bad in ([]string{"find_session(", "find_tab(", "pane_find("}) {
+		testing.expectf(t, !strings.contains(panes_apply_src, bad), "panes_apply must not call raw %s", bad)
+	}
+	// tabhost_route.odin's resolvers & tab_host_apply must not bypass caller_target_*
+	thr_src := read_src(t, wd, "src/core/tabhost_route.odin")
+	for check in ([]struct{ name, start, end: string }{
+		{"tab_host_apply", "tab_host_apply :: proc", "browser_open_tab :: proc"},
+		{"browser_open_session", "browser_open_session :: proc", "browser_file_check :: proc"},
+		{"app_target", "app_target :: proc", "app_new_resolve :: proc"},
+		{"file_open_target", "file_open_target :: proc", "no_session_for_file :: proc"},
+	}) {
+		body := section(thr_src, check.start, check.end)
+		testing.expectf(t, body != "", "located %s", check.name)
+		for bad in ([]string{"find_session(c.", "find_session(session)", "find_tab(c.", "find_tab(tab_id)"}) {
+			testing.expectf(t, !strings.contains(body, bad), "tabhost_route %s must not call raw %s", check.name, bad)
+		}
+	}
+}

@@ -185,8 +185,7 @@ search_wide :: proc(cs: ^core.Open_Session, bar_w: f32) -> bool {
 	fixed := top_bar_fixed_w() + remote_marker_w(cs)
 	used := fixed
 	if cs != nil && len(cs.panes) <= 1 { // split: the tabs are in the panes' strips
-		_, _, _, tabs_w := tab_strip_metrics(cs, max(f32(0), bar_w - fixed))
-		used += tabs_w
+		used += tab_strip_plan(cs, nil, max(f32(0), bar_w - fixed)).content_w
 	}
 	return bar_w - used >= px(SEARCH_W + SEARCH_MIN_ROOM)
 }

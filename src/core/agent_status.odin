@@ -514,7 +514,7 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 			s, tab, _ := find_tab(c.tab_id)
 			if tab == nil do return fail("no such tab"), false
 			if !tab_is_terminal(tab^) do return fail("not a terminal tab"), false
-			if is_home_main_tab(s, tab^) do return {ok = true}, false // Atlas's main Chat tab uses state.agent.unread
+			if is_home_main_tab(s, tab^) do return fail(HOME_NOT_A_SESSION), false // Atlas's main Chat tab uses state.agent.unread
 			if tab.unseen == c.unread do return {ok = true}, false
 			tab.unseen = c.unread
 			return {ok = true}, true
@@ -522,12 +522,12 @@ status_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		if c.pi_session_id == "" do return fail("give tab_id or pi_session_id"), false
 		for &s in state.open_sessions {
 			if s.pi_session_id != c.pi_session_id do continue
+			if s.home do return fail(HOME_NOT_A_SESSION), false
 			changed := false
 			// the tab it marks: the active one if it is a terminal, else the pi tab
 			mark := s.tabs[0].id
 			for t in s.tabs do if t.id == s.active_tab && tab_is_terminal(t) do mark = t.id
 			for &t in s.tabs {
-				if is_home_main_tab(&s, t) do continue
 				want := c.unread ? (t.id == mark || t.unseen) : false
 				if t.unseen != want {
 					t.unseen = want

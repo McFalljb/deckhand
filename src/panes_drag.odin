@@ -54,13 +54,12 @@ Drop_Tab :: struct {
 }
 
 Drop_Pane :: struct {
-	id:            u64,
-	zone:          [4]f32, // the body the edge and centre zones divide (the pane less its strip)
-	strip:         [4]f32, // its tab strip ({}: none)
-	tabs:          []Drop_Tab, // its visible tabs in strip order
-	pinned_count:  int, // leading visible pinned tabs in this strip (dynamic tabs never drop before them)
-	hidden_before: int, // tabs scrolled off the left edge of tabs_scroll before tabs[0]
-	room:          [core.Pane_Dir]bool, // it can be split that way (min sizes)
+	id:           u64,
+	zone:         [4]f32, // the body the edge and centre zones divide (the pane less its strip)
+	strip:        [4]f32, // its tab strip ({}: none)
+	tabs:         []Drop_Tab, // all its tabs in strip order (full Clay rects, including scrolled ones)
+	pinned_count: int, // leading pinned tabs in this strip (dynamic tabs never drop before them)
+	room:         [core.Pane_Dir]bool, // it can be split that way (min sizes)
 }
 
 Tab_Drop_Input :: struct {
@@ -149,11 +148,10 @@ strip_drop :: proc(input: Tab_Drop_Input, p: Drop_Pane, x: f32) -> Tab_Drop {
 		if min_gap == 0 && len(p.tabs) > 0 && p.tabs[0].id == input.main do min_gap = 1
 		d.gap = max(d.gap, min_gap)
 	}
-	d.index = d.gap + p.hidden_before
+	d.index = d.gap
 	if own >= 0 {
-		own_abs := own + p.hidden_before
-		if d.index > own_abs do d.index -= 1
-		d.noop = d.index == own_abs
+		if d.index > own do d.index -= 1
+		d.noop = d.index == own
 	}
 	return d
 }
@@ -233,6 +231,7 @@ Tab_Drag :: struct {
 	from:    [2]f32, // where the press was
 	at:      [2]f32, // the pointer now
 	active:  bool, // it moved past TAB_DRAG_START: a drag (until then a click)
+	dirty:   bool, // strip scrolled mid-drag: recompute drop & preview after next ui_layout
 	drop:    Tab_Drop, // where it would land now
 	preview: [4]f32, // what its indicator covers (tab_drop_preview)
 }
@@ -267,6 +266,23 @@ tab_drag_move :: proc(x, y: f32) {
 	}
 	input := tab_drop_input(s, tab_drag.tab)
 	tab_drag.drop = tab_drop_at(input, x, y)
+	tab_drag.preview = tab_drop_preview(input, tab_drag.drop)
+	cursor := tab_drag.drop.kind == .None || tab_drag.drop.refused != "" ? sapp.Mouse_Cursor.NOT_ALLOWED : .DEFAULT
+	tab_drag_cursor(cursor)
+	app.redraw = true
+}
+
+// Recomputes drop and preview against fresh Clay boxes after a mid-drag strip scroll.
+tab_drag_refresh :: proc() {
+	tab_drag.dirty = false
+	if !tab_dragging() do return
+	s := core.cur()
+	if s == nil || s.id != tab_drag.session || core.pane_of_tab(s, tab_drag.tab) == nil {
+		tab_drag_cancel()
+		return
+	}
+	input := tab_drop_input(s, tab_drag.tab)
+	tab_drag.drop = tab_drop_at(input, tab_drag.at.x, tab_drag.at.y)
 	tab_drag.preview = tab_drop_preview(input, tab_drag.drop)
 	cursor := tab_drag.drop.kind == .None || tab_drag.drop.refused != "" ? sapp.Mouse_Cursor.NOT_ALLOWED : .DEFAULT
 	tab_drag_cursor(cursor)
@@ -367,29 +383,23 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 	for &p, k in s.panes {
 		dp := Drop_Pane{id = p.id, zone = p.frame.z > 0 ? p.frame : p.rect}
 		tabs := make([dynamic]Drop_Tab, context.temp_allocator)
-		scroll_box := !split ? box(clay.ID("tabs_scroll")) : [4]f32{}
 		for t, i in s.tabs do if t.pane == p.id {
 			if r := box(clay.ID("tab", u32(i))); r.z > 0 {
-				if scroll_box.z > 0 {
-					if r.x + r.z <= scroll_box.x {
-						dp.hidden_before += 1
-						continue
-					}
-					if r.x >= scroll_box.x + scroll_box.z do continue
-					x0 := max(r.x, scroll_box.x)
-					x1 := min(r.x + r.z, scroll_box.x + scroll_box.z)
-					if x1 <= x0 do continue
-					r = {x0, r.y, x1 - x0, r.w}
-				}
 				append(&tabs, Drop_Tab{id = t.id, rect = r})
 				if tab_is_pinned(s, t, i) do dp.pinned_count += 1
 			}
 		}
 		dp.tabs = tabs[:]
+		scroll_box := box(split ? pid(&p, "pane_tabs_scroll") : clay.ID("tabs_scroll"))
+		sc, has_sc := strip_scroll[strip_scroll_key(s, split ? &p : nil)]
+		overflowing := has_sc && sc.max_x > 0.5
 		if split {
-			dp.strip = box(pid(&p, "pane_strip"))
-			if dp.strip.w > 0 && dp.zone.w > 0 {
-				top := dp.strip.y + dp.strip.w
+			full_strip := box(pid(&p, "pane_strip"))
+			// When overflowing, clamp the strip drop zone to pane_tabs_scroll so drops/markers
+			// stay strictly inside the visible scrolled tabs (never under + or the zoom badge).
+			dp.strip = (overflowing && scroll_box.z > 0) ? scroll_box : full_strip
+			if full_strip.w > 0 && dp.zone.w > 0 {
+				top := full_strip.y + full_strip.w
 				dp.zone = {dp.zone.x, top, dp.zone.z, dp.zone.y + dp.zone.w - top}
 			}
 		} else if len(tabs) > 0 {
@@ -401,8 +411,7 @@ tab_drop_input :: proc(s: ^core.Open_Session, tab_id: u64) -> Tab_Drop_Input {
 			right := last.x + last.z + px(TAB_MIN_W)
 			if scroll_box.z > 0 {
 				left = max(left, scroll_box.x)
-				overflowing := tabs_scroll.content_w > scroll_box.z + 0.5
-				max_right := overflowing ? (scroll_box.x + scroll_box.z) : (scroll_box.x + max(scroll_box.z, tabs_scroll.room_w))
+				max_right := overflowing ? (scroll_box.x + scroll_box.z) : (scroll_box.x + max(scroll_box.z, has_sc ? sc.last_room : scroll_box.z))
 				right = min(right, max_right)
 			}
 			if right > left {

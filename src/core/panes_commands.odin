@@ -12,13 +12,13 @@ import "core:slice"
 panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Split_Pane:
-		s, p := pane_find(c.pane)
-		if p == nil do return fail("no such pane"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		s, p, perr := caller_target_pane(caller, c.pane)
+		if p == nil do return fail(perr), false
 		moving: ^Tab
 		leaving: u64 // the pane the moving tab empties (it closes): the split adds no pane then
 		if c.tab_id != 0 {
-			ts, tab, _ := find_tab(c.tab_id)
+			ts, tab, _, terr := caller_target_tab(caller, c.tab_id)
+			if terr == HOME_CALLER_REFUSED do return fail(terr), false
 			if tab == nil || ts.id != s.id do return fail("no such tab in this pane's session"), false
 			if pane_tab_count(s, tab.pane) <= 1 {
 				if tab.pane == p.id do return fail("a pane's only tab cannot move to a new pane"), false
@@ -47,9 +47,9 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		if !c.no_focus do focus_session(s.id, caller)
 		return {ok = true, created_id = np}, true
 	case Close_Pane:
-		s, p := pane_find(c.pane)
-		if p == nil || c.pane == 0 do return fail("no such pane"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		if c.pane == 0 do return fail("no such pane"), false
+		s, p, perr := caller_target_pane(caller, c.pane)
+		if p == nil do return fail(perr), false
 		if len(s.panes) <= 1 do return fail("a session's last pane cannot close"), false
 		pane_close(s, p.id)
 		return {ok = true}, true
@@ -57,15 +57,18 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		target: u64
 		s: ^Open_Session
 		if c.direction == "" {
+			if c.pane == 0 do return fail("no such pane"), false
 			p: ^Pane
-			s, p = pane_find(c.pane)
-			if p == nil || c.pane == 0 do return fail("no such pane"), false
+			perr: string
+			s, p, perr = caller_target_pane(caller, c.pane)
+			if p == nil do return fail(perr), false
 			target = p.id
 		} else {
 			if c.pane != 0 do return fail("pane or direction, not both"), false
 			fp: ^Pane
-			s, fp = pane_find(0)
-			if fp == nil do return fail("no session on screen"), false
+			perr: string
+			s, fp, perr = caller_target_pane(caller, 0)
+			if fp == nil do return fail(perr == HOME_CALLER_REFUSED ? perr : "no session on screen"), false
 			switch c.direction {
 			case "next", "prev":
 				order := pane_leaf_order(s)
@@ -79,39 +82,31 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			}
 			if target == 0 || target == fp.id do return fail("no pane that way"), false
 		}
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
 		pane_focus(s, target)
 		focus_session(s.id, caller)
 		return {ok = true}, true
 	case Move_Tab:
-		s, tab, _ := find_tab(c.tab_id)
-		if tab == nil do return fail("no such tab"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		s, tab, _, terr := caller_target_tab(caller, c.tab_id)
+		if tab == nil do return fail(terr), false
 		if session_pane(s, c.pane) == nil do return fail("not a pane of the tab's session"), false
 		was_focused := session_focused_id(s) == c.tab_id
 		pane_move_tab(s, c.tab_id, c.pane, c.index)
 		if was_focused do pane_focus(s, c.pane) // the keyboard follows the tab it was on
 		return {ok = true}, true
 	case Set_Split:
-		for &s in state.open_sessions {
-			for n in s.nodes do if !n.leaf && n.id == c.split {
-				if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
-				if c.ratio <= 0 || c.ratio >= 1 do return fail("ratio: between 0 and 1"), false
-				pane_set_ratio(&s, c.split, pane_ratio_kept(&s, c.split, c.ratio))
-				return {ok = true}, true
-			}
-		}
-		return fail("no such split"), false
+		s, serr := caller_target_split(caller, c.split)
+		if s == nil do return fail(serr), false
+		if c.ratio <= 0 || c.ratio >= 1 do return fail("ratio: between 0 and 1"), false
+		pane_set_ratio(s, c.split, pane_ratio_kept(s, c.split, c.ratio))
+		return {ok = true}, true
 	case Equalize_Panes:
-		s := c.session != 0 ? find_session(c.session) : cur()
-		if s == nil do return fail("no such session"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		s, serr := caller_target_session(caller, c.session)
+		if s == nil do return fail(serr), false
 		panes_equalize(s)
 		return {ok = true}, true
 	case Zoom_Pane:
-		s, p := pane_find(c.pane)
-		if p == nil do return fail("no such pane"), false
-		if s.home && !home_caller_allowed(caller) do return fail(HOME_CALLER_REFUSED), false
+		s, p, perr := caller_target_pane(caller, c.pane)
+		if p == nil do return fail(perr), false
 		zoomed := session_zoomed(s)
 		want := c.zoom.? or_else (zoomed != p.id) // unset: toggle this pane's zoom
 		if !want {

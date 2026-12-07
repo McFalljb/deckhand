@@ -39,7 +39,8 @@ auu_setup :: proc(t: ^testing.T, tag: string) -> (dir: string, proj_dir: string,
 	}
 	menu_close()
 	toast_clear()
-	tabs_scroll = {}
+	strip_scroll_reset()
+	centre_reset()
 	atlas_page.has_pending_tab = false
 	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {}}
@@ -87,6 +88,8 @@ auu_teardown :: proc(dir: string) {
 	atlas_page.tab = .Chat
 	atlas_page.overview = {}
 	core.home_root = ""
+	strip_scroll_reset()
+	centre_reset()
 	if dir != "" do os.remove_all(dir)
 }
 
@@ -424,32 +427,42 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 	}
 	testing.expect_value(t, hs.active_tab, last_tab_id)
 
-	// At 1280px and 1000px:
-	// 1) With Chat focused (scrolled left), all 7 pinned tabs render readable non-empty text (never blank 28px boxes).
+	// At 1280px and 1000px with 8 dynamic tabs:
+	// 1) With Chat focused (scrolled left), the 6 Atlas_View_Tabs collapse to icon-only with full
+	//    hover tooltips + shortcuts while Chat keeps its label, and every pinned tab renders non-empty
+	//    content (icon or text).
 	// 2) With the 8th dynamic tab (index 14) focused, tabs_scroll auto-scrolls to keep it visible,
-	//    panes_drag strip drop rect stays clamped inside tabs_scroll's right edge, and mouse wheel scrolls tabs_scroll.x.
+	//    panes_drag strip drop rect stays clamped inside tabs_scroll's right edge, and mouse wheel
+	//    scrolls strip_scroll[pane_key].x smoothly.
 	for win_w in ([]f32{1280, 1000}) {
 		testing.expect(t, core.run_command(core.Focus_Tab{tab_id = hs.tabs[0].id}, {kind = .UI}).ok)
 		cmds_left := ui_layout(win_w, 900)
-		// Every pinned tab (0..6) must have a non-empty text command inside its box
-		for i in u32(0) ..< 7 {
-			tb := clay.GetElementData(clay.ID("tab", i))
-			if !testing.expectf(t, tb.found, "pinned tab %d found at %.0f", i, win_w) do continue
-			has_txt := false
+		// Chat (index 0) keeps its "Chat" label while the 6 Atlas_View_Tabs (1..6) collapse to icon-only
+		// with compact width and full tooltip + shortcut on hover.
+		chat_tb := clay.GetElementData(clay.ID("tab", 0))
+		if testing.expectf(t, chat_tb.found, "Chat tab found at %.0f", win_w) {
+			has_chat_txt := false
 			for ci in 0 ..< cmds_left.length {
 				c := &cmds_left.internalArray[ci]
-				if c.commandType != .Text do continue
-				tx := c.renderData.text
-				if tx.stringContents.length == 0 do continue
+				if c.commandType != .Text || c.renderData.text.stringContents.length == 0 do continue
 				cx := c.boundingBox.x + c.boundingBox.width / 2
 				cy := c.boundingBox.y + c.boundingBox.height / 2
-				if cx >= tb.boundingBox.x - 1 && cx <= tb.boundingBox.x + tb.boundingBox.width + 1 &&
-					cy >= tb.boundingBox.y - 1 && cy <= tb.boundingBox.y + tb.boundingBox.height + 1 {
-					has_txt = true
+				if cx >= chat_tb.boundingBox.x - 1 && cx <= chat_tb.boundingBox.x + chat_tb.boundingBox.width + 1 &&
+					cy >= chat_tb.boundingBox.y - 1 && cy <= chat_tb.boundingBox.y + chat_tb.boundingBox.height + 1 {
+					has_chat_txt = true
 					break
 				}
 			}
-			testing.expectf(t, has_txt, "pinned tab %d renders readable text at %.0f (w=%.1f)", i, win_w, tb.boundingBox.width)
+			testing.expectf(t, has_chat_txt, "Chat tab keeps its text label at %.0f (w=%.1f)", win_w, chat_tb.boundingBox.width)
+		}
+		for i in u32(1) ..< 7 {
+			tb := clay.GetElementData(clay.ID("tab", i))
+			if !testing.expectf(t, tb.found, "pinned Atlas view tab %d found at %.0f", i, win_w) do continue
+			testing.expectf(t, tb.boundingBox.width > 0 && tb.boundingBox.width < 60, "pinned view tab %d collapses to compact icon-only width at %.0f (w=%.1f)", i, win_w, tb.boundingBox.width)
+			tip_label, tip_keys := hit_tip(Hit_Tab(hs.tabs[i].id))
+			av, _ := hs.tabs[i].kind.(core.Atlas_View_Tab)
+			testing.expect_value(t, tip_label, core.atlas_view_title(av.view))
+			testing.expect_value(t, tip_keys, fmt.tprintf("⌘%d", i + 1))
 		}
 
 		testing.expect(t, core.run_command(core.Focus_Tab{tab_id = last_tab_id}, {kind = .UI}).ok)
@@ -474,18 +487,159 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 				"panes_drag strip right (%.1f) <= tabs_scroll right (%.1f) at %.0f", st.x + st.z, scroll_right, win_w)
 		}
 
-		// Mouse wheel over tabs_scroll scrolls tabs_scroll.x smoothly
-		before_x := tabs_scroll.x
-		testing.expectf(t, before_x > 0, "tabs_scroll auto-scrolled to show active 8th dynamic tab at %.0f (x=%.1f)", win_w, before_x)
+		// Mouse wheel over tabs_scroll scrolls strip_scroll smoothly
+		skey := strip_scroll_key(hs, nil)
+		before_x := strip_scroll[skey].x
+		testing.expectf(t, before_x > 0, "strip_scroll auto-scrolled to show active 8th dynamic tab at %.0f (x=%.1f)", win_w, before_x)
 		wheel := sapp.Event{
 			type     = .MOUSE_SCROLL,
 			mouse_x  = sb.boundingBox.x + sb.boundingBox.width / 2,
 			mouse_y  = sb.boundingBox.y + sb.boundingBox.height / 2,
-			scroll_y = 2, // positive scroll_y scrolls back left (reduces tabs_scroll.x)
+			scroll_y = 2, // positive scroll_y scrolls back left (reduces scroll x)
 		}
 		testing.expectf(t, tabs_scroll_event(&wheel), "tabs_scroll_event consumes wheel over tabs_scroll at %.0f", win_w)
-		testing.expectf(t, tabs_scroll.x < before_x, "wheel scrolled tabs_scroll.x from %.1f to %.1f at %.0f", before_x, tabs_scroll.x, win_w)
+		testing.expectf(t, strip_scroll[skey].x < before_x, "wheel scrolled strip_scroll.x from %.1f to %.1f at %.0f", before_x, strip_scroll[skey].x, win_w)
 	}
+}
+
+@(test)
+atlas_unified_narrow_split_pane_icon_only_and_plus_visible :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	dir, _, _ := auu_setup(t, "narrowsplit")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	hs := core.home_session()
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+
+	// Open 4 dynamic tabs in pane 0, then split right with a 5th dynamic tab so pane 0 keeps
+	// all 7 pinned tabs + 4 dynamic tabs in a ~380px split pane (1280px with both sidebars open).
+	dyn_ids: [5]u64
+	for i in 0 ..< 5 {
+		f := fmt.tprintf("%s/atlas/split-%d.md", dir, i)
+		_ = os.write_entire_file(f, transmute([]u8)string("# split\n"))
+		or := core.run_command(core.Open_File{path = f, session = hs.id}, {kind = .UI})
+		testing.expect(t, or.ok, or.error)
+		dyn_ids[i] = or.created_id
+	}
+	sr := core.run_command(core.Split_Pane{direction = .Right, tab_id = dyn_ids[4]}, {kind = .UI})
+	testing.expectf(t, sr.ok, "split right: %s", sr.error)
+	p0 := &hs.panes[0]
+
+	// Focus last dynamic tab in pane 0 and lay out at 1280x820 with both sidebars open
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = dyn_ids[3]}, {kind = .UI}).ok)
+	cmds := ui_layout(1280, AUDIT_H)
+	ui_pane_rects(hs)
+	for b in audit(cmds, "atlas narrow split 1280", 1280) do testing.expectf(t, false, "%s", b)
+
+	// 1) All 6 Atlas_View_Tabs in pane 0 collapsed cleanly to icon-only with compact width
+	for i in u32(1) ..< 7 {
+		tb := clay.GetElementData(clay.ID("tab", i))
+		testing.expectf(t, tb.found && tb.boundingBox.width < 60, "split pane pinned view tab %d collapsed to icon-only (w=%.1f)", i, tb.boundingBox.width)
+	}
+
+	// 2) pane_new (+) stays completely inside pane_strip and is hittable/clickable
+	ps_box := clay.GetElementData(pid(p0, "pane_strip")).boundingBox
+	pn_data := clay.GetElementData(pid(p0, "pane_new"))
+	if testing.expect(t, pn_data.found, "pane_new laid out in narrow split pane") {
+		nb := pn_data.boundingBox
+		testing.expectf(t, nb.x >= ps_box.x - 0.5 && nb.x + nb.width <= ps_box.x + ps_box.width + 0.5,
+			"pane_new (%.1f..%.1f) stays inside pane_strip (%.1f..%.1f)", nb.x, nb.x + nb.width, ps_box.x, ps_box.x + ps_box.width)
+		app.pointer = {nb.x + nb.width / 2, nb.y + nb.height / 2}
+		clay.SetPointerState(app.pointer, false)
+		_ = ui_layout(1280, AUDIT_H)
+		testing.expect_value(t, ui_hit(), Hit(Hit_Pane_New(p0.id)))
+	}
+
+	// 3) pane_tabs_scroll auto-scrolled to show active dynamic tab and responds to wheel scroll
+	psb := clay.GetElementData(pid(p0, "pane_tabs_scroll"))
+	if testing.expect(t, psb.found && psb.boundingBox.width > 0, "pane_tabs_scroll laid out") {
+		before_x := strip_scroll[p0.id].x
+		testing.expectf(t, before_x > 0, "pane_tabs_scroll auto-scrolled to dynamic tab (x=%.1f)", before_x)
+		wheel := sapp.Event{
+			type     = .MOUSE_SCROLL,
+			mouse_x  = psb.boundingBox.x + psb.boundingBox.width / 2,
+			mouse_y  = psb.boundingBox.y + psb.boundingBox.height / 2,
+			scroll_y = 2,
+		}
+		testing.expect(t, tabs_scroll_event(&wheel), "wheel scrolls split pane_tabs_scroll")
+		testing.expectf(t, strip_scroll[p0.id].x < before_x, "pane_tabs_scroll scrolled from %.1f to %.1f", before_x, strip_scroll[p0.id].x)
+	}
+}
+
+@(test)
+atlas_unified_mid_drag_wheel_scroll_drop_index :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_win := core.window
+	defer core.window = old_win
+	defer tab_drag = {}
+	dir, _, _ := auu_setup(t, "middragscroll")
+	defer auu_teardown(dir)
+	if dir == "" do return
+
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	hs := core.home_session()
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+
+	// Open 8 dynamic tabs (indices 7..14) so the top bar overflows at 1000px.
+	dyn_ids: [8]u64
+	for i in 0 ..< 8 {
+		f := fmt.tprintf("%s/atlas/drag-%d.md", dir, i)
+		_ = os.write_entire_file(f, transmute([]u8)string("# drag\n"))
+		or := core.run_command(core.Open_File{path = f, session = hs.id}, {kind = .UI})
+		testing.expect(t, or.ok, or.error)
+		dyn_ids[i] = or.created_id
+	}
+
+	// Focus dyn_ids[0] (index 7) so it is visible on screen at the left side of dynamic tabs.
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = dyn_ids[0]}, {kind = .UI}).ok)
+	_ = ui_layout(1000, 900)
+	ui_pane_rects(hs)
+
+	// Start dragging dyn_ids[0] (index 7)
+	sb := clay.GetElementData(clay.ID("tabs_scroll")).boundingBox
+	t7 := clay.GetElementData(clay.ID("tab", 7)).boundingBox
+	start_x, start_y := t7.x + t7.width / 2, t7.y + t7.height / 2
+	tab_drag_arm(dyn_ids[0], start_x, start_y)
+	tab_drag_move(sb.x + sb.width - 20, sb.y + sb.height / 2)
+	testing.expect(t, tab_dragging(), "drag started")
+
+	// Wheel-scroll RIGHT repeatedly while dragging until dyn_ids[0] (tab 7) scrolls completely
+	// off the LEFT edge of tabs_scroll!
+	skey := strip_scroll_key(hs, nil)
+	for _ in 0 ..< 30 {
+		wheel := sapp.Event{
+			type     = .MOUSE_SCROLL,
+			mouse_x  = sb.x + sb.width / 2,
+			mouse_y  = sb.y + sb.height / 2,
+			scroll_y = -4, // scroll right (increases scroll x)
+		}
+		if !tabs_scroll_event(&wheel) do break
+		_ = ui_layout(1000, 900)
+		if clay.GetElementData(clay.ID("tab", 7)).boundingBox.x + clay.GetElementData(clay.ID("tab", 7)).boundingBox.width < sb.x do break
+	}
+	t7_after := clay.GetElementData(clay.ID("tab", 7)).boundingBox
+	testing.expectf(t, t7_after.x + t7_after.width < sb.x, "dragged tab 7 scrolled past left edge of tabs_scroll (tab_right=%.1f < scroll_left=%.1f, scroll_x=%.1f)", t7_after.x + t7_after.width, sb.x, strip_scroll[skey].x)
+
+	// Hover right half of tab 13 (dyn_ids[6], before last tab 14): gap should be 14, index = 13 (exact, zero off-by-one!)
+	t13 := clay.GetElementData(clay.ID("tab", 13)).boundingBox
+	drop_x := min(t13.x + t13.width * 0.75, sb.x + sb.width - 4)
+	drop_y := sb.y + sb.height / 2
+	tab_drag_move(drop_x, drop_y)
+	testing.expect_value(t, tab_drag.drop.kind, Tab_Drop_Kind.Strip)
+	testing.expect_value(t, tab_drag.drop.gap, 14)
+	testing.expect_value(t, tab_drag.drop.index, 13)
+
+	// Releasing drops dyn_ids[0] at exact index 13 (between dyn_ids[6] and dyn_ids[7])!
+	testing.expect(t, tab_drag_release(drop_x, drop_y), "drag release")
+	core.inbox_drain()
+	_, _, new_idx := core.find_tab(dyn_ids[0])
+	testing.expect_value(t, new_idx, 13)
 }
 
 @(test)

@@ -52,13 +52,16 @@ From left to right:
   [The Settings page](#the-settings-page).
 - **The right column** (⌥⌘B): open **Action items** and panels that the session's pi publishes,
   such as its todo list, background shells and subagents. Click a section's heading to fold it.
-- **Atlas** (⌘J): opens Atlas as a full multi-tab workspace session from the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (which shows an amber pending badge when mod/rule approvals wait or a pause is active), with seven pinned tabs in the main top tab bar (**Chat**, **Inbox**, **Memory**, **Instructions & Skills**, **Mods**, **Jobs**, and **History & Safety**) alongside dynamic tabs (files, shells, Claude/Codex/Antigravity/Copilot, browsers, apps) and split panes, paired with Deckhand's right sidebar bound to Atlas's own status & Model card, Subagents, Shells, Todos, and Usage.
+- **Atlas** (⌘J): opens Atlas as a full multi-tab workspace session from the blue **Atlas** button in the left sidebar directly under `Sessions | Files | Jobs` (which shows an amber pending badge when mod/rule approvals wait or a pause is active), with seven pinned tabs in the main top tab bar (**Chat**, **Inbox**, **Memory**, **Instructions & Skills**, **Mods**, **Jobs**, and **History & Safety**) alongside dynamic tabs (files, shells, Claude/Codex/Antigravity/Copilot, browsers, apps) and split panes, paired with Deckhand's right sidebar bound to Atlas's own status & Model card, Subagents, Shells, Todos, and Usage. In narrow windows or split panes, the six pinned management tabs collapse cleanly to icon-only pills (hover any tab to see its full name and shortcut, while **Chat** keeps its label longest).
 
 The top bar holds, from left to right: show/hide the left column (⌘B), New chat (⌘N), the
 search pill (⌘K), the session's tabs with **+** (new shell tab, ⌘T) and its **⌄** menu (new
 tab, chat or session), **±** (the session's [changed files](#the-changes-tab)), the
 [fleet pill](#what-needs-you-everywhere), the **bell**, the **gear** ([quick settings](#the-gear-quick-settings)), show/hide the right column
-(⌥⌘B) and Atlas (⌘J). Empty parts of the top bar move the window; a double-click there zooms
+(⌥⌘B) and Atlas (⌘J). When a tab strip overflows (in the top bar or inside a split pane, for both
+project sessions and Atlas), scroll horizontally with the trackpad or mouse wheel; subtle left/right
+edge borders show when more tabs lie off-screen, and switching tabs auto-scrolls the active tab into
+view while keeping **+** and the right-side controls visible. Empty parts of the top bar move the window; a double-click there zooms
 it. Hover any button to see its name and shortcut.
 
 To resize a column, drag its edge. To reset its width, double-click the edge.
@@ -1268,6 +1271,8 @@ again when you first look at it.
 
 **A tab belongs to one session.** A tab you open goes into the session on screen; one an agent
 opens goes into that agent's own session, never "whichever session you happen to be looking at".
+Opening files, pages, apps, or sessions in the background from Atlas or another agent never pulls
+you away from the session you are looking at (whether you are in a project session or in Atlas).
 A page's popups and links that open a new window open in a new browser tab of the same
 session. Tabs never move to another session, and whatever a tab sends to pi goes to its own
 session's pi.
@@ -3196,7 +3201,8 @@ What it cannot do:
   reloading pi, deleting files) shows the confirmation bar, and by default only you can click
   Confirm.
 - Change your own settings that limit it (its model, its name, notifications, confirmation
-  rules), leave or steal focus from Atlas, or act on its own session.
+  rules), leave or steal focus from Atlas, pull you out of your current project session when opening
+  files/pages/apps in Atlas's background, or focus/split/spawn shells in its own session.
 - See credentials: it never gets tokens, and Deckhand never shows sign-in files.
 - Know about changes by itself. Deckhand never pushes status updates to Atlas; you see them in
   the bell. Atlas only hears about a session when you asked it to watch it.

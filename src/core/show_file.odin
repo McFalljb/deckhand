@@ -38,25 +38,24 @@ Show_File :: struct {
 // The session a caller's show_file goes to, or why not.
 @(private = "file")
 show_session :: proc(caller: Caller, session: u64, path := "") -> (^Open_Session, string) {
-	s: ^Open_Session
 	switch caller.kind {
 	case .Panel:
 		own := caller_session(caller)
 		if own == nil do return nil, "the calling tab has no session"
 		if session != 0 && session != own.id do return nil, "a pi or Claude tab shows files in its own session only"
-		s = own
+		if own.home && !home_target_allowed(caller) do return nil, HOME_CALLER_REFUSED
+		return own, ""
 	case .UI, .Script:
-		s = session != 0 ? find_session(session) : cur()
+		s, err := caller_target_session(caller, session, allow_own_home = true, no_session_err = "no session on screen")
 		if s == nil && session == 0 && caller.kind == .UI do return nil, no_session_for_file(path) // the user's over a hub link (else a Files session: show_file_apply)
-		if s == nil do return nil, session != 0 ? "no such session" : "no session on screen"
+		return s, err
 	case .Control, .Internal, .Mod:
-		if session != 0 do s = find_session(session)
-		else if caller.tab_id != 0 do s = caller_session(caller)
-		if s == nil do return nil, session != 0 ? "no such session" : "session is needed (which session's tab shows the file)"
+		if session == 0 && caller.tab_id == 0 do return nil, "session is needed (which session's tab shows the file)"
+		return caller_target_session(caller, session, allow_own_home = true)
 	case .App, .Tab_Host, .None:
 		return nil, "not allowed for this caller"
 	}
-	return s, ""
+	return nil, "not allowed for this caller"
 }
 
 // A refusal: error says what, data {code, hint} what to do instead (the CLI and the pi tool show both).

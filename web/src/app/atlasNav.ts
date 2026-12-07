@@ -8,7 +8,7 @@ let cancelPending: (() => void) | null = null;
 // once, and cleans up (with a bounded timeout so an interrupted open never leaks a listener).
 export async function openDesktopAtlasView(
   store: Pick<Store, "homeSession" | "tabs" | "subscribe">,
-  run: (cmd: object) => Promise<{ ok?: boolean }>,
+  run: (cmd: object) => Promise<{ ok?: boolean; created_id?: number }>,
   view: string,
   timeoutMs = 5000,
 ): Promise<boolean> {
@@ -21,7 +21,7 @@ export async function openDesktopAtlasView(
     return hid ? store.tabs(hid).find((t) => atlasViewOf(t) === view) : undefined;
   };
   const r = await run({ type: "set_home", open: true });
-  if (r && r.ok === false) return false;
+  if (r && r.ok === false && !r.created_id) return false;
   const now = findViewTab();
   if (now) {
     void run({ type: "focus_tab", tab_id: now.id });

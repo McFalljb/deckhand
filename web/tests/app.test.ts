@@ -385,3 +385,32 @@ test("openDesktopAtlasView: cold start waits for state stream homeSession + tabs
   s.applyDelta({ version: 3, sections: { sessions: { current_session: 42, home: 42 } } });
   assert.equal(sent.length, 2, "one-shot listener cleaned up after focus_tab");
 });
+
+test("openDesktopAtlasView: still focuses view tab when set_home returns ok=false with created_id (pi failed to start)", async () => {
+  const s = new Store();
+  s.applyFull({
+    version: 1,
+    state: {
+      sessions: { current_session: 42, home: 42 },
+      "tabs:42": [
+        { id: 99, kind: { pi_tab: {} }, title: "Chat", status: "exited", pinned: true },
+        { id: 103, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", status: "running", pinned: true },
+      ],
+    },
+  });
+  const sent: object[] = [];
+  const run = (cmd: object) => {
+    sent.push(cmd);
+    if ((cmd as { type?: string }).type === "set_home") {
+      return Promise.resolve({ ok: false, error: "could not start the agent's pi", created_id: 99 });
+    }
+    return Promise.resolve({ ok: true });
+  };
+
+  const focused = await openDesktopAtlasView(s, run, "skills_rules", 2000);
+  assert.equal(focused, true, "proceeds to focus_tab when Home session exists (created_id present)");
+  assert.deepEqual(sent, [
+    { type: "set_home", open: true },
+    { type: "focus_tab", tab_id: 103 },
+  ]);
+});

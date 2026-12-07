@@ -248,13 +248,70 @@ fs_base_dir :: proc() -> string {
 }
 
 // The open session a caller acts from: a tab-bound caller's own (a pi
-// tab's bridge, Home's control), else the one on screen.
+// tab's bridge, Home's control), else the one on screen (never Atlas for a
+// non-user caller outside Atlas).
 caller_session :: proc(caller: Caller) -> ^Open_Session {
 	if caller.tab_id != 0 {
 		s, _, _ := find_tab(caller.tab_id)
 		return s
 	}
-	return cur()
+	cs := cur()
+	if cs != nil && cs.home && !home_target_allowed(caller) do return nil
+	return cs
+}
+
+// Resolves a command's target session (`id`, or caller's session when `id == 0`), enforcing
+// Atlas's caller boundary in one place. By default only user callers (home_caller_allowed) may
+// target Atlas; with allow_own_home = true, callers bound to a tab inside Atlas
+// (home_target_allowed) may also target it (content tabs: show_file, open_file, browser_open,
+// new_app_tab, changes).
+caller_target_session :: proc(caller: Caller, id: u64, allow_own_home := false, no_session_err := "no such session") -> (^Open_Session, string) {
+	allowed := allow_own_home ? home_target_allowed(caller) : home_caller_allowed(caller)
+	s: ^Open_Session
+	if id != 0 {
+		s = find_session(id)
+		if s == nil do return nil, "no such session"
+	} else {
+		if caller.tab_id != 0 {
+			s, _, _ = find_tab(caller.tab_id)
+		} else {
+			s = cur()
+		}
+		if s == nil do return nil, no_session_err
+	}
+	if s.home && !allowed do return nil, HOME_CALLER_REFUSED
+	return s, ""
+}
+
+// Resolves a command's target tab, enforcing Atlas's caller boundary in one place.
+caller_target_tab :: proc(caller: Caller, tab_id: u64, allow_own_home := false) -> (^Open_Session, ^Tab, int, string) {
+	s, tab, idx := find_tab(tab_id)
+	if tab == nil do return nil, nil, -1, "no such tab"
+	allowed := allow_own_home ? home_target_allowed(caller) : home_caller_allowed(caller)
+	if s != nil && s.home && !allowed do return nil, nil, -1, HOME_CALLER_REFUSED
+	return s, tab, idx, ""
+}
+
+// Resolves a command's target pane (`pane_id`, or current session's focused pane when 0),
+// enforcing Atlas's caller boundary in one place.
+caller_target_pane :: proc(caller: Caller, pane_id: u64, allow_own_home := false) -> (^Open_Session, ^Pane, string) {
+	s, p := pane_find(pane_id)
+	if p == nil do return nil, nil, "no such pane"
+	allowed := allow_own_home ? home_target_allowed(caller) : home_caller_allowed(caller)
+	if s != nil && s.home && !allowed do return nil, nil, HOME_CALLER_REFUSED
+	return s, p, ""
+}
+
+// Resolves a split divider node by id, enforcing Atlas's caller boundary in one place.
+caller_target_split :: proc(caller: Caller, split_id: u64, allow_own_home := false) -> (^Open_Session, string) {
+	allowed := allow_own_home ? home_target_allowed(caller) : home_caller_allowed(caller)
+	for &s in state.open_sessions {
+		for n in s.nodes do if !n.leaf && n.id == split_id {
+			if s.home && !allowed do return nil, HOME_CALLER_REFUSED
+			return &s, ""
+		}
+	}
+	return nil, "no such split"
 }
 
 // The folder a caller's relative paths start from: a tab-bound caller's

@@ -106,8 +106,14 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 		return out
 	}
 	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "tabs_scroll", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "atlas_notes_line", "atlas_health_card", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box"}) do one(&out, name)
+	cs := core.cur_view()
 	scroll_box: Box
 	if sb := clay.GetElementData(clay.ID("tabs_scroll")); sb.found && sb.boundingBox.width > 0 do scroll_box = box_of(sb.boundingBox)
+	if cs != nil && len(cs.panes) > 1 {
+		for &p in cs.panes {
+			if sb := clay.GetElementData(pid(&p, "pane_tabs_scroll")); sb.found && sb.boundingBox.width > 0 do append(&out, box_of(sb.boundingBox))
+		}
+	}
 	for name in ([]string{"open", "proj", "sess", "chat", "tab", "ed_tool", "chip", "lefttab", "filestool", "settool", "frow", "fcreate", "fmore", "freset", "freveal", "navhead", "showmore", "panelhead", "jobrow", "jobmore", "jobstool", "jobbtn", "joblimit", "spi", "spfile"}) {
 		for i in u32(0) ..< 400 {
 			d := clay.GetElementData(clay.ID(name, i))
@@ -117,10 +123,18 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 			}
 			if d.boundingBox.width <= 0 do continue
 			b := box_of(d.boundingBox)
-			// Top-bar tabs clipped inside tabs_scroll only exist visually within tabs_scroll.
-			if name == "tab" && scroll_box.x1 > scroll_box.x0 && b.y0 >= scroll_box.y0 - 2 && b.y1 <= scroll_box.y1 + 2 {
-				b = meet(b, scroll_box)
-				if empty(b) do continue
+			// Tabs clipped inside tabs_scroll / pane_tabs_scroll only exist visually within their clip box.
+			if name == "tab" {
+				clip_box := scroll_box
+				if cs != nil && len(cs.panes) > 1 && int(i) < len(cs.tabs) {
+					if p := core.session_pane(cs, cs.tabs[i].pane); p != nil {
+						if psb := clay.GetElementData(pid(p, "pane_tabs_scroll")); psb.found && psb.boundingBox.width > 0 do clip_box = box_of(psb.boundingBox)
+					}
+				}
+				if clip_box.x1 > clip_box.x0 && b.y0 >= clip_box.y0 - 2 && b.y1 <= clip_box.y1 + 2 {
+					b = meet(b, clip_box)
+					if empty(b) do continue
+				}
 			}
 			append(&out, b)
 		}

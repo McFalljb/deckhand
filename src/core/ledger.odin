@@ -1868,6 +1868,8 @@ ledger_record_undoable_removal_internal :: proc(
 		}
 	} else if posix.S_ISLNK(lst.st_mode) || !posix.S_ISREG(lst.st_mode) {
 		unlink_err = "refused non-regular file"
+	} else if lst.st_dev != st.st_dev || lst.st_ino != st.st_ino || lst.st_size != st.st_size || lst.st_mtim.tv_sec != st.st_mtim.tv_sec || lst.st_mtim.tv_nsec != st.st_mtim.tv_nsec {
+		unlink_err = "file changed during reset"
 	} else if posix.unlinkat(pfd, cbase, {}) != .OK {
 		if posix.errno() != .ENOENT {
 			unlink_err = fmt.tprintf("cannot remove file: %s", posix.strerror(posix.errno()))

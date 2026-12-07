@@ -246,6 +246,7 @@ export default function antigravity(pi: ExtensionAPI) {
 					} catch {}
 				}
 			},
+			windowBoundedUsage: () => subagentChildSession() || uiCtx?.hasUI === false,
 		});
 		ag.bind(registry);
 		const old = live.get(a.name);

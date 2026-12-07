@@ -41,7 +41,7 @@ import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger } from "./agy-ledger.ts";
-import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
+import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession, subagentChildSession } from "./agy-approvals.ts";
 import { AcpError, answerAgentRequest, type CloseTimes, RESOURCE_NOT_FOUND, scrubbedEnv, SignInRequired } from "./acp.ts";
 import {
 	createDenyListFile,
@@ -494,17 +494,21 @@ const clip1 = (s: unknown, n = 120) => {
 /**
  * Maps agy's usage onto pi's `AssistantMessage.usage`:
  * - `input`/`output`/`cacheRead`/`cacheWrite` carry agy's per-turn `PromptResponse.usage` (so pi's
- *   session totals stay accurate).
+ *   session totals stay accurate in interactive tabs).
  * - `totalTokens` is what pi's `calculateContextTokens()` reads for the context-window meter and
  *   auto-compaction (`usage.totalTokens || input + output + cacheRead + cacheWrite`). Because agy's
  *   `PromptResponse.usage` sums every internal tool-call inference step in one turn (which can reach
  *   10M+ tokens on a long turn), we prefer ACP `usage_update.used` (the exact current context window
  *   occupancy), falling back to a per-round average only when no `usage_update` arrived and a turn
  *   ran multiple internal inference rounds (3+) or exceeded the context window.
+ * - When `boundToWindow` is true (subagent/headless sessions), `input + cacheRead` is scaled/populated
+ *   to match `totalTokens` so downstream runners such as `pi-subagents` (which compute context window
+ *   as `input + cacheRead`, ignoring `totalTokens`) report real occupancy instead of multi-step sums.
  */
-export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, contextWindow = CONTEXT_WINDOW) {
+export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, contextWindow = CONTEXT_WINDOW, boundToWindow = false) {
 	const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
-	const input = n(u?.inputTokens), cacheRead = n(u?.cachedReadTokens), output = n(u?.outputTokens), cacheWrite = n(u?.cachedWriteTokens);
+	let input = n(u?.inputTokens), cacheRead = n(u?.cachedReadTokens);
+	const output = n(u?.outputTokens), cacheWrite = n(u?.cachedWriteTokens);
 	const sum = input + cacheRead + cacheWrite + output;
 	const used = typeof contextUsed === "number" && Number.isFinite(contextUsed) && contextUsed >= 0 ? Math.round(contextUsed) : undefined;
 	const rounds = Math.max(1, Math.round(inferenceRounds));
@@ -515,6 +519,21 @@ export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, conte
 			: sum > 0 && (rounds >= 3 || sum > cap)
 				? Math.min(cap, Math.round(sum / rounds))
 				: sum;
+	if (boundToWindow) {
+		const rawWindow = input + cacheRead;
+		if (rawWindow > totalTokens) {
+			if (totalTokens <= 0) {
+				input = 0;
+				cacheRead = 0;
+			} else {
+				const scaledInput = Math.min(totalTokens, Math.round((totalTokens * input) / rawWindow));
+				input = scaledInput;
+				cacheRead = totalTokens - scaledInput;
+			}
+		} else if (rawWindow === 0 && totalTokens > 0) {
+			cacheRead = totalTokens;
+		}
+	}
 	return { input, output, cacheRead, cacheWrite, totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 }
 
@@ -589,6 +608,8 @@ export interface AntigravityOptions {
 	createBridge?: typeof createPiToolBridge;
 	/** Called when `agy` auto-compacts mid-turn or at `end_turn` (`piWillEmitCompact`: true when deferred or pi's post-turn threshold hook will also record a compaction). */
 	onCompacted?: (info: { sessionId: string; piWillEmitCompact: boolean }) => void;
+	/** When true, bound `usage.input + usage.cacheRead` to context occupancy so subagent runners report real window usage instead of multi-step sums (default: `subagentChildSession`). */
+	windowBoundedUsage?: () => boolean;
 }
 
 interface ParkedCall {
@@ -1434,7 +1455,10 @@ export function createAntigravity(o: AntigravityOptions) {
 			// threshold here only triggers a spurious mid-turn "Auto-compaction cancelled".
 			const used = st!.agy?.contextUsed;
 			const threshold = o.compactionThreshold?.(model.id, effectiveContextWindow(model.id, st!.agy?.contextSize, model.contextWindow));
-			if (used && used > 0 && (threshold === undefined || used <= threshold)) ans.msg.usage.totalTokens = used;
+			if (used && used > 0 && (threshold === undefined || used <= threshold)) {
+				ans.msg.usage.totalTokens = used;
+				if (o.windowBoundedUsage?.() ?? subagentChildSession()) ans.msg.usage.cacheRead = used;
+			}
 			if (st!.acpSessionId) ans.msg.responseId = st!.acpSessionId;
 			recordAnswer(ans, true, false);
 			ans.finish("toolUse");
@@ -1759,7 +1783,14 @@ export function createAntigravity(o: AntigravityOptions) {
 			let blocks: unknown[] = payload.prompt ?? firstBlocks;
 			let continued = 0, answered = 0;
 			const usage = { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 };
-			const turnUsage = () => usageOf(usage, agy.contextUsed, inferenceRounds, agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW);
+			const turnUsage = () =>
+				usageOf(
+					usage,
+					agy.contextUsed,
+					inferenceRounds,
+					agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW,
+					o.windowBoundedUsage?.() ?? subagentChildSession(),
+				);
 			for (let follow = false; ; follow = true) {
 				refused = undefined;
 				question = undefined;

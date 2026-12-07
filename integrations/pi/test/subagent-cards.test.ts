@@ -17,6 +17,7 @@ import {
 	subagentCardTasks,
 	subagentCardTasksFromBranch,
 	subagentRowId,
+	subagentSessionDirs,
 } from "../lib/subagent-cards.ts";
 
 const stubs: Record<string, string> = {
@@ -1245,6 +1246,200 @@ test("panels extension: S1 workflow child control-event, S2 early-snapshot race,
 		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
 		if (prevRo === undefined) delete process.env.PI_KIT_READONLY;
 		else process.env.PI_KIT_READONLY = prevRo;
+		forgetDeckhandEnv();
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("subagentSessionDirs, SubagentStatusCache & resolveSubagentFile support Atlas custom session dirs and clean stale windowPeak", () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-atlas-dir-"));
+	const asyncRoot = path.join(tmpDir, "async-subagent-runs");
+	const defaultSessionsDir = path.join(tmpDir, "pi-sessions");
+	const atlasHomeDir = path.join(tmpDir, "deckhand-home");
+	const outsideDir = path.join(tmpDir, "outside");
+	const atlasRunDir = path.join(atlasHomeDir, "parent-sess", "run-atlas", "run-0");
+	fs.mkdirSync(defaultSessionsDir, { recursive: true });
+	fs.mkdirSync(atlasRunDir, { recursive: true });
+	fs.mkdirSync(outsideDir, { recursive: true });
+	try {
+		assert.deepEqual(
+			subagentSessionDirs(undefined, path.join(atlasHomeDir, "parent-sess.jsonl"), defaultSessionsDir),
+			[path.resolve(defaultSessionsDir), path.resolve(atlasHomeDir, "parent-sess")],
+		);
+		assert.deepEqual(
+			subagentSessionDirs(atlasHomeDir, undefined, defaultSessionsDir),
+			[path.resolve(defaultSessionsDir), path.resolve(atlasHomeDir)],
+		);
+		// Refuses relative paths, filesystem root "/", and bare $HOME
+		assert.deepEqual(subagentSessionDirs("/", "/root-level.jsonl", defaultSessionsDir), [path.resolve(defaultSessionsDir)]);
+		assert.deepEqual(subagentSessionDirs(os.homedir(), undefined, defaultSessionsDir), [path.resolve(defaultSessionsDir)]);
+		assert.deepEqual(subagentSessionDirs("relative/dir", "relative.jsonl", defaultSessionsDir), [path.resolve(defaultSessionsDir)]);
+
+		const atlasSess = path.join(atlasRunDir, "session.jsonl");
+		const atlasCompactedSess = path.join(atlasRunDir, "compacted.jsonl");
+		const atlasImpossiblePeakSess = path.join(atlasRunDir, "impossible-peak.jsonl");
+		const outsideSess = path.join(outsideDir, "secret.jsonl");
+		const escapeLink = path.join(atlasRunDir, "escape.jsonl");
+		const agyMsg = (totalTokens: number) =>
+			JSON.stringify({ type: "message", message: { role: "assistant", provider: "antigravity", api: "antigravity-acp", usage: { input: 149_867, cacheRead: 2_064_598, totalTokens } } });
+
+		fs.writeFileSync(atlasSess, `${agyMsg(136_843)}\n`);
+		fs.writeFileSync(atlasCompactedSess, `${agyMsg(60_000)}\n`);
+		fs.writeFileSync(atlasImpossiblePeakSess, `${agyMsg(256_840)}\n`);
+		fs.writeFileSync(outsideSess, `${agyMsg(50_000)}\n`);
+		fs.symlinkSync(outsideSess, escapeLink);
+
+		writeRunStatus(asyncRoot, "run-atlas", {
+			mode: "single",
+			sessionFile: atlasSess,
+			totalTokens: { window: 2_214_465, windowPeak: 2_214_465, total: 189_304 },
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_214_465, windowPeak: 2_214_465, total: 189_304 }, sessionFile: atlasSess }],
+		});
+		writeRunStatus(asyncRoot, "run-compacted", {
+			mode: "single",
+			sessionFile: atlasCompactedSess,
+			totalTokens: { window: 60_000, windowPeak: 380_000, total: 90_000 },
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 60_000, windowPeak: 380_000, total: 90_000 }, sessionFile: atlasCompactedSess }],
+		});
+		writeRunStatus(asyncRoot, "run-imp-peak", {
+			mode: "single",
+			sessionFile: atlasImpossiblePeakSess,
+			totalTokens: { window: 256_840, windowPeak: 20_521_205, total: 395_425 },
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 256_840, windowPeak: 20_521_205, total: 395_425 }, sessionFile: atlasImpossiblePeakSess }],
+		});
+		writeRunStatus(asyncRoot, "run-outside", {
+			mode: "single",
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_214_465 }, sessionFile: outsideSess }],
+		});
+		writeRunStatus(asyncRoot, "run-escape", {
+			mode: "single",
+			steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_214_465 }, sessionFile: escapeLink }],
+		});
+
+		const dirs = subagentSessionDirs(undefined, path.join(atlasHomeDir, "parent-sess.jsonl"), defaultSessionsDir);
+		const cache = new SubagentStatusCache(asyncRoot, undefined, dirs);
+		const statuses = cache.sync(["run-atlas", "run-compacted", "run-imp-peak", "run-outside", "run-escape"]);
+
+		assert.equal(statuses.get("run-atlas")?.steps?.[0]?.tokens?.window, 136_843);
+		assert.equal(statuses.get("run-atlas")?.steps?.[0]?.tokens?.windowPeak, 136_843, "stale equal windowPeak cleaned");
+		assert.equal(statuses.get("run-atlas")?.totalTokens?.window, 136_843);
+		assert.equal(statuses.get("run-atlas")?.totalTokens?.windowPeak, 136_843);
+
+		assert.equal(statuses.get("run-compacted")?.steps?.[0]?.tokens?.window, 60_000);
+		assert.equal(statuses.get("run-compacted")?.steps?.[0]?.tokens?.windowPeak, 380_000, "legitimate post-compaction peak preserved");
+
+		assert.equal(statuses.get("run-imp-peak")?.steps?.[0]?.tokens?.window, 256_840);
+		assert.equal(statuses.get("run-imp-peak")?.steps?.[0]?.tokens?.windowPeak, 256_840, "impossible >contextLimit peak cleaned");
+
+		// Security: outside file and escaping symlink inside atlasHomeDir are still refused
+		assert.equal(statuses.get("run-outside")?.steps?.[0]?.tokens?.window, 2_214_465);
+		assert.equal(statuses.get("run-escape")?.steps?.[0]?.tokens?.window, 2_214_465);
+
+		// resolveSubagentFile resolves Atlas sessionFile, reports missing accurately, and refuses outside/escape
+		assert.equal(
+			resolveSubagentFile({ rowId: "run-atlas", runId: "run-atlas", isMultiStep: false, live: false, sessionFile: atlasSess }, asyncRoot, dirs).path,
+			fs.realpathSync(atlasSess),
+		);
+		assert.match(
+			resolveSubagentFile({ rowId: "run-miss", runId: "run-miss", isMultiStep: false, live: false, sessionFile: path.join(atlasRunDir, "missing.jsonl") }, asyncRoot, dirs).error ?? "",
+			/no longer on disk/i,
+		);
+		assert.match(
+			resolveSubagentFile({ rowId: "run-outside", runId: "run-outside", isMultiStep: false, live: false, sessionFile: outsideSess }, asyncRoot, dirs).error ?? "",
+			/outside|allowed/i,
+		);
+		assert.match(
+			resolveSubagentFile({ rowId: "run-escape", runId: "run-escape", isMultiStep: false, live: false, sessionFile: escapeLink }, asyncRoot, dirs).error ?? "",
+			/outside|allowed/i,
+		);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("panels extension: Atlas session uses its session dir for Neon subagent context override and card open", async (t) => {
+	const realSetTimeout = globalThis.setTimeout;
+	t.mock.method(
+		globalThis,
+		"setTimeout",
+		((fn: (...a: any[]) => void, ms?: number, ...a: any[]) => realSetTimeout(fn, ms === 250 ? 5 : ms, ...a)) as any,
+	);
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-panels-atlas-"));
+	const tempRoot = path.join(tmpDir, "temp-root");
+	const asyncRoot = path.join(tempRoot, "async-subagent-runs");
+	const agentDir = path.join(tmpDir, "agent");
+	const atlasHomeDir = path.join(tmpDir, "deckhand-home");
+	const atlasRunDir = path.join(atlasHomeDir, "atlas-parent", "run-atlas-neon", "run-0");
+	fs.mkdirSync(path.join(agentDir, "sessions"), { recursive: true });
+	fs.mkdirSync(atlasRunDir, { recursive: true });
+
+	const atlasSess = path.join(atlasRunDir, "session.jsonl");
+	fs.writeFileSync(
+		atlasSess,
+		`${JSON.stringify({ type: "message", message: { role: "assistant", provider: "antigravity", api: "antigravity-acp", usage: { input: 149_867, cacheRead: 2_064_598, totalTokens: 136_843 } } })}\n`,
+	);
+	writeRunStatus(asyncRoot, "run-atlas-neon", {
+		mode: "single",
+		sessionFile: atlasSess,
+		totalTokens: { window: 2_214_465, windowPeak: 2_214_465, total: 189_304 },
+		steps: [{ agent: "deckhand.worker", model: "antigravity/gemini-4-neon", contextLimit: 1_000_000, tokens: { window: 2_214_465, windowPeak: 2_214_465, total: 189_304 }, sessionFile: atlasSess }],
+	});
+
+	const prevSock = process.env.DECKHAND_SOCKET;
+	const prevTok = process.env.DECKHAND_TOKEN;
+	const prevRoot = process.env.PI_SUBAGENTS_TEMP_ROOT;
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	forgetDeckhandEnv();
+	process.env.DECKHAND_SOCKET = "/tmp/fake-dh.sock";
+	process.env.DECKHAND_TOKEN = "fake-tok";
+	process.env.PI_SUBAGENTS_TEMP_ROOT = tempRoot;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+
+	const { default: panelsExt } = await import("../extensions/panels/index.ts");
+	const f = fakePi();
+	const published: any[][] = [];
+	const showCalls: any[] = [];
+	const now = Date.now();
+	const runs: Run[] = [singleRun({ id: "run-atlas-neon", agent: "deckhand.worker", state: "complete", startedAt: now - 30_000, endedAt: now - 5_000, model: "antigravity/gemini-4-neon" })];
+	f.pi.events.on(PANELS_EVENT, (list: any[]) => published.push(list));
+	f.pi.events.on("subagents:rpc:v1:request", (req: any) => {
+		if (req.method === "status") f.pi.events.emit(`subagents:rpc:v1:reply:${req.requestId}`, { success: true, data: { asyncSnapshot: { runs } } });
+	});
+	f.pi.events.on(COMMAND_EVENT, (req: any) => {
+		showCalls.push(req.command);
+		f.pi.events.emit(`${COMMAND_EVENT}:reply:${req.requestId}`, { result: { ok: true, created_id: 91 } });
+	});
+
+	try {
+		panelsExt(f.pi);
+		await f.fire("session_start", {}, f.ctx({
+			sessionManager: {
+				getSessionId: () => "atlas-parent",
+				getSessionFile: () => path.join(atlasHomeDir, "atlas-parent.jsonl"),
+				getBranch: () => [],
+			},
+		}));
+		f.pi.events.emit(MODE_EVENT, true);
+		await new Promise((r) => realSetTimeout(r, 40));
+
+		const card = (published.at(-1)?.find((p) => p.panel === "subagents")?.rows ?? []).find((r: any) => r.id === "run-atlas-neon");
+		assert.deepEqual(card?.chips?.find((c: any) => c.label.includes("/")), { label: "137k/1M", tone: "dim" }, "Atlas sidebar card overrides 2.2M with 137k/1M");
+
+		const res = await new Promise<any>((resolve) => {
+			f.pi.events.emit(PANEL_ACTION_EVENT, { panel: "subagents", row: "run-atlas-neon", action: "default", handled: false, reply: resolve });
+		});
+		assert.deepEqual(res, { ok: true, data: { focus_tab_id: 91 } });
+		assert.equal(showCalls.at(-1)?.path, fs.realpathSync(atlasSess));
+	} finally {
+		await f.fire("session_shutdown");
+		if (prevSock === undefined) delete process.env.DECKHAND_SOCKET;
+		else process.env.DECKHAND_SOCKET = prevSock;
+		if (prevTok === undefined) delete process.env.DECKHAND_TOKEN;
+		else process.env.DECKHAND_TOKEN = prevTok;
+		if (prevRoot === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
+		else process.env.PI_SUBAGENTS_TEMP_ROOT = prevRoot;
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
 		forgetDeckhandEnv();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

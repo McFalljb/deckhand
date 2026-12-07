@@ -32,6 +32,7 @@ import {
   parseAdoptionList,
   parseInstructionsData,
   parseSkillsInventory,
+  parseSubagentProfiles,
   skillOriginLabel,
   skillStatusLabel,
   SUPPORTED_HARNESSES,
@@ -39,6 +40,7 @@ import {
   type InstructionsData,
   type SkillFilter,
   type SkillsInventoryData,
+  type SubagentProfilesData,
   type SupportedHarness,
 } from "./atlas_customization.ts";
 
@@ -675,6 +677,8 @@ function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; onWaitin
 function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
   const app = useApp();
   const [instructions, setInstructions] = useState<InstructionsData | null>(null);
+  const [subagentProfiles, setSubagentProfiles] = useState<SubagentProfilesData | null>(null);
+  const [previewProfileRole, setPreviewProfileRole] = useState<string | null>(null);
   const [skillsInv, setSkillsInv] = useState<SkillsInventoryData>({ deckhand_skills: [], native_skills: [] });
   const [custLoading, setCustLoading] = useState(false);
   const [custMsg, setCustMsg] = useState("");
@@ -688,8 +692,9 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
   const loadInstructionsAndSkills = async () => {
     const seq = ++custSeqRef.current;
     setCustLoading(true);
-    const [ir, sr, pr] = await Promise.all([
+    const [ir, spr, sr, pr] = await Promise.all([
       app.run({ type: "instructions_get" }),
+      app.run({ type: "subagent_profiles_get" }),
       app.run({ type: "skills_inventory" }),
       app.run({ type: "policy_list" }),
     ]);
@@ -701,6 +706,12 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
       errs.push(ir.error || "Could not load instructions");
     } else {
       setInstructions(parseInstructionsData(ir.data));
+    }
+
+    if (!spr.ok) {
+      errs.push(spr.error || "Could not load subagent profiles");
+    } else {
+      setSubagentProfiles(parseSubagentProfiles(spr.data));
     }
 
     if (!sr.ok) {
@@ -793,6 +804,70 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
                         })}
                       </div>
                     </div>
+
+                    {subagentProfiles ? (
+                      <div class="atlas-card">
+                        <div class="atlas-card-row">
+                          <strong class="atlas-card-title">Subagent Profiles</strong>
+                          <span class="atlas-tag">pi &amp; Claude Code</span>
+                          <span class="spacer" />
+                          <span class="muted small">Edit &amp; reset on your Mac</span>
+                        </div>
+                        <p class="muted small">
+                          Shared 1-file profiles under <span class="mono">instructions/agents/</span>. Tool allowlists and per-harness runtime footers stay code-owned.
+                        </p>
+                        <div class="atlas-kv-list">
+                          {subagentProfiles.profiles.map((p) => {
+                            const open = previewProfileRole === p.role;
+                            return (
+                              <div key={p.role} class="atlas-kv atlas-kv-wrap">
+                                <div class="atlas-card-row">
+                                  <strong>{p.title || p.role}</strong>
+                                  <span class="atlas-tag">{p.read_only ? "Read-only" : "Writer"}</span>
+                                  <span class="atlas-tag">{p.customized ? "Customized" : "Default"}</span>
+                                  <span class="spacer" />
+                                  <span class="muted small">
+                                    {p.lines.toLocaleString()} {p.lines === 1 ? "line" : "lines"} · {formatBytes(p.bytes)} · ~{p.estimated_tokens.toLocaleString()} tok
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="btn small"
+                                    onClick={() => setPreviewProfileRole(open ? null : p.role)}
+                                  >
+                                    {open ? "Hide" : "Preview"}
+                                  </button>
+                                </div>
+                                {open ? (
+                                  <pre class="atlas-mem-body">{p.text}</pre>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {subagentProfiles.custom_files.length > 0 ? (
+                          <div class="atlas-kv-list">
+                            <div class="atlas-card-row">
+                              <strong class="small">Custom Subagents</strong>
+                              <span class="atlas-tag">{subagentProfiles.custom_files.length}</span>
+                              <span class="muted small">Read-only (~/.pi/agent/agents &amp; ~/.claude/agents)</span>
+                            </div>
+                            {subagentProfiles.custom_files.map((cf) => (
+                              <div key={`${cf.harness}:${cf.path}`} class="atlas-kv atlas-kv-wrap">
+                                <div class="atlas-card-row">
+                                  <span class="atlas-tag">{cf.harness === "claude" ? "Claude" : "pi"}</span>
+                                  <span>{cf.name}</span>
+                                  <span class="spacer" />
+                                  <span class="muted small">
+                                    {cf.lines.toLocaleString()} {cf.lines === 1 ? "line" : "lines"} · {formatBytes(cf.bytes)} · ~{cf.estimated_tokens.toLocaleString()} tok
+                                  </span>
+                                </div>
+                                <div class="muted small mono atlas-path-line">{cf.path}</div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     <div class={"atlas-card" + (budget.level !== "ok" ? " warn" : "")}>
                       <div class="atlas-card-row">

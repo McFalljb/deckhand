@@ -60,6 +60,37 @@ export interface InstructionsData {
   agy: AgyInstructionsInfo;
 }
 
+export interface SubagentProfileItem {
+  role: string;
+  title: string;
+  description: string;
+  read_only: boolean;
+  path: string;
+  exists: boolean;
+  customized: boolean;
+  text: string;
+  default_text: string;
+  hash: string;
+  bytes: number;
+  lines: number;
+  estimated_tokens: number;
+}
+
+export interface SubagentCustomFileItem {
+  harness: string;
+  name: string;
+  path: string;
+  bytes: number;
+  lines: number;
+  estimated_tokens: number;
+}
+
+export interface SubagentProfilesData {
+  agents_dir: string;
+  profiles: SubagentProfileItem[];
+  custom_files: SubagentCustomFileItem[];
+}
+
 export interface SkillAssetsStatus {
   file_count: number;
   total_bytes: number;
@@ -232,6 +263,51 @@ export function parseInstructionsData(raw: unknown): InstructionsData {
       note: asStr(agy.note),
       native_files: Array.isArray(agy.native_files) ? agy.native_files.map(parseNativeInstructionFile) : [],
     },
+  };
+}
+
+export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
+  const o = asObj(raw);
+  const profiles: SubagentProfileItem[] = Array.isArray(o.profiles)
+    ? o.profiles.map((item) => {
+        const p = asObj(item);
+        const text = asStr(p.text);
+        const bytes = Math.max(0, Math.floor(asNum(p.bytes, text.length)));
+        return {
+          role: asStr(p.role),
+          title: asStr(p.title),
+          description: asStr(p.description),
+          read_only: asBool(p.read_only),
+          path: asStr(p.path),
+          exists: asBool(p.exists),
+          customized: asBool(p.customized),
+          text,
+          default_text: asStr(p.default_text),
+          hash: asStr(p.hash),
+          bytes,
+          lines: Math.max(0, Math.floor(asNum(p.lines))),
+          estimated_tokens: Math.max(0, Math.floor(asNum(p.estimated_tokens, Math.ceil(bytes / 4)))),
+        };
+      })
+    : [];
+  const custom_files: SubagentCustomFileItem[] = Array.isArray(o.custom_files)
+    ? o.custom_files.map((item) => {
+        const c = asObj(item);
+        const bytes = Math.max(0, Math.floor(asNum(c.bytes)));
+        return {
+          harness: asStr(c.harness),
+          name: asStr(c.name),
+          path: asStr(c.path),
+          bytes,
+          lines: Math.max(0, Math.floor(asNum(c.lines))),
+          estimated_tokens: Math.max(0, Math.floor(asNum(c.estimated_tokens, Math.ceil(bytes / 4)))),
+        };
+      })
+    : [];
+  return {
+    agents_dir: asStr(o.agents_dir),
+    profiles,
+    custom_files,
   };
 }
 

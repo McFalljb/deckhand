@@ -935,6 +935,10 @@ Split_Pane.direction
 Split_Pane.no_focus
 Split_Pane.pane
 Split_Pane.tab_id
+Subagent_Profile_Set.expected_hash
+Subagent_Profile_Set.reset
+Subagent_Profile_Set.role
+Subagent_Profile_Set.text
 Synthesis_Run.dry_run
 Terminal_Link.external
 Terminal_Link.tab_id

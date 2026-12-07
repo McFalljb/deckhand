@@ -11,6 +11,7 @@ import {
   parseAdoptionList,
   parseInstructionsData,
   parseSkillsInventory,
+  parseSubagentProfiles,
   skillOriginLabel,
   skillStatusLabel,
 } from "../src/app/atlas_customization.ts";
@@ -118,6 +119,52 @@ test("parseInstructionsData parses instructions_get payload and defaults safely 
   assert.equal(parsed.harnesses.claude.mode, "replace");
   assert.equal(parsed.agy.native_files.length, 1);
   assert.equal(parsed.agy.native_files[0].read_only, true);
+});
+
+test("parseSubagentProfiles parses subagent_profiles_get payload and defaults safely", () => {
+  const empty = parseSubagentProfiles(null);
+  assert.equal(empty.agents_dir, "");
+  assert.deepEqual(empty.profiles, []);
+  assert.deepEqual(empty.custom_files, []);
+
+  const parsed = parseSubagentProfiles({
+    agents_dir: "/Users/me/Notes/instructions/agents",
+    profiles: [
+      {
+        role: "reviewer",
+        title: "Reviewer",
+        description: "Read-only reviewer",
+        read_only: true,
+        path: "/Users/me/Notes/instructions/agents/reviewer.md",
+        exists: true,
+        customized: true,
+        text: "Focus on races.",
+        default_text: "Default body.",
+        hash: "abc",
+        bytes: 15,
+        lines: 1,
+        estimated_tokens: 4,
+      },
+    ],
+    custom_files: [
+      {
+        harness: "claude",
+        name: "sec-scan",
+        path: "/Users/me/.claude/agents/sec-scan.md",
+        bytes: 40,
+        lines: 3,
+        estimated_tokens: 10,
+      },
+    ],
+  });
+  assert.equal(parsed.agents_dir, "/Users/me/Notes/instructions/agents");
+  assert.equal(parsed.profiles.length, 1);
+  assert.equal(parsed.profiles[0].role, "reviewer");
+  assert.equal(parsed.profiles[0].customized, true);
+  assert.equal(parsed.profiles[0].read_only, true);
+  assert.equal(parsed.custom_files.length, 1);
+  assert.equal(parsed.custom_files[0].harness, "claude");
+  assert.equal(parsed.custom_files[0].name, "sec-scan");
 });
 
 test("computeContextBudget and effectiveLayersForHarness evaluate thresholds and layers", () => {

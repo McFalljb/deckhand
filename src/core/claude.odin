@@ -518,6 +518,8 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 		term_note(t, why)
 		return false, why
 	}
+	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator)
+	if staged_plugin == "" do staged_plugin = plugin
 	cli := claude_cli_path()
 	// its account (claude_accounts.odin): only a configured one starts
 	if ct.account != "" && !claude_account_known(ct.account, .Claude) {
@@ -530,7 +532,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	cmd := strings.concatenate({CLAUDE_ACCOUNT_SH, claude_tab_cmd(harness_path(.Claude))}, context.temp_allocator)
 	fallback := ""
 	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
-	append(&argv, "--plugin-dir", plugin)
+	append(&argv, "--plugin-dir", staged_plugin)
 	for sdir in skills_launch_dirs_for("claude", cwd, context.temp_allocator) {
 		append(&argv, "--plugin-dir", sdir)
 	}
@@ -562,6 +564,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	claude_shots_tidy()
 	// every DECKHAND_ name with its PI_DESK_ twin (env_names.odin)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Claude}) {
+		claude_staged_forget(tab_id)
 		socket_forget_tab(tab_id)
 		return false, ""
 	}
@@ -1003,6 +1006,7 @@ tab_free_kind :: proc(tab: ^Tab) {
 		claude_rt = nil
 	}
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
+	claude_staged_forget(tab.id)
 }
 
 @(private = "file")
@@ -1029,6 +1033,7 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	}
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
 	agy_started_forget(tab.id) // agy.odin
+	claude_staged_forget(tab.id) // subagent_profiles.odin
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
 	if r, _ := claude_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }

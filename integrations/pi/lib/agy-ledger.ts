@@ -74,12 +74,41 @@ export function pruneLedger(dir: string, now = Date.now()) {
 	}
 }
 
+export type SectionHashes = Record<string, string>;
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const FORBIDDEN_HASH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function parseSectionHashes(raw: unknown): SectionHashes | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const entries = Object.entries(raw as Record<string, unknown>);
+	const out: SectionHashes = {};
+	let valid = 0;
+	for (const [k, v] of entries) {
+		if (!k || FORBIDDEN_HASH_KEYS.has(k)) continue;
+		if (typeof v !== "string") continue;
+		if (v !== "" && !SHA256_HEX_RE.test(v)) continue;
+		out[k] = v;
+		valid++;
+	}
+	if (entries.length > 0 && valid === 0) return undefined;
+	return out;
+}
+
 export interface Ledger {
 	/** The answers recorded for an agy session, or undefined when Deckhand never drove it here. */
 	read(sessionId: string): Produced[] | undefined;
 	write(sessionId: string, produced: Produced[]): void;
 	/** Monotonic revision of `<key>.json` (0 when absent/unreadable). */
 	rev(sessionId: string): number;
+	/** Last section hashes delivered to this agy session, or undefined when not recorded. */
+	readSectionHashes(sessionId: string): SectionHashes | undefined;
+	/** Persists section hashes (and optionally `baseSectionHashes`) without incrementing `rev`. */
+	writeSectionHashes(sessionId: string, hashes: SectionHashes, opts?: { setBase?: boolean }): void;
+	/** Resets `sectionHashes` back to `baseSectionHashes` (after agy compaction) without incrementing `rev`. */
+	resetSectionHashesToBase(sessionId: string): SectionHashes | undefined;
+	/** Copies `baseSectionHashes` and `sectionHashes` from `fromSessionId` to `toSessionId` without incrementing `rev`. */
+	copySectionHashes(fromSessionId: string, toSessionId: string): void;
 	/** Whether another live owner (in-process or cross-process) has an active turn on `sessionId`. */
 	busy(sessionId: string, owner: object): boolean;
 	/** Marks or clears an active turn on `sessionId` for `owner` (in-process and in `<key>.json`). */
@@ -93,7 +122,14 @@ export interface Ledger {
 	releaseAll(owner: object): void;
 }
 
-type RecordData = { sessionId: string; produced: Produced[]; busyPid?: number; rev: number };
+type RecordData = {
+	sessionId: string;
+	produced: Produced[];
+	busyPid?: number;
+	rev: number;
+	baseSectionHashes?: SectionHashes;
+	sectionHashes?: SectionHashes;
+};
 
 export function fileLedger(dir: string): Ledger {
 	const root = path.resolve(dir);
@@ -108,7 +144,16 @@ export function fileLedger(dir: string): Ledger {
 			const produced = r.produced.filter((x: any) => typeof x?.ts === "number").map((x: any) => ({ ts: x.ts, ok: !!x.ok }));
 			const busyPid = typeof r.busyPid === "number" && Number.isInteger(r.busyPid) && r.busyPid > 0 ? r.busyPid : undefined;
 			const rev = typeof r.rev === "number" && Number.isInteger(r.rev) && r.rev >= 0 ? r.rev : 0;
-			return { sessionId: r.sessionId, produced, ...(busyPid !== undefined ? { busyPid } : {}), rev };
+			const baseSectionHashes = parseSectionHashes(r.baseSectionHashes);
+			const sectionHashes = parseSectionHashes(r.sectionHashes);
+			return {
+				sessionId: r.sessionId,
+				produced,
+				...(busyPid !== undefined ? { busyPid } : {}),
+				rev,
+				...(baseSectionHashes !== undefined ? { baseSectionHashes } : {}),
+				...(sectionHashes !== undefined ? { sectionHashes } : {}),
+			};
 		} catch {
 			return undefined;
 		}
@@ -122,6 +167,8 @@ export function fileLedger(dir: string): Ledger {
 				produced: data.produced.slice(-KEEP),
 				...(data.busyPid !== undefined ? { busyPid: data.busyPid } : {}),
 				rev: data.rev,
+				...(data.baseSectionHashes !== undefined ? { baseSectionHashes: data.baseSectionHashes } : {}),
+				...(data.sectionHashes !== undefined ? { sectionHashes: data.sectionHashes } : {}),
 			};
 			fs.writeFileSync(tmp, JSON.stringify(body), { mode: 0o600 });
 			fs.renameSync(tmp, p);
@@ -149,6 +196,56 @@ export function fileLedger(dir: string): Ledger {
 		rev(id) {
 			return readRecord(file(id), id)?.rev ?? 0;
 		},
+		readSectionHashes(id) {
+			const h = readRecord(file(id), id)?.sectionHashes;
+			return h ? { ...h } : undefined;
+		},
+		writeSectionHashes(id, hashes, opts) {
+			const clean = parseSectionHashes(hashes);
+			if (clean === undefined) return;
+			const p = file(id);
+			const cur = readRecord(p, id);
+			const busyPid = BUSY.has(p) ? process.pid : cur?.busyPid;
+			const baseSectionHashes = opts?.setBase ? { ...clean } : cur?.baseSectionHashes;
+			writeRecord(p, {
+				sessionId: id,
+				produced: cur?.produced ?? [],
+				...(busyPid !== undefined ? { busyPid } : {}),
+				rev: cur?.rev ?? 0,
+				...(baseSectionHashes !== undefined ? { baseSectionHashes } : {}),
+				sectionHashes: { ...clean },
+			});
+		},
+		resetSectionHashesToBase(id) {
+			const p = file(id);
+			const cur = readRecord(p, id);
+			if (!cur) return undefined;
+			const busyPid = BUSY.has(p) ? process.pid : cur.busyPid;
+			const base = cur.baseSectionHashes ? { ...cur.baseSectionHashes } : undefined;
+			writeRecord(p, {
+				sessionId: cur.sessionId,
+				produced: cur.produced,
+				...(busyPid !== undefined ? { busyPid } : {}),
+				rev: cur.rev,
+				...(base !== undefined ? { baseSectionHashes: base, sectionHashes: { ...base } } : {}),
+			});
+			return base ? { ...base } : undefined;
+		},
+		copySectionHashes(fromId, toId) {
+			const src = readRecord(file(fromId), fromId);
+			if (!src || (src.baseSectionHashes === undefined && src.sectionHashes === undefined)) return;
+			const p = file(toId);
+			const dst = readRecord(p, toId);
+			const busyPid = BUSY.has(p) ? process.pid : dst?.busyPid;
+			writeRecord(p, {
+				sessionId: toId,
+				produced: dst?.produced ?? [],
+				...(busyPid !== undefined ? { busyPid } : {}),
+				rev: dst?.rev ?? 0,
+				...(src.baseSectionHashes !== undefined ? { baseSectionHashes: { ...src.baseSectionHashes } } : {}),
+				...(src.sectionHashes !== undefined ? { sectionHashes: { ...src.sectionHashes } } : {}),
+			});
+		},
 		busy(id, owner) {
 			const p = file(id);
 			const holder = BUSY.get(p);
@@ -162,19 +259,41 @@ export function fileLedger(dir: string): Ledger {
 				BUSY.set(p, owner);
 				const cur = readRecord(p, id);
 				const rev = (cur?.rev ?? 0) + 1;
-				writeRecord(p, { sessionId: id, produced: cur?.produced ?? [], busyPid: process.pid, rev });
+				writeRecord(p, {
+					sessionId: id,
+					produced: cur?.produced ?? [],
+					busyPid: process.pid,
+					rev,
+					...(cur?.baseSectionHashes !== undefined ? { baseSectionHashes: cur.baseSectionHashes } : {}),
+					...(cur?.sectionHashes !== undefined ? { sectionHashes: cur.sectionHashes } : {}),
+				});
 				return;
 			}
 			if (BUSY.get(p) !== owner) return;
 			BUSY.delete(p);
 			const cur = readRecord(p, id);
-			if (cur) writeRecord(p, { sessionId: cur.sessionId, produced: cur.produced, rev: cur.rev });
+			if (cur) {
+				writeRecord(p, {
+					sessionId: cur.sessionId,
+					produced: cur.produced,
+					rev: cur.rev,
+					...(cur.baseSectionHashes !== undefined ? { baseSectionHashes: cur.baseSectionHashes } : {}),
+					...(cur.sectionHashes !== undefined ? { sectionHashes: cur.sectionHashes } : {}),
+				});
+			}
 		},
 		write(id, produced) {
 			const p = file(id);
 			const cur = readRecord(p, id);
 			const rev = (cur?.rev ?? 0) + 1;
-			writeRecord(p, { sessionId: id, produced, ...(BUSY.has(p) ? { busyPid: process.pid } : {}), rev });
+			writeRecord(p, {
+				sessionId: id,
+				produced,
+				...(BUSY.has(p) ? { busyPid: process.pid } : {}),
+				rev,
+				...(cur?.baseSectionHashes !== undefined ? { baseSectionHashes: cur.baseSectionHashes } : {}),
+				...(cur?.sectionHashes !== undefined ? { sectionHashes: cur.sectionHashes } : {}),
+			});
 		},
 		free: (id, owner) => !taken(id, owner),
 		claim(id, owner) {
@@ -195,7 +314,15 @@ export function fileLedger(dir: string): Ledger {
 				if (holder !== owner || path.dirname(p) !== root) continue;
 				BUSY.delete(p);
 				const cur = readRecord(p);
-				if (cur) writeRecord(p, { sessionId: cur.sessionId, produced: cur.produced, rev: cur.rev });
+				if (cur) {
+					writeRecord(p, {
+						sessionId: cur.sessionId,
+						produced: cur.produced,
+						rev: cur.rev,
+						...(cur.baseSectionHashes !== undefined ? { baseSectionHashes: cur.baseSectionHashes } : {}),
+						...(cur.sectionHashes !== undefined ? { sectionHashes: cur.sectionHashes } : {}),
+					});
+				}
 			}
 		},
 	};

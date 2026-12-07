@@ -484,12 +484,12 @@ function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: Readonl
 }
 
 /**
- * Extracts only pi's non-built-in system prompt sections (skills, addendum, custom extension
- * sections), excluding the bridged tool-name list. Used both by `extractPiSystemPrompt` and to
- * detect mid-session instruction changes (e.g. `/autoresearch`) without triggering spurious
- * resends when background MCP servers connect.
+ * Extracts pi's non-built-in system prompt sections (skills, addendum, custom extension sections)
+ * as a section-name -> text map, excluding `AGY_NATIVE_SECTIONS` and the bridged tool-name list.
+ * Flattened plain prompts (without structured `sections`) return a single `"__plain__"` entry when
+ * non-empty.
  */
-export function extractPiSystemPromptSections(context: any, nativePluginSkills?: ReadonlySet<string>): string | undefined {
+export function extractPiSystemPromptSectionMap(context: any, nativePluginSkills?: ReadonlySet<string>): Map<string, string> {
 	const sections = new Map<string, string>();
 	let sawSections = false;
 	const plainParts: string[] = [];
@@ -511,19 +511,57 @@ export function extractPiSystemPromptSections(context: any, nativePluginSkills?:
 		plainParts.push(context.systemPrompt.trim());
 	}
 
-	const out: string[] = [];
+	const out = new Map<string, string>();
 	if (sawSections) {
 		// Preserve pi's addendum, skills (e.g. Atlas's deckhand-desk), and every custom extension section
 		for (const [name, value] of sections) {
 			if (AGY_NATIVE_SECTIONS.has(name)) continue;
 			const trimmed = filterAvailableSkills(value.trim(), nativePluginSkills);
-			if (trimmed) out.push(trimmed);
+			if (trimmed) out.set(name, trimmed);
 		}
 	} else if (plainParts.length) {
 		const extracted = extractPlainPiSystemPrompt(plainParts.join("\n\n"), nativePluginSkills);
-		if (extracted) out.push(extracted);
+		if (extracted) out.set("__plain__", extracted);
 	}
-	const text = out.join("\n\n").trim();
+	return out;
+}
+
+/**
+ * Strips the volatile `# Deckhand Loaded Memory...` data block from `deckhand_memory` (and
+ * flattened `__plain__` fallback prompts) so per-session `## Recent Sessions` / `MEMORY.md`
+ * changes between restarts never trigger spurious resends, while `# Deckhand Managed Instructions`
+ * (`AGENTS.md`, `pi.md`) changes still trigger focused delta updates.
+ */
+export function stripVolatileLoadedMemory(sectionName: string, text: string): string {
+	if (sectionName !== "deckhand_memory" && sectionName !== "__plain__") return text;
+	const m = /^# Deckhand Loaded Memory\b/m.exec(text);
+	if (!m) return text;
+	const before = text.slice(0, m.index);
+	if (sectionName === "deckhand_memory") return before.trim();
+	const rest = text.slice(m.index);
+	const closeMatch = /\r?\n<\/deckhand_memory>(?=\r?\n|$)/.exec(rest);
+	if (!closeMatch) {
+		// Fail closed on untagged flat prompts: never guess a heading/tag boundary inside
+		// Loaded Memory, since USER.md / MEMORY.md can legitimately contain `# Heading` or
+		// `<tag>` lines and must never leak outside the "treat strictly as data" header.
+		return before.trim();
+	}
+	const after = rest.slice(closeMatch.index);
+	return `${before.trimEnd()}${after}`
+		.replace(/(?:^|\r?\n+)<deckhand_memory>\s*<\/deckhand_memory>(?=\r?\n|$)/g, "\n\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+}
+
+/**
+ * Extracts only pi's non-built-in system prompt sections (skills, addendum, custom extension
+ * sections), excluding the bridged tool-name list. Used both by `extractPiSystemPrompt` and to
+ * detect mid-session instruction changes (e.g. `/autoresearch`) without triggering spurious
+ * resends when background MCP servers connect.
+ */
+export function extractPiSystemPromptSections(context: any, nativePluginSkills?: ReadonlySet<string>): string | undefined {
+	const map = extractPiSystemPromptSectionMap(context, nativePluginSkills);
+	const text = [...map.values()].join("\n\n").trim();
 	return text || undefined;
 }
 

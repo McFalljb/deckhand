@@ -412,6 +412,9 @@ deck_modal_drawer_over_the_deck :: proc(t: ^testing.T) {
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	dc_reset()
 	defer dc_reset()
+	prev_pi_probe := core.harness_installed_probe[.Pi]
+	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
+	defer core.harness_installed_probe[.Pi] = prev_pi_probe
 	for i in 0 ..< 12 do dc_session(u64(100 + 10 * i), dc_tab(u64(101 + 10 * i)))
 	state.current_session = 100
 	_ = ui_layout(1600, 900)

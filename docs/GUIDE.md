@@ -1426,7 +1426,12 @@ config). The plugin gives Claude:
   These hooks run in the background and add nothing to Claude's conversation;
 - four bundled subagents (`worker`, `reviewer`, `researcher`, `simplifier`) matching Deckhand's pi
   integration: isolated worktree implementation, read-only adversarial review, read-only external
-  web/docs/papers/talks research, and read-only design simplification/pivot critique.
+  web/docs/papers/talks research, and read-only design simplification/pivot critique. Custom
+  1-file profiles under `<notes root>/instructions/agents/{worker,reviewer,researcher,simplifier}.md`
+  (managed from **Atlas → Instructions & Skills → Subagent Profiles**) are automatically staged into
+  an immutable content-addressed plugin directory (`<data dir>/harness-skills/claude-deckhand/<sha>/`)
+  with redacted bodies, code-owned YAML frontmatter/tool allowlists, and Claude runtime footers;
+  editing or resetting a profile flags running Claude tabs with the Restart bar.
 
 **When something is missing.** On a Claude Code older than 2.1.295 the status marks come from these
 hooks (Claude Code's own status reports came later), and a bar says so with **Copy update
@@ -2714,7 +2719,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Learned instruction rules (`rule_list`, `rule_propose`,
   `rule_approve`, `rule_prune`, `rule_drift_lint`), unified instructions commands
   (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
-  `adoption_restore`), and unified skills commands (`skills_inventory`, `skill_set_scope`,
+  `adoption_restore`), 1-file subagent profile commands (`subagent_profiles_get`,
+  `subagent_profile_set`, exposed under **Atlas → Instructions & Skills → Subagent Profiles** in
+  both the native macOS app and web UI alongside read-only discovery of custom
+  `~/.pi/agent/agents/*.md` and `~/.claude/agents/*.md` files), and unified skills commands (`skills_inventory`, `skill_set_scope`,
   `skill_trust_assets`, `skill_adopt`, `skills_adopt_all`, `skills_trust_all`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
   per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`, and `overrides.json` modes
   `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s

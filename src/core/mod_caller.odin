@@ -159,6 +159,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"instructions_set",
 	"instructions_adopt",
 	"adoption_list",
+	"subagent_profiles_get",
 	"skills_inventory",
 	"skill_set_scope",
 	"skill_trust_assets",

@@ -269,6 +269,10 @@ claude_file_class :: proc(path: string) -> Claude_File_Class {
 	p, _ := filepath.clean(path, context.temp_allocator)
 	if settings_credential(p) do return .Ignored // Claude's state and credentials too (claude_credential)
 	if plugin := claude_plugin_dir(); plugin != "" && (under(p, plugin) || under(p, fs_real(plugin))) do return .Restart
+	if adir := subagent_profiles_dir(context.temp_allocator); adir != "" && strings.has_suffix(p, ".md") {
+		real_adir := fs_real(adir)
+		if under(p, adir) || (real_adir != "" && under(p, real_adir)) do return .Restart
+	}
 	switch filepath.base(p) {
 	case "CLAUDE.md", "CLAUDE.local.md", ".mcp.json": return .Restart
 	}
@@ -855,7 +859,13 @@ claude_reload_note_save :: proc(path: string) {
 		in_config = true
 		scope = account_scope(cfg, .Claude) // only that account's tabs read it ("" while one account runs)
 	}
-	if !in_config && (plugin == "" || !under(p, plugin)) {
+	in_profiles := false
+	if adir := subagent_profiles_dir(context.temp_allocator); adir != "" {
+		real_adir := fs_real(adir)
+		if under(p, adir) || (real_adir != "" && under(p, real_adir)) do in_profiles = true
+	}
+	in_plugin := plugin != "" && (under(p, plugin) || (fs_real(plugin) != "" && under(p, fs_real(plugin))))
+	if !in_config && !in_plugin && !in_profiles {
 		// a project's file: the folder that holds its .claude/ (at any depth in it), else its own
 		if i := strings.last_index(p, "/.claude/"); i > 0 do scope = p[:i]
 		else do scope = filepath.dir(p)
@@ -1150,6 +1160,7 @@ claude_reload_build :: proc(cwds: []string, harness := Harness.Claude) {
 			add(w, fmt.tprintf("%s/AGENTS.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/CLAUDE.md", idir), "", .File, ids)
 			add(w, fmt.tprintf("%s/overrides.json", idir), "", .File, ids)
+			add(w, fmt.tprintf("%s/agents", idir), "", .Folder, ids)
 		}
 		if exp_root := skills_harness_export_root(context.temp_allocator); exp_root != "" {
 			add(w, fmt.tprintf("%s/claude-plugin/skills", exp_root), "", .Folder, ids)

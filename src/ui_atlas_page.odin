@@ -165,6 +165,10 @@ Atlas_Hit_Kind :: enum u8 {
 	Inst_Adopt_Toggle_Archive,
 	Inst_Adopt_Confirm,
 	Inst_Adopt_Cancel,
+	Subprof_Edit,
+	Subprof_Preview_Toggle,
+	Subprof_Reset,
+	Subprof_Custom_Open,
 	Adoption_Restore_Keep,
 	Adoption_Restore_Remove,
 	Adoption_Restore_Confirm,
@@ -489,6 +493,42 @@ Atlas_Instructions_Data :: struct {
 	all_native_files: [dynamic]Atlas_Native_Inst_File,
 }
 
+ATLAS_SUBPROF_COUNT :: 4
+
+Atlas_Subagent_Profile :: struct {
+	role:             string,
+	title:            string,
+	description:      string,
+	read_only:        bool,
+	path:             string,
+	exists:           bool,
+	customized:       bool,
+	text:             string,
+	default_text:     string,
+	hash:             string,
+	bytes:            int,
+	lines:            int,
+	estimated_tokens: int,
+	mutating:         bool,
+}
+
+Atlas_Subagent_Custom_File :: struct {
+	harness:          string,
+	name:             string,
+	path:             string,
+	bytes:            int,
+	lines:            int,
+	estimated_tokens: int,
+}
+
+Atlas_Subagent_Profiles_Data :: struct {
+	loaded:       bool,
+	agents_dir:   string,
+	profiles:     [ATLAS_SUBPROF_COUNT]Atlas_Subagent_Profile,
+	profile_cnt:  int,
+	custom_files: [dynamic]Atlas_Subagent_Custom_File,
+}
+
 Atlas_Inst_Adopt_State :: struct {
 	active:               bool,
 	source_path:          string, // owned
@@ -723,6 +763,9 @@ Atlas_Op_Kind :: enum u8 {
 	Ledger_Undo,
 	Inst_Edit_Refresh,
 	Inst_Edit_Create,
+	Subprof_Edit_Refresh,
+	Subprof_Edit_Create,
+	Subprof_Reset,
 	Drift_Lint,
 	Curator_Run,
 	Review_Run,
@@ -940,6 +983,13 @@ Atlas_Page_State :: struct {
 	inst_adopt_op:        Atlas_Inst_Adopt_Op,
 	inst_adopt_req_source: string, // heap
 	inst_adopt_req_target: string, // heap
+	// Subagent profiles cache (Subagent_Profiles_Get)
+	subprof_arena:         virtual.Arena,
+	subprof_arena_init:    bool,
+	subprof_load:          Atlas_Async_Load,
+	subagent_profiles:     Atlas_Subagent_Profiles_Data,
+	subprof_preview_open:  bool,
+	subprof_preview_idx:   int,
 	// Adoption history cache (Adoption_List)
 	adopt_arena:          virtual.Arena,
 	adopt_arena_init:     bool,
@@ -1384,6 +1434,17 @@ atlas_inst_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
+@(private = "file")
+atlas_subprof_reset_arena :: proc() -> runtime.Allocator {
+	if atlas_page.subprof_arena_init do virtual.arena_destroy(&atlas_page.subprof_arena)
+	_ = virtual.arena_init_growing(&atlas_page.subprof_arena)
+	atlas_page.subprof_arena_init = true
+	a := virtual.arena_allocator(&atlas_page.subprof_arena)
+	atlas_page.subagent_profiles = {}
+	atlas_page.subagent_profiles.custom_files = make([dynamic]Atlas_Subagent_Custom_File, 0, 0, a)
+	return a
+}
+
 atlas_adopt_reset_arena :: proc() -> runtime.Allocator {
 	if atlas_page.adopt_arena_init do virtual.arena_destroy(&atlas_page.adopt_arena)
 	_ = virtual.arena_init_growing(&atlas_page.adopt_arena)
@@ -1592,6 +1653,7 @@ atlas_after_file_tab_change :: proc() {
 	atlas_skill_remove_confirm_clear()
 	atlas_overview_refresh()
 	atlas_instructions_refresh()
+	atlas_subprof_refresh()
 	atlas_skills_refresh()
 }
 
@@ -1885,6 +1947,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_memory_search_poll() do changed = true
 	if atlas_memory_open_poll() do changed = true
 	if atlas_load_poll(&atlas_page.inst_load, atlas_instructions_apply, atlas_instructions_refresh) do changed = true
+	if atlas_load_poll(&atlas_page.subprof_load, atlas_subprof_apply, atlas_subprof_refresh) do changed = true
 	if atlas_load_poll(&atlas_page.skills_load, atlas_skills_apply, atlas_skills_refresh) do changed = true
 	if atlas_load_poll(&atlas_page.adopt_load, atlas_adoptions_apply, atlas_adoptions_refresh) do changed = true
 	if atlas_load_poll(&atlas_page.pol_load, atlas_policies_apply, atlas_policies_refresh) do changed = true
@@ -2008,6 +2071,13 @@ atlas_op_set_mutating :: proc(kind: Atlas_Op_Kind, key: string, uval: u64, arg1:
 		for &rej in atlas_page.rejections {
 			if rej.id == key {
 				rej.mutating = on
+				break
+			}
+		}
+	case .Subprof_Reset:
+		for i in 0 ..< atlas_page.subagent_profiles.profile_cnt {
+			if atlas_page.subagent_profiles.profiles[i].role == key {
+				atlas_page.subagent_profiles.profiles[i].mutating = on
 				break
 			}
 		}
@@ -2158,6 +2228,15 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		return r.ok && !r.pending
 	case .Inst_Edit_Create:
 		atlas_inst_edit_create_apply(r, key, arg1, arg2)
+		return r.ok && !r.pending
+	case .Subprof_Edit_Refresh:
+		atlas_subprof_edit_refresh_apply(r, key, arg1)
+		return r.ok && !r.pending
+	case .Subprof_Edit_Create:
+		atlas_subprof_edit_create_apply(r, key, arg1, arg2)
+		return r.ok && !r.pending
+	case .Subprof_Reset:
+		atlas_subprof_reset_apply(r, key)
 		return r.ok && !r.pending
 	case .Drift_Lint:
 		atlas_drift_lint_apply(r)
@@ -2456,6 +2535,7 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 		atlas_mods_refresh(force)
 	case .Skills_Rules:
 		atlas_instructions_refresh(force)
+		atlas_subprof_refresh(force)
 		atlas_skills_refresh(force)
 		atlas_adoptions_refresh(force)
 		atlas_policies_refresh(force)
@@ -4178,6 +4258,86 @@ atlas_instructions_apply :: proc(r: core.Result) {
 	app.redraw = true
 }
 
+atlas_subprof_refresh :: proc(force := false) {
+	if r, ready := atlas_load_start(&atlas_page.subprof_load, core.Subagent_Profiles_Get{}, force); ready {
+		atlas_subprof_apply(r)
+	}
+}
+
+@(private = "file")
+atlas_subprof_apply :: proc(r: core.Result) {
+	if !r.ok {
+		atlas_load_set_err(&atlas_page.subprof_load, r.error != "" ? r.error : "could not load subagent profiles")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&atlas_page.subprof_load, "background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	v, jerr := jg.parse_string(r.data, .JSON, true, context.temp_allocator, max_depth = 8)
+	if jerr != nil {
+		atlas_load_set_err(&atlas_page.subprof_load, "could not parse subagent profiles")
+		app.redraw = true
+		return
+	}
+	root, rok := v.(json.Object)
+	if !rok {
+		atlas_load_set_err(&atlas_page.subprof_load, "unexpected subagent profiles response")
+		app.redraw = true
+		return
+	}
+	a := atlas_subprof_reset_arena()
+	sp := Atlas_Subagent_Profiles_Data {
+		loaded       = true,
+		agents_dir   = atlas_json_str(root, "agents_dir", a),
+		custom_files = make([dynamic]Atlas_Subagent_Custom_File, 0, 4, a),
+	}
+	if arr, aok := root["profiles"].(json.Array); aok {
+		for item in arr {
+			if sp.profile_cnt >= ATLAS_SUBPROF_COUNT do break
+			po, pok := item.(json.Object)
+			if !pok do continue
+			role := atlas_json_str(po, "role", a)
+			sp.profiles[sp.profile_cnt] = Atlas_Subagent_Profile {
+				role             = role,
+				title            = atlas_json_str(po, "title", a),
+				description      = atlas_json_str(po, "description", a),
+				read_only        = atlas_json_bool(po, "read_only"),
+				path             = atlas_json_str(po, "path", a),
+				exists           = atlas_json_bool(po, "exists"),
+				customized       = atlas_json_bool(po, "customized"),
+				text             = atlas_json_str(po, "text", a),
+				default_text     = atlas_json_str(po, "default_text", a),
+				hash             = atlas_json_str(po, "hash", a),
+				bytes            = atlas_json_int(po, "bytes"),
+				lines            = atlas_json_int(po, "lines"),
+				estimated_tokens = atlas_json_int(po, "estimated_tokens"),
+				mutating         = atlas_op_in_flight(.Subprof_Reset, role),
+			}
+			sp.profile_cnt += 1
+		}
+	}
+	if carr, cok := root["custom_files"].(json.Array); cok {
+		for item in carr {
+			co, ok := item.(json.Object)
+			if !ok do continue
+			append(&sp.custom_files, Atlas_Subagent_Custom_File {
+				harness          = atlas_json_str(co, "harness", a),
+				name             = atlas_json_str(co, "name", a),
+				path             = atlas_json_str(co, "path", a),
+				bytes            = atlas_json_int(co, "bytes"),
+				lines            = atlas_json_int(co, "lines"),
+				estimated_tokens = atlas_json_int(co, "estimated_tokens"),
+			})
+		}
+	}
+	atlas_page.subagent_profiles = sp
+	atlas_load_set_err(&atlas_page.subprof_load, "")
+	app.redraw = true
+}
+
 atlas_adoptions_refresh :: proc(force := false) {
 	if r, ready := atlas_load_start(&atlas_page.adopt_load, core.Adoption_List{}, force); ready {
 		atlas_adoptions_apply(r)
@@ -4881,6 +5041,91 @@ atlas_inst_edit_create_apply :: proc(r: core.Result, target, label, existing_pat
 	if path != "" {
 		atlas_open_file_path(path, label)
 	}
+}
+
+atlas_subprof_edit_role :: proc(role, existing_path, label: string, exists: bool) {
+	if exists && existing_path != "" {
+		atlas_open_file_path(existing_path, label)
+		return
+	}
+	if atlas_op_in_flight(.Subprof_Edit_Refresh, role) || atlas_op_in_flight(.Subprof_Edit_Create, role) do return
+	// Re-check disk via a fresh Subagent_Profiles_Get AND os.exists(path) before seeding
+	// a missing file so an externally-created file is never clobbered.
+	_ = atlas_op_start(.Subprof_Edit_Refresh, core.Subagent_Profiles_Get{}, key = role, arg1 = label)
+}
+
+@(private = "file")
+atlas_subprof_edit_refresh_apply :: proc(r: core.Result, role, label: string) {
+	atlas_subprof_apply(r)
+	if atlas_page.subprof_load.err != "" || !atlas_page.subagent_profiles.loaded {
+		toast_show(fmt.tprintf("Could not check %s — click Refresh and try again", label), err = true)
+		return
+	}
+	path := ""
+	def_text := ""
+	now_exists := false
+	for i in 0 ..< atlas_page.subagent_profiles.profile_cnt {
+		p := atlas_page.subagent_profiles.profiles[i]
+		if p.role == role {
+			path = p.path
+			def_text = p.default_text
+			now_exists = p.exists
+			break
+		}
+	}
+	if path != "" && os.exists(path) {
+		now_exists = true
+	}
+	if now_exists {
+		if path != "" do atlas_open_file_path(path, label)
+		return
+	}
+	_ = atlas_op_start(.Subprof_Edit_Create, core.Subagent_Profile_Set{role = role, text = def_text}, key = role, arg1 = label, arg2 = path)
+}
+
+@(private = "file")
+atlas_subprof_edit_create_apply :: proc(r: core.Result, role, label, existing_path: string) {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", label), err = true)
+		return
+	}
+	if r.pending {
+		toast_show(fmt.tprintf("Could not create %s — background core reply did not finish", label), err = true)
+		return
+	}
+	path := existing_path
+	if path == "" && r.data != "" {
+		path = core.json_path(r.data, "path")
+	}
+	for i in 0 ..< atlas_page.subagent_profiles.profile_cnt {
+		if atlas_page.subagent_profiles.profiles[i].role == role {
+			atlas_page.subagent_profiles.profiles[i].exists = true
+			break
+		}
+	}
+	atlas_load_mark_mutated(&atlas_page.subprof_load)
+	atlas_subprof_refresh()
+	if path != "" {
+		atlas_open_file_path(path, label)
+	}
+}
+
+@(private = "file")
+atlas_subprof_reset_apply :: proc(r: core.Result, role: string) {
+	atlas_op_set_mutating(.Subprof_Reset, role, 0, "", false)
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not reset %s.md", role), err = true)
+		app.redraw = true
+		return
+	}
+	if r.pending {
+		toast_show(fmt.tprintf("Could not reset %s.md — background core reply did not finish", role), err = true)
+		app.redraw = true
+		return
+	}
+	toast_show(fmt.tprintf("Reset %s.md to built-in default", role))
+	atlas_load_mark_mutated(&atlas_page.subprof_load)
+	atlas_subprof_refresh()
 }
 
 @(private = "file")
@@ -7660,6 +7905,108 @@ atlas_native_skill_card :: proc(ns: Atlas_Native_Skill_Row, i: int, w: f32) {
 }
 
 @(private = "file")
+atlas_subagent_profiles_card :: proc(inner_w: f32, q: string) {
+	th := theme()
+	sp := &atlas_page.subagent_profiles
+
+	if clay.UI(clay.ID("atlas_subprof_card"))({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+		backgroundColor = cc(th.bg_elevated),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+	}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			clay.Text("Subagent Profiles", txt(th.text, WEIGHT_BOLD))
+			atlas_badge("pi & Claude Code", th.accent)
+			if sp.loaded && atlas_load_show_header(atlas_page.subprof_load) {
+				clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+			}
+		}
+		clay.Text("One editable Markdown file per Deckhand subagent role under instructions/agents/. Tool allowlists and per-harness runtime footers stay code-owned.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
+
+		if atlas_page.subprof_load.err != "" {
+			clay.TextDynamic(clip(fmt.tprintf("Could not load subagent profiles: %s — click Refresh to retry.", atlas_page.subprof_load.err), inner_w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+		}
+		if !sp.loaded {
+			if atlas_page.subprof_load.loading {
+				clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+			}
+			return
+		}
+
+		for si in 0 ..< sp.profile_cnt {
+			p := sp.profiles[si]
+			if !atlas_search_matches(q, p.role, p.title, p.description, p.path) do continue
+			prev_open := atlas_page.subprof_preview_open && atlas_page.subprof_preview_idx == si
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+					clay.TextDynamic(p.title != "" ? p.title : p.role, txt(th.text, WEIGHT_BOLD))
+					if p.read_only {
+						atlas_badge("Read-only", th.text_muted)
+					} else {
+						atlas_badge("Writer", th.accent)
+					}
+					if p.customized {
+						atlas_badge("Customized", th.accent)
+					} else {
+						atlas_badge("Default", th.text_muted)
+					}
+					spacer()
+					stats := fmt.tprintf("%d lines · %s · ~%s tokens", p.lines, atlas_fmt_bytes(i64(p.bytes)), atlas_fmt_tokens(p.estimated_tokens))
+					clay.TextDynamic(stats, txt(th.text_muted, FONT_UI_SMALL))
+					if p.mutating {
+						atlas_updating_label()
+					} else {
+						atlas_pill_btn(clay.ID("atlas_subprof_edit", u32(si)), fmt.tprintf("Edit %s.md", p.role), {what = .Subprof_Edit, idx = si})
+						atlas_pill_btn(clay.ID("atlas_subprof_prev", u32(si)), prev_open ? "Hide" : "Preview", {what = .Subprof_Preview_Toggle, idx = si}, active = prev_open)
+						if p.exists || p.customized {
+							atlas_pill_btn(clay.ID("atlas_subprof_reset", u32(si)), "Reset", {what = .Subprof_Reset, idx = si})
+						}
+					}
+				}
+				if prev_open {
+					clay.Text("Applies: Next turn in pi · Next start/restart in Claude Code", txt(th.text_muted, FONT_UI_SMALL))
+					preview_cut := core.cut_utf8(p.text, 1200)
+					if len(p.text) > len(preview_cut) {
+						preview_cut = fmt.tprintf("%s\n… (%s total)", preview_cut, atlas_fmt_bytes(i64(len(p.text))))
+					}
+					prev_w, _ := wrap_clip(preview_cut, max(f32(60), inner_w - px(4 * SP_2)), 14, FONT_MONO)
+					if clay.UI()({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))},
+						backgroundColor = cc(th.bg_field),
+						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+					}) {
+						clay.TextDynamic(prev_w, {textColor = cc(th.text_secondary), fontId = FONT_MONO, wrapMode = .Newlines})
+					}
+				}
+			}
+		}
+
+		if len(sp.custom_files) > 0 {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {top = pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.Text("Custom Subagents", txt(th.text_secondary, WEIGHT_BOLD))
+					atlas_badge(fmt.tprintf("%d", len(sp.custom_files)), th.text_muted)
+					clay.Text("Read-only (~/.pi/agent/agents & ~/.claude/agents)", txt(th.text_muted, FONT_UI_SMALL))
+				}
+				for cf, ci in sp.custom_files {
+					if !atlas_search_matches(q, cf.harness, cf.name, cf.path) do continue
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+						atlas_badge(cf.harness == "claude" ? "Claude" : "pi", th.text_muted)
+						clay.TextDynamic(cf.name, txt(th.text, WEIGHT_BOLD))
+						clay.TextDynamic(clip(core.path_tilde(cf.path), max(f32(80), inner_w * 0.45), FONT_MONO), txt(th.text_muted, FONT_MONO))
+						spacer()
+						cstats := fmt.tprintf("%d lines · %s · ~%s tokens", cf.lines, atlas_fmt_bytes(i64(cf.bytes)), atlas_fmt_tokens(cf.estimated_tokens))
+						clay.TextDynamic(cstats, txt(th.text_muted, FONT_UI_SMALL))
+						atlas_pill_btn(clay.ID("atlas_subprof_custom_open", u32(ci)), "Open", {what = .Subprof_Custom_Open, idx = ci})
+					}
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
 atlas_instructions_section :: proc(w: f32, q: string) {
 	th := theme()
 	inst := &atlas_page.instructions
@@ -7745,6 +8092,9 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 			}
 		}
 	}
+
+	// Subagent Profiles card (directly below Per-Harness Overrides)
+	atlas_subagent_profiles_card(inner_w, q)
 
 	// Effective Preview panel (toggleable)
 	if atlas_page.inst_preview_open {
@@ -8957,6 +9307,15 @@ atlas_view_hit :: proc(v: core.Atlas_View) -> Hit {
 			if clay.PointerOver(clay.ID("atlas_inst_adopt_ok")) do return Hit_Atlas{what = .Inst_Adopt_Confirm}
 			if clay.PointerOver(clay.ID("atlas_inst_adopt_no")) do return Hit_Atlas{what = .Inst_Adopt_Cancel}
 		}
+		// Subagent Profiles controls
+		for si in 0 ..< atlas_page.subagent_profiles.profile_cnt {
+			if clay.PointerOver(clay.ID("atlas_subprof_edit", u32(si))) do return Hit_Atlas{what = .Subprof_Edit, idx = si}
+			if clay.PointerOver(clay.ID("atlas_subprof_prev", u32(si))) do return Hit_Atlas{what = .Subprof_Preview_Toggle, idx = si}
+			if clay.PointerOver(clay.ID("atlas_subprof_reset", u32(si))) do return Hit_Atlas{what = .Subprof_Reset, idx = si}
+		}
+		for ci in 0 ..< len(atlas_page.subagent_profiles.custom_files) {
+			if clay.PointerOver(clay.ID("atlas_subprof_custom_open", u32(ci))) do return Hit_Atlas{what = .Subprof_Custom_Open, idx = ci}
+		}
 		// Unified Skills filter + bulk adopt/trust + native skills + inline skill adopt
 		if clay.PointerOver(clay.ID("atlas_sk_adopt_all")) do return Hit_Atlas{what = .Skills_Adopt_All_Start}
 		if clay.PointerOver(clay.ID("atlas_sk_trust_all")) do return Hit_Atlas{what = .Skills_Trust_All}
@@ -9626,6 +9985,33 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 		atlas_inst_adopt_clear()
 		app.redraw = true
+	case .Subprof_Edit:
+		if h.idx >= 0 && h.idx < atlas_page.subagent_profiles.profile_cnt {
+			p := atlas_page.subagent_profiles.profiles[h.idx]
+			atlas_subprof_edit_role(p.role, p.path, fmt.tprintf("%s.md", p.role), p.exists)
+		}
+	case .Subprof_Preview_Toggle:
+		if h.idx >= 0 && h.idx < atlas_page.subagent_profiles.profile_cnt {
+			if atlas_page.subprof_preview_open && atlas_page.subprof_preview_idx == h.idx {
+				atlas_page.subprof_preview_open = false
+			} else {
+				atlas_page.subprof_preview_open = true
+				atlas_page.subprof_preview_idx = h.idx
+			}
+			app.redraw = true
+		}
+	case .Subprof_Reset:
+		if h.idx >= 0 && h.idx < atlas_page.subagent_profiles.profile_cnt {
+			p := &atlas_page.subagent_profiles.profiles[h.idx]
+			if p.mutating || atlas_op_in_flight(.Subprof_Reset, p.role) do break
+			p.mutating = true
+			_ = atlas_op_start(.Subprof_Reset, core.Subagent_Profile_Set{role = p.role, reset = true, expected_hash = p.hash}, key = p.role)
+		}
+	case .Subprof_Custom_Open:
+		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.custom_files) {
+			cf := atlas_page.subagent_profiles.custom_files[h.idx]
+			atlas_open_file_path(cf.path, fmt.tprintf("%s.md", cf.name))
+		}
 	case .Adoption_Restore_Keep:
 		if atlas_page.adopt_restore_load.loading do break
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {

@@ -13338,6 +13338,70 @@ Atlas_Investigate.c	dump	Atlas_Investigate{problem_id="https://user:pass@host124
 Atlas_Investigate.c	p.wire	=dump
 Atlas_Investigate.c	ui.wire	=p.wire
 Atlas_Investigate.c	clone	same
+Subagent_Profiles_Get.zero	log	{"type":"subagent_profiles_get"}
+Subagent_Profiles_Get.zero	red	=log
+Subagent_Profiles_Get.zero	wire	=log
+Subagent_Profiles_Get.zero	var	{"subagent_profiles_get":{}}
+Subagent_Profiles_Get.zero	dump	Subagent_Profiles_Get{}
+Subagent_Profiles_Get.zero	p.wire	=dump
+Subagent_Profiles_Get.zero	ui.wire	=p.wire
+Subagent_Profiles_Get.zero	clone	same
+Subagent_Profiles_Get.a	log	{"type":"subagent_profiles_get"}
+Subagent_Profiles_Get.a	red	=log
+Subagent_Profiles_Get.a	wire	=log
+Subagent_Profiles_Get.a	var	{"subagent_profiles_get":{}}
+Subagent_Profiles_Get.a	dump	Subagent_Profiles_Get{}
+Subagent_Profiles_Get.a	p.wire	=dump
+Subagent_Profiles_Get.a	ui.wire	=p.wire
+Subagent_Profiles_Get.a	clone	same
+Subagent_Profiles_Get.b	log	{"type":"subagent_profiles_get"}
+Subagent_Profiles_Get.b	red	=log
+Subagent_Profiles_Get.b	wire	=log
+Subagent_Profiles_Get.b	var	{"subagent_profiles_get":{}}
+Subagent_Profiles_Get.b	dump	Subagent_Profiles_Get{}
+Subagent_Profiles_Get.b	p.wire	=dump
+Subagent_Profiles_Get.b	ui.wire	=p.wire
+Subagent_Profiles_Get.b	clone	same
+Subagent_Profiles_Get.c	log	{"type":"subagent_profiles_get"}
+Subagent_Profiles_Get.c	red	=log
+Subagent_Profiles_Get.c	wire	=log
+Subagent_Profiles_Get.c	var	{"subagent_profiles_get":{}}
+Subagent_Profiles_Get.c	dump	Subagent_Profiles_Get{}
+Subagent_Profiles_Get.c	p.wire	=dump
+Subagent_Profiles_Get.c	ui.wire	=p.wire
+Subagent_Profiles_Get.c	clone	same
+Subagent_Profile_Set.zero	log	{"type":"subagent_profile_set","role":""}
+Subagent_Profile_Set.zero	red	{"type":"subagent_profile_set","role":"<redacted 0 bytes>"}
+Subagent_Profile_Set.zero	wire	=log
+Subagent_Profile_Set.zero	var	{"subagent_profile_set":{"role":"","text":null,"reset":false,"expected_hash":""}}
+Subagent_Profile_Set.zero	dump	Subagent_Profile_Set{role="", text=?, reset=false, expected_hash=""}
+Subagent_Profile_Set.zero	p.wire	=dump
+Subagent_Profile_Set.zero	ui.wire	=p.wire
+Subagent_Profile_Set.zero	clone	same
+Subagent_Profile_Set.a	log	{"type":"subagent_profile_set","role":"s1251 \"q\\\" \n\t ✓","text":"s1254 \"q\\\" \n\t ✓","reset":true,"expected_hash":"s1256 \"q\\\" \n\t ✓"}
+Subagent_Profile_Set.a	red	{"type":"subagent_profile_set","role":"<redacted 17 bytes>","text":"<redacted 17 bytes>","reset":true,"expected_hash":"<redacted 17 bytes>"}
+Subagent_Profile_Set.a	wire	=log
+Subagent_Profile_Set.a	var	{"subagent_profile_set":{"role":"s1251 \"q\\\" \n\t ✓","text":"s1254 \"q\\\" \n\t ✓","reset":true,"expected_hash":"s1256 \"q\\\" \n\t ✓"}}
+Subagent_Profile_Set.a	dump	Subagent_Profile_Set{role="s1251 \"q\\\" \n\t ✓", text="s1254 \"q\\\" \n\t ✓", reset=true, expected_hash="s1256 \"q\\\" \n\t ✓"}
+Subagent_Profile_Set.a	p.wire	=dump
+Subagent_Profile_Set.a	ui.wire	=p.wire
+Subagent_Profile_Set.a	clone	same
+Subagent_Profile_Set.b	log	{"type":"subagent_profile_set","role":"https://user:pw@host1251.example/p?q=1#f","text":"user:pw@bare1254.example/x","expected_hash":"https://user:pw@host1256.example/p?q=1#f"}
+Subagent_Profile_Set.b	red	{"type":"subagent_profile_set","role":"<redacted 40 bytes>","text":"<redacted 26 bytes>","expected_hash":"<redacted 40 bytes>"}
+Subagent_Profile_Set.b	wire	=log
+Subagent_Profile_Set.b	var	{"subagent_profile_set":{"role":"https://user:pw@host1251.example/p?q=1#f","text":"user:pw@bare1254.example/x","reset":false,"expected_hash":"https://user:pw@host1256.example/p?q=1#f"}}
+Subagent_Profile_Set.b	dump	Subagent_Profile_Set{role="https://user:pw@host1251.example/p?q=1#f", text="user:pw@bare1254.example/x", reset=false, expected_hash="https://user:pw@host1256.example/p?q=1#f"}
+Subagent_Profile_Set.b	p.wire	=dump
+Subagent_Profile_Set.b	ui.wire	=p.wire
+Subagent_Profile_Set.b	clone	same
+Subagent_Profile_Set.c	log	{"type":"subagent_profile_set","role":"https://user:pass@host1251.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1251#frag","text":"https://user:pass@host1254.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1254#frag","expected_hash":"https://user:pass@host1256.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1256#frag"}
+Subagent_Profile_Set.c	red	{"type":"subagent_profile_set","role":"<redacted 119 bytes>","text":"<redacted 119 bytes>","expected_hash":"<redacted 119 bytes>"}
+Subagent_Profile_Set.c	wire	=log
+Subagent_Profile_Set.c	var	{"subagent_profile_set":{"role":"https://user:pass@host1251.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1251#frag","text":"https://user:pass@host1254.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1254#frag","reset":false,"expected_hash":"https://user:pass@host1256.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1256#frag"}}
+Subagent_Profile_Set.c	dump	Subagent_Profile_Set{role="https://user:pass@host1251.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1251#frag", text="https://user:pass@host1254.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1254#frag", reset=false, expected_hash="https://user:pass@host1256.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1256#frag"}
+Subagent_Profile_Set.c	p.wire	=dump
+Subagent_Profile_Set.c	ui.wire	=p.wire
+Subagent_Profile_Set.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -13703,6 +13767,8 @@ instructions_set	parse.digest	7cfef08ea5192df8 51
 instructions_adopt	parse.digest	bcf6e6f38f97ae97 71
 adoption_list	parse.digest	618be6ca9bb0c6e4 11
 adoption_restore	parse.digest	43a33c606ec1a16c 41
+subagent_profiles_get	parse.digest	a70b6edb11b4b750 11
+subagent_profile_set	parse.digest	656491e6588de188 51
 skills_inventory	parse.digest	b8328b120c0a4557 21
 skill_set_scope	parse.digest	6bb6b7337e3d9dc0 61
 skill_trust_assets	parse.digest	3b33485c29cf2f9d 31

@@ -389,7 +389,7 @@ claude_restore :: proc(t: ^testing.T) {
 		}
 		time.sleep(20 * time.Millisecond)
 	}
-	testing.expect(t, strings.contains(args, "--plugin-dir\n") && strings.contains(args, "integrations/claude-code\n"), args)
+	testing.expect(t, strings.contains(args, "--plugin-dir\n") && (strings.contains(args, "/claude-deckhand/") || strings.contains(args, "integrations/claude-code\n")), args)
 	testing.expect(t, strings.contains(args, fmt.tprintf("--resume\n%s\n--verbose", sid)), args)
 	// a saved tab whose session id or flags were tampered with is dropped, not started
 	bad, _ := strings.replace_all(text, sid, "--plugin-dir", context.temp_allocator)
@@ -552,7 +552,7 @@ claude_resume_flags_user_only :: proc(t: ^testing.T) {
 		return ""
 	}
 	argf := fmt.tprintf("%s/claude-argv", dir)
-	plugin := os.get_env("DECKHAND_CLAUDE_PLUGIN", context.temp_allocator)
+	plugin := core.claude_staged_plugin_dir(os.get_env("DECKHAND_CLAUDE_PLUGIN", context.temp_allocator))
 	bare := fmt.tprintf("--plugin-dir\n%s\n%s--resume\n%s\n", plugin, core.usage_claude_settings_argv_for_test(), sid) // Deckhand's status line (usage_claude.odin), then the resume
 	for caller in ([]core.Caller{{kind = .Control}, {kind = .Script}}) {
 		testing.expect_value(t, argv_of(t, sid, argf, caller), bare)

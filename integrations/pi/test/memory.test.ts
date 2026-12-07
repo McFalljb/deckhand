@@ -2092,3 +2092,133 @@ test("memory extension: read-only sessions refuse all mutating customization too
 		assert.deepEqual(sentTypes, ["instructions_get", "skills_inventory"], "mutating tools must not send core commands in read-only sessions");
 	});
 });
+
+test("memory extension: subagent child with customized deckhand.<role> profile skips instructions_context while preserving fenced Loaded Memory", async () => {
+	const root = mkVault();
+	const agentsDir = path.join(root, "instructions", "agents");
+	fs.mkdirSync(agentsDir, { recursive: true });
+	fs.writeFileSync(path.join(agentsDir, "worker.md"), "Custom worker instructions only.\n");
+	fs.writeFileSync(path.join(agentsDir, "reviewer.md"), "Custom reviewer instructions only.\n");
+
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+
+	// Case 1: Customized deckhand.worker detected via event.systemPrompt -> skips instructions_context, keeps fenced Loaded Memory
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: true,
+							instructions_context: "# Deckhand Managed Instructions\n\n## AGENTS.md\n- Parent global rule that must NOT leak.\n",
+							context: "# Deckhand Loaded Memory\n\n## USER.md\n- Prefers concise diffs\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const [res] = await pi.fire("before_agent_start", {
+			systemPrompt: '<active_agent name="deckhand.worker"/>\nCustom worker instructions only.',
+		});
+		assert.ok(res?.systemPrompt, "fenced Loaded Memory should still be injected");
+		assert.doesNotMatch(res.systemPrompt, /Parent global rule that must NOT leak/, "must skip parent instructions_context for customized deckhand role");
+		assert.match(res.systemPrompt, /<<<MEMORY_DATA_START>>>[\s\S]*Prefers concise diffs[\s\S]*<<<MEMORY_DATA_END>>>/);
+	});
+
+	// Case 2: Customized deckhand.reviewer detected via event.systemPromptOptions.customPrompt -> skips instructions_context, keeps fenced Loaded Memory
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: true,
+							instructions_context: "# Deckhand Managed Instructions\n- Parent global rule.\n",
+							context: "## MEMORY.md\n- Uses Odin.\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const sections: Record<string, string> = {};
+		const [res] = await pi.fire("before_agent_start", {
+			systemPrompt: "BASE",
+			systemPromptOptions: {
+				sections,
+				customPrompt: '<active_agent name="deckhand.reviewer"/>\nCustom reviewer.',
+			},
+		});
+		assert.equal(res, undefined);
+		assert.doesNotMatch(sections.deckhand_memory ?? "", /Parent global rule/);
+		assert.match(sections.deckhand_memory ?? "", /<<<MEMORY_DATA_START>>>[\s\S]*Uses Odin\.[\s\S]*<<<MEMORY_DATA_END>>>/);
+	});
+
+	// Case 3: Customized deckhand.worker with data.enabled === false -> injects nothing at all
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: false,
+							instructions_context: "# Deckhand Managed Instructions\n- Parent global rule.\n",
+							context: "## MEMORY.md\n- Disabled memory.\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const [res] = await pi.fire("before_agent_start", {
+			systemPrompt: '<active_agent name="deckhand.worker"/>\nCustom worker.',
+		});
+		assert.equal(res, undefined, "must inject nothing when customized role skips instructions and memory is disabled");
+	});
+
+	// Case 4: Unmodified deckhand.researcher (no researcher.md) -> keeps injecting instructions_context + Loaded Memory
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			if (req.command.type === "memory_loaded") {
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+					result: {
+						ok: true,
+						data: {
+							enabled: true,
+							instructions_context: "# Deckhand Managed Instructions\n- Keep parent rule for unmodified role.\n",
+							context: "## USER.md\n- Prefers concise diffs\n",
+						},
+					},
+				});
+			}
+		});
+		pi.events.emit(CONTROL_READY, true);
+
+		const [res] = await pi.fire("before_agent_start", {
+			systemPrompt: '<active_agent name="deckhand.researcher"/>\nDefault researcher.',
+		});
+		assert.ok(res?.systemPrompt);
+		assert.match(res.systemPrompt, /Keep parent rule for unmodified role\./);
+		assert.match(res.systemPrompt, /<<<MEMORY_DATA_START>>>[\s\S]*Prefers concise diffs[\s\S]*<<<MEMORY_DATA_END>>>/);
+	});
+});

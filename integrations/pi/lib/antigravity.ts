@@ -1031,7 +1031,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			status = "noop";
 		}
 
-		if (status === "compacted") {
+		if (status === "compacted" || status === "unverified") {
 			resetSectionHashesOnCompact(st, agy.sessionId);
 		}
 		if (status === "compacted" && afterUsed !== undefined) {
@@ -1617,6 +1617,14 @@ export function createAntigravity(o: AntigravityOptions) {
 				agy = got.agy;
 				gotLost = got.lost;
 				sessionSystemPrompt = got.systemPrompt;
+				if ((plan.mode === "new" || gotLost || plan.mode === "fork") && agy.systemPromptApplied) {
+					// session/new or session/fork already persisted _meta.antigravity.systemPrompt.append on agy.
+					// Commit base + current section hashes immediately so a first-turn abort before dispatch
+					// (or GONE) does not make turn 2 re-send every section as a duplicate delta banner.
+					st.baseSectionHashes = { ...curHashes };
+					st.lastSectionHashes = { ...curHashes };
+					ledger?.writeSectionHashes(agy.sessionId, curHashes, { setBase: true });
+				}
 				o.onOpened?.();
 				// agy could not resume (it does not offer session/resume): its new session gets pi's transcript first
 				if (gotLost) plan = { mode: "new", blocks: [{ type: "text", text: catchUpText(plan.prior ?? []) }, ...plan.blocks] };
@@ -1646,10 +1654,15 @@ export function createAntigravity(o: AntigravityOptions) {
 			let shouldPersistHashes = false;
 			const isFresh = plan.mode === "new" || gotLost || (plan.mode === "fork" && agy.systemPromptApplied);
 			if (isFresh) {
-				pendingHashes = curHashes;
-				pendingSetBase = true;
-				shouldRecordSections = true;
-				shouldPersistHashes = true;
+				if (!agy.systemPromptApplied) {
+					// Without systemPrompt.append capability, sections ride inside baseBlocks (the first
+					// user message), which compaction can summarize away — commit only once agy accepts
+					// the prompt and do NOT mark them as compaction-surviving baseSectionHashes.
+					pendingHashes = curHashes;
+					pendingSetBase = false;
+					shouldRecordSections = true;
+					shouldPersistHashes = true;
+				}
 			} else {
 				const known = st.lastSectionHashes ?? ledger?.readSectionHashes(agy.sessionId);
 				if (known !== undefined || ledger !== undefined) {

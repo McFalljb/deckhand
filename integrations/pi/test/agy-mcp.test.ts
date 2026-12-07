@@ -3881,6 +3881,11 @@ test("extractPiSystemPromptSectionMap & stripVolatileLoadedMemory: splits non-na
 		stripVolatileLoadedMemory("__plain__", taggedPlain),
 		"<addendum>\nGuide\n</addendum>\n\n<deckhand_memory>\n# Deckhand Managed Instructions (user-approved rules)\nAlways use strict mode.\n</deckhand_memory>\n\n<skills>\nSK\n</skills>",
 	);
+	// Untagged flat prompt with a third-party section appended after Loaded Memory preserves the trailing section
+	assert.equal(
+		stripVolatileLoadedMemory("__plain__", `${memWithInst}\n\n# Third Party Rules\nKeep me.`),
+		"# Deckhand Managed Instructions (user-approved rules)\nAlways use strict mode.\n\n# Third Party Rules\nKeep me.",
+	);
 	// Non-memory sections are untouched even if they happen to mention the heading
 	assert.equal(stripVolatileLoadedMemory("addendum", memWithInst), memWithInst);
 });

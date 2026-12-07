@@ -4779,3 +4779,117 @@ test("PR 1 (fork): session/fork records hashes when systemPromptApplied and inhe
 		}
 	}
 });
+
+test("PR 1 review fixes: first-turn pre-dispatch abort does not duplicate append, unverified compaction resets delta, and non-append fresh prompt re-delivers after compaction", async () => {
+	const makeSys = (inst: string) => ({
+		role: "system" as const,
+		content: "",
+		sections: {
+			deckhand_memory: `# Deckhand Managed Instructions (user-approved rules)\n${inst}`,
+			skills: "<available_skills><skill><name>rev-sk</name></skill></available_skills>",
+		},
+	});
+
+	// 1. First-turn abort BEFORE dispatch when systemPrompt.append succeeded: turn 2 must NOT duplicate all sections
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "pr1-first-abort-"));
+		const r = rig({}, { ledgerDir });
+		try {
+			const sys = makeSys("Base rule v1");
+			const ac = new AbortController();
+			const a1 = (
+				await drive(
+					r.ag.provider.streamSimple(
+						MODEL,
+						{ messages: [sys, user("aborted first turn")] },
+						{
+							sessionId: "pi-first-abort",
+							signal: ac.signal,
+							onPayload: () => {
+								ac.abort();
+							},
+						},
+					),
+				)
+			).msg;
+			assert.equal(a1.stopReason, "aborted");
+			assert.ok(a1.responseId, "session/new opened and recorded responseId");
+
+			// Next turn on the same session must NOT send a duplicate delta banner
+			const a2 = (
+				await drive(
+					r.ag.provider.streamSimple(
+						MODEL,
+						{ messages: [sys, user("aborted first turn"), a1, user("real turn 2")] },
+						{ sessionId: "pi-first-abort" },
+					),
+				)
+			).msg;
+			assert.equal(a2.stopReason, "stop");
+			const prompts = r.f.read().filter((m) => m.method === "session/prompt");
+			assert.equal(prompts.length, 1);
+			const text = prompts[0].params.prompt.map((b: any) => b.text).join("\n");
+			assert.doesNotMatch(text, /\[Deckhand pi session instructions updated\]/, "must not duplicate already-applied systemPrompt.append after first-turn abort");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+
+	// 2. status === "unverified" compaction (no usage_update on /compact) still resets delta-updated sections back to base
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "pr1-unverified-compact-"));
+		const r = rig({ FAKE_AGY_COMPACT: "no-usage" }, { ledgerDir });
+		try {
+			const sys1 = makeSys("Base rule v1");
+			const a1 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1")] }, { sessionId: "pi-unv" }))).msg;
+			assert.equal(a1.stopReason, "stop");
+
+			// Update instructions via user-turn delta banner
+			const sys2 = makeSys("Delta rule v2");
+			const a2 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys2, user("t1"), a1, user("t2")] }, { sessionId: "pi-unv" }))).msg;
+			assert.equal(a2.stopReason, "stop");
+
+			// Manual compact returns "unverified" (no usage_update)
+			const c = await r.ag.compact("pi-unv", MODEL.id, a2);
+			assert.equal(c.status, "unverified");
+
+			// Next turn must re-send Delta rule v2 (which compaction may have summarized away), without re-sending unchanged skills base
+			const a3 = (
+				await drive(
+					r.ag.provider.streamSimple(MODEL, { messages: [sys2, user("t1"), a1, user("t2"), a2, user("t3")] }, { sessionId: "pi-unv" }),
+				)
+			).msg;
+			assert.equal(a3.stopReason, "stop");
+			const prompts = r.f.read().filter((m) => m.method === "session/prompt");
+			const lastText = prompts.at(-1)!.params.prompt.map((b: any) => b.text).join("\n");
+			assert.match(lastText, /\[Deckhand pi session instructions updated\]/);
+			assert.match(lastText, /Delta rule v2/);
+			assert.doesNotMatch(lastText, /rev-sk/, "unchanged base skills survived append and must not be re-sent");
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+
+	// 3. Without systemPrompt.append (FAKE_AGY_NO_SYSPROMPT=1), fresh prompt rode in first user message so compaction DOES re-deliver sections
+	{
+		const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "pr1-nosys-compact-"));
+		const r = rig({ FAKE_AGY_NO_SYSPROMPT: "1" }, { ledgerDir });
+		try {
+			const sys = makeSys("Inline base rule");
+			const a1 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys, user("occupancy:200000\nt1")] }, { sessionId: "pi-nosys-cmp" }))).msg;
+			assert.equal(a1.stopReason, "stop");
+			const c = await r.ag.compact("pi-nosys-cmp", MODEL.id, a1);
+			assert.equal(c.status, "compacted");
+			const a2 = (
+				await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys, user("t1"), a1, user("t2")] }, { sessionId: "pi-nosys-cmp" }))
+			).msg;
+			assert.equal(a2.stopReason, "stop");
+			const prompts = r.f.read().filter((m) => m.method === "session/prompt");
+			const lastText = prompts.at(-1)!.params.prompt.map((b: any) => b.text).join("\n");
+			assert.match(lastText, /\[Deckhand pi session instructions updated\]/);
+			assert.match(lastText, /Inline base rule/);
+		} finally {
+			await r.ag.closeAll();
+		}
+	}
+});

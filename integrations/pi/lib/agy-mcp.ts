@@ -538,13 +538,26 @@ export function stripVolatileLoadedMemory(sectionName: string, text: string): st
 	if (!m) return text;
 	const before = text.slice(0, m.index);
 	if (sectionName === "deckhand_memory") return before.trim();
-	const closeMatch = /\r?\n<\/deckhand_memory>(?=\r?\n|$)/.exec(text.slice(m.index));
-	if (!closeMatch) return before.trim();
-	const after = text.slice(m.index + closeMatch.index);
-	return `${before.trimEnd()}${after}`
-		.replace(/(?:^|\r?\n+)<deckhand_memory>\s*<\/deckhand_memory>(?=\r?\n|$)/g, "\n\n")
-		.replace(/\n{3,}/g, "\n\n")
-		.trim();
+	const rest = text.slice(m.index);
+	const closeMatch = /\r?\n<\/deckhand_memory>(?=\r?\n|$)/.exec(rest);
+	if (closeMatch) {
+		const after = rest.slice(closeMatch.index);
+		return `${before.trimEnd()}${after}`
+			.replace(/(?:^|\r?\n+)<deckhand_memory>\s*<\/deckhand_memory>(?=\r?\n|$)/g, "\n\n")
+			.replace(/\n{3,}/g, "\n\n")
+			.trim();
+	}
+	// Untagged flat prompt: `# Deckhand Loaded Memory` only uses `##` subheadings (USER.md,
+	// MEMORY.md, Recent Sessions), so any later top-level `# Heading` or XML section tag starts
+	// a subsequent extension's appended instructions — preserve it.
+	const tail = rest.slice(m[0].length);
+	const nextBoundary = /\r?\n(?=# (?!Deckhand Loaded Memory\b)|<(?!\/?(?:deckhand_memory|skill|available_skills)\b)[a-zA-Z][\w-]*>)/.exec(tail);
+	if (nextBoundary) {
+		const after = tail.slice(nextBoundary.index).trim();
+		const head = before.trim();
+		return head && after ? `${head}\n\n${after}` : head || after;
+	}
+	return before.trim();
 }
 
 /**

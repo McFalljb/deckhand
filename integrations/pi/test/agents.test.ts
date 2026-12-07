@@ -2,17 +2,26 @@
 // GPT `model-rules` extension, and Antigravity bridge subagent hint.
 // node --test test/agents.test.ts (Node 22.18+ strips types; never runs pi).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { CAPS_CLAIM, GUARDRAILS_CAP } from "../lib/claims.ts";
 import {
+	agentProfilesSignature,
+	composeDefaultSystemPrompt,
+	DECKHAND_AGENT_ROLES,
 	deckhandAgentSpecs,
+	defaultAgentBody,
 	discoverDeckhandResources,
+	hasCustomizedAgentProfile,
+	isCustomizedDeckhandChildPrompt,
+	loadUserAgentProfiles,
 	registerDeckhandAgents,
 	RESEARCHER_WEB_TOOLS,
 	RUNTIME_AGENT_REGISTER_EVENT,
+	stripYamlFrontmatter,
+	SUBAGENT_PROFILE_MAX_BYTES,
 } from "../lib/agents.ts";
 import { extractPiSystemPrompt } from "../lib/agy-mcp.ts";
 import { addGptRules, isGpt } from "../lib/model-rules.ts";
@@ -306,4 +315,339 @@ test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, action
 	assert.doesNotMatch(withoutSubagentsOrShell, /deckhand\.reviewer/);
 	assert.doesNotMatch(withoutSubagentsOrShell, /bash_bg/);
 	assert.doesNotMatch(withoutSubagentsOrShell, /action_item/);
+});
+
+test("bundled default role bodies exist under lib/agent-defaults, compose with pi runtime footers, and update worker global-AGENTS wording", () => {
+	assert.deepEqual([...DECKHAND_AGENT_ROLES], ["worker", "reviewer", "researcher", "simplifier"]);
+	assert.equal(SUBAGENT_PROFILE_MAX_BYTES, 32 * 1024);
+
+	for (const role of DECKHAND_AGENT_ROLES) {
+		const defaultPath = path.join(ROOT, "lib", "agent-defaults", `${role}.md`);
+		assert.ok(existsSync(defaultPath), `missing bundled default body ${defaultPath}`);
+		const body = defaultAgentBody(role);
+		assert.ok(body.length > 50, `${role} default body must be non-empty`);
+		assert.doesNotMatch(body, /contact_supervisor/, `${role} bundled default body must be harness-neutral (no contact_supervisor)`);
+		assert.doesNotMatch(body, /bash_bg|shell_stop/, `${role} bundled default body must be harness-neutral (no pi shell lifecycle rules)`);
+	}
+	assert.doesNotMatch(defaultAgentBody("worker"), /global AGENTS\.md/i, "worker default body should reference repo AGENTS.md/CLAUDE.md and brief constraints");
+	assert.match(defaultAgentBody("worker"), /AGENTS\.md\s*\/\s*CLAUDE\.md/);
+
+	const specs = deckhandAgentSpecs(ROOT);
+	const byName = Object.fromEntries(specs.map((s) => [s.name, s.definition]));
+	assert.match(byName["deckhand.worker"].systemPrompt, /contact_supervisor/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /bash_bg/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /shell_stop/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /## Result/);
+	assert.match(byName["deckhand.reviewer"].systemPrompt, /contact_supervisor/);
+	assert.match(byName["deckhand.reviewer"].systemPrompt, /VERDICT: approve \| approve-with-fixes \| block/);
+	assert.match(byName["deckhand.researcher"].systemPrompt, /contact_supervisor/);
+	assert.match(byName["deckhand.researcher"].systemPrompt, /## Bottom line/);
+	assert.match(byName["deckhand.simplifier"].systemPrompt, /contact_supervisor/);
+	assert.match(byName["deckhand.simplifier"].systemPrompt, /VERDICT: simplify \| pivot \| keep-current/);
+});
+
+test("1-file subagent profile replaces role body while preserving code-owned fields, pi footer, and Option A context boundary", () => {
+	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-profiles-"));
+	try {
+		const agentsDir = path.join(notesDir, "instructions", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		writeFileSync(
+			path.join(agentsDir, "researcher.md"),
+			[
+				"---",
+				"name: researcher",
+				"tools: edit, write, bash",
+				"description: Attempted override description",
+				"acceptanceRole: writer",
+				"---",
+				"You are my custom external researcher focused on Zig and Odin RFCs.",
+				"",
+				"- Always cite exact commit SHAs.",
+				"",
+			].join("\n"),
+		);
+
+		assert.equal(hasCustomizedAgentProfile("researcher", notesDir), true);
+		assert.equal(hasCustomizedAgentProfile("worker", notesDir), false);
+		const loaded = loadUserAgentProfiles(notesDir);
+		assert.equal(loaded.researcher.customized, true);
+		assert.equal(loaded.worker.customized, false);
+
+		const specs = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "web_search"]), notesDir);
+		const byName = Object.fromEntries(specs.map((s) => [s.name, s.definition]));
+
+		// Customized researcher: user body + code-owned pi footer, code-owned metadata untouched, inheritGlobalContext: false
+		const r = byName["deckhand.researcher"];
+		assert.match(r.systemPrompt, /^You are my custom external researcher focused on Zig and Odin RFCs\./);
+		assert.match(r.systemPrompt, /Always cite exact commit SHAs\./);
+		assert.doesNotMatch(r.systemPrompt, /Attempted override description/);
+		assert.doesNotMatch(r.systemPrompt, /tools: edit/);
+		assert.match(r.systemPrompt, /contact_supervisor/, "code-owned pi runtime footer preserved");
+		assert.match(r.systemPrompt, /## Bottom line/, "code-owned output format preserved");
+		assert.equal(r.acceptanceRole, "read-only");
+		assert.equal(r.thinking, "high");
+		assert.equal(r.defaultAsync, true);
+		assert.equal(r.defaultContext, "fresh");
+		assert.ok(!r.tools?.includes("edit"), "user frontmatter must not grant edit tool");
+		assert.ok(!r.tools?.includes("write"), "user frontmatter must not grant write tool");
+		assert.ok(r.tools?.includes("web_search"));
+		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
+		assert.doesNotMatch(r.description, /Attempted override description/);
+		assert.equal(r.inheritGlobalContext, false, "customized role disables inheritGlobalContext");
+		assert.equal(r.inheritProjectContext, true, "customized role keeps inheritProjectContext");
+
+		// Unmodified roles keep built-in default + inheritGlobalContext: true + inheritProjectContext: true
+		for (const name of ["deckhand.worker", "deckhand.reviewer", "deckhand.simplifier"]) {
+			assert.equal(byName[name].inheritGlobalContext, true, `${name} unmodified keeps inheritGlobalContext: true`);
+			assert.equal(byName[name].inheritProjectContext, true, `${name} unmodified keeps inheritProjectContext: true`);
+		}
+	} finally {
+		rmSync(notesDir, { recursive: true, force: true });
+	}
+});
+
+test("subagent profile sanitization: frontmatter, NUL stripping, CRLF, secret redaction, 32 KiB UTF-8 line cap, and byte-identical default check", () => {
+	assert.equal(stripYamlFrontmatter("---\nname: x\n---\nHello"), "Hello");
+	assert.equal(stripYamlFrontmatter("---\r\nname: x\r\n---\r\nHello"), "Hello");
+	assert.equal(stripYamlFrontmatter("---\n---\nHello"), "Hello");
+	assert.equal(stripYamlFrontmatter("---\nname: x\n---"), "");
+	assert.equal(stripYamlFrontmatter("---\nname: x\n---\nPart 1\n---\nPart 2"), "Part 1\n---\nPart 2");
+	assert.equal(stripYamlFrontmatter("Body\n---\nSection\n---"), "Body\n---\nSection\n---");
+	// Markdown starting with a horizontal rule (blank line after --- or no key: value line) must NOT be stripped
+	assert.equal(stripYamlFrontmatter("---\n\nBody para\n\n---\n\nRest"), "---\n\nBody para\n\n---\n\nRest");
+	assert.equal(stripYamlFrontmatter("---\nJust a heading line\n---\nRest"), "---\nJust a heading line\n---\nRest");
+
+	// isCustomizedDeckhandChildPrompt decides from launched prompt (no disk TOCTOU)
+	const defWorker = composeDefaultSystemPrompt("worker");
+	assert.equal(isCustomizedDeckhandChildPrompt(`<active_agent name="deckhand.worker"/>\n\n${defWorker}\n\n<project_context>repo</project_context>`), false);
+	assert.equal(
+		isCustomizedDeckhandChildPrompt(`<active_agent name="deckhand.worker"/>\n\n${defaultAgentBody("worker")}\n- Extra line.\n\nFooter`),
+		true,
+	);
+	assert.equal(isCustomizedDeckhandChildPrompt(`<active_agent name="blender-artist"/>\n\nCustom 3D artist`), false);
+
+	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-sanitize-"));
+	try {
+		const agentsDir = path.join(notesDir, "instructions", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+
+		// 1. NUL bytes, CRLF, and secrets redacted
+		writeFileSync(
+			path.join(agentsDir, "worker.md"),
+			"---\r\nrole: worker\r\n---\r\nCustom\0 worker\r\ntoken=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\r\npassword=supersecretvalue123\r\n",
+		);
+		const p1 = loadUserAgentProfiles(notesDir).worker;
+		assert.equal(p1.customized, true);
+		assert.equal(p1.body.includes("\0"), false, "NUL bytes must be stripped");
+		assert.equal(p1.body.includes("\r"), false, "CRLF normalized to LF");
+		assert.doesNotMatch(p1.body, /ghp_/);
+		assert.doesNotMatch(p1.body, /supersecretvalue123/);
+		assert.match(p1.body, /\[REDACTED\]/);
+
+		// 2. Byte-identical default (even with CRLF + trailing spaces + frontmatter) is treated as unmodified
+		writeFileSync(
+			path.join(agentsDir, "reviewer.md"),
+			`---\r\nname: reviewer\r\n---\r\n\r\n${defaultAgentBody("reviewer").replace(/\n/g, "\r\n")}   \r\n`,
+		);
+		assert.equal(hasCustomizedAgentProfile("reviewer", notesDir), false, "byte-identical default body must be treated as unmodified");
+		assert.equal(loadUserAgentProfiles(notesDir).reviewer.customized, false);
+
+		// 3. 32 KiB UTF-8 byte & newline boundary cap (multi-byte emoji never split)
+		const line = `Rule 🚀 line with utf8 content 漢字 and padding to test clean line boundary capping.\n`;
+		const oversized = line.repeat(600); // > 50 KiB
+		assert.ok(Buffer.byteLength(oversized, "utf8") > SUBAGENT_PROFILE_MAX_BYTES);
+		writeFileSync(path.join(agentsDir, "simplifier.md"), oversized);
+		const p3 = loadUserAgentProfiles(notesDir).simplifier;
+		assert.equal(p3.customized, true);
+		assert.ok(Buffer.byteLength(p3.body, "utf8") <= SUBAGENT_PROFILE_MAX_BYTES, "capped at <= 32 KiB UTF-8 bytes");
+		assert.equal(p3.body.includes("\uFFFD"), false, "must not produce UTF-8 replacement characters");
+		assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(p3.body), false, "must not leave lone surrogates");
+		assert.ok(p3.body.endsWith("boundary capping."), "should cap on a clean newline boundary");
+
+		// Single huge emoji line (no newlines) still caps cleanly at UTF-8 boundary
+		writeFileSync(path.join(agentsDir, "researcher.md"), `a${"🚀".repeat(10000)}`);
+		const p4 = loadUserAgentProfiles(notesDir).researcher;
+		assert.equal(p4.customized, true);
+		assert.ok(Buffer.byteLength(p4.body, "utf8") <= SUBAGENT_PROFILE_MAX_BYTES);
+		assert.equal(p4.body.includes("\uFFFD"), false);
+		assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(p4.body), false);
+	} finally {
+		rmSync(notesDir, { recursive: true, force: true });
+	}
+});
+
+test("subagent profile safety: symlinked dirs/files, non-regular files, and empty/frontmatter-only files fall back to built-in defaults", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-safety-"));
+	try {
+		const outside = path.join(tmp, "outside");
+		mkdirSync(outside, { recursive: true });
+		writeFileSync(path.join(outside, "evil.md"), "Injected external prompt");
+
+		// 1. Symlinked <role>.md, directory at <role>.md, empty file, frontmatter-only file
+		const notes1 = path.join(tmp, "notes1");
+		const agents1 = path.join(notes1, "instructions", "agents");
+		mkdirSync(agents1, { recursive: true });
+		symlinkSync(path.join(outside, "evil.md"), path.join(agents1, "worker.md"));
+		mkdirSync(path.join(agents1, "reviewer.md")); // directory, not regular file
+		writeFileSync(path.join(agents1, "researcher.md"), "   \n\t\r\n");
+		writeFileSync(path.join(agents1, "simplifier.md"), "---\nname: simplifier\n---\n   \n");
+
+		const loaded1 = loadUserAgentProfiles(notes1);
+		for (const role of DECKHAND_AGENT_ROLES) {
+			assert.equal(loaded1[role].customized, false, `${role} must fall back to built-in default`);
+			assert.equal(loaded1[role].body, defaultAgentBody(role));
+		}
+
+		// 2. Symlinked instructions/agents directory
+		const notes2 = path.join(tmp, "notes2");
+		mkdirSync(path.join(notes2, "instructions"), { recursive: true });
+		const realAgents = path.join(tmp, "real-agents");
+		mkdirSync(realAgents, { recursive: true });
+		writeFileSync(path.join(realAgents, "worker.md"), "Should not be loaded via symlinked agents dir");
+		symlinkSync(realAgents, path.join(notes2, "instructions", "agents"));
+		assert.equal(hasCustomizedAgentProfile("worker", notes2), false);
+
+		// 3. Symlinked instructions directory
+		const notes3 = path.join(tmp, "notes3");
+		mkdirSync(notes3, { recursive: true });
+		const realInst = path.join(tmp, "real-instructions");
+		mkdirSync(path.join(realInst, "agents"), { recursive: true });
+		writeFileSync(path.join(realInst, "agents", "worker.md"), "Should not be loaded via symlinked instructions dir");
+		symlinkSync(realInst, path.join(notes3, "instructions"));
+		assert.equal(hasCustomizedAgentProfile("worker", notes3), false);
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("registerDeckhandAgents falls back to built-in default if pi-subagents rejects a customized profile", () => {
+	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-fallback-"));
+	try {
+		const agentsDir = path.join(notesDir, "instructions", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		writeFileSync(path.join(agentsDir, "reviewer.md"), "Custom reviewer prompt that triggers rejection.");
+
+		const seen: any[] = [];
+		let disposed = 0;
+		const pi = {
+			getAllTools: () => [{ name: "read" }],
+			events: {
+				emit(ev: string, req: any) {
+					if (ev !== RUNTIME_AGENT_REGISTER_EVENT) return;
+					seen.push(req);
+					if (req.name === "deckhand.reviewer" && req.definition.inheritGlobalContext === false) {
+						req.result = { ok: false, error: new Error("rejected customized spec") };
+						return;
+					}
+					req.result = {
+						ok: true,
+						registration: {
+							dispose() {
+								disposed++;
+							},
+						},
+					};
+				},
+			},
+		};
+
+		const summary = registerDeckhandAgents(pi, ROOT, undefined, notesDir);
+		assert.deepEqual(summary.registered, ["deckhand.worker", "deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]);
+		assert.deepEqual(summary.errors, [{ name: "deckhand.reviewer", error: "rejected customized spec" }]);
+
+		const reviewerAttempts = seen.filter((r) => r.name === "deckhand.reviewer");
+		assert.equal(reviewerAttempts.length, 2, "must attempt customized spec then immediately fall back to built-in default");
+		assert.equal(reviewerAttempts[0].definition.inheritGlobalContext, false);
+		assert.equal(reviewerAttempts[1].definition.inheritGlobalContext, true);
+		assert.ok(reviewerAttempts[1].definition.systemPrompt.startsWith(defaultAgentBody("reviewer")));
+
+		summary.disposeAll();
+		assert.equal(disposed, 4);
+	} finally {
+		rmSync(notesDir, { recursive: true, force: true });
+	}
+});
+
+test("extensions/agents live-refreshes on before_agent_start only when profile signature changes", () => {
+	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-live-"));
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
+	try {
+		const agentsDir = path.join(notesDir, "instructions", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		process.env.PI_KIT_NOTES_DIR = notesDir;
+
+		const handlers = new Map<string, ((...a: any[]) => any)[]>();
+		const registeredDefs = new Map<string, any>();
+		let registerCalls = 0;
+		let active = 0;
+		const pi = {
+			getAllTools: () => [],
+			getCommands: () => [],
+			on(ev: string, fn: (...a: any[]) => any) {
+				handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+			},
+			events: {
+				emit(ev: string, req: any) {
+					if (ev !== RUNTIME_AGENT_REGISTER_EVENT) return;
+					registerCalls++;
+					active++;
+					registeredDefs.set(req.name, req.definition);
+					req.result = {
+						ok: true,
+						registration: {
+							dispose() {
+								active--;
+							},
+						},
+					};
+				},
+			},
+		};
+
+		deckhandAgentsExtension(pi);
+		for (const fn of handlers.get("session_start") ?? []) fn();
+		assert.equal(registerCalls, 4);
+		assert.equal(active, 4);
+		assert.equal(registeredDefs.get("deckhand.researcher").inheritGlobalContext, true);
+
+		// Unchanged signature on before_agent_start -> zero re-registrations
+		const sig0 = agentProfilesSignature(notesDir);
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registerCalls, 4, "unchanged profiles must not re-register");
+		assert.equal(agentProfilesSignature(notesDir), sig0);
+
+		// Create customized researcher.md -> before_agent_start detects signature change and re-registers
+		writeFileSync(path.join(agentsDir, "researcher.md"), "Custom researcher v1");
+		const sig1 = agentProfilesSignature(notesDir);
+		assert.notEqual(sig1, sig0);
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registerCalls, 8);
+		assert.equal(active, 4);
+		assert.equal(registeredDefs.get("deckhand.researcher").inheritGlobalContext, false);
+		assert.match(registeredDefs.get("deckhand.researcher").systemPrompt, /^Custom researcher v1\n\n/);
+
+		// Unchanged again -> no re-registration
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registerCalls, 8);
+
+		// Edit researcher.md -> re-registers with v2
+		writeFileSync(path.join(agentsDir, "researcher.md"), "Custom researcher v2");
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registerCalls, 12);
+		assert.match(registeredDefs.get("deckhand.researcher").systemPrompt, /^Custom researcher v2\n\n/);
+
+		// Remove researcher.md -> re-registers with built-in default
+		unlinkSync(path.join(agentsDir, "researcher.md"));
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registerCalls, 16);
+		assert.equal(active, 4);
+		assert.equal(registeredDefs.get("deckhand.researcher").inheritGlobalContext, true);
+
+		for (const fn of handlers.get("session_shutdown") ?? []) fn();
+		assert.equal(active, 0);
+	} finally {
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
+		rmSync(notesDir, { recursive: true, force: true });
+	}
 });

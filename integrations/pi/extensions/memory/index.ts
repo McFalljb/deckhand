@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isCustomizedDeckhandChildPrompt } from "../../lib/agents.ts";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, parseClaim } from "../../lib/claims.ts";
 import { redact } from "../../lib/guardrails.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
@@ -407,13 +408,26 @@ function formatWorkerBrief(instRaw: string, memRaw: string): string | undefined 
 	return memClip ? wrapMem(memClip) : undefined;
 }
 
-function buildWorkerBriefFromCore(data: R): string | undefined {
-	// Managed instructions are user customization and are delivered independently of data.enabled.
-	const inst = typeof data?.instructions_context === "string" && data.instructions_context.trim()
-		? data.instructions_context.trim()
-		: typeof data?.instructions === "string" && data.instructions.trim()
-			? data.instructions.trim()
-			: "";
+function isCustomizedDeckhandChildEvent(event: any): boolean {
+	// Decide from the prompt the child was actually launched with (never re-read disk at a
+	// different time than the parent registered the agent, which would allow parent/child drift).
+	const customPrompt = event?.systemPromptOptions?.customPrompt;
+	if (typeof customPrompt === "string" && customPrompt.includes("<active_agent")) {
+		return isCustomizedDeckhandChildPrompt(customPrompt);
+	}
+	return isCustomizedDeckhandChildPrompt(event?.systemPrompt);
+}
+
+function buildWorkerBriefFromCore(data: R, opts?: { skipInstructions?: boolean }): string | undefined {
+	// Managed instructions are user customization and are delivered independently of data.enabled,
+	// except for customized 1-file Deckhand subagent profiles where the profile itself replaces global instructions.
+	const inst = opts?.skipInstructions
+		? ""
+		: typeof data?.instructions_context === "string" && data.instructions_context.trim()
+			? data.instructions_context.trim()
+			: typeof data?.instructions === "string" && data.instructions.trim()
+				? data.instructions.trim()
+				: "";
 	// Loaded memory (context / MEMORY.md / USER.md) remains gated on data.enabled === true.
 	let mem = "";
 	if (data?.enabled === true) {
@@ -600,7 +614,7 @@ export default function memory(pi: ExtensionAPI) {
 	});
 
 	if (isSubagentChild) {
-		const loadFrozenWorkerBrief = (model?: string): Promise<string | undefined> => {
+		const loadFrozenWorkerBrief = (model?: string, skipInstructions = false): Promise<string | undefined> => {
 			if (workerBriefResolved) return Promise.resolve(frozenWorkerBrief);
 			if (workerBriefPromise) return workerBriefPromise;
 			// Subagent children ONLY inject a worker brief when connected to Deckhand core and core
@@ -620,7 +634,7 @@ export default function memory(pi: ExtensionAPI) {
 					};
 					const r = await callCore(cmd, WORKER_BRIEF_TIMEOUT_MS);
 					if (r?.ok && r.data) {
-						frozenWorkerBrief = buildWorkerBriefFromCore(r.data);
+						frozenWorkerBrief = buildWorkerBriefFromCore(r.data, { skipInstructions });
 						workerBriefFromCore = true;
 						workerBriefResolved = true;
 						return frozenWorkerBrief;
@@ -651,7 +665,8 @@ export default function memory(pi: ExtensionAPI) {
 
 		pi.on("before_agent_start", async (event, ctx) => {
 			if (yielded) return undefined;
-			const brief = await loadFrozenWorkerBrief(modelNameOf(ctx));
+			const skipInstructions = isCustomizedDeckhandChildEvent(event);
+			const brief = await loadFrozenWorkerBrief(modelNameOf(ctx), skipInstructions);
 			if (!brief) return undefined;
 			// Write into pi's structured sections when available and no earlier handler forced a flat
 			// prompt (which causes pi to ignore sections). Otherwise append via { systemPrompt }.

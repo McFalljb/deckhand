@@ -2421,7 +2421,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   automatically after round 2 review with recurring/structural issues) — along with the
   `delegate`, `adversarial-review`, `research`, `simplify`, and `worktree-discipline` skills and
   `/delegate`, `/review`, `/research`, `/simplify` prompt templates. No-ops cleanly if
-  `pi-subagents` is not installed.
+  `pi-subagents` is not installed. You can customize any role's instructions with a single Markdown
+  profile at `<notes root>/instructions/agents/{worker,reviewer,researcher,simplifier}.md` (for
+  example `~/Deckhand/instructions/agents/researcher.md`): edits apply live on the next turn without
+  reloading the tab. A customized role replaces its role body only (Deckhand's tool allowlist,
+  read-only guardrails, and pi runtime footer stay code-owned), sets `inheritGlobalContext: false`,
+  and skips Deckhand-managed `instructions/AGENTS.md` / `pi.md` in its worker brief so parent
+  orchestration rules do not leak into throwaway children (repo `AGENTS.md` / `CLAUDE.md` still
+  applies). Profiles are capped at 32 KiB, secrets are redacted, leading YAML frontmatter is
+  stripped, symlinks and non-regular files are refused, and a file whose body matches the built-in
+  default (or is empty) keeps the built-in default and normal global-context inheritance.
 - **GPT model rules** (`model-rules`, on by default): adds short GPT-specific rules when a pi tab
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).

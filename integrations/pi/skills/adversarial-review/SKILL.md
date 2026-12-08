@@ -20,8 +20,7 @@ git -C <wt> rev-parse HEAD                 # HEAD: the review covers this commit
 ```
 
 ## 3. Pick the reviewer model
-A different model from the author's, ideally a different provider. List options with `subagent({ action: "models" })` or `pi --list-models`. Pass `model: "provider/id:high"` per call, or pin in settings:
-`"subagents": { "agentOverrides": { "deckhand.reviewer": { "model": "provider/id" } } }`.
+A different model from the author's, ideally a different provider. `deckhand.reviewer` defaults to `crossProvider: true`, automatically preferring a different subscription provider (`claude-bridge/*`, `antigravity/*`, `openai-codex/*`) from the parent when no explicit model is set (never silently selecting a direct paid API key). List options with `subagent({ action: "models" })` or `pi --list-models`. Pass `model: "provider/id:high"` to override for one run, or pin `model`, `thinking`, `fallbackModels`, and `crossProvider` in `<main folder>/instructions/agents/reviewer.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
 If no other provider is configured, say so instead of quietly using the author's model.
 
 ## 4. Brief

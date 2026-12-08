@@ -39,6 +39,14 @@ it, never starting `claude` on its id) and its history entry with `"codex": true
 - **Palette**: **New Codex tab** in the session on screen.
 - **Deckhand's tools** (phase 2a): the `deckhand` command's show, browser and app commands, as MCP
   tools of a per-run stdio server (§7).
+- **Deckhand's subagents** (`src/core/subagent_export.odin`): on Codex 0.163.0+, enabled Deckhand
+  subagents (built-in, custom global, and registered-project) are staged into immutable
+  `<export_root>/codex-deckhand/<sha16>/deckhand-<slug>.toml` files and passed via
+  `-c agents.deckhand_<slug>.config_file=<path>` (strict `#[serde(deny_unknown_fields)]` TOML:
+  `name`, `description`, optional `model`, `model_reasoning_effort`, `developer_instructions`, and
+  `[features] shell_tool = false` when shell is excluded; never `sandbox_mode`, `approval_policy`,
+  or `mcp_servers`; skipped when the user passes `-c agents.enabled=false`). Zero writes under
+  `~/.codex/`.
 - **The user's flags** (§1a): extra flags on a tab, from the user only, checked against Codex's
   own; and **Full access in new Codex tabs**, a default for the tabs the user starts.
 - **On another machine** (phase 2d, §8): New session's picker in that machine's project, its
@@ -98,7 +106,9 @@ $SHELL -l -c '<CODEX_ACCOUNT_SH><CODEX_TAB_CMD>' codex resume <id> <user flags> 
   background server; its hooks would not descend from the tab's process and the token's process
   check (below) would refuse them.
 - **Nothing of Deckhand's that overrides the user's settings**: Deckhand adds no `-s`, `-a`, `-m`,
-  `-p`, `projects` or `notify`; `mcp_servers` only for Deckhand's own server (§7). Never
+  `-p`, `projects` or `notify`; `mcp_servers` only for Deckhand's own server (§7), and
+  `agents.deckhand_<slug>.config_file` only for Deckhand-managed subagents (never `sandbox_mode`,
+  `approval_policy`, or `mcp_servers`, and skipped if the user passes `-c agents.enabled=false`). Never
   `--dangerously-bypass-hook-trust` (it would run every hook unreviewed, a repository's `.codex/`
   hooks too). The user's own flags (§1a) go before Deckhand's, so Deckhand's `-c` come last.
 - **Deckhand writes nothing under `~/.codex`** or any Codex home, and sets `CODEX_HOME` only for
@@ -501,9 +511,10 @@ endpoint.**
   `usage-section` run `tests/scripts/fake-codex.py app-server`, which answers as Codex's app-server
   would, refuses any other method, and checks that no reader holds a home's `auth.json` (a FIFO
   there) open.
-- Not done: Claude Code, pi and Antigravity as sources, another machine's accounts, a full Usage
-  page; the `account/rateLimits/updated` notification a long-lived app-server would push (each read
-  is its own short run).
+- Not done: another machine's accounts; the `account/rateLimits/updated` notification a long-lived
+  app-server would push (each read is its own short run). (Claude Code, pi, Antigravity, and the
+  full Usage page — including the Parent vs Subagents and By Role breakdown — are shipped; see
+  [GUIDE.md](GUIDE.md#usage).)
 
 ## 7. Deckhand's tools: a per-run MCP server
 

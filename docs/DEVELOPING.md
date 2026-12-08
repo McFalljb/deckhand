@@ -704,14 +704,16 @@ core/login_env.odin the login shell's environment (Launch environment, below)
 core/sessions.odin, titles.odin  pi's sessions and their titles
 core/claude*.odin   Claude Code tabs (CLAUDE-TABS.md); ../tools/deckhand-cli/ the CLI its plugin runs
 core/codex.odin     Codex tabs: command line, per-run hooks and MCP server, version rule (CODEX.md)
-core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ui_usage.odin  quota and usage per account/provider: the entries and rows, Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
+core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ui_usage.odin, ui_usage_page.odin  quota and usage per account/provider plus the full Usage page (Parent vs Subagents & By Role breakdown): Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
 core/harness*.odin, ui_harness.odin  which coding agents are installed; the checklist's install and update; harness_overlay.odin: user/mod rule overlays with unconditional guards (HARNESSES.md §6a)
 core/pi_integration.odin  the bundled pi integration (HARNESSES.md)
+core/subagent_frontmatter.odin, core/subagent_profiles.odin, core/subagent_export.odin  unified YAML frontmatter parser/serializer/linter, Codex .toml parser, built-in & custom global/project subagent CRUD, 7 templates, 5-harness discovery/shadowing/reversible adoption, and non-mutating content-addressed 5-harness export
+core/panel_action.odin, ui_panel.odin  structured right-sidebar panel rows (context progress bars, cost, indent rails, collapsible workflow/nested trees, inline prompt bar) and local-user panel.action dispatch (pi bridge + Claude/Antigravity transcript open)
 core/agent.odin, drawer.odin  Atlas and its drawer (ATLAS.md)
 core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial, master switches and emergency pauses
-core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 memory/transcript index and typed Loaded/Recall memory store
-core/review_loop.odin, core/skills.odin, core/instruction_rules.odin, core/curator.odin  toolless review loop, shared skills, learned instruction rules, weekly Curator (ATLAS.md §6a)
-ui_atlas_page.odin  the Atlas Page (Change Log, Safety Dial, Skills & Mods)
+core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v11) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
+core/review_loop.odin, core/skills.odin, core/instruction_rules.odin, core/curator.odin, core/atlas_problems.odin, core/pending_proposals.odin  toolless review loop, shared skills, learned instruction rules, weekly Curator, subagent retry_loop/high_compaction detectors, and Inbox-staged subagent_profile proposals (ATLAS.md §6a)
+ui_atlas_page.odin  the Atlas Page (Inbox, Memory, Instructions & Skills including Subagent Profiles, Mods, Jobs, History & Safety)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles
 ui_mod_surfaces.odin, ui_mod_prompt.odin  mod UI surfaces and interactive mod prompts
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)

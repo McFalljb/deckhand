@@ -497,6 +497,23 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 	client_send(cmd, menu = label)
 }
 
+// A mutating UI command whose failures (and optional `done` success toast) must always surface:
+// - When done == "", routes through client_send(cmd, menu = label) so core.menu_result toasts
+//   failures in both in-process and separate-core modes with zero extra async plumbing.
+// - When done != "", tracks the reply via client_checked_start so `done` is shown ONLY when
+//   r.ok && !r.pending && r.error != "needs_confirmation", never optimistically.
+ui_do_checked :: proc(cmd: core.Command, label: string, done := "") {
+	if sf, is := cmd.(core.Set_Focus); is && sf.widget != "files_name" do ui_focus_away += 1
+	if window_only_quit(cmd) do return
+	if lost_core_save(cmd) do return
+	lbl := label != "" ? label : "Action"
+	if done != "" {
+		client_checked_start(cmd, lbl, done)
+		return
+	}
+	client_send(cmd, menu = lbl)
+}
+
 // First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
 FRAME_OVERLAY_NAMES := [?]string{
 	"tab_drop", "tab_ghost", "palette_scrim", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
@@ -907,6 +924,7 @@ event :: proc(e: ^sapp.Event) {
 	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
 	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
 	if state.focus_widget != "" && widget_event(e) do return
+	if confirm_bar_key(e) do return // Enter confirms, Esc cancels the oldest pending confirmation when no modal/field is active
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
@@ -1314,6 +1332,56 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	app.redraw = true
 }
 
+// Keyboard answering for the confirm bar: plain Enter confirms and plain Esc cancels the oldest
+// pending confirmation when no modal/overlay is open and no text field has focus. Ignores key
+// repeats so holding Enter/Esc never sweeps through a queue.
+confirm_bar_key :: proc(e: ^sapp.Event) -> bool {
+	if e.type != .KEY_DOWN || e.key_repeat do return false
+	if len(state.pending_confirmations) == 0 do return false
+	if overlay_active() || state.focus_widget != "" || editor_bar_focused() do return false
+	if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) != 0 do return false
+	tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+	#partial switch e.key_code {
+	case .ENTER, .KP_ENTER:
+		confirm_pending(tok)
+		app.key_taken = true
+		app.redraw = true
+		return true
+	case .ESCAPE:
+		cancel_pending(tok)
+		app.key_taken = true
+		app.redraw = true
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
+	#partial switch c in cmd {
+	case core.Set_Claude_Default_Flags:
+		if c.harness == .Codex do return "Codex full access", c.skip_permissions ? "Codex full access on" : "Codex full access off"
+		return "Skip permissions", c.skip_permissions ? "Skip permissions on" : "Skip permissions off"
+	case core.Remove_Claude_Account, core.Remove_Antigravity_Account:
+		return "Remove account", ""
+	case core.Machine_Remove:
+		return "Remove machine", ""
+	case core.Set_Machines_Reachable:
+		return "Allow other machines", ""
+	case core.Set_Web_Access:
+		return "Web access", ""
+	case core.Delete_Path:
+		return "Delete", ""
+	case core.Job_Delete:
+		return "Delete job", ""
+	case core.Changes_Discard:
+		return "Discard changes", ""
+	case core.Quit:
+		return "Quit", ""
+	}
+	return "Confirm", ""
+}
+
 // The user confirmed a pending command: resend it with its token.
 confirm_pending :: proc(token: string) {
 	// TODO(M6-D/E): another machine's confirmations asked here (machine_route.odin) re-send the
@@ -1351,6 +1419,8 @@ confirm_pending :: proc(token: string) {
 		case core.Markdown_Follow: cmd = core.Markdown_Follow{tab_id = c.tab_id, url = c.url, confirm = token}
 		case core.Set_Claude_Default_Flags: cmd = core.Set_Claude_Default_Flags{skip_permissions = c.skip_permissions, harness = c.harness, confirm = token}
 		case core.Machine_Remove: cmd = core.Machine_Remove{no = c.no, confirm = token}
+		case core.Remove_Claude_Account: cmd = core.Remove_Claude_Account{account = c.account, harness = c.harness, confirm = token}
+		case core.Remove_Antigravity_Account: cmd = core.Remove_Antigravity_Account{account = c.account, confirm = token}
 		case core.Set_Machines_Reachable: cmd = core.Set_Machines_Reachable{on = c.on, confirm = token}
 		case core.Set_Web_Access: cmd = core.Set_Web_Access{on = c.on, confirm = token}
 		case core.Install_Agy: cmd = core.Install_Agy{confirm = token}
@@ -1367,7 +1437,8 @@ confirm_pending :: proc(token: string) {
 			return
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)
-		ui_do(cmd)
+		lbl, done := confirm_action_feedback(cmd)
+		ui_do_checked(cmd, lbl, done)
 		return
 	}
 }
@@ -1453,11 +1524,11 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			} else if state.focus_widget == "panel_prompt" {
 				panel_prompt_submit()
 			} else if state.focus_widget == "rename_session" {
-				if r, _ := core.claude_record(rename_session); r != nil do ui_do(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}) // a Claude row (claude.odin)
+				if r, _ := core.claude_record(rename_session); r != nil do ui_do_checked(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}, "Rename") // a Claude row (claude.odin)
 				else do ui_do_menu(core.Pi_Rename{pi_session_id = rename_session, name = tf_text(f)}, "Rename") // a pi session: its pi names it (pi_rename.odin); a refusal toasts
 				ui_do(core.Set_Focus{""})
 			} else {
-				ui_do(core.Rename_Project{state.selected_project, tf_text(f)})
+				ui_do_checked(core.Rename_Project{state.selected_project, tf_text(f)}, "Rename project")
 				ui_do(core.Set_Focus{""})
 			}
 		case .ESCAPE:

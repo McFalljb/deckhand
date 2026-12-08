@@ -216,6 +216,24 @@ ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected
 	})
 }
 
+// Preserves typed inline-reply text as an in-memory draft on an existing action item so a
+// failed/stale macOS notification reply never silently throws away what the user wrote.
+action_item_save_reply_draft :: proc(tab_id: u64, item: ^core.Action_Item, text: string) {
+	if tab_id == 0 || item == nil || text == "" do return
+	selected: [core.ACTION_ITEM_OPTIONS_MAX]bool
+	if idx := ai_draft_find(tab_id, item.id); idx >= 0 {
+		selected = action_item_ui.drafts[idx].selected
+	}
+	rev := item.rev > 0 ? item.rev : 1
+	ai_draft_save(tab_id, item.id, rev, ai_item_signature(item), selected, text)
+}
+
+// Returns the saved draft text for (tab_id, item_id), if any.
+action_item_draft_text :: proc(tab_id: u64, item_id: string) -> string {
+	if idx := ai_draft_find(tab_id, item_id); idx >= 0 do return action_item_ui.drafts[idx].text
+	return ""
+}
+
 ai_drafts_prune :: proc(now: time.Time = {}) {
 	ts := now._nsec != 0 ? now : time.now()
 	heap := runtime.heap_allocator()

@@ -3585,8 +3585,8 @@ atlas_memory_open_poll :: proc() -> bool {
 }
 
 atlas_memory_rebuild :: proc() {
-	ui_do(core.Memory_Rebuild{full = false, async = true})
-	toast_show("Rebuilding memory index in background…")
+	if atlas_is_indexing() do return
+	ui_do_checked(core.Memory_Rebuild{full = false, async = true}, "Rebuild memory index", done = "Rebuilding memory index in background…")
 	app.redraw = true
 }
 
@@ -4860,7 +4860,8 @@ atlas_inst_adopt_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", err = true)
+		toast_show("Still running in the background — refreshing")
+		atlas_refresh_all()
 	case .Idle, .Pending:
 	}
 	return true
@@ -5137,7 +5138,8 @@ atlas_skill_adopt_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", err = true)
+		toast_show("Still running in the background — refreshing")
+		atlas_refresh_all()
 	case .Idle, .Pending:
 	}
 	return true
@@ -5206,7 +5208,8 @@ atlas_skills_trust_all_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", err = true)
+		toast_show("Still running in the background — refreshing")
+		atlas_refresh_all()
 	case .Idle, .Pending:
 	}
 	return true
@@ -5289,7 +5292,8 @@ atlas_adopt_restore_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", err = true)
+		toast_show("Still running in the background — refreshing")
+		atlas_refresh_all()
 	case .Idle, .Pending:
 	}
 	return true
@@ -6227,7 +6231,7 @@ atlas_open_review_model_picker :: proc(anchor: [4]f32) {
 		if !is_custom && val == "__settings_review_model__" {
 			action_run("review_model", "Custom model in Settings…")
 		} else {
-			ui_do(core.Set_Review_Model{model = val})
+			ui_do_checked(core.Set_Review_Model{model = val}, "Review model")
 		}
 	}
 	picker_open_with({
@@ -7042,12 +7046,15 @@ atlas_search_matches :: proc(q: string, fields: ..string) -> bool {
 }
 
 @(private = "file")
-atlas_pill_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Atlas, active := false, warn := false) {
+atlas_pill_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Atlas, active := false, warn := false, disabled := false) {
 	th := theme()
-	hov := atlas_hovered(hit)
+	hov := !disabled && atlas_hovered(hit)
 	bg: clay.Color
 	fg: core.Rgba
-	if warn {
+	if disabled {
+		bg = cc(mix(th.bg_panel, th.text, TINT_BUTTON * 0.5))
+		fg = with_alpha(th.text_muted, DISABLED_ALPHA + 0.2)
+	} else if warn {
 		bg = cc(active ? th.waiting : with_alpha(th.waiting, hov ? 0.28 : 0.16))
 		fg = active ? th.text_on_accent : th.waiting
 	} else if active {
@@ -8392,7 +8399,7 @@ atlas_tab_memory :: proc(w: f32) {
 			weight      = FONT_UI_SMALL,
 		})
 		atlas_pill_btn(clay.ID("atlas_mem_go"), "Search", {what = .Mem_Search_Go}, active = true)
-		atlas_pill_btn(clay.ID("atlas_mem_rebuild"), indexing ? "Indexing…" : "Rebuild Index", {what = .Mem_Rebuild}, active = indexing)
+		atlas_pill_btn(clay.ID("atlas_mem_rebuild"), indexing ? "Indexing…" : "Rebuild Index", {what = .Mem_Rebuild}, disabled = indexing)
 	}
 
 	// Quick-open file chips + index stats summary (opens inside Atlas file tabs!)
@@ -10034,11 +10041,15 @@ atlas_tab_jobs :: proc(w: f32) {
 		clay.TextDynamic(clip(fmt.tprintf("Could not load Atlas overview: %s — click Refresh to retry.", atlas_page.ov_load.err), w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	if len(state.jobs) == 0 {
-		atlas_wrap_text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", w, th.text_muted, 3)
+		if atlas_page.ov_load.err == "" {
+			if atlas_page.ov_load.loading do atlas_wrap_text("Loading scheduled jobs…", w, th.text_muted, 2)
+			else do atlas_wrap_text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", w, th.text_muted, 3)
+		}
 		return
 	}
 	for j, i in state.jobs {
 		is_curator := j.id == "atlas-weekly-curator"
+		can_run, _ := job_run_now_state(j)
 		if clay.UI(clay.ID("atlas_job", u32(i)))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 			backgroundColor = cc(th.bg_elevated),
@@ -10054,7 +10065,7 @@ atlas_tab_jobs :: proc(w: f32) {
 					atlas_pill_btn(clay.ID("atlas_job_curator_open"), "Open latest report", {what = .Curator_Report_Open})
 				}
 				atlas_pill_btn(clay.ID("atlas_job_open", u32(i)), "Open", {what = .Job_Open, idx = i})
-				atlas_pill_btn(clay.ID("atlas_job_run", u32(i)), "Run Now", {what = .Job_Run, idx = i}, active = true)
+				atlas_pill_btn(clay.ID("atlas_job_run", u32(i)), "Run Now", {what = .Job_Run, idx = i}, active = can_run, disabled = !can_run)
 			}
 			sub := j.paused ? "paused" : (j.schedule != "" ? j.schedule : "manual")
 			if j.last_headline != "" do sub = fmt.tprintf("%s · %s", sub, j.last_headline)
@@ -10853,30 +10864,30 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Dial_Area:
 		area := core.Safety_Area(h.idx / 4)
 		lvl := core.Safety_Dial(h.idx % 4)
-		ui_do(core.Set_Safety_Dial{area = area, level = lvl})
+		ui_do_checked(core.Set_Safety_Dial{area = area, level = lvl}, "Safety dial")
 	case .Atlas_Learns:
-		ui_do(core.Set_Atlas_Learns{on = !state.settings.atlas_learns})
+		ui_do_checked(core.Set_Atlas_Learns{on = !state.settings.atlas_learns}, "Atlas learns")
 	case .Mods_Enabled:
-		ui_do(core.Set_Mods_Enabled{on = !state.settings.mods_enabled})
+		ui_do_checked(core.Set_Mods_Enabled{on = !state.settings.mods_enabled}, "Mods")
 	case .Prompt_Recall:
-		ui_do(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled})
+		ui_do_checked(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled}, "Prompt recall")
 	case .Memory_Cross_Project:
-		ui_do(core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project})
+		ui_do_checked(core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project}, "Cross-project memory")
 	case .Mod_Allow_Hide_Rows:
-		ui_do(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows})
+		ui_do_checked(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows}, "Mod hide rows")
 	case .Pause_Learning:
 		should_resume := state.settings.learning_paused || atlas_page.overview.rev_tripped
-		ui_do(core.Set_Learning_Paused{paused = !should_resume})
+		ui_do_checked(core.Set_Learning_Paused{paused = !should_resume}, should_resume ? "Resume learning" : "Pause learning")
 		atlas_overview_refresh()
 	case .Pause_Mods:
 		should_resume := state.settings.mods_paused || atlas_page.overview.mod_tripped
-		ui_do(core.Set_Mods_Paused{paused = !should_resume})
+		ui_do_checked(core.Set_Mods_Paused{paused = !should_resume}, should_resume ? "Resume mods" : "Pause mods")
 		atlas_overview_refresh()
 	case .Resume_Learning:
-		ui_do(core.Set_Learning_Paused{paused = false})
+		ui_do_checked(core.Set_Learning_Paused{paused = false}, "Resume learning")
 		atlas_overview_refresh()
 	case .Resume_Mods:
-		ui_do(core.Set_Mods_Paused{paused = false})
+		ui_do_checked(core.Set_Mods_Paused{paused = false}, "Resume mods")
 		atlas_overview_refresh()
 	case .Mem_Search_Box:
 		ui_do(core.Set_Focus{"atlas_memory_search"})
@@ -10966,7 +10977,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		ui_do(core.Job_Sheet{open = true})
 	case .Job_Run:
 		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
-			ui_do(core.Job_Run_Now{job = atlas_page.job_ids[h.idx]})
+			jid := atlas_page.job_ids[h.idx]
+			for j in state.jobs do if j.id == jid {
+				if ok, _ := job_run_now_state(j); !ok do return
+				break
+			}
+			ui_do_checked(core.Job_Run_Now{job = jid}, "Run now")
 		}
 	case .Job_Open:
 		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
@@ -11094,7 +11110,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 			_ = atlas_op_start(.Rejection_Restore, core.Rejection_Restore{id = rid}, key = rid)
 		}
 	case .Mod_Reload_All:
-		ui_do(core.Mod_Reload{})
+		ui_do_checked(core.Mod_Reload{}, "Reload mods")
 		atlas_mods_refresh()
 		atlas_overview_refresh()
 	case .Mod_Restart_Safe:
@@ -11126,7 +11142,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Mod_Reload:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
-			ui_do(core.Mod_Reload{id = atlas_page.mods[h.idx].id})
+			ui_do_checked(core.Mod_Reload{id = atlas_page.mods[h.idx].id}, "Reload mod")
 			atlas_mods_refresh()
 			atlas_overview_refresh()
 		}
@@ -11655,6 +11671,16 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	case .Pause_Mods:        return (state.settings.mods_paused || atlas_page.overview.mod_tripped) ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
 	case .Mod_Restart_Safe:  return "Pause all mods and stop running mod hosts", ""
 	case .Notes:             return "Set up Deckhand's main folder", ""
+	case .Mem_Rebuild:       return atlas_is_indexing() ? "Memory index rebuild is already running" : "Rebuild the Atlas memory search index", ""
+	case .Job_Run:
+		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
+			jid := atlas_page.job_ids[h.idx]
+			for j in state.jobs do if j.id == jid {
+				if ok, why := job_run_now_state(j); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
+				break
+			}
+		}
+		return "Run this job now", ""
 	}
 	return "", ""
 }

@@ -598,7 +598,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skill_adopt.active, "late cancelled preview must not reopen banner")
 
-	// 3. Timeout past ATLAS_ACTION_TIMEOUT abandons req_id, clears loading, and toasts error.
+	// 3. Timeout past ATLAS_ACTION_TIMEOUT abandons req_id, clears loading, toasts background status, and refreshes.
 	toast_clear()
 	atlas_skills_trust_all_run()
 	to_id := aa_read_cmd_id(&sock_core, `"skills_trust_all"`)
@@ -607,7 +607,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skills_trust_all_load.loading, "trust-all loading cleared on timeout")
 	testing.expect(t, to_id in client.abandoned, "timed-out action abandoned")
-	testing.expect(t, toast.err && strings.contains(toast.text, "Timed out"), "timeout toast shown")
+	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", "background refresh toast shown")
 
 	// 4. Link loss clears in-flight preview and toasts LOST_NOTE.
 	toast_clear()

@@ -1140,7 +1140,7 @@ diff_view_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 				if f != nil && b.hunk_idx >= 0 && b.hunk_idx < len(doc.hunks) {
 					hk := doc.hunks[b.hunk_idx]
 					if hk.complete && hk.header != "" {
-						ui_do(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status), hunk = hk.header, reverse = b.reverse})
+						ui_do_checked(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status), hunk = hk.header, reverse = b.reverse}, b.reverse ? "Unstage hunk" : "Stage hunk")
 					}
 				}
 				app.redraw = true

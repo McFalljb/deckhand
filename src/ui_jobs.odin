@@ -481,18 +481,35 @@ jobs_machine_header :: proc(no: u64, name, note, right: string, row_w: f32) {
 	}
 }
 
+// Whether a job's "Run now" button can start a run now, and why not when disabled (matches core's
+// Job_Run_Now rules; shared by the Jobs tab and Atlas › Jobs).
+job_run_now_state :: proc(r: core.Job_Row) -> (enabled: bool, why: string) {
+	if state.settings.jobs_paused do return false, "All jobs are paused (Resume all first)"
+	if r.err != "" do return false, r.err
+	if r.running do return false, "This job is already running"
+	if state.jobs_limit_reached do return false, "A spending limit (day, week or month) is reached"
+	if limit := state.settings.job_limits.concurrency; limit > 0 {
+		n := 0
+		when ODIN_TEST {n = core.jobs_test_busy}
+		for j in state.jobs do if j.running do n += 1
+		if n >= limit do return false, "No free slot (Runs at once limit reached)"
+	}
+	return true, ""
+}
+
 // A small text button (the row's actions, the banners').
 @(private = "file")
-small_button :: proc(id: clay.ElementId, label: string, hovered: bool) {
+small_button :: proc(id: clay.ElementId, label: string, hovered: bool, disabled := false) {
 	th := theme()
-	h := fade(id, 0, hovered ? 1 : 0, DUR_HOVER)
-	bg := mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON))
+	h := disabled ? f32(0) : fade(id, 0, hovered ? 1 : 0, DUR_HOVER)
+	bg := disabled ? mix(th.bg_elevated, th.text, TINT_BUTTON * 0.5) : mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON))
+	fg := disabled ? with_alpha(th.text_muted, DISABLED_ALPHA + 0.2) : th.text
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(ROW_BUTTON + 4))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt_single(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL))
 	}
 }
 
@@ -706,7 +723,12 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 					at += 1
 					i := len(ju.buttons)
 					append(&ju.buttons, type_of(ju.buttons[0]){job = strings.clone(r.id, a), what = b})
-					small_button(clay.ID("jobbtn", u32(i)), JOB_BUTTON_LABELS[b], ui_hover == Hit(Hit_Jobs{what = .Button, index = i}))
+					dis := false
+					if b == .Run_Now {
+						can_run, _ := job_run_now_state(r)
+						dis = !can_run
+					}
+					small_button(clay.ID("jobbtn", u32(i)), JOB_BUTTON_LABELS[b], !dis && ui_hover == Hit(Hit_Jobs{what = .Button, index = i}), disabled = dis)
 				}
 			}
 		}
@@ -767,7 +789,11 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 		if h.index < len(ju.groups) do return fmt.tprintf("New job for %s", core.job_owner_label(ju.groups[h.index])), ""
 	case .Button:
 		if h.index < len(ju.buttons) do switch ju.buttons[h.index].what {
-		case .Run_Now:   return "Run it now", ""
+		case .Run_Now:
+			if r := job_row_of(ju.buttons[h.index].job); r != nil {
+				if ok, why := job_run_now_state(r^); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
+			}
+			return "Run it now", ""
 		case .Stop:      return "Stop this run", ""
 		case .Edit:      return "Edit the job in a form (or as its note)", ""
 		case .Open_Note: return "Open the job's note in an editor tab", ""
@@ -789,7 +815,9 @@ jobs_click :: proc(h: Hit_Jobs) {
 	case .Tool:
 		switch Jobs_Tool(h.index) {
 		case .New_Job:   ui_do(core.Job_Sheet{open = true}) // the job sheet (ui_job_sheet.odin)
-		case .Pause_All: ui_do(state.settings.jobs_paused ? core.Command(core.Jobs_Resume{}) : core.Command(core.Jobs_Pause{}))
+		case .Pause_All:
+			if state.settings.jobs_paused do ui_do_checked(core.Jobs_Resume{}, "Resume jobs")
+			else do ui_do_checked(core.Jobs_Pause{}, "Pause jobs")
 		case .Limits:    ju.limits_open = !ju.limits_open
 		}
 	case .Row:
@@ -804,14 +832,18 @@ jobs_click :: proc(h: Hit_Jobs) {
 		if h.index >= len(ju.buttons) do return
 		b := ju.buttons[h.index]
 		switch b.what {
-		case .Run_Now:   ui_do(core.Job_Run_Now{job = b.job})
-		case .Stop:      ui_do(core.Job_Stop{job = b.job})
+		case .Run_Now:
+			if r := job_row_of(b.job); r != nil {
+				if ok, _ := job_run_now_state(r^); !ok do return
+			}
+			ui_do_checked(core.Job_Run_Now{job = b.job}, "Run now")
+		case .Stop:      ui_do_checked(core.Job_Stop{job = b.job}, "Stop job")
 		case .Edit:      ui_do(core.Job_Sheet{open = true, job = b.job})
-		case .Open_Note: ui_do(core.Job_Open{job = b.job, what = "note"})
-		case .Report:    ui_do(core.Job_Open{job = b.job, what = "report"})
-		case .Mark_Read: ui_do(core.Job_Mark_Read{job = b.job})
+		case .Open_Note: ui_do_checked(core.Job_Open{job = b.job, what = "note"}, "Open note")
+		case .Report:    ui_do_checked(core.Job_Open{job = b.job, what = "report"}, "Open report")
+		case .Mark_Read: ui_do_checked(core.Job_Mark_Read{job = b.job}, "Mark read")
 		}
-	case .Limit:      ui_do(limit_next(Job_Limit_Row(h.index)))
+	case .Limit:      ui_do_checked(limit_next(Job_Limit_Row(h.index)), "Job limit")
 	case .Notes_Dir:  action_run("setup") // the first-run sheet (ui_setup.odin)
 	case .Group:
 		if h.index >= len(ju.groups) do return
@@ -839,7 +871,7 @@ jobs_click :: proc(h: Hit_Jobs) {
 		} else do append(&ju.folded, strings.clone(key))
 	case .Group_New:
 		if h.index < len(ju.groups) do ui_do(core.Job_Sheet{open = true, for_project = owner_value(ju.groups[h.index])})
-	case .Resume_All: ui_do(core.Jobs_Resume{})
+	case .Resume_All: ui_do_checked(core.Jobs_Resume{}, "Resume all")
 	case .List:
 	}
 }

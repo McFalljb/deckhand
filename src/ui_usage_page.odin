@@ -10,8 +10,10 @@ package main
 // it. Esc, Close, or selecting any session returns cleanly.
 
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:strings"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -38,10 +40,16 @@ Usage_Page_Period :: enum u8 {
 	Month,
 }
 
+USAGE_REFRESH_TIMEOUT :: 8 * time.Second
+
 Usage_Page :: struct {
-	on:     bool,
-	period: Usage_Page_Period,
-	top:    bool, // reset scroll to top on open
+	on:          bool,
+	period:      Usage_Page_Period,
+	top:         bool, // reset scroll to top on open
+	refreshing:  bool,
+	refresh_at:  time.Tick,
+	refresh_sig: u64,
+	refresh_op:  Client_Async,
 }
 
 upage: Usage_Page = {period = .Week}
@@ -78,6 +86,81 @@ usage_page_sync :: proc() {
 	if upage.on && core.cur_view() != nil do upage.on = false
 }
 
+@(private = "file")
+usage_snapshot_sig :: proc() -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	feed_i64 :: proc(h: ^u64, v: i64) {
+		x := v
+		b := (^[8]u8)(&x)
+		h^ = hash.fnv64a(b[:], h^)
+	}
+	feed_i64(&h, i64(len(state.usage)))
+	for &e in state.usage {
+		feed_i64(&h, e.read_at)
+		feed_i64(&h, i64(e.status))
+		feed_i64(&h, e.today.turns)
+		feed_i64(&h, e.week.turns)
+		feed_i64(&h, e.month.turns)
+		if e.error != "" do h = hash.fnv64a(transmute([]u8)e.error, h)
+	}
+	return h
+}
+
+usage_page_refresh :: proc() {
+	if len(state.usage) == 0 || upage.refreshing do return
+	upage.refreshing = true
+	upage.refresh_at = time.tick_now()
+	upage.refresh_sig = usage_snapshot_sig()
+	r, ready, err := client_async_start(&upage.refresh_op, core.Refresh_Usage{})
+	if err != "" {
+		upage.refreshing = false
+		toast_show(fmt.tprintf("Refresh usage: %s", err), err = true)
+		app.redraw = true
+		return
+	}
+	if ready {
+		if !r.ok {
+			upage.refreshing = false
+			why := r.error != "" ? r.error : "could not refresh usage"
+			toast_show(fmt.tprintf("Refresh usage: %s", why), err = true)
+		}
+	}
+	app.redraw = true
+}
+
+usage_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	changed := false
+	if status, r := client_async_poll(&upage.refresh_op, timeout); status != .Idle && status != .Pending {
+		changed = true
+		#partial switch status {
+		case .Done:
+			if !r.ok {
+				upage.refreshing = false
+				why := r.error != "" ? r.error : "could not refresh usage"
+				toast_show(fmt.tprintf("Refresh usage: %s", why), err = true)
+			}
+		case .Lost:
+			upage.refreshing = false
+			toast_show(LOST_NOTE, err = true)
+		case .Timed_Out:
+			upage.refreshing = false
+			toast_show("Refresh usage: timed out waiting for Deckhand's background core", err = true)
+		}
+	}
+	if upage.refreshing && !upage.refresh_op.active {
+		if usage_snapshot_sig() != upage.refresh_sig || time.tick_since(upage.refresh_at) >= USAGE_REFRESH_TIMEOUT {
+			upage.refreshing = false
+			changed = true
+		}
+	}
+	return changed
+}
+
+usage_page_async_clear :: proc(abandon := false) {
+	client_async_drop(&upage.refresh_op, abandon = abandon)
+	upage.refreshing = false
+}
+
 usage_page_event :: proc(e: ^sapp.Event) -> bool {
 	if !usage_page_shown() do return false
 	#partial switch e.type {
@@ -87,7 +170,7 @@ usage_page_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 		if e.key_code == .R && (e.modifiers & sapp.MODIFIER_SUPER != 0 || e.modifiers == 0) {
-			if len(state.usage) > 0 do ui_do(core.Refresh_Usage{})
+			usage_page_refresh()
 			return true
 		}
 	}
@@ -108,7 +191,7 @@ usage_page_hit :: proc() -> Hit {
 usage_page_click :: proc(k: int) {
 	switch k {
 	case UP_HIT_REFRESH:
-		if len(state.usage) > 0 do ui_do(core.Refresh_Usage{})
+		usage_page_refresh()
 	case UP_HIT_CLOSE:
 		usage_page_close()
 	case UP_HIT_PERIOD_TODAY:
@@ -146,19 +229,19 @@ up_period_label :: proc(p: Usage_Page_Period) -> string {
 }
 
 @(private = "file")
-up_button :: proc(id: clay.ElementId, hit_k: int, label: string, primary := false) {
+up_button :: proc(id: clay.ElementId, hit_k: int, label: string, primary := false, disabled := false) {
 	th := theme()
-	hov := ui_hover == Hit(Hit_Upage(hit_k))
-	bg := primary ? th.accent : th.bg_elevated
+	hov := !disabled && ui_hover == Hit(Hit_Upage(hit_k))
+	bg := disabled ? mix(th.bg_elevated, th.text, 0.03) : (primary ? th.accent : th.bg_elevated)
 	if hov do bg = primary ? mix(th.accent, th.text, 0.14) : mix(th.bg_elevated, th.text, 0.08)
-	fg := primary ? th.text_on_accent : th.text
+	fg := disabled ? with_alpha(th.text_muted, DISABLED_ALPHA + 0.2) : (primary ? th.text_on_accent : th.text)
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		border = {color = cc(primary ? bg : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+		border = {color = cc(primary && !disabled ? bg : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL | (primary ? WEIGHT_BOLD : WEIGHT_REGULAR)))
+		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL | (primary && !disabled ? WEIGHT_BOLD : WEIGHT_REGULAR)))
 	}
 }
 
@@ -216,7 +299,7 @@ usage_page_layout :: proc() {
 					sum := up_summary_line(len(plan_accts), len(local_accts), total_today_cost, total_week_cost, total_month_cost, total_today_tok, total_week_tok, total_month_tok)
 					if sum != "" do clay.TextDynamic(clip(sum, max(col_w - px(160), px(80)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 				}
-				if len(state.usage) > 0 do up_button(clay.ID("up_refresh"), UP_HIT_REFRESH, "Refresh")
+				if len(state.usage) > 0 do up_button(clay.ID("up_refresh"), UP_HIT_REFRESH, upage.refreshing ? "Refreshing…" : "Refresh", disabled = upage.refreshing)
 				up_button(clay.ID("up_close"), UP_HIT_CLOSE, "Close")
 			}
 

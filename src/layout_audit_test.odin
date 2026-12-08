@@ -974,7 +974,7 @@ confirm_bar_keeps_its_buttons :: proc(t: ^testing.T) {
 				text := ""
 				for p in pieces(cmds) {
 					mid := (p.box.y0 + p.box.y1) / 2
-					if p.text == "" || p.text == "Cancel" || p.text == "Confirm" || mid < bb.y0 || mid > bb.y1 do continue
+					if p.text == "" || p.text == "Cancel" || p.text == "Confirm" || p.text == "Esc" || p.text == "Enter" || mid < bb.y0 || mid > bb.y1 do continue
 					if p.box.x1 <= bb.x0 + 0.5 do continue // the sidebar's own text beside the bar
 					testing.expectf(t, inside_box(p.box, bb) && p.box.x1 <= cancel.x0 + 0.5, "w=%v left=%v: text %q at %v outside the bar %v or under Cancel %v", w, left_open, p.text, p.box, bb, cancel)
 					lines += 1

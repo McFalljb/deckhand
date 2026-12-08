@@ -92,8 +92,9 @@ Sheet_Hit_Kind :: enum u8 {
 	Save,        // 9: jsbtn 9
 	Reload,      // 10: jsbtn 10 (the note changed on disk: read it again)
 	Model_Menu,  // 11: opens Picker_Job_Model
-	Thinking,    // 12: index SHEET_THINKING_VALUES
-	Open_Editor, // 13: opens existing job note in Deckhand's editor
+	Thinking,     // 12: index SHEET_THINKING_VALUES
+	Open_Editor,  // 13: opens existing job note in Deckhand's editor
+	Keep_Editing, // 14: jsbtn 14 (dismiss inline discard/reload/open confirmation prompt)
 }
 Hit_Job_Sheet :: struct {
 	what:  Sheet_Hit_Kind,
@@ -103,10 +104,10 @@ Hit_Job_Sheet :: struct {
 Job_Sheet_UI :: struct {
 	open:         bool, // its own state: a focus change elsewhere does not drop the user's edits
 	start:        string, // heap: the note as the sheet showed it when opened (changed since: Cancel asks)
-	discard:      bool, // Cancel / Esc asked "Discard your changes?"; again discards
+	discard:      bool, // Cancel / Esc opened inline "Discard unsaved changes?" prompt
 	stale:        bool, // Save was refused: the note changed on disk since it was read (Reload shows)
-	reload_armed: bool, // Reload asked "Discard your changes and load the new version?"; again loads
-	open_armed:   bool, // Open in Editor asked "Discard your changes and open in editor?"; again opens
+	reload_armed: bool, // Reload opened inline "Discard unsaved changes and reload from disk?" prompt
+	open_armed:   bool, // Open in Editor opened inline "Discard unsaved changes and open in Editor?" prompt
 	path:         string, // heap: the note edited ("" = new)
 	orig:         string, // heap: its text when opened (Save refuses when the file changed since)
 	base:         string, // heap: the note the form is written into ("" = a new one from the template)
@@ -420,6 +421,8 @@ sheet_reload :: proc() {
 	if u.path == "" do return
 	if !u.reload_armed && sheet_now_text() != u.start {
 		u.reload_armed = true
+		u.discard = false
+		u.open_armed = false
 		return
 	}
 	if err := sheet_load(u.path); err != "" {
@@ -477,7 +480,11 @@ sheet_save :: proc() {
 		app.redraw = true
 		return
 	}
-	ui_do(core.Job_Save{path = u.path, text = text, based_on = based_on})
+	u.stale = false
+	u.reload_armed = false
+	u.discard = false
+	u.open_armed = false
+	ui_do_checked(core.Job_Save{path = u.path, text = text, based_on = based_on}, "Save job")
 }
 
 // Polls an in-flight separate-core Job_Save (called each frame via ui_async_tick).
@@ -513,7 +520,7 @@ sheet_now_text :: proc() -> string {
 }
 
 // Quit (commands.odin) while the sheet has changes: the sheet asks
-// "Discard your changes?" and the quit stops; asked already: it goes on.
+// "Discard unsaved changes?" and the quit stops; asked already: it goes on.
 job_sheet_holds_quit :: proc() -> bool {
 	u := &job_sheet
 	if !u.open || u.discard || sheet_now_text() == u.start do return false
@@ -522,15 +529,43 @@ job_sheet_holds_quit :: proc() -> bool {
 	return true
 }
 
-// Cancel / Esc: closes; with changes, asks first (again: discards).
+// Cancel / Esc when dirty opens an explicit inline confirmation prompt (Keep editing [Esc] vs
+// Discard [Enter] or clicking Discard). Pressing Esc while the prompt is open keeps editing —
+// never discards work on a repeated Esc.
 @(private = "file")
-sheet_cancel :: proc() {
+sheet_cancel :: proc(from_button := false) {
 	u := &job_sheet
 	if !u.discard && sheet_now_text() != u.start {
 		u.discard = true
+		u.reload_armed = false
+		u.open_armed = false
 		return
 	}
+	if u.discard && !from_button {
+		// Second Esc keeps editing rather than destroying edits!
+		u.discard = false
+		return
+	}
+	u.discard = false
 	ui_do(core.Job_Sheet{open = false})
+}
+
+@(private = "file")
+sheet_confirm_active :: proc() -> bool {
+	return job_sheet.discard || job_sheet.reload_armed || job_sheet.open_armed
+}
+
+@(private = "file")
+sheet_confirm_accept :: proc() {
+	u := &job_sheet
+	if u.discard {
+		u.discard = false
+		ui_do(core.Job_Sheet{open = false})
+	} else if u.reload_armed {
+		sheet_reload()
+	} else if u.open_armed {
+		sheet_open_editor()
+	}
 }
 
 // Edit as note / Back to form.
@@ -566,6 +601,8 @@ sheet_open_editor :: proc() {
 	if u.path == "" do return
 	if !u.open_armed && sheet_now_text() != u.start {
 		u.open_armed = true
+		u.discard = false
+		u.reload_armed = false
 		return
 	}
 	path := strings.clone(u.path, context.temp_allocator)
@@ -815,7 +852,7 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 	.Notify      = "jsnotify",
 	.Thinking    = "jsthinking",
 	.Preview     = "jspreview",
-	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "",
+	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "",
 }
 
 @(private = "file")
@@ -1023,19 +1060,43 @@ job_sheet_layout :: proc(w, h: f32) {
 					}
 				}
 			}
-			// the footer: what is wrong (or the next run), the buttons
+			// the footer: explicit inline confirmation prompt when dirty-dismissing, else validation + buttons
 			_, verr := job_sheet_note()
-			msg := u.discard ? "Discard your changes? Cancel or Esc again discards them" : u.open_armed ? "Discard your changes and open in editor? Click Open in Editor again" : u.reload_armed ? "Discard your changes and load the new version? Reload again loads it" : u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
-			if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
-					cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
-					cfg.wrapMode = .Words
-					clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
+			if sheet_confirm_active() {
+				prompt_msg := u.discard ? "Discard unsaved changes?" : u.open_armed ? "Discard unsaved changes and open in Editor?" : "Discard unsaved changes and reload from disk?"
+				if clay.UI(clay.ID("jobsheet_foot"))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+					backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+					border = {color = cc(with_alpha(th.waiting, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))},
+				}) {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+						cfg := txt(th.text, FONT_UI_SMALL | WEIGHT_BOLD)
+						cfg.wrapMode = .Words
+						clay.TextDynamic(prompt_msg, cfg)
+					}
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Keep_Editing)), "Keep editing", false, ui_hover == Hit(Hit_Job_Sheet{what = .Keep_Editing}), "Esc")
+					if u.discard {
+						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Discard", true, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}), "Enter")
+					} else if u.reload_armed {
+						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", true, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), "Enter")
+					} else if u.open_armed {
+						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}), "Enter")
+					}
 				}
-				if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), u.discard ? "Discard" : "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+			} else {
+				msg := u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
+				if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
+						cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
+						cfg.wrapMode = .Words
+						clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
+					}
+					if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+				}
 			}
 		}
 	}
@@ -1044,7 +1105,7 @@ job_sheet_layout :: proc(w, h: f32) {
 // ---- input ----
 
 job_sheet_hit :: proc() -> Hit {
-	for k in ([]Sheet_Hit_Kind{.Mode, .Open_Editor, .Cancel, .Save, .Reload}) do if clay.PointerOver(clay.ID("jsbtn", u32(k))) do return Hit_Job_Sheet{what = k}
+	for k in ([]Sheet_Hit_Kind{.Mode, .Open_Editor, .Cancel, .Save, .Reload, .Keep_Editing}) do if clay.PointerOver(clay.ID("jsbtn", u32(k))) do return Hit_Job_Sheet{what = k}
 	if clay.PointerOver(clay.ID("jspreview", 0)) do return Hit_Job_Sheet{what = .Preview}
 	if clay.PointerOver(clay.ID("jsowner_btn")) do return Hit_Job_Sheet{what = .Owner_Menu}
 	if clay.PointerOver(clay.ID("jsmodel_btn")) do return Hit_Job_Sheet{what = .Model_Menu}
@@ -1071,9 +1132,10 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Mode:        return job_sheet.note_mode ? "Read the note into the form again" : "Edit the note's text itself", ""
 	case .Preview:     return "Show or hide the live Markdown preview", ""
 	case .Open_Editor: return "Open this job's Markdown note in Deckhand's editor", ""
-	case .Cancel:      return "Close without changing anything", "Esc"
-	case .Reload:      return "Read the note as it is on disk now", ""
-	case .Save:        return job_sheet.path != "" ? "Save the note" : "Write the job's note", "⌘↩"
+	case .Cancel:       return job_sheet.discard ? "Discard unsaved changes and close" : "Close without changing anything", job_sheet.discard ? "Enter" : "Esc"
+	case .Keep_Editing: return "Return to editing without discarding changes", "Esc"
+	case .Reload:       return "Read the note as it is on disk now", ""
+	case .Save:         return job_sheet.path != "" ? "Save the note" : "Write the job's note", "⌘↩"
 	}
 	return "", ""
 }
@@ -1088,6 +1150,9 @@ sheet_dropdown_pos :: proc(id_name: string) -> [2]f32 {
 
 sheet_click :: proc(h: Hit_Job_Sheet) {
 	u := &job_sheet
+	if h.what != .Cancel && h.what != .Reload && h.what != .Open_Editor && h.what != .Keep_Editing {
+		u.discard, u.reload_armed, u.open_armed = false, false, false
+	}
 	switch h.what {
 	case .Field:
 		u.focus = Sheet_Field(h.index)
@@ -1123,10 +1188,11 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 	case .Advanced:    u.advanced = !u.advanced
 	case .Mode:        sheet_mode()
 	case .Preview:     u.show_note = !u.show_note
-	case .Open_Editor: sheet_open_editor()
-	case .Cancel:      sheet_cancel()
-	case .Reload:      sheet_reload()
-	case .Save:        sheet_save()
+	case .Open_Editor:  sheet_open_editor()
+	case .Cancel:       sheet_cancel(from_button = true)
+	case .Keep_Editing: u.discard, u.reload_armed, u.open_armed = false, false, false
+	case .Reload:       sheet_reload()
+	case .Save:         sheet_save()
 	}
 }
 
@@ -1168,6 +1234,19 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 	#partial switch e.type {
 	case .KEY_DOWN:
 		app.redraw = true
+		if sheet_confirm_active() {
+			if cmd && e.key_code == .Q do return false
+			if !cmd && !alt && (e.key_code == .ESCAPE || e.key_code == .ENTER || e.key_code == .KP_ENTER) {
+				app.key_taken = true
+				if e.key_code == .ESCAPE {
+					// Esc always dismisses the discard prompt and keeps editing (never destroys work!)
+					u.discard, u.reload_armed, u.open_armed = false, false, false
+				} else {
+					sheet_confirm_accept()
+				}
+				return true
+			}
+		}
 		if e.key_code != .ESCAPE && e.key_code != .LEFT_SHIFT && e.key_code != .RIGHT_SHIFT && e.key_code != .LEFT_SUPER && e.key_code != .RIGHT_SUPER {u.discard, u.reload_armed, u.open_armed = false, false, false} // anything else: the question is gone
 		if cmd {
 			app.key_taken = true // its CHAR goes nowhere

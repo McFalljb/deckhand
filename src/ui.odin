@@ -1058,6 +1058,13 @@ pane_strip_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 	}
 }
 
+// Queue badge shown in the confirmation bar when more than one confirmation is pending.
+confirm_queue_text :: proc() -> string {
+	n := len(state.pending_confirmations)
+	if n <= 1 do return ""
+	return fmt.tprintf("1 of %d", n)
+}
+
 // The oldest pending confirmation's summary as the bar shows it: wrapped to
 // the room left of its buttons, at most CONFIRM_LINES lines (the last cut
 // with an ellipsis), so Cancel and Confirm always stay in the window.
@@ -1065,7 +1072,9 @@ pane_strip_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int) {
 	left, _ := column_widths()
 	bar_w := ui_win_w - left * app.dpi // the bar spans the centre and the right column
-	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel") + text_w("Confirm", WEIGHT_BOLD)
+	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel") + px(SP_2) + text_w("Esc", FONT_UI_SMALL)
+	if pc.command != nil do used += text_w("Confirm", WEIGHT_BOLD) + px(SP_2) + text_w("Enter", FONT_UI_SMALL)
+	if q := confirm_queue_text(); q != "" do used += text_w(q, FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2)
 	return wrap_clip(pc.summary, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
 
@@ -1082,6 +1091,7 @@ confirm_bar_h :: proc() -> f32 {
 confirm_bar :: proc(pc: core.Pending_Confirmation) {
 	th := theme()
 	text, _ := confirm_text(pc)
+	queue_lbl := confirm_queue_text()
 	if clay.UI(clay.ID("confirm_bar"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
@@ -1090,14 +1100,23 @@ confirm_bar :: proc(pc: core.Pending_Confirmation) {
 		dot(th.waiting)
 		gap_w :: proc() {if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_1)), clay.SizingFit()}}}) {}}
 		gap_w()
+		if queue_lbl != "" {
+			if clay.UI(clay.ID("confirm_count"))({
+				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
+				backgroundColor = cc(with_alpha(th.waiting, 0.16)),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(queue_lbl, txt_single(th.waiting, FONT_UI_SMALL))
+			}
+		}
 		// takes the room between the dot and the buttons (clipped, should a line still be too wide)
 		if clay.UI(clay.ID("confirm_text"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}, clip = {horizontal = true}}) {
 			cfg := txt(th.text)
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)))
-		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token))) // nil: a newer core's command (confirm_pending)
+		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)), "Esc")
+		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token)), "Enter") // nil: a newer core's command (confirm_pending)
 	}
 }
 

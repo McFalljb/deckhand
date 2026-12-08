@@ -669,9 +669,12 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 	switch t {
 	case .Refresh: core.changes_refresh(r)
 	case .Review:
-		if cmd, _ := changes_review_command(s, changes_review_prompt(v, r)); cmd != nil do ui_do(cmd)
+		if cmd, lbl := changes_review_command(s, changes_review_prompt(v, r)); cmd != nil {
+			done := s != nil && s.agent == .Claude ? fmt.tprintf("Sent to %s for review", comments_agent_word(s)) : "Sent to pi for review"
+			ui_do_checked(cmd, lbl != "" ? lbl : "Ask pi to review", done = done)
+		}
 	case .Commit:
-		ui_do(core.Changes_Commit{tab_id = v.tab_id, message = tf_text(&changes_message_field)})
+		ui_do_checked(core.Changes_Commit{tab_id = v.tab_id, message = tf_text(&changes_message_field)}, "Commit")
 		if state.focus_widget == "changes_message" do ui_do(core.Set_Focus{""})
 	case .Prev:    core.changes_step(v, -1)
 	case .Next:    core.changes_step(v, 1)
@@ -682,9 +685,9 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 		v.split_mode = !v.split_mode
 	case .Open:
 		if f != nil && s != nil do ui_do(core.Open_File{path = strings.concatenate({v.root, "/", f.path}, context.temp_allocator), line = changes_line_at_cursor(v), session = s.id})
-	case .Stage:   if f != nil do ui_do(core.Changes_Stage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
-	case .Unstage: if f != nil do ui_do(core.Changes_Unstage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
-	case .Discard: if f != nil do ui_do(core.Changes_Discard{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
+	case .Stage:   if f != nil do ui_do_checked(core.Changes_Stage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Stage")
+	case .Unstage: if f != nil do ui_do_checked(core.Changes_Unstage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Unstage")
+	case .Discard: if f != nil do ui_do_checked(core.Changes_Discard{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Discard")
 	case .More:    changes_show_more(v)
 	}
 	app.redraw = true

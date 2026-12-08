@@ -195,7 +195,21 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 			}
 		}
 	}
-	if sess == nil || sess.machine != 0 || tab == nil || tab.status != .Running do return false
+	if sess == nil {
+		toast_show("Reply not sent: that session is closed. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if sess.machine != 0 {
+		toast_show("Reply not sent: that session is on another machine. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if tab == nil {
+		toast_show("Reply not sent: that tab is closed. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
 
 	item: ^core.Action_Item
 	for &it in tab.action_items {
@@ -204,11 +218,33 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 			break
 		}
 	}
-	if item == nil || item.status != .Open do return false
-	if item.mode != .Open && !item.allow_free_text do return false
+	if tab.status != .Running {
+		if item != nil do action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: that tab exited. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if item == nil {
+		toast_show("Reply not sent: this question is no longer open. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if item.status != .Open {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: this question was already answered. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if item.mode != .Open && !item.allow_free_text {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: this question requires choosing an option. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
 
 	cur_rev := item.rev > 0 ? item.rev : 1
 	if cur_rev != resp.action_item_rev {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("The agent changed this question. Review it in Deckhand and answer again.", true)
 		app.redraw = true
 		return false
@@ -270,7 +306,12 @@ notification_response_handle :: proc(resp: Notification_Response) -> bool {
 	// Default click or explicit "Open" button
 	if resp.session_id != 0 {
 		s := core.find_session(resp.session_id)
-		if s == nil || s.home do return false // stale/closed session: ignore safely
+		if s == nil {
+			toast_show("That session is closed", true)
+			app.redraw = true
+			return false
+		}
+		if s.home do return false // stale/home session: ignore safely
 		notification_clear_overlays()
 		attention_go(resp.session_id)
 		if resp.tab_id != 0 {

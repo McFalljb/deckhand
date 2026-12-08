@@ -711,7 +711,9 @@ Remember.target
 Remember.text
 Remember.why
 Remove_Antigravity_Account.account
+Remove_Antigravity_Account.confirm
 Remove_Claude_Account.account
+Remove_Claude_Account.confirm
 Remove_Claude_Account.harness
 Rename_Antigravity_Account.account
 Rename_Antigravity_Account.label

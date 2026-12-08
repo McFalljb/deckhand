@@ -574,17 +574,21 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 		testing.expect(t, spage.on && settings_page_shown(), "settings page shown after reply")
 	}
 
-	// 2. Cancelling (sp_edit_end) while Create_File is in flight abandons req_id and leaks 0 bytes.
+	// 2. Navigating away (sp_edit_end) while Create_File is in flight detaches req_id so its
+	//    reply is still surfaced on settings_page_tick() (never silently dropped) and leaks 0 bytes.
 	sp_edit_begin(.New_File, "/tmp/sp-cancel", "cancelled.md")
 	sp_edit_commit()
 	cid := ua_read_cmd_id(&sock_core, `"create_file"`)
 	testing.expect(t, cid != "", "create_file dispatched")
 	sp_edit_end()
-	testing.expect(t, !spage.edit.op.active, "edit op dropped on cancel")
+	testing.expect(t, !spage.edit.op.active, "active edit slot cleared")
+	testing.expect_value(t, len(spage.detached_edits), 1)
 	if cid != "" {
 		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, cid))
 		client_io(50)
-		testing.expect(t, !(cid in client.results), "cancelled late reply discarded")
+		testing.expect(t, settings_page_tick(), "detached edit reply consumed on tick")
+		testing.expect_value(t, len(spage.detached_edits), 0)
+		testing.expect(t, !(cid in client.results), "detached reply taken cleanly")
 	}
 
 	// 3. Create_Dir & Rename_Path dispatch non-blockingly.

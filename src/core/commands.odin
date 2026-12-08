@@ -3058,6 +3058,12 @@ same_target :: proc(a, b: Command) -> bool {
 	case Machine_Remove:
 		y, ok := b.(Machine_Remove)
 		return ok && x.no == y.no
+	case Remove_Claude_Account:
+		y, ok := b.(Remove_Claude_Account)
+		return ok && x.account == y.account && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
+	case Remove_Antigravity_Account:
+		y, ok := b.(Remove_Antigravity_Account)
+		return ok && x.account == y.account
 	case Set_Machines_Reachable:
 		y, ok := b.(Set_Machines_Reachable)
 		return ok && x.on == y.on

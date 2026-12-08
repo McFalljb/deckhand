@@ -1596,25 +1596,25 @@ settings_row_op :: proc(path: string, op: Settings_Row_Op) {
 		else if path == core.CLAUDE_FLAGS_ROW do action_run("claude_skip_permissions") // the Claude Code group's default flags
 		else if strings.has_prefix(path, core.PI_EXT_ROW) { 	// the pi extensions group
 			name := path[len(core.PI_EXT_ROW):]
-			ui_do(core.Set_Pi_Extension{name = name, on = !core.pi_extension_on(name)})
+			ui_do_checked(core.Set_Pi_Extension{name = name, on = !core.pi_extension_on(name)}, "Extension")
 		}
 		else if settings_folder_button(path) {} // the Folders group (folders.odin)
 		else if harness_settings_button(path) {} // the Coding agents group (ui_harness.odin)
 		else if path != "" do core.settings_create(path) // the explicit click: then it opens
 	case .Reset:
-		if k, ok := core.folder_row_kind(path); ok do ui_do(core.Set_Folder{kind = k, path = ""})
+		if k, ok := core.folder_row_kind(path); ok do ui_do_checked(core.Set_Folder{kind = k, path = ""}, "Reset folder")
 	case .Remove:
-		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do(core.Remove_Claude_Account{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude})
-		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do(core.Remove_Claude_Account{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex})
-		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do(core.Remove_Antigravity_Account{account = path[len(core.AGY_ACCOUNT_ROW):]})
+		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do_checked(core.Remove_Claude_Account{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude, ask = true}, "Remove")
+		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do_checked(core.Remove_Claude_Account{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex, ask = true}, "Remove")
+		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do_checked(core.Remove_Antigravity_Account{account = path[len(core.AGY_ACCOUNT_ROW):], ask = true}, "Remove")
 		else if no, ok := core.machine_row_no(path); ok do ui_do_menu(core.Machine_Remove{no = no}, "Remove") // asks first
 	case .Default:
-		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do(core.Set_Claude_Account_Default{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude})
-		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do(core.Set_Claude_Account_Default{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex})
-		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do(core.Set_Antigravity_Account_Default{account = path[len(core.AGY_ACCOUNT_ROW):]})
+		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do_checked(core.Set_Claude_Account_Default{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude}, "Make default")
+		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do_checked(core.Set_Claude_Account_Default{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex}, "Make default")
+		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do_checked(core.Set_Antigravity_Account_Default{account = path[len(core.AGY_ACCOUNT_ROW):]}, "Make default")
 	case .Reveal:
-		if path == core.FOLDER_MAIN_ROW do ui_do(core.Reveal_In_Finder{path = state.settings.home_dir})
-		else if k, ok := core.folder_row_kind(path); ok do ui_do(core.Reveal_In_Finder{path = core.folder_of(k)})
+		if path == core.FOLDER_MAIN_ROW do ui_do_checked(core.Reveal_In_Finder{path = state.settings.home_dir}, "Reveal")
+		else if k, ok := core.folder_row_kind(path); ok do ui_do_checked(core.Reveal_In_Finder{path = core.folder_of(k)}, "Reveal")
 	}
 }
 
@@ -1627,7 +1627,7 @@ settings_folder_button :: proc(path: string) -> bool {
 		return true
 	}
 	if path == core.CLAUDE_ACCOUNT_SCAN_ROW {
-		ui_do(core.Rescan{}) // looks for config folders again, then their projects and sessions
+		ui_do_checked(core.Rescan{}, "Rescan") // looks for config folders again, then their projects and sessions
 		return true
 	}
 	if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) {
@@ -1651,7 +1651,7 @@ settings_folder_button :: proc(path: string) -> bool {
 		return true
 	}
 	if path == core.AGY_ACCOUNT_SCAN_ROW {
-		ui_do(core.Rescan{}) // looks for agy profiles again, with Claude's config folders
+		ui_do_checked(core.Rescan{}, "Rescan") // looks for agy profiles again, with Claude's config folders
 		return true
 	}
 	if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) {
@@ -1709,7 +1709,7 @@ settings_folder_button :: proc(path: string) -> bool {
 		else do action_run("home_dir")
 		return true
 	case core.FOLDER_PREV_ROW:
-		ui_do(core.Reveal_In_Finder{path = state.home_dir_prev})
+		ui_do_checked(core.Reveal_In_Finder{path = state.home_dir_prev}, "Reveal")
 		return true
 	case core.FOLDER_ENV_ROW:
 		return true

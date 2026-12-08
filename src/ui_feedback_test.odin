@@ -1,0 +1,791 @@
+package main
+
+// Unit tests for PR 3: Unified User Feedback, Safe Confirmations & Antigravity Settings Visibility.
+//
+// Covers:
+//   1. ui_do_checked / run_action: never toasts `done` optimistically on needs_confirmation or !ok
+//      (specifically claude_skip_permissions & codex_full_access); toasts `done` on ok && !pending.
+//   2. Job_Run_Now: disabled state & tooltip reason when paused / slot-full / over-limit / running,
+//      and error toast on refusal.
+//   3. Confirm bar keyboard handling: Enter confirms, Esc cancels when no modal/overlay/text field
+//      is active; Esc does NOT cancel while picker/modal/text field has focus; "1 of N" queue badge.
+//   4. Remove_Claude_Account (Claude & Codex) and Remove_Antigravity_Account with ask=true:
+//      require confirmation via confirm bar, refuse default account immediately without prompting,
+//      cancel leaves account untouched, confirm token removes it.
+//   5. Setup sheet duplicate-label validation prevents "(renaming N)" corruption and surfaces
+//      errors in setup_ui.err.
+//   6. Job sheet dirty Esc opens inline Discard prompt; second Esc keeps editing (preserves edits);
+//      Enter on Discard prompt discards and closes.
+//   7. sp_edit_end while op.active detaches instead of silently dropping the reply (and Cancel/Esc
+//      refuses to cancel while saving); settings_page_tick surfaces the final outcome.
+//   8. atlas_memory_rebuild does not optimistically toast on refusal and ignores clicks while
+//      indexing; adopt .Timed_Out refreshes and shows background message.
+//   9. notification_handle_reply toasts and preserves draft on dead/stale tab/item; closed-session
+//      notification click toasts "That session is closed".
+//  10. macOS Settings › Coding agents renders the "Antigravity" card (agy_status + agy_accounts)
+//      and Antigravity is searchable in Settings search.
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+import "core"
+import cw "corewire"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
+
+@(private = "file")
+fb_reset :: proc() {
+	context.allocator = runtime.heap_allocator()
+	core.inbox_drain()
+	checked_ops_clear(abandon = false)
+	settings_page_async_clear(abandon = false)
+	usage_page_async_clear(abandon = false)
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true}}
+	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
+	app.window_active = true
+	app.key_taken = false
+	app.key_in_widget = false
+	ui_hover = nil
+	toast_clear()
+	if picker_open() do picker_close(cancelled = true)
+	if menu.open do menu_close()
+	job_sheet.open = false
+	job_sheet.discard, job_sheet.reload_armed, job_sheet.open_armed, job_sheet.stale = false, false, false, false
+	settings_page_off()
+	usage_page_off()
+	deck.on = false
+}
+
+@(private = "file")
+fb_key :: proc(code: sapp.Keycode, mods: u32 = 0, repeat := false) -> sapp.Event {
+	return sapp.Event{type = .KEY_DOWN, key_code = code, modifiers = mods, key_repeat = repeat}
+}
+
+@(private = "file")
+fb_read_cmd_id :: proc(sock: ^cw.Sock_Transport, needle: string) -> string {
+	for _ in 0 ..< 16 {
+		cw.sock_wait(sock, 50)
+		f, err := cw.sock_recv(sock, context.temp_allocator)
+		if err != .None do break
+		msg := string(f.payload)
+		if strings.contains(msg, needle) {
+			if id := core.json_path(msg, "id"); id != "" {
+				return strings.clone(id, context.temp_allocator)
+			}
+			break
+		}
+	}
+	return ""
+}
+
+// 1. No optimistic security toasts on needs_confirmation or !ok; shows `done` on confirmed ok.
+@(test)
+feedback_no_optimistic_security_toasts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	// Turning ON claude_skip_permissions requires confirmation: MUST NOT toast "Skip permissions on" yet.
+	action_run("claude_skip_permissions")
+	core.inbox_drain()
+	testing.expect(t, !state.settings.claude_skip_permissions, "not enabled before confirm")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect_value(t, toast.text, "")
+
+	// Cancelling MUST NOT leave any optimistic toast.
+	if len(state.pending_confirmations) == 1 {
+		cancel_pending(state.pending_confirmations[0].token)
+		core.inbox_drain()
+	}
+	testing.expect(t, !state.settings.claude_skip_permissions, "stays off after cancel")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	testing.expect_value(t, toast.text, "")
+
+	// Turning ON again and confirming shows "Skip permissions on" ONLY after confirm succeeds.
+	action_run("claude_skip_permissions")
+	core.inbox_drain()
+	testing.expect_value(t, toast.text, "")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	if len(state.pending_confirmations) == 1 {
+		confirm_pending(state.pending_confirmations[0].token)
+		core.inbox_drain()
+	}
+	testing.expect(t, state.settings.claude_skip_permissions, "enabled after confirm")
+	testing.expect_value(t, toast.text, "Skip permissions on")
+	testing.expect(t, !toast.err)
+
+	// Turning OFF needs no confirmation and toasts "Skip permissions off" on ok.
+	toast_clear()
+	action_run("claude_skip_permissions")
+	core.inbox_drain()
+	testing.expect(t, !state.settings.claude_skip_permissions, "off without confirm")
+	testing.expect_value(t, toast.text, "Skip permissions off")
+	testing.expect(t, !toast.err)
+
+	// Same check for codex_full_access.
+	toast_clear()
+	action_run("codex_full_access")
+	core.inbox_drain()
+	testing.expect(t, !state.settings.codex_full_access, "codex not enabled before confirm")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect_value(t, toast.text, "")
+	if len(state.pending_confirmations) == 1 {
+		confirm_pending(state.pending_confirmations[0].token)
+		core.inbox_drain()
+	}
+	testing.expect(t, state.settings.codex_full_access, "codex enabled after confirm")
+	testing.expect_value(t, toast.text, "Codex full access on")
+	testing.expect(t, !toast.err)
+
+	// Failure path: ui_do_checked with done != "" toasts error, NEVER `done`.
+	toast_clear()
+	ui_do_checked(core.Job_Run_Now{job = "nonexistent-job"}, "Run now", done = "Started job")
+	core.inbox_drain()
+	testing.expect(t, toast.err, "refusal is an error toast")
+	testing.expect(t, strings.contains(toast.text, "Run now:"), toast.text)
+	testing.expect(t, !strings.contains(toast.text, "Started job"), toast.text)
+}
+
+// 2. Job_Run_Now disabled state & tooltip reasons + refusal error toast.
+@(test)
+feedback_job_run_now_disabled_and_refusal :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	row := core.Job_Row{id = "j1", name = "Morning check", enabled = true}
+
+	// Normal: enabled.
+	ok, why := job_run_now_state(row)
+	testing.expect(t, ok && why == "", "enabled by default")
+
+	// Paused globally.
+	state.settings.jobs_paused = true
+	ok, why = job_run_now_state(row)
+	testing.expect(t, !ok && strings.contains(why, "paused"), why)
+	state.settings.jobs_paused = false
+
+	// Already running.
+	row.running = true
+	ok, why = job_run_now_state(row)
+	testing.expect(t, !ok && strings.contains(why, "running"), why)
+	row.running = false
+
+	// Spending limit reached.
+	state.jobs_limit_reached = true
+	ok, why = job_run_now_state(row)
+	testing.expect(t, !ok && strings.contains(why, "spending limit"), why)
+	state.jobs_limit_reached = false
+
+	// Concurrency slot full.
+	state.settings.job_limits.concurrency = 1
+	append(&state.jobs, core.Job_Row{id = "j-other", name = "Other", running = true})
+	ok, why = job_run_now_state(row)
+	testing.expect(t, !ok && strings.contains(why, "slot"), why)
+	clear(&state.jobs)
+	state.settings.job_limits.concurrency = 0
+
+	// Refusal toast via ui_do_checked (done == "" uses menu_result).
+	toast_clear()
+	ui_do_checked(core.Job_Run_Now{job = "missing-job"}, "Run now")
+	core.inbox_drain()
+	testing.expect(t, toast.err && strings.contains(toast.text, "Run now:") && strings.contains(toast.text, "no such job"), toast.text)
+}
+
+// 3. Confirm bar keyboard handling (Enter/Esc), overlay/text-field precedence, and "1 of N" queue badge.
+@(test)
+feedback_confirm_bar_keyboard_and_queue :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	fb_reset()
+	defer fb_reset()
+
+	// Park two confirmations so queue indicator "1 of 2" shows.
+	r1 := core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, {kind = .UI})
+	testing.expect_value(t, r1.error, "needs_confirmation")
+	r2 := core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Codex}, {kind = .UI})
+	testing.expect_value(t, r2.error, "needs_confirmation")
+	testing.expect_value(t, len(state.pending_confirmations), 2)
+	testing.expect_value(t, confirm_queue_text(), "1 of 2")
+
+	// Render confirm_bar and verify confirm_count pill is present.
+	_ = ui_layout(1280, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("confirm_count")).found, "confirm_count pill drawn")
+
+	// While a text field has focus, Esc MUST NOT cancel the confirm bar.
+	state.focus_widget = "rename_project"
+	ev_esc := fb_key(.ESCAPE)
+	testing.expect(t, !confirm_bar_key(&ev_esc), "text field blocks confirm_bar_key Esc")
+	testing.expect_value(t, len(state.pending_confirmations), 2)
+	state.focus_widget = ""
+
+	// While a picker overlay is open, Esc MUST NOT cancel the confirm bar.
+	picker_open_with({mode = .Single, kind = .Job_Owner, anchor = {100, 100, 100, 24}}, []Picker_Option{{id = "a", label = "A"}})
+	testing.expect(t, overlay_active(), "picker makes overlay_active true")
+	testing.expect(t, !confirm_bar_key(&ev_esc), "picker blocks confirm_bar_key Esc")
+	testing.expect_value(t, len(state.pending_confirmations), 2)
+	picker_close(cancelled = true)
+
+	// Key repeat is ignored so holding Enter/Esc doesn't sweep the queue.
+	ev_rep := fb_key(.ENTER, repeat = true)
+	testing.expect(t, !confirm_bar_key(&ev_rep), "repeat ignored")
+	testing.expect_value(t, len(state.pending_confirmations), 2)
+
+	// Plain Enter confirms the oldest pending confirmation (Claude skip_permissions).
+	ev_ent := fb_key(.ENTER)
+	testing.expect(t, confirm_bar_key(&ev_ent), "Enter confirms oldest")
+	core.inbox_drain()
+	testing.expect(t, state.settings.claude_skip_permissions, "Claude skip_permissions confirmed via Enter")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect_value(t, confirm_queue_text(), "")
+
+	// Plain Esc cancels the remaining pending confirmation (Codex full access).
+	testing.expect(t, confirm_bar_key(&ev_esc), "Esc cancels remaining")
+	core.inbox_drain()
+	testing.expect(t, !state.settings.codex_full_access, "Codex full_access cancelled via Esc")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+}
+
+// 4. Remove_Claude_Account (Claude & Codex) and Remove_Antigravity_Account confirm-gating.
+@(test)
+feedback_account_remove_confirmation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	base := fmt.tprintf("%s/deckhand-fb-acct-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	home := fmt.tprintf("%s/home", base)
+	cl_work := fmt.tprintf("%s/.claude-work", home)
+	cx_work := fmt.tprintf("%s/.codex-work", home)
+	ag_work := fmt.tprintf("%s/.gemini-work", home)
+	os.make_directory_all(cl_work)
+	os.make_directory_all(cx_work)
+	os.make_directory_all(ag_work)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", cl_work), transmute([]u8)string("{}"))
+	_ = os.write_entire_file(fmt.tprintf("%s/auth.json", cx_work), transmute([]u8)string("{}"))
+	os.make_directory_all(fmt.tprintf("%s/antigravity-acp", ag_work))
+	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-acp/installation_id", ag_work), transmute([]u8)string("id"))
+
+	saved_home := os.get_env("HOME", context.allocator)
+	saved_root := core.home_root
+	os.set_env("HOME", home)
+	os.unset_env("CLAUDE_CONFIG_DIR")
+	os.unset_env("CODEX_HOME")
+	core.home_root = fmt.aprintf("%s/data", base)
+	os.make_directory_all(core.home_root)
+	defer {
+		os.set_env("HOME", saved_home)
+		core.home_root = saved_root
+		core.claude_accounts_refresh()
+		core.agy_accounts_refresh()
+	}
+
+	core.claude_accounts_refresh()
+	core.agy_accounts_refresh()
+	ui := core.Caller{kind = .UI}
+
+	// Default Claude account is refused immediately WITHOUT parking a confirmation.
+	r_def := core.run_command(core.Remove_Claude_Account{account = "Claude", harness = .Claude, ask = true}, ui)
+	testing.expect(t, !r_def.ok && r_def.error != "needs_confirmation", r_def.error)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// Claude account with ask=true parks confirmation; cancelling keeps it; confirming removes it.
+	r_cl := core.run_command(core.Remove_Claude_Account{account = "Work", harness = .Claude, ask = true}, ui)
+	testing.expect_value(t, r_cl.error, "needs_confirmation")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	testing.expect(t, strings.contains(r_cl.confirm_summary, "Work"), r_cl.confirm_summary)
+	cancel_pending(r_cl.confirm_token)
+	core.inbox_drain()
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	// Still listed after cancel.
+	found_cl := false
+	for a in core.claude_accounts(.Claude) do if a.dir == cl_work do found_cl = true
+	testing.expect(t, found_cl, "Claude Work stays after cancel")
+
+	// Confirm via confirm_pending removes it.
+	r_cl2 := core.run_command(core.Remove_Claude_Account{account = cl_work, harness = .Claude, ask = true}, ui)
+	testing.expect_value(t, r_cl2.error, "needs_confirmation")
+	confirm_pending(r_cl2.confirm_token)
+	core.inbox_drain()
+	found_cl = false
+	for a in core.claude_accounts(.Claude) do if a.dir == cl_work do found_cl = true
+	testing.expect(t, !found_cl, "Claude Work removed after confirm")
+
+	// Codex account: add it, then ask=true parks confirmation and removes on confirm.
+	r_cx_add := core.run_command(core.Add_Claude_Account{dir = cx_work, label = "Work", harness = .Codex}, ui)
+	testing.expect(t, r_cx_add.ok, r_cx_add.error)
+	r_cx := core.run_command(core.Remove_Claude_Account{account = cx_work, harness = .Codex, ask = true}, ui)
+	testing.expect_value(t, r_cx.error, "needs_confirmation")
+	confirm_pending(r_cx.confirm_token)
+	core.inbox_drain()
+	found_cx := false
+	for a in core.claude_accounts(.Codex) do if a.dir == cx_work do found_cx = true
+	testing.expect(t, !found_cx, "Codex Work removed after confirm")
+
+	// Default Antigravity account refused immediately without prompting.
+	r_ag_def := core.run_command(core.Remove_Antigravity_Account{account = "default", ask = true}, ui)
+	testing.expect(t, !r_ag_def.ok && r_ag_def.error != "needs_confirmation", r_ag_def.error)
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+
+	// Antigravity account with ask=true parks confirmation and removes on confirm.
+	r_ag := core.run_command(core.Remove_Antigravity_Account{account = "Work", ask = true}, ui)
+	testing.expect_value(t, r_ag.error, "needs_confirmation")
+	testing.expect_value(t, len(state.pending_confirmations), 1)
+	confirm_pending(r_ag.confirm_token)
+	core.inbox_drain()
+	found_ag := false
+	for a in core.agy_accounts() do if a.dir == ag_work do found_ag = true
+	testing.expect(t, !found_ag, "Antigravity Work removed after confirm")
+}
+
+// 5. Setup sheet duplicate label validation prevents "(renaming N)" corruption and surfaces error.
+@(test)
+feedback_setup_duplicate_label_prevented :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	base := fmt.tprintf("%s/deckhand-fb-setup-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	home := fmt.tprintf("%s/home", base)
+	work := fmt.tprintf("%s/.claude-work", home)
+	personal := fmt.tprintf("%s/.claude-personal", home)
+	os.make_directory_all(work)
+	os.make_directory_all(personal)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", work), transmute([]u8)string("{}"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", personal), transmute([]u8)string("{}"))
+
+	saved_home := os.get_env("HOME", context.allocator)
+	saved_root := core.home_root
+	os.set_env("HOME", home)
+	os.unset_env("CLAUDE_CONFIG_DIR")
+	core.home_root = fmt.aprintf("%s/data", base)
+	os.make_directory_all(core.home_root)
+	defer {
+		os.set_env("HOME", saved_home)
+		core.home_root = saved_root
+		core.claude_accounts_refresh()
+	}
+
+	setup_begin()
+	testing.expect(t, setup_ui.acct_show, "accounts step shown for multiple accounts")
+	testing.expect(t, len(setup_ui.accounts) >= 3, "default + work + personal")
+
+	// Set two kept accounts to duplicate labels (case-insensitive).
+	setup_ui.step = 3 // .Accounts
+	setup_account_set_label(1, "Shared")
+	setup_account_set_label(2, "  shared  ")
+	testing.expect(t, setup_ui.acct_msg_err && strings.contains(setup_ui.acct_msg, "unique name"), setup_ui.acct_msg)
+
+	// Calling setup_accounts_done() MUST refuse and set setup_ui.err without leaving "(renaming N)".
+	setup_accounts_done()
+	testing.expect(t, strings.contains(setup_ui.err, "unique name"), setup_ui.err)
+	for a in core.claude_accounts(.Claude) {
+		testing.expectf(t, !strings.has_prefix(a.label, "(renaming"), "corrupted label: %q", a.label)
+	}
+}
+
+// 6. Job sheet dirty Esc opens inline Discard prompt; second Esc keeps editing; Enter discards.
+@(test)
+feedback_job_sheet_safe_discard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	main_dir := fmt.tprintf("%s/deckhand-fb-js-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	os.make_directory_all(fmt.tprintf("%s/jobs", main_dir))
+	state.settings.home_dir = strings.clone(main_dir)
+
+	r := core.run_command(core.Job_Sheet{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, job_sheet_open(), "job sheet opened")
+
+	// Make a dirty edit.
+	tf_set(&job_sheet.fields[.Name], "Important unsaved job")
+	tf_set(&job_sheet.fields[.Prompt], "Keep this prompt safe")
+
+	// First Esc opens inline discard prompt, keeping sheet open.
+	ev_esc := fb_key(.ESCAPE)
+	testing.expect(t, job_sheet_event(&ev_esc))
+	testing.expect(t, job_sheet_open(), "still open after first Esc")
+	testing.expect(t, job_sheet.discard, "discard prompt open")
+
+	// Second Esc MUST keep editing (dismisses discard prompt, preserves edits!).
+	testing.expect(t, job_sheet_event(&ev_esc))
+	testing.expect(t, job_sheet_open(), "still open after second Esc")
+	testing.expect(t, !job_sheet.discard, "discard prompt dismissed")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Important unsaved job")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Prompt]), "Keep this prompt safe")
+
+	// Re-open discard prompt with Esc, then confirm discard with Enter (even while multiline Prompt focused).
+	job_sheet.focus = .Prompt
+	testing.expect(t, job_sheet_event(&ev_esc))
+	testing.expect(t, job_sheet.discard, "discard prompt reopened")
+	ev_ent := fb_key(.ENTER)
+	testing.expect(t, job_sheet_event(&ev_ent))
+	core.inbox_drain()
+	testing.expect(t, !job_sheet_open(), "Enter on Discard prompt closes sheet")
+}
+
+// 7. sp_edit_end while op.active detaches instead of silently abandoning the reply.
+@(test)
+feedback_settings_edit_end_detaches_in_flight :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	client.sock = &sock_win
+	defer {
+		settings_page_async_clear(abandon = false)
+		cw.sock_destroy(&sock_win)
+		cw.sock_destroy(&sock_core)
+		for k, r in client.results {
+			delete(k, heap)
+			core.result_free(r)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+		client = saved_client
+	}
+
+	spage.on = true
+	state.focus_widget = "settings_page"
+	sp_edit_begin(.Add_Machine, core.MACHINE_ADD_ROW, "user@example.com")
+	sp_edit_commit()
+	testing.expect(t, spage.edit.op.active, "save is in flight")
+	req_id := strings.clone(spage.edit.op.req_id, context.temp_allocator)
+
+	// Pressing Esc while saving MUST NOT cancel or drop the field.
+	ev_esc := fb_key(.ESCAPE)
+	testing.expect(t, settings_page_key(&ev_esc))
+	testing.expect(t, spage.edit.op.active, "Esc did not drop in-flight edit")
+	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Add_Machine)
+
+	// Navigating away calls sp_edit_end(): MUST detach (NOT abandon) into detached_edits.
+	sp_edit_end()
+	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
+	testing.expect(t, !(req_id in client.abandoned), "request was NOT abandoned")
+	testing.expect_value(t, len(spage.detached_edits), 1)
+
+	// When core replies with an error, settings_page_tick() surfaces it via error toast!
+	toast_clear()
+	reply := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"host unreachable"}}}}`, req_id)
+	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply)
+	_, _ = cw.sock_flush(&sock_core)
+	client_io(50)
+	testing.expect(t, settings_page_tick(), "detached edit reply consumed")
+	testing.expect_value(t, len(spage.detached_edits), 0)
+	testing.expect(t, toast.err && toast.text == "host unreachable", toast.text)
+}
+
+// 8. atlas_memory_rebuild: no optimistic toast on refusal, ignores clicks while indexing.
+@(test)
+feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	// While indexing is active, clicking Rebuild does nothing (no toast, no command).
+	state.memory_indexing = true
+	toast_clear()
+	atlas_memory_rebuild()
+	core.inbox_drain()
+	testing.expect_value(t, toast.text, "")
+	state.memory_indexing = false
+
+	// Separate-core async test: NO optimistic toast before reply; refusal toasts error; ok toasts background msg.
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+	saved_client := client
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	client.sock = &sock_win
+	defer {
+		checked_ops_clear(abandon = false)
+		cw.sock_destroy(&sock_win)
+		cw.sock_destroy(&sock_core)
+		for k, r in client.results {
+			delete(k, heap)
+			core.result_free(r)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+		client = saved_client
+	}
+
+	// Refusal case: no toast while pending, then error toast on refusal.
+	toast_clear()
+	atlas_memory_rebuild()
+	testing.expect_value(t, toast.text, "") // NEVER optimistic before core replies!
+	ref_id := fb_read_cmd_id(&sock_core, `"memory_rebuild"`)
+	testing.expect(t, ref_id != "", "sent memory_rebuild")
+	reply_err := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"index locked"}}}}`, ref_id)
+	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_err)
+	_, _ = cw.sock_flush(&sock_core)
+	client_io(50)
+	testing.expect(t, checked_ops_tick(), "refusal reply consumed")
+	testing.expect(t, toast.err && strings.contains(toast.text, "index locked"), toast.text)
+	testing.expect(t, !strings.contains(toast.text, "Rebuilding memory index in background"), toast.text)
+
+	// Success case: no toast while pending, then background toast on ok.
+	toast_clear()
+	atlas_memory_rebuild()
+	testing.expect_value(t, toast.text, "")
+	ok_id := fb_read_cmd_id(&sock_core, `"memory_rebuild"`)
+	testing.expect(t, ok_id != "", "sent second memory_rebuild")
+	reply_ok := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, ok_id)
+	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
+	_, _ = cw.sock_flush(&sock_core)
+	client_io(50)
+	testing.expect(t, checked_ops_tick(), "ok reply consumed")
+	testing.expect(t, !toast.err && toast.text == "Rebuilding memory index in background…", toast.text)
+}
+
+// 9. notification_handle_reply toasts + preserves draft on dead/stale tab/item; closed session click toasts.
+@(test)
+feedback_notification_reply_draft_and_closed_session :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	// Clicking notification for a closed session toasts "That session is closed".
+	toast_clear()
+	testing.expect(t, !notification_response_handle(Notification_Response{session_id = 99999, tab_id = 99999, kind = "waiting", action = .Default}))
+	testing.expect(t, toast.err && toast.text == "That session is closed", toast.text)
+
+	// Set up a session with an exited tab still holding an action item.
+	s := core.Open_Session{id = 70, project_id = 1, pi_session_id = strings.clone("s70"), cwd = strings.clone("/tmp")}
+	tab := core.Tab{id = 700, kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Exited}
+	append(&tab.action_items, core.Action_Item{
+		id              = strings.clone("item-exited"),
+		title           = strings.clone("Deploy?"),
+		mode            = .Open,
+		allow_free_text = true,
+		status          = .Open,
+		rev             = 1,
+	})
+	append(&s.tabs, tab)
+	append(&state.open_sessions, s)
+
+	// Reply to an exited tab: toasts error AND preserves typed text as draft on the item.
+	toast_clear()
+	ok := notification_response_handle(Notification_Response{
+		session_id      = 70,
+		tab_id          = 700,
+		action_item_id  = "item-exited",
+		action_item_rev = 1,
+		action          = .Reply,
+		user_text       = "Ship with feature flag off",
+	})
+	testing.expect(t, !ok, "exited tab reply returns false")
+	testing.expect(t, toast.err && strings.contains(toast.text, "Reply not sent:") && strings.contains(toast.text, "Answer in Deckhand"), toast.text)
+	testing.expect_value(t, action_item_draft_text(700, "item-exited"), "Ship with feature flag off")
+
+	// Mark tab running & item already answered: toasts error AND preserves draft.
+	state.open_sessions[0].tabs[0].status = .Running
+	state.open_sessions[0].tabs[0].action_items[0].status = .Answered_Pending
+	toast_clear()
+	ok = notification_response_handle(Notification_Response{
+		session_id      = 70,
+		tab_id          = 700,
+		action_item_id  = "item-exited",
+		action_item_rev = 1,
+		action          = .Reply,
+		user_text       = "Updated answer text",
+	})
+	testing.expect(t, !ok)
+	testing.expect(t, toast.err && strings.contains(toast.text, "Reply not sent:"), toast.text)
+	testing.expect_value(t, action_item_draft_text(700, "item-exited"), "Updated answer text")
+}
+
+// 10. macOS Settings › Coding agents renders the "Antigravity" card (agy_status + agy_accounts)
+//     and Antigravity is searchable in Settings search.
+@(test)
+feedback_settings_antigravity_card_visible :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	fb_reset()
+	defer fb_reset()
+
+	tmp := os.get_env("TMPDIR", context.temp_allocator)
+	if tmp == "" do tmp = "/tmp"
+	base := fmt.tprintf("%s/deckhand-fb-agy-sp-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	home := fmt.tprintf("%s/home", base)
+	ag_work := fmt.tprintf("%s/.gemini-work", home)
+	os.make_directory_all(fmt.tprintf("%s/antigravity-acp", ag_work))
+	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-acp/installation_id", ag_work), transmute([]u8)string("id"))
+
+	saved_home := os.get_env("HOME", context.allocator)
+	saved_root := core.home_root
+	os.set_env("HOME", home)
+	core.home_root = fmt.aprintf("%s/data", base)
+	os.make_directory_all(core.home_root)
+	core.harness_installed_probe[.Agy] = stand_in_installed
+	core.harness_checklist_forget()
+	defer {
+		os.set_env("HOME", saved_home)
+		core.home_root = saved_root
+		core.harness_installed_probe[.Agy] = nil
+		core.harness_checklist_forget()
+		core.agy_accounts_refresh()
+	}
+	core.agy_accounts_refresh()
+
+	settings_page_open(.Agents)
+	core.inbox_drain()
+	cmds := ui_layout(1280, 2400)
+
+	// Verify the "ANTIGRAVITY" card header and its agy_accounts row ("Work") are rendered!
+	saw_card := false
+	saw_work := false
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType != .Text do continue
+		txt := string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length])
+		if txt == "ANTIGRAVITY" do saw_card = true
+		if strings.contains(txt, "Work") do saw_work = true
+	}
+	testing.expect(t, saw_card, "Antigravity card header rendered in Settings › Coding agents")
+	testing.expect(t, saw_work, "Antigravity account row rendered in Antigravity card")
+
+	// Verify an Antigravity account item is clickable in spage.items (agy_accounts).
+	has_agy_item := false
+	for it in spage.items {
+		if strings.has_prefix(it.path, core.AGY_ACCOUNT_ROW) || strings.has_prefix(it.path, core.AGY_ACCOUNT_ADD_ROW) {
+			has_agy_item = true
+			break
+		}
+	}
+	testing.expect(t, has_agy_item, "Antigravity account controls present in spage.items")
+
+	// Verify "Antigravity" is searchable in Settings search.
+	rows := core.settings_file_rows()
+	hits := core.settings_search("Antigravity", rows, deep = true)
+	has_status, has_accounts := false, false
+	for h in hits {
+		if h.setting != nil && h.setting.id == "agy_status" do has_status = true
+		if h.setting != nil && h.setting.id == "agy_accounts" do has_accounts = true
+	}
+	testing.expect(t, has_status, "agy_status found by Settings search")
+	testing.expect(t, has_accounts, "agy_accounts found by Settings search")
+}
+
+// 11. Usage page Refresh shows "Refreshing…" while in flight and clears when snapshot updates or on error.
+@(test)
+feedback_usage_refresh_progress_state :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	fb_reset()
+	defer fb_reset()
+
+	state.usage = []core.Usage_Account{
+		{key = "codex:/tmp/cx", source = .Codex, home = "/tmp/cx", label = "Codex", status = .Ok, read_at = 1000},
+	}
+	usage_page_open()
+	testing.expect(t, usage_page_shown(), "usage page shown")
+	testing.expect(t, !upage.refreshing, "idle before click")
+
+	// Simulate separate-core in-flight refresh so we can verify "Refreshing…" button text + disabled guard.
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+	saved_client := client
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	client.sock = &sock_win
+	defer {
+		usage_page_async_clear(abandon = false)
+		cw.sock_destroy(&sock_win)
+		cw.sock_destroy(&sock_core)
+		for k, r in client.results {
+			delete(k, heap)
+			core.result_free(r)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+		client = saved_client
+	}
+
+	usage_page_click(UP_HIT_REFRESH)
+	testing.expect(t, upage.refreshing, "refreshing set on click")
+	cmds := ui_layout(1280, 800)
+	saw_refreshing := false
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType != .Text do continue
+		if string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]) == "Refreshing…" do saw_refreshing = true
+	}
+	testing.expect(t, saw_refreshing, "button shows Refreshing… while in progress")
+
+	// Complete refresh_usage ok reply -> still refreshing until snapshot updates.
+	rid := fb_read_cmd_id(&sock_core, `"refresh_usage"`)
+	testing.expect(t, rid != "", "sent refresh_usage")
+	reply_ok := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rid)
+	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
+	_, _ = cw.sock_flush(&sock_core)
+	client_io(50)
+	_ = usage_page_tick()
+	testing.expect(t, upage.refreshing, "stays refreshing until snapshot updates")
+
+	// Snapshot updates -> refreshing clears automatically!
+	state.usage[0].read_at = 2000
+	testing.expect(t, usage_page_tick(), "snapshot update clears refreshing")
+	testing.expect(t, !upage.refreshing, "refreshing cleared after snapshot update")
+}

@@ -687,7 +687,7 @@ edit_end :: proc() {
 
 @(private = "file")
 edit_save :: proc() {
-	if comments_ui.edit_id != 0 do ui_do(core.Comment_Edit{comment_id = comments_ui.edit_id, text = tf_text(&comment_edit_field)})
+	if comments_ui.edit_id != 0 do ui_do_checked(core.Comment_Edit{comment_id = comments_ui.edit_id, text = tf_text(&comment_edit_field)}, "Edit comment")
 	edit_end()
 }
 
@@ -737,7 +737,7 @@ comments_click :: proc(h: Hit_Comments) {
 			closed_tab_answered(core.Close_Tab{tab_id = a.tab_id}, true)
 			ui_do(core.Close_Tab{tab_id = a.tab_id, comments = .Send})
 		} else {
-			ui_do(core.Comments_Send_Now{session = a.session})
+			ui_do_checked(core.Comments_Send_Now{session = a.session}, "Send comments")
 			ui_do(core.Comments_Ask_Cancel{})
 		}
 		return
@@ -769,10 +769,10 @@ comments_click :: proc(h: Hit_Comments) {
 		comments_ui.open = !comments_ui.open
 		if !comments_ui.open do edit_end()
 	case .Send:
-		if ok, _ := core.comments_can_send(s); ok do ui_do(core.Comments_Send_Now{session = s.id})
+		if ok, _ := core.comments_can_send(s); ok do ui_do_checked(core.Comments_Send_Now{session = s.id}, "Send comments")
 	case .Clear:
 		edit_end()
-		ui_do(core.Comments_Clear{session = s.id})
+		ui_do_checked(core.Comments_Clear{session = s.id}, "Clear comments")
 	case .Filter_All:     comments_ui.source_filter = .All
 	case .Filter_Code:    comments_ui.source_filter = .Code
 	case .Filter_Browser: comments_ui.source_filter = .Browser
@@ -787,7 +787,7 @@ comments_click :: proc(h: Hit_Comments) {
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
 		cid := comments_ui.shown_ids[h.index]
 		if _, pc, _ := core.comment_find(cid); pc != nil {
-			ui_do(core.Comment_Resolve{comment_id = cid, resolved = !pc.resolved})
+			ui_do_checked(core.Comment_Resolve{comment_id = cid, resolved = !pc.resolved}, pc.resolved ? "Reopen comment" : "Resolve comment")
 		}
 	case .Edit:
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
@@ -801,7 +801,7 @@ comments_click :: proc(h: Hit_Comments) {
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
 		cid := comments_ui.shown_ids[h.index]
 		if comments_ui.edit_id == cid do edit_end()
-		ui_do(core.Comment_Delete{comment_id = cid})
+		ui_do_checked(core.Comment_Delete{comment_id = cid}, "Delete comment")
 	case .Save:   edit_save()
 	case .Cancel: edit_end()
 	case .Field:  if state.focus_widget != "comment_edit" do ui_do(core.Set_Focus{"comment_edit"})

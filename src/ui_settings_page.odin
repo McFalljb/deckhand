@@ -90,6 +90,15 @@ Sp_Edit_Kind :: enum u8 {
 	Rename_File, // target: the path
 }
 
+SP_DETACHED_EDITS_MAX :: 16
+
+Sp_Detached_Edit :: struct {
+	op:           Client_Async,
+	kind:         Sp_Edit_Kind,
+	pending_path: string, // heap; for .New_File to open on success
+	back:         bool, // machine_add_back for .Add_Machine
+}
+
 Spage :: struct {
 	on:      bool, // shows while no session is (settings_page_shown)
 	section: core.Setting_Section,
@@ -110,6 +119,7 @@ Spage :: struct {
 		pending_kind: Sp_Edit_Kind, // kind of in-flight commit
 		pending_path: string, // heap; for .New_File to open on success
 	},
+	detached_edits: [dynamic]Sp_Detached_Edit, // in-flight edits detached on navigation/close so replies are never silently dropped
 	open_op: Client_Async, // in-flight Show_No_Session on separate core
 	// a card shown on purpose (settings_page_open_card): scrolled into view, its border lit a while
 	card:      string, // its title ("" = none; a literal)
@@ -264,11 +274,58 @@ sp_edit_begin :: proc(kind: Sp_Edit_Kind, target, text: string) {
 	app.redraw = true
 }
 
+@(private = "file")
+sp_edit_done_toast :: proc(kind: Sp_Edit_Kind) -> string {
+	switch kind {
+	case .Add_Machine:        return "Machine added"
+	case .Rename_Machine:     return "Machine renamed"
+	case .Rename_Account:     return "Account renamed"
+	case .Web_Listen:         return "Listen address updated"
+	case .Review_Model:       return "Review model updated"
+	case .Investigator_Model: return "Investigator model updated"
+	case .Harness_Flags:      return "Default flags updated"
+	case .New_File:           return "File created"
+	case .New_Folder:         return "Folder created"
+	case .Rename_File:        return "Renamed"
+	case .None:
+	}
+	return "Saved"
+}
+
+@(private = "file")
+sp_detached_free :: proc(d: ^Sp_Detached_Edit, abandon := true) {
+	client_async_drop(&d.op, abandon = abandon)
+	delete(d.pending_path, runtime.heap_allocator())
+	d.pending_path = ""
+	d.kind = .None
+	d.back = false
+}
+
 sp_edit_end :: proc() {
-	client_async_drop(&spage.edit.op)
-	delete(spage.edit.pending_path, runtime.heap_allocator())
-	spage.edit.pending_path = ""
-	spage.edit.pending_kind = .None
+	if spage.edit.op.active {
+		// Never silently abandon an in-flight mutation: detach it so settings_page_tick still
+		// reports the final outcome and runs post-save side effects (like opening a new file).
+		if len(spage.detached_edits) >= SP_DETACHED_EDITS_MAX {
+			sp_detached_free(&spage.detached_edits[0], abandon = true)
+			ordered_remove(&spage.detached_edits, 0)
+		}
+		back := machine_add_back && spage.edit.pending_kind == .Add_Machine
+		if back do machine_add_back = false
+		append(&spage.detached_edits, Sp_Detached_Edit{
+			op           = spage.edit.op,
+			kind         = spage.edit.pending_kind,
+			pending_path = spage.edit.pending_path,
+			back         = back,
+		})
+		spage.edit.op = {}
+		spage.edit.pending_path = ""
+		spage.edit.pending_kind = .None
+	} else {
+		client_async_drop(&spage.edit.op)
+		delete(spage.edit.pending_path, runtime.heap_allocator())
+		spage.edit.pending_path = ""
+		spage.edit.pending_kind = .None
+	}
 	spage.edit.kind = .None
 	delete(spage.edit.target)
 	delete(spage.edit.err)
@@ -421,6 +478,31 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			toast_show(msg, true)
 		}
 	}
+	for i := len(spage.detached_edits) - 1; i >= 0; i -= 1 {
+		status, r := client_async_poll(&spage.detached_edits[i].op, timeout)
+		if status == .Idle || status == .Pending do continue
+		changed = true
+		kind := spage.detached_edits[i].kind
+		back := spage.detached_edits[i].back
+		path_t := spage.detached_edits[i].pending_path != "" ? strings.clone(spage.detached_edits[i].pending_path, context.temp_allocator) : ""
+		sp_detached_free(&spage.detached_edits[i], abandon = false)
+		ordered_remove(&spage.detached_edits, i)
+		#partial switch status {
+		case .Done:
+			if !r.ok {
+				toast_show(r.error != "" ? r.error : "Action failed", true)
+			} else if kind == .New_File && path_t != "" {
+				sp_open_file(path_t)
+			} else {
+				toast_show(sp_edit_done_toast(kind))
+				if back && settings_page_shown() do settings_page_close()
+			}
+		case .Lost:
+			toast_show(LOST_NOTE, true)
+		case .Timed_Out:
+			toast_show("Timed out waiting for Deckhand's background core", true)
+		}
+	}
 	return changed
 }
 
@@ -430,6 +512,8 @@ settings_page_async_clear :: proc(abandon := false) {
 	delete(spage.edit.pending_path, runtime.heap_allocator())
 	spage.edit.pending_path = ""
 	spage.edit.pending_kind = .None
+	for &d in spage.detached_edits do sp_detached_free(&d, abandon = abandon)
+	clear(&spage.detached_edits)
 }
 
 // ---- items ----
@@ -487,7 +571,7 @@ sp_run :: proc(k: int) {
 		tf_set(&spage.search, "")
 	case .Action:      action_run(it.action)
 	case .Grid:        pop_run(it.pop) // as the gear's grid: a sound plays as it is chosen
-	case .Pi_Ext:      ui_do(core.Set_Pi_Extension{name = it.path, on = !core.pi_extension_on(it.path)})
+	case .Pi_Ext:      ui_do_checked(core.Set_Pi_Extension{name = it.path, on = !core.pi_extension_on(it.path)}, "Extension")
 	case .Row:         settings_row_op(it.path, .Button)
 	case .Row_Remove:  settings_row_op(it.path, .Remove)
 	case .Row_Default: settings_row_op(it.path, .Default)
@@ -511,7 +595,7 @@ sp_run :: proc(k: int) {
 			delete(key)
 		} else do spage.more[strings.clone(it.action)] = true
 	case .Edit_Save:   sp_edit_commit()
-	case .Edit_Cancel: sp_edit_end()
+	case .Edit_Cancel: if !spage.edit.op.active do sp_edit_end()
 	case .Open_Atlas_Instructions:
 		atlas_page_open(.Skills_Rules)
 	}
@@ -545,7 +629,8 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	#partial switch e.key_code {
 	case .ESCAPE:
 		switch {
-		case spage.edit.kind != .None: sp_edit_end()
+		case spage.edit.kind != .None:
+			if !spage.edit.op.active do sp_edit_end()
 		case tf_text(&spage.search) != "":
 			tf_set(&spage.search, "")
 			spage.sel, spage.top = -1, true
@@ -831,7 +916,7 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 				sp_button(sp_item({do_ = .Open_Atlas_Instructions}), "Open in Atlas →")
 			}
 		}
-		for card in ([]string{"pi", "Claude Code", "Codex", "Copilot"}) {
+		for card in ([]string{"pi", "Claude Code", "Antigravity", "Codex", "Copilot"}) {
 			if card == "pi" && !core.pi_installed() && !sp_has_status(card, rows) do continue
 			if sp_card(card) {
 				for &s in core.SETTINGS do if s.section == .Agents && s.card == card do sp_setting(&s, rows)
@@ -1046,18 +1131,19 @@ sp_row :: proc(label, hint: string, badges: []string = nil, mono_hint := false, 
 
 // A small button (an item).
 @(private = "file")
-sp_button :: proc(k: int, label: string, primary := false) {
+sp_button :: proc(k: int, label: string, primary := false, disabled := false) {
 	th := theme()
 	id := sp_id(k)
-	h := fade(id, 0, sp_hovered(k) ? 1 : 0, DUR_HOVER)
-	bg := primary ? cc(mix(th.accent, th.text, h * TINT_PRIMARY_HOVER)) : cc(mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON)))
+	h := disabled ? f32(0) : fade(id, 0, sp_hovered(k) ? 1 : 0, DUR_HOVER)
+	bg := disabled ? cc(mix(th.bg_elevated, th.text, TINT_BUTTON * 0.5)) : (primary ? cc(mix(th.accent, th.text, h * TINT_PRIMARY_HOVER)) : cc(mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON))))
+	fg := disabled ? with_alpha(th.text_muted, DISABLED_ALPHA + 0.2) : (primary ? th.text_on_accent : th.text_secondary)
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SEGMENT_H))}, padding = {pu(SP_2 + 2), pu(SP_2 + 2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = sp_ring(k),
 	}) {
-		clay.TextDynamic(clip(label, spage.card_w * 0.4, FONT_UI_SMALL), txt(primary ? th.text_on_accent : th.text_secondary, FONT_UI_SMALL))
+		clay.TextDynamic(clip(label, spage.card_w * 0.4, FONT_UI_SMALL), txt(fg, FONT_UI_SMALL))
 	}
 }
 
@@ -1347,8 +1433,8 @@ sp_edit_row :: proc(title, placeholder: string) {
 			height      = FIELD_H,
 			radius      = RADIUS_MD,
 		})
-		sp_button(sp_item({do_ = .Edit_Save}), save_lbl, primary = true)
-		sp_button(sp_item({do_ = .Edit_Cancel}), "Cancel")
+		sp_button(sp_item({do_ = .Edit_Save}), save_lbl, primary = true, disabled = spage.edit.op.active)
+		sp_button(sp_item({do_ = .Edit_Cancel}), "Cancel", disabled = spage.edit.op.active)
 	}
 }
 

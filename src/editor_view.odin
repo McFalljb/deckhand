@@ -543,12 +543,12 @@ ed_cid :: proc(e: ^Editor, name: string, i: u32 = 0) -> clay.ElementId {
 
 editor_save_for :: proc(e: ^Editor) {
 	if e == nil || e.tab_id == 0 do return
-	ui_do(core.Save_File{e.tab_id})
+	ui_do(core.Save_File{e.tab_id}) // ui-do-ok: editor displays Save_File errors inline in e.notice and clears them on save
 }
 
 editor_reload_for :: proc(e: ^Editor) {
 	if e == nil || e.tab_id == 0 do return
-	ui_do(core.Reload_File{tab_id = e.tab_id})
+	ui_do_checked(core.Reload_File{tab_id = e.tab_id}, "Reload")
 }
 
 editor_keep_buffer_for :: proc(e: ^Editor) {

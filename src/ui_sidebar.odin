@@ -1909,9 +1909,9 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 			if p := core.find_project(s.project_id); p != nil && p.group == .Projects && p.id != state.selected_project do ui_do(core.Select_Project{p.id})
 		}
 	case Hit_Pin_Project:
-		if p := core.find_project(u64(h)); p != nil do ui_do(core.Set_Pinned{project_id = p.id, pinned = core.project_pinned(p^) < 0})
+		if p := core.find_project(u64(h)); p != nil do ui_do_checked(core.Set_Pinned{project_id = p.id, pinned = core.project_pinned(p^) < 0}, "Pin")
 	case Hit_Pin_Session:
-		ui_do(core.Set_Pinned{pi_session_id = string(h), pinned = core.session_pinned(string(h)) < 0})
+		ui_do_checked(core.Set_Pinned{pi_session_id = string(h), pinned = core.session_pinned(string(h)) < 0}, "Pin")
 	case Hit_New_In:
 		new_session_ui(u64(h), at = at) // the harness picker (harness.odin)
 	case Hit_Add_Project:
@@ -2059,7 +2059,7 @@ add_project_dialog :: proc() {
 	core.platform.run_later(proc() {
 		path := strings.clone(win_os.pick_folder())
 		defer delete(path)
-		if path != "" do ui_do(core.Add_Project{cwd = path})
+		if path != "" do ui_do_checked(core.Add_Project{cwd = path}, "Add folder")
 	})
 }
 
@@ -2072,7 +2072,7 @@ sidebar_drop :: proc(paths: []string, x, y: f32) {
 	if job_sheet_open() || mod_prompt_open() || action_item_open() do return // modal sheets: nothing behind them takes files
 	if over_sidebar(x) {
 		if files_finder_drop(paths, x, y) do return
-		for p in paths do if os.is_dir(p) do ui_do(core.Add_Project{cwd = p})
+		for p in paths do if os.is_dir(p) do ui_do_checked(core.Add_Project{cwd = p}, "Add folder")
 		return
 	}
 	if over_overlay() || bell_open() do return

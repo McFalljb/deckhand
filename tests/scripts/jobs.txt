@@ -230,12 +230,12 @@ assert_menu quit enabled
 ui_command {"type":"job_sheet","open":true}
 assert_result ok false
 assert_drawn zz sheet job
-# Quit with a changed sheet asks "Discard your changes?" first
+# Quit with a changed sheet asks "Discard unsaved changes?" first
 ui_command {"type":"quit"}
 assert_result ok false
 eventually
 assert_state focus.id job_sheet
-assert_drawn Discard your changes?
+assert_drawn Discard unsaved changes?
 clickid jsowner_btn
 clickid menurow 0
 clickid jspreset 3
@@ -302,7 +302,7 @@ assert_not_file $notesdir/jobs/zz-sheet-job.md Report failures only. Now.
 assert_file $notesdir/jobs/zz-sheet-job.md schedule: "45 9 * * *"
 clickid jsbtn 10
 eventually
-assert_drawn Discard your changes and load the new version?
+assert_drawn Discard unsaved changes and reload from disk?
 assert_drawn Report failures only. Now.
 clickid jsbtn 10
 eventually
@@ -325,12 +325,19 @@ rclickid jobrow 2
 clickid menurow 4
 clickid jsfield 0
 type  CHANGED
-# a changed sheet asks first: Cancel (or Esc) again discards
+# a changed sheet asks first: second Esc keeps editing; Enter confirms discard
 clickid jsbtn 8
 eventually
 assert_state focus.id job_sheet
-assert_drawn Discard your changes?
+assert_drawn Discard unsaved changes?
 key escape
+eventually
+assert_state focus.id job_sheet
+assert_not_drawn Discard unsaved changes?
+key escape
+eventually
+assert_drawn Discard unsaved changes?
+key enter
 eventually
 assert_state focus.kind terminal
 assert_not_file $notesdir/jobs/zz-sheet-job.md CHANGED

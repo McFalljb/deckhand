@@ -100,32 +100,33 @@ Rename_Claude_Account.c	clone	same
 Remove_Claude_Account.zero	log	{"type":"remove_claude_account","account":""}
 Remove_Claude_Account.zero	red	=log
 Remove_Claude_Account.zero	wire	=log
-Remove_Claude_Account.zero	var	{"remove_claude_account":{"account":"","harness":"pi"}}
-Remove_Claude_Account.zero	dump	Remove_Claude_Account{account="", harness=.Pi}
-Remove_Claude_Account.zero	p.wire	ok Remove_Claude_Account{account="", harness=.Claude}
+Remove_Claude_Account.zero	var	{"remove_claude_account":{"account":"","harness":"pi","confirm":"","ask":false}}
+Remove_Claude_Account.zero	dump	Remove_Claude_Account{account="", harness=.Pi, confirm="", ask=false}
+Remove_Claude_Account.zero	p.wire	ok Remove_Claude_Account{account="", harness=.Claude, confirm="", ask=false}
 Remove_Claude_Account.zero	ui.wire	=p.wire
 Remove_Claude_Account.zero	clone	same
-Remove_Claude_Account.a	log	{"type":"remove_claude_account","account":"s12 \"q\\\" \n\t ✓"}
-Remove_Claude_Account.a	red	=log
-Remove_Claude_Account.a	wire	=log
-Remove_Claude_Account.a	var	{"remove_claude_account":{"account":"s12 \"q\\\" \n\t ✓","harness":"claude"}}
-Remove_Claude_Account.a	dump	Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓", harness=.Claude}
-Remove_Claude_Account.a	p.wire	=dump
-Remove_Claude_Account.a	ui.wire	=p.wire
+Remove_Claude_Account.a	log	{"type":"remove_claude_account","account":"s12 \"q\\\" \n\t ✓","confirm":"s15 \"q\\\" \n\t ✓"}
+Remove_Claude_Account.a	red	{"type":"remove_claude_account","account":"s12 \"q\\\" \n\t ✓","confirm":"<redacted>"}
+Remove_Claude_Account.a	wire	{"type":"remove_claude_account","account":"s12 \"q\\\" \n\t ✓","confirm":"s15 \"q\\\" \n\t ✓","ask":true}
+Remove_Claude_Account.a	var	{"remove_claude_account":{"account":"s12 \"q\\\" \n\t ✓","harness":"claude","confirm":"s15 \"q\\\" \n\t ✓","ask":true}}
+Remove_Claude_Account.a	dump	Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓", harness=.Claude, confirm="s15 \"q\\\" \n\t ✓", ask=true}
+Remove_Claude_Account.a	p.wire	ok Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓", harness=.Claude, confirm="s15 \"q\\\" \n\t ✓", ask=false}
+Remove_Claude_Account.a	p.log	ok Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓", harness=.Claude, confirm="s15 \"q\\\" \n\t ✓", ask=false}
+Remove_Claude_Account.a	ui.wire	ok Remove_Claude_Account{account="s12 \"q\\\" \n\t ✓", harness=.Claude, confirm="s15 \"q\\\" \n\t ✓", ask=true}
 Remove_Claude_Account.a	clone	same
-Remove_Claude_Account.b	log	{"type":"remove_claude_account","account":"subagent","harness":"copilot"}
-Remove_Claude_Account.b	red	=log
+Remove_Claude_Account.b	log	{"type":"remove_claude_account","account":"subagent","harness":"copilot","confirm":"shell sh15: run it"}
+Remove_Claude_Account.b	red	{"type":"remove_claude_account","account":"subagent","harness":"copilot","confirm":"<redacted>"}
 Remove_Claude_Account.b	wire	=log
-Remove_Claude_Account.b	var	{"remove_claude_account":{"account":"subagent","harness":"copilot"}}
-Remove_Claude_Account.b	dump	Remove_Claude_Account{account="subagent", harness=.Copilot}
+Remove_Claude_Account.b	var	{"remove_claude_account":{"account":"subagent","harness":"copilot","confirm":"shell sh15: run it","ask":false}}
+Remove_Claude_Account.b	dump	Remove_Claude_Account{account="subagent", harness=.Copilot, confirm="shell sh15: run it", ask=false}
 Remove_Claude_Account.b	p.wire	=dump
 Remove_Claude_Account.b	ui.wire	=p.wire
 Remove_Claude_Account.b	clone	same
-Remove_Claude_Account.c	log	{"type":"remove_claude_account","account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot"}
-Remove_Claude_Account.c	red	=log
+Remove_Claude_Account.c	log	{"type":"remove_claude_account","account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot","confirm":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag"}
+Remove_Claude_Account.c	red	{"type":"remove_claude_account","account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot","confirm":"<redacted>"}
 Remove_Claude_Account.c	wire	=log
-Remove_Claude_Account.c	var	{"remove_claude_account":{"account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot"}}
-Remove_Claude_Account.c	dump	Remove_Claude_Account{account="https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag", harness=.Copilot}
+Remove_Claude_Account.c	var	{"remove_claude_account":{"account":"https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag","harness":"copilot","confirm":"https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag","ask":false}}
+Remove_Claude_Account.c	dump	Remove_Claude_Account{account="https://user:pass@host12.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret12#frag", harness=.Copilot, confirm="https://user:pass@host15.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret15#frag", ask=false}
 Remove_Claude_Account.c	p.wire	=dump
 Remove_Claude_Account.c	ui.wire	=p.wire
 Remove_Claude_Account.c	clone	same
@@ -228,32 +229,33 @@ Rename_Antigravity_Account.c	clone	same
 Remove_Antigravity_Account.zero	log	{"type":"remove_antigravity_account","account":""}
 Remove_Antigravity_Account.zero	red	=log
 Remove_Antigravity_Account.zero	wire	=log
-Remove_Antigravity_Account.zero	var	{"remove_antigravity_account":{"account":""}}
-Remove_Antigravity_Account.zero	dump	Remove_Antigravity_Account{account=""}
+Remove_Antigravity_Account.zero	var	{"remove_antigravity_account":{"account":"","confirm":"","ask":false}}
+Remove_Antigravity_Account.zero	dump	Remove_Antigravity_Account{account="", confirm="", ask=false}
 Remove_Antigravity_Account.zero	p.wire	=dump
 Remove_Antigravity_Account.zero	ui.wire	=p.wire
 Remove_Antigravity_Account.zero	clone	same
-Remove_Antigravity_Account.a	log	{"type":"remove_antigravity_account","account":"s24 \"q\\\" \n\t ✓"}
-Remove_Antigravity_Account.a	red	=log
-Remove_Antigravity_Account.a	wire	=log
-Remove_Antigravity_Account.a	var	{"remove_antigravity_account":{"account":"s24 \"q\\\" \n\t ✓"}}
-Remove_Antigravity_Account.a	dump	Remove_Antigravity_Account{account="s24 \"q\\\" \n\t ✓"}
-Remove_Antigravity_Account.a	p.wire	=dump
-Remove_Antigravity_Account.a	ui.wire	=p.wire
+Remove_Antigravity_Account.a	log	{"type":"remove_antigravity_account","account":"s24 \"q\\\" \n\t ✓","confirm":"s25 \"q\\\" \n\t ✓"}
+Remove_Antigravity_Account.a	red	{"type":"remove_antigravity_account","account":"s24 \"q\\\" \n\t ✓","confirm":"<redacted>"}
+Remove_Antigravity_Account.a	wire	{"type":"remove_antigravity_account","account":"s24 \"q\\\" \n\t ✓","confirm":"s25 \"q\\\" \n\t ✓","ask":true}
+Remove_Antigravity_Account.a	var	{"remove_antigravity_account":{"account":"s24 \"q\\\" \n\t ✓","confirm":"s25 \"q\\\" \n\t ✓","ask":true}}
+Remove_Antigravity_Account.a	dump	Remove_Antigravity_Account{account="s24 \"q\\\" \n\t ✓", confirm="s25 \"q\\\" \n\t ✓", ask=true}
+Remove_Antigravity_Account.a	p.wire	ok Remove_Antigravity_Account{account="s24 \"q\\\" \n\t ✓", confirm="s25 \"q\\\" \n\t ✓", ask=false}
+Remove_Antigravity_Account.a	p.log	ok Remove_Antigravity_Account{account="s24 \"q\\\" \n\t ✓", confirm="s25 \"q\\\" \n\t ✓", ask=false}
+Remove_Antigravity_Account.a	ui.wire	ok Remove_Antigravity_Account{account="s24 \"q\\\" \n\t ✓", confirm="s25 \"q\\\" \n\t ✓", ask=true}
 Remove_Antigravity_Account.a	clone	same
-Remove_Antigravity_Account.b	log	{"type":"remove_antigravity_account","account":"user:pw@bare24.example/x"}
-Remove_Antigravity_Account.b	red	=log
+Remove_Antigravity_Account.b	log	{"type":"remove_antigravity_account","account":"user:pw@bare24.example/x","confirm":"shell sh25: run it"}
+Remove_Antigravity_Account.b	red	{"type":"remove_antigravity_account","account":"user:pw@bare24.example/x","confirm":"<redacted>"}
 Remove_Antigravity_Account.b	wire	=log
-Remove_Antigravity_Account.b	var	{"remove_antigravity_account":{"account":"user:pw@bare24.example/x"}}
-Remove_Antigravity_Account.b	dump	Remove_Antigravity_Account{account="user:pw@bare24.example/x"}
+Remove_Antigravity_Account.b	var	{"remove_antigravity_account":{"account":"user:pw@bare24.example/x","confirm":"shell sh25: run it","ask":false}}
+Remove_Antigravity_Account.b	dump	Remove_Antigravity_Account{account="user:pw@bare24.example/x", confirm="shell sh25: run it", ask=false}
 Remove_Antigravity_Account.b	p.wire	=dump
 Remove_Antigravity_Account.b	ui.wire	=p.wire
 Remove_Antigravity_Account.b	clone	same
-Remove_Antigravity_Account.c	log	{"type":"remove_antigravity_account","account":"https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag"}
-Remove_Antigravity_Account.c	red	=log
+Remove_Antigravity_Account.c	log	{"type":"remove_antigravity_account","account":"https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag","confirm":"https://user:pass@host25.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret25#frag"}
+Remove_Antigravity_Account.c	red	{"type":"remove_antigravity_account","account":"https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag","confirm":"<redacted>"}
 Remove_Antigravity_Account.c	wire	=log
-Remove_Antigravity_Account.c	var	{"remove_antigravity_account":{"account":"https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag"}}
-Remove_Antigravity_Account.c	dump	Remove_Antigravity_Account{account="https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag"}
+Remove_Antigravity_Account.c	var	{"remove_antigravity_account":{"account":"https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag","confirm":"https://user:pass@host25.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret25#frag","ask":false}}
+Remove_Antigravity_Account.c	dump	Remove_Antigravity_Account{account="https://user:pass@host24.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret24#frag", confirm="https://user:pass@host25.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret25#frag", ask=false}
 Remove_Antigravity_Account.c	p.wire	=dump
 Remove_Antigravity_Account.c	ui.wire	=p.wire
 Remove_Antigravity_Account.c	clone	same
@@ -13868,11 +13870,11 @@ new_claude_tab	parse.digest	90570c507bc9007b 71
 add_claude_account	parse.digest	2af55957e8598f2f 31
 rename_claude_account	parse.digest	422c54cae57c8c2f 31
 set_claude_account_default	parse.digest	6c1b1b5bf9e53260 21
-remove_claude_account	parse.digest	6338e03483832aff 21
+remove_claude_account	parse.digest	9bdba0c19ce8de2f 41
 add_antigravity_account	parse.digest	21b888437e9f5569 71
 rename_antigravity_account	parse.digest	38a90319d88c0154 31
 set_antigravity_account_default	parse.digest	48ff488ec29329a9 21
-remove_antigravity_account	parse.digest	677d2bba8cf52f36 21
+remove_antigravity_account	parse.digest	0c414b35a828dd36 41
 new_claude_session	parse.digest	03d44f6c97d39c17 51
 claude_resume	parse.digest	16b27487e504ff40 21
 claude_rename	parse.digest	92a1550d73dfc3e4 31

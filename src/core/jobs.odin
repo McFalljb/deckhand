@@ -422,6 +422,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.stall.?; ok do l.stall = max(v, 1)
 		if v, ok := c.loop_calls.?; ok do l.loop_calls = max(v, 2)
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
+		state.jobs_limit_reached = period_limit_reached(jobs_now())
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
 		if !ODIN_TEST && !autotest_active && memory_notes_root_dir(context.temp_allocator) != "" {
@@ -1604,6 +1605,7 @@ jobs_env_start :: proc() {
 jobs_rows_build :: proc() -> bool {
 	before := jobs_rows_json(state.jobs[:], context.temp_allocator)
 	before_unread := state.jobs_unread
+	before_limit := state.jobs_limit_reached
 	jobs_rows_free()
 	unread := 0
 	for j in sched.jobs {
@@ -1636,8 +1638,9 @@ jobs_rows_build :: proc() -> bool {
 		append(&state.jobs, row)
 	}
 	state.jobs_unread = unread
+	state.jobs_limit_reached = period_limit_reached(jobs_now())
 	jobs_owners_refresh()
-	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread
+	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread || state.jobs_limit_reached != before_limit
 }
 
 jobs_rows_free_all :: proc() {jobs_rows_free()}

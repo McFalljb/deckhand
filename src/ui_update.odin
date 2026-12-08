@@ -135,8 +135,8 @@ update_click :: proc(h: Hit_Update) {
 		if win_os.open_url != nil do _ = win_os.open_url(url)
 	case .Skip:    ui_do(core.Update_Skip{})
 	case .Later:   ui_do(core.Update_Later{})
-	case .Update:  ui_do(core.Update_Download{})
-	case .Install: ui_do(core.Update_Install{})
+	case .Update:  ui_do_checked(core.Update_Download{}, "Update")
+	case .Install: ui_do_checked(core.Update_Install{}, "Install update")
 	}
 	app.redraw = true
 }

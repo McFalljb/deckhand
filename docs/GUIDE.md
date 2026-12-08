@@ -66,8 +66,10 @@ it. Hover any button to see its name and shortcut.
 
 To resize a column, drag its edge. To reset its width, double-click the edge.
 
-When Deckhand needs you to confirm something (closing a running tab, quitting), a bar appears
-above the tabs with **Cancel** and **Confirm**.
+When Deckhand needs you to confirm something (closing a running tab, quitting, removing an
+account), a bar appears above the tabs with **Cancel** (`Esc`) and **Confirm** (`Enter`). When no
+modal sheet, picker, menu or text field has focus, press **Enter** to confirm or **Esc** to cancel;
+when multiple confirmations wait, the bar shows a **1 of N** queue count.
 
 ### Installing
 
@@ -1091,7 +1093,9 @@ Other machines' accounts come later.
   the **Parent vs Subagents** spend split and **By Role** table (`deckhand.worker`,
   `deckhand.reviewer`, `deckhand.researcher`, custom roles: runs, tokens, USD cost, and average
   duration — capping at 16 rows and folding overflow roles past 15 into an `other` bucket so By Role
-  always sums to the Subagents total). Press Esc or click **Close** to return to your session.
+  always sums to the Subagents total). Click **Refresh** (or press **R**; the button shows
+  **Refreshing…** while a refresh is in flight) to re-read usage now, or press Esc / click **Close**
+  to return to your session.
 - **When it reads**: only while you can see the section: the right sidebar open, the section
   unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5
@@ -1534,8 +1538,8 @@ With one account nothing changes: no names on rows. With several, **New session*
 else the last one used), the menus list one **New Claude tab · Name** row per account, and every
 Claude tab starts with its account's folder (`CLAUDE_CONFIG_DIR`, set again after your login
 profile ran; the default gets nothing). In Settings › Coding agents, the **Claude Code** card
-lists each account with **Rename…**, **Make default** and **Remove…** (from Deckhand's list; its
-folder is untouched), then **Add account…** and **Scan again** (look for
+lists each account with **Rename…**, **Make default** and **Remove…** (asks for confirmation in the
+confirm bar before dropping it from Deckhand's list; its folder is untouched), then **Add account…** and **Scan again** (look for
 folders again; with one account there is only a quiet **More accounts…** row); each account
 also has its own settings files. Agents may start Claude
 under an account you configured, never a folder of their own.
@@ -1565,8 +1569,8 @@ secret.
   sign-in file is there; it never reads it), how many models agy listed for it last, and its
   folder. **Rename…** changes its name in lists (its provider in `/model` keeps its id),
   **Make default** picks the account pi's `antigravity` tool and the `/antigravity` commands use
-  when you name none, **Remove…** takes it off the list (its folder is untouched and is not found
-  again; add it again to bring it back). **Scan again** looks for profiles again. With one
+  when you name none, **Remove…** asks for confirmation in the confirm bar before taking it off the
+  list (its folder is untouched and is not found again; add it again to bring it back). **Scan again** looks for profiles again. With one
   account there is only a quiet **More accounts…** row.
 - **Signing in** is in a pi tab: `/antigravity login <name>` (the row says which). New accounts
   appear in pi's `/model` after the tab's next start or `/reload`.
@@ -3389,12 +3393,13 @@ definition: the form only writes it.
   `## Recent runs` stay; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
-  "Discard your changes and load the new version?" when you changed something). Both say what is wrong
+  "Discard unsaved changes and reload from disk?" when you changed something). Both say what is wrong
   instead when the note would not be a valid job. **Cancel** (Esc) changes nothing; after a
-  change it asks "Discard your changes?" first (Cancel or Esc again discards). ⌘↩ is Create or
+  change, Esc or Cancel opens an inline "Discard unsaved changes?" prompt with **Keep editing**
+  (`Esc`, so a repeated Esc never throws away your edits) and **Discard** (`Enter`). ⌘↩ is Create or
   Save; Tab moves between the fields. While the sheet is open it keeps the keyboard: the app's
   shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
-  changes in it asks "Discard your changes?" first.
+  changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
 
 ### A job is a note

@@ -14,11 +14,18 @@ import {
 	deckhandAgentSpecs,
 	defaultAgentBody,
 	discoverDeckhandResources,
+	findProjectAgentsDir,
 	hasCustomizedAgentProfile,
 	isCustomizedDeckhandChildPrompt,
+	isSubscriptionProvider,
+	isValidAgentSlug,
+	loadAgentFrontmatterByName,
 	loadUserAgentProfiles,
+	parseAgentMarkdown,
+	providerFamily,
 	registerDeckhandAgents,
 	RESEARCHER_WEB_TOOLS,
+	resolveSubagentModel,
 	RUNTIME_AGENT_REGISTER_EVENT,
 	stripYamlFrontmatter,
 	SUBAGENT_PROFILE_MAX_BYTES,
@@ -363,7 +370,7 @@ test("extractPiSystemPrompt omits contradictory bash_bg and parent-only hints in
 
 test("bundled default role bodies exist under lib/agent-defaults, compose with pi runtime footers, and update worker global-AGENTS wording", () => {
 	assert.deepEqual([...DECKHAND_AGENT_ROLES], ["worker", "reviewer", "researcher", "simplifier"]);
-	assert.equal(SUBAGENT_PROFILE_MAX_BYTES, 32 * 1024);
+	assert.equal(SUBAGENT_PROFILE_MAX_BYTES, 64 * 1024);
 
 	for (const role of DECKHAND_AGENT_ROLES) {
 		const defaultPath = path.join(ROOT, "lib", "agent-defaults", `${role}.md`);
@@ -390,7 +397,7 @@ test("bundled default role bodies exist under lib/agent-defaults, compose with p
 	assert.match(byName["deckhand.simplifier"].systemPrompt, /VERDICT: simplify \| pivot \| keep-current/);
 });
 
-test("1-file subagent profile replaces role body while preserving code-owned fields, pi footer, and Option A context boundary", () => {
+test("1-file subagent profile honors canonical YAML frontmatter (mode, tools, description, model, thinking, skills, mcpServers) with no mode lockout while preserving pi footer and Option A context boundary", () => {
 	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-profiles-"));
 	try {
 		const agentsDir = path.join(notesDir, "instructions", "agents");
@@ -400,9 +407,15 @@ test("1-file subagent profile replaces role body while preserving code-owned fie
 			[
 				"---",
 				"name: researcher",
-				"tools: edit, write, bash",
-				"description: Attempted override description",
-				"acceptanceRole: writer",
+				"description: Custom Zig and Odin RFC researcher",
+				"mode: writer",
+				"model: claude-bridge/claude-sonnet-4-6",
+				"thinking: medium",
+				"tools: [read, search, edit, web]",
+				"excludeTools: [write]",
+				"mcpServers: [blender]",
+				"async: false",
+				"timeoutMs: 45000",
 				"---",
 				"You are my custom external researcher focused on Zig and Odin RFCs.",
 				"",
@@ -415,29 +428,36 @@ test("1-file subagent profile replaces role body while preserving code-owned fie
 		assert.equal(hasCustomizedAgentProfile("worker", notesDir), false);
 		const loaded = loadUserAgentProfiles(notesDir);
 		assert.equal(loaded.researcher.customized, true);
+		assert.equal(loaded.researcher.bodyCustomized, true);
 		assert.equal(loaded.worker.customized, false);
 
 		const specs = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "web_search"]), notesDir);
 		const byName = Object.fromEntries(specs.map((s) => [s.name, s.definition]));
 
-		// Customized researcher: user body + code-owned pi footer, code-owned metadata untouched, inheritGlobalContext: false
+		// Customized researcher: user body + code-owned pi footer, frontmatter fully honored (NO read-only lockout!)
 		const r = byName["deckhand.researcher"];
 		assert.match(r.systemPrompt, /^You are my custom external researcher focused on Zig and Odin RFCs\./);
 		assert.match(r.systemPrompt, /Always cite exact commit SHAs\./);
-		assert.doesNotMatch(r.systemPrompt, /Attempted override description/);
-		assert.doesNotMatch(r.systemPrompt, /tools: edit/);
 		assert.match(r.systemPrompt, /contact_supervisor/, "code-owned pi runtime footer preserved");
 		assert.match(r.systemPrompt, /## Bottom line/, "code-owned output format preserved");
-		assert.equal(r.acceptanceRole, "read-only");
-		assert.equal(r.thinking, "high");
-		assert.equal(r.defaultAsync, true);
+		assert.equal(r.description, "Custom Zig and Odin RFC researcher");
+		assert.equal(r.acceptanceRole, "writer", "mode: writer honored even on built-in researcher");
+		assert.equal(r.model, "claude-bridge/claude-sonnet-4-6");
+		assert.equal(r.thinking, "medium");
+		assert.equal(r.defaultAsync, false);
+		assert.equal(r.defaultTimeoutMs, 45000);
 		assert.equal(r.defaultContext, "fresh");
-		assert.ok(!r.tools?.includes("edit"), "user frontmatter must not grant edit tool");
-		assert.ok(!r.tools?.includes("write"), "user frontmatter must not grant write tool");
-		assert.ok(r.tools?.includes("web_search"));
-		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
-		assert.doesNotMatch(r.description, /Attempted override description/);
-		assert.equal(r.inheritGlobalContext, false, "customized role disables inheritGlobalContext");
+		assert.ok(r.tools?.includes("edit"), "portable edit token expands to edit");
+		assert.ok(!r.tools?.includes("write"), "excludeTools removes write");
+		assert.deepEqual(r.excludeTools, ["write"]);
+		assert.ok(r.tools?.includes("web_search"), "available web tool included");
+		assert.ok(!r.tools?.includes("source_check"), "unavailable web tool filtered");
+		assert.ok(r.tools?.includes("mcp"), "non-empty mcpServers adds mcp tool");
+		assert.deepEqual(r.mcpDirectTools, ["mcp:blender"]);
+		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/index.ts")), "writer mode loads writer guardrails");
+		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("shell/index.ts")), "writer mode loads shell extension");
+		assert.ok(!r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")), "writer mode drops readonly guardrails");
+		assert.equal(r.inheritGlobalContext, false, "customized body disables inheritGlobalContext");
 		assert.equal(r.inheritProjectContext, true, "customized role keeps inheritProjectContext");
 
 		// Unmodified roles keep built-in default + inheritGlobalContext: true + inheritProjectContext: true
@@ -450,7 +470,7 @@ test("1-file subagent profile replaces role body while preserving code-owned fie
 	}
 });
 
-test("subagent profile sanitization: frontmatter, NUL stripping, CRLF, secret redaction, 32 KiB UTF-8 line cap, and byte-identical default check", () => {
+test("subagent profile sanitization: frontmatter, NUL stripping, CRLF, secret redaction, 64 KiB UTF-8 line cap, and byte-identical default check", () => {
 	assert.equal(stripYamlFrontmatter("---\nname: x\n---\nHello"), "Hello");
 	assert.equal(stripYamlFrontmatter("---\r\nname: x\r\n---\r\nHello"), "Hello");
 	assert.equal(stripYamlFrontmatter("---\n---\nHello"), "Hello");
@@ -496,20 +516,20 @@ test("subagent profile sanitization: frontmatter, NUL stripping, CRLF, secret re
 		assert.equal(hasCustomizedAgentProfile("reviewer", notesDir), false, "byte-identical default body must be treated as unmodified");
 		assert.equal(loadUserAgentProfiles(notesDir).reviewer.customized, false);
 
-		// 3. 32 KiB UTF-8 byte & newline boundary cap (multi-byte emoji never split)
+		// 3. 64 KiB UTF-8 byte & newline boundary cap (multi-byte emoji never split)
 		const line = `Rule 🚀 line with utf8 content 漢字 and padding to test clean line boundary capping.\n`;
-		const oversized = line.repeat(600); // > 50 KiB
+		const oversized = line.repeat(1000); // > 80 KiB
 		assert.ok(Buffer.byteLength(oversized, "utf8") > SUBAGENT_PROFILE_MAX_BYTES);
 		writeFileSync(path.join(agentsDir, "simplifier.md"), oversized);
 		const p3 = loadUserAgentProfiles(notesDir).simplifier;
 		assert.equal(p3.customized, true);
-		assert.ok(Buffer.byteLength(p3.body, "utf8") <= SUBAGENT_PROFILE_MAX_BYTES, "capped at <= 32 KiB UTF-8 bytes");
+		assert.ok(Buffer.byteLength(p3.body, "utf8") <= SUBAGENT_PROFILE_MAX_BYTES, "capped at <= 64 KiB UTF-8 bytes");
 		assert.equal(p3.body.includes("\uFFFD"), false, "must not produce UTF-8 replacement characters");
 		assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(p3.body), false, "must not leave lone surrogates");
 		assert.ok(p3.body.endsWith("boundary capping."), "should cap on a clean newline boundary");
 
 		// Single huge emoji line (no newlines) still caps cleanly at UTF-8 boundary
-		writeFileSync(path.join(agentsDir, "researcher.md"), `a${"🚀".repeat(10000)}`);
+		writeFileSync(path.join(agentsDir, "researcher.md"), `a${"🚀".repeat(20000)}`);
 		const p4 = loadUserAgentProfiles(notesDir).researcher;
 		assert.equal(p4.customized, true);
 		assert.ok(Buffer.byteLength(p4.body, "utf8") <= SUBAGENT_PROFILE_MAX_BYTES);
@@ -693,5 +713,323 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
 		else process.env.PI_KIT_NOTES_DIR = prevNotes;
 		rmSync(notesDir, { recursive: true, force: true });
+	}
+});
+
+const PI_SUBAGENTS_ALLOWED_DEF_KEYS = new Set([
+	"description",
+	"systemPrompt",
+	"aliases",
+	"tools",
+	"excludeTools",
+	"allowNestedSubagents",
+	"mcpDirectTools",
+	"model",
+	"thinking",
+	"systemPromptMode",
+	"inheritProjectContext",
+	"inheritGlobalContext",
+	"inheritSkills",
+	"defaultContext",
+	"defaultAsync",
+	"defaultTimeoutMs",
+	"defaultToolTimeoutMs",
+	"defaultAcceptance",
+	"acceptanceRole",
+	"runner",
+	"machine",
+	"skills",
+	"skillPath",
+	"extensions",
+	"subagentOnlyExtensions",
+	"mutationTools",
+	"output",
+	"outputMode",
+	"defaultReads",
+	"defaultProgress",
+	"interactive",
+	"maxSubagentDepth",
+	"toolBudget",
+	"permissions",
+]);
+
+test("parseAgentMarkdown parses all canonical YAML frontmatter keys, lists, booleans, ints, and preserves horizontal rules", () => {
+	assert.equal(isValidAgentSlug("blender-artist_1"), true);
+	assert.equal(isValidAgentSlug("../bad"), false);
+	assert.equal(isValidAgentSlug("Upper"), false);
+
+	const full = parseAgentMarkdown(`---
+name: blender-artist
+description: "3D scene builder: lighting"
+mode: read-only
+model: antigravity/gemini-4-neon
+thinking: xhigh
+fallbackModels:
+  - claude-bridge/claude-opus-5-5
+  - openai-codex/gpt-5.4
+crossProvider: false
+tools: read, search, execute
+excludeTools: [bash]
+skills: [blender-lighting]
+mcpServers: [blender]
+harnesses: [pi, claude]
+projects: [/tmp/proj-a]
+async: true
+timeoutMs: 90000
+---
+
+Inspect 3D meshes.
+`);
+	assert.equal(full.hasFrontmatter, true);
+	assert.equal(full.frontmatter.name, "blender-artist");
+	assert.equal(full.frontmatter.description, "3D scene builder: lighting");
+	assert.equal(full.frontmatter.mode, "read-only");
+	assert.equal(full.frontmatter.model, "antigravity/gemini-4-neon");
+	assert.equal(full.frontmatter.thinking, "xhigh");
+	assert.deepEqual(full.frontmatter.fallbackModels, ["claude-bridge/claude-opus-5-5", "openai-codex/gpt-5.4"]);
+	assert.equal(full.frontmatter.crossProvider, false);
+	assert.deepEqual(full.frontmatter.tools, ["read", "search", "execute"]);
+	assert.deepEqual(full.frontmatter.excludeTools, ["bash"]);
+	assert.deepEqual(full.frontmatter.skills, ["blender-lighting"]);
+	assert.deepEqual(full.frontmatter.mcpServers, ["blender"]);
+	assert.deepEqual(full.frontmatter.harnesses, ["pi", "claude"]);
+	assert.deepEqual(full.frontmatter.projects, ["/tmp/proj-a"]);
+	assert.equal(full.frontmatter.async, true);
+	assert.equal(full.frontmatter.timeoutMs, 90000);
+	assert.equal(full.body, "Inspect 3D meshes.");
+
+	const emptyMcp = parseAgentMarkdown("---\nmcpServers: []\n---\nBody");
+	assert.deepEqual(emptyMcp.frontmatter.mcpServers, []);
+
+	const hr = parseAgentMarkdown("---\n\n# Heading\n");
+	assert.equal(hr.hasFrontmatter, false);
+	assert.equal(hr.body, "---\n\n# Heading");
+});
+
+test("resolveSubagentModel implements deterministic cross-provider routing, subscription preference, and fallback chain", () => {
+	assert.equal(providerFamily("antigravity/gemini-4-neon"), "google");
+	assert.equal(providerFamily("claude-bridge/claude-opus-5-5"), "anthropic");
+	assert.equal(providerFamily("claude-bridge-work/claude-sonnet-4-6"), "anthropic");
+	assert.equal(providerFamily("openai-codex/gpt-5.4"), "openai");
+	assert.equal(isSubscriptionProvider("claude-bridge/claude-opus-5-5"), true);
+	assert.equal(isSubscriptionProvider("anthropic/claude-opus-5-5"), false);
+
+	const avail = [
+		"antigravity/default",
+		"antigravity/gemini-4-neon",
+		"anthropic/claude-opus-5-5",
+		"claude-bridge/claude-opus-5-5",
+		"openai-codex/gpt-5.4",
+	];
+
+	// 1. Default reviewer (crossProvider defaults true) on Google parent -> picks subscription Anthropic model over paid API
+	assert.equal(
+		resolveSubagentModel({ role: "reviewer", parentModel: "antigravity/gemini-4-neon", availableModels: avail }),
+		"claude-bridge/claude-opus-5-5",
+	);
+
+	// 2. Reviewer with explicit crossProvider: false keeps same-provider explicit model
+	assert.equal(
+		resolveSubagentModel({
+			role: "reviewer",
+			fm: { model: "antigravity/gemini-4-neon", crossProvider: false },
+			parentModel: "antigravity/gemini-4-neon",
+			availableModels: avail,
+		}),
+		"antigravity/gemini-4-neon",
+	);
+
+	// 3. Reviewer with crossProvider: true and same-provider primary deprioritizes primary to cross-provider fallback
+	assert.equal(
+		resolveSubagentModel({
+			role: "reviewer",
+			fm: { model: "antigravity/gemini-4-neon", fallbackModels: ["openai-codex/gpt-5.4"] },
+			parentModel: "google/gemini-3-pro",
+			availableModels: avail,
+		}),
+		"openai-codex/gpt-5.4",
+	);
+
+	// 4. Primary unavailable in registry -> walks fallbackModels
+	assert.equal(
+		resolveSubagentModel({
+			role: "worker",
+			fm: { model: "missing/model-x", fallbackModels: ["openai-codex/gpt-5.4", "claude-bridge/claude-opus-5-5"] },
+			parentModel: "antigravity/gemini-4-neon",
+			availableModels: avail,
+		}),
+		"openai-codex/gpt-5.4",
+	);
+
+	// 5. model: "inherit" with no crossProvider -> undefined (inherit parent)
+	assert.equal(
+		resolveSubagentModel({
+			role: "worker",
+			fm: { model: "inherit" },
+			parentModel: "antigravity/gemini-4-neon",
+			availableModels: avail,
+		}),
+		undefined,
+	);
+});
+
+test("dynamic global + project custom agent discovery, project override, harnesses/projects filters, skill resolution, and pi-subagents schema allowlist", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-v2-dyn-"));
+	try {
+		const notesDir = path.join(tmp, "notes");
+		const dataDir = path.join(tmp, "data");
+		const repoDir = path.join(tmp, "repo");
+		const subCwd = path.join(repoDir, "packages", "app");
+		const otherDir = path.join(tmp, "other");
+		mkdirSync(path.join(notesDir, "instructions", "agents"), { recursive: true });
+		mkdirSync(path.join(notesDir, "skills", "notes-skill"), { recursive: true });
+		mkdirSync(path.join(dataDir, "harness-skills", "pi", "exported-skill"), { recursive: true });
+		mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+		mkdirSync(path.join(repoDir, ".deckhand", "agents"), { recursive: true });
+		mkdirSync(subCwd, { recursive: true });
+		mkdirSync(otherDir, { recursive: true });
+
+		writeFileSync(path.join(notesDir, "skills", "notes-skill", "SKILL.md"), "# Notes skill\n");
+		writeFileSync(path.join(dataDir, "harness-skills", "pi", "exported-skill", "SKILL.md"), "# Exported skill\n");
+
+		// Built-in worker flipped to read-only (no mode lockout!)
+		writeFileSync(
+			path.join(notesDir, "instructions", "agents", "worker.md"),
+			"---\nmode: read-only\nskills: [notes-skill, exported-skill]\n---\nRead-only worker body.\n",
+		);
+		// Global custom agent (will be overridden by project copy below)
+		writeFileSync(
+			path.join(notesDir, "instructions", "agents", "blender-artist.md"),
+			"---\ndescription: Global artist\nmcpServers: [blender]\n---\nGlobal artist prompt.\n",
+		);
+		// Global custom agent restricted to claude harness only (must be skipped in pi)
+		writeFileSync(
+			path.join(notesDir, "instructions", "agents", "claude-only.md"),
+			"---\nharnesses: [claude]\n---\nClaude only agent.\n",
+		);
+		// Global custom agent scoped to otherDir (must be skipped in repoDir)
+		writeFileSync(
+			path.join(notesDir, "instructions", "agents", "other-proj.md"),
+			`---\nprojects: [${otherDir}]\n---\nOther project agent.\n`,
+		);
+		// Project custom agent overriding global blender-artist + wildcard MCP
+		writeFileSync(
+			path.join(repoDir, ".deckhand", "agents", "blender-artist.md"),
+			"---\ndescription: Project artist\nmode: writer\nmcpServers: ['*']\n---\nProject artist prompt.\n",
+		);
+
+		assert.equal(findProjectAgentsDir(subCwd), path.join(repoDir, ".deckhand", "agents"));
+		assert.deepEqual(loadAgentFrontmatterByName("blender-artist", notesDir, subCwd)?.mcpServers, ["*"]);
+
+		const specs = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "web_search"]), notesDir, {
+			cwd: subCwd,
+			dataDir,
+			parentModel: "antigravity/gemini-4-neon",
+			availableModels: ["antigravity/gemini-4-neon", "claude-bridge/claude-opus-5-5"],
+		});
+		const byName = Object.fromEntries(specs.map((s) => [s.name, s.definition]));
+
+		// Every emitted key across all specs MUST be inside pi-subagents' exact allowed key schema!
+		for (const s of specs) {
+			for (const k of Object.keys(s.definition)) {
+				assert.ok(PI_SUBAGENTS_ALLOWED_DEF_KEYS.has(k), `${s.name} emitted disallowed pi-subagents key: ${k}`);
+			}
+		}
+
+		// Built-in worker flipped to read-only + resolved skills from notes + harness-skills/pi
+		assert.equal(byName["deckhand.worker"].acceptanceRole, "read-only");
+		assert.ok(byName["deckhand.worker"].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
+		assert.deepEqual(byName["deckhand.worker"].skills, ["notes-skill", "exported-skill"]);
+		assert.deepEqual(byName["deckhand.worker"].skillPath, [
+			path.join(notesDir, "skills", "notes-skill"),
+			path.join(dataDir, "harness-skills", "pi", "exported-skill"),
+		]);
+
+		// Built-in reviewer auto-routed cross-provider to claude-bridge/claude-opus-5-5
+		assert.equal(byName["deckhand.reviewer"].model, "claude-bridge/claude-opus-5-5");
+
+		// Custom blender-artist overridden by project copy, wildcard mcpServers adds mcp without mcpDirectTools restriction
+		assert.ok(byName["blender-artist"], "custom blender-artist registered");
+		assert.equal(byName["blender-artist"].description, "Project artist");
+		assert.equal(byName["blender-artist"].systemPrompt, "Project artist prompt.");
+		assert.ok(byName["blender-artist"].tools?.includes("mcp"));
+		assert.equal(byName["blender-artist"].mcpDirectTools, undefined);
+
+		// Harness-filtered and project-filtered custom agents excluded
+		assert.equal(byName["claude-only"], undefined, "claude-only agent skipped in pi");
+		assert.equal(byName["other-proj"], undefined, "other-proj agent skipped in repoDir");
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("extensions/agents re-registers on model_select and when custom agents appear/disappear", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-model-hot-"));
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
+	try {
+		const agentsDir = path.join(tmp, "instructions", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		process.env.PI_KIT_NOTES_DIR = tmp;
+
+		const handlers = new Map<string, ((...a: any[]) => any)[]>();
+		const registeredDefs = new Map<string, any>();
+		let active = 0;
+		const pi = {
+			getAllTools: () => [],
+			getCommands: () => [],
+			on(ev: string, fn: (...a: any[]) => any) {
+				handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+			},
+			events: {
+				emit(ev: string, req: any) {
+					if (ev !== RUNTIME_AGENT_REGISTER_EVENT) return;
+					active++;
+					registeredDefs.set(req.name, req.definition);
+					req.result = {
+						ok: true,
+						registration: {
+							dispose() {
+								active--;
+								registeredDefs.delete(req.name);
+							},
+						},
+					};
+				},
+			},
+		};
+
+		const makeCtx = (provider: string, id: string) => ({
+			cwd: tmp,
+			model: { provider, id },
+			modelRegistry: {
+				getAvailable: () => [
+					{ provider: "antigravity", id: "gemini-4-neon" },
+					{ provider: "claude-bridge", id: "claude-opus-5-5" },
+				],
+			},
+		});
+
+		deckhandAgentsExtension(pi);
+		for (const fn of handlers.get("session_start") ?? []) fn({}, makeCtx("antigravity", "gemini-4-neon"));
+		assert.equal(active, 4);
+		assert.equal(registeredDefs.get("deckhand.reviewer")?.model, "claude-bridge/claude-opus-5-5");
+
+		// Switch parent model to claude-bridge -> reviewer flips cross-provider to antigravity/gemini-4-neon!
+		for (const fn of handlers.get("model_select") ?? []) fn({}, makeCtx("claude-bridge", "claude-opus-5-5"));
+		assert.equal(active, 4);
+		assert.equal(registeredDefs.get("deckhand.reviewer")?.model, "antigravity/gemini-4-neon");
+
+		// Drop a new custom agent file -> before_agent_start hot-reloads and registers it (5 active)
+		writeFileSync(path.join(agentsDir, "sql-auditor.md"), "---\nmode: read-only\n---\nAudit SQL.\n");
+		for (const fn of handlers.get("before_agent_start") ?? []) fn({}, makeCtx("claude-bridge", "claude-opus-5-5"));
+		assert.equal(active, 5);
+		assert.ok(registeredDefs.has("sql-auditor"));
+
+		for (const fn of handlers.get("session_shutdown") ?? []) fn();
+		assert.equal(active, 0);
+	} finally {
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
+		rmSync(tmp, { recursive: true, force: true });
 	}
 });

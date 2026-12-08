@@ -27,11 +27,20 @@ const slots = () => globalThis as Record<symbol, string | undefined>;
  * Deleting a variable does not remove it from the process's initial environment (`ps eww` still
  * shows it), which is why the env tokens are single-use.
  */
+// Non-secret Deckhand env variables intentionally inherited by spawned subagent child processes
+// (e.g. detached async workers reading the parent's compact read-only worker memory brief file
+// or Antigravity per-role MCP scoping). Never includes tokens or socket paths.
+const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE", "DECKHAND_SUBAGENT_MCP_SERVERS"]);
+
 export function adoptEnv(): void {
 	const g = slots();
 	for (const name of Object.keys(process.env)) { // env-read-ok: adoptEnv lists the names to take DECKHAND_* out
 		if (!name.startsWith("DECKHAND_")) continue;
 		const v = process.env[name]; // env-read-ok: adoptEnv: DECKHAND_* only
+		if (INHERITABLE_DECKHAND_ENV.has(name)) {
+			g[envKey(name)] = v || undefined;
+			continue;
+		}
 		delete process.env[name]; // env-read-ok: adoptEnv: DECKHAND_* only
 		if (name.endsWith("_TOKEN")) g[envKey(name)] ??= v || undefined;
 		else g[envKey(name)] = v || undefined; // empty counts as unset

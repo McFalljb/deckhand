@@ -55,12 +55,14 @@ import {
 	extractPiSystemPromptSectionMap,
 	extractPiTools,
 	extractTrailingToolResults,
+	filterToolsForSubagentMcp,
 	isBridgeMcpCall,
 	type McpCallResult,
 	NO_DELEGATE_DENY_WRITE_ERROR,
 	type PiToolBridge,
 	type PiToolDef,
 	planBridgeTools,
+	resolveSubagentMcpServers,
 	stripVolatileLoadedMemory,
 } from "./agy-mcp.ts";
 
@@ -1324,10 +1326,26 @@ export function createAntigravity(o: AntigravityOptions) {
 		const nativePluginSkills = readNativePluginSkills();
 		const isSubagentChild = subagentChildSession();
 		const noDelegation = noDelegationSession();
-		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
+		const subagentMcpServers = isSubagentChild ? resolveSubagentMcpServers(context, { cwd: o.cwd() }) : undefined;
+		const collected = collectBridgedTools(context);
+		const bridgedTools = isSubagentChild
+			? filterToolsForSubagentMcp(collected.bridgedTools, subagentMcpServers)
+			: collected.bridgedTools;
+		const allowedToolNames = new Set(bridgedTools.map((t) => t.name));
+		const activeNames = new Set([...collected.activeNames].filter((n) => allowedToolNames.has(n)));
+		const deferredNames = new Set([...collected.deferredNames].filter((n) => allowedToolNames.has(n)));
 		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
 		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
-			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook, noDelegation, isSubagentChild);
+			extractPiSystemPrompt(
+				context,
+				bridgedTools,
+				nativePluginSkills,
+				hasGateway,
+				deckhandFirstHook,
+				noDelegation,
+				isSubagentChild,
+				subagentMcpServers,
+			);
 		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
 		const curSections: Record<string, string> = {};
 		const curHashes: SectionHashes = {};

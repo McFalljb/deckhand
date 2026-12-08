@@ -2276,3 +2276,116 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 		assert.match(res.systemPrompt, /<<<MEMORY_DATA_START>>>[\s\S]*Prefers concise diffs[\s\S]*<<<MEMORY_DATA_END>>>/);
 	});
 });
+
+test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviving adoptEnv), detached async child reads it, symlinks/oversized refused, and atlas_learns OFF unlinks it", async () => {
+	const root = mkVault();
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+	const { adoptEnv } = await import("../lib/protocol.ts");
+
+	const prevBriefEnv = process.env.DECKHAND_WORKER_BRIEF_FILE;
+	delete process.env.DECKHAND_WORKER_BRIEF_FILE;
+	try {
+		let briefFilePath: string | undefined;
+
+		// 1. Parent connected to core with enabled: true writes compact 0600 worker brief file
+		await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+			const pi = piRules();
+			await pi.load(extPath, await loadMemory());
+			await pi.start();
+			pi.events.on(CONTROL_EVENT, (req: any) => {
+				if (req.command.type === "memory_loaded") {
+					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: {
+							ok: true,
+							data: {
+								enabled: true,
+								instructions_context: "# Deckhand Managed Instructions\n- Parent-only rule\n",
+								context: "# Deckhand Loaded Memory\n\n## USER.md\n- Prefers Odin\n\n## MEMORY.md\n- Always run tests\n\n## Recent Sessions\n- [pi] Old noise\n",
+							},
+						},
+					});
+				}
+			});
+			pi.events.emit(CONTROL_READY, true);
+			await pi.fire("before_agent_start", { systemPrompt: "PARENT" });
+
+			// adoptEnv() must NOT strip DECKHAND_WORKER_BRIEF_FILE from process.env!
+			adoptEnv();
+			briefFilePath = process.env.DECKHAND_WORKER_BRIEF_FILE;
+			assert.ok(briefFilePath && fs.existsSync(briefFilePath), "parent published DECKHAND_WORKER_BRIEF_FILE");
+			const st = fs.lstatSync(briefFilePath);
+			assert.equal(st.mode & 0o777, 0o600, "brief file is 0600");
+			const content = fs.readFileSync(briefFilePath, "utf8");
+			assert.match(content, /Prefers Odin/);
+			assert.match(content, /Always run tests/);
+			assert.doesNotMatch(content, /Old noise/, "Recent Sessions stripped from worker brief");
+			assert.doesNotMatch(content, /Parent-only rule/, "skipInstructions applied to detached worker brief");
+
+			// 2. Detached async child (PI_SUBAGENT_CHILD=1, NO core connection) reads DECKHAND_WORKER_BRIEF_FILE!
+			await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+				const childPi = piRules();
+				await childPi.load(extPath, await loadMemory());
+				await childPi.start();
+				const [res] = await childPi.fire("before_agent_start", { systemPrompt: "ASYNC_CHILD" });
+				assert.ok(res?.systemPrompt, "detached child injected worker brief from file");
+				assert.match(res.systemPrompt, /Prefers Odin/);
+				assert.match(res.systemPrompt, /<<<MEMORY_DATA_START>>>/);
+			});
+
+			// 3. Parent shutdown cleans up the temp file
+			await pi.fire("session_shutdown", {});
+			assert.equal(fs.existsSync(briefFilePath), false, "session_shutdown unlinked worker brief file");
+			assert.equal(process.env.DECKHAND_WORKER_BRIEF_FILE, undefined);
+		});
+
+		// 4. Parent with enabled: false (atlas_learns OFF) unlinks and clears DECKHAND_WORKER_BRIEF_FILE
+		const staleFile = path.join(TMP_ROOT, "stale-brief.md");
+		fs.writeFileSync(staleFile, "stale\n");
+		process.env.DECKHAND_WORKER_BRIEF_FILE = staleFile;
+		await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+			const pi = piRules();
+			await pi.load(extPath, await loadMemory());
+			await pi.start();
+			pi.events.on(CONTROL_EVENT, (req: any) => {
+				if (req.command.type === "memory_loaded") {
+					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, {
+						result: { ok: true, data: { enabled: false, context: "" } },
+					});
+				}
+			});
+			pi.events.emit(CONTROL_READY, true);
+			await pi.fire("before_agent_start", { systemPrompt: "PARENT_OFF" });
+			assert.equal(process.env.DECKHAND_WORKER_BRIEF_FILE, undefined, "atlas_learns OFF clears DECKHAND_WORKER_BRIEF_FILE");
+			await pi.fire("session_shutdown", {});
+		});
+
+		// 5. Detached child refuses symlinks and oversized (> 4 KiB) brief files
+		const targetFile = path.join(TMP_ROOT, "secret-target.md");
+		fs.writeFileSync(targetFile, "top secret\n");
+		const symFile = path.join(TMP_ROOT, "brief-symlink.md");
+		fs.symlinkSync(targetFile, symFile);
+		process.env.DECKHAND_WORKER_BRIEF_FILE = symFile;
+		await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+			const childPi = piRules();
+			await childPi.load(extPath, await loadMemory());
+			await childPi.start();
+			const [res] = await childPi.fire("before_agent_start", { systemPrompt: "CHILD_SYM" });
+			assert.equal(res, undefined, "symlinked brief file must be refused");
+		});
+
+		const bigFile = path.join(TMP_ROOT, "big-brief.md");
+		fs.writeFileSync(bigFile, "x".repeat(5000));
+		process.env.DECKHAND_WORKER_BRIEF_FILE = bigFile;
+		await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+			const childPi = piRules();
+			await childPi.load(extPath, await loadMemory());
+			await childPi.start();
+			const [res] = await childPi.fire("before_agent_start", { systemPrompt: "CHILD_BIG" });
+			assert.equal(res, undefined, "oversized (>4 KiB) brief file must be refused");
+		});
+	} finally {
+		if (prevBriefEnv === undefined) delete process.env.DECKHAND_WORKER_BRIEF_FILE;
+		else process.env.DECKHAND_WORKER_BRIEF_FILE = prevBriefEnv;
+	}
+});

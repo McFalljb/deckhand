@@ -19,6 +19,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadAgentFrontmatterByName } from "./agents.ts";
 import { isTodoRestatementText } from "./rows.ts";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
@@ -675,6 +676,95 @@ export function extractPiSystemPromptSections(context: any, nativePluginSkills?:
 	return text || undefined;
 }
 
+const ACTIVE_AGENT_TAG_RE = /<active_agent\s+name="([^"]+)"\s*\/?>/;
+
+/**
+ * Extracts the `<active_agent name="..."/>` identifier from a `pi-subagents` child system prompt.
+ */
+export function extractActiveAgentName(context: any): string | undefined {
+	const check = (s: unknown): string | undefined => {
+		if (typeof s !== "string" || !s.includes("<active_agent")) return undefined;
+		const m = ACTIVE_AGENT_TAG_RE.exec(s);
+		return m?.[1]?.trim() || undefined;
+	};
+	for (const m of Array.isArray(context?.messages) ? context.messages : []) {
+		if (m?.role !== "system") continue;
+		if (isRecord(m.sections)) {
+			const fromPre = check(m.sections.preamble);
+			if (fromPre) return fromPre;
+			for (const v of Object.values(m.sections)) {
+				const found = check(v);
+				if (found) return found;
+			}
+		}
+		const fromContent = check(textOf(m.content));
+		if (fromContent) return fromContent;
+	}
+	return check(context?.systemPrompt);
+}
+
+/**
+ * Resolves explicit `mcpServers` scoping for an Antigravity `pi-subagents` child:
+ * - Honors `DECKHAND_SUBAGENT_MCP_SERVERS` when set (`""` / `"none"` -> `[]`, `"*"` -> `["*"]`,
+ *   comma-separated allowlist -> `string[]`).
+ * - Otherwise extracts `<active_agent name="..."/>` and reads that Deckhand agent's YAML
+ *   frontmatter `mcpServers` list if explicitly configured.
+ * Returns `undefined` when no explicit `mcpServers` scoping applies.
+ */
+export function resolveSubagentMcpServers(
+	context: any,
+	opts?: { notesDir?: string; cwd?: string; envValue?: string },
+): readonly string[] | undefined {
+	const rawEnv = opts?.envValue !== undefined ? opts.envValue : process.env.DECKHAND_SUBAGENT_MCP_SERVERS;
+	if (rawEnv !== undefined) {
+		const trimmed = rawEnv.trim();
+		if (!trimmed || trimmed.toLowerCase() === "none") return [];
+		return trimmed
+			.split(",")
+			.map((s) => s.trim())
+			.filter(Boolean);
+	}
+	const agentName = extractActiveAgentName(context);
+	if (!agentName) return undefined;
+	const notesDir = opts?.notesDir !== undefined ? opts.notesDir : process.env.PI_KIT_NOTES_DIR?.trim() || undefined;
+	const fm = loadAgentFrontmatterByName(agentName, notesDir, opts?.cwd);
+	if (fm && fm.mcpServers !== undefined) return fm.mcpServers;
+	return undefined;
+}
+
+/**
+ * Filters bridged pi tools according to a subagent role's explicit `mcpServers` allowlist:
+ * - `undefined` or containing `"*"`: leaves tools unchanged.
+ * - `[]`: removes the `mcp` dispatcher tool and any external direct `mcp__*` / `mcp:*` tools.
+ * - Non-empty allowlist (e.g. `["blender"]`): keeps `mcp` and only direct MCP tools whose server
+ *   is in the allowlist, leaving non-MCP pi extension tools untouched.
+ */
+export function filterToolsForSubagentMcp(
+	tools: readonly PiToolDef[],
+	mcpServers: readonly string[] | undefined,
+): PiToolDef[] {
+	if (mcpServers === undefined || mcpServers.includes("*")) return [...tools];
+	const allowed = new Set(mcpServers.map((s) => s.trim().toLowerCase()).filter(Boolean));
+	return tools.filter((t) => {
+		const name = t?.name ?? "";
+		if (!name) return false;
+		if (name === "mcp") return allowed.size > 0;
+		const dunder = /^mcp__([^_][^]*?)__/.exec(name);
+		if (dunder) {
+			const srv = dunder[1].toLowerCase();
+			if (srv === BRIDGE_MCP_SERVER) return true;
+			return allowed.has(srv);
+		}
+		const colon = /^mcp:([^:]+)/.exec(name);
+		if (colon) {
+			const srv = colon[1].toLowerCase();
+			if (srv === BRIDGE_MCP_SERVER) return true;
+			return allowed.has(srv);
+		}
+		return true;
+	});
+}
+
 /**
  * Extracts pi's session-specific instructions (skills such as Atlas's `deckhand-desk`, appended
  * instructions, and custom extension sections) plus guidance about the bridged `deckhand-pi` MCP
@@ -692,6 +782,7 @@ export function extractPiSystemPrompt(
 	deckhandFirstHook?: boolean,
 	noDelegation?: boolean,
 	isSubagentChild?: boolean,
+	subagentMcpServers?: readonly string[],
 ): string | undefined {
 	const out: string[] = [];
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
@@ -703,6 +794,13 @@ export function extractPiSystemPrompt(
 		? "You are running as a Deckhand pi subagent."
 		: "You are running inside a Deckhand pi tab.";
 	const sessionLabel = isSubagentChild ? "this subagent's" : "this pi session's";
+	const hasExplicitMcpScope =
+		isSubagentChild === true && subagentMcpServers !== undefined && !subagentMcpServers.includes("*");
+	const mcpScopeNote = !hasExplicitMcpScope
+		? ""
+		: subagentMcpServers.length === 0
+			? " External MCP servers are disabled for this subagent role; do not call external MCP tools."
+			: ` Allowed external MCP servers for this subagent: ${subagentMcpServers.join(", ")}. Do not use other external MCP servers.`;
 	if (effectiveTools.length > 0) {
 		const toolSet = new Set(effectiveTools.map((t) => t.name));
 		const gatewayActive = hasGateway ?? planBridgeTools(effectiveTools).gateway !== undefined;
@@ -755,12 +853,14 @@ export function extractPiSystemPrompt(
 				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session."
 				: "");
 		out.push(
-			`${header}\n${intro} The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`${header}\n${intro} The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${mcpScopeNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
-	} else if (deckhandFirstHook && noDelegation) {
-		out.push(
-			`${header}\n${intro} Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session.`,
-		);
+	} else if ((deckhandFirstHook && noDelegation) || mcpScopeNote) {
+		const noDel =
+			deckhandFirstHook && noDelegation
+				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session."
+				: "";
+		out.push(`${header}\n${intro}${noDel}${mcpScopeNote}`);
 	}
 
 	const text = out.join("\n\n").trim();

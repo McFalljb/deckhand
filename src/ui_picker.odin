@@ -456,6 +456,13 @@ picker_score_option :: proc(query: string, opt: Picker_Option) -> (score: int, l
 		mask |= best_m
 		if !word_direct do all_direct = false
 	}
+	// Exact case-insensitive id/label matches outrank prefix/substring ties across groups.
+	lq := strings.to_lower(q, context.temp_allocator)
+	if opt.id != "" && strings.to_lower(opt.id, context.temp_allocator) == lq {
+		total += 1000
+	} else if opt.label != "" && strings.to_lower(opt.label, context.temp_allocator) == lq {
+		total += 500
+	}
 	return total, mask, all_direct, true
 }
 
@@ -670,13 +677,34 @@ picker_rebuild_rows :: proc(
 
 	// When allow_custom is active and no option matched as a contiguous substring,
 	// pre-select the "Use custom: <query>" footer so Enter commits what the user typed.
+	// When an exact match exists, select that exact row first so ties never pick a longer prefix.
 	if picker.selected_row < 0 {
-		if picker_custom_row_shown() && !picker.has_direct_match {
-			picker.selected_row = -2
-		} else {
-			picker.selected_row = picker_first_selectable()
-			if picker.selected_row < 0 && picker_custom_row_shown() {
+		if picker.exact_match && q != "" {
+			lq := strings.to_lower(q, context.temp_allocator)
+			label_hit := -1
+			for r, ri in picker.rows {
+				if r.kind != .Option || picker.options[r.opt_idx].disabled do continue
+				opt := picker.options[r.opt_idx]
+				if strings.to_lower(opt.id, context.temp_allocator) == lq {
+					picker.selected_row = ri
+					break
+				}
+				if label_hit < 0 && strings.to_lower(opt.label, context.temp_allocator) == lq {
+					label_hit = ri
+				}
+			}
+			if picker.selected_row < 0 && label_hit >= 0 {
+				picker.selected_row = label_hit
+			}
+		}
+		if picker.selected_row < 0 {
+			if picker_custom_row_shown() && !picker.has_direct_match {
 				picker.selected_row = -2
+			} else {
+				picker.selected_row = picker_first_selectable()
+				if picker.selected_row < 0 && picker_custom_row_shown() {
+					picker.selected_row = -2
+				}
 			}
 		}
 	}

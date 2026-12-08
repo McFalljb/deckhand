@@ -808,7 +808,6 @@ Atlas_Skill_Scope_Req :: struct {
 	name:         string, // heap
 	label:        string, // heap
 	err_fallback: string, // heap
-	from_picker:  bool,
 }
 
 Atlas_Action_Poll_Status :: enum u8 {
@@ -1772,7 +1771,6 @@ atlas_skill_scope_op_clear :: proc(abandon := false) {
 	atlas_load_str_set(&atlas_page.skill_scope_req.name, "")
 	atlas_load_str_set(&atlas_page.skill_scope_req.label, "")
 	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, "")
-	atlas_page.skill_scope_req.from_picker = false
 }
 
 // Returns true ONLY when `path` is an Atlas-managed file (under memory/, skills/, instructions/,
@@ -5684,7 +5682,7 @@ atlas_skill_has_harness :: proc(scope_harnesses, h: string) -> bool {
 }
 
 @(private = "file")
-atlas_skill_scope_start :: proc(cmd: core.Skill_Set_Scope, name, label, err_fallback: string, from_picker := false) {
+atlas_skill_scope_start :: proc(cmd: core.Skill_Set_Scope, name, label, err_fallback: string) {
 	if atlas_page.skill_scope_load.loading do return
 	name_t := strings.clone(name, context.temp_allocator)
 	lbl_t := strings.clone(label, context.temp_allocator)
@@ -5692,23 +5690,19 @@ atlas_skill_scope_start :: proc(cmd: core.Skill_Set_Scope, name, label, err_fall
 	atlas_load_str_set(&atlas_page.skill_scope_req.name, name_t)
 	atlas_load_str_set(&atlas_page.skill_scope_req.label, lbl_t)
 	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, err_t)
-	atlas_page.skill_scope_req.from_picker = from_picker
 	r, ready, err := atlas_action_start(&atlas_page.skill_scope_load, cmd)
 	if err != "" {
-		if from_picker do atlas_skill_picker_clear()
 		atlas_skill_scope_op_clear(abandon = false)
 		toast_show(err, err = true)
 		return
 	}
 	if ready {
 		atlas_skill_scope_op_clear(abandon = false)
-		atlas_skill_scope_apply(r, name_t, lbl_t, err_t, from_picker)
+		atlas_skill_scope_apply(r, name_t, lbl_t, err_t)
 	}
 }
 
-@(private = "file")
-atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: string, from_picker := false) {
-	if from_picker do atlas_skill_picker_clear()
+atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: string) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : err_fallback, err = true)
 	} else if r.pending {
@@ -5727,19 +5721,15 @@ atlas_skill_scope_poll :: proc() -> bool {
 	name := strings.clone(atlas_page.skill_scope_req.name, context.temp_allocator)
 	lbl := strings.clone(atlas_page.skill_scope_req.label, context.temp_allocator)
 	err_fb := strings.clone(atlas_page.skill_scope_req.err_fallback, context.temp_allocator)
-	from_picker := atlas_page.skill_scope_req.from_picker
 	atlas_load_str_set(&atlas_page.skill_scope_req.name, "")
 	atlas_load_str_set(&atlas_page.skill_scope_req.label, "")
 	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, "")
-	atlas_page.skill_scope_req.from_picker = false
 	switch status {
 	case .Done:
-		atlas_skill_scope_apply(r, name, lbl, err_fb, from_picker)
+		atlas_skill_scope_apply(r, name, lbl, err_fb)
 	case .Lost:
-		if from_picker do atlas_skill_picker_clear()
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		if from_picker do atlas_skill_picker_clear()
 		toast_show("Timed out waiting for Deckhand's background core", err = true)
 	case .Idle, .Pending:
 	}
@@ -6196,7 +6186,7 @@ atlas_skill_picker_apply_deckhand :: proc(selected_ids: []string) {
 	// never leave skill_picker stuck in .Deckhand_Skill while the floating picker is closed.
 	atlas_skill_picker_clear()
 	app.redraw = true
-	atlas_skill_scope_start(cmd, sname, lbl_t, "Could not update skill scope", from_picker = true)
+	atlas_skill_scope_start(cmd, sname, lbl_t, "Could not update skill scope")
 }
 
 // ---- Atlas model / thinking / subagent-skills floating pickers ----

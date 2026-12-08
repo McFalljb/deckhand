@@ -975,3 +975,81 @@ ui_picker_model_builder_consistent_other_group_and_no_duplicate_headers :: proc(
 	}
 	testing.expect_value(t, other_headers, 1)
 }
+
+@(test)
+ui_picker_exact_match_outranks_earlier_group_prefix_and_selects_exact :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer picker_destroy()
+
+	Capture :: struct {
+		id:        string,
+		is_custom: bool,
+	}
+	cap := Capture{}
+	on_pick :: proc(id: string, is_custom: bool, _: [2]f32, ud: rawptr) {
+		c := cast(^Capture)ud
+		c.id = strings.clone(id, context.temp_allocator)
+		c.is_custom = is_custom
+	}
+
+	models := [?]core.Pi_Model_Entry{
+		{id = "azure/gpt-4-turbo"},
+		{id = "openai/gpt-4"},
+	}
+	opts := picker_build_pi_model_options(nil, "", snap_override = models[:])
+	picker_open_with({
+		mode         = .Single,
+		cb           = {user_data = &cap, on_pick = on_pick},
+		anchor       = {10, 10, 260, 28},
+		searchable   = true,
+		allow_custom = true,
+	}, opts)
+
+	// Typing "gpt-4" matches both azure/gpt-4-turbo and openai/gpt-4; exact label match
+	// must sort openai/gpt-4 ahead of azure/gpt-4-turbo and commit openai/gpt-4 on Enter.
+	picker_test_type("gpt-4")
+	testing.expect(t, picker.exact_match, "exact label match detected")
+	testing.expect(t, !picker_custom_row_shown(), "custom row hidden on exact match")
+	testing.expect(t, picker.selected_row >= 0, "exact match selected")
+	testing.expect_value(t, picker.options[picker.rows[picker.selected_row].opt_idx].id, "openai/gpt-4")
+	_ = picker_test_key(.ENTER)
+	testing.expect_value(t, cap.id, "openai/gpt-4")
+	testing.expect(t, !cap.is_custom, "committed exact match option")
+}
+
+@(test)
+ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_projs := state.projects
+	saved_atlas := atlas_page
+	defer {
+		if picker_open() do picker_close(cancelled = true)
+		picker_destroy()
+		atlas_skill_adopt_clear()
+		atlas_skill_picker_clear()
+		atlas_page = saved_atlas
+		state.projects = saved_projs
+	}
+
+	projs := make([dynamic]core.Project, 0, 2, context.temp_allocator)
+	append(&projs, core.Project{id = 1, group = .Projects, name = "alpha", cwd = "/tmp/alpha"})
+	append(&projs, core.Project{id = 2, group = .Projects, name = "beta", cwd = "/tmp/beta"})
+	state.projects = projs
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
+	atlas_page.skill_adopt = {
+		active      = true,
+		source_path = strings.clone("/tmp/native/skill-y"),
+		slug        = strings.clone("skill-y"),
+		projects    = strings.clone(""),
+	}
+
+	// Open Adopt picker while a prior Deckhand skill-scope reply arrives.
+	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
+	testing.expect(t, picker_is(.Skill_Scope), "adopt scope picker opened")
+	testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode active")
+
+	// Completing the async Deckhand scope request must NOT close or clear the open Adopt picker.
+	atlas_skill_scope_apply(core.Result{ok = false, error = "stale version"}, "other-skill", "Global", "fallback")
+	testing.expect(t, picker_is(.Skill_Scope), "adopt picker stays open after unrelated scope reply")
+	testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode preserved after scope reply")
+}

@@ -726,6 +726,25 @@ rejection_case_is_muted :: proc(
 	return true, false, "", rejection_entry_clone(e, allocator), ""
 }
 
+// Auto-lifts a muted Case in rejected-proposals.json if its current rate spiked >= 2x
+// (or if it expired or escalated to Tier 1). Used during detector -> Case sync.
+rejection_case_auto_lift_if_spiked :: proc(
+	case_id: string,
+	current_rate: f64,
+	now_override: i64 = 0,
+	severity_tier: int = 0,
+) -> (auto_lifted: bool, lift_reason: string, err: string) {
+	_, lifted, reason, _, rerr := rejection_case_is_muted(
+		case_id,
+		current_rate,
+		now_override,
+		context.temp_allocator,
+		severity_tier = severity_tier,
+		read_only = false,
+	)
+	return lifted, reason, rerr
+}
+
 // Removes an active Case mute from rejected-proposals.json.
 rejection_unmute_case :: proc(case_id: string) -> (removed: bool, err: string) {
 	cid := strings.trim_space(case_id)

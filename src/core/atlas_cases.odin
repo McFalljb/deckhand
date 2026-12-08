@@ -1157,6 +1157,7 @@ Atlas_Root_Session_Map :: struct {
 	by_session_id:     map[string]string,
 	by_source_path:    map[string]string,
 	by_source_id:      map[i64]string,
+	mirror_source_ids: map[i64]struct{},
 	preserve_subagent: bool,
 }
 
@@ -1255,6 +1256,7 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 		by_session_id     = make(map[string]string, 32, allocator),
 		by_source_path    = make(map[string]string, 32, allocator),
 		by_source_id      = make(map[i64]string, 32, allocator),
+		mirror_source_ids = make(map[i64]struct{}, 16, allocator),
 		preserve_subagent = preserve_subagent,
 	}
 	if db == nil do return m
@@ -1361,6 +1363,7 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 			if cs_id != 0 && ps_id != 0 && total_cnt > 0 && matched_cnt * 2 >= total_cnt {
 				if _, already := mirror_to_pi[cs_id]; !already {
 					mirror_to_pi[cs_id] = ps_id
+					m.mirror_source_ids[cs_id] = {}
 				}
 			}
 		}
@@ -2072,6 +2075,158 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 	}
 
 	return cases_updated, proposals_staged, ""
+}
+
+// ---- Problem Detector -> Unified Case Sync & Verification Freeze (PR 3, Spec §§3.2.B, 3.6.B, 5.1 #11) ----
+
+// Syncs detected cross-session Atlas_Problems into the single-writer atlas-cases.json store.
+// Preserves workflow statuses (`change_ready`, `investigating`, `applied`, `verified`, `resolved`,
+// or unknown future statuses), updates current hits/uses/rate/friction_minutes/evidence_refs/normalizer_ver,
+// and triggers automatic 2x-spike mute auto-lift via `rejection_case_auto_lift_if_spiked`.
+@(private = "package")
+atlas_cases_sync_from_problems :: proc(
+	db: ^sq.DB,
+	detected: []Atlas_Problem,
+	cur_tot_calls: i64,
+	now_s: i64,
+	normalizer_ver: int,
+) -> (synced: int, err: string) {
+	_ = db
+	if len(detected) == 0 do return 0, ""
+	now := now_s > 0 ? now_s : time.time_to_unix(time.now())
+	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_SCHEMA_VER
+
+	for p in detected {
+		tag := atlas_problem_detector_tag(p.detector)
+		cid := atlas_case_make_id(tag, {p.detector, p.group_key}, context.temp_allocator)
+		src_kind := (p.detector == "subagent_failure_spike" || p.detector == "rate_limit_hotspot") ? "swarm_health" : "tool_problem"
+		tier := p.severity_tier > 0 ? atlas_case_clamp_tier(p.severity_tier) : atlas_problem_severity_tier(p.detector, p.group_key)
+
+		existing, found, gerr := atlas_cases_get(cid, context.temp_allocator)
+		if gerr != "" do return synced, gerr
+
+		status := "observed"
+		eff_nver := nver
+		keep_cause := ""
+		keep_what_tried := ""
+		keep_expected := ""
+		keep_actual := ""
+		keep_suggested_fix := ""
+		if found {
+			if existing.status == "change_ready" ||
+			   existing.status == "investigating" ||
+			   existing.status == "applied" ||
+			   existing.status == "verified" ||
+			   existing.status == "resolved" ||
+			   !atlas_case_valid_status(existing.status) {
+				status = existing.status
+			}
+			// Preserve the frozen normalizer_ver recorded when a fix was applied so a schema bump
+			// during an active verification window triggers `inconclusive` rather than silent overwrite.
+			if (existing.status == "applied" || existing.applied_ts > 0) && existing.normalizer_ver > 0 {
+				eff_nver = existing.normalizer_ver
+			}
+			keep_cause = existing.cause
+			keep_what_tried = existing.what_tried
+			keep_expected = existing.expected
+			keep_actual = existing.actual
+			keep_suggested_fix = existing.suggested_fix
+		}
+
+		uses := p.sample_uses > 0 ? max(p.sample_uses, p.count) : (cur_tot_calls > 0 ? int(max(cur_tot_calls, i64(p.count))) : max(p.count, 1))
+		rate := uses > 0 ? f64(max(p.count, 0)) / f64(uses) : 0.0
+		cquery := fmt.tprintf("detector=%s;key=%s", p.detector, p.group_key)
+		summary := cut_utf8(fmt.tprintf("%s (%d hits, %d root sessions, %d days)", p.title, p.count, p.sessions, p.days), 240)
+
+		next_case := Atlas_Case{
+			case_id                = cid,
+			source_kind            = src_kind,
+			severity_tier          = tier,
+			status                 = status,
+			title                  = cut_utf8(p.title, 180),
+			summary                = summary,
+			cause                  = keep_cause,
+			target_kind            = p.detector,
+			target_name            = cut_utf8(p.group_key, 120),
+			counter_query          = cquery,
+			normalizer_ver         = eff_nver,
+			current_hits           = p.count,
+			current_uses           = uses,
+			current_rate           = rate,
+			friction_minutes       = p.friction_minutes,
+			distinct_root_sessions = p.sessions,
+			root_session_keys      = p.root_session_keys,
+			evidence_refs          = p.evidence_refs,
+			what_tried             = keep_what_tried,
+			expected               = keep_expected,
+			actual                 = keep_actual,
+			suggested_fix          = keep_suggested_fix,
+			first_seen_ts          = p.first_seen_ts > 0 ? p.first_seen_ts : now,
+			last_seen_ts           = p.last_seen_ts > 0 ? p.last_seen_ts : now,
+		}
+
+		_, _, uerr := atlas_cases_upsert(next_case, now, context.temp_allocator, replace_sets = true)
+		if uerr != "" do return synced, uerr
+		synced += 1
+
+		// Auto-lift muted Cases when their rate spikes >= 2x (or on Tier-1 escalation / expiry).
+		_, _, _ = rejection_case_auto_lift_if_spiked(cid, rate, now, tier)
+	}
+	return synced, ""
+}
+
+// Deterministic rate-normalised verification gate with `normalizer_ver` freeze (Spec §§3.6.B & 5.1 #11).
+// Never claims fake "verified" when the normalizer version shifted or the op was unexercised (< 5 uses).
+@(private = "package")
+atlas_case_evaluate_verification :: proc(
+	c: Atlas_Case,
+	post_hits, post_uses, cur_normalizer_ver: int,
+	allocator := context.temp_allocator,
+) -> (status: string, summary: string) {
+	if c.source_kind == "hygiene" {
+		return "unverifiable", strings.clone("unverifiable (hygiene)", allocator)
+	}
+	if c.normalizer_ver <= 0 || cur_normalizer_ver != c.normalizer_ver {
+		return "inconclusive", fmt.aprintf(
+			"inconclusive: normalizer version changed (%d -> %d)",
+			c.normalizer_ver, cur_normalizer_ver,
+			allocator = allocator,
+		)
+	}
+	if post_uses < 5 {
+		return "inconclusive", fmt.aprintf(
+			"inconclusive: insufficient post-apply uses (%d < 5)",
+			post_uses,
+			allocator = allocator,
+		)
+	}
+	if c.baseline_hits < 5 || c.baseline_rate <= 0 {
+		return "inconclusive", fmt.aprintf(
+			"inconclusive: insufficient baseline (%d hits, rate %.4f)",
+			c.baseline_hits, c.baseline_rate,
+			allocator = allocator,
+		)
+	}
+	post_rate := f64(max(post_hits, 0)) / f64(post_uses)
+	if post_rate <= c.baseline_rate * 0.40 {
+		return "verified", fmt.aprintf(
+			"verified: rate dropped %.4f -> %.4f (%d/%d runs)",
+			c.baseline_rate, post_rate, post_hits, post_uses,
+			allocator = allocator,
+		)
+	}
+	if post_rate >= c.baseline_rate * 1.25 {
+		return "regressed", fmt.aprintf(
+			"regressed: rate increased %.4f -> %.4f (%d/%d runs)",
+			c.baseline_rate, post_rate, post_hits, post_uses,
+			allocator = allocator,
+		)
+	}
+	return "no_effect", fmt.aprintf(
+		"no_effect: rate unchanged %.4f -> %.4f (%d/%d runs)",
+		c.baseline_rate, post_rate, post_hits, post_uses,
+		allocator = allocator,
+	)
 }
 
 // ---- command handlers ----

@@ -53,7 +53,7 @@ import "core:strings"
 
 // ---- constants ----
 
-TOOL_CALLS_SCHEMA_VER :: 1
+TOOL_CALLS_SCHEMA_VER :: 2
 TOOL_CALLS_RETENTION_DAYS :: 60
 TOOL_CALLS_MAX_PER_PARSE :: 5_000
 TOOL_CALLS_MAX_ROWS :: 1_000_000
@@ -149,6 +149,9 @@ Tool_Call_Tracker :: struct {
 	compaction_count: int,
 	ended_in_error:   bool,
 	end_error_sig:    string,
+	interrupt_turns:  map[int]struct{},
+	correction_turns: map[int]struct{},
+	error_end_turns:  map[int]struct{},
 }
 
 @(private = "package")
@@ -158,6 +161,9 @@ tool_tracker_init :: proc(tr: ^Tool_Call_Tracker, home, real_home: string, alloc
 	tr.real_home = real_home
 	tr.pending = make(map[string]Pending_Call_Meta, 16, alloc)
 	tr.rows = make([dynamic]Tool_Call_Row, 0, 32, alloc)
+	tr.interrupt_turns = make(map[int]struct{}, 4, alloc)
+	tr.correction_turns = make(map[int]struct{}, 4, alloc)
+	tr.error_end_turns = make(map[int]struct{}, 4, alloc)
 }
 
 @(private = "package")
@@ -1429,6 +1435,8 @@ tc_extract_exit_code :: proc(low: string) -> (code: int, found: bool) {
 		"exited with status ",
 		"exit code ",
 		"exit status ",
+		"failed with exit code ",
+		"failed with status ",
 	}
 	for pref in prefixes {
 		idx := 0
@@ -1637,17 +1645,177 @@ tc_is_wrapper_exit_line :: proc(low: string) -> bool {
 	return false
 }
 
+// Returns true when `sig` is an external web-fetch error (`web:*`), which is measurable
+// separately and excluded from local harness friction detectors.
+@(private = "package")
+tool_calls_is_external_web_sig :: proc(sig: string) -> bool {
+	return strings.has_prefix(sig, "web:")
+}
+
+// Returns true when `sig` represents a Tier-1 Harness / MCP Breakage (NEVER demoted to a
+// zero-cost probe and ALWAYS ranked in Tier 1).
+@(private = "package")
+tool_calls_is_harness_breakage_sig :: proc(sig: string) -> bool {
+	if sig == "" || tool_calls_is_external_web_sig(sig) do return false
+	low := strings.to_lower(sig, context.temp_allocator)
+	if strings.has_prefix(low, "tool_use_error:") ||
+	   strings.has_prefix(low, "mcp:") ||
+	   strings.has_suffix(low, ":read_only_blocked") ||
+	   strings.has_suffix(low, ":blocked_sleep") ||
+	   strings.has_suffix(low, ":cwd_missing") {
+		return true
+	}
+	if strings.contains(low, "no_such_tool") || strings.contains(low, "no such tool") ||
+	   strings.contains(low, "unknown tool") || strings.contains(low, "tool not found") ||
+	   strings.contains(low, "tool schema") || strings.contains(low, "input_schema") ||
+	   strings.contains(low, "schema validation") || strings.contains(low, "tool evicted") {
+		return true
+	}
+	if strings.contains(low, "mcp") {
+		for kw in ([]string{
+			"schema", "evict", "server", "transport", "not connected", "disconnected",
+			"connection closed", "unavailable", "selector", "launch", "failed to start",
+			"invalid params", "invalid_params", "protocol", "crash",
+		}) {
+			if strings.contains(low, kw) do return true
+		}
+	}
+	return false
+}
+
+// Canonical operation family for outcome-based zero-cost probe vs. retry/rephrase classification.
+@(private = "package")
+tc_op_family :: proc(tool_name, op_class: string) -> string {
+	raw := op_class != "" ? op_class : tool_name
+	switch raw {
+	case "bash:[":
+		return "bash:test"
+	case "read_file", "view_file", "open_file":
+		return "read"
+	case "write_file":
+		return "write"
+	case "edit_file", "multi_edit", "multiedit", "str_replace", "str_replace_editor":
+		return "edit"
+	case "list_dir":
+		return "ls"
+	case "find_files":
+		return "glob"
+	}
+	return raw
+}
+
+// Classifies external web-fetch tool responses into canonical `web:*` signatures without
+// requiring any SQLite schema migration. Never classifies `session` auth errors as `web:*`.
+@(private = "file")
+tc_match_web_error :: proc(tool_name, op_class, low_text: string) -> (sig: string, ok: bool) {
+	if low_text == "" || tool_name == "session" do return "", false
+
+	is_web_tool := false
+	switch tool_name {
+	case "fetch_content", "web_fetch", "webfetch", "web_search", "websearch", "fetch", "http", "http_get", "read_url_content", "browse":
+		is_web_tool = true
+	}
+	if !is_web_tool {
+		if op_class == "bash:curl" || op_class == "bash:wget" || op_class == "bash:http" || op_class == "bash:xh" ||
+		   strings.has_prefix(op_class, "fetch_content") || strings.has_prefix(op_class, "web_fetch") ||
+		   strings.has_prefix(op_class, "web_search") || strings.has_prefix(op_class, "curl") {
+			is_web_tool = true
+		}
+	}
+
+	// 1. PDF too large / exceeds PDF size or page limit
+	if strings.contains(low_text, "pdf") &&
+	   (strings.contains(low_text, "too large") || strings.contains(low_text, "too big") ||
+	    strings.contains(low_text, "size limit") || strings.contains(low_text, "page limit") ||
+	    strings.contains(low_text, "exceeds") || strings.contains(low_text, "max size")) {
+		return "web:pdf_too_large", true
+	}
+
+	// 2. JS-rendered / JavaScript-required empty page
+	if strings.contains(low_text, "enable javascript") ||
+	   strings.contains(low_text, "javascript required") ||
+	   strings.contains(low_text, "javascript is required") ||
+	   strings.contains(low_text, "requires javascript") ||
+	   strings.contains(low_text, "js-rendered") ||
+	   strings.contains(low_text, "js rendered") ||
+	   (strings.contains(low_text, "javascript") &&
+	    (strings.contains(low_text, "empty page") || strings.contains(low_text, "turn on javascript") || strings.contains(low_text, "need to enable"))) {
+		return "web:js_rendered", true
+	}
+
+	// 3. HTTP 403 Forbidden / Cloudflare / access denied (web context ONLY: never misclassify git push / API auth 403!)
+	if strings.contains(low_text, "cloudflare") ||
+	   (is_web_tool && (strings.contains(low_text, "403") || strings.contains(low_text, "access denied") || strings.contains(low_text, "forbidden"))) {
+		return "web:http_403", true
+	}
+
+	// 4. HTTP 404 Not Found / page not found (web context ONLY)
+	if is_web_tool && (strings.contains(low_text, "404") || strings.contains(low_text, "page not found") || strings.contains(low_text, "not found")) {
+		return "web:http_404", true
+	}
+
+	return "", false
+}
+
+// Rejects source-code comment lines (`//`, `/*`, `*/`), lines containing em-dash prose/comment
+// separators (`—`), and grep match lines (`<path>:<line>:` / `<path>:<line>:<col>:`) whose payload
+// is NOT a genuine compiler/runtime diagnostic (`: error:`, `: fatal error:`, `: warning:`, etc.).
+@(private = "file")
+tc_is_code_or_grep_line :: proc(trimmed, low: string) -> bool {
+	if trimmed == "" do return false
+	if strings.has_prefix(trimmed, "//") || strings.has_prefix(trimmed, "/*") || strings.has_prefix(trimmed, "*/") || strings.has_prefix(trimmed, "* ") {
+		return true
+	}
+	if strings.contains(trimmed, "—") {
+		return true
+	}
+
+	// Check `<path>:<line>:` or `<path>:<line>:<col>:` grep match shape.
+	c1 := strings.index_byte(trimmed, ':')
+	if c1 > 0 && c1 + 2 < len(trimmed) {
+		head := trimmed[:c1]
+		head_looks_path := !strings.contains_any(head, " \t") &&
+			(strings.index_byte(head, '.') >= 0 || strings.index_byte(head, '/') >= 0) &&
+			head != "http" && head != "https"
+		if head_looks_path && trimmed[c1 + 1] >= '0' && trimmed[c1 + 1] <= '9' {
+			p := c1 + 1
+			for p < len(trimmed) && trimmed[p] >= '0' && trimmed[p] <= '9' do p += 1
+			if p < len(trimmed) && trimmed[p] == ':' {
+				p += 1
+				// Optional :<col>:
+				p_col := p
+				for p_col < len(trimmed) && trimmed[p_col] >= '0' && trimmed[p_col] <= '9' do p_col += 1
+				if p_col > p && p_col < len(trimmed) && trimmed[p_col] == ':' {
+					p = p_col + 1
+				}
+				rest := strings.trim_left(low[p:], " \t")
+				is_compiler_diag := strings.has_prefix(rest, "error:") ||
+					strings.has_prefix(rest, "error[") ||
+					strings.has_prefix(rest, "fatal error:") ||
+					strings.has_prefix(rest, "fatal:") ||
+					strings.has_prefix(rest, "warning:") ||
+					strings.has_prefix(rest, "note:") ||
+					strings.has_prefix(rest, "panic:")
+				if !is_compiler_diag {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // Picks the single most diagnostic line from redacted tool error output.
-// Skips wrapper exit trailers whenever any real diagnostic/summary line precedes them, and
-// prefers the LAST strong diagnostic line (e.g., fatal/error/exception at the bottom of output).
+// Skips wrapper exit trailers, source-code comments, em-dash prose lines, and grep match lines
+// whenever any real diagnostic/summary line exists; prefers the LAST strong diagnostic line.
 @(private = "package")
 tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	if red_out == "" do return ""
 	in_traceback := false
 	traceback_exc := ""
 	saw_wrapper_exit := false
-	first_non_empty := ""
 	first_non_wrapper := ""
+	non_wrapper_count := 0
 	best_strong_diag := ""
 	best_weak_diag := ""
 
@@ -1656,13 +1824,11 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 		no_ansi := tc_strip_ansi(raw)
 		t := tc_strip_ansi_and_xml(no_ansi)
 		if t == "" do continue
-		if first_non_empty == "" do first_non_empty = t
 		low := strings.to_lower(t, context.temp_allocator)
 		if tc_is_wrapper_exit_line(low) {
 			saw_wrapper_exit = true
 			continue
 		}
-		if first_non_wrapper == "" do first_non_wrapper = t
 		if strings.contains(low, "traceback (most recent call last)") {
 			in_traceback = true
 			continue
@@ -1675,6 +1841,11 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 			}
 			continue
 		}
+		if tc_is_code_or_grep_line(t, low) {
+			continue
+		}
+		non_wrapper_count += 1
+		if first_non_wrapper == "" do first_non_wrapper = t
 		// High-priority diagnostic lines (prefer the LAST one seen so incidental earlier lines lose).
 		matched_strong := false
 		for kw in ([]string{
@@ -1684,7 +1855,7 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 			"enoent", "no such file or directory", "permission denied",
 			"modulenotfounderror:", "importerror:", "syntaxerror:",
 			"invalid command code", "timed out", "no running task",
-			"fatal:", "error:", "clang: error:", "undefined symbols",
+			"fatal:", "error:", "error[", ": error ", "clang: error:", "undefined symbols",
 			"panic:", "fail:", "failed:", "failed to ",
 		}) {
 			if strings.contains(low, kw) {
@@ -1708,9 +1879,8 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	if traceback_exc != "" do return traceback_exc
 	if best_strong_diag != "" do return best_strong_diag
 	if best_weak_diag != "" do return best_weak_diag
-	if saw_wrapper_exit do return ""
-	if first_non_wrapper != "" do return first_non_wrapper
-	return first_non_empty
+	if saw_wrapper_exit || non_wrapper_count > 1 do return ""
+	return first_non_wrapper
 }
 
 @(private = "file")
@@ -1740,7 +1910,7 @@ tc_is_user_host_char :: proc(c: u8) -> bool {
 // Strong general token-stripping normalizer: replaces home paths, standalone home username,
 // `user@host`, UUIDs, paths, long/path quoted payloads, task IDs (`sh1`, `wk2`), hex hashes, and numbers.
 @(private = "package")
-tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string, alloc := context.temp_allocator, home := "", real_home := "") -> string {
+tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string, alloc := context.temp_allocator, home := "", real_home := "", exit_code := 0) -> string {
 	clean := tc_scrub_home(tc_strip_ansi_and_xml(diag_line), home, real_home)
 	// Extract home account basename (when >= 4 chars) so bare OS username tokens in `ls -la` or
 	// `git log` never leak into `err_sig`.
@@ -1999,6 +2169,18 @@ tool_calls_normalize_err_fallback :: proc(tool_name, op_class, diag_line: string
 		 (strings.contains(norm, "exit status <n>") || strings.contains(norm, "exit code <n>")))
 	if is_bare_exit {
 		prefix := op_class != "" ? op_class : tool_name
+		if prefix == "" || prefix == "bash" {
+			prefix = "bash:cmd"
+		}
+		code := exit_code
+		if code <= 0 && clean != "" {
+			if ec, found := tc_extract_exit_code(strings.to_lower(clean, context.temp_allocator)); found && ec > 0 {
+				code = ec
+			}
+		}
+		if code > 0 {
+			return strings.clone(cut_utf8(fmt.tprintf("%s:exit_%d", prefix, code), TOOL_ERR_SIG_MAX_BYTES), alloc)
+		}
 		return strings.clone(cut_utf8(fmt.tprintf("%s:exit_nonzero", prefix), TOOL_ERR_SIG_MAX_BYTES), alloc)
 	}
 
@@ -2061,20 +2243,39 @@ tool_calls_normalize_error :: proc(
 	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
 	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
 	diag := tool_calls_pick_error_line(red_out)
-
 	low_diag := strings.to_lower(diag, context.temp_allocator)
+	low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
+
+	// Encode external web-fetch errors inside `err_sig` (`web:*`) before local families so
+	// website 403/404/JS-render/PDF-too-large responses stay cleanly measurable and excluded
+	// from local harness friction.
+	if web_sig, is_web := tc_match_web_error(tool_name, op_class, low_diag != "" ? low_diag : low_full); is_web {
+		return strings.clone(web_sig, alloc)
+	}
+	if low_diag != "" && low_full != "" {
+		if web_sig, is_web := tc_match_web_error(tool_name, op_class, low_full); is_web {
+			return strings.clone(web_sig, alloc)
+		}
+	}
+
 	if fam_sig, matched := tc_match_family(low_diag, tool_name); matched {
 		return strings.clone(fam_sig, alloc)
 	}
 	// Only fall back to scanning full output for families when the chosen line itself is generic/empty.
 	if diag == "" || tc_is_wrapper_exit_line(low_diag) {
-		low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
 		if fam_sig, matched := tc_match_family(low_full, tool_name); matched {
 			return strings.clone(fam_sig, alloc)
 		}
 	}
 
-	return tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc, home, real_home)
+	exit_code := 0
+	if low_full != "" {
+		if ec, found := tc_extract_exit_code(low_full); found && ec > 0 {
+			exit_code = ec
+		}
+	}
+
+	return tool_calls_normalize_err_fallback(tool_name, op_class, diag, alloc, home, real_home, exit_code)
 }
 
 // ---- tracker recording helpers called by transcript parsers ----
@@ -2249,11 +2450,148 @@ tool_tracker_record_result :: proc(
 	return is_actionable_err, is_benign_miss
 }
 
-// Finalizes per-parse cap (keeping most recent `tool_calls_max_per_parse` rows) and computes
-// `tail_min_ts_ms` strictly from the KEPT tail rows so earlier stored history is never deleted
-// when a >64 MB tail holds more calls than `tool_calls_max_per_parse`.
+// Records a user interrupt/denial on `turn_idx` so errors in that turn (or the preceding turn)
+// are never demoted to zero-cost probes.
+@(private = "package")
+tool_tracker_record_user_interrupt :: proc(tr: ^Tool_Call_Tracker, turn_idx: int) {
+	if turn_idx < 0 do return
+	if tr.interrupt_turns == nil {
+		a := tr.alloc.procedure != nil ? tr.alloc : context.allocator
+		tr.interrupt_turns = make(map[int]struct{}, 4, a)
+	}
+	tr.interrupt_turns[turn_idx] = {}
+}
+
+// Records a user correction or repeated prompt on `turn_idx` so errors in that turn (or the
+// preceding turn) are never demoted to zero-cost probes.
+@(private = "package")
+tool_tracker_record_user_correction :: proc(tr: ^Tool_Call_Tracker, turn_idx: int) {
+	if turn_idx < 0 do return
+	if tr.correction_turns == nil {
+		a := tr.alloc.procedure != nil ? tr.alloc : context.allocator
+		tr.correction_turns = make(map[int]struct{}, 4, a)
+	}
+	tr.correction_turns[turn_idx] = {}
+}
+
+// Finalizes outcome-based zero-cost probe classification (Spec §3.2.B.1 & §5.1 #8), recomputes
+// `retry_pos` if any earlier row was demoted, applies per-parse cap pruning (keeping most recent
+// `tool_calls_max_per_parse` rows), and computes `tail_min_ts_ms` strictly from KEPT tail rows.
 @(private = "package")
 tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
+	if len(tr.rows) > 0 {
+		max_turn_idx := tr.rows[0].turn_idx
+		for r in tr.rows {
+			if r.turn_idx > max_turn_idx do max_turn_idx = r.turn_idx
+		}
+
+		demote := make([]bool, len(tr.rows), context.temp_allocator)
+		any_demoted := false
+
+		for r, i in tr.rows {
+			if !r.is_error || r.is_benign_err do continue
+
+			// 1. NEVER demote Tier-1 Harness / MCP Breakage signatures.
+			if tool_calls_is_harness_breakage_sig(r.err_sig) do continue
+			// 2. Keep external web-fetch errors (`web:*`) explicitly labeled (excluded from local friction by prefix).
+			if tool_calls_is_external_web_sig(r.err_sig) do continue
+
+			// 6. No user interrupt/correction in r.turn_idx or r.turn_idx+1, and no turn/session error end.
+			if _, has_int0 := tr.interrupt_turns[r.turn_idx]; has_int0 do continue
+			if _, has_int1 := tr.interrupt_turns[r.turn_idx + 1]; has_int1 do continue
+			if _, has_cor0 := tr.correction_turns[r.turn_idx]; has_cor0 do continue
+			if _, has_cor1 := tr.correction_turns[r.turn_idx + 1]; has_cor1 do continue
+			if _, has_err0 := tr.error_end_turns[r.turn_idx]; has_err0 do continue
+			if tr.ended_in_error && r.turn_idx == max_turn_idx do continue
+
+			fam := tc_op_family(r.tool_name, r.op_class)
+
+			// 3. Must be followed in the SAME turn by at least one successful call in a different op family.
+			has_diff_success := false
+			// 4. Must have NO retry or rephrase in the same op family in the same or immediately following turn.
+			has_same_fam_retry := false
+			// 5. Must NOT be repeated >= 2 times on the same normalized target in the same turn.
+			same_target_count := 0
+
+			for other, j in tr.rows {
+				if other.turn_idx == r.turn_idx {
+					if r.arg_hash != 0 &&
+					   other.tool_name == r.tool_name &&
+					   other.op_class == r.op_class &&
+					   other.arg_hash == r.arg_hash {
+						same_target_count += 1
+					}
+					other_fam := tc_op_family(other.tool_name, other.op_class)
+					if j > i {
+						if other_fam == fam {
+							has_same_fam_retry = true
+						} else if !other.is_error {
+							has_diff_success = true
+						}
+					} else if j < i && other.is_error && other_fam == fam {
+						// `r` itself is a retry/rephrase of an earlier failure in the same op family.
+						has_same_fam_retry = true
+					}
+				} else if j > i && other.turn_idx == r.turn_idx + 1 {
+					if tc_op_family(other.tool_name, other.op_class) == fam {
+						has_same_fam_retry = true
+					}
+				}
+			}
+
+			if !has_diff_success || has_same_fam_retry || same_target_count >= 2 {
+				continue
+			}
+
+			demote[i] = true
+			any_demoted = true
+		}
+
+		if any_demoted {
+			for d, i in demote {
+				if d {
+					tr.rows[i].is_benign_err = true
+					tr.rows[i].is_error = false
+					tr.rows[i].err_sig = ""
+					tr.rows[i].retry_pos = 0
+				}
+			}
+			// Recompute retry_pos cleanly so demoting an earlier row preserves streak invariants.
+			cur_retry := 0
+			last_tool := ""
+			last_op := ""
+			last_arg: i64 = 0
+			prev_tail := false
+			for &r, i in tr.rows {
+				if i > 0 && r.in_tail_section != prev_tail {
+					cur_retry = 0
+					last_tool = ""
+					last_op = ""
+					last_arg = 0
+				}
+				prev_tail = r.in_tail_section
+				if r.is_error {
+					if r.arg_hash != 0 && cur_retry > 0 &&
+					   r.tool_name == last_tool && r.op_class == last_op && r.arg_hash == last_arg {
+						cur_retry += 1
+					} else {
+						cur_retry = 1
+						last_tool = r.tool_name
+						last_op = r.op_class
+						last_arg = r.arg_hash
+					}
+					r.retry_pos = cur_retry
+				} else {
+					cur_retry = 0
+					last_tool = ""
+					last_op = ""
+					last_arg = 0
+					r.retry_pos = 0
+				}
+			}
+		}
+	}
+
 	cap_n := tool_calls_max_per_parse
 	if cap_n > 0 && len(tr.rows) > cap_n {
 		drop := len(tr.rows) - cap_n
@@ -2285,13 +2623,21 @@ tool_tracker_record_user_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, is_sub
 }
 
 @(private = "package")
-tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_tool_calls: bool, stop_error: bool, err_msg: string) {
+tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_tool_calls: bool, stop_error: bool, err_msg: string, turn_idx: int = -1) {
 	if !has_tool_calls && ts_ms > 0 {
 		tr.last_asst_ts_ms = ts_ms
 	}
 	if stop_error {
 		tr.ended_in_error = true
 		tr.end_error_sig = tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", tr.alloc, tr.home, tr.real_home)
+		eff_turn := turn_idx >= 0 ? turn_idx : (len(tr.rows) > 0 ? tr.rows[len(tr.rows) - 1].turn_idx : -1)
+		if eff_turn >= 0 {
+			if tr.error_end_turns == nil {
+				a := tr.alloc.procedure != nil ? tr.alloc : context.allocator
+				tr.error_end_turns = make(map[int]struct{}, 4, a)
+			}
+			tr.error_end_turns[eff_turn] = {}
+		}
 	} else {
 		tr.ended_in_error = false
 		tr.end_error_sig = ""

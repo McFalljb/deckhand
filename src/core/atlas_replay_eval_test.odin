@@ -1120,3 +1120,442 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	testing.expect(t, ls20.ok && !strings.contains(ls20.data, "hallucinated-spawn-skill"), "ungrounded skill must NOT be staged")
 	testing.expect(t, strings.contains(ls20.data, "grounded-boundary-skill"), "grounded skill MUST be staged")
 }
+
+// PR 3 (Spec §§5.1 #8/#9/#10/#11 & 5.2): Deterministic Telemetry Precision Replay &
+// Offline Anonymized 143-Cluster Labeled Backlog Precision Benchmark.
+// Strictly offline & isolated: zero real CLI spawns, zero network, zero access to real user home.
+@(test)
+atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testing.T) {
+	sync.lock(&atlas_replay_mu)
+	defer sync.unlock(&atlas_replay_mu)
+
+	context.allocator = runtime.heap_allocator()
+	env := atlas_replay_begin(t, "pr3-eval")
+	defer {
+		atlas_cases_reset_for_test()
+		atlas_problems_reset_for_test()
+		atlas_health_reset()
+		atlas_replay_end(&env)
+	}
+	atlas_cases_reset_for_test()
+	atlas_problems_reset_for_test()
+	atlas_health_reset()
+	atlas_problems_test_set_tz_offset_s(i64(0))
+	defer atlas_problems_test_set_tz_offset_s(nil)
+
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+
+	// ---- Part 1: Spec §5.1 #8 & #10 end-to-end transcript replay through Memory_Rebuild ----
+	// Write 2 Pi sessions across 2 days:
+	//  - Each session executes zero-cost probes (`git grep`, `git check-ignore`, `test -f`, single `read:enoent`
+	//    followed by a different successful op in the SAME turn) -> must normalize to is_benign_err=1 (0 friction!).
+	//  - Each session also executes a repeated hallucinated-path `read` retry in the same turn -> stays is_error=1
+	//    and MUST emit a recurring_failure problem/Case!
+	iso_d1 := atlas_replay_recent_iso(1)
+	iso_d3 := atlas_replay_recent_iso(3)
+	write_pr3_pi_session :: proc(t: ^testing.T, dir, fname, sid, cwd, iso: string) {
+		body := fmt.tprintf(
+			`{{"type":"session","version":3,"id":%q,"timestamp":%q,"cwd":%q}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Inspect files and fix build"}}}}`+"\n"+
+			// Turn 1: zero-cost probes followed by different successful tool (write)
+			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[`+
+				`{{"type":"toolCall","id":"pr1","name":"bash","arguments":{{"command":"git check-ignore dist/"}}}},`+
+				`{{"type":"toolCall","id":"pr2","name":"bash","arguments":{{"command":"test -f .env.local"}}}},`+
+				`{{"type":"toolCall","id":"pr3","name":"read","arguments":{{"path":"missing_probe.txt"}}}},`+
+				`{{"type":"toolCall","id":"pr4","name":"write","arguments":{{"path":"ok.txt","content":"done"}}}}`+
+			`]}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"pr1","toolName":"bash","isError":true,"content":"Command exited with code 1"}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"pr2","toolName":"bash","isError":true,"content":"Command exited with code 1"}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"pr3","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"pr4","toolName":"write","isError":false,"content":"ok"}}}}`+"\n"+
+			// Turn 2: repeated hallucinated-path ls retry (same op family in same turn) -> real cost-bearing friction!
+			`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Now list target dir"}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[`+
+				`{{"type":"toolCall","id":"fr1","name":"bash","arguments":{{"command":"ls /nonexistent/a"}}}},`+
+				`{{"type":"toolCall","id":"fr2","name":"bash","arguments":{{"command":"ls /nonexistent/b"}}}}`+
+			`]}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"fr1","toolName":"bash","isError":true,"content":"ls: /nonexistent/a: No such file or directory"}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"fr2","toolName":"bash","isError":true,"content":"ls: /nonexistent/b: No such file or directory"}}}}`+"\n",
+			sid, iso, cwd, iso, iso, iso, iso, iso, iso, iso, iso, iso, iso,
+		)
+		_ = atlas_replay_write_file(t, fmt.tprintf("%s/sessions/encoded-atlas-app/%s", dir, fname), body)
+	}
+	write_pr3_pi_session(t, env.pi_dir, "2026-12-07T10-00-00Z_pr3-s1.jsonl", "pr3-s1", env.repo_main, iso_d1)
+	write_pr3_pi_session(t, env.pi_dir, "2026-12-05T10-00-00Z_pr3-s2.jsonl", "pr3-s2", env.repo_main, iso_d3)
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, r_reb.ok, "pr3 replay Memory_Rebuild: %s", r_reb.error)
+
+	db_path := memory_db_path(context.temp_allocator)
+	ro, ro_err := sq.open_readonly_wal(db_path)
+	if !testing.expectf(t, ro_err == "" && ro != nil, "open replay db: %s", ro_err) do return
+	sc_all := Memory_Scope{all_accounts = true, allow_pi = true}
+	p_replay, _, e_rep := atlas_problems_detect(ro, sc_all, 14, "recurring_failure", now, context.temp_allocator)
+	sq.close(ro)
+	testing.expectf(t, e_rep == "", "replay recurring_failure detect: %s", e_rep)
+
+	// Zero-cost probes (`git check-ignore`, `test -f`, single `read:enoent`) must emit 0 recurring_failure problems;
+	// repeated hallucinated-path `ls` retry MUST emit `bash:enoent` (4 calls across 2 sessions & 2 days)!
+	found_ls_enoent := false
+	for p in p_replay {
+		testing.expectf(t, p.group_key != "read:enoent" && !strings.contains(p.group_key, "check-ignore") && !strings.contains(p.group_key, "bash:test"),
+			"Spec §5.1 #8: zero-cost probe must NEVER emit friction problem (got %q)", p.group_key)
+		if p.group_key == "bash:enoent" {
+			found_ls_enoent = true
+			testing.expect_value(t, p.count, 4)
+			testing.expect_value(t, p.sessions, 2)
+		}
+	}
+	testing.expect(t, found_ls_enoent, "Spec §5.1 #8: repeated hallucinated-path ls retry MUST emit bash:enoent")
+
+	// ---- Part 2: Spec §5.2 Offline Anonymized 143-Cluster Labeled Backlog Benchmark ----
+	// Builds an isolated SQLite DB containing 143 labeled historical problem-equivalent clusters
+	// (127 labeled noise + 16 labeled real_actionable) PLUS 4 real core_stamped papercuts and
+	// 1 real auth outage, runs the deterministic v3 pipeline, and verifies:
+	//   - Precision >= 85% (TP / (TP + FP) >= 0.85)
+	//   - 100% recall on all 4 real papercuts
+	//   - 100% recall on the auth outage (problem detector + harness health circuit breaker)
+	bench_db_path := fmt.tprintf("%s/bench-143.db", env.data_dir)
+	bdb, berr := memory_open_db(bench_db_path, from_worker = true)
+	if !testing.expectf(t, berr == "" && bdb != nil, "open bench db: %s", berr) do return
+	defer sq.close(bdb)
+
+	bnow_s: i64 = 1_760_025_600 // 2025-10-09T16:00:00Z
+	bd1 := (bnow_s - 1 * 86400) * 1000
+	bd2 := (bnow_s - 3 * 86400) * 1000
+	bd3 := (bnow_s - 5 * 86400) * 1000
+	bpd1 := (bnow_s - 18 * 86400) * 1000
+
+	// Helper to insert a source row into bench DB.
+	b_add_src :: proc(db: ^sq.DB, path, harness, acct, proj, parent_path: string, ts_s: i64) -> i64 {
+		sid_num := memory_source_id_for_path(path)
+		sess_id := memory_session_id(path, context.temp_allocator)
+		psid := parent_path != "" ? memory_session_id(parent_path, context.temp_allocator) : ""
+		is_sub := parent_path != "" ? i64(1) : i64(0)
+		st, _ := sq.prepare_any(db, `
+			INSERT OR REPLACE INTO sources(
+				path, source_id, kind, harness, account_id, account_label,
+				project_path, canonical_project, project_root,
+				session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver,
+				title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary,
+				mtime_ns, size, inode, updated_at
+			) VALUES (?1, ?2, 'transcript', ?3, ?4, '', ?5, ?5, ?5, ?6, ?7, '', ?8, ?9, 'bench', 6, 1, 0, '', ?10, 100, 1, ?10)
+		`)
+		if st != nil {
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, path)
+			sq.bind_int64(st, 2, sid_num)
+			sq.bind_text(st, 3, harness)
+			sq.bind_text(st, 4, acct)
+			sq.bind_text(st, 5, proj)
+			sq.bind_text(st, 6, sess_id)
+			sq.bind_text(st, 7, psid)
+			sq.bind_int64(st, 8, is_sub)
+			sq.bind_int64(st, 9, TOOL_CALLS_SCHEMA_VER)
+			sq.bind_int64(st, 10, ts_s * 1_000_000_000)
+			_ = sq.step(st)
+		}
+		return sid_num
+	}
+	b_intern :: proc(db: ^sq.DB, val: string) -> i64 {
+		if val == "" do return 0
+		if st, _ := sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)"); st != nil {
+			sq.bind_text(st, 1, val)
+			_ = sq.step(st)
+			sq.finalize(st)
+		}
+		if st, _ := sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1"); st != nil {
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, val)
+			if sq.step(st) == sq.ROW do return sq.column_int64(st, 0)
+		}
+		return 0
+	}
+	b_add_call :: proc(db: ^sq.DB, src_id, ts_ms: i64, tool, op, sig: string, is_err, is_benign: bool, dur_ms: i64, dur_rel: bool, call_hash: i64 = 0, is_br: bool = false) {
+		tid := b_intern(db, tool)
+		oid := b_intern(db, op)
+		eid := b_intern(db, sig)
+		if st, _ := sq.prepare_any(db, `
+			INSERT INTO tool_calls(
+				source_id, ts_ms, call_id_hash, is_bridge_id, model_id,
+				tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id,
+				duration_ms, dur_reliable, retry_pos, turn_idx, is_polling
+			) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, 0, 1, 0)
+		`); st != nil {
+			defer sq.finalize(st)
+			sq.bind_int64(st, 1, src_id)
+			sq.bind_int64(st, 2, ts_ms)
+			sq.bind_int64(st, 3, call_hash)
+			sq.bind_int64(st, 4, is_br ? 1 : 0)
+			sq.bind_int64(st, 5, tid)
+			sq.bind_int64(st, 6, oid)
+			sq.bind_int64(st, 7, is_err ? 1 : 0)
+			sq.bind_int64(st, 8, is_benign ? 1 : 0)
+			sq.bind_int64(st, 9, eid)
+			sq.bind_int64(st, 10, dur_ms)
+			sq.bind_int64(st, 11, dur_rel ? 1 : 0)
+			_ = sq.step(st)
+		}
+	}
+	b_add_stats :: proc(db: ^sq.DB, path, harness, acct, proj, parent_path, role: string, ts_s: i64, ended_err: bool, end_sig: string) {
+		sid := memory_session_id(path, context.temp_allocator)
+		psid := parent_path != "" ? memory_session_id(parent_path, context.temp_allocator) : ""
+		is_sub := parent_path != "" ? i64(1) : i64(0)
+		if st, _ := sq.prepare_any(db, `
+			INSERT OR REPLACE INTO session_stats(
+				source_path, session_id, parent_session_id, is_subagent, agent_role,
+				harness, account_id, project_root, model, title, date_ts,
+				turn_count, tool_calls, ended_in_error, end_error_sig
+			) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'test-model', 'bench', ?9, 6, 6, ?10, ?11)
+		`); st != nil {
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, path)
+			sq.bind_text(st, 2, sid)
+			sq.bind_text(st, 3, psid)
+			sq.bind_int64(st, 4, is_sub)
+			sq.bind_text(st, 5, role)
+			sq.bind_text(st, 6, harness)
+			sq.bind_text(st, 7, acct)
+			sq.bind_text(st, 8, proj)
+			sq.bind_int64(st, 9, ts_s)
+			sq.bind_int64(st, 10, ended_err ? 1 : 0)
+			sq.bind_text(st, 11, end_sig)
+			_ = sq.step(st)
+		}
+	}
+
+	_ = sq.begin_immediate(bdb)
+	bp1 := fmt.tprintf("%s/b_pi1.jsonl", env.data_dir)
+	bp2 := fmt.tprintf("%s/b_pi2.jsonl", env.data_dir)
+	bp3 := fmt.tprintf("%s/b_pi3.jsonl", env.data_dir)
+	bs1 := b_add_src(bdb, bp1, "pi", "", env.repo_main, "", bnow_s - 2 * 3600)
+	bs2 := b_add_src(bdb, bp2, "pi", "", env.repo_main, "", bnow_s - 2 * 86400)
+	bs3 := b_add_src(bdb, bp3, "pi", "", env.repo_main, "", bnow_s - 4 * 86400)
+
+	// Ground truth label map: problem_id -> true (real_actionable) | false (noise).
+	expected_real := make(map[string]bool, 32, context.temp_allocator)
+	total_clusters := 0
+
+	// [Noise 1..45]: 45 zero-cost probe clusters run through REAL Tool_Call_Tracker + tool_tracker_finalize.
+	b_parse_arg :: proc(raw: string) -> json.Value {
+		v, err := json.parse_string(raw, .JSON, false, context.temp_allocator)
+		if err != nil do return nil
+		return v
+	}
+	for i in 0 ..< 45 {
+		total_clusters += 1
+		for k in 0 ..< 4 {
+			tr: Tool_Call_Tracker
+			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+			cmd := fmt.tprintf("test -f probe_target_%d.tmp", i)
+			tool_tracker_record_call(&tr, "c1", "bash", b_parse_arg(fmt.tprintf(`{{"command":%q}}`, cmd)), bd1 + i64(k) * 1000, 1, 1, "m")
+			tool_tracker_record_result(&tr, "c1", "bash", true, fmt.tprintf("probe_%d missing\nCommand exited with code 1", i), bd1 + i64(k) * 1000 + 50, 1, "m")
+			tool_tracker_record_call(&tr, "c2", "write", b_parse_arg(`{"path":"out.txt","content":"ok"}`), bd1 + i64(k) * 1000 + 100, 1, 1, "m")
+			tool_tracker_record_result(&tr, "c2", "write", false, "ok", bd1 + i64(k) * 1000 + 150, 1, "m")
+			tool_tracker_finalize(&tr)
+			sid := k < 2 ? bs1 : bs2
+			ts := (k < 2 ? bd1 : bd2) + i64(i * 10 + k)
+			for r in tr.rows {
+				b_add_call(bdb, sid, ts, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+			}
+		}
+	}
+
+	// [Noise 46..70]: 25 steady slow-build clusters (45s-70s steady across prior & current 14d windows).
+	for i in 0 ..< 25 {
+		total_clusters += 1
+		op := fmt.tprintf("bash:steady_job_%d", i)
+		dur := i64(45_000 + (i % 5) * 5_000)
+		for k in 0 ..< 6 {
+			b_add_call(bdb, bs1, bpd1 + i64(k) * 1000, "bash", op, "", false, false, dur, true)
+		}
+		for k in 0 ..< 4 {
+			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "bash", op, "", false, false, dur, true)
+		}
+	}
+
+	// [Noise 71..92]: 22 grep/code-comment line err_sig clusters (normalized via tool_calls_normalize_error,
+	// single-turn probes followed by different successful tool -> zero junk code-line problems).
+	for i in 0 ..< 22 {
+		total_clusters += 1
+		for k in 0 ..< 4 {
+			tr: Tool_Call_Tracker
+			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+			tool_tracker_record_call(&tr, "g1", "bash", b_parse_arg(fmt.tprintf(`{{"command":"rg needle_%d src/"}}`, i)), bd1, 1, 1, "m")
+			tool_tracker_record_result(&tr, "g1", "bash", true, fmt.tprintf("src/mod_%d.odin:42: // error: comment_noise_%d — prose\nCommand exited with code 1", i, i), bd1 + 50, 1, "m")
+			tool_tracker_record_call(&tr, "g2", "glob", b_parse_arg(`{"pattern":"*.odin"}`), bd1 + 100, 1, 1, "m")
+			tool_tracker_record_result(&tr, "g2", "glob", false, "src/a.odin", bd1 + 150, 1, "m")
+			tool_tracker_finalize(&tr)
+			for r in tr.rows {
+				b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+			}
+		}
+	}
+
+	// [Noise 93..112]: 20 external website web:* error clusters (403/404/js_rendered/pdf_too_large).
+	web_msgs := [4]string{
+		"HTTP 403 Forbidden (Cloudflare)",
+		"HTTP 404 Not Found",
+		"Please enable JavaScript to continue",
+		"PDF too large: exceeds 20MB limit",
+	}
+	for i in 0 ..< 20 {
+		total_clusters += 1
+		sig := tool_calls_normalize_error("fetch_content", "fetch_content", web_msgs[i % 4])
+		testing.expect(t, tool_calls_is_external_web_sig(sig), "bench web error normalized to web:*")
+		for k in 0 ..< 4 {
+			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(i * 10 + k) * 1000, "fetch_content", "fetch_content", sig, true, false, 300, true)
+		}
+	}
+
+	// [Noise 113..127]: 15 single-root-session mirror-twin + subagent clusters (Pi + Claude bridge twin + subagent
+	// collapse to 1 root session -> rejected by sessions >= 2!).
+	for i in 0 ..< 15 {
+		total_clusters += 1
+		p_root := fmt.tprintf("%s/b_single_root_%d.jsonl", env.data_dir, i)
+		p_twin := fmt.tprintf("%s/b_single_twin_%d.jsonl", env.data_dir, i)
+		p_sub := fmt.tprintf("%s/b_single_sub_%d.jsonl", env.data_dir, i)
+		s_root := b_add_src(bdb, p_root, "pi", "", env.repo_main, "", bnow_s)
+		s_twin := b_add_src(bdb, p_twin, "claude", "", env.repo_main, "", bnow_s)
+		s_sub := b_add_src(bdb, p_sub, "pi", "", env.repo_main, p_root, bnow_s)
+		sig := fmt.tprintf("bash:single_root_noise_%d:exit_1", i)
+		h := i64(880000 + i * 10)
+		b_add_call(bdb, s_root, bd1, "bash", "bash:single_cmd", sig, true, false, 100, true, h, true)
+		b_add_call(bdb, s_twin, bd1, "bash", "bash:single_cmd", sig, true, false, 100, true, h, true)
+		b_add_call(bdb, s_sub, bd2, "bash", "bash:single_cmd", sig, true, false, 100, true)
+		b_add_call(bdb, s_root, bd2 + 1000, "bash", "bash:single_cmd", sig, true, false, 100, true)
+	}
+
+	// [Real Actionable 128..132]: 5 Tier-1 harness/MCP breakages.
+	for i in 0 ..< 5 {
+		total_clusters += 1
+		sig := fmt.tprintf("tool_use_error:no_such_tool:broken_mcp_%d", i)
+		expected_real[atlas_problem_id("recurring_failure", sig, context.temp_allocator)] = true
+		for k in 0 ..< 4 {
+			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "mcp", "mcp", sig, true, false, 100, true)
+		}
+	}
+
+	// [Real Actionable 133..137]: 5 real recurring friction errors across 2 root sessions & 2 days.
+	for i in 0 ..< 5 {
+		total_clusters += 1
+		sig := fmt.tprintf("bash:real_build_err_%d:exit_2", i)
+		expected_real[atlas_problem_id("recurring_failure", sig, context.temp_allocator)] = true
+		for k in 0 ..< 4 {
+			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "bash", fmt.tprintf("bash:real_build_err_%d", i), sig, true, false, 500, true)
+		}
+	}
+
+	// [Real Actionable 138..140]: 3 real slow_step regressions (14s -> 34s, >= 5 baseline runs).
+	for i in 0 ..< 3 {
+		total_clusters += 1
+		op := fmt.tprintf("bash:regressed_suite_%d", i)
+		expected_real[atlas_problem_id("slow_step", op, context.temp_allocator)] = true
+		for k in 0 ..< 5 {
+			b_add_call(bdb, bs1, bpd1 + i64(k) * 1000, "bash", op, "", false, false, 14_000, true)
+		}
+		for k in 0 ..< 4 {
+			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "bash", op, "", false, false, 34_000, true)
+		}
+	}
+
+	// [Real Actionable 141..142]: 2 real swarm health problems (subagent_failure_spike + rate_limit_hotspot).
+	total_clusters += 1
+	id_bench_subfail := atlas_problem_id("subagent_failure_spike", "bench-worker", context.temp_allocator)
+	expected_real[id_bench_subfail] = true
+	for k in 0 ..< 6 {
+		sp := fmt.tprintf("%s/b_sub_%d.jsonl", env.data_dir, k)
+		ts := (k % 2 == 0 ? bnow_s - 1 * 86400 : bnow_s - 3 * 86400) - i64(k) * 60
+		_ = b_add_src(bdb, sp, "pi", "", env.repo_main, k % 2 == 0 ? bp1 : bp2, ts)
+		b_add_stats(bdb, sp, "pi", "", env.repo_main, k % 2 == 0 ? bp1 : bp2, "bench-worker", ts, k < 3, k < 3 ? "session:error" : "")
+	}
+
+	total_clusters += 1
+	rl_ts1 := bnow_s - 1 * 86400 - 2 * 3600 // 14:00 UTC
+	rl_ts2 := bnow_s - 3 * 86400 - 2 * 3600 // 14:00 UTC
+	id_bench_ratelim := atlas_problem_id("rate_limit_hotspot", "claude-work@14:00", context.temp_allocator)
+	expected_real[id_bench_ratelim] = true
+	for k in 0 ..< 3 {
+		sp := fmt.tprintf("%s/b_rl_%d.jsonl", env.data_dir, k)
+		ts := k < 2 ? rl_ts1 + i64(k) * 120 : rl_ts2
+		_ = b_add_src(bdb, sp, "claude", "/tmp/claude-work", env.repo_main, "", ts)
+		b_add_stats(bdb, sp, "claude", "/tmp/claude-work", env.repo_main, "", "", ts, true, "session:rate_limit")
+	}
+
+	// [Real Actionable 143]: Real auth outage (`session:auth` across 3 sessions & 2 days -> session_error_end)
+	// + structured NDJSON runner auth outage -> Harness Health `auth_paused_model`.
+	total_clusters += 1
+	expected_real[atlas_problem_id("session_error_end", "session:auth", context.temp_allocator)] = true
+	expected_real[atlas_problem_id("session_error_end", "session:rate_limit", context.temp_allocator)] = true
+	expected_real[atlas_problem_id("session_error_end", "session:error", context.temp_allocator)] = true
+	b_add_stats(bdb, bp1, "pi", "", env.repo_main, "", "", bnow_s - 2 * 3600, true, "session:auth")
+	b_add_stats(bdb, bp2, "pi", "", env.repo_main, "", "", bnow_s - 2 * 86400, true, "session:auth")
+	b_add_stats(bdb, bp3, "pi", "", env.repo_main, "", "", bnow_s - 4 * 86400, true, "session:auth")
+	_ = sq.commit(bdb)
+
+	testing.expect_value(t, total_clusters, 143)
+
+	// Run deterministic v3 detectors across the entire 143-cluster backlog!
+	detected, _, derr := atlas_problems_detect(bdb, sc_all, 14, "", bnow_s, context.temp_allocator)
+	if !testing.expectf(t, derr == "", "bench 143 detect: %s", derr) do return
+
+	tp, fp := 0, 0
+	found_auth_problem := false
+	found_subfail := false
+	found_ratelim := false
+	for p in detected {
+		if expected_real[p.id] {
+			tp += 1
+			if p.detector == "session_error_end" && p.group_key == "session:auth" {
+				found_auth_problem = true
+			}
+			if p.id == id_bench_subfail do found_subfail = true
+			if p.id == id_bench_ratelim do found_ratelim = true
+		} else {
+			fp += 1
+		}
+	}
+	precision := (tp + fp) > 0 ? f64(tp) / f64(tp + fp) : 0.0
+	testing.expectf(t, tp >= 16, "Spec §5.2: expected >= 16 TP across real clusters, got tp=%d fp=%d", tp, fp)
+	testing.expectf(t, precision >= 0.85, "Spec §5.2: labeled backlog precision must be >= 85%% (got %.1f%%, tp=%d fp=%d)", precision * 100.0, tp, fp)
+	testing.expect(t, found_auth_problem, "Spec §5.2: auth outage MUST be recalled by session_error_end")
+	testing.expect(t, found_subfail && found_ratelim, "Spec §5.2: swarm health signals MUST be recalled")
+
+	// Auth outage also trips Harness Health circuit breaker on 1st structured NDJSON auth error!
+	atlas_health_record_outcome("claude-bridge-work/claude-opus-5-5", "error", `{"type":"error","error":{"type":"authentication_error","message":"401 OAuth token expired"}}`, "")
+	hh := atlas_health_snapshot(context.temp_allocator)
+	testing.expect_value(t, hh.auth_paused_model, "claude-bridge-work/claude-opus-5-5")
+
+	// 4 real core_stamped papercuts -> 100% (4/4) recall in atlas-cases.json!
+	append(&state.projects, Project{id = 901, cwd = env.repo_main, label = "deckhand", group = .Projects})
+	pc_sess := Open_Session{id = 91, project_id = 901, cwd = env.repo_main, pi_session_id = "sess_bench_pc_1"}
+	append(&pc_sess.tabs, Tab{id = 9001, kind = Pi_Tab{}})
+	append(&state.open_sessions, pc_sess)
+	pc_agent := Caller{kind = .Panel, tab_id = 9001}
+	papercut_names := [4]string{"pi-subagents-agents", "atlas-drawer-scroll", "worktree-cwd-sync", "mcp-selector-cache"}
+	for name in papercut_names {
+		rp, _ := papercut_report_apply(Papercut_Report{
+			target_kind   = "deckhand",
+			target_name   = name,
+			what_tried    = fmt.tprintf("exercised %s workflow", name),
+			expected      = "clean completion",
+			actual        = fmt.tprintf("%s failed deterministically", name),
+			suggested_fix = fmt.tprintf("fix %s", name),
+		}, pc_agent)
+		testing.expectf(t, rp.ok, "stamp papercut %s: %s", name, rp.error)
+	}
+	_, _, ierr := atlas_cases_ingest_papercuts(bnow_s, bdb)
+	testing.expect_value(t, ierr, "")
+
+	recalled_papercuts := 0
+	for name in papercut_names {
+		cid := atlas_case_make_id("pc", {"deckhand", name}, context.temp_allocator)
+		c, ok_c, _ := atlas_cases_get(cid, context.temp_allocator)
+		if ok_c && c.core_stamped && !c.unverified_source && c.origin_project_id == 901 {
+			recalled_papercuts += 1
+		}
+	}
+	testing.expectf(t, recalled_papercuts == 4, "Spec §5.2: MUST achieve 100%% (4/4) recall on all 4 real core_stamped papercuts (got %d/4)", recalled_papercuts)
+}
+

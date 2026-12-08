@@ -2704,7 +2704,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   with `agent_role` attribution alongside parent sessions, routing telemetry surfaces per-role
   `(agent_role, model, provider)` performance and cost alongside parent project routing, and
   `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
-  `slow_step`, `session_error_end`, plus subagent `retry_loop` and `high_compaction`) over
+  regression-based `slow_step`, `session_error_end`, subagent `retry_loop`, `high_compaction`,
+  `subagent_failure_spike`, `rate_limit_hotspot`, and `cross_harness_failure`) over
   `tool_calls` and `session_stats` asynchronously on a
   bounded worker thread—answering `pending` and then a private `finished` event (two lines when
   called via `deckhand --ctl`, cancellable via `cancel`, disconnect, or tab close; default scope:

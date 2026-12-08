@@ -196,7 +196,10 @@ Atlas_Hit_Kind :: enum u8 {
 	Subprof_Custom_Adopt_Archive,
 	Subprof_Custom_Adopt_Confirm,
 	Subprof_Custom_Adopt_Cancel,
-	Subprof_Adopt_All,
+	Subprof_Adopt_All_Start,
+	Subprof_Adopt_All_Toggle_Archive,
+	Subprof_Adopt_All_Confirm,
+	Subprof_Adopt_All_Cancel,
 	Adoption_Restore_Keep,
 	Adoption_Restore_Remove,
 	Adoption_Restore_Confirm,
@@ -1081,13 +1084,16 @@ Atlas_Page_State :: struct {
 	subprof_new_open:           bool,
 	subprof_new_tpl_idx:        int,
 	subprof_new_scope_project:  bool,
+	subprof_new_err:            string, // heap; inline validation error in + New Subagent drawer
 	subprof_new_slug_field:     Text_Field,
-	subprof_clone_idx:          int, // -1 when closed
+	subprof_clone_key:          string, // heap; atlas_subprof_key of profile being cloned (empty when closed)
 	subprof_clone_slug_field:   Text_Field,
-	subprof_meta_idx:           int, // -1 when Skills/MCP editor closed
+	subprof_meta_key:           string, // heap; atlas_subprof_key of profile in Skills/MCP editor (empty when closed)
 	subprof_meta_field:         Text_Field,
-	subprof_adopt_idx:          int, // -1 when native adopt drawer closed
+	subprof_adopt_source:       string, // heap; source_path of native agent in Adopt drawer (empty when closed)
 	subprof_adopt_archive:      bool,
+	subprof_adopt_all_open:     bool,
+	subprof_adopt_all_archive:  bool,
 	// Adoption history cache (Adoption_List)
 	adopt_arena:          virtual.Arena,
 	adopt_arena_init:     bool,
@@ -1115,9 +1121,6 @@ atlas_page: Atlas_Page_State = {
 	tab                 = .Chat,
 	inbox_expanded      = -1,
 	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
-	subprof_clone_idx   = -1,
-	subprof_meta_idx    = -1,
-	subprof_adopt_idx   = -1,
 }
 
 atlas_tab_to_view :: proc(tab: Atlas_Tab) -> (core.Atlas_View, bool) {
@@ -1668,6 +1671,76 @@ atlas_subprof_reset_confirm_set :: proc(role: string) {
 	if role_t != "" {
 		atlas_page.subprof_reset_confirm_role = strings.clone(role_t, runtime.heap_allocator())
 	}
+}
+
+atlas_subprof_new_err_clear :: proc() {
+	delete(atlas_page.subprof_new_err, runtime.heap_allocator())
+	atlas_page.subprof_new_err = ""
+}
+
+atlas_subprof_new_err_set :: proc(msg: string) {
+	msg_t := strings.clone(msg, context.temp_allocator)
+	atlas_subprof_new_err_clear()
+	if msg_t != "" {
+		atlas_page.subprof_new_err = strings.clone(msg_t, runtime.heap_allocator())
+	}
+}
+
+atlas_subprof_clone_clear :: proc() {
+	delete(atlas_page.subprof_clone_key, runtime.heap_allocator())
+	atlas_page.subprof_clone_key = ""
+}
+
+atlas_subprof_clone_set :: proc(key: string) {
+	key_t := strings.clone(key, context.temp_allocator)
+	atlas_subprof_clone_clear()
+	if key_t != "" {
+		atlas_page.subprof_clone_key = strings.clone(key_t, runtime.heap_allocator())
+	}
+}
+
+atlas_subprof_meta_clear :: proc() {
+	delete(atlas_page.subprof_meta_key, runtime.heap_allocator())
+	atlas_page.subprof_meta_key = ""
+}
+
+atlas_subprof_meta_set :: proc(key: string) {
+	key_t := strings.clone(key, context.temp_allocator)
+	atlas_subprof_meta_clear()
+	if key_t != "" {
+		atlas_page.subprof_meta_key = strings.clone(key_t, runtime.heap_allocator())
+	}
+}
+
+atlas_subprof_adopt_clear :: proc() {
+	delete(atlas_page.subprof_adopt_source, runtime.heap_allocator())
+	atlas_page.subprof_adopt_source = ""
+}
+
+atlas_subprof_adopt_set :: proc(source_path: string) {
+	src_t := strings.clone(source_path, context.temp_allocator)
+	atlas_subprof_adopt_clear()
+	if src_t != "" {
+		atlas_page.subprof_adopt_source = strings.clone(src_t, runtime.heap_allocator())
+	}
+}
+
+@(private = "file")
+atlas_subprof_find_by_key :: proc(key: string) -> int {
+	if key == "" do return -1
+	for p, i in atlas_page.subagent_profiles.profiles {
+		if atlas_subprof_key(p, context.temp_allocator) == key do return i
+	}
+	return -1
+}
+
+@(private = "file")
+atlas_subprof_find_custom_by_path :: proc(src_path: string) -> int {
+	if src_path == "" do return -1
+	for cf, i in atlas_page.subagent_profiles.custom_files {
+		if cf.path == src_path do return i
+	}
+	return -1
 }
 
 atlas_skills_adopt_all_clear :: proc() {
@@ -5442,9 +5515,11 @@ atlas_subprof_patch_apply :: proc(r: core.Result, key: string) {
 
 atlas_subprof_new_submit :: proc() {
 	if atlas_op_in_flight(.Subprof_Create) do return
+	atlas_subprof_new_err_clear()
 	slug := strings.to_lower(strings.trim_space(tf_text(&atlas_page.subprof_new_slug_field)), context.temp_allocator)
 	if slug == "" {
-		toast_show("Enter a subagent slug (e.g. security-auditor)", err = true)
+		atlas_subprof_new_err_set("Enter a subagent slug (e.g. security-auditor).")
+		app.redraw = true
 		return
 	}
 	tpl_id := "blank"
@@ -5455,10 +5530,13 @@ atlas_subprof_new_submit :: proc() {
 	proj_cwd := ""
 	if atlas_page.subprof_new_scope_project {
 		focused := atlas_focused_project_root(context.temp_allocator)
-		if focused != "" {
-			scope_s = "project"
-			proj_cwd = focused
+		if focused == "" {
+			atlas_subprof_new_err_set("No focused local project — focus a project tab or choose Global scope.")
+			app.redraw = true
+			return
 		}
+		scope_s = "project"
+		proj_cwd = focused
 	}
 	_ = atlas_op_start(.Subprof_Create, core.Subagent_Profile_Create{
 		slug        = slug,
@@ -5471,13 +5549,18 @@ atlas_subprof_new_submit :: proc() {
 @(private = "file")
 atlas_subprof_create_apply :: proc(r: core.Result, slug: string) {
 	if !r.ok {
-		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not create %s", slug), err = true)
+		msg := r.error != "" ? r.error : fmt.tprintf("Could not create %s", slug)
+		atlas_subprof_new_err_set(msg)
+		toast_show(msg, err = true)
 		return
 	}
 	if r.pending {
-		toast_show("Could not create subagent profile — background core reply did not finish", err = true)
+		msg := "Could not create subagent profile — background core reply did not finish"
+		atlas_subprof_new_err_set(msg)
+		toast_show(msg, err = true)
 		return
 	}
+	atlas_subprof_new_err_clear()
 	atlas_page.subprof_new_open = false
 	tf_set(&atlas_page.subprof_new_slug_field, "")
 	if state.focus_widget == "atlas_subprof_slug" do ui_do(core.Set_Focus{""})
@@ -5487,8 +5570,12 @@ atlas_subprof_create_apply :: proc(r: core.Result, slug: string) {
 }
 
 atlas_subprof_clone_submit :: proc() {
-	idx := atlas_page.subprof_clone_idx
-	if idx < 0 || idx >= len(atlas_page.subagent_profiles.profiles) do return
+	idx := atlas_subprof_find_by_key(atlas_page.subprof_clone_key)
+	if idx < 0 {
+		atlas_subprof_clone_clear()
+		if state.focus_widget == "atlas_subprof_clone_slug" do ui_do(core.Set_Focus{""})
+		return
+	}
 	if atlas_op_in_flight(.Subprof_Clone) do return
 	p := atlas_page.subagent_profiles.profiles[idx]
 	target := strings.to_lower(strings.trim_space(tf_text(&atlas_page.subprof_clone_slug_field)), context.temp_allocator)
@@ -5516,7 +5603,7 @@ atlas_subprof_clone_apply :: proc(r: core.Result, target: string) {
 		toast_show("Could not clone subagent profile — background core reply did not finish", err = true)
 		return
 	}
-	atlas_page.subprof_clone_idx = -1
+	atlas_subprof_clone_clear()
 	tf_set(&atlas_page.subprof_clone_slug_field, "")
 	if state.focus_widget == "atlas_subprof_clone_slug" do ui_do(core.Set_Focus{""})
 	toast_show(fmt.tprintf("Cloned subagent to %s.md", target))
@@ -5540,8 +5627,12 @@ atlas_subprof_delete_apply :: proc(r: core.Result, key: string) {
 }
 
 atlas_subprof_meta_save :: proc() {
-	idx := atlas_page.subprof_meta_idx
-	if idx < 0 || idx >= len(atlas_page.subagent_profiles.profiles) do return
+	idx := atlas_subprof_find_by_key(atlas_page.subprof_meta_key)
+	if idx < 0 {
+		atlas_subprof_meta_clear()
+		if state.focus_widget == "atlas_subprof_meta_input" do ui_do(core.Set_Focus{""})
+		return
+	}
 	p := atlas_page.subagent_profiles.profiles[idx]
 	pk := atlas_subprof_key(p, context.temp_allocator)
 	if atlas_op_in_flight(.Subprof_Patch, pk) do return
@@ -5554,7 +5645,7 @@ atlas_subprof_meta_save :: proc() {
 			if t != "" do append(&mcps, t)
 		}
 	}
-	atlas_page.subprof_meta_idx = -1
+	atlas_subprof_meta_clear()
 	if state.focus_widget == "atlas_subprof_meta_input" do ui_do(core.Set_Focus{""})
 	atlas_op_set_mutating(.Subprof_Patch, pk, 0, "", true)
 	_ = atlas_op_start(.Subprof_Patch, core.Subagent_Profile_Set{
@@ -5568,7 +5659,9 @@ atlas_subprof_meta_save :: proc() {
 @(private = "file")
 atlas_subprof_adopt_apply :: proc(r: core.Result, src_path: string) {
 	atlas_op_set_mutating(.Subprof_Adopt, src_path, 0, "", false)
-	atlas_page.subprof_adopt_idx = -1
+	if atlas_page.subprof_adopt_source == src_path {
+		atlas_subprof_adopt_clear()
+	}
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not adopt native subagent", err = true)
 	} else if r.pending {
@@ -5584,12 +5677,13 @@ atlas_subprof_adopt_apply :: proc(r: core.Result, src_path: string) {
 
 @(private = "file")
 atlas_subprof_adopt_all_apply :: proc(r: core.Result) {
+	atlas_page.subprof_adopt_all_open = false
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not adopt native subagents", err = true)
 	} else if r.pending {
 		toast_show("Could not adopt native subagents — background core reply did not finish", err = true)
 	} else {
-		toast_show("Adopted native subagents into Deckhand")
+		toast_show("Adopted global native subagents into Deckhand")
 	}
 	atlas_load_mark_mutated(&atlas_page.subprof_load)
 	atlas_subprof_refresh()
@@ -8492,6 +8586,10 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q, focused_proj: string) {
 					atlas_pill_btn(clay.ID("atlas_subprof_new_cancel"), "Cancel", {what = .Subprof_New_Cancel})
 					atlas_pill_btn(clay.ID("atlas_subprof_new_ok"), creating ? "Creating…" : "Create", {what = .Subprof_New_Confirm}, active = !creating)
 				}
+				if atlas_page.subprof_new_err != "" {
+					err_w, _ := wrap_clip(atlas_page.subprof_new_err, max(f32(80), card_w - px(2 * SP_2)), 2, FONT_UI_SMALL)
+					clay.TextDynamic(err_w, {textColor = cc(th.error), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+				}
 			}
 		}
 
@@ -8503,8 +8601,8 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q, focused_proj: string) {
 			pk := atlas_subprof_key(p, context.temp_allocator)
 			prev_open := atlas_page.subprof_preview_open && atlas_page.subprof_preview_idx == si
 			reset_confirm_here := atlas_page.subprof_reset_confirm_role != "" && (atlas_page.subprof_reset_confirm_role == pk || atlas_page.subprof_reset_confirm_role == p.role)
-			clone_open_here := atlas_page.subprof_clone_idx == si
-			meta_open_here := atlas_page.subprof_meta_idx == si
+			clone_open_here := atlas_page.subprof_clone_key != "" && atlas_page.subprof_clone_key == pk
+			meta_open_here := atlas_page.subprof_meta_key != "" && atlas_page.subprof_meta_key == pk
 			has_shadow := len(p.shadowed_by) > 0
 
 			if clay.UI(clay.ID("atlas_subprof_item", u32(si)))({
@@ -8710,7 +8808,19 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q, focused_proj: string) {
 
 		// Discovered Native Agents across all 5 harnesses (global + registered projects)
 		visible_native := 0
+		global_adoptable := 0
+		global_skipped := 0
+		project_native := 0
 		for cf in sp.custom_files {
+			if cf.scope_kind == "global" {
+				if !cf.already_in_deckhand {
+					global_adoptable += 1
+				} else {
+					global_skipped += 1
+				}
+			} else if cf.scope_kind == "project" {
+				project_native += 1
+			}
 			if !cf.matches_tab_scope do continue
 			if !atlas_search_matches(q, cf.harness, cf.name, cf.path, cf.account, cf.project_path) do continue
 			visible_native += 1
@@ -8721,13 +8831,46 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q, focused_proj: string) {
 					clay.Text("Discovered Native Agents", txt(th.text_secondary, WEIGHT_BOLD))
 					atlas_badge(fmt.tprintf("%d", visible_native), th.text_muted)
 					spacer()
-					adopting_all := atlas_op_in_flight(.Subprof_Adopt_All)
-					atlas_pill_btn(clay.ID("atlas_subprof_adopt_all"), adopting_all ? "Adopting…" : "Adopt All", {what = .Subprof_Adopt_All}, active = !adopting_all)
+					if global_adoptable > 0 {
+						adopting_all := atlas_op_in_flight(.Subprof_Adopt_All)
+						atlas_pill_btn(clay.ID("atlas_subprof_adopt_all"), adopting_all ? "Adopting…" : "Adopt All…", {what = .Subprof_Adopt_All_Start}, active = atlas_page.subprof_adopt_all_open && !adopting_all)
+					}
+				}
+				if atlas_page.subprof_adopt_all_open {
+					if clay.UI(clay.ID("atlas_subprof_adopt_all_card"))({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
+						backgroundColor = cc(with_alpha(th.accent, 0.08)),
+						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+						border = {color = cc(with_alpha(th.accent, 0.65)), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+					}) {
+						a_title := global_adoptable == 1 ? "Adopt 1 Global Native Agent into Deckhand" : fmt.tprintf("Adopt %d Global Native Agents into Deckhand", global_adoptable)
+						clay.TextDynamic(a_title, txt(th.text, WEIGHT_BOLD))
+						note_s := "Read-only sources are copied safely without archiving. Archived copies are reversible in History."
+						if project_native > 0 && global_skipped > 0 {
+							note_s = fmt.tprintf("%d global already in Deckhand (skipped) · %d project-scoped left untouched (adopt individually into each project). Read-only sources are copied without archiving.", global_skipped, project_native)
+						} else if project_native > 0 {
+							note_s = fmt.tprintf("%d project-scoped native agent(s) left untouched — adopt those individually into their own project. Read-only sources are copied without archiving.", project_native)
+						} else if global_skipped > 0 {
+							note_s = fmt.tprintf("%d global native agent(s) already in Deckhand (skipped). Read-only sources are copied without archiving.", global_skipped)
+						}
+						note_w, _ := wrap_clip(note_s, max(f32(80), sub_card_w - px(2 * SP_2)), 3, FONT_UI_SMALL)
+						clay.TextDynamic(note_w, {textColor = cc(th.text_secondary), fontId = FONT_UI_SMALL, wrapMode = .Newlines})
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+							arch_lbl := atlas_page.subprof_adopt_all_archive ? "☑ Archive native copies" : "☐ Archive native copies"
+							atlas_pill_btn(clay.ID("atlas_subprof_adopt_all_arch"), arch_lbl, {what = .Subprof_Adopt_All_Toggle_Archive}, active = atlas_page.subprof_adopt_all_archive)
+							spacer()
+							adopting_all := atlas_op_in_flight(.Subprof_Adopt_All)
+							atlas_pill_btn(clay.ID("atlas_subprof_adopt_all_no"), "Cancel", {what = .Subprof_Adopt_All_Cancel})
+							if global_adoptable > 0 {
+								atlas_pill_btn(clay.ID("atlas_subprof_adopt_all_ok"), adopting_all ? "Adopting…" : "Confirm Adopt All", {what = .Subprof_Adopt_All_Confirm}, active = !adopting_all)
+							}
+						}
+					}
 				}
 				for cf, ci in sp.custom_files {
 					if !cf.matches_tab_scope do continue
 					if !atlas_search_matches(q, cf.harness, cf.name, cf.path, cf.account, cf.project_path) do continue
-					adopt_open_here := atlas_page.subprof_adopt_idx == ci
+					adopt_open_here := atlas_page.subprof_adopt_source != "" && atlas_page.subprof_adopt_source == cf.path
 					has_coll := len(cf.shadows) > 0
 					if clay.UI(clay.ID("atlas_subprof_native_item", u32(ci)))({
 						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
@@ -8765,19 +8908,23 @@ atlas_subagent_profiles_card :: proc(inner_w: f32, q, focused_proj: string) {
 						}
 						if adopt_open_here {
 							if clay.UI(clay.ID("atlas_subprof_adopt_drawer"))({
-								layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_1)), childGap = pu(SP_1), childAlignment = {y = .Center}},
+								layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_1)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
 								backgroundColor = cc(with_alpha(th.accent, 0.08)),
 								cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 							}) {
-								if cf.can_archive {
-									albl := atlas_page.subprof_adopt_archive ? "☑ Archive native copy" : "☐ Archive native copy"
-									atlas_pill_btn(clay.ID("atlas_subprof_adopt_arch"), albl, {what = .Subprof_Custom_Adopt_Archive}, active = atlas_page.subprof_adopt_archive)
-								} else {
-									clay.Text("Read-only source (copy-only)", txt(th.text_muted, FONT_UI_SMALL))
+								dest_hint := (cf.scope_kind == "project" && cf.project_path != "") ? fmt.tprintf("Target: %s/.deckhand/agents/", filepath.base(cf.project_path)) : "Target: global instructions/agents/"
+								clay.TextDynamic(clip(dest_hint, max(f32(80), sub_card_w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+								if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+									if cf.can_archive {
+										albl := atlas_page.subprof_adopt_archive ? "☑ Archive native copy" : "☐ Archive native copy"
+										atlas_pill_btn(clay.ID("atlas_subprof_adopt_arch"), albl, {what = .Subprof_Custom_Adopt_Archive}, active = atlas_page.subprof_adopt_archive)
+									} else {
+										clay.Text("Read-only source (copy-only)", txt(th.text_muted, FONT_UI_SMALL))
+									}
+									spacer()
+									atlas_pill_btn(clay.ID("atlas_subprof_adopt_no"), "Cancel", {what = .Subprof_Custom_Adopt_Cancel})
+									atlas_pill_btn(clay.ID("atlas_subprof_adopt_ok"), "Confirm Adopt", {what = .Subprof_Custom_Adopt_Confirm}, active = true)
 								}
-								spacer()
-								atlas_pill_btn(clay.ID("atlas_subprof_adopt_no"), "Cancel", {what = .Subprof_Custom_Adopt_Cancel})
-								atlas_pill_btn(clay.ID("atlas_subprof_adopt_ok"), "Confirm Adopt", {what = .Subprof_Custom_Adopt_Confirm}, active = true)
 							}
 						}
 					}
@@ -10128,16 +10275,18 @@ atlas_view_hit :: proc(v: core.Atlas_View) -> Hit {
 			if clay.PointerOver(clay.ID("atlas_subprof_prev", u32(si))) do return Hit_Atlas{what = .Subprof_Preview_Toggle, idx = si}
 			if clay.PointerOver(clay.ID("atlas_subprof_reset", u32(si))) do return Hit_Atlas{what = .Subprof_Reset, idx = si}
 		}
-		if atlas_page.subprof_meta_idx >= 0 {
-			max_sk := min(len(atlas_page.skills), 12)
-			for ski in 0 ..< max_sk {
-				if clay.PointerOver(clay.ID("atlas_subprof_mskill", u32(ski))) do return Hit_Atlas{what = .Subprof_Meta_Skill_Toggle, idx = atlas_page.subprof_meta_idx, uval = u64(ski)}
+		if atlas_page.subprof_meta_key != "" {
+			if midx := atlas_subprof_find_by_key(atlas_page.subprof_meta_key); midx >= 0 {
+				max_sk := min(len(atlas_page.skills), 12)
+				for ski in 0 ..< max_sk {
+					if clay.PointerOver(clay.ID("atlas_subprof_mskill", u32(ski))) do return Hit_Atlas{what = .Subprof_Meta_Skill_Toggle, idx = midx, uval = u64(ski)}
+				}
 			}
 			if clay.PointerOver(clay.ID("atlas_subprof_meta_box")) do return Hit_Atlas{what = .Subprof_Meta_Box}
 			if clay.PointerOver(clay.ID("atlas_subprof_meta_save")) do return Hit_Atlas{what = .Subprof_Meta_Save}
 			if clay.PointerOver(clay.ID("atlas_subprof_meta_cancel")) do return Hit_Atlas{what = .Subprof_Meta_Cancel}
 		}
-		if atlas_page.subprof_clone_idx >= 0 {
+		if atlas_page.subprof_clone_key != "" {
 			if clay.PointerOver(clay.ID("atlas_subprof_clone_box")) do return Hit_Atlas{what = .Subprof_Clone_Box}
 			if clay.PointerOver(clay.ID("atlas_subprof_clone_ok")) do return Hit_Atlas{what = .Subprof_Clone_Confirm}
 			if clay.PointerOver(clay.ID("atlas_subprof_clone_no")) do return Hit_Atlas{what = .Subprof_Clone_Cancel}
@@ -10146,12 +10295,17 @@ atlas_view_hit :: proc(v: core.Atlas_View) -> Hit {
 			if clay.PointerOver(clay.ID("atlas_subprof_reset_ok")) do return Hit_Atlas{what = .Subprof_Reset_Confirm}
 			if clay.PointerOver(clay.ID("atlas_subprof_reset_no")) do return Hit_Atlas{what = .Subprof_Reset_Cancel}
 		}
-		if clay.PointerOver(clay.ID("atlas_subprof_adopt_all")) do return Hit_Atlas{what = .Subprof_Adopt_All}
+		if clay.PointerOver(clay.ID("atlas_subprof_adopt_all")) do return Hit_Atlas{what = .Subprof_Adopt_All_Start}
+		if atlas_page.subprof_adopt_all_open {
+			if clay.PointerOver(clay.ID("atlas_subprof_adopt_all_arch")) do return Hit_Atlas{what = .Subprof_Adopt_All_Toggle_Archive}
+			if clay.PointerOver(clay.ID("atlas_subprof_adopt_all_ok")) do return Hit_Atlas{what = .Subprof_Adopt_All_Confirm}
+			if clay.PointerOver(clay.ID("atlas_subprof_adopt_all_no")) do return Hit_Atlas{what = .Subprof_Adopt_All_Cancel}
+		}
 		for ci in 0 ..< len(atlas_page.subagent_profiles.custom_files) {
 			if clay.PointerOver(clay.ID("atlas_subprof_custom_adopt", u32(ci))) do return Hit_Atlas{what = .Subprof_Custom_Adopt_Toggle, idx = ci}
 			if clay.PointerOver(clay.ID("atlas_subprof_custom_open", u32(ci))) do return Hit_Atlas{what = .Subprof_Custom_Open, idx = ci}
 		}
-		if atlas_page.subprof_adopt_idx >= 0 {
+		if atlas_page.subprof_adopt_source != "" {
 			if clay.PointerOver(clay.ID("atlas_subprof_adopt_arch")) do return Hit_Atlas{what = .Subprof_Custom_Adopt_Archive}
 			if clay.PointerOver(clay.ID("atlas_subprof_adopt_ok")) do return Hit_Atlas{what = .Subprof_Custom_Adopt_Confirm}
 			if clay.PointerOver(clay.ID("atlas_subprof_adopt_no")) do return Hit_Atlas{what = .Subprof_Custom_Adopt_Cancel}
@@ -10830,6 +10984,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		app.redraw = true
 	case .Subprof_New_Toggle:
 		atlas_page.subprof_new_open = !atlas_page.subprof_new_open
+		atlas_subprof_new_err_clear()
 		if atlas_page.subprof_new_open {
 			atlas_page.subprof_new_tpl_idx = 0
 			atlas_page.subprof_new_scope_project = false
@@ -10842,6 +10997,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Subprof_New_Template:
 		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.templates) {
 			atlas_page.subprof_new_tpl_idx = h.idx
+			atlas_subprof_new_err_clear()
 			tpl := atlas_page.subagent_profiles.templates[h.idx]
 			if strings.trim_space(tf_text(&atlas_page.subprof_new_slug_field)) == "" && tpl.id != "blank" && tpl.id != "worker" {
 				tf_set(&atlas_page.subprof_new_slug_field, tpl.id)
@@ -10850,6 +11006,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Subprof_New_Scope:
 		atlas_page.subprof_new_scope_project = (h.idx == 1)
+		atlas_subprof_new_err_clear()
 		app.redraw = true
 	case .Subprof_New_Box:
 		ui_do(core.Set_Focus{"atlas_subprof_slug"})
@@ -10857,6 +11014,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_subprof_new_submit()
 	case .Subprof_New_Cancel:
 		atlas_page.subprof_new_open = false
+		atlas_subprof_new_err_clear()
 		tf_set(&atlas_page.subprof_new_slug_field, "")
 		if state.focus_widget == "atlas_subprof_slug" do ui_do(core.Set_Focus{""})
 		app.redraw = true
@@ -10942,12 +11100,13 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Subprof_Meta_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.profiles) {
-			if atlas_page.subprof_meta_idx == h.idx {
-				atlas_page.subprof_meta_idx = -1
+			p := atlas_page.subagent_profiles.profiles[h.idx]
+			pk := atlas_subprof_key(p, context.temp_allocator)
+			if atlas_page.subprof_meta_key == pk {
+				atlas_subprof_meta_clear()
 				if state.focus_widget == "atlas_subprof_meta_input" do ui_do(core.Set_Focus{""})
 			} else {
-				atlas_page.subprof_meta_idx = h.idx
-				p := atlas_page.subagent_profiles.profiles[h.idx]
+				atlas_subprof_meta_set(pk)
 				tf_set(&atlas_page.subprof_meta_field, strings.join(p.mcp_servers, ", ", context.temp_allocator))
 			}
 			app.redraw = true
@@ -10981,7 +11140,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Subprof_Meta_Save:
 		atlas_subprof_meta_save()
 	case .Subprof_Meta_Cancel:
-		atlas_page.subprof_meta_idx = -1
+		atlas_subprof_meta_clear()
 		if state.focus_widget == "atlas_subprof_meta_input" do ui_do(core.Set_Focus{""})
 		app.redraw = true
 	case .Subprof_Edit:
@@ -10991,12 +11150,13 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Subprof_Clone_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.profiles) {
-			if atlas_page.subprof_clone_idx == h.idx {
-				atlas_page.subprof_clone_idx = -1
+			p := atlas_page.subagent_profiles.profiles[h.idx]
+			pk := atlas_subprof_key(p, context.temp_allocator)
+			if atlas_page.subprof_clone_key == pk {
+				atlas_subprof_clone_clear()
 				if state.focus_widget == "atlas_subprof_clone_slug" do ui_do(core.Set_Focus{""})
 			} else {
-				atlas_page.subprof_clone_idx = h.idx
-				p := atlas_page.subagent_profiles.profiles[h.idx]
+				atlas_subprof_clone_set(pk)
 				tf_set(&atlas_page.subprof_clone_slug_field, fmt.tprintf("%s-copy", p.slug))
 				ui_do(core.Set_Focus{"atlas_subprof_clone_slug"})
 			}
@@ -11007,7 +11167,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Subprof_Clone_Confirm:
 		atlas_subprof_clone_submit()
 	case .Subprof_Clone_Cancel:
-		atlas_page.subprof_clone_idx = -1
+		atlas_subprof_clone_clear()
 		if state.focus_widget == "atlas_subprof_clone_slug" do ui_do(core.Set_Focus{""})
 		app.redraw = true
 	case .Subprof_Preview_Toggle:
@@ -11059,11 +11219,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		}
 	case .Subprof_Custom_Adopt_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.custom_files) {
-			if atlas_page.subprof_adopt_idx == h.idx {
-				atlas_page.subprof_adopt_idx = -1
+			cf := atlas_page.subagent_profiles.custom_files[h.idx]
+			if atlas_page.subprof_adopt_source == cf.path {
+				atlas_subprof_adopt_clear()
 			} else {
-				atlas_page.subprof_adopt_idx = h.idx
-				atlas_page.subprof_adopt_archive = atlas_page.subagent_profiles.custom_files[h.idx].can_archive
+				atlas_subprof_adopt_set(cf.path)
+				atlas_page.subprof_adopt_archive = cf.can_archive
 			}
 			app.redraw = true
 		}
@@ -11071,22 +11232,45 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_page.subprof_adopt_archive = !atlas_page.subprof_adopt_archive
 		app.redraw = true
 	case .Subprof_Custom_Adopt_Confirm:
-		ci := atlas_page.subprof_adopt_idx
-		if ci >= 0 && ci < len(atlas_page.subagent_profiles.custom_files) {
-			cf := &atlas_page.subagent_profiles.custom_files[ci]
-			if cf.mutating || atlas_op_in_flight(.Subprof_Adopt, cf.path) do break
-			cf.mutating = true
-			_ = atlas_op_start(.Subprof_Adopt, core.Subagent_Adopt{
-				source_path    = cf.path,
-				archive_native = cf.can_archive && atlas_page.subprof_adopt_archive,
-			}, key = cf.path)
+		ci := atlas_subprof_find_custom_by_path(atlas_page.subprof_adopt_source)
+		if ci < 0 {
+			atlas_subprof_adopt_clear()
+			app.redraw = true
+			break
 		}
+		cf := &atlas_page.subagent_profiles.custom_files[ci]
+		if cf.mutating || atlas_op_in_flight(.Subprof_Adopt, cf.path) do break
+		cf.mutating = true
+		target_scope := (cf.scope_kind == "project" && cf.project_path != "") ? "project" : "global"
+		target_proj := target_scope == "project" ? cf.project_path : ""
+		_ = atlas_op_start(.Subprof_Adopt, core.Subagent_Adopt{
+			source_path    = cf.path,
+			archive_native = cf.can_archive && atlas_page.subprof_adopt_archive,
+			scope          = target_scope,
+			project_cwd    = target_proj,
+		}, key = cf.path)
 	case .Subprof_Custom_Adopt_Cancel:
-		atlas_page.subprof_adopt_idx = -1
+		atlas_subprof_adopt_clear()
 		app.redraw = true
-	case .Subprof_Adopt_All:
+	case .Subprof_Adopt_All_Start:
 		if atlas_op_in_flight(.Subprof_Adopt_All) do break
-		_ = atlas_op_start(.Subprof_Adopt_All, core.Subagents_Adopt_All{archive_native = true})
+		atlas_page.subprof_adopt_all_open = !atlas_page.subprof_adopt_all_open
+		if atlas_page.subprof_adopt_all_open {
+			atlas_page.subprof_adopt_all_archive = true
+		}
+		app.redraw = true
+	case .Subprof_Adopt_All_Toggle_Archive:
+		atlas_page.subprof_adopt_all_archive = !atlas_page.subprof_adopt_all_archive
+		app.redraw = true
+	case .Subprof_Adopt_All_Confirm:
+		if atlas_op_in_flight(.Subprof_Adopt_All) do break
+		_ = atlas_op_start(.Subprof_Adopt_All, core.Subagents_Adopt_All{
+			scope          = "global",
+			archive_native = atlas_page.subprof_adopt_all_archive,
+		})
+	case .Subprof_Adopt_All_Cancel:
+		atlas_page.subprof_adopt_all_open = false
+		app.redraw = true
 	case .Adoption_Restore_Keep:
 		if atlas_page.adopt_restore_load.loading do break
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
@@ -11268,18 +11452,23 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 		if atlas_page.subprof_new_open {
 			atlas_page.subprof_new_open = false
+			atlas_subprof_new_err_clear()
 			cleared = true
 		}
-		if atlas_page.subprof_clone_idx >= 0 {
-			atlas_page.subprof_clone_idx = -1
+		if atlas_page.subprof_clone_key != "" {
+			atlas_subprof_clone_clear()
 			cleared = true
 		}
-		if atlas_page.subprof_meta_idx >= 0 {
-			atlas_page.subprof_meta_idx = -1
+		if atlas_page.subprof_meta_key != "" {
+			atlas_subprof_meta_clear()
 			cleared = true
 		}
-		if atlas_page.subprof_adopt_idx >= 0 {
-			atlas_page.subprof_adopt_idx = -1
+		if atlas_page.subprof_adopt_source != "" {
+			atlas_subprof_adopt_clear()
+			cleared = true
+		}
+		if atlas_page.subprof_adopt_all_open {
+			atlas_page.subprof_adopt_all_open = false
 			cleared = true
 		}
 		if atlas_page.adopt_confirm.active {

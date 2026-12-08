@@ -1679,7 +1679,9 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 			append(&names, e.name)
 		}
 		slice.sort(names[:])
+		per_root := 0
 		for ename in names {
+			if per_root >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT || len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 			full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), ename)
 			if memory_is_symlink_path(full) || settings_credential_name(full) || settings_credential(full) do continue
 			stem := strings.trim_suffix(ename, ".md")
@@ -1690,6 +1692,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 				scope_kind   = scope_kind,
 				project_path = project_path,
 			})
+			per_root += 1
 		}
 	}
 
@@ -1711,6 +1714,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	} else {
 		seen_ap := make(map[string]bool, 8, context.temp_allocator)
 		for p in state.projects {
+			if len(agent_targets) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 			real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 			if real_cwd == "" || !os.is_dir(real_cwd) || memory_is_symlink_path(real_cwd) do continue

@@ -1337,9 +1337,11 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 		atlas_page.subprof_preview_open = false
 		atlas_page.subprof_preview_idx = 0
 		atlas_page.subprof_new_open = false
-		atlas_page.subprof_clone_idx = -1
-		atlas_page.subprof_meta_idx = -1
-		atlas_page.subprof_adopt_idx = -1
+		atlas_subprof_new_err_clear()
+		atlas_subprof_clone_clear()
+		atlas_subprof_meta_clear()
+		atlas_subprof_adopt_clear()
+		atlas_page.subprof_adopt_all_open = false
 		atlas_subprof_reset_confirm_clear()
 		_ = atlas_subprof_reset_arena()
 		os.remove_all(dir)
@@ -1487,20 +1489,24 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 	}
 	state.layout.right_open = true
 
-	// Open "+ New Subagent" drawer, Clone bar, Skills/MCP drawer, Preview, Reset confirm, and Native Adopt drawer and verify zero overlap!
+	// Open "+ New Subagent" drawer (with inline error), Clone bar, Skills/MCP drawer, Preview, Reset confirm, Adopt All preview, and Native Adopt drawer and verify zero overlap!
 	atlas_page.subprof_new_open = true
-	atlas_page.subprof_clone_idx = 0
-	atlas_page.subprof_meta_idx = 1
+	atlas_subprof_new_err_set("No focused local project — focus a project tab or choose Global scope.")
+	atlas_subprof_clone_set("worker")
+	atlas_subprof_meta_set("reviewer")
 	atlas_page.subprof_preview_open = true
 	atlas_page.subprof_preview_idx = 2
 	atlas_subprof_reset_confirm_set("researcher")
-	atlas_page.subprof_adopt_idx = 0
+	atlas_page.subprof_adopt_all_open = true
+	atlas_page.subprof_adopt_all_archive = true
+	atlas_subprof_adopt_set("/Users/someone/.claude/agents/blender-stylized-asset-artist.md")
 	for tc in cases {
 		state.layout.right_open = tc.right_open
 		ocmds := ui_layout(tc.w, AUDIT_H)
 		for b in audit(ocmds, fmt.tprintf("atlas subagent profiles expanded w=%.0f", tc.w), tc.w) do testing.expectf(t, false, "%s", b)
 		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_new_drawer")).found, "+ New Subagent drawer laid out")
 		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_reset_confirm")).found, "Reset confirmation banner laid out")
+		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_adopt_all_card")).found, "Adopt All preview card laid out")
 		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_adopt_drawer")).found, "Adopt drawer laid out")
 	}
 	state.layout.right_open = true

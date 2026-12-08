@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   adoptionStatusLabel,
   computeContextBudget,
@@ -216,6 +217,21 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
   assert.equal(parsed.custom_files[0].can_archive, true);
   assert.equal(parsed.templates.length, 1);
   assert.equal(parsed.templates[0].id, "security-auditor");
+});
+
+test("AtlasPage keeps paired-web Subagent Profiles read-only (no dead User_Here write commands)", () => {
+  const src = readFileSync(new URL("../src/app/AtlasPage.tsx", import.meta.url), "utf8");
+  assert.ok(src.includes("Create, edit &amp; adopt on your Mac"));
+  for (const forbidden of [
+    "subagent_profile_create",
+    "subagent_profile_clone",
+    "subagent_profile_delete",
+    "subagent_profile_set",
+    "subagent_adopt",
+    "subagents_adopt_all",
+  ]) {
+    assert.equal(src.includes(forbidden), false, `AtlasPage.tsx must not invoke User_Here command ${forbidden}`);
+  }
 });
 
 test("computeContextBudget and effectiveLayersForHarness evaluate thresholds and layers", () => {

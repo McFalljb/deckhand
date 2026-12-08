@@ -967,8 +967,9 @@ SUBAGENT_SCAN_MAX_DEPTH :: 4
 
 @(private = "file")
 subagent_is_non_agent_doc :: proc(name: string) -> bool {
-	switch name {
-	case "AGENTS.md", "CLAUDE.md", "GEMINI.md", "README.md", "SKILL.md":
+	low := strings.to_lower(name, context.temp_allocator)
+	switch low {
+	case "readme.md", "changelog.md", "license.md", "contributing.md", "agents.md", "claude.md", "gemini.md", "skill.md":
 		return true
 	}
 	return false
@@ -1037,14 +1038,14 @@ subagent_scan_native_tree :: proc(
 		switch ext_mode {
 		case .Markdown:
 			if !strings.has_suffix(ename, ".md") || strings.has_suffix(ename, ".chain.md") do continue
-			if skip_top_docs && subagent_is_non_agent_doc(ename) do continue
+			if subagent_is_non_agent_doc(ename) do continue
 			stem = strings.trim_suffix(ename, ".md")
 		case .Copilot_Md:
 			if strings.has_suffix(ename, ".chain.md") do continue
 			if strings.has_suffix(ename, ".agent.md") {
 				stem = strings.trim_suffix(ename, ".agent.md")
 			} else if strings.has_suffix(ename, ".md") {
-				if skip_top_docs && subagent_is_non_agent_doc(ename) do continue
+				if subagent_is_non_agent_doc(ename) do continue
 				stem = strings.trim_suffix(ename, ".md")
 			} else {
 				continue
@@ -1315,22 +1316,86 @@ subagent_write_profile_view_json :: proc(b: ^strings.Builder, v: Subagent_Profil
 }
 
 subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) -> (Result, bool) {
+	proj_sess, is_proj := memory_caller_project_session(caller)
+	scoped := is_proj && proj_sess != nil
+	// Unbound .Panel callers (no session) and unbound remote hub control callers
+	// receive global-only profiles — never local project prompts or filesystem paths.
+	global_only := (is_proj && proj_sess == nil) || (!is_proj && caller_from_hub(caller) && caller.kind != .UI)
+	caller_canon := ""
+	if scoped {
+		sess_scope, sc_err := skills_resolve_caller_scope(
+			caller,
+			0,
+			"project tabs can only inspect subagent profiles for their own project",
+			context.temp_allocator,
+		)
+		if sc_err != "" do return fail(sc_err), false
+		caller_canon = scope_canonical_repo_root(sess_scope.project_root, context.temp_allocator)
+	}
+
 	adir := subagent_profiles_dir(context.temp_allocator)
 	custom_managed := subagent_load_custom_managed_profiles(context.temp_allocator)
-	project_managed := subagent_load_project_managed_profiles(context.temp_allocator)
-	customs := subagent_discover_custom_files(context.temp_allocator)
+	project_managed: [dynamic]Subagent_Profile_View
+	if !global_only {
+		project_managed = subagent_load_project_managed_profiles(context.temp_allocator)
+	}
+	raw_customs := subagent_discover_custom_files(context.temp_allocator)
 
 	all_profiles := make([dynamic]Subagent_Profile_View, 0, len(SUBAGENT_ROLES) + len(custom_managed) + len(project_managed), context.temp_allocator)
 	for m in SUBAGENT_ROLES {
-		append(&all_profiles, subagent_load_role_profile(m, context.temp_allocator))
+		v := subagent_load_role_profile(m, context.temp_allocator)
+		if scoped || global_only {
+			if len(v.projects) > 0 {
+				kept_p := make([dynamic]string, 0, len(v.projects), context.temp_allocator)
+				if scoped && caller_canon != "" {
+					for sp in v.projects {
+						if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+					}
+				}
+				v.projects = kept_p[:]
+			}
+		}
+		append(&all_profiles, v)
 	}
-	for cv in custom_managed {
+	for cv_in in custom_managed {
+		cv := cv_in
+		if scoped {
+			if len(cv.projects) > 0 {
+				kept_p := make([dynamic]string, 0, len(cv.projects), context.temp_allocator)
+				if caller_canon != "" {
+					for sp in cv.projects {
+						if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+					}
+				}
+				if len(kept_p) == 0 do continue
+				cv.projects = kept_p[:]
+			}
+		} else if global_only {
+			if len(cv.projects) > 0 do continue
+		}
 		append(&all_profiles, cv)
 	}
-	for pv in project_managed {
-		append(&all_profiles, pv)
+	if !global_only {
+		for pv in project_managed {
+			if scoped {
+				if caller_canon == "" || !scope_project_entry_matches(pv.project_path, caller_canon) do continue
+			}
+			append(&all_profiles, pv)
+		}
 	}
 
+	customs := make([dynamic]Subagent_Custom_File, 0, len(raw_customs), context.temp_allocator)
+	for cf in raw_customs {
+		if cf.scope_kind == "project" {
+			if global_only do continue
+			if scoped {
+				if caller_canon == "" || !scope_project_entry_matches(cf.project_path, caller_canon) do continue
+			}
+		}
+		append(&customs, cf)
+	}
+
+	// Attach shadowing AFTER caller filtering so shadowed_by never leaks foreign project paths.
 	subagent_attach_shadowing(all_profiles[:], customs[:], context.temp_allocator)
 
 	b := strings.builder_make(context.temp_allocator)
@@ -2449,10 +2514,13 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 	if sc != "global" && sc != "project" {
 		return fail("scope must be global or project"), false
 	}
+	target_proj_real := ""
 	if sc == "project" {
-		if _, _, pok := subagent_resolve_registered_project(c.project_cwd, context.temp_allocator); !pok {
+		_, rp, pok := subagent_resolve_registered_project(c.project_cwd, context.temp_allocator)
+		if !pok {
 			return fail("project_cwd must refer to a registered local project"), false
 		}
+		target_proj_real = rp
 	}
 
 	customs := subagent_discover_custom_files(context.temp_allocator)
@@ -2470,6 +2538,13 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 	defer sync.unlock(&rules_mu)
 
 	for cf in customs {
+		if sc == "global" {
+			// NEVER silently pull project-scoped native agents into global scope.
+			if cf.scope_kind != "global" do continue
+		} else {
+			// Project-scoped adopt-all ONLY touches native agents belonging to this exact project.
+			if cf.scope_kind != "project" || cf.project_path != target_proj_real do continue
+		}
 		slug := subagent_slug_from_name(cf.name, context.temp_allocator)
 		if !subagent_slug_valid(slug) {
 			append(&skipped, Skipped_Item{cf.path, cf.harness, cf.name, "invalid_slug"})

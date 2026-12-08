@@ -1258,3 +1258,269 @@ subagent_profiles_drift_lint_checks :: proc(t: ^testing.T) {
 	testing.expect(t, codes["unknown_agy_tool"] >= 1, "unknown_agy_tool flagged")
 	testing.expect(t, codes["shadowed_by_native"] >= 1, "shadowed_by_native flagged")
 }
+
+@(test)
+subagent_profiles_adopt_all_scoping_and_nested_docs :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-adopt-scope")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	// Register a second local project B alongside env.proj_dir (Project A)
+	proj_b_dir := fmt.tprintf("%s/proj-b", env.root)
+	_ = os.make_directory_all(proj_b_dir)
+	append(&state.projects, Project{id = 2, name = "proj-b", cwd = proj_b_dir})
+
+	// Seed global native agent + nested doc files at depth > 0 across harnesses
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents/sub", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.pi/agent/agents/nested", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.agents/deep", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.copilot/agents/docs", fake_home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", env.proj_dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", proj_b_dir))
+
+	global_helper := fmt.tprintf("%s/.claude/agents/global-helper.md", fake_home)
+	_ = os.write_entire_file(global_helper, transmute([]u8)string("Global helper body.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/agents/sub/README.md", fake_home), transmute([]u8)string("# Docs\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/agents/nested/changelog.md", fake_home), transmute([]u8)string("# Changelog\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.agents/deep/LICENSE.md", fake_home), transmute([]u8)string("MIT\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.copilot/agents/docs/Contributing.md", fake_home), transmute([]u8)string("# Contributing\n"))
+
+	proj_a_native := fmt.tprintf("%s/.claude/agents/db-migrator.md", env.proj_dir)
+	proj_b_native := fmt.tprintf("%s/.claude/agents/proj-b-agent.md", proj_b_dir)
+	_ = os.write_entire_file(proj_a_native, transmute([]u8)string("Project A migrator.\n"))
+	_ = os.write_entire_file(proj_b_native, transmute([]u8)string("Project B agent.\n"))
+
+	ui := Caller{kind = .UI}
+
+	// (c) Nested doc files (README.md, changelog.md, LICENSE.md, Contributing.md) are never discovered
+	o0 := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+	cfs, _ := o0["custom_files"].(json.Array)
+	for item in cfs {
+		nm := strings.to_lower(sp_str(item.(json.Object), "name"), context.temp_allocator)
+		testing.expectf(t, nm != "readme" && nm != "changelog" && nm != "license" && nm != "contributing", "doc file %q must not be discovered", nm)
+	}
+
+	// (a) Subagents_Adopt_All{scope="global", archive_native=true} adopts ONLY global native agents
+	//     and leaves Project A's db-migrator.md and Project B's proj-b-agent.md untouched!
+	all_g := sp_parse_obj(t, run_command(Subagents_Adopt_All{scope = "global", archive_native = true}, ui))
+	testing.expect_value(t, sp_int(all_g, "adopted_count"), 1)
+	testing.expect(t, !os.exists(global_helper), "global-helper archived")
+	testing.expect(t, os.exists(fmt.tprintf("%s/instructions/agents/global-helper.md", env.notes)), "global-helper adopted into global")
+	testing.expect(t, os.exists(proj_a_native), "project A native agent untouched by global adopt-all")
+	testing.expect(t, os.exists(proj_b_native), "project B native agent untouched by global adopt-all")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/instructions/agents/db-migrator.md", env.notes)), "project A agent not copied to global")
+
+	// (b) Subagents_Adopt_All{scope="project", project_cwd=A, archive_native=true} adopts ONLY Project A's native agents
+	all_a := sp_parse_obj(t, run_command(Subagents_Adopt_All{scope = "project", project_cwd = env.proj_dir, archive_native = true}, ui))
+	testing.expect_value(t, sp_int(all_a, "adopted_count"), 1)
+	testing.expect(t, !os.exists(proj_a_native), "project A native agent archived")
+	testing.expect(t, os.exists(fmt.tprintf("%s/.deckhand/agents/db-migrator.md", env.proj_dir)), "project A agent adopted into project A")
+	testing.expect(t, os.exists(proj_b_native), "project B native agent still untouched")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/.deckhand/agents/proj-b-agent.md", env.proj_dir)), "project B agent never adopted into project A")
+}
+
+@(test)
+subagent_profiles_get_caller_project_isolation :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-caller-iso")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	proj_b_dir := fmt.tprintf("%s/proj-b", env.root)
+	_ = os.make_directory_all(proj_b_dir)
+	append(&state.projects, Project{id = 2, name = "proj-b", cwd = proj_b_dir})
+
+	// Seed global shared profile, global project-B-only profile, project A & B managed profiles, and native files
+	_ = os.make_directory_all(fmt.tprintf("%s/instructions/agents", env.notes))
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", env.proj_dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", proj_b_dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", env.proj_dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", proj_b_dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/.pi/agents", proj_b_dir))
+
+	_ = os.write_entire_file(fmt.tprintf("%s/instructions/agents/global-shared.md", env.notes), transmute([]u8)string("Global shared.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/instructions/agents/proj-b-only-global.md", env.notes), transmute([]u8)fmt.tprintf("---\nprojects: [%s]\n---\nSecret global for B.\n", proj_b_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/.deckhand/agents/alpha-bot.md", env.proj_dir), transmute([]u8)string("Alpha project bot.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.deckhand/agents/beta-secret.md", proj_b_dir), transmute([]u8)string("BETA_SECRET_PROMPT\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/agents/alpha-native.md", env.proj_dir), transmute([]u8)string("Alpha native.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/agents/beta-native.md", proj_b_dir), transmute([]u8)string("Beta native.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agents/reviewer.md", proj_b_dir), transmute([]u8)string("Beta reviewer shadow.\n"))
+
+	// Create a project-A session and tab caller
+	s_a := Open_Session{
+		id         = 101,
+		project_id = 1,
+		cwd        = env.proj_dir,
+	}
+	append(&s_a.tabs, Tab{id = 501, kind = Pi_Tab{}})
+	append(&state.open_sessions, s_a)
+	proj_a_caller := Caller{kind = .Panel, tab_id = 501}
+
+	r_a := run_command(Subagent_Profiles_Get{}, proj_a_caller)
+	testing.expectf(t, r_a.ok, "project-A tab subagent_profiles_get ok: %s", r_a.error)
+	testing.expect(t, strings.contains(r_a.data, `"global-shared"`), "project-A sees global-shared")
+	testing.expect(t, strings.contains(r_a.data, `"alpha-bot"`), "project-A sees its own alpha-bot")
+	testing.expect(t, strings.contains(r_a.data, `"alpha-native"`), "project-A sees its own alpha-native")
+	testing.expect(t, !strings.contains(r_a.data, "beta-secret"), "project-A must NEVER see project-B managed profile")
+	testing.expect(t, !strings.contains(r_a.data, "BETA_SECRET_PROMPT"), "project-A must NEVER see project-B prompt text")
+	testing.expect(t, !strings.contains(r_a.data, "beta-native"), "project-A must NEVER see project-B native agent")
+	testing.expect(t, !strings.contains(r_a.data, "proj-b-only-global"), "project-A must NEVER see project-B-scoped global profile")
+	testing.expect(t, !strings.contains(r_a.data, proj_b_dir), "project-A must NEVER see project-B filesystem path anywhere (including shadowed_by)")
+
+	// Unbound hub control caller and unbound panel caller see global-only (never any project paths/prompts)
+	for restricted in ([]Caller{{kind = .Control, hub = true}, {kind = .Panel, tab_id = 999}}) {
+		r_res := run_command(Subagent_Profiles_Get{}, restricted)
+		testing.expectf(t, r_res.ok, "restricted caller ok: %s", r_res.error)
+		testing.expect(t, strings.contains(r_res.data, `"global-shared"`), "restricted caller sees global-shared")
+		testing.expect(t, !strings.contains(r_res.data, "alpha-bot") && !strings.contains(r_res.data, "beta-secret"), "restricted caller never sees project profiles")
+		testing.expect(t, !strings.contains(r_res.data, "alpha-native") && !strings.contains(r_res.data, "beta-native"), "restricted caller never sees project native agents")
+	}
+
+	// Local UI caller sees both Project A and Project B
+	r_ui := run_command(Subagent_Profiles_Get{}, Caller{kind = .UI})
+	testing.expect(t, r_ui.ok && strings.contains(r_ui.data, `"alpha-bot"`) && strings.contains(r_ui.data, `"beta-secret"`), "local UI sees all projects")
+}
+
+@(test)
+subagent_adoption_restore_symlink_ancestor_guard :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-restore-sym")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", env.proj_dir))
+	src := fmt.tprintf("%s/.claude/agents/sym-agent.md", env.proj_dir)
+	_ = os.write_entire_file(src, transmute([]u8)string("Project agent.\n"))
+
+	ui := Caller{kind = .UI}
+	ad := sp_parse_obj(t, run_command(Subagent_Adopt{
+		source_path    = src,
+		scope          = "project",
+		project_cwd    = env.proj_dir,
+		archive_native = true,
+	}, ui))
+	adopt_id := sp_str(ad, "adoption_id")
+	testing.expect(t, adopt_id != "", "adoption_id created")
+
+	// Replace <proj>/.deckhand/agents with a symlink pointing to an outside victim directory
+	victim_dir := fmt.tprintf("%s/victim", env.root)
+	_ = os.make_directory_all(victim_dir)
+	victim_file := fmt.tprintf("%s/sym-agent.md", victim_dir)
+	_ = os.write_entire_file(victim_file, transmute([]u8)string("DO NOT DELETE\n"))
+
+	ag_dir := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
+	_ = os.remove_all(ag_dir)
+	_ = posix.symlink(strings.clone_to_cstring(victim_dir, context.temp_allocator), strings.clone_to_cstring(ag_dir, context.temp_allocator))
+
+	rest := sp_parse_obj(t, run_command(Adoption_Restore{id = adopt_id, remove_deckhand_copy = true}, ui))
+	testing.expect_value(t, sp_bool(rest, "restored"), true)
+	testing.expect_value(t, sp_bool(rest, "removed_deckhand_copy"), false)
+	testing.expect(t, os.exists(victim_file), "victim file outside project must NOT be deleted via symlinked .deckhand/agents")
+}
+
+@(test)
+subagent_parse_codex_toml_unicode_quotes_and_unterminated :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	// 1. \uXXXX and \UXXXXXXXX Unicode escapes decoded to UTF-8
+	raw_uni := "name = \"uni-agent\"\ndescription = \"Caf\\u00E9 \\u2014 rocket \\U0001F680\"\ndeveloper_instructions = \"Check \\u00A71 and \\U0001F600.\"\n"
+	fm_u, body_u, ok_u := subagent_parse_codex_toml(raw_uni, context.temp_allocator)
+	testing.expect(t, ok_u, "unicode TOML parses ok")
+	testing.expect_value(t, fm_u.description, "Café — rocket 🚀")
+	testing.expect_value(t, body_u, "Check §1 and 😀.")
+
+	// 2. Trailing quotes in """..."""" and """...""""" (1-2 extra quotes before closing """)
+	raw_q4 := "name = \"q4\"\ndeveloper_instructions = \"\"\"\nHe said \"hello\"\"\"\"\n"
+	_, body_q4, ok_q4 := subagent_parse_codex_toml(raw_q4, context.temp_allocator)
+	testing.expect(t, ok_q4, "4-quote closing delimiter parses ok")
+	testing.expect_value(t, body_q4, `He said "hello"`)
+
+	raw_q5 := "name = \"q5\"\ndeveloper_instructions = \"\"\"\nTwo quotes: \"\"\"\"\"\n"
+	_, body_q5, ok_q5 := subagent_parse_codex_toml(raw_q5, context.temp_allocator)
+	testing.expect(t, ok_q5, "5-quote closing delimiter parses ok")
+	testing.expect_value(t, body_q5, `Two quotes: ""`)
+
+	// 3. Unterminated """ and ''' MUST return ok = false AND fail Subagent_Adopt before archiving!
+	raw_unterm_dbl := "name = \"broken\"\ndeveloper_instructions = \"\"\"\nNever closed\n"
+	_, _, ok_ud := subagent_parse_codex_toml(raw_unterm_dbl, context.temp_allocator)
+	testing.expect(t, !ok_ud, "unterminated triple double-quote must return ok=false")
+
+	raw_unterm_sgl := "name = \"broken2\"\ndeveloper_instructions = '''\nNever closed either\n"
+	_, _, ok_us := subagent_parse_codex_toml(raw_unterm_sgl, context.temp_allocator)
+	testing.expect(t, !ok_us, "unterminated triple single-quote must return ok=false")
+
+	env := ir_env_begin(t, "subprof-bad-toml")
+	defer ir_env_end(&env)
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.codex/agents", fake_home))
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	bad_toml := fmt.tprintf("%s/.codex/agents/broken-codex.toml", fake_home)
+	_ = os.write_entire_file(bad_toml, transmute([]u8)raw_unterm_dbl)
+	r_bad := run_command(Subagent_Adopt{source_path = bad_toml, archive_native = true}, Caller{kind = .UI})
+	testing.expect(t, !r_bad.ok, "malformed TOML adoption must fail")
+	testing.expect(t, os.exists(bad_toml), "original malformed TOML must NOT be archived on parse failure")
+}
+
+@(test)
+subagent_drift_lint_bounds_per_root :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-lint-cap")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	pdir := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
+	_ = os.make_directory_all(pdir)
+	for i in 0 ..< 70 {
+		_ = os.write_entire_file(
+			fmt.tprintf("%s/a-%02d.md", pdir, i),
+			transmute([]u8)string("---\nmode: writer\n---\nBody.\n"),
+		)
+	}
+
+	d := sp_parse_obj(t, run_command(Rule_Drift_Lint{}, Caller{kind = .UI}))
+	testing.expectf(t, sp_int(d, "files_scanned") <= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT,
+		"expected files_scanned <= %d, got %d", SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT, sp_int(d, "files_scanned"))
+}

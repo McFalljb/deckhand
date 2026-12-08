@@ -1140,35 +1140,77 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 }
 
 @(private = "file")
-subagent_toml_unescape_basic :: proc(s: string, allocator := context.temp_allocator) -> string {
+subagent_toml_parse_hex_rune :: proc(hex_s: string) -> (r: rune, ok: bool) {
+	if len(hex_s) != 4 && len(hex_s) != 8 do return 0, false
+	cp: u32 = 0
+	for i in 0 ..< len(hex_s) {
+		c := hex_s[i]
+		d: u32
+		if c >= '0' && c <= '9' {
+			d = u32(c - '0')
+		} else if c >= 'a' && c <= 'f' {
+			d = u32(c - 'a' + 10)
+		} else if c >= 'A' && c <= 'F' {
+			d = u32(c - 'A' + 10)
+		} else {
+			return 0, false
+		}
+		cp = (cp << 4) | d
+	}
+	if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+		return 0, false
+	}
+	return rune(cp), true
+}
+
+@(private = "file")
+subagent_toml_unescape_basic :: proc(s: string, allocator := context.temp_allocator) -> (out: string, ok: bool) {
 	b := strings.builder_make(allocator)
 	i := 0
 	for i < len(s) {
-		if s[i] == '\\' && i + 1 < len(s) {
+		if s[i] == '\\' {
+			if i + 1 >= len(s) do return "", false
 			nx := s[i + 1]
 			switch nx {
-			case '"':  strings.write_byte(&b, '"')
-			case '\\': strings.write_byte(&b, '\\')
-			case 'n':  strings.write_byte(&b, '\n')
-			case 'r':  strings.write_byte(&b, '\r')
-			case 't':  strings.write_byte(&b, '\t')
-			case '\n':
-				// TOML line-ending backslash trims subsequent whitespace/newlines
-				i += 2
-				for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-					i += 1
+			case '"':  strings.write_byte(&b, '"'); i += 2
+			case '\\': strings.write_byte(&b, '\\'); i += 2
+			case 'b':  strings.write_byte(&b, 0x08); i += 2
+			case 'f':  strings.write_byte(&b, 0x0c); i += 2
+			case 'n':  strings.write_byte(&b, '\n'); i += 2
+			case 'r':  strings.write_byte(&b, '\r'); i += 2
+			case 't':  strings.write_byte(&b, '\t'); i += 2
+			case 'u':
+				if i + 6 > len(s) do return "", false
+				r, rok := subagent_toml_parse_hex_rune(s[i + 2:i + 6])
+				if !rok do return "", false
+				strings.write_rune(&b, r)
+				i += 6
+			case 'U':
+				if i + 10 > len(s) do return "", false
+				r, rok := subagent_toml_parse_hex_rune(s[i + 2:i + 10])
+				if !rok do return "", false
+				strings.write_rune(&b, r)
+				i += 10
+			case ' ', '\t', '\n':
+				// TOML line-ending backslash (optional horizontal whitespace before newline)
+				// trims the newline and all subsequent whitespace/newlines.
+				j := i + 1
+				for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
+				if j >= len(s) || s[j] != '\n' do return "", false
+				j += 1
+				for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r') {
+					j += 1
 				}
-				continue
+				i = j
 			case:
-				strings.write_byte(&b, nx)
+				return "", false
 			}
-			i += 2
 		} else {
 			strings.write_byte(&b, s[i])
 			i += 1
 		}
 	}
-	return strings.to_string(b)
+	return strings.to_string(b), true
 }
 
 // Parses a Codex `.toml` subagent file (`name`, `description`, `developer_instructions`,
@@ -1220,59 +1262,96 @@ subagent_parse_codex_toml :: proc(raw: string, allocator := context.temp_allocat
 			i += 3
 			if i < n && s[i] == '\n' do i += 1
 			v_start := i
+			closed := false
 			for i < n {
 				if s[i] == '\\' && i + 1 < n {
 					i += 2
 					continue
 				}
-				if i + 3 <= n && s[i:i + 3] == `"""` {
-					val = subagent_toml_unescape_basic(s[v_start:i], allocator)
-					i += 3
+				if s[i] == '"' {
+					q := 0
+					for i + q < n && s[i + q] == '"' do q += 1
+					if q < 3 {
+						i += q
+						continue
+					}
+					if q > 5 {
+						return {}, "", false
+					}
+					// TOML allows 0-2 trailing quotes immediately before the closing `"""`.
+					content_end := i + (q - 3)
+					uval, uok := subagent_toml_unescape_basic(s[v_start:content_end], allocator)
+					if !uok do return {}, "", false
+					val = uval
+					i += q
+					closed = true
 					break
 				}
 				i += 1
 			}
+			if !closed do return {}, "", false
 			for i < n && s[i] != '\n' do i += 1
 		} else if i + 3 <= n && s[i:i + 3] == `'''` {
 			i += 3
 			if i < n && s[i] == '\n' do i += 1
 			v_start := i
+			closed := false
 			for i < n {
-				if i + 3 <= n && s[i:i + 3] == `'''` {
-					val = strings.clone(s[v_start:i], allocator)
-					i += 3
+				if s[i] == '\'' {
+					q := 0
+					for i + q < n && s[i + q] == '\'' do q += 1
+					if q < 3 {
+						i += q
+						continue
+					}
+					if q > 5 {
+						return {}, "", false
+					}
+					content_end := i + (q - 3)
+					val = strings.clone(s[v_start:content_end], allocator)
+					i += q
+					closed = true
 					break
 				}
 				i += 1
 			}
+			if !closed do return {}, "", false
 			for i < n && s[i] != '\n' do i += 1
 		} else if s[i] == '"' {
 			i += 1
 			v_start := i
+			closed := false
 			for i < n && s[i] != '\n' {
 				if s[i] == '\\' && i + 1 < n {
 					i += 2
 					continue
 				}
 				if s[i] == '"' {
-					val = subagent_toml_unescape_basic(s[v_start:i], allocator)
+					uval, uok := subagent_toml_unescape_basic(s[v_start:i], allocator)
+					if !uok do return {}, "", false
+					val = uval
 					i += 1
+					closed = true
 					break
 				}
 				i += 1
 			}
+			if !closed do return {}, "", false
 			for i < n && s[i] != '\n' do i += 1
 		} else if s[i] == '\'' {
 			i += 1
 			v_start := i
+			closed := false
 			for i < n && s[i] != '\n' {
 				if s[i] == '\'' {
 					val = strings.clone(s[v_start:i], allocator)
 					i += 1
+					closed = true
 					break
 				}
 				i += 1
 			}
+			if !closed do return {}, "", false
 			for i < n && s[i] != '\n' do i += 1
 		} else {
 			v_start := i

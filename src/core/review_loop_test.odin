@@ -220,7 +220,7 @@ review_digest_builder_claude_pi_codex_and_skip_empty :: proc(t: ^testing.T) {
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(claude_path, transmute([]u8)claude_jsonl)
 
-	// Also add a session papercut for sess-claude
+	// Also add a session papercut for sess-claude (as local user fixture so explicit session_id is honored).
 	_, _ = papercut_report_apply(Papercut_Report{
 		target_kind = "tool",
 		target_name = "bash",
@@ -228,7 +228,7 @@ review_digest_builder_claude_pi_codex_and_skip_empty :: proc(t: ^testing.T) {
 		expected    = "pass",
 		actual      = "needed single thread",
 		session_id  = "sess-claude",
-	}, Caller{kind = .Control})
+	}, Caller{kind = .UI})
 
 	dc, cerr := review_build_digest("sess-claude", "claude", "/work/deckhand", claude_path)
 	testing.expect_value(t, cerr, "")
@@ -2682,7 +2682,7 @@ review_digest_busy_session_reserves_budget_and_dedups_same_cmd :: proc(t: ^testi
 		session_id  = "busy-1",
 		project     = "deckhand",
 		harness     = "pi",
-	}, Caller{kind = .Control})
+	}, Caller{kind = .UI})
 	testing.expectf(t, rp.ok, "papercut_report failed: %s", rp.error)
 
 	lines := make([dynamic]string, 0, 128, context.temp_allocator)

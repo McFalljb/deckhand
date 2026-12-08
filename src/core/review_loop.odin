@@ -440,11 +440,13 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 
 	proj := memory_sanitize_tag(c.project)
 	harness := memory_sanitize_tag(strings.to_lower(strings.trim_space(c.harness), context.temp_allocator))
-	sid := papercut_sanitize_name(c.session_id)
+	sid := ""
 	origin_project_id: u64 = 0
 	user_filed := is_local
 	core_stamped := true
-	// Anti-spoofing: project sessions ALWAYS get stamped with their real registered numeric project_id & session ID.
+	// Anti-spoofing: project sessions ALWAYS get stamped with their real registered numeric project_id & session ID;
+	// non-local non-project callers (e.g. Home/Atlas agent tabs) derive sid strictly from core's caller identity
+	// and NEVER trust caller-supplied c.session_id.
 	if s, is_proj := memory_caller_project_session(caller); is_proj {
 		if s == nil do return fail("project session unavailable"), false
 		proj = memory_sanitize_tag(memory_project_label(s.cwd))
@@ -453,6 +455,13 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 		sid = papercut_sanitize_name(real_sid)
 	} else if is_local {
 		origin_project_id = atlas_find_registered_project_id(c.project)
+		sid = papercut_sanitize_name(c.session_id)
+	} else if caller.tab_id != 0 {
+		if hs, _, _ := find_tab(caller.tab_id); hs != nil && hs.pi_session_id != "" {
+			sid = papercut_sanitize_name(hs.pi_session_id)
+		} else {
+			sid = papercut_sanitize_name(fmt.tprintf("tab:%d", caller.tab_id))
+		}
 	}
 
 	entry := Papercut_Entry{

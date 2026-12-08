@@ -967,4 +967,159 @@ atlas_case_security_hardening_isolation_rescan_mirror_and_forward_compat :: proc
 		testing.expect_value(t, fut_case.source_kind, "future_detector")
 		testing.expect_value(t, fut_case.status, "future_state")
 	}
+
+	// Round 2 P2 #2: Unknown future status ("verifying") on an existing papercut Case must NOT abort ingest
+	// for sibling clusters, must preserve "verifying", and must skip Inbox promotion for that unknown-status Case.
+	cid_ver := atlas_case_make_id("pc", {"deckhand", "future-verifying"})
+	cid_sib := atlas_case_make_id("pc", {"deckhand", "sibling-ok"})
+	ver_json := fmt.tprintf(`{{"version":1,"last_curator_scan_ts":0,"papercut_inbox_promo_ts":[],"stamped_papercuts":[],"target_project_maps":[],"cases":[{{"case_id":%q,"source_kind":"papercut","severity_tier":2,"status":"verifying","title":"Verifying case","summary":"Keep status","cause":"","target_kind":"deckhand","target_name":"future-verifying","counter_query":"papercut/deckhand:future-verifying","normalizer_ver":1,"baseline_hits":0,"baseline_uses":0,"baseline_rate":0,"current_hits":0,"current_uses":1,"current_rate":0,"friction_minutes":0,"distinct_root_sessions":0,"distinct_projects":0,"root_session_keys":[],"evidence_refs":[],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"","expected":"","actual":"","suggested_fix":"","last_verdict":"","linked_session_id":"","linked_proposal_id":"","applied_ts":0,"applied_change_id":0,"verified_ts":0,"verified_summary":"","first_seen_ts":1760000000,"last_seen_ts":1760000000,"updated_ts":1760000000}}]}}` + "\n", cid_ver)
+	_ = os.write_entire_file(cpath, transmute([]u8)ver_json)
+	atlas_cases_reset_for_test()
+	_ = os.write_entire_file(ppath, transmute([]u8)string(`{"version":2,"proposals":[]}` + "\n"))
+	pending_proposals_reset_cache_for_test()
+
+	// File stamped papercuts for BOTH the unknown-status target and a sibling target.
+	rv1, _ := papercut_report_apply(Papercut_Report{
+		target_kind   = "deckhand",
+		target_name   = "future-verifying",
+		what_tried    = "tested verifying",
+		expected      = "works",
+		actual        = "still verifying",
+		suggested_fix = "keep checking",
+	}, ui)
+	testing.expectf(t, rv1.ok, "rv1: %s", rv1.error)
+	rv2, _ := papercut_report_apply(Papercut_Report{
+		target_kind   = "deckhand",
+		target_name   = "sibling-ok",
+		what_tried    = "tested sibling",
+		expected      = "works",
+		actual        = "sibling bug",
+		suggested_fix = "fix sibling",
+	}, ui)
+	testing.expectf(t, rv2.ok, "rv2: %s", rv2.error)
+
+	_, _, ver_ierr := atlas_cases_ingest_papercuts()
+	testing.expect_value(t, ver_ierr, "")
+	c_ver, found_ver, _ := atlas_cases_get(cid_ver)
+	if testing.expect(t, found_ver, "unknown-status papercut case must still exist") {
+		testing.expect_value(t, c_ver.status, "verifying")
+		testing.expect_value(t, c_ver.linked_proposal_id, "")
+	}
+	c_sib, found_sib, _ := atlas_cases_get(cid_sib)
+	if testing.expect(t, found_sib, "sibling cluster must be ingested even when another case has unknown status") {
+		testing.expect_value(t, c_sib.status, "change_ready")
+	}
+}
+
+// Round 2 regressions: P1 #1 ("not now" remember=false dismissal stickiness until new report/session)
+// and P2 #3 (anti-spoofing c.session_id for non-local non-project callers).
+@(test)
+atlas_papercut_not_now_dismissal_stickiness_and_non_project_session_anti_spoofing :: proc(t: ^testing.T) {
+	env := atlas_cases_test_setup(t)
+	defer atlas_cases_test_teardown(env)
+
+	papercut_daily_agent_cap = 20
+	proj_dir := fmt.tprintf("%s/work/app", env.root)
+	_ = os.make_directory_all(proj_dir)
+	append(&state.projects, Project{id = 11, cwd = proj_dir, label = "app", group = .Projects})
+	s1 := Open_Session{id = 1, project_id = 11, cwd = proj_dir, pi_session_id = "sess_1111000011110000"}
+	append(&s1.tabs, Tab{id = 601, kind = Pi_Tab{}})
+	// Home/Atlas session (home = true -> non-project tab!)
+	s_home := Open_Session{id = 2, home = true, cwd = env.notes_dir, pi_session_id = "sess_home_99999999"}
+	append(&s_home.tabs, Tab{id = 602, kind = Pi_Tab{}})
+	append(&state.open_sessions, s1, s_home)
+
+	agent1 := Caller{kind = .Panel, tab_id = 601}
+	home_agent := Caller{kind = .Panel, tab_id = 602}
+	script_caller := Caller{kind = .Script}
+	ui := Caller{kind = .UI}
+
+	// 1. P1 #1: Stage fix_brief -> dismiss with remember=false -> re-run ingest immediately -> 0 new proposals staged!
+	r1, _ := papercut_report_apply(Papercut_Report{
+		target_kind   = "deckhand",
+		target_name   = "not-now-item",
+		what_tried    = "tried action",
+		expected      = "works",
+		actual        = "broke once",
+		suggested_fix = "fix action",
+	}, agent1)
+	if !testing.expectf(t, r1.ok, "r1: %s", r1.error) do return
+	testing.expect_value(t, pending_proposals_refresh(), 1)
+
+	cid := atlas_case_make_id("pc", {"deckhand", "not-now-item"})
+	c1, found1, _ := atlas_cases_get(cid)
+	if !testing.expect(t, found1 && c1.status == "change_ready" && c1.linked_proposal_id != "", "case must be change_ready with linked proposal") do return
+
+	dis := run_command(Proposal_Dismiss{id = c1.linked_proposal_id, remember = false}, ui)
+	testing.expectf(t, dis.ok, "dismiss remember=false: %s", dis.error)
+	testing.expect_value(t, pending_proposals_refresh(), 0)
+
+	// Re-run ingest immediately (no new reports): MUST stage 0 proposals and keep Case "observed"!
+	_, staged_again, ierr1 := atlas_cases_ingest_papercuts()
+	testing.expect_value(t, ierr1, "")
+	testing.expect_value(t, staged_again, 0)
+	testing.expect_value(t, pending_proposals_refresh(), 0)
+	c_after_dis, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c_after_dis.status, "observed")
+	testing.expect_value(t, c_after_dis.linked_proposal_id, "")
+
+	// Now file a NEW stamped report -> new fix_brief promotes cleanly!
+	r2, _ := papercut_report_apply(Papercut_Report{
+		target_kind   = "deckhand",
+		target_name   = "not-now-item",
+		what_tried    = "tried action again",
+		expected      = "works",
+		actual        = "broke a second time",
+		suggested_fix = "fix action properly",
+	}, agent1)
+	testing.expectf(t, r2.ok, "r2: %s", r2.error)
+	testing.expect_value(t, pending_proposals_refresh(), 1)
+	c_repromoted, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c_repromoted.status, "change_ready")
+	testing.expect(t, c_repromoted.linked_proposal_id != "", "repromoted case must link new proposal")
+
+	// Eviction recovery (dropped from pending-proposals.json without dismissal) still recovers cleanly!
+	ppath := pending_proposals_path(context.temp_allocator)
+	_ = os.write_entire_file(ppath, transmute([]u8)string(`{"version":2,"proposals":[]}` + "\n"))
+	pending_proposals_reset_cache_for_test()
+	_, staged_evict, ierr2 := atlas_cases_ingest_papercuts()
+	testing.expect_value(t, ierr2, "")
+	testing.expect_value(t, staged_evict, 1)
+	testing.expect_value(t, pending_proposals_refresh(), 1)
+
+	// 2. P2 #3: Anti-spoofing c.session_id for non-local, non-project callers (Home/Atlas tab & Script).
+	rh, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "home-spoof-check",
+		session_id  = "sess_spoofed_11111111",
+		what_tried  = "ran tool in home",
+		expected    = "works",
+		actual      = "failed in home",
+	}, home_agent)
+	testing.expectf(t, rh.ok, "rh: %s", rh.error)
+
+	rs, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "tool",
+		target_name = "script-spoof-check",
+		session_id  = "sess_spoofed_22222222",
+		what_tried  = "ran tool in script",
+		expected    = "works",
+		actual      = "failed in script",
+	}, script_caller)
+	testing.expectf(t, rs.ok, "rs: %s", rs.error)
+
+	entries := papercut_read_entries(memory_store_dir(), "tool", "", context.temp_allocator)
+	saw_home := false
+	saw_script := false
+	for e in entries {
+		if e.target_name == "home-spoof-check" {
+			saw_home = true
+			testing.expect_value(t, e.session_id, "sess_home_99999999")
+		}
+		if e.target_name == "script-spoof-check" {
+			saw_script = true
+			testing.expect_value(t, e.session_id, "")
+		}
+	}
+	testing.expect(t, saw_home && saw_script, "expected both home and script papercuts")
 }

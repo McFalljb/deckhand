@@ -117,6 +117,8 @@ Atlas_Case :: struct {
 	first_seen_ts:          i64,
 	last_seen_ts:           i64,
 	updated_ts:             i64,
+	dismissed_at_hits:      int,
+	dismissed_at_sessions:  int,
 }
 
 Atlas_Stamped_Papercut :: struct {
@@ -652,6 +654,8 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			first_seen_ts          = i64_of(o, "first_seen_ts"),
 			last_seen_ts           = i64_of(o, "last_seen_ts"),
 			updated_ts             = i64_of(o, "updated_ts"),
+			dismissed_at_hits      = int_of(o, "dismissed_at_hits"),
+			dismissed_at_sessions  = int_of(o, "dismissed_at_sessions"),
 		}
 		if c.unverified_source {
 			c.core_stamped = false
@@ -706,8 +710,15 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 	fmt.sbprintf(b, `,"applied_ts":%d,"applied_change_id":%d,"verified_ts":%d`,
 		c.applied_ts, c.applied_change_id, c.verified_ts)
 	strings.write_string(b, `,"verified_summary":`); json_quote(b, c.verified_summary)
-	fmt.sbprintf(b, `,"first_seen_ts":%d,"last_seen_ts":%d,"updated_ts":%d}`,
+	fmt.sbprintf(b, `,"first_seen_ts":%d,"last_seen_ts":%d,"updated_ts":%d`,
 		c.first_seen_ts, c.last_seen_ts, c.updated_ts)
+	if c.dismissed_at_hits > 0 {
+		fmt.sbprintf(b, `,"dismissed_at_hits":%d`, c.dismissed_at_hits)
+	}
+	if c.dismissed_at_sessions > 0 {
+		fmt.sbprintf(b, `,"dismissed_at_sessions":%d`, c.dismissed_at_sessions)
+	}
+	strings.write_byte(b, '}')
 }
 
 @(private = "file")
@@ -836,12 +847,12 @@ atlas_cases_upsert :: proc(
 	allocator := context.temp_allocator,
 	replace_sets := false,
 	clear_linked_proposal := false,
+	clear_dismissed := false,
 ) -> (saved: Atlas_Case, created: bool, err: string) {
 	cid := strings.trim_space(c.case_id)
 	if cid == "" do return {}, false, "case_id is required"
 	if !atlas_case_valid_source_kind(c.source_kind) do return {}, false, "invalid source_kind"
 	st := c.status != "" ? c.status : "observed"
-	if !atlas_case_valid_status(st) do return {}, false, "invalid status"
 
 	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
 
@@ -873,6 +884,10 @@ atlas_cases_upsert :: proc(
 
 	for &existing in store.cases {
 		if existing.case_id == cid {
+			// Downgrade safety: allow an unknown future status iff it matches the existing stored Case's status.
+			if !atlas_case_valid_status(st) && st != existing.status {
+				return {}, false, "invalid status"
+			}
 			if existing.first_seen_ts > 0 && existing.first_seen_ts < norm.first_seen_ts {
 				norm.first_seen_ts = existing.first_seen_ts
 			}
@@ -890,9 +905,16 @@ atlas_cases_upsert :: proc(
 				norm.evidence_refs = existing.evidence_refs
 			}
 
-			// Preserve linked metadata / verification fields if caller omitted them.
+			// Preserve linked metadata / verification / dismissal watermark fields if caller omitted them.
 			if norm.linked_session_id == "" do norm.linked_session_id = existing.linked_session_id
 			if !clear_linked_proposal && norm.linked_proposal_id == "" do norm.linked_proposal_id = existing.linked_proposal_id
+			if clear_dismissed {
+				norm.dismissed_at_hits = 0
+				norm.dismissed_at_sessions = 0
+			} else {
+				if norm.dismissed_at_hits == 0 do norm.dismissed_at_hits = existing.dismissed_at_hits
+				if norm.dismissed_at_sessions == 0 do norm.dismissed_at_sessions = existing.dismissed_at_sessions
+			}
 			if norm.last_verdict == "" do norm.last_verdict = existing.last_verdict
 			if norm.applied_ts == 0 do norm.applied_ts = existing.applied_ts
 			if norm.applied_change_id == 0 do norm.applied_change_id = existing.applied_change_id
@@ -913,6 +935,7 @@ atlas_cases_upsert :: proc(
 		}
 	}
 
+	if !atlas_case_valid_status(st) do return {}, false, "invalid status"
 	append(&store.cases, norm)
 	if wok, werr := atlas_cases_store_save_locked(&store); !wok {
 		return {}, false, werr
@@ -1037,6 +1060,8 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 				}
 				if c.status == "change_ready" {
 					c.status = "observed"
+					c.dismissed_at_hits = max(c.current_hits, 1)
+					c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
 					changed = true
 				}
 			}
@@ -1958,8 +1983,17 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		}
 
 		// Anti-flood Inbox promotion (Spec §3.2.C):
-		// Skip if already applied/verified/resolved/change_ready.
-		if saved_case.status == "applied" || saved_case.status == "verified" || saved_case.status == "resolved" || saved_case.status == "change_ready" {
+		// Skip if already applied/verified/resolved/change_ready or an unknown future status.
+		if !atlas_case_valid_status(saved_case.status) ||
+		   saved_case.status == "applied" ||
+		   saved_case.status == "verified" ||
+		   saved_case.status == "resolved" ||
+		   saved_case.status == "change_ready" {
+			continue
+		}
+
+		// Respect "not now" (remember=false) dismissal until a new report or session arrives.
+		if saved_case.dismissed_at_hits > 0 && hits <= saved_case.dismissed_at_hits && dist_sessions <= saved_case.dismissed_at_sessions {
 			continue
 		}
 
@@ -2020,7 +2054,9 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			}
 			saved_case.status = "change_ready"
 			saved_case.linked_proposal_id = staged_id
-			_, _, _ = atlas_cases_upsert(saved_case, now, context.temp_allocator, replace_sets = true)
+			saved_case.dismissed_at_hits = 0
+			saved_case.dismissed_at_sessions = 0
+			_, _, _ = atlas_cases_upsert(saved_case, now, context.temp_allocator, replace_sets = true, clear_dismissed = true)
 		}
 	}
 

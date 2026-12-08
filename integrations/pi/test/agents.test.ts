@@ -317,6 +317,50 @@ test("extractPiSystemPrompt prefers Deckhand/pi tools (bash_bg, subagent, action
 	assert.doesNotMatch(withoutSubagentsOrShell, /action_item/);
 });
 
+test("extractPiSystemPrompt omits contradictory bash_bg and parent-only hints in subagent child sessions and uses [Deckhand pi subagent] framing", () => {
+	const childPrompt = extractPiSystemPrompt(
+		{},
+		[
+			{ name: "bash_bg" },
+			{ name: "monitor" },
+			{ name: "wake_later" },
+			{ name: "contact_supervisor" },
+			{ name: "pi_tab_open" },
+			{ name: "action_item" },
+			{ name: "subagents_enable" },
+		],
+		undefined,
+		false,
+		true,
+		true,
+		true,
+	);
+	assert.ok(childPrompt);
+	assert.match(childPrompt, /^\[Deckhand pi subagent\]/);
+	assert.match(childPrompt, /You are running as a Deckhand pi subagent\./);
+	assert.doesNotMatch(childPrompt, /\[Deckhand pi session\]/);
+	assert.doesNotMatch(childPrompt, /You are running inside a Deckhand pi tab/);
+	assert.doesNotMatch(childPrompt, /prefer bash_bg \/ monitor \/ wake_later/);
+	assert.doesNotMatch(childPrompt, /built-in background run_command/);
+	assert.doesNotMatch(childPrompt, /spawning fresh isolated peer Pi tabs/);
+	assert.doesNotMatch(childPrompt, /right-sidebar action item/);
+	assert.doesNotMatch(childPrompt, /over built-in invoke_subagent/);
+	assert.match(childPrompt, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+
+	// Researcher child with web_search still keeps the MCP web_search/fetch_content hint
+	const researcherChild = extractPiSystemPrompt({}, [{ name: "web_search" }, { name: "contact_supervisor" }], undefined, false, true, true, true);
+	assert.ok(researcherChild);
+	assert.match(researcherChild, /^\[Deckhand pi subagent\]/);
+	assert.match(researcherChild, /web_search\/fetch_content/);
+
+	// Child with zero bridged tools + deckhandFirstHook + noDelegation also uses [Deckhand pi subagent]
+	const zeroToolsChild = extractPiSystemPrompt({}, [], undefined, false, true, true, true);
+	assert.ok(zeroToolsChild);
+	assert.match(zeroToolsChild, /^\[Deckhand pi subagent\]/);
+	assert.doesNotMatch(zeroToolsChild, /You are running inside a Deckhand pi tab/);
+	assert.match(zeroToolsChild, /Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session\./);
+});
+
 test("bundled default role bodies exist under lib/agent-defaults, compose with pi runtime footers, and update worker global-AGENTS wording", () => {
 	assert.deepEqual([...DECKHAND_AGENT_ROLES], ["worker", "reviewer", "researcher", "simplifier"]);
 	assert.equal(SUBAGENT_PROFILE_MAX_BYTES, 32 * 1024);

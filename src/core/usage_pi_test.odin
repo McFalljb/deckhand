@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 
 @(test)
@@ -210,3 +211,153 @@ usage_pi_state_json_is_valid_json :: proc(t: ^testing.T) {
 	m0 := mods[0].(json.Object)
 	testing.expect_value(t, m0["model"].(json.String), "gpt-6-astra")
 }
+
+@(test)
+usage_pi_nested_subagents_and_safety :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "dh-usage-pi-nested-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(dir)
+
+	outside, oerr := os.make_directory_temp("", "dh-usage-pi-outside-*", context.temp_allocator)
+	testing.expect(t, oerr == nil, "outside temp dir")
+	defer os.remove_all(outside)
+
+	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
+	run_d2 := fmt.tprintf("%s/parent-stem/run-1", proj)
+	run_d3 := fmt.tprintf("%s/parent-stem/batch-a/run-2", proj)
+	too_deep := fmt.tprintf("%s/parent-stem/a/b/c", proj) // depth 4 below <sessions>/<project>/
+	artifacts_dir := fmt.tprintf("%s/parent-stem/subagent-artifacts", proj)
+	testing.expect(t, os.make_directory_all(run_d2) == nil, "run_d2")
+	testing.expect(t, os.make_directory_all(run_d3) == nil, "run_d3")
+	testing.expect(t, os.make_directory_all(too_deep) == nil, "too_deep")
+	testing.expect(t, os.make_directory_all(artifacts_dir) == nil, "artifacts_dir")
+
+	now := usage_now()
+	ts := (now - 60) * 1000
+	mk := proc(ts_ms: i64, prov, model: string, inp, outp: i64, cost: f64) -> string {
+		return fmt.tprintf(
+			`{{"type":"message","message":{{"role":"assistant","provider":"%s","model":"%s","timestamp":%d,"usage":{{"input":%d,"output":%d,"cacheRead":0,"cacheWrite":0,"cost":{{"total":%.4f}}}}}}}}` + "\n",
+			prov, model, ts_ms, inp, outp, cost,
+		)
+	}
+
+	// Depth 0: top-level parent transcript (1 turn, 1000 tok)
+	parent_f := fmt.tprintf("%s/parent-stem.jsonl", proj)
+	testing.expect(t, os.write_entire_file_from_bytes(parent_f, transmute([]u8)mk(ts, "antigravity", "gemini-4-neon", 800, 200, 0)) == nil)
+
+	// Depth 2: <project>/<parent-stem>/run-1/session.jsonl (1 turn, 2000 tok)
+	child_d2 := fmt.tprintf("%s/session.jsonl", run_d2)
+	testing.expect(t, os.write_entire_file_from_bytes(child_d2, transmute([]u8)mk(ts, "antigravity", "gemini-4-neon", 1500, 500, 0)) == nil)
+
+	// Depth 3: <project>/<parent-stem>/batch-a/run-2/session.jsonl (1 turn, 3000 tok, openai)
+	child_d3 := fmt.tprintf("%s/session.jsonl", run_d3)
+	testing.expect(t, os.write_entire_file_from_bytes(child_d3, transmute([]u8)mk(ts, "openai", "gpt-6-astra", 2500, 500, 0.50)) == nil)
+
+	// Depth 4: must be ignored
+	deep_f := fmt.tprintf("%s/session.jsonl", too_deep)
+	testing.expect(t, os.write_entire_file_from_bytes(deep_f, transmute([]u8)mk(ts, "antigravity", "gemini-4-neon", 99_000, 0, 0)) == nil)
+
+	// subagent-artifacts: must be ignored
+	art_f := fmt.tprintf("%s/artifact.jsonl", artifacts_dir)
+	testing.expect(t, os.write_entire_file_from_bytes(art_f, transmute([]u8)mk(ts, "antigravity", "gemini-4-neon", 88_000, 0, 0)) == nil)
+
+	// Outside file referenced via symlink (escape) and symlinked dir loop: both must be ignored
+	outside_f := fmt.tprintf("%s/escaped.jsonl", outside)
+	testing.expect(t, os.write_entire_file_from_bytes(outside_f, transmute([]u8)mk(ts, "anthropic", "claude-opus", 77_000, 0, 9.99)) == nil)
+	sym_file := fmt.tprintf("%s/escape.jsonl", run_d2)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside_f, context.temp_allocator), strings.clone_to_cstring(sym_file, context.temp_allocator)) == .OK, "symlink file")
+	sym_loop := fmt.tprintf("%s/parent-stem/loop", proj)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(proj, context.temp_allocator), strings.clone_to_cstring(sym_loop, context.temp_allocator)) == .OK, "symlink loop dir")
+
+	res := usage_pi_scan_dir(dir, now, use_cache = false)
+	defer usage_pi_result_free(res)
+
+	testing.expect_value(t, len(res.entries), 2) // antigravity + openai (NOT anthropic from symlink!)
+	if len(res.entries) >= 2 {
+		ag := res.entries[0]
+		testing.expect_value(t, ag.provider, "antigravity")
+		testing.expect_value(t, ag.today.turns, i64(2)) // parent + depth-2 child
+		testing.expect_value(t, usage_period_tokens(ag.today), i64(3000)) // 1000 + 2000 (depth 4 & artifacts excluded)
+
+		oa := res.entries[1]
+		testing.expect_value(t, oa.provider, "openai")
+		testing.expect_value(t, oa.today.turns, i64(1)) // depth-3 child
+		testing.expect_value(t, usage_period_tokens(oa.today), i64(3000))
+	}
+}
+
+when TEST_HOOKS {
+@(test)
+usage_pi_nested_incremental_cache_and_cap :: proc(t: ^testing.T) {
+	usage_pi_reset_for_test()
+	defer usage_pi_reset_for_test()
+
+	dir, err := os.make_directory_temp("", "dh-usage-pi-ncache-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(dir)
+
+	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
+	run1 := fmt.tprintf("%s/parent-1/run-1", proj)
+	testing.expect(t, os.make_directory_all(run1) == nil, "run1 dir")
+
+	now := usage_now()
+	line := fmt.tprintf(
+		`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"gemini-4-neon","timestamp":%d,"usage":{{"input":500,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0}}}}}}}}` + "\n",
+		(now - 60) * 1000,
+	)
+	top_f := fmt.tprintf("%s/parent-1.jsonl", proj)
+	sub_f := fmt.tprintf("%s/session.jsonl", run1)
+	testing.expect(t, os.write_entire_file_from_bytes(top_f, transmute([]u8)line) == nil)
+	testing.expect(t, os.write_entire_file_from_bytes(sub_f, transmute([]u8)line) == nil)
+
+	// Initial scan caches both top-level and nested transcript.
+	r1 := usage_pi_scan_dir(dir, now, use_cache = true)
+	testing.expect_value(t, len(r1.entries), 1)
+	testing.expect_value(t, r1.entries[0].today.turns, i64(2))
+	testing.expect_value(t, usage_pi_cache_len_for_test(), 2)
+	usage_pi_result_free(r1)
+
+	// Re-scan unchanged -> cache hit, still 2 turns and 2 cached files.
+	r2 := usage_pi_scan_dir(dir, now, use_cache = true)
+	testing.expect_value(t, r2.entries[0].today.turns, i64(2))
+	testing.expect_value(t, usage_pi_cache_len_for_test(), 2)
+	usage_pi_result_free(r2)
+
+	// Grow nested transcript -> cache invalidates and updates turn count to 3.
+	both := strings.concatenate({line, line}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file_from_bytes(sub_f, transmute([]u8)both) == nil)
+	r3 := usage_pi_scan_dir(dir, now, use_cache = true)
+	testing.expect_value(t, r3.entries[0].today.turns, i64(3))
+	testing.expect_value(t, usage_pi_cache_len_for_test(), 2)
+	usage_pi_result_free(r3)
+
+	// Delete nested transcript -> evicted cleanly from pi_usage_cache.
+	os.remove(sub_f)
+	r4 := usage_pi_scan_dir(dir, now, use_cache = true)
+	testing.expect_value(t, len(r4.entries), 1)
+	testing.expect_value(t, r4.entries[0].today.turns, i64(1))
+	testing.expect_value(t, usage_pi_cache_len_for_test(), 1)
+	usage_pi_result_free(r4)
+
+	// Bounded walk cap: cap total visited entries so huge subagent trees stay bounded
+	// and never starve top-level transcripts.
+	for i in 0 ..< 8 {
+		rdir := fmt.tprintf("%s/parent-1/run-%02d", proj, i + 2)
+		testing.expect(t, os.make_directory_all(rdir) == nil)
+		rf := fmt.tprintf("%s/session.jsonl", rdir)
+		testing.expect(t, os.write_entire_file_from_bytes(rf, transmute([]u8)line) == nil)
+	}
+	saved_cap := usage_pi_walk_max_entries
+	usage_pi_walk_max_entries = 6 // enough for proj (1) + top-level entries (2) + a few subdirs, far fewer than all 8 runs
+	defer usage_pi_walk_max_entries = saved_cap
+
+	r_cap := usage_pi_scan_dir(dir, now, use_cache = false)
+	defer usage_pi_result_free(r_cap)
+	testing.expect_value(t, len(r_cap.entries), 1)
+	if len(r_cap.entries) == 1 {
+		// Top-level transcript (1 turn) must be counted, and total turns must stay strictly below all 9 files.
+		testing.expect(t, r_cap.entries[0].today.turns >= 1, "top-level transcript must not be starved")
+		testing.expect(t, r_cap.entries[0].today.turns < 9, "walk cap must bound visited nested entries")
+	}
+}
+} // when TEST_HOOKS

@@ -48,7 +48,7 @@ def parse(text):
             pending_section = line
         m = STRUCT.match(line)
         if not m:
-            if " :: struct" in line:
+            if " :: struct" in line and not line.lstrip().startswith("//"):
                 raise Bad(f"{SRC}:{i + 1}: a struct this script cannot read: {line.strip()}")
             i += 1
             continue

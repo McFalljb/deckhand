@@ -274,10 +274,12 @@ wire_run :: proc(t: ^testing.T, cmd: Command, out: ^$T, loc := #caller_location)
 
 @(private = "file")
 Wire_Env :: struct {
-	ir:       IR_Env,
-	home:     string, // stands in for $HOME (native harness files)
-	old_home: string,
-	old_envs: [4]string,
+	ir:           IR_Env,
+	home:         string, // stands in for $HOME (native harness files)
+	old_home:     string,
+	old_envs:     [4]string,
+	old_home_env: string, // heap
+	had_home_env: bool,
 }
 
 @(private = "file")
@@ -291,7 +293,12 @@ wire_env_begin :: proc(t: ^testing.T, label: string) -> Wire_Env {
 	os.make_directory_all(e.home)
 	e.old_home = customization_home_override
 	customization_home_override = e.home
-	// no harness may read the real home's sessions or settings
+	// no harness may read the real home's sessions or settings: the account lists and the memory
+	// index look under $HOME (~/.claude*, ~/.codex) besides the folders these variables name
+	old_home_env, had_home_env := os.lookup_env("HOME", context.temp_allocator)
+	e.old_home_env, e.had_home_env = strings.clone(old_home_env, runtime.heap_allocator()), had_home_env
+	os.set_env("HOME", e.home)
+	testing.expect_value(t, codex_home_config(), fmt.tprintf("%s/.codex", e.home))
 	for key, i in WIRE_ENV_KEYS {
 		e.old_envs[i] = strings.clone(os.get_env(key, context.temp_allocator), runtime.heap_allocator())
 		dir := fmt.tprintf("%s/%s", e.ir.root, strings.to_lower(key, context.temp_allocator))
@@ -320,6 +327,9 @@ wire_env_end :: proc(e: ^Wire_Env) {
 	skills_snapshot_reset_for_test()
 	memory_snapshot_reset_for_test()
 	customization_home_override = e.old_home
+	if e.had_home_env do os.set_env("HOME", e.old_home_env)
+	else do os.unset_env("HOME")
+	delete(e.old_home_env, runtime.heap_allocator())
 	for key, i in WIRE_ENV_KEYS {
 		if e.old_envs[i] != "" do os.set_env(key, e.old_envs[i])
 		else do os.unset_env(key)

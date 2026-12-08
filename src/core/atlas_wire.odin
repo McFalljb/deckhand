@@ -27,6 +27,11 @@ import jg "../jsonguard"
 
 // Decodes one result payload into out^ (reset first). Strings and slices are allocated from
 // `allocator`; err is static or allocated from context.temp_allocator.
+//
+// `allocator` must be a scratch allocator that is freed as a whole (context.temp_allocator, an
+// arena that is reset): on an error, whatever was decoded before it is dropped, not freed field by
+// field, and the Atlas_Wire_* structs have no destroy proc for a decoded value either. With a
+// heap allocator both would leak.
 atlas_wire_decode :: proc(data: string, out: ^$T, allocator := context.temp_allocator) -> (ok: bool, err: string) {
 	out^ = {}
 	// Every payload is an object; json.unmarshal would take a bare null for a zero struct.

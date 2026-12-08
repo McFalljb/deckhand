@@ -5,7 +5,8 @@
  *   `<PI_KIT_NOTES_DIR>/instructions/agents/*.md` and `<projectRoot>/.deckhand/agents/*.md`
  *   with pi-subagents via `pi-subagents:runtime-agent-register:v1`, honoring canonical YAML
  *   frontmatter, cross-provider/fallback model routing, and live refresh on `before_agent_start`
- *   and model switches.
+ *   and model switches. A name that one of pi-subagents' own agent files already uses is left to
+ *   that file (registering both breaks every `subagent` call) and reported once as a warning.
  * - Exposes Deckhand's bundled workflow skills (`delegate`, `adversarial-review`, `research`,
  *   `simplify`, `worktree-discipline`) and prompt templates (`/delegate`, `/review`, `/research`,
  *   `/simplify`) through pi's `resources_discover` hook (stepping back for pi-kit's overlapping
@@ -97,6 +98,7 @@ export default function deckhandAgents(pi: any) {
 	let lastParentModel: string | undefined;
 	let lastAvailSig: string | undefined;
 	let lastSig: string | undefined;
+	let lastShadowed = "";
 
 	const register = (ctx?: any) => {
 		const notesDir = notesDirFromEnv();
@@ -119,6 +121,11 @@ export default function deckhandAgents(pi: any) {
 				: undefined;
 		if (active) active.disposeAll();
 		active = registerDeckhandAgents(pi, INTEGRATION_DIR, undefined, notesDir, opts);
+		const shadowed = active.shadowed
+			.map((s) => `Deckhand agent "${s.name}" is not registered: ${s.path} already gives pi-subagents an agent of that name, and registering both breaks every subagent call. pi-subagents runs its own until you archive or rename that file.`)
+			.join("\n");
+		if (shadowed && shadowed !== lastShadowed && ctx?.hasUI) ctx.ui.notify(shadowed, "warning");
+		lastShadowed = shadowed;
 		lastNotesDir = notesDir;
 		lastCwd = cwd;
 		lastProjectTrusted = projectTrusted;

@@ -266,9 +266,17 @@ palette_move :: proc(d: int) {
 	palette_keep_visible()
 }
 
+// Number of result rows that fit in the current window height (at least 3, at most PALETTE_ROWS).
+palette_vis_rows :: proc(h: f32 = 0) -> int {
+	win_h := h > 0 ? h : ui_win_h
+	if win_h <= 0 do return PALETTE_ROWS
+	return clamp(int((win_h - px(PALETTE_TOP + 96)) / px(ROW_H)), 3, PALETTE_ROWS)
+}
+
 palette_keep_visible :: proc() {
+	vis := palette_vis_rows()
 	if palette.selected < palette.first do palette.first = palette.selected
-	if palette.selected >= palette.first + PALETTE_ROWS do palette.first = palette.selected - PALETTE_ROWS + 1
+	if palette.selected >= palette.first + vis do palette.first = palette.selected - vis + 1
 }
 
 // The query changed: back to the best match.

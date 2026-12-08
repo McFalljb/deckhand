@@ -47,9 +47,39 @@ chrome_scroll_event :: proc(e: ^sapp.Event) {
 
 // Before a layout (ui_layout): the deltas since the last one, in one Clay update.
 chrome_scroll_flush :: proc() {
-	if !pending.any do return
+	if !pending.any {
+		// Prune closed scroll containers once per layout so Clay's 100-slot
+		// scrollContainerDatas arena never saturates between wheel events.
+		if clay.GetCurrentContext() != nil do clay.UpdateScrollContainers(false, {0, 0}, 1.0 / 60)
+		return
+	}
 	p := pending
 	pending = {}
 	clay.SetPointerState(p.at, false)
 	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
+	// Clay's UpdateScrollContainers updates only the single innermost clip element under the pointer.
+	// When that element is horizontal-only (e.g. an inline ui_text_input inside a vertical scroll
+	// list such as nav/spbody/atlas), vertical scroll deltas were swallowed by it. Forward delta_px.y
+	// to the innermost enclosing vertical scroll container that can scroll.
+	if p.delta_px.y != 0 {
+		overs := clay.GetPointerOverIds()
+		top_clip_idx := -1
+		top_vert_idx := -1
+		top_vert_sc: clay.ScrollContainerData
+		for i := int(overs.length) - 1; i >= 0; i -= 1 {
+			eid := overs.internalArray[i]
+			sc := clay.GetScrollContainerData(eid)
+			if !sc.found || sc.scrollPosition == nil do continue
+			if top_clip_idx == -1 do top_clip_idx = i
+			if sc.config.vertical && sc.contentDimensions.height > sc.scrollContainerDimensions.height {
+				top_vert_idx = i
+				top_vert_sc = sc
+				break
+			}
+		}
+		if top_vert_idx >= 0 && top_clip_idx > top_vert_idx {
+			max_neg := -max(top_vert_sc.contentDimensions.height - top_vert_sc.scrollContainerDimensions.height, f32(0))
+			top_vert_sc.scrollPosition.y = clamp(top_vert_sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
+		}
+	}
 }

@@ -723,12 +723,14 @@ event :: proc(e: ^sapp.Event) {
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
+	// a toast's action button renders at Z_TOAST (above modals), so it gets clicks first;
+	// non-button toasts and clicks outside the button return false and fall through to modals.
+	if toast_event(e) do return
 	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input
 	// in top-most Z-layer order (ui_overlay.odin); ⌘Q still quits
 	if overlay_modal_event(e) do return
 	// a peek (ui_peek.odin) is for looking: like the bell's popover it takes the keys and clicks
 	// (nothing reaches its terminal or what is under it); a ⌘ chord not its own closes it and goes on
-	if toast_event(e) do return // a toast's Undo (toast.odin)
 	if peek_event(e) do return
 	// a Files drag takes every key, paste and dropped file until it ends (Esc cancels): before the
 	// global shortcuts, so none acts mid-drag and nothing reaches a terminal (ui_files.odin)
@@ -1178,6 +1180,13 @@ ui_dispatch_hit :: proc(hit: Hit, pane_id: u64 = 0) {
 	case Hit_Comments:      comments_click(h)
 	case Hit_Claude:        claude_click(fp, h)
 	case Hit_Machine:       sidebar_click(h, app.pointer)
+	case Hit_Mod_Bar:
+		for b in state.mod_bars {
+			if b.mod_id == h.mod_id && b.bar_id == h.bar_id && b.session_id == h.session_id && b.action_id == h.action_id && b.action_id != "" {
+				ui_do(core.Mod_Action{mod_id = b.mod_id, action_id = b.action_id})
+				break
+			}
+		}
 	case Hit_Changes:
 		if h.what == .Tool {
 			if v := core.pane_changes(fp); v != nil do changes_tool_run(v, Changes_Tool(h.index))
@@ -1239,7 +1248,7 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	if a, is := h.(Hit_Action_Item_UI); is && a.what == .Field do cursor = .IBEAM
 	if _, is := h.(Hit_Divider); is do cursor = .RESIZE_EW
 	if d, is := h.(Hit_Pane_Divider); is do cursor = pane_divider_across(u64(d)) ? .RESIZE_EW : .RESIZE_NS
-	if sapp.get_mouse_cursor() != cursor do sapp.set_mouse_cursor(cursor)
+	if sapp.isvalid() && sapp.get_mouse_cursor() != cursor do sapp.set_mouse_cursor(cursor)
 	if h == ui_hover do return
 	// own copies: session ids and tokens point into lists that get replaced
 	#partial switch x in ui_hover {
@@ -1464,8 +1473,8 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			else if !(in_filter && attention_step(1)) do tf_end(f, shift)
 		case .SPACE: // the Attention view's keyboard row: Peek (ui_peek.odin); else a space (its CHAR)
 			if in_filter && attention_peek_key() do app.key_taken = true
-		case .PAGE_UP:   if in_palette do palette_move(-PALETTE_ROWS)
-		case .PAGE_DOWN: if in_palette do palette_move(PALETTE_ROWS)
+		case .PAGE_UP:   if in_palette do palette_move(-palette_vis_rows())
+		case .PAGE_DOWN: if in_palette do palette_move(palette_vis_rows())
 		case .TAB:       if in_palette do palette_move(shift ? -1 : 1)
 		}
 		return true
@@ -1540,7 +1549,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			steps := int(palette.scroll_acc)
 			if steps != 0 {
 				palette.scroll_acc -= f32(steps)
-				palette.first = clamp(palette.first - steps, 0, max(len(palette_results()) - PALETTE_ROWS, 0))
+				palette.first = clamp(palette.first - steps, 0, max(len(palette_results()) - palette_vis_rows(), 0))
 				app.redraw = true
 			}
 			return true

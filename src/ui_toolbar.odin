@@ -1017,7 +1017,7 @@ TIP_LINES :: 6 // at most, per part (the last cut with an ellipsis)
 // edge), clamped to the window. A long one wraps at TIP_WRAP_W; its shortcut
 // stays on the right of its first line.
 tooltip_layout :: proc(w, h: f32) {
-	if !tip.shown || tip.off do return
+	if !tip.shown || tip.off || mod_prompt_open() do return
 	label, keys := hit_tip(ui_hover)
 	if label == "" do return
 	th := theme()

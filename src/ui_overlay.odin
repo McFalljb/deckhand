@@ -47,10 +47,10 @@ overlay_modal_event :: proc(e: ^sapp.Event) -> bool {
 		if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return true
 		if e.type == .FILES_DROPPED do return true
 		// Highest Z layer wins:
-		// 1. Popover/menu opened over a modal (Z_MODAL_POPOVER)
-		if menu.open && modal_open() do return menu_event(e)
-		// 2. Mod prompt (Z_MODAL_PROMPT = 24) above job_sheet / action_item (Z_MODAL = 20)
+		// 1. Mod prompt (Z_MODAL_PROMPT = 24) has no child menus; beats pre-existing menus & lower modals.
 		if mod_prompt_open() do return mod_prompt_event(e)
+		// 2. Popover/menu opened over another modal (e.g. job_sheet dropdowns at Z_MODAL_POPOVER)
+		if menu.open && modal_open() do return menu_event(e)
 		// 3. Job sheet or Action item (Z_MODAL = 20)
 		if job_sheet_open() do return job_sheet_event(e)
 		return action_item_event(e)

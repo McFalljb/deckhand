@@ -4,7 +4,7 @@ package main
 //   - Per-frame layout-time hit/tip registry (ui_hits, ui_hit_reset, ui_hit_reg, ui_hit_lookup, ui_tip_lookup)
 //   - Explicit single-line and wrapped text helpers (txt_single, txt_wrap, wrap_long_tokens)
 //   - Unified buttons, badges, cards, section headers, and error lines
-//   - Greedy horizontal flow-wrap rows (ui_flow_rows, ui_flow_row)
+//   - Greedy horizontal flow-wrap rows (ui_flow_rows)
 //   - Shared overflow-safe banner bar (ui_banner) with `…` secondary overflow menu
 //   - Centered wrapped empty/status placeholder (ui_placeholder)
 //   - Horizontally clipped, caret-scrolling single-line text input (ui_text_input)
@@ -49,17 +49,34 @@ ui_hit_strings: [dynamic]string
 @(private = "file")
 ui_overflow_menus: map[u32][dynamic]UI_Overflow_Item
 
+@(private = "file")
+ui_input_weights: map[u32]u16
+
 // Clears the per-frame hit, tooltip, and overflow tables at the start of ui_layout().
 ui_hit_reset :: proc() {
 	heap := runtime.heap_allocator()
 	if ui_hits.allocator.procedure == nil do ui_hits = make([dynamic]UI_Hit_Entry, 0, 128, heap)
 	if ui_hscroll_clips.allocator.procedure == nil do ui_hscroll_clips = make([dynamic]u32, 0, 16, heap)
 	if ui_hit_strings.allocator.procedure == nil do ui_hit_strings = make([dynamic]string, 0, 128, heap)
+	if ui_input_weights == nil do ui_input_weights = make(map[u32]u16, 16, heap)
 	clear(&ui_hits)
 	clear(&ui_hscroll_clips)
+	clear(&ui_input_weights)
 	for s in ui_hit_strings do delete(s, heap)
 	clear(&ui_hit_strings)
 	for _, &items in ui_overflow_menus do clear(&items)
+}
+
+ui_input_weight_reg :: proc(text_id: clay.ElementId, weight: u16) {
+	if text_id.id == 0 do return
+	if ui_input_weights == nil do ui_input_weights = make(map[u32]u16, 16, runtime.heap_allocator())
+	ui_input_weights[text_id.id] = weight
+}
+
+ui_input_weight :: proc(text_id: clay.ElementId) -> u16 {
+	if text_id.id == 0 || ui_input_weights == nil do return WEIGHT_REGULAR
+	if w, ok := ui_input_weights[text_id.id]; ok do return w
+	return WEIGHT_REGULAR
 }
 
 ui_hscroll_clip_reg :: proc(id: clay.ElementId) {
@@ -156,14 +173,23 @@ txt_wrap :: proc(col: core.Rgba, weight: u16 = WEIGHT_REGULAR, mode: clay.TextWr
 
 // Inserts line breaks into unbroken tokens (long paths, URLs, slugs, hashes) wider than `max_w`
 // so Clay's `.Words` wrapping keeps text inside its card/column instead of overflowing horizontally.
-wrap_long_tokens :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI) -> string {
-	if s == "" || max_w <= px(32) do return s
+// Also maps byte offset `offset` (when >= 0) from `s` into the returned string so a caret stays exact.
+wrap_long_tokens_with_offset :: proc(s: string, offset: int, max_w: f32, font_id: u16 = FONT_UI) -> (out: string, out_offset: int) {
+	if s == "" || max_w <= px(32) do return s, clamp(offset, 0, len(s))
 	limit := max(max_w - px(8), px(32))
-	if text_w(s, font_id) <= limit do return s
+	if text_w(s, font_id) <= limit do return s, clamp(offset, 0, len(s))
+	kind, bold := font_id_split(font_id)
+	italic, semibold := font_id_italic(font_id), font_id_semibold(font_id)
 	b := strings.builder_make(0, len(s) + 16, context.temp_allocator)
+	mapped := false
+	out_offset = 0
 	i := 0
 	for i < len(s) {
 		if s[i] == ' ' || s[i] == '\n' || s[i] == '\t' {
+			if !mapped && offset == i {
+				out_offset = strings.builder_len(b)
+				mapped = true
+			}
 			strings.write_byte(&b, s[i])
 			i += 1
 			continue
@@ -172,42 +198,42 @@ wrap_long_tokens :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI) -> strin
 		for i < len(s) && s[i] != ' ' && s[i] != '\n' && s[i] != '\t' do i += 1
 		word := s[start:i]
 		if text_w(word, font_id) <= limit {
+			if !mapped && offset >= start && offset < i {
+				out_offset = strings.builder_len(b) + (offset - start)
+				mapped = true
+			}
 			strings.write_string(&b, word)
 			continue
 		}
 		rem := word
+		src_off := start
 		for len(rem) > 0 {
-			if text_w(rem, font_id) <= limit {
-				strings.write_string(&b, rem)
-				break
-			}
-			lo, hi := 0, len(rem)
-			best := 0
-			for lo <= hi {
-				mid := (lo + hi) / 2
-				for mid > 0 && mid < len(rem) && (rem[mid] & 0xc0) == 0x80 do mid -= 1
-				if mid == 0 {
+			fit := len(rem)
+			if text_w(rem, font_id) > limit {
+				fit = text_fit(rem, limit, kind, bold, italic, semibold)
+				if fit <= 0 {
 					_, sz := utf8.decode_rune_in_string(rem)
-					best = max(1, sz)
-					break
-				}
-				if text_w(rem[:mid], font_id) <= limit {
-					best = mid
-					lo = mid + 1
-				} else {
-					hi = mid - 1
+					fit = max(1, sz)
 				}
 			}
-			if best <= 0 {
-				_, sz := utf8.decode_rune_in_string(rem)
-				best = max(1, sz)
+			if !mapped && offset >= src_off && offset < src_off + fit {
+				out_offset = strings.builder_len(b) + (offset - src_off)
+				mapped = true
 			}
-			strings.write_string(&b, rem[:best])
-			rem = rem[best:]
+			strings.write_string(&b, rem[:fit])
+			rem = rem[fit:]
+			src_off += fit
 			if len(rem) > 0 do strings.write_byte(&b, '\n')
 		}
 	}
-	return strings.to_string(b)
+	res := strings.to_string(b)
+	if !mapped do out_offset = offset >= len(s) ? len(res) : 0
+	return res, out_offset
+}
+
+wrap_long_tokens :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI) -> string {
+	out, _ := wrap_long_tokens_with_offset(s, -1, max_w, font_id)
+	return out
 }
 
 // ---- buttons, badges, cards, section headers, errors ----
@@ -325,7 +351,6 @@ ui_button :: proc(
 		},
 		backgroundColor = bg,
 		cornerRadius    = clay.CornerRadiusAll(radius),
-		clip            = {horizontal = true},
 	}
 	if has_border {
 		decl.border = {color = cc(border_col), width = clay.BorderOutside(pu(core.BORDER_W))}
@@ -363,7 +388,6 @@ ui_badge :: proc(label: string, col: core.Rgba, max_w: f32 = 0, bg_alpha: f32 = 
 		},
 		backgroundColor = cc(with_alpha(col, bg_alpha)),
 		cornerRadius    = clay.CornerRadiusAll(px(RADIUS_SM)),
-		clip            = {horizontal = true},
 	}
 	if bordered {
 		decl.border = {color = cc(with_alpha(col, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))}
@@ -388,13 +412,6 @@ ui_card_cfg :: proc(pad: f32 = SP_3, gap_v: f32 = SP_2, bg: core.Rgba = {}, widt
 		cornerRadius    = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border          = {color = cc(bcol), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}
-}
-
-// Convenience wrapper returning a Clay card scope for `if ui_card(id, ...) { ... }`.
-// Uses Clay's open/close pattern via clay.UI(id)(ui_card_cfg(...)) in callers or ui_card_cfg directly.
-ui_card :: proc(id: clay.ElementId, pad: f32 = SP_3, gap_v: f32 = SP_2, bg: core.Rgba = {}, width: f32 = 0, border_col: core.Rgba = {}) -> clay.ElementDeclaration {
-	_ = id
-	return ui_card_cfg(pad, gap_v, bg, width, border_col)
 }
 
 ui_section_header :: proc(title: string, width: f32, right_meta := "", count: int = -1) {
@@ -446,78 +463,6 @@ ui_flow_rows :: proc(widths: []f32, max_w: f32, gap_x: f32) -> [][2]int {
 	}
 	append(&rows, [2]int{start, len(widths)})
 	return rows[:]
-}
-
-UI_Flow_Item :: struct {
-	id:        clay.ElementId,
-	label:     string,
-	variant:   UI_Button_Variant,
-	hovered:   bool,
-	selected:  bool,
-	disabled:  bool,
-	small:     bool,
-	hit:       Hit,
-	tip:       string,
-	badge_col: core.Rgba, // non-zero: render as ui_badge instead of ui_button
-	fixed_w:   f32,
-}
-
-// Lays out homogeneous or mixed button/badge items across as many horizontal rows as needed
-// to stay strictly within `max_w` (framebuffer px).
-ui_flow_row :: proc(items: []UI_Flow_Item, max_w: f32, gap_x: f32 = SP_1, gap_y: f32 = SP_1, prefix := "", prefix_font: u16 = FONT_UI_SMALL) {
-	if len(items) == 0 && prefix == "" do return
-	th := theme()
-	gx := px(gap_x)
-	limit := max(max_w, px(60))
-	n := len(items) + (prefix != "" ? 1 : 0)
-	widths := make([]f32, n, context.temp_allocator)
-	off := 0
-	if prefix != "" {
-		widths[0] = min(text_w(prefix, prefix_font), limit)
-		off = 1
-	}
-	for it, i in items {
-		w: f32
-		if it.fixed_w > 0 {
-			w = min(it.fixed_w, limit)
-		} else if it.badge_col != {} {
-			w = ui_badge_w(it.label, limit)
-		} else {
-			w = min(ui_button_w(it.label, it.variant, it.small), limit)
-		}
-		widths[off + i] = w
-	}
-	ranges := ui_flow_rows(widths, limit, gx)
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(gap_y)}}) {
-		for r in ranges {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(gap_x), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					if prefix != "" && idx == 0 {
-						clay.TextDynamic(clip(prefix, limit, prefix_font), txt_single(th.text_muted, prefix_font))
-						continue
-					}
-					it := items[idx - off]
-					if it.badge_col != {} {
-						ui_badge(it.label, it.badge_col, max_w = limit)
-					} else {
-						ui_button(
-							id       = it.id,
-							label    = it.label,
-							variant  = it.variant,
-							hovered  = it.hovered,
-							selected = it.selected,
-							disabled = it.disabled,
-							small    = it.small,
-							hit      = it.hit,
-							tip      = it.tip,
-							fixed_w  = it.fixed_w,
-							max_w    = limit,
-						)
-					}
-				}
-			}
-		}
-	}
 }
 
 // ---- shared overflow-safe banner ----
@@ -818,6 +763,7 @@ ui_text_input :: proc(cfg: UI_Text_Input_Cfg) {
 	inner_w := max(est_box_w - px(pad_l + pad_r) - extra_w, px(24))
 
 	ui_text_input_sync_scroll(cfg.field, inner_w, cfg.focused, weight)
+	ui_input_weight_reg(cfg.text_id, weight)
 
 	sizing_w := cfg.width > 0 ? clay.SizingFixed(cfg.width) : clay.SizingGrow()
 	if clay.UI(cfg.box_id)({
@@ -868,6 +814,7 @@ ui_text_input_inner :: proc(text_id: clay.ElementId, f: ^Text_Field, placeholder
 	th := theme()
 	w := max(inner_w, px(24))
 	ui_text_input_sync_scroll(f, w, focused, weight)
+	ui_input_weight_reg(text_id, weight)
 	clip_id := clay.ID("ui_in_clip", text_id.id)
 	ui_hscroll_clip_reg(clip_id)
 	if clay.UI(clip_id)({

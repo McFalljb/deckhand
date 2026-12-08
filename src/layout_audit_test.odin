@@ -216,11 +216,12 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 	}
 	name :: proc(p: Piece) -> string {return p.text != "" ? fmt.tprintf("%q", p.text) : "an icon"}
 	for p, i in ps {
-		// Horizontally scissored text without a trailing ellipsis (except intentional horizontal-scroll strips/fields).
+		// Horizontally scissored text (except intentional horizontal-scroll strips/fields).
+		// Fail even if text ends with "…" because the ellipsis itself was scissored off.
 		if p.text != "" && !p.hscroll {
 			if cl, has_clip := p.clip.?; has_clip {
-				if (p.raw_box.x0 < cl.x0 - 1.5 || p.raw_box.x1 > cl.x1 + 1.5) && !strings.has_suffix(p.text, "…") && !strings.has_suffix(p.text, "...") {
-					append(&bad, fmt.tprintf("%s: %q is horizontally scissored without ellipsis (raw %.0f..%.0f, clip %.0f..%.0f)", where_, p.text, p.raw_box.x0, p.raw_box.x1, cl.x0, cl.x1))
+				if p.raw_box.x0 < cl.x0 - 0.5 || p.raw_box.x1 > cl.x1 + 0.5 {
+					append(&bad, fmt.tprintf("%s: %q is horizontally scissored (raw %.0f..%.0f, clip %.0f..%.0f)", where_, p.text, p.raw_box.x0, p.raw_box.x1, cl.x0, cl.x1))
 				}
 			}
 			// Blank/vanished primary label clipped down to bare "…" outside an explicit overflow/more button.
@@ -1675,35 +1676,47 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 	saved_dpi := app.dpi
 	saved_replica := core.replica_process
 	saved_home_dir := state.settings.home_dir
+	saved_remote := state.settings.remote_machines
 	state.settings.home_dir = root
+	state.settings.remote_machines = true
 	defer {
 		app.dpi = saved_dpi
 		fonts_apply(theme_font_config(theme()), app.dpi)
 		core.replica_process = saved_replica
 		state.settings.home_dir = saved_home_dir
+		state.settings.remote_machines = saved_remote
 		state.live = {}
+		state.reload = {}
 		clear(&state.mod_bars)
 		clear(&state.mod_panels)
 		clear(&state.jobs)
 		clear(&state.settings.claude_accounts)
 		state.focus_widget = ""
+		files_cancel_edit()
+		setup_ui.edit = SETUP_EDIT_NONE
+		setup_ui.step = 0
+		setup_ui.acct_show = false
 		_ = core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
 		spage.on = false
 		spage.edit.kind = .None
 		upage.on = false
+		state.home_open = false
 		if job_sheet_open() do _, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
 		if action_item_open() do action_item_close(save_draft = false)
 		panel_prompt_close()
 		core.close_all()
 	}
 
-	// Build a depth-10 file tree project.
+	// Build a depth-10 file tree project (with a minimal .git dir so Changes tab opens cleanly).
 	proj_dir := fmt.tprintf("%s/deep-proj", root)
 	deep := proj_dir
 	for d in 1 ..= 10 {
 		deep = fmt.tprintf("%s/level-%02d-segment", deep, d)
 	}
 	os.make_directory_all(deep)
+	os.make_directory_all(fmt.tprintf("%s/.git/objects", proj_dir))
+	os.make_directory_all(fmt.tprintf("%s/.git/refs", proj_dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/.git/HEAD", proj_dir), transmute([]u8)string("ref: refs/heads/main\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/very-long-leaf-filename-for-depth-ten-tree.odin", deep), transmute([]u8)string("package p\n"))
 	r := core.run_command(core.Add_Project{cwd = proj_dir}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
@@ -1722,7 +1735,7 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 		core.Claude_Account_Setting{dir = strings.clone("/Users/me/.claude-b"), label = strings.clone("enterprise-staging-account-bravo-35")},
 	)
 
-	// Create ordinary session with a Pi tab + Dead shell tab + Held-away tab + Claude tab.
+	// Create ordinary session with a Pi tab + Dead Pi tab + Held-away tab + Claude tab + Changes tab.
 	s := core.Open_Session{
 		id            = core.new_id(),
 		project_id    = pid_val,
@@ -1732,7 +1745,7 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 		title         = strings.clone("Production cluster migration and database pool audit"),
 	}
 	t_pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running, agent = .Idle, waiting = true}
-	t_dead := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = strings.clone("shell"), status = .Exited, exit = {known = true, code = 137}}
+	t_dead := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("dead-pi"), status = .Exited, exit = {known = true, code = 137}}
 	t_away := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = strings.clone("held"), status = .Running, held_away = 99999}
 	t_cl := core.Tab{id = core.new_id(), kind = core.Claude_Tab{account = strings.clone("/Users/me/.claude-a")}, title = strings.clone("claude"), status = .Running, agent = .Working, waiting = true}
 	append(&s.tabs, t_pi, t_dead, t_away, t_cl)
@@ -1784,6 +1797,21 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 	})
 
 	long_input := strings.repeat("segment_0123456789_", 8, context.temp_allocator)
+	rename_target := fmt.tprintf("%s/level-01-segment", core.files_root())
+
+	expect_el :: proc(t: ^testing.T, id: clay.ElementId, label: string) {
+		d := clay.GetElementData(id)
+		testing.expectf(t, d.found && d.boundingBox.width > 0.5 && d.boundingBox.height > 0.5, "%s: expected non-zero box (found=%v w=%.1f h=%.1f)", label, d.found, d.boundingBox.width, d.boundingBox.height)
+	}
+	has_text_cmd :: proc(cmds: clay.ClayArray(clay.RenderCommand), needle: string) -> bool {
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType != .Text do continue
+			txt := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
+			if strings.contains(txt, needle) do return true
+		}
+		return false
+	}
 
 	problems := 0
 	check :: proc(t: ^testing.T, cmds: clay.ClayArray(clay.RenderCommand), label: string, w, h: f32, problems: ^int) {
@@ -1800,6 +1828,7 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 		for log_h in ([]f32{480, 860}) {
 			h := log_h * dpi
 			for centre_w in ([]f32{360, 450, 540, 660}) {
+				state.current_session = s.id
 				state.layout.left_open = true
 				state.layout.right_open = true
 				state.layout.left_width = 240
@@ -1807,14 +1836,29 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 				w := (240 + centre_w + 240) * dpi
 				tag := fmt.tprintf("dpi=%.0f c=%.0f h=%.0f", dpi, centre_w, log_h)
 
-				// 1. Banners + Mod panel + Mod hint bar + 35-char Claude account tag + active sidebar filter with waiting session.
+				// 1. Banners (update, holder, reload, claude_reload, comments, mod bar) + Mod panel + 35-char Claude account tag + active sidebar filter.
 				_ = core.run_command(core.Set_Filter{text = "nomatch-filter-xyz"}, {kind = .UI})
 				tf_set(&filter_field, "nomatch-filter-xyz")
 				core.replica_process = true
 				state.live.update = {offered = true, release = {version = "0.99.0"}, phase = .None}
 				state.live.holder_lost = {lost = true, alive = true, sessions = 3, stop = true}
+				state.reload.from_save = true
+				state.reload.claude.from_save = true
+				if cs := core.find_session(s.id); cs != nil {
+					append(&cs.comments, core.Pending_Comment{id = core.new_id(), tab_id = t_pi.id, what = "src/main.odin:12", text = "Please verify overflow behavior"})
+				}
 				state.layout.left_tab = .Sessions
-				check(t, ui_layout(w, h), fmt.tprintf("%s banners+mod+filter", tag), w, h, &problems)
+				cmds1 := ui_layout(w, h)
+				expect_el(t, clay.ID("update_bar"), fmt.tprintf("%s update_bar", tag))
+				expect_el(t, clay.ID("holder_bar"), fmt.tprintf("%s holder_bar", tag))
+				expect_el(t, clay.ID("reload_bar"), fmt.tprintf("%s reload_bar", tag))
+				expect_el(t, clay.ID("claude_reload_bar"), fmt.tprintf("%s claude_reload_bar", tag))
+				expect_el(t, clay.ID("cm_strip"), fmt.tprintf("%s cm_strip", tag))
+				testing.expectf(t, has_text_cmd(cmds1, "[mod:"), "%s: mod bar rendered", tag)
+				testing.expectf(t, has_text_cmd(cmds1, "mod:"), "%s: mod panel rendered", tag)
+				check(t, cmds1, fmt.tprintf("%s banners+mod+filter", tag), w, h, &problems)
+				if cs := core.find_session(s.id); cs != nil do clear(&cs.comments)
+				state.reload = {}
 				state.live.update = {}
 				state.live.holder_lost = {}
 				core.replica_process = false
@@ -1823,54 +1867,81 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 
 				// 2. Depth-10 file tree + focused long-text file rename.
 				state.layout.left_tab = .Files
+				_ = ui_layout(w, h) // ensure tree_view has scanned proj_dir
+				files_begin_edit(.Rename, rename_target, long_input)
+				core.inbox_drain()
 				state.focus_widget = "files_name"
-				tf_set(&files_name_field, long_input)
-				check(t, ui_layout(w, h), fmt.tprintf("%s files-depth10+rename", tag), w, h, &problems)
+				cmds2 := ui_layout(w, h)
+				expect_el(t, clay.ID("files_name_box"), fmt.tprintf("%s files_name_box", tag))
+				check(t, cmds2, fmt.tprintf("%s files-depth10+rename", tag), w, h, &problems)
+				files_cancel_edit()
+				core.inbox_drain()
 				state.focus_widget = ""
 				tf_set(&files_name_field, "")
 
 				// 3. Jobs tab with 160-char unbroken token expanded.
 				state.layout.left_tab = .Jobs
 				jobs_ui_set("j-tok", false)
-				check(t, ui_layout(w, h), fmt.tprintf("%s jobs-160tok", tag), w, h, &problems)
+				cmds3 := ui_layout(w, h)
+				expect_el(t, clay.ID("jobs_list"), fmt.tprintf("%s jobs_list", tag))
+				testing.expectf(t, has_text_cmd(cmds3, "Long token job"), "%s: job row rendered", tag)
+				check(t, cmds3, fmt.tprintf("%s jobs-160tok", tag), w, h, &problems)
 				jobs_ui_set("", false)
 				state.layout.left_tab = .Sessions
 
 				// 4. Placeholders: HELD_AWAY_TEXT & dead tab banner.
 				if cs := core.find_session(s.id); cs != nil {
 					cs.active_tab = t_away.id
-					check(t, ui_layout(w, h), fmt.tprintf("%s held-away-placeholder", tag), w, h, &problems)
+					cmds4a := ui_layout(w, h)
+					testing.expectf(t, has_text_cmd(cmds4a, "session holder"), "%s: HELD_AWAY_TEXT rendered", tag)
+					check(t, cmds4a, fmt.tprintf("%s held-away-placeholder", tag), w, h, &problems)
 					cs.active_tab = t_dead.id
-					check(t, ui_layout(w, h), fmt.tprintf("%s dead-tab-banner", tag), w, h, &problems)
+					cmds4b := ui_layout(w, h)
+					expect_el(t, pid(core.focused_pane(), "dead_bar"), fmt.tprintf("%s dead_bar", tag))
+					check(t, cmds4b, fmt.tprintf("%s dead-tab-banner", tag), w, h, &problems)
 					cs.active_tab = t_pi.id
 				}
 
 				// 5. Focused long-text sidebar rename field.
 				state.focus_widget = "rename_session"
+				rename_session = s.pi_session_id
 				tf_set(&rename_field, long_input)
-				check(t, ui_layout(w, h), fmt.tprintf("%s sidebar-rename-long", tag), w, h, &problems)
+				cmds5 := ui_layout(w, h)
+				expect_el(t, clay.ID("rename_field"), fmt.tprintf("%s rename_field", tag))
+				check(t, cmds5, fmt.tprintf("%s sidebar-rename-long", tag), w, h, &problems)
 				state.focus_widget = ""
 				tf_set(&rename_field, "")
 
 				// 6. Settings page with sp_edit_row open (both narrow centre and wide card_w >= 520pt).
 				if log_h == 860 {
-					settings_page_open(.Agents)
-					spage.edit.kind = .Rename_Account
-					tf_set(&spage.edit.field, long_input)
+					settings_page_open(.Machines)
+					core.inbox_drain()
+					sp_edit_begin(.Add_Machine, core.MACHINE_ADD_ROW, long_input)
+					core.inbox_drain()
 					_ = ui_layout(w, h)
-					check(t, ui_layout(w, h), fmt.tprintf("%s settings-sp_edit_row", tag), w, h, &problems)
+					cmds6 := ui_layout(w, h)
+					expect_el(t, clay.ID("spage"), fmt.tprintf("%s spage", tag))
+					expect_el(t, clay.ID("sp_edit_box"), fmt.tprintf("%s sp_edit_box", tag))
+					check(t, cmds6, fmt.tprintf("%s settings-sp_edit_row", tag), w, h, &problems)
 					spage.edit.kind = .None
 					spage.on = false
+					state.focus_widget = ""
+					state.current_session = s.id // restore session cleared by settings_page_open
 				}
 
 				// 7. Usage empty state (116-char description).
 				if log_h == 860 {
 					saved_u := state.usage
 					state.usage = nil
-					upage.on = true
-					check(t, ui_layout(w, h), fmt.tprintf("%s usage-empty", tag), w, h, &problems)
+					usage_page_open()
+					core.inbox_drain()
+					cmds7 := ui_layout(w, h)
+					expect_el(t, clay.ID("upage"), fmt.tprintf("%s upage", tag))
+					testing.expectf(t, has_text_cmd(cmds7, "Usage"), "%s: usage page rendered", tag)
+					check(t, cmds7, fmt.tprintf("%s usage-empty", tag), w, h, &problems)
 					upage.on = false
 					state.usage = saved_u
+					state.current_session = s.id
 				}
 
 				// 8. Job Sheet with Preview open + long path + Thinking/Access/Notify chips + long field.
@@ -1880,7 +1951,10 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 					tf_set(&job_sheet.fields[.Name], long_input)
 					tf_set(&job_sheet.fields[.Model], "anthropic/claude-opus-4-6:high")
 					job_sheet.focus = .Name
-					check(t, ui_layout(w, h), fmt.tprintf("%s job-sheet-preview", tag), w, h, &problems)
+					cmds8 := ui_layout(w, h)
+					expect_el(t, clay.ID("jobsheet_head"), fmt.tprintf("%s jobsheet_head", tag))
+					expect_el(t, clay.ID("jsfield", u32(Sheet_Field.Name)), fmt.tprintf("%s jsfield", tag))
+					check(t, cmds8, fmt.tprintf("%s job-sheet-preview", tag), w, h, &problems)
 					_, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
 				}
 
@@ -1901,10 +1975,15 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 							status          = .Open,
 						}},
 					}, bridge)
-					if action_item_open_for(t_pi.id, "hard-action-item-id-32-chars-001") {
+					opened := action_item_open_for(t_pi.id, "hard-action-item-id-32-chars-001")
+					testing.expectf(t, opened, "%s: action item opened", tag)
+					if opened {
 						action_item_ui.focus = .Field
 						tf_set(&action_item_ui.field, long_input)
-						check(t, ui_layout(w, h), fmt.tprintf("%s action-item-multiline", tag), w, h, &problems)
+						cmds9 := ui_layout(w, h)
+						expect_el(t, clay.ID("act_body"), fmt.tprintf("%s act_body", tag))
+						expect_el(t, clay.ID("actfield"), fmt.tprintf("%s actfield", tag))
+						check(t, cmds9, fmt.tprintf("%s action-item-multiline", tag), w, h, &problems)
 						action_item_close(save_draft = false)
 					}
 				}
@@ -1912,25 +1991,81 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 				// 10. Shortcuts sheet (⌘/).
 				if centre_w == 360 || centre_w == 660 {
 					state.focus_widget = "shortcuts"
-					check(t, ui_layout(w, h), fmt.tprintf("%s shortcuts-sheet", tag), w, h, &problems)
+					cmds10 := ui_layout(w, h)
+					expect_el(t, clay.ID("sheet_box"), fmt.tprintf("%s shortcuts sheet", tag))
+					check(t, cmds10, fmt.tprintf("%s shortcuts-sheet", tag), w, h, &problems)
 					state.focus_widget = ""
 				}
 			}
 		}
 	}
 
-	// 11. Split panes (1x, 860h) with ordinary session + Atlas views.
+	// 11. Setup sheet (accounts step + long-text setup_field_box), Changes tab, Atlas page, and Split panes (1x, 860h).
 	app.dpi = 1
 	fonts_apply(theme_font_config(theme()), 1)
+	state.current_session = s.id
 	state.layout.left_open = true
 	state.layout.right_open = true
 	state.layout.left_width = 240
 	state.layout.right_width = 240
+	{
+		w := f32(240 + 450 + 240)
+		// Setup sheet with path input active (step 3 = Accounts when acct_show is true).
+		setup_ui.acct_show = true
+		setup_ui.step = 3
+		setup_ui.edit = SETUP_EDIT_PATH
+		tf_set(&setup_ui.field, long_input)
+		state.focus_widget = "setup"
+		cmds_setup := ui_layout(w, 860)
+		expect_el(t, clay.ID("setup_field_box"), "setup_field_box")
+		check(t, cmds_setup, "setup-sheet-field", w, 860, &problems)
+		state.focus_widget = ""
+		setup_ui.edit = SETUP_EDIT_NONE
+		setup_ui.acct_show = false
+		setup_ui.step = 0
+
+		// Atlas page (Memory Browse + Memory Search with atlas_mem_box).
+		_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+		atlas_page_open(.Memory)
+		core.inbox_drain()
+		atlas_page_sync()
+		atlas_page.overview.loaded = true
+		atlas_page.mem_mode = .Browse
+		cmds_atlas_b := ui_layout(w, 860)
+		expect_el(t, clay.ID("atlas_mem_browse_wrap"), "atlas_mem_browse_wrap")
+		check(t, cmds_atlas_b, "atlas-memory-browse", w, 860, &problems)
+		atlas_page.mem_mode = .Search
+		state.focus_widget = "atlas_memory_search"
+		tf_set(&atlas_page.mem_field, long_input)
+		cmds_atlas := ui_layout(w, 860)
+		expect_el(t, clay.ID("atlas_mem_box"), "atlas_mem_box")
+		check(t, cmds_atlas, "atlas-memory-search", w, 860, &problems)
+		state.focus_widget = ""
+		state.home_open = false
+		atlas_page.tab = .Chat
+		atlas_page.mem_mode = .Browse
+		state.current_session = s.id
+	}
 	if cs := core.find_session(s.id); cs != nil {
+		// Changes tab with long commit message field (opened via core.Changes_Open so Changes_View exists).
+		r_ch := core.run_command(core.Changes_Open{}, {kind = .UI})
+		testing.expect(t, r_ch.ok, r_ch.error)
+		state.focus_widget = "changes_message"
+		tf_set(&changes_message_field, long_input)
+		cmds_ch := ui_layout(240 + 450 + 240, 860)
+		expect_el(t, pid(core.focused_pane(), "ch_field"), "changes ch_field")
+		check(t, cmds_ch, "changes-tab-field", 240 + 450 + 240, 860, &problems)
+		state.focus_widget = ""
+		tf_set(&changes_message_field, "")
+		cs.active_tab = t_pi.id
+
+		// Split panes (ordinary + Changes).
 		_ = core.run_command(core.Split_Pane{direction = .Right}, {kind = .UI})
 		for centre_w in ([]f32{450, 660}) {
 			w := 240 + centre_w + 240
-			check(t, ui_layout(w, 860), fmt.tprintf("split-panes c=%.0f", centre_w), w, 860, &problems)
+			cmds_sp := ui_layout(w, 860)
+			testing.expectf(t, len(cs.panes) >= 2, "split panes active (got %d)", len(cs.panes))
+			check(t, cmds_sp, fmt.tprintf("split-panes c=%.0f", centre_w), w, 860, &problems)
 		}
 	}
 

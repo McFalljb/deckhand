@@ -1026,11 +1026,10 @@ action_item_layout :: proc(w, h: f32) {
 							} else {
 								shown := s
 								if focused {
-									before := wrap_long_tokens(s[:u.field.cursor], field_inner_w, FONT_UI)
-									after := wrap_long_tokens(s[u.field.cursor:], field_inner_w, FONT_UI)
-									shown = strings.concatenate({before, ime.marked, "▏", after}, context.temp_allocator)
+									combined := strings.concatenate({s[:u.field.cursor], ime.marked, "▏", s[u.field.cursor:]}, context.temp_allocator)
+									raw_caret := u.field.cursor + clamp(ime.caret, 0, len(ime.marked))
+									shown, u.caret_at = wrap_long_tokens_with_offset(combined, raw_caret, field_inner_w, FONT_UI)
 									u.caret_shown = shown
-									u.caret_at = len(before) + clamp(ime.caret, 0, len(ime.marked))
 								} else {
 									shown = wrap_long_tokens(s, field_inner_w, FONT_UI)
 								}

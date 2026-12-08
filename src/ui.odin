@@ -621,6 +621,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	pulse_drawn = pulse_step()
 	age_minute_drawn = age_minute()
 	ui_win_w = w
+	ui_win_h = h
 	fleet_tally_frame() // once per frame: the pill's, the machine headers', the Dock's (ui_fleet.odin)
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
@@ -690,7 +691,10 @@ field_text :: proc(id: clay.ElementId, f: ^Text_Field, placeholder: string) {
 
 // The focused text field, its text element and its box (for clicks).
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
-	if mod_prompt_open() && state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
+	if mod_prompt_open() {
+		if state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
+		return nil, {}, {}
+	}
 	if job_sheet_open() do return &job_sheet.fields[job_sheet.focus], clay.ID("jstext"), clay.ID("jsfield", u32(job_sheet.focus))
 	if action_item_open() do return action_item_focused_field()
 	if setup_open() && setup_ui.edit != SETUP_EDIT_NONE do return &setup_ui.field, clay.ID("setup_field_text"), clay.ID("setup_field_box") // the setup sheet's accounts step
@@ -749,7 +753,7 @@ palette_layout :: proc(w, h: f32) {
 	palette.selected = clamp(palette.selected, 0, max(len(rs) - 1, 0))
 	palette_keep_visible()
 	box_w := min(px(PALETTE_W), max(w - px(2 * SP_4), px(240)))
-	vis_rows := clamp(int((h - px(PALETTE_TOP + 96)) / px(ROW_H)), 3, PALETTE_ROWS)
+	vis_rows := palette_vis_rows(h)
 	if clay.UI(clay.ID("palette_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
@@ -2108,12 +2112,12 @@ Hit_Pop :: distinct Pop_Item
 Hit_Sheet_Close :: struct {}
 
 ui_hit :: proc() -> Hit {
-	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside any modal (Z_MODAL_POPOVER)
 	if mod_prompt_open() do return nil // mod_prompt covers everything under it (Z_MODAL_PROMPT)
+	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside another modal (Z_MODAL_POPOVER)
 	if peek_is_open() do return peek_hit() // a peek's scrim covers everything: nothing under it is hit (ui_peek.odin)
 	if palette_is_open() {
 		// the palette covers everything: nothing under it is hit
-		for i in palette.first ..< palette.first + PALETTE_ROWS do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
+		for i in palette.first ..< palette.first + palette_vis_rows() do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
 		return nil
 	}
 	if shortcuts_open() do return sheet_hit() // so does the shortcuts sheet
@@ -2209,6 +2213,7 @@ multiline_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand), shown: st
 // Caret, selection and composition underline of the focused field (after
 // ui_draw). Also remembers the caret for the input method's candidate window.
 ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
+	if mod_prompt_open() && state.mod_prompt.kind != .Input do return
 	f, text_id, box_id := focused_field()
 	if f == nil do return
 	d := clay.GetElementData(text_id)
@@ -2230,10 +2235,16 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	}
 	th := theme()
 	b := d.boundingBox
-	lh := text_line_height(.UI)
-	// Intersect caret/selection/IME rectangles with the field's bounding box so they never paint outside it.
+	weight := ui_input_weight(text_id)
+	kind, _ := font_id_split(weight)
+	lh := text_line_height(kind)
+	// Intersect caret/selection/IME rectangles with the inner text clip box (ui_in_clip) when present,
+	// so selection never paints over leading icons or trailing clear buttons; fall back to box_id.
 	clip_x0, clip_x1: f32 = -1e9, 1e9
-	if bd := clay.GetElementData(box_id); bd.found && bd.boundingBox.width > 0 {
+	if cd := clay.GetElementData(clay.ID("ui_in_clip", text_id.id)); cd.found && cd.boundingBox.width > 0 {
+		clip_x0 = cd.boundingBox.x
+		clip_x1 = cd.boundingBox.x + cd.boundingBox.width
+	} else if bd := clay.GetElementData(box_id); bd.found && bd.boundingBox.width > 0 {
 		clip_x0 = bd.boundingBox.x + px(core.BORDER_W)
 		clip_x1 = bd.boundingBox.x + bd.boundingBox.width - px(core.BORDER_W)
 	}
@@ -2244,9 +2255,9 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	}
 	shown, mlo, mhi := tf_display(f, ime.marked)
 	if ime.marked != "" {
-		x0, x1 := text_width(shown[:mlo], .UI), text_width(shown[:mhi], .UI)
+		x0, x1 := text_w(shown[:mlo], weight), text_w(shown[:mhi], weight)
 		draw_clipped_rect(b.x + x0, b.y + lh - px(core.BORDER_W), x1 - x0, px(core.BORDER_W), clip_x0, clip_x1, th.text)
-		xc := text_width(shown[:mlo + clamp(ime.caret, 0, mhi - mlo)], .UI)
+		xc := text_w(shown[:mlo + clamp(ime.caret, 0, mhi - mlo)], weight)
 		cw := max(1, px(CARET_W))
 		draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
 		ime.caret_rect = {clamp(b.x + xc, clip_x0, clip_x1), b.y, px(CARET_W), lh}
@@ -2254,7 +2265,7 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	}
 	lo, hi := tf_selection(f)
 	s := tf_text(f)
-	xc, xlo, xhi := text_width(s[:f.cursor], .UI), text_width(s[:lo], .UI), text_width(s[:hi], .UI)
+	xc, xlo, xhi := text_w(s[:f.cursor], weight), text_w(s[:lo], weight), text_w(s[:hi], weight)
 	if hi > lo do draw_clipped_rect(b.x + xlo, b.y, xhi - xlo, lh, clip_x0, clip_x1, th.selection)
 	cw := max(1, px(CARET_W))
 	draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
@@ -2265,7 +2276,8 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 field_offset_at :: proc(f: ^Text_Field, text_id: clay.ElementId, x: f32) -> int {
 	d := clay.GetElementData(text_id)
 	if !d.found do return len(f.buf)
-	return text_offset_at(tf_text(f), x - d.boundingBox.x, .UI)
+	kind, _ := font_id_split(ui_input_weight(text_id))
+	return text_offset_at(tf_text(f), x - d.boundingBox.x, kind)
 }
 
 // The focused pane's content rect (its "terminal" element, or "pane_body" on Atlas views) at the last layout.

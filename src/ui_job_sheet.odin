@@ -688,10 +688,10 @@ sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false, field_w: f32 
 		} else {
 			shown := s
 			if focused {
-				before := wrap_long_tokens(s[:tf.cursor], inner_w, font)
-				after := wrap_long_tokens(s[tf.cursor:], inner_w, font)
-				shown = strings.concatenate({before, ime.marked, "▏", after}, context.temp_allocator)
-				u.caret_shown, u.caret_at = shown, len(before) + clamp(ime.caret, 0, len(ime.marked))
+				combined := strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
+				raw_caret := tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+				shown, u.caret_at = wrap_long_tokens_with_offset(combined, raw_caret, inner_w, font)
+				u.caret_shown = shown
 			} else {
 				shown = wrap_long_tokens(s, inner_w, font)
 			}

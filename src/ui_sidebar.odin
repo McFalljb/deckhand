@@ -24,8 +24,9 @@ import sapp "../vendor/sokol-odin/sokol/app"
 
 filter_field: Text_Field
 
-// Window width (framebuffer px) of the last layout.
+// Window size (framebuffer px) of the last layout.
 ui_win_w: f32
+ui_win_h: f32
 
 // Rows of the last layout, by element index.
 Drawn :: struct {
@@ -1385,8 +1386,9 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		elsewhere := current && !chat && s.project_id != state.selected_project
 		icon(ic, elsewhere ? th.accent : th.text_muted, KIND_ICON)
 		if !chat {
-			pw := min(text_w(lead), max(room * 0.4, room - text_w(title)))
-			if pw >= px(28) && room - pw >= px(32) {
+			lead_w := text_w(lead)
+			pw := min(lead_w, max(room * 0.4, room - text_w(title)))
+			if (pw >= lead_w || pw >= px(28)) && room - pw >= px(32) {
 				clay.TextDynamic(clip(lead, pw), txt_single(elsewhere ? th.accent : th.text_muted))
 				room -= pw
 			}

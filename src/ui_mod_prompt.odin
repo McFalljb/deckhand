@@ -30,6 +30,9 @@ mod_prompt_sync :: proc() {
 		mod_prompt_ui.field.scroll_x = 0
 		mod_prompt_ui.selected = 0
 		scroll_reset(clay.ID("mod_prompt_list"))
+		if menu.open do menu_close()
+		tip_dismiss()
+		set_hover(nil, false)
 	}
 }
 

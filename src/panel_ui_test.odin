@@ -756,3 +756,86 @@ panel_v2_progress_cost_indent_and_inline_prompt :: proc(t: ^testing.T) {
 	testing.expect(t, !panel_ui.prompt.open, "non-empty submit closes prompt")
 	testing.expect_value(t, state.focus_widget, "")
 }
+
+// Verifies folding, removing, or switching away from the owning panel closes an open
+// panel_prompt and clears focus_widget, and panel_prompt_submit refuses when hidden.
+@(test)
+panel_prompt_closes_when_panel_folded_removed_or_switched :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, pu_fonts(), "fonts") do return
+	s1 := core.Open_Session{id = core.new_id(), pi_session_id = "pi-pf-1", cwd = "/pd-test"}
+	pi1 := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	acts := make([]core.Panel_Row_Action, 1)
+	acts[0] = core.Panel_Row_Action{id = strings.clone("steer"), label = strings.clone("Steer…"), tone = .Accent, prompt = strings.clone("Steer subagent…")}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents · 1 running"), head = true},
+		core.Panel_Row{text = strings.clone("● worker"), title = strings.clone("worker"), id = strings.clone("run-1"), clickable = true, actions = acts},
+	)
+	append(&pi1.panels, p)
+	append(&s1.tabs, pi1)
+	s1.active_tab = pi1.id
+	append(&state.open_sessions, s1)
+
+	s2 := core.Open_Session{id = core.new_id(), pi_session_id = "pi-pf-2", cwd = "/pd-test"}
+	pi2 := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	append(&s2.tabs, pi2)
+	s2.active_tab = pi2.id
+	append(&state.open_sessions, s2)
+
+	state.current_session = s1.id
+	state.layout.right_open = true
+	defer {
+		panel_prompt_close()
+		state.current_session = 0
+		clear(&state.open_sessions)
+		clear(&state.layout.collapsed)
+		clear(&panel_ui.pending_reqs)
+	}
+
+	// 1. Opening prompt sets focus_widget = "panel_prompt"; folding panel closes prompt and clears focus.
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect(t, panel_ui.prompt.open, "prompt opened")
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	append(&state.layout.collapsed, "subagents")
+	_ = ui_layout(1200, 860)
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "folding panel closes open panel_prompt")
+	testing.expect_value(t, state.focus_widget, "")
+
+	// 2. Direct panel_prompt_submit while folded refuses without dispatching Panel_Action and closes prompt.
+	clear(&state.layout.collapsed)
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	tf_set(&panel_ui.prompt.field, "Should not send")
+	append(&state.layout.collapsed, "subagents")
+	pending_before := len(panel_ui.pending_reqs)
+	panel_prompt_submit()
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "submit while folded closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, len(panel_ui.pending_reqs), pending_before)
+
+	// 3. Switching to another session closes prompt and clears focus via panel_timer_tick.
+	clear(&state.layout.collapsed)
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	state.current_session = s2.id
+	_ = panel_timer_tick()
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "switching session closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+
+	// 4. Removing the panel closes prompt and clears focus.
+	state.current_session = s1.id
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	core.tab_clear_panels(&state.open_sessions[0].tabs[0])
+	_ = ui_layout(1200, 860)
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "removing panel closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+}

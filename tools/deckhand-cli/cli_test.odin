@@ -764,14 +764,33 @@ hook_agy_subagents :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(f.sent), 0)
 	}
 
-	// 3. Standalone invoke_subagent PreToolUse emits {"decision":"allow"} and reports claude.subagent start.
+	// 3. Standalone invoke_subagent PreToolUse emits {"decision":"allow"}, reports claude.subagent start,
+	//    NEVER sends args.Prompt (including secret tokens), and puts TypeName in description only when Role differs.
 	{
 		f: Fake
-		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_42","name":"invoke_subagent","args":{"Role":"Codebase Researcher","TypeName":"research","Prompt":"Inspect panel layout\nline two","Model":"pro"}},"transcriptPath":"/tmp/agy-t/transcript.jsonl"}`)
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_42","name":"invoke_subagent","args":{"Role":"Codebase Researcher","TypeName":"research","Prompt":"Inspect panel layout with sk-ant-api03-SECRET_PROMPT_TOKEN\nline two","Model":"pro"}},"transcriptPath":"/tmp/agy-t/transcript.jsonl"}`)
 		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
 		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
 		testing.expect_value(t, len(f.sent), 1)
-		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"call_42","agent_type":"Codebase Researcher","description":"Inspect panel layout","model":"pro","transcript_path":"/tmp/agy-t/transcript.jsonl"}`)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"call_42","agent_type":"Codebase Researcher","description":"research","model":"pro","transcript_path":"/tmp/agy-t/transcript.jsonl"}`)
+		testing.expect(t, !strings.contains(f.sent[0], "SECRET_PROMPT_TOKEN") && !strings.contains(f.sent[0], "Inspect panel"), "invoke_subagent must never emit args.Prompt")
+	}
+	{
+		// Role absent -> TypeName becomes agent_type and description is omitted (no Prompt leak).
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_43","name":"invoke_subagent","args":{"TypeName":"research","Prompt":"PRIVATE_PROMPT_BODY"}}}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"call_43","agent_type":"research"}`)
+	}
+	{
+		// Role == TypeName -> description is omitted.
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_44","name":"invoke_subagent","args":{"Role":"research","TypeName":"research","Prompt":"PRIVATE_PROMPT_BODY"}}}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"call_44","agent_type":"research"}`)
 	}
 
 	// 4. Standalone run_workflow PreToolUse emits {"decision":"allow"} and skips "inherit" model.

@@ -1,10 +1,12 @@
 package core
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
@@ -1095,4 +1097,254 @@ panel_v2_fields_prompt_text_and_claude_transcript :: proc(t: ^testing.T) {
 	testing.expectf(t, r_open.ok && r_open.created_id != 0, "subagent transcript opened in tab: %s", r_open.error)
 	r_bad := run_command(Panel_Action{tab_id = 201, panel = "subagents", row = "ag-bad", action = "default"}, ui)
 	testing.expect(t, !r_bad.ok, "disallowed transcript path outside allowed roots refused")
+}
+
+@(test)
+panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+
+	base := fmt.tprintf("/tmp/dh-sub-sec-%d", time.now()._nsec)
+	_ = os.make_directory_all(base)
+	defer os.remove_all(base)
+
+	fake_home := fmt.tprintf("%s/home", base)
+	fake_data := fmt.tprintf("%s/data", base)
+	fake_tmp := fmt.tprintf("%s/tmp", base)
+	fake_cwd := fmt.tprintf("%s/work", base)
+	claude_proj := fmt.tprintf("%s/.claude/projects/proj1", fake_home)
+	agy_prof := fmt.tprintf("%s/antigravity/profiles/default", fake_data)
+	gemini_dir := fmt.tprintf("%s/.gemini", fake_home)
+	for d in ([]string{fake_home, fake_data, fake_tmp, fake_cwd, claude_proj, agy_prof, gemini_dir}) {
+		_ = os.make_directory_all(d)
+	}
+
+	old_home, had_home := os.lookup_env("HOME", context.temp_allocator)
+	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_tmp, had_tmp := os.lookup_env("TMPDIR", context.temp_allocator)
+	old_claude, had_claude := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("DECKHAND_DATA_DIR", fake_data)
+	os.set_env("TMPDIR", fake_tmp)
+	os.unset_env("CLAUDE_CONFIG_DIR")
+	defer {
+		if had_home do os.set_env("HOME", old_home)
+		else do os.unset_env("HOME")
+		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if had_tmp do os.set_env("TMPDIR", old_tmp)
+		else do os.unset_env("TMPDIR")
+		if had_claude do os.set_env("CLAUDE_CONFIG_DIR", old_claude)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+	}
+
+	excerpt_dir := fmt.tprintf("%s/deckhand-subagents-%d", fake_tmp, u64(posix.getuid()))
+
+	cs := Open_Session{
+		id            = 30,
+		agent         = .Claude,
+		pi_session_id = strings.clone("sec-sess"),
+		cwd           = strings.clone(fake_cwd),
+		active_tab    = 301,
+	}
+	append(&cs.tabs, Tab{id = 301, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running})
+	append(&state.open_sessions, cs)
+	state.current_session = 30
+
+	ui := Caller{kind = .UI}
+	claude_caller := Caller{kind = .Panel, tab_id = 301, claude = true}
+
+	// 1. Files under agy_profiles_root() and ~/.gemini/ (.txt, .md, .jsonl) MUST be refused and never create temp files.
+	agy_files := [?]struct {
+		id:   string,
+		path: string,
+	}{
+		{"agy-txt", fmt.tprintf("%s/notes.txt", agy_prof)},
+		{"agy-md", fmt.tprintf("%s/log.md", agy_prof)},
+		{"agy-jsonl", fmt.tprintf("%s/trace.jsonl", agy_prof)},
+		{"gem-txt", fmt.tprintf("%s/notes.txt", gemini_dir)},
+		{"gem-md", fmt.tprintf("%s/log.md", gemini_dir)},
+		{"gem-jsonl", fmt.tprintf("%s/trace.jsonl", gemini_dir)},
+	}
+	for af in agy_files {
+		_ = os.write_entire_file(af.path, transmute([]u8)string("TOP_SECRET_CREDENTIAL_DATA\n"))
+		testing.expect(t, run_command(Claude_Subagent{
+			tab_id          = 301,
+			event           = "start",
+			agent_id        = af.id,
+			agent_type      = "Worker",
+			transcript_path = af.path,
+		}, claude_caller).ok)
+		r := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = af.id, action = "default"}, ui)
+		testing.expectf(t, !r.ok, "credential path %s must be refused", af.path)
+	}
+	_, dir_err := os.stat(excerpt_dir, context.temp_allocator)
+	testing.expect(t, dir_err != nil, "refused agy/gemini transcripts must not create excerpt dir or temp files")
+
+	// 2. Non-credential .md under sess_cwd opens directly via show_file (never copied into excerpt dir).
+	direct_md := fmt.tprintf("%s/subagent-out.md", fake_cwd)
+	_ = os.write_entire_file(direct_md, transmute([]u8)string("# Direct output\n"))
+	testing.expect(t, run_command(Claude_Subagent{
+		tab_id          = 301,
+		event           = "start",
+		agent_id        = "direct-1",
+		agent_type      = "Worker",
+		transcript_path = direct_md,
+	}, claude_caller).ok)
+	r_dir := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = "direct-1", action = "default"}, ui)
+	testing.expectf(t, r_dir.ok && r_dir.created_id != 0, "non-credential .md in sess_cwd opens directly: %s", r_dir.error)
+	_, dir_err2 := os.stat(excerpt_dir, context.temp_allocator)
+	testing.expect(t, dir_err2 != nil, "direct .md must not be copied into excerpt temp dir")
+
+	// 3. Claude .jsonl transcript under ~/.claude/projects/ generates a redacted excerpt, and claude_work_reset removes it.
+	// Pre-seed a stale (>24h) excerpt file in excerpt_dir to verify stale sweep too.
+	_ = os.make_directory_all(excerpt_dir)
+	stale_ex := fmt.tprintf("%s/subagent-999-stale.md", excerpt_dir)
+	_ = os.write_entire_file(stale_ex, transmute([]u8)string("stale\n"))
+	old_sec := time.to_unix_nanoseconds(time.now()) / 1_000_000_000 - 48 * 3600
+	times := [2]posix.timespec{{tv_sec = posix.time_t(old_sec)}, {tv_sec = posix.time_t(old_sec)}}
+	_ = posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(stale_ex, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
+
+	secret_ant := "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+	secret_gh := "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+	claude_jsonl := fmt.tprintf("%s/sub-1.jsonl", claude_proj)
+	jsonl_body := fmt.tprintf(
+		`{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Using keys %s and %s"}}]}}}}` + "\n",
+		secret_ant, secret_gh,
+	)
+	_ = os.write_entire_file(claude_jsonl, transmute([]u8)jsonl_body)
+	testing.expect(t, run_command(Claude_Subagent{
+		tab_id          = 301,
+		event           = "start",
+		agent_id        = "cl-1",
+		agent_type      = "Worker",
+		description     = fmt.tprintf("Rotate %s", secret_gh),
+		transcript_path = claude_jsonl,
+	}, claude_caller).ok)
+	r_cl := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = "cl-1", action = "default"}, ui)
+	testing.expectf(t, r_cl.ok && r_cl.created_id != 0, "Claude .jsonl opens redacted excerpt: %s", r_cl.error)
+
+	ex_path := fmt.tprintf("%s/subagent-301-cl-1.md", excerpt_dir)
+	ex_bytes, ex_err := os.read_entire_file(ex_path, context.temp_allocator)
+	testing.expect(t, ex_err == nil, "excerpt file written")
+	ex_text := string(ex_bytes)
+	testing.expect(t, !strings.contains(ex_text, secret_ant), "Anthropic key redacted in excerpt")
+	testing.expect(t, !strings.contains(ex_text, secret_gh), "GitHub token redacted in excerpt body and header")
+	testing.expect(t, strings.contains(ex_text, "Using keys"), "non-secret text preserved")
+
+	// Stale excerpt (>24h) was swept on excerpt creation.
+	_, stale_err := os.stat(stale_ex, context.temp_allocator)
+	testing.expect(t, stale_err != nil, "stale >24h excerpt swept")
+
+	// claude_work_reset removes this tab's excerpt file while preserving another tab's fresh excerpt.
+	other_ex := fmt.tprintf("%s/subagent-302-keep.md", excerpt_dir)
+	_ = os.write_entire_file(other_ex, transmute([]u8)string("keep\n"))
+	claude_work_reset(301)
+	_, ex_after_err := os.stat(ex_path, context.temp_allocator)
+	testing.expect(t, ex_after_err != nil, "claude_work_reset deletes tab's excerpt file")
+	_, other_after_err := os.stat(other_ex, context.temp_allocator)
+	testing.expect(t, other_after_err == nil, "claude_work_reset preserves other tab's excerpt file")
+}
+
+@(test)
+panel_subagent_bare_stop_no_ghost_or_eviction :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+
+	cs := Open_Session{
+		id            = 31,
+		agent         = .Claude,
+		pi_session_id = strings.clone("ghost-sess"),
+		cwd           = strings.clone("/tmp"),
+		active_tab    = 311,
+	}
+	append(&cs.tabs, Tab{id = 311, kind = Claude_Tab{harness = .Agy}, title = strings.clone("agy"), status = .Running})
+	append(&state.open_sessions, cs)
+	state.current_session = 31
+
+	caller := Caller{kind = .Panel, tab_id = 311, claude = true}
+	// Bare stop on an empty tab creates no ghost card.
+	r0 := run_command(Claude_Subagent{tab_id = 311, event = "stop", agent_id = "unknown-1"}, caller)
+	testing.expect(t, r0.ok, "unknown bare stop succeeds silently")
+	testing.expect_value(t, len(state.open_sessions[0].tabs[0].panels), 0)
+
+	// Fill up to CLAUDE_AGENTS_MAX (16) agents.
+	for i in 0 ..< CLAUDE_AGENTS_MAX {
+		testing.expect(t, run_command(Claude_Subagent{
+			tab_id     = 311,
+			event      = "start",
+			agent_id   = fmt.tprintf("ag-%d", i),
+			agent_type = "Worker",
+		}, caller).ok)
+	}
+	// Unknown bare stop (like manage_subagents kill for an untracked id) must NOT evict ag-0 or add a ghost.
+	r1 := run_command(Claude_Subagent{tab_id = 311, event = "stop", agent_id = "unknown-2"}, caller)
+	testing.expect(t, r1.ok, "unknown bare stop at cap succeeds silently")
+	rows := state.open_sessions[0].tabs[0].panels[0].rows
+	testing.expect_value(t, len(rows), 1 + CLAUDE_AGENTS_MAX)
+	testing.expect_value(t, rows[1].id, "ag-0")
+	for row in rows[1:] {
+		testing.expectf(t, row.id != "unknown-2", "unknown bare stop must not create ghost row")
+	}
+
+	// Out-of-order Claude SubagentStop carrying agent_type still records the finished agent.
+	r2 := run_command(Claude_Subagent{tab_id = 311, event = "stop", agent_id = "ooo-1", agent_type = "Explore"}, caller)
+	testing.expect(t, r2.ok, "out-of-order stop with metadata accepted")
+	rows2 := state.open_sessions[0].tabs[0].panels[0].rows
+	testing.expect_value(t, rows2[len(rows2) - 1].id, "ooo-1")
+	testing.expect_value(t, rows2[len(rows2) - 1].badge, "Done")
+}
+
+@(test)
+panel_changes_open_worktree_containment :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	pa_test_reset()
+	defer pa_test_reset()
+
+	base := fmt.tprintf("/tmp/dh-panel-wt-%d", time.now()._nsec)
+	repo := fmt.tprintf("%s/repo", base)
+	wt := fmt.tprintf("%s/wt-child", base)
+	other := fmt.tprintf("%s/unrelated", base)
+	_ = os.make_directory_all(repo)
+	_ = os.make_directory_all(other)
+	defer os.remove_all(base)
+
+	_, ok_init := git_run(repo, "init", "-q")
+	testing.expect(t, ok_init, "git init")
+	_ = os.write_entire_file(fmt.tprintf("%s/README.md", repo), transmute([]u8)string("hi\n"))
+	_, _ = git_run(repo, "add", "README.md")
+	_, ok_commit := git_run(repo, "-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+	testing.expect(t, ok_commit, "git commit")
+	_, ok_wt := git_run(repo, "worktree", "add", "-q", "-b", "wt-branch", wt)
+	testing.expect(t, ok_wt, "git worktree add")
+	defer { _, _ = git_run(repo, "worktree", "remove", "--force", wt) }
+
+	// Also make `other` a real git repo outside `repo` so failure is due to containment, not "not a git repo".
+	_, _ = git_run(other, "init", "-q")
+
+	s, tab := pa_make_pi_tab(40, 401, cwd = repo)
+	s2, _ := pa_make_pi_tab(41, 402, cwd = other)
+	state.current_session = s.id
+
+	panel_caller := Caller{kind = .Panel, tab_id = tab.id}
+	web_caller := Caller{kind = .UI, web = true}
+	ctrl_caller := Caller{kind = .Control}
+
+	// 1. .Panel caller is allowed to open a verified sibling worktree of its own session repo.
+	r_wt := run_command(Changes_Open{session = s.id, path = wt}, panel_caller)
+	testing.expectf(t, r_wt.ok && r_wt.created_id != 0, ".Panel caller allowed sibling worktree: %s", r_wt.error)
+
+	// 2. .Panel caller cannot target another session.
+	r_cross := run_command(Changes_Open{session = s2.id, path = other}, panel_caller)
+	testing.expect(t, !r_cross.ok, ".Panel caller refused cross-session changes_open")
+
+	// 3. .Panel caller is refused an unrelated repo/directory outside the session repo.
+	r_other := run_command(Changes_Open{session = s.id, path = other}, panel_caller)
+	testing.expect(t, !r_other.ok, ".Panel caller refused unrelated directory")
+
+	// 4. Non-.Panel callers (.UI web and .Control) do NOT get the sibling worktree exception.
+	r_web := run_command(Changes_Open{session = s.id, path = wt}, web_caller)
+	testing.expect(t, !r_web.ok, "web UI caller refused sibling worktree exception")
+	r_ctrl := run_command(Changes_Open{session = s.id, path = wt}, ctrl_caller)
+	testing.expect(t, !r_ctrl.ok, "Control caller refused sibling worktree exception")
 }

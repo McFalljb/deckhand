@@ -1592,7 +1592,7 @@ test("panels extension v2: live peek fallback, Steer, Reply to supervisor (chann
 				message: {
 					role: "assistant",
 					content: [
-						{ type: "toolCall", id: "tc-done", name: "subagent", arguments: { agent: "deckhand.worker", task: "Original task", cwd: wtCwd, model: "gpt-5" } },
+						{ type: "toolCall", id: "tc-done", name: "subagent", arguments: { agent: "deckhand.worker", task: "Original task", cwd: wtCwd, model: "gpt-5", thinking: "high", output: "out.md", skills: ["tdd", "review"] } },
 					],
 				},
 			},
@@ -1624,15 +1624,27 @@ test("panels extension v2: live peek fallback, Steer, Reply to supervisor (chann
 
 		const doneCard = subRows().find((r: any) => r.id === "run-done");
 		assert.ok(doneCard?.actions?.some((a: any) => a.id === "resume" && a.prompt), "finished card offers Resume…");
-		assert.ok(doneCard?.actions?.some((a: any) => a.id === "rerun"), "finished single card with launch meta offers Re-run");
+		assert.ok(doneCard?.actions?.some((a: any) => a.id === "rerun" && a.confirm === true), "finished single card with launch meta offers confirmed Re-run");
 
-		// 1. Live peek fallback on running card with no outputFile/sessionFile yet.
+		// 1. Live peek fallback on running card AND finished card with no outputFile/sessionFile yet.
 		const peekRes = await act({ row: "run-live", action: "default" });
 		assert.deepEqual(peekRes, { ok: true, data: { focus_tab_id: 77 } });
-		const showCmd = commands.at(-1);
-		assert.equal(showCmd?.type, "show_file");
-		assert.ok(fs.existsSync(showCmd.path), "live peek markdown file written");
-		assert.match(fs.readFileSync(showCmd.path, "utf8"), /working on live peek output/);
+		const livePeekPath = commands.at(-1)?.path;
+		assert.equal(commands.at(-1)?.type, "show_file");
+		assert.ok(fs.existsSync(livePeekPath), "live peek markdown file written");
+		assert.match(fs.readFileSync(livePeekPath, "utf8"), /working on live peek output/);
+
+		// Seed a stale (>24h) peek file in the same peek dir before opening the next peek.
+		const stalePeekPath = path.join(path.dirname(livePeekPath), "peek-stale0000000000.md");
+		fs.writeFileSync(stalePeekPath, "# stale\n", { mode: 0o600 });
+		const oldTime = new Date(Date.now() - 48 * 3600 * 1000);
+		fs.utimesSync(stalePeekPath, oldTime, oldTime);
+
+		const donePeekRes = await act({ row: "run-done", action: "default" });
+		assert.deepEqual(donePeekRes, { ok: true, data: { focus_tab_id: 77 } });
+		const donePeekPath = commands.at(-1)?.path;
+		assert.ok(fs.existsSync(donePeekPath), "finished run peek markdown file written");
+		assert.equal(fs.existsSync(stalePeekPath), false, "stale >24h peek file swept on open");
 
 		// 2. Steer running card.
 		const steerRes = await act({ row: "run-live", action: "steer", text: "Check edge cases" });
@@ -1651,12 +1663,12 @@ test("panels extension v2: live peek fallback, Steer, Reply to supervisor (chann
 		assert.equal(resumeRes.ok, true);
 		assert.deepEqual(rpcCalls.at(-1), { method: "resume", params: { id: "run-done", message: "Add one more test" } });
 
-		// 5. Re-run finished card via RPC spawn.
+		// 5. Re-run finished card via RPC spawn forwards thinking, output, and skills.
 		const rerunRes = await act({ row: "run-done", action: "rerun" });
 		assert.equal(rerunRes.ok, true);
 		assert.deepEqual(rpcCalls.at(-1), {
 			method: "spawn",
-			params: { agent: "deckhand.worker", task: "Original task", async: true, cwd: wtCwd, model: "gpt-5" },
+			params: { agent: "deckhand.worker", task: "Original task", async: true, cwd: wtCwd, model: "gpt-5", thinking: "high", output: "out.md", skills: ["tdd", "review"] },
 		});
 
 		// 6. Open Diff sends changes_open for worktree cwd.
@@ -1664,16 +1676,25 @@ test("panels extension v2: live peek fallback, Steer, Reply to supervisor (chann
 		assert.equal(diffRes.ok, true);
 		assert.deepEqual(commands.at(-1), { type: "changes_open", path: wtCwd });
 
-		// 7. Toggle workflow group collapses and re-expands its child cards.
+		// 7. Toggle workflow group collapses and re-expands its child cards using collision-proof group: header id.
 		assert.ok(subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children visible before collapse");
-		const colRes = await act({ row: "wf-grp:group", action: "toggle-group" });
+		const colRes = await act({ row: "group:wf-grp", action: "toggle-group" });
 		assert.equal(colRes.ok, true);
 		await new Promise((r) => realSetTimeout(r, 40));
 		assert.ok(!subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children hidden after collapse");
-		assert.equal(subRows().find((r: any) => r.id === "wf-grp:group")?.collapsed, true);
-		await act({ row: "wf-grp:group", action: "default" });
+		assert.equal(subRows().find((r: any) => r.id === "group:wf-grp")?.collapsed, true);
+		await act({ row: "group:wf-grp", action: "default" });
 		await new Promise((r) => realSetTimeout(r, 40));
 		assert.ok(subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children restored after expand");
+
+		// 8. Pruning a run unlinks its peek file; session_shutdown unlinks finished-run peek files too.
+		currentRuns.splice(0, 1); // drop run-live from snapshot
+		f.pi.events.emit("subagent:child-status", {});
+		await new Promise((r) => realSetTimeout(r, 40));
+		assert.equal(fs.existsSync(livePeekPath), false, "pruned run peek file unlinked");
+		assert.equal(fs.existsSync(donePeekPath), true, "still-listed finished run peek file still exists before shutdown");
+		await f.fire("session_shutdown");
+		assert.equal(fs.existsSync(donePeekPath), false, "session_shutdown cleans up finished run peek file");
 	} finally {
 		await f.fire("session_shutdown");
 		if (prevSock === undefined) delete process.env.DECKHAND_SOCKET;
@@ -1687,4 +1708,68 @@ test("panels extension v2: live peek fallback, Steer, Reply to supervisor (chann
 		forgetDeckhandEnv();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("subagentCardRows: workflow step literally named 'group' never collides with group header, and rerun carries confirm + thinking/output/skills from status", () => {
+	const now = 1_700_000_000_000;
+	const runs: Run[] = [
+		{
+			id: "wf-col",
+			kind: "workflow",
+			state: "running",
+			startedAt: now - 10_000,
+			children: [
+				{ id: "group", kind: "step", label: "group", agent: "worker-a", state: "running", startedAt: now - 10_000 },
+				{ id: "other", kind: "step", label: "other", agent: "worker-b", state: "queued" },
+			],
+		},
+		{
+			id: "group",
+			kind: "workflow",
+			state: "running",
+			startedAt: now - 5_000,
+			children: [
+				{ id: "group", kind: "step", label: "group", agent: "worker-c", state: "running", startedAt: now - 5_000 },
+				{ id: "step-2", kind: "step", label: "step-2", agent: "worker-d", state: "queued" },
+			],
+		},
+		singleRun({ id: "done-meta", agent: "worker", state: "complete", startedAt: now - 20_000, endedAt: now - 2_000 }),
+	];
+	const statuses = new Map<string, any>([
+		["done-meta", { mode: "single", steps: [{ agent: "worker", thinking: "medium", output: "report.md", skills: ["verify"] }] }],
+	]);
+	const launchMeta = new Map([["done-meta", { agent: "worker", task: "Check build" }]]);
+	const { rows, targets } = subagentCardRows({ runs, todos: [], shells: [], statuses, launchMeta }, now);
+
+	// wf-col header and its step literally named "group" must have distinct row IDs and targets.
+	const wfColHeader = rows.find((r) => r.group_id === "wf-col" && !r.indent);
+	const wfColGroupStep = rows.find((r) => r.group_id === "wf-col" && r.title === "worker-a");
+	assert.ok(wfColHeader?.id && wfColGroupStep?.id, "both header and step named 'group' present");
+	assert.notEqual(wfColHeader!.id, wfColGroupStep!.id, "header and step named 'group' have distinct row IDs");
+	assert.equal(targets.get(wfColHeader!.id!)?.isGroupHeader, true);
+	assert.equal(targets.get(wfColGroupStep!.id!)?.isGroupHeader, undefined);
+
+	// Adversarial run with id="group" and step id="group" also has distinct row IDs and targets.
+	const advHeader = rows.find((r) => r.group_id === "group" && !r.indent);
+	const advStep = rows.find((r) => r.group_id === "group" && r.title === "worker-c");
+	assert.ok(advHeader?.id && advStep?.id, "adversarial run id='group' header and step both present");
+	assert.notEqual(advHeader!.id, advStep!.id, "adversarial run id='group' header and step have distinct row IDs");
+	assert.equal(targets.get(advHeader!.id!)?.isGroupHeader, true);
+	assert.equal(targets.get(advStep!.id!)?.isGroupHeader, undefined);
+
+	// Every row id across the entire panel is unique.
+	const ids = rows.map((r) => r.id).filter(Boolean);
+	assert.equal(new Set(ids).size, ids.length, "all panel row IDs unique");
+
+	// Rerun action requires confirm and merges thinking/output/skills from status metadata.
+	const doneRow = rows.find((r) => r.id === "done-meta");
+	const rerunAct = doneRow?.actions?.find((a) => a.id === "rerun");
+	assert.equal(rerunAct?.confirm, true, "rerun action requires confirmation");
+	assert.deepEqual(targets.get("done-meta")?.rerun, {
+		agent: "worker",
+		task: "Check build",
+		thinking: "medium",
+		output: "report.md",
+		skills: ["verify"],
+	});
 });

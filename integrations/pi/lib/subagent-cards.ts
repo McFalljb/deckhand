@@ -48,10 +48,14 @@ export interface SubagentLaunchMeta {
 	task: string;
 	cwd?: string;
 	model?: string;
+	thinking?: string;
+	output?: string | boolean;
+	skills?: string[] | string | boolean;
 }
 export interface StatusStepInfo {
 	workflowKey?: string; runId?: string; agent?: string; sessionName?: string;
-	model?: string; thinking?: string; contextLimit?: number; tokens?: StatusTokens;
+	model?: string; thinking?: string; output?: string | boolean; skills?: string[] | string | boolean;
+	contextLimit?: number; tokens?: StatusTokens;
 	costUsd?: number; worktreePath?: string; cwd?: string; branch?: string;
 	outputFile?: string; transcriptPath?: string; sessionFile?: string;
 	runnerType?: string; runnerStop?: boolean; runnerSteer?: boolean; runnerResume?: boolean;
@@ -59,10 +63,11 @@ export interface StatusStepInfo {
 }
 export interface StatusInfo {
 	mode?: string; outputFile?: string; sessionFile?: string; cwd?: string;
+	thinking?: string; output?: string | boolean; skills?: string[] | string | boolean;
 	contextLimit?: number; totalTokens?: StatusTokens; costUsd?: number; steps?: StatusStepInfo[];
 }
 export interface SubagentCardTarget {
-	rowId: string; runId: string; isMultiStep: boolean; live: boolean;
+	rowId: string; runId: string; childRunId?: string; isMultiStep: boolean; live: boolean;
 	isGroupHeader?: boolean; groupId?: string; stepIndex?: number;
 	title?: string; badge?: string; subtitle?: string; agent?: string;
 	waitingOnSupervisor?: boolean; canSteer?: boolean; canResume?: boolean;
@@ -74,6 +79,21 @@ const posInt = (v: unknown): number | undefined => (typeof v === "number" && Num
 const posNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function parseOutputParam(v: unknown): string | boolean | undefined {
+	if (typeof v === "boolean") return v;
+	return optStr(v);
+}
+
+function parseSkillsParam(v: unknown): string[] | string | boolean | undefined {
+	if (typeof v === "boolean") return v;
+	if (typeof v === "string") return optStr(v);
+	if (Array.isArray(v)) {
+		const list = v.map((x) => optStr(x)).filter((x): x is string => Boolean(x));
+		return list.length ? list : undefined;
+	}
+	return undefined;
+}
 
 function parseCostUsd(raw: unknown): number | undefined {
 	if (typeof raw === "number") return posNum(raw);
@@ -104,6 +124,9 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 		outputFile: optStr(raw.outputFile),
 		sessionFile: optStr(raw.sessionFile),
 		cwd: optStr(raw.cwd),
+		thinking: optStr(raw.thinking),
+		output: parseOutputParam(raw.output),
+		skills: parseSkillsParam(raw.skills),
 		contextLimit: posInt(raw.contextLimit),
 		totalTokens: parseTokens(raw.totalTokens),
 		costUsd: parseCostUsd(raw.totalCost) ?? parseCostUsd(raw.cost),
@@ -122,6 +145,8 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 				sessionName: optStr(sr.sessionName),
 				model: (isObj(sr.resolvedModel) ? optStr(sr.resolvedModel.model) : undefined) ?? optStr(sr.model),
 				thinking: optStr(sr.thinking),
+				output: parseOutputParam(sr.output),
+				skills: parseSkillsParam(sr.skills),
 				contextLimit: posInt(sr.contextLimit),
 				tokens: parseTokens(sr.tokens),
 				costUsd: parseCostUsd(sr.totalCost) ?? parseCostUsd(sr.cost),
@@ -435,6 +460,13 @@ export function subagentRowId(runId: string, stepId?: string): string {
 	return `sub-${createHash("sha256").update(seed).digest("hex").slice(0, 16)}`;
 }
 
+/** Deterministic, collision-proof row id for a multi-step run group header (`group:<runId>`). */
+export function subagentGroupRowId(runId: string): string {
+	const direct = `group:${runId}`;
+	if (direct.length > 0 && Buffer.byteLength(direct, "utf8") <= PANEL_ROW_ID_MAX && ROW_ID_RE.test(direct)) return direct;
+	return `grp-${createHash("sha256").update(`group\0${runId}`).digest("hex").slice(0, 16)}`;
+}
+
 /** Sanitizes untrusted agent-written task text for card subtitles: inert, redacted, no placeholder. */
 export function cleanSubtitle(raw: unknown): string | undefined {
 	if (typeof raw !== "string") return undefined;
@@ -506,7 +538,7 @@ export function subagentCardTasksFromBranch(entries: Iterable<unknown>): Map<str
 
 /** Extracts `[runId, SubagentLaunchMeta]` for a single-agent `subagent` tool call so finished cards can Re-run. */
 export function subagentLaunchMeta(input: unknown, details: unknown): [string, SubagentLaunchMeta] | undefined {
-	const i = input as { action?: unknown; agent?: unknown; task?: unknown; tasks?: unknown; chain?: unknown; cwd?: unknown; model?: unknown } | undefined;
+	const i = input as { action?: unknown; agent?: unknown; task?: unknown; tasks?: unknown; chain?: unknown; cwd?: unknown; model?: unknown; thinking?: unknown; output?: unknown; skills?: unknown } | undefined;
 	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
 	const id = d?.asyncId ?? d?.runId;
 	if (!i || i.action !== undefined || Array.isArray(i.tasks) || Array.isArray(i.chain) || typeof id !== "string" || !id) return undefined;
@@ -515,7 +547,21 @@ export function subagentLaunchMeta(input: unknown, details: unknown): [string, S
 	if (!agent || !task) return undefined;
 	const cwd = optStr(i.cwd);
 	const model = optStr(i.model);
-	return [id, { agent, task, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) }];
+	const thinking = optStr(i.thinking);
+	const output = parseOutputParam(i.output);
+	const skills = parseSkillsParam(i.skills);
+	return [
+		id,
+		{
+			agent,
+			task,
+			...(cwd ? { cwd } : {}),
+			...(model ? { model } : {}),
+			...(thinking ? { thinking } : {}),
+			...(output !== undefined ? { output } : {}),
+			...(skills !== undefined ? { skills } : {}),
+		},
+	];
 }
 
 /** Recovers single-run launch metadata (`runId -> SubagentLaunchMeta`) from a session branch across reload/resume. */
@@ -818,7 +864,17 @@ function buildCard(
 	const canSteer = !isExternal && hasTargetRunId && stepInfo?.runnerSteer !== false && rawState === "running";
 	const canResume = !isExternal && hasTargetRunId && stepInfo?.runnerResume !== false && (!cls.live || rawState === "paused");
 	const launchMeta = !isMultiStep ? d.launchMeta?.get(runId) : undefined;
-	const rerunMeta = !cls.live && !isMultiStep && launchMeta?.agent && launchMeta?.task ? launchMeta : undefined;
+	const rerunThinking = launchMeta?.thinking ?? optStr(stepNode?.thinking) ?? optStr(run.thinking) ?? stepInfo?.thinking ?? status?.thinking;
+	const rerunOutput = launchMeta?.output !== undefined ? launchMeta.output : (stepInfo?.output !== undefined ? stepInfo.output : status?.output);
+	const rerunSkills = launchMeta?.skills !== undefined ? launchMeta.skills : (stepInfo?.skills !== undefined ? stepInfo.skills : status?.skills);
+	const rerunMeta: SubagentLaunchMeta | undefined = !cls.live && !isMultiStep && launchMeta?.agent && launchMeta?.task
+		? {
+			...launchMeta,
+			...(rerunThinking !== undefined ? { thinking: rerunThinking } : {}),
+			...(rerunOutput !== undefined ? { output: rerunOutput } : {}),
+			...(rerunSkills !== undefined ? { skills: rerunSkills } : {}),
+		}
+		: undefined;
 
 	const ctrl = controlActionFor({
 		runKind: run.kind, runState, stepState: rawState, isMultiStep,
@@ -835,7 +891,7 @@ function buildCard(
 		actionList.push({ id: "resume", label: "Resume…", tone: "accent", prompt: "Follow-up prompt…" });
 	}
 	if (rerunMeta) {
-		actionList.push({ id: "rerun", label: "Re-run", tone: "muted" });
+		actionList.push({ id: "rerun", label: "Re-run", tone: "muted", confirm: true });
 	}
 	if (worktreeCwd) {
 		actionList.push({ id: "open-diff", label: "Open Diff", tone: "accent" });
@@ -872,6 +928,7 @@ function buildCard(
 	const target: SubagentCardTarget = {
 		rowId,
 		runId,
+		...(stepInfo?.runId ? { childRunId: stepInfo.runId } : {}),
 		isMultiStep,
 		live: LIVE_STATES.has(runState),
 		...(groupId ? { groupId } : {}),
@@ -906,7 +963,7 @@ function multiStepHeader(r: Run, status: StatusInfo | undefined, count: number, 
 	const extra = cls.live || cls.badge === "Done" ? "" : ` ${cls.badge.toLowerCase()}`;
 	const title = `${one(r.kind) || "run"} · ${count} agents`;
 	const text = cutUtf8Bytes(`${cls.icon} ${title}${took}${extra}`, PANEL_TEXT_MAX);
-	const rowId = subagentRowId(runId, "group");
+	const rowId = subagentGroupRowId(runId);
 	const costText = formatCostUsd(status?.costUsd);
 	const chips: PanelChip[] = [];
 	if (liveCount > 0) chips.push({ label: `${liveCount} active`, tone: "accent" });
@@ -956,6 +1013,14 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 	const groups: RunGroup[] = [];
 	let totalCards = 0;
 
+	const reservedHeaderIds = new Set<string>();
+	for (const r of runs) {
+		if (!r) continue;
+		const rid = typeof r.id === "string" && r.id ? r.id : "subagent";
+		const sk = Array.isArray(r.children) ? r.children.filter((c) => c && c.kind === "step") : [];
+		if (sk.length > 1) reservedHeaderIds.add(subagentGroupRowId(rid));
+	}
+
 	for (const r of runs) {
 		if (!r) continue;
 		const runId = typeof r.id === "string" && r.id ? r.id : "subagent";
@@ -981,7 +1046,10 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 				const occ = seenKeys.get(baseKey) ?? 0;
 				seenKeys.set(baseKey, occ + 1);
 				// N5: duplicate workflow keys must not collide; disambiguate using step's own runId.
-				const uniqueStepId = (keyCounts.get(baseKey) ?? 0) > 1 ? `${baseKey}:${info?.runId ?? occ}` : baseKey;
+				let uniqueStepId = (keyCounts.get(baseKey) ?? 0) > 1 ? `${baseKey}:${info?.runId ?? occ}` : baseKey;
+				if (reservedHeaderIds.has(subagentRowId(runId, uniqueStepId))) {
+					uniqueStepId = `step:${uniqueStepId}`;
+				}
 				const title = disambiguatedTitle(baseNames[i], ch, (agentCounts.get(baseNames[i]) ?? 0) > 1);
 				return buildCard(r, ch, info, uniqueStepId, i, title, true, d, now);
 			});
@@ -1138,6 +1206,30 @@ export function resolveSubagentFile(
 export function defaultLivePeekDir(): string {
 	const scope = typeof process.getuid === "function" ? `uid-${process.getuid()}` : "shared";
 	return path.join(os.tmpdir(), `deckhand-subagent-peek-${scope}`);
+}
+
+/** Deletes stale (>24h old by default) peek files in `peekDir` without following symlinks. */
+export function sweepStaleLivePeeks(peekDir = defaultLivePeekDir(), now = Date.now(), maxAgeMs = 24 * 60 * 60 * 1000): void {
+	const dir = path.resolve(peekDir);
+	let entries: fs.Dirent[];
+	try {
+		const dst = fs.lstatSync(dir);
+		if (!dst.isDirectory() || dst.isSymbolicLink()) return;
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	for (const e of entries) {
+		if (!e.isFile() || e.isSymbolicLink()) continue;
+		const isPeek = (e.name.startsWith("peek-") && e.name.endsWith(".md")) || (e.name.startsWith(".peek-") && e.name.endsWith(".tmp"));
+		if (!isPeek) continue;
+		const full = path.join(dir, e.name);
+		try {
+			const st = fs.lstatSync(full);
+			if (!st.isFile() || st.isSymbolicLink()) continue;
+			if (now - st.mtimeMs > maxAgeMs) fs.rmSync(full, { force: true });
+		} catch {}
+	}
 }
 
 /** Writes an ephemeral live-peek markdown snapshot atomically (0o600 in a 0o700 dir). */

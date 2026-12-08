@@ -45,6 +45,7 @@ import {
 	subagentLaunchMeta,
 	subagentLaunchMetaFromBranch,
 	subagentSessionDirs,
+	sweepStaleLivePeeks,
 	writeLivePeekSnapshot,
 } from "../../lib/subagent-cards.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
@@ -84,6 +85,7 @@ export default function (pi: ExtensionAPI) {
 	const finishedAt = new Map<string, number>(); // run id -> when first seen finished, for runs without endedAt
 	const attention = new Map<string, AttentionEntry>(); // runId (or childRunId:key) -> live control-event attention
 	const openLivePeeks = new Map<string, { filePath: string; runId: string; stepIndex?: number; lastAt: number }>();
+	const createdPeekFiles = new Map<string, { filePath: string; runId: string }>(); // all peek files created this session (live + finished)
 	let statusCache = new SubagentStatusCache();
 	let subagentTargets = new Map<string, SubagentCardTarget>();
 	const data: Data = { runs: [], todos: [], shells: [], tasks, stepTasks, finishedAt, attention, collapsedGroups, launchMeta };
@@ -173,13 +175,24 @@ export default function (pi: ExtensionAPI) {
 		pi.events.emit(COMMAND_EVENT, { requestId, command, timeoutMs });
 	}
 
+	function unlinkPeekRow(rowId: string) {
+		const live = openLivePeeks.get(rowId);
+		const created = createdPeekFiles.get(rowId);
+		openLivePeeks.delete(rowId);
+		createdPeekFiles.delete(rowId);
+		const fp = created?.filePath ?? live?.filePath;
+		if (fp) {
+			try { fs.rmSync(fp, { force: true }); } catch {}
+		}
+	}
+
 	function refreshOpenLivePeeks(now: number) {
 		if (!active || !openLivePeeks.size) return;
 		const fresh = subagentCardRows(data, now).targets;
 		for (const [rowId, peek] of openLivePeeks) {
 			const target = fresh.get(rowId);
 			if (!target) {
-				openLivePeeks.delete(rowId);
+				unlinkPeekRow(rowId);
 				continue;
 			}
 			if (now - peek.lastAt < 2000) continue;
@@ -206,10 +219,14 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function cleanupLivePeeks() {
-		for (const peek of openLivePeeks.values()) {
-			try { fs.rmSync(peek.filePath, { force: true }); } catch {}
+		const paths = new Set<string>();
+		for (const peek of openLivePeeks.values()) paths.add(peek.filePath);
+		for (const peek of createdPeekFiles.values()) paths.add(peek.filePath);
+		for (const fp of paths) {
+			try { fs.rmSync(fp, { force: true }); } catch {}
 		}
 		openLivePeeks.clear();
+		createdPeekFiles.clear();
 	}
 
 	function canRestateTodos(): boolean {
@@ -355,6 +372,9 @@ export default function (pi: ExtensionAPI) {
 				// Forget tasks of runs gone from the snapshot (a minute's grace: a read may predate a launch).
 				for (const [id, at] of taskAt) if (!liveIds.has(id) && now - at > 60_000) tasks.delete(id), stepTasks.delete(id), launchMeta.delete(id), taskAt.delete(id);
 				for (const gid of collapsedGroups) if (!liveIds.has(gid)) collapsedGroups.delete(gid);
+				for (const [rowId, entry] of [...createdPeekFiles]) {
+					if (!liveIds.has(entry.runId)) unlinkPeekRow(rowId);
+				}
 				refreshOpenLivePeeks(now);
 			}
 			publish();
@@ -445,8 +465,10 @@ export default function (pi: ExtensionAPI) {
 					return req.reply!({ ok: false, error: file.error ?? r?.error?.message ?? "No output file available" });
 				}
 				try {
+					const peekDir = defaultLivePeekDir();
+					sweepStaleLivePeeks(peekDir);
 					const peekPath = writeLivePeekSnapshot({
-						peekDir: defaultLivePeekDir(),
+						peekDir,
 						rowId: target.rowId,
 						runId: target.runId,
 						title: target.title,
@@ -454,6 +476,7 @@ export default function (pi: ExtensionAPI) {
 						subtitle: target.subtitle,
 						transcriptText,
 					});
+					createdPeekFiles.set(target.rowId, { filePath: peekPath, runId: target.runId });
 					if (target.live) {
 						openLivePeeks.set(target.rowId, { filePath: peekPath, runId: target.runId, stepIndex: target.stepIndex, lastAt: Date.now() });
 					}
@@ -540,6 +563,9 @@ export default function (pi: ExtensionAPI) {
 				async: true,
 				...(meta.cwd ? { cwd: meta.cwd } : {}),
 				...(meta.model ? { model: meta.model } : {}),
+				...(meta.thinking ? { thinking: meta.thinking } : {}),
+				...(meta.output !== undefined ? { output: meta.output } : {}),
+				...(meta.skills !== undefined ? { skills: meta.skills } : {}),
 			};
 			callSubagentRpc("spawn", params, (r) => {
 				if (r?.success) {
@@ -603,6 +629,7 @@ export default function (pi: ExtensionAPI) {
 		collapsedGroups.clear();
 		launchMeta.clear();
 		cleanupLivePeeks();
+		sweepStaleLivePeeks(defaultLivePeekDir());
 		treeBoundaryIdx = -1;
 		lastCompactedId = undefined;
 		pendingRestateBody = undefined;
@@ -773,8 +800,6 @@ export default function (pi: ExtensionAPI) {
 		subagentTargets.clear();
 		collapsedGroups.clear();
 		launchMeta.clear();
-		cleanupLivePeeks();
-		collapsedGroups.clear();
 		cleanupLivePeeks();
 	});
 }

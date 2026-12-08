@@ -1346,6 +1346,7 @@ confirm_pending :: proc(token: string) {
 // Input for the focused widget (a text field: the rename field or the
 // palette's query). True if consumed.
 widget_event :: proc(e: ^sapp.Event) -> bool {
+	if state.focus_widget == "panel_prompt" && panel_prompt_sync() do return false
 	f, text_id, box_id := focused_field()
 	if f == nil do return false
 	in_palette := state.focus_widget == "palette"

@@ -243,6 +243,7 @@ crons_clear :: proc(w: ^Work) {
 // A tab's todos, subagents and background work go (a new process, a new conversation, its exit
 // or close).
 claude_work_reset :: proc(tab_id: u64) {
+	subagent_excerpt_cleanup_tab(tab_id)
 	w, has := &claude_work[tab_id]
 	if !has do return
 	todos_clear(w)
@@ -974,6 +975,9 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 					a.ended_ms = now_ms
 				}
 			} else {
+				if c.event == "stop" && kind == "" && desc == "" && tpath == "" {
+					return {ok = true}, false
+				}
 				agent_room(w)
 				a := Agent{
 					id              = strings.clone(c.agent_id),
@@ -1098,6 +1102,48 @@ SUBAGENT_TRANSCRIPT_READ_MAX :: 256 * 1024
 SUBAGENT_TRANSCRIPT_OUT_MAX :: 128 * 1024
 
 @(private = "file")
+SUBAGENT_EXCERPT_TTL_SECS :: i64(24 * 60 * 60)
+
+@(private = "file")
+subagent_excerpt_dir :: proc(allocator := context.temp_allocator) -> string {
+	tmp := strings.trim_right(os.get_env("TMPDIR", allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	return fmt.aprintf("%s/deckhand-subagents-%d", tmp, u64(posix.getuid()), allocator = allocator)
+}
+
+@(private = "file")
+subagent_excerpt_cleanup_tab :: proc(tab_id: u64) {
+	if tab_id == 0 do return
+	dir := subagent_excerpt_dir(context.temp_allocator)
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return
+	prefix := fmt.tprintf("subagent-%d-", tab_id)
+	for e in entries {
+		if !strings.has_prefix(e.name, prefix) || !strings.has_suffix(e.name, ".md") do continue
+		full := fmt.tprintf("%s/%s", dir, e.name)
+		_ = posix.unlink(strings.clone_to_cstring(full, context.temp_allocator))
+	}
+}
+
+@(private = "file")
+subagent_excerpt_sweep_stale :: proc(dir: string) {
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return
+	now_sec := time.to_unix_nanoseconds(time.now()) / 1_000_000_000
+	for e in entries {
+		if !strings.has_prefix(e.name, "subagent-") || !strings.has_suffix(e.name, ".md") do continue
+		full := fmt.tprintf("%s/%s", dir, e.name)
+		cfull := strings.clone_to_cstring(full, context.temp_allocator)
+		st: posix.stat_t
+		if posix.lstat(cfull, &st) != .OK do continue
+		if posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) do continue
+		if now_sec - i64(st.st_mtim.tv_sec) > SUBAGENT_EXCERPT_TTL_SECS {
+			_ = posix.unlink(cfull)
+		}
+	}
+}
+
+@(private = "file")
 subagent_transcript_store :: proc(raw: string) -> string {
 	if raw == "" || len(raw) > CLAUDE_TRANSCRIPT_MAX || !filepath.is_abs(raw) do return ""
 	for r in raw do if r < 0x20 || r == 0x7f do return ""
@@ -1113,34 +1159,17 @@ subagent_transcript_ext_ok :: proc(path: string) -> bool {
 @(private = "file")
 subagent_transcript_allowed :: proc(path, sess_cwd: string) -> (real: string, use_excerpt: bool, ok: bool) {
 	if subagent_transcript_store(path) == "" do return "", false, false
-	// 1. Claude Code transcript under any account's projects/ (claude_transcript_ok resolves realpath).
+	// 1. Claude Code transcript under any account's projects/ (strictly .jsonl; claude_transcript_ok resolves realpath).
 	if cp := claude_transcript_ok(path); cp != "" {
+		if show_secret(cp) do return "", false, false
 		return cp, true, true
 	}
+
+	// 2. Regular non-credential transcript files inside session cwd or TMPDIR (never credential dirs like agy_profiles_root() or ~/.gemini/).
 	real = fs_real(path)
 	if real == "" || !filepath.is_abs(real) || !subagent_transcript_ext_ok(real) do return "", false, false
-	base := filepath.base(real)
-	for forbidden in ([]string{"acp_token.json", "oauth_creds.json", "google_accounts.json", ".credentials.json", ".claude.json"}) {
-		if strings.equal_fold(base, forbidden) do return "", false, false
-	}
-	if show_secret(real) do return "", false, false
+	if settings_credential(path) || settings_credential(real) || show_secret(path) || show_secret(real) do return "", false, false
 
-	// 2. Antigravity profile transcripts (Deckhand-managed profiles or ~/.gemini).
-	agy_roots := make([dynamic]string, 0, 4, context.temp_allocator)
-	if pr := agy_profiles_root(); pr != "" {
-		if rpr := fs_real(pr); rpr != "" do append(&agy_roots, rpr)
-	}
-	if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
-		if rg := fs_real(strings.concatenate({home, "/.gemini"}, context.temp_allocator)); rg != "" do append(&agy_roots, rg)
-	}
-	for root in agy_roots {
-		if real != root && within(real, root) {
-			return real, settings_credential(real) || strings.has_suffix(real, ".jsonl"), true
-		}
-	}
-
-	// 3. Regular non-credential transcript files inside session cwd or TMPDIR (e.g. custom hooks/tests).
-	if settings_credential(path) || settings_credential(real) do return "", false, false
 	plain_roots := make([dynamic]string, 0, 2, context.temp_allocator)
 	if sess_cwd != "" {
 		if rcwd := fs_real(sess_cwd); rcwd != "" do append(&plain_roots, rcwd)
@@ -1186,7 +1215,7 @@ extract_jsonl_entry :: proc(line: string) -> string {
 	trimmed := strings.trim_space(line)
 	if trimmed == "" do return ""
 	val, err := jg.parse_string(trimmed, allocator = context.temp_allocator)
-	if err != nil do return cut_utf8(one_line(trimmed, context.temp_allocator), 400)
+	if err != nil do return cut_utf8(one_line(memory_redact(trimmed, context.temp_allocator), context.temp_allocator), 400)
 	obj, is_obj := val.(json.Object)
 	if !is_obj do return ""
 
@@ -1203,7 +1232,7 @@ extract_jsonl_entry :: proc(line: string) -> string {
 	append_content :: proc(b: ^strings.Builder, v: json.Value) {
 		switch x in v {
 		case json.String:
-			s := strings.trim_space(x)
+			s := strings.trim_space(memory_redact(x, context.temp_allocator))
 			if s != "" {
 				if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
 				strings.write_string(b, cut_utf8(s, 1200))
@@ -1215,14 +1244,17 @@ extract_jsonl_entry :: proc(line: string) -> string {
 				kind, _ := part["type"].(json.String)
 				switch kind {
 				case "text":
-					if txt, tok := part["text"].(json.String); tok && strings.trim_space(txt) != "" {
-						if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
-						strings.write_string(b, cut_utf8(strings.trim_space(txt), 1200))
+					if txt, tok := part["text"].(json.String); tok {
+						red := strings.trim_space(memory_redact(txt, context.temp_allocator))
+						if red != "" {
+							if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
+							strings.write_string(b, cut_utf8(red, 1200))
+						}
 					}
 				case "tool_use":
 					if name, nok := part["name"].(json.String); nok && name != "" {
 						if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
-						fmt.sbprintf(b, "_Tool call:_ `%s`", cut_utf8(name, 80))
+						fmt.sbprintf(b, "_Tool call:_ `%s`", cut_utf8(memory_redact(name, context.temp_allocator), 80))
 					}
 				case "tool_result":
 					if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
@@ -1244,20 +1276,21 @@ extract_jsonl_entry :: proc(line: string) -> string {
 	body := strings.trim_space(strings.to_string(out))
 	if body == "" do return ""
 	if role != "" {
-		return fmt.tprintf("### %s\n\n%s\n", cut_utf8(one_line(role, context.temp_allocator), 40), body)
+		red_role := memory_redact(role, context.temp_allocator)
+		return fmt.tprintf("### %s\n\n%s\n", cut_utf8(one_line(red_role, context.temp_allocator), 40), body)
 	}
 	return fmt.tprintf("%s\n", body)
 }
 
 @(private = "file")
 write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: string) -> (string, bool) {
+	if !strings.has_suffix(real_path, ".jsonl") do return "", false
 	raw, rok := read_regular_tail(real_path, SUBAGENT_TRANSCRIPT_READ_MAX)
 	if !rok do return "", false
 
-	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.tprintf("%s/deckhand-subagents-%d", tmp, u64(posix.getuid()))
+	dir := subagent_excerpt_dir(context.temp_allocator)
 	_ = posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	subagent_excerpt_sweep_stale(dir)
 
 	safe_id := strings.builder_make(context.temp_allocator)
 	for ch in transmute([]u8)a.id {
@@ -1271,40 +1304,31 @@ write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: stri
 	out_path := fmt.tprintf("%s/subagent-%d-%s.md", dir, tab_id, cut_utf8(sid, 48))
 
 	md := strings.builder_make(context.temp_allocator)
-	kind := a.kind != "" ? a.kind : "Subagent"
-	fmt.sbprintf(&md, "# %s (`%s`)\n\n", kind, a.id)
+	kind := memory_redact(a.kind != "" ? a.kind : "Subagent", context.temp_allocator)
+	aid := memory_redact(a.id, context.temp_allocator)
+	fmt.sbprintf(&md, "# %s (`%s`)\n\n", kind, aid)
 	fmt.sbprintf(&md, "- **Status:** %s\n", a.done ? "Done" : "Running")
-	if a.model != "" do fmt.sbprintf(&md, "- **Model:** `%s`\n", a.model)
-	if a.desc != "" do fmt.sbprintf(&md, "- **Task:** %s\n", a.desc)
-	fmt.sbprintf(&md, "- **Transcript:** `%s`\n\n---\n\n", real_path)
+	if a.model != "" do fmt.sbprintf(&md, "- **Model:** `%s`\n", memory_redact(a.model, context.temp_allocator))
+	if a.desc != "" do fmt.sbprintf(&md, "- **Task:** %s\n", memory_redact(a.desc, context.temp_allocator))
+	fmt.sbprintf(&md, "- **Transcript:** `%s`\n\n---\n\n", memory_redact(real_path, context.temp_allocator))
 
 	text := string(raw)
-	if strings.has_suffix(real_path, ".jsonl") {
-		entries := make([dynamic]string, 0, 64, context.temp_allocator)
-		it := text
-		for line in strings.split_lines_iterator(&it) {
-			if entry := extract_jsonl_entry(line); entry != "" {
-				append(&entries, entry)
-			}
+	entries := make([dynamic]string, 0, 64, context.temp_allocator)
+	it := text
+	for line in strings.split_lines_iterator(&it) {
+		if entry := extract_jsonl_entry(line); entry != "" {
+			append(&entries, entry)
 		}
-		start := len(entries) > 80 ? len(entries) - 80 : 0
-		if start > 0 do fmt.sbprintf(&md, "_Showing last %d of %d transcript entries._\n\n", len(entries) - start, len(entries))
-		for entry in entries[start:] {
-			if strings.builder_len(md) + len(entry) > SUBAGENT_TRANSCRIPT_OUT_MAX do break
-			strings.write_string(&md, entry)
-			strings.write_string(&md, "\n")
-		}
-		if len(entries) == 0 {
-			strings.write_string(&md, "_No messages recorded in transcript yet._\n")
-		}
-	} else {
-		trimmed := strings.trim_space(text)
-		if trimmed == "" {
-			strings.write_string(&md, "_Transcript is empty._\n")
-		} else {
-			strings.write_string(&md, cut_utf8(trimmed, SUBAGENT_TRANSCRIPT_OUT_MAX - strings.builder_len(md)))
-			strings.write_string(&md, "\n")
-		}
+	}
+	start := len(entries) > 80 ? len(entries) - 80 : 0
+	if start > 0 do fmt.sbprintf(&md, "_Showing last %d of %d transcript entries._\n\n", len(entries) - start, len(entries))
+	for entry in entries[start:] {
+		if strings.builder_len(md) + len(entry) > SUBAGENT_TRANSCRIPT_OUT_MAX do break
+		strings.write_string(&md, entry)
+		strings.write_string(&md, "\n")
+	}
+	if len(entries) == 0 {
+		strings.write_string(&md, "_No messages recorded in transcript yet._\n")
 	}
 
 	payload := transmute([]u8)strings.to_string(md)

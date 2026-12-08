@@ -1132,10 +1132,16 @@ hook_agy_subagent_pre :: proc(c: ^Ctx, event: string, input: json.Object) {
 	desc := ""
 	model := ""
 	if name == "invoke_subagent" {
-		kind = cut_field(args, "Role", HOOK_ID_MAX)
-		if kind == "" do kind = cut_field(args, "TypeName", HOOK_ID_MAX)
-		if kind == "" do kind = "subagent"
-		desc = title_of(get_text(args, "Prompt"), HOOK_TEXT_MAX)
+		role := cut_field(args, "Role", HOOK_ID_MAX)
+		type_name := cut_field(args, "TypeName", HOOK_ID_MAX)
+		if role != "" {
+			kind = role
+			if type_name != "" && type_name != role do desc = type_name
+		} else if type_name != "" {
+			kind = type_name
+		} else {
+			kind = "subagent"
+		}
 		m := cut_field(args, "Model", HOOK_MODEL_MAX)
 		if m != "" && !strings.equal_fold(m, "inherit") do model = m
 	} else {

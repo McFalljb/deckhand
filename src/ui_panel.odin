@@ -93,6 +93,44 @@ panel_prompt_is_open :: proc() -> bool {
 	return panel_ui.prompt.open
 }
 
+panel_prompt_visible :: proc() -> bool {
+	p := &panel_ui.prompt
+	if !p.open do return false
+	if !right_column_shown() do return false
+	if deck_shown() || settings_page_shown() || usage_page_shown() || project_search_shown() do return false
+	cs := core.cur_view()
+	if cs == nil || cs.machine != 0 do return false
+	pt := core.right_panels_tab(cs)
+	if pt == nil || pt.id != p.tab_id do return false
+	for &panel in pt.panels {
+		if panel.id != p.panel_id do continue
+		if !panel_has_body(panel) || core.panel_collapsed(panel.id) do return false
+		_, rows := panel_parts(panel)
+		for r in rows {
+			if r.id != "" && r.id == p.row_id {
+				for a in r.actions {
+					if a.id == p.action_id && a.prompt != "" do return true
+				}
+				return false
+			}
+		}
+		return false
+	}
+	return false
+}
+
+panel_prompt_sync :: proc() -> bool {
+	if panel_ui.prompt.open && !panel_prompt_visible() {
+		panel_prompt_close()
+		return true
+	}
+	if !panel_ui.prompt.open && state.focus_widget == "panel_prompt" {
+		ui_do(core.Set_Focus{""})
+		return true
+	}
+	return false
+}
+
 panel_prompt_open :: proc(tab_id: u64, panel_id, row_id, action_id, label, placeholder: string) {
 	panel_prompt_close(clear_focus = false)
 	heap := runtime.heap_allocator()
@@ -122,13 +160,17 @@ panel_prompt_close :: proc(clear_focus := true) {
 	p.open = false
 	p.tab_id = 0
 	p.panel_id, p.row_id, p.action_id, p.label, p.placeholder = "", "", "", "", ""
-	if clear_focus && state.focus_widget == "panel_prompt" do ui_do(core.Set_Focus{""})
+	if clear_focus && (state.focus_widget == "panel_prompt" || state.focus_widget == "") do ui_do(core.Set_Focus{""})
 	app.redraw = true
 }
 
 panel_prompt_submit :: proc() {
 	p := &panel_ui.prompt
 	if !p.open do return
+	if !panel_prompt_visible() {
+		panel_prompt_close()
+		return
+	}
 	msg := strings.trim_space(tf_text(&p.field))
 	if msg == "" {
 		toast_show("Enter a message first", true)
@@ -581,7 +623,7 @@ panel_has_live_timer :: proc() -> bool {
 // Called from frame() (main.odin): drains async panel.action error toasts and
 // requests at most 1 redraw/sec while a visible unfolded running card exists.
 panel_timer_tick :: proc(now_ms: i64 = 0) -> bool {
-	redraw := false
+	redraw := panel_prompt_sync()
 	if len(panel_ui.err_toasts) > 0 {
 		heap := runtime.heap_allocator()
 		for e in panel_ui.err_toasts {

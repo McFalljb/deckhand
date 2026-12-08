@@ -628,6 +628,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	clay.BeginLayout()
 	cs := core.cur_view() // another machine's session too: its tab bar and "Connecting…"
 	palette_sync()
+	panel_prompt_sync()
 	if clay.UI(clay.ID("root"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight},
 		backgroundColor = cc(theme().bg_app),
@@ -708,7 +709,9 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "browser_url":    return &browser_url_field, fid("br_url_text"), fid("br_url_box") // browser_nav.odin
 	case "browser_find":   return &page_find_field, fid("pg_find_text"), fid("pg_find_box") // browser_polish.odin
 	case "browser_prompt": return &page_prompt_field, fid("pg_prompt_text"), fid("pg_prompt_box")
-	case "panel_prompt":   return &panel_ui.prompt.field, clay.ID("panel_prompt_text"), clay.ID("panel_prompt_field")
+	case "panel_prompt":
+		if !panel_prompt_visible() do return nil, {}, {}
+		return &panel_ui.prompt.field, clay.ID("panel_prompt_text"), clay.ID("panel_prompt_field")
 	case "term_find":      return term_search_focused_field() // term_search.odin
 	case:                  return editor_focused_field()
 	}

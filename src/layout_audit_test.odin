@@ -1524,6 +1524,8 @@ layout_audit_right_sidebar_v2_cards_and_prompt :: proc(t: ^testing.T) {
 	chips[0] = core.Panel_Chip{label = strings.clone("claude-sonnet-4-5"), tone = .Muted}
 	chips[1] = core.Panel_Chip{label = strings.clone("176k/200k"), tone = .Error}
 	chips[2] = core.Panel_Chip{label = strings.clone("run_command"), tone = .Accent}
+	acts := make([]core.Panel_Row_Action, 1)
+	acts[0] = core.Panel_Row_Action{id = strings.clone("reply"), label = strings.clone("Reply to supervisor…"), tone = .Warning, prompt = strings.clone("Reply to supervisor…")}
 	append(&p.rows,
 		core.Panel_Row{text = strings.clone("Subagents · 2 running"), head = true},
 		core.Panel_Row{
@@ -1538,7 +1540,7 @@ layout_audit_right_sidebar_v2_cards_and_prompt :: proc(t: ^testing.T) {
 			tone = .Warning, id = strings.clone("wf-aud:task-1"), group_id = strings.clone("wf-aud"),
 			indent = 1, badge = strings.clone("Waiting on supervisor"), cost_text = strings.clone("$0.18"),
 			chips = chips, progress = 0.88, progress_tone = .Error,
-			started_ms = now_ms - 45_000, clickable = true,
+			started_ms = now_ms - 45_000, clickable = true, actions = acts,
 		},
 	)
 	append(&pi.panels, p)

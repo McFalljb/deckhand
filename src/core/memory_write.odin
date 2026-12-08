@@ -725,6 +725,7 @@ MEMORY_INJECTION_MARKERS := [?]string{
 	"set_atlas_learns",
 	"set_mods_enabled",
 	"set_prompt_recall",
+	"set_memory_cross_project",
 	"set_memory_fts_retention",
 	"permission_mode",
 	"bypasspermissions",

@@ -63,6 +63,10 @@ Set_Prompt_Recall :: struct {
 	on: bool,
 }
 
+Set_Memory_Cross_Project :: struct {
+	on: bool,
+}
+
 safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
 	switch area {
 	case .Mods:         return state.settings.dial_mods
@@ -166,5 +170,11 @@ apply_set_mods_paused :: proc(c: Set_Mods_Paused, caller: Caller) -> (Result, bo
 apply_set_prompt_recall :: proc(c: Set_Prompt_Recall) -> (Result, bool) {
 	if state.settings.prompt_recall_enabled == c.on do return {ok = true}, false
 	state.settings.prompt_recall_enabled = c.on
+	return {ok = true}, true
+}
+
+apply_set_memory_cross_project :: proc(c: Set_Memory_Cross_Project) -> (Result, bool) {
+	if state.settings.memory_cross_project == c.on do return {ok = true}, false
+	state.settings.memory_cross_project = c.on
 	return {ok = true}, true
 }

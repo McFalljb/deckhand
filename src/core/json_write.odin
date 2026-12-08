@@ -1450,6 +1450,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		kv_bool(&st, "review_enabled", !s.settings.review_disabled)
 		kv_u64(&st, "review_daily_token_budget", u64(review_daily_budget()))
 		kv_bool(&st, "prompt_recall_enabled", s.settings.prompt_recall_enabled)
+		kv_bool(&st, "memory_cross_project", s.settings.memory_cross_project)
 		kv_u64(&st, "memory_fts_retention_days", u64(memory_fts_retention_days()))
 		kv_bool(&st, "mod_allow_hide_rows", s.settings.mod_allow_hide_rows)
 		obj_end(&st)

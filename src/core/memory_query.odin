@@ -48,8 +48,9 @@ Memory_Query :: struct {
 	sql:          string `cmd:"red=len"`,
 	session_id:   string `cmd:"omit"`,        // optional: materialize only this session's events (fast, complete)
 	project_id:   u64    `cmd:"omit"`,
+	all_projects: bool   `cmd:"omit"`,
 	account:      string `cmd:"omit"`,
-	all_accounts: bool   `cmd:"omit"`,        // .User_Here only
+	all_accounts: bool   `cmd:"omit"`,        // .User_Here or Atlas
 	limit:        int    `cmd:"omit,nonneg,max=100"`, // default 50
 }
 
@@ -104,7 +105,7 @@ memory_query_test_hold_mu: ^sync.Mutex
 // ---- caller_may gates ----
 
 memory_caller_may_query :: proc(caller: Caller, c: Memory_Query) -> bool {
-	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
+	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts, c.all_projects)
 }
 
 memory_caller_may_describe :: proc(caller: Caller, c: Memory_Describe) -> bool {
@@ -313,25 +314,27 @@ mq_project_label_from_snap :: proc(project_path: string, labels: []Memory_Query_
 
 @(private = "file")
 Memory_Query_Cache_Key :: struct {
-	db_path:           string, // heap
-	scope_key:         string, // heap
-	session_id:        string, // heap
-	may_include_tools: bool,
-	own_canon_proj:    string, // heap
-	completed_gen:     u64,
-	projects_sig:      u64,
+	db_path:            string, // heap
+	scope_key:          string, // heap
+	session_id:         string, // heap
+	may_include_tools:  bool,
+	tools_all_projects: bool,
+	own_canon_proj:     string, // heap
+	completed_gen:      u64,
+	projects_sig:       u64,
 }
 
 @(private = "file")
 mq_cache_key_clone :: proc(k: Memory_Query_Cache_Key, alloc: runtime.Allocator) -> Memory_Query_Cache_Key {
 	return Memory_Query_Cache_Key{
-		db_path           = strings.clone(k.db_path, alloc),
-		scope_key         = strings.clone(k.scope_key, alloc),
-		session_id        = strings.clone(k.session_id, alloc),
-		may_include_tools = k.may_include_tools,
-		own_canon_proj    = strings.clone(k.own_canon_proj, alloc),
-		completed_gen     = k.completed_gen,
-		projects_sig      = k.projects_sig,
+		db_path            = strings.clone(k.db_path, alloc),
+		scope_key          = strings.clone(k.scope_key, alloc),
+		session_id         = strings.clone(k.session_id, alloc),
+		may_include_tools  = k.may_include_tools,
+		tools_all_projects = k.tools_all_projects,
+		own_canon_proj     = strings.clone(k.own_canon_proj, alloc),
+		completed_gen      = k.completed_gen,
+		projects_sig       = k.projects_sig,
 	}
 }
 
@@ -347,6 +350,7 @@ mq_cache_key_free :: proc(k: ^Memory_Query_Cache_Key, alloc: runtime.Allocator) 
 @(private = "file")
 mq_cache_key_equal :: proc(a, b: Memory_Query_Cache_Key) -> bool {
 	return a.may_include_tools == b.may_include_tools &&
+		a.tools_all_projects == b.tools_all_projects &&
 		a.completed_gen == b.completed_gen &&
 		a.projects_sig == b.projects_sig &&
 		a.db_path == b.db_path &&
@@ -1064,9 +1068,9 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			canon_proj := sq.column_text(st, 4)
 			eff_canon := canon_proj != "" ? canon_proj : scope_canonical_project(raw_proj)
 			if role == "tool" {
-				// Per-row privilege gate: local user OR owning local project tab only.
+				// Per-row privilege gate: local user, Atlas, or owning local project tab (all projects when opted in).
 				if !job.may_include_tools_ever do continue
-				if !job.is_local_user {
+				if !job.tools_all_projects {
 					if job.own_canon_proj == "" || eff_canon == "" || eff_canon != job.own_canon_proj {
 						continue
 					}
@@ -1814,7 +1818,7 @@ Memory_Query_Job :: struct {
 	scope:                  Memory_Scope, // heap strings
 	scope_key:              string, // heap
 	may_include_tools_ever: bool,
-	is_local_user:          bool,
+	tools_all_projects:     bool,
 	own_canon_proj:         string, // heap
 	completed_gen:          u64,
 	projects_sig:           u64,
@@ -1877,13 +1881,14 @@ mq_run_job :: proc(job: ^Memory_Query_Job, cancelled: ^bool, allocator := contex
 	defer context.temp_allocator = prev_temp
 
 	cache_key := Memory_Query_Cache_Key{
-		db_path           = job.db_path,
-		scope_key         = job.scope_key,
-		session_id        = job.session_id,
-		may_include_tools = job.may_include_tools_ever,
-		own_canon_proj    = job.own_canon_proj,
-		completed_gen     = job.completed_gen,
-		projects_sig      = job.projects_sig,
+		db_path            = job.db_path,
+		scope_key          = job.scope_key,
+		session_id         = job.session_id,
+		may_include_tools  = job.may_include_tools_ever,
+		tools_all_projects = job.tools_all_projects,
+		own_canon_proj     = job.own_canon_proj,
+		completed_gen      = job.completed_gen,
+		projects_sig       = job.projects_sig,
 	}
 
 	mem_db, scope_truncated, hit := mq_cache_checkout(cache_key)
@@ -1935,22 +1940,24 @@ memory_query_wait :: proc(timeout := 60 * time.Second) -> bool {
 // ---- shared caller tool-chunk policy (used by memory_query and memory_describe) ----
 
 @(private = "file")
-mq_caller_tool_policy :: proc(caller: Caller) -> (may_tools_ever: bool, is_local: bool, own_canon_proj: string) {
+mq_caller_tool_policy :: proc(caller: Caller) -> (may_tools_ever: bool, tools_all_projects: bool, own_canon_proj: string) {
 	may_tools_ever = memory_caller_may_ever_include_tools(caller)
-	is_local = memory_is_local_user(caller)
-	if may_tools_ever && !is_local {
-		if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-			own := scope_canonical_project(s.cwd)
-			if own == "" {
-				real := fs_real(s.cwd)
-				own = real != "" ? real : s.cwd
-			}
-			own_canon_proj = own
-		} else {
-			may_tools_ever = false
-		}
+	if !may_tools_ever do return false, false, ""
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) {
+		return true, true, ""
 	}
-	return may_tools_ever, is_local, own_canon_proj
+	if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
+		if memory_project_cross_allowed(caller) {
+			return true, true, ""
+		}
+		own := scope_canonical_project(s.cwd)
+		if own == "" {
+			real := fs_real(s.cwd)
+			own = real != "" ? real : s.cwd
+		}
+		return true, false, own
+	}
+	return false, false, ""
 }
 
 // ---- memory_query command handler ----
@@ -1972,6 +1979,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{
 		project_id   = c.project_id,
+		all_projects = c.all_projects,
 		account      = c.account,
 		all_accounts = c.all_accounts,
 	})
@@ -1981,7 +1989,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	db_path := memory_db_path()
 	if db_path == "" do return fail("data directory is not available"), false
 
-	may_tools_ever, is_local, own_canon_proj := mq_caller_tool_policy(caller)
+	may_tools_ever, tools_all_projects, own_canon_proj := mq_caller_tool_policy(caller)
 
 	scope_key := fmt.tprintf(
 		"pt=%v|p=%s|cl=%s|cx=%s|cp=%s|pi=%v|all=%v",
@@ -2013,7 +2021,7 @@ memory_query_apply :: proc(c: Memory_Query, caller: Caller, request_id: u64 = 0)
 	}
 	job.scope_key = strings.clone(scope_key, heap)
 	job.may_include_tools_ever = may_tools_ever
-	job.is_local_user = is_local
+	job.tools_all_projects = tools_all_projects
 	job.own_canon_proj = strings.clone(own_canon_proj, heap)
 	job.completed_gen = memory_sync_completed_gen()
 	job.projects_sig = proj_sig
@@ -2032,7 +2040,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 	})
 	if serr != "" do return fail(serr), false
 
-	tools_included, is_local, own_canon_proj := mq_caller_tool_policy(caller)
+	tools_included, tools_all_projects, own_canon_proj := mq_caller_tool_policy(caller)
 	sessions_count := 0
 	events_count := 0
 	memories_count := 0
@@ -2063,7 +2071,7 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 				mq_write_transcript_scope_where(&wb, &binds, "c", sc)
 				scope_where := strings.to_string(wb)
 
-				if is_local || !tools_included {
+				if tools_all_projects || !tools_included {
 					role_clause := tools_included ? " AND c.role IN ('user', 'assistant', 'tool')" : " AND c.role IN ('user', 'assistant')"
 					csql := fmt.tprintf("SELECT COUNT(*) FROM chunks c%s%s", scope_where, role_clause)
 					if st, perr := sq.prepare(db, csql); perr == "" && st != nil {

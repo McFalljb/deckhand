@@ -424,6 +424,8 @@ Settings :: struct {
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
+	// Opt-in cross-project memory search for local project tabs (memory_index.odin; default false)
+	memory_cross_project:      bool,
 	// Transcript FTS retention (memory_index.odin): default 365 days; 0 = unlimited when chosen
 	memory_fts_retention_days:   int,
 	memory_fts_retention_chosen: bool,

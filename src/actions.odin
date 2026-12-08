@@ -335,6 +335,9 @@ ACTIONS := [?]Action {
 		m := state.settings.investigator_model
 		return m != "" ? m : "Not set"
 	}},
+	{id = "memory_cross_project", make = proc() -> (core.Command, bool) {
+		return core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project}, true
+	}, detail = proc() -> string {return state.settings.memory_cross_project ? "on" : "off"}, done = proc() -> string {return turns("Cross-project memory search", state.settings.memory_cross_project)}},
 	{id = "investigate_problem", label = "Investigate a problem…", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return core.Set_Focus{"palette"}, true

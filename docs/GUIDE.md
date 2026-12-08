@@ -2479,10 +2479,18 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   so re-indexing never double-counts or falsely auto-graduates a draft skill) — plus active
   cross-harness export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
   Claude Code, pi,
-  Codex and Copilot CLI transcripts (filterable by `kind`, `harness`, and `role` = `user` | `assistant` | `tool`
+  Codex and Copilot CLI transcripts (filterable by `kind`, `harness`, `role` = `user` | `assistant` | `tool`,
+  `project_id`, `all_projects`, `account`, and `all_accounts`,
   with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
-  tool output never dilutes prose BM25 scores and gated to the local user or owning local project
-  tab, configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
+  tool output never dilutes prose BM25 scores and gated to the local user, Atlas — including local
+  control and any tab opened inside Home/Atlas — or local project tabs; Atlas searches all projects
+  and all configured accounts by default while project tabs default to their own canonical project
+  and may opt in to cross-project search via `all_projects` or `project_id` — still within their
+  own account — when **Cross-project memory search in project tabs** (`memory_cross_project`, toggled
+  in **Settings → Atlas & jobs**, **Atlas → History & Safety**, or via local-user `set_memory_cross_project`)
+  is enabled; `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
+  default accounts with no `all_accounts`, `all_projects`, or tool chunks;
+  configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
   days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
   chunk soft ceiling that prunes oldest sessions' chunks while keeping `sources` and
   `session_stats` readable via `memory_sessions`/`memory_read_session`, plus physically isolated

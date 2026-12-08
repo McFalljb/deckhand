@@ -299,13 +299,15 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 		testing.expect_value(t, v, 0)
 	}
 
-	// Same oracle for cross-account isolation (panel_a / ctl cannot trigger overflow on work-account canary).
+	// Same oracle for cross-account isolation (restricted callers cannot trigger overflow on work-account canary).
 	oracle_acct := "SELECT count(*) AS hits FROM events WHERE CASE WHEN instr(body, 'secret_work_account_canary_8855') > 0 THEN abs(-9223372036854775807 - 1) ELSE 0 END"
-	r_oracle_acct := run_command(Memory_Query{sql = oracle_acct}, ctl)
-	testing.expectf(t, r_oracle_acct.ok, "predicate-pushdown oracle on out-of-scope account MUST return 0 cleanly: %s", r_oracle_acct.error)
-	if o, ok := pr3_parse_obj(t, r_oracle_acct.data); ok {
-		v, _ := pr3_int(o["rows"].(json.Array)[0].(json.Array)[0])
-		testing.expect_value(t, v, 0)
+	for acct_isolated in ([]Caller{panel_a, script, hub_ui, web_ui, Caller{kind = .Control, hub = true}}) {
+		r_oracle_acct := run_command(Memory_Query{sql = oracle_acct}, acct_isolated)
+		testing.expectf(t, r_oracle_acct.ok, "predicate-pushdown oracle on out-of-scope account for %v MUST return 0 cleanly: %s", acct_isolated.kind, r_oracle_acct.error)
+		if o, ok := pr3_parse_obj(t, r_oracle_acct.data); ok {
+			v, _ := pr3_int(o["rows"].(json.Array)[0].(json.Array)[0])
+			testing.expect_value(t, v, 0)
+		}
 	}
 
 	// ---- 3. Resource & DoS guards ----
@@ -359,12 +361,19 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	r_mod_d := run_command(Memory_Describe{}, mod_all)
 	testing.expect(t, !r_mod_d.ok, ".Mod must be refused for memory_describe")
 
-	// 4b. all_accounts strictly .User_Here only (refused for Control, Panel, Script, hub, web).
-	for bad_caller in ([]Caller{ctl, panel_a, script, hub_ui, web_ui, home_panel}) {
+	// 4b. all_accounts allowed for local user and Atlas; refused for project tabs, Script, hub, web.
+	for bad_caller in ([]Caller{panel_a, script, hub_ui, web_ui, Caller{kind = .Control, hub = true}}) {
 		r_aa_q := run_command(Memory_Query{sql = "SELECT count(*) FROM sessions", all_accounts = true}, bad_caller)
-		testing.expect(t, !r_aa_q.ok, "all_accounts=true in memory_query must be refused for non-local-user callers")
+		testing.expect(t, !r_aa_q.ok, "all_accounts=true in memory_query must be refused for restricted callers")
 		r_aa_d := run_command(Memory_Describe{all_accounts = true}, bad_caller)
-		testing.expect(t, !r_aa_d.ok, "all_accounts=true in memory_describe must be refused for non-local-user callers")
+		testing.expect(t, !r_aa_d.ok, "all_accounts=true in memory_describe must be refused for restricted callers")
+	}
+	// Atlas (ctl, home_panel) sees work account by default and with all_accounts=true!
+	for atlas_c in ([]Caller{ctl, home_panel}) {
+		r_at_def := run_command(Memory_Query{sql = "SELECT session_id FROM sessions ORDER BY session_id ASC"}, atlas_c)
+		testing.expectf(t, r_at_def.ok && strings.contains(r_at_def.data, sid_work), "Atlas default memory_query must see work-account session: %s", r_at_def.error)
+		r_at_all := run_command(Memory_Query{sql = "SELECT session_id FROM sessions ORDER BY session_id ASC", all_accounts = true}, atlas_c)
+		testing.expectf(t, r_at_all.ok && strings.contains(r_at_all.data, sid_work), "Atlas all_accounts memory_query must succeed: %s", r_at_all.error)
 	}
 	// Local UI with all_accounts=true sees the work account session!
 	r_ui_all := run_command(Memory_Query{sql = "SELECT session_id FROM sessions ORDER BY session_id ASC", all_accounts = true}, ui)
@@ -385,18 +394,18 @@ memory_pr3_sandbox_escapes_and_dos_guards :: proc(t: ^testing.T) {
 	testing.expect(t, !r_bad_sid.ok && r_bad_sid.error == "not found or out of scope", "invalid session_id must fail closed")
 
 	// 4d. include_tools privilege gate on events table:
-	// Local UI and owning local project tab (panel_a) DO see role='tool' rows for proj_a.
+	// Local UI, Atlas (ctl, home_panel), and owning local project tab (panel_a) DO see role='tool' rows for proj_a.
 	tool_count_sql := "SELECT count(*) FROM events WHERE role = 'tool'"
-	for allowed in ([]Caller{ui, panel_a}) {
+	for allowed in ([]Caller{ui, panel_a, ctl, home_panel}) {
 		rt := run_command(Memory_Query{sql = tool_count_sql}, allowed)
 		testing.expect(t, rt.ok, rt.error)
 		if o, ok := pr3_parse_obj(t, rt.data); ok {
 			cnt, _ := pr3_int(o["rows"].(json.Array)[0].(json.Array)[0])
-			testing.expectf(t, cnt > 0, "local user / owning project tab MUST see tool rows in events, got %d", cnt)
+			testing.expectf(t, cnt > 0, "local user / Atlas / owning project tab MUST see tool rows in events, got %d", cnt)
 		}
 	}
-	// Hub, paired web, Control, Script, Home Panel, and cross-project tab (panel_b) NEVER see role='tool' rows!
-	for denied in ([]Caller{hub_ui, web_ui, ctl, script, home_panel, panel_b}) {
+	// Hub, paired web, Script, hub Control, and cross-project tab (panel_b) NEVER see role='tool' rows!
+	for denied in ([]Caller{hub_ui, web_ui, script, panel_b, Caller{kind = .Control, hub = true}}) {
 		rt := run_command(Memory_Query{sql = tool_count_sql}, denied)
 		testing.expect(t, rt.ok, rt.error)
 		if o, ok := pr3_parse_obj(t, rt.data); ok {

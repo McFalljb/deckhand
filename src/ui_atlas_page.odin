@@ -58,6 +58,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Atlas_Learns,
 	Mods_Enabled,
 	Prompt_Recall,
+	Memory_Cross_Project,
 	Mod_Allow_Hide_Rows,
 	Pause_Learning,
 	Pause_Mods,
@@ -8818,12 +8819,23 @@ atlas_tab_history_safety :: proc(w: f32) {
 		if atlas_page.ov_load.err != "" {
 			clay.TextDynamic(clip(fmt.tprintf("Could not load Atlas overview: %s — click Refresh to retry.", atlas_page.ov_load.err), max(f32(80), w - px(2 * SP_3)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 		}
-		if w >= px(560) {
+		if w >= px(760) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
+				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
+				atlas_pill_btn(clay.ID("atlas_sw_cross_proj"), state.settings.memory_cross_project ? "Cross-project search: ON" : "Cross-project search: OFF", {what = .Memory_Cross_Project}, active = state.settings.memory_cross_project)
+				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+			}
+		} else if w >= px(560) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				atlas_pill_btn(clay.ID("atlas_sw_learns"), state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", {what = .Atlas_Learns}, active = state.settings.atlas_learns)
 				atlas_pill_btn(clay.ID("atlas_sw_mods"), state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", {what = .Mods_Enabled}, active = state.settings.mods_enabled)
 				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
 				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+			}
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_cross_proj"), state.settings.memory_cross_project ? "Cross-project search: ON" : "Cross-project search: OFF", {what = .Memory_Cross_Project}, active = state.settings.memory_cross_project)
 			}
 		} else {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -8833,6 +8845,9 @@ atlas_tab_history_safety :: proc(w: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				atlas_pill_btn(clay.ID("atlas_sw_recall"), state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", {what = .Prompt_Recall}, active = state.settings.prompt_recall_enabled)
 				atlas_pill_btn(clay.ID("atlas_sw_hide_rows"), state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", {what = .Mod_Allow_Hide_Rows}, active = state.settings.mod_allow_hide_rows)
+			}
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_sw_cross_proj"), state.settings.memory_cross_project ? "Cross-project search: ON" : "Cross-project search: OFF", {what = .Memory_Cross_Project}, active = state.settings.memory_cross_project)
 			}
 		}
 
@@ -9432,6 +9447,7 @@ atlas_view_hit :: proc(v: core.Atlas_View) -> Hit {
 		if clay.PointerOver(clay.ID("atlas_sw_learns")) do return Hit_Atlas{what = .Atlas_Learns}
 		if clay.PointerOver(clay.ID("atlas_sw_mods")) do return Hit_Atlas{what = .Mods_Enabled}
 		if clay.PointerOver(clay.ID("atlas_sw_recall")) do return Hit_Atlas{what = .Prompt_Recall}
+		if clay.PointerOver(clay.ID("atlas_sw_cross_proj")) do return Hit_Atlas{what = .Memory_Cross_Project}
 		if clay.PointerOver(clay.ID("atlas_sw_hide_rows")) do return Hit_Atlas{what = .Mod_Allow_Hide_Rows}
 		if clay.PointerOver(clay.ID("atlas_card_pl")) do return Hit_Atlas{what = .Pause_Learning}
 		if clay.PointerOver(clay.ID("atlas_card_pm")) do return Hit_Atlas{what = .Pause_Mods}
@@ -9530,6 +9546,8 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		ui_do(core.Set_Mods_Enabled{on = !state.settings.mods_enabled})
 	case .Prompt_Recall:
 		ui_do(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled})
+	case .Memory_Cross_Project:
+		ui_do(core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project})
 	case .Mod_Allow_Hide_Rows:
 		ui_do(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows})
 	case .Pause_Learning:

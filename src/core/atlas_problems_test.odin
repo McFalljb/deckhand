@@ -644,9 +644,11 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, !caller_may(Caller{kind = .UI, hub = true}, Atlas_Problems{all_accounts = true}), "hub denied all_accounts")
 	testing.expect(t, !caller_may(Caller{kind = .UI, web = true}, Atlas_Problems{all_accounts = true}), "web denied all_accounts")
 
-	// Control, Script, Home Panel: allowed for default account, denied all_accounts.
+	// Local Control & Home Panel are Atlas (allowed all_accounts); Script and hub Control are denied all_accounts.
 	testing.expect(t, run_command(Atlas_Problems{}, Caller{kind = .Control}).ok, "Control allowed")
-	testing.expect(t, !caller_may(Caller{kind = .Control}, Atlas_Problems{all_accounts = true}), "Control denied all_accounts")
+	testing.expect(t, caller_may(Caller{kind = .Control}, Atlas_Problems{all_accounts = true}), "Atlas Control allowed all_accounts")
+	testing.expect(t, !caller_may(Caller{kind = .Control, hub = true}, Atlas_Problems{all_accounts = true}), "hub Control denied all_accounts")
+	testing.expect(t, !caller_may(Caller{kind = .Script}, Atlas_Problems{all_accounts = true}), "Script denied all_accounts")
 	testing.expect(t, run_command(Atlas_Problems{}, Caller{kind = .Script}).ok, "Script allowed")
 	testing.expect(t, run_command(Atlas_Problems{}, Caller{kind = .Panel, tab_id = 101}).ok, "Home panel allowed")
 
@@ -1769,10 +1771,23 @@ atlas_problems_review2_include_resolved_and_account_hash :: proc(t: ^testing.T) 
 	testing.expectf(t, strings.contains(r_ui.data, "err:acct_a_resolves") && strings.contains(r_ui.data, `"status":"resolved"`), "item 3: local UI receives resolved entry: %s", r_ui.data)
 
 	r_home := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Panel, tab_id = 101})
-	testing.expectf(t, r_home.ok && strings.contains(r_home.data, "err:acct_a_resolves") && !strings.contains(r_home.data, `"resolved_ignored":true`), "item 3: Home panel receives resolved entry: %s", r_home.data)
+	testing.expectf(t, r_home.ok && strings.contains(r_home.data, `"state_derived":false`) && strings.contains(r_home.data, "err:acct_a_resolves") && !strings.contains(r_home.data, `"resolved_ignored":true`), "item 3: Home panel receives resolved entry: %s", r_home.data)
 
 	r_home_ctl := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Control, tab_id = 101})
-	testing.expectf(t, r_home_ctl.ok && strings.contains(r_home_ctl.data, "err:acct_a_resolves") && !strings.contains(r_home_ctl.data, `"resolved_ignored":true`), "item 3: Home .Control receives resolved entry: %s", r_home_ctl.data)
+	testing.expectf(t, r_home_ctl.ok && strings.contains(r_home_ctl.data, `"state_derived":false`) && strings.contains(r_home_ctl.data, "err:acct_a_resolves") && !strings.contains(r_home_ctl.data, `"resolved_ignored":true`), "item 3: Home .Control receives resolved entry: %s", r_home_ctl.data)
+
+	// Atlas omitting all_accounts vs explicitly passing all_accounts=true must produce identical state_derived/resolved behavior!
+	{
+		prev_now := sync.atomic_exchange(&atlas_problems_test_now_s, now_s)
+		defer sync.atomic_store(&atlas_problems_test_now_s, prev_now)
+		for ac in ([]Caller{Caller{kind = .Panel, tab_id = 101}, Caller{kind = .Control, tab_id = 101}, Caller{kind = .Control}}) {
+			r_def := run_command(Atlas_Problems{include_resolved = true}, ac)
+			r_all := run_command(Atlas_Problems{all_accounts = true, include_resolved = true}, ac)
+			testing.expectf(t, r_def.ok && r_all.ok, "Atlas %v tab=%d default vs all_accounts=true must succeed: def=%q all=%q", ac.kind, ac.tab_id, r_def.error, r_all.error)
+			testing.expectf(t, strings.contains(r_all.data, `"state_derived":false`) && !strings.contains(r_all.data, `"resolved_ignored":true`) && strings.contains(r_all.data, "err:acct_a_resolves"), "Atlas %v tab=%d all_accounts=true must match default resolved behavior: %s", ac.kind, ac.tab_id, r_all.data)
+			testing.expect_value(t, r_all.data, r_def.data)
+		}
+	}
 
 	// Hub, Web, Project tab, and sessionless .Control with the SAME accounts MUST get resolved_ignored=true and NO resolved entry!
 	r_hub := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .UI, hub = true})
@@ -1784,8 +1799,15 @@ atlas_problems_review2_include_resolved_and_account_hash :: proc(t: ^testing.T) 
 	r_proj := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Panel, tab_id = 201})
 	testing.expectf(t, r_proj.ok && strings.contains(r_proj.data, `"state_derived":true`) && !strings.contains(r_proj.data, "err:acct_a_resolves") && strings.contains(r_proj.data, `"resolved_ignored":true`), "item 3: project tab gets resolved_ignored: %s", r_proj.data)
 
+	// Local sessionless .Control is Atlas and receives resolved entries; hub .Control and .Script get resolved_ignored=true.
 	r_ctl := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Control})
-	testing.expectf(t, r_ctl.ok && !strings.contains(r_ctl.data, "err:acct_a_resolves") && strings.contains(r_ctl.data, `"resolved_ignored":true`), "item 4: sessionless .Control gets resolved_ignored: %s", r_ctl.data)
+	testing.expectf(t, r_ctl.ok && strings.contains(r_ctl.data, "err:acct_a_resolves") && !strings.contains(r_ctl.data, `"resolved_ignored":true`), "item 4: local Atlas .Control receives resolved entry: %s", r_ctl.data)
+
+	r_hub_ctl := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Control, hub = true})
+	testing.expectf(t, r_hub_ctl.ok && !strings.contains(r_hub_ctl.data, "err:acct_a_resolves") && strings.contains(r_hub_ctl.data, `"resolved_ignored":true`), "item 4: hub .Control gets resolved_ignored: %s", r_hub_ctl.data)
+
+	r_scr := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .Script})
+	testing.expectf(t, r_scr.ok && !strings.contains(r_scr.data, "err:acct_a_resolves") && strings.contains(r_scr.data, `"resolved_ignored":true`), "item 4: script gets resolved_ignored: %s", r_scr.data)
 
 	// Step 4: Switch default Claude account to acct_b -> local UI gets NO resolved entries from acct_a (state_derived=true, resolved_ignored=true)!
 	os.set_env("CLAUDE_CONFIG_DIR", acct_b)

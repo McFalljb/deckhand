@@ -445,6 +445,7 @@ Memory_Open.before
 Memory_Open.id
 Memory_Query.account
 Memory_Query.all_accounts
+Memory_Query.all_projects
 Memory_Query.limit
 Memory_Query.project_id
 Memory_Query.session_id
@@ -464,6 +465,7 @@ Memory_Recall.prompt
 Memory_Recall.trigger
 Memory_Search.account
 Memory_Search.all_accounts
+Memory_Search.all_projects
 Memory_Search.harness
 Memory_Search.kind
 Memory_Search.limit
@@ -474,6 +476,7 @@ Memory_Search.since
 Memory_Search.until
 Memory_Sessions.account
 Memory_Sessions.all_accounts
+Memory_Sessions.all_projects
 Memory_Sessions.harness
 Memory_Sessions.limit
 Memory_Sessions.min_errors
@@ -825,6 +828,7 @@ Set_Learning_Paused.paused
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on
+Set_Memory_Cross_Project.on
 Set_Memory_Fts_Retention.days
 Set_Mod_Allow_Hide_Rows.on
 Set_Mods_Enabled.on

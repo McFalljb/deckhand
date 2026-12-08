@@ -957,3 +957,104 @@ atlas_investigate_review_round2_regressions :: proc(t: ^testing.T) {
 		testing.expect_value(t, json_path(fin.result.data, "total_citations"), "2")
 	}
 }
+
+@(test)
+atlas_investigate_secondary_account_problem :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("secacct")
+	defer inv_test_teardown(&env)
+	now_s := i64(1_770_000_000)
+	sync.atomic_store(&atlas_problems_test_now_s, now_s)
+
+	acct_default := fmt.tprintf("%s/claude-default", env.root)
+	acct_work := fmt.tprintf("%s/claude-work", env.root)
+	os.make_directory_all(acct_default)
+	os.make_directory_all(acct_work)
+
+	old_claude_env := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), runtime.heap_allocator())
+	os.set_env("CLAUDE_CONFIG_DIR", acct_default)
+	defer {
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		delete(old_claude_env, runtime.heap_allocator())
+		claude_accounts_gen += 1
+	}
+	claude_accounts_gen += 1
+
+	db, oerr := memory_open_db(env.db_path)
+	testing.expect(t, oerr == "" && db != nil, "open db")
+	defer sq.close(db)
+
+	// Two Claude sessions belonging to the non-default "Work" account (account_id = acct_work).
+	p1 := fmt.tprintf("%s/work-sess-1.jsonl", acct_work)
+	p2 := fmt.tprintf("%s/work-sess-2.jsonl", acct_work)
+	write_claude_tr :: proc(path, cwd, msg, err_out: string) {
+		body := fmt.tprintf(
+			`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T12:00:00Z","message":{{"role":"user","content":%q}}}}` + "\n" +
+			`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T12:00:05Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"bash","input":{{"command":"work-cli run"}}}}]}}}}` + "\n" +
+			`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T12:00:06Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":%q}}]}}}}` + "\n" +
+			`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T12:00:10Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Work done"}}]}}` + `}}` + "\n",
+			cwd, msg, cwd, cwd, err_out, cwd,
+		)
+		_ = os.write_entire_file(path, transmute([]u8)body)
+	}
+	write_claude_tr(p1, env.proj_a, "Work prompt 1", "secondary_acct_work_err_1")
+	write_claude_tr(p2, env.proj_a, "Work prompt 2", "secondary_acct_work_err_2")
+
+	insert_work_src :: proc(db: ^sq.DB, path, acct, proj: string, mtime_s: i64) -> (i64, string) {
+		sid_num := memory_source_id_for_path(path)
+		sess_id := memory_session_id(path, context.temp_allocator)
+		st, err := sq.prepare_any(db, `
+			INSERT OR REPLACE INTO sources(
+				path, source_id, kind, harness, account_id, account_label,
+				project_path, canonical_project, project_root,
+				session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver,
+				title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary,
+				mtime_ns, size, inode, updated_at
+			) VALUES (?1, ?2, 'transcript', 'claude', ?3, 'Work', ?4, ?4, ?4, ?5, '', '', 0, ?6, 'work test', 2, 1, 0, '', ?7, 200, 1, ?7)`)
+		if err == "" && st != nil {
+			sq.bind_text(st, 1, path); sq.bind_int64(st, 2, sid_num); sq.bind_text(st, 3, acct)
+			sq.bind_text(st, 4, proj); sq.bind_text(st, 5, sess_id); sq.bind_int64(st, 6, i64(TOOL_CALLS_SCHEMA_VER))
+			sq.bind_int64(st, 7, mtime_s * 1_000_000_000)
+			_ = sq.step(st); sq.finalize(st)
+		}
+		return sid_num, strings.clone(sess_id, runtime.heap_allocator())
+	}
+
+	s1, sid1 := insert_work_src(db, p1, acct_work, env.proj_a, now_s - 86400)
+	s2, sid2 := insert_work_src(db, p2, acct_work, env.proj_a, now_s - 2 * 86400)
+	defer { delete(sid1); delete(sid2) }
+	inv_insert_tc(db, s1, (now_s - 86400) * 1000, "bash:work_acct_err", "bash:work-cli", 1)
+	inv_insert_tc(db, s1, (now_s - 86400 + 60) * 1000, "bash:work_acct_err", "bash:work-cli", 1)
+	inv_insert_tc(db, s2, (now_s - 2 * 86400) * 1000, "bash:work_acct_err", "bash:work-cli", 1)
+
+	pid := atlas_problem_id("recurring_failure", "bash:work_acct_err", context.temp_allocator)
+	fjson := fmt.tprintf(
+		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"real_problem\",\"summary\":\"Work account issue\",\"cause\":\"Bad flag\",\"confidence\":\"high\",\"evidence_refs\":[{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":2,\"why\":\"Observed work error\"}}],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"p\",\"falsifier\":\"f\"}}\n```",
+		pid, sid1)
+	asst_end, _ := json.marshal(struct {
+		type: string `json:"type"`,
+		message: struct {
+			role: string `json:"role"`,
+			content: string `json:"content"`,
+			usage: struct { totalTokens: int `json:"totalTokens"` } `json:"usage"`,
+		} `json:"message"`,
+	}{type = "message_end", message = {role = "assistant", content = fjson, usage = {100}}}, allocator = context.temp_allocator)
+	f_ev := fmt.tprintf("%s/sec-ev.jsonl", env.root)
+	_ = os.write_entire_file(f_ev, asst_end)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "sec-pi.sh", fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", f_ev))
+
+	// Local UI must resolve and investigate the problem surfaced from the non-default Work account!
+	r := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8401)
+	testing.expectf(t, r.ok && r.pending, "secondary-account investigate launches: %s", r.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "secondary-account investigate finishes")
+	fin, got := inv_test_find_fin(8401)
+	testing.expectf(t, got && fin.result.ok, "local UI must investigate non-default account problem, got err=%q", fin.result.error)
+	if fin.result.ok {
+		run_dir := json_path(fin.result.data, "run_dir")
+		pb, _ := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
+		ps := string(pb)
+		testing.expect(t, strings.contains(ps, "secondary_acct_work_err_1") || strings.contains(ps, "secondary_acct_work_err_2"), "prompt.md must include evidence window from non-default account")
+		testing.expect_value(t, json_path(fin.result.data, "verified_citations"), "1")
+	}
+}

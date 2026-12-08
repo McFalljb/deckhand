@@ -1580,17 +1580,10 @@ atlas_caller_may_problem_occurrences :: proc(caller: Caller, c: Atlas_Problem_Oc
 
 @(private = "package")
 atlas_caller_may_include_resolved :: proc(caller: Caller, sc: Memory_Scope, c: Atlas_Problems) -> bool {
-	if sc.is_project_tab || sc.project_path != "" || c.account != "" || c.all_accounts do return false
-	if memory_is_local_user(caller) do return true
-	if caller.kind == .Panel {
-		return caller_is_home_main(caller)
-	}
-	// Sessionless .Control is treated as non-local (matching memory_sessions / memory_resolve_search_scope);
-	// only a .Control caller belonging to Atlas's main pi tab receives resolved entries.
-	if caller.kind == .Control && !caller_from_hub(caller) && !caller_from_web(caller) {
-		return caller_is_home_main(caller)
-	}
-	return false
+	if sc.is_project_tab || sc.project_path != "" || c.account != "" do return false
+	if memory_caller_is_atlas(caller) do return true
+	if c.all_accounts do return false
+	return memory_is_local_user(caller)
 }
 
 @(private = "file")
@@ -1816,8 +1809,18 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 	}
 	tz_off_s := atlas_prob_local_tz_offset_s(now_s)
 	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
-	is_default_full := !sc.is_project_tab && sc.project_path == "" && !sc.all_accounts && c.account == ""
-	cur_acct_hash := is_default_full ? atlas_problem_scope_accounts_hash(sc, context.temp_allocator) : ""
+	is_atlas := memory_caller_is_atlas(caller)
+	is_default_full := !sc.is_project_tab && sc.project_path == "" && c.account == "" && (is_atlas || (!c.all_accounts && !sc.all_accounts))
+	cur_acct_hash := ""
+	if is_default_full {
+		hash_sc := sc
+		if sc.all_accounts {
+			if def_sc, def_err := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); def_err == "" {
+				hash_sc = def_sc
+			}
+		}
+		cur_acct_hash = atlas_problem_scope_accounts_hash(hash_sc, context.temp_allocator)
+	}
 	may_include_resolved := atlas_caller_may_include_resolved(caller, sc, c)
 	state_path := is_default_full ? atlas_problem_state_path(context.temp_allocator) : ""
 

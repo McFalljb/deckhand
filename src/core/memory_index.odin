@@ -16,10 +16,15 @@ package core
 //   wraps excerpts & opened content in data fences; sanitizes titles.
 // - Strict scoping enforced in both caller_may and handlers:
 //   - Non-Home project tab caller (.Panel or non-Home tab_id != 0): own project + own/default
-//     account + global memory/skills only. Cannot pass another project_id, account, or all_accounts.
-//   - Control/Atlas, Script, hub UI, web UI: all projects within the active default account +
-//     global memory/skills. all_accounts: true and non-default account selection are strictly
-//     local-user only (.UI with !hub && !web, or .Internal).
+//     account + global memory/skills by default. When state.settings.memory_cross_project is
+//     enabled (local user opt-in), local project tabs may also pass all_projects: true or a
+//     foreign project_id and open/read cross-project handles (still within their own account).
+//   - Atlas (local .Control or any local tab inside Home s.home == true): all projects and all
+//     configured accounts by default (plus explicit account/all_accounts and tool chunks).
+//   - Local user (.UI with !hub && !web, or .Internal): all projects, default account unless
+//     all_accounts or account is passed, plus tool chunks.
+//   - .Mod, Script, hub UI, web UI: active default account + global memory/skills only; strictly
+//     denied all_accounts, all_projects, account enumeration, and tool chunks.
 //   - memory_open(id) verifies scope, non-symlink regular file, canonical root containment (notes),
 //     and source freshness before returning any content (fails closed with uniform error).
 
@@ -51,6 +56,7 @@ Memory_Search :: struct {
 	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex", "copilot"
 	role:         string `cmd:"omit"`, // "", "user", "assistant", "tool"
 	project_id:   u64 `cmd:"omit"`,
+	all_projects: bool `cmd:"omit"`,
 	account:      string `cmd:"omit"`,
 	all_accounts: bool `cmd:"omit"`,
 	since:        string `cmd:"omit"`, // YYYY-MM-DD
@@ -4460,11 +4466,47 @@ memory_is_local_user :: proc(caller: Caller) -> bool {
 	return false
 }
 
-// Determines whether a caller is bound to a non-Atlas-main tab.
-// Only Atlas's own main pi tab (caller_is_home_main) is NOT treated as a restricted project tab;
-// dynamic Claude/Codex tabs opened inside Atlas are scoped like any project tab.
+// True for local Atlas callers: local .Control (unbound or bound to Home, not hub/web) AND any
+// local tab opened inside the Home/Atlas session (s.home == true) regardless of tab index or
+// harness (main pi tab, 2nd pi tab, Claude, Codex, Copilot, Agy tab in Home).
+// Always false for .Mod, hub, web, .Script, .UI, .Internal, and non-Home project tabs.
+@(private = "package")
+memory_caller_is_atlas :: proc(caller: Caller) -> bool {
+	if caller.kind == .Mod || caller.kind == .Script || caller.kind == .None || caller.kind == .App || caller.kind == .Tab_Host {
+		return false
+	}
+	if caller_from_hub(caller) || caller_from_web(caller) do return false
+	if caller.kind == .Control {
+		if caller.tab_id != 0 {
+			s := caller_session(caller)
+			return s != nil && s.home
+		}
+		return true
+	}
+	if caller.kind == .Panel {
+		if caller.tab_id == 0 do return false
+		s := caller_session(caller)
+		return s != nil && s.home
+	}
+	return false
+}
+
+// True when a local non-Home project tab is permitted to search/open cross-project memory
+// (requires user opt-in setting state.settings.memory_cross_project == true).
+// Always false for .Mod, .Script, hub, web, and non-project callers.
+@(private = "package")
+memory_project_cross_allowed :: proc(caller: Caller) -> bool {
+	if !state.settings.memory_cross_project do return false
+	if caller.kind == .Mod || caller.kind == .Script || caller_from_hub(caller) || caller_from_web(caller) do return false
+	s, is_proj := memory_caller_project_session(caller)
+	return is_proj && s != nil
+}
+
+// Determines whether a caller is bound to a non-Atlas project tab.
+// Any local Atlas caller (memory_caller_is_atlas) is NOT treated as a restricted project tab.
 @(private = "package")
 memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_project_tab: bool) {
+	if memory_caller_is_atlas(caller) do return nil, false
 	if caller.kind == .Panel {
 		if caller_is_home_main(caller) do return nil, false
 		s = caller_session(caller)
@@ -4478,44 +4520,68 @@ memory_caller_project_session :: proc(caller: Caller) -> (s: ^Open_Session, is_p
 	return nil, false
 }
 
-// Checks caller_may for scoped memory queries (Memory_Search and Memory_Sessions).
-memory_caller_may_scoped_query :: proc(caller: Caller, project_id: u64, account: string, all_accounts: bool) -> bool {
-	if all_accounts && !memory_is_local_user(caller) do return false
+// Checks caller_may for scoped memory queries (Memory_Search, Memory_Sessions, Memory_Query, etc.).
+memory_caller_may_scoped_query :: proc(caller: Caller, project_id: u64, account: string, all_accounts: bool, all_projects := false) -> bool {
+	is_local := memory_is_local_user(caller)
+	is_atlas := memory_caller_is_atlas(caller)
+	if all_accounts && !is_local && !is_atlas do return false
+	if all_projects && !is_local && !is_atlas && !memory_project_cross_allowed(caller) do return false
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return false
 		if account != "" do return false
-		if project_id != 0 && project_id != s.project_id do return false
+		if project_id != 0 && project_id != s.project_id && !memory_project_cross_allowed(caller) do return false
 	}
 	return true
 }
 
 // Checks caller_may for Memory_Search (called from caller_may in commands.odin).
 memory_caller_may_search :: proc(caller: Caller, c: Memory_Search) -> bool {
-	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
+	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts, c.all_projects)
 }
 
 // Resolves effective scope for a Memory_Search caller, returning an error if out of scope.
 @(private = "package")
 memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Memory_Scope, err: string) {
-	if c.all_accounts && !memory_is_local_user(caller) {
-		return sc, "all_accounts is only allowed for the local user"
+	is_local := memory_is_local_user(caller)
+	is_atlas := memory_caller_is_atlas(caller)
+	if c.all_accounts && !is_local && !is_atlas {
+		return sc, "all_accounts is only allowed for the local user or Atlas"
 	}
 
 	s, is_proj := memory_caller_project_session(caller)
+	if c.all_projects && !is_local && !is_atlas && !memory_project_cross_allowed(caller) {
+		return sc, "all_projects is only allowed for the local user, Atlas, or project tabs when cross-project memory search is enabled"
+	}
+
 	if is_proj {
 		if s == nil do return sc, "calling tab has no session"
 		if c.account != "" do return sc, "project tabs cannot search another account"
-		if c.project_id != 0 && c.project_id != s.project_id {
-			return sc, "project tabs can only search their own project"
+		cross_ok := memory_project_cross_allowed(caller)
+		if c.all_projects {
+			if !cross_ok do return sc, "cross-project memory search is disabled"
+			sc.is_project_tab = false
+			sc.project_path = ""
+		} else if c.project_id != 0 && c.project_id != s.project_id {
+			if !cross_ok do return sc, "project tabs can only search their own project"
+			p := find_project(c.project_id)
+			if p == nil do return sc, "no such project"
+			canon := scope_canonical_project(p.cwd)
+			if canon == "" {
+				real := fs_real(p.cwd)
+				canon = real != "" ? real : p.cwd
+			}
+			sc.is_project_tab = true
+			sc.project_path = canon
+		} else {
+			sc.is_project_tab = true
+			canon := scope_canonical_project(s.cwd)
+			if canon == "" {
+				real := fs_real(s.cwd)
+				canon = real != "" ? real : s.cwd
+			}
+			sc.project_path = canon
 		}
-		sc.is_project_tab = true
-		canon := scope_canonical_project(s.cwd)
-		if canon == "" {
-			real := fs_real(s.cwd)
-			canon = real != "" ? real : s.cwd
-		}
-		sc.project_path = canon
 		sc.claude_account = memory_tab_account_dir(caller.tab_id, .Claude)
 		sc.codex_account = memory_tab_account_dir(caller.tab_id, .Codex)
 		sc.copilot_account = memory_tab_account_dir(caller.tab_id, .Copilot)
@@ -4523,8 +4589,8 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 		return sc, ""
 	}
 
-	// Optional project filter
-	if c.project_id != 0 {
+	// Optional project filter (all_projects takes precedence over project_id)
+	if !c.all_projects && c.project_id != 0 {
 		p := find_project(c.project_id)
 		if p == nil do return sc, "no such project"
 		canon := scope_canonical_project(p.cwd)
@@ -4535,8 +4601,9 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 		sc.project_path = canon
 	}
 
-	// Account scoping: only local user may use all_accounts or select a non-default account.
-	if c.all_accounts {
+	// Account scoping: local user and Atlas may use all_accounts or select any configured account;
+	// Atlas searches all configured accounts by default when account == "".
+	if c.all_accounts || (is_atlas && c.account == "") {
 		sc.all_accounts = true
 		sc.allow_pi = true
 		return sc, ""
@@ -4564,7 +4631,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 			sc.allow_pi = false
 			return sc, ""
 		}
-		if memory_is_local_user(caller) {
+		if is_local || is_atlas {
 			matched := copilot_matched
 			last_err := ""
 			if c.harness == "" || c.harness == "claude" {
@@ -4588,7 +4655,7 @@ memory_resolve_search_scope :: proc(caller: Caller, c: Memory_Search) -> (sc: Me
 			}
 			sc.allow_pi = false
 		} else {
-			// Non-local callers (Control, Script, hub UI, web UI, Home Panel): never call
+			// Non-local non-Atlas callers (.Mod, Script, hub UI, web UI): never call
 			// claude_account_resolve (which enumerates all account labels in errors); only allow
 			// matching an active default account.
 			n := strings.trim_space(c.account)
@@ -4624,19 +4691,21 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 	if kind == "memory" || kind == "skill" do return true
 	if kind != "transcript" do return false
 
-	if memory_is_local_user(caller) do return true
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
 
 	s, is_proj := memory_caller_project_session(caller)
 	if is_proj {
 		if s == nil do return false
-		own_proj := scope_canonical_project(s.cwd)
-		if own_proj == "" {
-			real := fs_real(s.cwd)
-			own_proj = real != "" ? real : s.cwd
+		if !memory_project_cross_allowed(caller) {
+			own_proj := scope_canonical_project(s.cwd)
+			if own_proj == "" {
+				real := fs_real(s.cwd)
+				own_proj = real != "" ? real : s.cwd
+			}
+			row_proj := row_canonical_project != "" ? row_canonical_project : scope_canonical_project(row_project_path)
+			if row_proj == "" do row_proj = row_project_path
+			if own_proj == "" || row_proj == "" || row_proj != own_proj do return false
 		}
-		row_proj := row_canonical_project != "" ? row_canonical_project : scope_canonical_project(row_project_path)
-		if row_proj == "" do row_proj = row_project_path
-		if own_proj == "" || row_proj == "" || row_proj != own_proj do return false
 		switch harness {
 		case "pi":
 			return row_account_id == ""
@@ -4653,7 +4722,7 @@ memory_scope_allows_row :: proc(caller: Caller, kind, harness, row_account_id, r
 		return false
 	}
 
-	// Control, Script, hub UI, web UI, Home Panel: restricted to active default account per harness
+	// .Mod, Script, hub UI, web UI: restricted to active default account per harness
 	switch harness {
 	case "pi":
 		return row_account_id == ""
@@ -4785,7 +4854,7 @@ memory_search_apply :: proc(c: Memory_Search, caller: Caller) -> (r: Result, cha
 
 	may_tools := memory_caller_may_ever_include_tools(caller)
 	if c.role == "tool" && !may_tools {
-		return fail("role=tool is restricted to the local user or the session's own project tab"), false
+		return fail("role=tool is restricted to the local user, Atlas, or a local project tab"), false
 	}
 
 	sc, serr := memory_resolve_search_scope(caller, c)

@@ -488,9 +488,16 @@ test("memory extension: core FTS5 memory_search + memory_open over control RPC a
 		await assert.rejects(() => searchTool.execute("s1r", { query: "local fallback", role: "tool" }), /Transcript search requires a live Deckhand connection/);
 		await assert.rejects(() => openTool.execute("o1", { id: "mem_0123456789abcdef" }), /requires a live Deckhand connection/);
 
-		// 2. Connected over control socket: uses core memory_search (including optional role) and memory_open, keeping title INSIDE the data fence
+		// 2. Connected over control socket: uses core memory_search (including optional role, all_projects, account, all_accounts) and memory_open, keeping title INSIDE the data fence
 		pi.events.emit(CONTROL_READY, true);
-		const coreRes = await searchTool.execute("s2", { query: "deterministic BM25", limit: 5, role: "tool" });
+		const coreRes = await searchTool.execute("s2", {
+			query: "deterministic BM25",
+			limit: 5,
+			role: "tool",
+			all_projects: true,
+			account: "Work",
+			all_accounts: true,
+		});
 		const coreText = coreRes.content[0].text;
 		assert.match(coreText, /\[mem_0123456789abcdef\]/);
 		assert.match(coreText, /<<<MEMORY_DATA_START>>>\nTitle: FTS5 search design\n/);
@@ -498,6 +505,9 @@ test("memory extension: core FTS5 memory_search + memory_open over control RPC a
 		assert.equal(seen[0].type, "memory_search");
 		assert.equal(seen[0].query, "deterministic BM25");
 		assert.equal(seen[0].role, "tool");
+		assert.equal(seen[0].all_projects, true);
+		assert.equal(seen[0].account, "Work");
+		assert.equal(seen[0].all_accounts, true);
 
 		const openRes = await openTool.execute("o2", { id: "mem_0123456789abcdef", before: 1, after: 1 });
 		const openText = openRes.content[0].text;
@@ -1452,10 +1462,15 @@ test("memory extension: memory_sessions, memory_read_session, session_id in sear
 		const sr = await tools.get("memory_search").execute("1", { query: "prc_v2" });
 		assert.match(sr.content[0].text, /sess_a1b2c3d4e5f60708/, "formatCoreSearch must display session_id");
 
-		const ls = await tools.get("memory_sessions").execute("2", { harness: "pi", min_errors: 2, limit: 10 });
+		const ls = await tools.get("memory_sessions").execute("2", { harness: "pi", min_errors: 2, limit: 10, all_projects: true, all_accounts: true, account: "Work" });
 		assert.match(ls.content[0].text, /sess_a1b2c3d4e5f60708/);
 		assert.match(ls.content[0].text, /<<<MEMORY_DATA_START>>>/);
 		assert.match(ls.content[0].text, /Fix WAL lock/);
+		const lsCmd = sentCmds[sentCmds.length - 1];
+		assert.equal(lsCmd.type, "memory_sessions");
+		assert.equal(lsCmd.all_projects, true);
+		assert.equal(lsCmd.all_accounts, true);
+		assert.equal(lsCmd.account, "Work");
 
 		const rs = await tools.get("memory_read_session").execute("3", {
 			session_id: "sess_a1b2c3d4e5f60708",
@@ -1570,6 +1585,9 @@ test("memory extension: memory_query + memory_describe tools, data fencing, BROW
 		const qres = await tools.get("memory_query").execute("2", {
 			sql: "SELECT harness, count(*) AS n FROM sessions GROUP BY harness",
 			session_id: "sess_0123456789abcdef",
+			all_projects: true,
+			account: "Work",
+			all_accounts: true,
 			limit: 20,
 		});
 		const qtxt = qres.content[0].text;
@@ -1580,6 +1598,9 @@ test("memory extension: memory_query + memory_describe tools, data fencing, BROW
 		const qcmd = sentCmds[sentCmds.length - 1];
 		assert.equal(qcmd.type, "memory_query");
 		assert.equal(qcmd.session_id, "sess_0123456789abcdef");
+		assert.equal(qcmd.all_projects, true);
+		assert.equal(qcmd.account, "Work");
+		assert.equal(qcmd.all_accounts, true);
 		assert.equal(qcmd.limit, 20);
 	});
 });

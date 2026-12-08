@@ -561,6 +561,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "skill_record_use", example = `{"type":"skill_record_use","name":"deploy-check","version":1,"trigger":"agent","harness":"pi","cost_delta_usd":0.01}`},
 	{type = "memory_recall", example = `{"type":"memory_recall","prompt":"check deploy health before release","limit":3}`},
 	{type = "set_prompt_recall", example = `{"type":"set_prompt_recall","on":true}`},
+	{type = "set_memory_cross_project", example = `{"type":"set_memory_cross_project","on":true}`},
 	{type = "mod.command", example = `{"type":"mod.command","args":{"key":"value"}}`},
 	{type = "mod.action", example = `{"type":"mod.action","mod_id":"example","action_id":"refresh"}`},
 	{type = "papercut_report", example = `{"type":"papercut_report","target_kind":"tool","target_name":"rg","what_tried":"rg --foo","expected":"matches","actual":"unknown flag"}`},

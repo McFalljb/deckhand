@@ -649,7 +649,10 @@ memory_pr1_sessions_read_session_security_zst_and_async :: proc(t: ^testing.T) {
 	// A. .Mod denied both memory_sessions and memory_read_session even with MOD_CAPS_ALL.
 	testing.expect(t, !caller_may(mod_all, Memory_Sessions{}), ".Mod must be denied memory_sessions")
 	testing.expect(t, !caller_may(mod_all, Memory_Read_Session{session_id = sid_cl}), ".Mod must be denied memory_read_session")
-	testing.expect(t, !caller_may(ctl, Memory_Sessions{all_accounts = true}), "Control must be denied memory_sessions all_accounts")
+	testing.expect(t, caller_may(ctl, Memory_Sessions{all_accounts = true}), "Atlas Control may use memory_sessions all_accounts")
+	for bad in ([]Caller{scr, hub_ui, web_ui, Caller{kind = .Control, hub = true}, panel1}) {
+		testing.expectf(t, !caller_may(bad, Memory_Sessions{all_accounts = true}), "%v must be denied memory_sessions all_accounts", bad.kind)
+	}
 	testing.expect(t, !caller_may(panel1, Memory_Sessions{project_id = 2}), "project tab must not list another project_id")
 
 	// B. memory_sessions filtering, fencing, no raw path, no Command_Event.
@@ -678,12 +681,12 @@ memory_pr1_sessions_read_session_security_zst_and_async :: proc(t: ^testing.T) {
 	testing.expect(t, r_hash_stale.ok && strings.contains(r_hash_stale.data, `"stale_ref":true`), "mismatched expect_hash must set stale_ref: true")
 
 	// D. Strict include_tools privilege gate + redaction.
-	for denied in ([]Caller{ctl, scr, hub_ui, web_ui, home_panel, panel2}) {
+	for denied in ([]Caller{scr, hub_ui, web_ui, panel2, Caller{kind = .Control, hub = true}}) {
 		r_den := run_command(Memory_Read_Session{session_id = sid_cl, from_turn = 1, to_turn = 3, include_tools = true}, denied)
 		testing.expectf(t, !r_den.ok, "caller %v must be refused include_tools", denied.kind)
 	}
-	// Allowed for local UI AND owning local project tab (panel1), with secrets & emails redacted!
-	for allowed in ([]Caller{ui, panel1}) {
+	// Allowed for local UI, Atlas (ctl & home_panel), AND owning local project tab (panel1), with secrets & emails redacted!
+	for allowed in ([]Caller{ui, panel1, ctl, home_panel}) {
 		r_tools := run_command(Memory_Read_Session{session_id = sid_cl, from_turn = 1, to_turn = 3, include_tools = true}, allowed)
 		testing.expect(t, r_tools.ok, r_tools.error)
 		testing.expect(t, strings.contains(r_tools.data, "[tool_call: bash]") && strings.contains(r_tools.data, "[tool_result: error]"), "include_tools must include tool call and result")

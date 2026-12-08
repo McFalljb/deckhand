@@ -4860,8 +4860,13 @@ atlas_inst_adopt_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Still running in the background — refreshing")
-		atlas_refresh_all()
+		if op == .Confirm {
+			atlas_inst_adopt_clear()
+			toast_show("Still running in the background — refreshing")
+			atlas_refresh_all()
+		} else {
+			toast_show("Timed out loading preview", err = true)
+		}
 	case .Idle, .Pending:
 	}
 	return true
@@ -5138,8 +5143,14 @@ atlas_skill_adopt_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
-		toast_show("Still running in the background — refreshing")
-		atlas_refresh_all()
+		if op == .Single_Confirm || op == .Bulk_Confirm {
+			atlas_skill_adopt_clear()
+			atlas_skills_adopt_all_clear()
+			toast_show("Still running in the background — refreshing")
+			atlas_refresh_all()
+		} else {
+			toast_show("Timed out loading preview", err = true)
+		}
 	case .Idle, .Pending:
 	}
 	return true
@@ -5292,6 +5303,7 @@ atlas_adopt_restore_poll :: proc() -> bool {
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
+		atlas_adopt_confirm_clear()
 		toast_show("Still running in the background — refreshing")
 		atlas_refresh_all()
 	case .Idle, .Pending:
@@ -10004,7 +10016,6 @@ atlas_tab_mods :: proc(w: f32) {
 
 // ---- Tab 6: Jobs ----
 
-@(private = "file")
 atlas_jobs_sync_ids :: proc() {
 	if atlas_page.jobs_arena_init && len(atlas_page.job_ids) == len(state.jobs) {
 		same := true
@@ -10022,7 +10033,6 @@ atlas_jobs_sync_ids :: proc() {
 	}
 }
 
-@(private = "file")
 atlas_tab_jobs :: proc(w: f32) {
 	th := theme()
 	atlas_jobs_sync_ids()
@@ -10041,10 +10051,7 @@ atlas_tab_jobs :: proc(w: f32) {
 		clay.TextDynamic(clip(fmt.tprintf("Could not load Atlas overview: %s — click Refresh to retry.", atlas_page.ov_load.err), w, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
 	}
 	if len(state.jobs) == 0 {
-		if atlas_page.ov_load.err == "" {
-			if atlas_page.ov_load.loading do atlas_wrap_text("Loading scheduled jobs…", w, th.text_muted, 2)
-			else do atlas_wrap_text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", w, th.text_muted, 3)
-		}
+		atlas_wrap_text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", w, th.text_muted, 3)
 		return
 	}
 	for j, i in state.jobs {
@@ -10978,9 +10985,13 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Job_Run:
 		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
 			jid := atlas_page.job_ids[h.idx]
-			for j in state.jobs do if j.id == jid {
-				if ok, _ := job_run_now_state(j); !ok do return
-				break
+			if h.idx < len(state.jobs) && state.jobs[h.idx].id == jid {
+				if ok, _ := job_run_now_state(state.jobs[h.idx]); !ok do return
+			} else {
+				for j in state.jobs do if j.id == jid {
+					if ok, _ := job_run_now_state(j); !ok do return
+					break
+				}
 			}
 			ui_do_checked(core.Job_Run_Now{job = jid}, "Run now")
 		}
@@ -11675,9 +11686,13 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	case .Job_Run:
 		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
 			jid := atlas_page.job_ids[h.idx]
-			for j in state.jobs do if j.id == jid {
-				if ok, why := job_run_now_state(j); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
-				break
+			if h.idx < len(state.jobs) && state.jobs[h.idx].id == jid {
+				if ok, why := job_run_now_state(state.jobs[h.idx]); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
+			} else {
+				for j in state.jobs do if j.id == jid {
+					if ok, why := job_run_now_state(j); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
+					break
+				}
 			}
 		}
 		return "Run this job now", ""

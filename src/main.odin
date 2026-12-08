@@ -502,13 +502,13 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 //   failures in both in-process and separate-core modes with zero extra async plumbing.
 // - When done != "", tracks the reply via client_checked_start so `done` is shown ONLY when
 //   r.ok && !r.pending && r.error != "needs_confirmation", never optimistically.
-ui_do_checked :: proc(cmd: core.Command, label: string, done := "") {
+ui_do_checked :: proc(cmd: core.Command, label: string, done := "", done_on_pending := false) {
 	if sf, is := cmd.(core.Set_Focus); is && sf.widget != "files_name" do ui_focus_away += 1
 	if window_only_quit(cmd) do return
 	if lost_core_save(cmd) do return
 	lbl := label != "" ? label : "Action"
 	if done != "" {
-		client_checked_start(cmd, lbl, done)
+		client_checked_start(cmd, lbl, done, done_on_pending = done_on_pending)
 		return
 	}
 	client_send(cmd, menu = lbl)
@@ -560,6 +560,7 @@ frame :: proc "c" () {
 	// Output-driven redraws are capped near 60 Hz; input redraws at once.
 	pv := peek_view() // a peeked tab's, over the centre (ui_peek.odin)
 	drags_follow_focus()
+	confirm_bar_sync_focus()
 	left_down := win_os.left_button == nil || win_os.left_button()
 	if t != nil do term_drag_tick(t, left_down) // a selection dragged past the grid's edge scrolls
 	shown_changed := false // a terminal in another pane on screen (panes.odin)
@@ -734,7 +735,8 @@ event :: proc(e: ^sapp.Event) {
 	files_event_begin(e) // did this event move the keyboard off a Files name field? (ui_files.odin)
 	defer files_event_end()
 	term_links_event(e) // ⌘ down or up, before anything takes the key (term_links.odin)
-	drags_follow_focus() // a tab switch the last event or a command made
+	drags_follow_focus()
+	confirm_bar_sync_focus() // a tab switch the last event or a command made
 	if e.type == .MOUSE_DOWN do count_click(e.mouse_x, e.mouse_y)
 	if e.type == .MOUSE_DOWN || e.type == .KEY_DOWN || e.type == .MOUSE_SCROLL do tip_dismiss()
 	only_cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER
@@ -900,6 +902,8 @@ event :: proc(e: ^sapp.Event) {
 	if shortcuts_open() && shortcuts_event(e) do return
 	if setup_open() && setup_event(e) do return // the first-run sheet (ui_setup.odin)
 	if bell_open() && bell_event(e) do return
+	confirm_bar_sync_focus()
+	confirm_bar_mouse_down(e)
 	// a press on a pane divider drags it; a press in a pane without the keyboard focuses it first,
 	// then acts in it, a page or an app too (click-through: ui_panes.odin)
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !over_overlay() {
@@ -921,10 +925,16 @@ event :: proc(e: ^sapp.Event) {
 	if changes_field_key(e) do return // the commit message's Enter and Esc (ui_changes.odin)
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
-	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
-	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
+	if browser_polish_event(fp, e) { // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
+		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
+		return
+	}
+	if term_search_event(fp, e) { // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
+		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
+		return
+	}
 	if state.focus_widget != "" && widget_event(e) do return
-	if confirm_bar_key(e) do return // Enter confirms, Esc cancels the oldest pending confirmation when no modal/field is active
+	if confirm_bar_key(e) do return // Enter confirms, Esc cancels ONLY while the confirm bar itself has focus
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
@@ -1048,8 +1058,9 @@ event :: proc(e: ^sapp.Event) {
 				if et, is := t.kind.(core.Editor_Tab); is && et.preview do ui_do(core.Keep_Tab{tab_id = t.id})
 			}
 		case Hit_Close_Tab: close_tab_click(u64(hit))
-		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
-		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
+		case Hit_Confirm:     if bar_click_ok(string(hit)) do confirm_pending(string(hit))
+		case Hit_Cancel:      if bar_click_ok(string(hit)) do cancel_pending(string(hit))
+		case Hit_Confirm_Bar: confirm_bar_focus_head()
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
 		case Hit_Panel_Row: panel_row_click(hit)
 		case Hit_Panel_Prompt: panel_prompt_click(hit)
@@ -1332,27 +1343,138 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	app.redraw = true
 }
 
-// Keyboard answering for the confirm bar: plain Enter confirms and plain Esc cancels the oldest
-// pending confirmation when no modal/overlay is open and no text field has focus. Ignores key
-// repeats so holding Enter/Esc never sweeps through a queue.
-confirm_bar_key :: proc(e: ^sapp.Event) -> bool {
-	if e.type != .KEY_DOWN || e.key_repeat do return false
-	if len(state.pending_confirmations) == 0 do return false
-	if overlay_active() || state.focus_widget != "" || editor_bar_focused() do return false
-	if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) != 0 do return false
-	tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
-	#partial switch e.key_code {
-	case .ENTER, .KP_ENTER:
-		confirm_pending(tok)
-		app.key_taken = true
+// Token-bound, local-UI-only focus tracking for the confirm bar.
+//
+// Only local user-triggered confirmations (caller.kind == .UI && !caller.hub) auto-focus the bar
+// when they become head while no modal/overlay/text field is active. Agent/CLI/mod/hub-raised
+// confirmations NEVER steal Enter/Esc from an active terminal, editor, browser or app tab; and
+// any click outside the confirm bar, any non-Enter/Esc keystroke, or any session/tab switch
+// immediately clears confirm-bar focus so typing in a tab can never accidentally confirm a prompt.
+confirm_bar_focus_token:  string // heap
+confirm_bar_seen_head:    string // heap
+confirm_bar_last_session: u64
+confirm_bar_last_tab:     u64
+
+@(private = "file")
+confirm_bar_active_tab_id :: proc() -> u64 {
+	if t := core.active_tab_view(); t != nil do return t.id
+	return 0
+}
+
+confirm_bar_clear_focus :: proc() {
+	if confirm_bar_focus_token == "" do return
+	delete(confirm_bar_focus_token, runtime.heap_allocator())
+	confirm_bar_focus_token = ""
+	app.redraw = true
+}
+
+confirm_bar_reset :: proc() {
+	heap := runtime.heap_allocator()
+	delete(confirm_bar_focus_token, heap)
+	delete(confirm_bar_seen_head, heap)
+	confirm_bar_focus_token = ""
+	confirm_bar_seen_head = ""
+	confirm_bar_last_session = 0
+	confirm_bar_last_tab = 0
+}
+
+confirm_bar_focus_head :: proc() {
+	if len(state.pending_confirmations) == 0 do return
+	if overlay_active() || state.focus_widget != "" || editor_bar_focused() do return
+	tok := state.pending_confirmations[0].token
+	if confirm_bar_focus_token == tok do return
+	heap := runtime.heap_allocator()
+	delete(confirm_bar_focus_token, heap)
+	confirm_bar_focus_token = strings.clone(tok, heap)
+	app.redraw = true
+}
+
+confirm_bar_sync_focus :: proc() {
+	heap := runtime.heap_allocator()
+	cur_sess := state.current_session
+	cur_tab := confirm_bar_active_tab_id()
+	switched := cur_sess != confirm_bar_last_session || cur_tab != confirm_bar_last_tab
+	confirm_bar_last_session = cur_sess
+	confirm_bar_last_tab = cur_tab
+	if len(state.pending_confirmations) == 0 {
+		if confirm_bar_focus_token != "" {
+			delete(confirm_bar_focus_token, heap)
+			confirm_bar_focus_token = ""
+			app.redraw = true
+		}
+		if confirm_bar_seen_head != "" {
+			delete(confirm_bar_seen_head, heap)
+			confirm_bar_seen_head = ""
+		}
+		return
+	}
+	head := state.pending_confirmations[0]
+	if head.token != confirm_bar_seen_head {
+		delete(confirm_bar_seen_head, heap)
+		confirm_bar_seen_head = strings.clone(head.token, heap)
+		delete(confirm_bar_focus_token, heap)
+		confirm_bar_focus_token = ""
+		if head.caller.kind == .UI && !head.caller.hub && !overlay_active() && state.focus_widget == "" && !editor_bar_focused() {
+			confirm_bar_focus_token = strings.clone(head.token, heap)
+		}
 		app.redraw = true
-		return true
-	case .ESCAPE:
-		cancel_pending(tok)
+	} else if switched {
+		confirm_bar_clear_focus()
+	} else if confirm_bar_focus_token != "" && confirm_bar_focus_token != head.token {
+		confirm_bar_clear_focus()
+	}
+	if overlay_active() || state.focus_widget != "" || editor_bar_focused() {
+		confirm_bar_clear_focus()
+	}
+}
+
+confirm_bar_is_focused :: proc() -> bool {
+	return len(state.pending_confirmations) > 0 &&
+		confirm_bar_focus_token != "" &&
+		confirm_bar_focus_token == state.pending_confirmations[0].token &&
+		!overlay_active() &&
+		state.focus_widget == "" &&
+		!editor_bar_focused()
+}
+
+confirm_bar_mouse_down :: proc(e: ^sapp.Event) {
+	if e.type != .MOUSE_DOWN || len(state.pending_confirmations) == 0 do return
+	hit := chrome_hit({e.mouse_x, e.mouse_y})
+	#partial switch _ in hit {
+	case Hit_Confirm, Hit_Cancel:
+	case Hit_Confirm_Bar:
+		if e.mouse_button == .LEFT do confirm_bar_focus_head()
+	case:
+		confirm_bar_clear_focus()
+	}
+}
+
+// Keyboard answering for the confirm bar: plain Enter confirms and plain Esc cancels ONLY while
+// the confirm bar itself has focus. Pure modifiers leave focus alone; any other key immediately
+// yields focus so typing/shortcuts go straight to the active tab.
+confirm_bar_key :: proc(e: ^sapp.Event) -> bool {
+	confirm_bar_sync_focus()
+	if e.type != .KEY_DOWN do return false
+	if !confirm_bar_is_focused() do return false
+	#partial switch e.key_code {
+	case .LEFT_SHIFT, .RIGHT_SHIFT, .LEFT_CONTROL, .RIGHT_CONTROL, .LEFT_ALT, .RIGHT_ALT, .LEFT_SUPER, .RIGHT_SUPER:
+		return false
+	}
+	no_mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == 0
+	if no_mods && (e.key_code == .ENTER || e.key_code == .KP_ENTER || e.key_code == .ESCAPE) {
+		if e.key_repeat do return false
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		confirm_bar_clear_focus()
+		if e.key_code == .ESCAPE {
+			cancel_pending(tok)
+		} else {
+			confirm_pending(tok)
+		}
 		app.key_taken = true
 		app.redraw = true
 		return true
 	}
+	confirm_bar_clear_focus()
 	return false
 }
 
@@ -1389,6 +1511,7 @@ confirm_pending :: proc(token: string) {
 	// can't be confirmed from here. Not reachable yet: only terminal tabs' commands reach one.
 	for p in state.pending_confirmations {
 		if p.token != token do continue
+		confirm_bar_clear_focus()
 		// a command this window cannot decode (a newer core's: the replica holds nil) is never
 		// confirmed blind; Cancel still works
 		if p.command == nil {
@@ -1762,6 +1885,7 @@ utf8_string :: proc(r: rune) -> string {
 cleanup :: proc "c" () {
 	context = core.app_context
 	if client_separate() { // the core's things are the core process's
+		confirm_bar_reset()
 		ui_async_shutdown()
 		project_search_shutdown()
 		cw.sock_flush(client.sock)
@@ -1789,6 +1913,7 @@ cleanup :: proc "c" () {
 	app_shutdown() // app tabs' processes (app_tab.odin)
 	core.comments_shutdown() // this run's crops (comments.odin)
 	comments_draft_shutdown() // and the comment bar's (ui_comments.odin)
+	confirm_bar_reset()
 	ui_async_shutdown() // pending window async ops (client_async.odin)
 	project_search_shutdown() // background search worker & heap results (project_search.odin)
 	sgl.shutdown()
@@ -1946,6 +2071,7 @@ holder_ask_tick :: proc() {
 
 // The user cancelled a pending command (the bar's Cancel).
 cancel_pending :: proc(token: string) {
+	confirm_bar_clear_focus()
 	for p in state.pending_confirmations do if p.token == token && p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, false) // closed_tabs.odin
 	ui_do(core.Cancel_Confirmation{token})
 }

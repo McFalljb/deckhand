@@ -111,9 +111,11 @@ Menu_Job :: struct {
 Jobs_Ui :: struct {
 	arena:       virtual.Arena,
 	drawn:       [dynamic]string, // job ids by slot
+	drawn_idx:   [dynamic]int, // index into state.jobs by slot (disambiguates duplicate job ids)
 	buttons:     [dynamic]struct {
-		job:  string,
-		what: Job_Button,
+		job:     string,
+		row_idx: int,
+		what:    Job_Button,
 	},
 	expanded:    string, // owned: the row shown open
 	limits_open: bool,
@@ -131,6 +133,12 @@ jobs_shown :: proc() -> bool {return state.layout.left_open && state.layout.left
 job_row_of :: proc(id: string) -> ^core.Job_Row {
 	for &r in state.jobs do if r.id == id do return &r
 	return nil
+}
+
+@(private = "file")
+job_row_at :: proc(row_idx: int, id: string) -> ^core.Job_Row {
+	if row_idx >= 0 && row_idx < len(state.jobs) && state.jobs[row_idx].id == id do return &state.jobs[row_idx]
+	return job_row_of(id)
 }
 
 // "in 5m", "in 3h", "in 2d" from the scheduler's clock.
@@ -241,6 +249,7 @@ jobs_panel :: proc(row_w: f32) {
 	_ = virtual.arena_init_growing(&ju.arena)
 	a := virtual.arena_allocator(&ju.arena)
 	ju.drawn = make([dynamic]string, a)
+	ju.drawn_idx = make([dynamic]int, a)
 	ju.buttons = make(type_of(ju.buttons), a)
 	ju.groups = make([dynamic]core.Job_Owner, a)
 	ju.mgroups = make([dynamic]string, a)
@@ -317,7 +326,7 @@ jobs_panel :: proc(row_w: f32) {
 			folded := core.list_index(ju.folded[:], core.job_owner_key(g.owner)) >= 0
 			job_group_row(g, folded, row_w, a)
 			if folded do continue
-			for i in g.rows do job_row(state.jobs[i], g.owner, row_w, a)
+			for i in g.rows do job_row(i, state.jobs[i], g.owner, row_w, a)
 		}
 		machine_jobs_sections(row_w, a)
 	}
@@ -629,10 +638,11 @@ group_fold :: proc(slot: int) {
 }
 
 @(private = "file")
-job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.Allocator) {
+job_row :: proc(row_idx: int, r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.Allocator) {
 	th := theme()
 	slot := len(ju.drawn)
 	append(&ju.drawn, strings.clone(r.id, a))
+	append(&ju.drawn_idx, row_idx)
 	id := clay.ID("jobrow", u32(slot))
 	open := ju.expanded != "" && ju.expanded == r.id
 	hovered := ui_hover == Hit(Hit_Jobs{what = .Row, index = slot}) || ui_hover == Hit(Hit_Jobs{what = .More, index = slot})
@@ -722,7 +732,7 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 					used += w
 					at += 1
 					i := len(ju.buttons)
-					append(&ju.buttons, type_of(ju.buttons[0]){job = strings.clone(r.id, a), what = b})
+					append(&ju.buttons, type_of(ju.buttons[0]){job = strings.clone(r.id, a), row_idx = row_idx, what = b})
 					dis := false
 					if b == .Run_Now {
 						can_run, _ := job_run_now_state(r)
@@ -772,7 +782,10 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 		case .Limits:    return "Limits and safety stops", ""
 		}
 	case .Row:
-		if h.index < len(ju.drawn) do if r := job_row_of(ju.drawn[h.index]); r != nil do return fmt.tprintf("%s · %s · %s", r.name, r.schedule, core.fs_display(r.path)), ""
+		if h.index < len(ju.drawn) {
+			ridx := h.index < len(ju.drawn_idx) ? ju.drawn_idx[h.index] : -1
+			if r := job_row_at(ridx, ju.drawn[h.index]); r != nil do return fmt.tprintf("%s · %s · %s", r.name, r.schedule, core.fs_display(r.path)), ""
+		}
 	case .More:       return "More actions", ""
 	case .Group:
 		if h.index < len(ju.groups) {
@@ -790,7 +803,8 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 	case .Button:
 		if h.index < len(ju.buttons) do switch ju.buttons[h.index].what {
 		case .Run_Now:
-			if r := job_row_of(ju.buttons[h.index].job); r != nil {
+			btn := ju.buttons[h.index]
+			if r := job_row_at(btn.row_idx, btn.job); r != nil {
 				if ok, why := job_run_now_state(r^); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
 			}
 			return "Run it now", ""
@@ -833,7 +847,7 @@ jobs_click :: proc(h: Hit_Jobs) {
 		b := ju.buttons[h.index]
 		switch b.what {
 		case .Run_Now:
-			if r := job_row_of(b.job); r != nil {
+			if r := job_row_at(b.row_idx, b.job); r != nil {
 				if ok, _ := job_run_now_state(r^); !ok do return
 			}
 			ui_do_checked(core.Job_Run_Now{job = b.job}, "Run now")

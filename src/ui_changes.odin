@@ -671,7 +671,7 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 	case .Review:
 		if cmd, lbl := changes_review_command(s, changes_review_prompt(v, r)); cmd != nil {
 			done := s != nil && s.agent == .Claude ? fmt.tprintf("Sent to %s for review", comments_agent_word(s)) : "Sent to pi for review"
-			ui_do_checked(cmd, lbl != "" ? lbl : "Ask pi to review", done = done)
+			ui_do_checked(cmd, lbl != "" ? lbl : "Ask pi to review", done = done, done_on_pending = true)
 		}
 	case .Commit:
 		ui_do_checked(core.Changes_Commit{tab_id = v.tab_id, message = tf_text(&changes_message_field)}, "Commit")

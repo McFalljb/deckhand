@@ -218,14 +218,38 @@ ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected
 
 // Preserves typed inline-reply text as an in-memory draft on an existing action item so a
 // failed/stale macOS notification reply never silently throws away what the user wrote.
+// If the action-item overlay is currently open for that same item, sync its field too so closing
+// the overlay does not overwrite the saved draft with an empty field.
 action_item_save_reply_draft :: proc(tab_id: u64, item: ^core.Action_Item, text: string) {
 	if tab_id == 0 || item == nil || text == "" do return
 	selected: [core.ACTION_ITEM_OPTIONS_MAX]bool
-	if idx := ai_draft_find(tab_id, item.id); idx >= 0 {
+	open_same := action_item_ui.open && action_item_ui.tab_id == tab_id && action_item_ui.item_id == item.id
+	if open_same {
+		selected = action_item_ui.selected
+	} else if idx := ai_draft_find(tab_id, item.id); idx >= 0 {
 		selected = action_item_ui.drafts[idx].selected
 	}
 	rev := item.rev > 0 ? item.rev : 1
 	ai_draft_save(tab_id, item.id, rev, ai_item_signature(item), selected, text)
+	if open_same {
+		tf_set(&action_item_ui.field, text)
+		app.redraw = true
+	}
+}
+
+// Deletes any in-memory draft for (tab_id, item_id) (e.g. after a successful notification reply).
+action_item_delete_draft :: proc(tab_id: u64, item_id: string) {
+	ai_draft_delete(tab_id, item_id)
+}
+
+// Clears all in-memory action-item drafts (unit test reset).
+action_item_clear_drafts :: proc() {
+	heap := runtime.heap_allocator()
+	for d in action_item_ui.drafts {
+		delete(d.item_id, heap)
+		delete(d.text, heap)
+	}
+	clear(&action_item_ui.drafts)
 }
 
 // Returns the saved draft text for (tab_id, item_id), if any.

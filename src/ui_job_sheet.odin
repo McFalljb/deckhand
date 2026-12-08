@@ -93,8 +93,9 @@ Sheet_Hit_Kind :: enum u8 {
 	Reload,      // 10: jsbtn 10 (the note changed on disk: read it again)
 	Model_Menu,  // 11: opens Picker_Job_Model
 	Thinking,     // 12: index SHEET_THINKING_VALUES
-	Open_Editor,  // 13: opens existing job note in Deckhand's editor
-	Keep_Editing, // 14: jsbtn 14 (dismiss inline discard/reload/open confirmation prompt)
+	Open_Editor,    // 13: opens existing job note in Deckhand's editor
+	Keep_Editing,   // 14: jsbtn 14 (dismiss inline discard/reload/open confirmation prompt)
+	Confirm_Prompt, // 15: jsfoot_confirm (confirm inline discard/reload/open prompt)
 }
 Hit_Job_Sheet :: struct {
 	what:  Sheet_Hit_Kind,
@@ -852,7 +853,7 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 	.Notify      = "jsnotify",
 	.Thinking    = "jsthinking",
 	.Preview     = "jspreview",
-	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "",
+	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "", .Confirm_Prompt = "",
 }
 
 @(private = "file")
@@ -1081,7 +1082,7 @@ job_sheet_layout :: proc(w, h: f32) {
 					} else if u.reload_armed {
 						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", true, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), "Enter")
 					} else if u.open_armed {
-						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}), "Enter")
+						button(clay.ID("jsfoot_confirm"), "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), "Enter")
 					}
 				}
 			} else {
@@ -1105,6 +1106,7 @@ job_sheet_layout :: proc(w, h: f32) {
 // ---- input ----
 
 job_sheet_hit :: proc() -> Hit {
+	if clay.PointerOver(clay.ID("jsfoot_confirm")) do return Hit_Job_Sheet{what = .Confirm_Prompt}
 	for k in ([]Sheet_Hit_Kind{.Mode, .Open_Editor, .Cancel, .Save, .Reload, .Keep_Editing}) do if clay.PointerOver(clay.ID("jsbtn", u32(k))) do return Hit_Job_Sheet{what = k}
 	if clay.PointerOver(clay.ID("jspreview", 0)) do return Hit_Job_Sheet{what = .Preview}
 	if clay.PointerOver(clay.ID("jsowner_btn")) do return Hit_Job_Sheet{what = .Owner_Menu}
@@ -1133,7 +1135,11 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Preview:     return "Show or hide the live Markdown preview", ""
 	case .Open_Editor: return "Open this job's Markdown note in Deckhand's editor", ""
 	case .Cancel:       return job_sheet.discard ? "Discard unsaved changes and close" : "Close without changing anything", job_sheet.discard ? "Enter" : "Esc"
-	case .Keep_Editing: return "Return to editing without discarding changes", "Esc"
+	case .Keep_Editing:   return "Return to editing without discarding changes", "Esc"
+	case .Confirm_Prompt:
+		if job_sheet.discard do return "Discard unsaved changes and close", "Enter"
+		if job_sheet.reload_armed do return "Discard unsaved changes and reload from disk", "Enter"
+		return "Discard unsaved changes and open in Editor", "Enter"
 	case .Reload:       return "Read the note as it is on disk now", ""
 	case .Save:         return job_sheet.path != "" ? "Save the note" : "Write the job's note", "⌘↩"
 	}
@@ -1150,7 +1156,7 @@ sheet_dropdown_pos :: proc(id_name: string) -> [2]f32 {
 
 sheet_click :: proc(h: Hit_Job_Sheet) {
 	u := &job_sheet
-	if h.what != .Cancel && h.what != .Reload && h.what != .Open_Editor && h.what != .Keep_Editing {
+	if h.what != .Cancel && h.what != .Reload && h.what != .Open_Editor && h.what != .Keep_Editing && h.what != .Confirm_Prompt {
 		u.discard, u.reload_armed, u.open_armed = false, false, false
 	}
 	switch h.what {
@@ -1190,7 +1196,8 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 	case .Preview:     u.show_note = !u.show_note
 	case .Open_Editor:  sheet_open_editor()
 	case .Cancel:       sheet_cancel(from_button = true)
-	case .Keep_Editing: u.discard, u.reload_armed, u.open_armed = false, false, false
+	case .Keep_Editing:   u.discard, u.reload_armed, u.open_armed = false, false, false
+	case .Confirm_Prompt: sheet_confirm_accept()
 	case .Reload:       sheet_reload()
 	case .Save:         sheet_save()
 	}
@@ -1304,9 +1311,9 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_DOWN:
 		h, ok := chrome_hit({e.mouse_x, e.mouse_y}).(Hit_Job_Sheet)
-		if !ok || h.what != .Cancel do u.discard = false
-		if !ok || h.what != .Reload do u.reload_armed = false
-		if !ok || h.what != .Open_Editor do u.open_armed = false
+		if !ok || (h.what != .Cancel && h.what != .Confirm_Prompt) do u.discard = false
+		if !ok || (h.what != .Reload && h.what != .Confirm_Prompt) do u.reload_armed = false
+		if !ok || (h.what != .Open_Editor && h.what != .Confirm_Prompt) do u.open_armed = false
 		if ok && e.mouse_button == .LEFT do sheet_click(h)
 		app.redraw = true
 		return true

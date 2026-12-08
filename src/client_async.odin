@@ -120,9 +120,10 @@ CHECKED_OPS_MAX :: 32
 
 @(private = "file")
 Checked_Op :: struct {
-	async: Client_Async,
-	label: string, // heap
-	done:  string, // heap
+	async:           Client_Async,
+	label:           string, // heap
+	done:            string, // heap
+	done_on_pending: bool,
 }
 
 @(private = "file")
@@ -138,18 +139,21 @@ checked_op_free :: proc(op: ^Checked_Op, abandon := true) {
 }
 
 // Applies the core.Result of a checked mutation:
-// - pending, needs_confirmation, and CLAUDE_MISSING are handled by their own UI (no toast)
+// - needs_confirmation and CLAUDE_MISSING are handled by their own UI (no toast)
 // - failures toast "<Label>: <reason>" (err = true)
+// - pending without done_on_pending does not toast; with done_on_pending and r.ok it toasts `done`
 // - ok with non-empty done toasts done (never before core accepts)
-checked_op_apply :: proc(label, done: string, r: core.Result) {
-	if r.pending || r.error == "needs_confirmation" || r.error == core.CLAUDE_MISSING do return
+checked_op_apply :: proc(label, done: string, r: core.Result, done_on_pending := false) {
+	if r.error == "needs_confirmation" || r.error == core.CLAUDE_MISSING do return
 	if !r.ok {
+		if r.pending do return
 		why := r.error != "" ? r.error : "it did not work"
 		lbl := strings.trim_suffix(label, "…")
 		toast_show(lbl != "" ? fmt.tprintf("%s: %s", lbl, why) : why, err = true)
 		app.redraw = true
 		return
 	}
+	if r.pending && !done_on_pending do return
 	if done != "" {
 		toast_show(done)
 		app.redraw = true
@@ -157,8 +161,8 @@ checked_op_apply :: proc(label, done: string, r: core.Result) {
 }
 
 // Dispatches a checked command whose reply must be tracked (so `done` is shown ONLY when
-// r.ok && !r.pending && r.error != "needs_confirmation", never optimistically).
-client_checked_start :: proc(cmd: core.Command, label, done: string) {
+// r.ok && (!r.pending || done_on_pending) && r.error != "needs_confirmation", never optimistically).
+client_checked_start :: proc(cmd: core.Command, label, done: string, done_on_pending := false) {
 	a: Client_Async
 	r, ready, err := client_async_start(&a, cmd)
 	if err != "" {
@@ -168,7 +172,7 @@ client_checked_start :: proc(cmd: core.Command, label, done: string) {
 		return
 	}
 	if ready {
-		checked_op_apply(label, done, r)
+		checked_op_apply(label, done, r, done_on_pending = done_on_pending)
 		return
 	}
 	heap := runtime.heap_allocator()
@@ -177,9 +181,10 @@ client_checked_start :: proc(cmd: core.Command, label, done: string) {
 		ordered_remove(&checked_ops, 0)
 	}
 	append(&checked_ops, Checked_Op{
-		async = a,
-		label = strings.clone(label, heap),
-		done  = strings.clone(done, heap),
+		async           = a,
+		label           = strings.clone(label, heap),
+		done            = strings.clone(done, heap),
+		done_on_pending = done_on_pending,
 	})
 }
 
@@ -192,11 +197,12 @@ checked_ops_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		changed = true
 		lbl := strings.clone(checked_ops[i].label, context.temp_allocator)
 		done := strings.clone(checked_ops[i].done, context.temp_allocator)
+		done_on_pending := checked_ops[i].done_on_pending
 		checked_op_free(&checked_ops[i], abandon = false)
 		ordered_remove(&checked_ops, i)
 		#partial switch status {
 		case .Done:
-			checked_op_apply(lbl, done, r)
+			checked_op_apply(lbl, done, r, done_on_pending = done_on_pending)
 		case .Lost:
 			toast_show(LOST_NOTE, err = true)
 			app.redraw = true

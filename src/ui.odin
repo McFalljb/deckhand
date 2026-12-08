@@ -43,8 +43,11 @@ ui_init :: proc() {
 	clay.SetMeasureTextFunction(ui_measure_text, nil)
 }
 
+ui_error_count: int
+
 ui_error :: proc "c" (e: clay.ErrorData) {
 	context = core.app_context
+	ui_error_count += 1
 	fmt.eprintln("clay:", e.errorType, string(e.errorText.chars[:e.errorText.length]))
 }
 
@@ -628,6 +631,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
 	project_search_sync() // and project search (project_search.odin)
 	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
+	confirm_bar_sync_focus()
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()
@@ -1072,8 +1076,13 @@ confirm_queue_text :: proc() -> string {
 confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int) {
 	left, _ := column_widths()
 	bar_w := ui_win_w - left * app.dpi // the bar spans the centre and the right column
-	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel") + px(SP_2) + text_w("Esc", FONT_UI_SMALL)
-	if pc.command != nil do used += text_w("Confirm", WEIGHT_BOLD) + px(SP_2) + text_w("Enter", FONT_UI_SMALL)
+	focused := confirm_bar_is_focused()
+	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
+	if focused do used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
+	if pc.command != nil {
+		used += text_w("Confirm", WEIGHT_BOLD)
+		if focused do used += px(SP_2) + text_w("Enter", FONT_UI_SMALL)
+	}
 	if q := confirm_queue_text(); q != "" do used += text_w(q, FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2)
 	return wrap_clip(pc.summary, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
@@ -1090,12 +1099,13 @@ confirm_bar_h :: proc() -> f32 {
 @(private = "file")
 confirm_bar :: proc(pc: core.Pending_Confirmation) {
 	th := theme()
+	focused := confirm_bar_is_focused()
 	text, _ := confirm_text(pc)
 	queue_lbl := confirm_queue_text()
 	if clay.UI(clay.ID("confirm_bar"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+		border = {color = cc(focused ? th.accent : th.border), width = {bottom = pu(focused ? FOCUS_RING_W : core.BORDER_W)}},
 	}) {
 		dot(th.waiting)
 		gap_w :: proc() {if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_1)), clay.SizingFit()}}}) {}}
@@ -1115,8 +1125,8 @@ confirm_bar :: proc(pc: core.Pending_Confirmation) {
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)), "Esc")
-		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token)), "Enter") // nil: a newer core's command (confirm_pending)
+		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)), focused ? "Esc" : "")
+		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token)), focused ? "Enter" : "") // nil: a newer core's command (confirm_pending)
 	}
 }
 
@@ -2018,6 +2028,7 @@ Hit :: union {
 	Hit_Pane_Divider,
 	Hit_Confirm,
 	Hit_Cancel,
+	Hit_Confirm_Bar,
 	Hit_Panel_Head,
 	Hit_Panel_Row,
 	Hit_Mod_Panel_Btn,
@@ -2101,6 +2112,7 @@ Hit_Pane_Zoom :: distinct u64 // the zoomed pane's "⤢ 1 of 3": restores the la
 Hit_Pane_Divider :: distinct u64 // a divider between panes (its split's id)
 Hit_Confirm :: distinct string // confirmation token
 Hit_Cancel :: distinct string
+Hit_Confirm_Bar :: struct {} // confirm bar background (click focuses it for Enter/Esc)
 Hit_Panel_Head :: distinct string // panel id: folds its section
 Hit_Palette_Row :: distinct int // result index
 Hit_Home :: struct {}
@@ -2174,6 +2186,7 @@ ui_hit :: proc() -> Hit {
 		token := state.pending_confirmations[0].token
 		if clay.PointerOver(clay.ID("confirm_yes")) do return Hit_Confirm(token)
 		if clay.PointerOver(clay.ID("confirm_no")) do return Hit_Cancel(token)
+		if clay.PointerOver(clay.ID("confirm_bar")) do return Hit_Confirm_Bar{}
 	}
 	if h := comments_hit(); h != nil do return h
 	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}

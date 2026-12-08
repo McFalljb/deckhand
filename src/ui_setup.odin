@@ -291,80 +291,80 @@ setup_account_set_label :: proc(i: int, label: string) {
 	}
 }
 
-// Applies Claude account changes on Done, inspecting every command result and rolling back
-// pass-1 temporary "(renaming N)" labels if pass 2 fails.
+@(private = "file")
+setup_run :: proc(cmd: core.Command, fallback: string) -> (ok: bool, err: string) {
+	r := ui_run(cmd)
+	if r.pending do return false, "Timed out waiting for Deckhand's background core — try again"
+	if !r.ok do return false, r.error != "" ? r.error : fallback
+	return true, ""
+}
+
+// Applies Claude account changes on Done: removals first, then adds, then 2-pass renames, then
+// default. Updates each entry's local baseline (was_kept, hand, orig_label) after every successful
+// mutation so retrying Done after a later failure never re-sends already-completed mutations.
 setup_accounts_apply :: proc() -> (err: string, applied: bool) {
 	u := &setup_ui
 	if !u.acct_show do return "", false
 	if verr := setup_accounts_validate(u.accounts[:], "Claude Code"); verr != "" do return verr, false
+	// 1. Removals first so a freed label can be reused by an add or rename in the same pass.
+	for &a in u.accounts {
+		if a.keep || a.hand || !a.was_kept || a.fixed do continue
+		ok, why := setup_run(core.Remove_Claude_Account{account = a.dir, harness = .Claude}, "could not remove account")
+		if !ok do return fmt.tprintf("Could not remove Claude Code account %q: %s", a.orig_label, why), applied
+		a.was_kept = false
+		applied = true
+	}
+	// 2. Adds (hand-added or re-enabled previously removed accounts).
+	for &a in u.accounts {
+		if !a.keep || (!a.hand && a.was_kept) do continue
+		def := core.claude_account_label_of(a.dir, .Claude)
+		add_label := a.label != def ? a.label : ""
+		ok, why := setup_run(core.Add_Claude_Account{dir = a.dir, label = add_label, harness = .Claude}, "could not add account")
+		if !ok do return fmt.tprintf("Could not add Claude Code account %q: %s", a.label, why), applied
+		a.hand = false
+		a.was_kept = true
+		set_str(&a.orig_label, a.label)
+		applied = true
+	}
+	// 3. Two-pass renames so swapped labels between kept accounts never collide.
 	renamed := make([dynamic]int, context.temp_allocator)
-	rollback :: proc(u: ^Setup_UI, indices: []int) {
+	rollback :: proc(u: ^Setup_UI, indices: []int, finalized: int) {
+		for k in 0 ..< finalized {
+			idx := indices[k]
+			_ = ui_run(core.Rename_Claude_Account{account = u.accounts[idx].dir, label = fmt.tprintf("(renaming %d)", idx), harness = .Claude})
+		}
 		for idx in indices {
 			a := u.accounts[idx]
 			def := core.claude_account_label_of(a.dir, .Claude)
 			_ = ui_run(core.Rename_Claude_Account{account = a.dir, label = a.orig_label != def ? a.orig_label : "", harness = .Claude})
 		}
 	}
-	// Pass 1: temporary names so swapped labels between two accounts do not collide.
-	for a, i in u.accounts do if a.keep && !a.hand && a.was_kept && a.label != a.orig_label {
-		r := ui_run(core.Rename_Claude_Account{account = a.dir, label = fmt.tprintf("(renaming %d)", i), harness = .Claude})
-		if !r.ok {
-			rollback(u, renamed[:])
-			why := r.error != "" ? r.error : "could not rename account"
-			return fmt.tprintf("Could not rename Claude Code account %q: %s", a.orig_label, why), false
+	for a, i in u.accounts {
+		if !a.keep || a.label == a.orig_label do continue
+		ok, why := setup_run(core.Rename_Claude_Account{account = a.dir, label = fmt.tprintf("(renaming %d)", i), harness = .Claude}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], 0)
+			return fmt.tprintf("Could not rename Claude Code account %q: %s", a.orig_label, why), applied
 		}
 		append(&renamed, i)
 	}
-	for a in u.accounts {
-		if a.hand {
-			if a.keep {
-				r := ui_run(core.Add_Claude_Account{dir = a.dir, label = a.label != core.claude_account_label_of(a.dir, .Claude) ? a.label : "", harness = .Claude})
-				if !r.ok {
-					rollback(u, renamed[:])
-					why := r.error != "" ? r.error : "could not add account"
-					return fmt.tprintf("Could not add Claude Code account %q: %s", a.label, why), applied
-				}
-				applied = true
-			}
-			continue
-		}
-		if !a.keep {
-			if a.was_kept && !a.fixed {
-				r := ui_run(core.Remove_Claude_Account{account = a.dir, harness = .Claude})
-				if !r.ok {
-					rollback(u, renamed[:])
-					why := r.error != "" ? r.error : "could not remove account"
-					return fmt.tprintf("Could not remove Claude Code account %q: %s", a.orig_label, why), applied
-				}
-				applied = true
-			}
-			continue
-		}
-		if !a.was_kept {
-			r := ui_run(core.Add_Claude_Account{dir = a.dir, harness = .Claude})
-			if !r.ok {
-				rollback(u, renamed[:])
-				why := r.error != "" ? r.error : "could not add account"
-				return fmt.tprintf("Could not add Claude Code account %q: %s", a.label, why), applied
-			}
-			applied = true
-		}
-		if a.label != a.orig_label {
-			r := ui_run(core.Rename_Claude_Account{account = a.dir, label = a.label != core.claude_account_label_of(a.dir, .Claude) ? a.label : "", harness = .Claude})
-			if !r.ok {
-				rollback(u, renamed[:])
-				why := r.error != "" ? r.error : "could not rename account"
-				return fmt.tprintf("Could not rename Claude Code account to %q: %s", a.label, why), applied
-			}
-			applied = true
+	for idx, pos in renamed {
+		a := u.accounts[idx]
+		def := core.claude_account_label_of(a.dir, .Claude)
+		ok, why := setup_run(core.Rename_Claude_Account{account = a.dir, label = a.label != def ? a.label : "", harness = .Claude}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], pos)
+			return fmt.tprintf("Could not rename Claude Code account to %q: %s", a.label, why), applied
 		}
 	}
+	for idx in renamed {
+		set_str(&u.accounts[idx].orig_label, u.accounts[idx].label)
+		applied = true
+	}
+	// 4. Default account.
 	if u.acct_default >= 0 && u.acct_default < len(u.accounts) && u.accounts[u.acct_default].keep {
-		r := ui_run(core.Set_Claude_Account_Default{account = u.accounts[u.acct_default].dir, harness = .Claude})
-		if !r.ok {
-			why := r.error != "" ? r.error : "could not set default account"
-			return fmt.tprintf("Could not set default Claude Code account: %s", why), applied
-		}
+		ok, why := setup_run(core.Set_Claude_Account_Default{account = u.accounts[u.acct_default].dir, harness = .Claude}, "could not set default account")
+		if !ok do return fmt.tprintf("Could not set default Claude Code account: %s", why), applied
 		applied = true
 	}
 	return "", applied
@@ -415,79 +415,80 @@ setup_agy_account_add :: proc(d: string) -> (ok: bool, msg: string) {
 	return true, ""
 }
 
-// Applies Antigravity account changes on Done, inspecting every command result and rolling back
-// pass-1 temporary "(renaming N)" labels if pass 2 fails.
+// Applies Antigravity account changes on Done: removals first, then adds, then 2-pass renames,
+// then default. Updates each entry's local baseline after every successful mutation so retrying
+// Done after a later failure never re-sends already-completed mutations.
 setup_agy_accounts_apply :: proc() -> (err: string, applied: bool) {
 	u := &setup_ui
 	if !u.agy_show do return "", false
 	if verr := setup_accounts_validate(u.agy_accounts[:], "Antigravity"); verr != "" do return verr, false
+	// 1. Removals first so a freed label can be reused by an add or rename in the same pass.
+	for &a in u.agy_accounts {
+		if a.keep || a.hand || !a.was_kept || a.fixed do continue
+		acct := a.name != "" ? a.name : a.dir
+		ok, why := setup_run(core.Remove_Antigravity_Account{account = acct}, "could not remove account")
+		if !ok do return fmt.tprintf("Could not remove Antigravity account %q: %s", a.orig_label, why), applied
+		a.was_kept = false
+		set_str(&a.name, "")
+		applied = true
+	}
+	// 2. Adds (hand-added or re-enabled previously removed accounts).
+	for &a in u.agy_accounts {
+		if !a.keep || (!a.hand && a.was_kept) do continue
+		def := core.agy_label_of(a.dir)
+		add_label := a.label != def ? a.label : ""
+		ok, why := setup_run(core.Add_Antigravity_Account{dir = a.dir, label = add_label}, "could not add account")
+		if !ok do return fmt.tprintf("Could not add Antigravity account %q: %s", a.label, why), applied
+		a.hand = false
+		a.was_kept = true
+		set_str(&a.orig_label, a.label)
+		for cur in core.agy_accounts() {
+			if cur.dir == a.dir || core.fs_real(cur.dir) == core.fs_real(a.dir) {
+				set_str(&a.name, cur.name)
+				break
+			}
+		}
+		applied = true
+	}
+	// 3. Two-pass renames so swapped labels between kept accounts never collide.
 	renamed := make([dynamic]int, context.temp_allocator)
-	rollback :: proc(u: ^Setup_UI, indices: []int) {
+	rollback :: proc(u: ^Setup_UI, indices: []int, finalized: int) {
+		for k in 0 ..< finalized {
+			idx := indices[k]
+			a := u.agy_accounts[idx]
+			_ = ui_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = fmt.tprintf("(renaming %d)", idx)})
+		}
 		for idx in indices {
 			a := u.agy_accounts[idx]
-			_ = ui_run(core.Rename_Antigravity_Account{account = a.name, label = a.orig_label})
+			_ = ui_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = a.orig_label})
 		}
 	}
-	// Pass 1: temporary names so swapped labels between two accounts do not collide.
-	for a, i in u.agy_accounts do if a.keep && !a.hand && a.was_kept && a.label != a.orig_label {
-		r := ui_run(core.Rename_Antigravity_Account{account = a.name, label = fmt.tprintf("(renaming %d)", i)})
-		if !r.ok {
-			rollback(u, renamed[:])
-			why := r.error != "" ? r.error : "could not rename account"
-			return fmt.tprintf("Could not rename Antigravity account %q: %s", a.orig_label, why), false
+	for a, i in u.agy_accounts {
+		if !a.keep || a.label == a.orig_label do continue
+		ok, why := setup_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = fmt.tprintf("(renaming %d)", i)}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], 0)
+			return fmt.tprintf("Could not rename Antigravity account %q: %s", a.orig_label, why), applied
 		}
 		append(&renamed, i)
 	}
-	for a in u.agy_accounts {
-		if a.hand {
-			if a.keep {
-				r := ui_run(core.Add_Antigravity_Account{dir = a.dir, label = a.label != core.agy_label_of(a.dir) ? a.label : ""})
-				if !r.ok {
-					rollback(u, renamed[:])
-					why := r.error != "" ? r.error : "could not add account"
-					return fmt.tprintf("Could not add Antigravity account %q: %s", a.label, why), applied
-				}
-				applied = true
-			}
-			continue
-		}
-		if !a.keep {
-			if a.was_kept && !a.fixed {
-				r := ui_run(core.Remove_Antigravity_Account{account = a.name})
-				if !r.ok {
-					rollback(u, renamed[:])
-					why := r.error != "" ? r.error : "could not remove account"
-					return fmt.tprintf("Could not remove Antigravity account %q: %s", a.orig_label, why), applied
-				}
-				applied = true
-			}
-			continue
-		}
-		if !a.was_kept {
-			r := ui_run(core.Add_Antigravity_Account{dir = a.dir, label = a.label != core.agy_label_of(a.dir) ? a.label : ""})
-			if !r.ok {
-				rollback(u, renamed[:])
-				why := r.error != "" ? r.error : "could not add account"
-				return fmt.tprintf("Could not add Antigravity account %q: %s", a.label, why), applied
-			}
-			applied = true
-		} else if a.label != a.orig_label {
-			r := ui_run(core.Rename_Antigravity_Account{account = a.name, label = a.label})
-			if !r.ok {
-				rollback(u, renamed[:])
-				why := r.error != "" ? r.error : "could not rename account"
-				return fmt.tprintf("Could not rename Antigravity account to %q: %s", a.label, why), applied
-			}
-			applied = true
+	for idx, pos in renamed {
+		a := u.agy_accounts[idx]
+		ok, why := setup_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = a.label}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], pos)
+			return fmt.tprintf("Could not rename Antigravity account to %q: %s", a.label, why), applied
 		}
 	}
+	for idx in renamed {
+		set_str(&u.agy_accounts[idx].orig_label, u.agy_accounts[idx].label)
+		applied = true
+	}
+	// 4. Default account.
 	if u.agy_default >= 0 && u.agy_default < len(u.agy_accounts) && u.agy_accounts[u.agy_default].keep {
 		a := u.agy_accounts[u.agy_default]
-		r := ui_run(core.Set_Antigravity_Account_Default{account = a.name != "" ? a.name : a.dir})
-		if !r.ok {
-			why := r.error != "" ? r.error : "could not set default account"
-			return fmt.tprintf("Could not set default Antigravity account: %s", why), applied
-		}
+		ok, why := setup_run(core.Set_Antigravity_Account_Default{account = a.name != "" ? a.name : a.dir}, "could not set default account")
+		if !ok do return fmt.tprintf("Could not set default Antigravity account: %s", why), applied
 		applied = true
 	}
 	return "", applied
@@ -667,23 +668,17 @@ setup_next :: proc() {
 	// chats first: the main folder then makes chats/ only when chats live there
 	if u.separate {
 		if !os.is_dir(u.chats) do os.make_directory_all(u.chats) // setup is the user's explicit choice
-		r := ui_run(core.Set_Folder{kind = .Chats, path = u.chats})
-		if !r.ok {
-			why := r.error != "" ? r.error : "could not set chats folder"
+		if ok, why := setup_run(core.Set_Folder{kind = .Chats, path = u.chats}, "could not set chats folder"); !ok {
 			set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not use chats folder %s: %s", core.fs_display(u.chats), why) : fmt.tprintf("Could not use chats folder %s: %s", core.fs_display(u.chats), why))
 			return
 		}
 	} else {
-		r := ui_run(core.Set_Folder{kind = .Chats, path = ""})
-		if !r.ok {
-			why := r.error != "" ? r.error : "could not reset chats folder"
+		if ok, why := setup_run(core.Set_Folder{kind = .Chats, path = ""}, "could not reset chats folder"); !ok {
 			set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not reset chats folder: %s", why) : fmt.tprintf("Could not reset chats folder: %s", why))
 			return
 		}
 	}
-	r := ui_run(core.Set_Home_Dir{path = main, create = u.main == .Create, setup = true}) // closes the sheet only if it worked
-	if !r.ok {
-		why := r.error != "" ? r.error : "could not set main folder"
+	if ok, why := setup_run(core.Set_Home_Dir{path = main, create = u.main == .Create, setup = true}, "could not set main folder"); !ok { // closes the sheet only if it worked
 		set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not use %s: %s. Choose another folder.", core.fs_display(main), why) : fmt.tprintf("Could not use %s: %s. Choose another folder.", core.fs_display(main), why))
 	}
 }

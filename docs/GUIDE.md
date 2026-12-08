@@ -67,9 +67,14 @@ it. Hover any button to see its name and shortcut.
 To resize a column, drag its edge. To reset its width, double-click the edge.
 
 When Deckhand needs you to confirm something (closing a running tab, quitting, removing an
-account), a bar appears above the tabs with **Cancel** (`Esc`) and **Confirm** (`Enter`). When no
-modal sheet, picker, menu or text field has focus, press **Enter** to confirm or **Esc** to cancel;
-when multiple confirmations wait, the bar shows a **1 of N** queue count.
+account), a bar appears above the tabs with **Cancel** and **Confirm** (plus a **1 of N** queue
+count when multiple confirmations wait). Confirmations raised directly by your own local UI action
+auto-focus the bar (showing an accent border and `Esc` / `Enter` hints) while no modal sheet,
+picker, menu or text field has focus — press **Enter** to confirm or **Esc** to cancel, or type
+anything / click away / switch tabs to yield focus straight back to your active terminal, editor,
+browser or app tab. Confirmations raised by agents, scripts, mods or remote clients never
+auto-focus the bar or intercept keys from your active tab: click **Confirm** / **Cancel**, click
+the bar to focus it, or run **Confirm pending prompt** / **Cancel pending prompt** from ⌘K.
 
 ### Installing
 
@@ -3212,7 +3217,7 @@ Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 The single place Deckhand asks for your approval: staged memory notes, skills, and pi safety checks, pending project rule proposals, and pending Lua mods (draft skills live in **Instructions & Skills**). Below the queue (even when the queue is empty), **Learned this week** lists any project-scoped Recall notes auto-saved in Balanced mode from your short, typed lessons (`weekly-learned.json`), each with a one-click **Undo** button that archives that specific `^mem_id` out of Recall into `FORGOTTEN.md`. Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle file/diff details and **When agents see it** / **Where** controls, `A` to **Turn on**, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off, or a calm status line (`Reviewed N sessions today · nothing waiting` or `Nothing waiting for review.`) with **Review now** in the header when learning is on. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
 
 #### Memory tab
-Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index**.
+Full-width local search across Claude Code, pi, and Codex transcripts, memory notes, and skills, quick-open chips for `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, and `prompts/review.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index** (disabled while an index rebuild is already running, with a tooltip explaining why).
 
 #### Instructions & Skills tab
 Single **Search** box over everything applied (plus a live **Applied to** filter chip when opened via **Atlas: what's applied to this tab**), also reachable from **Settings › Coding agents › Open in Atlas →**:
@@ -3445,8 +3450,10 @@ Check new and changed jobs in the Jobs tab and the note itself.
 
 ### Running
 
-- **Run now** runs it at once (also a paused or disabled job, when you click it). **Stop** ends
-  a run (pi and everything it started).
+- **Run now** runs it at once (also a paused or disabled job, when you click it). When a run cannot
+  start (all jobs are paused, this job is already running, no free concurrency slot is left, a
+  daily/weekly/monthly spending limit is reached, or the job note has an error), **Run now** is
+  disabled and its tooltip explains why. **Stop** ends a run (pi and everything it started).
 - **Pause** / **Resume** one job, or **Pause all** / **Resume all** in the header (the palette:
   "Pause all jobs", "Resume all jobs", "Stop all running jobs"). Running runs finish.
 - Jobs run while the window is closed: Deckhand Core keeps their schedules
@@ -4398,6 +4405,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Toggle left column | ⌘B | |
 | Toggle right panels | ⌥⌘B | |
 | Answer open action item |  | open the first open action item for the current session |
+| Confirm pending prompt |  | confirm the oldest pending prompt in the confirm bar |
+| Cancel pending prompt |  | cancel the oldest pending prompt in the confirm bar |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text |
 | Next tab, Previous tab | ⇧⌘], ⇧⌘[ | |
 | Next session, Previous session | ⌥⌘↓, ⌥⌘↑ | |

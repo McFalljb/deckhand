@@ -68,19 +68,50 @@ out=$(awk '
                "Delete_Path|Create_File|Create_Dir|Rename_Path|Fs_Copy|Worktree_Cleanup|Claude_Rename)$"
   }
 
+  FNR == 1 {
+    pending_ui_do = 0
+    pending_line = 0
+    pending_raw = ""
+  }
+
   {
     raw = $0
-    if (raw ~ /^[[:space:]]*\/\//) next
-    if (raw ~ /\/\/[[:space:]]*ui-do-ok:/) next
+    has_ok = (raw ~ /\/\/[[:space:]]*ui-do-ok:/)
     code = strip_comment(raw)
+    trimmed = code
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
+
+    if (pending_ui_do) {
+      if (has_ok) {
+        pending_ui_do = 0
+      } else if (trimmed != "") {
+        if (match(trimmed, /^core\.([A-Za-z0-9_]+)/)) {
+          seg = substr(trimmed, RSTART + 5, RLENGTH - 5)
+          if (seg ~ mutating) {
+            print FILENAME ":" pending_line ": unchecked ui_do(core." seg "…): " pending_raw " " trimmed
+          }
+        }
+        pending_ui_do = 0
+      }
+    }
+
+    if (raw ~ /^[[:space:]]*\/\//) next
+    if (has_ok) next
+
     s = code
-    while (match(s, /(^|[^A-Za-z0-9_])ui_do\([[:space:]]*core\.([A-Za-z0-9_]+)/)) {
+    while (match(s, /(^|[^A-Za-z0-9_])ui_do[[:space:]]*\([[:space:]]*core\.([A-Za-z0-9_]+)/)) {
       seg = substr(s, RSTART, RLENGTH)
       sub(/.*core\./, "", seg)
       if (seg ~ mutating) {
         print FILENAME ":" FNR ": unchecked ui_do(core." seg "…): " raw
       }
       s = substr(s, RSTART + RLENGTH)
+    }
+
+    if (code ~ /(^|[^A-Za-z0-9_])ui_do[[:space:]]*\([[:space:]]*$/) {
+      pending_ui_do = 1
+      pending_line = FNR
+      pending_raw = raw
     }
   }
 ' $files)

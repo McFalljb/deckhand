@@ -60,6 +60,28 @@ ACTIONS := [?]Action {
 	{id = "palette", label = "Search or run a command", keys = "⌘K", no_palette = true, prepare = proc() {
 		if !palette_is_open() do palette_reset()
 	}, make = proc() -> (core.Command, bool) {return core.Set_Focus{"palette"}, true}},
+	{id = "confirm_pending", label = "Confirm pending prompt", make = proc() -> (core.Command, bool) {
+		if len(state.pending_confirmations) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {
+		if len(state.pending_confirmations) == 0 do return
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		confirm_pending(tok)
+	}, detail = proc() -> string {
+		if len(state.pending_confirmations) == 0 do return ""
+		return state.pending_confirmations[0].summary
+	}},
+	{id = "cancel_pending", label = "Cancel pending prompt", make = proc() -> (core.Command, bool) {
+		if len(state.pending_confirmations) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {
+		if len(state.pending_confirmations) == 0 do return
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		cancel_pending(tok)
+	}, detail = proc() -> string {
+		if len(state.pending_confirmations) == 0 do return ""
+		return state.pending_confirmations[0].summary
+	}},
 	// a chat: outside any project (Chats); a session: in a project
 	// both: the installed harnesses' picker, or the only one at once (harness.odin)
 	{id = "new_chat", label = "New chat", keys = "⌘N", make = proc() -> (core.Command, bool) {

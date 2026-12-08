@@ -3079,6 +3079,7 @@ memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
 	home_agy := Caller{kind = .Panel, tab_id = 506}
 	proj_alpha_tab := Caller{kind = .Panel, tab_id = 101, claude = true}
 	proj_alpha_ctl := Caller{kind = .Control, tab_id = 101}
+	closed_ctl := Caller{kind = .Control, tab_id = 999999}
 	hub_ui := Caller{kind = .UI, hub = true}
 	hub_ctl := Caller{kind = .Control, hub = true}
 	web_ui := Caller{kind = .UI, web = true}
@@ -3091,9 +3092,12 @@ memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
 		_, is_proj := memory_caller_project_session(c)
 		testing.expectf(t, !is_proj, "Atlas caller %v tab=%d must not be treated as restricted project tab", c.kind, c.tab_id)
 	}
-	for c in ([]Caller{ui, Caller{kind = .Internal}, proj_alpha_tab, proj_alpha_ctl, hub_ui, hub_ctl, web_ui, scr, mod_all, Caller{kind = .Panel, tab_id = 501, hub = true}, Caller{kind = .Panel, tab_id = 501, web = true}}) {
+	for c in ([]Caller{ui, Caller{kind = .Internal}, proj_alpha_tab, proj_alpha_ctl, closed_ctl, hub_ui, hub_ctl, web_ui, scr, mod_all, Caller{kind = .Panel, tab_id = 501, hub = true}, Caller{kind = .Panel, tab_id = 501, web = true}}) {
 		testing.expectf(t, !memory_caller_is_atlas(c), "expected memory_caller_is_atlas=false for %v tab=%d hub=%v web=%v", c.kind, c.tab_id, c.hub, c.web)
 	}
+	// Closed/non-existent tab_id on .Control MUST fail closed (never Atlas scope or include_tools)
+	testing.expect(t, !memory_caller_may_ever_include_tools(closed_ctl), "closed .Control tab_id must not be permitted tool access")
+	testing.expect(t, !memory_caller_may_include_tools(closed_ctl, proj_a), "closed .Control tab_id must not be permitted include_tools")
 	// caller_is_home_main remains strictly Home tabs[0] (non-Claude)
 	testing.expect(t, caller_is_home_main(home_main))
 	testing.expect(t, !caller_is_home_main(home_pi2))
@@ -3227,8 +3231,10 @@ memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Memory_Open{id = work_prose_id}, proj_alpha_tab).ok, "project tab still refused Work memory_open")
 	testing.expect(t, !run_command(Memory_Read_Session{session_id = work_sid, include_tools = true}, proj_alpha_tab).ok, "project tab still refused Work read_session")
 
-	// ---- 7. .Mod, hub, web, .Script remain strictly denied even when memory_cross_project == true ----
-	for denied in ([]Caller{mod_all, hub_ui, hub_ctl, web_ui, scr, Caller{kind = .Panel, tab_id = 101, hub = true}, Caller{kind = .Panel, tab_id = 101, web = true}}) {
+	// ---- 7. .Mod, hub, web, .Script, and closed .Control tab_id remain strictly denied even when memory_cross_project == true ----
+	r_closed_def := run_command(Memory_Search{query = "xproj_work_tok"}, closed_ctl)
+	testing.expectf(t, r_closed_def.ok && strings.contains(r_closed_def.data, `"total":0`), "closed .Control tab_id must NOT get Atlas all-accounts scope: %s", r_closed_def.data)
+	for denied in ([]Caller{closed_ctl, mod_all, hub_ui, hub_ctl, web_ui, scr, Caller{kind = .Panel, tab_id = 101, hub = true}, Caller{kind = .Panel, tab_id = 101, web = true}}) {
 		testing.expectf(t, !run_command(Memory_Search{query = "xproj_beta_tok", all_projects = true}, denied).ok, "denied caller %v hub=%v web=%v refused all_projects", denied.kind, denied.hub, denied.web)
 		testing.expectf(t, !run_command(Memory_Search{query = "xproj_work_tok", all_accounts = true}, denied).ok, "denied caller %v hub=%v web=%v refused all_accounts", denied.kind, denied.hub, denied.web)
 		testing.expectf(t, !run_command(Memory_Search{query = "xproj_beta_tool_err_tok", role = "tool"}, denied).ok, "denied caller %v hub=%v web=%v refused role=tool", denied.kind, denied.hub, denied.web)

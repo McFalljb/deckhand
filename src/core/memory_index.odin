@@ -4478,9 +4478,8 @@ memory_caller_is_atlas :: proc(caller: Caller) -> bool {
 	if caller_from_hub(caller) || caller_from_web(caller) do return false
 	if caller.kind == .Control {
 		if caller.tab_id != 0 {
-			if s := caller_session(caller); s != nil && !s.home {
-				return false
-			}
+			s := caller_session(caller)
+			return s != nil && s.home
 		}
 		return true
 	}

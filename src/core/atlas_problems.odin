@@ -1580,9 +1580,10 @@ atlas_caller_may_problem_occurrences :: proc(caller: Caller, c: Atlas_Problem_Oc
 
 @(private = "package")
 atlas_caller_may_include_resolved :: proc(caller: Caller, sc: Memory_Scope, c: Atlas_Problems) -> bool {
-	if sc.is_project_tab || sc.project_path != "" || c.account != "" || c.all_accounts do return false
-	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
-	return false
+	if sc.is_project_tab || sc.project_path != "" || c.account != "" do return false
+	if memory_caller_is_atlas(caller) do return true
+	if c.all_accounts do return false
+	return memory_is_local_user(caller)
 }
 
 @(private = "file")
@@ -1808,7 +1809,8 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 	}
 	tz_off_s := atlas_prob_local_tz_offset_s(now_s)
 	ret_days := tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS
-	is_default_full := !sc.is_project_tab && sc.project_path == "" && c.account == "" && !c.all_accounts && (!sc.all_accounts || memory_caller_is_atlas(caller))
+	is_atlas := memory_caller_is_atlas(caller)
+	is_default_full := !sc.is_project_tab && sc.project_path == "" && c.account == "" && (is_atlas || (!c.all_accounts && !sc.all_accounts))
 	cur_acct_hash := ""
 	if is_default_full {
 		hash_sc := sc

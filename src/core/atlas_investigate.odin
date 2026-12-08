@@ -154,7 +154,7 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	if review_slot_is_busy() do return fail("Atlas review slot is busy; try again when the current run finishes"), false
 	db_path := memory_db_path(context.temp_allocator)
 	if db_path == "" do return fail("data directory is not available"), false
-	sc, serr := memory_resolve_search_scope(caller, Memory_Search{})
+	sc, serr := memory_resolve_search_scope(caller, Memory_Search{all_accounts = memory_is_local_user(caller)})
 	if serr != "" do return fail(serr), false
 
 	runs_base := fmt.tprintf("%s/atlas-investigate/runs", strings.trim_suffix(review_runs_base_dir(context.temp_allocator), "/jobs/atlas-review/runs"))

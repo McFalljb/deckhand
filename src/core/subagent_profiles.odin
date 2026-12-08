@@ -983,18 +983,117 @@ subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_S
 	return ""
 }
 
+subagent_profile_normalize_slug :: proc(raw_role: string, allocator := context.temp_allocator) -> (slug: string, is_builtin: bool, ok: bool) {
+	s := strings.to_lower(strings.trim_space(raw_role), context.temp_allocator)
+	if strings.has_prefix(s, "deckhand.") {
+		s = s[len("deckhand."):]
+	}
+	if meta, b_ok := subagent_role_meta(s); b_ok {
+		return strings.clone(meta.role, allocator), true, true
+	}
+	if subagent_slug_valid(s) {
+		return strings.clone(s, allocator), false, true
+	}
+	return "", false, false
+}
+
+SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
+
+// Returns true if proposal body text attempts to supply YAML frontmatter (leading `---` after
+// trimming BOM/whitespace, or parsed as frontmatter by `subagent_parse_md`). Used to block
+// frontmatter injection in `subagent_profile` proposals at both staging and approval.
+@(private = "package")
+subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
+	if text == "" do return false
+	s, _ := strings.remove_all(text, "\x00", context.temp_allocator)
+	for strings.has_prefix(s, "\xef\xbb\xbf") {
+		s = s[3:]
+	}
+	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
+	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
+	trimmed := strings.trim_left_space(s)
+	if strings.has_prefix(trimmed, "---") {
+		return true
+	}
+	_, _, has_fm := subagent_parse_md(s, context.temp_allocator)
+	if has_fm do return true
+	_, _, has_fm_trim := subagent_parse_md(trimmed, context.temp_allocator)
+	return has_fm_trim
+}
+
+// Splits a raw subagent profile markdown document into its verbatim YAML frontmatter prefix
+// (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
+@(private = "package")
+subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
+	stripped := subagent_strip_yaml_frontmatter(raw)
+	if len(stripped) < len(raw) {
+		return raw[:len(raw) - len(stripped)], stripped, true
+	}
+	return "", raw, false
+}
+
+// Reads current on-disk state and CAS hash for `<notes_root>/instructions/agents/<slug>.md`
+// with full symlink/nofollow/credential guards (shared by proposal staging, preview, and approval).
+@(private = "package")
+subagent_profile_read_current :: proc(raw_role: string, allocator := context.temp_allocator) -> (
+	slug: string,
+	is_builtin, exists: bool,
+	raw_text, eff_base_text, cur_hash, err: string,
+) {
+	norm_slug, builtin, ok := subagent_profile_normalize_slug(raw_role, context.temp_allocator)
+	if !ok {
+		return "", false, false, "", "", "", "role must be worker, reviewer, researcher, simplifier, or a valid custom profile slug"
+	}
+	slug = strings.clone(norm_slug, allocator)
+	is_builtin = builtin
+
+	notes_root := memory_notes_root_dir(context.temp_allocator)
+	if notes_root == "" do return slug, is_builtin, false, "", "", "", "notes root is not configured"
+	real_notes := strings.trim_right(fs_real(notes_root), "/")
+	if real_notes == "" || !os.is_dir(real_notes) do return slug, is_builtin, false, "", "", "", "cannot resolve notes root"
+
+	idir := fmt.tprintf("%s/instructions", real_notes)
+	adir := fmt.tprintf("%s/agents", idir)
+	abs_path := fmt.tprintf("%s/%s.md", adir, norm_slug)
+	if memory_is_symlink_path(idir) || memory_is_symlink_path(adir) || memory_is_symlink_path(abs_path) || path_has_symlink_ancestor(abs_path, stop_at_home = false) {
+		return slug, is_builtin, false, "", "", "", "refused symlink in subagent profile path"
+	}
+	if settings_credential_name(abs_path) do return slug, is_builtin, false, "", "", "", "credential path refused"
+
+	if os.is_dir(adir) {
+		if ok_i, _, _ := subagent_verify_dir_nofollow(idir); !ok_i do return slug, is_builtin, false, "", "", "", "instructions directory is not a safe directory"
+		if ok_a, _, _ := subagent_verify_dir_nofollow(adir); !ok_a do return slug, is_builtin, false, "", "", "", "agents directory is not a safe directory"
+		r, _, ex, rerr := subagent_read_file_bounded_nofollow(abs_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
+		if rerr != "" do return slug, is_builtin, false, "", "", "", rerr
+		exists = ex
+		if ex {
+			raw_text = strings.clone(r, allocator)
+			cur_hash = customization_sha256_hex(r, allocator)
+			eff_base_text = raw_text
+		}
+	}
+	if !exists && is_builtin {
+		if meta, mok := subagent_role_meta(norm_slug); mok {
+			eff_base_text = subagent_default_body_norm(meta, allocator)
+		}
+	}
+	return slug, is_builtin, exists, raw_text, eff_base_text, cur_hash, ""
+}
+
 subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (Result, bool) {
+	return subagent_profile_set_apply_ex(c, caller)
+}
+
+@(private = "package")
+subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, ledger_who := "user_direct", ledger_why := "") -> (Result, bool) {
 	if !memory_is_local_user(caller) {
 		return fail("only the local user can modify Deckhand subagent profiles"), false
 	}
-	slug := strings.to_lower(strings.trim_space(c.role), context.temp_allocator)
-	meta, is_builtin := subagent_role_meta(slug)
-	if !is_builtin && !subagent_slug_valid(slug) {
+	slug, is_builtin, slug_ok := subagent_profile_normalize_slug(c.role, context.temp_allocator)
+	if !slug_ok {
 		return fail("role must be worker, reviewer, researcher, simplifier, or a valid custom profile slug"), false
 	}
-	if is_builtin {
-		slug = meta.role
-	}
+	meta, _ := subagent_role_meta(slug)
 
 	new_text, has_text := c.text.?
 	has_patch := subagent_set_has_patch(c)
@@ -1046,9 +1145,15 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 	}
 
 	if c.expected_hash != "" {
-		cur_hash := prev_exists ? customization_sha256_hex(prev_raw, context.temp_allocator) : ""
-		if cur_hash != c.expected_hash {
-			return fail("subagent profile changed on disk (expected_hash mismatch)"), false
+		if c.expected_hash == SUBAGENT_PROFILE_HASH_ABSENT {
+			if prev_exists {
+				return fail("subagent profile was created on disk (expected_hash mismatch)"), false
+			}
+		} else {
+			cur_hash := prev_exists ? customization_sha256_hex(prev_raw, context.temp_allocator) : ""
+			if cur_hash != c.expected_hash {
+				return fail("subagent profile changed on disk (expected_hash mismatch)"), false
+			}
 		}
 	}
 
@@ -1138,8 +1243,11 @@ subagent_profile_set_apply :: proc(c: Subagent_Profile_Set, caller: Caller) -> (
 			}
 
 			rel_key := fmt.tprintf("agents/%s.md", slug)
-			summary := fmt.tprintf("user edited %s (%d bytes)", rel_key, len(to_write))
-			cid, cerr := rule_commit_file_and_ledger(real_adir, final_path, rel_key, to_write, prev_raw, prev_exists, "user_direct", "user edited subagent profile", summary)
+			who := ledger_who != "" ? ledger_who : "user_direct"
+			why_s := strings.trim_space(ledger_why)
+			if why_s == "" do why_s = who == "user_direct" ? "user edited subagent profile" : "approved subagent profile proposal"
+			summary := fmt.tprintf("%s updated %s (%d bytes)", who == "user_direct" ? "user" : who, rel_key, len(to_write))
+			cid, cerr := rule_commit_file_and_ledger(real_adir, final_path, rel_key, to_write, prev_raw, prev_exists, who, why_s, summary)
 			if cerr != "" do return fail(cerr), false
 			change_id = cid
 			final_exists = true

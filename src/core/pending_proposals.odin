@@ -57,7 +57,7 @@ PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES :: 64 * 1024
 
 Pending_Proposal :: struct {
 	id:                   string,
-	kind:                 string, // "memory" | "skill" | "policy"
+	kind:                 string, // "memory" | "skill" | "policy" | "customization" | "subagent_profile"
 	signature:            string,
 	scope_key:            string,
 	scope_projects:       string, // CSV (narrowest default: canonical project_root)
@@ -101,6 +101,13 @@ Pending_Proposal :: struct {
 	// kind == "customization" (safety-dial-gated agent customization request)
 	custom_cmd_type:      string,
 	custom_cmd_json:      string,
+	// kind == "subagent_profile" (Atlas-proposed update to <notes_root>/instructions/agents/<slug>.md)
+	profile_slug:         string,
+	profile_op:           string, // "append_guidance" | "replace_text" | "set_metadata"
+	profile_text:         string,
+	profile_expected_hash: string,
+	profile_model:        string,
+	profile_thinking:     string,
 	// pattern synthesis origin metadata (Atlas v2.2 Feature 3)
 	is_pattern:           bool,
 	cluster_sig:          string,
@@ -192,6 +199,12 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.check_summary = strings.clone(p.check_summary, a)
 	out.custom_cmd_type = strings.clone(p.custom_cmd_type, a)
 	out.custom_cmd_json = strings.clone(p.custom_cmd_json, a)
+	out.profile_slug = strings.clone(p.profile_slug, a)
+	out.profile_op = strings.clone(p.profile_op, a)
+	out.profile_text = strings.clone(p.profile_text, a)
+	out.profile_expected_hash = strings.clone(p.profile_expected_hash, a)
+	out.profile_model = strings.clone(p.profile_model, a)
+	out.profile_thinking = strings.clone(p.profile_thinking, a)
 	out.cluster_sig = strings.clone(p.cluster_sig, a)
 	return out
 }
@@ -323,6 +336,17 @@ proposal_skill_patch_signature :: proc(slug, op, text: string, allocator := cont
 	t := proposal_norm_text(text)
 	h := proposal_hash_hex16({"skill_patch", s, o, t}, context.temp_allocator)
 	return fmt.aprintf("skp_%s", h, allocator = allocator)
+}
+
+// Deterministic core-computed signature for a subagent_profile proposal.
+proposal_subagent_profile_signature :: proc(slug, op, text, model, thinking: string, allocator := context.temp_allocator) -> string {
+	s := strings.to_lower(strings.trim_space(slug), context.temp_allocator)
+	o := strings.to_lower(strings.trim_space(op), context.temp_allocator)
+	t := proposal_norm_text(text)
+	m := strings.to_lower(strings.trim_space(model), context.temp_allocator)
+	th := strings.to_lower(strings.trim_space(thinking), context.temp_allocator)
+	h := proposal_hash_hex16({"subagent_profile", s, o, t, m, th}, context.temp_allocator)
+	return fmt.aprintf("subp_%s", h, allocator = allocator)
 }
 
 // Deterministic canonical scope key from (scope_projects, scope_harnesses, scope_models) CSVs.
@@ -506,9 +530,15 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			check_would_fire     = int_of(o, "check_would_fire"),
 			check_enough_data    = bool_of(o, "check_enough_data"),
 			check_summary        = str_of(o, "check_summary", allocator),
-			custom_cmd_type      = str_of(o, "custom_cmd_type", allocator),
-			custom_cmd_json      = str_of(o, "custom_cmd_json", allocator),
-			is_pattern           = bool_of(o, "is_pattern"),
+			custom_cmd_type       = str_of(o, "custom_cmd_type", allocator),
+			custom_cmd_json       = str_of(o, "custom_cmd_json", allocator),
+			profile_slug          = str_of(o, "profile_slug", allocator),
+			profile_op            = str_of(o, "profile_op", allocator),
+			profile_text          = str_of(o, "profile_text", allocator),
+			profile_expected_hash = str_of(o, "profile_expected_hash", allocator),
+			profile_model         = str_of(o, "profile_model", allocator),
+			profile_thinking      = str_of(o, "profile_thinking", allocator),
+			is_pattern            = bool_of(o, "is_pattern"),
 			cluster_sig          = str_of(o, "cluster_sig", allocator),
 			created_ts           = cts,
 		})
@@ -575,6 +605,18 @@ pending_proposal_serialize_one :: proc(b: ^strings.Builder, p: Pending_Proposal)
 	if p.custom_cmd_type != "" {
 		strings.write_string(b, `,"custom_cmd_type":`); json_quote(b, p.custom_cmd_type)
 		strings.write_string(b, `,"custom_cmd_json":`); json_quote(b, p.custom_cmd_json)
+	}
+	if p.kind == "subagent_profile" || p.profile_slug != "" {
+		strings.write_string(b, `,"profile_slug":`); json_quote(b, p.profile_slug)
+		strings.write_string(b, `,"profile_op":`); json_quote(b, p.profile_op)
+		strings.write_string(b, `,"profile_text":`); json_quote(b, p.profile_text)
+		strings.write_string(b, `,"profile_expected_hash":`); json_quote(b, p.profile_expected_hash)
+		if p.profile_model != "" {
+			strings.write_string(b, `,"profile_model":`); json_quote(b, p.profile_model)
+		}
+		if p.profile_thinking != "" {
+			strings.write_string(b, `,"profile_thinking":`); json_quote(b, p.profile_thinking)
+		}
 	}
 	fmt.sbprintf(b, `,"is_pattern":%v`, p.is_pattern)
 	strings.write_string(b, `,"cluster_sig":`); json_quote(b, p.cluster_sig)
@@ -669,7 +711,7 @@ pending_proposals_stage_one_locked :: proc(
 	p: Pending_Proposal,
 	allocator := context.temp_allocator,
 ) -> (staged_id: string, already_pending: bool, dirty: bool, err: string) {
-	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" && p.kind != "subagent_profile" {
 		return "", false, false, "invalid proposal kind"
 	}
 	if p.signature == "" {
@@ -748,6 +790,17 @@ pending_proposals_stage_one_locked :: proc(
 		if np.mem_target == "" do np.mem_target = "recall"
 		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
 	}
+	if np.kind == "subagent_profile" {
+		if subagent_proposal_text_has_frontmatter(np.profile_text) {
+			return "", false, false, "subagent_profile proposal text must not contain YAML frontmatter"
+		}
+		if np.profile_expected_hash == "" {
+			_, _, ex, _, _, cur_h, rerr := subagent_profile_read_current(np.profile_slug, context.temp_allocator)
+			if rerr == "" {
+				np.profile_expected_hash = ex ? cur_h : SUBAGENT_PROFILE_HASH_ABSENT
+			}
+		}
+	}
 	append(entries, np)
 	return strings.clone(np.id, allocator), false, true, ""
 }
@@ -755,7 +808,7 @@ pending_proposals_stage_one_locked :: proc(
 // Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
 // Updates the in-memory cached count and syncs state.atlas_pending.
 pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
-	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" {
+	if p.kind != "memory" && p.kind != "skill" && p.kind != "policy" && p.kind != "customization" && p.kind != "subagent_profile" {
 		return "", false, "invalid proposal kind"
 	}
 	if p.signature == "" {
@@ -1318,6 +1371,49 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			fmt.sbprintf(&pb, "+ %s", lbl)
 		}
 		out.preview = strings.to_string(pb)
+
+	case "subagent_profile":
+		slug, is_builtin, exists, _, _, cur_hash, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
+		disp_slug := slug != "" ? slug : strings.trim_space(p.profile_slug)
+		if disp_slug == "" do disp_slug = "worker"
+		out.target_file = fmt.tprintf("instructions/agents/%s.md", disp_slug)
+		op := strings.trim_space(p.profile_op)
+		if op == "" do op = "append_guidance"
+		op_phrase := op == "replace_text" ? "replaces" : (op == "set_metadata" ? "updates metadata on" : "appends guidance to")
+		out.delivery = fmt.tprintf("If you turn this on: %s the %s subagent profile (instructions/agents/%s.md).", op_phrase, disp_slug, disp_slug)
+		if rerr != "" {
+			out.stale = true
+			if out.conflict_note == "" do out.conflict_note = rerr
+		} else if !is_builtin && !exists {
+			out.stale = true
+			if out.conflict_note == "" do out.conflict_note = fmt.tprintf("Custom subagent profile %q no longer exists on disk.", disp_slug)
+		} else if p.profile_expected_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
+			out.stale = true
+			out.conflict_note = fmt.tprintf("Subagent profile %q was created on disk since this proposal was staged.", disp_slug)
+		} else if p.profile_expected_hash != "" && p.profile_expected_hash != SUBAGENT_PROFILE_HASH_ABSENT && cur_hash != p.profile_expected_hash {
+			out.stale = true
+			out.conflict_note = fmt.tprintf("Subagent profile %q changed on disk since this proposal was created.", disp_slug)
+		}
+		pb := strings.builder_make(context.temp_allocator)
+		if p.profile_model != "" {
+			fmt.sbprintf(&pb, "+ model: %s", p.profile_model)
+		}
+		if p.profile_thinking != "" {
+			if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+			fmt.sbprintf(&pb, "+ thinking: %s", p.profile_thinking)
+		}
+		if txt := strings.trim_space(p.profile_text); txt != "" {
+			rem := txt
+			added := 0
+			for raw_line in strings.split_lines_iterator(&rem) {
+				if added >= 8 do break
+				if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+				strings.write_string(&pb, "+ ")
+				strings.write_string(&pb, raw_line)
+				added += 1
+			}
+		}
+		out.preview = strings.to_string(pb)
 	}
 	return
 }
@@ -1443,6 +1539,20 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		} else if p.kind == "customization" {
 			strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)
+		} else if p.kind == "subagent_profile" {
+			strings.write_string(&b, `,"profile_slug":`); json_quote(&b, p.profile_slug)
+			strings.write_string(&b, `,"profile_op":`); json_quote(&b, p.profile_op != "" ? p.profile_op : "append_guidance")
+			if !c.brief {
+				strings.write_string(&b, `,"profile_text":`); json_quote(&b, p.profile_text)
+			}
+			strings.write_string(&b, `,"profile_expected_hash":`); json_quote(&b, p.profile_expected_hash)
+			if p.profile_model != "" {
+				strings.write_string(&b, `,"profile_model":`); json_quote(&b, p.profile_model)
+			}
+			if p.profile_thinking != "" {
+				strings.write_string(&b, `,"profile_thinking":`); json_quote(&b, p.profile_thinking)
+			}
+			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
@@ -1679,6 +1789,77 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		case:
 			return fail("unsupported customization command in proposal"), false
 		}
+	} else if p.kind == "subagent_profile" {
+		slug, is_builtin, exists, raw_text, eff_base, _, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
+		if rerr != "" do return fail(rerr), false
+		if !is_builtin && !exists {
+			return fail("role must be worker, reviewer, researcher, simplifier, or an existing custom profile"), false
+		}
+		op := strings.to_lower(strings.trim_space(p.profile_op), context.temp_allocator)
+		if op == "" do op = "append_guidance"
+
+		// Security: reject YAML frontmatter injection in profile_text for EVERY op.
+		if subagent_proposal_text_has_frontmatter(p.profile_text) {
+			return fail("subagent_profile proposal text must not contain YAML frontmatter"), false
+		}
+
+		pin_hash := strings.trim_space(c.base_hash)
+		if pin_hash == "" do pin_hash = strings.trim_space(p.profile_expected_hash)
+		if pin_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
+			return fail("subagent profile was created on disk since this proposal was staged (expected_hash mismatch)"), false
+		}
+
+		cmd := Subagent_Profile_Set{
+			role          = slug,
+			expected_hash = pin_hash,
+		}
+		if m := strings.trim_space(p.profile_model); m != "" {
+			cmd.model = m
+		}
+		if th := strings.trim_space(p.profile_thinking); th != "" {
+			cmd.thinking = th
+		}
+
+		fm_prefix, existing_body, has_existing_fm := subagent_split_raw_frontmatter(exists ? raw_text : "")
+		ptxt := strings.trim_space(p.profile_text)
+		switch op {
+		case "append_guidance":
+			if ptxt != "" {
+				if has_existing_fm {
+					// Preserve existing frontmatter verbatim and append only to body.
+					body_trimmed := strings.trim_right_space(existing_body)
+					fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
+					if body_trimmed != "" {
+						cmd.text = fmt.tprintf("%s%s\n\n%s\n", fm_hdr, body_trimmed, ptxt)
+					} else {
+						cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
+					}
+				} else {
+					base_trimmed := strings.trim_right_space(eff_base)
+					if base_trimmed != "" {
+						cmd.text = fmt.tprintf("%s\n\n%s\n", base_trimmed, ptxt)
+					} else {
+						cmd.text = fmt.tprintf("%s\n", ptxt)
+					}
+				}
+			}
+		case "replace_text":
+			if ptxt == "" do return fail("subagent_profile replace_text proposal is missing profile_text"), false
+			if has_existing_fm {
+				// Preserve existing frontmatter verbatim and replace only body.
+				fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
+				cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
+			} else {
+				cmd.text = fmt.tprintf("%s\n", ptxt)
+			}
+		case "set_metadata":
+			if cmd.model == nil && cmd.thinking == nil {
+				return fail("subagent_profile set_metadata proposal has no metadata changes"), false
+			}
+		case:
+			return fail("unsupported subagent_profile op"), false
+		}
+		apply_res, _ = subagent_profile_set_apply_ex(cmd, caller, ledger_who = "atlas", ledger_why = p.why)
 	} else {
 		return fail("unsupported proposal kind"), false
 	}

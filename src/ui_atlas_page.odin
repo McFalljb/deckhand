@@ -262,7 +262,7 @@ Atlas_Ledger_Change :: struct {
 
 Atlas_Proposal_Row :: struct {
 	id:                   string,
-	kind:                 string, // "memory" | "skill" | "policy"
+	kind:                 string, // "memory" | "skill" | "policy" | "customization" | "subagent_profile"
 	signature:            string,
 	scope_key:            string,
 	scope_projects:       string,
@@ -310,6 +310,11 @@ Atlas_Proposal_Row :: struct {
 	check_enough_data:    bool,
 	check_summary:        string,
 	custom_cmd_type:      string,
+	profile_slug:         string,
+	profile_op:           string,
+	profile_text:         string,
+	profile_model:        string,
+	profile_thinking:     string,
 	is_pattern:           bool,
 	cluster_sig:          string,
 	created_ts:           i64,
@@ -2834,6 +2839,11 @@ atlas_proposals_apply :: proc(r: core.Result) {
 			check_enough_data    = atlas_json_bool(o, "check_enough_data"),
 			check_summary        = atlas_json_str(o, "check_summary", a),
 			custom_cmd_type      = atlas_json_str(o, "custom_cmd_type", a),
+			profile_slug         = atlas_json_str(o, "profile_slug", a),
+			profile_op           = atlas_json_str(o, "profile_op", a),
+			profile_text         = atlas_json_str(o, "profile_text", a),
+			profile_model        = atlas_json_str(o, "profile_model", a),
+			profile_thinking     = atlas_json_str(o, "profile_thinking", a),
 			is_pattern           = atlas_json_bool(o, "is_pattern"),
 			cluster_sig          = atlas_json_str(o, "cluster_sig", a),
 			created_ts           = atlas_json_i64(o, "created_ts"),
@@ -6672,6 +6682,10 @@ atlas_prop_effective_file :: proc(p: Atlas_Proposal_Row) -> string {
 	if p.kind == "policy" && p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
 		return p.policy_shadow_mode ? "guardrail (shadow)" : "guardrail"
 	}
+	if p.kind == "subagent_profile" {
+		slug := p.profile_slug != "" ? p.profile_slug : "worker"
+		return fmt.tprintf("instructions/agents/%s.md", slug)
+	}
 	return "pi policy"
 }
 
@@ -6755,6 +6769,10 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 		rare_pill = "CUSTOMIZATION"
 		rare_col = th.accent
 		if title == "" do title = p.custom_cmd_type != "" ? p.custom_cmd_type : "Customization change"
+	case "subagent_profile":
+		rare_pill = "Subagent profile"
+		rare_col = th.accent
+		if title == "" do title = p.profile_slug != "" ? fmt.tprintf("Update %s profile", p.profile_slug) : "Subagent profile update"
 	}
 	if title == "" do title = p.id
 
@@ -6862,6 +6880,8 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				file_hdr = "Safety check added for pi:"
 			case "customization":
 				file_hdr = eff_file != "" ? fmt.tprintf("Customization change (%s):", eff_file) : "Customization change:"
+			case "subagent_profile":
+				file_hdr = eff_file != "" ? fmt.tprintf("Subagent profile update (%s):", eff_file) : "Subagent profile update:"
 			}
 			if file_hdr != "" {
 				clay.TextDynamic(clip(file_hdr, inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
@@ -6947,8 +6967,8 @@ atlas_proposal_card :: proc(p: Atlas_Proposal_Row, i: int, w: f32, selected: boo
 				}
 			}
 
-			// Where: Only <project> vs All projects (plus optional Agent narrow toggle) — not shown for in-place skill edits.
-			if !is_skill_patch {
+			// Where: Only <project> vs All projects (plus optional Agent narrow toggle) — not shown for in-place skill edits or subagent profiles.
+			if !is_skill_patch && p.kind != "subagent_profile" && p.kind != "customization" {
 				if p.scope_projects != "" {
 					proj_lbl := atlas_prop_short_projects(p.scope_projects)
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {

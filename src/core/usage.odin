@@ -706,6 +706,30 @@ usage_publish :: proc() {
 		})
 	}
 	state.usage = views[:]
+	sub_src := usage_pi_subagent_summary()
+	sub_roles := make([]Usage_Subagent_Role, len(sub_src.roles), a)
+	for sr, si in sub_src.roles {
+		sub_roles[si] = Usage_Subagent_Role{
+			role            = strings.clone(sr.role, a),
+			runs            = sr.runs,
+			today_runs      = sr.today_runs,
+			week_runs       = sr.week_runs,
+			today           = sr.today,
+			week            = sr.week,
+			month           = sr.month,
+			avg_duration_ms = sr.avg_duration_ms,
+		}
+	}
+	state.usage_subagents = Usage_Subagent_Summary{
+		parent_today   = sub_src.parent_today,
+		parent_week    = sub_src.parent_week,
+		parent_month   = sub_src.parent_month,
+		subagent_today = sub_src.subagent_today,
+		subagent_week  = sub_src.subagent_week,
+		subagent_month = sub_src.subagent_month,
+		subagent_runs  = sub_src.subagent_runs,
+		roles          = sub_roles,
+	}
 	usage.published = usage.gen
 	window_state_changed()
 }
@@ -1181,7 +1205,7 @@ when TEST_HOOKS {
 
 // get_state's "usage" (json_write.odin): each entry as State.usage has it, without its account
 // hash; and each row's words as a window draws them (rows), so scripts check what is shown.
-usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account) {
+usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account, sub: Usage_Subagent_Summary = {}) {
 	now := usage_now()
 	strings.write_string(b, `,"usage":[`)
 	for e, i in entries {
@@ -1251,4 +1275,28 @@ usage_snapshot_json :: proc(b: ^strings.Builder, entries: []Usage_Account) {
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, ']')
+	if sub.subagent_month.turns > 0 || len(sub.roles) > 0 {
+		write_sub_period :: proc(b: ^strings.Builder, name: string, p: Usage_Period) {
+			fmt.sbprintf(b, `,"%s":{{"turns":%d,"input":%d,"output":%d,"cache_read":%d,"cache_write":%d,"total_tokens":%d,"cost":%.4f}}`, name, p.turns, p.input, p.output, p.cache_read, p.cache_write, usage_period_tokens(p), p.cost)
+		}
+		fmt.sbprintf(b, `,"subagent_summary":{{"subagent_runs":%d`, sub.subagent_runs)
+		write_sub_period(b, "parent_today", sub.parent_today)
+		write_sub_period(b, "parent_week", sub.parent_week)
+		write_sub_period(b, "parent_month", sub.parent_month)
+		write_sub_period(b, "subagent_today", sub.subagent_today)
+		write_sub_period(b, "subagent_week", sub.subagent_week)
+		write_sub_period(b, "subagent_month", sub.subagent_month)
+		strings.write_string(b, `,"roles":[`)
+		for sr, ri in sub.roles {
+			if ri > 0 do strings.write_byte(b, ',')
+			strings.write_string(b, `{"role":`)
+			json_quote(b, sr.role)
+			fmt.sbprintf(b, `,"runs":%d,"today_runs":%d,"week_runs":%d,"avg_duration_ms":%d`, sr.runs, sr.today_runs, sr.week_runs, sr.avg_duration_ms)
+			write_sub_period(b, "today", sr.today)
+			write_sub_period(b, "week", sr.week)
+			write_sub_period(b, "month", sr.month)
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, "]}")
+	}
 }

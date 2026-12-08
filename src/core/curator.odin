@@ -1946,7 +1946,7 @@ curator_build_report :: proc(
 		rep.native_import.total_items, rep.native_import.new_items, rep.native_import.already_covered, rep.native_import.skipped_unsafe)
 
 	strings.write_string(&mb, "\n## Model & Harness Routing Insights\n")
-	if len(rep.routing.recommendations) == 0 {
+	if len(rep.routing.recommendations) == 0 && len(rep.routing.role_recommendations) == 0 {
 		fmt.sbprintf(&mb, "- None (window=%dd, min_sessions=%d, qualifying_cells=%d).\n",
 			rep.routing.window_days, rep.routing.min_sessions, rep.routing.qualifying_cells)
 	} else {
@@ -1954,6 +1954,9 @@ curator_build_report :: proc(
 			rep.routing.window_days, rep.routing.min_sessions, rep.routing.qualifying_cells)
 		for rec in rep.routing.recommendations {
 			fmt.sbprintf(&mb, "- %s\n", rec.summary)
+		}
+		for rrec in rep.routing.role_recommendations {
+			fmt.sbprintf(&mb, "- %s\n", rrec.summary)
 		}
 	}
 
@@ -2110,6 +2113,32 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 		fmt.sbprintf(&b, `,"worst_sessions":%d,"worst_bad_rate":%.4f,"spread":%.4f,"z_score":%.4f`, rec.worst_sessions, rec.worst_bad_rate, rec.bad_rate_spread, rec.z_score)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, rec.summary)
 		strings.write_byte(&b, '}')
+	}
+	if len(rep.routing.role_cells) > 0 {
+		strings.write_string(&b, `],"role_cells":[`)
+		for rc, ri in rep.routing.role_cells {
+			if ri > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"agent_role":`); json_quote(&b, rc.agent_role)
+			strings.write_string(&b, `,"provider":`); json_quote(&b, rc.provider)
+			strings.write_string(&b, `,"model":`); json_quote(&b, rc.model)
+			fmt.sbprintf(&b, `,"runs":%d,"success_rate":%.4f,"error_rate":%.4f,"avg_tokens":%.1f,"avg_cost_usd":%.4f,"avg_duration_ms":%.1f}}`,
+				rc.runs, rc.success_rate, rc.error_rate, rc.avg_tokens, rc.avg_cost_usd, rc.avg_duration_ms)
+		}
+	}
+	if len(rep.routing.role_recommendations) > 0 {
+		strings.write_string(&b, `],"role_recommendations":[`)
+		for rrec, ri in rep.routing.role_recommendations {
+			if ri > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"agent_role":`); json_quote(&b, rrec.agent_role)
+			strings.write_string(&b, `,"best_provider":`); json_quote(&b, rrec.best_provider)
+			strings.write_string(&b, `,"best_model":`); json_quote(&b, rrec.best_model)
+			fmt.sbprintf(&b, `,"best_runs":%d,"best_error_rate":%.4f,"best_avg_cost":%.4f`, rrec.best_runs, rrec.best_error_rate, rrec.best_avg_cost)
+			strings.write_string(&b, `,"worst_provider":`); json_quote(&b, rrec.worst_provider)
+			strings.write_string(&b, `,"worst_model":`); json_quote(&b, rrec.worst_model)
+			fmt.sbprintf(&b, `,"worst_runs":%d,"worst_error_rate":%.4f,"worst_avg_cost":%.4f,"spread":%.4f,"z_score":%.4f`, rrec.worst_runs, rrec.worst_error_rate, rrec.worst_avg_cost, rrec.error_rate_spread, rrec.z_score)
+			strings.write_string(&b, `,"summary":`); json_quote(&b, rrec.summary)
+			strings.write_byte(&b, '}')
+		}
 	}
 	strings.write_string(&b, `]},"promote_to_l0":[`)
 	for cand, i in rep.promote_to_l0 {

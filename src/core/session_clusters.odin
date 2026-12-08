@@ -44,6 +44,7 @@ Session_Cluster_Sample :: struct {
 	title:      string,
 	date_ts:    i64,
 	session_id: string, // opaque hash of source_path; never raw filesystem path
+	agent_role: string, // subagent role when sample is a subagent run; "" for parent sessions
 }
 
 Session_Cluster :: struct {
@@ -52,6 +53,7 @@ Session_Cluster :: struct {
 	harness:         string,
 	project_root:    string,
 	model:           string,
+	agent_role:      string, // "" for parent sessions, normalized role (e.g. "deckhand.worker") for subagents
 	support_count:   int,
 	max_value:       int,
 	sample_sessions: [dynamic]Session_Cluster_Sample,
@@ -78,8 +80,8 @@ session_cluster_opaque_id :: proc(source_path: string, allocator := context.temp
 	return memory_session_id(source_path, allocator)
 }
 
-// Deterministic cluster signature for (cause, harness, project_root, model).
-session_cluster_signature :: proc(cause, harness, project_root, model: string, allocator := context.temp_allocator) -> string {
+// Deterministic cluster signature for (cause, harness, project_root, model[, agent_role]).
+session_cluster_signature :: proc(cause, harness, project_root, model: string, allocator := context.temp_allocator, agent_role := "") -> string {
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
 	sep := [1]u8{0}
@@ -90,6 +92,10 @@ session_cluster_signature :: proc(cause, harness, project_root, model: string, a
 	sha2.update(&ctx, transmute([]u8)project_root)
 	sha2.update(&ctx, sep[:])
 	sha2.update(&ctx, transmute([]u8)model)
+	if agent_role != "" {
+		sha2.update(&ctx, sep[:])
+		sha2.update(&ctx, transmute([]u8)agent_role)
+	}
 	digest: [32]u8
 	sha2.final(&ctx, digest[:])
 	hex := "0123456789abcdef"
@@ -161,10 +167,12 @@ session_clusters_query :: proc(
 
 	for spec in SESSION_CLUSTER_CAUSES {
 		sql_str := fmt.tprintf(
-			"SELECT harness, project_root, model, COUNT(*) AS cnt, MAX(%s) AS max_v " +
+			"SELECT harness, project_root, model, " +
+			"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END AS eff_role, " +
+			"COUNT(*) AS cnt, MAX(%s) AS max_v " +
 			"FROM session_stats " +
-			"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= ?2%s " +
-			"GROUP BY harness, project_root, model " +
+			"WHERE date_ts >= ?1 AND %s >= ?2%s " +
+			"GROUP BY harness, project_root, model, eff_role " +
 			"HAVING cnt >= ?3 " +
 			"ORDER BY cnt DESC, max_v DESC " +
 			"LIMIT %d",
@@ -182,15 +190,17 @@ session_clusters_query :: proc(
 			harness := strings.clone(sq.column_text(st, 0), allocator)
 			proj_root := strings.clone(sq.column_text(st, 1), allocator)
 			model := strings.clone(sq.column_text(st, 2), allocator)
-			cnt := int(sq.column_int64(st, 3))
-			max_v := int(sq.column_int64(st, 4))
+			agent_role := strings.clone(sq.column_text(st, 3), allocator)
+			cnt := int(sq.column_int64(st, 4))
+			max_v := int(sq.column_int64(st, 5))
 
 			cl := Session_Cluster{
-				signature       = session_cluster_signature(spec.cause, harness, proj_root, model, allocator),
+				signature       = session_cluster_signature(spec.cause, harness, proj_root, model, allocator, agent_role),
 				cause           = spec.cause,
 				harness         = harness,
 				project_root    = proj_root,
 				model           = model,
+				agent_role      = agent_role,
 				support_count   = cnt,
 				max_value       = max_v,
 				sample_sessions = make([dynamic]Session_Cluster_Sample, 0, SESSION_CLUSTERS_SAMPLE_LIMIT, allocator),
@@ -207,7 +217,8 @@ session_clusters_query :: proc(
 		if a.cause != b.cause do return a.cause < b.cause
 		if a.harness != b.harness do return a.harness < b.harness
 		if a.project_root != b.project_root do return a.project_root < b.project_root
-		return a.model < b.model
+		if a.model != b.model do return a.model < b.model
+		return a.agent_role < b.agent_role
 	})
 	if len(clusters) > SESSION_CLUSTERS_MAX_RESULTS {
 		resize(&clusters, SESSION_CLUSTERS_MAX_RESULTS)
@@ -220,7 +231,7 @@ session_clusters_query :: proc(
 		cluster_idx := make(map[string]int, len(clusters), context.temp_allocator)
 		needed_causes: [4]bool
 		for cl, i in clusters {
-			key := fmt.tprintf("%s\x00%s\x00%s\x00%s", cl.cause, cl.harness, cl.project_root, cl.model)
+			key := fmt.tprintf("%s\x00%s\x00%s\x00%s\x00%s", cl.cause, cl.harness, cl.project_root, cl.model, cl.agent_role)
 			cluster_idx[key] = i
 			for spec, si in SESSION_CLUSTER_CAUSES {
 				if spec.cause == cl.cause {
@@ -239,18 +250,22 @@ session_clusters_query :: proc(
 			if branch_n > 0 do strings.write_string(&sb, " UNION ALL ")
 			fmt.sbprintf(
 				&sb,
-				"SELECT '%s' AS cause, harness, project_root, model, title, date_ts, source_path, "+
-				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model ORDER BY date_ts DESC) AS rn "+
+				"SELECT '%s' AS cause, harness, project_root, model, "+
+				"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END AS agent_role, "+
+				"title, date_ts, source_path, "+
+				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model, "+
+				"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END "+
+				"ORDER BY date_ts DESC) AS rn "+
 				"FROM session_stats "+
-				"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= %d%s",
+				"WHERE date_ts >= ?1 AND %s >= %d%s",
 				spec.cause, spec.column, spec.threshold, sample_scope_clause,
 			)
 			branch_n += 1
 		}
 		fmt.sbprintf(
 			&sb,
-			") SELECT cause, harness, project_root, model, title, date_ts, source_path "+
-			"FROM ranked WHERE rn <= %d ORDER BY cause, harness, project_root, model, rn ASC",
+			") SELECT cause, harness, project_root, model, agent_role, title, date_ts, source_path "+
+			"FROM ranked WHERE rn <= %d ORDER BY cause, harness, project_root, model, agent_role, rn ASC",
 			SESSION_CLUSTERS_SAMPLE_LIMIT,
 		)
 
@@ -261,19 +276,22 @@ session_clusters_query :: proc(
 				sq.bind_int64(sst, 1, cutoff)
 				session_clusters_bind_scope(sst, sc, project_filter, 2)
 				for sq.step(sst) == sq.ROW {
+					ar := sq.column_text(sst, 4)
 					key := fmt.tprintf(
-						"%s\x00%s\x00%s\x00%s",
+						"%s\x00%s\x00%s\x00%s\x00%s",
 						sq.column_text(sst, 0),
 						sq.column_text(sst, 1),
 						sq.column_text(sst, 2),
 						sq.column_text(sst, 3),
+						ar,
 					)
 					if idx, ok := cluster_idx[key]; ok {
 						if len(clusters[idx].sample_sessions) < SESSION_CLUSTERS_SAMPLE_LIMIT {
 							append(&clusters[idx].sample_sessions, Session_Cluster_Sample{
-								title      = strings.clone(sq.column_text(sst, 4), allocator),
-								date_ts    = sq.column_int64(sst, 5),
-								session_id = memory_session_id(sq.column_text(sst, 6), allocator),
+								title      = strings.clone(sq.column_text(sst, 5), allocator),
+								date_ts    = sq.column_int64(sst, 6),
+								session_id = memory_session_id(sq.column_text(sst, 7), allocator),
+								agent_role = strings.clone(ar, allocator),
 							})
 						}
 					}
@@ -316,12 +334,18 @@ session_clusters_apply :: proc(c: Session_Clusters, caller: Caller) -> (Result, 
 		strings.write_string(&b, `,"harness":`); json_quote(&b, cl.harness)
 		strings.write_string(&b, `,"project_root":`); json_quote(&b, cl.project_root)
 		strings.write_string(&b, `,"model":`); json_quote(&b, cl.model)
+		if cl.agent_role != "" {
+			strings.write_string(&b, `,"agent_role":`); json_quote(&b, cl.agent_role)
+		}
 		fmt.sbprintf(&b, `,"support_count":%d,"max_value":%d,"sample_sessions":[`, cl.support_count, cl.max_value)
 		for ss, j in cl.sample_sessions {
 			if j > 0 do strings.write_byte(&b, ',')
 			strings.write_string(&b, `{"title":`); json_quote(&b, ss.title)
 			fmt.sbprintf(&b, `,"date_ts":%d,"session_id":`, ss.date_ts)
 			json_quote(&b, ss.session_id)
+			if ss.agent_role != "" {
+				strings.write_string(&b, `,"agent_role":`); json_quote(&b, ss.agent_role)
+			}
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, `]}`)

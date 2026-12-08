@@ -78,7 +78,7 @@ export function requestAtlasTab(next: AtlasTab): void {
 
 interface ProposalItem {
   id: string;
-  kind: "memory" | "skill" | "policy" | string;
+  kind: "memory" | "skill" | "policy" | "customization" | "subagent_profile" | string;
   scope_projects?: string;
   scope_harnesses?: string;
   scope_models?: string;
@@ -113,6 +113,11 @@ interface ProposalItem {
   policy_kind?: string;
   policy_threshold?: number;
   check_summary?: string;
+  profile_slug?: string;
+  profile_op?: string;
+  profile_text?: string;
+  profile_model?: string;
+  profile_thinking?: string;
   is_pattern?: boolean;
   cluster_sig?: string;
   created_ts?: number;
@@ -292,6 +297,7 @@ function proposalRareBadge(p: ProposalItem): string {
   if (p.kind === "policy") return "pi policy";
   if (p.kind === "skill") return p.skill_op ? "Skill edit" : "Skill";
   if (p.kind === "customization") return "CUSTOMIZATION";
+  if (p.kind === "subagent_profile") return "Subagent profile";
   return "";
 }
 
@@ -303,6 +309,7 @@ function proposalTitle(p: ProposalItem): string {
   if (p.kind === "policy") return p.summary || policyTitle(p.policy_kind);
   if (p.kind === "skill") return p.summary || p.skill_name || p.id;
   if (p.kind === "customization") return p.summary || p.target_file || "Customization change";
+  if (p.kind === "subagent_profile") return p.summary || (p.profile_slug ? `Update ${p.profile_slug} profile` : "Subagent profile update");
   return p.summary || p.mem_text || p.id;
 }
 
@@ -311,6 +318,7 @@ function proposalDeliveryFallback(p: ProposalItem): string {
   if (p.kind === "policy") return policyWhatChanges(p.policy_kind, p.policy_threshold || 3);
   if (p.kind === "skill") return p.skill_description || p.summary || "";
   if (p.kind === "customization") return "Applies this agent-requested customization change on your Mac.";
+  if (p.kind === "subagent_profile") return `Updates ${p.target_file || "subagent profile"} on your Mac.`;
   return p.mem_text || p.summary || "";
 }
 

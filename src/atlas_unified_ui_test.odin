@@ -112,7 +112,7 @@ atlas_unified_top_tab_bar_and_switching :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.last_non_home_session, proj_sess)
 
 	// Layout at 1600x820: all 7 pinned tabs drawn, no tabclose on any pinned tab, no divider yet.
-	atlas_page.overview.loaded = true
+	atlas_page.res[.Overview].loaded = true
 	state.atlas_pending = 3
 	atlas_page.last_atlas_pending = 3
 	cmds := ui_layout(1600, AUDIT_H)
@@ -350,8 +350,8 @@ atlas_unified_file_open_and_save_refresh :: proc(t: ^testing.T) {
 	// Clicking Quick_File opens MEMORY.md as a real Editor_Tab inside Atlas without leaving Atlas.
 	atlas_page_open(.Memory)
 	core.inbox_drain()
-	atlas_page.overview.loaded = true
-	atlas_page.overview.memory_md = mem_path
+	atlas_page.res[.Overview].loaded = true
+	atlas_page.overview.paths.memory_md = mem_path
 	atlas_page_click({what = .Quick_File, idx = 1})
 	core.inbox_drain()
 	testing.expect(t, atlas_session_active(), "Atlas stays active after Quick_File")
@@ -362,13 +362,13 @@ atlas_unified_file_open_and_save_refresh :: proc(t: ^testing.T) {
 	// Edit and save via core.Save_File -> writes to disk AND triggers atlas_after_file_tab_change()!
 	ed_insert(ed, "- saved note\n", .Typing)
 	testing.expect(t, editor_dirty(ed), "editor is dirty before save")
-	atlas_page.overview.loaded = false
-	atlas_page.instructions.loaded = false
+	atlas_page.res[.Overview].loaded = false
+	atlas_page.res[.Instructions].loaded = false
 
 	sr := core.run_command(core.Save_File{tab_id = ed.tab_id}, {kind = .UI})
 	testing.expect(t, sr.ok, sr.error)
 	testing.expect(t, !editor_dirty(ed), "editor is clean after Save_File")
-	testing.expect(t, atlas_page.overview.loaded && atlas_page.instructions.loaded,
+	testing.expect(t, atlas_page.res[.Overview].loaded && atlas_page.res[.Instructions].loaded,
 		"Save_File on an Atlas Editor_Tab triggers atlas_after_file_tab_change()")
 }
 
@@ -668,19 +668,20 @@ atlas_unified_save_unrelated_file_preserves_pickers :: proc(t: ^testing.T) {
 	if !testing.expect(t, ed1 != nil, "scratch editor opened") do return
 
 	atlas_page.skill_picker.mode = .Deckhand_Skill
-	atlas_page.adopt_confirm.active = true
-	atlas_page.overview.loaded = false
+	atlas_adopt_confirm_set("test-adopt", "/tmp/src", "/tmp/dst", false, false)
+	atlas_page.res[.Overview].loaded = false
 	defer {
 		atlas_skill_picker_clear()
-		atlas_adopt_confirm_clear()
+		atlas_drawer_clear()
 	}
 
 	ed_insert(ed1, "edit\n", .Typing)
 	sr1 := core.run_command(core.Save_File{tab_id = ed1.tab_id}, {kind = .UI})
 	testing.expect(t, sr1.ok, sr1.error)
 	testing.expect(t, atlas_page.skill_picker.mode == .Deckhand_Skill, "saving unrelated note must not clear skill_picker")
-	testing.expect(t, atlas_page.adopt_confirm.active, "saving unrelated note must not clear adopt_confirm")
-	testing.expect(t, !atlas_page.overview.loaded, "saving unrelated note must not trigger atlas_after_file_tab_change")
+	_, adopt_still_open := atlas_page.drawer.(Atlas_Drawer_Adopt_Restore)
+	testing.expect(t, adopt_still_open, "saving unrelated note must not clear adopt_confirm")
+	testing.expect(t, !atlas_page.res[.Overview].loaded, "saving unrelated note must not trigger atlas_after_file_tab_change")
 
 	// 2. Managed Atlas file memory/USER.md DOES trigger reload
 	mem_dir := fmt.tprintf("%s/atlas/memory", dir)
@@ -697,7 +698,7 @@ atlas_unified_save_unrelated_file_preserves_pickers :: proc(t: ^testing.T) {
 	sr2 := core.run_command(core.Save_File{tab_id = ed2.tab_id}, {kind = .UI})
 	testing.expect(t, sr2.ok, sr2.error)
 	testing.expect(t, atlas_page.skill_picker.mode == .None, "saving memory/USER.md clears skill_picker")
-	testing.expect(t, atlas_page.overview.loaded, "saving memory/USER.md triggers atlas_after_file_tab_change")
+	testing.expect(t, atlas_page.res[.Overview].loaded, "saving memory/USER.md triggers atlas_after_file_tab_change")
 }
 
 @(test)

@@ -510,9 +510,7 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	defer {
 		if picker_open() do picker_close()
 		picker_destroy()
-		atlas_skill_picker_clear()
-		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
-		if atlas_page.subprof_arena_init do virtual.arena_destroy(&atlas_page.subprof_arena)
+		atlas_page_cleanup()
 		atlas_page = saved_atlas
 		state.projects = saved_projs
 	}
@@ -531,12 +529,10 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	state.projects = projs
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
-	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
-	atlas_page.skills_arena_init = true
-	sa := virtual.arena_allocator(&atlas_page.skills_arena)
-	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 25, sa)
+	sa := atlas_res_reset_arena(.Skills)
+	atlas_page.skills = make([dynamic]core.Atlas_Wire_Deckhand_Skill, 0, 25, sa)
 	for i in 0 ..< 25 {
-		append(&atlas_page.skills, Atlas_Skill_Row{
+		append(&atlas_page.skills, core.Atlas_Wire_Deckhand_Skill{
 			name        = strings.clone(fmt.tprintf("skill-%02d", i), sa),
 			description = strings.clone(fmt.tprintf("Skill number %d", i), sa),
 			status      = strings.clone("active", sa),
@@ -551,18 +547,17 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	picker_close(cancelled = true)
 
 	// 2. Subagent Skills picker: 25 skills (> old min(len(skills), 12) cap!) all present in ui_picker.
-	_ = virtual.arena_init_growing(&atlas_page.subprof_arena)
-	atlas_page.subprof_arena_init = true
-	spa := virtual.arena_allocator(&atlas_page.subprof_arena)
-	atlas_page.subagent_profiles.profiles = make([dynamic]Atlas_Subagent_Profile, 0, 1, spa)
+	spa := atlas_res_reset_arena(.Subagents)
+	profs := make([dynamic]core.Atlas_Wire_Subagent_Profile, 0, 1, spa)
 	sk_init := make([dynamic]string, 0, 1, spa)
 	append(&sk_init, strings.clone("skill-22", spa))
-	append(&atlas_page.subagent_profiles.profiles, Atlas_Subagent_Profile{
+	append(&profs, core.Atlas_Wire_Subagent_Profile{
 		role       = strings.clone("reviewer", spa),
 		slug       = strings.clone("reviewer", spa),
 		scope_kind = strings.clone("global", spa),
 		skills     = sk_init[:],
 	})
+	atlas_page.subagent_profiles.profiles = profs[:]
 
 	atlas_subprof_open_skills_picker(0, {120, 200, 140, 24})
 	testing.expect(t, picker_open() && picker_is(.Subprof_Skills), "subprof skills opened in floating ui_picker")
@@ -759,7 +754,7 @@ ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.
 	defer {
 		if picker_open() do picker_close(cancelled = true)
 		picker_destroy()
-		atlas_skill_adopt_clear()
+		atlas_drawer_clear()
 		atlas_skill_picker_clear()
 		atlas_page = saved_atlas
 		state.projects = saved_projs
@@ -777,8 +772,7 @@ ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.
 	}
 	state.projects = projs
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
-	atlas_page.skill_adopt = {
-		active      = true,
+	atlas_page.drawer = Atlas_Drawer_Skill_Adopt{
 		source_path = strings.clone("/tmp/native/skill-x"),
 		slug        = strings.clone("skill-x"),
 		projects    = strings.clone("/tmp/scale-proj-0001"),
@@ -793,17 +787,29 @@ ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.
 	testing.expect(t, all_idx >= 0, "all preset present")
 	picker_run_preset(all_idx)
 	testing.expect_value(t, picker_checked_count(), 1200)
-	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/scale-proj-0001") // NOT mutated live!
+	if sa_d, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok {
+		testing.expect_value(t, sa_d.projects, "/tmp/scale-proj-0001") // NOT mutated live!
+	} else {
+		testing.expect(t, false, "skill adopt drawer missing")
+	}
 	_ = picker_test_key(.ESCAPE)
 	testing.expect(t, !picker_open(), "Esc cancelled adopt picker")
-	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/scale-proj-0001") // genuinely cancelled!
+	if sa_d, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok {
+		testing.expect_value(t, sa_d.projects, "/tmp/scale-proj-0001") // genuinely cancelled!
+	} else {
+		testing.expect(t, false, "skill adopt drawer missing")
+	}
 
 	// Open again, clear -> Enter (Done) DOES update skill_adopt.projects!
 	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
 	for pr, pi in picker.presets do if pr.id == "global" do picker_run_preset(pi)
 	testing.expect_value(t, picker_checked_count(), 0)
 	_ = picker_test_key(.ENTER)
-	testing.expect_value(t, atlas_page.skill_adopt.projects, "")
+	if sa_d, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok {
+		testing.expect_value(t, sa_d.projects, "")
+	} else {
+		testing.expect(t, false, "skill adopt drawer missing")
+	}
 }
 
 @(test)
@@ -817,29 +823,28 @@ ui_picker_subprof_skills_cas_and_busy_toast :: proc(t: ^testing.T) {
 		picker_destroy()
 		toast_clear()
 		toast = saved_toast
-		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
-		if atlas_page.subprof_arena_init do virtual.arena_destroy(&atlas_page.subprof_arena)
+		atlas_page_cleanup()
 		atlas_page = saved_atlas
 	}
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
-	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
-	atlas_page.skills_arena_init = true
-	sa := virtual.arena_allocator(&atlas_page.skills_arena)
-	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 2, sa)
-	append(&atlas_page.skills, Atlas_Skill_Row{name = strings.clone("sk-a", sa), status = strings.clone("active", sa)})
+	sa := atlas_res_reset_arena(.Skills)
+	atlas_page.skills = make([dynamic]core.Atlas_Wire_Deckhand_Skill, 0, 2, sa)
+	append(&atlas_page.skills, core.Atlas_Wire_Deckhand_Skill{name = strings.clone("sk-a", sa), status = strings.clone("active", sa)})
 
-	_ = virtual.arena_init_growing(&atlas_page.subprof_arena)
-	atlas_page.subprof_arena_init = true
-	spa := virtual.arena_allocator(&atlas_page.subprof_arena)
-	atlas_page.subagent_profiles.profiles = make([dynamic]Atlas_Subagent_Profile, 0, 1, spa)
-	append(&atlas_page.subagent_profiles.profiles, Atlas_Subagent_Profile{
+	spa := atlas_res_reset_arena(.Subagents)
+	profs := make([dynamic]core.Atlas_Wire_Subagent_Profile, 0, 1, spa)
+	append(&profs, core.Atlas_Wire_Subagent_Profile{
 		role       = strings.clone("worker", spa),
 		slug       = strings.clone("worker", spa),
 		scope_kind = strings.clone("global", spa),
 		exists     = true,
 		hash       = strings.clone("sha256-stale-hash", spa),
-		mutating   = true,
+	})
+	atlas_page.subagent_profiles.profiles = profs[:]
+	append(&atlas_page.ops, Atlas_Async_Op{
+		kind = .Subprof_Patch,
+		key  = strings.clone("worker"),
 	})
 
 	// When profile is already mutating, Apply refuses with an explicit error toast instead of silently dropping!
@@ -851,7 +856,7 @@ ui_picker_subprof_skills_cas_and_busy_toast :: proc(t: ^testing.T) {
 
 	// When not mutating and profile exists with a stale hash, core CAS rejects expected_hash mismatch!
 	toast_clear()
-	atlas_page.subagent_profiles.profiles[0].mutating = false
+	atlas_ops_clear()
 	atlas_subprof_open_skills_picker(0, {100, 100, 140, 24})
 	_ = picker_test_key(.SPACE) // toggle sk-a
 	_ = picker_test_key(.ENTER)
@@ -1025,7 +1030,7 @@ ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testi
 	defer {
 		if picker_open() do picker_close(cancelled = true)
 		picker_destroy()
-		atlas_skill_adopt_clear()
+		atlas_drawer_clear()
 		atlas_skill_picker_clear()
 		atlas_page = saved_atlas
 		state.projects = saved_projs
@@ -1036,8 +1041,7 @@ ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testi
 	append(&projs, core.Project{id = 2, group = .Projects, name = "beta", cwd = "/tmp/beta"})
 	state.projects = projs
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
-	atlas_page.skill_adopt = {
-		active      = true,
+	atlas_page.drawer = Atlas_Drawer_Skill_Adopt{
 		source_path = strings.clone("/tmp/native/skill-y"),
 		slug        = strings.clone("skill-y"),
 		projects    = strings.clone(""),

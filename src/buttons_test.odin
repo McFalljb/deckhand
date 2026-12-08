@@ -509,7 +509,7 @@ atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 		for _, x in core.terms do core.reader_stop_and_close(x)
 		state.home_open = false
 		atlas_page.tab = .Chat
-		atlas_page.overview.memory_md = ""
+		atlas_page.overview.paths.memory_md = ""
 		core.home_root = old_home
 		state.settings.home_dir = old_notes
 		os.remove_all(dir)
@@ -523,8 +523,8 @@ atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 	atlas_page_open(.Memory)
 	core.inbox_drain()
 	atlas_page_sync()
-	atlas_page.overview.loaded = true
-	atlas_page.overview.memory_md = mem_path
+	atlas_page.res[.Overview].loaded = true
+	atlas_page.overview.paths.memory_md = mem_path
 
 	atlas_page_click({what = .Quick_File, idx = 1})
 	core.inbox_drain()
@@ -628,7 +628,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	atlas_page_sync()
 	state.focus_widget = ""
-	atlas_page.overview.loaded = true
+	atlas_page.res[.Overview].loaded = true
 	atlas_proposals_refresh()
 	testing.expect_value(t, len(atlas_page.proposals), 3)
 	atlas_page.inbox_selected = 0
@@ -674,8 +674,9 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	// Switch target to "loaded" (Every session) and scope to "All projects", then Turn on (A).
 	atlas_page_click({what = .Proposal_Target_Loaded, idx = 0})
 	atlas_page_click({what = .Proposal_Scope_All, idx = 0})
-	testing.expect_value(t, atlas_page.proposals[0].override_target, "loaded")
-	testing.expect_value(t, atlas_page.proposals[0].broad_projects, true)
+	p0_ui := atlas_prop_ui_get(atlas_page.proposals[0].id)
+	testing.expect_value(t, p0_ui.override_target, "loaded")
+	testing.expect_value(t, p0_ui.broad_projects, true)
 
 	// P1-1 regression: BOTH KEY_DOWN and CHAR 'a' (plus KEY_UP) must be consumed on Inbox
 	// so nothing ever leaks to a hidden project tab's terminal or editor.
@@ -818,7 +819,7 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Proposal_Target_Recall, idx = sel})
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "recall/preference.md")
 	atlas_page_click({what = .Proposal_Target_Loaded, idx = sel})
-	testing.expect_value(t, atlas_page.proposals[sel].override_target, "")
+	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[sel].id).override_target, "")
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
 	atlas_page_click({what = .Proposal_Approve, idx = sel})
 	mem_bytes, merr := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes_root), context.temp_allocator)
@@ -830,7 +831,7 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	testing.expect(t, idx_uf >= 0, "found id_user_fact")
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_uf]), "USER.md")
 	atlas_page_click({what = .Proposal_Target_Loaded, idx = idx_uf})
-	testing.expect_value(t, atlas_page.proposals[idx_uf].override_target, "")
+	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[idx_uf].id).override_target, "")
 	atlas_page_click({what = .Proposal_Approve, idx = idx_uf})
 	user_bytes, uerr := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)
 	testing.expect(t, uerr == nil && strings.contains(string(user_bytes), "Personal fact stored in USER"), "wrote to USER.md")
@@ -1327,11 +1328,8 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 		for _, ed in editors do if ed != nil do editor_free(ed)
 		clear(&editors)
 		for _, x in core.terms do core.reader_stop_and_close(x)
-		atlas_adopt_confirm_clear()
-		atlas_inst_adopt_clear()
-		atlas_skill_adopt_clear()
+		atlas_drawer_clear()
 		atlas_skill_picker_clear()
-		atlas_skill_remove_confirm_clear()
 		state.home_open = false
 		atlas_page.tab = .Chat
 		core.home_root = old_home
@@ -1345,8 +1343,8 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 	agents_md := fmt.aprintf("%s/AGENTS.md", inst_dir)
 	orig_content := "# External Global Instructions\nKeep tests green.\n"
 	_ = os.write_entire_file(agents_md, transmute([]u8)orig_content)
-	atlas_page.instructions.global_exists = false
-	atlas_page.instructions.global_path = ""
+	atlas_page.instructions.global.exists = false
+	atlas_page.instructions.global.path = ""
 
 	atlas_inst_edit_target("global", "", "AGENTS.md", false)
 	core.inbox_drain()
@@ -1365,19 +1363,20 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 	atlas_skills_refresh()
 	testing.expect_value(t, len(atlas_page.skills), 1)
 	testing.expect_value(t, atlas_page.skills[0].name, "demo-sk")
-	testing.expect_value(t, atlas_page.skills[0].scope_models, "qwen")
+	testing.expect_value(t, strings.join(atlas_page.skills[0].scope_models, ", ", context.temp_allocator), "qwen")
 	testing.expect(t, !atlas_page.skills[0].scope_invalid, "valid scope_invalid is false")
 
 	atlas_skill_toggle_harness(atlas_page.skills[0], 1) // All -> pi
-	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "pi")
+	testing.expect_value(t, strings.join(atlas_page.skills[0].scope_harnesses, ", ", context.temp_allocator), "pi")
 	atlas_skill_toggle_harness(atlas_page.skills[0], 2) // pi -> pi, claude
-	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "pi, claude")
+	testing.expect_value(t, strings.join(atlas_page.skills[0].scope_harnesses, ", ", context.temp_allocator), "pi, claude")
 	atlas_skill_toggle_harness(atlas_page.skills[0], 0) // -> All
-	testing.expect_value(t, atlas_page.skills[0].scope_harnesses, "")
+	testing.expect_value(t, strings.join(atlas_page.skills[0].scope_harnesses, ", ", context.temp_allocator), "")
 
 	// 3. Adoption_Restore_Remove opens inline confirmation banner instead of deleting immediately.
-	aa := atlas_adopt_reset_arena()
-	append(&atlas_page.adoptions, Atlas_Adoption_Row{
+	aa := atlas_res_reset_arena(.Adoptions)
+	adopts := make([dynamic]core.Atlas_Wire_Adoption, 0, 1, aa)
+	append(&adopts, core.Atlas_Wire_Adoption{
 		id          = strings.clone("adopt-test-1", aa),
 		kind        = strings.clone("instruction", aa),
 		harness     = strings.clone("pi", aa),
@@ -1387,11 +1386,14 @@ atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 		archived    = true,
 		restored    = false,
 	})
+	atlas_page.adoptions = adopts[:]
 	atlas_page_click({what = .Adoption_Restore_Remove, idx = 0})
-	testing.expect(t, atlas_page.adopt_confirm.active, "Restore & remove opens inline confirmation")
-	testing.expect(t, atlas_page.adopt_confirm.remove_deckhand_copy, "remove_deckhand_copy flag set")
-	testing.expect(t, !atlas_page.adopt_confirm.force_overwrite, "force_overwrite initially false")
+	ar, ar_ok := atlas_page.drawer.(Atlas_Drawer_Adopt_Restore)
+	testing.expect(t, ar_ok, "Restore & remove opens inline confirmation")
+	testing.expect(t, ar.remove_deckhand_copy, "remove_deckhand_copy flag set")
+	testing.expect(t, !ar.force_overwrite, "force_overwrite initially false")
 	testing.expect(t, os.exists(agents_md), "AGENTS.md NOT deleted before user confirms")
 	atlas_page_click({what = .Adoption_Restore_Cancel})
-	testing.expect(t, !atlas_page.adopt_confirm.active, "Cancel closes confirmation banner")
+	_, ar_still := atlas_page.drawer.(Atlas_Drawer_Adopt_Restore)
+	testing.expect(t, !ar_still, "Cancel closes confirmation banner")
 }

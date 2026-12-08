@@ -1409,9 +1409,9 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	fb_reset()
 	defer fb_reset()
 
-	// (a) Atlas › Jobs with 0 jobs and ov_load.loading=true MUST show "No scheduled jobs yet" (never "Loading scheduled jobs…").
-	atlas_page.ov_load.loading = true
-	atlas_page.ov_load.err = ""
+	// (a) Atlas › Jobs with 0 jobs and Overview load active MUST show "No scheduled jobs yet" (never "Loading scheduled jobs…").
+	atlas_page.res[.Overview].load.async.active = true
+	atlas_page.res[.Overview].load.err = ""
 	atlas_page.tab = .Jobs
 	// Render Atlas Jobs tab directly via a temporary layout pass.
 	clay.SetLayoutDimensions({1280, 800})
@@ -1428,7 +1428,7 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 		if strings.contains(txt, "No scheduled jobs yet") do saw_empty = true
 		if strings.contains(txt, "Loading scheduled jobs") do saw_loading = true
 	}
-	atlas_page.ov_load.loading = false
+	atlas_page.res[.Overview].load.async.active = false
 	testing.expect(t, saw_empty, "Atlas Jobs shows No scheduled jobs yet when state.jobs is empty")
 	testing.expect(t, !saw_loading, "Atlas Jobs never flashes Loading scheduled jobs… on ov_load")
 
@@ -1487,27 +1487,8 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	cw.sock_open(&sock_core, fds[1])
 	client.sock = &sock_win
 	defer {
-		atlas_inst_adopt_op_clear(abandon = false)
-		atlas_inst_adopt_clear()
-		atlas_skill_adopt_op_clear(abandon = false)
-		atlas_skill_adopt_clear()
-		atlas_adopt_restore_op_clear(abandon = false)
-		atlas_adopt_confirm_clear()
-		// Clean up any loads started by atlas_refresh_all() so nothing leaks to later tests.
-		loads := [18]^Atlas_Async_Load{
-			&atlas_page.ov_load, &atlas_page.prop_load, &atlas_page.pol_load,
-			&atlas_page.rej_load, &atlas_page.mods_load, &atlas_page.mem_browse_load,
-			&atlas_page.mem_search_load, &atlas_page.mem_open_load, &atlas_page.skills_load,
-			&atlas_page.inst_load, &atlas_page.adopt_load, &atlas_page.rules_load,
-			&atlas_page.led_load, &atlas_page.inst_adopt_load, &atlas_page.skill_adopt_load,
-			&atlas_page.skills_trust_all_load, &atlas_page.adopt_restore_load, &atlas_page.skill_scope_load,
-		}
-		for l in loads {
-			delete(l.req_id, heap)
-			delete(l.err, heap)
-			l^ = {}
-		}
-		atlas_page.tab = saved_atlas.tab
+		atlas_page_cleanup()
+		atlas_page = saved_atlas
 		cw.sock_destroy(&sock_win)
 		cw.sock_destroy(&sock_core)
 		for k, r in client.results {
@@ -1531,47 +1512,58 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 
 	// Read-only preview timeout -> error toast "Timed out loading preview" (NOT background msg!).
 	atlas_page.inst_adopt_op = .Preview
-	atlas_page.inst_adopt_load.loading = true
-	atlas_page.inst_adopt_load.req_id = strings.clone("req-prev-1", heap)
-	atlas_page.inst_adopt_load.sock = rawptr(client.sock)
-	atlas_page.inst_adopt_load.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	atlas_page.inst_adopt_async = Client_Async{
+		active  = true,
+		req_id  = strings.clone("req-prev-1", heap),
+		sock    = rawptr(client.sock),
+		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
+	}
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "preview timeout polled")
 	testing.expect(t, toast.err && toast.text == "Timed out loading preview", toast.text)
 
 	// Confirm mutation timeout -> clears armed confirm banner AND shows background refreshing toast.
-	atlas_page.inst_adopt.active = true
+	atlas_drawer_set(Atlas_Drawer_Inst_Adopt{})
 	atlas_page.inst_adopt_op = .Confirm
-	atlas_page.inst_adopt_load.loading = true
-	atlas_page.inst_adopt_load.req_id = strings.clone("req-conf-1", heap)
-	atlas_page.inst_adopt_load.sock = rawptr(client.sock)
-	atlas_page.inst_adopt_load.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	atlas_page.inst_adopt_async = Client_Async{
+		active  = true,
+		req_id  = strings.clone("req-conf-1", heap),
+		sock    = rawptr(client.sock),
+		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
+	}
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "confirm timeout polled")
-	testing.expect(t, !atlas_page.inst_adopt.active, "armed confirm banner cleared on timeout")
+	_, inst_still_open := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
+	testing.expect(t, !inst_still_open, "armed confirm banner cleared on timeout")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
 
 	// Skill adopt Single_Confirm timeout -> clears skill_adopt banner AND shows background refreshing toast.
-	atlas_page.skill_adopt.active = true
+	atlas_drawer_set(Atlas_Drawer_Skill_Adopt{})
 	atlas_page.skill_adopt_op = .Single_Confirm
-	atlas_page.skill_adopt_load.loading = true
-	atlas_page.skill_adopt_load.req_id = strings.clone("req-sk-conf-1", heap)
-	atlas_page.skill_adopt_load.sock = rawptr(client.sock)
-	atlas_page.skill_adopt_load.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	atlas_page.skill_adopt_async = Client_Async{
+		active  = true,
+		req_id  = strings.clone("req-sk-conf-1", heap),
+		sock    = rawptr(client.sock),
+		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
+	}
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "skill adopt confirm timeout polled")
-	testing.expect(t, !atlas_page.skill_adopt.active, "armed skill_adopt banner cleared on timeout")
+	_, sk_still_open := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
+	testing.expect(t, !sk_still_open, "armed skill_adopt banner cleared on timeout")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
 
 	// Restore mutation timeout -> clears armed adopt_confirm banner AND shows background refreshing toast.
-	atlas_page.adopt_confirm.active = true
-	atlas_page.adopt_restore_load.loading = true
-	atlas_page.adopt_restore_load.req_id = strings.clone("req-rest-1", heap)
-	atlas_page.adopt_restore_load.sock = rawptr(client.sock)
-	atlas_page.adopt_restore_load.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	atlas_drawer_set(Atlas_Drawer_Adopt_Restore{})
+	atlas_page.adopt_restore_async = Client_Async{
+		active  = true,
+		req_id  = strings.clone("req-rest-1", heap),
+		sock    = rawptr(client.sock),
+		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
+	}
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "restore timeout polled")
-	testing.expect(t, !atlas_page.adopt_confirm.active, "armed restore confirm banner cleared on timeout")
+	_, ar_still_open := atlas_page.drawer.(Atlas_Drawer_Adopt_Restore)
+	testing.expect(t, !ar_still_open, "armed restore confirm banner cleared on timeout")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
 }
 

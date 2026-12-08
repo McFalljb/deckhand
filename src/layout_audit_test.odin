@@ -1343,11 +1343,11 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 	atlas_page_open(.Inbox)
 	core.inbox_drain()
 	atlas_page_sync()
-	atlas_page.overview.loaded = true
+	atlas_page.res[.Overview].loaded = true
 
 	// Audit Inbox with populated memory (supersede + capacity + conflict) and pi policy cards, collapsed & expanded
 	a := atlas_prop_reset_arena()
-	append(&atlas_page.proposals, Atlas_Proposal_Row{
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{
 		id              = strings.clone("p-audit-mem", a),
 		kind            = strings.clone("memory", a),
 		scope_projects  = strings.clone("/Users/me/deckhand", a),
@@ -1365,7 +1365,7 @@ atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
 		preview         = strings.clone("- Prefer tabs over spaces\n+ Prefer 2-space indentation", a),
 		capacity_note   = strings.clone("USER.md: 180 → 210 of 1,500 characters", a),
 	})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{
 		id               = strings.clone("p-audit-1", a),
 		kind             = strings.clone("policy", a),
 		policy_kind      = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
@@ -1419,13 +1419,7 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 		atlas_page.tab = .Chat
 		atlas_page.subprof_preview_open = false
 		atlas_page.subprof_preview_idx = 0
-		atlas_page.subprof_new_open = false
-		atlas_subprof_new_err_clear()
-		atlas_subprof_clone_clear()
-		atlas_subprof_meta_clear()
-		atlas_subprof_adopt_clear()
-		atlas_page.subprof_adopt_all_open = false
-		atlas_subprof_reset_confirm_clear()
+		atlas_drawer_clear()
 		_ = atlas_subprof_reset_arena()
 		os.remove_all(dir)
 	}
@@ -1440,7 +1434,7 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 	// Populate built-ins + custom global + project-scoped profiles with frontmatter chips,
 	// shadowing warning, starter templates, and 5-harness native agents.
 	a := atlas_subprof_reset_arena()
-	atlas_page.subagent_profiles.loaded = true
+	atlas_page.res[.Subagents].loaded = true
 	atlas_page.subagent_profiles.agents_dir = strings.clone(fmt.tprintf("%s/instructions/agents", dir), a)
 
 	tpl_specs := [7]struct{ id, title, desc: string }{
@@ -1452,16 +1446,18 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 		{"docs-writer", "Docs Writer", "Technical documentation specialist."},
 		{"migration-worker", "Migration Worker", "Incremental codemod worker."},
 	}
+	tpls := make([dynamic]core.Atlas_Wire_Subagent_Template, 0, len(tpl_specs), a)
 	for ts in tpl_specs {
-		append(&atlas_page.subagent_profiles.templates, Atlas_Subagent_Template{
+		append(&tpls, core.Atlas_Wire_Subagent_Template{
 			id          = strings.clone(ts.id, a),
 			title       = strings.clone(ts.title, a),
 			description = strings.clone(ts.desc, a),
 		})
 	}
+	atlas_page.subagent_profiles.templates = tpls[:]
 
-	sh_arr := make([]Atlas_Subagent_Shadow, 1, a)
-	sh_arr[0] = Atlas_Subagent_Shadow{
+	sh_arr := make([]core.Atlas_Wire_Subagent_Shadow, 1, a)
+	sh_arr[0] = core.Atlas_Wire_Subagent_Shadow{
 		harness        = strings.clone("pi", a),
 		account        = strings.clone("default", a),
 		source_path    = strings.clone("/Users/someone/.pi/agent/agents/reviewer.md", a),
@@ -1483,79 +1479,80 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 		{"researcher", "Researcher", true},
 		{"simplifier", "Simplifier", true},
 	}
+	profs := make([dynamic]core.Atlas_Wire_Subagent_Profile, 0, 5, a)
 	for r, idx in roles {
-		append(&atlas_page.subagent_profiles.profiles, Atlas_Subagent_Profile{
-			role              = strings.clone(r.role, a),
-			slug              = strings.clone(r.role, a),
-			is_builtin        = true,
-			scope_kind        = strings.clone("global", a),
-			title             = strings.clone(r.title, a),
-			read_only         = r.ro,
-			mode              = strings.clone(r.ro ? "read-only" : "writer", a),
-			model             = strings.clone(idx == 1 ? "antigravity/gemini-4-neon" : "", a),
-			thinking          = strings.clone(idx == 1 ? "high" : "medium", a),
-			cross_provider    = idx == 1,
-			skills            = idx == 0 ? sk_arr : nil,
-			mcp_servers       = idx == 0 ? mcp_arr : nil,
-			harnesses         = idx == 1 ? har_arr : nil,
-			path              = strings.clone(fmt.tprintf("%s/instructions/agents/%s.md", dir, r.role), a),
-			exists            = true,
-			customized        = true,
-			text              = strings.clone("Custom subagent instructions for layout verification.\nRule 1: stay surgical.\n", a),
-			bytes             = 3276,
-			lines             = 18,
-			estimated_tokens  = 819,
-			shadowed_by       = idx == 1 ? sh_arr : nil,
-			matches_tab_scope = true,
+		append(&profs, core.Atlas_Wire_Subagent_Profile{
+			role             = strings.clone(r.role, a),
+			slug             = strings.clone(r.role, a),
+			is_builtin       = true,
+			scope_kind       = strings.clone("global", a),
+			title            = strings.clone(r.title, a),
+			read_only        = r.ro,
+			mode             = strings.clone(r.ro ? "read-only" : "writer", a),
+			model            = strings.clone(idx == 1 ? "antigravity/gemini-4-neon" : "", a),
+			thinking         = strings.clone(idx == 1 ? "high" : "medium", a),
+			cross_provider   = idx == 1,
+			skills           = idx == 0 ? sk_arr : nil,
+			mcp_servers      = idx == 0 ? mcp_arr : nil,
+			harnesses        = idx == 1 ? har_arr : nil,
+			path             = strings.clone(fmt.tprintf("%s/instructions/agents/%s.md", dir, r.role), a),
+			exists           = true,
+			customized       = true,
+			text             = strings.clone("Custom subagent instructions for layout verification.\nRule 1: stay surgical.\n", a),
+			bytes            = 3276,
+			lines            = 18,
+			estimated_tokens = 819,
+			shadowed_by      = idx == 1 ? sh_arr : nil,
 		})
 	}
-	append(&atlas_page.subagent_profiles.profiles, Atlas_Subagent_Profile{
-		role              = strings.clone("blender-artist", a),
-		slug              = strings.clone("blender-artist", a),
-		is_builtin        = false,
-		scope_kind        = strings.clone("project", a),
-		project_path      = strings.clone("/Users/someone/workspace/my-3d-project", a),
-		title             = strings.clone("Blender Artist", a),
-		read_only         = false,
-		mode              = strings.clone("writer", a),
-		model             = strings.clone("claude-bridge/claude-opus-5-5", a),
-		thinking          = strings.clone("high", a),
-		mcp_servers       = mcp_arr,
-		path              = strings.clone("/Users/someone/workspace/my-3d-project/.deckhand/agents/blender-artist.md", a),
-		exists            = true,
-		customized        = true,
-		text              = strings.clone("Build 3D scenes.\n", a),
-		bytes             = 512,
-		lines             = 12,
-		estimated_tokens  = 128,
-		matches_tab_scope = true,
+	append(&profs, core.Atlas_Wire_Subagent_Profile{
+		role             = strings.clone("blender-artist", a),
+		slug             = strings.clone("blender-artist", a),
+		is_builtin       = false,
+		scope_kind       = strings.clone("project", a),
+		project_path     = strings.clone("/Users/someone/workspace/my-3d-project", a),
+		title            = strings.clone("Blender Artist", a),
+		read_only        = false,
+		mode             = strings.clone("writer", a),
+		model            = strings.clone("claude-bridge/claude-opus-5-5", a),
+		thinking         = strings.clone("high", a),
+		mcp_servers      = mcp_arr,
+		path             = strings.clone("/Users/someone/workspace/my-3d-project/.deckhand/agents/blender-artist.md", a),
+		exists           = true,
+		customized       = true,
+		text             = strings.clone("Build 3D scenes.\n", a),
+		bytes            = 512,
+		lines            = 12,
+		estimated_tokens = 128,
 	})
-	append(&atlas_page.subagent_profiles.custom_files, Atlas_Subagent_Custom_File{
-		harness           = strings.clone("claude", a),
-		name              = strings.clone("blender-stylized-asset-artist", a),
-		path              = strings.clone("/Users/someone/.claude/agents/blender-stylized-asset-artist.md", a),
-		scope_kind        = strings.clone("global", a),
-		format            = strings.clone("md", a),
-		can_archive       = true,
-		shadows           = sh_arr,
-		bytes             = 4096,
-		lines             = 42,
-		estimated_tokens  = 1024,
-		matches_tab_scope = true,
+	atlas_page.subagent_profiles.profiles = profs[:]
+
+	cfs := make([dynamic]core.Atlas_Wire_Subagent_Custom_File, 0, 2, a)
+	append(&cfs, core.Atlas_Wire_Subagent_Custom_File{
+		harness          = strings.clone("claude", a),
+		name             = strings.clone("blender-stylized-asset-artist", a),
+		path             = strings.clone("/Users/someone/.claude/agents/blender-stylized-asset-artist.md", a),
+		scope_kind       = strings.clone("global", a),
+		format           = strings.clone("md", a),
+		can_archive      = true,
+		shadows          = sh_arr,
+		bytes            = 4096,
+		lines            = 42,
+		estimated_tokens = 1024,
 	})
-	append(&atlas_page.subagent_profiles.custom_files, Atlas_Subagent_Custom_File{
-		harness           = strings.clone("codex", a),
-		name              = strings.clone("sec-auditor", a),
-		path              = strings.clone("/Users/someone/.codex/agents/sec-auditor.toml", a),
-		scope_kind        = strings.clone("project", a),
-		project_path      = strings.clone("/Users/someone/workspace/my-3d-project", a),
-		format            = strings.clone("toml", a),
-		can_archive       = true,
-		bytes             = 2048,
-		lines             = 28,
-		estimated_tokens  = 512,
-		matches_tab_scope = true,
+	append(&cfs, core.Atlas_Wire_Subagent_Custom_File{
+		harness          = strings.clone("codex", a),
+		name             = strings.clone("sec-auditor", a),
+		path             = strings.clone("/Users/someone/.codex/agents/sec-auditor.toml", a),
+		scope_kind       = strings.clone("project", a),
+		project_path     = strings.clone("/Users/someone/workspace/my-3d-project", a),
+		format           = strings.clone("toml", a),
+		can_archive      = true,
+		bytes            = 2048,
+		lines            = 28,
+		estimated_tokens = 512,
 	})
+	atlas_page.subagent_profiles.custom_files = cfs[:]
 
 	// Audit at w=1024, 1280, and 1440 with zero overlaps.
 	cases := [3]struct{ w: f32, right_open: bool }{{1024, false}, {1280, true}, {1440, true}}
@@ -1572,25 +1569,43 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 	}
 	state.layout.right_open = true
 
-	// Open "+ New Subagent" drawer (with inline error), Clone bar, Skills/MCP drawer, Preview, Reset confirm, Adopt All preview, and Native Adopt drawer and verify zero overlap!
-	atlas_page.subprof_new_open = true
-	atlas_subprof_new_err_set("No focused local project — focus a project tab or choose Global scope.")
-	atlas_subprof_clone_set("worker")
-	atlas_subprof_meta_set("reviewer")
+	// Audit each mutually-exclusive inline drawer (New Subagent with inline error, Clone, Skills/MCP Meta,
+	// Reset confirm, Adopt All preview, Native Adopt) + Preview across w=1024, 1280, 1440 with zero overlap!
 	atlas_page.subprof_preview_open = true
 	atlas_page.subprof_preview_idx = 2
-	atlas_subprof_reset_confirm_set("researcher")
-	atlas_page.subprof_adopt_all_open = true
-	atlas_page.subprof_adopt_all_archive = true
-	atlas_subprof_adopt_set("/Users/someone/.claude/agents/blender-stylized-asset-artist.md")
-	for tc in cases {
-		state.layout.right_open = tc.right_open
-		ocmds := ui_layout(tc.w, AUDIT_H)
-		for b in audit(ocmds, fmt.tprintf("atlas subagent profiles expanded w=%.0f", tc.w), tc.w) do testing.expectf(t, false, "%s", b)
-		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_new_drawer")).found, "+ New Subagent drawer laid out")
-		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_reset_confirm")).found, "Reset confirmation banner laid out")
-		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_adopt_all_card")).found, "Adopt All preview card laid out")
-		testing.expect(t, clay.GetElementData(clay.ID("atlas_subprof_adopt_drawer")).found, "Adopt drawer laid out")
+	heap := runtime.heap_allocator()
+	drawer_cases := [6]struct{ label: string, el: string }{
+		{"new", "atlas_subprof_new_drawer"},
+		{"clone", "atlas_subprof_card"},
+		{"meta", "atlas_subprof_card"},
+		{"reset", "atlas_subprof_reset_confirm"},
+		{"adopt_all", "atlas_subprof_adopt_all_card"},
+		{"adopt", "atlas_subprof_adopt_drawer"},
+	}
+	for dc, di in drawer_cases {
+		switch di {
+		case 0:
+			atlas_drawer_set(Atlas_Drawer_Subprof_New{})
+			atlas_subprof_new_err_set("No focused local project — focus a project tab or choose Global scope.")
+		case 1:
+			atlas_drawer_set(Atlas_Drawer_Subprof_Clone{key = strings.clone("worker", heap)})
+		case 2:
+			atlas_drawer_set(Atlas_Drawer_Subprof_Meta{key = strings.clone("reviewer", heap)})
+		case 3:
+			atlas_drawer_set(Atlas_Drawer_Subprof_Reset{role_key = strings.clone("researcher", heap)})
+		case 4:
+			atlas_drawer_set(Atlas_Drawer_Subprof_Adopt_All{archive = true})
+		case 5:
+			atlas_drawer_set(Atlas_Drawer_Subprof_Adopt{
+				source_path = strings.clone("/Users/someone/.claude/agents/blender-stylized-asset-artist.md", heap),
+			})
+		}
+		for tc in cases {
+			state.layout.right_open = tc.right_open
+			ocmds := ui_layout(tc.w, AUDIT_H)
+			for b in audit(ocmds, fmt.tprintf("atlas subagent profiles %s w=%.0f", dc.label, tc.w), tc.w) do testing.expectf(t, false, "%s", b)
+			testing.expectf(t, clay.GetElementData(clay.ID(dc.el)).found, "%s drawer element %s laid out", dc.label, dc.el)
+		}
 	}
 	state.layout.right_open = true
 }
@@ -2029,7 +2044,7 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 		atlas_page_open(.Memory)
 		core.inbox_drain()
 		atlas_page_sync()
-		atlas_page.overview.loaded = true
+		atlas_page.res[.Overview].loaded = true
 		atlas_page.mem_mode = .Browse
 		cmds_atlas_b := ui_layout(w, 860)
 		expect_el(t, clay.ID("atlas_mem_browse_wrap"), "atlas_mem_browse_wrap")

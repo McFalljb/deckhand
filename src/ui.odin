@@ -630,7 +630,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
 	project_search_sync() // and project search (project_search.odin)
-	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
+	atlas_page_sync() // and the Atlas Control Center (ui_atlas.odin)
 	confirm_bar_sync_focus()
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
@@ -713,11 +713,8 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "rename_project", "rename_session": return &rename_field, clay.ID("rename_text"), clay.ID("rename_field")
 	case "palette":        return &palette.field, clay.ID("palette_text"), clay.ID("palette_input")
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
-	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
-	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
-	case "atlas_subprof_slug": return &atlas_page.subprof_new_slug_field, clay.ID("atlas_subprof_slug_text"), clay.ID("atlas_subprof_slug_box")
-	case "atlas_subprof_clone_slug": return &atlas_page.subprof_clone_slug_field, clay.ID("atlas_subprof_clone_text"), clay.ID("atlas_subprof_clone_box")
-	case "atlas_subprof_meta_input": return &atlas_page.subprof_meta_field, clay.ID("atlas_subprof_meta_text"), clay.ID("atlas_subprof_meta_box")
+	case "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input":
+		return atlas_focused_field()
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
 	case "project_search": return project_search_field() // query or file-path filter (project_search.odin)
@@ -1231,7 +1228,7 @@ atlas_inbox_tab_badge :: proc() -> (label: string, is_err: bool) {
 	if n := atlas_pending_count(); n > 0 {
 		return n > 99 ? "99+" : fmt.tprint(n), false
 	}
-	if atlas_page.overview.rev_tripped || atlas_page.overview.mod_tripped {
+	if atlas_page.overview.review_circuit.tripped || atlas_page.overview.mod_circuit.tripped {
 		return "!", true
 	}
 	if state.settings.learning_paused || state.settings.mods_paused {
@@ -2175,7 +2172,6 @@ ui_hit :: proc() -> Hit {
 	if h := pane_hit(); h != nil do return h // a pane strip's "+" (ui_panes.odin)
 	if (state.atlas_pending > 0 || state.settings.learning_paused || state.settings.mods_paused) && clay.PointerOver(clay.ID("atlas_pending_badge")) do return Hit_Atlas{what = .Open_Inbox}
 	if clay.PointerOver(clay.ID("homebutton")) do return Hit_Home{}
-	if h := atlas_page_hit(); h != nil do return h // the dedicated Atlas Page (ui_atlas_page.odin)
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
 	if h := settings_page_hit(); h != nil do return h // the Settings page (ui_settings_page.odin)
 	if h := usage_page_hit(); h != nil do return h // the Usage page (ui_usage_page.odin)

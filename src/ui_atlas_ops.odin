@@ -1,0 +1,915 @@
+package main
+
+// Atlas async infrastructure:
+//   - Atlas_Async_Load built directly on Client_Async (client_async.odin)
+//   - Atlas_Resource table driving refresh, arena reset, wire decode, invalidation, and poll
+//   - Atlas_Op_Spec table driving all 38 non-blocking Atlas mutations with derived row mutating state
+//   - Atlas_Drawer tagged union unifying all mutually-exclusive inline drawers & confirmations
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:strings"
+import "core:time"
+import "core"
+
+ATLAS_LOAD_TIMEOUT :: 15 * time.Second
+ATLAS_ACTION_TIMEOUT :: 30 * time.Second
+ATLAS_LOAD_HEADER_DELAY :: 150 * time.Millisecond
+
+Atlas_Async_Load :: struct {
+	async:        Client_Async,
+	dirty:        bool,   // another refresh was requested while in flight; send one follow-up on completion
+	mutated:      bool,   // local row state was mutated while in flight
+	header_shown: bool,   // delayed header "Loading…" crossed ATLAS_LOAD_HEADER_DELAY
+	err:          string, // heap; short error message if last load failed or timed out
+}
+
+Atlas_Resource :: enum u8 {
+	Overview,
+	Proposals,
+	Policies,
+	Rejections,
+	Mods,
+	Instructions,
+	Subagents,
+	Skills,
+	Adoptions,
+	Rules,
+	Ledger,
+	Mem_Browse,
+	Mem_Search,
+	Mem_Open,
+}
+
+ATLAS_STANDARD_RESOURCES :: [11]Atlas_Resource{
+	.Overview,
+	.Proposals,
+	.Rejections,
+	.Mods,
+	.Instructions,
+	.Subagents,
+	.Skills,
+	.Adoptions,
+	.Policies,
+	.Rules,
+	.Ledger,
+}
+
+Atlas_Resource_Slot :: struct {
+	arena:      virtual.Arena,
+	arena_init: bool,
+	loaded:     bool,
+	load:       Atlas_Async_Load,
+}
+
+Atlas_Resource_Spec :: struct {
+	make_cmd: proc() -> core.Command,
+	apply:    proc(r: core.Result),
+	label:    string,
+}
+
+Atlas_Op_Kind :: enum u8 {
+	Policy_Check,
+	Policy_Suggest,
+	Memory_Curate,
+	Ledger_Check,
+	Ledger_Undo,
+	Inst_Edit_Refresh,
+	Inst_Edit_Create,
+	Subprof_Edit_Refresh,
+	Subprof_Edit_Create,
+	Subprof_Reset,
+	Subprof_Patch,
+	Subprof_Create,
+	Subprof_Clone,
+	Subprof_Delete,
+	Subprof_Adopt,
+	Subprof_Adopt_All,
+	Drift_Lint,
+	Curator_Run,
+	Review_Run,
+	Proposal_Triage,
+	Synthesis_Run,
+	Weekly_Learned_Undo,
+	Policy_Toggle,
+	Rejection_Restore,
+	Mod_Restart_Safe,
+	Mod_Approve,
+	Mod_Disable,
+	Mod_Revert,
+	Skill_Graduate,
+	Skill_Archive,
+	Skill_Unarchive,
+	Skill_Remove,
+	Skill_Trust_Assets,
+	Inst_Set_Mode,
+	Rule_Approve,
+	Rule_Reject,
+	Rule_Prune,
+	Job_Open,
+}
+
+Atlas_Async_Op :: struct {
+	kind:  Atlas_Op_Kind,
+	async: Client_Async,
+	key:   string, // heap; item id / target / proposal id for per-item in-flight guards
+	arg1:  string, // heap; verb / op / label / mode
+	arg2:  string, // heap; target / summary / path
+	uval:  u64,    // change_id, etc.
+	bval:  bool,   // refresh / next_enabled / broad_projects
+}
+
+Atlas_Op_Spec :: struct {
+	fail_msg:       string,
+	ok_msg:         string,
+	invalidates:    bit_set[Atlas_Resource],
+	refresh_all:    bool,
+	refresh_on_err: bool,
+	silent_err:     bool,
+	// Optional hooks:
+	//   on_raw: takes full ownership of applying r (including !r.ok / r.pending)
+	//   on_done: runs on r.ok && !r.pending; returns true if it already toasted (suppresses ok_msg)
+	//   on_fail: runs on !r.ok || r.pending; returns true if it already toasted (suppresses default error toast)
+	on_raw:  proc(r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+	on_done: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+	on_fail: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+}
+
+// ---- Unified inline drawers (at most one inline confirm/authoring drawer open at a time) ----
+
+Atlas_Drawer_Inst_Adopt :: struct {
+	source_path:          string, // heap
+	dest_path:            string, // heap
+	target:               string, // heap ("global" | "pi" | "claude" | "codex" | "agy" | "copilot")
+	harness:              string, // heap
+	account:              string, // heap
+	digest:               string, // heap
+	bytes:                int,
+	conflict:             bool,
+	has_symlink_ancestor: bool,
+	can_archive:          bool,
+	archive_source:       bool,
+}
+
+Atlas_Drawer_Skill_Adopt :: struct {
+	source_path:          string, // heap
+	slug:                 string, // heap
+	description:          string, // heap
+	harness:              string, // heap
+	account:              string, // heap
+	digest:               string, // heap
+	asset_files:          string, // heap
+	projects:             string, // heap (canonical CSV)
+	file_count:           int,
+	conflict:             bool,
+	has_symlink_ancestor: bool,
+	can_archive:          bool,
+	archive_source:       bool,
+}
+
+Atlas_Drawer_Skills_Adopt_All :: struct {
+	count:          int,
+	skipped_count:  int,
+	digest:         string, // heap
+	archive_source: bool,
+}
+
+Atlas_Drawer_Skill_Remove :: struct {
+	kind:             string, // heap: "deckhand" | "native"
+	name:             string, // heap
+	source_path:      string, // heap
+	expected_version: int,
+	is_symlink:       bool,
+	has_linked_paths: bool,
+	cleanup_symlinks: bool,
+}
+
+Atlas_Drawer_Adopt_Restore :: struct {
+	id:                   string, // heap
+	source_path:          string, // heap
+	dest_path:            string, // heap
+	remove_deckhand_copy: bool,
+	force_overwrite:      bool,
+}
+
+Atlas_Drawer_Subprof_New :: struct {
+	tpl_idx:       int,
+	scope_project: bool,
+	err:           string, // heap
+}
+
+Atlas_Drawer_Subprof_Clone :: struct {
+	key: string, // heap
+}
+
+Atlas_Drawer_Subprof_Meta :: struct {
+	key: string, // heap
+}
+
+Atlas_Drawer_Subprof_Reset :: struct {
+	role_key: string, // heap
+}
+
+Atlas_Drawer_Subprof_Adopt :: struct {
+	source_path: string, // heap
+	archive:     bool,
+}
+
+Atlas_Drawer_Subprof_Adopt_All :: struct {
+	archive: bool,
+}
+
+Atlas_Drawer :: union {
+	Atlas_Drawer_Inst_Adopt,
+	Atlas_Drawer_Skill_Adopt,
+	Atlas_Drawer_Skills_Adopt_All,
+	Atlas_Drawer_Skill_Remove,
+	Atlas_Drawer_Adopt_Restore,
+	Atlas_Drawer_Subprof_New,
+	Atlas_Drawer_Subprof_Clone,
+	Atlas_Drawer_Subprof_Meta,
+	Atlas_Drawer_Subprof_Reset,
+	Atlas_Drawer_Subprof_Adopt,
+	Atlas_Drawer_Subprof_Adopt_All,
+}
+
+// ---- Atlas_Drawer lifecycle ----
+
+atlas_drawer_clear :: proc() {
+	heap := runtime.heap_allocator()
+	switch &d in atlas_page.drawer {
+	case Atlas_Drawer_Inst_Adopt:
+		delete(d.source_path, heap)
+		delete(d.dest_path, heap)
+		delete(d.target, heap)
+		delete(d.harness, heap)
+		delete(d.account, heap)
+		delete(d.digest, heap)
+	case Atlas_Drawer_Skill_Adopt:
+		delete(d.source_path, heap)
+		delete(d.slug, heap)
+		delete(d.description, heap)
+		delete(d.harness, heap)
+		delete(d.account, heap)
+		delete(d.digest, heap)
+		delete(d.asset_files, heap)
+		delete(d.projects, heap)
+		if atlas_page.skill_picker.mode == .Adopt_Single {
+			atlas_skill_picker_clear()
+		}
+	case Atlas_Drawer_Skills_Adopt_All:
+		delete(d.digest, heap)
+	case Atlas_Drawer_Skill_Remove:
+		delete(d.kind, heap)
+		delete(d.name, heap)
+		delete(d.source_path, heap)
+	case Atlas_Drawer_Adopt_Restore:
+		delete(d.id, heap)
+		delete(d.source_path, heap)
+		delete(d.dest_path, heap)
+	case Atlas_Drawer_Subprof_New:
+		delete(d.err, heap)
+		tf_set(&atlas_page.drawer_field, "")
+		if atlas_page.focus_input == .Subprof_New_Slug || state.focus_widget == "atlas_subprof_slug" {
+			atlas_focus_clear()
+		}
+	case Atlas_Drawer_Subprof_Clone:
+		delete(d.key, heap)
+		tf_set(&atlas_page.drawer_field, "")
+		if atlas_page.focus_input == .Subprof_Clone_Slug || state.focus_widget == "atlas_subprof_clone_slug" {
+			atlas_focus_clear()
+		}
+	case Atlas_Drawer_Subprof_Meta:
+		delete(d.key, heap)
+		tf_set(&atlas_page.drawer_field, "")
+		if atlas_page.focus_input == .Subprof_Meta_Input || state.focus_widget == "atlas_subprof_meta_input" {
+			atlas_focus_clear()
+		}
+	case Atlas_Drawer_Subprof_Reset:
+		delete(d.role_key, heap)
+	case Atlas_Drawer_Subprof_Adopt:
+		delete(d.source_path, heap)
+	case Atlas_Drawer_Subprof_Adopt_All:
+	}
+	atlas_page.drawer = nil
+}
+
+atlas_drawer_clear_if :: proc($T: typeid) {
+	if _, ok := atlas_page.drawer.(T); ok do atlas_drawer_clear()
+}
+
+// Replaces any open inline drawer cleanly (freeing old heap strings first).
+// Callers passing slices/strings borrowed from the previous drawer must clone to temp_allocator first.
+atlas_drawer_set :: proc(next: Atlas_Drawer) {
+	atlas_drawer_clear()
+	atlas_page.drawer = next
+}
+
+// ---- Atlas_Async_Load helpers (built directly on Client_Async) ----
+
+atlas_load_str_set :: proc(dst: ^string, val: string) {
+	heap := runtime.heap_allocator()
+	next := val != "" ? strings.clone(val, heap) : ""
+	delete(dst^, heap)
+	dst^ = next
+}
+
+atlas_load_set_err :: proc(l: ^Atlas_Async_Load, msg: string) {
+	atlas_load_str_set(&l.err, msg)
+}
+
+atlas_load_clear :: proc(l: ^Atlas_Async_Load, abandon := false) {
+	client_async_drop(&l.async, abandon = abandon)
+	l.dirty = false
+	l.mutated = false
+	l.header_shown = false
+	atlas_load_set_err(l, "")
+}
+
+atlas_load_mark_mutated :: proc(l: ^Atlas_Async_Load) {
+	if l.async.active && l.async.req_id != "" {
+		l.mutated = true
+		l.dirty = true
+	}
+}
+
+atlas_load_show_header :: proc(l: Atlas_Async_Load) -> bool {
+	return l.async.active && (l.header_shown || time.tick_since(l.async.sent_at) >= ATLAS_LOAD_HEADER_DELAY)
+}
+
+// Dispatches a read-only Atlas load command via client_async_start with dirty coalescing.
+atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false) -> (r: core.Result, ready: bool) {
+	if !client.attached || client.sock == nil {
+		l.dirty = false
+		l.mutated = false
+		l.header_shown = false
+		atlas_load_set_err(l, "")
+		res, is_ready, _ := client_async_start(&l.async, cmd)
+		return res, is_ready
+	}
+	if !force && l.async.active && l.async.req_id != "" && rawptr(client.sock) == l.async.sock && !client.lost {
+		l.dirty = true
+		return {}, false
+	}
+	l.dirty = false
+	l.mutated = false
+	l.header_shown = false
+	atlas_load_set_err(l, "")
+	res, is_ready, err := client_async_start(&l.async, cmd)
+	if err != "" {
+		atlas_load_set_err(l, err)
+		return {}, false
+	}
+	return res, is_ready
+}
+
+atlas_load_poll :: proc(l: ^Atlas_Async_Load, apply: proc(core.Result), retry: proc(bool)) -> bool {
+	status, r := client_async_poll(&l.async, ATLAS_LOAD_TIMEOUT)
+	switch status {
+	case .Idle:
+		return false
+	case .Pending:
+		if l.async.active && !l.header_shown && time.tick_since(l.async.sent_at) >= ATLAS_LOAD_HEADER_DELAY {
+			l.header_shown = true
+			return true
+		}
+		return false
+	case .Done:
+		was_dirty := l.dirty
+		was_mutated := l.mutated
+		l.dirty = false
+		l.mutated = false
+		l.header_shown = false
+		if was_mutated && was_dirty && client.sock != nil && !client.lost {
+			retry(false)
+			return true
+		}
+		apply(r)
+		if was_dirty && client.sock != nil && !client.lost {
+			retry(false)
+		}
+		return true
+	case .Lost:
+		l.dirty = false
+		l.mutated = false
+		l.header_shown = false
+		atlas_load_set_err(l, LOST_NOTE)
+		return true
+	case .Timed_Out:
+		was_dirty := l.dirty
+		l.dirty = false
+		l.mutated = false
+		l.header_shown = false
+		atlas_load_set_err(l, "Timed out waiting for Deckhand's background core")
+		if was_dirty && client.sock != nil && !client.lost {
+			retry(false)
+		}
+		return true
+	}
+	return false
+}
+
+// ---- Atlas_Resource table & typed wire decode ----
+
+atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
+	#partial switch res {
+	case .Overview:     return {proc() -> core.Command {return core.Atlas_Overview{}}, atlas_overview_apply, "Atlas overview"}
+	case .Proposals:    return {proc() -> core.Command {return core.Proposal_List{brief = true}}, atlas_proposals_apply, "proposals"}
+	case .Policies:     return {proc() -> core.Command {return core.Policy_List{}}, atlas_policies_apply, "policies"}
+	case .Rejections:   return {proc() -> core.Command {return core.Rejection_List{}}, atlas_rejections_apply, "dismissed suggestions"}
+	case .Mods:         return {proc() -> core.Command {return core.Mod_List{}}, atlas_mods_apply, "mods"}
+	case .Instructions: return {proc() -> core.Command {return core.Instructions_Get{}}, atlas_instructions_apply, "instructions"}
+	case .Subagents:    return {proc() -> core.Command {return core.Subagent_Profiles_Get{}}, atlas_subprof_apply, "subagent profiles"}
+	case .Skills:       return {proc() -> core.Command {return core.Skills_Inventory{}}, atlas_skills_apply, "skills"}
+	case .Adoptions:    return {proc() -> core.Command {return core.Adoption_List{}}, atlas_adoptions_apply, "adoptions"}
+	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
+	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{limit = 50}}, atlas_ledger_apply, "change log"}
+	}
+	return {}
+}
+
+atlas_res_reset_arena :: proc(res: Atlas_Resource) -> runtime.Allocator {
+	slot := &atlas_page.res[res]
+	if slot.arena_init do virtual.arena_destroy(&slot.arena)
+	_ = virtual.arena_init_growing(&slot.arena)
+	slot.arena_init = true
+	return virtual.arena_allocator(&slot.arena)
+}
+
+// Decodes a core.Result into a typed core.Atlas_Wire_* struct allocated from a fresh arena,
+// swapping it into atlas_page.res[res] ONLY on success so a parse error never clobbers valid cache.
+atlas_res_decode :: proc(res: Atlas_Resource, r: core.Result, out: ^$T, fail_what: string) -> (ok: bool, a: runtime.Allocator) {
+	slot := &atlas_page.res[res]
+	if !r.ok {
+		atlas_load_set_err(&slot.load, r.error != "" ? r.error : fmt.tprintf("could not load %s", fail_what))
+		app.redraw = true
+		return false, {}
+	}
+	if r.pending || r.data == "" {
+		atlas_load_set_err(&slot.load, "background core reply did not finish")
+		app.redraw = true
+		return false, {}
+	}
+	next_arena: virtual.Arena
+	_ = virtual.arena_init_growing(&next_arena)
+	na := virtual.arena_allocator(&next_arena)
+	decoded_ok, _ := core.atlas_wire_decode(r.data, out, na)
+	if !decoded_ok {
+		virtual.arena_destroy(&next_arena)
+		atlas_load_set_err(&slot.load, fmt.tprintf("could not parse %s", fail_what))
+		app.redraw = true
+		return false, {}
+	}
+	if slot.arena_init do virtual.arena_destroy(&slot.arena)
+	slot.arena = next_arena
+	slot.arena_init = true
+	slot.loaded = true
+	atlas_load_set_err(&slot.load, "")
+	app.redraw = true
+	return true, virtual.arena_allocator(&slot.arena)
+}
+
+// Decodes an action Result payload into context.temp_allocator using core.atlas_wire_decode.
+atlas_decode_temp :: proc(data: string, out: ^$T) -> bool {
+	if data == "" do return false
+	ok, _ := core.atlas_wire_decode(data, out, context.temp_allocator)
+	return ok
+}
+
+atlas_res_refresh :: proc(res: Atlas_Resource, force := false) {
+	if res == .Subagents {
+		atlas_drawer_clear_if(Atlas_Drawer_Subprof_Reset)
+	}
+	spec := atlas_res_spec(res)
+	if spec.make_cmd == nil || spec.apply == nil do return
+	if r, ready := atlas_load_start(&atlas_page.res[res].load, spec.make_cmd(), force); ready {
+		spec.apply(r)
+	}
+}
+
+atlas_res_invalidate :: proc(set: bit_set[Atlas_Resource], refresh := false, force := false) {
+	for res in Atlas_Resource {
+		if res not_in set do continue
+		atlas_load_mark_mutated(&atlas_page.res[res].load)
+		if refresh {
+			if res == .Mem_Browse {
+				atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true, force = force)
+			} else {
+				atlas_res_refresh(res, force)
+			}
+		}
+	}
+}
+
+atlas_res_poll_all :: proc() -> bool {
+	changed := false
+	for res in ATLAS_STANDARD_RESOURCES {
+		slot := &atlas_page.res[res]
+		if !slot.load.async.active do continue
+		spec := atlas_res_spec(res)
+		status, r := client_async_poll(&slot.load.async, ATLAS_LOAD_TIMEOUT)
+		switch status {
+		case .Idle:
+		case .Pending:
+			if !slot.load.header_shown && time.tick_since(slot.load.async.sent_at) >= ATLAS_LOAD_HEADER_DELAY {
+				slot.load.header_shown = true
+				changed = true
+			}
+		case .Done:
+			was_dirty := slot.load.dirty
+			was_mutated := slot.load.mutated
+			slot.load.dirty = false
+			slot.load.mutated = false
+			slot.load.header_shown = false
+			changed = true
+			if was_mutated && was_dirty && client.sock != nil && !client.lost {
+				atlas_res_refresh(res, false)
+				continue
+			}
+			spec.apply(r)
+			if was_dirty && client.sock != nil && !client.lost {
+				atlas_res_refresh(res, false)
+			}
+		case .Lost:
+			slot.load.dirty = false
+			slot.load.mutated = false
+			slot.load.header_shown = false
+			atlas_load_set_err(&slot.load, LOST_NOTE)
+			changed = true
+		case .Timed_Out:
+			was_dirty := slot.load.dirty
+			slot.load.dirty = false
+			slot.load.mutated = false
+			slot.load.header_shown = false
+			atlas_load_set_err(&slot.load, "Timed out waiting for Deckhand's background core")
+			changed = true
+			if was_dirty && client.sock != nil && !client.lost {
+				atlas_res_refresh(res, false)
+			}
+		}
+	}
+	return changed
+}
+
+// Lazy active-tab refresh: refreshes overview + ONLY the active tab's resources.
+atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true) {
+	if refresh_overview do atlas_overview_refresh(force)
+	switch tab {
+	case .Chat, .Jobs:
+		// Overview only (Jobs reads state.jobs).
+	case .Memory:
+		if atlas_page.mem_mode == .Browse {
+			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true, force = force)
+		} else if force && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
+			atlas_memory_do_search(force = true)
+		}
+	case .Inbox:
+		for res in ([3]Atlas_Resource{.Proposals, .Rules, .Mods}) do atlas_res_refresh(res, force)
+	case .Skills_Rules:
+		for res in ([6]Atlas_Resource{.Instructions, .Subagents, .Skills, .Adoptions, .Policies, .Rules}) do atlas_res_refresh(res, force)
+		if len(atlas_page.policies) > 0 || !atlas_page.res[.Ledger].loaded {
+			atlas_res_refresh(.Ledger, force)
+		}
+	case .Mods:
+		atlas_res_refresh(.Mods, force)
+	case .History_Safety:
+		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
+	}
+}
+
+atlas_refresh_all :: proc(force := false) {
+	atlas_refresh_tab(atlas_page.tab, force)
+}
+
+atlas_overview_refresh :: proc(force := false) {
+	atlas_res_refresh(.Overview, force)
+}
+
+@(private = "package")
+atlas_overview_apply :: proc(r: core.Result) {
+	ov: core.Atlas_Wire_Overview
+	if ok, _ := atlas_res_decode(.Overview, r, &ov, "Atlas overview"); ok {
+		atlas_page.overview = ov
+	}
+}
+
+// Per frame (main.odin) and at layout sync (atlas_page_sync): applies arrived separate-core
+// replies (or records link-loss/timeout errors) without blocking the UI thread.
+atlas_page_tick :: proc() -> bool {
+	changed := false
+	if atlas_res_poll_all() do changed = true
+	if atlas_memory_browse_poll() do changed = true
+	if atlas_memory_search_poll() do changed = true
+	if atlas_memory_open_poll() do changed = true
+	if atlas_inst_adopt_poll() do changed = true
+	if atlas_skill_adopt_poll() do changed = true
+	if atlas_skills_trust_all_poll() do changed = true
+	if atlas_adopt_restore_poll() do changed = true
+	if atlas_skill_scope_poll() do changed = true
+	if atlas_ops_poll() do changed = true
+	return changed && atlas_session_active()
+}
+
+// ---- Non-blocking Atlas action runner (backed by Client_Async + Atlas_Op_Spec) ----
+
+@(private = "file")
+atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
+	heap := runtime.heap_allocator()
+	client_async_drop(&op.async, abandon = abandon)
+	delete(op.key, heap)
+	delete(op.arg1, heap)
+	delete(op.arg2, heap)
+	op.key = ""
+	op.arg1 = ""
+	op.arg2 = ""
+}
+
+atlas_ops_clear :: proc(abandon := false) {
+	for &op in atlas_page.ops {
+		atlas_op_free_fields(&op, abandon = abandon)
+	}
+	delete(atlas_page.ops)
+	atlas_page.ops = {}
+}
+
+atlas_op_in_flight :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0) -> bool {
+	for &op in atlas_page.ops {
+		if op.kind != kind do continue
+		if key != "" && op.key != key do continue
+		if uval != 0 && op.uval != uval do continue
+		return true
+	}
+	return false
+}
+
+// Derived row mutating state — single source of truth computed directly from atlas_page.ops.
+atlas_row_mutating :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0) -> bool {
+	return atlas_op_in_flight(kind, key, uval)
+}
+
+atlas_mod_mutating :: proc(id: string) -> bool {
+	return id != "" && (atlas_op_in_flight(.Mod_Approve, id) || atlas_op_in_flight(.Mod_Disable, id) || atlas_op_in_flight(.Mod_Revert, id))
+}
+
+atlas_skill_mutating :: proc(name: string) -> bool {
+	return name != "" && (
+		atlas_op_in_flight(.Skill_Graduate, name) ||
+		atlas_op_in_flight(.Skill_Archive, name) ||
+		atlas_op_in_flight(.Skill_Unarchive, name) ||
+		atlas_op_in_flight(.Skill_Remove, name) ||
+		atlas_op_in_flight(.Skill_Trust_Assets, name))
+}
+
+atlas_rule_mutating :: proc(id: string) -> bool {
+	return id != "" && (atlas_op_in_flight(.Rule_Approve, id) || atlas_op_in_flight(.Rule_Reject, id))
+}
+
+atlas_subprof_mutating :: proc(pk: string) -> bool {
+	return pk != "" && (atlas_op_in_flight(.Subprof_Reset, pk) || atlas_op_in_flight(.Subprof_Patch, pk) || atlas_op_in_flight(.Subprof_Delete, pk))
+}
+
+atlas_weekly_mutating :: proc(id: string, change_id: u64) -> bool {
+	return (id != "" && atlas_op_in_flight(.Weekly_Learned_Undo, id)) || (change_id > 0 && atlas_op_in_flight(.Ledger_Undo, uval = change_id))
+}
+
+atlas_op_cancel :: proc(kind: Atlas_Op_Kind, key := "") {
+	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
+		op := &atlas_page.ops[i]
+		if op.kind != kind do continue
+		if key != "" && op.key != key do continue
+		atlas_op_free_fields(op, abandon = true)
+		ordered_remove(&atlas_page.ops, i)
+	}
+}
+
+@(private = "file")
+atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
+	switch kind {
+	case .Policy_Check:
+		return {silent_err = true, on_done = atlas_policy_check_done}
+	case .Policy_Suggest:
+		return {fail_msg = "Could not check past sessions", refresh_all = true, on_done = atlas_policy_suggest_done}
+	case .Memory_Curate:
+		return {fail_msg = "Memory update failed", invalidates = {.Mem_Browse}, on_done = atlas_memory_curate_done, on_fail = atlas_memory_curate_fail}
+	case .Ledger_Check:
+		return {fail_msg = "Integrity check failed", invalidates = {.Ledger, .Overview}, on_done = atlas_ledger_check_done}
+	case .Ledger_Undo:
+		return {fail_msg = "Undo failed", on_done = atlas_ledger_undo_done}
+	case .Inst_Edit_Refresh:
+		return {on_raw = atlas_inst_edit_refresh_raw}
+	case .Inst_Edit_Create:
+		return {fail_msg = "Could not create instructions", invalidates = {.Instructions}, on_done = atlas_inst_edit_create_done, on_fail = atlas_inst_edit_create_fail}
+	case .Subprof_Edit_Refresh:
+		return {on_raw = atlas_subprof_edit_refresh_raw}
+	case .Subprof_Edit_Create:
+		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_edit_create_done, on_fail = atlas_subprof_edit_create_fail}
+	case .Subprof_Reset:
+		return {fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
+	case .Subprof_Patch:
+		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true}
+	case .Subprof_Create:
+		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
+	case .Subprof_Clone:
+		return {fail_msg = "Could not clone subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_clone_done, on_fail = atlas_subprof_clone_fail}
+	case .Subprof_Delete:
+		return {fail_msg = "Could not delete subagent profile", ok_msg = "Deleted subagent profile (undoable in Change Log)", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
+	case .Subprof_Adopt:
+		return {fail_msg = "Could not adopt native subagent", ok_msg = "Adopted native subagent into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_done, on_fail = atlas_subprof_adopt_fail}
+	case .Subprof_Adopt_All:
+		return {fail_msg = "Could not adopt native subagents", ok_msg = "Adopted global native subagents into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_all_done, on_fail = atlas_subprof_adopt_all_fail}
+	case .Drift_Lint:
+		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
+	case .Curator_Run:
+		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
+	case .Review_Run:
+		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
+	case .Proposal_Triage:
+		return {fail_msg = "Could not update suggestion", invalidates = {.Proposals}, refresh_all = true, on_done = atlas_proposal_triage_done, on_fail = atlas_proposal_triage_fail}
+	case .Synthesis_Run:
+		return {fail_msg = "Could not check patterns", invalidates = {.Overview, .Proposals}, on_done = atlas_synthesis_done}
+	case .Weekly_Learned_Undo:
+		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true}
+	case .Policy_Toggle:
+		return {fail_msg = "Could not update policy", invalidates = {.Policies}, refresh_all = true, on_done = atlas_policy_toggle_done}
+	case .Rejection_Restore:
+		return {fail_msg = "Could not restore dismissed item", ok_msg = "Restored — Deckhand can suggest this pattern again", invalidates = {.Rejections}, refresh_all = true, on_done = atlas_rejection_restore_done}
+	case .Mod_Restart_Safe:
+		return {fail_msg = "Restart without mods failed", ok_msg = "Mods paused & hosts stopped", invalidates = {.Mods, .Overview}, refresh_all = true}
+	case .Mod_Approve:
+		return {fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true}
+	case .Mod_Disable:
+		return {fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true}
+	case .Mod_Revert:
+		return {fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true}
+	case .Skill_Graduate:
+		return {fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+	case .Skill_Archive:
+		return {fail_msg = "Archive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+	case .Skill_Unarchive:
+		return {fail_msg = "Unarchive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+	case .Skill_Remove:
+		return {fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
+	case .Skill_Trust_Assets:
+		return {fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skill_trust_done}
+	case .Inst_Set_Mode:
+		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, on_done = atlas_inst_set_mode_done}
+	case .Rule_Approve:
+		return {fail_msg = "Approve failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
+	case .Rule_Reject:
+		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
+	case .Rule_Prune:
+		return {fail_msg = "Rule prune check failed", ok_msg = "Checked 90-day rule pruning candidates", refresh_all = true}
+	case .Job_Open:
+		return {fail_msg = "Could not open job note"}
+	}
+	return {}
+}
+
+atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
+	heap := runtime.heap_allocator()
+	key_t := strings.clone(key, context.temp_allocator)
+	arg1_t := strings.clone(arg1, context.temp_allocator)
+	arg2_t := strings.clone(arg2, context.temp_allocator)
+	a: Client_Async
+	r, ready, err := client_async_start(&a, cmd, now = now)
+	if err != "" {
+		if kind == .Memory_Curate {
+			atlas_mem_set_curate_err(err)
+		}
+		if !atlas_op_spec(kind).silent_err {
+			toast_show(err, err = true)
+		}
+		app.redraw = true
+		return false
+	}
+	if ready {
+		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
+	}
+	if atlas_page.ops == nil {
+		atlas_page.ops = make([dynamic]Atlas_Async_Op, 0, 4, heap)
+	}
+	append(&atlas_page.ops, Atlas_Async_Op{
+		kind  = kind,
+		async = a,
+		key   = key_t != "" ? strings.clone(key_t, heap) : "",
+		arg1  = arg1_t != "" ? strings.clone(arg1_t, heap) : "",
+		arg2  = arg2_t != "" ? strings.clone(arg2_t, heap) : "",
+		uval  = uval,
+		bval  = bval,
+	})
+	app.redraw = true
+	return true
+}
+
+atlas_ops_poll :: proc() -> bool {
+	if len(atlas_page.ops) == 0 do return false
+	changed := false
+	i := 0
+	for i < len(atlas_page.ops) {
+		status, r := client_async_poll(&atlas_page.ops[i].async, ATLAS_ACTION_TIMEOUT)
+		if status == .Pending {
+			i += 1
+			continue
+		}
+		op := atlas_page.ops[i]
+		key_t := strings.clone(op.key, context.temp_allocator)
+		arg1_t := strings.clone(op.arg1, context.temp_allocator)
+		arg2_t := strings.clone(op.arg2, context.temp_allocator)
+		atlas_op_free_fields(&atlas_page.ops[i], abandon = false)
+		ordered_remove(&atlas_page.ops, i)
+		changed = true
+		spec := atlas_op_spec(op.kind)
+		switch status {
+		case .Done:
+			_ = atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
+		case .Lost:
+			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
+			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
+		case .Timed_Out:
+			msg := "Timed out waiting for Deckhand's background core"
+			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
+			if !spec.silent_err {
+				toast_show(msg, err = true)
+				atlas_refresh_all()
+			}
+		case .Idle, .Pending:
+		}
+		app.redraw = true
+	}
+	return changed
+}
+
+atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
+	spec := atlas_op_spec(kind)
+	if spec.on_raw != nil {
+		return spec.on_raw(r, key, arg1, arg2, uval, bval)
+	}
+	if !r.ok || r.pending {
+		handled := spec.on_fail != nil && spec.on_fail(kind, r, key, arg1, arg2, uval, bval)
+		if !handled && !spec.silent_err {
+			fb := spec.fail_msg != "" ? spec.fail_msg : "Action failed"
+			if !r.ok {
+				toast_show(r.error != "" ? r.error : fb, err = true)
+			} else {
+				toast_show(fmt.tprintf("%s — background core reply did not finish", fb), err = true)
+			}
+		}
+		if spec.refresh_on_err {
+			atlas_res_invalidate(spec.invalidates, refresh = true, force = kind == .Skill_Remove)
+		}
+		app.redraw = true
+		return false
+	}
+
+	toasted := spec.on_done != nil && spec.on_done(kind, r, key, arg1, arg2, uval, bval)
+	if !toasted && spec.ok_msg != "" {
+		toast_show(spec.ok_msg)
+	}
+	if spec.refresh_all {
+		atlas_res_invalidate(spec.invalidates, refresh = false)
+		atlas_refresh_all()
+	} else if spec.invalidates != {} {
+		atlas_res_invalidate(spec.invalidates, refresh = true)
+	}
+	app.redraw = true
+	return true
+}
+
+// ---- Full cleanup helper (used by tests to reset Atlas state with zero leaks) ----
+
+atlas_page_cleanup :: proc() {
+	heap := runtime.heap_allocator()
+	atlas_ops_clear()
+	atlas_drawer_clear()
+	atlas_skill_picker_clear()
+	atlas_clear_tab_scope_filter()
+	atlas_prop_ui_clear()
+	atlas_inst_adopt_op_clear(abandon = false)
+	atlas_skill_adopt_op_clear(abandon = false)
+	client_async_drop(&atlas_page.skills_trust_all_async, abandon = false)
+	atlas_adopt_restore_op_clear(abandon = false)
+	atlas_skill_scope_op_clear(abandon = false)
+	for res in Atlas_Resource {
+		slot := &atlas_page.res[res]
+		if slot.arena_init do virtual.arena_destroy(&slot.arena)
+		atlas_load_clear(&slot.load, abandon = false)
+		slot^ = {}
+	}
+	atlas_mem_browse_stage_discard()
+	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
+	atlas_page.jobs_arena_init = false
+	delete(atlas_page.inbox_selected_id)
+	delete(atlas_page.inbox_expanded_id)
+	delete(atlas_page.mem_search_req_query, heap)
+	delete(atlas_page.mem_search_shown_query, heap)
+	delete(atlas_page.mem_search_pending_q, heap)
+	delete(atlas_page.mem_open_req_id, heap)
+	delete(atlas_page.mem_open_err_id, heap)
+	delete(atlas_page.mem_curate_err)
+	delete(atlas_page.mem_selected_id)
+	delete(atlas_page.mem_forget_confirm_id)
+	delete(atlas_page.mem_field.buf)
+	delete(atlas_page.sr_field.buf)
+	delete(atlas_page.drawer_field.buf)
+}

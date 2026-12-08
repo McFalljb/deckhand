@@ -24,6 +24,7 @@ UI_Hit_Entry :: struct {
 	tip:      string,
 	tip_keys: string,
 	pane_id:  u64, // 0 = global/window, >0 = checked inside hit_pane()
+	clip_id:  clay.ElementId, // optional scroll/clip container; PointerOver(clip_id) required
 }
 
 // One action collapsed into a bar's `…` overflow menu.
@@ -47,6 +48,9 @@ ui_hscroll_clips: [dynamic]u32
 ui_hit_strings: [dynamic]string
 
 @(private = "file")
+ui_hit_clip_stack: [dynamic]clay.ElementId
+
+@(private = "file")
 ui_overflow_menus: map[u32][dynamic]UI_Overflow_Item
 
 @(private = "file")
@@ -58,9 +62,11 @@ ui_hit_reset :: proc() {
 	if ui_hits.allocator.procedure == nil do ui_hits = make([dynamic]UI_Hit_Entry, 0, 128, heap)
 	if ui_hscroll_clips.allocator.procedure == nil do ui_hscroll_clips = make([dynamic]u32, 0, 16, heap)
 	if ui_hit_strings.allocator.procedure == nil do ui_hit_strings = make([dynamic]string, 0, 128, heap)
+	if ui_hit_clip_stack.allocator.procedure == nil do ui_hit_clip_stack = make([dynamic]clay.ElementId, 0, 8, heap)
 	if ui_input_weights == nil do ui_input_weights = make(map[u32]u16, 16, heap)
 	clear(&ui_hits)
 	clear(&ui_hscroll_clips)
+	clear(&ui_hit_clip_stack)
 	clear(&ui_input_weights)
 	for s in ui_hit_strings do delete(s, heap)
 	clear(&ui_hit_strings)
@@ -97,16 +103,35 @@ ui_hit_intern :: proc(s: string) -> string {
 	return c
 }
 
+// Pushes/pops a clip/scroll container so layout-registered hits inside it are ignored when scrolled out of bounds.
+ui_hit_clip_begin :: proc(id: clay.ElementId) {
+	if ui_hit_clip_stack.allocator.procedure == nil {
+		ui_hit_clip_stack = make([dynamic]clay.ElementId, 0, 8, runtime.heap_allocator())
+	}
+	append(&ui_hit_clip_stack, id)
+}
+
+ui_hit_clip_end :: proc() {
+	if len(ui_hit_clip_stack) > 0 do pop(&ui_hit_clip_stack)
+}
+
+ui_hit_clip_current :: proc() -> clay.ElementId {
+	if len(ui_hit_clip_stack) == 0 do return {}
+	return ui_hit_clip_stack[len(ui_hit_clip_stack) - 1]
+}
+
 // Registers a Clay element's Hit and optional tooltip for the current layout frame.
-ui_hit_reg :: proc(id: clay.ElementId, hit: Hit, tip := "", tip_keys := "", pane_id: u64 = 0) {
+ui_hit_reg :: proc(id: clay.ElementId, hit: Hit, tip := "", tip_keys := "", pane_id: u64 = 0, clip_id: clay.ElementId = {}) {
 	if hit == nil do return
 	if ui_hits.allocator.procedure == nil do ui_hit_reset()
+	eff_clip := clip_id.id != 0 ? clip_id : ui_hit_clip_current()
 	append(&ui_hits, UI_Hit_Entry{
 		id       = id,
 		hit      = hit,
 		tip      = ui_hit_intern(tip),
 		tip_keys = ui_hit_intern(tip_keys),
 		pane_id  = pane_id,
+		clip_id  = eff_clip,
 	})
 }
 
@@ -116,6 +141,7 @@ ui_hit_lookup :: proc() -> Hit {
 	fp_id: u64 = fp != nil ? fp.id : 0
 	for i := len(ui_hits) - 1; i >= 0; i -= 1 {
 		e := ui_hits[i]
+		if e.clip_id.id != 0 && !clay.PointerOver(e.clip_id) do continue
 		if e.pane_id != 0 {
 			if fp == nil || e.pane_id != fp_id do continue
 			if pane_inside(fp, e.id, app.pointer.x, app.pointer.y) do return e.hit

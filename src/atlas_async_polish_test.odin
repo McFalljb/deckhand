@@ -40,10 +40,7 @@ ap_ui :: proc() -> bool {
 
 @(private = "file")
 ap_load_clear :: proc(l: ^Atlas_Async_Load) {
-	heap := runtime.heap_allocator()
-	delete(l.req_id, heap)
-	delete(l.err, heap)
-	l^ = {}
+	atlas_load_clear(l, abandon = false)
 }
 
 @(private = "file")
@@ -104,55 +101,7 @@ ap_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: str
 
 @(private = "file")
 ap_atlas_cleanup :: proc() {
-	heap := runtime.heap_allocator()
-	atlas_ops_clear()
-	atlas_skill_picker_clear()
-	atlas_skill_remove_confirm_clear()
-	if atlas_page.ov_arena_init do virtual.arena_destroy(&atlas_page.ov_arena)
-	if atlas_page.prop_arena_init do virtual.arena_destroy(&atlas_page.prop_arena)
-	if atlas_page.pol_arena_init do virtual.arena_destroy(&atlas_page.pol_arena)
-	if atlas_page.rej_arena_init do virtual.arena_destroy(&atlas_page.rej_arena)
-	if atlas_page.mods_arena_init do virtual.arena_destroy(&atlas_page.mods_arena)
-	if atlas_page.mem_browse_arena_init do virtual.arena_destroy(&atlas_page.mem_browse_arena)
-	if atlas_page.mem_browse_stage.arena_init do virtual.arena_destroy(&atlas_page.mem_browse_stage.arena)
-	if atlas_page.mem_arena_init do virtual.arena_destroy(&atlas_page.mem_arena)
-	if atlas_page.mem_open_arena_init do virtual.arena_destroy(&atlas_page.mem_open_arena)
-	if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
-	if atlas_page.inst_arena_init do virtual.arena_destroy(&atlas_page.inst_arena)
-	if atlas_page.adopt_arena_init do virtual.arena_destroy(&atlas_page.adopt_arena)
-	if atlas_page.rules_arena_init do virtual.arena_destroy(&atlas_page.rules_arena)
-	if atlas_page.led_arena_init do virtual.arena_destroy(&atlas_page.led_arena)
-	loads := [18]^Atlas_Async_Load{
-		&atlas_page.ov_load,
-		&atlas_page.prop_load,
-		&atlas_page.pol_load,
-		&atlas_page.rej_load,
-		&atlas_page.mods_load,
-		&atlas_page.mem_browse_load,
-		&atlas_page.mem_search_load,
-		&atlas_page.mem_open_load,
-		&atlas_page.skills_load,
-		&atlas_page.inst_load,
-		&atlas_page.adopt_load,
-		&atlas_page.rules_load,
-		&atlas_page.led_load,
-		&atlas_page.inst_adopt_load,
-		&atlas_page.skill_adopt_load,
-		&atlas_page.skills_trust_all_load,
-		&atlas_page.adopt_restore_load,
-		&atlas_page.skill_scope_load,
-	}
-	for l in loads {
-		delete(l.req_id, heap)
-		delete(l.err, heap)
-	}
-	delete(atlas_page.inbox_selected_id)
-	delete(atlas_page.inbox_expanded_id)
-	delete(atlas_page.mem_selected_id)
-	delete(atlas_page.mem_forget_confirm_id)
-	delete(atlas_page.mem_curate_err)
-	delete(atlas_page.mem_field.buf)
-	delete(atlas_page.sr_field.buf)
+	atlas_page_cleanup()
 }
 
 // Separate-core socketpair tests proving the 7 false-success actions (ledger undo/check, drift
@@ -207,8 +156,7 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 
 	atlas_page = {tab = .History_Safety, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
-	_ = virtual.arena_init_growing(&atlas_page.rules_arena)
-	atlas_page.rules_arena_init = true
+	_ = atlas_res_reset_arena(.Rules)
 
 	// 1. atlas_ledger_undo: non-blocking, no false "Reverted" toast while pending, double-click guarded, error reply shows error.
 	t0 := time.tick_now()
@@ -365,20 +313,18 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
-	_ = virtual.arena_init_growing(&atlas_page.prop_arena)
-	atlas_page.prop_arena_init = true
-	pa := virtual.arena_allocator(&atlas_page.prop_arena)
-	atlas_page.proposals = make([dynamic]Atlas_Proposal_Row, 0, 4, pa)
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-1", kind = "memory", summary = "Use rg over grep"})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-2", kind = "policy", policy_kind = "error_streak_redirect", policy_threshold = 4, scope_projects = "/tmp/repo", summary = "Loop guard"})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-3", kind = "memory", summary = "Run tests"})
+	pa := atlas_prop_reset_arena()
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "memory", summary = "Use rg over grep"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-2", kind = "policy", policy_kind = "error_streak_redirect", policy_threshold = 4, scope_projects = "/tmp/repo", summary = "Loop guard"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-3", kind = "memory", summary = "Run tests"})
+	_ = pa
 
 	// 1. Inbox approve (A): non-blocking, marks mutating, NO toast while pending, double-submit guarded.
 	atlas_inbox_set_selected(0)
 	t0 := time.tick_now()
 	testing.expect(t, atlas_inbox_triage("approve"), "approve dispatched")
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "inbox triage must not block")
-	testing.expect(t, atlas_page.proposals[0].mutating, "proposal marked mutating while in flight")
+	testing.expect(t, atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "proposal marked mutating while in flight")
 	testing.expect_value(t, len(atlas_page.proposals), 3)
 	testing.expect_value(t, toast.text, "")
 
@@ -394,7 +340,7 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"stale proposal"}}}}`, app_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
-		testing.expect(t, !atlas_page.proposals[0].mutating, "mutating cleared on error")
+		testing.expect(t, !atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "mutating cleared on error")
 		testing.expect_value(t, len(atlas_page.proposals), 3)
 		testing.expect_value(t, toast.text, "stale proposal")
 		testing.expect(t, toast.err, "error toast shown")
@@ -425,16 +371,16 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 	ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"summary_text":"2 of 25 sessions"}}}}}}`, pc2))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect_value(t, atlas_page.proposals[0].live_check_summary, "2 of 25 sessions")
+	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[0].id).live_check_summary, "2 of 25 sessions")
 
 	// 3. Link loss clears mutating on in-flight dismiss_once (X) and surfaces LOST_NOTE.
 	toast_clear()
 	atlas_inbox_set_selected(1) // p-3
 	testing.expect(t, atlas_inbox_triage("dismiss_once"), "dismiss_once dispatched")
-	testing.expect(t, atlas_page.proposals[1].mutating, "p-3 mutating")
+	testing.expect(t, atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[1].id), "p-3 mutating")
 	client.lost = true
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.proposals[1].mutating, "p-3 mutating cleared on link loss")
+	testing.expect(t, !atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[1].id), "p-3 mutating cleared on link loss")
 	testing.expect_value(t, toast.text, LOST_NOTE)
 	testing.expect(t, toast.err, "link loss toast is error")
 
@@ -830,13 +776,11 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	state.home_open = true
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
-	_ = virtual.arena_init_growing(&atlas_page.prop_arena)
-	atlas_page.prop_arena_init = true
-	pa := virtual.arena_allocator(&atlas_page.prop_arena)
-	atlas_page.proposals = make([dynamic]Atlas_Proposal_Row, 0, 3, pa)
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-0", kind = "memory", summary = "First"})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-1", kind = "memory", summary = "Second"})
-	append(&atlas_page.proposals, Atlas_Proposal_Row{id = "p-2", kind = "memory", summary = "Third"})
+	pa := atlas_prop_reset_arena()
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-0", kind = "memory", summary = "First"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "memory", summary = "Second"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-2", kind = "memory", summary = "Third"})
+	_ = pa
 
 	// 1. P1: Approve row 0, then move selection to row 2 and expand row 2 while row 0 is in flight.
 	atlas_inbox_set_selected(0)
@@ -864,19 +808,19 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 
 	// 2. P2: .Timed_Out clears mutating, toasts error, and triggers refresh to reconcile UI.
 	// Clear prior refresh loads first so we can verify Timed_Out starts a fresh one.
-	ap_load_clear(&atlas_page.ov_load)
-	ap_load_clear(&atlas_page.prop_load)
+	ap_load_clear(&atlas_page.res[.Overview].load)
+	ap_load_clear(&atlas_page.res[.Proposals].load)
 	toast_clear()
 	atlas_inbox_set_selected(0) // p-1
 	testing.expect(t, atlas_inbox_triage("dismiss_once"), "dismiss_once dispatched")
-	testing.expect(t, atlas_page.proposals[0].mutating, "p-1 mutating while in flight")
+	testing.expect(t, atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "p-1 mutating while in flight")
 	testing.expect_value(t, len(atlas_page.ops), 1)
 	// Backdate sent_at past ATLAS_ACTION_TIMEOUT to trigger .Timed_Out deterministically.
 	atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.proposals[0].mutating, "mutating cleared on timeout")
+	testing.expect(t, !atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "mutating cleared on timeout")
 	testing.expect(t, toast.err && strings.contains(toast.text, "Timed out"), "timeout error toast shown")
-	testing.expect(t, atlas_page.ov_load.loading && atlas_page.prop_load.loading, "atlas_refresh_all triggered after timeout")
+	testing.expect(t, atlas_page.res[.Overview].load.async.active && atlas_page.res[.Proposals].load.async.active, "atlas_refresh_all triggered after timeout")
 
 	// 3. P2: .Job_Open is non-blocking async; error shows toast, ok opens inside Atlas without closing Atlas.
 	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)

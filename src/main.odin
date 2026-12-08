@@ -583,7 +583,7 @@ frame :: proc "c" () {
 	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
 	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
 	if project_search_tick() do app.redraw = true // background project search results arrived (project_search.odin)
-	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
+	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_ops.odin)
 	if ui_async_tick() do app.redraw = true // non-blocking settings, browser, annotate and job-sheet replies (client_async.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -1665,12 +1665,8 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				palette_run_index(palette.selected)
 			} else if in_filter {
 				filter_enter()
-			} else if state.focus_widget == "atlas_subprof_slug" {
-				atlas_subprof_new_submit()
-			} else if state.focus_widget == "atlas_subprof_clone_slug" {
-				atlas_subprof_clone_submit()
-			} else if state.focus_widget == "atlas_subprof_meta_input" {
-				atlas_subprof_meta_save()
+			} else if atlas_input_focused() {
+				atlas_input_submit()
 			} else if state.focus_widget == "panel_prompt" {
 				panel_prompt_submit()
 			} else if state.focus_widget == "rename_session" {

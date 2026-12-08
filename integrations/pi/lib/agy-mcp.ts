@@ -402,8 +402,112 @@ export function extractPiTools(context: any): PiToolDef[] {
 	return [...map.values()].filter((t) => !EXCLUDED_TOOLS.has(t.name));
 }
 
-/** Pi built-in system prompt sections that agy already supplies itself. */
-const AGY_NATIVE_SECTIONS = new Set(["preamble", "tools", "rules", "docs", "cwd", "project_context"]);
+/** Pi built-in system prompt sections that agy already supplies itself. (`preamble` is filtered separately so custom/subagent preambles survive.) */
+const AGY_NATIVE_SECTIONS = new Set(["tools", "rules", "docs", "cwd", "project_context"]);
+
+/** Matches pi's generic built-in preamble (as opposed to custom or `<active_agent .../>` agent preambles). */
+const PI_BUILTIN_PREAMBLE_RE = /^(?:You are pi\.?$|You are (?:a |an expert )?coding assistant\b)/i;
+
+function isPiBuiltinPreamble(text: string): boolean {
+	const trimmed = text.trim();
+	if (!trimmed) return true;
+	if (/<active_agent\b/i.test(trimmed)) return false;
+	return PI_BUILTIN_PREAMBLE_RE.test(trimmed);
+}
+
+const PI_HAS_TAGGED_SECTIONS_RE = /(?:^|\r?\n)<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\r?\n/;
+const PI_TAGGED_NATIVE_SECTION_RE = /(?:^|\r?\n+)<(tools|rules|docs|project_context|cwd)>\r?\n[\s\S]*?\r?\n<\/\1>(?=\r?\n|$)/g;
+const PI_TRAILING_SECTION_TAGS = new Set([
+	"tools",
+	"rules",
+	"docs",
+	"addendum",
+	"project_context",
+	"skills",
+	"available_skills",
+	"cwd",
+	"deckhand_memory",
+	"gpt_rules",
+	"autoresearch",
+	"runtime_policies",
+	"tool_guidance",
+]);
+
+function hasOddFenceCount(text: string): boolean {
+	let count = 0;
+	for (const line of text.split(/\r?\n/)) {
+		if (/^\s*`{3,}/.test(line)) count += 1;
+	}
+	return count % 2 === 1;
+}
+
+/**
+ * Strips pi's native tagged sections from the trailing pi-appended section sequence at the end
+ * of a flattened custom/replace-mode prompt, leaving `<rules>` or code-fenced `<cwd>` examples
+ * inside the custom agent's preamble body intact.
+ */
+function stripTrailingPiNativeSections(text: string): string {
+	let head = text.trimEnd();
+	let untaggedTail = "";
+
+	// Preserve an untagged `# Deckhand Managed Instructions` / `# Deckhand Loaded Memory` tail
+	// appended after pi's last tagged section (e.g. `</cwd>\n\n# Deckhand Loaded Memory...`).
+	const tailMatch = /([\s\S]*\r?\n<\/[a-z][a-z0-9_]*>)\r?\n+(# Deckhand (?:Managed Instructions|Loaded Memory)\b[\s\S]*)$/.exec(head);
+	if (tailMatch) {
+		head = tailMatch[1];
+		untaggedTail = tailMatch[2];
+	}
+
+	const trailing: { tag: string; raw: string }[] = [];
+	while (head.length > 0) {
+		const closeMatch = /\r?\n<\/([a-z][a-z0-9_]*)>$/.exec(head);
+		if (!closeMatch) break;
+		const tag = closeMatch[1];
+		if (!PI_TRAILING_SECTION_TAGS.has(tag)) break;
+		const beforeClose = head.slice(0, closeMatch.index);
+
+		// Find the LAST line-aligned `<tag>\n` before `</tag>` so a lone `<cwd>` inside an
+		// earlier code fence can never span down to pi's real trailing `</cwd>`.
+		const openRe = new RegExp(`(?:^|\\r?\\n)<${tag}>\\r?\\n`, "g");
+		let lastOpen: RegExpExecArray | null = null;
+		for (let m = openRe.exec(beforeClose); m !== null; m = openRe.exec(beforeClose)) {
+			lastOpen = m;
+		}
+		if (!lastOpen) break;
+
+		const blockStart = lastOpen[0].startsWith("\r\n")
+			? lastOpen.index + 2
+			: lastOpen[0].startsWith("\n") || lastOpen[0].startsWith("\r")
+				? lastOpen.index + 1
+				: lastOpen.index;
+		const inner = beforeClose.slice(lastOpen.index + lastOpen[0].length);
+		if (hasOddFenceCount(inner) || hasOddFenceCount(head.slice(0, blockStart))) break;
+
+		trailing.push({ tag, raw: head.slice(blockStart) });
+		head = head.slice(0, blockStart).trimEnd();
+	}
+
+	if (trailing.length === 0) return text;
+	trailing.reverse();
+
+	// In replace-mode prompts, pi replaces preamble/tools/rules/docs and appends project_context/
+	// skills/cwd. Only drop a trailing `<rules>` block when `<tools>` or `<docs>` is also in the
+	// trailing sequence, so a custom agent body ending with `<rules>...</rules>` stays intact.
+	const hasPiHeaderTags = trailing.some((s) => s.tag === "tools" || s.tag === "docs");
+	const kept: string[] = [];
+	if (head) kept.push(head);
+	for (const sec of trailing) {
+		if (sec.tag === "project_context" || sec.tag === "cwd" || sec.tag === "tools" || sec.tag === "docs") {
+			continue;
+		}
+		if (sec.tag === "rules" && hasPiHeaderTags) {
+			continue;
+		}
+		kept.push(sec.raw);
+	}
+	if (untaggedTail) kept.push(untaggedTail);
+	return kept.join("\n\n");
+}
 
 /**
  * Filters out `<skill>` blocks inside `<available_skills>` whose `<name>` is already loaded
@@ -441,17 +545,15 @@ export function filterAvailableSkills(text: string, nativePluginSkills?: Readonl
 function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: ReadonlySet<string>): string {
 	if (joined.length <= 40 || /^You are pi\.?$/i.test(joined)) return "";
 	let body = joined;
-	if (/^You are (?:a |an expert )?coding assistant\b/i.test(joined)) {
+	const hasTaggedSections = PI_HAS_TAGGED_SECTIONS_RE.test(joined);
+	if (/^You are (?:a |an expert )?coding assistant\b/i.test(joined) && !/<active_agent\b/i.test(joined)) {
 		// Current pi (1.7+) wraps every non-preamble section in `<name>\n...\n</name>` tags.
 		// Strip the leading preamble and whole tagged native sections (`tools`, `rules`, `docs`,
 		// `project_context`, `cwd`) so `<addendum>` (ATLAS.md, APPEND_SYSTEM.md, guide), `<skills>`,
 		// and custom/appended sections survive cleanly.
-		if (/\n<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\n/.test(joined)) {
+		if (hasTaggedSections) {
 			body = joined.replace(/^You are (?:a |an expert )?coding assistant[^\n]*(?:\n+|$)/i, "");
-			body = body.replace(
-				/(?:^|\n+)<(tools|rules|docs|project_context|cwd)>\n[\s\S]*?\n<\/\1>(?=\n|$)/g,
-				"\n\n",
-			);
+			body = body.replace(PI_TAGGED_NATIVE_SECTION_RE, "\n\n");
 		} else {
 			// Untagged older pi fallback.
 			const headerEndMatchers = [
@@ -479,6 +581,12 @@ function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: Readonl
 				"\n\n",
 			);
 		}
+	} else if (hasTaggedSections) {
+		// Flattened `systemPromptMode: "replace"` prompts (e.g. `<active_agent name="..."/>`)
+		// still carry pi's trailing tagged native blocks (`<project_context>`, `<cwd>`, etc.).
+		// Strip only from the trailing pi-appended sequence so `<rules>` or code-fenced `<cwd>`
+		// examples inside the custom agent's body stay intact.
+		body = stripTrailingPiNativeSections(body);
 	}
 	return filterAvailableSkills(body, nativePluginSkills).replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -513,9 +621,11 @@ export function extractPiSystemPromptSectionMap(context: any, nativePluginSkills
 
 	const out = new Map<string, string>();
 	if (sawSections) {
-		// Preserve pi's addendum, skills (e.g. Atlas's deckhand-desk), and every custom extension section
+		// Preserve custom/subagent preambles, pi's addendum, skills (e.g. Atlas's deckhand-desk),
+		// and every custom extension section while dropping pi's generic built-in sections.
 		for (const [name, value] of sections) {
 			if (AGY_NATIVE_SECTIONS.has(name)) continue;
+			if (name === "preamble" && isPiBuiltinPreamble(value)) continue;
 			const trimmed = filterAvailableSkills(value.trim(), nativePluginSkills);
 			if (trimmed) out.set(name, trimmed);
 		}
@@ -581,12 +691,18 @@ export function extractPiSystemPrompt(
 	hasGateway?: boolean,
 	deckhandFirstHook?: boolean,
 	noDelegation?: boolean,
+	isSubagentChild?: boolean,
 ): string | undefined {
 	const out: string[] = [];
 	const core = extractPiSystemPromptSections(context, nativePluginSkills);
 	if (core) out.push(core);
 
 	const effectiveTools = bridgedTools.filter((t) => t?.name && t.name !== BRIDGE_GATEWAY_TOOL);
+	const header = isSubagentChild ? "[Deckhand pi subagent]" : "[Deckhand pi session]";
+	const intro = isSubagentChild
+		? "You are running as a Deckhand pi subagent."
+		: "You are running inside a Deckhand pi tab.";
+	const sessionLabel = isSubagentChild ? "this subagent's" : "this pi session's";
 	if (effectiveTools.length > 0) {
 		const toolSet = new Set(effectiveTools.map((t) => t.name));
 		const gatewayActive = hasGateway ?? planBridgeTools(effectiveTools).gateway !== undefined;
@@ -601,22 +717,22 @@ export function extractPiSystemPrompt(
 					: `...and ${omitted} more`,
 		);
 		const hints: string[] = [];
-		if (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later")) {
+		if (!isSubagentChild && (toolSet.has("bash_bg") || toolSet.has("monitor") || toolSet.has("wake_later"))) {
 			hints.push(
 				"For long commands (>a few seconds: servers, watchers, builds, test suites) or timers, prefer bash_bg / monitor / wake_later over built-in background run_command or schedule (run quick searches/listings synchronously): built-in background tasks block the pi turn, while bash_bg releases it and shows in Shells.",
 			);
 		}
-		if (toolSet.has("subagents_enable") || toolSet.has("subagent")) {
+		if (!isSubagentChild && (toolSet.has("subagents_enable") || toolSet.has("subagent"))) {
 			hints.push(
 				"For delegation, external web research, cross-provider adversarial reviews, and simplification, prefer pi's subagent tool (deckhand.worker, deckhand.reviewer, deckhand.researcher, deckhand.simplifier; call subagents_enable({}) first only if subagent is not yet listed) over built-in invoke_subagent.",
 			);
 		}
-		if (toolSet.has("pi_tab_open")) {
+		if (!isSubagentChild && toolSet.has("pi_tab_open")) {
 			hints.push(
 				"For spawning fresh isolated peer Pi tabs (e.g. running /autoresearch or separate agent arms), use pi_tab_open / pi_tab_status / pi_tab_send / pi_tab_close; native wakeups arrive automatically when peers finish.",
 			);
 		}
-		if (toolSet.has("action_item")) {
+		if (!isSubagentChild && toolSet.has("action_item")) {
 			hints.push(
 				"For non-blocking questions, choices, or clarifications while you still have independent work to do, file a right-sidebar action item with action_item (answers arrive automatically when your turn ends or when idle — never poll list); keep ask_user for blocking questions where you cannot proceed.",
 			);
@@ -639,11 +755,11 @@ export function extractPiSystemPrompt(
 				? " Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session."
 				: "");
 		out.push(
-			`[Deckhand pi session]\nYou are running inside a Deckhand pi tab. The "${BRIDGE_MCP_SERVER}" MCP server exposes this pi session's live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
+			`${header}\n${intro} The "${BRIDGE_MCP_SERVER}" MCP server exposes ${sessionLabel} live Deckhand and pi extension tools (${names}). Always prefer these Deckhand/pi MCP tools over overlapping built-in tools.${gatewayNote}${deckhandFirstNote}${hints.length ? `\n${hints.map((h) => `- ${h}`).join("\n")}` : ""}`,
 		);
 	} else if (deckhandFirstHook && noDelegation) {
 		out.push(
-			"[Deckhand pi session]\nYou are running inside a Deckhand pi tab. Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session.",
+			`${header}\n${intro} Antigravity's built-in invoke_subagent, define_subagent and swarm are blocked in this session.`,
 		);
 	}
 

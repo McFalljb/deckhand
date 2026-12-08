@@ -30,7 +30,9 @@ git -C <repo> worktree add -b <type>/<slug> <worktrees-dir>/<slug> origin/main
 Pass it as `cwd`. Read-only investigations, research, reviews, and simplifications may run in the repo or target worktree directly.
 
 ## 3. Write a complete brief
-Fill every section; "none" is a valid answer, a missing section is not.
+Fill every section; "none" is a valid answer, a missing section is not. Workers already get their
+standard rules, `bash`/`bash_bg` lifecycle, `contact_supervisor`, and report format from their
+agent prompt — don't repeat that boilerplate in the brief.
 ```markdown
 # <one-line goal>
 
@@ -41,21 +43,13 @@ What "done" means, checkably (tests that pass, behavior observed, a question ans
 Known facts, file paths, relevant commits, prior findings, data locations, related docs.
 
 ## Binding constraints
-- Work only in <worktree path> on branch <branch>. Commit locally; no push, merge, PR or deploy
-  (or: "push to origin <branch> allowed", never main).
-- No ssh or production changes unless stated here: <exact allowed action or "none">.
-- Never read or print secrets. Follow the repo's AGENTS.md.
-- Checks: <narrowest test while iterating>; before reporting done, run <the repo's lint, type
-  and test commands for what changed> and report each exact command with its result. Never
-  report done on red or unrun checks; say what could not run and why.
-- Background work: long builds and test runs in plain `bash` (a child is closed when its turn
-  ends, and its `bash_bg` tasks die with it); stop any background task before reporting.
+- Workspace & git: <worktree path> on branch <branch>; commit locally (or: "push to origin <branch> allowed").
+- Extra allowed actions (ssh/prod/external): none (or exact allowed action).
+- Checks: <narrowest test while iterating>; before done, run <exact lint/type/test commands>.
+- Extra constraints: <env vars, toolchains, scope limits, or "none">.
 
 ## Deliverable
-The report format from your agent prompt, with commit SHAs and commands run with pass/fail.
-
-Ask with contact_supervisor if a decision is needed; otherwise stop and report blockers rather
-than guess.
+Default agent report, plus <any extra artifact/file path, or "none">.
 ```
 
 ## 4. Launch

@@ -1322,11 +1322,12 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
 		const nativePluginSkills = readNativePluginSkills();
+		const isSubagentChild = subagentChildSession();
 		const noDelegation = noDelegationSession();
 		const { bridgedTools, activeNames, deferredNames } = collectBridgedTools(context);
 		const hasGateway = bridgedTools.length > 0 && planBridgeTools(bridgedTools, { deferredTools: deferredNames }).gateway !== undefined;
 		const buildSystemPrompt = (deckhandFirstHook: boolean) =>
-			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook, noDelegation);
+			extractPiSystemPrompt(context, bridgedTools, nativePluginSkills, hasGateway, deckhandFirstHook, noDelegation, isSubagentChild);
 		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
 		const curSections: Record<string, string> = {};
 		const curHashes: SectionHashes = {};

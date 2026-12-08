@@ -3891,3 +3891,195 @@ test("extractPiSystemPromptSectionMap & stripVolatileLoadedMemory: splits non-na
 	// Non-memory sections are untouched even if they happen to mention the heading
 	assert.equal(stripVolatileLoadedMemory("addendum", memWithInst), memWithInst);
 });
+
+test("custom sections.preamble (subagent/custom agents) is preserved and delta-synced across resume, while generic pi preambles stay stripped", async () => {
+	// 1. Generic built-in pi preambles stay stripped from section map and output
+	for (const builtin of [
+		"You are pi.",
+		"You are pi",
+		"You are a coding assistant running inside pi, a coding agent harness. Help users inspect files.",
+		"You are an expert coding assistant operating inside pi, a coding agent harness.",
+	]) {
+		const m = extractPiSystemPromptSectionMap({
+			messages: [{ role: "system", content: "", sections: { preamble: builtin, addendum: "Keep." } }],
+		});
+		assert.equal(m.has("preamble"), false, `generic preamble must be stripped: ${builtin}`);
+		assert.equal(m.get("addendum"), "Keep.");
+	}
+
+	// 2. Custom subagent preamble (<active_agent .../>) and custom non-pi agent preambles are preserved
+	const workerPreamble = '<active_agent name="deckhand.worker"/>\n\nYou are a delegated worker started by an orchestrating parent session.';
+	const workerMap = extractPiSystemPromptSectionMap({
+		messages: [{ role: "system", content: "", sections: { preamble: workerPreamble, tools: "Built-in tools", project_context: "AGENTS.md dup" } }],
+	});
+	assert.equal(workerMap.get("preamble"), workerPreamble);
+	assert.equal(workerMap.has("tools"), false);
+	assert.equal(workerMap.has("project_context"), false);
+
+	const artistPreamble = "You are a Blender 3D artist specializing in procedural geometry.";
+	const artistMap = extractPiSystemPromptSectionMap({
+		messages: [{ role: "system", content: "", sections: { preamble: artistPreamble } }],
+	});
+	assert.equal(artistMap.get("preamble"), artistPreamble);
+
+	// Even a custom <active_agent> whose body starts with "You are a coding assistant" is preserved
+	const customCodingPreamble = 'You are a coding assistant.\n<active_agent name="custom-coder"/>\nFollow custom rules.';
+	const customCodingMap = extractPiSystemPromptSectionMap({
+		messages: [{ role: "system", content: "", sections: { preamble: customCodingPreamble } }],
+	});
+	assert.equal(customCodingMap.get("preamble"), customCodingPreamble);
+
+	// 3. End-to-end resumed-session section hashing/delta sync includes custom preamble
+	const ledgerDir = mkdtempSync(path.join(TMP_ROOT, "preamble-resume-"));
+	const makeSys = (preamble: string) => ({
+		role: "system",
+		content: "",
+		sections: { preamble, skills: "<available_skills><skill><name>worktree-discipline</name></skill></available_skills>" },
+	});
+	const promptTexts = (entries: any[]) =>
+		entries
+			.filter((m) => m.method === "session/prompt")
+			.map((m) => m.params.prompt.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n"));
+
+	const pV1 = '<active_agent name="deckhand.worker"/>\n\nWorker instructions v1.';
+	const pV2 = '<active_agent name="deckhand.worker"/>\n\nWorker instructions v2.';
+	let a1: any;
+	let sid = "";
+	const r1 = rig({}, { ledgerDir });
+	try {
+		a1 = (await drive(r1.ag.provider.streamSimple(MODEL, { messages: [makeSys(pV1), user("task 1")] }, { sessionId: "pre-1" }))).msg;
+		assert.equal(a1.stopReason, "stop");
+		sid = a1.responseId;
+		const snew = r1.read().find((m) => m.method === "session/new");
+		const append = snew?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+		assert.match(append, /<active_agent name="deckhand\.worker"\/>/);
+		assert.match(append, /Worker instructions v1\./);
+	} finally {
+		await r1.ag.closeAll();
+	}
+
+	// Resume with unchanged custom preamble -> no update banner
+	let a2: any;
+	const r2 = rig({}, { ledgerDir });
+	try {
+		a2 = (await drive(r2.ag.provider.streamSimple(MODEL, { messages: [makeSys(pV1), user("task 1"), a1, user("follow up")] }, { sessionId: "pre-2" }))).msg;
+		assert.equal(a2.stopReason, "stop");
+		assert.equal(a2.responseId, sid);
+		const p2 = promptTexts(r2.read()).at(-1)!;
+		assert.doesNotMatch(p2, /Deckhand pi session instructions updated/);
+		assert.equal(p2, "follow up");
+	} finally {
+		await r2.ag.closeAll();
+	}
+
+	// Resume with changed custom preamble -> delta update sends ONLY updated preamble
+	const r3 = rig({}, { ledgerDir });
+	try {
+		const a3 = (await drive(
+			r3.ag.provider.streamSimple(MODEL, { messages: [makeSys(pV2), user("task 1"), a1, user("follow up"), a2, user("after update")] }, { sessionId: "pre-3" }),
+		)).msg;
+		assert.equal(a3.stopReason, "stop");
+		assert.equal(a3.responseId, sid);
+		const p3 = promptTexts(r3.read()).at(-1)!;
+		assert.match(p3, /\[Deckhand pi session instructions updated\]/);
+		assert.match(p3, /Worker instructions v2\./);
+		assert.doesNotMatch(p3, /worktree-discipline/, "unchanged skills section must not be re-sent");
+	} finally {
+		await r3.ag.closeAll();
+	}
+});
+
+test("extractPlainPiSystemPrompt strips tagged native blocks (<tools>, <rules>, <docs>, <project_context>, <cwd>) in flattened systemPromptMode: replace prompts starting with <active_agent>", () => {
+	const flattenedReplace = [
+		'<active_agent name="deckhand.worker"/>',
+		"You are a delegated worker started by an orchestrating parent session. Follow the brief.",
+		"<tools>\n- read: Read file contents\n</tools>",
+		"<rules>\n- Use bash for file operations\n</rules>",
+		"<docs>\nPi documentation\n</docs>",
+		'<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="/Users/u/repo/AGENTS.md">\nRepo AGENTS.md already loaded natively by agy.\n</project_instructions>\n</project_context>',
+		"<cwd>\n/Users/u/repo/worktree\n</cwd>",
+		"<available_skills>\n<skill><name>native-skill</name><description>Dup</description><location>/a</location></skill>\n<skill><name>worktree-discipline</name><description>Keep</description><location>/b</location></skill>\n</available_skills>",
+	].join("\n\n");
+
+	const out = extractPiSystemPromptSections({ messages: [{ role: "system", content: flattenedReplace }] }, new Set(["native-skill"]));
+	assert.ok(out);
+	assert.match(out, /<active_agent name="deckhand\.worker"\/>/);
+	assert.match(out, /You are a delegated worker started by an orchestrating parent session/);
+	assert.match(out, /worktree-discipline/);
+	assert.doesNotMatch(out, /native-skill/, "native plugin skill must still be deduplicated");
+	assert.doesNotMatch(out, /<\/?tools>|Read file contents/, "<tools> block must be stripped");
+	assert.doesNotMatch(out, /<\/?rules>|Use bash for file operations/, "<rules> block must be stripped");
+	assert.doesNotMatch(out, /<\/?docs>|Pi documentation/, "<docs> block must be stripped");
+	assert.doesNotMatch(out, /<\/?project_context>|Repo AGENTS\.md already loaded natively/, "<project_context> must be stripped to prevent duplicate AGENTS.md");
+	assert.doesNotMatch(out, /<\/?cwd>|\/Users\/u\/repo\/worktree/, "<cwd> block must be stripped");
+});
+
+test("extractPlainPiSystemPrompt preserves custom agent body <rules> and code-fenced <cwd> while stripping only pi trailing native blocks", () => {
+	const customWithFence = [
+		'<active_agent name="custom"/>',
+		"You are a custom agent. Follow these rules:",
+		"<rules>\n- never touch prod\n</rules>",
+		"Example output format:\n```xml\n<cwd>\n/example/only\n```",
+		"Always report clearly.",
+		'<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="/Users/u/repo/AGENTS.md">\nDuplicate AGENTS.md\n</project_instructions>\n</project_context>',
+		"<cwd>\n/Users/u/repo/worktree\n</cwd>",
+	].join("\n\n");
+
+	const out = extractPiSystemPromptSections({ messages: [{ role: "system", content: customWithFence }] });
+	assert.ok(out);
+	assert.match(out, /<active_agent name="custom"\/>/);
+	assert.match(out, /<rules>\n- never touch prod\n<\/rules>/, "user agent body <rules> block must be preserved verbatim");
+	assert.match(out, /```xml\n<cwd>\n\/example\/only\n```/, "code-fenced <cwd> example must be preserved verbatim");
+	assert.match(out, /Always report clearly\./, "prose between code-fenced <cwd> and real trailing </cwd> must not be swallowed");
+	assert.doesNotMatch(out, /<\/?project_context>|Duplicate AGENTS\.md/, "trailing pi <project_context> must be stripped");
+	assert.doesNotMatch(out, /\/Users\/u\/repo\/worktree|<\/cwd>/, "trailing pi <cwd> must be stripped");
+
+	// Even when the custom body ends directly with <rules>...</rules> right before pi's <project_context>/<cwd>
+	const customTrailingRules = [
+		'<active_agent name="custom"/>',
+		"You are a custom agent.",
+		"<rules>\n- never touch prod\n</rules>",
+		'<project_context>\n<project_instructions path="/Users/u/repo/AGENTS.md">\nDup\n</project_instructions>\n</project_context>',
+		"<cwd>\n/Users/u/repo/worktree\n</cwd>",
+	].join("\n\n");
+
+	const out2 = extractPiSystemPromptSections({ messages: [{ role: "system", content: customTrailingRules }] });
+	assert.ok(out2);
+	assert.match(out2, /<rules>\n- never touch prod\n<\/rules>/, "custom agent <rules> without pi <tools>/<docs> must survive");
+	assert.doesNotMatch(out2, /<\/?project_context>|Dup/, "trailing pi <project_context> must be stripped");
+	assert.doesNotMatch(out2, /\/Users\/u\/repo\/worktree|<\/cwd>/, "trailing pi <cwd> must be stripped");
+});
+
+test("PI_SUBAGENT_CHILD=1 end-to-end: preserves custom preamble, uses [Deckhand pi subagent] framing, and omits contradictory bash_bg hint", async () => {
+	const prevChild = process.env.PI_SUBAGENT_CHILD;
+	process.env.PI_SUBAGENT_CHILD = "1";
+	const r = rig();
+	try {
+		const sys = {
+			role: "system",
+			content: "",
+			sections: {
+				preamble: '<active_agent name="deckhand.worker"/>\n\nYou are a delegated worker. Run long builds in plain bash.',
+			},
+			toolsAdded: [
+				{ name: "bash_bg", description: "Background bash", parameters: { type: "object", properties: {} } },
+				{ name: "monitor", description: "Monitor", parameters: { type: "object", properties: {} } },
+				{ name: "contact_supervisor", description: "Contact supervisor", parameters: { type: "object", properties: {} } },
+				{ name: "shell_stop", description: "Stop shell", parameters: { type: "object", properties: {} } },
+			],
+		};
+		const res = await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys, user("run checks")] }, { sessionId: "child-framing-1" }));
+		assert.equal(res.msg.stopReason, "stop");
+		const snew = r.read().find((m) => m.method === "session/new");
+		const append = snew?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
+		assert.match(append, /<active_agent name="deckhand\.worker"\/>/);
+		assert.match(append, /\[Deckhand pi subagent\]/);
+		assert.doesNotMatch(append, /\[Deckhand pi session\]/);
+		assert.doesNotMatch(append, /You are running inside a Deckhand pi tab/);
+		assert.doesNotMatch(append, /prefer bash_bg \/ monitor \/ wake_later/);
+	} finally {
+		await r.ag.closeAll();
+		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
+		else process.env.PI_SUBAGENT_CHILD = prevChild;
+	}
+});

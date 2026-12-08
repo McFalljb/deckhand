@@ -763,6 +763,7 @@ test("memory extension: skill_list, skill_write, and prompt-time memory_recall (
 					result: { ok: true, data: { enabled: false, context: "" } },
 				});
 			} else if (req.command.type === "memory_recall") {
+				assert.equal(req.command.trigger, "prompt");
 				if (recallMode === "error") {
 					pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { error: "timeout" });
 					return;
@@ -1260,6 +1261,7 @@ test("memory extension: top-level tool_result errors trigger concise redacted me
 
 		assert.equal(recallReqs.length, 1);
 		assert.equal(recallReqs[0].command.type, "memory_recall");
+		assert.equal(recallReqs[0].command.trigger, "post_tool_error");
 		assert.equal(recallReqs[0].command.harness, "pi");
 		assert.equal(recallReqs[0].command.model, "claude-sonnet");
 		assert.ok(recallReqs[0].timeoutMs <= 1000);

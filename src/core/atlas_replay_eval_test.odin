@@ -779,7 +779,7 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	r_rec := run_command(Memory_Recall{
 		prompt  = "quartz_recall_gate_15 Xcode clang Nix hosts",
 		limit   = 3,
-		trigger = "prompt",
+		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 1501})
 	testing.expectf(t, r_rec.ok && strings.contains(r_rec.data, "[mem:mem_15000005]"), "memory_recall must deliver matching recall/lesson.md entry: %s", r_rec.data)
 
@@ -944,9 +944,9 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	append(&tabs_e18, Tab{id = 1802, kind = Claude_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 19, project_id = 18, pi_session_id = exp_sess18, cwd = env.repo_main, agent = .Claude, tabs = tabs_e18})
 
-	r_hold18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "prompt"}, Caller{kind = .Panel, tab_id = 1801})
+	r_hold18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 1801})
 	testing.expectf(t, r_hold18.ok && strings.contains(r_hold18.data, `"context":""`), "holdout session must suppress injection: %s", r_hold18.data)
-	r_exp18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "prompt"}, Caller{kind = .Panel, tab_id = 1802})
+	r_exp18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 1802})
 	testing.expectf(t, r_exp18.ok && strings.contains(r_exp18.data, fmt.tprintf("[mem:%s]", id18)), "exposed session must receive recall hit: %s", r_exp18.data)
 
 	exp_log_raw, el_err := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)

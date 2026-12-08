@@ -483,7 +483,7 @@ pending_proposals_all_projects_scope_and_undo_attribution :: proc(t: ^testing.T)
 	append(&tabs_b, Tab{id = 901, kind = Claude_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 90, project_id = 2, cwd = proj_b, agent = .Claude, tabs = tabs_b})
 
-	r_rec_b := run_command(Memory_Recall{prompt = "flint-validator pushing migrations", limit = 3}, Caller{kind = .Panel, tab_id = 901})
+	r_rec_b := run_command(Memory_Recall{prompt = "flint-validator pushing migrations", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 901})
 	testing.expectf(t, r_rec_b.ok, "memory_recall from proj-beta failed: %s", r_rec_b.error)
 	testing.expect(t, strings.contains(r_rec_b.data, "flint-validator"), fmt.tprintf("expected all-projects memory in proj-beta recall, got: %s", r_rec_b.data))
 

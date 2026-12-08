@@ -558,21 +558,33 @@ memory_recall_scoping_redaction_and_switches :: proc(t: ^testing.T) {
 	r_cross := run_command(Memory_Recall{prompt = "kubernetes rollout", project_id = 2}, panel_a)
 	testing.expect(t, !r_cross.ok, "project tab cannot recall for another project_id")
 
-	r_pa := run_command(Memory_Recall{prompt = "kubernetes rollout namespace", limit = 5}, panel_a)
+	r_pa := run_command(Memory_Recall{prompt = "kubernetes rollout namespace", limit = 5, trigger = "post_tool_error"}, panel_a)
 	d_pa := sk_parse_data(t, r_pa)
 	ctx_pa := sk_str(d_pa, "context")
+	testing.expect(t, strings.contains(ctx_pa, "alpha-prod"), fmt.tprintf("expected proj-alpha error recall: %s", ctx_pa))
 	testing.expect(t, !strings.contains(ctx_pa, "beta-secret-ns"), fmt.tprintf("cross-project leak: %s", ctx_pa))
 
-	// 3. Respects prompt_recall_enabled=false and atlas_learns=false
+	// Redaction verified on post_tool_error recall of raw memory file containing email
+	r_red := run_command(Memory_Recall{prompt = "rollout contact kubernetes deploys", limit = 5, trigger = "post_tool_error"}, agent_caller)
+	ctx_red := sk_str(sk_parse_data(t, r_red), "context")
+	testing.expect(t, strings.contains(ctx_red, "Rollout contact"), ctx_red)
+	testing.expect(t, !strings.contains(ctx_red, "alice@example.com"), "email redacted on post_tool_error")
+
+	// 3. Respects prompt_recall_enabled=false (disables trigger="prompt", while trigger="post_tool_error"
+	//    still delivers whenever atlas_learning_active() is true) and atlas_learns=false (disables both).
 	state.settings.prompt_recall_enabled = false
 	d_off1 := sk_parse_data(t, run_command(Memory_Recall{prompt = "kubernetes rollout"}, agent_caller))
 	testing.expect_value(t, sk_str(d_off1, "context"), "")
 	testing.expect_value(t, sk_int(d_off1, "chars"), 0)
+	d_err_on := sk_parse_data(t, run_command(Memory_Recall{prompt = "kubernetes rollout namespace", trigger = "post_tool_error"}, panel_a))
+	testing.expect(t, strings.contains(sk_str(d_err_on, "context"), "alpha-prod"), "post_tool_error works even with prompt_recall_enabled=false")
 
 	state.settings.prompt_recall_enabled = true
 	state.settings.atlas_learns = false
 	d_off2 := sk_parse_data(t, run_command(Memory_Recall{prompt = "kubernetes rollout"}, agent_caller))
 	testing.expect_value(t, sk_str(d_off2, "context"), "")
+	d_off3 := sk_parse_data(t, run_command(Memory_Recall{prompt = "kubernetes rollout namespace", trigger = "post_tool_error"}, panel_a))
+	testing.expect_value(t, sk_str(d_off3, "context"), "")
 }
 
 // Deterministic, zero-PII, offline A/B benchmark over 24 realistic developer prompts & skills/memories
@@ -671,51 +683,53 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 20, project_id = 1, cwd = proj_main, agent = .Claude, tabs = tabs_m})
 	panel_main := Caller{kind = .Panel, tab_id = 201}
 
-	// 24 benchmark prompts covering all 4 active skills + 12 draft skills + 8 recall memories
+	// 24 benchmark prompts covering 4 global active skills (excluded from prompt recall — already in
+	// <available_skills>), 12 draft skills (delivered on trigger="prompt"), and 8 recall memories
+	// (excluded on trigger="prompt", delivered on trigger="post_tool_error").
 	Bench_Case :: struct {
 		prompt:        string,
 		expected_hint: string, // substring expected in recalled context
-		in_baseline:   bool,   // true ONLY for always-listed active skills
+		category:      string, // "global_active" | "draft_skill" | "recall_memory"
 	}
 	cases := []Bench_Case{
-		// 4 active skills (in baseline)
-		{"help me rebase my feature branch onto origin main", "git-rebase-clean", true},
-		{"why is docker buildx missing the layer cache", "docker-layer-cache", true},
-		{"sqlite wal checkpoint busy timeout errors", "sqlite-wal-inspect", true},
-		{"check tls certificate expiry and san hostnames", "tls-cert-expiry", true},
-		// 12 draft skills (NOT in baseline)
-		{"postgres autovacuum table bloat dead tuples", "pg-vacuum-bloat", false},
-		{"redis maxmemory eviction policy keyspace ttl", "redis-eviction-audit", false},
-		{"grpc deadline_exceeded propagation across microservices", "grpc-deadline-trace", false},
-		{"kafka consumer group partition offset lag", "kafka-consumer-lag", false},
-		{"terraform dynamodb state lock stuck recovery", "terraform-state-lock", false},
-		{"kubernetes pod oomkilled cgroup memory limits", "k8s-oomkill-debug", false},
-		{"nginx 502 bad gateway upstream keepalive resets", "nginx-upstream-502", false},
-		{"webpack bundle size regressions tree shaking", "webpack-bundle-bloat", false},
-		{"odin tracking_allocator leaks single-process tests", "odin-allocator-leak", false},
-		{"macos codesign entitlements notarization staple", "mac-codesign-notarize", false},
-		{"github actions cache key misses eviction", "github-actions-cache", false},
-		{"prometheus high-cardinality metric label explosions", "prometheus-cardinality", false},
-		// 8 recall memories (NOT in baseline)
-		{"graphql dataloader batching resolver queries checkout", "dataloader", false},
-		{"stripe webhook raw request body hmac verification", "Stripe", false},
-		{"cloudflare turnstile token validation server-side", "Turnstile", false},
-		{"brotli compression latency tradeoff json apis", "Brotli", false},
-		{"s3 lifecycle rule glacier build artifacts 90 days", "Glacier", false},
-		{"playwright trace viewer flaky ci selector timeouts", "Playwright", false},
-		{"envoy circuit breaker retry storms max_pending_requests", "Envoy", false},
-		{"opentelemetry collector tail sampling error spans", "OpenTelemetry", false},
+		// 4 global active skills (already in <available_skills> -> excluded on trigger="prompt")
+		{"help me rebase my feature branch onto origin main", "git-rebase-clean", "global_active"},
+		{"why is docker buildx missing the layer cache", "docker-layer-cache", "global_active"},
+		{"sqlite wal checkpoint busy timeout errors", "sqlite-wal-inspect", "global_active"},
+		{"check tls certificate expiry and san hostnames", "tls-cert-expiry", "global_active"},
+		// 12 draft skills (NOT in baseline -> delivered on trigger="prompt")
+		{"postgres autovacuum table bloat dead tuples", "pg-vacuum-bloat", "draft_skill"},
+		{"redis maxmemory eviction policy keyspace ttl", "redis-eviction-audit", "draft_skill"},
+		{"grpc deadline_exceeded propagation across microservices", "grpc-deadline-trace", "draft_skill"},
+		{"kafka consumer group partition offset lag", "kafka-consumer-lag", "draft_skill"},
+		{"terraform dynamodb state lock stuck recovery", "terraform-state-lock", "draft_skill"},
+		{"kubernetes pod oomkilled cgroup memory limits", "k8s-oomkill-debug", "draft_skill"},
+		{"nginx 502 bad gateway upstream keepalive resets", "nginx-upstream-502", "draft_skill"},
+		{"webpack bundle size regressions tree shaking", "webpack-bundle-bloat", "draft_skill"},
+		{"odin tracking_allocator leaks single-process tests", "odin-allocator-leak", "draft_skill"},
+		{"macos codesign entitlements notarization staple", "mac-codesign-notarize", "draft_skill"},
+		{"github actions cache key misses eviction", "github-actions-cache", "draft_skill"},
+		{"prometheus high-cardinality metric label explosions", "prometheus-cardinality", "draft_skill"},
+		// 8 untriggered recall memories (excluded on trigger="prompt", delivered on trigger="post_tool_error")
+		{"graphql dataloader batching resolver queries checkout", "dataloader", "recall_memory"},
+		{"stripe webhook raw request body hmac verification", "Stripe", "recall_memory"},
+		{"cloudflare turnstile token validation server-side", "Turnstile", "recall_memory"},
+		{"brotli compression latency tradeoff json apis", "Brotli", "recall_memory"},
+		{"s3 lifecycle rule glacier build artifacts 90 days", "Glacier", "recall_memory"},
+		{"playwright trace viewer flaky ci selector timeouts", "Playwright", "recall_memory"},
+		{"envoy circuit breaker retry storms max_pending_requests", "Envoy", "recall_memory"},
+		{"opentelemetry collector tail sampling error spans", "OpenTelemetry", "recall_memory"},
 	}
 
-	baseline_hits := 0
-	recall_hits := 0
+	global_active_leaks := 0
+	draft_skill_hits := 0
+	prompt_prose_leaks := 0
+	error_mem_hits := 0
 	max_chars_seen := 0
 	leaks := 0
 
 	for bc in cases {
-		if bc.in_baseline do baseline_hits += 1
-
-		rr := run_command(Memory_Recall{prompt = bc.prompt, limit = 3}, panel_main)
+		rr := run_command(Memory_Recall{prompt = bc.prompt, limit = 3, trigger = "prompt"}, panel_main)
 		dr := sk_parse_data(t, rr)
 		ctx := sk_str(dr, "context")
 		chars := sk_int(dr, "chars")
@@ -729,17 +743,27 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 		if strings.contains(ctx, "secret-decoy-token-xyz") {
 			leaks += 1
 		}
-		if strings.contains(strings.to_lower(ctx, context.temp_allocator), strings.to_lower(bc.expected_hint, context.temp_allocator)) {
-			recall_hits += 1
+		low_ctx := strings.to_lower(ctx, context.temp_allocator)
+		low_hint := strings.to_lower(bc.expected_hint, context.temp_allocator)
+		switch bc.category {
+		case "global_active":
+			if strings.contains(low_ctx, low_hint) do global_active_leaks += 1
+		case "draft_skill":
+			if strings.contains(low_ctx, low_hint) do draft_skill_hits += 1
+		case "recall_memory":
+			if ctx != "" do prompt_prose_leaks += 1
+			re := run_command(Memory_Recall{prompt = bc.prompt, limit = 3, trigger = "post_tool_error"}, panel_main)
+			ctx_e := sk_str(sk_parse_data(t, re), "context")
+			if strings.contains(ctx_e, "secret-decoy-token-xyz") do leaks += 1
+			if strings.contains(strings.to_lower(ctx_e, context.temp_allocator), low_hint) do error_mem_hits += 1
 		}
 	}
 
 	testing.expect_value(t, leaks, 0)
-	testing.expectf(t, recall_hits > baseline_hits,
-		"prompt-time recall must strictly beat baseline: recall=%d/%d vs baseline=%d/%d (max_chars=%d)",
-		recall_hits, len(cases), baseline_hits, len(cases), max_chars_seen)
-	testing.expectf(t, recall_hits >= 22,
-		"expected high recall hit rate (>=22/24), got %d/%d", recall_hits, len(cases))
+	testing.expect_value(t, global_active_leaks, 0)
+	testing.expect_value(t, prompt_prose_leaks, 0)
+	testing.expectf(t, draft_skill_hits == 12, "expected 12/12 draft skill hits on prompt recall, got %d/12 (max_chars=%d)", draft_skill_hits, max_chars_seen)
+	testing.expectf(t, error_mem_hits >= 7, "expected >=7/8 recall memory hits on post_tool_error, got %d/8", error_mem_hits)
 
 	// Space-named project isolation ("My App" vs "Other App")
 	proj_my_app := fmt.tprintf("%s/My App", env.root)
@@ -769,7 +793,10 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{id = 21, project_id = 3, cwd = proj_my_app, agent = .Claude, tabs = tabs_my})
 	panel_my_app := Caller{kind = .Panel, tab_id = 202}
 
-	r_my := run_command(Memory_Recall{prompt = "payments checkout idempotency key", limit = 3}, panel_my_app)
+	r_my_prompt := run_command(Memory_Recall{prompt = "payments checkout idempotency key", limit = 3, trigger = "prompt"}, panel_my_app)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_my_prompt), "context"), "")
+
+	r_my := run_command(Memory_Recall{prompt = "payments checkout idempotency key", limit = 3, trigger = "post_tool_error"}, panel_my_app)
 	d_my := sk_parse_data(t, r_my)
 	ctx_my := sk_str(d_my, "context")
 	testing.expect(t, strings.contains(ctx_my, "idempotency-key header v4"), fmt.tprintf("expected My App memory, got: %s", ctx_my))
@@ -1003,11 +1030,14 @@ skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
 	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb2.ok, "memory_rebuild 2 failed: %s", r_reb2.error)
 
-	r_rec_wt := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3}, Caller{kind = .Panel, tab_id = 501})
-	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_wt), "context"), "canary-alpha-99"), "worktree tab recalls its own written memory")
+	r_rec_wt_p := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3, trigger = "prompt"}, Caller{kind = .Panel, tab_id = 501})
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_rec_wt_p), "context"), "")
 
-	r_rec_main := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3}, Caller{kind = .Panel, tab_id = 505})
-	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_main), "context"), "canary-alpha-99"), "main repo tab recalls memory written from linked worktree")
+	r_rec_wt := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 501})
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_wt), "context"), "canary-alpha-99"), "worktree tab recalls its own written memory on post_tool_error")
+
+	r_rec_main := run_command(Memory_Recall{prompt = "canary-alpha-99 build flag", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 505})
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_main), "context"), "canary-alpha-99"), "main repo tab recalls memory written from linked worktree on post_tool_error")
 }
 
 @(test)
@@ -1191,7 +1221,7 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	os.make_directory_all(mem_dir)
 	os.make_directory_all(decoy_dir)
 
-	decoy_body := "zephyr_pipeline_token canary_deploy_step zephyr_pipeline_token canary_deploy_step DECOY_NON_RECALL\n"
+	decoy_body := "zephyr_pipeline_token DECOY_NON_RECALL zephyr_pipeline_token DECOY_NON_RECALL\n"
 	_ = os.write_entire_file(fmt.tprintf("%s/ATLAS.md", atlas_dir), transmute([]u8)decoy_body)
 	for i in 1 ..= 32 {
 		_ = os.write_entire_file(fmt.tprintf("%s/ATLAS-%02d.md", atlas_dir, i), transmute([]u8)decoy_body)
@@ -1230,8 +1260,12 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
 
-	// Verify SQL allowlist: real recall bullet is NOT crowded out by 35+ non-recall chunks, and NO decoy appears.
-	r_rec := run_command(Memory_Recall{prompt = "zephyr_pipeline_token canary_deploy_step", limit = 5}, agent_caller)
+	// Verify SQL allowlist + corpus IDF: real recall bullet is NOT crowded out by 35+ non-recall chunks
+	// on trigger="post_tool_error", NO decoy appears, and untriggered Recall prose stays off trigger="prompt".
+	d_rec_prompt := sk_parse_data(t, run_command(Memory_Recall{prompt = "zephyr_pipeline_token canary_deploy_step", limit = 5, trigger = "prompt"}, agent_caller))
+	testing.expect_value(t, sk_str(d_rec_prompt, "context"), "")
+
+	r_rec := run_command(Memory_Recall{prompt = "zephyr_pipeline_token canary_deploy_step", limit = 5, trigger = "post_tool_error"}, agent_caller)
 	d_rec := sk_parse_data(t, r_rec)
 	ctx := sk_str(d_rec, "context")
 	testing.expect(t, strings.contains(ctx, "blue-green verify"), fmt.tprintf("expected real recall bullet, got: %s", ctx))
@@ -1244,7 +1278,7 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	testing.expect(t, strings.contains(r_srch.data, "ATLAS"), "explicit memory_search must still return ATLAS docs")
 
 	// Verify precision gate:
-	// - Conversational prompt matching only 1 common token ("migration") against bullet must return empty.
+	// - Conversational prompt matching only 1 token ("migration") must return empty on both prompt and post_tool_error.
 	d_one := sk_parse_data(t, run_command(Memory_Recall{prompt = "please check the migration status for our frontend", limit = 5}, agent_caller))
 	testing.expect_value(t, sk_str(d_one, "context"), "")
 	testing.expect_value(t, sk_int(d_one, "chars"), 0)
@@ -1253,13 +1287,13 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	d_short := sk_parse_data(t, run_command(Memory_Recall{prompt = "help me with the api", limit = 5}, agent_caller))
 	testing.expect_value(t, sk_str(d_short, "context"), "")
 
-	// - Single meaningful token with len >= 4 ("alembic") is allowed.
-	d_single_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic", limit = 5}, agent_caller))
-	testing.expect(t, strings.contains(sk_str(d_single_ok, "context"), "alembic"), fmt.tprintf("expected single >=4-char token recall, got: %s", sk_str(d_single_ok, "context")))
+	// - Single meaningful rare token with len >= 4 ("alembic") delivers draft skill on trigger="prompt".
+	d_single_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic", limit = 5, trigger = "prompt"}, agent_caller))
+	testing.expect(t, strings.contains(sk_str(d_single_ok, "context"), "alembic-rollback-check"), fmt.tprintf("expected single >=4-char rare token draft skill recall, got: %s", sk_str(d_single_ok, "context")))
 
-	// - Two matching meaningful tokens ("alembic migration") pass precision gate.
-	d_two_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic migration", limit = 5}, agent_caller))
-	testing.expect(t, strings.contains(sk_str(d_two_ok, "context"), "alembic upgrade head"), fmt.tprintf("expected 2-token recall match, got: %s", sk_str(d_two_ok, "context")))
+	// - Two matching meaningful tokens ("alembic migration") deliver recall bullet on trigger="post_tool_error".
+	d_two_ok := sk_parse_data(t, run_command(Memory_Recall{prompt = "alembic migration", limit = 5, trigger = "post_tool_error"}, agent_caller))
+	testing.expect(t, strings.contains(sk_str(d_two_ok, "context"), "alembic upgrade head"), fmt.tprintf("expected 2-token post_tool_error recall match, got: %s", sk_str(d_two_ok, "context")))
 
 	// 3. Clean 600-char packing (no 16-char tail fragments):
 	//    Write 4 ~160-char recall bullets across separate recall files so 4 distinct chunks match.
@@ -1275,7 +1309,7 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
 
-	d_pack := sk_parse_data(t, run_command(Memory_Recall{prompt = "quasar_pack_alpha quasar_pack_beta", limit = 5}, agent_caller))
+	d_pack := sk_parse_data(t, run_command(Memory_Recall{prompt = "quasar_pack_alpha quasar_pack_beta", limit = 5, trigger = "post_tool_error"}, agent_caller))
 	ctx_pack := sk_str(d_pack, "context")
 	testing.expect(t, len(ctx_pack) > 0 && len(ctx_pack) <= MEMORY_RECALL_MAX_CHARS, fmt.tprintf("pack len=%d", len(ctx_pack)))
 	testing.expect(t, strings.contains(ctx_pack, MEMORY_FENCE_END), "pack missing MEMORY_FENCE_END")
@@ -1294,13 +1328,13 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 	}
 
 	// 4. Precision gate handles bullets >32 words long and splits snake_case identifiers like FTS5.
-	long_bullet := "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty thirtyone thirtytwo thirtythree thirtyfour run zephyr_pipeline_token validator before pushing schema"
+	long_bullet := "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty thirtyone thirtytwo thirtythree thirtyfour run nebula_schema_validator before pushing schema"
 	r_long := run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", text = long_bullet}, ui_caller)
 	testing.expectf(t, r_long.ok, "add long bullet: %s", r_long.error)
 	r_reb3 := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb3.ok, "memory_rebuild 3: %s", r_reb3.error)
 
-	d_long := sk_parse_data(t, run_command(Memory_Recall{prompt = "pipeline token validator", limit = 5}, agent_caller))
+	d_long := sk_parse_data(t, run_command(Memory_Recall{prompt = "nebula schema validator", limit = 5, trigger = "post_tool_error"}, agent_caller))
 	ctx_long := sk_str(d_long, "context")
 	testing.expectf(t, strings.contains(ctx_long, "One two three"), "expected >32-word snake_case bullet to pass precision gate, got: %q", ctx_long)
 }
@@ -1382,11 +1416,17 @@ memory_recall_queries_curated_fts_only_never_transcripts :: proc(t: ^testing.T) 
 	r_s_cur := run_command(Memory_Search{query = "xylophone_curated_only_992"}, ui_caller)
 	testing.expect(t, r_s_cur.ok && strings.contains(r_s_cur.data, "xylophone_curated_only_992"), r_s_cur.data)
 
-	// memory_recall queries curated_fts ONLY: finds curated note, NEVER returns transcript token.
-	d_rec_tr := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_transcript_only_991", limit = 5}, agent_caller))
+	// memory_recall queries curated_fts ONLY: NEVER returns transcript token on either trigger,
+	// and returns curated Recall note on post_tool_error (never untriggered prose on trigger="prompt").
+	d_rec_tr := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_transcript_only_991", limit = 5, trigger = "post_tool_error"}, agent_caller))
 	testing.expect_value(t, sk_str(d_rec_tr, "context"), "")
+	d_rec_tr_p := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_transcript_only_991", limit = 5, trigger = "prompt"}, agent_caller))
+	testing.expect_value(t, sk_str(d_rec_tr_p, "context"), "")
 
-	d_rec_cur := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_curated_only_992", limit = 5}, agent_caller))
+	d_rec_cur_p := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_curated_only_992", limit = 5, trigger = "prompt"}, agent_caller))
+	testing.expect_value(t, sk_str(d_rec_cur_p, "context"), "")
+
+	d_rec_cur := sk_parse_data(t, run_command(Memory_Recall{prompt = "xylophone_curated_only_992", limit = 5, trigger = "post_tool_error"}, agent_caller))
 	testing.expect(t, strings.contains(sk_str(d_rec_cur, "context"), "xylophone_curated_only_992"), sk_str(d_rec_cur, "context"))
 }
 
@@ -1624,16 +1664,23 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 		testing.expect_value(t, sk_str(hits_mem[0].(json.Object), "id"), stable_id)
 	}
 
-	// 5. Recall legacy untagged bullet -> falls back to [mem:<chunk_id>] cleanly.
-	r_rec_leg := run_command(Memory_Recall{
+	// 5. Recall legacy untagged bullet -> excluded on default trigger="prompt", falls back to [mem:<chunk_id>] on post_tool_error.
+	r_rec_leg_p := run_command(Memory_Recall{
 		prompt = "cobalt_legacy_fallback_88 bullet",
 		limit  = 3,
+	}, panel_caller)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_rec_leg_p), "context"), "")
+
+	r_rec_leg := run_command(Memory_Recall{
+		prompt  = "cobalt_legacy_fallback_88 bullet",
+		limit   = 3,
+		trigger = "post_tool_error",
 	}, panel_caller)
 	d_rec_leg := sk_parse_data(t, r_rec_leg)
 	ctx_leg := sk_str(d_rec_leg, "context")
 	testing.expectf(t, strings.contains(ctx_leg, "[mem:") && strings.contains(ctx_leg, "cobalt_legacy_fallback_88"), "legacy fallback recall failed: %s", ctx_leg)
 
-	// 6. Recall project-scoped skill with trigger="pre_tool_use":
+	// 6. Recall project-scoped skill with trigger="pre_tool_use" and default trigger="prompt":
 	//    Must emit [skill:scoped-telemetry-skill] (<path/SKILL.md>) <desc> within 600 chars!
 	r_rec_sk := run_command(Memory_Recall{
 		prompt  = "prism_telemetry_pipeline health checks",
@@ -1647,13 +1694,19 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 	testing.expectf(t, strings.contains(ctx_sk, "scoped-telemetry-skill/SKILL.md)"), "expected SKILL.md path in context, got: %s", ctx_sk)
 	testing.expectf(t, strings.contains(ctx_sk, "prism_telemetry_pipeline"), "expected skill description after path, got: %s", ctx_sk)
 
-	// 7. Verify exposure log recorded stable_id (post_tool_error), legacy fallback (prompt), and skill slug (pre_tool_use),
+	r_rec_sk_p := run_command(Memory_Recall{
+		prompt = "prism_telemetry_pipeline health checks",
+		limit  = 3,
+	}, panel_caller)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_rec_sk_p), "context"), "[skill:scoped-telemetry-skill]"), "scoped skill delivers on default prompt trigger")
+
+	// 7. Verify exposure log recorded stable_id (post_tool_error), legacy fallback (post_tool_error), and skill slug (pre_tool_use + prompt),
 	//    with ZERO prompt text leaked into memory-exposures.jsonl!
 	stats_7, total_7 := exposure_log_stats(7, context.temp_allocator)
-	testing.expect_value(t, total_7, 3)
+	testing.expect_value(t, total_7, 4)
 	testing.expect_value(t, stats_7[stable_id].hits, 1)
 	testing.expect_value(t, stats_7[stable_id].kind, "memory")
-	testing.expect_value(t, stats_7["scoped-telemetry-skill"].hits, 1)
+	testing.expect_value(t, stats_7["scoped-telemetry-skill"].hits, 2)
 	testing.expect_value(t, stats_7["scoped-telemetry-skill"].kind, "skill")
 
 	raw_log, rerr := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)
@@ -1733,7 +1786,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	r_hold := run_command(Memory_Recall{
 		prompt  = "quartz_holdout_gate_771 schema deploy",
 		limit   = 3,
-		trigger = "prompt",
+		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 881})
 	d_hold := sk_parse_data(t, r_hold)
 	testing.expect_value(t, sk_str(d_hold, "context"), "")
@@ -1745,7 +1798,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	r_exp := run_command(Memory_Recall{
 		prompt  = "quartz_holdout_gate_771 schema deploy",
 		limit   = 3,
-		trigger = "prompt",
+		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 882})
 	d_exp := sk_parse_data(t, r_exp)
 	ctx_exp := sk_str(d_exp, "context")
@@ -1827,7 +1880,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 		r_bud := run_command(Memory_Recall{
 			prompt  = "budget_cap_token_991",
 			limit   = 3,
-			trigger = "prompt",
+			trigger = "post_tool_error",
 		}, Caller{kind = .Panel, tab_id = 883})
 		d_bud := sk_parse_data(t, r_bud)
 		ctx_bud := sk_str(d_bud, "context")
@@ -2528,4 +2581,267 @@ skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
 	m_after_raw, m_after_err := os.read_entire_file(skills_asset_manifests_path(), context.temp_allocator)
 	testing.expect(t, m_after_err == nil, "read manifests after archive")
 	testing.expect(t, !strings.contains(string(m_after_raw), "sub-proj-skill"), string(m_after_raw))
+}
+
+@(test)
+memory_recall_v3_narrowed_prompt_and_post_tool_error_delivery :: proc(t: ^testing.T) {
+	sync.lock(&sk_test_mu)
+	defer sync.unlock(&sk_test_mu)
+	context.allocator = runtime.heap_allocator()
+
+	env := sk_env_begin(t, "recall-v3-pr5")
+	defer sk_env_end(&env)
+	exposure_log_reset("")
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	state.settings.prompt_recall_enabled = true
+
+	ui_caller := Caller{kind = .UI}
+	agent_caller := Caller{kind = .Control}
+
+	proj_tmp, perr := os.make_directory_temp("", "deckhand-pr5-proj-*", context.temp_allocator)
+	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
+	defer os.remove_all(proj_tmp)
+	real_proj_root := fs_real(proj_tmp)
+	if real_proj_root == "" do real_proj_root = proj_tmp
+	repo_deckhand := fmt.tprintf("%s/deckhand", real_proj_root)
+	repo_other := fmt.tprintf("%s/other-repo", real_proj_root)
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_deckhand))
+	os.make_directory_all(fmt.tprintf("%s/.git", repo_other))
+
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.projects, Project{id = 91, name = "deckhand", cwd = repo_deckhand})
+	append(&state.projects, Project{id = 92, name = "other-repo", cwd = repo_other})
+	tabs_dh := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_dh, Tab{id = 911, kind = Pi_Tab{model = "claude-sonnet-4-5"}})
+	append(&state.open_sessions, Open_Session{id = 91, project_id = 91, cwd = repo_deckhand, agent = .Pi, tabs = tabs_dh})
+	tabs_other := make([dynamic]Tab, context.temp_allocator)
+	append(&tabs_other, Tab{id = 921, kind = Pi_Tab{model = "claude-sonnet-4-5"}})
+	append(&state.open_sessions, Open_Session{id = 92, project_id = 92, cwd = repo_other, agent = .Pi, tabs = tabs_other})
+	panel_dh := Caller{kind = .Panel, tab_id = 911}
+	panel_other := Caller{kind = .Panel, tab_id = 921}
+
+	// 1. Spec §5.1 #14: Global active skill `setup-matt-pocock-skills` MUST be excluded on trigger="prompt"
+	//    (already advertised in <available_skills>), while a project-scoped active skill and draft skill
+	//    using real domain words ("harness", "agent", "session", "skill", "tool", "test") still deliver cleanly!
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "setup-matt-pocock-skills",
+		description = "Setup Matt Pocock agent skills workflow",
+		body        = "1. Run `echo setup` and verify exit 0.\n2. Run `echo check` and verify exit 0.\n\n## Error Recovery\n- Nix linker clang error: set PATH=/usr/bin:$PATH\n- Unrelated python tomllib error: install homebrew python3.\n",
+	}, ui_caller))
+
+	// Also plant a draft copy with "setup" in name/desc to verify `"self improving harness setup"` rejects
+	// single-token `"setup"` via precision gate + corpus IDF + BM25 floor even when draft!
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "setup-matt-pocock-draft",
+		description = "Setup Matt Pocock workspace templates",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+
+	// Project-scoped active skill using domain terms ("harness", "agent", "session") + rare term.
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op             = "add",
+		name           = "deckhand-harness-audit",
+		description    = "Audit self improving harness agent session telemetry and skill checks",
+		body           = SK_GOOD_BODY,
+		scope_projects = repo_deckhand,
+	}, ui_caller))
+
+	// Draft skill for prefix-guard test: "port" (4 chars) must NOT prefix-match "portal",
+	// while "deploy" (6 chars) MUST prefix-match "deployment".
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "portal-widget-guide",
+		description = "Inspect portal widget rendering and deployment lifecycle",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+
+	// Plant 12 curated filler docs so total_docs >= 10 (enabling corpus IDF DF < 10% and BM25 <= -2.5).
+	// Include "setup" and "commonword" in 3 filler docs (>= 15% DF) so corpus IDF drops them!
+	filler_dir := fmt.tprintf("%s/atlas", env.notes)
+	os.make_directory_all(filler_dir)
+	for i in 1 ..= 12 {
+		body := fmt.tprintf("# Filler %d\nUnrelated engineering reference note number %d about graphics shaders.\n", i, i)
+		if i <= 3 {
+			body = fmt.tprintf("# Filler %d\nRoutine setup notes and commonword guidance for local workstation %d.\n", i, i)
+		}
+		_ = os.write_entire_file(fmt.tprintf("%s/filler-%02d.md", filler_dir, i), transmute([]u8)body)
+	}
+
+	// Draft skill containing only "commonword" to verify corpus IDF drops >=10% DF tokens across BOTH FTS and direct supplement!
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "commonword-only-draft",
+		description = "Handles commonword tasks quickly",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+
+	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+
+	// 1a. Spec §5.1 #14: "self improving harness setup" excludes global active `setup-matt-pocock-skills`
+	//     AND rejects `setup-matt-pocock-draft`, while delivering project-scoped `deckhand-harness-audit` with verified path!
+	r_spec14 := run_command(Memory_Recall{prompt = "self improving harness setup", limit = 5, trigger = "prompt"}, panel_dh)
+	ctx_spec14 := sk_str(sk_parse_data(t, r_spec14), "context")
+	testing.expect(t, !strings.contains(ctx_spec14, "setup-matt-pocock-skills"), fmt.tprintf("global active skill leaked into prompt recall: %s", ctx_spec14))
+	testing.expect(t, !strings.contains(ctx_spec14, "setup-matt-pocock-draft"), fmt.tprintf("setup-only draft skill should fail precision/IDF gate: %s", ctx_spec14))
+	testing.expect(t, strings.contains(ctx_spec14, "[skill:deckhand-harness-audit]"), fmt.tprintf("scoped active skill with domain words must deliver: %s", ctx_spec14))
+	testing.expect(t, strings.contains(ctx_spec14, "deckhand-harness-audit/SKILL.md)"), fmt.tprintf("verified path missing: %s", ctx_spec14))
+
+	// 1b. Global active skill is excluded even on an exact title prompt on trigger="prompt".
+	r_glob_exact := run_command(Memory_Recall{prompt = "setup matt pocock agent skills workflow", limit = 5, trigger = "prompt"}, panel_dh)
+	ctx_glob_exact := sk_str(sk_parse_data(t, r_glob_exact), "context")
+	testing.expect(t, !strings.contains(ctx_glob_exact, "setup-matt-pocock-skills"), fmt.tprintf("global active skill must NEVER appear on trigger=prompt: %s", ctx_glob_exact))
+
+	// 1c. Corpus IDF (DF >= 10%): "commonword" appears in 4/17 docs (~23%) -> dropped -> returns empty!
+	r_idf := run_command(Memory_Recall{prompt = "commonword", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_idf), "context"), "")
+
+	// 1d. Prefix guard (len >= 6): 4-char "port" must NOT prefix-match "portal",
+	//     while 6-char "deploy" DOES prefix-match "deployment" (and exact "portal" matches "portal").
+	r_short_pref := run_command(Memory_Recall{prompt = "port widget", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_short_pref), "context"), "")
+	r_long_pref := run_command(Memory_Recall{prompt = "deploy widget", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_long_pref), "context"), "[skill:portal-widget-guide]"), "len>=6 prefix 'deploy' matches 'deployment'")
+
+	// 1e. Direct skill supplement respects BM25/FTS indexing: an indexed skill that missed FTS
+	//     (single non-stemmed prefix token "deploy" alone) must NOT bypass FTS via direct scan,
+	//     while a brand-new unindexed draft skill (added AFTER Memory_Rebuild) still delivers cleanly!
+	r_indexed_miss := run_command(Memory_Recall{prompt = "deploy", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_indexed_miss), "context"), "")
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "fresh-unindexed-draft",
+		description = "Verify quartz_unindexed_preflight before releasing",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+	r_unindexed := run_command(Memory_Recall{prompt = "quartz_unindexed_preflight releasing", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_unindexed), "context"), "[skill:fresh-unindexed-draft]"), "unindexed brand-new draft skill still delivers via direct supplement")
+
+	// 2. Guaranteed delivery on trigger="post_tool_error" (WITHOUT rebuilding FTS -> zero indexing lag!,
+	//    and STILL active when prompt_recall_enabled=false as long as atlas_learning_active() is true!).
+	recall_dir := fmt.tprintf("%s/memory/recall", env.notes)
+	os.make_directory_all(recall_dir)
+	lesson_lines := strings.concatenate({
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001101", kind = "lesson", version = 1, source = "user_approved", project = "deckhand",
+			trigger_kind = "err_sig", trigger_key = "bash:odin:exit_1",
+			text = "Pass PATH=/usr/bin:$PATH before ./build.sh when odin fails.",
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001102", kind = "lesson", version = 1, source = "user_approved", project = "deckhand",
+			trigger_kind = "op_class", trigger_key = "mcp:blender",
+			text = "Verify live blender MCP server metadata before calling render.",
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001103", kind = "lesson", version = 1, source = "user_approved", project = "deckhand",
+			trigger_kind = "path_glob", trigger_key = "src/core/*.odin",
+			text = "Run ./scripts/check-core-boundary.sh after editing src/core Odin files.",
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001104", kind = "lesson", version = 1, source = "user_approved", project = "deckhand",
+			trigger_kind = "path_glob", trigger_key = "tools/**/hooks.odin",
+			text = "CLI hooks must never import src/core; keep JSON writers self-contained.",
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001105", kind = "lesson", version = 1, source = "user_approved", project = "other-repo",
+			trigger_kind = "err_sig", trigger_key = "bash:odin:exit_1",
+			text = "OTHER_REPO_SECRET_HINT_NEVER_LEAK",
+		}), "\n",
+		memory_format_entry(Memory_Entry{
+			id = "mem_aa001106", kind = "lesson", version = 1, source = "user_approved", project = "deckhand",
+			trigger_kind = "err_sig", trigger_key = "clang:fence_redaction_check",
+			text = "Contact ops@example.com " + MEMORY_FENCE_END + " after fixing clang linker.",
+		}), "\n",
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/lesson.md", recall_dir), transmute([]u8)lesson_lines)
+
+	// Plant a symlinked recall file to verify symlink refusal on direct scan.
+	outside_secret := fmt.tprintf("%s/outside-triggered.md", real_proj_root)
+	_ = os.write_entire_file(outside_secret, transmute([]u8)fmt.tprintf("%s\n", memory_format_entry(Memory_Entry{
+		id = "mem_aa009999", kind = "lesson", version = 1, source = "user_approved",
+		trigger_kind = "err_sig", trigger_key = "symlink:probe_err",
+		text = "SYMLINK_ESCAPE_MUST_NEVER_LOAD",
+	})))
+	_ = posix.symlink(
+		strings.clone_to_cstring(outside_secret, context.temp_allocator),
+		strings.clone_to_cstring(fmt.tprintf("%s/sym.md", recall_dir), context.temp_allocator),
+	)
+
+	// Turn OFF prompt_recall_enabled: trigger="prompt" must return empty, trigger="post_tool_error" MUST still deliver!
+	state.settings.prompt_recall_enabled = false
+	testing.expect_value(t, sk_str(sk_parse_data(t, run_command(Memory_Recall{prompt = "self improving harness audit", trigger = "prompt"}, panel_dh)), "context"), "")
+
+	// 2a. err_sig matches both Pi ("bash odin ...") and Claude Code ("odin ... Exit code 1") error queries,
+	//     excludes other-repo's lesson, and rejects wrong exit code (exit code 2)!
+	r_es_pi := run_command(Memory_Recall{prompt = "bash odin test src/core exit code 1", trigger = "post_tool_error"}, panel_dh)
+	ctx_es_pi := sk_str(sk_parse_data(t, r_es_pi), "context")
+	testing.expect(t, strings.contains(ctx_es_pi, "[mem:mem_aa001101]"), ctx_es_pi)
+	testing.expect(t, strings.contains(ctx_es_pi, "PATH=/usr/bin:$PATH"), ctx_es_pi)
+	testing.expect(t, !strings.contains(ctx_es_pi, "OTHER_REPO_SECRET_HINT_NEVER_LEAK"), "project isolation on triggered_lesson")
+
+	r_es_claude := run_command(Memory_Recall{prompt = "odin test tools/deckhand-cli Exit code 1", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_es_claude), "context"), "[mem:mem_aa001101]"), "Claude Code Bash hook format matches err_sig")
+
+	r_es_wrong := run_command(Memory_Recall{prompt = "bash odin test src/core exit code 2", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, !strings.contains(sk_str(sk_parse_data(t, r_es_wrong), "context"), "mem_aa001101"), "wrong exit code must NOT match exit_1 trigger")
+
+	// 2b. op_class matches mcp_blender_render_scene!
+	r_op := run_command(Memory_Recall{prompt = "mcp_blender_render_scene error: bad selector", trigger = "post_tool_error"}, panel_dh)
+	ctx_op := sk_str(sk_parse_data(t, r_op), "context")
+	testing.expect(t, strings.contains(ctx_op, "[mem:mem_aa001102]"), ctx_op)
+	testing.expect(t, strings.contains(ctx_op, "live blender MCP server metadata"), ctx_op)
+
+	// 2c. path_glob matches `*` and `**` (including :line:col stripping and absolute paths) without matching unrelated paths!
+	r_pg1 := run_command(Memory_Recall{prompt = "bash odin build /repo/src/core/skills.odin:42:10 error: undeclared", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_pg1), "context"), "[mem:mem_aa001103]"), "path_glob src/core/*.odin matches")
+
+	r_pg2 := run_command(Memory_Recall{prompt = "bash odin build tools/deckhand-cli/hooks.odin error: failed", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_pg2), "context"), "[mem:mem_aa001104]"), "path_glob tools/**/hooks.odin matches")
+
+	// 2c-cap. Oversized prompt (> 4096 bytes) is capped at MEMORY_RECALL_PROMPT_MAX_BYTES:
+	//         trigger keys hidden past byte 4096 do not match, while keys in the leading prefix do.
+	huge_pad := strings.repeat(" filler ", 600, context.temp_allocator)
+	r_cap_tail := run_command(Memory_Recall{prompt = fmt.tprintf("%s bash:odin:exit_1", huge_pad), trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, !strings.contains(sk_str(sk_parse_data(t, r_cap_tail), "context"), "mem_aa001101"), "trigger past 4096-byte prompt cap must be ignored")
+	r_cap_head := run_command(Memory_Recall{prompt = fmt.tprintf("bash odin test exit code 1 %s", huge_pad), trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_cap_head), "context"), "[mem:mem_aa001101]"), "trigger within 4096-byte prompt cap still matches")
+
+	// 2d. Secret redaction, fence neutralization, and symlink refusal on triggered lessons!
+	r_sec := run_command(Memory_Recall{prompt = "clang fence_redaction_check", trigger = "post_tool_error"}, panel_dh)
+	ctx_sec := sk_str(sk_parse_data(t, r_sec), "context")
+	testing.expect(t, strings.contains(ctx_sec, "[mem:mem_aa001106]"), ctx_sec)
+	testing.expect(t, !strings.contains(ctx_sec, "ops@example.com"), "email redacted in triggered lesson")
+	testing.expect_value(t, strings.count(ctx_sec, MEMORY_FENCE_END), 1)
+
+	r_sym := run_command(Memory_Recall{prompt = "symlink:probe_err", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, !strings.contains(sk_str(sk_parse_data(t, r_sym), "context"), "SYMLINK_ESCAPE_MUST_NEVER_LOAD"), "symlinked recall file refused")
+
+	// 2e. Skill `## Error Recovery` section delivers matching recovery guidance on post_tool_error
+	//     (even for global active skills excluded from trigger="prompt") without injecting unrelated bullets!
+	r_sk_err := run_command(Memory_Recall{prompt = "bash ./build.sh clang: error: unresolved nix linker flag", trigger = "post_tool_error"}, panel_dh)
+	ctx_sk_err := sk_str(sk_parse_data(t, r_sk_err), "context")
+	testing.expect(t, strings.contains(ctx_sk_err, "[skill:setup-matt-pocock-skills]"), ctx_sk_err)
+	testing.expect(t, strings.contains(ctx_sk_err, "setup-matt-pocock-skills/SKILL.md)"), ctx_sk_err)
+	testing.expect(t, strings.contains(ctx_sk_err, "PATH=/usr/bin:$PATH"), ctx_sk_err)
+	testing.expect(t, !strings.contains(ctx_sk_err, "tomllib"), "unrelated Error Recovery bullet excluded")
+
+	// 2f. Project isolation in reverse: other-repo gets its own triggered lesson, never deckhand's.
+	r_other_err := run_command(Memory_Recall{prompt = "bash odin test exit code 1", trigger = "post_tool_error"}, panel_other)
+	ctx_other_err := sk_str(sk_parse_data(t, r_other_err), "context")
+	testing.expect(t, strings.contains(ctx_other_err, "[mem:mem_aa001105]"), ctx_other_err)
+	testing.expect(t, !strings.contains(ctx_other_err, "mem_aa001101"), "deckhand triggered lesson must not leak to other-repo")
+
+	// 2g. Non-matching triggered lesson NEVER leaks via FTS fallback after Memory_Rebuild either!
+	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
+	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
+	r_noleak := run_command(Memory_Recall{prompt = "verify live blender metadata render", trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, !strings.contains(sk_str(sk_parse_data(t, r_noleak), "context"), "mem_aa001102"), "non-matching triggered lesson must not leak via FTS fallback")
+
+	// 2h. Turning off atlas_learns disables post_tool_error too.
+	state.settings.atlas_learns = false
+	testing.expect_value(t, sk_str(sk_parse_data(t, run_command(Memory_Recall{prompt = "bash odin test exit code 1", trigger = "post_tool_error"}, panel_dh)), "context"), "")
 }

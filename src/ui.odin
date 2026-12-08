@@ -2093,6 +2093,7 @@ Hit :: union {
 	Hit_Deck_Card, // a card of the Deck view (ui_deck.odin)
 	Hit_Deck_More, // its "…"
 	Hit_Spage, // an item of the Settings page (ui_settings_page.odin)
+	Hit_Spage_Ex, // layout-registered controls on Settings subpages (ui_settings_*.odin)
 	Hit_Project_Search, // project-wide search controls and results (project_search.odin)
 	Hit_Overflow, // banner/bar `…` overflow menu trigger (ui_kit.odin)
 	Hit_Picker, // searchable virtualized floating picker (ui_picker.odin)

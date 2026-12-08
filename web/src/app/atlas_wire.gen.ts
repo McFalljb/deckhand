@@ -595,9 +595,11 @@ export interface AtlasWireDeckhandSkill {
   created_by: string;
   version: number;
   usage_count: number;
+  last_used_ts: number;
   locked: boolean;
   pinned: boolean;
   allow_atlas_patches: boolean;
+  evidence: string;
   matches_project?: boolean; // only when a project is known
   scope_harnesses: string[];
   scope_projects: string[];

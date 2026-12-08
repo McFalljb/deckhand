@@ -649,9 +649,11 @@ Atlas_Wire_Deckhand_Skill :: struct {
 	created_by:           string                    `json:"created_by"`,
 	version:              int                       `json:"version"`,
 	usage_count:          int                       `json:"usage_count"`,
+	last_used_ts:         i64                       `json:"last_used_ts"`,
 	locked:               bool                      `json:"locked"`,
 	pinned:               bool                      `json:"pinned"`,
 	allow_atlas_patches:  bool                      `json:"allow_atlas_patches"`,
+	evidence:             string                    `json:"evidence"`,
 	matches_project:      bool                      `json:"matches_project,omitempty"`,      // only when a project is known
 	scope_harnesses:      []string                  `json:"scope_harnesses"`,
 	scope_projects:       []string                  `json:"scope_projects"`,

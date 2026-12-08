@@ -19,27 +19,69 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
+Setting_Group :: enum u8 {
+	Workspace,
+	Harnesses,
+	Atlas_Auto,
+	Connectivity,
+}
+
+SETTING_GROUP_NAMES := [Setting_Group]string {
+	.Workspace    = "Workspace & App",
+	.Harnesses    = "Coding Harnesses & Authoring",
+	.Atlas_Auto   = "Atlas, Autonomy & Automation",
+	.Connectivity = "Connectivity",
+}
+
 Setting_Section :: enum u8 {
+	// Workspace & App
 	Appearance,
+	Sessions,
 	Notifications,
-	Agents, // Coding agents
+	// Coding Harnesses & Authoring
+	Agents,
+	Instructions,
+	Subagents,
+	Skills,
+	// Atlas, Autonomy & Automation
+	Atlas,
+	Policies,
+	Jobs,
+	Mods,
+	// Connectivity & Project
 	Machines,
-	Sessions, // Sessions & chats
-	Atlas, // Atlas & jobs
-	Folders,
-	Deckhand,
 	Project, // This project · <name>: the files of the session on screen's project
 }
 
+SETTING_SECTION_GROUP := [Setting_Section]Setting_Group {
+	.Appearance    = .Workspace,
+	.Sessions      = .Workspace,
+	.Notifications = .Workspace,
+	.Agents        = .Harnesses,
+	.Instructions  = .Harnesses,
+	.Subagents     = .Harnesses,
+	.Skills        = .Harnesses,
+	.Atlas         = .Atlas_Auto,
+	.Policies      = .Atlas_Auto,
+	.Jobs          = .Atlas_Auto,
+	.Mods          = .Atlas_Auto,
+	.Machines      = .Connectivity,
+	.Project       = .Connectivity,
+}
+
 SETTING_SECTION_NAMES := [Setting_Section]string {
-	.Appearance    = "Appearance",
+	.Appearance    = "General & Appearance",
+	.Sessions      = "Sessions, Folders & Safety",
 	.Notifications = "Notifications",
-	.Agents        = "Coding agents",
-	.Machines      = "Machines",
-	.Sessions      = "Sessions & chats",
-	.Atlas         = "Atlas & jobs",
-	.Folders       = "Folders",
-	.Deckhand      = "Deckhand",
+	.Agents        = "Harnesses & Accounts",
+	.Instructions  = "Instructions",
+	.Subagents     = "Subagents",
+	.Skills        = "Skills",
+	.Atlas         = "Atlas & Learning",
+	.Policies      = "Policies & Guardrails",
+	.Jobs          = "Automation & Jobs",
+	.Mods          = "Extensions & Mods",
+	.Machines      = "Machines & Web Access",
 	.Project       = "This project",
 }
 
@@ -95,18 +137,35 @@ Setting :: struct {
 }
 
 SETTINGS := [?]Setting {
-	// ---- Appearance: this window, at once ----
+	// ---- General & Appearance (this window, at once + Deckhand card) ----
 	{id = "appearance", section = .Appearance, label = "Appearance", hint = "System follows macOS", keywords = "light dark system mode", kind = .Choice, choices = {{"appearance_system", "System"}, {"appearance_light", "Light"}, {"appearance_dark", "Dark"}}, command = "set_appearance"},
 	{id = "look", section = .Appearance, label = "Look", hint = "Terminals follow the look", keywords = "theme graphite warm ghostty colour color", kind = .Choice, choices = {{"look_graphite", "Graphite"}, {"look_warm", "Warm"}, {"look_ghostty", "Ghostty"}}, command = "set_theme"},
 	{id = "text_size", section = .Appearance, label = "Text size", hint = "Sidebar, tabs, menus and panels", keywords = "font small medium default large chrome", kind = .Choice, choices = {{"text_small", "Small"}, {"text_medium", "Medium"}, {"text_default", "Default"}, {"text_large", "Large"}}, command = "set_text_size"},
 	{id = "term_text", section = .Appearance, label = "Terminal and editor text", hint = "Also ⌘+, ⌘− and ⌘0", keywords = "font size zoom points pt bigger smaller actual", kind = .Stepper, also = {"text_smaller", "text_bigger", "text_reset"}, command = "set_terminal_text_size"},
 	{id = "reduce_motion", section = .Appearance, label = "Reduce motion", keywords = "animation fade slide", kind = .Switch, action = "reduce_motion", command = "set_reduce_motion"},
 	{id = "dim_panes", section = .Appearance, label = "Dim inactive panes", hint = "Split panes without the keyboard dim slightly", keywords = "split focus", kind = .Switch, action = "dim_panes", command = "set_dim_panes"},
+	{id = "update_checks", section = .Appearance, card = "Deckhand", label = "Check for updates automatically", hint = "About once a day", keywords = "update version release deckhand", kind = .Switch, action = "update_checks", also = {"check_updates"}, command = "set_update_check"},
+	{id = "setup", section = .Appearance, card = "Deckhand", label = "Set up Deckhand…", hint = "Coding agents, main folder, chats", keywords = "first run setup deckhand", kind = .Button, action = "setup", command = "setup_sheet"},
+	{id = "shortcuts", section = .Appearance, card = "Deckhand", label = "Keyboard shortcuts", keywords = "keys shortcuts deckhand", kind = .Button, action = "shortcuts", command = "set_focus"},
+	{id = "control_token", section = .Appearance, card = "Deckhand", label = "Copy a control token", hint = "For deckhand --ctl scripts", keywords = "token ctl script control deckhand", kind = .Button, action = "copy_control_token", command = "copy_control_token"},
+	// ---- Sessions, Folders & Safety ----
+	{id = "keep_sessions", section = .Sessions, card = "Running", label = "Keep sessions running when Deckhand quits", hint = "The session holder keeps them; reopening Deckhand takes them back", keywords = "quit quitting holder keep update", kind = .Switch, action = "keep_sessions", command = "set_keep_sessions"},
+	{id = "separate_core", section = .Sessions, card = "Running", label = "Run sessions in a background core", hint = "Applies once Deckhand Core has stopped", keywords = "background core separate process", kind = .Switch, action = "separate_core", command = "set_separate_core", applies = .Next_Launch},
+	{id = "tidy_projects", section = .Sessions, card = "Running", label = "Tidy project list", hint = "Hide temp and missing folders, nest subfolders", keywords = "projects tidy hidden temp nest", kind = .Switch, action = "tidy_projects", command = "set_tidy_projects"},
+	{id = "main_folder", section = .Sessions, card = "Folders", label = "Main folder…", hint = "sessions/, jobs/, memory/, atlas/ and chats/ live here", keywords = "home folder notes vault folders", kind = .Button, action = "home_dir", command = "set_home_dir", row = FOLDER_MAIN_ROW},
+	{id = "subfolders", section = .Sessions, card = "Folders", label = "Subfolders", hint = "Each one default or yours", keywords = "sessions jobs memory atlas chats folder custom reset folders", kind = .List, also = {"folder_change"}, command = "set_folder", row = "deckhand:folder:"},
+	{id = "chats_dir", section = .Sessions, card = "Folders", label = "Chats folder…", keywords = "chats folder directory folders", kind = .Button, action = "chats_dir", also = {"chats_dir_default"}, command = "set_folder"},
+	{id = "confirm_policy", section = .Sessions, card = "Safety prompts", label = "Caller confirmation rules", hint = "When Script, Control, and Panel callers ask before destructive actions", keywords = "safety confirm policy script control panel ask trusted auto delete restart", kind = .Button, command = "set_confirm_policy"},
+	{id = "confirm_close", section = .Sessions, card = "Safety prompts", label = "Close tab confirmation", hint = "When closing a running tab asks first, per tab kind", keywords = "safety close confirm tab pi shell claude editor auto always never", kind = .Button, command = "set_close_confirm"},
+	{id = "rescan", section = .Sessions, card = "Fix-ups", label = "Rescan sessions", hint = "Look for projects and sessions again", keywords = "refresh stale", kind = .Button, action = "rescan", command = "rescan"},
+	{id = "refresh_shell_env", section = .Sessions, card = "Fix-ups", label = "Refresh shell environment", hint = "Your login shell's PATH and variables, for new tabs", keywords = "env path login shell stale", kind = .Button, action = "refresh_shell_env", command = "refresh_shell_env"},
+	{id = "reload_all_pi", section = .Sessions, card = "Fix-ups", label = "Reload all pi tabs", hint = "pi reads its settings again", keywords = "reload pi stale", kind = .Button, action = "reload_all_pi", command = "pi_reload_all"},
+	{id = "restart_all_claude", section = .Sessions, card = "Fix-ups", label = "Restart all Claude tabs", hint = "Each resumes its conversation", keywords = "restart claude stale", kind = .Button, action = "restart_all_claude", command = "claude_restart_changed"},
 	// ---- Notifications ----
 	{id = "notify_grid", section = .Notifications, label = "Notify me about", hint = "Bell, macOS notification and sound for each kind", keywords = "bell macos notification sound needs you waiting finished errors jobs tink alert", kind = .Grid, also = {"bell_waiting", "bell_os_waiting", "bell_sound_waiting", "bell_finished", "bell_os_finished", "bell_sound_finished", "bell_errors", "bell_os_errors", "bell_sound_errors", "bell_jobs", "bell_os_jobs", "bell_sound_jobs"}, command = "set_notifications"},
 	{id = "bell_dock", section = .Notifications, label = "Badge the Dock icon", hint = "Sessions that need you, on every machine", keywords = "dock badge count", kind = .Switch, action = "bell_dock", command = "set_notifications"},
 	{id = "agent_notify", section = .Notifications, label = "Atlas's notifications", hint = "macOS notifications from Atlas while Deckhand is in the background", keywords = "agent notifications", kind = .Switch, action = "agent_notify", command = "set_notify", atlas = true},
-	// ---- Coding agents: what is installed and how Deckhand starts each one; their own config is files ----
+	// ---- Harnesses & Accounts: canonical 5-harness order (pi, Claude Code, Codex, Antigravity, Copilot) ----
 	{id = "pi_status", section = .Agents, card = "pi", label = "pi", hint = "Its version, Deckhand's integration and the recommended packages", keywords = "install update version recommended packages pi-subagents rpiv-todo checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
 	{id = "pi_ext_guardrails", section = .Agents, card = "pi", label = "Guardrails", hint = "Ask/block rules, secret redaction · pi tabs, not jobs", keywords = "extension redact secrets rules block ask", kind = .Switch, command = "set_pi_extension", applies = .Next_Start, row = PI_EXT_ROW + "guardrails", ext = "guardrails"},
 	{id = "pi_ext_shell", section = .Agents, card = "pi", label = "Background shells", hint = "Deckhand's shell extension: background shells, monitors, timers", keywords = "extension shell monitor timer bash_bg", kind = .Switch, command = "set_pi_extension", applies = .Next_Start, row = PI_EXT_ROW + "shell", ext = "shell"},
@@ -124,47 +183,47 @@ SETTINGS := [?]Setting {
 	{id = "claude_usage_statusline", section = .Agents, card = "Claude Code", label = "Show Claude usage (wraps your status line)", hint = "Plan limits in the USAGE section from each tab's status line; yours still shows", keywords = "usage limits quota status line statusline 5h weekly rate", kind = .Switch, action = "claude_usage_statusline", command = "set_claude_usage", applies = .Next_Start},
 	{id = "claude_usage_background", section = .Agents, card = "Claude Code", label = "Check Claude usage in the background (starts claude briefly)", hint = "While the USAGE section shows and no tab gave newer numbers; never a prompt", keywords = "usage limits quota background get_usage headless", kind = .Switch, action = "claude_usage_background", command = "set_claude_usage"},
 	{id = "claude_default_flags", section = .Agents, card = "Claude Code", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "claude flags default model permission mode mcp config command line arguments", kind = .Button, action = "claude_default_flags", command = "set_harness_flags"},
-	{id = "agy_status", section = .Agents, card = "Antigravity", label = "Antigravity", hint = "Its version and Install agy…", keywords = "antigravity agy install update version checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
-	{id = "agy_accounts", section = .Agents, card = "Antigravity", label = "Add Antigravity account…", hint = "An agy profile folder (its --gemini-dir), used in place; sign in from a pi tab with /antigravity login", keywords = "antigravity agy gemini google accounts profile default rename remove scan", kind = .List, action = "agy_account_add", command = "add_antigravity_account", row = "deckhand:agy-account"},
 	{id = "codex_status", section = .Agents, card = "Codex", label = "Codex", hint = "Its version", keywords = "codex openai install update version checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
 	{id = "codex_accounts", section = .Agents, card = "Codex", label = "Add Codex account…", hint = "Another Codex home (CODEX_HOME); sign in on Codex's screen in its first tab", keywords = "accounts codex home default rename remove login sign in", kind = .List, action = "codex_account_add", command = "add_claude_account", row = "deckhand:codex-account"},
 	{id = "codex_plugins", section = .Agents, card = "Codex", label = "Plugins", hint = "Installed in plugins/cache, by folder name. Install or remove them in Codex", keywords = "codex plugins marketplace extensions", kind = .List, row = CODEX_PLUGIN_ROW, read_only = true},
 	{id = "codex_full_access", section = .Agents, card = "Codex", label = "Full access in new Codex tabs", hint = "Codex acts without asking, outside its sandbox. Tabs you start only, never an agent's.", keywords = "codex dangerously bypass approvals sandbox flags default permissions", kind = .Switch, action = "codex_full_access", command = "set_claude_default_flags"},
 	{id = "codex_default_flags", section = .Agents, card = "Codex", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "codex flags default model sandbox approval search profile command line arguments", kind = .Button, action = "codex_default_flags", command = "set_harness_flags"},
+	{id = "agy_status", section = .Agents, card = "Antigravity", label = "Antigravity", hint = "Its version and Install agy…", keywords = "antigravity agy install update version checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
+	{id = "agy_accounts", section = .Agents, card = "Antigravity", label = "Add Antigravity account…", hint = "An agy profile folder (its --gemini-dir), used in place; sign in from a pi tab with /antigravity login", keywords = "antigravity agy gemini google accounts profile default rename remove scan oauth enterprise gcp", kind = .List, action = "agy_account_add", command = "add_antigravity_account", row = "deckhand:agy-account"},
+	{id = "agy_default_flags", section = .Agents, card = "Antigravity", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "antigravity agy flags default model command line arguments", kind = .Button, action = "agy_default_flags", command = "set_harness_flags"},
 	{id = "copilot_status", section = .Agents, card = "Copilot", label = "Copilot", hint = "Its version and Deckhand's plugin", keywords = "copilot github install update version plugin checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
 	{id = "copilot_default_flags", section = .Agents, card = "Copilot", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "copilot flags default model effort agent sandbox command line arguments", kind = .Button, action = "copilot_default_flags", command = "set_harness_flags"},
-	// ---- Machines: other machines' sessions over the user's own ssh ----
+	// ---- Atlas & Learning ----
+	{id = "agent_name", section = .Atlas, card = "Identity & Models", label = "Atlas name…", hint = "Display name used in tabs, questions and notifications", keywords = "agent name rename atlas identity", kind = .Button, command = "set_agent_name"},
+	{id = "atlas_model", section = .Atlas, card = "Identity & Models", label = "Atlas's model…", hint = "pi's model selector in Atlas's terminal", keywords = "agent model provider chat", kind = .Button, action = "agent_model", also = {"agent_model_pop"}, command = "agent_model_picker", row = ATLAS_MODEL_ROW, atlas = true},
+	{id = "review_model", section = .Atlas, card = "Identity & Models", label = "Review model…", hint = "Model for Atlas end-of-session reviews (pick any pi model; empty = reviews paused)", keywords = "review model atlas provider", kind = .Button, action = "review_model", command = "set_review_model", atlas = true},
+	{id = "investigator_model", section = .Atlas, card = "Identity & Models", label = "Investigator model…", hint = "Model for on-demand problem investigations (pick any pi model; empty = unset)", keywords = "investigator investigate model atlas problem provider", kind = .Button, action = "investigator_model", command = "set_investigator_model", atlas = true},
+	{id = "atlas_learns", section = .Atlas, card = "Learning switches", label = "Atlas learns", hint = "Master switch for end-of-session reviews, memory suggestions and skill learning", keywords = "atlas learns learning loop master switch", kind = .Switch, command = "set_atlas_learns", atlas = true},
+	{id = "review_enabled", section = .Atlas, card = "Learning switches", label = "Session reviews enabled", hint = "Run end-of-session reviews automatically while Atlas learns is on", keywords = "review enabled disabled end of session", kind = .Switch, command = "set_review_enabled"},
+	{id = "prompt_recall_enabled", section = .Atlas, card = "Learning switches", label = "Only-when-relevant notes", hint = "Inject matching recall notes into prompts only when relevant", keywords = "prompt recall relevant notes memory", kind = .Switch, command = "set_prompt_recall"},
+	{id = "memory_cross_project", section = .Atlas, card = "Learning switches", label = "Cross-project memory search in project tabs", hint = "Project tabs can opt in with all_projects or project_id (still scoped to their own account)", keywords = "memory cross project search transcripts sessions query all_projects", kind = .Switch, action = "memory_cross_project", command = "set_memory_cross_project"},
+	{id = "dial_mods", section = .Atlas, card = "Safety dials", label = "Mods autonomy dial", hint = "Strict: approve every edit · Balanced: review new mods · Free: auto-apply safe updates", keywords = "safety dial mods strict balanced free autonomy", kind = .Button, command = "set_safety_dial"},
+	{id = "dial_atlas_memory", section = .Atlas, card = "Safety dials", label = "Atlas Memory dial", hint = "Strict: stage all notes · Balanced: stage durable notes, auto-recall · Free: write directly", keywords = "safety dial atlas memory strict balanced free autonomy", kind = .Button, command = "set_safety_dial", atlas = true},
+	{id = "dial_atlas_skills", section = .Atlas, card = "Safety dials", label = "Atlas Skills dial", hint = "Strict: user-only activation · Balanced: draft until graduated · Free: auto-activate", keywords = "safety dial atlas skills strict balanced free autonomy", kind = .Button, command = "set_safety_dial", atlas = true},
+	{id = "review_daily_token_budget", section = .Atlas, card = "Budgets & retention", label = "24h review token budget", hint = "Rolling 24-hour token ceiling for end-of-session reviews (default 50,000)", keywords = "review budget daily token limit ceiling", kind = .Button, command = "set_review_budget"},
+	{id = "memory_fts_retention_days", section = .Atlas, card = "Budgets & retention", label = "Transcript search retention", hint = "How many days of transcripts stay in the FTS5 index (30d, 90d, 365d, or Unlimited)", keywords = "memory fts retention days transcript history index", kind = .Button, command = "set_memory_fts_retention"},
+	// ---- Automation & Jobs ----
+	{id = "jobs_paused", section = .Jobs, card = "Execution", label = "Pause all jobs", hint = "Kill switch: stop scheduled jobs from starting new runs (running ones finish)", keywords = "jobs pause resume kill switch schedule", kind = .Switch, command = "jobs_pause"},
+	{id = "pi_path", section = .Jobs, card = "Execution", label = "pi binary path for jobs…", hint = "Custom pi executable for scheduled job runs (empty = pi on PATH)", keywords = "pi path binary executable jobs schedule", kind = .Button, command = "set_pi_path"},
+	{id = "job_limits", section = .Jobs, card = "Limits & safety stops", label = "Global job limits", hint = "Cost, timeout, turns, daily/weekly/monthly spend, concurrency and loop/stall/fail stops", keywords = "jobs limits cost timeout turns spend day week month concurrency loop stall fail", kind = .Button, command = "set_job_limits"},
+	{id = "jobs", section = .Jobs, card = "Execution", label = "Show jobs", hint = "Atlas's scheduled jobs, their runs and limits", keywords = "jobs schedule limits pause cost", kind = .Button, action = "show_jobs", command = "set_left_tab"},
+	// ---- Extensions & Mods ----
+	{id = "mods_enabled", section = .Mods, card = "Lua mods", label = "Lua mods enabled", hint = "Run approved Lua extensions in Deckhand's sandboxed mod host", keywords = "mods lua extensions enabled", kind = .Switch, command = "set_mods_enabled"},
+	{id = "mod_allow_hide_rows", section = .Mods, card = "Lua mods", label = "Mods may hide rows", hint = "Allow approved mods to hide non-urgent sidebar and file rows", keywords = "mods hide rows sidebar files", kind = .Switch, command = "set_mod_allow_hide_rows"},
+	// ---- Machines & Web Access ----
 	{id = "remote_machines", section = .Machines, label = "Machines over SSH", hint = "Off: no link to any machine; your list is kept", keywords = "machines remote ssh links", kind = .Switch, action = "remote_machines", command = "set_remote_machines", row = MACHINE_SSH_ROW},
 	{id = "machines", section = .Machines, label = "Your machines", hint = "Connect, log in, update, rename or remove", keywords = "machine remote ssh connect log in login update install rename remove take back", kind = .List, command = "machine_connect", row = MACHINE_ROW},
-	{id = "machine_add", section = .Machines, label = "Add a machine…", hint = "user@host or a name from ~/.ssh/config", keywords = "machine new ssh remote host", kind = .Button, action = "machine_add", command = "machine_add", row = MACHINE_ADD_ROW},
+	{id = "machine_add", section = .Machines, label = "Add a machine…", hint = "user@host or a name from ~/.ssh/config", keywords = "machine new ssh remote host via jump", kind = .Button, action = "machine_add", command = "machine_add", row = MACHINE_ADD_ROW},
 	{id = "web_access", section = .Machines, card = "Web access", label = "Web access", hint = "Browsers you pair see and drive this machine's sessions, over plain HTTP. Asks first.", keywords = "web browser phone http remote access pair", kind = .Switch, command = "set_web_access", row = WEB_ACCESS_ROW},
 	{id = "web_listen", section = .Machines, card = "Web access", label = "Listen address…", hint = WEB_PLAIN_HTTP_NOTE, keywords = "web browser address port listen tailscale http", kind = .Button, command = "set_web_listen", row = WEB_LISTEN_ROW},
 	{id = "web_pair", section = .Machines, card = "Web access", label = "Pair a browser…", hint = "A one-time code to type in the browser", keywords = "web browser phone pair code", kind = .Button, command = "web_pair", row = WEB_PAIR_ROW},
 	{id = "web_devices", section = .Machines, card = "Web access", label = "Paired browsers", hint = "Revoke one to sign it out", keywords = "web browser paired revoke devices", kind = .List, command = "web_revoke", row = WEB_DEVICE_ROW},
 	{id = "machines_reachable", section = .Machines, label = "Allow other machines to connect to this Mac", hint = "A machine you allow acts as you here. Asks first.", keywords = "machines reachable hub inbound connect", kind = .Switch, command = "set_machines_reachable", row = MACHINE_REACH_ROW},
-	// ---- Sessions & chats ----
-	{id = "keep_sessions", section = .Sessions, card = "Running", label = "Keep sessions running when Deckhand quits", hint = "The session holder keeps them; reopening Deckhand takes them back", keywords = "quit quitting holder keep update", kind = .Switch, action = "keep_sessions", command = "set_keep_sessions"},
-	{id = "separate_core", section = .Sessions, card = "Running", label = "Run sessions in a background core", hint = "Applies once Deckhand Core has stopped", keywords = "background core separate process", kind = .Switch, action = "separate_core", command = "set_separate_core", applies = .Next_Launch},
-	{id = "tidy_projects", section = .Sessions, card = "Running", label = "Tidy project list", hint = "Hide temp and missing folders, nest subfolders", keywords = "projects tidy hidden temp nest", kind = .Switch, action = "tidy_projects", command = "set_tidy_projects"},
-	{id = "chats_dir", section = .Sessions, card = "Chats", label = "Chats folder…", keywords = "chats folder directory", kind = .Button, action = "chats_dir", also = {"chats_dir_default"}, command = "set_folder"},
-	{id = "rescan", section = .Sessions, card = "Fix-ups", label = "Rescan sessions", hint = "Look for projects and sessions again", keywords = "refresh stale", kind = .Button, action = "rescan", command = "rescan"},
-	{id = "refresh_shell_env", section = .Sessions, card = "Fix-ups", label = "Refresh shell environment", hint = "Your login shell's PATH and variables, for new tabs", keywords = "env path login shell stale", kind = .Button, action = "refresh_shell_env", command = "refresh_shell_env"},
-	{id = "reload_all_pi", section = .Sessions, card = "Fix-ups", label = "Reload all pi tabs", hint = "pi reads its settings again", keywords = "reload pi stale", kind = .Button, action = "reload_all_pi", command = "pi_reload_all"},
-	{id = "restart_all_claude", section = .Sessions, card = "Fix-ups", label = "Restart all Claude tabs", hint = "Each resumes its conversation", keywords = "restart claude stale", kind = .Button, action = "restart_all_claude", command = "claude_restart_changed"},
-	// ---- Atlas & jobs ----
-	{id = "atlas_model", section = .Atlas, label = "Atlas's model…", hint = "pi's model selector in Atlas's terminal", keywords = "agent model provider", kind = .Button, action = "agent_model", also = {"agent_model_pop"}, command = "agent_model_picker", row = ATLAS_MODEL_ROW, atlas = true},
-	{id = "review_model", section = .Atlas, label = "Review model…", hint = "Model for Atlas end-of-session reviews (pick any pi model; empty = reviews paused)", keywords = "review model atlas provider", kind = .Button, action = "review_model", command = "set_review_model", atlas = true},
-	{id = "investigator_model", section = .Atlas, label = "Investigator model…", hint = "Model for on-demand problem investigations (pick any pi model; empty = unset)", keywords = "investigator investigate model atlas problem provider", kind = .Button, action = "investigator_model", command = "set_investigator_model", atlas = true},
-	{id = "memory_cross_project", section = .Atlas, label = "Cross-project memory search in project tabs", hint = "Project tabs can opt in with all_projects or project_id (still scoped to their own account)", keywords = "memory cross project search transcripts sessions query all_projects", kind = .Switch, action = "memory_cross_project", command = "set_memory_cross_project"},
-	{id = "jobs", section = .Atlas, label = "Show jobs", hint = "Atlas's scheduled jobs, their runs and limits", keywords = "jobs schedule limits pause cost", kind = .Button, action = "show_jobs", command = "set_left_tab"},
-	// ---- Folders ----
-	{id = "main_folder", section = .Folders, label = "Main folder…", hint = "sessions/, jobs/, memory/, atlas/ and chats/ live here", keywords = "home folder notes vault", kind = .Button, action = "home_dir", command = "set_home_dir", row = FOLDER_MAIN_ROW},
-	{id = "subfolders", section = .Folders, label = "Subfolders", hint = "Each one default or yours", keywords = "sessions jobs memory atlas chats folder custom reset", kind = .List, also = {"folder_change"}, command = "set_folder", row = "deckhand:folder:"},
-	// ---- Deckhand ----
-	{id = "update_checks", section = .Deckhand, label = "Check for updates automatically", hint = "About once a day", keywords = "update version release", kind = .Switch, action = "update_checks", also = {"check_updates"}, command = "set_update_check"},
-	{id = "setup", section = .Deckhand, label = "Set up Deckhand…", hint = "Coding agents, main folder, chats", keywords = "first run setup", kind = .Button, action = "setup", command = "setup_sheet"},
-	{id = "shortcuts", section = .Deckhand, label = "Keyboard shortcuts", keywords = "keys shortcuts", kind = .Button, action = "shortcuts", command = "set_focus"},
-	{id = "control_token", section = .Deckhand, label = "Copy a control token", hint = "For deckhand --ctl scripts", keywords = "token ctl script control", kind = .Button, action = "copy_control_token", command = "copy_control_token"},
 }
 
 // Settings files and rows by settings_file_rows' group: their section and card. Rows of a group
@@ -194,9 +253,9 @@ SETTINGS_FILE_GROUPS := [?]Setting_File_Group {
 	{"project", .Project, "pi"},
 	{"claude-project", .Project, "Claude Code"},
 	{"atlas", .Atlas, ""},
-	{"jobs", .Atlas, "Jobs"},
-	{"chats", .Sessions, "Chats"},
-	{"folders", .Folders, ""},
+	{"jobs", .Jobs, "Execution"},
+	{"chats", .Sessions, "Folders"},
+	{"folders", .Sessions, "Folders"},
 	{"machines", .Machines, ""},
 }
 

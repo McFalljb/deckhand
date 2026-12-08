@@ -441,6 +441,13 @@ atlas_decode_temp :: proc(data: string, out: ^$T) -> bool {
 	return ok
 }
 
+atlas_res_ensure :: proc(res: Atlas_Resource) {
+	slot := &atlas_page.res[res]
+	if !slot.loaded && !slot.load.async.active && slot.load.err == "" {
+		atlas_res_refresh(res)
+	}
+}
+
 atlas_res_refresh :: proc(res: Atlas_Resource, force := false) {
 	if res == .Subagents {
 		atlas_drawer_clear_if(Atlas_Drawer_Subprof_Reset)
@@ -572,7 +579,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_adopt_restore_poll() do changed = true
 	if atlas_skill_scope_poll() do changed = true
 	if atlas_ops_poll() do changed = true
-	return changed && atlas_session_active()
+	return changed && (atlas_session_active() || settings_page_shown())
 }
 
 // ---- Non-blocking Atlas action runner (backed by Client_Async + Atlas_Op_Spec) ----
@@ -876,8 +883,13 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		toast_show(spec.ok_msg)
 	}
 	if spec.refresh_all {
-		atlas_res_invalidate(spec.invalidates, refresh = false)
-		atlas_refresh_all()
+		if settings_page_shown() {
+			atlas_res_invalidate(spec.invalidates, refresh = true)
+			atlas_overview_refresh()
+		} else {
+			atlas_res_invalidate(spec.invalidates, refresh = false)
+			atlas_refresh_all()
+		}
 	} else if spec.invalidates != {} {
 		atlas_res_invalidate(spec.invalidates, refresh = true)
 	}

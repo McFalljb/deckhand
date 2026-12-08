@@ -1124,6 +1124,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Peek: // peek_event takes the panel's clicks first
 		case Hit_Deck_Card, Hit_Deck_More: deck_click(hit, app.pointer) // the Deck view's cards (ui_deck.odin)
 		case Hit_Spage:     settings_page_click(int(hit)) // the Settings page (ui_settings_page.odin)
+		case Hit_Spage_Ex:  settings_ex_click(hit) // Settings authoring & extended controls
 		case Hit_Project_Search: project_search_click(int(hit)) // project search view (project_search.odin)
 		case Hit_Overflow:
 			menu_open_anchor(Menu_Overflow{key = u32(hit)}, anchor_of(clay.ID("banner_ov", u32(hit)), app.pointer))

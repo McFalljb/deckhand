@@ -125,6 +125,9 @@ ACTIONS := [?]Action {
 	{id = "codex_default_flags", title = proc() -> string {return "Default Codex flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Codex, flags = state.settings.harness_flags[.Codex]}, true
 	}, ui = proc() {settings_page_flags_edit(.Codex)}, detail = proc() -> string {return flags_default_hint(.Codex)}},
+	{id = "agy_default_flags", title = proc() -> string {return "Default Antigravity flags…"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Harness_Flags{harness = .Agy, flags = state.settings.harness_flags[.Agy]}, true
+	}, ui = proc() {settings_page_flags_edit(.Agy)}, detail = proc() -> string {return flags_default_hint(.Agy)}},
 	{id = "copilot_default_flags", title = proc() -> string {return "Default Copilot flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Copilot, flags = state.settings.harness_flags[.Copilot]}, true
 	}, ui = proc() {settings_page_flags_edit(.Copilot)}, detail = proc() -> string {return flags_default_hint(.Copilot)}},

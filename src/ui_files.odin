@@ -1645,9 +1645,9 @@ settings_folder_button :: proc(path: string) -> bool {
 		sp_edit_begin(.Rename_Account, path, core.claude_account_label_now(path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex))
 		return true
 	}
-	// an Antigravity account's (agy_accounts.odin): Add account… (a folder picker), Scan again, Rename…
+	// an Antigravity account's (agy_accounts.odin): Add account… opens the full inline form (dir, name, method, GCP)
 	if path == core.AGY_ACCOUNT_ADD_ROW || path == core.AGY_ACCOUNT_MORE_ROW {
-		action_run("agy_account_add")
+		sp_agy_add_open()
 		return true
 	}
 	if path == core.AGY_ACCOUNT_SCAN_ROW {

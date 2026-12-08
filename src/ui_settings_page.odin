@@ -1,31 +1,18 @@
 package main
 
-// The Settings page (⌘,, the gear's Settings…, View › Settings, the palette): every setting of
-// this window and this Mac in the centre, by section, with a search over the settings and the
-// files behind them.
+// The Settings page (⌘,, the gear's Settings…, View › Settings, the palette):
+// Unified 4-Group / 12-Page Settings IA (+ dynamic This Project section) with Global Settings
+// Search across core.SETTINGS, config files, list rows, Subagents, Skills, Policies, and Mods.
 //
-//	┌ Appearance ─────┬──────────────────────────────────────────────┐
-//	│ Notifications   │ ⌕ Search settings and files                  │
-//	│ Coding agents 1 │ Appearance                                   │
-//	│ Machines        │ ┌──────────────────────────────────────────┐ │
-//	│ …               │ │ Appearance          System Light Dark    │ │
-//	│ This project    │ │ Look                ● ● ●                │ │
-//	│ api             │ └──────────────────────────────────────────┘ │
-//	└─────────────────┴──────────────────────────────────────────────┘
-//
-// What shows comes from the settings registry (core/settings_registry.odin) and the Settings rows
-// (core/settings_files.odin): each control runs what the gear, the palette or the old Settings
-// tab ran (an action, or the row's own handler: settings_row_op), as the user, so caller_may
-// decides as before; "Only you, at this Mac" is the command table's (setting_this_mac_only).
-// Other agents' config is files: a click opens one in an editor tab of the session the page was
-// opened from (that session shows again), Create makes a missing one on the click.
-//
-// Input: the page is the centre with no session shown, as the Deck view (ui_deck.odin): opening it
-// sends Show_No_Session, so no pane is laid out, drawn, hit or typed into while it shows, and any
-// session shown by any way ends it. Its keyboard is the focus widget "settings_page" (the user's
-// only, never a hub's: commands.odin), whose field is the search box or, while one is open, the
-// add/rename field; Esc, ⌘, or showing a session goes back. It and the Deck view never stack: one
-// opening ends the other, and the session under both stays the one to go back to.
+// Modular layout:
+//   - ui_settings_page.odin: shell, 4-group nav, global search, shared cards/rows, Appearance,
+//     Notifications, Machines & Web Access, This Project, Hit_Spage & Hit_Spage_Ex dispatch.
+//   - ui_settings_sections.odin: Sessions/Folders/Safety Prompts, Harnesses/Accounts/Overlays,
+//     Atlas & Learning, Automation & Jobs.
+//   - ui_settings_instructions.odin: Instructions + Propose repo AGENTS.md.
+//   - ui_settings_subagents.odin: Master-Detail Subagents (all 15 YAML keys, Form/Raw/Preview).
+//   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint/verify).
+//   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD + Extensions & Mods.
 
 import "base:runtime"
 import "core:fmt"
@@ -40,11 +27,188 @@ import sapp "../vendor/sokol-odin/sokol/app"
 Hit_Spage :: distinct int // an item of the last layout (spage.items); SP_HIT_SEARCH: the search box
 
 SP_HIT_SEARCH :: -2
-SP_NAV_W :: 200 // the section list, at most
+SP_NAV_W :: 216 // the section list, at most
 SP_NAV_MIN :: 112
-SP_CARD_W :: 640 // the cards, at most
+SP_CARD_W :: 720 // form cards, at most
 SP_WIDE :: 520 // narrower cards put a row's controls under its label
 SP_FILES_MAX :: 60 // file hits shown in a search
+
+// Layout-registered interactive controls on extended Settings pages (via ui_hit_reg).
+Sp_Ex_Hit_Kind :: enum u8 {
+	None,
+	// Global search jumps to live authoring entities
+	Search_Jump_Subagent,
+	Search_Jump_Skill,
+	Search_Jump_Native_Skill,
+	Search_Jump_Policy,
+	Search_Jump_Mod,
+	// Navigation & deep links
+	Nav_Section,
+	Open_Atlas_Ops,
+	// Multi-field edit inputs (Machine Add, Agy Add, etc.)
+	Edit_Machine_Target,
+	Edit_Machine_Name,
+	Edit_Machine_Via,
+	// Sessions & Safety Prompts
+	Confirm_Policy_Cycle,
+	Close_Confirm_Cycle,
+	// Harnesses & Accounts
+	Agy_Add_Open,
+	Agy_Add_Browse,
+	Agy_Add_Field_Dir,
+	Agy_Add_Field_Name,
+	Agy_Add_Field_Project,
+	Agy_Add_Field_Location,
+	Agy_Add_Method,
+	Agy_Add_Save,
+	Agy_Add_Cancel,
+	Overlay_Refresh,
+	Overlay_Approve,
+	Overlay_Reject,
+	Overlay_Remove,
+	// Atlas & Learning
+	Atlas_Dial_Set,
+	Atlas_Budget_Preset,
+	Atlas_Budget_Edit,
+	Atlas_Budget_Field,
+	Atlas_Budget_Save,
+	Atlas_Budget_Cancel,
+	Atlas_Retention_Set,
+	Atlas_Review_Model_Pick,
+	Atlas_Investigator_Model_Pick,
+	// Automation & Jobs
+	Job_Limit_Preset,
+	Job_Limit_Edit_Toggle,
+	Job_Limit_Field,
+	Job_Limit_Save,
+	Job_Limit_Cancel,
+	// Instructions + Propose repo AGENTS.md
+	Inst_Propose_Preview,
+	Inst_Propose_Apply,
+	Inst_Propose_Cancel,
+	Inst_Propose_Project_Pick,
+	Inst_Repo_Open,
+	// Subagents Master-Detail
+	Sub_Search_Box,
+	Sub_Filter,
+	Sub_Select_Profile,
+	Sub_Select_Native,
+	Sub_View_Mode,
+	Sub_Preview_Harness,
+	Sub_Field_Desc,
+	Sub_Mode_Toggle,
+	Sub_Model_Pick,
+	Sub_Thinking_Pick,
+	Sub_Fallback_Add,
+	Sub_Fallback_Remove,
+	Sub_Fallback_Move,
+	Sub_Cross_Provider_Toggle,
+	Sub_Tool_Toggle,
+	Sub_Tool_Custom_Box,
+	Sub_Tool_Custom_Add,
+	Sub_Exclude_Tools_Box,
+	Sub_Skills_Pick,
+	Sub_Mcp_Pick,
+	Sub_Mcp_Custom_Box,
+	Sub_Mcp_Custom_Add,
+	Sub_Harness_Toggle,
+	Sub_Projects_Pick,
+	Sub_Async_Toggle,
+	Sub_Timeout_Box,
+	Sub_Form_Save,
+	Sub_Form_Revert,
+	Sub_Open_Editor,
+	Sub_New_Toggle,
+	Sub_New_Template,
+	Sub_New_Scope,
+	Sub_New_Slug_Box,
+	Sub_New_Confirm,
+	Sub_New_Cancel,
+	Sub_Clone_Toggle,
+	Sub_Clone_Box,
+	Sub_Clone_Confirm,
+	Sub_Clone_Cancel,
+	Sub_Reset_Start,
+	Sub_Reset_Confirm,
+	Sub_Reset_Cancel,
+	Sub_Adopt_All_Start,
+	Sub_Adopt_All_Archive,
+	Sub_Adopt_All_Confirm,
+	Sub_Adopt_All_Cancel,
+	Sub_Native_Open,
+	Sub_Native_Adopt_Start,
+	Sub_Native_Adopt_Archive,
+	Sub_Native_Adopt_Confirm,
+	Sub_Native_Adopt_Cancel,
+	// Skills Master-Detail
+	Skill_Search_Box,
+	Skill_Filter,
+	Skill_Select_Deckhand,
+	Skill_Select_Native,
+	Skill_View_Mode,
+	Skill_New_Toggle,
+	Skill_New_Name_Box,
+	Skill_New_Desc_Box,
+	Skill_New_Body_Box,
+	Skill_New_Models_Box,
+	Skill_New_Harness_Toggle,
+	Skill_New_Projects_Pick,
+	Skill_New_Save,
+	Skill_New_Cancel,
+	Skill_Lock_Toggle,
+	Skill_Pin_Click,
+	Skill_Allow_Patches_Toggle,
+	Skill_Harness_Toggle,
+	Skill_Projects_Pick,
+	Skill_Models_Box,
+	Skill_Models_Save,
+	Skill_Lint_Run,
+	Skill_Verify_Run,
+	Skill_Verify_Exec,
+	Skill_Open_Editor,
+	Skill_Trust_Assets,
+	Skill_Graduate,
+	Skill_Archive,
+	Skill_Unarchive,
+	Skill_Remove_Start,
+	Skill_Native_Open,
+	Skill_Native_Adopt_Start,
+	Skill_Native_Remove_Start,
+	Skill_Adopt_All_Start,
+	Skill_Trust_All,
+	// Policies & Guardrails
+	Pol_Select,
+	Pol_New_Start,
+	Pol_Edit_Start,
+	Pol_Cancel,
+	Pol_Field_Id,
+	Pol_Kind_Pick,
+	Pol_Rule_Pick,
+	Pol_Enabled_Toggle,
+	Pol_Field_Threshold,
+	Pol_Field_Max_Triggers,
+	Pol_Shadow_Toggle,
+	Pol_Field_Shadow_Days,
+	Pol_Projects_Pick,
+	Pol_Field_Projects,
+	Pol_Harness_Toggle,
+	Pol_Field_Models,
+	Pol_Field_Why,
+	Pol_Save,
+	Pol_Toggle_Row,
+	Pol_Undo_Row,
+	Pol_Suggest_Run,
+	Pol_Refresh,
+	// Extensions & Mods
+	Mod_Run_Check,
+}
+
+Hit_Spage_Ex :: struct {
+	kind: Sp_Ex_Hit_Kind,
+	idx:  int,
+	idx2: int,
+	uval: u64,
+}
 
 // What an item does when clicked, or chosen with Enter or Space.
 Sp_Do :: enum u8 {
@@ -64,13 +228,15 @@ Sp_Do :: enum u8 {
 	More, // a card's "All files…"
 	Edit_Save,
 	Edit_Cancel,
-	Open_Atlas_Instructions, // quiet link from Coding agents -> Atlas -> Instructions & Skills
+	// Direct setting toggles / buttons not backed by an actions.odin entry
+	Toggle_Setting,
+	Edit_Setting,
 }
 
 Sp_Item :: struct {
 	do_:     Sp_Do,
 	section: core.Setting_Section,
-	action:  string, // .Action; .More: the card's key
+	action:  string, // .Action; .More: card key; .Toggle_Setting/.Edit_Setting: setting id
 	path:    string, // a row's or a file's; .Pi_Ext: the extension
 	pop:     Pop_Item, // .Grid
 }
@@ -84,6 +250,8 @@ Sp_Edit_Kind :: enum u8 {
 	Review_Model, // Atlas end-of-session review runner model
 	Investigator_Model, // Atlas on-demand problem investigator model
 	Harness_Flags, // a harness's Default flags (target: its HARNESS_KEYS; ui_flags.odin)
+	Agent_Name, // Atlas display name (Set_Agent_Name)
+	Pi_Path, // custom pi binary path for scheduled jobs (Set_Pi_Path)
 	// a file row's menu (right click; settings_page_context): as the old Settings tab's name field
 	New_File, // target: the folder
 	New_Folder,
@@ -110,10 +278,16 @@ Spage :: struct {
 	items:   [dynamic]Sp_Item, // the last layout's, in order (hits, keys)
 	arena:   virtual.Arena, // their strings
 	more:    map[string]bool, // the cards showing all their files (owned keys)
+	// Active text input on extended authoring pages (when non-nil, overrides search/edit in settings_page_field)
+	active_field:   ^Text_Field,
+	active_text_id: clay.ElementId,
+	active_box_id:  clay.ElementId,
 	edit:    struct {
 		kind:         Sp_Edit_Kind,
 		target:       string, // the row's path (owned)
 		field:        Text_Field,
+		name_field:   Text_Field, // optional display name (Add_Machine)
+		via_field:    Text_Field, // optional SSH jump/transport via (Add_Machine)
 		err:          string, // why the last try failed (owned)
 		op:           Client_Async, // in-flight separate-core commit
 		pending_kind: Sp_Edit_Kind, // kind of in-flight commit
@@ -128,7 +302,8 @@ Spage :: struct {
 	card_moved: bool, // the page was scrolled to it: a search then starts from the top
 	// layout state
 	first_row: bool, // the next row is its card's first (no line above it)
-	card_w:    f32, // the cards' width
+	card_w:    f32, // the form cards' width
+	body_w:    f32, // full available body width (for master-detail authoring pages)
 }
 
 spage: Spage
@@ -182,13 +357,51 @@ sp_card_scroll :: proc() {
 	}
 }
 
+sp_focus_field :: proc(f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	spage.active_field = f
+	spage.active_text_id = text_id
+	spage.active_box_id = box_id
+	spage.sel = -1
+	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+	app.redraw = true
+}
+
+sp_clear_active_field :: proc() {
+	spage.active_field = nil
+	spage.active_text_id = {}
+	spage.active_box_id = {}
+}
+
+sp_field_focused :: proc(f: ^Text_Field) -> bool {
+	return state.focus_widget == "settings_page" && spage.active_field == f
+}
+
+@(private = "file")
+sp_ensure_section_resources :: proc(sec: core.Setting_Section) {
+	#partial switch sec {
+	case .Agents:
+		sp_overlays_ensure()
+	case .Instructions:
+		atlas_res_ensure(.Instructions)
+	case .Subagents:
+		atlas_res_ensure(.Subagents)
+		atlas_res_ensure(.Skills)
+	case .Skills:
+		atlas_res_ensure(.Skills)
+	case .Atlas:
+		atlas_res_ensure(.Overview)
+	case .Policies:
+		atlas_res_ensure(.Policies)
+		atlas_res_ensure(.Ledger)
+	case .Mods:
+		atlas_res_ensure(.Mods)
+		atlas_res_ensure(.Overview)
+	}
+}
+
 @(private = "file")
 sp_open :: proc(section: Maybe(core.Setting_Section)) {
 	if !settings_page_shown() {
-		// as the Deck view: no session on screen, so no pane is laid out or gets a key (on a
-		// separate core, dispatched asynchronously so opening Settings never stalls the UI thread).
-		// Dispatch Show_No_Session before tearing down overlays/home so a lost core or refusal
-		// never leaves the UI half-changed.
 		opened_now := false
 		if core.cur_view() != nil {
 			r, ready, err := client_async_start(&spage.open_op, core.Show_No_Session{})
@@ -209,21 +422,26 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 			client_async_drop(&spage.open_op)
 			opened_now = true
 		}
-		ui_hover = nil // the pane's hover is not the page's
-		deck.on = false // the Deck view gives way; the session under it stays under the page
-		usage_page_off() // and the Usage page
-		project_search_off() // and project search
+		ui_hover = nil
+		deck.on = false
+		usage_page_off()
+		project_search_off()
 		spage.sel, spage.top = -1, true
+		sp_clear_active_field()
 		if opened_now do spage.on = true
 	}
-	peek_close() // one look at a time (ui_peek.odin)
-	spage.card, spage.card_find, spage.card_moved = "", 0, false // settings_page_open_card sets them after
+	peek_close()
+	spage.card, spage.card_find, spage.card_moved = "", 0, false
 	if sec, ok := section.?; ok && sec != spage.section {
 		spage.section = sec
 		spage.top = true
+		sp_clear_active_field()
 		tf_set(&spage.search, "")
 	}
-	if spage.on && state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+	if spage.on {
+		sp_ensure_section_resources(spage.section)
+		if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+	}
 	app.redraw = true
 }
 
@@ -234,11 +452,11 @@ settings_page_open_default :: proc() {settings_page_open()}
 settings_page_off :: proc() {
 	spage.on = false
 	client_async_drop(&spage.open_op)
+	sp_clear_active_field()
 	sp_edit_end()
 }
 
-// Esc, ⌘, again: back to the session it was opened from, if it is still open (the Deck view's
-// way: ui_deck.odin deck_back); else the empty centre.
+// Esc, ⌘, again: back to the session it was opened from, if it is still open; else the empty centre.
 settings_page_close :: proc() {
 	back := deck_under()
 	settings_page_off()
@@ -251,24 +469,28 @@ settings_page_close :: proc() {
 // does not show.
 settings_page_sync :: proc() {
 	if spage.on && core.cur_view() != nil do settings_page_off()
-	core.settings_watch = settings_page_shown() // its folders are polled (settings_poll)
+	core.settings_watch = settings_page_shown()
 	if !settings_page_shown() && !spage.open_op.active && state.focus_widget == "settings_page" && client.focus_wait == "" do ui_do(core.Set_Focus{""})
 }
 
-// The focused field (ui.odin focused_field): the add/rename field while one is open, else the search.
+// The focused field (ui.odin focused_field): active authoring field, else add/rename edit field, else search.
 settings_page_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if spage.active_field != nil do return spage.active_field, spage.active_text_id, spage.active_box_id
 	if spage.edit.kind != .None do return &spage.edit.field, clay.ID("sp_edit_text"), clay.ID("sp_edit_box")
 	return &spage.search, clay.ID("sp_search_text"), clay.ID("sp_search_box")
 }
 
-// ---- the add and rename fields (machines, Claude accounts) ----
+// ---- the add and rename fields ----
 
 sp_edit_begin :: proc(kind: Sp_Edit_Kind, target, text: string) {
 	sp_edit_end()
+	sp_clear_active_field()
 	spage.edit.kind = kind
 	spage.edit.target = strings.clone(target)
 	tf_set(&spage.edit.field, text)
 	tf_select_all(&spage.edit.field)
+	tf_set(&spage.edit.name_field, "")
+	tf_set(&spage.edit.via_field, "")
 	spage.sel = -1
 	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	app.redraw = true
@@ -284,6 +506,8 @@ sp_edit_done_toast :: proc(kind: Sp_Edit_Kind) -> string {
 	case .Review_Model:       return "Review model updated"
 	case .Investigator_Model: return "Investigator model updated"
 	case .Harness_Flags:      return "Default flags updated"
+	case .Agent_Name:         return "Atlas name updated"
+	case .Pi_Path:            return "pi path updated"
 	case .New_File:           return "File created"
 	case .New_Folder:         return "Folder created"
 	case .Rename_File:        return "Renamed"
@@ -302,9 +526,10 @@ sp_detached_free :: proc(d: ^Sp_Detached_Edit, abandon := true) {
 }
 
 sp_edit_end :: proc() {
+	if spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field || spage.active_field == &spage.edit.via_field {
+		sp_clear_active_field()
+	}
 	if spage.edit.op.active {
-		// Never silently abandon an in-flight mutation: detach it so settings_page_tick still
-		// reports the final outcome and runs post-save side effects (like opening a new file).
 		if len(spage.detached_edits) >= SP_DETACHED_EDITS_MAX {
 			sp_detached_free(&spage.detached_edits[0], abandon = true)
 			ordered_remove(&spage.detached_edits, 0)
@@ -353,20 +578,18 @@ sp_edit_apply :: proc(kind: Sp_Edit_Kind, r: core.Result, new_file_path: string)
 	if kind == .New_File && new_file_path != "" {
 		path_t := strings.clone(new_file_path, context.temp_allocator)
 		sp_edit_end()
-		sp_open_file(path_t) // made: then opened, as the Files tab's New file…
+		sp_open_file(path_t)
 		return
 	}
-	back := machine_add_back && kind == .Add_Machine // added from the sidebar or the palette: back there
+	back := machine_add_back && kind == .Add_Machine
 	machine_add_back = false
 	sp_edit_end()
 	if back do settings_page_close()
 }
 
-// Enter in the field: the same commands as the old Settings tab's name field (ui_files.odin).
-// Separate-core mutations run non-blockingly via Client_Async and are polled in settings_page_tick.
 sp_edit_commit :: proc() {
 	if spage.edit.kind == .None do return
-	if spage.edit.op.active do return // double-submit guard while in flight
+	if spage.edit.op.active do return
 	name := strings.trim_space(tf_text(&spage.edit.field))
 	cmd: core.Command
 	has_cmd := false
@@ -374,24 +597,30 @@ sp_edit_commit :: proc() {
 	switch spage.edit.kind {
 	case .None:
 		return
-	case .Add_Machine: // empty: the core says what to type
-		cmd, has_cmd = core.Machine_Add{target = name}, true
+	case .Add_Machine:
+		m_name := strings.trim_space(tf_text(&spage.edit.name_field))
+		m_via := strings.trim_space(tf_text(&spage.edit.via_field))
+		cmd, has_cmd = core.Machine_Add{name = m_name, target = name, via = m_via}, true
 	case .Rename_Machine:
 		if name != "" {
 			if no, ok := core.machine_row_no(spage.edit.target); ok {
 				cmd, has_cmd = core.Machine_Rename{no = no, name = name}, true
 			}
 		}
-	case .Web_Listen: // "" = the default
+	case .Web_Listen:
 		cmd, has_cmd = core.Set_Web_Listen{address = name}, true
-	case .Review_Model: // "" = not set (reviews paused)
+	case .Review_Model:
 		cmd, has_cmd = core.Set_Review_Model{model = name}, true
-	case .Investigator_Model: // "" = unset
+	case .Investigator_Model:
 		cmd, has_cmd = core.Set_Investigator_Model{model = name}, true
-	case .Harness_Flags: // "" = none; the core says why it refuses
+	case .Harness_Flags:
 		if h, ok := flags_edit_harness(spage.edit.target); ok {
 			cmd, has_cmd = core.Set_Harness_Flags{harness = h, flags = name}, true
 		}
+	case .Agent_Name:
+		cmd, has_cmd = core.Set_Agent_Name{name = name}, true
+	case .Pi_Path:
+		cmd, has_cmd = core.Set_Pi_Path{path = name}, true
 	case .Rename_Account:
 		if name != "" {
 			if strings.has_prefix(spage.edit.target, core.AGY_ACCOUNT_ROW) {
@@ -442,7 +671,7 @@ sp_edit_commit :: proc() {
 	app.redraw = true
 }
 
-// Polls in-flight separate-core Settings page requests (called each frame via ui_async_tick).
+// Polls in-flight separate-core Settings page requests AND shared Atlas resources while Settings is open.
 settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	changed := false
 	if status, r := client_async_poll(&spage.open_op, timeout); status != .Idle && status != .Pending {
@@ -452,6 +681,7 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			if r.ok {
 				if core.cur_view() == nil {
 					spage.on = true
+					sp_ensure_section_resources(spage.section)
 					if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 				}
 			} else {
@@ -495,7 +725,7 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		#partial switch status {
 		case .Done:
 			if r.pending || r.error == "needs_confirmation" || r.error == core.CLAUDE_MISSING {
-				// handled by confirm bar / missing-agent prompt: never toast as error
+				// handled by confirm bar / missing-agent prompt
 			} else if !r.ok {
 				toast_show(r.error != "" ? r.error : "Action failed", true)
 			} else if kind == .New_File && path_t != "" {
@@ -514,6 +744,11 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			toast_show("Timed out waiting for Deckhand's background core", true)
 		}
 	}
+	if sp_sections_tick(timeout) do changed = true
+	if sp_inst_tick(timeout) do changed = true
+	if sp_skill_tick(timeout) do changed = true
+	if sp_pol_tick(timeout) do changed = true
+	if settings_page_shown() && atlas_page_tick() do changed = true
 	return changed
 }
 
@@ -525,11 +760,14 @@ settings_page_async_clear :: proc(abandon := false) {
 	spage.edit.pending_kind = .None
 	for &d in spage.detached_edits do sp_detached_free(&d, abandon = abandon)
 	clear(&spage.detached_edits)
+	sp_sections_async_clear(abandon = abandon)
+	sp_inst_async_clear(abandon = abandon)
+	sp_skill_async_clear(abandon = abandon)
+	sp_pol_async_clear(abandon = abandon)
 }
 
 // ---- items ----
 
-@(private = "file")
 sp_item :: proc(it: Sp_Item) -> int {
 	a := virtual.arena_allocator(&spage.arena)
 	x := it
@@ -539,14 +777,11 @@ sp_item :: proc(it: Sp_Item) -> int {
 	return len(spage.items) - 1
 }
 
-@(private = "file")
 sp_id :: proc(k: int) -> clay.ElementId {return clay.ID("spi", u32(k))}
 
-@(private = "file")
 sp_hovered :: proc(k: int) -> bool {return ui_hover == Hit(Hit_Spage(k))}
 
 // The keyboard's ring: the accent around the selected control.
-@(private = "file")
 sp_ring :: proc(k: int) -> clay.BorderElementConfig {
 	if k != spage.sel do return {}
 	return {color = cc(theme().accent), width = clay.BorderOutside(pu(FOCUS_RING_W))}
@@ -561,12 +796,120 @@ settings_page_hit :: proc() -> Hit {
 
 settings_page_click :: proc(k: int) {
 	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
-	spage.sel = -1 // the pointer's: no ring
+	spage.sel = -1
 	if k == SP_HIT_SEARCH {
+		sp_clear_active_field()
 		sp_edit_end()
 		return
 	}
 	sp_run(k)
+}
+
+// Central click dispatch for Hit_Spage_Ex (layout-registered controls across Settings subpages).
+settings_ex_click :: proc(h: Hit_Spage_Ex) {
+	if !settings_page_shown() do return
+	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
+	spage.sel = -1
+	app.redraw = true
+	#partial switch h.kind {
+	case .Search_Jump_Subagent:
+		tf_set(&spage.search, "")
+		sp_clear_active_field()
+		spage.section, spage.top = .Subagents, true
+		sp_sub_select_profile_idx(h.idx)
+		return
+	case .Search_Jump_Skill:
+		tf_set(&spage.search, "")
+		sp_clear_active_field()
+		spage.section, spage.top = .Skills, true
+		sp_skill_select_deckhand_idx(h.idx)
+		return
+	case .Search_Jump_Native_Skill:
+		tf_set(&spage.search, "")
+		sp_clear_active_field()
+		spage.section, spage.top = .Skills, true
+		sp_skill_select_native_idx(h.idx)
+		return
+	case .Search_Jump_Policy:
+		tf_set(&spage.search, "")
+		sp_clear_active_field()
+		spage.section, spage.top = .Policies, true
+		sp_pol_select_idx(h.idx)
+		return
+	case .Search_Jump_Mod:
+		tf_set(&spage.search, "")
+		sp_clear_active_field()
+		spage.section, spage.top = .Mods, true
+		sp_ensure_section_resources(.Mods)
+		return
+	case .Nav_Section:
+		sp_edit_end()
+		sp_clear_active_field()
+		spage.section = core.Setting_Section(h.idx)
+		spage.top = true
+		tf_set(&spage.search, "")
+		sp_ensure_section_resources(spage.section)
+		return
+	case .Open_Atlas_Ops:
+		settings_page_off()
+		atlas_page_open(.Inbox)
+		return
+	case .Edit_Machine_Target:
+		sp_focus_field(&spage.edit.field, clay.ID("sp_edit_text"), clay.ID("sp_edit_box"))
+		return
+	case .Edit_Machine_Name:
+		sp_focus_field(&spage.edit.name_field, clay.ID("sp_mach_name_text"), clay.ID("sp_mach_name_box"))
+		return
+	case .Edit_Machine_Via:
+		sp_focus_field(&spage.edit.via_field, clay.ID("sp_mach_via_text"), clay.ID("sp_mach_via_box"))
+		return
+	}
+	if sp_sections_click(h) do return
+	if sp_inst_click(h) do return
+	if sp_sub_click(h) do return
+	if sp_skill_click(h) do return
+	if sp_pol_mod_click(h) do return
+}
+
+@(private = "file")
+sp_toggle_setting :: proc(id: string) {
+	switch id {
+	case "atlas_learns":
+		ui_do_checked(core.Set_Atlas_Learns{on = !state.settings.atlas_learns}, "Atlas learns")
+	case "review_enabled":
+		ui_do_checked(core.Set_Review_Enabled{on = state.settings.review_disabled}, "Session reviews")
+	case "prompt_recall_enabled":
+		ui_do_checked(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled}, "Prompt recall")
+	case "mods_enabled":
+		ui_do_checked(core.Set_Mods_Enabled{on = !state.settings.mods_enabled}, "Lua mods")
+	case "mod_allow_hide_rows":
+		ui_do_checked(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows}, "Mods hide rows")
+	case "jobs_paused":
+		if state.settings.jobs_paused {
+			ui_do_checked(core.Jobs_Resume{}, "Resume all jobs")
+		} else {
+			ui_do_checked(core.Jobs_Pause{}, "Pause all jobs")
+		}
+	}
+}
+
+@(private = "file")
+sp_edit_setting :: proc(id: string) {
+	switch id {
+	case "agent_name":
+		sp_edit_begin(.Agent_Name, "", state.settings.agent_name)
+	case "pi_path":
+		sp_edit_begin(.Pi_Path, "", state.settings.pi_path)
+	case "confirm_policy", "confirm_close":
+		spage.section, spage.top = .Sessions, true
+		tf_set(&spage.search, "")
+	case "job_limits":
+		spage.section, spage.top = .Jobs, true
+		tf_set(&spage.search, "")
+	case "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "review_daily_token_budget", "memory_fts_retention_days":
+		spage.section, spage.top = .Atlas, true
+		tf_set(&spage.search, "")
+	}
 }
 
 // Runs an item: what its control does.
@@ -578,23 +921,25 @@ sp_run :: proc(k: int) {
 	switch it.do_ {
 	case .Nav:
 		sp_edit_end()
+		sp_clear_active_field()
 		spage.section, spage.top = it.section, true
 		tf_set(&spage.search, "")
-	case .Action:      action_run(it.action)
-	case .Grid:        pop_run(it.pop) // as the gear's grid: a sound plays as it is chosen
-	case .Pi_Ext:      ui_do_checked(core.Set_Pi_Extension{name = it.path, on = !core.pi_extension_on(it.path)}, "Extension")
-	case .Row:         settings_row_op(it.path, .Button)
-	case .Row_Remove:  settings_row_op(it.path, .Remove)
-	case .Row_Default: settings_row_op(it.path, .Default)
-	case .Row_Reset:   settings_row_op(it.path, .Reset)
-	case .Row_Reveal:  settings_row_op(it.path, .Reveal)
+		sp_ensure_section_resources(it.section)
+	case .Action:         action_run(it.action)
+	case .Grid:           pop_run(it.pop)
+	case .Pi_Ext:         ui_do_checked(core.Set_Pi_Extension{name = it.path, on = !core.pi_extension_on(it.path)}, "Extension")
+	case .Row:            settings_row_op(it.path, .Button)
+	case .Row_Remove:     settings_row_op(it.path, .Remove)
+	case .Row_Default:    settings_row_op(it.path, .Default)
+	case .Row_Reset:      settings_row_op(it.path, .Reset)
+	case .Row_Reveal:     settings_row_op(it.path, .Reveal)
 	case .Rename:
 		if no, ok := core.machine_row_no(it.path); ok do for m in state.machines do if m.no == no do sp_edit_begin(.Rename_Machine, it.path, m.name)
-	case .Open:        sp_open_file(it.path)
+	case .Open:           sp_open_file(it.path)
 	case .Create:
 		if s := sp_file_session(); s != 0 {
 			ui_do(core.Focus_Session{session = s})
-			core.settings_create(it.path, s) // made only on this click (O_EXCL), then opened there
+			core.settings_create(it.path, s)
 		}
 	case .Folder:
 		tf_set(&spage.search, fmt.tprintf("%s/", core.fs_display(it.path)))
@@ -605,14 +950,13 @@ sp_run :: proc(k: int) {
 			key, _ := delete_key(&spage.more, it.action)
 			delete(key)
 		} else do spage.more[strings.clone(it.action)] = true
-	case .Edit_Save:   sp_edit_commit()
-	case .Edit_Cancel: if !spage.edit.op.active do sp_edit_end()
-	case .Open_Atlas_Instructions:
-		atlas_page_open(.Skills_Rules)
+	case .Edit_Save:      sp_edit_commit()
+	case .Edit_Cancel:    if !spage.edit.op.active do sp_edit_end()
+	case .Toggle_Setting: sp_toggle_setting(it.action)
+	case .Edit_Setting:   sp_edit_setting(it.action)
 	}
 }
 
-// The session files open in: the one the page was opened from, this Mac's (0: none, said in a toast).
 @(private = "file")
 sp_file_session :: proc() -> u64 {
 	if s := settings_page_session(); s != 0 do return s
@@ -624,22 +968,21 @@ sp_file_session :: proc() -> u64 {
 sp_open_file :: proc(path: string) {
 	s := sp_file_session()
 	if s == 0 do return
-	ui_do(core.Focus_Session{session = s}) // shown again: the page goes
-	ui_do(core.Open_File{path = path, session = s}) // an ordinary tab: opened from Settings to be edited
+	ui_do(core.Focus_Session{session = s})
+	ui_do(core.Open_File{path = path, session = s})
 }
 
 // ---- keys ----
 
-// The keyboard's keys on the page (its field's, or with no widget): Esc closes the field, clears
-// the search, then goes back; Tab, ↑↓ (and ←→ once a control has the keyboard) move across the
-// sections and controls; Enter or Space runs the control (Enter in a field: the field's). True: taken.
 settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	if !settings_page_shown() do return false
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
-	editing := spage.edit.kind != .None && state.focus_widget == "settings_page"
+	editing := (spage.edit.kind != .None || spage.active_field != nil) && state.focus_widget == "settings_page"
 	#partial switch e.key_code {
 	case .ESCAPE:
 		switch {
+		case spage.active_field != nil:
+			sp_clear_active_field()
 		case spage.edit.kind != .None:
 			if !spage.edit.op.active do sp_edit_end()
 		case tf_text(&spage.search) != "":
@@ -647,7 +990,11 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 			spage.sel, spage.top = -1, true
 		case: settings_page_close()
 		}
-	case .TAB: sp_step(shift ? -1 : 1)
+	case .TAB:
+		if spage.active_field != nil {
+			sp_clear_active_field()
+		}
+		sp_step(shift ? -1 : 1)
 	case .DOWN:
 		if editing do return false
 		sp_step(1)
@@ -655,20 +1002,35 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 		if editing do return false
 		sp_step(-1)
 	case .LEFT, .RIGHT:
-		if spage.sel < 0 do return false // the field's caret
+		if spage.sel < 0 do return false
 		sp_step(e.key_code == .LEFT ? -1 : 1)
 	case .ENTER, .KP_ENTER:
-		if editing && spage.sel < 0 do sp_edit_commit()
+		if spage.active_field != nil {
+			if spage.edit.kind == .Add_Machine && (spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field || spage.active_field == &spage.edit.via_field) {
+				sp_edit_commit()
+			} else if !sp_active_field_enter() {
+				sp_clear_active_field()
+			}
+		} else if editing && spage.sel < 0 do sp_edit_commit()
 		else if spage.sel >= 0 do sp_run(spage.sel)
 	case .SPACE:
-		if spage.sel < 0 do return false // a space in the field
+		if spage.sel < 0 do return false
 		sp_run(spage.sel)
 	case:
 		return false
 	}
-	app.key_taken = true // its CHAR (Space) goes nowhere
+	app.key_taken = true
 	app.redraw = true
 	return true
+}
+
+@(private = "file")
+sp_active_field_enter :: proc() -> bool {
+	if sp_sections_enter() do return true
+	if sp_sub_enter() do return true
+	if sp_skill_enter() do return true
+	if sp_pol_enter() do return true
+	return false
 }
 
 @(private = "file")
@@ -680,13 +1042,11 @@ sp_step :: proc(d: int) {
 	spage.scroll = true
 }
 
-// Its keys and wheel while no field of it has the keyboard, and its wheel always (main.odin).
-// A typed character goes into the search. True: taken.
 settings_page_event :: proc(e: ^sapp.Event) -> bool {
 	if !settings_page_shown() do return false
 	#partial switch e.type {
 	case .KEY_DOWN:
-		if state.focus_widget != "" do return false // the field's: widget_event
+		if state.focus_widget != "" do return false
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT) != 0 do return false
 		return settings_page_key(e)
 	case .CHAR:
@@ -701,7 +1061,7 @@ settings_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 	case .MOUSE_SCROLL:
 		if !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) do return false
-		chrome_scroll_event(e) // applied at the next layout (chrome_scroll.odin)
+		chrome_scroll_event(e)
 		app.redraw = true
 		return true
 	}
@@ -710,7 +1070,6 @@ settings_page_event :: proc(e: ^sapp.Event) -> bool {
 
 // ---- layout ----
 
-// The section list's notes: updates to make, machines that need the user.
 @(private = "file")
 sp_nav_note :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row) -> string {
 	n := 0
@@ -725,38 +1084,37 @@ sp_nav_note :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row) -
 			}
 		}
 		if n > 0 do return fmt.tprintf("%d %s you", n, n == 1 ? "needs" : "need")
+	case .Jobs:
+		if state.settings.jobs_paused do return "Paused"
 	}
 	return ""
 }
 
 SP_SECTION_WHY := [core.Setting_Section]string {
-	.Appearance    = "Applies at once, to this window.",
+	.Appearance    = "Look, text size, motion, updates, setup and shortcuts.",
+	.Sessions      = "Session lifecycle, folders, safety confirmation prompts and fix-ups.",
 	.Notifications = "What reaches you from sessions you are not looking at.",
-	.Agents        = "What is installed, and how Deckhand starts each one. Deckhand never edits these agents' own config: it opens their files for you.",
-	.Machines      = "Other machines' sessions, over your own ssh.",
-	.Sessions      = "",
-	.Atlas         = "",
-	.Folders       = "Where Deckhand keeps its own files.",
-	.Deckhand      = "",
+	.Agents        = "Installed coding harnesses, accounts, default flags, plugins, MCP servers and harness overlays.",
+	.Instructions  = "Shared Global AGENTS.md, per-harness overrides, effective preview, native adoption and repo proposals.",
+	.Subagents     = "Cross-harness subagent profiles (all 15 YAML keys, live frontmatter lint and 5-harness export preview).",
+	.Skills        = "Shared Deckhand skills, governance (Lock, Pin, Atlas patches), scoping, verify/lint and native adoption.",
+	.Atlas         = "Atlas identity, models, learning switches, safety dials, review token budget and transcript retention.",
+	.Policies      = "Typed runtime policies and vetted command guardrails across harnesses.",
+	.Jobs          = "Global job pause switch, custom pi binary path and all 10 job limits & safety stops.",
+	.Mods          = "Lua mod switches, installed mods, capability review and integrity checks.",
+	.Machines      = "Remote machines over SSH and paired browser web access.",
 	.Project       = "This project's own files. Deckhand opens them for you to edit, and makes a missing one only when you click Create.",
 }
 
-// The page's rows (core.settings_file_rows), built again only when what they show may have changed,
-// not on every frame (a build reads and parses pi's settings.json, lists pi's extensions/ and the
-// jobs folder, and stats and checks every path): settings_gen moved (this window's poll saw a
-// folder change, or one of its own commands), a state message came (the core changed something:
-// a machine's status, a toggle, an account), the project shown is another, or EDITOR_POLL passed
-// (an outside edit inside a file shows within it, as the poll's folders do). Unit tests draw no
-// frames and set State directly: there it builds every time (as core.pi_extras_outdated).
 Sp_Rows :: struct {
-	arena:     virtual.Arena, // the rows' strings
+	arena:     virtual.Arena,
 	rows:      []core.Settings_File_Row,
-	project:   string, // in arena
-	gen:       u64, // core.settings_gen at the build
-	state_gen: u64, // client.state_gen at the build
+	project:   string,
+	gen:       u64,
+	state_gen: u64,
 	at:        time.Tick,
 	built:     bool,
-	builds:    int, // how many builds (tests)
+	builds:    int,
 }
 sp_rows: Sp_Rows
 
@@ -770,7 +1128,6 @@ sp_rows_now :: proc() -> []core.Settings_File_Row {
 	_ = virtual.arena_init_growing(&sp_rows.arena)
 	a := virtual.arena_allocator(&sp_rows.arena)
 	{
-		// the build temp-allocates everything it returns: here, into the arena (kept until the next)
 		context.temp_allocator = a
 		sp_rows.rows = core.settings_file_rows()
 	}
@@ -780,11 +1137,16 @@ sp_rows_now :: proc() -> []core.Settings_File_Row {
 	return sp_rows.rows
 }
 
+@(private = "file")
+sp_section_is_master_detail :: proc(sec: core.Setting_Section) -> bool {
+	return sec == .Subagents || sec == .Skills || sec == .Policies || sec == .Mods
+}
+
 settings_page_layout :: proc() {
 	th := theme()
 	virtual.arena_destroy(&spage.arena)
 	_ = virtual.arena_init_growing(&spage.arena)
-	if spage.items.allocator.procedure == nil do spage.items.allocator = runtime.heap_allocator() // for the window's life
+	if spage.items.allocator.procedure == nil do spage.items.allocator = runtime.heap_allocator()
 	clear(&spage.items)
 	sp_scroll_to()
 	if spage.top {
@@ -793,11 +1155,18 @@ settings_page_layout :: proc() {
 	}
 	sp_card_scroll()
 	query := strings.trim_space(tf_text(&spage.search))
-	if query != spage.query { 	// a new search: the keyboard starts over
+	if query != spage.query {
 		delete(spage.query)
 		spage.query = strings.clone(query)
 		spage.sel = -1
-		if spage.card_moved { // scrolled to a card (settings_page_open_card): the results from the top
+		if query != "" {
+			// Ensure live authoring entities are loaded so Global Settings Search finds them.
+			atlas_res_ensure(.Subagents)
+			atlas_res_ensure(.Skills)
+			atlas_res_ensure(.Policies)
+			atlas_res_ensure(.Mods)
+		}
+		if spage.card_moved {
 			spage.card, spage.card_find, spage.card_moved = "", 0, false
 			spage.top = true
 			app.redraw = true
@@ -809,34 +1178,49 @@ settings_page_layout :: proc() {
 	total := centre_width()
 	nav_w := clamp(total * 0.28, px(SP_NAV_MIN), px(SP_NAV_W))
 	body_pad_x := total < px(520) ? f32(SP_3) : f32(SP_6)
-	spage.card_w = clamp(total - nav_w - px(2 * body_pad_x), px(200), px(SP_CARD_W))
+	avail_body := max(px(200), total - nav_w - px(2 * body_pad_x))
+	spage.body_w = avail_body
+	spage.card_w = clamp(avail_body, px(200), px(SP_CARD_W))
+
 	if clay.UI(clay.ID("spage"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}, backgroundColor = cc(th.bg_app)}) {
-		// the sections
+		// 4-group left nav rail (vertically scrollable so small windows never clip items)
 		if clay.UI(clay.ID("spnav"))({
 			layout = {sizing = {clay.SizingFixed(nav_w), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(2), layoutDirection = .TopToBottom},
 			backgroundColor = cc(th.bg_sidebar),
 			border = {color = cc(th.border), width = {right = pu(core.BORDER_W)}},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			room := nav_w - px(2 * SP_2 + 2 * SP_2)
-			for sec in core.Setting_Section {
-				if sec == .Project do continue
-				sp_nav(sec, core.SETTING_SECTION_NAMES[sec], sp_nav_note(sec, rows), room)
+			for grp in core.Setting_Group {
+				if grp != .Workspace do gap(SP_1)
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(2), pu(2)}}}) {
+					gname := strings.to_upper(core.SETTING_GROUP_NAMES[grp], context.temp_allocator)
+					clay.TextDynamic(clip(gname, room, FONT_UI_SMALL | WEIGHT_HEADER), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+				}
+				for sec in core.Setting_Section {
+					if sec == .Project || core.SETTING_SECTION_GROUP[sec] != grp do continue
+					sp_nav(sec, core.SETTING_SECTION_NAMES[sec], sp_nav_note(sec, rows), room)
+				}
 			}
 			if project != "" {
+				gap(SP_1)
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), 0}}}) {
-					clay.TextDynamic(clip(core.SETTING_SECTION_NAMES[.Project], room), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+					clay.TextDynamic(clip(strings.to_upper(core.SETTING_SECTION_NAMES[.Project], context.temp_allocator), room, FONT_UI_SMALL | WEIGHT_HEADER), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 				}
 				sp_nav(.Project, filepath.base(project), "", room)
 			}
 		}
-		// the search, then the section or the search's results
+
+		// Right scrollable content column (sticky search + active section or global results)
 		if clay.UI(clay.ID("spbody"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(body_pad_x), pu(body_pad_x), pu(SP_4), pu(SP_6)}, childGap = pu(SP_4), layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
+			ui_hit_clip_begin(clay.ID("spbody"))
+			defer ui_hit_clip_end()
 			sp_search_box()
-			if core.sf_error != "" { 	// the last Create's
+			if core.sf_error != "" {
 				lines, _ := wrap_clip(core.sf_error, spage.card_w, 3)
 				cfg := txt(th.error)
 				cfg.wrapMode = .Newlines
@@ -874,29 +1258,32 @@ sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32) {
 @(private = "file")
 sp_search_box :: proc() {
 	th := theme()
-	focused := state.focus_widget == "settings_page" && spage.edit.kind == .None
+	focused := state.focus_widget == "settings_page" && spage.edit.kind == .None && spage.active_field == nil
+	sw := sp_section_is_master_detail(spage.section) && spage.query == "" ? spage.body_w : spage.card_w
 	if clay.UI(clay.ID("sp_search_box"))({
-		layout = {sizing = {clay.SizingFixed(spage.card_w), clay.SizingFixed(px(FIELD_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingFixed(sw), clay.SizingFixed(px(FIELD_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(focused ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		icon(.Search, th.text_muted, ICON_SIZE_SM)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}, clip = {horizontal = true}}) {
-			field_text(clay.ID("sp_search_text"), &spage.search, "Search settings and files")
+			ph_room := max(px(40), sw - px(2 * SP_2 + ICON_SIZE_SM + SP_2 + 6))
+			ph := text_w("Search settings, subagents, skills, policies, mods…") <= ph_room ? "Search settings, subagents, skills, policies, mods…" : clip("Search settings…", ph_room)
+			field_text(clay.ID("sp_search_text"), &spage.search, ph)
 		}
 	}
 }
 
 // ---- sections ----
 
-@(private = "file")
-sp_heading :: proc(title, why: string) {
+sp_heading :: proc(title, why: string, width: f32 = 0) {
 	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingFixed(spage.card_w), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
-		clay.TextDynamic(clip(title, spage.card_w, WEIGHT_HEADER), txt(th.text, WEIGHT_HEADER))
+	w := width > 0 ? width : spage.card_w
+	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+		clay.TextDynamic(clip(title, w, WEIGHT_HEADER), txt(th.text, WEIGHT_HEADER))
 		if why != "" {
-			lines, _ := wrap_clip(why, spage.card_w, 3, FONT_UI_SMALL)
+			lines, _ := wrap_clip(why, w, 3, FONT_UI_SMALL)
 			cfg := txt(th.text_muted, FONT_UI_SMALL)
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(lines, cfg)
@@ -908,12 +1295,18 @@ sp_heading :: proc(title, why: string) {
 sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, project: string) {
 	title := core.SETTING_SECTION_NAMES[sec]
 	if sec == .Project do title = fmt.tprintf("%s · %s", title, filepath.base(project))
-	sp_heading(title, SP_SECTION_WHY[sec])
+	hdr_w := sp_section_is_master_detail(sec) ? spage.body_w : spage.card_w
+	sp_heading(title, SP_SECTION_WHY[sec], hdr_w)
 	switch sec {
 	case .Appearance:
-		if sp_card("") {
+		if sp_card("Appearance") {
 			for id in ([]string{"appearance", "look", "text_size", "term_text", "reduce_motion", "dim_panes"}) do sp_setting(core.setting_by_id(id), rows)
 		}
+		if sp_card("Deckhand") {
+			for id in ([]string{"update_checks", "setup", "shortcuts", "control_token"}) do sp_setting(core.setting_by_id(id), rows)
+		}
+	case .Sessions:
+		sp_section_sessions(rows)
 	case .Notifications:
 		grid := core.setting_by_id("notify_grid")
 		if sp_card(grid.label, core.setting_this_mac_only(grid) ? core.SETTING_THIS_MAC_BADGE : "") do sp_grid()
@@ -922,18 +1315,21 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 			sp_setting(core.setting_by_id("agent_notify"), rows)
 		}
 	case .Agents:
-		if sp_card("Deckhand Instructions & Skills") {
-			if sp_row("Deckhand Instructions & Skills", "Manage shared Global instructions, per-harness overrides, unified multi-file skills, and native adoption in Atlas", nil) {
-				sp_button(sp_item({do_ = .Open_Atlas_Instructions}), "Open in Atlas →")
-			}
-		}
-		for card in ([]string{"pi", "Claude Code", "Antigravity", "Codex", "Copilot"}) {
-			if card == "pi" && !core.pi_installed() && !sp_has_status(card, rows) do continue
-			if sp_card(card) {
-				for &s in core.SETTINGS do if s.section == .Agents && s.card == card do sp_setting(&s, rows)
-				sp_files(rows, .Agents, card)
-			}
-		}
+		sp_section_agents(rows)
+	case .Instructions:
+		sp_section_instructions(spage.card_w)
+	case .Subagents:
+		sp_section_subagents(spage.body_w)
+	case .Skills:
+		sp_section_skills(spage.body_w)
+	case .Atlas:
+		sp_section_atlas(rows)
+	case .Policies:
+		sp_section_policies(spage.body_w)
+	case .Jobs:
+		sp_section_jobs(rows)
+	case .Mods:
+		sp_section_mods(spage.body_w)
 	case .Machines:
 		if sp_card("") {
 			sp_setting(core.setting_by_id("remote_machines"), rows)
@@ -946,36 +1342,6 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 		if sp_card("Web access") {
 			for id in ([]string{"web_access", "web_listen", "web_pair", "web_devices"}) do sp_setting(core.setting_by_id(id), rows)
 		}
-	case .Sessions:
-		for card in ([]string{"Running", "Chats", "Fix-ups"}) {
-			if sp_card(card) {
-				for &s in core.SETTINGS do if s.section == .Sessions && s.card == card do sp_setting(&s, rows)
-				sp_files(rows, .Sessions, card)
-			}
-		}
-	case .Atlas:
-		if !core.atlas_offered() {
-			sp_note("Atlas runs on pi: install pi under Coding agents.")
-			break
-		}
-		if sp_card("") {
-			sp_setting(core.setting_by_id("atlas_model"), rows)
-			sp_setting(core.setting_by_id("review_model"), rows)
-			sp_setting(core.setting_by_id("investigator_model"), rows)
-			sp_setting(core.setting_by_id("memory_cross_project"), rows)
-			sp_files(rows, .Atlas, "")
-		}
-		if sp_card("Jobs") {
-			sp_setting(core.setting_by_id("jobs"), rows)
-			sp_files(rows, .Atlas, "Jobs")
-		}
-	case .Folders:
-		if sp_card("") {
-			sp_setting(core.setting_by_id("main_folder"), rows)
-			sp_setting(core.setting_by_id("subfolders"), rows)
-		}
-	case .Deckhand:
-		if sp_card("") do for &s in core.SETTINGS do if s.section == .Deckhand do sp_setting(&s, rows)
 	case .Project:
 		for card in ([]string{"pi", "Claude Code"}) {
 			has := false
@@ -992,7 +1358,6 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 	}
 }
 
-@(private = "file")
 sp_has_status :: proc(card: string, rows: []core.Settings_File_Row) -> bool {
 	for r in rows do if r.group == "agents" {
 		if s := core.setting_for_row(r.path); s != nil && s.card == card do return true
@@ -1000,37 +1365,120 @@ sp_has_status :: proc(card: string, rows: []core.Settings_File_Row) -> bool {
 	return false
 }
 
-@(private = "file")
-sp_note :: proc(text: string) {
+sp_note :: proc(text: string, width: f32 = 0) {
 	th := theme()
-	lines, _ := wrap_clip(text, spage.card_w, 3)
+	w := width > 0 ? width : spage.card_w
+	lines, _ := wrap_clip(text, w, 3)
 	cfg := txt(th.text_muted)
 	cfg.wrapMode = .Newlines
 	clay.TextDynamic(lines, cfg)
 }
 
-// The search's results: by section in the page's order, each in a card; settings drawn as on the
-// page, files and list rows as rows.
+// ---- Global Settings Search (settings + files + rows + Subagents + Skills + Policies + Mods) ----
+
+Sp_Live_Search_Kind :: enum u8 {
+	Subagent,
+	Skill,
+	Native_Skill,
+	Policy,
+	Mod,
+}
+
+Sp_Live_Hit :: struct {
+	kind:    Sp_Live_Search_Kind,
+	section: core.Setting_Section,
+	idx:     int,
+	title:   string,
+	detail:  string,
+	badge:   string,
+}
+
+sp_live_search_matches :: proc(query: string, allocator := context.temp_allocator) -> []Sp_Live_Hit {
+	words := strings.fields(query, context.temp_allocator)
+	if len(words) == 0 do return nil
+	out := make([dynamic]Sp_Live_Hit, 0, 16, allocator)
+	all_match :: proc(words: []string, fields: []string) -> bool {
+		for w in words {
+			lw := strings.to_lower(w, context.temp_allocator)
+			hit := false
+			for f in fields {
+				if f != "" && strings.contains(strings.to_lower(f, context.temp_allocator), lw) {
+					hit = true
+					break
+				}
+			}
+			if !hit do return false
+		}
+		return true
+	}
+	for p, i in atlas_page.subagent_profiles.profiles {
+		if all_match(words, {p.slug, p.role, p.title, p.description, p.model, "subagent"}) {
+			det := p.description != "" ? p.description : fmt.tprintf("%s · %s", p.mode, p.model != "" ? p.model : "Inherit")
+			append(&out, Sp_Live_Hit{kind = .Subagent, section = .Subagents, idx = i, title = p.slug != "" ? p.slug : p.role, detail = det, badge = p.is_builtin ? "Built-in" : p.scope_kind})
+		}
+	}
+	for sk, i in atlas_page.skills {
+		if all_match(words, {sk.name, sk.description, sk.status, sk.evidence, "skill"}) {
+			append(&out, Sp_Live_Hit{kind = .Skill, section = .Skills, idx = i, title = sk.name, detail = sk.description, badge = sk.status})
+		}
+	}
+	for ns, i in atlas_page.native_skills {
+		if all_match(words, {ns.name, ns.description, ns.harness, "native skill"}) {
+			append(&out, Sp_Live_Hit{kind = .Native_Skill, section = .Skills, idx = i, title = ns.name, detail = ns.description, badge = fmt.tprintf("Native · %s", ns.harness)})
+		}
+	}
+	for pol, i in atlas_page.policies {
+		if all_match(words, {pol.id, pol.kind, pol.rule, pol.why, pol.scope_harnesses, "policy guardrail"}) {
+			det := pol.rule != "" ? fmt.tprintf("%s · %s", pol.kind, pol.rule) : pol.kind
+			if pol.why != "" do det = fmt.tprintf("%s — %s", det, pol.why)
+			append(&out, Sp_Live_Hit{kind = .Policy, section = .Policies, idx = i, title = pol.id, detail = det, badge = pol.enabled ? "Enabled" : "Disabled"})
+		}
+	}
+	for m, i in atlas_page.mods {
+		if all_match(words, {m.id, m.name, m.description, m.claim, m.status, "mod extension lua"}) {
+			title := m.name != "" ? m.name : m.id
+			det := m.description != "" ? m.description : (m.claim != "" ? m.claim : m.id)
+			append(&out, Sp_Live_Hit{kind = .Mod, section = .Mods, idx = i, title = title, detail = det, badge = m.status})
+		}
+	}
+	return out[:]
+}
+
 @(private = "file")
 sp_results :: proc(query: string, rows: []core.Settings_File_Row) {
 	hits := core.settings_search(query, rows, deep = true)
-	if len(hits) == 0 {
-		sp_note("No setting or file matches. Esc clears the search.")
+	live := sp_live_search_matches(query)
+	if len(hits) == 0 && len(live) == 0 {
+		sp_note("No setting, subagent, skill, policy, mod or file matches. Esc clears the search.")
 		return
 	}
 	files := 0
 	for sec in core.Setting_Section {
 		n := 0
 		for h in hits do if h.section == sec do n += 1
-		if n == 0 do continue
+		ln := 0
+		for lh in live do if lh.section == sec do ln += 1
+		if n == 0 && ln == 0 do continue
 		sp_heading(sec == .Project ? fmt.tprintf("%s · %s", core.SETTING_SECTION_NAMES[sec], filepath.base(core.settings_project_cwd())) : core.SETTING_SECTION_NAMES[sec], "")
 		if sp_card("") {
+			for lh, li in live do if lh.section == sec {
+				hk: Sp_Ex_Hit_Kind
+				switch lh.kind {
+				case .Subagent:     hk = .Search_Jump_Subagent
+				case .Skill:        hk = .Search_Jump_Skill
+				case .Native_Skill: hk = .Search_Jump_Native_Skill
+				case .Policy:       hk = .Search_Jump_Policy
+				case .Mod:          hk = .Search_Jump_Mod
+				}
+				if sp_row(lh.title, lh.detail, lh.badge != "" ? []string{lh.badge} : nil) {
+					sp_ex_btn(clay.ID("sp_live_hit", u32(li)), "Open →", {kind = hk, idx = lh.idx})
+				}
+			}
 			for h in hits do if h.section == sec {
 				switch h.kind {
 				case .Setting:
 					sp_setting(h.setting, rows)
 				case .Row:
-					// a list's row, unless its whole setting is a hit too (drawn there)
 					whole := false
 					for x in hits do if x.kind == .Setting && x.setting == h.setting do whole = true
 					if !whole do sp_list_row(h.row)
@@ -1044,7 +1492,7 @@ sp_results :: proc(query: string, rows: []core.Settings_File_Row) {
 	if files > SP_FILES_MAX do sp_note(fmt.tprintf("%d more files: type more of the name", files - SP_FILES_MAX))
 }
 
-// ---- cards and rows ----
+// ---- cards, rows, and extended controls ----
 
 @(private = "file")
 sp_close :: proc() {clay._CloseElement()}
@@ -1057,18 +1505,19 @@ sp_close2 :: proc() {
 
 // A card: a titled box of rows (deferred close).
 @(deferred_none = sp_close)
-sp_card :: proc(title: string, badge := "") -> bool {
+sp_card :: proc(title: string, badge := "", width: f32 = 0) -> bool {
 	th := theme()
+	w := width > 0 ? width : spage.card_w
 	lit := sp_card_lit(title)
 	if lit do clay._OpenElementWithId(clay.ID("sp_card_focus"))
 	else do clay._OpenElement()
-	if lit do app.redraw = true // until it goes out
+	if lit do app.redraw = true
 	else if spage.card != "" && title == spage.card {
-		spage.card = "" // its time is up: one more frame without it
+		spage.card = ""
 		app.redraw = true
 	}
 	clay.ConfigureOpenElement({
-		layout = {sizing = {clay.SizingFixed(spage.card_w), clay.SizingFit()}, layoutDirection = .TopToBottom},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_sidebar),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + 2)),
 		border = {color = cc(lit ? th.accent : th.border), width = clay.BorderOutside(pu(lit ? 2 * core.BORDER_W : core.BORDER_W))},
@@ -1076,7 +1525,7 @@ sp_card :: proc(title: string, badge := "") -> bool {
 	if title != "" {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_2), 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 			bw := badge != "" ? text_w(badge, FONT_UI_SMALL) + px(2 * SP_1) + px(SP_2) : 0
-			clay.TextDynamic(clip(strings.to_upper(title, context.temp_allocator), spage.card_w - px(2 * SP_3) - bw, FONT_UI_SMALL | WEIGHT_HEADER), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+			clay.TextDynamic(clip(strings.to_upper(title, context.temp_allocator), w - px(2 * SP_3) - bw, FONT_UI_SMALL | WEIGHT_HEADER), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 			if badge != "" do sp_badge(badge, true)
 		}
 	}
@@ -1084,8 +1533,6 @@ sp_card :: proc(title: string, badge := "") -> bool {
 	return true
 }
 
-// A badge: "Only you, at this Mac" (lock) or "Next start" / "Next launch".
-@(private = "file")
 sp_badge :: proc(text: string, lock: bool) {
 	th := theme()
 	col := lock ? th.accent : th.waiting
@@ -1098,12 +1545,8 @@ sp_badge :: proc(text: string, lock: bool) {
 	}
 }
 
-// Whether the card is narrow: a row's controls go under its label.
-@(private = "file")
 sp_narrow :: proc() -> bool {return spage.card_w < px(SP_WIDE)}
 
-// A row: its label (and hint) on the left, its controls (the caller's, inside it) on the right, or
-// under it in a narrow card. Deferred: closes the controls and the row.
 @(deferred_none = sp_close2)
 sp_row :: proc(label, hint: string, badges: []string = nil, mono_hint := false, dim := false, stack := false, controls_w: f32 = 0) -> bool {
 	th := theme()
@@ -1133,15 +1576,12 @@ sp_row :: proc(label, hint: string, badges: []string = nil, mono_hint := false, 
 		}
 	}
 	clay._OpenElement()
-	// buttons that do not fit side by side in a narrow card: one under the other
 	down := narrow && controls_w > room
 	clay.ConfigureOpenElement({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {x = narrow ? .Left : .Right, y = .Center}, layoutDirection = down ? .TopToBottom : .LeftToRight}})
 	for b in badges do if b != "" do sp_badge(b, b == core.SETTING_THIS_MAC_BADGE)
 	return true
 }
 
-// A small button (an item).
-@(private = "file")
 sp_button :: proc(k: int, label: string, primary := false, disabled := false) {
 	th := theme()
 	id := sp_id(k)
@@ -1158,14 +1598,54 @@ sp_button :: proc(k: int, label: string, primary := false, disabled := false) {
 	}
 }
 
-@(private = "file")
+// Layout-registered button using ui_hit_reg + Hit_Spage_Ex (used across extended Settings pages).
+sp_ex_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Spage_Ex, primary := false, warn := false, active := false, disabled := false, tip := "", max_w: f32 = 0) {
+	th := theme()
+	if !disabled do ui_hit_reg(id, hit, tip = tip)
+	hov := !disabled && ui_hover == Hit(hit)
+	h := disabled ? f32(0) : fade(id, 0, hov ? 1 : 0, DUR_HOVER)
+	bg: clay.Color
+	fg: core.Rgba
+	if disabled {
+		bg = cc(mix(th.bg_elevated, th.text, TINT_BUTTON * 0.5))
+		fg = with_alpha(th.text_muted, DISABLED_ALPHA + 0.2)
+	} else if primary {
+		bg = cc(mix(th.accent, th.text, h * TINT_PRIMARY_HOVER))
+		fg = th.text_on_accent
+	} else if warn {
+		bg = cc(mix(th.bg_elevated, th.error, 0.20 + 0.14 * h))
+		fg = th.error
+	} else if active {
+		bg = cc(mix(th.bg_sidebar, th.accent, 0.24 + 0.12 * h))
+		fg = th.text
+	} else {
+		bg = cc(mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON)))
+		fg = th.text_secondary
+	}
+	bcol: core.Rgba
+	if active do bcol = with_alpha(th.accent, 0.65)
+	else if warn do bcol = with_alpha(th.error, 0.55)
+	clip_lim := max_w > 0 ? max_w : max(px(80), spage.body_w * 0.45)
+	if clay.UI(id)({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SEGMENT_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+		backgroundColor = bg,
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		border = bcol.a > 0 ? clay.BorderElementConfig{color = cc(bcol), width = clay.BorderOutside(pu(core.BORDER_W))} : clay.BorderElementConfig{},
+	}) {
+		clay.TextDynamic(clip(label, clip_lim, FONT_UI_SMALL), txt_single(fg, FONT_UI_SMALL))
+	}
+}
+
+sp_ex_btn_w :: proc(label: string) -> f32 {
+	return text_w(label, FONT_UI_SMALL) + px(2 * SP_2 + 2)
+}
+
 sp_switch :: proc(k: int, on: bool) {
 	if clay.UI(sp_id(k))({layout = {padding = clay.PaddingAll(pu(2))}, cornerRadius = clay.CornerRadiusAll(px(SWITCH_H / 2 + 2)), border = sp_ring(k)}) {
 		switch_control(on)
 	}
 }
 
-// A segmented control: one item per choice.
 @(private = "file")
 sp_segments :: proc(s: ^core.Setting, chosen: int) {
 	th := theme()
@@ -1192,7 +1672,6 @@ sp_segments :: proc(s: ^core.Setting, chosen: int) {
 	}
 }
 
-// What a switch shows now.
 @(private = "file")
 sp_switch_on :: proc(s: ^core.Setting) -> bool {
 	st := &state.settings
@@ -1211,7 +1690,13 @@ sp_switch_on :: proc(s: ^core.Setting) -> bool {
 	case "keep_sessions":           return st.keep_sessions
 	case "separate_core":           return st.separate_core
 	case "tidy_projects":           return !st.tidy_off
+	case "atlas_learns":            return st.atlas_learns
+	case "review_enabled":          return !st.review_disabled
+	case "prompt_recall_enabled":   return st.prompt_recall_enabled
 	case "memory_cross_project":    return st.memory_cross_project
+	case "mods_enabled":            return st.mods_enabled
+	case "mod_allow_hide_rows":     return st.mod_allow_hide_rows
+	case "jobs_paused":             return st.jobs_paused
 	case "update_checks":           return !core.update_view().checks_off
 	}
 	if s.ext != "" do return core.pi_extension_on(s.ext)
@@ -1224,18 +1709,21 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	hint = s.hint
 	switch s.id {
 	case "chats_dir":          return "Change…", action_detail("chats_dir")
+	case "agent_name":         return "Rename…", core.agent_name()
 	case "atlas_model":        return "Change…", action_detail("agent_model")
 	case "review_model":
-		if state.settings.review_model == "" do return "Change…", "Not set (reviews paused)"
-		if state.review_provider_error != "" do return "Change…", fmt.tprintf("%s — %s", state.settings.review_model, state.review_provider_error)
-		return "Change…", state.settings.review_model
-	case "investigator_model": return "Change…", state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
+		if state.settings.review_model == "" do return "Choose…", "Not set (reviews paused)"
+		if state.review_provider_error != "" do return "Choose…", fmt.tprintf("%s — %s", state.settings.review_model, state.review_provider_error)
+		return "Choose…", state.settings.review_model
+	case "investigator_model": return "Choose…", state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
-	case "claude_default_flags": return "Change…", flags_default_hint(.Claude)
+	case "claude_default_flags":  return "Change…", flags_default_hint(.Claude)
 	case "codex_default_flags":   return "Change…", flags_default_hint(.Codex)
+	case "agy_default_flags":     return "Change…", flags_default_hint(.Agy)
 	case "copilot_default_flags": return "Change…", flags_default_hint(.Copilot)
-	case "pi_default_flags":     return "Change…", flags_default_hint(.Pi)
+	case "pi_default_flags":      return "Change…", flags_default_hint(.Pi)
+	case "pi_path":               return "Change…", state.settings.pi_path != "" ? state.settings.pi_path : "pi on PATH (default)"
 	case "web_pair":           return "Pair…", web_pair_hint(s.hint)
 	case "setup":              return "Set up…", s.hint
 	case "shortcuts":          return "Show ⌘/", s.hint
@@ -1245,6 +1733,8 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "rescan":             return "Rescan", s.hint
 	case "reload_all_pi":      return "Reload", s.hint
 	case "restart_all_claude": return "Restart…", s.hint
+	case "confirm_policy", "confirm_close", "job_limits", "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "review_daily_token_budget", "memory_fts_retention_days":
+		return "Configure →", s.hint
 	}
 	return "Open", hint
 }
@@ -1255,8 +1745,6 @@ action_detail :: proc(id: string) -> string {
 	return a != nil && a.detail != nil ? a.detail() : ""
 }
 
-// The badges a setting shows: when it applies, and "Only you, at this Mac" (the command table's).
-@(private = "file")
 sp_badges :: proc(s: ^core.Setting) -> []string {
 	out := make([]string, 2, context.temp_allocator)
 	out[0] = core.SETTING_APPLIES_BADGES[s.applies]
@@ -1264,8 +1752,6 @@ sp_badges :: proc(s: ^core.Setting) -> []string {
 	return out
 }
 
-// One setting as its rows.
-@(private = "file")
 sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 	if s == nil do return
 	th := theme()
@@ -1276,12 +1762,14 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		if s.ext != "" {
 			found := false
 			for e in core.pi_integration_optional() do if e.name == s.ext do found = true
-			if !found do return // not in this integration
+			if !found do return
 			k = sp_item({do_ = .Pi_Ext, path = s.ext})
 		} else if s.action != "" {
 			k = sp_item({do_ = .Action, action = s.action})
+		} else if s.row != "" {
+			k = sp_item({do_ = .Row, path = s.row})
 		} else {
-			k = sp_item({do_ = .Row, path = s.row}) // its Settings row's handler (Allow other machines: asks first)
+			k = sp_item({do_ = .Toggle_Setting, action = s.id})
 		}
 		if sp_row(label, s.hint, sp_badges(s)) do sp_switch(k, sp_switch_on(s))
 	case .Choice:
@@ -1305,7 +1793,7 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 			if s.id == "look" do sp_swatches(s)
 			else do sp_segments(s, chosen)
 		}
-	case .Stepper: // the terminals' and the editor's text: − 14 pt + (⌘0: actual size, when changed)
+	case .Stepper:
 		cw := text_w("−", FONT_UI_SMALL) + text_w("+", FONT_UI_SMALL) + text_w("14 pt", FONT_MONO) + px(4 * (SP_2 + 2) + 3 * SP_2)
 		if state.settings.term_text_pt != 0 do cw += text_w("Actual size", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
 		if sp_row(label, s.hint, sp_badges(s), controls_w = cw) {
@@ -1317,26 +1805,42 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 	case .Grid:
 		sp_grid()
 	case .Button:
-		if (s.id == "reload_all_pi" || s.id == "restart_all_claude") && !action_ok(s.action) do return // only while such a tab runs
-		if s.id == "web_pair" && !state.settings.web_access do return // pairing needs web access on
+		if (s.id == "reload_all_pi" || s.id == "restart_all_claude") && !action_ok(s.action) do return
+		if s.id == "web_pair" && !state.settings.web_access do return
 		if s.id == "main_folder" {
 			for r in rows do if r.path == core.FOLDER_MAIN_ROW do sp_list_row(r)
 			return
 		}
+		if s.id == "review_model" {
+			sp_atlas_model_picker_row(label, s, true)
+			return
+		}
+		if s.id == "investigator_model" {
+			sp_atlas_model_picker_row(label, s, false)
+			return
+		}
 		btn, hint := sp_button_text(s)
-		k := s.id == "machine_add" || strings.has_prefix(s.id, "web_") ? sp_item({do_ = .Row, path = s.row}) : sp_item({do_ = .Action, action = s.action})
+		k: int
+		if s.id == "machine_add" || strings.has_prefix(s.id, "web_") {
+			k = sp_item({do_ = .Row, path = s.row})
+		} else if s.action != "" {
+			k = sp_item({do_ = .Action, action = s.action})
+		} else {
+			k = sp_item({do_ = .Edit_Setting, action = s.id})
+		}
 		cw := text_w(btn, FONT_UI_SMALL) + px(2 * (SP_2 + 2))
 		if s.id == "chats_dir" && action_ok("chats_dir_default") do cw += text_w("Default", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
 		if s.id == "update_checks" do cw += text_w("Check now", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
-		if sp_row(label, hint, strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "review_model" || s.id == "investigator_model" ? nil : sp_badges(s), mono_hint = s.id == "chats_dir", controls_w = cw) { // web access's rows, Default flags, and Atlas model rows: no room for badge beside Change…
+		hide_badges := strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "agent_name" || s.id == "pi_path"
+		if sp_row(label, hint, hide_badges ? nil : sp_badges(s), mono_hint = s.id == "chats_dir" || s.id == "pi_path", controls_w = cw) {
 			sp_button(k, btn)
 			if s.id == "chats_dir" && action_ok("chats_dir_default") do sp_button(sp_item({do_ = .Action, action = "chats_dir_default"}), "Default")
 			if s.id == "update_checks" do sp_button(sp_item({do_ = .Action, action = "check_updates"}), "Check now")
 		}
-		if s.id == "machine_add" && spage.edit.kind == .Add_Machine do sp_edit_row("Add a machine", "user@host or an ~/.ssh/config name")
+		if s.id == "machine_add" && spage.edit.kind == .Add_Machine do sp_machine_add_row()
 		if s.id == "web_listen" && spage.edit.kind == .Web_Listen do sp_edit_row("Listen address", core.WEB_LISTEN_DEFAULT)
-		if s.id == "review_model" && spage.edit.kind == .Review_Model do sp_edit_row("Review model (any pi provider/id, empty = reviews paused)", "anthropic/claude-haiku-4-5")
-		if s.id == "investigator_model" && spage.edit.kind == .Investigator_Model do sp_edit_row("Investigator model (any pi provider/id, empty = unset)", "anthropic/claude-opus-4-1")
+		if s.id == "agent_name" && spage.edit.kind == .Agent_Name do sp_edit_row("Atlas display name (empty = Atlas)", "Atlas")
+		if s.id == "pi_path" && spage.edit.kind == .Pi_Path do sp_edit_row("pi executable path (empty = PATH)", "/opt/homebrew/bin/pi")
 		if strings.has_suffix(s.id, "_default_flags") && spage.edit.kind == .Harness_Flags && strings.has_prefix(s.id, strings.concatenate({spage.edit.target, "_"}, context.temp_allocator)) do sp_edit_row("Default flags", "--model opus")
 		if s.id == "web_pair" && web_pair_open() do if sp_row(fmt.tprintf("Code: %s", web_pair.code), fmt.tprintf("Open http://%s/ in the browser and type it. It works once, for 2 minutes.", web_pair_address())) {}
 	case .Status:
@@ -1360,8 +1864,8 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 			if n == 0 do if sp_row("No paired browsers", "") {}
 		case "claude_accounts":
 			for r in rows do if r.group == "claude-accounts" do sp_list_row(r)
-		case "claude_plugins", "claude_mcp": // read-only (claude_lists.odin): a heading, then the names
-			used := false // only once Claude Code has a config folder (its files' rows are there)
+		case "claude_plugins", "claude_mcp":
+			used := false
 			for r in rows do if r.group == "claude" || strings.has_prefix(r.group, "claude:") do used = true
 			if !used do break
 			n := 0
@@ -1372,8 +1876,9 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 			for r in rows do if r.group == "codex-accounts" do sp_list_row(r)
 		case "agy_accounts":
 			for r in rows do if r.group == "agy-accounts" do sp_list_row(r)
-		case "codex_plugins": // read-only (codex_plugins.odin): a heading, then the names
-			used := false // only once Codex has a home here (its files' rows are there)
+			sp_agy_add_form()
+		case "codex_plugins":
+			used := false
 			for r in rows do if r.group == "codex" || strings.has_prefix(r.group, "codex:") do used = true
 			if !used do break
 			n := 0
@@ -1386,22 +1891,18 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 	}
 }
 
-// A row of a setting's list (settings_file_rows): its label and what it says, its buttons as the
-// old Settings tab had them; a machine's Rename…; the add/rename field under it while open.
-@(private = "file")
 sp_list_row :: proc(r: core.Settings_File_Row) {
 	if !core.settings_setting_row(r.path) {
 		sp_file(r)
 		return
 	}
 	label := strings.trim_space(r.label)
-	if r.path == core.WEB_ACCESS_ROW || r.path == core.WEB_LISTEN_ROW || r.path == core.WEB_PAIR_ROW do return // the Web access card draws them as settings
+	if r.path == core.WEB_ACCESS_ROW || r.path == core.WEB_LISTEN_ROW || r.path == core.WEB_PAIR_ROW do return
 	if r.path == core.MACHINE_REACH_ROW || r.path == core.CLAUDE_FLAGS_ROW || r.path == core.MACHINE_SSH_ROW || strings.has_prefix(r.path, core.PI_EXT_ROW) || r.path == core.ATLAS_MODEL_ROW {
-		if s := core.setting_for_row(r.path); s != nil do sp_setting(s, nil) // a switch: drawn as its setting
+		if s := core.setting_for_row(r.path); s != nil do sp_setting(s, nil)
 		return
 	}
-	if r.path == core.CLAUDE_FLAGS_HEAD_ROW || r.path == core.CLAUDE_FLAGS_WARN_ROW do return // said by the switch's hint
-	// its buttons: several go under its label (a machine: Rename…, Remove…, Log in…)
+	if r.path == core.CLAUDE_FLAGS_HEAD_ROW || r.path == core.CLAUDE_FLAGS_WARN_ROW do return
 	names := make([dynamic]string, context.temp_allocator)
 	if r.reveal do append(&names, "Reveal")
 	if r.reset do append(&names, "Reset")
@@ -1425,9 +1926,6 @@ sp_list_row :: proc(r: core.Settings_File_Row) {
 	}
 }
 
-// The add/rename field, its Save and Cancel, and why the last try failed.
-// Stacks full-width so the input + Save + Cancel never overflow the 45% right slot.
-@(private = "file")
 sp_edit_row :: proc(title, placeholder: string) {
 	room := max(spage.card_w - px(2 * SP_3), px(120))
 	save_lbl := spage.edit.op.active ? "Saving…" : "Save"
@@ -1439,7 +1937,7 @@ sp_edit_row :: proc(title, placeholder: string) {
 			text_id     = clay.ID("sp_edit_text"),
 			field       = &spage.edit.field,
 			placeholder = placeholder,
-			focused     = state.focus_widget == "settings_page",
+			focused     = state.focus_widget == "settings_page" && spage.active_field == nil,
 			width       = field_w,
 			height      = FIELD_H,
 			radius      = RADIUS_MD,
@@ -1449,8 +1947,68 @@ sp_edit_row :: proc(title, placeholder: string) {
 	}
 }
 
-// A file row menu's New file…, New folder… or Rename… (settings_page_file_step): its field, above
-// the section or search it was asked from.
+// Upgraded Add Machine inline form exposing Target, optional Display Name, and optional SSH Jump (via).
+@(private = "file")
+sp_machine_add_row :: proc() {
+	th := theme()
+	room := max(spage.card_w - px(2 * SP_3), px(120))
+	save_lbl := spage.edit.op.active ? "Adding…" : "Add machine"
+	if clay.UI()({
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_2), pu(SP_2)}, childGap = pu(SP_2), layoutDirection = .TopToBottom},
+		border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
+	}) {
+		clay.Text("Add a remote machine", txt_single(th.text, WEIGHT_BOLD))
+		if spage.edit.err != "" do ui_err_line(spage.edit.err, room, max_lines = 2)
+		fw := clamp(room, px(120), px(420))
+		// Target (required)
+		tbox := clay.ID("sp_edit_box")
+		ui_hit_reg(tbox, Hit_Spage_Ex{kind = .Edit_Machine_Target})
+		clay.Text("SSH target (required)", txt_single(th.text_muted, FONT_UI_SMALL))
+		ui_text_input({
+			box_id      = tbox,
+			text_id     = clay.ID("sp_edit_text"),
+			field       = &spage.edit.field,
+			placeholder = "user@host or ~/.ssh/config host",
+			focused     = state.focus_widget == "settings_page" && (spage.active_field == nil || spage.active_field == &spage.edit.field),
+			width       = fw,
+			height      = FIELD_H,
+			radius      = RADIUS_MD,
+		})
+		// Display Name (optional)
+		nbox := clay.ID("sp_mach_name_box")
+		ui_hit_reg(nbox, Hit_Spage_Ex{kind = .Edit_Machine_Name})
+		clay.Text("Display name (optional)", txt_single(th.text_muted, FONT_UI_SMALL))
+		ui_text_input({
+			box_id      = nbox,
+			text_id     = clay.ID("sp_mach_name_text"),
+			field       = &spage.edit.name_field,
+			placeholder = "e.g. build-box (defaults to host)",
+			focused     = sp_field_focused(&spage.edit.name_field),
+			width       = fw,
+			height      = FIELD_H,
+			radius      = RADIUS_MD,
+		})
+		// SSH Jump / via (optional)
+		vbox := clay.ID("sp_mach_via_box")
+		ui_hit_reg(vbox, Hit_Spage_Ex{kind = .Edit_Machine_Via})
+		clay.Text("SSH jump / transport via (optional)", txt_single(th.text_muted, FONT_UI_SMALL))
+		ui_text_input({
+			box_id      = vbox,
+			text_id     = clay.ID("sp_mach_via_text"),
+			field       = &spage.edit.via_field,
+			placeholder = "e.g. bastion or relay host",
+			focused     = sp_field_focused(&spage.edit.via_field),
+			width       = fw,
+			height      = FIELD_H,
+			radius      = RADIUS_MD,
+		})
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			sp_button(sp_item({do_ = .Edit_Save}), save_lbl, primary = true, disabled = spage.edit.op.active)
+			sp_button(sp_item({do_ = .Edit_Cancel}), "Cancel", disabled = spage.edit.op.active)
+		}
+	}
+}
+
 @(private = "file")
 sp_file_edit :: proc() {
 	title: string
@@ -1463,15 +2021,12 @@ sp_file_edit :: proc() {
 	if sp_card("") do sp_edit_row(title, "name")
 }
 
-// An item's tooltip: the notifications grid's cells say what they are and the rule ("": none).
 settings_page_tip :: proc(k: int) -> string {
 	if k < 0 || k >= len(spage.items) do return ""
 	if it := spage.items[k]; it.do_ == .Grid do return bell_grid_tip(it.pop)
 	return ""
 }
 
-// A right click on a file or folder row: the old Settings tab's row menu (ui_files.odin
-// settings_menu_items: the same commands and confirmations).
 settings_page_context :: proc(k: int, at: [2]f32) {
 	if k < 0 || k >= len(spage.items) do return
 	it := spage.items[k]
@@ -1480,14 +2035,11 @@ settings_page_context :: proc(k: int, at: [2]f32) {
 	}
 }
 
-// The session a menu's Open goes to: the one the page was opened from, this Mac's (0: none).
 settings_page_session :: proc() -> u64 {
 	if s := core.find_session(deck_under()); s != nil && s.machine == 0 && !s.home do return s.id
 	return 0
 }
 
-// A file row menu's step that is not a command (ui_sidebar.odin's menu): New file…, New folder…
-// and Rename… open the page's field; Copy path. True: a path went on the clipboard.
 settings_page_file_step :: proc(path: string, step: core.Files_Step) -> (copied: bool) {
 	#partial switch step {
 	case .New_File, .New_Folder:
@@ -1496,7 +2048,6 @@ settings_page_file_step :: proc(path: string, step: core.Files_Step) -> (copied:
 	case .Rename:
 		name := filepath.base(path)
 		sp_edit_begin(.Rename_File, path, name)
-		// the name without its extension is selected, as Finder does
 		if dot := strings.last_index_byte(name, '.'); dot > 0 do spage.edit.field.cursor, spage.edit.field.anchor = dot, 0
 	case .Copy_Path:
 		if path == "" || win_os.set_clipboard == nil do return false
@@ -1506,7 +2057,6 @@ settings_page_file_step :: proc(path: string, step: core.Files_Step) -> (copied:
 	return false
 }
 
-// The look's swatches: its background and its accent, the current one ringed.
 @(private = "file")
 sp_swatches :: proc(s: ^core.Setting) {
 	th := theme()
@@ -1537,7 +2087,6 @@ sp_swatches :: proc(s: ^core.Setting) {
 	}
 }
 
-// The notifications grid: per kind, Bell (a switch), macOS and Sound (chips that step), as the gear's.
 @(private = "file")
 sp_grid :: proc() {
 	th := theme()
@@ -1610,9 +2159,6 @@ sp_chip :: proc(k: int, text: string, on: bool, w: f32) {
 
 // ---- files ----
 
-// A card's "Advanced: open the file": its common files, then "All files…" for the rest. links
-// false: the card is files only (This project), no heading.
-@(private = "file")
 sp_files :: proc(rows: []core.Settings_File_Row, sec: core.Setting_Section, card: string, links := true) {
 	th := theme()
 	common, rare: [dynamic]core.Settings_File_Row
@@ -1630,7 +2176,7 @@ sp_files :: proc(rows: []core.Settings_File_Row, sec: core.Setting_Section, card
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_2), pu(2)}},
 			border = {color = cc(th.border), width = {top = spage.first_row ? 0 : pu(core.BORDER_W)}},
 		}) {
-			clay.TextDynamic("Advanced: open the file", txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic("Advanced: open the file", txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		spage.first_row = true
 	}
@@ -1645,8 +2191,6 @@ sp_files :: proc(rows: []core.Settings_File_Row, sec: core.Setting_Section, card
 	gap(SP_1)
 }
 
-// A file or folder row: opens it (a folder: its files in the search); a missing one: Create.
-@(private = "file")
 sp_file :: proc(r: core.Settings_File_Row) {
 	if !r.exists && r.create {
 		k := sp_item({do_ = .Create, path = r.path})
@@ -1668,7 +2212,6 @@ sp_file_row :: proc(k: int, name, detail: string, missing: bool, button := "", l
 	room := spage.card_w - px(2 * SP_3 + 2 * SP_2)
 	bwid := button != "" ? text_w(button, FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2) : 0
 	nw := min(text_w(name, FONT_MONO), (room - bwid) * 0.6)
-	// a button row: the button is the item; else the whole row is
 	row_id := button != "" ? clay.ID("spfile", u32(k)) : id
 	if clay.UI(row_id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H + 4))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -1686,22 +2229,21 @@ sp_file_row :: proc(k: int, name, detail: string, missing: bool, button := "", l
 	}
 }
 
-// A scene's "spi @KEY" (autotest.odin script_index): a section by its name (Agents), an action's
-// id (a notifications grid cell's too), a pi extension's name, a row's or a file's path by its end, a card's "All files…"
-// (Agents/pi); the last layout's item (-1: none).
+// A scene's "spi @KEY" (autotest.odin script_index), preserving legacy aliases Folders -> Sessions, Deckhand -> Appearance.
 settings_page_slot :: proc(key: string) -> int {
+	mapped := key
+	if key == "Folders" do mapped = "Sessions"
+	else if key == "Deckhand" do mapped = "Appearance"
 	for it, k in spage.items {
 		switch {
-		case it.do_ == .Nav: if fmt.tprint(it.section) == key do return k
-		case it.do_ == .Grid: if POP_ACTIONS[it.pop] == key do return k // a grid cell by its action (bell_os_waiting)
+		case it.do_ == .Nav: if fmt.tprint(it.section) == mapped do return k
+		case it.do_ == .Grid: if POP_ACTIONS[it.pop] == key do return k
 		case it.action == key: return k
 		case it.path != "" && strings.has_suffix(it.path, key): return k
 		}
 	}
 	return -1
 }
-
-// ---- the keyboard's item in view ----
 
 @(private = "file")
 sp_scroll_to :: proc() {
@@ -1718,17 +2260,16 @@ sp_scroll_to :: proc() {
 	app.redraw = true
 }
 
-// Settings › Machines › Web access › Listen address's Change…: the page's field, with the address.
 settings_page_web_listen_edit :: proc() {
 	sp_edit_begin(.Web_Listen, core.WEB_LISTEN_ROW, state.settings.web_listen)
 }
 
 settings_page_review_model_edit :: proc() {
 	settings_page_open(.Atlas)
-	sp_edit_begin(.Review_Model, "", state.settings.review_model)
+	sp_open_atlas_model_picker(true, anchor_of(clay.ID("sp_atlas_review_model_btn"), app.pointer))
 }
 
 settings_page_investigator_model_edit :: proc() {
 	settings_page_open(.Atlas)
-	sp_edit_begin(.Investigator_Model, "", state.settings.investigator_model)
+	sp_open_atlas_model_picker(false, anchor_of(clay.ID("sp_atlas_inv_model_btn"), app.pointer))
 }

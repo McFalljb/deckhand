@@ -580,12 +580,14 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		strings.write_string(&b, `,"description":`); json_quote(&b, rec.meta.description)
 		strings.write_string(&b, `,"status":`); json_quote(&b, rec.effective_status)
 		strings.write_string(&b, `,"created_by":`); json_quote(&b, rec.meta.created_by)
-		fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"locked":%s,"pinned":%s,"allow_atlas_patches":%s`,
+		fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"last_used_ts":%d,"locked":%s,"pinned":%s,"allow_atlas_patches":%s,"evidence":`,
 			rec.meta.version,
 			rec.meta.usage_count,
+			rec.meta.last_used_ts,
 			rec.meta.locked ? "true" : "false",
 			rec.meta.pinned ? "true" : "false",
 			rec.meta.allow_atlas_patches ? "true" : "false")
+		json_quote(&b, memory_redact(rec.meta.evidence, context.temp_allocator))
 		if proj_cwd != "" {
 			proj_only := rec.meta.scope
 			proj_only.harnesses = nil

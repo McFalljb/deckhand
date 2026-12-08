@@ -10,11 +10,11 @@ assert_state focus.id settings_page
 assert_menu settings_tab checked
 assert_drawn Appearance
 shot settings/page-dark
-# ---- Coding agents (its first card); the search lists pi's files by an allowlist, never
+# ---- Harnesses & Accounts (its first card); the search lists pi's files by an allowlist, never
 # credentials or pi's own folders (a search: the rows stay at the top of a short window)
 clickid spi @Agents
 wait 500
-assert_drawn Coding agents
+assert_drawn Harnesses & Accounts
 shot settings/agents-dark
 type agent/
 eventually

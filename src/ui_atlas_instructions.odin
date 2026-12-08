@@ -291,16 +291,26 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 
 	// Global Instructions (AGENTS.md) card
 	if clay.UI(clay.ID("atlas_inst_global"))(atlas_card_cfg(SP_2, SP_1)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Global Instructions (AGENTS.md)", txt(th.text, WEIGHT_BOLD))
-			ui_badge("All harnesses", th.accent)
-			spacer()
-			g := &inst.global
-			meta := g.exists ? fmt.tprintf("%d lines · %s · ~%s tokens", g.lines, atlas_fmt_bytes(i64(g.bytes)), atlas_fmt_tokens(g.estimated_tokens)) : "Not created yet"
-			clay.TextDynamic(meta, txt_single(th.text_muted, FONT_UI_SMALL))
-			atlas_pill_btn(clay.ID("atlas_inst_edit_global"), "Edit AGENTS.md", {what = .Inst_Edit_Global}, active = true)
+		g := &inst.global
+		meta := g.exists ? fmt.tprintf("%d lines · %s · ~%s tokens", g.lines, atlas_fmt_bytes(i64(g.bytes)), atlas_fmt_tokens(g.estimated_tokens)) : "Not created yet"
+		title_s := clip("Global Instructions (AGENTS.md)", inner_w, WEIGHT_BOLD)
+		meta_s := clip(meta, inner_w, FONT_UI_SMALL)
+		gws := [4]f32{text_w(title_s, WEIGHT_BOLD), ui_badge_w("All harnesses"), text_w(meta_s, FONT_UI_SMALL), atlas_pill_w("Edit AGENTS.md")}
+		grows := ui_flow_rows(gws[:], inner_w, px(SP_2))
+		for r in grows {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				for idx in r[0] ..< r[1] {
+					if idx == 2 && len(grows) == 1 do spacer()
+					switch idx {
+					case 0: clay.TextDynamic(title_s, txt_single(th.text, WEIGHT_BOLD))
+					case 1: ui_badge("All harnesses", th.accent)
+					case 2: clay.TextDynamic(meta_s, txt_single(th.text_muted, FONT_UI_SMALL))
+					case 3: atlas_pill_btn(clay.ID("atlas_inst_edit_global"), "Edit AGENTS.md", {what = .Inst_Edit_Global}, active = true)
+					}
+				}
+			}
 		}
-		clay.Text("Shared baseline instructions sent to pi, Claude Code, and Codex. Repo AGENTS.md / CLAUDE.md files layer on top.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
+		atlas_wrap_text("Shared baseline instructions sent to pi, Claude Code, and Codex. Repo AGENTS.md / CLAUDE.md files layer on top.", inner_w, th.text_muted, 3)
 	}
 
 	// Per-Harness Override rows

@@ -1640,8 +1640,8 @@ A Codex tab shows only what its start flags allowed (**bypass**, **full access**
 no badge there does not mean Codex asks first, since a mode set inside Codex or in its config is
 not seen. The badge is information, not a lock.
 
-**Default flags.** Settings › Coding agents has a **Default flags…** row in each agent's card (in
-the palette: **Default Claude Code flags…**, **Default Codex flags…**, **Default pi flags…**): one line each, checked by the same rule
+**Default flags.** Settings › Harnesses & Accounts has a **Default flags…** row in each agent's card (in
+the palette: **Default Claude Code flags…**, **Default Codex flags…**, **Default Antigravity flags…**, **Default Copilot flags…**, **Default pi flags…**): one line each, checked by the same rule
 when you save it. They go before a tab's own flags each time you start that agent yourself (for
 Claude Code and Codex: a new tab, session or chat, your resume, a restored tab you show, your
 Restart; for pi: a new session), and a default the tab's own flags name too is left out, so
@@ -2339,11 +2339,14 @@ then clears the search, then goes back. Settings and the [Deck view](#what-needs
 (⇧⌘\) replace each other; they never stack. Showing any session closes it. Only you, at this
 window, open it: not Atlas or another agent, not a script, not another machine.
 
-On the left is a list of sections: **Appearance**, **Notifications**, **Coding agents**,
-**Machines**, **Sessions & chats**, **Atlas & jobs**, **Folders**, **Deckhand**, and last
-**This project · <name>**: the files of the project of the session you opened it from. Click a
-section to show it. The body shows the section as cards of controls (switches, choices and
-buttons), with a search box on top.
+On the left is a 4-group list of sections:
+
+- **Workspace & App:** **General & Appearance**, **Sessions, Folders & Safety** (including confirmation rules and close prompts), **Notifications**
+- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (master-detail editor covering all 15 YAML frontmatter keys, raw markdown, live frontmatter lint, and 5-harness export preview), **Skills** (master-detail library with `+ New Skill`, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, and native adoption)
+- **Atlas, Autonomy & Automation:** **Atlas & Learning** (Atlas name, grouped model pickers, learning switches, safety dials, 24h review token budget, and transcript retention), **Policies & Guardrails** (runtime policies and vetted command guardrails CRUD), **Automation & Jobs** (pause all, custom `pi` path, and all 10 global job limits with presets and custom numeric input), **Extensions & Mods** (mod switches, Lua mods management, and integrity check)
+- **Connectivity:** **Machines & Web Access** (including machine target, display name, and SSH jump `via`), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
+
+Click a section to show it. The body shows the section as cards or master-detail editors, with a global search box on top that searches settings, files, subagents, skills, policies, and mods across all sections.
 
 - **Every control runs what it ran before**: the same action as its row in the palette, the gear
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -4348,7 +4351,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Copilot tab |  | GitHub Copilot CLI in the session on screen, with Deckhand's plugin and MCP server ([Copilot tabs](#copilot-tabs)) |
 | New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags…, New Copilot tab with flags… |  | the same, with flags you type on one line first ([Flags for a tab](#claude-code-tabs)) |
 | New session with flags… |  | a new session in the selected project, picking the agent, with flags you type first |
-| Default Claude Code flags…, Default Codex flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Coding agents; only you, at this Mac) |
+| Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses & Accounts; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
 | Add Claude account… |  | add a Claude Code config folder as an account (a folder picker) |

@@ -784,6 +784,13 @@ atlas_after_file_tab_change :: proc() {
 
 atlas_open_file_path :: proc(path: string, label := "", line := 0) {
 	if path == "" do return
+	if settings_page_shown() {
+		if s := settings_page_session(); s != 0 {
+			ui_do(core.Focus_Session{session = s})
+			ui_do(core.Open_File{path = path, session = s, line = line})
+			return
+		}
+	}
 	sid := state.home
 	if sid == 0 {
 		if !client_separate() {
@@ -793,6 +800,7 @@ atlas_open_file_path :: proc(path: string, label := "", line := 0) {
 			ui_do(core.Set_Home{open = true})
 		}
 	}
+	if settings_page_shown() && sid != 0 do ui_do(core.Focus_Session{session = sid})
 	ui_do(core.Open_File{path = path, session = sid, line = line})
 }
 

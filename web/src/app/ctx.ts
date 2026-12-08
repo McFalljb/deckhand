@@ -28,12 +28,14 @@ export interface Overlay {
   atlas: boolean; // a phone's own Atlas drawer (phone.ts drawerShown; the desktop follows the core's home_open)
   select: string | null; // a phone's Select text sheet: the terminal's text (Phone.tsx SelectSheet)
   panels: number | null; // a phone's sheet of a session's right-column panels (Phone.tsx PanelsSheet): that session's id
+  compactPanels?: boolean; // compact-desktop (761-1080px) browser-local right-panel overlay
 }
 
 export interface App {
   link: Link;
   store: Store;
   phone: boolean;
+  compact?: boolean;
   run(command: object): Promise<Result>;
   toast(text: string, err?: boolean, action?: ToastAction): void;
   overlay: Overlay;

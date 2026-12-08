@@ -1022,7 +1022,9 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 A pi agent can leave non-blocking questions, choices, or clarifications for you using its
 `action_item` tool without pausing its current turn. Open items appear at the top of the session's
 right sidebar (regular sessions, Chats, and Atlas Control Center) in the native macOS window under
-**Action items** (the web/phone client does not show action items yet):
+**Action items**. Paired desktop web and phone clients also show open action items read-only at the
+top of the session's right panels (and as previews on Deck cards); answering stays in the native
+macOS window:
 
 - **Answering:** click any item in the right sidebar — or run **Answer open action item** from the
   command palette (⌘K) — to open its overlay with the asking tab/session, title, framed Markdown
@@ -3710,7 +3712,11 @@ Drag rows (or the selection) onto a folder, a file (its folder) or the empty spa
 **Filter files** (the field under the tree's header; on a phone the magnifier shows it) lists the project's files that match every word you type, as a flat list (name, then its folder), best first; ↑ ↓ and Enter open one, and Esc clears the filter and goes back to the tree with the file you opened shown. Ignored files are never searched; past 100 matches it says to type more.
 **Another checkout in a browser**: the tree's name (with its branch) opens the project's checkouts (a menu; on a phone a sheet). (Only for a project that is its repository's top folder.) Choosing one switches this page's tree only, never the window's, and the browser remembers it per project. There the tree is read-only (no New, Rename, Move, Trash, Copy, Cut, Paste, Duplicate or Undo; *Read-only here: open a session in this checkout to change files*): files open and read, but saving or changing them is refused until a session runs in that checkout (or the window's switcher shows it).
 The Sessions column's filter and its Running, Waiting and Pinned chips are each browser's own:
-they narrow that browser's list and never the Mac's (until the core restarts).
+they narrow that browser's list and never the Mac's (until the core restarts). On compact desktop
+and tablet viewports (761–1080 pixels wide), the left sidebar narrows locally (resizing stays
+browser-local between 200 and 280 px without changing the Mac's layout) and the right panels open
+on demand as a browser-local overlay drawer over the session (dismissed via the right-panels
+button, clicking outside, or **Esc**, never changing the Mac's right-panel state).
 The Settings page shows every setting; the
 ones a browser can't change show their value and *Change this at the Mac*. Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents

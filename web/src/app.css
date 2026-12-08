@@ -170,7 +170,7 @@ a { color: inherit; }
 }
 .window.no-right { grid-template-columns: min(var(--left-w), max(240px, calc(100vw - 420px))) minmax(0, 1fr); }
 .window.no-left { grid-template-columns: minmax(0, 1fr); }
-.window.compact:not(.no-left) { grid-template-columns: min(var(--left-w), 240px) minmax(0, 1fr); }
+.window.compact:not(.no-left) { grid-template-columns: clamp(200px, var(--left-w), 280px) minmax(0, 1fr); }
 
 .sidebar {
   position: relative;
@@ -2050,7 +2050,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 /* ---- tablet / compact-desktop breakpoint (761 px – 1080 px; App.tsx COMPACT) ---- */
 @media (min-width: 761px) and (max-width: 1080px) {
   .window:not(.no-left) {
-    grid-template-columns: min(var(--left-w), 240px) minmax(0, 1fr);
+    grid-template-columns: clamp(200px, var(--left-w), 280px) minmax(0, 1fr);
   }
   .right {
     position: absolute;

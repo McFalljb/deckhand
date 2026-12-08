@@ -34,6 +34,22 @@ export function toggleAtlas(app: ReturnType<typeof useApp>): void {
   if (app.phone) app.setOverlay({ atlas: t.atlas });
 }
 
+export function toggleRightPanels(app: ReturnType<typeof useApp>): void {
+  if (app.compact) {
+    app.setOverlay({ compactPanels: !app.overlay.compactPanels });
+    return;
+  }
+  app.run({ type: "set_layout", right_open: !app.store.layout.right_open });
+}
+
+export function closeRightPanels(app: ReturnType<typeof useApp>): void {
+  if (app.compact) {
+    app.setOverlay({ compactPanels: false });
+    return;
+  }
+  app.run({ type: "set_layout", right_open: false });
+}
+
 export function TopBar() {
   const app = useApp();
   const { store } = app;
@@ -77,7 +93,7 @@ export function TopBar() {
         </button>
       ) : null}
       <IconButton icon="bell" label="Notifications" badge={unread} run={() => app.setOverlay({ bell: !app.overlay.bell })} />
-      <IconButton icon="sidebar-right" label={`Right panels (${keysLabel({ k: "b", alt: true })})`} run={() => app.run({ type: "set_layout", right_open: !store.layout.right_open })} />
+      <IconButton icon="sidebar-right" label={`Right panels (${keysLabel({ k: "b", alt: true })})`} run={() => toggleRightPanels(app)} />
     </header>
   );
 }
@@ -221,7 +237,7 @@ export function RightPanels() {
       <div class="right-head">
         <span class="pop-title">Panels</span>
         <span class="spacer" />
-        <IconButton small icon="close" label="Hide the right panels" run={() => app.run({ type: "set_layout", right_open: false })} />
+        <IconButton small icon="close" label="Hide the right panels" run={() => closeRightPanels(app)} />
       </div>
       <ActionItemsSection items={openActions} />
       {openActions.length === 0 && panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}

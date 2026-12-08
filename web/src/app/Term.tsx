@@ -196,18 +196,20 @@ export function TermPane(props: {
     else t.stream.attach(props.tabId);
   }, [props.tabId, props.attachable, linkUp, linkSerial]);
 
+  const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+
   useEffect(() => {
     const t = h.current;
     if (!t) return;
     if (props.focused) focusedHandle = t;
     // a phone types through the terminal's own field (termfield.ts), the desktop through xterm.js
-    t.view.setKeyboard(props.focused && props.keyboard, app.phone && touch);
-  }, [props.focused, props.keyboard, props.tabId, app.phone, touch]);
+    t.view.setKeyboard(props.focused && props.keyboard && !covered, app.phone && touch);
+  }, [props.focused, props.keyboard, covered, props.tabId, app.phone, touch]);
 
   // a touch scroll in a TUI sends what the wheel would only into the pane typed into (the phone's
   // one tab takes its text field's typing even when its keys do not go straight in), and not while
   // a menu, sheet or the palette is over it (a coast stops)
-  const reports = props.focused && !covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+  const reports = props.focused && !covered;
   useEffect(() => {
     h.current?.view.setScrollReports(reports);
     h.current?.view.setPinch(app.phone && reports);

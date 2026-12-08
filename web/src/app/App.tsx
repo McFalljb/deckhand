@@ -25,16 +25,21 @@ import { storageGet, storageRemove } from "../ui/dom.ts";
 
 const PHONE = "(max-width: 760px)";
 const COMPACT = "(min-width: 761px) and (max-width: 1080px)";
-const NO_OVERLAY: Overlay = { menu: null, palette: false, bell: false, sheet: null, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null };
+const NO_OVERLAY: Overlay = { menu: null, palette: false, bell: false, sheet: null, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null, compactPanels: false };
 
 export function desktopSidebarWidths(rawLeft: number, rawRight: number, compact: boolean): { leftWidth: number; rightWidth: number } {
   const left = Math.round(rawLeft || 300);
   const right = Math.round(rawRight || 320);
   if (!compact) return { leftWidth: left, rightWidth: right };
   return {
-    leftWidth: Math.min(Math.max(220, left), 240),
+    leftWidth: Math.min(Math.max(200, left), 240),
     rightWidth: Math.min(Math.max(240, right), 300),
   };
+}
+
+export function desktopMaxLeftWidth(viewportW: number, rightOpen: boolean): number {
+  const cap = Math.max(240, viewportW - (rightOpen ? 760 : 420));
+  return Math.min(560, Math.round(cap));
 }
 
 // away's n: each time it is shown (its key: a new one starts with its button not busy)
@@ -222,6 +227,7 @@ function Root() {
     link,
     store: link.store,
     phone,
+    compact,
     async run(command: object): Promise<Result> {
       const r = await link.run(command);
       // needs_confirmation by the user: it waits in the confirmation bar, from state
@@ -347,11 +353,25 @@ function Away({ s }: { s: Extract<Screen, { kind: "away" }> }) {
   );
 }
 
-function Main({ compact }: { compact: boolean }) {
+export function Main({ compact }: { compact: boolean }) {
   const app = useApp();
   useShortcuts(app);
   const { store } = app;
   const [leftW, setLeftW] = useState<number | null>(null);
+  const [compactLeftW, setCompactLeftW] = useState<number | null>(null);
+  const [viewportW, setViewportW] = useState<number>(() => (typeof window === "undefined" ? 1280 : window.innerWidth || 1280));
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth || 1280);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const cs = store.ready ? store.session(shownSession(app)) : undefined;
+  const settings = app.route.screen === "settings";
+  useEffect(() => {
+    if (app.overlay.compactPanels && (!compact || app.phone || !cs || settings)) {
+      app.setOverlay({ compactPanels: false });
+    }
+  }, [app.overlay.compactPanels, compact, app.phone, cs?.id, settings]);
   if (!store.ready) return <div class="loading">Connecting…</div>;
   const stale = store.stale || app.link.status.kind === "reconnecting";
   if (app.phone) {
@@ -370,10 +390,13 @@ function Main({ compact }: { compact: boolean }) {
   const layout = store.layout;
   const rawLeft = leftW ?? Math.round(Number(layout.left_width) || 300);
   const rawRight = Math.round(Number(layout.right_width) || 320);
-  const { leftWidth, rightWidth } = desktopSidebarWidths(rawLeft, rawRight, compact);
-  const cs = store.session(shownSession(app));
-  const settings = app.route.screen === "settings";
-  const showRight = Boolean(layout.right_open && cs && !settings);
+  const showRight = Boolean((compact ? app.overlay.compactPanels : layout.right_open) && cs && !settings);
+  const baseWidths = desktopSidebarWidths(rawLeft, rawRight, compact);
+  const maxLeftW = compact ? 280 : desktopMaxLeftWidth(viewportW, showRight);
+  const minLeftW = compact ? 200 : 220;
+  const defaultLeftW = compact ? 240 : Math.min(300, maxLeftW);
+  const leftWidth = compact ? (compactLeftW ?? baseWidths.leftWidth) : Math.max(minLeftW, Math.min(maxLeftW, baseWidths.leftWidth));
+  const rightWidth = baseWidths.rightWidth;
   return (
     <div class={"main-shell" + (stale ? " stale" : "")}>
       <div
@@ -383,9 +406,17 @@ function Main({ compact }: { compact: boolean }) {
         {layout.left_open ? (
           <Sidebar
             width={leftWidth}
+            minWidth={minLeftW}
+            maxWidth={maxLeftW}
+            defaultWidth={defaultLeftW}
             onResize={(w, done) => {
-              setLeftW(done ? null : w);
-              if (done) app.run({ type: "set_layout", left_width: w });
+              if (compact) {
+                setCompactLeftW(Math.max(200, Math.min(280, Math.round(w))));
+                return;
+              }
+              const clamped = Math.max(minLeftW, Math.min(maxLeftW, Math.round(w)));
+              setLeftW(done ? null : clamped);
+              if (done) app.run({ type: "set_layout", left_width: clamped });
             }}
           />
         ) : null}
@@ -394,7 +425,7 @@ function Main({ compact }: { compact: boolean }) {
           <ModHintBars />
           <div class="centre-body">
             <div class="panes">{settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
-            {showRight && compact ? <div class="right-scrim" onMouseDown={() => app.run({ type: "set_layout", right_open: false })} /> : null}
+            {showRight && compact ? <div class="right-scrim" onMouseDown={() => app.setOverlay({ compactPanels: false })} /> : null}
             {showRight ? <RightPanels /> : null}
           </div>
         </div>

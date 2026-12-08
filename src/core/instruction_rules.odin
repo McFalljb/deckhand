@@ -201,11 +201,20 @@ Rule_Drift_Over_Budget :: struct {
 	cap:   int,
 }
 
+Rule_Drift_Subagent_Issue :: struct {
+	file:     string,
+	slug:     string,
+	code:     string, // "malformed_frontmatter" | "invalid_mode" | "invalid_thinking" | "invalid_harness" | "oversized_body" | "unknown_agy_tool" | "shadowed_by_native"
+	severity: string, // "error" | "warning"
+	message:  string,
+}
+
 Rule_Drift_Report :: struct {
-	files_scanned:  int,
-	duplicates:     [dynamic]Rule_Drift_Duplicate,
-	contradictions: [dynamic]Rule_Drift_Contradiction,
-	over_budget:    [dynamic]Rule_Drift_Over_Budget,
+	files_scanned:   int,
+	duplicates:      [dynamic]Rule_Drift_Duplicate,
+	contradictions:  [dynamic]Rule_Drift_Contradiction,
+	over_budget:     [dynamic]Rule_Drift_Over_Budget,
+	subagent_issues: [dynamic]Rule_Drift_Subagent_Issue,
 }
 
 // ---- paths & containment ----
@@ -1485,6 +1494,7 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 	rep.duplicates = make([dynamic]Rule_Drift_Duplicate, allocator)
 	rep.contradictions = make([dynamic]Rule_Drift_Contradiction, allocator)
 	rep.over_budget = make([dynamic]Rule_Drift_Over_Budget, allocator)
+	rep.subagent_issues = make([dynamic]Rule_Drift_Subagent_Issue, allocator)
 
 	Lint_Target :: struct {
 		label: string,
@@ -1646,6 +1656,151 @@ rule_run_drift_lint :: proc(project_id: u64 = 0, allocator := context.temp_alloc
 			}
 		}
 	}
+	// Subagent profile drift lint across <notes_root>/instructions/agents/*.md and
+	// registered projects' <proj>/.deckhand/agents/*.md.
+	SUBAGENT_COPILOT_BODY_LIMIT :: 30_000
+	Agent_Lint_Target :: struct {
+		label:        string,
+		slug:         string,
+		abs:          string,
+		scope_kind:   string,
+		project_path: string,
+	}
+	agent_targets := make([dynamic]Agent_Lint_Target, 0, 8, context.temp_allocator)
+
+	collect_agent_dir :: proc(out: ^[dynamic]Agent_Lint_Target, dir, label_prefix, scope_kind, project_path: string) {
+		if dir == "" || !os.is_dir(dir) || memory_is_symlink_path(dir) do return
+		if path_has_symlink_ancestor(dir, stop_at_home = false) do return
+		entries, derr := os.read_all_directory_by_path(dir, context.temp_allocator)
+		if derr != nil do return
+		names := make([dynamic]string, 0, len(entries), context.temp_allocator)
+		for e in entries {
+			if e.name == "" || strings.has_prefix(e.name, ".") || !strings.has_suffix(e.name, ".md") do continue
+			append(&names, e.name)
+		}
+		slice.sort(names[:])
+		per_root := 0
+		for ename in names {
+			if per_root >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT || len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
+			full := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), ename)
+			if memory_is_symlink_path(full) || settings_credential_name(full) || settings_credential(full) do continue
+			stem := strings.trim_suffix(ename, ".md")
+			append(out, Agent_Lint_Target{
+				label        = fmt.tprintf("%s/%s", label_prefix, ename),
+				slug         = stem,
+				abs          = full,
+				scope_kind   = scope_kind,
+				project_path = project_path,
+			})
+			per_root += 1
+		}
+	}
+
+	if idir != "" && os.is_dir(idir) && !memory_is_symlink_path(idir) {
+		if real_idir := fs_real(idir); real_idir != "" {
+			collect_agent_dir(&agent_targets, fmt.tprintf("%s/agents", strings.trim_right(real_idir, "/")), "global/agents", "global", "")
+		}
+	}
+	if project_id > 0 {
+		if proj, found := rule_find_project(project_id); found {
+			cwd := strings.trim_right(proj.cwd, "/")
+			if cwd != "" && os.is_dir(cwd) && !memory_is_symlink_path(cwd) {
+				if real_cwd := fs_real(cwd); real_cwd != "" {
+					real_cwd = strings.trim_right(real_cwd, "/")
+					collect_agent_dir(&agent_targets, fmt.tprintf("%s/.deckhand/agents", real_cwd), fmt.tprintf("project/%d/agents", project_id), "project", real_cwd)
+				}
+			}
+		}
+	} else {
+		seen_ap := make(map[string]bool, 8, context.temp_allocator)
+		for p in state.projects {
+			if len(agent_targets) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
+			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+			real_cwd := strings.trim_right(fs_real(p.cwd), "/")
+			if real_cwd == "" || !os.is_dir(real_cwd) || memory_is_symlink_path(real_cwd) do continue
+			if seen_ap[real_cwd] do continue
+			seen_ap[strings.clone(real_cwd, context.temp_allocator)] = true
+			collect_agent_dir(&agent_targets, fmt.tprintf("%s/.deckhand/agents", real_cwd), fmt.tprintf("project/%d/agents", p.id), "project", real_cwd)
+		}
+	}
+
+	if len(agent_targets) > 0 {
+		native_agents := subagent_discover_custom_files(context.temp_allocator)
+		is_portable_tool :: proc(t: string) -> bool {
+			switch strings.to_lower(strings.trim_space(t), context.temp_allocator) {
+			case "read", "search", "edit", "execute", "web":
+				return true
+			}
+			return false
+		}
+		for at in agent_targets {
+			raw, exists, rerr := memory_read_text_nofollow(at.abs, context.temp_allocator)
+			if rerr != "" || !exists do continue
+			rep.files_scanned += 1
+
+			// 1. Malformed YAML frontmatter & invalid mode/thinking/harnesses
+			for fi in subagent_lint_raw_frontmatter(raw, context.temp_allocator) {
+				if len(rep.subagent_issues) < 100 {
+					append(&rep.subagent_issues, Rule_Drift_Subagent_Issue{
+						file     = strings.clone(at.label, allocator),
+						slug     = strings.clone(at.slug, allocator),
+						code     = strings.clone(fi.code, allocator),
+						severity = strings.clone(fi.severity, allocator),
+						message  = strings.clone(fi.message, allocator),
+					})
+				}
+			}
+
+			fm, body, _ := subagent_parse_md(raw, context.temp_allocator)
+
+			// 2. Oversized body (>30,000 chars — Copilot CLI body limit)
+			if len(body) > SUBAGENT_COPILOT_BODY_LIMIT && len(rep.subagent_issues) < 100 {
+				append(&rep.subagent_issues, Rule_Drift_Subagent_Issue{
+					file     = strings.clone(at.label, allocator),
+					slug     = strings.clone(at.slug, allocator),
+					code     = "oversized_body",
+					severity = "warning",
+					message  = fmt.aprintf("subagent body is %d chars (exceeds Copilot CLI's %d-char body limit)", len(body), SUBAGENT_COPILOT_BODY_LIMIT, allocator = allocator),
+				})
+			}
+
+			// 3. Unknown agy tool names when agy is enabled
+			agy_enabled := len(fm.harnesses) == 0 || slice.contains(fm.harnesses, "agy")
+			if agy_enabled && len(fm.tools) > 0 {
+				for t in fm.tools {
+					tt := strings.trim_space(t)
+					if tt == "" || is_portable_tool(tt) || subagent_agy_tool_allowed(tt) do continue
+					if len(rep.subagent_issues) < 100 {
+						append(&rep.subagent_issues, Rule_Drift_Subagent_Issue{
+							file     = strings.clone(at.label, allocator),
+							slug     = strings.clone(at.slug, allocator),
+							code     = "unknown_agy_tool",
+							severity = "warning",
+							message  = fmt.aprintf("tool %q is not a built-in Antigravity tool and will be dropped on export", tt, allocator = allocator),
+						})
+					}
+				}
+			}
+
+			// 4. Shadowing collisions with native agents
+			slug_low := strings.to_lower(at.slug, context.temp_allocator)
+			for nf in native_agents {
+				if strings.to_lower(nf.name, context.temp_allocator) != slug_low do continue
+				if at.scope_kind == "project" && nf.scope_kind == "project" && at.project_path != nf.project_path do continue
+				if len(fm.harnesses) > 0 && !slice.contains(fm.harnesses, nf.harness) do continue
+				if len(rep.subagent_issues) < 100 {
+					append(&rep.subagent_issues, Rule_Drift_Subagent_Issue{
+						file     = strings.clone(at.label, allocator),
+						slug     = strings.clone(at.slug, allocator),
+						code     = "shadowed_by_native",
+						severity = "warning",
+						message  = fmt.aprintf("collides with native %s agent at %s", nf.harness, nf.path, allocator = allocator),
+					})
+				}
+			}
+		}
+	}
+
 	return rep, ""
 }
 
@@ -2102,7 +2257,7 @@ rule_drift_lint_apply :: proc(c: Rule_Drift_Lint, caller: Caller) -> (Result, bo
 	rep, err := rule_run_drift_lint(c.project_id, context.temp_allocator)
 	if err != "" do return fail(err), false
 
-	warnings := len(rep.duplicates) + len(rep.contradictions) + len(rep.over_budget)
+	warnings := len(rep.duplicates) + len(rep.contradictions) + len(rep.over_budget) + len(rep.subagent_issues)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"ok":%v,"files_scanned":%d,"warning_count":%d,"duplicates":[`, warnings == 0, rep.files_scanned, warnings)
 	for d, i in rep.duplicates {
@@ -2127,6 +2282,16 @@ rule_drift_lint_apply :: proc(c: Rule_Drift_Lint, caller: Caller) -> (Result, bo
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"file":`); json_quote(&b, ob.file)
 		fmt.sbprintf(&b, `,"lines":%d,"cap":%d}}`, ob.lines, ob.cap)
+	}
+	strings.write_string(&b, `],"subagent_issues":[`)
+	for si, i in rep.subagent_issues {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"file":`); json_quote(&b, si.file)
+		strings.write_string(&b, `,"slug":`); json_quote(&b, si.slug)
+		strings.write_string(&b, `,"code":`); json_quote(&b, si.code)
+		strings.write_string(&b, `,"severity":`); json_quote(&b, si.severity)
+		strings.write_string(&b, `,"message":`); json_quote(&b, si.message)
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")
 	return {ok = true, data = strings.to_string(b)}, false

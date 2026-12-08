@@ -1414,6 +1414,12 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				filter_enter()
 			} else if state.focus_widget == "atlas_skill_proj_filter" {
 				atlas_skill_picker_filter_enter()
+			} else if state.focus_widget == "atlas_subprof_slug" {
+				atlas_subprof_new_submit()
+			} else if state.focus_widget == "atlas_subprof_clone_slug" {
+				atlas_subprof_clone_submit()
+			} else if state.focus_widget == "atlas_subprof_meta_input" {
+				atlas_subprof_meta_save()
 			} else if state.focus_widget == "rename_session" {
 				if r, _ := core.claude_record(rename_session); r != nil do ui_do(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}) // a Claude row (claude.odin)
 				else do ui_do_menu(core.Pi_Rename{pi_session_id = rename_session, name = tf_text(f)}, "Rename") // a pi session: its pi names it (pi_rename.odin); a refusal toasts

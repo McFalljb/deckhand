@@ -2740,9 +2740,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `rule_approve`, `rule_prune`, `rule_drift_lint`), unified instructions commands
   (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
   `adoption_restore`), 1-file subagent profile commands (`subagent_profiles_get`,
-  `subagent_profile_set`, exposed under **Atlas → Instructions & Skills → Subagent Profiles** in
-  both the native macOS app and web UI alongside read-only discovery of custom
-  `~/.pi/agent/agents/*.md` and `~/.claude/agents/*.md` files), and unified skills commands (`skills_inventory`, `skill_set_scope`,
+  `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`,
+  `subagent_profile_delete`, `subagent_adopt`, `subagents_adopt_all`, exposed under **Atlas → Instructions & Skills → Subagent Profiles** in
+  both the native macOS app and web UI alongside starter templates, project-scoped `.deckhand/agents/*.md` profiles, shadowing detection, and 5-harness native subagent discovery & reversible adoption across pi, Claude Code, Antigravity, Copilot, and Codex), and unified skills commands (`skills_inventory`, `skill_set_scope`,
   `skill_trust_assets`, `skill_adopt`, `skills_adopt_all`, `skills_trust_all`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
   per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`, and `overrides.json` modes
   `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s

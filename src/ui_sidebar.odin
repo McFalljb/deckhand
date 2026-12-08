@@ -201,6 +201,8 @@ Menu_Target :: union {
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
 	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
+	Menu_Subprof_Model, // Atlas Page -> Subagent Profiles model picker
+	Menu_Subprof_Thinking, // Atlas Page -> Subagent Profiles thinking picker
 	Menu_Job_Model, // Job sheet -> Model dropdown picker (ui_job_sheet.odin)
 	Menu_Job_Owner, // Job sheet -> Project dropdown picker (ui_job_sheet.odin)
 	Menu_Panel_Row, // a right-sidebar panel row (right click: ui_panel.odin)
@@ -220,6 +222,18 @@ Menu_Panel_Row :: struct {
 }
 
 Menu_Review_Model :: struct {}
+Menu_Subprof_Model :: struct {
+	role:        string,
+	scope:       string,
+	project_cwd: string,
+	current:     string,
+}
+Menu_Subprof_Thinking :: struct {
+	role:        string,
+	scope:       string,
+	project_cwd: string,
+	current:     string,
+}
 Menu_Job_Model :: struct {}
 Menu_Job_Owner :: struct {}
 
@@ -243,6 +257,8 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 	if s, ok := target.(Menu_Session); ok do menu.target = Menu_Session{s.project_id, strings.clone(s.pi_session_id), strings.clone(s.info), s.session}
 	if f, ok := target.(Menu_Files); ok do menu.target = Menu_Files{strings.clone(f.path), f.page}
 	if w, ok := target.(Menu_Worktree); ok do menu.target = Menu_Worktree{strings.clone(w.path), strings.clone(w.branch)}
+	if sm, ok := target.(Menu_Subprof_Model); ok do menu.target = Menu_Subprof_Model{strings.clone(sm.role), strings.clone(sm.scope), strings.clone(sm.project_cwd), strings.clone(sm.current)}
+	if st, ok := target.(Menu_Subprof_Thinking); ok do menu.target = Menu_Subprof_Thinking{strings.clone(st.role), strings.clone(st.scope), strings.clone(st.project_cwd), strings.clone(st.current)}
 	if j, ok := target.(Menu_Job); ok do menu.target = Menu_Job{strings.clone(j.id)}
 	if m, ok := target.(Menu_Browser); ok {
 		m.link = strings.clone(m.link)
@@ -277,7 +293,7 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		menu.target = snap
 	}
 	#partial switch _ in target {
-	case Menu_Job_Model, Menu_Review_Model:
+	case Menu_Job_Model, Menu_Review_Model, Menu_Subprof_Model:
 		heap := runtime.heap_allocator()
 		if menu.models.allocator.procedure == nil do menu.models = make([dynamic]core.Pi_Model_Entry, heap)
 		snap := core.pi_models_snapshot(context.temp_allocator)
@@ -319,6 +335,18 @@ menu_close :: proc() {
 	if w, ok := menu.target.(Menu_Worktree); ok {
 		delete(w.path)
 		delete(w.branch)
+	}
+	if sm, ok := menu.target.(Menu_Subprof_Model); ok {
+		delete(sm.role)
+		delete(sm.scope)
+		delete(sm.project_cwd)
+		delete(sm.current)
+	}
+	if st, ok := menu.target.(Menu_Subprof_Thinking); ok {
+		delete(st.role)
+		delete(st.scope)
+		delete(st.project_cwd)
+		delete(st.current)
 	}
 	heap := runtime.heap_allocator()
 	for m in menu.models do delete(m.id, heap)
@@ -510,6 +538,48 @@ menu_items :: proc() -> []core.Menu_Item {
 		}
 		append(&items, core.Menu_Item{sep = true})
 		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
+	case Menu_Subprof_Model:
+		cur := t.current
+		append(&items, core.Menu_Item{
+			label = "Inherit (parent default)",
+			check = cur == "" || cur == "inherit",
+			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string("")},
+		})
+		cur_seen := cur == "" || cur == "inherit"
+		if len(menu.models) > 0 {
+			sep(&items)
+			for m in menu.models {
+				if cur == m.id do cur_seen = true
+				append(&items, core.Menu_Item{
+					label = m.id,
+					check = cur == m.id,
+					cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(m.id)},
+				})
+			}
+		}
+		if !cur_seen {
+			sep(&items)
+			append(&items, core.Menu_Item{
+				label = cur,
+				check = true,
+				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(cur)},
+			})
+		}
+	case Menu_Subprof_Thinking:
+		cur := t.current
+		append(&items, core.Menu_Item{
+			label = "Default",
+			check = cur == "",
+			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string("")},
+		})
+		sep(&items)
+		for lvl in ([7]string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}) {
+			append(&items, core.Menu_Item{
+				label = lvl,
+				check = cur == lvl,
+				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string(lvl)},
+			})
+		}
 	case Menu_Job_Model:
 		base, _ := job_sheet_model_parts()
 		def_label := menu.default_model != "" ? fmt.tprintf("pi's default (%s)", menu.default_model) : "pi's default"
@@ -616,6 +686,11 @@ menu_run :: proc(i: int) {
 	} else if it.cmd != nil {
 		if _, is := it.cmd.(core.Pi_Handoff); is {
 			pi_handoff_run(i) // what row i showed (ui_handoff.odin)
+			menu_close()
+			return
+		}
+		if sp_cmd, is := it.cmd.(core.Subagent_Profile_Set); is {
+			atlas_subprof_patch_from_menu(sp_cmd)
 			menu_close()
 			return
 		}

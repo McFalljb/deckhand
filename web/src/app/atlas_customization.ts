@@ -60,11 +60,37 @@ export interface InstructionsData {
   agy: AgyInstructionsInfo;
 }
 
+export interface SubagentShadowInfo {
+  harness: string;
+  account: string;
+  source_path: string;
+  scope_kind: string;
+  pi_native_wins: boolean;
+  reason: string;
+}
+
 export interface SubagentProfileItem {
   role: string;
+  slug: string;
+  is_builtin: boolean;
+  scope_kind: string;
+  project_path: string;
   title: string;
   description: string;
   read_only: boolean;
+  mode: string;
+  model: string;
+  thinking: string;
+  fallback_models: string[];
+  cross_provider: boolean;
+  tools: string[];
+  exclude_tools: string[];
+  skills: string[];
+  mcp_servers: string[];
+  harnesses: string[];
+  projects: string[];
+  async: boolean;
+  timeout_ms: number;
   path: string;
   exists: boolean;
   customized: boolean;
@@ -74,21 +100,42 @@ export interface SubagentProfileItem {
   bytes: number;
   lines: number;
   estimated_tokens: number;
+  shadowed_by: SubagentShadowInfo[];
 }
 
 export interface SubagentCustomFileItem {
   harness: string;
   name: string;
   path: string;
+  scope_kind: string;
+  project_path: string;
+  account: string;
+  format: string;
+  can_archive: boolean;
+  already_in_deckhand: boolean;
+  shadows: SubagentShadowInfo[];
   bytes: number;
   lines: number;
   estimated_tokens: number;
+}
+
+export interface SubagentTemplateItem {
+  id: string;
+  title: string;
+  description: string;
+  mode: string;
+  thinking: string;
+  cross_provider: boolean;
+  tools: string[];
+  skills: string[];
+  mcp_servers: string[];
 }
 
 export interface SubagentProfilesData {
   agents_dir: string;
   profiles: SubagentProfileItem[];
   custom_files: SubagentCustomFileItem[];
+  templates: SubagentTemplateItem[];
 }
 
 export interface SkillAssetsStatus {
@@ -266,18 +313,52 @@ export function parseInstructionsData(raw: unknown): InstructionsData {
   };
 }
 
+function parseSubagentShadows(raw: unknown): SubagentShadowInfo[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const s = asObj(item);
+    return {
+      harness: asStr(s.harness),
+      account: asStr(s.account, "default"),
+      source_path: asStr(s.source_path),
+      scope_kind: asStr(s.scope_kind, "global"),
+      pi_native_wins: asBool(s.pi_native_wins),
+      reason: asStr(s.reason),
+    };
+  });
+}
+
 export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
   const o = asObj(raw);
   const profiles: SubagentProfileItem[] = Array.isArray(o.profiles)
     ? o.profiles.map((item) => {
         const p = asObj(item);
+        const role = asStr(p.role);
+        const read_only = asBool(p.read_only);
         const text = asStr(p.text);
         const bytes = Math.max(0, Math.floor(asNum(p.bytes, text.length)));
         return {
-          role: asStr(p.role),
+          role,
+          slug: asStr(p.slug, role),
+          is_builtin: asBool(p.is_builtin),
+          scope_kind: asStr(p.scope_kind, "global"),
+          project_path: asStr(p.project_path),
           title: asStr(p.title),
           description: asStr(p.description),
-          read_only: asBool(p.read_only),
+          read_only,
+          mode: asStr(p.mode, read_only ? "read-only" : "writer"),
+          model: asStr(p.model),
+          thinking: asStr(p.thinking),
+          fallback_models: asStrArray(p.fallback_models),
+          cross_provider: asBool(p.cross_provider),
+          tools: asStrArray(p.tools),
+          exclude_tools: asStrArray(p.exclude_tools),
+          skills: asStrArray(p.skills),
+          mcp_servers: asStrArray(p.mcp_servers),
+          harnesses: asStrArray(p.harnesses),
+          projects: asStrArray(p.projects),
+          async: asBool(p.async),
+          timeout_ms: Math.max(0, Math.floor(asNum(p.timeout_ms))),
           path: asStr(p.path),
           exists: asBool(p.exists),
           customized: asBool(p.customized),
@@ -287,6 +368,7 @@ export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
           bytes,
           lines: Math.max(0, Math.floor(asNum(p.lines))),
           estimated_tokens: Math.max(0, Math.floor(asNum(p.estimated_tokens, Math.ceil(bytes / 4)))),
+          shadowed_by: parseSubagentShadows(p.shadowed_by),
         };
       })
     : [];
@@ -298,9 +380,32 @@ export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
           harness: asStr(c.harness),
           name: asStr(c.name),
           path: asStr(c.path),
+          scope_kind: asStr(c.scope_kind, "global"),
+          project_path: asStr(c.project_path),
+          account: asStr(c.account, "default"),
+          format: asStr(c.format, "md"),
+          can_archive: asBool(c.can_archive),
+          already_in_deckhand: asBool(c.already_in_deckhand),
+          shadows: parseSubagentShadows(c.shadows),
           bytes,
           lines: Math.max(0, Math.floor(asNum(c.lines))),
           estimated_tokens: Math.max(0, Math.floor(asNum(c.estimated_tokens, Math.ceil(bytes / 4)))),
+        };
+      })
+    : [];
+  const templates: SubagentTemplateItem[] = Array.isArray(o.templates)
+    ? o.templates.map((item) => {
+        const t = asObj(item);
+        return {
+          id: asStr(t.id),
+          title: asStr(t.title),
+          description: asStr(t.description),
+          mode: asStr(t.mode, "writer"),
+          thinking: asStr(t.thinking),
+          cross_provider: asBool(t.cross_provider),
+          tools: asStrArray(t.tools),
+          skills: asStrArray(t.skills),
+          mcp_servers: asStrArray(t.mcp_servers),
         };
       })
     : [];
@@ -308,6 +413,7 @@ export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
     agents_dir: asStr(o.agents_dir),
     profiles,
     custom_files,
+    templates,
   };
 }
 

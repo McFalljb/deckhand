@@ -1219,9 +1219,12 @@ skills_inventory_and_skill_list_project_tab_session_scope :: proc(t: ^testing.T)
 		testing.expect_value(t, p2b_str(o_ls_ag, "via"), "agy")
 		testing.expect(t, has_name(collect_names(o_ls_ag["skills"].(json.Array))[:], "agy-only-active"), "antigravity pi tab skill_list sees agy-only-active")
 		testing.expect(t, !strings.contains(r_ls_ag.data, repo_b), "antigravity pi tab skill_list must not leak repo_b")
-		// Recall for antigravity pi tab also includes agy-only-active.
+		// Globally exported active `agy-only-active` is already advertised via agy-plugin/skills/ (excluded on trigger="prompt"),
+		// while project-scoped active `a-only-active` still delivers via prompt-time recall.
 		r_rec_ag, _ := memory_recall_apply(Memory_Recall{prompt = "Skill agy-only-active", limit = 5}, agy_caller)
-		testing.expect(t, strings.contains(p2b_str(p2b_parse_data(t, r_rec_ag), "context"), "agy-only-active"), "antigravity pi tab recall sees agy-only-active")
+		testing.expect(t, !strings.contains(p2b_str(p2b_parse_data(t, r_rec_ag), "context"), "agy-only-active"), "globally exported agy-only-active excluded from prompt recall")
+		r_rec_proj_ag, _ := memory_recall_apply(Memory_Recall{prompt = "Skill a-only-active", limit = 5}, agy_caller)
+		testing.expect(t, strings.contains(p2b_str(p2b_parse_data(t, r_rec_proj_ag), "context"), "a-only-active"), "project-scoped active skill delivers on antigravity pi tab prompt recall")
 	}
 
 	// ---- 3. Passing own project_id succeeds; passing B's project_id is refused ----

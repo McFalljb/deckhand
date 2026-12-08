@@ -2707,6 +2707,20 @@ memory_recall_v3_narrowed_prompt_and_post_tool_error_delivery :: proc(t: ^testin
 	r_long_pref := run_command(Memory_Recall{prompt = "deploy widget", limit = 5, trigger = "prompt"}, panel_dh)
 	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_long_pref), "context"), "[skill:portal-widget-guide]"), "len>=6 prefix 'deploy' matches 'deployment'")
 
+	// 1e. Direct skill supplement respects BM25/FTS indexing: an indexed skill that missed FTS
+	//     (single non-stemmed prefix token "deploy" alone) must NOT bypass FTS via direct scan,
+	//     while a brand-new unindexed draft skill (added AFTER Memory_Rebuild) still delivers cleanly!
+	r_indexed_miss := run_command(Memory_Recall{prompt = "deploy", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect_value(t, sk_str(sk_parse_data(t, r_indexed_miss), "context"), "")
+	_ = sk_parse_data(t, run_command(Skill_Write{
+		op          = "add",
+		name        = "fresh-unindexed-draft",
+		description = "Verify quartz_unindexed_preflight before releasing",
+		body        = SK_GOOD_BODY,
+	}, agent_caller))
+	r_unindexed := run_command(Memory_Recall{prompt = "quartz_unindexed_preflight releasing", limit = 5, trigger = "prompt"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_unindexed), "context"), "[skill:fresh-unindexed-draft]"), "unindexed brand-new draft skill still delivers via direct supplement")
+
 	// 2. Guaranteed delivery on trigger="post_tool_error" (WITHOUT rebuilding FTS -> zero indexing lag!,
 	//    and STILL active when prompt_recall_enabled=false as long as atlas_learning_active() is true!).
 	recall_dir := fmt.tprintf("%s/memory/recall", env.notes)
@@ -2787,6 +2801,14 @@ memory_recall_v3_narrowed_prompt_and_post_tool_error_delivery :: proc(t: ^testin
 
 	r_pg2 := run_command(Memory_Recall{prompt = "bash odin build tools/deckhand-cli/hooks.odin error: failed", trigger = "post_tool_error"}, panel_dh)
 	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_pg2), "context"), "[mem:mem_aa001104]"), "path_glob tools/**/hooks.odin matches")
+
+	// 2c-cap. Oversized prompt (> 4096 bytes) is capped at MEMORY_RECALL_PROMPT_MAX_BYTES:
+	//         trigger keys hidden past byte 4096 do not match, while keys in the leading prefix do.
+	huge_pad := strings.repeat(" filler ", 600, context.temp_allocator)
+	r_cap_tail := run_command(Memory_Recall{prompt = fmt.tprintf("%s bash:odin:exit_1", huge_pad), trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, !strings.contains(sk_str(sk_parse_data(t, r_cap_tail), "context"), "mem_aa001101"), "trigger past 4096-byte prompt cap must be ignored")
+	r_cap_head := run_command(Memory_Recall{prompt = fmt.tprintf("bash odin test exit code 1 %s", huge_pad), trigger = "post_tool_error"}, panel_dh)
+	testing.expect(t, strings.contains(sk_str(sk_parse_data(t, r_cap_head), "context"), "[mem:mem_aa001101]"), "trigger within 4096-byte prompt cap still matches")
 
 	// 2d. Secret redaction, fence neutralization, and symlink refusal on triggered lessons!
 	r_sec := run_command(Memory_Recall{prompt = "clang fence_redaction_check", trigger = "post_tool_error"}, panel_dh)

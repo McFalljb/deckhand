@@ -1721,15 +1721,19 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, MEMORY_REFS_MAX_RECALL, "recall")
 		if refs_err != "" do return fail(refs_err), false
 
+		has_valid_trig := memory_trigger_valid(loc.entry.trigger_kind, loc.entry.trigger_key)
+		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		new_entry := Memory_Entry{
-			id      = memory_gen_id(),
-			kind    = kind,
-			version = 1,
-			source  = src,
-			locked  = c.locked,
-			project = proj_tag != "" ? proj_tag : loc.entry.project,
-			refs    = parsed_refs,
-			text    = clean_text,
+			id           = memory_gen_id(),
+			kind         = kind,
+			version      = 1,
+			source       = src,
+			locked       = c.locked,
+			project      = proj_tag != "" ? proj_tag : loc.entry.project,
+			trigger_kind = (dest_tier == "recall" && has_valid_trig) ? loc.entry.trigger_kind : "",
+			trigger_key  = (dest_tier == "recall" && has_valid_trig) ? loc.entry.trigger_key : "",
+			refs         = parsed_refs,
+			text         = clean_text,
 		}
 		new_line := memory_format_entry(new_entry)
 
@@ -1737,7 +1741,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 
 		// Resolve final destination BEFORE staging writes so overflow back to loc.path
 		// (e.g. recall/fact.md -> full MEMORY.md -> recall/fact.md) collapses cleanly to dest_ix == loc_ix.
-		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
 		ref_ovh := memory_ref_overhead_for_target(target)
 		if cap_chars > 0 {
@@ -1762,6 +1765,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				orig_rel := dest_rel
 				target = "recall"
 				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
+				if has_valid_trig {
+					new_entry.trigger_kind = loc.entry.trigger_kind
+					new_entry.trigger_key = loc.entry.trigger_key
+					new_line = memory_format_entry(new_entry)
+				}
 				routed_to_recall = true
 				note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on supersede; routed ^%s to %s", orig_rel, cap_chars, new_entry.id, dest_rel)
 			} else if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {

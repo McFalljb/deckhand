@@ -1796,9 +1796,11 @@ skill_scope_matches_session :: proc(scope: Artifact_Scope, project_root, harness
 }
 
 // Shared predicate for whether a Deckhand skill is in scope for a session and receivable
-// by it (via static harness export or prompt-time recall): any non-archived skill
-// (active, draft, stale) whose scope matches (project_root, harness[/via_harness], model).
-// Shared by memory_recall_apply's skill allow-list and scoped skills_inventory_apply.
+// by it (via static harness export, error-time recovery, or prompt-time recall): any non-archived
+// skill (active, draft, stale) whose scope matches (project_root, harness[/via_harness], model).
+// Used by scoped skills_inventory_apply and memory_recall_apply (which further narrows
+// trigger=="prompt" to project-scoped active, model-scoped active, and draft skills — excluding
+// globally exported active skills already in <available_skills> and stale skills).
 @(private = "package")
 skill_receivable_by_session :: proc(rec: Skill_Record, project_root, harness, model: string, via_harness := "") -> bool {
 	if rec.effective_status == "archived" || rec.meta.status == "archived" do return false
@@ -2967,6 +2969,21 @@ memory_recall_meaningful_tokens :: proc(tokens: []string) -> []string {
 
 MEMORY_RECALL_BM25_FLOOR :: -2.5
 MEMORY_RECALL_IDF_MIN_DOCS :: 10
+MEMORY_RECALL_PROMPT_MAX_BYTES :: 4096
+MEMORY_RECALL_MAX_PATH_TOKENS :: 64
+MEMORY_RECALL_MAX_PATH_SUFFIXES :: 8
+
+@(private = "file")
+Recall_Curated_Count_Cache :: struct {
+	mu:         sync.Mutex,
+	path_buf:   [512]u8,
+	path_len:   int,
+	sync_gen:   u64,
+	total_docs: int,
+}
+
+@(private = "file")
+recall_curated_count_cache: Recall_Curated_Count_Cache
 
 @(private = "file")
 memory_recall_token_matches_word :: proc(tok, word: string) -> bool {
@@ -2977,15 +2994,45 @@ memory_recall_token_matches_word :: proc(tok, word: string) -> bool {
 	return false
 }
 
+// Counts curated_fts rows ('memory' and 'skill' chunks) using the leading `kind` column of
+// idx_chunks_scope (avoiding full transcript table scans) and caches the result per (db_path, sync_gen).
 @(private = "file")
-memory_recall_filter_corpus_idf :: proc(db: ^sq.DB, meaningful: []string) -> (filtered: []string, total_docs: int) {
-	if db == nil || len(meaningful) == 0 do return meaningful, 0
-	cnt_stmt, cerr := sq.prepare(db, "SELECT COUNT(*) FROM chunks WHERE kind != 'transcript'")
-	if cerr != "" || cnt_stmt == nil do return meaningful, 0
+memory_recall_curated_doc_count :: proc(db: ^sq.DB, db_path: string) -> int {
+	if db == nil do return 0
+	sync_gen := memory_sync_completed_gen()
+	if sync_gen > 0 && db_path != "" && len(db_path) <= len(recall_curated_count_cache.path_buf) {
+		sync.lock(&recall_curated_count_cache.mu)
+		hit := recall_curated_count_cache.sync_gen == sync_gen &&
+			recall_curated_count_cache.path_len == len(db_path) &&
+			string(recall_curated_count_cache.path_buf[:recall_curated_count_cache.path_len]) == db_path
+		cached := recall_curated_count_cache.total_docs
+		sync.unlock(&recall_curated_count_cache.mu)
+		if hit do return cached
+	}
+
+	total_docs := 0
+	cnt_stmt, cerr := sq.prepare(db, "SELECT COUNT(*) FROM chunks WHERE kind IN ('memory', 'skill')")
+	if cerr != "" || cnt_stmt == nil do return 0
 	if sq.step(cnt_stmt) == sq.ROW {
 		total_docs = int(sq.column_int64(cnt_stmt, 0))
 	}
 	sq.finalize(cnt_stmt)
+
+	if sync_gen > 0 && db_path != "" && len(db_path) <= len(recall_curated_count_cache.path_buf) {
+		sync.lock(&recall_curated_count_cache.mu)
+		copy(recall_curated_count_cache.path_buf[:len(db_path)], db_path)
+		recall_curated_count_cache.path_len = len(db_path)
+		recall_curated_count_cache.sync_gen = sync_gen
+		recall_curated_count_cache.total_docs = total_docs
+		sync.unlock(&recall_curated_count_cache.mu)
+	}
+	return total_docs
+}
+
+@(private = "file")
+memory_recall_filter_corpus_idf :: proc(db: ^sq.DB, db_path: string, meaningful: []string) -> (filtered: []string, total_docs: int) {
+	if db == nil || len(meaningful) == 0 do return meaningful, 0
+	total_docs = memory_recall_curated_doc_count(db, db_path)
 	if total_docs < MEMORY_RECALL_IDF_MIN_DOCS do return meaningful, total_docs
 
 	df_stmt, derr := sq.prepare(db, "SELECT COUNT(*) FROM curated_fts WHERE curated_fts MATCH ?1")
@@ -3073,8 +3120,44 @@ memory_recall_is_simple_subcmd :: proc(tok: string) -> bool {
 }
 
 @(private = "file")
-memory_recall_extract_op_classes :: proc(prompt: string) -> []string {
+Recall_Prompt_View :: struct {
+	low:         string,
+	op_classes:  []string,
+	path_tokens: []string,
+}
+
+@(private = "file")
+memory_recall_build_prompt_view :: proc(prompt: string) -> Recall_Prompt_View {
+	pv: Recall_Prompt_View
+	pv.low = strings.to_lower(prompt, context.temp_allocator)
 	fields := strings.fields(prompt, context.temp_allocator)
+	if len(fields) == 0 do return pv
+
+	pv.op_classes = memory_recall_extract_op_classes_fields(fields)
+
+	paths := make([dynamic]string, 0, min(len(fields), MEMORY_RECALL_MAX_PATH_TOKENS), context.temp_allocator)
+	seen := make(map[string]bool, min(len(fields), MEMORY_RECALL_MAX_PATH_TOKENS), context.temp_allocator)
+	for raw in fields {
+		if len(paths) >= MEMORY_RECALL_MAX_PATH_TOKENS do break
+		tok := strings.trim(raw, `"'` + "`" + `()[]{},;`)
+		tok = strings.trim_right(tok, ":")
+		tok = memory_recall_strip_line_col(tok)
+		cand := strings.trim_prefix(tok, "./")
+		if len(cand) < 2 || len(cand) > 256 do continue
+		has_slash := strings.index_byte(cand, '/') >= 0
+		dot := strings.index_byte(cand, '.')
+		has_ext := dot > 0 && dot < len(cand) - 1
+		if !has_slash && !has_ext do continue
+		if seen[cand] do continue
+		seen[cand] = true
+		append(&paths, cand)
+	}
+	pv.path_tokens = paths[:]
+	return pv
+}
+
+@(private = "file")
+memory_recall_extract_op_classes_fields :: proc(fields: []string) -> []string {
 	if len(fields) == 0 do return nil
 	out := make([dynamic]string, 0, 4, context.temp_allocator)
 	add_op :: proc(out: ^[dynamic]string, val: string) {
@@ -3162,24 +3245,21 @@ memory_recall_exit_code_matches :: proc(prompt_low, exit_seg: string) -> bool {
 }
 
 @(private = "file")
-memory_recall_match_op_class :: proc(key, prompt: string) -> bool {
+memory_recall_match_op_class :: proc(key: string, pv: Recall_Prompt_View) -> bool {
 	key_low := strings.to_lower(key, context.temp_allocator)
-	prompt_low := strings.to_lower(prompt, context.temp_allocator)
-	if strings.index_byte(key_low, ':') >= 0 && memory_recall_boundary_contains_ci(prompt_low, key_low) {
+	if strings.index_byte(key_low, ':') >= 0 && memory_recall_boundary_contains_ci(pv.low, key_low) {
 		return true
 	}
-	ops := memory_recall_extract_op_classes(prompt)
-	for op in ops {
+	for op in pv.op_classes {
 		if op == key_low do return true
 	}
 	return false
 }
 
 @(private = "file")
-memory_recall_match_err_sig :: proc(key, prompt: string) -> bool {
+memory_recall_match_err_sig :: proc(key: string, pv: Recall_Prompt_View) -> bool {
 	key_low := strings.to_lower(key, context.temp_allocator)
-	prompt_low := strings.to_lower(prompt, context.temp_allocator)
-	if memory_recall_boundary_contains_ci(prompt_low, key_low) do return true
+	if memory_recall_boundary_contains_ci(pv.low, key_low) do return true
 
 	seg_matches :: proc(prompt_low, seg: string) -> bool {
 		if seg == "" do return false
@@ -3196,16 +3276,16 @@ memory_recall_match_err_sig :: proc(key, prompt: string) -> bool {
 		parts := strings.split(key_low, ":", context.temp_allocator)
 		if len(parts) == 3 && parts[0] != "" && parts[1] != "" && strings.has_prefix(parts[2], "exit_") {
 			op_key := fmt.tprintf("%s:%s", parts[0], parts[1])
-			if memory_recall_match_op_class(op_key, prompt) && memory_recall_exit_code_matches(prompt_low, parts[2]) {
+			if memory_recall_match_op_class(op_key, pv) && memory_recall_exit_code_matches(pv.low, parts[2]) {
 				return true
 			}
 		}
 		if len(parts) >= 3 && parts[0] == "bash" && parts[1] != "" {
 			op_key := fmt.tprintf("bash:%s", parts[1])
-			if memory_recall_match_op_class(op_key, prompt) {
+			if memory_recall_match_op_class(op_key, pv) {
 				all_rest := true
 				for p in parts[2:] {
-					if !seg_matches(prompt_low, p) {
+					if !seg_matches(pv.low, p) {
 						all_rest = false
 						break
 					}
@@ -3221,7 +3301,7 @@ memory_recall_match_err_sig :: proc(key, prompt: string) -> bool {
 					all_ok = false
 					break
 				}
-				if !seg_matches(prompt_low, p) {
+				if !seg_matches(pv.low, p) {
 					all_ok = false
 					break
 				}
@@ -3231,7 +3311,7 @@ memory_recall_match_err_sig :: proc(key, prompt: string) -> bool {
 		}
 	} else if strings.index_byte(key_low, '_') >= 0 {
 		spaced, _ := strings.replace_all(key_low, "_", " ", context.temp_allocator)
-		if spaced != key_low && memory_recall_boundary_contains_ci(prompt_low, spaced) do return true
+		if spaced != key_low && memory_recall_boundary_contains_ci(pv.low, spaced) do return true
 	}
 	return false
 }
@@ -3312,20 +3392,11 @@ memory_recall_strip_line_col :: proc(tok: string) -> string {
 }
 
 @(private = "file")
-memory_recall_match_path_glob :: proc(pattern, prompt: string) -> bool {
+memory_recall_match_path_glob :: proc(pattern: string, pv: Recall_Prompt_View) -> bool {
 	pat := strings.trim_prefix(pattern, "./")
-	if pat == "" do return false
+	if pat == "" || len(pv.path_tokens) == 0 do return false
 	pat_has_slash := strings.index_byte(pat, '/') >= 0
-	for raw in strings.fields(prompt, context.temp_allocator) {
-		tok := strings.trim(raw, `"'` + "`" + `()[]{},;`)
-		tok = strings.trim_right(tok, ":")
-		tok = memory_recall_strip_line_col(tok)
-		cand := strings.trim_prefix(tok, "./")
-		if len(cand) < 2 || len(cand) > 256 do continue
-		has_slash := strings.index_byte(cand, '/') >= 0
-		dot := strings.index_byte(cand, '.')
-		has_ext := dot > 0 && dot < len(cand) - 1
-		if !has_slash && !has_ext do continue
+	for cand in pv.path_tokens {
 		if !pat_has_slash {
 			if memory_recall_glob_match_ci(pat, cand) do return true
 			if sl := strings.last_index_byte(cand, '/'); sl >= 0 && sl + 1 < len(cand) {
@@ -3334,8 +3405,11 @@ memory_recall_match_path_glob :: proc(pattern, prompt: string) -> bool {
 		} else {
 			if memory_recall_glob_match_ci(pat, cand) do return true
 			if strings.has_prefix(cand, "/") && !strings.has_prefix(pat, "/") {
-				for i in 0 ..< len(cand) {
+				// Check up to the last MEMORY_RECALL_MAX_PATH_SUFFIXES trailing slash boundaries.
+				checked := 0
+				for i := len(cand) - 1; i >= 0 && checked < MEMORY_RECALL_MAX_PATH_SUFFIXES; i -= 1 {
 					if cand[i] == '/' && i + 1 < len(cand) {
+						checked += 1
 						if memory_recall_glob_match_ci(pat, cand[i + 1:]) do return true
 					}
 				}
@@ -3346,11 +3420,11 @@ memory_recall_match_path_glob :: proc(pattern, prompt: string) -> bool {
 }
 
 @(private = "file")
-memory_recall_trigger_matches :: proc(kind, key, prompt: string) -> bool {
+memory_recall_trigger_matches :: proc(kind, key: string, pv: Recall_Prompt_View) -> bool {
 	switch kind {
-	case "err_sig":   return memory_recall_match_err_sig(key, prompt)
-	case "op_class":  return memory_recall_match_op_class(key, prompt)
-	case "path_glob": return memory_recall_match_path_glob(key, prompt)
+	case "err_sig":   return memory_recall_match_err_sig(key, pv)
+	case "op_class":  return memory_recall_match_op_class(key, pv)
+	case "path_glob": return memory_recall_match_path_glob(key, pv)
 	}
 	return false
 }
@@ -3545,6 +3619,9 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	}
 
 	prompt := strings.trim_space(c.prompt)
+	if len(prompt) > MEMORY_RECALL_PROMPT_MAX_BYTES {
+		prompt = strings.trim_space(cut_utf8(prompt, MEMORY_RECALL_PROMPT_MAX_BYTES))
+	}
 	if prompt == "" do return memory_recall_empty_result(), false
 
 	// Enforce caller project scoping (matching memory_search): project tabs cannot request another project_id.
@@ -3585,8 +3662,9 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	// BEFORE scoring/budgeting. Any skill missing from disk, malformed, archived, or out of scope
 	// is excluded fail-closed even if a stale FTS row exists.
 	// On non-error triggers (including "prompt"), exclude skills already globally exported to the
-	// caller harness's <available_skills> and stale skills — reserving prompt-time skill recall
-	// strictly for project-scoped active, model-scoped active, via-harness active, and draft skills.
+	// caller harness's (or via-harness's, e.g. agy-plugin) <available_skills> and stale skills —
+	// reserving prompt-time skill recall strictly for project-scoped active, model-scoped active,
+	// and draft skills.
 	Skill_Recall_Info :: struct {
 		desc:             string,
 		body:             string,
@@ -3603,15 +3681,14 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	for rec in all_skills {
 		if !skill_receivable_by_session(rec, caller_scope.project_root, caller_scope.harness, caller_scope.model, recall_via) do continue
 		is_scoped_active := rec.effective_status == "active" && (len(rec.meta.scope.projects) > 0 || len(rec.meta.scope.models) > 0)
-		is_via_only_active := rec.effective_status == "active" && !is_scoped_active && recall_via != "" && !scope_matches(rec.meta.scope, "", caller_scope.harness, "")
-		prompt_eligible := is_scoped_active || is_via_only_active || rec.effective_status == "draft"
+		prompt_eligible := is_scoped_active || rec.effective_status == "draft"
 		if !is_error_trigger && !prompt_eligible do continue
 		skill_infos[rec.meta.name] = Skill_Recall_Info{
 			desc             = rec.meta.description,
 			body             = rec.body,
 			abs_path         = rec.abs_path,
 			rel_path         = rec.rel_path,
-			is_scoped_active = is_scoped_active || is_via_only_active,
+			is_scoped_active = is_scoped_active,
 		}
 		append(&skill_order, rec.meta.name)
 	}
@@ -3619,7 +3696,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	db_path := memory_db_path()
 	db, _ := memory_query_db_get(db_path)
 
-	meaningful, total_docs := memory_recall_filter_corpus_idf(db, raw_meaningful)
+	meaningful, total_docs := memory_recall_filter_corpus_idf(db, db_path, raw_meaningful)
 	has_query_tokens := len(meaningful) > 0 && !(len(meaningful) == 1 && len(meaningful[0]) < 4)
 	use_bm25_floor := total_docs >= MEMORY_RECALL_IDF_MIN_DOCS
 
@@ -3669,6 +3746,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 							title:    string,
 							snippet:  string,
 						}
+						prompt_view := memory_recall_build_prompt_view(prompt)
 						tcands := make([dynamic]Trig_Cand, 0, 8, context.temp_allocator)
 						for fname in fnames {
 							fpath := fmt.tprintf("%s/%s", recall_dir, fname)
@@ -3686,7 +3764,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 								if inline_sc, has_inline := scope_parse_inline_tag(lt); has_inline {
 									if !scope_matches(inline_sc, caller_scope.project_root, caller_scope.harness, caller_scope.model) do continue
 								}
-								if !memory_recall_trigger_matches(e.trigger_kind, e.trigger_key, prompt) do continue
+								if !memory_recall_trigger_matches(e.trigger_kind, e.trigger_key, prompt_view) do continue
 								clean_text := scope_strip_inline_tags(e.text, context.temp_allocator)
 								snip := memory_recall_clean_snippet(clean_text, MEMORY_RECALL_SNIPPET_MAX_CHARS)
 								if snip == "" do continue
@@ -3927,7 +4005,20 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 
 	// Direct in-scope skill supplement (non-error triggers): ensures eligible scoped active and
 	// draft skills not yet indexed in FTS are reliably delivered with their verified absolute SKILL.md path.
+	// When the BM25 floor is active (total_docs >= 10), skip any skill already indexed in SQLite
+	// `chunks` so a skill that missed FTS or failed the BM25 floor never bypasses BM25 via direct scan.
 	if !is_error_trigger && len(hits) < limit && has_query_tokens && len(skill_order) > 0 {
+		indexed_skills := make(map[string]bool, 16, context.temp_allocator)
+		if use_bm25_floor && db != nil {
+			if idx_stmt, ierr := sq.prepare(db, "SELECT DISTINCT title FROM chunks WHERE kind = 'skill'"); ierr == "" && idx_stmt != nil {
+				for sq.step(idx_stmt) == sq.ROW {
+					if islug := memory_recall_skill_slug_from_title(sq.column_text(idx_stmt, 0)); islug != "" {
+						indexed_skills[islug] = true
+					}
+				}
+				sq.finalize(idx_stmt)
+			}
+		}
 		Direct_Skill_Cand :: struct {
 			slug:             string,
 			token_hits:       int,
@@ -3937,7 +4028,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		cands := make([dynamic]Direct_Skill_Cand, 0, len(skill_order), context.temp_allocator)
 		for slug in skill_order {
 			dk := fmt.tprintf("skill:%s", slug)
-			if seen_keys[dk] || bm25_rejected_skills[slug] do continue
+			if seen_keys[dk] || bm25_rejected_skills[slug] || (use_bm25_floor && indexed_skills[slug]) do continue
 			info := skill_infos[slug]
 			gate_text := info.desc != "" ? fmt.tprintf("%s %s", slug, info.desc) : fmt.tprintf("%s %s", slug, info.body)
 			if !memory_recall_passes_precision_gate(gate_text, meaningful) do continue

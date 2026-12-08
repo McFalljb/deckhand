@@ -2108,9 +2108,10 @@ skill_restore_force_overwrite_locks_and_backups :: proc(t: ^testing.T) {
 	r_corrupt_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
 	testing.expect(t, !r_corrupt_ov.ok && strings.contains(r_corrupt_ov.error, "locked"), r_corrupt_ov.error)
 
+	// One leading UTF-8 BOM is stripped (PR 6 inventory fix), so the lock is parsed and honoured directly.
 	bom_locked_md := "\xef\xbb\xbf---\nname: ov-sk\nlocked: true\n---\n\nBOM locked body\n"
-	_, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
-	testing.expect(t, !bom_fm_ok, "UTF-8 BOM frontmatter must fail skill_parse_frontmatter")
+	bom_meta, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
+	testing.expect(t, bom_fm_ok && bom_meta.locked, "UTF-8 BOM frontmatter parses with its lock")
 	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)bom_locked_md)
 	r_bom_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
 	testing.expect(t, !r_bom_rm.ok && strings.contains(r_bom_rm.error, "locked"), r_bom_rm.error)

@@ -443,6 +443,8 @@ skill_raw_frontmatter_is_locked :: proc(raw: string) -> bool {
 
 skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> (meta: Skill_Meta, body: string, ok: bool, err: string) {
 	norm, _ := strings.replace_all(raw, "\r\n", "\n", context.temp_allocator)
+	// One leading UTF-8 BOM (common from Windows editors) must not hide a skill from the inventory.
+	norm = strings.trim_prefix(norm, "\xef\xbb\xbf")
 	if !strings.has_prefix(norm, "---\n") {
 		return {}, "", false, "missing YAML frontmatter opening delimiter (---)"
 	}

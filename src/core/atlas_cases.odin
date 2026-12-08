@@ -127,6 +127,18 @@ Atlas_Case :: struct {
 	investigate_started_ts: i64,    // set while queued/running (status "investigating")
 	pre_investigate_status: string, // status restored when an investigation ends without staging
 	detector_noise:         bool,   // last verdict was detector_noise: candidate for a normalizer fix / fixture (never auto-suppressed)
+	// PR 6 closed-loop verification: the Case's own counter re-run over the post-apply window.
+	post_hits:              int,
+	post_uses:              int,
+	post_rate:              f64,
+}
+
+// Live inventory recomputed by every weekly curator sweep (PR 6), so nothing presents a stale report as current.
+Atlas_Curator_Inventory :: struct {
+	skills:       int,
+	agent_skills: int,
+	papercuts:    int,
+	ts:           i64,
 }
 
 Atlas_Stamped_Papercut :: struct {
@@ -147,6 +159,7 @@ Atlas_Target_Project_Map :: struct {
 Atlas_Cases_Store :: struct {
 	version:                 int,
 	last_curator_scan_ts:    i64,
+	curator_inventory:       Atlas_Curator_Inventory,
 	papercut_inbox_promo_ts: [dynamic]i64,
 	stamped_papercuts:       [dynamic]Atlas_Stamped_Papercut,
 	target_project_maps:     [dynamic]Atlas_Target_Project_Map,
@@ -193,14 +206,14 @@ atlas_case_valid_source_kind :: proc(k: string) -> bool {
 
 atlas_case_valid_status :: proc(s: string) -> bool {
 	switch s {
-	case "observed", "investigating", "change_ready", "applied", "verified", "no_effect", "regressed", "inconclusive", "resolved":
+	case "observed", "investigating", "change_ready", "applied", "verified", "no_effect", "regressed", "inconclusive", "resolved", "unverifiable":
 		return true
 	}
 	return false
 }
 
 atlas_case_is_open_status :: proc(s: string) -> bool {
-	return s != "resolved" && s != "verified"
+	return s != "resolved" && s != "verified" && s != "unverifiable"
 }
 
 @(private = "file")
@@ -326,6 +339,7 @@ atlas_cases_store_clone :: proc(src: Atlas_Cases_Store, a: runtime.Allocator) ->
 	out := Atlas_Cases_Store{
 		version                 = src.version > 0 ? src.version : ATLAS_CASES_STORE_VERSION,
 		last_curator_scan_ts    = src.last_curator_scan_ts,
+		curator_inventory       = src.curator_inventory,
 		papercut_inbox_promo_ts = make([dynamic]i64, 0, len(src.papercut_inbox_promo_ts), a),
 		stamped_papercuts       = make([dynamic]Atlas_Stamped_Papercut, 0, len(src.stamped_papercuts), a),
 		target_project_maps     = make([dynamic]Atlas_Target_Project_Map, 0, len(src.target_project_maps), a),
@@ -551,6 +565,14 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 	ver := int_of(root, "version")
 	store.version = ver > 0 ? ver : ATLAS_CASES_STORE_VERSION
 	store.last_curator_scan_ts = i64_of(root, "last_curator_scan_ts")
+	if inv, iok := root["curator_inventory"].(json.Object); iok {
+		store.curator_inventory = Atlas_Curator_Inventory{
+			skills       = max(int_of(inv, "skills"), 0),
+			agent_skills = max(int_of(inv, "agent_skills"), 0),
+			papercuts    = max(int_of(inv, "papercuts"), 0),
+			ts           = max(i64_of(inv, "ts"), 0),
+		}
+	}
 
 	if promo_arr, pok := root["papercut_inbox_promo_ts"].(json.Array); pok {
 		for item in promo_arr {
@@ -674,6 +696,9 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			investigate_started_ts = i64_of(o, "investigate_started_ts"),
 			pre_investigate_status = str_of(o, "pre_investigate_status", allocator),
 			detector_noise         = bool_of(o, "detector_noise"),
+			post_hits              = max(int_of(o, "post_hits"), 0),
+			post_uses              = max(int_of(o, "post_uses"), 0),
+			post_rate              = f64_of(o, "post_rate"),
 		}
 		if c.unverified_source {
 			c.core_stamped = false
@@ -745,6 +770,9 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 	if c.investigate_started_ts > 0 do fmt.sbprintf(b, `,"investigate_started_ts":%d`, c.investigate_started_ts)
 	if c.pre_investigate_status != "" { strings.write_string(b, `,"pre_investigate_status":`); json_quote(b, c.pre_investigate_status) }
 	if c.detector_noise do strings.write_string(b, `,"detector_noise":true`)
+	if c.post_uses > 0 || c.post_hits > 0 {
+		fmt.sbprintf(b, `,"post_hits":%d,"post_uses":%d,"post_rate":%.6f`, c.post_hits, c.post_uses, atlas_case_clean_f64(c.post_rate))
+	}
 	strings.write_byte(b, '}')
 }
 
@@ -797,8 +825,9 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 
 	// Build prefix (metadata + stamped_papercuts + target_project_maps).
 	prefix_b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&prefix_b, `{{"version":%d,"last_curator_scan_ts":%d,"papercut_inbox_promo_ts":[`,
-		ATLAS_CASES_STORE_VERSION, store.last_curator_scan_ts)
+	inv := store.curator_inventory
+	fmt.sbprintf(&prefix_b, `{{"version":%d,"last_curator_scan_ts":%d,"curator_inventory":{{"skills":%d,"agent_skills":%d,"papercuts":%d,"ts":%d}},"papercut_inbox_promo_ts":[`,
+		ATLAS_CASES_STORE_VERSION, store.last_curator_scan_ts, inv.skills, inv.agent_skills, inv.papercuts, inv.ts)
 	for ts, i in store.papercut_inbox_promo_ts {
 		if i > 0 do strings.write_byte(&prefix_b, ',')
 		fmt.sbprintf(&prefix_b, "%d", ts)
@@ -1031,11 +1060,22 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			c.applied_ts = now
 			c.applied_change_id = applied_change_id
 			if linked_proposal_id != "" do c.linked_proposal_id = linked_proposal_id
-			if c.baseline_hits == 0 && c.current_hits > 0 {
+			// Snapshot the Case's own counter on EVERY apply (Spec §3.6.B), so a re-apply after a
+			// no_effect/regressed verdict never verifies against the previous cycle's stale baseline.
+			if c.current_hits > 0 || c.current_uses > 0 {
 				c.baseline_hits = c.current_hits
 				c.baseline_uses = c.current_uses
 				c.baseline_rate = c.current_rate
 			}
+			// Freeze the counter's normalizer version at apply time (a Case without one could never verify).
+			if c.normalizer_ver <= 0 && c.source_kind != "hygiene" {
+				c.normalizer_ver = TOOL_CALLS_SCHEMA_VER
+			}
+			c.verified_ts = 0
+			c.verified_summary = ""
+			c.post_hits = 0
+			c.post_uses = 0
+			c.post_rate = 0
 			c.updated_ts = now
 			return atlas_cases_store_save_locked(&store)
 		}
@@ -1277,6 +1317,118 @@ atlas_cases_set_linked_session :: proc(case_id, session_id: string, now_override
 		}
 	}
 	return false, "case not found"
+}
+
+// Records a weekly-pass verification verdict (Spec §3.6.B) with the post-apply counter values.
+// Keeps applied_ts / applied_change_id / linked_proposal_id intact so a no_effect / regressed Case
+// reopens with its full Undo and Re-investigate history. `baseline_*` >= 0 overrides the stored
+// baseline (papercut Cases recompute it over an equal-length pre-apply window); pass -1 to keep it.
+@(private = "package")
+atlas_cases_record_verification :: proc(
+	case_id, status, summary: string,
+	post_hits, post_uses: int,
+	baseline_hits := -1,
+	baseline_uses := -1,
+	now_override: i64 = 0,
+) -> (ok: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" do return false, "case_id is required"
+	if !atlas_case_valid_status(status) do return false, "invalid status"
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+
+	for &c in store.cases {
+		if c.case_id == cid {
+			c.status = status
+			c.auto_retired_ts = 0
+			c.last_verdict = status
+			c.verified_ts = now
+			c.verified_summary = summary
+			c.post_hits = max(post_hits, 0)
+			c.post_uses = max(post_uses, 0)
+			c.post_rate = c.post_uses > 0 ? f64(c.post_hits) / f64(c.post_uses) : 0
+			if baseline_hits >= 0 && baseline_uses >= 0 {
+				c.baseline_hits = baseline_hits
+				c.baseline_uses = baseline_uses
+				c.baseline_rate = baseline_uses > 0 ? f64(baseline_hits) / f64(baseline_uses) : 0
+			}
+			c.updated_ts = now
+			return atlas_cases_store_save_locked(&store)
+		}
+	}
+	return false, "case not found"
+}
+
+// Authoritative (disk-backed) last scan timestamp for the weekly curator pass on memory_sync_worker.
+// Never call from core_tick: use atlas_cases_last_curator_scan_ts_fast there.
+@(private = "package")
+atlas_cases_last_curator_scan_ts_load :: proc() -> (ts: i64, err: string) {
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return 0, lerr
+	return store.last_curator_scan_ts, ""
+}
+
+@(private = "package")
+atlas_cases_set_curator_inventory :: proc(inv: Atlas_Curator_Inventory) -> (ok: bool, err: string) {
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	if store.curator_inventory == inv do return true, ""
+	store.curator_inventory = inv
+	return atlas_cases_store_save_locked(&store)
+}
+
+@(private = "package")
+atlas_cases_curator_inventory :: proc() -> (inv: Atlas_Curator_Inventory, err: string) {
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return {}, lerr
+	return store.curator_inventory, ""
+}
+
+ATLAS_CASES_RECEIPTS_WINDOW_DAYS :: 14
+
+// Receipts data for PR 7's Inbox header (additive JSON): Cases verified in the last 14 days with
+// their before -> after counts and run counts. Never claims a win for an inconclusive verdict.
+@(private = "package")
+atlas_cases_write_receipts_json :: proc(b: ^strings.Builder, cases: []Atlas_Case, now: i64) {
+	cutoff := now - i64(ATLAS_CASES_RECEIPTS_WINDOW_DAYS) * 86400
+	rows := make([dynamic]Atlas_Case, 0, 4, context.temp_allocator)
+	for c in cases {
+		if c.status == "verified" && c.verified_ts >= cutoff && c.verified_ts > 0 {
+			append(&rows, c)
+		}
+	}
+	slice.sort_by(rows[:], proc(a, b: Atlas_Case) -> bool {
+		if a.verified_ts != b.verified_ts do return a.verified_ts > b.verified_ts
+		return a.case_id < b.case_id
+	})
+	fmt.sbprintf(b, `{{"window_days":%d,"verified_count":%d,"items":[`, ATLAS_CASES_RECEIPTS_WINDOW_DAYS, len(rows))
+	for c, i in rows {
+		if i > 0 do strings.write_byte(b, ',')
+		strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
+		strings.write_string(b, `,"title":`); json_quote(b, c.title)
+		strings.write_string(b, `,"counter_query":`); json_quote(b, c.counter_query)
+		fmt.sbprintf(b, `,"baseline_hits":%d,"baseline_uses":%d,"post_hits":%d,"post_uses":%d,"verified_ts":%d`,
+			c.baseline_hits, c.baseline_uses, c.post_hits, c.post_uses, c.verified_ts)
+		strings.write_string(b, `,"summary":`); json_quote(b, c.verified_summary)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, `]}`)
+}
+
+@(private = "package")
+atlas_cases_write_inventory_json :: proc(b: ^strings.Builder, inv: Atlas_Curator_Inventory) {
+	fmt.sbprintf(b, `{{"skills":%d,"agent_skills":%d,"papercuts":%d,"ts":%d}}`, inv.skills, inv.agent_skills, inv.papercuts, inv.ts)
 }
 
 @(private = "package")
@@ -2118,7 +2270,8 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			target_kind            = cl.target_kind,
 			target_name            = cl.target_name,
 			counter_query          = cquery,
-			normalizer_ver         = TOOL_CALLS_SCHEMA_VER,
+			// Freeze the normalizer recorded at apply time (verification guard, Spec §3.6.B).
+			normalizer_ver         = had_prev && prev.applied_ts > 0 && prev.normalizer_ver > 0 ? prev.normalizer_ver : TOOL_CALLS_SCHEMA_VER,
 			current_hits           = hits,
 			current_uses           = uses,
 			current_rate           = rate,
@@ -2349,10 +2502,15 @@ atlas_cases_sync_from_problems :: proc(
 			// a user-resolved Case (auto_retired_ts == 0) stays resolved.
 			reopen := existing.status == "resolved" && existing.auto_retired_ts > 0
 			status := "observed"
+			// Verification verdicts (PR 6) are preserved too: a reopened no_effect / regressed Case keeps
+			// its verdict status (open) with Undo data instead of silently decaying back to "observed".
 			if !reopen && (existing.status == "change_ready" ||
 			   existing.status == "investigating" ||
 			   existing.status == "applied" ||
 			   existing.status == "verified" ||
+			   existing.status == "no_effect" ||
+			   existing.status == "regressed" ||
+			   existing.status == "inconclusive" ||
 			   existing.status == "resolved" ||
 			   !atlas_case_valid_status(existing.status)) {
 				status = existing.status
@@ -2595,8 +2753,12 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 
 	out_count := min(len(rows), max_out)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"count":%d,"total":%d,"muted_count":%d,"last_curator_scan_ts":%d,"cases":[`,
+	fmt.sbprintf(&b, `{{"count":%d,"total":%d,"muted_count":%d,"last_curator_scan_ts":%d,"curator_inventory":`,
 		out_count, len(cases), muted_count, store.last_curator_scan_ts)
+	atlas_cases_write_inventory_json(&b, store.curator_inventory)
+	strings.write_string(&b, `,"receipts":`)
+	atlas_cases_write_receipts_json(&b, store.cases[:], now)
+	strings.write_string(&b, `,"cases":[`)
 	for i in 0 ..< out_count {
 		if i > 0 do strings.write_byte(&b, ',')
 		row := rows[i]

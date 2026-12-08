@@ -196,7 +196,6 @@ init :: proc "c" () {
 	if (!core.autotest_active || core.hook_env(.Data_Dir) != "") && !core.setup_due() {
 		core.chats_instructions_ensure(core.date_stamp())
 		if !core.autotest_active {
-			_, _, _ = core.curator_ensure_job_seeded()
 			core.memory_sync_enable_auto()
 		}
 	}

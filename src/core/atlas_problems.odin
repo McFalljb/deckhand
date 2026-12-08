@@ -1853,6 +1853,77 @@ atlas_problems_detect_ex :: proc(
 	return problems, reindexing, ""
 }
 
+// Rate-normalised counter for ONE Case's own `counter_query` (detector + group key) over an explicit
+// [from_s, to_s] window, used by the weekly curator's post-apply verification (Spec §3.6.B).
+// recurring_failure and polling_loop are counted raw (threshold-free, same scope + bridge-mirror
+// dedup and the same total-calls denominator the Case sync used for its baseline). Other detectors
+// re-run their own detector over the window; when the group falls below that detector's floor the
+// result is `measured = false` (the caller reports inconclusive, never a fake 0).
+@(private = "package")
+atlas_problems_count_case_window :: proc(
+	db: ^sq.DB,
+	sc: Memory_Scope,
+	detector, group_key: string,
+	from_s, to_s, tz_off_s: i64,
+	retention_days: int,
+) -> (hits, uses: int, measured: bool, err: string) {
+	if db == nil do return 0, 0, false, "memory index database is unavailable"
+	if to_s <= from_s do return 0, 0, false, "empty window"
+	from_ms, to_ms := from_s * 1000, to_s * 1000
+
+	count_one :: proc(db: ^sq.DB, sc: Memory_Scope, filter_sql: string, key: string, from_ms, to_ms: i64, label: string) -> (n: int, err: string) {
+		scope_dedup, binds := atlas_prob_scope_and_dedup(sc, 3)
+		sql := fmt.tprintf(`
+			SELECT COUNT(*) FROM tool_calls tc
+			JOIN sources s ON s.source_id = tc.source_id
+			LEFT JOIN tool_strings es ON es.id = tc.err_sig_id
+			LEFT JOIN tool_strings op ON op.id = tc.op_id
+			WHERE tc.ts_ms >= ?1 AND tc.ts_ms <= ?2 AND s.kind = 'transcript'%s%s
+		`, filter_sql, scope_dedup)
+		st, perr := sq.prepare(db, sql)
+		if perr != "" || st == nil do return 0, perr != "" ? perr : fmt.tprintf("failed to prepare %s counter", label)
+		defer sq.finalize(st)
+		sq.bind_int64(st, 1, from_ms)
+		sq.bind_int64(st, 2, to_ms)
+		sq.bind_text(st, 3, key)
+		atlas_prob_bind_text(st, binds[:], 3)
+		rc := sq.step(st)
+		if rc == sq.ROW {
+			n = int(sq.column_int64(st, 0))
+			rc = sq.step(st)
+		}
+		if rc != sq.DONE do return 0, atlas_prob_step_err(db, label)
+		return n, ""
+	}
+
+	switch detector {
+	case "recurring_failure", "polling_loop":
+		tot, terr := count_one(db, sc, " AND ?3 = ?3", group_key, from_ms, to_ms, "case_window_total")
+		if terr != "" do return 0, 0, false, terr
+		filter := " AND tc.is_polling = 1 AND COALESCE(op.val, 'bash') = ?3"
+		if detector == "recurring_failure" {
+			filter = " AND tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.err_sig_id != 0 AND es.val = ?3"
+		}
+		n, herr := count_one(db, sc, filter, group_key, from_ms, to_ms, "case_window_hits")
+		if herr != "" do return 0, 0, false, herr
+		return n, max(tot, n), true, ""
+	case "":
+		return 0, 0, false, "empty detector"
+	}
+
+	days := int((to_s - from_s) / 86400)
+	if days < 1 do return 0, 0, false, "window shorter than one day"
+	cur_tot: i64 = 0
+	probs, _, derr := atlas_problems_detect_ex(db, sc, days, detector, to_s, tz_off_s, retention_days, context.temp_allocator, out_cur_tot = &cur_tot)
+	if derr != "" do return 0, 0, false, derr
+	for p in probs {
+		if p.detector != detector || p.group_key != group_key do continue
+		u := p.sample_uses > 0 ? max(p.sample_uses, p.count) : (cur_tot > 0 ? int(max(cur_tot, i64(p.count))) : max(p.count, 1))
+		return p.count, u, true, ""
+	}
+	return 0, int(max(cur_tot, 0)), false, ""
+}
+
 @(private = "package")
 atlas_problems_detect :: proc(
 	db: ^sq.DB,
@@ -2164,6 +2235,9 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 	} else {
 		snap.skip = true
 	}
+	// Weekly curator sweep (curator_sweep.odin): zero-I/O 7-day check on this (core) thread; the pass
+	// itself runs on memory_sync_worker after the post-pass problem refresh.
+	curator_sweep_capture_request(now_s, snap.learning_active)
 	return snap
 }
 

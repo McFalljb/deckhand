@@ -405,28 +405,14 @@ jobs_wait_for_a_handover :: proc(t: ^testing.T) {
 }
 
 @(test)
-curator_job_effective_model_fallback :: proc(t: ^testing.T) {
+job_effective_model_is_explicit_only :: proc(t: ^testing.T) {
 	old_state := state
 	defer state = old_state
 	state = {}
-
-	curator_def := Job_Def{id = CURATOR_JOB_ID, model = ""}
-	other_def := Job_Def{id = "daily-check", model = ""}
-
-	// 1. No models configured -> empty.
-	testing.expect_value(t, job_effective_model(curator_def), "")
-	testing.expect_value(t, job_effective_model(other_def), "")
-
-	// 2. Agent model only -> curator falls back to agent_model; other jobs stay empty.
 	state.settings.agent_model = "openai/gpt-5"
-	testing.expect_value(t, job_effective_model(curator_def), "openai/gpt-5")
-	testing.expect_value(t, job_effective_model(other_def), "")
-
-	// 3. Review model configured -> curator prefers review_model over agent_model.
 	state.settings.review_model = "anthropic/claude-haiku-4-5"
-	testing.expect_value(t, job_effective_model(curator_def), "anthropic/claude-haiku-4-5")
 
-	// 4. Explicit job model always wins.
-	curator_explicit := Job_Def{id = CURATOR_JOB_ID, model = "google/gemini-2.5-flash"}
-	testing.expect_value(t, job_effective_model(curator_explicit), "google/gemini-2.5-flash")
+	// The opt-in weekly curator job is gone (PR 6): no job inherits the Atlas models.
+	testing.expect_value(t, job_effective_model(Job_Def{id = "atlas-weekly-curator", model = ""}), "")
+	testing.expect_value(t, job_effective_model(Job_Def{id = "daily-check", model = " google/gemini-2.5-flash "}), "google/gemini-2.5-flash")
 }

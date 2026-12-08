@@ -3608,6 +3608,9 @@ memory_sync_worker :: proc() {
 
 			memory_sync_job_free(job)
 			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
+			// Zero-LLM weekly curator sweep (curator_sweep.odin), on this single writer thread after the
+			// Case sync so verification sees fresh counters; no-op unless the core-thread 7-day check fired.
+			curator_sweep_from_worker(refresh_snap, &memory_sync.shutdown_atomic)
 			atlas_problems_refresh_snap_free(&refresh_snap, heap)
 			free_all(context.temp_allocator)
 

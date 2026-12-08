@@ -125,6 +125,7 @@ Pending_Proposal :: struct {
 	cleanup_targets:       [dynamic]string,
 	cleanup_replacement:   string,
 	cleanup_preview:       string,
+	cleanup_items:         [dynamic]string, // PR 6 additive per-item actions "<action>:<id>:<version>:<arg>" (curator_sweep.odin)
 	// v2 kind == "agents_md_promo"
 	promo_project_root:    string,
 	promo_expected_digest: string,
@@ -250,6 +251,8 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	for ct in p.cleanup_targets do append(&out.cleanup_targets, strings.clone(ct, a))
 	out.cleanup_replacement = strings.clone(p.cleanup_replacement, a)
 	out.cleanup_preview = strings.clone(p.cleanup_preview, a)
+	out.cleanup_items = make([dynamic]string, 0, len(p.cleanup_items), a)
+	for ci in p.cleanup_items do append(&out.cleanup_items, strings.clone(ci, a))
 	out.promo_project_root = strings.clone(p.promo_project_root, a)
 	out.promo_expected_digest = strings.clone(p.promo_expected_digest, a)
 	out.promo_diff_preview = strings.clone(p.promo_diff_preview, a)
@@ -702,6 +705,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			profile_model         = str_of(o, "profile_model", allocator),
 			profile_thinking      = str_of(o, "profile_thinking", allocator),
 			cleanup_targets       = make([dynamic]string, allocator),
+			cleanup_items         = make([dynamic]string, allocator),
 			promo_mem_ids         = make([dynamic]string, allocator),
 			fix_evidence_refs     = make([dynamic]string, allocator),
 			is_pattern            = bool_of(o, "is_pattern"),
@@ -739,6 +743,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 					np.cleanup_targets = str_arr_of(po, "cleanup_targets", allocator, false, 64)
 					np.cleanup_replacement = str_of(po, "cleanup_replacement", allocator)
 					np.cleanup_preview = str_of(po, "cleanup_preview", allocator)
+					np.cleanup_items = str_arr_of(po, "cleanup_items", allocator, false, 128)
 				case "agents_md_promo":
 					np.promo_project_root = str_of(po, "promo_project_root", allocator)
 					np.promo_expected_digest = str_of(po, "promo_expected_digest", allocator)
@@ -826,6 +831,14 @@ pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Propos
 		}
 		strings.write_string(b, `],"cleanup_replacement":`); json_quote(b, redact_secrets(p.cleanup_replacement))
 		strings.write_string(b, `,"cleanup_preview":`); json_quote(b, redact_secrets(p.cleanup_preview))
+		if len(p.cleanup_items) > 0 {
+			strings.write_string(b, `,"cleanup_items":[`)
+			for ci, i in p.cleanup_items {
+				if i > 0 do strings.write_byte(b, ',')
+				json_quote(b, ci)
+			}
+			strings.write_byte(b, ']')
+		}
 		strings.write_byte(b, '}')
 		return true
 	case "agents_md_promo":
@@ -1206,7 +1219,9 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 }
 
 // Stages N review proposals in a single load + single atomic write (zero N-write amplification).
-pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator := context.temp_allocator) -> (results: []Pending_Proposal_Stage_Result, err: string) {
+// `live_sync = false` is for memory_sync_worker callers (the weekly curator sweep): it skips the
+// core-thread-only atlas_live_state_sync(); core_tick picks up the cached count on its next tick.
+pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator := context.temp_allocator, live_sync := true) -> (results: []Pending_Proposal_Stage_Result, err: string) {
 	out := make([]Pending_Proposal_Stage_Result, len(proposals), allocator)
 	if len(proposals) == 0 do return out, ""
 
@@ -1234,7 +1249,7 @@ pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator :
 		wok, werr := pending_proposals_save_locked(entries[:])
 		sync.unlock(&pending_proposals_mu)
 		if !wok do return nil, werr
-		if any_new do atlas_live_state_sync()
+		if any_new && live_sync do atlas_live_state_sync()
 		return out, ""
 	}
 	sync.unlock(&pending_proposals_mu)
@@ -2507,40 +2522,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			refs    = eff_refs,
 		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
 	} else if p.kind == "hygiene_cleanup" {
-		archived := 0
-		last_change: u64 = 0
-		for tgt in p.cleanup_targets {
-			if strings.has_prefix(tgt, "mem_") {
-				ver, entry_target, entry_locked, found, lerr := memory_lookup_entry_version(tgt)
-				if lerr != "" do return fail(lerr), false
-				if !found || entry_locked do continue
-				ares, _ := memory_write_apply(Memory_Write{
-					op      = "archive",
-					id      = tgt,
-					version = ver,
-					tier    = (entry_target == "user" || entry_target == "memory") ? "loaded" : "recall",
-					target  = entry_target,
-					why     = p.why != "" ? p.why : "Atlas hygiene cleanup",
-				}, caller, ledger_who = "atlas")
-				if !ares.ok do return fail(ares.error), false
-				archived += 1
-				if cid := proposal_extract_json_u64(ares.data, "change_id"); cid > 0 do last_change = cid
-			}
-		}
-		if p.cleanup_op == "dedup_merge" && strings.trim_space(p.cleanup_replacement) != "" {
-			rres, _ := memory_write_apply(Memory_Write{
-				op     = "add",
-				text   = p.cleanup_replacement,
-				tier   = "recall",
-				target = "recall",
-				kind   = "lesson",
-				why    = p.why != "" ? p.why : "Atlas hygiene dedup consolidation",
-				source = "user_approved",
-			}, caller, ledger_who = "atlas")
-			if !rres.ok do return fail(rres.error), false
-			if cid := proposal_extract_json_u64(rres.data, "change_id"); cid > 0 do last_change = cid
-		}
-		apply_res = {ok = true, data = fmt.tprintf(`{{"op":%q,"archived":%d,"change_id":%d}}`, p.cleanup_op, archived, last_change)}
+		// Curator-owned cleanup (curator_sweep.odin): supersedes into ARCHIVE.md with paired Ledger undo,
+		// never touches FORGOTTEN.md or locked/pinned entries, and never mints user-approved survivors.
+		apply_res = curator_hygiene_cleanup_approve(p, caller)
 	} else if p.kind == "agents_md_promo" {
 		apply_res, _ = agents_md_propose_apply(Agents_Md_Propose{
 			project_root    = p.promo_project_root,
@@ -2610,7 +2594,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-@(private = "file")
+@(private = "package")
 proposal_extract_json_u64 :: proc(raw, key: string) -> u64 {
 	pat := fmt.tprintf(`"%s":`, key)
 	idx := strings.index(raw, pat)

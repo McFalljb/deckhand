@@ -200,13 +200,15 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	memory_md := ""
 	forgotten_md := ""
 	review_prompt_md := ""
+	// The markdown curator report is gone (PR 6): `curator_report_md` stays in the JSON (grow-only) but is
+	// always "" so a stale curator-latest.md is never presented as current. Live counts are in
+	// `curator_inventory` (with the ts of the weekly pass that computed them).
 	curator_report_md := ""
 	if notes_root != "" {
 		user_md = existing_path(fmt.tprintf("%s/memory/USER.md", notes_root))
 		memory_md = existing_path(fmt.tprintf("%s/memory/MEMORY.md", notes_root))
 		forgotten_md = existing_path(fmt.tprintf("%s/memory/FORGOTTEN.md", notes_root))
 		review_prompt_md = existing_path(review_prompt_path(context.temp_allocator))
-		curator_report_md = existing_path(fmt.tprintf("%s/memory/curator-latest.md", notes_root))
 	}
 	mods_dir := existing_path(mod_mods_dir(context.temp_allocator))
 
@@ -267,6 +269,12 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		fmt.sbprintf(&b, `,"ts":%d,"change_id":%d}}`, wl.ts, wl.change_id)
 	}
 	strings.write_byte(&b, ']')
+	inv, _ := atlas_cases_curator_inventory()
+	strings.write_string(&b, `,"curator_inventory":`)
+	atlas_cases_write_inventory_json(&b, inv)
+	all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
+	strings.write_string(&b, `,"receipts":`)
+	atlas_cases_write_receipts_json(&b, all_cases[:], time.time_to_unix(time.now()))
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

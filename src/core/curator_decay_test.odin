@@ -984,7 +984,7 @@ curator_pr4_recall_open_exposure_promote_loaded_health_and_search_health :: proc
 	testing.expect_value(t, int(w30["opens"].(json.Integer)), 3)
 	testing.expect_value(t, int(w30["p95_latency_ms"].(json.Integer)), 250)
 
-	// 7. Verify curator-latest.md surfaces all three sections cleanly without claiming Loaded entries are "unused".
+	// 7. Verify report_md surfaces all three sections cleanly without claiming Loaded entries are "unused".
 	md := string(o_rep["report_md"].(json.String))
 	testing.expect(t, strings.contains(md, "## Promote to Loaded (L0) Candidates"), md)
 	testing.expect(t, strings.contains(md, id_hot), md)
@@ -1000,8 +1000,8 @@ curator_pr4_recall_open_exposure_promote_loaded_health_and_search_health :: proc
 		testing.expect(t, !strings.contains(lh_sec, "unused"), "Loaded capacity health must NOT claim Loaded entries were unused")
 	}
 	testing.expect(t, strings.contains(md, "p95=100ms"), md)
-	latest_disk, latest_err := os.read_entire_file(fmt.tprintf("%s/memory/curator-latest.md", notes), context.temp_allocator)
-	testing.expect(t, latest_err == nil && strings.contains(string(latest_disk), "## Search Health Telemetry"), "curator-latest.md persisted")
+	// curator_report is report-only (PR 6): the markdown is returned, never written to curator-latest.md.
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/curator-latest.md", notes)), "curator-latest.md must not be written")
 }
 
 @(test)

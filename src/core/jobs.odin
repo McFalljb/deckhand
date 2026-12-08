@@ -424,11 +424,6 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
-		if !ODIN_TEST && !autotest_active && memory_notes_root_dir(context.temp_allocator) != "" {
-			if _, seeded, _ := curator_ensure_job_seeded(context.temp_allocator); seeded {
-				jobs_scan(true)
-			}
-		}
 		return {ok = true}, jobs_rows_build()
 	case Jobs_Tick:
 		jobs_tick()
@@ -1149,9 +1144,6 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
-	if j.def.id == CURATOR_JOB_ID {
-		_, _, _ = curator_write_latest_report()
-	}
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1
@@ -1165,17 +1157,10 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	return ""
 }
 
-// Resolves the effective model for a job run.
-// For the Weekly Curator job, if no explicit job model is set, fall back to the
-// configured Atlas review model, and then to the Atlas agent model.
+// Resolves the effective model for a job run: the job's own explicit model, else pi's default.
 @(private = "package")
 job_effective_model :: proc(def: Job_Def) -> string {
-	if m := strings.trim_space(def.model); m != "" do return m
-	if def.id == CURATOR_JOB_ID {
-		if rm := review_effective_model(); rm != "" do return rm
-		if am := strings.trim_space(state.settings.agent_model); am != "" do return am
-	}
-	return ""
+	return strings.trim_space(def.model)
 }
 
 // pi's command line for a run (temp allocator). The prompt comes after

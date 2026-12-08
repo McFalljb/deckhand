@@ -9,6 +9,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core"
@@ -58,13 +59,14 @@ Sp_Policy_Editor_State :: struct {
 	err:               string, // heap
 	op:                Client_Async,
 	// Mod_Check async state
-	mod_check_op:         Client_Async,
-	mod_check_summary:    string, // heap
-	mod_check_oob:        int,
-	mod_check_ledger_oob: int,
-	mod_check_checked:    int,
-	mod_check_await_mods: bool,
-	mod_check_done:       bool,
+	mod_check_op:          Client_Async,
+	mod_check_summary:     string, // heap
+	mod_check_oob:         int,
+	mod_check_ledger_oob:  int,
+	mod_check_oob_mod_ids: [dynamic]string, // heap; "mod:<id>" entries from ledger check
+	mod_check_checked:     int,
+	mod_check_await_mods:  bool,
+	mod_check_done:        bool,
 }
 
 sp_pol: Sp_Policy_Editor_State
@@ -263,10 +265,23 @@ sp_mod_check_run :: proc() {
 	app.redraw = true
 }
 
+@(private = "file")
+sp_mod_check_clear_oob_ids :: proc() {
+	heap := runtime.heap_allocator()
+	for s in sp_pol.mod_check_oob_mod_ids do delete(s, heap)
+	clear(&sp_pol.mod_check_oob_mod_ids)
+}
+
 sp_mod_check_finalize :: proc() {
 	sp_pol.mod_check_await_mods = false
-	drift_count := 0
-	for m in atlas_page.mods do if m.status == "out_of_band" do drift_count += 1
+	drift_count := len(sp_pol.mod_check_oob_mod_ids)
+	for m in atlas_page.mods {
+		if m.status != "out_of_band" do continue
+		lid := fmt.tprintf("mod:%s", m.id)
+		if !slice.contains(sp_pol.mod_check_oob_mod_ids[:], lid) {
+			drift_count += 1
+		}
+	}
 	total := sp_pol.mod_check_ledger_oob + drift_count
 	sp_pol.mod_check_oob = total
 	sp_pol.mod_check_done = true
@@ -285,15 +300,29 @@ sp_mod_check_finalize :: proc() {
 	app.redraw = true
 }
 
-@(private = "file")
 sp_mod_check_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Mod integrity check failed", err = true)
 		return
 	}
+	sp_mod_check_clear_oob_ids()
 	wire: core.Atlas_Wire_Ledger_Check
 	if atlas_decode_temp(r.data, &wire) {
-		sp_pol.mod_check_ledger_oob = max(0, wire.checked - wire.clean)
+		heap := runtime.heap_allocator()
+		if sp_pol.mod_check_oob_mod_ids.allocator.procedure == nil {
+			sp_pol.mod_check_oob_mod_ids.allocator = heap
+		}
+		non_mod := 0
+		for oob in wire.out_of_band {
+			if oob.kind == "mod" {
+				if !slice.contains(sp_pol.mod_check_oob_mod_ids[:], oob.id) {
+					append(&sp_pol.mod_check_oob_mod_ids, strings.clone(oob.id, heap))
+				}
+			} else {
+				non_mod += 1
+			}
+		}
+		sp_pol.mod_check_ledger_oob = non_mod
 		sp_pol.mod_check_checked = wire.checked
 	} else {
 		sp_pol.mod_check_ledger_oob = 0
@@ -337,6 +366,7 @@ sp_pol_async_clear :: proc(abandon := false) {
 	client_async_drop(&sp_pol.op, abandon = abandon)
 	client_async_drop(&sp_pol.mod_check_op, abandon = abandon)
 	sp_pol.mod_check_await_mods = false
+	sp_mod_check_clear_oob_ids()
 }
 
 @(private = "file")

@@ -77,8 +77,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Atlas_Budget_Save,
 	Atlas_Budget_Cancel,
 	Atlas_Retention_Set,
-	Atlas_Review_Model_Pick,
-	Atlas_Investigator_Model_Pick,
 	// Automation & Jobs
 	Job_Limit_Preset,
 	Job_Limit_Edit_Toggle,
@@ -384,7 +382,6 @@ sp_clear_active_field :: proc() {
 sp_active_field_stale :: proc() -> bool {
 	f := spage.active_field
 	if f == nil do return false
-	if tf_text(&spage.search) != "" do return true
 	if f == &spage.edit.field || f == &spage.edit.name_field {
 		if spage.edit.kind != .Add_Machine do return true
 	} else if f == &sp_agy_add.dir_field || f == &sp_agy_add.name_field || f == &sp_agy_add.project_field || f == &sp_agy_add.location_field {
@@ -2321,10 +2318,10 @@ settings_page_web_listen_edit :: proc() {
 
 settings_page_review_model_edit :: proc() {
 	settings_page_open(.Atlas)
-	sp_open_atlas_model_picker(true, anchor_of(clay.ID("sp_atlas_review_model_btn"), app.pointer))
+	sp_edit_setting("review_model")
 }
 
 settings_page_investigator_model_edit :: proc() {
 	settings_page_open(.Atlas)
-	sp_open_atlas_model_picker(false, anchor_of(clay.ID("sp_atlas_inv_model_btn"), app.pointer))
+	sp_edit_setting("investigator_model")
 }

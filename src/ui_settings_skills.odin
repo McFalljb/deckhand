@@ -578,11 +578,10 @@ sp_skill_new_drawer :: proc(w: f32) {
 		body_inner_w := max(px(80), fw - px(2 * SP_2))
 		sp_skill.body_caret_shown = ""
 		if clay.UI(bbox)({
-			layout = {sizing = {clay.SizingFixed(fw), clay.SizingFit({min = px(112), max = px(180)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = .Top}},
+			layout = {sizing = {clay.SizingFixed(fw), clay.SizingFit({min = px(112)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = .Top}},
 			backgroundColor = cc(th.bg_field),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			border = {color = cc(body_focused ? th.accent : mix(th.border, th.text_muted, body_hov ? 0.5 : 0)), width = clay.BorderOutside(pu(body_focused ? FOCUS_RING_W : core.BORDER_W))},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			s := tf_text(&sp_skill.new_body_field)
 			if s == "" && !body_focused {

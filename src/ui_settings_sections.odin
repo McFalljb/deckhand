@@ -1040,10 +1040,6 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 		sp_clear_active_field()
 	case .Atlas_Retention_Set:
 		ui_do_checked(core.Set_Memory_Fts_Retention{days = h.idx}, "Transcript retention")
-	case .Atlas_Review_Model_Pick:
-		sp_open_atlas_model_picker(true, anchor_of(clay.ID("sp_atlas_review_model_btn"), app.pointer))
-	case .Atlas_Investigator_Model_Pick:
-		sp_open_atlas_model_picker(false, anchor_of(clay.ID("sp_atlas_inv_model_btn"), app.pointer))
 	case .Job_Limit_Preset:
 		if h.idx >= 0 && h.idx < len(Job_Limit_Row) {
 			row := Job_Limit_Row(h.idx)

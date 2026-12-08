@@ -1748,6 +1748,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			return false
 		}
 		if ime.marked != "" do return true // the input method owns the caret
+		if f.multiline do return true
 		off := field_offset_at(f, text_id, e.mouse_x)
 		tf_click(f, off, app.clicks, shift)
 		app.field_drag = true

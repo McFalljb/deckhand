@@ -38,11 +38,15 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_pol.mod_check_await_mods = false
 	sp_pol.mod_check_oob = 0
 	sp_pol.mod_check_ledger_oob = 0
+	sp_pol_async_clear(abandon = false)
 	sp_confirm_ui = {}
 	sp_sub.new_open = false
 	sp_sub.clone_open = false
 	sp_sub.reset_confirm = false
 	sp_sub.pending_switch_active = false
+	sp_sub.sel_is_native = false
+	sp_sections_set_str(&sp_sub.sel_key, "")
+	sp_sections_set_str(&sp_sub.draft.key, "")
 	sp_sub.draft.dirty = false
 	sp_skill.new_open = false
 	sp_overlays.loaded = false
@@ -583,9 +587,11 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	testing.expect(t, slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies reply applied while Settings is open")
 }
 
-// 7. Regression: Subagent diff-only Save (untouched mcpServers stays omitted), separate-core save
-//    keeps dirty=true with no optimistic toast until reply succeeds, failure preserves draft,
-//    dirty-switch confirmation prompt, and safe Reset/Delete (expected_hash + Subagent_Profile_Delete).
+// 7. Regression: Subagent diff-only Save (untouched mcpServers/skills/crossProvider/async stay omitted),
+//    re-clicking selected profile preserves dirty draft, typing after save keeps sp_sub_draft_dirty()==true,
+//    editing during in-flight save + reply with new hash + refresh allows second Save with new expected_hash,
+//    separate-core async save keeps dirty=true with no optimistic toast until reply+refresh succeeds,
+//    failure preserves draft, dirty-switch prompt, built-in Reset with expected_hash, and custom Delete.
 @(test)
 settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -601,12 +607,13 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 	if !testing.expect(t, idx >= 0, "diff-only loaded") do return
 
 	sp_sub_select_profile_idx(idx, force = true)
-	// Saving with zero changes must be a no-op (never writes mcpServers: [])
+	// Saving with zero changes must be a no-op (never writes untouched fields)
+	testing.expect(t, !sp_sub_draft_dirty(), "freshly loaded draft is clean")
 	testing.expect(t, !sp_sub_save_draft(), "unchanged draft is not written")
 
-	// Modify ONLY description; mcp_servers was untouched and MUST NOT appear in saved frontmatter
+	// Modify ONLY description; mcpServers, skills, crossProvider, async were untouched and MUST stay omitted
 	tf_set(&sp_sub.draft.desc_field, "Only description changed")
-	sp_sub_mark_dirty()
+	testing.expect(t, sp_sub_draft_dirty(), "editing description makes sp_sub_draft_dirty() true")
 	testing.expect(t, sp_sub_save_draft(), "diff-only save succeeded")
 	atlas_subprof_refresh(force = true)
 	idx = -1
@@ -615,15 +622,27 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 	p := atlas_page.subagent_profiles.profiles[idx]
 	testing.expect_value(t, p.description, "Only description changed")
 	testing.expect(t, !strings.contains(p.text, "mcpServers"), "untouched mcpServers must stay omitted from frontmatter")
+	testing.expect(t, !strings.contains(p.text, "skills"), "untouched skills must stay omitted from frontmatter")
+	testing.expect(t, !strings.contains(p.text, "crossProvider"), "untouched crossProvider must stay omitted from frontmatter")
+	testing.expect(t, !strings.contains(p.text, "async"), "untouched async must stay omitted from frontmatter")
+	testing.expect(t, !sp_sub_draft_dirty(), "draft is clean after synchronous save + refresh")
+
+	// Typing into a focused text field AFTER a save keeps sp_sub_draft_dirty() == true (triggers dirty-switch prompt)
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	sp_focus_field(&sp_sub.draft.desc_field, clay.ID("sp_sub_desc_text"), clay.ID("sp_sub_desc_box"))
+	tf_set(&sp_sub.draft.desc_field, "Unsaved draft edit")
+	testing.expect(t, sp_sub_draft_dirty(), "typing into focused desc_field after save makes sp_sub_draft_dirty() true")
+
+	// Re-clicking the already-selected profile must be a no-op and preserve the dirty draft
+	settings_ex_click({kind = .Sub_Select_Profile, idx = idx})
+	testing.expect(t, !sp_sub.pending_switch_active, "re-clicking selected profile does not open discard prompt")
+	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Unsaved draft edit")
+	testing.expect(t, sp_sub_draft_dirty(), "re-clicking selected profile preserves dirty draft")
 
 	// Dirty-switch protection: clicking another profile prompts instead of silently discarding edits
-	sp_sub_select_profile_idx(idx, force = true)
-	tf_set(&sp_sub.draft.desc_field, "Unsaved draft edit")
-	sp_sub_mark_dirty()
 	other_idx := idx == 0 ? 1 : 0
-	if other_idx < len(atlas_page.subagent_profiles.profiles) {
-		settings_page_open(.Subagents)
-		core.inbox_drain()
+	if testing.expect(t, other_idx < len(atlas_page.subagent_profiles.profiles), "another profile exists for switch test") {
 		settings_ex_click({kind = .Sub_Select_Profile, idx = other_idx})
 		testing.expect(t, sp_sub.pending_switch_active, "dirty switch prompts before discarding")
 		testing.expect_value(t, sp_sub.draft.role, "diff-only")
@@ -635,24 +654,51 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 		testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role != "diff-only", "Discard completes switch")
 	}
 
-	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Delete with expected_hash
-	sp_sub_select_profile_idx(idx, force = true)
-	settings_page_open(.Subagents)
-	core.inbox_drain()
-	settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
-	atlas_subprof_refresh(force = true)
-	still_there := false
-	for prof in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do still_there = true
-	testing.expect(t, !still_there, "custom profile deleted via Subagent_Profile_Delete")
+	// Built-in Reset via .Sub_Reset_Confirm passes expected_hash = p.hash and restores built-in default
+	bi_idx := -1
+	for prof, i in atlas_page.subagent_profiles.profiles do if prof.is_builtin { bi_idx = i; break }
+	if testing.expect(t, bi_idx >= 0, "built-in profile present") {
+		bi_role := strings.clone(atlas_page.subagent_profiles.profiles[bi_idx].role, context.temp_allocator)
+		sp_sub_select_profile_idx(bi_idx, force = true)
+		tf_set(&sp_sub.draft.desc_field, "Customized builtin desc")
+		testing.expect(t, sp_sub_save_draft(), "built-in patch saved")
+		atlas_subprof_refresh(force = true)
+		bi_idx = -1
+		for prof, i in atlas_page.subagent_profiles.profiles do if prof.role == bi_role { bi_idx = i; break }
+		if testing.expect(t, bi_idx >= 0, "customized built-in reloaded") {
+			testing.expect(t, atlas_page.subagent_profiles.profiles[bi_idx].customized && atlas_page.subagent_profiles.profiles[bi_idx].hash != "", "built-in marked customized with hash")
+			settings_ex_click({kind = .Sub_Reset_Confirm, idx = bi_idx})
+			atlas_subprof_refresh(force = true)
+			bi_idx = -1
+			for prof, i in atlas_page.subagent_profiles.profiles do if prof.role == bi_role { bi_idx = i; break }
+			testing.expect(t, bi_idx >= 0 && !atlas_page.subagent_profiles.profiles[bi_idx].customized, "built-in reset with expected_hash restored default")
+		}
+	}
 
-	// Separate-core async save: keeps dirty=true and shows NO optimistic toast until reply succeeds;
-	// error reply preserves dirty=true and draft!
+	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Delete with expected_hash
+	idx = -1
+	for prof, i in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do idx = i
+	if testing.expect(t, idx >= 0, "diff-only still present before delete") {
+		sp_sub_select_profile_idx(idx, force = true)
+		settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
+		atlas_subprof_refresh(force = true)
+		still_there := false
+		for prof in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do still_there = true
+		testing.expect(t, !still_there, "custom profile deleted via Subagent_Profile_Delete")
+	}
+
+	// Separate-core async save:
+	// - keeps dirty=true and shows NO optimistic toast until reply + refresh confirms
+	// - error reply preserves dirty=true and draft
+	// - ok reply with new "hash" updates expected_hash; refresh clears sp_sub_draft_dirty()
+	// - editing during in-flight save + reply with new "hash" + refresh preserves draft and
+	//   allows a second Save using the new expected_hash!
 	heap := runtime.heap_allocator()
 	fds: [2]posix.FD
 	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	saved_client := client
 	defer {
-		atlas_ops_clear()
+		atlas_page_cleanup()
 		client = saved_client
 	}
 	client = {}
@@ -678,34 +724,65 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 
-	if len(atlas_page.subagent_profiles.profiles) > 0 {
-		sp_sub_select_profile_idx(0, force = true)
-		tf_set(&sp_sub.draft.desc_field, "Pending async save")
-		sp_sub_mark_dirty()
-		toast.text = ""
-		testing.expect(t, sp_sub_save_draft(), "async save dispatched")
-		testing.expect(t, sp_sub.draft.dirty, "dirty remains true while async save is in flight")
-		testing.expect(t, !strings.contains(toast.text, "Saved subagent"), "no optimistic Saved toast before core reply")
-
-		// Deliver an error reply: draft stays dirty
-		if len(atlas_page.ops) > 0 {
-			req_id := strings.clone(atlas_page.ops[0].async.req_id, heap)
-			client.results[req_id] = core.Result{ok = false, error = strings.clone("hash mismatch", heap)}
-			_ = settings_page_tick()
-			testing.expect(t, sp_sub.draft.dirty, "failed async save preserves dirty=true")
-			testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Pending async save")
-		}
-
-		// Dispatch again and deliver ok reply: dirty clears & Saved toast appears
-		testing.expect(t, sp_sub_save_draft(), "second async save dispatched")
-		if len(atlas_page.ops) > 0 {
-			req_id := strings.clone(atlas_page.ops[0].async.req_id, heap)
-			client.results[req_id] = core.Result{ok = true}
-			_ = settings_page_tick()
-			testing.expect(t, !sp_sub.draft.dirty, "successful async save clears dirty")
-			testing.expect(t, strings.contains(toast.text, "Saved subagent"), "Saved toast shown after core reply")
-		}
+	seed_async_profiles :: proc(desc, hash: string) {
+		payload := fmt.tprintf(`{{"agents_dir":"/tmp","profiles":[{{"role":"async-agent","slug":"async-agent","is_builtin":false,"scope_kind":"global","project_path":"","title":"Async","description":%q,"read_only":false,"mode":"writer","model":"","thinking":"","fallback_models":[],"cross_provider":false,"tools":[],"exclude_tools":[],"skills":[],"mcp_servers":[],"harnesses":[],"projects":[],"async":false,"timeout_ms":0,"path":"/tmp/async-agent.md","exists":true,"customized":true,"text":"","default_text":"","hash":%q,"bytes":10,"lines":1,"estimated_tokens":2,"shadowed_by":[]}},{{"role":"peer-agent","slug":"peer-agent","is_builtin":false,"scope_kind":"global","project_path":"","title":"Peer","description":"Peer","read_only":false,"mode":"writer","model":"","thinking":"","fallback_models":[],"cross_provider":false,"tools":[],"exclude_tools":[],"skills":[],"mcp_servers":[],"harnesses":[],"projects":[],"async":false,"timeout_ms":0,"path":"/tmp/peer-agent.md","exists":true,"customized":true,"text":"","default_text":"","hash":"hp","bytes":10,"lines":1,"estimated_tokens":2,"shadowed_by":[]}}],"custom_files":[],"templates":[]}}`, desc, hash)
+		atlas_subprof_apply(core.Result{ok = true, data = payload})
 	}
+
+	seed_async_profiles("Orig desc", "h0")
+	sp_sub_select_profile_idx(0, force = true)
+	tf_set(&sp_sub.draft.desc_field, "Pending async save")
+	toast.text = ""
+	testing.expect(t, sp_sub_save_draft(), "async save dispatched")
+	testing.expect(t, sp_sub_draft_dirty(), "dirty remains true while async save is in flight")
+	testing.expect(t, !strings.contains(toast.text, "Saved subagent"), "no optimistic Saved toast before core reply")
+
+	// Deliver an error reply: draft stays dirty (unconditional len(ops) > 0 assertion)
+	if !testing.expect(t, len(atlas_page.ops) > 0, "async save op queued") do return
+	req_id_err := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req_id_err] = core.Result{ok = false, error = strings.clone("hash mismatch", heap)}
+	_ = settings_page_tick()
+	testing.expect(t, sp_sub_draft_dirty(), "failed async save preserves dirty=true")
+	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Pending async save")
+
+	// Dispatch again and deliver ok reply with new "hash", then apply refreshed profile: !sp_sub_draft_dirty()
+	testing.expect(t, sp_sub_save_draft(), "second async save dispatched")
+	if !testing.expect(t, len(atlas_page.ops) > 0, "second async save op queued") do return
+	req_id_ok := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req_id_ok] = core.Result{ok = true, data = strings.clone(`{"hash":"h1"}`, heap)}
+	_ = settings_page_tick()
+	testing.expect_value(t, sp_sub.draft.expected_hash, "h1")
+	testing.expect(t, strings.contains(toast.text, "Saved subagent"), "Saved toast shown after core reply")
+	seed_async_profiles("Pending async save", "h1")
+	_, _ = sp_sub_ensure_selection()
+	testing.expect(t, !sp_sub_draft_dirty(), "successful async save + refreshed profile clears dirty")
+
+	// Edit during in-flight save + reply with new "hash" + refresh preserves draft and allows second Save with new expected_hash
+	tf_set(&sp_sub.draft.desc_field, "Save wave 1")
+	testing.expect(t, sp_sub_save_draft(), "wave 1 save dispatched")
+	if !testing.expect(t, len(atlas_page.ops) > 0, "wave 1 op queued") do return
+	// User keeps editing while wave 1 is still in flight
+	tf_set(&sp_sub.draft.desc_field, "Save wave 2 in flight")
+	req_id_w1 := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req_id_w1] = core.Result{ok = true, data = strings.clone(`{"hash":"h2"}`, heap)}
+	_ = settings_page_tick()
+	testing.expect_value(t, sp_sub.draft.expected_hash, "h2")
+	// Wave 1's refreshed profile lands with hash "h2" and desc "Save wave 1"
+	seed_async_profiles("Save wave 1", "h2")
+	_, _ = sp_sub_ensure_selection()
+	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Save wave 2 in flight")
+	testing.expect(t, sp_sub_draft_dirty(), "in-flight follow-up edit remains dirty after wave 1 refresh")
+	// Second save uses the updated expected_hash "h2"
+	cmd2, ch2, err2 := sp_sub_build_patch(&atlas_page.subagent_profiles.profiles[0])
+	testing.expect(t, ch2 && err2 == "" && cmd2.expected_hash == "h2", "second save patch carries new expected_hash h2")
+	testing.expect(t, sp_sub_save_draft(), "wave 2 save dispatched with h2")
+	if !testing.expect(t, len(atlas_page.ops) > 0, "wave 2 op queued") do return
+	req_id_w2 := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req_id_w2] = core.Result{ok = true, data = strings.clone(`{"hash":"h3"}`, heap)}
+	_ = settings_page_tick()
+	seed_async_profiles("Save wave 2 in flight", "h3")
+	_, _ = sp_sub_ensure_selection()
+	testing.expect(t, !sp_sub_draft_dirty(), "wave 2 save + refresh clears dirty")
 }
 
 // 8. Regression: Policy edit preserves existing shadow deadline (shadow_days=0), duplicate ID on
@@ -806,7 +883,49 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 	f, _, _ := settings_page_field()
 	testing.expect(t, f == &spage.search && spage.active_field == nil, "stale active_field auto-cleared by settings_page_field")
 
+	// sp_active_field_stale() preserves spage.edit.name_field when Add Machine renders inside search results
+	if testing.expect(t, audit_ui(), "fonts for search Add Machine layout") {
+		state.settings.remote_machines = true
+		settings_page_open(.Machines)
+		core.inbox_drain()
+		tf_set(&spage.search, "machine")
+		sp_edit_begin(.Add_Machine, "", "dev@box")
+		sp_focus_field(&spage.edit.name_field, clay.ID("sp_mach_name_text"), clay.ID("sp_mach_name_box"))
+		_ = ui_layout(1280, AUDIT_H)
+		_ = ui_layout(1280, AUDIT_H)
+		testing.expect(t, !sp_active_field_stale(), "Add Machine name_field stays active inside search results")
+		af, _, _ := settings_page_field()
+		testing.expect(t, af == &spage.edit.name_field, "settings_page_field keeps Add Machine name_field while search is non-empty")
+		sp_edit_end()
+		tf_set(&spage.search, "")
+	}
+
+	// sp_inst_* Propose project switch guard: switching project drops in-flight op & clears stale preview
+	{
+		sp_inst_propose_clear()
+		sp_inst_propose.op.active = true
+		sp_inst_propose.has_preview = true
+		sp_sections_set_str(&sp_inst_propose.project_root, "/tmp/proj-a")
+		sp_sections_set_str(&sp_inst_propose.preview_digest, "digest-a")
+		// Cancel button is ignored while op is in flight
+		_ = sp_inst_click({kind = .Inst_Propose_Cancel})
+		testing.expect(t, sp_inst_propose.has_preview, "Dismiss ignored while Propose op is in flight")
+		// Picking a project via the picker invokes on_pick: abandons op, clears preview, updates selected_project
+		p2 := core.Project{id = 2, group = .Projects, cwd = strings.clone("/tmp/proj-b"), label = strings.clone("proj-b")}
+		append(&state.projects, p2)
+		settings_page_open(.Instructions)
+		core.inbox_drain()
+		settings_ex_click({kind = .Inst_Propose_Project_Pick})
+		testing.expect(t, picker_open(), "Propose project picker opened")
+		ent := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+		_ = picker_event(&ent)
+		testing.expect(t, !sp_inst_propose.op.active && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
+		testing.expect(t, sp_inst_propose.selected_project != "", "selected_project updated by picker")
+	}
+
 	// 2. Multiline + New Skill body: Enter inserts '\n' without submitting; Up/Down moves lines
+	settings_page_open(.Skills)
+	core.inbox_drain()
 	sp_skill_new_open()
 	tf_set(&sp_skill.new_name_field, "ml-skill")
 	tf_set(&sp_skill.new_desc_field, "Multiline test")
@@ -839,12 +958,30 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 	r_inf := core.run_command(core.Set_Job_Limits{max_cost = math.inf_f64(1)}, {kind = .UI})
 	testing.expect(t, !r_nan.ok && !r_inf.ok, "core Set_Job_Limits money() rejects NaN and Inf")
 
-	// 4. Mod_Check drift reporting: an out_of_band mod prevents reporting "Mods clean"
+	// 4. Mod_Check drift reporting & deduplication:
+	//    - an out_of_band mod prevents reporting "Mods clean"
+	//    - a mod reported in BOTH ledger wire.out_of_band (kind="mod", id="mod:<id>") AND atlas_page.mods
+	//      is counted once (not double-counted), and checked != clean with empty out_of_band stays 0.
+	sp_pol_async_clear(abandon = false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 	sp_pol.mod_check_ledger_oob = 0
 	sp_pol.mod_check_checked = 1
 	sp_mod_check_finalize()
 	testing.expect(t, sp_pol.mod_check_oob == 1 && !strings.contains(sp_pol.mod_check_summary, "clean"), "drifted mod reported as issue, never clean")
+
+	// Deduplication when ledger out_of_band already lists mod:drifted-mod
+	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":false,"checked":2,"clean":1,"out_of_band":[{"id":"mod:drifted-mod","kind":"mod","expected_hash":"a","actual_hash":"b","missing":false}]}`})
+	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
+	sp_mod_check_finalize()
+	testing.expect_value(t, sp_pol.mod_check_oob, 1)
+	testing.expect(t, strings.contains(sp_pol.mod_check_summary, "1 approved mod(s) drifted"), "deduped mod drift summary")
+
+	// Empty out_of_band with checked > clean reports 0 issues (uses len(out_of_band), not checked - clean)
+	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":true,"checked":3,"clean":2,"out_of_band":[]}`})
+	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[]}`})
+	sp_mod_check_finalize()
+	testing.expect_value(t, sp_pol.mod_check_oob, 0)
+	testing.expect(t, strings.contains(sp_pol.mod_check_summary, "Mods clean"), "empty out_of_band reports clean")
 
 	// 5. Web Settings empty notes for Mac-only authoring sections
 	v, jerr := json.parse_string(core.web_settings_json(), allocator = context.temp_allocator)

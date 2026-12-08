@@ -23,7 +23,7 @@ export interface Overlay {
   sheet: { title: string; body?: string; items: MenuItem[] } | null;
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
-  job: { job: string; for_project: string; data?: any } | null; // the job sheet (JobSheet.tsx): a job to edit, or "" new; data: its job_draft open, read before it shows
+  job: { job: string; for_project: string; data?: any; tab?: "form" | "history" } | null; // the job sheet (JobSheet.tsx): a job to edit, or "" new; data: its job_draft open, read before it shows; tab: the one it opens on
   peek: { session: number; tab: number; x: number; y: number } | null; // a look at another session (Peek.tsx)
   atlas: boolean; // a phone's own Atlas drawer (phone.ts drawerShown; the desktop follows the core's home_open)
   select: string | null; // a phone's Select text sheet: the terminal's text (Phone.tsx SelectSheet)
@@ -41,7 +41,7 @@ export interface App {
   overlay: Overlay;
   setOverlay(o: Partial<Overlay>): void;
   // the session and tab the phone shows (the desktop follows the core's current session)
-  route: { screen: "home" | "session" | "deck" | "jobs" | "settings"; session: number; project: number };
+  route: { screen: "home" | "session" | "deck" | "jobs" | "settings" | "usage"; session: number; project: number };
   go(r: Partial<App["route"]>): void;
   // the terminal pane that has the keyboard (desktop), for window.request term_fit and keys
   fit(): { cols: number; rows: number; cellW: number; cellH: number } | null;

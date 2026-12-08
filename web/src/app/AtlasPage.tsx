@@ -331,7 +331,7 @@ export function AtlasSidebarButton({ compact }: { compact?: boolean }) {
   const { store } = app;
   const name = agentName(app);
   const cs = store.session(shownSession(app));
-  const active = app.phone ? !!app.overlay.atlas : app.route.screen !== "settings" && (cs ? !!cs.home : !!store.homeOpen);
+  const active = app.phone ? !!app.overlay.atlas : app.route.screen !== "settings" && app.route.screen !== "usage" && (cs ? !!cs.home : !!store.homeOpen);
   const unread = Number(store.agent?.unread ?? 0);
   const home = store.session(store.homeSession);
   const tab = home ? (store.tabs(home.id).find((t) => tabKind(t) === "pi_tab") ?? store.tabs(home.id)[0]) : undefined;

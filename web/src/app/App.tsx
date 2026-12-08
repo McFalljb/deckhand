@@ -18,6 +18,7 @@ import { PanelsSheet, PhoneHome, PhoneSession, SelectSheet } from "./Phone.tsx";
 import { fitFor, focusedFit } from "./Term.tsx";
 import { pairScreen } from "../ui/pair.ts";
 import { SettingsPage } from "./Settings.tsx";
+import { UsagePage } from "./UsagePage.tsx";
 import { JobSheet } from "./JobSheet.tsx";
 import { Peek } from "./Peek.tsx";
 import { forgetTypingMode, initialPhoneScreen } from "./phone.ts";
@@ -241,7 +242,7 @@ function Root() {
     go: (r) => {
       initialRouteDone.current = true;
       const next = { ...route, ...r };
-      const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" ? next.screen : "";
+      const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" || next.screen === "usage" ? next.screen : "";
       if (location.hash.slice(1) !== hash) location.hash = hash;
       setRoute(next);
     },
@@ -302,7 +303,7 @@ function Root() {
 function parseHash(): App["route"] {
   const [kind, a] = location.hash.slice(1).split("/");
   if (kind === "s" && Number(a)) return { screen: "session", session: Number(a), project: 0 };
-  if (kind === "deck" || kind === "jobs" || kind === "settings") return { screen: kind, session: 0, project: 0 };
+  if (kind === "deck" || kind === "jobs" || kind === "settings" || kind === "usage") return { screen: kind, session: 0, project: 0 };
   return { screen: "home", session: 0, project: 0 };
 }
 
@@ -366,7 +367,9 @@ export function Main({ compact }: { compact: boolean }) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const cs = store.ready ? store.session(shownSession(app)) : undefined;
-  const settings = app.route.screen === "settings";
+  const usage = app.route.screen === "usage";
+  // a page in the centre (Settings, Usage): no session's panes or panels under it
+  const settings = app.route.screen === "settings" || usage;
   useEffect(() => {
     if (app.overlay.compactPanels && (!compact || app.phone || !cs || settings)) {
       app.setOverlay({ compactPanels: false });
@@ -377,7 +380,9 @@ export function Main({ compact }: { compact: boolean }) {
   if (app.phone) {
     return (
       <div class={"main-shell" + (stale ? " stale" : "")}>
-        {app.route.screen === "settings" ? (
+        {usage ? (
+          <UsagePage onClose={() => app.go({ screen: "home" })} />
+        ) : app.route.screen === "settings" ? (
           <SettingsPage onClose={() => app.go({ screen: "home" })} />
         ) : app.route.screen === "session" && app.route.session ? (
           <PhoneSession id={app.route.session} />
@@ -424,7 +429,17 @@ export function Main({ compact }: { compact: boolean }) {
           <TopBar />
           <ModHintBars />
           <div class="centre-body">
-            <div class="panes">{settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
+            <div class="panes">
+              {usage ? (
+                <UsagePage onClose={() => app.go({ screen: "home" })} />
+              ) : settings ? (
+                <SettingsPage onClose={() => app.go({ screen: "home" })} />
+              ) : cs ? (
+                <SessionPanes s={cs} key={cs.id} />
+              ) : (
+                <Deck />
+              )}
+            </div>
             {showRight && compact ? <div class="right-scrim" onMouseDown={() => app.setOverlay({ compactPanels: false })} /> : null}
             {showRight ? <RightPanels /> : null}
           </div>

@@ -4,8 +4,12 @@
 // every message are the window's. Create and Save are job_save, as the window's sheet sends them.
 //
 //   main:  Name; Project (dropdown); Schedule; Model (dropdown + custom) & Thinking chips;
-//          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: hours, limits).
+//          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: enabled, folder,
+//          touches, worktree, check, hours, limits).
 //   right: optional live Markdown preview toggled by "Preview note" (hidden by default).
+//
+// A job being edited also has Run history (job_runs): each run's status, when, how long, its
+// cost and turns, what it said and what it needs you for, newest first.
 //
 // "Edit as note" turns the sheet into the note's text, editable; "Back to form" reads it into the
 // form again (it stays a note while the text does not read). Esc or Cancel closes it and changes
@@ -14,6 +18,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
+import { jobRuns, runDuration, runWhen, statusIcon, type JobRun } from "./jobs.ts";
+import { costText, tokensText } from "./usage.ts";
 
 interface Form {
   name: string;
@@ -31,6 +37,12 @@ interface Form {
   max_cost: string;
   timeout: string;
   max_turns: string;
+  // the Advanced settings the window's form leaves as the note has them (a core that sends none:
+  // they stay the note's, and the section does not show them)
+  enabled?: string; // true | false
+  touches?: string; // paths, comma-separated
+  worktree?: string; // "" (no line) | false | true
+  check?: string; // the ## Check section's command
 }
 interface Owner {
   label: string;
@@ -75,7 +87,20 @@ const THINKING_CHIPS: [string, string][] = [
 ];
 const CUSTOM_MODEL = "__custom__";
 
+const ENABLED: [string, string][] = [
+  ["true", "On"],
+  ["false", "Off"],
+];
+const WORKTREE: [string, string][] = [
+  ["", "Not set"],
+  ["false", "Off"],
+  ["true", "On"],
+];
+
 const HINTS: Record<string, string> = {
+  folder: "~/code/app (where it runs; default: its project's folder)",
+  touches: "src/, docs/ (paths it changes, comma-separated)",
+  check: "a command, such as: git status --porcelain | grep .",
   name: "Morning PR triage",
   every_n: "2",
   at: "07:00",
@@ -117,13 +142,13 @@ export function joinJobModel(base: string, thinking: string): string {
 
 // New job / Edit…: the core reads it first, and the sheet opens only with it; a refusal (no main
 // folder, no such job) is the window's own message, with no sheet shown and gone.
-export async function openJobSheet(app: App, job: string, for_project = "") {
+export async function openJobSheet(app: App, job: string, for_project = "", tab: "form" | "history" = "form") {
   const r = await app.link.run({ type: "job_draft", op: "open", job, for_project });
   if (!r.ok) {
     app.toast(r.error || "Could not open the job", true);
     return;
   }
-  app.setOverlay({ job: { job, for_project, data: r.data } });
+  app.setOverlay({ job: { job, for_project, data: r.data, tab } });
 }
 
 export function JobSheet() {
@@ -139,7 +164,8 @@ export function JobSheet() {
   const [noteText, setNoteText] = useState("");
   const [showNote, setShowNote] = useState(false);
   const [advanced, setAdvanced] = useState(false);
-  const [preview, setPreview] = useState({ text: "", err: "", next: "", next_ok: true });
+  const [tab, setTab] = useState<"form" | "history">(want.job && want.tab === "history" ? "history" : "form");
+  const [preview, setPreview] = useState<{ text: string; err: string; next: string; next_ok: boolean; warnings?: string[] }>({ text: "", err: "", next: "", next_ok: true });
   const [noteErr, setNoteErr] = useState("");
   const [err, setErr] = useState("");
   const [discard, setDiscard] = useState(false);
@@ -171,7 +197,7 @@ export function JobSheet() {
     setDefaultModel(typeof d.default_model === "string" ? d.default_model : "");
     setCustomModel(false);
     setShowNote(false);
-    setAdvanced(!!(d.form.hours || d.form.max_cost || d.form.timeout || d.form.max_turns));
+    setAdvanced(!!(d.form.hours || d.form.max_cost || d.form.timeout || d.form.max_turns || d.form.touches || d.form.worktree || d.form.check || d.form.enabled === "false"));
     setNoteMode(!!d.note);
     setNoteText(d.note ? d.text : "");
     setErr(d.err || "");
@@ -281,7 +307,7 @@ export function JobSheet() {
         cancel();
       } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        save();
+        if (tab !== "history") save(); // Run history has nothing to save
       }
     };
     window.addEventListener("keydown", key, true);
@@ -291,6 +317,7 @@ export function JobSheet() {
   const set = (k: keyof Form, v: string) => {
     setForm((f) => (f ? { ...f, [k]: v } : f));
     setDiscard(false);
+    setErr(""); // the last Save's refusal: the form changed, what it would refuse now is the preview's
   };
   const edit = !!opened?.path;
   const msg = discard
@@ -302,6 +329,10 @@ export function JobSheet() {
         : err || (noteMode ? noteErr : preview.err);
   const foot = msg || (edit ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder");
   const narrow = app.phone;
+  const history = edit && tab === "history";
+  // the Advanced settings a newer core carries (an older one: hours and limits only)
+  const extra = form?.enabled !== undefined;
+  const warnings = noteMode ? [] : (preview.warnings ?? []);
 
   const { base: modelBase, thinking: curThinking } = splitJobModel(form?.model ?? "");
   const modelKnown = modelBase === "" || models.some((m) => m.id === modelBase);
@@ -341,14 +372,26 @@ export function JobSheet() {
           <span class="job-title">{edit ? "Edit job" : "New job"}</span>
           {edit ? <span class="muted small job-path">{opened!.shown}</span> : null}
           <span class="spacer" />
-          {!noteMode ? (
+          {edit ? (
+            <div class="segmented small job-tabs" role="tablist" aria-label="Job">
+              <button type="button" role="tab" aria-selected={history ? "false" : "true"} class={history ? "" : "on"} onClick={() => setTab("form")}>
+                Job
+              </button>
+              <button type="button" role="tab" aria-selected={history ? "true" : "false"} class={history ? "on" : ""} onClick={() => setTab("history")}>
+                Run history
+              </button>
+            </div>
+          ) : null}
+          {!noteMode && !history ? (
             <button type="button" class={"chip" + (showNote ? " on" : "")} aria-pressed={showNote} onClick={() => setShowNote(!showNote)}>
               Preview note
             </button>
           ) : null}
         </div>
-        <div class={"job-body" + (showNote && !narrow ? " with-preview" : "")}>
-          {!form ? (
+        <div class={"job-body" + (showNote && !narrow && !history ? " with-preview" : "")}>
+          {history ? (
+            <JobHistory job={want.job} />
+          ) : !form ? (
             <p class="empty">Reading the job…</p>
           ) : noteMode ? (
             <textarea class="field job-note-edit" spellcheck={false} value={noteText} onInput={(e) => { setNoteText((e.target as HTMLTextAreaElement).value); setDiscard(false); }} aria-label="Note" />
@@ -431,8 +474,47 @@ export function JobSheet() {
                   </Field>
                   <button type="button" class="job-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                     <Icon name={advanced ? "chevron-down" : "chevron-right"} size={12} />
-                    Advanced: hours, limits
+                    {extra ? "Advanced: enabled, folder, touches, worktree, check, hours, limits" : "Advanced: hours, limits"}
                   </button>
+                  {advanced && extra ? (
+                    <>
+                      <Field label="Enabled">
+                        <Chips list={ENABLED} on={form.enabled ?? "true"} pick={(v) => set("enabled", v)} />
+                        <div class="job-hint">Off: it does not run on its schedule. Run now still runs it for you.</div>
+                      </Field>
+                      <Field label="Folder">
+                        <input class="field mono" type="text" value={form.folder} placeholder={HINTS.folder} spellcheck={false} aria-label="Folder" onInput={(e) => set("folder", (e.target as HTMLInputElement).value)} />
+                        <div class="job-hint">Where the job runs: ~/… or an absolute path. Choosing a project above sets it to that project's folder.</div>
+                      </Field>
+                      <Field label="Touches">
+                        <input class="field mono" type="text" value={form.touches ?? ""} placeholder={HINTS.touches} spellcheck={false} aria-label="Touches" onInput={(e) => set("touches", (e.target as HTMLInputElement).value)} />
+                        <div class="job-hint">The paths the job changes, comma-separated. Kept in the note; empty: no touches line.</div>
+                      </Field>
+                      <Field label="Worktree">
+                        <div class="job-chips" role="radiogroup" aria-label="Worktree">
+                          {WORKTREE.map(([v, label]) => {
+                            const on = v === (form.worktree ?? "");
+                            // On is not offered: the core refuses a note that says worktree: true (it stays pickable only to move off it)
+                            const unsupported = v === "true" && !on;
+                            return (
+                              <button type="button" role="radio" aria-checked={on ? "true" : "false"} class={"chip" + (on ? " on" : "")} disabled={unsupported} title={v === "true" ? "Not supported yet: a job whose note says worktree: true does not run" : undefined} onClick={() => set("worktree", v)}>
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div class={"job-hint" + (form.worktree === "true" ? " error-ink" : "")}>
+                          {form.worktree === "true"
+                            ? "This note says worktree: true, which Deckhand does not support yet: the job cannot be saved or run until it is Off or Not set."
+                            : "Running in a worktree of its own is not supported yet, so On cannot be chosen. Off and Not set run in the folder itself."}
+                        </div>
+                      </Field>
+                      <Field label="Check">
+                        <textarea class="field mono job-check" rows={2} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Check" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
+                        <div class="job-hint">Saved in the note's ## Check section as a draft: Deckhand does not run checks yet, so the prompt runs every time.</div>
+                      </Field>
+                    </>
+                  ) : null}
                   {advanced
                     ? ADVANCED.map(([k, label]) => (
                         <Field label={label}>
@@ -440,6 +522,13 @@ export function JobSheet() {
                         </Field>
                       ))
                     : null}
+                  {warnings.length ? (
+                    <div class="job-warnings" role="status">
+                      {warnings.map((w) => (
+                        <div class="job-hint waiting-ink">⚠ {w}</div>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               {showNote ? <pre class="job-preview" aria-label="The note">{preview.text}</pre> : null}
@@ -447,10 +536,12 @@ export function JobSheet() {
           )}
         </div>
         <div class="job-foot">
-          <button type="button" class="btn" onClick={mode} disabled={!form}>
-            {noteMode ? "Back to form" : "Edit as note"}
-          </button>
-          <div class={"job-msg small" + (msg ? " error-ink" : " muted")}>{foot}</div>
+          {history ? null : (
+            <button type="button" class="btn" onClick={mode} disabled={!form}>
+              {noteMode ? "Back to form" : "Edit as note"}
+            </button>
+          )}
+          <div class={"job-msg small" + (msg ? " error-ink" : " muted")}>{history && !msg ? "The runs Deckhand kept for this job, newest first" : foot}</div>
           <div class="job-btns">
             {stale ? (
               <button type="button" class="btn" onClick={reload}>
@@ -458,14 +549,81 @@ export function JobSheet() {
               </button>
             ) : null}
             <button type="button" class="btn" onClick={cancel}>
-              {discard ? "Discard" : "Cancel"}
+              {discard ? "Discard" : history && !changed ? "Close" : "Cancel"}
             </button>
-            <button type="button" class="btn primary" onClick={save} disabled={!form || busy}>
-              {edit ? "Save" : "Create"}
-            </button>
+            {history ? null : (
+              <button type="button" class="btn primary" onClick={save} disabled={!form || busy}>
+                {edit ? "Save" : "Create"}
+              </button>
+            )}
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// A job's runs (job_runs): read when the tab shows, and again on Refresh. A refusal is said here,
+// with Try again; nothing is changed by looking (a run is marked read from its report, or Mark read).
+const RUNS_SHOWN = 30;
+function JobHistory({ job }: { job: string }) {
+  const app = useApp();
+  const [runs, setRuns] = useState<JobRun[] | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+  const load = async () => {
+    const n = ++seq.current;
+    setBusy(true);
+    setErr("");
+    const r = await app.link.run({ type: "job_runs", job, limit: RUNS_SHOWN });
+    if (n !== seq.current) return;
+    setBusy(false);
+    if (!r.ok) return setErr(r.error === "not connected" ? "Not connected: try again once the page is back" : r.error || "Could not read the runs");
+    setRuns(jobRuns(r.data));
+  };
+  useEffect(() => {
+    load();
+    return () => {
+      seq.current++;
+    };
+  }, [job]);
+  return (
+    <div class="job-history" role="tabpanel" aria-label="Run history">
+      <div class="job-history-head">
+        <span class="muted small">{runs ? (runs.length ? `${runs.length}${runs.length >= RUNS_SHOWN ? "+" : ""} ${runs.length === 1 ? "run" : "runs"}` : "No runs yet") : busy ? "Reading the runs…" : ""}</span>
+        <span class="spacer" />
+        <button type="button" class="btn small" disabled={busy} onClick={load}>
+          {busy ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
+      {err ? (
+        <div class="job-history-err" role="alert">
+          <span>{err}</span>
+          <button type="button" class="btn small" onClick={load}>
+            Try again
+          </button>
+        </div>
+      ) : null}
+      {runs && !runs.length && !err ? <p class="empty">This job has not run yet. Run now (in the Jobs tab) starts it; its schedule does when it is due.</p> : null}
+      {runs?.map((r) => (
+        <div class={"job-run-row" + (r.read ? "" : " unread")} key={r.run}>
+          <div class="job-run-top">
+            <span class="job-run-status">
+              {statusIcon(r.status)} {r.status.replaceAll("_", " ")}
+            </span>
+            <span class="job-run-when">{runWhen(r.started || r.scheduled_at)}</span>
+            <span class="spacer" />
+            <span class="job-run-meta">{[runDuration(r), costText(r.cost), r.turns > 0 ? `${r.turns} turn${r.turns === 1 ? "" : "s"}` : "", r.tokens > 0 ? `${tokensText(r.tokens)} tok` : "", r.exit ? `exit ${r.exit}` : ""].filter(Boolean).join(" · ")}</span>
+            {r.read ? null : <span class="jobs-unread-dot" title="Unread" aria-label="Unread" />}
+          </div>
+          {r.headline ? <div class="job-run-headline">{r.headline}</div> : null}
+          {r.needs_you.map((n) => (
+            <div class="job-run-needs waiting-ink">• {n}</div>
+          ))}
+          {r.blocked > 0 ? <div class="job-run-needs muted">{r.blocked} blocked {r.blocked === 1 ? "command" : "commands"}</div> : null}
+        </div>
+      ))}
     </div>
   );
 }

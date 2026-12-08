@@ -16,6 +16,7 @@ import { newTabItems } from "./Panes.tsx";
 import { setTermFont, termFontSize } from "./Term.tsx";
 import { openJobSheet } from "./JobSheet.tsx";
 import { toggleAtlas, toggleRightPanels } from "./Bars.tsx";
+import { openUsage } from "./UsagePage.tsx";
 import { paletteShows, atlasShown } from "./phone.ts";
 import { buildModPaletteEntry, RESTART_WITHOUT_MODS_CMD } from "./mods.ts";
 
@@ -94,6 +95,8 @@ export const ACTIONS: Action[] = [
   { id: "toggle_left", label: "Toggle left column", keys: { k: "b" }, when: (app) => !app.phone, run: (app) => app.run({ type: "set_layout", left_open: !app.store.layout.left_open }) },
   { id: "toggle_right", label: "Toggle right panels", keys: { k: "b", alt: true }, when: (app) => !app.phone, run: (app) => toggleRightPanels(app) },
   { id: "settings", label: "Settings…", keys: { k: "," }, run: (app) => app.go({ screen: app.route.screen === "settings" ? "home" : "settings" }) },
+  { id: "usage", label: "Usage", detail: (app) => current(app.route.screen === "usage"), run: (app) => openUsage(app) },
+  { id: "usage_refresh", label: "Refresh usage", when: (app) => app.store.usage.length > 0, run: (app) => app.run({ type: "refresh_usage" }) },
   { id: "job_new", label: "New job", run: (app) => { app.setOverlay({ palette: false }); openJobSheet(app, ""); } },
   { id: "show_jobs", label: "Show jobs", run: (app) => (app.phone ? app.go({ screen: "jobs" }) : app.run({ type: "set_left_tab", tab: "jobs" })) },
   { id: "jobs_pause_all", label: "Pause all jobs", run: (app) => app.run({ type: "jobs_pause" }) },

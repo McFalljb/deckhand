@@ -11,6 +11,8 @@ import { narrowTree, ownFilter } from "./treefilter.ts";
 import { newSessionChoices, newSessionPlan, newTabChoices } from "./harness.ts";
 import { HarnessIcon, Icon, StatusMark, dotMark } from "./icons.tsx";
 import { JobsPanel } from "./Jobs.tsx";
+import { openUsage } from "./UsagePage.tsx";
+import { isPlanAccount, localLine, usageAccounts, usageRow } from "./usage.ts";
 import { fold } from "./fold.ts";
 import { FilesPanel } from "./Files.tsx";
 import { modStyleCssColor, resolveModStyle } from "./mods.ts";
@@ -65,7 +67,7 @@ export function Sidebar({
               if (t === "settings") {
                 app.go({ screen: "settings" });
               } else {
-                if (app.route.screen === "settings") app.go({ screen: "home" });
+                if (app.route.screen === "settings" || app.route.screen === "usage") app.go({ screen: "home" });
                 app.run({ type: "set_left_tab", tab: t });
               }
             }}
@@ -76,8 +78,36 @@ export function Sidebar({
       </div>
       {!app.phone && atlasShown(store.homeSession, store.web) ? <AtlasSidebarButton /> : null}
       {tab === "jobs" ? <JobsPanel /> : tab === "files" ? <FilesPanel /> : <SessionsTab />}
+      <UsageSidebarButton />
       <Divider width={width} minWidth={minWidth} maxWidth={maxWidth} defaultWidth={defaultWidth} onResize={onResize} />
     </aside>
+  );
+}
+
+// The column's foot: Usage (the page), with the account nearest its plan limit beside it.
+function UsageSidebarButton() {
+  const app = useApp();
+  const on = app.route.screen === "usage";
+  const list = usageAccounts(app.store.usage);
+  const now = Date.now() / 1000;
+  let brief = "";
+  let top = -1;
+  for (const e of list) {
+    if (!isPlanAccount(e)) continue;
+    const r = usageRow(e, now);
+    const pct = r.fullest >= 0 ? r.bars[r.fullest].percent : -1;
+    if (pct > top) (top = pct), (brief = `${r.bars[r.fullest].label} ${pct}%`);
+  }
+  if (!brief) {
+    const local = list.find((e) => !isPlanAccount(e) && e.month.turns > 0);
+    if (local) brief = localLine(local);
+  }
+  return (
+    <button type="button" class={"side-usage" + (on ? " on" : "")} aria-pressed={on ? "true" : "false"} title="Usage: plan limits, providers and subagents" onClick={() => (on ? app.go({ screen: "home" }) : openUsage(app))}>
+      <Icon name="usage" size={14} />
+      <span class="side-usage-label">Usage</span>
+      {brief ? <span class="side-usage-brief">{brief}</span> : null}
+    </button>
   );
 }
 

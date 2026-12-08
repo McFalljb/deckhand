@@ -4,7 +4,7 @@
 // lowercased names, unions as {"<variant>": value}.
 //
 // Fixed sections: projects, sessions, view, settings, jobs, confirmations, notifications, reload,
-// claude, live, machines; per open session "tabs:<id>" and "panes:<id>"; per tab "panels:<id>".
+// claude, live, machines, usage; per open session "tabs:<id>" and "panes:<id>"; per tab "panels:<id>".
 
 export type Json = any;
 
@@ -496,6 +496,20 @@ export class Store {
   }
   get machineJobs(): Json[] {
     return this.sec("jobs").machine_jobs ?? [];
+  }
+  get jobsUnread(): number {
+    return Number(this.sec("jobs").jobs_unread ?? 0);
+  }
+  // The limits and safety stops of every job (settings.job_limits: 0 = off, or the default).
+  get jobLimits(): Json {
+    return this.settings.job_limits ?? {};
+  }
+  // Each coding-agent account's plan limits and local totals, as its agent reported them (app/usage.ts).
+  get usage(): Json[] {
+    return this.sec("usage").usage ?? [];
+  }
+  get usageSubagents(): Json {
+    return this.sec("usage").usage_subagents ?? {};
   }
   get notices(): Json {
     return this.sec("notifications").notices ?? {};

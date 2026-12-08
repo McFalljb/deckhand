@@ -493,7 +493,7 @@ export function initialPhoneScreen(opts: {
   ready: boolean;
   web: WebView | null;
   hash: string;
-  currentScreen: "home" | "session" | "deck" | "jobs" | "settings";
+  currentScreen: "home" | "session" | "deck" | "jobs" | "settings" | "usage";
   alreadyResolved: boolean;
 }): { resolved: boolean; nextScreen: "deck" | null } {
   if (opts.alreadyResolved) return { resolved: true, nextScreen: null };

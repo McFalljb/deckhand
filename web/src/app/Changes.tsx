@@ -1,7 +1,8 @@
 // The Changes tab (src/ui_changes.odin): a header (the branch against the default branch,
 // Refresh, Ask pi to review), the commit row, the last action's outcome; below, the file list
 // (scope and status headers, rows with the status letter, the name, +/- counts and a staged
-// dot) and the selected file's bar (↑ ↓, its path, Stage, Unstage, Discard…) over its diff.
+// dot) and the selected file's bar (↑ ↓, its path, Split or Unified, Open in editor, Stage,
+// Unstage, Discard…) over its diff: unified, or the old file beside the new one.
 // The core keeps the tab's view for a browser (src/core/web_changes.odin): the list and the
 // selection in webchg:<tab>, the diff in webdiff:<tab>. Selecting is changes_select; the actions
 // are the window's own commands (Discard asks in the confirmation bar).
@@ -11,7 +12,7 @@ import type { OpenSession, Tab } from "../state.ts";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { reviewPrompt } from "./review.ts";
-import { defaultDiffWrap, detectDiffSwipe, joinCheckoutPath, stagedLabel } from "./reading.ts";
+import { defaultDiffWrap, detectDiffSwipe, firstHunkLine, joinCheckoutPath, loadDiffMode, saveDiffMode, splitDiffRows, stagedLabel, type DiffMode } from "./reading.ts";
 
 interface ChangeFile {
   path: string;
@@ -93,6 +94,7 @@ export function ChangesView({ s, tab, phone }: { s: OpenSession; tab: Tab; phone
   const activeIndex = files.findIndex((x) => same(x, sel));
   const f = activeIndex >= 0 ? files[activeIndex] : undefined;
   const [wrap, setWrap] = useState(() => defaultDiffWrap(isPhone));
+  const [mode, setMode] = useState<DiffMode>(() => loadDiffMode());
   const [sheetOpen, setSheetOpen] = useState(false);
   const [commitOpen, setCommitOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -381,6 +383,28 @@ export function ChangesView({ s, tab, phone }: { s: OpenSession; tab: Tab; phone
             <button type="button" class="icon-btn small" title="Next file (J)" onClick={() => step(1)}><Icon name="arrow-down" size={14} /></button>
             <span class="ch-path">{f ? f.path + (f.old_path ? ` ← ${f.old_path}` : "") : ""}</span>
             <span class="spacer" />
+            <div class="segmented small ch-mode" role="radiogroup" aria-label="Diff layout">
+              {(["unified", "split"] as const).map((m) => (
+                <button type="button" role="radio" aria-checked={mode === m ? "true" : "false"} class={mode === m ? "on" : ""} title={m === "split" ? "Side by side: the old file beside the new one" : "Unified: one column, removed and added lines in order"} onClick={() => setMode(saveDiffMode(m))}>
+                  {m === "split" ? "Split" : "Unified"}
+                </button>
+              ))}
+            </div>
+            {f ? (
+              <button
+                type="button"
+                class="btn small"
+                disabled={!l?.root || f.status === "D"}
+                title={f.status === "D" ? "This file was deleted: there is nothing to open" : "Open the file in an editor tab, at its first change"}
+                onClick={() => {
+                  if (!l?.root) return;
+                  const line = diff && diff.path === f.path ? firstHunkLine(diff.text) : 0;
+                  app.run({ type: "open_file", path: joinCheckoutPath(l.root, f.path), session: s.id, ...(line ? { line } : {}) });
+                }}
+              >
+                Open in editor
+              </button>
+            ) : null}
             {f && f.scope === "uncommitted" ? (
               <>
                 <button type="button" class="btn small" disabled={!!busy || f.staged === "all"} title="Stage this file (git add)" onClick={() => app.run({ type: "changes_stage", tab_id: tab.id, path: f.path, status: f.status })}>Stage</button>
@@ -389,7 +413,7 @@ export function ChangesView({ s, tab, phone }: { s: OpenSession; tab: Tab; phone
               </>
             ) : null}
           </div>
-          <DiffView tab={tab} d={diff} sel={sel} />
+          <DiffView tab={tab} d={diff} sel={sel} split={mode === "split"} />
         </div>
       </div>
     </div>
@@ -426,6 +450,7 @@ function DiffView({
   file,
   wrap = false,
   phone = false,
+  split = false,
   onSwipeStep,
 }: {
   tab: Tab;
@@ -434,6 +459,7 @@ function DiffView({
   file?: ChangeFile;
   wrap?: boolean;
   phone?: boolean;
+  split?: boolean; // the desktop's side-by-side layout
   onSwipeStep?: (dir: -1 | 1) => void;
 }) {
   const app = useApp();
@@ -538,11 +564,34 @@ function DiffView({
           ) : null}
         </div>
       ) : null}
-      <pre class={"diff-text" + (wrap ? " wrapped" : "")}>
-        {lines.map((ln) => (
-          <div class={"dl" + (ln.startsWith("@@") ? " hunk" : ln[0] === "+" ? " add" : ln[0] === "-" ? " del" : "")}>{ln || " "}</div>
-        ))}
-      </pre>
+      {split && !phone ? (
+        <div class="diff-split" role="table" aria-label="Side by side diff">
+          {splitDiffRows(d.text).map((r) =>
+            "hunk" in r ? (
+              <div class="ds-hunk" role="row">
+                {r.hunk}
+              </div>
+            ) : (
+              <div class="ds-row" role="row">
+                <span class={"ds-num" + (r.left?.del ? " del" : "")}>{r.left ? r.left.n : ""}</span>
+                <span class={"ds-cell" + (r.left ? (r.left.del ? " del" : "") : " none")} role="cell">
+                  {r.left ? r.left.text || " " : ""}
+                </span>
+                <span class={"ds-num" + (r.right?.add ? " add" : "")}>{r.right ? r.right.n : ""}</span>
+                <span class={"ds-cell" + (r.right ? (r.right.add ? " add" : "") : " none")} role="cell">
+                  {r.right ? r.right.text || " " : ""}
+                </span>
+              </div>
+            ),
+          )}
+        </div>
+      ) : (
+        <pre class={"diff-text" + (wrap ? " wrapped" : "")}>
+          {lines.map((ln) => (
+            <div class={"dl" + (ln.startsWith("@@") ? " hunk" : ln[0] === "+" ? " add" : ln[0] === "-" ? " del" : "")}>{ln || " "}</div>
+          ))}
+        </pre>
+      )}
       {more ? (
         <button type="button" class={"btn ch-more" + (phone ? " ch-phone-action" : " small")} onClick={() => app.run({ type: "changes_select", tab_id: tab.id, more: true })}>
           Show more ({d.lines - d.shown} more lines)

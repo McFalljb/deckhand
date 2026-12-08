@@ -11,6 +11,7 @@ import type { Panel, PanelRow } from "../state.ts";
 import { atlasToggle, panelView, sessionActionItems, sessionPanels } from "./phone.ts";
 import type { ActionItem } from "../state.ts";
 import { buildModBarAction, buildModPanelAction, modBarsForSession, modPanelsForSession } from "./mods.ts";
+import { UsageFooter, openUsage } from "./UsagePage.tsx";
 
 export function agentName(app: ReturnType<typeof useApp>): string {
   return String(app.store.settings.agent_name || "Atlas");
@@ -19,7 +20,7 @@ export function agentName(app: ReturnType<typeof useApp>): string {
 // Atlas shown or hidden (phone.ts atlasToggle): the desktop toggles Atlas as current_session via
 // set_home (and leaves Settings if open); a phone opens and closes its own local overlay.
 export function toggleAtlas(app: ReturnType<typeof useApp>): void {
-  if (!app.phone && app.route.screen === "settings") {
+  if (!app.phone && (app.route.screen === "settings" || app.route.screen === "usage")) {
     app.go({ screen: "home" });
     if (app.store.homeSession) app.wish("session", app.store.homeSession);
     app.run({ type: "set_home", open: true });
@@ -92,6 +93,7 @@ export function TopBar() {
           {fleet.errors ? `${fleet.errors} error${fleet.errors > 1 ? "s" : ""}` : ""}
         </button>
       ) : null}
+      <IconButton icon="usage" label="Usage" on={app.route.screen === "usage"} run={() => (app.route.screen === "usage" ? app.go({ screen: "home" }) : openUsage(app))} />
       <IconButton icon="bell" label="Notifications" badge={unread} run={() => app.setOverlay({ bell: !app.overlay.bell })} />
       <IconButton icon="sidebar-right" label={`Right panels (${keysLabel({ k: "b", alt: true })})`} run={() => toggleRightPanels(app)} />
     </header>
@@ -239,71 +241,74 @@ export function RightPanels() {
         <span class="spacer" />
         <IconButton small icon="close" label="Hide the right panels" run={() => closeRightPanels(app)} />
       </div>
-      <ActionItemsSection items={openActions} />
-      {openActions.length === 0 && panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
-      {panels.map((p) => {
-        const folded = collapsed.includes(p.id);
-        const { head, rows } = panelView(p);
-        return (
-          <section class="panel">
-            <button type="button" class="panel-head" onClick={() => app.run({ type: "set_panel_collapsed", panel: p.id, collapsed: !folded })}>
-              <Icon name={folded ? "chevron-right" : "chevron-down"} size={12} />
-              <span>{head}</span>
-            </button>
-            {folded
-              ? null
-              : rows.map((r, ri) => <PanelRowView key={r.id || String(ri)} row={r} />)}
+      <div class="right-scroll">
+        <ActionItemsSection items={openActions} />
+        {openActions.length === 0 && panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
+        {panels.map((p) => {
+          const folded = collapsed.includes(p.id);
+          const { head, rows } = panelView(p);
+          return (
+            <section class="panel">
+              <button type="button" class="panel-head" onClick={() => app.run({ type: "set_panel_collapsed", panel: p.id, collapsed: !folded })}>
+                <Icon name={folded ? "chevron-right" : "chevron-down"} size={12} />
+                <span>{head}</span>
+              </button>
+              {folded
+                ? null
+                : rows.map((r, ri) => <PanelRowView key={r.id || String(ri)} row={r} />)}
+            </section>
+          );
+        })}
+        {modPanels.map((p) => (
+          <section key={`${p.mod_id}:${p.session_id}:${p.panel_id}`} class="panel mod-panel">
+            <div class="panel-head mod-panel-head">
+              <span>{p.title || p.panel_id}</span>
+              <span class="spacer" />
+              <span class="mod-badge">mod: {p.mod_id}</span>
+            </div>
+            {p.kind === "table" ? (
+              <div class="mod-panel-table-wrap">
+                <table class="mod-panel-table">
+                  {p.columns && p.columns.length > 0 ? (
+                    <thead>
+                      <tr>
+                        {p.columns.map((c, ci) => (
+                          <th key={ci}>{c}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                  ) : null}
+                  <tbody>
+                    {(p.rows ?? []).map((row, ri) => (
+                      <tr key={ri}>
+                        {row.map((cell, ci) => (
+                          <td key={ci}>{cell}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+            {p.kind === "markdown" ? <pre class="mod-panel-md">{p.markdown ?? ""}</pre> : null}
+            {p.kind === "buttons" ? (
+              <div class="mod-panel-btns">
+                {(p.buttons ?? []).map((btn) => (
+                  <button
+                    key={btn.action_id}
+                    type="button"
+                    class={"mod-panel-btn tone-" + (btn.tone || "normal")}
+                    onClick={() => app.run(buildModPanelAction(p, btn.action_id))}
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </section>
-        );
-      })}
-      {modPanels.map((p) => (
-        <section key={`${p.mod_id}:${p.session_id}:${p.panel_id}`} class="panel mod-panel">
-          <div class="panel-head mod-panel-head">
-            <span>{p.title || p.panel_id}</span>
-            <span class="spacer" />
-            <span class="mod-badge">mod: {p.mod_id}</span>
-          </div>
-          {p.kind === "table" ? (
-            <div class="mod-panel-table-wrap">
-              <table class="mod-panel-table">
-                {p.columns && p.columns.length > 0 ? (
-                  <thead>
-                    <tr>
-                      {p.columns.map((c, ci) => (
-                        <th key={ci}>{c}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                ) : null}
-                <tbody>
-                  {(p.rows ?? []).map((row, ri) => (
-                    <tr key={ri}>
-                      {row.map((cell, ci) => (
-                        <td key={ci}>{cell}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-          {p.kind === "markdown" ? <pre class="mod-panel-md">{p.markdown ?? ""}</pre> : null}
-          {p.kind === "buttons" ? (
-            <div class="mod-panel-btns">
-              {(p.buttons ?? []).map((btn) => (
-                <button
-                  key={btn.action_id}
-                  type="button"
-                  class={"mod-panel-btn tone-" + (btn.tone || "normal")}
-                  onClick={() => app.run(buildModPanelAction(p, btn.action_id))}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </section>
-      ))}
+        ))}
+      </div>
+      <UsageFooter actionItems={openActions.length} open={() => openUsage(app)} />
     </aside>
   );
 }

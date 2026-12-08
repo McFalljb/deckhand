@@ -8,7 +8,8 @@ import { IconButton, newSession } from "./Sidebar.tsx";
 import { newTabItems } from "./Panes.tsx";
 import { unreadCount } from "./Bell.tsx";
 import type { Panel, PanelRow } from "../state.ts";
-import { atlasToggle, panelView, sessionPanels } from "./phone.ts";
+import { atlasToggle, panelView, sessionActionItems, sessionPanels } from "./phone.ts";
+import type { ActionItem } from "../state.ts";
 import { buildModBarAction, buildModPanelAction, modBarsForSession, modPanelsForSession } from "./mods.ts";
 
 export function agentName(app: ReturnType<typeof useApp>): string {
@@ -173,12 +174,46 @@ export function PanelRowView({ row: r }: { row: PanelRow }) {
   );
 }
 
+export function ActionItemsSection({ items, phone = false }: { items: { tabId: number; item: ActionItem }[]; phone?: boolean }) {
+  if (items.length === 0) return null;
+  return (
+    <section class="panel action-items-panel">
+      <div class="panel-head">
+        <span>Action items ({items.length})</span>
+      </div>
+      <p class="muted small action-items-note">
+        {phone
+          ? "Answer in Deckhand on your Mac (tap Take Back there while this phone holds the view)."
+          : "Answer in Deckhand on your Mac (click Take Back there while this browser holds the view)."}
+      </p>
+      {items.map(({ tabId, item }) => (
+        <div class="action-item-card" key={`${tabId}:${item.id}`}>
+          <div class="action-item-title">{item.title}</div>
+          {item.context ? <div class="action-item-ctx">{item.context}</div> : null}
+          {item.options && item.options.length > 0 ? (
+            <div class="card-action-chips">
+              {item.options.map((o) => (
+                <span key={o.label} class="card-opt-chip">
+                  {o.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {item.default_plan ? <div class="muted small">Default: {item.default_plan}</div> : null}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function RightPanels() {
   const app = useApp();
   const { store } = app;
   const cs = store.session(shownSession(app));
   // what the session's tabs publish, once each (phone.ts; a phone shows the same in a sheet)
-  const panels: Panel[] = cs ? sessionPanels(store.tabs(cs.id), (id) => store.panels(id)) : [];
+  const tabs = cs ? store.tabs(cs.id) : [];
+  const panels: Panel[] = cs ? sessionPanels(tabs, (id) => store.panels(id)) : [];
+  const openActions = cs ? sessionActionItems(tabs, (id) => store.actionItems(id)) : [];
   const modPanels = modPanelsForSession(store.modPanels, cs?.id ?? 0);
   const collapsed: string[] = store.layout.collapsed ?? [];
   return (
@@ -188,7 +223,8 @@ export function RightPanels() {
         <span class="spacer" />
         <IconButton small icon="close" label="Hide the right panels" run={() => app.run({ type: "set_layout", right_open: false })} />
       </div>
-      {panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
+      <ActionItemsSection items={openActions} />
+      {openActions.length === 0 && panels.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
       {panels.map((p) => {
         const folded = collapsed.includes(p.id);
         const { head, rows } = panelView(p);
@@ -212,26 +248,28 @@ export function RightPanels() {
             <span class="mod-badge">mod: {p.mod_id}</span>
           </div>
           {p.kind === "table" ? (
-            <table class="mod-panel-table">
-              {p.columns && p.columns.length > 0 ? (
-                <thead>
-                  <tr>
-                    {p.columns.map((c, ci) => (
-                      <th key={ci}>{c}</th>
-                    ))}
-                  </tr>
-                </thead>
-              ) : null}
-              <tbody>
-                {(p.rows ?? []).map((row, ri) => (
-                  <tr key={ri}>
-                    {row.map((cell, ci) => (
-                      <td key={ci}>{cell}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div class="mod-panel-table-wrap">
+              <table class="mod-panel-table">
+                {p.columns && p.columns.length > 0 ? (
+                  <thead>
+                    <tr>
+                      {p.columns.map((c, ci) => (
+                        <th key={ci}>{c}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                ) : null}
+                <tbody>
+                  {(p.rows ?? []).map((row, ri) => (
+                    <tr key={ri}>
+                      {row.map((cell, ci) => (
+                        <td key={ci}>{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : null}
           {p.kind === "markdown" ? <pre class="mod-panel-md">{p.markdown ?? ""}</pre> : null}
           {p.kind === "buttons" ? (

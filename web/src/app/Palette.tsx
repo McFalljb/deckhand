@@ -388,7 +388,7 @@ export function ModPromptModal() {
         </div>
         {prompt.kind === "input" ? (
           <form
-            class="atlas-search-form"
+            class="atlas-search-form mod-prompt-form"
             onSubmit={(e) => {
               e.preventDefault();
               reply(true, val);

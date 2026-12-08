@@ -460,6 +460,9 @@ interface LoadedBundle {
   Deck: import("preact").FunctionComponent<{}>;
   SessionPanes: import("preact").FunctionComponent<{ s: any }>;
   Sidebar: import("preact").FunctionComponent<{ width: number; onResize: (w: number, done: boolean) => void; forceSessions?: boolean }>;
+  RightPanels: import("preact").FunctionComponent<{}>;
+  ModHintBars: import("preact").FunctionComponent<{}>;
+  desktopSidebarWidths: (rawLeft: number, rawRight: number, compact: boolean) => { leftWidth: number; rightWidth: number };
   AppCtx: any;
   composerDrafts: import("../src/app/phone.ts").ComposerDrafts;
   composerModes: import("../src/app/phone.ts").ComposerModes;
@@ -489,6 +492,8 @@ async function loadPhoneBundle(): Promise<LoadedBundle> {
           export { Deck } from "./Deck.tsx";
           export { SessionPanes } from "./Panes.tsx";
           export { Sidebar } from "./Sidebar.tsx";
+          export { RightPanels, ModHintBars } from "./Bars.tsx";
+          export { desktopSidebarWidths } from "./App.tsx";
           export { AppCtx } from "./ctx.ts";
           export { composerDrafts, composerModes } from "./phone.ts";
         `,
@@ -2098,5 +2103,119 @@ test("desktop Sidebar clears project highlight when Atlas is active and keeps At
     filesTabBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.deepEqual(commands, [{ type: "set_left_tab", tab: "files" }]);
+  });
+});
+
+test("Desktop RightPanels prioritizes open Action Items above panels and wraps mod panel tables", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands } = makeApp({
+      atlasOpen: false,
+      phone: false,
+      sessionId: 401,
+      extraSections: {
+        sessions: {
+          home: 100,
+          current_session: 401,
+          open_sessions: [
+            { id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 99, home: true, title: "Atlas" },
+            { id: 401, machine: 0, agent: "pi", pi_session_id: "s401", project_id: 1, cwd: "/a", active_tab: 4010, title: "Deploy" },
+          ],
+        },
+        "tabs:401": [{ id: 4010, machine: 0, kind: { pi_tab: {} }, title: "pi", status: "running", agent: "idle", waiting: false, question: true, unseen: false }],
+        "action_items:4010": [
+          {
+            id: "ai-desktop-1",
+            rev: 1,
+            title: "Approve migration window",
+            context: "Requires 30s read-only pause.",
+            mode: "single",
+            options: [{ label: "Tonight" }, { label: "Weekend" }],
+            default_plan: "Weekend",
+            status: "open",
+          },
+        ],
+        "panels:4010": [{ id: "todos", title: "Todos", rows: [{ id: "r1", text: "Run smoke checks" }] }],
+        mods: {
+          mod_panels: [
+            {
+              mod_id: "metrics",
+              session_id: 401,
+              panel_id: "tbl",
+              kind: "table",
+              title: "Latency",
+              columns: ["Endpoint", "p99"],
+              rows: [["/api/run", "42ms"]],
+            },
+            {
+              mod_id: "metrics",
+              session_id: 401,
+              panel_id: "md",
+              kind: "markdown",
+              title: "Summary",
+              markdown: "All green",
+            },
+            {
+              mod_id: "metrics",
+              session_id: 401,
+              panel_id: "btns",
+              kind: "buttons",
+              title: "Controls",
+              buttons: [{ action_id: "refresh", label: "Refresh", tone: "accent" }],
+            },
+          ],
+          mod_bars: [
+            {
+              mod_id: "metrics",
+              session_id: 401,
+              bar_id: "hint",
+              text: "Canary active",
+              tone: "waiting",
+              action_id: "inspect",
+            },
+          ],
+        },
+      },
+    });
+
+    bundle.render(
+      bundle.h(
+        bundle.AppCtx.Provider,
+        { value: app },
+        bundle.h("div", {}, bundle.h(bundle.ModHintBars, {}), bundle.h(bundle.RightPanels, {})),
+      ),
+      root as unknown as Element,
+    );
+    await flush();
+
+    // RightPanels renders Action Items first, before regular panels and mod panels, and omits empty state.
+    const sections = root.findAll((el) => el.localName === "section" && el.hasClass("panel"));
+    assert.ok(sections.length >= 3);
+    assert.equal(sections[0].hasClass("action-items-panel"), true, "Action items panel is prioritized first");
+    assert.match(sections[0].textContent, /Action items \(1\)/);
+    assert.match(sections[0].textContent, /Approve migration window/);
+    assert.match(sections[0].textContent, /Requires 30s read-only pause/);
+    assert.match(sections[0].textContent, /Default: Weekend/);
+    assert.match(sections[0].textContent, /Answer in Deckhand on your Mac/);
+    assert.deepEqual(
+      sections[0].findAll((el) => el.hasClass("card-opt-chip")).map((el) => el.textContent),
+      ["Tonight", "Weekend"],
+    );
+    assert.equal(root.find((el) => el.hasClass("empty")), null, "empty notice hidden when panels/actions exist");
+
+    // Mod table is wrapped in a scroll container (.mod-panel-table-wrap) and mod bar action runs.
+    const wrap = root.find((el) => el.hasClass("mod-panel-table-wrap"));
+    assert.ok(wrap && wrap.find((el) => el.hasClass("mod-panel-table")));
+    assert.ok(root.find((el) => el.hasClass("mod-panel-md")));
+    const modRunBtn = root.find((el) => el.hasClass("pill-btn"));
+    assert.ok(modRunBtn);
+    commands.length = 0;
+    modRunBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.deepEqual(commands, [{ type: "mod.action", mod_id: "metrics", action_id: "inspect" }]);
+
+    // Compact/tablet sidebar clamping keeps centre >= 521px even at 761px viewport.
+    assert.deepEqual(bundle.desktopSidebarWidths(360, 340, true), { leftWidth: 240, rightWidth: 300 });
+    assert.deepEqual(bundle.desktopSidebarWidths(220, 280, true), { leftWidth: 220, rightWidth: 280 });
+    assert.deepEqual(bundle.desktopSidebarWidths(360, 340, false), { leftWidth: 360, rightWidth: 340 });
   });
 });

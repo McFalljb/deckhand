@@ -81,25 +81,38 @@ function extractAvailableModels(ctx: any): (string | ModelRef)[] | undefined {
 	}
 }
 
+function availableModelsSignature(models: (string | ModelRef)[] | undefined): string {
+	if (!models || models.length === 0) return "";
+	return models
+		.map((m) => (typeof m === "string" ? m : m.provider ? `${m.provider}/${m.id}` : m.id))
+		.sort()
+		.join("\0");
+}
+
 export default function deckhandAgents(pi: any) {
 	let active: RegisterSummary | undefined;
 	let lastNotesDir: string | undefined;
 	let lastCwd: string | undefined;
+	let lastProjectTrusted: boolean | undefined;
 	let lastParentModel: string | undefined;
+	let lastAvailSig: string | undefined;
 	let lastSig: string | undefined;
 
 	const register = (ctx?: any) => {
 		const notesDir = notesDirFromEnv();
 		const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd.trim() : undefined;
+		const projectTrusted = ctx?.isProjectTrusted?.() === true;
 		const pModel = parentModelKey(ctx);
 		const availableModels = extractAvailableModels(ctx);
+		const availSig = availableModelsSignature(availableModels);
 		// Capture the profile signature BEFORE reading profiles so an edit that lands mid-read
 		// is never absorbed into lastSig and skipped on the next turn.
-		const sig = agentProfilesSignature(notesDir, cwd);
+		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
 		const opts: DeckhandAgentSpecsOptions | undefined =
-			cwd || pModel || availableModels
+			cwd || projectTrusted || pModel || availableModels
 				? {
 						...(cwd ? { cwd } : {}),
+						...(projectTrusted ? { projectTrusted: true } : {}),
 						...(pModel ? { parentModel: pModel } : {}),
 						...(availableModels ? { availableModels } : {}),
 					}
@@ -108,16 +121,30 @@ export default function deckhandAgents(pi: any) {
 		active = registerDeckhandAgents(pi, INTEGRATION_DIR, undefined, notesDir, opts);
 		lastNotesDir = notesDir;
 		lastCwd = cwd;
+		lastProjectTrusted = projectTrusted;
 		lastParentModel = pModel;
+		lastAvailSig = availSig;
 		lastSig = sig;
 	};
 
 	const refreshIfChanged = (ctx?: any) => {
 		const notesDir = notesDirFromEnv();
 		const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd.trim() : undefined;
+		const projectTrusted = ctx?.isProjectTrusted?.() === true;
 		const pModel = parentModelKey(ctx);
-		const sig = agentProfilesSignature(notesDir, cwd);
-		if (active && notesDir === lastNotesDir && cwd === lastCwd && pModel === lastParentModel && sig === lastSig) return;
+		const availSig = availableModelsSignature(extractAvailableModels(ctx));
+		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
+		if (
+			active &&
+			notesDir === lastNotesDir &&
+			cwd === lastCwd &&
+			projectTrusted === lastProjectTrusted &&
+			pModel === lastParentModel &&
+			availSig === lastAvailSig &&
+			sig === lastSig
+		) {
+			return;
+		}
 		register(ctx);
 	};
 
@@ -140,7 +167,9 @@ export default function deckhandAgents(pi: any) {
 		active = undefined;
 		lastNotesDir = undefined;
 		lastCwd = undefined;
+		lastProjectTrusted = undefined;
 		lastParentModel = undefined;
+		lastAvailSig = undefined;
 		lastSig = undefined;
 	});
 }

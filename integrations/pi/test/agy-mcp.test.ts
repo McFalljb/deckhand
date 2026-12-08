@@ -4110,26 +4110,26 @@ test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mc
 	assert.equal(extractActiveAgentName(workerCtx), "deckhand.worker");
 	assert.deepEqual(resolveSubagentMcpServers(artistCtx, { notesDir }), ["blender"]);
 	assert.deepEqual(resolveSubagentMcpServers(workerCtx, { notesDir }), []);
-	assert.deepEqual(resolveSubagentMcpServers({}, { envValue: "blender, github" }), ["blender", "github"]);
-	assert.deepEqual(resolveSubagentMcpServers({}, { envValue: "none" }), []);
 
 	const sampleTools: PiToolDef[] = [
 		{ name: "contact_supervisor", description: "Ask supervisor" },
 		{ name: "mcp", description: "MCP dispatcher" },
+		{ name: "mcp__deckhand_pi__subagent", description: "Deckhand bridge tool (normalized hyphen)" },
 		{ name: "mcp__blender__render", description: "Blender render" },
+		{ name: "mcp__my_server__ping", description: "Hyphenated server tool" },
 		{ name: "mcp__github__open_pr", description: "GitHub PR" },
 		{ name: "mcp:linear:list_issues", description: "Linear issues" },
 	];
 
-	// Empty allowlist removes mcp + all external mcp__* / mcp:* tools
+	// Empty allowlist removes mcp + all external mcp__* / mcp:* tools, while preserving deckhand-pi (normalized deckhand_pi)
 	assert.deepEqual(
 		filterToolsForSubagentMcp(sampleTools, []).map((t) => t.name),
-		["contact_supervisor"],
+		["contact_supervisor", "mcp__deckhand_pi__subagent"],
 	);
-	// Explicit allowlist keeps mcp + matching server tools only
+	// Explicit allowlist normalizes hyphens to underscores (my-server matches mcp__my_server__ping)
 	assert.deepEqual(
-		filterToolsForSubagentMcp(sampleTools, ["blender"]).map((t) => t.name),
-		["contact_supervisor", "mcp", "mcp__blender__render"],
+		filterToolsForSubagentMcp(sampleTools, ["blender", "my-server"]).map((t) => t.name),
+		["contact_supervisor", "mcp", "mcp__deckhand_pi__subagent", "mcp__blender__render", "mcp__my_server__ping"],
 	);
 	// Wildcard keeps everything
 	assert.deepEqual(
@@ -4169,11 +4169,11 @@ test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mc
 	assert.doesNotMatch(wildPrompt, /Allowed external MCP servers/);
 	assert.doesNotMatch(wildPrompt, /External MCP servers are disabled/);
 
-	// End-to-end Antigravity subagent child run filters bridged MCP tools on the wire!
+	// End-to-end Antigravity subagent child run scopes bridged MCP tools strictly from frontmatter (no env override)!
 	const prevChild = process.env.PI_SUBAGENT_CHILD;
-	const prevMcp = process.env.DECKHAND_SUBAGENT_MCP_SERVERS;
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
 	process.env.PI_SUBAGENT_CHILD = "1";
-	process.env.DECKHAND_SUBAGENT_MCP_SERVERS = "blender";
+	process.env.PI_KIT_NOTES_DIR = notesDir;
 	const r = rig();
 	try {
 		const sys = {
@@ -4186,14 +4186,14 @@ test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mc
 		const entries = r.read();
 		const conn = entries.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
 		assert.ok(conn);
-		assert.deepEqual(conn.tools, ["contact_supervisor", "mcp", "mcp__blender__render"]);
+		assert.deepEqual([...conn.tools].sort(), ["contact_supervisor", "mcp", "mcp__blender__render", "mcp__deckhand_pi__subagent"]);
 		const snew = entries.find((m) => m.method === "session/new");
 		assert.match(snew.params._meta?.antigravity?.systemPrompt?.append ?? "", /Allowed external MCP servers for this subagent: blender\./);
 	} finally {
 		await r.ag.closeAll();
 		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
 		else process.env.PI_SUBAGENT_CHILD = prevChild;
-		if (prevMcp === undefined) delete process.env.DECKHAND_SUBAGENT_MCP_SERVERS;
-		else process.env.DECKHAND_SUBAGENT_MCP_SERVERS = prevMcp;
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
 	}
 });

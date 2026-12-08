@@ -704,32 +704,24 @@ export function extractActiveAgentName(context: any): string | undefined {
 }
 
 /**
- * Resolves explicit `mcpServers` scoping for an Antigravity `pi-subagents` child:
- * - Honors `DECKHAND_SUBAGENT_MCP_SERVERS` when set (`""` / `"none"` -> `[]`, `"*"` -> `["*"]`,
- *   comma-separated allowlist -> `string[]`).
- * - Otherwise extracts `<active_agent name="..."/>` and reads that Deckhand agent's YAML
- *   frontmatter `mcpServers` list if explicitly configured.
- * Returns `undefined` when no explicit `mcpServers` scoping applies.
+ * Resolves explicit `mcpServers` scoping for an Antigravity `pi-subagents` child by extracting
+ * `<active_agent name="..."/>` and reading that Deckhand agent's YAML frontmatter `mcpServers`
+ * list if explicitly configured. Returns `undefined` when no explicit `mcpServers` scoping applies.
  */
 export function resolveSubagentMcpServers(
 	context: any,
-	opts?: { notesDir?: string; cwd?: string; envValue?: string },
+	opts?: { notesDir?: string; cwd?: string; projectTrusted?: boolean },
 ): readonly string[] | undefined {
-	const rawEnv = opts?.envValue !== undefined ? opts.envValue : process.env.DECKHAND_SUBAGENT_MCP_SERVERS;
-	if (rawEnv !== undefined) {
-		const trimmed = rawEnv.trim();
-		if (!trimmed || trimmed.toLowerCase() === "none") return [];
-		return trimmed
-			.split(",")
-			.map((s) => s.trim())
-			.filter(Boolean);
-	}
 	const agentName = extractActiveAgentName(context);
 	if (!agentName) return undefined;
 	const notesDir = opts?.notesDir !== undefined ? opts.notesDir : process.env.PI_KIT_NOTES_DIR?.trim() || undefined;
-	const fm = loadAgentFrontmatterByName(agentName, notesDir, opts?.cwd);
+	const fm = loadAgentFrontmatterByName(agentName, notesDir, opts?.cwd, opts?.projectTrusted);
 	if (fm && fm.mcpServers !== undefined) return fm.mcpServers;
 	return undefined;
+}
+
+function normMcpServerName(s: string): string {
+	return s.trim().toLowerCase().replace(/-/g, "_");
 }
 
 /**
@@ -737,28 +729,29 @@ export function resolveSubagentMcpServers(
  * - `undefined` or containing `"*"`: leaves tools unchanged.
  * - `[]`: removes the `mcp` dispatcher tool and any external direct `mcp__*` / `mcp:*` tools.
  * - Non-empty allowlist (e.g. `["blender"]`): keeps `mcp` and only direct MCP tools whose server
- *   is in the allowlist, leaving non-MCP pi extension tools untouched.
+ *   is in the allowlist (normalizing `-` -> `_`), leaving non-MCP pi extension tools untouched.
  */
 export function filterToolsForSubagentMcp(
 	tools: readonly PiToolDef[],
 	mcpServers: readonly string[] | undefined,
 ): PiToolDef[] {
 	if (mcpServers === undefined || mcpServers.includes("*")) return [...tools];
-	const allowed = new Set(mcpServers.map((s) => s.trim().toLowerCase()).filter(Boolean));
+	const bridgeNorm = normMcpServerName(BRIDGE_MCP_SERVER);
+	const allowed = new Set(mcpServers.map(normMcpServerName).filter(Boolean));
 	return tools.filter((t) => {
 		const name = t?.name ?? "";
 		if (!name) return false;
 		if (name === "mcp") return allowed.size > 0;
 		const dunder = /^mcp__([^_][^]*?)__/.exec(name);
 		if (dunder) {
-			const srv = dunder[1].toLowerCase();
-			if (srv === BRIDGE_MCP_SERVER) return true;
+			const srv = normMcpServerName(dunder[1]);
+			if (srv === bridgeNorm) return true;
 			return allowed.has(srv);
 		}
 		const colon = /^mcp:([^:]+)/.exec(name);
 		if (colon) {
-			const srv = colon[1].toLowerCase();
-			if (srv === BRIDGE_MCP_SERVER) return true;
+			const srv = normMcpServerName(colon[1]);
+			if (srv === bridgeNorm) return true;
 			return allowed.has(srv);
 		}
 		return true;

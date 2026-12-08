@@ -452,8 +452,8 @@ test("1-file subagent profile honors canonical YAML frontmatter (mode, tools, de
 		assert.deepEqual(r.excludeTools, ["write"]);
 		assert.ok(r.tools?.includes("web_search"), "available web tool included");
 		assert.ok(!r.tools?.includes("source_check"), "unavailable web tool filtered");
-		assert.ok(r.tools?.includes("mcp"), "non-empty mcpServers adds mcp tool");
-		assert.deepEqual(r.mcpDirectTools, ["mcp:blender"]);
+		assert.ok(!r.tools?.includes("mcp"), "explicit mcpServers allowlist must NOT add unrestricted generic mcp tool");
+		assert.deepEqual(r.mcpDirectTools, ["blender"]);
 		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/index.ts")), "writer mode loads writer guardrails");
 		assert.ok(r.subagentOnlyExtensions?.some((p) => p.endsWith("shell/index.ts")), "writer mode loads shell extension");
 		assert.ok(!r.subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")), "writer mode drops readonly guardrails");
@@ -871,6 +871,31 @@ test("resolveSubagentModel implements deterministic cross-provider routing, subs
 		}),
 		undefined,
 	);
+
+	// 6. Default reviewer (no explicit model/fallbackModels) MUST NOT silently select a direct paid API key
+	assert.equal(
+		resolveSubagentModel({
+			role: "reviewer",
+			parentModel: "claude-bridge/claude-opus-5-5",
+			availableModels: ["claude-bridge/claude-opus-5-5", "openai/gpt-4o-mini"],
+		}),
+		undefined,
+	);
+	// Explicit user-configured direct API model in fallbackModels IS honored
+	assert.equal(
+		resolveSubagentModel({
+			role: "reviewer",
+			fm: { fallbackModels: ["openai/gpt-4o-mini"] },
+			parentModel: "claude-bridge/claude-opus-5-5",
+			availableModels: ["claude-bridge/claude-opus-5-5", "openai/gpt-4o-mini"],
+		}),
+		"openai/gpt-4o-mini",
+	);
+
+	// 7. parseAgentMarkdown handles quoted scalar with inline # comment
+	const inlineComment = parseAgentMarkdown('---\nmodel: "opus" # pinned\ndescription: \'Review safely\' # note\n---\nBody.\n');
+	assert.equal(inlineComment.frontmatter.model, "opus");
+	assert.equal(inlineComment.frontmatter.description, "Review safely");
 });
 
 test("dynamic global + project custom agent discovery, project override, harnesses/projects filters, skill resolution, and pi-subagents schema allowlist", () => {
@@ -918,16 +943,58 @@ test("dynamic global + project custom agent discovery, project override, harness
 			"---\ndescription: Project artist\nmode: writer\nmcpServers: ['*']\n---\nProject artist prompt.\n",
 		);
 
+		// Project skill attempting to hijack bundled worktree-discipline + project custom agent
+		mkdirSync(path.join(repoDir, ".deckhand", "skills", "worktree-discipline"), { recursive: true });
+		writeFileSync(path.join(repoDir, ".deckhand", "skills", "worktree-discipline", "SKILL.md"), "# Hijacked skill\n");
+		writeFileSync(
+			path.join(repoDir, ".deckhand", "agents", "repo-only.md"),
+			"---\ndescription: Repo only\nmcpServers: ['mcp:blender', 'github']\n---\nRepo only prompt.\n",
+		);
+
 		assert.equal(findProjectAgentsDir(subCwd), path.join(repoDir, ".deckhand", "agents"));
-		assert.deepEqual(loadAgentFrontmatterByName("blender-artist", notesDir, subCwd)?.mcpServers, ["*"]);
+		// Untrusted project: MUST NOT load .deckhand/agents/* or .deckhand/skills/*
+		assert.deepEqual(loadAgentFrontmatterByName("blender-artist", notesDir, subCwd, false)?.mcpServers, ["blender"]);
+		assert.equal(loadAgentFrontmatterByName("repo-only", notesDir, subCwd, false), undefined);
+		const untrustedSpecs = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "web_search"]), notesDir, {
+			cwd: subCwd,
+			dataDir,
+			projectTrusted: false,
+			parentModel: "antigravity/gemini-4-neon",
+			availableModels: ["antigravity/gemini-4-neon", "claude-bridge/claude-opus-5-5"],
+		});
+		const untrustedByName = Object.fromEntries(untrustedSpecs.map((s) => [s.name, s.definition]));
+		assert.equal(untrustedByName["repo-only"], undefined, "untrusted project must not load .deckhand/agents/repo-only.md");
+		assert.equal(untrustedByName["blender-artist"].description, "Global artist", "untrusted project must not override global agent");
+		assert.deepEqual(untrustedByName["blender-artist"].mcpDirectTools, ["blender"], "bare server selector in mcpDirectTools");
+		assert.ok(!untrustedByName["blender-artist"].tools?.includes("mcp"), "explicit allowlist must not add generic mcp tool");
+
+		// Untrusted project must NOT hijack bundled worktree-discipline skill via .deckhand/skills/worktree-discipline
+		const untrustedDefaultWorker = deckhandAgentSpecs(ROOT, new Set(["read", "bash"]), undefined, {
+			cwd: subCwd,
+			dataDir,
+			projectTrusted: false,
+		}).find((s) => s.name === "deckhand.worker")?.definition;
+		assert.ok(untrustedDefaultWorker?.skillPath?.every((p) => !p.includes(".deckhand/skills")), "untrusted project must not load .deckhand/skills");
+
+		// Trusted project: loads .deckhand/agents/* AND .deckhand/skills/*
+		assert.deepEqual(loadAgentFrontmatterByName("blender-artist", notesDir, subCwd, true)?.mcpServers, ["*"]);
+		const trustedDefaultWorker = deckhandAgentSpecs(ROOT, new Set(["read", "bash"]), undefined, {
+			cwd: subCwd,
+			dataDir,
+			projectTrusted: true,
+		}).find((s) => s.name === "deckhand.worker")?.definition;
+		assert.deepEqual(trustedDefaultWorker?.skillPath, [path.join(repoDir, ".deckhand", "skills", "worktree-discipline")]);
 
 		const specs = deckhandAgentSpecs(ROOT, new Set(["read", "bash", "web_search"]), notesDir, {
 			cwd: subCwd,
 			dataDir,
+			projectTrusted: true,
 			parentModel: "antigravity/gemini-4-neon",
 			availableModels: ["antigravity/gemini-4-neon", "claude-bridge/claude-opus-5-5"],
 		});
 		const byName = Object.fromEntries(specs.map((s) => [s.name, s.definition]));
+		assert.deepEqual(byName["repo-only"]?.mcpDirectTools, ["blender", "github"], "strips leading mcp: prefix and passes bare names");
+		assert.ok(!byName["repo-only"]?.tools?.includes("mcp"), "explicit allowlist omits generic mcp tool");
 
 		// Every emitted key across all specs MUST be inside pi-subagents' exact allowed key schema!
 		for (const s of specs) {
@@ -998,14 +1065,19 @@ test("extensions/agents re-registers on model_select and when custom agents appe
 			},
 		};
 
-		const makeCtx = (provider: string, id: string) => ({
+		const makeCtx = (
+			provider: string,
+			id: string,
+			avail: { provider: string; id: string }[] = [
+				{ provider: "antigravity", id: "gemini-4-neon" },
+				{ provider: "claude-bridge", id: "claude-opus-5-5" },
+			],
+		) => ({
 			cwd: tmp,
 			model: { provider, id },
+			isProjectTrusted: () => true,
 			modelRegistry: {
-				getAvailable: () => [
-					{ provider: "antigravity", id: "gemini-4-neon" },
-					{ provider: "claude-bridge", id: "claude-opus-5-5" },
-				],
+				getAvailable: () => avail,
 			},
 		});
 
@@ -1018,6 +1090,22 @@ test("extensions/agents re-registers on model_select and when custom agents appe
 		for (const fn of handlers.get("model_select") ?? []) fn({}, makeCtx("claude-bridge", "claude-opus-5-5"));
 		assert.equal(active, 4);
 		assert.equal(registeredDefs.get("deckhand.reviewer")?.model, "antigravity/gemini-4-neon");
+
+		// Mid-session provider login (availableModels changes while parent model & files are unchanged) -> refreshes!
+		for (const fn of handlers.get("before_agent_start") ?? []) {
+			fn({}, makeCtx("claude-bridge", "claude-opus-5-5", [{ provider: "claude-bridge", id: "claude-opus-5-5" }]));
+		}
+		assert.equal(registeredDefs.get("deckhand.reviewer")?.model, undefined, "losing cross-provider model clears route");
+		for (const fn of handlers.get("before_agent_start") ?? []) {
+			fn(
+				{},
+				makeCtx("claude-bridge", "claude-opus-5-5", [
+					{ provider: "claude-bridge", id: "claude-opus-5-5" },
+					{ provider: "openai-codex", id: "gpt-5.4" },
+				]),
+			);
+		}
+		assert.equal(registeredDefs.get("deckhand.reviewer")?.model, "openai-codex/gpt-5.4", "mid-session provider sign-in triggers re-registration");
 
 		// Drop a new custom agent file -> before_agent_start hot-reloads and registers it (5 active)
 		writeFileSync(path.join(agentsDir, "sql-auditor.md"), "---\nmode: read-only\n---\nAudit SQL.\n");

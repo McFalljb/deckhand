@@ -28,9 +28,9 @@ const slots = () => globalThis as Record<symbol, string | undefined>;
  * shows it), which is why the env tokens are single-use.
  */
 // Non-secret Deckhand env variables intentionally inherited by spawned subagent child processes
-// (e.g. detached async workers reading the parent's compact read-only worker memory brief file
-// or Antigravity per-role MCP scoping). Never includes tokens or socket paths.
-const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE", "DECKHAND_SUBAGENT_MCP_SERVERS"]);
+// (e.g. detached async workers reading the parent's compact read-only worker memory brief file).
+// Never includes tokens or socket paths.
+const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE"]);
 
 export function adoptEnv(): void {
 	const g = slots();

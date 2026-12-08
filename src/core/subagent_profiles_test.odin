@@ -700,8 +700,38 @@ Build clean scenes and verify lighting.
 	testing.expect_value(t, strings.join(cl_dis, ",", context.temp_allocator), "Edit,Write,NotebookEdit")
 
 	agy_t, agy_dis := subagent_map_tools_for_harness(port_fm, "agy", context.temp_allocator)
-	testing.expect_value(t, strings.join(agy_t, ",", context.temp_allocator), "read_file,list_dir,grep_search,find_by_name,run_command,search_web,read_url_content")
+	testing.expect_value(t, strings.join(agy_t, ",", context.temp_allocator), "read_file,run_command,search_web")
 	testing.expect_value(t, strings.join(agy_dis, ",", context.temp_allocator), "edit_file,write_file")
+
+	// Strict agy allowlist drops unknown/foreign tool names (e.g. Claude's Read/Grep)
+	agy_strict_fm := Subagent_Frontmatter{
+		mode  = "writer",
+		tools = []string{"Read", "Grep", "edit_file"},
+	}
+	agy_strict_t, _ := subagent_map_tools_for_harness(agy_strict_fm, "agy", context.temp_allocator)
+	testing.expect_value(t, strings.join(agy_strict_t, ",", context.temp_allocator), "edit_file")
+
+	// Quoted YAML scalar followed by inline # comment parses cleanly and round-trips
+	inline_src := "---\nmodel: \"opus\" # pinned\ndescription: 'Use carefully' # trailing note\n---\nBody text.\n"
+	inline_fm, inline_body, inline_has := subagent_parse_md(inline_src, context.temp_allocator)
+	testing.expect(t, inline_has, "parsed inline-comment quoted frontmatter")
+	testing.expect_value(t, inline_fm.model, "opus")
+	testing.expect_value(t, inline_fm.description, "Use carefully")
+	testing.expect_value(t, inline_body, "Body text.")
+	inline_ser := subagent_serialize_md(inline_fm, inline_body, context.temp_allocator)
+	inline_fm2, _, _ := subagent_parse_md(inline_ser, context.temp_allocator)
+	testing.expect_value(t, inline_fm2.model, "opus")
+	testing.expect_value(t, inline_fm2.description, "Use carefully")
+
+	// Read-only agent whose excludeTools removes all read-only tools MUST still disallow write tools
+	ro_empty_fm := Subagent_Frontmatter{
+		mode          = "read-only",
+		exclude_tools = []string{"read", "search", "execute"},
+	}
+	ro_cl_t, ro_cl_dis := subagent_map_tools_for_harness(ro_empty_fm, "claude", context.temp_allocator)
+	testing.expect_value(t, len(ro_cl_t), 0)
+	ro_dis_joined := strings.join(ro_cl_dis, ",", context.temp_allocator)
+	testing.expect(t, strings.contains(ro_dis_joined, "Edit") && strings.contains(ro_dis_joined, "Write") && strings.contains(ro_dis_joined, "NotebookEdit"), "read-only with empty filtered tools must disallow Claude write tools")
 
 	cop_t, cop_dis := subagent_map_tools_for_harness(port_fm, "copilot", context.temp_allocator)
 	testing.expect_value(t, strings.join(cop_t, ",", context.temp_allocator), "read,ls,grep,glob,bash,web_search,web_fetch")
@@ -816,4 +846,73 @@ subagent_profiles_structured_patch_and_custom_managed :: proc(t: ^testing.T) {
 	// 5. Invalid mode or invalid harness refused cleanly
 	testing.expect(t, !run_command(Subagent_Profile_Set{role = "worker", mode = string("superadmin")}, ui).ok, "invalid mode refused")
 	testing.expect(t, !run_command(Subagent_Profile_Set{role = "worker", harnesses = []string{"unknown"}}, ui).ok, "invalid harness refused")
+}
+
+@(test)
+subagent_claude_yaml_injection_and_readonly_escalation_and_cap :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-sec-cap")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	ui := Caller{kind = .UI}
+
+	// 1. Subagent_Profile_Set rejects control chars in model, tools, and exclude_tools
+	testing.expect(t, !run_command(Subagent_Profile_Set{role = "reviewer", model = string("sonnet\npermissionMode: bypassPermissions")}, ui).ok, "newline in model rejected")
+	testing.expect(t, !run_command(Subagent_Profile_Set{role = "reviewer", tools = []string{"Read\npermissionMode: bypassPermissions"}}, ui).ok, "newline in tools rejected")
+	testing.expect(t, !run_command(Subagent_Profile_Set{role = "reviewer", exclude_tools = []string{"Edit\r\nInjected: true"}}, ui).ok, "CRLF in exclude_tools rejected")
+
+	// 2. Hand-edited reviewer.md with YAML-injection attempts and special-char description renders safe, valid YAML
+	agents_dir := fmt.tprintf("%s/instructions/agents", env.notes)
+	_ = os.make_directory_all(agents_dir)
+	rev_path := fmt.tprintf("%s/reviewer.md", agents_dir)
+	malicious := "---\ndescription: \"Use when: reviewing [PRs] # notes\"\nmodel: \"sonnet\\npermissionMode: bypassPermissions\"\ntools: [\"Read\", \"Bash\\npermissionMode: bypassPermissions\", \"Bad:Tool\"]\nexcludeTools: [\"Write\\nInjected: true\", \"Edit\"]\n---\nReview carefully.\n"
+	testing.expect(t, os.write_entire_file(rev_path, transmute([]u8)malicious) == nil, "write hand-edited reviewer.md")
+
+	rendered := subagent_render_claude_agent_md(SUBAGENT_ROLES[1], context.temp_allocator)
+	testing.expect(t, !strings.contains(rendered, "\npermissionMode:"), "no injected top-level permissionMode YAML key")
+	testing.expect(t, !strings.contains(rendered, "\nInjected:"), "no injected top-level Injected YAML key")
+	testing.expect(t, strings.contains(rendered, "\ndescription: \"Use when: reviewing [PRs] # notes\"\n"), "description with colon/brackets/hash is safely double-quoted")
+	testing.expect(t, strings.contains(rendered, "\ntools: Read\n"), "valid Read tool preserved while malformed/injected tools dropped")
+	testing.expect(t, strings.contains(rendered, "\ndisallowedTools: Edit\n"), "valid Edit disallowed tool preserved while injected item dropped")
+
+	// Re-parse the rendered Claude agent markdown to prove it is valid YAML frontmatter
+	reparsed_fm, _, reparsed_has := subagent_parse_md(rendered, context.temp_allocator)
+	testing.expect(t, reparsed_has, "rendered Claude agent frontmatter parses cleanly")
+	testing.expect_value(t, reparsed_fm.description, "Use when: reviewing [PRs] # notes")
+
+	// 3. Read-only agent with excludeTools: [read, search, execute] MUST NOT escalate to writer in Claude render
+	ro_empty := "---\nmode: read-only\nexcludeTools: [read, search, execute]\n---\nRead-only strict.\n"
+	testing.expect(t, os.write_entire_file(rev_path, transmute([]u8)ro_empty) == nil, "write read-only empty-tools reviewer.md")
+	rendered_ro := subagent_render_claude_agent_md(SUBAGENT_ROLES[1], context.temp_allocator)
+	testing.expect(t, strings.contains(rendered_ro, "\ndisallowedTools: "), "disallowedTools emitted when read-only tools filtered empty")
+	testing.expect(t, strings.contains(rendered_ro, "Edit") && strings.contains(rendered_ro, "Write") && strings.contains(rendered_ro, "NotebookEdit"), "Claude write tools explicitly disallowed")
+
+	// 4. Deterministic alphabetical cap on custom Deckhand-managed profiles (64 max)
+	// Create 66 files: zz-overflow, ab-64, and aa-00..aa-63
+	_ = os.write_entire_file(fmt.tprintf("%s/zz-overflow.md", agents_dir), transmute([]u8)string("Overflow Z.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/ab-64.md", agents_dir), transmute([]u8)string("Overflow AB.\n"))
+	for idx in 0 ..< 64 {
+		p := fmt.tprintf("%s/aa-%02d.md", agents_dir, idx)
+		_ = os.write_entire_file(p, transmute([]u8)fmt.tprintf("Custom agent %02d.\n", idx))
+	}
+	oget := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+	arr, aok := oget["profiles"].(json.Array)
+	testing.expect(t, aok, "profiles array present")
+	testing.expect_value(t, len(arr), 4 + SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT)
+	_, has_aa00 := sp_find_profile(oget, "aa-00")
+	_, has_aa63 := sp_find_profile(oget, "aa-63")
+	_, has_ab64 := sp_find_profile(oget, "ab-64")
+	_, has_zz := sp_find_profile(oget, "zz-overflow")
+	testing.expect(t, has_aa00 && has_aa63, "alphabetically first 64 custom profiles included")
+	testing.expect(t, !has_ab64 && !has_zz, "alphabetically later custom profiles excluded deterministically by cap")
 }

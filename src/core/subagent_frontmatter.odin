@@ -135,13 +135,13 @@ subagent_fm_strip_inline_comment :: proc(raw: string) -> string {
 @(private = "file")
 subagent_fm_unquote :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	s := strings.trim_space(raw)
-	if len(s) >= 2 && s[0] == '"' && s[len(s) - 1] == '"' {
-		inner := s[1:len(s) - 1]
+	if len(s) >= 2 && s[0] == '"' {
 		b := strings.builder_make(allocator)
-		i := 0
-		for i < len(inner) {
-			if inner[i] == '\\' && i + 1 < len(inner) {
-				nx := inner[i + 1]
+		i := 1
+		closed := false
+		for i < len(s) {
+			if s[i] == '\\' && i + 1 < len(s) {
+				nx := s[i + 1]
 				switch nx {
 				case '"':  strings.write_byte(&b, '"')
 				case '\\': strings.write_byte(&b, '\\')
@@ -151,20 +151,49 @@ subagent_fm_unquote :: proc(raw: string, allocator := context.temp_allocator) ->
 				case:      strings.write_byte(&b, nx)
 				}
 				i += 2
+			} else if s[i] == '"' {
+				closed = true
+				i += 1
+				break
 			} else {
-				strings.write_byte(&b, inner[i])
+				strings.write_byte(&b, s[i])
 				i += 1
 			}
 		}
-		return strings.to_string(b)
-	}
-	if len(s) >= 2 && s[0] == '\'' && s[len(s) - 1] == '\'' {
-		inner := s[1:len(s) - 1]
-		out, was_alloc := strings.replace_all(inner, "''", "'", allocator)
-		if !was_alloc {
-			return strings.clone(out, allocator)
+		if closed {
+			rest := strings.trim_left(s[i:], " \t")
+			if rest == "" || rest[0] == '#' {
+				return strings.to_string(b)
+			}
 		}
-		return out
+		strings.builder_destroy(&b)
+	}
+	if len(s) >= 2 && s[0] == '\'' {
+		b := strings.builder_make(allocator)
+		i := 1
+		closed := false
+		for i < len(s) {
+			if s[i] == '\'' {
+				if i + 1 < len(s) && s[i + 1] == '\'' {
+					strings.write_byte(&b, '\'')
+					i += 2
+				} else {
+					closed = true
+					i += 1
+					break
+				}
+			} else {
+				strings.write_byte(&b, s[i])
+				i += 1
+			}
+		}
+		if closed {
+			rest := strings.trim_left(s[i:], " \t")
+			if rest == "" || rest[0] == '#' {
+				return strings.to_string(b)
+			}
+		}
+		strings.builder_destroy(&b)
 	}
 	clean := subagent_fm_strip_inline_comment(s)
 	return strings.clone(clean, allocator)
@@ -217,7 +246,7 @@ subagent_fm_quote :: proc(s: string, allocator := context.temp_allocator) -> str
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 subagent_fm_write_scalar :: proc(b: ^strings.Builder, s: string) {
 	if subagent_fm_needs_quote(s) {
 		strings.write_string(b, subagent_fm_quote(s, context.temp_allocator))
@@ -761,6 +790,27 @@ subagent_append_unique :: proc(out: ^[dynamic]string, val: string, allocator: ru
 	append(out, strings.clone(val, allocator))
 }
 
+// Verified agy 1.5.25 built-in tool names; unknown/foreign tools are dropped to avoid agy hangs.
+@(private = "file")
+subagent_agy_tool_allowed :: proc(t: string) -> bool {
+	switch t {
+	case "read_file",
+		"edit_file",
+		"write_file",
+		"run_command",
+		"search_web",
+		"send_message",
+		"list_resources",
+		"read_resource",
+		"update_steps",
+		"ask_question",
+		"manage_task",
+		"schedule":
+		return true
+	}
+	return false
+}
+
 @(private = "file")
 subagent_expand_tool_token :: proc(out: ^[dynamic]string, token, harness: string, allocator: runtime.Allocator) {
 	t := strings.trim_space(token)
@@ -810,10 +860,9 @@ subagent_expand_tool_token :: proc(out: ^[dynamic]string, token, harness: string
 		switch t {
 		case "read":
 			subagent_append_unique(out, "read_file", allocator)
-			subagent_append_unique(out, "list_dir", allocator)
 		case "search":
-			subagent_append_unique(out, "grep_search", allocator)
-			subagent_append_unique(out, "find_by_name", allocator)
+			subagent_append_unique(out, "read_file", allocator)
+			subagent_append_unique(out, "run_command", allocator)
 		case "edit":
 			subagent_append_unique(out, "edit_file", allocator)
 			subagent_append_unique(out, "write_file", allocator)
@@ -821,9 +870,10 @@ subagent_expand_tool_token :: proc(out: ^[dynamic]string, token, harness: string
 			subagent_append_unique(out, "run_command", allocator)
 		case "web":
 			subagent_append_unique(out, "search_web", allocator)
-			subagent_append_unique(out, "read_url_content", allocator)
 		case:
-			subagent_append_unique(out, t, allocator)
+			if subagent_agy_tool_allowed(t) {
+				subagent_append_unique(out, t, allocator)
+			}
 		}
 	case "copilot":
 		switch t {
@@ -899,6 +949,11 @@ subagent_map_tools_for_harness :: proc(
 			subagent_append_unique(&filtered, t, allocator)
 		}
 		tools = filtered[:]
+	}
+	// Never let a read-only agent collapse to an unrestricted toolset when all allowed tools are
+	// excluded: explicitly disallow the target harness's write/edit tools instead.
+	if fm.mode == "read-only" && len(tools) == 0 {
+		subagent_expand_tool_token(&dis_list, "edit", h, allocator)
 	}
 	if len(dis_list) > 0 {
 		disallowed = dis_list[:]

@@ -123,6 +123,7 @@ export interface ResolveSubagentModelInput {
 export interface DeckhandAgentSpecsOptions {
 	cwd?: string;
 	dataDir?: string;
+	projectTrusted?: boolean;
 	parentModel?: string | { provider?: string; id?: string };
 	availableModels?: readonly (string | ModelRef)[];
 }
@@ -314,27 +315,57 @@ function stripInlineComment(raw: string): string {
 
 function unquoteYaml(raw: string): string {
 	const s = raw.trim();
-	if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
-		const inner = s.slice(1, -1);
+	if (s.length >= 2 && s[0] === '"') {
 		let out = "";
-		for (let i = 0; i < inner.length; i++) {
-			if (inner[i] === "\\" && i + 1 < inner.length) {
-				const nx = inner[i + 1];
+		let i = 1;
+		let closed = false;
+		while (i < s.length) {
+			if (s[i] === "\\" && i + 1 < s.length) {
+				const nx = s[i + 1];
 				if (nx === '"') out += '"';
 				else if (nx === "\\") out += "\\";
 				else if (nx === "n") out += "\n";
 				else if (nx === "r") out += "\r";
 				else if (nx === "t") out += "\t";
 				else out += nx;
-				i++;
+				i += 2;
+			} else if (s[i] === '"') {
+				closed = true;
+				i += 1;
+				break;
 			} else {
-				out += inner[i];
+				out += s[i];
+				i += 1;
 			}
 		}
-		return out;
+		if (closed) {
+			const rest = s.slice(i).trimStart();
+			if (!rest || rest.startsWith("#")) return out;
+		}
 	}
-	if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
-		return s.slice(1, -1).replace(/''/g, "'");
+	if (s.length >= 2 && s[0] === "'") {
+		let out = "";
+		let i = 1;
+		let closed = false;
+		while (i < s.length) {
+			if (s[i] === "'") {
+				if (i + 1 < s.length && s[i + 1] === "'") {
+					out += "'";
+					i += 2;
+				} else {
+					closed = true;
+					i += 1;
+					break;
+				}
+			} else {
+				out += s[i];
+				i += 1;
+			}
+		}
+		if (closed) {
+			const rest = s.slice(i).trimStart();
+			if (!rest || rest.startsWith("#")) return out;
+		}
 	}
 	return stripInlineComment(s);
 }
@@ -813,8 +844,9 @@ export function resolveSubagentModel(input: ResolveSubagentModelInput): string |
 		});
 		if (crossCandidate) return crossCandidate;
 
-		// 2. Otherwise select from availableModels in a different provider family, preferring
-		//    subscription providers (claude-bridge/*, antigravity/*, openai-codex/*) over paid APIs.
+		// 2. Otherwise auto-select from availableModels in a different provider family ONLY among
+		//    subscription providers (claude-bridge/*, antigravity/*, openai-codex/*) so we NEVER
+		//    silently bill a direct paid API key the user did not explicitly configure.
 		if (available && available.length > 0) {
 			const diffFamily = available.filter((m) => {
 				const fam = providerFamily(m);
@@ -825,12 +857,11 @@ export function resolveSubagentModel(input: ResolveSubagentModelInput): string |
 				if (concreteSub) return concreteSub;
 				const anySub = diffFamily.find((m) => isSubscriptionProvider(m));
 				if (anySub) return anySub;
-				const concreteAny = diffFamily.find((m) => !m.toLowerCase().endsWith("/default"));
-				return concreteAny ?? diffFamily[0];
 			}
 		}
 
-		// 3. No different-provider model exists; fall back to first available explicit candidate.
+		// 3. No configured or subscription different-provider model exists; fall back to first
+		//    available explicit candidate (or undefined to inherit cleanly).
 		return resolvedCandidates[0];
 	}
 
@@ -1186,7 +1217,7 @@ function scanCustomAgentsInDir(parentDir: string, agentsDir: string): LoadedCust
 	return out;
 }
 
-function discoverCustomAgents(notesDir?: string, cwd?: string): LoadedCustomAgent[] {
+function discoverCustomAgents(notesDir?: string, cwd?: string, projectTrusted?: boolean): LoadedCustomAgent[] {
 	const bySlug = new Map<string, LoadedCustomAgent>();
 
 	// 1. Global custom agents: <notesDir>/instructions/agents/*.md
@@ -1198,12 +1229,14 @@ function discoverCustomAgents(notesDir?: string, cwd?: string): LoadedCustomAgen
 		}
 	}
 
-	// 2. Project custom agents: <projectRoot>/.deckhand/agents/*.md (overrides global on same slug)
-	const projAgentsDir = findProjectAgentsDir(cwd);
-	if (projAgentsDir) {
-		const projDhDir = path.dirname(projAgentsDir);
-		for (const ag of scanCustomAgentsInDir(projDhDir, projAgentsDir)) {
-			bySlug.set(ag.slug, ag);
+	// 2. Project custom agents: <projectRoot>/.deckhand/agents/*.md (ONLY when project is trusted!)
+	if (projectTrusted === true) {
+		const projAgentsDir = findProjectAgentsDir(cwd);
+		if (projAgentsDir) {
+			const projDhDir = path.dirname(projAgentsDir);
+			for (const ag of scanCustomAgentsInDir(projDhDir, projAgentsDir)) {
+				bySlug.set(ag.slug, ag);
+			}
 		}
 	}
 
@@ -1213,11 +1246,13 @@ function discoverCustomAgents(notesDir?: string, cwd?: string): LoadedCustomAgen
 /**
  * Loads the parsed canonical YAML frontmatter for an active agent name (e.g. `"deckhand.worker"`
  * or a custom slug `"blender-artist"`). Used by Antigravity MCP scoping in child sessions.
+ * Only checks `<projectRoot>/.deckhand/agents/` when `projectTrusted === true`.
  */
 export function loadAgentFrontmatterByName(
 	agentName: string,
 	notesDir?: string,
 	cwd?: string,
+	projectTrusted?: boolean,
 ): AgentFrontmatter | undefined {
 	const name = agentName.trim();
 	if (!name) return undefined;
@@ -1229,12 +1264,14 @@ export function loadAgentFrontmatterByName(
 		}
 	}
 	if (!isValidAgentSlug(name)) return undefined;
-	const projAgentsDir = findProjectAgentsDir(cwd);
-	if (projAgentsDir) {
-		const read = readAgentFileSafeInDirs(path.dirname(projAgentsDir), projAgentsDir, name);
-		if (read) {
-			const parsed = parseAgentMarkdown(read.raw);
-			return parsed.hasFrontmatter ? parsed.frontmatter : undefined;
+	if (projectTrusted === true) {
+		const projAgentsDir = findProjectAgentsDir(cwd);
+		if (projAgentsDir) {
+			const read = readAgentFileSafeInDirs(path.dirname(projAgentsDir), projAgentsDir, name);
+			if (read) {
+				const parsed = parseAgentMarkdown(read.raw);
+				return parsed.hasFrontmatter ? parsed.frontmatter : undefined;
+			}
 		}
 	}
 	if (notesDir?.trim()) {
@@ -1293,9 +1330,10 @@ function dirSignature(prefix: string, parentDir: string, agentsDir: string): str
 
 /**
  * Returns a lightweight `lstat`-based signature over `<notesDir>/instructions/agents/*.md` and
- * `<projectRoot>/.deckhand/agents/*.md` so `extensions/agents/index.ts` live-refreshes only when changed.
+ * (when `projectTrusted === true`) `<projectRoot>/.deckhand/agents/*.md` so `extensions/agents/index.ts`
+ * live-refreshes only when changed.
  */
-export function agentProfilesSignature(notesDir?: string, cwd?: string): string {
+export function agentProfilesSignature(notesDir?: string, cwd?: string, projectTrusted?: boolean): string {
 	const segs: string[] = [];
 	const root = notesDir?.trim();
 	if (root) {
@@ -1303,9 +1341,11 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string): string 
 		const agentsDir = path.join(instructionsDir, "agents");
 		segs.push(dirSignature("global", instructionsDir, agentsDir));
 	}
-	const projAgents = findProjectAgentsDir(cwd);
-	if (projAgents) {
-		segs.push(dirSignature("proj", path.dirname(projAgents), projAgents));
+	if (projectTrusted === true) {
+		const projAgents = findProjectAgentsDir(cwd);
+		if (projAgents) {
+			segs.push(dirSignature("proj", path.dirname(projAgents), projAgents));
+		}
 	}
 	return segs.join("||");
 }
@@ -1341,12 +1381,16 @@ function resolveSkillPaths(
 	notesDir?: string,
 	dataDir?: string,
 	cwd?: string,
+	projectTrusted?: boolean,
 ): { skills: string[]; skillPath: string[] } {
 	const outSkills: string[] = [];
 	const outPaths: string[] = [];
 	const seenPaths = new Set<string>();
-	const projAgents = findProjectAgentsDir(cwd);
-	const projRoot = projAgents ? path.dirname(path.dirname(projAgents)) : cwd?.trim() ? path.resolve(cwd.trim()) : undefined;
+	let projRoot: string | undefined;
+	if (projectTrusted === true) {
+		const projAgents = findProjectAgentsDir(cwd);
+		projRoot = projAgents ? path.dirname(path.dirname(projAgents)) : cwd?.trim() ? path.resolve(cwd.trim()) : undefined;
+	}
 	const effDataDir = dataDir?.trim() || defaultDataDir();
 
 	for (const raw of skills) {
@@ -1465,25 +1509,33 @@ function compileAgentDef(params: {
 		pushTool("contact_supervisor");
 	}
 
-	// Wire mcpServers: non-empty adds "mcp" tool and maps non-wildcard servers to "mcp:<server>"
+	// Wire mcpServers:
+	// - Wildcard (`"*"`) exposes the unrestricted generic `"mcp"` dispatcher tool.
+	// - Explicit allowlist (e.g. `["blender"]`) passes bare server selectors (stripped of any
+	//   leading `"mcp:"` prefix, matching pi-subagents' `mcpDirectTools` contract) and does NOT
+	//   expose the unrestricted generic `"mcp"` dispatcher tool.
 	let mcpDirectTools: string[] | undefined;
 	if (fm.mcpServers && fm.mcpServers.length > 0) {
-		pushTool("mcp");
-		const direct: string[] = [];
-		for (const srv of fm.mcpServers) {
-			const s = srv.trim();
-			if (!s || s === "*") continue;
-			const entry = s.startsWith("mcp:") ? s : `mcp:${s}`;
-			if (!direct.includes(entry)) direct.push(entry);
+		const hasWildcard = fm.mcpServers.some((srv) => srv.trim() === "*");
+		if (hasWildcard) {
+			pushTool("mcp");
+		} else {
+			const direct: string[] = [];
+			for (const srv of fm.mcpServers) {
+				const s = srv.trim();
+				if (!s) continue;
+				const bare = s.startsWith("mcp:") ? s.slice(4).trim() : s;
+				if (bare && !direct.includes(bare)) direct.push(bare);
+			}
+			if (direct.length > 0) mcpDirectTools = direct;
 		}
-		if (direct.length > 0) mcpDirectTools = direct;
 	}
 
-	// Resolve skills
+	// Resolve skills (only consults <projectRoot>/.deckhand/skills/ when projectTrusted === true)
 	const requestedSkills = fm.skills !== undefined ? fm.skills : builtinDef?.skills ?? [];
 	const resolvedSkills =
 		requestedSkills.length > 0
-			? resolveSkillPaths(requestedSkills, integrationDir, notesDir, options?.dataDir, options?.cwd)
+			? resolveSkillPaths(requestedSkills, integrationDir, notesDir, options?.dataDir, options?.cwd, options?.projectTrusted)
 			: { skills: [], skillPath: [] };
 
 	// Resolve model (cross-provider & fallback chain)
@@ -1578,8 +1630,8 @@ export function deckhandAgentSpecs(
 		});
 	}
 
-	// 2. Custom Deckhand agents (global + project; project overrides global) -> registered as `<slug>`
-	for (const custom of discoverCustomAgents(notesDir, options?.cwd)) {
+	// 2. Custom Deckhand agents (global + trusted project; project overrides global) -> registered as `<slug>`
+	for (const custom of discoverCustomAgents(notesDir, options?.cwd, options?.projectTrusted)) {
 		if (!matchesPiHarness(custom.frontmatter.harnesses)) continue;
 		if (!matchesProjectScope(custom.frontmatter.projects, options?.cwd)) continue;
 		if (!isValidSystemPrompt(custom.body)) continue;

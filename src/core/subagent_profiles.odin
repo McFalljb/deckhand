@@ -599,14 +599,21 @@ subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocato
 	entries, derr := os.read_all_directory_by_path(real_adir, context.temp_allocator)
 	if derr != nil do return out
 
+	cand_names := make([dynamic]string, 0, len(entries), context.temp_allocator)
 	for e in entries {
-		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT do break
 		if e.name == "" || strings.has_prefix(e.name, ".") || !strings.has_suffix(e.name, ".md") do continue
 		stem := strings.trim_suffix(e.name, ".md")
 		if !subagent_slug_valid(stem) do continue
 		if _, is_builtin := subagent_role_meta(stem); is_builtin do continue
+		append(&cand_names, e.name)
+	}
+	slice.sort(cand_names[:])
 
-		file_path := fmt.tprintf("%s/%s", real_adir, e.name)
+	for name in cand_names {
+		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT do break
+		stem := strings.trim_suffix(name, ".md")
+
+		file_path := fmt.tprintf("%s/%s", real_adir, name)
 		if settings_credential_name(file_path) || settings_credential(file_path) do continue
 		if memory_is_symlink_path(file_path) || path_has_symlink_ancestor(file_path, stop_at_home = false) do continue
 
@@ -838,6 +845,44 @@ subagent_set_has_patch :: proc(c: Subagent_Profile_Set) -> bool {
 }
 
 @(private = "file")
+subagent_has_control_chars :: proc(s: string) -> bool {
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c < 0x20 || c == 0x7f do return true
+	}
+	return false
+}
+
+@(private = "file")
+subagent_strip_control_chars :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c < 0x20 || c == 0x7f do continue
+		strings.write_byte(&b, c)
+	}
+	return strings.trim_space(strings.to_string(b))
+}
+
+@(private = "file")
+subagent_claude_valid_tool_item :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	switch s[0] {
+	case '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '~':
+		return false
+	}
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c < 0x20 || c == 0x7f do return false
+		switch c {
+		case ':', ',', '#', '"', '\'', '\\', '[', ']', '{', '}':
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
 subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_Set, allocator := context.temp_allocator) -> string {
 	if desc, ok := c.description.?; ok {
 		fm.description = strings.clone(strings.trim_space(desc), allocator)
@@ -848,6 +893,7 @@ subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_S
 		fm.mode = strings.clone(norm, allocator)
 	}
 	if model_raw, ok := c.model.?; ok {
+		if subagent_has_control_chars(model_raw) do return "model cannot contain control characters"
 		fm.model = strings.clone(strings.trim_space(model_raw), allocator)
 	}
 	if th_raw, ok := c.thinking.?; ok {
@@ -858,6 +904,7 @@ subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_S
 	if fb, ok := c.fallback_models.?; ok {
 		list := make([dynamic]string, 0, len(fb), allocator)
 		for s in fb {
+			if subagent_has_control_chars(s) do return "fallback_models cannot contain control characters"
 			t := strings.trim_space(s)
 			if t != "" do append(&list, strings.clone(t, allocator))
 		}
@@ -870,6 +917,7 @@ subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_S
 	if tools, ok := c.tools.?; ok {
 		list := make([dynamic]string, 0, len(tools), allocator)
 		for s in tools {
+			if subagent_has_control_chars(s) do return "tools cannot contain control characters"
 			t := strings.trim_space(s)
 			if t != "" do append(&list, strings.clone(t, allocator))
 		}
@@ -878,6 +926,7 @@ subagent_apply_fm_patch :: proc(fm: ^Subagent_Frontmatter, c: Subagent_Profile_S
 	if ex, ok := c.exclude_tools.?; ok {
 		list := make([dynamic]string, 0, len(ex), allocator)
 		for s in ex {
+			if subagent_has_control_chars(s) do return "exclude_tools cannot contain control characters"
 			t := strings.trim_space(s)
 			if t != "" do append(&list, strings.clone(t, allocator))
 		}
@@ -1185,13 +1234,13 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 		}
 	}
 
-	eff_desc := m.description
+	eff_desc := subagent_strip_control_chars(m.description, context.temp_allocator)
 	if fm.description != "" {
-		red_desc := one_line(memory_redact(fm.description, context.temp_allocator), context.temp_allocator)
+		red_desc := subagent_strip_control_chars(one_line(memory_redact(fm.description, context.temp_allocator), context.temp_allocator), context.temp_allocator)
 		if red_desc != "" do eff_desc = red_desc
 	}
 	eff_mode := fm.mode != "" ? fm.mode : (m.read_only ? "read-only" : "writer")
-	eff_model := subagent_claude_model_name(fm.model, context.temp_allocator)
+	eff_model := subagent_claude_model_name(subagent_strip_control_chars(fm.model, context.temp_allocator), context.temp_allocator)
 	eff_effort := subagent_claude_effort_from_thinking(fm.thinking)
 
 	map_fm := fm
@@ -1200,7 +1249,27 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 		res_tools := [4]string{"read", "search", "web", "execute"}
 		map_fm.tools = res_tools[:]
 	}
-	cl_tools, cl_disallowed := subagent_map_tools_for_harness(map_fm, "claude", context.temp_allocator)
+	raw_cl_tools, raw_cl_disallowed := subagent_map_tools_for_harness(map_fm, "claude", context.temp_allocator)
+
+	cl_tools := make([dynamic]string, 0, len(raw_cl_tools), context.temp_allocator)
+	for t in raw_cl_tools {
+		if subagent_claude_valid_tool_item(t) {
+			append(&cl_tools, t)
+		}
+	}
+	cl_disallowed := make([dynamic]string, 0, len(raw_cl_disallowed) + 3, context.temp_allocator)
+	for t in raw_cl_disallowed {
+		if subagent_claude_valid_tool_item(t) && !slice.contains(cl_disallowed[:], t) {
+			append(&cl_disallowed, t)
+		}
+	}
+	if eff_mode == "read-only" && len(cl_tools) == 0 {
+		for wt in ([3]string{"Edit", "Write", "NotebookEdit"}) {
+			if !slice.contains(cl_disallowed[:], wt) {
+				append(&cl_disallowed, wt)
+			}
+		}
+	}
 
 	valid_skills := make([dynamic]string, 0, len(fm.skills), context.temp_allocator)
 	for sk in fm.skills {
@@ -1214,10 +1283,10 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 	strings.write_string(&b, "name: ")
 	strings.write_string(&b, m.role)
 	strings.write_string(&b, "\ndescription: ")
-	strings.write_string(&b, eff_desc)
+	subagent_fm_write_scalar(&b, eff_desc)
 	if eff_model != "" {
 		strings.write_string(&b, "\nmodel: ")
-		strings.write_string(&b, eff_model)
+		subagent_fm_write_scalar(&b, eff_model)
 	}
 	if eff_effort != "" {
 		strings.write_string(&b, "\neffort: ")
@@ -1225,11 +1294,11 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 	}
 	if len(cl_tools) > 0 {
 		strings.write_string(&b, "\ntools: ")
-		strings.write_string(&b, strings.join(cl_tools, ", ", context.temp_allocator))
+		strings.write_string(&b, strings.join(cl_tools[:], ", ", context.temp_allocator))
 	}
 	if len(cl_disallowed) > 0 {
 		strings.write_string(&b, "\ndisallowedTools: ")
-		strings.write_string(&b, strings.join(cl_disallowed, ", ", context.temp_allocator))
+		strings.write_string(&b, strings.join(cl_disallowed[:], ", ", context.temp_allocator))
 	}
 	if len(valid_skills) > 0 {
 		strings.write_string(&b, "\nskills: ")

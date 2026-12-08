@@ -303,7 +303,7 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, and two-proportion
   `z >= 1.96`, emitting sanitized project basenames only—disambiguated as `<parent>/<basename>` on
   collision, never prompt text or raw paths), surfaced in `curator_report` (`routing` /
-  `curator-latest.md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
+  `report_md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
   extra SQLite queries on warm hits. Near-duplicate detection (`src/core/semantic_dedup.odin`) runs
   purely in memory (char 3-gram cosine + stemmed token Jaccard with a strict negation/polarity
   guard and an optional `Semantic_Embedder_Proc` callback seam for future local embeddings—no

@@ -85,7 +85,6 @@ and job run unless the user's own environment sets it (theirs wins).
     papercuts/<target_kind>.md   Recall-only friction reports (skill | tool | deckhand)
     ARCHIVE.md                   archive-never-delete log of archived and superseded entries
     FORGOTTEN.md                 things the user asked to forget; fail-closed on future writes
-    curator-latest.md            latest weekly Curator report
     daily/YYYY-MM-DD.md          append-only daily log
     changes.log                  (pi-kit memory design, §6)
     .history/YYYY-MM-DD.md       (pi-kit memory design, §6)
@@ -98,7 +97,6 @@ and job run unless the user's own environment sets it (theirs wins).
     CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
   jobs/
     <slug>.md                    one note per job: definition + recent runs
-    atlas-weekly-curator.md      opt-in weekly Curator job note
 ```
 
 **Frontmatter** follows the notes folder's conventions (pi-kit's, when it is a pi-kit notes
@@ -704,12 +702,23 @@ controlled by the local user from the Atlas Page and CLI.
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable
-  `<notes root>/prompts/curator.md`, persists run state in `<data dir>/metrics/curator-state.json`,
-  and offers an opt-in weekly job (`jobs/atlas-weekly-curator.md`) that refreshes
-  `<notes root>/memory/curator-latest.md` read-only without consuming the first-run report-only
-  guard. Marks unused agent skills stale after 14 days and archives unused agent skills and mods
+  `<notes root>/prompts/curator.md` and persists run state in `<data dir>/metrics/curator-state.json`;
+  `curator_report` returns its report (no markdown file is written). Marks unused agent skills stale after 14 days and archives unused agent skills and mods
   after 30 days (ledger-recorded, never deleted; user-authored, pinned and locked items are never
   touched).
+- **Weekly curator sweep** (`src/core/curator_sweep.odin`, zero LLM): the core thread only does an
+  in-memory 7-day check against `atlas_cases_last_curator_scan_ts_fast()` (gated on
+  `atlas_learning_active()`) when it queues a memory index pass; `memory_sync_worker` runs the pass
+  after the post-pass problem refresh, as the single writer of `atlas-cases.json`, and records
+  `last_curator_scan_ts` only after success. A pass recomputes `curator_inventory`, verifies applied
+  Cases 7–14 days after apply with their own `counter_query` (papercut Cases: distinct root sessions
+  per window) through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
+  persisted; Receipts = verified in the last 14 days), and syncs Hygiene Cases (`source_kind
+  "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
+  scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale`. `hygiene_cleanup` cards carry
+  additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`); approval supersedes into `ARCHIVE.md`
+  with paired Ledger undo, re-checks entry versions, and keyed lessons are staged as
+  `triggered_lesson` cards.
 
 ## 7. Delivery
 

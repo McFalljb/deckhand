@@ -13626,6 +13626,166 @@ Set_Atlas_Model.c	dump	Set_Atlas_Model{model="https://user:pass@host1272.example
 Set_Atlas_Model.c	p.wire	=dump
 Set_Atlas_Model.c	ui.wire	=p.wire
 Set_Atlas_Model.c	clone	same
+Atlas_Cases_List.zero	log	{"type":"atlas_cases_list"}
+Atlas_Cases_List.zero	red	=log
+Atlas_Cases_List.zero	wire	=log
+Atlas_Cases_List.zero	var	{"atlas_cases_list":{"status":"","source_kind":"","include_muted":false,"limit":0}}
+Atlas_Cases_List.zero	dump	Atlas_Cases_List{status="", source_kind="", include_muted=false, limit=0}
+Atlas_Cases_List.zero	p.wire	=dump
+Atlas_Cases_List.zero	ui.wire	=p.wire
+Atlas_Cases_List.zero	clone	same
+Atlas_Cases_List.a	log	{"type":"atlas_cases_list","status":"s1275 \"q\\\" \n\t ✓","source_kind":"s1276 \"q\\\" \n\t ✓","include_muted":true,"limit":29}
+Atlas_Cases_List.a	red	=log
+Atlas_Cases_List.a	wire	=log
+Atlas_Cases_List.a	var	{"atlas_cases_list":{"status":"s1275 \"q\\\" \n\t ✓","source_kind":"s1276 \"q\\\" \n\t ✓","include_muted":true,"limit":29}}
+Atlas_Cases_List.a	dump	Atlas_Cases_List{status="s1275 \"q\\\" \n\t ✓", source_kind="s1276 \"q\\\" \n\t ✓", include_muted=true, limit=29}
+Atlas_Cases_List.a	p.wire	=dump
+Atlas_Cases_List.a	ui.wire	=p.wire
+Atlas_Cases_List.a	clone	same
+Atlas_Cases_List.b	log	{"type":"atlas_cases_list","status":"shell sh1275: run it","source_kind":"https://user:pw@host1276.example/p?q=1#f"}
+Atlas_Cases_List.b	red	=log
+Atlas_Cases_List.b	wire	=log
+Atlas_Cases_List.b	var	{"atlas_cases_list":{"status":"shell sh1275: run it","source_kind":"https://user:pw@host1276.example/p?q=1#f","include_muted":false,"limit":-3}}
+Atlas_Cases_List.b	dump	Atlas_Cases_List{status="shell sh1275: run it", source_kind="https://user:pw@host1276.example/p?q=1#f", include_muted=false, limit=-3}
+Atlas_Cases_List.b	p.wire	ok Atlas_Cases_List{status="shell sh1275: run it", source_kind="https://user:pw@host1276.example/p?q=1#f", include_muted=false, limit=0}
+Atlas_Cases_List.b	ui.wire	=p.wire
+Atlas_Cases_List.b	clone	same
+Atlas_Cases_List.c	log	{"type":"atlas_cases_list","status":"https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag","source_kind":"https://user:pass@host1276.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1276#frag"}
+Atlas_Cases_List.c	red	=log
+Atlas_Cases_List.c	wire	=log
+Atlas_Cases_List.c	var	{"atlas_cases_list":{"status":"https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag","source_kind":"https://user:pass@host1276.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1276#frag","include_muted":false,"limit":-3}}
+Atlas_Cases_List.c	dump	Atlas_Cases_List{status="https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag", source_kind="https://user:pass@host1276.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1276#frag", include_muted=false, limit=-3}
+Atlas_Cases_List.c	p.wire	ok Atlas_Cases_List{status="https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag", source_kind="https://user:pass@host1276.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1276#frag", include_muted=false, limit=0}
+Atlas_Cases_List.c	ui.wire	=p.wire
+Atlas_Cases_List.c	clone	same
+Atlas_Case_Get.zero	log	{"type":"atlas_case_get","case_id":""}
+Atlas_Case_Get.zero	red	=log
+Atlas_Case_Get.zero	wire	=log
+Atlas_Case_Get.zero	var	{"atlas_case_get":{"case_id":""}}
+Atlas_Case_Get.zero	dump	Atlas_Case_Get{case_id=""}
+Atlas_Case_Get.zero	p.wire	=dump
+Atlas_Case_Get.zero	ui.wire	=p.wire
+Atlas_Case_Get.zero	clone	same
+Atlas_Case_Get.a	log	{"type":"atlas_case_get","case_id":"s1278 \"q\\\" \n\t ✓"}
+Atlas_Case_Get.a	red	=log
+Atlas_Case_Get.a	wire	=log
+Atlas_Case_Get.a	var	{"atlas_case_get":{"case_id":"s1278 \"q\\\" \n\t ✓"}}
+Atlas_Case_Get.a	dump	Atlas_Case_Get{case_id="s1278 \"q\\\" \n\t ✓"}
+Atlas_Case_Get.a	p.wire	=dump
+Atlas_Case_Get.a	ui.wire	=p.wire
+Atlas_Case_Get.a	clone	same
+Atlas_Case_Get.b	log	{"type":"atlas_case_get","case_id":"timer wk1278: wait"}
+Atlas_Case_Get.b	red	=log
+Atlas_Case_Get.b	wire	=log
+Atlas_Case_Get.b	var	{"atlas_case_get":{"case_id":"timer wk1278: wait"}}
+Atlas_Case_Get.b	dump	Atlas_Case_Get{case_id="timer wk1278: wait"}
+Atlas_Case_Get.b	p.wire	=dump
+Atlas_Case_Get.b	ui.wire	=p.wire
+Atlas_Case_Get.b	clone	same
+Atlas_Case_Get.c	log	{"type":"atlas_case_get","case_id":"https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag"}
+Atlas_Case_Get.c	red	=log
+Atlas_Case_Get.c	wire	=log
+Atlas_Case_Get.c	var	{"atlas_case_get":{"case_id":"https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag"}}
+Atlas_Case_Get.c	dump	Atlas_Case_Get{case_id="https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag"}
+Atlas_Case_Get.c	p.wire	=dump
+Atlas_Case_Get.c	ui.wire	=p.wire
+Atlas_Case_Get.c	clone	same
+Atlas_Case_Mute.zero	log	{"type":"atlas_case_mute","case_id":""}
+Atlas_Case_Mute.zero	red	=log
+Atlas_Case_Mute.zero	wire	=log
+Atlas_Case_Mute.zero	var	{"atlas_case_mute":{"case_id":"","days":0,"reason":""}}
+Atlas_Case_Mute.zero	dump	Atlas_Case_Mute{case_id="", days=0, reason=""}
+Atlas_Case_Mute.zero	p.wire	=dump
+Atlas_Case_Mute.zero	ui.wire	=p.wire
+Atlas_Case_Mute.zero	clone	same
+Atlas_Case_Mute.a	log	{"type":"atlas_case_mute","case_id":"s1281 \"q\\\" \n\t ✓","days":33,"reason":"s1283 \"q\\\" \n\t ✓"}
+Atlas_Case_Mute.a	red	{"type":"atlas_case_mute","case_id":"s1281 \"q\\\" \n\t ✓","days":33,"reason":"<redacted 17 bytes>"}
+Atlas_Case_Mute.a	wire	=log
+Atlas_Case_Mute.a	var	{"atlas_case_mute":{"case_id":"s1281 \"q\\\" \n\t ✓","days":33,"reason":"s1283 \"q\\\" \n\t ✓"}}
+Atlas_Case_Mute.a	dump	Atlas_Case_Mute{case_id="s1281 \"q\\\" \n\t ✓", days=33, reason="s1283 \"q\\\" \n\t ✓"}
+Atlas_Case_Mute.a	p.wire	=dump
+Atlas_Case_Mute.a	ui.wire	=p.wire
+Atlas_Case_Mute.a	clone	same
+Atlas_Case_Mute.b	log	{"type":"atlas_case_mute","case_id":"https://user:pw@host1281.example/p?q=1#f","reason":"timer wk1283: wait"}
+Atlas_Case_Mute.b	red	{"type":"atlas_case_mute","case_id":"https://user:pw@host1281.example/p?q=1#f","reason":"<redacted 18 bytes>"}
+Atlas_Case_Mute.b	wire	=log
+Atlas_Case_Mute.b	var	{"atlas_case_mute":{"case_id":"https://user:pw@host1281.example/p?q=1#f","days":-3,"reason":"timer wk1283: wait"}}
+Atlas_Case_Mute.b	dump	Atlas_Case_Mute{case_id="https://user:pw@host1281.example/p?q=1#f", days=-3, reason="timer wk1283: wait"}
+Atlas_Case_Mute.b	p.wire	ok Atlas_Case_Mute{case_id="https://user:pw@host1281.example/p?q=1#f", days=0, reason="timer wk1283: wait"}
+Atlas_Case_Mute.b	ui.wire	=p.wire
+Atlas_Case_Mute.b	clone	same
+Atlas_Case_Mute.c	log	{"type":"atlas_case_mute","case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","reason":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}
+Atlas_Case_Mute.c	red	{"type":"atlas_case_mute","case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","reason":"<redacted 119 bytes>"}
+Atlas_Case_Mute.c	wire	=log
+Atlas_Case_Mute.c	var	{"atlas_case_mute":{"case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","days":-3,"reason":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}}
+Atlas_Case_Mute.c	dump	Atlas_Case_Mute{case_id="https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag", days=-3, reason="https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}
+Atlas_Case_Mute.c	p.wire	ok Atlas_Case_Mute{case_id="https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag", days=0, reason="https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}
+Atlas_Case_Mute.c	ui.wire	=p.wire
+Atlas_Case_Mute.c	clone	same
+Atlas_Case_Unmute.zero	log	{"type":"atlas_case_unmute","case_id":""}
+Atlas_Case_Unmute.zero	red	=log
+Atlas_Case_Unmute.zero	wire	=log
+Atlas_Case_Unmute.zero	var	{"atlas_case_unmute":{"case_id":""}}
+Atlas_Case_Unmute.zero	dump	Atlas_Case_Unmute{case_id=""}
+Atlas_Case_Unmute.zero	p.wire	=dump
+Atlas_Case_Unmute.zero	ui.wire	=p.wire
+Atlas_Case_Unmute.zero	clone	same
+Atlas_Case_Unmute.a	log	{"type":"atlas_case_unmute","case_id":"s1284 \"q\\\" \n\t ✓"}
+Atlas_Case_Unmute.a	red	=log
+Atlas_Case_Unmute.a	wire	=log
+Atlas_Case_Unmute.a	var	{"atlas_case_unmute":{"case_id":"s1284 \"q\\\" \n\t ✓"}}
+Atlas_Case_Unmute.a	dump	Atlas_Case_Unmute{case_id="s1284 \"q\\\" \n\t ✓"}
+Atlas_Case_Unmute.a	p.wire	=dump
+Atlas_Case_Unmute.a	ui.wire	=p.wire
+Atlas_Case_Unmute.a	clone	same
+Atlas_Case_Unmute.b	log	{"type":"atlas_case_unmute","case_id":"user:pw@bare1284.example/x"}
+Atlas_Case_Unmute.b	red	=log
+Atlas_Case_Unmute.b	wire	=log
+Atlas_Case_Unmute.b	var	{"atlas_case_unmute":{"case_id":"user:pw@bare1284.example/x"}}
+Atlas_Case_Unmute.b	dump	Atlas_Case_Unmute{case_id="user:pw@bare1284.example/x"}
+Atlas_Case_Unmute.b	p.wire	=dump
+Atlas_Case_Unmute.b	ui.wire	=p.wire
+Atlas_Case_Unmute.b	clone	same
+Atlas_Case_Unmute.c	log	{"type":"atlas_case_unmute","case_id":"https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag"}
+Atlas_Case_Unmute.c	red	=log
+Atlas_Case_Unmute.c	wire	=log
+Atlas_Case_Unmute.c	var	{"atlas_case_unmute":{"case_id":"https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag"}}
+Atlas_Case_Unmute.c	dump	Atlas_Case_Unmute{case_id="https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag"}
+Atlas_Case_Unmute.c	p.wire	=dump
+Atlas_Case_Unmute.c	ui.wire	=p.wire
+Atlas_Case_Unmute.c	clone	same
+Atlas_Case_Resolve.zero	log	{"type":"atlas_case_resolve","case_id":""}
+Atlas_Case_Resolve.zero	red	=log
+Atlas_Case_Resolve.zero	wire	=log
+Atlas_Case_Resolve.zero	var	{"atlas_case_resolve":{"case_id":""}}
+Atlas_Case_Resolve.zero	dump	Atlas_Case_Resolve{case_id=""}
+Atlas_Case_Resolve.zero	p.wire	=dump
+Atlas_Case_Resolve.zero	ui.wire	=p.wire
+Atlas_Case_Resolve.zero	clone	same
+Atlas_Case_Resolve.a	log	{"type":"atlas_case_resolve","case_id":"s1287 \"q\\\" \n\t ✓"}
+Atlas_Case_Resolve.a	red	=log
+Atlas_Case_Resolve.a	wire	=log
+Atlas_Case_Resolve.a	var	{"atlas_case_resolve":{"case_id":"s1287 \"q\\\" \n\t ✓"}}
+Atlas_Case_Resolve.a	dump	Atlas_Case_Resolve{case_id="s1287 \"q\\\" \n\t ✓"}
+Atlas_Case_Resolve.a	p.wire	=dump
+Atlas_Case_Resolve.a	ui.wire	=p.wire
+Atlas_Case_Resolve.a	clone	same
+Atlas_Case_Resolve.b	log	{"type":"atlas_case_resolve","case_id":"subagent"}
+Atlas_Case_Resolve.b	red	=log
+Atlas_Case_Resolve.b	wire	=log
+Atlas_Case_Resolve.b	var	{"atlas_case_resolve":{"case_id":"subagent"}}
+Atlas_Case_Resolve.b	dump	Atlas_Case_Resolve{case_id="subagent"}
+Atlas_Case_Resolve.b	p.wire	=dump
+Atlas_Case_Resolve.b	ui.wire	=p.wire
+Atlas_Case_Resolve.b	clone	same
+Atlas_Case_Resolve.c	log	{"type":"atlas_case_resolve","case_id":"https://user:pass@host1287.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1287#frag"}
+Atlas_Case_Resolve.c	red	=log
+Atlas_Case_Resolve.c	wire	=log
+Atlas_Case_Resolve.c	var	{"atlas_case_resolve":{"case_id":"https://user:pass@host1287.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1287#frag"}}
+Atlas_Case_Resolve.c	dump	Atlas_Case_Resolve{case_id="https://user:pass@host1287.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1287#frag"}
+Atlas_Case_Resolve.c	p.wire	=dump
+Atlas_Case_Resolve.c	ui.wire	=p.wire
+Atlas_Case_Resolve.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -14050,6 +14210,11 @@ pi_tab_open	parse.digest	12b0dfbd16c7d886 51
 pi_tab_status	parse.digest	2a33f45bd140b41b 21
 pi_tab_send	parse.digest	542d4df40694f3db 31
 pi_tab_close	parse.digest	f0c7902f2e3e05de 21
+atlas_cases_list	parse.digest	a7ed03c7535ba01c 51
+atlas_case_get	parse.digest	98c9608eff1cf9f9 21
+atlas_case_mute	parse.digest	68c851554428f6ee 41
+atlas_case_unmute	parse.digest	ee6c31fc75676bf4 21
+atlas_case_resolve	parse.digest	ca06f88c8a4a4f4b 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

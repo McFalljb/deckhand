@@ -479,6 +479,12 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "pi_tab_status", args = "tab_id", does = "read a peer pi tab's status: data {tab_id, session_id, state (working|idle|stopped), agent, ready, waiting, question, blockers, model?, thinking?}. A pi tab sees only peers it spawned in its current conversation. Never broadcast in an event", who = .Own_Session},
 	{type = "pi_tab_send", args = "tab_id, message", does = "send a follow-up prompt or slash command (e.g. /autoresearch go, /skill:...) to an owned peer pi tab (parks while booting; slash commands require the peer to be idle)", who = .Own_Session, long_running = true},
 	{type = "pi_tab_close", args = "tab_id", does = "close an owned peer pi tab (refused if the user typed or prompted in it, or has pending comments in it)", who = .Own_Session},
+	// Self-Improving Harness v3 PR 2: Unified Case Store (atlas_cases.odin)
+	{type = "atlas_cases_list", args = "status?, source_kind?, include_muted?, limit?", does = "list unified Atlas Cases from <data_dir>/metrics/atlas-cases.json sorted by (severity_tier, friction_minutes, distinct_root_sessions, last_seen_ts) with live Case mute status (evaluating expiry and 2x-spike auto-lift); user only. Never broadcast in an event", who = .User},
+	{type = "atlas_case_get", args = "case_id", does = "read-only, secret-redacted, re-scanned, data-fenced forensic inspection of one Atlas Case (enforcing caller project scope and failing closed if safety re-scan trips; denied to .Mod). Never broadcast in an event", who = .Own_Session},
+	{type = "atlas_case_mute", args = "case_id, days?, reason?", does = "mute an Atlas Case in rejected-proposals.json (default 30d, max 90d, auto-lifting on expiry or >= 2x rate spike; strictly refuses severity_tier 1 Harness / MCP Breakage); local user only", who = .User_Here},
+	{type = "atlas_case_unmute", args = "case_id", does = "remove an active Atlas Case mute from rejected-proposals.json; local user only", who = .User_Here},
+	{type = "atlas_case_resolve", args = "case_id", does = "mark an Atlas Case resolved in <data_dir>/metrics/atlas-cases.json; local user only", who = .User_Here},
 }
 
 command_spec :: proc(type: string) -> ^Command_Spec {

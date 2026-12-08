@@ -159,3 +159,68 @@ rejections_any_scope_paraphrase_and_forgotten_suppression :: proc(t: ^testing.T)
 	b_forg_skill, _, e_forg_skill := rejection_is_blocked_any_scope(f_sig, "skill", "Never auto-format generated SQL migration files in repo")
 	testing.expect(t, !b_forg_skill && e_forg_skill == "", "FORGOTTEN.md must NOT block skill proposals")
 }
+
+@(test)
+rejection_case_mutes_tier1_refusal_expiry_spike_autolift_and_isolation :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dh-rej-case-test-%d-%d", posix.getpid(), time.now()._nsec)
+	_ = os.make_directory_all(fmt.tprintf("%s/metrics", root))
+	old_home := home_root
+	old_state := state
+	home_root = root
+	state = {}
+	defer {
+		home_root = old_home
+		state = old_state
+		_ = os.remove_all(root)
+	}
+
+	t0: i64 = 1760000000
+
+	// 1. Strictly refuses severity_tier == 1 (Harness / MCP Breakage).
+	_, ok_t1, err_t1 := rejection_mute_case("case_mcp_111111111111", "MCP tool broken", "noisy", 1, 0.50, 30, t0)
+	testing.expect(t, !ok_t1 && strings.contains(err_t1, "tier 1"), "tier 1 mute must be refused")
+
+	// 2. Mutes tier 2 Case with baseline_rate = 0.25 and 30d expiry.
+	me, ok_m, err_m := rejection_mute_case("case_pc_222222222222", "Always run odin test before pushing commits", "temporary", 2, 0.25, 30, t0)
+	testing.expectf(t, ok_m && err_m == "", "mute failed: %s", err_m)
+	testing.expect_value(t, me.target_surface, "case")
+	testing.expect_value(t, me.expires_ts, t0 + 30 * 86400)
+	testing.expect_value(t, me.baseline_rate_at_suppress, 0.25)
+
+	// 3. Case mute must NEVER interfere with proposal fuzzy matching on memory/skill surfaces.
+	blk_mem, _, err_bm := rejection_is_blocked_any_scope("mem_unrelated", "memory", "Always run odin test before pushing commits")
+	testing.expect(t, !blk_mem && err_bm == "", "case mute must never block memory proposals")
+	blk_case_fuzzy, _, err_cf := rejection_is_blocked_any_scope("case_other_999999999999", "case", "Always run odin test before pushing commits")
+	testing.expect(t, !blk_case_fuzzy && err_cf == "", "case mute must never fuzzy-match another case_id")
+
+	// 4. rejection_list_apply emits expires_ts and baseline_rate_at_suppress additively.
+	ls := run_command(Rejection_List{}, Caller{kind = .UI})
+	testing.expectf(t, ls.ok, "rejection_list: %s", ls.error)
+	testing.expect(t, strings.contains(ls.data, `"target_surface":"case"`), ls.data)
+	testing.expect(t, strings.contains(ls.data, fmt.tprintf(`"expires_ts":%d`, t0 + 30 * 86400)), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"baseline_rate_at_suppress":0.250000`), ls.data)
+
+	// 5. Stays muted below 2x spike and before expiry.
+	muted1, lifted1, _, _, err1 := rejection_case_is_muted("case_pc_222222222222", 0.49, t0 + 10 * 86400)
+	testing.expect(t, muted1 && !lifted1 && err1 == "", "must remain muted below 2x rate spike")
+
+	// 6. Auto-lifts and removes entry on >= 2x rate spike (0.50 >= 2 * 0.25).
+	muted2, lifted2, reason2, _, err2 := rejection_case_is_muted("case_pc_222222222222", 0.50, t0 + 11 * 86400)
+	testing.expect(t, !muted2 && lifted2 && reason2 == "rate_spike_2x" && err2 == "", "must auto-lift on >= 2x rate spike")
+	list_after_spike, _ := rejection_list_muted_cases(t0 + 11 * 86400)
+	testing.expect_value(t, len(list_after_spike), 0)
+
+	// 7. Auto-lifts on expiry (now >= expires_ts).
+	_, ok_m2, _ := rejection_mute_case("case_pc_333333333333", "Another case", "wait", 3, 0.10, 7, t0)
+	testing.expect(t, ok_m2, "mute 2")
+	muted3, lifted3, reason3, _, err3 := rejection_case_is_muted("case_pc_333333333333", 0.10, t0 + 7 * 86400)
+	testing.expect(t, !muted3 && lifted3 && reason3 == "expired" && err3 == "", "must auto-lift on expiry")
+
+	// 8. 1-click unmute removes mute immediately.
+	_, ok_m3, _ := rejection_mute_case("case_pc_444444444444", "Third case", "pause", 4, 0.0, 90, t0)
+	testing.expect(t, ok_m3, "mute 3")
+	rem, rerr := rejection_unmute_case("case_pc_444444444444")
+	testing.expect(t, rem && rerr == "", "unmute must succeed")
+	muted4, _, _, _, _ := rejection_case_is_muted("case_pc_444444444444", 0.0, t0 + 100)
+	testing.expect(t, !muted4, "must no longer be muted after unmute")
+}

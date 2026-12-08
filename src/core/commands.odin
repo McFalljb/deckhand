@@ -1012,6 +1012,12 @@ Command :: union {
 	Subagents_Adopt_All,
 	// Atlas Harness v3: consolidated Atlas learning & investigation model
 	Set_Atlas_Model,
+	// Self-Improving Harness v3 PR 2: Unified Case Store (atlas_cases.odin)
+	Atlas_Cases_List,
+	Atlas_Case_Get,
+	Atlas_Case_Mute,
+	Atlas_Case_Unmute,
+	Atlas_Case_Resolve,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1156,7 +1162,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -2050,6 +2056,16 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return skill_remove_apply(c, caller)
 	case Agents_Md_Propose:
 		return agents_md_propose_apply(c, caller)
+	case Atlas_Cases_List:
+		return atlas_cases_list_apply(c, caller)
+	case Atlas_Case_Get:
+		return atlas_case_get_apply(c, caller)
+	case Atlas_Case_Mute:
+		return atlas_case_mute_apply(c, caller)
+	case Atlas_Case_Unmute:
+		return atlas_case_unmute_apply(c, caller)
+	case Atlas_Case_Resolve:
+		return atlas_case_resolve_apply(c, caller)
 	case Session_Clusters:
 		return session_clusters_apply(c, caller)
 	case Rejection_List:

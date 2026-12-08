@@ -751,6 +751,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/native_memory_import.odin", "native_memory_load_summary", "jg.parse_string", "", ""}, // local metrics/native-memory-evidence.json (0600, O_NOFOLLOW, NATIVE_MEMORY_EVIDENCE_MAX_BYTES)
 		{"src/core/rejections.odin", "rejection_store_load_locked", "jg.parse_string", "", ""}, // local metrics/rejected-proposals.json (0600, REJECTION_STORE_MAX_BYTES)
 		{"src/core/pending_proposals.odin", "pending_proposals_load_locked", "jg.parse_string", "", ""}, // local metrics/pending-proposals.json (0600, PENDING_PROPOSALS_MAX_BYTES)
+		{"src/core/atlas_cases.odin", "atlas_cases_store_load_locked", "jg.parse_string", "", ""}, // local metrics/atlas-cases.json (0600, O_NOFOLLOW, ATLAS_CASES_MAX_BYTES)
 		{"src/core/synth_state.odin", "synth_state_load_locked", "jg.parse_string", "", ""}, // local metrics/synth-state.json (0600, size-capped)
 		{"src/core/atlas_problems.odin", "atlas_problem_state_load_path", "jg.parse_string", "", ""}, // local metrics/problem-state.json (0600, O_NOFOLLOW, ATLAS_PROBLEM_STATE_MAX_BYTES)
 		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)

@@ -183,6 +183,7 @@ init :: proc "c" () {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
+		_ = core.atlas_cases_refresh()
 		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)

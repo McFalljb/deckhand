@@ -15,6 +15,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
@@ -37,15 +38,19 @@ REJECTION_STORE_MAX_ENTRIES :: 500
 REJECTION_STORE_MAX_BYTES :: 1024 * 1024
 REJECTION_SUMMARY_MAX :: 240
 REJECTION_REASON_MAX :: 240
+REJECTION_CASE_MUTE_DEFAULT_DAYS :: 30
+REJECTION_CASE_MUTE_MAX_DAYS :: 90
 
 Rejection_Entry :: struct {
-	id:             string,
-	signature:      string,
-	target_surface: string, // "memory" | "skill" | "skill_patch" | "policy" | "rule"
-	scope_key:      string,
-	summary:        string,
-	reason:         string,
-	created_ts:     i64,
+	id:                        string,
+	signature:                 string,
+	target_surface:            string, // "memory" | "skill" | "skill_patch" | "policy" | "rule" | "case" | v2 proposal surfaces
+	scope_key:                 string,
+	summary:                   string,
+	reason:                    string,
+	created_ts:                i64,
+	expires_ts:                i64, // 0 = never expires (downgrade-safe additive field)
+	baseline_rate_at_suppress: f64, // rate when muted for 2x spike auto-lift (0 = omitted)
 }
 
 @(private = "file")
@@ -94,14 +99,27 @@ rejection_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec
 @(private = "file")
 rejection_entry_clone :: proc(e: Rejection_Entry, a: runtime.Allocator) -> Rejection_Entry {
 	return Rejection_Entry{
-		id             = strings.clone(e.id, a),
-		signature      = strings.clone(e.signature, a),
-		target_surface = strings.clone(e.target_surface, a),
-		scope_key      = strings.clone(e.scope_key, a),
-		summary        = strings.clone(e.summary, a),
-		reason         = strings.clone(e.reason, a),
-		created_ts     = e.created_ts,
+		id                        = strings.clone(e.id, a),
+		signature                 = strings.clone(e.signature, a),
+		target_surface            = strings.clone(e.target_surface, a),
+		scope_key                 = strings.clone(e.scope_key, a),
+		summary                   = strings.clone(e.summary, a),
+		reason                    = strings.clone(e.reason, a),
+		created_ts                = e.created_ts,
+		expires_ts                = e.expires_ts,
+		baseline_rate_at_suppress = e.baseline_rate_at_suppress,
 	}
+}
+
+@(private = "file")
+rejection_entry_is_expired :: proc(e: Rejection_Entry, now_s: i64) -> bool {
+	return e.expires_ts > 0 && now_s >= e.expires_ts
+}
+
+@(private = "file")
+rejection_clean_rate :: proc(r: f64) -> f64 {
+	if math.is_nan(r) || math.is_inf(r, 0) || r < 0 do return 0
+	return r
 }
 
 @(private = "file")
@@ -251,14 +269,27 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 		case json.Integer: cts = i64(tv)
 		case json.Float:   cts = i64(tv)
 		}
+		ets: i64 = 0
+		#partial switch tv in o["expires_ts"] {
+		case json.Integer: ets = i64(tv)
+		case json.Float:   ets = i64(tv)
+		}
+		brate: f64 = 0
+		#partial switch tv in o["baseline_rate_at_suppress"] {
+		case json.Integer: brate = f64(tv)
+		case json.Float:   brate = f64(tv)
+		}
+		brate = rejection_clean_rate(brate)
 		append(&entries, Rejection_Entry{
-			id             = strings.clone(string(id), allocator),
-			signature      = strings.clone(string(sig), allocator),
-			target_surface = strings.clone(string(surf), allocator),
-			scope_key      = strings.clone(string(skey), allocator),
-			summary        = strings.clone(string(summary), allocator),
-			reason         = strings.clone(string(reason), allocator),
-			created_ts     = cts,
+			id                        = strings.clone(string(id), allocator),
+			signature                 = strings.clone(string(sig), allocator),
+			target_surface            = strings.clone(string(surf), allocator),
+			scope_key                 = strings.clone(string(skey), allocator),
+			summary                   = strings.clone(string(summary), allocator),
+			reason                    = strings.clone(string(reason), allocator),
+			created_ts                = cts,
+			expires_ts                = ets > 0 ? ets : 0,
+			baseline_rate_at_suppress = brate,
 		})
 	}
 	rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
@@ -285,7 +316,15 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 		strings.write_string(&b, `,"scope_key":`); json_quote(&b, e.scope_key)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, e.summary)
 		strings.write_string(&b, `,"reason":`); json_quote(&b, e.reason)
-		fmt.sbprintf(&b, `,"created_ts":%d}`, e.created_ts)
+		fmt.sbprintf(&b, `,"created_ts":%d`, e.created_ts)
+		if e.expires_ts > 0 {
+			fmt.sbprintf(&b, `,"expires_ts":%d`, e.expires_ts)
+		}
+		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
+		if brate > 0 {
+			fmt.sbprintf(&b, `,"baseline_rate_at_suppress":%.6f`, brate)
+		}
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}\n")
 	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
@@ -310,7 +349,9 @@ rejection_is_blocked :: proc(signature, target_surface, scope_key: string) -> (b
 
 	entries, lerr := rejection_store_load_locked(context.temp_allocator)
 	if lerr != "" do return false, lerr
+	now := time.time_to_unix(time.now())
 	for e in entries {
+		if rejection_entry_is_expired(e, now) do continue
 		if e.signature == signature && e.target_surface == target_surface {
 			if e.scope_key == scope_key || e.scope_key == "" {
 				return true, ""
@@ -409,11 +450,15 @@ rejection_is_blocked_any_scope :: proc(signature, target_surface, candidate_text
 	sync.unlock(&rejection_mu)
 	if lerr != "" do return false, "", lerr
 
+	now := time.time_to_unix(time.now())
 	for e in entries {
+		if rejection_entry_is_expired(e, now) do continue
 		if e.target_surface != target_surface do continue
 		if signature != "" && e.signature == signature {
 			return true, "suppressed by user rejection store (exact signature)", ""
 		}
+		// Never run proposal fuzzy matching on Case mutes (target_surface == "case").
+		if target_surface == "case" do continue
 		if len(cand_tokens) >= 3 && e.summary != "" {
 			rej_fuzzy_text := e.summary
 			if is_skill_patch {
@@ -524,6 +569,168 @@ rejection_record :: proc(signature, target_surface, scope_key, summary, reason: 
 	}, true, ""
 }
 
+// ---- Case mutes (target_surface == "case", expiry & 2x-spike auto-lift) ----
+
+// Records or updates a Case mute in rejected-proposals.json (target_surface = "case").
+// Strictly refuses severity_tier == 1 (Harness / MCP Breakage cannot be muted).
+rejection_mute_case :: proc(
+	case_id, summary, reason: string,
+	severity_tier: int,
+	baseline_rate: f64,
+	duration_days := REJECTION_CASE_MUTE_DEFAULT_DAYS,
+	now_override: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (entry: Rejection_Entry, ok: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" {
+		return {}, false, "case_id is required"
+	}
+	if severity_tier == 1 {
+		return {}, false, "Harness / MCP Breakage (severity tier 1) cases cannot be muted"
+	}
+	days := duration_days
+	if days <= 0 do days = REJECTION_CASE_MUTE_DEFAULT_DAYS
+	if days > REJECTION_CASE_MUTE_MAX_DAYS do days = REJECTION_CASE_MUTE_MAX_DAYS
+
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+	expires := now + i64(days) * 86400
+	brate := rejection_clean_rate(baseline_rate)
+
+	sync.lock(&rejection_mu)
+	defer sync.unlock(&rejection_mu)
+
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	if lerr != "" do return {}, false, lerr
+
+	clean_summary := rejection_clean_text(summary, REJECTION_SUMMARY_MAX, context.temp_allocator)
+	clean_reason := rejection_clean_text(reason, REJECTION_REASON_MAX, context.temp_allocator)
+
+	for &e in entries {
+		if e.target_surface == "case" && e.signature == cid {
+			if clean_summary != "" do e.summary = clean_summary
+			e.reason = clean_reason
+			e.created_ts = now
+			e.expires_ts = expires
+			e.baseline_rate_at_suppress = brate
+			if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+				return {}, false, werr
+			}
+			return rejection_entry_clone(e, allocator), true, ""
+		}
+	}
+
+	ne := Rejection_Entry{
+		id                        = rejection_gen_id(context.temp_allocator),
+		signature                 = cid,
+		target_surface            = "case",
+		scope_key                 = "",
+		summary                   = clean_summary,
+		reason                    = clean_reason,
+		created_ts                = now,
+		expires_ts                = expires,
+		baseline_rate_at_suppress = brate,
+	}
+	append(&entries, ne)
+	if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+		return {}, false, werr
+	}
+	return rejection_entry_clone(ne, allocator), true, ""
+}
+
+// Checks whether a Case is actively muted in rejected-proposals.json.
+// Automatically lifts and removes the mute entry on expiry (expires_ts > 0 && now >= expires_ts)
+// OR a >= 2x rate spike (baseline > 0 && current >= baseline*2.0, or baseline <= 0 && current >= 2.0).
+rejection_case_is_muted :: proc(
+	case_id: string,
+	current_rate: f64,
+	now_override: i64 = 0,
+	allocator := context.temp_allocator,
+) -> (muted: bool, auto_lifted: bool, lift_reason: string, entry: Rejection_Entry, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" do return false, false, "", {}, ""
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+
+	sync.lock(&rejection_mu)
+	defer sync.unlock(&rejection_mu)
+
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, false, "", {}, lerr
+
+	idx := -1
+	for e, i in entries {
+		if e.target_surface == "case" && e.signature == cid {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 do return false, false, "", {}, ""
+
+	e := entries[idx]
+	reason := ""
+	if rejection_entry_is_expired(e, now) {
+		reason = "expired"
+	} else if !math.is_nan(current_rate) && !math.is_inf(current_rate, 0) && current_rate >= 0 {
+		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
+		if (brate > 0 && current_rate >= brate * 2.0) || (brate <= 0 && current_rate >= 2.0) {
+			reason = "rate_spike_2x"
+		}
+	}
+
+	if reason != "" {
+		cloned := rejection_entry_clone(e, allocator)
+		ordered_remove(&entries, idx)
+		if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+			return false, false, "", {}, werr
+		}
+		return false, true, reason, cloned, ""
+	}
+
+	return true, false, "", rejection_entry_clone(e, allocator), ""
+}
+
+// Removes an active Case mute from rejected-proposals.json.
+rejection_unmute_case :: proc(case_id: string) -> (removed: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" do return false, "case_id is required"
+
+	sync.lock(&rejection_mu)
+	defer sync.unlock(&rejection_mu)
+
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+
+	found := false
+	for i := len(entries) - 1; i >= 0; i -= 1 {
+		if entries[i].target_surface == "case" && entries[i].signature == cid {
+			ordered_remove(&entries, i)
+			found = true
+		}
+	}
+	if !found do return false, ""
+	if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+		return false, werr
+	}
+	return true, ""
+}
+
+// Lists active (non-expired) Case mutes from rejected-proposals.json.
+rejection_list_muted_cases :: proc(now_override: i64 = 0, allocator := context.temp_allocator) -> (out: [dynamic]Rejection_Entry, err: string) {
+	out = make([dynamic]Rejection_Entry, allocator)
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+
+	sync.lock(&rejection_mu)
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	sync.unlock(&rejection_mu)
+	if lerr != "" do return out, lerr
+
+	for e in entries {
+		if e.target_surface != "case" do continue
+		if rejection_entry_is_expired(e, now) do continue
+		append(&out, rejection_entry_clone(e, allocator))
+	}
+	return out, ""
+}
+
 // ---- command handlers ----
 
 rejection_list_apply :: proc(c: Rejection_List, caller: Caller) -> (Result, bool) {
@@ -545,7 +752,15 @@ rejection_list_apply :: proc(c: Rejection_List, caller: Caller) -> (Result, bool
 		strings.write_string(&b, `,"scope_key":`); json_quote(&b, e.scope_key)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, e.summary)
 		strings.write_string(&b, `,"reason":`); json_quote(&b, e.reason)
-		fmt.sbprintf(&b, `,"created_ts":%d}`, e.created_ts)
+		fmt.sbprintf(&b, `,"created_ts":%d`, e.created_ts)
+		if e.expires_ts > 0 {
+			fmt.sbprintf(&b, `,"expires_ts":%d`, e.expires_ts)
+		}
+		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
+		if brate > 0 {
+			fmt.sbprintf(&b, `,"baseline_rate_at_suppress":%.6f`, brate)
+		}
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]}`)
 	return {ok = true, data = strings.to_string(b)}, false

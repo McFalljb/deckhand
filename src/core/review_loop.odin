@@ -158,18 +158,23 @@ apply_set_review_budget :: proc(c: Set_Review_Budget) -> (Result, bool) {
 papercut_mu: sync.Mutex
 
 Papercut_Entry :: struct {
-	id:            string,
-	date:          string,
-	ts:            i64, // optional unix seconds (0 for legacy entries without ts:)
-	target_kind:   string,
-	target_name:   string,
-	project:       string,
-	harness:       string,
-	session_id:    string,
-	what_tried:    string,
-	expected:      string,
-	actual:        string,
-	suggested_fix: string,
+	id:                string,
+	date:              string,
+	ts:                i64, // optional unix seconds (0 for legacy entries without ts:)
+	target_kind:       string,
+	target_name:       string,
+	project:           string,
+	harness:           string,
+	session_id:        string,
+	what_tried:        string,
+	expected:          string,
+	actual:            string,
+	suggested_fix:     string,
+	// Hardened provenance fields (verified strictly against core's stamped_papercuts registry in atlas-cases.json):
+	origin_project_id: u64,
+	core_stamped:      bool,
+	user_filed:        bool,
+	unverified_source: bool,
 }
 
 Papercut_Group :: struct {
@@ -191,7 +196,7 @@ papercut_valid_target_kind :: proc(k: string) -> (string, bool) {
 	return "", false
 }
 
-@(private = "file")
+@(private = "package")
 papercut_sanitize_name :: proc(s: string) -> string {
 	t := strings.trim_space(s)
 	if t == "" do return ""
@@ -213,7 +218,7 @@ papercut_gen_id :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("pc_%s", string(hex.encode(rnd[:], context.temp_allocator)), allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 papercut_escape_pipe :: proc(s: string) -> string {
 	out, _ := strings.replace_all(s, "|", "/", context.temp_allocator)
 	return out
@@ -230,6 +235,12 @@ papercut_format_line :: proc(e: Papercut_Entry, allocator := context.temp_alloca
 	if e.project != "" {
 		strings.write_string(&b, " proj:")
 		strings.write_string(&b, e.project)
+	}
+	if e.origin_project_id > 0 {
+		fmt.sbprintf(&b, " proj_id:%d", e.origin_project_id)
+	}
+	if e.core_stamped {
+		strings.write_string(&b, " stamped:1")
 	}
 	if e.harness != "" {
 		strings.write_string(&b, " harness:")
@@ -313,6 +324,23 @@ papercut_parse_line :: proc(line: string, default_kind: string) -> (e: Papercut_
 	return e, true
 }
 
+@(private = "file")
+papercut_entry_passes_rescan :: proc(e: Papercut_Entry) -> bool {
+	if memory_scan_write_text(e.target_name) != "" do return false
+	if memory_scan_write_text(e.what_tried) != "" do return false
+	if memory_scan_write_text(e.expected) != "" do return false
+	if memory_scan_write_text(e.actual) != "" do return false
+	if strings.trim_space(e.suggested_fix) != "" {
+		if memory_scan_write_text(e.suggested_fix) != "" do return false
+	}
+	return true
+}
+
+// Reads papercut entries from disk with mandatory read-time re-scan & tamper-evident stamp verification:
+// 1. Every text field is re-scanned via memory_scan_write_text; any secret/PEM/bidi/control/injection
+//    tampering is quarantined (excluded from results, atlas-cases.json, Inbox, and Fix Sessions).
+// 2. core_stamped / origin_project_id / user_filed are NEVER trusted from markdown bracket tokens;
+//    they are verified strictly against core's stamped_papercuts SHA-256 registry in atlas-cases.json.
 @(private = "package")
 papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allocator := context.temp_allocator) -> [dynamic]Papercut_Entry {
 	out := make([dynamic]Papercut_Entry, allocator)
@@ -326,20 +354,35 @@ papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allo
 		for line in strings.split_lines(raw, context.temp_allocator) {
 			e, ok := papercut_parse_line(line, k)
 			if !ok do continue
+			// Mandatory read-time re-scan (Spec §3.2.C & §5.1 #2): quarantine tampered entries.
+			if !papercut_entry_passes_rescan(e) do continue
 			if project_filter != "" && e.project != project_filter do continue
+
+			// Tamper-evident provenance check (Spec §3.2.C & §5.1 #3): NEVER trust disk tokens.
+			digest := atlas_papercut_content_sha256(
+				e.id, e.target_kind, e.target_name,
+				e.what_tried, e.expected, e.actual, e.suggested_fix,
+				context.temp_allocator,
+			)
+			stamp, verified := atlas_cases_verify_papercut_stamp(e.id, digest, context.temp_allocator)
+
 			append(&out, Papercut_Entry{
-				id            = strings.clone(e.id, allocator),
-				date          = strings.clone(e.date, allocator),
-				ts            = e.ts,
-				target_kind   = strings.clone(e.target_kind, allocator),
-				target_name   = strings.clone(e.target_name, allocator),
-				project       = strings.clone(e.project, allocator),
-				harness       = strings.clone(e.harness, allocator),
-				session_id    = strings.clone(e.session_id, allocator),
-				what_tried    = strings.clone(e.what_tried, allocator),
-				expected      = strings.clone(e.expected, allocator),
-				actual        = strings.clone(e.actual, allocator),
-				suggested_fix = strings.clone(e.suggested_fix, allocator),
+				id                = strings.clone(e.id, allocator),
+				date              = strings.clone(e.date, allocator),
+				ts                = e.ts,
+				target_kind       = strings.clone(e.target_kind, allocator),
+				target_name       = strings.clone(e.target_name, allocator),
+				project           = strings.clone(e.project, allocator),
+				harness           = strings.clone(e.harness, allocator),
+				session_id        = strings.clone(e.session_id, allocator),
+				what_tried        = strings.clone(e.what_tried, allocator),
+				expected          = strings.clone(e.expected, allocator),
+				actual            = strings.clone(e.actual, allocator),
+				suggested_fix     = strings.clone(e.suggested_fix, allocator),
+				origin_project_id = verified ? stamp.origin_project_id : 0,
+				core_stamped      = verified,
+				user_filed        = verified ? stamp.user_filed : false,
+				unverified_source = !verified,
 			})
 		}
 	}
@@ -388,27 +431,37 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	proj := memory_sanitize_tag(c.project)
 	harness := memory_sanitize_tag(strings.to_lower(strings.trim_space(c.harness), context.temp_allocator))
 	sid := papercut_sanitize_name(c.session_id)
-	// Anti-spoofing: project sessions ALWAYS get stamped with their real project & session ID.
+	origin_project_id: u64 = 0
+	user_filed := is_local
+	core_stamped := true
+	// Anti-spoofing: project sessions ALWAYS get stamped with their real registered numeric project_id & session ID.
 	if s, is_proj := memory_caller_project_session(caller); is_proj {
 		if s == nil do return fail("project session unavailable"), false
 		proj = memory_sanitize_tag(memory_project_label(s.cwd))
+		origin_project_id = s.project_id
 		real_sid := s.pi_session_id != "" ? s.pi_session_id : fmt.tprintf("%d", s.id)
 		sid = papercut_sanitize_name(real_sid)
+	} else if is_local {
+		origin_project_id = atlas_find_registered_project_id(c.project)
 	}
 
 	entry := Papercut_Entry{
-		id            = papercut_gen_id(),
-		date          = memory_today_utc(),
-		ts            = time.now()._nsec / 1_000_000_000,
-		target_kind   = tk,
-		target_name   = tname,
-		project       = proj,
-		harness       = harness,
-		session_id    = sid,
-		what_tried    = clean_tried,
-		expected      = clean_expected,
-		actual        = clean_actual,
-		suggested_fix = clean_fix,
+		id                = papercut_gen_id(),
+		date              = memory_today_utc(),
+		ts                = time.now()._nsec / 1_000_000_000,
+		target_kind       = tk,
+		target_name       = tname,
+		project           = proj,
+		harness           = harness,
+		session_id        = sid,
+		what_tried        = clean_tried,
+		expected          = clean_expected,
+		actual            = clean_actual,
+		suggested_fix     = clean_fix,
+		origin_project_id = origin_project_id,
+		core_stamped      = core_stamped,
+		user_filed        = user_filed,
+		unverified_source = !core_stamped,
 	}
 
 	rel := fmt.tprintf("papercuts/%s.md", tk)
@@ -418,14 +471,17 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	line := papercut_format_line(entry)
 
 	sync.lock(&papercut_mu)
-	defer sync.unlock(&papercut_mu)
 
 	if !is_local && papercut_count_recent_agent(86400) >= papercut_daily_agent_cap {
+		sync.unlock(&papercut_mu)
 		return fail(fmt.tprintf("daily agent papercut cap reached (%d/day)", papercut_daily_agent_cap)), false
 	}
 
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs)
-	if rerr != "" do return fail(rerr), false
+	if rerr != "" {
+		sync.unlock(&papercut_mu)
+		return fail(rerr), false
+	}
 
 	// Record baseline if file existed before and is not yet tracked in ledger.
 	if prev_exists && !ledger_has_entry(lid) {
@@ -444,6 +500,7 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	next_raw := strings.to_string(next_b)
 
 	if wok, werr := memory_write_atomic(mem_dir, abs, next_raw); !wok {
+		sync.unlock(&papercut_mu)
 		return fail(werr), false
 	}
 
@@ -462,8 +519,15 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 		} else {
 			_ = posix.unlink(strings.clone_to_cstring(abs, context.temp_allocator))
 		}
+		sync.unlock(&papercut_mu)
 		return fail(lerr), false
 	}
+	sync.unlock(&papercut_mu)
+
+	// Record tamper-evident provenance stamp in core-owned atlas-cases.json and cluster into Cases/Inbox.
+	root_key := atlas_root_session_key(entry.session_id, "", "", nil, preserve_subagent = false, allocator = context.temp_allocator)
+	_, _ = atlas_cases_record_papercut_stamp(entry, root_key)
+	_, _, _ = atlas_cases_ingest_papercuts()
 
 	memory_sync_trigger()
 
@@ -473,7 +537,7 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	strings.write_string(&b, `,"target_name":`); json_quote(&b, tname)
 	strings.write_string(&b, `,"file":`); json_quote(&b, rel)
 	strings.write_string(&b, `,"tier":"recall"`)
-	fmt.sbprintf(&b, `,"change_id":%d}`, le.change_id)
+	fmt.sbprintf(&b, `,"origin_project_id":%d,"core_stamped":%v,"change_id":%d}`, entry.origin_project_id, entry.core_stamped, le.change_id)
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
@@ -6850,6 +6914,7 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	review_home_dir_override = ""
 	review_digest_sync_count = 0
 	atlas_metrics_reset(budget_dir_override)
+	atlas_cases_reset_for_test()
 }
 
 @(private = "file")

@@ -1340,3 +1340,154 @@ pending_proposals_command_guard_roundtrip_approve_to_claude_active :: proc(t: ^t
 	testing.expect(t, strings.contains(act.data, `"shadow_mode":true`), act.data)
 	testing.expect(t, strings.contains(act.data, POLICY_NUDGE_PREFER_RG), act.data)
 }
+
+@(test)
+pending_proposals_v2_envelope_v1_compat_and_typed_payloads :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dh-prop-v2-test-%d-%d", posix.getpid(), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	notes_d := fmt.tprintf("%s/notes", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/metrics", data_d))
+	_ = os.make_directory_all(fmt.tprintf("%s/memory", notes_d))
+
+	old_home := home_root
+	old_state := state
+	old_dd, had_dd := os.lookup_env("DECKHAND_DATA_DIR", context.allocator)
+	os.set_env("DECKHAND_DATA_DIR", data_d)
+	home_root = data_d
+	state = {}
+	state.settings.home_dir = notes_d
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = false
+	ledger_reset(data_d)
+	review_loop_reset(data_d)
+	pending_proposals_reset_cache_for_test()
+	atlas_cases_reset_for_test()
+	defer {
+		review_loop_reset("")
+		ledger_reset("")
+		pending_proposals_reset_cache_for_test()
+		atlas_cases_reset_for_test()
+		home_root = old_home
+		state = old_state
+		if had_dd do os.set_env("DECKHAND_DATA_DIR", old_dd)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		delete(old_dd)
+		_ = os.remove_all(root)
+	}
+
+	ui := Caller{kind = .UI}
+
+	// 1. Seamless load of legacy v1 pending-proposals.json + unknown future v2 kind preservation.
+	ppath := pending_proposals_path(context.temp_allocator)
+	legacy_v1 := `{"version":1,"proposals":[{"id":"prop_legacy01","kind":"memory","signature":"mem_0123456789abcdef","scope_key":"","summary":"Legacy note","why":"v1 test","mem_text":"Always keep v1 compatibility","mem_kind":"lesson","mem_target":"recall","seen_sessions":1,"created_ts":1760000001},{"id":"prop_future01","kind":"future_widget","signature":"fut_0123456789abcdef","scope_key":"","summary":"Future kind","why":"forward compat","payload":{"alpha":42,"beta":"keep"},"created_ts":1760000002}]}` + "\n"
+	_ = os.write_entire_file(ppath, transmute([]u8)legacy_v1)
+	pending_proposals_reset_cache_for_test()
+	testing.expect_value(t, pending_proposals_refresh(), 2)
+
+	// 2. Seed two linked Cases in atlas-cases.json.
+	cid_trig := atlas_case_make_id("err", {"odin-flag"})
+	cid_fix := atlas_case_make_id("pc", {"deckhand", "tabs"})
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = cid_trig, source_kind = "tool_problem", severity_tier = 2, status = "observed",
+		title = "Odin build flag error", current_hits = 5, current_uses = 10, current_rate = 0.5,
+	})
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = cid_fix, source_kind = "papercut", severity_tier = 2, status = "observed",
+		title = "Deckhand tab papercut", target_kind = "deckhand", target_name = "tabs", core_stamped = true,
+	})
+
+	// 3. triggered_lesson validation rejects invalid trigger_kind and generic trigger_key.
+	_, _, bad_tk := pending_proposals_stage(Pending_Proposal{
+		kind = "triggered_lesson", signature = "trg_bad1", trigger_kind = "bogus", trigger_key = "odin:badflag", mem_text = "Use -out",
+	})
+	testing.expect(t, bad_tk != "", "invalid trigger_kind must be refused")
+	_, _, bad_gen := pending_proposals_stage(Pending_Proposal{
+		kind = "triggered_lesson", signature = "trg_bad2", trigger_kind = "err_sig", trigger_key = "bash:exit_nonzero", mem_text = "Use -out",
+	})
+	testing.expect(t, bad_gen != "", "generic trigger_key must be refused")
+
+	// 4. Stage all 6 v2 typed payloads with case_id and verify v2 envelope round-trip!
+	p_skp, _, e1 := pending_proposals_stage(Pending_Proposal{
+		kind = "skill_patch", case_id = cid_trig, signature = proposal_skill_patch_signature("demo-skill", "append_recovery", "Verify build flag"),
+		summary = "Patch demo-skill", skill_name = "demo-skill", skill_op = "append_recovery", skill_patch_text = "- Verify build flag",
+		skill_base_version = 2, skill_base_hash = "abc123",
+	})
+	testing.expectf(t, e1 == "" && p_skp != "", "stage skill_patch: %s", e1)
+
+	p_rul, _, e2 := pending_proposals_stage(Pending_Proposal{
+		kind = "rule_proposal", case_id = cid_trig, signature = proposal_rule_signature("global:AGENTS.md", "- Always run build.sh test"),
+		summary = "Add AGENTS.md rule", rule_text = "- Always run build.sh test", rule_target = "global:AGENTS.md",
+	})
+	testing.expectf(t, e2 == "" && p_rul != "", "stage rule_proposal: %s", e2)
+
+	p_trg, _, e3 := pending_proposals_stage(Pending_Proposal{
+		kind = "triggered_lesson", case_id = cid_trig, signature = proposal_triggered_lesson_signature("err_sig", "odin:unknown-flag", "Pass -o:none instead of -O0"),
+		summary = "Odin optimization flag hint", trigger_kind = "err_sig", trigger_key = "odin:unknown-flag",
+		mem_text = "Pass -o:none instead of -O0", mem_kind = "lesson", mem_refs = "sess_0123456789abcdef#2",
+	})
+	testing.expectf(t, e3 == "" && p_trg != "", "stage triggered_lesson: %s", e3)
+
+	hyg_targets := make([dynamic]string, context.temp_allocator)
+	append(&hyg_targets, "mem_00000000")
+	p_hyg, _, e4 := pending_proposals_stage(Pending_Proposal{
+		kind = "hygiene_cleanup", signature = proposal_hygiene_signature("archive_stale", {"mem_00000000"}),
+		summary = "Archive stale note", cleanup_op = "archive_stale", cleanup_targets = hyg_targets, cleanup_preview = "- stale note",
+	})
+	testing.expectf(t, e4 == "" && p_hyg != "", "stage hygiene_cleanup: %s", e4)
+
+	promo_ids := make([dynamic]string, context.temp_allocator)
+	append(&promo_ids, "mem_11111111")
+	p_amd, _, e5 := pending_proposals_stage(Pending_Proposal{
+		kind = "agents_md_promo", signature = proposal_agents_md_promo_signature("/work/repo", "deadbeef"),
+		summary = "Promote to AGENTS.md", promo_project_root = "/work/repo", promo_expected_digest = "deadbeef",
+		promo_diff_preview = "+ rule", promo_mem_ids = promo_ids,
+	})
+	testing.expectf(t, e5 == "" && p_amd != "", "stage agents_md_promo: %s", e5)
+
+	fix_refs := make([dynamic]string, context.temp_allocator)
+	append(&fix_refs, "sess_0123456789abcdef#5", "bad-ref")
+	p_fix, _, e6 := pending_proposals_stage(Pending_Proposal{
+		kind = "fix_brief", case_id = cid_fix, signature = proposal_fix_brief_signature(cid_fix, "deckhand", "tabs"),
+		summary = "Fix brief for deckhand/tabs", fix_target_kind = "deckhand", fix_target_name = "tabs",
+		fix_origin_project_id = 42, fix_core_stamped = true, fix_cause = "tab lost focus",
+		fix_evidence_refs = fix_refs, fix_suggested_data = "check focus restore",
+	})
+	testing.expectf(t, e6 == "" && p_fix != "", "stage fix_brief: %s", e6)
+
+	// Reload from disk and verify `"version":2`, case_id, typed payloads, legacy v1, and unknown future_widget preserved!
+	disk_raw, _ := os.read_entire_file(ppath, context.temp_allocator)
+	testing.expect(t, strings.has_prefix(string(disk_raw), `{"version":2,"proposals":[`), string(disk_raw))
+	testing.expect(t, strings.contains(string(disk_raw), `"future_widget"`), "unknown v2 kind must be preserved on disk")
+	testing.expect(t, strings.contains(string(disk_raw), `"alpha":42`), "unknown v2 payload must survive round-trip")
+
+	pending_proposals_reset_cache_for_test()
+	ls := run_command(Proposal_List{}, ui)
+	testing.expectf(t, ls.ok, "proposal_list v2 failed: %s", ls.error)
+	testing.expect(t, strings.contains(ls.data, fmt.tprintf(`"case_id":%q`, cid_trig)), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"trigger_key":"odin:unknown-flag"`), ls.data)
+	testing.expect(t, strings.contains(ls.data, `"fix_origin_project_id":42`), ls.data)
+	testing.expect(t, !strings.contains(ls.data, `"bad-ref"`), "invalid evidence ref must be filtered")
+
+	// 5. Approve triggered_lesson -> writes to Recall AND marks linked Case "applied"!
+	ap_trg := run_command(Proposal_Approve{id = p_trg}, ui)
+	testing.expectf(t, ap_trg.ok, "approve triggered_lesson failed: %s", ap_trg.error)
+	c_trig_after, _, _ := atlas_cases_get(cid_trig)
+	testing.expect_value(t, c_trig_after.status, "applied")
+	testing.expect(t, c_trig_after.applied_ts > 0, "applied_ts must be recorded")
+	testing.expect_value(t, c_trig_after.linked_proposal_id, p_trg)
+
+	// 6. Approve fix_brief -> NEVER auto-executes commands, marks linked Case "resolved"!
+	ap_fix := run_command(Proposal_Approve{id = p_fix}, ui)
+	testing.expectf(t, ap_fix.ok && strings.contains(ap_fix.data, `commands_executed`), "approve fix_brief: %s %s", ap_fix.error, ap_fix.data)
+	c_fix_after, _, _ := atlas_cases_get(cid_fix)
+	testing.expect_value(t, c_fix_after.status, "resolved")
+
+	// 7. Dismiss v2 skill_patch with remember=true -> records in rejected-proposals.json & feeds sliding-8 breaker.
+	dis := run_command(Proposal_Dismiss{id = p_skp, remember = true, reason = "not needed"}, ui)
+	testing.expectf(t, dis.ok && strings.contains(dis.data, `"remembered":true`), "dismiss v2 skill_patch: %s %s", dis.error, dis.data)
+	blk_skp, _ := rejection_is_blocked(proposal_skill_patch_signature("demo-skill", "append_recovery", "Verify build flag"), "skill_patch", "")
+	testing.expect(t, blk_skp, "dismissed v2 skill_patch must be recorded in rejected-proposals.json")
+	_ = p_rul
+	_ = p_hyg
+	_ = p_amd
+}

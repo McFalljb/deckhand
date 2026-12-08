@@ -172,6 +172,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	pending_mods := mod_pending_count_refresh()
 	pending_rules := rule_pending_count_refresh()
 	pending_proposals := pending_proposals_refresh()
+	_ = atlas_cases_refresh()
 	draft_skills := skill_draft_count()
 	total_pending := pending_mods + pending_rules + pending_proposals
 

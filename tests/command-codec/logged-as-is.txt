@@ -13,6 +13,12 @@ Agy_Install_Done.version
 Agy_Install_Step.step
 App_Call.method
 App_Events.topic
+Atlas_Case_Get.case_id
+Atlas_Case_Mute.case_id
+Atlas_Case_Resolve.case_id
+Atlas_Case_Unmute.case_id
+Atlas_Cases_List.source_kind
+Atlas_Cases_List.status
 Atlas_Investigate.problem_id
 Atlas_Problem_Occurrences.account
 Atlas_Problem_Occurrences.problem_id

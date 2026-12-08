@@ -342,6 +342,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 				panel: typeof m.panel === "string" ? m.panel : "",
 				row: typeof m.row === "string" ? m.row : "",
 				action: typeof m.action === "string" && m.action ? m.action : "default",
+				...(typeof m.text === "string" && m.text ? { text: m.text } : {}),
 				handled: false,
 				reply: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => answer(m.id, res),
 			};

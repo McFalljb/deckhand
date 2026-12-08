@@ -1049,13 +1049,36 @@ diff_hunk_start :: proc(head: string) -> int {
 changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Changes_Open:
+		if caller.kind == .Panel {
+			own := caller_session(caller)
+			if own == nil do return fail("the calling tab has no session"), false
+			if c.session != 0 && c.session != own.id do return fail("a pi or Claude tab opens Changes in its own session only"), false
+		}
 		s, serr := caller_target_session(caller, c.session, allow_own_home = true, no_session_err = "no open session to show the changes in")
 		if s == nil do return fail(serr), false
 		dir := c.path != "" ? c.path : s.cwd
+		panel_wt := false
 		if caller.kind != .UI && caller.kind != .Internal && c.path != "" {
-			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" do return fail(err), false
+			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" {
+				if caller.kind == .Panel && wt_checkout_err(s.cwd, fs_abs(c.path, caller), listed = false) == "" {
+					panel_wt = true
+				} else {
+					return fail(err), false
+				}
+			}
 		}
-		root, err := changes_root_check(fs_real(fs_abs(dir, caller)))
+		real_dir := fs_real(fs_abs(dir, caller))
+		root, err: string
+		if panel_wt {
+			top := changes_root_of(real_dir)
+			if top != "" && wt_checkout_err(s.cwd, top, listed = false) == "" {
+				root = top
+			} else {
+				err = "not a checkout of the project's repository"
+			}
+		} else {
+			root, err = changes_root_check(real_dir)
+		}
 		if err != "" do return fail(err), false
 		for tab in s.tabs {
 			if ct, is := tab.kind.(Changes_Tab); is && ct.root == root {

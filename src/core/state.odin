@@ -173,21 +173,29 @@ Panel_Row_Action :: struct {
 	label:   string,
 	tone:    Panel_Tone,
 	confirm: bool,
+	prompt:  string, // optional inline prompt placeholder (non-empty: prompt user before sending panel.action with text)
 }
 Panel_Row :: struct {
-	text:       string,
-	tone:       Panel_Tone,
-	head:       bool, // a section title
-	id:         string,
-	copy_id:    string, // optional id for "Copy id" (falls back to id when empty)
-	title:      string, // optional card header (falls back to text when empty)
-	subtitle:   string,
-	badge:      string,
-	chips:      []Panel_Chip,
-	started_ms: i64,
-	ended_ms:   i64,
-	clickable:  bool,
-	actions:    []Panel_Row_Action,
+	text:          string,
+	tone:          Panel_Tone,
+	head:          bool, // a section title
+	id:            string,
+	copy_id:       string, // optional id for "Copy id" (falls back to id when empty)
+	title:         string, // optional card header (falls back to text when empty)
+	subtitle:      string,
+	badge:         string,
+	chips:         []Panel_Chip,
+	started_ms:    i64,
+	ended_ms:      i64,
+	clickable:     bool,
+	actions:       []Panel_Row_Action,
+	progress:      f32, // 0..1 optional context occupancy fill ratio (0 = hidden)
+	progress_tone: Panel_Tone, // color tone for the context progress bar
+	cost_text:     string, // optional formatted USD cost, e.g. "$0.14"
+	indent:        int, // optional nesting level 0..2 for visual parent -> child hierarchy
+	collapsed:     bool, // optional collapsed state for grouped workflow/multi-step headers
+	group_id:      string, // optional group id for collapsible tree grouping
+	worktree_cwd:  string, // optional worktree directory for one-click "Open Changes / Diff"
 }
 Panel :: struct {
 	id:    string, // "subagents", "shells", "todos", ...
@@ -210,9 +218,15 @@ PANEL_SUBTITLE_MAX :: 240
 PANEL_BADGE_MAX :: 32
 PANEL_CHIPS_MAX :: 6
 PANEL_CHIP_MAX :: 48
-PANEL_ACTIONS_MAX :: 4
+PANEL_ACTIONS_MAX :: 6
 PANEL_ACTION_ID_MAX :: 32
 PANEL_ACTION_LABEL_MAX :: 48
+PANEL_ACTION_PROMPT_MAX :: 80
+PANEL_ACTION_TEXT_MAX :: 4096
+PANEL_COST_MAX :: 24
+PANEL_GROUP_ID_MAX :: 64
+PANEL_WORKTREE_CWD_MAX :: 512
+PANEL_INDENT_MAX :: 2
 COLLAPSED_MAX :: 64
 
 // What runs in an open session's main tab (its first): pi, or Claude Code (a Claude-only session).
@@ -699,11 +713,15 @@ panel_row_free :: proc(r: ^Panel_Row) {
 	delete(r.title)
 	delete(r.subtitle)
 	delete(r.badge)
+	delete(r.cost_text)
+	delete(r.group_id)
+	delete(r.worktree_cwd)
 	for c in r.chips do delete(c.label)
 	delete(r.chips)
 	for a in r.actions {
 		delete(a.id)
 		delete(a.label)
+		delete(a.prompt)
 	}
 	delete(r.actions)
 	r^ = {}

@@ -678,3 +678,164 @@ panel_subagent_cards_six_chips_long_summary_and_title :: proc(t: ^testing.T) {
 		testing.expectf(t, !found_fallback_prefix, "width %.0f: card header does not draw plain `text` fallback when `title` is set", w)
 	}
 }
+
+// Verifies v2 right-sidebar card elements (progress bar, cost_text, indent rail,
+// group chevron, and inline prompt bar) lay out without overflow or overlap across
+// narrow (200px) and wide (360px) sidebars, and inline prompt submits/cancels cleanly.
+@(test)
+panel_v2_progress_cost_indent_and_inline_prompt :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, pu_fonts(), "fonts") do return
+	s := core.Open_Session{id = core.new_id(), pi_session_id = "pi-v2cards", cwd = "/pd-test"}
+	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	acts := make([]core.Panel_Row_Action, 1)
+	acts[0] = core.Panel_Row_Action{id = strings.clone("steer"), label = strings.clone("Steer…"), tone = .Accent, prompt = strings.clone("Steer subagent…")}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents · 2 running"), head = true},
+		core.Panel_Row{
+			text = strings.clone("● workflow · 2 agents"), title = strings.clone("workflow · 2 agents"),
+			tone = .Accent, id = strings.clone("wf-1:group"), group_id = strings.clone("wf-1"),
+			badge = strings.clone("Running"), cost_text = strings.clone("$0.24"),
+			started_ms = now_ms - 45_000, clickable = true,
+		},
+		core.Panel_Row{
+			text = strings.clone("● worker"), title = strings.clone("deckhand.worker"),
+			subtitle = strings.clone("Implement live execution cards"),
+			tone = .Accent, id = strings.clone("wf-1:task-1"), group_id = strings.clone("wf-1"),
+			indent = 1, badge = strings.clone("Running"), cost_text = strings.clone("$0.14"),
+			progress = 0.88, progress_tone = .Error,
+			started_ms = now_ms - 30_000, clickable = true, actions = acts,
+		},
+	)
+	append(&pi.panels, p)
+	append(&s.tabs, pi)
+	s.active_tab = pi.id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+	state.layout.right_open = true
+	defer {
+		panel_prompt_close()
+		state.current_session = 0
+		clear(&state.open_sessions)
+		state.layout.right_width = 0
+	}
+
+	// Open inline prompt under wf-1:task-1 and verify layout fits across narrow & wide sidebars.
+	panel_prompt_open(pi.id, "subagents", "wf-1:task-1", "steer", "Steer…", "Steer subagent…")
+	testing.expect(t, panel_ui.prompt.open, "inline prompt opened")
+
+	for w in ([2]f32{200, 360}) {
+		state.layout.right_width = w
+		cmds := ui_layout(1200, 860)
+		col := clay.GetElementData(clay.ID("panels"))
+		testing.expect(t, col.found, "panels container found")
+		col_right := col.boundingBox.x + col.boundingBox.width + 1.0
+		testing.expectf(t, clay.GetElementData(clay.ID("panel_prompt_box")).found, "width %.0f: prompt bar laid out", w)
+		testing.expectf(t, clay.GetElementData(clay.ID("panel_prompt_field")).found, "width %.0f: prompt field laid out", w)
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType != .Text do continue
+			b := c.boundingBox
+			if b.x >= col.boundingBox.x - 1 && b.y >= col.boundingBox.y - 1 && b.y < col.boundingBox.y + col.boundingBox.height {
+				testing.expectf(t, b.x + b.width <= col_right, "width %.0f: text overflowed column: x=%.1f w=%.1f right=%.1f", w, b.x, b.width, col_right)
+			}
+		}
+		// Indented child card sits further right than its workflow header card.
+		h_box := clay.GetElementData(panel_row_el_id(0, 0))
+		c_box := clay.GetElementData(panel_row_el_id(0, 1))
+		testing.expectf(t, h_box.found && c_box.found && c_box.boundingBox.x > h_box.boundingBox.x, "width %.0f: child card indented", w)
+	}
+
+	// Empty submit stays open; non-empty submit closes prompt and queues Panel_Action with text.
+	panel_prompt_submit()
+	testing.expect(t, panel_ui.prompt.open, "empty submit keeps prompt open")
+	tf_set(&panel_ui.prompt.field, "Check edge cases")
+	panel_prompt_submit()
+	testing.expect(t, !panel_ui.prompt.open, "non-empty submit closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+}
+
+// Verifies folding, removing, or switching away from the owning panel closes an open
+// panel_prompt and clears focus_widget, and panel_prompt_submit refuses when hidden.
+@(test)
+panel_prompt_closes_when_panel_folded_removed_or_switched :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, pu_fonts(), "fonts") do return
+	s1 := core.Open_Session{id = core.new_id(), pi_session_id = "pi-pf-1", cwd = "/pd-test"}
+	pi1 := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	acts := make([]core.Panel_Row_Action, 1)
+	acts[0] = core.Panel_Row_Action{id = strings.clone("steer"), label = strings.clone("Steer…"), tone = .Accent, prompt = strings.clone("Steer subagent…")}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents · 1 running"), head = true},
+		core.Panel_Row{text = strings.clone("● worker"), title = strings.clone("worker"), id = strings.clone("run-1"), clickable = true, actions = acts},
+	)
+	append(&pi1.panels, p)
+	append(&s1.tabs, pi1)
+	s1.active_tab = pi1.id
+	append(&state.open_sessions, s1)
+
+	s2 := core.Open_Session{id = core.new_id(), pi_session_id = "pi-pf-2", cwd = "/pd-test"}
+	pi2 := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	append(&s2.tabs, pi2)
+	s2.active_tab = pi2.id
+	append(&state.open_sessions, s2)
+
+	state.current_session = s1.id
+	state.layout.right_open = true
+	defer {
+		panel_prompt_close()
+		state.current_session = 0
+		clear(&state.open_sessions)
+		clear(&state.layout.collapsed)
+		clear(&panel_ui.pending_reqs)
+	}
+
+	// 1. Opening prompt sets focus_widget = "panel_prompt"; folding panel closes prompt and clears focus.
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect(t, panel_ui.prompt.open, "prompt opened")
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	append(&state.layout.collapsed, "subagents")
+	_ = ui_layout(1200, 860)
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "folding panel closes open panel_prompt")
+	testing.expect_value(t, state.focus_widget, "")
+
+	// 2. Direct panel_prompt_submit while folded refuses without dispatching Panel_Action and closes prompt.
+	clear(&state.layout.collapsed)
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	tf_set(&panel_ui.prompt.field, "Should not send")
+	append(&state.layout.collapsed, "subagents")
+	pending_before := len(panel_ui.pending_reqs)
+	panel_prompt_submit()
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "submit while folded closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, len(panel_ui.pending_reqs), pending_before)
+
+	// 3. Switching to another session closes prompt and clears focus via panel_timer_tick.
+	clear(&state.layout.collapsed)
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	state.current_session = s2.id
+	_ = panel_timer_tick()
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "switching session closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+
+	// 4. Removing the panel closes prompt and clears focus.
+	state.current_session = s1.id
+	panel_prompt_open(pi1.id, "subagents", "run-1", "steer", "Steer…", "Steer subagent…")
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "panel_prompt")
+	core.tab_clear_panels(&state.open_sessions[0].tabs[0])
+	_ = ui_layout(1200, 860)
+	core.inbox_drain()
+	testing.expect(t, !panel_ui.prompt.open, "removing panel closes prompt")
+	testing.expect_value(t, state.focus_widget, "")
+}

@@ -1039,6 +1039,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
 		case Hit_Panel_Row: panel_row_click(hit)
+		case Hit_Panel_Prompt: panel_prompt_click(hit)
 		case Hit_Action_Item: action_item_open_for(hit.tab_id, hit.item_id)
 		case Hit_Mod_Panel_Btn:
 			for p in state.mod_panels {
@@ -1331,6 +1332,7 @@ confirm_pending :: proc(token: string) {
 				row     = strings.clone(c.row, context.temp_allocator),
 				action  = strings.clone(c.action, context.temp_allocator),
 				confirm = token,
+				text    = c.text != "" ? strings.clone(c.text, context.temp_allocator) : "",
 			}
 			panel_action_run(pa)
 			return
@@ -1344,6 +1346,7 @@ confirm_pending :: proc(token: string) {
 // Input for the focused widget (a text field: the rename field or the
 // palette's query). True if consumed.
 widget_event :: proc(e: ^sapp.Event) -> bool {
+	if state.focus_widget == "panel_prompt" && panel_prompt_sync() do return false
 	f, text_id, box_id := focused_field()
 	if f == nil do return false
 	in_palette := state.focus_widget == "palette"
@@ -1420,6 +1423,8 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				atlas_subprof_clone_submit()
 			} else if state.focus_widget == "atlas_subprof_meta_input" {
 				atlas_subprof_meta_save()
+			} else if state.focus_widget == "panel_prompt" {
+				panel_prompt_submit()
 			} else if state.focus_widget == "rename_session" {
 				if r, _ := core.claude_record(rename_session); r != nil do ui_do(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}) // a Claude row (claude.odin)
 				else do ui_do_menu(core.Pi_Rename{pi_session_id = rename_session, name = tf_text(f)}, "Rename") // a pi session: its pi names it (pi_rename.odin); a refusal toasts
@@ -1429,6 +1434,10 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				ui_do(core.Set_Focus{""})
 			}
 		case .ESCAPE:
+			if state.focus_widget == "panel_prompt" {
+				panel_prompt_close()
+				return true
+			}
 			if in_filter do ui_do(core.Set_Filter{text = ""}) // Esc clears the filter
 			ui_do(core.Set_Focus{""})
 		case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)

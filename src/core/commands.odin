@@ -1010,7 +1010,7 @@ Command :: union {
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_memory_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_memory_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
 
 Result :: struct {
 	ok:              bool,

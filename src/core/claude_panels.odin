@@ -30,9 +30,14 @@ package core
 // older one never overwrites a newer one. Not saved: a new process (claude_start), a new
 // conversation (claude.session but after a compaction) and an exit clear them.
 
+import "core:encoding/json"
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
+import jg "../jsonguard"
 
 // ---- commands (rows in command_table.odin) ----
 
@@ -59,13 +64,15 @@ Claude_Task :: struct {
 	seq:         u64 `cmd:"opt,log=-"`,
 }
 Claude_Subagent :: struct {
-	tab_id:      u64 `cmd:"opt"`,
-	event:       string `cmd:"log=cut:16"`, // launch | start | stop | tool
-	agent_id:    string `cmd:"omit,log=cut:CLAUDE_KEY_MAX"`, // start, stop, tool
-	agent_type:  string `cmd:"opt,log=-"`,
-	description: string `cmd:"opt,log=-"`, // launch
-	tool_name:   string `cmd:"opt,log=-"`, // tool: the tool it calls now
-	seq:         u64 `cmd:"opt,log=-"`,
+	tab_id:          u64 `cmd:"opt"`,
+	event:           string `cmd:"log=cut:16"`, // launch | start | stop | stop_all | tool
+	agent_id:        string `cmd:"omit,log=cut:CLAUDE_KEY_MAX"`, // start, stop, tool
+	agent_type:      string `cmd:"opt,log=-"`,
+	description:     string `cmd:"opt,log=-"`, // launch, start
+	tool_name:       string `cmd:"opt,log=-"`, // tool: the tool it calls now
+	model:           string `cmd:"opt,log=-"`, // launch, start, stop
+	transcript_path: string `cmd:"opt,log=-"`, // start, stop
+	seq:             u64 `cmd:"opt,log=-"`,
 }
 // One task of a Stop's background_tasks.
 Claude_Bg_In :: struct {
@@ -131,19 +138,23 @@ Todo :: struct {
 
 @(private = "file")
 Agent :: struct {
-	id:        string,
-	kind:      string,
-	desc:      string,
-	done:      bool,
-	started:   time.Tick, // when Deckhand heard of it (its start, or a stop before it)
-	last:      time.Tick, // its last report (start, tool, todos): a run with none for CLAUDE_AGENT_STALE stops being redrawn
-	ended:     time.Tick, // its stop
-	tool:      string, // its current tool (PreToolUse inside it)
-	tool_seq:  u64,
-	tools:     int, // tool calls seen
-	todos:     [dynamic]Todo, // its own TodoWrite list
-	todo_more: int,
-	todo_seq:  u64,
+	id:              string,
+	kind:            string,
+	desc:            string,
+	model:           string,
+	transcript_path: string,
+	done:            bool,
+	started:         time.Tick, // when Deckhand heard of it (its start, or a stop before it)
+	started_ms:      i64, // wall-clock epoch ms for live card elapsed display
+	last:            time.Tick, // its last report (start, tool, todos): a run with none for CLAUDE_AGENT_STALE stops being redrawn
+	ended:           time.Tick, // its stop
+	ended_ms:        i64, // wall-clock epoch ms at stop (0 while running)
+	tool:            string, // its current tool (PreToolUse inside it)
+	tool_seq:        u64,
+	tools:           int, // tool calls seen
+	todos:           [dynamic]Todo, // its own TodoWrite list
+	todo_more:       int,
+	todo_seq:        u64,
 }
 
 // A background task: from its launch (PostToolUse on Bash) or a Stop's snapshot.
@@ -163,7 +174,7 @@ Cron :: struct {
 
 @(private = "file")
 Launch :: struct {
-	kind, desc: string,
+	kind, desc, model: string,
 }
 
 @(private = "file")
@@ -204,6 +215,8 @@ agent_free :: proc(a: Agent) {
 	delete(a.id)
 	delete(a.kind)
 	delete(a.desc)
+	delete(a.model)
+	delete(a.transcript_path)
 	delete(a.tool)
 	for t in a.todos do todo_free(t)
 	delete(a.todos)
@@ -228,7 +241,7 @@ crons_clear :: proc(w: ^Work) {
 }
 
 // A tab's todos, subagents and background work go (a new process, a new conversation, its exit
-// or close).
+// or close). Transcript excerpt files stay intact across /clear or restarts until tab close.
 claude_work_reset :: proc(tab_id: u64) {
 	w, has := &claude_work[tab_id]
 	if !has do return
@@ -243,9 +256,21 @@ claude_work_reset :: proc(tab_id: u64) {
 	for l in w.launches {
 		delete(l.kind)
 		delete(l.desc)
+		delete(l.model)
 	}
 	delete(w.launches)
 	delete_key(&claude_work, tab_id)
+}
+
+claude_work_clear_all :: proc() {
+	ids := make([dynamic]u64, 0, len(claude_work), context.temp_allocator)
+	for id in claude_work do append(&ids, id)
+	for id in ids {
+		subagent_excerpt_cleanup_tab(id)
+		claude_work_reset(id)
+	}
+	delete(claude_work)
+	claude_work = {}
 }
 
 @(private = "file")
@@ -488,8 +513,8 @@ right_panels_tab :: proc(s: ^Open_Session) -> ^Tab {
 }
 
 @(private = "file")
-row :: proc(rows: ^[dynamic]Panel_Row, text: string, tone := Panel_Tone.Normal, head := false) {
-	append(rows, Panel_Row{text = strings.clone(cut_utf8(text, PANEL_TEXT_MAX)), tone = tone, head = head})
+row :: proc(rows: ^[dynamic]Panel_Row, text: string, tone := Panel_Tone.Normal, head := false, indent := 0) {
+	append(rows, Panel_Row{text = strings.clone(cut_utf8(text, PANEL_TEXT_MAX)), tone = tone, head = head, indent = indent})
 }
 
 // A subagent's time: "42s", "1m 05s", "1h 02m"; "" under a second.
@@ -515,6 +540,8 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 	if !has do return
 	w.drawn = now
 	if len(w.agents) > 0 {
+		sess_cwd := ""
+		if sess, _, _ := claude_tab_of(tab.id); sess != nil do sess_cwd = sess.cwd
 		p := Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
 		running := 0
 		for a in w.agents do if !a.done do running += 1
@@ -527,30 +554,68 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 			if d := span(a.started, a.done ? a.ended : now); d != "" do fmt.sbprintf(&line, " · %s", d)
 			if !a.done && a.tool != "" do fmt.sbprintf(&line, " · %s", a.tool)
 			if a.done && a.tools > 0 do fmt.sbprintf(&line, " · %d tool%s", a.tools, a.tools == 1 ? "" : "s")
-			row(&p.rows, strings.to_string(line), a.done ? .Success : .Accent)
-			if a.desc != "" do row(&p.rows, fmt.tprintf("  %s", a.desc), .Muted)
-			// its own todos: the count, and while it runs the items
+
 			live, done := a.todo_more, 0
 			for t in a.todos do if t.state != .Deleted {
 				live += 1
 				if t.state == .Completed do done += 1
 			}
-			if live == 0 do continue
-			row(&p.rows, fmt.tprintf("  Todos %d/%d", done, live), .Muted)
-			if a.done do continue
+
+			chips_dyn := make([dynamic]Panel_Chip, 0, 3)
+			if a.model != "" {
+				append(&chips_dyn, Panel_Chip{label = strings.clone(cut_utf8(a.model, PANEL_CHIP_MAX)), tone = .Muted})
+			}
+			if !a.done && a.tool != "" {
+				append(&chips_dyn, Panel_Chip{label = strings.clone(cut_utf8(a.tool, PANEL_CHIP_MAX)), tone = .Accent})
+			} else if a.tools > 0 {
+				append(&chips_dyn, Panel_Chip{label = fmt.aprintf("%d tool%s", a.tools, a.tools == 1 ? "" : "s"), tone = .Dim})
+			}
+			if live > 0 {
+				append(&chips_dyn, Panel_Chip{label = fmt.aprintf("Todos %d/%d", done, live), tone = .Muted})
+			}
+			chips: []Panel_Chip
+			if len(chips_dyn) > 0 {
+				chips = chips_dyn[:]
+			} else {
+				delete(chips_dyn)
+			}
+
+			can_open := a.transcript_path != "" && subagent_transcript_may_open(a.transcript_path, sess_cwd)
+			actions: []Panel_Row_Action
+			if can_open {
+				act := make([]Panel_Row_Action, 1)
+				act[0] = Panel_Row_Action{id = strings.clone("open"), label = strings.clone("Open transcript")}
+				actions = act
+			}
+
+			card := Panel_Row{
+				text       = strings.clone(cut_utf8(strings.to_string(line), PANEL_TEXT_MAX)),
+				tone       = a.done ? .Success : .Accent,
+				id         = strings.clone(a.id),
+				title      = strings.clone(cut_utf8(kind, PANEL_TITLE_MAX)),
+				subtitle   = a.desc != "" ? strings.clone(cut_utf8(a.desc, PANEL_SUBTITLE_MAX)) : "",
+				badge      = strings.clone(a.done ? "Done" : "Running"),
+				chips      = chips,
+				started_ms = a.started_ms,
+				ended_ms   = a.done ? a.ended_ms : 0,
+				clickable  = can_open,
+				actions    = actions,
+			}
+			append(&p.rows, card)
+			if live == 0 || a.done do continue
 			shown := 0
 			for t in a.todos {
 				if t.state == .Deleted do continue
 				if shown >= CLAUDE_AGENT_TODOS_SHOWN do break
 				switch t.state {
-				case .In_Progress: row(&p.rows, fmt.tprintf("  ▸ %s", t.active != "" ? t.active : t.text), .Accent)
-				case .Completed:   row(&p.rows, fmt.tprintf("  ✓ %s", t.text), .Dim)
-				case .Pending:     row(&p.rows, fmt.tprintf("  ○ %s", t.text))
+				case .In_Progress: row(&p.rows, fmt.tprintf("▸ %s", t.active != "" ? t.active : t.text), .Accent, indent = 1)
+				case .Completed:   row(&p.rows, fmt.tprintf("✓ %s", t.text), .Dim, indent = 1)
+				case .Pending:     row(&p.rows, fmt.tprintf("○ %s", t.text), indent = 1)
 				case .Deleted:
 				}
 				shown += 1
 			}
-			if live > shown do row(&p.rows, fmt.tprintf("  +%d more", live - shown), .Muted)
+			if live > shown do row(&p.rows, fmt.tprintf("+%d more", live - shown), .Muted, indent = 1)
 		}
 		append(&tab.panels, p)
 	}
@@ -844,6 +909,8 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 		if ct == nil do return fail("no such Claude tab"), false
 		if tab.status != .Running do return fail("Claude is not running in this tab"), false
 		kind := clean(c.agent_type, CLAUDE_KIND_MAX)
+		model := claude_model_clean(c.model)
+		tpath := subagent_transcript_store(c.transcript_path)
 		w := work_of(tab.id)
 		switch c.event {
 		case "launch":
@@ -851,15 +918,17 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 			// its SubagentStart came first: the oldest running one of that type without a description
 			for &a in w.agents do if !a.done && a.desc == "" && a.kind == kind {
 				a.desc = strings.clone(desc)
+				if a.model == "" && model != "" do a.model = strings.clone(model)
 				render(tab)
 				return {ok = true}, true
 			}
 			if len(w.launches) >= CLAUDE_LAUNCHES_MAX {
 				delete(w.launches[0].kind)
 				delete(w.launches[0].desc)
+				delete(w.launches[0].model)
 				ordered_remove(&w.launches, 0)
 			}
-			append(&w.launches, Launch{kind = strings.clone(kind), desc = strings.clone(desc)})
+			append(&w.launches, Launch{kind = strings.clone(kind), desc = strings.clone(desc), model = strings.clone(model)})
 			return {ok = true}, false
 		case "tool":
 			// its current tool (PreToolUse inside it); an agent Deckhand does not know: nothing
@@ -874,34 +943,76 @@ claude_extra_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Re
 			}
 			render(tab)
 			return {ok = true}, true
+		case "stop_all":
+			now := time.tick_now()
+			now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+			any := false
+			for &a in w.agents do if !a.done {
+				a.done = true
+				a.ended = now
+				a.ended_ms = now_ms
+				any = true
+			}
+			if any {
+				render(tab, now)
+				return {ok = true}, true
+			}
+			return {ok = true}, false
 		case "start", "stop":
 			if !key_ok(c.agent_id) do return fail("agent_id must be an agent id"), false
 			now := time.tick_now()
+			now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+			desc := clean(c.description, CLAUDE_ITEM_TEXT_MAX)
 			at := -1
 			for a, i in w.agents do if a.id == c.agent_id do at = i
 			if at >= 0 {
 				a := &w.agents[at]
 				if a.kind == "" && kind != "" do a.kind = strings.clone(kind)
+				if a.desc == "" && desc != "" do a.desc = strings.clone(desc)
+				if a.model == "" && model != "" do a.model = strings.clone(model)
+				if tpath != "" && tpath != a.transcript_path {
+					delete(a.transcript_path)
+					a.transcript_path = strings.clone(tpath)
+				}
 				if c.event == "stop" && !a.done { 	// a start after its stop changes nothing
 					a.done = true
 					a.ended = now
+					a.ended_ms = now_ms
 				}
 			} else {
+				if c.event == "stop" && kind == "" && desc == "" && tpath == "" {
+					return {ok = true}, false
+				}
 				agent_room(w)
-				a := Agent{id = strings.clone(c.agent_id), kind = strings.clone(kind), done = c.event == "stop", started = now, ended = now, last = now}
+				a := Agent{
+					id              = strings.clone(c.agent_id),
+					kind            = strings.clone(kind),
+					desc            = strings.clone(desc),
+					model           = strings.clone(model),
+					transcript_path = strings.clone(tpath),
+					done            = c.event == "stop",
+					started         = now,
+					started_ms      = now_ms,
+					ended           = now,
+					ended_ms        = c.event == "stop" ? now_ms : 0,
+					last            = now,
+				}
 				// its Agent tool call: the oldest waiting one of that type
 				for l, i in w.launches do if l.kind == kind {
-					a.desc = l.desc
+					if a.desc == "" do a.desc = l.desc
+					else do delete(l.desc)
+					if a.model == "" do a.model = l.model
+					else do delete(l.model)
 					delete(l.kind)
 					ordered_remove(&w.launches, i)
 					break
 				}
 				append(&w.agents, a)
 			}
-			render(tab)
+			render(tab, now)
 			return {ok = true}, true
 		}
-		return fail("event must be launch, start, stop or tool"), false
+		return fail("event must be launch, start, stop, stop_all or tool"), false
 	case Claude_Background:
 		_, tab, ct := claude_tab_of(c.tab_id)
 		if ct == nil do return fail("no such Claude tab"), false
@@ -985,4 +1096,311 @@ claude_extra_tab :: proc(cmd: Command) -> u64 {
 	case Claude_Restart:  return c.tab_id
 	}
 	return 0
+}
+
+// ---- subagent transcript open (Claude Code & standalone Antigravity) ----
+
+@(private = "file")
+SUBAGENT_TRANSCRIPT_READ_MAX :: 256 * 1024
+
+@(private = "file")
+SUBAGENT_TRANSCRIPT_OUT_MAX :: 128 * 1024
+
+@(private = "file")
+SUBAGENT_EXCERPT_TTL_SECS :: i64(24 * 60 * 60)
+
+@(private = "file")
+subagent_excerpt_dir :: proc(allocator := context.temp_allocator) -> string {
+	tmp := strings.trim_right(os.get_env("TMPDIR", allocator), "/")
+	if tmp == "" do tmp = "/tmp"
+	return fmt.aprintf("%s/deckhand-subagents-%d", tmp, u64(posix.getuid()), allocator = allocator)
+}
+
+@(private = "package")
+subagent_excerpt_cleanup_tab :: proc(tab_id: u64) {
+	if tab_id == 0 do return
+	dir := subagent_excerpt_dir(context.temp_allocator)
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return
+	prefix := fmt.tprintf("subagent-%d-", tab_id)
+	for e in entries {
+		if !strings.has_prefix(e.name, prefix) || !strings.has_suffix(e.name, ".md") do continue
+		full := fmt.tprintf("%s/%s", dir, e.name)
+		_ = posix.unlink(strings.clone_to_cstring(full, context.temp_allocator))
+	}
+}
+
+@(private = "file")
+subagent_excerpt_sweep_stale :: proc(dir: string) {
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return
+	now_sec := time.to_unix_nanoseconds(time.now()) / 1_000_000_000
+	for e in entries {
+		if !strings.has_prefix(e.name, "subagent-") || !strings.has_suffix(e.name, ".md") do continue
+		full := fmt.tprintf("%s/%s", dir, e.name)
+		cfull := strings.clone_to_cstring(full, context.temp_allocator)
+		st: posix.stat_t
+		if posix.lstat(cfull, &st) != .OK do continue
+		if posix.S_ISLNK(st.st_mode) || !posix.S_ISREG(st.st_mode) do continue
+		if now_sec - i64(st.st_mtim.tv_sec) > SUBAGENT_EXCERPT_TTL_SECS {
+			_ = posix.unlink(cfull)
+		}
+	}
+}
+
+@(private = "file")
+subagent_transcript_store :: proc(raw: string) -> string {
+	if raw == "" || len(raw) > CLAUDE_TRANSCRIPT_MAX || !filepath.is_abs(raw) do return ""
+	for r in raw do if r < 0x20 || r == 0x7f do return ""
+	for part in strings.split(raw, "/", context.temp_allocator) do if part == ".." || part == "." do return ""
+	return raw
+}
+
+@(private = "file")
+subagent_transcript_ext_ok :: proc(path: string) -> bool {
+	return strings.has_suffix(path, ".jsonl") || strings.has_suffix(path, ".md") || strings.has_suffix(path, ".txt") || strings.has_suffix(path, ".log")
+}
+
+@(private = "file")
+subagent_transcript_allowed :: proc(path, sess_cwd: string) -> (real: string, use_excerpt: bool, ok: bool) {
+	if subagent_transcript_store(path) == "" do return "", false, false
+	// 1. Claude Code transcript under any account's projects/ (strictly .jsonl; claude_transcript_ok resolves realpath).
+	if cp := claude_transcript_ok(path); cp != "" {
+		if show_secret(cp) do return "", false, false
+		return cp, true, true
+	}
+
+	// 2. Regular non-credential transcript files inside session cwd or TMPDIR (never credential dirs like agy_profiles_root() or ~/.gemini/).
+	real = fs_real(path)
+	if real == "" || !filepath.is_abs(real) || !subagent_transcript_ext_ok(real) do return "", false, false
+	if settings_credential(path) || settings_credential(real) || show_secret(path) || show_secret(real) do return "", false, false
+
+	plain_roots := make([dynamic]string, 0, 2, context.temp_allocator)
+	if sess_cwd != "" {
+		if rcwd := fs_real(sess_cwd); rcwd != "" do append(&plain_roots, rcwd)
+	}
+	if tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"); tmp != "" {
+		if rtmp := fs_real(tmp); rtmp != "" do append(&plain_roots, rtmp)
+	}
+	for root in plain_roots {
+		if real != root && within(real, root) {
+			return real, strings.has_suffix(real, ".jsonl"), true
+		}
+	}
+	return "", false, false
+}
+
+// UI-time check for whether a reported transcript_path may be offered as clickable.
+// Accepts existing allowed paths (via subagent_transcript_allowed) as well as not-yet-flushed
+// files under Claude's projects/ or non-credential sess_cwd/TMPDIR roots, while refusing
+// credential paths (e.g. ~/.gemini/, agy_profiles_root()) and arbitrary paths (/etc/passwd).
+// Actual opening in claude_panel_action_apply still enforces full realpath + O_NOFOLLOW checks.
+@(private = "file")
+subagent_transcript_may_open :: proc(path, sess_cwd: string) -> bool {
+	if subagent_transcript_store(path) == "" || !subagent_transcript_ext_ok(path) do return false
+	if _, _, ok := subagent_transcript_allowed(path, sess_cwd); ok do return true
+	if os.exists(path) do return false
+	if show_secret(path) do return false
+	if strings.has_suffix(path, ".jsonl") {
+		for cfg in claude_account_dirs(.Claude) {
+			proj := strings.concatenate({cfg, "/projects"}, context.temp_allocator)
+			if path != proj && within(path, proj) do return true
+			if rproj := fs_real(proj); rproj != "" && path != rproj && within(path, rproj) do return true
+		}
+	}
+	if settings_credential(path) do return false
+	if sess_cwd != "" {
+		if path != sess_cwd && within(path, sess_cwd) do return true
+		if rcwd := fs_real(sess_cwd); rcwd != "" && path != rcwd && within(path, rcwd) do return true
+	}
+	if tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"); tmp != "" {
+		if path != tmp && within(path, tmp) do return true
+		if rtmp := fs_real(tmp); rtmp != "" && path != rtmp && within(path, rtmp) do return true
+	}
+	return false
+}
+
+@(private = "file")
+read_regular_tail :: proc(real_path: string, max_bytes: int) -> ([]u8, bool) {
+	cpath := strings.clone_to_cstring(real_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NOFOLLOW})
+	if fd < 0 do return nil, false
+	defer posix.close(fd)
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
+	size := i64(sb.st_size)
+	if size <= 0 do return nil, true
+	to_read := int(min(size, i64(max_bytes)))
+	if size > i64(max_bytes) {
+		_ = posix.lseek(fd, posix.off_t(size - i64(max_bytes)), .SET)
+	}
+	buf := make([]u8, to_read, context.temp_allocator)
+	got := 0
+	for got < to_read {
+		n := posix.read(fd, raw_data(buf[got:]), uint(to_read - got))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do break
+		got += int(n)
+	}
+	return buf[:got], true
+}
+
+@(private = "file")
+extract_jsonl_entry :: proc(line: string) -> string {
+	trimmed := strings.trim_space(line)
+	if trimmed == "" do return ""
+	val, err := jg.parse_string(trimmed, allocator = context.temp_allocator)
+	if err != nil do return cut_utf8(one_line(memory_redact(trimmed, context.temp_allocator), context.temp_allocator), 400)
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return ""
+
+	role := ""
+	if r, ok := obj["role"].(json.String); ok do role = r
+	else if t, ok := obj["type"].(json.String); ok do role = t
+
+	msg_obj, has_msg := obj["message"].(json.Object)
+	if has_msg {
+		if r, ok := msg_obj["role"].(json.String); ok && r != "" do role = r
+	}
+
+	out := strings.builder_make(context.temp_allocator)
+	append_content :: proc(b: ^strings.Builder, v: json.Value) {
+		switch x in v {
+		case json.String:
+			s := strings.trim_space(memory_redact(x, context.temp_allocator))
+			if s != "" {
+				if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
+				strings.write_string(b, cut_utf8(s, 1200))
+			}
+		case json.Array:
+			for item in x {
+				part, ok := item.(json.Object)
+				if !ok do continue
+				kind, _ := part["type"].(json.String)
+				switch kind {
+				case "text":
+					if txt, tok := part["text"].(json.String); tok {
+						red := strings.trim_space(memory_redact(txt, context.temp_allocator))
+						if red != "" {
+							if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
+							strings.write_string(b, cut_utf8(red, 1200))
+						}
+					}
+				case "tool_use":
+					if name, nok := part["name"].(json.String); nok && name != "" {
+						if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
+						fmt.sbprintf(b, "_Tool call:_ `%s`", cut_utf8(memory_redact(name, context.temp_allocator), 80))
+					}
+				case "tool_result":
+					if strings.builder_len(b^) > 0 do strings.write_string(b, "\n")
+					strings.write_string(b, "_Tool result_")
+				}
+			}
+		case json.Null, json.Integer, json.Float, json.Boolean, json.Object:
+		}
+	}
+
+	if has_msg {
+		if content, ok := msg_obj["content"]; ok do append_content(&out, content)
+	} else if content, ok := obj["content"]; ok {
+		append_content(&out, content)
+	} else if txt, ok := obj["text"]; ok {
+		append_content(&out, txt)
+	}
+
+	body := strings.trim_space(strings.to_string(out))
+	if body == "" do return ""
+	if role != "" {
+		red_role := memory_redact(role, context.temp_allocator)
+		return fmt.tprintf("### %s\n\n%s\n", cut_utf8(one_line(red_role, context.temp_allocator), 40), body)
+	}
+	return fmt.tprintf("%s\n", body)
+}
+
+@(private = "file")
+write_subagent_transcript_excerpt :: proc(tab_id: u64, a: Agent, real_path: string) -> (string, bool) {
+	if !strings.has_suffix(real_path, ".jsonl") do return "", false
+	raw, rok := read_regular_tail(real_path, SUBAGENT_TRANSCRIPT_READ_MAX)
+	if !rok do return "", false
+
+	dir := subagent_excerpt_dir(context.temp_allocator)
+	_ = posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	subagent_excerpt_sweep_stale(dir)
+
+	safe_id := strings.builder_make(context.temp_allocator)
+	for ch in transmute([]u8)a.id {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' {
+			strings.write_byte(&safe_id, ch)
+		} else {
+			strings.write_byte(&safe_id, '_')
+		}
+	}
+	sid := strings.builder_len(safe_id) > 0 ? strings.to_string(safe_id) : "subagent"
+	out_path := fmt.tprintf("%s/subagent-%d-%s.md", dir, tab_id, cut_utf8(sid, 48))
+
+	md := strings.builder_make(context.temp_allocator)
+	kind := memory_redact(a.kind != "" ? a.kind : "Subagent", context.temp_allocator)
+	aid := memory_redact(a.id, context.temp_allocator)
+	fmt.sbprintf(&md, "# %s (`%s`)\n\n", kind, aid)
+	fmt.sbprintf(&md, "- **Status:** %s\n", a.done ? "Done" : "Running")
+	if a.model != "" do fmt.sbprintf(&md, "- **Model:** `%s`\n", memory_redact(a.model, context.temp_allocator))
+	if a.desc != "" do fmt.sbprintf(&md, "- **Task:** %s\n", memory_redact(a.desc, context.temp_allocator))
+	fmt.sbprintf(&md, "- **Transcript:** `%s`\n\n---\n\n", memory_redact(real_path, context.temp_allocator))
+
+	text := string(raw)
+	entries := make([dynamic]string, 0, 64, context.temp_allocator)
+	it := text
+	for line in strings.split_lines_iterator(&it) {
+		if entry := extract_jsonl_entry(line); entry != "" {
+			append(&entries, entry)
+		}
+	}
+	start := len(entries) > 80 ? len(entries) - 80 : 0
+	if start > 0 do fmt.sbprintf(&md, "_Showing last %d of %d transcript entries._\n\n", len(entries) - start, len(entries))
+	for entry in entries[start:] {
+		if strings.builder_len(md) + len(entry) > SUBAGENT_TRANSCRIPT_OUT_MAX do break
+		strings.write_string(&md, entry)
+		strings.write_string(&md, "\n")
+	}
+	if len(entries) == 0 {
+		strings.write_string(&md, "_No messages recorded in transcript yet._\n")
+	}
+
+	payload := transmute([]u8)strings.to_string(md)
+	c_out := strings.clone_to_cstring(out_path, context.temp_allocator)
+	fd := posix.open(c_out, {.WRONLY, .CREAT, .TRUNC, .NOFOLLOW}, {.IRUSR, .IWUSR})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+	written := 0
+	for written < len(payload) {
+		rem := len(payload) - written
+		n := posix.write(fd, raw_data(payload[written:]), uint(rem))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do return "", false
+		written += int(n)
+	}
+	return out_path, true
+}
+
+// Handles panel.action for Claude / Antigravity subagent cards (click-to-open transcript).
+claude_panel_action_apply :: proc(sess: ^Open_Session, tab: ^Tab, c: Panel_Action, caller: Caller) -> (Result, bool) {
+	if tab.status != .Running do return fail("tab is not running"), false
+	if c.panel != "subagents" do return fail("panel actions are only supported on subagent cards for this tab"), false
+	if c.action != "default" && c.action != "open" do return fail("unsupported action for this subagent card"), false
+	w, has := &claude_work[tab.id]
+	if !has do return fail("no such row in this panel"), false
+	a := find_agent(w, c.row)
+	if a == nil do return fail("no such row in this panel"), false
+	if a.transcript_path == "" do return fail("no transcript available for this subagent yet"), false
+
+	real, use_excerpt, ok := subagent_transcript_allowed(a.transcript_path, sess != nil ? sess.cwd : "")
+	if !ok do return fail("subagent transcript path is not allowed or unavailable"), false
+
+	open_path := real
+	if use_excerpt {
+		ex, wok := write_subagent_transcript_excerpt(tab.id, a^, real)
+		if !wok do return fail("could not read subagent transcript"), false
+		open_path = ex
+	}
+	return show_file_apply(Show_File{session = sess != nil ? sess.id : 0, path = open_path}, caller)
 }

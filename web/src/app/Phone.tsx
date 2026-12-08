@@ -16,7 +16,7 @@ import { ExitedBar, fileTabPath, newTabItems, tabHarness, tabTitle } from "./Pan
 import { FilesPanel, FileTab } from "./Files.tsx";
 import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
-import { agentName, toggleAtlas } from "./Bars.tsx";
+import { agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
 import { AtlasPage, AtlasViewPanel } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
@@ -851,11 +851,7 @@ export function PanelsSheet() {
                 </button>
                 {shut
                   ? null
-                  : rows.map((r) => (
-                      <div class={"panel-row tone-" + (r.tone || "normal") + (r.head ? " head" : "")}>
-                        <span>{r.text}</span>
-                      </div>
-                    ))}
+                  : rows.map((r, ri) => <PanelRowView key={r.id || String(ri)} row={r} />)}
               </section>
             );
           })}

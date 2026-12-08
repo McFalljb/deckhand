@@ -16,6 +16,7 @@ package core
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -25,6 +26,7 @@ Panel_Action :: struct {
 	row:     string `cmd:"log=cut:64,full"`,
 	action:  string `cmd:"omit,log=cut:32,full"`,
 	confirm: string `cmd:"omit,red=token"`,
+	text:    string `cmd:"omit,red=len"`,
 }
 
 @(private = "file")
@@ -82,7 +84,7 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		tone = raw.tone,
 		head = raw.head,
 	}
-	has_struct := raw.id != "" || raw.copy_id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0
+	has_struct := raw.id != "" || raw.copy_id != "" || raw.title != "" || raw.subtitle != "" || raw.badge != "" || len(raw.chips) > 0 || raw.started_ms != 0 || raw.ended_ms != 0 || raw.clickable || len(raw.actions) > 0 || raw.progress != 0 || raw.progress_tone != .Normal || raw.cost_text != "" || raw.indent != 0 || raw.collapsed || raw.group_id != "" || raw.worktree_cwd != ""
 	if !has_struct do return plain
 
 	// Validate everything onto temp_allocator first; any failure returns plain with zero cleanup.
@@ -91,8 +93,11 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	if raw.started_ms < 0 || raw.ended_ms < 0 do return plain
 	if raw.started_ms > 0 && raw.ended_ms > 0 && raw.ended_ms < raw.started_ms do return plain
 	if len(raw.chips) > PANEL_CHIPS_MAX || len(raw.actions) > PANEL_ACTIONS_MAX do return plain
+	if math.is_nan(raw.progress) || math.is_inf(raw.progress) || raw.progress < 0 || raw.progress > 1 do return plain
+	if raw.indent < 0 || raw.indent > PANEL_INDENT_MAX do return plain
+	if raw.group_id != "" && !panel_row_id_ok(raw.group_id) do return plain
 
-	copy_id, title, sub, badge: string
+	copy_id, title, sub, badge, cost_text, wt_cwd: string
 	if raw.copy_id != "" {
 		ok: bool
 		copy_id, ok = panel_clean_text(raw.copy_id, PANEL_COPY_ID_MAX, context.temp_allocator)
@@ -113,6 +118,16 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		badge, ok = panel_clean_text(raw.badge, PANEL_BADGE_MAX, context.temp_allocator)
 		if !ok do return plain
 	}
+	if raw.cost_text != "" {
+		ok: bool
+		cost_text, ok = panel_clean_text(raw.cost_text, PANEL_COST_MAX, context.temp_allocator)
+		if !ok do return plain
+	}
+	if raw.worktree_cwd != "" {
+		ok: bool
+		wt_cwd, ok = panel_clean_text(raw.worktree_cwd, PANEL_WORKTREE_CWD_MAX, context.temp_allocator)
+		if !ok || wt_cwd == "" || !strings.has_prefix(wt_cwd, "/") do return plain
+	}
 
 	tmp_chips := make([]Panel_Chip, len(raw.chips), context.temp_allocator)
 	for c, i in raw.chips {
@@ -127,8 +142,14 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 		if !panel_action_id_ok(a.id) || a.id == "default" || seen[a.id] do return plain
 		lbl, ok := panel_clean_text(a.label, PANEL_ACTION_LABEL_MAX, context.temp_allocator)
 		if !ok || lbl == "" do return plain
+		pr := ""
+		if a.prompt != "" {
+			ok_p: bool
+			pr, ok_p = panel_clean_text(a.prompt, PANEL_ACTION_PROMPT_MAX, context.temp_allocator)
+			if !ok_p do return plain
+		}
 		seen[a.id] = true
-		tmp_acts[i] = {id = a.id, label = lbl, tone = a.tone, confirm = a.confirm}
+		tmp_acts[i] = {id = a.id, label = lbl, tone = a.tone, confirm = a.confirm, prompt = pr}
 	}
 
 	out := plain
@@ -137,23 +158,38 @@ panel_row_sanitize :: proc(raw: Panel_Row) -> Panel_Row {
 	if title != "" do out.title = strings.clone(title)
 	if sub != "" do out.subtitle = strings.clone(sub)
 	if badge != "" do out.badge = strings.clone(badge)
+	if cost_text != "" do out.cost_text = strings.clone(cost_text)
+	if raw.group_id != "" do out.group_id = strings.clone(raw.group_id)
+	if wt_cwd != "" do out.worktree_cwd = strings.clone(wt_cwd)
 	if len(tmp_chips) > 0 {
 		out.chips = make([]Panel_Chip, len(tmp_chips))
 		for c, i in tmp_chips do out.chips[i] = {label = strings.clone(c.label), tone = c.tone}
 	}
 	if len(tmp_acts) > 0 {
 		out.actions = make([]Panel_Row_Action, len(tmp_acts))
-		for a, i in tmp_acts do out.actions[i] = {id = strings.clone(a.id), label = strings.clone(a.label), tone = a.tone, confirm = a.confirm}
+		for a, i in tmp_acts {
+			out.actions[i] = {
+				id      = strings.clone(a.id),
+				label   = strings.clone(a.label),
+				tone    = a.tone,
+				confirm = a.confirm,
+				prompt  = a.prompt != "" ? strings.clone(a.prompt) : "",
+			}
+		}
 	}
 	out.started_ms = raw.started_ms
 	out.ended_ms = raw.ended_ms
 	out.clickable = raw.clickable
+	out.progress = raw.progress
+	out.progress_tone = raw.progress_tone
+	out.indent = raw.indent
+	out.collapsed = raw.collapsed
 	return out
 }
 
 @(private = "file")
 panel_row_is_plain_struct :: proc(r: Panel_Row) -> bool {
-	return r.copy_id == "" && r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0
+	return r.copy_id == "" && r.title == "" && r.subtitle == "" && r.badge == "" && len(r.chips) == 0 && r.started_ms == 0 && r.ended_ms == 0 && len(r.actions) == 0 && r.progress == 0 && r.progress_tone == .Normal && r.cost_text == "" && r.indent == 0 && !r.collapsed && r.group_id == "" && r.worktree_cwd == ""
 }
 
 @(private = "file")
@@ -163,18 +199,26 @@ panel_row_strip_struct :: proc(r: ^Panel_Row) {
 	delete(r.title)
 	delete(r.subtitle)
 	delete(r.badge)
+	delete(r.cost_text)
+	delete(r.group_id)
+	delete(r.worktree_cwd)
 	for ch in r.chips do delete(ch.label)
 	delete(r.chips)
 	for a in r.actions {
 		delete(a.id)
 		delete(a.label)
+		delete(a.prompt)
 	}
 	delete(r.actions)
-	r.id, r.copy_id, r.title, r.subtitle, r.badge = "", "", "", "", ""
+	r.id, r.copy_id, r.title, r.subtitle, r.badge, r.cost_text, r.group_id, r.worktree_cwd = "", "", "", "", "", "", "", ""
 	r.chips = nil
 	r.actions = nil
 	r.started_ms, r.ended_ms = 0, 0
 	r.clickable = false
+	r.progress = 0
+	r.progress_tone = .Normal
+	r.indent = 0
+	r.collapsed = false
 }
 
 // Sanitizes a panel's rows in order, enforcing the consecutive-entry rule:
@@ -386,10 +430,21 @@ panel_confirm_what :: proc(sess: ^Open_Session, p: ^Panel, r: ^Panel_Row, act_la
 
 panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> (Result, bool) {
 	action := c.action == "" ? "default" : c.action
-	norm := Panel_Action{tab_id = c.tab_id, panel = c.panel, row = c.row, action = action, confirm = c.confirm}
+	norm := Panel_Action{tab_id = c.tab_id, panel = c.panel, row = c.row, action = action, confirm = c.confirm, text = c.text}
+
+	if c.text != "" {
+		if !utf8.valid_string(c.text) || len(c.text) > PANEL_ACTION_TEXT_MAX || strings.index_byte(c.text, 0) >= 0 {
+			ch := panel_drop_confirm(c.confirm, norm)
+			return fail("invalid panel action text"), ch
+		}
+	}
 
 	sess, tab := pi_tab(c.tab_id)
 	if sess == nil || tab == nil {
+		// Claude / Antigravity tabs handle clicks on their own core-built Subagents panel directly.
+		if cs, ct_tab, _ := claude_tab_of(c.tab_id); cs != nil && ct_tab != nil && c.panel == "subagents" {
+			return claude_panel_action_apply(cs, ct_tab, norm, caller)
+		}
 		ch := panel_drop_confirm(c.confirm, norm)
 		return fail("no such pi tab"), ch
 	}
@@ -439,6 +494,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 	}
 
 	needs_confirm := false
+	needs_text := false
 	act_label := ""
 	if action == "default" {
 		if !r_ptr.clickable {
@@ -451,6 +507,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			if a.id == action {
 				found = true
 				needs_confirm = a.confirm
+				needs_text = a.prompt != ""
 				act_label = a.label
 				break
 			}
@@ -458,6 +515,10 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 		if !found {
 			if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
 			return fail("unknown panel action"), false
+		}
+		if needs_text && strings.trim_space(c.text) == "" {
+			if panel_drop_confirm(c.confirm, norm) do return fail("That row changed; nothing was sent."), true
+			return fail("text is required for this panel action"), false
 		}
 	}
 
@@ -509,6 +570,10 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 	json_quote(&b, r_ptr.id)
 	strings.write_string(&b, `,"action":`)
 	json_quote(&b, action)
+	if c.text != "" {
+		strings.write_string(&b, `,"text":`)
+		json_quote(&b, c.text)
+	}
 
 	if !panel_action_bridge_send(tab.id, request_id, strings.to_string(b)) {
 		return fail("no bridge connected for this tab"), confirm_ch

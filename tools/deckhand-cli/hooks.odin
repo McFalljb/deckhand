@@ -447,15 +447,17 @@ attach_comments :: proc(c: ^Ctx, event, head: string, recall_ctx := "", hello_ms
 }
 
 run_hook :: proc(c: ^Ctx, event: string) {
-	is_agy := event == "agy-session-start" || event == "agy-post-tool-use"
+	is_agy_pre := event == "agy-subagent-pre"
+	is_agy := event == "agy-session-start" || event == "agy-post-tool-use" || is_agy_pre || event == "agy-subagent-post" || event == "agy-stop"
+	agy_default_out := is_agy_pre ? `{"decision":"allow"}` : "{}"
 	if is_agy && c.getenv != nil && strings.trim_space(c.getenv("DECKHAND_AGY_ACP")) == "1" {
 		if c.read_stdin != nil do c.read_stdin()
-		c.write_out(c, "{}")
+		c.write_out(c, agy_default_out)
 		return
 	}
 	if path, token := tab_env(c); path == "" || token == "" {
 		if c.read_stdin != nil do c.read_stdin() // drained; outside Deckhand a hook does nothing
-		if is_agy do c.write_out(c, "{}")
+		if is_agy do c.write_out(c, agy_default_out)
 		return
 	}
 	raw := c.read_stdin != nil ? c.read_stdin() : ""
@@ -561,7 +563,7 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if id == "" do id = cut_field(ti, "task_id", HOOK_ID_MAX + 1)
 		task_report(c, event, "updated", id, cut_field(ti, "subject", HOOK_TEXT_MAX), cut_field(ti, "status", 32), cut_field(ti, "activeForm", HOOK_TEXT_MAX))
 	case "agent-launch":
-		// PreToolUse on the Agent tool (Task in older Claude Code): its type and description, never its prompt
+		// PreToolUse on the Agent tool (Task in older Claude Code): its type, description and optional model, never its prompt
 		if tool := get_text(input, "tool_name"); tool != "Agent" && tool != "Task" do return
 		ti := get_obj(input, "tool_input")
 		kind := cut_field(ti, "subagent_type", HOOK_ID_MAX)
@@ -571,9 +573,10 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		jw_str(&w, "event", "launch")
 		jw_str(&w, "agent_type", kind)
 		if d := cut_field(ti, "description", HOOK_TEXT_MAX); d != "" do jw_str(&w, "description", d)
+		if m := cut_field(ti, "model", HOOK_MODEL_MAX); m != "" do jw_str(&w, "model", m)
 		report(c, event, &w)
 	case "subagent-start", "subagent-stop":
-		// its id and type; never its transcript or last message
+		// its id, type, optional model and transcript path; never its transcript contents or last message
 		id := cut_field(input, "agent_id", HOOK_ID_MAX + 1)
 		if id == "" || len(id) > HOOK_ID_MAX do return
 		w := jw_begin()
@@ -581,6 +584,10 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		jw_str(&w, "event", event == "subagent-start" ? "start" : "stop")
 		jw_str(&w, "agent_id", id)
 		if k := cut_field(input, "agent_type", HOOK_ID_MAX); k != "" do jw_str(&w, "agent_type", k)
+		if m := cut_field(input, "model", HOOK_MODEL_MAX); m != "" do jw_str(&w, "model", m)
+		if tp := get_text(input, "agent_transcript_path"); tp != "" && len(tp) <= HOOK_PATH_MAX && strings.has_prefix(tp, "/") {
+			jw_str(&w, "transcript_path", tp)
+		}
 		report(c, event, &w)
 		// SubagentStop carries the parent session's background work too
 		if event == "subagent-stop" do if cmd := background_snapshot(c, input); cmd != "" do hook_call(c, event, cmd, HOOK_ASYNC_HELLO_MS, HOOK_ASYNC_CALL_MS)
@@ -676,6 +683,25 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		// Antigravity PostToolUse hook on read_file|view_file: record Deckhand skill usage
 		// for agy-plugin / agy-projects SKILL.md reads, then always emit {}.
 		hook_agy_post_tool_use(c, event, input)
+		c.write_out(c, "{}")
+	case "agy-subagent-pre":
+		// Antigravity PreToolUse hook on invoke_subagent|run_workflow: record subagent start
+		// for standalone agy right-sidebar cards. MUST always emit {"decision":"allow"}.
+		hook_agy_subagent_pre(c, event, input)
+		c.write_out(c, `{"decision":"allow"}`)
+	case "agy-subagent-post":
+		// Antigravity PostToolUse hook on invoke_subagent|manage_subagents|run_workflow:
+		// handle immediate launch errors or explicit kill/kill_all, then always emit {}.
+		hook_agy_subagent_post(c, event, input)
+		c.write_out(c, "{}")
+	case "agy-stop":
+		// Antigravity Stop hook: when fullyIdle is true, mark standalone agy subagents done.
+		if is_true(input, "fullyIdle") {
+			w := jw_begin()
+			jw_str(&w, "type", "claude.subagent")
+			jw_str(&w, "event", "stop_all")
+			report(c, event, &w)
+		}
 		c.write_out(c, "{}")
 	case "copilot-session-start":
 		sid := cut_field(input, "session_id", 64)
@@ -1067,6 +1093,124 @@ hook_agy_post_tool_use :: proc(c: ^Ctx, event: string, input: json.Object) {
 	jw_str(&w, "harness", "agy")
 	if _, ok := hook_call(c, event, jw_end(&w), HOOK_ASYNC_HELLO_MS, HOOK_ASYNC_CALL_MS); ok {
 		_ = hook_session_append(c, session_id, "skill", sh)
+	}
+}
+
+@(private = "file")
+agy_clean_id :: proc(raw: string) -> string {
+	s := strings.trim_space(raw)
+	if s == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for ch in transmute([]u8)s {
+		if strings.builder_len(b) >= HOOK_ID_MAX do break
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' || ch == ':' {
+			strings.write_byte(&b, ch)
+		} else {
+			strings.write_byte(&b, '_')
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+hook_agy_subagent_pre :: proc(c: ^Ctx, event: string, input: json.Object) {
+	tc := get_obj(input, "toolCall")
+	name := get_text(tc, "name")
+	if name != "invoke_subagent" && name != "run_workflow" do return
+	args := get_obj(tc, "args")
+
+	id := agy_clean_id(get_text(tc, "id"))
+	if id == "" {
+		if step_idx, ok := get_int(input, "stepIdx"); ok {
+			id = fmt.tprintf("step:%d", step_idx)
+		} else {
+			return
+		}
+	}
+
+	kind := ""
+	desc := ""
+	model := ""
+	if name == "invoke_subagent" {
+		role := cut_field(args, "Role", HOOK_ID_MAX)
+		type_name := cut_field(args, "TypeName", HOOK_ID_MAX)
+		if role != "" {
+			kind = role
+			if type_name != "" && type_name != role do desc = type_name
+		} else if type_name != "" {
+			kind = type_name
+		} else {
+			kind = "subagent"
+		}
+		m := cut_field(args, "Model", HOOK_MODEL_MAX)
+		if m != "" && !strings.equal_fold(m, "inherit") do model = m
+	} else {
+		kind = "workflow"
+		desc = title_of(get_text(args, "Description"), HOOK_TEXT_MAX)
+	}
+
+	w := jw_begin()
+	jw_str(&w, "type", "claude.subagent")
+	jw_str(&w, "event", "start")
+	jw_str(&w, "agent_id", id)
+	jw_str(&w, "agent_type", kind)
+	if desc != "" do jw_str(&w, "description", desc)
+	if model != "" do jw_str(&w, "model", model)
+	if tp := get_text(input, "transcriptPath"); tp != "" && len(tp) <= HOOK_PATH_MAX && strings.has_prefix(tp, "/") {
+		jw_str(&w, "transcript_path", tp)
+	}
+	report(c, event, &w)
+}
+
+@(private = "file")
+hook_agy_subagent_post :: proc(c: ^Ctx, event: string, input: json.Object) {
+	tc := get_obj(input, "toolCall")
+	name := get_text(tc, "name")
+	args := get_obj(tc, "args")
+
+	if name == "invoke_subagent" || name == "run_workflow" {
+		if get_text(input, "error") == "" && !is_true(input, "is_error") do return
+		id := agy_clean_id(get_text(tc, "id"))
+		if id == "" {
+			if step_idx, ok := get_int(input, "stepIdx"); ok {
+				id = fmt.tprintf("step:%d", step_idx)
+			} else {
+				return
+			}
+		}
+		w := jw_begin()
+		jw_str(&w, "type", "claude.subagent")
+		jw_str(&w, "event", "stop")
+		jw_str(&w, "agent_id", id)
+		report(c, event, &w)
+		return
+	}
+
+	if name == "manage_subagents" {
+		action := get_text(args, "Action")
+		if action == "kill_all" {
+			w := jw_begin()
+			jw_str(&w, "type", "claude.subagent")
+			jw_str(&w, "event", "stop_all")
+			report(c, event, &w)
+		} else if action == "kill" {
+			ids, is_arr := args["ConversationIds"].(json.Array)
+			if !is_arr do return
+			sent := 0
+			for v in ids {
+				if sent >= 16 do break
+				s, ok := v.(json.String)
+				if !ok do continue
+				id := agy_clean_id(s)
+				if id == "" do continue
+				w := jw_begin()
+				jw_str(&w, "type", "claude.subagent")
+				jw_str(&w, "event", "stop")
+				jw_str(&w, "agent_id", id)
+				report(c, event, &w)
+				sent += 1
+			}
+		}
 	}
 }
 

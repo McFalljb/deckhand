@@ -1,7 +1,7 @@
 // Pure helpers for the sidebar (unit-tested in test/unit.test.ts): plain-text rows, no styling.
 
 import { ANSI, clip, duration } from "./text.ts";
-import { type AttentionEntry, type StatusInfo, type SubagentCardTarget, subagentCardRows } from "./subagent-cards.ts";
+import { type AttentionEntry, type StatusInfo, type SubagentCardTarget, type SubagentLaunchMeta, subagentCardRows } from "./subagent-cards.ts";
 
 export type Tone = "accent" | "muted" | "dim" | "warning" | "success" | "error";
 export interface PanelChip {
@@ -13,6 +13,7 @@ export interface PanelRowAction {
 	label: string;
 	tone?: Tone;
 	confirm?: boolean;
+	prompt?: string;
 }
 export interface Line {
 	text: string;
@@ -28,6 +29,13 @@ export interface Line {
 	ended_ms?: number;
 	clickable?: boolean;
 	actions?: PanelRowAction[];
+	progress?: number; // 0..1 context occupancy ratio
+	progress_tone?: Tone;
+	cost_text?: string;
+	indent?: number; // 0..2 hierarchy indentation
+	collapsed?: boolean;
+	group_id?: string;
+	worktree_cwd?: string;
 }
 
 /** A run from pi-subagents' status reply (`data.asyncSnapshot.runs`); a parallel or chain run has its steps as children. */
@@ -72,6 +80,9 @@ export interface Data {
 	statuses?: ReadonlyMap<string, StatusInfo>; // run id -> cached status.json view (SubagentStatusCache)
 	attention?: ReadonlyMap<string, AttentionEntry>; // runId (or childRunId:key) -> live control-event attention
 	subagentCards?: boolean; // false disables structured subagent cards (e.g. read-only sessions)
+	parentCwd?: string; // parent session cwd (used to detect distinct subagent worktrees)
+	collapsedGroups?: ReadonlySet<string>; // group_ids currently collapsed in the right sidebar
+	launchMeta?: ReadonlyMap<string, SubagentLaunchMeta>; // run id -> original spawn args for Re-run
 }
 
 // Per-row and per-panel wire caps matching src/core/state.odin, plus a total JSON budget well
@@ -85,9 +96,14 @@ export const PANEL_SUBTITLE_MAX = 240;
 export const PANEL_BADGE_MAX = 32;
 export const PANEL_CHIPS_MAX = 6;
 export const PANEL_CHIP_MAX = 48;
-export const PANEL_ACTIONS_MAX = 4;
+export const PANEL_ACTIONS_MAX = 6;
 export const PANEL_ACTION_ID_MAX = 32;
 export const PANEL_ACTION_LABEL_MAX = 48;
+export const PANEL_ACTION_PROMPT_MAX = 80;
+export const PANEL_COST_MAX = 24;
+export const PANEL_GROUP_ID_MAX = 64;
+export const PANEL_WORKTREE_CWD_MAX = 512;
+export const PANEL_INDENT_MAX = 2;
 export const PANEL_WIRE_MAX_BYTES = 256 * 1024;
 export const PANEL_ROWS_CAPPED = Symbol.for("deckhand:panel-rows-capped");
 
@@ -136,14 +152,26 @@ function capLine(r: Line): Line {
 				label: cutUtf8Bytes(String(a.label ?? ""), PANEL_ACTION_LABEL_MAX),
 				...(a.tone ? { tone: a.tone } : {}),
 				...(a.confirm ? { confirm: true } : {}),
+				...(typeof a.prompt === "string" && a.prompt ? { prompt: cutUtf8Bytes(a.prompt, PANEL_ACTION_PROMPT_MAX) } : {}),
 			}));
 		if (valid.length) out.actions = valid;
+	}
+	if (typeof r.progress === "number" && Number.isFinite(r.progress) && r.progress > 0 && r.progress <= 1) {
+		out.progress = Math.round(r.progress * 1000) / 1000;
+		if (r.progress_tone) out.progress_tone = r.progress_tone;
+	}
+	if (typeof r.cost_text === "string" && r.cost_text) out.cost_text = cutUtf8Bytes(r.cost_text, PANEL_COST_MAX);
+	if (typeof r.indent === "number" && Number.isInteger(r.indent) && r.indent > 0 && r.indent <= PANEL_INDENT_MAX) out.indent = r.indent;
+	if (r.collapsed) out.collapsed = true;
+	if (typeof r.group_id === "string" && r.group_id && Buffer.byteLength(r.group_id, "utf8") <= PANEL_GROUP_ID_MAX) out.group_id = r.group_id;
+	if (typeof r.worktree_cwd === "string" && r.worktree_cwd.startsWith("/") && Buffer.byteLength(r.worktree_cwd, "utf8") <= PANEL_WORKTREE_CWD_MAX) {
+		out.worktree_cwd = r.worktree_cwd;
 	}
 	return out;
 }
 
 function trailingMoreCount(r: Line | undefined): number {
-	if (!r || r.tone !== "muted" || r.head || r.id || r.copy_id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms) return 0;
+	if (!r || r.tone !== "muted" || r.head || r.id || r.copy_id || r.title || r.subtitle || r.badge || r.chips?.length || r.actions?.length || r.clickable || r.started_ms || r.ended_ms || r.progress || r.progress_tone || r.cost_text || r.indent || r.collapsed || r.group_id || r.worktree_cwd) return 0;
 	const m = /^\+(\d+) more$/.exec(String(r.text ?? ""));
 	if (!m) return 0;
 	const n = Number(m[1]);

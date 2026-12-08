@@ -1020,6 +1020,7 @@ tab_free_kind :: proc(tab: ^Tab) {
 		delete(claude_rt)
 		claude_rt = nil
 	}
+	subagent_excerpt_cleanup_tab(tab.id)
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
 	claude_staged_forget(tab.id)
 	agy_staged_forget(tab.id)

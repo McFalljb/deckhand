@@ -260,10 +260,43 @@ export interface Panes {
   focused_pane: number;
   zoomed_pane: number;
 }
+export interface PanelChip {
+  label: string;
+  tone?: string;
+}
+export interface PanelRowAction {
+  id: string;
+  label: string;
+  tone?: string;
+  confirm?: boolean;
+  prompt?: string;
+}
+export interface PanelRow {
+  text: string;
+  tone: string;
+  head: boolean;
+  id?: string;
+  copy_id?: string;
+  title?: string;
+  subtitle?: string;
+  badge?: string;
+  chips?: PanelChip[];
+  started_ms?: number;
+  ended_ms?: number;
+  clickable?: boolean;
+  actions?: PanelRowAction[];
+  progress?: number;
+  progress_tone?: string;
+  cost_text?: string;
+  indent?: number;
+  collapsed?: boolean;
+  group_id?: string;
+  worktree_cwd?: string;
+}
 export interface Panel {
   id: string;
   title: string;
-  rows: { text: string; tone: string; head: boolean }[];
+  rows: PanelRow[];
 }
 
 export interface ActionItemOption {

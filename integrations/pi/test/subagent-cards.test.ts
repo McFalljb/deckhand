@@ -289,10 +289,10 @@ test("subagentCardRows: real-shape single runs, all states, nested counts, copy_
 	const { rows } = subagentCardRows({ runs, todos: [], shells: [], stepTasks, statuses, attention }, now);
 	assert.deepEqual(rows[0], { text: "Subagents · 4 running", head: true });
 	const cards = rows.slice(1);
-	assert.equal(cards.length, 11);
+	assert.equal(cards.length, 13); // 11 top-level runs + 2 expanded nested children of run-wait
 
 	assert.deepEqual(
-		cards.map((c) => [c.id, c.copy_id, c.badge, c.tone]),
+		cards.filter((c) => !c.indent).map((c) => [c.id, c.copy_id, c.badge, c.tone]),
 		[
 			["run-attn", "run-attn", "Needs attention", "warning"],
 			["run-wait", "run-wait", "Waiting on supervisor", "warning"],
@@ -317,7 +317,16 @@ test("subagentCardRows: real-shape single runs, all states, nested counts, copy_
 		waitCard.chips?.map((ch) => ch.label),
 		["claude-sonnet-4-5", "high", "42k/200k", "+2 nested"],
 	);
-	assert.deepEqual(waitCard.actions, [{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true }]);
+	assert.equal(waitCard.progress, 0.21);
+	assert.equal(waitCard.progress_tone, "dim");
+	assert.equal(waitCard.group_id, "run-wait");
+	assert.deepEqual(waitCard.actions, [
+		{ id: "reply", label: "Reply to supervisor…", tone: "warning", prompt: "Reply to supervisor…" },
+		{ id: "toggle-group", label: "Collapse nested", tone: "muted" },
+		{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true },
+	]);
+	const nestedCards = cards.filter((c) => c.indent === 1 && c.group_id === "run-wait");
+	assert.equal(nestedCards.length, 2, "nested children expand inline under run-wait");
 
 	const liveCard = cards.find((c) => c.id === "run-live")!;
 	assert.equal(liveCard.text, "● deckhand.worker 15s · edit — Refactor status cache");
@@ -325,11 +334,22 @@ test("subagentCardRows: real-shape single runs, all states, nested counts, copy_
 		liveCard.chips?.map((ch) => ch.label),
 		["gpt-5", "medium", "13k tok", "edit"],
 	);
+	assert.deepEqual(liveCard.actions, [
+		{ id: "steer", label: "Steer…", tone: "accent", prompt: "Steer subagent…" },
+		{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true },
+	]);
 
 	assert.deepEqual(cards.find((c) => c.id === "run-queued")!.actions, [{ id: "stop-run", label: "Stop run", tone: "error", confirm: true }]);
-	assert.deepEqual(cards.find((c) => c.id === "run-paused")!.actions, [{ id: "stop-run", label: "Stop run", tone: "error", confirm: true }]);
+	assert.deepEqual(cards.find((c) => c.id === "run-paused")!.actions, [
+		{ id: "resume", label: "Resume…", tone: "accent", prompt: "Follow-up prompt…" },
+		{ id: "stop-run", label: "Stop run", tone: "error", confirm: true },
+	]);
 	for (const id of ["run-done", "run-partial", "run-fail", "run-rej", "run-stop"]) {
-		assert.equal(cards.find((c) => c.id === id)!.actions, undefined, `${id} has no control action`);
+		assert.deepEqual(
+			cards.find((c) => c.id === id)!.actions,
+			[{ id: "resume", label: "Resume…", tone: "accent", prompt: "Follow-up prompt…" }],
+			`${id} offers Resume… and no destructive control action`,
+		);
 	}
 });
 
@@ -377,11 +397,17 @@ test("subagentCardTasks + subagentCardRows: real workflow shapes for tasks (task
 	assert.equal(tRows[2].title, "deckhand.worker · task-2");
 	assert.equal(tRows[2].subtitle, "Implement slice B");
 	assert.match(tRows[2].text, /^  ● deckhand\.worker · task-2 20s · read — Implement slice B$/);
-	assert.deepEqual(tRows[2].actions, [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }]);
+	assert.deepEqual(tRows[2].actions, [
+		{ id: "steer", label: "Steer…", tone: "accent", prompt: "Steer subagent…" },
+		{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true },
+	]);
 	assert.equal(tRows[3].id, "wf-tasks:task-1");
 	assert.equal(tRows[3].copy_id, "wf-tasks");
 	assert.equal(tRows[3].subtitle, "Implement slice A with tests");
-	assert.deepEqual(tRows[3].actions, [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }]);
+	assert.deepEqual(tRows[3].actions, [
+		{ id: "resume", label: "Resume…", tone: "accent", prompt: "Follow-up prompt…" },
+		{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true },
+	]);
 
 	// 2. chain: [A, {parallel:[B, C]}, D] -> real 0.84.0 workflow keys step-1, step-2-1, step-2-2, step-3.
 	const chainParsed = subagentCardTasks(
@@ -440,7 +466,7 @@ test("subagentCardTasks + subagentCardRows: real workflow shapes for tasks (task
 		],
 	]);
 	const { rows: dupRows, targets: dupTargets } = subagentCardRows({ runs: [dupWf], todos: [], shells: [], statuses: dupStatus }, now);
-	const dupCards = dupRows.filter((r) => r.id);
+	const dupCards = dupRows.filter((r) => r.id && r.indent === 1);
 	assert.equal(dupCards.length, 2);
 	assert.notEqual(dupCards[0].id, dupCards[1].id, "duplicate workflowKey steps must have distinct row ids");
 	assert.equal(dupCards[0].copy_id, "wf-dup");
@@ -448,15 +474,15 @@ test("subagentCardTasks + subagentCardRows: real workflow shapes for tasks (task
 	const files = new Set(dupCards.map((c) => dupTargets.get(c.id!)?.sessionFile));
 	assert.deepEqual(files, new Set(["/tmp/s1.jsonl", "/tmp/s2.jsonl"]));
 
-	// 4. N1: "+N more" counts ONLY cards truncated past SUBAGENT_CARDS_MAX (12).
-	const runs20: Run[] = Array.from({ length: 20 }, (_, i) =>
-		singleRun({ id: `run-${String(i).padStart(2, "0")}`, agent: `worker-${i}`, state: "running", startedAt: now - (20 - i) * 1000 }),
+	// 4. N1: "+N more" counts ONLY cards truncated past SUBAGENT_CARDS_MAX (24).
+	const runs30: Run[] = Array.from({ length: 30 }, (_, i) =>
+		singleRun({ id: `run-${String(i).padStart(2, "0")}`, agent: `worker-${i}`, state: "running", startedAt: now - (30 - i) * 1000 }),
 	);
-	assert.equal(SUBAGENT_CARDS_MAX, 12);
-	const panel = deskPanels({ runs: runs20, todos: [], shells: [] }, now)[0];
-	assert.equal(panel.rows.length, 1 + 12 + 1);
-	assert.deepEqual(panel.rows.at(-1), { text: "+8 more", tone: "muted" });
-	assert.deepEqual(capPanelRows(panel.rows).at(-1), { text: "+8 more", tone: "muted" });
+	assert.equal(SUBAGENT_CARDS_MAX, 24);
+	const panel = deskPanels({ runs: runs30, todos: [], shells: [] }, now)[0];
+	assert.equal(panel.rows.length, 1 + 24 + 1);
+	assert.deepEqual(panel.rows.at(-1), { text: "+6 more", tone: "muted" });
+	assert.deepEqual(capPanelRows(panel.rows).at(-1), { text: "+6 more", tone: "muted" });
 });
 
 test("S2 pruneAttention: grace window keeps unseen control event across early snapshot, marks seen once observed, drops immediately when cleared", () => {
@@ -1115,10 +1141,16 @@ test("panels extension: S1 workflow child control-event, S2 early-snapshot race,
 		assert.equal(subRows().find((r: any) => r.id === "run-native")?.subtitle, "Recovered after reload");
 		assert.equal(subRows().find((r: any) => r.id === "run-wf:task-2")?.subtitle, "Workflow task 2");
 		assert.equal(subRows().find((r: any) => r.id === "run-wf:task-2")?.copy_id, "run-wf");
-		assert.deepEqual(subRows().find((r: any) => r.id === "run-native")?.actions, [{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true }]);
+		assert.deepEqual(subRows().find((r: any) => r.id === "run-native")?.actions, [
+			{ id: "steer", label: "Steer…", tone: "accent", prompt: "Steer subagent…" },
+			{ id: "interrupt", label: "Interrupt", tone: "warning", confirm: true },
+		]);
 		assert.deepEqual(subRows().find((r: any) => r.id === "run-extcli")?.actions, [{ id: "stop-run", label: "Stop run", tone: "error", confirm: true }]);
 		assert.equal(subRows().find((r: any) => r.id === "run-extjob")?.actions, undefined);
-		assert.deepEqual(subRows().find((r: any) => r.id === "run-wf:task-2")?.actions, [{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true }]);
+		assert.deepEqual(subRows().find((r: any) => r.id === "run-wf:task-2")?.actions, [
+			{ id: "steer", label: "Steer…", tone: "accent", prompt: "Steer subagent…" },
+			{ id: "stop-run", label: "Stop whole run", tone: "error", confirm: true },
+		]);
 
 		// S2 race sequence: control event arrives BEFORE snapshot shows needs_attention -> early snapshot without attention -> next snapshot with attention -> "Waiting on supervisor", then reply clears it!
 		f.pi.events.emit("subagent:control-event", { event: { type: "needs_attention", reason: "supervisor_request", runId: "run-native", index: 0 } });
@@ -1443,4 +1475,301 @@ test("panels extension: Atlas session uses its session dir for Neon subagent con
 		forgetDeckhandEnv();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("panels extension v2: live peek fallback, Steer, Reply to supervisor (channel + fallback), Resume, Re-run, Open Diff, and collapsible groups", async (t) => {
+	const realSetTimeout = globalThis.setTimeout;
+	t.mock.method(
+		globalThis,
+		"setTimeout",
+		((fn: (...a: any[]) => void, ms?: number, ...a: any[]) => realSetTimeout(fn, ms === 250 ? 5 : ms, ...a)) as any,
+	);
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dh-sub-panels-v2-"));
+	const tempRoot = path.join(tmpDir, "temp-root");
+	const asyncRoot = path.join(tempRoot, "async-subagent-runs");
+	const agentDir = path.join(tmpDir, "agent");
+	const parentCwd = path.join(tmpDir, "repo-main");
+	const wtCwd = path.join(tmpDir, "repo-wt-1");
+	fs.mkdirSync(path.join(agentDir, "sessions"), { recursive: true });
+	fs.mkdirSync(parentCwd, { recursive: true });
+	fs.mkdirSync(wtCwd, { recursive: true });
+
+	// Supervisor channel request file for run-wait.
+	const reqDir = path.join(tempRoot, "supervisor-channels", "chan-1", "requests");
+	const repDir = path.join(tempRoot, "supervisor-channels", "chan-1", "replies");
+	fs.mkdirSync(reqDir, { recursive: true });
+	fs.mkdirSync(repDir, { recursive: true });
+	fs.writeFileSync(
+		path.join(reqDir, "req-42.json"),
+		JSON.stringify({
+			type: "subagent.supervisor.request",
+			expectsReply: true,
+			id: "req-42",
+			runId: "run-wait",
+			createdAt: Date.now(),
+			message: "Should I proceed?",
+		}),
+	);
+
+	writeRunStatus(asyncRoot, "run-live", {
+		mode: "single",
+		cwd: wtCwd,
+		totalCost: { costUsd: 0.142 },
+		totalTokens: { window: 160_000, total: 160_000 },
+		steps: [{ agent: "deckhand.worker", cwd: wtCwd, contextLimit: 200_000, tokens: { window: 160_000 }, costUsd: 0.142 }],
+	});
+	writeRunStatus(asyncRoot, "run-wait", {
+		mode: "single",
+		steps: [{ agent: "deckhand.worker", contextLimit: 200_000, tokens: { window: 180_000 } }],
+	});
+	writeRunStatus(asyncRoot, "run-done", {
+		mode: "single",
+		steps: [{ agent: "deckhand.worker" }],
+	});
+
+	const prevSock = process.env.DECKHAND_SOCKET;
+	const prevTok = process.env.DECKHAND_TOKEN;
+	const prevRoot = process.env.PI_SUBAGENTS_TEMP_ROOT;
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	forgetDeckhandEnv();
+	process.env.DECKHAND_SOCKET = "/tmp/fake-dh.sock";
+	process.env.DECKHAND_TOKEN = "fake-tok";
+	process.env.PI_SUBAGENTS_TEMP_ROOT = tempRoot;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+
+	const { default: panelsExt } = await import("../extensions/panels/index.ts");
+	const f = fakePi();
+	const published: any[][] = [];
+	const commands: any[] = [];
+	const rpcCalls: any[] = [];
+	const now = Date.now();
+	const currentRuns: Run[] = [
+		singleRun({ id: "run-live", agent: "deckhand.worker", state: "running", startedAt: now - 12_000, activity: { currentTool: "bash" } }),
+		singleRun({ id: "run-wait", agent: "deckhand.worker", state: "running", startedAt: now - 25_000, activity: { state: "needs_attention", currentTool: "contact_supervisor" } }),
+		singleRun({ id: "run-done", agent: "deckhand.worker", state: "complete", startedAt: now - 60_000, endedAt: now - 10_000 }),
+		{
+			id: "wf-grp",
+			kind: "workflow",
+			label: "a, b",
+			state: "running",
+			startedAt: now - 30_000,
+			children: [
+				{ id: "task-1", kind: "step", label: "task-1", agent: "a", state: "running", startedAt: now - 30_000 },
+				{ id: "task-2", kind: "step", label: "task-2", agent: "b", state: "queued" },
+			],
+		},
+	];
+	f.pi.events.on(PANELS_EVENT, (list: any[]) => published.push(list));
+	f.pi.events.on("subagents:rpc:v1:request", (req: any) => {
+		rpcCalls.push({ method: req.method, params: req.params });
+		if (req.method === "status" && req.params?.view === "transcript") {
+			f.pi.events.emit(`subagents:rpc:v1:reply:${req.requestId}`, {
+				success: true,
+				data: { text: "Assistant: working on live peek output" },
+			});
+			return;
+		}
+		if (req.method === "status") {
+			f.pi.events.emit(`subagents:rpc:v1:reply:${req.requestId}`, { success: true, data: { asyncSnapshot: { runs: currentRuns } } });
+			return;
+		}
+		f.pi.events.emit(`subagents:rpc:v1:reply:${req.requestId}`, { success: true, data: { ok: true } });
+	});
+	f.pi.events.on(COMMAND_EVENT, (req: any) => {
+		commands.push(req.command);
+		f.pi.events.emit(`${COMMAND_EVENT}:reply:${req.requestId}`, { result: { ok: true, created_id: 77 } });
+	});
+
+	const subRows = () => published.at(-1)?.find((p) => p.panel === "subagents")?.rows ?? [];
+	const act = (payload: Record<string, unknown>) =>
+		new Promise<any>((resolve) => f.pi.events.emit(PANEL_ACTION_EVENT, { panel: "subagents", handled: false, reply: resolve, ...payload }));
+
+	try {
+		panelsExt(f.pi);
+		const branch = [
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "tc-done", name: "subagent", arguments: { agent: "deckhand.worker", task: "Original task", cwd: wtCwd, model: "gpt-5", thinking: "high", output: "out.md", skills: ["tdd", "review"] } },
+					],
+				},
+			},
+			{ type: "message", message: { role: "toolResult", toolCallId: "tc-done", toolName: "subagent", isError: false, details: { asyncId: "run-done" } } },
+		];
+		await f.fire("session_start", {}, f.ctx({
+			cwd: parentCwd,
+			sessionManager: { getSessionId: () => "s-v2", getSessionFile: () => "", getBranch: () => branch },
+		}));
+		f.pi.events.emit(MODE_EVENT, true);
+		await new Promise((r) => realSetTimeout(r, 40));
+
+		// Trigger supervisor attention on run-wait.
+		f.pi.events.emit("subagent:control-event", { event: { type: "needs_attention", reason: "supervisor_request", runId: "run-wait", index: 0 } });
+		f.pi.events.emit("subagent:child-status", {});
+		await new Promise((r) => realSetTimeout(r, 40));
+
+		const liveCard = subRows().find((r: any) => r.id === "run-live");
+		assert.equal(liveCard?.cost_text, "$0.14");
+		assert.equal(liveCard?.progress, 0.8);
+		assert.equal(liveCard?.progress_tone, "warning");
+		assert.equal(liveCard?.worktree_cwd, wtCwd);
+		assert.ok(liveCard?.actions?.some((a: any) => a.id === "open-diff"), "worktree card offers Open Diff");
+
+		const waitCard = subRows().find((r: any) => r.id === "run-wait");
+		assert.equal(waitCard?.progress, 0.9);
+		assert.equal(waitCard?.progress_tone, "error");
+		assert.ok(waitCard?.actions?.some((a: any) => a.id === "reply" && a.prompt), "waiting card offers Reply to supervisor…");
+
+		const doneCard = subRows().find((r: any) => r.id === "run-done");
+		assert.ok(doneCard?.actions?.some((a: any) => a.id === "resume" && a.prompt), "finished card offers Resume…");
+		assert.ok(doneCard?.actions?.some((a: any) => a.id === "rerun" && a.confirm === true), "finished single card with launch meta offers confirmed Re-run");
+
+		// 1. Live peek fallback on running card AND finished card with no outputFile/sessionFile yet.
+		const peekRes = await act({ row: "run-live", action: "default" });
+		assert.deepEqual(peekRes, { ok: true, data: { focus_tab_id: 77 } });
+		const livePeekPath = commands.at(-1)?.path;
+		assert.equal(commands.at(-1)?.type, "show_file");
+		assert.ok(fs.existsSync(livePeekPath), "live peek markdown file written");
+		assert.match(fs.readFileSync(livePeekPath, "utf8"), /working on live peek output/);
+
+		// Seed a stale (>24h) peek file in the same peek dir before opening the next peek.
+		const stalePeekPath = path.join(path.dirname(livePeekPath), "peek-stale0000000000.md");
+		fs.writeFileSync(stalePeekPath, "# stale\n", { mode: 0o600 });
+		const oldTime = new Date(Date.now() - 48 * 3600 * 1000);
+		fs.utimesSync(stalePeekPath, oldTime, oldTime);
+
+		const donePeekRes = await act({ row: "run-done", action: "default" });
+		assert.deepEqual(donePeekRes, { ok: true, data: { focus_tab_id: 77 } });
+		const donePeekPath = commands.at(-1)?.path;
+		assert.ok(fs.existsSync(donePeekPath), "finished run peek markdown file written");
+		assert.equal(fs.existsSync(stalePeekPath), false, "stale >24h peek file swept on open");
+
+		// 2. Steer running card.
+		const steerRes = await act({ row: "run-live", action: "steer", text: "Check edge cases" });
+		assert.equal(steerRes.ok, true);
+		assert.deepEqual(rpcCalls.at(-1), { method: "steer", params: { id: "run-live", message: "Check edge cases" } });
+
+		// 3. Reply to supervisor writes channel reply JSON directly.
+		const repRes = await act({ row: "run-wait", action: "reply", text: "Yes, go ahead" });
+		assert.equal(repRes.ok, true);
+		const replyFile = path.join(repDir, "req-42.json");
+		assert.ok(fs.existsSync(replyFile), "supervisor reply written to channel replies/");
+		assert.equal(JSON.parse(fs.readFileSync(replyFile, "utf8")).message, "Yes, go ahead");
+
+		// 4. Resume finished card.
+		const resumeRes = await act({ row: "run-done", action: "resume", text: "Add one more test" });
+		assert.equal(resumeRes.ok, true);
+		assert.deepEqual(rpcCalls.at(-1), { method: "resume", params: { id: "run-done", message: "Add one more test" } });
+
+		// 5. Re-run finished card via RPC spawn forwards thinking, output, and skills.
+		const rerunRes = await act({ row: "run-done", action: "rerun" });
+		assert.equal(rerunRes.ok, true);
+		assert.deepEqual(rpcCalls.at(-1), {
+			method: "spawn",
+			params: { agent: "deckhand.worker", task: "Original task", async: true, cwd: wtCwd, model: "gpt-5", thinking: "high", output: "out.md", skills: ["tdd", "review"] },
+		});
+
+		// 6. Open Diff sends changes_open for worktree cwd.
+		const diffRes = await act({ row: "run-live", action: "open-diff" });
+		assert.equal(diffRes.ok, true);
+		assert.deepEqual(commands.at(-1), { type: "changes_open", path: wtCwd });
+
+		// 7. Toggle workflow group collapses and re-expands its child cards using collision-proof group: header id.
+		assert.ok(subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children visible before collapse");
+		const colRes = await act({ row: "group:wf-grp", action: "toggle-group" });
+		assert.equal(colRes.ok, true);
+		await new Promise((r) => realSetTimeout(r, 40));
+		assert.ok(!subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children hidden after collapse");
+		assert.equal(subRows().find((r: any) => r.id === "group:wf-grp")?.collapsed, true);
+		await act({ row: "group:wf-grp", action: "default" });
+		await new Promise((r) => realSetTimeout(r, 40));
+		assert.ok(subRows().some((r: any) => r.id === "wf-grp:task-1"), "workflow children restored after expand");
+
+		// 8. Pruning a run unlinks its peek file; session_shutdown unlinks finished-run peek files too.
+		currentRuns.splice(0, 1); // drop run-live from snapshot
+		f.pi.events.emit("subagent:child-status", {});
+		await new Promise((r) => realSetTimeout(r, 40));
+		assert.equal(fs.existsSync(livePeekPath), false, "pruned run peek file unlinked");
+		assert.equal(fs.existsSync(donePeekPath), true, "still-listed finished run peek file still exists before shutdown");
+		await f.fire("session_shutdown");
+		assert.equal(fs.existsSync(donePeekPath), false, "session_shutdown cleans up finished run peek file");
+	} finally {
+		await f.fire("session_shutdown");
+		if (prevSock === undefined) delete process.env.DECKHAND_SOCKET;
+		else process.env.DECKHAND_SOCKET = prevSock;
+		if (prevTok === undefined) delete process.env.DECKHAND_TOKEN;
+		else process.env.DECKHAND_TOKEN = prevTok;
+		if (prevRoot === undefined) delete process.env.PI_SUBAGENTS_TEMP_ROOT;
+		else process.env.PI_SUBAGENTS_TEMP_ROOT = prevRoot;
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		forgetDeckhandEnv();
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("subagentCardRows: workflow step literally named 'group' never collides with group header, and rerun carries confirm + thinking/output/skills from status", () => {
+	const now = 1_700_000_000_000;
+	const runs: Run[] = [
+		{
+			id: "wf-col",
+			kind: "workflow",
+			state: "running",
+			startedAt: now - 10_000,
+			children: [
+				{ id: "group", kind: "step", label: "group", agent: "worker-a", state: "running", startedAt: now - 10_000 },
+				{ id: "other", kind: "step", label: "other", agent: "worker-b", state: "queued" },
+			],
+		},
+		{
+			id: "group",
+			kind: "workflow",
+			state: "running",
+			startedAt: now - 5_000,
+			children: [
+				{ id: "group", kind: "step", label: "group", agent: "worker-c", state: "running", startedAt: now - 5_000 },
+				{ id: "step-2", kind: "step", label: "step-2", agent: "worker-d", state: "queued" },
+			],
+		},
+		singleRun({ id: "done-meta", agent: "worker", state: "complete", startedAt: now - 20_000, endedAt: now - 2_000 }),
+	];
+	const statuses = new Map<string, any>([
+		["done-meta", { mode: "single", steps: [{ agent: "worker", thinking: "medium", output: "report.md", skills: ["verify"] }] }],
+	]);
+	const launchMeta = new Map([["done-meta", { agent: "worker", task: "Check build" }]]);
+	const { rows, targets } = subagentCardRows({ runs, todos: [], shells: [], statuses, launchMeta }, now);
+
+	// wf-col header and its step literally named "group" must have distinct row IDs and targets.
+	const wfColHeader = rows.find((r) => r.group_id === "wf-col" && !r.indent);
+	const wfColGroupStep = rows.find((r) => r.group_id === "wf-col" && r.title === "worker-a");
+	assert.ok(wfColHeader?.id && wfColGroupStep?.id, "both header and step named 'group' present");
+	assert.notEqual(wfColHeader!.id, wfColGroupStep!.id, "header and step named 'group' have distinct row IDs");
+	assert.equal(targets.get(wfColHeader!.id!)?.isGroupHeader, true);
+	assert.equal(targets.get(wfColGroupStep!.id!)?.isGroupHeader, undefined);
+
+	// Adversarial run with id="group" and step id="group" also has distinct row IDs and targets.
+	const advHeader = rows.find((r) => r.group_id === "group" && !r.indent);
+	const advStep = rows.find((r) => r.group_id === "group" && r.title === "worker-c");
+	assert.ok(advHeader?.id && advStep?.id, "adversarial run id='group' header and step both present");
+	assert.notEqual(advHeader!.id, advStep!.id, "adversarial run id='group' header and step have distinct row IDs");
+	assert.equal(targets.get(advHeader!.id!)?.isGroupHeader, true);
+	assert.equal(targets.get(advStep!.id!)?.isGroupHeader, undefined);
+
+	// Every row id across the entire panel is unique.
+	const ids = rows.map((r) => r.id).filter(Boolean);
+	assert.equal(new Set(ids).size, ids.length, "all panel row IDs unique");
+
+	// Rerun action requires confirm and merges thinking/output/skills from status metadata.
+	const doneRow = rows.find((r) => r.id === "done-meta");
+	const rerunAct = doneRow?.actions?.find((a) => a.id === "rerun");
+	assert.equal(rerunAct?.confirm, true, "rerun action requires confirmation");
+	assert.deepEqual(targets.get("done-meta")?.rerun, {
+		agent: "worker",
+		task: "Check build",
+		thinking: "medium",
+		output: "report.md",
+		skills: ["verify"],
+	});
 });

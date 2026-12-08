@@ -747,7 +747,7 @@ missed_event_json :: proc(from, to: u64) -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"event","event":"missed","from":%d,"to":%d}}`, PROTOCOL_VERSION, from, to)
 }
 
-// Panel rows: {text, tone?, head?, id?, copy_id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?}.
+// Panel rows: {text, tone?, head?, id?, copy_id?, title?, subtitle?, badge?, chips?, started_ms?, ended_ms?, clickable?, actions?, progress?, progress_tone?, cost_text?, indent?, collapsed?, group_id?, worktree_cwd?}.
 write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 	strings.write_byte(b, '[')
 	for r, i in rows {
@@ -786,10 +786,18 @@ write_rows :: proc(b: ^strings.Builder, rows: []Panel_Row) {
 				kv_str(&ao, "label", a.label)
 				if a.tone != .Normal do kv_str(&ao, "tone", TONE_NAMES[a.tone])
 				if a.confirm do kv_bool(&ao, "confirm", true)
+				if a.prompt != "" do kv_str(&ao, "prompt", a.prompt)
 				obj_end(&ao)
 			}
 			strings.write_byte(b, ']')
 		}
+		if r.progress != 0 do kv_f32(&o, "progress", r.progress)
+		if r.progress_tone != .Normal do kv_str(&o, "progress_tone", TONE_NAMES[r.progress_tone])
+		if r.cost_text != "" do kv_str(&o, "cost_text", r.cost_text)
+		if r.indent != 0 do kv_i64(&o, "indent", i64(r.indent))
+		if r.collapsed do kv_bool(&o, "collapsed", true)
+		if r.group_id != "" do kv_str(&o, "group_id", r.group_id)
+		if r.worktree_cwd != "" do kv_str(&o, "worktree_cwd", r.worktree_cwd)
 		obj_end(&o)
 	}
 	strings.write_byte(b, ']')

@@ -7,7 +7,7 @@ import { Icon } from "./icons.tsx";
 import { IconButton, newSession } from "./Sidebar.tsx";
 import { newTabItems } from "./Panes.tsx";
 import { unreadCount } from "./Bell.tsx";
-import type { Panel } from "../state.ts";
+import type { Panel, PanelRow } from "../state.ts";
 import { atlasToggle, panelView, sessionPanels } from "./phone.ts";
 import { buildModBarAction, buildModPanelAction, modBarsForSession, modPanelsForSession } from "./mods.ts";
 
@@ -107,6 +107,72 @@ export function ModHintBars() {
   );
 }
 
+function isPanelCard(r: PanelRow): boolean {
+  return Boolean(
+    r.title ||
+      r.subtitle ||
+      r.badge ||
+      (r.chips && r.chips.length > 0) ||
+      (r.started_ms && r.started_ms > 0) ||
+      (r.progress && r.progress > 0) ||
+      r.cost_text,
+  );
+}
+
+function formatPanelElapsed(startedMs?: number, endedMs?: number): string {
+  if (!startedMs || startedMs <= 0) return "";
+  const end = endedMs && endedMs > 0 ? endedMs : Date.now();
+  const secs = Math.max(0, Math.floor((end - startedMs) / 1000));
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
+  return `${Math.floor(secs / 3600)}h ${String(Math.floor((secs % 3600) / 60)).padStart(2, "0")}m`;
+}
+
+export function PanelRowView({ row: r }: { row: PanelRow }) {
+  const indent = r.indent && r.indent > 0 ? Math.min(2, Math.floor(r.indent)) : 0;
+  const indentCls = indent > 0 ? ` panel-indent-${indent}` : "";
+  if (!isPanelCard(r)) {
+    return (
+      <div class={"panel-row tone-" + (r.tone || "normal") + (r.head ? " head" : "") + indentCls}>
+        <span>{r.text}</span>
+      </div>
+    );
+  }
+  const title = r.title || r.text;
+  const elapsed = formatPanelElapsed(r.started_ms, r.ended_ms);
+  const progress = r.progress && r.progress > 0 ? Math.min(1, Math.max(0, r.progress)) : 0;
+  return (
+    <div class={"panel-card" + indentCls}>
+      <div class="panel-card-head">
+        {r.group_id && indent === 0 ? <span class="panel-card-chev">{r.collapsed ? "▸" : "▾"}</span> : null}
+        <span class={"panel-card-title tone-" + (r.tone || "normal")}>{title}</span>
+        <span class="spacer" />
+        {r.cost_text ? <span class="panel-card-meta">{r.cost_text}</span> : null}
+        {elapsed ? <span class="panel-card-meta">{elapsed}</span> : null}
+        {r.badge ? <span class={"panel-card-badge tone-" + (r.tone || "dim")}>{r.badge}</span> : null}
+      </div>
+      {r.subtitle ? <div class="panel-card-sub">{r.subtitle}</div> : null}
+      {r.chips && r.chips.length > 0 ? (
+        <div class="panel-card-chips">
+          {r.chips.map((c, ci) => (
+            <span key={ci} class={"panel-card-chip tone-" + (c.tone || "dim")}>
+              {c.label}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      {progress > 0 ? (
+        <div class="panel-progress">
+          <div
+            class={"panel-progress-fill tone-" + (r.progress_tone || "dim")}
+            style={{ width: `${Math.round(progress * 100)}%` }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function RightPanels() {
   const app = useApp();
   const { store } = app;
@@ -134,11 +200,7 @@ export function RightPanels() {
             </button>
             {folded
               ? null
-              : rows.map((r) => (
-                  <div class={"panel-row tone-" + (r.tone || "normal") + (r.head ? " head" : "")}>
-                    <span>{r.text}</span>
-                  </div>
-                ))}
+              : rows.map((r, ri) => <PanelRowView key={r.id || String(ri)} row={r} />)}
           </section>
         );
       })}

@@ -408,7 +408,7 @@ export const BROWSER_COMMANDS: ReadonlySet<string> = new Set([
 	"browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload",
 	"app_call", "app_screenshot", "app_input", "app_events", "get_state",
 	"new_app_tab", "app_restart", "app_close", "app_declared",
-	"show_file",
+	"show_file", "changes_open",
 	"memory_search", "memory_open", "memory_sessions", "memory_read_session", "memory_query", "memory_describe", "atlas_problems", "atlas_problem_occurrences", "memory_rebuild",
 	"memory_write", "remember", "memory_loaded",
 	"papercut_report",

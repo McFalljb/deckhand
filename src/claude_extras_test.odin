@@ -434,6 +434,8 @@ claude_subagents_panel :: proc(t: ^testing.T) {
 	context.allocator = x_reset()
 	defer x_done()
 	_, id := x_claude(t, "agents")
+	sess_obj, _, _ := core.find_tab(id)
+	sub_tr := fmt.tprintf("%s/fake-claude-sub.jsonl", sess_obj.cwd)
 	sub :: proc(id: u64, event: string, agent_id := "", kind := "", desc := "", model := "", transcript := "") -> core.Result {
 		return core.run_command(core.Claude_Subagent{tab_id = id, event = event, agent_id = agent_id, agent_type = kind, description = desc, model = model, transcript_path = transcript}, X_SCRIPT)
 	}
@@ -448,7 +450,7 @@ claude_subagents_panel :: proc(t: ^testing.T) {
 	}
 	// the Agent tool's call (its description + model), then SubagentStart: paired by type into a structured card
 	testing.expect(t, sub(id, "launch", kind = "Explore", desc = "Find the config", model = "claude-sonnet-4-5").ok)
-	testing.expect(t, sub(id, "start", agent_id = "a1", kind = "Explore", transcript = "/tmp/fake-claude-sub.jsonl").ok)
+	testing.expect(t, sub(id, "start", agent_id = "a1", kind = "Explore", transcript = sub_tr).ok)
 	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|● Explore")
 	r1, ok1 := sub_row(id, 1)
 	testing.expect(t, ok1)

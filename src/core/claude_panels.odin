@@ -580,10 +580,7 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 				delete(chips_dyn)
 			}
 
-			can_open := false
-			if a.transcript_path != "" {
-				_, _, can_open = subagent_transcript_allowed(a.transcript_path, sess_cwd)
-			}
+			can_open := a.transcript_path != "" && subagent_transcript_may_open(a.transcript_path, sess_cwd)
 			actions: []Panel_Row_Action
 			if can_open {
 				act := make([]Panel_Row_Action, 1)
@@ -1191,6 +1188,36 @@ subagent_transcript_allowed :: proc(path, sess_cwd: string) -> (real: string, us
 		}
 	}
 	return "", false, false
+}
+
+// UI-time check for whether a reported transcript_path may be offered as clickable.
+// Accepts existing allowed paths (via subagent_transcript_allowed) as well as not-yet-flushed
+// files under Claude's projects/ or non-credential sess_cwd/TMPDIR roots, while refusing
+// credential paths (e.g. ~/.gemini/, agy_profiles_root()) and arbitrary paths (/etc/passwd).
+// Actual opening in claude_panel_action_apply still enforces full realpath + O_NOFOLLOW checks.
+@(private = "file")
+subagent_transcript_may_open :: proc(path, sess_cwd: string) -> bool {
+	if subagent_transcript_store(path) == "" || !subagent_transcript_ext_ok(path) do return false
+	if _, _, ok := subagent_transcript_allowed(path, sess_cwd); ok do return true
+	if os.exists(path) do return false
+	if show_secret(path) do return false
+	if strings.has_suffix(path, ".jsonl") {
+		for cfg in claude_account_dirs(.Claude) {
+			proj := strings.concatenate({cfg, "/projects"}, context.temp_allocator)
+			if path != proj && within(path, proj) do return true
+			if rproj := fs_real(proj); rproj != "" && path != rproj && within(path, rproj) do return true
+		}
+	}
+	if settings_credential(path) do return false
+	if sess_cwd != "" {
+		if path != sess_cwd && within(path, sess_cwd) do return true
+		if rcwd := fs_real(sess_cwd); rcwd != "" && path != rcwd && within(path, rcwd) do return true
+	}
+	if tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"); tmp != "" {
+		if path != tmp && within(path, tmp) do return true
+		if rtmp := fs_real(tmp); rtmp != "" && path != rtmp && within(path, rtmp) do return true
+	}
+	return false
 }
 
 @(private = "file")

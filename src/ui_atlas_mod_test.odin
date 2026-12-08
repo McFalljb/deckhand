@@ -403,13 +403,30 @@ atlas_mod_mem_open_no_uaf_and_late_preview_drawer_guard :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
 	testing.expect_value(t, atlas_page.mem_open_body, "original body text")
 
-	// Late adopt preview arriving while user is typing in Subprof_New drawer MUST NOT clobber it!
+	// Late adopt preview or restore overwrite replies arriving while user is typing in
+	// Subprof_New drawer MUST NOT clobber the active drawer or its input field!
 	atlas_drawer_set(Atlas_Drawer_Subprof_New{})
 	tf_set(&atlas_page.drawer_field, "my-custom-agent")
-	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Inst_Adopt), "Inst_Adopt cannot replace Subprof_New")
-	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Skill_Adopt), "Skill_Adopt cannot replace Subprof_New")
-	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Skills_Adopt_All), "Skills_Adopt_All cannot replace Subprof_New")
-	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Adopt_Restore), "Adopt_Restore cannot replace Subprof_New")
-	testing.expect(t, atlas_drawer_can_replace(Atlas_Drawer_Subprof_New), "Subprof_New can replace itself")
+
+	atlas_inst_adopt_preview_apply(core.Result{ok = true, data = `{"source_path":"/tmp/CLAUDE.md","dest_path":"/tmp/dest.md","target":"global","harness":"claude","digest":"d1","bytes":10}`})
+	_, still_subprof_1 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
+	testing.expect(t, still_subprof_1, "late inst adopt preview must not replace Subprof_New drawer")
 	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+
+	atlas_skill_adopt_preview_apply(core.Result{ok = true, data = `{"source_path":"/tmp/sk/SKILL.md","slug":"sk","harness":"claude","digest":"d2","file_count":1}`})
+	_, still_subprof_2 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
+	testing.expect(t, still_subprof_2, "late skill adopt preview must not replace Subprof_New drawer")
+	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+
+	atlas_skills_adopt_all_preview_apply(core.Result{ok = true, data = `{"count":2,"digest":"d3"}`})
+	_, still_subprof_3 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
+	testing.expect(t, still_subprof_3, "late bulk skill adopt preview must not replace Subprof_New drawer")
+	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+
+	toast_clear()
+	atlas_adoption_restore_apply(core.Result{ok = false, error = "file already exists at source_path"}, "ad1", "/tmp/a.md", "/tmp/b.md", false, false, false)
+	_, still_subprof_4 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
+	testing.expect(t, still_subprof_4, "late restore overwrite error must not replace Subprof_New drawer")
+	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+	testing.expect(t, toast.err && strings.contains(toast.text, "already exists at source_path"), "blocked restore overwrite surfaces error toast instead of silently dropping")
 }

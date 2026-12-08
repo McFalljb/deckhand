@@ -170,7 +170,6 @@ atlas_adoption_restore_start :: proc(id, source_path, dest_path: string, remove_
 	}
 }
 
-@(private = "file")
 atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path: string, remove_copy, force_overwrite, from_confirm: bool) {
 	if r.ok {
 		if r.pending {

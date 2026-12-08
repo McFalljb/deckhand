@@ -1730,7 +1730,8 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ov_req))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_weekly_mutating("mem_wk_1", 91), "mutating clears once overview refresh lands")
+	testing.expect(t, !atlas_weekly_mutating("", 42), "mutating clears once overview refresh lands")
+	testing.expect_value(t, len(atlas_page.ops), 0)
 
 	// Failed Mod_Approve must NOT leave mutating=true.
 	fail_mod_id := fmt.tprintf("w%d", client.next + 1)

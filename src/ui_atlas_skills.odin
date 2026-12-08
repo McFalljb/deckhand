@@ -255,7 +255,6 @@ atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	}
 }
 
-@(private = "file")
 atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview skill adoption", err = true)
@@ -368,7 +367,6 @@ atlas_skills_adopt_all_preview :: proc() {
 	}
 }
 
-@(private = "file")
 atlas_skills_adopt_all_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview bulk skill adoption", err = true)

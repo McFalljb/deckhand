@@ -92,7 +92,6 @@ atlas_inst_adopt_preview :: proc(source_path, target: string) {
 	}
 }
 
-@(private = "file")
 atlas_inst_adopt_preview_apply :: proc(r: core.Result) {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Could not preview adoption", err = true)

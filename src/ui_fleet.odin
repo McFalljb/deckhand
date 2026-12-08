@@ -115,7 +115,7 @@ fleet_counts_el :: proc(f: core.Fleet, compact: bool, font: u16, gap: f32, col: 
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(MARK)), clay.SizingFit()}, padding = {0, 0, nudge > 0 ? pad : 0, nudge < 0 ? pad : 0}}}) {
 					mark_el(p.mark, p.col)
 				}
-				clay.TextDynamic(fmt.tprint(p.n), txt(col, font))
+				clay.TextDynamic(fmt.tprint(p.n), txt_single(col, font))
 			}
 		}
 	}
@@ -275,7 +275,7 @@ fleet_empty_layout :: proc() {
 	mach_w: f32
 	if machines do for x, i in list do if i < FLEET_ROWS do mach_w = max(mach_w, min(text_w(fleet_machine(x.session), FONT_UI_SMALL), px(120)))
 	age_w := text_w("00m", FONT_UI_SMALL)
-	clay.TextDynamic(fleet_words(fleet, " · "), txt(th.text_secondary))
+	clay.TextDynamic(clip(fleet_words(fleet, " · "), max(px(60), row_w)), txt_single(th.text_secondary))
 	if clay.UI(clay.ID("fleetrows"))({layout = {sizing = {clay.SizingFixed(row_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = {0, 0, pu(SP_1), pu(SP_1)}}}) {
 		for x, i in list {
 			if i >= FLEET_ROWS do break
@@ -314,14 +314,14 @@ fleet_empty_layout :: proc() {
 					}
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(age_w), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-					if age != "" do clay.TextDynamic(age, txt(th.text_muted, FONT_UI_SMALL))
+					if age != "" do clay.TextDynamic(age, txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 				peek_row_button(clay.ID("fleetpeek", u32(i)), peek_shown, peek_hover)
 			}
 		}
 		if more := len(list) - FLEET_ROWS; more > 0 {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(fmt.tprintf("and %d more", more), txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(fmt.tprintf("and %d more", more), txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}

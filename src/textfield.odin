@@ -19,6 +19,7 @@ Text_Field :: struct {
 	// word or text the press selected
 	unit:   int,
 	unit_lo, unit_hi: int,
+	scroll_x: f32, // single-line horizontal scroll offset (framebuffer px; ui_text_input)
 }
 
 tf_text :: proc(f: ^Text_Field) -> string {return string(f.buf[:])}

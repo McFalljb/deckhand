@@ -1279,11 +1279,6 @@ find_step :: proc(back: bool) {
 // ---- input (main.odin: after the URL field's keys, before the widgets and the page) ----
 
 @(private = "file")
-over_overlay :: proc() -> bool {
-	return palette_is_open() || menu.open || ed_outline.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
-}
-
-@(private = "file")
 hit :: proc(name: string, e: ^sapp.Event) -> bool {return cinside(name, e.mouse_x, e.mouse_y)} // within its pane (pane_inside)
 
 // The user's own click or key reached the page (browser.odin, as it sends it): a download the
@@ -1494,7 +1489,7 @@ pg_button :: proc(id: clay.ElementId, label: string, primary := false) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(primary ? th.text_on_accent : th.text, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(label, txt_single(primary ? th.text_on_accent : th.text, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
 	}
 }
 
@@ -1507,11 +1502,7 @@ pg_field :: proc(box, text_id: clay.ElementId, f: ^Text_Field, placeholder: stri
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
 	}) {
-		shown, _, _ := tf_display(f, focused ? ime.marked : "")
-		if clay.UI(text_id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-			if shown == "" && !focused do clay.TextDynamic(placeholder, txt(th.text_muted))
-			else do clay.TextDynamic(shown, txt(th.text))
-		}
+		ui_text_input_inner(text_id, f, placeholder, focused, px(width - 2 * SP_2))
 	}
 }
 
@@ -1551,7 +1542,7 @@ pg_wants_text :: proc(id: clay.ElementId, origin, phrase: string, col: core.Rgba
 	ph := core.one_line(phrase, context.temp_allocator)
 	o := clip_left_by(core.one_line(url_origin(origin), context.temp_allocator), pg_room(reserve) - text_w(ph), measure)
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-		clay.TextDynamic(strings.concatenate({o, ph}, context.temp_allocator), txt(col))
+		clay.TextDynamic(strings.concatenate({o, ph}, context.temp_allocator), txt_single(col))
 	}
 }
 
@@ -1624,7 +1615,7 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			measure :: proc(s: string) -> f32 {return text_w(s)}
 			line := ask_bar_text(core.one_line(url_origin(bt.url), context.temp_allocator), core.one_line(p.ask_name, context.temp_allocator), pg_room(px(260)), px(140), measure)
 			if clay.UI(cid("pg_dlask_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-				clay.TextDynamic(line, txt(th.text))
+				clay.TextDynamic(line, txt_single(th.text))
 			}
 			pg_grow()
 			pg_button(cid("pg_dlask_block"), "Block")
@@ -1645,7 +1636,7 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			names_room := max(room - text_w(asker) - text_w(" wants to upload ") - text_w(tail), px(60))
 			line := strings.concatenate({asker, " wants to upload ", clip_middle_keep_ext(core.one_line(names, context.temp_allocator), names_room, measure), tail}, context.temp_allocator)
 			if clay.UI(cid("pg_upload_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-				clay.TextDynamic(line, txt(th.text))
+				clay.TextDynamic(line, txt_single(th.text))
 			}
 			pg_grow()
 			pg_button(cid("pg_upload_block"), "Block")
@@ -1697,7 +1688,7 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 				delete(f.buf)
 			}
 			count := p.find_text == "" ? "" : p.find_matches == 0 ? "No matches" : fmt.tprintf("%d of %d", p.find_active, p.find_matches)
-			clay.TextDynamic(count, txt(th.text_muted))
+			clay.TextDynamic(count, txt_single(th.text_muted))
 			pg_grow()
 			pg_button(cid("pg_find_prev"), "‹")
 			pg_button(cid("pg_find_next"), "›")
@@ -1717,7 +1708,7 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			backgroundColor = cc(th.bg_elevated),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-			floating = {attachTo = .Root, offset = {x, y}, zIndex = 30},
+			floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_TOOLTIP},
 		}) {
 			clay.TextDynamic(clip(p.tooltip, tw - px(2 * SP_2)), txt(th.text, FONT_UI_SMALL))
 		}

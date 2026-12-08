@@ -723,26 +723,9 @@ event :: proc(e: ^sapp.Event) {
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
-	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input, the
-	// global ⌘ shortcuts too (they would move the keyboard from under them),
-	// and files dropped on them go nowhere; ⌘Q still quits
-	if job_sheet_open() || mod_prompt_open() || action_item_open() {
-		#partial switch e.type {
-		case .KEY_DOWN, .KEY_UP, .CHAR, .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL, .CLIPBOARD_PASTED, .FILES_DROPPED:
-			if e.type == .KEY_DOWN {
-				app.key_in_widget = true
-				app.key_taken = false
-			}
-			if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return
-			handled := e.type == .FILES_DROPPED
-			if !handled {
-				if job_sheet_open() do handled = job_sheet_event(e)
-				else if mod_prompt_open() do handled = mod_prompt_event(e)
-				else do handled = action_item_event(e)
-			}
-			if handled do return
-		}
-	}
+	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input
+	// in top-most Z-layer order (ui_overlay.odin); ⌘Q still quits
+	if overlay_modal_event(e) do return
 	// a peek (ui_peek.odin) is for looking: like the bell's popover it takes the keys and clicks
 	// (nothing reaches its terminal or what is under it); a ⌘ chord not its own closes it and goes on
 	if toast_event(e) do return // a toast's Undo (toast.odin)
@@ -1094,6 +1077,8 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Deck_Card, Hit_Deck_More: deck_click(hit, app.pointer) // the Deck view's cards (ui_deck.odin)
 		case Hit_Spage:     settings_page_click(int(hit)) // the Settings page (ui_settings_page.odin)
 		case Hit_Project_Search: project_search_click(int(hit)) // project search view (project_search.odin)
+		case Hit_Overflow:
+			menu_open_anchor(Menu_Overflow{key = u32(hit)}, anchor_of(clay.ID("banner_ov", u32(hit)), app.pointer))
 		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
 		}
 		clay.SetPointerState(app.pointer, false)
@@ -1174,6 +1159,31 @@ event :: proc(e: ^sapp.Event) {
 		core.persist_quit() // while the shells still run (their cwd is saved; held ids with a handover)
 		core.close_all()
 	}
+}
+
+// Dispatches a Hit selected from a `…` overflow menu (ui_kit.odin / Menu_Overflow).
+ui_dispatch_hit :: proc(hit: Hit, pane_id: u64 = 0) {
+	fp := core.focused_pane()
+	if pane_id != 0 {
+		if cs := core.cur(); cs != nil {
+			if found := core.session_pane(cs, pane_id); found != nil do fp = found
+		}
+	}
+	#partial switch h in hit {
+	case Hit_Update:        update_click(h)
+	case Hit_Reload:        reload_click(h)
+	case Hit_Claude_Reload: claude_reload_click(h)
+	case Hit_Dead_Tab:      dead_tab_click(fp, h)
+	case Hit_Holder_Bar:    holder_bar_click()
+	case Hit_Comments:      comments_click(h)
+	case Hit_Claude:        claude_click(fp, h)
+	case Hit_Machine:       sidebar_click(h, app.pointer)
+	case Hit_Changes:
+		if h.what == .Tool {
+			if v := core.pane_changes(fp); v != nil do changes_tool_run(v, Changes_Tool(h.index))
+		}
+	}
+	app.redraw = true
 }
 
 // The confirmation bar's content as last drawn, and when it changed: a

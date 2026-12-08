@@ -1567,10 +1567,10 @@ app_bar_layout :: proc(p: ^core.Pane) {
 	}) {
 		if text != "" {
 			dot(at.app_status == .Stalled ? th.waiting : th.error)
-			clay.TextDynamic(text, txt(th.text))
+			clay.TextDynamic(clip(text, max(px(60), pane_width() - px(240))), txt_single(th.text))
 		}
 		spacer()
-		if a.inspect do clay.TextDynamic(fmt.tprintf("%d boxes", core.app_box_count(a.tab_id)), txt(th.text_muted))
+		if a.inspect do clay.TextDynamic(fmt.tprintf("%d boxes", core.app_box_count(a.tab_id)), txt_single(th.text_muted))
 		// the app's boxes over the tab (tab.boxes); on: highlighted
 		button(cid("app_inspect"), "Inspect", a.inspect, clay.PointerOver(cid("app_inspect")))
 		if wait do button(cid("app_wait"), "Wait", false, clay.PointerOver(cid("app_wait")))

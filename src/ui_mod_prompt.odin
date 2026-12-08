@@ -27,7 +27,9 @@ mod_prompt_sync :: proc() {
 	if mod_prompt_ui.last_req != state.mod_prompt.request_id {
 		mod_prompt_ui.last_req = state.mod_prompt.request_id
 		tf_set(&mod_prompt_ui.field, "")
+		mod_prompt_ui.field.scroll_x = 0
 		mod_prompt_ui.selected = 0
+		scroll_reset(clay.ID("mod_prompt_list"))
 	}
 }
 
@@ -44,11 +46,40 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 	if !mod_prompt_open() do return false
 	mod_prompt_sync()
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
+	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if cmd {
 			app.key_taken = true
 			if e.key_code == .Q do return false
+			if state.mod_prompt.kind == .Input {
+				f := &mod_prompt_ui.field
+				#partial switch e.key_code {
+				case .A:
+					tf_select_all(f)
+					app.redraw = true
+				case .C:
+					if s := tf_selected_text(f); s != "" do clipboard_set(s)
+				case .X:
+					if s := tf_selected_text(f); s != "" {
+						clipboard_set(s)
+						tf_backspace(f)
+						app.redraw = true
+					}
+				case .V:
+					// Sokol delivers .CLIPBOARD_PASTED immediately after ⌘V on macOS.
+				case .LEFT, .UP:
+					tf_home(f, shift)
+					app.redraw = true
+				case .RIGHT, .DOWN:
+					tf_end(f, shift)
+					app.redraw = true
+				case .BACKSPACE:
+					tf_delete_to_start(f)
+					app.redraw = true
+				}
+			}
 			return true
 		}
 		if e.key_code == .ESCAPE {
@@ -70,36 +101,52 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 			if e.key_code == .UP {
 				app.key_taken = true
 				mod_prompt_ui.selected = (mod_prompt_ui.selected + len(state.mod_prompt.items) - 1) % len(state.mod_prompt.items)
+				scroll_keep_visible(clay.ID("mod_prompt_list"), clay.ID("mod_prompt_item", u32(mod_prompt_ui.selected)))
 				app.redraw = true
 				return true
 			}
-			if e.key_code == .DOWN {
+			if e.key_code == .DOWN || e.key_code == .TAB {
 				app.key_taken = true
 				mod_prompt_ui.selected = (mod_prompt_ui.selected + 1) % len(state.mod_prompt.items)
+				scroll_keep_visible(clay.ID("mod_prompt_list"), clay.ID("mod_prompt_item", u32(mod_prompt_ui.selected)))
 				app.redraw = true
 				return true
 			}
 		}
 		if state.mod_prompt.kind == .Input {
+			f := &mod_prompt_ui.field
 			#partial switch e.key_code {
 			case .BACKSPACE:
 				app.key_taken = true
-				tf_backspace(&mod_prompt_ui.field)
+				if alt do tf_delete_word_left(f)
+				else do tf_backspace(f)
 				app.redraw = true
 				return true
 			case .DELETE:
 				app.key_taken = true
-				tf_delete(&mod_prompt_ui.field)
+				tf_delete(f)
 				app.redraw = true
 				return true
 			case .LEFT:
 				app.key_taken = true
-				tf_move(&mod_prompt_ui.field, -1, (e.modifiers & sapp.MODIFIER_SHIFT) != 0)
+				if alt do tf_word_left(f, shift)
+				else do tf_move(f, -1, shift)
 				app.redraw = true
 				return true
 			case .RIGHT:
 				app.key_taken = true
-				tf_move(&mod_prompt_ui.field, 1, (e.modifiers & sapp.MODIFIER_SHIFT) != 0)
+				if alt do tf_word_right(f, shift)
+				else do tf_move(f, 1, shift)
+				app.redraw = true
+				return true
+			case .HOME:
+				app.key_taken = true
+				tf_home(f, shift)
+				app.redraw = true
+				return true
+			case .END:
+				app.key_taken = true
+				tf_end(f, shift)
 				app.redraw = true
 				return true
 			}
@@ -108,14 +155,27 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 		}
 		return true
 	case .CHAR:
-		if state.mod_prompt.kind == .Input && e.char_code >= 0x20 {
+		if state.mod_prompt.kind == .Input && !cmd && e.char_code >= 0x20 && e.char_code != 0x7f {
 			rb, n := utf8.encode_rune(rune(e.char_code))
 			tf_insert(&mod_prompt_ui.field, string(rb[:n]))
 			app.redraw = true
 		}
 		return true
+	case .CLIPBOARD_PASTED:
+		if state.mod_prompt.kind == .Input {
+			tf_insert(&mod_prompt_ui.field, clipboard_text())
+			app.redraw = true
+		}
+		return true
+	case .MOUSE_SCROLL:
+		if state.mod_prompt.kind == .Pick {
+			chrome_scroll_event(e)
+			app.redraw = true
+		}
+		return true
 	case .MOUSE_DOWN:
 		if e.mouse_button == .LEFT {
+			clay.SetPointerState({e.mouse_x, e.mouse_y}, false)
 			if clay.PointerOver(clay.ID("mod_prompt_cancel")) {
 				mod_prompt_submit(false)
 				return true
@@ -134,7 +194,7 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 			}
 		}
 		return true
-	case .KEY_UP, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL, .CLIPBOARD_PASTED:
+	case .KEY_UP, .MOUSE_UP, .MOUSE_MOVE:
 		return true
 	}
 	return false
@@ -144,72 +204,68 @@ mod_prompt_layout :: proc(w, h: f32) {
 	if !mod_prompt_open() do return
 	mod_prompt_sync()
 	th := theme()
-	card_w := min(px(460), w - px(32))
+	card_w := min(px(460), max(w - px(32), px(240)))
+	max_card_h := max(h - px(PALETTE_TOP + SP_4), px(160))
 	if clay.UI(clay.ID("mod_prompt_scrim"))({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), 0}, childAlignment = {x = .Center}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 95},
+		floating = {attachTo = .Root, zIndex = Z_MODAL_PROMPT},
 	}) {
 		if clay.UI(clay.ID("mod_prompt_overlay"))({
 			layout = {
-				sizing = {clay.SizingFixed(card_w), clay.SizingFit()},
-				padding = clay.PaddingAll(pu(SP_3)),
-				childGap = pu(SP_2),
+				sizing          = {clay.SizingFixed(card_w), clay.SizingFit({max = max_card_h})},
+				padding         = clay.PaddingAll(pu(SP_3)),
+				childGap        = pu(SP_2),
 				layoutDirection = .TopToBottom,
 			},
 			backgroundColor = cc(th.bg_elevated),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
-			border = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
+			cornerRadius    = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
+			border          = {color = cc(th.border), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
 		}) {
+			inner_w := max(card_w - px(2 * SP_3), px(80))
 			hdr := fmt.tprintf("[mod:%s] %s", state.mod_prompt.mod_id, state.mod_prompt.prompt)
-			clay.TextDynamic(clip(hdr, card_w - px(24), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			hdr_wrap, _ := wrap_clip(hdr, inner_w, 2, WEIGHT_BOLD)
+			clay.TextDynamic(hdr_wrap, txt_wrap(th.text, WEIGHT_BOLD))
 			if state.mod_prompt.kind == .Input {
-				if clay.UI(clay.ID("mod_prompt_input"))({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(32))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-					backgroundColor = cc(th.bg_field),
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-					border = {color = cc(th.accent), width = {pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), pu(core.BORDER_W), 0}},
-				}) {
-					ph := state.mod_prompt.placeholder != "" ? state.mod_prompt.placeholder : "Type a response…"
-					field_text(clay.ID("mod_prompt_field"), &mod_prompt_ui.field, ph)
-				}
+				ph := state.mod_prompt.placeholder != "" ? state.mod_prompt.placeholder : "Type a response…"
+				ui_text_input({
+					box_id      = clay.ID("mod_prompt_input"),
+					text_id     = clay.ID("mod_prompt_field"),
+					field       = &mod_prompt_ui.field,
+					placeholder = ph,
+					focused     = true,
+					width       = inner_w,
+					height      = 32,
+				})
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					spacer()
-					if clay.UI(clay.ID("mod_prompt_cancel"))({
-						layout = {padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
-						backgroundColor = cc(th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.Text("Cancel (Esc)", txt(th.text_muted, FONT_UI_SMALL))
-					}
-					if clay.UI(clay.ID("mod_prompt_ok"))({
-						layout = {padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
-						backgroundColor = cc(th.accent),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.Text("OK (Enter)", txt(th.bg_field, FONT_UI_SMALL))
-					}
+					ui_button(clay.ID("mod_prompt_cancel"), "Cancel (Esc)", .Secondary, small = true)
+					ui_button(clay.ID("mod_prompt_ok"), "OK (Enter)", .Primary, small = true)
 				}
 			} else {
-				for item, i in state.mod_prompt.items {
-					sel := i == mod_prompt_ui.selected
-					if clay.UI(clay.ID("mod_prompt_item", u32(i)))({
-						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
-						backgroundColor = cc(sel ? th.accent : th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				list_max_h := min(px(320), max(max_card_h - px(110), px(80)))
+				row_w := max(inner_w - px(FILES_SCROLL_THUMB + 2), px(80))
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = list_max_h})}, childGap = pu(2)}}) {
+					if clay.UI(clay.ID("mod_prompt_list"))({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = list_max_h})}, layoutDirection = .TopToBottom, childGap = pu(SP_1)},
+						clip   = {vertical = true, childOffset = clay.GetScrollOffset()},
 					}) {
-						clay.TextDynamic(clip(item, card_w - px(32), FONT_UI_SMALL), txt(sel ? th.bg_field : th.text, FONT_UI_SMALL))
+						for item, i in state.mod_prompt.items {
+							sel := i == mod_prompt_ui.selected
+							if clay.UI(clay.ID("mod_prompt_item", u32(i)))({
+								layout          = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+								backgroundColor = cc(sel ? th.accent : th.bg_field),
+								cornerRadius    = clay.CornerRadiusAll(px(RADIUS_SM)),
+							}) {
+								clay.TextDynamic(clip(item, max(row_w - px(2 * SP_2), px(40)), FONT_UI_SMALL), txt_single(sel ? th.text_on_accent : th.text, FONT_UI_SMALL))
+							}
+						}
 					}
+					scroll_thumb_clay(clay.ID("mod_prompt_list"), list_max_h)
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2)}}) {
 					spacer()
-					if clay.UI(clay.ID("mod_prompt_cancel"))({
-						layout = {padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
-						backgroundColor = cc(th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						clay.Text("Cancel (Esc)", txt(th.text_muted, FONT_UI_SMALL))
-					}
+					ui_button(clay.ID("mod_prompt_cancel"), "Cancel (Esc)", .Secondary, small = true)
 				}
 			}
 		}

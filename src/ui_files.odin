@@ -208,7 +208,7 @@ left_tabs_switch :: proc() {
 			}) {
 				col := on ? th.text : mix(th.text_muted, th.text_secondary, em)
 				if icons_only do icon(LEFT_TAB_ICONS[tab], col, ICON_SIZE_SM)
-				else do clay.TextDynamic(LEFT_TAB_LABELS[tab], txt(col, FONT_UI_SMALL))
+				else do clay.TextDynamic(LEFT_TAB_LABELS[tab], txt_single(col, FONT_UI_SMALL))
 				if tab == .Jobs && state.jobs_unread > 0 do dot(th.accent) // unread job runs
 			}
 		}
@@ -229,31 +229,52 @@ files_panel :: proc(row_w_: f32) {
 	root := core.files_root()
 	files_follow_active(root)
 
-	// header: the folder's name, then its buttons
-	if clay.UI(clay.ID("files_head"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
-	}) {
-		// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
+	// header: the folder's name, then its buttons (stacks tools on a second row when narrow so folder name never vanishes)
+	{
 		name := root != "" ? core.files_tree_name() : "No folder" // the project's, as the sidebar names it; the switcher below names the checkout
 		room := row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE + GAP_GROUP) - f32(len(Files_Tool)) * px(FILES_TOOL + GAP_BUTTONS)
-		icon(.Folder, th.text_muted, KIND_ICON)
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
-		clay.TextDynamic(clip(name, room, WEIGHT_BOLD), txt(th.text_secondary, WEIGHT_BOLD))
-		if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
-		for tool in Files_Tool {
-			id := clay.ID("filestool", u32(tool))
-			enabled := action_ok(FILES_TOOLS[tool].action)
-			hovered := enabled && ui_hover == Hit(Hit_Files{what = .Tool, index = int(tool)})
-			bg, em := overlay(id, false, hovered)
-			if clay.UI(id)({
-				layout = {sizing = {clay.SizingFixed(px(FILES_TOOL)), clay.SizingFixed(px(FILES_TOOL))}, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		stack_tools := room < text_w("ab…", WEIGHT_BOLD)
+		draw_tools :: proc(th: ^Theme) {
+			for tool in Files_Tool {
+				id := clay.ID("filestool", u32(tool))
+				enabled := action_ok(FILES_TOOLS[tool].action)
+				hovered := enabled && ui_hover == Hit(Hit_Files{what = .Tool, index = int(tool)})
+				bg, em := overlay(id, false, hovered)
+				if clay.UI(id)({
+					layout = {sizing = {clay.SizingFixed(px(FILES_TOOL)), clay.SizingFixed(px(FILES_TOOL))}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = bg,
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					col := enabled ? mix(th.text_muted, th.text, em) : with_alpha(th.text_muted, DISABLED_ALPHA)
+					ic := FILES_TOOLS[tool].icon
+					if tool == .Ignored && state.files.hide_ignored do ic = .Eye_Off
+					icon(ic, col, ICON_SIZE_SM)
+				}
+			}
+		}
+		if stack_tools {
+			full_room := max(row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE), px(32))
+			if clay.UI(clay.ID("files_head"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(PAD_ROW), 0, pu(SP_1 / 2), pu(SP_1 / 2)}, childGap = pu(SP_1 / 2), layoutDirection = .TopToBottom},
 			}) {
-				col := enabled ? mix(th.text_muted, th.text, em) : with_alpha(th.text_muted, DISABLED_ALPHA)
-				ic := FILES_TOOLS[tool].icon
-				if tool == .Ignored && state.files.hide_ignored do ic = .Eye_Off
-				icon(ic, col, ICON_SIZE_SM)
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H - SP_1))}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
+					icon(.Folder, th.text_muted, KIND_ICON)
+					clay.TextDynamic(clip(name, full_room, WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
+				}
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_TOOL))}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}}}) {
+					draw_tools(th)
+				}
+			}
+		} else {
+			if clay.UI(clay.ID("files_head"))({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
+			}) {
+				// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
+				icon(.Folder, th.text_muted, KIND_ICON)
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
+				clay.TextDynamic(clip(name, room, WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
+				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
+				draw_tools(th)
 			}
 		}
 	}
@@ -358,12 +379,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 	append(&fu.drawn_dir, r.kind == .Dir)
 	append(&fu.drawn_row, i)
 	id := clay.ID("frow", u32(slot))
+	indent_px := min(px(FILES_INDENT * f32(r.depth)), max(row_w * 0.40, px(0)))
+	indent_lp := indent_px / max(app.dpi, 1)
 	if r.error != "" {
 		// a folder that could not be listed: why, and Retry (never an empty-looking folder)
 		retry_w := text_w("Retry", FONT_UI_SMALL) + px(2 * SP_2)
-		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			room := row_w - px(2 * SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X + SP_1) - retry_w
-			clay.TextDynamic(clip(r.error, room, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp + FILES_NAME_X), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			room := max(row_w - px(2 * SP_2 + FILES_NAME_X + SP_1) - indent_px - retry_w, px(24))
+			clay.TextDynamic(clip(r.error, room, FONT_UI_SMALL), txt_single(th.error, FONT_UI_SMALL))
 			spacer()
 			rid := clay.ID("fretry", u32(slot))
 			rh := ui_hover == Hit(Hit_Files{what = .Retry, index = slot})
@@ -374,14 +397,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 				backgroundColor = rbg,
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic("Retry", txt(mix(th.text_secondary, th.text, rem), FONT_UI_SMALL))
+				clay.TextDynamic("Retry", txt_single(mix(th.text_secondary, th.text, rem), FONT_UI_SMALL))
 			}
 		}
 		return
 	}
 	if r.more > 0 {
-		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X), 0, 0, 0}, childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(fmt.tprintf("%d more…", r.more), txt(th.text_muted, FONT_UI_SMALL))
+		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp + FILES_NAME_X), 0, 0, 0}, childAlignment = {y = .Center}}}) {
+			clay.TextDynamic(clip(fmt.tprintf("%d more…", r.more), max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px, px(24)), FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		return
 	}
@@ -401,14 +424,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 	if is_cursor && state.focus_widget == "files" do ring = th.accent
 	else if is_cursor && fu.multi do ring = th.text_muted
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth)), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(band ? 0 : RADIUS_SM)),
 		border = {color = cc(ring), width = clay.BorderOutside(pu(ring != {} ? core.BORDER_W : 0))},
 	}) {
 		chev := r.kind == .Dir ? (r.expanded ? "▾" : "▸") : ""
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
-			if chev != "" do clay.TextDynamic(chev, txt(th.text_muted, FONT_UI_SMALL))
+			if chev != "" do clay.TextDynamic(chev, txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		code := core.fs_git_code_cached(r.path, r.kind == .Dir)
 		letter := core.files_git_letter(code, r.kind == .Dir)
@@ -428,9 +451,9 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 		if files_clip_is_cut(r.path) do col, ink = with_alpha(col, 0.45), with_alpha(ink, 0.45) // cut: dimmed until the paste or Esc
 		icon(core.file_kind_icon(core.file_kind(r.name, r.kind == .Dir), r.expanded), ink, FILES_KIND_ICON)
 		weight: u16 = active ? WEIGHT_BOLD : WEIGHT_REGULAR
-		room := row_w - px(2 * SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X) - px(ROW_BUTTON + SP_1)
+		room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px - px(ROW_BUTTON + SP_1), px(32))
 		if has_fms && fms.icon != "" {
-			clay.TextDynamic(fms.icon, txt(col, FONT_UI_SMALL))
+			clay.TextDynamic(fms.icon, txt_single(col, FONT_UI_SMALL))
 			room = max(room - text_w(fms.icon, FONT_UI_SMALL) - px(SP_1), px(20))
 		}
 		if fu.edit == .Rename && fu.target == r.path && state.focus_widget == "files_name" {
@@ -456,7 +479,7 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 				icon(.More, more_hover ? th.text : th.text_muted, ICON_SIZE_SM)
 			}
 		} else if letter != "" {
-			clay.TextDynamic(letter, txt(files_git_color(letter), FONT_UI_SMALL))
+			clay.TextDynamic(letter, txt_single(files_git_color(letter), FONT_UI_SMALL))
 		}
 	}
 }
@@ -493,12 +516,14 @@ files_filter_row :: proc(row_w: f32) {
 		}) {
 			icon(.Search, focused ? th.text_secondary : th.text_muted, ICON_SIZE_SM)
 			if focused {
-				field_text(clay.ID("files_filter_text"), &files_filter_field, "Filter files")
+				clear_w := state.files.filter != "" ? px(ROW_BUTTON + SP_1) : f32(0)
+				inner_w := max(row_w - px(2 * SP_2 + SP_1 + ICON_SIZE_SM + SP_2) - clear_w, px(32))
+				ui_text_input_inner(clay.ID("files_filter_text"), &files_filter_field, "Filter files", true, inner_w)
 			} else {
 				room := row_w - px(3 * SP_2 + SP_6 + ICON_SIZE_SM)
 				text := state.files.filter
-				if text != "" do clay.TextDynamic(clip(text, room), txt(th.text))
-				else do clay.TextDynamic(clip("Filter files", room), txt(th.text_muted))
+				if text != "" do clay.TextDynamic(clip(text, room), txt_single(th.text))
+				else do clay.TextDynamic(clip("Filter files", room), txt_single(th.text_muted))
 			}
 			spacer()
 			if state.files.filter != "" {
@@ -524,9 +549,11 @@ files_new_slot :: proc(part, depth: int, row_w: f32) {
 	append(&fu.drawn, "")
 	append(&fu.drawn_dir, false)
 	append(&fu.drawn_row, -1)
-	room := row_w - px(2 * SP_2 + FILES_INDENT * f32(depth) + FILES_NAME_X)
+	indent_px := min(px(FILES_INDENT * f32(depth)), max(row_w * 0.40, px(0)))
+	indent_lp := indent_px / max(app.dpi, 1)
+	room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px, px(32))
 	if clay.UI(clay.ID("fnew", u32(part)))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(depth)), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
 			if part == 0 && fu.edit == .New_Folder do clay.TextDynamic("▸", txt(th.text_muted, FONT_UI_SMALL))
@@ -549,23 +576,22 @@ machine_edit_begin :: proc(no: u64 = 0) {
 	for m in state.machines do if m.no == no do sp_edit_begin(.Rename_Machine, fmt.tprintf("%s%d", core.MACHINE_ROW, no), m.name)
 }
 
-// The name field (rename in a row, or new file/folder): accent ring.
+// The name field (rename in a row, or new file/folder): accent ring, clipped + caret-scrolling.
 @(private = "file")
 files_name_box :: proc(w: f32, placeholder := "") {
-	th := theme()
-	if clay.UI(clay.ID("files_name_box"))({
-		layout = {sizing = {w > 0 ? clay.SizingFixed(w) : clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H - 2))}, padding = clay.PaddingAll(pu(FOCUS_RING_W))},
-		backgroundColor = cc(fu.edit_err != "" ? th.error : th.accent),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(SP_1), 0, 0, 0}, childAlignment = {y = .Center}},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM - FOCUS_RING_W)),
-		}) {
-			field_text(clay.ID("files_name_text"), &files_name_field, placeholder)
-		}
-	}
+	ui_text_input({
+		box_id      = clay.ID("files_name_box"),
+		text_id     = clay.ID("files_name_text"),
+		field       = &files_name_field,
+		placeholder = placeholder,
+		focused     = state.focus_widget == "files_name",
+		width       = w > 0 ? w : 0,
+		height      = FILES_ROW_H - 2,
+		pad_l       = SP_1,
+		pad_r       = SP_1,
+		radius      = RADIUS_SM,
+		err         = fu.edit_err != "",
+	})
 }
 
 // A press on a row, or a drag from it, ends where it is: nothing opens or drops (an overlay
@@ -837,14 +863,18 @@ files_drag_layout :: proc() {
 	files_pane_drop_layout() // the pane under the pointer ringed (ui_files_drops.odin)
 	if label := files_pane_drop_label(); label != "" do name = fmt.tprintf("%s: %s", label, name)
 	else if files_drag_copy do name = fmt.tprintf("+ Copy %s", name) // ⌥ held: the drop copies
+	max_ghost_w := min(px(260), max(ui_win_w - px(2 * SP_4), px(80)))
+	shown_name := clip(name, max(max_ghost_w - px(2 * SP_2), px(40)))
+	ghost_w := text_w(shown_name) + px(2 * SP_2)
+	gx := clamp(app.pointer.x + px(SP_3), px(SP_1), max(ui_win_w - ghost_w - px(SP_1), px(SP_1)))
 	if clay.UI(clay.ID("files_drag"))({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(th.accent), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {app.pointer.x + px(SP_3), app.pointer.y + px(SP_2)}, zIndex = 20},
+		floating = {attachTo = .Root, offset = {gx, app.pointer.y + px(SP_2)}, zIndex = Z_MODAL},
 	}) {
-		clay.TextDynamic(name, txt(th.text))
+		clay.TextDynamic(shown_name, txt_single(th.text))
 	}
 }
 

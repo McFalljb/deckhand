@@ -575,7 +575,7 @@ section_header :: proc(id: clay.ElementId, label: string) {
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 	}) {
-		clay.TextDynamic(label, txt(theme().text_muted, WEIGHT_BOLD))
+		clay.TextDynamic(label, txt_single(theme().text_muted, WEIGHT_BOLD))
 	}
 }
 
@@ -592,15 +592,18 @@ centre_width :: proc() -> f32 {
 	return ui_win_w - (left + right) * app.dpi
 }
 
-// Two lines in a list that has nothing to show.
+// Two lines in a list that has nothing to show (hint wraps up to 2 lines).
 empty_state :: proc(title, hint: string, width: f32) {
 	th := theme()
 	if clay.UI()({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_2), pu(SP_2)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
 	}) {
-		room := width - px(2 * SP_2)
-		clay.TextDynamic(clip(title, room), txt(th.text_secondary))
-		clay.TextDynamic(clip(hint, room), txt(th.text_muted))
+		room := max(width - px(2 * SP_2), px(40))
+		clay.TextDynamic(clip(title, room), txt_single(th.text_secondary))
+		if hint != "" {
+			hw, _ := wrap_clip(hint, room, 2)
+			clay.TextDynamic(hw, txt_wrap(th.text_muted))
+		}
 	}
 }
 
@@ -611,6 +614,7 @@ ui_layout_pass: u64
 
 ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
+	ui_hit_reset()
 	animating, pulsing, ages_shown = false, false, false
 	flash_lit_n, shine_drawn = 0, false
 	usage_section_shown = false // usage_section sets it again (ui_usage.odin)
@@ -679,13 +683,14 @@ field_text :: proc(id: clay.ElementId, f: ^Text_Field, placeholder: string) {
 	th := theme()
 	shown, _, _ := tf_display(f, ime.marked)
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-		if shown == "" && placeholder != "" do clay.TextDynamic(placeholder, txt(th.text_muted))
-		else do clay.TextDynamic(shown, txt(th.text))
+		if shown == "" && placeholder != "" do clay.TextDynamic(placeholder, txt_single(th.text_muted))
+		else do clay.TextDynamic(shown, txt_single(th.text))
 	}
 }
 
 // The focused text field, its text element and its box (for clicks).
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if mod_prompt_open() && state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
 	if job_sheet_open() do return &job_sheet.fields[job_sheet.focus], clay.ID("jstext"), clay.ID("jsfield", u32(job_sheet.focus))
 	if action_item_open() do return action_item_focused_field()
 	if setup_open() && setup_ui.edit != SETUP_EDIT_NONE do return &setup_ui.field, clay.ID("setup_field_text"), clay.ID("setup_field_box") // the setup sheet's accounts step
@@ -743,21 +748,23 @@ palette_layout :: proc(w, h: f32) {
 	rs := palette_results()
 	palette.selected = clamp(palette.selected, 0, max(len(rs) - 1, 0))
 	palette_keep_visible()
-	box_w := px(PALETTE_W)
+	box_w := min(px(PALETTE_W), max(w - px(2 * SP_4), px(240)))
+	vis_rows := clamp(int((h - px(PALETTE_TOP + 96)) / px(ROW_H)), 3, PALETTE_ROWS)
 	if clay.UI(clay.ID("palette_scrim"))({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), 0}, childAlignment = {x = .Center}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("palette_box"))({
-			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
+			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = max(h - px(PALETTE_TOP + SP_4), px(120))})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
 			backgroundColor = cc(th.bg_elevated),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		}) {
 			if clay.UI(clay.ID("palette_input"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 			}) {
-				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project (or @ for symbols)" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
+				ph := palette.files ? "Open a file in this project (or @ for symbols)" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects"
+				ui_text_input_inner(clay.ID("palette_text"), &palette.field, ph, true, max(box_w - px(2 * SP_2 + 2 * SP_3), px(80)))
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 			gap(SP_1)
@@ -769,7 +776,7 @@ palette_layout :: proc(w, h: f32) {
 					empty_state("No matches", "Try fewer letters", box_w - px(2 * SP_2))
 				}
 			}
-			for i in palette.first ..< min(len(rs), palette.first + PALETTE_ROWS) {
+			for i in palette.first ..< min(len(rs), palette.first + vis_rows) {
 				palette_row(rs[i], i, box_w - px(2 * SP_2))
 			}
 		}
@@ -801,17 +808,17 @@ palette_row :: proc(it: Palette_Item, i: int, width: f32) {
 			for _, off in title {
 				on := ri < 64 && it.matched & (1 << u64(ri)) != 0
 				if off > start && on != cur_on {
-					clay.TextDynamic(title[start:off], txt(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
+					clay.TextDynamic(title[start:off], txt_single(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
 					start = off
 				}
 				cur_on = on
 				ri += 1
 			}
-			if start < len(title) do clay.TextDynamic(title[start:], txt(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
+			if start < len(title) do clay.TextDynamic(title[start:], txt_single(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		}
-		if detail != "" do clay.TextDynamic(detail, txt(th.text_muted))
+		if detail != "" do clay.TextDynamic(detail, txt_single(th.text_muted))
 		spacer()
-		clay.TextDynamic(right, txt(th.text_muted))
+		clay.TextDynamic(right, txt_single(th.text_muted))
 	}
 }
 
@@ -970,24 +977,20 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 						if atlas_chat_empty {
 							atlas_chat_empty_layout()
 						} else if empty && cs != nil && cs.missing {
-							clay.Text("Session gone", txt(th.text_secondary))
-							clay.Text("Its session file or folder no longer exists", txt(th.text_muted))
+							ui_placeholder("Session gone", "Its session file or folder no longer exists", pane_width())
 							action_button(.Empty_Close, false)
 						} else if b := pane_browser(p); b != nil && b.message != "" {
-							clay.TextDynamic(b.message, txt(th.text_secondary))
+							ui_placeholder(b.message, "", pane_width())
 							if b.closed_by_page do browser_reload_button() // browser.odin
 						} else if away := core.pane_shown(p); empty && away != nil && core.tab_held_away(away) != 0 {
-							clay.Text("Still running in the session holder", txt(th.text_secondary))
-							clay.Text(core.HELD_AWAY_TEXT, txt(th.text_muted))
+							ui_placeholder("Still running in the session holder", core.HELD_AWAY_TEXT, pane_width())
 						} else if empty && cs != nil && cs.machine != 0 {
 							// another machine's session: its terminals are relayed; its other tabs show there only
-							clay.Text("Shown on its machine only", txt(th.text_secondary))
-							clay.TextDynamic(fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), txt(th.text_muted))
+							ui_placeholder("Shown on its machine only", fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), pane_width())
 						} else if empty && cs == nil && core.fleet_any(fleet) {
 							fleet_empty_layout() // what runs and what needs you, instead of the bare prompt (ui_fleet.odin)
 						} else if empty {
-							clay.Text("No session open", txt(th.text_secondary))
-							clay.Text("Pick one on the left, or start a new chat", txt(th.text_muted))
+							ui_placeholder("No session open", "Pick one on the left, or start a new chat", pane_width())
 							if clay.UI()({layout = {childGap = pu(SP_2)}}) {
 								if button_enabled(.Empty_New_Chat) do action_button(.Empty_New_Chat, true)
 								action_button(.Empty_Add_Project, false) // "Add project…", as the Projects header's "+"
@@ -1039,7 +1042,7 @@ pane_strip_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 			}) {
-				clay.TextDynamic(zoom_label, txt(mix(th.text_secondary, th.text, zem), FONT_UI_SMALL))
+				clay.TextDynamic(zoom_label, txt_single(mix(th.text_secondary, th.text, zem), FONT_UI_SMALL))
 			}
 		}
 	}
@@ -1104,10 +1107,10 @@ button :: proc(id: clay.ElementId, label: string, primary, hovered: bool, keys :
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(label, txt_single(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		if keys != "" { 	// its shortcut, quieter, after a gap
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_2)), clay.SizingFit()}}}) {}
-			clay.TextDynamic(keys, txt(with_alpha(col, KEYS_ALPHA), FONT_UI_SMALL))
+			clay.TextDynamic(keys, txt_single(with_alpha(col, KEYS_ALPHA), FONT_UI_SMALL))
 		}
 	}
 }
@@ -1146,7 +1149,7 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 					border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 				}) {
-					clay.TextDynamic(label, txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(label, txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			}
 			if len(cs.panes) <= 1 {
@@ -1165,7 +1168,6 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 		wide := search_wide(cs, w - left * app.dpi)
 		spacer()
 		search_pill(wide)
-		spacer()
 		if deck_btn_shown do tool_button(.Deck, deck_shown()) // the Deck view: every session as a card (ui_deck.odin; it gives way in a narrow bar: fleet_pill_decide)
 		fleet_pill() // what needs you and what works, on every machine (ui_fleet.odin)
 		bell_button() // the notification centre (ui_bell.odin)
@@ -1572,9 +1574,11 @@ tab_strip_plan :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) -> Tab_
 			slot.close = !squeezed || r.active
 			slot.extra = r.full_extra
 			fixed := tab_fixed_w(r.ic, r.show_mark, r.dirty, slot.extra, slot.close, r.badge)
-			title_room := max_tab + (slot.close ? tab_close_w() : 0) - fixed
+			min_title_w := text_w("mmmmmm", r.font) // keep at least ~6 characters readable before scrolling
+			tab_min := max(px(TAB_MIN_W), fixed + min_title_w)
+			title_room := max(max_tab + (slot.close ? tab_close_w() : 0) - fixed, min_title_w)
 			slot.title = clip(r.full_label, title_room, r.font)
-			slot.w = max(px(TAB_MIN_W), text_w(slot.title, r.font) + fixed)
+			slot.w = max(tab_min, text_w(slot.title, r.font) + fixed)
 		}
 
 		slots[si] = slot
@@ -1692,7 +1696,7 @@ strip_scroll_box :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 				col := mix(th.text_secondary, th.text, em)
 				if tab.status != .Running do col = th.text_muted
 				if slot.ic != .None do icon(slot.ic, col, KIND_ICON)
-				if slot.title != "" do clay.TextDynamic(slot.title, txt(col, slot.font))
+				if slot.title != "" do clay.TextDynamic(slot.title, txt_single(col, slot.font))
 				if slot.inbox_badge != "" {
 					if clay.UI(clay.ID("tab_inbox_badge"))({
 						layout = {sizing = {clay.SizingFit({min = px(16)}), clay.SizingFixed(px(16))}, padding = {pu(4), pu(4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
@@ -1702,8 +1706,8 @@ strip_scroll_box :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 						clay.TextDynamic(slot.inbox_badge, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
 					}
 				}
-				if slot.badge != "" do clay.TextDynamic(slot.badge, txt(slot.badge_warn ? th.waiting : th.text_muted, FONT_UI_SMALL))
-				if slot.extra != "" do clay.TextDynamic(slot.extra, txt(th.text_muted))
+				if slot.badge != "" do clay.TextDynamic(slot.badge, txt_single(slot.badge_warn ? th.waiting : th.text_muted, FONT_UI_SMALL))
+				if slot.extra != "" do clay.TextDynamic(slot.extra, txt_single(th.text_muted))
 				if slot.close {
 					spacer() // the close button sits at the right edge of a padded tab
 					cbg, _ := overlay(close_id, false, close_hover)
@@ -1796,7 +1800,7 @@ top_bar_fixed_w :: proc() -> f32 {
 	if deck_btn_shown do w += px(TOOL_BUTTON + SP_1) // the Deck view's button, while it shows
 	if pw := fleet_pill_w(); pw > 0 do w += pw + px(SP_1) // the fleet pill, while it shows
 	if changes_btn_shown do w += changes_button_w(core.cur()) // the "±" button (ui_changes.odin), when it fits
-	if !state.layout.left_open do w += px(LIGHTS_X + LIGHTS_W + SP_2 - TERM_PAD) + 2 * px(TOOL_BUTTON + SP_1) + px(SP_2)
+	if !state.layout.left_open do w += px(LIGHTS_X + LIGHTS_W + SP_2 - TERM_PAD) + 2 * px(TOOL_BUTTON + SP_1) + px(SP_2) + 2 * px(SP_1) // lead and trail spacers also have childGap SP_1
 	return w
 }
 
@@ -1952,7 +1956,7 @@ right_section_header :: proc(id: clay.ElementId, fold_id: string, title: string,
 	}) {
 		col := mix(th.text_muted, th.text_secondary, em)
 		room := width - px(3 * SP_2) - text_w(chevron)
-		if chevron != "" do clay.TextDynamic(chevron, txt(col))
+		if chevron != "" do clay.TextDynamic(chevron, txt_single(col))
 		clay.TextDynamic(clip(title, room, WEIGHT_HEADER), txt(col, WEIGHT_HEADER))
 	}
 }
@@ -2053,6 +2057,7 @@ Hit :: union {
 	Hit_Deck_More, // its "…"
 	Hit_Spage, // an item of the Settings page (ui_settings_page.odin)
 	Hit_Project_Search, // project-wide search controls and results (project_search.odin)
+	Hit_Overflow, // banner/bar `…` overflow menu trigger (ui_kit.odin)
 }
 Hit_Attention :: distinct int // a core.Sidebar_View (the switch), ATTN_HIT_IDLE, ATTN_HIT_FOOTER
 Hit_Editor_Tool :: distinct int // button index
@@ -2103,6 +2108,8 @@ Hit_Pop :: distinct Pop_Item
 Hit_Sheet_Close :: struct {}
 
 ui_hit :: proc() -> Hit {
+	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside any modal (Z_MODAL_POPOVER)
+	if mod_prompt_open() do return nil // mod_prompt covers everything under it (Z_MODAL_PROMPT)
 	if peek_is_open() do return peek_hit() // a peek's scrim covers everything: nothing under it is hit (ui_peek.odin)
 	if palette_is_open() {
 		// the palette covers everything: nothing under it is hit
@@ -2111,7 +2118,6 @@ ui_hit :: proc() -> Hit {
 	}
 	if shortcuts_open() do return sheet_hit() // so does the shortcuts sheet
 	if setup_open() do return setup_hit() // and the first-run sheet (ui_setup.odin)
-	if menu.open && job_sheet_open() do return menu_hit() // dropdown opened from the job sheet
 	if job_sheet_open() do return job_sheet_hit() // and the job sheet (ui_job_sheet.odin)
 	if action_item_open() do return action_item_hit() // and the action item overlay (ui_action_item.odin)
 	if settings_open() do return settings_hit() // and the settings popover
@@ -2119,6 +2125,7 @@ ui_hit :: proc() -> Hit {
 	if menu.open do return menu_hit() // the menu covers everything too
 	if wt_menu.open do return wt_menu_hit() // and the checkout switcher's (ui_worktrees.odin)
 	if h := toolbar_hit(); h != nil do return h
+	if h := ui_hit_lookup(); h != nil do return h // layout-registered interactive controls (ui_kit.odin)
 	// the per-tab bars below are tested with the ids of the pane under the pointer (cid)
 	old_ids := ids_pane_begin(hit_pane())
 	defer ids_pane_end(old_ids)
@@ -2202,11 +2209,11 @@ multiline_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand), shown: st
 // Caret, selection and composition underline of the focused field (after
 // ui_draw). Also remembers the caret for the input method's candidate window.
 ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
-	f, text_id, _ := focused_field()
+	f, text_id, box_id := focused_field()
 	if f == nil do return
 	d := clay.GetElementData(text_id)
 	if !d.found do return
-	if job_sheet_open() || action_item_open() {
+	if !mod_prompt_open() && (job_sheet_open() || action_item_open()) {
 		// multi-line sheets draw their own caret and composition;
 		// the input method's candidate window goes under that caret
 		r: [4]f32
@@ -2224,21 +2231,34 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	th := theme()
 	b := d.boundingBox
 	lh := text_line_height(.UI)
+	// Intersect caret/selection/IME rectangles with the field's bounding box so they never paint outside it.
+	clip_x0, clip_x1: f32 = -1e9, 1e9
+	if bd := clay.GetElementData(box_id); bd.found && bd.boundingBox.width > 0 {
+		clip_x0 = bd.boundingBox.x + px(core.BORDER_W)
+		clip_x1 = bd.boundingBox.x + bd.boundingBox.width - px(core.BORDER_W)
+	}
+	draw_clipped_rect :: proc(x, y, w, h, c0, c1: f32, col: core.Rgba) {
+		rx0 := max(x, c0)
+		rx1 := min(x + w, c1)
+		if rx1 > rx0 do draw_rect(rx0, y, rx1 - rx0, h, col)
+	}
 	shown, mlo, mhi := tf_display(f, ime.marked)
 	if ime.marked != "" {
 		x0, x1 := text_width(shown[:mlo], .UI), text_width(shown[:mhi], .UI)
-		draw_rect(b.x + x0, b.y + lh - px(core.BORDER_W), x1 - x0, px(core.BORDER_W), th.text)
+		draw_clipped_rect(b.x + x0, b.y + lh - px(core.BORDER_W), x1 - x0, px(core.BORDER_W), clip_x0, clip_x1, th.text)
 		xc := text_width(shown[:mlo + clamp(ime.caret, 0, mhi - mlo)], .UI)
-		draw_rect(b.x + xc, b.y, max(1, px(CARET_W)), lh, th.accent)
-		ime.caret_rect = {b.x + xc, b.y, px(CARET_W), lh}
+		cw := max(1, px(CARET_W))
+		draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
+		ime.caret_rect = {clamp(b.x + xc, clip_x0, clip_x1), b.y, px(CARET_W), lh}
 		return
 	}
 	lo, hi := tf_selection(f)
 	s := tf_text(f)
 	xc, xlo, xhi := text_width(s[:f.cursor], .UI), text_width(s[:lo], .UI), text_width(s[:hi], .UI)
-	if hi > lo do draw_rect(b.x + xlo, b.y, xhi - xlo, lh, th.selection)
-	draw_rect(b.x + xc, b.y, max(1, px(CARET_W)), lh, th.accent)
-	ime.caret_rect = {b.x + xc, b.y, px(CARET_W), lh}
+	if hi > lo do draw_clipped_rect(b.x + xlo, b.y, xhi - xlo, lh, clip_x0, clip_x1, th.selection)
+	cw := max(1, px(CARET_W))
+	draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
+	ime.caret_rect = {clamp(b.x + xc, clip_x0, clip_x1), b.y, px(CARET_W), lh}
 }
 
 // Byte offset in the focused field under x (framebuffer px).

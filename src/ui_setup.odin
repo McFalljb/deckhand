@@ -520,11 +520,10 @@ setup_back :: proc() {
 // ---- layout ----
 
 @(private = "file")
-para :: proc(text: string, col: core.Rgba, font: u16 = FONT_UI_SMALL) {
+para :: proc(text: string, col: core.Rgba, font: u16 = FONT_UI_SMALL, max_w: f32 = 0) {
+	limit := max_w > 0 ? max_w : px(SHEET_W - 2 * SP_3 - 2 * SP_1)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 2, 2}}}) {
-		cfg := txt(col, font)
-		cfg.wrapMode = .Words
-		clay.TextDynamic(text, cfg)
+		clay.TextDynamic(wrap_long_tokens(text, limit, font), txt_wrap(col, font, .Words))
 	}
 }
 
@@ -544,7 +543,7 @@ option_row :: proc(i: int, title: string, details: []string, room: f32) {
 		border = {color = cc(sel ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
-			clay.TextDynamic(sel ? "●" : "○", txt(sel ? th.accent : th.text_muted))
+			clay.TextDynamic(sel ? "●" : "○", txt_single(sel ? th.accent : th.text_muted))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = 2}}) {
 			clay.TextDynamic(clip(title, room, WEIGHT_BOLD), txt(mix(th.text_secondary, th.text, max(em, sel ? 1 : 0)), WEIGHT_BOLD))
@@ -557,10 +556,14 @@ option_row :: proc(i: int, title: string, details: []string, room: f32) {
 @(private = "file")
 tree_line :: proc(depth: int, name, does: string, room: f32) {
 	th := theme()
+	pad_l := px(SP_2 + SP_3 * f32(depth))
+	pad_r := px(SP_1)
+	avail := max(room - pad_l - pad_r, px(48))
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SHEET_ROW_H))}, padding = {pu(SP_2 + SP_3 * f32(depth)), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		nw := min(text_w(name, FONT_MONO), room * 0.6)
-		clay.TextDynamic(clip(name, nw, FONT_MONO), txt(th.text, FONT_MONO))
-		if does != "" do clay.TextDynamic(clip(does, room - nw - px(SP_2 + SP_3 * f32(depth)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		nw := min(text_w(name, FONT_MONO), does != "" ? avail * 0.6 : avail)
+		clay.TextDynamic(clip(name, nw, FONT_MONO), txt_single(th.text, FONT_MONO))
+		does_room := avail - nw - px(SP_2)
+		if does != "" && does_room > px(16) do clay.TextDynamic(clip(does, does_room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 
@@ -592,19 +595,22 @@ accounts_body :: proc(w: f32) {
 			// the checkbox (the environment's default: always ticked, muted)
 			if clay.UI(clay.ID("setupkeep", u32(i)))({layout = {sizing = {clay.SizingFixed(px(SP_3 + SP_1)), clay.SizingFit()}}}) {
 				col := a.fixed ? th.text_muted : a.keep ? th.accent : th.text_secondary
-				clay.TextDynamic(a.keep ? "☑" : "☐", txt(col))
+				clay.TextDynamic(a.keep ? "☑" : "☐", txt_single(col))
 			}
 			room := w - px(4 * SP_2 + SP_3 + SP_1) - def_w
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = 2}}) {
 				if u.edit == i {
-					if clay.UI(clay.ID("setup_field_box"))({
-						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
-						backgroundColor = cc(th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-						border = {color = cc(th.accent), width = clay.BorderOutside(pu(FOCUS_RING_W))},
-					}) {
-						field_text(clay.ID("setup_field_text"), &u.field, "")
-					}
+					ui_text_input({
+						box_id  = clay.ID("setup_field_box"),
+						text_id = clay.ID("setup_field_text"),
+						field   = &u.field,
+						focused = true,
+						width   = max(room, px(48)),
+						height  = BUTTON_H,
+						pad_l   = SP_1,
+						pad_r   = SP_1,
+						radius  = RADIUS_SM,
+					})
 				} else if clay.UI(clay.ID("setuplabel", u32(i)))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
 					clay.TextDynamic(clip(a.label, room, WEIGHT_BOLD), txt(a.keep ? th.text : th.text_muted, WEIGHT_BOLD))
 				}
@@ -619,25 +625,35 @@ accounts_body :: proc(w: f32) {
 			}
 			// Default (a radio)
 			if clay.UI(clay.ID("setupdef", u32(i)))({layout = {sizing = {clay.SizingFixed(def_w), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-				clay.TextDynamic(sel ? "● Default" : "○ Default", txt(sel ? th.accent : th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(sel ? "● Default" : "○ Default", txt_single(sel ? th.accent : th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}
 	// a folder anywhere: typed, or picked
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		editing := u.edit == SETUP_EDIT_PATH
-		if clay.UI(editing ? clay.ID("setup_field_box") : clay.ID("setuppath"))({
+		btns_w := text_w("Add") + text_w("Add folder…") + px(4 * SP_3 + 2 * SP_2)
+		path_w := max(w - btns_w, px(64))
+		if editing {
+			ui_text_input({
+				box_id      = clay.ID("setup_field_box"),
+				text_id     = clay.ID("setup_field_text"),
+				field       = &u.field,
+				placeholder = "Type a folder path (~/… or /…)",
+				focused     = true,
+				width       = path_w,
+				height      = BUTTON_H,
+				radius      = RADIUS_SM,
+			})
+		} else if clay.UI(clay.ID("setuppath"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 			backgroundColor = cc(th.bg_field),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			border = {color = cc(editing ? th.accent : th.border), width = clay.BorderOutside(pu(editing ? FOCUS_RING_W : core.BORDER_W))},
+			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 			clip = {horizontal = true},
 		}) {
-			if editing do field_text(clay.ID("setup_field_text"), &u.field, "")
-			else {
-				t := tf_text(&u.field)
-				clay.TextDynamic(t != "" ? t : "Type a folder path (~/… or /…)", txt(t != "" ? th.text : th.text_muted))
-			}
+			t := tf_text(&u.field)
+			clay.TextDynamic(clip(t != "" ? t : "Type a folder path (~/… or /…)", max(path_w - px(2 * SP_2), px(32))), txt_single(t != "" ? th.text : th.text_muted))
 		}
 		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Add)), "Add", false, ui_hover == Hit(Hit_Setup{what = .Acct_Add}))
 		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Pick)), "Add folder…", false, ui_hover == Hit(Hit_Setup{what = .Acct_Pick}))
@@ -654,7 +670,7 @@ setup_layout :: proc(w, h: f32) {
 	if clay.UI(clay.ID("setup_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(SHEET_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("setup_box"))({
 			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = h - px(SHEET_TOP + SP_4)})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2)},
@@ -667,9 +683,9 @@ setup_layout :: proc(w, h: f32) {
 			step := fmt.tprintf("Step %d of %d", u.step + 1, setup_steps())
 			if clay.UI(clay.ID("setup_head"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				sw := text_w(step, FONT_UI_SMALL)
-				clay.TextDynamic(clip(titles[kind], box_w - px(2 * SP_3 + 2 * SP_1 + SP_2) - sw, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+				clay.TextDynamic(clip(titles[kind], max(box_w - px(2 * SP_3 + 2 * SP_1 + SP_2) - sw, px(40)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 				spacer()
-				clay.TextDynamic(step, txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(step, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 			// scrolls when a step is taller than the window allows (the coding agents with a run's output)
 			if clay.UI(clay.ID("setup_body"))({

@@ -254,10 +254,10 @@ jobs_panel :: proc(row_w: f32) {
 		icon(.Clock, th.text_muted, KIND_ICON)
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
 		title := clip("Jobs", room, WEIGHT_BOLD)
-		clay.TextDynamic(title, txt(th.text_secondary, WEIGHT_BOLD))
+		clay.TextDynamic(title, txt_single(th.text_secondary, WEIGHT_BOLD))
 		if unread != "" && text_w("Jobs", WEIGHT_BOLD) + px(GAP_INLINE) + text_w(unread, FONT_UI_SMALL) <= room {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE)), clay.SizingFit()}}}) {}
-			clay.TextDynamic(unread, txt(th.accent, FONT_UI_SMALL))
+			clay.TextDynamic(unread, txt_single(th.accent, FONT_UI_SMALL))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
 		for tool in Jobs_Tool {
@@ -306,7 +306,7 @@ jobs_panel :: proc(row_w: f32) {
 	}
 	if clay.UI(clay.ID("jobs_list"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(2)},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		if len(state.jobs) == 0 && len(state.machine_jobs) == 0 do empty_state("No jobs yet", "New job (+) writes a job note", row_w)
 		// this Mac's, under its name while Machines over SSH is on (as other machines' are below;
@@ -450,7 +450,7 @@ machine_job_group_row :: proc(key: string, kind: core.Job_Owner_Kind, label: str
 		clay.TextDynamic(clip(label, room, WEIGHT_BOLD), txt(col, WEIGHT_BOLD))
 		spacer()
 		if unread do dot(th.accent)
-		clay.TextDynamic(count, txt(th.text_muted))
+		clay.TextDynamic(count, txt_single(th.text_muted))
 	}
 }
 
@@ -474,10 +474,10 @@ jobs_machine_header :: proc(no: u64, name, note, right: string, row_w: f32) {
 		label := fmt.tprintf("On %s", name)
 		room := inner + px(SP_1) - px(TREE_CHEVRON + SP_1) - text_w(right) - 2 * px(GAP_INLINE)
 		lw := clip(label, room, WEIGHT_BOLD)
-		clay.TextDynamic(lw, txt(th.text_secondary, WEIGHT_BOLD))
+		clay.TextDynamic(lw, txt_single(th.text_secondary, WEIGHT_BOLD))
 		if nr := room - text_w(lw, WEIGHT_BOLD) - px(GAP_INLINE); note != "" && nr > px(SP_6) do clay.TextDynamic(clip(note, nr), txt(th.text_muted))
 		spacer()
-		clay.TextDynamic(right, txt(th.text_muted))
+		clay.TextDynamic(right, txt_single(th.text_muted))
 	}
 }
 
@@ -492,7 +492,7 @@ small_button :: proc(id: clay.ElementId, label: string, hovered: bool) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(th.text, FONT_UI_SMALL))
 	}
 }
 
@@ -560,7 +560,7 @@ job_group_row :: proc(g: core.Job_Group, folded: bool, row_w: f32, a: runtime.Al
 		clay.TextDynamic(clip(core.job_owner_label(g.owner), room, WEIGHT_BOLD), txt(mix(th.text_secondary, th.text, em), WEIGHT_BOLD))
 		spacer()
 		if unread do dot(th.accent)
-		clay.TextDynamic(count, txt(th.text_muted))
+		clay.TextDynamic(count, txt_single(th.text_muted))
 		if hovered {
 			nid := clay.ID("jobgroupnew", u32(slot))
 			nbg, nem := overlay(nid, false, new_hover)
@@ -622,7 +622,7 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 	bg, _ := overlay(id, open, hovered)
 	inner := row_w - px(2 * PAD_ROW)
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(JOB_ROW_H)})}, padding = {pu(PAD_ROW), pu(PAD_ROW), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom, childGap = pu(2)},
+		layout = {sizing = {clay.SizingFixed(row_w), clay.SizingFit({min = px(JOB_ROW_H)})}, padding = {pu(PAD_ROW), pu(PAD_ROW), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom, childGap = pu(2)},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
@@ -639,7 +639,7 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 			show_where := where_ != "" && text_w(r.name) + px(GAP_INLINE) + pw <= name_room
 			if show_where do name_room -= pw + px(GAP_INLINE)
 			clay.TextDynamic(clip(r.name, name_room), txt(r.enabled ? th.text : th.text_secondary))
-			if show_where do clay.TextDynamic(where_, txt(th.text_muted, FONT_UI_SMALL))
+			if show_where do clay.TextDynamic(where_, txt_single(th.text_muted, FONT_UI_SMALL))
 			spacer()
 			if r.unread > 0 do dot(th.accent)
 			more := clay.ID("jobmore", u32(slot))
@@ -659,12 +659,12 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 			clay.TextDynamic(clip(line, inner - px(DOT + GAP_INLINE), FONT_UI_SMALL), txt(col, FONT_UI_SMALL))
 		}
 		if !open do return
-		// the open row's text wraps: nothing it says is cut off
+		// the open row's text wraps (breaking long unbroken tokens via wrap_long_tokens): nothing spills
 		small :: proc(text: string, col: core.Rgba, room: f32, mono := false) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(FILES_ROW_H - 4)})}, padding = {pu(DOT + GAP_INLINE), 0, 2, 2}, childAlignment = {y = .Center}}}) {
-				cfg := txt(col, mono ? FONT_MONO : FONT_UI_SMALL)
-				cfg.wrapMode = .Words
-				clay.TextDynamic(text, cfg)
+			font: u16 = mono ? FONT_MONO : FONT_UI_SMALL
+			text_avail := max(room - px(DOT + GAP_INLINE), px(40))
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(room), clay.SizingFit({min = px(FILES_ROW_H - 4)})}, padding = {pu(DOT + GAP_INLINE), 0, 2, 2}, childAlignment = {y = .Center}}}) {
+				clay.TextDynamic(wrap_long_tokens(text, text_avail, font), txt_wrap(col, font, .Words))
 			}
 		}
 		for w in r.warnings do small(fmt.tprintf("⚠ %s", w), th.waiting, inner)

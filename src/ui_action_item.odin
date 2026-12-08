@@ -647,63 +647,10 @@ ai_cached_md_blocks :: proc(md: string) -> []Action_Item_Md_Block {
 	return out[:]
 }
 
-// Inserts line breaks into unbroken runs (e.g., long URLs or 120-char identifiers without spaces)
-// so Clay's word-wrapper keeps text inside `max_w` instead of spilling horizontally past the card.
+// Delegates to shared wrap_long_tokens (ui_kit.odin).
 @(private = "file")
 ai_wrap_long_words :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI) -> string {
-	if s == "" || max_w <= px(32) do return s
-	limit := max(max_w - px(8), px(32))
-	if text_w(s, font_id) <= limit do return s
-	b := strings.builder_make(0, len(s) + 16, context.temp_allocator)
-	i := 0
-	for i < len(s) {
-		if s[i] == ' ' || s[i] == '\n' || s[i] == '\t' {
-			strings.write_byte(&b, s[i])
-			i += 1
-			continue
-		}
-		start := i
-		for i < len(s) && s[i] != ' ' && s[i] != '\n' && s[i] != '\t' do i += 1
-		word := s[start:i]
-		if text_w(word, font_id) <= limit {
-			strings.write_string(&b, word)
-			continue
-		}
-		// Break this single over-wide token into chunks that each fit within limit.
-		rem := word
-		for len(rem) > 0 {
-			if text_w(rem, font_id) <= limit {
-				strings.write_string(&b, rem)
-				break
-			}
-			// Binary search for the longest UTF-8 prefix of rem that fits in limit.
-			lo, hi := 0, len(rem)
-			best := 0
-			for lo <= hi {
-				mid := (lo + hi) / 2
-				for mid > 0 && mid < len(rem) && (rem[mid] & 0xc0) == 0x80 do mid -= 1
-				if mid == 0 {
-					_, sz := utf8.decode_rune_in_string(rem)
-					best = max(1, sz)
-					break
-				}
-				if text_w(rem[:mid], font_id) <= limit {
-					best = mid
-					lo = mid + 1
-				} else {
-					hi = mid - 1
-				}
-			}
-			if best <= 0 {
-				_, sz := utf8.decode_rune_in_string(rem)
-				best = max(1, sz)
-			}
-			strings.write_string(&b, rem[:best])
-			rem = rem[best:]
-			if len(rem) > 0 do strings.write_byte(&b, '\n')
-		}
-	}
-	return strings.to_string(b)
+	return wrap_long_tokens(s, max_w, font_id)
 }
 
 // ---- right sidebar section ----
@@ -742,7 +689,7 @@ action_item_section :: proc(cs: ^core.Open_Session, pt: ^core.Tab, width: f32) {
 			backgroundColor = local ? rbg : clay.Color{},
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		}) {
-			clay.TextDynamic(badge, txt(badge_col))
+			clay.TextDynamic(badge, txt_single(badge_col))
 			tcol := (!local || queued) ? mix(th.text_secondary, th.text, rem) : th.text
 			clay.TextDynamic(clip(it.title, room), txt(tcol))
 			if queued {
@@ -851,7 +798,7 @@ ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block, inner_w: f32) {
 			cfg := txt(th.text, FONT_UI)
 			cfg.wrapMode = .Words
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}, childGap = pu(SP_2)}}) {
-				clay.TextDynamic(b.prefix, txt(th.text_muted, FONT_UI))
+				clay.TextDynamic(b.prefix, txt_single(th.text_muted, FONT_UI))
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
 					clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(24), px(64)), FONT_UI), cfg)
 				}
@@ -890,12 +837,12 @@ action_item_layout :: proc(w, h: f32) {
 
 	box_w := min(px(ACTION_ITEM_CARD_MAX_W), max(w - px(2 * SP_4), px(320)))
 	max_h := max(min(h - px(SHEET_TOP / 2 + SP_4), h * 0.85), px(280))
-	body_inner_w := max(box_w - px(2 * SP_3 + SP_1), px(180))
+	body_inner_w := max(box_w - px(2 * SP_3 + SP_1 + FILES_SCROLL_THUMB + 2), px(180))
 
 	if clay.UI(clay.ID("act_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {pu(SP_4), pu(SP_4), pu(SHEET_TOP / 2), pu(SP_4)}, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("act_box"))({
 			layout = {
@@ -908,25 +855,28 @@ action_item_layout :: proc(w, h: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 		}) {
-			// ---- header (Deckhand chrome: source attribution + clipped title + pill + close) ----
+			// ---- header (Deckhand chrome: source attribution + clipped title + pill + clipped id + close) ----
 			if clay.UI(clay.ID("act_head"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(HEADER_H)})}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 			}) {
 				pill_text := it != nil ? (it.status == .Answered_Pending ? "Queued" : "Open") : ""
+				head_inner := max(box_w - px(2 * SP_3), px(120))
+				id_shown := ""
 				right_w := px(BUTTON_H + SP_2)
 				if it != nil {
-					right_w += text_w(pill_text, FONT_UI_SMALL) + px(2 * SP_2 + SP_2) + text_w(it.id, FONT_UI_SMALL) + px(SP_2)
+					id_max := min(head_inner * 0.24, px(120))
+					id_shown = clip(it.id, id_max, FONT_UI_SMALL)
+					right_w += text_w(pill_text, FONT_UI_SMALL) + px(2 * SP_2 + SP_2) + text_w(id_shown, FONT_UI_SMALL) + px(SP_2)
 				}
-				title_room := max(box_w - px(2 * SP_3) - right_w, px(80))
+				title_room := max(head_inner - right_w, px(48))
 				title_str := it != nil ? it.title : "Action item unavailable"
 				source_str := ai_source_label(sess, tab)
 
 				if clay.UI()({
 					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(2)},
-					clip = {horizontal = true},
 				}) {
-					clay.TextDynamic(clip(source_str, title_room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-					clay.TextDynamic(clip(title_str, title_room, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+					clay.TextDynamic(clip(source_str, title_room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip(title_str, title_room, WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 				}
 				if it != nil {
 					pill_col := it.status == .Answered_Pending ? th.done : th.waiting
@@ -935,9 +885,9 @@ action_item_layout :: proc(w, h: f32) {
 						cornerRadius = clay.CornerRadiusAll(px(CHIP_SMALL_H / 2)),
 						border = {color = cc(pill_col), width = clay.BorderOutside(pu(core.BORDER_W))},
 					}) {
-						clay.TextDynamic(pill_text, txt(pill_col, FONT_UI_SMALL))
+						clay.TextDynamic(pill_text, txt_single(pill_col, FONT_UI_SMALL))
 					}
-					clay.TextDynamic(it.id, txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(id_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 				cid := clay.ID("actbtn", u32(Action_Item_Hit_Kind.Close))
 				cbg, cem := overlay(cid, false, ui_hover == Hit(Hit_Action_Item_UI{what = .Close}))
@@ -946,11 +896,12 @@ action_item_layout :: proc(w, h: f32) {
 					backgroundColor = cbg,
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				}) {
-					clay.TextDynamic("×", txt(mix(th.text_muted, th.text, cem)))
+					clay.TextDynamic("×", txt_single(mix(th.text_muted, th.text, cem)))
 				}
 			}
 
-			// ---- scrollable body (clipped both horizontally and vertically) ----
+			// ---- scrollable body (vertical clip ONLY so children wrap properly; see clay.h:2502) ----
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
 			if clay.UI(clay.ID("act_body"))({
 				layout = {
 					sizing = {clay.SizingGrow(), clay.SizingGrow()},
@@ -958,23 +909,19 @@ action_item_layout :: proc(w, h: f32) {
 					padding = {0, pu(SP_1), pu(SP_1), pu(SP_1)},
 					childGap = pu(SP_2),
 				},
-				clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
+				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				if it == nil {
-					cfg := txt(th.text_secondary, FONT_UI)
-					cfg.wrapMode = .Words
-					clay.TextDynamic("This action item was delivered, withdrawn, or its tab closed.", cfg)
+					clay.TextDynamic(wrap_long_tokens("This action item was delivered, withdrawn, or its tab closed.", body_inner_w, FONT_UI), txt_wrap(th.text_secondary, FONT_UI, .Words))
 				} else {
 					if u.changed_notice {
-						ncfg := txt(th.waiting, FONT_UI_SMALL)
-						ncfg.wrapMode = .Words
 						if clay.UI(clay.ID("act_changed"))({
 							layout = {sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
 							backgroundColor = cc(th.bg_panel),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 							border = {color = cc(th.waiting), width = clay.BorderOutside(pu(core.BORDER_W))},
 						}) {
-							clay.TextDynamic("The agent changed this question. Review it and answer again.", ncfg)
+							clay.TextDynamic("The agent changed this question. Review it and answer again.", txt_wrap(th.waiting, FONT_UI_SMALL, .Words))
 						}
 					}
 
@@ -990,16 +937,13 @@ action_item_layout :: proc(w, h: f32) {
 							backgroundColor = cc(th.bg_panel),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 							border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-							clip = {horizontal = true},
 						}) {
-							clay.TextDynamic("Agent context", txt(th.text_muted, FONT_UI_SMALL))
+							clay.TextDynamic("Agent context", txt_single(th.text_muted, FONT_UI_SMALL))
 							ai_draw_md_blocks(blocks, ctx_inner_w)
 						}
 					}
 
 					if it.default_plan != "" {
-						cfg := txt(th.text, FONT_UI)
-						cfg.wrapMode = .Words
 						plan_w := max(body_inner_w - px(2 * SP_2), px(120))
 						plan_line := fmt.tprintf("Agent's plan if you don't answer: %s", it.default_plan)
 						if clay.UI(clay.ID("act_plan"))({
@@ -1007,15 +951,15 @@ action_item_layout :: proc(w, h: f32) {
 							backgroundColor = cc(th.bg_panel),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 							border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-							clip = {horizontal = true},
 						}) {
-							clay.TextDynamic(ai_wrap_long_words(plan_line, plan_w, FONT_UI), cfg)
+							clay.TextDynamic(wrap_long_tokens(plan_line, plan_w, FONT_UI), txt_wrap(th.text, FONT_UI, .Words))
 						}
 					}
 
 					if ai_has_options(it) {
 						hint := len(it.options) > 9 ? (it.mode == .Multi ? "Choose one or more (keys 1–9, ↑/↓, Space)" : "Choose one (keys 1–9, ↑/↓, Space)") : (it.mode == .Multi ? "Choose one or more (keys 1–9)" : "Choose one (keys 1–9)")
-						clay.TextDynamic(hint, txt(th.text_secondary, FONT_UI_SMALL))
+						hint_w, _ := wrap_clip(hint, body_inner_w, 2, FONT_UI_SMALL)
+						clay.TextDynamic(hint_w, txt_wrap(th.text_secondary, FONT_UI_SMALL))
 						opt_text_w := max(body_inner_w - px(2 * SP_2 + 44), px(100))
 						for opt, i in it.options {
 							oid := clay.ID("actopt", u32(i))
@@ -1037,20 +981,16 @@ action_item_layout :: proc(w, h: f32) {
 								cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 								border = {color = cc(border_col), width = clay.BorderOutside(pu(border_w))},
 							}) {
-								clay.TextDynamic(mark, txt(sel ? th.accent : th.text_muted))
-								if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}, clip = {horizontal = true}}) {
+								clay.TextDynamic(mark, txt_single(sel ? th.accent : th.text_muted))
+								if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 									lfont: u16 = sel ? WEIGHT_BOLD : WEIGHT_REGULAR
-									lcfg := txt(th.text, lfont)
-									lcfg.wrapMode = .Words
-									clay.TextDynamic(ai_wrap_long_words(opt.label, opt_text_w, lfont), lcfg)
+									clay.TextDynamic(wrap_long_tokens(opt.label, opt_text_w, lfont), txt_wrap(th.text, lfont, .Words))
 									if opt.description != "" {
-										dcfg := txt(th.text_secondary, FONT_UI_SMALL)
-										dcfg.wrapMode = .Words
-										clay.TextDynamic(ai_wrap_long_words(opt.description, opt_text_w, FONT_UI_SMALL), dcfg)
+										clay.TextDynamic(wrap_long_tokens(opt.description, opt_text_w, FONT_UI_SMALL), txt_wrap(th.text_secondary, FONT_UI_SMALL, .Words))
 									}
 								}
 								if i < 9 {
-									clay.TextDynamic(fmt.tprintf("%d", i + 1), txt(th.text_muted, FONT_UI_SMALL))
+									clay.TextDynamic(fmt.tprintf("%d", i + 1), txt_single(th.text_muted, FONT_UI_SMALL))
 								}
 							}
 						}
@@ -1060,15 +1000,16 @@ action_item_layout :: proc(w, h: f32) {
 						flabel := it.mode == .Open ? "Your answer" : "Additional note (optional)"
 						n_bytes := len(u.field.buf)
 						if clay.UI()({layout = {sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
-							clay.TextDynamic(flabel, txt(th.text_secondary, FONT_UI_SMALL))
+							clay.TextDynamic(flabel, txt_single(th.text_secondary, FONT_UI_SMALL))
 							if n_bytes >= ACTION_ITEM_COUNT_HINT_AT {
 								spacer()
 								cnt_col := n_bytes >= core.ACTION_ITEM_ANSWER_TEXT_MAX ? th.error : th.text_muted
-								clay.TextDynamic(fmt.tprintf("%d / %d bytes", n_bytes, core.ACTION_ITEM_ANSWER_TEXT_MAX), txt(cnt_col, FONT_UI_SMALL))
+								clay.TextDynamic(fmt.tprintf("%d / %d bytes", n_bytes, core.ACTION_ITEM_ANSWER_TEXT_MAX), txt_single(cnt_col, FONT_UI_SMALL))
 							}
 						}
 						focused := u.focus == .Field
 						hov := ui_hover == Hit(Hit_Action_Item_UI{what = .Field})
+						field_inner_w := max(body_inner_w - px(2 * SP_2), px(100))
 						if clay.UI(clay.ID("actfield"))({
 							layout = {
 								sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit({min = px(4 * SHEET_ROW_H)})},
@@ -1078,29 +1019,30 @@ action_item_layout :: proc(w, h: f32) {
 							backgroundColor = cc(th.bg_field),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 							border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
-							clip = {horizontal = true},
 						}) {
 							s := tf_text(&u.field)
 							if s == "" && !focused {
-								hcfg := txt(th.text_muted, FONT_UI_SMALL)
-								hcfg.wrapMode = .Words
-								clay.TextDynamic(it.mode == .Open ? "Type your answer… (⌘↩ to submit)" : "Add optional context or explanation…", hcfg)
+								clay.TextDynamic(it.mode == .Open ? "Type your answer… (⌘↩ to submit)" : "Add optional context or explanation…", txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
 							} else {
 								shown := s
 								if focused {
-									shown = strings.concatenate({s[:u.field.cursor], ime.marked, "▏", s[u.field.cursor:]}, context.temp_allocator)
+									before := wrap_long_tokens(s[:u.field.cursor], field_inner_w, FONT_UI)
+									after := wrap_long_tokens(s[u.field.cursor:], field_inner_w, FONT_UI)
+									shown = strings.concatenate({before, ime.marked, "▏", after}, context.temp_allocator)
 									u.caret_shown = shown
-									u.caret_at = u.field.cursor + clamp(ime.caret, 0, len(ime.marked))
+									u.caret_at = len(before) + clamp(ime.caret, 0, len(ime.marked))
+								} else {
+									shown = wrap_long_tokens(s, field_inner_w, FONT_UI)
 								}
-								cfg := txt(th.text, FONT_UI)
-								cfg.wrapMode = .Words
 								if clay.UI(focused ? clay.ID("acttext") : clay.ID("acttext_idle"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-									clay.TextDynamic(shown, cfg)
+									clay.TextDynamic(shown, txt_wrap(th.text, FONT_UI, .Words))
 								}
 							}
 						}
 					}
 				}
+			}
+			scroll_thumb_clay(clay.ID("act_body"), max(max_h - px(HEADER_H + BUTTON_H + 4 * SP_3), px(80)))
 			}
 
 			// ---- fixed footer (always visible) ----
@@ -1159,7 +1101,7 @@ action_item_layout :: proc(w, h: f32) {
 						backgroundColor = cc(with_alpha(th.accent, DISABLED_ALPHA)),
 						cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 					}) {
-						clay.TextDynamic(submit_label, txt(with_alpha(th.text_on_accent, DISABLED_ALPHA), WEIGHT_BOLD))
+						clay.TextDynamic(submit_label, txt_single(with_alpha(th.text_on_accent, DISABLED_ALPHA), WEIGHT_BOLD))
 					}
 				}
 			}
@@ -1505,8 +1447,12 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 		case .Options:
 			if ai_has_options(it) {
 				#partial switch e.key_code {
-				case .UP:               u.opt_cursor = (u.opt_cursor + len(it.options) - 1) % len(it.options)
-				case .DOWN:             u.opt_cursor = (u.opt_cursor + 1) % len(it.options)
+				case .UP:
+					u.opt_cursor = (u.opt_cursor + len(it.options) - 1) % len(it.options)
+					scroll_keep_visible(clay.ID("act_body"), clay.ID("actopt", u32(u.opt_cursor)))
+				case .DOWN:
+					u.opt_cursor = (u.opt_cursor + 1) % len(it.options)
+					scroll_keep_visible(clay.ID("act_body"), clay.ID("actopt", u32(u.opt_cursor)))
 				case .SPACE, .ENTER, .KP_ENTER: ai_toggle_option(u.opt_cursor)
 				}
 			}

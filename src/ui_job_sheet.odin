@@ -615,9 +615,9 @@ sheet_dropdown :: proc(id_name: string, what: Sheet_Hit_Kind, label: string, sub
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(open ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(open ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label_shown, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(label_shown, txt_single(th.text, FONT_UI_SMALL))
 		spacer()
-		if sub_shown != "" do clay.TextDynamic(sub_shown, txt(th.text_muted, FONT_UI_SMALL))
+		if sub_shown != "" do clay.TextDynamic(sub_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 		icon(.Chevron_Down, mix(th.text_muted, th.text_secondary, hov || open ? 1 : 0), ICON_SIZE_SM)
 	}
 }
@@ -628,65 +628,109 @@ sheet_dropdown :: proc(id_name: string, what: Sheet_Hit_Kind, label: string, sub
 sheet_label :: proc(text: string, w: f32) {
 	th := theme()
 	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit({min = px(BUTTON_H)})}, childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(text, txt(th.text_secondary, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(th.text_secondary, FONT_UI_SMALL))
 	}
 }
 
 // A field: its text with a caret while it has the keyboard, else its hint.
+// Single-line fields clip horizontally with caret-following scroll; multiline fields wrap long tokens.
 @(private = "file")
-sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false) {
+sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false, field_w: f32 = 0) {
 	th := theme()
 	u := &job_sheet
 	id := clay.ID("jsfield", u32(f))
 	focused := u.focus == f
 	hov := ui_hover == Hit(Hit_Job_Sheet{what = .Field, index = int(f)})
+	tf := &u.fields[f]
+	font: u16 = mono ? FONT_MONO : FONT_UI
+	inner_w := field_w > px(32) ? field_w - px(2 * SP_2) : px(260)
+
+	if !tf.multiline && min_h == 0 {
+		// Single-line clipped field with caret-following horizontal scroll.
+		s := tf_text(tf)
+		shown := s
+		if focused {
+			shown = strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
+			u.caret_shown, u.caret_at = shown, tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+		}
+		ui_text_input_sync_scroll(tf, inner_w, focused, font)
+		if clay.UI(id)({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+			backgroundColor = cc(th.bg_field),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
+		}) {
+			js_clip := clay.ID("js_in_clip", u32(f))
+			ui_hscroll_clip_reg(js_clip)
+			if clay.UI(js_clip)({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childAlignment = {y = .Center}},
+				clip   = {horizontal = true, childOffset = {-tf.scroll_x, 0}},
+			}) {
+				if s == "" && !focused {
+					clay.TextDynamic(clip(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				} else if clay.UI(focused ? clay.ID("jstext") : clay.ID("jstext_idle", u32(f)))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
+					clay.TextDynamic(shown, txt_single(th.text, font))
+				}
+			}
+		}
+		return
+	}
+
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = max(px(BUTTON_H), min_h)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = min_h > 0 ? .Top : .Center}},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		tf := &u.fields[f]
 		s := tf_text(tf)
-		font: u16 = mono ? FONT_MONO : FONT_UI
 		if s == "" && !focused {
-			cfg := txt(th.text_muted, FONT_UI_SMALL)
-			cfg.wrapMode = .Words
-			clay.TextDynamic(SHEET_FIELD_HINTS[f], cfg)
+			clay.TextDynamic(wrap_long_tokens(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
 		} else {
 			shown := s
-			// an input method's composition shows at the caret until committed
 			if focused {
-				shown = strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
-				// for the candidate window (job_sheet_caret_rect): the composition's caret
-				u.caret_shown, u.caret_at = shown, tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+				before := wrap_long_tokens(s[:tf.cursor], inner_w, font)
+				after := wrap_long_tokens(s[tf.cursor:], inner_w, font)
+				shown = strings.concatenate({before, ime.marked, "▏", after}, context.temp_allocator)
+				u.caret_shown, u.caret_at = shown, len(before) + clamp(ime.caret, 0, len(ime.marked))
+			} else {
+				shown = wrap_long_tokens(s, inner_w, font)
 			}
-			cfg := txt(th.text, font)
-			cfg.wrapMode = tf.multiline && !mono ? .Words : .Newlines
 			if clay.UI(focused ? clay.ID("jstext") : clay.ID("jstext_idle", u32(f)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-				clay.TextDynamic(shown, cfg)
+				clay.TextDynamic(shown, txt_wrap(th.text, font, .Words))
 			}
 		}
 	}
 }
 
-// A row of choices (presets, access, notify).
+// A wrapping group of choice chips (presets, thinking, access, notify) using ui_flow_rows.
 @(private = "file")
-sheet_chips :: proc(what: Sheet_Hit_Kind, labels: []string, selected: int, first := 0) {
+sheet_chips :: proc(what: Sheet_Hit_Kind, labels: []string, selected: int, max_w: f32, first := 0) {
 	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
-		for l, j in labels {
-			i := first + j
-			id := clay.ID(SHEET_CHIP_IDS[what], u32(i))
-			on := i == selected
-			bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = what, index = i}))
-			if clay.UI(id)({
-				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
-				border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-			}) {
-				clay.TextDynamic(l, txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+	limit := max(max_w, px(80))
+	widths := make([]f32, len(labels), context.temp_allocator)
+	for l, j in labels {
+		widths[j] = min(text_w(l, FONT_UI_SMALL) + px(2 * CHIP_PAD), limit)
+	}
+	ranges := ui_flow_rows(widths, limit, px(SP_1))
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
+		for r in ranges {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
+				for j in r[0] ..< r[1] {
+					l := labels[j]
+					i := first + j
+					id := clay.ID(SHEET_CHIP_IDS[what], u32(i))
+					on := i == selected
+					bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = what, index = i}))
+					if clay.UI(id)({
+						layout = {sizing = {clay.SizingFixed(widths[j]), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = bg,
+						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+						border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+						clip = {horizontal = true},
+					}) {
+						clay.TextDynamic(clip(l, max(widths[j] - px(2 * CHIP_PAD), px(16)), FONT_UI_SMALL), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+					}
+				}
 			}
 		}
 	}
@@ -702,15 +746,16 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 }
 
 @(private = "file")
-sheet_form :: proc(lw: f32) {
+sheet_form :: proc(lw, form_w: f32) {
 	th := theme()
 	u := &job_sheet
+	ctrl_w := max(form_w - lw - px(SP_2), px(120))
 	row :: proc(label: string, lw: f32) -> clay.ElementDeclaration {
 		return {layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Top}}}
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Name", lw)
-		sheet_field(.Name)
+		sheet_field(.Name, field_w = ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Project", lw)
@@ -723,25 +768,22 @@ sheet_form :: proc(lw: f32) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 			labels: [len(Sched_Preset)]string
 			for p in Sched_Preset do labels[p] = SCHED_PRESET_LABELS[p]
-			sheet_chips(.Preset, labels[:3], int(u.preset))
-			sheet_chips(.Preset, labels[3:], int(u.preset), 3)
+			sheet_chips(.Preset, labels[:], int(u.preset), ctrl_w)
 			#partial switch u.preset {
 			case .Every_Hours: if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					sheet_field(.Every_N)
-					clay.TextDynamic("hours", txt(th.text_secondary, FONT_UI_SMALL))
+					sheet_field(.Every_N, field_w = max(ctrl_w - px(52), px(64)))
+					clay.TextDynamic("hours", txt_single(th.text_secondary, FONT_UI_SMALL))
 				}
 			case .Daily, .Weekdays: if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.TextDynamic("at", txt(th.text_secondary, FONT_UI_SMALL))
-					sheet_field(.At)
+					clay.TextDynamic("at", txt_single(th.text_secondary, FONT_UI_SMALL))
+					sheet_field(.At, field_w = max(ctrl_w - px(28), px(64)))
 				}
-			case .Custom: sheet_field(.Custom)
+			case .Custom: sheet_field(.Custom, field_w = ctrl_w)
 			}
 			f, ferr := job_sheet_form()
 			line, ok := ferr != "" ? ferr : "", ferr == ""
 			if ok do line, ok = sched_next_text(f.schedule)
-			cfg := txt(ok ? th.text_muted : th.error, FONT_UI_SMALL)
-			cfg.wrapMode = .Words
-			clay.TextDynamic(line, cfg)
+			clay.TextDynamic(wrap_long_tokens(line, ctrl_w, FONT_UI_SMALL), txt_wrap(ok ? th.text_muted : th.error, FONT_UI_SMALL, .Words))
 		}
 	}
 	// Top-level Model dropdown + optional Custom input
@@ -751,31 +793,43 @@ sheet_form :: proc(lw: f32) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 			_, model_open := menu.target.(Menu_Job_Model)
 			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", menu.open && model_open)
-			if u.custom_model do sheet_field(.Model)
+			if u.custom_model do sheet_field(.Model, field_w = ctrl_w)
 		}
 	}
-	// Top-level Thinking chips (disabled when using Atlas default so ":high" without a model cannot be built)
+	// Top-level Thinking chips (wrapped via ui_flow_rows so they never spill into Preview)
 	if clay.UI()(row("", lw)) {
 		sheet_label("Thinking", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 			if base_model == "" {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(BUTTON_H)})}, childAlignment = {y = .Center}}}) {
-					clay.TextDynamic("Choose a model to set thinking", txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip("Choose a model to set thinking", ctrl_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			} else {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
-					for lvl, i in SHEET_THINKING_VALUES {
-						if lvl == "minimal" && cur_thinking != "minimal" do continue
-						id := clay.ID("jsthinking", u32(i))
-						on := cur_thinking == lvl
-						bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = .Thinking, index = i}))
-						if clay.UI(id)({
-							layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
-							backgroundColor = bg,
-							cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
-							border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-						}) {
-							clay.TextDynamic(SHEET_THINKING_LABELS[i], txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+				th_idx := make([dynamic]int, 0, len(SHEET_THINKING_VALUES), context.temp_allocator)
+				th_w := make([dynamic]f32, 0, len(SHEET_THINKING_VALUES), context.temp_allocator)
+				for lvl, i in SHEET_THINKING_VALUES {
+					if lvl == "minimal" && cur_thinking != "minimal" do continue
+					append(&th_idx, i)
+					append(&th_w, min(text_w(SHEET_THINKING_LABELS[i], FONT_UI_SMALL) + px(2 * CHIP_PAD), ctrl_w))
+				}
+				ranges := ui_flow_rows(th_w[:], ctrl_w, px(SP_1))
+				for r in ranges {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
+						for pos in r[0] ..< r[1] {
+							i := th_idx[pos]
+							lvl := SHEET_THINKING_VALUES[i]
+							id := clay.ID("jsthinking", u32(i))
+							on := cur_thinking == lvl
+							bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = .Thinking, index = i}))
+							if clay.UI(id)({
+								layout = {sizing = {clay.SizingFixed(th_w[pos]), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+								backgroundColor = bg,
+								cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+								border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+								clip = {horizontal = true},
+							}) {
+								clay.TextDynamic(clip(SHEET_THINKING_LABELS[i], max(th_w[pos] - px(2 * CHIP_PAD), px(16)), FONT_UI_SMALL), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+							}
 						}
 					}
 				}
@@ -784,27 +838,27 @@ sheet_form :: proc(lw: f32) {
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Prompt", lw)
-		sheet_field(.Prompt, px(10 * SHEET_ROW_H))
+		sheet_field(.Prompt, px(10 * SHEET_ROW_H), field_w = ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Access", lw)
-		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)"}, u.access)
+		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)"}, u.access, ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Notify", lw)
-		sheet_chips(.Notify, JOB_NOTIFY_CHOICES[:], u.notify)
+		sheet_chips(.Notify, JOB_NOTIFY_CHOICES[:], u.notify, ctrl_w)
 	}
 	id := clay.ID("jsadvanced")
 	_, em := overlay(id, false, ui_hover == Hit(Hit_Job_Sheet{what = .Advanced}))
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		icon(u.advanced ? .Chevron_Down : .Chevron_Right, mix(th.text_muted, th.text, em), ICON_SIZE_SM)
-		clay.TextDynamic("Advanced: hours, limits", txt(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic("Advanced: hours, limits", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 	if u.advanced {
 		for f in ([]Sheet_Field{.Hours, .Max_Cost, .Timeout, .Max_Turns}) {
 			if clay.UI()(row("", lw)) {
 				sheet_label(SHEET_FIELD_LABELS[f], lw)
-				sheet_field(f)
+				sheet_field(f, field_w = ctrl_w)
 			}
 		}
 	}
@@ -815,14 +869,15 @@ job_sheet_layout :: proc(w, h: f32) {
 	if !job_sheet_open() do return
 	th := theme()
 	u := &job_sheet
-	box_w := min(px(1000), w - px(2 * SP_4))
-	box_h := h - px(SHEET_TOP / 2 + SP_4)
+	box_w := min(px(1000), max(w - px(2 * SP_4), px(320)))
+	box_h := max(h - px(SHEET_TOP / 2 + SP_4), px(240))
 	narrow := box_w < px(760)
 	lw := px(72)
+	body_inner_w := max(box_w - px(2 * SP_3), px(200))
 	if clay.UI(clay.ID("jobsheet_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(SHEET_TOP / 2), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("jobsheet_box"))({
 			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFixed(box_h)}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2)},
@@ -832,8 +887,15 @@ job_sheet_layout :: proc(w, h: f32) {
 		}) {
 			title := u.path != "" ? "Edit job" : "New job"
 			if clay.UI(clay.ID("jobsheet_head"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(title, txt(th.text, WEIGHT_BOLD))
-				if u.path != "" do clay.TextDynamic(core.fs_display(u.path), txt(th.text_muted, FONT_UI_SMALL))
+				right_w: f32 = 0
+				if !u.note_mode do right_w += text_w("Preview note", FONT_UI_SMALL) + px(2 * CHIP_PAD + SP_2)
+				if u.path != "" do right_w += text_w("Open in Editor") + px(2 * SP_3 + SP_2)
+				title_w := text_w(title, WEIGHT_BOLD) + px(SP_2)
+				path_room := max(body_inner_w - px(2 * SP_1) - title_w - right_w - px(SP_2), f32(0))
+				clay.TextDynamic(title, txt_single(th.text, WEIGHT_BOLD))
+				if u.path != "" && path_room > px(32) {
+					clay.TextDynamic(clip_path_left(core.fs_display(u.path), path_room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				}
 				spacer()
 				if !u.note_mode {
 					pid := clay.ID("jspreview", 0)
@@ -844,36 +906,48 @@ job_sheet_layout :: proc(w, h: f32) {
 						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
 						border = {color = cc(u.show_note ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 					}) {
-						clay.TextDynamic("Preview note", txt(u.show_note ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+						clay.TextDynamic("Preview note", txt_single(u.show_note ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 					}
 				}
 				if u.path != "" {
 					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", false, ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}))
 				}
 			}
+			body_h_est := max(box_h - px(HEADER_H + BUTTON_H + 5 * SP_3), px(120))
 			if clay.UI(clay.ID("jobsheet_body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(SP_3)}}) {
 				if u.note_mode {
-					if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-						sheet_field(.Note, box_h - px(HEADER_H + BUTTON_H + 6 * SP_3), mono = true)
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
+						if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
+							sheet_field(.Note, box_h - px(HEADER_H + BUTTON_H + 6 * SP_3), mono = true, field_w = body_inner_w - px(FILES_SCROLL_THUMB + 2))
+						}
+						scroll_thumb_clay(clay.ID("jobsheet_left"), body_h_est)
 					}
 				} else {
 					if !narrow || !u.show_note {
-						left_w := u.show_note && !narrow ? clay.SizingPercent(0.55) : clay.SizingGrow()
-						if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {left_w, clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-							sheet_form(lw)
+						side_by_side := u.show_note && !narrow
+						form_col_w := side_by_side ? body_inner_w * 0.55 - px(SP_3 / 2) : body_inner_w
+						left_w := side_by_side ? clay.SizingFixed(form_col_w) : clay.SizingGrow()
+						if clay.UI()({layout = {sizing = {left_w, clay.SizingGrow()}, childGap = pu(2)}}) {
+							if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
+								sheet_form(lw, max(form_col_w - px(FILES_SCROLL_THUMB + 2), px(160)))
+							}
+							scroll_thumb_clay(clay.ID("jobsheet_left"), body_h_est)
 						}
 					}
 					if u.show_note {
-						if clay.UI(clay.ID("jobsheet_preview"))({
-							layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
-							backgroundColor = cc(th.bg_field),
-							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-							clip = {vertical = true, horizontal = true, childOffset = clay.GetScrollOffset()},
-						}) {
-							text, _ := job_sheet_note(lenient = true)
-							cfg := txt(th.text_secondary, FONT_MONO)
-							cfg.wrapMode = .Newlines
-							clay.TextDynamic(text, cfg)
+						prev_col_w := !narrow ? max(body_inner_w * 0.45 - px(SP_3 / 2), px(160)) : body_inner_w
+						prev_inner_w := max(prev_col_w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2), px(100))
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
+							if clay.UI(clay.ID("jobsheet_preview"))({
+								layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
+								backgroundColor = cc(th.bg_field),
+								cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+								clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+							}) {
+								text, _ := job_sheet_note(lenient = true)
+								clay.TextDynamic(wrap_long_tokens(text, prev_inner_w, FONT_MONO), txt_wrap(th.text_secondary, FONT_MONO, .Words))
+							}
+							scroll_thumb_clay(clay.ID("jobsheet_preview"), body_h_est)
 						}
 					}
 				}
@@ -950,10 +1024,10 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		tf.cursor = len(tf.buf)
 		tf.anchor = tf.cursor
 	case .Owner_Menu:
-		menu_open(Menu_Job_Owner{}, sheet_dropdown_pos("jsowner_btn"))
+		menu_open_anchor(Menu_Job_Owner{}, anchor_of(clay.ID("jsowner_btn"), app.pointer))
 	case .Model_Menu:
 		core.pi_models_refresh()
-		menu_open(Menu_Job_Model{}, sheet_dropdown_pos("jsmodel_btn"))
+		menu_open_anchor(Menu_Job_Model{}, anchor_of(clay.ID("jsmodel_btn"), app.pointer))
 	case .Thinking:
 		if h.index >= 0 && h.index < len(SHEET_THINKING_VALUES) {
 			job_sheet_pick_thinking(SHEET_THINKING_VALUES[h.index])

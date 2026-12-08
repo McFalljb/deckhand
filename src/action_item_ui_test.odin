@@ -885,3 +885,80 @@ action_item_window_submit_before_new_state_refused_then_resyncs :: proc(t: ^test
 	testing.expect(t, clay.GetElementData(clay.ID("act_changed")).found, "act_changed banner drawn")
 	testing.expect(t, ai_ui_has_text(ai_ui_texts(cmds)[:], "The agent changed this question"), "notice text rendered")
 }
+
+@(test)
+action_item_multiline_wraps_without_horizontal_clip :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	_ = ai_ui_make_session(10, 1001)
+	bridge := core.Caller{kind = .Panel, tab_id = 1001}
+	long_body := "This action item asks whether we should migrate the database connection pool to a new pooled driver before deploying the release candidate across all staging and production clusters."
+	long_plan := "Proceed with the standard blue-green rollout strategy while keeping the legacy pool configuration intact until health checks pass on every cluster."
+	long_opt_label := "Migrate the connection pool driver immediately and verify every read replica under full synthetic load before cutover"
+	long_opt_desc := "Includes automated rollback triggers if p99 latency increases by more than fifteen milliseconds over the baseline measurement window."
+	long_id := "action-item-long-id-32-chars-001"
+
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 1001,
+		items  = []core.Action_Item_In{{
+			id              = long_id,
+			rev             = 1,
+			title           = "Confirm database pool migration plan",
+			body            = long_body,
+			default_plan    = long_plan,
+			mode            = .Single,
+			options         = []core.Action_Item_Option_In{{label = long_opt_label, description = long_opt_desc}},
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+
+	testing.expect(t, action_item_open_for(1001, long_id), "open multiline item")
+	action_item_ui.focus = .Field
+	tf_set(&action_item_ui.field, "Please run the staging canary first and wait for thirty minutes of green metrics before touching any production database replica or primary node.")
+
+	cmds := ui_layout(900, 820)
+	box := clay.GetElementData(clay.ID("act_box"))
+	close_b := clay.GetElementData(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Close)))
+	ctx_b := clay.GetElementData(clay.ID("act_context"))
+	plan_b := clay.GetElementData(clay.ID("act_plan"))
+	opt_b := clay.GetElementData(clay.ID("actopt", 0))
+	fld_b := clay.GetElementData(clay.ID("actfield"))
+	testing.expect(t, box.found && close_b.found && ctx_b.found && plan_b.found && opt_b.found && fld_b.found, "all act elements found")
+
+	// Close button stays inside act_box even with an 88-char item ID.
+	testing.expect(t, close_b.boundingBox.x + close_b.boundingBox.width <= box.boundingBox.x + box.boundingBox.width + 1, "close button stays inside card with long id")
+
+	// Count distinct Y lines inside each wrapping container.
+	count_lines :: proc(cmds: clay.ClayArray(clay.RenderCommand), bb: clay.BoundingBox) -> int {
+		ys: [dynamic]f32
+		ys.allocator = context.temp_allocator
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType != .Text do continue
+			b := c.boundingBox
+			if b.x >= bb.x - 1 && b.x < bb.x + bb.width + 1 && b.y >= bb.y - 1 && b.y + b.height <= bb.y + bb.height + 2 {
+				seen := false
+				for y in ys do if abs(y - b.y) < 2 { seen = true; break }
+				if !seen do append(&ys, b.y)
+			}
+		}
+		return len(ys)
+	}
+
+	// Each wrapping box must render > 1 line of text (and every text command inside act_box must stay within act_box.x..x+w).
+	testing.expect(t, count_lines(cmds, ctx_b.boundingBox) >= 3, "act_context wraps into multiple lines (header + >=2 body lines)")
+	testing.expect(t, count_lines(cmds, plan_b.boundingBox) >= 2, "act_plan wraps into >=2 lines")
+	testing.expect(t, count_lines(cmds, opt_b.boundingBox) >= 3, "actopt label+description wrap into >=3 lines")
+	testing.expect(t, count_lines(cmds, fld_b.boundingBox) >= 2, "actfield wraps typed answer into >=2 lines")
+
+	box_x0, box_x1 := box.boundingBox.x, box.boundingBox.x + box.boundingBox.width
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType != .Text || c.zIndex < Z_MODAL do continue
+		b := c.boundingBox
+		testing.expectf(t, b.x >= box_x0 - 1 && b.x + b.width <= box_x1 + 1, "act text %q (%.0f..%.0f) stays inside act_box (%.0f..%.0f)", string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]), b.x, b.x + b.width, box_x0, box_x1)
+	}
+}

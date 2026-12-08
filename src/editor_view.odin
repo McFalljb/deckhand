@@ -1053,7 +1053,7 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				clay.Text("Go to line", txt(th.text_secondary))
 				bar_field(ed_cid(e, "ed_goto_box"), ed_cid(e, "ed_goto_text"), &e.find.goto_line, "line or line:column", state.focus_widget == "editor_goto" && has_keys)
-				clay.TextDynamic(fmt.tprintf("1–%d", tb_line_count(&e.buf)), txt(th.text_muted))
+				clay.TextDynamic(fmt.tprintf("1–%d", tb_line_count(&e.buf)), txt_single(th.text_muted))
 			}
 			return
 		}
@@ -1067,7 +1067,7 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 			if f.error != "" do count = f.error
 			else if len(f.matches) > 0 do count = fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), f.capped ? "+" : "")
 			else if tf_text(&f.query) == "" do count = ""
-			clay.TextDynamic(count, txt(f.error != "" ? th.error : th.text_muted))
+			clay.TextDynamic(count, txt_single(f.error != "" ? th.error : th.text_muted))
 			grow()
 			bar_button(ed_cid(e, "ed_prev"), "↑", false)
 			bar_button(ed_cid(e, "ed_next"), "↓", false)
@@ -1106,11 +1106,7 @@ bar_field :: proc(box, text_id: clay.ElementId, f: ^Text_Field, placeholder: str
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
 	}) {
-		shown, _, _ := tf_display(f, focused ? ime.marked : "")
-		if clay.UI(text_id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-			if shown == "" && !focused do clay.TextDynamic(placeholder, txt(th.text_muted))
-			else do clay.TextDynamic(shown, txt(th.text))
-		}
+		ui_text_input_inner(text_id, f, placeholder, focused, px(EDITOR_FIELD_W - 2 * SP_2))
 	}
 }
 
@@ -1125,7 +1121,7 @@ bar_button :: proc(id: clay.ElementId, label: string, primary: bool) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(label, txt_single(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
 	}
 }
 
@@ -1137,7 +1133,7 @@ bar_toggle :: proc(id: clay.ElementId, label: string, on: bool) {
 		backgroundColor = cc(on ? with_alpha(th.accent, 0.35) : th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(on ? th.text : th.text_muted, WEIGHT_BOLD))
+		clay.TextDynamic(label, txt_single(on ? th.text : th.text_muted, WEIGHT_BOLD))
 	}
 }
 
@@ -1384,7 +1380,7 @@ toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 				backgroundColor = cc(bg),
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(t.label, txt(col))
+				clay.TextDynamic(t.label, txt_single(col))
 			}
 		}
 		grow()
@@ -1563,7 +1559,7 @@ breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
 		if path_lbl != "" && avail > px(SP_6) {
 			max_path_w := len(crumbs) > 0 ? min(avail * 0.42, text_w(path_lbl, FONT_UI_SMALL) + px(2)) : avail
 			shown_path := strings.clone(clip(path_lbl, max_path_w, FONT_UI_SMALL), context.temp_allocator)
-			clay.TextDynamic(shown_path, txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(shown_path, txt_single(th.text_muted, FONT_UI_SMALL))
 			used += text_w(shown_path, FONT_UI_SMALL) + px(SP_1)
 		}
 		for c, i in crumbs {
@@ -1592,8 +1588,8 @@ breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
 				backgroundColor = cc(bg),
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(badge, txt(with_alpha(symbol_kind_color(c.kind), 0.85), FONT_UI_SMALL))
-				clay.TextDynamic(shown_name, txt(name_col, FONT_UI_SMALL))
+				clay.TextDynamic(badge, txt_single(with_alpha(symbol_kind_color(c.kind), 0.85), FONT_UI_SMALL))
+				clay.TextDynamic(shown_name, txt_single(name_col, FONT_UI_SMALL))
 			}
 			used += badge_w + text_w(shown_name, FONT_UI_SMALL) + px(2 * SP_1 + SP_1)
 		}
@@ -1611,7 +1607,7 @@ breadcrumbs_layout :: proc(e: ^Editor, host_w: f32) {
 			backgroundColor = cc(obg),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		}) {
-			clay.TextDynamic(out_label, txt(ocol, FONT_UI_SMALL))
+			clay.TextDynamic(out_label, txt_single(ocol, FONT_UI_SMALL))
 		}
 	}
 }
@@ -1685,9 +1681,9 @@ ed_outline_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_POPOVER},
 	}) {
-		overlay_shadow("ed_outline_shadow", 8)
+		overlay_shadow("ed_outline_shadow", Z_POPOVER)
 		// Header row
 		if clay.UI()({
 			layout = {
@@ -1699,7 +1695,7 @@ ed_outline_layout :: proc(w, h: f32) {
 			clay.Text("Outline", txt(th.text_secondary, FONT_UI_SMALL | FONT_BOLD))
 			grow()
 			count_lbl := len(syms) == 1 ? "1 symbol" : fmt.tprintf("%d symbols", len(syms))
-			clay.TextDynamic(count_lbl, txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(count_lbl, txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 		if len(syms) == 0 {
@@ -1745,11 +1741,11 @@ ed_outline_layout :: proc(w, h: f32) {
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(badge_w), clay.SizingFit()}}}) {
-					clay.TextDynamic(badge, txt(with_alpha(symbol_kind_color(sym.kind), 0.9), FONT_UI_SMALL))
+					clay.TextDynamic(badge, txt_single(with_alpha(symbol_kind_color(sym.kind), 0.9), FONT_UI_SMALL))
 				}
-				clay.TextDynamic(shown_name, txt(is_cur || is_sel ? th.text : th.text_secondary, FONT_UI_SMALL))
+				clay.TextDynamic(shown_name, txt_single(is_cur || is_sel ? th.text : th.text_secondary, FONT_UI_SMALL))
 				grow()
-				clay.TextDynamic(line_lbl, txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(line_lbl, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		if max_scroll > 0 {
@@ -1761,7 +1757,7 @@ ed_outline_layout :: proc(w, h: f32) {
 				},
 			}) {
 				hint := fmt.tprintf("%d–%d of %d", ed_outline.scroll + 1, ed_outline.scroll + vis, len(syms))
-				clay.TextDynamic(hint, txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(hint, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}

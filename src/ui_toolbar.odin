@@ -75,10 +75,7 @@ button_enabled :: proc(b: Button) -> bool {
 button_click :: proc(b: Button) {
 	switch b {
 	case .New_Menu:
-		if d := clay.GetElementData(clay.ID(BUTTONS[.New_Tab].element)); d.found {
-			bb := d.boundingBox
-			menu_open(Menu_New{}, {bb.x, bb.y + bb.height + px(SP_1)})
-		}
+		menu_open_anchor(Menu_New{}, anchor_of(clay.ID(BUTTONS[.New_Tab].element), app.pointer))
 	case .Settings:
 		ui_do(core.Set_Focus{state.focus_widget == "settings" ? "" : "settings"})
 	case .Bell:
@@ -165,7 +162,7 @@ search_pill :: proc(wide: bool) {
 		room := px(SEARCH_W - 2 * SP_2 - ICON_SIZE_SM - 2 * SP_2) - text_w(a.keys)
 		clay.TextDynamic(clip(label, room), txt(col))
 		spacer()
-		clay.TextDynamic(a.keys, txt(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(a.keys, txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 
@@ -419,7 +416,7 @@ pop_hovered :: proc(it: Pop_Item) -> bool {
 
 @(private = "file")
 pop_label :: proc(text: string) {
-	clay.TextDynamic(text, txt(theme().text_secondary))
+	clay.TextDynamic(text, txt_single(theme().text_secondary))
 }
 
 POP_HEAD_H :: SP_4 + SP_1 + 2 // a group's header (pop_head)
@@ -448,7 +445,7 @@ pop_row :: proc(it: Pop_Item, toggle: Maybe(bool)) {
 			if (it == .Chats_Folder || it == .Agent_Model || it == .Refresh_Env) && a.detail != nil {
 				clay.TextDynamic(clip(a.detail(), px(POPOVER_W / 3)), txt(th.text_muted, FONT_UI_SMALL))
 			}
-			if a.keys != "" do clay.TextDynamic(a.keys, txt(th.text_muted, FONT_UI_SMALL))
+			if a.keys != "" do clay.TextDynamic(a.keys, txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 	}
 }
@@ -475,7 +472,10 @@ settings_layout :: proc(w, h: f32) {
 		popover.opened = false
 		return
 	}
-	if !popover.opened do popover.selected = -1
+	if !popover.opened {
+		popover.selected = -1
+		scroll_reset(clay.ID("settings_list"))
+	}
 	popover.opened = true
 	pop_scroll_to()
 	th := theme()
@@ -498,12 +498,14 @@ settings_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_POPOVER},
 	}) {
-		overlay_shadow("settings_shadow", 8)
+		overlay_shadow("settings_shadow", Z_POPOVER)
 		// taller than the window: the rows scroll (the selected one is kept in view: pop_scroll_to)
+		list_max_h := max(h - y - px(SP_4 + 2 * PAD_OVERLAY + core.BORDER_W), px(POPOVER_ROW_H))
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = list_max_h})}, childGap = pu(2)}}) {
 		if clay.UI(clay.ID("settings_list"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = max(h - y - px(SP_4 + 2 * PAD_OVERLAY + core.BORDER_W), px(POPOVER_ROW_H))})}, layoutDirection = .TopToBottom, childGap = pu(2)},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit({max = list_max_h})}, layoutDirection = .TopToBottom, childGap = pu(2)},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) { // (its rows, down to the close of the list, keep their old indent)
 		pop_head(0)
@@ -528,7 +530,7 @@ settings_layout :: proc(w, h: f32) {
 						backgroundColor = bg,
 						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 					}) {
-						clay.TextDynamic(label_tail(POP_ACTIONS[it]), txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+						clay.TextDynamic(label_tail(POP_ACTIONS[it]), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 					}
 				}
 			}
@@ -582,7 +584,7 @@ settings_layout :: proc(w, h: f32) {
 						backgroundColor = bg,
 						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 					}) {
-						clay.TextDynamic(label_tail(POP_ACTIONS[it]), txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+						clay.TextDynamic(label_tail(POP_ACTIONS[it]), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 					}
 				}
 			}
@@ -596,6 +598,8 @@ settings_layout :: proc(w, h: f32) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 		pop_row(.Settings_Files, nil)
 		}
+		scroll_thumb_clay(clay.ID("settings_list"), list_max_h)
+		}
 	}
 }
 
@@ -603,12 +607,7 @@ settings_layout :: proc(w, h: f32) {
 @(private = "file")
 pop_scroll_to :: proc() {
 	if popover.selected < 0 do return
-	sc := clay.GetScrollContainerData(clay.ID("settings_list"))
-	list, row := clay.GetElementData(clay.ID("settings_list")), clay.GetElementData(pop_id(Pop_Item(popover.selected)))
-	if !sc.found || !list.found || !row.found do return
-	l, r := list.boundingBox, row.boundingBox
-	if r.y < l.y do sc.scrollPosition.y += l.y - r.y
-	else if r.y + r.height > l.y + l.height do sc.scrollPosition.y -= r.y + r.height - l.y - l.height
+	scroll_keep_visible(clay.ID("settings_list"), pop_id(Pop_Item(popover.selected)))
 }
 
 // A group's header (POP_GROUPS), a line along the top of all but the first. Short, so the
@@ -620,7 +619,7 @@ pop_head :: proc(g: int) {
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(POP_HEAD_H))}, padding = {pu(SP_2), pu(SP_1), 0, 0}, childAlignment = {y = .Bottom}},
 		border = {color = cc(theme().border), width = {top = g > 0 ? pu(core.BORDER_W) : 0}},
 	}) {
-		clay.TextDynamic(groups[g], txt(theme().text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+		clay.TextDynamic(groups[g], txt_single(theme().text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 	}
 }
 
@@ -718,16 +717,17 @@ shortcuts_layout :: proc(w, h: f32) {
 	if clay.UI(clay.ID("sheet_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(SHEET_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
+		sheet_max_h := max(h - px(SHEET_TOP + SP_4), px(120))
 		if clay.UI(clay.ID("sheet_box"))({
-			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = h - px(SHEET_TOP + SP_4)})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_1)},
+			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = sheet_max_h})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_1)},
 			backgroundColor = cc(th.bg_elevated),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 		}) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), 0, 0, 0}, childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(action_by_id("shortcuts").label, txt(th.text, WEIGHT_BOLD))
+				clay.TextDynamic(clip(action_by_id("shortcuts").label, max(box_w - px(2 * SP_3 + TOOL_BUTTON + SP_2), px(40)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 				spacer()
 				id := clay.ID("sheet_close")
 				bg, em := overlay(id, false, ui_hover == Hit(Hit_Sheet_Close{}))
@@ -740,6 +740,8 @@ shortcuts_layout :: proc(w, h: f32) {
 				}
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
+			row_inner_w := max(box_w - px(2 * SP_3 + 2 * SP_1 + FILES_SCROLL_THUMB + 2), px(80))
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
 			if clay.UI(clay.ID("sheet_rows"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -747,22 +749,25 @@ shortcuts_layout :: proc(w, h: f32) {
 				for r in shortcut_rows() {
 					if r.head {
 						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SHEET_ROW_H))}, padding = {pu(SP_1), pu(SP_1), pu(SP_1), 0}, childAlignment = {y = .Bottom}}}) {
-							clay.TextDynamic(r.label, txt(th.text, WEIGHT_BOLD))
+							clay.TextDynamic(clip(r.label, row_inner_w, WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 						}
 						continue
 					}
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SHEET_ROW_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}}}) {
-						clay.TextDynamic(r.label, txt(th.text_secondary))
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SHEET_ROW_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+						kw := text_w(r.keys, FONT_UI_SMALL) + px(2 * KEYCAP_PAD + SP_2)
+						clay.TextDynamic(clip(r.label, max(row_inner_w - kw, px(40))), txt_single(th.text_secondary))
 						spacer()
 						if clay.UI()({
 							layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H - SP_2))}, padding = {pu(KEYCAP_PAD), pu(KEYCAP_PAD), 0, 0}, childAlignment = {y = .Center}},
 							backgroundColor = cc(th.bg_field),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 						}) {
-							clay.TextDynamic(r.keys, txt(th.text, FONT_UI_SMALL))
+							clay.TextDynamic(r.keys, txt_single(th.text, FONT_UI_SMALL))
 						}
 					}
 				}
+			}
+			scroll_thumb_clay(clay.ID("sheet_rows"), max(sheet_max_h - px(HEADER_H + 2 * SP_3 + SP_2), px(40)))
 			}
 		}
 	}
@@ -839,6 +844,7 @@ tip_due :: proc() -> bool {
 // The tooltip text for a hit: label and shortcut, from the action table where
 // the control runs an action.
 hit_tip :: proc(h: Hit) -> (label, keys: string) {
+	if l, k, ok := ui_tip_lookup(h); ok do return l, k
 	act :: proc(id: string) -> (string, string) {
 		if a := action_by_id(id); a != nil do return action_label(a), a.keys
 		return "", ""
@@ -1043,7 +1049,7 @@ tooltip_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 30},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_TOOLTIP},
 	}) {
 		if n2 == 0 {
 			clay.TextDynamic(l1, wrapped(th.text))
@@ -1051,6 +1057,6 @@ tooltip_layout :: proc(w, h: f32) {
 			clay.TextDynamic(l1, wrapped(th.text))
 			clay.TextDynamic(l2, wrapped(th.text_muted))
 		}
-		if keys != "" do clay.TextDynamic(keys, txt(th.text_muted, FONT_UI_SMALL))
+		if keys != "" do clay.TextDynamic(keys, txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }

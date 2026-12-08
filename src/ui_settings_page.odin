@@ -712,7 +712,8 @@ settings_page_layout :: proc() {
 	if spage.section == .Project && project == "" do spage.section = .Appearance
 	total := centre_width()
 	nav_w := clamp(total * 0.28, px(SP_NAV_MIN), px(SP_NAV_W))
-	spage.card_w = min(total - nav_w - px(2 * SP_6), px(SP_CARD_W))
+	body_pad_x := total < px(520) ? f32(SP_3) : f32(SP_6)
+	spage.card_w = clamp(total - nav_w - px(2 * body_pad_x), px(200), px(SP_CARD_W))
 	if clay.UI(clay.ID("spage"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}, backgroundColor = cc(th.bg_app)}) {
 		// the sections
 		if clay.UI(clay.ID("spnav"))({
@@ -735,7 +736,7 @@ settings_page_layout :: proc() {
 		}
 		// the search, then the section or the search's results
 		if clay.UI(clay.ID("spbody"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(SP_6), pu(SP_6), pu(SP_4), pu(SP_6)}, childGap = pu(SP_4), layoutDirection = .TopToBottom},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(body_pad_x), pu(body_pad_x), pu(SP_4), pu(SP_6)}, childGap = pu(SP_4), layoutDirection = .TopToBottom},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			sp_search_box()
@@ -997,7 +998,7 @@ sp_badge :: proc(text: string, lock: bool) {
 		backgroundColor = cc(mix(th.bg_sidebar, col, 0.2)),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM - 1)),
 	}) {
-		clay.TextDynamic(text, txt(col, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(col, FONT_UI_SMALL))
 	}
 }
 
@@ -1010,8 +1011,11 @@ sp_narrow :: proc() -> bool {return spage.card_w < px(SP_WIDE)}
 @(deferred_none = sp_close2)
 sp_row :: proc(label, hint: string, badges: []string = nil, mono_hint := false, dim := false, stack := false, controls_w: f32 = 0) -> bool {
 	th := theme()
-	narrow := stack || sp_narrow()
-	room := spage.card_w - px(2 * SP_3)
+	room := max(spage.card_w - px(2 * SP_3), px(120))
+	badge_w: f32 = 0
+	for b in badges do if b != "" do badge_w += text_w(b, FONT_UI_SMALL) + px(2 * SP_1 + SP_2)
+	need_right := controls_w + badge_w
+	narrow := stack || sp_narrow() || (need_right > 0 && need_right > room * 0.45 - px(SP_3))
 	label_room := narrow ? room : room * 0.55
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
@@ -1085,7 +1089,7 @@ sp_segments :: proc(s: ^core.Setting, chosen: int) {
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				border = sp_ring(k),
 			}) {
-				clay.TextDynamic(c.name, txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+				clay.TextDynamic(c.name, txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 			}
 		}
 	}
@@ -1193,14 +1197,23 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		}
 		hint := s.hint
 		if s.id == "look" do hint = fmt.tprintf("%s · %s", s.choices[int(state.settings.theme)].name, s.hint)
-		if sp_row(label, hint, sp_badges(s)) {
+		cw: f32 = 0
+		if s.id == "look" {
+			cw = f32(len(core.Theme_Id)) * px(SWATCH + 4 + SP_2)
+		} else {
+			for c in s.choices do cw += text_w(c.name, FONT_UI_SMALL) + px(2 * SEGMENT_PAD + 2)
+			cw += px(6)
+		}
+		if sp_row(label, hint, sp_badges(s), controls_w = cw) {
 			if s.id == "look" do sp_swatches(s)
 			else do sp_segments(s, chosen)
 		}
 	case .Stepper: // the terminals' and the editor's text: − 14 pt + (⌘0: actual size, when changed)
-		if sp_row(label, s.hint, sp_badges(s)) {
+		cw := text_w("−", FONT_UI_SMALL) + text_w("+", FONT_UI_SMALL) + text_w("14 pt", FONT_MONO) + px(4 * (SP_2 + 2) + 3 * SP_2)
+		if state.settings.term_text_pt != 0 do cw += text_w("Actual size", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
+		if sp_row(label, s.hint, sp_badges(s), controls_w = cw) {
 			sp_button(sp_item({do_ = .Action, action = "text_smaller"}), "−")
-			clay.TextDynamic(fmt.tprintf("%d pt", int(term_text_pt())), txt(th.text_secondary, FONT_MONO))
+			clay.TextDynamic(fmt.tprintf("%d pt", int(term_text_pt())), txt_single(th.text_secondary, FONT_MONO))
 			sp_button(sp_item({do_ = .Action, action = "text_bigger"}), "+")
 			if state.settings.term_text_pt != 0 do sp_button(sp_item({do_ = .Action, action = "text_reset"}), "Actual size")
 		}
@@ -1215,7 +1228,10 @@ sp_setting :: proc(s: ^core.Setting, rows: []core.Settings_File_Row) {
 		}
 		btn, hint := sp_button_text(s)
 		k := s.id == "machine_add" || strings.has_prefix(s.id, "web_") ? sp_item({do_ = .Row, path = s.row}) : sp_item({do_ = .Action, action = s.action})
-		if sp_row(label, hint, strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "review_model" || s.id == "investigator_model" ? nil : sp_badges(s), mono_hint = s.id == "chats_dir") { // web access's rows, Default flags, and Atlas model rows: no room for badge beside Change…
+		cw := text_w(btn, FONT_UI_SMALL) + px(2 * (SP_2 + 2))
+		if s.id == "chats_dir" && action_ok("chats_dir_default") do cw += text_w("Default", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
+		if s.id == "update_checks" do cw += text_w("Check now", FONT_UI_SMALL) + px(2 * (SP_2 + 2) + SP_2)
+		if sp_row(label, hint, strings.has_prefix(s.id, "web_") || strings.has_suffix(s.id, "_default_flags") || s.id == "review_model" || s.id == "investigator_model" ? nil : sp_badges(s), mono_hint = s.id == "chats_dir", controls_w = cw) { // web access's rows, Default flags, and Atlas model rows: no room for badge beside Change…
 			sp_button(k, btn)
 			if s.id == "chats_dir" && action_ok("chats_dir_default") do sp_button(sp_item({do_ = .Action, action = "chats_dir_default"}), "Default")
 			if s.id == "update_checks" do sp_button(sp_item({do_ = .Action, action = "check_updates"}), "Check now")
@@ -1313,20 +1329,25 @@ sp_list_row :: proc(r: core.Settings_File_Row) {
 }
 
 // The add/rename field, its Save and Cancel, and why the last try failed.
+// Stacks full-width so the input + Save + Cancel never overflow the 45% right slot.
 @(private = "file")
 sp_edit_row :: proc(title, placeholder: string) {
-	th := theme()
-	if sp_row(title, spage.edit.err) {
-		if clay.UI(clay.ID("sp_edit_box"))({
-			layout = {sizing = {clay.SizingFixed(min(px(240), spage.card_w * 0.5)), clay.SizingFixed(px(FIELD_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			border = {color = cc(th.accent), width = clay.BorderOutside(pu(core.BORDER_W))},
-			clip = {horizontal = true},
-		}) {
-			field_text(clay.ID("sp_edit_text"), &spage.edit.field, placeholder)
-		}
-		sp_button(sp_item({do_ = .Edit_Save}), spage.edit.op.active ? "Saving…" : "Save", primary = true)
+	room := max(spage.card_w - px(2 * SP_3), px(120))
+	save_lbl := spage.edit.op.active ? "Saving…" : "Save"
+	btns_w := text_w(save_lbl, FONT_UI_SMALL) + text_w("Cancel", FONT_UI_SMALL) + px(4 * (SP_2 + 2) + 2 * SP_2)
+	field_w := clamp(room - btns_w, px(80), px(320))
+	if sp_row(title, spage.edit.err, stack = true, controls_w = field_w + btns_w) {
+		ui_text_input({
+			box_id      = clay.ID("sp_edit_box"),
+			text_id     = clay.ID("sp_edit_text"),
+			field       = &spage.edit.field,
+			placeholder = placeholder,
+			focused     = state.focus_widget == "settings_page",
+			width       = field_w,
+			height      = FIELD_H,
+			radius      = RADIUS_MD,
+		})
+		sp_button(sp_item({do_ = .Edit_Save}), save_lbl, primary = true)
 		sp_button(sp_item({do_ = .Edit_Cancel}), "Cancel")
 	}
 }
@@ -1429,13 +1450,22 @@ sp_grid :: proc() {
 	for n in core.OS_WHEN_NAMES do mw = max(mw, text_w(n, FONT_UI_SMALL) + pad)
 	sw := text_w("Sound", FONT_UI_SMALL)
 	for n in core.BELL_SOUND_LABELS do sw = max(sw, text_w(n, FONT_UI_SMALL) + pad)
-	lw := spage.card_w - px(2 * SP_3) - bw - mw - sw - px(3 * SP_2)
+	grid_inner := max(spage.card_w - px(2 * SP_3), px(120))
+	gaps := px(3 * SP_2)
+	min_lw := min(px(72), grid_inner * 0.30)
+	if bw + mw + sw + gaps + min_lw > grid_inner {
+		avail_cols := max(grid_inner - gaps - min_lw - bw, px(48))
+		scale := avail_cols / max(mw + sw, px(1))
+		mw = max(px(24), mw * scale)
+		sw = max(px(24), sw * scale)
+	}
+	lw := max(grid_inner - bw - mw - sw - gaps, px(24))
 	line :: proc() -> clay.ElementDeclaration {
 		return {layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(POPOVER_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}
 	}
 	cell :: proc(w: f32, text: string) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childAlignment = {x = .Center}}}) {
-			clay.TextDynamic(text, txt(theme().text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(text, txt_single(theme().text_muted, FONT_UI_SMALL))
 		}
 	}
 	if clay.UI()(line()) {
@@ -1471,12 +1501,13 @@ sp_chip :: proc(k: int, text: string, on: bool, w: f32) {
 	border := clay.BorderElementConfig{color = cc(on ? with_alpha(th.accent, 0.6) : th.border), width = clay.BorderOutside(pu(core.BORDER_W))}
 	if k == spage.sel do border = sp_ring(k)
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(px(CHIP_SMALL_H))}, childAlignment = {x = .Center, y = .Center}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(px(CHIP_SMALL_H))}, padding = {pu(2), pu(2), 0, 0}, childAlignment = {x = .Center, y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = border,
+		clip = {horizontal = true},
 	}) {
-		clay.TextDynamic(clip(text, w, FONT_UI_SMALL), txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+		clay.TextDynamic(clip(text, max(w - px(4), px(12)), FONT_UI_SMALL), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 	}
 }
 

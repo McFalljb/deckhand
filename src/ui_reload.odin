@@ -98,21 +98,22 @@ bar :: proc(restart: bool) {
 	details := restart ? Reload_Part.Restart_Details : .Reload_Details
 	later := restart ? Reload_Part.Restart_Later : .Reload_Later
 	open := restart ? reload_ui.restart_details : reload_ui.details
-	labels := [3]string{open ? "Hide details" : "Details", "Later", restart ? "Restart" : "Reload"}
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2)
-	for l, i in labels do if i < 2 || can do used += text_w(l, i == 2 ? WEIGHT_BOLD : WEIGHT_REGULAR) + px(2 * SP_3 + SP_2)
-	if clay.UI(clay.ID(restart ? "restart_bar" : "reload_bar"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(restart ? th.done : th.accent)
-		clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(th.text))
-		spacer()
-		button(clay.ID(RELOAD_IDS[details]), labels[0], false, ui_hover == Hit(Hit_Reload{details}))
-		button(clay.ID(RELOAD_IDS[later]), labels[1], false, ui_hover == Hit(Hit_Reload{later}))
-		if can do button(clay.ID(RELOAD_IDS[go]), labels[2], true, ui_hover == Hit(Hit_Reload{go}))
-	}
+	actions := make([dynamic]UI_Banner_Action, 0, 3, context.temp_allocator)
+	td, _ := reload_tip(Hit_Reload{details})
+	tl, _ := reload_tip(Hit_Reload{later})
+	tg, _ := reload_tip(Hit_Reload{go})
+	append(&actions, UI_Banner_Action{id = clay.ID(RELOAD_IDS[details]), label = open ? "Hide details" : "Details", short_label = open ? "Hide" : "Details", hit = Hit_Reload{details}, tip = td})
+	append(&actions, UI_Banner_Action{id = clay.ID(RELOAD_IDS[later]), label = "Later", hit = Hit_Reload{later}, tip = tl})
+	if can do append(&actions, UI_Banner_Action{id = clay.ID(RELOAD_IDS[go]), label = restart ? "Restart" : "Reload", hit = Hit_Reload{go}, tip = tg, primary = true})
+	ui_banner({
+		id        = clay.ID(restart ? "restart_bar" : "reload_bar"),
+		has_dot   = true,
+		dot_col   = restart ? th.done : th.accent,
+		msg       = msg,
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 	if open do details_list(restart)
 }
 
@@ -151,7 +152,7 @@ details_list :: proc(restart: bool) {
 			clay.Text("pi tabs", txt(th.text_secondary, FONT_UI_SMALL))
 			for l, i in tabs {
 				if i == RELOAD_DETAIL_ROWS {
-					clay.TextDynamic(fmt.tprintf("+%d more", len(tabs) - i), txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(fmt.tprintf("+%d more", len(tabs) - i), txt_single(th.text_muted, FONT_UI_SMALL))
 					break
 				}
 				clay.TextDynamic(clip(l, room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))

@@ -147,7 +147,7 @@ nav_button :: proc(id: clay.ElementId, label: string, enabled: bool) {
 		backgroundColor = cc(mix(th.bg_elevated, th.text, hovered ? TINT_BUTTON_HOVER : TINT_BUTTON)),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(enabled ? th.text : th.text_muted, WEIGHT_BOLD))
+		clay.TextDynamic(label, txt_single(enabled ? th.text : th.text_muted, WEIGHT_BOLD))
 	}
 }
 
@@ -179,29 +179,29 @@ browser_bar_layout :: proc(p: ^core.Pane) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
 		}) {
-			if clay.UI(cid("br_url_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-				if focused {
-					shown, _, _ := tf_display(&browser_url_field, ime.marked)
-					if shown == "" do clay.Text("Type a web address", txt(th.text_muted))
-					else do clay.TextDynamic(shown, txt(th.text))
-				} else {
-					u := bt.url == core.BROWSER_BLANK ? "" : bt.url
-					room := px(400) // the box's width last frame, inside its padding (px)
-					if d := clay.GetElementData(cid("br_url_box")); d.found do room = max(d.boundingBox.width - px(2 * SP_2), px(40))
-					// and no more than the bar leaves it beside its other parts (last frame): the
-					// address gives way to the agent strip and its buttons (browser_agent.odin)
-					// (a part's box is last frame's; the strip's width is computed: it comes and goes)
-					if bar := clay.GetElementData(cid("browser_bar")); bar.found {
-						others := px(2 * SP_2) + toolbar_parts_w(b, bt) + (own_row ? 0 : browser_agent_strip_w(b))
-						// the bar's own width, at most its pane's (a long address must not widen the pane)
-						room = max(min(room, min(bar.boundingBox.width, pane_width()) - others), px(40))
-					}
-					if u == "" do clay.Text("Type a web address", txt(th.text_muted))
-					else do clay.TextDynamic(clip(u, room), txt(th.text_secondary))
+			if focused {
+				room := px(300)
+				if d := clay.GetElementData(cid("br_url_box")); d.found && d.boundingBox.width > 0 {
+					room = max(d.boundingBox.width - px(2 * SP_2), px(40))
 				}
+				ui_text_input_inner(cid("br_url_text"), &browser_url_field, "Type a web address", true, room)
+			} else if clay.UI(cid("br_url_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
+				u := bt.url == core.BROWSER_BLANK ? "" : bt.url
+				room := px(400) // the box's width last frame, inside its padding (px)
+				if d := clay.GetElementData(cid("br_url_box")); d.found do room = max(d.boundingBox.width - px(2 * SP_2), px(40))
+				// and no more than the bar leaves it beside its other parts (last frame): the
+				// address gives way to the agent strip and its buttons (browser_agent.odin)
+				// (a part's box is last frame's; the strip's width is computed: it comes and goes)
+				if bar := clay.GetElementData(cid("browser_bar")); bar.found {
+					others := px(2 * SP_2) + toolbar_parts_w(b, bt) + (own_row ? 0 : browser_agent_strip_w(b))
+					// the bar's own width, at most its pane's (a long address must not widen the pane)
+					room = max(min(room, min(bar.boundingBox.width, pane_width()) - others), px(40))
+				}
+				if u == "" do clay.Text("Type a web address", txt(th.text_muted))
+				else do clay.TextDynamic(clip(u, room), txt(th.text_secondary))
 			}
 		}
-		if focused && browser_url_error != "" do clay.TextDynamic(browser_url_error, txt(th.error))
+		if focused && browser_url_error != "" do clay.TextDynamic(clip(browser_url_error, max(px(80), pane_width() * 0.35)), txt_single(th.error))
 		if focused do nav_button(cid("br_go"), "Go", true)
 		if !own_row do browser_agent_strip_layout(b, false) // an agent uses this page · Stop (browser_agent.odin)
 		annot_button_layout(b) // comment mode's switch (browser_annotate.odin)

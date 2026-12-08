@@ -121,12 +121,14 @@ usage_line :: proc(r: core.Usage_Row, i: int, text_w_max: f32) {
 		line := r.line
 		lw := text_w(line, FONT_UI_SMALL)
 		title_room := max(text_w_max - lw - px(GAP_INLINE), px(40))
-		if title_room < text_w(r.title) && text_w_max - px(40 + GAP_INLINE) < lw do line = clip(line, max(text_w_max - px(40 + GAP_INLINE), px(20)), FONT_UI_SMALL)
-		clay.TextDynamic(clip(r.title, title_room), txt(with_alpha(th.text, k)))
+		title_shown := clip(r.title, title_room)
+		line_room := max(text_w_max - text_w(title_shown) - px(GAP_INLINE), px(20))
+		if lw > line_room do line = clip(line, line_room, FONT_UI_SMALL)
+		clay.TextDynamic(title_shown, txt_single(with_alpha(th.text, k)))
 		spacer()
 		col := th.text_muted
 		if r.fullest >= 0 do col = usage_pct_col(r.bars[r.fullest].level)
-		clay.TextDynamic(line, txt(with_alpha(col, k), FONT_UI_SMALL))
+		clay.TextDynamic(line, txt_single(with_alpha(col, k), FONT_UI_SMALL))
 	}
 }
 
@@ -148,7 +150,7 @@ usage_row_full :: proc(r: core.Usage_Row, i: int, text_w_max: f32) {
 			aw := age != "" ? text_w(age, FONT_UI_SMALL) + px(GAP_INLINE) : 0
 			clay.TextDynamic(clip(r.title, max(text_w_max - aw, px(20))), txt(with_alpha(th.text, k)))
 			spacer()
-			if age != "" do clay.TextDynamic(age, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+			if age != "" do clay.TextDynamic(age, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 		}
 		if r.note != "" { // in place of bars, or with them ("limit reached")
 			col := len(r.bars) > 0 ? th.error : th.text_muted
@@ -174,7 +176,7 @@ usage_bar_line :: proc(b: core.Usage_Bar, text_w_max: f32, k: f32) {
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
 		label_w := max(px(USAGE_LABEL_W), text_w(b.label, FONT_UI_SMALL))
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(label_w), clay.SizingFit()}}}) {
-			clay.TextDynamic(b.label, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+			clay.TextDynamic(b.label, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 		}
 		if b.passed {
 			clay.TextDynamic(clip(b.note, max(text_w_max - label_w - px(GAP_INLINE), px(20)), FONT_UI_SMALL), txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
@@ -207,9 +209,9 @@ usage_bar_line :: proc(b: core.Usage_Bar, text_w_max: f32, k: f32) {
 			}
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(pw), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-			clay.TextDynamic(pct, txt(with_alpha(usage_pct_col(b.level), k), FONT_UI_SMALL))
+			clay.TextDynamic(pct, txt_single(with_alpha(usage_pct_col(b.level), k), FONT_UI_SMALL))
 		}
-		if reset != "" do clay.TextDynamic(reset, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+		if reset != "" do clay.TextDynamic(reset, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 	}
 }
 

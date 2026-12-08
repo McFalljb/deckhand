@@ -29,18 +29,24 @@ holder_bar :: proc() {
 	if !v.lost do return
 	th := theme()
 	msg, label := holder_bar_text(v)
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2) + text_w(label, WEIGHT_BOLD) + px(2 * SP_3 + SP_2)
-	if clay.UI(clay.ID("holder_bar"))({
-		clip = {horizontal = true},
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(th.error)
-		clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(th.text))
-		spacer()
-		button(clay.ID("holder_bar_go"), label, true, ui_hover == Hit(Hit_Holder_Bar{}))
-	}
+	tip_s, _ := holder_bar_tip()
+	actions := [1]UI_Banner_Action{{
+		id          = clay.ID("holder_bar_go"),
+		label       = label,
+		short_label = v.stop ? "Stop & restart" : "Restart holder",
+		hit         = Hit_Holder_Bar{},
+		tip         = tip_s,
+		primary     = true,
+	}}
+	ui_banner({
+		id        = clay.ID("holder_bar"),
+		has_dot   = true,
+		dot_col   = th.error,
+		msg       = msg,
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 holder_bar_hit :: proc() -> Hit {

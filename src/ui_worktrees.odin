@@ -139,7 +139,7 @@ badges_w :: proc(bs: []Wt_Badge) -> f32 {
 badges :: proc(bs: []Wt_Badge) {
 	for b, i in bs {
 		if i > 0 do if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_2)), clay.SizingFit()}}}) {}
-		clay.TextDynamic(b.text, txt(b.col, FONT_UI_SMALL))
+		clay.TextDynamic(b.text, txt_single(b.col, FONT_UI_SMALL))
 	}
 }
 
@@ -239,9 +239,9 @@ wt_menu_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_POPOVER},
 	}) {
-		overlay_shadow("wt_menu_shadow", 8)
+		overlay_shadow("wt_menu_shadow", Z_POPOVER)
 		wt_heading("wthead", 0, r.loaded ? "Worktrees" : "Worktrees (reading git…)", inner)
 		for row, i in rows[:n] {
 			if row.checkout < 0 && (i == 0 || rows[i - 1].checkout >= 0) {
@@ -322,8 +322,8 @@ wt_checkout_row :: proc(r: ^core.Wt_Repo, c: core.Wt_Checkout, i: int, root: str
 			kind := core.wt_kind(c)
 			kw := text_w(kind, FONT_UI_SMALL)
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(kind, txt(th.text_muted, FONT_UI_SMALL))
-				clay.TextDynamic(wt_short_path(c.path, text_room - kw - px(SP_2)), txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(kind, txt_single(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(wt_short_path(c.path, text_room - kw - px(SP_2)), txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		wt_more_button(i, hovered || selected)

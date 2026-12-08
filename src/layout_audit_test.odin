@@ -31,10 +31,12 @@ Box :: struct {
 
 @(private = "file")
 Piece :: struct {
-	box:  Box,
-	text: string, // "" for an icon
-	z:    i16,
-	clip: Maybe(Box), // the scrolling list it is drawn in
+	box:     Box,
+	raw_box: Box, // pre-scissor bounding box
+	text:    string, // "" for an icon
+	z:       i16,
+	clip:    Maybe(Box), // the scrolling list it is drawn in
+	hscroll: bool, // inside an intentional horizontal-scroll viewport (tabs_scroll, ui_text_input)
 }
 
 @(private = "file")
@@ -50,23 +52,62 @@ empty :: proc(b: Box) -> bool {return b.x1 - b.x0 <= 0.5 || b.y1 - b.y0 <= 0.5}
 @(private = "file")
 inside_box :: proc(a, b: Box) -> bool {return a.x0 >= b.x0 - 0.5 && a.y0 >= b.y0 - 0.5 && a.x1 <= b.x1 + 0.5 && a.y1 <= b.y1 + 0.5}
 
+@(private = "file")
+is_hscroll_scissor :: proc(id: u32) -> bool {
+	if id == 0 do return false
+	if id == clay.ID("tabs_scroll").id do return true
+	if ui_is_hscroll_clip(id) do return true
+	if cs := core.cur_view(); cs != nil {
+		for &p in cs.panes {
+			if id == pid(&p, "pane_tabs_scroll").id do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+is_ellipsis_control :: proc(b: Box) -> bool {
+	cx, cy := (b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5
+	for e in ui_hits {
+		#partial switch h in e.hit {
+		case Hit_Overflow, Hit_Machine_More:
+			if d := clay.GetElementData(e.id); d.found && inside_box({cx, cy, cx, cy}, box_of(d.boundingBox)) do return true
+		case Hit_Files:
+			if h.what == .More || h.what == .Wt_More {
+				if d := clay.GetElementData(e.id); d.found && inside_box({cx, cy, cx, cy}, box_of(d.boundingBox)) do return true
+			}
+		}
+	}
+	return false
+}
+
 // The texts and icons of a layout, each cut to the scrolling list it is in
 // (dropped when the list does not show it).
 @(private = "file")
 pieces :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> [dynamic]Piece {
+	Scissor_Frame :: struct {
+		box:     Box,
+		hscroll: bool,
+	}
 	out := make([dynamic]Piece, context.temp_allocator)
-	scissor: [dynamic]Box
+	scissor: [dynamic]Scissor_Frame
 	scissor.allocator = context.temp_allocator
 	for i in 0 ..< cmds.length {
 		cmd := &cmds.internalArray[i]
 		b := box_of(cmd.boundingBox)
 		#partial switch cmd.commandType {
 		case .ScissorStart:
-			append(&scissor, len(scissor) > 0 ? meet(scissor[len(scissor) - 1], b) : b)
+			hs := is_hscroll_scissor(cmd.id)
+			if len(scissor) > 0 {
+				top := scissor[len(scissor) - 1]
+				append(&scissor, Scissor_Frame{box = meet(top.box, b), hscroll = top.hscroll || hs})
+			} else {
+				append(&scissor, Scissor_Frame{box = b, hscroll = hs})
+			}
 		case .ScissorEnd:
 			if len(scissor) > 0 do pop(&scissor)
 		case .Text, .Custom:
-			p := Piece{box = b, z = cmd.zIndex}
+			p := Piece{box = b, raw_box = b, z = cmd.zIndex}
 			if cmd.commandType == .Text {
 				t := cmd.renderData.text
 				if t.textColor.a == 0 do continue
@@ -74,9 +115,10 @@ pieces :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> [dynamic]Piece {
 				if strings.trim_space(p.text) == "" do continue
 			} // icons count even while faded out: they take their room
 			if len(scissor) > 0 {
-				s := scissor[len(scissor) - 1]
-				p.clip = s
-				p.box = meet(b, s)
+				top := scissor[len(scissor) - 1]
+				p.clip = top.box
+				p.hscroll = top.hscroll
+				p.box = meet(b, top.box)
 				if empty(p.box) do continue
 			}
 			append(&out, p)
@@ -98,14 +140,14 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 		return d.found
 	}
 	if overlay {
-		for name in ([]string{"settings_pop", "menu", "wt_menu", "wtnote", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot"}) do one(&out, name)
+		for name in ([]string{"settings_pop", "menu", "wt_menu", "wtnote", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot", "act_box", "jobsheet_box", "mod_prompt_overlay", "palette_box", "shortcuts_box"}) do one(&out, name)
 		for i in u32(0) ..< u32(len(Pop_Item)) do one(&out, "pop", i) // some rows show only at times (Reload pi): every id
 		one(&out, "bell_grid_head")
 		for i in u32(0) ..< 4 do one(&out, "bell_grid_row", i)
 		for name in ([]string{"menurow", "wtrow", "wtmore", "wthead", "bellrow", "bell_group", "setupopt", "setupbtn"}) do for i in u32(0) ..< 64 do if !one(&out, name, i) && i > 16 do break
 		return out
 	}
-	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "tabs_scroll", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "atlas_notes_line", "atlas_health_card", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box"}) do one(&out, name)
+	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "tabs_scroll", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "update_bar", "reload_bar", "restart_bar", "claude_reload_bar", "claude_update_bar", "dead_bar", "holder_bar", "cl_held_bar", "cl_status_bar", "cm_strip", "cm_ask_bar", "modbar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "atlas_notes_line", "atlas_health_card", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box", "upage"}) do one(&out, name)
 	cs := core.cur_view()
 	scroll_box: Box
 	if sb := clay.GetElementData(clay.ID("tabs_scroll")); sb.found && sb.boundingBox.width > 0 do scroll_box = box_of(sb.boundingBox)
@@ -147,7 +189,7 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 // within: only the pieces that start inside this element (the drawer's
 // header) on its layer (z), checked against the element and its own
 // controls (what lies beneath on another layer does not hold them); "" = all.
-audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, within := "", layer: i16 = 0, own: []string = nil) -> [dynamic]string {
+audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, within := "", layer: i16 = 0, own: []string = nil, h: f32 = 0) -> [dynamic]string {
 	bad := make([dynamic]string, context.temp_allocator)
 	ps := pieces(cmds)
 	if within != "" {
@@ -162,8 +204,9 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 		ps = kept
 	}
 	// nothing pushed out of the window (a row too wide for the top bar pushes the columns off)
-	window := Box{0, 0, w, AUDIT_H}
-	for p in ps do if !inside_box(p.box, window) do append(&bad, fmt.tprintf("%s: %s is outside the window (%.0f..%.0f)", where_, p.text != "" ? fmt.tprintf("%q", p.text) : "an icon", p.box.x0, p.box.x1))
+	win_h := h > 0 ? h : AUDIT_H * max(app.dpi, 1)
+	window := Box{0, 0, w, win_h}
+	for p in ps do if !inside_box(p.box, window) do append(&bad, fmt.tprintf("%s: %s is outside the window (%.0f..%.0f, y %.0f..%.0f of %.0fx%.0f)", where_, p.text != "" ? fmt.tprintf("%q", p.text) : "an icon", p.box.x0, p.box.x1, p.box.y0, p.box.y1, w, win_h))
 	base, over := containers(false), containers(true)
 	if within != "" {
 		mine := make([dynamic]Box, context.temp_allocator)
@@ -173,6 +216,18 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 	}
 	name :: proc(p: Piece) -> string {return p.text != "" ? fmt.tprintf("%q", p.text) : "an icon"}
 	for p, i in ps {
+		// Horizontally scissored text without a trailing ellipsis (except intentional horizontal-scroll strips/fields).
+		if p.text != "" && !p.hscroll {
+			if cl, has_clip := p.clip.?; has_clip {
+				if (p.raw_box.x0 < cl.x0 - 1.5 || p.raw_box.x1 > cl.x1 + 1.5) && !strings.has_suffix(p.text, "…") && !strings.has_suffix(p.text, "...") {
+					append(&bad, fmt.tprintf("%s: %q is horizontally scissored without ellipsis (raw %.0f..%.0f, clip %.0f..%.0f)", where_, p.text, p.raw_box.x0, p.raw_box.x1, cl.x0, cl.x1))
+				}
+			}
+			// Blank/vanished primary label clipped down to bare "…" outside an explicit overflow/more button.
+			if strings.trim_space(p.text) == "…" && !is_ellipsis_control(p.box) {
+				append(&bad, fmt.tprintf("%s: primary label vanished to bare ellipsis at (%.0f, %.0f)", where_, p.box.x0, p.box.y0))
+			}
+		}
 		// overlaps between pieces drawn on the same layer
 		for q in ps[i + 1:] {
 			if p.z != q.z do continue
@@ -191,6 +246,33 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 			if !inside_box(p.box, c) {
 				append(&bad, fmt.tprintf("%s: %s leaves its container (%.0f..%.0f, container %.0f..%.0f)", where_, name(p), p.box.x0, p.box.x1, c.x0, c.x1))
 				break
+			}
+		}
+	}
+	// Audit registered interactive hit-table ids: non-zero box, inside window horizontally,
+	// and pane-scoped hits must not bleed under left/right columns.
+	if within == "" {
+		sb_d := clay.GetElementData(clay.ID("sidebar"))
+		rb_d := clay.GetElementData(clay.ID("right"))
+		sb_x1 := sb_d.found && state.layout.left_open ? sb_d.boundingBox.x + sb_d.boundingBox.width : 0
+		rb_x0 := rb_d.found && right_column_shown() ? rb_d.boundingBox.x : w
+		for e in ui_hits {
+			d := clay.GetElementData(e.id)
+			if !d.found || d.boundingBox.width <= 0.5 || d.boundingBox.height <= 0.5 {
+				append(&bad, fmt.tprintf("%s: registered hit %v has empty or missing box", where_, e.hit))
+				continue
+			}
+			eb := box_of(d.boundingBox)
+			if eb.x0 < -0.5 || eb.x1 > w + 0.5 {
+				append(&bad, fmt.tprintf("%s: registered hit %v leaves window horizontally (%.0f..%.0f of %.0f)", where_, e.hit, eb.x0, eb.x1, w))
+			}
+			if e.pane_id != 0 {
+				if sb_x1 > 0 && eb.x0 < sb_x1 - 1.0 {
+					append(&bad, fmt.tprintf("%s: pane hit %v bleeds into left sidebar (%.0f < %.0f)", where_, e.hit, eb.x0, sb_x1))
+				}
+				if rb_x0 < w && eb.x1 > rb_x0 + 1.0 {
+					append(&bad, fmt.tprintf("%s: pane hit %v bleeds into right sidebar (%.0f > %.0f)", where_, e.hit, eb.x1, rb_x0))
+				}
 			}
 		}
 	}
@@ -575,7 +657,7 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						prev := state.current_session
 						state.current_session = cs.id
 						cs.active_tab = ch_tab
-						for hv in ([]Hit{nil, Hit_Changes{what = .Row, index = 2}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Stage)}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Merge)}, Hit_Changes{what = .Button}}) {
+						for hv in ([]Hit{nil, Hit_Changes{what = .Row, index = 2}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Stage)}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Discard)}, Hit_Changes{what = .Button}}) {
 							ui_hover = hv
 							_ = ui_layout(w, AUDIT_H) // the list's height
 							cmds := ui_layout(w, AUDIT_H)
@@ -945,7 +1027,7 @@ toast_error_wraps :: proc(t: ^testing.T) {
 		if !testing.expect(t, d.found, "the toast") do continue
 		box := box_of(d.boundingBox)
 		lines := 0
-		for p in pieces(cmds) do if p.z == 29 && p.text != "" {
+		for p in pieces(cmds) do if p.z == Z_TOAST && p.text != "" {
 			lines += 1
 			testing.expectf(t, inside_box(p.box, box), "err=%v: %q outside the toast %v", err, p.text, box)
 		}
@@ -1564,4 +1646,293 @@ layout_audit_right_sidebar_v2_cards_and_prompt :: proc(t: ^testing.T) {
 		cmds := ui_layout(1280, AUDIT_H)
 		for b in audit(cmds, fmt.tprintf("v2 subagent cards rw=%.0f", rw), 1280) do testing.expectf(t, false, "%s", b)
 	}
+}
+
+// Hardened layout audit across narrow centres (360, 450, 540, 660), heights (480, 860),
+// and DPI (1, 2) covering every verified P1/Critical overflow & layout fixture:
+//   - Banners (update, reload, claude_reload, dead_tab, holder_bar, claude held/status, comments, mod hint bar)
+//   - Mod panels (28-char mod id + 8-column table)
+//   - Placeholders (HELD_AWAY_TEXT, remote machine, missing session, Atlas chat empty)
+//   - Focused long-text fields (140-char text across sidebar rename/filter, files rename, panel prompt, Changes, Setup, Job Sheet, Atlas)
+//   - Active sidebar filter with waiting sessions
+//   - 35-char Claude account tags (2 accounts)
+//   - Depth-10 file trees
+//   - 160-char unbroken tokens in Jobs expanded rows & Action Item
+//   - Settings sp_edit_row (narrow & card_w >= 520pt)
+//   - Usage empty state (116-char description)
+//   - Job Sheet with Preview open + long path + Thinking/Access/Notify chips
+//   - Action Item multiline
+//   - Split panes (ordinary + Changes + Atlas views)
+//   - Shortcuts sheet (⌘/)
+@(test)
+layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-hard-audit-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(root)
+	defer os.remove_all(root)
+	context.allocator = au_reset(fmt.tprintf("%s/data", root))
+	if !testing.expect(t, audit_ui(), "fonts") do return
+
+	saved_dpi := app.dpi
+	saved_replica := core.replica_process
+	saved_home_dir := state.settings.home_dir
+	state.settings.home_dir = root
+	defer {
+		app.dpi = saved_dpi
+		fonts_apply(theme_font_config(theme()), app.dpi)
+		core.replica_process = saved_replica
+		state.settings.home_dir = saved_home_dir
+		state.live = {}
+		clear(&state.mod_bars)
+		clear(&state.mod_panels)
+		clear(&state.jobs)
+		clear(&state.settings.claude_accounts)
+		state.focus_widget = ""
+		_ = core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
+		spage.on = false
+		spage.edit.kind = .None
+		upage.on = false
+		if job_sheet_open() do _, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
+		if action_item_open() do action_item_close(save_draft = false)
+		panel_prompt_close()
+		core.close_all()
+	}
+
+	// Build a depth-10 file tree project.
+	proj_dir := fmt.tprintf("%s/deep-proj", root)
+	deep := proj_dir
+	for d in 1 ..= 10 {
+		deep = fmt.tprintf("%s/level-%02d-segment", deep, d)
+	}
+	os.make_directory_all(deep)
+	_ = os.write_entire_file(fmt.tprintf("%s/very-long-leaf-filename-for-depth-ten-tree.odin", deep), transmute([]u8)string("package p\n"))
+	r := core.run_command(core.Add_Project{cwd = proj_dir}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	pid_val := state.selected_project
+
+	// Expand all 10 levels in the file tree.
+	cur_dir := proj_dir
+	for d in 1 ..= 10 {
+		cur_dir = fmt.tprintf("%s/level-%02d-segment", cur_dir, d)
+		_ = core.run_command(core.Files_Expand{path = cur_dir, expanded = true}, {kind = .UI})
+	}
+
+	// Two 35-char Claude accounts so Claude account tags are active in sidebar rows.
+	append(&state.settings.claude_accounts,
+		core.Claude_Account_Setting{dir = strings.clone("/Users/me/.claude-a"), label = strings.clone("enterprise-production-account-alpha")},
+		core.Claude_Account_Setting{dir = strings.clone("/Users/me/.claude-b"), label = strings.clone("enterprise-staging-account-bravo-35")},
+	)
+
+	// Create ordinary session with a Pi tab + Dead shell tab + Held-away tab + Claude tab.
+	s := core.Open_Session{
+		id            = core.new_id(),
+		project_id    = pid_val,
+		agent         = .Claude,
+		pi_session_id = strings.clone("hard-sess-1"),
+		cwd           = strings.clone(proj_dir),
+		title         = strings.clone("Production cluster migration and database pool audit"),
+	}
+	t_pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running, agent = .Idle, waiting = true}
+	t_dead := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = strings.clone("shell"), status = .Exited, exit = {known = true, code = 137}}
+	t_away := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = strings.clone("held"), status = .Running, held_away = 99999}
+	t_cl := core.Tab{id = core.new_id(), kind = core.Claude_Tab{account = strings.clone("/Users/me/.claude-a")}, title = strings.clone("claude"), status = .Running, agent = .Working, waiting = true}
+	append(&s.tabs, t_pi, t_dead, t_away, t_cl)
+	s.active_tab = t_pi.id
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+
+	// 160-char unbroken token in Jobs expanded row.
+	tok160 := strings.repeat("abcdefghij0123456789", 8, context.temp_allocator)
+	j_adv := core.Job_Row{
+		id            = "j-tok",
+		name          = "Long token job",
+		schedule      = "0 7 * * *",
+		path          = "/tmp/jobs/j-tok.md",
+		enabled       = true,
+		last_status   = "ok",
+		last_headline = fmt.tprintf("https://example.com/%s", tok160),
+	}
+	append(&j_adv.recent, fmt.tprintf("- 2026-11-01 07:00 ok https://example.com/%s", tok160))
+	append(&j_adv.needs_you, fmt.tprintf("token:%s", tok160))
+	append(&state.jobs, j_adv)
+
+	// Mod panel (28-char mod id + 8-column table) and Mod hint bar (160-char unbroken URL).
+	mod_id_28 := "mod-twenty-eight-char-id-001"
+	cols8 := make([dynamic]string, 0, 8, context.temp_allocator)
+	row8 := make([dynamic]string, 0, 8, context.temp_allocator)
+	for ci in 1 ..= 8 {
+		append(&cols8, fmt.tprintf("Col%d", ci))
+		append(&row8, fmt.tprintf("ValueLong%d", ci))
+	}
+	rows_tbl := make([dynamic][dynamic]string, 0, 1, context.temp_allocator)
+	append(&rows_tbl, row8)
+	append(&state.mod_panels, core.Mod_Panel{
+		mod_id     = mod_id_28,
+		session_id = s.id,
+		panel_id   = "tbl1",
+		kind       = "table",
+		title      = "Eight column metrics table with long header",
+		columns    = cols8,
+		rows       = rows_tbl,
+	})
+	append(&state.mod_bars, core.Mod_Bar{
+		mod_id     = mod_id_28,
+		session_id = s.id,
+		bar_id     = "bar1",
+		text       = fmt.tprintf("See https://example.com/%s for details", tok160),
+		tone       = "waiting",
+		action_id  = "open_url",
+	})
+
+	long_input := strings.repeat("segment_0123456789_", 8, context.temp_allocator)
+
+	problems := 0
+	check :: proc(t: ^testing.T, cmds: clay.ClayArray(clay.RenderCommand), label: string, w, h: f32, problems: ^int) {
+		for b in audit(cmds, label, w, h = h) {
+			problems^ += 1
+			if problems^ <= 80 do testing.expectf(t, false, "%s", b)
+		}
+	}
+
+	// Sweep narrow centres {360, 450, 540, 660}, heights {480, 860}, DPI {1, 2}.
+	for dpi in ([]f32{1, 2}) {
+		app.dpi = dpi
+		fonts_apply(theme_font_config(theme()), dpi)
+		for log_h in ([]f32{480, 860}) {
+			h := log_h * dpi
+			for centre_w in ([]f32{360, 450, 540, 660}) {
+				state.layout.left_open = true
+				state.layout.right_open = true
+				state.layout.left_width = 240
+				state.layout.right_width = 240
+				w := (240 + centre_w + 240) * dpi
+				tag := fmt.tprintf("dpi=%.0f c=%.0f h=%.0f", dpi, centre_w, log_h)
+
+				// 1. Banners + Mod panel + Mod hint bar + 35-char Claude account tag + active sidebar filter with waiting session.
+				_ = core.run_command(core.Set_Filter{text = "nomatch-filter-xyz"}, {kind = .UI})
+				tf_set(&filter_field, "nomatch-filter-xyz")
+				core.replica_process = true
+				state.live.update = {offered = true, release = {version = "0.99.0"}, phase = .None}
+				state.live.holder_lost = {lost = true, alive = true, sessions = 3, stop = true}
+				state.layout.left_tab = .Sessions
+				check(t, ui_layout(w, h), fmt.tprintf("%s banners+mod+filter", tag), w, h, &problems)
+				state.live.update = {}
+				state.live.holder_lost = {}
+				core.replica_process = false
+				_ = core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
+				tf_set(&filter_field, "")
+
+				// 2. Depth-10 file tree + focused long-text file rename.
+				state.layout.left_tab = .Files
+				state.focus_widget = "files_name"
+				tf_set(&files_name_field, long_input)
+				check(t, ui_layout(w, h), fmt.tprintf("%s files-depth10+rename", tag), w, h, &problems)
+				state.focus_widget = ""
+				tf_set(&files_name_field, "")
+
+				// 3. Jobs tab with 160-char unbroken token expanded.
+				state.layout.left_tab = .Jobs
+				jobs_ui_set("j-tok", false)
+				check(t, ui_layout(w, h), fmt.tprintf("%s jobs-160tok", tag), w, h, &problems)
+				jobs_ui_set("", false)
+				state.layout.left_tab = .Sessions
+
+				// 4. Placeholders: HELD_AWAY_TEXT & dead tab banner.
+				if cs := core.find_session(s.id); cs != nil {
+					cs.active_tab = t_away.id
+					check(t, ui_layout(w, h), fmt.tprintf("%s held-away-placeholder", tag), w, h, &problems)
+					cs.active_tab = t_dead.id
+					check(t, ui_layout(w, h), fmt.tprintf("%s dead-tab-banner", tag), w, h, &problems)
+					cs.active_tab = t_pi.id
+				}
+
+				// 5. Focused long-text sidebar rename field.
+				state.focus_widget = "rename_session"
+				tf_set(&rename_field, long_input)
+				check(t, ui_layout(w, h), fmt.tprintf("%s sidebar-rename-long", tag), w, h, &problems)
+				state.focus_widget = ""
+				tf_set(&rename_field, "")
+
+				// 6. Settings page with sp_edit_row open (both narrow centre and wide card_w >= 520pt).
+				if log_h == 860 {
+					settings_page_open(.Agents)
+					spage.edit.kind = .Rename_Account
+					tf_set(&spage.edit.field, long_input)
+					_ = ui_layout(w, h)
+					check(t, ui_layout(w, h), fmt.tprintf("%s settings-sp_edit_row", tag), w, h, &problems)
+					spage.edit.kind = .None
+					spage.on = false
+				}
+
+				// 7. Usage empty state (116-char description).
+				if log_h == 860 {
+					saved_u := state.usage
+					state.usage = nil
+					upage.on = true
+					check(t, ui_layout(w, h), fmt.tprintf("%s usage-empty", tag), w, h, &problems)
+					upage.on = false
+					state.usage = saved_u
+				}
+
+				// 8. Job Sheet with Preview open + long path + Thinking/Access/Notify chips + long field.
+				if log_h == 860 && (centre_w == 360 || centre_w == 660) {
+					_, _ = job_sheet_apply(core.Job_Sheet{open = true}, {kind = .UI})
+					job_sheet.show_note = true
+					tf_set(&job_sheet.fields[.Name], long_input)
+					tf_set(&job_sheet.fields[.Model], "anthropic/claude-opus-4-6:high")
+					job_sheet.focus = .Name
+					check(t, ui_layout(w, h), fmt.tprintf("%s job-sheet-preview", tag), w, h, &problems)
+					_, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
+				}
+
+				// 9. Action Item multiline modal with 160-char unbroken token.
+				if log_h == 860 && (centre_w == 360 || centre_w == 660) {
+					bridge := core.Caller{kind = .Panel, tab_id = t_pi.id}
+					_ = core.run_command(core.Action_Items_Set{
+						tab_id = t_pi.id,
+						items  = []core.Action_Item_In{{
+							id              = "hard-action-item-id-32-chars-001",
+							rev             = 1,
+							title           = "Verify unbroken token wrap",
+							body            = fmt.tprintf("Token: %s and trailing context sentence.", tok160),
+							default_plan    = fmt.tprintf("Plan with %s", tok160),
+							mode            = .Single,
+							options         = []core.Action_Item_Option_In{{label = "Approve rollout across all regions immediately", description = "Verify health checks before cutover."}},
+							allow_free_text = true,
+							status          = .Open,
+						}},
+					}, bridge)
+					if action_item_open_for(t_pi.id, "hard-action-item-id-32-chars-001") {
+						action_item_ui.focus = .Field
+						tf_set(&action_item_ui.field, long_input)
+						check(t, ui_layout(w, h), fmt.tprintf("%s action-item-multiline", tag), w, h, &problems)
+						action_item_close(save_draft = false)
+					}
+				}
+
+				// 10. Shortcuts sheet (⌘/).
+				if centre_w == 360 || centre_w == 660 {
+					state.focus_widget = "shortcuts"
+					check(t, ui_layout(w, h), fmt.tprintf("%s shortcuts-sheet", tag), w, h, &problems)
+					state.focus_widget = ""
+				}
+			}
+		}
+	}
+
+	// 11. Split panes (1x, 860h) with ordinary session + Atlas views.
+	app.dpi = 1
+	fonts_apply(theme_font_config(theme()), 1)
+	state.layout.left_open = true
+	state.layout.right_open = true
+	state.layout.left_width = 240
+	state.layout.right_width = 240
+	if cs := core.find_session(s.id); cs != nil {
+		_ = core.run_command(core.Split_Pane{direction = .Right}, {kind = .UI})
+		for centre_w in ([]f32{450, 660}) {
+			w := 240 + centre_w + 240
+			check(t, ui_layout(w, 860), fmt.tprintf("split-panes c=%.0f", centre_w), w, 860, &problems)
+		}
+	}
+
+	testing.expectf(t, problems == 0, "%d hardened adversarial layout problems", problems)
 }

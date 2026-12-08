@@ -2312,7 +2312,6 @@ What a session changed in its git checkout, and what to do about it.
   Claude tab once Claude is idle and you are not typing there.
 - **Refresh** reads the changes again. The tab also refreshes by itself when files change
   (after a short pause) and when you switch to it; "Refreshing…" shows only if it takes a moment.
-- **Merge into main…** is shown but not active yet: merging is coming later.
 
 Deckhand's own git reads never run your repository's hooks; only Commit does. Reading the changes
 does run the repository's configured clean filters (for example git-lfs) on changed files, as

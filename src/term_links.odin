@@ -713,9 +713,9 @@ term_link_tip_layout :: proc() {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 30},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_TOOLTIP},
 	}) {
-		clay.TextDynamic(text, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(th.text, FONT_UI_SMALL))
 	}
 }
 

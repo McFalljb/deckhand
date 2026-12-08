@@ -446,6 +446,7 @@ sp_ensure_section_resources :: proc(sec: core.Setting_Section) {
 @(private = "file")
 sp_open :: proc(section: Maybe(core.Setting_Section)) {
 	if !settings_page_shown() {
+		atlas_clear_tab_scope_filter() // only "Atlas: what's applied to this tab" sets it, after opening
 		opened_now := false
 		if core.cur_view() != nil {
 			r, ready, err := client_async_start(&spage.open_op, core.Show_No_Session{})
@@ -495,6 +496,7 @@ settings_page_open_default :: proc() {settings_page_open()}
 // Off without going anywhere (the Deck view opening in its place).
 settings_page_off :: proc() {
 	spage.on = false
+	if atlas_page.tab_scope_filter.active do atlas_clear_tab_scope_filter()
 	client_async_drop(&spage.open_op)
 	sp_clear_active_field()
 	sp_edit_end()

@@ -572,6 +572,7 @@ sp_section_subagents :: proc(w: f32) {
 	atlas_res_ensure(.Skills)
 	slot := &atlas_page.res[.Subagents]
 	sp := &atlas_page.subagent_profiles
+	atlas_scope_chip(w)
 
 	// Header action strip
 	has_global_adoptable := false
@@ -732,6 +733,7 @@ sp_sub_master_list :: proc(w: f32, sel_prof_idx, sel_nat_idx: int) {
 				case .Project: if p.scope_kind != "project" do continue
 				case .All, .Native:
 				}
+				if !atlas_subprof_matches_scope(p) do continue
 				if q != "" && !atlas_search_matches(q, p.role, p.slug, p.title, p.description, p.model) do continue
 				shown += 1
 				on := !sp_sub.sel_is_native && i == sel_prof_idx
@@ -763,6 +765,7 @@ sp_sub_master_list :: proc(w: f32, sel_prof_idx, sel_nat_idx: int) {
 		// Native subagent files
 		if sp_sub.filter == .All || sp_sub.filter == .Native {
 			for cf, i in sp.custom_files {
+				if !atlas_subprof_custom_matches_scope(cf) do continue
 				if q != "" && !atlas_search_matches(q, cf.name, cf.harness, cf.path, cf.account) do continue
 				shown += 1
 				on := sp_sub.sel_is_native && i == sel_nat_idx

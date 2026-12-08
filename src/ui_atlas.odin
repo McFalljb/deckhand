@@ -719,11 +719,36 @@ atlas_open_applied_to_tab :: proc() {
 			}
 		}
 	}
-	atlas_page_open(.Skills_Rules)
-	tf_set(&atlas_page.sr_field, "")
+	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
 	atlas_set_tab_scope_filter(cwd, harness, model)
-	toast_show(fmt.tprintf("Showing what applies to %s", atlas_page.tab_scope_filter.label))
+	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
+}
+
+// A native skill's harness against the filter (Codex-format skills count for Antigravity and Copilot too).
+atlas_native_skill_matches_scope :: proc(ns: core.Atlas_Wire_Native_Skill) -> bool {
+	sf := &atlas_page.tab_scope_filter
+	if !sf.active || sf.harness == "" do return true
+	return ns.harness == sf.harness || ((sf.harness == "codex" || sf.harness == "agy" || sf.harness == "copilot") && ns.also_codex)
+}
+
+// "Applied to: X [Clear]" at the top of the Settings pages that apply the filter (Instructions,
+// Subagents, Skills); nothing when it is off.
+atlas_scope_chip :: proc(w: f32) {
+	sf := &atlas_page.tab_scope_filter
+	if !sf.active do return
+	th := theme()
+	if clay.UI(clay.ID("atlas_sr_scope_chip"))({
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), childAlignment = {y = .Center}},
+		backgroundColor = cc(with_alpha(th.accent, 0.10)),
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = {color = cc(with_alpha(th.accent, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))},
+	}) {
+		room := max(px(40), w - px(3 * SP_2) - atlas_pill_w("Clear"))
+		clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", sf.label), room, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
+		spacer()
+		atlas_pill_btn(clay.ID("atlas_sr_scope_clear"), "Clear", {what = .Sr_Scope_Clear})
+	}
 }
 
 atlas_focused_project_root :: proc(allocator := context.temp_allocator) -> string {

@@ -190,6 +190,7 @@ sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 sp_section_instructions :: proc(w: f32) {
 	th := theme()
 	atlas_res_ensure(.Instructions)
+	atlas_scope_chip(w) // its project is the filter's (atlas_focused_project_root)
 
 	// Shared Instructions UI (Global AGENTS.md, Per-Harness Overrides, Effective Preview, Native Files + 2-step Adopt)
 	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_3), layoutDirection = .TopToBottom}}) {

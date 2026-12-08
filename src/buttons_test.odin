@@ -700,7 +700,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	atlas_open_applied_to_tab()
 	core.inbox_drain()
 	atlas_page_sync()
-	testing.expect(t, settings_page_shown(), "atlas_applied_to_tab opens Settings")
+	testing.expect(t, settings_page_shown() && spage.section == .Instructions, "atlas_applied_to_tab opens Settings → Instructions")
 	testing.expect(t, atlas_page.tab_scope_filter.active, "tab_scope_filter is active")
 
 	atlas_set_tab_scope_filter("/Users/me/deckhand", "pi", "openrouter/qwen-2.5-coder")

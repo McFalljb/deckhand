@@ -3191,7 +3191,7 @@ One four-step loop governs everything:
 **How `Applies to` scoping works:**
 - Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).
 - New suggestions use meaning-based default scope: personal preferences and globally scoped lessons apply across all projects, harnesses, and models; project lessons, facts, and skills default to the canonical git repo root (carrying across harnesses and models). You can broaden a project suggestion to **All projects** right on its Inbox card.
-- Use ⌘K → **Atlas: what's applied to this tab** anytime to open **Settings → Instructions** for the focused tab's project, harness, and model (see [Settings](#settings) for the **Applied to** chip).
+- Use ⌘K → **Atlas: what's applied to this tab** anytime to open **Settings → Instructions** for the focused tab's project, harness, and model: an **Applied to** chip with **Clear** tops the **Instructions**, **Subagents** and **Skills** pages, which then list only what applies to that tab (Instructions shows that project's files). **Clear**, closing Settings, or opening Settings any other way removes the filter.
 
 **Cross-harness policies, command guardrails & shadow mode:**
 - **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, end-of-session review suggestions, weekly Curator, and cross-harness policy scoping (`scope_harnesses` accepts `pi`, `claude`, `codex`, or empty for all harnesses; `policy_active` is queryable across all three harnesses).

@@ -435,3 +435,65 @@ pr6_atlas_content_max_width_and_health_settings_link :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Open_Policies})
 	testing.expect(t, spage.on && spage.section == .Policies, "the nudge's Why? opens Settings → Policies")
 }
+
+// "Atlas: what's applied to this tab": Settings → Instructions with the filter set and an
+// "Applied to" chip on the pages that apply it (the Skills list filtered); Clear, closing Settings
+// and opening Settings any other way leave no filter behind.
+@(test)
+pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	saved_state := state^
+	saved_toast := toast
+	toast = {}
+	defer {
+		settings_page_off()
+		atlas_page_cleanup()
+		toast_clear()
+		toast = saved_toast
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	settings_page_off()
+	atlas_page_cleanup()
+	for res in ([3]Atlas_Resource{.Instructions, .Subagents, .Skills}) do atlas_page.res[res].loaded = true
+	claude_only := make([]string, 1, context.temp_allocator)
+	claude_only[0] = "claude"
+	skills := make([dynamic]core.Atlas_Wire_Deckhand_Skill, 0, 2, context.temp_allocator)
+	append(&skills, core.Atlas_Wire_Deckhand_Skill{name = "claude-only", status = "active", scope_harnesses = claude_only})
+	append(&skills, core.Atlas_Wire_Deckhand_Skill{name = "everywhere", status = "active"})
+	atlas_page.skills = skills
+
+	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	testing.expect(t, settings_page_shown() && spage.section == .Instructions, "opens Settings → Instructions")
+	testing.expect(t, atlas_page.tab_scope_filter.active && atlas_page.tab_scope_filter.harness == "pi", "the filter is the tab's (pi)")
+	testing.expect(t, strings.has_prefix(toast.text, "Settings: showing what applies to"), toast.text)
+	_ = ui_layout(1280, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Instructions")
+
+	spage.section = .Skills // moving inside Settings keeps the filter
+	_ = ui_layout(1280, 800)
+	_ = ui_layout(1280, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Skills")
+	testing.expect(t, !clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "a Claude-only skill is hidden for a pi tab")
+	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 1)).found, "an unscoped skill shows")
+
+	atlas_page_click({what = .Sr_Scope_Clear})
+	testing.expect(t, !atlas_page.tab_scope_filter.active, "Clear clears the filter")
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip after Clear")
+	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "the list is whole again")
+
+	atlas_open_applied_to_tab()
+	settings_page_close()
+	core.inbox_drain()
+	testing.expect(t, !atlas_page.tab_scope_filter.active, "closing Settings clears the filter")
+
+	atlas_open_applied_to_tab()
+	settings_page_off()
+	settings_page_open(.Skills) // ⌘, / palette / menu
+	testing.expect(t, !atlas_page.tab_scope_filter.active, "a normal open has no filter")
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip on a normal open")
+}

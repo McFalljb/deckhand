@@ -447,6 +447,7 @@ sp_section_skills :: proc(w: f32) {
 	th := theme()
 	atlas_res_ensure(.Skills)
 	slot := &atlas_page.res[.Skills]
+	atlas_scope_chip(w)
 
 	dirty_n := 0
 	for sk in atlas_page.skills do if sk.status != "archived" && sk.assets.dirty do dirty_n += 1
@@ -687,7 +688,7 @@ sp_skill_master_list :: proc(w: f32, sel_dh_idx, sel_nat_idx: int) {
 		shown := 0
 		if sp_skill.filter != .Native {
 			for sk, i in atlas_page.skills {
-				if !sp_skill_matches_filter(sk, sp_skill.filter, q) do continue
+				if !sp_skill_matches_filter(sk, sp_skill.filter, q) || !atlas_skill_matches_scope(sk) do continue
 				shown += 1
 				on := !sp_skill.sel_is_native && i == sel_dh_idx
 				rid := clay.ID("sp_sk_drow", u32(i))
@@ -713,6 +714,7 @@ sp_skill_master_list :: proc(w: f32, sel_dh_idx, sel_nat_idx: int) {
 		}
 		if sp_skill.filter == .All || sp_skill.filter == .Native {
 			for ns, i in atlas_page.native_skills {
+				if !atlas_native_skill_matches_scope(ns) do continue
 				if q != "" && !atlas_search_matches(q, ns.name, ns.description, ns.harness, ns.source_path) do continue
 				shown += 1
 				on := sp_skill.sel_is_native && i == sel_nat_idx

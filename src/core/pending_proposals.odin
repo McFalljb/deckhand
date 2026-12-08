@@ -2564,6 +2564,10 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	if p.case_id != "" {
 		if p.kind == "fix_brief" {
 			_, _ = atlas_cases_record_verdict(p.case_id, "resolved", "user_resolved", "fix brief resolved")
+		} else if p.kind == "hygiene_cleanup" && strings.has_prefix(apply_res.data, `{"applied":false`) {
+			// Every curator item was skipped: nothing to verify or undo. Back to observed (CAS on this
+			// card's link) so a later weekly pass re-stages only items that are still valid.
+			_, _ = atlas_cases_transition(p.case_id, Atlas_Case_Transition{to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = p.id})
 		} else {
 			cid := proposal_extract_json_u64(apply_res.data, "change_id")
 			_, _ = atlas_cases_mark_applied(p.case_id, cid, p.id)

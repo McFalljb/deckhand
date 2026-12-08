@@ -325,8 +325,12 @@ curator_parse_counter_query :: proc(cq: string) -> (detector, key: string, ok: b
 	return detector, key, detector != "" && key != ""
 }
 
-// Distinct reporting root sessions (hits) per distinct active root sessions (uses) for one papercut
-// target over [from_s, to_s). Returns measured = false when the memory index is unavailable.
+// Papercut counter for one target over [from_s, to_s): hits = distinct reporting root sessions; uses =
+// distinct sessions that actually USED the target (the same rule for baseline and post):
+//   - tool: root sessions with a tool call of that tool (tool name, op class, or `bash:<name>` op);
+//   - skill: sessions the skill was delivered in (exposure log, non-holdout);
+//   - anything else (e.g. `deckhand`) has no per-session usage measure: measured = false.
+// Reporters always count as users. measured = false when the index / exposure log is unavailable.
 @(private = "file")
 curator_papercut_window :: proc(
 	db: ^sq.DB,
@@ -336,7 +340,6 @@ curator_papercut_window :: proc(
 	target_kind, target_name: string,
 	from_s, to_s: i64,
 ) -> (hits, uses: int, measured: bool) {
-	if db == nil do return 0, 0, false
 	reporters := make(map[string]struct{}, 8, context.temp_allocator)
 	for e in entries {
 		if e.target_kind != target_kind || e.target_name != target_name do continue
@@ -351,24 +354,66 @@ curator_papercut_window :: proc(
 		if rk == "" do rk = fmt.tprintf("entry:%s", e.id)
 		reporters[rk] = {}
 	}
-	st, perr := sq.prepare(db, `
-		SELECT s.session_id, s.path, s.parent_session_id FROM sources s
-		WHERE s.kind = 'transcript' AND EXISTS (
-			SELECT 1 FROM tool_calls tc WHERE tc.source_id = s.source_id AND tc.ts_ms >= ?1 AND tc.ts_ms < ?2)
-	`)
-	if perr != "" || st == nil do return 0, 0, false
-	defer sq.finalize(st)
-	sq.bind_int64(st, 1, from_s * 1000)
-	sq.bind_int64(st, 2, to_s * 1000)
-	active := make(map[string]struct{}, 32, context.temp_allocator)
-	rc := sq.step(st)
-	for rc == sq.ROW {
-		rk := atlas_root_session_map_lookup(root_map, sq.column_text(st, 0), sq.column_text(st, 1), sq.column_text(st, 2), context.temp_allocator)
-		if rk != "" do active[rk] = {}
-		rc = sq.step(st)
+	n_users := 0
+	switch target_kind {
+	case "tool":
+		if db == nil do return 0, 0, false
+		st, perr := sq.prepare(db, `
+			SELECT DISTINCT s.session_id, s.path, s.parent_session_id FROM tool_calls tc
+			JOIN sources s ON s.source_id = tc.source_id
+			LEFT JOIN tool_strings tn ON tn.id = tc.tool_id
+			LEFT JOIN tool_strings op ON op.id = tc.op_id
+			WHERE s.kind = 'transcript' AND tc.ts_ms >= ?1 AND tc.ts_ms < ?2
+			  AND (tn.val = ?3 OR op.val = ?3 OR op.val = ?4 OR substr(op.val, 1, length(?5)) = ?5)
+		`)
+		if perr != "" || st == nil do return 0, 0, false
+		defer sq.finalize(st)
+		sq.bind_int64(st, 1, from_s * 1000)
+		sq.bind_int64(st, 2, to_s * 1000)
+		sq.bind_text(st, 3, target_name)
+		sq.bind_text(st, 4, fmt.tprintf("bash:%s", target_name))
+		sq.bind_text(st, 5, fmt.tprintf("bash:%s ", target_name))
+		users := make(map[string]struct{}, 16, context.temp_allocator)
+		rc := sq.step(st)
+		for rc == sq.ROW {
+			rk := atlas_root_session_map_lookup(root_map, sq.column_text(st, 0), sq.column_text(st, 1), sq.column_text(st, 2), context.temp_allocator)
+			if rk != "" do users[rk] = {}
+			rc = sq.step(st)
+		}
+		if rc != sq.DONE do return 0, 0, false
+		for rk in reporters do users[rk] = {}
+		n_users = len(users)
+	case "skill":
+		sess, ok := exposure_log_sessions_in_window(target_name, "skill", from_s, to_s)
+		if !ok do return 0, 0, false
+		n_users = max(len(sess), len(reporters)) // session hashes and root keys are different units
+	case:
+		return 0, 0, false
 	}
-	if rc != sq.DONE do return 0, 0, false
-	return len(reporters), max(len(active), len(reporters)), true
+	return len(reporters), n_users, true
+}
+
+// Baseline (saved once) or the counter over [from_s, to_s) for one non-hygiene Case.
+@(private = "file")
+Curator_Verify_Ctx :: struct {
+	db:         ^sq.DB,
+	scope:      Memory_Scope,
+	root_map:   ^Atlas_Root_Session_Map,
+	pc_entries: []Papercut_Entry,
+	pc_stamps:  map[string]Atlas_Stamped_Papercut,
+}
+
+@(private = "file")
+curator_case_counter :: proc(vc: ^Curator_Verify_Ctx, c: Atlas_Case, from_s, to_s: i64) -> (hits, uses: int, measured: bool) {
+	if c.source_kind == "papercut" {
+		return curator_papercut_window(vc.db, vc.root_map, vc.pc_entries, vc.pc_stamps, c.target_kind, c.target_name, from_s, to_s)
+	}
+	det, key, ok := curator_parse_counter_query(c.counter_query)
+	if !ok || vc.db == nil do return 0, 0, false
+	// Op-scoped: the op set comes from the pre-apply window for both baseline and post.
+	op_from, op_to := c.applied_ts - CURATOR_BASELINE_SECS, c.applied_ts
+	h, u, m, err := atlas_problems_count_case_window(vc.db, vc.scope, det, key, op_from, op_to, from_s, to_s)
+	return h, u, err == "" && m
 }
 
 @(private = "file")
@@ -381,12 +426,11 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 		if c.source_kind == "papercut" do has_papercut = true
 	}
 	root_map: Atlas_Root_Session_Map
-	pc_entries: [dynamic]Papercut_Entry
-	pc_stamps: map[string]Atlas_Stamped_Papercut
+	vc := Curator_Verify_Ctx{db = db, scope = opts.scope, root_map = &root_map}
 	if has_papercut {
 		root_map = atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator)
-		pc_entries = papercut_read_entries(memory_store_dir(), "", "", context.temp_allocator)
-		pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
+		vc.pc_entries = papercut_read_entries(memory_store_dir(), "", "", context.temp_allocator)[:]
+		vc.pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
 	}
 
 	cur_ver := TOOL_CALLS_SCHEMA_VER
@@ -394,13 +438,12 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 		if curator_cancelled(opts.cancel) do break
 		if c.applied_ts <= 0 do continue
 		age := now - c.applied_ts
-		if age < CURATOR_VERIFY_MIN_SECS {
-			res.awaiting += 1
-			continue
-		}
-		final := age >= CURATOR_VERIFY_FINAL_SECS
 
 		if c.source_kind == "hygiene" {
+			if age < CURATOR_VERIFY_MIN_SECS {
+				res.awaiting += 1
+				continue
+			}
 			_, summary := atlas_case_evaluate_verification(c, 0, 0, cur_ver)
 			wrote, err := atlas_cases_record_verification(c.case_id, "unverifiable", summary, 0, 0, now_override = now)
 			if err != "" do return err
@@ -408,35 +451,34 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 			continue
 		}
 
+		// Baseline over the window anchored at apply, saved on the first pass (even before day 7)
+		// and never recomputed afterwards.
+		base_h, base_u := c.baseline_hits, c.baseline_uses
+		base_ok := base_u > 0
+		if !base_ok {
+			bh, bu, bm := curator_case_counter(&vc, c, c.applied_ts - CURATOR_BASELINE_SECS, c.applied_ts)
+			if bm && bu > 0 {
+				base_h, base_u, base_ok = bh, bu, true
+				if _, serr := atlas_cases_set_baseline(c.case_id, c.applied_ts, bh, bu); serr != "" do return serr
+			}
+		}
+		if age < CURATOR_VERIFY_MIN_SECS {
+			res.awaiting += 1
+			continue
+		}
+		final := age >= CURATOR_VERIFY_FINAL_SECS
+
 		eval := c
 		post_hits, post_uses := 0, 0
 		measured := false
-		base_hits, base_uses := -1, -1
-		if c.source_kind == "papercut" {
-			// Same counter over an equal-length pre-apply window and the post-apply window.
-			pre_h, pre_u, pre_ok := curator_papercut_window(db, &root_map, pc_entries[:], pc_stamps, c.target_kind, c.target_name, c.applied_ts - age, c.applied_ts)
-			post_h, post_u, post_ok := curator_papercut_window(db, &root_map, pc_entries[:], pc_stamps, c.target_kind, c.target_name, c.applied_ts, now + 1)
-			if pre_ok && post_ok {
-				measured = true
-				post_hits, post_uses = post_h, post_u
-				base_hits, base_uses = pre_h, pre_u
-				eval.baseline_hits = pre_h
-				eval.baseline_uses = pre_u
-				eval.baseline_rate = pre_u > 0 ? f64(pre_h) / f64(pre_u) : 0
-			}
-		} else if det, key, ok := curator_parse_counter_query(c.counter_query); ok && db != nil {
-			// Op-scoped: the same op set (from the pre-apply window) for the baseline anchored at apply
-			// ([applied_ts - 14d, applied_ts)) and for the post-apply window.
-			op_from, op_to := c.applied_ts - CURATOR_BASELINE_SECS, c.applied_ts
-			bh, bu, bm, berr := atlas_problems_count_case_window(db, opts.scope, det, key, op_from, op_to, op_from, op_to)
-			ph, pu, pm, perr := atlas_problems_count_case_window(db, opts.scope, det, key, op_from, op_to, c.applied_ts, now + 1)
-			if berr == "" && perr == "" && bm && pm {
+		if base_ok {
+			eval.baseline_hits = base_h
+			eval.baseline_uses = base_u
+			eval.baseline_rate = f64(base_h) / f64(base_u)
+			ph, pu, pm := curator_case_counter(&vc, c, c.applied_ts, now + 1)
+			if pm {
 				measured = true
 				post_hits, post_uses = ph, pu
-				base_hits, base_uses = bh, bu
-				eval.baseline_hits = bh
-				eval.baseline_uses = bu
-				eval.baseline_rate = bu > 0 ? f64(bh) / f64(bu) : 0
 			}
 		}
 
@@ -449,7 +491,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 				continue
 			}
 			status = "inconclusive"
-			summary = "inconclusive: no op-scoped counter for this Case (the fixed op never ran before apply, the index is unavailable, or the detector has no per-op uses)"
+			summary = "inconclusive: no per-use counter for this Case (the fixed op or target was never used before apply, the index is unavailable, or the detector has no per-op uses)"
 		} else {
 			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
 			// Wait for more exercise inside the window; force the final verdict by 14 days.
@@ -459,7 +501,9 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 			}
 		}
 
-		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, base_hits, base_uses, now)
+		bh_arg, bu_arg := -1, -1
+		if base_ok do bh_arg, bu_arg = base_h, base_u
+		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, bh_arg, bu_arg, now)
 		if err != "" do return err
 		if !wrote do continue // the Case left `applied` meanwhile: never overwrite it
 		switch status {
@@ -1304,9 +1348,13 @@ curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string
 	return out, ""
 }
 
+// `applied` (first key) is false when nothing was archived, promoted or skill-archived: the approve
+// path then reopens the Case instead of marking it applied, and no change_id (undo) is offered.
 @(private = "file")
-curator_write_outcome :: proc(b: ^strings.Builder, op: string, out: Curator_Archive_Outcome) {
-	fmt.sbprintf(b, `{{"op":"%s","archived":%d,"already_archived":%d,"change_id":%d,"skipped":[`, op, out.archived, out.already, out.change_id)
+curator_write_outcome :: proc(b: ^strings.Builder, op: string, out: Curator_Archive_Outcome, applied: bool) {
+	fmt.sbprintf(b, `{{"applied":%v,"op":"%s","archived":%d,"already_archived":%d`, applied, op, out.archived, out.already)
+	if applied && out.change_id > 0 do fmt.sbprintf(b, `,"change_id":%d`, out.change_id)
+	strings.write_string(b, `,"skipped":[`)
 	for sk, i in out.skipped {
 		if i > 0 do strings.write_byte(b, ',')
 		json_quote(b, sk)
@@ -1337,7 +1385,7 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 		if rel == "" do return fail("dedup card is missing its source file")
 		out, err := curator_archive_apply(items[:], caller, why, fixed_rel = rel, dedup = true)
 		if err != "" do return fail(err)
-		curator_write_outcome(&b, "dedup_merge", out)
+		curator_write_outcome(&b, "dedup_merge", out, out.archived > 0)
 		strings.write_byte(&b, '}')
 		return {ok = true, data = strings.to_string(b)}
 
@@ -1356,7 +1404,7 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 				if out.change_id == 0 do out.change_id = scid
 			}
 		}
-		curator_write_outcome(&b, "archive_stale", out)
+		curator_write_outcome(&b, "archive_stale", out, out.archived > 0 || skills_archived > 0)
 		fmt.sbprintf(&b, `,"skills_archived":%d}}`, skills_archived)
 		return {ok = true, data = strings.to_string(b)}
 
@@ -1376,7 +1424,7 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 				append(&out.skipped, fmt.tprintf("^%s: %s", it.id, r.error))
 			}
 		}
-		curator_write_outcome(&b, "migrate_recall", out)
+		curator_write_outcome(&b, "migrate_recall", out, out.archived > 0 || promoted > 0)
 		fmt.sbprintf(&b, `,"promoted":%d}}`, promoted)
 		return {ok = true, data = strings.to_string(b)}
 	}

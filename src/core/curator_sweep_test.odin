@@ -958,3 +958,172 @@ curator_sweep_retires_seeded_curator_job_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, cs_read(note), seeded)
 	testing.expect_value(t, notices(), 1)
 }
+
+// Papercut verification counts only sessions that used the Case's target: 6 papercuts before apply
+// and 30 post-apply sessions that never touch the tool is inconclusive, never verified 0/30.
+@(test)
+curator_sweep_papercut_unused_target_is_inconclusive :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-pcden")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	day :: i64(86400)
+	applied := now - 15 * day
+
+	db_path := fmt.tprintf("%s/index.db", env.root)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	pb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 6 {
+		path := fmt.tprintf("/tmp/cs-pc-pre-%d.jsonl", i)
+		sid := cs_source(db, path, now)
+		ts := applied - 5 * day + i64(i) * 60
+		cs_call(db, sid, ts * 1000, "bash:fd", "", 2)
+		fmt.sbprintf(&pb, "- [date:2026-11-20 ts:%d target:tool/fd session:%s] tried: fd -e md | expected: matches | actual: no output <!-- ^pc_cs%06d -->\n",
+			ts, memory_session_id(path, context.temp_allocator), i)
+	}
+	for i in 0 ..< 30 {
+		sid := cs_source(db, fmt.tprintf("/tmp/cs-pc-post-%d.jsonl", i), now)
+		cs_call(db, sid, (applied + 2 * day + i64(i) * 60) * 1000, "bash:ls", "", 3)
+	}
+	sq.close(db)
+	os.make_directory_all(fmt.tprintf("%s/memory/papercuts", env.notes))
+	cs_write(t, fmt.tprintf("%s/memory/papercuts/tool.md", env.notes), strings.to_string(pb))
+
+	cid := atlas_case_make_id("pc", {"tool", "fd"})
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = cid, source_kind = "papercut", severity_tier = ATLAS_CASE_TIER_FRICTION, status = "change_ready",
+		title = "Papercut: tool/fd", target_kind = "tool", target_name = "fd", counter_query = "papercut/tool:fd",
+		normalizer_ver = TOOL_CALLS_SCHEMA_VER, current_hits = 6, current_uses = 6, current_rate = 6,
+	}, applied - day)
+	testing.expect_value(t, uerr, "")
+	ok, merr := atlas_cases_mark_applied(cid, 91, "prop_pc_fd", applied)
+	testing.expectf(t, ok, "mark_applied: %s", merr)
+
+	_, err := cs_run(now, db_path = db_path)
+	testing.expect_value(t, err, "")
+	c := cs_case(cid)
+	testing.expectf(t, c.status == "inconclusive", "unused target must be inconclusive, got %s (%s; post %d/%d)", c.status, c.verified_summary, c.post_hits, c.post_uses)
+	testing.expect_value(t, c.post_uses, 0)
+	testing.expect_value(t, c.baseline_uses, 6)
+}
+
+// An approval where every item was skipped removes the card, reports the skips, and puts the Case
+// back to observed: no mark_applied, no applied_ts, no undo with change id 0.
+@(test)
+curator_sweep_all_skipped_approval_reopens_case :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-allskip")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+
+	lesson_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes)
+	cs_write(t, lesson_path, "- [kind:lesson v:1 src:agent] Prefer short feature branches for risky refactors <!-- ^mem_f4000001 -->\n")
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("migrate_recall")
+	if !testing.expect(t, found, "migration card staged") do return
+	edited := "- [kind:lesson v:2 src:agent] Prefer short feature branches behind a flag <!-- ^mem_f4000001 -->\n"
+	cs_write(t, lesson_path, edited)
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
+	testing.expect_value(t, cs_int(detail, "archived"), 0)
+	testing.expect_value(t, len(cs_arr(detail, "skipped")), 1)
+	testing.expect(t, cs_int(detail, "change_id") <= 0, "no undo offered for an empty change")
+	_, still := cs_pending("migrate_recall")
+	testing.expect(t, !still, "card removed")
+	c := cs_case(p.case_id)
+	testing.expect_value(t, c.status, "observed")
+	testing.expect_value(t, c.linked_proposal_id, "")
+	testing.expect_value(t, c.applied_ts, i64(0))
+	testing.expect_value(t, c.applied_change_id, u64(0))
+	testing.expect_value(t, cs_read(lesson_path), edited)
+}
+
+// The op-scoped baseline is saved on the first weekly pass after apply (still `applied` at day 3),
+// and later passes never recompute a saved baseline.
+@(test)
+curator_sweep_baseline_saved_before_verdict :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-base")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	day :: i64(86400)
+	applied := now - 3 * day
+
+	db_path := fmt.tprintf("%s/index.db", env.root)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	s1 := cs_source(db, "/tmp/cs-b1.jsonl", now)
+	cs_call(db, s1, (applied - 4 * day) * 1000, "bash:npm test", "err:npm_fail", 10)
+	cs_call(db, s1, (applied - 3 * day) * 1000, "bash:npm test", "", 10)
+	sq.close(db)
+	cid := cs_applied_case(t, "base3", "err:npm_fail", 10, 100, applied)
+
+	_, err := cs_run(now, db_path = db_path)
+	testing.expect_value(t, err, "")
+	c := cs_case(cid)
+	testing.expect_value(t, c.status, "applied")
+	testing.expect_value(t, c.baseline_hits, 10)
+	testing.expect_value(t, c.baseline_uses, 20)
+	testing.expect(t, c.baseline_rate > 0.49 && c.baseline_rate < 0.51, "baseline rate saved")
+
+	// More pre-apply history appearing later never changes the saved baseline.
+	db2, oerr2 := memory_open_db(db_path)
+	if !testing.expectf(t, oerr2 == "" && db2 != nil, "reopen: %s", oerr2) do return
+	cs_call(db2, s1, (applied - 2 * day) * 1000, "bash:npm test", "err:npm_fail", 10)
+	sq.close(db2)
+	_, err2 := cs_run(now + 3600, db_path = db_path)
+	testing.expect_value(t, err2, "")
+	c2 := cs_case(cid)
+	testing.expect_value(t, c2.baseline_hits, 10)
+	testing.expect_value(t, c2.baseline_uses, 20)
+}
+
+// The retired Deckhand-seeded curator job, enabled and due on the very first tick after launch,
+// is turned off before the due check and never runs.
+@(test)
+curator_sweep_seeded_job_due_on_first_tick_never_runs :: proc(t: ^testing.T) {
+	when ODIN_TEST {
+		context.allocator = runtime.heap_allocator()
+		env := cs_begin(t, "cs-jobtick")
+		defer cs_end(&env)
+		jobs_reset()
+		defer {
+			jobs_reset()
+			jobs_rows_free_all()
+		}
+		jobs_dir := folder_of(.Jobs)
+		if !testing.expect(t, jobs_dir != "", "jobs folder") do return
+		os.make_directory_all(jobs_dir)
+		mdir := skills_metrics_dir(context.temp_allocator)
+		os.make_directory_all(mdir)
+		cs_write(t, fmt.tprintf("%s/curator-job-seeded", mdir), "1\n")
+		gone := fmt.tprintf("%s/no-such-folder", env.root)
+		note := fmt.tprintf("%s/atlas-weekly-curator.md", jobs_dir)
+		cs_write(t, note, fmt.tprintf("---\ntype: job\nproject: atlas\nsummary: \"Atlas Weekly Curator\"\nupdated_by: deckhand\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 9 * * 0\"\nfolder: %s\nfor_project: atlas\naccess: read\nnotify: always\n---\n# Atlas Weekly Curator\n\n## Prompt\nSummarize.\n", gone))
+
+		row :: proc() -> Job_Row {
+			run_command(Jobs_Sync{})
+			for j in state.jobs do if j.id == "atlas-weekly-curator" do return j
+			return {}
+		}
+		// A previous launch (an older build, without the retirement) computed the due time.
+		curator_job_retire_checked = true
+		jobs_scan(true)
+		jobs_check(1_800_000_000)
+		due := row().next_due
+		if !testing.expect(t, due > 0, "due time computed") do return
+
+		// Relaunch (jobs_reset clears the per-process check): the first tick is past the due time.
+		jobs_reset()
+		jobs_scan(true)
+		jobs_first_check(due + 1)
+		r := row()
+		testing.expectf(t, r.last_at == 0 && r.last_status != "folder_missing", "retired job ran on the first tick: %v", r.last_status)
+		testing.expect(t, strings.contains(cs_read(note), "\nenabled: false\n"), cs_read(note))
+	}
+}

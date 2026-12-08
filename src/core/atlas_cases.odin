@@ -1075,6 +1075,36 @@ atlas_cases_list :: proc(status_filter, source_kind_filter: string, allocator :=
 	return out, ""
 }
 
+// Applies one compare-and-set workflow transition to a stored Case under a single atlas_cases_mu
+// acquisition (no observation fields change). Returns moved = false when the Case no longer matches.
+@(private = "package")
+atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_override: i64 = 0) -> (moved: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" || tr.to == "" do return false, "case_id and transition are required"
+	if !atlas_case_valid_status(tr.to) do return false, "invalid status"
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	for &c in store.cases {
+		if c.case_id != cid do continue
+		if tr.from != nil && !slice.contains(tr.from, c.status) do return false, ""
+		if tr.expect_linked && c.linked_proposal_id != tr.linked_from do return false, ""
+		c.status = tr.to
+		c.linked_proposal_id = tr.linked_to
+		c.auto_retired_ts = tr.auto_retired_ts
+		if tr.clear_dismissed {
+			c.dismissed_at_hits = 0
+			c.dismissed_at_sessions = 0
+		}
+		c.updated_ts = now
+		ok, serr := atlas_cases_store_save_locked(&store)
+		return ok, serr
+	}
+	return false, "case not found"
+}
+
 @(private = "package")
 atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked_proposal_id := "", applied_ts_override: i64 = 0) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
@@ -1406,6 +1436,28 @@ atlas_cases_record_verification :: proc(
 		}
 	}
 	return false, "case not found"
+}
+
+// Saves the Case's apply-anchored baseline once (weekly pass, Spec §3.6.B), so "Watching: baseline"
+// never shows 0/0 before the verdict. Compare-and-set: only while still `applied` in the same apply
+// cycle (applied_ts) and with no saved baseline yet; a saved baseline is never recomputed.
+@(private = "package")
+atlas_cases_set_baseline :: proc(case_id: string, applied_ts: i64, hits, uses: int) -> (saved: bool, err: string) {
+	if uses <= 0 do return false, ""
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	for &c in store.cases {
+		if c.case_id != case_id do continue
+		if c.status != "applied" || c.applied_ts != applied_ts || c.baseline_uses > 0 do return false, ""
+		c.baseline_hits = max(hits, 0)
+		c.baseline_uses = uses
+		c.baseline_rate = f64(c.baseline_hits) / f64(uses)
+		ok, serr := atlas_cases_store_save_locked(&store)
+		return ok, serr
+	}
+	return false, ""
 }
 
 // Authoritative (disk-backed) last scan timestamp for the weekly curator pass on memory_sync_worker.

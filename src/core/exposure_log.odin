@@ -947,6 +947,28 @@ exposure_log_attribution_snapshot :: proc(
 	return out, window_truncated
 }
 
+// Distinct session hashes in which entry `id` of `kind` was delivered (non-holdout, non-open) within
+// [from_ts, to_ts), from the hydrated exposure cache. ok = false when the log is unavailable.
+// Used by the weekly curator as the per-session "used the skill" measure for papercut Cases.
+@(private = "package")
+exposure_log_sessions_in_window :: proc(id, kind: string, from_ts, to_ts: i64, allocator := context.temp_allocator) -> (sessions: map[string]struct{}, ok: bool) {
+	sessions = make(map[string]struct{}, 8, allocator)
+	sync.lock(&exposure_log_mu)
+	defer sync.unlock(&exposure_log_mu)
+	mdir_raw := exposure_log_dir_locked(context.temp_allocator)
+	if mdir_raw == "" || memory_is_symlink_path(mdir_raw) || !os.is_dir(mdir_raw) do return sessions, false
+	real_mdir := fs_real(mdir_raw)
+	if real_mdir == "" do real_mdir = mdir_raw
+	if memory_is_symlink_path(fmt.tprintf("%s/%s", real_mdir, EXPOSURE_LOG_FILENAME)) do return sessions, false
+	exposure_cache_ensure_loaded_locked(real_mdir)
+	for ev in exposure_cache.recent_events {
+		if ev.ts < from_ts || ev.ts >= to_ts || ev.holdout || ev.is_open do continue
+		if ev.id != id || ev.kind != kind || ev.session_hash == "" do continue
+		sessions[strings.clone(ev.session_hash, allocator)] = {}
+	}
+	return sessions, true
+}
+
 // Aggregates non-holdout exposure/open counts and distinct UTC days per ID over the last
 // `window_days` (default 60d) strictly from the hydrated in-memory exposure cache (zero extra
 // disk reads when warm; never creates files or dirs). Used by Curator for L0 promotion candidates.

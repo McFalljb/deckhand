@@ -119,6 +119,7 @@ curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (pa
 // ---- retired opt-in weekly curator job (PR 6) ----
 
 CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
+CURATOR_JOB_ID :: "atlas-weekly-curator"
 
 @(private = "package")
 curator_job_retire_checked: bool // once per process (core thread)

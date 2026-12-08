@@ -49,6 +49,7 @@ Sp_Policy_Editor_State :: struct {
 	threshold_field:   Text_Field,
 	max_trig_field:    Text_Field,
 	shadow_mode:       bool,
+	orig_shadow_mode:  bool,
 	shadow_days_field: Text_Field,
 	projects_field:    Text_Field,
 	harnesses:         [3]bool, // pi, claude, codex (all false = all harnesses)
@@ -57,16 +58,20 @@ Sp_Policy_Editor_State :: struct {
 	err:               string, // heap
 	op:                Client_Async,
 	// Mod_Check async state
-	mod_check_op:      Client_Async,
-	mod_check_summary: string, // heap
-	mod_check_oob:     int,
-	mod_check_done:    bool,
+	mod_check_op:         Client_Async,
+	mod_check_summary:    string, // heap
+	mod_check_oob:        int,
+	mod_check_ledger_oob: int,
+	mod_check_checked:    int,
+	mod_check_await_mods: bool,
+	mod_check_done:       bool,
 }
 
 sp_pol: Sp_Policy_Editor_State
 
 sp_pol_select_idx :: proc(idx: int) {
 	if idx >= 0 && idx < len(atlas_page.policies) {
+		sp_clear_active_field()
 		sp_sections_set_str(&sp_pol.selected_id, atlas_page.policies[idx].id)
 		sp_pol.editing = false
 	}
@@ -82,6 +87,7 @@ sp_pol_start_new :: proc() {
 	tf_set(&sp_pol.threshold_field, "3")
 	tf_set(&sp_pol.max_trig_field, "3")
 	sp_pol.shadow_mode = false
+	sp_pol.orig_shadow_mode = false
 	tf_set(&sp_pol.shadow_days_field, "7")
 	tf_set(&sp_pol.projects_field, "")
 	sp_pol.harnesses = {}
@@ -105,7 +111,9 @@ sp_pol_start_edit :: proc(pol: core.Atlas_Wire_Policy) {
 	tf_set(&sp_pol.threshold_field, fmt.tprintf("%d", pol.threshold > 0 ? pol.threshold : 3))
 	tf_set(&sp_pol.max_trig_field, fmt.tprintf("%d", pol.max_triggers_per_session > 0 ? pol.max_triggers_per_session : 3))
 	sp_pol.shadow_mode = pol.shadow_mode
-	tf_set(&sp_pol.shadow_days_field, "7")
+	sp_pol.orig_shadow_mode = pol.shadow_mode
+	// Leave empty when editing so an existing shadow deadline (or already-enforcing policy) is preserved (shadow_days = 0).
+	tf_set(&sp_pol.shadow_days_field, "")
 	tf_set(&sp_pol.projects_field, pol.scope_projects)
 	sp_pol.harnesses = {}
 	if pol.scope_harnesses != "" {
@@ -137,16 +145,57 @@ sp_pol_submit :: proc() {
 		app.redraw = true
 		return
 	}
+	if sp_pol.is_new {
+		for existing in atlas_page.policies {
+			if strings.equal_fold(existing.id, id) {
+				sp_sections_set_str(&sp_pol.err, fmt.tprintf("Policy %q already exists — select it to edit instead.", existing.id))
+				app.redraw = true
+				return
+			}
+		}
+	}
 	kind := SP_POLICY_KINDS[clamp(sp_pol.kind_idx, 0, len(SP_POLICY_KINDS) - 1)]
 	rule := kind == core.POLICY_KIND_COMMAND_GUARD ? SP_POLICY_RULES[clamp(sp_pol.rule_idx, 0, len(SP_POLICY_RULES) - 1)] : ""
-	thresh, tok := strconv.parse_int(strings.trim_space(tf_text(&sp_pol.threshold_field)))
-	if !tok || thresh < 1 {
-		thresh = kind == core.POLICY_KIND_COMMAND_GUARD ? 1 : 3
+
+	// Strictly validate threshold against core bounds (never silently fall back to defaults).
+	thr_lo, thr_hi := core.POLICY_ERR_STREAK_MIN, core.POLICY_ERR_STREAK_MAX
+	if kind == core.POLICY_KIND_EXACT_RETRY {
+		thr_lo, thr_hi = core.POLICY_EXACT_RETRY_MIN, core.POLICY_EXACT_RETRY_MAX
+	} else if kind == core.POLICY_KIND_COMMAND_GUARD {
+		thr_lo, thr_hi = core.POLICY_COMMAND_GUARD_MIN, core.POLICY_COMMAND_GUARD_MAX
 	}
-	max_t, mok := strconv.parse_int(strings.trim_space(tf_text(&sp_pol.max_trig_field)))
-	if !mok || max_t < 1 do max_t = 3
-	sdays, sok := strconv.parse_int(strings.trim_space(tf_text(&sp_pol.shadow_days_field)))
-	if !sok || sdays < 0 do sdays = 7
+	thr_raw := strings.trim_space(tf_text(&sp_pol.threshold_field))
+	thresh, tok := strconv.parse_int(thr_raw)
+	if !tok || thresh < thr_lo || thresh > thr_hi {
+		sp_sections_set_str(&sp_pol.err, fmt.tprintf("Threshold must be an integer between %d and %d.", thr_lo, thr_hi))
+		app.redraw = true
+		return
+	}
+
+	max_raw := strings.trim_space(tf_text(&sp_pol.max_trig_field))
+	max_t, mok := strconv.parse_int(max_raw)
+	if !mok || max_t < core.POLICY_MAX_TRIGGERS_MIN || max_t > core.POLICY_MAX_TRIGGERS_MAX {
+		sp_sections_set_str(&sp_pol.err, fmt.tprintf("Max triggers/session must be an integer between %d and %d.", core.POLICY_MAX_TRIGGERS_MIN, core.POLICY_MAX_TRIGGERS_MAX))
+		app.redraw = true
+		return
+	}
+
+	sdays := 0
+	if sp_pol.shadow_mode {
+		sdays_raw := strings.trim_space(tf_text(&sp_pol.shadow_days_field))
+		if sdays_raw == "" {
+			// Preserve existing deadline on edit (shadow_days = 0); apply default 7d when newly enabling shadow mode.
+			sdays = (sp_pol.is_new || !sp_pol.orig_shadow_mode) ? core.POLICY_SHADOW_DEFAULT_DAYS : 0
+		} else {
+			parsed_days, sok := strconv.parse_int(sdays_raw)
+			if !sok || parsed_days < 0 || parsed_days > core.POLICY_SHADOW_MAX_DAYS {
+				sp_sections_set_str(&sp_pol.err, fmt.tprintf("Shadow days must be an integer between 0 and %d.", core.POLICY_SHADOW_MAX_DAYS))
+				app.redraw = true
+				return
+			}
+			sdays = parsed_days
+		}
+	}
 
 	hparts := make([dynamic]string, 0, 3, context.temp_allocator)
 	for hk, hi in SP_POLICY_HARNESSES {
@@ -166,7 +215,7 @@ sp_pol_submit :: proc() {
 		threshold                = thresh,
 		max_triggers_per_session = max_t,
 		shadow_mode              = sp_pol.shadow_mode,
-		shadow_days              = sp_pol.shadow_mode ? sdays : 0,
+		shadow_days              = sdays,
 		scope_projects           = sp,
 		scope_harnesses          = sh,
 		scope_models             = sm,
@@ -214,6 +263,28 @@ sp_mod_check_run :: proc() {
 	app.redraw = true
 }
 
+sp_mod_check_finalize :: proc() {
+	sp_pol.mod_check_await_mods = false
+	drift_count := 0
+	for m in atlas_page.mods do if m.status == "out_of_band" do drift_count += 1
+	total := sp_pol.mod_check_ledger_oob + drift_count
+	sp_pol.mod_check_oob = total
+	sp_pol.mod_check_done = true
+	msg: string
+	if total == 0 {
+		msg = fmt.tprintf("Mods clean (%d checked)", max(sp_pol.mod_check_checked, len(atlas_page.mods)))
+	} else if drift_count > 0 && sp_pol.mod_check_ledger_oob > 0 {
+		msg = fmt.tprintf("%d drifted mod(s) · %d out-of-band edit(s)", drift_count, sp_pol.mod_check_ledger_oob)
+	} else if drift_count > 0 {
+		msg = fmt.tprintf("%d approved mod(s) drifted on disk", drift_count)
+	} else {
+		msg = fmt.tprintf("%d out-of-band edit(s)", sp_pol.mod_check_ledger_oob)
+	}
+	sp_sections_set_str(&sp_pol.mod_check_summary, msg)
+	toast_show(msg, err = total > 0)
+	app.redraw = true
+}
+
 @(private = "file")
 sp_mod_check_apply :: proc(r: core.Result) {
 	if !r.ok {
@@ -222,18 +293,18 @@ sp_mod_check_apply :: proc(r: core.Result) {
 	}
 	wire: core.Atlas_Wire_Ledger_Check
 	if atlas_decode_temp(r.data, &wire) {
-		oob := max(0, wire.checked - wire.clean)
-		sp_pol.mod_check_oob = oob
-		sp_pol.mod_check_done = true
-		msg := oob == 0 ? fmt.tprintf("Mods clean (%d checked)", wire.checked) : fmt.tprintf("%d mod drift / out-of-band edit(s)", oob)
-		sp_sections_set_str(&sp_pol.mod_check_summary, msg)
-		toast_show(msg, err = oob > 0)
+		sp_pol.mod_check_ledger_oob = max(0, wire.checked - wire.clean)
+		sp_pol.mod_check_checked = wire.checked
 	} else {
-		sp_pol.mod_check_done = true
-		sp_sections_set_str(&sp_pol.mod_check_summary, "Mod check complete")
-		toast_show("Mod check complete")
+		sp_pol.mod_check_ledger_oob = 0
+		sp_pol.mod_check_checked = 0
 	}
+	// Refresh .Mods so newly computed per-mod `drift` flags are included before finalizing the summary.
+	sp_pol.mod_check_await_mods = true
 	atlas_res_refresh(.Mods, force = true)
+	if !atlas_page.res[.Mods].load.async.active {
+		sp_mod_check_finalize()
+	}
 	app.redraw = true
 }
 
@@ -255,12 +326,17 @@ sp_pol_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		case .Timed_Out: toast_show("Timed out checking mods", err = true)
 		}
 	}
+	if sp_pol.mod_check_await_mods && !atlas_page.res[.Mods].load.async.active {
+		changed = true
+		sp_mod_check_finalize()
+	}
 	return changed
 }
 
 sp_pol_async_clear :: proc(abandon := false) {
 	client_async_drop(&sp_pol.op, abandon = abandon)
 	client_async_drop(&sp_pol.mod_check_op, abandon = abandon)
+	sp_pol.mod_check_await_mods = false
 }
 
 @(private = "file")
@@ -548,7 +624,8 @@ sp_pol_editor_form :: proc(inner: f32) {
 				clay.Text("Shadow days", txt_single(th.text_muted, FONT_UI_SMALL))
 				sbox := clay.ID("sp_pol_sdays_box")
 				ui_hit_reg(sbox, Hit_Spage_Ex{kind = .Pol_Field_Shadow_Days})
-				ui_text_input({box_id = sbox, text_id = clay.ID("sp_pol_sdays_text"), field = &sp_pol.shadow_days_field, placeholder = "7", focused = sp_field_focused(&sp_pol.shadow_days_field), width = nw, height = FIELD_H, radius = RADIUS_SM})
+				sdays_ph := sp_pol.is_new ? "7" : "keep current (0)"
+				ui_text_input({box_id = sbox, text_id = clay.ID("sp_pol_sdays_text"), field = &sp_pol.shadow_days_field, placeholder = sdays_ph, focused = sp_field_focused(&sp_pol.shadow_days_field), width = nw, height = FIELD_H, radius = RADIUS_SM})
 			}
 		}
 	}

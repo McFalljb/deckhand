@@ -82,6 +82,8 @@ Sp_Skill_State :: struct {
 	new_name_field:    Text_Field,
 	new_desc_field:    Text_Field,
 	new_body_field:    Text_Field,
+	body_caret_shown:  string, // temp (current layout)
+	body_caret_at:     int,
 	new_models_field:  Text_Field,
 	new_projects_csv:  string, // heap
 	new_harnesses:     [ATLAS_HARNESS_COUNT]bool,
@@ -107,6 +109,7 @@ SP_NEW_SKILL_STARTER_BODY :: "1. Run `git status` and verify the workspace is cl
 
 sp_skill_select_deckhand_idx :: proc(idx: int) {
 	if idx < 0 || idx >= len(atlas_page.skills) do return
+	sp_clear_active_field()
 	sk := atlas_page.skills[idx]
 	sp_skill.sel_is_native = false
 	sp_sections_set_str(&sp_skill.sel_key, sk.name)
@@ -116,6 +119,7 @@ sp_skill_select_deckhand_idx :: proc(idx: int) {
 
 sp_skill_select_native_idx :: proc(idx: int) {
 	if idx < 0 || idx >= len(atlas_page.native_skills) do return
+	sp_clear_active_field()
 	ns := atlas_page.native_skills[idx]
 	sp_skill.sel_is_native = true
 	sp_sections_set_str(&sp_skill.sel_key, ns.source_path)
@@ -170,6 +174,7 @@ sp_skill_new_open :: proc() {
 	tf_set(&sp_skill.new_name_field, "")
 	tf_set(&sp_skill.new_desc_field, "")
 	tf_set(&sp_skill.new_body_field, SP_NEW_SKILL_STARTER_BODY)
+	tf_end(&sp_skill.new_body_field, false)
 	tf_set(&sp_skill.new_models_field, "")
 	sp_sections_set_str(&sp_skill.new_projects_csv, "")
 	sp_skill.new_harnesses = {}
@@ -323,7 +328,6 @@ sp_skill_run_verify :: proc(sk: core.Atlas_Wire_Deckhand_Skill, run_checks: bool
 	app.redraw = true
 }
 
-@(private = "file")
 sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 	heap := runtime.heap_allocator()
 	if !r.ok {
@@ -339,6 +343,11 @@ sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 			sp_skill.verify_ok = wire.ok
 			sp_sections_set_str(&sp_skill.verify_summary, wire.ok ? "Lint passed (0 issues)" : fmt.tprintf("Lint found %d issue(s)", len(wire.issues)))
 			for iss in wire.issues do append(&sp_skill.verify_issues, strings.clone(iss, heap))
+		} else {
+			sp_skill.verify_has_result = true
+			sp_skill.verify_ok = false
+			sp_sections_set_str(&sp_skill.verify_summary, "Could not parse skill lint response")
+			toast_show("Could not parse skill lint response", err = true)
 		}
 	} else {
 		wire: Sp_Wire_Skill_Verify
@@ -349,6 +358,11 @@ sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 			sp_sections_set_str(&sp_skill.verify_digest, wire.checks_digest)
 			for iss in wire.lint_issues do append(&sp_skill.verify_issues, strings.clone(iss, heap))
 			for cm in wire.commands_missing do append(&sp_skill.verify_issues, strings.clone(fmt.tprintf("Missing command: %s", cm), heap))
+		} else {
+			sp_skill.verify_has_result = true
+			sp_skill.verify_ok = false
+			sp_sections_set_str(&sp_skill.verify_summary, "Could not parse skill verification response")
+			toast_show("Could not parse skill verification response", err = true)
 		}
 	}
 	app.redraw = true
@@ -545,7 +559,7 @@ sp_skill_new_drawer :: proc(w: f32) {
 		clay.Text("Create New Deckhand Skill", txt_single(th.text, WEIGHT_BOLD))
 		if sp_skill.new_err != "" do ui_err_line(sp_skill.new_err, inner, max_lines = 2)
 
-		clay.Text("Slug (lowercase letters, digits, - or _)", txt_single(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(clip("Slug (lowercase letters, digits, - or _)", inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 		nbox := clay.ID("sp_sk_new_name_box")
 		ui_hit_reg(nbox, Hit_Spage_Ex{kind = .Skill_New_Name_Box})
 		ui_text_input({box_id = nbox, text_id = clay.ID("sp_sk_new_name_text"), field = &sp_skill.new_name_field, placeholder = "e.g. deploy-check", focused = sp_field_focused(&sp_skill.new_name_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
@@ -555,10 +569,39 @@ sp_skill_new_drawer :: proc(w: f32) {
 		ui_hit_reg(dbox, Hit_Spage_Ex{kind = .Skill_New_Desc_Box})
 		ui_text_input({box_id = dbox, text_id = clay.ID("sp_sk_new_desc_text"), field = &sp_skill.new_desc_field, placeholder = "When and how agents should use this skill", focused = sp_field_focused(&sp_skill.new_desc_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
 
-		clay.Text("Body (Markdown steps + Error Recovery)", txt_single(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(clip("Body (Markdown · Enter adds newline)", inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 		bbox := clay.ID("sp_sk_new_body_box")
 		ui_hit_reg(bbox, Hit_Spage_Ex{kind = .Skill_New_Body_Box})
-		ui_text_input({box_id = bbox, text_id = clay.ID("sp_sk_new_body_text"), field = &sp_skill.new_body_field, placeholder = "1. Run check…", focused = sp_field_focused(&sp_skill.new_body_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
+		body_focused := sp_field_focused(&sp_skill.new_body_field)
+		body_hov := ui_hover == Hit(Hit_Spage_Ex{kind = .Skill_New_Body_Box})
+		sp_skill.new_body_field.multiline = true
+		body_inner_w := max(px(80), fw - px(2 * SP_2))
+		sp_skill.body_caret_shown = ""
+		if clay.UI(bbox)({
+			layout = {sizing = {clay.SizingFixed(fw), clay.SizingFit({min = px(112), max = px(180)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = .Top}},
+			backgroundColor = cc(th.bg_field),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			border = {color = cc(body_focused ? th.accent : mix(th.border, th.text_muted, body_hov ? 0.5 : 0)), width = clay.BorderOutside(pu(body_focused ? FOCUS_RING_W : core.BORDER_W))},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			s := tf_text(&sp_skill.new_body_field)
+			if s == "" && !body_focused {
+				clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", body_inner_w, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
+			} else {
+				shown := s
+				if body_focused {
+					combined := strings.concatenate({s[:sp_skill.new_body_field.cursor], ime.marked, "▏", s[sp_skill.new_body_field.cursor:]}, context.temp_allocator)
+					raw_caret := sp_skill.new_body_field.cursor + clamp(ime.caret, 0, len(ime.marked))
+					shown, sp_skill.body_caret_at = wrap_long_tokens_with_offset(combined, raw_caret, body_inner_w, FONT_MONO)
+					sp_skill.body_caret_shown = shown
+				} else {
+					shown = wrap_long_tokens(s, body_inner_w, FONT_MONO)
+				}
+				if clay.UI(clay.ID("sp_sk_new_body_text"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+					clay.TextDynamic(shown, txt_wrap(th.text, FONT_MONO, .Words))
+				}
+			}
+		}
 
 		clay.Text("Harnesses (none = all 5)", txt_single(th.text_muted, FONT_UI_SMALL))
 		hws: [ATLAS_HARNESS_COUNT]f32
@@ -584,6 +627,24 @@ sp_skill_new_drawer :: proc(w: f32) {
 			sp_ex_btn(clay.ID("sp_sk_new_cancel"), "Cancel", {kind = .Skill_New_Cancel}, disabled = sp_skill.new_op.active)
 		}
 	}
+}
+
+sp_skill_matches_filter :: proc(sk: core.Atlas_Wire_Deckhand_Skill, filter: Sp_Skill_Filter, q: string) -> bool {
+	switch filter {
+	case .All, .Deckhand:
+		if sk.status == "archived" do return false
+	case .Atlas_Learned:
+		if sk.status == "archived" || sk.created_by != "agent" do return false
+	case .Shadowed:
+		if sk.status == "archived" || len(sk.shadowed_by) == 0 do return false
+	case .Stale:
+		if sk.status != "stale" do return false
+	case .Archived:
+		if sk.status != "archived" do return false
+	case .Native:
+		return false
+	}
+	return q == "" || atlas_search_matches(q, sk.name, sk.description, sk.evidence, sk.status)
 }
 
 @(private = "file")
@@ -627,16 +688,7 @@ sp_skill_master_list :: proc(w: f32, sel_dh_idx, sel_nat_idx: int) {
 		shown := 0
 		if sp_skill.filter != .Native {
 			for sk, i in atlas_page.skills {
-				switch sp_skill.filter {
-				case .All:           if sk.status == "archived" do continue
-				case .Deckhand:      if sk.status == "archived" do continue
-				case .Atlas_Learned: if sk.status == "archived" || sk.created_by != "agent" do continue
-				case .Shadowed:      if sk.status == "archived" || len(sk.shadowed_by) == 0 do continue
-				case .Stale:         if sk.status != "stale" do continue
-				case .Archived:      if sk.status != "archived" do continue
-				case .Native:        continue
-				}
-				if q != "" && !atlas_search_matches(q, sk.name, sk.description, sk.evidence, sk.status) do continue
+				if !sp_skill_matches_filter(sk, sp_skill.filter, q) do continue
 				shown += 1
 				on := !sp_skill.sel_is_native && i == sel_dh_idx
 				rid := clay.ID("sp_sk_drow", u32(i))
@@ -890,10 +942,14 @@ sp_skill_native_detail :: proc(ns: core.Atlas_Wire_Native_Skill, idx: int, inner
 
 // ---- Skills Enter & Click handlers ----
 
+sp_skill_body_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> ([4]f32, bool) {
+	if !sp_skill.new_open || sp_skill.body_caret_shown == "" do return {}, false
+	return multiline_caret_rect(cmds, sp_skill.body_caret_shown, sp_skill.body_caret_at)
+}
+
 sp_skill_enter :: proc() -> bool {
 	if sp_skill.new_open && (spage.active_field == &sp_skill.new_name_field ||
 	   spage.active_field == &sp_skill.new_desc_field ||
-	   spage.active_field == &sp_skill.new_body_field ||
 	   spage.active_field == &sp_skill.new_models_field) {
 		sp_skill_new_submit()
 		return true
@@ -924,12 +980,14 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Skill_Search_Box:
 		sp_focus_field(&sp_skill.search_field, clay.ID("sp_sk_search_text"), clay.ID("sp_sk_search_box"))
 	case .Skill_Filter:
+		sp_clear_active_field()
 		sp_skill.filter = Sp_Skill_Filter(clamp(h.idx, 0, len(Sp_Skill_Filter) - 1))
 	case .Skill_Select_Deckhand:
 		sp_skill_select_deckhand_idx(h.idx)
 	case .Skill_Select_Native:
 		sp_skill_select_native_idx(h.idx)
 	case .Skill_View_Mode:
+		sp_clear_active_field()
 		sp_skill.view_mode = Sp_Skill_View_Mode(clamp(h.idx, 0, 1))
 	case .Skill_New_Toggle:
 		if sp_skill.new_open {

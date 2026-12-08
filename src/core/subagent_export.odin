@@ -1660,7 +1660,8 @@ codex_staged_agent_overrides :: proc(
 }
 
 // Renders a single subagent profile as it would be exported for `harness` ("pi", "claude",
-// "codex", "agy", "copilot") for live preview in Settings -> Subagents.
+// "codex", "agy", "copilot") for live preview in Settings -> Subagents, mirroring
+// `subagent_collect_for_harness` / `subagent_export_load_custom_dir` filtering & fallback semantics.
 subagent_preview_harness_export :: proc(
 	harness, slug, raw_md: string,
 	is_builtin: bool,
@@ -1668,23 +1669,30 @@ subagent_preview_harness_export :: proc(
 	allocator := context.temp_allocator,
 ) -> string {
 	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
-	if h == "" || h == "pi" {
+	if h == "" do h = "pi"
+	fm, parsed_body, has_fm := subagent_parse_md(raw_md, context.temp_allocator)
+	if has_fm && !subagent_export_matches_harness(fm.harnesses, h) {
+		return fmt.aprintf("# Not exported for %s (excluded by harnesses filter)", h, allocator = allocator)
+	}
+	if h == "pi" {
 		return strings.clone(raw_md, allocator)
 	}
-	fm, parsed_body, _ := subagent_parse_md(raw_md, context.temp_allocator)
-	clean_body := subagent_export_sanitize_body(parsed_body, context.temp_allocator)
 	role_meta: Subagent_Role_Meta
-	fallback_desc := fmt.tprintf("Deckhand %s subagent", slug)
+	fallback_desc := fmt.tprintf("Custom subagent: %s", slug)
+	body := subagent_export_sanitize_body(parsed_body, context.temp_allocator)
 	if is_builtin {
-		for m in SUBAGENT_ROLES {
-			if m.role == slug {
-				role_meta = m
-				fallback_desc = role_meta.description
-				break
+		if m, ok := subagent_role_meta(slug); ok {
+			role_meta = m
+			fallback_desc = m.description
+			if body == "" {
+				prof := subagent_load_role_profile(m, context.temp_allocator)
+				body = prof.default_text
 			}
 		}
+	} else if body == "" {
+		return fmt.aprintf("# Not exported for %s (empty prompt body — skipped by export)", h, allocator = allocator)
 	}
-	entry := subagent_export_build_entry(slug, is_builtin, scope_kind, role_meta, fm, clean_body, fallback_desc, context.temp_allocator)
+	entry := subagent_export_build_entry(slug, is_builtin, scope_kind, role_meta, fm, body, fallback_desc, context.temp_allocator)
 	switch h {
 	case "claude":  return subagent_render_claude_entry_md(entry, allocator)
 	case "codex":   return subagent_render_codex_agent_toml(entry, allocator)

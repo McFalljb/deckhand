@@ -12,6 +12,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:strconv"
 import "core:strings"
@@ -87,10 +88,18 @@ Sp_Job_Limit_Edit_State :: struct {
 	err:   string, // heap
 }
 
+Sp_Confirm_UI_State :: struct {
+	caller_idx:         int, // 0=Script, 1=Control, 2=Panel
+	auto_confirm_open:  bool,
+	auto_confirm_cls:   int,
+	auto_confirm_caller: int,
+}
+
 sp_agy_add: Sp_Agy_Add_State
 sp_overlays: Sp_Overlays_State
 sp_atlas_budget: Sp_Atlas_Budget_State
 sp_job_limit_edit: Sp_Job_Limit_Edit_State
+sp_confirm_ui: Sp_Confirm_UI_State
 
 // ---- Safety prompts tables ----
 
@@ -369,11 +378,12 @@ sp_open_atlas_model_picker :: proc(is_review: bool, anchor: [4]f32) {
 
 sp_atlas_model_picker_row :: proc(label: string, s: ^core.Setting, is_review: bool) {
 	_, hint := sp_button_text(s)
-	btn_id := clay.ID(is_review ? "sp_atlas_review_model_btn" : "sp_atlas_inv_model_btn")
 	cur := is_review ? state.settings.review_model : state.settings.investigator_model
 	btn_lbl := cur != "" ? fmt.tprintf("%s ▾", clip(cur, px(180), FONT_UI_SMALL)) : "Choose model ▾"
-	if sp_row(label, hint, nil, controls_w = sp_ex_btn_w(btn_lbl)) {
-		sp_ex_btn(btn_id, btn_lbl, {kind = is_review ? .Atlas_Review_Model_Pick : .Atlas_Investigator_Model_Pick})
+	cw := text_w(btn_lbl, FONT_UI_SMALL) + px(2 * (SP_2 + 2))
+	// Register in spage.items so review_model / investigator_model stay keyboard Tab/Space reachable.
+	if sp_row(label, hint, nil, controls_w = cw) {
+		sp_button(sp_item({do_ = .Edit_Setting, action = s.id}), btn_lbl)
 	}
 }
 
@@ -392,45 +402,44 @@ sp_section_sessions :: proc(rows: []core.Settings_File_Row) {
 	}
 	if sp_card("Safety prompts") {
 		room := max(spage.card_w - px(2 * SP_3), px(140))
-		// 1) Caller x Command Class matrix (Settings.confirm -> Set_Confirm_Policy)
+		// 1) Caller x Command Class direct 3-way selector (Settings.confirm -> Set_Confirm_Policy)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_2), pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
 			clay.Text("Caller confirmation rules", txt_single(th.text, WEIGHT_BOLD))
-			lines, _ := wrap_clip("Choose whether Script, Control, and Panel callers must Ask, are Trusted, or run Auto for each command class.", room, 2, FONT_UI_SMALL)
+			lines, _ := wrap_clip("Choose whether Script, Control, or Panel callers must Ask, are Trusted, or run Auto for each command class. Setting Auto asks to confirm first.", room, 2, FONT_UI_SMALL)
 			clay.TextDynamic(lines, txt_wrap(th.text_muted, FONT_UI_SMALL))
-		}
-		col_w := clamp(room * 0.19, px(54), px(88))
-		lbl_w := max(px(64), room - 3 * col_w - px(3 * SP_2))
-		// Header row
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(24))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			if clay.UI()({layout = {sizing = {clay.SizingFixed(lbl_w), clay.SizingFit()}}}) {
-				clay.Text("Action class", txt_single(th.text_muted, FONT_UI_SMALL))
-			}
-			for cl in SP_CONFIRM_CALLER_LABELS {
-				if clay.UI()({layout = {sizing = {clay.SizingFixed(col_w), clay.SizingFit()}, childAlignment = {x = .Center}}}) {
-					clay.TextDynamic(clip(cl, col_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_1), 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				for cl, ki in SP_CONFIRM_CALLER_LABELS {
+					sp_ex_btn(clay.ID("sp_ccaller", u32(ki)), cl, {kind = .Confirm_Policy_Caller, idx = ki}, active = sp_confirm_ui.caller_idx == ki)
 				}
 			}
 		}
+		ki := clamp(sp_confirm_ui.caller_idx, 0, len(SP_CONFIRM_CALLERS) - 1)
+		caller := SP_CONFIRM_CALLERS[ki]
+		mw := sp_ex_btn_w("Ask") + sp_ex_btn_w("Trusted") + sp_ex_btn_w("Auto") + px(2 * SP_1)
 		for cls, ci in SP_CONFIRM_CLASSES {
-			if clay.UI()({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(30))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-				border = {color = cc(th.border), width = {top = ci == 0 ? 0 : pu(core.BORDER_W)}},
-			}) {
-				if clay.UI()({layout = {sizing = {clay.SizingFixed(lbl_w), clay.SizingFit()}}}) {
-					clay.TextDynamic(clip(SP_CONFIRM_CLASS_LABELS[ci], lbl_w, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
+			cur := state.settings.confirm[caller][cls]
+			if sp_row(SP_CONFIRM_CLASS_LABELS[ci], "", controls_w = mw) {
+				for mode in core.Confirm_Mode {
+					sp_ex_btn(
+						clay.ID("sp_cpol", u32(ci * 4 + int(mode))),
+						SP_CONFIRM_MODE_LABELS[mode],
+						{kind = .Confirm_Policy_Set, idx = ci, idx2 = int(mode)},
+						active = cur == mode,
+						warn = mode == .Auto && cur == .Auto,
+					)
 				}
-				for caller, ki in SP_CONFIRM_CALLERS {
-					mode := state.settings.confirm[caller][cls]
-					if clay.UI()({layout = {sizing = {clay.SizingFixed(col_w), clay.SizingFit()}, childAlignment = {x = .Center}}}) {
-						sp_ex_btn(
-							clay.ID("sp_cpol", u32(ci * 4 + ki)),
-							SP_CONFIRM_MODE_LABELS[mode],
-							{kind = .Confirm_Policy_Cycle, idx = ci, idx2 = ki},
-							active = mode == .Ask,
-							warn = mode == .Auto,
-							tip = fmt.tprintf("Click to cycle %s · %s (Ask / Trusted / Auto)", SP_CONFIRM_CALLER_LABELS[ki], SP_CONFIRM_CLASS_LABELS[ci]),
-							max_w = col_w,
-						)
+			}
+			if sp_confirm_ui.auto_confirm_open && sp_confirm_ui.auto_confirm_cls == ci && sp_confirm_ui.auto_confirm_caller == ki {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_2)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
+					backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+				}) {
+					prompt := fmt.tprintf("Allow %s to run %s without asking?", SP_CONFIRM_CALLER_LABELS[ki], SP_CONFIRM_CLASS_LABELS[ci])
+					pl, _ := wrap_clip(prompt, room, 2, FONT_UI_SMALL)
+					clay.TextDynamic(pl, txt_wrap(th.text, FONT_UI_SMALL))
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+						sp_ex_btn(clay.ID("sp_cauto_ok"), "Allow Auto", {kind = .Confirm_Policy_Auto_Confirm}, warn = true)
+						sp_ex_btn(clay.ID("sp_cauto_no"), "Cancel", {kind = .Confirm_Policy_Auto_Cancel})
 					}
 				}
 			}
@@ -859,15 +868,38 @@ sp_job_limit_cmd :: proc(row: Job_Limit_Row, val: f64) -> core.Set_Job_Limits {
 
 sp_job_limit_apply_custom :: proc() {
 	if !sp_job_limit_edit.open do return
+	row := sp_job_limit_edit.row
 	raw := strings.trim_space(tf_text(&sp_job_limit_edit.field))
-	v, ok := strconv.parse_f64(raw)
-	if !ok || v < 0 {
-		sp_sections_set_str(&sp_job_limit_edit.err, "Enter a valid non-negative number")
-		app.redraw = true
-		return
+	val: f64
+	#partial switch row {
+	case .Max_Cost, .Day, .Week, .Month:
+		v, ok := strconv.parse_f64(raw)
+		if !ok || math.is_nan(v) || math.is_inf(v, 0) || v < 0 || v > 100_000 {
+			sp_sections_set_str(&sp_job_limit_edit.err, "Enter a finite USD amount between 0 and 100,000")
+			app.redraw = true
+			return
+		}
+		val = v
+	case:
+		iv, ok := strconv.parse_i64(raw)
+		lo, hi: i64 = 0, 86400
+		#partial switch row {
+		case .Timeout:     lo, hi = 0, 86400
+		case .Max_Turns:   lo, hi = 0, 10000
+		case .Concurrency: lo, hi = 0, 64
+		case .Loop_Calls:  lo, hi = 2, 1000
+		case .Stall:       lo, hi = 60, 86400
+		case .Fail_Pause:  lo, hi = 1, 1000
+		}
+		if !ok || iv < lo || iv > hi {
+			sp_sections_set_str(&sp_job_limit_edit.err, fmt.tprintf("Enter an integer between %d and %d", lo, hi))
+			app.redraw = true
+			return
+		}
+		val = f64(iv)
 	}
 	sp_sections_set_str(&sp_job_limit_edit.err, "")
-	ui_do_checked(sp_job_limit_cmd(sp_job_limit_edit.row, v), JOB_LIMIT_LABELS[sp_job_limit_edit.row])
+	ui_do_checked(sp_job_limit_cmd(row, val), JOB_LIMIT_LABELS[row])
 	sp_job_limit_edit.open = false
 	sp_clear_active_field()
 	app.redraw = true
@@ -911,14 +943,38 @@ sp_sections_enter :: proc() -> bool {
 
 sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 	#partial switch h.kind {
-	case .Confirm_Policy_Cycle:
-		if h.idx >= 0 && h.idx < len(SP_CONFIRM_CLASSES) && h.idx2 >= 0 && h.idx2 < len(SP_CONFIRM_CALLERS) {
+	case .Confirm_Policy_Caller:
+		sp_confirm_ui.caller_idx = clamp(h.idx, 0, len(SP_CONFIRM_CALLERS) - 1)
+		sp_confirm_ui.auto_confirm_open = false
+	case .Confirm_Policy_Set:
+		if h.idx >= 0 && h.idx < len(SP_CONFIRM_CLASSES) && h.idx2 >= 0 && h.idx2 < len(core.Confirm_Mode) {
+			ki := clamp(sp_confirm_ui.caller_idx, 0, len(SP_CONFIRM_CALLERS) - 1)
+			caller := SP_CONFIRM_CALLERS[ki]
 			cls := SP_CONFIRM_CLASSES[h.idx]
-			caller := SP_CONFIRM_CALLERS[h.idx2]
+			next := core.Confirm_Mode(h.idx2)
 			cur := state.settings.confirm[caller][cls]
-			next := core.Confirm_Mode((int(cur) + 1) % len(core.Confirm_Mode))
-			ui_do_checked(core.Set_Confirm_Policy{caller = caller, class = cls, mode = next}, "Confirmation policy")
+			if next == .Auto && cur != .Auto {
+				sp_confirm_ui.auto_confirm_open = true
+				sp_confirm_ui.auto_confirm_cls = h.idx
+				sp_confirm_ui.auto_confirm_caller = ki
+			} else {
+				sp_confirm_ui.auto_confirm_open = false
+				if next != cur {
+					ui_do_checked(core.Set_Confirm_Policy{caller = caller, class = cls, mode = next}, "Confirmation policy")
+				}
+			}
 		}
+	case .Confirm_Policy_Auto_Confirm:
+		if sp_confirm_ui.auto_confirm_open &&
+		   sp_confirm_ui.auto_confirm_cls >= 0 && sp_confirm_ui.auto_confirm_cls < len(SP_CONFIRM_CLASSES) &&
+		   sp_confirm_ui.auto_confirm_caller >= 0 && sp_confirm_ui.auto_confirm_caller < len(SP_CONFIRM_CALLERS) {
+			caller := SP_CONFIRM_CALLERS[sp_confirm_ui.auto_confirm_caller]
+			cls := SP_CONFIRM_CLASSES[sp_confirm_ui.auto_confirm_cls]
+			sp_confirm_ui.auto_confirm_open = false
+			ui_do_checked(core.Set_Confirm_Policy{caller = caller, class = cls, mode = .Auto}, "Confirmation policy")
+		}
+	case .Confirm_Policy_Auto_Cancel:
+		sp_confirm_ui.auto_confirm_open = false
 	case .Close_Confirm_Cycle:
 		if h.idx >= 0 && h.idx < len(SP_CLOSE_TAB_KINDS) && h.idx2 >= 0 && h.idx2 < len(core.Close_Confirm) {
 			ui_do_checked(core.Set_Close_Confirm{tab_kind = SP_CLOSE_TAB_KINDS[h.idx], rule = core.Close_Confirm(h.idx2)}, "Close tab prompt")
@@ -964,6 +1020,7 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Atlas_Budget_Preset:
 		ui_do_checked(core.Set_Review_Budget{tokens = h.idx}, "Review token budget")
 		sp_atlas_budget.editing = false
+		sp_clear_active_field()
 	case .Atlas_Budget_Edit:
 		sp_atlas_budget.editing = !sp_atlas_budget.editing
 		sp_sections_set_str(&sp_atlas_budget.err, "")
@@ -993,6 +1050,10 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 			steps := JOB_LIMIT_STEPS[row]
 			if h.idx2 >= 0 && h.idx2 < len(steps) {
 				ui_do_checked(sp_job_limit_cmd(row, steps[h.idx2]), JOB_LIMIT_LABELS[row])
+				if sp_job_limit_edit.open && sp_job_limit_edit.row == row {
+					sp_job_limit_edit.open = false
+					sp_clear_active_field()
+				}
 			}
 		}
 	case .Job_Limit_Edit_Toggle:

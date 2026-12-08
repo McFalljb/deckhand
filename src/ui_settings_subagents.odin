@@ -72,29 +72,37 @@ Sp_Sub_Draft :: struct {
 	async:             bool,
 	timeout_field:     Text_Field,
 	dirty:             bool,
+	edit_gen:          u64,
+	saved_desc:        string, // heap; snapshot when save starts
+	saved_excl:        string, // heap
+	saved_tout:        string, // heap
 }
 
 Sp_Sub_State :: struct {
-	search_field:    Text_Field,
-	filter:          Sp_Sub_Filter,
-	view_mode:       Sp_Sub_View_Mode,
-	preview_harness: int, // 0..4 into ATLAS_HARNESS_KEYS
-	sel_is_native:   bool,
-	sel_key:         string, // heap; profile key or native path
-	draft:           Sp_Sub_Draft,
+	search_field:             Text_Field,
+	filter:                   Sp_Sub_Filter,
+	view_mode:                Sp_Sub_View_Mode,
+	preview_harness:          int, // 0..4 into ATLAS_HARNESS_KEYS
+	sel_is_native:            bool,
+	sel_key:                  string, // heap; profile key or native path
+	draft:                    Sp_Sub_Draft,
+	// Dirty-switch confirmation prompt
+	pending_switch_active:    bool,
+	pending_switch_is_native: bool,
+	pending_switch_idx:       int,
 	// Inline drawers (Settings-local text fields routed via settings_page_field)
-	new_open:        bool,
-	new_tpl_idx:     int,
-	new_scope_proj:  bool,
-	new_slug_field:  Text_Field,
-	new_err:         string, // heap
-	clone_open:      bool,
-	clone_field:     Text_Field,
-	reset_confirm:   bool,
-	adopt_all_open:  bool,
-	adopt_all_arch:  bool,
-	adopt_nat_open:  bool,
-	adopt_nat_arch:  bool,
+	new_open:                 bool,
+	new_tpl_idx:              int,
+	new_scope_proj:           bool,
+	new_slug_field:           Text_Field,
+	new_err:                  string, // heap
+	clone_open:               bool,
+	clone_field:              Text_Field,
+	reset_confirm:            bool,
+	adopt_all_open:           bool,
+	adopt_all_arch:           bool,
+	adopt_nat_open:           bool,
+	adopt_nat_arch:           bool,
 }
 
 sp_sub: Sp_Sub_State
@@ -139,17 +147,83 @@ sp_sub_load_draft :: proc(p: core.Atlas_Wire_Subagent_Profile) {
 	sp_sub.draft.async = p.async
 	tf_set(&sp_sub.draft.timeout_field, p.timeout_ms > 0 ? fmt.tprintf("%d", p.timeout_ms) : "")
 	sp_sub.draft.dirty = false
+	sp_sub.draft.edit_gen += 1
+	sp_sub.pending_switch_active = false
 }
 
-sp_sub_select_profile_idx :: proc(idx: int) {
+sp_sub_mark_dirty :: proc() {
+	sp_sub.draft.dirty = true
+	sp_sub.draft.edit_gen += 1
+}
+
+sp_sub_select_profile_idx :: proc(idx: int, force := false) {
 	if idx < 0 || idx >= len(atlas_page.subagent_profiles.profiles) do return
 	p := atlas_page.subagent_profiles.profiles[idx]
+	pk := atlas_subprof_key(p, context.temp_allocator)
+	if !force && sp_sub.draft.dirty && !sp_sub.sel_is_native && sp_sub.sel_key != pk {
+		sp_sub.pending_switch_active = true
+		sp_sub.pending_switch_is_native = false
+		sp_sub.pending_switch_idx = idx
+		app.redraw = true
+		return
+	}
+	sp_clear_active_field()
+	sp_sub.pending_switch_active = false
 	sp_sub.sel_is_native = false
-	sp_sections_set_str(&sp_sub.sel_key, atlas_subprof_key(p, context.temp_allocator))
+	sp_sections_set_str(&sp_sub.sel_key, pk)
 	sp_sub.clone_open = false
 	sp_sub.reset_confirm = false
 	sp_sub.adopt_nat_open = false
 	sp_sub_load_draft(p)
+}
+
+sp_sub_select_native_idx :: proc(idx: int, force := false) {
+	if idx < 0 || idx >= len(atlas_page.subagent_profiles.custom_files) do return
+	path := atlas_page.subagent_profiles.custom_files[idx].path
+	if !force && sp_sub.draft.dirty && (!sp_sub.sel_is_native || sp_sub.sel_key != path) {
+		sp_sub.pending_switch_active = true
+		sp_sub.pending_switch_is_native = true
+		sp_sub.pending_switch_idx = idx
+		app.redraw = true
+		return
+	}
+	sp_clear_active_field()
+	sp_sub.pending_switch_active = false
+	sp_sub.sel_is_native = true
+	sp_sections_set_str(&sp_sub.sel_key, path)
+	sp_sub.adopt_nat_open = false
+}
+
+@(private = "file")
+sp_str_slices_equal :: proc(a, b: []string) -> bool {
+	if len(a) != len(b) do return false
+	for s, i in a do if s != b[i] do return false
+	return true
+}
+
+@(private = "file")
+sp_sub_find_loaded_profile :: proc(key: string) -> ^core.Atlas_Wire_Subagent_Profile {
+	for &p in atlas_page.subagent_profiles.profiles {
+		if atlas_subprof_key(p, context.temp_allocator) == key do return &p
+	}
+	return nil
+}
+
+// Called from atlas_op_apply on .Subprof_Patch success (only after core reply confirms r.ok && !r.pending).
+sp_sub_patch_done :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
+	_ = kind; _ = r; _ = arg2; _ = bval
+	if sp_sub.draft.key == key &&
+	   sp_sub.draft.edit_gen == uval &&
+	   tf_text(&sp_sub.draft.desc_field) == sp_sub.draft.saved_desc &&
+	   tf_text(&sp_sub.draft.exclude_field) == sp_sub.draft.saved_excl &&
+	   tf_text(&sp_sub.draft.timeout_field) == sp_sub.draft.saved_tout {
+		sp_sub.draft.dirty = false
+	}
+	if arg1 != "" {
+		toast_show(fmt.tprintf("Saved subagent %s", arg1))
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -170,7 +244,7 @@ sp_sub_ensure_selection :: proc() -> (prof_idx: int, nat_idx: int) {
 		}
 	}
 	if len(profs) > 0 {
-		sp_sub_select_profile_idx(0)
+		sp_sub_select_profile_idx(0, force = true)
 		return 0, -1
 	}
 	if len(nats) > 0 {
@@ -181,7 +255,9 @@ sp_sub_ensure_selection :: proc() -> (prof_idx: int, nat_idx: int) {
 	return -1, -1
 }
 
-// Saves all 15 frontmatter fields from the current draft via core.Subagent_Profile_Set.
+// Saves ONLY changed frontmatter fields from the current draft via core.Subagent_Profile_Set.
+// Never sends untouched empty slices (e.g. mcp_servers = []) and waits for core reply in sp_sub_patch_done
+// before clearing dirty or showing the Saved toast.
 sp_sub_save_draft :: proc() -> bool {
 	if sp_sub.draft.role == "" do return false
 	pk := sp_sub.draft.key
@@ -208,31 +284,80 @@ sp_sub_save_draft :: proc() -> bool {
 	}
 	desc := strings.trim_space(tf_text(&sp_sub.draft.desc_field))
 	cmd := core.Subagent_Profile_Set{
-		role            = sp_sub.draft.role,
-		scope           = sp_sub.draft.scope,
-		project_cwd     = sp_sub.draft.project_cwd,
-		expected_hash   = sp_sub.draft.expected_hash,
-		description     = desc,
-		mode            = sp_sub.draft.mode,
-		model           = sp_sub.draft.model,
-		thinking        = sp_sub.draft.thinking,
-		fallback_models = sp_sub.draft.fallback_models[:],
-		cross_provider  = sp_sub.draft.cross_provider,
-		tools           = sp_sub.draft.tools[:],
-		exclude_tools   = excl[:],
-		skills          = sp_sub.draft.skills[:],
-		mcp_servers     = sp_sub.draft.mcp_servers[:],
-		harnesses       = sp_sub.draft.harnesses[:],
-		projects        = sp_sub.draft.projects[:],
-		async           = sp_sub.draft.async,
-		timeout_ms      = tout,
+		role          = sp_sub.draft.role,
+		scope         = sp_sub.draft.scope,
+		project_cwd   = sp_sub.draft.project_cwd,
+		expected_hash = sp_sub.draft.expected_hash,
 	}
-	ok := atlas_op_start(.Subprof_Patch, cmd, key = pk)
-	if ok {
+	orig := sp_sub_find_loaded_profile(pk)
+	any_changed := false
+	if orig == nil || desc != strings.trim_space(orig.description) {
+		cmd.description = desc
+		any_changed = true
+	}
+	if orig == nil || sp_sub.draft.mode != (orig.read_only ? "read-only" : "writer") {
+		cmd.mode = sp_sub.draft.mode
+		any_changed = true
+	}
+	if orig == nil || sp_sub.draft.model != orig.model {
+		cmd.model = sp_sub.draft.model
+		any_changed = true
+	}
+	if orig == nil || sp_sub.draft.thinking != orig.thinking {
+		cmd.thinking = sp_sub.draft.thinking
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.fallback_models[:], orig.fallback_models) {
+		cmd.fallback_models = sp_sub.draft.fallback_models[:]
+		any_changed = true
+	}
+	if orig == nil || sp_sub.draft.cross_provider != orig.cross_provider {
+		cmd.cross_provider = sp_sub.draft.cross_provider
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.tools[:], orig.tools) {
+		cmd.tools = sp_sub.draft.tools[:]
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(excl[:], orig.exclude_tools) {
+		cmd.exclude_tools = excl[:]
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.skills[:], orig.skills) {
+		cmd.skills = sp_sub.draft.skills[:]
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.mcp_servers[:], orig.mcp_servers) {
+		cmd.mcp_servers = sp_sub.draft.mcp_servers[:]
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.harnesses[:], orig.harnesses) {
+		cmd.harnesses = sp_sub.draft.harnesses[:]
+		any_changed = true
+	}
+	if orig == nil || !sp_str_slices_equal(sp_sub.draft.projects[:], orig.projects) {
+		cmd.projects = sp_sub.draft.projects[:]
+		any_changed = true
+	}
+	if orig == nil || sp_sub.draft.async != orig.async {
+		cmd.async = sp_sub.draft.async
+		any_changed = true
+	}
+	if orig == nil || int(tout) != orig.timeout_ms {
+		cmd.timeout_ms = tout
+		any_changed = true
+	}
+	if !any_changed {
 		sp_sub.draft.dirty = false
-		toast_show(fmt.tprintf("Saved subagent %s", sp_sub.draft.role))
+		toast_show("No changes to save")
+		app.redraw = true
+		return false
 	}
-	return ok
+	sp_sections_set_str(&sp_sub.draft.saved_desc, tf_text(&sp_sub.draft.desc_field))
+	sp_sections_set_str(&sp_sub.draft.saved_excl, tf_text(&sp_sub.draft.exclude_field))
+	sp_sections_set_str(&sp_sub.draft.saved_tout, tf_text(&sp_sub.draft.timeout_field))
+	gen := sp_sub.draft.edit_gen
+	return atlas_op_start(.Subprof_Patch, cmd, key = pk, arg1 = sp_sub.draft.role, uval = gen)
 }
 
 // ---- Pickers for Subagent Form ----
@@ -246,7 +371,7 @@ sp_sub_open_model_picker :: proc(anchor: [4]f32) {
 	opts := picker_build_pi_model_options(top = top[:], cur_model = is_inh ? "" : cur, cur_in_top = is_inh)
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
 		sp_sections_set_str(&sp_sub.draft.model, val)
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -272,7 +397,7 @@ sp_sub_open_thinking_picker :: proc(anchor: [4]f32) {
 	}
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
 		sp_sections_set_str(&sp_sub.draft.thinking, val)
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -295,7 +420,7 @@ sp_sub_open_fallback_picker :: proc(anchor: [4]f32) {
 		if !atlas_subprof_has_str(sp_sub.draft.fallback_models[:], val) {
 			if sp_sub.draft.fallback_models.allocator.procedure == nil do sp_sub.draft.fallback_models.allocator = runtime.heap_allocator()
 			append(&sp_sub.draft.fallback_models, strings.clone(val, runtime.heap_allocator()))
-			sp_sub.draft.dirty = true
+			sp_sub_mark_dirty()
 			app.redraw = true
 		}
 	}
@@ -338,7 +463,7 @@ sp_sub_open_skills_picker :: proc(anchor: [4]f32) {
 	}
 	on_apply :: proc(ids: []string, _: rawptr) {
 		sp_sub_set_str_list(&sp_sub.draft.skills, ids)
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -381,7 +506,7 @@ sp_sub_open_mcp_picker :: proc(anchor: [4]f32) {
 	}
 	on_apply :: proc(ids: []string, _: rawptr) {
 		sp_sub_set_str_list(&sp_sub.draft.mcp_servers, ids)
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -421,7 +546,7 @@ sp_sub_open_projects_picker :: proc(anchor: [4]f32) {
 	}
 	on_apply :: proc(ids: []string, _: rawptr) {
 		sp_sub_set_str_list(&sp_sub.draft.projects, ids)
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -687,6 +812,19 @@ sp_sub_detail_pane :: proc(w: f32, prof_idx, nat_idx: int) {
 		p := atlas_page.subagent_profiles.profiles[prof_idx]
 		pk := atlas_subprof_key(p, context.temp_allocator)
 		mutating := atlas_subprof_mutating(pk)
+
+		// Dirty-switch confirmation banner
+		if sp_sub.pending_switch_active {
+			if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.waiting, 0.12), border_col = with_alpha(th.waiting, 0.65))) {
+				msg := fmt.tprintf("Discard unsaved changes to %s?", sp_sub.draft.role != "" ? sp_sub.draft.role : p.role)
+				ml, _ := wrap_clip(msg, max(px(80), inner - px(2 * SP_2)), 2, FONT_UI_SMALL)
+				clay.TextDynamic(ml, txt_wrap(th.text, FONT_UI_SMALL))
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					sp_ex_btn(clay.ID("sp_sub_disc_ok"), "Discard", {kind = .Sub_Discard_Confirm}, warn = true)
+					sp_ex_btn(clay.ID("sp_sub_disc_no"), "Keep editing", {kind = .Sub_Discard_Cancel})
+				}
+			}
+		}
 
 		// Detail header: slug + badges + stats (flow-safe for narrow centres)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -1057,7 +1195,7 @@ sp_sub_add_custom_tool :: proc() {
 	if !atlas_subprof_has_str(sp_sub.draft.tools[:], t) {
 		if sp_sub.draft.tools.allocator.procedure == nil do sp_sub.draft.tools.allocator = runtime.heap_allocator()
 		append(&sp_sub.draft.tools, strings.clone(t, runtime.heap_allocator()))
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	}
 	tf_set(&sp_sub.draft.tool_custom_field, "")
 }
@@ -1069,7 +1207,7 @@ sp_sub_add_custom_mcp :: proc() {
 	if !atlas_subprof_has_str(sp_sub.draft.mcp_servers[:], t) {
 		if sp_sub.draft.mcp_servers.allocator.procedure == nil do sp_sub.draft.mcp_servers.allocator = runtime.heap_allocator()
 		append(&sp_sub.draft.mcp_servers, strings.clone(t, runtime.heap_allocator()))
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	}
 	tf_set(&sp_sub.draft.mcp_custom_field, "")
 }
@@ -1133,21 +1271,29 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Sub_Select_Profile:
 		sp_sub_select_profile_idx(h.idx)
 	case .Sub_Select_Native:
-		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.custom_files) {
-			sp_sub.sel_is_native = true
-			sp_sections_set_str(&sp_sub.sel_key, atlas_page.subagent_profiles.custom_files[h.idx].path)
-			sp_sub.adopt_nat_open = false
+		sp_sub_select_native_idx(h.idx)
+	case .Sub_Discard_Confirm:
+		if sp_sub.pending_switch_active {
+			is_nat := sp_sub.pending_switch_is_native
+			tidx := sp_sub.pending_switch_idx
+			sp_sub.pending_switch_active = false
+			sp_sub.draft.dirty = false
+			if is_nat do sp_sub_select_native_idx(tidx, force = true)
+			else do sp_sub_select_profile_idx(tidx, force = true)
 		}
+	case .Sub_Discard_Cancel:
+		sp_sub.pending_switch_active = false
 	case .Sub_View_Mode:
+		sp_clear_active_field()
 		sp_sub.view_mode = Sp_Sub_View_Mode(clamp(h.idx, 0, len(Sp_Sub_View_Mode) - 1))
 	case .Sub_Preview_Harness:
 		sp_sub.preview_harness = clamp(h.idx, 0, ATLAS_HARNESS_COUNT - 1)
 	case .Sub_Field_Desc:
 		sp_focus_field(&sp_sub.draft.desc_field, clay.ID("sp_sub_desc_text"), clay.ID("sp_sub_desc_box"))
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Mode_Toggle:
 		sp_sections_set_str(&sp_sub.draft.mode, h.idx == 1 ? "read-only" : "writer")
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Model_Pick:
 		sp_sub_open_model_picker(anchor_of(clay.ID("sp_sub_model_btn"), app.pointer))
 	case .Sub_Thinking_Pick:
@@ -1158,17 +1304,17 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 		if h.idx >= 0 && h.idx < len(sp_sub.draft.fallback_models) {
 			delete(sp_sub.draft.fallback_models[h.idx], heap)
 			ordered_remove(&sp_sub.draft.fallback_models, h.idx)
-			sp_sub.draft.dirty = true
+			sp_sub_mark_dirty()
 		}
 	case .Sub_Fallback_Move:
 		j := h.idx + h.idx2
 		if h.idx >= 0 && h.idx < len(sp_sub.draft.fallback_models) && j >= 0 && j < len(sp_sub.draft.fallback_models) {
 			sp_sub.draft.fallback_models[h.idx], sp_sub.draft.fallback_models[j] = sp_sub.draft.fallback_models[j], sp_sub.draft.fallback_models[h.idx]
-			sp_sub.draft.dirty = true
+			sp_sub_mark_dirty()
 		}
 	case .Sub_Cross_Provider_Toggle:
 		sp_sub.draft.cross_provider = !sp_sub.draft.cross_provider
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Tool_Toggle:
 		if h.idx < len(SP_SUB_PORTABLE_TOOLS) {
 			tok := SP_SUB_PORTABLE_TOOLS[h.idx]
@@ -1195,14 +1341,14 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 				}
 			}
 		}
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Tool_Custom_Box:
 		sp_focus_field(&sp_sub.draft.tool_custom_field, clay.ID("sp_sub_tool_ctext"), clay.ID("sp_sub_tool_cbox"))
 	case .Sub_Tool_Custom_Add:
 		sp_sub_add_custom_tool()
 	case .Sub_Exclude_Tools_Box:
 		sp_focus_field(&sp_sub.draft.exclude_field, clay.ID("sp_sub_excl_text"), clay.ID("sp_sub_excl_box"))
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Skills_Pick:
 		sp_sub_open_skills_picker(anchor_of(clay.ID("sp_sub_skills_btn"), app.pointer))
 	case .Sub_Mcp_Pick:
@@ -1226,18 +1372,19 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 				append(&sp_sub.draft.harnesses, strings.clone(hk, heap))
 			}
 		}
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Projects_Pick:
 		sp_sub_open_projects_picker(anchor_of(clay.ID("sp_sub_proj_pick"), app.pointer))
 	case .Sub_Async_Toggle:
 		sp_sub.draft.async = !sp_sub.draft.async
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Timeout_Box:
 		sp_focus_field(&sp_sub.draft.timeout_field, clay.ID("sp_sub_tout_text"), clay.ID("sp_sub_tout_box"))
-		sp_sub.draft.dirty = true
+		sp_sub_mark_dirty()
 	case .Sub_Form_Save:
 		_ = sp_sub_save_draft()
 	case .Sub_Form_Revert:
+		sp_clear_active_field()
 		if prof_idx, _ := sp_sub_ensure_selection(); prof_idx >= 0 {
 			sp_sub_load_draft(atlas_page.subagent_profiles.profiles[prof_idx])
 		}
@@ -1288,8 +1435,12 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 			p := atlas_page.subagent_profiles.profiles[h.idx]
 			pk := atlas_subprof_key(p, context.temp_allocator)
 			if !atlas_subprof_mutating(pk) {
-				op_kind: Atlas_Op_Kind = p.is_builtin ? .Subprof_Reset : .Subprof_Delete
-				_ = atlas_op_start(op_kind, core.Subagent_Profile_Set{role = p.role, scope = p.scope_kind, project_cwd = p.project_path, reset = true}, key = pk)
+				sp_clear_active_field()
+				if p.is_builtin {
+					_ = atlas_op_start(.Subprof_Reset, core.Subagent_Profile_Set{role = p.role, reset = true, expected_hash = p.hash}, key = pk)
+				} else {
+					_ = atlas_op_start(.Subprof_Delete, core.Subagent_Profile_Delete{role = p.role, scope = p.scope_kind, project_cwd = p.project_path, expected_hash = p.hash}, key = pk)
+				}
 				sp_sub.reset_confirm = false
 			}
 		}

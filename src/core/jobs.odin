@@ -35,6 +35,7 @@ import "core:hash"
 import "core:encoding/json"
 import jg "../jsonguard"
 import "core:fmt"
+import "core:math"
 import "core:math/rand"
 import "core:mem/virtual"
 import "core:os"
@@ -407,7 +408,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		money :: proc(dst: ^f64, v: Maybe(f64)) -> bool {
 			x, ok := v.?
 			if !ok do return true
-			if x < 0 do return false
+			if math.is_nan(x) || math.is_inf(x, 0) || x < 0 do return false
 			dst^ = x
 			return true
 		}

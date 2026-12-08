@@ -46,11 +46,14 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Nav_Section,
 	Open_Atlas_Ops,
 	// Multi-field edit inputs (Machine Add, Agy Add, etc.)
+	Edit_Inline_Box,
 	Edit_Machine_Target,
 	Edit_Machine_Name,
-	Edit_Machine_Via,
 	// Sessions & Safety Prompts
-	Confirm_Policy_Cycle,
+	Confirm_Policy_Caller,
+	Confirm_Policy_Set,
+	Confirm_Policy_Auto_Confirm,
+	Confirm_Policy_Auto_Cancel,
 	Close_Confirm_Cycle,
 	// Harnesses & Accounts
 	Agy_Add_Open,
@@ -93,6 +96,8 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Sub_Filter,
 	Sub_Select_Profile,
 	Sub_Select_Native,
+	Sub_Discard_Confirm,
+	Sub_Discard_Cancel,
 	Sub_View_Mode,
 	Sub_Preview_Harness,
 	Sub_Field_Desc,
@@ -279,15 +284,16 @@ Spage :: struct {
 	arena:   virtual.Arena, // their strings
 	more:    map[string]bool, // the cards showing all their files (owned keys)
 	// Active text input on extended authoring pages (when non-nil, overrides search/edit in settings_page_field)
-	active_field:   ^Text_Field,
-	active_text_id: clay.ElementId,
-	active_box_id:  clay.ElementId,
+	active_field:     ^Text_Field,
+	active_text_id:   clay.ElementId,
+	active_box_id:    clay.ElementId,
+	active_field_gen: u64,
+	layout_gen:       u64,
 	edit:    struct {
 		kind:         Sp_Edit_Kind,
 		target:       string, // the row's path (owned)
 		field:        Text_Field,
 		name_field:   Text_Field, // optional display name (Add_Machine)
-		via_field:    Text_Field, // optional SSH jump/transport via (Add_Machine)
 		err:          string, // why the last try failed (owned)
 		op:           Client_Async, // in-flight separate-core commit
 		pending_kind: Sp_Edit_Kind, // kind of in-flight commit
@@ -361,6 +367,7 @@ sp_focus_field :: proc(f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	spage.active_field = f
 	spage.active_text_id = text_id
 	spage.active_box_id = box_id
+	spage.active_field_gen = spage.layout_gen
 	spage.sel = -1
 	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	app.redraw = true
@@ -370,6 +377,46 @@ sp_clear_active_field :: proc() {
 	spage.active_field = nil
 	spage.active_text_id = {}
 	spage.active_box_id = {}
+}
+
+// Returns true when spage.active_field points to a hidden/unmounted input (closed drawer,
+// switched view mode, switched section, or element absent from the latest Clay layout).
+sp_active_field_stale :: proc() -> bool {
+	f := spage.active_field
+	if f == nil do return false
+	if tf_text(&spage.search) != "" do return true
+	if f == &spage.edit.field || f == &spage.edit.name_field {
+		if spage.edit.kind != .Add_Machine do return true
+	} else if f == &sp_agy_add.dir_field || f == &sp_agy_add.name_field || f == &sp_agy_add.project_field || f == &sp_agy_add.location_field {
+		if spage.section != .Agents || !sp_agy_add.open do return true
+	} else if f == &sp_atlas_budget.field {
+		if spage.section != .Atlas || !sp_atlas_budget.editing do return true
+	} else if f == &sp_job_limit_edit.field {
+		if spage.section != .Jobs || !sp_job_limit_edit.open do return true
+	} else if f == &sp_sub.search_field {
+		if spage.section != .Subagents do return true
+	} else if f == &sp_sub.new_slug_field {
+		if spage.section != .Subagents || !sp_sub.new_open do return true
+	} else if f == &sp_sub.clone_field {
+		if spage.section != .Subagents || !sp_sub.clone_open do return true
+	} else if f == &sp_sub.draft.desc_field || f == &sp_sub.draft.tool_custom_field || f == &sp_sub.draft.exclude_field || f == &sp_sub.draft.mcp_custom_field || f == &sp_sub.draft.timeout_field {
+		if spage.section != .Subagents || sp_sub.sel_is_native || sp_sub.view_mode != .Form do return true
+	} else if f == &sp_skill.search_field {
+		if spage.section != .Skills do return true
+	} else if f == &sp_skill.new_name_field || f == &sp_skill.new_desc_field || f == &sp_skill.new_body_field || f == &sp_skill.new_models_field {
+		if spage.section != .Skills || !sp_skill.new_open do return true
+	} else if f == &sp_skill.models_field {
+		if spage.section != .Skills || sp_skill.sel_is_native || sp_skill.view_mode != .Form do return true
+	} else if f == &sp_pol.id_field || f == &sp_pol.threshold_field || f == &sp_pol.max_trig_field || f == &sp_pol.shadow_days_field || f == &sp_pol.projects_field || f == &sp_pol.models_field || f == &sp_pol.why_field {
+		if spage.section != .Policies || !sp_pol.editing do return true
+		if f == &sp_pol.id_field && !sp_pol.is_new do return true
+		if f == &sp_pol.shadow_days_field && !sp_pol.shadow_mode do return true
+	}
+	// If at least one layout frame has run since sp_focus_field, also verify the box was actually laid out.
+	if spage.layout_gen > spage.active_field_gen && spage.active_box_id.id != 0 && !clay.GetElementData(spage.active_box_id).found {
+		return true
+	}
+	return false
 }
 
 sp_field_focused :: proc(f: ^Text_Field) -> bool {
@@ -475,6 +522,7 @@ settings_page_sync :: proc() {
 
 // The focused field (ui.odin focused_field): active authoring field, else add/rename edit field, else search.
 settings_page_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if sp_active_field_stale() do sp_clear_active_field()
 	if spage.active_field != nil do return spage.active_field, spage.active_text_id, spage.active_box_id
 	if spage.edit.kind != .None do return &spage.edit.field, clay.ID("sp_edit_text"), clay.ID("sp_edit_box")
 	return &spage.search, clay.ID("sp_search_text"), clay.ID("sp_search_box")
@@ -490,7 +538,6 @@ sp_edit_begin :: proc(kind: Sp_Edit_Kind, target, text: string) {
 	tf_set(&spage.edit.field, text)
 	tf_select_all(&spage.edit.field)
 	tf_set(&spage.edit.name_field, "")
-	tf_set(&spage.edit.via_field, "")
 	spage.sel = -1
 	if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	app.redraw = true
@@ -526,7 +573,7 @@ sp_detached_free :: proc(d: ^Sp_Detached_Edit, abandon := true) {
 }
 
 sp_edit_end :: proc() {
-	if spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field || spage.active_field == &spage.edit.via_field {
+	if spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field {
 		sp_clear_active_field()
 	}
 	if spage.edit.op.active {
@@ -599,8 +646,7 @@ sp_edit_commit :: proc() {
 		return
 	case .Add_Machine:
 		m_name := strings.trim_space(tf_text(&spage.edit.name_field))
-		m_via := strings.trim_space(tf_text(&spage.edit.via_field))
-		cmd, has_cmd = core.Machine_Add{name = m_name, target = name, via = m_via}, true
+		cmd, has_cmd = core.Machine_Add{name = m_name, target = name}, true
 	case .Rename_Machine:
 		if name != "" {
 			if no, ok := core.machine_row_no(spage.edit.target); ok {
@@ -854,14 +900,14 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		settings_page_off()
 		atlas_page_open(.Inbox)
 		return
+	case .Edit_Inline_Box:
+		sp_clear_active_field()
+		return
 	case .Edit_Machine_Target:
 		sp_focus_field(&spage.edit.field, clay.ID("sp_edit_text"), clay.ID("sp_edit_box"))
 		return
 	case .Edit_Machine_Name:
 		sp_focus_field(&spage.edit.name_field, clay.ID("sp_mach_name_text"), clay.ID("sp_mach_name_box"))
-		return
-	case .Edit_Machine_Via:
-		sp_focus_field(&spage.edit.via_field, clay.ID("sp_mach_via_text"), clay.ID("sp_mach_via_box"))
 		return
 	}
 	if sp_sections_click(h) do return
@@ -894,12 +940,18 @@ sp_toggle_setting :: proc(id: string) {
 }
 
 @(private = "file")
-sp_edit_setting :: proc(id: string) {
+sp_edit_setting :: proc(id: string, item_k := -1) {
 	switch id {
 	case "agent_name":
 		sp_edit_begin(.Agent_Name, "", state.settings.agent_name)
 	case "pi_path":
 		sp_edit_begin(.Pi_Path, "", state.settings.pi_path)
+	case "review_model":
+		anchor := item_k >= 0 ? anchor_of(sp_id(item_k), app.pointer) : anchor_of(clay.ID("spbody"), app.pointer)
+		sp_open_atlas_model_picker(true, anchor)
+	case "investigator_model":
+		anchor := item_k >= 0 ? anchor_of(sp_id(item_k), app.pointer) : anchor_of(clay.ID("spbody"), app.pointer)
+		sp_open_atlas_model_picker(false, anchor)
 	case "confirm_policy", "confirm_close":
 		spage.section, spage.top = .Sessions, true
 		tf_set(&spage.search, "")
@@ -953,7 +1005,7 @@ sp_run :: proc(k: int) {
 	case .Edit_Save:      sp_edit_commit()
 	case .Edit_Cancel:    if !spage.edit.op.active do sp_edit_end()
 	case .Toggle_Setting: sp_toggle_setting(it.action)
-	case .Edit_Setting:   sp_edit_setting(it.action)
+	case .Edit_Setting:   sp_edit_setting(it.action, k)
 	}
 }
 
@@ -976,8 +1028,10 @@ sp_open_file :: proc(path: string) {
 
 settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	if !settings_page_shown() do return false
+	if sp_active_field_stale() do sp_clear_active_field()
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	editing := (spage.edit.kind != .None || spage.active_field != nil) && state.focus_widget == "settings_page"
+	multiline_active := spage.active_field != nil && spage.active_field.multiline && state.focus_widget == "settings_page"
 	#partial switch e.key_code {
 	case .ESCAPE:
 		switch {
@@ -996,17 +1050,29 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 		}
 		sp_step(shift ? -1 : 1)
 	case .DOWN:
-		if editing do return false
-		sp_step(1)
+		if multiline_active {
+			tf_line_move(spage.active_field, 1)
+		} else if editing {
+			return false
+		} else {
+			sp_step(1)
+		}
 	case .UP:
-		if editing do return false
-		sp_step(-1)
+		if multiline_active {
+			tf_line_move(spage.active_field, -1)
+		} else if editing {
+			return false
+		} else {
+			sp_step(-1)
+		}
 	case .LEFT, .RIGHT:
 		if spage.sel < 0 do return false
 		sp_step(e.key_code == .LEFT ? -1 : 1)
 	case .ENTER, .KP_ENTER:
-		if spage.active_field != nil {
-			if spage.edit.kind == .Add_Machine && (spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field || spage.active_field == &spage.edit.via_field) {
+		if multiline_active {
+			tf_insert(spage.active_field, "\n")
+		} else if spage.active_field != nil {
+			if spage.edit.kind == .Add_Machine && (spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field) {
 				sp_edit_commit()
 			} else if !sp_active_field_enter() {
 				sp_clear_active_field()
@@ -1144,6 +1210,7 @@ sp_section_is_master_detail :: proc(sec: core.Setting_Section) -> bool {
 
 settings_page_layout :: proc() {
 	th := theme()
+	spage.layout_gen += 1
 	virtual.arena_destroy(&spage.arena)
 	_ = virtual.arena_init_growing(&spage.arena)
 	if spage.items.allocator.procedure == nil do spage.items.allocator = runtime.heap_allocator()
@@ -1932,8 +1999,10 @@ sp_edit_row :: proc(title, placeholder: string) {
 	btns_w := text_w(save_lbl, FONT_UI_SMALL) + text_w("Cancel", FONT_UI_SMALL) + px(4 * (SP_2 + 2) + 2 * SP_2)
 	field_w := clamp(room - btns_w, px(80), px(320))
 	if sp_row(title, spage.edit.err, stack = true, controls_w = field_w + btns_w) {
+		ebox := clay.ID("sp_edit_box")
+		ui_hit_reg(ebox, Hit_Spage_Ex{kind = .Edit_Inline_Box})
 		ui_text_input({
-			box_id      = clay.ID("sp_edit_box"),
+			box_id      = ebox,
 			text_id     = clay.ID("sp_edit_text"),
 			field       = &spage.edit.field,
 			placeholder = placeholder,
@@ -1947,7 +2016,7 @@ sp_edit_row :: proc(title, placeholder: string) {
 	}
 }
 
-// Upgraded Add Machine inline form exposing Target, optional Display Name, and optional SSH Jump (via).
+// Upgraded Add Machine inline form exposing SSH target and optional Display Name.
 @(private = "file")
 sp_machine_add_row :: proc() {
 	th := theme()
@@ -1984,20 +2053,6 @@ sp_machine_add_row :: proc() {
 			field       = &spage.edit.name_field,
 			placeholder = "e.g. build-box (defaults to host)",
 			focused     = sp_field_focused(&spage.edit.name_field),
-			width       = fw,
-			height      = FIELD_H,
-			radius      = RADIUS_MD,
-		})
-		// SSH Jump / via (optional)
-		vbox := clay.ID("sp_mach_via_box")
-		ui_hit_reg(vbox, Hit_Spage_Ex{kind = .Edit_Machine_Via})
-		clay.Text("SSH jump / transport via (optional)", txt_single(th.text_muted, FONT_UI_SMALL))
-		ui_text_input({
-			box_id      = vbox,
-			text_id     = clay.ID("sp_mach_via_text"),
-			field       = &spage.edit.via_field,
-			placeholder = "e.g. bastion or relay host",
-			focused     = sp_field_focused(&spage.edit.via_field),
 			width       = fw,
 			height      = FIELD_H,
 			radius      = RADIUS_MD,

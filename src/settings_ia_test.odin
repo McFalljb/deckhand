@@ -7,7 +7,9 @@ package main
 // Harness Overlays, Machine_Add name+via, Agents_Md_Propose, Mod_Check, and separate-core async polling).
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -17,6 +19,7 @@ import "core:time"
 import "core"
 import cw "corewire"
 import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
@@ -31,9 +34,16 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_job_limit_edit.open = false
 	sp_inst_propose_clear()
 	sp_pol.editing = false
+	sp_pol.mod_check_done = false
+	sp_pol.mod_check_await_mods = false
+	sp_pol.mod_check_oob = 0
+	sp_pol.mod_check_ledger_oob = 0
+	sp_confirm_ui = {}
 	sp_sub.new_open = false
 	sp_sub.clone_open = false
 	sp_sub.reset_confirm = false
+	sp_sub.pending_switch_active = false
+	sp_sub.draft.dirty = false
 	sp_skill.new_open = false
 	sp_overlays.loaded = false
 	sp_sections_set_str(&sp_overlays.err, "")
@@ -115,6 +125,48 @@ settings_ia_all_12_sections_layout_and_legacy_aliases :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	// Also audit with open editors at narrow & standard widths:
+	// Subagents Form, Skills + New Skill, Policies editor, Agents Antigravity Add, Machines Add.
+	atlas_subprof_refresh(force = true)
+	sp_sub.view_mode = .Form
+	sp_skill_new_open()
+	sp_pol_start_new()
+	sp_agy_add_open()
+	for w in ([2]f32{WINDOW_MIN_W, 1280}) {
+		spage.section = .Subagents
+		_ = ui_layout(w, AUDIT_H)
+		for b in audit(ui_layout(w, AUDIT_H), fmt.tprintf("ia open-editor w=%v Subagents", w), w) {
+			problems += 1
+			if problems <= 20 do testing.expectf(t, false, "%s", b)
+		}
+		spage.section = .Skills
+		_ = ui_layout(w, AUDIT_H)
+		for b in audit(ui_layout(w, AUDIT_H), fmt.tprintf("ia open-editor w=%v Skills+New", w), w) {
+			problems += 1
+			if problems <= 20 do testing.expectf(t, false, "%s", b)
+		}
+		spage.section = .Policies
+		_ = ui_layout(w, AUDIT_H)
+		for b in audit(ui_layout(w, AUDIT_H), fmt.tprintf("ia open-editor w=%v Policies+Edit", w), w) {
+			problems += 1
+			if problems <= 20 do testing.expectf(t, false, "%s", b)
+		}
+		spage.section = .Agents
+		_ = ui_layout(w, AUDIT_H)
+		for b in audit(ui_layout(w, AUDIT_H), fmt.tprintf("ia open-editor w=%v Agents+AgyAdd", w), w) {
+			problems += 1
+			if problems <= 20 do testing.expectf(t, false, "%s", b)
+		}
+		state.settings.remote_machines = true
+		spage.section = .Machines
+		sp_edit_begin(.Add_Machine, "", "dev@box")
+		_ = ui_layout(w, AUDIT_H)
+		for b in audit(ui_layout(w, AUDIT_H), fmt.tprintf("ia open-editor w=%v Machines+Add", w), w) {
+			problems += 1
+			if problems <= 20 do testing.expectf(t, false, "%s", b)
+		}
+		sp_edit_end()
+	}
 	testing.expect_value(t, problems, 0)
 }
 
@@ -147,37 +199,44 @@ settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing
 		testing.expectf(t, found, "settings_search(%q) must find %q", tc.q, tc.want_id)
 	}
 
-	// Seed live Subagents, Skills, Policies, Mods into atlas_page cache
-	atlas_subprof_apply(core.Result{ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"sec-auditor","slug":"sec-auditor","is_builtin":false,"scope_kind":"global","project_path":"","title":"Security Auditor","description":"Checks auth invariants","read_only":true,"mode":"read-only","model":"anthropic/claude-sonnet-4","thinking":"high","fallback_models":[],"cross_provider":false,"tools":["read"],"exclude_tools":[],"skills":[],"mcp_servers":[],"harnesses":[],"projects":[],"async":false,"timeout_ms":0,"path":"/tmp/sec-auditor.md","exists":true,"customized":true,"text":"","default_text":"","hash":"h1","bytes":10,"lines":1,"estimated_tokens":2,"shadowed_by":[]}],"custom_files":[],"templates":[]}`})
-	atlas_skills_apply(core.Result{ok = true, data = `{"deckhand_skills":[{"name":"deploy-verify","description":"Verify deploy checklist","status":"stale","created_by":"agent","version":2,"usage_count":4,"last_used_ts":1700000000,"locked":false,"pinned":false,"allow_atlas_patches":true,"evidence":"Failed twice in CI","scope_harnesses":[],"scope_projects":[],"scope_models":[],"scope_invalid":false,"path":"/tmp/SKILL.md","assets":{"file_count":0,"total_bytes":0,"has_assets":false,"trusted":true,"dirty":false},"shadowed_by":[]}],"native_skills":[]}`})
-	atlas_policies_apply(core.Result{ok = true, data = `{"count":1,"policies":[{"id":"rg-guard","kind":"command_guard","rule":"prefer_rg_over_grep","enabled":true,"threshold":1,"max_triggers_per_session":3,"scope_projects":"","scope_harnesses":"pi","scope_models":"","shadow_mode":false,"shadow_until_ts":0,"why":"Faster search","created_by":"user","created_ts":1,"updated_ts":1,"nudge_text":"","shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""}]}`})
-	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"focus-timer","name":"Focus Timer","version":"1.0.0","description":"Tracks focus intervals","created_by":"user","claim":"Reduces context switches","metric":"","status":"loaded","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
+	// Seed 2 items per live entity so non-zero index (idx = 1) jump-and-select & sp_results real layout are verified!
+	atlas_subprof_apply(core.Result{ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"first-agent","slug":"first-agent","is_builtin":false,"scope_kind":"global","project_path":"","title":"First","description":"First profile","read_only":false,"mode":"writer","model":"","thinking":"","fallback_models":[],"cross_provider":false,"tools":[],"exclude_tools":[],"skills":[],"mcp_servers":[],"harnesses":[],"projects":[],"async":false,"timeout_ms":0,"path":"/tmp/first.md","exists":true,"customized":true,"text":"","default_text":"","hash":"h0","bytes":10,"lines":1,"estimated_tokens":2,"shadowed_by":[]},{"role":"sec-auditor","slug":"sec-auditor","is_builtin":false,"scope_kind":"global","project_path":"","title":"Security Auditor","description":"Checks auth invariants","read_only":true,"mode":"read-only","model":"anthropic/claude-sonnet-4","thinking":"high","fallback_models":[],"cross_provider":false,"tools":["read"],"exclude_tools":[],"skills":[],"mcp_servers":[],"harnesses":[],"projects":[],"async":false,"timeout_ms":0,"path":"/tmp/sec-auditor.md","exists":true,"customized":true,"text":"","default_text":"","hash":"h1","bytes":10,"lines":1,"estimated_tokens":2,"shadowed_by":[]}],"custom_files":[],"templates":[]}`})
+	atlas_skills_apply(core.Result{ok = true, data = `{"deckhand_skills":[{"name":"alpha-skill","description":"Active skill","status":"active","created_by":"user","version":1,"usage_count":2,"last_used_ts":1700000000,"locked":false,"pinned":false,"allow_atlas_patches":true,"evidence":"","scope_harnesses":[],"scope_projects":[],"scope_models":[],"scope_invalid":false,"path":"/tmp/alpha/SKILL.md","assets":{"file_count":0,"total_bytes":0,"has_assets":false,"trusted":true,"dirty":false},"shadowed_by":[]},{"name":"deploy-verify","description":"Verify deploy checklist","status":"stale","created_by":"agent","version":2,"usage_count":4,"last_used_ts":1700000000,"locked":false,"pinned":false,"allow_atlas_patches":true,"evidence":"Failed twice in CI","scope_harnesses":[],"scope_projects":[],"scope_models":[],"scope_invalid":false,"path":"/tmp/SKILL.md","assets":{"file_count":0,"total_bytes":0,"has_assets":false,"trusted":true,"dirty":false},"shadowed_by":[]}],"native_skills":[]}`})
+	atlas_policies_apply(core.Result{ok = true, data = `{"count":2,"policies":[{"id":"err-first","kind":"error_streak_redirect","rule":"","enabled":true,"threshold":3,"max_triggers_per_session":3,"scope_projects":"","scope_harnesses":"","scope_models":"","shadow_mode":false,"shadow_until_ts":0,"why":"First","created_by":"user","created_ts":1,"updated_ts":1,"nudge_text":"","shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""},{"id":"rg-guard","kind":"command_guard","rule":"prefer_rg_over_grep","enabled":true,"threshold":1,"max_triggers_per_session":3,"scope_projects":"","scope_harnesses":"pi","scope_models":"","shadow_mode":false,"shadow_until_ts":0,"why":"Faster search","created_by":"user","created_ts":1,"updated_ts":1,"nudge_text":"","shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""}]}`})
+	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"first-mod","name":"First Mod","version":"1.0.0","description":"First","created_by":"user","claim":"","metric":"","status":"loaded","hold":"","hash":"abc0","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]},{"id":"focus-timer","name":"Focus Timer","version":"1.0.0","description":"Tracks focus intervals","created_by":"user","claim":"Reduces context switches","metric":"","status":"loaded","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 
 	sub_hits := sp_live_search_matches("sec-auditor")
-	testing.expect(t, len(sub_hits) == 1 && sub_hits[0].kind == .Subagent, "live search finds subagent")
+	testing.expect(t, len(sub_hits) == 1 && sub_hits[0].kind == .Subagent && sub_hits[0].idx == 1, "live search finds subagent at idx=1")
 	sk_hits := sp_live_search_matches("deploy-verify")
-	testing.expect(t, len(sk_hits) == 1 && sk_hits[0].kind == .Skill, "live search finds skill")
+	testing.expect(t, len(sk_hits) == 1 && sk_hits[0].kind == .Skill && sk_hits[0].idx == 1, "live search finds skill at idx=1")
 	pol_hits := sp_live_search_matches("rg-guard")
-	testing.expect(t, len(pol_hits) == 1 && pol_hits[0].kind == .Policy, "live search finds policy")
+	testing.expect(t, len(pol_hits) == 1 && pol_hits[0].kind == .Policy && pol_hits[0].idx == 1, "live search finds policy at idx=1")
 	mod_hits := sp_live_search_matches("Focus Timer")
-	testing.expect(t, len(mod_hits) == 1 && mod_hits[0].kind == .Mod, "live search finds mod")
+	testing.expect(t, len(mod_hits) == 1 && mod_hits[0].kind == .Mod && mod_hits[0].idx == 1, "live search finds mod at idx=1")
 
-	// Jumping from a search hit switches section and selects the item
+	// Render real sp_results layout for live search and verify Stale filter matches only deploy-verify
 	settings_page_open(.Appearance)
 	core.inbox_drain()
-	settings_ex_click({kind = .Search_Jump_Subagent, idx = 0})
+	tf_set(&spage.search, "sec-auditor")
+	cmds := ui_layout(1280, AUDIT_H)
+	testing.expect_value(t, len(audit(cmds, "sp_results live search", 1280)), 0)
+
+	// Jumping from a search hit at idx=1 switches section and selects the exact non-zero item
+	settings_ex_click({kind = .Search_Jump_Subagent, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Subagents)
 	testing.expect_value(t, sp_sub.sel_key, "sec-auditor")
 
-	settings_ex_click({kind = .Search_Jump_Skill, idx = 0})
+	settings_ex_click({kind = .Search_Jump_Skill, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Skills)
 	testing.expect_value(t, sp_skill.sel_key, "deploy-verify")
+	testing.expect(t, !sp_skill_matches_filter(atlas_page.skills[0], .Stale, ""), "active skill excluded by Stale filter")
+	testing.expect(t, sp_skill_matches_filter(atlas_page.skills[1], .Stale, ""), "stale skill matched by Stale filter")
 
-	settings_ex_click({kind = .Search_Jump_Policy, idx = 0})
+	settings_ex_click({kind = .Search_Jump_Policy, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Policies)
 	testing.expect_value(t, sp_pol.selected_id, "rg-guard")
 
-	settings_ex_click({kind = .Search_Jump_Mod, idx = 0})
+	settings_ex_click({kind = .Search_Jump_Mod, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Mods)
 }
 
@@ -242,14 +301,21 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	bad_issues := core.subagent_lint_raw_frontmatter("---\nname: bad\nmode: invalid_mode\n---\nbody\n", context.temp_allocator)
 	testing.expect(t, len(bad_issues) >= 1, "subagent_lint_raw_frontmatter detects invalid mode")
 
-	// 5-harness export preview renders for pi, claude, codex, agy, copilot
+	// 5-harness export preview respects fm.harnesses filter (harnesses=[pi, claude] excludes codex/agy/copilot)
 	for hk in ATLAS_HARNESS_KEYS {
 		out := core.subagent_preview_harness_export(hk, p.slug, p.text, false, "global", context.temp_allocator)
 		testing.expectf(t, len(out) > 10, "export preview non-empty for %s", hk)
-		if hk == "codex" {
-			testing.expect(t, strings.contains(out, "deckhand_full-spec"), "codex preview emits TOML name")
+		if hk == "codex" || hk == "agy" || hk == "copilot" {
+			testing.expectf(t, strings.contains(out, "Not exported for"), "harnesses filter excludes %s preview (got %q)", hk, out)
 		}
 	}
+	// Without harnesses restriction, Codex emits TOML name and custom fallback desc uses "Custom subagent: <slug>"
+	unrestricted_md := "---\nname: open-spec\n---\nReview the patch carefully.\n"
+	codex_out := core.subagent_preview_harness_export("codex", "open-spec", unrestricted_md, false, "global", context.temp_allocator)
+	testing.expect(t, strings.contains(codex_out, "deckhand_open-spec"), "codex preview emits TOML name when allowed")
+	testing.expect(t, strings.contains(codex_out, "Custom subagent: open-spec"), "custom fallback desc matches real export")
+	empty_custom := core.subagent_preview_harness_export("claude", "empty-spec", "---\nname: empty-spec\n---\n   \n", false, "global", context.temp_allocator)
+	testing.expect(t, strings.contains(empty_custom, "empty prompt body"), "empty custom body preview reports skip")
 }
 
 // 4. Skills: + New Skill, Lock/Unlock, Pin, allow_atlas_patches, scope_models, Stale filter, Verify & Lint.
@@ -299,11 +365,15 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Skill_Models_Save, idx = idx})
 	testing.expect_value(t, len(atlas_page.skills[idx].scope_models), 2)
 
-	// Lint SKILL.md & Static Verify
+	// Lint SKILL.md, Static Verify, Execute Verify (confirm-gated), and parse error feedback
 	settings_ex_click({kind = .Skill_Lint_Run, idx = idx})
 	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_ok, "Skill_Lint passed")
 	settings_ex_click({kind = .Skill_Verify_Run, idx = idx})
 	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_digest != "", "Skill_Verify static returned digest")
+	settings_ex_click({kind = .Skill_Verify_Exec, idx = idx})
+	testing.expect(t, sp_skill.verify_has_result, "Skill_Verify_Exec ran cleanly")
+	sp_skill_verify_apply(core.Result{ok = true, data = "not-json"}, true)
+	testing.expect(t, sp_skill.verify_has_result && !sp_skill.verify_ok && strings.contains(sp_skill.verify_summary, "parse"), "Skill_Lint parse failure sets inline error")
 }
 
 // 5. Policies CRUD, Safety Prompts, Automation custom Job Limits & pi_path, Antigravity extended add,
@@ -317,11 +387,24 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	settings_page_open(.Sessions)
 	core.inbox_drain()
 
-	// Safety Prompts: Set_Confirm_Policy & Set_Close_Confirm
-	before_mode := state.settings.confirm[.Script][.Tab_Close]
-	settings_ex_click({kind = .Confirm_Policy_Cycle, idx = 0, idx2 = 0})
+	// Safety Prompts: Set_Confirm_Policy direct 3-way choice + Auto confirmation gate & Set_Close_Confirm
+	settings_ex_click({kind = .Confirm_Policy_Caller, idx = 0}) // Script
+	settings_ex_click({kind = .Confirm_Policy_Set, idx = 0, idx2 = int(core.Confirm_Mode.Trusted)})
 	core.inbox_drain()
-	testing.expect(t, state.settings.confirm[.Script][.Tab_Close] != before_mode, "confirm policy cycled")
+	testing.expect_value(t, state.settings.confirm[.Script][.Tab_Close], core.Confirm_Mode.Trusted)
+	// Clicking Auto must NOT apply immediately; opens confirmation prompt first
+	settings_ex_click({kind = .Confirm_Policy_Set, idx = 0, idx2 = int(core.Confirm_Mode.Auto)})
+	core.inbox_drain()
+	testing.expect(t, sp_confirm_ui.auto_confirm_open, "Auto confirmation prompt opened")
+	testing.expect_value(t, state.settings.confirm[.Script][.Tab_Close], core.Confirm_Mode.Trusted)
+	settings_ex_click({kind = .Confirm_Policy_Auto_Cancel})
+	testing.expect(t, !sp_confirm_ui.auto_confirm_open, "Auto confirmation cancelled")
+	testing.expect_value(t, state.settings.confirm[.Script][.Tab_Close], core.Confirm_Mode.Trusted)
+	// Confirming Auto applies .Auto
+	settings_ex_click({kind = .Confirm_Policy_Set, idx = 0, idx2 = int(core.Confirm_Mode.Auto)})
+	settings_ex_click({kind = .Confirm_Policy_Auto_Confirm})
+	core.inbox_drain()
+	testing.expect_value(t, state.settings.confirm[.Script][.Tab_Close], core.Confirm_Mode.Auto)
 
 	settings_ex_click({kind = .Close_Confirm_Cycle, idx = 0, idx2 = int(core.Close_Confirm.Always)})
 	core.inbox_drain()
@@ -394,7 +477,7 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	for pol in atlas_page.policies do if pol.id == "prefer-rg-ui" && pol.rule == core.POLICY_RULE_PREFER_RG && pol.shadow_mode do found_pol = true
 	testing.expect(t, found_pol, "created policy appears in Policies list")
 
-	// Machine_Add with name + via
+	// Machine_Add with target + display name (no via in user UI) reaches state.machines
 	saved_sep := core.core_separate
 	defer core.core_separate = saved_sep
 	core.core_separate = true
@@ -403,10 +486,12 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	core.machines_load()
 	sp_edit_begin(.Add_Machine, "", "dev@box.example.com")
 	tf_set(&spage.edit.name_field, "devbox")
-	tf_set(&spage.edit.via_field, "bastion.example.com")
 	sp_edit_commit()
 	core.inbox_drain()
-	testing.expectf(t, spage.edit.kind == .None && spage.edit.err == "", "Machine_Add with name+via: %s", spage.edit.err)
+	testing.expectf(t, spage.edit.kind == .None && spage.edit.err == "", "Machine_Add with name: %s", spage.edit.err)
+	found_mach := false
+	for m in state.machines do if m.name == "devbox" && m.target == "dev@box.example.com" do found_mach = true
+	testing.expect(t, found_mach, "Machine_Add display name reached state.machines")
 
 	// Agents_Md_Propose 2-step preview + digest CAS apply
 	git_repo := fmt.tprintf("%s/gitproj", base)
@@ -496,4 +581,287 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	ticked := settings_page_tick()
 	testing.expect(t, ticked, "settings_page_tick polled atlas_page_tick while Settings is open")
 	testing.expect(t, slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies reply applied while Settings is open")
+}
+
+// 7. Regression: Subagent diff-only Save (untouched mcpServers stays omitted), separate-core save
+//    keeps dirty=true with no optimistic toast until reply succeeds, failure preserves draft,
+//    dirty-switch confirmation prompt, and safe Reset/Delete (expected_hash + Subagent_Profile_Delete).
+@(test)
+settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_ia_test_setup()
+	defer sp_ia_test_setup()
+
+	rc := core.run_command(core.Subagent_Profile_Create{slug = "diff-only", template = "blank", scope = "global"}, {kind = .UI})
+	testing.expectf(t, rc.ok, "create diff-only: %s", rc.error)
+	atlas_subprof_refresh(force = true)
+
+	idx := -1
+	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == "diff-only" do idx = i
+	if !testing.expect(t, idx >= 0, "diff-only loaded") do return
+
+	sp_sub_select_profile_idx(idx, force = true)
+	// Saving with zero changes must be a no-op (never writes mcpServers: [])
+	testing.expect(t, !sp_sub_save_draft(), "unchanged draft is not written")
+
+	// Modify ONLY description; mcp_servers was untouched and MUST NOT appear in saved frontmatter
+	tf_set(&sp_sub.draft.desc_field, "Only description changed")
+	sp_sub_mark_dirty()
+	testing.expect(t, sp_sub_save_draft(), "diff-only save succeeded")
+	atlas_subprof_refresh(force = true)
+	idx = -1
+	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == "diff-only" do idx = i
+	if !testing.expect(t, idx >= 0, "diff-only reloaded") do return
+	p := atlas_page.subagent_profiles.profiles[idx]
+	testing.expect_value(t, p.description, "Only description changed")
+	testing.expect(t, !strings.contains(p.text, "mcpServers"), "untouched mcpServers must stay omitted from frontmatter")
+
+	// Dirty-switch protection: clicking another profile prompts instead of silently discarding edits
+	sp_sub_select_profile_idx(idx, force = true)
+	tf_set(&sp_sub.draft.desc_field, "Unsaved draft edit")
+	sp_sub_mark_dirty()
+	other_idx := idx == 0 ? 1 : 0
+	if other_idx < len(atlas_page.subagent_profiles.profiles) {
+		settings_page_open(.Subagents)
+		core.inbox_drain()
+		settings_ex_click({kind = .Sub_Select_Profile, idx = other_idx})
+		testing.expect(t, sp_sub.pending_switch_active, "dirty switch prompts before discarding")
+		testing.expect_value(t, sp_sub.draft.role, "diff-only")
+		testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Unsaved draft edit")
+		settings_ex_click({kind = .Sub_Discard_Cancel})
+		testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role == "diff-only", "Keep editing preserves draft")
+		settings_ex_click({kind = .Sub_Select_Profile, idx = other_idx})
+		settings_ex_click({kind = .Sub_Discard_Confirm})
+		testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role != "diff-only", "Discard completes switch")
+	}
+
+	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Delete with expected_hash
+	sp_sub_select_profile_idx(idx, force = true)
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
+	atlas_subprof_refresh(force = true)
+	still_there := false
+	for prof in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do still_there = true
+	testing.expect(t, !still_there, "custom profile deleted via Subagent_Profile_Delete")
+
+	// Separate-core async save: keeps dirty=true and shows NO optimistic toast until reply succeeds;
+	// error reply preserves dirty=true and draft!
+	heap := runtime.heap_allocator()
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	saved_client := client
+	defer {
+		atlas_ops_clear()
+		client = saved_client
+	}
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	defer {
+		for k, r in client.results { core.result_free(r); delete(k, heap) }
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+	}
+	sock_win, sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	defer cw.sock_destroy(&sock_win)
+	defer cw.sock_destroy(&sock_core)
+	client.sock = &sock_win
+
+	if len(atlas_page.subagent_profiles.profiles) > 0 {
+		sp_sub_select_profile_idx(0, force = true)
+		tf_set(&sp_sub.draft.desc_field, "Pending async save")
+		sp_sub_mark_dirty()
+		toast.text = ""
+		testing.expect(t, sp_sub_save_draft(), "async save dispatched")
+		testing.expect(t, sp_sub.draft.dirty, "dirty remains true while async save is in flight")
+		testing.expect(t, !strings.contains(toast.text, "Saved subagent"), "no optimistic Saved toast before core reply")
+
+		// Deliver an error reply: draft stays dirty
+		if len(atlas_page.ops) > 0 {
+			req_id := strings.clone(atlas_page.ops[0].async.req_id, heap)
+			client.results[req_id] = core.Result{ok = false, error = strings.clone("hash mismatch", heap)}
+			_ = settings_page_tick()
+			testing.expect(t, sp_sub.draft.dirty, "failed async save preserves dirty=true")
+			testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Pending async save")
+		}
+
+		// Dispatch again and deliver ok reply: dirty clears & Saved toast appears
+		testing.expect(t, sp_sub_save_draft(), "second async save dispatched")
+		if len(atlas_page.ops) > 0 {
+			req_id := strings.clone(atlas_page.ops[0].async.req_id, heap)
+			client.results[req_id] = core.Result{ok = true}
+			_ = settings_page_tick()
+			testing.expect(t, !sp_sub.draft.dirty, "successful async save clears dirty")
+			testing.expect(t, strings.contains(toast.text, "Saved subagent"), "Saved toast shown after core reply")
+		}
+	}
+}
+
+// 8. Regression: Policy edit preserves existing shadow deadline (shadow_days=0), duplicate ID on
+//    + New Policy refused, and invalid numeric fields show inline error instead of defaulting.
+@(test)
+settings_ia_policy_shadow_preserve_dup_id_and_validation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_ia_test_setup()
+	defer sp_ia_test_setup()
+
+	settings_page_open(.Policies)
+	core.inbox_drain()
+
+	// Create a shadow-mode policy with shadow_days = 14
+	sp_pol_start_new()
+	tf_set(&sp_pol.id_field, "shadow-keep")
+	sp_pol.kind_idx = 2 // command_guard
+	sp_pol.rule_idx = 0 // prefer_rg_over_grep
+	tf_set(&sp_pol.threshold_field, "1")
+	tf_set(&sp_pol.max_trig_field, "3")
+	sp_pol.shadow_mode = true
+	tf_set(&sp_pol.shadow_days_field, "14")
+	tf_set(&sp_pol.why_field, "Initial shadow")
+	sp_pol_submit()
+	testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "initial shadow policy created: %s", sp_pol.err)
+
+	pol_idx := -1
+	for pol, i in atlas_page.policies do if pol.id == "shadow-keep" do pol_idx = i
+	if !testing.expect(t, pol_idx >= 0, "shadow-keep present") do return
+	orig_until := atlas_page.policies[pol_idx].shadow_until_ts
+	testing.expect(t, orig_until > 0, "14d shadow_until_ts set")
+
+	// Duplicate ID on + New Policy MUST be refused with inline error
+	sp_pol_start_new()
+	tf_set(&sp_pol.id_field, "shadow-keep")
+	sp_pol_submit()
+	testing.expect(t, sp_pol.editing && strings.contains(sp_pol.err, "already exists"), "duplicate ID refused on + New Policy")
+	sp_pol_cancel()
+
+	// Invalid numeric fields MUST show inline error instead of silently defaulting
+	sp_pol_start_new()
+	tf_set(&sp_pol.id_field, "bad-nums")
+	tf_set(&sp_pol.threshold_field, "abc")
+	sp_pol_submit()
+	testing.expect(t, sp_pol.editing && sp_pol.err != "", "non-numeric threshold rejected with inline error")
+	tf_set(&sp_pol.threshold_field, "3")
+	tf_set(&sp_pol.max_trig_field, "99")
+	sp_pol_submit()
+	testing.expect(t, sp_pol.editing && sp_pol.err != "", "out-of-range max_triggers rejected with inline error")
+	tf_set(&sp_pol.max_trig_field, "3")
+	sp_pol.shadow_mode = true
+	tf_set(&sp_pol.shadow_days_field, "99")
+	sp_pol_submit()
+	testing.expect(t, sp_pol.editing && sp_pol.err != "", "out-of-range shadow_days rejected with inline error")
+	sp_pol_cancel()
+
+	// Editing the existing shadow-mode policy leaves shadow_days_field == "" and preserves shadow_until_ts (does NOT reset to 7d!)
+	sp_pol_start_edit(atlas_page.policies[pol_idx])
+	testing.expect_value(t, tf_text(&sp_pol.shadow_days_field), "")
+	tf_set(&sp_pol.why_field, "Updated why only")
+	sp_pol_submit()
+	testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "edit shadow policy succeeded: %s", sp_pol.err)
+	pol_idx = -1
+	for pol, i in atlas_page.policies do if pol.id == "shadow-keep" do pol_idx = i
+	if !testing.expect(t, pol_idx >= 0, "shadow-keep reloaded") do return
+	testing.expect_value(t, atlas_page.policies[pol_idx].why, "Updated why only")
+	testing.expect_value(t, atlas_page.policies[pol_idx].shadow_until_ts, orig_until)
+}
+
+// 9. Regression: active_field cleanup on view switch/close, multiline + New Skill Enter/Up/Down,
+//    Job Limits nan/inf rejection (UI & core), Mod_Check drift detection, Propose project switch,
+//    and Web Settings empty notes for Mac-only authoring sections.
+@(test)
+settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_ia_test_setup()
+	defer sp_ia_test_setup()
+
+	// 1. View-mode switch clears active_field so Enter does NOT commit hidden form field
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	state.focus_widget = "settings_page"
+	sp_focus_field(&sp_sub.draft.desc_field, clay.ID("sp_sub_desc_text"), clay.ID("sp_sub_desc_box"))
+	testing.expect(t, spage.active_field == &sp_sub.draft.desc_field, "desc_field focused")
+	settings_ex_click({kind = .Sub_View_Mode, idx = int(Sp_Sub_View_Mode.Raw)})
+	testing.expect(t, spage.active_field == nil, "switching Subagents to Raw .md cleared active_field")
+
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	state.focus_widget = "settings_page"
+	sp_focus_field(&sp_skill.models_field, clay.ID("sp_sk_mod_text"), clay.ID("sp_sk_mod_box"))
+	settings_ex_click({kind = .Skill_View_Mode, idx = int(Sp_Skill_View_Mode.Raw)})
+	testing.expect(t, spage.active_field == nil, "switching Skills to Raw SKILL.md cleared active_field")
+
+	// Stale active_field guard: if active_field belongs to closed drawer, settings_page_field clears it
+	sp_skill.new_open = false
+	spage.active_field = &sp_skill.new_name_field
+	f, _, _ := settings_page_field()
+	testing.expect(t, f == &spage.search && spage.active_field == nil, "stale active_field auto-cleared by settings_page_field")
+
+	// 2. Multiline + New Skill body: Enter inserts '\n' without submitting; Up/Down moves lines
+	sp_skill_new_open()
+	tf_set(&sp_skill.new_name_field, "ml-skill")
+	tf_set(&sp_skill.new_desc_field, "Multiline test")
+	tf_set(&sp_skill.new_body_field, "line1")
+	tf_end(&sp_skill.new_body_field, false)
+	sp_focus_field(&sp_skill.new_body_field, clay.ID("sp_sk_new_body_text"), clay.ID("sp_sk_new_body_box"))
+	enter_ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	testing.expect(t, settings_page_key(&enter_ev), "Enter handled in multiline body")
+	testing.expect(t, sp_skill.new_open, "Enter in multiline body did NOT submit/close drawer")
+	testing.expect_value(t, tf_text(&sp_skill.new_body_field), "line1\n")
+	tf_insert(&sp_skill.new_body_field, "line2")
+	up_ev := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	testing.expect(t, settings_page_key(&up_ev), "Up handled in multiline body")
+	testing.expect(t, sp_skill.new_body_field.cursor <= len("line1"), "Up moved caret onto first line")
+
+	// 3. Job Limits rejects nan/inf in both UI and core money()
+	settings_page_open(.Jobs)
+	core.inbox_drain()
+	settings_ex_click({kind = .Job_Limit_Edit_Toggle, idx = int(Job_Limit_Row.Max_Cost)})
+	tf_set(&sp_job_limit_edit.field, "nan")
+	settings_ex_click({kind = .Job_Limit_Save})
+	testing.expect(t, sp_job_limit_edit.open && sp_job_limit_edit.err != "", "UI rejected nan cost")
+	tf_set(&sp_job_limit_edit.field, "inf")
+	settings_ex_click({kind = .Job_Limit_Save})
+	testing.expect(t, sp_job_limit_edit.open && sp_job_limit_edit.err != "", "UI rejected inf cost")
+	tf_set(&sp_job_limit_edit.field, "999999")
+	settings_ex_click({kind = .Job_Limit_Save})
+	testing.expect(t, sp_job_limit_edit.open && sp_job_limit_edit.err != "", "UI rejected oversized cost")
+	r_nan := core.run_command(core.Set_Job_Limits{max_cost = math.nan_f64()}, {kind = .UI})
+	r_inf := core.run_command(core.Set_Job_Limits{max_cost = math.inf_f64(1)}, {kind = .UI})
+	testing.expect(t, !r_nan.ok && !r_inf.ok, "core Set_Job_Limits money() rejects NaN and Inf")
+
+	// 4. Mod_Check drift reporting: an out_of_band mod prevents reporting "Mods clean"
+	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
+	sp_pol.mod_check_ledger_oob = 0
+	sp_pol.mod_check_checked = 1
+	sp_mod_check_finalize()
+	testing.expect(t, sp_pol.mod_check_oob == 1 && !strings.contains(sp_pol.mod_check_summary, "clean"), "drifted mod reported as issue, never clean")
+
+	// 5. Web Settings empty notes for Mac-only authoring sections
+	v, jerr := json.parse_string(core.web_settings_json(), allocator = context.temp_allocator)
+	testing.expect_value(t, jerr, json.Error.None)
+	if root, ok := v.(json.Object); ok {
+		if secs, sok := root["sections"].(json.Array); sok {
+			found_empty := 0
+			for sv in secs {
+				so, _ := sv.(json.Object)
+				sid, _ := so["id"].(json.String)
+				sempty, _ := so["empty"].(json.String)
+				if sid == "instructions" || sid == "subagents" || sid == "skills" || sid == "policies" {
+					testing.expectf(t, sempty == "Manage this in Deckhand on your Mac.", "web_settings empty note for %s: got %q", sid, sempty)
+					found_empty += 1
+				}
+			}
+			testing.expect_value(t, found_empty, 4)
+		}
+	}
 }

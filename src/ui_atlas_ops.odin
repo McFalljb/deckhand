@@ -678,7 +678,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Subprof_Reset:
 		return {fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Patch:
-		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true}
+		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done}
 	case .Subprof_Create:
 		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
 	case .Subprof_Clone:
@@ -933,4 +933,9 @@ atlas_page_cleanup :: proc() {
 	delete(atlas_page.mem_field.buf)
 	delete(atlas_page.sr_field.buf)
 	delete(atlas_page.drawer_field.buf)
+	atlas_page = {
+		tab                 = .Chat,
+		inbox_expanded      = -1,
+		inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
+	}
 }

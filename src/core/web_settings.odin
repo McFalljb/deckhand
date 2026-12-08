@@ -131,7 +131,14 @@ web_settings_json :: proc() -> string {
 		strings.write_string(&b, `,"note":`)
 		json_quote(&b, web_section_note(sec, rows))
 		strings.write_string(&b, `,"empty":`)
-		json_quote(&b, sec == .Atlas && !atlas_offered() ? "Atlas runs on pi: install pi under Coding agents." : "")
+		empty_msg := ""
+		#partial switch sec {
+		case .Atlas:
+			if !atlas_offered() do empty_msg = "Atlas runs on pi: install pi under Harnesses & Accounts."
+		case .Instructions, .Subagents, .Skills, .Policies:
+			empty_msg = "Manage this in Deckhand on your Mac."
+		}
+		json_quote(&b, empty_msg)
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `],"settings":[`)

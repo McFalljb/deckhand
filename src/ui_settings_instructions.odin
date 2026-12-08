@@ -167,6 +167,7 @@ sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 		})
 	}
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
+		sp_inst_async_clear(abandon = true)
 		sp_inst_propose_clear()
 		sp_sections_set_str(&sp_inst_propose.selected_project, val)
 		app.redraw = true
@@ -208,12 +209,12 @@ sp_section_instructions :: proc(w: f32) {
 			status_s := has_a && has_c ? "AGENTS.md & CLAUDE.md present" : (has_a ? "AGENTS.md present" : (has_c ? "CLAUDE.md present" : "No repo AGENTS.md yet"))
 			bw := sp_ex_btn_w("Choose project ▾") + (has_a ? sp_ex_btn_w("Open AGENTS.md") + px(SP_1) : 0)
 			if sp_row(fmt.tprintf("Project: %s", proj_name), fmt.tprintf("%s · %s", core.fs_display(proj), status_s), stack = true, controls_w = bw) {
-				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick})
+				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
 				if has_a do sp_ex_btn(clay.ID("sp_inst_repo_open"), "Open AGENTS.md", {kind = .Inst_Repo_Open})
 			}
 		} else {
 			if sp_row("Repository project", "No local git project focused. Choose a project to propose learned conventions for its AGENTS.md.", controls_w = sp_ex_btn_w("Choose project ▾")) {
-				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick})
+				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
 			}
 		}
 

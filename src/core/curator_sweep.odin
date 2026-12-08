@@ -1411,21 +1411,27 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 	case "migrate_recall":
 		// Archive + promote-to-Loaded only: keyed lessons and AGENTS.md routing are their own Hygiene
 		// Cases, staged through the normal weekly cap (approval never stages more cards).
-		out, err := curator_archive_apply(items[:], caller, why)
-		if err != "" do return fail(err)
+		// Promotes run first, so the archive group is the last write to each Recall file and its
+		// change_id (the card's undo) stays undoable; a promoted note is undone by moving it back.
 		promoted := 0
+		promote_skips := make([dynamic]string, 0, 4, context.temp_allocator)
 		for it in items {
 			if it.action != "promote" do continue
 			r, _ := memory_curate_apply(Memory_Curate{op = "move", id = it.id, version = it.version, to = it.arg}, caller)
 			if r.ok {
 				promoted += 1
-				if out.change_id == 0 do out.change_id = proposal_extract_json_u64(r.data, "change_id")
 			} else {
-				append(&out.skipped, fmt.tprintf("^%s: %s", it.id, r.error))
+				append(&promote_skips, fmt.tprintf("^%s: %s", it.id, r.error))
 			}
 		}
+		out, err := curator_archive_apply(items[:], caller, why)
+		if err != "" && promoted == 0 do return fail(err)
+		if err != "" do append(&out.skipped, fmt.tprintf("archive: %s", err))
+		for s in promote_skips do append(&out.skipped, s)
 		curator_write_outcome(&b, "migrate_recall", out, out.archived > 0 || promoted > 0)
-		fmt.sbprintf(&b, `,"promoted":%d}}`, promoted)
+		fmt.sbprintf(&b, `,"promoted":%d`, promoted)
+		if promoted > 0 do strings.write_string(&b, `,"promote_undo":"move back to undo"`)
+		strings.write_string(&b, "}")
 		return {ok = true, data = strings.to_string(b)}
 	}
 	return fail(fmt.tprintf("unsupported cleanup_op %q", p.cleanup_op))

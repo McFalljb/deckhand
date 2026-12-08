@@ -1250,7 +1250,7 @@ Memory_File_Batch :: struct {
 	dirty_count: int,
 	link_pair:           bool, // when true and dirty_count == 2, link both ledger changes for paired undo
 	seed_empty_baseline: bool, // when true, seed an empty baseline snapshot for newly created files so the first write is 1-click undoable
-	link_group:          bool, // when true and dirty_count >= 2, link every ledger change in one ring so one undo restores all files
+	link_group:          bool, // when true and dirty_count >= 2, link every ledger change (a pair, or a group_id group for 3+) so one undo restores all files
 }
 
 @(private = "package")

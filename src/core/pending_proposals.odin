@@ -1922,9 +1922,10 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			}
 			db := strings.builder_make(context.temp_allocator)
 			fmt.sbprintf(&db, "If you turn this on: %s archives %d note(s) into ARCHIVE.md", op, n_archive)
-			if n_promote > 0 do fmt.sbprintf(&db, ", promotes %d note(s) to Loaded", n_promote)
 			if n_skill > 0 do fmt.sbprintf(&db, ", archives %d unused skill(s)", n_skill)
-			strings.write_string(&db, " with Ledger undo.")
+			strings.write_string(&db, " with Ledger undo")
+			if n_promote > 0 do fmt.sbprintf(&db, "; promotes %d note(s) to Loaded (move back to undo)", n_promote)
+			strings.write_string(&db, ".")
 			out.delivery = strings.to_string(db)
 		}
 		// Always ground card presentation in real cleanup_targets & redacted cleanup_replacement.

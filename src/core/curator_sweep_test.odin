@@ -1127,3 +1127,49 @@ curator_sweep_seeded_job_due_on_first_tick_never_runs :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(cs_read(note), "\nenabled: false\n"), cs_read(note))
 	}
 }
+
+// A migration card that promotes one note and archives another from the same Recall file runs the
+// promotes first, so the archive group is the last write to that file and its change id stays undoable.
+@(test)
+curator_sweep_migration_promote_and_archive_same_file_undoes_archive :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-migundo")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+
+	mem := fmt.tprintf("%s/memory", env.notes)
+	fact_path := fmt.tprintf("%s/recall/fact.md", mem)
+	memory_path := fmt.tprintf("%s/MEMORY.md", mem)
+	archive_path := fmt.tprintf("%s/ARCHIVE.md", mem)
+	cs_write(t, memory_path, "- [kind:fact v:1 src:agent] Loaded memory fact never flagged <!-- ^mem_a2000001 -->\n")
+	cs_write(t, fact_path,
+		"- [kind:fact v:1 src:user] The release train leaves every second Tuesday <!-- ^mem_f5000001 -->\n" +
+		"- [kind:fact v:1 src:agent] Nightly exports land in the cold storage tier <!-- ^mem_f5000002 -->\n")
+
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("migrate_recall")
+	if !testing.expect(t, found, "migration card staged") do return
+	ls := run_command(Proposal_List{}, ui)
+	testing.expect(t, ls.ok && strings.contains(ls.data, "promotes 1 note(s) to Loaded (move back to undo)"), ls.data)
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
+	testing.expect_value(t, cs_int(detail, "archived"), 1)
+	testing.expect_value(t, cs_int(detail, "promoted"), 1)
+	testing.expect_value(t, cs_s(detail["promote_undo"]), "move back to undo")
+	testing.expect(t, strings.contains(cs_read(memory_path), "mem_f5000001"), cs_read(memory_path))
+	testing.expect(t, strings.contains(cs_read(archive_path), "mem_f5000002"), cs_read(archive_path))
+
+	cid := u64(max(cs_int(detail, "change_id"), 0))
+	if !testing.expect(t, cid > 0, "archive change id offered") do return
+	ur := run_command(Ledger_Undo{change_id = cid}, ui)
+	testing.expectf(t, ur.ok, "undo archive: %s", ur.error)
+	fact := cs_read(fact_path)
+	testing.expect(t, strings.contains(fact, "mem_f5000002"), fact)
+	testing.expect(t, !strings.contains(fact, "mem_f5000001"), "the promoted note stays in Loaded")
+	testing.expect(t, strings.contains(cs_read(memory_path), "mem_f5000001"), cs_read(memory_path))
+	testing.expect(t, !strings.contains(cs_read(archive_path), "mem_f5000002"), cs_read(archive_path))
+}

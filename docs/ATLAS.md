@@ -725,7 +725,11 @@ controlled by the local user from the Atlas Page and CLI.
   additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`, at most 128 items / 64 targets per
   card); approval pre-validates every file and item under `memory_write_mu`, skips and reports
   edited, locked/pinned or survivor-changed items, treats already-archived items as done, and commits
-  every touched file plus `ARCHIVE.md` as one `link_group` ledger ring (one undo restores them all).
+  every touched file plus `ARCHIVE.md` as one `link_group` ledger batch (one undo restores them all:
+  2 files are a plain mutual pair; 3+ carry `group_id`, the batch's first change id, and
+  `linked_change_id = 1<<62`, an id an older build can never follow, so it refuses to undo a member
+  alone). `migrate_recall` runs its promotes (`memory_curate` moves, "move back to undo") before the
+  archive batch, so the batch is the last write to each Recall file and stays undoable.
 
 ## 7. Delivery
 

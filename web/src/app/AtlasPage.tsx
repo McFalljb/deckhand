@@ -45,7 +45,7 @@ import {
 } from "./atlas_customization.ts";
 
 export type AtlasTab = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
-export type AtlasViewId = "inbox" | "memory" | "skills_rules" | "mods" | "jobs" | "history_safety";
+export type AtlasViewId = "inbox" | "memory" | "skills_rules" | "mods" | "jobs" | "history_safety" | "insights";
 
 export function normalizeAtlasView(view: string): AtlasViewId | null {
   switch (view) {
@@ -63,6 +63,8 @@ export function normalizeAtlasView(view: string): AtlasViewId | null {
     case "history_safety":
     case "history":
       return "history_safety";
+    case "insights":
+      return "insights";
     default:
       return null;
   }
@@ -380,6 +382,11 @@ export function AtlasViewPanel({
         <AtlasJobsPanel />
       ) : normalized === "history_safety" ? (
         <AtlasHistoryPanel phone={phone} />
+      ) : normalized === "insights" ? (
+        <div class="pane-note">
+          <Icon name="search" size={20} />
+          <div>Insights & Problems is shown in Deckhand on your Mac.</div>
+        </div>
       ) : (
         <div class="pane-note">
           <Icon name="file-agent" size={20} />

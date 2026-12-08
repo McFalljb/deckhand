@@ -102,22 +102,22 @@ atlas_unified_top_tab_bar_and_switching :: proc(t: ^testing.T) {
 	defer auu_teardown(dir)
 	if dir == "" do return
 
-	// Start Atlas: switches current_session to Atlas, showing ONLY Atlas's 7 pinned tabs.
+	// Start Atlas: switches current_session to Atlas, showing ONLY Atlas's 5 pinned tabs.
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, atlas_session_active(), "Atlas session active")
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas has 7 pinned tabs") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas has 5 pinned tabs") do return
 	testing.expect_value(t, state.current_session, hs.id)
 	testing.expect_value(t, state.last_non_home_session, proj_sess)
 
-	// Layout at 1600x820: all 7 pinned tabs drawn, no tabclose on any pinned tab, no divider yet.
+	// Layout at 1600x820: all 5 pinned tabs drawn, no tabclose on any pinned tab, no divider yet.
 	atlas_page.res[.Overview].loaded = true
 	state.atlas_pending = 3
 	atlas_page.last_atlas_pending = 3
 	cmds := ui_layout(1600, AUDIT_H)
 	for b in audit(cmds, "atlas topbar 1600", 1600) do testing.expectf(t, false, "%s", b)
-	for i in u32(0) ..< 7 {
+	for i in u32(0) ..< 5 {
 		testing.expectf(t, clay.GetElementData(clay.ID("tab", i)).found, "pinned Atlas tab %d drawn", i)
 		testing.expectf(t, !clay.GetElementData(clay.ID("tabclose", i)).found, "pinned Atlas tab %d has no close button", i)
 	}
@@ -136,12 +136,12 @@ atlas_unified_top_tab_bar_and_switching :: proc(t: ^testing.T) {
 	// Squeezed label shortening for long Atlas_View_Tab labels.
 	_, lbl3_full, _ := tab_display_label(hs, hs.tabs[3], false)
 	_, lbl3_sq, _ := tab_display_label(hs, hs.tabs[3], true)
-	_, lbl6_full, _ := tab_display_label(hs, hs.tabs[6], false)
-	_, lbl6_sq, _ := tab_display_label(hs, hs.tabs[6], true)
-	testing.expect_value(t, lbl3_full, "Instructions & Skills")
-	testing.expect_value(t, lbl3_sq, "Skills")
-	testing.expect_value(t, lbl6_full, "History & Safety")
-	testing.expect_value(t, lbl6_sq, "Safety")
+	_, lbl4_full, _ := tab_display_label(hs, hs.tabs[4], false)
+	_, lbl4_sq, _ := tab_display_label(hs, hs.tabs[4], true)
+	testing.expect_value(t, lbl3_full, "Insights & Problems")
+	testing.expect_value(t, lbl3_sq, "Insights")
+	testing.expect_value(t, lbl4_full, "Activity & Audit")
+	testing.expect_value(t, lbl4_sq, "Activity")
 
 	// Add dynamic tabs (files + shells): divider appears and right-side toolbar buttons stay inside window!
 	for i in 0 ..< 6 {
@@ -184,7 +184,7 @@ atlas_unified_close_drag_and_reopen :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas initialized") do return
 
 	// close_session is disabled on Atlas.
 	testing.expect(t, !action_ok("close_session"), "close_session must be disabled on Atlas")
@@ -195,61 +195,59 @@ atlas_unified_close_drag_and_reopen :: proc(t: ^testing.T) {
 	close_tab_click(hs.tabs[1].id)
 	core.inbox_drain()
 	testing.expect(t, atlas_session_active(), "Atlas stays active after close_tab_click on pinned tabs")
-	testing.expect_value(t, len(hs.tabs), 7)
+	testing.expect_value(t, len(hs.tabs), 5)
 
 	// Open a dynamic Editor_Tab in Atlas, close it via ⌘W (close_tab), and reopen via ⇧⌘T (reopen_tab).
 	f := fmt.tprintf("%s/atlas/reopen.md", dir)
 	_ = os.write_entire_file(f, transmute([]u8)string("# Reopen test\n"))
 	or := core.run_command(core.Open_File{path = f, session = hs.id}, {kind = .UI})
 	testing.expect(t, or.ok, or.error)
-	testing.expect_value(t, len(hs.tabs), 8)
+	testing.expect_value(t, len(hs.tabs), 6)
 	testing.expect(t, action_ok("close_tab"), "close_tab enabled on dynamic tab in Atlas")
 
 	closed_tabs_clear()
 	action_run("close_tab")
 	core.inbox_drain()
 	closed_tabs_settle()
-	testing.expect_value(t, len(hs.tabs), 7)
+	testing.expect_value(t, len(hs.tabs), 5)
 	testing.expect(t, atlas_session_active(), "Atlas remains active after closing dynamic tab")
 	testing.expect(t, action_ok("reopen_closed_tab"), "reopen_closed_tab enabled after closing dynamic tab in Atlas")
 
 	action_run("reopen_closed_tab")
 	core.inbox_drain()
-	testing.expect_value(t, len(hs.tabs), 8)
+	testing.expect_value(t, len(hs.tabs), 6)
 
 	// Drag-drop rules: dynamic tab drop in same strip clamps >= pinned_count; pinned tab refuses same-strip reorder
 	// while still permitting edge split.
-	dyn_tab := hs.tabs[7].id
+	dyn_tab := hs.tabs[5].id
 	pinned_tab := hs.tabs[1].id
-	dtabs := [8]Drop_Tab{
+	dtabs := [6]Drop_Tab{
 		{id = hs.tabs[0].id, rect = {0, 0, 60, 36}},
 		{id = hs.tabs[1].id, rect = {60, 0, 60, 36}},
 		{id = hs.tabs[2].id, rect = {120, 0, 60, 36}},
 		{id = hs.tabs[3].id, rect = {180, 0, 80, 36}},
-		{id = hs.tabs[4].id, rect = {260, 0, 60, 36}},
-		{id = hs.tabs[5].id, rect = {320, 0, 60, 36}},
-		{id = hs.tabs[6].id, rect = {380, 0, 80, 36}},
-		{id = hs.tabs[7].id, rect = {460, 0, 100, 36}},
+		{id = hs.tabs[4].id, rect = {260, 0, 80, 36}},
+		{id = hs.tabs[5].id, rect = {340, 0, 100, 36}},
 	}
 	drop_panes := [1]Drop_Pane{{
 		id           = hs.panes[0].id,
 		zone         = {0, 40, 1000, 700},
 		strip        = {0, 0, 1000, 40},
 		tabs         = dtabs[:],
-		pinned_count = 7,
+		pinned_count = 5,
 		room         = {.Left = true, .Right = true, .Up = true, .Down = true},
 	}}
-	// Dragging dynamic tab to x=10 (before pinned Chat) clamps gap to 7 (first dynamic slot).
-	d_dyn := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = dyn_tab, is_pinned = false, from = hs.panes[0].id, from_count = 8, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 10, 20)
+	// Dragging dynamic tab to x=10 (before pinned Chat) clamps gap to 5 (first dynamic slot).
+	d_dyn := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = dyn_tab, is_pinned = false, from = hs.panes[0].id, from_count = 6, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 10, 20)
 	testing.expect_value(t, d_dyn.kind, Tab_Drop_Kind.Strip)
-	testing.expect_value(t, d_dyn.gap, 7)
+	testing.expect_value(t, d_dyn.gap, 5)
 
 	// Dragging pinned tab within same strip is a noop (cannot reorder pinned tabs).
-	d_pin_strip := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = pinned_tab, is_pinned = true, from = hs.panes[0].id, from_count = 8, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 300, 20)
+	d_pin_strip := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = pinned_tab, is_pinned = true, from = hs.panes[0].id, from_count = 6, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 300, 20)
 	testing.expect(t, d_pin_strip.kind == .None || d_pin_strip.noop, "pinned tab cannot reorder inside its own strip")
 
 	// Dragging pinned Atlas_View_Tab to right split edge returns .Edge (.Right)!
-	d_pin_split := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = pinned_tab, is_pinned = true, from = hs.panes[0].id, from_count = 8, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 950, 350)
+	d_pin_split := tab_drop_at(Tab_Drop_Input{panes = drop_panes[:], tab = pinned_tab, is_pinned = true, from = hs.panes[0].id, from_count = 6, main = hs.tabs[0].id, edge_min = 60, edge_max = 180}, 950, 350)
 	testing.expect_value(t, d_pin_split.kind, Tab_Drop_Kind.Edge)
 	testing.expect_value(t, d_pin_split.dir, core.Pane_Dir.Right)
 }
@@ -300,11 +298,11 @@ atlas_unified_split_panes_and_scroll_ids :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas initialized") do return
 
 	// Distinct Clay scroll IDs for every Atlas_View.
 	testing.expect(t, atlas_scroll_id(.Inbox).id != atlas_scroll_id(.Memory).id, "distinct scroll IDs for Inbox vs Memory")
-	testing.expect(t, atlas_scroll_id(.Skills_Rules).id != atlas_scroll_id(.Jobs).id, "distinct scroll IDs for Skills_Rules vs Jobs")
+	testing.expect(t, atlas_scroll_id(.Insights).id != atlas_scroll_id(.History_Safety).id, "distinct scroll IDs for Insights vs History_Safety")
 
 	// Split right to put Inbox in pane 1 while Chat stays in pane 0.
 	inbox_tab := hs.tabs[1].id
@@ -357,7 +355,7 @@ atlas_unified_file_open_and_save_refresh :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_session_active(), "Atlas stays active after Quick_File")
 	ed := active_editor()
 	if !testing.expect(t, ed != nil, "MEMORY.md opened as standard Editor_Tab in Atlas") do return
-	testing.expect_value(t, len(hs.tabs), 8)
+	testing.expect_value(t, len(hs.tabs), 6)
 
 	// Edit and save via core.Save_File -> writes to disk AND triggers atlas_after_file_tab_change()!
 	ed_insert(ed, "- saved note\n", .Typing)
@@ -414,9 +412,9 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas initialized") do return
 
-	// Open 8 dynamic tabs inside Atlas; the 8th dynamic tab (index 14) is active
+	// Open 8 dynamic tabs inside Atlas; the 8th dynamic tab (index 12) is active
 	last_tab_id: u64
 	for i in 0 ..< 8 {
 		f := fmt.tprintf("%s/atlas/doc-%d.md", dir, i)
@@ -428,16 +426,16 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 	testing.expect_value(t, hs.active_tab, last_tab_id)
 
 	// At 1280px and 1000px with 8 dynamic tabs:
-	// 1) With Chat focused (scrolled left), the 6 Atlas_View_Tabs collapse to icon-only with full
+	// 1) With Chat focused (scrolled left), the 4 Atlas_View_Tabs collapse to icon-only with full
 	//    hover tooltips + shortcuts while Chat keeps its label, and every pinned tab renders non-empty
 	//    content (icon or text).
-	// 2) With the 8th dynamic tab (index 14) focused, tabs_scroll auto-scrolls to keep it visible,
+	// 2) With the 8th dynamic tab (index 12) focused, tabs_scroll auto-scrolls to keep it visible,
 	//    panes_drag strip drop rect stays clamped inside tabs_scroll's right edge, and mouse wheel
 	//    scrolls strip_scroll[pane_key].x smoothly.
 	for win_w in ([]f32{1280, 1000}) {
 		testing.expect(t, core.run_command(core.Focus_Tab{tab_id = hs.tabs[0].id}, {kind = .UI}).ok)
 		cmds_left := ui_layout(win_w, 900)
-		// Chat (index 0) keeps its "Chat" label while the 6 Atlas_View_Tabs (1..6) collapse to icon-only
+		// Chat (index 0) keeps its "Chat" label while the 4 Atlas_View_Tabs (1..4) collapse to icon-only
 		// with compact width and full tooltip + shortcut on hover.
 		chat_tb := clay.GetElementData(clay.ID("tab", 0))
 		if testing.expectf(t, chat_tb.found, "Chat tab found at %.0f", win_w) {
@@ -455,7 +453,7 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 			}
 			testing.expectf(t, has_chat_txt, "Chat tab keeps its text label at %.0f (w=%.1f)", win_w, chat_tb.boundingBox.width)
 		}
-		for i in u32(1) ..< 7 {
+		for i in u32(1) ..< 5 {
 			tb := clay.GetElementData(clay.ID("tab", i))
 			if !testing.expectf(t, tb.found, "pinned Atlas view tab %d found at %.0f", i, win_w) do continue
 			testing.expectf(t, tb.boundingBox.width > 0 && tb.boundingBox.width < 60, "pinned view tab %d collapses to compact icon-only width at %.0f (w=%.1f)", i, win_w, tb.boundingBox.width)
@@ -471,11 +469,11 @@ atlas_unified_tab_bar_readable_pinned_scroll_and_drag_clamp :: proc(t: ^testing.
 		if !testing.expectf(t, sb.found && sb.boundingBox.width > 0, "tabs_scroll laid out at %.0f", win_w) do continue
 		scroll_right := sb.boundingBox.x + sb.boundingBox.width
 
-		// Active 8th dynamic tab (index 14) must be scrolled into tabs_scroll's visible bounds
-		act_tb := clay.GetElementData(clay.ID("tab", 14))
-		if testing.expectf(t, act_tb.found, "active tab 14 found at %.0f", win_w) {
+		// Active 8th dynamic tab (index 12) must be scrolled into tabs_scroll's visible bounds
+		act_tb := clay.GetElementData(clay.ID("tab", 12))
+		if testing.expectf(t, act_tb.found, "active tab 12 found at %.0f", win_w) {
 			testing.expectf(t, act_tb.boundingBox.x >= sb.boundingBox.x - 1 && act_tb.boundingBox.x + act_tb.boundingBox.width <= scroll_right + 1,
-				"active tab 14 (%.1f..%.1f) visible inside tabs_scroll (%.1f..%.1f) at %.0f",
+				"active tab 12 (%.1f..%.1f) visible inside tabs_scroll (%.1f..%.1f) at %.0f",
 				act_tb.boundingBox.x, act_tb.boundingBox.x + act_tb.boundingBox.width, sb.boundingBox.x, scroll_right, win_w)
 		}
 
@@ -514,10 +512,10 @@ atlas_unified_narrow_split_pane_icon_only_and_plus_visible :: proc(t: ^testing.T
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas initialized") do return
 
 	// Open 4 dynamic tabs in pane 0, then split right with a 5th dynamic tab so pane 0 keeps
-	// all 7 pinned tabs + 4 dynamic tabs in a ~380px split pane (1280px with both sidebars open).
+	// all 5 pinned tabs + 4 dynamic tabs in a ~380px split pane (1280px with both sidebars open).
 	dyn_ids: [5]u64
 	for i in 0 ..< 5 {
 		f := fmt.tprintf("%s/atlas/split-%d.md", dir, i)
@@ -536,8 +534,8 @@ atlas_unified_narrow_split_pane_icon_only_and_plus_visible :: proc(t: ^testing.T
 	ui_pane_rects(hs)
 	for b in audit(cmds, "atlas narrow split 1280", 1280) do testing.expectf(t, false, "%s", b)
 
-	// 1) All 6 Atlas_View_Tabs in pane 0 collapsed cleanly to icon-only with compact width
-	for i in u32(1) ..< 7 {
+	// 1) All 4 Atlas_View_Tabs in pane 0 collapsed cleanly to icon-only with compact width
+	for i in u32(1) ..< 5 {
 		tb := clay.GetElementData(clay.ID("tab", i))
 		testing.expectf(t, tb.found && tb.boundingBox.width < 60, "split pane pinned view tab %d collapsed to icon-only (w=%.1f)", i, tb.boundingBox.width)
 	}
@@ -584,9 +582,9 @@ atlas_unified_mid_drag_wheel_scroll_drop_index :: proc(t: ^testing.T) {
 	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	hs := core.home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 7, "Atlas initialized") do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5, "Atlas initialized") do return
 
-	// Open 8 dynamic tabs (indices 7..14) so the top bar overflows at 1000px.
+	// Open 8 dynamic tabs (indices 5..12) so the top bar overflows at 1000px.
 	dyn_ids: [8]u64
 	for i in 0 ..< 8 {
 		f := fmt.tprintf("%s/atlas/drag-%d.md", dir, i)
@@ -596,20 +594,20 @@ atlas_unified_mid_drag_wheel_scroll_drop_index :: proc(t: ^testing.T) {
 		dyn_ids[i] = or.created_id
 	}
 
-	// Focus dyn_ids[0] (index 7) so it is visible on screen at the left side of dynamic tabs.
+	// Focus dyn_ids[0] (index 5) so it is visible on screen at the left side of dynamic tabs.
 	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = dyn_ids[0]}, {kind = .UI}).ok)
 	_ = ui_layout(1000, 900)
 	ui_pane_rects(hs)
 
-	// Start dragging dyn_ids[0] (index 7)
+	// Start dragging dyn_ids[0] (index 5)
 	sb := clay.GetElementData(clay.ID("tabs_scroll")).boundingBox
-	t7 := clay.GetElementData(clay.ID("tab", 7)).boundingBox
+	t7 := clay.GetElementData(clay.ID("tab", 5)).boundingBox
 	start_x, start_y := t7.x + t7.width / 2, t7.y + t7.height / 2
 	tab_drag_arm(dyn_ids[0], start_x, start_y)
 	tab_drag_move(sb.x + sb.width - 20, sb.y + sb.height / 2)
 	testing.expect(t, tab_dragging(), "drag started")
 
-	// Wheel-scroll RIGHT repeatedly while dragging until dyn_ids[0] (tab 7) scrolls completely
+	// Wheel-scroll RIGHT repeatedly while dragging until dyn_ids[0] (tab 5) scrolls completely
 	// off the LEFT edge of tabs_scroll!
 	skey := strip_scroll_key(hs, nil)
 	for _ in 0 ..< 30 {
@@ -621,25 +619,33 @@ atlas_unified_mid_drag_wheel_scroll_drop_index :: proc(t: ^testing.T) {
 		}
 		if !tabs_scroll_event(&wheel) do break
 		_ = ui_layout(1000, 900)
-		if clay.GetElementData(clay.ID("tab", 7)).boundingBox.x + clay.GetElementData(clay.ID("tab", 7)).boundingBox.width < sb.x do break
+		if clay.GetElementData(clay.ID("tab", 5)).boundingBox.x + clay.GetElementData(clay.ID("tab", 5)).boundingBox.width < sb.x do break
 	}
-	t7_after := clay.GetElementData(clay.ID("tab", 7)).boundingBox
-	testing.expectf(t, t7_after.x + t7_after.width < sb.x, "dragged tab 7 scrolled past left edge of tabs_scroll (tab_right=%.1f < scroll_left=%.1f, scroll_x=%.1f)", t7_after.x + t7_after.width, sb.x, strip_scroll[skey].x)
+	// keep scrolling to the strip's end so the last dynamic tabs are fully visible
+	for _ in 0 ..< 30 {
+		before := strip_scroll[skey].x
+		wheel := sapp.Event{type = .MOUSE_SCROLL, mouse_x = sb.x + sb.width / 2, mouse_y = sb.y + sb.height / 2, scroll_y = -4}
+		if !tabs_scroll_event(&wheel) do break
+		_ = ui_layout(1000, 900)
+		if strip_scroll[skey].x <= before do break
+	}
+	t7_after := clay.GetElementData(clay.ID("tab", 5)).boundingBox
+	testing.expectf(t, t7_after.x + t7_after.width < sb.x, "dragged tab 5 scrolled past left edge of tabs_scroll (tab_right=%.1f < scroll_left=%.1f, scroll_x=%.1f)", t7_after.x + t7_after.width, sb.x, strip_scroll[skey].x)
 
-	// Hover right half of tab 13 (dyn_ids[6], before last tab 14): gap should be 14, index = 13 (exact, zero off-by-one!)
-	t13 := clay.GetElementData(clay.ID("tab", 13)).boundingBox
+	// Hover right half of tab 11 (dyn_ids[6], before last tab 12): gap should be 12, index = 11 (exact, zero off-by-one!)
+	t13 := clay.GetElementData(clay.ID("tab", 11)).boundingBox
 	drop_x := min(t13.x + t13.width * 0.75, sb.x + sb.width - 4)
 	drop_y := sb.y + sb.height / 2
 	tab_drag_move(drop_x, drop_y)
 	testing.expect_value(t, tab_drag.drop.kind, Tab_Drop_Kind.Strip)
-	testing.expect_value(t, tab_drag.drop.gap, 14)
-	testing.expect_value(t, tab_drag.drop.index, 13)
+	testing.expect_value(t, tab_drag.drop.gap, 12)
+	testing.expect_value(t, tab_drag.drop.index, 11)
 
-	// Releasing drops dyn_ids[0] at exact index 13 (between dyn_ids[6] and dyn_ids[7])!
+	// Releasing drops dyn_ids[0] at exact index 11 (between dyn_ids[6] and dyn_ids[7])!
 	testing.expect(t, tab_drag_release(drop_x, drop_y), "drag release")
 	core.inbox_drain()
 	_, _, new_idx := core.find_tab(dyn_ids[0])
-	testing.expect_value(t, new_idx, 13)
+	testing.expect_value(t, new_idx, 11)
 }
 
 @(test)

@@ -1,0 +1,437 @@
+package main
+
+// PR 6 (part 1): the 5-tab Atlas's live views against a fake separate core (a socketpair):
+// - Memory: + Remember (memory_write add, error keeps the text), inline Edit (update with the
+//   CAS version, a refused save keeps the edit), filtered memory_search, Full rebuild;
+// - Insights & Problems: atlas_problems filters, the occurrences drill-down (paged),
+//   atlas_investigate, routing telemetry from a curator report, rule_prune's min_age_days,
+//   Apply Archival only from its inline confirmation;
+// - Activity & Audit: the change log's kind filter and Undo since… only from its confirmation;
+// - the Job Sheet: a new job stays enabled, Run History from job_runs;
+// - the centred 960pt content column and the health card's Settings link.
+// Nothing shows success before the core's reply.
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+import "core"
+import cw "corewire"
+import clay "../build/clay-odin"
+
+@(private = "file")
+P6_Harness :: struct {
+	fds:          [2]posix.FD,
+	sock_win:     cw.Sock_Transport,
+	sock_core:    cw.Sock_Transport,
+	saved_client: Client,
+	saved_toast:  type_of(toast),
+}
+
+@(private = "file")
+p6_begin :: proc(h: ^P6_Harness) -> bool {
+	if posix.socketpair(.UNIX, .STREAM, .IP, &h.fds) != .OK do return false
+	heap := runtime.heap_allocator()
+	h.saved_client = client
+	h.saved_toast = toast
+	toast = {}
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	cw.sock_open(&h.sock_win, h.fds[0])
+	cw.sock_open(&h.sock_core, h.fds[1])
+	client.sock = &h.sock_win
+	atlas_page_cleanup()
+	return true
+}
+
+@(private = "file")
+p6_end :: proc(h: ^P6_Harness) {
+	heap := runtime.heap_allocator()
+	atlas_page_cleanup()
+	settings_page_off()
+	toast_clear()
+	cw.sock_destroy(&h.sock_win)
+	cw.sock_destroy(&h.sock_core)
+	for k, r in client.results {
+		core.result_free(r)
+		delete(k, heap)
+	}
+	delete(client.results)
+	for k in client.abandoned do delete(k, heap)
+	delete(client.abandoned)
+	for _, v in client.tab_facts_sent do delete(v, heap)
+	delete(client.tab_facts_sent)
+	delete(client.facts_sent, heap)
+	delete(client.focus_wait, heap)
+	client = h.saved_client
+	toast = h.saved_toast
+}
+
+// The next command of type want the window sent (its id and JSON; "" when none came).
+@(private = "file")
+p6_cmd :: proc(h: ^P6_Harness, want: string) -> (id, payload: string) {
+	needle := fmt.tprintf(`"type":"%s"`, want)
+	for _ in 0 ..< 40 {
+		cw.sock_wait(&h.sock_core, 50)
+		f, err := cw.sock_recv(&h.sock_core, context.temp_allocator)
+		if err != .None do break
+		text := string(f.payload)
+		if !strings.contains(text, needle) do continue
+		if i := strings.index(text, `"id":"`); i >= 0 {
+			rest := text[i + 6:]
+			if e := strings.index_byte(rest, '"'); e > 0 do return strings.clone(rest[:e], context.temp_allocator), strings.clone(text, context.temp_allocator)
+		}
+	}
+	return "", ""
+}
+
+// Whether no command of type want arrives (drains what is there).
+@(private = "file")
+p6_none :: proc(h: ^P6_Harness, want: string) -> bool {
+	needle := fmt.tprintf(`"type":"%s"`, want)
+	for _ in 0 ..< 8 {
+		cw.sock_wait(&h.sock_core, 20)
+		f, err := cw.sock_recv(&h.sock_core, context.temp_allocator)
+		if err != .None do break
+		if strings.contains(string(f.payload), needle) do return false
+	}
+	return true
+}
+
+// Replies to id with result (a JSON object's members: `"ok":true,"data":{…}`), then polls.
+@(private = "file")
+p6_reply :: proc(h: ^P6_Harness, id, result: string) {
+	payload := fmt.tprintf(`{{"type":"result","id":"%s","result":{{%s}}}}`, id, result)
+	_ = cw.sock_send(&h.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)payload)
+	_, _ = cw.sock_flush(&h.sock_core)
+	client_io(50)
+	_ = atlas_page_tick()
+	_ = job_sheet_tick()
+}
+
+@(private = "file")
+p6_texts :: proc(cmds_in: clay.ClayArray(clay.RenderCommand)) -> string {
+	cmds := cmds_in
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType != .Text do continue
+		strings.write_string(&b, string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]))
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+@(test)
+pr6_memory_remember_edit_filtered_search_and_full_rebuild :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+
+	// + Remember: add with target/kind; a refusal keeps the drawer, the text and shows the error inline.
+	atlas_memory_add_open()
+	tf_set(&atlas_page.mem_add_text, "Prefer small PRs")
+	tf_set(&atlas_page.mem_add_why, "said twice")
+	atlas_page.mem_add_target = "user"
+	atlas_page.mem_add_kind = "preference"
+	atlas_memory_add_submit()
+	testing.expect_value(t, toast.text, "") // nothing before the reply
+	testing.expect(t, atlas_op_in_flight(.Memory_Write_Add), "saving")
+	id, p := p6_cmd(&h, "memory_write")
+	testing.expect(t, strings.contains(p, `"op":"add"`) && strings.contains(p, `"target":"user"`) && strings.contains(p, `"kind":"preference"`), p)
+	atlas_memory_add_submit() // a second click while saving sends nothing
+	testing.expect(t, p6_none(&h, "memory_write"), "no double submit")
+	p6_reply(&h, id, `"ok":false,"error":"USER.md is over its cap"`)
+	testing.expect(t, atlas_page.mem_add_open, "drawer stays open")
+	testing.expect(t, strings.contains(atlas_page.mem_add_err, "over its cap"), atlas_page.mem_add_err)
+	testing.expect_value(t, tf_text(&atlas_page.mem_add_text), "Prefer small PRs")
+	// success: closes, clears and reports
+	toast_clear()
+	atlas_memory_add_submit()
+	id, _ = p6_cmd(&h, "memory_write")
+	testing.expect_value(t, toast.text, "")
+	p6_reply(&h, id, `"ok":true,"data":{"id":"mem_new","version":1}`)
+	testing.expect(t, !atlas_page.mem_add_open, "drawer closed on success")
+	testing.expect_value(t, tf_text(&atlas_page.mem_add_text), "")
+	testing.expect_value(t, toast.text, "Memory entry saved")
+
+	// inline Edit: update carries the id and the version it was opened at; a CAS refusal keeps the edit.
+	atlas_page.mem_edit_open = true
+	atlas_load_str_set(&atlas_page.mem_edit_id, "mem_a1")
+	atlas_page.mem_edit_version = 3
+	tf_set(&atlas_page.mem_edit_text, "Prefer small, reviewed PRs")
+	toast_clear()
+	atlas_memory_edit_submit()
+	id, p = p6_cmd(&h, "memory_write")
+	testing.expect(t, strings.contains(p, `"op":"update"`) && strings.contains(p, `"id":"mem_a1"`) && strings.contains(p, `"version":3`), p)
+	testing.expect(t, atlas_row_mutating(.Memory_Write_Update, "mem_a1"), "row busy while saving")
+	testing.expect_value(t, toast.text, "")
+	p6_reply(&h, id, `"ok":false,"error":"version mismatch: the entry changed"`)
+	testing.expect(t, atlas_page.mem_edit_open, "edit stays open")
+	testing.expect(t, strings.contains(atlas_page.mem_edit_err, "version mismatch"), atlas_page.mem_edit_err)
+	testing.expect_value(t, tf_text(&atlas_page.mem_edit_text), "Prefer small, reviewed PRs")
+	atlas_memory_edit_close()
+
+	// filtered search: every filter goes into memory_search
+	atlas_page.mem_s_kind = "memory"
+	atlas_page.mem_s_harness = "claude"
+	atlas_page.mem_s_role = "assistant"
+	atlas_page.mem_s_all_projects = false
+	atlas_page.mem_s_project_id = 77
+	atlas_page.mem_s_all_accounts = false
+	c := atlas_memory_build_search_cmd("retry loop")
+	testing.expect(t, c.kind == "memory" && c.harness == "claude" && c.role == "assistant", "kind/harness/role")
+	testing.expect(t, c.project_id == 77 && !c.all_projects && !c.all_accounts, "project/accounts")
+	atlas_page.mem_s_all_projects = true
+	testing.expect_value(t, atlas_memory_build_search_cmd("x").project_id, u64(0)) // All projects: no project id
+	atlas_page.mem_s_all_projects = false
+	tf_set(&atlas_page.mem_field, "retry loop")
+	atlas_memory_do_search(force = true)
+	_, p = p6_cmd(&h, "memory_search")
+	testing.expect(t, strings.contains(p, `"kind":"memory"`) && strings.contains(p, `"harness":"claude"`) && strings.contains(p, `"role":"assistant"`) && strings.contains(p, `"project_id":77`), p)
+
+	// Full rebuild: full=true, busy until the reply, one command, the toast only after ok
+	toast_clear()
+	atlas_memory_rebuild(full = true)
+	testing.expect(t, atlas_mem_rebuilding(), "Indexing… while in flight")
+	atlas_memory_rebuild(full = false)
+	id, p = p6_cmd(&h, "memory_rebuild")
+	testing.expect(t, strings.contains(p, `"full":true`), p)
+	testing.expect(t, p6_none(&h, "memory_rebuild"), "no second rebuild while one runs")
+	testing.expect_value(t, toast.text, "")
+	p6_reply(&h, id, `"ok":true`)
+	testing.expect_value(t, toast.text, "Full memory index rebuild started in background…")
+	testing.expect(t, !atlas_op_in_flight(.Memory_Rebuild), "done")
+}
+
+@(test)
+pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+
+	// filters → atlas_problems
+	atlas_page.prob_days = 30
+	atlas_page.prob_detector = "polling_loop"
+	atlas_page.prob_project_id = 9
+	atlas_page.prob_all_accounts = false
+	atlas_page.prob_include_resolved = true
+	pc, is_pc := atlas_problems_make_cmd().(core.Atlas_Problems)
+	testing.expect(t, is_pc, "an atlas_problems command")
+	testing.expect(t, pc.days == 30 && pc.detector == "polling_loop" && pc.project_id == 9 && !pc.all_accounts && pc.include_resolved, "filters")
+	atlas_insights_click({what = .Prob_Days, idx = 7})
+	_, p := p6_cmd(&h, "atlas_problems")
+	testing.expect(t, strings.contains(p, `"days":7`) && strings.contains(p, `"detector":"polling_loop"`) && strings.contains(p, `"include_resolved":true`), p)
+	testing.expect_value(t, atlas_page.prob_days, 7)
+	atlas_insights_click({what = .Prob_Days, idx = 5}) // not a window: ignored
+	testing.expect_value(t, atlas_page.prob_days, 7)
+
+	probs := make([]core.Atlas_Wire_Problem, 1, context.temp_allocator)
+	probs[0] = {id = "pr_1", detector = "polling_loop", title = "sleep 5 loop", count = 12, sessions = 4, days = 7}
+	atlas_page.problems.problems = probs
+
+	// occurrences: first page, then Load more with the next offset
+	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
+	id, q := p6_cmd(&h, "atlas_problem_occurrences")
+	testing.expect(t, strings.contains(q, `"problem_id":"pr_1"`) && strings.contains(q, `"limit":10`), q)
+	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"},{"session_id":"s2","turn_idx":8,"harness":"claude","op":"sleep 5"}]}`)
+	testing.expect_value(t, len(atlas_page.prob_occ_items), 2)
+	testing.expect_value(t, atlas_page.prob_occ_total, 12)
+	atlas_insights_click({what = .Prob_Occ_More})
+	id, q = p6_cmd(&h, "atlas_problem_occurrences")
+	testing.expect(t, strings.contains(q, `"offset":2`), q)
+	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s3","turn_idx":1,"harness":"pi","op":"sleep 5"}]}`)
+	testing.expect_value(t, len(atlas_page.prob_occ_items), 3)
+
+	// Investigate: Investigating… until the finding comes back
+	toast_clear()
+	atlas_insights_click({what = .Prob_Investigate, idx = 0})
+	id, q = p6_cmd(&h, "atlas_investigate")
+	testing.expect(t, strings.contains(q, `"problem_id":"pr_1"`), q)
+	testing.expect(t, atlas_op_in_flight(.Investigate, "pr_1"), "Investigating…")
+	testing.expect_value(t, toast.text, "")
+	p6_reply(&h, id, `"ok":true,"data":{"finding":{"problem_id":"pr_1","verdict":"confirmed","summary":"pi polls a build","cause":"no wait tool","confidence":"high","fix":{"kind":"policy","target":"pi","draft":"use watch"}},"finding_md_path":"/tmp/f.md"}`)
+	note, has := atlas_page.prob_findings["pr_1"]
+	testing.expect(t, has && note.verdict == "confirmed" && note.finding_md_path == "/tmp/f.md", "finding kept")
+	testing.expect(t, strings.contains(toast.text, "confirmed"), toast.text)
+
+	// rule_prune uses the picked minimum age
+	atlas_insights_click({what = .Rule_Prune_Days, idx = 30})
+	testing.expect_value(t, atlas_page.prune_min_age_days, 30)
+	atlas_insights_click({what = .Rule_Prune_Days, idx = 45}) // not offered: ignored
+	testing.expect_value(t, atlas_page.prune_min_age_days, 30)
+	_ = atlas_skills_click({what = .Rule_Prune})
+	_, q = p6_cmd(&h, "rule_prune")
+	testing.expect(t, strings.contains(q, `"min_age_days":30`), q)
+
+	// Apply Archival: only from the inline confirmation
+	atlas_insights_click({what = .Curator_Archive_Confirm})
+	testing.expect(t, p6_none(&h, "curator_report"), "no archival without the confirmation")
+	atlas_insights_click({what = .Curator_Archive_Start})
+	_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive)
+	testing.expect(t, open, "confirmation shown")
+	toast_clear()
+	atlas_insights_click({what = .Curator_Archive_Confirm})
+	id, q = p6_cmd(&h, "curator_report")
+	testing.expect(t, strings.contains(q, `"apply_archival":true`), q)
+	testing.expect_value(t, toast.text, "")
+	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true,"skills_summary":{"archived":2},"recall_decay":{"archived":1},"quarantine":{"archived":0}}`)
+	_, still := atlas_page.drawer.(Atlas_Drawer_Curator_Archive)
+	testing.expect(t, !still, "confirmation closed after the reply")
+	testing.expect(t, strings.contains(toast.text, "2 skills"), toast.text)
+}
+
+@(test)
+pr6_insights_routing_telemetry_renders_from_curator_report :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	render :: proc() -> string {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			atlas_tab_insights(900)
+		}
+		return p6_texts(clay.EndLayout(0))
+	}
+	atlas_page.res[.Curator].loaded = true
+	atlas_page.curator.routing = {window_days = 30, min_sessions = 5}
+	empty := render()
+	testing.expect(t, strings.contains(empty, "Not enough session data yet"), "empty state when too few sessions")
+
+	recs := make([]core.Atlas_Wire_Routing_Recommendation, 1, context.temp_allocator)
+	recs[0] = {project = "api", best_harness = "claude", best_model = "sonnet", best_sessions = 12, worst_harness = "pi", worst_model = "qwen", worst_sessions = 9, spread = 0.3, z_score = 2.1, summary = "claude/sonnet retries less on api"}
+	cells := make([]core.Atlas_Wire_Routing_Role_Cell, 1, context.temp_allocator)
+	cells[0] = {agent_role = "reviewer", provider = "anthropic", model = "opus", runs = 14, success_rate = 0.9, error_rate = 0.1, avg_tokens = 1200, avg_cost_usd = 0.2, avg_duration_ms = 40000}
+	atlas_page.curator.routing.recommendations = recs
+	atlas_page.curator.routing.role_cells = cells
+	full := render()
+	testing.expect(t, strings.contains(full, "claude/sonnet retries less on api"), "project recommendation shown")
+	testing.expect(t, strings.contains(full, "Subagent Role Performance"), "role cells shown")
+	testing.expect(t, strings.contains(full, "reviewer"), "the role")
+	atlas_page.curator = {}
+}
+
+@(test)
+pr6_activity_ledger_kind_filter_and_bulk_undo_gate :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+
+	rule_i := -1
+	for k, i in ATLAS_LEDGER_KINDS do if k.val == "rule" do rule_i = i
+	_ = atlas_history_click({what = .Ledger_Kind_Filter, idx = rule_i})
+	testing.expect_value(t, atlas_page.led_kind_filter, "rule")
+	_, p := p6_cmd(&h, "ledger_list")
+	testing.expect(t, strings.contains(p, `"kind":"rule"`), p)
+
+	// Undo since…: nothing without the confirmation; the confirmation carries since_ts
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+	testing.expect(t, p6_none(&h, "ledger_undo"), "no bulk undo without the confirmation")
+	now_s := time.now()._nsec / 1_000_000_000
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Pick, idx = 0}) // Last 1h
+	bu, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
+	testing.expect(t, open, "confirmation shown")
+	testing.expect(t, abs(bu.since_ts - (now_s - 3600)) <= 2, "since one hour ago")
+	toast_clear()
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+	id, q := p6_cmd(&h, "ledger_undo")
+	testing.expect(t, strings.contains(q, fmt.tprintf(`"since_ts":%d`, bu.since_ts)), q)
+	testing.expect_value(t, toast.text, "")
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Cancel}) // ignored while it runs
+	_, still := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
+	testing.expect(t, still, "Cancel does nothing while undoing")
+	p6_reply(&h, id, `"ok":true,"data":{"undone":3}`)
+	_, still = atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
+	testing.expect(t, !still, "confirmation closed after the reply")
+	testing.expect_value(t, toast.text, "Undid Atlas changes (Last 1h)")
+}
+
+@(test)
+pr6_job_sheet_new_job_stays_enabled_and_run_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	saved := job_sheet
+	defer {
+		job_sheet.open = true
+		_, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI}) // frees the runs
+		delete(job_sheet.job_id)
+		delete(job_sheet.path)
+		job_sheet = saved
+	}
+	job_sheet = {}
+
+	// a new job: Disabled cannot stick (enabled: true)
+	job_sheet.disabled = true
+	f, _ := job_sheet_form()
+	testing.expect(t, !f.disabled, "a new job is written enabled")
+	// an existing job: the toggle is what it writes
+	job_sheet.path = strings.clone("/n/jobs/x.md")
+	f, _ = job_sheet_form()
+	testing.expect(t, f.disabled, "an existing job can be disabled")
+
+	// Run History: job_runs for the job, Loading… then its rows
+	job_sheet.job_id = strings.clone("nightly")
+	job_sheet_runs_refresh()
+	testing.expect(t, job_sheet.runs_op.active, "loading")
+	id, p := p6_cmd(&h, "job_runs")
+	testing.expect(t, strings.contains(p, `"job":"nightly"`) && strings.contains(p, `"limit":30`), p)
+	p6_reply(&h, id, `"ok":true,"data":{"job":"nightly","runs":[{"run":"2026-12-01T07-00","summary_path":"/tmp/s.md","meta":{"status":"ok","started":1764572400,"ended":1764572460,"cost":0.12,"turns":4,"headline":"all green"}}]}`)
+	testing.expect(t, job_sheet.runs_loaded, "loaded")
+	testing.expect_value(t, len(job_sheet.runs), 1)
+	if len(job_sheet.runs) == 1 {
+		testing.expect_value(t, job_sheet.runs[0].meta.status, "ok")
+		testing.expect_value(t, job_sheet.runs[0].meta.headline, "all green")
+	}
+	// an error keeps the rows and says so
+	job_sheet_runs_refresh()
+	id, _ = p6_cmd(&h, "job_runs")
+	p6_reply(&h, id, `"ok":false,"error":"no such job"`)
+	testing.expect(t, strings.contains(job_sheet.runs_err, "no such job"), job_sheet.runs_err)
+	testing.expect_value(t, len(job_sheet.runs), 1)
+}
+
+@(test)
+pr6_atlas_content_max_width_and_health_settings_link :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer {
+		atlas_page_cleanup()
+		settings_page_off()
+	}
+	for w in ([2]f32{2400, 700}) {
+		clay.SetLayoutDimensions({w, 900})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(900)}}}) {
+			atlas_view_pane_layout(.History_Safety, w)
+		}
+		_ = clay.EndLayout(0)
+		col := clay.GetElementData(clay.ID("atlas_content_col", u32(core.Atlas_View.History_Safety)))
+		testing.expectf(t, col.found, "content column laid out at %v", w)
+		testing.expectf(t, col.boundingBox.width <= px(ATLAS_CONTENT_MAX_W) + 0.5, "content ≤ 960pt at %v (w=%.1f)", w, col.boundingBox.width)
+		if w > 2000 {
+			pane := clay.GetElementData(clay.ID("atlas_view_pane", u32(core.Atlas_View.History_Safety)))
+			mid_col := col.boundingBox.x + col.boundingBox.width / 2
+			mid_pane := pane.boundingBox.x + pane.boundingBox.width / 2
+			testing.expectf(t, abs(mid_col - mid_pane) < 2, "centred (%.1f vs %.1f)", mid_col, mid_pane)
+		}
+	}
+	atlas_page_click({what = .Open_Atlas_Settings})
+	testing.expect(t, spage.on && spage.section == .Atlas, "health card link opens Settings → Atlas & Learning")
+	atlas_page_click({what = .Open_Policies})
+	testing.expect(t, spage.on && spage.section == .Policies, "the nudge's Why? opens Settings → Policies")
+}

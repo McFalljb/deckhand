@@ -916,7 +916,7 @@ nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 		}
 		msg = fmt.tprintf("Deckhand nudged %s · %s", who, raw_msg)
 	}
-	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Skills_Rules})
+	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Policies})
 	bar_w := p != nil && p.frame.z > 0 ? p.frame.z : centre_width()
 	if clay.UI(pid(p, "nudge_notice_bar"))({
 		layout = {
@@ -1256,10 +1256,11 @@ atlas_view_icon :: proc(v: core.Atlas_View) -> core.Icon {
 	switch v {
 	case .Inbox:          return .Bell
 	case .Memory:         return .File_Doc
+	case .Insights:       return .Search
+	case .History_Safety: return .Mark_Permission
 	case .Skills_Rules:   return .File_Agent
 	case .Mods:           return .File_Package
 	case .Jobs:           return .Clock
-	case .History_Safety: return .Mark_Permission
 	}
 	return .None
 }
@@ -1363,8 +1364,9 @@ tab_display_label :: proc(cs: ^core.Open_Session, tab: core.Tab, squeezed: bool)
 		}
 		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av {
 			#partial switch av.view {
+			case .Insights:       label = "Insights"
+			case .History_Safety: label = "Activity"
 			case .Skills_Rules:   label = "Skills"
-			case .History_Safety: label = "Safety"
 			}
 		}
 	}
@@ -2186,7 +2188,7 @@ ui_hit :: proc() -> Hit {
 		if clay.PointerOver(clay.ID("confirm_bar")) do return Hit_Confirm_Bar{}
 	}
 	if h := comments_hit(); h != nil do return h
-	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}
+	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Policies}
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
 	if h := mod_bars_hit(); h != nil do return h

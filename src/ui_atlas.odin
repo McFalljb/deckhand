@@ -4,27 +4,30 @@ package main
 //
 // Atlas is a first-class multi-tab session (home_session()) using Deckhand's standard
 // top tab bar and pane/tab engine:
-//   - Pinned tabs: Chat (Pi_Tab) + 6 management views (Inbox, Memory, Instructions & Skills,
-//     Mods, Jobs, History & Safety as core.Atlas_View_Tab) rendered directly inside pane_layout().
+//   - Pinned tabs (5 total): Chat (Pi_Tab) + 4 live operational views (Inbox, Memory,
+//     Insights & Problems, Activity & Audit as core.Atlas_View_Tab) rendered directly inside
+//     pane_layout(). Static configuration & authoring live in Settings (⌘,).
 //   - Dynamic tabs (files, shells, Claude/Codex, browser, changes, app) open beside the pinned
 //     tabs and support full split-pane and ⌘W/⇧⌘T workflows.
 //   - Dedicated Atlas Right Sidebar (reusing Deckhand's real right_column in ui.odin):
 //       - Top: atlas_sidebar_health_card() — Atlas status + Model button + calm 1-line learning
-//         status, expanding ONLY for real exceptions.
+//         status + Settings → Atlas & Learning deep-link, expanding ONLY for real exceptions.
 //
 // Tab implementations live in sibling files:
-//   ui_atlas_ops.odin, ui_atlas_inbox.odin, ui_atlas_memory.odin, ui_atlas_history.odin,
-//   ui_atlas_mods.odin, ui_atlas_instructions.odin, ui_atlas_skills.odin, ui_atlas_subagents.odin.
+//   ui_atlas_ops.odin, ui_atlas_inbox.odin, ui_atlas_memory.odin, ui_atlas_insights.odin,
+//   ui_atlas_history.odin, ui_atlas_mods.odin, ui_atlas_instructions.odin,
+//   ui_atlas_skills.odin, ui_atlas_subagents.odin.
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
+
+ATLAS_CONTENT_MAX_W :: f32(960)
 
 Atlas_Tab :: enum u8 {
 	Chat,
@@ -34,6 +37,7 @@ Atlas_Tab :: enum u8 {
 	Mods,
 	Jobs,
 	History_Safety,
+	Insights,
 }
 
 ATLAS_TAB_LABELS := [Atlas_Tab]string{
@@ -43,7 +47,8 @@ ATLAS_TAB_LABELS := [Atlas_Tab]string{
 	.Skills_Rules   = "Instructions & Skills",
 	.Mods           = "Mods",
 	.Jobs           = "Jobs",
-	.History_Safety = "History & Safety",
+	.History_Safety = "Activity & Audit",
+	.Insights       = "Insights & Problems",
 }
 
 Atlas_Hit_Kind :: enum u8 {
@@ -52,6 +57,8 @@ Atlas_Hit_Kind :: enum u8 {
 	Notes,
 	Open_Inbox,
 	Open_Skills_Rules,
+	Open_Atlas_Settings,
+	Open_Policies, // the nudge bar's Why?: Settings → Policies
 	Dial_Area,
 	Atlas_Learns,
 	Mods_Enabled,
@@ -65,6 +72,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Mem_Search_Box,
 	Mem_Search_Go,
 	Mem_Rebuild,
+	Mem_Rebuild_Full,
 	Mem_Hit,
 	Mem_Mode_Browse,
 	Mem_Mode_Search,
@@ -80,6 +88,25 @@ Atlas_Hit_Kind :: enum u8 {
 	Mem_Curate_Forget,
 	Mem_Curate_Forget_Cancel,
 	Mem_Open_File,
+	Mem_Remember_Toggle,
+	Mem_Remember_Text,
+	Mem_Remember_Why,
+	Mem_Remember_Target,
+	Mem_Remember_Kind,
+	Mem_Remember_Project,
+	Mem_Remember_Save,
+	Mem_Remember_Cancel,
+	Mem_Edit_Start,
+	Mem_Edit_Text,
+	Mem_Edit_Why,
+	Mem_Edit_Save,
+	Mem_Edit_Cancel,
+	Mem_Search_Kind,
+	Mem_Search_Harness,
+	Mem_Search_Role,
+	Mem_Search_All_Projects,
+	Mem_Search_Project_Pick,
+	Mem_Search_All_Accounts,
 	Quick_File,
 	Sr_Search_Box,
 	Sr_Search_Clear,
@@ -87,11 +114,27 @@ Atlas_Hit_Kind :: enum u8 {
 	Ledger_Refresh,
 	Ledger_Check,
 	Ledger_Undo,
-	Job_New,
-	Job_Run,
-	Job_Open,
+	Ledger_Kind_Filter,
+	Ledger_Bulk_Undo_Pick,
+	Ledger_Bulk_Undo_Confirm,
+	Ledger_Bulk_Undo_Cancel,
 	Curator_Report_Open,
 	Curator_Run,
+	Curator_Archive_Start,
+	Curator_Archive_Confirm,
+	Curator_Archive_Cancel,
+	Prob_Days,
+	Prob_Detector_Pick,
+	Prob_Project_Pick,
+	Prob_All_Accounts,
+	Prob_Include_Resolved,
+	Prob_Refresh,
+	Prob_Occ_Toggle,
+	Prob_Occ_More,
+	Prob_Investigate,
+	Prob_Open_Finding,
+	Rule_Open_File,
+	Rule_Prune_Days,
 	Review_Run,
 	Synthesis_Run,
 	Review_Model,
@@ -210,6 +253,10 @@ Hit_Atlas :: struct {
 Atlas_Input_Kind :: enum u8 {
 	None,
 	Mem_Search,
+	Mem_Add_Text,
+	Mem_Add_Why,
+	Mem_Edit_Text,
+	Mem_Edit_Why,
 	Sr_Search,
 	Subprof_New_Slug,
 	Subprof_Clone_Slug,
@@ -263,23 +310,43 @@ Atlas_Page_State :: struct {
 	led_changes:    []core.Atlas_Wire_Ledger_Change,
 	led_oob_count:  int,
 	led_checked:    bool,
+	led_kind_filter: string, // static literal: "" | "memory" | "rule" | "skill" | "policy" | "mod" | "adoption"
 
-	// Jobs drawn ids
-	jobs_arena:      virtual.Arena,
-	jobs_arena_init: bool,
-	job_ids:         [dynamic]string,
+	// Insights & Problems state
+	problems:             core.Atlas_Wire_Problems,
+	prob_days:            int,    // 7 | 14 | 30 (default 14)
+	prob_detector:        string, // static literal or "" (All)
+	prob_project_id:      u64,    // 0 = All projects
+	prob_all_accounts:    bool,
+	prob_include_resolved: bool,
+	prob_occ_id:          string, // heap; expanded problem id
+	prob_occ_seq:         u64,
+	prob_occ_req_seq:     u64,
+	prob_occ_req_id:      string, // heap
+	prob_occ_req_append:  bool,
+	prob_occ_total:       int,
+	prob_occ_items:       [dynamic]Atlas_Wire_Problem_Occurrence,
+	prob_findings:        map[string]Atlas_Investigate_Note, // heap-keyed by problem_id
+	curator:              core.Atlas_Wire_Curator_Report,
+	prune_min_age_days:   int, // 30 | 60 | 90 | 180 (default 90)
 
 	// Skills & Rules search + tab scope filter
 	sr_field:         Text_Field,
 	tab_scope_filter: Atlas_Tab_Scope_Filter,
 
-	// Memory search & open
+	// Memory search & open (+ search filters)
 	mem_field:              Text_Field,
 	mem_search_seq:         u64,
 	mem_search_req_seq:     u64,
-	mem_search_req_query:   string, // heap
+	mem_search_req_query:   string, // heap (includes filter signature)
 	mem_search_shown_query: string, // heap
 	mem_search_pending_q:   string, // heap
+	mem_s_kind:             string, // static: "" | "transcript" | "memory" | "skill"
+	mem_s_harness:          string, // static: "" | "pi" | "claude" | "codex" | "copilot"
+	mem_s_role:             string, // static: "" | "user" | "assistant" | "tool"
+	mem_s_all_projects:     bool,
+	mem_s_project_id:       u64,
+	mem_s_all_accounts:     bool,
 	mem_open_seq:           u64,
 	mem_open_req_seq:       u64,
 	mem_open_req_id:        string, // heap
@@ -289,6 +356,21 @@ Atlas_Page_State :: struct {
 	mem_open_id:            string,
 	mem_open_body:          string,
 	mem_searched:           bool,
+
+	// Memory + Remember inline drawer & inline Edit dock state
+	mem_add_open:     bool,
+	mem_add_text:     Text_Field,
+	mem_add_why:      Text_Field,
+	mem_add_target:   string, // static: "user" | "memory" | "recall"
+	mem_add_kind:     string, // static: "fact" | "preference" | "lesson" | "project"
+	mem_add_project:  string, // heap
+	mem_add_err:      string, // heap
+	mem_edit_open:    bool,
+	mem_edit_id:      string, // heap
+	mem_edit_version: int,
+	mem_edit_text:    Text_Field,
+	mem_edit_why:     Text_Field,
+	mem_edit_err:     string, // heap
 
 	// Memory browser ("What Atlas knows", virtualized via core.files_visible)
 	mem_mode:              Atlas_Mem_Mode,
@@ -357,6 +439,13 @@ atlas_page: Atlas_Page_State = {
 	tab                 = .Chat,
 	inbox_expanded      = -1,
 	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
+	prob_days           = 14,
+	prob_all_accounts   = true,
+	prune_min_age_days  = 90,
+	mem_s_all_projects  = true,
+	mem_s_all_accounts  = true,
+	mem_add_target      = "memory",
+	mem_add_kind        = "fact",
 }
 
 // ---- Unified focus widget ("atlas_input") with legacy ID backwards compatibility ----
@@ -414,6 +503,10 @@ atlas_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementI
 	switch atlas_active_input_kind() {
 	case .None:               return nil, {}, {}
 	case .Mem_Search:         return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
+	case .Mem_Add_Text:       return &atlas_page.mem_add_text, clay.ID("atlas_mem_add_text_t"), clay.ID("atlas_mem_add_text_b")
+	case .Mem_Add_Why:        return &atlas_page.mem_add_why, clay.ID("atlas_mem_add_why_t"), clay.ID("atlas_mem_add_why_b")
+	case .Mem_Edit_Text:      return &atlas_page.mem_edit_text, clay.ID("atlas_mem_edit_text_t"), clay.ID("atlas_mem_edit_text_b")
+	case .Mem_Edit_Why:       return &atlas_page.mem_edit_why, clay.ID("atlas_mem_edit_why_t"), clay.ID("atlas_mem_edit_why_b")
 	case .Sr_Search:          return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
 	case .Subprof_New_Slug:   return &atlas_page.drawer_field, clay.ID("atlas_subprof_slug_text"), clay.ID("atlas_subprof_slug_box")
 	case .Subprof_Clone_Slug: return &atlas_page.drawer_field, clay.ID("atlas_subprof_clone_text"), clay.ID("atlas_subprof_clone_box")
@@ -425,6 +518,10 @@ atlas_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementI
 atlas_input_submit :: proc() {
 	switch atlas_active_input_kind() {
 	case .Mem_Search:         atlas_memory_do_search(force = true)
+	case .Mem_Add_Text, .Mem_Add_Why:
+		atlas_memory_add_submit()
+	case .Mem_Edit_Text, .Mem_Edit_Why:
+		atlas_memory_edit_submit()
 	case .Subprof_New_Slug:   atlas_subprof_new_submit()
 	case .Subprof_Clone_Slug: atlas_subprof_clone_submit()
 	case .Subprof_Meta_Input: atlas_subprof_meta_save()
@@ -435,12 +532,30 @@ atlas_input_submit :: proc() {
 // ---- Tab / view bridging & lifecycle ----
 
 atlas_tab_to_view :: proc(tab: Atlas_Tab) -> (core.Atlas_View, bool) {
-	if tab == .Chat do return {}, false
-	return core.Atlas_View(int(tab) - 1), true
+	switch tab {
+	case .Chat:           return {}, false
+	case .Inbox:          return .Inbox, true
+	case .Memory:         return .Memory, true
+	case .Skills_Rules:   return .Skills_Rules, true
+	case .Mods:           return .Mods, true
+	case .Jobs:           return .Jobs, true
+	case .History_Safety: return .History_Safety, true
+	case .Insights:       return .Insights, true
+	}
+	return {}, false
 }
 
 atlas_view_to_tab :: proc(v: core.Atlas_View) -> Atlas_Tab {
-	return Atlas_Tab(int(v) + 1)
+	switch v {
+	case .Inbox:          return .Inbox
+	case .Memory:         return .Memory
+	case .Skills_Rules:   return .Skills_Rules
+	case .Mods:           return .Mods
+	case .Jobs:           return .Jobs
+	case .History_Safety: return .History_Safety
+	case .Insights:       return .Insights
+	}
+	return .Chat
 }
 
 atlas_scroll_id :: proc(v: core.Atlas_View) -> clay.ElementId {
@@ -491,6 +606,20 @@ atlas_target_tab_id :: proc(tab: Atlas_Tab) -> u64 {
 }
 
 atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
+	// Legacy Atlas tabs migrated to Settings / Left Sidebar Jobs redirect gracefully.
+	#partial switch tab {
+	case .Skills_Rules:
+		settings_page_open(.Subagents)
+		return
+	case .Mods:
+		settings_page_open(.Mods)
+		return
+	case .Jobs:
+		settings_page_off()
+		usage_page_off()
+		ui_do(core.Set_Left_Tab{tab = .Jobs})
+		return
+	}
 	settings_page_off()
 	usage_page_off()
 	project_search_off()
@@ -636,9 +765,10 @@ atlas_page_sync :: proc() {
 	}
 	// Clear Atlas field focus if the user switched away from the view owning that field.
 	fk := atlas_active_input_kind()
-	if fk == .Mem_Search && !atlas_view_visible(.Memory) {
+	is_mem_fk := fk == .Mem_Search || fk == .Mem_Add_Text || fk == .Mem_Add_Why || fk == .Mem_Edit_Text || fk == .Mem_Edit_Why
+	if is_mem_fk && !atlas_view_visible(.Memory) {
 		atlas_focus_clear()
-	} else if fk != .None && fk != .Mem_Search && !atlas_view_visible(.Skills_Rules) {
+	} else if fk != .None && !is_mem_fk && !atlas_view_visible(.Skills_Rules) {
 		atlas_focus_clear()
 	}
 
@@ -776,7 +906,8 @@ atlas_after_file_tab_change :: proc() {
 	case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset:
 		atlas_drawer_clear()
 	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_New, Atlas_Drawer_Subprof_Clone,
-	     Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All:
+	     Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
+	     Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
 	}
 	atlas_skill_picker_clear()
 	for res in ([4]Atlas_Resource{.Overview, .Instructions, .Subagents, .Skills}) do atlas_res_refresh(res)
@@ -1047,6 +1178,7 @@ atlas_sidebar_health_card :: proc(w: f32) {
 	if clay.UI(clay.ID("atlas_health_card"))(atlas_card_cfg(SP_2, SP_1, border_col = border_col)) {
 		status, scol := atlas_status_text()
 		ht := core.home_tab()
+		model_btn_w := atlas_pill_w("Model")
 		if clay.UI(clay.ID("atlas_sb_status"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), 0, 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 		}) {
@@ -1055,7 +1187,9 @@ atlas_sidebar_health_card :: proc(w: f32) {
 			} else {
 				dot(scol)
 			}
-			clay.TextDynamic(clip(fmt.tprintf("%s · %s", core.agent_name(), status), max(px(36), inner - px(SP_1 + DOT + SP_1 + SP_1) - atlas_pill_w("Model")), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
+			mark_w := (ht != nil && ht.agent == .Working) ? px(MARK) : px(DOT)
+			status_room := max(px(24), inner - px(SP_1) - mark_w - px(2 * SP_1) - model_btn_w)
+			clay.TextDynamic(clip(fmt.tprintf("%s · %s", core.agent_name(), status), status_room, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 			spacer()
 			atlas_pill_btn(clay.ID("atlas_model"), "Model", {what = .Model})
 		}
@@ -1077,8 +1211,8 @@ atlas_sidebar_health_card :: proc(w: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		}) {
 			fg := pending > 0 ? th.waiting : (state.settings.atlas_learns ? th.text_secondary : th.text_muted)
-			inbox_r := pending > 0 ? text_w("Inbox ›", FONT_UI_SMALL) + px(SP_1) : 0
-			clay.TextDynamic(clip(status_s, max(px(36), inner - px(2 * SP_1) - inbox_r), FONT_UI_SMALL), txt_single(fg, pending > 0 ? FONT_UI_SMALL | FONT_BOLD : FONT_UI_SMALL))
+			inbox_r := pending > 0 ? text_w("Inbox ›", FONT_UI_SMALL) + px(2 * SP_1) : 0
+			clay.TextDynamic(clip(status_s, max(px(24), inner - px(2 * SP_1) - inbox_r), FONT_UI_SMALL), txt_single(fg, pending > 0 ? FONT_UI_SMALL | FONT_BOLD : FONT_UI_SMALL))
 			spacer()
 			if pending > 0 {
 				clay.Text("Inbox ›", txt_single(th.waiting, FONT_UI_SMALL))
@@ -1089,12 +1223,12 @@ atlas_sidebar_health_card :: proc(w: f32) {
 			if ov.review_circuit.tripped {
 				atlas_wrap_text("Learning paused: undo breaker tripped", inner, th.error, 2)
 			} else if state.settings.learning_paused {
-				atlas_wrap_text("Learning paused — resume in History & Safety", inner, th.waiting, 2)
+				atlas_wrap_text("Learning paused — resume in Activity & Audit", inner, th.waiting, 2)
 			}
 			if ov.mod_circuit.tripped {
 				atlas_wrap_text("Mods paused: undo breaker tripped", inner, th.error, 2)
 			} else if state.settings.mods_paused {
-				atlas_wrap_text("Mods paused — resume in History & Safety", inner, th.waiting, 2)
+				atlas_wrap_text("Mods paused — resume in Activity & Audit", inner, th.waiting, 2)
 			}
 			if prov_err != "" {
 				atlas_wrap_text(prov_err, inner, th.error, 2)
@@ -1102,6 +1236,20 @@ atlas_sidebar_health_card :: proc(w: f32) {
 			if budget_high {
 				atlas_wrap_text(fmt.tprintf("Daily review budget: %s / %s", atlas_fmt_tokens(used), atlas_fmt_tokens(limit)), inner, th.waiting, 2)
 			}
+		}
+
+		// Deep-link straight to Settings → Atlas & Learning
+		sid := clay.ID("atlas_sb_settings")
+		ui_hit_reg(sid, Hit_Atlas{what = .Open_Atlas_Settings}, tip = "Open Settings → Atlas & Learning")
+		shov := atlas_hovered({what = .Open_Atlas_Settings})
+		if clay.UI(sid)({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), pu(2), pu(2)}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+			backgroundColor = shov ? cc(mix(th.bg_elevated, th.text, TINT_BUTTON)) : clay.Color{},
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+		}) {
+			clay.TextDynamic(clip("Atlas & Learning Settings", max(px(24), inner - px(2 * SP_1) - text_w("›", FONT_UI_SMALL) - px(SP_1)), FONT_UI_SMALL), txt_single(shov ? th.text : th.text_muted, FONT_UI_SMALL))
+			spacer()
+			clay.Text("›", txt_single(shov ? th.text : th.text_muted, FONT_UI_SMALL))
 		}
 	}
 }
@@ -1133,10 +1281,12 @@ atlas_chat_empty_layout :: proc() {
 }
 
 // Rendered directly inside pane_layout()'s "pane_body" for any core.Atlas_View_Tab.
-// Wraps all view controls in a clip scope so scrolled-off elements outside the scroll container never hit.
+// Applies a centered max-width (ATLAS_CONTENT_MAX_W = 960pt) and wraps all view controls in a clip scope
+// so scrolled-off elements outside the scroll container never hit.
 atlas_view_pane_layout :: proc(view: core.Atlas_View, avail_w: f32) {
 	th := theme()
-	content_w := max(px(120), avail_w - px(2 * SP_4))
+	inner_avail := max(px(120), avail_w - px(2 * SP_4))
+	content_w := min(inner_avail, px(ATLAS_CONTENT_MAX_W))
 	if clay.UI(clay.ID("atlas_view_pane", u32(view)))({
 		layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_app),
@@ -1144,30 +1294,62 @@ atlas_view_pane_layout :: proc(view: core.Atlas_View, avail_w: f32) {
 		if view == .Memory && atlas_page.mem_mode == .Browse {
 			wrap_id := clay.ID("atlas_mem_browse_wrap")
 			if clay.UI(wrap_id)({
-				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
 			}) {
 				ui_hit_clip_begin(wrap_id)
 				defer ui_hit_clip_end()
-				atlas_tab_memory_browse(content_w)
+				if clay.UI(clay.ID("atlas_content_col", u32(view)))({
+					layout = {sizing = {clay.SizingFixed(content_w), clay.SizingGrow()}, childGap = pu(SP_2), layoutDirection = .TopToBottom},
+				}) {
+					atlas_tab_memory_browse(content_w)
+				}
 			}
 		} else {
 			sid := atlas_scroll_id(view)
 			if clay.UI(sid)({
-				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), childGap = pu(SP_3), layoutDirection = .TopToBottom},
+				layout = {sizing = {clay.SizingGrow({max = avail_w}), clay.SizingGrow()}, padding = clay.PaddingAll(pu(SP_4)), layoutDirection = .TopToBottom, childAlignment = {x = .Center}},
 				clip = {vertical = true, childOffset = clay.GetScrollOffset()},
 			}) {
 				ui_hit_clip_begin(sid)
 				defer ui_hit_clip_end()
-				switch view {
-				case .Inbox:          atlas_tab_inbox(content_w)
-				case .Memory:         atlas_tab_memory(content_w)
-				case .Skills_Rules:   atlas_tab_skills_rules(content_w)
-				case .Mods:           atlas_tab_mods(content_w)
-				case .Jobs:           atlas_tab_jobs(content_w)
-				case .History_Safety: atlas_tab_history_safety(content_w)
+				if clay.UI(clay.ID("atlas_content_col", u32(view)))({
+					layout = {sizing = {clay.SizingFixed(content_w), clay.SizingFit()}, childGap = pu(SP_3), layoutDirection = .TopToBottom},
+				}) {
+					switch view {
+					case .Inbox:          atlas_tab_inbox(content_w)
+					case .Memory:         atlas_tab_memory(content_w)
+					case .Insights:       atlas_tab_insights(content_w)
+					case .History_Safety: atlas_tab_history_safety(content_w)
+					case .Skills_Rules, .Mods, .Jobs:
+						atlas_tab_legacy_redirect(view, content_w)
+					}
 				}
 			}
 		}
+	}
+}
+
+@(private = "file")
+atlas_tab_legacy_redirect :: proc(view: core.Atlas_View, w: f32) {
+	th := theme()
+	msg := "This configuration surface now lives in Settings."
+	btn_lbl := "Open Settings →"
+	hit := Hit_Atlas{what = .Open_Atlas_Settings}
+	if view == .Skills_Rules {
+		msg = "Instructions, Subagents, Skills, and Policies now live in Settings."
+		btn_lbl = "Open Settings → Subagents"
+		hit = {what = .Open_Skills_Rules}
+	} else if view == .Mods {
+		msg = "Extensions & Mods configuration now lives in Settings."
+		btn_lbl = "Open Settings → Extensions & Mods"
+	} else if view == .Jobs {
+		msg = "Scheduled Jobs live in the Left Sidebar → Jobs tab."
+		btn_lbl = "Open Jobs"
+	}
+	if clay.UI()(atlas_card_cfg(SP_3, SP_2)) {
+		clay.TextDynamic(core.atlas_view_title(view), txt_single(th.text, WEIGHT_BOLD))
+		atlas_wrap_text(msg, max(px(80), w - px(2 * SP_3)), th.text_secondary, 3)
+		atlas_pill_btn(clay.ID("atlas_legacy_go", u32(view)), btn_lbl, hit, active = true)
 	}
 }
 
@@ -1248,7 +1430,11 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Open_Inbox:
 		atlas_page_open(.Inbox)
 	case .Open_Skills_Rules:
-		atlas_page_open(.Skills_Rules)
+		settings_page_open(.Subagents)
+	case .Open_Atlas_Settings:
+		settings_page_open(.Atlas)
+	case .Open_Policies:
+		settings_page_open(.Policies)
 	case .Model:
 		if ht := core.home_tab(); ht != nil do ui_do(core.Focus_Tab{ht.id})
 		action_run("agent_model")
@@ -1280,6 +1466,7 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case:
 		if !atlas_inbox_click(h) &&
 		   !atlas_memory_click(h) &&
+		   !atlas_insights_click(h) &&
 		   !atlas_history_click(h) &&
 		   !atlas_mods_click(h) &&
 		   !atlas_instructions_click(h) &&
@@ -1294,25 +1481,15 @@ atlas_page_tip :: proc(h: Hit_Atlas) -> (label, keys: string) {
 	#partial switch h.what {
 	case .Model:            return "Change the model: pi's model selector", "⌃L"
 	case .Start:            return "Start Atlas", ""
-	case .Open_Inbox:       return "Open Atlas Inbox (pending approvals)", ""
-	case .Pause_Learning:   return (state.settings.learning_paused || atlas_page.overview.review_circuit.tripped) ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
-	case .Pause_Mods:       return (state.settings.mods_paused || atlas_page.overview.mod_circuit.tripped) ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
-	case .Mod_Restart_Safe: return "Pause all mods and stop running mod hosts", ""
-	case .Notes:            return "Set up Deckhand's main folder", ""
-	case .Mem_Rebuild:      return atlas_is_indexing() ? "Memory index rebuild is already running" : "Rebuild the Atlas memory search index", ""
-	case .Job_Run:
-		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
-			jid := atlas_page.job_ids[h.idx]
-			if h.idx < len(state.jobs) && state.jobs[h.idx].id == jid {
-				if ok, why := job_run_now_state(state.jobs[h.idx]); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
-			} else {
-				for j in state.jobs do if j.id == jid {
-					if ok, why := job_run_now_state(j); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
-					break
-				}
-			}
-		}
-		return "Run this job now", ""
+	case .Open_Inbox:          return "Open Atlas Inbox (pending approvals)", ""
+	case .Open_Atlas_Settings: return "Open Settings → Atlas & Learning", ""
+	case .Open_Policies:       return "Open Settings → Policies (why Deckhand nudged)", ""
+	case .Pause_Learning:      return (state.settings.learning_paused || atlas_page.overview.review_circuit.tripped) ? "Resume Atlas learning" : "Emergency pause all Atlas learning", ""
+	case .Pause_Mods:          return (state.settings.mods_paused || atlas_page.overview.mod_circuit.tripped) ? "Resume Lua mods" : "Emergency pause all Lua mods", ""
+	case .Mod_Restart_Safe:    return "Pause all mods and stop running mod hosts", ""
+	case .Notes:               return "Set up Deckhand's main folder", ""
+	case .Mem_Rebuild:         return atlas_mem_rebuilding() ? "Memory index rebuild is already running" : "Incremental rebuild of the Atlas memory search index", ""
+	case .Mem_Rebuild_Full:    return atlas_mem_rebuilding() ? "Memory index rebuild is already running" : "Full rebuild of the Atlas memory search index from scratch", ""
 	}
 	return "", ""
 }
@@ -1337,6 +1514,11 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		if atlas_view_visible(.Memory) && atlas_page.mem_mode == .Browse && inside(clay.ID("atlas_mem_list"), e.mouse_x, e.mouse_y) {
 			atlas_page.mem_scroll -= e.scroll_y * SCROLL_STEP
 			_, _, atlas_page.mem_scroll = core.files_visible(len(atlas_page.mem_rows), atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
+			app.redraw = true
+			return true
+		}
+		if atlas_view_visible(.Memory) && atlas_page.mem_mode == .Browse && inside(clay.ID("atlas_mem_detail_scroll"), e.mouse_x, e.mouse_y) {
+			chrome_scroll_event(e)
 			app.redraw = true
 			return true
 		}
@@ -1410,7 +1592,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				if atlas_page.adopt_restore_async.active do can_clear = false
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,
 			     Atlas_Drawer_Subprof_Clone, Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt,
-			     Atlas_Drawer_Subprof_Adopt_All:
+			     Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
 			}
 			if can_clear {
 				atlas_drawer_clear()

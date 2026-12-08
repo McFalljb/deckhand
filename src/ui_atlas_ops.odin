@@ -37,12 +37,15 @@ Atlas_Resource :: enum u8 {
 	Adoptions,
 	Rules,
 	Ledger,
+	Problems,
+	Curator,
+	Problem_Occurrences,
 	Mem_Browse,
 	Mem_Search,
 	Mem_Open,
 }
 
-ATLAS_STANDARD_RESOURCES :: [11]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [13]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -54,6 +57,8 @@ ATLAS_STANDARD_RESOURCES :: [11]Atlas_Resource{
 	.Policies,
 	.Rules,
 	.Ledger,
+	.Problems,
+	.Curator,
 }
 
 Atlas_Resource_Slot :: struct {
@@ -73,8 +78,12 @@ Atlas_Op_Kind :: enum u8 {
 	Policy_Check,
 	Policy_Suggest,
 	Memory_Curate,
+	Memory_Write_Add,
+	Memory_Write_Update,
+	Memory_Rebuild,
 	Ledger_Check,
 	Ledger_Undo,
+	Ledger_Bulk_Undo,
 	Inst_Edit_Refresh,
 	Inst_Edit_Create,
 	Subprof_Edit_Refresh,
@@ -88,6 +97,8 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt_All,
 	Drift_Lint,
 	Curator_Run,
+	Curator_Archive,
+	Investigate,
 	Review_Run,
 	Proposal_Triage,
 	Synthesis_Run,
@@ -107,7 +118,6 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Prune,
-	Job_Open,
 }
 
 Atlas_Async_Op :: struct {
@@ -222,6 +232,13 @@ Atlas_Drawer_Subprof_Adopt_All :: struct {
 	archive: bool,
 }
 
+Atlas_Drawer_Curator_Archive :: struct {}
+
+Atlas_Drawer_Ledger_Bulk_Undo :: struct {
+	window_label: string, // static literal e.g. "Last 1h"
+	since_ts:     i64,
+}
+
 Atlas_Drawer :: union {
 	Atlas_Drawer_Inst_Adopt,
 	Atlas_Drawer_Skill_Adopt,
@@ -234,6 +251,8 @@ Atlas_Drawer :: union {
 	Atlas_Drawer_Subprof_Reset,
 	Atlas_Drawer_Subprof_Adopt,
 	Atlas_Drawer_Subprof_Adopt_All,
+	Atlas_Drawer_Curator_Archive,
+	Atlas_Drawer_Ledger_Bulk_Undo,
 }
 
 // ---- Atlas_Drawer lifecycle ----
@@ -292,7 +311,7 @@ atlas_drawer_clear :: proc() {
 		delete(d.role_key, heap)
 	case Atlas_Drawer_Subprof_Adopt:
 		delete(d.source_path, heap)
-	case Atlas_Drawer_Subprof_Adopt_All:
+	case Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
 	}
 	atlas_page.drawer = nil
 }
@@ -388,7 +407,9 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Skills:       return {proc() -> core.Command {return core.Skills_Inventory{}}, atlas_skills_apply, "skills"}
 	case .Adoptions:    return {proc() -> core.Command {return core.Adoption_List{}}, atlas_adoptions_apply, "adoptions"}
 	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
-	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{limit = 50}}, atlas_ledger_apply, "change log"}
+	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
+	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
+	case .Curator:      return {proc() -> core.Command {return core.Curator_Report{apply_archival = false}}, atlas_curator_res_apply, "routing telemetry & curator report"}
 	}
 	return {}
 }
@@ -546,6 +567,8 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 		atlas_res_refresh(.Mods, force)
 	case .History_Safety:
 		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
+	case .Insights:
+		for res in ([3]Atlas_Resource{.Problems, .Curator, .Rules}) do atlas_res_refresh(res, force)
 	}
 }
 
@@ -573,6 +596,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_memory_browse_poll() do changed = true
 	if atlas_memory_search_poll() do changed = true
 	if atlas_memory_open_poll() do changed = true
+	if atlas_problem_occ_poll() do changed = true
 	if atlas_inst_adopt_poll() do changed = true
 	if atlas_skill_adopt_poll() do changed = true
 	if atlas_skills_trust_all_poll() do changed = true
@@ -663,10 +687,18 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not check past sessions", refresh_all = true, on_done = atlas_policy_suggest_done}
 	case .Memory_Curate:
 		return {fail_msg = "Memory update failed", invalidates = {.Mem_Browse}, hold_until_refresh = true, on_done = atlas_memory_curate_done, on_fail = atlas_memory_curate_fail}
+	case .Memory_Write_Add:
+		return {fail_msg = "Could not save memory entry", invalidates = {.Mem_Browse, .Overview}, on_done = atlas_memory_add_done, on_fail = atlas_memory_add_fail}
+	case .Memory_Write_Update:
+		return {fail_msg = "Could not update memory entry", invalidates = {.Mem_Browse, .Overview}, hold_until_refresh = true, on_done = atlas_memory_edit_done, on_fail = atlas_memory_edit_fail}
+	case .Memory_Rebuild:
+		return {fail_msg = "Could not rebuild memory index", invalidates = {.Overview}, on_done = atlas_memory_rebuild_done}
 	case .Ledger_Check:
 		return {fail_msg = "Integrity check failed", invalidates = {.Ledger, .Overview}, on_done = atlas_ledger_check_done}
 	case .Ledger_Undo:
 		return {fail_msg = "Undo failed", on_done = atlas_ledger_undo_done}
+	case .Ledger_Bulk_Undo:
+		return {fail_msg = "Bulk undo failed", invalidates = {.Ledger, .Overview}, refresh_all = true, on_done = atlas_ledger_bulk_undo_done}
 	case .Inst_Edit_Refresh:
 		return {on_raw = atlas_inst_edit_refresh_raw}
 	case .Inst_Edit_Create:
@@ -692,7 +724,11 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Drift_Lint:
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
 	case .Curator_Run:
-		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
+		return {fail_msg = "Curator report failed", invalidates = {.Overview, .Curator}, on_done = atlas_curator_done}
+	case .Curator_Archive:
+		return {fail_msg = "Curator archival failed", invalidates = {.Overview, .Curator, .Rules, .Skills}, on_done = atlas_curator_archive_done}
+	case .Investigate:
+		return {fail_msg = "Investigation failed", on_done = atlas_investigate_done, on_fail = atlas_investigate_fail}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
@@ -730,9 +766,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Rule_Reject:
 		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Prune:
-		return {fail_msg = "Rule prune check failed", ok_msg = "Checked 90-day rule pruning candidates", refresh_all = true}
-	case .Job_Open:
-		return {fail_msg = "Could not open job note"}
+		return {fail_msg = "Rule prune check failed", refresh_all = true, on_done = atlas_rule_prune_done}
 	}
 	return {}
 }
@@ -747,6 +781,10 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	if err != "" {
 		if kind == .Memory_Curate {
 			atlas_mem_set_curate_err(err)
+		} else if kind == .Memory_Write_Add {
+			atlas_load_str_set(&atlas_page.mem_add_err, err)
+		} else if kind == .Memory_Write_Update {
+			atlas_load_str_set(&atlas_page.mem_edit_err, err)
 		}
 		if !atlas_op_spec(kind).silent_err {
 			toast_show(err, err = true)
@@ -841,10 +879,16 @@ atlas_ops_poll :: proc() -> bool {
 			}
 		case .Lost:
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
+			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
+			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
+			else if op.kind == .Investigate do atlas_investigate_set_err(key_t, LOST_NOTE)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
 			msg := "Timed out waiting for Deckhand's background core"
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
+			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
+			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
+			else if op.kind == .Investigate do atlas_investigate_set_err(key_t, msg)
 			if !spec.silent_err {
 				toast_show(msg, err = true)
 				atlas_refresh_all()
@@ -918,8 +962,7 @@ atlas_page_cleanup :: proc() {
 		slot^ = {}
 	}
 	atlas_mem_browse_stage_discard()
-	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
-	atlas_page.jobs_arena_init = false
+	atlas_insights_cleanup()
 	delete(atlas_page.inbox_selected_id)
 	delete(atlas_page.inbox_expanded_id)
 	delete(atlas_page.mem_search_req_query, heap)
@@ -930,12 +973,27 @@ atlas_page_cleanup :: proc() {
 	delete(atlas_page.mem_curate_err)
 	delete(atlas_page.mem_selected_id)
 	delete(atlas_page.mem_forget_confirm_id)
+	delete(atlas_page.mem_add_project, heap)
+	delete(atlas_page.mem_add_err, heap)
+	delete(atlas_page.mem_edit_id, heap)
+	delete(atlas_page.mem_edit_err, heap)
 	delete(atlas_page.mem_field.buf)
+	delete(atlas_page.mem_add_text.buf)
+	delete(atlas_page.mem_add_why.buf)
+	delete(atlas_page.mem_edit_text.buf)
+	delete(atlas_page.mem_edit_why.buf)
 	delete(atlas_page.sr_field.buf)
 	delete(atlas_page.drawer_field.buf)
 	atlas_page = {
 		tab                 = .Chat,
 		inbox_expanded      = -1,
 		inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
+		prob_days           = 14,
+		prob_all_accounts   = true,
+		prune_min_age_days  = 90,
+		mem_s_all_projects  = true,
+		mem_s_all_accounts  = true,
+		mem_add_target      = "memory",
+		mem_add_kind        = "fact",
 	}
 }

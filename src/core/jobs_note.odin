@@ -250,8 +250,7 @@ note_section :: proc(body, name: string) -> (text: string, found: bool) {
 }
 
 // The fenced code block in a Check section ("" = none).
-@(private = "file")
-fenced :: proc(s: string) -> string {
+note_fenced :: proc(s: string) -> string {
 	lines := strings.split_lines(s, context.temp_allocator)
 	open := -1
 	for l, i in lines {
@@ -416,7 +415,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	prompt, _ := note_section(body, "prompt")
 	d.prompt = strings.clone(strings.trim_space(prompt))
 	check_sec, has_check := note_section(body, "check")
-	if has_check do d.check = strings.clone(fenced(check_sec))
+	if has_check do d.check = strings.clone(note_fenced(check_sec))
 	if d.prompt == "" do bad(&d, "## Prompt is empty")
 	if d.check != "" do append(&warns, "## Check is not run yet (a later Deckhand step): the prompt runs every time")
 	return
@@ -741,6 +740,21 @@ note_front_values :: proc(text: string) -> (vals: map[string]string, err: string
 	if ferr != "" do return vals, ferr, false
 	for k, v in fm do if !v.is_list do vals[k] = v.s
 	return vals, "", true
+}
+
+// The frontmatter's list values for key (or single scalar as 1-element slice; temp allocator).
+note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool) {
+	front, _, _, has := note_split(text)
+	if !has do return nil, false
+	fm, _, ferr := fm_parse(front)
+	if ferr != "" do return nil, false
+	v, found := fm[key]
+	if !found do return nil, false
+	if v.is_list do return v.list, true
+	if v.s == "" do return nil, true
+	out := make([]string, 1, context.temp_allocator)
+	out[0] = v.s
+	return out, true
 }
 
 // Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Check, ## Recent runs).

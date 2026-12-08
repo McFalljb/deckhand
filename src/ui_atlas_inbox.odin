@@ -1,10 +1,9 @@
 package main
 
-// Atlas Inbox tab (proposals, keyboard triage, weekly learned, policies) + current Atlas Jobs tab.
+// Atlas Inbox tab (proposals, keyboard triage, weekly learned, policies).
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core"
@@ -1123,78 +1122,7 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, _: core.Result, prop_id, ve
 	return true
 }
 
-// ---- Current Atlas Jobs tab (kept intact for PR 4b; PR 6 removes it) ----
-
-@(private = "file")
-atlas_jobs_reset_arena :: proc() -> runtime.Allocator {
-	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
-	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)
-	atlas_page.jobs_arena_init = true
-	a := virtual.arena_allocator(&atlas_page.jobs_arena)
-	atlas_page.job_ids = make([dynamic]string, a)
-	return a
-}
-
-atlas_jobs_sync_ids :: proc() {
-	if atlas_page.jobs_arena_init && len(atlas_page.job_ids) == len(state.jobs) {
-		same := true
-		for j, i in state.jobs {
-			if atlas_page.job_ids[i] != j.id {
-				same = false
-				break
-			}
-		}
-		if same do return
-	}
-	ja := atlas_jobs_reset_arena()
-	for j in state.jobs {
-		append(&atlas_page.job_ids, strings.clone(j.id, ja))
-	}
-}
-
-atlas_tab_jobs :: proc(w: f32) {
-	th := theme()
-	atlas_jobs_sync_ids()
-	ov := &atlas_page.overview
-	ov_slot := &atlas_page.res[.Overview]
-
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Scheduled Jobs", txt(th.text, WEIGHT_BOLD))
-		if (!ov_slot.loaded && ov_slot.load.async.active) || (ov_slot.loaded && atlas_load_show_header(ov_slot.load)) {
-			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
-		}
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_job_refresh"), "Refresh", {what = .Ledger_Refresh})
-		atlas_pill_btn(clay.ID("atlas_job_new"), "New job…", {what = .Job_New}, active = true)
-	}
-	atlas_res_err(.Overview, "Atlas overview", w)
-	if len(state.jobs) == 0 {
-		atlas_wrap_text("No scheduled jobs yet. Create a job to run Atlas or coding agents on a schedule.", w, th.text_muted, 3)
-		return
-	}
-	for j, i in state.jobs {
-		is_curator := j.id == "atlas-weekly-curator"
-		can_run, _ := job_run_now_state(j)
-		if clay.UI(clay.ID("atlas_job", u32(i)))(atlas_card_cfg(SP_2, SP_1, border_col = is_curator ? with_alpha(th.accent, 0.7) : th.border)) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				name := j.name != "" ? j.name : j.id
-				clay.TextDynamic(clip(name, max(px(60), w - px(240)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-				if is_curator do ui_badge("weekly curator", th.accent)
-				spacer()
-				if is_curator && ov.paths.curator_report_md != "" {
-					atlas_pill_btn(clay.ID("atlas_job_curator_open"), "Open latest report", {what = .Curator_Report_Open})
-				}
-				atlas_pill_btn(clay.ID("atlas_job_open", u32(i)), "Open", {what = .Job_Open, idx = i})
-				atlas_pill_btn(clay.ID("atlas_job_run", u32(i)), "Run Now", {what = .Job_Run, idx = i}, active = can_run, disabled = !can_run)
-			}
-			sub := j.paused ? "paused" : (j.schedule != "" ? j.schedule : "manual")
-			if j.last_headline != "" do sub = fmt.tprintf("%s · %s", sub, j.last_headline)
-			clay.TextDynamic(clip(sub, max(px(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-		}
-	}
-}
-
-// ---- Inbox & Jobs click handler ----
+// ---- Inbox click handler ----
 
 atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
@@ -1287,27 +1215,6 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 		}
 	case .Policy_Undo:
 		_ = atlas_ledger_undo(h.uval)
-	case .Job_New:
-		ui_do(core.Job_Sheet{open = true})
-	case .Job_Run:
-		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
-			jid := atlas_page.job_ids[h.idx]
-			if h.idx < len(state.jobs) && state.jobs[h.idx].id == jid {
-				if ok, _ := job_run_now_state(state.jobs[h.idx]); !ok do return true
-			} else {
-				for j in state.jobs do if j.id == jid {
-					if ok, _ := job_run_now_state(j); !ok do return true
-					break
-				}
-			}
-			ui_do_checked(core.Job_Run_Now{job = jid}, "Run now")
-		}
-	case .Job_Open:
-		if h.idx >= 0 && h.idx < len(atlas_page.job_ids) {
-			if atlas_op_in_flight(.Job_Open) do break
-			jid := strings.clone(atlas_page.job_ids[h.idx], context.temp_allocator)
-			_ = atlas_op_start(.Job_Open, core.Job_Open{job = jid, what = "note"}, key = jid, now = true)
-		}
 	case:
 		return false
 	}

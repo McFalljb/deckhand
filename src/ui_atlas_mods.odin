@@ -74,36 +74,6 @@ atlas_mod_card :: proc(m: core.Atlas_Wire_Mod, i: int, w: f32, ns: string) {
 	}
 }
 
-atlas_tab_mods :: proc(w: f32) {
-	th := theme()
-	mods_slot := &atlas_page.res[.Mods]
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Lua Mods", txt(th.text, WEIGHT_BOLD))
-		if mods_slot.loaded && atlas_load_show_header(mods_slot.load) {
-			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
-		}
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_mod_reload_all"), "Reload all", {what = .Mod_Reload_All})
-		atlas_pill_btn(clay.ID("atlas_mod_refresh"), "Refresh", {what = .Ledger_Refresh})
-		atlas_pill_btn(clay.ID("atlas_mod_safe"), atlas_op_in_flight(.Mod_Restart_Safe) ? "Stopping…" : "Restart without mods", {what = .Mod_Restart_Safe}, warn = true)
-	}
-	atlas_res_err(.Overview, "Atlas overview", w)
-	atlas_res_err(.Mods, "mods", w)
-	if len(atlas_page.mods) == 0 {
-		if !mods_slot.loaded && mods_slot.load.async.active {
-			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
-		} else if !mods_slot.loaded && mods_slot.load.err != "" {
-			// Error already shown above.
-		} else {
-			clay.Text("No Lua mods installed yet.", txt(th.text_muted, FONT_UI_SMALL))
-		}
-		return
-	}
-	for m, i in atlas_page.mods {
-		atlas_mod_card(m, i, w, "tab")
-	}
-}
-
 atlas_mods_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
 	case .Mod_Reload_All:

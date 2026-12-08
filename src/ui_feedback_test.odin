@@ -707,6 +707,7 @@ feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
 	cw.sock_open(&sock_core, fds[1])
 	client.sock = &sock_win
 	defer {
+		atlas_page_cleanup()
 		checked_ops_clear(abandon = false)
 		cw.sock_destroy(&sock_win)
 		cw.sock_destroy(&sock_core)
@@ -734,7 +735,7 @@ feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
 	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_err)
 	_, _ = cw.sock_flush(&sock_core)
 	client_io(50)
-	testing.expect(t, checked_ops_tick(), "refusal reply consumed")
+	_ = atlas_page_tick() // the refusal reply
 	testing.expect(t, toast.err && strings.contains(toast.text, "index locked"), toast.text)
 	testing.expect(t, !strings.contains(toast.text, "Rebuilding memory index in background"), toast.text)
 
@@ -748,7 +749,7 @@ feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
 	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
 	_, _ = cw.sock_flush(&sock_core)
 	client_io(50)
-	testing.expect(t, checked_ops_tick(), "ok reply consumed")
+	_ = atlas_page_tick() // the ok reply
 	testing.expect(t, !toast.err && toast.text == "Rebuilding memory index in background…", toast.text)
 }
 
@@ -1401,7 +1402,7 @@ feedback_notification_reply_draft_sync_cleanup_and_closed_tab :: proc(t: ^testin
 	testing.expect(t, toast.err && toast.text == "Reply not sent: that session is closed", toast.text)
 }
 
-// 17. Atlas preview vs confirm timeout, Atlas › Jobs empty state, and duplicate job ID row lookup.
+// 17. Atlas preview vs confirm timeout and duplicate job ID row lookup.
 @(test)
 feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -1409,41 +1410,10 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	fb_reset()
 	defer fb_reset()
 
-	// (a) Atlas › Jobs with 0 jobs and Overview load active MUST show "No scheduled jobs yet" (never "Loading scheduled jobs…").
-	atlas_page.res[.Overview].load.async.active = true
-	atlas_page.res[.Overview].load.err = ""
-	atlas_page.tab = .Jobs
-	// Render Atlas Jobs tab directly via a temporary layout pass.
-	clay.SetLayoutDimensions({1280, 800})
-	clay.BeginLayout()
-	if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(800)}, layoutDirection = .TopToBottom}}) {
-		atlas_tab_jobs(900)
-	}
-	cmds := clay.EndLayout(0)
-	saw_empty, saw_loading := false, false
-	for i in 0 ..< cmds.length {
-		rc := clay.RenderCommandArray_Get(&cmds, i)
-		if rc.commandType != .Text do continue
-		txt := string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length])
-		if strings.contains(txt, "No scheduled jobs yet") do saw_empty = true
-		if strings.contains(txt, "Loading scheduled jobs") do saw_loading = true
-	}
-	atlas_page.res[.Overview].load.async.active = false
-	testing.expect(t, saw_empty, "Atlas Jobs shows No scheduled jobs yet when state.jobs is empty")
-	testing.expect(t, !saw_loading, "Atlas Jobs never flashes Loading scheduled jobs… on ov_load")
-
-	// (b) Duplicate job ID row lookup: row 0 is healthy, row 1 has the same ID with err != "".
-	//     Row 1's tooltip and click MUST use row 1's state (disabled with its error), NOT row 0!
-	//     Verify BOTH Atlas Jobs tab AND Jobs sidebar (ui_jobs.odin).
+	// (a) Atlas › Jobs was removed in PR 6 (jobs live in the left sidebar); (b) duplicate job ID
+	//     row lookup in the Jobs sidebar: row 0 is healthy, row 1 has the same ID with err != "".
 	append(&state.jobs, core.Job_Row{id = "dup", name = "Good dup", enabled = true})
 	append(&state.jobs, core.Job_Row{id = "dup", name = "Broken dup", enabled = true, err = "duplicate job id"})
-	atlas_jobs_sync_ids()
-	tip1, _ := atlas_page_tip(Hit_Atlas{what = .Job_Run, idx = 1})
-	testing.expect(t, strings.contains(tip1, "duplicate job id"), tip1)
-	toast_clear()
-	atlas_page_click(Hit_Atlas{what = .Job_Run, idx = 1})
-	core.inbox_drain()
-	testing.expect_value(t, toast.text, "") // disabled click sent nothing (did not trigger row 0!)
 
 	// Jobs sidebar: verify row-index lookup (job_row_at) distinguishes duplicate IDs on BOTH .Row
 	// tooltip and expanded .Button Run_Now tooltip (where row 0 is running and row 1 is idle).

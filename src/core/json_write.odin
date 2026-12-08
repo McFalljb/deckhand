@@ -139,6 +139,7 @@ ATLAS_VIEW_NAMES := [Atlas_View]string {
 	.Mods           = "mods",
 	.Jobs           = "jobs",
 	.History_Safety = "history_safety",
+	.Insights       = "insights",
 }
 SORT_SECTION_NAMES := [Sort_Section]string {
 	.Projects = "projects",

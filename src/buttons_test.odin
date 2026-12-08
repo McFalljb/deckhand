@@ -575,6 +575,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	state.settings.home_dir = notes_root
 	defer {
 		for _, x in core.terms do core.reader_stop_and_close(x)
+		settings_page_off()
 		atlas_clear_tab_scope_filter()
 		state.home_open = false
 		atlas_page.tab = .Chat
@@ -699,8 +700,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	atlas_open_applied_to_tab()
 	core.inbox_drain()
 	atlas_page_sync()
-	testing.expect(t, atlas_session_active(), "atlas_applied_to_tab opens Atlas")
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
+	testing.expect(t, settings_page_shown(), "atlas_applied_to_tab opens Settings")
 	testing.expect(t, atlas_page.tab_scope_filter.active, "tab_scope_filter is active")
 
 	atlas_set_tab_scope_filter("/Users/me/deckhand", "pi", "openrouter/qwen-2.5-coder")

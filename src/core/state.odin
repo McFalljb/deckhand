@@ -39,6 +39,7 @@ Atlas_View :: enum u8 {
 	Mods,
 	Jobs,
 	History_Safety,
+	Insights,
 }
 Atlas_View_Tab :: struct {
 	view: Atlas_View,

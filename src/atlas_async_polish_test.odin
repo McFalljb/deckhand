@@ -11,7 +11,6 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -512,10 +511,8 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	append(&hs.tabs, core.Tab{id = 511, title = "Chat", kind = core.Pi_Tab{}, pinned = true, has_term = true, status = .Running})
 	append(&hs.tabs, core.Tab{id = 512, title = "Inbox", kind = core.Atlas_View_Tab{view = .Inbox}, pinned = true})
 	append(&hs.tabs, core.Tab{id = 513, title = "Memory", kind = core.Atlas_View_Tab{view = .Memory}, pinned = true})
-	append(&hs.tabs, core.Tab{id = 514, title = "Instructions & Skills", kind = core.Atlas_View_Tab{view = .Skills_Rules}, pinned = true})
-	append(&hs.tabs, core.Tab{id = 515, title = "Mods", kind = core.Atlas_View_Tab{view = .Mods}, pinned = true})
-	append(&hs.tabs, core.Tab{id = 516, title = "Jobs", kind = core.Atlas_View_Tab{view = .Jobs}, pinned = true})
-	append(&hs.tabs, core.Tab{id = 517, title = "History & Safety", kind = core.Atlas_View_Tab{view = .History_Safety}, pinned = true})
+	append(&hs.tabs, core.Tab{id = 514, title = "Insights & Problems", kind = core.Atlas_View_Tab{view = .Insights}, pinned = true})
+	append(&hs.tabs, core.Tab{id = 515, title = "Activity & Audit", kind = core.Atlas_View_Tab{view = .History_Safety}, pinned = true})
 	core.session_panes_init(&hs)
 	append(&state.open_sessions, hs)
 	state.home = 51
@@ -524,15 +521,13 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	state.home_open = true
 
 	// 1. Direct section palette actions open exact Atlas pinned tabs.
-	section_cases := [7]struct {
+	section_cases := [5]struct {
 		id:  string,
 		tab: Atlas_Tab,
 	}{
 		{"atlas_tab_inbox", .Inbox},
 		{"atlas_tab_memory", .Memory},
-		{"atlas_tab_skills_rules", .Skills_Rules},
-		{"atlas_tab_mods", .Mods},
-		{"atlas_tab_jobs", .Jobs},
+		{"atlas_tab_insights", .Insights},
 		{"atlas_tab_history_safety", .History_Safety},
 		{"atlas_tab_chat", .Chat},
 	}
@@ -543,6 +538,21 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 		testing.expect_value(t, atlas_page.tab, sc.tab)
 		testing.expect(t, atlas_session_active(), "Atlas active after section action")
 	}
+	// Legacy section actions redirect: Instructions & Skills / Mods to Settings, Jobs to the left sidebar.
+	action_run("atlas_tab_skills_rules")
+	core.inbox_drain()
+	testing.expect(t, spage.on && spage.section == .Subagents, "atlas_tab_skills_rules opens Settings → Subagents")
+	action_run("atlas_tab_mods")
+	core.inbox_drain()
+	testing.expect(t, spage.on && spage.section == .Mods, "atlas_tab_mods opens Settings → Mods")
+	action_run("atlas_tab_jobs")
+	core.inbox_drain()
+	testing.expect(t, !spage.on, "atlas_tab_jobs leaves Settings")
+	testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Jobs)
+	settings_page_off()
+	atlas_page_open(.Chat)
+	core.inbox_drain()
+	atlas_page_sync()
 
 	// 2. ⇧⌘[ / ⇧⌘] and ⌘1–9 route to Atlas's unified tab strip (never touching inactive project tab).
 	atlas_page_open(.Chat)
@@ -558,20 +568,20 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	atlas_page_sync()
 	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Chat)
 
-	// ⌘4 -> Instructions & Skills; inactive project active_tab MUST remain 502!
+	// ⌘4 -> Insights & Problems; inactive project active_tab MUST remain 502!
 	ev := sapp.Event{type = .KEY_DOWN, key_code = ._4, modifiers = sapp.MODIFIER_SUPER}
 	event(&ev)
 	core.inbox_drain()
 	atlas_page_sync()
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Insights)
 	testing.expect_value(t, state.open_sessions[0].active_tab, u64(502))
 
-	// ⌘9 while Atlas has 7 tabs must NOT switch inactive project tab either.
+	// ⌘9 while Atlas has 5 tabs must NOT switch inactive project tab either.
 	ev = sapp.Event{type = .KEY_DOWN, key_code = ._9, modifiers = sapp.MODIFIER_SUPER}
 	event(&ev)
 	core.inbox_drain()
 	atlas_page_sync()
-	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Skills_Rules)
+	testing.expect_value(t, atlas_page.tab, Atlas_Tab.Insights)
 	testing.expect_value(t, state.open_sessions[0].active_tab, u64(502))
 
 	// 3. Inactive-session leak 1: CLIPBOARD_PASTED on Memory tab (no focused field) must NOT leak.
@@ -587,7 +597,7 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	event(&ev_w)
 	core.inbox_drain()
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
-	testing.expect_value(t, len(state.open_sessions[1].tabs), 7)
+	testing.expect_value(t, len(state.open_sessions[1].tabs), 5)
 	testing.expect(t, atlas_session_active(), "⌘W on pinned Memory tab keeps Atlas active")
 
 	// 5. Dynamic Editor_Tab in Atlas: opens in unified top tab strip (no secondary strip),
@@ -640,7 +650,7 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	// Clean dynamic file tab + ⌘W -> closes Atlas's dynamic tab, leaves inactive project tabs untouched!
 	event(&ev_w)
 	core.inbox_drain()
-	testing.expect_value(t, len(state.open_sessions[1].tabs), 7)
+	testing.expect_value(t, len(state.open_sessions[1].tabs), 5)
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
 
 	// 6. Standard pane & tab actions (split_right, new_shell_tab) are enabled in Atlas and target Atlas,
@@ -821,29 +831,6 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "mutating cleared on timeout")
 	testing.expect(t, toast.err && strings.contains(toast.text, "Timed out"), "timeout error toast shown")
 	testing.expect(t, atlas_page.res[.Overview].load.async.active && atlas_page.res[.Proposals].load.async.active, "atlas_refresh_all triggered after timeout")
-
-	// 3. P2: .Job_Open is non-blocking async; error shows toast, ok opens inside Atlas without closing Atlas.
-	_ = virtual.arena_init_growing(&atlas_page.jobs_arena)
-	atlas_page.jobs_arena_init = true
-	ja := virtual.arena_allocator(&atlas_page.jobs_arena)
-	atlas_page.job_ids = make([dynamic]string, 0, 1, ja)
-	append(&atlas_page.job_ids, strings.clone("daily-check", ja))
-	toast_clear()
-	t1 := time.tick_now()
-	atlas_page_click({what = .Job_Open, idx = 0})
-	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "Job_Open must not block")
-	testing.expect(t, state.home_open, "Atlas stays open while Job_Open is in flight")
-	jo_id := ap_read_cmd_id(&sock_core, `"job_open"`)
-	testing.expect(t, jo_id != "", "job_open sent to core")
-	if jo_id != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, jo_id))
-		client_io(50)
-		_ = atlas_page_tick()
-		testing.expect(t, !toast.err && toast.text == "", "Job_Open success shows no error toast")
-		testing.expect(t, !ap_has_cmd(&sock_core, `"set_home"`), "Job_Open opens inside Atlas without closing Atlas")
-	}
-	if atlas_page.jobs_arena_init do virtual.arena_destroy(&atlas_page.jobs_arena)
-	atlas_page.jobs_arena_init = false
 
 	client.sock = nil
 }

@@ -583,7 +583,6 @@ up_local_card :: proc(e: core.Usage_Account, period: Usage_Page_Period, inner_w:
 	}
 }
 
-@(private = "file")
 up_duration_text :: proc(ms: i64) -> string {
 	if ms <= 0 do return ""
 	if ms < 1000 do return fmt.tprintf("%dms", ms)

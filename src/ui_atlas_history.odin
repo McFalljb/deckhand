@@ -1,14 +1,33 @@
 package main
 
-// Atlas History & Safety tab: master switches, safety dials, meters, emergency pauses,
-// adopted/removed backups, dismissed suggestions, curator report, and change log.
+// Atlas Activity & Audit tab: live safety meters, emergency pauses, Settings deep-link,
+// adopted/removed backups, dismissed suggestions, and Change Log (with kind filter & bulk Undo since…).
 
 import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
+
+@(rodata)
+ATLAS_LEDGER_KINDS := [7]struct{ val, label: string }{
+	{"", "All"},
+	{"memory", "memory"},
+	{"rule", "rule"},
+	{"skill", "skill"},
+	{"policy", "policy"},
+	{"mod", "mod"},
+	{"adoption", "adoption"},
+}
+
+@(rodata)
+ATLAS_BULK_UNDO_WINDOWS := [3]struct{ label: string, secs: i64 }{
+	{"Last 1h", 3600},
+	{"Last 24h", 86400},
+	{"Last 7d", 7 * 86400},
+}
 
 Atlas_Adopt_Restore_Req :: struct {
 	id:                   string, // heap
@@ -65,6 +84,20 @@ atlas_ledger_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, arg1, _: str
 	toast_show(fmt.tprintf("Reverted change #%d", change_id))
 	if refresh do atlas_refresh_all()
 	return true
+}
+
+atlas_ledger_bulk_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, arg1, _: string, _: u64, _: bool) -> bool {
+	atlas_drawer_clear_if(Atlas_Drawer_Ledger_Bulk_Undo)
+	lbl := arg1 != "" ? arg1 : "selected window"
+	toast_show(fmt.tprintf("Undid Atlas changes (%s)", lbl))
+	return true
+}
+
+@(private = "file")
+atlas_fmt_local_ts :: proc(unix_s: i64) -> string {
+	if unix_s <= 0 do return ""
+	c, _ := core.unix_to_local(unix_s)
+	return fmt.tprintf("%04d-%02d-%02d %02d:%02d", c.year, c.month, c.day, c.hour, c.minute)
 }
 
 atlas_rejections_refresh :: proc(force := false) {
@@ -219,7 +252,7 @@ atlas_adopt_restore_poll :: proc() -> bool {
 	return true
 }
 
-// ---- History & Safety tab layout ----
+// ---- Activity & Audit tab layout ----
 
 atlas_tab_history_safety :: proc(w: f32) {
 	th := theme()
@@ -229,85 +262,54 @@ atlas_tab_history_safety :: proc(w: f32) {
 	mc := &ov.mod_circuit
 	bud := &ov.review_budget
 
-	// Safety Controls & Meters Card
+	// Live Safety Meters & Emergency Controls Card (static config lives in Settings → Atlas & Learning)
 	if clay.UI(clay.ID("atlas_safety_card"))(atlas_card_cfg(SP_3, SP_2, border_col = (rc.tripped || mc.tripped) ? th.error : th.border)) {
 		card_inner := max(px(80), w - px(2 * SP_3))
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Master Switches & Learning Toggles", txt(th.text, WEIGHT_BOLD))
-			if (!ov_slot.loaded && ov_slot.load.async.active) || (ov_slot.loaded && atlas_load_show_header(ov_slot.load)) {
-				clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
+		{
+			btn_lbl := "Configure in Settings →"
+			show_ld := (!ov_slot.loaded && ov_slot.load.async.active) || (ov_slot.loaded && atlas_load_show_header(ov_slot.load))
+			hws := make([dynamic]f32, 0, 3, context.temp_allocator)
+			append(&hws, text_w("Live Safety Meters & Emergency Controls", WEIGHT_BOLD))
+			if show_ld do append(&hws, text_w("Loading…", FONT_UI_SMALL))
+			btn_idx := len(hws)
+			append(&hws, atlas_pill_w(btn_lbl))
+			hrows := ui_flow_rows(hws[:], card_inner, px(SP_2))
+			for r in hrows {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					for idx in r[0] ..< r[1] {
+						if idx == btn_idx && len(hrows) == 1 do spacer()
+						if idx == 0 {
+							clay.Text("Live Safety Meters & Emergency Controls", txt_single(th.text, WEIGHT_BOLD))
+						} else if show_ld && idx == 1 {
+							clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
+						} else {
+							atlas_pill_btn(clay.ID("atlas_act_settings"), btn_lbl, {what = .Open_Atlas_Settings})
+						}
+					}
+				}
 			}
 		}
+		atlas_wrap_text("Configure learning toggles, review & investigator models, safety dials, and budgets in Settings → Atlas & Learning.", card_inner, th.text_muted, 2)
 		atlas_res_err(.Overview, "Atlas overview", card_inner)
 
-		// Responsive master-switch pills using ui_flow_rows (replaces 3-breakpoint duplication).
-		Toggle_Spec :: struct {
-			id:     string,
-			label:  string,
-			what:   Atlas_Hit_Kind,
-			active: bool,
-		}
-		toggles := [5]Toggle_Spec{
-			{"atlas_sw_learns", state.settings.atlas_learns ? "Atlas learns: ON" : "Atlas learns: OFF", .Atlas_Learns, state.settings.atlas_learns},
-			{"atlas_sw_mods", state.settings.mods_enabled ? "Mods: ON" : "Mods: OFF", .Mods_Enabled, state.settings.mods_enabled},
-			{"atlas_sw_recall", state.settings.prompt_recall_enabled ? "Only-when-relevant notes: ON" : "Only-when-relevant notes: OFF", .Prompt_Recall, state.settings.prompt_recall_enabled},
-			{"atlas_sw_cross_proj", state.settings.memory_cross_project ? "Cross-project search: ON" : "Cross-project search: OFF", .Memory_Cross_Project, state.settings.memory_cross_project},
-			{"atlas_sw_hide_rows", state.settings.mod_allow_hide_rows ? "Mod hide rows: ON" : "Mod hide rows: OFF", .Mod_Allow_Hide_Rows, state.settings.mod_allow_hide_rows},
-		}
-		tws: [5]f32
-		for tg, ti in toggles do tws[ti] = atlas_pill_w(tg.label)
-		for r in ui_flow_rows(tws[:], card_inner, px(SP_2)) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					tg := toggles[idx]
-					atlas_pill_btn(clay.ID(tg.id), tg.label, {what = tg.what}, active = tg.active)
-				}
-			}
-		}
-
-		clay.Text("Safety Dials", txt(th.text, WEIGHT_BOLD))
-		areas := [3]struct{ area: core.Safety_Area, label: string }{
-			{.Mods, "Mods"},
-			{.Atlas_Memory, "Atlas Memory"},
-			{.Atlas_Skills, "Atlas Skills"},
-		}
-		levels := [3]struct{ level: core.Safety_Dial, label: string }{
-			{.Strict, "Strict"},
-			{.Balanced, "Balanced"},
-			{.Free, "Free"},
-		}
-		for ar in areas {
-			cur := core.safety_dial_of(ar.area)
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(ar.label, txt_single(th.text_secondary, FONT_UI_SMALL))
-				spacer()
-				for lv in levels {
-					code := int(ar.area) * 4 + int(lv.level)
-					atlas_pill_btn(clay.ID("atlas_adial", u32(code)), lv.label, {what = .Dial_Area, idx = code}, active = cur == lv.level)
-				}
-			}
-		}
-
-		// Review Model picker row
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Review model", txt(th.text_secondary, FONT_UI_SMALL))
-			spacer()
-			rm := state.settings.review_model != "" ? state.settings.review_model : "Pick a review model"
-			atlas_pill_btn(clay.ID("atlas_review_model"), fmt.tprintf("%s ▾", clip(rm, max(px(80), w * 0.45), FONT_UI_SMALL)), {what = .Review_Model})
-		}
 		if prov_err := atlas_review_provider_err(); prov_err != "" {
 			ui_err_line(prov_err, card_inner, max_lines = 2)
 		}
 
-		// 24h Review Token Budget
+		// 24h Review Token Budget (with link to edit cap in Settings)
 		limit := bud.daily_limit > 0 ? bud.daily_limit : 50_000
 		used := bud.used_24h
 		bfrac := f32(used) / f32(max(limit, 1))
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+			bud_s := fmt.tprintf("%s / %s tokens (%s left)", atlas_fmt_tokens(used), atlas_fmt_tokens(limit), atlas_fmt_tokens(bud.remaining))
+			edit_w := atlas_pill_w("Edit cap →")
+			rw := min(text_w(bud_s, FONT_UI_SMALL), max(px(40), card_inner * 0.45))
+			lw := max(px(40), card_inner - rw - edit_w - px(2 * SP_2))
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.Text("24h Review Token Budget", txt(th.text_secondary, FONT_UI_SMALL))
+				clay.TextDynamic(clip("24h Review Token Budget", lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 				spacer()
-				clay.TextDynamic(fmt.tprintf("%s / %s tokens (%s left)", atlas_fmt_tokens(used), atlas_fmt_tokens(limit), atlas_fmt_tokens(bud.remaining)), txt_single(bfrac >= 0.9 ? th.waiting : th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(clip(bud_s, rw, FONT_UI_SMALL), txt_single(bfrac >= 0.9 ? th.waiting : th.text_muted, FONT_UI_SMALL))
+				atlas_pill_btn(clay.ID("atlas_act_edit_cap"), "Edit cap →", {what = .Open_Atlas_Settings})
 			}
 			atlas_meter_bar(bfrac, bfrac >= 0.9 ? th.waiting : th.accent)
 		}
@@ -319,38 +321,39 @@ atlas_tab_history_safety :: proc(w: f32) {
 		if rc.dismiss_tripped && !undo_tripped {
 			dpct_i := int(rc.dismiss_rate_pct + 0.5)
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				d_txt := fmt.tprintf("%d%% (%d/%d) — paused", dpct_i, rc.dismiss_dismissed_7d, rc.dismiss_decided_7d)
+				rw := min(text_w(d_txt, FONT_UI_SMALL), card_inner * 0.45)
+				lw := max(px(40), card_inner - rw - px(SP_2))
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.Text("7-day Inbox Dismiss Rate (75% auto-pause)", txt(th.text_secondary, FONT_UI_SMALL))
+					clay.TextDynamic(clip("7-day Inbox Dismiss Rate (75% auto-pause)", lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 					spacer()
-					clay.TextDynamic(fmt.tprintf("%d%% (%d/%d) — paused", dpct_i, rc.dismiss_dismissed_7d, rc.dismiss_decided_7d), txt_single(th.error, FONT_UI_SMALL))
+					clay.TextDynamic(clip(d_txt, rw, FONT_UI_SMALL), txt_single(th.error, FONT_UI_SMALL))
 				}
 				atlas_meter_bar(f32(rc.dismiss_rate_pct / 75.0), th.error)
 			}
 		} else {
 			pct_i := int(worst_rate * 100.0 + 0.5)
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+				u_txt := undo_tripped ? fmt.tprintf("%d%% — paused", pct_i) : fmt.tprintf("%d%% / 30%%", pct_i)
+				rw := min(text_w(u_txt, FONT_UI_SMALL), card_inner * 0.45)
+				lw := max(px(40), card_inner - rw - px(SP_2))
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.Text("7-day Undo Rate (30% auto-pause)", txt(th.text_secondary, FONT_UI_SMALL))
+					clay.TextDynamic(clip("7-day Undo Rate (30% auto-pause)", lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 					spacer()
-					u_txt := undo_tripped ? fmt.tprintf("%d%% — paused", pct_i) : fmt.tprintf("%d%% / 30%%", pct_i)
-					clay.TextDynamic(u_txt, txt_single(undo_tripped ? th.error : (pct_i >= 20 ? th.waiting : th.text_muted), FONT_UI_SMALL))
+					clay.TextDynamic(clip(u_txt, rw, FONT_UI_SMALL), txt_single(undo_tripped ? th.error : (pct_i >= 20 ? th.waiting : th.text_muted), FONT_UI_SMALL))
 				}
 				atlas_meter_bar(f32(worst_rate / 0.30), undo_tripped ? th.error : (pct_i >= 20 ? th.waiting : th.done))
 			}
 		}
 
-		// Emergency Pauses + Manual Review / Curator triggers
+		// Emergency Pauses + Review last session trigger (wrapped via ui_flow_rows)
 		{
 			lp := state.settings.learning_paused || rc.tripped
 			mp := state.settings.mods_paused || mc.tripped
 			l_lbl := lp ? "Resume Learning" : "Pause Learning"
 			m_lbl := mp ? "Resume Mods" : "Pause Mods"
 			r_lbl := atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review last session now"
-			c_lbl := atlas_op_in_flight(.Curator_Run) ? "Running…" : "Run Curator report"
-			has_rep := ov.paths.curator_report_md != ""
-			hsws := make([dynamic]f32, 0, 5, context.temp_allocator)
-			append(&hsws, atlas_pill_w(l_lbl), atlas_pill_w(m_lbl), atlas_pill_w(r_lbl), atlas_pill_w(c_lbl))
-			if has_rep do append(&hsws, atlas_pill_w("Open latest report"))
+			hsws := [3]f32{atlas_pill_w(l_lbl), atlas_pill_w(m_lbl), atlas_pill_w(r_lbl)}
 			hsrows := ui_flow_rows(hsws[:], card_inner, px(SP_2))
 			for r in hsrows {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -359,9 +362,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 						switch idx {
 						case 0: atlas_pill_btn(clay.ID("atlas_card_pl"), l_lbl, {what = .Pause_Learning}, active = lp, warn = lp)
 						case 1: atlas_pill_btn(clay.ID("atlas_card_pm"), m_lbl, {what = .Pause_Mods}, active = mp, warn = mp)
-						case 2: atlas_pill_btn(clay.ID("atlas_hs_review"), r_lbl, {what = .Review_Run})
-						case 3: atlas_pill_btn(clay.ID("atlas_hs_curator_run"), c_lbl, {what = .Curator_Run})
-						case 4: atlas_pill_btn(clay.ID("atlas_hs_curator_open"), "Open latest report", {what = .Curator_Report_Open})
+						case 2: atlas_pill_btn(clay.ID("atlas_hs_review"), r_lbl, {what = .Review_Run}, disabled = atlas_op_in_flight(.Review_Run))
 						}
 					}
 				}
@@ -478,7 +479,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		}
 	}
 
-	// Change Log
+	// Change Log (Ledger) with kind filter chips & confirm-gated Undo since… bulk rollback
 	led_slot := &atlas_page.res[.Ledger]
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		clay.Text("Change Log", txt(th.text, WEIGHT_BOLD))
@@ -489,6 +490,53 @@ atlas_tab_history_safety :: proc(w: f32) {
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_led_check"), atlas_op_in_flight(.Ledger_Check) ? "Checking…" : "Check Integrity", {what = .Ledger_Check})
 		atlas_pill_btn(clay.ID("atlas_led_refresh"), "Refresh", {what = .Ledger_Refresh})
+	}
+	// Kind filter chips + Undo since… presets
+	{
+		k_ws: [len(ATLAS_LEDGER_KINDS) + 1]f32
+		k_ws[0] = text_w("Filter:", FONT_UI_SMALL)
+		for k, ki in ATLAS_LEDGER_KINDS do k_ws[ki + 1] = atlas_pill_w(k.label)
+		for r in ui_flow_rows(k_ws[:], w, px(SP_1)) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				for idx in r[0] ..< r[1] {
+					if idx == 0 {
+						clay.Text("Filter:", txt_single(th.text_muted, FONT_UI_SMALL))
+					} else {
+						k := ATLAS_LEDGER_KINDS[idx - 1]
+						atlas_pill_btn(clay.ID("atlas_led_kind", u32(idx - 1)), k.label, {what = .Ledger_Kind_Filter, idx = idx - 1}, active = atlas_page.led_kind_filter == k.val)
+					}
+				}
+			}
+		}
+		bulk_busy := atlas_op_in_flight(.Ledger_Bulk_Undo)
+		uws: [len(ATLAS_BULK_UNDO_WINDOWS) + 1]f32
+		uws[0] = text_w("Undo since:", FONT_UI_SMALL)
+		for bw, bi in ATLAS_BULK_UNDO_WINDOWS do uws[bi + 1] = atlas_pill_w(bw.label)
+		for r in ui_flow_rows(uws[:], w, px(SP_1)) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+				for idx in r[0] ..< r[1] {
+					if idx == 0 {
+						clay.Text("Undo since:", txt_single(th.text_muted, FONT_UI_SMALL))
+					} else {
+						bw := ATLAS_BULK_UNDO_WINDOWS[idx - 1]
+						atlas_pill_btn(clay.ID("atlas_led_bulk", u32(idx - 1)), bw.label, {what = .Ledger_Bulk_Undo_Pick, idx = idx - 1}, warn = true, disabled = bulk_busy)
+					}
+				}
+			}
+		}
+	}
+	if bu, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); open {
+		undoing := atlas_op_in_flight(.Ledger_Bulk_Undo)
+		c_inner := max(px(80), w - px(2 * SP_2))
+		if clay.UI(clay.ID("atlas_led_bulk_confirm"))(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.waiting, 0.12), border_col = with_alpha(th.waiting, 0.75))) {
+			clay.Text("Confirm Bulk Undo", txt_single(th.waiting, WEIGHT_BOLD))
+			atlas_wrap_text(fmt.tprintf("Undo all Atlas changes since %s (%s)?", atlas_fmt_local_ts(bu.since_ts), bu.window_label), c_inner, th.text, 3)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				spacer()
+				atlas_pill_btn(clay.ID("atlas_led_bulk_no"), "Cancel", {what = .Ledger_Bulk_Undo_Cancel}, disabled = undoing)
+				atlas_pill_btn(clay.ID("atlas_led_bulk_ok"), undoing ? "Undoing…" : "Confirm Undo", {what = .Ledger_Bulk_Undo_Confirm}, active = !undoing, warn = !undoing, disabled = undoing)
+			}
+		}
 	}
 	atlas_res_err(.Ledger, "change log", w)
 	if len(atlas_page.led_changes) == 0 {
@@ -557,6 +605,25 @@ atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_ledger_check()
 	case .Ledger_Undo:
 		_ = atlas_ledger_undo(h.uval)
+	case .Ledger_Kind_Filter:
+		if h.idx >= 0 && h.idx < len(ATLAS_LEDGER_KINDS) {
+			atlas_page.led_kind_filter = ATLAS_LEDGER_KINDS[h.idx].val
+			atlas_res_refresh(.Ledger, force = true)
+		}
+	case .Ledger_Bulk_Undo_Pick:
+		if h.idx >= 0 && h.idx < len(ATLAS_BULK_UNDO_WINDOWS) && !atlas_op_in_flight(.Ledger_Bulk_Undo) {
+			bw := ATLAS_BULK_UNDO_WINDOWS[h.idx]
+			now_s := time.now()._nsec / 1_000_000_000
+			since_ts := max(i64(1), now_s - bw.secs)
+			atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = bw.label, since_ts = since_ts})
+		}
+	case .Ledger_Bulk_Undo_Confirm:
+		if bu, ok := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); ok && !atlas_op_in_flight(.Ledger_Bulk_Undo) {
+			_ = atlas_op_start(.Ledger_Bulk_Undo, core.Ledger_Undo{since_ts = bu.since_ts}, arg1 = bu.window_label)
+		}
+	case .Ledger_Bulk_Undo_Cancel:
+		if atlas_op_in_flight(.Ledger_Bulk_Undo) do break
+		atlas_drawer_clear_if(Atlas_Drawer_Ledger_Bulk_Undo)
 	case .Rejection_Restore:
 		if h.idx >= 0 && h.idx < len(atlas_page.rejections) {
 			rej := atlas_page.rejections[h.idx]

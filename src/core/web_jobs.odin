@@ -160,6 +160,10 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 	f.notify = c.notify == "attention" || c.notify == "never" ? c.notify : "always"
 	f.model, f.hours, f.max_cost = strings.trim_space(c.model), strings.trim_space(c.hours), strings.trim_space(c.max_cost)
 	f.timeout, f.max_turns = strings.trim_space(c.timeout), strings.trim_space(c.max_turns)
+	// the fields this form does not show (enabled, touches, worktree, ## Check) stay as the note has them
+	if c.base != "" {
+		if g, gerr := job_form_from_note(c.base); gerr == "" do f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
+	}
 	p := Sched_Preset.Manual
 	for name, x in JOB_DRAFT_PRESETS do if name == c.preset do p = x
 	f.schedule, err = sched_preset_text(p, c.every_n, c.at, c.custom)

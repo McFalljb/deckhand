@@ -177,10 +177,6 @@ atlas_policies_apply :: proc(r: core.Result) {
 	atlas_page.policies = list
 }
 
-atlas_policy_matches_scope :: proc(p: core.Atlas_Wire_Policy) -> bool {
-	return atlas_tab_scope_matches(p.scope_projects, p.scope_harnesses, p.scope_models)
-}
-
 atlas_proposal_set_broad_projects :: proc(idx: int, broad: bool) {
 	if idx < 0 || idx >= len(atlas_page.proposals) do return
 	p := atlas_page.proposals[idx]
@@ -329,14 +325,6 @@ atlas_policy_what_changes :: proc(kind: string, threshold: int, rule := "", shad
 		return base
 	}
 	return fmt.tprintf("Triggers after %d consecutive events.", threshold)
-}
-
-atlas_policy_undo_change_id :: proc(policy_id: string) -> u64 {
-	want := fmt.tprintf("policy:%s", policy_id)
-	for ch in atlas_page.led_changes {
-		if ch.undoable && ch.entry_id == want do return ch.change_id
-	}
-	return 0
 }
 
 @(private = "file")
@@ -993,41 +981,6 @@ atlas_weekly_learned_section :: proc(w: f32) {
 	}
 }
 
-atlas_policy_card :: proc(p: core.Atlas_Wire_Policy, i: int, w: f32) {
-	th := theme()
-	inner_w := max(px(80), w - px(2 * SP_2))
-	mutating := atlas_row_mutating(.Policy_Toggle, p.id)
-	scol := p.enabled ? th.done : th.text_muted
-	h_disp := p.scope_harnesses != "" ? p.scope_harnesses : "All harnesses"
-	scope_txt := atlas_scope_label(p.scope_projects, h_disp, p.scope_models, pi_only = (p.scope_harnesses == "pi"))
-	undo_cid := atlas_policy_undo_change_id(p.id)
-	kind_badge := p.kind == core.POLICY_KIND_COMMAND_GUARD ? "Command guardrail" : (p.scope_harnesses == "pi" ? "Runtime policy (pi)" : "Runtime policy")
-
-	if clay.UI(clay.ID("atlas_pol", u32(i)))(atlas_card_cfg(SP_2, SP_1)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			ui_badge(kind_badge, th.waiting)
-			clay.TextDynamic(clip(atlas_policy_title(p.kind, p.rule), max(px(60), inner_w - px(260)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-			ui_badge(p.enabled ? "On" : "Off", scol)
-			if p.shadow_active do ui_badge("Shadow", th.accent)
-			spacer()
-			meta := p.kind == core.POLICY_KIND_COMMAND_GUARD ? fmt.tprintf("cap %d/tab", p.max_triggers_per_session) : fmt.tprintf("After %d× · cap %d/tab", p.threshold, p.max_triggers_per_session)
-			clay.TextDynamic(meta, txt_single(th.text_muted, FONT_UI_SMALL))
-		}
-		clay.TextDynamic(clip(fmt.tprintf("Applies to: %s", scope_txt), inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-		if p.shadow_summary != "" {
-			clay.TextDynamic(clip(fmt.tprintf("Shadow (7d): %s", p.shadow_summary), inner_w, FONT_UI_SMALL), txt(th.accent, FONT_UI_SMALL))
-		}
-		atlas_wrap_text(atlas_policy_what_changes(p.kind, p.threshold, p.rule, p.shadow_active), inner_w, th.text_muted, 2)
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			tog_lbl := mutating ? "Updating…" : (p.enabled ? "Turn off" : "Turn on")
-			atlas_pill_btn(clay.ID("atlas_pol_tog", u32(i)), tog_lbl, {what = .Policy_Toggle, idx = i}, active = !p.enabled && !mutating)
-			if undo_cid > 0 {
-				atlas_pill_btn(clay.ID("atlas_pol_undo", u32(i)), "Undo", {what = .Policy_Undo, uval = undo_cid})
-			}
-		}
-	}
-}
-
 // ---- Inbox triage ----
 
 atlas_inbox_triage :: proc(verb: string) -> bool {
@@ -1213,8 +1166,6 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 				why                      = p.why,
 			}, key = pid, bval = next_en)
 		}
-	case .Policy_Undo:
-		_ = atlas_ledger_undo(h.uval)
 	case:
 		return false
 	}

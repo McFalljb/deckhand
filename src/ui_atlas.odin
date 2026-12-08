@@ -59,12 +59,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Open_Skills_Rules,
 	Open_Atlas_Settings,
 	Open_Policies, // the nudge bar's Why?: Settings → Policies
-	Dial_Area,
 	Atlas_Learns,
-	Mods_Enabled,
-	Prompt_Recall,
-	Memory_Cross_Project,
-	Mod_Allow_Hide_Rows,
 	Pause_Learning,
 	Pause_Mods,
 	Resume_Learning,
@@ -108,8 +103,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Mem_Search_Project_Pick,
 	Mem_Search_All_Accounts,
 	Quick_File,
-	Sr_Search_Box,
-	Sr_Search_Clear,
 	Sr_Scope_Clear,
 	Ledger_Refresh,
 	Ledger_Check,
@@ -137,8 +130,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Rule_Prune_Days,
 	Review_Run,
 	Synthesis_Run,
-	Review_Model,
-	Policy_Suggest,
 	Proposal_Select,
 	Proposal_Toggle_Details,
 	Proposal_Scope_Project,
@@ -152,7 +143,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Inbox_Show_More,
 	Weekly_Learned_Undo,
 	Policy_Toggle,
-	Policy_Undo,
 	Rejection_Restore,
 	Mod_Reload_All,
 	Mod_Restart_Safe,
@@ -162,7 +152,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Mod_Reload,
 	Mod_View_Code,
 	Skill_Graduate,
-	Skill_Open,
 	Skill_Archive,
 	Skill_Unarchive,
 	Skill_Remove_Start,
@@ -171,13 +160,11 @@ Atlas_Hit_Kind :: enum u8 {
 	Skill_Remove_Confirm,
 	Skill_Remove_Cancel,
 	Skill_Filter,
-	Skill_Harness_Toggle,
 	Skill_Scope_Toggle,
 	Skill_Trust_Assets,
 	Native_Skill_Open,
 	Native_Skill_Adopt_Start,
 	Native_Skill_Adopt_Scope_Global,
-	Native_Skill_Adopt_Scope_Focused,
 	Native_Skill_Adopt_Scope_Pick,
 	Native_Skill_Adopt_Toggle_Archive,
 	Native_Skill_Adopt_Rename,
@@ -199,40 +186,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Inst_Adopt_Toggle_Archive,
 	Inst_Adopt_Confirm,
 	Inst_Adopt_Cancel,
-	Subprof_Edit,
-	Subprof_Preview_Toggle,
-	Subprof_Reset,
-	Subprof_Reset_Confirm,
-	Subprof_Reset_Cancel,
-	Subprof_Mode_Toggle,
-	Subprof_Model_Menu,
-	Subprof_Thinking_Menu,
-	Subprof_Cross_Provider_Toggle,
-	Subprof_Harness_Toggle,
-	Subprof_Meta_Toggle,
-	Subprof_Skills_Picker,
-	Subprof_Meta_Box,
-	Subprof_Meta_Save,
-	Subprof_Meta_Cancel,
-	Subprof_Clone_Toggle,
-	Subprof_Clone_Box,
-	Subprof_Clone_Confirm,
-	Subprof_Clone_Cancel,
-	Subprof_New_Toggle,
-	Subprof_New_Template,
-	Subprof_New_Scope,
-	Subprof_New_Box,
-	Subprof_New_Confirm,
-	Subprof_New_Cancel,
-	Subprof_Custom_Open,
-	Subprof_Custom_Adopt_Toggle,
-	Subprof_Custom_Adopt_Archive,
-	Subprof_Custom_Adopt_Confirm,
-	Subprof_Custom_Adopt_Cancel,
-	Subprof_Adopt_All_Start,
-	Subprof_Adopt_All_Toggle_Archive,
-	Subprof_Adopt_All_Confirm,
-	Subprof_Adopt_All_Cancel,
 	Adoption_Restore_Keep,
 	Adoption_Restore_Remove,
 	Adoption_Restore_Confirm,
@@ -1045,45 +998,6 @@ atlas_is_indexing :: proc() -> bool {
 	return state.memory_indexing || atlas_page.overview.memory.indexing
 }
 
-atlas_scope_label :: proc(projects, harnesses, models: string, pi_only := false) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	parts := 0
-	p := strings.trim_space(projects)
-	if p != "" {
-		first := true
-		for tok in strings.split_iterator(&p, ",") {
-			t := strings.trim_space(tok)
-			if t == "" do continue
-			if first {
-				strings.write_string(&b, "Only: ")
-				first = false
-			} else {
-				strings.write_string(&b, ", ")
-			}
-			strings.write_string(&b, filepath.base(t))
-		}
-		if !first do parts += 1
-	} else {
-		strings.write_string(&b, "All projects")
-		parts += 1
-	}
-	m := strings.trim_space(models)
-	if m != "" {
-		if parts > 0 do strings.write_string(&b, " · ")
-		strings.write_string(&b, m)
-		parts += 1
-	}
-	h := strings.trim_space(harnesses)
-	if pi_only {
-		if parts > 0 do strings.write_string(&b, " · ")
-		strings.write_string(&b, "pi only")
-	} else if h != "" {
-		if parts > 0 do strings.write_string(&b, " · ")
-		strings.write_string(&b, h)
-	}
-	return strings.to_string(b)
-}
-
 atlas_search_matches :: proc(q: string, fields: ..string) -> bool {
 	if q == "" do return true
 	ql := strings.to_lower(q, context.temp_allocator)
@@ -1469,11 +1383,6 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		action_run("setup")
 	case .Ledger_Refresh:
 		atlas_refresh_all(force = true)
-	case .Sr_Search_Box:
-		atlas_focus_set(.Sr_Search)
-	case .Sr_Search_Clear:
-		tf_set(&atlas_page.sr_field, "")
-		if atlas_input_is(.Sr_Search) do atlas_focus_clear()
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
 	case .Curator_Report_Open:
@@ -1484,19 +1393,14 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_review_run()
 	case .Synthesis_Run:
 		atlas_synthesis_run()
-	case .Review_Model:
-		atlas_open_review_model_picker(anchor_of(clay.ID("atlas_review_model"), app.pointer))
-	case .Policy_Suggest:
-		atlas_policy_suggest_run()
 	case:
 		if !atlas_inbox_click(h) &&
 		   !atlas_memory_click(h) &&
 		   !atlas_insights_click(h) &&
 		   !atlas_history_click(h) &&
 		   !atlas_mods_click(h) &&
-		   !atlas_instructions_click(h) &&
-		   !atlas_skills_click(h) {
-			_ = atlas_subagents_click(h)
+		   !atlas_instructions_click(h) {
+			_ = atlas_skills_click(h)
 		}
 	}
 	app.redraw = true

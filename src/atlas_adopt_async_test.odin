@@ -1171,10 +1171,10 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 		description = strings.clone("deploy active", sa),
 		status      = strings.clone("active", sa),
 	})
-	testing.expect_value(t, atlas_archived_skills_count(""), 2)
-	testing.expect_value(t, atlas_archived_skills_count("deploy"), 1)
-	testing.expect_value(t, atlas_archived_skills_count("lint"), 1)
-	testing.expect_value(t, atlas_archived_skills_count("nomatch"), 0)
+	testing.expect_value(t, archived_skills_count(""), 2)
+	testing.expect_value(t, archived_skills_count("deploy"), 1)
+	testing.expect_value(t, archived_skills_count("lint"), 1)
+	testing.expect_value(t, archived_skills_count("nomatch"), 0)
 
 	client.sock = nil
 }
@@ -1281,4 +1281,17 @@ atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(sel3), 1)
 	if len(sel3) == 1 do testing.expect_value(t, sel3[0], canon)
 	picker_close()
+}
+
+// The archived skills that match the tab filter and a search (as Atlas's old Skills & Rules tab
+// counted them for its "Archived (N)" pill).
+@(private = "file")
+archived_skills_count :: proc(q: string) -> int {
+	n := 0
+	for sk in atlas_page.skills {
+		if sk.status != "archived" || !atlas_skill_matches_scope(sk) do continue
+		if !atlas_search_matches(q, sk.name, sk.description, sk.status, sk.created_by, atlas_join_csv(sk.scope_projects), atlas_join_csv(sk.scope_harnesses), atlas_join_csv(sk.scope_models)) do continue
+		n += 1
+	}
+	return n
 }

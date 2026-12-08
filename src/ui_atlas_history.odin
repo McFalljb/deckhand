@@ -575,18 +575,8 @@ atlas_tab_history_safety :: proc(w: f32) {
 
 atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
-	case .Dial_Area:
-		ui_do_checked(core.Set_Safety_Dial{area = core.Safety_Area(h.idx / 4), level = core.Safety_Dial(h.idx % 4)}, "Safety dial")
 	case .Atlas_Learns:
 		ui_do_checked(core.Set_Atlas_Learns{on = !state.settings.atlas_learns}, "Atlas learns")
-	case .Mods_Enabled:
-		ui_do_checked(core.Set_Mods_Enabled{on = !state.settings.mods_enabled}, "Mods")
-	case .Prompt_Recall:
-		ui_do_checked(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled}, "Prompt recall")
-	case .Memory_Cross_Project:
-		ui_do_checked(core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project}, "Cross-project memory")
-	case .Mod_Allow_Hide_Rows:
-		ui_do_checked(core.Set_Mod_Allow_Hide_Rows{on = !state.settings.mod_allow_hide_rows}, "Mod hide rows")
 	case .Pause_Learning:
 		should_resume := state.settings.learning_paused || atlas_page.overview.review_circuit.tripped
 		ui_do_checked(core.Set_Learning_Paused{paused = !should_resume}, should_resume ? "Resume learning" : "Pause learning")

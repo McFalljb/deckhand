@@ -2079,10 +2079,12 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 
 // ---- Problem Detector -> Unified Case Sync & Verification Freeze (PR 3, Spec §§3.2.B, 3.6.B, 5.1 #11) ----
 
-// Syncs detected cross-session Atlas_Problems into the single-writer atlas-cases.json store.
-// Preserves workflow statuses (`change_ready`, `investigating`, `applied`, `verified`, `resolved`,
-// or unknown future statuses), updates current hits/uses/rate/friction_minutes/evidence_refs/normalizer_ver,
-// and triggers automatic 2x-spike mute auto-lift via `rejection_case_auto_lift_if_spiked`.
+// Syncs detected cross-session Atlas_Problems into the single-writer atlas-cases.json store in ONE
+// atomic read-modify-write under `atlas_cases_mu` (at most one disk write per sync pass, zero writes
+// when unchanged). Preserves workflow statuses (`change_ready`, `investigating`, `applied`, `verified`,
+// `resolved`, or unknown future statuses), freezes `normalizer_ver` on `applied` Cases, retires stale
+// `observed` Cases whose normalizer_ver is obsolete or unseen for >= ATLAS_PROB_RESOLVE_DAYS (even when
+// `detected` is empty), and triggers 2x-spike mute auto-lift OUTSIDE `atlas_cases_mu`.
 @(private = "package")
 atlas_cases_sync_from_problems :: proc(
 	db: ^sq.DB,
@@ -2092,27 +2094,71 @@ atlas_cases_sync_from_problems :: proc(
 	normalizer_ver: int,
 ) -> (synced: int, err: string) {
 	_ = db
-	if len(detected) == 0 do return 0, ""
 	now := now_s > 0 ? now_s : time.time_to_unix(time.now())
 	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_SCHEMA_VER
 
+	// Deduplicate redundant lower-specificity problems if caller passed a mixed slice directly.
+	xharness_sigs := make(map[string]struct{}, 8, context.temp_allocator)
+	has_ratelim_hotspot := false
 	for p in detected {
+		if p.detector == "cross_harness_failure" && p.group_key != "" {
+			xharness_sigs[p.group_key] = {}
+		} else if p.detector == "rate_limit_hotspot" {
+			has_ratelim_hotspot = true
+		}
+	}
+
+	Auto_Lift_Check :: struct {
+		cid:  string,
+		rate: f64,
+		tier: int,
+	}
+	lift_checks := make([dynamic]Auto_Lift_Check, 0, len(detected), context.temp_allocator)
+	detected_ids := make(map[string]struct{}, len(detected) + 4, context.temp_allocator)
+
+	sync.lock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" {
+		sync.unlock(&atlas_cases_mu)
+		return 0, lerr
+	}
+
+	idx_by_id := make(map[string]int, len(store.cases) + len(detected), context.temp_allocator)
+	for existing, i in store.cases {
+		idx_by_id[existing.case_id] = i
+	}
+
+	dirty := false
+	for p in detected {
+		if p.detector == "recurring_failure" {
+			if _, dup := xharness_sigs[p.group_key]; dup do continue
+		}
+		if has_ratelim_hotspot && p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
+			continue
+		}
+
 		tag := atlas_problem_detector_tag(p.detector)
 		cid := atlas_case_make_id(tag, {p.detector, p.group_key}, context.temp_allocator)
+		detected_ids[cid] = {}
+
 		src_kind := (p.detector == "subagent_failure_spike" || p.detector == "rate_limit_hotspot") ? "swarm_health" : "tool_problem"
 		tier := p.severity_tier > 0 ? atlas_case_clamp_tier(p.severity_tier) : atlas_problem_severity_tier(p.detector, p.group_key)
+		uses := p.sample_uses > 0 ? max(p.sample_uses, p.count) : (cur_tot_calls > 0 ? int(max(cur_tot_calls, i64(p.count))) : max(p.count, 1))
+		rate := atlas_case_clean_f64(uses > 0 ? f64(max(p.count, 0)) / f64(uses) : 0.0)
+		fmin := atlas_case_clean_f64(p.friction_minutes)
+		cquery := fmt.tprintf("detector=%s;key=%s", p.detector, p.group_key)
+		title := cut_utf8(p.title, 180)
+		summary := cut_utf8(fmt.tprintf("%s (%d hits, %d root sessions, %d days)", p.title, p.count, p.sessions, p.days), 240)
+		tname := cut_utf8(p.group_key, 120)
+		rkeys := atlas_cases_dedup_strings_bounded(p.root_session_keys[:], ATLAS_CASES_MAX_ROOT_SESSIONS, false, context.temp_allocator)
+		erefs := atlas_cases_dedup_strings_bounded(p.evidence_refs[:], ATLAS_CASES_MAX_EVIDENCE_REFS, true, context.temp_allocator)
+		dist_sess := max(p.sessions, len(rkeys))
+		first_ts := p.first_seen_ts > 0 ? p.first_seen_ts : now
+		last_ts := p.last_seen_ts > 0 ? p.last_seen_ts : now
 
-		existing, found, gerr := atlas_cases_get(cid, context.temp_allocator)
-		if gerr != "" do return synced, gerr
-
-		status := "observed"
-		eff_nver := nver
-		keep_cause := ""
-		keep_what_tried := ""
-		keep_expected := ""
-		keep_actual := ""
-		keep_suggested_fix := ""
-		if found {
+		if existing_idx, found := idx_by_id[cid]; found {
+			existing := &store.cases[existing_idx]
+			status := "observed"
 			if existing.status == "change_ready" ||
 			   existing.status == "investigating" ||
 			   existing.status == "applied" ||
@@ -2121,56 +2167,119 @@ atlas_cases_sync_from_problems :: proc(
 			   !atlas_case_valid_status(existing.status) {
 				status = existing.status
 			}
-			// Preserve the frozen normalizer_ver recorded when a fix was applied so a schema bump
+			// Preserve frozen normalizer_ver recorded when a fix was applied so a schema bump
 			// during an active verification window triggers `inconclusive` rather than silent overwrite.
+			eff_nver := nver
 			if (existing.status == "applied" || existing.applied_ts > 0) && existing.normalizer_ver > 0 {
 				eff_nver = existing.normalizer_ver
 			}
-			keep_cause = existing.cause
-			keep_what_tried = existing.what_tried
-			keep_expected = existing.expected
-			keep_actual = existing.actual
-			keep_suggested_fix = existing.suggested_fix
+			if existing.first_seen_ts > 0 && existing.first_seen_ts < first_ts {
+				first_ts = existing.first_seen_ts
+			}
+			if existing.last_seen_ts > last_ts {
+				last_ts = existing.last_seen_ts
+			}
+
+			changed := existing.source_kind != src_kind ||
+				existing.severity_tier != tier ||
+				existing.status != status ||
+				existing.title != title ||
+				existing.summary != summary ||
+				existing.target_kind != p.detector ||
+				existing.target_name != tname ||
+				existing.counter_query != cquery ||
+				existing.normalizer_ver != eff_nver ||
+				existing.current_hits != p.count ||
+				existing.current_uses != uses ||
+				existing.current_rate != rate ||
+				existing.friction_minutes != fmin ||
+				existing.distinct_root_sessions != dist_sess ||
+				existing.first_seen_ts != first_ts ||
+				existing.last_seen_ts != last_ts ||
+				!atlas_str_slices_equal(existing.root_session_keys[:], rkeys[:]) ||
+				!atlas_str_slices_equal(existing.evidence_refs[:], erefs[:])
+
+			if changed {
+				existing.source_kind = src_kind
+				existing.severity_tier = tier
+				existing.status = status
+				existing.title = title
+				existing.summary = summary
+				existing.target_kind = p.detector
+				existing.target_name = tname
+				existing.counter_query = cquery
+				existing.normalizer_ver = eff_nver
+				existing.current_hits = p.count
+				existing.current_uses = uses
+				existing.current_rate = rate
+				existing.friction_minutes = fmin
+				existing.distinct_root_sessions = dist_sess
+				existing.root_session_keys = rkeys
+				existing.evidence_refs = erefs
+				existing.first_seen_ts = first_ts
+				existing.last_seen_ts = last_ts
+				existing.updated_ts = now
+				dirty = true
+			}
+		} else {
+			idx_by_id[cid] = len(store.cases)
+			append(&store.cases, Atlas_Case{
+				case_id                = cid,
+				source_kind            = src_kind,
+				severity_tier          = tier,
+				status                 = "observed",
+				title                  = title,
+				summary                = summary,
+				target_kind            = p.detector,
+				target_name            = tname,
+				counter_query          = cquery,
+				normalizer_ver         = nver,
+				current_hits           = p.count,
+				current_uses           = uses,
+				current_rate           = rate,
+				friction_minutes       = fmin,
+				distinct_root_sessions = dist_sess,
+				root_session_keys      = rkeys,
+				evidence_refs          = erefs,
+				first_seen_ts          = first_ts,
+				last_seen_ts           = last_ts,
+				updated_ts             = now,
+			})
+			dirty = true
 		}
-
-		uses := p.sample_uses > 0 ? max(p.sample_uses, p.count) : (cur_tot_calls > 0 ? int(max(cur_tot_calls, i64(p.count))) : max(p.count, 1))
-		rate := uses > 0 ? f64(max(p.count, 0)) / f64(uses) : 0.0
-		cquery := fmt.tprintf("detector=%s;key=%s", p.detector, p.group_key)
-		summary := cut_utf8(fmt.tprintf("%s (%d hits, %d root sessions, %d days)", p.title, p.count, p.sessions, p.days), 240)
-
-		next_case := Atlas_Case{
-			case_id                = cid,
-			source_kind            = src_kind,
-			severity_tier          = tier,
-			status                 = status,
-			title                  = cut_utf8(p.title, 180),
-			summary                = summary,
-			cause                  = keep_cause,
-			target_kind            = p.detector,
-			target_name            = cut_utf8(p.group_key, 120),
-			counter_query          = cquery,
-			normalizer_ver         = eff_nver,
-			current_hits           = p.count,
-			current_uses           = uses,
-			current_rate           = rate,
-			friction_minutes       = p.friction_minutes,
-			distinct_root_sessions = p.sessions,
-			root_session_keys      = p.root_session_keys,
-			evidence_refs          = p.evidence_refs,
-			what_tried             = keep_what_tried,
-			expected               = keep_expected,
-			actual                 = keep_actual,
-			suggested_fix          = keep_suggested_fix,
-			first_seen_ts          = p.first_seen_ts > 0 ? p.first_seen_ts : now,
-			last_seen_ts           = p.last_seen_ts > 0 ? p.last_seen_ts : now,
-		}
-
-		_, _, uerr := atlas_cases_upsert(next_case, now, context.temp_allocator, replace_sets = true)
-		if uerr != "" do return synced, uerr
 		synced += 1
+		append(&lift_checks, Auto_Lift_Check{cid = cid, rate = rate, tier = tier})
+	}
 
-		// Auto-lift muted Cases when their rate spikes >= 2x (or on Tier-1 escalation / expiry).
-		_, _, _ = rejection_case_auto_lift_if_spiked(cid, rate, now, tier)
+	// Retire stale `observed` Cases (tool_problem / swarm_health) not in current `detected`:
+	// either from an older normalizer_ver or unseen for >= ATLAS_PROB_RESOLVE_DAYS.
+	// Never touch change_ready, investigating, applied, verified, resolved, or unknown future statuses.
+	resolve_age_s := i64(ATLAS_PROB_RESOLVE_DAYS) * 86400
+	for &existing in store.cases {
+		if existing.source_kind != "tool_problem" && existing.source_kind != "swarm_health" do continue
+		if existing.status != "observed" do continue
+		if _, active := detected_ids[existing.case_id]; active do continue
+		obsolete_ver := existing.normalizer_ver > 0 && existing.normalizer_ver < nver
+		stale_unseen := existing.last_seen_ts > 0 && now - existing.last_seen_ts >= resolve_age_s
+		if obsolete_ver || stale_unseen {
+			existing.status = "resolved"
+			existing.updated_ts = now
+			dirty = true
+		}
+	}
+
+	save_err := ""
+	if dirty {
+		if wok, werr := atlas_cases_store_save_locked(&store); !wok {
+			save_err = werr
+		}
+	}
+	sync.unlock(&atlas_cases_mu)
+	if save_err != "" do return synced, save_err
+
+	// Auto-lift muted Cases outside atlas_cases_mu so lock ordering never nests with rejections_mu.
+	for chk in lift_checks {
+		_, _, _ = rejection_case_auto_lift_if_spiked(chk.cid, chk.rate, now, chk.tier)
 	}
 	return synced, ""
 }

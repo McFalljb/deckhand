@@ -3985,6 +3985,235 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 	testing.expect_value(t, v_none, "no_effect")
 }
 
+// ---- 12. PR 3 review failing-first regression tests (P1 #2, P2 #3, P2 #6, P2 #7) ----
 
+@(test)
+atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+	dir := ap_test_dir("pr3-revfix")
+	defer { os.remove_all(dir); delete(dir, heap) }
 
+	ddir := fmt.tprintf("%s/data", dir)
+	notes_dir := fmt.tprintf("%s/notes", dir)
+	pi_dir := fmt.tprintf("%s/pi-agent", dir)
+	claude_dir := fmt.tprintf("%s/claude", dir)
+	codex_dir := fmt.tprintf("%s/codex", dir)
+	copilot_dir := fmt.tprintf("%s/copilot", dir)
+	for d in ([]string{ddir, notes_dir, pi_dir, claude_dir, codex_dir, copilot_dir}) {
+		os.make_directory_all(d)
+	}
 
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), heap)
+	old_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), heap)
+	old_pi := strings.clone(os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator), heap)
+	old_codex := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), heap)
+	old_copilot := strings.clone(os.get_env("COPILOT_HOME", context.temp_allocator), heap)
+	defer {
+		atlas_cases_reset_for_test()
+		atlas_problems_reset_for_test()
+		memory_sync_reset()
+		memory_sync_cooldown = old_cooldown
+		home_root = old_home
+		state = old_state
+		if old_data != "" do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex != "" do os.set_env("CODEX_HOME", old_codex)
+		else do os.unset_env("CODEX_HOME")
+		if old_copilot != "" do os.set_env("COPILOT_HOME", old_copilot)
+		else do os.unset_env("COPILOT_HOME")
+		delete(old_data, heap)
+		delete(old_claude, heap)
+		delete(old_pi, heap)
+		delete(old_codex, heap)
+		delete(old_copilot, heap)
+	}
+
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", claude_dir)
+	os.set_env("PI_CODING_AGENT_DIR", pi_dir)
+	os.set_env("CODEX_HOME", codex_dir)
+	os.set_env("COPILOT_HOME", copilot_dir)
+	home_root = ddir
+	memory_sync_cooldown = 1 * time.Hour
+	state = State{}
+	state.settings.home_dir = notes_dir
+	state.settings.atlas_learns = true
+	atlas_cases_reset_for_test()
+	atlas_problems_reset_for_test()
+	atlas_problems_test_set_tz_offset_s(i64(0))
+	defer atlas_problems_test_set_tz_offset_s(nil)
+
+	db_path := memory_db_path(context.temp_allocator)
+	db, oerr := memory_open_db(db_path, from_worker = true)
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+
+	now_s: i64 = 1_760_025_600 // 2025-10-09T16:00:00Z
+	d1 := (now_s - 1 * 86400) * 1000
+	d2 := (now_s - 3 * 86400) * 1000
+
+	p_pi1 := fmt.tprintf("%s/rev_pi1.jsonl", dir)
+	p_pi2 := fmt.tprintf("%s/rev_pi2.jsonl", dir)
+	p_cl1 := fmt.tprintf("%s/rev_cl1.jsonl", dir)
+	p_cl2 := fmt.tprintf("%s/rev_cl2.jsonl", dir)
+	// Start with one source at tool_calls_ver=1 so reindexing == true!
+	s_pi1 := ap_insert_source(db, {path = p_pi1, harness = "pi", project_path = "/tmp/repo-rev", tool_calls_ver = 1, mtime_s = now_s - 3600})
+	s_pi2 := ap_insert_source(db, {path = p_pi2, harness = "pi", project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
+	s_cl1 := ap_insert_source(db, {path = p_cl1, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
+	s_cl2 := ap_insert_source(db, {path = p_cl2, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
+
+	// Seed cross-harness error + local-only error + rate-limit hotspot.
+	ap_insert_call(db, {source_id = s_pi1, ts_ms = d1, tool_name = "bash", op_class = "bash:git", is_error = true, err_sig = "err:xh_dup_check"})
+	ap_insert_call(db, {source_id = s_pi2, ts_ms = d2, tool_name = "bash", op_class = "bash:git", is_error = true, err_sig = "err:xh_dup_check"})
+	ap_insert_call(db, {source_id = s_cl1, ts_ms = d1 + 1000, tool_name = "bash", op_class = "bash:git", is_error = true, err_sig = "err:xh_dup_check"})
+	ap_insert_call(db, {source_id = s_cl2, ts_ms = d2 + 1000, tool_name = "bash", op_class = "bash:git", is_error = true, err_sig = "err:xh_dup_check"})
+
+	ap_insert_call(db, {source_id = s_pi1, ts_ms = d1, tool_name = "bash", op_class = "bash:make", is_error = true, err_sig = "err:pi_only_check"})
+	ap_insert_call(db, {source_id = s_pi1, ts_ms = d1 + 500, tool_name = "bash", op_class = "bash:make", is_error = true, err_sig = "err:pi_only_check"})
+	ap_insert_call(db, {source_id = s_pi2, ts_ms = d2, tool_name = "bash", op_class = "bash:make", is_error = true, err_sig = "err:pi_only_check"})
+
+	// Rate-limit hotspot (3 runs in 14:00 UTC across 2 days)
+	rl_t1 := now_s - 1 * 86400 - 2 * 3600
+	rl_t2 := now_s - 3 * 86400 - 2 * 3600
+	ap_insert_session_stats(db, p_cl1, "claude", claude_dir, "/tmp/repo-rev", rl_t1, true, "session:rate_limit")
+	ap_insert_session_stats(db, p_cl2, "claude", claude_dir, "/tmp/repo-rev", rl_t2, true, "session:rate_limit")
+	p_cl3 := fmt.tprintf("%s/rev_cl3.jsonl", dir)
+	_ = ap_insert_source(db, {path = p_cl3, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = rl_t1 + 60})
+	ap_insert_session_stats(db, p_cl3, "claude", claude_dir, "/tmp/repo-rev", rl_t1 + 60, true, "session:rate_limit")
+
+	// ---- P2 #6: subagent_failure_spike zero-baseline & low-rate guards ----
+	insert_sub := proc(db: ^sq.DB, path, parent_path, role: string, ts_s: i64, failed: bool) {
+		_ = ap_insert_source(db, {path = path, harness = "pi", project_path = "/tmp/repo-rev", parent_path = parent_path, tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = ts_s})
+		ap_insert_session_stats(db, path, "pi", "", "/tmp/repo-rev", ts_s, failed, failed ? "session:error" : "", parent_path = parent_path)
+		if st, _ := sq.prepare_any(db, "UPDATE session_stats SET agent_role = ?1 WHERE source_path = ?2"); st != nil {
+			defer sq.finalize(st)
+			sq.bind_text(st, 1, role)
+			sq.bind_text(st, 2, path)
+			_ = sq.step(st)
+		}
+	}
+	// 1. Zero-baseline bypass case: 5 prior @ 0% fail, 100 current @ 3% fail (3/100) across 2 days -> MUST NOT fire!
+	for i in 0 ..< 5 {
+		insert_sub(db, fmt.tprintf("%s/sub_zb_p_%d.jsonl", dir, i), p_pi1, "worker-zero-bypass", now_s - 18 * 86400 - i64(i) * 60, false)
+	}
+	for i in 0 ..< 100 {
+		ts := (i % 2 == 0 ? now_s - 1 * 86400 : now_s - 3 * 86400) - i64(i) * 10
+		insert_sub(db, fmt.tprintf("%s/sub_zb_c_%d.jsonl", dir, i), p_pi1, "worker-zero-bypass", ts, i < 3)
+	}
+	// 2. Tiny non-zero double: 20 prior @ 5% (1/20), 40 current @ 10% (4/40 = 2x, but < 15%) -> MUST NOT fire!
+	for i in 0 ..< 20 {
+		insert_sub(db, fmt.tprintf("%s/sub_td_p_%d.jsonl", dir, i), p_pi1, "worker-tiny-double", now_s - 18 * 86400 - i64(i) * 30, i == 0)
+	}
+	for i in 0 ..< 40 {
+		ts := (i % 2 == 0 ? now_s - 1 * 86400 : now_s - 3 * 86400) - i64(i) * 10
+		insert_sub(db, fmt.tprintf("%s/sub_td_c_%d.jsonl", dir, i), p_pi1, "worker-tiny-double", ts, i < 4)
+	}
+	// 3. Genuine zero-baseline spike: 5 prior @ 0%, 10 current @ 30% (3/10 >= 25%) across 2 days -> MUST fire!
+	for i in 0 ..< 5 {
+		insert_sub(db, fmt.tprintf("%s/sub_zr_p_%d.jsonl", dir, i), p_pi1, "worker-zero-real", now_s - 18 * 86400 - i64(i) * 60, false)
+	}
+	for i in 0 ..< 10 {
+		ts := (i % 2 == 0 ? now_s - 1 * 86400 : now_s - 3 * 86400) - i64(i) * 30
+		insert_sub(db, fmt.tprintf("%s/sub_zr_c_%d.jsonl", dir, i), p_pi1, "worker-zero-real", ts, i < 3)
+	}
+
+	sc := Memory_Scope{all_accounts = true, allow_pi = true}
+	p_sf, _, e_sf := atlas_problems_detect(db, sc, 14, "subagent_failure_spike", now_s, context.temp_allocator)
+	testing.expectf(t, e_sf == "" && len(p_sf) == 1, "P2#6: expected only worker-zero-real to fire, got %d (err=%q)", len(p_sf), e_sf)
+	if len(p_sf) == 1 {
+		testing.expect_value(t, p_sf[0].group_key, "worker-zero-real")
+	}
+
+	// ---- P2 #7: Combined detection suppresses redundant recurring_failure / session_error_end duplicates ----
+	p_all, _, e_all := atlas_problems_detect(db, sc, 14, "", now_s, context.temp_allocator)
+	testing.expectf(t, e_all == "", "combined detect: %s", e_all)
+	_, has_xh := ap_find_problem(p_all[:], "cross_harness_failure", "err:xh_dup_check")
+	_, has_dup_rec := ap_find_problem(p_all[:], "recurring_failure", "err:xh_dup_check")
+	_, has_pi_rec := ap_find_problem(p_all[:], "recurring_failure", "err:pi_only_check")
+	_, has_rl_hot := ap_find_problem(p_all[:], "rate_limit_hotspot", "@14:00")
+	_, has_dup_endrl := ap_find_problem(p_all[:], "session_error_end", "session:rate_limit")
+	testing.expect(t, has_xh && !has_dup_rec && has_pi_rec, "P2#7: combined run keeps cross_harness_failure and suppresses duplicate recurring_failure for same err_sig")
+	testing.expect(t, has_rl_hot && !has_dup_endrl, "P2#7: combined run keeps rate_limit_hotspot and suppresses duplicate session_error_end for session:rate_limit")
+
+	// Explicit single-detector queries remain backward-compatible!
+	p_only_rec, _, _ := atlas_problems_detect(db, sc, 14, "recurring_failure", now_s, context.temp_allocator)
+	_, has_exp_rec := ap_find_problem(p_only_rec[:], "recurring_failure", "err:xh_dup_check")
+	testing.expect(t, has_exp_rec, "P2#7: explicit detector=recurring_failure still returns err:xh_dup_check")
+	p_only_end, _, _ := atlas_problems_detect(db, sc, 14, "session_error_end", now_s, context.temp_allocator)
+	_, has_exp_endrl := ap_find_problem(p_only_end[:], "session_error_end", "session:rate_limit")
+	testing.expect(t, has_exp_endrl, "P2#7: explicit detector=session_error_end still returns session:rate_limit")
+
+	sq.close(db)
+
+	// ---- P1 #2: reindexing guard, atlas_learning_active gate, single-write atomic sync, and stale retirement ----
+	// 1. While s_pi1 has tool_calls_ver = 1 (reindexing == true), refresh MUST skip atlas_cases_sync_from_problems!
+	upd1, err1 := atlas_problems_refresh_state_if_due(1, now_s, force = true)
+	testing.expectf(t, upd1 && err1 == "", "refresh while reindexing: %s", err1)
+	cases_reidx, _ := atlas_cases_list("", "", context.temp_allocator)
+	testing.expect_value(t, len(cases_reidx), 0)
+
+	// Upgrade s_pi1 to TOOL_CALLS_SCHEMA_VER so reindexing == false.
+	if db2, e2 := memory_open_db(db_path, from_worker = true); e2 == "" && db2 != nil {
+		_ = sq.exec(db2, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_SCHEMA_VER))
+		sq.close(db2)
+	}
+
+	// 2. While atlas_learns == false (atlas_learning_active() == false), refresh MUST skip Case sync!
+	state.settings.atlas_learns = false
+	upd2, err2 := atlas_problems_refresh_state_if_due(2, now_s, force = true)
+	testing.expectf(t, upd2 && err2 == "", "refresh with learning off: %s", err2)
+	cases_off, _ := atlas_cases_list("", "", context.temp_allocator)
+	testing.expect_value(t, len(cases_off), 0)
+
+	// 3. Enable learning -> refresh writes atlas-cases.json AT MOST ONCE for all detected problems,
+	//    and a second identical refresh writes ZERO times!
+	state.settings.atlas_learns = true
+	_, w0 := atlas_cases_io_counts_for_test()
+	upd3, err3 := atlas_problems_refresh_state_if_due(3, now_s, force = true)
+	testing.expectf(t, upd3 && err3 == "", "refresh with learning on: %s", err3)
+	cases_on, _ := atlas_cases_list("", "", context.temp_allocator)
+	testing.expectf(t, len(cases_on) >= 3, "P1#2: expected >= 3 synced cases, got %d", len(cases_on))
+	_, w1 := atlas_cases_io_counts_for_test()
+	testing.expect_value(t, w1 - w0, 1) // atomic single write!
+
+	upd4, err4 := atlas_problems_refresh_state_if_due(4, now_s, force = true)
+	testing.expectf(t, upd4 && err4 == "", "steady-state refresh: %s", err4)
+	_, w2 := atlas_cases_io_counts_for_test()
+	testing.expect_value(t, w2 - w1, 0) // zero disk writes when unchanged!
+
+	// 4. Stale Case retirement (even when len(detected) == 0):
+	//    - Observed Case from old normalizer_ver (1 < 2) -> retired to "resolved"
+	//    - Observed Case unseen for >= ATLAS_PROB_RESOLVE_DAYS -> retired to "resolved"
+	//    - Applied / investigating Cases -> NEVER retired!
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = "case_err_oldver000001", source_kind = "tool_problem", severity_tier = 2,
+		status = "observed", title = "old normalizer", normalizer_ver = 1,
+		first_seen_ts = now_s - 86400, last_seen_ts = now_s - 3600,
+	}, now_s, context.temp_allocator)
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = "case_err_stale0000002", source_kind = "tool_problem", severity_tier = 2,
+		status = "observed", title = "stale unseen", normalizer_ver = TOOL_CALLS_SCHEMA_VER,
+		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - (ATLAS_PROB_RESOLVE_DAYS + 1) * 86400,
+	}, now_s, context.temp_allocator)
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = "case_err_applied00003", source_kind = "tool_problem", severity_tier = 2,
+		status = "applied", title = "applied fix", normalizer_ver = 1, applied_ts = now_s - 86400,
+		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - (ATLAS_PROB_RESOLVE_DAYS + 1) * 86400,
+	}, now_s, context.temp_allocator)
+
+	_, serr_ret := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 0, now_s, TOOL_CALLS_SCHEMA_VER)
+	testing.expect_value(t, serr_ret, "")
+	c_old, _, _ := atlas_cases_get("case_err_oldver000001", context.temp_allocator)
+	c_stale, _, _ := atlas_cases_get("case_err_stale0000002", context.temp_allocator)
+	c_app, _, _ := atlas_cases_get("case_err_applied00003", context.temp_allocator)
+	testing.expect_value(t, c_old.status, "resolved")
+	testing.expect_value(t, c_stale.status, "resolved")
+	testing.expect_value(t, c_app.status, "applied")
+}

@@ -1499,7 +1499,10 @@ atlas_detect_subagent_failure_spike :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas
 		}
 		fail_rate := f64(g.cur_fails) / f64(g.cur_runs)
 		prev_fail_rate := g.prev_runs > 0 ? f64(g.prev_fails) / f64(g.prev_runs) : 0.0
-		spiked := fail_rate >= ATLAS_PROB_SUBFAIL_MIN_RATE || (g.prev_runs >= ATLAS_PROB_SUBFAIL_MIN_RUNS && fail_rate >= prev_fail_rate * 2.0)
+		spiked := fail_rate >= ATLAS_PROB_SUBFAIL_MIN_RATE ||
+			(g.prev_runs >= ATLAS_PROB_SUBFAIL_MIN_RUNS &&
+			 ((prev_fail_rate > 0 && fail_rate >= 0.15 && fail_rate >= prev_fail_rate * 2.0) ||
+			  (prev_fail_rate == 0 && fail_rate >= 0.25)))
 		if !spiked do continue
 
 		sctx := ctx^
@@ -1796,6 +1799,37 @@ atlas_problems_detect_ex :: proc(
 		if e := atlas_detect_cross_harness_failure(&ctx, &problems, allocator); e != "" do return problems, false, e
 	}
 
+	// In combined runs (`detector == ""`), suppress redundant lower-specificity duplicates so one
+	// underlying issue produces ONE ranked problem/Case without double-counting friction minutes:
+	//  - `cross_harness_failure` supersedes `recurring_failure` for the same `err_sig`
+	//  - `rate_limit_hotspot` supersedes generic `session_error_end` for `session:rate_limit`
+	// Explicit single-detector queries (`detector != ""`) remain unaffected for backward compatibility.
+	if detector == "" && len(problems) > 1 {
+		xharness_sigs := make(map[string]struct{}, 8, context.temp_allocator)
+		has_ratelim_hotspot := false
+		for p in problems {
+			if p.detector == "cross_harness_failure" && p.group_key != "" {
+				xharness_sigs[p.group_key] = {}
+			} else if p.detector == "rate_limit_hotspot" {
+				has_ratelim_hotspot = true
+			}
+		}
+		if len(xharness_sigs) > 0 || has_ratelim_hotspot {
+			w := 0
+			for p in problems {
+				if p.detector == "recurring_failure" {
+					if _, dup := xharness_sigs[p.group_key]; dup do continue
+				}
+				if has_ratelim_hotspot && p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
+					continue
+				}
+				problems[w] = p
+				w += 1
+			}
+			resize(&problems, w)
+		}
+	}
+
 	ret_days := retention_days > 0 ? retention_days : TOOL_CALLS_RETENTION_DAYS
 	rst, rerr := sq.prepare(db, "SELECT 1 FROM sources WHERE kind = 'transcript' AND harness IN ('pi', 'claude') AND tool_calls_ver < ?1 AND mtime_ns >= ?2 LIMIT 1")
 	if rerr != "" || rst == nil do return problems, false, rerr != "" ? rerr : "failed to prepare reindexing_check query"
@@ -2079,13 +2113,14 @@ atlas_prob_open_ro_db :: proc(db_path: string) -> (db: ^sq.DB, status: Atlas_Pro
 
 @(private = "package")
 Atlas_Problems_Refresh_Snap :: struct {
-	db_path:        string,
-	state_path:     string,
-	scope:          Memory_Scope,
-	now_s:          i64,
-	tz_off_s:       i64,
-	retention_days: int,
-	skip:           bool,
+	db_path:         string,
+	state_path:      string,
+	scope:           Memory_Scope,
+	now_s:           i64,
+	tz_off_s:        i64,
+	retention_days:  int,
+	learning_active: bool,
+	skip:            bool,
 }
 
 @(private = "package")
@@ -2106,11 +2141,12 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 		}
 	}
 	snap := Atlas_Problems_Refresh_Snap{
-		state_path     = atlas_problem_state_path(alloc),
-		now_s          = now_s,
-		tz_off_s       = atlas_prob_local_tz_offset_s(now_s),
-		retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
-		skip           = autotest_active,
+		state_path      = atlas_problem_state_path(alloc),
+		now_s           = now_s,
+		tz_off_s        = atlas_prob_local_tz_offset_s(now_s),
+		retention_days  = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		learning_active = atlas_learning_active(),
+		skip            = autotest_active,
 	}
 	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
 		snap.scope = Memory_Scope{
@@ -2142,10 +2178,11 @@ atlas_problems_refresh_snap_clone :: proc(src: Atlas_Problems_Refresh_Snap, db_p
 			allow_pi        = src.scope.allow_pi,
 			all_accounts    = src.scope.all_accounts,
 		},
-		now_s          = src.now_s,
-		tz_off_s       = src.tz_off_s,
-		retention_days = src.retention_days,
-		skip           = src.skip,
+		now_s           = src.now_s,
+		tz_off_s        = src.tz_off_s,
+		retention_days  = src.retention_days,
+		learning_active = src.learning_active,
+		skip            = src.skip,
 	}
 }
 
@@ -2208,7 +2245,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 	atlas_problems_test_before_detect_gate()
 	now_s := now_unix > 0 ? now_unix : (snap.now_s > 0 ? snap.now_s : time.time_to_unix(time.now()))
 	cur_tot_calls: i64 = 0
-	detected, _, derr := atlas_problems_detect_ex(
+	detected, reindexing, derr := atlas_problems_detect_ex(
 		ro_db, snap.scope, ATLAS_PROBLEMS_DEFAULT_DAYS, "", now_s, snap.tz_off_s, snap.retention_days, context.temp_allocator,
 		out_cur_tot = &cur_tot_calls,
 	)
@@ -2243,7 +2280,9 @@ atlas_problems_refresh_state_with_snap :: proc(
 
 	// Sync detected problems into unified atlas-cases.json on memory_sync_worker (single-writer invariant;
 	// executed outside atlas_problems_state_mu so lock ordering never nests).
-	if len(detected) > 0 {
+	// Skip while reindexing (avoid stamping partial v1 backfill noise as v2) or when learning is off/paused;
+	// run even when len(detected) == 0 so stale observed Cases retire cleanly.
+	if !reindexing && snap.learning_active {
 		_, _ = atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver)
 	}
 	return true, ""
@@ -2263,12 +2302,13 @@ atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 
 	if serr != "" do return false, serr
 	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	snap := Atlas_Problems_Refresh_Snap{
-		db_path        = memory_db_path(context.temp_allocator),
-		state_path     = atlas_problem_state_path(context.temp_allocator),
-		scope          = sc,
-		now_s          = now_s,
-		tz_off_s       = atlas_prob_local_tz_offset_s(now_s),
-		retention_days = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		db_path         = memory_db_path(context.temp_allocator),
+		state_path      = atlas_problem_state_path(context.temp_allocator),
+		scope           = sc,
+		now_s           = now_s,
+		tz_off_s        = atlas_prob_local_tz_offset_s(now_s),
+		retention_days  = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		learning_active = atlas_learning_active(),
 	}
 	return atlas_problems_refresh_state_with_snap(snap, completed_gen, now_s, force, normaliser_ver, nil)
 }

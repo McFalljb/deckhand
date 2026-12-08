@@ -2127,3 +2127,142 @@ tool_calls_pr3_outcome_probes_and_hardened_err_sig :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// 17. PR 3 review failing-first regression tests:
+//     - P1 #1: web:* never leaks onto non-web tools (wrangler/pytest) or loopback/localhost targets
+//     - P2 #4 & #5: user-turn alignment for multi-step agent loops & error-end turns, plus session_stats consistency
+//     - P2 #8: tsc/go/ruff/flake8 compiler/linter diagnostics preserved while grep lines stay rejected
+@(test)
+tool_calls_pr3_review_fixes_regression :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	parse_arg :: proc(raw: string) -> json.Value {
+		v, err := json.parse_string(raw, .JSON, false, context.temp_allocator)
+		if err != nil do return nil
+		return v
+	}
+
+	// ---- P1 #1: web:* MUST require web tool AND exclude loopback/localhost targets ----
+	s_wrangler := tool_calls_normalize_error("bash", "bash:npx wrangler", "Error: Cloudflare API authentication failed (403 Forbidden)")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_wrangler), "P1#1: npx wrangler Cloudflare auth error must NOT be web:* (got %q)", s_wrangler)
+
+	s_pytest_pdf := tool_calls_normalize_error("bash", "bash:pytest", "AssertionError: generated PDF exceeds 10MB size limit")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_pytest_pdf), "P1#1: pytest PDF size error must NOT be web:* (got %q)", s_pytest_pdf)
+
+	s_pytest_js := tool_calls_normalize_error("bash", "bash:pytest", "AssertionError: expected page not to say 'Please enable JavaScript'")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_pytest_js), "P1#1: pytest JS error must NOT be web:* (got %q)", s_pytest_js)
+
+	s_curl_local_out := tool_calls_normalize_error("bash", "bash:curl", "curl: (22) http://localhost:3000/api returned error: 404 Not Found")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_curl_local_out), "P1#1: curl to localhost in output must NOT be web:* (got %q)", s_curl_local_out)
+
+	// Loopback URL only present in tool input arguments (output only says "HTTP 404 Not Found" / "HTTP 403 Forbidden")
+	{
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/Users/fakeacct", context.temp_allocator)
+		tool_tracker_record_call(&tr, "loc1", "bash", parse_arg(`{"command":"curl -f http://localhost:3000/api/health"}`), 1000, 1, 1, "m")
+		tool_tracker_record_result(&tr, "loc1", "bash", true, "curl: (22) The requested URL returned error: 404 Not Found", 1100, 1, "m")
+		tool_tracker_record_call(&tr, "loc2", "fetch_content", parse_arg(`{"url":"http://127.0.0.1:8080/status"}`), 2000, 1, 2, "m")
+		tool_tracker_record_result(&tr, "loc2", "fetch_content", true, "HTTP 403 Forbidden", 2100, 2, "m")
+		tool_tracker_record_call(&tr, "ext1", "fetch_content", parse_arg(`{"url":"https://docs.example.com/manual.pdf"}`), 3000, 1, 3, "m")
+		tool_tracker_record_result(&tr, "ext1", "fetch_content", true, "HTTP 403 Forbidden", 3100, 3, "m")
+		tool_tracker_finalize(&tr)
+		testing.expect_value(t, len(tr.rows), 3)
+		if len(tr.rows) == 3 {
+			testing.expectf(t, !tool_calls_is_external_web_sig(tr.rows[0].err_sig), "P1#1: curl localhost input must NOT be web:* (got %q)", tr.rows[0].err_sig)
+			testing.expectf(t, !tool_calls_is_external_web_sig(tr.rows[1].err_sig), "P1#1: fetch_content 127.0.0.1 input must NOT be web:* (got %q)", tr.rows[1].err_sig)
+			testing.expect_value(t, tr.rows[2].err_sig, "web:http_403")
+		}
+	}
+
+	// ---- P2 #8: Real compiler/linter diagnostics without `error:` prefix preserved; grep lines rejected ----
+	s_tsc := tool_calls_normalize_error("bash", "bash:tsc", "src/app.ts:10:5 - error TS2322: Type 'string' is not assignable to type 'number'.\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_tsc, "ts2322"), "P2#8: tsc --pretty diagnostic must be preserved (got %q)", s_tsc)
+
+	s_go_undef := tool_calls_normalize_error("bash", "bash:go build", "pkg/foo.go:42:12: undefined: myHelper\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_go_undef, "undefined: myhelper"), "P2#8: go build undefined diagnostic must be preserved (got %q)", s_go_undef)
+
+	s_go_cannot := tool_calls_normalize_error("bash", "bash:go build", "pkg/foo.go:18:5: cannot use x (variable of type int) as string value\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_go_cannot, "cannot use"), "P2#8: go build cannot-use diagnostic must be preserved (got %q)", s_go_cannot)
+
+	s_ruff := tool_calls_normalize_error("bash", "bash:ruff", "src/main.py:12:1: F401 `os` imported but unused\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_ruff, "f401"), "P2#8: ruff F401 diagnostic must be preserved (got %q)", s_ruff)
+
+	s_grep_still_rej := tool_calls_normalize_error("bash", "bash:rg", "src/a.go:42: return fmt.Errorf(\"error: bad\")\nCommand exited with code 1")
+	testing.expect_value(t, s_grep_still_rej, "bash:rg:exit_1")
+
+	// ---- P2 #4 & #5: Real Pi transcript user-turn alignment & session_stats consistency ----
+	dir, derr := os.make_directory_temp("", "dh-tc-pr3-rev-*", context.temp_allocator)
+	if !testing.expectf(t, derr == nil, "make temp dir: %v", derr) do return
+	defer os.remove_all(dir)
+
+	parse_pi_rows :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat pi fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "pi", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse pi fixture")
+		return row
+	}
+
+	// P2 #4a: Multi-step agent loop within ONE user turn with assistant prose between calls:
+	//   user prompt (user_turn 1) ->
+	//   asst prose + read fail (prose turn 1) ->
+	//   asst prose + grep ok   (prose turn 2) ->
+	//   asst prose + read retry (prose turn 3)
+	// Both reads are in the SAME user turn -> read #1 MUST NOT be demoted to a probe!
+	row_loop := parse_pi_rows(t, dir, "multi_step_loop.jsonl", strings.concatenate({
+		`{"type":"session","id":"loop1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Check config file"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Let me read config.toml"},{"type":"toolCall","id":"l1","name":"read","arguments":{"path":"config.toml"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"l1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Let me search for config"},{"type":"toolCall","id":"l2","name":"grep","arguments":{"pattern":"config"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"l2","toolName":"grep","isError":false,"content":"cfg/settings.toml"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:06Z","message":{"role":"assistant","content":[{"type":"text","text":"Trying another path"},{"type":"toolCall","id":"l3","name":"read","arguments":{"path":"cfg/missing.toml"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:07Z","message":{"role":"toolResult","toolCallId":"l3","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_loop.tool_call_rows), 3)
+	if len(row_loop.tool_call_rows) == 3 {
+		testing.expect(t, row_loop.tool_call_rows[0].is_error && !row_loop.tool_call_rows[0].is_benign_err, "P2#4: read fail before grep + read retry in same user turn must stay is_error=true")
+		testing.expect(t, row_loop.tool_call_rows[2].is_error && !row_loop.tool_call_rows[2].is_benign_err, "P2#4: second read fail stays is_error=true")
+	}
+
+	// P2 #5: Clean zero-cost probe in a single user turn (read fail -> glob ok, no further read) MUST be demoted
+	// AND session_stats.max_err_streak must agree (0, not 1)!
+	row_probe := parse_pi_rows(t, dir, "clean_probe_stats.jsonl", strings.concatenate({
+		`{"type":"session","id":"prb1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Find and write file"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Checking file"},{"type":"toolCall","id":"p1","name":"read","arguments":{"path":"maybe.txt"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"p1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Writing it"},{"type":"toolCall","id":"p2","name":"write","arguments":{"path":"maybe.txt","content":"hi"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"p2","toolName":"write","isError":false,"content":"ok"}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_probe.tool_call_rows), 2)
+	if len(row_probe.tool_call_rows) == 2 {
+		testing.expect(t, row_probe.tool_call_rows[0].is_benign_err && !row_probe.tool_call_rows[0].is_error, "P2#4: single read probe followed by write in same user turn demoted")
+		testing.expect_value(t, row_probe.max_err_streak, 0)
+	}
+
+	// P2 #4b: Assistant turn ending in error after prose-incremented turn_idx in same user turn prevents probe demotion!
+	row_err_end := parse_pi_rows(t, dir, "error_end_same_user_turn.jsonl", strings.concatenate({
+		`{"type":"session","id":"ee1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Check and update"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Reading"},{"type":"toolCall","id":"e1","name":"read","arguments":{"path":"missing.txt"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"e1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Writing"},{"type":"toolCall","id":"e2","name":"write","arguments":{"path":"missing.txt","content":"ok"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"e2","toolName":"write","isError":false,"content":"ok"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:06Z","message":{"role":"assistant","stopReason":"error","errorMessage":"provider failed","content":[]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:10Z","message":{"role":"user","content":"Next unrelated task"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:11Z","message":{"role":"assistant","content":[{"type":"text","text":"All good"}]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_err_end.tool_call_rows), 2)
+	if len(row_err_end.tool_call_rows) == 2 {
+		testing.expect(t, row_err_end.tool_call_rows[0].is_error && !row_err_end.tool_call_rows[0].is_benign_err, "P2#4: error_end in same user turn must prevent probe demotion even when later user turn succeeds")
+	}
+	_ = heap
+}

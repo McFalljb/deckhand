@@ -1807,8 +1807,38 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 }
 
 @(private = "file")
+stats_recompute_from_tracker :: proc(acc: ^Session_Stats_Acc, tr: ^Tool_Call_Tracker) {
+	if !tr.probes_demoted do return
+	cur_streak := 0
+	max_streak := 0
+	err_cnt := 0
+	fts := 0
+	failed_ops := make(map[string]bool, 16, context.temp_allocator)
+	for r in tr.rows {
+		key := r.arg_hash != 0 ? fmt.tprintf("%s|%s|%x", r.tool_name, r.op_class, r.arg_hash) : fmt.tprintf("%s|%s", r.tool_name, r.op_class)
+		if r.is_error {
+			err_cnt += 1
+			cur_streak += 1
+			if cur_streak > max_streak do max_streak = cur_streak
+			if len(failed_ops) < STATS_FAILED_MAP_CAP {
+				failed_ops[key] = true
+			}
+		} else {
+			cur_streak = 0
+			if !r.is_benign_err && failed_ops[key] {
+				delete_key(&failed_ops, key)
+				fts += 1
+			}
+		}
+	}
+	acc.tool_err_count = err_cnt
+	acc.cur_err_streak = cur_streak
+	acc.max_err_streak = max_streak
+	acc.failed_then_succeeded = fts
+}
+
+@(private = "file")
 stats_attach_tool_tracker :: proc(row: ^Session_Stats_Row, tr: ^Tool_Call_Tracker, partial_scan: bool) {
-	tool_tracker_finalize(tr)
 	row.ended_in_error = tr.ended_in_error
 	row.end_error_sig = tr.end_error_sig
 	row.compaction_count = tr.compaction_count
@@ -2769,7 +2799,7 @@ memory_chunk_claude_transcript :: proc(
 					}
 					_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), "", bool(is_err), out_txt, line_ts_ms, c.turn_idx, c.acc.model)
 					if stats_err_has_interrupt_or_denial(out_txt) {
-						tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
+						tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 					}
 					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 					if collect_turns {
@@ -2796,7 +2826,7 @@ memory_chunk_claude_transcript :: proc(
 			// assistant error/interrupted messages carrying interrupt/abort text (Claude's API has no stop_reason:"aborted").
 			is_abort := stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
 			if is_abort {
-				tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 			}
 			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
 			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail, c.turn_idx)
@@ -2810,28 +2840,16 @@ memory_chunk_claude_transcript :: proc(
 		if role == "user" {
 			if stats_is_interrupt_text(txt) {
 				stats_record_interrupt(&c.acc)
-				tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
-				if len(c.tools.rows) > 0 {
-					lt := c.tools.rows[len(c.tools.rows) - 1].turn_idx
-					if c.turn_idx >= lt && c.turn_idx - lt <= 2 {
-						tool_tracker_record_user_interrupt(&c.tools, lt + 1)
-					}
-				}
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 				c.tools.ended_in_error = false
 				c.tools.end_error_sig = ""
 				return true
 			}
 			if transcript_is_automated_notice(txt) do return true
-			if stats_record_user_prompt(&c.acc, txt, c.alloc) {
-				tool_tracker_record_user_correction(&c.tools, c.turn_idx)
-				if len(c.tools.rows) > 0 {
-					lt := c.tools.rows[len(c.tools.rows) - 1].turn_idx
-					if c.turn_idx >= lt && c.turn_idx - lt <= 2 {
-						tool_tracker_record_user_correction(&c.tools, lt + 1)
-					}
-				}
-			}
 			tool_tracker_record_user_turn(&c.tools, line_ts_ms, c.is_subagent)
+			if stats_record_user_prompt(&c.acc, txt, c.alloc) {
+				tool_tracker_record_user_correction(&c.tools, c.tools.cur_user_turn_idx)
+			}
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
@@ -2873,6 +2891,8 @@ memory_chunk_claude_transcript :: proc(
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
+	tool_tracker_finalize(&ctx.tools)
+	stats_recompute_from_tracker(&ctx.acc, &ctx.tools)
 	stats_row = stats_finalize(&ctx.acc, "claude", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
@@ -3016,7 +3036,7 @@ memory_chunk_pi_transcript :: proc(
 			}
 			if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
 				stats_record_interrupt(&c.acc)
-				tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 			}
 
 			ms: i64 = 0
@@ -3144,28 +3164,16 @@ memory_chunk_pi_transcript :: proc(
 					}
 					if stats_is_interrupt_text(txt) {
 						stats_record_interrupt(&c.acc)
-						tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
-						if len(c.tools.rows) > 0 {
-							lt := c.tools.rows[len(c.tools.rows) - 1].turn_idx
-							if c.turn_idx >= lt && c.turn_idx - lt <= 2 {
-								tool_tracker_record_user_interrupt(&c.tools, lt + 1)
-							}
-						}
+						tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 						c.tools.ended_in_error = false
 						c.tools.end_error_sig = ""
 						return true
 					}
 					if transcript_is_automated_notice(txt) do return true
-					if stats_record_user_prompt(&c.acc, txt, c.alloc) {
-						tool_tracker_record_user_correction(&c.tools, c.turn_idx)
-						if len(c.tools.rows) > 0 {
-							lt := c.tools.rows[len(c.tools.rows) - 1].turn_idx
-							if c.turn_idx >= lt && c.turn_idx - lt <= 2 {
-								tool_tracker_record_user_correction(&c.tools, lt + 1)
-							}
-						}
-					}
 					tool_tracker_record_user_turn(&c.tools, entry_ts_ms, c.is_subagent)
+					if stats_record_user_prompt(&c.acc, txt, c.alloc) {
+						tool_tracker_record_user_correction(&c.tools, c.tools.cur_user_turn_idx)
+					}
 					if c.first_prompt == "" {
 						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 					}
@@ -3220,7 +3228,7 @@ memory_chunk_pi_transcript :: proc(
 				}
 				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, entry_ts_ms, c.turn_idx, c.acc.model, explicit_dur_ms = explicit_dur_ms)
 				if stats_err_has_interrupt_or_denial(out_txt) {
-					tool_tracker_record_user_interrupt(&c.tools, c.turn_idx)
+					tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 				}
 				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
 				if collect_turns {
@@ -3254,6 +3262,8 @@ memory_chunk_pi_transcript :: proc(
 	if ctx.is_subagent && ctx.acc.agent_role == "" {
 		ctx.acc.agent_role = subagent_extract_role_from_path(src.subagent_run != "" ? src.subagent_run : src.path, alloc)
 	}
+	tool_tracker_finalize(&ctx.tools)
+	stats_recompute_from_tracker(&ctx.acc, &ctx.tools)
 	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines

@@ -1375,25 +1375,47 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 		}
 	}
 
-	// [Noise 71..92]: 22 grep/code-comment line err_sig clusters (normalized via tool_calls_normalize_error,
-	// single-turn probes followed by different successful tool -> zero junk code-line problems).
+	// [Noise 71..92]: 22 grep/code-comment line err_sig clusters routed through REAL Tool_Call_Tracker:
+	//  - First 11 are NON-PROBE (no following fallback op, single root session): verifies `tool_calls_pick_error_line`
+	//    rejects grep/comment/em-dash lines independently of probe demotion (zero code-line err_sigs!).
+	//  - Next 11 are probe turns followed by glob -> demoted by tool_tracker_finalize.
 	for i in 0 ..< 22 {
 		total_clusters += 1
-		for k in 0 ..< 4 {
-			tr: Tool_Call_Tracker
-			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
-			tool_tracker_record_call(&tr, "g1", "bash", b_parse_arg(fmt.tprintf(`{{"command":"rg needle_%d src/"}}`, i)), bd1, 1, 1, "m")
-			tool_tracker_record_result(&tr, "g1", "bash", true, fmt.tprintf("src/mod_%d.odin:42: // error: comment_noise_%d — prose\nCommand exited with code 1", i, i), bd1 + 50, 1, "m")
-			tool_tracker_record_call(&tr, "g2", "glob", b_parse_arg(`{"pattern":"*.odin"}`), bd1 + 100, 1, 1, "m")
-			tool_tracker_record_result(&tr, "g2", "glob", false, "src/a.odin", bd1 + 150, 1, "m")
-			tool_tracker_finalize(&tr)
-			for r in tr.rows {
-				b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+		if i < 11 {
+			p_np := fmt.tprintf("%s/b_grep_np_%d.jsonl", env.data_dir, i)
+			s_np := b_add_src(bdb, p_np, "pi", "", env.repo_main, "", bnow_s)
+			for k in 0 ..< 4 {
+				tr: Tool_Call_Tracker
+				tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+				tool_tracker_record_user_turn(&tr, bd1, false)
+				tool_tracker_record_call(&tr, "g1", "bash", b_parse_arg(fmt.tprintf(`{{"command":"./lint_%d.sh check"}}`, i)), bd1, 1, 1, "m")
+				tool_tracker_record_result(&tr, "g1", "bash", true, fmt.tprintf("src/mod_%d.odin:42: // error: comment_noise_%d — prose\nCommand exited with code 1", i, i), bd1 + 50, 1, "m")
+				tool_tracker_finalize(&tr)
+				for r in tr.rows {
+					testing.expectf(t, !strings.contains(r.err_sig, "comment_noise"), "P2#9: non-probe grep/comment line must be rejected by pick_error_line (got %q)", r.err_sig)
+					b_add_call(bdb, s_np, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+				}
+			}
+		} else {
+			for k in 0 ..< 4 {
+				tr: Tool_Call_Tracker
+				tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+				tool_tracker_record_user_turn(&tr, bd1, false)
+				tool_tracker_record_call(&tr, "g1", "bash", b_parse_arg(fmt.tprintf(`{{"command":"rg needle_%d src/"}}`, i)), bd1, 1, 1, "m")
+				tool_tracker_record_result(&tr, "g1", "bash", true, fmt.tprintf("src/mod_%d.odin:42: // error: comment_noise_%d — prose\nCommand exited with code 1", i, i), bd1 + 50, 1, "m")
+				tool_tracker_record_call(&tr, "g2", "glob", b_parse_arg(`{"pattern":"*.odin"}`), bd1 + 100, 1, 1, "m")
+				tool_tracker_record_result(&tr, "g2", "glob", false, "src/a.odin", bd1 + 150, 1, "m")
+				tool_tracker_finalize(&tr)
+				for r in tr.rows {
+					b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+				}
 			}
 		}
 	}
 
-	// [Noise 93..112]: 20 external website web:* error clusters (403/404/js_rendered/pdf_too_large).
+	// [Noise 93..112]: 20 NON-PROBE external website web:* error clusters (no following fallback op!)
+	// routed through REAL Tool_Call_Tracker + tool_tracker_finalize -> stays is_error=1 with web:* err_sig,
+	// proving the detector's web:* filter excludes them independently of probe demotion.
 	web_msgs := [4]string{
 		"HTTP 403 Forbidden (Cloudflare)",
 		"HTTP 404 Not Found",
@@ -1402,10 +1424,17 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 	}
 	for i in 0 ..< 20 {
 		total_clusters += 1
-		sig := tool_calls_normalize_error("fetch_content", "fetch_content", web_msgs[i % 4])
-		testing.expect(t, tool_calls_is_external_web_sig(sig), "bench web error normalized to web:*")
 		for k in 0 ..< 4 {
-			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(i * 10 + k) * 1000, "fetch_content", "fetch_content", sig, true, false, 300, true)
+			tr: Tool_Call_Tracker
+			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+			tool_tracker_record_user_turn(&tr, bd1, false)
+			tool_tracker_record_call(&tr, "w1", "fetch_content", b_parse_arg(fmt.tprintf(`{{"url":"https://docs.example.com/page_%d"}}`, i)), bd1, 1, 1, "m")
+			tool_tracker_record_result(&tr, "w1", "fetch_content", true, web_msgs[i % 4], bd1 + 300, 1, "m")
+			tool_tracker_finalize(&tr)
+			for r in tr.rows {
+				testing.expect(t, r.is_error && !r.is_benign_err && tool_calls_is_external_web_sig(r.err_sig), "P2#9: non-probe external web error stays is_error=1 with web:* sig")
+				b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(i * 10 + k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+			}
 		}
 	}
 
@@ -1419,7 +1448,7 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 		s_root := b_add_src(bdb, p_root, "pi", "", env.repo_main, "", bnow_s)
 		s_twin := b_add_src(bdb, p_twin, "claude", "", env.repo_main, "", bnow_s)
 		s_sub := b_add_src(bdb, p_sub, "pi", "", env.repo_main, p_root, bnow_s)
-		sig := fmt.tprintf("bash:single_root_noise_%d:exit_1", i)
+		sig := tool_calls_normalize_error("bash", fmt.tprintf("bash:single_cmd_%d", i), "Command exited with code 1")
 		h := i64(880000 + i * 10)
 		b_add_call(bdb, s_root, bd1, "bash", "bash:single_cmd", sig, true, false, 100, true, h, true)
 		b_add_call(bdb, s_twin, bd1, "bash", "bash:single_cmd", sig, true, false, 100, true, h, true)
@@ -1427,24 +1456,62 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 		b_add_call(bdb, s_root, bd2 + 1000, "bash", "bash:single_cmd", sig, true, false, 100, true)
 	}
 
-	// [Real Actionable 128..132]: 5 Tier-1 harness/MCP breakages.
+	// [Real Actionable 128..132]: 5 Tier-1 harness/MCP breakages routed through REAL Tool_Call_Tracker!
 	for i in 0 ..< 5 {
 		total_clusters += 1
-		sig := fmt.tprintf("tool_use_error:no_such_tool:broken_mcp_%d", i)
-		expected_real[atlas_problem_id("recurring_failure", sig, context.temp_allocator)] = true
+		raw_err := fmt.tprintf("<tool_use_error>Error: No such tool available: broken_mcp_%d</tool_use_error>", i)
+		expected_sig := ""
 		for k in 0 ..< 4 {
-			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "mcp", "mcp", sig, true, false, 100, true)
+			tr: Tool_Call_Tracker
+			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+			tool_tracker_record_user_turn(&tr, bd1, false)
+			tool_tracker_record_call(&tr, "m1", fmt.tprintf("broken_mcp_%d", i), b_parse_arg(`{}`), bd1, 1, 1, "m")
+			tool_tracker_record_result(&tr, "m1", fmt.tprintf("broken_mcp_%d", i), true, raw_err, bd1 + 100, 1, "m")
+			// Even followed by a successful write in the same turn, Tier-1 breakage MUST NOT be demoted!
+			tool_tracker_record_call(&tr, "m2", "write", b_parse_arg(`{"path":"fallback.txt"}`), bd1 + 150, 1, 1, "m")
+			tool_tracker_record_result(&tr, "m2", "write", false, "ok", bd1 + 200, 1, "m")
+			tool_tracker_finalize(&tr)
+			for r in tr.rows {
+				if r.is_error do expected_sig = r.err_sig
+				b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+			}
 		}
+		testing.expect(t, expected_sig != "", "real MCP breakage must survive finalize")
+		expected_real[atlas_problem_id("recurring_failure", expected_sig, context.temp_allocator)] = true
 	}
 
-	// [Real Actionable 133..137]: 5 real recurring friction errors across 2 root sessions & 2 days.
+	// [Real Actionable 133..137]: 5 real recurring friction errors routed through REAL Tool_Call_Tracker!
+	real_raw_errs := [5]string{
+		"pkg/auth.go:42:12: undefined: verifyToken\nCommand exited with code 1",
+		"src/ui.ts:10:5 - error TS2322: Type 'string' is not assignable to type 'number'\nCommand exited with code 2",
+		"FAIL: ledger_undo_test expected 0 got 1\nCommand exited with code 1",
+		"Error: Cloudflare API authentication failed (403 Forbidden)\nCommand exited with code 1",
+		"curl: (22) The requested URL returned error: 404 Not Found\nCommand exited with code 22",
+	}
+	real_cmds := [5]string{
+		"go build ./...",
+		"npx tsc --noEmit",
+		"./build.sh test",
+		"npx wrangler deploy",
+		"curl -f http://localhost:3000/api/health",
+	}
 	for i in 0 ..< 5 {
 		total_clusters += 1
-		sig := fmt.tprintf("bash:real_build_err_%d:exit_2", i)
-		expected_real[atlas_problem_id("recurring_failure", sig, context.temp_allocator)] = true
+		expected_sig := ""
 		for k in 0 ..< 4 {
-			b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, "bash", fmt.tprintf("bash:real_build_err_%d", i), sig, true, false, 500, true)
+			tr: Tool_Call_Tracker
+			tool_tracker_init(&tr, env.fake_home, env.fake_home, context.temp_allocator)
+			tool_tracker_record_user_turn(&tr, bd1, false)
+			tool_tracker_record_call(&tr, "e1", "bash", b_parse_arg(fmt.tprintf(`{{"command":%q}}`, real_cmds[i])), bd1, 1, 1, "m")
+			tool_tracker_record_result(&tr, "e1", "bash", true, real_raw_errs[i], bd1 + 500, 1, "m")
+			tool_tracker_finalize(&tr)
+			for r in tr.rows {
+				if r.is_error do expected_sig = r.err_sig
+				b_add_call(bdb, k < 2 ? bs1 : bs2, (k < 2 ? bd1 : bd2) + i64(k) * 1000, r.tool_name, r.op_class, r.err_sig, r.is_error, r.is_benign_err, r.duration_ms, r.dur_reliable)
+			}
 		}
+		testing.expectf(t, expected_sig != "" && !tool_calls_is_external_web_sig(expected_sig), "P2#9: real friction #%d must normalize cleanly to non-web err_sig (got %q)", i, expected_sig)
+		expected_real[atlas_problem_id("recurring_failure", expected_sig, context.temp_allocator)] = true
 	}
 
 	// [Real Actionable 138..140]: 3 real slow_step regressions (14s -> 34s, >= 5 baseline runs).
@@ -1468,7 +1535,9 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 		sp := fmt.tprintf("%s/b_sub_%d.jsonl", env.data_dir, k)
 		ts := (k % 2 == 0 ? bnow_s - 1 * 86400 : bnow_s - 3 * 86400) - i64(k) * 60
 		_ = b_add_src(bdb, sp, "pi", "", env.repo_main, k % 2 == 0 ? bp1 : bp2, ts)
-		b_add_stats(bdb, sp, "pi", "", env.repo_main, k % 2 == 0 ? bp1 : bp2, "bench-worker", ts, k < 3, k < 3 ? "session:error" : "")
+		// Distinct per-run subagent error signatures so subagent_failure_spike fires cleanly without
+		// spawning a duplicate session_error_end problem.
+		b_add_stats(bdb, sp, "pi", "", env.repo_main, k % 2 == 0 ? bp1 : bp2, "bench-worker", ts, k < 3, k < 3 ? fmt.tprintf("session:sub_err_%d", k) : "")
 	}
 
 	total_clusters += 1
@@ -1485,16 +1554,17 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 
 	// [Real Actionable 143]: Real auth outage (`session:auth` across 3 sessions & 2 days -> session_error_end)
 	// + structured NDJSON runner auth outage -> Harness Health `auth_paused_model`.
+	// NOTE: 1:1 ground truth! Zero duplicate session_error_end IDs in expected_real (rate_limit_hotspot
+	// automatically suppresses the redundant generic session_error_end for session:rate_limit).
 	total_clusters += 1
 	expected_real[atlas_problem_id("session_error_end", "session:auth", context.temp_allocator)] = true
-	expected_real[atlas_problem_id("session_error_end", "session:rate_limit", context.temp_allocator)] = true
-	expected_real[atlas_problem_id("session_error_end", "session:error", context.temp_allocator)] = true
 	b_add_stats(bdb, bp1, "pi", "", env.repo_main, "", "", bnow_s - 2 * 3600, true, "session:auth")
 	b_add_stats(bdb, bp2, "pi", "", env.repo_main, "", "", bnow_s - 2 * 86400, true, "session:auth")
 	b_add_stats(bdb, bp3, "pi", "", env.repo_main, "", "", bnow_s - 4 * 86400, true, "session:auth")
 	_ = sq.commit(bdb)
 
 	testing.expect_value(t, total_clusters, 143)
+	testing.expect_value(t, len(expected_real), 16)
 
 	// Run deterministic v3 detectors across the entire 143-cluster backlog!
 	detected, _, derr := atlas_problems_detect(bdb, sc_all, 14, "", bnow_s, context.temp_allocator)
@@ -1517,7 +1587,8 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 		}
 	}
 	precision := (tp + fp) > 0 ? f64(tp) / f64(tp + fp) : 0.0
-	testing.expectf(t, tp >= 16, "Spec §5.2: expected >= 16 TP across real clusters, got tp=%d fp=%d", tp, fp)
+	testing.expect_value(t, tp, 16)
+	testing.expect_value(t, fp, 0)
 	testing.expectf(t, precision >= 0.85, "Spec §5.2: labeled backlog precision must be >= 85%% (got %.1f%%, tp=%d fp=%d)", precision * 100.0, tp, fp)
 	testing.expect(t, found_auth_problem, "Spec §5.2: auth outage MUST be recalled by session_error_end")
 	testing.expect(t, found_subfail && found_ratelim, "Spec §5.2: swarm health signals MUST be recalled")

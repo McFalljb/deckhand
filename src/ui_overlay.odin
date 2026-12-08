@@ -128,6 +128,7 @@ anchor_of :: proc(id: clay.ElementId, fallback_pt: [2]f32 = {}) -> [4]f32 {
 
 // Resets a Clay scroll container's scroll position to (0, 0). Call on every menu/popover open.
 scroll_reset :: proc(container_id: clay.ElementId) {
+	chrome_scroll_forget(container_id)
 	if clay.GetCurrentContext() == nil do return
 	if sc := clay.GetScrollContainerData(container_id); sc.found && sc.scrollPosition != nil {
 		sc.scrollPosition^ = {}
@@ -147,9 +148,13 @@ scroll_keep_visible :: proc(container_id, row_id: clay.ElementId, pad: f32 = 0) 
 	} else if r.y + r.height > l.y + l.height - pad {
 		sc.scrollPosition.y -= (r.y + r.height) - (l.y + l.height - pad)
 	}
-	// Clamp so we never scroll past top or bottom.
-	max_neg := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
-	sc.scrollPosition.y = clamp(sc.scrollPosition.y, max_neg, 0)
+	// Clamp so we never scroll past top (or bottom once Clay has computed contentDimensions).
+	if sc.contentDimensions.height > 0 {
+		max_neg := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
+		sc.scrollPosition.y = clamp(sc.scrollPosition.y, max_neg, 0)
+	} else if sc.scrollPosition.y > 0 {
+		sc.scrollPosition.y = 0
+	}
 }
 
 // Draws a thin vertical scrollbar thumb when `content_h > view_h` (extracted from ui_files.odin).

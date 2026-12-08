@@ -634,6 +634,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	cs := core.cur_view() // another machine's session too: its tab bar and "Connecting…"
 	palette_sync()
 	panel_prompt_sync()
+	mod_prompt_sync()
 	if clay.UI(clay.ID("root"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight},
 		backgroundColor = cc(theme().bg_app),
@@ -669,6 +670,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		tooltip_layout(w, h)
 	}
 	cmds := clay.EndLayout(0)
+	chrome_scroll_sync()
 	if tab_drag.dirty do tab_drag_refresh()
 	files_drop_cache_rects()
 	spinning, flash_seen = motion_visible(cmds, w, h) // frames for a turning mark or a flash only where it is seen

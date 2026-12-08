@@ -21,7 +21,6 @@ mod_prompt_open :: proc() -> bool {
 	return state.mod_prompt.kind != .None && state.mod_prompt.request_id != 0
 }
 
-@(private = "file")
 mod_prompt_sync :: proc() {
 	if !mod_prompt_open() do return
 	if mod_prompt_ui.last_req != state.mod_prompt.request_id {

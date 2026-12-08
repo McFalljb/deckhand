@@ -1855,7 +1855,7 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 				expect_el(t, clay.ID("claude_reload_bar"), fmt.tprintf("%s claude_reload_bar", tag))
 				expect_el(t, clay.ID("cm_strip"), fmt.tprintf("%s cm_strip", tag))
 				testing.expectf(t, has_text_cmd(cmds1, "[mod:"), "%s: mod bar rendered", tag)
-				testing.expectf(t, has_text_cmd(cmds1, "mod:"), "%s: mod panel rendered", tag)
+				testing.expectf(t, has_text_cmd(cmds1, "mod: "), "%s: mod panel rendered", tag)
 				check(t, cmds1, fmt.tprintf("%s banners+mod+filter", tag), w, h, &problems)
 				if cs := core.find_session(s.id); cs != nil do clear(&cs.comments)
 				state.reload = {}

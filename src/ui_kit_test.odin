@@ -201,6 +201,7 @@ ui_overlay_scroll_keep_visible_and_reset :: proc(t: ^testing.T) {
 	if !testing.expect(t, audit_ui(), "fonts") do return
 
 	clay.SetLayoutDimensions({400, 300})
+	chrome_scroll_flush()
 	clay.BeginLayout()
 	list_id := clay.ID("test_scroll_list")
 	if clay.UI(list_id)({
@@ -223,6 +224,42 @@ ui_overlay_scroll_keep_visible_and_reset :: proc(t: ^testing.T) {
 	// scroll_reset returns scrollPosition to (0, 0).
 	scroll_reset(list_id)
 	testing.expect(t, sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0, "scroll_reset restores (0,0)")
+
+	// Persistent chrome list ("nav") preserves scroll position across multi-frame hide/show
+	// even while chrome_scroll_flush() prunes closed Clay containers.
+	nav_id := clay.ID("nav")
+	scroll_reset(nav_id)
+	layout_nav :: proc(show: bool) {
+		clay.SetLayoutDimensions({400, 300})
+		chrome_scroll_flush()
+		clay.BeginLayout()
+		if show {
+			if clay.UI(clay.ID("nav"))({
+				layout = {sizing = {clay.SizingFixed(200), clay.SizingFixed(100)}, layoutDirection = .TopToBottom},
+				clip   = {vertical = true, childOffset = clay.GetScrollOffset()},
+			}) {
+				for i in 0 ..< 10 {
+					if clay.UI(clay.ID("test_nav_row", u32(i)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(28)}}}) {}
+				}
+			}
+		}
+		_ = clay.EndLayout(0)
+		chrome_scroll_sync()
+	}
+	layout_nav(true)
+	scroll_keep_visible(nav_id, clay.ID("test_nav_row", 8))
+	chrome_scroll_sync()
+	sc_before := clay.GetScrollContainerData(nav_id)
+	saved_y := sc_before.scrollPosition.y
+	testing.expect(t, saved_y < -50, "nav scrolled down before hide")
+	// Hide for 2 frames so Clay prunes nav from scrollContainerDatas.
+	layout_nav(false)
+	layout_nav(false)
+	// Show again: chrome_scroll_sync restores saved_y cleanly.
+	layout_nav(true)
+	sc_after := clay.GetScrollContainerData(nav_id)
+	testing.expectf(t, sc_after.found && sc_after.scrollPosition != nil && sc_after.scrollPosition.y == saved_y, "nav scroll restored after hide/show (got %.1f, want %.1f)", sc_after.scrollPosition != nil ? sc_after.scrollPosition.y : 0, saved_y)
+	scroll_reset(nav_id)
 }
 
 @(test)

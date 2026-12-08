@@ -320,9 +320,18 @@ menu_open_anchor :: proc(target: Menu_Target, anchor: [4]f32) {
 		heap := runtime.heap_allocator()
 		if menu.overflow_items.allocator.procedure == nil do menu.overflow_items = make([dynamic]UI_Overflow_Item, heap)
 		for it in ui_overflow_get(ov.key) {
+			cloned_hit := it.hit
+			if mb, ok := cloned_hit.(Hit_Mod_Bar); ok {
+				cloned_hit = Hit_Mod_Bar{
+					mod_id     = strings.clone(mb.mod_id, heap),
+					bar_id     = strings.clone(mb.bar_id, heap),
+					action_id  = strings.clone(mb.action_id, heap),
+					session_id = mb.session_id,
+				}
+			}
 			append(&menu.overflow_items, UI_Overflow_Item{
 				label    = strings.clone(it.label, heap),
-				hit      = it.hit,
+				hit      = cloned_hit,
 				disabled = it.disabled,
 				pane_id  = it.pane_id,
 			})
@@ -382,7 +391,14 @@ menu_close :: proc() {
 		delete(a.prompt, heap)
 	}
 	clear(&menu.panel_actions)
-	for it in menu.overflow_items do delete(it.label, heap)
+	for it in menu.overflow_items {
+		delete(it.label, heap)
+		if mb, ok := it.hit.(Hit_Mod_Bar); ok {
+			delete(mb.mod_id, heap)
+			delete(mb.bar_id, heap)
+			delete(mb.action_id, heap)
+		}
+	}
 	clear(&menu.overflow_items)
 	delete(menu.default_model, heap)
 	menu.default_model = ""

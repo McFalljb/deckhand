@@ -11,6 +11,7 @@ package main
 // layouts are summed here and applied once, at the pointer of the first of them, just before the
 // next layout.
 
+import "base:runtime"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -45,11 +46,70 @@ chrome_scroll_event :: proc(e: ^sapp.Event) {
 	chrome_scroll({e.mouse_x, e.mouse_y}, {dx, dy})
 }
 
+// Persistent chrome scroll lists whose scroll position survives temporary hide/show
+// (e.g. toggling ⌘B, switching Sessions <-> Files, or opening Settings and returning)
+// even while Clay's once-per-layout prune clears closed containers to avoid stale-pointer aliasing.
+@(private = "file")
+PERSIST_SCROLL_NAMES :: [?]string{"nav", "jobs_list", "deckscroll", "spbody", "upbody", "atlas_tab_scroll", "right"}
+
+@(private = "file")
+saved_scroll: map[u32][2]f32
+
+@(private = "file")
+live_scroll: map[u32]bool
+
+chrome_scroll_forget :: proc(id: clay.ElementId) {
+	delete_key(&saved_scroll, id.id)
+}
+
+// Call right after clay.EndLayout() so persistent chrome lists remember their scroll offset
+// while visible and restore it when they reappear after being hidden.
+chrome_scroll_sync :: proc() {
+	if clay.GetCurrentContext() == nil do return
+	if saved_scroll.allocator.procedure == nil do saved_scroll = make(map[u32][2]f32, 16, runtime.heap_allocator())
+	if live_scroll.allocator.procedure == nil do live_scroll = make(map[u32]bool, 16, runtime.heap_allocator())
+	for name in PERSIST_SCROLL_NAMES {
+		id := clay.ID(name)
+		sc := clay.GetScrollContainerData(id)
+		el := clay.GetElementData(id)
+		now_live := sc.found && sc.scrollPosition != nil && el.found
+		was_live := live_scroll[id.id]
+		if now_live {
+			if !was_live {
+				if pos, has := saved_scroll[id.id]; has && sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0 {
+					if sc.contentDimensions.width > 0 {
+						max_x := -max(sc.contentDimensions.width - sc.scrollContainerDimensions.width, f32(0))
+						sc.scrollPosition.x = clamp(pos.x, max_x, 0)
+					} else {
+						sc.scrollPosition.x = min(pos.x, f32(0))
+					}
+					if sc.contentDimensions.height > 0 {
+						max_y := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
+						sc.scrollPosition.y = clamp(pos.y, max_y, 0)
+					} else {
+						sc.scrollPosition.y = min(pos.y, f32(0))
+					}
+					if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 do app.redraw = true
+				}
+			}
+			if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 {
+				saved_scroll[id.id] = sc.scrollPosition^
+			} else {
+				delete_key(&saved_scroll, id.id)
+			}
+			live_scroll[id.id] = true
+		} else {
+			live_scroll[id.id] = false
+		}
+	}
+}
+
 // Before a layout (ui_layout): the deltas since the last one, in one Clay update.
 chrome_scroll_flush :: proc() {
 	if !pending.any {
-		// Prune closed scroll containers once per layout so Clay's 100-slot
-		// scrollContainerDatas arena never saturates between wheel events.
+		// Prune closed scroll containers once per layout so Clay's 100-slot scrollContainerDatas
+		// arena never saturates and stale layoutElement pointers cannot alias new containers.
+		// Persistent chrome lists preserve their offset across hide/show via chrome_scroll_sync().
 		if clay.GetCurrentContext() != nil do clay.UpdateScrollContainers(false, {0, 0}, 1.0 / 60)
 		return
 	}

@@ -34,16 +34,19 @@ import {
 	DECKHAND_FIRST_HOOK_NAME,
 	DEFERRED_PROXY_TOOL,
 	deniedAgyBuiltins,
+	extractActiveAgentName,
 	extractPiSystemPrompt,
 	extractPiSystemPromptSectionMap,
 	extractPiSystemPromptSections,
 	extractPiTools,
 	extractTrailingToolResults,
+	filterToolsForSubagentMcp,
 	flattenSchema,
 	isBridgeMcpCall,
 	measureToolBytes,
 	measureWireToolBytes,
 	planBridgeTools,
+	resolveSubagentMcpServers,
 	stripVolatileLoadedMemory,
 	type PiToolDef,
 } from "../lib/agy-mcp.ts";
@@ -4081,5 +4084,116 @@ test("PI_SUBAGENT_CHILD=1 end-to-end: preserves custom preamble, uses [Deckhand 
 		await r.ag.closeAll();
 		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
 		else process.env.PI_SUBAGENT_CHILD = prevChild;
+	}
+});
+
+test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mcp tools and adds concise guidance in [Deckhand pi subagent]", async () => {
+	const notesDir = mkdtempSync(path.join(TMP_ROOT, "agy-mcp-scope-"));
+	mkdirSync(path.join(notesDir, "instructions", "agents"), { recursive: true });
+	writeFileSync(
+		path.join(notesDir, "instructions", "agents", "blender-artist.md"),
+		"---\nmode: writer\nmcpServers: [blender]\n---\nRender scenes.\n",
+	);
+	writeFileSync(
+		path.join(notesDir, "instructions", "agents", "worker.md"),
+		"---\nmcpServers: []\n---\nMinimal worker.\n",
+	);
+
+	const artistCtx = {
+		messages: [{ role: "system", content: '<active_agent name="blender-artist"/>\n\nRender scenes.' }],
+	};
+	const workerCtx = {
+		messages: [{ role: "system", content: "", sections: { preamble: '<active_agent name="deckhand.worker"/>\n\nMinimal worker.' } }],
+	};
+
+	assert.equal(extractActiveAgentName(artistCtx), "blender-artist");
+	assert.equal(extractActiveAgentName(workerCtx), "deckhand.worker");
+	assert.deepEqual(resolveSubagentMcpServers(artistCtx, { notesDir }), ["blender"]);
+	assert.deepEqual(resolveSubagentMcpServers(workerCtx, { notesDir }), []);
+
+	const sampleTools: PiToolDef[] = [
+		{ name: "contact_supervisor", description: "Ask supervisor" },
+		{ name: "mcp", description: "MCP dispatcher" },
+		{ name: "mcp__deckhand_pi__subagent", description: "Deckhand bridge tool (normalized hyphen)" },
+		{ name: "mcp__blender__render", description: "Blender render" },
+		{ name: "mcp__my_server__ping", description: "Hyphenated server tool" },
+		{ name: "mcp__github__open_pr", description: "GitHub PR" },
+		{ name: "mcp:linear:list_issues", description: "Linear issues" },
+	];
+
+	// Empty allowlist removes mcp + all external mcp__* / mcp:* tools, while preserving deckhand-pi (normalized deckhand_pi)
+	assert.deepEqual(
+		filterToolsForSubagentMcp(sampleTools, []).map((t) => t.name),
+		["contact_supervisor", "mcp__deckhand_pi__subagent"],
+	);
+	// Explicit allowlist normalizes hyphens to underscores (my-server matches mcp__my_server__ping)
+	assert.deepEqual(
+		filterToolsForSubagentMcp(sampleTools, ["blender", "my-server"]).map((t) => t.name),
+		["contact_supervisor", "mcp", "mcp__deckhand_pi__subagent", "mcp__blender__render", "mcp__my_server__ping"],
+	);
+	// Wildcard keeps everything
+	assert.deepEqual(
+		filterToolsForSubagentMcp(sampleTools, ["*"]).map((t) => t.name),
+		sampleTools.map((t) => t.name),
+	);
+
+	const scopedPrompt = extractPiSystemPrompt(
+		artistCtx,
+		filterToolsForSubagentMcp(sampleTools, ["blender"]),
+		undefined,
+		false,
+		true,
+		true,
+		true,
+		["blender"],
+	);
+	assert.ok(scopedPrompt);
+	assert.match(scopedPrompt, /Allowed external MCP servers for this subagent: blender\./);
+
+	const disabledPrompt = extractPiSystemPrompt(
+		workerCtx,
+		filterToolsForSubagentMcp(sampleTools, []),
+		undefined,
+		false,
+		true,
+		true,
+		true,
+		[],
+	);
+	assert.ok(disabledPrompt);
+	assert.match(disabledPrompt, /External MCP servers are disabled for this subagent role/);
+
+	// Wildcard omits restrictive MCP scoping note
+	const wildPrompt = extractPiSystemPrompt(artistCtx, sampleTools, undefined, false, true, true, true, ["*"]);
+	assert.ok(wildPrompt);
+	assert.doesNotMatch(wildPrompt, /Allowed external MCP servers/);
+	assert.doesNotMatch(wildPrompt, /External MCP servers are disabled/);
+
+	// End-to-end Antigravity subagent child run scopes bridged MCP tools strictly from frontmatter (no env override)!
+	const prevChild = process.env.PI_SUBAGENT_CHILD;
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
+	process.env.PI_SUBAGENT_CHILD = "1";
+	process.env.PI_KIT_NOTES_DIR = notesDir;
+	const r = rig();
+	try {
+		const sys = {
+			role: "system",
+			content: '<active_agent name="blender-artist"/>\n\nRender scenes.',
+			toolsAdded: sampleTools.map((t) => ({ ...t, parameters: { type: "object", properties: {} } })),
+		};
+		const turn = await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys, user("hi")] }, { sessionId: "agy-mcp-scoped" }));
+		assert.equal(turn.msg.stopReason, "stop", turn.msg.errorMessage);
+		const entries = r.read();
+		const conn = entries.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
+		assert.ok(conn);
+		assert.deepEqual([...conn.tools].sort(), ["contact_supervisor", "mcp", "mcp__blender__render", "mcp__deckhand_pi__subagent"]);
+		const snew = entries.find((m) => m.method === "session/new");
+		assert.match(snew.params._meta?.antigravity?.systemPrompt?.append ?? "", /Allowed external MCP servers for this subagent: blender\./);
+	} finally {
+		await r.ag.closeAll();
+		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;
+		else process.env.PI_SUBAGENT_CHILD = prevChild;
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
 	}
 });

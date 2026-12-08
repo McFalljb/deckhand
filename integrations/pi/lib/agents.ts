@@ -1,10 +1,13 @@
-// Deckhand's bundled subagent definitions (registered at runtime with pi-subagents via
-// `pi-subagents:runtime-agent-register:v1` by extensions/agents/index.ts) and bundled workflow
-// skills/prompts discovered via `resources_discover`. Pure helpers so they are unit-tested without pi.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+// Deckhand's bundled and custom subagent definitions (registered at runtime with pi-subagents via
+// `pi-subagents:runtime-agent-register:v1` by extensions/agents/index.ts), canonical YAML
+// frontmatter parser, cross-provider/fallback model router, and bundled workflow skills/prompts
+// discovered via `resources_discover`. Pure helpers so they are unit-tested without pi.
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { redact } from "./guardrails.ts";
+import { deskSocket } from "./protocol.ts";
 
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
 export const RUNTIME_AGENT_REGISTER_VERSION = 1;
@@ -12,16 +15,21 @@ export const RUNTIME_AGENT_REGISTER_VERSION = 1;
 export const DECKHAND_AGENT_ROLES = ["worker", "reviewer", "researcher", "simplifier"] as const;
 export type DeckhandAgentRole = (typeof DECKHAND_AGENT_ROLES)[number];
 
-/** Maximum UTF-8 byte length of a user-customized subagent role body (32 KiB). */
-export const SUBAGENT_PROFILE_MAX_BYTES = 32 * 1024;
-/** Bounded raw read cap so oversized files cannot exhaust memory before frontmatter stripping/capping. */
+/** Maximum UTF-8 byte length of a user-customized subagent role file (64 KiB). */
+export const SUBAGENT_PROFILE_MAX_BYTES = 64 * 1024;
+/** Bounded raw read cap so oversized files cannot exhaust memory before frontmatter parsing/capping. */
 const RAW_PROFILE_READ_CAP = SUBAGENT_PROFILE_MAX_BYTES * 2;
+const MAX_CUSTOM_AGENTS_PER_DIR = 64;
 
 /** Max positive 32-bit signed int (~24.8 days), so long worker/reviewer runs are not cut off early. */
 export const DEFAULT_AGENT_TIMEOUT_MS = 2147483647;
 
-/** Optional web tools (e.g. pi-web-access) added to `deckhand.researcher` only when loaded in pi. */
+/** Optional web tools (e.g. pi-web-access) added when loaded in pi. */
 export const RESEARCHER_WEB_TOOLS = ["web_search", "source_check", "fetch_content", "get_search_content"] as const;
+
+const VALID_HARNESSES = new Set(["pi", "claude", "agy", "copilot", "codex"]);
+const VALID_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const AGENT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /** Atlas's desk skill is passed only to Atlas by core (`pi_integration_atlas_args`), not regular tabs. */
 const ATLAS_SKILL = "deckhand-desk";
@@ -38,10 +46,37 @@ const ACTIVE_DECKHAND_AGENT_RE = /<active_agent\s+name="deckhand\.(worker|review
 
 const defaultBodyCache: Partial<Record<DeckhandAgentRole, string>> = {};
 
+export interface AgentFrontmatter {
+	name?: string;
+	description?: string;
+	mode?: "writer" | "read-only";
+	model?: string;
+	thinking?: string;
+	fallbackModels?: string[];
+	crossProvider?: boolean;
+	tools?: string[];
+	excludeTools?: string[];
+	skills?: string[];
+	mcpServers?: string[];
+	harnesses?: string[];
+	projects?: string[];
+	async?: boolean;
+	timeoutMs?: number;
+}
+
+export interface ParsedAgentMarkdown {
+	frontmatter: AgentFrontmatter;
+	body: string;
+	hasFrontmatter: boolean;
+}
+
 export interface DeckhandRuntimeAgentDef {
 	description: string;
 	systemPrompt: string;
 	tools?: readonly string[];
+	excludeTools?: readonly string[];
+	mcpDirectTools?: readonly string[];
+	model?: string;
 	thinking?: string | false;
 	systemPromptMode?: "append" | "replace";
 	inheritProjectContext?: boolean;
@@ -66,8 +101,31 @@ export interface LoadedUserAgentProfile {
 	role: DeckhandAgentRole;
 	body: string;
 	customized: boolean;
+	bodyCustomized: boolean;
+	frontmatter: AgentFrontmatter;
+	hasFrontmatter: boolean;
 	path?: string;
 	truncated?: boolean;
+}
+
+export interface ModelRef {
+	provider?: string;
+	id: string;
+}
+
+export interface ResolveSubagentModelInput {
+	role?: string;
+	fm?: Partial<AgentFrontmatter>;
+	parentModel?: string | { provider?: string; id?: string };
+	availableModels?: readonly (string | ModelRef)[];
+}
+
+export interface DeckhandAgentSpecsOptions {
+	cwd?: string;
+	dataDir?: string;
+	projectTrusted?: boolean;
+	parentModel?: string | { provider?: string; id?: string };
+	availableModels?: readonly (string | ModelRef)[];
 }
 
 export interface RuntimeAgentRegistration {
@@ -80,6 +138,59 @@ export interface RegisterSummary {
 	errors: { name: string; error: string }[];
 	disposeAll(): void;
 }
+
+interface BuiltinRoleDefaults {
+	description: string;
+	mode: "writer" | "read-only";
+	thinking: string;
+	crossProvider: boolean;
+	async: boolean;
+	skills: readonly string[];
+	webToolsByDefault: boolean;
+}
+
+const BUILTIN_DEFAULTS: Record<DeckhandAgentRole, BuiltinRoleDefaults> = {
+	worker: {
+		description:
+			"Delegated implementation or investigation worker. Follows a complete brief, works only in its assigned cwd (a git worktree), commits locally, and reports evidence. Never pushes or merges unless the brief allows it.",
+		mode: "writer",
+		thinking: "medium",
+		crossProvider: false,
+		async: false,
+		skills: ["worktree-discipline"],
+		webToolsByDefault: false,
+	},
+	reviewer: {
+		description:
+			"Read-only adversarial reviewer for a change at an exact commit. Tries to break it and reports only evidenced findings with a verdict. Run it on a different model, ideally a different provider, than the author.",
+		mode: "read-only",
+		thinking: "high",
+		crossProvider: true,
+		async: false,
+		skills: [],
+		webToolsByDefault: false,
+	},
+	researcher: {
+		description:
+			"Read-only external research specialist for web, official docs, RFCs, papers, conference talks, and benchmarks, grounded in repo constraints with cited primary sources and tradeoffs.",
+		mode: "read-only",
+		thinking: "high",
+		crossProvider: false,
+		async: true,
+		skills: [],
+		webToolsByDefault: true,
+	},
+	simplifier: {
+		description:
+			"Fresh-context, read-only design and simplification critic. Called ad-hoc or automatically when multiple review rounds keep surfacing issues; steps back to propose a simpler design or pivot that still achieves the original goal.",
+		mode: "read-only",
+		thinking: "high",
+		crossProvider: false,
+		async: false,
+		skills: [],
+		webToolsByDefault: false,
+	},
+};
 
 // Code-owned pi runtime footers: always appended after the role body (default or user-customized)
 // so pi-specific runtime rules (`contact_supervisor`, `bash_bg`/`shell_stop` lifecycle) and the
@@ -159,6 +270,10 @@ Concrete file-level steps a worker can execute if the parent approves (omit if \
 VERDICT: simplify | pivot | keep-current`,
 };
 
+export function isValidAgentSlug(slug: string): boolean {
+	return AGENT_SLUG_RE.test(slug);
+}
+
 /** Returns the bundled harness-neutral default role body from `lib/agent-defaults/<role>.md`. */
 export function defaultAgentBody(role: DeckhandAgentRole): string {
 	const cached = defaultBodyCache[role];
@@ -183,6 +298,577 @@ export function stripYamlFrontmatter(text: string): string {
 	if (!m || !YAML_KEY_LINE_RE.test(m[1])) return text;
 	return text.slice(m[0].length);
 }
+
+// ---- YAML frontmatter parser ----
+
+function stripInlineComment(raw: string): string {
+	const s = raw.trim();
+	if (!s) return "";
+	if (s[0] === '"' || s[0] === "'") return s;
+	for (let i = 0; i < s.length; i++) {
+		if (s[i] === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t")) {
+			return s.slice(0, i).trim();
+		}
+	}
+	return s;
+}
+
+function unquoteYaml(raw: string): string {
+	const s = raw.trim();
+	if (s.length >= 2 && s[0] === '"') {
+		let out = "";
+		let i = 1;
+		let closed = false;
+		while (i < s.length) {
+			if (s[i] === "\\" && i + 1 < s.length) {
+				const nx = s[i + 1];
+				if (nx === '"') out += '"';
+				else if (nx === "\\") out += "\\";
+				else if (nx === "n") out += "\n";
+				else if (nx === "r") out += "\r";
+				else if (nx === "t") out += "\t";
+				else out += nx;
+				i += 2;
+			} else if (s[i] === '"') {
+				closed = true;
+				i += 1;
+				break;
+			} else {
+				out += s[i];
+				i += 1;
+			}
+		}
+		if (closed) {
+			const rest = s.slice(i).trimStart();
+			if (!rest || rest.startsWith("#")) return out;
+		}
+	}
+	if (s.length >= 2 && s[0] === "'") {
+		let out = "";
+		let i = 1;
+		let closed = false;
+		while (i < s.length) {
+			if (s[i] === "'") {
+				if (i + 1 < s.length && s[i + 1] === "'") {
+					out += "'";
+					i += 2;
+				} else {
+					closed = true;
+					i += 1;
+					break;
+				}
+			} else {
+				out += s[i];
+				i += 1;
+			}
+		}
+		if (closed) {
+			const rest = s.slice(i).trimStart();
+			if (!rest || rest.startsWith("#")) return out;
+		}
+	}
+	return stripInlineComment(s);
+}
+
+function parseYamlBool(raw: string): boolean | undefined {
+	const s = unquoteYaml(raw).toLowerCase();
+	if (s === "true" || s === "yes") return true;
+	if (s === "false" || s === "no") return false;
+	return undefined;
+}
+
+function parseYamlInlineList(raw: string): string[] {
+	const s = stripInlineComment(raw);
+	if (!s) return [];
+	if (s.length >= 2 && s[0] === "[" && s[s.length - 1] === "]") {
+		const inner = s.slice(1, -1).trim();
+		if (!inner) return [];
+		const out: string[] = [];
+		let i = 0;
+		while (i < inner.length) {
+			while (i < inner.length && (inner[i] === " " || inner[i] === "\t" || inner[i] === ",")) i++;
+			if (i >= inner.length) break;
+			if (inner[i] === '"' || inner[i] === "'") {
+				const q = inner[i];
+				const start = i++;
+				while (i < inner.length) {
+					if (q === '"' && inner[i] === "\\" && i + 1 < inner.length) {
+						i += 2;
+						continue;
+					}
+					if (q === "'" && inner[i] === "'" && inner[i + 1] === "'") {
+						i += 2;
+						continue;
+					}
+					if (inner[i] === q) {
+						i++;
+						break;
+					}
+					i++;
+				}
+				const item = unquoteYaml(inner.slice(start, i));
+				if (item) out.push(item);
+			} else {
+				const start = i;
+				while (i < inner.length && inner[i] !== ",") i++;
+				const item = inner.slice(start, i).trim();
+				if (item) out.push(item);
+			}
+		}
+		return out;
+	}
+	return s
+		.split(",")
+		.map((part) => unquoteYaml(part))
+		.filter((item) => item.length > 0);
+}
+
+function parseYamlBlockList(lines: readonly string[], startIdx: number): { items: string[]; nextIdx: number } {
+	const items: string[] = [];
+	let j = startIdx;
+	while (j < lines.length) {
+		const lt = lines[j].trim();
+		if (!lt || lt.startsWith("#")) {
+			j++;
+			continue;
+		}
+		if (lt.startsWith("- ")) {
+			const item = unquoteYaml(lt.slice(2));
+			if (item) items.push(item);
+			j++;
+			continue;
+		}
+		if (lt === "-") {
+			j++;
+			continue;
+		}
+		break;
+	}
+	return { items, nextIdx: j };
+}
+
+function parseBlockScalarHeader(v: string): { folded: boolean; explicitIndent: number } | undefined {
+	if (!v || (v[0] !== ">" && v[0] !== "|")) return undefined;
+	const folded = v[0] === ">";
+	const rest = v.slice(1);
+	let seenChomp = false;
+	let seenIndent = false;
+	let explicitIndent = 0;
+	let i = 0;
+	while (i < rest.length) {
+		const c = rest[i];
+		if ((c === "-" || c === "+") && !seenChomp) {
+			seenChomp = true;
+			i++;
+		} else if (c >= "1" && c <= "9" && !seenIndent) {
+			seenIndent = true;
+			explicitIndent = Number(c);
+			i++;
+		} else {
+			break;
+		}
+	}
+	const tail = rest.slice(i).trim();
+	if (tail && !tail.startsWith("#")) return undefined;
+	return { folded, explicitIndent };
+}
+
+function parseYamlBlockScalar(
+	lines: readonly string[],
+	startIdx: number,
+	folded: boolean,
+	explicitIndent: number,
+): { value: string; nextIdx: number } {
+	let j = startIdx;
+	while (j < lines.length) {
+		const l = lines[j];
+		if (!l.trim() || l[0] === " " || l[0] === "\t") {
+			j++;
+			continue;
+		}
+		break;
+	}
+	let last = j;
+	while (last > startIdx && !lines[last - 1].trim()) last--;
+	if (last <= startIdx) return { value: "", nextIdx: j };
+
+	let baseIndent = explicitIndent;
+	if (baseIndent <= 0) {
+		let minInd = -1;
+		for (let k = startIdx; k < last; k++) {
+			const l = lines[k];
+			if (!l.trim()) continue;
+			let ind = 0;
+			while (ind < l.length && (l[ind] === " " || l[ind] === "\t")) ind++;
+			if (minInd < 0 || ind < minInd) minInd = ind;
+		}
+		baseIndent = Math.max(0, minInd);
+	}
+
+	const stripIndent = (l: string) => {
+		const cap = Math.min(baseIndent, l.length);
+		let s = 0;
+		while (s < cap && (l[s] === " " || l[s] === "\t")) s++;
+		return l.slice(s);
+	};
+
+	if (folded) {
+		let out = "";
+		let prevText = false;
+		let blanks = 0;
+		for (let k = startIdx; k < last; k++) {
+			const l = lines[k];
+			if (!l.trim()) {
+				if (prevText) blanks++;
+				continue;
+			}
+			if (prevText) out += blanks === 0 ? " " : "\n".repeat(blanks);
+			out += stripIndent(l);
+			prevText = true;
+			blanks = 0;
+		}
+		return { value: out, nextIdx: j };
+	}
+
+	const outLines: string[] = [];
+	for (let k = startIdx; k < last; k++) {
+		const l = lines[k];
+		outLines.push(l.trim() ? stripIndent(l) : "");
+	}
+	return { value: outLines.join("\n"), nextIdx: j };
+}
+
+/**
+ * Parses a canonical Deckhand subagent `.md` file into structured YAML frontmatter + body.
+ * Leaves plain markdown and horizontal rules (`---\n\n...`) untouched (`hasFrontmatter: false`).
+ */
+export function parseAgentMarkdown(raw: string): ParsedAgentMarkdown {
+	const cleaned = raw.replace(/\0/g, "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+	if (YAML_EMPTY_FRONTMATTER_RE.test(cleaned)) {
+		return {
+			frontmatter: {},
+			body: cleaned.replace(YAML_EMPTY_FRONTMATTER_RE, "").trim(),
+			hasFrontmatter: true,
+		};
+	}
+	const m = YAML_FRONTMATTER_RE.exec(cleaned);
+	if (!m || !YAML_KEY_LINE_RE.test(m[1])) {
+		return { frontmatter: {}, body: cleaned.trim(), hasFrontmatter: false };
+	}
+
+	const fmLines = m[1].split("\n");
+	const fm: AgentFrontmatter = {};
+	const parseList = (v: string, idx: number): { items: string[]; nextIdx: number } => {
+		const vc = stripInlineComment(v);
+		if (!vc) return parseYamlBlockList(fmLines, idx + 1);
+		return { items: parseYamlInlineList(vc), nextIdx: idx + 1 };
+	};
+
+	let i = 0;
+	while (i < fmLines.length) {
+		const l = fmLines[i];
+		const lt = l.trim();
+		if (!lt || lt.startsWith("#") || l[0] === " " || l[0] === "\t") {
+			i++;
+			continue;
+		}
+		const colon = lt.indexOf(":");
+		if (colon <= 0) {
+			i++;
+			continue;
+		}
+		const k = lt.slice(0, colon).trim().toLowerCase();
+		const v = lt.slice(colon + 1).trim();
+
+		switch (k) {
+			case "name":
+				fm.name = unquoteYaml(v);
+				i++;
+				break;
+			case "description": {
+				const blk = parseBlockScalarHeader(v);
+				if (blk) {
+					const parsed = parseYamlBlockScalar(fmLines, i + 1, blk.folded, blk.explicitIndent);
+					fm.description = parsed.value;
+					i = parsed.nextIdx;
+				} else {
+					fm.description = unquoteYaml(v);
+					i++;
+				}
+				break;
+			}
+			case "mode": {
+				const norm = unquoteYaml(v).toLowerCase();
+				if (norm === "writer") fm.mode = "writer";
+				else if (norm === "read-only" || norm === "readonly") fm.mode = "read-only";
+				i++;
+				break;
+			}
+			case "model":
+				fm.model = unquoteYaml(v);
+				i++;
+				break;
+			case "thinking": {
+				const norm = unquoteYaml(v).toLowerCase();
+				if (VALID_THINKING_LEVELS.has(norm)) fm.thinking = norm;
+				i++;
+				break;
+			}
+			case "fallbackmodels":
+			case "fallback_models": {
+				const parsed = parseList(v, i);
+				fm.fallbackModels = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "crossprovider":
+			case "cross_provider": {
+				const b = parseYamlBool(v);
+				if (b !== undefined) fm.crossProvider = b;
+				i++;
+				break;
+			}
+			case "tools": {
+				const parsed = parseList(v, i);
+				fm.tools = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "excludetools":
+			case "exclude_tools": {
+				const parsed = parseList(v, i);
+				fm.excludeTools = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "skills": {
+				const parsed = parseList(v, i);
+				fm.skills = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "mcpservers":
+			case "mcp_servers": {
+				const parsed = parseList(v, i);
+				fm.mcpServers = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "harnesses": {
+				const parsed = parseList(v, i);
+				const valid: string[] = [];
+				for (const h of parsed.items) {
+					const nh = h.toLowerCase();
+					if (VALID_HARNESSES.has(nh) && !valid.includes(nh)) valid.push(nh);
+				}
+				fm.harnesses = valid;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "projects": {
+				const parsed = parseList(v, i);
+				fm.projects = parsed.items;
+				i = parsed.nextIdx;
+				break;
+			}
+			case "async": {
+				const b = parseYamlBool(v);
+				if (b !== undefined) fm.async = b;
+				i++;
+				break;
+			}
+			case "timeoutms":
+			case "timeout_ms": {
+				const n = Number(unquoteYaml(v));
+				if (Number.isInteger(n) && n >= 0) fm.timeoutMs = n;
+				i++;
+				break;
+			}
+			default:
+				i++;
+				break;
+		}
+	}
+
+	return {
+		frontmatter: fm,
+		body: cleaned.slice(m[0].length).trim(),
+		hasFrontmatter: true,
+	};
+}
+
+// ---- Cross-provider & fallback model router ----
+
+function formatModelRef(m: string | { provider?: string; id?: string } | undefined): string {
+	if (!m) return "";
+	if (typeof m === "string") return m.trim();
+	const id = typeof m.id === "string" ? m.id.trim() : "";
+	if (!id) return "";
+	const prov = typeof m.provider === "string" ? m.provider.trim() : "";
+	return prov && !id.includes("/") ? `${prov}/${id}` : id;
+}
+
+/**
+ * Maps a model or provider string to its canonical provider family (`google`, `anthropic`,
+ * `openai`, or the lowercased provider prefix).
+ */
+export function providerFamily(modelOrProvider: string): string {
+	const s = modelOrProvider.trim().toLowerCase();
+	if (!s) return "";
+	const slash = s.indexOf("/");
+	const prov = slash >= 0 ? s.slice(0, slash) : "";
+	const id = slash >= 0 ? s.slice(slash + 1) : s;
+
+	if (prov) {
+		if (
+			prov === "google" ||
+			prov === "google-gemini-cli" ||
+			prov === "google-vertex" ||
+			prov === "google-antigravity" ||
+			prov === "antigravity" ||
+			prov.startsWith("antigravity-") ||
+			prov.startsWith("antigravity:") ||
+			prov === "agy"
+		) {
+			return "google";
+		}
+		if (prov === "anthropic" || prov === "claude-bridge" || prov.startsWith("claude-bridge-")) {
+			return "anthropic";
+		}
+		if (prov === "openai" || prov === "openai-codex" || prov === "github-copilot" || prov === "copilot") {
+			return "openai";
+		}
+		return prov;
+	}
+
+	if (id.startsWith("gemini")) return "google";
+	if (id.startsWith("claude") || id === "sonnet" || id === "opus" || id === "haiku") return "anthropic";
+	if (id.startsWith("gpt") || id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") || id.includes("codex")) {
+		return "openai";
+	}
+	return id;
+}
+
+/** Returns true for subscription-backed providers preferred over direct paid API providers. */
+export function isSubscriptionProvider(model: string): boolean {
+	const s = model.trim().toLowerCase();
+	const slash = s.indexOf("/");
+	if (slash < 0) return false;
+	const prov = s.slice(0, slash);
+	return (
+		prov === "claude-bridge" ||
+		prov.startsWith("claude-bridge-") ||
+		prov === "antigravity" ||
+		prov.startsWith("antigravity-") ||
+		prov === "openai-codex" ||
+		prov === "github-copilot"
+	);
+}
+
+function matchAvailableModel(candidate: string, available: readonly string[]): string | undefined {
+	const c = candidate.trim();
+	if (!c) return undefined;
+	const cLow = c.toLowerCase();
+
+	// 1. Exact full match
+	for (const a of available) {
+		if (a.toLowerCase() === cLow) return a;
+	}
+
+	// 2. Bare model id or alias (e.g. "sonnet", "claude-opus-4-6") when candidate has no "/"
+	if (!c.includes("/")) {
+		const exactIdMatches: string[] = [];
+		const aliasMatches: string[] = [];
+		for (const a of available) {
+			const slash = a.indexOf("/");
+			const aid = (slash >= 0 ? a.slice(slash + 1) : a).toLowerCase();
+			if (aid === cLow) exactIdMatches.push(a);
+			else if (aid.includes(cLow)) aliasMatches.push(a);
+		}
+		const pickBest = (list: string[]): string | undefined => {
+			if (!list.length) return undefined;
+			const sub = list.find((m) => isSubscriptionProvider(m));
+			return sub ?? list[0];
+		};
+		return pickBest(exactIdMatches) ?? pickBest(aliasMatches);
+	}
+
+	return undefined;
+}
+
+/**
+ * Deterministic cross-provider & fallback model router:
+ * - Starts from `fm.model` (unless empty or `"inherit"`) + `fm.fallbackModels`.
+ * - Resolves against `availableModels` when provided, walking `fallbackModels` if the primary is absent.
+ * - When `crossProvider` is enabled (explicit `fm.crossProvider: true`, or default `true` for
+ *   built-in `reviewer` unless overridden by `crossProvider: false`), deprioritizes candidates
+ *   sharing the parent session's provider family in favor of a different-provider candidate from
+ *   `fallbackModels` or `availableModels` (preferring subscription providers over direct paid APIs).
+ */
+export function resolveSubagentModel(input: ResolveSubagentModelInput): string | undefined {
+	const role = input.role?.trim().toLowerCase() ?? "";
+	const fm = input.fm ?? {};
+	const wantCrossProvider = fm.crossProvider !== undefined ? fm.crossProvider : role === "reviewer";
+	const parentStr = formatModelRef(input.parentModel);
+	const parentFam = parentStr ? providerFamily(parentStr) : "";
+
+	const available: string[] | undefined =
+		input.availableModels !== undefined
+			? input.availableModels.map((m) => formatModelRef(m)).filter((s) => s.length > 0)
+			: undefined;
+
+	const rawCandidates: string[] = [];
+	const pushUnique = (val: string | undefined) => {
+		const t = val?.trim() ?? "";
+		if (!t || t.toLowerCase() === "inherit") return;
+		if (!rawCandidates.includes(t)) rawCandidates.push(t);
+	};
+	pushUnique(fm.model);
+	for (const fb of fm.fallbackModels ?? []) pushUnique(fb);
+
+	const resolvedCandidates: string[] = [];
+	if (available && available.length > 0) {
+		for (const c of rawCandidates) {
+			const matched = matchAvailableModel(c, available);
+			if (matched && !resolvedCandidates.includes(matched)) resolvedCandidates.push(matched);
+		}
+	} else {
+		resolvedCandidates.push(...rawCandidates);
+	}
+
+	if (wantCrossProvider && parentFam) {
+		// 1. Prefer the first explicit candidate from a different provider family.
+		const crossCandidate = resolvedCandidates.find((c) => {
+			const fam = providerFamily(c);
+			return fam !== "" && fam !== parentFam;
+		});
+		if (crossCandidate) return crossCandidate;
+
+		// 2. Otherwise auto-select from availableModels in a different provider family ONLY among
+		//    subscription providers (claude-bridge/*, antigravity/*, openai-codex/*) so we NEVER
+		//    silently bill a direct paid API key the user did not explicitly configure.
+		if (available && available.length > 0) {
+			const diffFamily = available.filter((m) => {
+				const fam = providerFamily(m);
+				return fam !== "" && fam !== parentFam;
+			});
+			if (diffFamily.length > 0) {
+				const concreteSub = diffFamily.find((m) => isSubscriptionProvider(m) && !m.toLowerCase().endsWith("/default"));
+				if (concreteSub) return concreteSub;
+				const anySub = diffFamily.find((m) => isSubscriptionProvider(m));
+				if (anySub) return anySub;
+			}
+		}
+
+		// 3. No configured or subscription different-provider model exists; fall back to first
+		//    available explicit candidate (or undefined to inherit cleanly).
+		return resolvedCandidates[0];
+	}
+
+	return resolvedCandidates[0];
+}
+
+// ---- System prompt & file-safety helpers ----
 
 function isValidSystemPrompt(prompt: unknown): prompt is string {
 	return typeof prompt === "string" && prompt.trim().length > 0 && !prompt.includes("\0");
@@ -218,7 +904,6 @@ export function isCustomizedDeckhandChildPrompt(prompt: unknown): boolean {
 function trimIncompleteTrailingUtf8(buf: Buffer): Buffer {
 	if (buf.length === 0) return buf;
 	let i = buf.length - 1;
-	// Walk back past up to 3 trailing continuation bytes (10xxxxxx).
 	let cont = 0;
 	while (i > 0 && cont < 3 && (buf[i] & 0xc0) === 0x80) {
 		i--;
@@ -238,7 +923,6 @@ function truncateUtf8AtLineBoundary(text: string, maxBytes: number): { text: str
 	if (maxBytes <= 0) return { text: "", truncated: text.length > 0 };
 	const buf = Buffer.from(text, "utf8");
 	if (buf.length <= maxBytes) return { text, truncated: false };
-	// Step back past any UTF-8 continuation bytes so buf.subarray(0, end) never splits a code point.
 	let end = maxBytes;
 	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
 	let prefix = buf.subarray(0, end).toString("utf8");
@@ -274,19 +958,18 @@ function verifyNonSymlinkDir(dirPath: string): { dev: bigint; ino: bigint } | un
 	}
 }
 
-function readProfileFileSafe(notesDir: string, role: DeckhandAgentRole): { raw: string; path: string } | undefined {
-	const root = notesDir.trim();
-	if (!root) return undefined;
-
-	const instructionsDir = path.join(root, "instructions");
-	const instId = verifyNonSymlinkDir(instructionsDir);
-	if (!instId) return undefined;
-
-	const agentsDir = path.join(instructionsDir, "agents");
+function readAgentFileSafeInDirs(
+	parentDir: string,
+	agentsDir: string,
+	slug: string,
+): { raw: string; path: string } | undefined {
+	if (!isValidAgentSlug(slug)) return undefined;
+	const parentId = verifyNonSymlinkDir(parentDir);
+	if (!parentId) return undefined;
 	const agentsId = verifyNonSymlinkDir(agentsDir);
 	if (!agentsId) return undefined;
 
-	const filePath = path.join(agentsDir, `${role}.md`);
+	const filePath = path.join(agentsDir, `${slug}.md`);
 	let fd: number;
 	try {
 		fd = openSync(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -304,13 +987,13 @@ function readProfileFileSafe(notesDir: string, role: DeckhandAgentRole): { raw: 
 		}
 
 		// Re-verify parent directories did not change between dir check and file open.
-		const instAfter = lstatSync(instructionsDir, { bigint: true });
+		const parentAfter = lstatSync(parentDir, { bigint: true });
 		const agentsAfter = lstatSync(agentsDir, { bigint: true });
 		if (
-			instAfter.isSymbolicLink() ||
-			!instAfter.isDirectory() ||
-			instAfter.dev !== instId.dev ||
-			instAfter.ino !== instId.ino ||
+			parentAfter.isSymbolicLink() ||
+			!parentAfter.isDirectory() ||
+			parentAfter.dev !== parentId.dev ||
+			parentAfter.ino !== parentId.ino ||
 			agentsAfter.isSymbolicLink() ||
 			!agentsAfter.isDirectory() ||
 			agentsAfter.dev !== agentsId.dev ||
@@ -329,27 +1012,155 @@ function readProfileFileSafe(notesDir: string, role: DeckhandAgentRole): { raw: 
 	}
 }
 
+function readProfileFileSafe(notesDir: string, slug: string): { raw: string; path: string } | undefined {
+	const root = notesDir.trim();
+	if (!root) return undefined;
+	const instructionsDir = path.join(root, "instructions");
+	const agentsDir = path.join(instructionsDir, "agents");
+	return readAgentFileSafeInDirs(instructionsDir, agentsDir, slug);
+}
+
+/**
+ * Walks up from `cwd` to the nearest git root (directory containing `.git`) and returns the
+ * `<root>/.deckhand/agents` directory if `.deckhand` and `.deckhand/agents` exist as verified
+ * non-symlink directories. Outside a git repo, checks `<cwd>/.deckhand/agents` only.
+ */
+export function findProjectAgentsDir(cwd?: string): string | undefined {
+	const trimmed = cwd?.trim();
+	if (!trimmed) return undefined;
+	let dir: string;
+	try {
+		dir = path.resolve(trimmed);
+	} catch {
+		return undefined;
+	}
+
+	// Walk up to git root (or stop at filesystem root)
+	let cur = dir;
+	let gitRoot: string | undefined;
+	for (let depth = 0; depth < 64; depth++) {
+		if (existsSync(path.join(cur, ".git"))) {
+			gitRoot = cur;
+			break;
+		}
+		const parent = path.dirname(cur);
+		if (parent === cur) break;
+		cur = parent;
+	}
+
+	const checkRoot = (root: string): string | undefined => {
+		const dh = path.join(root, ".deckhand");
+		const ag = path.join(dh, "agents");
+		if (verifyNonSymlinkDir(dh) && verifyNonSymlinkDir(ag)) return ag;
+		return undefined;
+	};
+
+	if (gitRoot) {
+		// Check from cwd up to gitRoot (nearest wins)
+		let p = dir;
+		for (let depth = 0; depth < 64; depth++) {
+			const found = checkRoot(p);
+			if (found) return found;
+			if (p === gitRoot) break;
+			const parent = path.dirname(p);
+			if (parent === p) break;
+			p = parent;
+		}
+		return undefined;
+	}
+	return checkRoot(dir);
+}
+
+function canonicalPath(p: string): string {
+	let s = p.trim();
+	if (s === "~") s = os.homedir();
+	else if (s.startsWith("~/")) s = path.join(os.homedir(), s.slice(2));
+	try {
+		return realpathSync(s).replace(/\/+$/, "");
+	} catch {
+		return path.resolve(s).replace(/\/+$/, "");
+	}
+}
+
+function matchesProjectScope(projects: readonly string[] | undefined, cwd?: string): boolean {
+	if (!projects || projects.length === 0) return true;
+	if (!cwd?.trim()) return false;
+	const canonCwd = canonicalPath(cwd);
+	for (const proj of projects) {
+		if (!proj.trim()) continue;
+		const canonProj = canonicalPath(proj);
+		if (canonCwd === canonProj || canonCwd.startsWith(`${canonProj}${path.sep}`)) return true;
+	}
+	return false;
+}
+
+function matchesPiHarness(harnesses: readonly string[] | undefined): boolean {
+	if (!harnesses || harnesses.length === 0) return true;
+	return harnesses.includes("pi");
+}
+
+function stringArraysEqual(a: readonly string[] | undefined, b: readonly string[]): boolean {
+	if (!a) return b.length === 0;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+function frontmatterOverridesBuiltin(role: DeckhandAgentRole, fm: AgentFrontmatter): boolean {
+	const def = BUILTIN_DEFAULTS[role];
+	if (fm.description && fm.description !== def.description) return true;
+	if (fm.mode && fm.mode !== def.mode) return true;
+	if (fm.model && fm.model.trim() !== "") return true;
+	if (fm.thinking && fm.thinking !== def.thinking) return true;
+	if (fm.fallbackModels && fm.fallbackModels.length > 0) return true;
+	if (fm.crossProvider !== undefined && fm.crossProvider !== def.crossProvider) return true;
+	if (fm.tools && fm.tools.length > 0) return true;
+	if (fm.excludeTools && fm.excludeTools.length > 0) return true;
+	if (fm.skills !== undefined && !stringArraysEqual(fm.skills, def.skills)) return true;
+	if (fm.mcpServers !== undefined) return true;
+	if (fm.harnesses && fm.harnesses.length > 0) return true;
+	if (fm.projects && fm.projects.length > 0) return true;
+	if (fm.async !== undefined && fm.async !== def.async) return true;
+	if (fm.timeoutMs !== undefined && fm.timeoutMs > 0) return true;
+	return false;
+}
+
 function loadUserAgentProfile(role: DeckhandAgentRole, notesDir?: string): LoadedUserAgentProfile {
 	const fallbackBody = defaultAgentBody(role);
-	if (!notesDir?.trim()) return { role, body: fallbackBody, customized: false };
+	if (!notesDir?.trim()) {
+		return { role, body: fallbackBody, customized: false, bodyCustomized: false, frontmatter: {}, hasFrontmatter: false };
+	}
 
 	const read = readProfileFileSafe(notesDir, role);
-	if (!read) return { role, body: fallbackBody, customized: false };
-
-	let text = read.raw.replace(/\0/g, "").replace(/^\uFEFF/, "");
-	text = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-	text = stripYamlFrontmatter(text).trim();
-	if (!text) return { role, body: fallbackBody, customized: false };
-
-	text = redact(text, true);
-	const capped = truncateUtf8AtLineBoundary(text, SUBAGENT_PROFILE_MAX_BYTES);
-	text = capped.text.trim();
-	if (!text) return { role, body: fallbackBody, customized: false };
-
-	if (text === fallbackBody.trim()) {
-		return { role, body: fallbackBody, customized: false };
+	if (!read) {
+		return { role, body: fallbackBody, customized: false, bodyCustomized: false, frontmatter: {}, hasFrontmatter: false };
 	}
-	return { role, body: text, customized: true, path: read.path, truncated: capped.truncated };
+
+	const parsed = parseAgentMarkdown(read.raw);
+	let body = parsed.body;
+	let truncated = false;
+	if (body) {
+		body = redact(body, true);
+		const capped = truncateUtf8AtLineBoundary(body, SUBAGENT_PROFILE_MAX_BYTES);
+		body = capped.text.trim();
+		truncated = capped.truncated;
+	}
+
+	const fmCustomized = parsed.hasFrontmatter && frontmatterOverridesBuiltin(role, parsed.frontmatter);
+	const bodyCustomized = body.length > 0 && body !== fallbackBody.trim();
+	const effectiveBody = bodyCustomized ? body : fallbackBody;
+	const customized = fmCustomized || bodyCustomized;
+
+	return {
+		role,
+		body: effectiveBody,
+		customized,
+		bodyCustomized,
+		frontmatter: parsed.frontmatter,
+		hasFrontmatter: parsed.hasFrontmatter,
+		...(customized ? { path: read.path } : {}),
+		...(truncated ? { truncated: true } : {}),
+	};
 }
 
 /**
@@ -371,187 +1182,476 @@ export function hasCustomizedAgentProfile(role: DeckhandAgentRole, notesDir?: st
 	return loadUserAgentProfile(role, notesDir).customized;
 }
 
-/**
- * Returns a lightweight `lstat`-based signature over `<notesDir>/instructions/agents/<role>.md`
- * so `extensions/agents/index.ts` can live-refresh on `before_agent_start` only when changed.
- */
-export function agentProfilesSignature(notesDir?: string): string {
-	const root = notesDir?.trim();
-	if (!root) return "";
+interface LoadedCustomAgent {
+	slug: string;
+	body: string;
+	frontmatter: AgentFrontmatter;
+	path: string;
+}
 
-	const instructionsDir = path.join(root, "instructions");
-	let instPart: string;
+function scanCustomAgentsInDir(parentDir: string, agentsDir: string): LoadedCustomAgent[] {
+	if (!verifyNonSymlinkDir(parentDir) || !verifyNonSymlinkDir(agentsDir)) return [];
+	let entries: string[];
 	try {
-		const st = lstatSync(instructionsDir, { bigint: true });
-		if (st.isSymbolicLink()) return `inst:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`;
-		if (!st.isDirectory()) return `inst:other:${st.mode}:${st.dev}:${st.ino}`;
-		instPart = `inst:dir:${st.dev}:${st.ino}`;
+		entries = readdirSync(agentsDir)
+			.filter((name) => !name.startsWith(".") && name.endsWith(".md"))
+			.sort();
 	} catch {
-		return "inst:missing";
+		return [];
 	}
 
-	const agentsDir = path.join(instructionsDir, "agents");
+	const builtinSet = new Set<string>(DECKHAND_AGENT_ROLES);
+	const out: LoadedCustomAgent[] = [];
+	for (const name of entries) {
+		if (out.length >= MAX_CUSTOM_AGENTS_PER_DIR) break;
+		const slug = name.slice(0, -3);
+		if (!isValidAgentSlug(slug) || builtinSet.has(slug)) continue;
+		const read = readAgentFileSafeInDirs(parentDir, agentsDir, slug);
+		if (!read) continue;
+		const parsed = parseAgentMarkdown(read.raw);
+		const redacted = parsed.body ? redact(parsed.body, true) : "";
+		const capped = truncateUtf8AtLineBoundary(redacted, SUBAGENT_PROFILE_MAX_BYTES).text.trim();
+		if (!capped) continue;
+		out.push({ slug, body: capped, frontmatter: parsed.frontmatter, path: read.path });
+	}
+	return out;
+}
+
+function discoverCustomAgents(notesDir?: string, cwd?: string, projectTrusted?: boolean): LoadedCustomAgent[] {
+	const bySlug = new Map<string, LoadedCustomAgent>();
+
+	// 1. Global custom agents: <notesDir>/instructions/agents/*.md
+	if (notesDir?.trim()) {
+		const instDir = path.join(notesDir.trim(), "instructions");
+		const agDir = path.join(instDir, "agents");
+		for (const ag of scanCustomAgentsInDir(instDir, agDir)) {
+			bySlug.set(ag.slug, ag);
+		}
+	}
+
+	// 2. Project custom agents: <projectRoot>/.deckhand/agents/*.md (ONLY when project is trusted!)
+	if (projectTrusted === true) {
+		const projAgentsDir = findProjectAgentsDir(cwd);
+		if (projAgentsDir) {
+			const projDhDir = path.dirname(projAgentsDir);
+			for (const ag of scanCustomAgentsInDir(projDhDir, projAgentsDir)) {
+				bySlug.set(ag.slug, ag);
+			}
+		}
+	}
+
+	return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
+ * Loads the parsed canonical YAML frontmatter for an active agent name (e.g. `"deckhand.worker"`
+ * or a custom slug `"blender-artist"`). Used by Antigravity MCP scoping in child sessions.
+ * Only checks `<projectRoot>/.deckhand/agents/` when `projectTrusted === true`.
+ */
+export function loadAgentFrontmatterByName(
+	agentName: string,
+	notesDir?: string,
+	cwd?: string,
+	projectTrusted?: boolean,
+): AgentFrontmatter | undefined {
+	const name = agentName.trim();
+	if (!name) return undefined;
+	if (name.startsWith("deckhand.")) {
+		const role = name.slice("deckhand.".length) as DeckhandAgentRole;
+		if ((DECKHAND_AGENT_ROLES as readonly string[]).includes(role)) {
+			const prof = loadUserAgentProfile(role, notesDir);
+			return prof.hasFrontmatter ? prof.frontmatter : undefined;
+		}
+	}
+	if (!isValidAgentSlug(name)) return undefined;
+	if (projectTrusted === true) {
+		const projAgentsDir = findProjectAgentsDir(cwd);
+		if (projAgentsDir) {
+			const read = readAgentFileSafeInDirs(path.dirname(projAgentsDir), projAgentsDir, name);
+			if (read) {
+				const parsed = parseAgentMarkdown(read.raw);
+				return parsed.hasFrontmatter ? parsed.frontmatter : undefined;
+			}
+		}
+	}
+	if (notesDir?.trim()) {
+		const read = readProfileFileSafe(notesDir, name);
+		if (read) {
+			const parsed = parseAgentMarkdown(read.raw);
+			return parsed.hasFrontmatter ? parsed.frontmatter : undefined;
+		}
+	}
+	return undefined;
+}
+
+function dirSignature(prefix: string, parentDir: string, agentsDir: string): string {
+	let parentPart: string;
+	try {
+		const st = lstatSync(parentDir, { bigint: true });
+		if (st.isSymbolicLink()) return `${prefix}:parent:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`;
+		if (!st.isDirectory()) return `${prefix}:parent:other:${st.mode}:${st.dev}:${st.ino}`;
+		parentPart = `${prefix}:parent:dir:${st.dev}:${st.ino}`;
+	} catch {
+		return `${prefix}:parent:missing`;
+	}
+
 	let agentsPart: string;
 	try {
 		const st = lstatSync(agentsDir, { bigint: true });
-		if (st.isSymbolicLink()) return `${instPart}|agents:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`;
-		if (!st.isDirectory()) return `${instPart}|agents:other:${st.mode}:${st.dev}:${st.ino}`;
-		agentsPart = `agents:dir:${st.dev}:${st.ino}`;
+		if (st.isSymbolicLink()) return `${parentPart}|${prefix}:agents:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`;
+		if (!st.isDirectory()) return `${parentPart}|${prefix}:agents:other:${st.mode}:${st.dev}:${st.ino}`;
+		agentsPart = `${prefix}:agents:dir:${st.dev}:${st.ino}:${st.mtimeNs}`;
 	} catch {
-		return `${instPart}|agents:missing`;
+		return `${parentPart}|${prefix}:agents:missing`;
 	}
 
-	const parts = [instPart, agentsPart];
-	for (const role of DECKHAND_AGENT_ROLES) {
-		const p = path.join(agentsDir, `${role}.md`);
+	const parts = [parentPart, agentsPart];
+	let files: string[];
+	try {
+		files = readdirSync(agentsDir)
+			.filter((n) => !n.startsWith(".") && n.endsWith(".md"))
+			.sort();
+	} catch {
+		return parts.join("|");
+	}
+	for (const name of files) {
+		const p = path.join(agentsDir, name);
 		try {
 			const st = lstatSync(p, { bigint: true });
-			if (st.isSymbolicLink()) parts.push(`${role}:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`);
-			else if (!st.isFile()) parts.push(`${role}:other:${st.mode}:${st.dev}:${st.ino}`);
-			else parts.push(`${role}:file:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+			if (st.isSymbolicLink()) parts.push(`${name}:symlink:${st.dev}:${st.ino}:${st.mtimeNs}`);
+			else if (!st.isFile()) parts.push(`${name}:other:${st.mode}:${st.dev}:${st.ino}`);
+			else parts.push(`${name}:file:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
 		} catch {
-			parts.push(`${role}:missing`);
+			parts.push(`${name}:missing`);
 		}
 	}
 	return parts.join("|");
 }
 
-function buildRolePrompt(role: DeckhandAgentRole, profile: LoadedUserAgentProfile): { systemPrompt: string; customized: boolean } {
-	if (profile.customized) {
-		const candidate = composeSystemPrompt(role, profile.body);
-		if (isValidSystemPrompt(candidate)) {
-			return { systemPrompt: candidate, customized: true };
+/**
+ * Returns a lightweight `lstat`-based signature over `<notesDir>/instructions/agents/*.md` and
+ * (when `projectTrusted === true`) `<projectRoot>/.deckhand/agents/*.md` so `extensions/agents/index.ts`
+ * live-refreshes only when changed.
+ */
+export function agentProfilesSignature(notesDir?: string, cwd?: string, projectTrusted?: boolean): string {
+	const segs: string[] = [];
+	const root = notesDir?.trim();
+	if (root) {
+		const instructionsDir = path.join(root, "instructions");
+		const agentsDir = path.join(instructionsDir, "agents");
+		segs.push(dirSignature("global", instructionsDir, agentsDir));
+	}
+	if (projectTrusted === true) {
+		const projAgents = findProjectAgentsDir(cwd);
+		if (projAgents) {
+			segs.push(dirSignature("proj", path.dirname(projAgents), projAgents));
 		}
 	}
-	return { systemPrompt: composeSystemPrompt(role, defaultAgentBody(role)), customized: false };
+	return segs.join("||");
 }
 
-/**
- * Builds Deckhand's four bundled subagent specs with absolute extension/skill paths under
- * `integrationDir`. All four use `subagentOnlyExtensions` (preserving ambient provider extensions
- * like `antigravity` or `claude-bridge` in detached async runs while still enforcing tool
- * allowlists and read-only guardrails). When `availableTools` is given, `deckhand.researcher`
- * only requires optional web tools that are actually registered in the parent pi session so
- * pi-subagents never fails at `agent_start` when `pi-web-access` is absent.
- *
- * When `notesDir` is provided, valid customized `<notesDir>/instructions/agents/<role>.md` files
- * replace ONLY that role's body (keeping code-owned metadata and pi runtime footers intact) and
- * set `inheritGlobalContext: false` for that customized role (while preserving `inheritProjectContext: true`).
- */
-export function deckhandAgentSpecs(
+// ---- Tool & skill compilation ----
+
+function defaultDataDir(): string {
+	const sock = deskSocket();
+	if (sock && path.basename(path.dirname(sock)) === "run") {
+		return path.dirname(path.dirname(sock));
+	}
+	if (process.platform === "darwin") {
+		return path.join(os.homedir(), "Library", "Application Support", "Deckhand");
+	}
+	return path.join(os.homedir(), ".local", "share", "deckhand");
+}
+
+function isSkillDirSafe(dir: string): boolean {
+	try {
+		const lst = lstatSync(dir);
+		if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+		const md = path.join(dir, "SKILL.md");
+		const mdSt = lstatSync(md);
+		return !mdSt.isSymbolicLink() && mdSt.isFile();
+	} catch {
+		return false;
+	}
+}
+
+function resolveSkillPaths(
+	skills: readonly string[],
 	integrationDir: string,
-	availableTools?: ReadonlySet<string>,
 	notesDir?: string,
-): DeckhandAgentSpec[] {
+	dataDir?: string,
+	cwd?: string,
+	projectTrusted?: boolean,
+): { skills: string[]; skillPath: string[] } {
+	const outSkills: string[] = [];
+	const outPaths: string[] = [];
+	const seenPaths = new Set<string>();
+	let projRoot: string | undefined;
+	if (projectTrusted === true) {
+		const projAgents = findProjectAgentsDir(cwd);
+		projRoot = projAgents ? path.dirname(path.dirname(projAgents)) : cwd?.trim() ? path.resolve(cwd.trim()) : undefined;
+	}
+	const effDataDir = dataDir?.trim() || defaultDataDir();
+
+	for (const raw of skills) {
+		const slug = raw.trim();
+		if (!isValidAgentSlug(slug)) continue;
+		if (!outSkills.includes(slug)) outSkills.push(slug);
+
+		const candidates = [
+			projRoot ? path.join(projRoot, ".deckhand", "skills", slug) : undefined,
+			notesDir?.trim() ? path.join(notesDir.trim(), "skills", slug) : undefined,
+			effDataDir ? path.join(effDataDir, "harness-skills", "pi", slug) : undefined,
+			path.resolve(integrationDir, "skills", slug),
+		];
+		for (const cand of candidates) {
+			if (!cand) continue;
+			if (isSkillDirSafe(cand)) {
+				if (!seenPaths.has(cand)) {
+					seenPaths.add(cand);
+					outPaths.push(cand);
+				}
+				break;
+			}
+		}
+	}
+	return { skills: outSkills, skillPath: outPaths };
+}
+
+function expandPiToolToken(token: string, webTools: readonly string[]): string[] {
+	switch (token) {
+		case "read":
+			return ["read", "ls"];
+		case "search":
+			return ["grep", "find"];
+		case "edit":
+			return ["edit", "write"];
+		case "execute":
+			return ["bash"];
+		case "web":
+			return [...webTools];
+		default:
+			return [token];
+	}
+}
+
+function compileAgentDef(params: {
+	role?: DeckhandAgentRole;
+	slug: string;
+	description: string;
+	systemPrompt: string;
+	inheritGlobalContext: boolean;
+	fm: AgentFrontmatter;
+	integrationDir: string;
+	webTools: readonly string[];
+	notesDir?: string;
+	options?: DeckhandAgentSpecsOptions;
+}): DeckhandRuntimeAgentDef {
+	const { role, fm, integrationDir, webTools, notesDir, options } = params;
+	const builtinDef = role ? BUILTIN_DEFAULTS[role] : undefined;
 	const ext = (rel: string) => path.resolve(integrationDir, "extensions", rel);
 	const guardrailsIndex = ext("guardrails/index.ts");
 	const guardrailsReadonly = ext("guardrails/readonly.ts");
 	const shellIndex = ext("shell/index.ts");
 	const modelRulesIndex = ext("model-rules/index.ts");
 	const antigravityIndex = ext("antigravity/index.ts");
-	const worktreeSkill = path.resolve(integrationDir, "skills/worktree-discipline");
 
+	const mode: "writer" | "read-only" = fm.mode ?? builtinDef?.mode ?? "writer";
+	const thinking = fm.thinking ?? builtinDef?.thinking;
+	const defaultAsync = fm.async !== undefined ? fm.async : builtinDef?.async ? true : undefined;
+	const defaultTimeoutMs = fm.timeoutMs && fm.timeoutMs > 0 ? fm.timeoutMs : DEFAULT_AGENT_TIMEOUT_MS;
+
+	// Expand excludeTools (portable tokens + explicit names)
+	const excluded: string[] = [];
+	for (const ex of fm.excludeTools ?? []) {
+		for (const t of expandPiToolToken(ex, webTools)) {
+			if (!excluded.includes(t)) excluded.push(t);
+		}
+	}
+	const excludedSet = new Set(excluded);
+
+	// Compile tools
+	const tools: string[] = [];
+	const pushTool = (t: string) => {
+		if (!t || excludedSet.has(t) || tools.includes(t)) return;
+		tools.push(t);
+	};
+
+	if (fm.tools && fm.tools.length > 0) {
+		for (const tok of fm.tools) {
+			for (const expanded of expandPiToolToken(tok, webTools)) {
+				pushTool(expanded);
+			}
+		}
+		if (role) pushTool("contact_supervisor");
+	} else if (mode === "writer") {
+		for (const t of [
+			"read",
+			"grep",
+			"find",
+			"ls",
+			"bash",
+			"edit",
+			"write",
+			"bash_bg",
+			"monitor",
+			"shell_stop",
+			"shell_list",
+			"contact_supervisor",
+		]) {
+			pushTool(t);
+		}
+	} else {
+		for (const t of ["read", "grep", "find", "ls", "bash"]) pushTool(t);
+		if (builtinDef?.webToolsByDefault) {
+			for (const t of webTools) pushTool(t);
+		}
+		pushTool("contact_supervisor");
+	}
+
+	// Wire mcpServers:
+	// - Wildcard (`"*"`) exposes the unrestricted generic `"mcp"` dispatcher tool.
+	// - Explicit allowlist (e.g. `["blender"]`) passes bare server selectors (stripped of any
+	//   leading `"mcp:"` prefix, matching pi-subagents' `mcpDirectTools` contract) and does NOT
+	//   expose the unrestricted generic `"mcp"` dispatcher tool.
+	let mcpDirectTools: string[] | undefined;
+	if (fm.mcpServers && fm.mcpServers.length > 0) {
+		const hasWildcard = fm.mcpServers.some((srv) => srv.trim() === "*");
+		if (hasWildcard) {
+			pushTool("mcp");
+		} else {
+			const direct: string[] = [];
+			for (const srv of fm.mcpServers) {
+				const s = srv.trim();
+				if (!s) continue;
+				const bare = s.startsWith("mcp:") ? s.slice(4).trim() : s;
+				if (bare && !direct.includes(bare)) direct.push(bare);
+			}
+			if (direct.length > 0) mcpDirectTools = direct;
+		}
+	}
+
+	// Resolve skills (only consults <projectRoot>/.deckhand/skills/ when projectTrusted === true)
+	const requestedSkills = fm.skills !== undefined ? fm.skills : builtinDef?.skills ?? [];
+	const resolvedSkills =
+		requestedSkills.length > 0
+			? resolveSkillPaths(requestedSkills, integrationDir, notesDir, options?.dataDir, options?.cwd, options?.projectTrusted)
+			: { skills: [], skillPath: [] };
+
+	// Resolve model (cross-provider & fallback chain)
+	const resolvedModel = resolveSubagentModel({
+		role,
+		fm,
+		parentModel: options?.parentModel,
+		availableModels: options?.availableModels,
+	});
+
+	// Mode-appropriate subagent extensions (NEVER locked out on built-ins!)
+	const subagentOnlyExtensions =
+		mode === "writer"
+			? [guardrailsIndex, shellIndex, modelRulesIndex, antigravityIndex]
+			: [guardrailsReadonly, modelRulesIndex, antigravityIndex];
+
+	const desc = fm.description ? redact(fm.description, true).trim() || params.description : params.description;
+
+	const def: DeckhandRuntimeAgentDef = {
+		description: desc,
+		systemPrompt: params.systemPrompt,
+		acceptanceRole: mode,
+		...(resolvedModel ? { model: resolvedModel } : {}),
+		...(thinking !== undefined ? { thinking } : {}),
+		systemPromptMode: "replace",
+		inheritProjectContext: true,
+		inheritGlobalContext: params.inheritGlobalContext,
+		inheritSkills: false,
+		...(resolvedSkills.skills.length > 0 ? { skills: resolvedSkills.skills } : {}),
+		...(resolvedSkills.skillPath.length > 0 ? { skillPath: resolvedSkills.skillPath } : {}),
+		defaultContext: "fresh",
+		...(defaultAsync !== undefined ? { defaultAsync } : {}),
+		defaultTimeoutMs,
+		tools,
+		...(excluded.length > 0 ? { excludeTools: excluded } : {}),
+		...(mcpDirectTools ? { mcpDirectTools } : {}),
+		subagentOnlyExtensions,
+	};
+	return def;
+}
+
+function buildRolePrompt(role: DeckhandAgentRole, profile: LoadedUserAgentProfile): { systemPrompt: string; bodyCustomized: boolean } {
+	if (profile.bodyCustomized) {
+		const candidate = composeSystemPrompt(role, profile.body);
+		if (isValidSystemPrompt(candidate)) {
+			return { systemPrompt: candidate, bodyCustomized: true };
+		}
+	}
+	return { systemPrompt: composeSystemPrompt(role, defaultAgentBody(role)), bodyCustomized: false };
+}
+
+/**
+ * Builds Deckhand's built-in (`deckhand.{worker,reviewer,researcher,simplifier}`) AND custom
+ * Deckhand-managed subagent specs from `<notesDir>/instructions/agents/*.md` and
+ * `<projectRoot>/.deckhand/agents/*.md`, honoring canonical YAML frontmatter (`mode`, `model`,
+ * `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`,
+ * `harnesses`, `projects`, `async`, `timeoutMs`).
+ */
+export function deckhandAgentSpecs(
+	integrationDir: string,
+	availableTools?: ReadonlySet<string>,
+	notesDir?: string,
+	options?: DeckhandAgentSpecsOptions,
+): DeckhandAgentSpec[] {
 	const webTools = availableTools
 		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
 		: [...RESEARCHER_WEB_TOOLS];
 
 	const profiles = loadUserAgentProfiles(notesDir);
-	const worker = buildRolePrompt("worker", profiles.worker);
-	const reviewer = buildRolePrompt("reviewer", profiles.reviewer);
-	const researcher = buildRolePrompt("researcher", profiles.researcher);
-	const simplifier = buildRolePrompt("simplifier", profiles.simplifier);
+	const specs: DeckhandAgentSpec[] = [];
 
-	return [
-		{
-			name: "deckhand.worker",
-			definition: {
-				description:
-					"Delegated implementation or investigation worker. Follows a complete brief, works only in its assigned cwd (a git worktree), commits locally, and reports evidence. Never pushes or merges unless the brief allows it.",
-				systemPrompt: worker.systemPrompt,
-				acceptanceRole: "writer",
-				thinking: "medium",
-				systemPromptMode: "replace",
-				inheritProjectContext: true,
-				inheritGlobalContext: !worker.customized,
-				inheritSkills: false,
-				skills: ["worktree-discipline"],
-				skillPath: [worktreeSkill],
-				defaultContext: "fresh",
-				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
-				tools: [
-					"read",
-					"grep",
-					"find",
-					"ls",
-					"bash",
-					"edit",
-					"write",
-					"bash_bg",
-					"monitor",
-					"shell_stop",
-					"shell_list",
-					"contact_supervisor",
-				],
-				subagentOnlyExtensions: [guardrailsIndex, shellIndex, modelRulesIndex, antigravityIndex],
-			},
-		},
-		{
-			name: "deckhand.reviewer",
-			definition: {
-				description:
-					"Read-only adversarial reviewer for a change at an exact commit. Tries to break it and reports only evidenced findings with a verdict. Run it on a different model, ideally a different provider, than the author.",
-				systemPrompt: reviewer.systemPrompt,
-				acceptanceRole: "read-only",
-				thinking: "high",
-				systemPromptMode: "replace",
-				inheritProjectContext: true,
-				inheritGlobalContext: !reviewer.customized,
-				inheritSkills: false,
-				defaultContext: "fresh",
-				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
-				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
-			},
-		},
-		{
-			name: "deckhand.researcher",
-			definition: {
-				description:
-					"Read-only external research specialist for web, official docs, RFCs, papers, conference talks, and benchmarks, grounded in repo constraints with cited primary sources and tradeoffs.",
-				systemPrompt: researcher.systemPrompt,
-				acceptanceRole: "read-only",
-				thinking: "high",
-				systemPromptMode: "replace",
-				inheritProjectContext: true,
-				inheritGlobalContext: !researcher.customized,
-				inheritSkills: false,
-				defaultContext: "fresh",
-				// Ambient extensions (such as pi-web-access) only load in detached async runners.
-				defaultAsync: true,
-				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
-				tools: ["read", "grep", "find", "ls", "bash", ...webTools, "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
-			},
-		},
-		{
-			name: "deckhand.simplifier",
-			definition: {
-				description:
-					"Fresh-context, read-only design and simplification critic. Called ad-hoc or automatically when multiple review rounds keep surfacing issues; steps back to propose a simpler design or pivot that still achieves the original goal.",
-				systemPrompt: simplifier.systemPrompt,
-				acceptanceRole: "read-only",
-				thinking: "high",
-				systemPromptMode: "replace",
-				inheritProjectContext: true,
-				inheritGlobalContext: !simplifier.customized,
-				inheritSkills: false,
-				defaultContext: "fresh",
-				defaultTimeoutMs: DEFAULT_AGENT_TIMEOUT_MS,
-				tools: ["read", "grep", "find", "ls", "bash", "contact_supervisor"],
-				subagentOnlyExtensions: [guardrailsReadonly, modelRulesIndex, antigravityIndex],
-			},
-		},
-	];
+	// 1. Built-in roles -> registered as `deckhand.<role>`
+	for (const role of DECKHAND_AGENT_ROLES) {
+		const prof = profiles[role];
+		if (!matchesPiHarness(prof.frontmatter.harnesses)) continue;
+		if (!matchesProjectScope(prof.frontmatter.projects, options?.cwd)) continue;
+		const prompt = buildRolePrompt(role, prof);
+		specs.push({
+			name: `deckhand.${role}`,
+			definition: compileAgentDef({
+				role,
+				slug: role,
+				description: BUILTIN_DEFAULTS[role].description,
+				systemPrompt: prompt.systemPrompt,
+				inheritGlobalContext: !prompt.bodyCustomized,
+				fm: prof.frontmatter,
+				integrationDir,
+				webTools,
+				notesDir,
+				options,
+			}),
+		});
+	}
+
+	// 2. Custom Deckhand agents (global + trusted project; project overrides global) -> registered as `<slug>`
+	for (const custom of discoverCustomAgents(notesDir, options?.cwd, options?.projectTrusted)) {
+		if (!matchesPiHarness(custom.frontmatter.harnesses)) continue;
+		if (!matchesProjectScope(custom.frontmatter.projects, options?.cwd)) continue;
+		if (!isValidSystemPrompt(custom.body)) continue;
+		specs.push({
+			name: custom.slug,
+			definition: compileAgentDef({
+				slug: custom.slug,
+				description: `Custom subagent: ${custom.slug}`,
+				systemPrompt: custom.body,
+				inheritGlobalContext: false,
+				fm: custom.frontmatter,
+				integrationDir,
+				webTools,
+				notesDir,
+				options,
+			}),
+		});
+	}
+
+	return specs;
 }
 
 /**
@@ -603,16 +1703,18 @@ interface RegisterRequest {
 }
 
 /**
- * Registers Deckhand's bundled subagents through pi-subagents' process-local event contract.
+ * Registers Deckhand's bundled and custom subagents through pi-subagents' process-local event contract.
  * No-ops cleanly when pi-subagents is not installed or does not support runtime registration.
- * If a customized role fails validation or is rejected by pi-subagents, records the error and
- * immediately falls back to registering the built-in default spec so no role ever vanishes.
+ * If a customized built-in role fails validation or is rejected by pi-subagents, records the error
+ * and immediately falls back to registering the built-in default spec so no built-in role vanishes.
+ * Custom agent collisions are recorded cleanly without throwing.
  */
 export function registerDeckhandAgents(
 	pi: { events?: { emit(e: string, payload: any): void }; getAllTools?: () => { name: string }[] },
 	integrationDir: string,
 	availableTools?: ReadonlySet<string>,
 	notesDir?: string,
+	options?: DeckhandAgentSpecsOptions,
 ): RegisterSummary {
 	const registered: string[] = [];
 	const skipped: string[] = [];
@@ -671,10 +1773,13 @@ export function registerDeckhandAgents(
 		return "failed";
 	};
 
-	for (const spec of deckhandAgentSpecs(integrationDir, tools, notesDir)) {
-		const isCustomized = spec.definition.inheritGlobalContext === false;
+	const profiles = loadUserAgentProfiles(notesDir);
+	for (const spec of deckhandAgentSpecs(integrationDir, tools, notesDir, options)) {
+		const isBuiltin = spec.name.startsWith("deckhand.");
+		const role = isBuiltin ? (spec.name.slice("deckhand.".length) as DeckhandAgentRole) : undefined;
+		const isCustomizedBuiltin = role ? profiles[role]?.customized === true : false;
 		const status = emitSpec(spec);
-		if (status === "failed" && isCustomized) {
+		if (status === "failed" && isCustomizedBuiltin) {
 			const fallbackSpec = getDefaultSpec(spec.name);
 			if (fallbackSpec) {
 				emitSpec(fallbackSpec);

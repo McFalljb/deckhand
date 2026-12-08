@@ -1061,9 +1061,12 @@ Other machines' accounts come later.
   with their age.
 - **Full Usage page**: click **Details** in the USAGE header, click any row in the USAGE section,
   or run **Usage** from the command palette to open the full Usage view in the centre — showing all
-  plan-limit accounts (including per-model windows like Claude Code's Opus and Sonnet limits) and a
+  plan-limit accounts (including per-model windows like Claude Code's Opus and Sonnet limits), a
   Today / 7d / 30d breakdown of tokens, USD cost, and top models across every pi and Antigravity
-  provider. Press Esc or click **Close** to return to your session.
+  provider, and a **Subagents Breakdown** section (hidden when zero subagent spend exists) with the
+  **Parent vs Subagents** spend split and **By Role** table (`deckhand.worker`, `deckhand.reviewer`,
+  `deckhand.researcher`, custom roles: runs, tokens, USD cost, and average duration). Press Esc or
+  click **Close** to return to your session.
 - **When it reads**: only while you can see the section: the right sidebar open, the section
   unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5
@@ -2642,7 +2645,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or applying future proposals. Meanwhile the background transcript indexer runs automatically on
   startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
   lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
-  `session_stats` table plus normalized per-tool-call telemetry (zero raw arguments, tool outputs,
+  `session_stats` table (schema v11: including per-role `agent_role`, `input_tokens`,
+  `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, and structured `outcome`) plus
+  normalized per-tool-call telemetry (zero raw arguments, tool outputs,
   or error sample lines; kept for 60 days and pruned daily) into `tool_calls` for pi (including
   nested subagent runs) and Claude Code transcripts—using deterministic path-hash source IDs,
   deduplicating `claude-bridge` mirror rows at read time without hiding Claude conversations from
@@ -2650,9 +2655,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to
   64 MB, scanning the 64 KiB header plus recent 16 MiB tail while preserving prior tool-call
   history for >64 MB transcripts, and re-normalising the last 60 days in the background whenever
-  the normaliser version bumps). `session_clusters` queries top-level sessions on demand, and
+  the normaliser version bumps). `session_clusters` and pattern synthesis include subagent runs
+  with `agent_role` attribution alongside parent sessions, routing telemetry surfaces per-role
+  `(agent_role, model, provider)` performance and cost alongside parent project routing, and
   `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
-  `slow_step`, `session_error_end`) over `tool_calls` and `session_stats` asynchronously on a
+  `slow_step`, `session_error_end`, plus subagent `retry_loop` and `high_compaction`) over
+  `tool_calls` and `session_stats` asynchronously on a
   bounded worker thread—answering `pending` and then a private `finished` event (two lines when
   called via `deckhand --ctl`, cancellable via `cancel`, disconnect, or tab close; default scope:
   active default accounts plus `pi` across projects; collapsing subagents to their root session,
@@ -2663,10 +2671,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   returns newest-first paginated occurrences (`limit`, `offset`, using the same `days` window;
   `include_resolved` is not applicable) for one `prob_<tag>_<12hex>` ID in a single read transaction
   on the same worker pool—returning opaque `sess_<16hex>` handles, `turn_idx`, timestamp, harness,
-  project label, operation, duration, and retry position with zero transcript text; occurrences can
+  project label, operation, duration, retry position, and `agent_role` for subagent runs with zero
+  transcript text; occurrences can
   point into subagent runs and `memory_read_session` reads them under the same project and account
   scope (while `memory_sessions` still lists top-level sessions only, and `parent_session_id` is
-  emitted only when the parent is in the caller's scope). Allowed for the local user, Home/Atlas,
+  emitted only when the parent is in the caller's scope). Review runs can also stage
+  `"subagent_profile"` proposals targeting `<main folder>/instructions/agents/<slug>.md` into
+  **Atlas Inbox** (always requiring local-user approval and never writing directly to protected
+  prompt/instruction paths; approving applies via the CAS + ledger undo pipeline). Allowed for the local user, Home/Atlas,
   and local project tabs (own project only, even on a hub-attached machine) and refused fail-closed
   for hub callers, web, and `.Mod`. Plain pi tabs expose both commands as an ordinary
   `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and

@@ -601,6 +601,8 @@ controlled by the local user from the Atlas Page and CLI.
     | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` (`top_ops: []`) | shell tools only (`bash`/`shell`/`run_command`/`bash_bg`), `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 3`, local `days >= 2` (no session min), `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
     | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
     | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1` (top-level sessions and subagent runs; user aborts/interrupts excluded at parse time; quota/rate-limit endings unified into `session:rate_limit`), inactive `>= 1h` vs job snapshot clock, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses subagents to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 2.0` |
+    | `retry_loop` | `prob_retry_<12hex>` on `(agent_role, op_class)` (`top_ops: []`) | subagent runs only (`is_subagent=1`), `is_error=1`, `is_benign_err=0`, `retry_pos >= 3`, `calls >= 3`, local `days >= 2` (no session min; `sessions` collapses to root sessions) | `calls * 0.75` |
+    | `high_compaction` | `prob_compact_<12hex>` on `agent_role` (`top_ops: []`) | subagent runs only (`is_subagent=1`), `compaction_count >= 2`, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 1.5` |
 
     - **Notes on `session_error_end`:** User interrupts (`stopReason == "aborted"` in pi,
       `[Request interrupted...]` / interrupted assistant errors in Claude Code) do not set
@@ -631,14 +633,7 @@ controlled by the local user from the Atlas Page and CLI.
       bridge it is omitted from `BRIDGE_PRIORITY_TOOLS` so it is reached through the `deckhand_tool`
       gateway when the eager schema budget is full.
 
-    - **Deferred detectors:** `retry_loop`, `user_wait`, and `high_compaction` are intentionally
-      deferred (their stored `retry_pos` and `session_stats` columns remain populated untouched).
-      `retry_loop` is deferred because in a 14-day audit of real transcripts only one burst reached
-      three consecutive identical-argument failures (agents rephrase refused commands), and a looser
-      rule would duplicate problems `recurring_failure` already ranks first. `user_wait` 30s–2h gaps
-      mostly reflect the user reading or stepping away rather than an agent stall without an
-      explicit approval/question signal, and `high_compaction` conflates long productive sessions
-      with bloated tool output.
+    - **Deferred detectors:** `user_wait` remains deferred (its `session_stats` columns remain populated untouched) because 30s–2h gaps mostly reflect the user reading or stepping away rather than an agent stall without an explicit approval/question signal. `retry_loop` and `high_compaction` are enabled specifically for bounded subagent runs (`is_subagent = 1`) with root-session collapse and `agent_role` attribution on occurrences.
     - **Single-writer state (no result cache):** `<data dir>/metrics/problem-state.json` (`0600`,
       `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries and 512 KiB; statuses `new` < 7d,
       `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention

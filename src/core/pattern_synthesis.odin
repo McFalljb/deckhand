@@ -126,6 +126,7 @@ Synth_Session_Digest :: struct {
 	harness:               string,
 	project_root:          string,
 	model:                 string,
+	agent_role:            string, // normalized subagent role when subagent run; "" for parent
 	user_corrections:      [dynamic]string,
 	fail_to_succeed:       [dynamic]string,
 	repeated_failing_cmds: [dynamic]string,
@@ -145,6 +146,7 @@ Synth_Sample_File :: struct {
 	session_label: string,
 	title:         string,
 	date_ts:       i64,
+	agent_role:    string, // normalized subagent role; "" for parent
 	source_path:   string, // internal only; NEVER emitted on the wire
 }
 
@@ -154,6 +156,7 @@ Synth_Cluster_Target :: struct {
 	harness:       string,
 	project_root:  string,
 	model:         string,
+	agent_role:    string,
 	support_count: int,
 	allow_llm:     bool, // false when reviews disabled, circuit breaker open, or pi unavailable (Step 1 only)
 	samples:       [dynamic]Synth_Sample_File,
@@ -190,6 +193,7 @@ Synth_Async_Context :: struct {
 	harness:       string,
 	project_root:  string,
 	model:         string,
+	agent_role:    string,
 	support_count: int,
 	allow_llm:     bool, // false when reviews disabled, circuit breaker open, or pi unavailable (Step 1 only)
 	samples:       [dynamic]Synth_Sample_File,
@@ -209,6 +213,7 @@ synth_session_digest_free :: proc(d: ^Synth_Session_Digest, alloc := context.all
 	delete(d.harness, alloc)
 	delete(d.project_root, alloc)
 	delete(d.model, alloc)
+	delete(d.agent_role, alloc)
 	for s in d.user_corrections do delete(s, alloc)
 	delete(d.user_corrections)
 	for s in d.fail_to_succeed do delete(s, alloc)
@@ -237,9 +242,11 @@ synth_async_context_free :: proc(ctx: ^Synth_Async_Context) {
 	delete(ctx.harness, alloc)
 	delete(ctx.project_root, alloc)
 	delete(ctx.model, alloc)
+	delete(ctx.agent_role, alloc)
 	for s in ctx.samples {
 		delete(s.session_label, alloc)
 		delete(s.title, alloc)
+		delete(s.agent_role, alloc)
 		delete(s.source_path, alloc)
 	}
 	delete(ctx.samples)
@@ -539,6 +546,7 @@ synth_build_session_digest_with_env :: proc(
 	date_ts: i64,
 	env: Review_Digest_Env,
 	allocator := context.temp_allocator,
+	agent_role := "",
 ) -> (d: Synth_Session_Digest, err: string) {
 	env_bounded := env
 	env_bounded.max_transcript_bytes = SYNTH_HEADER_BYTES + SYNTH_TAIL_BYTES
@@ -560,6 +568,7 @@ synth_build_session_digest_with_env :: proc(
 	d.harness = strings.clone(eff_harness, allocator)
 	d.project_root = project_root != "" ? scope_canonical_repo_root(project_root, allocator) : ""
 	d.model = transcript_is_synthetic_model(model) ? "" : strings.clone(model, allocator)
+	d.agent_role = agent_role != "" ? strings.clone(agent_role, allocator) : ""
 	d.user_corrections = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.fail_to_succeed = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
 	d.repeated_failing_cmds = make([dynamic]string, 0, SYNTH_DIGEST_MAX_PER_CAT, allocator)
@@ -924,7 +933,11 @@ synth_build_session_digest_with_env :: proc(
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "### Session %s (%s)\n", d.session_label, d.harness)
+	if d.agent_role != "" {
+		fmt.sbprintf(&b, "### Session %s (%s, role=%s)\n", d.session_label, d.harness, d.agent_role)
+	} else {
+		fmt.sbprintf(&b, "### Session %s (%s)\n", d.session_label, d.harness)
+	}
 	if d.title != "" {
 		fmt.sbprintf(&b, "Title: %s\n", d.title)
 	}
@@ -1806,7 +1819,7 @@ synth_cause_column_and_threshold :: proc(cause: string) -> (col: string, thr: in
 	return "", 0, false
 }
 
-@(private = "file")
+@(private = "package")
 synth_fetch_cluster_samples :: proc(
 	db: ^sq.DB,
 	cl: Session_Cluster,
@@ -1819,8 +1832,8 @@ synth_fetch_cluster_samples :: proc(
 	if !ok do return out
 
 	sql_str := fmt.tprintf(
-		"SELECT title, date_ts, source_path FROM session_stats "+
-		"WHERE date_ts >= ?1 AND is_subagent = 0 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 "+
+		"SELECT title, date_ts, source_path, COALESCE(agent_role, '') FROM session_stats "+
+		"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 AND COALESCE(agent_role, '') = ?6 "+
 		"ORDER BY date_ts DESC LIMIT %d",
 		col, SYNTH_MAX_SESSIONS_PER_CLUSTER,
 	)
@@ -1832,6 +1845,7 @@ synth_fetch_cluster_samples :: proc(
 	sq.bind_text(st, 3, cl.harness)
 	sq.bind_text(st, 4, cl.project_root)
 	sq.bind_text(st, 5, cl.model)
+	sq.bind_text(st, 6, cl.agent_role)
 	for sq.step(st) == sq.ROW {
 		spath := sq.column_text(st, 2)
 		if spath == "" do continue
@@ -1839,6 +1853,7 @@ synth_fetch_cluster_samples :: proc(
 			session_label = memory_session_id(spath, allocator),
 			title         = strings.clone(sq.column_text(st, 0), allocator),
 			date_ts       = sq.column_int64(st, 1),
+			agent_role    = strings.clone(sq.column_text(st, 3), allocator),
 			source_path   = strings.clone(spath, allocator),
 		})
 	}
@@ -1888,6 +1903,7 @@ synth_query_eligible_targets :: proc(
 			harness       = strings.clone(cl.harness, allocator),
 			project_root  = strings.clone(cl.project_root, allocator),
 			model         = strings.clone(cl.model, allocator),
+			agent_role    = strings.clone(cl.agent_role, allocator),
 			support_count = cl.support_count,
 		}
 		if include_samples {
@@ -1923,6 +1939,7 @@ synth_build_combined_prompt :: proc(
 	support_count: int,
 	digests: []Synth_Session_Digest,
 	allocator := context.temp_allocator,
+	agent_role := "",
 ) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, strings.trim_right(prompt_body, "\r\n"))
@@ -1931,8 +1948,13 @@ synth_build_combined_prompt :: proc(
 	strings.write_string(&b, "\n\n")
 	strings.write_string(&b, SYNTH_DIGEST_FENCE_START)
 	strings.write_byte(&b, '\n')
-	fmt.sbprintf(&b, "Cluster: cause=%s harness=%s project=%s model=%s support=%d sampled=%d\n\n",
-		cluster_cause, harness, project_label, model, support_count, len(digests))
+	if agent_role != "" {
+		fmt.sbprintf(&b, "Cluster: cause=%s harness=%s project=%s model=%s agent_role=%s support=%d sampled=%d\n\n",
+			cluster_cause, harness, project_label, model, agent_role, support_count, len(digests))
+	} else {
+		fmt.sbprintf(&b, "Cluster: cause=%s harness=%s project=%s model=%s support=%d sampled=%d\n\n",
+			cluster_cause, harness, project_label, model, support_count, len(digests))
+	}
 	for d in digests {
 		strings.write_string(&b, d.digest_text)
 		if !strings.has_suffix(d.digest_text, "\n") do strings.write_byte(&b, '\n')
@@ -1971,6 +1993,7 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 		}
 		d, derr := synth_build_session_digest_with_env(
 			s.session_label, s.title, ctx.harness, ctx.project_root, ctx.model, s.source_path, s.date_ts, r.digest_env, alloc,
+			agent_role = s.agent_role != "" ? s.agent_role : ctx.agent_role,
 		)
 		if derr != "" do continue
 		append(&ctx.digests, d)
@@ -2032,6 +2055,7 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 	proj_lbl := ctx.project_root != "" ? review_project_label_from_env(ctx.project_root, r.digest_env) : "all"
 	combined_prompt := synth_build_combined_prompt(
 		prompt_body, ctx.cause, ctx.harness, proj_lbl, ctx.model, ctx.support_count, ctx.digests[:], context.temp_allocator,
+		agent_role = ctx.agent_role,
 	)
 	r.estimated_tokens = max(250, len(combined_prompt) / 4 + 400)
 
@@ -2214,6 +2238,7 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bo
 	sctx.harness = strings.clone(target.harness, alloc)
 	sctx.project_root = strings.clone(target.project_root, alloc)
 	sctx.model = strings.clone(target.model, alloc)
+	sctx.agent_role = strings.clone(target.agent_role, alloc)
 	sctx.support_count = target.support_count
 	sctx.allow_llm = allow_llm
 	sctx.samples = make([dynamic]Synth_Sample_File, 0, len(target.samples), alloc)
@@ -2222,6 +2247,7 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bo
 			session_label = strings.clone(sm.session_label, alloc),
 			title         = strings.clone(sm.title, alloc),
 			date_ts       = sm.date_ts,
+			agent_role    = strings.clone(sm.agent_role, alloc),
 			source_path   = strings.clone(sm.source_path, alloc),
 		})
 	}

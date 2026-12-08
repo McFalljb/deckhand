@@ -1103,18 +1103,36 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 		{key = "antigravity:antigravity", source = .Antigravity, home = "/sessions", label = "Antigravity", provider = "antigravity", status = .Ok, read_at = now - 30, today = {turns = 4, input = 200_000, output = 40_000, cache_read = 1_200_000}, week = {turns = 18, input = 900_000, output = 180_000, cache_read = 8_000_000}, month = {turns = 50, input = 2_000_000, output = 400_000, cache_read = 20_000_000}},
 		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}, models = oa_models},
 	}
+	sub_roles := []core.Usage_Subagent_Role {
+		{role = "deckhand.worker", runs = 6, today_runs = 2, week_runs = 4, avg_duration_ms = 42_000, today = {turns = 6, input = 80_000, output = 18_000, cache_read = 120_000, cost = 0.62}, week = {turns = 16, input = 240_000, output = 52_000, cache_read = 420_000, cost = 2.15}, month = {turns = 28, input = 450_000, output = 90_000, cache_read = 800_000, cost = 4.20}},
+		{role = "deckhand.reviewer", runs = 4, today_runs = 1, week_runs = 3, avg_duration_ms = 19_000, today = {turns = 3, input = 40_000, output = 8_000, cache_read = 60_000, cost = 0.31}, week = {turns = 9, input = 120_000, output = 24_000, cache_read = 180_000, cost = 0.98}, month = {turns = 14, input = 200_000, output = 40_000, cache_read = 320_000, cost = 1.65}},
+		{role = "custom-very-long-subagent-role-name-for-clipping-test", runs = 2, today_runs = 1, week_runs = 2, avg_duration_ms = 75_000, today = {turns = 2, input = 20_000, output = 5_000, cost = 0.14}, week = {turns = 4, input = 50_000, output = 12_000, cost = 0.35}, month = {turns = 4, input = 50_000, output = 12_000, cost = 0.35}},
+	}
+	sub_summary := core.Usage_Subagent_Summary {
+		parent_today   = {turns = 4, input = 210_000, output = 39_000, cache_read = 1_260_000, cost = 0.80},
+		parent_week    = {turns = 14, input = 1_090_000, output = 212_000, cache_read = 8_600_000, cost = 3.23},
+		parent_month   = {turns = 34, input = 2_800_000, output = 558_000, cache_read = 21_880_000, cost = 12.20},
+		subagent_today = {turns = 11, input = 140_000, output = 31_000, cache_read = 180_000, cost = 1.07},
+		subagent_week  = {turns = 29, input = 410_000, output = 88_000, cache_read = 600_000, cost = 3.48},
+		subagent_month = {turns = 46, input = 700_000, output = 142_000, cache_read = 1_120_000, cost = 6.20},
+		subagent_runs  = 12,
+		roles          = sub_roles,
+	}
 	saved := state.usage
+	saved_sub := state.usage_subagents
 	saved_period := upage.period
 	defer {
 		state.usage = saved
+		state.usage_subagents = saved_sub
 		upage.on = false
 		upage.period = saved_period
 		state.settings.theme = .Graphite
 	}
 	upage.on = true
-	// Test both populated (across periods & widths) and empty state
+	// Test both populated (with subagent breakdown across periods & widths) and empty state
 	for empty in ([]bool{false, true}) {
 		state.usage = empty ? nil : entries
+		state.usage_subagents = empty ? {} : sub_summary
 		for p in Usage_Page_Period {
 			upage.period = p
 			for w in ([]f32{900, 1280}) {
@@ -1124,6 +1142,7 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 					cmds := ui_layout(w, AUDIT_H)
 					for b in audit(cmds, where_, w) do testing.expectf(t, false, "%s", b)
 					testing.expectf(t, clay.GetElementData(clay.ID("upage")).found, "%s: upage not drawn", where_)
+					testing.expectf(t, clay.GetElementData(clay.ID("up_subagents")).found == !empty, "%s: up_subagents visibility mismatch", where_)
 				}
 			}
 		}

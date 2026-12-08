@@ -2,7 +2,7 @@ package core
 
 // Deterministic cross-session problem detectors over `tool_calls` & `session_stats` (Atlas Inbox Redesign, Step 1b).
 //
-// Four read-only detectors over `<data_dir>/memory-index.db` (schema v10):
+// Six read-only detectors over `<data_dir>/memory-index.db` (schema v11):
 //   - `recurring_failure`: actionable errors grouped strictly by `err_sig` (`top_ops` is evidence).
 //   - `polling_loop`: `is_polling = 1` calls grouped by `op_class`.
 //   - `slow_step`: reliable non-polling shell-tool calls (`bash`, `shell`, `run_command`, `bash_bg`),
@@ -13,7 +13,13 @@ package core
 //     `session_stats` with >= 1h inactivity, grouped by `end_error_sig`, using scope-aware session
 //     mirror dedup (`>= 3` runs, `>= 2` local days, no session min; `sessions` collapses subagents
 //     to distinct root sessions; trend stays `flat` when both windows have < 5 runs).
-//   (`retry_loop`, `user_wait`, and `high_compaction` are deferred.)
+//   - `retry_loop`: subagent runs (`is_subagent = 1`) hitting repeated consecutive identical failing
+//     tool calls (`retry_pos >= 3`), grouped by `(agent_role, op_class)`, collapsing `sessions` to
+//     distinct root sessions (`>= 3` retry calls, `>= 2` local days).
+//   - `high_compaction`: subagent runs (`is_subagent = 1`) compacting `>= 2` times in one run,
+//     grouped by `agent_role`, collapsing `sessions` to distinct root sessions (`>= 3` runs,
+//     `>= 2` local days; trend stays `flat` when both windows have < 5 runs).
+//   (`user_wait` remains deferred.)
 //
 // Invariants:
 // - Read-only WAL SQL (`BEGIN DEFERRED`/`ROLLBACK`), checking `rc == sq.DONE` on every cursor so
@@ -53,7 +59,7 @@ import sq "../sqlite"
 // cancellable; dedicated read-only WAL SQLite handle; synchronous when `request_id == 0`).
 Atlas_Problems :: struct {
 	days:             int    `cmd:"omit,nonneg,max=30"`,
-	detector:         string `cmd:"omit"`, // "", "recurring_failure", "polling_loop", "slow_step", "session_error_end"
+	detector:         string `cmd:"omit"`, // "", "recurring_failure", "polling_loop", "slow_step", "session_error_end", "retry_loop", "high_compaction"
 	project_id:       u64    `cmd:"omit"`,
 	account:          string `cmd:"omit"`,
 	all_accounts:     bool   `cmd:"omit"`,
@@ -114,6 +120,19 @@ ATLAS_PROB_ENDERR_MIN_DAYS :: 2 // requires persistence across >= 2 local calend
 ATLAS_PROB_ENDERR_MINS_PER_RUN :: 2.0 // ~2 min estimated recovery/restart cost per errored run
 ATLAS_PROB_ENDERR_IDLE_SECS :: i64(3600) // require >= 1h inactivity so live sessions waiting out a limit don't churn
 ATLAS_PROB_ENDERR_TREND_MIN_RUNS :: 5 // report trend as "flat" instead of "up"/"down" when both windows have < 5 runs
+
+// retry_loop thresholds (subagent runs only: consecutive identical failing tool calls, retry_pos >= 3)
+ATLAS_PROB_RETRY_MIN_POS :: 3
+ATLAS_PROB_RETRY_MIN_CALLS :: 3
+ATLAS_PROB_RETRY_MIN_DAYS :: 2
+ATLAS_PROB_RETRY_MINS_PER_CALL :: 0.75
+
+// high_compaction thresholds (subagent runs only: compaction_count >= 2 in a single bounded subagent run)
+ATLAS_PROB_COMPACT_MIN_PER_RUN :: 2
+ATLAS_PROB_COMPACT_MIN_RUNS :: 3
+ATLAS_PROB_COMPACT_MIN_DAYS :: 2
+ATLAS_PROB_COMPACT_MINS_PER_RUN :: 1.5
+ATLAS_PROB_COMPACT_TREND_MIN_RUNS :: 5
 
 // Spread & rate-based trend thresholds
 ATLAS_PROB_SPREAD_SESSION_WEIGHT :: 0.25 // sublinear log bonus per additional distinct root session
@@ -328,6 +347,8 @@ atlas_problem_detector_tag :: proc(detector: string) -> string {
 	case "polling_loop":      return "poll"
 	case "slow_step":         return "slow"
 	case "session_error_end": return "enderr"
+	case "retry_loop":        return "retry"
+	case "high_compaction":   return "compact"
 	}
 	return "unk"
 }
@@ -338,7 +359,9 @@ atlas_problem_detector_valid :: proc(detector: string) -> bool {
 		detector == "recurring_failure" ||
 		detector == "polling_loop" ||
 		detector == "slow_step" ||
-		detector == "session_error_end"
+		detector == "session_error_end" ||
+		detector == "retry_loop" ||
+		detector == "high_compaction"
 }
 
 @(private = "file")
@@ -375,10 +398,12 @@ atlas_problem_id_parse :: proc(id: string) -> (detector: string, ok: bool) {
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return "", false
 	}
 	switch tag {
-	case "err":    return "recurring_failure", true
-	case "poll":   return "polling_loop", true
-	case "slow":   return "slow_step", true
-	case "enderr": return "session_error_end", true
+	case "err":     return "recurring_failure", true
+	case "poll":    return "polling_loop", true
+	case "slow":    return "slow_step", true
+	case "enderr":  return "session_error_end", true
+	case "retry":   return "retry_loop", true
+	case "compact": return "high_compaction", true
 	}
 	return "", false
 }
@@ -1060,6 +1085,130 @@ atlas_detect_session_error_end :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Probl
 }
 
 @(private = "package")
+atlas_problems_retry_loop_sql :: proc(scope_dedup: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf(`
+		SELECT COALESCE(NULLIF(st.agent_role, ''), 'subagent') || '|' || COALESCE(NULLIF(op.val, ''), 'tool'),
+		       COALESCE(NULLIF(op.val, ''), 'tool'),
+		       COALESCE(NULLIF(s.parent_session_id, ''), s.session_id),
+		       tc.ts_ms, tc.duration_ms, tc.dur_reliable
+		FROM tool_calls tc
+		JOIN sources s ON s.source_id = tc.source_id
+		LEFT JOIN session_stats st ON st.source_path = s.path
+		LEFT JOIN tool_strings op ON op.id = tc.op_id
+		WHERE s.is_subagent = 1
+		  AND tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.retry_pos >= %d
+		  AND tc.ts_ms >= ?1 AND tc.ts_ms <= ?2 AND s.kind = 'transcript'%s
+	`, ATLAS_PROB_RETRY_MIN_POS, scope_dedup, allocator = allocator)
+}
+
+@(private = "file")
+atlas_prob_split_retry_key :: proc(group_key: string) -> (role, op: string) {
+	if bar := strings.index_byte(group_key, '|'); bar >= 0 {
+		return group_key[:bar], group_key[bar + 1:]
+	}
+	return "subagent", group_key
+}
+
+@(private = "file")
+atlas_detect_retry_loop :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, alloc: runtime.Allocator) -> string {
+	groups, err := atlas_prob_scan_groups(ctx, atlas_problems_retry_loop_sql, "retry_loop", false)
+	if err != "" do return err
+
+	for gk, &g in groups {
+		role, op := atlas_prob_split_retry_key(gk)
+		if op == "" || op == TOOL_SECRET_REDACTED_OP do continue
+		sess_n, days_n := len(g.sessions), len(g.days)
+		if g.cur_calls < ATLAS_PROB_RETRY_MIN_CALLS || days_n < ATLAS_PROB_RETRY_MIN_DAYS do continue
+		p50 := atlas_problem_median_i64(g.durs[:])
+		title := fmt.tprintf("Subagent retry loop (%s): %s", role, op)
+		atlas_prob_emit(
+			ctx, out, "retry_loop", gk, title,
+			g.cur_calls, g.prev_calls, sess_n, days_n, g.reliable_ms, p50,
+			g.min_ts_ms, g.max_ts_ms, f64(g.cur_calls) * ATLAS_PROB_RETRY_MINS_PER_CALL, nil, alloc,
+		)
+	}
+	return ""
+}
+
+@(private = "package")
+atlas_problems_high_compaction_sql :: proc(scope_mirror_dedup: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf(`
+		SELECT COALESCE(NULLIF(st.agent_role, ''), 'subagent'),
+		       COALESCE(NULLIF(s.parent_session_id, ''), s.session_id),
+		       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts
+		FROM session_stats st
+		JOIN sources s ON s.path = st.source_path
+		WHERE s.is_subagent = 1
+		  AND st.compaction_count >= %d
+		  AND s.kind = 'transcript'
+		  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) >= ?1
+		  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) <= ?2%s
+	`, ATLAS_PROB_COMPACT_MIN_PER_RUN, scope_mirror_dedup, allocator = allocator)
+}
+
+@(private = "file")
+atlas_detect_high_compaction :: proc(ctx: Prob_Ctx, out: ^[dynamic]Atlas_Problem, alloc: runtime.Allocator) -> string {
+	now_s := ctx.now_ms / 1000
+	sess_cur, sess_prev, serr := atlas_prob_session_totals(ctx, now_s)
+	if serr != "" do return serr
+
+	scope_dedup, binds := atlas_prob_scope_and_mirror_dedup(ctx.sc, 2)
+	st, perr := sq.prepare(ctx.db, atlas_problems_high_compaction_sql(scope_dedup, context.temp_allocator))
+	if perr != "" || st == nil do return perr != "" ? perr : "failed to prepare high_compaction query"
+	defer sq.finalize(st)
+
+	win_start_s := ctx.win_start_ms / 1000
+	sq.bind_int64(st, 1, ctx.prev_start_ms / 1000)
+	sq.bind_int64(st, 2, now_s)
+	atlas_prob_bind_text(st, binds[:], 2)
+
+	groups := make(map[string]Prob_Group_Accum, 16, context.temp_allocator)
+	rc := sq.step(st)
+	for rc == sq.ROW {
+		role := sq.column_text(st, 0)
+		if role == "" do role = "subagent"
+		g, ok := &groups[role]
+		if !ok {
+			groups[strings.clone(role, context.temp_allocator)] = Prob_Group_Accum{
+				sessions = make(map[string]struct{}, 8, context.temp_allocator),
+				days     = make(map[i64]struct{}, 8, context.temp_allocator),
+			}
+			g = &groups[role]
+		}
+		eff_ts := sq.column_int64(st, 2)
+		if eff_ts < win_start_s {
+			g.prev_calls += 1
+		} else {
+			g.cur_calls += 1
+			ts_ms := eff_ts * 1000
+			if g.min_ts_ms == 0 || ts_ms < g.min_ts_ms do g.min_ts_ms = ts_ms
+			if ts_ms > g.max_ts_ms do g.max_ts_ms = ts_ms
+			if rsid := sq.column_text(st, 1); rsid != "" {
+				g.sessions[strings.clone(rsid, context.temp_allocator)] = {}
+			}
+			g.days[atlas_prob_local_day(ts_ms, ctx.tz_off_ms)] = {}
+		}
+		rc = sq.step(st)
+	}
+	if rc != sq.DONE do return atlas_prob_step_err(ctx.db, "high_compaction")
+
+	sctx := ctx
+	sctx.cur_tot = sess_cur
+	sctx.prev_tot = sess_prev
+	for role, &g in groups {
+		sess_n, days_n := len(g.sessions), len(g.days)
+		if g.cur_calls < ATLAS_PROB_COMPACT_MIN_RUNS || days_n < ATLAS_PROB_COMPACT_MIN_DAYS do continue
+		atlas_prob_emit(
+			sctx, out, "high_compaction", role, fmt.tprintf("High compaction in subagent (%s)", role),
+			g.cur_calls, g.prev_calls, sess_n, days_n, 0, 0,
+			g.min_ts_ms, g.max_ts_ms, f64(g.cur_calls) * ATLAS_PROB_COMPACT_MINS_PER_RUN, nil, alloc,
+			min_trend_count = ATLAS_PROB_COMPACT_TREND_MIN_RUNS,
+		)
+	}
+	return ""
+}
+
+@(private = "package")
 atlas_problems_detect_ex :: proc(
 	db: ^sq.DB,
 	sc: Memory_Scope,
@@ -1092,7 +1241,7 @@ atlas_problems_detect_ex :: proc(
 	}
 	defer if manage_txn do sq.rollback(db)
 
-	if detector != "session_error_end" {
+	if detector != "session_error_end" && detector != "high_compaction" {
 		terr: string
 		ctx.cur_tot, ctx.prev_tot, terr = atlas_prob_window_totals(ctx)
 		if terr != "" do return problems, false, terr
@@ -1109,6 +1258,12 @@ atlas_problems_detect_ex :: proc(
 	}
 	if detector == "" || detector == "session_error_end" {
 		if e := atlas_detect_session_error_end(ctx, &problems, allocator); e != "" do return problems, false, e
+	}
+	if detector == "" || detector == "retry_loop" {
+		if e := atlas_detect_retry_loop(ctx, &problems, allocator); e != "" do return problems, false, e
+	}
+	if detector == "" || detector == "high_compaction" {
+		if e := atlas_detect_high_compaction(ctx, &problems, allocator); e != "" do return problems, false, e
 	}
 
 	ret_days := retention_days > 0 ? retention_days : TOOL_CALLS_RETENTION_DAYS
@@ -1790,7 +1945,7 @@ atlas_problems_wait :: proc(timeout := 60 * time.Second) -> bool {
 atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
 	t0 := time.tick_now()
 	det := strings.trim_space(c.detector)
-	if !atlas_problem_detector_valid(det) do return fail("detector must be recurring_failure, polling_loop, slow_step, or session_error_end"), false
+	if !atlas_problem_detector_valid(det) do return fail("detector must be recurring_failure, polling_loop, slow_step, session_error_end, retry_loop, or high_compaction"), false
 
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{project_id = c.project_id, account = c.account, all_accounts = c.all_accounts})
 	if serr != "" do return fail(serr), false
@@ -1856,10 +2011,10 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 
 @(private = "package")
 Atlas_Problem_Occurrence :: struct {
-	session_id, parent_session_id, subagent_run, harness, project, op: string,
-	turn_idx, retry_pos, turn_count:                                   int,
-	ts, duration_ms:                                                   i64,
-	source_path, canon_proj, project_path:                             string, // internal only; never marshaled in atlas_problem_occurrences
+	session_id, parent_session_id, subagent_run, agent_role, harness, project, op: string,
+	turn_idx, retry_pos, turn_count:                                               int,
+	ts, duration_ms:                                                               i64,
+	source_path, canon_proj, project_path:                                         string, // internal only; never marshaled in atlas_problem_occurrences
 }
 
 @(private = "package")
@@ -1947,22 +2102,24 @@ atlas_prob_occ_query :: proc(
 	win_start_ms, now_ms := win_start_s * 1000, job.now_s * 1000
 	parent_cache := make(map[string]bool, 8, context.temp_allocator)
 
-	if matched.detector == "session_error_end" {
-		enderr_cutoff_s := job.now_s - ATLAS_PROB_ENDERR_IDLE_SECS
+	if matched.detector == "session_error_end" || matched.detector == "high_compaction" {
+		is_compact := matched.detector == "high_compaction"
+		cutoff_s := is_compact ? job.now_s : (job.now_s - ATLAS_PROB_ENDERR_IDLE_SECS)
 		scope_dedup, binds := atlas_prob_scope_and_mirror_dedup(job.scope, 3)
+		det_pred := is_compact ? fmt.tprintf("s.is_subagent = 1 AND st.compaction_count >= %d AND COALESCE(NULLIF(st.agent_role, ''), 'subagent') = ?3", ATLAS_PROB_COMPACT_MIN_PER_RUN) : "st.ended_in_error = 1 AND st.end_error_sig = ?3"
 		where_sql := fmt.tprintf(`
 			FROM session_stats st
 			JOIN sources s ON s.path = st.source_path
-			WHERE st.ended_in_error = 1 AND st.end_error_sig = ?3
+			WHERE %s
 			  AND s.kind = 'transcript'
 			  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) >= ?1
 			  AND COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) <= ?2%s
-		`, scope_dedup)
+		`, det_pred, scope_dedup)
 		cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*), COALESCE(SUM(CASE WHEN COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) >= %d THEN 1 ELSE 0 END), 0) %s", cut_3d_s, where_sql))
 		if cerr != "" || cst == nil do return occs, 0, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
 		defer sq.finalize(cst)
 		sq.bind_int64(cst, 1, win_start_s)
-		sq.bind_int64(cst, 2, enderr_cutoff_s)
+		sq.bind_int64(cst, 2, cutoff_s)
 		sq.bind_text(cst, 3, matched.group_key)
 		atlas_prob_bind_text(cst, binds[:], 3)
 		crc := sq.step(cst)
@@ -1971,14 +2128,15 @@ atlas_prob_occ_query :: proc(
 			last_3d = int(sq.column_int64(cst, 1))
 			crc = sq.step(cst)
 		}
-		if crc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_enderr_count")
+		if crc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, is_compact ? "occ_compact_count" : "occ_enderr_count")
 
 		pst, perr := sq.prepare(ro_db, fmt.tprintf(`
 			SELECT s.session_id, s.path, s.parent_session_id, s.subagent_run, s.is_subagent,
 			       s.harness, s.canonical_project, s.project_path,
 			       COALESCE(st.turn_count, 0),
 			       COALESCE(NULLIF(st.date_ts, 0), s.mtime_ns / 1000000000) AS eff_ts,
-			       COALESCE(s.turn_count, COALESCE(st.turn_count, 0))
+			       COALESCE(s.turn_count, COALESCE(st.turn_count, 0)),
+			       COALESCE(st.agent_role, '')
 			%s
 			ORDER BY eff_ts DESC, s.session_id ASC
 			LIMIT %d OFFSET %d
@@ -1986,7 +2144,7 @@ atlas_prob_occ_query :: proc(
 		if perr != "" || pst == nil do return occs, 0, 0, perr != "" ? perr : "failed to prepare occurrence page"
 		defer sq.finalize(pst)
 		sq.bind_int64(pst, 1, win_start_s)
-		sq.bind_int64(pst, 2, enderr_cutoff_s)
+		sq.bind_int64(pst, 2, cutoff_s)
 		sq.bind_text(pst, 3, matched.group_key)
 		atlas_prob_bind_text(pst, binds[:], 3)
 		prc := sq.step(pst)
@@ -2002,11 +2160,13 @@ atlas_prob_occ_query :: proc(
 				if in_sc do parent_sid = strings.clone(raw_parent, context.temp_allocator)
 			}
 			sub_run := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 3), 64) : ""
+			ag_role := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 11), 64) : ""
 			canon, raw_proj := sq.column_text(pst, 6), sq.column_text(pst, 7)
 			append(&occs, Atlas_Problem_Occurrence{
 				session_id        = sid,
 				parent_session_id = parent_sid,
 				subagent_run      = sub_run,
+				agent_role        = ag_role,
 				harness           = strings.clone(sq.column_text(pst, 5), context.temp_allocator),
 				project           = mq_project_label_from_snap(canon != "" ? canon : raw_proj, job.project_labels[:]),
 				turn_idx          = int(sq.column_int64(pst, 8)),
@@ -2018,20 +2178,28 @@ atlas_prob_occ_query :: proc(
 			})
 			prc = sq.step(pst)
 		}
-		if prc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, "occ_enderr_page")
+		if prc != sq.DONE do return occs, 0, 0, atlas_prob_step_err(ro_db, is_compact ? "occ_compact_page" : "occ_enderr_page")
 		return occs, total, last_3d, ""
 	}
 
-	// Tool-call detectors: recurring_failure, polling_loop, slow_step.
+	// Tool-call detectors: recurring_failure, polling_loop, slow_step, retry_loop.
 	det_where := ""
 	key_text := matched.group_key
 	has_arg_hash := false
+	has_second_text := false
+	second_text := ""
 	slow_arg_hash: i64
 	switch matched.detector {
 	case "recurring_failure":
 		det_where = "tc.is_error = 1 AND tc.is_benign_err = 0 AND es.val = ?3"
 	case "polling_loop":
 		det_where = "tc.is_polling = 1 AND COALESCE(op.val, 'bash') = ?3"
+	case "retry_loop":
+		r_role, r_op := atlas_prob_split_retry_key(matched.group_key)
+		key_text = r_role
+		second_text = r_op
+		has_second_text = true
+		det_where = fmt.tprintf("s.is_subagent = 1 AND tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.retry_pos >= %d AND COALESCE(NULLIF(st.agent_role, ''), 'subagent') = ?3 AND COALESCE(NULLIF(op.val, ''), 'tool') = ?4", ATLAS_PROB_RETRY_MIN_POS)
 	case "slow_step":
 		shell_csv, shell_set, serr := atlas_prob_lookup_string_ids(ro_db, TOOL_CALLS_SHELL_TOOLS[:])
 		if serr != "" do return occs, 0, 0, serr
@@ -2049,29 +2217,31 @@ atlas_prob_occ_query :: proc(
 		return occs, 0, 0, "unsupported detector"
 	}
 
-	n_fixed := has_arg_hash ? 4 : 3
+	n_fixed := (has_arg_hash || has_second_text) ? 4 : 3
 	scope_dedup, binds := atlas_prob_scope_and_dedup(job.scope, n_fixed)
 	where_sql := fmt.tprintf(`
 		FROM tool_calls tc
 		JOIN sources s ON s.source_id = tc.source_id
+		LEFT JOIN session_stats st ON st.source_path = s.path
 		LEFT JOIN tool_strings op ON op.id = tc.op_id
 		LEFT JOIN tool_strings es ON es.id = tc.err_sig_id
 		WHERE tc.ts_ms >= ?1 AND tc.ts_ms <= ?2 AND s.kind = 'transcript'
 		  AND %s%s
 	`, det_where, scope_dedup)
 
-	bind_occ_params :: proc(st: ^sq.Stmt, win_start_ms, now_ms: i64, key_text: string, has_arg_hash: bool, slow_arg_hash: i64, binds: []string, n_fixed: int) {
+	bind_occ_params :: proc(st: ^sq.Stmt, win_start_ms, now_ms: i64, key_text: string, has_arg_hash: bool, slow_arg_hash: i64, has_second_text: bool, second_text: string, binds: []string, n_fixed: int) {
 		sq.bind_int64(st, 1, win_start_ms)
 		sq.bind_int64(st, 2, now_ms)
 		sq.bind_text(st, 3, key_text)
 		if has_arg_hash do sq.bind_int64(st, 4, slow_arg_hash)
+		else if has_second_text do sq.bind_text(st, 4, second_text)
 		atlas_prob_bind_text(st, binds, n_fixed)
 	}
 
 	cst, cerr := sq.prepare(ro_db, fmt.tprintf("SELECT COUNT(*), COALESCE(SUM(CASE WHEN tc.ts_ms >= %d THEN 1 ELSE 0 END), 0) %s", cut_3d_s * 1000, where_sql))
 	if cerr != "" || cst == nil do return occs, 0, 0, cerr != "" ? cerr : "failed to prepare occurrence count"
 	defer sq.finalize(cst)
-	bind_occ_params(cst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, binds[:], n_fixed)
+	bind_occ_params(cst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, has_second_text, second_text, binds[:], n_fixed)
 	crc := sq.step(cst)
 	if crc == sq.ROW {
 		total = int(sq.column_int64(cst, 0))
@@ -2084,14 +2254,14 @@ atlas_prob_occ_query :: proc(
 		SELECT s.session_id, s.path, s.parent_session_id, s.subagent_run, s.is_subagent,
 		       s.harness, s.canonical_project, s.project_path,
 		       tc.turn_idx, tc.ts_ms, COALESCE(op.val, ''), tc.duration_ms, tc.retry_pos,
-		       COALESCE(s.turn_count, 0)
+		       COALESCE(s.turn_count, 0), COALESCE(st.agent_role, '')
 		%s
 		ORDER BY tc.ts_ms DESC, tc.id DESC
 		LIMIT %d OFFSET %d
 	`, where_sql, job.limit, job.offset))
 	if perr != "" || pst == nil do return occs, 0, 0, perr != "" ? perr : "failed to prepare occurrence page"
 	defer sq.finalize(pst)
-	bind_occ_params(pst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, binds[:], n_fixed)
+	bind_occ_params(pst, win_start_ms, now_ms, key_text, has_arg_hash, slow_arg_hash, has_second_text, second_text, binds[:], n_fixed)
 
 	prc := sq.step(pst)
 	for prc == sq.ROW {
@@ -2106,11 +2276,13 @@ atlas_prob_occ_query :: proc(
 			if in_sc do parent_sid = strings.clone(raw_parent, context.temp_allocator)
 		}
 		sub_run := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 3), 64) : ""
+		ag_role := is_sub ? atlas_problem_sanitize_text(sq.column_text(pst, 14), 64) : ""
 		canon, raw_proj := sq.column_text(pst, 6), sq.column_text(pst, 7)
 		append(&occs, Atlas_Problem_Occurrence{
 			session_id        = sid,
 			parent_session_id = parent_sid,
 			subagent_run      = sub_run,
+			agent_role        = ag_role,
 			harness           = strings.clone(sq.column_text(pst, 5), context.temp_allocator),
 			project           = mq_project_label_from_snap(canon != "" ? canon : raw_proj, job.project_labels[:]),
 			turn_idx          = int(sq.column_int64(pst, 8)),
@@ -2151,6 +2323,9 @@ atlas_problem_occurrences_marshal_json :: proc(
 		}
 		if o.subagent_run != "" {
 			strings.write_string(&b, `,"subagent_run":`); json_quote(&b, o.subagent_run)
+		}
+		if o.agent_role != "" {
+			strings.write_string(&b, `,"agent_role":`); json_quote(&b, o.agent_role)
 		}
 		fmt.sbprintf(&b, `,"turn_idx":%d,"ts":%d,"harness":`, o.turn_idx, o.ts)
 		json_quote(&b, o.harness)

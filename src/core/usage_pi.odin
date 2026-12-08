@@ -24,6 +24,7 @@ import "core:time"
 import jg "../jsonguard"
 
 USAGE_MODELS_MAX :: 8
+USAGE_SUBAGENT_ROLES_MAX :: 16
 USAGE_PI_POLL_EVERY :: 30 // s between incremental transcript scans while visible
 USAGE_PI_WINDOW_SECS :: 30 * 24 * 3600 // 30 days
 USAGE_PI_FILE_MAX :: 64 * 1024 * 1024 // skip abnormally huge files
@@ -56,9 +57,34 @@ Usage_Model_Totals :: struct {
 	month: Usage_Period,
 }
 
+// Per-role subagent token/cost/duration totals across 30d / 7d / today.
+Usage_Subagent_Role :: struct {
+	role:            string,
+	runs:            i64,
+	today_runs:      i64,
+	week_runs:       i64,
+	today:           Usage_Period,
+	week:            Usage_Period,
+	month:           Usage_Period,
+	avg_duration_ms: i64,
+}
+
+// Parent vs subagents spend split and per-role subagent totals (pi & Antigravity local scan).
+Usage_Subagent_Summary :: struct {
+	parent_today:   Usage_Period,
+	parent_week:    Usage_Period,
+	parent_month:   Usage_Period,
+	subagent_today: Usage_Period,
+	subagent_week:  Usage_Period,
+	subagent_month: Usage_Period,
+	subagent_runs:  i64,
+	roles:          []Usage_Subagent_Role,
+}
+
 // Worker result handed back via Usage_Pi_Done (heap-allocated).
 Usage_Pi_Result :: struct {
-	entries: [dynamic]Usage_Account,
+	entries:          [dynamic]Usage_Account,
+	subagent_summary: Usage_Subagent_Summary,
 }
 
 // Internal command: the pi transcript scan finished.
@@ -152,6 +178,8 @@ Pi_Usage_Turn :: struct {
 	ts:          i64,
 	provider:    string, // heap
 	model:       string, // heap
+	is_subagent: bool,
+	agent_role:  string, // heap
 	input:       i64,
 	output:      i64,
 	cache_read:  i64,
@@ -161,9 +189,12 @@ Pi_Usage_Turn :: struct {
 
 @(private = "file")
 Pi_File_Entry :: struct {
-	mtime: i64,
-	size:  i64,
-	turns: [dynamic]Pi_Usage_Turn,
+	mtime:       i64,
+	size:        i64,
+	is_subagent: bool,
+	agent_role:  string, // heap
+	duration_ms: i64,
+	turns:       [dynamic]Pi_Usage_Turn,
 }
 
 @(private = "file")
@@ -175,9 +206,12 @@ pi_usage_cache: struct {
 @(private = "file")
 pi_file_entry_free :: proc(e: ^Pi_File_Entry) {
 	heap := runtime.heap_allocator()
+	delete(e.agent_role, heap)
+	e.agent_role = ""
 	for t in e.turns {
 		delete(t.provider, heap)
 		delete(t.model, heap)
+		delete(t.agent_role, heap)
 	}
 	delete(e.turns)
 }
@@ -215,20 +249,57 @@ usage_account_owned_free :: proc(a: ^Usage_Account) {
 	delete(a.models, heap)
 }
 
+usage_subagent_summary_free :: proc(s: ^Usage_Subagent_Summary) {
+	heap := runtime.heap_allocator()
+	for r in s.roles do delete(r.role, heap)
+	delete(s.roles, heap)
+	s^ = {}
+}
+
 usage_pi_result_free :: proc(r: ^Usage_Pi_Result) {
 	if r == nil do return
 	for &e in r.entries do usage_account_owned_free(&e)
 	delete(r.entries)
+	usage_subagent_summary_free(&r.subagent_summary)
 	free(r, runtime.heap_allocator())
 }
 
-// Parses one pi session `.jsonl` file for assistant turns with non-zero usage.
+// Parses one pi session `.jsonl` file for assistant turns with non-zero usage,
+// plus optional subagent role (`<active_agent name="..."/>` / header metadata / path fallback)
+// and wall-clock span in a single pass with zero extra file reads.
 @(private = "file")
-pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Turn) {
+pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[dynamic]Pi_Usage_Turn) -> (agent_role: string, duration_ms: i64) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	heap := runtime.heap_allocator()
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil || len(data) == 0 do return
+	if err != nil || len(data) == 0 do return "", 0
+
+	first_ts_ms: i64 = 0
+	last_ts_ms: i64 = 0
+	record_ts_ms :: proc(first_ts, last_ts: ^i64, raw_ms: i64) {
+		if raw_ms <= 0 do return
+		ms := raw_ms > 1_000_000_000_000 ? raw_ms : raw_ms * 1000
+		if ms <= 0 do return
+		if first_ts^ == 0 || ms < first_ts^ do first_ts^ = ms
+		if ms > last_ts^ do last_ts^ = ms
+	}
+	num_i64 :: proc(o: json.Object, k: string) -> i64 {
+		#partial switch x in o[k] {
+		case json.Integer: return max(i64(x), 0)
+		case json.Float:   return max(i64(x), 0)
+		}
+		return 0
+	}
+	num_f64 :: proc(o: json.Object, k: string) -> f64 {
+		#partial switch x in o[k] {
+		case json.Integer: return max(f64(x), 0)
+		case json.Float:   return max(f64(x), 0)
+		}
+		return 0
+	}
+
+	found_role := ""
+	defer if found_role != "" do delete(found_role, heap)
 	rest := string(data)
 	for len(rest) > 0 {
 		nl := strings.index_byte(rest, '\n')
@@ -241,17 +312,67 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Tu
 			rest = ""
 		}
 		if len(line) < 20 do continue
-		// fast substring pre-filter avoids JSON parsing on user messages, tool results, etc.
-		if !strings.contains(line, `"usage"`) || !strings.contains(line, `"assistant"`) do continue
+
+		// Fast role detection for subagent files without full JSON parse when `<active_agent` appears in raw line.
+		if is_subagent && found_role == "" {
+			if strings.contains(line, "<active_agent") {
+				unesc, _ := strings.replace_all(line, `\"`, `"`, context.temp_allocator)
+				found_role = subagent_extract_active_agent_tag(unesc, heap)
+			}
+		}
+
+		need_role_parse := is_subagent && found_role == "" && (strings.contains(line, `"session"`) || strings.contains(line, `"custom"`) || strings.contains(line, `"system"`))
+		has_usage := strings.contains(line, `"usage"`) && strings.contains(line, `"assistant"`)
+		if !has_usage && !need_role_parse do continue
+
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		val, jerr := jg.parse(transmute([]u8)line, .JSON, allocator = context.temp_allocator, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true)
 		if jerr != nil do continue
 		obj, ok := val.(json.Object)
 		if !ok do continue
-		if typ, tok := obj["type"].(json.String); !tok || string(typ) != "message" do continue
+
+		typ_s := string(obj["type"].(json.String) or_else "")
+		if typ_s != "session" {
+			if ots, otok := obj["timestamp"].(json.String); otok {
+				if ms := tool_calls_parse_iso_ms(string(ots)); ms > 0 {
+					record_ts_ms(&first_ts_ms, &last_ts_ms, ms)
+				}
+			}
+		}
+
+		if is_subagent && found_role == "" {
+			if typ_s == "session" {
+				found_role = subagent_extract_role_from_obj(obj, heap)
+			} else if typ_s == "custom" {
+				if dobj, dok := obj["data"].(json.Object); dok {
+					found_role = subagent_extract_role_from_obj(dobj, heap)
+				}
+			}
+		}
+
+		if typ_s != "message" do continue
 		msg, mok := obj["message"].(json.Object)
 		if !mok do continue
-		if role, rok := msg["role"].(json.String); !rok || string(role) != "assistant" do continue
+		role_s := string(msg["role"].(json.String) or_else "")
+		if is_subagent && found_role == "" && (role_s == "system" || role_s == "developer" || role_s == "user") {
+			#partial switch content in msg["content"] {
+			case json.String:
+				found_role = subagent_extract_active_agent_tag(string(content), heap)
+			case json.Array:
+				for part in content {
+					if po, pok := part.(json.Object); pok {
+						if pt, ptok := po["text"].(json.String); ptok {
+							if r := subagent_extract_active_agent_tag(string(pt), heap); r != "" {
+								found_role = r
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if role_s != "assistant" do continue
 		u, uok := msg["usage"].(json.Object)
 		if !uok do continue
 
@@ -260,21 +381,6 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Tu
 		if prov == "" do continue
 		prov = cut_utf8(prov, USAGE_TEXT_MAX)
 		model := cut_utf8(strings.trim_space(string(msg["model"].(json.String) or_else "")), USAGE_TEXT_MAX)
-
-		num_i64 :: proc(o: json.Object, k: string) -> i64 {
-			#partial switch x in o[k] {
-			case json.Integer: return max(i64(x), 0)
-			case json.Float:   return max(i64(x), 0)
-			}
-			return 0
-		}
-		num_f64 :: proc(o: json.Object, k: string) -> f64 {
-			#partial switch x in o[k] {
-			case json.Integer: return max(f64(x), 0)
-			case json.Float:   return max(f64(x), 0)
-			}
-			return 0
-		}
 
 		inp := num_i64(u, "input")
 		outp := num_i64(u, "output")
@@ -285,11 +391,13 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Tu
 		if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue
 
 		ts_ms := num_i64(msg, "timestamp")
+		if ts_ms > 0 do record_ts_ms(&first_ts_ms, &last_ts_ms, ts_ms)
 		ts := ts_ms > 1_000_000_000_000 ? ts_ms / 1000 : (ts_ms > 0 ? ts_ms : fallback_ts)
 		append(out, Pi_Usage_Turn{
 			ts          = ts,
 			provider    = strings.clone(prov, heap),
 			model       = strings.clone(model, heap),
+			is_subagent = is_subagent,
 			input       = inp,
 			output      = outp,
 			cache_read  = cr,
@@ -297,6 +405,24 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, out: ^[dynamic]Pi_Usage_Tu
 			cost        = cost,
 		})
 	}
+
+	if is_subagent {
+		if found_role == "" {
+			found_role = subagent_extract_role_from_path(path, heap)
+		}
+		if found_role == "" {
+			found_role = strings.clone("subagent", heap)
+		}
+		agent_role = strings.clone(found_role, heap)
+		for &t in out^ {
+			t.is_subagent = true
+			t.agent_role = strings.clone(found_role, heap)
+		}
+	}
+	if first_ts_ms > 0 && last_ts_ms >= first_ts_ms {
+		duration_ms = last_ts_ms - first_ts_ms
+	}
+	return agent_role, duration_ms
 }
 
 @(private = "file")
@@ -357,11 +483,39 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 		latest_ts:          i64,
 		models:             map[string]Model_Agg,
 	}
+	Role_Agg :: struct {
+		runs, today_runs, week_runs: i64,
+		dur_sum_ms, dur_count:       i64,
+		today, week, month:          Usage_Period,
+	}
+	Sub_Agg :: struct {
+		parent_today, parent_week, parent_month:       Usage_Period,
+		subagent_today, subagent_week, subagent_month: Usage_Period,
+		subagent_runs:                                 i64,
+		roles:                                         map[string]Role_Agg,
+	}
 	provs := make(map[string]Prov_Agg, allocator = sa)
+	sub_agg := Sub_Agg{roles = make(map[string]Role_Agg, allocator = sa)}
 
-	add_turns :: proc(provs: ^map[string]Prov_Agg, turns: []Pi_Usage_Turn, cutoff, week_start, today_start: i64, sa: mem.Allocator) {
+	add_turns :: proc(
+		provs: ^map[string]Prov_Agg,
+		sub_agg: ^Sub_Agg,
+		turns: []Pi_Usage_Turn,
+		is_subagent: bool,
+		file_role: string,
+		file_dur_ms: i64,
+		cutoff, week_start, today_start: i64,
+		sa: mem.Allocator,
+	) {
+		in_month := false
+		in_week := false
+		in_today := false
+		eff_role := is_subagent ? (file_role != "" ? file_role : "subagent") : ""
 		for t in turns {
 			if t.ts < cutoff do continue
+			in_month = true
+			if t.ts >= week_start do in_week = true
+			if t.ts >= today_start do in_today = true
 			p := Usage_Period{turns = 1, input = t.input, output = t.output, cache_read = t.cache_read, cache_write = t.cache_write, cost = t.cost}
 			if !(t.provider in provs) {
 				provs[strings.clone(t.provider, sa)] = Prov_Agg{models = make(map[string]Model_Agg, allocator = sa)}
@@ -380,6 +534,38 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 				if t.ts >= week_start do usage_period_add(&ma.week, p)
 				if t.ts >= today_start do usage_period_add(&ma.today, p)
 			}
+			if is_subagent || t.is_subagent {
+				usage_period_add(&sub_agg.subagent_month, p)
+				if t.ts >= week_start do usage_period_add(&sub_agg.subagent_week, p)
+				if t.ts >= today_start do usage_period_add(&sub_agg.subagent_today, p)
+				rk := t.agent_role != "" ? t.agent_role : eff_role
+				if rk == "" do rk = "subagent"
+				if !(rk in sub_agg.roles) {
+					sub_agg.roles[strings.clone(rk, sa)] = {}
+				}
+				ra := &sub_agg.roles[rk]
+				usage_period_add(&ra.month, p)
+				if t.ts >= week_start do usage_period_add(&ra.week, p)
+				if t.ts >= today_start do usage_period_add(&ra.today, p)
+			} else {
+				usage_period_add(&sub_agg.parent_month, p)
+				if t.ts >= week_start do usage_period_add(&sub_agg.parent_week, p)
+				if t.ts >= today_start do usage_period_add(&sub_agg.parent_today, p)
+			}
+		}
+		if is_subagent && in_month {
+			sub_agg.subagent_runs += 1
+			if !(eff_role in sub_agg.roles) {
+				sub_agg.roles[strings.clone(eff_role, sa)] = {}
+			}
+			ra := &sub_agg.roles[eff_role]
+			ra.runs += 1
+			if in_week do ra.week_runs += 1
+			if in_today do ra.today_runs += 1
+			if file_dur_ms > 0 {
+				ra.dur_sum_ms += file_dur_ms
+				ra.dur_count += 1
+			}
 		}
 	}
 
@@ -389,6 +575,7 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 	seen := make(map[string]bool, allocator = sa)
 	Scan_Ctx :: struct {
 		provs:       ^map[string]Prov_Agg,
+		sub_agg:     ^Sub_Agg,
 		seen:        ^map[string]bool,
 		cutoff:      i64,
 		week_start:  i64,
@@ -399,6 +586,7 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 	}
 	scan_ctx := Scan_Ctx{
 		provs       = &provs,
+		sub_agg     = &sub_agg,
 		seen        = &seen,
 		cutoff      = cutoff,
 		week_start  = week_start,
@@ -408,34 +596,36 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 		heap        = heap,
 	}
 
-	process_file :: proc(ctx: ^Scan_Ctx, full: string, mtime, size: i64) {
+	process_file :: proc(ctx: ^Scan_Ctx, full: string, mtime, size: i64, is_subagent: bool) {
 		if size <= 0 || size > USAGE_PI_FILE_MAX do return
 		if mtime < ctx.cutoff do return
 		if ctx.use_cache {
 			ctx.seen^[strings.clone(full, ctx.sa)] = true
-			if entry, ok := &pi_usage_cache.files[full]; ok && entry.mtime == mtime && entry.size == size {
-				add_turns(ctx.provs, entry.turns[:], ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
+			if entry, ok := &pi_usage_cache.files[full]; ok && entry.mtime == mtime && entry.size == size && entry.is_subagent == is_subagent {
+				add_turns(ctx.provs, ctx.sub_agg, entry.turns[:], entry.is_subagent, entry.agent_role, entry.duration_ms, ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
 				return
 			}
 			if old, had := &pi_usage_cache.files[full]; had {
 				pi_file_entry_free(old)
-				old.mtime, old.size = mtime, size
+				old.mtime, old.size, old.is_subagent = mtime, size, is_subagent
 				old.turns = make([dynamic]Pi_Usage_Turn, ctx.heap)
-				pi_parse_file(full, mtime, &old.turns)
-				add_turns(ctx.provs, old.turns[:], ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
+				old.agent_role, old.duration_ms = pi_parse_file(full, mtime, is_subagent, &old.turns)
+				add_turns(ctx.provs, ctx.sub_agg, old.turns[:], old.is_subagent, old.agent_role, old.duration_ms, ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
 			} else {
-				ne := Pi_File_Entry{mtime = mtime, size = size, turns = make([dynamic]Pi_Usage_Turn, ctx.heap)}
-				pi_parse_file(full, mtime, &ne.turns)
+				ne := Pi_File_Entry{mtime = mtime, size = size, is_subagent = is_subagent, turns = make([dynamic]Pi_Usage_Turn, ctx.heap)}
+				ne.agent_role, ne.duration_ms = pi_parse_file(full, mtime, is_subagent, &ne.turns)
 				pi_usage_cache.files[strings.clone(full, ctx.heap)] = ne
-				add_turns(ctx.provs, ne.turns[:], ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
+				add_turns(ctx.provs, ctx.sub_agg, ne.turns[:], ne.is_subagent, ne.agent_role, ne.duration_ms, ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
 			}
 		} else {
 			turns := make([dynamic]Pi_Usage_Turn, ctx.heap)
-			pi_parse_file(full, mtime, &turns)
-			add_turns(ctx.provs, turns[:], ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
+			role, dur_ms := pi_parse_file(full, mtime, is_subagent, &turns)
+			add_turns(ctx.provs, ctx.sub_agg, turns[:], is_subagent, role, dur_ms, ctx.cutoff, ctx.week_start, ctx.today_start, ctx.sa)
+			delete(role, ctx.heap)
 			for t in turns {
 				delete(t.provider, ctx.heap)
 				delete(t.model, ctx.heap)
+				delete(t.agent_role, ctx.heap)
 			}
 			delete(turns)
 		}
@@ -476,7 +666,7 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 			if size <= 0 || size > USAGE_PI_FILE_MAX || mtime < ctx.cutoff do continue
 			real := fs_real(full)
 			if real == "" || !within(real, root_real) do continue
-			process_file(ctx, real, mtime, size)
+			process_file(ctx, real, mtime, size, is_subagent = true)
 		}
 		sort_subdirs_newest_first(child_dirs[:])
 		for cd in child_dirs {
@@ -524,7 +714,7 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 				if size <= 0 || size > USAGE_PI_FILE_MAX || mtime < cutoff do continue
 				real := fs_real(full)
 				if real == "" || !within(real, root_real) do continue
-				process_file(&scan_ctx, real, mtime, size)
+				process_file(&scan_ctx, real, mtime, size, is_subagent = false)
 			}
 		}
 		// Walk nested subagent subdirectories (depth 1..3 below <sessions>/<project>/) newest-first
@@ -612,6 +802,47 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 			models   = models,
 		})
 	}
+
+	// Materialize parent-vs-subagent summary and per-role subagent breakdown (sorted by 30d cost, tokens, runs).
+	rkeys := make([dynamic]string, 0, len(sub_agg.roles), context.temp_allocator)
+	for rk in sub_agg.roles do append(&rkeys, rk)
+	rsort := sub_agg.roles
+	context.user_ptr = &rsort
+	slice.sort_by(rkeys[:], proc(a, b: string) -> bool {
+		rm := (^map[string]Role_Agg)(context.user_ptr)
+		ra, rb := rm[a], rm[b]
+		if ra.month.cost != rb.month.cost do return ra.month.cost > rb.month.cost
+		ta, tb := usage_period_tokens(ra.month), usage_period_tokens(rb.month)
+		if ta != tb do return ta > tb
+		if ra.runs != rb.runs do return ra.runs > rb.runs
+		return a < b
+	})
+	n_roles := min(len(rkeys), USAGE_SUBAGENT_ROLES_MAX)
+	roles := make([]Usage_Subagent_Role, n_roles, heap)
+	for rk, i in rkeys[:n_roles] {
+		ra := sub_agg.roles[rk]
+		avg_dur := ra.dur_count > 0 ? ra.dur_sum_ms / ra.dur_count : 0
+		roles[i] = Usage_Subagent_Role{
+			role            = strings.clone(rk, heap),
+			runs            = ra.runs,
+			today_runs      = ra.today_runs,
+			week_runs       = ra.week_runs,
+			today           = ra.today,
+			week            = ra.week,
+			month           = ra.month,
+			avg_duration_ms = avg_dur,
+		}
+	}
+	res.subagent_summary = Usage_Subagent_Summary{
+		parent_today   = sub_agg.parent_today,
+		parent_week    = sub_agg.parent_week,
+		parent_month   = sub_agg.parent_month,
+		subagent_today = sub_agg.subagent_today,
+		subagent_week  = sub_agg.subagent_week,
+		subagent_month = sub_agg.subagent_month,
+		subagent_runs  = sub_agg.subagent_runs,
+		roles          = roles,
+	}
 	return res
 }
 
@@ -619,14 +850,16 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 
 @(private = "file")
 usage_pi_state: struct {
-	entries:  [dynamic]Usage_Account, // heap-owned latest scan
-	scanning: bool,
-	scanned:  bool, // initial scan completed (or started)
-	next_at:  i64,
-	forced:   bool,
+	entries:          [dynamic]Usage_Account, // heap-owned latest scan
+	subagent_summary: Usage_Subagent_Summary, // heap-owned latest scan
+	scanning:         bool,
+	scanned:          bool, // initial scan completed (or started)
+	next_at:          i64,
+	forced:           bool,
 }
 
 usage_pi_entries :: proc() -> []Usage_Account {return usage_pi_state.entries[:]}
+usage_pi_subagent_summary :: proc() -> Usage_Subagent_Summary {return usage_pi_state.subagent_summary}
 
 usage_pi_force :: proc() {
 	usage_pi_state.forced = true
@@ -637,9 +870,12 @@ usage_pi_done_apply :: proc(res: ^Usage_Pi_Result) {
 	usage_pi_state.scanning = false
 	for &e in usage_pi_state.entries do usage_account_owned_free(&e)
 	clear(&usage_pi_state.entries)
+	usage_subagent_summary_free(&usage_pi_state.subagent_summary)
 	if res != nil {
 		for e in res.entries do append(&usage_pi_state.entries, e)
 		clear(&res.entries) // ownership moved into usage_pi_state.entries
+		usage_pi_state.subagent_summary = res.subagent_summary
+		res.subagent_summary = {} // ownership moved into usage_pi_state.subagent_summary
 	}
 	usage_bump_gen()
 }
@@ -695,6 +931,7 @@ when TEST_HOOKS {
 	usage_pi_reset_for_test :: proc() {
 		for &e in usage_pi_state.entries do usage_account_owned_free(&e)
 		clear(&usage_pi_state.entries)
+		usage_subagent_summary_free(&usage_pi_state.subagent_summary)
 		usage_pi_state.scanning = false
 		usage_pi_state.scanned = false
 		usage_pi_state.next_at = 0

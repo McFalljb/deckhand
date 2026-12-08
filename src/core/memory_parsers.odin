@@ -59,6 +59,13 @@ Session_Stats_Row :: struct {
 	compaction_count:          int,
 	user_wait_ms:              i64,
 	user_wait_gaps:            int,
+	agent_role:                string,
+	input_tokens:              i64,
+	output_tokens:             i64,
+	cache_read_tokens:         i64,
+	cost_usd:                  f64,
+	duration_ms:               i64,
+	outcome:                   string,
 	partial_scan:              bool,
 	tail_min_ts_ms:            i64,
 	tool_call_rows:            [dynamic]Tool_Call_Row,
@@ -1204,6 +1211,13 @@ EPISODE_SUMMARY_MAX_BYTES :: 200
 Session_Stats_Acc :: struct {
 	model:                       string,
 	date_ts:                     i64,
+	first_ts_ms:                 i64,
+	last_ts_ms:                  i64,
+	agent_role:                  string,
+	input_tokens:                i64,
+	output_tokens:               i64,
+	cache_read_tokens:           i64,
+	cost_usd:                    f64,
 	tool_calls:                  int,
 	tool_err_count:              int,
 	cur_err_streak:              int,
@@ -1243,13 +1257,29 @@ stats_record_model :: proc(acc: ^Session_Stats_Acc, raw_model: string, alloc: ru
 }
 
 @(private = "file")
-stats_record_ts_iso :: proc(acc: ^Session_Stats_Acc, iso: string) {
+stats_record_ts_ms_span :: proc(acc: ^Session_Stats_Acc, raw_ts: i64) {
+	if raw_ts <= 0 do return
+	ms := raw_ts > 1_000_000_000_000 ? raw_ts : raw_ts * 1000
+	if ms <= 0 do return
+	if acc.first_ts_ms == 0 || ms < acc.first_ts_ms do acc.first_ts_ms = ms
+	if ms > acc.last_ts_ms do acc.last_ts_ms = ms
+}
+
+@(private = "file")
+stats_record_ts_iso :: proc(acc: ^Session_Stats_Acc, iso: string, record_span := true) {
 	if iso == "" do return
 	t, consumed := time.rfc3339_to_time_utc(iso)
 	if consumed <= 0 do return
 	sec := time.time_to_unix(t)
 	if sec > acc.date_ts {
 		acc.date_ts = sec
+	}
+	if record_span {
+		if ms := tool_calls_parse_iso_ms(iso); ms > 0 {
+			stats_record_ts_ms_span(acc, ms)
+		} else if sec > 0 {
+			stats_record_ts_ms_span(acc, sec * 1000)
+		}
 	}
 }
 
@@ -1260,6 +1290,199 @@ stats_record_ts_ms :: proc(acc: ^Session_Stats_Acc, ms: i64) {
 	if sec > acc.date_ts {
 		acc.date_ts = sec
 	}
+	stats_record_ts_ms_span(acc, ms)
+}
+
+@(private = "file")
+stats_json_i64 :: proc(o: json.Object, k: string) -> i64 {
+	#partial switch x in o[k] {
+	case json.Integer: return max(i64(x), 0)
+	case json.Float:   return max(i64(x), 0)
+	}
+	return 0
+}
+
+@(private = "file")
+stats_json_f64 :: proc(o: json.Object, k: string) -> f64 {
+	#partial switch x in o[k] {
+	case json.Integer: return max(f64(x), 0.0)
+	case json.Float:   return max(f64(x), 0.0)
+	}
+	return 0.0
+}
+
+@(private = "file")
+stats_record_usage :: proc(acc: ^Session_Stats_Acc, inp, outp, cache_read: i64, cost: f64) {
+	if inp > 0 do acc.input_tokens += inp
+	if outp > 0 do acc.output_tokens += outp
+	if cache_read > 0 do acc.cache_read_tokens += cache_read
+	if cost > 0 do acc.cost_usd += cost
+}
+
+// Normalizes a subagent role identifier (e.g. "deckhand.worker", "deckhand.reviewer",
+// "blender-artist"). Returns "" if invalid or generic non-role token.
+@(private = "package")
+subagent_normalize_role_name :: proc(raw: string, alloc := context.temp_allocator) -> string {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	s = strings.trim(s, `"'` + "`<>()[]{}:;,")
+	if len(s) == 0 || len(s) > 64 do return ""
+	if strings.contains(s, "..") do return ""
+	switch s {
+	case "pi", "claude", "codex", "copilot", "system", "user", "assistant", "tool", "developer", "true", "false", "subagent":
+		return ""
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) do return ""
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_'
+		if !ok do return ""
+	}
+	return strings.clone(s, alloc)
+}
+
+// Extracts normalized agent role from `<active_agent name="..."/>` (or `name='...'`) inside text.
+@(private = "package")
+subagent_extract_active_agent_tag :: proc(text: string, alloc := context.temp_allocator) -> string {
+	if len(text) < 15 || !strings.contains(text, "<active_agent") do return ""
+	rest := text
+	for {
+		idx := strings.index(rest, "<active_agent")
+		if idx < 0 do return ""
+		after := rest[idx + len("<active_agent"):]
+		gt := strings.index_byte(after, '>')
+		if gt < 0 do return ""
+		tag_body := after[:gt]
+		nidx := strings.index(tag_body, "name=")
+		if nidx >= 0 {
+			val := strings.trim_left_space(tag_body[nidx + len("name="):])
+			if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') {
+				q := val[0]
+				end_q := strings.index_byte(val[1:], q)
+				if end_q > 0 {
+					if norm := subagent_normalize_role_name(val[1:1 + end_q], alloc); norm != "" {
+						return norm
+					}
+				}
+			}
+		}
+		rest = after[gt + 1:]
+	}
+}
+
+// Extracts normalized subagent role from a JSON object's metadata fields (session header or custom entry).
+@(private = "package")
+subagent_extract_role_from_obj :: proc(o: json.Object, alloc := context.temp_allocator) -> string {
+	for k in ([?]string{"agentRole", "agent_role", "subagentRole", "subagent_role", "subagent", "agent", "role"}) {
+		if sv, ok := o[k].(json.String); ok {
+			if norm := subagent_normalize_role_name(string(sv), alloc); norm != "" do return norm
+		}
+	}
+	for k in ([?]string{"systemPrompt", "system_prompt", "customPrompt", "prompt"}) {
+		if sv, ok := o[k].(json.String); ok {
+			if norm := subagent_extract_active_agent_tag(string(sv), alloc); norm != "" do return norm
+		}
+	}
+	return ""
+}
+
+// Fallback subagent role extraction from nested run folder metadata (e.g. "deckhand.worker/run-1" or "worker-run-1").
+@(private = "package")
+subagent_extract_role_from_path :: proc(path_or_rel: string, alloc := context.temp_allocator) -> string {
+	if path_or_rel == "" do return ""
+	low := strings.to_lower(path_or_rel, context.temp_allocator)
+	for seg in strings.split(low, "/", context.temp_allocator) {
+		s := strings.trim_space(seg)
+		if s == "" || s == "session.jsonl" || strings.has_prefix(s, "run-") do continue
+		if strings.has_prefix(s, "deckhand.") {
+			if norm := subagent_normalize_role_name(s, alloc); norm != "" do return norm
+		}
+		switch s {
+		case "worker", "reviewer", "researcher", "simplifier":
+			return fmt.aprintf("deckhand.%s", s, allocator = alloc)
+		}
+		for role in ([?]string{"deckhand.worker", "deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"}) {
+			if strings.contains(s, role) do return strings.clone(role, alloc)
+		}
+	}
+	return ""
+}
+
+// Extracts structured final report outcome from the last assistant message or ending error flag.
+// Recognized values: "done", "partial", "blocked", "approve", "approve-with-fixes", "block", "error", or "".
+@(private = "package")
+stats_extract_outcome :: proc(last_asst_text: string, ended_in_error: bool) -> string {
+	if ended_in_error do return "error"
+	if strings.trim_space(last_asst_text) == "" do return ""
+
+	match_token :: proc(after_raw: string, candidates: []string) -> string {
+		s := strings.trim_left(after_raw, " \t:*`-•>")
+		if len(s) == 0 do return ""
+		for cand in candidates {
+			if len(s) >= len(cand) && strings.equal_fold(s[:len(cand)], cand) {
+				rest := s[len(cand):]
+				// Ensure word boundary (not matching "approve" inside "approved" or "approve-with-fixes")
+				if len(rest) > 0 {
+					c := rest[0]
+					if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+						continue
+					}
+				}
+				// Reject template instructions like "`done | partial | blocked`" or "approve | approve-with-fixes | block"
+				rest_trim := strings.trim_left(rest, " \t`*_")
+				if len(rest_trim) > 0 && rest_trim[0] == '|' do continue
+				return cand
+			}
+		}
+		return ""
+	}
+
+	low := strings.to_lower(last_asst_text, context.temp_allocator)
+	verdict_cands := [?]string{"approve-with-fixes", "approve", "block"}
+	result_cands := [?]string{"done", "partial", "blocked"}
+
+	match_after_marker :: proc(ln, marker: string, cands: []string) -> string {
+		// Scan every occurrence of marker on the line (right-to-left via repeated last_index)
+		// so markdown like "2. **Verdict:** `VERDICT: approve`" matches the inner value cleanly.
+		rest := ln
+		for len(rest) >= len(marker) {
+			idx := strings.last_index(rest, marker)
+			if idx < 0 do break
+			if tok := match_token(rest[idx + len(marker):], cands); tok != "" {
+				return tok
+			}
+			rest = rest[:idx]
+		}
+		return ""
+	}
+
+	// Scan lines in reverse so the final report section wins over any earlier mentions.
+	lines := strings.split_lines(low, context.temp_allocator)
+	for i := len(lines) - 1; i >= 0; i -= 1 {
+		ln := strings.trim_space(lines[i])
+		if ln == "" do continue
+		for mk in ([?]string{"verdict:", "verdict**:", "verdict:**"}) {
+			if tok := match_after_marker(ln, mk, verdict_cands[:]); tok != "" {
+				return tok
+			}
+		}
+		for mk in ([?]string{"result:", "result**:", "result:**"}) {
+			if tok := match_after_marker(ln, mk, result_cands[:]); tok != "" {
+				return tok
+			}
+		}
+		if ln == "## result" || ln == "### result" || ln == "# result" {
+			for j := i + 1; j < len(lines) && j <= i + 3; j += 1 {
+				next_ln := strings.trim_space(lines[j])
+				if next_ln == "" do continue
+				if tok := match_token(next_ln, result_cands[:]); tok != "" {
+					return tok
+				}
+				break
+			}
+		}
+	}
+	return ""
 }
 
 // Structural harness interrupt markers ONLY — never generic substrings like "permission denied",
@@ -1578,6 +1801,7 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 		ts = file_mtime_ns / 1_000_000_000
 	}
 	proj_root := proj_path != "" ? scope_canonical_repo_root(proj_path, alloc) : ""
+	dur_ms := (acc.first_ts_ms > 0 && acc.last_ts_ms >= acc.first_ts_ms) ? (acc.last_ts_ms - acc.first_ts_ms) : 0
 	return Session_Stats_Row{
 		valid                     = true,
 		harness                   = harness,
@@ -1592,6 +1816,12 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 		failed_then_succeeded     = acc.failed_then_succeeded,
 		repeated_prompts          = acc.repeated_prompts,
 		papercut_count            = 0,
+		agent_role                = acc.agent_role,
+		input_tokens              = acc.input_tokens,
+		output_tokens             = acc.output_tokens,
+		cache_read_tokens         = acc.cache_read_tokens,
+		cost_usd                  = acc.cost_usd,
+		duration_ms               = dur_ms,
 	}
 }
 
@@ -2350,6 +2580,7 @@ memory_chunk_claude_transcript :: proc(
 		is_subagent:             bool,
 		cur_msg_id:              string,
 		cur_msg_call_ids:        [dynamic]string,
+		last_asst_text:          string,
 		acc:                     Session_Stats_Acc,
 		tools:                   Tool_Call_Tracker,
 	}
@@ -2521,6 +2752,14 @@ memory_chunk_claude_transcript :: proc(
 		}
 		txt := strings.trim_space(strings.to_string(tb))
 		if role == "assistant" {
+			if u, uok := msg["usage"].(json.Object); uok {
+				inp := stats_json_i64(u, "input_tokens")
+				outp := stats_json_i64(u, "output_tokens")
+				cr := stats_json_i64(u, "cache_read_input_tokens")
+				cost := stats_json_f64(o, "costUSD")
+				if cost <= 0 do cost = stats_json_f64(msg, "costUSD")
+				stats_record_usage(&c.acc, inp, outp, cr, cost)
+			}
 			is_api_err, _ := o["isApiErrorMessage"].(json.Boolean)
 			err_s, _ := o["error"].(json.String)
 			stop_r, _ := msg["stop_reason"].(json.String)
@@ -2530,6 +2769,10 @@ memory_chunk_claude_transcript :: proc(
 			is_abort := stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
 			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
 			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail)
+			if txt != "" {
+				tail := len(txt) > 4096 ? txt[len(txt) - 4096:] : txt
+				c.last_asst_text = strings.clone(tail, c.alloc)
+			}
 		}
 		if txt == "" do return true
 
@@ -2590,6 +2833,7 @@ memory_chunk_claude_transcript :: proc(
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
 	stats_attach_tool_tracker(&stats_row, &ctx.tools, partial_scan)
+	stats_row.outcome = stats_extract_outcome(ctx.last_asst_text, stats_row.ended_in_error)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -2620,6 +2864,7 @@ memory_chunk_pi_transcript :: proc(
 		turn_idx:                int,
 		skipped_oversized_lines: int,
 		is_subagent:             bool,
+		last_asst_text:          string,
 		acc:                     Session_Stats_Acc,
 		tools:                   Tool_Call_Tracker,
 	}
@@ -2654,13 +2899,12 @@ memory_chunk_pi_transcript :: proc(
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
 
+		typ, _ := o["type"].(json.String)
 		outer_ts_ms: i64 = 0
 		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts))
+			stats_record_ts_iso(&c.acc, string(ts), typ != "session")
 			outer_ts_ms = tool_calls_parse_iso_ms(string(ts))
 		}
-
-		typ, _ := o["type"].(json.String)
 		switch typ {
 		case "session":
 			if cwd_v, cok := o["cwd"].(json.String); cok && c.cwd == "" {
@@ -2668,6 +2912,11 @@ memory_chunk_pi_transcript :: proc(
 			}
 			if ts, tok := o["timestamp"].(json.String); tok && c.header_date == "" {
 				if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
+			}
+			if c.is_subagent && c.acc.agent_role == "" {
+				if r := subagent_extract_role_from_obj(o, c.alloc); r != "" {
+					c.acc.agent_role = r
+				}
 			}
 			return true
 		case "compaction":
@@ -2694,6 +2943,13 @@ memory_chunk_pi_transcript :: proc(
 			}
 			return true
 		case "custom":
+			if c.is_subagent && c.acc.agent_role == "" {
+				if d, dok := o["data"].(json.Object); dok {
+					if r := subagent_extract_role_from_obj(d, c.alloc); r != "" {
+						c.acc.agent_role = r
+					}
+				}
+			}
 			if c.goal_title == "" {
 				if ct, _ := o["customType"].(json.String); ct == "pi-goal" {
 					if d, dok := o["data"].(json.Object); dok {
@@ -2741,6 +2997,26 @@ memory_chunk_pi_transcript :: proc(
 
 			role, _ := msg["role"].(json.String)
 			switch role {
+			case "system", "developer":
+				if c.is_subagent && c.acc.agent_role == "" {
+					#partial switch content in msg["content"] {
+					case json.String:
+						if r := subagent_extract_active_agent_tag(string(content), c.alloc); r != "" {
+							c.acc.agent_role = r
+						}
+					case json.Array:
+						for part in content {
+							if po, pok := part.(json.Object); pok {
+								if txt, tok := po["text"].(json.String); tok {
+									if r := subagent_extract_active_agent_tag(string(txt), c.alloc); r != "" {
+										c.acc.agent_role = r
+										break
+									}
+								}
+							}
+						}
+					}
+				}
 			case "user", "assistant":
 				call_batch := 0
 				if role == "assistant" {
@@ -2787,14 +3063,38 @@ memory_chunk_pi_transcript :: proc(
 				}
 				txt := strings.trim_space(strings.to_string(tb))
 				if role == "assistant" {
+					if u, uok := msg["usage"].(json.Object); uok {
+						inp := stats_json_i64(u, "input")
+						if inp == 0 do inp = stats_json_i64(u, "input_tokens")
+						outp := stats_json_i64(u, "output")
+						if outp == 0 do outp = stats_json_i64(u, "output_tokens")
+						cr := stats_json_i64(u, "cacheRead")
+						if cr == 0 do cr = stats_json_i64(u, "cache_read_input_tokens")
+						cost := 0.0
+						if co, cok := u["cost"].(json.Object); cok {
+							cost = stats_json_f64(co, "total")
+						}
+						if cost <= 0 do cost = stats_json_f64(u, "costUSD")
+						if cost <= 0 do cost = stats_json_f64(msg, "costUSD")
+						stats_record_usage(&c.acc, inp, outp, cr, cost)
+					}
 					sr, _ := msg["stopReason"].(json.String)
 					err_msg, _ := msg["errorMessage"].(json.String)
 					stop_err := string(sr) != "aborted" && (string(sr) == "error" || strings.trim_space(string(err_msg)) != "")
 					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg))
+					if txt != "" {
+						tail := len(txt) > 4096 ? txt[len(txt) - 4096:] : txt
+						c.last_asst_text = strings.clone(tail, c.alloc)
+					}
 				}
 				if txt == "" do return true
 
 				if role == "user" {
+					if c.is_subagent && c.acc.agent_role == "" {
+						if r := subagent_extract_active_agent_tag(txt, c.alloc); r != "" {
+							c.acc.agent_role = r
+						}
+					}
 					if stats_is_interrupt_text(txt) {
 						stats_record_interrupt(&c.acc)
 						c.tools.ended_in_error = false
@@ -2886,12 +3186,16 @@ memory_chunk_pi_transcript :: proc(
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
+	if ctx.is_subagent && ctx.acc.agent_role == "" {
+		ctx.acc.agent_role = subagent_extract_role_from_path(src.subagent_run != "" ? src.subagent_run : src.path, alloc)
+	}
 	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
 	stats_attach_tool_tracker(&stats_row, &ctx.tools, partial_scan)
+	stats_row.outcome = stats_extract_outcome(ctx.last_asst_text, stats_row.ended_in_error)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -3398,6 +3702,7 @@ memory_chunk_codex_transcript :: proc(
 		last_text_len:           int,
 		last_from_event:         bool,
 		last_paired:             bool,
+		last_asst_text:          string,
 		acc:                     Session_Stats_Acc,
 		track_skills:            bool,
 		managed_roots:           []string,
@@ -3449,6 +3754,10 @@ memory_chunk_codex_transcript :: proc(
 				c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 			}
 		}
+		if role == "assistant" && txt != "" {
+			tail := len(txt) > 4096 ? txt[len(txt) - 4096:] : txt
+			c.last_asst_text = strings.clone(tail, c.alloc)
+		}
 		c.last_role = role == "user" ? "user" : "assistant"
 		c.last_text_hash = h
 		c.last_text_len = len(txt)
@@ -3477,11 +3786,10 @@ memory_chunk_codex_transcript :: proc(
 			return true
 		}
 
-		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts))
-		}
-
 		typ, _ := o["type"].(json.String)
+		if ts, tok := o["timestamp"].(json.String); tok {
+			stats_record_ts_iso(&c.acc, string(ts), typ != "session_meta")
+		}
 		pl, pl_ok := o["payload"].(json.Object)
 		if !pl_ok {
 			if typ == "session_meta" {
@@ -3515,7 +3823,7 @@ memory_chunk_codex_transcript :: proc(
 				if entry_date != "" {
 					c.header_date = entry_date
 				} else if ts, tok := pl["timestamp"].(json.String); tok {
-					stats_record_ts_iso(&c.acc, string(ts))
+					stats_record_ts_iso(&c.acc, string(ts), false)
 					if d := date_from_str(string(ts)); d != "" do c.header_date = strings.clone(d, c.alloc)
 				}
 			}
@@ -3614,6 +3922,19 @@ memory_chunk_codex_transcript :: proc(
 
 		case "event_msg":
 			pt, _ := pl["type"].(json.String)
+			if pt == "token_count" {
+				if info, iok := pl["info"].(json.Object); iok {
+					if tot, tok := info["total_token_usage"].(json.Object); tok {
+						inp := stats_json_i64(tot, "input_tokens")
+						outp := stats_json_i64(tot, "output_tokens")
+						cr := stats_json_i64(tot, "cached_input_tokens")
+						if inp > c.acc.input_tokens do c.acc.input_tokens = inp
+						if outp > c.acc.output_tokens do c.acc.output_tokens = outp
+						if cr > c.acc.cache_read_tokens do c.acc.cache_read_tokens = cr
+					}
+				}
+				return true
+			}
 			if pt == "turn_aborted" {
 				stats_record_interrupt(&c.acc)
 				return true
@@ -3675,6 +3996,7 @@ memory_chunk_codex_transcript :: proc(
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
 	stats_row.chunks_complete = collect_turns && !chunks_truncated && ctx.skipped_oversized_lines == 0
 	stats_row.episode_summary = memory_build_episode_summary(ctx.first_prompt, title, ctx.acc.edited_files[:ctx.acc.edited_file_count], ctx.acc.tool_err_count, alloc)
+	stats_row.outcome = stats_extract_outcome(ctx.last_asst_text, stats_row.ended_in_error)
 	return chunks, title, project_path, read_stamp, stats_row, true
 }
 
@@ -3864,7 +4186,7 @@ memory_chunk_copilot_transcript :: proc(
 
 		entry_date := ""
 		if ts, tok := o["timestamp"].(json.String); tok {
-			stats_record_ts_iso(&c.acc, string(ts))
+			stats_record_ts_iso(&c.acc, string(ts), typ != "session.start" && typ != "session.resume")
 			if d := date_from_str(string(ts)); d != "" do entry_date = strings.clone(d, c.alloc)
 		}
 		ts_date := entry_date != "" ? entry_date : (c.header_date != "" ? c.header_date : c.file_date)
@@ -3886,7 +4208,7 @@ memory_chunk_copilot_transcript :: proc(
 				if entry_date != "" {
 					c.header_date = entry_date
 				} else if st, ok := data["startTime"].(json.String); ok {
-					stats_record_ts_iso(&c.acc, string(st))
+					stats_record_ts_iso(&c.acc, string(st), false)
 					if d := date_from_str(string(st)); d != "" do c.header_date = strings.clone(d, c.alloc)
 				}
 			}

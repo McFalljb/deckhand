@@ -80,8 +80,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "10"
-MEMORY_SCHEMA_VERSION_NUM :: 10
+MEMORY_SCHEMA_VERSION :: "11"
+MEMORY_SCHEMA_VERSION_NUM :: 11
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -731,9 +731,14 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
 		if prev_ver == "9" {
 			if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
+			if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			return true, ""
 		}
-		if derr := memory_create_v10_schema(db, prev_ver); derr != "" do return false, derr
+		if prev_ver == "10" {
+			if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
+			return true, ""
+		}
+		if derr := memory_create_v11_schema(db, prev_ver); derr != "" do return false, derr
 		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
 			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
 				return false, verr
@@ -761,9 +766,9 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (e.g. v7/v8 -> v10), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
-	// outside the transaction. In-place additive v9 -> v10 keeps existing chunks & FTS live without VACUUM.
-	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != MEMORY_SCHEMA_VERSION {
+	// On destructive schema upgrade (e.g. v7/v8 -> v11), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. In-place additive v9 -> v10 -> v11 keeps existing chunks & FTS live without VACUUM.
+	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
 	}
 
@@ -854,11 +859,31 @@ memory_migrate_v9_to_v10 :: proc(db: ^sq.DB) -> string {
 		if err := memory_add_column_if_missing(db, "session_stats", c[0], c[1]); err != "" do return err
 	}
 	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
+	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '10');")
+}
+
+// Additive in-place idempotent migration v10 -> v11: adds per-role subagent attribution,
+// token/cost accounting, wall-clock duration, and structured outcome columns to session_stats.
+@(private = "package")
+memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
+	stats_cols := [?][2]string{
+		{"agent_role",        "TEXT NOT NULL DEFAULT ''"},
+		{"input_tokens",      "INTEGER NOT NULL DEFAULT 0"},
+		{"output_tokens",     "INTEGER NOT NULL DEFAULT 0"},
+		{"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"cost_usd",          "REAL NOT NULL DEFAULT 0.0"},
+		{"duration_ms",       "INTEGER NOT NULL DEFAULT 0"},
+		{"outcome",           "TEXT NOT NULL DEFAULT ''"},
+	}
+	for c in stats_cols {
+		if err := memory_add_column_if_missing(db, "session_stats", c[0], c[1]); err != "" do return err
+	}
+	if err := sq.exec(db, "CREATE INDEX IF NOT EXISTS idx_session_stats_role ON session_stats(agent_role, date_ts);"); err != "" do return err
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '" + MEMORY_SCHEMA_VERSION + "');")
 }
 
 @(private = "file")
-memory_create_v10_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
+memory_create_v11_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
@@ -963,11 +988,19 @@ memory_create_v10_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			end_error_sig TEXT NOT NULL DEFAULT '',
 			compaction_count INTEGER NOT NULL DEFAULT 0,
 			user_wait_ms INTEGER NOT NULL DEFAULT 0,
-			user_wait_gaps INTEGER NOT NULL DEFAULT 0
+			user_wait_gaps INTEGER NOT NULL DEFAULT 0,
+			agent_role TEXT NOT NULL DEFAULT '',
+			input_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens INTEGER NOT NULL DEFAULT 0,
+			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+			cost_usd REAL NOT NULL DEFAULT 0.0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			outcome TEXT NOT NULL DEFAULT ''
 		);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_session_id ON session_stats(session_id);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_scope ON session_stats(harness, account_id, project_root, model, date_ts);
 		CREATE INDEX IF NOT EXISTS idx_session_stats_date_harness ON session_stats(date_ts, harness, project_root, model);
+		CREATE INDEX IF NOT EXISTS idx_session_stats_role ON session_stats(agent_role, date_ts);
 	` + MEMORY_TOOL_CALLS_SCHEMA_SQL + `
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('turn_numbering_version', '` + MEMORY_TURN_NUMBERING_VERSION + `');
@@ -2031,7 +2064,7 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.ins_curated_fts, errs[13] = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_transcript_fts, errs[14] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_tool_fts, errs[15] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, errs[16] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)")
+	s.ins_stats, errs[16] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
 	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)")
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
@@ -2294,6 +2327,13 @@ memory_index_one :: proc(
 		sq.bind_int64(stmts.ins_stats, 21, i64(stats_row.compaction_count))
 		sq.bind_int64(stmts.ins_stats, 22, stats_row.user_wait_ms)
 		sq.bind_int64(stmts.ins_stats, 23, i64(stats_row.user_wait_gaps))
+		sq.bind_text(stmts.ins_stats, 24, src.is_subagent ? stats_row.agent_role : "")
+		sq.bind_int64(stmts.ins_stats, 25, stats_row.input_tokens)
+		sq.bind_int64(stmts.ins_stats, 26, stats_row.output_tokens)
+		sq.bind_int64(stmts.ins_stats, 27, stats_row.cache_read_tokens)
+		sq.bind_double(stmts.ins_stats, 28, stats_row.cost_usd)
+		sq.bind_int64(stmts.ins_stats, 29, stats_row.duration_ms)
+		sq.bind_text(stmts.ins_stats, 30, stats_row.outcome)
 		sq.step(stmts.ins_stats)
 	}
 

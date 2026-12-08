@@ -104,7 +104,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"claude", {"claude_history", "claude_readonly_ids", "claude_disk", "claude_disk_chats"}},
 	{"live", {"live"}}, // a separate core's runtime the window shows (core_live.odin)
 	{"machines", {"machines"}}, // other machines over SSH and their links (machines.odin)
-	{"usage", {"usage"}}, // quota and usage per account (usage.odin)
+	{"usage", {"usage", "usage_subagents"}}, // quota and usage per account + subagent breakdown (usage.odin)
 	{"mods", {"mod_actions", "mod_prompt", "mod_panels", "mod_bars", "mod_styles"}}, // registered mod actions, active UI prompt, and UI-only mod surfaces (mod_host.odin, mod_surfaces.odin)
 }
 

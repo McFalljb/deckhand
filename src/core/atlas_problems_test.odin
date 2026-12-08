@@ -2808,10 +2808,14 @@ atlas_problems_pr2b_session_error_end :: proc(t: ^testing.T) {
 		ap_insert_session_stats(db, sp, "pi", "", "/p/a", ts_s, true, "err:oneday_end")
 	}
 
-	// Verify validator accepts session_error_end and rejects removed retry_loop.
-	testing.expect(t, !atlas_problem_detector_valid("retry_loop"), "removed retry_loop must be rejected by detector_valid")
+	// Verify validator accepts session_error_end, retry_loop, and high_compaction (and rejects unknown).
+	testing.expect(t, atlas_problem_detector_valid("retry_loop"), "retry_loop must be accepted by detector_valid")
+	testing.expect(t, atlas_problem_detector_valid("high_compaction"), "high_compaction must be accepted by detector_valid")
+	testing.expect(t, !atlas_problem_detector_valid("user_wait"), "deferred user_wait must be rejected by detector_valid")
 	testing.expect(t, atlas_problem_detector_valid("session_error_end"), "detector_valid must accept session_error_end")
 	testing.expect_value(t, atlas_problem_detector_tag("session_error_end"), "enderr")
+	testing.expect_value(t, atlas_problem_detector_tag("retry_loop"), "retry")
+	testing.expect_value(t, atlas_problem_detector_tag("high_compaction"), "compact")
 
 	atlas_problems_test_set_tz_offset_s(i64(0))
 	defer atlas_problems_test_set_tz_offset_s(nil)
@@ -3080,8 +3084,12 @@ atlas_problems_pr2b_occurrences_and_authority :: proc(t: ^testing.T) {
 		r := run_command(Atlas_Problem_Occurrences{problem_id = tc.id}, home_tab)
 		testing.expectf(t, r.ok && strings.contains(r.data, tc.want_total), "occurrences for %s: ok=%v err=%q data=%s", tc.id, r.ok, r.error, r.data)
 	}
-	r_retry_id := run_command(Atlas_Problem_Occurrences{problem_id = "prob_retry_0123456789ab"}, home_tab)
-	testing.expect(t, !r_retry_id.ok && strings.contains(r_retry_id.error, "invalid problem_id"), "removed prob_retry_ tag must fail validation")
+	r_wait_id := run_command(Atlas_Problem_Occurrences{problem_id = "prob_wait_0123456789ab"}, home_tab)
+	testing.expect(t, !r_wait_id.ok && strings.contains(r_wait_id.error, "invalid problem_id"), "deferred prob_wait_ tag must fail validation")
+	_, retry_id_ok := atlas_problem_id_parse("prob_retry_0123456789ab")
+	_, compact_id_ok := atlas_problem_id_parse("prob_compact_0123456789ab")
+	testing.expect(t, retry_id_ok, "prob_retry_ tag must pass validation")
+	testing.expect(t, compact_id_ok, "prob_compact_ tag must pass validation")
 
 	// ---- E. Async on shared atlas_problems_pool + shared 1-in-flight-per-caller slot + cancellation ----
 	Occ_Fin :: struct { rid: u64, priv, ok: bool, data, err: string }

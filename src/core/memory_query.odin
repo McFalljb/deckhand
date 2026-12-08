@@ -680,7 +680,14 @@ CREATE TABLE sessions (
 	interrupts INTEGER,
 	failed_then_succeeded INTEGER,
 	repeated_prompts INTEGER,
-	episode_summary TEXT
+	episode_summary TEXT,
+	agent_role TEXT,
+	input_tokens INTEGER,
+	output_tokens INTEGER,
+	cache_read_tokens INTEGER,
+	cost_usd REAL,
+	duration_ms INTEGER,
+	outcome TEXT
 );
 CREATE TABLE events (
 	chunk_id TEXT,
@@ -815,8 +822,10 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			session_id, harness, project, account, model, title, date,
 			turn_count, chunks_complete, tool_calls, max_err_streak,
 			max_identical_call_streak, interrupts, failed_then_succeeded,
-			repeated_prompts, episode_summary
-		) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+			repeated_prompts, episode_summary,
+			agent_role, input_tokens, output_tokens, cache_read_tokens,
+			cost_usd, duration_ms, outcome
+		) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
 	`)
 	if is_err != "" || ins_sess == nil do return nil, false, is_err != "" ? is_err : "failed to prepare sessions insert"
 	defer sq.finalize(ins_sess)
@@ -854,7 +863,11 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			       COALESCE(st.tool_calls, 0), COALESCE(st.max_err_streak, 0),
 			       COALESCE(st.max_identical_call_streak, 0), COALESCE(st.interrupts, 0),
 			       COALESCE(st.failed_then_succeeded, 0), COALESCE(st.repeated_prompts, 0),
-			       s.episode_summary
+			       s.episode_summary,
+			       COALESCE(st.agent_role, ''), COALESCE(st.input_tokens, 0),
+			       COALESCE(st.output_tokens, 0), COALESCE(st.cache_read_tokens, 0),
+			       COALESCE(st.cost_usd, 0.0), COALESCE(st.duration_ms, 0),
+			       COALESCE(st.outcome, '')
 			FROM sources s
 			LEFT JOIN session_stats st ON st.source_path = s.path
 			WHERE s.kind = 'transcript' AND s.session_id = ?1
@@ -881,6 +894,13 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 		row_fts: i64 = 0
 		row_rep: i64 = 0
 		row_ep := ""
+		row_agent_role := ""
+		row_in_tok: i64 = 0
+		row_out_tok: i64 = 0
+		row_cr_tok: i64 = 0
+		row_cost: f64 = 0.0
+		row_dur_ms: i64 = 0
+		row_outcome := ""
 		for sq.step(st) == sq.ROW {
 			count += 1
 			if count == 1 {
@@ -902,6 +922,13 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 				row_fts = sq.column_int64(st, 16)
 				row_rep = sq.column_int64(st, 17)
 				row_ep = sq.column_text(st, 18)
+				row_agent_role = sq.column_text(st, 19)
+				row_in_tok = sq.column_int64(st, 20)
+				row_out_tok = sq.column_int64(st, 21)
+				row_cr_tok = sq.column_int64(st, 22)
+				row_cost = sq.column_double(st, 23)
+				row_dur_ms = sq.column_int64(st, 24)
+				row_outcome = sq.column_text(st, 25)
 			}
 		}
 		sq.finalize(st)
@@ -935,6 +962,13 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 		sq.bind_int64(ins_sess, 14, row_fts)
 		sq.bind_int64(ins_sess, 15, row_rep)
 		sq.bind_text(ins_sess, 16, ep_s)
+		sq.bind_text(ins_sess, 17, row_agent_role)
+		sq.bind_int64(ins_sess, 18, row_in_tok)
+		sq.bind_int64(ins_sess, 19, row_out_tok)
+		sq.bind_int64(ins_sess, 20, row_cr_tok)
+		sq.bind_double(ins_sess, 21, row_cost)
+		sq.bind_int64(ins_sess, 22, row_dur_ms)
+		sq.bind_text(ins_sess, 23, row_outcome)
 		if sq.step(ins_sess) != sq.DONE {
 			return nil, false, "failed inserting session into sandbox"
 		}
@@ -953,7 +987,11 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			       COALESCE(st.tool_calls, 0), COALESCE(st.max_err_streak, 0),
 			       COALESCE(st.max_identical_call_streak, 0), COALESCE(st.interrupts, 0),
 			       COALESCE(st.failed_then_succeeded, 0), COALESCE(st.repeated_prompts, 0),
-			       s.episode_summary
+			       s.episode_summary,
+			       COALESCE(st.agent_role, ''), COALESCE(st.input_tokens, 0),
+			       COALESCE(st.output_tokens, 0), COALESCE(st.cache_read_tokens, 0),
+			       COALESCE(st.cost_usd, 0.0), COALESCE(st.duration_ms, 0),
+			       COALESCE(st.outcome, '')
 			FROM sources s
 			LEFT JOIN session_stats st ON st.source_path = s.path
 			%s
@@ -1007,6 +1045,13 @@ mq_materialize_snapshot :: proc(job: ^Memory_Query_Job, cancelled: ^bool) -> (me
 			sq.bind_int64(ins_sess, 14, sq.column_int64(st, 14))
 			sq.bind_int64(ins_sess, 15, sq.column_int64(st, 15))
 			sq.bind_text(ins_sess, 16, ep_s)
+			sq.bind_text(ins_sess, 17, sq.column_text(st, 17))
+			sq.bind_int64(ins_sess, 18, sq.column_int64(st, 18))
+			sq.bind_int64(ins_sess, 19, sq.column_int64(st, 19))
+			sq.bind_int64(ins_sess, 20, sq.column_int64(st, 20))
+			sq.bind_double(ins_sess, 21, sq.column_double(st, 21))
+			sq.bind_int64(ins_sess, 22, sq.column_int64(st, 22))
+			sq.bind_text(ins_sess, 23, sq.column_text(st, 23))
 			if sq.step(ins_sess) != sq.DONE {
 				return nil, false, "failed inserting session into sandbox"
 			}
@@ -2131,7 +2176,14 @@ memory_describe_apply :: proc(c: Memory_Describe, caller: Caller) -> (r: Result,
 		`{"name":"interrupts","type":"INTEGER"},` +
 		`{"name":"failed_then_succeeded","type":"INTEGER"},` +
 		`{"name":"repeated_prompts","type":"INTEGER"},` +
-		`{"name":"episode_summary","type":"TEXT"}],`)
+		`{"name":"episode_summary","type":"TEXT"},` +
+		`{"name":"agent_role","type":"TEXT"},` +
+		`{"name":"input_tokens","type":"INTEGER"},` +
+		`{"name":"output_tokens","type":"INTEGER"},` +
+		`{"name":"cache_read_tokens","type":"INTEGER"},` +
+		`{"name":"cost_usd","type":"REAL"},` +
+		`{"name":"duration_ms","type":"INTEGER"},` +
+		`{"name":"outcome","type":"TEXT"}],`)
 	strings.write_string(&b, `"events":[` +
 		`{"name":"chunk_id","type":"TEXT"},` +
 		`{"name":"session_id","type":"TEXT"},` +

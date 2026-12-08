@@ -529,6 +529,7 @@ State :: struct {
 	live:                  Core_Live, // the core's runtime a window in another process shows (core_live.odin; not saved)
 	machines:              []Machine_View, // Settings › Machines: each machine and its link's status (machines.odin; not saved)
 	usage:                 []Usage_Account, // quota and usage per coding-agent account (usage.odin; saved there)
+	usage_subagents:       Usage_Subagent_Summary, // parent vs subagent spend & per-role breakdown (usage_pi.odin)
 	mod_actions:           [dynamic]Mod_Registered_Action, // registered mod palette actions (mod_host.odin; data-only, not saved)
 	mod_prompt:            Mod_UI_Prompt_State, // active mod_ui_prompt input/pick dialog (mod_host.odin; not saved)
 	mod_panels:            [dynamic]Mod_Panel, // mod UI panels (mod_surfaces.odin; UI stream only, never in get_state)

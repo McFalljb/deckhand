@@ -186,8 +186,10 @@ atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path:
 	} else if !force_overwrite && strings.contains(r.error, "already exists at source_path") {
 		if ac, ok := &atlas_page.drawer.(Atlas_Drawer_Adopt_Restore); from_confirm && ok && ac.id == id {
 			ac.force_overwrite = true
-		} else {
+		} else if atlas_drawer_can_replace(Atlas_Drawer_Adopt_Restore) {
 			atlas_adopt_confirm_set(id, source_path, dest_path, remove_copy = remove_copy, force_overwrite = true)
+		} else {
+			toast_show(r.error, err = true)
 		}
 		app.redraw = true
 	} else {

@@ -81,6 +81,38 @@ atlas_mod_hit_reg_clip_blocks_scrolled_off_buttons :: proc(t: ^testing.T) {
 	// Pointer over btn_below's raw bounding box (outside scroll viewport!) -> MUST NOT hit!
 	clay.SetPointerState({out_el.boundingBox.x + 20, out_el.boundingBox.y + 15}, false)
 	testing.expect_value(t, ui_hit_lookup(), Hit(nil))
+
+	// Non-clip container test: a container WITHOUT Clay `clip` (like atlas_mem_browse_wrap / panels)
+	// still blocks hits outside its bounding box solely via ui_kit's `clip_id` check!
+	nonclip_id := clay.ID("atlas_nonclip_box")
+	overflow_btn_id := clay.ID("atlas_nonclip_overflow_btn")
+	ui_hit_reset()
+	clay.BeginLayout()
+	if clay.UI(clay.ID("atlas_clip_root2"))({
+		layout = {sizing = {clay.SizingFixed(800), clay.SizingFixed(600)}, layoutDirection = .TopToBottom},
+	}) {
+		if clay.UI(nonclip_id)({
+			layout = {sizing = {clay.SizingFixed(200), clay.SizingFixed(60)}, layoutDirection = .TopToBottom},
+		}) {
+			ui_hit_clip_begin(nonclip_id)
+			defer ui_hit_clip_end()
+			if clay.UI(clay.ID("atlas_nonclip_spacer"))({
+				layout = {sizing = {clay.SizingFixed(100), clay.SizingFixed(120)}},
+			}) {}
+			ui_hit_reg(overflow_btn_id, Hit_Atlas{what = .Mem_Rebuild})
+			if clay.UI(overflow_btn_id)({
+				layout = {sizing = {clay.SizingFixed(120), clay.SizingFixed(30)}},
+			}) {}
+		}
+	}
+	_ = clay.EndLayout(0)
+	nc_el := clay.GetElementData(nonclip_id)
+	ov_el := clay.GetElementData(overflow_btn_id)
+	testing.expect(t, nc_el.found && ov_el.found, "non-clip test elements laid out")
+	clay.SetPointerState({ov_el.boundingBox.x + 15, ov_el.boundingBox.y + 10}, false)
+	testing.expect(t, clay.PointerOver(overflow_btn_id), "Clay itself considers non-clipped overflow child hovered")
+	testing.expect(t, !clay.PointerOver(nonclip_id), "pointer is outside non-clip container bounds")
+	testing.expect_value(t, ui_hit_lookup(), Hit(nil))
 }
 
 // 2. Derived atlas_row_mutating tracks active ops and clears cleanly on completion, failure, and timeout.
@@ -142,7 +174,8 @@ atlas_mod_derived_mutating_lifecycle :: proc(t: ^testing.T) {
 	// Initially false.
 	testing.expect(t, !atlas_mod_mutating("mod-x"), "mod-x initially not mutating")
 
-	// (a) Completion path: true while in flight, false after ok reply.
+	// (a) Completion path: true while in flight, STAYS true after ok reply while Mods refresh is
+	//     in flight (preventing duplicate click on stale row), then clears once Mods refresh lands!
 	atlas_page_click({what = .Mod_Approve, idx = 0})
 	testing.expect(t, atlas_mod_mutating("mod-x"), "mod-x mutating while approve in flight")
 	testing.expect(t, !atlas_mod_mutating("other-mod"), "unrelated mod is not mutating")
@@ -150,7 +183,18 @@ atlas_mod_derived_mutating_lifecycle :: proc(t: ^testing.T) {
 	req1 := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
 	client.results[strings.clone(req1, heap)] = core.Result{ok = true}
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_mod_mutating("mod-x"), "mod-x mutating cleared after ok reply")
+	testing.expect(t, atlas_page.res[.Mods].load.async.active, "Mods refresh started after approve ok")
+	testing.expect(t, atlas_mod_mutating("mod-x"), "mod-x stays mutating until Mods refresh completes")
+	mods_req := strings.clone(atlas_page.res[.Mods].load.async.req_id, context.temp_allocator)
+	client.results[strings.clone(mods_req, heap)] = core.Result{ok = true, data = strings.clone(`{"mods":[]}`, heap)}
+	_ = atlas_page_tick()
+	testing.expect(t, !atlas_mod_mutating("mod-x"), "mod-x mutating cleared once Mods refresh landed")
+	// Re-seed mod-x for error and timeout checks below.
+	ma2 := atlas_res_reset_arena(.Mods)
+	mods2 := make([dynamic]core.Atlas_Wire_Mod, 0, 1, ma2)
+	append(&mods2, core.Atlas_Wire_Mod{id = strings.clone("mod-x", ma2), name = strings.clone("Mod X", ma2), status = strings.clone("pending_approval", ma2), hash = strings.clone("h-x", ma2)})
+	atlas_page.mods = mods2[:]
+	atlas_page.res[.Mods].loaded = true
 
 	// (b) Error path: true while in flight, false after error reply.
 	atlas_page_click({what = .Mod_Disable, idx = 0})
@@ -327,4 +371,45 @@ atlas_mod_focus_widget_canonical_and_legacy_compat :: proc(t: ^testing.T) {
 	atlas_focus_clear()
 	core.inbox_drain()
 	testing.expect_value(t, state.focus_widget, "")
+}
+
+// 5. Mem_Open schema mismatch preserves old arena (no UAF) and late adopt preview never clobbers
+//    an unrelated drawer opened by the user while the preview was in flight.
+@(test)
+atlas_mod_mem_open_no_uaf_and_late_preview_drawer_guard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_atlas := atlas_page
+	saved_toast := toast
+	toast = {}
+	defer {
+		toast_clear()
+		toast = saved_toast
+		atlas_page_cleanup()
+		atlas_page = saved_atlas
+	}
+
+	atlas_page = {tab = .Memory, inbox_expanded = -1}
+	// First, load a valid memory open response into Mem_Open's arena.
+	atlas_page.mem_open_seq = 1
+	atlas_memory_open_apply(core.Result{ok = true, data = `{"content":"original body text"}`}, 1, "hit-1")
+	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
+	testing.expect_value(t, atlas_page.mem_open_body, "original body text")
+
+	// Now a schema-mismatched response missing "content" arrives: MUST fail cleanly WITHOUT
+	// freeing the old Mem_Open arena, so mem_open_id and mem_open_body remain valid!
+	atlas_page.mem_open_seq = 2
+	atlas_memory_open_apply(core.Result{ok = true, data = `{"id":"hit-2"}`}, 2, "hit-2")
+	testing.expect_value(t, atlas_page.res[.Mem_Open].load.err, "unexpected memory response format")
+	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
+	testing.expect_value(t, atlas_page.mem_open_body, "original body text")
+
+	// Late adopt preview arriving while user is typing in Subprof_New drawer MUST NOT clobber it!
+	atlas_drawer_set(Atlas_Drawer_Subprof_New{})
+	tf_set(&atlas_page.drawer_field, "my-custom-agent")
+	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Inst_Adopt), "Inst_Adopt cannot replace Subprof_New")
+	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Skill_Adopt), "Skill_Adopt cannot replace Subprof_New")
+	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Skills_Adopt_All), "Skills_Adopt_All cannot replace Subprof_New")
+	testing.expect(t, !atlas_drawer_can_replace(Atlas_Drawer_Adopt_Restore), "Adopt_Restore cannot replace Subprof_New")
+	testing.expect(t, atlas_drawer_can_replace(Atlas_Drawer_Subprof_New), "Subprof_New can replace itself")
+	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
 }

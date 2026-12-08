@@ -233,6 +233,7 @@ atlas_skill_scope_op_clear :: proc(abandon := false) {
 atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
 	if source_path == "" do return
 	if atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do return
+	if !atlas_drawer_can_replace(Atlas_Drawer_Skill_Adopt) do atlas_drawer_clear()
 	atlas_page.skill_adopt_op = .Single_Preview
 	atlas_load_str_set(&atlas_page.skill_adopt_req_source, source_path)
 	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
@@ -269,6 +270,7 @@ atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
 		toast_show("Could not parse skill adoption preview", err = true)
 		return
 	}
+	if !atlas_drawer_can_replace(Atlas_Drawer_Skill_Adopt) do return
 	prev_projects := ""
 	if sa, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && sa.source_path == wire.source_path && sa.projects != "" {
 		prev_projects = strings.clone(sa.projects, context.temp_allocator)
@@ -345,6 +347,7 @@ atlas_skills_adopt_all_preview :: proc() {
 			return
 		}
 	}
+	if !atlas_drawer_can_replace(Atlas_Drawer_Skills_Adopt_All) do atlas_drawer_clear()
 	atlas_page.skill_adopt_op = .Bulk_Preview
 	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
 	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
@@ -384,6 +387,7 @@ atlas_skills_adopt_all_preview_apply :: proc(r: core.Result) {
 		toast_show("No adoptable native skills found")
 		return
 	}
+	if !atlas_drawer_can_replace(Atlas_Drawer_Skills_Adopt_All) do return
 	atlas_drawer_set(Atlas_Drawer_Skills_Adopt_All{
 		count          = wire.count,
 		skipped_count  = len(wire.skipped),

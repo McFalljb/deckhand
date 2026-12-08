@@ -111,22 +111,24 @@ Atlas_Op_Kind :: enum u8 {
 }
 
 Atlas_Async_Op :: struct {
-	kind:  Atlas_Op_Kind,
-	async: Client_Async,
-	key:   string, // heap; item id / target / proposal id for per-item in-flight guards
-	arg1:  string, // heap; verb / op / label / mode
-	arg2:  string, // heap; target / summary / path
-	uval:  u64,    // change_id, etc.
-	bval:  bool,   // refresh / next_enabled / broad_projects
+	kind:      Atlas_Op_Kind,
+	async:     Client_Async,
+	await_res: bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
+	key:       string, // heap; item id / target / proposal id for per-item in-flight guards
+	arg1:      string, // heap; verb / op / label / mode
+	arg2:      string, // heap; target / summary / path
+	uval:      u64,    // change_id, etc.
+	bval:      bool,   // refresh / next_enabled / broad_projects
 }
 
 Atlas_Op_Spec :: struct {
-	fail_msg:       string,
-	ok_msg:         string,
-	invalidates:    bit_set[Atlas_Resource],
-	refresh_all:    bool,
-	refresh_on_err: bool,
-	silent_err:     bool,
+	fail_msg:           string,
+	ok_msg:             string,
+	invalidates:        bit_set[Atlas_Resource],
+	refresh_all:        bool,
+	refresh_on_err:     bool,
+	hold_until_refresh: bool, // keep derived mutating true after ok reply until invalidated resource refresh lands
+	silent_err:         bool,
 	// Optional hooks:
 	//   on_raw: takes full ownership of applying r (including !r.ok / r.pending)
 	//   on_done: runs on r.ok && !r.pending; returns true if it already toasted (suppresses ok_msg)
@@ -299,6 +301,14 @@ atlas_drawer_clear_if :: proc($T: typeid) {
 	if _, ok := atlas_page.drawer.(T); ok do atlas_drawer_clear()
 }
 
+// Returns true when no drawer is open or the currently open drawer already has type T.
+// Prevents late async preview/overwrite replies from clobbering an unrelated drawer the user opened.
+atlas_drawer_can_replace :: proc($T: typeid) -> bool {
+	if atlas_page.drawer == nil do return true
+	_, ok := atlas_page.drawer.(T)
+	return ok
+}
+
 // Replaces any open inline drawer cleanly (freeing old heap strings first).
 // Callers passing slices/strings borrowed from the previous drawer must clone to temp_allocator first.
 atlas_drawer_set :: proc(next: Atlas_Drawer) {
@@ -362,52 +372,6 @@ atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false
 		return {}, false
 	}
 	return res, is_ready
-}
-
-atlas_load_poll :: proc(l: ^Atlas_Async_Load, apply: proc(core.Result), retry: proc(bool)) -> bool {
-	status, r := client_async_poll(&l.async, ATLAS_LOAD_TIMEOUT)
-	switch status {
-	case .Idle:
-		return false
-	case .Pending:
-		if l.async.active && !l.header_shown && time.tick_since(l.async.sent_at) >= ATLAS_LOAD_HEADER_DELAY {
-			l.header_shown = true
-			return true
-		}
-		return false
-	case .Done:
-		was_dirty := l.dirty
-		was_mutated := l.mutated
-		l.dirty = false
-		l.mutated = false
-		l.header_shown = false
-		if was_mutated && was_dirty && client.sock != nil && !client.lost {
-			retry(false)
-			return true
-		}
-		apply(r)
-		if was_dirty && client.sock != nil && !client.lost {
-			retry(false)
-		}
-		return true
-	case .Lost:
-		l.dirty = false
-		l.mutated = false
-		l.header_shown = false
-		atlas_load_set_err(l, LOST_NOTE)
-		return true
-	case .Timed_Out:
-		was_dirty := l.dirty
-		l.dirty = false
-		l.mutated = false
-		l.header_shown = false
-		atlas_load_set_err(l, "Timed out waiting for Deckhand's background core")
-		if was_dirty && client.sock != nil && !client.lost {
-			retry(false)
-		}
-		return true
-	}
-	return false
 }
 
 // ---- Atlas_Resource table & typed wire decode ----
@@ -691,7 +655,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Policy_Suggest:
 		return {fail_msg = "Could not check past sessions", refresh_all = true, on_done = atlas_policy_suggest_done}
 	case .Memory_Curate:
-		return {fail_msg = "Memory update failed", invalidates = {.Mem_Browse}, on_done = atlas_memory_curate_done, on_fail = atlas_memory_curate_fail}
+		return {fail_msg = "Memory update failed", invalidates = {.Mem_Browse}, hold_until_refresh = true, on_done = atlas_memory_curate_done, on_fail = atlas_memory_curate_fail}
 	case .Ledger_Check:
 		return {fail_msg = "Integrity check failed", invalidates = {.Ledger, .Overview}, on_done = atlas_ledger_check_done}
 	case .Ledger_Undo:
@@ -729,7 +693,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Synthesis_Run:
 		return {fail_msg = "Could not check patterns", invalidates = {.Overview, .Proposals}, on_done = atlas_synthesis_done}
 	case .Weekly_Learned_Undo:
-		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true}
+		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true, hold_until_refresh = true}
 	case .Policy_Toggle:
 		return {fail_msg = "Could not update policy", invalidates = {.Policies}, refresh_all = true, on_done = atlas_policy_toggle_done}
 	case .Rejection_Restore:
@@ -737,11 +701,11 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Mod_Restart_Safe:
 		return {fail_msg = "Restart without mods failed", ok_msg = "Mods paused & hosts stopped", invalidates = {.Mods, .Overview}, refresh_all = true}
 	case .Mod_Approve:
-		return {fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true}
+		return {fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Mod_Disable:
-		return {fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true}
+		return {fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Mod_Revert:
-		return {fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true}
+		return {fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Skill_Graduate:
 		return {fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
 	case .Skill_Archive:
@@ -807,6 +771,25 @@ atlas_ops_poll :: proc() -> bool {
 	changed := false
 	i := 0
 	for i < len(atlas_page.ops) {
+		// Completed op held only while its invalidated resource refresh is still in flight.
+		if atlas_page.ops[i].await_res != {} {
+			still_waiting := false
+			for res in Atlas_Resource {
+				if res in atlas_page.ops[i].await_res && atlas_page.res[res].load.async.active {
+					still_waiting = true
+					break
+				}
+			}
+			if !still_waiting {
+				atlas_op_free_fields(&atlas_page.ops[i], abandon = false)
+				ordered_remove(&atlas_page.ops, i)
+				changed = true
+				app.redraw = true
+				continue
+			}
+			i += 1
+			continue
+		}
 		status, r := client_async_poll(&atlas_page.ops[i].async, ATLAS_ACTION_TIMEOUT)
 		if status == .Pending {
 			i += 1
@@ -822,7 +805,33 @@ atlas_ops_poll :: proc() -> bool {
 		spec := atlas_op_spec(op.kind)
 		switch status {
 		case .Done:
-			_ = atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
+			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
+			// Hold derived mutating state until the invalidated resource refresh lands for ops
+			// whose rows remain visible on stale data until reload (Mod_*, Weekly_Learned_Undo,
+			// weekly Ledger_Undo, Memory_Curate).
+			hold := spec.hold_until_refresh || (op.kind == .Ledger_Undo && arg1_t == "weekly")
+			if ok && hold {
+				wait := spec.invalidates
+				if op.kind == .Ledger_Undo && arg1_t == "weekly" do wait += {.Overview}
+				active_wait: bit_set[Atlas_Resource]
+				for res in Atlas_Resource {
+					if res in wait && atlas_page.res[res].load.async.active {
+						active_wait += {res}
+					}
+				}
+				if active_wait != {} {
+					heap := runtime.heap_allocator()
+					append(&atlas_page.ops, Atlas_Async_Op{
+						kind      = op.kind,
+						await_res = active_wait,
+						key       = key_t != "" ? strings.clone(key_t, heap) : "",
+						arg1      = arg1_t != "" ? strings.clone(arg1_t, heap) : "",
+						arg2      = arg2_t != "" ? strings.clone(arg2_t, heap) : "",
+						uval      = op.uval,
+						bval      = op.bval,
+					})
+				}
+			}
 		case .Lost:
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)

@@ -1576,8 +1576,8 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 	heap := runtime.heap_allocator()
 	drawer_cases := [6]struct{ label: string, el: string }{
 		{"new", "atlas_subprof_new_drawer"},
-		{"clone", "atlas_subprof_card"},
-		{"meta", "atlas_subprof_card"},
+		{"clone", "atlas_subprof_clone_bar"},
+		{"meta", "atlas_subprof_meta_drawer"},
 		{"reset", "atlas_subprof_reset_confirm"},
 		{"adopt_all", "atlas_subprof_adopt_all_card"},
 		{"adopt", "atlas_subprof_adopt_drawer"},

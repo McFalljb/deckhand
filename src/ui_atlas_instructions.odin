@@ -70,6 +70,7 @@ atlas_inst_adopt_op_clear :: proc(abandon := false) {
 atlas_inst_adopt_preview :: proc(source_path, target: string) {
 	if source_path == "" do return
 	if atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm do return
+	if !atlas_drawer_can_replace(Atlas_Drawer_Inst_Adopt) do atlas_drawer_clear()
 	tgt := target != "" ? target : "global"
 	atlas_page.inst_adopt_op = .Preview
 	atlas_load_str_set(&atlas_page.inst_adopt_req_source, source_path)
@@ -106,6 +107,7 @@ atlas_inst_adopt_preview_apply :: proc(r: core.Result) {
 		toast_show("Could not parse adoption preview", err = true)
 		return
 	}
+	if !atlas_drawer_can_replace(Atlas_Drawer_Inst_Adopt) do return
 	heap := runtime.heap_allocator()
 	atlas_drawer_set(Atlas_Drawer_Inst_Adopt{
 		source_path          = strings.clone(wire.source_path, heap),

@@ -1712,7 +1712,8 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "failed weekly_learned undo must not disable row")
 	_ = test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
 
-	// Second click retries: while in flight derived mutating is true, and once reply arrives it clears and kicks off refresh.
+	// Second click retries: while in flight derived mutating is true, and after ok reply it stays
+	// mutating until the follow-up overview refresh lands (preventing double-click on stale row).
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
 	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "weekly_learned row mutating while in flight")
 	retry_undo_ids := test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
@@ -1722,8 +1723,14 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 		client_io(50)
 		_ = atlas_page_tick()
 	}
-	testing.expect(t, !atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "derived mutating clears once undo reply lands")
 	testing.expect(t, atlas_page.res[.Overview].load.async.active, "successful weekly_learned undo kicks off overview refresh")
+	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "successful weekly_learned undo keeps row mutating until overview refresh lands")
+	// Once overview refresh completes, the held mutating op clears cleanly.
+	ov_req := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
+	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ov_req))
+	client_io(50)
+	_ = atlas_page_tick()
+	testing.expect(t, !atlas_weekly_mutating("mem_wk_1", 91), "mutating clears once overview refresh lands")
 
 	// Failed Mod_Approve must NOT leave mutating=true.
 	fail_mod_id := fmt.tprintf("w%d", client.next + 1)

@@ -270,7 +270,6 @@ atlas_memory_open_hit :: proc(idx: int) {
 	}
 }
 
-@(private = "file")
 atlas_memory_open_apply :: proc(r: core.Result, seq: u64, hit_id: string) {
 	if seq != atlas_page.mem_open_seq do return
 	l := &atlas_page.res[.Mem_Open].load
@@ -286,16 +285,19 @@ atlas_memory_open_apply :: proc(r: core.Result, seq: u64, hit_id: string) {
 		app.redraw = true
 		return
 	}
+	// Validate required "content" field on a temp decode BEFORE swapping the Mem_Open arena so a
+	// malformed/schema-mismatched response never frees the previous mem_open_id / mem_open_body!
+	probe: core.Atlas_Wire_Memory_Open
+	if atlas_decode_temp(r.data, &probe) && probe.content == "" && !strings.contains(r.data, `"content"`) {
+		atlas_load_set_err(l, "unexpected memory response format")
+		atlas_load_str_set(&atlas_page.mem_open_err_id, hit_id)
+		app.redraw = true
+		return
+	}
 	wire: core.Atlas_Wire_Memory_Open
 	ok, oa := atlas_res_decode(.Mem_Open, r, &wire, "result")
 	if !ok {
 		atlas_load_str_set(&atlas_page.mem_open_err_id, hit_id)
-		return
-	}
-	if wire.content == "" && !strings.contains(r.data, `"content"`) {
-		atlas_load_set_err(l, "unexpected memory response format")
-		atlas_load_str_set(&atlas_page.mem_open_err_id, hit_id)
-		app.redraw = true
 		return
 	}
 	atlas_page.mem_open_id = strings.clone(hit_id, oa)

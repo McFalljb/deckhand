@@ -919,6 +919,7 @@ Command :: union {
 	Set_Review_Budget,
 	Set_Review_Model,
 	Set_Investigator_Model,
+	Set_Atlas_Auto_Investigate,
 	// Atlas A5 learned instruction rules, drift lint, 90d pruning & weekly curator report (instruction_rules.odin, curator.odin; #192 A5)
 	Atlas_Overview,
 	Curator_Report,
@@ -1949,6 +1950,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_review_enabled(c)
 	case Set_Review_Budget:
 		return apply_set_review_budget(c)
+	case Set_Atlas_Auto_Investigate:
+		return apply_set_atlas_auto_investigate(c)
 	case Set_Atlas_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false

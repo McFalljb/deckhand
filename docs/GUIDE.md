@@ -2754,6 +2754,15 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   skill that allows Atlas patches, an AGENTS.md rule through the usual rule limits, a triggered
   lesson, or a fix brief), unless the Case is muted, you rejected the same change before, or the
   change repeats something already in your memory or the repo's `AGENTS.md`.
+  Opt-in auto-investigation (`set_atlas_auto_investigate`, local user only, off by default, no UI;
+  persisted as `atlas_auto_investigate` in workspace settings) lets Deckhand start at most one
+  investigation per rolling 24 hours on its own, with the same propose-only rules: it can only stage
+  a change in the Inbox for your approval. It starts only while learning is on and not paused,
+  Harness Health has not paused your investigator model, and the daily review budget keeps room for
+  the investigations you start yourself, and only for a papercut Case Deckhand stamped itself or a
+  Harness / MCP Breakage Case that is not muted, not already waiting for your approval or applied,
+  and has changed since it was last investigated. Its tokens count as `kind = "auto_investigate"`
+  in `review-budget.json`.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —

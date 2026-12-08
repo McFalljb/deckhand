@@ -1507,3 +1507,123 @@ atlas_investigate_v2_routing_skill_rule_lesson :: proc(t: ^testing.T) {
 	testing.expect(t, investigate_dedup_hit("Pass PATH=/usr/bin:$PATH before ./build.sh to use Xcode clang.", ctx3) != "", "near-duplicate of a Recall entry detected")
 	testing.expect_value(t, investigate_dedup_hit("Use --safe with widget-cli on E42.", ctx3), "")
 }
+
+// Opt-in auto-investigation gate (Harness v3 PR 4): default off, `.User_Here` switch persisted in
+// settings, and every launch condition enforced; a launch is one propose-only priority-3 run.
+@(test)
+atlas_auto_investigate_gate_default_off_and_every_condition :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("auto")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test()
+	defer atlas_cases_reset_for_test()
+	atlas_auto_investigate_reset_for_test()
+	defer atlas_auto_investigate_reset_for_test()
+	defer { state.settings.atlas_auto_investigate = false; state.settings.review_daily_token_budget = 0 }
+
+	payload := "```json\n{\"verdict\":\"benign\",\"summary\":\"Expected\",\"cause\":\"Probe\",\"confidence\":\"high\",\"evidence_refs\":[],\"fix\":{\"kind\":\"nothing_to_do\",\"target\":\"\",\"op\":\"\",\"trigger_kind\":\"\",\"trigger_key\":\"\",\"content\":\"\"}}\n```"
+	nd := fmt.tprintf("%s/auto-out.jsonl", env.root)
+	_ = os.write_entire_file(nd, inv_ndjson_for(payload))
+	delete(state.settings.pi_path)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "fake-pi-auto.sh", fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", nd))
+
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+	tp := fmt.tprintf("%s/auto-0.jsonl", env.proj_a)
+	_ = os.write_entire_file(tp, transmute([]u8)string(`{"type":"session","id":"a0"}` + "\n" + `{"type":"message","message":{"role":"user","content":[{"type":"text","text":"the build script picked the wrong clang"}]}}` + "\n"))
+	_, auto_sid_h := inv_insert_src(db, tp, env.proj_a, "", "", time.now()._nsec / 1_000_000_000 - 3600)
+	auto_sid := strings.clone(auto_sid_h, context.temp_allocator)
+	delete(auto_sid_h)
+	auto_refs := make([dynamic]string, 0, 1, context.temp_allocator)
+	append(&auto_refs, fmt.tprintf("%s#1", auto_sid))
+
+	pc := "case_pc_0123456789ab"
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = pc, source_kind = "papercut", severity_tier = 2, status = "observed", title = "build script papercut",
+		core_stamped = true, target_kind = "tool", target_name = "build-script", evidence_refs = auto_refs,
+	})
+	testing.expectf(t, uerr == "", "upsert case: %s", uerr)
+	now := time.now()._nsec / 1_000_000_000
+
+	// 1. Default off: a fresh Settings has the switch off and nothing launches.
+	fresh: Settings
+	testing.expect(t, !fresh.atlas_auto_investigate, "auto-investigation defaults to off")
+	state.settings.atlas_auto_investigate = false
+	_, ok0, why0 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, !ok0 && strings.contains(why0, "off"), "off refuses: %s", why0)
+	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), "")
+
+	// 2. The switch is `.User_Here` only and persisted.
+	testing.expect(t, !run_command(Set_Atlas_Auto_Investigate{on = true}, Caller{kind = .Control}).ok, "agents cannot enable auto-investigation")
+	testing.expect(t, !run_command(Set_Atlas_Auto_Investigate{on = true}, Caller{kind = .UI, web = true}).ok, "a paired browser cannot enable auto-investigation")
+	testing.expect(t, !state.settings.atlas_auto_investigate, "refused callers change nothing")
+	r_on := run_command(Set_Atlas_Auto_Investigate{on = true}, Caller{kind = .UI})
+	testing.expectf(t, r_on.ok && state.settings.atlas_auto_investigate, "local user enables: %s", r_on.error)
+	testing.expect(t, strings.contains(workspace_json(), `"atlas_auto_investigate":true`), "setting persisted in workspace settings")
+
+	// 3. Every launch condition is enforced.
+	state.settings.learning_paused = true
+	_, ok1, why1 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, !ok1 && strings.contains(why1, "learning"), "paused learning refuses: %s", why1)
+	state.settings.learning_paused = false
+
+	atlas_health_record_outcome(investigator_effective_model(), "failed", `{"type":"error","status":401,"errorCode":"authentication_error","message":"bad key"}`, "")
+	testing.expect(t, atlas_health_is_paused_for(investigator_effective_model()), "auth error pauses the investigator model")
+	_, ok2, why2 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, !ok2 && strings.contains(why2, "Harness Health"), "Harness Health pause refuses: %s", why2)
+	atlas_health_reset()
+
+	state.settings.review_daily_token_budget = ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS / 2
+	_, ok3, why3 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, !ok3 && strings.contains(why3, "budget"), "no budget headroom refuses: %s", why3)
+	state.settings.review_daily_token_budget = 0
+
+	testing.expect(t, atlas_auto_investigate_case_eligible(Atlas_Case{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 10}), "core-stamped papercut Case qualifies")
+	testing.expect(t, atlas_auto_investigate_case_eligible(Atlas_Case{case_id = "case_tool_aaaaaaaaaaaa", source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_BREAKAGE, status = "observed", updated_ts = 10}), "tier-1 Harness/MCP Breakage Case qualifies")
+	for bad in ([]Atlas_Case{
+		{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = false, severity_tier = 2, status = "observed", updated_ts = 10},
+		{case_id = "case_pc_cccccccccccc", source_kind = "papercut", core_stamped = true, unverified_source = true, severity_tier = 2, status = "observed", updated_ts = 10},
+		{case_id = "case_corr_dddddddddddd", source_kind = "recurring_correction", severity_tier = 2, status = "observed", updated_ts = 10},
+		{case_id = "case_tool_eeeeeeeeeeee", source_kind = "tool_problem", severity_tier = 2, status = "observed", updated_ts = 10},
+		{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "change_ready", updated_ts = 10},
+		{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "applied", updated_ts = 10},
+		{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "investigating", updated_ts = 10},
+		{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "resolved", updated_ts = 10},
+		{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 10, last_investigated_ts = 10},
+	}) {
+		testing.expectf(t, !atlas_auto_investigate_case_eligible(bad), "ineligible Case must not qualify: %s %s tier=%d status=%s", bad.case_id, bad.source_kind, bad.severity_tier, bad.status)
+	}
+
+	// 4. All conditions hold: one propose-only run at priority 3 for the eligible Case.
+	sync.atomic_store(&inv_test_hook_ready, false)
+	sync.atomic_store(&inv_test_hook_release, false)
+	investigate_test_before_spawn = inv_test_hold_before_spawn
+	_, ok4, why4 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, ok4, "eligible Case is picked: %s", why4)
+	launched := atlas_auto_investigate_tick(now, force = true)
+	testing.expect_value(t, launched, pc)
+	deadline := time.tick_now()
+	for !sync.atomic_load(&inv_test_hook_ready) && time.tick_since(deadline) < 10 * time.Second do time.sleep(5 * time.Millisecond)
+	testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "auto run reached the before-spawn hook within 10s")
+	c_mid, _, _ := atlas_cases_get(pc)
+	testing.expect_value(t, c_mid.status, "investigating")
+	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), "") // never a second launch the same day
+	sync.atomic_store(&inv_test_hook_release, true)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "auto run finishes")
+	investigate_test_before_spawn = nil
+	c_after, _, _ := atlas_cases_get(pc)
+	testing.expect_value(t, c_after.last_verdict, "benign")
+	testing.expect_value(t, pending_proposals_refresh(), 0)
+	testing.expect_value(t, review_budget_auto_investigations_24h(review_budget_path()), 1)
+
+	// 5. At most one run per rolling 24h (the budget ledger survives a restart of the in-memory guard).
+	atlas_auto_investigate_reset_for_test()
+	_, ok5, why5 := atlas_auto_investigate_pick(now)
+	testing.expectf(t, !ok5 && strings.contains(why5, "24h"), "per-day cap refuses: %s", why5)
+
+	// 6. A muted Case never qualifies.
+	_, _, merr := rejection_mute_case(pc, "build script papercut", "noise", 2, 0)
+	testing.expectf(t, merr == "", "mute case: %s", merr)
+	testing.expect(t, !atlas_auto_investigate_case_eligible(Atlas_Case{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99}), "muted Case must not qualify")
+}

@@ -778,6 +778,7 @@ Set_Agent_Model.model
 Set_Agent_Name.name
 Set_Antigravity_Account_Default.account
 Set_Appearance.mode
+Set_Atlas_Auto_Investigate.on
 Set_Atlas_Learns.on
 Set_Bell.dock
 Set_Bell.errors

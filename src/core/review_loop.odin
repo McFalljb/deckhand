@@ -4866,6 +4866,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 review_idle_tick :: proc(now := time.Time{}) {
 	_ = now
 	_ = review_harvest_finished()
+	_ = atlas_auto_investigate_tick() // opt-in, off by default; throttled to one check per 5 minutes
 }
 
 @(private = "file")

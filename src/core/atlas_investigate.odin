@@ -163,7 +163,7 @@ investigate_neutralize_text :: proc(s: string, max_bytes: int, allocator := cont
 	return allocator == context.temp_allocator ? out : strings.clone(out, allocator)
 }
 
-@(private = "file")
+@(private = "package")
 investigate_preflight :: proc() -> string {
 	if !state.settings.atlas_learns do return "Atlas learning is off (enable Atlas learns in Atlas Settings to investigate problems)"
 	if state.settings.learning_paused do return "Atlas learning is paused (resume learning in Atlas Settings to investigate problems)"

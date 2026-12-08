@@ -437,6 +437,7 @@ Settings :: struct {
 	// Atlas A3 end-of-session review loop settings (review_loop.odin; #192 A3)
 	review_disabled:           bool, // default false (enabled when atlas_learns is on)
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
+	atlas_auto_investigate:    bool, // opt-in propose-only background Investigator (default false; atlas_auto_investigate.odin)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
 	// Opt-in cross-project memory search for local project tabs (memory_index.odin; default false)

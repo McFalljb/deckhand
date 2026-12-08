@@ -40,7 +40,7 @@ Tradeoffs & invariants preserved, Bounded implementation sketch, Verdict.
 ```ts
 subagent({ agent: "deckhand.simplifier", task: "<brief>", cwd: "<wt>", model: "<provider/id:high>", async: true })
 ```
-Prefer a strong reasoning model (ideally different from the original author) with fresh context.
+Prefer a strong reasoning model (ideally different from the original author) with fresh context. You can also configure `deckhand.simplifier`'s default `model`, `thinking`, `fallbackModels`, or `crossProvider: true` in `<main folder>/instructions/agents/simplifier.md` (YAML frontmatter, editable in **Atlas → Instructions & Skills → Subagent Profiles**).
 
 ## 4. Act on the verdict
 - Verify the simplifier's claims against the code and the original goal.

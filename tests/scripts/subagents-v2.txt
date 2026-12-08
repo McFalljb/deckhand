@@ -1,0 +1,95 @@
+# Subagents v2 end-to-end offline integration scene (tests/scripts/subagents-v2.sh).
+wait 1000
+waitfor subagents-v2 10000
+
+# 1. Verify structured v2 right-sidebar Subagents execution cards from fake bridge
+waitstate 10000 open_sessions.0.tabs.0.panels.0.panel subagents
+assert_state layout.right_open true
+assert_state open_sessions.0.tabs.0.panels.0.rows.1.id wf-1
+assert_state open_sessions.0.tabs.0.panels.0.rows.1.group_id wf-1
+assert_state open_sessions.0.tabs.0.panels.0.rows.1.cost_text $0.14
+assert_state open_sessions.0.tabs.0.panels.0.rows.1.progress 0.5
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.id run-worker
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.group_id wf-1
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.indent 1
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.cost_text $0.09
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.progress 0.75
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.actions.0.id steer
+assert_state open_sessions.0.tabs.0.panels.0.rows.2.actions.0.prompt Message to steer deckhand.worker
+shot subagents-v2/panel-cards
+
+# 2. Verify panel.action round-trip with prompted text through fake bridge
+ui_command {"type":"panel.action","tab_id":$pitab,"panel":"subagents","row":"run-worker","action":"steer","text":"Focus on docs and scene"}
+assert_finished ok true
+waitstate 5000 open_sessions.0.tabs.0.panels.0.rows.2.subtitle Steered: Focus on docs and scene
+shot subagents-v2/panel-steered
+
+# 3. Verify custom global & project subagent profile CRUD, listing, cloning, native adoption, and delete
+# 3a. Initial listing: 4 built-in profiles, 7 starter templates, and 1 discovered native Claude agent
+ui_command {"type":"subagent_profiles_get"}
+assert_result ok true
+assert_result data.profiles.# 4
+assert_result data.templates.# 7
+assert_result data.custom_files.# 1
+assert_result data.custom_files.0.harness claude
+assert_result data.custom_files.0.name legacy-auditor
+
+# 3b. Create global custom profile from security-auditor template
+ui_command {"type":"subagent_profile_create","slug":"perf-auditor","template":"security-auditor","scope":"global","description":"Checks latency and allocation regressions"}
+assert_result ok true
+assert_result data.slug perf-auditor
+assert_result data.scope_kind global
+
+# 3c. Create project-scoped custom profile with YAML frontmatter fields
+ui_command {"type":"subagent_profile_create","slug":"repo-helper","template":"docs-writer","scope":"project","project_cwd":"@PROJ@","description":"Maintains demo repo documentation","mode":"writer","thinking":"low"}
+assert_result ok true
+assert_result data.slug repo-helper
+assert_result data.scope_kind project
+
+# 3d. Clone global custom profile into a new slug
+ui_command {"type":"subagent_profile_clone","source_role":"perf-auditor","target_slug":"perf-auditor-clone","scope":"global"}
+assert_result ok true
+assert_result data.slug perf-auditor-clone
+assert_result data.source_role perf-auditor
+
+# 3e. Adopt discovered native .claude/agents/legacy-auditor.md into Deckhand (copy-only)
+ui_command {"type":"subagent_adopt","source_path":"@NATIVE_AGENT@","scope":"global","archive_native":false}
+assert_result ok true
+assert_result data.slug legacy-auditor
+assert_result data.harness claude
+
+# 3f. Verify all profiles appear in subagent_profiles_get (4 built-ins + 4 custom/adopted = 8)
+ui_command {"type":"subagent_profiles_get"}
+assert_result ok true
+assert_result data.profiles.# 8
+assert_result data.custom_files.0.already_in_deckhand true
+
+# 3g. Delete perf-auditor and verify profile count drops to 7
+ui_command {"type":"subagent_profile_delete","role":"perf-auditor","scope":"global"}
+assert_result ok true
+ui_command {"type":"subagent_profiles_get"}
+assert_result ok true
+assert_result data.profiles.# 7
+
+# 4. Navigate Atlas -> Instructions & Skills cleanly with zero errors
+key k cmd
+type Atlas: Instructions & Skills
+assert_palette 0 action:atlas_tab_skills_rules
+key enter
+eventually
+assert_state home.open true
+assert_drawn Subagent Profiles
+shot subagents-v2/atlas-instructions-skills
+
+# 5. Navigate full Usage page cleanly (including offline seeded Subagents Breakdown)
+key k cmd
+type Usage
+assert_palette 0 action:usage_page
+key enter
+eventually
+assert_drawn Usage
+assert_drawn Parent vs Subagents
+shot subagents-v2/usage-page
+key escape
+wait 200
+quit

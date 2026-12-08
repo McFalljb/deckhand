@@ -21,8 +21,8 @@ running when the window closes (⌘Q), when the core restarts, and through an up
 
 - **The command.** A Claude tab is a terminal tab (`Tab_Kind` `Claude_Tab`) inside an open
   session, never in Home. It starts `$SHELL -l -c '<check>; exec claude "$@"' claude --plugin-dir
-  <plugin> [--settings <Deckhand's status line>] [--resume <id>] [flags]` (the status line: §6c) in the session's folder (or one inside it), so `claude` gets
-  the user's login PATH and environment. When `claude` is not on that PATH, the check tries
+  <staged-plugin> [--agents <global-agents-json>] [--settings <Deckhand's status line>] [--resume <id>] [flags]` (the status line: §6c) in the session's folder (or one inside it), so `claude` gets
+  the user's login PATH and environment. The staged plugin (`subagent_export.odin` / `claude_staged_plugin_dir`, `<data dir>/harness-skills/claude-deckhand/<sha16>/`) overlays Deckhand's bundled plugin with active built-in, custom global, and registered-project subagent `.md` files (unified YAML frontmatter, zero writer/read-only lockouts); `--agents` is emitted only for global user-owned agents setting `mcpServers` or `permissionMode` (128 KiB cap, never overriding Claude Code built-in names, and omitted if the user passed `--agents`). When `claude` is not on that PATH, the check tries
   `~/.local/bin` and `~/.claude/local`, else prints why and how to fix it (exit 127). Deckhand
   does not set `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`, respects an inherited `CLAUDE_CONFIG_DIR` and
   never switches accounts on its own (§1b). Claude Code's session markers (`CLAUDECODE`,
@@ -662,8 +662,10 @@ message; the tab closes at once and the comments stay pending until the hook tak
 
 ## 6a. Todos and subagents in the right column
 
-While a Claude tab is the active tab, the right column shows **its** panels, in the same look as
-pi's: **Subagents** (`● Explore` running, `✓ Explore` done, its description below) and **Todos**
+While a Claude tab (or standalone Antigravity tab) is the active tab, the right column shows
+**its** panels, in the same look as pi's: structured clickable **Subagent cards** (title,
+redacted task summary, **Running** / **Done** badge, live elapsed time, model/tool/todo chips,
+and indented live todo rows under running subagents) and **Todos**
 (`Todos 1/3`, `✓` done, `▸` in progress with its active form, `○` pending). On pi's tab (or any
 other) the column shows pi's panels; a Claude tab with nothing yet shows "Nothing
 running · Todos and subagents from Claude".
@@ -672,10 +674,13 @@ running · Todos and subagents from Claude".
   main conversation's only), the Task tools one task at a time (`claude.task`: TaskCreated,
   TaskUpdate, TaskCompleted; Claude Code uses these or TodoWrite, depending on the model and
   `CLAUDE_CODE_ENABLE_TASKS`), and subagents (`claude.subagent`: the Agent tool's PreToolUse gives
-  type and description, SubagentStart/SubagentStop the agent's id). Never a prompt, a transcript
-  path or a subagent's result.
-- **Untrusted, bounded**: §3's table. Deckhand builds the rows; the CLI also cuts what it sends
-  (100 todos, 200 bytes each).
+  type, description, and optional `model`; SubagentStart/SubagentStop give the agent's id and
+  optional local `transcript_path`; never `args.Prompt` or a subagent's result). Clicking a card
+  with a reported local transcript path dispatches `panel.action` (local Mac user only) to open a
+  `memory_redact`-sanitized excerpt in a tab (strictly excluding credential paths and cleaning up
+  temporary excerpt files on tab close).
+- **Untrusted, bounded**: §3's table. Deckhand builds the structured `Panel_Row` cards itself; the
+  CLI also cuts what it sends (100 todos, 200 bytes each).
 - **Out of order**: async hooks can arrive in any order. Each report carries `seq` (the hook's
   start, monotonic ns): an older list or task change never overwrites a newer one; a subagent's
   launch and start pair by type either way round; a stop before its start stays done.
@@ -857,8 +862,15 @@ record with harness `.Agy`: Google's `agy` CLI in the tab, in the chosen Antigra
 profile (`--gemini_dir <profile> --app_data_dir antigravity-acp`, shared with pi's Antigravity
 extension, `agy_accounts.odin`; falls back to agy's default folder with a note if an `agy` rejects
 those flags). Non-keyring accounts run with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, matching pi's
-keyring rule. Deckhand adds no token,
-socket, hooks, settings, plugin, permission flag or gate, and never turns off agy's self-update.
+keyring rule. Deckhand adds no permission flag, settings override, or MCP server, and never turns
+off agy's self-update. For Deckhand-managed profiles (never `~/.gemini/` or user `.Found`/`.Added`
+folders), Deckhand links two managed plugins under `<profile>/config/plugins/`: `deckhand-skills`
+(shared skills + `SessionStart`, `PostToolUse`, `SubagentStart`, and `SubagentStop` hooks, passing
+`DECKHAND_CLI`/`DECKHAND_SOCKET`/`DECKHAND_CLAUDE_TOKEN` so hooks feed memory, skill usage, and
+structured right-sidebar Subagent cards with redacted non-credential transcript open, never sending
+`args.Prompt`) and an atomic `deckhand-subagents` symlink to `<export_root>/agy-subagents/<sha16>/`
+for global, non-project-restricted managed subagents (unlinked when zero agents apply; project
+agents are omitted because an Antigravity profile is shared across tabs).
 Status is agy's own OSC 7501: agy asks `ESC]7501;?` (BEL) and reports only once answered, as
 `app=antigravity`, with no `id=`. Its start-up `blocked:kind=auth` is held back for 3 s
 (`AGY_AUTH_DEBOUNCE`): an idle in that time replaces it unseen; still the latest then, it shows as

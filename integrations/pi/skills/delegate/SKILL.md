@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Split work into self-contained tasks and run them as parallel background pi-subagents children (deckhand.worker, deckhand.researcher, deckhand.simplifier), each with a complete brief and its own git worktree for edits, then collect, verify and relay their reports. Use without being asked for multi-step implementation, external research, multi-source investigations, and long runs. Not for single-fact lookups or quick checks. Main session only.
+description: Split work into self-contained tasks and run them as parallel background pi-subagents children (deckhand.worker, deckhand.researcher, deckhand.simplifier, or custom Deckhand subagent profiles), each with a complete brief and its own git worktree for edits, then collect, verify and relay their reports. Use without being asked for multi-step implementation, external research, multi-source investigations, and long runs. Not for single-fact lookups or quick checks. Main session only.
 ---
 
 # Delegate to background subagents (pi-subagents)
@@ -18,6 +18,7 @@ is authorized by AGENTS.md.
 - `deckhand.researcher` — deep external research across web, official docs, RFCs, papers, conference talks, benchmarks, and postmortems (see skill `research`).
 - `deckhand.reviewer` — fresh-context, read-only adversarial code/design review (see skill `adversarial-review`).
 - `deckhand.simplifier` — fresh-context, read-only design & simplification critic, ad-hoc or when review rounds keep surfacing issues (see skill `simplify`).
+- Custom Deckhand profiles (`<main folder>/instructions/agents/<slug>.md` or trusted `<project>/.deckhand/agents/<slug>.md`, managed in **Atlas → Instructions & Skills → Subagent Profiles**) — registered dynamically alongside the built-in roles; YAML frontmatter configures `mode`, `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`/`excludeTools`, `skills`, and `mcpServers` without writer/read-only lockouts.
 - Keep in the parent: decisions, synthesis, talking to the user, single-fact lookups, and small low-risk edits.
 - One writer per checkout. Two tasks that edit the same files are one task, or run one after the other.
 
@@ -65,6 +66,7 @@ subagent({ agent: "deckhand.worker", task: "<brief>", cwd: "<worktree>", async: 
 - Redirect a running worker: `subagent({ action: "steer", id, message })`.
 - Answer supervisor questions with `subagent_supervisor({ action: "reply", replyTo, message })` (ask the user about material choices).
 - Stop: `subagent({ action: "stop", id })`.
+- The user can also inspect live structured **Subagent cards** in Deckhand's right sidebar (click to peek/open transcript, inline **Steer…** / **Reply to supervisor…** / **Resume…**, **Re-run**, **Open Changes / Diff**, **Interrupt** / **Stop**, and collapsible workflow/nested trees).
 
 ## 6. Collect and verify
 - Check every worker's claims yourself: `git -C <wt> log --oneline origin/main..`, `git -C <wt> diff --stat origin/main..`. A report without exact check commands and results is not done: send it back with `resume`.

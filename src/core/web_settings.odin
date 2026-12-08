@@ -29,7 +29,7 @@ WEB_SETTINGS_SECTION :: "webset"
 
 // The settings a browser cannot use even though their command is not this Mac's user's only:
 // they open the window's own sheets (the setup sheet, the shortcuts list).
-WEB_SETTINGS_AT_MAC := [?]string{"pi_status", "claude_status", "codex_status", "copilot_status", "setup", "shortcuts"}
+WEB_SETTINGS_AT_MAC := [?]string{"pi_status", "claude_status", "codex_status", "agy_status", "copilot_status", "setup", "shortcuts"}
 
 // The sections a change of which may change the page.
 @(private = "file")
@@ -347,7 +347,7 @@ web_setting_items :: proc(b: ^strings.Builder, s: ^Setting, rows: []Settings_Fil
 	}
 	acts := make([dynamic]string, context.temp_allocator)
 	switch s.id {
-	case "pi_status", "claude_status", "codex_status", "copilot_status":
+	case "pi_status", "claude_status", "codex_status", "agy_status", "copilot_status":
 		for r in rows do if r.group == "agents" && setting_for_row(r.path) == s do item(b, &n, r, nil, "")
 	case "machines":
 		for r in rows do if strings.has_prefix(r.path, MACHINE_ROW) || strings.has_prefix(r.path, MACHINE_CHECK_ROW) {

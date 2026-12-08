@@ -9,8 +9,14 @@ package core
 //              → {path, text, based_on, id, date, note (the note does not read as a form), err,
 //                 form, owners [{label, value, folder}], models [{id, thinking}], atlas_model, default_model}
 //   op "write" (the form's fields, base: the note it is written into ("" new: id, date), path)
-//              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok}
+//              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok,
+//                 warnings (the parser's, about the note as written)}
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
+//
+// The form also carries the note's settings the window's form leaves as they are (its Advanced
+// section): enabled, touches, worktree and the ## Check section's command. Each is written only
+// when sent (an older page sends none: the note's own stay), and only when it differs from what
+// the note says (its line stays as it was otherwise).
 
 import "core:fmt"
 import "core:slice"
@@ -42,6 +48,20 @@ Job_Draft :: struct {
 	date:         string `cmd:"omit,red=bytes"`,
 	path:         string `cmd:"omit,red=bytes"`,
 	text:         string `cmd:"omit,red=bytes"`,
+	// write: the Advanced settings (not sent: the note's own stay)
+	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false
+	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated ("" = none: the line goes)
+	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
+	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Check section's command ("" = no section)
+}
+
+// The note's settings the Advanced section shows beside the form's (job_draft_extra_of).
+@(private = "file")
+Job_Draft_Extra :: struct {
+	enabled:  bool,
+	touches:  string, // comma-separated
+	worktree: string, // as written ("" = no line)
+	check:    string,
 }
 
 JOB_DRAFT_PRESETS := [Sched_Preset]string {
@@ -61,12 +81,14 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		id, date := job_new_id_date()
 		path, text, note_err := "", "", ""
 		f: Job_Form
+		x := Job_Draft_Extra{enabled = true} // a new note: enabled: true (job_template)
 		if c.job != "" {
 			for r in state.jobs do if r.id == c.job do path = r.path
 			if path == "" do return fail("no such job")
 			data, ok := job_note_read_no_link(path)
 			if !ok do return fail(fmt.tprintf("could not read %s", fs_display(path)))
 			text = string(data)
+			x = job_draft_extra_of(text, path)
 			ferr: string
 			f, ferr = job_form_from_note(text)
 			if ferr != "" {
@@ -95,7 +117,7 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		fmt.sbprintf(&b, `,"note":%v,"err":`, note_err != "")
 		json_quote(&b, note_err)
 		strings.write_string(&b, `,"form":`)
-		job_draft_form_json(&b, f)
+		job_draft_form_json(&b, f, x)
 		strings.write_string(&b, `,"owners":`)
 		job_draft_owners_json(&b, f.for_project, f.folder)
 		strings.write_string(&b, `,"models":`)
@@ -124,12 +146,17 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		json_quote(&b, err)
 		strings.write_string(&b, `,"next":`)
 		json_quote(&b, next)
-		fmt.sbprintf(&b, `,"next_ok":%v}}`, next_ok)
+		fmt.sbprintf(&b, `,"next_ok":%v,"warnings":[`, next_ok)
+		for w, i in job_parse(text, check, context.temp_allocator).warnings {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, w)
+		}
+		strings.write_string(&b, "]}")
 	case "read":
 		f, ferr := job_form_from_note(c.text)
 		if ferr == "" do ferr = job_form_check(f)
 		strings.write_string(&b, `{"form":`)
-		if ferr == "" do job_draft_form_json(&b, f)
+		if ferr == "" do job_draft_form_json(&b, f, job_draft_extra_of(c.text, c.path))
 		else do strings.write_string(&b, "null")
 		strings.write_string(&b, `,"form_err":`)
 		json_quote(&b, ferr != "" ? fmt.tprintf("Stays a note: %s", ferr) : "")
@@ -166,17 +193,195 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 	return
 }
 
-// The note the form writes (as the window's job_sheet_note).
+// The note the form writes (as the window's job_sheet_note), then the Advanced settings sent.
 @(private = "file")
-job_draft_note :: proc(c: Job_Draft, form: Job_Form, lenient: bool) -> (string, string) {
+job_draft_note :: proc(c: Job_Draft, form: Job_Form, lenient: bool) -> (text: string, err: string) {
 	f := form
 	if f.schedule == "" do f.schedule = "manual"
-	if c.base != "" do return job_note_apply_form(c.base, f, check = !lenient)
-	return job_form_new_note(f, c.id, c.date, check = !lenient)
+	if c.base != "" do text, err = job_note_apply_form(c.base, f, check = !lenient)
+	else do text, err = job_form_new_note(f, c.id, c.date, check = !lenient)
+	if err != "" || text == "" do return
+	return job_draft_extra_apply(text, c, lenient)
+}
+
+// What a note says for the Advanced section: the parser's own reading of it (job_parse), and
+// worktree as written.
+@(private = "file")
+job_draft_extra_of :: proc(text, path: string) -> (x: Job_Draft_Extra) {
+	d := job_parse(text, job_draft_path(path), context.temp_allocator)
+	x.enabled = d.enabled
+	x.touches = strings.join(d.touches, ", ", context.temp_allocator)
+	x.check = d.check
+	if vals, _, ok := note_front_values(text); ok do x.worktree = vals["worktree"]
+	return
+}
+
+// text with the Advanced settings c sends written into it (temp allocator). Each only when it
+// differs from what the note says: an unchanged one keeps its line, quoting and comment. err: one
+// that is not right (lenient: it is left as the note has it, for the preview).
+@(private = "file")
+job_draft_extra_apply :: proc(text_: string, c: Job_Draft, lenient: bool) -> (text: string, err: string) {
+	text = text_
+	now := job_draft_extra_of(text, c.path)
+	if v, ok := c.enabled.?; ok {
+		on := strings.trim_space(v)
+		switch on {
+		case "true", "false":
+			if (on == "true") != now.enabled {
+				if t := job_note_set_enabled(text, on == "true"); t != "" do text = t
+			}
+		case:
+			if !lenient do return text, "Enabled: true or false"
+		}
+	}
+	if v, ok := c.worktree.?; ok {
+		w := strings.trim_space(v)
+		switch w {
+		case "", "false", "true":
+			if w != now.worktree do text = job_draft_front_set(text, "worktree", w)
+		case:
+			if !lenient do return text, "Worktree: true or false"
+		}
+	}
+	if v, ok := c.touches.?; ok {
+		items := make([dynamic]string, context.temp_allocator)
+		bad := false
+		for part in strings.split(v, ",", context.temp_allocator) {
+			p := strings.trim_space(part)
+			if p == "" do continue
+			if strings.contains_any(p, "]\r\n") do bad = true
+			append(&items, p)
+		}
+		switch {
+		case bad:
+			if !lenient do return text, "Touches: a path cannot hold ] or a line break"
+		case strings.join(items[:], ", ", context.temp_allocator) != now.touches:
+			b := strings.builder_make(context.temp_allocator)
+			for p, i in items {
+				strings.write_string(&b, i == 0 ? "[" : ", ")
+				// a list item is plain or double-quoted (jobs_note.odin fm_value)
+				if strings.index_any(p, "[]{}:#\"'\\") >= 0 do strings.write_string(&b, job_draft_quote(p))
+				else do strings.write_string(&b, p)
+			}
+			if len(items) > 0 do strings.write_byte(&b, ']')
+			text = job_draft_front_set(text, "touches", strings.to_string(b))
+		}
+	}
+	if v, ok := c.check.?; ok {
+		cmd := strings.trim_space(v)
+		bad := false
+		for l in strings.split_lines(cmd, context.temp_allocator) {
+			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
+		}
+		switch {
+		case bad:
+			if !lenient do return text, "Check: it cannot hold a ``` line or a ## Prompt, ## Check or ## Recent runs heading"
+		case cmd != now.check:
+			text = job_draft_check_set(text, cmd)
+		}
+	}
+	return text, ""
+}
+
+// s as a double-quoted frontmatter string (the escapes jobs_note.odin's fm_quoted reads).
+@(private = "file")
+job_draft_quote :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '"')
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case '"':  strings.write_string(&b, `\"`)
+		case '\\': strings.write_string(&b, `\\`)
+		case '\t': strings.write_string(&b, `\t`)
+		case:      strings.write_byte(&b, s[i])
+		}
+	}
+	strings.write_byte(&b, '"')
+	return strings.to_string(b)
+}
+
+// text with the frontmatter's `key:` line set to value (added before the closing --- when
+// missing; "" = the line goes); the rest stays (temp allocator). No frontmatter: text as it is.
+@(private = "file")
+job_draft_front_set :: proc(text, key, value: string) -> string {
+	_, _, front_end, ok := note_split(text)
+	if !ok do return text
+	head := text[:front_end]
+	lines := strings.split_after(head, "\n", context.temp_allocator)
+	closing := -1
+	for l, i in lines do if i > 0 && strings.trim_right(l, "\r\n") == "---" do closing = i
+	b := strings.builder_make(context.temp_allocator)
+	done := false
+	for l, i in lines {
+		bare := strings.trim_right(l, "\r\n")
+		if !done && i > 0 && i < closing && strings.has_prefix(bare, key) && strings.has_prefix(bare[len(key):], ":") {
+			done = true
+			if value == "" do continue
+			fmt.sbprintf(&b, "%s: %s%s", key, value, l[len(bare):])
+			continue
+		}
+		if !done && i == closing {
+			done = true
+			if value != "" do fmt.sbprintf(&b, "%s: %s%s", key, value, note_eol(text))
+		}
+		strings.write_string(&b, l)
+	}
+	strings.write_string(&b, text[front_end:])
+	return strings.to_string(b)
+}
+
+// text with its `## Check` section holding cmd in a fenced block ("" = the section goes): put
+// before `## Recent runs` when missing (else at the end). The rest stays (temp allocator).
+@(private = "file")
+job_draft_check_set :: proc(text, cmd: string) -> string {
+	_, body, front_end, ok := note_split(text)
+	if !ok do return text
+	eol := note_eol(text)
+	lines := strings.split_lines(strings.trim_suffix(body, "\n"), context.temp_allocator)
+	heading_is :: proc(line, name: string) -> bool {
+		l := strings.trim_right(line, "\r")
+		return strings.has_prefix(l, "## ") && strings.equal_fold(strings.trim_space(l[3:]), name)
+	}
+	start, end, recent := -1, len(lines), -1
+	for l, i in lines {
+		if start >= 0 && end == len(lines) && i > start && note_known_heading(l) do end = i
+		if start < 0 && heading_is(l, "check") do start = i
+		if recent < 0 && heading_is(l, "recent runs") do recent = i
+	}
+	section := make([dynamic]string, context.temp_allocator)
+	if cmd != "" {
+		append(&section, "## Check", "```sh")
+		for l in strings.split_lines(cmd, context.temp_allocator) do append(&section, strings.trim_right(l, "\r"))
+		append(&section, "```", "")
+	}
+	out := make([dynamic]string, context.temp_allocator)
+	switch {
+	case start >= 0:
+		append(&out, ..lines[:start])
+		append(&out, ..section[:end == len(lines) ? max(len(section) - 1, 0) : len(section)]) // the last section: no blank line after it
+		append(&out, ..lines[end:])
+	case recent >= 0:
+		append(&out, ..lines[:recent])
+		append(&out, ..section[:])
+		append(&out, ..lines[recent:])
+	case:
+		append(&out, ..lines)
+		if len(section) > 0 {
+			if len(out) > 0 && strings.trim_space(out[len(out) - 1]) != "" do append(&out, "")
+			append(&out, ..section[:len(section) - 1])
+		}
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, text[:front_end])
+	for l in out {
+		strings.write_string(&b, strings.trim_right(l, "\r"))
+		strings.write_string(&b, eol)
+	}
+	return strings.to_string(b)
 }
 
 @(private = "file")
-job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form) {
+job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form, x: Job_Draft_Extra) {
 	p, n, at := sched_preset_detect(f.schedule)
 	kv :: proc(b: ^strings.Builder, k, v: string) {
 		fmt.sbprintf(b, `"%s":`, k)
@@ -198,8 +403,12 @@ job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form) {
 	kv(b, "hours", f.hours)
 	kv(b, "max_cost", f.max_cost)
 	kv(b, "timeout", f.timeout)
-	strings.write_string(b, `"max_turns":`)
-	json_quote(b, f.max_turns)
+	kv(b, "max_turns", f.max_turns)
+	kv(b, "enabled", x.enabled ? "true" : "false")
+	kv(b, "touches", x.touches)
+	kv(b, "worktree", x.worktree)
+	strings.write_string(b, `"check":`)
+	json_quote(b, x.check)
 	strings.write_byte(b, '}')
 }
 

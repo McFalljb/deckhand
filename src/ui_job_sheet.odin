@@ -247,7 +247,85 @@ sheet_fill :: proc(f: Job_Form) {
 
 // Closes any dropdown picker opened from the job sheet.
 job_sheet_close_menus :: proc() {
-	if picker_is_job_model() || picker_is_job_owner() do picker_close(cancelled = true)
+	if picker_is(.Job_Model) || picker_is(.Job_Owner) do picker_close(cancelled = true)
+}
+
+job_sheet_open_model_picker :: proc(anchor: [4]f32) {
+	core.pi_models_refresh()
+	base, _ := job_sheet_model_parts()
+	def_model := core.pi_default_model(context.temp_allocator)
+	def_label := def_model != "" ? fmt.tprintf("pi's default (%s)", def_model) : "pi's default"
+
+	top := [1]Picker_Option{{
+		id      = "",
+		label   = def_label,
+		checked = base == "" && !job_sheet.custom_model,
+	}}
+	bottom := [1]Picker_Option{{
+		id      = "__custom_inline__",
+		label   = "Custom model…",
+		group   = "Other",
+		checked = job_sheet.custom_model,
+	}}
+	opts := picker_build_pi_model_options(
+		top        = top[:],
+		cur_model  = job_sheet.custom_model ? "" : base,
+		bottom     = bottom[:],
+		cur_in_top = base == "",
+	)
+	on_pick :: proc(val: string, is_custom: bool, _: [2]f32, _: rawptr) {
+		if !is_custom && val == "__custom_inline__" {
+			cur_base, _ := job_sheet_model_parts()
+			job_sheet_pick_model(cur_base, true)
+		} else {
+			job_sheet_pick_model(val, false)
+		}
+	}
+	picker_open_with({
+		mode         = .Single,
+		kind         = .Job_Model,
+		cb           = {on_pick = on_pick},
+		anchor       = anchor,
+		searchable   = true,
+		allow_custom = true,
+		placeholder  = "Search models (provider/id)…",
+		empty_text   = "No matching models",
+		min_w        = 300,
+		max_w        = 460,
+	}, opts)
+}
+
+job_sheet_open_owner_picker :: proc(anchor: [4]f32) {
+	opts := make([dynamic]Picker_Option, 0, len(job_sheet.choices), context.temp_allocator)
+	for c in job_sheet.choices {
+		append(&opts, Picker_Option{
+			id           = c.value,
+			label        = c.label,
+			detail       = c.folder,
+			search_extra = c.folder,
+			checked      = c.value == job_sheet.owner,
+		})
+	}
+	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
+		for c, ci in job_sheet.choices {
+			if c.value == val {
+				job_sheet_pick_owner(ci)
+				return
+			}
+		}
+	}
+	picker_open_with({
+		mode          = .Single,
+		kind          = .Job_Owner,
+		cb            = {on_pick = on_pick},
+		anchor        = anchor,
+		searchable    = true,
+		placeholder   = "Search projects…",
+		empty_text    = "No matching projects",
+		min_w         = 280,
+		max_w         = 440,
+		row_id_prefix = "menurow", // preserves scene clickid menurow 0 (tests/scripts/jobs.txt)
+	}, opts[:])
 }
 
 // Non-blocking focus take/release on separate core (avoids 250ms self-deadlock while core awaits
@@ -755,7 +833,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	if clay.UI()(row("", lw)) {
 		sheet_label("Project", lw)
 		olabel, ofolder := sheet_owner_display()
-		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, picker_is_job_owner())
+		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, picker_is(.Job_Owner))
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Schedule", lw)
@@ -785,7 +863,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	if clay.UI()(row("", lw)) {
 		sheet_label("Model", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is_job_model())
+			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is(.Job_Model))
 			if u.custom_model do sheet_field(.Model, field_w = ctrl_w)
 		}
 	}
@@ -1017,9 +1095,9 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		tf.cursor = len(tf.buf)
 		tf.anchor = tf.cursor
 	case .Owner_Menu:
-		picker_open_job_owner(anchor_of(clay.ID("jsowner_btn"), app.pointer))
+		job_sheet_open_owner_picker(anchor_of(clay.ID("jsowner_btn"), app.pointer))
 	case .Model_Menu:
-		picker_open_job_model(anchor_of(clay.ID("jsmodel_btn"), app.pointer))
+		job_sheet_open_model_picker(anchor_of(clay.ID("jsmodel_btn"), app.pointer))
 	case .Thinking:
 		if h.index >= 0 && h.index < len(SHEET_THINKING_VALUES) {
 			job_sheet_pick_thinking(SHEET_THINKING_VALUES[h.index])

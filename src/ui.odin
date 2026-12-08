@@ -698,7 +698,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 		if mod_prompt_pick_searchable() do return &mod_prompt_ui.filter, clay.ID("mod_prompt_filter_text"), clay.ID("mod_prompt_filter_box")
 		return nil, {}, {}
 	}
-	if picker_open() && state.focus_widget != "atlas_skill_proj_filter" {
+	if picker_open() {
 		if picker_searchable() do return &picker.search, clay.ID("picker_search_text"), clay.ID("picker_search_box")
 		return nil, {}, {}
 	}
@@ -711,7 +711,6 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
 	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
 	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
-	case "atlas_skill_proj_filter": return &atlas_page.skill_picker.filter, clay.ID("atlas_sk_proj_text"), clay.ID("atlas_sk_proj_box")
 	case "atlas_subprof_slug": return &atlas_page.subprof_new_slug_field, clay.ID("atlas_subprof_slug_text"), clay.ID("atlas_subprof_slug_box")
 	case "atlas_subprof_clone_slug": return &atlas_page.subprof_clone_slug_field, clay.ID("atlas_subprof_clone_text"), clay.ID("atlas_subprof_clone_box")
 	case "atlas_subprof_meta_input": return &atlas_page.subprof_meta_field, clay.ID("atlas_subprof_meta_text"), clay.ID("atlas_subprof_meta_box")

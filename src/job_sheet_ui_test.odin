@@ -98,8 +98,8 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, !job_sheet.show_note, "preview toggled off")
 
 	// Job Model picker shows pi's default (from settings.json), NOT Same as Atlas, plus provider-grouped models
-	picker_open_job_model({0, 0, 200, 28})
-	testing.expect(t, picker_open() && picker_is_job_model(), "job model picker open")
+	job_sheet_open_model_picker({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is(.Job_Model), "job model picker open")
 	testing.expect(t, len(picker.options) >= 3, "model picker has default, models, custom")
 	testing.expect_value(t, picker.options[0].label, "pi's default (google/gemini-2.5-pro)")
 	testing.expect_value(t, picker.options[len(picker.options) - 1].label, "Custom model…")
@@ -115,14 +115,14 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, !picker_open(), "picker closed on Escape")
 	testing.expect(t, job_sheet_open(), "job sheet remains open after picker Escape")
 
-	picker_open_job_owner({0, 0, 200, 28})
-	testing.expect(t, picker_open() && picker_is_job_owner(), "job owner picker open")
+	job_sheet_open_owner_picker({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is(.Job_Owner), "job owner picker open")
 	testing.expect(t, len(picker.options) >= 2, "owner picker has Chats and None")
 	picker_close()
 
 	// Review Model picker shows "Not set (reviews paused)" when empty and includes live pi models
-	picker_open_review_model({0, 0, 200, 28})
-	testing.expect(t, picker_open() && picker_is_review_model(), "review model picker open")
+	atlas_open_review_model_picker({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is(.Review_Model), "review model picker open")
 	testing.expect(t, len(picker.options) >= 3, "review model picker populated")
 	testing.expect_value(t, picker.options[0].label, "Not set (reviews paused)")
 	picker_close()

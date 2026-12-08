@@ -20,11 +20,12 @@ WT_MENU_W_MAX :: 460
 
 Wt_Menu :: struct {
 	anchor: [4]f32, // framebuffer px bounding box of wt_switch button
+	sig:    u64,    // last rendered worktree/branch/badge signature
 }
 wt_menu: Wt_Menu
 
 wt_menu_is_open :: proc() -> bool {
-	return picker_is_worktrees()
+	return picker_is(.Worktrees)
 }
 
 // A worktree row's context menu (ui_sidebar.odin draws it).
@@ -110,18 +111,6 @@ wt_checkout_tip :: proc(r: ^core.Wt_Repo, c: core.Wt_Checkout) -> string {
 wt_branch_tip :: proc(b: core.Wt_Branch) -> string {
 	if b.subject != "" do return fmt.tprintf("%s: %s", b.name, b.subject)
 	return b.name
-}
-
-// A path for a row: ~ for the home folder, the middle cut when long.
-wt_short_path :: proc(p: string, room: f32) -> string {
-	d := core.fs_display(p)
-	if text_w(d, FONT_UI_SMALL) <= room do return d
-	// keep the last folder whole: "…/parent/name"
-	i := strings.last_index_byte(d, '/')
-	if i > 0 {
-		if j := strings.last_index_byte(d[:i], '/'); j > 0 do return clip(strings.concatenate({"…", d[j:]}, context.temp_allocator), room, FONT_UI_SMALL)
-	}
-	return clip(d, room, FONT_UI_SMALL)
 }
 
 // The switcher's label: branch first so narrow sidebars never clip the branch name
@@ -211,6 +200,42 @@ wt_picker_options :: proc(r: ^core.Wt_Repo, root: string) -> []Picker_Option {
 	return opts[:]
 }
 
+// Computes a change signature over repo state, root, and checkout/branch badges so async
+// dirty/ahead/behind/merged/cleanup updates refresh the open picker while preserving scroll.
+wt_picker_sig :: proc(r: ^core.Wt_Repo, root: string) -> u64 {
+	h: u64 = 14695981039346656037
+	mix_u64 :: proc(h: ^u64, v: u64) {
+		h^ = (h^ ~ v) * 1099511628211
+	}
+	mix_str :: proc(h: ^u64, s: string) {
+		mix_u64(h, u64(len(s)))
+		for i in 0 ..< len(s) do mix_u64(h, u64(s[i]))
+	}
+	mix_u64(&h, r.loaded ? 1 : 0)
+	mix_str(&h, r.err)
+	mix_str(&h, r.default_branch)
+	mix_str(&h, root)
+	mix_u64(&h, u64(len(r.checkouts)))
+	for c in r.checkouts {
+		mix_str(&h, c.path)
+		mix_str(&h, c.branch)
+		mix_u64(&h, u64(c.ahead) | (u64(c.behind) << 16) | (u64(c.dirty) << 32))
+		flags: u64 = (c.merged ? 1 : 0) | (c.missing ? 2 : 0) | (c.prunable ? 4 : 0) | (c.locked ? 8 : 0) | (c.main ? 16 : 0) | (c.bare ? 32 : 0) | (c.gone ? 64 : 0)
+		mix_u64(&h, flags)
+		mix_str(&h, core.wt_cleanup_phase(c.path))
+		mix_str(&h, core.wt_cleanup_error(c.path))
+	}
+	mix_u64(&h, u64(len(r.branches)))
+	for b in r.branches {
+		mix_str(&h, b.name)
+		mix_u64(&h, (b.checkout ? 1 : 0) | (b.merged ? 2 : 0))
+		mix_u64(&h, u64(b.ahead) | (u64(b.behind) << 16))
+		mix_u64(&h, u64(b.date))
+		mix_str(&h, b.subject)
+	}
+	return h
+}
+
 wt_menu_toggle :: proc() {
 	if wt_menu_is_open() {
 		wt_menu_close()
@@ -221,14 +246,20 @@ wt_menu_toggle :: proc() {
 	anchor := wt_menu.anchor
 	if anchor == {} do anchor = anchor_of(clay.ID("wt_switch"), app.pointer)
 	opts := wt_picker_options(r, root)
+	wt_menu.sig = wt_picker_sig(r, root)
+	on_pick :: proc(opt_id: string, _: bool, at: [2]f32, _: rawptr) {
+		wt_picker_pick(opt_id, at)
+	}
+	on_more :: proc(opt_id: string, at: [2]f32, _: rawptr) {
+		wt_picker_actions(opt_id, at)
+	}
+	on_sync :: proc(_: rawptr) -> bool {
+		return wt_picker_sync()
+	}
 	picker_open_with({
 		mode           = .Single,
-		target         = Picker_Worktrees{
-			loaded         = r.loaded,
-			checkout_count = len(r.checkouts),
-			branch_count   = len(r.branches),
-			root           = root,
-		},
+		kind           = .Worktrees,
+		cb             = {on_pick = on_pick, on_more = on_more, on_sync = on_sync},
 		anchor         = anchor,
 		searchable     = true,
 		two_line       = true,
@@ -258,15 +289,10 @@ wt_picker_sync :: proc() -> bool {
 		picker_close()
 		return false
 	}
-	if wt, ok := &picker.target.(Picker_Worktrees); ok {
-		if wt.loaded != r.loaded || wt.checkout_count != len(r.checkouts) || wt.branch_count != len(r.branches) || wt.root != root {
-			wt.loaded = r.loaded
-			wt.checkout_count = len(r.checkouts)
-			wt.branch_count = len(r.branches)
-			delete(wt.root)
-			wt.root = strings.clone(root)
-			picker_replace_options(wt_picker_options(r, root), r.err)
-		}
+	sig := wt_picker_sig(r, root)
+	if sig != wt_menu.sig {
+		wt_menu.sig = sig
+		picker_replace_options(wt_picker_options(r, root), r.err)
 	}
 	return true
 }
@@ -348,9 +374,6 @@ files_project :: proc() -> ^core.Project {
 
 // Tooltips of the switcher button.
 wt_tip :: proc(h: Hit_Files) -> (label, keys: string) {
-	#partial switch h.what {
-	case .Switcher: return "Worktrees and branches of this repository", ""
-	case .Wt_More:  return "More actions", ""
-	}
+	if h.what == .Switcher do return "Worktrees and branches of this repository", ""
 	return "", ""
 }

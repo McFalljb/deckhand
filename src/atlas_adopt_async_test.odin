@@ -772,17 +772,39 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 		scope_invalid   = true,
 	})
 
-	// 1. Open picker on multi-sk, remove moved project, add two projects, click Apply -> sends canonical CSV.
+	// 1. Open floating picker on multi-sk, remove moved project, add two projects, press Enter (Apply) -> sends canonical CSV.
+	aa_toggle_opt :: proc(raw_path: string) {
+		canon := core.scope_canonical_project(raw_path, context.temp_allocator)
+		for &opt in picker.options {
+			if opt.id == canon {
+				opt.checked = !opt.checked
+				if picker.cb.on_toggle != nil do picker.cb.on_toggle(opt.id, opt.checked, picker.cb.user_data)
+				return
+			}
+		}
+	}
+	aa_preset :: proc(pid: string) {
+		for pr, pi in picker.presets {
+			if pr.id == pid {
+				picker_run_preset(pi)
+				return
+			}
+		}
+	}
+	enter_ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+
 	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
-	atlas_skill_picker_toggle_path("/moved/legacy-repo")
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 0)
-	atlas_skill_picker_toggle_path("/fake/workspace/focused-app")
-	atlas_skill_picker_toggle_path("/fake/workspace/open-app")
-	atlas_page_click({what = .Skill_Picker_Apply})
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
-	testing.expect(t, atlas_page.skill_picker.applying, "picker stays open with applying=true while in flight")
+	testing.expect(t, picker_is(.Skill_Scope), "floating skill scope picker open")
+	testing.expect_value(t, picker_checked_count(), 1)
+	aa_toggle_opt("/moved/legacy-repo")
+	testing.expect_value(t, picker_checked_count(), 0)
+	aa_toggle_opt("/fake/workspace/focused-app")
+	aa_toggle_opt("/fake/workspace/open-app")
+	testing.expect(t, picker_event(&enter_ev), "Enter applies floating multi-select picker")
+	testing.expect(t, !picker_open(), "floating picker closes on Apply")
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+	testing.expect(t, atlas_page.skill_scope_load.loading, "skill_set_scope in flight")
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
@@ -799,8 +821,8 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 
 	// 2. Fixing an invalid-scope skill passes harnesses alongside projects so core clears scope_invalid.
 	atlas_page_click({what = .Skill_Scope_Toggle, idx = 1})
-	atlas_page_click({what = .Skill_Picker_Only_Focused})
-	atlas_page_click({what = .Skill_Picker_Apply})
+	aa_preset("only_focused")
+	testing.expect(t, picker_event(&enter_ev), "Enter applies only_focused")
 	fix_id, fix_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, fix_id != "", "sent invalid-scope fix")
 	testing.expect(t, strings.contains(fix_payload, `"projects":"/fake/workspace/focused-app"`), fix_payload)
@@ -811,7 +833,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	aa_load_clear(&atlas_page.skills_load)
 
-	// 3. Single-skill Adopt with multi-project scope passes canonical CSV in Skill_Adopt{projects = ...}.
+	// 3. Single-skill Adopt with multi-project scope applies projects on Done (not live before Done), then passes canonical CSV in Skill_Adopt.
 	atlas_page.skill_adopt = {
 		active         = true,
 		source_path    = strings.clone("/tmp/home/.agents/skills/new-tool"),
@@ -822,8 +844,10 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	}
 	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
-	atlas_skill_picker_toggle_path("/fake/workspace/focused-app")
-	atlas_skill_picker_toggle_path("/fake/workspace/open-app")
+	aa_toggle_opt("/fake/workspace/focused-app")
+	aa_toggle_opt("/fake/workspace/open-app")
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "")
+	testing.expect(t, picker_event(&enter_ev), "Enter (Done) commits adopt project scope")
 	testing.expect_value(t, atlas_page.skill_adopt.projects, "/fake/workspace/focused-app,/fake/workspace/open-app")
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
 	ad_id, ad_payload := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
@@ -1059,8 +1083,8 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 		client.sock = nil
 	}
 
-	// 1. In-process Core (`client.attached = false`): open picker on a skill at version 2,
-	// focus "atlas_skill_proj_filter", type "proj-0042", and press ENTER via widget_event.
+	// 1. Open floating picker on a skill at version 2, type "proj-0042" into picker search,
+	// navigate + press SPACE to toggle proj-0042 (without renaming state.projects[0]!).
 	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
 	atlas_page.skills_arena_init = true
 	sa := virtual.arena_allocator(&atlas_page.skills_arena)
@@ -1073,88 +1097,75 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	})
 	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	testing.expect(t, picker_is(.Skill_Scope), "floating picker open")
+	testing.expect_value(t, len(picker.options), 1200)
 
-	// Set_Focus{"atlas_skill_proj_filter"} MUST be accepted by Core (FOCUS_WIDGETS).
-	focus_res := core.run_command(core.Set_Focus{"atlas_skill_proj_filter"}, core.Caller{kind = .UI})
-	testing.expectf(t, focus_res.ok, "Set_Focus atlas_skill_proj_filter must succeed: %s", focus_res.error)
-	testing.expect_value(t, state.focus_widget, "atlas_skill_proj_filter")
-
-	// Type "proj-0042" via widget_event, then press ENTER via widget_event.
-	// Must toggle proj-0042, keep focus on atlas_skill_proj_filter, and NOT rename state.projects[0]!
 	for ch in "proj-0042" {
 		cev := sapp.Event{type = .CHAR, char_code = u32(ch)}
-		testing.expect(t, widget_event(&cev), "CHAR consumed by widget_event")
+		testing.expect(t, picker_event(&cev), "CHAR consumed by picker_event")
 	}
-	testing.expect_value(t, tf_text(&atlas_page.skill_picker.filter), "proj-0042")
+	testing.expect_value(t, tf_text(&picker.search), "proj-0042")
+	testing.expect_value(t, len(picker.rows), 1)
+	down_ev := sapp.Event{type = .KEY_DOWN, key_code = .DOWN}
+	space_ev := sapp.Event{type = .KEY_DOWN, key_code = .SPACE}
 	enter_ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	testing.expect(t, widget_event(&enter_ev), "ENTER consumed by widget_event")
-	core.inbox_drain()
+	testing.expect(t, picker_event(&down_ev), "DOWN activates nav")
+	testing.expect(t, picker_event(&space_ev), "SPACE toggles proj-0042")
 
 	canon42 := core.scope_canonical_project("/tmp/dh-rev-proj/proj-0042", context.temp_allocator)
-	testing.expect_value(t, state.focus_widget, "atlas_skill_proj_filter")
 	testing.expect_value(t, state.projects[0].name, "proj-0000")
-	testing.expect(t, atlas_skill_picker_has_selected(atlas_page.skill_picker.selected[:], canon42), "ENTER on sole visible match must toggle proj-0042")
-
-	// Verify picker visible cache (item 7): calling ensure_visible repeatedly without changes does NOT recompute!
-	atlas_skill_picker_ensure_visible()
-	rc_before := atlas_page.skill_picker.recompute_count
-	atlas_skill_picker_ensure_visible()
-	atlas_skill_picker_ensure_visible()
-	testing.expect_value(t, atlas_page.skill_picker.recompute_count, rc_before)
-	tf_set(&atlas_page.skill_picker.filter, "proj-0099")
-	atlas_skill_picker_ensure_visible()
-	testing.expect_value(t, atlas_page.skill_picker.recompute_count, rc_before + 1)
-	testing.expect_value(t, len(atlas_page.skill_picker.visible), 1)
-	testing.expect_value(t, atlas_page.skill_picker.visible[0].name, "proj-0099")
-
-	// Clear focus before switching to attached socketpair mode so no synchronous Set_Focus runs without a responder.
-	unfocus_res := core.run_command(core.Set_Focus{""}, core.Caller{kind = .UI})
-	testing.expectf(t, unfocus_res.ok, "Set_Focus clear must succeed: %s", unfocus_res.error)
-	testing.expect_value(t, state.focus_widget, "")
+	sel_now := picker_selected_ids(context.temp_allocator)
+	testing.expect(t, atlas_skill_picker_has_selected(sel_now, canon42), "SPACE on sole visible match must toggle proj-0042")
 
 	// Switch to attached socketpair mode for async Apply / Adopt tests.
 	client.attached = true
 	client.sock = &sock_win
 
-	// 2. CAS expected_version captured on open (item 5) + picker stays open while applying and on error (item 6).
+	// 2. CAS expected_version captured on open (2 even if row mutates to 5);
+	// on Apply, floating picker closes cleanly and skill_picker clears so CAS error never leaves stale invisible state!
 	atlas_page.skills[0].version = 5
-	atlas_page_click({what = .Skill_Picker_Apply})
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
+	testing.expect(t, picker_event(&enter_ev), "Enter applies skill scope")
+	testing.expect(t, !picker_open(), "floating picker closed on Apply")
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+	testing.expect(t, atlas_page.skill_scope_load.loading, "Skill_Set_Scope in flight")
 
-	// While Apply is in flight, toggling/canceling must be ignored.
-	atlas_page_click({what = .Skill_Picker_Cancel})
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
-	atlas_page_click({what = .Skill_Picker_Global})
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+	// While Apply is in flight, reopening Scope picker must be ignored.
+	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
+	testing.expect(t, !picker_open(), "cannot reopen picker while Skill_Set_Scope is in flight")
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
 	testing.expect(t, strings.contains(sc_payload, `"expected_version":2`), fmt.tprintf("must send captured expected_version 2, got: %s", sc_payload))
 
-	// Reply with CAS error -> picker MUST stay open with selections intact, error toasted, skills_load refreshed.
+	// Reply with CAS error -> skill_picker stays .None (not stuck invisible!), Esc isn't swallowed, error toasted, skills_load refreshed, next click opens immediately!
 	toast_clear()
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"version mismatch for skill cas-sk"}}}}`, sc_id))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
+	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
+	testing.expect(t, !picker_open(), "picker not stuck open after CAS error")
+	esc_ev := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, !atlas_page_event(&esc_ev), "Esc not swallowed after CAS error")
 	testing.expect(t, toast.err && strings.contains(toast.text, "version mismatch"), toast.text)
 	testing.expect(t, atlas_page.skills_load.loading, "skills_load refreshed on Apply error")
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	aa_load_clear(&atlas_page.skills_load)
 
-	// Retry Apply -> reply ok -> picker MUST close!
-	atlas_page_click({what = .Skill_Picker_Apply})
-	sc2_id, _ := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
+	// Re-open Scope immediately after CAS error -> succeeds on first click and submits fresh version 5!
+	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
+	testing.expect(t, picker_is(.Skill_Scope), "next Scope click opens immediately after error")
+	testing.expect(t, picker_event(&enter_ev), "Enter submits retry")
+	sc2_id, sc2_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc2_id != "", "sent retry skill_set_scope")
-	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"cas-sk","version":3}}}}}}`, sc2_id))
+	testing.expect(t, strings.contains(sc2_payload, `"expected_version":5`), sc2_payload)
+	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"cas-sk","version":6}}}}}}`, sc2_id))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	aa_load_clear(&atlas_page.skills_load)
 
-	// 3. Single_Confirm adopt in flight locks picker row toggles / pills / cancel (item 10).
+	// 3. Single_Confirm adopt in flight closes/locks Scope picker so confirm cannot be mutated in flight.
 	atlas_page.skill_adopt = {
 		active         = true,
 		source_path    = strings.clone("/tmp/home/.agents/skills/lock-tool"),
@@ -1165,20 +1176,20 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	}
 	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
-	atlas_skill_picker_toggle_path("/tmp/dh-rev-proj/proj-0042")
+	for &opt in picker.options {
+		if opt.id == canon42 { opt.checked = true; break }
+	}
+	testing.expect(t, picker_event(&enter_ev), "Done commits adopt scope")
 	testing.expect_value(t, atlas_page.skill_adopt.projects, canon42)
 
 	// Start Single_Confirm -> in flight!
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
 	testing.expect(t, atlas_page.skill_adopt_load.loading && atlas_page.skill_adopt_op == .Single_Confirm, "Single_Confirm in flight")
 
-	// Attempts to toggle rows / set global / cancel picker MUST be ignored while Single_Confirm is in flight!
-	if len(atlas_page.skill_picker.visible_paths) > 0 {
-		atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
-	}
-	atlas_page_click({what = .Skill_Picker_Global})
-	atlas_page_click({what = .Skill_Picker_Cancel})
-	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Adopt_Single)
+	// Attempts to open scope picker or mutate adopt scope while Single_Confirm is in flight MUST be ignored!
+	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
+	atlas_page_click({what = .Native_Skill_Adopt_Scope_Global})
+	testing.expect(t, !picker_open(), "scope picker cannot open during Single_Confirm")
 	testing.expect_value(t, atlas_page.skill_adopt.projects, canon42)
 
 	ad_id, _ := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
@@ -1286,35 +1297,42 @@ atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
 
 	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.Deckhand_Skill)
-	testing.expect_value(t, len(atlas_page.skill_picker.all_options), 1)
-	testing.expect_value(t, len(atlas_page.skill_picker.visible), 1)
-	if len(atlas_page.skill_picker.visible) == 1 {
-		row := atlas_page.skill_picker.visible[0]
-		testing.expect(t, row.selected, "single canonical row must be selected")
-		testing.expect(t, row.focused, "single canonical row must keep focused badge")
-		testing.expect_value(t, row.name, "Symlinked App")
-		testing.expect_value(t, row.canonical, canon)
+	testing.expect(t, picker_is(.Skill_Scope), "floating picker open")
+	testing.expect_value(t, len(picker.options), 1)
+	testing.expect_value(t, len(picker.rows), 1)
+	if len(picker.options) == 1 {
+		opt := picker.options[0]
+		testing.expect(t, opt.checked, "single canonical row must be selected")
+		testing.expect_value(t, opt.badge, "focused")
+		testing.expect_value(t, opt.label, "Symlinked App")
+		testing.expect_value(t, opt.id, canon)
 	}
 
-	// "Only <name>" pill matches the single canonical selected project, and clicking it keeps the same canonical path.
+	// "Only <name>" preset is active and matches the single canonical selected project.
 	focused_proj := core.scope_canonical_project(link_dir, context.temp_allocator)
 	testing.expect_value(t, focused_proj, canon)
-	testing.expect(t, len(atlas_page.skill_picker.selected) == 1 && atlas_page.skill_picker.selected[0] == focused_proj, "Only <name> must be active")
+	sel := picker_selected_ids(context.temp_allocator)
+	testing.expect(t, len(sel) == 1 && sel[0] == focused_proj, "Only <name> must be active")
 
-	// Toggling row 0 deselects the single canonical entry, and toggling again re-selects it.
-	atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 0)
-	atlas_page_click({what = .Skill_Picker_Toggle_Row, idx = 0})
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
-	if len(atlas_page.skill_picker.selected) == 1 {
-		testing.expect_value(t, atlas_page.skill_picker.selected[0], canon)
+	// Toggling row 0 via SPACE deselects the single canonical entry, and toggling again re-selects it.
+	space_ev := sapp.Event{type = .KEY_DOWN, key_code = .SPACE}
+	testing.expect(t, picker_event(&space_ev), "SPACE deselects row 0")
+	testing.expect_value(t, picker_checked_count(), 0)
+	testing.expect(t, picker_event(&space_ev), "SPACE re-selects row 0")
+	sel2 := picker_selected_ids(context.temp_allocator)
+	testing.expect_value(t, len(sel2), 1)
+	if len(sel2) == 1 do testing.expect_value(t, sel2[0], canon)
+
+	// Clicking "Global" and "Only <name>" presets sets the exact same canonical selection.
+	for pr, pi in picker.presets {
+		if pr.id == "global" do picker_run_preset(pi)
 	}
-	// Clicking "Only <name>" also sets the exact same single canonical selection.
-	atlas_page_click({what = .Skill_Picker_Global})
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 0)
-	atlas_page_click({what = .Skill_Picker_Only_Focused})
-	testing.expect_value(t, len(atlas_page.skill_picker.selected), 1)
-	if len(atlas_page.skill_picker.selected) == 1 {
-		testing.expect_value(t, atlas_page.skill_picker.selected[0], canon)
+	testing.expect_value(t, picker_checked_count(), 0)
+	for pr, pi in picker.presets {
+		if pr.id == "only_focused" do picker_run_preset(pi)
 	}
+	sel3 := picker_selected_ids(context.temp_allocator)
+	testing.expect_value(t, len(sel3), 1)
+	if len(sel3) == 1 do testing.expect_value(t, sel3[0], canon)
+	picker_close()
 }

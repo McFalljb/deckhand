@@ -73,7 +73,7 @@ is_ellipsis_control :: proc(b: Box) -> bool {
 		case Hit_Overflow, Hit_Machine_More:
 			if d := clay.GetElementData(e.id); d.found && inside_box({cx, cy, cx, cy}, box_of(d.boundingBox)) do return true
 		case Hit_Files:
-			if h.what == .More || h.what == .Wt_More {
+			if h.what == .More {
 				if d := clay.GetElementData(e.id); d.found && inside_box({cx, cy, cx, cy}, box_of(d.boundingBox)) do return true
 			}
 		}
@@ -140,7 +140,7 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 		return d.found
 	}
 	if overlay {
-		for name in ([]string{"settings_pop", "menu", "picker", "picker_search_box", "picker_presets", "picker_list", "picker_custom", "picker_err", "picker_foot", "wt_menu", "wtnote", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot", "act_box", "jobsheet_box", "mod_prompt_overlay", "mod_prompt_filter_box", "mod_prompt_list", "palette_box", "shortcuts_box"}) do one(&out, name)
+		for name in ([]string{"settings_pop", "menu", "picker", "picker_search_box", "picker_presets", "picker_list", "picker_custom", "picker_err", "picker_foot", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot", "act_box", "jobsheet_box", "mod_prompt_overlay", "mod_prompt_filter_box", "mod_prompt_list", "palette_box", "shortcuts_box"}) do one(&out, name)
 		for i in u32(0) ..< u32(len(Pop_Item)) do one(&out, "pop", i) // some rows show only at times (Reload pi): every id
 		one(&out, "bell_grid_head")
 		for i in u32(0) ..< 4 do one(&out, "bell_grid_row", i)
@@ -640,7 +640,7 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						state.layout.left_tab = .Files
 						_ = ui_layout(w, AUDIT_H) // the menu anchors to the switcher's last box
 						wt_menu_toggle()
-						for hv in ([]Hit{nil, Hit_Files{what = .Switcher}, Hit_Files{what = .Wt_Row, index = 1}, Hit_Files{what = .Wt_More, index = 0}, Hit_Files{what = .Wt_Row, index = 5}}) {
+						for hv in ([]Hit{nil, Hit_Files{what = .Switcher}, Hit_Picker{what = .Row, index = 1}, Hit_Picker{what = .Row_More, index = 1}, Hit_Picker{what = .Row, index = 6}}) {
 							ui_hover = hv
 							cmds := ui_layout(w, AUDIT_H)
 							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d switcher hover %v", w, look, light ? "light" : "dark", cols, hv), w)[:], &problems)
@@ -2138,7 +2138,6 @@ layout_audit_ui_picker_narrow_and_dpi2 :: proc(t: ^testing.T) {
 				// 1. Single-select 260-model picker anchored near top-right (tests horizontal clamp + scroll_thumb + custom footer).
 				picker_open_with({
 					mode         = .Single,
-					target       = Picker_Custom{},
 					anchor       = {w - px(140), px(90), px(120), px(28)},
 					searchable   = true,
 					allow_custom = true,
@@ -2155,7 +2154,6 @@ layout_audit_ui_picker_narrow_and_dpi2 :: proc(t: ^testing.T) {
 				// 2. Multi-select 40-item picker anchored near bottom edge (tests flip-above + presets + footer + scroll_thumb).
 				picker_open_with({
 					mode            = .Multi,
-					target          = Picker_Custom{},
 					anchor          = {px(40), h - px(48), px(180), px(28)},
 					searchable      = true,
 					empty_means_all = true,

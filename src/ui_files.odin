@@ -52,11 +52,8 @@ Files_Hit_Kind :: enum u8 {
 	List, // empty space in the list
 	Name, // the inline name field
 	Retry, // a folder that could not be listed: list it again (index: the drawn slot)
-	// the checkout switcher and its menu (ui_worktrees.odin)
+	// the checkout switcher (ui_worktrees.odin)
 	Switcher,
-	Wt_Row, // index: the menu's row
-	Wt_More, // a row's "…"
-	Wt_Box, // the menu's empty space
 }
 Hit_Files :: struct {
 	what:  Files_Hit_Kind,
@@ -943,7 +940,7 @@ files_tip :: proc(h: Hit_Files) -> (label, keys: string) {
 	case .Filter:       return "Filter files", ""
 	case .Filter_Clear: return "Clear the filter", "Esc"
 	case .More:         return "More actions", ""
-	case .Switcher, .Wt_Row, .Wt_More: return wt_tip(h)
+	case .Switcher: return wt_tip(h)
 	}
 	return "", ""
 }
@@ -1029,7 +1026,6 @@ files_event :: proc(e: ^sapp.Event) -> bool {
 			if state.focus_widget != "files" do ui_do(core.Set_Focus{"files"})
 		case .Name: return false // the field's own handling (widget_event) ran first
 		case .Switcher: wt_menu_toggle()
-		case .Wt_Row, .Wt_More, .Wt_Box: // wt_menu_event took these
 		}
 		return true
 	case .MOUSE_MOVE:

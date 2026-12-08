@@ -499,7 +499,7 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 
 // First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
 FRAME_OVERLAY_NAMES := [?]string{
-	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
+	"tab_drop", "tab_ghost", "palette_scrim", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
 	"picker_shadow", "picker",
 	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
 	"jobsheet_scrim", "act_scrim", "peek_scrim", "files_pane_drop", "files_drag", "linktip", "toast",
@@ -1444,8 +1444,6 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				palette_run_index(palette.selected)
 			} else if in_filter {
 				filter_enter()
-			} else if state.focus_widget == "atlas_skill_proj_filter" {
-				atlas_skill_picker_filter_enter()
 			} else if state.focus_widget == "atlas_subprof_slug" {
 				atlas_subprof_new_submit()
 			} else if state.focus_widget == "atlas_subprof_clone_slug" {

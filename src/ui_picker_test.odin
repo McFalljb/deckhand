@@ -56,7 +56,6 @@ ui_picker_fuzzy_ranking_and_provider_grouping :: proc(t: ^testing.T) {
 
 	picker_open_with({
 		mode       = .Single,
-		target     = Picker_Custom{},
 		anchor     = {100, 100, 200, 28},
 		searchable = true,
 	}, opts[:])
@@ -124,7 +123,6 @@ ui_picker_virtualization_300_items_and_scroll :: proc(t: ^testing.T) {
 
 	picker_open_with({
 		mode       = .Single,
-		target     = Picker_Custom{},
 		anchor     = {120, 80, 240, 28},
 		searchable = true,
 	}, opts[:])
@@ -184,7 +182,7 @@ ui_picker_single_select_keyboard_and_allow_custom :: proc(t: ^testing.T) {
 		picks:     int,
 	}
 	cap: Pick_Cap
-	on_pick := proc(id: string, is_custom: bool, ud: rawptr) {
+	on_pick := proc(id: string, is_custom: bool, _: [2]f32, ud: rawptr) {
 		c := (^Pick_Cap)(ud)
 		delete(c.picked_id)
 		c.picked_id = strings.clone(id)
@@ -205,7 +203,7 @@ ui_picker_single_select_keyboard_and_allow_custom :: proc(t: ^testing.T) {
 	}
 	picker_open_with({
 		mode   = .Single,
-		target = Picker_Custom{user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
+		cb     = {user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
 		anchor = {10, 10, 140, 28},
 	}, short_opts[:])
 	testing.expect(t, !picker_searchable(), "< 8 options without searchable=true hides search bar")
@@ -226,7 +224,7 @@ ui_picker_single_select_keyboard_and_allow_custom :: proc(t: ^testing.T) {
 	// 2. allow_custom: typing non-matching value shows custom footer and commits on Enter.
 	picker_open_with({
 		mode         = .Single,
-		target       = Picker_Custom{user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
+		cb           = {user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
 		anchor       = {10, 10, 200, 28},
 		searchable   = true,
 		allow_custom = true,
@@ -248,7 +246,7 @@ ui_picker_single_select_keyboard_and_allow_custom :: proc(t: ^testing.T) {
 	prev_picks := cap.picks
 	picker_open_with({
 		mode       = .Single,
-		target     = Picker_Custom{user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
+		cb         = {user_data = &cap, on_pick = on_pick, on_cancel = on_cancel},
 		anchor     = {10, 10, 200, 28},
 		searchable = true,
 	}, short_opts[:])
@@ -295,7 +293,7 @@ ui_picker_multi_select_toggle_presets_apply_and_cancel :: proc(t: ^testing.T) {
 
 	picker_open_with({
 		mode       = .Multi,
-		target     = Picker_Custom{user_data = &cap, on_apply = on_apply, on_cancel = on_cancel},
+		cb         = {user_data = &cap, on_apply = on_apply, on_cancel = on_cancel},
 		anchor     = {40, 40, 260, 28},
 		searchable = true,
 	}, opts[:])
@@ -339,7 +337,7 @@ ui_picker_multi_select_toggle_presets_apply_and_cancel :: proc(t: ^testing.T) {
 	// Esc cancels without applying.
 	picker_open_with({
 		mode       = .Multi,
-		target     = Picker_Custom{user_data = &cap, on_apply = on_apply, on_cancel = on_cancel},
+		cb         = {user_data = &cap, on_apply = on_apply, on_cancel = on_cancel},
 		anchor     = {40, 40, 260, 28},
 		searchable = true,
 	}, opts[:])
@@ -399,7 +397,7 @@ ui_picker_modal_z_order_over_job_sheet_and_uncapped_owners :: proc(t: ^testing.T
 
 	// Open Job Owner picker over Job Sheet -> Z_MODAL_POPOVER (30) > Z_MODAL (20).
 	sheet_click({what = .Owner_Menu})
-	testing.expect(t, picker_open() && picker_is_job_owner(), "job owner picker opened")
+	testing.expect(t, picker_open() && picker_is(.Job_Owner), "job owner picker opened")
 	testing.expect_value(t, z_for_popover(), Z_MODAL_POPOVER)
 	testing.expect(t, overlay_active(), "overlay_active true while picker open")
 
@@ -441,7 +439,7 @@ ui_picker_modal_z_order_over_job_sheet_and_uncapped_owners :: proc(t: ^testing.T
 
 	// Mod prompt arriving while picker is open cleanly closes pre-existing picker!
 	sheet_click({what = .Model_Menu})
-	testing.expect(t, picker_open() && picker_is_job_model(), "job model picker opened")
+	testing.expect(t, picker_open() && picker_is(.Job_Model), "job model picker opened")
 	p_items := make([dynamic]string, 0, 2, context.temp_allocator)
 	append(&p_items, "one", "two")
 	state.mod_prompt = {request_id = 91, kind = .Pick, mod_id = "test", prompt = "Choose", items = p_items}
@@ -480,7 +478,6 @@ ui_picker_worktree_branch_first_label_and_scrollable_list :: proc(t: ^testing.T)
 	testing.expect_value(t, len(opts), 42)
 	picker_open_with({
 		mode           = .Single,
-		target         = Picker_Custom{},
 		anchor         = {12, 110, 220, 28},
 		searchable     = true,
 		two_line       = true,
@@ -548,7 +545,7 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	}
 
 	atlas_skill_picker_open_for_skill(atlas_page.skills[0], {100, 100, 160, 24})
-	testing.expect(t, picker_open() && picker_is_skill_scope(), "skill scope opened in floating ui_picker")
+	testing.expect(t, picker_open() && picker_is(.Skill_Scope), "skill scope opened in floating ui_picker")
 	testing.expect_value(t, picker.mode, Picker_Mode.Multi)
 	testing.expect_value(t, len(picker.options), 30) // all 30 projects, no 12-row cap!
 	picker_close(cancelled = true)
@@ -568,7 +565,7 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	})
 
 	atlas_subprof_open_skills_picker(0, {120, 200, 140, 24})
-	testing.expect(t, picker_open() && picker_is_subprof_skills(), "subprof skills opened in floating ui_picker")
+	testing.expect(t, picker_open() && picker_is(.Subprof_Skills), "subprof skills opened in floating ui_picker")
 	testing.expect_value(t, picker.mode, Picker_Mode.Multi)
 	testing.expect_value(t, len(picker.options), 25) // all 25 skills, no 12-skill cap!
 	testing.expect_value(t, picker_checked_count(), 1)
@@ -653,12 +650,7 @@ ui_picker_memory_hygiene_temp_strings_and_reopen_cycles :: proc(t: ^testing.T) {
 		}
 		picker_open_with({
 			mode            = cycle % 2 == 0 ? .Single : .Multi,
-			target          = Picker_Subprof_Model{
-				role        = fmt.tprintf("role-%d", cycle),
-				scope       = fmt.tprintf("scope-%d", cycle),
-				project_cwd = fmt.tprintf("/tmp/proj-%d", cycle),
-				current     = fmt.tprintf("prov-%d/model-0", cycle),
-			},
+			kind            = .Subprof_Model,
 			anchor          = {10, 10, 200, 28},
 			searchable      = true,
 			allow_custom    = true,
@@ -683,4 +675,303 @@ ui_picker_memory_hygiene_temp_strings_and_reopen_cycles :: proc(t: ^testing.T) {
 	testing.expect(t, !picker_open(), "picker closed after destroy")
 	testing.expect_value(t, len(picker.options), 0)
 	testing.expect_value(t, len(picker.rows), 0)
+}
+
+@(test)
+ui_picker_allow_custom_prefers_custom_over_scattered_subsequence :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer picker_destroy()
+
+	Cap :: struct {
+		id:        string,
+		is_custom: bool,
+	}
+	cap: Cap
+	defer delete(cap.id)
+	on_pick :: proc(id: string, is_custom: bool, _: [2]f32, ud: rawptr) {
+		c := (^Cap)(ud)
+		delete(c.id)
+		c.id = strings.clone(id)
+		c.is_custom = is_custom
+	}
+
+	opts := [?]Picker_Option{
+		{id = "openai/gpt-4.1-mini-2025-04-19", label = "gpt-4.1-mini-2025-04-19", group = "openai", search_extra = "openai/gpt-4.1-mini-2025-04-19"},
+		{id = "anthropic/claude-sonnet-4-5", label = "claude-sonnet-4-5", group = "anthropic", search_extra = "anthropic/claude-sonnet-4-5"},
+	}
+
+	// 1. Typing unlisted "openai/gpt-9" loosely fuzzy-matches "openai/gpt-4.1-mini-2025-04-19",
+	//    but NOT as a contiguous substring -> pre-selects custom row (-2) so Enter commits "openai/gpt-9"!
+	picker_open_with({
+		mode         = .Single,
+		cb           = {user_data = &cap, on_pick = on_pick},
+		anchor       = {10, 10, 240, 28},
+		searchable   = true,
+		allow_custom = true,
+	}, opts[:])
+	picker_test_type("openai/gpt-9")
+	testing.expect(t, picker_custom_row_shown(), "custom footer shown for openai/gpt-9")
+	testing.expect(t, !picker.has_direct_match, "scattered subsequence is not a direct substring match")
+	testing.expect(t, len(picker.rows) >= 2, "fuzzy option still visible for arrow selection")
+	testing.expect_value(t, picker.selected_row, -2)
+	_ = picker_test_key(.ENTER)
+	testing.expect(t, !picker_open(), "closed on Enter")
+	testing.expect_value(t, cap.id, "openai/gpt-9")
+	testing.expect(t, cap.is_custom, "committed custom value instead of scattered subsequence")
+
+	// 2. Arrow Down from custom row (-2) lets user pick the fuzzy option if desired.
+	picker_open_with({
+		mode         = .Single,
+		cb           = {user_data = &cap, on_pick = on_pick},
+		anchor       = {10, 10, 240, 28},
+		searchable   = true,
+		allow_custom = true,
+	}, opts[:])
+	picker_test_type("openai/gpt-9")
+	testing.expect_value(t, picker.selected_row, -2)
+	_ = picker_test_key(.DOWN)
+	testing.expect(t, picker.selected_row >= 0, "arrow Down moved to fuzzy option")
+	_ = picker_test_key(.ENTER)
+	testing.expect_value(t, cap.id, "openai/gpt-4.1-mini-2025-04-19")
+	testing.expect(t, !cap.is_custom, "arrow-selected fuzzy option is not custom")
+
+	// 3. Contiguous substring "openai/gpt-4" pre-selects the real model over custom.
+	picker_open_with({
+		mode         = .Single,
+		cb           = {user_data = &cap, on_pick = on_pick},
+		anchor       = {10, 10, 240, 28},
+		searchable   = true,
+		allow_custom = true,
+	}, opts[:])
+	picker_test_type("openai/gpt-4")
+	testing.expect(t, picker.has_direct_match, "contiguous substring is a direct match")
+	testing.expect(t, picker.selected_row >= 0, "direct substring match pre-selected over custom")
+	_ = picker_test_key(.ENTER)
+	testing.expect_value(t, cap.id, "openai/gpt-4.1-mini-2025-04-19")
+	testing.expect(t, !cap.is_custom, "direct match committed as real option")
+}
+
+@(test)
+ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_projs := state.projects
+	saved_atlas := atlas_page
+	defer {
+		if picker_open() do picker_close(cancelled = true)
+		picker_destroy()
+		atlas_skill_adopt_clear()
+		atlas_skill_picker_clear()
+		atlas_page = saved_atlas
+		state.projects = saved_projs
+	}
+
+	projs := make([dynamic]core.Project, 0, 1200, context.temp_allocator)
+	for i in 0 ..< 1200 {
+		append(&projs, core.Project{
+			id     = u64(12000 + i),
+			group  = .Projects,
+			name   = fmt.tprintf("scale-proj-%04d", i),
+			cwd    = fmt.tprintf("/tmp/scale-proj-%04d", i),
+			newest = time.Time{_nsec = i64(1000 + i)},
+		})
+	}
+	state.projects = projs
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
+	atlas_page.skill_adopt = {
+		active      = true,
+		source_path = strings.clone("/tmp/native/skill-x"),
+		slug        = strings.clone("skill-x"),
+		projects    = strings.clone("/tmp/scale-proj-0001"),
+	}
+
+	// Open Adopt picker, toggle items & run "all" preset across 1,200 projects, then Cancel -> projects unchanged!
+	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
+	testing.expect(t, picker_is(.Skill_Scope), "adopt scope picker opened")
+	testing.expect_value(t, len(picker.options), 1200)
+	all_idx := -1
+	for pr, pi in picker.presets do if pr.id == "all" { all_idx = pi; break }
+	testing.expect(t, all_idx >= 0, "all preset present")
+	picker_run_preset(all_idx)
+	testing.expect_value(t, picker_checked_count(), 1200)
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/scale-proj-0001") // NOT mutated live!
+	_ = picker_test_key(.ESCAPE)
+	testing.expect(t, !picker_open(), "Esc cancelled adopt picker")
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "/tmp/scale-proj-0001") // genuinely cancelled!
+
+	// Open again, clear -> Enter (Done) DOES update skill_adopt.projects!
+	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
+	for pr, pi in picker.presets do if pr.id == "global" do picker_run_preset(pi)
+	testing.expect_value(t, picker_checked_count(), 0)
+	_ = picker_test_key(.ENTER)
+	testing.expect_value(t, atlas_page.skill_adopt.projects, "")
+}
+
+@(test)
+ui_picker_subprof_skills_cas_and_busy_toast :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved_atlas := atlas_page
+	saved_toast := toast
+	toast = {}
+	defer {
+		if picker_open() do picker_close(cancelled = true)
+		picker_destroy()
+		toast_clear()
+		toast = saved_toast
+		if atlas_page.skills_arena_init do virtual.arena_destroy(&atlas_page.skills_arena)
+		if atlas_page.subprof_arena_init do virtual.arena_destroy(&atlas_page.subprof_arena)
+		atlas_page = saved_atlas
+	}
+
+	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
+	_ = virtual.arena_init_growing(&atlas_page.skills_arena)
+	atlas_page.skills_arena_init = true
+	sa := virtual.arena_allocator(&atlas_page.skills_arena)
+	atlas_page.skills = make([dynamic]Atlas_Skill_Row, 0, 2, sa)
+	append(&atlas_page.skills, Atlas_Skill_Row{name = strings.clone("sk-a", sa), status = strings.clone("active", sa)})
+
+	_ = virtual.arena_init_growing(&atlas_page.subprof_arena)
+	atlas_page.subprof_arena_init = true
+	spa := virtual.arena_allocator(&atlas_page.subprof_arena)
+	atlas_page.subagent_profiles.profiles = make([dynamic]Atlas_Subagent_Profile, 0, 1, spa)
+	append(&atlas_page.subagent_profiles.profiles, Atlas_Subagent_Profile{
+		role       = strings.clone("worker", spa),
+		slug       = strings.clone("worker", spa),
+		scope_kind = strings.clone("global", spa),
+		exists     = true,
+		hash       = strings.clone("sha256-stale-hash", spa),
+		mutating   = true,
+	})
+
+	// When profile is already mutating, Apply refuses with an explicit error toast instead of silently dropping!
+	atlas_subprof_open_skills_picker(0, {100, 100, 140, 24})
+	testing.expect(t, picker_is(.Subprof_Skills), "subprof skills picker open")
+	_ = picker_test_key(.ENTER)
+	testing.expect(t, !picker_open(), "picker closed on Apply")
+	testing.expect(t, toast.err && strings.contains(toast.text, "already in progress"), fmt.tprintf("expected busy toast, got: %q (err=%v)", toast.text, toast.err))
+
+	// When not mutating and profile exists with a stale hash, core CAS rejects expected_hash mismatch!
+	toast_clear()
+	atlas_page.subagent_profiles.profiles[0].mutating = false
+	atlas_subprof_open_skills_picker(0, {100, 100, 140, 24})
+	_ = picker_test_key(.SPACE) // toggle sk-a
+	_ = picker_test_key(.ENTER)
+	testing.expect(t, toast.err && toast.text != "", fmt.tprintf("expected CAS error toast from core, got: %q", toast.text))
+}
+
+@(test)
+ui_picker_replace_options_preserves_scroll_and_wt_badge_refresh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	app.dpi = 1
+	defer picker_destroy()
+
+	opts := make([dynamic]Picker_Option, 0, 50, context.temp_allocator)
+	for i in 0 ..< 50 {
+		append(&opts, Picker_Option{
+			id    = fmt.tprintf("c:/repo/wt-%02d", i),
+			label = fmt.tprintf("branch-%02d", i),
+			badge = "",
+		})
+	}
+	picker_open_with({
+		mode       = .Single,
+		anchor     = {10, 80, 260, 28},
+		searchable = true,
+	}, opts[:])
+	_ = ui_layout(1280, 720)
+	// Scroll down & select row 25.
+	picker.scroll = 420
+	picker.selected_row = 25
+	picker.pending_scroll_to_selected = false
+
+	// Async badge arrives for wt-25 -> picker_replace_options preserves scroll AND selected option id!
+	opts[25].badge = "● 3  ↑2"
+	picker_replace_options(opts[:])
+	testing.expect(t, picker.scroll > 300, fmt.tprintf("scroll preserved across replace_options, got %.1f", picker.scroll))
+	testing.expect_value(t, picker.options[picker.rows[picker.selected_row].opt_idx].id, "c:/repo/wt-25")
+	testing.expect_value(t, picker.options[picker.rows[picker.selected_row].opt_idx].badge, "● 3  ↑2")
+
+	// wt_picker_sig detects dirty/ahead/behind/merged changes even when counts stay identical!
+	r: core.Wt_Repo
+	r.loaded = true
+	r.default_branch = "main"
+	cs := make([dynamic]core.Wt_Checkout, 0, 1, context.temp_allocator)
+	append(&cs, core.Wt_Checkout{path = "/repo/a", branch = "main", main = true})
+	r.checkouts = cs
+	sig0 := wt_picker_sig(&r, "/repo/a")
+	r.checkouts[0].dirty = 4
+	sig1 := wt_picker_sig(&r, "/repo/a")
+	r.checkouts[0].ahead = 2
+	sig2 := wt_picker_sig(&r, "/repo/a")
+	r.checkouts[0].merged = true
+	sig3 := wt_picker_sig(&r, "/repo/a")
+	testing.expect(t, sig0 != sig1 && sig1 != sig2 && sig2 != sig3, "wt_picker_sig changes on dirty/ahead/merged updates")
+}
+
+@(test)
+ui_picker_initial_scroll_checked_near_bottom_edge :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	app.dpi = 1
+	defer picker_destroy()
+
+	opts := make([dynamic]Picker_Option, 0, 30, context.temp_allocator)
+	for i in 0 ..< 30 {
+		append(&opts, Picker_Option{
+			id      = fmt.tprintf("opt-%02d", i),
+			label   = fmt.tprintf("Option %02d", i),
+			checked = i == 8, // row 8: visible at default 260 view_h, but off-screen when real view_h is ~120!
+		})
+	}
+	// Short window + tight max_h forces real list_view_h < 140pt (< 260pt).
+	picker_open_with({
+		mode       = .Single,
+		anchor     = {40, 200, 220, 28},
+		searchable = true,
+		max_h      = 160,
+	}, opts[:])
+	testing.expect(t, picker.pending_scroll_to_selected, "pending_scroll_to_selected armed on open")
+	_ = ui_layout(1024, 420)
+	testing.expect(t, !picker.pending_scroll_to_selected, "pending_scroll_to_selected consumed on first layout")
+	testing.expectf(t, picker.view_h < 200, "real view_h constrained below 200pt, got %.1f", picker.view_h)
+	testing.expectf(t, picker.selected_row >= picker.first_vis && picker.selected_row < picker.last_vis,
+		"checked row %d must be visible in [%d, %d) on first layout", picker.selected_row, picker.first_vis, picker.last_vis)
+}
+
+@(test)
+ui_picker_model_builder_consistent_other_group_and_no_duplicate_headers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer picker_destroy()
+
+	models := [?]core.Pi_Model_Entry{
+		{id = "anthropic/claude-haiku-4-5"},
+		{id = "openai/gpt-5"},
+		{id = "local-unprefixed"},
+	}
+
+	// 1. Unlisted current model under existing provider "anthropic" sorts into "anthropic" with NO duplicate header!
+	opts := picker_build_pi_model_options(nil, "anthropic/claude-custom-preview", snap_override = models[:])
+	picker_open_with({mode = .Single, anchor = {10, 10, 260, 28}, searchable = true}, opts)
+	seen_groups := make(map[string]int, 8, context.temp_allocator)
+	for r in picker.rows {
+		if r.kind == .Group_Header {
+			g := picker.options[r.opt_idx].group
+			seen_groups[g] += 1
+		}
+	}
+	testing.expect_value(t, seen_groups["anthropic"], 1)
+	testing.expect_value(t, seen_groups["openai"], 1)
+	testing.expect_value(t, seen_groups["Other"], 1)
+	testing.expect_value(t, seen_groups["other"], 0)
+	testing.expect_value(t, seen_groups["custom"], 0)
+
+	// 2. Unlisted unprefixed current model + bottom "Other" option merge under a single "Other" header!
+	bottom := [1]Picker_Option{{id = "__custom__", label = "Custom model…", group = "Other"}}
+	opts2 := picker_build_pi_model_options(nil, "my-unprefixed-model", bottom = bottom[:], snap_override = models[:])
+	picker_open_with({mode = .Single, anchor = {10, 10, 260, 28}, searchable = true}, opts2)
+	other_headers := 0
+	for r in picker.rows {
+		if r.kind == .Group_Header && picker.options[r.opt_idx].group == "Other" do other_headers += 1
+	}
+	testing.expect_value(t, other_headers, 1)
 }

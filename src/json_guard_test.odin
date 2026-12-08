@@ -755,6 +755,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)
+		{"src/core/atlas_wire.odin", "atlas_wire_decode", "jg.unmarshal_string", "", ""}, // Atlas result payloads, written by the core itself
 		{"src/core/pattern_synthesis.odin", "synth_parse_llm_payload", "jg.parse_string", "", ""}, // synthesis runner stdout payload (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
 		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)

@@ -2,6 +2,7 @@
 // GPT `model-rules` extension, and Antigravity bridge subagent hint.
 // node --test test/agents.test.ts (Node 22.18+ strips types; never runs pi).
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +45,7 @@ const ROOT = path.resolve(HERE, "..");
 const TEST_HOME = mkdtempSync(path.join(os.tmpdir(), "dh-agents-home-"));
 process.env.HOME = TEST_HOME;
 delete process.env.PI_CODING_AGENT_DIR;
+delete process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS;
 process.on("exit", () => rmSync(TEST_HOME, { recursive: true, force: true }));
 
 /**
@@ -1213,11 +1215,13 @@ test("registerDeckhandAgents leaves a name to pi-subagents when both ~/.pi/agent
 		mkdirSync(path.join(repo, ".deckhand", "agents"), { recursive: true });
 		writeFileSync(path.join(repo, ".deckhand", "agents", "blender-artist.md"), "Project Blender profile.\n");
 
-		// pi-subagents reads the user's agents everywhere and a project's from inside that project.
-		let sessionCwd = cwd;
-		const subagents = fakePiSubagents(() => (existsSync(globalFile) || (sessionCwd.startsWith(repo) && existsSync(projectFile)) ? ["blender-artist"] : []));
+		// pi-subagents reads the user's agents everywhere and a project's from inside that project, once it is trusted.
+		let session: { cwd: string; projectTrusted?: boolean } = { cwd };
+		const subagents = fakePiSubagents(() =>
+			existsSync(globalFile) || (session.projectTrusted === true && session.cwd.startsWith(repo) && existsSync(projectFile)) ? ["blender-artist"] : [],
+		);
 		const run = (opts: { cwd: string; projectTrusted?: boolean }) => {
-			sessionCwd = opts.cwd;
+			session = opts;
 			const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, opts);
 			assert.doesNotThrow(() => subagents.discover());
 			summary.disposeAll();
@@ -1230,16 +1234,22 @@ test("registerDeckhandAgents leaves a name to pi-subagents when both ~/.pi/agent
 		assert.deepEqual(both.shadowed, [{ name: "blender-artist", path: projectFile }]);
 		// From outside the project only the global file counts.
 		assert.deepEqual(run({ cwd: tmp }).shadowed, [{ name: "blender-artist", path: globalFile }]);
+		assert.deepEqual(run({ cwd }).shadowed, [{ name: "blender-artist", path: globalFile }]);
 
 		// Archiving only the global file is not enough: the project's copy still holds the name,
-		// in a trusted project and an untrusted one alike, from any directory below the project.
+		// from any directory below the trusted project.
 		unlinkSync(globalFile);
-		for (const opts of [{ cwd, projectTrusted: true }, { cwd }, { cwd: repo }]) {
+		for (const opts of [{ cwd, projectTrusted: true }, { cwd: repo, projectTrusted: true }]) {
 			const projectOnly = run(opts);
 			assert.deepEqual(projectOnly.registered, builtins);
 			assert.deepEqual(projectOnly.shadowed, [{ name: "blender-artist", path: projectFile }]);
 		}
-		assert.deepEqual(run({ cwd: tmp }).registered, [...builtins, "blender-artist"]);
+		// Outside the project, or before it is trusted, its copy is not read (pi-subagents does not load it either).
+		for (const opts of [{ cwd: tmp, projectTrusted: true }, { cwd }, { cwd, projectTrusted: false }]) {
+			const free = run(opts);
+			assert.deepEqual(free.registered, [...builtins, "blender-artist"]);
+			assert.deepEqual(free.shadowed, []);
+		}
 
 		// Nor is archiving only the project's copy.
 		writeFileSync(globalFile, native);
@@ -1323,15 +1333,22 @@ test("registerDeckhandAgents also reads pi-subagents' other agent sources: PI_SU
 
 		const subagents = fakePiSubagents(() => expected.map((e) => e.name));
 		const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
-		const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd });
+		const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd, projectTrusted: true });
 		assert.doesNotThrow(() => subagents.discover());
 		assert.deepEqual([...summary.shadowed].sort(byName), [...expected].sort(byName));
 		assert.deepEqual(summary.registered, [...DECKHAND_AGENT_ROLES.map((r) => `deckhand.${r}`), "free", "not-declared"]);
 		summary.disposeAll();
 
+		// Before the project is trusted, only the user's sources count.
+		const projectOnly = ["in-project-pack", "in-root-package", "in-scan-project", "in-vendored-pack"];
+		const untrusted = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd });
+		assert.deepEqual(untrusted.registered.filter((n) => projectOnly.includes(n)).sort(), projectOnly);
+		assert.equal(untrusted.shadowed.length, expected.length - projectOnly.length);
+		untrusted.disposeAll();
+
 		// Settings are read again when they change: without its scan dirs and packages, those names are free.
 		writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ subagents: {}, note: "changed" }));
-		const after = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd });
+		const after = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd, projectTrusted: true });
 		const freed = ["in-git-pack", "in-local-pack", "in-scan-home", "in-scan-plain", "in-scan-star", "in-url-pack"];
 		assert.deepEqual(after.registered.filter((n) => freed.includes(n)).sort(), freed);
 		assert.equal(after.shadowed.length, expected.length - freed.length);
@@ -1374,12 +1391,12 @@ test("registerDeckhandAgents matches pi-subagents' identity keys (frontmatter na
 		put(path.join(tmp, "agentdir", "agents", "a-chain.chain.md"), agent("a-chain"));
 		const inDotAgents = put(path.join(TEST_HOME, ".agents", "in-dot-agents.md"), agent("in-dot-agents"));
 		put(path.join(TEST_HOME, ".agents", "skills", "a-skill", "SKILL.md"), agent("a-skill"));
-		// Project dirs above cwd, whether or not the project is trusted (pi-subagents reads them by default).
+		// The trusted project's dirs, in cwd and above it.
 		const inProject = put(path.join(project, ".pi", "agents", "in-project.md"), agent("in-project"));
 		const inLegacy = put(path.join(cwd, ".agents", "in-legacy.md"), agent("in-legacy"));
 
 		const subagents = fakePiSubagents(() => []);
-		const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd });
+		const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, { cwd, projectTrusted: true });
 		const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 		assert.deepEqual(
 			[...summary.shadowed].sort(byName),
@@ -1457,6 +1474,309 @@ test("extensions/agents re-registers when a native pi agent file appears or is a
 		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
 		else process.env.PI_KIT_NOTES_DIR = prevNotes;
 		rmSync(nativeDir, { recursive: true, force: true });
+		rmSync(notesDir, { recursive: true, force: true });
+	}
+});
+
+// ---- Review round on the collision guard: what it reads is someone else's files ----
+
+const BUILTIN_NAMES = DECKHAND_AGENT_ROLES.map((r) => `deckhand.${r}`);
+const piAgentFile = (name: string, extra = "") => `---\nname: ${name}\ndescription: d\n${extra}---\nBody.\n`;
+const putFile = (file: string, text: string) => {
+	mkdirSync(path.dirname(file), { recursive: true });
+	writeFileSync(file, text);
+	return file;
+};
+/** Deckhand profiles `<notesDir>/instructions/agents/<slug>.md`, so each slug is a name Deckhand wants to register. */
+const putProfiles = (notesDir: string, slugs: string[]) => {
+	for (const slug of slugs) putFile(path.join(notesDir, "instructions", "agents", `${slug}.md`), `Custom ${slug}.\n`);
+};
+/** The pi agent files the profile signature lists. */
+const piFilesInSignature = (sig: string) => sig.split("||").find((seg) => seg.startsWith("pi:"))?.split("|").length ?? 0;
+/** Runs `fn` with PI_CODING_AGENT_DIR and PI_SUBAGENT_EXTRA_AGENT_DIRS set, then puts both back. */
+function withPiEnv(env: { agentDir?: string; extraDirs?: string[] }, fn: () => void) {
+	const prev = { agentDir: process.env.PI_CODING_AGENT_DIR, extra: process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS };
+	const set = (key: string, value: string | undefined) => {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	};
+	set("PI_CODING_AGENT_DIR", env.agentDir);
+	set("PI_SUBAGENT_EXTRA_AGENT_DIRS", env.extraDirs?.join(path.delimiter));
+	try {
+		fn();
+	} finally {
+		set("PI_CODING_AGENT_DIR", prev.agentDir);
+		set("PI_SUBAGENT_EXTRA_AGENT_DIRS", prev.extra);
+	}
+}
+
+test("this file's pi agent sources do not come from the environment of whoever runs it", () => {
+	assert.equal(process.env.HOME, TEST_HOME);
+	assert.equal(process.env.PI_CODING_AGENT_DIR, undefined);
+	assert.equal(process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS, undefined);
+});
+
+test("pi agent files are read once per file and up to a cap: many links to one large file, a late frontmatter end, an oversized settings.json", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-bounded-"));
+	try {
+		const notesDir = path.join(tmp, "notes");
+		const agentDir = path.join(tmp, "agentdir");
+		putProfiles(notesDir, ["big-agent", "late-agent", "oversized-settings", "small-settings"]);
+
+		// 1 MiB behind a normal frontmatter, and 200 more names for the same file.
+		const big = putFile(path.join(agentDir, "agents", "big.md"), piAgentFile("big-agent") + "x".repeat(1024 * 1024));
+		for (let i = 0; i < 200; i++) symlinkSync(big, path.join(agentDir, "agents", `link-${String(i).padStart(3, "0")}.md`));
+		// A frontmatter that closes only after the 16 KiB that are read of an agent file.
+		putFile(path.join(agentDir, "agents", "late.md"), `---\n${"# padding\n".repeat(2000)}name: late-agent\ndescription: d\n---\nBody.\n`);
+		putFile(path.join(tmp, "scan", "s.md"), piAgentFile("oversized-settings"));
+		const settings = (pad: number) => JSON.stringify({ subagents: { agentScanDirs: [path.join(tmp, "scan")] }, pad: "p".repeat(pad) });
+
+		withPiEnv({ agentDir }, () => {
+			const subagents = fakePiSubagents(() => []);
+			// A settings.json past 64 KiB is not read at all.
+			putFile(path.join(agentDir, "settings.json"), settings(80 * 1024));
+			assert.equal(piFilesInSignature(agentProfilesSignature(notesDir)), 2, "big.md once (not once per link) and late.md");
+			const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir);
+			assert.deepEqual(summary.shadowed, [{ name: "big-agent", path: big }]);
+			assert.deepEqual(summary.registered, [...BUILTIN_NAMES, "late-agent", "oversized-settings", "small-settings"]);
+			summary.disposeAll();
+
+			// The same settings under the cap are honoured.
+			putFile(path.join(agentDir, "settings.json"), settings(8));
+			const small = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir);
+			assert.deepEqual(small.shadowed.map((x) => x.name), ["big-agent", "oversized-settings"]);
+			small.disposeAll();
+		});
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("a FIFO where pi's settings.json, a package.json or an agent file should be is never opened for reading (no hang)", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-fifo-"));
+	try {
+		const agentDir = path.join(tmp, ".pi", "agent");
+		mkdirSync(path.join(agentDir, "agents"), { recursive: true });
+		mkdirSync(path.join(agentDir, "npm", "node_modules", "pack"), { recursive: true });
+		execFileSync("mkfifo", [path.join(agentDir, "settings.json"), path.join(agentDir, "npm", "node_modules", "pack", "package.json"), path.join(tmp, "pipe")]);
+		symlinkSync(path.join(tmp, "pipe"), path.join(agentDir, "agents", "pipe.md"));
+		putFile(path.join(agentDir, "agents", "real.md"), piAgentFile("real-agent"));
+		putProfiles(path.join(tmp, "notes"), ["real-agent"]);
+
+		// In a child with a deadline: reading a FIFO nobody writes to blocks the whole process.
+		const script = `
+			const [lib, root, notes] = process.argv.slice(1);
+			const { registerDeckhandAgents, agentProfilesSignature } = await import(lib);
+			const pi = { events: { emit(_e, req) { req.result = { ok: true, registration: { dispose() {} } }; } } };
+			agentProfilesSignature(notes);
+			const s = registerDeckhandAgents(pi, root, undefined, notes);
+			console.log(JSON.stringify({ registered: s.registered, shadowed: s.shadowed.map((x) => x.name) }));
+		`;
+		const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, path.join(ROOT, "lib", "agents.ts"), ROOT, path.join(tmp, "notes")], {
+			env: { ...process.env, HOME: tmp },
+			encoding: "utf8",
+			timeout: 30_000,
+		});
+		assert.equal(child.status, 0, `the scan must return (signal ${child.signal}): ${child.stderr}`);
+		assert.deepEqual(JSON.parse(child.stdout), { registered: BUILTIN_NAMES, shadowed: ["real-agent"] });
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("the scan of pi agent sources is capped as a whole: 256 directories, 512 files over all roots, 64 scan dirs per settings", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-caps-"));
+	try {
+		const notesDir = path.join(tmp, "notes");
+		const agentDir = path.join(tmp, "agentdir");
+		const pad = (i: number) => String(i).padStart(3, "0");
+		const run = () => {
+			const summary = registerDeckhandAgents(fakePiSubagents(() => []).pi, ROOT, undefined, notesDir);
+			summary.disposeAll();
+			return { shadowed: summary.shadowed.map((x) => x.name), custom: summary.registered.filter((n) => !n.startsWith("deckhand.")) };
+		};
+
+		// One root with 300 folders: the root and its first 255 folders are read.
+		for (let i = 0; i < 300; i++) putFile(path.join(tmp, "wide", `d${pad(i)}`, "a.md"), piAgentFile(`wide-${pad(i)}`));
+		// Two flat roots with 400 files each: all of the first, 112 of the second.
+		for (const root of ["fa", "fb"]) for (let i = 0; i < 400; i++) putFile(path.join(tmp, root, `f${pad(i)}.md`), piAgentFile(`${root}-${pad(i)}`));
+		// 80 folders behind one `*`, and 80 plain scan dirs: 64 of each.
+		for (let i = 0; i < 80; i++) {
+			putFile(path.join(tmp, "teams", `t${pad(i)}`, "agents", "a.md"), piAgentFile(`team-${pad(i)}`));
+			putFile(path.join(tmp, "plain", `p${pad(i)}`, "a.md"), piAgentFile(`plain-${pad(i)}`));
+		}
+		putProfiles(notesDir, ["wide-000", "wide-254", "wide-255", "wide-299", "fa-399", "fb-111", "fb-112", "fb-399", "team-063", "team-064", "plain-063", "plain-064"]);
+
+		withPiEnv({ agentDir, extraDirs: [path.join(tmp, "wide")] }, () => {
+			assert.deepEqual(run(), { shadowed: ["wide-000", "wide-254"], custom: ["fa-399", "fb-111", "fb-112", "fb-399", "plain-063", "plain-064", "team-063", "team-064", "wide-255", "wide-299"] });
+		});
+		withPiEnv({ agentDir, extraDirs: [path.join(tmp, "fa"), path.join(tmp, "fb")] }, () => {
+			assert.deepEqual(run().shadowed, ["fa-399", "fb-111"]);
+			assert.equal(piFilesInSignature(agentProfilesSignature(notesDir)), 512);
+		});
+		withPiEnv({ agentDir }, () => {
+			putFile(path.join(agentDir, "settings.json"), JSON.stringify({ subagents: { agentScanDirs: [path.join(tmp, "teams", "*", "agents")] } }));
+			assert.deepEqual(run().shadowed, ["team-063"]);
+			putFile(path.join(agentDir, "settings.json"), JSON.stringify({ subagents: { agentScanDirs: Array.from({ length: 80 }, (_, i) => path.join(tmp, "plain", `p${pad(i)}`)) } }));
+			assert.deepEqual(run().shadowed, ["plain-063"]);
+		});
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("a git package source in pi settings cannot name a folder outside <agent dir>/git (git@../../etc:a/b)", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-scp-"));
+	try {
+		const notesDir = path.join(tmp, "notes");
+		const agentDir = path.join(tmp, "home", "agentdir");
+		putProfiles(notesDir, ["escaped-agent", "scp-agent"]);
+		putFile(
+			path.join(agentDir, "settings.json"),
+			JSON.stringify({ packages: ["git:git@../../etc:a/b", "git:git@..\\..\\etc:a/b", "git:git@github.com:acme/scp-pack.git#main"] }),
+		);
+		// Where `<agent dir>/git/../../etc/a/b` lands: outside the agent dir.
+		const outside = path.join(tmp, "home", "etc", "a", "b");
+		putFile(path.join(outside, "package.json"), JSON.stringify({ pi: { subagents: { agents: ["agents"] } } }));
+		putFile(path.join(outside, "agents", "x.md"), piAgentFile("escaped-agent"));
+		const inside = path.join(agentDir, "git", "github.com", "acme", "scp-pack");
+		putFile(path.join(inside, "package.json"), JSON.stringify({ pi: { subagents: { agents: ["agents"] } } }));
+		const scpAgent = putFile(path.join(inside, "agents", "y.md"), piAgentFile("scp-agent"));
+
+		withPiEnv({ agentDir }, () => {
+			const summary = registerDeckhandAgents(fakePiSubagents(() => []).pi, ROOT, undefined, notesDir);
+			assert.deepEqual(summary.shadowed, [{ name: "scp-agent", path: scpAgent }]);
+			assert.deepEqual(summary.registered, [...BUILTIN_NAMES, "escaped-agent"]);
+			summary.disposeAll();
+		});
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("an untrusted project cannot hold back deckhand.worker or point the scan anywhere: its .pi and .agents are not read", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-untrusted-"));
+	try {
+		const notesDir = path.join(tmp, "notes");
+		const repo = path.join(tmp, "repo");
+		const cwd = path.join(repo, "src");
+		mkdirSync(cwd, { recursive: true });
+		putProfiles(notesDir, ["via-settings", "via-package", "via-root-package", "via-legacy"]);
+		// What a hostile checkout can carry.
+		const override = putFile(path.join(repo, ".pi", "agents", "override.md"), piAgentFile("worker", "package: deckhand\naliases: deckhand.reviewer\n"));
+		putFile(path.join(repo, ".agents", "legacy.md"), piAgentFile("via-legacy"));
+		putFile(path.join(repo, ".pi", "settings.json"), JSON.stringify({ subagents: { agentScanDirs: [path.join(tmp, "elsewhere")] }, packages: ["./pack"] }));
+		putFile(path.join(tmp, "elsewhere", "s.md"), piAgentFile("via-settings"));
+		putFile(path.join(repo, ".pi", "pack", "package.json"), JSON.stringify({ pi: { subagents: { agents: ["agents"] } } }));
+		putFile(path.join(repo, ".pi", "pack", "agents", "p.md"), piAgentFile("via-package"));
+		putFile(path.join(repo, "package.json"), JSON.stringify({ pi: { subagents: { agents: ["team"] } } }));
+		putFile(path.join(repo, "team", "t.md"), piAgentFile("via-root-package"));
+
+		for (const options of [{ cwd }, { cwd, projectTrusted: false }, { cwd: repo }]) {
+			const subagents = fakePiSubagents(() => []);
+			const summary = registerDeckhandAgents(subagents.pi, ROOT, undefined, notesDir, options);
+			assert.deepEqual(summary.shadowed, []);
+			assert.deepEqual(summary.registered, [...BUILTIN_NAMES, "via-legacy", "via-package", "via-root-package", "via-settings"]);
+			assert.ok(subagents.runtime.has("deckhand.worker") && subagents.runtime.has("deckhand.reviewer"));
+			summary.disposeAll();
+			assert.equal(piFilesInSignature(agentProfilesSignature(notesDir, options.cwd, options.projectTrusted)), 0, "no project file is even listed");
+		}
+
+		// Once the user trusts the project, pi-subagents loads these files and the names are theirs.
+		const trusted = registerDeckhandAgents(fakePiSubagents(() => []).pi, ROOT, undefined, notesDir, { cwd, projectTrusted: true });
+		assert.deepEqual(trusted.shadowed.map((x) => x.name).sort(), ["deckhand.reviewer", "deckhand.worker", "via-legacy", "via-package", "via-root-package", "via-settings"]);
+		assert.equal(trusted.shadowed.find((x) => x.name === "deckhand.worker")?.path, override);
+		assert.equal(piFilesInSignature(agentProfilesSignature(notesDir, cwd, true)), 5);
+		trusted.disposeAll();
+	} finally {
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+/** The agents extension on a fake pi-subagents, with its handlers and what it showed. */
+function loadAgentsExtension() {
+	const subagents = fakePiSubagents(() => []);
+	const handlers = new Map<string, ((...a: any[]) => any)[]>();
+	const notices: { text: string; level: string }[] = [];
+	deckhandAgentsExtension({
+		...subagents.pi,
+		getCommands: () => [],
+		on(ev: string, fn: (...a: any[]) => any) {
+			handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+		},
+	});
+	const fire = (ev: string, hasUI = true) => {
+		for (const fn of handlers.get(ev) ?? []) fn({}, { hasUI, ui: { notify: (text: string, level: string) => notices.push({ text, level }) } });
+	};
+	return { subagents, notices, fire };
+}
+
+test("extensions/agents shows a shadowing file's path as inert text: no escape sequences, control or bidi characters", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-agent-notify-"));
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
+	try {
+		putProfiles(tmp, ["blender-artist"]);
+		process.env.PI_KIT_NOTES_DIR = tmp;
+		// A folder and a file named to repaint the terminal, set its title, and reverse what follows.
+		const evilDir = path.join(tmp, "ag\x1b[2J\x1b[31ments\x1b]0;owned\x07\r\n\x9b1m\u202e\u2066\u200f");
+		const evilFile = putFile(path.join(evilDir, "blender\u202egnp\u2069\x1b[0m.md"), piAgentFile("blender-artist"));
+
+		withPiEnv({ extraDirs: [evilDir] }, () => {
+			const ext = loadAgentsExtension();
+			ext.fire("session_start");
+			assert.deepEqual(ext.subagents.runtime.has("blender-artist"), false);
+			assert.equal(ext.notices.length, 1);
+			const { text } = ext.notices[0];
+			assert.doesNotMatch(text, /[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+			assert.ok(text.includes(`${path.join(tmp, "agents1m", "blendergnp.md")} already gives`), text);
+			assert.notEqual(evilFile, path.join(tmp, "agents1m", "blendergnp.md"));
+			ext.fire("session_shutdown");
+		});
+	} finally {
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("extensions/agents keeps the shadowed-profile warning owed until a UI shows it, and shows it again in a new session", () => {
+	const notesDir = mkdtempSync(path.join(os.tmpdir(), "dh-agent-warn-life-"));
+	const native = path.join(TEST_HOME, ".pi", "agent", "agents", "blender-artist.md");
+	const prevNotes = process.env.PI_KIT_NOTES_DIR;
+	try {
+		putProfiles(notesDir, ["blender-artist"]);
+		putFile(native, piAgentFile("blender-artist"));
+		process.env.PI_KIT_NOTES_DIR = notesDir;
+		const ext = loadAgentsExtension();
+
+		// No UI yet: nothing shown, and the warning is not counted as shown.
+		ext.fire("session_start", false);
+		ext.fire("before_agent_start", false);
+		assert.equal(ext.notices.length, 0);
+		// The first turn with a UI shows it, though nothing on disk changed; later turns do not repeat it.
+		ext.fire("before_agent_start", true);
+		assert.equal(ext.notices.length, 1);
+		ext.fire("before_agent_start", true);
+		ext.fire("model_select", true);
+		assert.equal(ext.notices.length, 1);
+
+		// Cleared and back: the same text is news again.
+		unlinkSync(native);
+		ext.fire("before_agent_start", true);
+		putFile(native, piAgentFile("blender-artist"));
+		ext.fire("before_agent_start", true);
+		assert.equal(ext.notices.length, 2);
+
+		// A new session starts over.
+		ext.fire("session_shutdown");
+		ext.fire("session_start", true);
+		assert.equal(ext.notices.length, 3);
+		assert.equal(ext.notices[2].text, ext.notices[0].text);
+		ext.fire("session_shutdown");
+	} finally {
+		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
+		else process.env.PI_KIT_NOTES_DIR = prevNotes;
+		rmSync(path.join(TEST_HOME, ".pi"), { recursive: true, force: true });
 		rmSync(notesDir, { recursive: true, force: true });
 	}
 });

@@ -2,7 +2,7 @@
 // `pi-subagents:runtime-agent-register:v1` by extensions/agents/index.ts), canonical YAML
 // frontmatter parser, cross-provider/fallback model router, and bundled workflow skills/prompts
 // discovered via `resources_discover`. Pure helpers so they are unit-tested without pi.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,10 +20,23 @@ export const SUBAGENT_PROFILE_MAX_BYTES = 64 * 1024;
 /** Bounded raw read cap so oversized files cannot exhaust memory before frontmatter parsing/capping. */
 const RAW_PROFILE_READ_CAP = SUBAGENT_PROFILE_MAX_BYTES * 2;
 const MAX_CUSTOM_AGENTS_PER_DIR = 64;
-/** Bounds on the scan of each of pi-subagents' own agent directories (`piConfiguredAgentFiles`). */
+/**
+ * Bounds on one scan of pi-subagents' own agent sources (`piConfiguredAgentFiles`). The file,
+ * directory and package counts are totals over every source together, not per source.
+ */
 const PI_AGENT_SCAN_MAX_FILES = 512;
+const PI_AGENT_SCAN_MAX_DIRS = 256;
 const PI_AGENT_SCAN_MAX_DEPTH = 8;
+/** Entries looked at in one directory. */
+const PI_AGENT_SCAN_MAX_DIR_ENTRIES = 4096;
+/** Entries taken from one list: a settings array, the matches of a `*`, a package's `agents`, the extra-dirs variable. */
+const PI_AGENT_SCAN_MAX_LIST = 64;
+const PI_AGENT_SCAN_MAX_PACKAGES = 1024;
 const PI_AGENT_SCAN_PRUNED_DIRS = new Set([".git", "node_modules", ".pi", "sync-backups"]);
+/** Bytes read of a pi `settings.json` or a `package.json`; a larger one is ignored. */
+const PI_JSON_READ_CAP = 64 * 1024;
+/** Bytes read of a pi agent file: its frontmatter has to end within them. */
+const PI_AGENT_FRONTMATTER_READ_CAP = 16 * 1024;
 
 /** Max positive 32-bit signed int (~24.8 days), so long worker/reviewer runs are not cut off early. */
 export const DEFAULT_AGENT_TIMEOUT_MS = 2147483647;
@@ -1344,6 +1357,9 @@ function dirSignature(prefix: string, parentDir: string, agentsDir: string): str
 // `<notesDir>/instructions/agents/` whose `~/.pi/agent/agents/<slug>.md`, or a copy in a project's
 // `.pi/agents/`, was left in place: the native file then keeps serving the name and Deckhand's
 // profile waits until it is archived.
+//
+// Everything read here is someone else's file, a trusted project's included: reads are capped
+// (`readRegularFileCapped`), and so is the scan as a whole (the PI_AGENT_SCAN_* bounds).
 
 function expandHome(p: string): string {
 	return p === "~" ? os.homedir() : p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
@@ -1353,23 +1369,87 @@ function piAgentDir(): string {
 	return expandHome(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"));
 }
 
-const piJsonCache = new Map<string, { sig: string; value: any }>();
+/**
+ * Up to `cap` bytes of a regular file, or undefined when it cannot be opened or is not one. These
+ * paths follow symlinks, as pi-subagents does, so what a name leads to is checked on the open file:
+ * a FIFO or a device is never read (O_NONBLOCK keeps the open itself from waiting on one), and a
+ * large file costs `cap` bytes at most.
+ */
+function readRegularFileCapped(file: string, cap: number): { text: string; truncated: boolean } | undefined {
+	let fd: number;
+	try {
+		fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+	} catch {
+		return undefined;
+	}
+	try {
+		const st = fstatSync(fd);
+		if (!st.isFile()) return undefined;
+		const buf = Buffer.allocUnsafe(cap);
+		let n = 0;
+		for (let r: number; n < cap && (r = readSync(fd, buf, n, cap - n, n)) > 0; ) n += r;
+		return { text: buf.toString("utf8", 0, n), truncated: st.size > cap };
+	} catch {
+		return undefined;
+	} finally {
+		closeSync(fd);
+	}
+}
 
-/** A JSON file's content (undefined when missing or malformed), parsed again only when its stat changes. */
-function readJsonCached(file: string): any {
+/** The first PI_AGENT_SCAN_MAX_DIR_ENTRIES entries of a directory (none when it cannot be read), by name. */
+function listDirCapped(dir: string) {
+	const entries = [];
+	let handle;
+	try {
+		handle = opendirSync(dir);
+		for (let entry; entries.length < PI_AGENT_SCAN_MAX_DIR_ENTRIES && (entry = handle.readSync()); ) entries.push(entry);
+	} catch {
+		// unreadable: keep what was read
+	} finally {
+		try {
+			handle?.closeSync();
+		} catch {
+			// already closed
+		}
+	}
+	return entries.sort((x, y) => x.name.localeCompare(y.name));
+}
+
+/** Names of the directories (or links, which may lead to one) in `dir`. */
+function subdirNames(dir: string): string[] {
+	return listDirCapped(dir)
+		.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+		.map((entry) => entry.name);
+}
+
+/** The first PI_AGENT_SCAN_MAX_LIST non-empty strings of a JSON array. */
+function stringList(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "").slice(0, PI_AGENT_SCAN_MAX_LIST);
+}
+
+const piJsonCache = new Map<string, { sig: string; value: unknown }>();
+
+/**
+ * What `pick` takes from a JSON file, read again only when the file's stat changes: undefined when
+ * the file is missing, malformed, not a regular file, or larger than PI_JSON_READ_CAP. Only the
+ * picked part is kept.
+ */
+function readJsonCached<T>(file: string, pick: (json: any) => T): T | undefined {
 	let sig: string;
 	try {
 		const st = statSync(file, { bigint: true });
-		sig = `${st.ino}:${st.size}:${st.mtimeNs}`;
+		sig = `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
 	} catch {
 		piJsonCache.delete(file);
 		return undefined;
 	}
 	const hit = piJsonCache.get(file);
-	if (hit?.sig === sig) return hit.value;
-	let value: any;
+	if (hit?.sig === sig) return hit.value as T | undefined;
+	let value: T | undefined;
 	try {
-		value = JSON.parse(readFileSync(file, "utf8"));
+		const read = readRegularFileCapped(file, PI_JSON_READ_CAP);
+		if (read && !read.truncated) value = pick(JSON.parse(read.text));
 	} catch {
 		value = undefined;
 	}
@@ -1377,15 +1457,15 @@ function readJsonCached(file: string): any {
 	return value;
 }
 
-/** Names of the directories (or links, which may lead to one) in `dir`. */
-function subdirNames(dir: string): string[] {
-	try {
-		return readdirSync(dir, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-			.map((entry) => entry.name);
-	} catch {
-		return [];
-	}
+/** What a pi `settings.json` says about agent sources: `subagents.agentScanDirs` and the `packages` sources. */
+function pickPiSettings(json: any): { scanDirs: string[]; packages: string[] } {
+	const packages = Array.isArray(json?.packages) ? json.packages.map((entry: any) => (typeof entry === "string" ? entry : entry?.source)) : [];
+	return { scanDirs: stringList(json?.subagents?.agentScanDirs), packages: stringList(packages) };
+}
+
+/** The `agents` directories a pi package declares in its package.json (`pi-subagents` or `pi.subagents`). */
+function pickPackageAgentDirs(json: any): string[] {
+	return [json?.["pi-subagents"], json?.pi?.subagents].flatMap((declared) => stringList(declared?.agents));
 }
 
 /** One `subagents.agentScanDirs` entry of pi settings: a directory, or one `*` standing for each folder at that level. */
@@ -1397,12 +1477,23 @@ function expandAgentScanDir(pattern: string): string[] {
 	if (star < 0) return [path.resolve(expanded)];
 	if (parts[star] !== "*" || expanded.indexOf("*") !== expanded.lastIndexOf("*")) return [];
 	const base = path.resolve(parts.slice(0, star).join(path.sep) || path.sep);
-	return subdirNames(base).map((name) => path.join(base, name, ...parts.slice(star + 1)));
+	return subdirNames(base)
+		.slice(0, PI_AGENT_SCAN_MAX_LIST)
+		.map((name) => path.join(base, name, ...parts.slice(star + 1)));
 }
 
-/** Where pi keeps a `packages` entry of its settings (`git:`, a URL, or a path); `npm:` ones are under `npm/node_modules`. */
-function settingsPackageRoot(source: unknown, configDir: string): string | undefined {
-	const spec = typeof source === "string" ? source.trim() : "";
+/** One path segment taken from a package source in settings: plain name characters only, so a join cannot leave its folder. */
+function safePathPart(part: string): boolean {
+	return /^[A-Za-z0-9@._~-]+$/.test(part) && part !== "." && !part.includes("..");
+}
+
+/** Where pi keeps a `packages` entry of its settings: an `npm:` name, a `git:` spec or URL, or a path. */
+function settingsPackageRoot(source: string, configDir: string): string | undefined {
+	const spec = source.trim();
+	if (spec.startsWith("npm:")) {
+		const name = (/^@?[^@]+/.exec(spec.slice(4).trim())?.[0] ?? "").split("/");
+		return name.length <= 2 && name.every(safePathPart) ? path.join(configDir, "npm", "node_modules", ...name) : undefined;
+	}
 	const git = spec.startsWith("git:") ? spec.slice(4).trim() : /^https?:\/\//i.test(spec) ? spec : undefined;
 	if (git !== undefined) {
 		let host: string;
@@ -1424,125 +1515,132 @@ function settingsPackageRoot(source: unknown, configDir: string): string | undef
 			host = git.slice(0, slash);
 			repo = git.slice(slash + 1);
 		}
+		// The host too: `git@../../etc:a/b` must not name a folder outside `<config dir>/git`.
 		const segments = [host, ...repo.replace(/^\/+/, "").replace(/[@#].*$/, "").replace(/\.git$/, "").split("/")];
-		if (segments.length < 3 || segments.some((part) => !part || part === "." || part === "..")) return undefined;
-		return path.join(configDir, "git", ...segments);
+		return segments.length >= 3 && segments.every(safePathPart) ? path.join(configDir, "git", ...segments) : undefined;
 	}
-	if (!spec || spec.startsWith("npm:")) return undefined;
 	const file = expandHome(spec.startsWith("file:") ? spec.slice(5) : spec);
 	if (path.isAbsolute(file)) return file;
 	return /^\.\.?(\/|$)/.test(file) ? path.resolve(configDir, file) : undefined;
 }
 
 /**
- * The directories pi-subagents (0.84) loads file agents from, for a session in `cwd`:
- * `PI_SUBAGENT_EXTRA_AGENT_DIRS`; `<agent dir>/agents` and `~/.agents`; the project's `.agents` and
- * `.pi/agents`; `subagents.agentScanDirs` of the user's and the project's pi settings; and the
- * `agents` directories that pi packages declare in package.json (`pi.subagents` / `pi-subagents`):
- * those under `<agent dir>/npm` and the project's `.pi/npm`, the settings' `packages`, and the
- * project's own package.json.
+ * The directories pi-subagents (0.84) loads file agents from, for a session in `cwd`.
  *
- * Deliberately a superset where that is cheaper than mirroring pi-subagents: every directory from
- * `cwd` up to home counts as a possible project root (its choice depends on
- * `projectRootResolution`), regardless of project trust (its slash commands read project agents
- * without asking), and `agentExcludeDirs` is not applied. Leaving a name unregistered costs one
- * profile; missing a collision costs every `subagent` call. Not covered: packages in npm's global
- * root, which pi-subagents finds by running `npm root -g`.
+ * The user's own, always: `<agent dir>/agents` and `~/.agents`; `PI_SUBAGENT_EXTRA_AGENT_DIRS`;
+ * `subagents.agentScanDirs` of `<agent dir>/settings.json`; and the `agents` directories that pi
+ * packages declare in package.json, for the packages under `<agent dir>/npm` and those the settings
+ * list.
+ *
+ * The project's, only when `projectTrusted === true`: `.pi/agents` and `.agents`, the scan dirs and
+ * packages of `.pi/settings.json` and `.pi/npm`, and the project's own package.json. Without trust
+ * nothing below `cwd` or above it is read: pi-subagents' `subagent` tool does not load an untrusted
+ * project's agents either, and a repository must not be able to hold back `deckhand.worker` or send
+ * this scan anywhere by what it checks in.
+ *
+ * For a trusted project this is deliberately a superset where that is cheaper than mirroring
+ * pi-subagents: every directory from `cwd` up to home counts as a possible project root (its choice
+ * depends on `projectRootResolution`), and `agentExcludeDirs` is not applied. Leaving a name
+ * unregistered costs one profile; missing a collision costs every `subagent` call. Not covered:
+ * packages in npm's global root, which pi-subagents finds by running `npm root -g`.
  */
-function piConfiguredAgentDirs(cwd?: string): string[] {
-	// In pi-subagents' order of precedence (project, user, package), so the first file found for a
-	// name is the one it runs.
-	const dirs: string[] = [];
-	const packageRoots: string[] = [];
-	// A pi config dir (the agent dir, or a project's `.pi`): its settings' scan dirs and its packages.
-	const addConfigDir = (configDir: string) => {
-		const settings = readJsonCached(path.join(configDir, "settings.json"));
-		const scanDirs = settings?.subagents?.agentScanDirs;
-		for (const entry of Array.isArray(scanDirs) ? scanDirs : []) {
-			if (typeof entry === "string") dirs.push(...expandAgentScanDir(entry));
-		}
+function piConfiguredAgentDirs(cwd?: string, projectTrusted?: boolean): string[] {
+	// A pi config dir (the agent dir, or a project's `.pi`): its settings' scan dirs and its packages,
+	// those the settings name apart from the rest of `npm/node_modules` (mostly their dependencies).
+	const sourcesOf = (configDir: string) => {
+		const settings = readJsonCached(path.join(configDir, "settings.json"), pickPiSettings);
 		const modules = path.join(configDir, "npm", "node_modules");
+		const installed: string[] = [];
 		for (const name of subdirNames(modules).filter((n) => !n.startsWith("."))) {
-			if (!name.startsWith("@")) packageRoots.push(path.join(modules, name));
-			else for (const scoped of subdirNames(path.join(modules, name))) if (!scoped.startsWith(".")) packageRoots.push(path.join(modules, name, scoped));
+			if (!name.startsWith("@")) installed.push(path.join(modules, name));
+			else for (const scoped of subdirNames(path.join(modules, name))) if (!scoped.startsWith(".")) installed.push(path.join(modules, name, scoped));
 		}
-		for (const entry of Array.isArray(settings?.packages) ? settings.packages : []) {
-			const root = settingsPackageRoot(typeof entry === "string" ? entry : entry?.source, configDir);
-			if (root) packageRoots.push(root);
-		}
+		return {
+			scanDirs: (settings?.scanDirs ?? []).flatMap(expandAgentScanDir).slice(0, PI_AGENT_SCAN_MAX_LIST),
+			named: (settings?.packages ?? []).flatMap((source) => settingsPackageRoot(source, configDir) ?? []),
+			installed,
+		};
 	};
 
-	if (cwd?.trim()) {
+	// Directories in pi-subagents' order of precedence (project, then user), so the first file found
+	// for a name is the one it runs. Packages the other way round and the named ones first, so the
+	// package cap is spent on the user's own before a project's `node_modules`.
+	const dirs: string[] = [];
+	const projectNamed: string[] = [];
+	const projectInstalled: string[] = [];
+	if (projectTrusted === true && cwd?.trim()) {
 		const home = canonicalPath(os.homedir());
 		let cur = path.resolve(cwd.trim());
 		for (let depth = 0; depth < 64 && canonicalPath(cur) !== home; depth++) {
-			dirs.push(path.join(cur, ".pi", "agents"), path.join(cur, ".agents"));
-			addConfigDir(path.join(cur, ".pi"));
-			packageRoots.push(cur);
+			const project = sourcesOf(path.join(cur, ".pi"));
+			dirs.push(path.join(cur, ".pi", "agents"), path.join(cur, ".agents"), ...project.scanDirs);
+			projectNamed.push(cur, ...project.named);
+			projectInstalled.push(...project.installed);
 			const parent = path.dirname(cur);
 			if (parent === cur) break;
 			cur = parent;
 		}
 	}
-	dirs.push(path.join(piAgentDir(), "agents"), path.join(os.homedir(), ".agents"));
-	addConfigDir(piAgentDir());
-	for (const dir of (process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS ?? "").split(path.delimiter)) {
-		if (dir.trim()) dirs.push(dir.trim());
-	}
-	for (const root of packageRoots) {
-		const pkg = readJsonCached(path.join(root, "package.json"));
-		for (const declared of [pkg?.["pi-subagents"], pkg?.pi?.subagents]) {
-			for (const entry of Array.isArray(declared?.agents) ? declared.agents : []) {
-				if (typeof entry === "string" && entry.trim()) dirs.push(path.resolve(root, entry));
-			}
-		}
+	const user = sourcesOf(piAgentDir());
+	const extra = (process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS ?? "")
+		.split(path.delimiter)
+		.map((dir) => dir.trim())
+		.filter(Boolean)
+		.slice(0, PI_AGENT_SCAN_MAX_LIST);
+	dirs.push(path.join(piAgentDir(), "agents"), path.join(os.homedir(), ".agents"), ...user.scanDirs, ...extra);
+	for (const root of [...user.named, ...projectNamed, ...user.installed, ...projectInstalled].slice(0, PI_AGENT_SCAN_MAX_PACKAGES)) {
+		for (const entry of readJsonCached(path.join(root, "package.json"), pickPackageAgentDirs) ?? []) dirs.push(path.resolve(root, entry));
 	}
 	return dirs;
 }
 
 /**
  * The `.md` files under `piConfiguredAgentDirs`, each directory scanned recursively as pi-subagents
- * does (minus `.chain.md` and `.agents/skills`).
+ * does (minus `.chain.md` and `.agents/skills`), with `sig` changing when the file does. A file
+ * reached by several names (links) is listed once, under the first. The scan stops at
+ * PI_AGENT_SCAN_MAX_DIRS directories read or PI_AGENT_SCAN_MAX_FILES files found, over all of them.
  */
-function piConfiguredAgentFiles(cwd?: string): string[] {
-	const files: string[] = [];
-	const seen = new Set<string>();
-	let limit = 0;
+function piConfiguredAgentFiles(cwd?: string, projectTrusted?: boolean): { path: string; sig: string }[] {
+	const files: { path: string; sig: string }[] = [];
+	const seenDirs = new Set<string>();
+	const seenFiles = new Set<string>();
+	let dirsRead = 0;
 	const visit = (dir: string, depth: number) => {
-		let entries;
+		if (dirsRead >= PI_AGENT_SCAN_MAX_DIRS) return;
 		try {
 			const real = realpathSync(dir);
-			if (seen.has(real)) return;
-			seen.add(real);
-			entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+			if (seenDirs.has(real)) return;
+			seenDirs.add(real);
 		} catch {
 			return;
 		}
-		for (const entry of entries) {
-			if (files.length >= limit) return;
+		dirsRead++;
+		for (const entry of listDirCapped(dir)) {
+			if (files.length >= PI_AGENT_SCAN_MAX_FILES) return;
 			const p = path.join(dir, entry.name);
-			let isDir = entry.isDirectory();
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
+			const md = entry.name.endsWith(".md") && !entry.name.endsWith(".chain.md");
+			let st;
+			if (entry.isSymbolicLink() || (md && entry.isFile())) {
 				// pi-subagents follows symlinks here; only names are taken from these files, never prompt text.
 				try {
-					const st = statSync(p);
-					isDir = st.isDirectory();
-					isFile = st.isFile();
+					st = statSync(p, { bigint: true });
 				} catch {
 					continue;
 				}
 			}
-			if (isDir) {
+			if (st ? st.isDirectory() : entry.isDirectory()) {
 				const skills = entry.name === "skills" && path.basename(dir).toLowerCase() === ".agents";
 				if (depth < PI_AGENT_SCAN_MAX_DEPTH && !PI_AGENT_SCAN_PRUNED_DIRS.has(entry.name) && !skills) visit(p, depth + 1);
-			} else if (isFile && entry.name.endsWith(".md") && !entry.name.endsWith(".chain.md")) {
-				files.push(p);
+			} else if (md && st?.isFile()) {
+				const id = `${st.dev}:${st.ino}`;
+				if (seenFiles.has(id)) continue;
+				seenFiles.add(id);
+				files.push({ path: p, sig: `${id}:${st.size}:${st.mtimeNs}` });
 			}
 		}
 	};
-	for (const dir of piConfiguredAgentDirs(cwd)) {
-		limit = files.length + PI_AGENT_SCAN_MAX_FILES;
+	for (const dir of piConfiguredAgentDirs(cwd, projectTrusted)) {
+		if (dirsRead >= PI_AGENT_SCAN_MAX_DIRS || files.length >= PI_AGENT_SCAN_MAX_FILES) break;
 		visit(dir, 0);
 	}
 	return files;
@@ -1597,17 +1695,12 @@ function piAgentFileIdentityKeys(raw: string): string[] {
 }
 
 /** Every name or alias pi-subagents' file agents hold for a session in `cwd`, mapped to the defining file. */
-function piConfiguredAgentKeys(cwd?: string): Map<string, string> {
+function piConfiguredAgentKeys(cwd?: string, projectTrusted?: boolean): Map<string, string> {
 	const keys = new Map<string, string>();
-	for (const file of piConfiguredAgentFiles(cwd)) {
-		let raw: string;
-		try {
-			raw = readFileSync(file, "utf8");
-		} catch {
-			continue;
-		}
-		for (const key of piAgentFileIdentityKeys(raw)) {
-			if (!keys.has(key)) keys.set(key, file);
+	for (const file of piConfiguredAgentFiles(cwd, projectTrusted)) {
+		const read = readRegularFileCapped(file.path, PI_AGENT_FRONTMATTER_READ_CAP);
+		for (const key of read ? piAgentFileIdentityKeys(read.text) : []) {
+			if (!keys.has(key)) keys.set(key, file.path);
 		}
 	}
 	return keys;
@@ -1616,8 +1709,9 @@ function piConfiguredAgentKeys(cwd?: string): Map<string, string> {
 /**
  * Returns a lightweight `lstat`-based signature over `<notesDir>/instructions/agents/*.md` and
  * (when `projectTrusted === true`) `<projectRoot>/.deckhand/agents/*.md` so `extensions/agents/index.ts`
- * live-refreshes only when changed. pi-subagents' own agent files are part of it: one appearing or
- * being archived changes which names Deckhand may register.
+ * live-refreshes only when changed. pi-subagents' own agent files are part of it (the project's
+ * only when `projectTrusted === true`): one appearing or being archived changes which names
+ * Deckhand may register.
  */
 export function agentProfilesSignature(notesDir?: string, cwd?: string, projectTrusted?: boolean): string {
 	const segs: string[] = [];
@@ -1633,14 +1727,7 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 			segs.push(dirSignature("proj", path.dirname(projAgents), projAgents));
 		}
 	}
-	const piFiles = piConfiguredAgentFiles(cwd).map((file) => {
-		try {
-			const st = statSync(file, { bigint: true });
-			return `${file}:${st.ino}:${st.size}:${st.mtimeNs}`;
-		} catch {
-			return `${file}:missing`;
-		}
-	});
+	const piFiles = piConfiguredAgentFiles(cwd, projectTrusted).map((file) => `${file.path}:${file.sig}`);
 	if (piFiles.length > 0) segs.push(`pi:${piFiles.join("|")}`);
 	return segs.join("||");
 }
@@ -2073,7 +2160,7 @@ export function registerDeckhandAgents(
 	};
 
 	const profiles = loadUserAgentProfiles(notesDir);
-	const configured = piConfiguredAgentKeys(options?.cwd);
+	const configured = piConfiguredAgentKeys(options?.cwd, options?.projectTrusted);
 	for (const spec of deckhandAgentSpecs(integrationDir, tools, notesDir, options)) {
 		const configuredAt = configured.get(spec.name);
 		if (configuredAt) {

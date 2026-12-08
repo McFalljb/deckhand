@@ -3334,7 +3334,7 @@ codex_is_path_right_delim :: proc(c: u8) -> bool {
 // Extracts validated Deckhand-managed skill slugs strictly under `<notes_root>/skills/<slug>/SKILL.md`
 // or `<harness-skills>/codex/<slug>/SKILL.md`. Rejects arbitrary repo `skills/`, wrong harnesses,
 // and any path traversal (`..`). Handles spaces in macOS paths (e.g. "Application Support").
-@(private = "file")
+@(private = "package")
 codex_extract_managed_skill_reads :: proc(text: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if text == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
 	for root in roots {

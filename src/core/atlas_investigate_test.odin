@@ -44,7 +44,9 @@ inv_test_hook_release: bool // atomic: test thread releases worker
 @(private = "file")
 inv_test_hold_before_spawn :: proc(r: ^Review_Async_Run) {
 	sync.atomic_store(&inv_test_hook_ready, true)
-	for !sync.atomic_load(&inv_test_hook_release) && !sync.atomic_load(&r.stop_requested) {
+	start := time.tick_now()
+	// Hard deadline: a test that never releases must not hang the run.
+	for !sync.atomic_load(&inv_test_hook_release) && !sync.atomic_load(&r.stop_requested) && time.tick_since(start) < 30 * time.Second {
 		time.sleep(5 * time.Millisecond)
 	}
 }
@@ -1316,6 +1318,7 @@ atlas_investigate_v2_case_benign_noise_trust_boundary :: proc(t: ^testing.T) {
 		testing.expectf(t, r.ok && r.pending && strings.contains(r.data, fmt.tprintf(`"case_id":%q`, case_id)), "pending reply with case_id: %v %s %s", r.ok, r.error, r.data)
 		deadline := time.tick_now()
 		for !sync.atomic_load(&inv_test_hook_ready) && time.tick_since(deadline) < 10 * time.Second do time.sleep(5 * time.Millisecond)
+		testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker reached the before-spawn hook within 10s")
 		c_mid, _, _ := atlas_cases_get(case_id)
 		testing.expect_value(t, c_mid.status, "investigating")
 		sync.atomic_store(&inv_test_hook_release, true)

@@ -1,0 +1,435 @@
+package core
+
+// Zero-LLM Atlas Case sources (Self-Improving Harness v3, PR 4; spec §3.2.D).
+//
+// Runs on memory_sync_worker right after the problem-state -> Case sync (same read-only
+// connection), only while Atlas learning is active, at most once per
+// ATLAS_CASE_SOURCES_INTERVAL_S. Both sources upsert through atlas_cases_upsert and leave muted
+// Cases untouched. Nothing here calls a model or writes SQLite.
+//
+// - recurring_correction: user corrections from the indexed `role = 'user'` transcript chunks
+//   of the last 30 days, grouped by synth_detect_recurring_corrections (same polarity, shared
+//   tokens + Jaccard), counted per shared root session (atlas_root_session_map_build: a pi
+//   session, its Claude bridge mirror twin and compacted continuations are ONE root). A Case
+//   needs >= 3 distinct root sessions. Tier 2.
+// - skill_friction: a Deckhand-managed skill used (a tool call reading
+//   `<managed root>/<slug>/SKILL.md`, the managed-path check shared with the Codex / Copilot
+//   parsers, or a Skill-tool invocation of a known managed skill) followed within 4 turns by a
+//   cost-bearing tool failure (`is_error = 1`, not benign, not polling) or a user correction,
+//   across >= 2 distinct root sessions. Passive recall tags (`[skill:<name>]` text in prompts or
+//   tool output) never count: only tool-call notes are scanned. target_kind "skill", tier 2.
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:hash"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import sq "../sqlite"
+
+ATLAS_CASE_SOURCES_INTERVAL_S :: 3600
+ATLAS_CASE_SOURCES_WINDOW_DAYS :: 30
+ATLAS_CORRECTION_MIN_ROOTS :: 3
+ATLAS_CORRECTION_MAX_CHUNKS :: 5000
+ATLAS_CORRECTION_MAX_ROOTS :: 80
+ATLAS_SKILL_FRICTION_MIN_ROOTS :: 2
+ATLAS_SKILL_FRICTION_LOOKBACK_TURNS :: 4
+ATLAS_SKILL_FRICTION_MAX_SESSIONS :: 40
+ATLAS_SKILL_FRICTION_MAX_EVENTS_PER_SESSION :: 6
+
+// Core-thread snapshot read by the worker (credential inode ids for transcript opens). Refreshed
+// with every problem refresh snapshot. The capture takes no lock but its own: it runs inside
+// atlas_problems_refresh_snap_capture, which callers reach while holding other locks (e.g.
+// skills_mu during a skill write), and Odin mutexes are not re-entrant.
+@(private = "file")
+atlas_case_sources_mu: sync.Mutex
+@(private = "file")
+atlas_case_sources_cred_ids: [dynamic]Cred_Id
+@(private = "file")
+atlas_case_sources_snap_valid: bool
+@(private = "file")
+atlas_case_sources_last_run_s: i64 // atomic
+
+// Core thread only.
+@(private = "package")
+atlas_case_sources_capture :: proc() {
+	heap := runtime.heap_allocator()
+	cids := credential_ids()
+	sync.lock(&atlas_case_sources_mu)
+	defer sync.unlock(&atlas_case_sources_mu)
+	if atlas_case_sources_cred_ids.allocator.procedure == nil do atlas_case_sources_cred_ids = make([dynamic]Cred_Id, heap)
+	clear(&atlas_case_sources_cred_ids)
+	for c in cids do append(&atlas_case_sources_cred_ids, c)
+	atlas_case_sources_snap_valid = true
+}
+
+@(private = "file")
+atlas_case_sources_snapshot :: proc(allocator := context.temp_allocator) -> (cred_ids: []Cred_Id, ok: bool) {
+	sync.lock(&atlas_case_sources_mu)
+	defer sync.unlock(&atlas_case_sources_mu)
+	if !atlas_case_sources_snap_valid do return nil, false
+	ids := make([]Cred_Id, len(atlas_case_sources_cred_ids), allocator)
+	copy(ids, atlas_case_sources_cred_ids[:])
+	return ids, true
+}
+
+@(private = "package")
+atlas_case_sources_reset_for_test :: proc() {
+	sync.atomic_store(&atlas_case_sources_last_run_s, 0)
+}
+
+// One correction occurrence: root session, an L2 ref to the turn, and the sanitized text.
+@(private = "file")
+Atlas_Correction_Item :: struct {
+	root, ref, session_id, source_path, harness: string,
+	turn:                                        int,
+	text:                                        string,
+	mtime_s:                                     i64,
+}
+
+// memory_sync_worker entry (after atlas_cases_sync_from_problems). Throttled unless force.
+@(private = "package")
+atlas_case_sources_sync :: proc(ro_db: ^sq.DB, now_s: i64, cancel_flag: ^bool, force := false) -> (corrections, frictions: int, err: string) {
+	if ro_db == nil || !atlas_learning_active() do return 0, 0, ""
+	last := sync.atomic_load(&atlas_case_sources_last_run_s)
+	if !force && last > 0 && now_s - last < ATLAS_CASE_SOURCES_INTERVAL_S do return 0, 0, ""
+	sync.atomic_store(&atlas_case_sources_last_run_s, now_s)
+	cred_ids, snap_ok := atlas_case_sources_snapshot()
+	if !snap_ok do return 0, 0, "" // no core-thread snapshot yet: never open transcripts unchecked
+
+	root_map := atlas_root_session_map_build(ro_db, false, context.temp_allocator)
+	items := atlas_corrections_collect(ro_db, &root_map, now_s, cancel_flag)
+	if cancel_flag != nil && sync.atomic_load(cancel_flag) do return 0, 0, ""
+	corrections, err = atlas_corrections_upsert(items[:], now_s)
+	if err != "" do return
+	if cancel_flag != nil && sync.atomic_load(cancel_flag) do return
+	frictions, err = atlas_skill_friction_scan(ro_db, &root_map, items[:], now_s, cred_ids, cancel_flag)
+	return
+}
+
+// Correction-cue user messages (the same filters the synthesis digests use) from indexed user
+// chunks of the last 30 days, newest sources first, bounded.
+@(private = "file")
+atlas_corrections_collect :: proc(ro_db: ^sq.DB, root_map: ^Atlas_Root_Session_Map, now_s: i64, cancel_flag: ^bool) -> [dynamic]Atlas_Correction_Item {
+	out := make([dynamic]Atlas_Correction_Item, 0, 32, context.temp_allocator)
+	since_ns := (now_s - ATLAS_CASE_SOURCES_WINDOW_DAYS * 86400) * 1_000_000_000
+	st, perr := sq.prepare(ro_db, `
+		SELECT c.session_id, c.source_path, c.start_pos, c.body, s.parent_session_id, s.harness, s.mtime_ns
+		FROM chunks c JOIN sources s ON s.path = c.source_path
+		WHERE c.kind = 'transcript' AND c.role = 'user' AND s.kind = 'transcript' AND s.mtime_ns >= ?1
+		  AND length(c.body) < 2048
+		ORDER BY s.mtime_ns DESC, c.start_pos ASC
+		LIMIT ?2`)
+	if perr != "" || st == nil do return out
+	defer sq.finalize(st)
+	sq.bind_int64(st, 1, since_ns)
+	sq.bind_int64(st, 2, ATLAS_CORRECTION_MAX_CHUNKS)
+	roots := make(map[string]bool, 32, context.temp_allocator)
+	for sq.step(st) == sq.ROW {
+		if cancel_flag != nil && sync.atomic_load(cancel_flag) do break
+		sid := sq.column_text(st, 0)
+		if !memory_session_id_valid(sid) do continue
+		body := strings.trim_space(sq.column_text(st, 3))
+		body = strings.trim_prefix(body, "User: ")
+		t := strings.trim_space(body)
+		if t == "" || review_has_untrusted_paste(t) || review_is_interrupt_text(t) || transcript_is_automated_notice(t) do continue
+		if !review_user_message_is_signal(t) do continue
+		item := review_sanitize_item(t, context.temp_allocator)
+		if item == "" do continue
+		path := strings.clone(sq.column_text(st, 1), context.temp_allocator)
+		parent := sq.column_text(st, 4)
+		root := atlas_root_session_map_lookup(root_map, sid, path, parent)
+		if root == "" do continue
+		if !roots[root] {
+			if len(roots) >= ATLAS_CORRECTION_MAX_ROOTS do continue
+			roots[root] = true
+		}
+		turn := int(sq.column_int64(st, 2))
+		ref := turn >= 1 ? fmt.tprintf("%s#%d", sid, turn) : strings.clone(sid, context.temp_allocator)
+		append(&out, Atlas_Correction_Item{
+			root = root, ref = ref, session_id = strings.clone(sid, context.temp_allocator), source_path = path,
+			harness = strings.clone(sq.column_text(st, 5), context.temp_allocator), turn = turn, text = item,
+			mtime_s = sq.column_int64(st, 6) / 1_000_000_000,
+		})
+	}
+	return out
+}
+
+@(private = "file")
+atlas_case_hex12 :: proc(parts: ..string) -> string {
+	h: u64 = 14695981039346656037
+	for p in parts {
+		h = hash.fnv64a(transmute([]u8)p, h)
+		h = hash.fnv64a([]u8{0}, h)
+	}
+	return fmt.tprintf("%012x", h & 0xffff_ffff_ffff)
+}
+
+// Groups correction items into one digest per root session and stages recurring_correction Cases.
+@(private = "file")
+atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> (n: int, err: string) {
+	// One digest per root, oldest root first so a group's representative text stays stable.
+	order := make([dynamic]string, 0, 16, context.temp_allocator)
+	by_root := make(map[string]int, 16, context.temp_allocator)
+	digests := make([dynamic]Synth_Session_Digest, 0, 16, context.temp_allocator)
+	first_ref := make(map[string]string, 16, context.temp_allocator) // root -> ref of its first item
+	newest := make(map[string]i64, 16, context.temp_allocator)
+	for i := len(items) - 1; i >= 0; i -= 1 {
+		it := items[i]
+		idx, ok := by_root[it.root]
+		if !ok {
+			idx = len(digests)
+			by_root[it.root] = idx
+			append(&order, it.root)
+			append(&digests, Synth_Session_Digest{session_label = it.root, user_corrections = make([dynamic]string, 0, 4, context.temp_allocator)})
+		}
+		d := &digests[idx]
+		dup := false
+		for ex in d.user_corrections do if ex == it.text { dup = true; break }
+		if !dup && len(d.user_corrections) < SYNTH_DIGEST_MAX_PER_CAT * 2 do append(&d.user_corrections, it.text)
+		newest[it.root] = max(newest[it.root], it.mtime_s)
+	}
+	if len(digests) < ATLAS_CORRECTION_MIN_ROOTS do return 0, ""
+	groups := synth_detect_recurring_corrections(digests[:], context.temp_allocator)
+
+	existing, lerr := atlas_cases_list("", "recurring_correction", context.temp_allocator)
+	if lerr != "" do return 0, lerr
+	for g in groups {
+		if g.session_count < ATLAS_CORRECTION_MIN_ROOTS do continue
+		_, g_toks := review_extract_polarity_and_tokens(g.text, context.temp_allocator)
+		g_neg := g.polarity < 0 || synth_has_negation_polarity(g.text)
+		// Reuse an existing Case whose summary is the same correction (stable id across runs).
+		cid := ""
+		prev: Atlas_Case
+		for c in existing {
+			_, c_toks := review_extract_polarity_and_tokens(c.summary, context.temp_allocator)
+			c_neg := synth_has_negation_polarity(c.summary)
+			if c_neg != g_neg do continue
+			shared, jacc := rule_token_overlap(g_toks, c_toks)
+			if shared >= SYNTH_MIN_SHARED_TOKENS && jacc >= SYNTH_MIN_JACCARD { cid, prev = c.case_id, c; break }
+		}
+		if cid == "" do cid = fmt.tprintf("case_corr_%s", atlas_case_hex12(strings.to_lower(g.text, context.temp_allocator)))
+		// Root keys / refs: the roots whose digest holds an item of this group.
+		rkeys := make([dynamic]string, 0, len(g.session_labels), context.temp_allocator)
+		erefs := make([dynamic]string, 0, len(g.session_labels), context.temp_allocator)
+		last_seen: i64 = 0
+		for root in g.session_labels {
+			append(&rkeys, root)
+			last_seen = max(last_seen, newest[root])
+			for it in items {
+				if it.root != root do continue
+				_, it_toks := review_extract_polarity_and_tokens(it.text, context.temp_allocator)
+				shared, jacc := rule_token_overlap(it_toks, g_toks)
+				if shared >= SYNTH_MIN_SHARED_TOKENS && jacc >= SYNTH_MIN_JACCARD && memory_ref_ok(it.ref) {
+					if _, have := first_ref[root]; !have { first_ref[root] = it.ref; append(&erefs, it.ref) }
+				}
+			}
+		}
+		saved, uerr := atlas_case_source_upsert(Atlas_Case{
+			case_id = cid, source_kind = "recurring_correction", severity_tier = 2,
+			title = cut_utf8(fmt.tprintf("Repeated correction: %s", g.text), 160), summary = cut_utf8(g.text, 600),
+			target_kind = "user_preference", distinct_root_sessions = len(rkeys),
+			root_session_keys = rkeys, evidence_refs = erefs, last_seen_ts = last_seen,
+		}, prev, cid == prev.case_id, now_s)
+		if uerr != "" do return n, uerr
+		if saved do n += 1
+	}
+	return n, ""
+}
+
+// Upserts one source Case unless it is muted or nothing changed; preserves the stored status
+// (investigating / change_ready / applied / ...) and every investigation field.
+@(private = "file")
+atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64) -> (saved: bool, err: string) {
+	cur := prev
+	found := has_prev
+	if !found {
+		got, ok, gerr := atlas_cases_get(c.case_id, context.temp_allocator)
+		if gerr != "" do return false, gerr
+		cur, found = got, ok
+	}
+	if muted, _, _, _, merr := rejection_case_is_muted(c.case_id, c.current_rate, severity_tier = c.severity_tier, read_only = true); merr != "" || muted {
+		return false, merr
+	}
+	nc := c
+	if found {
+		if cur.distinct_root_sessions == c.distinct_root_sessions && atlas_str_slices_equal(cur.root_session_keys[:], c.root_session_keys[:]) && cur.title == c.title {
+			return false, ""
+		}
+		nc.status = cur.status
+		if !atlas_case_is_open_status(cur.status) && cur.status != "applied" do nc.status = "observed" // a closed Case with new evidence reopens
+		nc.first_seen_ts = cur.first_seen_ts
+	} else {
+		nc.status = "observed"
+		nc.first_seen_ts = now_s
+	}
+	if nc.last_seen_ts <= 0 do nc.last_seen_ts = now_s
+	_, _, uerr := atlas_cases_upsert(nc, now_override = now_s, replace_sets = true)
+	if uerr != "" do return false, uerr
+	return true, ""
+}
+
+// ---- skill_friction ----
+
+@(private = "file")
+Atlas_Friction_Session :: struct {
+	session_id, source_path, parent, harness: string,
+	events:                                   [dynamic]int,
+	mtime_s:                                  i64,
+}
+
+// Skill slugs a tool-call note uses: a managed SKILL.md path in the call's arguments, or a
+// Skill-tool invocation of a skill whose SKILL.md exists under a managed root. Tool results and
+// prose are never scanned.
+@(private = "package")
+atlas_skill_uses_in_note :: proc(note: string, roots: []string, dst: ^[dynamic]string) {
+	if !strings.has_prefix(note, "[tool_call:") do return
+	close := strings.index_byte(note, ']')
+	if close < 0 do return
+	tool := strings.trim_space(note[len("[tool_call:"):close])
+	args := strings.trim_space(note[close + 1:])
+	codex_extract_managed_skill_reads(args, roots, dst, context.temp_allocator)
+	if strings.equal_fold(tool, "Skill") && strings.has_prefix(args, "{") {
+		if v, perr := json.parse_string(args, allocator = context.temp_allocator); perr == nil {
+			if obj, ok := v.(json.Object); ok {
+				for key in ([]string{"skill", "command", "name"}) {
+					if s, sok := obj[key].(json.String); sok {
+						name := strings.trim_space(string(s))
+						if col := strings.last_index_byte(name, ':'); col >= 0 do name = name[col + 1:]
+						managed := false
+						if skill_name_ok(name) {
+							for r in roots {
+								if k, _ := path_stat(fmt.tprintf("%s/%s/SKILL.md", r, name)); k == .File { managed = true; break }
+							}
+						}
+						if managed {
+							seen := false
+							for d in dst^ do if d == name { seen = true; break }
+							if !seen do append(dst, strings.clone(name, context.temp_allocator))
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+atlas_skill_friction_scan :: proc(
+	ro_db: ^sq.DB, root_map: ^Atlas_Root_Session_Map, corrections: []Atlas_Correction_Item, now_s: i64,
+	cred_ids: []Cred_Id, cancel_flag: ^bool,
+) -> (n: int, err: string) {
+	sessions := make(map[string]^Atlas_Friction_Session, 32, context.temp_allocator)
+	order := make([dynamic]string, 0, 32, context.temp_allocator)
+	add_event :: proc(sessions: ^map[string]^Atlas_Friction_Session, order: ^[dynamic]string, sid, path, parent, harness: string, turn: int, mtime_s: i64) {
+		if turn < 1 || path == "" do return
+		s, ok := sessions[path]
+		if !ok {
+			if len(order) >= ATLAS_SKILL_FRICTION_MAX_SESSIONS do return
+			s = new(Atlas_Friction_Session, context.temp_allocator)
+			s^ = {session_id = sid, source_path = path, parent = parent, harness = harness, events = make([dynamic]int, 0, 4, context.temp_allocator), mtime_s = mtime_s}
+			sessions[path] = s
+			append(order, path)
+		}
+		for e in s.events do if e == turn do return
+		if len(s.events) < ATLAS_SKILL_FRICTION_MAX_EVENTS_PER_SESSION do append(&s.events, turn)
+	}
+	since_ms := (now_s - ATLAS_CASE_SOURCES_WINDOW_DAYS * 86400) * 1000
+	st, perr := sq.prepare(ro_db, `
+		SELECT s.session_id, s.path, s.parent_session_id, s.harness, tc.turn_idx, s.mtime_ns
+		FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
+		WHERE tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.is_polling = 0 AND tc.turn_idx >= 1 AND tc.ts_ms >= ?1
+		  AND s.kind = 'transcript' AND ` + TOOL_CALLS_DEDUP_PREDICATE_SQL + `
+		ORDER BY tc.ts_ms DESC
+		LIMIT 2000`)
+	if perr == "" && st != nil {
+		sq.bind_int64(st, 1, since_ms)
+		for sq.step(st) == sq.ROW {
+			sid := sq.column_text(st, 0)
+			if !memory_session_id_valid(sid) do continue
+			add_event(&sessions, &order, strings.clone(sid, context.temp_allocator), strings.clone(sq.column_text(st, 1), context.temp_allocator),
+				strings.clone(sq.column_text(st, 2), context.temp_allocator), strings.clone(sq.column_text(st, 3), context.temp_allocator),
+				int(sq.column_int64(st, 4)), sq.column_int64(st, 5) / 1_000_000_000)
+		}
+		sq.finalize(st)
+	}
+	for c in corrections do add_event(&sessions, &order, c.session_id, c.source_path, "", c.harness, c.turn, c.mtime_s)
+	if len(order) == 0 do return 0, ""
+
+	roots_list := make([dynamic]string, 0, 8, context.temp_allocator)
+	for r in skills_codex_managed_roots(context.temp_allocator) do append(&roots_list, r)
+	notes_r, export_r := skills_copilot_managed_roots(context.temp_allocator)
+	for r in notes_r do append(&roots_list, r)
+	for r in export_r do append(&roots_list, r)
+
+	Skill_Hits :: struct { roots: [dynamic]string, refs: [dynamic]string, last_seen: i64 }
+	hits := make(map[string]^Skill_Hits, 8, context.temp_allocator)
+	for path in order {
+		if cancel_flag != nil && sync.atomic_load(cancel_flag) do return 0, ""
+		s := sessions[path]
+		slice.sort(s.events[:])
+		root := atlas_root_session_map_lookup(root_map, s.session_id, s.source_path, s.parent)
+		if root == "" do continue
+		// One window per merged [event - 4, event] span.
+		i := 0
+		for i < len(s.events) {
+			from_t := max(1, s.events[i] - ATLAS_SKILL_FRICTION_LOOKBACK_TURNS)
+			to_t := s.events[i]
+			j := i + 1
+			for j < len(s.events) && s.events[j] - ATLAS_SKILL_FRICTION_LOOKBACK_TURNS <= to_t + 1 && s.events[j] - from_t <= 24 { to_t = s.events[j]; j += 1 }
+			evs := s.events[i:j]
+			i = j
+			fd, stamp, ok := memory_open_regular_fd(s.source_path, check_cred = true, has_cred_snapshot = true, cred_ids = cred_ids)
+			if !ok do continue
+			w := memory_read_transcript_turn_window(fd, stamp, s.harness, s.source_path, from_t, to_t, include_tools = true, cancel_flag = cancel_flag, alloc = context.temp_allocator)
+			posix.close(fd)
+			if !w.ok do continue
+			for tn in w.turns {
+				used := make([dynamic]string, 0, 2, context.temp_allocator)
+				for note in tn.tool_notes do atlas_skill_uses_in_note(note, roots_list[:], &used)
+				if len(used) == 0 do continue
+				for ev in evs {
+					if ev < tn.turn_idx || ev - tn.turn_idx > ATLAS_SKILL_FRICTION_LOOKBACK_TURNS do continue
+					for slug in used {
+						h, have := hits[slug]
+						if !have {
+							h = new(Skill_Hits, context.temp_allocator)
+							h.roots = make([dynamic]string, 0, 4, context.temp_allocator)
+							h.refs = make([dynamic]string, 0, 4, context.temp_allocator)
+							hits[slug] = h
+						}
+						seen := false
+						for r in h.roots do if r == root { seen = true; break }
+						if seen do continue
+						append(&h.roots, root)
+						ref := tn.turn_idx == ev ? fmt.tprintf("%s#%d", s.session_id, ev) : fmt.tprintf("%s#%d-%d", s.session_id, tn.turn_idx, ev)
+						if memory_ref_ok(ref) do append(&h.refs, ref)
+						h.last_seen = max(h.last_seen, s.mtime_s)
+					}
+				}
+			}
+		}
+	}
+	slugs := make([dynamic]string, 0, len(hits), context.temp_allocator)
+	for k in hits do append(&slugs, k)
+	slice.sort(slugs[:])
+	for slug in slugs {
+		h := hits[slug]
+		if len(h.roots) < ATLAS_SKILL_FRICTION_MIN_ROOTS do continue
+		slice.sort(h.roots[:])
+		cid := fmt.tprintf("case_skfr_%s", atlas_case_hex12(slug))
+		saved, uerr := atlas_case_source_upsert(Atlas_Case{
+			case_id = cid, source_kind = "skill_friction", severity_tier = 2,
+			title = fmt.tprintf("Friction after using skill %s", slug),
+			summary = fmt.tprintf("In %d sessions a tool failure or a correction followed within %d turns of using the %s skill.", len(h.roots), ATLAS_SKILL_FRICTION_LOOKBACK_TURNS, slug),
+			target_kind = "skill", target_name = slug, distinct_root_sessions = len(h.roots),
+			root_session_keys = h.roots, evidence_refs = h.refs, last_seen_ts = h.last_seen,
+		}, {}, false, now_s)
+		if uerr != "" do return n, uerr
+		if saved do n += 1
+	}
+	return n, ""
+}

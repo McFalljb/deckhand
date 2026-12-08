@@ -2142,6 +2142,7 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 			now_s = override_now
 		}
 	}
+	atlas_case_sources_capture() // PR 4: core-thread inputs for the zero-LLM Case sources
 	snap := Atlas_Problems_Refresh_Snap{
 		state_path      = atlas_problem_state_path(alloc),
 		now_s           = now_s,
@@ -2286,6 +2287,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 	// run even when len(detected) == 0 so stale observed Cases retire cleanly.
 	if !reindexing && snap.learning_active {
 		_, _ = atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver)
+		_, _, _ = atlas_case_sources_sync(ro_db, now_s, cancel_flag) // PR 4: recurring_correction + skill_friction
 	}
 	return true, ""
 }

@@ -1788,7 +1788,7 @@ atlas_cases_verify_papercut_stamp :: proc(id, content_sha256: string, allocator 
 	return {}, false
 }
 
-@(private = "file")
+@(private = "package")
 atlas_str_slices_equal :: proc(a, b: []string) -> bool {
 	if len(a) != len(b) do return false
 	for i in 0 ..< len(a) {

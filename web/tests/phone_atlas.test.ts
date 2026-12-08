@@ -251,6 +251,9 @@ class FakeElement extends FakeNode {
           if (p.startsWith(".")) {
             const classes = p.slice(1).split(".");
             if (classes.every((c) => cur instanceof FakeElement && cur.hasClass(c))) return cur;
+          } else if (p.startsWith("[") && p.endsWith("]")) {
+            const m = p.slice(1, -1).match(/^([a-zA-Z0-9_-]+)="([^"]*)"$/);
+            if (m && cur.getAttribute(m[1]) === m[2]) return cur;
           } else if (cur.localName === p.toLowerCase()) {
             return cur;
           }
@@ -320,6 +323,7 @@ interface FakeTermRecord {
   field: TermField | null;
   appCursorMode: boolean;
   keyboardCalls: Array<{ on: boolean; viaField: boolean }>;
+  coveredCalls: boolean[];
   showKeyboardCalls: number;
   activeElementAtShowKeyboard: Array<FakeElement | null>;
   scrollToBottomCalls: number;
@@ -341,6 +345,7 @@ function createFakeTerm(): TermView {
     field: null,
     appCursorMode: false,
     keyboardCalls: [],
+    coveredCalls: [],
     showKeyboardCalls: 0,
     activeElementAtShowKeyboard: [],
     scrollToBottomCalls: 0,
@@ -407,6 +412,13 @@ function createFakeTerm(): TermView {
       rec.field?.blur();
       if (on) fallbackTextarea?.focus();
       else fallbackTextarea?.blur();
+    },
+    setCovered(on) {
+      rec.coveredCalls.push(on);
+      if (on) {
+        rec.field?.blur();
+        fallbackTextarea?.blur();
+      }
     },
     showKeyboard() {
       rec.showKeyboardCalls++;
@@ -605,7 +617,8 @@ async function withPhoneDom(
     observe() {}
     disconnect() {}
   };
-  const winListeners = new Map<string, Set<(e: any) => void>>();
+  const winCapture = new Map<string, Set<(e: any) => void>>();
+  const winBubble = new Map<string, Set<(e: any) => void>>();
   g.window = {
     innerWidth: 1280,
     matchMedia,
@@ -613,16 +626,22 @@ async function withPhoneDom(
     clearTimeout,
     setInterval,
     clearInterval,
-    addEventListener(type: string, fn: (e: any) => void) {
-      let set = winListeners.get(type);
-      if (!set) winListeners.set(type, (set = new Set()));
+    addEventListener(type: string, fn: (e: any) => void, capture?: boolean | { capture?: boolean }) {
+      const cap = typeof capture === "boolean" ? capture : !!capture?.capture;
+      const map = cap ? winCapture : winBubble;
+      let set = map.get(type);
+      if (!set) map.set(type, (set = new Set()));
       set.add(fn);
     },
-    removeEventListener(type: string, fn: (e: any) => void) {
-      winListeners.get(type)?.delete(fn);
+    removeEventListener(type: string, fn: (e: any) => void, capture?: boolean | { capture?: boolean }) {
+      const cap = typeof capture === "boolean" ? capture : !!capture?.capture;
+      (cap ? winCapture : winBubble).get(type)?.delete(fn);
     },
     dispatchEvent(e: any) {
-      for (const fn of [...(winListeners.get(e.type) ?? [])]) fn(e);
+      for (const fn of [...(winCapture.get(e.type) ?? [])]) fn(e);
+      if (!e.propagationStopped) {
+        for (const fn of [...(winBubble.get(e.type) ?? [])]) fn(e);
+      }
     },
     visualViewport: { height: 700, offsetTop: 0, addEventListener() {}, removeEventListener() {} },
   };
@@ -2293,7 +2312,7 @@ test("Sidebar Divider: clicking without dragging never emits set_layout, and des
 });
 
 test("Compact mode (761-1080px): sidebar resize and right-panel overlay/scrim/Escape stay strictly browser-local and cover terminal", async () => {
-  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+  await withPhoneDom(async ({ doc, root, bundle, makeApp }) => {
     (globalThis as any).window.innerWidth = 900;
     const { app, commands } = makeApp({
       atlasOpen: false,
@@ -2351,30 +2370,46 @@ test("Compact mode (761-1080px): sidebar resize and right-panel overlay/scrim/Es
     assert.ok(root.find((el) => el.hasClass("right-scrim")), "right scrim rendered");
     assert.equal(bundle.covering(app.overlay, false), true, "covering() returns true while compact right overlay is open");
 
-    // Terminal receives setKeyboard(false) while covered by compact right overlay.
+    // Terminal receives setCovered(true) (and blurs) without re-running setKeyboard.
     const termRec = termRecords[termRecords.length - 1];
     assert.ok(termRec);
-    assert.equal(termRec.keyboardCalls[termRec.keyboardCalls.length - 1]?.on, false, "terminal keyboard disabled while covered");
+    const kbCountBeforeClose = termRec.keyboardCalls.length;
+    assert.equal(termRec.coveredCalls[termRec.coveredCalls.length - 1], true, "terminal setCovered(true) called while covered");
 
-    // Clicking .right-scrim closes locally without sending set_layout.
+    // Pressing Escape inside #sidebar-filter must NOT close compactPanels (bubble-phase target guard).
+    const filterInput = root.find((el) => el.getAttribute("id") === "sidebar-filter")!;
+    assert.ok(filterInput, "left sidebar #sidebar-filter exists");
+    filterInput.focus();
+    const escInInput = new FakeEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" });
+    escInInput.target = filterInput;
+    (globalThis as any).window.dispatchEvent(escInInput);
+    await flush();
+    assert.ok(root.find((el) => el.hasClass("right")), "Escape inside #sidebar-filter does not close compactPanels");
+    assert.equal(bundle.covering(app.overlay, false), true);
+
+    // Clicking .right-scrim closes locally without sending set_layout and WITHOUT stealing focus from filterInput.
     const scrim = root.find((el) => el.hasClass("right-scrim"))!;
     scrim.dispatchEvent(new FakeEvent("mousedown", { bubbles: true }));
     await flush();
     assert.deepEqual(commands, [], "closing via right-scrim never sends set_layout");
     assert.equal(root.find((el) => el.hasClass("right")), null, "right overlay closed by scrim");
     assert.equal(bundle.covering(app.overlay, false), false);
+    assert.equal(termRec.coveredCalls[termRec.coveredCalls.length - 1], false, "terminal setCovered(false) called on uncover");
+    assert.equal(termRec.keyboardCalls.length, kbCountBeforeClose, "uncovering must NOT re-call setKeyboard / steal focus");
+    assert.equal(doc.activeElement, filterInput, "closing overlay does not steal focus away from sidebar input");
 
-    // Re-open, then press Escape -> closes locally without sending set_layout.
+    // Re-open, then press Escape on a non-editable target -> closes locally without sending set_layout.
     toggleBtn.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.ok(root.find((el) => el.hasClass("right")));
     const esc = new FakeEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" });
+    esc.target = doc.body;
     (globalThis as any).window.dispatchEvent(esc);
     await flush();
     assert.equal(esc.defaultPrevented, true, "Escape handled by compact overlay shortcut");
     assert.deepEqual(commands, [], "closing via Escape never sends set_layout");
     assert.equal(root.find((el) => el.hasClass("right")), null, "right overlay closed by Escape");
     assert.equal(bundle.covering(app.overlay, false), false);
-    assert.equal(termRec.keyboardCalls[termRec.keyboardCalls.length - 1]?.on, true, "terminal keyboard restored after overlay closes");
+    assert.equal(termRec.coveredCalls[termRec.coveredCalls.length - 1], false, "terminal setCovered(false) restored after Escape");
   });
 });

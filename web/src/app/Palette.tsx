@@ -183,6 +183,22 @@ export function focusFilter(app: App) {
   window.setTimeout(() => (document.getElementById("sidebar-filter") as HTMLInputElement | null)?.focus(), 60);
 }
 
+function isEditableOrDialogTarget(target: EventTarget | null): boolean {
+  const el = target as {
+    tagName?: string;
+    localName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (k: string) => string | null;
+    closest?: (s: string) => unknown;
+  } | null;
+  if (!el) return false;
+  const tag = (el.localName || el.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") return true;
+  if (el.closest?.('[role="dialog"]')) return true;
+  return false;
+}
+
 // The page's shortcuts: capture, before the terminal sees the key.
 export function useShortcuts(app: App) {
   const latest = useRef(app);
@@ -196,24 +212,6 @@ export function useShortcuts(app: App) {
         a.setOverlay({ palette: !a.overlay.palette, bell: false, menu: null });
         return;
       }
-      if (
-        e.key === "Escape" &&
-        a.compact &&
-        a.overlay.compactPanels &&
-        !a.overlay.palette &&
-        !a.overlay.sheet &&
-        !a.overlay.menu &&
-        !a.overlay.bell &&
-        !a.overlay.job &&
-        !a.overlay.peek &&
-        !a.overlay.link &&
-        !a.overlay.copy
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        a.setOverlay({ compactPanels: false });
-        return;
-      }
       if (a.overlay.palette || a.overlay.sheet) return;
       if (treeTakes(e)) return; // ⌘D on a Files row duplicates it (fileops.ts), not Split pane right
       for (const x of ACTIONS) {
@@ -225,8 +223,35 @@ export function useShortcuts(app: App) {
         }
       }
     };
+    // Bubble-phase Escape for compact right-panel overlay: lets inputs/dialogs in the still-usable
+    // left sidebar (#sidebar-filter, NameField, FilesFind, move picker) handle Escape first.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== "Escape") return;
+      const a = latest.current;
+      if (
+        !a.compact ||
+        !a.overlay.compactPanels ||
+        a.overlay.palette ||
+        a.overlay.sheet ||
+        a.overlay.menu ||
+        a.overlay.bell ||
+        a.overlay.job ||
+        a.overlay.peek ||
+        a.overlay.link ||
+        a.overlay.copy
+      ) {
+        return;
+      }
+      if (isEditableOrDialogTarget(e.target)) return;
+      e.preventDefault();
+      a.setOverlay({ compactPanels: false });
+    };
     window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keydown", onEscape);
+    };
   }, []);
 }
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "..", "src");
@@ -73,4 +74,68 @@ test("all 11 mod bar & mod panel classes and key responsive/overflow rules exist
 
   // Desktop Changes bars wrap cleanly
   assert.match(css, /\.ch-bar,\s*\.ch-file-bar\s*\{\s*flex-wrap:\s*wrap;\s*\}/);
+});
+
+test("applyTermCovered disables stdin and blurs on cover, and re-enables stdin without calling focus on uncover", async () => {
+  const res = await build({
+    stdin: {
+      contents: `export { applyTermCovered } from "./term.ts";`,
+      resolveDir: srcDir,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    format: "esm",
+    plugins: [
+      {
+        name: "stub-xterm",
+        setup(b) {
+          b.onResolve({ filter: /^@xterm\// }, (args) => ({ path: args.path, namespace: "stub" }));
+          b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+            contents: `export class Terminal {}; export class FitAddon {};`,
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text).toString("base64")}`);
+  const applyTermCovered = mod.applyTermCovered as (
+    term: { options: { disableStdin?: boolean }; textarea?: { inputMode: string }; focus: () => void; blur: () => void },
+    keyboardOn: boolean,
+    covered: boolean,
+  ) => void;
+
+  let focusCalls = 0;
+  let blurCalls = 0;
+  const term = {
+    options: { disableStdin: false },
+    textarea: { inputMode: "text" },
+    focus() {
+      focusCalls++;
+    },
+    blur() {
+      blurCalls++;
+    },
+  };
+
+  // covered: false -> true disables stdin, sets inputMode="none", and blurs (no focus).
+  applyTermCovered(term, true, true);
+  assert.equal(term.options.disableStdin, true);
+  assert.equal(term.textarea.inputMode, "none");
+  assert.equal(blurCalls, 1);
+  assert.equal(focusCalls, 0);
+
+  // covered: true -> false re-enables stdin without calling focus() or blur().
+  applyTermCovered(term, true, false);
+  assert.equal(term.options.disableStdin, false);
+  assert.equal(term.textarea.inputMode, "text");
+  assert.equal(blurCalls, 1);
+  assert.equal(focusCalls, 0, "uncovering must never call term.focus()");
+
+  // If keyboardOn is false, uncovering keeps stdin disabled.
+  applyTermCovered(term, false, false);
+  assert.equal(term.options.disableStdin, true);
+  assert.equal(term.textarea.inputMode, "none");
+  assert.equal(focusCalls, 0);
 });

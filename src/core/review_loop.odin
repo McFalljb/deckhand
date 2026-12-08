@@ -3148,308 +3148,6 @@ review_watermark_set :: proc(transcript_path: string, entry: Review_Watermark_En
 	return review_watermark_set_path(review_watermarks_path(context.temp_allocator), transcript_path, entry)
 }
 
-// ---- daily token budget (<data_dir>/metrics/review-budget.json, 0600, rolling 24h) ----
-
-SYNTH_BUDGET_SHARE_PCT :: 30
-
-@(private = "file")
-Review_Budget_Entry :: struct {
-	ts:         i64,
-	tokens:     int,
-	session_id: string,
-	kind:       string, // "" / "review" | "synthesis" | "investigate"
-}
-
-@(private = "file")
-review_budget_mu: sync.Mutex
-
-@(private = "file")
-review_budget_dir_override: string
-
-review_budget_path :: proc(allocator := context.temp_allocator) -> string {
-	base := review_budget_dir_override
-	if base == "" {
-		if home_root != "" {
-			base = strings.trim_right(home_root, "/")
-		} else {
-			base = strings.trim_right(data_dir(context.temp_allocator), "/")
-		}
-	}
-	if base == "" do return ""
-	return fmt.aprintf("%s/metrics/review-budget.json", strings.trim_right(base, "/"), allocator = allocator)
-}
-
-@(private = "file")
-review_budget_load :: proc(path: string, now_unix: i64, allocator := context.temp_allocator) -> (out: [dynamic]Review_Budget_Entry, err: string) {
-	out = make([dynamic]Review_Budget_Entry, allocator)
-	if path == "" do return out, "budget path unavailable"
-	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
-	if rerr != "" do return out, rerr
-	if !exists do return out, ""
-	if len(raw) > REVIEW_BUDGET_FILE_MAX do return out, "review budget file exceeds max size"
-	if strings.trim_space(raw) == "" do return out, "review budget file is empty or corrupt"
-
-	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
-	if perr != nil do return out, "review budget file is corrupt JSON"
-	root, rok := v.(json.Object)
-	if !rok do return out, "review budget file root must be a JSON object"
-	arr, aok := root["entries"].(json.Array)
-	if !aok do return out, "review budget file missing entries array"
-
-	cutoff := now_unix - 86400
-	for item in arr {
-		if len(out) >= REVIEW_BUDGET_MAX_RECORDS do break
-		o, ok := item.(json.Object)
-		if !ok do continue
-		ts: i64 = 0
-		#partial switch tv in o["ts"] {
-		case json.Integer: ts = i64(tv)
-		case json.Float:   ts = i64(tv)
-		}
-		toks := 0
-		#partial switch kv in o["tokens"] {
-		case json.Integer: toks = int(kv)
-		case json.Float:   toks = int(kv)
-		}
-		if ts < cutoff || toks <= 0 do continue
-		sid, _ := o["session_id"].(json.String)
-		kind, _ := o["kind"].(json.String)
-		append(&out, Review_Budget_Entry{
-			ts         = ts,
-			tokens     = toks,
-			session_id = strings.clone(string(sid), allocator),
-			kind       = strings.clone(string(kind), allocator),
-		})
-	}
-	return out, ""
-}
-
-@(private = "file")
-review_budget_save :: proc(path: string, entries: []Review_Budget_Entry) -> (ok: bool, err: string) {
-	if path == "" do return false, "budget path unavailable"
-	dir := filepath.dir(path)
-	real_dir, derr := memory_ensure_dir_nofollow(dir)
-	if derr != "" do return false, derr
-
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"version":1,"entries":[`)
-	start := len(entries) > REVIEW_BUDGET_MAX_RECORDS ? len(entries) - REVIEW_BUDGET_MAX_RECORDS : 0
-	for i in start ..< len(entries) {
-		if i > start do strings.write_byte(&b, ',')
-		e := entries[i]
-		fmt.sbprintf(&b, `{{"ts":%d,"tokens":%d,"session_id":`, e.ts, e.tokens)
-		json_quote(&b, e.session_id)
-		if e.kind != "" {
-			strings.write_string(&b, `,"kind":`)
-			json_quote(&b, e.kind)
-		}
-		strings.write_byte(&b, '}')
-	}
-	strings.write_string(&b, "]}\n")
-	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
-}
-
-review_budget_used_24h :: proc() -> (used: int, err: string) {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	if lerr != "" do return 0, lerr
-	for e in entries {
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	return used, ""
-}
-
-review_budget_sessions_24h :: proc() -> int {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	if lerr != "" do return 0
-	seen := make(map[string]struct{}, len(entries), context.temp_allocator)
-	for e in entries {
-		if e.kind == "investigate" do continue
-		sid := strings.trim_space(e.session_id)
-		if sid == "" do continue
-		seen[sid] = {}
-	}
-	return len(seen)
-}
-
-@(private = "package")
-review_budget_record_kind_path :: proc(path: string, tokens: int, session_id, kind: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-		kind       = kind,
-	})
-	return review_budget_save(path, entries[:])
-}
-
-review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	path := review_budget_path()
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-	})
-	return review_budget_save(path, entries[:])
-}
-
-review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget: int, err: string) {
-	budget = review_daily_budget()
-	used, err = review_budget_used_24h()
-	if err != "" do return false, 0, budget, err
-	if used >= budget do return false, used, budget, ""
-	if estimated_tokens > 0 && used + estimated_tokens > budget do return false, used, budget, ""
-	return true, used, budget, ""
-}
-
-// Worker-safe atomic budget check + reservation using a snapshotted budget_path and daily_budget.
-@(private = "package")
-review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, session_id: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	if used >= daily_budget || used + tokens > daily_budget {
-		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-	})
-	return review_budget_save(path, entries[:])
-}
-
-// Atomically reserves `tokens` ONLY when BOTH `tokens` AND `headroom_tokens` fit inside `daily_budget`.
-// Used by the Human_Lessons pass so it never starves the paired Full review pass when only 1 slot remains.
-@(private = "package")
-review_budget_try_reserve_with_headroom :: proc(
-	path: string,
-	daily_budget, tokens, headroom_tokens: int,
-	session_id, kind: string,
-) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	if used >= daily_budget || used + tokens + max(0, headroom_tokens) > daily_budget {
-		return false, fmt.tprintf("insufficient daily review budget for both passes (%d/%d tokens used in last 24h)", used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-		kind       = kind,
-	})
-	return review_budget_save(path, entries[:])
-}
-
-// Maximum 24h token budget available to cluster-backed pattern synthesis (<= 30% of daily review budget).
-review_budget_synthesis_cap :: proc(daily_budget := 0) -> int {
-	b := daily_budget > 0 ? daily_budget : review_daily_budget()
-	return (b * SYNTH_BUDGET_SHARE_PCT) / 100
-}
-
-// Tokens spent by pattern synthesis in the rolling 24h window.
-review_budget_synthesis_used_24h :: proc() -> (used: int, err: string) {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	if lerr != "" do return 0, lerr
-	for e in entries {
-		if e.kind == "synthesis" do used += e.tokens
-	}
-	return used, ""
-}
-
-// Checks whether synthesis has room under BOTH the 30% synthesis cap and the overall 24h review budget.
-review_budget_synthesis_has_room :: proc(estimated_tokens: int) -> (ok: bool, synth_used, synth_cap, total_used, total_budget: int, err: string) {
-	total_budget = review_daily_budget()
-	synth_cap = review_budget_synthesis_cap(total_budget)
-	sync.lock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	sync.unlock(&review_budget_mu)
-	if lerr != "" do return false, 0, synth_cap, 0, total_budget, lerr
-	for e in entries {
-		if e.kind == "investigate" do continue
-		total_used += e.tokens
-		if e.kind == "synthesis" do synth_used += e.tokens
-	}
-	if total_used >= total_budget || (estimated_tokens > 0 && total_used + estimated_tokens > total_budget) {
-		return false, synth_used, synth_cap, total_used, total_budget, ""
-	}
-	if synth_used >= synth_cap || (estimated_tokens > 0 && synth_used + estimated_tokens > synth_cap) {
-		return false, synth_used, synth_cap, total_used, total_budget, ""
-	}
-	return true, synth_used, synth_cap, total_used, total_budget, ""
-}
-
-// Worker-safe atomic budget check + reservation for pattern synthesis (<= 30% of rolling 24h budget).
-@(private = "package")
-review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tokens: int, cluster_sig: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	total_used := 0
-	synth_used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		total_used += e.tokens
-		if e.kind == "synthesis" do synth_used += e.tokens
-	}
-	synth_cap := review_budget_synthesis_cap(daily_budget)
-	if synth_used >= synth_cap || synth_used + tokens > synth_cap {
-		return false, fmt.tprintf("synthesis 24h budget cap exhausted (%d/%d tokens used; 30%% of %d)", synth_used, synth_cap, daily_budget)
-	}
-	if total_used >= daily_budget || total_used + tokens > daily_budget {
-		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", total_used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(cluster_sig),
-		kind       = "synthesis",
-	})
-	return review_budget_save(path, entries[:])
-}
-
 // ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----
 
 Review_Circuit_Status :: struct {
@@ -3462,474 +3160,6 @@ Review_Circuit_Status :: struct {
 	dismissed_proposals: int,
 	dismissal_rate:      f64,
 	reason:              string,
-}
-
-// ---- Immediate Harness Health (structured NDJSON auth + 3-strike outcome circuit breaker) ----
-
-ATLAS_HEALTH_FAILURE_THRESHOLD :: 3
-
-Atlas_Runner_Error_Kind :: enum u8 {
-	None,
-	Auth,
-	Error,
-}
-
-Atlas_Runner_Error :: struct {
-	kind:    Atlas_Runner_Error_Kind,
-	status:  int,
-	code:    string,
-	message: string,
-}
-
-Atlas_Health_Kind :: enum u8 {
-	Ok,
-	Auth,
-	Failures,
-}
-
-Atlas_Health_Snapshot :: struct {
-	paused:               bool,
-	model:                string,
-	auth_paused_model:    string,
-	kind:                 string, // "ok" | "auth" | "failures" | "provider"
-	reason:               string,
-	consecutive_failures: int,
-}
-
-@(private = "file")
-atlas_health_state: struct {
-	mu:                   sync.Mutex,
-	auth_paused_model:    string, // heap
-	auth_paused_reason:   string, // heap
-	kind:                 Atlas_Health_Kind,
-	fail_model:           string, // heap
-	consecutive_failures: int,
-}
-
-@(private = "file")
-atlas_str_has_http_auth_status :: proc(lower: string) -> (code: int, ok: bool) {
-	is_id_char :: proc(c: u8) -> bool {
-		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-' || c == '_'
-	}
-	is_unit_suffix :: proc(s: string) -> bool {
-		rest := strings.trim_left_space(s)
-		for unit in ([]string{"ms", "msec", "msecs", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "s", "kb", "mb", "gb", "b", "bytes"}) {
-			if strings.has_prefix(rest, unit) {
-				end := len(unit)
-				if end >= len(rest) || !((rest[end] >= 'a' && rest[end] <= 'z') || (rest[end] >= '0' && rest[end] <= '9')) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for target, ti in ([2]string{"401", "403"}) {
-		rest := lower
-		off := 0
-		for {
-			idx := strings.index(rest, target)
-			if idx < 0 do break
-			abs := off + idx
-			before_ok := abs == 0 || !is_id_char(lower[abs - 1])
-			after_i := abs + len(target)
-			after_ok := after_i >= len(lower) || !is_id_char(lower[after_i])
-			if before_ok && after_ok && !is_unit_suffix(lower[after_i:]) {
-				// Require either start-of-string ("401 ...") or explicit HTTP/status/auth context
-				// (never generic "error") so unrelated numbers, IDs, or durations never trip.
-				if abs == 0 ||
-					strings.contains(lower, "http") ||
-					strings.contains(lower, "status") ||
-					strings.contains(lower, "unauth") ||
-					strings.contains(lower, "forbid") ||
-					strings.contains(lower, "auth") ||
-					strings.contains(lower, "denied") ||
-					strings.contains(lower, "token") ||
-					strings.contains(lower, "credential") ||
-					strings.contains(lower, "api_key") ||
-					strings.contains(lower, "api key") ||
-					strings.contains(lower, "expired") ||
-					strings.contains(lower, "login") {
-					return ti == 0 ? 401 : 403, true
-				}
-			}
-			step := idx + len(target)
-			rest = rest[step:]
-			off += step
-		}
-	}
-	return 0, false
-}
-
-@(private = "file")
-atlas_ndjson_obj_int :: proc(o: json.Object, key: string) -> (val: int, ok: bool) {
-	v, has := o[key]
-	if !has do return 0, false
-	#partial switch n in v {
-	case json.Integer:
-		return int(n), true
-	case json.Float:
-		return int(n), true
-	case json.String:
-		if parsed, pok := strconv.parse_int(strings.trim_space(string(n))); pok {
-			return parsed, true
-		}
-	}
-	return 0, false
-}
-
-@(private = "file")
-atlas_ndjson_obj_str :: proc(o: json.Object, key: string) -> string {
-	if s, ok := o[key].(json.String); ok {
-		return strings.trim_space(string(s))
-	}
-	return ""
-}
-
-@(private = "file")
-atlas_ndjson_code_is_auth :: proc(raw_code: string) -> bool {
-	if raw_code == "" do return false
-	c := strings.to_lower(strings.trim_space(raw_code), context.temp_allocator)
-	for tok in ([]string{
-		"authentication_error",
-		"auth_error",
-		"invalid_api_key",
-		"unauthorized",
-		"unauthenticated",
-		"forbidden",
-		"permission_error",
-		"token_expired",
-		"expired_token",
-		"invalid_token",
-		"invalid_grant",
-		"oauth_expired",
-		"oauth_error",
-		"not_logged_in",
-		"credentials_expired",
-	}) {
-		if c == tok || strings.contains(c, tok) do return true
-	}
-	return c == "401" || c == "403"
-}
-
-@(private = "file")
-atlas_ndjson_msg_is_auth :: proc(raw_msg: string) -> bool {
-	if raw_msg == "" do return false
-	m := strings.to_lower(strings.trim_space(raw_msg), context.temp_allocator)
-	for tok in ([]string{
-		"authentication_error",
-		"invalid_api_key",
-		"invalid api key",
-		"invalid x-api-key",
-		"unauthorized",
-		"unauthenticated",
-		"token_expired",
-		"token expired",
-		"expired token",
-		"invalid_token",
-		"invalid token",
-		"invalid_grant",
-		"not logged in",
-		"login required",
-		"re-authenticate",
-		"reauthenticate",
-		"authentication failed",
-		"auth failed",
-		"auth expired",
-		"session expired",
-		"credentials expired",
-	}) {
-		if strings.contains(m, tok) do return true
-	}
-	if strings.contains(m, "oauth") &&
-		(strings.contains(m, "expired") || strings.contains(m, "invalid") || strings.contains(m, "revoked") || strings.contains(m, "refresh") || strings.contains(m, "failed")) {
-		return true
-	}
-	if _, has_http := atlas_str_has_http_auth_status(m); has_http {
-		return true
-	}
-	return false
-}
-
-@(private = "file")
-atlas_inspect_error_object :: proc(o: json.Object, nested_ok := true) -> (is_auth: bool, status: int, code, msg: string) {
-	for sk in ([3]string{"status", "statusCode", "httpStatus"}) {
-		if st, ok := atlas_ndjson_obj_int(o, sk); ok && st > 0 {
-			status = st
-			if st == 401 || st == 403 do is_auth = true
-			break
-		}
-	}
-	for ck in ([5]string{"errorCode", "code", "errorType", "reason", "error_code"}) {
-		if c := atlas_ndjson_obj_str(o, ck); c != "" {
-			if code == "" do code = c
-			if atlas_ndjson_code_is_auth(c) do is_auth = true
-		}
-	}
-	if !nested_ok {
-		if t := atlas_ndjson_obj_str(o, "type"); t != "" && t != "error" && t != "message_end" {
-			if code == "" do code = t
-			if atlas_ndjson_code_is_auth(t) do is_auth = true
-		}
-	}
-	for mk in ([4]string{"errorMessage", "message", "error", "detail"}) {
-		if s := atlas_ndjson_obj_str(o, mk); s != "" {
-			if msg == "" do msg = s
-			if atlas_ndjson_msg_is_auth(s) do is_auth = true
-		}
-	}
-	if nested_ok {
-		if err_obj, has_nested := o["error"].(json.Object); has_nested {
-			na, nst, nc, nm := atlas_inspect_error_object(err_obj, nested_ok = false)
-			if na do is_auth = true
-			if status == 0 && nst > 0 do status = nst
-			if code == "" && nc != "" do code = nc
-			if msg == "" && nm != "" do msg = nm
-		}
-	}
-	return
-}
-
-// Classifies runner errors strictly from structured NDJSON error events (`type == "error"` and
-// `type == "message_end"` with `stopReason == "error"`). Never parses arbitrary stderr text.
-@(private = "package")
-atlas_classify_ndjson_error :: proc(ndjson: string, allocator := context.temp_allocator) -> (res: Atlas_Runner_Error) {
-	if strings.trim_space(ndjson) == "" do return {}
-	best: Atlas_Runner_Error
-	it := ndjson
-	for line in strings.split_lines_iterator(&it) {
-		t := strings.trim_space(line)
-		if t == "" || t[0] != '{' do continue
-		v, perr := jg.parse_string(t, .JSON, false, context.temp_allocator)
-		if perr != nil do continue
-		o, ok := v.(json.Object)
-		if !ok do continue
-		ev, _ := o["type"].(json.String)
-
-		is_err_ev := false
-		is_auth := false
-		st := 0
-		code := ""
-		msg := ""
-
-		if ev == "error" {
-			is_err_ev = true
-			is_auth, st, code, msg = atlas_inspect_error_object(o, nested_ok = true)
-		} else if ev == "message_end" {
-			if m, mok := o["message"].(json.Object); mok {
-				stop, _ := m["stopReason"].(json.String)
-				if stop == "error" {
-					is_err_ev = true
-					is_auth, st, code, msg = atlas_inspect_error_object(m, nested_ok = true)
-					// Also inspect top-level structured error fields if message omitted them.
-					ta, tst, tc, tm := atlas_inspect_error_object(o, nested_ok = true)
-					if ta do is_auth = true
-					if st == 0 && tst > 0 do st = tst
-					if code == "" && tc != "" do code = tc
-					if msg == "" && tm != "" do msg = tm
-				}
-			}
-		}
-		if !is_err_ev do continue
-
-		cand_kind: Atlas_Runner_Error_Kind = is_auth ? .Auth : .Error
-		if best.kind == .None || (best.kind != .Auth && cand_kind == .Auth) || (best.kind == cand_kind && best.message == "" && msg != "") {
-			best = Atlas_Runner_Error{
-				kind    = cand_kind,
-				status  = st,
-				code    = code,
-				message = msg != "" ? msg : code,
-			}
-		}
-	}
-	if best.kind == .None do return {}
-	res = Atlas_Runner_Error{
-		kind    = best.kind,
-		status  = best.status,
-		code    = best.code != "" ? strings.clone(best.code, allocator) : "",
-		message = best.message != "" ? strings.clone(best.message, allocator) : "",
-	}
-	return res
-}
-
-@(private = "package")
-atlas_health_clear :: proc() {
-	h := runtime.heap_allocator()
-	sync.lock(&atlas_health_state.mu)
-	delete(atlas_health_state.auth_paused_model, h)
-	delete(atlas_health_state.auth_paused_reason, h)
-	delete(atlas_health_state.fail_model, h)
-	atlas_health_state.auth_paused_model = ""
-	atlas_health_state.auth_paused_reason = ""
-	atlas_health_state.fail_model = ""
-	atlas_health_state.kind = .Ok
-	atlas_health_state.consecutive_failures = 0
-	sync.unlock(&atlas_health_state.mu)
-}
-
-@(private = "package")
-atlas_health_clear_for_model :: proc(model: string) {
-	m := strings.trim_space(model)
-	if m == "" do return
-	h := runtime.heap_allocator()
-	sync.lock(&atlas_health_state.mu)
-	if atlas_health_state.auth_paused_model == m {
-		delete(atlas_health_state.auth_paused_model, h)
-		delete(atlas_health_state.auth_paused_reason, h)
-		atlas_health_state.auth_paused_model = ""
-		atlas_health_state.auth_paused_reason = ""
-		atlas_health_state.kind = .Ok
-	}
-	if atlas_health_state.fail_model == m {
-		delete(atlas_health_state.fail_model, h)
-		atlas_health_state.fail_model = ""
-		atlas_health_state.consecutive_failures = 0
-	}
-	sync.unlock(&atlas_health_state.mu)
-}
-
-@(private = "package")
-atlas_health_reset :: proc() {
-	atlas_health_clear()
-	delete(state.auth_paused_model)
-	state.auth_paused_model = ""
-	delete(state.review_provider_error)
-	state.review_provider_error = ""
-}
-
-@(private = "package")
-atlas_health_is_paused_for :: proc(model: string) -> bool {
-	m := strings.trim_space(model)
-	if m == "" do return false
-	sync.lock(&atlas_health_state.mu)
-	defer sync.unlock(&atlas_health_state.mu)
-	return atlas_health_state.auth_paused_model != "" && atlas_health_state.auth_paused_model == m
-}
-
-@(private = "package")
-atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atlas_Health_Snapshot) {
-	active_model := atlas_effective_model()
-	if active_model == "" do active_model = investigator_effective_model()
-	prov_err := pi_provider_review_error_cached(context.temp_allocator)
-
-	sync.lock(&atlas_health_state.mu)
-	apm := atlas_health_state.auth_paused_model != "" ? strings.clone(atlas_health_state.auth_paused_model, allocator) : ""
-	apr := atlas_health_state.auth_paused_reason != "" ? strings.clone(atlas_health_state.auth_paused_reason, allocator) : ""
-	hk := atlas_health_state.kind
-	fm := atlas_health_state.fail_model != "" ? strings.clone(atlas_health_state.fail_model, context.temp_allocator) : ""
-	cf := atlas_health_state.consecutive_failures
-	sync.unlock(&atlas_health_state.mu)
-
-	if apm != "" {
-		snap.paused = true
-		snap.model = strings.clone(apm, allocator)
-		snap.auth_paused_model = apm
-		snap.kind = hk == .Auth ? "auth" : "failures"
-		if apr != "" && strings.has_prefix(apr, "Atlas paused (") {
-			snap.reason = apr
-		} else {
-			fallback := apr != "" ? apr : (hk == .Auth ? "auth error" : "repeated failures")
-			snap.reason = fmt.aprintf("Atlas paused (%s): %s", apm, fallback, allocator = allocator)
-			delete(apr, allocator)
-		}
-		snap.consecutive_failures = fm == apm ? cf : (hk == .Auth ? max(cf, 1) : max(cf, ATLAS_HEALTH_FAILURE_THRESHOLD))
-		return snap
-	}
-	if prov_err != "" {
-		snap.paused = true
-		snap.model = active_model != "" ? strings.clone(active_model, allocator) : ""
-		snap.auth_paused_model = ""
-		snap.kind = "provider"
-		snap.reason = strings.clone(prov_err, allocator)
-		snap.consecutive_failures = (fm != "" && fm == active_model) ? cf : 0
-		return snap
-	}
-	snap.paused = false
-	snap.model = active_model != "" ? strings.clone(active_model, allocator) : ""
-	snap.auth_paused_model = ""
-	snap.kind = "ok"
-	snap.reason = ""
-	snap.consecutive_failures = (fm != "" && (fm == active_model || fm == investigator_effective_model())) ? cf : 0
-	return snap
-}
-
-// Records a runner outcome for Harness Health:
-// - User-cancelled ("stopped") and non-executed ("skipped_*") runs are ignored.
-// - 1st structured NDJSON auth error -> immediately pauses `model` with kind="auth" + warning notice.
-// - 3 consecutive non-cancelled runner failures on the same model -> immediately pauses `model`
-//   with kind="failures" + warning notice.
-// - Any successful run ("ok" with no structured error) on `model` immediately clears pause & failure count.
-@(private = "package")
-atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: string) {
-	m := strings.trim_space(model)
-	if m == "" do return
-	switch status {
-	case "stopped", "skipped_empty", "skipped_budget", "skipped_provider", "budget_exhausted", "step1_only":
-		return
-	}
-
-	nd := atlas_classify_ndjson_error(ndjson_stdout, context.temp_allocator)
-	effective_ok := status == "ok" && nd.kind == .None
-	h := runtime.heap_allocator()
-
-	if effective_ok {
-		atlas_health_clear_for_model(m)
-		atlas_live_state_sync()
-		return
-	}
-
-	raw_detail := nd.message
-	if raw_detail == "" do raw_detail = err_msg
-	if raw_detail == "" do raw_detail = status
-	detail := cut_utf8(memory_clean_single_line(redact_secrets(raw_detail)), 200)
-	if detail == "" do detail = "runner failure"
-
-	emit_notice := false
-	notice_title := ""
-	notice_body := ""
-
-	sync.lock(&atlas_health_state.mu)
-	if atlas_health_state.fail_model != m {
-		delete(atlas_health_state.fail_model, h)
-		atlas_health_state.fail_model = strings.clone(m, h)
-		atlas_health_state.consecutive_failures = 1
-	} else {
-		atlas_health_state.consecutive_failures += 1
-	}
-	cf := atlas_health_state.consecutive_failures
-
-	if nd.kind == .Auth {
-		was_same := atlas_health_state.auth_paused_model == m && atlas_health_state.kind == .Auth
-		delete(atlas_health_state.auth_paused_model, h)
-		delete(atlas_health_state.auth_paused_reason, h)
-		atlas_health_state.auth_paused_model = strings.clone(m, h)
-		atlas_health_state.kind = .Auth
-		reason := fmt.tprintf("Atlas paused (%s): auth error: %s", m, detail)
-		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
-		if !was_same {
-			emit_notice = true
-			notice_title = fmt.tprintf("Atlas paused: auth error on %s", m)
-			notice_body = fmt.tprintf("%s. Switch model or retry in Atlas.", reason)
-		}
-	} else if cf >= ATLAS_HEALTH_FAILURE_THRESHOLD {
-		was_same := atlas_health_state.auth_paused_model == m && atlas_health_state.kind == .Failures
-		delete(atlas_health_state.auth_paused_model, h)
-		delete(atlas_health_state.auth_paused_reason, h)
-		atlas_health_state.auth_paused_model = strings.clone(m, h)
-		atlas_health_state.kind = .Failures
-		reason := fmt.tprintf("Atlas paused (%s): %d consecutive failures: %s", m, cf, detail)
-		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
-		if !was_same {
-			emit_notice = true
-			notice_title = fmt.tprintf("Atlas paused: %d consecutive failures on %s", cf, m)
-			notice_body = fmt.tprintf("%s. Switch model or retry in Atlas.", reason)
-		}
-	}
-	sync.unlock(&atlas_health_state.mu)
-
-	if emit_notice {
-		notify_atlas_warning("atlas-harness-health", notice_title, notice_body)
-	}
-	atlas_live_state_sync()
 }
 
 // Inspects the shared ledger's .Memory and .Skill changes since max(now - 7d, learning_resumed_ts)
@@ -4023,670 +3253,240 @@ Review_Job_Spec :: struct {
 @(private)
 review_launch_hook: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string)
 
-REVIEW_RUN_TIMEOUT_DEFAULT :: 120 * time.Second
-REVIEW_RUN_STDOUT_CAP :: 256 * 1024
-REVIEW_RUN_STDERR_CAP :: 64 * 1024
 
-// Overridable in tests for fast timeout verification.
-review_run_timeout := REVIEW_RUN_TIMEOUT_DEFAULT
-
+// Off-core-thread prepare step for an explicit /learn (`review_run`) run: builds the digest,
+// reserves budget, writes prompt.md and spawns pi. Returns false when the run finished early
+// (r.final_status set); true when pi was spawned and the shared runner should drain it.
 @(private = "package")
-Review_Async_Run :: struct {
-	kind:             Review_Run_Kind,
-	clean_eligible:   bool,
-	full_inventory_bytes: int,
-	run_dir:          string,
-	prompt_path:      string,
-	summary_path:     string,
-	stderr_path:      string,
-	meta_path:        string,
-	applied_path:     string,
-	session_id:       string,
-	harness:          string,
-	project:          string,
-	project_root:     string,
-	session_model:    string,
-	model:            string,
-	allowed_tools:    string,
-	started:          i64,
-	estimated_tokens: int,
-	pid:              posix.pid_t,
-	out_fd:           posix.FD,
-	err_fd:           posix.FD,
-	th:               ^thread.Thread,
-	stop_requested:   bool,   // atomic
-	done:             bool,   // atomic: worker finished; core thread must harvest
-	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
-	needs_digest:       bool,
-	use_watermark:      bool,
-	require_tool_calls: bool,
-	raw_project_cwd:    string,
-	transcript_path:  string,
-	transcript_real:  string, // canonical transcript path for deterministic sess_<16hex> L2 refs
-	prompt_file:      string,
-	inventory:        string,
-	pi_path:          string,
-	budget_path:      string,
-	watermarks_path:  string,
-	daily_budget:     int,
-	digest_env:       Review_Digest_Env,
-	provider_env:     Pi_Provider_Env,
-	worker_env_vars:  []string,
-	// Written by worker before setting done = true; read by core thread on harvest:
-	surfaced_skills:   []string, // heap-owned slugs surfaced/used in the session
-	scanned_offset:    i64,
-	digest_started_ts: i64,
-	digest_hash:       string, // heap-owned
-	digest_text:       string, // heap-owned (used for deterministic skill command grounding)
-	stdout_raw:       string, // heap-owned
-	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
-	exit_code:        int,
-	finished_ts:      i64,
-	timed_out:        bool,
-	runner_spawned:   bool,   // true ONLY after posix_spawn succeeds (or a test LLM hook actually executes)
-	json_mode:        bool,   // true ONLY when spawned with `--mode json` (NDJSON stdout)
-	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
-	synth_ctx:        ^Synth_Async_Context,
-	// Non-nil when this review slot is running a user-requested problem investigation.
-	investigate_ctx:  ^Investigate_Async_Context,
-	timeout_override: time.Duration, // 0 = use review_run_timeout
-}
+review_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
+	if sync.atomic_load(&r.stop_requested) {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+		r.final_status = "stopped"
+		r.exit_code = 0
+		r.finished_ts = ended
+		return false
+	}
 
-@(private = "file")
-review_runner_mu: sync.Mutex
-@(private = "file")
-review_run_active: bool // atomic
-@(private = "file")
-review_run_seq: int // atomic
-@(private = "file")
-review_current_run: ^Review_Async_Run
-
-// Installs the production async Jobs-style launcher for end-of-session review runs.
-// Called at production startup in serve.odin and main.odin (NOT in unit tests by default).
-review_install_jobs_launcher :: proc() {
-	review_launch_hook = review_jobs_launch_spec
-}
-
-@(private = "package")
-review_runs_base_dir :: proc(allocator := context.temp_allocator) -> string {
-	sync.lock(&review_budget_mu)
-	base := review_budget_dir_override
-	sync.unlock(&review_budget_mu)
-	if base == "" {
-		if home_root != "" {
-			base = strings.trim_right(home_root, "/")
-		} else {
-			base = strings.trim_right(data_dir(context.temp_allocator), "/")
+	prev_wm: Review_Watermark_Entry
+	has_wm := false
+	since_off: i64 = 0
+	since_ts: i64 = 0
+	if r.use_watermark && r.transcript_path != "" {
+		prev_wm, has_wm = review_watermark_get_path(r.watermarks_path, r.transcript_path, context.temp_allocator)
+		if has_wm {
+			since_off = prev_wm.last_byte_offset
+			since_ts = prev_wm.last_reviewed_ts
 		}
 	}
-	if base == "" do return ""
-	return fmt.aprintf("%s/jobs/atlas-review/runs", strings.trim_right(base, "/"), allocator = allocator)
-}
-
-@(private = "package")
-review_async_run_free :: proc(r: ^Review_Async_Run) {
-	if r == nil do return
-	if r.th != nil {
-		thread.join(r.th)
-		thread.destroy(r.th)
-		r.th = nil
-	}
+	d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off, since_ts = since_ts)
 	alloc := runtime.heap_allocator()
-	if r.synth_ctx != nil {
-		synth_async_context_free(r.synth_ctx)
-		r.synth_ctx = nil
+	r.scanned_offset = d.scanned_offset
+	r.digest_started_ts = d.digest_started_ts
+	if d.digest_hash != "" {
+		delete(r.digest_hash, alloc)
+		r.digest_hash = strings.clone(d.digest_hash, alloc)
 	}
-	if r.investigate_ctx != nil {
-		investigate_async_context_free(r.investigate_ctx)
-		r.investigate_ctx = nil
+	if d.digest_text != "" {
+		delete(r.digest_text, alloc)
+		r.digest_text = strings.clone(d.digest_text, alloc)
 	}
-	delete(r.run_dir, alloc)
-	delete(r.prompt_path, alloc)
-	delete(r.summary_path, alloc)
-	delete(r.stderr_path, alloc)
-	delete(r.meta_path, alloc)
-	delete(r.applied_path, alloc)
-	delete(r.session_id, alloc)
-	delete(r.harness, alloc)
-	delete(r.project, alloc)
-	delete(r.project_root, alloc)
-	delete(r.session_model, alloc)
-	delete(r.model, alloc)
-	delete(r.allowed_tools, alloc)
-	delete(r.raw_project_cwd, alloc)
-	delete(r.transcript_path, alloc)
-	delete(r.transcript_real, alloc)
-	delete(r.prompt_file, alloc)
-	delete(r.inventory, alloc)
-	delete(r.pi_path, alloc)
-	delete(r.budget_path, alloc)
-	delete(r.watermarks_path, alloc)
-	review_digest_env_free(&r.digest_env, alloc)
-	pi_provider_env_free(&r.provider_env, alloc)
-	for ev in r.worker_env_vars do delete(ev, alloc)
-	delete(r.worker_env_vars, alloc)
-	for sk in r.surfaced_skills do delete(sk, alloc)
-	delete(r.surfaced_skills, alloc)
-	delete(r.digest_hash, alloc)
-	delete(r.digest_text, alloc)
-	delete(r.stdout_raw, alloc)
-	free(r, alloc)
-}
-
-@(private = "package")
-review_meta_json :: proc(
-	r: ^Review_Async_Run,
-	status: string,
-	ended: i64,
-	exit_code: int,
-	timed_out: bool,
-	allocator := context.temp_allocator,
-) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_string(&b, `{"v":1,"job":"atlas-review","kind":"full"`)
-	strings.write_string(&b, `,"status":`)
-	json_quote(&b, status)
-	strings.write_string(&b, `,"session_id":`); json_quote(&b, r.session_id)
-	strings.write_string(&b, `,"harness":`); json_quote(&b, r.harness)
-	strings.write_string(&b, `,"project":`); json_quote(&b, r.project)
-	strings.write_string(&b, `,"model":`); json_quote(&b, r.model)
-	strings.write_string(&b, `,"allowed_tools":`); json_quote(&b, r.allowed_tools)
-	fmt.sbprintf(&b, `,"no_shell":true,"no_network":true,"started":%d,"ended":%d,"exit_code":%d,"timed_out":%v,"estimated_tokens":%d}`,
-		r.started, ended, exit_code, timed_out, r.estimated_tokens)
-	strings.write_byte(&b, '\n')
-	return strings.to_string(b)
-}
-
-@(private = "package")
-review_kill_tree :: proc(pid: posix.pid_t, sig: posix.Signal) {
-	if pid <= 0 do return
-	tree := make([dynamic]posix.pid_t, 0, 16, context.temp_allocator)
-	proc_tree(pid, &tree)
-	posix.kill(-pid, sig)
-	for k in tree {
-		posix.kill(k, sig)
-		posix.kill(-k, sig)
+	if d.session_id != "" {
+		delete(r.session_id, alloc)
+		r.session_id = strings.clone(d.session_id, alloc)
 	}
-}
-
-@(private = "file")
-review_drain_fd :: proc(fd: posix.FD, dst: ^[dynamic]u8, cap_bytes: int) -> (closed: bool) {
-	buf: [8192]u8
-	for {
-		n := posix.read(fd, raw_data(buf[:]), len(buf))
-		if n > 0 {
-			if len(dst^) < cap_bytes {
-				take := min(int(n), cap_bytes - len(dst^))
-				append(dst, ..buf[:take])
+	if d.harness != "" {
+		delete(r.harness, alloc)
+		r.harness = strings.clone(d.harness, alloc)
+	}
+	if d.project != "" {
+		delete(r.project, alloc)
+		r.project = strings.clone(d.project, alloc)
+	}
+	if d.project_root != "" {
+		delete(r.project_root, alloc)
+		r.project_root = strings.clone(d.project_root, alloc)
+	}
+	if d.session_model != "" {
+		delete(r.session_model, alloc)
+		r.session_model = strings.clone(d.session_model, alloc)
+	}
+	if d.transcript_real != "" {
+		delete(r.transcript_real, alloc)
+		r.transcript_real = strings.clone(d.transcript_real, alloc)
+	}
+	if r.kind == .Full && len(d.surfaced_skills) > 0 {
+		for sk in r.surfaced_skills do delete(sk, alloc)
+		delete(r.surfaced_skills, alloc)
+		r.surfaced_skills = make([]string, len(d.surfaced_skills), alloc)
+		for sk, si in d.surfaced_skills {
+			r.surfaced_skills[si] = strings.clone(sk, alloc)
+		}
+		// Inject redacted & fenced body excerpts for surfaced skills into r.inventory before REVIEW_INVENTORY_FENCE_END.
+		surf_sec := review_format_surfaced_skills_from_snaps(d.surfaced_skills[:], r.digest_env.skill_snaps, context.temp_allocator)
+		if surf_sec != "" && r.inventory != "" {
+			if end_idx := strings.last_index(r.inventory, REVIEW_INVENTORY_FENCE_END); end_idx >= 0 {
+				next_inv := fmt.aprintf("%s%s%s", r.inventory[:end_idx], surf_sec, r.inventory[end_idx:], allocator = alloc)
+				delete(r.inventory, alloc)
+				r.inventory = next_inv
 			}
-			continue
-		}
-		if n == 0 do return true
-		err := posix.errno()
-		if err == .EINTR do continue
-		if err == .EAGAIN || err == .EWOULDBLOCK do return false
-		return true
-	}
-}
-
-@(private = "file")
-investigate_flush_ndjson_line :: proc(line_buf, dst: ^[dynamic]u8, dst_cap: int, drop_line, oversize_dropped: ^bool) {
-	if !drop_line^ && len(line_buf^) > 0 && investigate_keep_ndjson_line(string(line_buf^[:])) {
-		if len(dst^) + len(line_buf^) + 1 <= dst_cap {
-			append(dst, ..line_buf^[:]); append(dst, '\n')
-		} else {
-			oversize_dropped^ = true
 		}
 	}
-	clear(line_buf)
-	drop_line^ = false
-}
 
-// Streaming NDJSON line filter for investigate runs: drops non-matching lines early from
-// their prefix and applies investigate's own per-line / kept-output caps so high-thinking
-// assistant message_end lines survive while dropped lines never accumulate.
-@(private = "file")
-investigate_drain_ndjson_fd :: proc(fd: posix.FD, line_buf, dst: ^[dynamic]u8, line_cap, dst_cap: int, drop_line, oversize_dropped: ^bool) -> (closed: bool) {
-	buf: [8192]u8
-	for {
-		n := posix.read(fd, raw_data(buf[:]), len(buf))
-		if n > 0 {
-			chunk := buf[:n]
-			for len(chunk) > 0 {
-				nl := -1
-				for b, i in chunk do if b == '\n' { nl = i; break }
-				part := nl >= 0 ? chunk[:nl] : chunk
-				if !drop_line^ && len(part) > 0 {
-					if len(line_buf^) + len(part) > line_cap {
-						if !investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
-							oversize_dropped^ = true
-						}
-						clear(line_buf); drop_line^ = true
-					} else {
-						append(line_buf, ..part)
-						if nl < 0 && len(line_buf^) >= 64 && investigate_ndjson_prefix_drop(string(line_buf^[:min(len(line_buf^), 512)])) {
-							clear(line_buf); drop_line^ = true
-						}
-					}
-				}
-				if nl >= 0 {
-					investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
-					chunk = chunk[nl + 1:]
-				} else {
-					break
-				}
-			}
-			continue
-		}
-		if n == 0 {
-			investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
-			return true
-		}
-		err := posix.errno()
-		if err == .EINTR do continue
-		if err == .EAGAIN || err == .EWOULDBLOCK do return false
-		investigate_flush_ndjson_line(line_buf, dst, dst_cap, drop_line, oversize_dropped)
-		return true
-	}
-}
-
-@(private = "package")
-review_spawn_pi_process :: proc(
-	pi_path, model, run_dir, prompt_path: string,
-	env_vars: []string,
-	json_mode := false,
-	provider_ext := "",
-	loc := #caller_location,
-) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
-	out_fd = -1
-	err_fd = -1
-
-	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode, provider_ext = provider_ext)
-	when ODIN_TEST do test_guard_argv("review_spawn_pi_process", argv[:], loc)
-	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
-	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-
-	c_env := make([]cstring, len(env_vars) + 1, context.temp_allocator)
-	for e, i in env_vars do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
-
-	in_fd := posix.open(strings.clone_to_cstring(prompt_path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
-	out_fds: [2]posix.FD
-	err_fds: [2]posix.FD
-	if in_fd < 0 || posix.pipe(&out_fds) != .OK {
-		if in_fd >= 0 do posix.close(in_fd)
-		return 0, -1, -1, "could not open pipes for review run"
-	}
-	if posix.pipe(&err_fds) != .OK {
-		posix.close(in_fd)
-		posix.close(out_fds[0])
-		posix.close(out_fds[1])
-		return 0, -1, -1, "could not open stderr pipe for review run"
+	if derr != "" {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(derr))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+		r.final_status = "failed"
+		r.exit_code = -1
+		r.finished_ts = ended
+		return false
 	}
 
-	posix.fcntl(out_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[0], .SETFL, posix.fcntl(out_fds[0], .GETFL) | posix.O_NONBLOCK)
-	posix.fcntl(err_fds[0], .SETFL, posix.fcntl(err_fds[0], .GETFL) | posix.O_NONBLOCK)
-
-	attr, fa: [512]u8
-	posix_spawnattr_init(&attr)
-	defer posix_spawnattr_destroy(&attr)
-	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
-	posix_spawnattr_setpgroup(&attr, 0)
-	posix_spawn_file_actions_init(&fa)
-	defer posix_spawn_file_actions_destroy(&fa)
-	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
-	posix_spawn_file_actions_adddup2(&fa, i32(out_fds[1]), 1)
-	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
-	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
-
-	spawn_pid: posix.pid_t
-	sync.rw_mutex_shared_lock(&fork_lock)
-	spawn_err := posix.posix_spawn(&spawn_pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
-	sync.rw_mutex_shared_unlock(&fork_lock)
-
-	posix.close(in_fd)
-	posix.close(out_fds[1])
-	posix.close(err_fds[1])
-	if spawn_err != .NONE {
-		posix.close(out_fds[0])
-		posix.close(err_fds[0])
-		return 0, -1, -1, "could not start review pi process"
-	}
-	return spawn_pid, out_fds[0], err_fds[0], ""
-}
-
-@(private = "file")
-review_run_worker :: proc(r: ^Review_Async_Run) {
-	context.allocator = runtime.heap_allocator()
-	defer free_all(context.temp_allocator)
-	defer sync.atomic_store(&r.done, true)
-
-	if r.investigate_ctx != nil {
-		if !investigate_worker_prepare(r) {
-			return
-		}
-	} else if r.synth_ctx != nil {
-		if !synth_worker_prepare(r) {
-			return
-		}
-	} else if r.needs_digest {
+	insufficient_activity := r.require_tool_calls && d.tool_calls < 1 && d.user_turns < 2
+	wm_dup := r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash
+	provider_ext := ""
+	resolve_prov :: proc(r: ^Review_Async_Run) -> (string, bool) {
+		pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, context.temp_allocator)
 		if sync.atomic_load(&r.stop_requested) {
 			ended := time.now()._nsec / 1_000_000_000
 			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
-			r.final_status = "stopped"
-			r.exit_code = 0
-			r.finished_ts = ended
-			return
-		}
-
-		prev_wm: Review_Watermark_Entry
-		has_wm := false
-		since_off: i64 = 0
-		since_ts: i64 = 0
-		if r.use_watermark && r.transcript_path != "" {
-			prev_wm, has_wm = review_watermark_get_path(r.watermarks_path, r.transcript_path, context.temp_allocator)
-			if has_wm {
-				since_off = prev_wm.last_byte_offset
-				since_ts = prev_wm.last_reviewed_ts
-			}
-		}
-		d, derr := review_build_digest_with_env(r.session_id, r.harness, r.raw_project_cwd, r.transcript_path, r.digest_env, context.temp_allocator, since_offset = since_off, since_ts = since_ts)
-		alloc := runtime.heap_allocator()
-		r.scanned_offset = d.scanned_offset
-		r.digest_started_ts = d.digest_started_ts
-		if d.digest_hash != "" {
-			delete(r.digest_hash, alloc)
-			r.digest_hash = strings.clone(d.digest_hash, alloc)
-		}
-		if d.digest_text != "" {
-			delete(r.digest_text, alloc)
-			r.digest_text = strings.clone(d.digest_text, alloc)
-		}
-		if d.session_id != "" {
-			delete(r.session_id, alloc)
-			r.session_id = strings.clone(d.session_id, alloc)
-		}
-		if d.harness != "" {
-			delete(r.harness, alloc)
-			r.harness = strings.clone(d.harness, alloc)
-		}
-		if d.project != "" {
-			delete(r.project, alloc)
-			r.project = strings.clone(d.project, alloc)
-		}
-		if d.project_root != "" {
-			delete(r.project_root, alloc)
-			r.project_root = strings.clone(d.project_root, alloc)
-		}
-		if d.session_model != "" {
-			delete(r.session_model, alloc)
-			r.session_model = strings.clone(d.session_model, alloc)
-		}
-		if d.transcript_real != "" {
-			delete(r.transcript_real, alloc)
-			r.transcript_real = strings.clone(d.transcript_real, alloc)
-		}
-		if r.kind == .Full && len(d.surfaced_skills) > 0 {
-			for sk in r.surfaced_skills do delete(sk, alloc)
-			delete(r.surfaced_skills, alloc)
-			r.surfaced_skills = make([]string, len(d.surfaced_skills), alloc)
-			for sk, si in d.surfaced_skills {
-				r.surfaced_skills[si] = strings.clone(sk, alloc)
-			}
-			// Inject redacted & fenced body excerpts for surfaced skills into r.inventory before REVIEW_INVENTORY_FENCE_END.
-			surf_sec := review_format_surfaced_skills_from_snaps(d.surfaced_skills[:], r.digest_env.skill_snaps, context.temp_allocator)
-			if surf_sec != "" && r.inventory != "" {
-				if end_idx := strings.last_index(r.inventory, REVIEW_INVENTORY_FENCE_END); end_idx >= 0 {
-					next_inv := fmt.aprintf("%s%s%s", r.inventory[:end_idx], surf_sec, r.inventory[end_idx:], allocator = alloc)
-					delete(r.inventory, alloc)
-					r.inventory = next_inv
-				}
-			}
-		}
-
-		if derr != "" {
-			ended := time.now()._nsec / 1_000_000_000
-			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(derr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
-			r.final_status = "failed"
-			r.exit_code = -1
-			r.finished_ts = ended
-			return
-		}
-
-		insufficient_activity := r.require_tool_calls && d.tool_calls < 1 && d.user_turns < 2
-		wm_dup := r.use_watermark && has_wm && d.digest_hash != "" && d.digest_hash == prev_wm.last_digest_hash
-		provider_ext := ""
-		resolve_prov :: proc(r: ^Review_Async_Run) -> (string, bool) {
-			pe, perr := pi_provider_resolve_on_worker(r.model, r.provider_env, true, &r.stop_requested, context.temp_allocator)
-			if sync.atomic_load(&r.stop_requested) {
-				ended := time.now()._nsec / 1_000_000_000
-				_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
-				r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
-				return "", false
-			}
-			if perr == "" do return pe, true
-			ended := time.now()._nsec / 1_000_000_000
-			r.estimated_tokens = 0
-			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(perr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_provider", ended, 0, false, context.temp_allocator))
-			r.final_status, r.exit_code, r.finished_ts = "skipped_provider", 0, ended
+			r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
 			return "", false
 		}
-
-		if !d.should_review || insufficient_activity || wm_dup {
-			ended := time.now()._nsec / 1_000_000_000
-			r.estimated_tokens = 0
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_empty", ended, 0, false, context.temp_allocator))
-			r.final_status = "skipped_empty"
-			r.exit_code = 0
-			r.finished_ts = ended
-			return
-		}
-		pe, pok := resolve_prov(r)
-		if !pok do return
-		provider_ext = pe
-
-		prompt_body := REVIEW_DEFAULT_PROMPT
-		if r.prompt_file != "" {
-			if raw, exists, rerr := memory_read_text_nofollow(r.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
-				prompt_body = raw
-			}
-		}
-		r.estimated_tokens = review_estimate_tokens(d.digest_text, r.inventory, len(prompt_body))
-
-		if rok, rerr := review_budget_try_reserve_path(r.budget_path, r.daily_budget, r.estimated_tokens, r.session_id); !rok {
-			ended := time.now()._nsec / 1_000_000_000
-			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(rerr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
-			r.final_status = "failed"
-			r.exit_code = -1
-			r.finished_ts = ended
-			return
-		}
-
-		combined_prompt := ""
-		if r.inventory != "" {
-			combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), r.inventory, d.digest_text)
-		} else {
-			combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), d.digest_text)
-		}
-		if wok, werr := memory_write_atomic(r.run_dir, r.prompt_path, combined_prompt); !wok {
-			ended := time.now()._nsec / 1_000_000_000
-			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(werr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
-			r.final_status = "failed"
-			r.exit_code = -1
-			r.finished_ts = ended
-			return
-		}
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator))
-
-		if sync.atomic_load(&r.stop_requested) {
-			ended := time.now()._nsec / 1_000_000_000
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
-			r.final_status = "stopped"
-			r.exit_code = 0
-			r.finished_ts = ended
-			return
-		}
-
-		provider_ext_s := strings.clone(provider_ext, alloc)
-		defer delete(provider_ext_s, alloc)
-		// Release ~16 MB transcript/digest scratch memory before spawning and waiting on pi.
-		free_all(context.temp_allocator)
-
-		pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, provider_ext = provider_ext_s)
-		if serr != "" {
-			ended := time.now()._nsec / 1_000_000_000
-			_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(serr))
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
-			r.final_status = "failed"
-			r.exit_code = -1
-			r.finished_ts = ended
-			return
-		}
-		r.pid = pid
-		r.out_fd = out_fd
-		r.err_fd = err_fd
-		r.runner_spawned = true
-		r.json_mode = false
+		if perr == "" do return pe, true
+		ended := time.now()._nsec / 1_000_000_000
+		r.estimated_tokens = 0
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(perr))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_provider", ended, 0, false, context.temp_allocator))
+		r.final_status, r.exit_code, r.finished_ts = "skipped_provider", 0, ended
+		return "", false
 	}
 
-	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
-	defer delete(stdout_buf)
-	line_buf := make([dynamic]u8, 0, r.investigate_ctx != nil ? 4096 : 0, runtime.heap_allocator())
-	defer delete(line_buf)
-	drop_line := false
-	stderr_buf := make([dynamic]u8, 0, 1024, runtime.heap_allocator())
-	defer delete(stderr_buf)
+	if !d.should_review || insufficient_activity || wm_dup {
+		ended := time.now()._nsec / 1_000_000_000
+		r.estimated_tokens = 0
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "skipped_empty", ended, 0, false, context.temp_allocator))
+		r.final_status = "skipped_empty"
+		r.exit_code = 0
+		r.finished_ts = ended
+		return false
+	}
+	pe, pok := resolve_prov(r)
+	if !pok do return false
+	provider_ext = pe
 
-	out_open := r.out_fd >= 0
-	err_open := r.err_fd >= 0
-	started_tick := time.tick_now()
-	timed_out := false
-	stopped := false
-	killed := false
-	exit_code := 1
-
-	for out_open || err_open {
-		if !killed {
-			want_stop := sync.atomic_load(&r.stop_requested)
-			run_timeout := r.timeout_override > 0 ? r.timeout_override : review_run_timeout
-			over_time := run_timeout > 0 && time.tick_since(started_tick) >= run_timeout
-			if want_stop || over_time {
-				stopped = want_stop
-				timed_out = over_time && !want_stop
-				killed = true
-				review_kill_tree(r.pid, .SIGTERM)
-				// Short grace period for clean exit before SIGKILL.
-				status_tmp: c.int
-				reaped_early := false
-				for _ in 0 ..< 20 {
-					w := posix.waitpid(r.pid, &status_tmp, {.NOHANG})
-					if w == r.pid {
-						if posix.WIFEXITED(status_tmp) do exit_code = int(posix.WEXITSTATUS(status_tmp))
-						else if posix.WIFSIGNALED(status_tmp) do exit_code = 128 + int(posix.WTERMSIG(status_tmp))
-						r.pid = 0
-						reaped_early = true
-						break
-					}
-					time.sleep(25 * time.Millisecond)
-				}
-				if !reaped_early {
-					review_kill_tree(r.pid, .SIGKILL)
-				}
-				break
-			}
-		}
-
-		pfds: [2]posix.pollfd
-		nfds: posix.nfds_t = 0
-		out_idx := -1
-		err_idx := -1
-		if out_open {
-			out_idx = int(nfds)
-			pfds[nfds] = {fd = r.out_fd, events = {.IN}}
-			nfds += 1
-		}
-		if err_open {
-			err_idx = int(nfds)
-			pfds[nfds] = {fd = r.err_fd, events = {.IN}}
-			nfds += 1
-		}
-		pr := posix.poll(&pfds[0], nfds, 50)
-		if pr < 0 {
-			if posix.errno() == .EINTR do continue
-			break
-		}
-		if pr == 0 do continue
-		if out_idx >= 0 && (.IN in pfds[out_idx].revents || .HUP in pfds[out_idx].revents || .ERR in pfds[out_idx].revents) {
-			done_out := r.investigate_ctx != nil ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
-			if done_out do out_open = false
-		}
-		if err_idx >= 0 && (.IN in pfds[err_idx].revents || .HUP in pfds[err_idx].revents || .ERR in pfds[err_idx].revents) {
-			if review_drain_fd(r.err_fd, &stderr_buf, REVIEW_RUN_STDERR_CAP) {
-				err_open = false
-			}
+	prompt_body := REVIEW_DEFAULT_PROMPT
+	if r.prompt_file != "" {
+		if raw, exists, rerr := memory_read_text_nofollow(r.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
+			prompt_body = raw
 		}
 	}
+	r.estimated_tokens = review_estimate_tokens(d.digest_text, r.inventory, len(prompt_body))
 
-	if r.out_fd >= 0 {
-		if out_open {
-			if r.investigate_ctx != nil do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
-			else do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
-		}
-		if r.investigate_ctx != nil do investigate_flush_ndjson_line(&line_buf, &stdout_buf, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
-		posix.close(r.out_fd)
-		r.out_fd = -1
-	}
-	if r.err_fd >= 0 {
-		if err_open do _ = review_drain_fd(r.err_fd, &stderr_buf, REVIEW_RUN_STDERR_CAP)
-		posix.close(r.err_fd)
-		r.err_fd = -1
+	if rok, rerr := review_budget_try_reserve_path(r.budget_path, r.daily_budget, r.estimated_tokens, r.session_id); !rok {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(rerr))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+		r.final_status = "failed"
+		r.exit_code = -1
+		r.finished_ts = ended
+		return false
 	}
 
-	status: c.int
-	if r.pid > 0 {
-		for {
-			w := posix.waitpid(r.pid, &status, {})
-			if w < 0 && posix.errno() == .EINTR do continue
-			if w == r.pid {
-				if posix.WIFEXITED(status) do exit_code = int(posix.WEXITSTATUS(status))
-				else if posix.WIFSIGNALED(status) do exit_code = 128 + int(posix.WTERMSIG(status))
-			}
-			break
-		}
-		r.pid = 0
-	}
-
-	stdout_str := string(stdout_buf[:])
-	summary_text := redact_secrets(stdout_str)
-	stderr_text := redact_secrets(string(stderr_buf[:]))
-	_, _ = memory_write_atomic(r.run_dir, r.summary_path, summary_text)
-	_, _ = memory_write_atomic(r.run_dir, r.stderr_path, stderr_text)
-
-	final_status := "ok"
-	switch {
-	case stopped:        final_status = "stopped"
-	case timed_out:      final_status = "timeout"
-	case exit_code != 0: final_status = "failed"
-	}
-	ended := time.now()._nsec / 1_000_000_000
-	if r.investigate_ctx != nil {
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(r.investigate_ctx.problem_id, r.model, final_status, ended, exit_code, 0, 0, 0, false, 0, "", 0, 0, stopped ? "investigation cancelled" : ""))
+	combined_prompt := ""
+	if r.inventory != "" {
+		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), r.inventory, d.digest_text)
 	} else {
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
+		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), d.digest_text)
+	}
+	if wok, werr := memory_write_atomic(r.run_dir, r.prompt_path, combined_prompt); !wok {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(werr))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+		r.final_status = "failed"
+		r.exit_code = -1
+		r.finished_ts = ended
+		return false
+	}
+	_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator))
+
+	if sync.atomic_load(&r.stop_requested) {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+		r.final_status = "stopped"
+		r.exit_code = 0
+		r.finished_ts = ended
+		return false
 	}
 
-	r.stdout_raw = strings.clone(stdout_str, runtime.heap_allocator())
-	r.final_status = final_status
-	r.exit_code = exit_code
-	r.finished_ts = ended
-	r.timed_out = timed_out
+	provider_ext_s := strings.clone(provider_ext, alloc)
+	defer delete(provider_ext_s, alloc)
+	// Release ~16 MB transcript/digest scratch memory before spawning and waiting on pi.
+	free_all(context.temp_allocator)
+
+	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, provider_ext = provider_ext_s)
+	if serr != "" {
+		ended := time.now()._nsec / 1_000_000_000
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(serr))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", ended, -1, false, context.temp_allocator))
+		r.final_status = "failed"
+		r.exit_code = -1
+		r.finished_ts = ended
+		return false
+	}
+	r.pid = pid
+	r.out_fd = out_fd
+	r.err_fd = err_fd
+	r.runner_spawned = true
+	r.json_mode = false
+	return true
+}
+
+
+// Core-thread harvest for an explicit /learn (`review_run`) run.
+@(private = "package")
+review_harvest_run :: proc(r: ^Review_Async_Run) {
+	if r.final_status == "ok" {
+		ndjson_out := r.json_mode ? r.stdout_raw : ""
+		nd: Atlas_Runner_Error
+		if r.json_mode {
+			nd = atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator)
+		}
+		if nd.kind != .None {
+			if r.runner_spawned {
+				atlas_health_record_outcome(r.model, "failed", ndjson_out, nd.message)
+			}
+		} else if review_apply_run_proposals(r) {
+			if r.runner_spawned {
+				atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
+			}
+			if r.transcript_path != "" {
+				wm_path := r.watermarks_path != "" ? r.watermarks_path : review_watermarks_path(context.temp_allocator)
+				wm_ts := r.digest_started_ts > 0 ? r.digest_started_ts : (r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000))
+				_, _ = review_watermark_set_path(wm_path, r.transcript_path, Review_Watermark_Entry{
+					last_byte_offset = r.scanned_offset,
+					last_digest_hash = r.digest_hash,
+					last_reviewed_ts = wm_ts,
+				})
+			}
+			if review_sessions_init {
+				if sid_u64, sok := strconv.parse_u64(r.session_id); sok {
+					if tr, tok := &review_sessions[sid_u64]; tok {
+						tr.reviewed = true
+						tr.last_reviewed_turns = tr.user_turns
+					}
+				}
+			}
+			if state.settings.atlas_learns && !state.settings.learning_paused {
+				_, _ = policy_suggest_from_clusters()
+			}
+		} else if r.runner_spawned {
+			atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, "invalid review proposal JSON")
+		}
+	} else if r.runner_spawned {
+		atlas_health_record_outcome(r.model, r.final_status, r.json_mode ? r.stdout_raw : "", "")
+}
 }
 
 // ---- safe minimal Deckhand-owned inventory (trusted Loaded, Recall, & active Skills only; NEVER untrusted repo AGENTS.md or unapproved pending proposals) ----
@@ -6335,501 +5135,6 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) -> (parsed_ok: bool) {
 	strings.write_string(&b, "]}\n")
 	_, _ = memory_write_atomic(r.run_dir, r.applied_path, strings.to_string(b))
 	return true
-}
-
-// Harvests a finished background review run on the core thread: joins its worker,
-// parses and applies JSON proposals (if status == "ok"), frees the run handle,
-// and clears review_run_active. Fast-paths via a single atomic load when idle.
-review_harvest_finished :: proc() -> bool {
-	if !sync.atomic_load(&review_run_active) do return false
-
-	sync.lock(&review_runner_mu)
-	r := review_current_run
-	if r == nil || !sync.atomic_load(&r.done) {
-		sync.unlock(&review_runner_mu)
-		return false
-	}
-	review_current_run = nil
-	sync.unlock(&review_runner_mu)
-
-	if r.th != nil {
-		thread.join(r.th)
-		thread.destroy(r.th)
-		r.th = nil
-	}
-
-	if r.investigate_ctx != nil {
-		investigate_harvest_run(r)
-	} else if r.synth_ctx != nil {
-		synth_harvest_run(r)
-	} else if r.final_status == "ok" {
-		ndjson_out := r.json_mode ? r.stdout_raw : ""
-		nd: Atlas_Runner_Error
-		if r.json_mode {
-			nd = atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator)
-		}
-		if nd.kind != .None {
-			if r.runner_spawned {
-				atlas_health_record_outcome(r.model, "failed", ndjson_out, nd.message)
-			}
-		} else if review_apply_run_proposals(r) {
-			if r.runner_spawned {
-				atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
-			}
-			if r.transcript_path != "" {
-				wm_path := r.watermarks_path != "" ? r.watermarks_path : review_watermarks_path(context.temp_allocator)
-				wm_ts := r.digest_started_ts > 0 ? r.digest_started_ts : (r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000))
-				_, _ = review_watermark_set_path(wm_path, r.transcript_path, Review_Watermark_Entry{
-					last_byte_offset = r.scanned_offset,
-					last_digest_hash = r.digest_hash,
-					last_reviewed_ts = wm_ts,
-				})
-			}
-			if review_sessions_init {
-				if sid_u64, sok := strconv.parse_u64(r.session_id); sok {
-					if tr, tok := &review_sessions[sid_u64]; tok {
-						tr.reviewed = true
-						tr.last_reviewed_turns = tr.user_turns
-					}
-				}
-			}
-			if state.settings.atlas_learns && !state.settings.learning_paused {
-				_, _ = policy_suggest_from_clusters()
-			}
-		} else if r.runner_spawned {
-			atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, "invalid review proposal JSON")
-		}
-	} else if r.runner_spawned {
-		atlas_health_record_outcome(r.model, r.final_status, r.json_mode ? r.stdout_raw : "", "")
-	}
-
-	review_async_run_free(r)
-	sync.atomic_store(&review_run_active, false)
-	atlas_live_state_sync()
-	return true
-}
-
-// Terminates any in-flight review run cleanly, joins its worker thread without
-// applying unharvested proposals, and clears the pending queue.
-review_shutdown :: proc() {
-	sync.lock(&review_runner_mu)
-	r := review_current_run
-	review_current_run = nil
-	sync.unlock(&review_runner_mu)
-	if r != nil {
-		sync.atomic_store(&r.stop_requested, true)
-		if r.th != nil {
-			thread.join(r.th)
-			thread.destroy(r.th)
-			r.th = nil
-		}
-		if r.investigate_ctx != nil do investigate_harvest_run(r)
-		review_async_run_free(r)
-	}
-	sync.atomic_store(&review_run_active, false)
-	review_pending_clear()
-}
-
-@(private = "package")
-review_stop_active_investigate :: proc() {
-	sync.lock(&review_runner_mu)
-	if review_current_run != nil && review_current_run.investigate_ctx != nil {
-		sync.atomic_store(&review_current_run.stop_requested, true)
-	}
-	sync.unlock(&review_runner_mu)
-}
-
-@(private = "package")
-review_slot_is_busy :: proc() -> bool {
-	_ = review_harvest_finished()
-	return sync.atomic_load(&review_run_active)
-}
-
-// Returns whether a background review run is currently active (for unit tests).
-@(private = "package")
-review_is_running :: proc() -> bool {
-	return sync.atomic_load(&review_run_active)
-}
-
-// Returns true if the shared review execution slot is currently running pattern synthesis.
-review_is_synthesis_running :: proc() -> bool {
-	if !sync.atomic_load(&review_run_active) do return false
-	sync.lock(&review_runner_mu)
-	defer sync.unlock(&review_runner_mu)
-	return review_current_run != nil && review_current_run.synth_ctx != nil
-}
-
-// Claims the shared review execution slot for lowest-priority pattern synthesis.
-// Refuses cleanly if a normal session review is active OR queued in review_pending.
-@(private = "package")
-review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
-	_ = review_harvest_finished()
-	if len(review_pending_queue) > 0 do return false, true
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true
-	}
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-	return true, false
-}
-
-@(private = "package")
-review_slot_launch_investigate :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
-	_ = review_harvest_finished()
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true
-	}
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-	return true, false
-}
-
-// Sets review_run_active directly for deterministic busy-path unit tests.
-@(private = "package")
-review_set_active_for_test :: proc(active: bool) {
-	sync.atomic_store(&review_run_active, active)
-}
-
-// Waits for the active worker thread to finish WITHOUT harvesting (so tests can verify
-// that review_idle_tick() performs core-thread harvesting).
-@(private = "package")
-review_wait_worker_done_for_test :: proc(timeout := 5 * time.Second) -> bool {
-	start := time.tick_now()
-	for {
-		sync.lock(&review_runner_mu)
-		r := review_current_run
-		done := r == nil || sync.atomic_load(&r.done)
-		sync.unlock(&review_runner_mu)
-		if done do return true
-		if time.tick_since(start) >= timeout do return false
-		time.sleep(10 * time.Millisecond)
-	}
-}
-
-// Waits for any active review run to complete, harvests proposals on the core thread,
-// and reaps its thread (for unit tests).
-@(private = "package")
-review_wait_for_idle :: proc(timeout := 5 * time.Second) -> bool {
-	start := time.tick_now()
-	for sync.atomic_load(&review_run_active) {
-		_ = review_harvest_finished()
-		if !sync.atomic_load(&review_run_active) do break
-		if time.tick_since(start) >= timeout do return false
-		time.sleep(10 * time.Millisecond)
-	}
-	return !sync.atomic_load(&review_run_active)
-}
-
-// Preflight checks for the built-in review runner (runs before charging token budget).
-@(private = "package")
-review_launch_preflight :: proc() -> string {
-	if review_effective_model() == "" {
-		return REVIEW_NO_MODEL_MSG
-	}
-	if ODIN_TEST && state.settings.pi_path == "" {
-		return JOBS_NEED_PI
-	}
-	if job_pi_path() == "" {
-		return JOBS_NEED_PI
-	}
-	if pi_readonly_too_old() {
-		return PI_READONLY_JOB_TOO_OLD
-	}
-	if review_runs_base_dir(context.temp_allocator) == "" {
-		return "review runs directory unavailable"
-	}
-	return ""
-}
-
-// Builds pure text-in, JSON-out pi CLI arguments for Atlas runs (reviews, synthesis, investigations).
-// All three pass --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills
-// --no-context-files --no-prompt-templates --no-themes plus at most one -e <provider_ext>.
-@(private = "package")
-review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false, provider_ext := "") -> []string {
-	argv := make([dynamic]string, context.temp_allocator)
-	if json_mode {
-		append(&argv, pi, "--no-session", "--mode", "json")
-	} else {
-		append(&argv, pi, "--no-session", "--print")
-	}
-	append(&argv, "--no-tools", "--no-mcp", "--exclude-tools", "mcp__*", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes")
-	if provider_ext != "" {
-		append(&argv, "-e", provider_ext)
-	}
-	if spec.model != "" {
-		append(&argv, "--model", spec.model)
-	}
-	return argv[:]
-}
-
-// Snapshots all core-thread inputs in < 1 ms and launches review_run_worker to build the
-// digest, check skip-if-empty, reserve budget, and spawn pi entirely off the core thread.
-@(private = "file")
-review_jobs_launch_async :: proc(
-	session_id, harness, project_cwd, transcript_path, prompt_file: string,
-	daily_budget: int,
-	use_watermark := false,
-	require_tool_calls := false,
-	kind: Review_Run_Kind = .Full,
-	clean_eligible := false,
-) -> (ok: bool, busy: bool, err: string) {
-	_ = review_harvest_finished()
-
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true, "a review run is already in progress"
-	}
-	started_async := false
-	defer if !started_async {
-		sync.atomic_store(&review_run_active, false)
-	}
-
-	if perr := review_launch_preflight(); perr != "" {
-		return false, false, perr
-	}
-	pi := job_pi_path()
-	runs_base := review_runs_base_dir(context.temp_allocator)
-	budget_path := review_budget_path(context.temp_allocator)
-
-	now := time.now()._nsec / 1_000_000_000
-	utc := time.unix(now, 0)
-	y, mo, d := time.date(utc)
-	h, mi, s := time.clock(utc)
-	seq := sync.atomic_add(&review_run_seq, 1) + 1
-	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
-	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
-	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
-	if derr != "" {
-		return false, false, fmt.tprintf("cannot create review run directory: %s", derr)
-	}
-
-	alloc := runtime.heap_allocator()
-	r := new(Review_Async_Run, alloc)
-	r.kind = kind
-	r.clean_eligible = clean_eligible
-	r.run_dir = strings.clone(run_dir, alloc)
-	r.prompt_path = fmt.aprintf("%s/prompt.md", run_dir, allocator = alloc)
-	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
-	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
-	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
-	r.applied_path = fmt.aprintf("%s/applied.json", run_dir, allocator = alloc)
-	r.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
-	r.harness = strings.clone(harness, alloc)
-	r.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
-	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
-		r.project_root = scope_canonical_repo_root(project_cwd, alloc)
-	}
-	r.model = strings.clone(review_effective_model(), alloc)
-	r.allowed_tools = strings.clone(REVIEW_ALLOWED_TOOLS, alloc)
-	r.started = now
-	r.out_fd = -1
-	r.err_fd = -1
-
-	r.needs_digest = true
-	r.use_watermark = use_watermark
-	r.require_tool_calls = require_tool_calls
-	r.raw_project_cwd = strings.clone(project_cwd, alloc)
-	r.transcript_path = strings.clone(transcript_path, alloc)
-	r.prompt_file = strings.clone(prompt_file, alloc)
-	r.inventory = review_build_inventory(alloc, nil, r.project_root)
-	r.pi_path = strings.clone(pi, alloc)
-	r.budget_path = strings.clone(budget_path, alloc)
-	r.watermarks_path = strings.clone(review_watermarks_path(context.temp_allocator), alloc)
-	r.daily_budget = daily_budget
-	r.digest_env = review_digest_env_capture(alloc)
-	r.digest_env.from_worker = true
-	r.provider_env = pi_provider_env_capture(alloc)
-	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
-		"DECKHAND_JOB=atlas-review",
-		"DECKHAND_NO_TOOLS=1",
-		fmt.tprintf("DECKHAND_RUN=%s", stamp),
-		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}), alloc)
-
-	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
-		review_async_run_free(r)
-		return false, false, fmt.tprintf("cannot write review meta.json: %s", werr)
-	}
-
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-
-	started_async = true
-	return true, false, ""
-}
-
-// Production async review launcher wired to Deckhand's Jobs runner conventions.
-// Runs pi as pure text-in, JSON-out (--no-tools --no-mcp --exclude-tools mcp__*),
-// enforces single concurrency, writes 0600 O_NOFOLLOW artifacts under
-// <data_dir>/jobs/atlas-review/runs/<stamp>/, and runs pi in a tracked background thread.
-// Finished runs are harvested and their JSON proposals applied on the core thread via
-// review_harvest_finished() (invoked from review_idle_tick() and before the next launch).
-review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string) {
-	_ = review_harvest_finished()
-
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return 0, false, "a review run is already in progress"
-	}
-	started_async := false
-	defer if !started_async {
-		sync.atomic_store(&review_run_active, false)
-	}
-
-	if perr := review_launch_preflight(); perr != "" {
-		return 0, false, perr
-	}
-	pi := job_pi_path()
-	runs_base := review_runs_base_dir(context.temp_allocator)
-
-	now := time.now()._nsec / 1_000_000_000
-	utc := time.unix(now, 0)
-	y, mo, d := time.date(utc)
-	h, mi, s := time.clock(utc)
-	seq := sync.atomic_add(&review_run_seq, 1) + 1
-	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
-	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
-	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
-	if derr != "" {
-		return 0, false, fmt.tprintf("cannot create review run directory: %s", derr)
-	}
-
-	combined_prompt := ""
-	prompt_body := REVIEW_DEFAULT_PROMPT
-	if spec.prompt_file != "" {
-		if raw, exists, rerr := memory_read_text_nofollow(spec.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
-			prompt_body = raw
-		}
-	}
-	if spec.inventory != "" {
-		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), spec.inventory, spec.digest)
-	} else {
-		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), spec.digest)
-	}
-	prompt_path := fmt.tprintf("%s/prompt.md", run_dir)
-	if wok, werr := memory_write_atomic(run_dir, prompt_path, combined_prompt); !wok {
-		return 0, false, fmt.tprintf("cannot write review prompt.md: %s", werr)
-	}
-
-	alloc := runtime.heap_allocator()
-	r := new(Review_Async_Run, alloc)
-	r.kind = .Full
-	r.clean_eligible = false
-	r.run_dir = strings.clone(run_dir, alloc)
-	r.prompt_path = strings.clone(prompt_path, alloc)
-	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
-	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
-	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
-	r.applied_path = fmt.aprintf("%s/applied.json", run_dir, allocator = alloc)
-	r.session_id = strings.clone(spec.session_id, alloc)
-	r.transcript_real = strings.clone(spec.transcript_real, alloc)
-	r.harness = strings.clone(spec.harness, alloc)
-	r.project = strings.clone(spec.project, alloc)
-	r.project_root = strings.clone(spec.project_root, alloc)
-	r.session_model = strings.clone(spec.session_model, alloc)
-	r.model = strings.clone(spec.model, alloc)
-	r.digest_text = strings.clone(spec.digest, alloc)
-	r.allowed_tools = strings.clone(spec.allowed_tools != "" ? spec.allowed_tools : REVIEW_ALLOWED_TOOLS, alloc)
-	r.started = now
-	r.estimated_tokens = spec.estimated_tokens
-	if len(spec.surfaced_skills) > 0 {
-		r.surfaced_skills = make([]string, len(spec.surfaced_skills), alloc)
-		for sk, si in spec.surfaced_skills {
-			r.surfaced_skills[si] = strings.clone(sk, alloc)
-		}
-	}
-	r.out_fd = -1
-	r.err_fd = -1
-
-	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
-		review_async_run_free(r)
-		return 0, false, fmt.tprintf("cannot write review meta.json: %s", werr)
-	}
-
-	argv := review_build_pi_argv(pi, spec)
-	when ODIN_TEST do test_guard_argv("review_start_async_run", argv[:])
-	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
-	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-
-	env := pi_atlas_stripped_env(env_with_legacy({
-		"DECKHAND_JOB=atlas-review",
-		"DECKHAND_NO_TOOLS=1",
-		fmt.tprintf("DECKHAND_RUN=%s", stamp),
-		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}), context.temp_allocator)
-	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
-	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
-
-	in_fd := posix.open(strings.clone_to_cstring(prompt_path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
-	out_fds: [2]posix.FD
-	err_fds: [2]posix.FD
-	if in_fd < 0 || posix.pipe(&out_fds) != .OK {
-		if in_fd >= 0 do posix.close(in_fd)
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not open pipes for review run"
-	}
-	if posix.pipe(&err_fds) != .OK {
-		posix.close(in_fd)
-		posix.close(out_fds[0])
-		posix.close(out_fds[1])
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not open stderr pipe for review run"
-	}
-
-	posix.fcntl(out_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[0], .SETFL, posix.fcntl(out_fds[0], .GETFL) | posix.O_NONBLOCK)
-	posix.fcntl(err_fds[0], .SETFL, posix.fcntl(err_fds[0], .GETFL) | posix.O_NONBLOCK)
-
-	attr, fa: [512]u8
-	posix_spawnattr_init(&attr)
-	defer posix_spawnattr_destroy(&attr)
-	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
-	posix_spawnattr_setpgroup(&attr, 0)
-	posix_spawn_file_actions_init(&fa)
-	defer posix_spawn_file_actions_destroy(&fa)
-	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
-	posix_spawn_file_actions_adddup2(&fa, i32(out_fds[1]), 1)
-	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
-	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
-
-	pid: posix.pid_t
-	sync.rw_mutex_shared_lock(&fork_lock)
-	spawn_err := posix.posix_spawn(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
-	sync.rw_mutex_shared_unlock(&fork_lock)
-
-	posix.close(in_fd)
-	posix.close(out_fds[1])
-	posix.close(err_fds[1])
-	if spawn_err != .NONE {
-		posix.close(out_fds[0])
-		posix.close(err_fds[0])
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not start review pi process"
-	}
-
-	r.pid = pid
-	r.out_fd = out_fds[0]
-	r.err_fd = err_fds[0]
-	r.runner_spawned = true
-	r.json_mode = false
-
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-
-	started_async = true
-	return spec.estimated_tokens, true, ""
 }
 
 @(private = "file")

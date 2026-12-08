@@ -2086,6 +2086,8 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 
 	// Test hook bypasses spawning a real pi process.
 	if synth_llm_test_hook != nil {
+		r.runner_spawned = true
+		r.json_mode = false
 		out_json, _, hok, herr := synth_llm_test_hook(combined_prompt, ctx.digests[:])
 		ended := time.now()._nsec / 1_000_000_000
 		if !hok {
@@ -2117,6 +2119,8 @@ synth_worker_prepare :: proc(r: ^Review_Async_Run) -> (spawned_pi: bool) {
 	r.pid = pid
 	r.out_fd = out_fd
 	r.err_fd = err_fd
+	r.runner_spawned = true
+	r.json_mode = false
 	return true
 }
 
@@ -2135,62 +2139,77 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 	//    Step 2 LLM synthesis proposals are staged to the Inbox.
 
 	// 2. If Step 2 LLM succeeded, parse + enforce Odin quote-grounding across >= 2 cited sessions.
-	if r.final_status == "ok" && strings.trim_space(r.stdout_raw) != "" {
-		if nd := atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator); nd.kind != .None {
-			atlas_health_record_outcome(r.model, "failed", r.stdout_raw, nd.message)
+	ndjson_out := r.json_mode ? r.stdout_raw : ""
+	if r.final_status == "ok" {
+		if strings.trim_space(r.stdout_raw) == "" {
+			if r.runner_spawned && ctx.allow_llm && r.model != "" {
+				atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, "empty synthesis output")
+			}
 		} else {
-			payload, perr := synth_parse_llm_payload(r.stdout_raw, context.temp_allocator)
-			if perr == "" {
-				atlas_health_record_outcome(r.model, "ok", r.stdout_raw, "")
-				lessons_staged := 0
-				for item in payload.lessons {
-					if lessons_staged >= SYNTH_MAX_LESSONS do break
-					gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], item.text)
-					if !gok do continue
-					pid, already, sok, _ := synth_stage_memory_proposal(
-						ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
-						item.text, item.kind, item.why,
-						matched_n, item.cited_sessions[:],
-						context.temp_allocator,
-					)
-					if sok && pid != "" {
-						if !already do append(&staged_ids, pid)
-						lessons_staged += 1
+			nd: Atlas_Runner_Error
+			if r.json_mode {
+				nd = atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator)
+			}
+			if nd.kind != .None {
+				if r.runner_spawned && ctx.allow_llm && r.model != "" {
+					atlas_health_record_outcome(r.model, "failed", ndjson_out, nd.message)
+				}
+			} else {
+				payload, perr := synth_parse_llm_payload(r.stdout_raw, context.temp_allocator)
+				if perr == "" {
+					if r.runner_spawned && ctx.allow_llm && r.model != "" {
+						atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
 					}
-				}
-
-				db := strings.builder_make(context.temp_allocator)
-				for d in ctx.digests {
-					strings.write_string(&db, d.digest_text)
-					strings.write_byte(&db, '\n')
-				}
-				combined_digests := strings.to_string(db)
-
-				skills_staged := 0
-				for item in payload.skills {
-					if skills_staged >= SYNTH_MAX_SKILLS do break
-					skill_prop_text := fmt.tprintf("%s %s %s", item.name, item.description, item.body)
-					gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text, include_exit0 = true)
-					if !gok do continue
-					pid, already, sok, _ := synth_stage_skill_proposal(
-						ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
-						item.name, item.description, item.body, item.evidence, item.why,
-						matched_n, item.cited_sessions[:],
-						context.temp_allocator,
-						digests_text = combined_digests,
-						digests = ctx.digests[:],
-					)
-					if sok && pid != "" {
-						if !already do append(&staged_ids, pid)
-						skills_staged += 1
+					lessons_staged := 0
+					for item in payload.lessons {
+						if lessons_staged >= SYNTH_MAX_LESSONS do break
+						gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], item.text)
+						if !gok do continue
+						pid, already, sok, _ := synth_stage_memory_proposal(
+							ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
+							item.text, item.kind, item.why,
+							matched_n, item.cited_sessions[:],
+							context.temp_allocator,
+						)
+						if sok && pid != "" {
+							if !already do append(&staged_ids, pid)
+							lessons_staged += 1
+						}
 					}
+
+					db := strings.builder_make(context.temp_allocator)
+					for d in ctx.digests {
+						strings.write_string(&db, d.digest_text)
+						strings.write_byte(&db, '\n')
+					}
+					combined_digests := strings.to_string(db)
+
+					skills_staged := 0
+					for item in payload.skills {
+						if skills_staged >= SYNTH_MAX_SKILLS do break
+						skill_prop_text := fmt.tprintf("%s %s %s", item.name, item.description, item.body)
+						gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text, include_exit0 = true)
+						if !gok do continue
+						pid, already, sok, _ := synth_stage_skill_proposal(
+							ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
+							item.name, item.description, item.body, item.evidence, item.why,
+							matched_n, item.cited_sessions[:],
+							context.temp_allocator,
+							digests_text = combined_digests,
+							digests = ctx.digests[:],
+						)
+						if sok && pid != "" {
+							if !already do append(&staged_ids, pid)
+							skills_staged += 1
+						}
+					}
+				} else if r.runner_spawned && ctx.allow_llm && r.model != "" {
+					atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, perr)
 				}
-			} else if ctx.allow_llm && r.model != "" {
-				atlas_health_record_outcome(r.model, "invalid_output", r.stdout_raw, perr)
 			}
 		}
-	} else if ctx.allow_llm && r.model != "" {
-		atlas_health_record_outcome(r.model, r.final_status, r.stdout_raw, "")
+	} else if r.runner_spawned && ctx.allow_llm && r.model != "" {
+		atlas_health_record_outcome(r.model, r.final_status, ndjson_out, "")
 	}
 
 	final_st := r.final_status
@@ -2204,26 +2223,27 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 // ---- Launchers (auto sweep + manual synthesis_run) ----
 
 // Determines whether Step 2 paid LLM synthesis is permitted right now:
-// requires review_is_enabled(), circuit breaker NOT tripped, and pi preflight OK (or test hook).
+// requires review_is_enabled(), circuit breaker NOT tripped, explicit atlas_model, and pi preflight OK (or test hook).
+// Background sweeps also pause on Harness Health; explicit user-invoked synthesis_run is allowed to retry and auto-clear on success.
 @(private = "file")
-synth_llm_allowed_now :: proc() -> (allowed: bool, pi_path: string) {
+synth_llm_allowed_now :: proc(is_background := false) -> (allowed: bool, pi_path: string) {
 	if !review_is_enabled() do return false, ""
 	if review_check_circuit_breaker(apply_pause = false).tripped do return false, ""
 	if review_effective_model() == "" do return false, ""
-	if atlas_health_is_paused_for(review_effective_model()) do return false, ""
+	if is_background && atlas_health_is_paused_for(review_effective_model()) do return false, ""
 	if synth_llm_test_hook != nil do return true, ""
 	if review_launch_preflight() != "" do return false, ""
 	return true, job_pi_path()
 }
 
 @(private = "file")
-synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bool, busy: bool, allow_llm: bool, err: string) {
+synth_launch_cluster_async :: proc(target: Synth_Cluster_Target, is_background := false) -> (started: bool, busy: bool, allow_llm: bool, err: string) {
 	if len(target.samples) < 2 {
 		return false, false, false, "cluster has fewer than 2 readable sample sessions"
 	}
 
 	pi: string
-	allow_llm, pi = synth_llm_allowed_now()
+	allow_llm, pi = synth_llm_allowed_now(is_background)
 
 	runs_base := review_runs_base_dir(context.temp_allocator)
 	if runs_base == "" do return false, false, allow_llm, "review runs directory unavailable"

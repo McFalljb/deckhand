@@ -1073,3 +1073,80 @@ atlas_investigate_secondary_account_problem :: proc(t: ^testing.T) {
 		testing.expect_value(t, json_path(fin.result.data, "verified_citations"), "1")
 	}
 }
+
+@(test)
+atlas_investigate_ndjson_auth_pause_and_pre_spawn_isolation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("hh-ndjson")
+	defer inv_test_teardown(&env)
+	now_s := i64(1_770_000_000)
+	sync.atomic_store(&atlas_problems_test_now_s, now_s)
+
+	db, _ := memory_open_db(env.db_path)
+	defer sq.close(db)
+	p1, p2 := fmt.tprintf("%s/s1.jsonl", env.proj_a), fmt.tprintf("%s/s2.jsonl", env.proj_a)
+	inv_write_pi_transcript(p1, "u1", "w", "err-out")
+	inv_write_pi_transcript(p2, "u2", "w", "err-out")
+	s1, _ := inv_insert_src(db, p1, env.proj_a, "", "", now_s - 86400)
+	s2, _ := inv_insert_src(db, p2, env.proj_a, "", "", now_s - 2 * 86400)
+	inv_insert_tc(db, s1, (now_s - 86400) * 1000, "bash:hh_auth_err", "bash:w", 2)
+	inv_insert_tc(db, s1, (now_s - 86400 + 60) * 1000, "bash:hh_auth_err", "bash:w", 2)
+	inv_insert_tc(db, s2, (now_s - 2 * 86400) * 1000, "bash:hh_auth_err", "bash:w", 2)
+	pid := atlas_problem_id("recurring_failure", "bash:hh_auth_err", context.temp_allocator)
+	missing_pid := atlas_problem_id("recurring_failure", "bash:does_not_exist", context.temp_allocator)
+
+	model := investigator_effective_model()
+	testing.expect(t, model != "", "investigator_effective_model must be configured in test setup")
+
+	// 1. Pre-spawn rejections (unknown problem_id x3) MUST NEVER increment consecutive failures or trip auth_paused_model.
+	state.settings.pi_path = inv_write_fake_pi(env.root, "unused-pi.sh", "#!/bin/sh\nexit 0\n")
+	for i in 0 ..< 3 {
+		r_miss := run_command(Atlas_Investigate{problem_id = missing_pid}, Caller{kind = .UI}, request_id = u64(8500 + i))
+		testing.expect(t, r_miss.ok && r_miss.pending, "missing problem_id launches async lookup")
+		testing.expect(t, review_wait_for_idle(20 * time.Second), "missing problem_id finishes")
+		fin_m, got_m := inv_test_find_fin(u64(8500 + i))
+		testing.expect(t, got_m && !fin_m.result.ok, "missing problem_id reports error")
+	}
+	hh_pre := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_pre.paused && hh_pre.consecutive_failures == 0, fmt.tprintf("pre-spawn rejections must not count: %v", hh_pre))
+
+	// 2. Real json_mode == true run emitting structured NDJSON auth error immediately trips auth_paused_model.
+	ok_content := fmt.tprintf("```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"detector_noise\",\"summary\":\"Recovered\",\"cause\":\"Auth restored\",\"confidence\":\"high\",\"evidence_refs\":[],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"p\",\"falsifier\":\"f\"}}\n```", pid)
+	ok_line, _ := json.marshal(struct {
+		type: string `json:"type"`,
+		message: struct {
+			role: string `json:"role"`,
+			content: string `json:"content"`,
+			usage: struct { input, output, totalTokens: int } `json:"usage"`,
+		} `json:"message"`,
+	}{type = "message_end", message = {role = "assistant", content = ok_content, usage = {10, 20, 30}}}, allocator = context.temp_allocator)
+	ok_file := fmt.tprintf("%s/hh-ok.jsonl", env.root)
+	_ = os.write_entire_file(ok_file, ok_line)
+	flag_ok := fmt.tprintf("%s/hh-inv-ok", env.root)
+
+	delete(state.settings.pi_path)
+	state.settings.pi_path = inv_write_fake_pi(env.root, "hh-auth-pi.sh", fmt.tprintf(
+		"#!/bin/sh\ncat > /dev/null\nif [ -f %q ]; then\n  cat %q\n  printf '\\n'\n  exit 0\nfi\nprintf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\nexit 0\n",
+		flag_ok, ok_file,
+	))
+
+	r_auth := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8510)
+	testing.expectf(t, r_auth.ok && r_auth.pending, "auth-fail investigate launches: %s", r_auth.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "auth-fail investigate finishes")
+	fin_a, got_a := inv_test_find_fin(8510)
+	testing.expect(t, got_a && !fin_a.result.ok, "NDJSON auth error fails investigation")
+	testing.expect(t, atlas_health_is_paused_for(model), "real json_mode NDJSON auth error must trip auth_paused_model immediately")
+	testing.expect_value(t, state.auth_paused_model, model)
+	testing.expect(t, strings.has_prefix(state.review_provider_error, fmt.tprintf("Atlas paused (%s):", model)), state.review_provider_error)
+
+	// 3. Explicit user retry while paused runs and auto-clears auth_paused_model on success!
+	_ = os.write_entire_file(flag_ok, transmute([]u8)string("ok\n"))
+	r_ok := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8511)
+	testing.expectf(t, r_ok.ok && r_ok.pending, "retry investigate launches while paused: %s", r_ok.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "retry investigate finishes")
+	fin_ok, got_ok := inv_test_find_fin(8511)
+	testing.expectf(t, got_ok && fin_ok.result.ok, "retry investigate succeeds, got err=%q", fin_ok.result.error)
+	testing.expect(t, !atlas_health_is_paused_for(model), "successful explicit investigate retry must auto-clear auth_paused_model")
+	testing.expect_value(t, state.auth_paused_model, "")
+	testing.expect_value(t, state.review_provider_error, "")
+}

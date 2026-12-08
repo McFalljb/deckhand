@@ -1946,29 +1946,33 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Atlas_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		old_model := strings.clone(atlas_effective_model(), context.temp_allocator)
 		changed := model != state.settings.atlas_model || model != state.settings.review_model
 		if changed {
 			delete(state.settings.atlas_model)
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
+			pi_provider_clear_review_error()
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
 		}
-		pi_provider_clear_review_error()
-		atlas_health_clear()
 		atlas_live_state_sync()
 		return {ok = true}, changed
 	case Set_Review_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		old_model := strings.clone(atlas_effective_model(), context.temp_allocator)
 		changed := model != state.settings.atlas_model || model != state.settings.review_model
 		if changed {
 			delete(state.settings.atlas_model)
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
+			pi_provider_clear_review_error()
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
 		}
-		pi_provider_clear_review_error()
-		atlas_health_clear()
 		atlas_live_state_sync()
 		return {ok = true}, changed
 	case Set_Investigator_Model:
@@ -1979,12 +1983,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if changed {
 			delete(state.settings.investigator_model)
 			state.settings.investigator_model = strings.clone(model)
-		}
-		if old_model != "" do atlas_health_clear_for_model(old_model)
-		if model != "" do atlas_health_clear_for_model(model)
-		if old_model == "" && model != "" {
-			// If investigator was previously using atlas_model and that model was paused, clearing on override is safe only for explicit override model;
-			// atlas_model's own pause stays keyed by atlas_model while the override runs cleanly.
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
 		}
 		atlas_live_state_sync()
 		return {ok = true}, changed

@@ -58,7 +58,6 @@ Investigate_Async_Context :: struct {
 	now_s, tz_off_s:  i64,
 	retention_days:   int,
 	oversize_dropped: bool,
-	prep_rejected:    bool,
 }
 
 Investigate_Evidence_Ref :: struct {
@@ -214,10 +213,9 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	ctx := r.investigate_ctx
 	if ctx == nil do return false
-	fail_prep :: proc(r: ^Review_Async_Run, ctx: ^Investigate_Async_Context, msg: string, is_runner_failure := false) -> bool {
+	fail_prep :: proc(r: ^Review_Async_Run, ctx: ^Investigate_Async_Context, msg: string) -> bool {
 		ended := time.now()._nsec / 1_000_000_000
 		ctx.err_msg = strings.clone(msg, runtime.heap_allocator())
-		ctx.prep_rejected = !is_runner_failure
 		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(msg))
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "failed", ended, -1, 0, 0, 0, false, 0, "", 0, 0, msg))
 		r.final_status, r.exit_code, r.finished_ts = "failed", -1, ended
@@ -356,10 +354,12 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
 	provider_ext, prov_err := pi_provider_resolve_on_worker(r.model, r.provider_env, false, &r.stop_requested, context.temp_allocator)
 	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx)
-	if prov_err != "" do return fail_prep(r, ctx, prov_err, is_runner_failure = false)
+	if prov_err != "" do return fail_prep(r, ctx, prov_err)
 	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true, provider_ext = provider_ext)
-	if serr != "" do return fail_prep(r, ctx, serr, is_runner_failure = true)
+	if serr != "" do return fail_prep(r, ctx, serr)
 	r.pid, r.out_fd, r.err_fd = pid, out_fd, err_fd
+	r.runner_spawned = true
+	r.json_mode = true
 	return true
 }
 
@@ -536,12 +536,13 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, ctx.problem_id, "investigate")
 	emit_fin :: proc(req_id: u64, res: Result) { if req_id != 0 do emit_event(Finished_Event{request_id = req_id, result = res, private = true}) }
 
+	ndjson_out := r.json_mode ? r.stdout_raw : ""
 	if r.final_status == "stopped" || r.final_status == "timeout" || r.final_status != "ok" || ctx.err_msg != "" || pi_err != "" {
 		to_msg := r.timeout_override < time.Second ? fmt.tprintf("investigation timed out after %dms", int(r.timeout_override / time.Millisecond)) : fmt.tprintf("investigation timed out after %ds", int(r.timeout_override / time.Second))
 		msg := r.final_status == "stopped" ? "investigation cancelled" : (r.final_status == "timeout" ? to_msg : (ctx.err_msg != "" ? ctx.err_msg : (pi_err != "" ? pi_err : "investigator process failed")))
 		eff_status := r.final_status != "ok" ? r.final_status : "failed"
-		if !ctx.prep_rejected {
-			atlas_health_record_outcome(r.model, eff_status, r.stdout_raw, msg)
+		if r.runner_spawned {
+			atlas_health_record_outcome(r.model, eff_status, ndjson_out, msg)
 		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, eff_status, r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		emit_fin(ctx.request_id, fail(redact_secrets(msg)))
@@ -549,7 +550,9 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 	}
 	if ctx.oversize_dropped && strings.trim_space(final_text) == "" {
 		msg := "model output too large"
-		atlas_health_record_outcome(r.model, "failed", r.stdout_raw, msg)
+		if r.runner_spawned {
+			atlas_health_record_outcome(r.model, "failed", ndjson_out, msg)
+		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		emit_fin(ctx.request_id, fail(msg))
 		return
@@ -557,12 +560,16 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 	f, verr := investigate_parse_and_validate(final_text, ctx.problem_id, ctx.sent_windows[:], context.temp_allocator)
 	if verr != "" {
 		msg := fmt.tprintf("invalid investigation output: %s", verr)
-		atlas_health_record_outcome(r.model, "invalid_output", r.stdout_raw, msg)
+		if r.runner_spawned {
+			atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, msg)
+		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "invalid_output", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		emit_fin(ctx.request_id, fail(msg))
 		return
 	}
-	atlas_health_record_outcome(r.model, "ok", r.stdout_raw, "")
+	if r.runner_spawned {
+		atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
+	}
 	vn := 0; for ref in f.evidence_refs do if ref.verified do vn += 1
 	fj_bytes, _ := json.marshal(f, allocator = context.temp_allocator)
 	fjson_path, fmd_path := fmt.tprintf("%s/finding.json", r.run_dir), fmt.tprintf("%s/finding.md", r.run_dir)

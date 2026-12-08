@@ -3425,7 +3425,21 @@ atlas_health_state: struct {
 
 @(private = "file")
 atlas_str_has_http_auth_status :: proc(lower: string) -> (code: int, ok: bool) {
-	is_digit :: proc(c: u8) -> bool { return c >= '0' && c <= '9' }
+	is_id_char :: proc(c: u8) -> bool {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-' || c == '_'
+	}
+	is_unit_suffix :: proc(s: string) -> bool {
+		rest := strings.trim_left_space(s)
+		for unit in ([]string{"ms", "msec", "msecs", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "s", "kb", "mb", "gb", "b", "bytes"}) {
+			if strings.has_prefix(rest, unit) {
+				end := len(unit)
+				if end >= len(rest) || !((rest[end] >= 'a' && rest[end] <= 'z') || (rest[end] >= '0' && rest[end] <= '9')) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for target, ti in ([2]string{"401", "403"}) {
 		rest := lower
 		off := 0
@@ -3433,19 +3447,25 @@ atlas_str_has_http_auth_status :: proc(lower: string) -> (code: int, ok: bool) {
 			idx := strings.index(rest, target)
 			if idx < 0 do break
 			abs := off + idx
-			before_ok := abs == 0 || !is_digit(lower[abs - 1])
+			before_ok := abs == 0 || !is_id_char(lower[abs - 1])
 			after_i := abs + len(target)
-			after_ok := after_i >= len(lower) || !is_digit(lower[after_i])
-			if before_ok && after_ok {
-				// Require either start-of-string ("401 ...") or auth/http/status context so unrelated numbers don't trip.
+			after_ok := after_i >= len(lower) || !is_id_char(lower[after_i])
+			if before_ok && after_ok && !is_unit_suffix(lower[after_i:]) {
+				// Require either start-of-string ("401 ...") or explicit HTTP/status/auth context
+				// (never generic "error") so unrelated numbers, IDs, or durations never trip.
 				if abs == 0 ||
 					strings.contains(lower, "http") ||
 					strings.contains(lower, "status") ||
-					strings.contains(lower, "error") ||
 					strings.contains(lower, "unauth") ||
 					strings.contains(lower, "forbid") ||
 					strings.contains(lower, "auth") ||
-					strings.contains(lower, "denied") {
+					strings.contains(lower, "denied") ||
+					strings.contains(lower, "token") ||
+					strings.contains(lower, "credential") ||
+					strings.contains(lower, "api_key") ||
+					strings.contains(lower, "api key") ||
+					strings.contains(lower, "expired") ||
+					strings.contains(lower, "login") {
 					return ti == 0 ? 401 : 403, true
 				}
 			}
@@ -3721,7 +3741,13 @@ atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atl
 		snap.model = strings.clone(apm, allocator)
 		snap.auth_paused_model = apm
 		snap.kind = hk == .Auth ? "auth" : "failures"
-		snap.reason = apr
+		if apr != "" && strings.has_prefix(apr, "Atlas paused (") {
+			snap.reason = apr
+		} else {
+			fallback := apr != "" ? apr : (hk == .Auth ? "auth error" : "repeated failures")
+			snap.reason = fmt.aprintf("Atlas paused (%s): %s", apm, fallback, allocator = allocator)
+			delete(apr, allocator)
+		}
 		snap.consecutive_failures = fm == apm ? cf : (hk == .Auth ? max(cf, 1) : max(cf, ATLAS_HEALTH_FAILURE_THRESHOLD))
 		return snap
 	}
@@ -3754,7 +3780,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 	m := strings.trim_space(model)
 	if m == "" do return
 	switch status {
-	case "stopped", "skipped_empty", "skipped_budget", "skipped_provider":
+	case "stopped", "skipped_empty", "skipped_budget", "skipped_provider", "budget_exhausted", "step1_only":
 		return
 	}
 
@@ -3794,7 +3820,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Auth
-		reason := fmt.tprintf("Auth error on %s: %s", m, detail)
+		reason := fmt.tprintf("Atlas paused (%s): auth error: %s", m, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
 			emit_notice = true
@@ -3807,7 +3833,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Failures
-		reason := fmt.tprintf("Paused after %d consecutive failures on %s: %s", cf, m, detail)
+		reason := fmt.tprintf("Atlas paused (%s): %d consecutive failures: %s", m, cf, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
 			emit_notice = true
@@ -3974,6 +4000,8 @@ Review_Async_Run :: struct {
 	exit_code:        int,
 	finished_ts:      i64,
 	timed_out:        bool,
+	runner_spawned:   bool,   // true ONLY after posix_spawn succeeds (or a test LLM hook actually executes)
+	json_mode:        bool,   // true ONLY when spawned with `--mode json` (NDJSON stdout)
 	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
 	synth_ctx:        ^Synth_Async_Context,
 	// Non-nil when this review slot is running a user-requested problem investigation.
@@ -4441,6 +4469,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		r.pid = pid
 		r.out_fd = out_fd
 		r.err_fd = err_fd
+		r.runner_spawned = true
+		r.json_mode = false
 	}
 
 	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
@@ -5631,7 +5661,7 @@ review_parse_mem_write_ids :: proc(data: string) -> (id: string, change_id: u64)
 }
 
 @(private = "package")
-review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
+review_apply_run_proposals :: proc(r: ^Review_Async_Run) -> (parsed_ok: bool) {
 	payload, perr := review_parse_proposals(r.stdout_raw, context.temp_allocator)
 	if perr != "" {
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", r.finished_ts, r.exit_code, r.timed_out, context.temp_allocator))
@@ -5640,7 +5670,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 		json_quote(&b, perr)
 		strings.write_string(&b, `,"lessons":[],"skills":[]}` + "\n")
 		_, _ = memory_write_atomic(r.run_dir, r.applied_path, strings.to_string(b))
-		return
+		return false
 	}
 
 	proj_tag := memory_sanitize_tag(r.project)
@@ -6221,6 +6251,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 	}
 	strings.write_string(&b, "]}\n")
 	_, _ = memory_write_atomic(r.run_dir, r.applied_path, strings.to_string(b))
+	return true
 }
 
 // Harvests a finished background review run on the core thread: joins its worker,
@@ -6249,11 +6280,19 @@ review_harvest_finished :: proc() -> bool {
 	} else if r.synth_ctx != nil {
 		synth_harvest_run(r)
 	} else if r.final_status == "ok" {
-		if nd := atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator); nd.kind != .None {
-			atlas_health_record_outcome(r.model, "failed", r.stdout_raw, nd.message)
-		} else {
-			atlas_health_record_outcome(r.model, "ok", r.stdout_raw, "")
-			review_apply_run_proposals(r)
+		ndjson_out := r.json_mode ? r.stdout_raw : ""
+		nd: Atlas_Runner_Error
+		if r.json_mode {
+			nd = atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator)
+		}
+		if nd.kind != .None {
+			if r.runner_spawned {
+				atlas_health_record_outcome(r.model, "failed", ndjson_out, nd.message)
+			}
+		} else if review_apply_run_proposals(r) {
+			if r.runner_spawned {
+				atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
+			}
 			if r.transcript_path != "" {
 				wm_path := r.watermarks_path != "" ? r.watermarks_path : review_watermarks_path(context.temp_allocator)
 				wm_ts := r.digest_started_ts > 0 ? r.digest_started_ts : (r.finished_ts > 0 ? r.finished_ts : (time.now()._nsec / 1_000_000_000))
@@ -6274,9 +6313,11 @@ review_harvest_finished :: proc() -> bool {
 			if state.settings.atlas_learns && !state.settings.learning_paused {
 				_, _ = policy_suggest_from_clusters()
 			}
+		} else if r.runner_spawned {
+			atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, "invalid review proposal JSON")
 		}
-	} else {
-		atlas_health_record_outcome(r.model, r.final_status, r.stdout_raw, "")
+	} else if r.runner_spawned {
+		atlas_health_record_outcome(r.model, r.final_status, r.json_mode ? r.stdout_raw : "", "")
 	}
 
 	review_async_run_free(r)
@@ -6696,6 +6737,8 @@ review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok:
 	r.pid = pid
 	r.out_fd = out_fds[0]
 	r.err_fd = err_fds[0]
+	r.runner_spawned = true
+	r.json_mode = false
 
 	sync.lock(&review_runner_mu)
 	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)

@@ -3455,6 +3455,15 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
+	state.settings.review_model = ""
+	defer {
+		delete(state.settings.atlas_model)
+		delete(state.settings.review_model)
+		delete(state.settings.investigator_model)
+		state.settings.atlas_model = ""
+		state.settings.review_model = ""
+		state.settings.investigator_model = ""
+	}
 
 	ui := Caller{kind = .UI}
 	model_a := "claude-bridge-work/claude-opus-5-5"
@@ -3481,6 +3490,28 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 	nd_non_auth := atlas_classify_ndjson_error(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","status":503,"errorMessage":"Upstream overloaded"}}`)
 	testing.expect_value(t, nd_non_auth.kind, Atlas_Runner_Error_Kind.Error)
 
+	// Finding 3: 401/403 classifier precision — no false positives on generic "error" + duration/hyphenated IDs,
+	// while real HTTP/status/auth messages still classify as .Auth.
+	non_auth_401_403 := [?]string{
+		`{"type":"error","message":"Overloaded error, retry after 403 ms"}`,
+		`{"type":"error","message":"req-401-xyz error"}`,
+		`{"type":"error","message":"retry after 403ms due to timeout error"}`,
+		`{"type":"error","message":"trace id_401_abc failed with error"}`,
+	}
+	for nac, idx in non_auth_401_403 {
+		cl := atlas_classify_ndjson_error(nac)
+		testing.expectf(t, cl.kind == .Error, "non-auth case %d must classify as .Error (not .Auth), got %v (%s)", idx, cl.kind, nac)
+	}
+	auth_401_403 := [?]string{
+		`{"type":"error","message":"HTTP 401 Unauthorized"}`,
+		`{"type":"error","message":"status 403 forbidden"}`,
+		`{"type":"error","message":"401 invalid api key"}`,
+	}
+	for ac, idx in auth_401_403 {
+		cl := atlas_classify_ndjson_error(ac)
+		testing.expectf(t, cl.kind == .Auth, "auth precision case %d must classify as .Auth, got %v (%s)", idx, cl.kind, ac)
+	}
+
 	// 2. 1st structured NDJSON auth error via investigate_harvest_run immediately trips auth_paused_model,
 	//    updates state.auth_paused_model & state.review_provider_error, emits notice, and surfaces in atlas_overview!
 	run_dir := fmt.tprintf("%s/hh-inv-auth", env.root)
@@ -3492,6 +3523,8 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
 		model           = model_a,
 		final_status    = "ok",
+		runner_spawned  = true,
+		json_mode       = true,
 		stdout_raw      = `{"type":"message_end","message":{"role":"assistant","stopReason":"error","status":401,"errorMessage":"OAuth token expired sk-proj-secret1234567890abcdef"}}` + "\n",
 		investigate_ctx = &inv_ctx,
 	}
@@ -3499,7 +3532,7 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 
 	testing.expect(t, atlas_health_is_paused_for(model_a), "1st structured auth error must immediately pause model")
 	testing.expect_value(t, state.auth_paused_model, model_a)
-	testing.expect(t, strings.contains(state.review_provider_error, model_a), state.review_provider_error)
+	testing.expect(t, strings.has_prefix(state.review_provider_error, fmt.tprintf("Atlas paused (%s):", model_a)), state.review_provider_error)
 	testing.expect(t, !strings.contains(state.review_provider_error, "sk-proj-secret1234567890abcdef"), "pause reason must redact secrets")
 	testing.expect(t, len(state.notices.items) > notices_before, "auth pause must emit Atlas warning notice")
 
@@ -3552,23 +3585,83 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 	hh_ok := atlas_health_snapshot(context.temp_allocator)
 	testing.expect(t, !hh_ok.paused && hh_ok.kind == "ok" && hh_ok.consecutive_failures == 0, fmt.tprintf("%v", hh_ok))
 
-	// 6. Auto-clear via review_reset_breaker AND Set_Investigator_Model matching paused model!
+	// 6. Auto-clear via review_reset_breaker AND model-scoped clearing (Finding 5):
+	//    - No-op Set_Review_Model / Set_Atlas_Model (e.g. workspace_restore) MUST NOT clear pauses.
+	//    - Changing atlas_model / review_model MUST NOT clear a pause on a distinct investigator_model override.
 	inv_only := "openai/gpt-5.4"
 	testing.expect(t, run_command(Set_Investigator_Model{model = inv_only}, ui).ok)
 	atlas_health_record_outcome(inv_only, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
 	testing.expect(t, atlas_health_is_paused_for(inv_only), "auth error on investigator override pauses it")
+	testing.expect(t, strings.has_prefix(state.review_provider_error, fmt.tprintf("Atlas paused (%s):", inv_only)), state.review_provider_error)
+
+	// No-op Set_Review_Model (same current model_b) must NOT wipe pause on inv_only.
+	testing.expect(t, run_command(Set_Review_Model{model = model_b}, ui).ok)
+	testing.expect(t, atlas_health_is_paused_for(inv_only), "no-op Set_Review_Model must not clear pause on investigator_model")
+	// Changing Set_Atlas_Model to a third model must ALSO NOT wipe pause on distinct inv_only.
+	model_c := "anthropic/claude-sonnet-4-5"
+	testing.expect(t, run_command(Set_Atlas_Model{model = model_c}, ui).ok)
+	testing.expect(t, atlas_health_is_paused_for(inv_only), "changing atlas_model must not clear pause on distinct investigator_model override")
+	// Changing Set_Investigator_Model away from inv_only DOES clear inv_only's pause.
 	testing.expect(t, run_command(Set_Investigator_Model{model = ""}, ui).ok)
 	testing.expect(t, !atlas_health_is_paused_for(inv_only), "changing investigator override away from paused model clears pause")
 
-	atlas_health_record_outcome(model_b, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
-	testing.expect(t, atlas_health_is_paused_for(model_b))
+	// Pause model_c, confirm no-op Set_Review_Model(model_c) does NOT clear it, then review_reset_breaker clears it.
+	atlas_health_record_outcome(model_c, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	testing.expect(t, atlas_health_is_paused_for(model_c))
+	testing.expect(t, run_command(Set_Review_Model{model = model_c}, ui).ok)
+	testing.expect(t, atlas_health_is_paused_for(model_c), "no-op Set_Review_Model(same model) must not clear pause")
 	rok, rerr := review_reset_breaker()
 	testing.expectf(t, rok && rerr == "", "review_reset_breaker failed: %s", rerr)
-	testing.expect(t, !atlas_health_is_paused_for(model_b), "review_reset_breaker must clear Harness Health pause")
+	testing.expect(t, !atlas_health_is_paused_for(model_c), "review_reset_breaker must clear Harness Health pause")
 	testing.expect_value(t, state.auth_paused_model, "")
 
-	// 7. End-to-end review_harvest_finished() path with structured NDJSON auth error -> trips auth_paused_model
-	//    on 1st failure even when process exits 0, and explicit user retry succeeding ("ok") auto-clears it!
+	// 7. Finding 1: Pre-spawn failures (runner_spawned == false) and budget_exhausted MUST NEVER
+	//    increment strikes or trip auth_paused_model!
+	for _ in 0 ..< 4 {
+		atlas_health_record_outcome(model_c, "budget_exhausted", "", "daily review token budget exhausted")
+	}
+	hh_be := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_be.paused && hh_be.consecutive_failures == 0, fmt.tprintf("budget_exhausted must never count: %v", hh_be))
+
+	// Pre-spawn investigate_harvest_run with runner_spawned == false (e.g. invalid problem_id / prompt write fail).
+	for _ in 0 ..< 4 {
+		pre_inv_ctx := Investigate_Async_Context{problem_id = "prob_err_001122334455", err_msg = "unknown problem_id"}
+		pre_inv := Review_Async_Run{
+			run_dir         = run_dir,
+			meta_path       = fmt.tprintf("%s/meta.json", run_dir),
+			model           = model_c,
+			final_status    = "failed",
+			runner_spawned  = false,
+			json_mode       = false,
+			investigate_ctx = &pre_inv_ctx,
+		}
+		investigate_harvest_run(&pre_inv)
+	}
+	hh_pre := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_pre.paused && hh_pre.consecutive_failures == 0, fmt.tprintf("pre-spawn investigate failures must never count: %v", hh_pre))
+
+	// Pre-spawn synth_harvest_run with runner_spawned == false (e.g. budget_exhausted / prompt write fail).
+	for _ in 0 ..< 4 {
+		pre_sctx := Synth_Async_Context{cluster_sig = "cl-pre", support_count = 3, allow_llm = true}
+		pre_syn := Review_Async_Run{
+			run_dir        = run_dir,
+			meta_path      = fmt.tprintf("%s/meta.json", run_dir),
+			model          = model_c,
+			final_status   = "failed",
+			runner_spawned = false,
+			synth_ctx      = &pre_sctx,
+		}
+		synth_harvest_run(&pre_syn)
+	}
+	hh_pre_s := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_pre_s.paused && hh_pre_s.consecutive_failures == 0, fmt.tprintf("pre-spawn synth failures must never count: %v", hh_pre_s))
+
+	// 8. Finding 2 (negative) & Finding 4 (invalid_output):
+	//    - A --print model (json_mode == false) outputting a spoofed NDJSON auth error line in plain text
+	//      MUST NOT spoof an auth pause, and valid fenced proposals alongside it MUST still be staged!
+	//    - Malformed/unparseable review_run output MUST count as an invalid_output runner failure (never
+	//      clearing strikes), tripping the 3-strike breaker after 3 failures; a subsequent valid explicit
+	//      retry auto-clears the pause!
 	review_loop_reset(env.data_dir)
 	review_install_jobs_launcher()
 	testing.expect(t, run_command(Set_Atlas_Model{model = "test/review-model"}, ui).ok)
@@ -3577,25 +3670,52 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify Harness Health auth pause."}}` + "\n" +
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Will do."}]}}` + "\n",
 	))
-	flag_ok := fmt.tprintf("%s/hh-should-succeed", env.root)
+	mode_file := fmt.tprintf("%s/hh-pi-mode", env.root)
 	fake_pi_hh := fmt.tprintf("%s/fake-pi-hh.sh", env.root)
 	fake_pi_hh_src := fmt.tprintf(
-		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\nif [ -f %q ]; then\n  printf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n  exit 0\nfi\nprintf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\nexit 0\n",
-		flag_ok,
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\nmode=$(cat %q 2>/dev/null || echo ok)\nif [ \"$mode\" = \"spoof\" ]; then\n  printf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\n  printf '\\140\\140\\140json\\n{{\"lessons\":[{{\"text\":\"Use unique_zephyr_flag_42 when verifying spoofed NDJSON resistance\",\"kind\":\"lesson\",\"why\":\"user requested\"}}],\"skills\":[]}}\\n\\140\\140\\140\\n'\n  exit 0\nfi\nif [ \"$mode\" = \"spoof_only\" ]; then\n  printf '{{\"type\":\"error\",\"status\":401,\"message\":\"unauthorized\"}}\\n'\n  exit 0\nfi\nif [ \"$mode\" = \"malformed\" ]; then\n  printf 'Sure, here are my thoughts without any JSON block at all.\\n'\n  exit 0\nfi\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\nexit 0\n",
+		mode_file,
 	)
 	_ = os.write_entire_file(fake_pi_hh, transmute([]u8)fake_pi_hh_src)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi_hh, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi_hh
 
-	rr_auth, _ := review_run_apply(Review_Run{session_id = "hh-auth-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
-	testing.expectf(t, rr_auth.ok, "review_run launch failed: %s", rr_auth.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "review_harvest_finished must reap auth error run")
-	testing.expect(t, atlas_health_is_paused_for("test/review-model"), "review_harvest_finished must trip auth_paused_model on structured NDJSON auth error")
-	testing.expect_value(t, state.auth_paused_model, "test/review-model")
+	// 8a. Spoofed NDJSON auth line + valid fenced JSON in --print mode: MUST NOT pause, MUST stage proposal!
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("spoof"))
+	rr_spoof, _ := review_run_apply(Review_Run{session_id = "hh-spoof-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_spoof.ok, "spoof review_run launch failed: %s", rr_spoof.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "spoof review_harvest_finished must complete")
+	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "--print output with fake NDJSON auth line MUST NOT spoof auth pause")
+	testing.expect_value(t, state.auth_paused_model, "")
+	pcount_spoof := pending_proposals_refresh()
+	testing.expectf(t, pcount_spoof >= 1, "valid proposal alongside spoofed NDJSON line must still be staged (got %d, rr_spoof=%s)", pcount_spoof, rr_spoof.data)
 
-	// Explicit user retry runs while paused and auto-clears auth_paused_model on success!
-	_ = os.write_entire_file(flag_ok, transmute([]u8)string("ok\n"))
-	rr_retry, _ := review_run_apply(Review_Run{session_id = "hh-auth-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	// 8b. Plain-text spoofed NDJSON auth line ONLY in --print mode: MUST NOT spoof auth pause!
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("spoof_only"))
+	rr_spoof2, _ := review_run_apply(Review_Run{session_id = "hh-spoof-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_spoof2.ok, "spoof_only review_run launch failed: %s", rr_spoof2.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "spoof_only review_harvest_finished must complete")
+	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "--print output with only fake NDJSON auth line MUST NOT spoof auth pause")
+
+	// 8c. Malformed / unparseable review_run output MUST count as invalid_output failure (3 strikes -> pause),
+	//     NOT clear strikes!
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("malformed"))
+	for i in 1 ..= 3 {
+		rr_bad, _ := review_run_apply(Review_Run{session_id = fmt.tprintf("hh-bad-%d", i), harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+		testing.expectf(t, rr_bad.ok, "malformed review_run %d launch failed: %s", i, rr_bad.error)
+		testing.expect(t, review_wait_for_idle(20 * time.Second), "malformed review_harvest_finished must complete")
+		if i < 3 {
+			testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "fewer than 3 malformed outputs must not pause yet")
+		}
+	}
+	testing.expect(t, atlas_health_is_paused_for("test/review-model"), "3 consecutive malformed review_run outputs must trip 3-strike breaker")
+	testing.expect_value(t, state.auth_paused_model, "test/review-model")
+	hh_mal := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, hh_mal.paused && hh_mal.kind == "failures" && hh_mal.consecutive_failures == 3, fmt.tprintf("expected failures/3, got %v", hh_mal))
+
+	// 8d. Explicit user retry succeeding ("ok") auto-clears auth_paused_model!
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("ok"))
+	rr_retry, _ := review_run_apply(Review_Run{session_id = "hh-ok-retry", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
 	testing.expectf(t, rr_retry.ok, "explicit retry review_run failed: %s", rr_retry.error)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "retry review_harvest_finished must complete")
 	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "successful explicit retry must auto-clear auth_paused_model")

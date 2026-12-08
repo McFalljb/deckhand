@@ -1,5 +1,6 @@
 package core
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -290,6 +291,7 @@ pattern_synthesis_budget_30_pct_cap :: proc(t: ^testing.T) {
 
 @(test)
 pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
 	td, _ := os.temp_dir(context.temp_allocator)
 	tmp := fmt.tprintf("%s/dh-synth-e2e", td)
 	_ = os.remove_all(tmp)
@@ -332,6 +334,8 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 
 	prev_atlas_pending := state.atlas_pending
 	prev_mem_sync_gen := state.memory_sync_gen
+	prev_rev_model := state.settings.review_model
+	notices_start := len(state.notices.items)
 
 	defer {
 		review_shutdown()
@@ -342,6 +346,7 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 		} else {
 			os.unset_env("CLAUDE_CONFIG_DIR")
 		}
+		state.settings.review_model = prev_rev_model
 		state.settings.dial_atlas_memory = prev_mem_dial
 		state.settings.dial_atlas_skills = prev_skl_dial
 		state.settings.review_disabled = prev_rev_dis
@@ -350,6 +355,10 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 		state.settings.home_dir = prev_notes
 		state.atlas_pending = prev_atlas_pending
 		state.memory_sync_gen = prev_mem_sync_gen
+		for i in notices_start ..< len(state.notices.items) {
+			notice_free(&state.notices.items[i])
+		}
+		resize(&state.notices.items, notices_start)
 		home_root = prev_home
 		review_loop_reset("")
 		pending_proposals_reset_cache_for_test()
@@ -475,9 +484,33 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expect(t, !review_is_running(), "v3: synth_maybe_run_auto_sweep must never launch background synthesis")
 	testing.expect(t, !review_is_synthesis_running(), "v3: synth_maybe_run_auto_sweep must leave synthesis inactive")
 
+	// Finding 1: Pre-spawn budget_exhausted (x3) must NEVER increment consecutive failures or trip auth_paused_model.
+	atlas_health_reset()
+	prev_budget := state.settings.review_daily_token_budget
+	state.settings.review_daily_token_budget = 100 // synthesis cap is 30% = 30 tokens (< estimated_tokens >= 250)
+	for _ in 0 ..< 3 {
+		_ = os.remove(synth_state_path(context.temp_allocator))
+		synth_state_reset_cache_for_test()
+		r_be, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
+		testing.expectf(t, r_be.ok && strings.contains(r_be.data, `"step2_llm":true`), "expected step2_llm attempt before budget reserve: %s %s", r_be.error, r_be.data)
+		testing.expect(t, review_wait_for_idle(5 * time.Second), "budget_exhausted synth run must finish")
+	}
+	state.settings.review_daily_token_budget = prev_budget
+	_ = os.remove(synth_state_path(context.temp_allocator))
+	synth_state_reset_cache_for_test()
+	hh_be := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_be.paused && hh_be.consecutive_failures == 0, fmt.tprintf("3 budget_exhausted runs must never trip breaker: %v", hh_be))
+
+	// Finding 1: Explicit local-user synthesis_run while auth_paused_model matches MUST NOT silently downgrade
+	// to step1_only — it must still run Step 2 LLM and auto-clear auth_paused_model on success!
+	atlas_health_record_outcome("test/review-model", "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	testing.expect(t, atlas_health_is_paused_for("test/review-model"), "precondition: model is auth-paused")
+
 	r_run, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
-	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`), "synthesis_run failed: %s %s", r_run.error, r_run.data)
+	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`) && strings.contains(r_run.data, `"step2_llm":true`), "explicit synthesis_run while paused must run step2_llm (not downgrade to step1_only): %s %s", r_run.error, r_run.data)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis worker must finish and harvest")
+	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "successful explicit synthesis_run must auto-clear auth_paused_model")
+	testing.expect_value(t, state.auth_paused_model, "")
 
 	// Verify HARD Free-mode clamp: NOTHING was auto-written to MEMORY.md, USER.md, recall/, or skills/!
 	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/MEMORY.md", notes_d)), "Free-mode clamp: MEMORY.md must NOT be auto-written")

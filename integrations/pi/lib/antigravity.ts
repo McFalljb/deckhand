@@ -203,6 +203,10 @@ export const RETRY_NOTE = "[pi retried the previous message; Antigravity may alr
 const SUMMARY_WINDOW_SHARE = 0.5;
 const SUMMARY_INTERRUPTED = Symbol("summary interrupted");
 const SUMMARY_LEFT_OUT = "[The start of this conversation is left out: it was too long to summarize at once.]\n";
+/** Put before a summary of a prompt boundSummaryPrompt shortened: what it does not cover, said by Deckhand, not left to agy. */
+export const SUMMARY_TRUNCATED_NOTE = "[Deckhand: the earliest part of this conversation was too long to summarize and is not in this summary.]\n\n";
+/** A summary's whole limit, in compactTimeoutMs (each of which is also how long agy may go without an update). */
+const SUMMARY_CAP_FACTOR = 4;
 
 /**
  * pi's summary prompt within `max` characters: when longer, the start of its conversation (between
@@ -560,9 +564,9 @@ function addTokens(to: AcpTokens, u: any) {
  *   to match `totalTokens` so downstream runners such as `pi-subagents` (which compute context window
  *   as `input + cacheRead`, ignoring `totalTokens`) report real occupancy instead of multi-step sums.
  * - `agyActual` ({input, output, cacheRead, cacheWrite}): the turn's real token counts plus `extra`
- *   (agy's /compact calls in the turn and since the last one), only when they differ from the
- *   fields above. Deckhand's Usage (src/core/usage_pi.odin) prefers it; pi does not read it. pi's
- *   summaries are not in it: pi keeps their usage on its compaction entries, which Usage reads.
+ *   (agy's /compact calls in the turn and since the last one, and failed summaries), only when they
+ *   differ from the fields above. Deckhand's Usage (src/core/usage_pi.odin) prefers it; pi does not
+ *   read it. pi's own summaries are not in it: pi keeps their usage on its compaction entries.
  */
 export function usageOf(u: any, contextUsed?: number, inferenceRounds = 1, contextWindow = CONTEXT_WINDOW, boundToWindow = false, extra?: AcpTokens) {
 	const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : 0);
@@ -810,7 +814,7 @@ export function createAntigravity(o: AntigravityOptions) {
 	const sessions = new Map<string, SessionState>();
 	const ledger: Ledger | undefined = o.ledgerDir ? fileLedger(o.ledgerDir) : undefined;
 	const idleTimeoutMs = o.idleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : o.idleTimeoutMs;
-	/** agy's tokens spent on a manual /compact outside a turn: on the next turn's `usage.agyActual`. */
+	/** agy's tokens spent outside a turn (a manual /compact, a failed summary pi drops): on the next turn's `usage.agyActual`. */
 	const unbilled = noTokens();
 	/** The agy sessions writing pi's summaries (summarize), for closeAll and killAll. */
 	const summaries = new Set<AgySession>();
@@ -1365,16 +1369,20 @@ export function createAntigravity(o: AntigravityOptions) {
 	 * pi's own summary (compaction, branch summary): its prompt (boundSummaryPrompt) to a fresh agy
 	 * session with no tools, the answer agy's text. A failure is an error (pi then cancels its
 	 * compaction), never a placeholder or an empty summary: agy's turn not ending end_turn, no
-	 * text, no answer within compactTimeoutMs, or any tool call or request of agy's (a summary needs
+	 * text, nothing from agy for compactTimeoutMs (or no answer within SUMMARY_CAP_FACTOR times
+	 * that), or any tool call or request of agy's (a summary needs
 	 * none: an account used in place has agy's tools, its folder never gets the no-tools agent),
 	 * which cancels and stops agy at once. An abort or a timeout cancels, waits cancelWaitMs, then
-	 * stops agy, as a turn does; closeAll and killAll reach the session (summaries). The usage goes on the answer, which
-	 * pi keeps on its compaction or branch summary entry (Deckhand's Usage reads it there).
+	 * stops agy, as a turn does (at once while agy still starts); closeAll and killAll reach the
+	 * session (summaries). A shortened prompt's summary starts with SUMMARY_TRUNCATED_NOTE. The
+	 * usage goes on the answer, which pi keeps on its compaction or branch summary entry (Deckhand's
+	 * Usage reads it there); a failed summary's, which pi drops, rides on the next turn (unbilled).
 	 */
 	async function summarize(model: any, messages: any[], options: any, answer: Answer) {
 		const signal: AbortSignal | undefined = options.signal;
 		const window = effectiveContextWindow(model.id, undefined, model.contextWindow);
-		const text = boundSummaryPrompt(messages.map((m) => textOf(m?.content)).filter(Boolean).join("\n\n"), Math.floor(window * SUMMARY_WINDOW_SHARE) * 4);
+		const whole = messages.map((m) => textOf(m?.content)).filter(Boolean).join("\n\n");
+		const text = boundSummaryPrompt(whole, Math.floor(window * SUMMARY_WINDOW_SHARE) * 4);
 		const timeoutMs = o.compactTimeoutMs ?? COMPACT_TIMEOUT_MS;
 		let summary = "", refused = "", agy: AgySession | undefined, done = false;
 		let interrupted: "timeout" | "aborted" | "tool" | undefined;
@@ -1385,7 +1393,16 @@ export function createAntigravity(o: AntigravityOptions) {
 			wake();
 		};
 		const onAbort = () => interrupt("aborted");
-		const deadline = setTimeout(() => interrupt("timeout"), timeoutMs);
+		// an idle limit (agy's updates push it back), within an overall cap
+		const capAt = Date.now() + SUMMARY_CAP_FACTOR * timeoutMs;
+		let deadline: NodeJS.Timeout | undefined, capped = false;
+		const arm = () => {
+			clearTimeout(deadline);
+			const left = capAt - Date.now();
+			capped = left <= timeoutMs;
+			deadline = setTimeout(() => interrupt("timeout"), Math.max(0, Math.min(timeoutMs, left)));
+		};
+		arm();
 		signal?.addEventListener("abort", onAbort, { once: true });
 		const fail = (why: string) =>
 			signal?.aborted ? answer.finish("aborted", "Request was aborted") : answer.finish("error", `Antigravity could not write pi's summary: ${why}`);
@@ -1408,6 +1425,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				onUpdate: (p) => {
 					const u = p?.update;
 					if (p?.sessionId !== agy?.sessionId) return;
+					if (!done) arm();
 					if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") summary += String(u.content.text ?? "");
 					else if (u?.sessionUpdate === "tool_call") usedTool(isAskQuestion(u) ? "ask a question" : u.title || u.kind || "a tool");
 				},
@@ -1418,7 +1436,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			});
 			agy = s;
 			summaries.add(s);
-			if (done) {
+			if (done || interrupted) {
 				// the summary ended (an interruption) while agy started: closed here
 				summaries.delete(s);
 				void s.close().catch(() => {});
@@ -1427,7 +1445,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			await s.setMode("default");
 			await s.selectModel(model.id);
 			await s.selectThinking(options.reasoning);
-			if (done) throw new Error("ended");
+			if (done || interrupted) throw new Error("ended");
 			return await s.prompt([{ type: "text", text }]);
 		})();
 		try {
@@ -1448,17 +1466,23 @@ export function createAntigravity(o: AntigravityOptions) {
 				return toolFail();
 			}
 			if (r === SUMMARY_INTERRUPTED) {
-				agy?.cancel();
-				let timer: NodeJS.Timeout | undefined;
-				await Promise.race([work.catch(() => {}), new Promise((resolve) => (timer = setTimeout(resolve, o.cancelWaitMs ?? CANCEL_WAIT_MS)))]);
-				clearTimeout(timer);
-				return fail(interrupted === "timeout" ? `no answer within ${timeoutMs / 1000} s` : "aborted");
+				if (agy) {
+					// agy still starting has no prompt to cancel: work closes it once started
+					agy.cancel();
+					let timer: NodeJS.Timeout | undefined;
+					await Promise.race([work.catch(() => {}), new Promise((resolve) => (timer = setTimeout(resolve, o.cancelWaitMs ?? CANCEL_WAIT_MS)))]);
+					clearTimeout(timer);
+				}
+				const why = capped ? `no answer within ${(SUMMARY_CAP_FACTOR * timeoutMs) / 1000} s` : `nothing from agy for ${timeoutMs / 1000} s`;
+				return fail(interrupted === "timeout" ? why : "aborted");
+			}
+			if (r?.stopReason !== "end_turn" || refused || !summary.trim()) {
+				addTokens(unbilled, r?.usage); // pi drops a failed summary: its tokens ride on the next turn
+				if (r?.stopReason !== "end_turn") return fail(`agy ended its turn (${clip1(r?.stopReason ?? "no stop reason", 40)})`);
+				return refused ? toolFail() : fail("no text");
 			}
 			answer.msg.usage = usageOf(r?.usage);
-			if (r?.stopReason !== "end_turn") return fail(`agy ended its turn (${clip1(r?.stopReason ?? "no stop reason", 40)})`);
-			if (refused) return toolFail();
-			if (!summary.trim()) return fail("no text");
-			answer.text(summary.trim());
+			answer.text((text === whole ? "" : SUMMARY_TRUNCATED_NOTE) + summary.trim());
 			return answer.finish("stop");
 		} finally {
 			done = true;

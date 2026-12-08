@@ -340,15 +340,18 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
   override in `modelOverrides`). Set `compaction.enabled` to `false` to turn automatic compaction
   off.
   Whenever agy compacts, pi compacts its own transcript too, with a real summary that agy writes
-  in a separate session with no tools (one extra model call per compaction). Older messages then
+  in a separate session with no tools (one attempt, so at most one extra model call, per agy
+  compaction; a failed one is not retried). Older messages then
   leave pi's visible history, as with any other pi model, so switching to another model never
   sends it a transcript far larger than what agy held. pi also compacts at the end of a turn when
   its transcript outgrows the threshold although agy's context did not (after a new agy session,
   or in an older long session), but not while a tool or an agy step is still running, not in a
-  one-shot (`-p` or json) run, and not when pi's transcript is too small to cut. If agy cannot
-  write the summary (an error, no answer within 90 seconds, or agy trying to use a tool), pi's
-  compaction is cancelled with a one-line notice and nothing is cut; Esc stops the summary. A
-  transcript larger than half the model's window is summarized from its most recent part. Pi's
+  one-shot (`-p` or json) run, and not when pi's transcript is too small to be worth a summary. If
+  agy cannot write the summary (an error, 90 seconds with nothing from agy or 6 minutes in all, or
+  agy trying to use a tool), pi's compaction is cancelled with a one-line notice and nothing is
+  cut; Esc stops the summary. A transcript larger than half the model's window is summarized from
+  its most recent part, and the summary then starts with a line saying its earliest part is not in
+  it. Pi's
   plain `/compact` first runs agy's `/compact` on the live session (it is cancelled if agy fails
   or reports no reduction), then summarizes pi's transcript; when pi's cut would drop the answer
   that links pi's transcript to agy's session, agy's `/compact` is skipped and the next turn starts

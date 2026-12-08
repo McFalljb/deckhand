@@ -388,7 +388,8 @@ function serve() {
 		// refused-cancel (asks to run a tool, then ends cancelled), refused-text (asks, then ends
 		// end_turn with partial text), question (agy's ask_question), slow (answers in 400 ms),
 		// tool (an auto-approved tool call, no request; the tool "runs" 500 ms on unless agy is stopped;
-		// ignores cancel), or toolong:<chars> (Prompt is too long above that many characters)
+		// ignores cancel), trickle:<n> (n chunks 100 ms apart, then the answer), or toolong:<chars>
+		// (Prompt is too long above that many characters)
 		if (text.startsWith("You are a context summarization assistant")) {
 			const how = env.FAKE_AGY_SUMMARY ?? "";
 			const convEnd = Math.max(text.lastIndexOf("\n</conversation>"), text.lastIndexOf("\n\n# Instructions"));
@@ -430,6 +431,17 @@ function serve() {
 				finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
 			};
 			if (how === "slow") return void setTimeout(answerIt, 400);
+			const trickle = /^trickle:(\d+)$/.exec(how);
+			if (trickle) {
+				let sent = 0;
+				const tick = () => {
+					if (active !== turn) return;
+					if (sent++ >= Number(trickle[1])) return answerIt();
+					update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `part ${sent}. ` } });
+					setTimeout(tick, 100);
+				};
+				return tick();
+			}
 			return answerIt();
 		}
 		const occupancy = /^occupancy:(\d+)(?:\/(\d+))?$/m.exec(said);

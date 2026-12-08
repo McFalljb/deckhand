@@ -865,6 +865,7 @@ sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, pr
 			sp_setting(core.setting_by_id("atlas_model"), rows)
 			sp_setting(core.setting_by_id("review_model"), rows)
 			sp_setting(core.setting_by_id("investigator_model"), rows)
+			sp_setting(core.setting_by_id("memory_cross_project"), rows)
 			sp_files(rows, .Atlas, "")
 		}
 		if sp_card("Jobs") {
@@ -1109,6 +1110,7 @@ sp_switch_on :: proc(s: ^core.Setting) -> bool {
 	case "keep_sessions":           return st.keep_sessions
 	case "separate_core":           return st.separate_core
 	case "tidy_projects":           return !st.tidy_off
+	case "memory_cross_project":    return st.memory_cross_project
 	case "update_checks":           return !core.update_view().checks_off
 	}
 	if s.ext != "" do return core.pi_extension_on(s.ext)

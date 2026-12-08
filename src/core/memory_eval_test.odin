@@ -934,7 +934,7 @@ memory_eval_no_broadcast_and_privilege_matrix :: proc(t: ^testing.T) {
 
 	// Tool privilege isolation matrix across memory_read_session (include_tools),
 	// memory_search (role="tool"), and memory_query (events.role='tool').
-	tool_allowed := [?]Caller{ui, panel_a}
+	tool_allowed := [?]Caller{ui, panel_a, ctl, home_panel}
 	for c in tool_allowed {
 		r_rs := run_command(Memory_Read_Session{session_id = sid_a, from_turn = 1, to_turn = 5, include_tools = true}, c)
 		testing.expectf(t, r_rs.ok && strings.contains(r_rs.data, "matrix_tool_err_canary"),
@@ -952,7 +952,7 @@ memory_eval_no_broadcast_and_privilege_matrix :: proc(t: ^testing.T) {
 		}
 	}
 
-	tool_denied := [?]Caller{hub_ui, web_ui, ctl, scr, home_panel, panel_b}
+	tool_denied := [?]Caller{hub_ui, web_ui, scr, panel_b, Caller{kind = .Control, hub = true}}
 	for c in tool_denied {
 		r_rs := run_command(Memory_Read_Session{session_id = sid_a, from_turn = 1, to_turn = 5, include_tools = true}, c)
 		testing.expectf(t, !r_rs.ok, "denied caller %v (hub=%v web=%v tab=%d) must be refused include_tools", c.kind, c.hub, c.web, c.tab_id)

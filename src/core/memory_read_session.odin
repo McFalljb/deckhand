@@ -15,9 +15,10 @@ package core
 // - Both commands are `who = .Query`, `q3 = true` (never broadcast), and in `MOD_DENIED_COMMANDS`.
 // - `memory_read_session` emits `Finished_Event{private = true}` so transcript bytes never enter
 //   the public event replay ring.
-// - `include_tools` is strictly restricted to the local user (`.Internal` or local `.UI`) OR a
-//   local project tab whose canonical project matches the session (never `.Mod`, hub, web, Control,
-//   Script, Home Panel, or cross-project tabs).
+// - `include_tools` is strictly restricted to the local user (`.Internal` or local `.UI`),
+//   local Atlas (`memory_caller_is_atlas`), OR a local project tab whose canonical project matches
+//   the session (or any project when `memory_cross_project` is enabled) — never `.Mod`, hub, web,
+//   or `.Script`.
 
 import "base:runtime"
 import "core:crypto/sha2"
@@ -38,6 +39,7 @@ import "../zstd"
 Memory_Sessions :: struct {
 	harness:      string `cmd:"omit"`, // "", "claude", "pi", "codex", "copilot"
 	project_id:   u64    `cmd:"omit"`,
+	all_projects: bool   `cmd:"omit"`,
 	account:      string `cmd:"omit"`,
 	all_accounts: bool   `cmd:"omit"`,
 	model:        string `cmd:"omit"`,
@@ -168,7 +170,7 @@ memory_append_sources_scope_where :: proc(sb: ^strings.Builder, binds: ^[dynamic
 // ---- memory_sessions ----
 
 memory_caller_may_sessions :: proc(caller: Caller, c: Memory_Sessions) -> bool {
-	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
+	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts, c.all_projects)
 }
 
 memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result, changed: bool) {
@@ -180,6 +182,7 @@ memory_sessions_apply :: proc(c: Memory_Sessions, caller: Caller) -> (r: Result,
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{
 		harness      = c.harness,
 		project_id   = c.project_id,
+		all_projects = c.all_projects,
 		account      = c.account,
 		all_accounts = c.all_accounts,
 	})
@@ -1660,22 +1663,25 @@ memory_read_session_wait :: proc() {
 // role="tool" and skip querying tool_fts on role="").
 @(private = "package")
 memory_caller_may_ever_include_tools :: proc(caller: Caller) -> bool {
-	if caller.kind == .Mod || caller_from_hub(caller) || caller_from_web(caller) do return false
-	if memory_is_local_user(caller) do return true
+	if caller.kind == .Mod || caller.kind == .Script || caller_from_hub(caller) || caller_from_web(caller) do return false
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
 	s, is_proj := memory_caller_project_session(caller)
 	return is_proj && s != nil
 }
 
 // Strict privilege gate for include_tools:
-// Refused for .Mod, remote hub, paired web, Control, Script, Home Panel, and cross-project tabs;
-// permitted ONLY for .User_Here (.Internal or local .UI) OR a local project tab whose canonical
-// project matches the session.
+// Refused for .Mod, remote hub, paired web, Script, and cross-project tabs (unless opted in);
+// permitted for .User_Here (.Internal or local .UI), local Atlas (memory_caller_is_atlas),
+// or a local project tab whose canonical project matches the session (or any project when
+// state.settings.memory_cross_project is enabled; account boundary is still enforced by
+// memory_scope_allows_row).
 @(private = "package")
 memory_caller_may_include_tools :: proc(caller: Caller, row_canon_proj: string) -> bool {
-	if caller.kind == .Mod || caller_from_hub(caller) || caller_from_web(caller) do return false
-	if memory_is_local_user(caller) do return true
+	if caller.kind == .Mod || caller.kind == .Script || caller_from_hub(caller) || caller_from_web(caller) do return false
+	if memory_is_local_user(caller) || memory_caller_is_atlas(caller) do return true
 	s, is_proj := memory_caller_project_session(caller)
 	if !is_proj || s == nil do return false
+	if memory_project_cross_allowed(caller) do return true
 	own := scope_canonical_project(s.cwd)
 	if own == "" {
 		real := fs_real(s.cwd)
@@ -1782,7 +1788,7 @@ memory_read_session_apply :: proc(c: Memory_Read_Session, caller: Caller, reques
 
 	eff_canon_proj := row.canonical_project != "" ? row.canonical_project : scope_canonical_project(row.project_path)
 	if c.include_tools && !memory_caller_may_include_tools(caller, eff_canon_proj) {
-		return fail("include_tools is restricted to the local user or the session's own project tab"), false
+		return fail("include_tools is restricted to the local user, Atlas, or the session's own project tab"), false
 	}
 
 	expect_root_real := memory_transcript_root_real(row.harness, row.account_id)

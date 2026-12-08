@@ -262,16 +262,19 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 		if len(hits) == 1 do beta_id = string(hits[0].(json.Object)["id"].(json.String))
 	}
 
-	// Control/Atlas CANNOT use all_accounts or another account
-	testing.expect(t, !caller_may(ctl, Memory_Search{query = "work_platypus_secret_meeting", all_accounts = true}), "control must not use all_accounts")
+	// Control/Atlas has full cross-account scope by default, and may pass all_accounts or a configured account.
+	// Hub UI, web UI, script, and .Mod remain strictly restricted.
+	testing.expect(t, caller_may(ctl, Memory_Search{query = "work_platypus_secret_meeting", all_accounts = true}), "Atlas control may use all_accounts")
 	testing.expect(t, !caller_may(hub_ui, Memory_Search{query = "work_platypus_secret_meeting", all_accounts = true}), "hub UI must not use all_accounts")
+	testing.expect(t, !caller_may(Caller{kind = .Control, hub = true}, Memory_Search{query = "work_platypus_secret_meeting", all_accounts = true}), "hub control must not use all_accounts")
+	testing.expect(t, !caller_may(Caller{kind = .Script}, Memory_Search{query = "work_platypus_secret_meeting", all_accounts = true}), "script must not use all_accounts")
 	r_ctl_other_acct := run_command(Memory_Search{query = "work_platypus_secret_meeting", account = "Work"}, ctl)
-	testing.expect(t, !r_ctl_other_acct.ok, "control must not switch to non-default account")
-	// Control searching Work's term without account gets 0 hits
+	testing.expectf(t, r_ctl_other_acct.ok, "Atlas control may filter by configured account: %s", r_ctl_other_acct.error)
+	// Control searching Work's term without account sees it by default (all configured accounts)
 	r_ctl_work := run_command(Memory_Search{query = "work_platypus_secret_meeting"}, ctl)
 	testing.expect(t, r_ctl_work.ok)
 	if o, ok := mem_parse_data(t, r_ctl_work.data); ok {
-		testing.expect_value(t, int(o["total"].(json.Float)), 0)
+		testing.expect(t, int(o["total"].(json.Float)) >= 1, "Atlas control default scope includes all configured accounts")
 	}
 
 	// Local UI with all_accounts=true DOES see Account B ("Work")
@@ -285,12 +288,15 @@ memory_index_search_open_scoping_and_redaction :: proc(t: ^testing.T) {
 	}
 
 	// ---- memory_open fail-closed scoping & surrounding turns/lines ----
-	// Panel1 CANNOT open Beta's chunk id or Work's chunk id
+	// Panel1 CANNOT open Beta's chunk id or Work's chunk id (when memory_cross_project == false)
 	r_open_beta_by_p1 := run_command(Memory_Open{id = beta_id}, panel1)
 	testing.expect(t, !r_open_beta_by_p1.ok, "panel1 must fail closed opening another project's hit")
+	// Atlas control CAN open Work's chunk id, while hub UI and script MUST fail closed!
 	r_open_work_by_ctl := run_command(Memory_Open{id = work_id}, ctl)
-	testing.expect(t, !r_open_work_by_ctl.ok, "control must fail closed opening another account's hit")
-	testing.expect_value(t, r_open_work_by_ctl.error, "not found or out of scope")
+	testing.expectf(t, r_open_work_by_ctl.ok, "Atlas control may open another account's hit: %s", r_open_work_by_ctl.error)
+	r_open_work_by_hub := run_command(Memory_Open{id = work_id}, hub_ui)
+	testing.expect(t, !r_open_work_by_hub.ok, "hub UI must fail closed opening another account's hit")
+	testing.expect_value(t, r_open_work_by_hub.error, "not found or out of scope")
 
 	// Panel1 CAN open its own Alpha turn 2 with before=1, after=1 -> turns 1..3
 	r_open_alpha := run_command(Memory_Open{id = alpha_turn2_id, before = 1, after = 1}, panel1)
@@ -697,10 +703,10 @@ memory_index_security_and_freshness_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Memory_Open{id = work_id}, hub_ui).ok, "hub UI must fail closed on cross-account memory_open")
 	testing.expect(t, !run_command(Memory_Open{id = work_id}, scr).ok, "script must fail closed on cross-account memory_open")
 
-	for non_local in ([]Caller{web_ui, hub_ui, scr, Caller{kind = .Control}}) {
+	for non_local in ([]Caller{web_ui, hub_ui, scr, Caller{kind = .Control, hub = true}, Caller{kind = .Control, web = true}, Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}}) {
 		for acct_arg in ([]string{"Work", "bogus_account_xyz"}) {
 			res := run_command(Memory_Search{query = "test", account = acct_arg}, non_local)
-			testing.expect(t, !res.ok, "non-local caller must be refused non-default account")
+			testing.expect(t, !res.ok, "non-local/non-Atlas caller must be refused non-default account")
 			testing.expect(t, !strings.contains(res.error, "Work"), "error must not enumerate configured account names")
 		}
 	}
@@ -1424,17 +1430,24 @@ memory_index_codex_transcripts_accounts_and_scoping :: proc(t: ^testing.T) {
 	}
 
 	// Work Codex account scoping:
-	// - Control, web UI, and panel_def MUST NOT see Work Codex account
-	for non_work_caller in ([]Caller{ctl, web_ui, panel_def}) {
+	// - web UI, hub Control, Script, and panel_def MUST NOT see Work Codex account
+	for non_work_caller in ([]Caller{web_ui, Caller{kind = .Control, hub = true}, Caller{kind = .Script}, panel_def}) {
 		rw := run_command(Memory_Search{query = "codex_work_vault_canary_8899"}, non_work_caller)
 		testing.expect(t, rw.ok)
 		if o, ok := mem_parse_data(t, rw.data); ok {
 			testing.expect_value(t, int(o["total"].(json.Float)), 0)
 		}
 	}
-	// - Control cannot pass account="Work"
+	// - Hub Control & Script cannot pass account="Work"; local Atlas Control CAN
+	testing.expect(t, !run_command(Memory_Search{query = "codex_work_vault_canary_8899", account = "Work", harness = "codex"}, Caller{kind = .Control, hub = true}).ok, "hub control must not switch to Work Codex account")
+	testing.expect(t, !run_command(Memory_Search{query = "codex_work_vault_canary_8899", account = "Work", harness = "codex"}, Caller{kind = .Script}).ok, "script must not switch to Work Codex account")
 	r_ctl_work_acct := run_command(Memory_Search{query = "codex_work_vault_canary_8899", account = "Work", harness = "codex"}, ctl)
-	testing.expect(t, !r_ctl_work_acct.ok, "control must not switch to Work Codex account")
+	testing.expectf(t, r_ctl_work_acct.ok, "Atlas control may filter to Work Codex account: %s", r_ctl_work_acct.error)
+	r_ctl_work_def := run_command(Memory_Search{query = "codex_work_vault_canary_8899"}, ctl)
+	testing.expect(t, r_ctl_work_def.ok)
+	if o, ok := mem_parse_data(t, r_ctl_work_def.data); ok {
+		testing.expect_value(t, int(o["total"].(json.Float)), 1)
+	}
 
 	// - Local UI with all_accounts=true DOES see Work Codex account
 	r_ui_work := run_command(Memory_Search{query = "codex_work_vault_canary_8899", all_accounts = true}, ui)
@@ -1456,10 +1469,12 @@ memory_index_codex_transcripts_accounts_and_scoping :: proc(t: ^testing.T) {
 	if o, ok := mem_parse_data(t, r_ui_work_named.data); ok {
 		testing.expect_value(t, int(o["total"].(json.Float)), 1)
 	}
-	// - Control & panel_def MUST fail closed opening Work Codex chunk ID
+	// - Atlas Control CAN open Work Codex chunk ID; hub Control, web UI, & panel_def MUST fail closed
 	r_open_work_ctl := run_command(Memory_Open{id = work_cx_id}, ctl)
-	testing.expect(t, !r_open_work_ctl.ok)
-	testing.expect_value(t, r_open_work_ctl.error, "not found or out of scope")
+	testing.expectf(t, r_open_work_ctl.ok, "Atlas control may open Work Codex hit: %s", r_open_work_ctl.error)
+	r_open_work_hub := run_command(Memory_Open{id = work_cx_id}, Caller{kind = .Control, hub = true})
+	testing.expect(t, !r_open_work_hub.ok)
+	testing.expect_value(t, r_open_work_hub.error, "not found or out of scope")
 	r_open_work_pdef := run_command(Memory_Open{id = work_cx_id}, panel_def)
 	testing.expect(t, !r_open_work_pdef.ok)
 	testing.expect_value(t, r_open_work_pdef.error, "not found or out of scope")
@@ -1755,7 +1770,7 @@ memory_index_codex_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(ro_swap.data, "work_secret_swap_canary_9999"))
 
 	// Work rollout must NOT have been indexed under default account
-	r_leak := run_command(Memory_Search{query = "work_secret_swap_canary_9999"}, ctl)
+	r_leak := run_command(Memory_Search{query = "work_secret_swap_canary_9999"}, Caller{kind = .UI})
 	testing.expect(t, r_leak.ok)
 	if o, ok := mem_parse_data(t, r_leak.data); ok {
 		testing.expect_value(t, int(o["total"].(json.Float)), 0)
@@ -2946,4 +2961,298 @@ memory_index_codex_zst_and_provenance_hardening :: proc(t: ^testing.T) {
 	pf, _, _, prep := query_stats(db, real_pi)
 	testing.expect(t, pf, "pi session must be in session_stats")
 	testing.expect_value(t, prep, 0)
+}
+
+@(test)
+memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := mem_test_dir("atlas-unlock-xproj")
+	defer os.remove_all(root)
+
+	ddir := fmt.tprintf("%s/data", root)
+	notes := fmt.tprintf("%s/notes", root)
+	proj_a := fmt.tprintf("%s/proj-alpha", root)
+	proj_b := fmt.tprintf("%s/proj-beta", root)
+	acct_a := fmt.tprintf("%s/claude-personal", root)
+	acct_b := fmt.tprintf("%s/claude-work", root)
+	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	codex_home := fmt.tprintf("%s/codex-home", root)
+	for d in ([]string{ddir, notes, proj_a, proj_b, acct_a, acct_b, pi_agent, codex_home}) do os.make_directory_all(d)
+
+	old_state := state
+	old_cooldown := memory_sync_cooldown
+	old_persist := persist
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	memory_query_cache_clear()
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	old_claude_env := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	old_pi_env := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	old_codex_env := os.get_env("CODEX_HOME", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct_a)
+	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
+	os.set_env("CODEX_HOME", codex_home)
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		memory_query_cache_clear()
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		if old_claude_env != "" do os.set_env("CLAUDE_CONFIG_DIR", old_claude_env)
+		else do os.unset_env("CLAUDE_CONFIG_DIR")
+		if old_pi_env != "" do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		if old_codex_env != "" do os.set_env("CODEX_HOME", old_codex_env)
+		else do os.unset_env("CODEX_HOME")
+		persist = old_persist
+		state = old_state
+		claude_accounts_gen += 1
+	}
+
+	state = State{}
+	state.settings.home_dir = notes
+	append(&state.settings.claude_accounts, Claude_Account_Setting{dir = acct_b, label = "Work", added = true})
+	claude_accounts_gen += 1
+
+	append(&state.projects, Project{id = 10, cwd = proj_a, name = "Alpha", label = "Alpha"})
+	append(&state.projects, Project{id = 20, cwd = proj_b, name = "Beta", label = "Beta"})
+
+	// Home / Atlas session with multiple tabs: main pi, 2nd pi, Claude, Codex, Copilot, Agy
+	home_s := Open_Session{id = 50, home = true, cwd = notes}
+	append(&home_s.tabs, Tab{id = 501, title = "Chat", kind = Pi_Tab{}})
+	append(&home_s.tabs, Tab{id = 502, title = "Chat 2", kind = Pi_Tab{}})
+	append(&home_s.tabs, Tab{id = 503, title = "Claude", kind = Claude_Tab{harness = .Claude}})
+	append(&home_s.tabs, Tab{id = 504, title = "Codex", kind = Claude_Tab{harness = .Codex}})
+	append(&home_s.tabs, Tab{id = 505, title = "Copilot", kind = Claude_Tab{harness = .Copilot}})
+	append(&home_s.tabs, Tab{id = 506, title = "Agy", kind = Claude_Tab{harness = .Agy}})
+	append(&state.open_sessions, home_s)
+	state.home = 50
+
+	// Non-Home project session in Alpha
+	proj_s := Open_Session{id = 100, project_id = 10, cwd = proj_a}
+	append(&proj_s.tabs, Tab{id = 101, title = "Claude", kind = Claude_Tab{account = acct_a}})
+	append(&state.open_sessions, proj_s)
+	defer {
+		for &osess in state.open_sessions do delete(osess.tabs)
+		delete(state.open_sessions)
+		delete(state.projects)
+		delete(state.settings.claude_accounts)
+	}
+
+	// Write transcripts:
+	// 1. Account A, Project Alpha (prose + tool error)
+	tr_a := fmt.tprintf("%s/projects/alpha/sess-alpha.jsonl", acct_a)
+	testing.expect(t, mem_write(tr_a, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-27T10:00:00Z","message":{{"role":"user","content":"Alpha prose xproj_alpha_tok"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-27T10:00:05Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"bash","input":{{"command":"make alpha_check"}}}}]}}}}` + "\n" +
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-27T10:00:06Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"xproj_alpha_tool_err_tok"}}]}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-27T10:00:10Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Alpha done"}}]}}` + `}}` + "\n",
+		proj_a, proj_a, proj_a, proj_a,
+	)))
+	// 2. Account A, Project Beta (prose + tool error + secret to verify redaction)
+	tr_b := fmt.tprintf("%s/projects/beta/sess-beta.jsonl", acct_a)
+	testing.expect(t, mem_write(tr_b, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:00Z","message":{{"role":"user","content":"Beta prose xproj_beta_tok contact bob@example.com"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T10:00:05Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t2","name":"bash","input":{{"command":"make beta_check TOKEN=ghp_0123456789abcdef0123456789abcdef0123"}}}}]}}}}` + "\n" +
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T10:00:06Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"xproj_beta_tool_err_tok"}}]}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T10:00:10Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Beta done"}}]}}` + `}}` + "\n",
+		proj_b, proj_b, proj_b, proj_b,
+	)))
+	// 3. Account B ("Work"), Project Beta (prose + tool error)
+	tr_w := fmt.tprintf("%s/projects/beta/sess-work.jsonl", acct_b)
+	testing.expect(t, mem_write(tr_w, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T12:00:00Z","message":{{"role":"user","content":"Work prose xproj_work_tok"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T12:00:05Z","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"t3","name":"bash","input":{{"command":"make work_check"}}}}]}}}}` + "\n" +
+		`{{"type":"user","cwd":%q,"timestamp":"2026-11-28T12:00:06Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":"xproj_work_tool_err_tok"}}]}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":"2026-11-28T12:00:10Z","message":{{"role":"assistant","content":[{{"type":"text","text":"Work done"}}]}}` + `}}` + "\n",
+		proj_b, proj_b, proj_b, proj_b,
+	)))
+
+	ui := Caller{kind = .UI}
+	ctl := Caller{kind = .Control}
+	home_main := Caller{kind = .Panel, tab_id = 501}
+	home_pi2 := Caller{kind = .Panel, tab_id = 502}
+	home_claude := Caller{kind = .Panel, tab_id = 503, claude = true}
+	home_codex := Caller{kind = .Panel, tab_id = 504}
+	home_copilot := Caller{kind = .Panel, tab_id = 505}
+	home_agy := Caller{kind = .Panel, tab_id = 506}
+	proj_alpha_tab := Caller{kind = .Panel, tab_id = 101, claude = true}
+	proj_alpha_ctl := Caller{kind = .Control, tab_id = 101}
+	hub_ui := Caller{kind = .UI, hub = true}
+	hub_ctl := Caller{kind = .Control, hub = true}
+	web_ui := Caller{kind = .UI, web = true}
+	scr := Caller{kind = .Script}
+	mod_all := Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}
+
+	// ---- 1. memory_caller_is_atlas matrix ----
+	for c in ([]Caller{ctl, home_main, home_pi2, home_claude, home_codex, home_copilot, home_agy, Caller{kind = .Control, tab_id = 503}}) {
+		testing.expectf(t, memory_caller_is_atlas(c), "expected memory_caller_is_atlas=true for %v tab=%d", c.kind, c.tab_id)
+		_, is_proj := memory_caller_project_session(c)
+		testing.expectf(t, !is_proj, "Atlas caller %v tab=%d must not be treated as restricted project tab", c.kind, c.tab_id)
+	}
+	for c in ([]Caller{ui, Caller{kind = .Internal}, proj_alpha_tab, proj_alpha_ctl, hub_ui, hub_ctl, web_ui, scr, mod_all, Caller{kind = .Panel, tab_id = 501, hub = true}, Caller{kind = .Panel, tab_id = 501, web = true}}) {
+		testing.expectf(t, !memory_caller_is_atlas(c), "expected memory_caller_is_atlas=false for %v tab=%d hub=%v web=%v", c.kind, c.tab_id, c.hub, c.web)
+	}
+	// caller_is_home_main remains strictly Home tabs[0] (non-Claude)
+	testing.expect(t, caller_is_home_main(home_main))
+	testing.expect(t, !caller_is_home_main(home_pi2))
+	testing.expect(t, !caller_is_home_main(home_claude))
+
+	rb := run_command(Memory_Rebuild{full = true}, ui)
+	testing.expectf(t, rb.ok, "rebuild failed: %s", rb.error)
+
+	// Gather chunk IDs & session IDs via local UI (all_accounts=true)
+	beta_prose_id, beta_tool_id, beta_sid, work_prose_id, work_sid: string
+	if r := run_command(Memory_Search{query = "xproj_beta_tok", all_accounts = true}, ui); testing.expect(t, r.ok) {
+		if o, ok := mem_parse_data(t, r.data); ok {
+			hits := o["hits"].(json.Array)
+			if testing.expect(t, len(hits) >= 1) {
+				h := hits[0].(json.Object)
+				beta_prose_id = strings.clone(string(h["id"].(json.String)), context.temp_allocator)
+				beta_sid = strings.clone(string(h["session_id"].(json.String)), context.temp_allocator)
+			}
+		}
+	}
+	if r := run_command(Memory_Search{query = "xproj_beta_tool_err_tok", role = "tool", all_accounts = true}, ui); testing.expect(t, r.ok) {
+		if o, ok := mem_parse_data(t, r.data); ok {
+			hits := o["hits"].(json.Array)
+			if testing.expect(t, len(hits) >= 1) {
+				beta_tool_id = strings.clone(string(hits[0].(json.Object)["id"].(json.String)), context.temp_allocator)
+			}
+		}
+	}
+	if r := run_command(Memory_Search{query = "xproj_work_tok", all_accounts = true}, ui); testing.expect(t, r.ok) {
+		if o, ok := mem_parse_data(t, r.data); ok {
+			hits := o["hits"].(json.Array)
+			if testing.expect(t, len(hits) >= 1) {
+				h := hits[0].(json.Object)
+				work_prose_id = strings.clone(string(h["id"].(json.String)), context.temp_allocator)
+				work_sid = strings.clone(string(h["session_id"].(json.String)), context.temp_allocator)
+			}
+		}
+	}
+	testing.expect(t, beta_prose_id != "" && beta_tool_id != "" && beta_sid != "" && work_prose_id != "" && work_sid != "")
+
+	// ---- 2. Atlas main + secondary pi + Claude/Codex tabs inside Home have full multi-account & tool access ----
+	for ac in ([]Caller{ctl, home_main, home_pi2, home_claude, home_codex}) {
+		// Default account == "" searches ALL configured accounts (sees Work without passing all_accounts)
+		r_def := run_command(Memory_Search{query = "xproj_work_tok"}, ac)
+		testing.expectf(t, r_def.ok && strings.contains(r_def.data, "xproj_work_tok"), "Atlas %v tab=%d default search must see Work: %s", ac.kind, ac.tab_id, r_def.data)
+
+		// Explicit account = "Work" filters to Work only
+		r_acct := run_command(Memory_Search{query = "xproj_work_tok", account = "Work"}, ac)
+		testing.expectf(t, r_acct.ok && strings.contains(r_acct.data, "xproj_work_tok"), "Atlas %v tab=%d account='Work' must match Work: %s", ac.kind, ac.tab_id, r_acct.data)
+		r_acct_ex := run_command(Memory_Search{query = "xproj_alpha_tok", account = "Work"}, ac)
+		testing.expectf(t, r_acct_ex.ok && strings.contains(r_acct_ex.data, `"total":0`), "Atlas %v tab=%d account='Work' must exclude Personal: %s", ac.kind, ac.tab_id, r_acct_ex.data)
+
+		// Explicit all_accounts = true + role = "tool" + memory_open + memory_read_session(include_tools) + memory_query
+		r_tool := run_command(Memory_Search{query = "xproj_work_tool_err_tok", role = "tool", all_accounts = true}, ac)
+		testing.expectf(t, r_tool.ok && strings.contains(r_tool.data, "xproj_work_tool_err_tok"), "Atlas %v tab=%d role=tool must work across accounts: %s", ac.kind, ac.tab_id, r_tool.data)
+
+		r_open := run_command(Memory_Open{id = work_prose_id}, ac)
+		testing.expectf(t, r_open.ok && strings.contains(r_open.data, "xproj_work_tok"), "Atlas %v tab=%d memory_open Work must succeed: %s", ac.kind, ac.tab_id, r_open.error)
+
+		r_rs := run_command(Memory_Read_Session{session_id = work_sid, from_turn = 1, to_turn = 5, include_tools = true}, ac)
+		testing.expectf(t, r_rs.ok && strings.contains(r_rs.data, "xproj_work_tool_err_tok"), "Atlas %v tab=%d read_session include_tools Work must succeed: %s", ac.kind, ac.tab_id, r_rs.error)
+
+		r_mq := run_command(Memory_Query{sql = "SELECT count(*) FROM events WHERE role = 'tool'"}, ac)
+		testing.expectf(t, r_mq.ok, "Atlas %v tab=%d memory_query failed: %s", ac.kind, ac.tab_id, r_mq.error)
+		if o, ok := mem_parse_data(t, r_mq.data); ok {
+			rows := o["rows"].(json.Array)
+			cnt := int(rows[0].(json.Array)[0].(json.Float))
+			testing.expectf(t, cnt >= 3, "Atlas %v tab=%d memory_query must see tool rows across all projects & accounts, got %d", ac.kind, ac.tab_id, cnt)
+		}
+	}
+
+	// ---- 3. Set_Memory_Cross_Project permission gate & persistence round-trip ----
+	testing.expect_value(t, state.settings.memory_cross_project, false)
+	for bad in ([]Caller{ctl, home_main, proj_alpha_tab, scr, mod_all, hub_ui, hub_ctl, web_ui}) {
+		testing.expectf(t, !run_command(Set_Memory_Cross_Project{on = true}, bad).ok, "Set_Memory_Cross_Project must be refused for %v", bad.kind)
+	}
+	testing.expect_value(t, state.settings.memory_cross_project, false)
+
+	// ---- 4. Project tab when memory_cross_project == false (default) ----
+	testing.expect(t, !run_command(Memory_Search{query = "xproj_beta_tok", all_projects = true}, proj_alpha_tab).ok, "project tab refused all_projects when disabled")
+	testing.expect(t, !run_command(Memory_Search{query = "xproj_beta_tok", project_id = 20}, proj_alpha_tab).ok, "project tab refused foreign project_id when disabled")
+	testing.expect(t, !run_command(Memory_Sessions{all_projects = true}, proj_alpha_tab).ok, "project tab refused sessions all_projects when disabled")
+	testing.expect(t, !run_command(Memory_Query{sql = "SELECT count(*) FROM sessions", all_projects = true}, proj_alpha_tab).ok, "project tab refused query all_projects when disabled")
+	testing.expect(t, !run_command(Memory_Open{id = beta_prose_id}, proj_alpha_tab).ok, "project tab refused cross-project open when disabled")
+	testing.expect(t, !run_command(Memory_Read_Session{session_id = beta_sid}, proj_alpha_tab).ok, "project tab refused cross-project read_session when disabled")
+
+	// ---- 5. Enable memory_cross_project via local UI ----
+	r_en := run_command(Set_Memory_Cross_Project{on = true}, ui)
+	testing.expectf(t, r_en.ok && state.settings.memory_cross_project, "local UI enables memory_cross_project: %s", r_en.error)
+
+	// ---- 6. Project tab when memory_cross_project == true ----
+	// Default (no all_projects, no project_id): STILL scoped to own project Alpha only!
+	r_p_def := run_command(Memory_Search{query = "xproj_beta_tok"}, proj_alpha_tab)
+	testing.expectf(t, r_p_def.ok && strings.contains(r_p_def.data, `"total":0`), "default search still scoped to own project: %s", r_p_def.data)
+
+	// all_projects = true: searches Alpha AND Beta in own account, NEVER Work account!
+	r_p_all := run_command(Memory_Search{query = "xproj_beta_tok", all_projects = true}, proj_alpha_tab)
+	testing.expectf(t, r_p_all.ok && strings.contains(r_p_all.data, "xproj_beta_tok"), "all_projects=true finds Beta: %s", r_p_all.data)
+	r_p_all_w := run_command(Memory_Search{query = "xproj_work_tok", all_projects = true}, proj_alpha_tab)
+	testing.expectf(t, r_p_all_w.ok && strings.contains(r_p_all_w.data, `"total":0`), "all_projects=true MUST NOT leak Work account: %s", r_p_all_w.data)
+
+	// project_id = 20 (Beta): filters to Beta only in own account
+	r_p_pid := run_command(Memory_Search{query = "xproj_beta_tok", project_id = 20}, proj_alpha_tab)
+	testing.expectf(t, r_p_pid.ok && strings.contains(r_p_pid.data, "xproj_beta_tok"), "project_id=Beta finds Beta: %s", r_p_pid.data)
+	r_p_pid_a := run_command(Memory_Search{query = "xproj_alpha_tok", project_id = 20}, proj_alpha_tab)
+	testing.expectf(t, r_p_pid_a.ok && strings.contains(r_p_pid_a.data, `"total":0`), "project_id=Beta excludes Alpha: %s", r_p_pid_a.data)
+
+	// memory_sessions & memory_query with all_projects = true see Beta, NEVER Work!
+	r_psess := run_command(Memory_Sessions{all_projects = true}, proj_alpha_tab)
+	testing.expectf(t, r_psess.ok && strings.contains(r_psess.data, beta_sid) && !strings.contains(r_psess.data, work_sid), "sessions all_projects sees Beta only in own account: %s", r_psess.data)
+	r_pq := run_command(Memory_Query{sql = "SELECT session_id FROM sessions ORDER BY session_id ASC", all_projects = true}, proj_alpha_tab)
+	testing.expectf(t, r_pq.ok && strings.contains(r_pq.data, beta_sid) && !strings.contains(r_pq.data, work_sid), "query all_projects sees Beta only in own account: %s", r_pq.data)
+	r_pq_t := run_command(Memory_Query{sql = "SELECT count(*) FROM events WHERE role = 'tool'", all_projects = true}, proj_alpha_tab)
+	testing.expectf(t, r_pq_t.ok, "query all_projects tool count failed: %s", r_pq_t.error)
+	if o, ok := mem_parse_data(t, r_pq_t.data); ok {
+		cnt := int(o["rows"].(json.Array)[0].(json.Array)[0].(json.Float))
+		testing.expectf(t, cnt == 2, "project tab with cross_project=true must see Alpha+Beta tool rows (2), never Work, got %d", cnt)
+	}
+
+	// memory_open (prose + tool) and memory_read_session(include_tools=true) on Beta succeed with redaction & fencing!
+	r_po_prose := run_command(Memory_Open{id = beta_prose_id}, proj_alpha_tab)
+	testing.expectf(t, r_po_prose.ok && strings.contains(r_po_prose.data, "xproj_beta_tok") && !strings.contains(r_po_prose.data, "bob@example.com") && strings.contains(r_po_prose.data, MEMORY_FENCE_START), "cross-project open prose must redact & fence: %s", r_po_prose.data)
+	r_po_tool := run_command(Memory_Open{id = beta_tool_id}, proj_alpha_tab)
+	testing.expectf(t, r_po_tool.ok && strings.contains(r_po_tool.data, "xproj_beta_tool_err_tok"), "cross-project open tool must succeed: %s", r_po_tool.error)
+	r_prs := run_command(Memory_Read_Session{session_id = beta_sid, from_turn = 1, to_turn = 5, include_tools = true}, proj_alpha_tab)
+	testing.expectf(t, r_prs.ok && strings.contains(r_prs.data, "xproj_beta_tool_err_tok") && !strings.contains(r_prs.data, "ghp_0123456789abcdef0123456789abcdef0123"), "cross-project read_session include_tools must redact secrets: %s", r_prs.data)
+
+	// Project tab STILL cannot cross account boundaries even with memory_cross_project == true!
+	testing.expect(t, !run_command(Memory_Search{query = "xproj_work_tok", account = "Work"}, proj_alpha_tab).ok, "project tab still refused account")
+	testing.expect(t, !run_command(Memory_Search{query = "xproj_work_tok", all_accounts = true}, proj_alpha_tab).ok, "project tab still refused all_accounts")
+	testing.expect(t, !run_command(Memory_Open{id = work_prose_id}, proj_alpha_tab).ok, "project tab still refused Work memory_open")
+	testing.expect(t, !run_command(Memory_Read_Session{session_id = work_sid, include_tools = true}, proj_alpha_tab).ok, "project tab still refused Work read_session")
+
+	// ---- 7. .Mod, hub, web, .Script remain strictly denied even when memory_cross_project == true ----
+	for denied in ([]Caller{mod_all, hub_ui, hub_ctl, web_ui, scr, Caller{kind = .Panel, tab_id = 101, hub = true}, Caller{kind = .Panel, tab_id = 101, web = true}}) {
+		testing.expectf(t, !run_command(Memory_Search{query = "xproj_beta_tok", all_projects = true}, denied).ok, "denied caller %v hub=%v web=%v refused all_projects", denied.kind, denied.hub, denied.web)
+		testing.expectf(t, !run_command(Memory_Search{query = "xproj_work_tok", all_accounts = true}, denied).ok, "denied caller %v hub=%v web=%v refused all_accounts", denied.kind, denied.hub, denied.web)
+		testing.expectf(t, !run_command(Memory_Search{query = "xproj_beta_tool_err_tok", role = "tool"}, denied).ok, "denied caller %v hub=%v web=%v refused role=tool", denied.kind, denied.hub, denied.web)
+		testing.expectf(t, !run_command(Memory_Read_Session{session_id = beta_sid, include_tools = true}, denied).ok, "denied caller %v hub=%v web=%v refused include_tools", denied.kind, denied.hub, denied.web)
+	}
+
+	// ---- 8. Persistence round-trip on clean state (workspace_json -> persist_load) ----
+	{
+		ws_path := fmt.tprintf("%s/workspace.json", ddir)
+		saved_state := state
+		state = State{}
+		defer {
+			for &osess in state.open_sessions do delete(osess.tabs)
+			delete(state.open_sessions)
+			delete(state.projects)
+			state = saved_state
+		}
+		testing.expect(t, run_command(Set_Memory_Cross_Project{on = true}, ui).ok)
+		saved := workspace_json()
+		testing.expect(t, strings.contains(saved, `"memory_cross_project":true`), "workspace_json must persist memory_cross_project")
+		testing.expect(t, os.write_entire_file(ws_path, transmute([]u8)saved) == nil)
+		state.settings.memory_cross_project = false
+		persist.path = ws_path
+		persist_load()
+		testing.expect(t, state.settings.memory_cross_project, "persist_load must restore memory_cross_project=true")
+	}
 }

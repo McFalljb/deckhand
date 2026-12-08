@@ -326,16 +326,33 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_ctl, Memory_Scope{}, Atlas_Problems{}))
 	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_panel, Memory_Scope{}, Atlas_Problems{}))
 
-	// Dynamic Claude_Tab inside Atlas MUST be treated as a restricted project tab
-	for dyn_caller in ([]Caller{{kind = .Panel, tab_id = claude_tab_id}, {kind = .Control, tab_id = claude_tab_id}}) {
-		ds, is_proj := memory_caller_project_session(dyn_caller)
-		testing.expect(t, is_proj && ds == hs, "dynamic Claude tab in Atlas is project-scoped")
-		testing.expect(t, !memory_caller_may_scoped_query(dyn_caller, other_pid, "", false), "cannot query another project_id")
-		testing.expect(t, !memory_caller_may_scoped_query(dyn_caller, 0, "Work", false), "cannot query another account")
+	// Dynamic Claude_Tab (and secondary Pi_Tab) inside Atlas have full Atlas memory/problems scope
+	// while caller_is_home_main remains false so Home lifecycle ownership stays on tabs[0].
+	for dyn_caller in ([]Caller{{kind = .Panel, tab_id = claude_tab_id, claude = true}, {kind = .Control, tab_id = claude_tab_id}}) {
+		testing.expect(t, memory_caller_is_atlas(dyn_caller), "dynamic tab inside Home is an Atlas caller")
+		testing.expect(t, !caller_is_home_main(dyn_caller), "caller_is_home_main stays false for dynamic tab")
+		_, is_proj := memory_caller_project_session(dyn_caller)
+		testing.expect(t, !is_proj, "dynamic Claude tab in Atlas is not restricted as a project tab")
+		testing.expect(t, memory_caller_may_scoped_query(dyn_caller, other_pid, "", false), "Atlas dynamic tab may query another project_id")
+		testing.expect(t, memory_caller_may_scoped_query(dyn_caller, 0, "Work", false), "Atlas dynamic tab may query another account")
+		testing.expect(t, memory_caller_may_scoped_query(dyn_caller, 0, "", true), "Atlas dynamic tab may pass all_accounts")
 		sc, serr := memory_resolve_search_scope(dyn_caller, Memory_Search{query = "test"})
 		testing.expect_value(t, serr, "")
-		testing.expect(t, sc.is_project_tab && sc.project_path != "", "scoped to Atlas cwd, never unscoped")
-		testing.expect(t, !atlas_caller_may_include_resolved(dyn_caller, Memory_Scope{}, Atlas_Problems{}), "dynamic tab cannot include resolved problems")
+		testing.expect(t, !sc.is_project_tab && sc.project_path == "" && sc.all_accounts && sc.allow_pi, "Atlas dynamic tab defaults to full cross-project all-accounts scope")
+		testing.expect(t, atlas_caller_may_include_resolved(dyn_caller, sc, Atlas_Problems{}), "Atlas dynamic tab may include resolved problems")
+	}
+
+	// Non-Home project tab MUST still be restricted by default (memory_cross_project == false).
+	r_open := run_command(New_Chat{project_id = other_pid}, AU_UI)
+	testing.expectf(t, r_open.ok, "New_Chat for other-proj: %s", r_open.error)
+	if os_proj := find_session(r_open.created_id); testing.expect(t, os_proj != nil && len(os_proj.tabs) > 0) {
+		proj_caller := Caller{kind = .Panel, tab_id = os_proj.tabs[0].id}
+		testing.expect(t, !memory_caller_is_atlas(proj_caller), "non-Home project tab is not Atlas")
+		ds, is_proj := memory_caller_project_session(proj_caller)
+		testing.expect(t, is_proj && ds == os_proj, "non-Home tab is project-scoped")
+		testing.expect(t, !memory_caller_may_scoped_query(proj_caller, 999999, "", false), "project tab cannot query foreign project_id when disabled")
+		testing.expect(t, !memory_caller_may_scoped_query(proj_caller, 0, "Work", false), "project tab cannot query another account")
+		testing.expect(t, !atlas_caller_may_include_resolved(proj_caller, Memory_Scope{is_project_tab = true}, Atlas_Problems{}), "project tab cannot include resolved problems")
 	}
 
 	// Exiting a dynamic tab inside Atlas MUST NOT trigger home_fork_exited

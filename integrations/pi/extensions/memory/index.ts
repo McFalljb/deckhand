@@ -720,7 +720,10 @@ export default function memory(pi: ExtensionAPI) {
 				until: Type.Optional(Type.String({ description: "End date YYYY-MM-DD" })),
 				folder: Type.Optional(Type.String({ description: "Local fallback only: subfolder under notes root (e.g. memory, sessions)" })),
 				limit: Type.Optional(Type.Number({ description: `Max hits (1-${MAX_SEARCH_HITS})` })),
-				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas, local user, or opted-in project tabs)" })),
+				all_projects: Type.Optional(Type.Boolean({ description: "Search across all projects (default for Atlas; opt-in for project tabs when cross-project search is enabled)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter (Atlas or local user)" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Include all configured accounts (default for Atlas; also allowed for local user)" })),
 			}),
 			async execute(_id, p, signal) {
 				const queryStr = typeof p.query === "string" && p.query.trim()
@@ -741,6 +744,9 @@ export default function memory(pi: ExtensionAPI) {
 						...(typeof p.since === "string" && p.since ? { since: p.since } : {}),
 						...(typeof p.until === "string" && p.until ? { until: p.until } : {}),
 						...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+						...(p.all_projects === true ? { all_projects: true } : {}),
+						...(typeof p.account === "string" && p.account ? { account: p.account } : {}),
+						...(p.all_accounts === true ? { all_accounts: true } : {}),
 					};
 					try {
 						const r = await callCore(cmd, CORE_MEMORY_TIMEOUT_MS, signal);
@@ -803,9 +809,10 @@ export default function memory(pi: ExtensionAPI) {
 			promptSnippet: "List indexed coding sessions with opaque session_id handles and filters",
 			parameters: Type.Object({
 				harness: Type.Optional(Type.Union([Type.Literal("claude"), Type.Literal("pi"), Type.Literal("codex"), Type.Literal("copilot")], { description: "Filter by harness: claude, pi, codex, or copilot" })),
-				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
-				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
-				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas, local user, or opted-in project tabs)" })),
+				all_projects: Type.Optional(Type.Boolean({ description: "List sessions across all projects (default for Atlas; opt-in for project tabs when cross-project search is enabled)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter (Atlas or local user)" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Include all configured accounts (default for Atlas; also allowed for local user)" })),
 				model: Type.Optional(Type.String({ description: "Substring filter on session model" })),
 				since: Type.Optional(Type.String({ description: "Start date YYYY-MM-DD" })),
 				until: Type.Optional(Type.String({ description: "End date YYYY-MM-DD" })),
@@ -821,6 +828,7 @@ export default function memory(pi: ExtensionAPI) {
 					type: "memory_sessions",
 					...(typeof p.harness === "string" && p.harness ? { harness: p.harness } : {}),
 					...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+					...(p.all_projects === true ? { all_projects: true } : {}),
 					...(typeof p.account === "string" && p.account ? { account: p.account } : {}),
 					...(p.all_accounts === true ? { all_accounts: true } : {}),
 					...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
@@ -845,7 +853,7 @@ export default function memory(pi: ExtensionAPI) {
 				session_id: Type.String({ description: "Opaque session_id (sess_<16hex>)" }),
 				from_turn: Type.Optional(Type.Number({ description: "1-based starting prose turn (default 1)" })),
 				to_turn: Type.Optional(Type.Number({ description: "1-based ending prose turn (default from_turn + 19, max span 100)" })),
-				include_tools: Type.Optional(Type.Boolean({ description: "Include redacted tool calls/results (local user or session's own project tab only)" })),
+				include_tools: Type.Optional(Type.Boolean({ description: "Include redacted tool calls/results (local user, Atlas, or local project tab)" })),
 				expect_hash: Type.Optional(Type.String({ description: "Optional 6-hex content hash prefix to detect stale_ref" })),
 			}),
 			async execute(_id, p, signal) {
@@ -876,9 +884,10 @@ export default function memory(pi: ExtensionAPI) {
 			parameters: Type.Object({
 				sql: Type.String({ description: "Single read-only SQLite SELECT query (<= 4096 bytes) over sessions, events, memories" }),
 				session_id: Type.Optional(Type.String({ description: "Optional opaque sess_<16hex> handle to materialize only that session's events" })),
-				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
-				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
-				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas, local user, or opted-in project tabs)" })),
+				all_projects: Type.Optional(Type.Boolean({ description: "Query across all projects (default for Atlas; opt-in for project tabs when cross-project search is enabled)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter (Atlas or local user)" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Include all configured accounts (default for Atlas; also allowed for local user)" })),
 				limit: Type.Optional(Type.Number({ description: "Max rows to return (1-100, default 50)" })),
 			}),
 			async execute(_id, p, signal) {
@@ -892,6 +901,7 @@ export default function memory(pi: ExtensionAPI) {
 					sql,
 					...(typeof p.session_id === "string" && p.session_id.trim() ? { session_id: p.session_id.trim() } : {}),
 					...(typeof p.project_id === "number" && p.project_id > 0 ? { project_id: p.project_id } : {}),
+					...(p.all_projects === true ? { all_projects: true } : {}),
 					...(typeof p.account === "string" && p.account ? { account: p.account } : {}),
 					...(p.all_accounts === true ? { all_accounts: true } : {}),
 					...(typeof p.limit === "number" && p.limit > 0 ? { limit: p.limit } : {}),
@@ -908,9 +918,9 @@ export default function memory(pi: ExtensionAPI) {
 			description: "Return exact column schemas for the sandboxed memory_query tables (sessions, events, memories), scoped row counts, snapshot/execution limits, tools_included flag, and canonical example queries.",
 			promptSnippet: "Inspect the memory_query SQL schema, scoped row counts, limits, and examples",
 			parameters: Type.Object({
-				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (control/Atlas only)" })),
-				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
-				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas, local user, or opted-in project tabs)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter (Atlas or local user)" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Include all configured accounts (default for Atlas; also allowed for local user)" })),
 			}),
 			async execute(_id, p, signal) {
 				if (!hasCoreConnection()) {
@@ -937,9 +947,9 @@ export default function memory(pi: ExtensionAPI) {
 				problem_id: Type.Optional(Type.String({ description: "Optional prob_<tag>_<12hex> id; switches to paginated occurrences (pass the same days used to list it)" })),
 				days: Type.Optional(Type.Number({ description: "Lookback window in days (1-30, default 14; when omitted with problem_id, reuses the last list call's days)" })),
 				detector: Type.Optional(Type.String({ description: "Optional detector filter when listing (recurring_failure, polling_loop, slow_step, session_error_end)" })),
-				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas/control only)" })),
-				account: Type.Optional(Type.String({ description: "Optional account label/dir filter" })),
-				all_accounts: Type.Optional(Type.Boolean({ description: "Local user only: include all accounts" })),
+				project_id: Type.Optional(Type.Number({ description: "Optional project id filter (Atlas, local user, or opted-in project tabs)" })),
+				account: Type.Optional(Type.String({ description: "Optional account label/dir filter (Atlas or local user)" })),
+				all_accounts: Type.Optional(Type.Boolean({ description: "Include all configured accounts (default for Atlas; also allowed for local user)" })),
 				include_resolved: Type.Optional(Type.Boolean({ description: "List mode only (not applicable to problem_id): include resolved problems (default scope / Atlas only)" })),
 				limit: Type.Optional(Type.Number({ description: "Max items (1-50 list, 1-100 occurrences)" })),
 				offset: Type.Optional(Type.Number({ description: "Pagination offset (occurrences mode only)" })),

@@ -1043,7 +1043,7 @@ memory_pr2_tool_fts_privilege_gate_and_open_isolation :: proc(t: ^testing.T) {
 	testing.expect(t, prose_id != "", "expected prose chunk id")
 
 	// 1. Disallowed callers MUST be refused role="tool", get ZERO tool hits on role="", and be refused memory_open on tool_id!
-	for denied in ([]Caller{mod_all, hub_ui, web_ui, ctl, scr, home_panel}) {
+	for denied in ([]Caller{mod_all, hub_ui, web_ui, scr, Caller{kind = .Control, hub = true}}) {
 		r_role := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, denied)
 		testing.expectf(t, !r_role.ok, "caller %v (hub=%v web=%v tab=%d) must be refused role=tool, got ok: %s", denied.kind, denied.hub, denied.web, denied.tab_id, r_role.data)
 
@@ -1074,8 +1074,8 @@ memory_pr2_tool_fts_privilege_gate_and_open_isolation :: proc(t: ^testing.T) {
 		testing.expectf(t, !strings.contains(r_p.data, "priv_gate_tool_tok"), "prose memory_open must NEVER mix tool chunks for %v: %s", c_prose.kind, r_p.data)
 	}
 
-	// 3. Owning local project tab (panel1) and local UI CAN search role="tool", role="", and open tool_id with neighbors!
-	for allowed in ([]Caller{ui, panel1}) {
+	// 3. Owning local project tab (panel1), local UI, and Atlas (ctl, home_panel) CAN search role="tool", role="", and open tool_id with neighbors!
+	for allowed in ([]Caller{ui, panel1, ctl, home_panel}) {
 		rt := run_command(Memory_Search{query = "priv_gate_tool_tok", role = "tool"}, allowed)
 		testing.expectf(t, rt.ok && strings.contains(rt.data, "priv_gate_tool_tok"), "allowed caller %v must find role=tool: %s", allowed.kind, rt.data)
 		ra := run_command(Memory_Search{query = "priv_gate_tool_tok"}, allowed)

@@ -1250,6 +1250,7 @@ Memory_File_Batch :: struct {
 	dirty_count: int,
 	link_pair:           bool, // when true and dirty_count == 2, link both ledger changes for paired undo
 	seed_empty_baseline: bool, // when true, seed an empty baseline snapshot for newly created files so the first write is 1-click undoable
+	link_group:          bool, // when true and dirty_count >= 2, link every ledger change in one ring so one undo restores all files
 }
 
 @(private = "package")
@@ -1348,7 +1349,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 		lid := fmt.tprintf("memory:%s", f.rel)
 		if ledger_has_entry(lid) do continue
 		if !f.prev_exists {
-			if !b.link_pair && !b.seed_empty_baseline do continue
+			if !b.link_pair && !b.link_group && !b.seed_empty_baseline do continue
 			if wok, werr := memory_write_atomic(b.mem_dir, f.abs, ""); !wok {
 				return 0, werr
 			}
@@ -1401,6 +1402,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 			why          = why,
 			diff_summary = f.summary,
 			link_pair    = b.link_pair && b.dirty_count == 2,
+			link_group   = b.link_group && b.dirty_count >= 2,
 		})
 	}
 	entries, lok, lerr := ledger_record_batch_internal(items[:])

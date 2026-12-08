@@ -1035,6 +1035,7 @@ Ledger_Record_Item :: struct {
 	status:       Ledger_Status, // default .Active
 	action:       Ledger_Action, // default .Recorded
 	link_pair:    bool,          // when 2 items in a batch both set link_pair, mutually link their change_ids for paired undo
+	link_group:   bool,          // when every item (>= 2) sets link_group, link their change_ids in a ring (cid -> next, last -> first) so one undo restores them all; a 2-item ring is stored exactly like link_pair
 }
 
 ledger_record_batch_internal :: proc(
@@ -1259,6 +1260,11 @@ ledger_record_batch_internal :: proc(
 			linked_cid: u64 = 0
 			if len(prepared) == 2 && prepared[0].item.link_pair && prepared[1].item.link_pair {
 				linked_cid = i == 0 ? p.cid + 1 : p.cid - 1
+			} else if len(prepared) >= 2 {
+				all_group := true
+				for q in prepared do if !q.item.link_group do all_group = false
+				// cids are assigned sequentially in this loop: ring to the next one, the last back to the first.
+				if all_group do linked_cid = i + 1 < len(prepared) ? p.cid + 1 : p.cid - u64(len(prepared) - 1)
 			}
 			ledger_append_change_locked(Ledger_Change {
 				change_id        = p.cid,
@@ -2604,15 +2610,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			return nil
 		}
 
-		append_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, primary_cid: u64) -> string {
-			linked_cid: u64 = 0
-			for ch in ledger_store.data.changes {
-				if ch.change_id == primary_cid {
-					linked_cid = ch.linked_change_id
-					break
-				}
-			}
-			if linked_cid == 0 do return ""
+		append_one_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, linked_cid: u64) -> string {
 			for ch in ledger_store.data.changes {
 				if ch.change_id == linked_cid && ch.undoable {
 					for &e2 in ledger_store.data.entries {
@@ -2633,6 +2631,25 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				}
 			}
 			return "cannot undo move: linked change was superseded"
+		}
+
+		// Follows linked_change_id from primary_cid: a pair (mutual link) or a ring of N linked changes
+		// (link_group), adding every member until the chain returns to primary_cid.
+		append_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, primary_cid: u64) -> string {
+			cur := primary_cid
+			for _ in 0 ..< 16 {
+				next: u64 = 0
+				for ch in ledger_store.data.changes {
+					if ch.change_id == cur {
+						next = ch.linked_change_id
+						break
+					}
+				}
+				if next == 0 || next == primary_cid do return ""
+				if lerr := append_one_linked_if_undoable(targets, next); lerr != "" do return lerr
+				cur = next
+			}
+			return "cannot undo: linked change group is too long"
 		}
 
 		if c.change_id > 0 {

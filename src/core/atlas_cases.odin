@@ -119,6 +119,7 @@ Atlas_Case :: struct {
 	updated_ts:             i64,
 	dismissed_at_hits:      int,
 	dismissed_at_sessions:  int,
+	auto_retired_ts:        i64, // > 0 when the Problem->Case sync auto-retired this Case to "resolved" (reopens on re-detection)
 }
 
 Atlas_Stamped_Papercut :: struct {
@@ -656,6 +657,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			updated_ts             = i64_of(o, "updated_ts"),
 			dismissed_at_hits      = int_of(o, "dismissed_at_hits"),
 			dismissed_at_sessions  = int_of(o, "dismissed_at_sessions"),
+			auto_retired_ts        = i64_of(o, "auto_retired_ts"),
 		}
 		if c.unverified_source {
 			c.core_stamped = false
@@ -717,6 +719,9 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 	}
 	if c.dismissed_at_sessions > 0 {
 		fmt.sbprintf(b, `,"dismissed_at_sessions":%d`, c.dismissed_at_sessions)
+	}
+	if c.auto_retired_ts > 0 {
+		fmt.sbprintf(b, `,"auto_retired_ts":%d`, c.auto_retired_ts)
 	}
 	strings.write_byte(b, '}')
 }
@@ -1025,6 +1030,7 @@ atlas_cases_record_verdict :: proc(case_id, status, last_verdict: string, verifi
 	for &c in store.cases {
 		if c.case_id == cid {
 			c.status = status
+			c.auto_retired_ts = 0 // an explicit verdict (e.g. atlas_case_resolve) is never an auto-retirement
 			if last_verdict != "" do c.last_verdict = last_verdict
 			if status == "verified" || status == "no_effect" || status == "regressed" || status == "inconclusive" {
 				c.verified_ts = now
@@ -2084,7 +2090,8 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 // when unchanged). Preserves workflow statuses (`change_ready`, `investigating`, `applied`, `verified`,
 // `resolved`, or unknown future statuses), freezes `normalizer_ver` on `applied` Cases, retires stale
 // `observed` Cases whose normalizer_ver is obsolete or unseen for >= ATLAS_PROB_RESOLVE_DAYS (even when
-// `detected` is empty), and triggers 2x-spike mute auto-lift OUTSIDE `atlas_cases_mu`.
+// `detected` is empty; recorded in `auto_retired_ts` so re-detection reopens them), and triggers
+// 2x-spike mute auto-lift OUTSIDE `atlas_cases_mu`.
 @(private = "package")
 atlas_cases_sync_from_problems :: proc(
 	db: ^sq.DB,
@@ -2098,13 +2105,14 @@ atlas_cases_sync_from_problems :: proc(
 	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_SCHEMA_VER
 
 	// Deduplicate redundant lower-specificity problems if caller passed a mixed slice directly.
+	// The generic `session:rate_limit` Case is dropped only when hotspot buckets cover all of its runs.
 	xharness_sigs := make(map[string]struct{}, 8, context.temp_allocator)
-	has_ratelim_hotspot := false
+	ratelim_hotspot_runs := 0
 	for p in detected {
 		if p.detector == "cross_harness_failure" && p.group_key != "" {
 			xharness_sigs[p.group_key] = {}
 		} else if p.detector == "rate_limit_hotspot" {
-			has_ratelim_hotspot = true
+			ratelim_hotspot_runs += max(p.count, 0)
 		}
 	}
 
@@ -2133,7 +2141,8 @@ atlas_cases_sync_from_problems :: proc(
 		if p.detector == "recurring_failure" {
 			if _, dup := xharness_sigs[p.group_key]; dup do continue
 		}
-		if has_ratelim_hotspot && p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
+		if ratelim_hotspot_runs > 0 && ratelim_hotspot_runs >= p.count &&
+		   p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
 			continue
 		}
 
@@ -2158,13 +2167,16 @@ atlas_cases_sync_from_problems :: proc(
 
 		if existing_idx, found := idx_by_id[cid]; found {
 			existing := &store.cases[existing_idx]
+			// A Case this sync auto-retired reopens when its problem is detected again;
+			// a user-resolved Case (auto_retired_ts == 0) stays resolved.
+			reopen := existing.status == "resolved" && existing.auto_retired_ts > 0
 			status := "observed"
-			if existing.status == "change_ready" ||
+			if !reopen && (existing.status == "change_ready" ||
 			   existing.status == "investigating" ||
 			   existing.status == "applied" ||
 			   existing.status == "verified" ||
 			   existing.status == "resolved" ||
-			   !atlas_case_valid_status(existing.status) {
+			   !atlas_case_valid_status(existing.status)) {
 				status = existing.status
 			}
 			// Preserve frozen normalizer_ver recorded when a fix was applied so a schema bump
@@ -2196,6 +2208,7 @@ atlas_cases_sync_from_problems :: proc(
 				existing.distinct_root_sessions != dist_sess ||
 				existing.first_seen_ts != first_ts ||
 				existing.last_seen_ts != last_ts ||
+				reopen ||
 				!atlas_str_slices_equal(existing.root_session_keys[:], rkeys[:]) ||
 				!atlas_str_slices_equal(existing.evidence_refs[:], erefs[:])
 
@@ -2218,6 +2231,7 @@ atlas_cases_sync_from_problems :: proc(
 				existing.evidence_refs = erefs
 				existing.first_seen_ts = first_ts
 				existing.last_seen_ts = last_ts
+				if reopen do existing.auto_retired_ts = 0
 				existing.updated_ts = now
 				dirty = true
 			}
@@ -2263,6 +2277,7 @@ atlas_cases_sync_from_problems :: proc(
 		stale_unseen := existing.last_seen_ts > 0 && now - existing.last_seen_ts >= resolve_age_s
 		if obsolete_ver || stale_unseen {
 			existing.status = "resolved"
+			existing.auto_retired_ts = now
 			existing.updated_ts = now
 			dirty = true
 		}

@@ -3198,6 +3198,7 @@ One four-step loop governs everything:
 
 **Unified Cases, hardened papercuts, and reversible mutes:**
 - Deckhand tracks recurring friction, papercuts, regressions, and hygiene work in one unified Case store (`<data_dir>/metrics/atlas-cases.json`), ranked strictly by `(severity_tier, friction_minutes)` without distorting friction scores (`atlas_cases_list`, read-only fenced `atlas_case_get`, `atlas_case_resolve`).
+- Cases synced from detected problems are retired to `resolved` automatically after 7 days unseen (or when the normaliser version bumps) and reopen as `observed` if the problem comes back; Cases you resolve yourself with `atlas_case_resolve` stay resolved.
 - Papercuts reported via `papercut_report` are tamper-evidently stamped by core (recording the caller's registered numeric project ID and content SHA-256) and re-scanned on every read from disk so direct edits containing secrets, bidi characters, or prompt injection are quarantined, while forged stamps are flagged as unverified. Eligible papercut clusters promote to the v2 Inbox (`pending-proposals.json` v2 typed payloads) with a rolling 3-per-7-day cap on single-session agent promotions.
 - Local users can mute non-critical Cases (`atlas_case_mute`, default 30 days, max 90 days; Harness/MCP Breakage tier 1 cannot be muted) and unmute them at any time (`atlas_case_unmute`); mutes are stored in `rejected-proposals.json` and auto-lift automatically upon expiry or a `>= 2×` rate spike.
 

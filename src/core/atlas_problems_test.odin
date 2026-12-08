@@ -4217,3 +4217,167 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	testing.expect_value(t, c_stale.status, "resolved")
 	testing.expect_value(t, c_app.status, "applied")
 }
+
+// ---- PR 3 Round 2 review fixes: auto-retired Cases reopen on re-detection; rate-limit hotspot
+//      suppresses the generic `session:rate_limit` problem/Case only when it covers every run ----
+@(test)
+atlas_problems_pr3_round2_reopen_and_ratelim_coverage :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+	dir := ap_test_dir("pr3-r2")
+	defer { os.remove_all(dir); delete(dir, heap) }
+
+	ddir := fmt.tprintf("%s/data", dir)
+	notes_dir := fmt.tprintf("%s/notes", dir)
+	os.make_directory_all(ddir)
+	os.make_directory_all(notes_dir)
+
+	old_state := state
+	old_home := home_root
+	old_data := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), heap)
+	defer {
+		atlas_cases_reset_for_test()
+		home_root = old_home
+		state = old_state
+		if old_data != "" do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		delete(old_data, heap)
+	}
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	home_root = ddir
+	state = State{}
+	state.settings.home_dir = notes_dir
+	atlas_cases_reset_for_test()
+
+	now_s: i64 = 1_760_025_600 // 2025-10-09T16:00:00Z
+	day := i64(86400)
+	retire_age := i64(ATLAS_PROB_RESOLVE_DAYS + 1) * day
+	nver := TOOL_CALLS_SCHEMA_VER
+
+	mk_prob :: proc(key: string, last_ts: i64) -> Atlas_Problem {
+		return Atlas_Problem{
+			id = atlas_problem_id("recurring_failure", key), detector = "recurring_failure", group_key = key,
+			title = fmt.tprintf("Recurring error: %s", key), count = 4, sessions = 2, days = 2,
+			severity_tier = ATLAS_CASE_TIER_FRICTION, friction_minutes = 2.0, score = 2.0,
+			first_seen_ts = last_ts - 86400, last_seen_ts = last_ts,
+		}
+	}
+	cid_of :: proc(key: string) -> string {
+		return atlas_case_make_id(atlas_problem_detector_tag("recurring_failure"), {"recurring_failure", key}, context.temp_allocator)
+	}
+
+	// ---- P1: auto-retired Case reopens on re-detection ----
+	p_a := mk_prob("bash:make:exit_2", now_s)
+	_, s1 := atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_a}, 100, now_s, nver)
+	testing.expect_value(t, s1, "")
+	cid_a := cid_of("bash:make:exit_2")
+	c_a0, _, _ := atlas_cases_get(cid_a, context.temp_allocator)
+	testing.expect_value(t, c_a0.status, "observed")
+	testing.expect_value(t, c_a0.auto_retired_ts, i64(0))
+
+	// Unseen for > ATLAS_PROB_RESOLVE_DAYS -> auto-retired (resolved, auto_retired_ts recorded and persisted).
+	t_ret := now_s + retire_age
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, t_ret, nver)
+	c_a1, _, _ := atlas_cases_get(cid_a, context.temp_allocator)
+	testing.expect_value(t, c_a1.status, "resolved")
+	testing.expect_value(t, c_a1.auto_retired_ts, t_ret)
+	atlas_cases_reset_for_test() // force a reload from disk
+	c_a1d, _, _ := atlas_cases_get(cid_a, context.temp_allocator)
+	testing.expect_value(t, c_a1d.auto_retired_ts, t_ret)
+
+	// Detected again -> reopened to observed with auto_retired_ts cleared.
+	t_back := t_ret + day
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{mk_prob("bash:make:exit_2", t_back)}, 100, t_back, nver)
+	c_a2, _, _ := atlas_cases_get(cid_a, context.temp_allocator)
+	testing.expect_value(t, c_a2.status, "observed")
+	testing.expect_value(t, c_a2.auto_retired_ts, i64(0))
+
+	// User-resolved Case (atlas_case_resolve -> record_verdict "resolved") stays resolved on re-detection,
+	// even when it had been auto-retired before the user resolved it.
+	p_u := mk_prob("bash:npm:exit_1", now_s)
+	cid_u := cid_of("bash:npm:exit_1")
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_u}, 100, now_s, nver)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, t_ret, nver)
+	c_u0, _, _ := atlas_cases_get(cid_u, context.temp_allocator)
+	testing.expect(t, c_u0.status == "resolved" && c_u0.auto_retired_ts > 0, "npm Case auto-retired first")
+	res, _ := atlas_case_resolve_apply(Atlas_Case_Resolve{case_id = cid_u}, Caller{kind = .UI})
+	testing.expectf(t, res.ok, "user resolve: %q", res.error)
+	c_u1, _, _ := atlas_cases_get(cid_u, context.temp_allocator)
+	testing.expect_value(t, c_u1.status, "resolved")
+	testing.expect_value(t, c_u1.auto_retired_ts, i64(0))
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{mk_prob("bash:npm:exit_1", t_back)}, 100, t_back, nver)
+	c_u2, _, _ := atlas_cases_get(cid_u, context.temp_allocator)
+	testing.expect_value(t, c_u2.status, "resolved")
+
+	// Case retired by a normalizer bump reopens when its ID is detected again under the new normalizer.
+	p_v := mk_prob("bash:cargo:exit_101", now_s)
+	cid_v := cid_of("bash:cargo:exit_101")
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_v}, 100, now_s, nver)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now_s + 60, nver + 1)
+	c_v0, _, _ := atlas_cases_get(cid_v, context.temp_allocator)
+	testing.expect(t, c_v0.status == "resolved" && c_v0.auto_retired_ts == now_s + 60, "normalizer bump auto-retires the stale Case")
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{mk_prob("bash:cargo:exit_101", now_s + 120)}, 100, now_s + 120, nver + 1)
+	c_v1, _, _ := atlas_cases_get(cid_v, context.temp_allocator)
+	testing.expect_value(t, c_v1.status, "observed")
+	testing.expect_value(t, c_v1.auto_retired_ts, i64(0))
+	testing.expect_value(t, c_v1.normalizer_ver, nver + 1)
+
+	// ---- P2: generic session:rate_limit suppressed only when hotspots cover all of its runs ----
+	db_path := fmt.tprintf("%s/memory-index.db", dir)
+	db, oerr := memory_open_db(db_path, from_worker = true)
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	atlas_problems_test_set_tz_offset_s(i64(0))
+	defer atlas_problems_test_set_tz_offset_s(nil)
+
+	// 3 runs on acct-hot @14:00 UTC across 2 days -> one hotspot covering 3 runs.
+	hot_ts := []i64{now_s - 1 * day - 2 * 3600, now_s - 1 * day - 2 * 3600 + 120, now_s - 3 * day - 2 * 3600}
+	for ts, i in hot_ts {
+		p := fmt.tprintf("%s/rl_hot_%d.jsonl", dir, i)
+		_ = ap_insert_source(db, {path = p, harness = "claude", account_id = "/tmp/acct-hot", project_path = "/tmp/repo-r2", mtime_s = ts})
+		ap_insert_session_stats(db, p, "claude", "/tmp/acct-hot", "/tmp/repo-r2", ts, true, "session:rate_limit")
+	}
+	// 37 more across 6 accounts and hours 00:00-06:00 on ONE day -> no other bucket reaches the 2-day hotspot bar.
+	spread_day := now_s - 2 * day - 16 * 3600 // 2025-10-07T00:00:00Z
+	for i in 0 ..< 37 {
+		p := fmt.tprintf("%s/rl_spread_%d.jsonl", dir, i)
+		acct := fmt.tprintf("/tmp/acct-%d", i % 6)
+		ts := spread_day + i64(i / 6) * 3600 + i64(i) * 10
+		_ = ap_insert_source(db, {path = p, harness = "claude", account_id = acct, project_path = "/tmp/repo-r2", mtime_s = ts})
+		ap_insert_session_stats(db, p, "claude", acct, "/tmp/repo-r2", ts, true, "session:rate_limit")
+	}
+	sc := Memory_Scope{all_accounts = true, allow_pi = true}
+	p_all, _, e_all := atlas_problems_detect(db, sc, 14, "", now_s, context.temp_allocator)
+	testing.expectf(t, e_all == "", "combined detect: %s", e_all)
+	hot, has_hot := ap_find_problem(p_all[:], "rate_limit_hotspot", "@14:00")
+	gen, has_gen := ap_find_problem(p_all[:], "session_error_end", "session:rate_limit")
+	testing.expect(t, has_hot, "partial coverage: rate_limit_hotspot fires")
+	testing.expect(t, has_gen, "partial coverage: generic session:rate_limit problem MUST stay (hotspot covers 3 of 40 runs)")
+	if has_hot && has_gen {
+		testing.expect_value(t, hot.count, 3)
+		testing.expect_value(t, gen.count, 40)
+	}
+
+	// Case sync applies the same coverage rule to a mixed slice.
+	mk_rl :: proc(detector, key: string, count: int, now_s: i64) -> Atlas_Problem {
+		return Atlas_Problem{
+			id = atlas_problem_id(detector, key), detector = detector, group_key = key,
+			title = fmt.tprintf("%s %s", detector, key), count = count, sessions = count, days = 2,
+			severity_tier = ATLAS_CASE_TIER_FRICTION, first_seen_ts = now_s - 86400, last_seen_ts = now_s,
+		}
+	}
+	gen_cid := atlas_case_make_id(atlas_problem_detector_tag("session_error_end"), {"session_error_end", "session:rate_limit"}, context.temp_allocator)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{
+		mk_rl("rate_limit_hotspot", "acct-hot@14:00", 3, now_s), mk_rl("session_error_end", "session:rate_limit", 40, now_s),
+	}, 100, now_s, nver)
+	_, gen_case_partial, _ := atlas_cases_get(gen_cid, context.temp_allocator)
+	testing.expect(t, gen_case_partial, "partial coverage: generic session:rate_limit Case MUST be synced")
+	_ = os.remove(atlas_cases_path())
+	atlas_cases_reset_for_test()
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{
+		mk_rl("rate_limit_hotspot", "acct-a@14:00", 25, now_s), mk_rl("rate_limit_hotspot", "acct-b@09:00", 15, now_s),
+		mk_rl("session_error_end", "session:rate_limit", 40, now_s),
+	}, 100, now_s, nver)
+	_, gen_case_full, _ := atlas_cases_get(gen_cid, context.temp_allocator)
+	testing.expect(t, !gen_case_full, "full coverage: generic session:rate_limit Case suppressed when hotspots cover every run")
+}

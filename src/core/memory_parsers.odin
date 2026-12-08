@@ -1775,9 +1775,8 @@ memory_build_episode_summary :: proc(
 }
 
 @(private = "file")
-stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false, benign_miss := false) {
+stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false, benign_miss := false) -> (key: string) {
 	err_now := !benign_miss && (is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text)))
-	key := ""
 	if call_id != "" {
 		key = acc.call_sig_by_id[call_id]
 	}
@@ -1804,37 +1803,44 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 			acc.failed_then_succeeded += 1
 		}
 	}
+	return key
 }
 
+// Recounts session_stats after `tool_tracker_finalize` demoted zero-cost probes, with the streaming
+// path's rules: a demoted row counts like a benign miss, and failed_then_succeeded is keyed on
+// `stats_canonical_tool_sig` (the `stats_key` stamped on each row).
 @(private = "file")
 stats_recompute_from_tracker :: proc(acc: ^Session_Stats_Acc, tr: ^Tool_Call_Tracker) {
-	if !tr.probes_demoted do return
+	if tr.probes_demoted <= 0 do return
+	// Exact: demotion only touches retained rows, each counted once as an error while streaming.
+	acc.tool_err_count = max(acc.tool_err_count - tr.probes_demoted, 0)
+	// Trimmed rows no longer cover the whole session, so keep the streaming streak and failed_then_succeeded values.
+	if tr.rows_trimmed do return
 	cur_streak := 0
 	max_streak := 0
-	err_cnt := 0
 	fts := 0
-	failed_ops := make(map[string]bool, 16, context.temp_allocator)
+	failed_sigs := make(map[string]bool, 16, context.temp_allocator)
 	for r in tr.rows {
-		key := r.arg_hash != 0 ? fmt.tprintf("%s|%s|%x", r.tool_name, r.op_class, r.arg_hash) : fmt.tprintf("%s|%s", r.tool_name, r.op_class)
 		if r.is_error {
-			err_cnt += 1
 			cur_streak += 1
 			if cur_streak > max_streak do max_streak = cur_streak
-			if len(failed_ops) < STATS_FAILED_MAP_CAP {
-				failed_ops[key] = true
+			if r.stats_key != "" && len(failed_sigs) < STATS_FAILED_MAP_CAP {
+				failed_sigs[r.stats_key] = true
 			}
 		} else {
 			cur_streak = 0
-			if !r.is_benign_err && failed_ops[key] {
-				delete_key(&failed_ops, key)
+			if r.stats_key != "" && failed_sigs[r.stats_key] {
+				delete_key(&failed_sigs, r.stats_key)
 				fts += 1
 			}
 		}
 	}
-	acc.tool_err_count = err_cnt
-	acc.cur_err_streak = cur_streak
-	acc.max_err_streak = max_streak
 	acc.failed_then_succeeded = fts
+	// An overflow reset the streaming streak at a point rows don't record; keep the streaming streak then.
+	if !tr.saw_overflow {
+		acc.cur_err_streak = cur_streak
+		acc.max_err_streak = max_streak
+	}
 }
 
 @(private = "file")
@@ -2801,7 +2807,8 @@ memory_chunk_claude_transcript :: proc(
 					if stats_err_has_interrupt_or_denial(out_txt) {
 						tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 					}
-					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+					skey := stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+					if n := len(c.tools.rows); n > 0 do c.tools.rows[n - 1].stats_key = skey
 					if collect_turns {
 						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 					}
@@ -3230,7 +3237,8 @@ memory_chunk_pi_transcript :: proc(
 				if stats_err_has_interrupt_or_denial(out_txt) {
 					tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 				}
-				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+				skey := stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+				if n := len(c.tools.rows); n > 0 do c.tools.rows[n - 1].stats_key = skey
 				if collect_turns {
 					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 				}

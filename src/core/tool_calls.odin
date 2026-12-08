@@ -113,6 +113,7 @@ Tool_Call_Row :: struct {
 	user_turn_idx:   int,    // real user-turn index (in-memory only; never persisted to SQLite)
 	is_polling:      bool,   // true for sleep>=2s / loop..sleep / tail -f / gh run watch / wait
 	in_tail_section: bool,   // true when parsed after a >64MB partial-scan gap
+	stats_key:       string, // session_stats failed_then_succeeded key (stats_canonical_tool_sig; in-memory only)
 }
 
 @(private = "file")
@@ -154,7 +155,9 @@ Tool_Call_Tracker :: struct {
 	end_error_sig:     string,
 	cur_user_turn_idx: int,
 	saw_user_turn:     bool,
-	probes_demoted:    bool,
+	probes_demoted:    int,  // rows `tool_tracker_finalize` demoted to zero-cost probes
+	rows_trimmed:      bool, // true once the per-parse cap dropped rows
+	saw_overflow:      bool, // true once a skipped oversized line or partial-scan gap reset streaks
 	interrupt_turns:   map[int]struct{},
 	correction_turns:  map[int]struct{},
 	error_end_turns:   map[int]struct{},
@@ -174,6 +177,7 @@ tool_tracker_init :: proc(tr: ^Tool_Call_Tracker, home, real_home: string, alloc
 
 @(private = "package")
 tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
+	tr.saw_overflow = true
 	tr.cur_retry_pos = 0
 	tr.last_fail_tool = ""
 	tr.last_fail_op = ""
@@ -1878,10 +1882,12 @@ tc_classify_code_or_grep_line :: proc(trimmed, low: string) -> (is_rejected, is_
 				p += 1
 				// Optional :<col>: or :<col> -
 				p_col := p
+				has_col_colon := false
 				for p_col < len(trimmed) && trimmed[p_col] >= '0' && trimmed[p_col] <= '9' do p_col += 1
 				if p_col > p && p_col < len(trimmed) {
 					if trimmed[p_col] == ':' {
 						p = p_col + 1
+						has_col_colon = true
 					} else if strings.has_prefix(trimmed[p_col:], " - ") {
 						p = p_col + 3
 					}
@@ -1897,13 +1903,13 @@ tc_classify_code_or_grep_line :: proc(trimmed, low: string) -> (is_rejected, is_
 					strings.has_prefix(rest, "warning ts") ||
 					strings.has_prefix(rest, "note:") ||
 					strings.has_prefix(rest, "panic:") ||
-					strings.has_prefix(rest, "undefined:") ||
-					strings.has_prefix(rest, "cannot ") ||
+					// Go `go build` diagnostics always carry `<path>:<line>:<col>:`; without the column these are grep hits.
+					(has_col_colon && strings.has_prefix(rest, "undefined:")) ||
+					(has_col_colon && strings.has_prefix(rest, "cannot ")) ||
 					strings.has_prefix(rest, "syntax error") ||
 					strings.has_prefix(rest, "redeclared") ||
 					strings.has_prefix(rest, "not enough arguments") ||
 					strings.has_prefix(rest, "too many arguments") ||
-					strings.has_prefix(rest, "type ") ||
 					tc_starts_with_diag_code(rest_raw)
 				if !diag {
 					return true, false
@@ -2572,6 +2578,7 @@ tool_tracker_record_result :: proc(
 		drop := len(tr.rows) - cap_n
 		copy(tr.rows[:], tr.rows[drop:])
 		resize(&tr.rows, cap_n)
+		tr.rows_trimmed = true
 	}
 	return is_actionable_err, is_benign_miss
 }
@@ -2605,7 +2612,7 @@ tool_tracker_record_user_correction :: proc(tr: ^Tool_Call_Tracker, turn_idx: in
 // `tool_calls_max_per_parse` rows), and computes `tail_min_ts_ms` strictly from KEPT tail rows.
 @(private = "package")
 tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
-	tr.probes_demoted = false
+	tr.probes_demoted = 0
 	if len(tr.rows) > 0 {
 		row_eff_turn :: proc(tr: ^Tool_Call_Tracker, r: Tool_Call_Row) -> int {
 			return tr.saw_user_turn ? r.user_turn_idx : r.turn_idx
@@ -2682,9 +2689,9 @@ tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 		}
 
 		if any_demoted {
-			tr.probes_demoted = true
 			for d, i in demote {
 				if d {
+					tr.probes_demoted += 1
 					tr.rows[i].is_benign_err = true
 					tr.rows[i].is_error = false
 					tr.rows[i].err_sig = ""
@@ -2732,6 +2739,7 @@ tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 		drop := len(tr.rows) - cap_n
 		copy(tr.rows[:], tr.rows[drop:])
 		resize(&tr.rows, cap_n)
+		tr.rows_trimmed = true
 	}
 	tr.tail_min_ts_ms = 0
 	for r in tr.rows {

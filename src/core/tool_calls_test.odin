@@ -2266,3 +2266,112 @@ tool_calls_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	}
 	_ = heap
 }
+
+// PR 3 Round 2 review fixes: grep hits on `type`/`cannot` lines are not diagnostics, and session_stats
+// recounts after a probe demotion use the same rules as the streaming path.
+@(test)
+tool_calls_pr3_round2_grep_diag_and_demotion_stats :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	// ---- P2: grep match lines are not diagnostics ----
+	for out in ([]string{
+		"pkg/x.go:12:type Foo struct {\nCommand exited with code 1",
+		"src/a.ts:3:type Props = {\nCommand exited with code 1",
+		"docs/a.md:12:cannot be used with --force\nCommand exited with code 1",
+	}) {
+		s := tool_calls_normalize_error("bash", "bash:rg", out)
+		testing.expectf(t, s == "bash:rg:exit_1", "grep hit must be rejected as a diagnostic: %q -> %q", out, s)
+	}
+	s_cannot := tool_calls_normalize_error("bash", "bash:go build", "x.go:12:5: cannot use y (variable of type int) as string value\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_cannot, "cannot use"), "go build cannot-use diagnostic kept (got %q)", s_cannot)
+	s_undef := tool_calls_normalize_error("bash", "bash:go build", "x.go:3:2: undefined: foo\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_undef, "undefined: foo"), "go build undefined diagnostic kept (got %q)", s_undef)
+	s_ts := tool_calls_normalize_error("bash", "bash:tsc", "src/app.ts:10:5 - error TS2322: Type 'string' is not assignable to type 'number'.\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_ts, "ts2322"), "tsc diagnostic kept (got %q)", s_ts)
+	s_cc := tool_calls_normalize_error("bash", "bash:make", "src/main.c:7: error: expected ';' before '}' token\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_cc, "expected"), "compiler error: diagnostic kept (got %q)", s_cc)
+
+	// ---- P2: session_stats recount after a probe demotion ----
+	dir, derr := os.make_directory_temp("", "dh-tc-pr3-r2-*", context.temp_allocator)
+	if !testing.expectf(t, derr == nil, "make temp dir: %v", derr) do return
+	defer os.remove_all(dir)
+
+	parse_pi :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat pi fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "pi", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse pi fixture")
+		return row
+	}
+	call_line :: proc(b: ^strings.Builder, id, name, args: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"step %s"}},{{"type":"toolCall","id":%q,"name":%q,"arguments":%s}}]}}}}`+"\n", sec / 60, sec % 60, id, id, name, args)
+	}
+	result_line :: proc(b: ^strings.Builder, id, name: string, is_err: bool, content: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.500Z","message":{{"role":"toolResult","toolCallId":%q,"toolName":%q,"isError":%v,"content":%q}}}}`+"\n", sec / 60, sec % 60, id, name, is_err, content)
+	}
+	user_line :: proc(b: ^strings.Builder, text: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.000Z","message":{{"role":"user","content":%q}}}}`+"\n", sec / 60, sec % 60, text)
+	}
+
+	// 1. Long session past the per-parse row cap (cap 5, 10 rows) with ONE demoted probe:
+	//    streaming counts 9 errors -> recount MUST be 9 - 1 = 8 (not 5 retained error rows).
+	{
+		old_per_parse := tool_calls_max_per_parse
+		defer tool_calls_max_per_parse = old_per_parse
+		tool_calls_max_per_parse = 5
+
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"session","id":"cap1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`+"\n")
+		user_line(&b, "Create the notes file", 1)
+		call_line(&b, "p1", "read", `{"path":"notes.txt"}`, 2)
+		result_line(&b, "p1", "read", true, "ENOENT: no such file or directory", 2)
+		call_line(&b, "p2", "write", `{"path":"notes.txt","content":"hi"}`, 3)
+		result_line(&b, "p2", "write", false, "ok", 3)
+		user_line(&b, "Now build every target", 10)
+		for i in 0 ..< 8 {
+			id := fmt.tprintf("m%d", i)
+			call_line(&b, id, "bash", fmt.tprintf(`{"command":"make target%d"}`, i), 11 + i)
+			result_line(&b, id, "bash", true, fmt.tprintf("make: *** No rule to make target 'target%d'.  Stop.\nCommand exited with code 2", i), 11 + i)
+		}
+		row := parse_pi(t, dir, "long_cap_probe.jsonl", strings.to_string(b))
+		testing.expect_value(t, len(row.tool_call_rows), 5)
+		testing.expectf(t, strings.contains(row.episode_summary, "8 errors"), "tool_err_count must be streaming 9 - 1 demoted = 8 (summary %q)", row.episode_summary)
+		testing.expect_value(t, row.max_err_streak, 8) // rows trimmed -> streaming streak kept
+	}
+
+	// 2. Untrimmed session with a demoted probe: failed_then_succeeded keyed on stats_canonical_tool_sig.
+	//    read b.txt fails, read b.txt+limit succeeds (same arg_hash, different canonical sig) -> NOT counted;
+	//    read c.txt fails, read c.txt succeeds (identical call) -> counted. Streaming value = 1.
+	{
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"session","id":"fts1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`+"\n")
+		user_line(&b, "Inspect files", 1)
+		call_line(&b, "r1", "read", `{"path":"b.txt"}`, 2)
+		result_line(&b, "r1", "read", true, "EACCES: permission denied", 2)
+		call_line(&b, "r2", "read", `{"path":"b.txt","limit":5}`, 3)
+		result_line(&b, "r2", "read", false, "line1", 3)
+		call_line(&b, "r3", "read", `{"path":"c.txt"}`, 4)
+		result_line(&b, "r3", "read", true, "EACCES: permission denied", 4)
+		call_line(&b, "r4", "read", `{"path":"c.txt"}`, 5)
+		result_line(&b, "r4", "read", false, "line1", 5)
+		user_line(&b, "Create the notes file", 10)
+		call_line(&b, "p1", "read", `{"path":"notes.txt"}`, 11)
+		result_line(&b, "p1", "read", true, "ENOENT: no such file or directory", 11)
+		call_line(&b, "p2", "write", `{"path":"notes.txt","content":"hi"}`, 12)
+		result_line(&b, "p2", "write", false, "ok", 12)
+		row := parse_pi(t, dir, "fts_keying_probe.jsonl", strings.to_string(b))
+		testing.expect_value(t, len(row.tool_call_rows), 6)
+		if len(row.tool_call_rows) == 6 {
+			testing.expect(t, row.tool_call_rows[4].is_benign_err && !row.tool_call_rows[4].is_error, "notes.txt read probe demoted")
+		}
+		testing.expect_value(t, row.failed_then_succeeded, 1)
+		testing.expect_value(t, row.max_err_streak, 1)
+		testing.expectf(t, strings.contains(row.episode_summary, "2 errors"), "tool_err_count = 3 - 1 demoted (summary %q)", row.episode_summary)
+	}
+}

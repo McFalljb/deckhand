@@ -1802,25 +1802,27 @@ atlas_problems_detect_ex :: proc(
 	// In combined runs (`detector == ""`), suppress redundant lower-specificity duplicates so one
 	// underlying issue produces ONE ranked problem/Case without double-counting friction minutes:
 	//  - `cross_harness_failure` supersedes `recurring_failure` for the same `err_sig`
-	//  - `rate_limit_hotspot` supersedes generic `session_error_end` for `session:rate_limit`
+	//  - `rate_limit_hotspot` buckets supersede generic `session_error_end` for `session:rate_limit`
+	//    only when together they cover all of its runs (sum of hotspot counts >= generic count)
 	// Explicit single-detector queries (`detector != ""`) remain unaffected for backward compatibility.
 	if detector == "" && len(problems) > 1 {
 		xharness_sigs := make(map[string]struct{}, 8, context.temp_allocator)
-		has_ratelim_hotspot := false
+		ratelim_hotspot_runs := 0
 		for p in problems {
 			if p.detector == "cross_harness_failure" && p.group_key != "" {
 				xharness_sigs[p.group_key] = {}
 			} else if p.detector == "rate_limit_hotspot" {
-				has_ratelim_hotspot = true
+				ratelim_hotspot_runs += max(p.count, 0)
 			}
 		}
-		if len(xharness_sigs) > 0 || has_ratelim_hotspot {
+		if len(xharness_sigs) > 0 || ratelim_hotspot_runs > 0 {
 			w := 0
 			for p in problems {
 				if p.detector == "recurring_failure" {
 					if _, dup := xharness_sigs[p.group_key]; dup do continue
 				}
-				if has_ratelim_hotspot && p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
+				if ratelim_hotspot_runs > 0 && ratelim_hotspot_runs >= p.count &&
+				   p.detector == "session_error_end" && p.group_key == "session:rate_limit" {
 					continue
 				}
 				problems[w] = p

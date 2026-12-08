@@ -332,17 +332,22 @@ Deckhand also finds the agy profiles you already have and lists them in Settings
 - **`/antigravity approvals ask [name]`** makes Deckhand ask you before every action of that
   account's agy; **`/antigravity approvals allow [name]`** goes back to the default.
   **`/antigravity approvals`** alone shows each account's setting.
-- **`/antigravity compact`** compacts the live Antigravity context on the current branch without
-  cutting pi's transcript, even if the visible conversation is short. Antigravity also compacts
-  automatically when its context crosses pi's `compaction` threshold—both at safe post-tool
-  boundaries mid-turn during long tool loops and after a completed turn:
-  the model's context window minus `reserveTokens` (or its `<provider>/<modelId>` override in
-  `modelOverrides`), keeping pi's visible transcript intact (when `agy` compacts silently without
-  immediately reporting the reduced occupancy, Deckhand records a non-cutting compaction marker in
-  pi so the context meter waits for the next turn instead of showing `Auto-compaction cancelled`).
-  Set `compaction.enabled` to `false` to turn automatic compaction off.
-  Pi's plain `/compact` can still trim the transcript, but keeps the live Antigravity reply that
-  links it to agy and leaves the transcript alone if agy fails or reports no reduction.
+- **`/antigravity compact`** compacts the live Antigravity context on the current branch, even if
+  the visible conversation is short; pi's transcript follows at the end of your next turn.
+  Antigravity also compacts automatically when its context crosses pi's `compaction`
+  threshold—both at safe post-tool boundaries mid-turn during long tool loops and after a
+  completed turn: the model's context window minus `reserveTokens` (or its `<provider>/<modelId>`
+  override in `modelOverrides`). Set `compaction.enabled` to `false` to turn automatic compaction
+  off.
+  Whenever agy compacts, pi compacts its own transcript too, with a real summary that agy writes
+  in a separate session with no tools (one extra model call per compaction). Older messages then
+  leave pi's visible history, as with any other pi model, so switching to another model never
+  sends it a transcript far larger than what agy held. pi also compacts at the end of a turn when
+  its transcript outgrows the threshold although agy's context did not (after a new agy session,
+  or in an older long session). If agy cannot write the summary, pi's compaction is cancelled with
+  a one-line notice and nothing is cut. Pi's plain `/compact` first runs agy's `/compact` on the
+  live session (it is cancelled if agy fails or reports no reduction), then summarizes pi's
+  transcript.
 - **`/antigravity path /full/path/to/agy`** runs that agy instead of the one on your `PATH` (it must
   be an executable file); **`/antigravity path`** alone goes back to your `PATH`. It works before
   Deckhand has found any agy, and the accounts and models appear without restarting the tab.
@@ -385,7 +390,7 @@ names the command to run.
   off the read-only/subagent hook block for that profile). pi's skills (such as Atlas's
   `deckhand-desk` skill), appended instructions and custom extension prompt sections are forwarded
   to new agy sessions as well.
-- agy keeps the conversation itself. When pi compacts, it keeps a short note instead of a summary.
+- agy keeps the conversation itself; pi's own transcript is compacted with agy (above).
   When `rpiv-todo` is loaded and open todos exist, agy's own automatic or manual `/antigravity
   compact` also restates them so they arrive on the next turn.
   Deckhand goes on in agy's session only when it holds exactly the conversation you see. If you
@@ -1092,6 +1097,9 @@ Other machines' accounts come later.
   `deckhand.reviewer`, `deckhand.researcher`, custom roles: runs, tokens, USD cost, and average
   duration — capping at 16 rows and folding overflow roles past 15 into an `other` bucket so By Role
   always sums to the Subagents total). Press Esc or click **Close** to return to your session.
+  Antigravity rows count the tokens agy really spent: a subagent's reply shows its context size to
+  pi, but Deckhand counts its real totals, and agy's compactions and the summaries it writes for pi
+  are counted with the next reply.
 - **When it reads**: only while you can see the section: the right sidebar open, the section
   unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5

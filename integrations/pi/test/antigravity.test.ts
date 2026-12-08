@@ -14,7 +14,7 @@ import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../
 import { agyEnvFor, cachedModels, claimListing, dataRoot, DECKHAND_NOTOOLS_AGENT_NAME, linkUserConfig, loadAccounts, noteAgySeen, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, seenAgyVersion, storedAccounts, supportsNoToolsFlags, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
-import { compactionNotice, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, SUMMARY_TEXT, thinkingLevelMapOf } from "../lib/antigravity.ts";
+import { compactionNotice, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, thinkingLevelMapOf } from "../lib/antigravity.ts";
 import { adoptEnv, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
 
@@ -381,7 +381,7 @@ test("without agy: only /antigravity, which says where to get agy; no provider, 
 		assert.match(notes.at(-1)!, new RegExp(`^Antigravity now runs ${FAKE.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}: its models are in /model`));
 		assert.deepEqual(x.providers.map((p: any) => p.id), ["antigravity"]);
 		assert.deepEqual([...x.commands.keys()], ["antigravity"]);
-		assert.deepEqual([...x.handlers.keys()].sort(), ["session_before_compact", "session_shutdown", "session_start"]);
+		assert.deepEqual([...x.handlers.keys()].sort(), ["agent_settled", "session_before_compact", "session_compact", "session_compact_failed", "session_shutdown", "session_start"]);
 		assert.equal(JSON.parse(readFileSync(path.join(dataRoot(), "accounts.json"), "utf8")).agyPath, FAKE);
 		await run(pi, "antigravity", "status", c);
 		assert.match(notes.at(-1)!, /^Antigravity CLI: .*fake-agy\.mjs \(.*\), set by \/antigravity path\n/);
@@ -2151,15 +2151,48 @@ test("approvals inside a turn (no UI, no guardrails rules: lib/agy-approvals.ts)
 	}
 });
 
-test("pi's summaries are answered without agy; replays refused; busy refused", async () => {
+/** pi's summarization request (core/compaction/compaction.js buildSummarizationContext), synthetic. */
+const SUMMARY_REQUEST = [{ role: "system", content: "You are a context summarization assistant. Your task is..." }, user("<conversation>\n[User]: fix the build\n</conversation>\n\nSummarize.")];
+
+test("pi's summaries: written by agy in a fresh session of their own (never a placeholder), usage counted; a failure is an error", async () => {
 	const r = rig();
 	try {
-		const summary = await drive(
-			r.ag.provider.streamSimple(MODEL, { messages: [{ role: "system", content: "You are a context summarization assistant. Your task is..." }, user("<conversation>...</conversation>")] }, { sessionId: "x", cacheRetention: "none" }),
-		);
+		await r.turn("hello");
+		const summary = await drive(r.ag.provider.streamSimple(MODEL, { messages: SUMMARY_REQUEST }, { sessionId: "x", cacheRetention: "none", reasoning: "low" }));
 		assertContract(summary.events, summary.msg);
-		assert.equal(textOfMsg(summary.msg), SUMMARY_TEXT);
-		assert.equal(r.f.read().length, 0, "agy not started");
+		assert.equal(summary.msg.stopReason, "stop", summary.msg.errorMessage);
+		assert.match(textOfMsg(summary.msg), /^## Goal\nSummary of \d+ chars$/, "agy's own summary");
+		assert.deepEqual([summary.msg.usage.input, summary.msg.usage.output], [9_000, 700], "the summary call's usage on pi's compaction entry");
+		const starts = r.f.read().filter((m) => m.argv);
+		assert.equal(starts.length, 2, "a separate agy process, not the conversation's session");
+		const sent = r.prompts().at(-1)!;
+		assert.equal(sent.length, 1);
+		assert.match(sent[0].text, /^You are a context summarization assistant[^]*\[User\]: fix the build/, "pi's prompt and conversation, as text");
+		assert.equal(methods(r.f.read()).filter((m) => m === "session/close").length, 1, "closed after");
+		const next = await r.turn("next");
+		assert.equal(next.msg.responseId, r.messages[2].responseId, "the conversation's session goes on");
+		assert.deepEqual(next.msg.usage.agyActual, { input: 1200 + 9_000, output: 80 + 700, cacheRead: 300, cacheWrite: 0 }, "and its next reply carries the summary's tokens for Deckhand's Usage");
+		assert.equal(next.msg.usage.input, 1200, "pi's own fields stay the turn's");
+	} finally {
+		await r.ag.closeAll();
+	}
+	for (const [knob, why] of [["error", /^Antigravity could not write pi's summary: Prompt is too long\b/], ["empty", /^Antigravity did not write pi's summary \(no text\)$/]] as const) {
+		const e = rig({ FAKE_AGY_SUMMARY: knob });
+		try {
+			const failed = await drive(e.ag.provider.streamSimple(MODEL, { messages: SUMMARY_REQUEST }, { sessionId: "x" }));
+			assertContract(failed.events, failed.msg);
+			assert.equal(failed.msg.stopReason, "error", knob);
+			assert.match(failed.msg.errorMessage, why);
+			assert.equal(textOfMsg(failed.msg), "", "never a placeholder pi could store");
+		} finally {
+			await e.ag.closeAll();
+		}
+	}
+});
+
+test("replays refused; busy refused", async () => {
+	const r = rig();
+	try {
 		r.messages.push(user("hi"));
 		const replay = await drive(r.ag.provider.streamSimple(MODEL, { messages: r.messages }, { sessionId: "pi-1", disableContinuation: true }));
 		assert.equal(replay.msg.stopReason, "error");
@@ -2298,7 +2331,7 @@ test("/antigravity compact and session_before_compact target only the live idle 
 			assert.deepEqual(pi.extensions[0].commands.get("antigravity").getArgumentCompletions("comp"), [{ value: "compact", label: "compact" }]);
 			await command();
 			assert.match(notes.at(-1)!, /No live Antigravity session/);
-			assert.deepEqual(await h({ ...base, reason: "manual" }, ctx), { compaction: { summary: SUMMARY_TEXT, ...base.preparation } });
+			assert.equal(await h({ ...base, reason: "manual" }, ctx), undefined, "no live agy session: pi summarizes (agy writes it), never a placeholder");
 			const initial = await turn("occupancy:410000");
 			assert.equal(initial.usage.totalTokens, 410_000);
 			const savedBranch = [...branch];
@@ -2315,7 +2348,7 @@ test("/antigravity compact and session_before_compact target only the live idle 
 			await run(pi, "antigravity", "compact", { ...ctx, sessionManager: { ...ctx.sessionManager, getBranch: () => savedBranch } });
 			assert.match(notes.at(-1)!, /No live Antigravity session/, "older branch is not the agy tip");
 			assert.equal(compactPrompts(f).length, 1);
-			assert.deepEqual(await h({ ...base, reason: "manual" }, ctx), { compaction: { summary: "Compacted the provider context.", ...base.preparation } });
+			assert.equal(await h({ ...base, reason: "manual" }, ctx), undefined, "agy compacted; then pi summarizes and cuts its transcript");
 			assert.deepEqual(compactPrompts(f).map((m) => m.params.prompt), [COMPACT_PROMPT, COMPACT_PROMPT], "never forwards pi's summary instructions");
 
 			const ac = new AbortController();
@@ -2335,7 +2368,7 @@ test("/antigravity compact and session_before_compact target only the live idle 
 });
 
 for (const behavior of ["shrink", "no-usage", "error", "noop", "slow"]) {
-	test(`manual session_before_compact ${behavior}: preserves the live anchor or cancels without cutting pi's transcript`, async (t) => {
+	test(`manual session_before_compact ${behavior}: agy's /compact, then pi's own compaction; or cancels without cutting pi's transcript`, async (t) => {
 		const f = fake();
 		await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: behavior }).env, async () => {
 			const pi = await loadExtension();
@@ -2357,10 +2390,10 @@ for (const behavior of ["shrink", "no-usage", "error", "noop", "slow"]) {
 				const result = await h({ reason: "manual", branchEntries: [...branch], preparation, signal: new AbortController().signal }, ctx);
 				assert.equal(compactPrompts(f).length, 1);
 				if (behavior === "shrink" || behavior === "no-usage") {
-					assert.equal(result.compaction.firstKeptEntryId, answer.id);
-					assert.equal(result.compaction.tokensBefore, preparation.tokensBefore);
-					assert.match(result.compaction.summary, behavior === "shrink" ? /Compacted the provider context/ : /without reporting the new context usage/);
-					branch.splice(0, branch.findIndex((e) => e.id === result.compaction.firstKeptEntryId));
+					assert.equal(result, undefined, "pi summarizes (agy writes it) and cuts at its own point");
+					assert.equal(warnings.length, 0);
+					// pi keeps its recent turns: the answer that links its transcript to agy's session
+					branch.splice(0, branch.findIndex((e) => e.id === answer.id));
 					assert.equal((await turn("next")).responseId, initial.responseId);
 				} else {
 					assert.deepEqual(result, { cancel: true });
@@ -3165,7 +3198,7 @@ test("auto and manual compaction recognize agy 1.5.18's silent checkpoint summar
 	}
 });
 
-test("manual session_before_compact succeeds instead of cancelling when agy 1.5.18 reports summarizer usage", async () => {
+test("manual session_before_compact proceeds (pi summarizes) instead of cancelling when agy 1.5.18 reports summarizer usage", async () => {
 	const f = fake();
 	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: "summarizer" }).env, async () => {
 		const pi = await loadExtension();
@@ -3179,9 +3212,7 @@ test("manual session_before_compact succeeds instead of cancelling when agy 1.5.
 			ctx.ui.notify = (message: string, level: string) => { if (level === "warning") warnings.push(message); };
 			const result = await h({ reason: "manual", branchEntries: [...branch], preparation: { firstKeptEntryId: answer.id, tokensBefore: 495_441 }, signal: new AbortController().signal }, ctx);
 			assert.deepEqual(warnings, []);
-			assert.ok(result?.compaction, `expected compaction to proceed, got ${JSON.stringify(result)}`);
-			assert.equal(result.compaction.firstKeptEntryId, answer.id);
-			assert.match(result.compaction.summary, /Antigravity compacted context \(was 495,441 tokens; new occupancy appears on the next turn\)/);
+			assert.equal(result, undefined, "not cancelled: pi summarizes (agy writes it) and cuts");
 			assert.equal(compactPrompts(f).length, 1);
 			// Next turn stays on the same compacted agy session.
 			const after = await turn("occupancy:37708/1048576");
@@ -3268,7 +3299,7 @@ test("silent /compact without usage_update remains unverified, and resumed resta
 	}
 });
 
-test("threshold session_before_compact records non-cutting pi compaction boundary after agy silent auto-compaction instead of cancelling", async () => {
+test("threshold session_before_compact after agy's silent auto-compaction lets pi summarize and cut (once), never storing a copied summary", async () => {
 	const f = fake();
 	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log, FAKE_AGY_COMPACT: "summarizer" }).env, async () => {
 		const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
@@ -3278,49 +3309,35 @@ test("threshold session_before_compact records non-cutting pi compaction boundar
 			const { ctx, branch, turn } = extensionConversation(pi);
 			ctx.model = { ...MODEL, contextWindow: 1_000_000 };
 			await turn("occupancy:100000/1048576");
-			const firstEntry = branch[0]!;
 			const initial = await turn("occupancy:402246/1048576");
 			const answer = branch.at(-1)!;
 			assert.equal(initial.usage.totalTokens, 402_246);
 			assert.match(thinkingOf(initial), /Antigravity compacted context \(was 402,246 tokens; new occupancy appears on the next turn\)/);
 			assert.equal(compactPrompts(f).length, 1);
 
-			// Overflow still cancels without consuming the threshold boundary; threshold records a non-cutting compaction once.
+			// Overflow still cancels without consuming the one-shot; threshold lets pi compact once.
 			const shell = { type: "message", id: "shell", message: { role: "bashExecution", command: "echo hi", output: "hi" } };
 			const withTrailing = [...branch, shell];
 			const prep = { firstKeptEntryId: shell.id, tokensBefore: 402_246 };
 			assert.deepEqual(await h({ reason: "overflow", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), { cancel: true });
-
-			const auto = await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx);
-			assert.ok(auto?.compaction, `expected pi compaction entry instead of cancel, got ${JSON.stringify(auto)}`);
-			assert.equal(auto.compaction.firstKeptEntryId, firstEntry.id, "keeps the whole branch without cutting pi's transcript");
-			assert.equal(auto.compaction.tokensBefore, 402_246);
-			assert.match(auto.compaction.summary, /Antigravity compacted context \(was 402,246 tokens; new occupancy appears on the next turn\)/);
+			assert.equal(await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), undefined, "pi runs its own compaction (agy writes the summary) and cuts");
 			assert.equal(compactPrompts(f).length, 1, "does not re-send /compact to agy");
+			assert.deepEqual(await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), { cancel: true }, "one-shot: no loop");
 
-			// One-shot: a repeat threshold hook on the same message cancels instead of looping.
-			assert.deepEqual(await h({ reason: "threshold", branchEntries: withTrailing, preparation: prep, signal: new AbortController().signal }, ctx), { cancel: true });
-
-			// Simulate pi appending the compaction entry (projected as a compactionSummary followed by the kept entries).
-			const summaryMsg = { role: "compactionSummary", summary: auto.compaction.summary, tokensBefore: auto.compaction.tokensBefore, timestamp: Date.now() };
-			const projected = [summaryMsg, ...branch.map((e) => e.message), user("occupancy:37708/1048576")];
-			const st = prov(pi, "antigravity");
-			const after = await drive(st.streamSimple(ctx.model, { messages: projected }, { sessionId: "active-pi-session" }));
+			// pi cut its transcript (its summary first, its recent turns kept): agy's session goes on.
+			const summaryMsg = { role: "compactionSummary", summary: "## Goal\nSummary", tokensBefore: 402_246, timestamp: Date.now() };
+			const projected = [summaryMsg, answer.message, user("occupancy:37708/1048576")];
+			const after = await drive(prov(pi, "antigravity").streamSimple(ctx.model, { messages: projected }, { sessionId: "active-pi-session" }));
 			assert.equal(after.msg.responseId, initial.responseId);
 			assert.equal(after.msg.usage.totalTokens, 37_708);
-			branch.push({ type: "compaction", id: "cmp1", firstKeptEntryId: answer.id, summary: "manual cut", tokensBefore: 402_246 });
+			branch.push({ type: "compaction", id: "cmp1", firstKeptEntryId: answer.id, summary: "## Goal\nSummary", tokensBefore: 402_246 });
 			branch.push({ type: "message", id: `e${branch.length}`, message: user("occupancy:37708/1048576") });
 			branch.push({ type: "message", id: `e${branch.length}`, message: after.msg });
-			assert.equal(compactPrompts(f).length, 1);
 
-			// When a prior compaction already trimmed older entries, a later auto-compaction preserves that boundary and its summary (does not resurrect older entries or drop the prior summary).
+			// A later auto-compaction lets pi compact again; an unconsumed one is cleared when the next turn starts.
 			await turn("occupancy:410000/1048576");
 			assert.equal(compactPrompts(f).length, 2);
-			const auto2 = await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 410_000 }, signal: new AbortController().signal }, ctx);
-			assert.equal(auto2?.compaction?.firstKeptEntryId, answer.id, "preserves prior compaction boundary");
-			assert.match(auto2?.compaction?.summary ?? "", /^manual cut\n\nAntigravity compacted context \(was 410,000 tokens/);
-
-			// An unconsumed pending auto-compaction is cleared when the next turn starts.
+			assert.equal(await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 410_000 }, signal: new AbortController().signal }, ctx), undefined);
 			await turn("occupancy:435000/1048576");
 			assert.equal(compactPrompts(f).length, 3);
 			const later = await turn("occupancy:35000/1048576");
@@ -3332,7 +3349,7 @@ test("threshold session_before_compact records non-cutting pi compaction boundar
 	});
 });
 
-test("threshold session_before_compact also records non-cutting boundary when agy shrinks but stays above threshold", async () => {
+test("threshold session_before_compact also lets pi compact when agy shrinks but stays above threshold", async () => {
 	const f = fake();
 	// Standard fake-agy shrinks to 35,000; reserveTokens 980,000 on 1M window gives a 20,000 threshold so 35,000 > 20,000.
 	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log }).env, async () => {
@@ -3345,10 +3362,151 @@ test("threshold session_before_compact also records non-cutting boundary when ag
 			const initial = await turn("occupancy:50000");
 			assert.equal(initial.usage.totalTokens, 35_000);
 			assert.equal(compactPrompts(f).length, 1);
-			const auto = await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 35_000 }, signal: new AbortController().signal }, ctx);
-			assert.ok(auto?.compaction, `expected non-cutting boundary when afterUsed > threshold, got ${JSON.stringify(auto)}`);
-			assert.equal(auto.compaction.firstKeptEntryId, branch[0]!.id);
-			assert.equal(auto.compaction.tokensBefore, 50_000);
+			assert.equal(await h({ reason: "threshold", branchEntries: [...branch], preparation: { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 35_000 }, signal: new AbortController().signal }, ctx), undefined);
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+/** extensionConversation with what agent_settled reads: the mode, ctx.compact (recorded), the leaf, pi's projection (`older` before the branch). */
+function settledConversation(pi: any) {
+	const c = extensionConversation(pi);
+	const calls: any[] = [];
+	const older: any[] = [];
+	Object.assign(c.ctx, { model: { ...MODEL, contextWindow: 1_000_000 }, mode: "tui", compact: (o: any) => void calls.push(o), hasPendingMessages: () => false });
+	Object.assign(c.ctx.sessionManager, {
+		getLeafId: () => c.branch.at(-1)?.id,
+		buildSessionProjection: () => ({ messages: [...older, ...c.branch.filter((e) => e.type === "message").map((e) => e.message)] }),
+	});
+	const handler = (name: string) => pi.extensions[0].handlers.get(name)[0];
+	const settled = (aborted = false) => handler("agent_settled")({ type: "agent_settled", aborted }, c.ctx);
+	return { ...c, calls, older, settled, handler };
+}
+
+test("end of a run: pi compacts its transcript after agy's mid-turn compaction, once per tip, never while one runs, without compacting agy again", async () => {
+	const f = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log }).env, async () => {
+		const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+		await pi.start();
+		try {
+			const { ctx, branch, turn, calls, settled, handler } = settledConversation(pi);
+			await turn("hello");
+			await settled();
+			assert.equal(calls.length, 0, "agy did not compact and pi's transcript is small");
+			const msg = await turn("midturn:steps");
+			assert.match(thinkingOf(msg), /420,000 → 35,000 tokens/);
+			assert.equal(msg.usage.totalTokens, 85_000, "below the threshold: pi's own threshold check does not fire");
+			await settled(true);
+			assert.equal(calls.length, 0, "not after an aborted run");
+			// agy still runs a step (a tool call, say): never compacted under it
+			const ac = new AbortController();
+			const inFlight = turn("slow", ac.signal);
+			await new Promise((res) => setTimeout(res, 150));
+			await settled();
+			assert.equal(calls.length, 0, "not while agy runs a step or tool call");
+			ctx.isIdle = () => false;
+			ac.abort();
+			await inFlight;
+			await settled();
+			assert.equal(calls.length, 0, "not while pi is not idle");
+			ctx.isIdle = () => true;
+			await settled();
+			assert.equal(calls.length, 1, "pi's transcript is cut after agy's mid-turn compaction");
+			await settled();
+			assert.equal(calls.length, 1, "never while one runs");
+			const prompts = compactPrompts(f).length;
+			const prep = { firstKeptEntryId: branch.at(-1)!.id, tokensBefore: 85_000 };
+			assert.equal(await handler("session_before_compact")({ reason: "manual", branchEntries: [...branch], preparation: prep, signal: new AbortController().signal }, ctx), undefined, "pi's compaction enters as manual: pi summarizes");
+			assert.equal(compactPrompts(f).length, prompts, "agy is not compacted again");
+			calls[0].onComplete({ estimatedTokensAfter: 30_000 });
+			await handler("session_compact")({}, ctx);
+			await settled();
+			assert.equal(calls.length, 1, "once per tip");
+			await turn("hello again");
+			await settled();
+			assert.equal(calls.length, 1, "no loop: agy's compaction is covered and the transcript is small");
+			// agy compacts again, but pi's compaction fails: not tried again at that tip
+			await turn("midturn:steps");
+			await handler("session_compact_failed")({}, ctx);
+			await settled();
+			assert.equal(calls.length, 1, "a failed compaction is not retried in the same run");
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+test("end of a run: pi compacts when its transcript outgrew the threshold though agy's context is small (no hidden jump on a model switch); not in a one-shot run, not again below a failed estimate", async () => {
+	const f = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log }).env, async () => {
+		const pi = await loadExtension(() => ({ compaction: { enabled: true, reserveTokens: 600_000 } }));
+		await pi.start();
+		try {
+			const { ctx, branch, turn, calls, older, settled } = settledConversation(pi);
+			const small = await turn("occupancy:30000");
+			assert.equal(small.usage.totalTokens, 30_000, "agy's own meter reads 3%");
+			older.push({ role: "assistant", content: [{ type: "text", text: "x".repeat(1_700_000) }] }); // ≈425k tokens of older transcript
+			ctx.mode = "print";
+			await settled();
+			assert.equal(calls.length, 0, "a one-shot (print) run ends here");
+			ctx.mode = "tui";
+			ctx.hasPendingMessages = () => true;
+			await settled();
+			assert.equal(calls.length, 0, "messages wait");
+			ctx.hasPendingMessages = () => false;
+			await settled();
+			assert.equal(calls.length, 1, "the transcript another model would get (≈425k) is over the 400k threshold: pi compacts");
+			calls[0].onError(new Error("Summarization failed"));
+			await turn("next");
+			await settled();
+			assert.equal(calls.length, 1, "not retried until the transcript grows");
+			older.push({ role: "user", content: "y".repeat(100_000) });
+			await turn("more");
+			await settled();
+			assert.equal(calls.length, 2, "tried again once it grew");
+			calls[1].onComplete({ estimatedTokensAfter: 21_000 });
+			ctx.model = { provider: "anthropic", id: "x", contextWindow: 200_000 };
+			branch.push({ type: "message", id: "other", message: user("on another model") });
+			await settled();
+			assert.equal(calls.length, 2, "another provider's runs are pi's own business");
+		} finally {
+			await pi.fire("session_shutdown");
+		}
+	});
+});
+
+test("usage: agy's /compact calls and pi's summaries count in the real totals (usage.agyActual), pi's own fields unchanged", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000 });
+	try {
+		const { msg } = await r.turn("occupancy:410000");
+		assert.match(thinkingOf(msg), /410,000 → 35,000 tokens/);
+		assert.deepEqual([msg.usage.input, msg.usage.output, msg.usage.cacheRead, msg.usage.totalTokens], [1200, 80, 300, 35_000]);
+		assert.deepEqual(msg.usage.agyActual, { input: 1200 + 400, output: 80 + 60, cacheRead: 300 + 50_000, cacheWrite: 0 }, "the end-of-turn /compact");
+		await r.ag.compact("pi-1", MODEL.id, msg); // a manual /compact, between turns
+		const next = await r.turn("next");
+		assert.deepEqual(next.msg.usage.agyActual, { input: 1200 + 400, output: 80 + 60, cacheRead: 300 + 50_000, cacheWrite: 0 }, "the manual /compact rides on the next reply");
+		const plain = await r.turn("plain");
+		assert.equal(plain.msg.usage.agyActual, undefined, "nothing beyond the turn's own: no extra field");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("pi's summary through the extension runs agy with no tools (its no-tools launch)", async () => {
+	const f = fake();
+	await withEnv(signedInAccountsEnv({ FAKE_AGY_LOG: f.log }).env, async () => {
+		const pi = await loadExtension();
+		await pi.start();
+		try {
+			const { ctx, turn } = extensionConversation(pi);
+			await turn("hello"); // agy's version is known from here
+			const s = await drive(prov(pi, "antigravity").streamSimple(ctx.model, { messages: SUMMARY_REQUEST }, { sessionId: "x" }));
+			assert.equal(s.msg.stopReason, "stop", s.msg.errorMessage);
+			const starts = f.read().filter((m) => m.argv);
+			assert.equal(starts.length, 2);
+			assert.ok(!starts[0].argv.includes("--include-default-customizations=false"), "the conversation keeps its tools");
+			assert.ok(starts[1].argv.includes("--include-default-customizations=false"), JSON.stringify(starts[1].argv));
 		} finally {
 			await pi.fire("session_shutdown");
 		}

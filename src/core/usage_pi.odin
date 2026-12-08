@@ -382,10 +382,14 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 		prov = cut_utf8(prov, USAGE_TEXT_MAX)
 		model := cut_utf8(strings.trim_space(string(msg["model"].(json.String) or_else "")), USAGE_TEXT_MAX)
 
-		inp := num_i64(u, "input")
-		outp := num_i64(u, "output")
-		cr := num_i64(u, "cacheRead")
-		cw := num_i64(u, "cacheWrite")
+		// Antigravity's real counts when the visible ones are not (a subagent's are its context size;
+		// agy's /compact calls and pi's summaries ride on the next reply): integrations/pi/lib/antigravity.ts usageOf
+		tok := u
+		if a, aok := u["agyActual"].(json.Object); aok do tok = a
+		inp := num_i64(tok, "input")
+		outp := num_i64(tok, "output")
+		cr := num_i64(tok, "cacheRead")
+		cw := num_i64(tok, "cacheWrite")
 		cost := 0.0
 		if co, cok := u["cost"].(json.Object); cok do cost = num_f64(co, "total")
 		if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue

@@ -14,8 +14,9 @@
 // number), "crash", "permission", "question", "elicit", "fsread",
 // "slow" (streams until cancelled), "stubborn" (ignores cancel), "late" (an update after the
 // prompt ended), "refuse"; a line "occupancy:<tokens>" sends usage_update (window 1M).
-// Bare /compact shrinks to 35k; FAKE_AGY_COMPACT can instead be noop, no-usage, capacity,
-// error, slow, stubborn, permission, question-request or question.
+// Bare /compact shrinks to 35k (and reports COMPACT_USAGE); FAKE_AGY_COMPACT can instead be noop,
+// no-usage, capacity, error, slow, stubborn, permission, question-request or question. A prompt
+// that starts with pi's summarization prompt is answered with a summary (FAKE_AGY_SUMMARY).
 // Environment: FAKE_AGY_LOG (every message received, one JSON per line), FAKE_AGY_VERSION (default
 // 1.5.18; some builds report agy_acp_server_1.5.12), FAKE_AGY_NO_IMAGE=1 (promptCapabilities.image false),
 // FAKE_AGY_SIGNED_OUT=1 (no sign-in: authenticate prints the link; with --gemini-dir, signed in
@@ -31,6 +32,9 @@ import { spawn as spawnChild } from "node:child_process";
 const env = process.env;
 // FAKE_AGY_USAGE=1: each permission-shaped turn reports this usage (a follow-up adds up)
 const FAKE_USAGE = env.FAKE_AGY_USAGE === "1" ? { inputTokens: 100, outputTokens: 10, cachedReadTokens: 5 } : undefined;
+// what a bare /compact and a summary for pi report spending
+const COMPACT_USAGE = { inputTokens: 400, outputTokens: 60, cachedReadTokens: 50_000 };
+const SUMMARY_USAGE = { inputTokens: 9_000, outputTokens: 700, cachedReadTokens: 0 };
 const log = (x) => env.FAKE_AGY_LOG && fs.appendFileSync(env.FAKE_AGY_LOG, `${JSON.stringify(x)}\n`);
 // how it ends: on stdin's end it exits, unless FAKE_AGY_HOLD_ON=1 (then it also ignores SIGTERM)
 const HOLD_ON = env.FAKE_AGY_HOLD_ON === "1";
@@ -374,7 +378,17 @@ function serve() {
 				update(s.id, { sessionUpdate: "usage_update", used, size: s.size ?? 1_000_000 });
 			}
 			update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted the provider context." } });
-			return turn.end("end_turn");
+			if (active !== turn) return;
+			active = undefined;
+			return send({ id, result: { stopReason: "end_turn", usage: COMPACT_USAGE } });
+		}
+		// pi's own summary (lib/antigravity.ts summarize): FAKE_AGY_SUMMARY=error|empty, else a summary
+		// naming the prompt's length, with SUMMARY_USAGE
+		if (text.startsWith("You are a context summarization assistant")) {
+			s.summaries = (s.summaries ?? 0) + 1;
+			if (env.FAKE_AGY_SUMMARY === "error") return send({ id, error: { code: -32603, message: "Prompt is too long" } });
+			if (env.FAKE_AGY_SUMMARY !== "empty") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `## Goal\nSummary of ${text.length} chars` } });
+			return send({ id, result: { stopReason: "end_turn", usage: SUMMARY_USAGE } });
 		}
 		const occupancy = /^occupancy:(\d+)(?:\/(\d+))?$/m.exec(said);
 		if (occupancy) {

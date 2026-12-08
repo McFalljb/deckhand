@@ -118,6 +118,39 @@ usage_pi_scan_and_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, oc_row.line, "7d $0.19")
 }
 
+// An Antigravity reply's `usage.agyActual` (its real counts, when input/cacheRead show a subagent's
+// context size or agy spent tokens outside the turn) is counted instead of the visible fields.
+@(test)
+usage_pi_prefers_agy_actual :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "dh-usage-pi-actual-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(dir)
+	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
+	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
+
+	now := usage_now()
+	ms := (now - 60) * 1000
+	s := strings.concatenate({
+		// scaled to a 184k context, really 655,853 + 14,862,409 + 4,000 output
+		fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":7678,"output":4000,"cacheRead":176322,"cacheWrite":0,"totalTokens":184000,"agyActual":{{"input":655853,"output":4000,"cacheRead":14862409,"cacheWrite":0}},"cost":{{"total":0}}}}}}}}`, ms), "\n",
+		// a bridged-tool leg: its cacheRead is the context size, its real usage is on the last reply
+		fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":0,"output":0,"cacheRead":350000,"cacheWrite":0,"totalTokens":350000,"agyActual":{{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}},"cost":{{"total":0}}}}}}}}`, ms), "\n",
+		// no agyActual: the visible fields
+		fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":1200,"output":80,"cacheRead":300,"cacheWrite":0,"cost":{{"total":0}}}}}}}}`, ms), "\n",
+	}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file_from_bytes(fmt.tprintf("%s/s.jsonl", proj), transmute([]u8)s) == nil, "write")
+
+	res := usage_pi_scan_dir(dir, now, use_cache = false)
+	defer usage_pi_result_free(res)
+	testing.expect_value(t, len(res.entries), 1)
+	if len(res.entries) != 1 do return
+	ag := res.entries[0]
+	testing.expect_value(t, ag.today.turns, i64(2))
+	testing.expect_value(t, ag.today.input, i64(655_853 + 1200))
+	testing.expect_value(t, ag.today.cache_read, i64(14_862_409 + 300))
+	testing.expect_value(t, ag.today.output, i64(4000 + 80))
+}
+
 when TEST_HOOKS {
 @(test)
 usage_pi_incremental_cache :: proc(t: ^testing.T) {

@@ -431,19 +431,23 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_run2.error, "budget"), r_run2.error)
 	testing.expect_value(t, hook_calls, 1)
 
-	// 5. Idle 30-min trigger & session.closed trigger after real work
+	// 5. v3: Idle tick and session.closed MUST NOT auto-launch background single-session reviews,
+	//    while session.closed still cleans up tracking and records review_last_closed.
 	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = 50_000})
 	t0 := time.now()
 	review_session_record_activity(42, "claude", "/work/deckhand", tr_path, 2, 0, now = t0)
 	review_idle_tick(now = time.time_add(t0, 10 * time.Minute))
-	testing.expect_value(t, hook_calls, 1) // not idle 30m yet
+	testing.expect_value(t, hook_calls, 1)
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect_value(t, hook_calls, 2) // fired after 30m idle
+	testing.expect_value(t, hook_calls, 1)
 
-	// session.closed trigger
 	review_session_record_activity(43, "claude", "/work/deckhand", tr_path, 1, 1, now = t0)
 	review_on_session_closed(43, "claude", "/work/deckhand")
-	testing.expect_value(t, hook_calls, 3)
+	testing.expect_value(t, hook_calls, 1)
+	_, still_tracked := review_sessions[43]
+	testing.expect(t, !still_tracked, "review_on_session_closed must still clean up review_sessions[session_id]")
+	testing.expect_value(t, review_last_closed.session_id, "43")
+	testing.expect_value(t, review_last_closed.transcript_path, tr_path)
 }
 
 
@@ -661,17 +665,15 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	}
 
 	t0 := time.now()
-	// A single prompt + plain Turn_Finished_Event must NOT trip the 2-turn activity gate.
+	// v3: automatic idle reviews are permanently disabled (even after >=2 user turns + 31m idle).
 	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix", ts = t0})
 	emit_event(Turn_Finished_Event{session_id = 77, tab_id = 770, harness = "claude", status = "idle", ts = t0})
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
 	testing.expect_value(t, trig_calls, 0)
-	// A second user prompt satisfies the >=2 turns real-work gate and triggers on idle
-	// (2 passes on a clean local Balanced session: Human_Lessons then Full).
 	t1 := time.time_add(t0, 32 * time.Minute)
 	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix 2", ts = t1})
 	review_idle_tick(now = time.time_add(t1, 31 * time.Minute))
-	testing.expect_value(t, trig_calls, 2)
+	testing.expect_value(t, trig_calls, 0)
 }
 
 @(test)
@@ -772,7 +774,7 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	// 2. Stopword filter: fewer than 3 non-stopword tokens must return false without querying.
 	testing.expect(t, !memory_has_prior_transcript_match("please use the same and make it like this", tr_path), "stopwords-only query must not match")
 
-	// 3. Idle tick processes at most 1 due idle session per tick and never double-reviews without >= 2 new turns.
+	// 3. v3: Idle tick and session close NEVER auto-dispatch background reviews, while close cleans up tracking.
 	@(static) idle_calls: int
 	idle_calls = 0
 	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
@@ -786,21 +788,11 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	review_session_record_activity(502, "claude", "/work/deckhand", tr_path, 2, 0, now = t0)
 	t_due := time.time_add(t0, 31 * time.Minute)
 	review_idle_tick(now = t_due)
-	testing.expect_value(t, idle_calls, 1) // at most 1 per tick!
 	review_idle_tick(now = t_due)
-	testing.expect_value(t, idle_calls, 2) // second session on next tick
-
-	// Adding only 1 turn must NOT trigger re-review on idle or close!
-	review_session_record_activity(501, "claude", "/work/deckhand", tr_path, 1, 0, now = t_due)
-	review_idle_tick(now = time.time_add(t_due, 31 * time.Minute))
-	testing.expect_value(t, idle_calls, 2)
 	review_on_session_closed(501, "claude", "/work/deckhand")
-	testing.expect_value(t, idle_calls, 2)
-
-	// Adding 2 new turns DOES allow re-review on close.
-	review_session_record_activity(502, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
 	review_on_session_closed(502, "claude", "/work/deckhand")
-	testing.expect_value(t, idle_calls, 3)
+	testing.expect_value(t, idle_calls, 0)
+	testing.expect_value(t, review_last_closed.session_id, "502")
 
 	// 4. Budget fail-closed on corrupt JSON and symlink.
 	bpath := review_budget_path()
@@ -1175,7 +1167,7 @@ cat "%s"
 	}
 	testing.expect(t, found_redacted_skill, "rejected skill name in applied.json must redact secrets and parse past earlier fences")
 
-	// 5. A failing review_launch_hook runs ONCE across two idle ticks (never retries non-busy failure).
+	// 5. v3: review_idle_tick never invokes review_launch_hook automatically (only explicit review_run does).
 	@(static) fail_hook_calls: int
 	fail_hook_calls = 0
 	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
@@ -1185,7 +1177,7 @@ cat "%s"
 	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
 	review_idle_tick(t0)
 	review_idle_tick(t0)
-	testing.expect_value(t, fail_hook_calls, 1)
+	testing.expect_value(t, fail_hook_calls, 0)
 }
 
 @(test)
@@ -1213,54 +1205,55 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	t0 := time.now()
 	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
 
-	// 1. Session 701 is closed while a review is active -> queued (NOT dropped!).
+	// 1. Session 701 closed while slot active -> v3 NEVER enqueues or auto-launches, still tracks review_last_closed.
 	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
 	review_on_session_closed(701, "claude", "/work/deckhand")
 	testing.expect_value(t, len(queue_dispatched), 0)
+	testing.expect_value(t, len(review_pending_queue), 0)
+	testing.expect_value(t, review_last_closed.session_id, "701")
 
-	// 2. Session 702 is open & idle while a review is active -> NOT prematurely marked reviewed!
+	// 2. Session 702 open & idle -> v3 NEVER auto-launches even after slot becomes free.
 	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
 	review_idle_tick(t0)
 	testing.expect_value(t, len(queue_dispatched), 0)
 
-	// 3. Active review finishes -> first idle tick drains queued closed session 701.
 	review_set_active_for_test(false)
 	review_idle_tick(t0)
-	testing.expect_value(t, len(queue_dispatched), 1)
-	if len(queue_dispatched) == 1 {
-		testing.expect_value(t, queue_dispatched[0], "701")
-	}
-
-	// 4. Next idle tick dispatches open idle session 702 (was not dropped during busy tick!).
 	review_idle_tick(t0)
-	testing.expect_value(t, len(queue_dispatched), 2)
-	if len(queue_dispatched) == 2 {
-		testing.expect_value(t, queue_dispatched[1], "702")
-	}
+	testing.expect_value(t, len(queue_dispatched), 0)
+	testing.expect_value(t, len(review_pending_queue), 0)
 }
 
 @(test)
 review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	old_agent := strings.clone(state.settings.agent_model, context.temp_allocator)
+	old_atlas := strings.clone(state.settings.atlas_model, context.temp_allocator)
 	old_review := strings.clone(state.settings.review_model, context.temp_allocator)
+	old_inv := strings.clone(state.settings.investigator_model, context.temp_allocator)
 	defer {
 		delete(state.settings.agent_model)
 		state.settings.agent_model = old_agent != "" ? strings.clone(old_agent) : ""
+		delete(state.settings.atlas_model)
+		state.settings.atlas_model = old_atlas != "" ? strings.clone(old_atlas) : ""
 		delete(state.settings.review_model)
 		state.settings.review_model = old_review != "" ? strings.clone(old_review) : ""
+		delete(state.settings.investigator_model)
+		state.settings.investigator_model = old_inv != "" ? strings.clone(old_inv) : ""
 	}
-	delete(state.settings.agent_model)
-	state.settings.agent_model = ""
-	delete(state.settings.review_model)
-	state.settings.review_model = ""
+	delete(state.settings.agent_model); state.settings.agent_model = ""
+	delete(state.settings.atlas_model); state.settings.atlas_model = ""
+	delete(state.settings.review_model); state.settings.review_model = ""
+	delete(state.settings.investigator_model); state.settings.investigator_model = ""
 
 	ui := Caller{kind = .UI}
-	// Non-user callers are refused; invalid format is refused.
+	// Non-local callers are refused; invalid format is refused.
+	testing.expect(t, !run_command(Set_Atlas_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_atlas_model")
+	testing.expect(t, !web_may_run("set_atlas_model", .User_Here), "web_may_run must refuse set_atlas_model")
+	testing.expect(t, !run_command(Set_Atlas_Model{model = "no-provider"}, ui).ok, "invalid atlas_model format refused")
 	testing.expect(t, !run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_review_model")
 	testing.expect(t, !run_command(Set_Review_Model{model = "no-provider"}, ui).ok, "invalid model format refused")
 
 	state.settings.atlas_learns = true
-	state.settings.review_model = ""
 	d := Review_Digest_Data{session_id = "s-rm", harness = "pi", project = "/tmp/p", digest_text = "digest"}
 
 	// 1. Both empty -> job_spec.model == "" and review_build_pi_argv omits --model.
@@ -1269,30 +1262,59 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	argv0 := review_build_pi_argv("/usr/bin/pi", spec0)
 	has_model0 := false
 	for a in argv0 do if a == "--model" do has_model0 = true
-	testing.expect(t, !has_model0, "argv must omit --model when both review_model and agent_model are empty")
+	testing.expect(t, !has_model0, "argv must omit --model when atlas_model, review_model, and agent_model are empty")
 
-	// 2. NEVER silently fall back to agent_model when review_model is empty; review refuses to spawn.
+	// 2. NEVER silently fall back to agent_model when atlas_model/review_model is empty; review & investigator refuse.
 	testing.expect(t, run_command(Set_Agent_Model{model = "anthropic/claude-sonnet-4"}, ui).ok)
+	testing.expect_value(t, atlas_effective_model(), "")
 	testing.expect_value(t, review_effective_model(), "")
+	testing.expect_value(t, investigator_effective_model(), "")
 	spec1 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect_value(t, spec1.model, "")
 	out_nomodel := run_command(Review_Run{session_id = "s-nomodel", harness = "pi", project = "/tmp/p", dry_run = false}, ui)
-	testing.expect(t, !out_nomodel.ok, "review must refuse to launch when review_model is empty even if agent_model is set")
+	testing.expect(t, !out_nomodel.ok, "review must refuse to launch when atlas_model is empty even if agent_model is set")
 	testing.expect_value(t, out_nomodel.error, REVIEW_NO_MODEL_MSG)
 
-	// 3. Explicit review_model is used.
-	testing.expect(t, run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, ui).ok)
+	// 3. Consolidated Set_Atlas_Model updates BOTH atlas_model and review_model, and investigator uses it when override is empty.
+	testing.expect(t, run_command(Set_Atlas_Model{model = "anthropic/claude-haiku-4-5"}, ui).ok)
+	testing.expect_value(t, state.settings.atlas_model, "anthropic/claude-haiku-4-5")
 	testing.expect_value(t, state.settings.review_model, "anthropic/claude-haiku-4-5")
+	testing.expect_value(t, atlas_effective_model(), "anthropic/claude-haiku-4-5")
+	testing.expect_value(t, review_effective_model(), "anthropic/claude-haiku-4-5")
+	testing.expect_value(t, investigator_effective_model(), "anthropic/claude-haiku-4-5")
 	spec2 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect_value(t, spec2.model, "anthropic/claude-haiku-4-5")
 	argv2 := review_build_pi_argv("/usr/bin/pi", spec2)
-	testing.expect(t, len(argv2) >= 2 && argv2[len(argv2) - 2] == "--model" && argv2[len(argv2) - 1] == "anthropic/claude-haiku-4-5", "argv uses explicit review_model")
+	testing.expect(t, len(argv2) >= 2 && argv2[len(argv2) - 2] == "--model" && argv2[len(argv2) - 1] == "anthropic/claude-haiku-4-5", "argv uses explicit atlas_model")
 
-	// 4. Clearing review_model returns "" (never reverts to agent_model).
+	// 4. Optional Set_Investigator_Model overrides investigator_effective_model without changing atlas_model.
+	testing.expect(t, run_command(Set_Investigator_Model{model = "anthropic/claude-opus-4-1:high"}, ui).ok)
+	testing.expect_value(t, atlas_effective_model(), "anthropic/claude-haiku-4-5")
+	testing.expect_value(t, investigator_effective_model(), "anthropic/claude-opus-4-1:high")
+	testing.expect(t, run_command(Set_Investigator_Model{model = ""}, ui).ok)
+	testing.expect_value(t, investigator_effective_model(), "anthropic/claude-haiku-4-5")
+
+	// 5. Legacy Set_Review_Model alias updates BOTH atlas_model and review_model.
+	testing.expect(t, run_command(Set_Review_Model{model = "openai/gpt-5.4"}, ui).ok)
+	testing.expect_value(t, state.settings.atlas_model, "openai/gpt-5.4")
+	testing.expect_value(t, state.settings.review_model, "openai/gpt-5.4")
+	testing.expect_value(t, atlas_effective_model(), "openai/gpt-5.4")
+
+	// 6. Clearing via Set_Review_Model or Set_Atlas_Model clears BOTH and returns "" (never reverts to agent_model).
 	testing.expect(t, run_command(Set_Review_Model{model = ""}, ui).ok)
+	testing.expect_value(t, state.settings.atlas_model, "")
 	testing.expect_value(t, state.settings.review_model, "")
+	testing.expect_value(t, atlas_effective_model(), "")
+	testing.expect_value(t, investigator_effective_model(), "")
 	spec3 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect_value(t, spec3.model, "")
+
+	// 7. Legacy snapshot with only review_model mirrors atlas_model on load in state_from_json.
+	legacy_snap := `{"version":1,"next_id":1,"selected_project":0,"current_session":0,"shown_before":0,"settings":{"review_model":"anthropic/claude-haiku-4-5"}}`
+	parsed_st, perr := state_from_json(legacy_snap, context.temp_allocator)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, parsed_st.settings.review_model, "anthropic/claude-haiku-4-5")
+	testing.expect_value(t, parsed_st.settings.atlas_model, "anthropic/claude-haiku-4-5")
 }
 
 @(test)
@@ -1658,8 +1680,15 @@ review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: 
 	_ = os.write_entire_file(empty_tr, transmute([]u8)empty_body)
 
 	before_sync := review_digest_sync_count_for_test()
+	// v3: review_on_session_closed must NOT auto-spawn background review, but still tracks review_last_closed.
 	review_session_record_activity(991, "claude", "/work/deckhand", empty_tr, 2, 0)
 	review_on_session_closed(991, "claude", "/work/deckhand")
+	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn")
+	testing.expect_value(t, review_last_closed.transcript_path, empty_tr)
+
+	// Explicit review_run_apply runs digest off the core thread and skips empty-signal transcripts cleanly!
+	rr_empty, _ := review_run_apply(Review_Run{session_id = "991", harness = "claude", project = "/work/deckhand", transcript_path = empty_tr}, Caller{kind = .UI})
+	testing.expectf(t, rr_empty.ok, "explicit review_run failed: %s", rr_empty.error)
 
 	// Core thread must NOT have executed review_build_digest synchronously!
 	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
@@ -1814,10 +1843,10 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)turn1)
 
-	// 1. First automatic review scans full file, spawns fake pi (0 proposals), and persists watermark!
-	review_session_record_activity(601, "claude", "/work/deckhand", tr_path, 2, 0)
-	review_on_session_closed(601, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "first auto review must finish")
+	// 1. First incremental review scans full file, spawns fake pi (0 proposals), and persists watermark!
+	out_w1 := review_dispatch_internal("601", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
+	testing.expect(t, out_w1.ok && out_w1.launched, out_w1.err)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "first incremental review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	wm1, has_wm1 := review_watermark_get(tr_path, context.temp_allocator)
@@ -1825,11 +1854,11 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	testing.expect_value(t, wm1.last_byte_offset, i64(len(turn1)))
 	testing.expect(t, wm1.last_digest_hash != "", "digest hash must be persisted")
 
-	// 2. Second automatic review on unchanged file skips with 0 tokens burned and 0 pi spawns!
+	// 2. Second incremental review on unchanged file skips with 0 tokens burned and 0 pi spawns!
 	budget_before, _ := review_budget_used_24h()
-	review_session_record_activity(602, "claude", "/work/deckhand", tr_path, 2, 0)
-	review_on_session_closed(602, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "second auto review must finish")
+	out_w2 := review_dispatch_internal("602", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
+	testing.expect(t, out_w2.ok && out_w2.launched, out_w2.err)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "second incremental review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 	budget_after2, _ := review_budget_used_24h()
 	testing.expect_value(t, budget_after2, budget_before)
@@ -1837,9 +1866,9 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	// 3. Appending a non-signal line still skips with 0 tokens burned and 0 pi spawns!
 	turn2_nosig := strings.concatenate({turn1, `{"type":"user","message":{"role":"user","content":"Thanks, looks good!"}}`, "\n"}, context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)turn2_nosig)
-	review_session_record_activity(603, "claude", "/work/deckhand", tr_path, 2, 0)
-	review_on_session_closed(603, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "non-signal append auto review must finish")
+	out_w3 := review_dispatch_internal("603", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
+	testing.expect(t, out_w3.ok && out_w3.launched, out_w3.err)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "non-signal append incremental review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 	budget_after3, _ := review_budget_used_24h()
 	testing.expect_value(t, budget_after3, budget_before)
@@ -1854,9 +1883,9 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d_inc.user_messages), 1)
 	testing.expect(t, strings.contains(d_inc.user_messages[0], "check-core-boundary.sh"), "delta must include only new signal")
 
-	review_session_record_activity(604, "claude", "/work/deckhand", tr_path, 2, 0)
-	review_on_session_closed(604, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "new-signal auto review must finish")
+	out_w4 := review_dispatch_internal("604", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
+	testing.expect(t, out_w4.ok && out_w4.launched, out_w4.err)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "new-signal incremental review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 2)
 	wm2, has_wm2 := review_watermark_get(tr_path, context.temp_allocator)
 	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(turn3_sig)), "watermark must advance to new EOF")
@@ -1985,7 +2014,7 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	emit_event(Prompt_Submitted_Event{session_id = 88, tab_id = 880, harness = "claude", title = "fix", ts = t0})
 	emit_event(Turn_Finished_Event{session_id = 88, tab_id = 880, harness = "claude", status = "idle", ts = t0})
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect_value(t, one_turn_calls, 2) // Human_Lessons + Full on clean local Balanced session
+	testing.expect_value(t, one_turn_calls, 0) // v3: automatic idle reviews are disabled
 
 	// 4. Schema v6 transcript_fts repeated-prompt check finds prior-session repeats and excludes current transcript!
 	db_path := memory_db_path(context.temp_allocator)
@@ -2113,20 +2142,14 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	no_tool_body := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run unit tests before commit"}}` + "\n"
 	_ = os.write_entire_file(no_tool_tr, transmute([]u8)no_tool_body)
 
-	t0 := time.now()
-	review_session_record_activity(90, "claude", "/work/deckhand", inflight_tr, 2, 1, now = t0)
-	review_on_session_closed(90, "claude", "/work/deckhand")
+	out90 := review_dispatch_internal("90", "claude", "/work/deckhand", inflight_tr, dry_run = false, incremental = true)
+	testing.expect(t, out90.ok && out90.launched, out90.err)
 	for _ in 0 ..< 1000 {
 		if os.exists(started_file) do break
 		time.sleep(5 * time.Millisecond)
 	}
-	testing.expect(t, os.exists(started_file), "session 90 fake pi must start before queueing session 91")
+	testing.expect(t, os.exists(started_file), "session 90 fake pi must start before filing inflight papercut")
 	started_sec := time.now()._nsec / 1_000_000_000
-
-	// Enqueue 1-prompt 0-tool session 91 while session 90 is in flight.
-	review_session_record_activity(91, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
-	emit_event(Turn_Finished_Event{session_id = 91, tab_id = 910, harness = "claude", status = "idle", ts = t0})
-	review_on_session_closed(91, "claude", "/work/deckhand")
 
 	// Wait just until the wall-clock second ticks past started_sec (>= digest_started_ts), then
 	// file a papercut while session 90 is still held open on gate_file.
@@ -2150,9 +2173,10 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "session 90 review must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
-	// Drain queued session 91 via idle tick: require_tool_calls=true must skip it (0 pi calls added).
-	review_idle_tick(now = time.time_add(t0, 1 * time.Minute))
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "queued session 91 check must finish")
+	// Dispatching a 1-prompt 0-tool transcript with require_tool_calls=true must skip (0 pi calls added).
+	out91 := review_dispatch_internal("91", "claude", "/work/deckhand", no_tool_tr, dry_run = false, incremental = true, require_tool_calls = true)
+	testing.expect(t, out91.ok && out91.launched, out91.err)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "1-prompt check must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
 
 	// Check session 90 watermark timestamp < inflight papercut ts and next incremental digest picks it up.
@@ -2171,18 +2195,10 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d_next.papercuts), 1)
 	testing.expect(t, d_next.should_review, "papercut filed while review was in flight must trigger next incremental review")
 
-	// 2. Regression (P2 #2): async dispatch of a 1-prompt `require_tool_calls` check must NOT set tr.reviewed=true
-	// before the worker checks d.tool_calls; if it skips (0 tools), a later 2nd prompt + close MUST still trigger!
-	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = t0)
-	emit_event(Turn_Finished_Event{session_id = 92, tab_id = 920, harness = "claude", status = "idle", ts = t0})
-	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "async 1-prompt check must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
-
-	// User sends a 2nd prompt and closes session 92 -> must now trigger review (spawns pi -> count becomes 2)!
-	review_session_record_activity(92, "claude", "/work/deckhand", no_tool_tr, 1, 0, now = time.time_add(t0, 32 * time.Minute))
-	review_on_session_closed(92, "claude", "/work/deckhand")
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "2nd-prompt close review must finish")
+	// Explicit review_run_apply on no_tool_tr (require_tool_calls=false) runs cleanly (count becomes 2).
+	r92, _ := review_run_apply(Review_Run{session_id = "92", harness = "claude", project = "/work/deckhand", transcript_path = no_tool_tr}, Caller{kind = .UI})
+	testing.expectf(t, r92.ok, "explicit review_run failed: %s", r92.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "explicit review_run must finish")
 	testing.expect_value(t, pi_call_count(count_file), 2)
 
 	// 3. Regression (P2 #3): incremental scan on a >64 KiB metadata-heavy Claude transcript must not let
@@ -2373,8 +2389,7 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, review_path_excluded_default("", fmt.tprintf("%s/session.jsonl", chats_dir)), "transcript under chats must be excluded")
 	testing.expect(t, !review_path_excluded_default(proj_a, fmt.tprintf("%s/s.jsonl", env.pi_dir)), "normal project dir must NOT be excluded")
 
-	// 4. review_idle_tick must NOT mark tr.reviewed=true when review_model == "":
-	//    once user sets review_model later, the idle session can still be reviewed!
+	// 4. v3: review_idle_tick and review_on_session_closed NEVER auto-dispatch whether atlas_model is empty or set.
 	@(static) idle_retry_calls: int
 	idle_retry_calls = 0
 	old_hook := review_launch_hook
@@ -2396,19 +2411,14 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	review_session_record_activity(777, "pi", proj_a, idle_tr, 2, 0, now = t_idle)
 	review_idle_tick(now = time.time_add(t_idle, 31 * time.Minute))
 	testing.expect_value(t, idle_retry_calls, 0)
-	// Now user configures review_model -> next idle tick MUST dispatch!
 	state.settings.review_model = "test/review-model"
 	review_idle_tick(now = time.time_add(t_idle, 32 * time.Minute))
-	testing.expect_value(t, idle_retry_calls, 1)
+	testing.expect_value(t, idle_retry_calls, 0)
 
-	// Also verify review_on_session_closed queues when review_model == "" so setting it later retries!
-	state.settings.review_model = ""
 	review_session_record_activity(778, "pi", proj_a, idle_tr, 2, 0, now = t_idle)
 	review_on_session_closed(778, "pi", proj_a)
-	testing.expect_value(t, idle_retry_calls, 1)
-	state.settings.review_model = "test/review-model"
 	review_idle_tick(now = time.time_add(t_idle, 33 * time.Minute))
-	testing.expect_value(t, idle_retry_calls, 2)
+	testing.expect_value(t, idle_retry_calls, 0)
 
 	// 5. Tightened skill command grounding (backticks + shell fences, chained commands, non-shell fences, word boundaries, function calls):
 	digest_real := "Session: s-ground (pi)\n## Commands Failed Then Succeeded\n- Failed: `odin check src/core`\n- Succeeded: `./scripts/check-core-boundary.sh`\n- Note: used merge to make sure everything works.\n"
@@ -2991,7 +3001,8 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	testing.expect_value(t, kinds_count, 1)
 	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
 
-	// 3. Live local untainted interactive Open_Session in Balanced mode DOES run Human_Lessons ahead of Full!
+	// 3. v3: Even on a live local untainted interactive Open_Session in Balanced mode,
+	//    explicit review_run is strictly SINGLE-PASS (.Full only — Human_Lessons auto-write is permanently deleted!).
 	kinds_count = 0
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	tabs := make([dynamic]Tab, context.temp_allocator)
@@ -3001,9 +3012,8 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	})
 	r_live, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
 	testing.expectf(t, r_live.ok, "live review_run failed: %s", r_live.error)
-	testing.expect_value(t, kinds_count, 2)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Human_Lessons)
-	testing.expect_value(t, kinds_seen[1], Review_Run_Kind.Full)
+	testing.expect_value(t, kinds_count, 1)
+	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
 
 	// 4. Restored session (post-restart) AND resumed/existing-file/handed-off session MUST fail closed (Full only).
 	kinds_count = 0
@@ -3145,112 +3155,19 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 }
 
 @(test)
-review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^testing.T) {
+review_v3_single_pass_stages_to_inbox_zero_silent_human_lessons_autowrite :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
 	repo := fmt.tprintf("%s/deckhand", env.root)
 	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo))
-	state.settings.dial_atlas_memory = .Balanced
-
-	// Seed an existing Loaded rule so we can test conflict deferral.
-	_ = os.make_directory_all(memory_store_dir())
-	_, _ = memory_write_apply(Memory_Write{
-		op = "add", text = "Always use spaces for indentation in Odin files", tier = "loaded", target = "memory", kind = "lesson", source = "user",
-	}, Caller{kind = .UI})
-
-	// 1. Direct review_apply_run_proposals on Human_Lessons:
-	//    - 4 qualifying project-scoped Recall lessons -> ONLY first 3 auto-written (cap = 3)
-	//    - unscoped preference -> dropped (NOT auto-written, NOT staged)
-	//    - global lesson -> dropped
-	//    - Loaded lesson -> dropped
-	//    - supersede lesson -> dropped
-	//    - conflicting lesson ("Never use spaces for indentation in Odin files") -> dropped
-	//    - skill -> dropped
-	//    - ZERO Inbox proposals staged!
-	run_dir := fmt.tprintf("%s/hl-run-1", env.root)
-	_ = os.make_directory_all(run_dir)
-	r1 := Review_Async_Run{
-		kind           = .Human_Lessons,
-		clean_eligible = true,
-		run_dir        = run_dir,
-		meta_path      = fmt.tprintf("%s/meta.json", run_dir),
-		applied_path   = fmt.tprintf("%s/applied.json", run_dir),
-		session_id     = "hl-1",
-		harness        = "claude",
-		project        = "deckhand",
-		project_root   = repo,
-		stdout_raw     = "```json\n" +
-			`{"lessons":[` +
-			`{"text":"Run ./build.sh test before opening a PR.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},` +
-			`{"text":"Keep src/core free of window imports.","kind":"fact","why":"user typed","target":"recall","suggested_scope":"project"},` +
-			`{"text":"Prefer rg over grep in deckhand.","kind":"preference","why":"user typed","target":"recall","suggested_scope":"project"},` +
-			`{"text":"Fourth lesson must hit the 3-item per-run cap.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},` +
-			`{"text":"Prefer concise bullet replies.","kind":"preference","why":"unscoped pref","target":"recall","suggested_scope":""}` +
-			`],"skills":[{"name":"no-skill-auto","description":"Must be dropped","body":"1. Run ` + "`./build.sh test`" + ` and verify exit 0.\n2. Check ok.\n\n## Error Recovery\n- Fix errors."}]}` +
-			"\n```",
-	}
-	review_apply_run_proposals(&r1)
-
-	// Verify ZERO Inbox cards staged by Human_Lessons.
-	testing.expect_value(t, pending_proposals_refresh(), 0)
-
-	// Verify EXACTLY 3 entries recorded in weekly-learned.json and written to recall/*.md with src:atlas_auto.
-	wl, wl_err := weekly_learned_list(context.temp_allocator)
-	testing.expect_value(t, wl_err, "")
-	testing.expect_value(t, len(wl), 3)
-
-	rec_lesson, ex_l, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
-	testing.expect(t, ex_l && strings.contains(rec_lesson, "src:atlas_auto"), rec_lesson)
-	testing.expect(t, strings.contains(rec_lesson, "Run ./build.sh test before opening a PR."), rec_lesson)
-	testing.expect(t, !strings.contains(rec_lesson, "Fourth lesson must hit the 3-item per-run cap."), "cap=3 must block 4th item")
-
-	rec_pref, ex_p, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/preference.md", memory_store_dir()), context.temp_allocator)
-	testing.expect(t, ex_p && strings.contains(rec_pref, "Prefer rg over grep in deckhand."), rec_pref)
-	testing.expect(t, !strings.contains(rec_pref, "Prefer concise bullet replies."), "unscoped preference must NOT auto-write")
-
-	// Also verify Loaded, global, supersede, and conflict items are all dropped cleanly.
-	r1b := Review_Async_Run{
-		kind           = .Human_Lessons,
-		clean_eligible = true,
-		run_dir        = run_dir,
-		meta_path      = fmt.tprintf("%s/meta.json", run_dir),
-		applied_path   = fmt.tprintf("%s/applied-1b.json", run_dir),
-		session_id     = "hl-1b",
-		harness        = "claude",
-		project        = "deckhand",
-		project_root   = repo,
-		stdout_raw     = "```json\n" +
-			`{"lessons":[` +
-			`{"text":"Loaded target must never auto-write.","kind":"lesson","why":"test","target":"loaded","suggested_scope":"project"},` +
-			`{"text":"Global scope must never auto-write.","kind":"lesson","why":"test","target":"recall","suggested_scope":"global"},` +
-			`{"text":"Supersede must never auto-write.","kind":"lesson","why":"test","target":"recall","supersedes":"^mem_12345678","suggested_scope":"project"},` +
-			`{"text":"Never use spaces for indentation in Odin files.","kind":"lesson","why":"conflict","target":"recall","suggested_scope":"project"}` +
-			`]}` + "\n```",
-	}
-	review_apply_run_proposals(&r1b)
-	wl_after_1b, _ := weekly_learned_list(context.temp_allocator)
-	testing.expect_value(t, len(wl_after_1b), 3)
-	testing.expect_value(t, pending_proposals_refresh(), 0)
-
-	// 2. Running the same Human_Lessons payload a SECOND time is idempotent (deduped via scope_strip_inline_tags!).
-	r2 := r1
-	r2.applied_path = fmt.tprintf("%s/applied-2.json", run_dir)
-	review_apply_run_proposals(&r2)
-	app2_raw, _, _ := memory_read_text_nofollow(r2.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(app2_raw, `"status":"suppressed_duplicate"`), app2_raw)
-	// First 3 were duplicates; 4th item had not been written yet so only 1 new write could happen -> check duplicate count >= 3.
-	testing.expect_value(t, strings.count(app2_raw, `"suppressed_duplicate"`), 3)
-
-	// 3. End-to-end 2-pass async test with review_install_jobs_launcher() + fake pi script:
-	//    Human_Lessons runs FIRST -> auto-writes Recall lesson -> Full runs SECOND -> dedupes that lesson (0 dup Inbox card)
-	//    and stages the unscoped preference to Inbox!
 	review_loop_reset(env.data_dir)
 	review_install_jobs_launcher()
+	state.settings.atlas_model = "test/review-model"
 	state.settings.review_model = "test/review-model"
 	state.settings.dial_atlas_memory = .Balanced
 
-	tr2_path := fmt.tprintf("%s/two-pass.jsonl", env.claude_dir)
+	tr2_path := fmt.tprintf("%s/single-pass.jsonl", env.claude_dir)
 	tr2_body := fmt.tprintf(
 		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run scripts/check-core-boundary.sh before committing."}}}}` + "\n" +
 		`{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Got it."}}]}}}}` + "\n",
@@ -3258,234 +3175,59 @@ review_human_lessons_apply_cap_scope_dedup_and_two_pass_ordering :: proc(t: ^tes
 	)
 	_ = os.write_entire_file(tr2_path, transmute([]u8)tr2_body)
 	append(&state.claude_history, Claude_Record{
-		id = "two-pass-sid", cwd = repo, project = repo, transcript = tr2_path, harness = .Claude,
+		id = "single-pass-sid", cwd = repo, project = repo, transcript = tr2_path, harness = .Claude,
 	})
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	tabs2 := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs2, Tab{id = 9201, status = .Running, kind = Claude_Tab{session_id = "two-pass-sid", harness = .Claude}})
+	append(&tabs2, Tab{id = 9201, status = .Running, kind = Claude_Tab{session_id = "single-pass-sid", harness = .Claude}})
 	append(&state.open_sessions, Open_Session{
-		id = 9200, agent = .Claude, pi_session_id = "two-pass-sid", cwd = repo, tabs = tabs2,
+		id = 9200, agent = .Claude, pi_session_id = "single-pass-sid", cwd = repo, tabs = tabs2,
 	})
 
 	order_log := fmt.tprintf("%s/order.log", env.root)
-	fake_pi := fmt.tprintf("%s/fake-pi-2pass.sh", env.root)
+	fake_pi := fmt.tprintf("%s/fake-pi-1pass.sh", env.root)
 	fake_script := strings.concatenate({
 		"#!/bin/sh\n",
 		"for a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\n",
 		"IN=$(cat)\n",
 		"if printf '%s' \"$IN\" | grep -q \"Atlas Human-Only Lessons Review\"; then\n",
 		"  echo \"HUMAN_LESSONS\" >> '", order_log, "'\n",
-		`  printf '\140\140\140json\n{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},{"text":"Prefer brief status updates.","kind":"preference","why":"user pref","target":"recall","suggested_scope":""}]}\n\140\140\140\n'`, "\n",
 		"else\n",
 		"  echo \"FULL\" >> '", order_log, "'\n",
-		`  printf '\140\140\140json\n{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},{"text":"Prefer brief status updates.","kind":"preference","why":"user pref","target":"recall","suggested_scope":""}],"skills":[]}\n\140\140\140\n'`, "\n",
 		"fi\n",
+		`printf '\140\140\140json\n{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},{"text":"Prefer brief status updates.","kind":"preference","why":"user pref","target":"recall","suggested_scope":""}],"skills":[]}\n\140\140\140\n'`, "\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
 
-	r_2p, _ := review_run_apply(Review_Run{session_id = "9200"}, Caller{kind = .UI})
-	testing.expectf(t, r_2p.ok, "2-pass review_run failed: %s", r_2p.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "2-pass review must finish both passes cleanly")
+	r_1p, _ := review_run_apply(Review_Run{session_id = "9200"}, Caller{kind = .UI})
+	testing.expectf(t, r_1p.ok, "single-pass review_run failed: %s", r_1p.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "single-pass review must finish cleanly")
 
 	ord_raw, _, _ := memory_read_text_nofollow(order_log, context.temp_allocator)
-	testing.expect_value(t, strings.trim_space(ord_raw), "HUMAN_LESSONS\nFULL")
+	testing.expect_value(t, strings.trim_space(ord_raw), "FULL")
 
-	// Boundary lesson was auto-written by Human_Lessons and deduplicated by Full -> ONLY the unscoped preference is in Inbox!
+	// Zero silent atlas_auto writes to recall/*.md or weekly-learned.json; both lessons staged to Inbox!
+	_, lesson_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
+	testing.expect(t, !lesson_ex, "v3: explicit review_run in Balanced mode must NEVER silently auto-write Recall")
+	wl, _ := weekly_learned_list(context.temp_allocator)
+	testing.expect_value(t, len(wl), 0)
 	props, _ := pending_proposals_snapshot(context.temp_allocator)
-	testing.expect_value(t, len(props), 1)
-	if len(props) == 1 {
-		testing.expect(t, strings.contains(props[0].summary, "Prefer brief status updates."), props[0].summary)
-	}
-	wl_2p, _ := weekly_learned_list(context.temp_allocator)
-	found_boundary := false
-	for e in wl_2p {
-		if strings.contains(e.text, "scripts/check-core-boundary.sh") do found_boundary = true
-	}
-	testing.expect(t, found_boundary, "Human_Lessons auto-write must be recorded in weekly-learned.json")
+	testing.expect_value(t, len(props), 2)
 
-	// 4. Budget with only 1 pass slot left: Human_Lessons skips cleanly (skipped_budget) and Full still runs without over-spending!
-	_ = os.remove(order_log)
-	used_now, _ := review_budget_used_24h()
-	// Give room for ~1 Full pass (~1800 tokens), NOT both passes (~2900+ tokens).
-	state.settings.review_daily_token_budget = used_now + 2000
-	tr3_path := fmt.tprintf("%s/one-slot.jsonl", env.claude_dir)
-	tr3_body := fmt.tprintf(
-		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run odin check before pushing."}}}}` + "\n" +
-		`{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Will do."}}]}}}}` + "\n",
-		repo,
-	)
-	_ = os.write_entire_file(tr3_path, transmute([]u8)tr3_body)
-	state.claude_history[len(state.claude_history) - 1].transcript = tr3_path
-
-	r_1slot, _ := review_run_apply(Review_Run{session_id = "9200"}, Caller{kind = .UI})
-	testing.expectf(t, r_1slot.ok, "1-slot budget review_run failed: %s", r_1slot.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "1-slot budget review must finish")
-	ord_raw2, _, _ := memory_read_text_nofollow(order_log, context.temp_allocator)
-	testing.expect_value(t, strings.trim_space(ord_raw2), "FULL")
-	used_after_1slot, _ := review_budget_used_24h()
-	testing.expect(t, used_after_1slot <= state.settings.review_daily_token_budget, "must not exceed daily budget")
+	// Verify concrete repo guard still rejects non-repo / broad / home roots.
+	comma_repo := fmt.tprintf("%s/Clients/Acme, Inc/app", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", comma_repo))
+	non_git_dir := fmt.tprintf("%s/plain-dir", env.root)
+	_ = os.make_directory_all(non_git_dir)
+	for br in ([]string{comma_repo, non_git_dir, env.notes_dir, env.root, "/", ""}) {
+		testing.expectf(t, !review_project_root_is_concrete_repo(br), "bad root %q must fail concrete repo check", br)
+	}
+	testing.expect(t, review_project_root_is_concrete_repo(repo), "concrete git repo must pass check")
 
 	delete(state.claude_history)
 	state.claude_history = nil
-}
-
-@(test)
-review_human_lessons_scope_guards_harvest_taint_per_entry_undo_and_queue_eviction :: proc(t: ^testing.T) {
-	env := review_test_setup(t)
-	defer review_test_teardown(env)
-
-	state.settings.dial_atlas_memory = .Balanced
-	_ = os.make_directory_all(memory_store_dir())
-
-	run_dir := fmt.tprintf("%s/hl-guards", env.root)
-	_ = os.make_directory_all(run_dir)
-
-	// 1. Project roots that MUST NEVER auto-write globally:
-	//    - comma path (e.g. /Users/u/Clients/Acme, Inc/app with .git)
-	//    - bracket path (with .git)
-	//    - $HOME (even if ~/.git exists)
-	//    - home_cwd() and ancestor of home_cwd()
-	//    - "/" root
-	//    - non-git directory
-	comma_repo := fmt.tprintf("%s/Clients/Acme, Inc/app", env.root)
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", comma_repo))
-	bracket_repo := fmt.tprintf("%s/Clients/[team]/app", env.root)
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", bracket_repo))
-	non_git_dir := fmt.tprintf("%s/plain-dir", env.root)
-	_ = os.make_directory_all(non_git_dir)
-	env_home := os.get_env("HOME", context.temp_allocator)
-
-	bad_roots := [?]string{
-		comma_repo,
-		bracket_repo,
-		non_git_dir,
-		env_home,
-		env.notes_dir, // home_cwd()
-		env.root,      // ancestor of home_cwd()
-		"/",
-		"",
-	}
-	for br, idx in bad_roots {
-		testing.expectf(t, !review_project_root_is_concrete_repo(br), "bad root %q must fail concrete repo check", br)
-		rb := Review_Async_Run{
-			kind           = .Human_Lessons,
-			clean_eligible = true,
-			run_dir        = run_dir,
-			meta_path      = fmt.tprintf("%s/meta-bad-%d.json", run_dir, idx),
-			applied_path   = fmt.tprintf("%s/app-bad-%d.json", run_dir, idx),
-			session_id     = fmt.tprintf("hl-bad-%d", idx),
-			harness        = "claude",
-			project        = "app",
-			project_root   = br,
-			stdout_raw     = fmt.tprintf(
-				"```json\n{{\"lessons\":[{{\"text\":\"Run bad-root check %d before merging.\",\"kind\":\"lesson\",\"why\":\"user typed\",\"target\":\"recall\",\"suggested_scope\":\"project\"}}]}}\n```",
-				idx,
-			),
-		}
-		review_apply_run_proposals(&rb)
-	}
-	wl0, _ := weekly_learned_list(context.temp_allocator)
-	testing.expect_value(t, len(wl0), 0)
-	_, lesson_ex0, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
-	testing.expect(t, !lesson_ex0, "bad project roots must NEVER write untagged/global Recall notes")
-
-	// 2. Live session taint arriving BETWEEN dispatch and harvest drops auto-writes at harvest!
-	good_repo := fmt.tprintf("%s/good-repo", env.root)
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", good_repo))
-	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
-	t_tabs := make([dynamic]Tab, context.temp_allocator)
-	append(&t_tabs, Tab{id = 9301, status = .Running, kind = Claude_Tab{session_id = "mid-taint-sid", harness = .Claude}})
-	append(&state.open_sessions, Open_Session{
-		id                   = 9300,
-		agent                = .Claude,
-		pi_session_id        = "mid-taint-sid",
-		cwd                  = good_repo,
-		tabs                 = t_tabs,
-		agent_text_delivered = true, // arrived mid-run after Human_Lessons was already dispatched with clean_eligible=true
-	})
-	r_mid := Review_Async_Run{
-		kind           = .Human_Lessons,
-		clean_eligible = true,
-		run_dir        = run_dir,
-		meta_path      = fmt.tprintf("%s/meta-mid.json", run_dir),
-		applied_path   = fmt.tprintf("%s/app-mid.json", run_dir),
-		session_id     = "9300",
-		harness        = "claude",
-		project        = "good-repo",
-		project_root   = good_repo,
-		stdout_raw     = "```json\n" +
-			`{"lessons":[{"text":"Run harvest-taint check before shipping.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"}]}` +
-			"\n```",
-	}
-	review_apply_run_proposals(&r_mid)
-	wl_mid, _ := weekly_learned_list(context.temp_allocator)
-	testing.expect_value(t, len(wl_mid), 0)
-	_, lesson_ex_mid, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
-	testing.expect(t, !lesson_ex_mid, "mid-run taint detected at harvest must drop all Human_Lessons auto-writes")
-
-	// 3. Single Human_Lessons run writes 2 lessons to recall/lesson.md -> archiving the FIRST (older)
-	//    lesson by mem_id succeeds, removes it from recall/lesson.md and weekly-learned.json,
-	//    and keeps the SECOND lesson intact in both!
-	state.open_sessions[0].agent_text_delivered = false
-	r_two := Review_Async_Run{
-		kind           = .Human_Lessons,
-		clean_eligible = true,
-		run_dir        = run_dir,
-		meta_path      = fmt.tprintf("%s/meta-two.json", run_dir),
-		applied_path   = fmt.tprintf("%s/app-two.json", run_dir),
-		session_id     = "9300",
-		harness        = "claude",
-		project        = "good-repo",
-		project_root   = good_repo,
-		stdout_raw     = "```json\n" +
-			`{"lessons":[` +
-			`{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"first typed lesson","target":"recall","suggested_scope":"project"},` +
-			`{"text":"Run python3 scripts/check-env-reads.py after env edits.","kind":"lesson","why":"second typed lesson","target":"recall","suggested_scope":"project"}` +
-			`]}` + "\n```",
-	}
-	review_apply_run_proposals(&r_two)
-
-	wl_two, _ := weekly_learned_list(context.temp_allocator)
-	if !testing.expect_value(t, len(wl_two), 2) do return
-	first_id := strings.clone(wl_two[0].id, context.temp_allocator)
-	second_id := strings.clone(wl_two[1].id, context.temp_allocator)
-
-	arch_res, _ := memory_write_apply(Memory_Write{
-		op      = "archive",
-		target  = "recall",
-		kind    = "lesson",
-		id      = first_id,
-		version = 1,
-		why     = "Reverted from Learned this week",
-	}, Caller{kind = .UI})
-	testing.expectf(t, arch_res.ok, "archiving older lesson %s failed: %s", first_id, arch_res.error)
-
-	wl_after, _ := weekly_learned_list(context.temp_allocator)
-	testing.expect_value(t, len(wl_after), 1)
-	if len(wl_after) == 1 {
-		testing.expect_value(t, wl_after[0].id, second_id)
-	}
-	rec_l, rec_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
-	testing.expect(t, rec_ex, "recall/lesson.md must still exist")
-	testing.expect(t, !strings.contains(rec_l, first_id), "older undone lesson must be removed from recall/lesson.md")
-	testing.expect(t, strings.contains(rec_l, second_id), "second lesson must remain intact in recall/lesson.md")
-
-	// 4. review_pending_push_front_full eviction when full evicts oldest normal entry, NOT newest!
-	review_pending_clear()
-	for i in 0 ..< REVIEW_PENDING_QUEUE_CAP {
-		review_pending_enqueue(fmt.tprintf("q-sess-%d", i), "claude", good_repo, "", false, false)
-	}
-	testing.expect_value(t, len(review_pending_queue), REVIEW_PENDING_QUEUE_CAP)
-	review_pending_push_front_full("paired-full-sid", "claude", good_repo, "", true, false)
-	testing.expect_value(t, len(review_pending_queue), REVIEW_PENDING_QUEUE_CAP)
-	testing.expect_value(t, review_pending_queue[0].session_id, "paired-full-sid")
-	testing.expect(t, review_pending_queue[0].paired_full, "index 0 must be paired_full")
-	// Oldest normal entry (q-sess-0) must have been evicted; q-sess-1..q-sess-7 must remain!
-	testing.expect_value(t, review_pending_queue[1].session_id, "q-sess-1")
-	testing.expect_value(t, review_pending_queue[REVIEW_PENDING_QUEUE_CAP - 1].session_id, fmt.tprintf("q-sess-%d", REVIEW_PENDING_QUEUE_CAP - 1))
-	review_pending_clear()
 }
 
 @(test)
@@ -3703,4 +3445,160 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 	rec_raw, rec_err := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir), context.temp_allocator)
 	testing.expect(t, rec_err == nil, "recall/lesson.md must exist after Free auto-write")
 	testing.expect(t, strings.contains(string(rec_raw), fmt.tprintf("refs:%s]", sid1)), string(rec_raw))
+}
+
+// Spec §5.1 #13: Structured NDJSON auth error -> trips auth_paused_model on 1st failure;
+// 3 consecutive non-auth runner failures -> trips outcome breaker; cancelled ("stopped")
+// does NOT count; auto-clears on success, model change, or review_reset_breaker;
+// surfaces in state.auth_paused_model, state.review_provider_error, and atlas_overview.
+@(test)
+atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	ui := Caller{kind = .UI}
+	model_a := "claude-bridge-work/claude-opus-5-5"
+	model_b := "anthropic/claude-haiku-4-5"
+	testing.expect(t, run_command(Set_Atlas_Model{model = model_a}, ui).ok, "set_atlas_model failed")
+
+	// 1. Structured NDJSON error classifier recognizes auth errors across type=="error" and
+	//    type=="message_end" (stopReason=="error"), and ignores plain non-JSON stderr text.
+	nd_plain := atlas_classify_ndjson_error("HTTP 401 Unauthorized authentication_error invalid_api_key")
+	testing.expect_value(t, nd_plain.kind, Atlas_Runner_Error_Kind.None)
+
+	auth_cases := [?]string{
+		`{"type":"error","status":401,"errorCode":"authentication_error","message":"OAuth token expired"}`,
+		`{"type":"error","statusCode":403,"error":{"type":"invalid_api_key","message":"Forbidden"}}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}"}}`,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"error","code":"token_expired","errorMessage":"Session not logged in"}}`,
+		`{"type":"error","errorMessage":"OAuth refresh failed: token invalid"}`,
+	}
+	for ac, idx in auth_cases {
+		cl := atlas_classify_ndjson_error(ac)
+		testing.expectf(t, cl.kind == .Auth, "case %d must classify as .Auth, got %v (%s)", idx, cl.kind, ac)
+	}
+
+	nd_non_auth := atlas_classify_ndjson_error(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","status":503,"errorMessage":"Upstream overloaded"}}`)
+	testing.expect_value(t, nd_non_auth.kind, Atlas_Runner_Error_Kind.Error)
+
+	// 2. 1st structured NDJSON auth error via investigate_harvest_run immediately trips auth_paused_model,
+	//    updates state.auth_paused_model & state.review_provider_error, emits notice, and surfaces in atlas_overview!
+	run_dir := fmt.tprintf("%s/hh-inv-auth", env.root)
+	_ = os.make_directory_all(run_dir)
+	notices_before := len(state.notices.items)
+	inv_ctx := Investigate_Async_Context{problem_id = "prob_err_001122334455"}
+	inv_run := Review_Async_Run{
+		run_dir         = run_dir,
+		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
+		model           = model_a,
+		final_status    = "ok",
+		stdout_raw      = `{"type":"message_end","message":{"role":"assistant","stopReason":"error","status":401,"errorMessage":"OAuth token expired sk-proj-secret1234567890abcdef"}}` + "\n",
+		investigate_ctx = &inv_ctx,
+	}
+	investigate_harvest_run(&inv_run)
+
+	testing.expect(t, atlas_health_is_paused_for(model_a), "1st structured auth error must immediately pause model")
+	testing.expect_value(t, state.auth_paused_model, model_a)
+	testing.expect(t, strings.contains(state.review_provider_error, model_a), state.review_provider_error)
+	testing.expect(t, !strings.contains(state.review_provider_error, "sk-proj-secret1234567890abcdef"), "pause reason must redact secrets")
+	testing.expect(t, len(state.notices.items) > notices_before, "auth pause must emit Atlas warning notice")
+
+	// Background dispatch refuses while paused, while atlas_overview exposes auth_paused_model & harness_health immediately!
+	bg_out := review_dispatch_internal("s-bg", "claude", "/work/deckhand", "", dry_run = false, is_background = true)
+	testing.expect(t, !bg_out.ok && bg_out.skipped, "background dispatch must be paused while auth_paused_model matches")
+
+	ov_res, _ := atlas_overview_apply(Atlas_Overview{}, ui)
+	testing.expectf(t, ov_res.ok, "atlas_overview failed: %s", ov_res.error)
+	v_ov, jerr := json.parse_string(ov_res.data, .JSON, false, context.temp_allocator)
+	if testing.expect(t, jerr == nil, "parse atlas_overview JSON") {
+		root := v_ov.(json.Object)
+		apm, apm_ok := root["auth_paused_model"].(json.String)
+		testing.expect(t, apm_ok && string(apm) == model_a, ov_res.data)
+		hh, hh_ok := root["harness_health"].(json.Object)
+		if testing.expect(t, hh_ok, "harness_health present in atlas_overview") {
+			testing.expect(t, hh["paused"].(json.Boolean) == true, "harness_health.paused == true")
+			testing.expect_value(t, string(hh["kind"].(json.String)), "auth")
+			testing.expect_value(t, string(hh["auth_paused_model"].(json.String)), model_a)
+			testing.expect_value(t, string(hh["model"].(json.String)), model_a)
+		}
+	}
+
+	// 3. Auto-clear on model change (Set_Atlas_Model) clears auth_paused_model and review_provider_error immediately.
+	testing.expect(t, run_command(Set_Atlas_Model{model = model_b}, ui).ok)
+	testing.expect(t, !atlas_health_is_paused_for(model_a), "model change must clear prior auth pause")
+	testing.expect_value(t, state.auth_paused_model, "")
+	testing.expect_value(t, state.review_provider_error, "")
+
+	// 4. 3 consecutive non-auth runner failures trip outcome breaker; user-cancelled ("stopped") NEVER counts!
+	atlas_health_record_outcome(model_b, "failed", "", "process exited 1")
+	testing.expect(t, !atlas_health_is_paused_for(model_b), "1st non-auth failure must not trip yet")
+	atlas_health_record_outcome(model_b, "stopped", "", "investigation cancelled")
+	atlas_health_record_outcome(model_b, "stopped", "", "investigation cancelled")
+	testing.expect(t, !atlas_health_is_paused_for(model_b), "user-cancelled stopped runs must never count toward 3-strike breaker")
+	atlas_health_record_outcome(model_b, "timeout", "", "investigation timed out after 300s")
+	testing.expect(t, !atlas_health_is_paused_for(model_b), "2nd non-auth failure must not trip yet")
+	atlas_health_record_outcome(model_b, "invalid_output", "", "missing JSON object in model output")
+	testing.expect(t, atlas_health_is_paused_for(model_b), "3rd consecutive non-auth failure must trip outcome breaker")
+	testing.expect_value(t, state.auth_paused_model, model_b)
+
+	hh_fail := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, hh_fail.paused && hh_fail.kind == "failures" && hh_fail.consecutive_failures == 3, fmt.tprintf("%v", hh_fail))
+
+	// 5. Auto-clear on successful run ("ok") on the same model!
+	atlas_health_record_outcome(model_b, "ok", "", "")
+	testing.expect(t, !atlas_health_is_paused_for(model_b), "successful run must auto-clear outcome breaker")
+	testing.expect_value(t, state.auth_paused_model, "")
+	testing.expect_value(t, state.review_provider_error, "")
+	hh_ok := atlas_health_snapshot(context.temp_allocator)
+	testing.expect(t, !hh_ok.paused && hh_ok.kind == "ok" && hh_ok.consecutive_failures == 0, fmt.tprintf("%v", hh_ok))
+
+	// 6. Auto-clear via review_reset_breaker AND Set_Investigator_Model matching paused model!
+	inv_only := "openai/gpt-5.4"
+	testing.expect(t, run_command(Set_Investigator_Model{model = inv_only}, ui).ok)
+	atlas_health_record_outcome(inv_only, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	testing.expect(t, atlas_health_is_paused_for(inv_only), "auth error on investigator override pauses it")
+	testing.expect(t, run_command(Set_Investigator_Model{model = ""}, ui).ok)
+	testing.expect(t, !atlas_health_is_paused_for(inv_only), "changing investigator override away from paused model clears pause")
+
+	atlas_health_record_outcome(model_b, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	testing.expect(t, atlas_health_is_paused_for(model_b))
+	rok, rerr := review_reset_breaker()
+	testing.expectf(t, rok && rerr == "", "review_reset_breaker failed: %s", rerr)
+	testing.expect(t, !atlas_health_is_paused_for(model_b), "review_reset_breaker must clear Harness Health pause")
+	testing.expect_value(t, state.auth_paused_model, "")
+
+	// 7. End-to-end review_harvest_finished() path with structured NDJSON auth error -> trips auth_paused_model
+	//    on 1st failure even when process exits 0, and explicit user retry succeeding ("ok") auto-clears it!
+	review_loop_reset(env.data_dir)
+	review_install_jobs_launcher()
+	testing.expect(t, run_command(Set_Atlas_Model{model = "test/review-model"}, ui).ok)
+	tr_hh := fmt.tprintf("%s/hh-review.jsonl", env.claude_dir)
+	_ = os.write_entire_file(tr_hh, transmute([]u8)string(
+		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify Harness Health auth pause."}}` + "\n" +
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Will do."}]}}` + "\n",
+	))
+	flag_ok := fmt.tprintf("%s/hh-should-succeed", env.root)
+	fake_pi_hh := fmt.tprintf("%s/fake-pi-hh.sh", env.root)
+	fake_pi_hh_src := fmt.tprintf(
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\nif [ -f %q ]; then\n  printf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n  exit 0\nfi\nprintf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\nexit 0\n",
+		flag_ok,
+	)
+	_ = os.write_entire_file(fake_pi_hh, transmute([]u8)fake_pi_hh_src)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi_hh, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi_hh
+
+	rr_auth, _ := review_run_apply(Review_Run{session_id = "hh-auth-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_auth.ok, "review_run launch failed: %s", rr_auth.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "review_harvest_finished must reap auth error run")
+	testing.expect(t, atlas_health_is_paused_for("test/review-model"), "review_harvest_finished must trip auth_paused_model on structured NDJSON auth error")
+	testing.expect_value(t, state.auth_paused_model, "test/review-model")
+
+	// Explicit user retry runs while paused and auto-clears auth_paused_model on success!
+	_ = os.write_entire_file(flag_ok, transmute([]u8)string("ok\n"))
+	rr_retry, _ := review_run_apply(Review_Run{session_id = "hh-auth-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_retry.ok, "explicit retry review_run failed: %s", rr_retry.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "retry review_harvest_finished must complete")
+	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "successful explicit retry must auto-clear auth_paused_model")
+	testing.expect_value(t, state.auth_paused_model, "")
+	testing.expect_value(t, state.review_provider_error, "")
 }

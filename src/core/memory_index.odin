@@ -3955,7 +3955,7 @@ memory_sync_tick :: proc() {
 
 	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
 		_, _ = policy_suggest_from_clusters()
-		synth_maybe_run_auto_sweep()
+		// v3: automatic background synthesis LLM sweeps are disabled (keep explicit synthesis_run stub).
 	}
 
 	memory_read_session_tick()

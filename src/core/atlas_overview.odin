@@ -141,18 +141,23 @@ atlas_north_star_read_cached :: proc(
 	return
 }
 
-// Syncs state.atlas_pending, state.memory_indexing, and state.memory_sync_gen from in-memory state only (zero disk I/O).
+// Syncs state.atlas_pending, state.memory_indexing, state.memory_sync_gen,
+// state.review_provider_error, and state.auth_paused_model from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
 	pending := mod_pending_count_fast() + rule_pending_count_fast() + pending_proposals_count_fast()
 	indexing := memory_sync_is_running()
 	sync_gen := memory_sync_completed_gen()
-	rev_err := pi_provider_review_error_cached()
-	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen || state.review_provider_error != rev_err {
+	hh := atlas_health_snapshot(context.temp_allocator)
+	rev_err := hh.paused ? hh.reason : ""
+	apm := hh.auth_paused_model
+	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen || state.review_provider_error != rev_err || state.auth_paused_model != apm {
 		state.atlas_pending = pending
 		state.memory_indexing = indexing
 		state.memory_sync_gen = sync_gen
 		delete(state.review_provider_error)
 		state.review_provider_error = rev_err != "" ? strings.clone(rev_err) : ""
+		delete(state.auth_paused_model)
+		state.auth_paused_model = apm != "" ? strings.clone(apm) : ""
 		window_state_changed()
 	}
 }
@@ -230,10 +235,24 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		synth_last_ts, synth_eligible, synth_active)
 	fmt.sbprintf(&b, `,"routing_recommendations_count":%d,"routing_top_recommendation":`, routing_rec_count)
 	json_quote(&b, routing_top_rec)
-	if rpe := pi_provider_review_error_cached(); rpe != "" {
+	hh := atlas_health_snapshot(context.temp_allocator)
+	if hh.paused && hh.reason != "" {
 		strings.write_string(&b, `,"review_provider_error":`)
-		json_quote(&b, rpe)
+		json_quote(&b, hh.reason)
 	}
+	if hh.auth_paused_model != "" {
+		strings.write_string(&b, `,"auth_paused_model":`)
+		json_quote(&b, hh.auth_paused_model)
+	}
+	fmt.sbprintf(&b, `,"harness_health":{{"paused":%v,"model":`, hh.paused)
+	json_quote(&b, hh.model)
+	strings.write_string(&b, `,"auth_paused_model":`)
+	json_quote(&b, hh.auth_paused_model)
+	strings.write_string(&b, `,"kind":`)
+	json_quote(&b, hh.kind)
+	strings.write_string(&b, `,"reason":`)
+	json_quote(&b, hh.reason)
+	fmt.sbprintf(&b, `,"consecutive_failures":%d}}`, hh.consecutive_failures)
 	strings.write_string(&b, `,"weekly_learned":[`)
 	wl_written := 0
 	#reverse for wl in learned {

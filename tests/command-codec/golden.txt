@@ -13594,6 +13594,38 @@ Subagents_Adopt_All.c	dump	Subagents_Adopt_All{archive_native=false, scope="http
 Subagents_Adopt_All.c	p.wire	=dump
 Subagents_Adopt_All.c	ui.wire	=p.wire
 Subagents_Adopt_All.c	clone	same
+Set_Atlas_Model.zero	log	{"type":"set_atlas_model","model":""}
+Set_Atlas_Model.zero	red	=log
+Set_Atlas_Model.zero	wire	=log
+Set_Atlas_Model.zero	var	{"set_atlas_model":{"model":""}}
+Set_Atlas_Model.zero	dump	Set_Atlas_Model{model=""}
+Set_Atlas_Model.zero	p.wire	=dump
+Set_Atlas_Model.zero	ui.wire	=p.wire
+Set_Atlas_Model.zero	clone	same
+Set_Atlas_Model.a	log	{"type":"set_atlas_model","model":"s1272 \"q\\\" \n\t ✓"}
+Set_Atlas_Model.a	red	=log
+Set_Atlas_Model.a	wire	=log
+Set_Atlas_Model.a	var	{"set_atlas_model":{"model":"s1272 \"q\\\" \n\t ✓"}}
+Set_Atlas_Model.a	dump	Set_Atlas_Model{model="s1272 \"q\\\" \n\t ✓"}
+Set_Atlas_Model.a	p.wire	=dump
+Set_Atlas_Model.a	ui.wire	=p.wire
+Set_Atlas_Model.a	clone	same
+Set_Atlas_Model.b	log	{"type":"set_atlas_model","model":"subagent"}
+Set_Atlas_Model.b	red	=log
+Set_Atlas_Model.b	wire	=log
+Set_Atlas_Model.b	var	{"set_atlas_model":{"model":"subagent"}}
+Set_Atlas_Model.b	dump	Set_Atlas_Model{model="subagent"}
+Set_Atlas_Model.b	p.wire	=dump
+Set_Atlas_Model.b	ui.wire	=p.wire
+Set_Atlas_Model.b	clone	same
+Set_Atlas_Model.c	log	{"type":"set_atlas_model","model":"https://user:pass@host1272.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1272#frag"}
+Set_Atlas_Model.c	red	=log
+Set_Atlas_Model.c	wire	=log
+Set_Atlas_Model.c	var	{"set_atlas_model":{"model":"https://user:pass@host1272.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1272#frag"}}
+Set_Atlas_Model.c	dump	Set_Atlas_Model{model="https://user:pass@host1272.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1272#frag"}
+Set_Atlas_Model.c	p.wire	=dump
+Set_Atlas_Model.c	ui.wire	=p.wire
+Set_Atlas_Model.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -13943,6 +13975,7 @@ review_digest	parse.digest	9567f12b74c90bd7 51
 review_run	parse.digest	f67db599d13c5f06 61
 set_review_enabled	parse.digest	cbefab9fd59128c9 21
 set_review_budget	parse.digest	78ff30a9d23a4db1 21
+set_atlas_model	parse.digest	1d2965025c4a0687 21
 set_review_model	parse.digest	343d89d9cf46cc7e 21
 set_investigator_model	parse.digest	381cc9db30ad8c57 21
 atlas_overview	parse.digest	168bf325e9ca02d4 11

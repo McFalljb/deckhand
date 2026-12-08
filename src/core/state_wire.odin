@@ -95,7 +95,7 @@ State_Section :: struct {
 STATE_SECTIONS := [?]State_Section {
 	{"projects", {"projects", "selected_project"}},
 	{"sessions", {"sessions", "chats", "open_sessions", "current_session", "shown_before", "home"}},
-	{"view", {"sidebar", "files", "focus_widget", "layout", "home_open", "atlas_pending", "memory_indexing", "memory_sync_gen", "review_provider_error", "system_light", "home_dir_prev"}},
+	{"view", {"sidebar", "files", "focus_widget", "layout", "home_open", "atlas_pending", "memory_indexing", "memory_sync_gen", "review_provider_error", "auth_paused_model", "system_light", "home_dir_prev"}},
 	{"settings", {"settings"}},
 	{"jobs", {"jobs", "jobs_unread", "jobs_notified", "machine_jobs"}},
 	{"confirmations", {"pending_confirmations", "comments_ask", "holder_ask"}},

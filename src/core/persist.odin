@@ -699,6 +699,7 @@ workspace_json :: proc() -> string {
 	}
 	if st.agent_name != "" do ks(&w, "agent_name", st.agent_name)
 	if st.agent_model != "" do ks(&w, "agent_model", st.agent_model)
+	if st.atlas_model != "" do ks(&w, "atlas_model", st.atlas_model)
 	if st.review_model != "" do ks(&w, "review_model", st.review_model)
 	if st.investigator_model != "" do ks(&w, "investigator_model", st.investigator_model)
 	if st.notify_off do kb(&w, "notify", false)
@@ -894,6 +895,7 @@ workspace_restore :: proc(text: string) -> string {
 		if an, aok := st["agent_name"].(json.String); aok do run(Set_Agent_Name{name = an})
 		if am, aok := st["agent_model"].(json.String); aok do run(Set_Agent_Model{model = am})
 		if rm, rok := st["review_model"].(json.String); rok do run(Set_Review_Model{model = rm})
+		if atm, atok := st["atlas_model"].(json.String); atok && atm != "" do run(Set_Atlas_Model{model = atm})
 		if im, iok := st["investigator_model"].(json.String); iok do run(Set_Investigator_Model{model = im})
 		if no, nok := st["notify"].(json.Boolean); nok do run(Set_Notify{on = bool(no)})
 		if tp, tok := st["tidy_projects"].(json.Boolean); tok do run(Set_Tidy_Projects{on = bool(tp)})

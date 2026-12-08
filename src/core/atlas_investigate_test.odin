@@ -18,6 +18,7 @@ Inv_Test_Env :: struct {
 	prev_home_dir:      string,
 	prev_atlas_learns:  bool,
 	prev_paused:        bool,
+	prev_atlas_model:   string,
 	prev_inv_model:     string,
 	prev_rev_model:     string,
 	prev_agent_model:   string,
@@ -115,6 +116,7 @@ inv_test_setup :: proc(tag: string) -> Inv_Test_Env {
 		prev_home_dir     = strings.clone(state.settings.home_dir, heap),
 		prev_atlas_learns = state.settings.atlas_learns,
 		prev_paused       = state.settings.learning_paused,
+		prev_atlas_model  = strings.clone(state.settings.atlas_model, heap),
 		prev_inv_model    = strings.clone(state.settings.investigator_model, heap),
 		prev_rev_model    = strings.clone(state.settings.review_model, heap),
 		prev_agent_model  = strings.clone(state.settings.agent_model, heap),
@@ -132,6 +134,8 @@ inv_test_setup :: proc(tag: string) -> Inv_Test_Env {
 	state.settings.folders[.Chats] = strings.clone(chats, heap)
 	state.settings.atlas_learns = true
 	state.settings.learning_paused = false
+	delete(state.settings.atlas_model)
+	state.settings.atlas_model = strings.clone("test/review-model", heap)
 	delete(state.settings.investigator_model)
 	state.settings.investigator_model = strings.clone("test/frontier-model", heap)
 	delete(state.settings.review_model)
@@ -152,6 +156,7 @@ inv_test_teardown :: proc(env: ^Inv_Test_Env) {
 	delete(state.settings.home_dir); state.settings.home_dir = env.prev_home_dir
 	state.settings.atlas_learns = env.prev_atlas_learns
 	state.settings.learning_paused = env.prev_paused
+	delete(state.settings.atlas_model); state.settings.atlas_model = env.prev_atlas_model
 	delete(state.settings.investigator_model); state.settings.investigator_model = env.prev_inv_model
 	delete(state.settings.review_model); state.settings.review_model = env.prev_rev_model
 	delete(state.settings.agent_model); state.settings.agent_model = env.prev_agent_model
@@ -283,15 +288,23 @@ atlas_investigate_gates_and_caller_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, caller_may(ui, Set_Investigator_Model{model = "a/b"}), "local UI allowed set_investigator_model")
 	testing.expect(t, caller_may(ui, Atlas_Investigate{problem_id = prob_id}), "local UI allowed atlas_investigate")
 
-	// 3. Consent & preflight gates (with zero fallback from review_model / agent_model).
+	// 3. Consent & preflight gates:
+	//    - Unset atlas_model + review_model + investigator_model refuses with ZERO fallback to agent_model.
+	//    - Consolidated atlas_model (or review_model alias) IS used by investigator_effective_model() when
+	//      investigator_model override is empty, and explicit investigator_model overrides atlas_model.
 	state.settings.pi_path = inv_write_fake_pi(env.root, "fake-pi.sh", "#!/bin/sh\nexit 0\n")
 	state.settings.agent_model = strings.clone("anthropic/claude-sonnet-4")
-	state.settings.review_model = strings.clone("anthropic/claude-haiku-4-5")
-	state.settings.investigator_model = ""
+	delete(state.settings.atlas_model); state.settings.atlas_model = ""
+	delete(state.settings.review_model); state.settings.review_model = ""
+	delete(state.settings.investigator_model); state.settings.investigator_model = ""
+	testing.expect_value(t, investigator_effective_model(), "")
 	r_nomodel := run_command(Atlas_Investigate{problem_id = prob_id}, ui)
-	testing.expect(t, !r_nomodel.ok && strings.contains(r_nomodel.error, "investigator_model"), "unset investigator_model refuses with no fallback")
+	testing.expect(t, !r_nomodel.ok && strings.contains(r_nomodel.error, "investigator_model"), "unset atlas_model & investigator_model refuses with zero fallback to agent_model")
 
-	state.settings.investigator_model = strings.clone("test/frontier-model")
+	testing.expect(t, run_command(Set_Atlas_Model{model = "anthropic/claude-haiku-4-5"}, ui).ok, "set_atlas_model accepted")
+	testing.expect_value(t, investigator_effective_model(), "anthropic/claude-haiku-4-5")
+	testing.expect(t, run_command(Set_Investigator_Model{model = "test/frontier-model"}, ui).ok, "set_investigator_model override accepted")
+	testing.expect_value(t, investigator_effective_model(), "test/frontier-model")
 	state.settings.atlas_learns = false
 	r_off := run_command(Atlas_Investigate{problem_id = prob_id}, ui)
 	testing.expect(t, !r_off.ok && strings.contains(r_off.error, "Atlas learning is off"), "atlas_learns=false refuses")
@@ -520,11 +533,13 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	pb1, _ := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir1), context.temp_allocator)
 	testing.expect(t, strings.contains(string(pb1), "Global-shared rule") && !strings.contains(string(pb1), "Alpha-only rule") && !strings.contains(string(pb1), "Beta-only rule"), "multi-project pack uses global-only inventory")
 
-	// Per-session review closed while investigate holds slot -> queued (NOT dropped!).
+	// v3: session close while investigate holds slot MUST NOT enqueue background single-session reviews,
+	// while still tracking review_last_closed for explicit /learn (`review_run`).
 	review_pending_clear()
 	review_session_record_activity(99001, "pi", env.proj_a, p1, 2, 1, now = time.now())
 	review_on_session_closed(99001, "pi", env.proj_a)
-	testing.expect(t, len(review_pending_queue) > 0, "per-session review queued while investigate holds slot")
+	testing.expect_value(t, len(review_pending_queue), 0)
+	testing.expect_value(t, review_last_closed.session_id, "99001")
 
 	// Shutdown kills fake pi cleanly and leaves NO finding.json or finding.md.
 	review_shutdown()

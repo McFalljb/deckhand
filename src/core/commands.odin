@@ -253,8 +253,12 @@ Set_Agent_Name :: struct {
 Set_Agent_Model :: struct {
 	model: string `cmd:"opt"`,
 }
-// Model for Atlas end-of-session review runner: "provider/id", optionally ":thinking";
-// "" = not set (reviews paused; never silently falls back to agent_model).
+// Consolidated model for Atlas background runs & investigations: "provider/id", optionally ":thinking";
+// "" = not set (never silently falls back to agent_model).
+Set_Atlas_Model :: struct {
+	model: string `cmd:"opt"`,
+}
+// Legacy alias for set_atlas_model (kept for grow-only wire & downgrade safety).
 Set_Review_Model :: struct {
 	model: string `cmd:"opt"`,
 }
@@ -1006,6 +1010,8 @@ Command :: union {
 	Subagent_Profile_Delete,
 	Subagent_Adopt,
 	Subagents_Adopt_All,
+	// Atlas Harness v3: consolidated Atlas learning & investigation model
+	Set_Atlas_Model,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1937,22 +1943,51 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_review_enabled(c)
 	case Set_Review_Budget:
 		return apply_set_review_budget(c)
+	case Set_Atlas_Model:
+		model := strings.trim_space(c.model)
+		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		changed := model != state.settings.atlas_model || model != state.settings.review_model
+		if changed {
+			delete(state.settings.atlas_model)
+			state.settings.atlas_model = strings.clone(model)
+			delete(state.settings.review_model)
+			state.settings.review_model = strings.clone(model)
+		}
+		pi_provider_clear_review_error()
+		atlas_health_clear()
+		atlas_live_state_sync()
+		return {ok = true}, changed
 	case Set_Review_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		if model == state.settings.review_model do return {ok = true}, false
-		delete(state.settings.review_model)
-		state.settings.review_model = strings.clone(model)
+		changed := model != state.settings.atlas_model || model != state.settings.review_model
+		if changed {
+			delete(state.settings.atlas_model)
+			state.settings.atlas_model = strings.clone(model)
+			delete(state.settings.review_model)
+			state.settings.review_model = strings.clone(model)
+		}
 		pi_provider_clear_review_error()
+		atlas_health_clear()
 		atlas_live_state_sync()
-		return {ok = true}, true
+		return {ok = true}, changed
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		if model == state.settings.investigator_model do return {ok = true}, false
-		delete(state.settings.investigator_model)
-		state.settings.investigator_model = strings.clone(model)
-		return {ok = true}, true
+		old_model := strings.clone(state.settings.investigator_model, context.temp_allocator)
+		changed := model != state.settings.investigator_model
+		if changed {
+			delete(state.settings.investigator_model)
+			state.settings.investigator_model = strings.clone(model)
+		}
+		if old_model != "" do atlas_health_clear_for_model(old_model)
+		if model != "" do atlas_health_clear_for_model(model)
+		if old_model == "" && model != "" {
+			// If investigator was previously using atlas_model and that model was paused, clearing on override is safe only for explicit override model;
+			// atlas_model's own pause stays keyed by atlas_model while the override runs cleanly.
+		}
+		atlas_live_state_sync()
+		return {ok = true}, changed
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
 	case Atlas_Problems:

@@ -2136,52 +2136,61 @@ synth_harvest_run :: proc(r: ^Review_Async_Run) {
 
 	// 2. If Step 2 LLM succeeded, parse + enforce Odin quote-grounding across >= 2 cited sessions.
 	if r.final_status == "ok" && strings.trim_space(r.stdout_raw) != "" {
-		payload, perr := synth_parse_llm_payload(r.stdout_raw, context.temp_allocator)
-		if perr == "" {
-			lessons_staged := 0
-			for item in payload.lessons {
-				if lessons_staged >= SYNTH_MAX_LESSONS do break
-				gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], item.text)
-				if !gok do continue
-				pid, already, sok, _ := synth_stage_memory_proposal(
-					ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
-					item.text, item.kind, item.why,
-					matched_n, item.cited_sessions[:],
-					context.temp_allocator,
-				)
-				if sok && pid != "" {
-					if !already do append(&staged_ids, pid)
-					lessons_staged += 1
+		if nd := atlas_classify_ndjson_error(r.stdout_raw, context.temp_allocator); nd.kind != .None {
+			atlas_health_record_outcome(r.model, "failed", r.stdout_raw, nd.message)
+		} else {
+			payload, perr := synth_parse_llm_payload(r.stdout_raw, context.temp_allocator)
+			if perr == "" {
+				atlas_health_record_outcome(r.model, "ok", r.stdout_raw, "")
+				lessons_staged := 0
+				for item in payload.lessons {
+					if lessons_staged >= SYNTH_MAX_LESSONS do break
+					gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], item.text)
+					if !gok do continue
+					pid, already, sok, _ := synth_stage_memory_proposal(
+						ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
+						item.text, item.kind, item.why,
+						matched_n, item.cited_sessions[:],
+						context.temp_allocator,
+					)
+					if sok && pid != "" {
+						if !already do append(&staged_ids, pid)
+						lessons_staged += 1
+					}
 				}
-			}
 
-			db := strings.builder_make(context.temp_allocator)
-			for d in ctx.digests {
-				strings.write_string(&db, d.digest_text)
-				strings.write_byte(&db, '\n')
-			}
-			combined_digests := strings.to_string(db)
-
-			skills_staged := 0
-			for item in payload.skills {
-				if skills_staged >= SYNTH_MAX_SKILLS do break
-				skill_prop_text := fmt.tprintf("%s %s %s", item.name, item.description, item.body)
-				gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text, include_exit0 = true)
-				if !gok do continue
-				pid, already, sok, _ := synth_stage_skill_proposal(
-					ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
-					item.name, item.description, item.body, item.evidence, item.why,
-					matched_n, item.cited_sessions[:],
-					context.temp_allocator,
-					digests_text = combined_digests,
-					digests = ctx.digests[:],
-				)
-				if sok && pid != "" {
-					if !already do append(&staged_ids, pid)
-					skills_staged += 1
+				db := strings.builder_make(context.temp_allocator)
+				for d in ctx.digests {
+					strings.write_string(&db, d.digest_text)
+					strings.write_byte(&db, '\n')
 				}
+				combined_digests := strings.to_string(db)
+
+				skills_staged := 0
+				for item in payload.skills {
+					if skills_staged >= SYNTH_MAX_SKILLS do break
+					skill_prop_text := fmt.tprintf("%s %s %s", item.name, item.description, item.body)
+					gok, matched_n, _ := synth_verify_grounding(item.cited_sessions[:], item.quotes[:], ctx.digests[:], skill_prop_text, include_exit0 = true)
+					if !gok do continue
+					pid, already, sok, _ := synth_stage_skill_proposal(
+						ctx.cluster_sig, ctx.harness, ctx.project_root, ctx.model,
+						item.name, item.description, item.body, item.evidence, item.why,
+						matched_n, item.cited_sessions[:],
+						context.temp_allocator,
+						digests_text = combined_digests,
+						digests = ctx.digests[:],
+					)
+					if sok && pid != "" {
+						if !already do append(&staged_ids, pid)
+						skills_staged += 1
+					}
+				}
+			} else if ctx.allow_llm && r.model != "" {
+				atlas_health_record_outcome(r.model, "invalid_output", r.stdout_raw, perr)
 			}
 		}
+	} else if ctx.allow_llm && r.model != "" {
+		atlas_health_record_outcome(r.model, r.final_status, r.stdout_raw, "")
 	}
 
 	final_st := r.final_status
@@ -2201,6 +2210,7 @@ synth_llm_allowed_now :: proc() -> (allowed: bool, pi_path: string) {
 	if !review_is_enabled() do return false, ""
 	if review_check_circuit_breaker(apply_pause = false).tripped do return false, ""
 	if review_effective_model() == "" do return false, ""
+	if atlas_health_is_paused_for(review_effective_model()) do return false, ""
 	if synth_llm_test_hook != nil do return true, ""
 	if review_launch_preflight() != "" do return false, ""
 	return true, job_pi_path()
@@ -2300,44 +2310,12 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target) -> (started: bo
 	return true, false, allow_llm, ""
 }
 
-// Called from memory_sync_tick on index-sync completion (NO new polling timer!).
-// Respects 24h global sweep throttle, idle review slot (lowest priority), and 30% budget cap.
-// Runs off-thread Step 1 (zero-LLM) even when reviews are disabled, circuit breaker is open,
-// or pi is unavailable (skipping Step 2 LLM cleanly and updating last_sweep_ts).
+// v3: Automatic background synthesis LLM sweeps are permanently disabled.
+// Keep this no-op symbol intact for tests; deterministic synth_detect_recurring_corrections
+// and the explicit grow-only synthesis_run command remain available.
 @(private = "package")
 synth_maybe_run_auto_sweep :: proc() {
-	if !atlas_learning_active() do return
-	if review_is_running() do return
-
-	now := time.time_to_unix(time.now())
-	st, lerr := synth_state_load(context.temp_allocator)
-	if lerr != "" do return
-	if !synth_sweep_is_due(st, now) do return
-
-	targets, _, qerr := synth_query_eligible_targets(now, &st, include_samples = true, allocator = context.temp_allocator)
-	if qerr != "" do return
-	if len(targets) == 0 {
-		_, _ = synth_state_record_sweep(now)
-		return
-	}
-
-	// Launch off-thread synthesis for the first launchable eligible cluster (Step 1 always; Step 2 only when allowed).
-	started := false
-	for tgt in targets {
-		ok_start, is_busy, _, _ := synth_launch_cluster_async(tgt)
-		if ok_start {
-			started = true
-			break
-		}
-		if is_busy do break
-	}
-	if !started {
-		// Record sweep timestamp if launch failed for non-busy reasons (e.g. <2 readable samples)
-		// so memory_sync_tick does not tight-loop cluster SQL on every sync.
-		if !review_is_running() {
-			_, _ = synth_state_record_sweep(now)
-		}
-	}
+	return
 }
 
 // ---- command handler: synthesis_run {dry_run?: bool} ----

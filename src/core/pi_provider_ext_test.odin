@@ -15,7 +15,7 @@ import sq "../sqlite"
 @(private = "file")
 Ppe_Test_Env :: struct {
 	root, notes_dir, claude_dir, agent_dir, proj_dir, db_path, tr_path, prob_id: string,
-	prev_home_root, prev_home_dir, prev_pi_path, prev_review_model, prev_inv_model: string,
+	prev_home_root, prev_home_dir, prev_pi_path, prev_atlas_model, prev_review_model, prev_inv_model: string,
 	prev_pi_integ, prev_review_home_ov, prev_pi_env, prev_claude_env: string,
 	prev_has_pi_env, prev_has_claude_env: bool,
 	prev_learns, prev_paused, prev_rev_dis: bool,
@@ -142,6 +142,7 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		prev_home_root      = home_root,
 		prev_home_dir       = strings.clone(state.settings.home_dir, heap),
 		prev_pi_path        = strings.clone(state.settings.pi_path, heap),
+		prev_atlas_model    = strings.clone(state.settings.atlas_model, heap),
 		prev_review_model   = strings.clone(state.settings.review_model, heap),
 		prev_inv_model      = strings.clone(state.settings.investigator_model, heap),
 		prev_pi_integ       = strings.clone(pi_integration_override, heap),
@@ -175,6 +176,7 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 	state.settings.learning_paused = false
 	state.settings.review_disabled = false
 	state.settings.pi_path = ""
+	state.settings.atlas_model = ""
 	state.settings.review_model = ""
 	state.settings.investigator_model = ""
 	synth_llm_test_hook = nil
@@ -255,6 +257,8 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	pi_integration_override = env.prev_pi_integ
 	state.settings.home_dir = env.prev_home_dir
 	state.settings.pi_path = env.prev_pi_path
+	delete(state.settings.atlas_model)
+	state.settings.atlas_model = env.prev_atlas_model
 	state.settings.review_model = env.prev_review_model
 	state.settings.investigator_model = env.prev_inv_model
 	state.settings.atlas_learns = env.prev_learns
@@ -445,8 +449,8 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 	state.settings.review_model = strings.clone("looseprov/m1", runtime.heap_allocator())
 	state.settings.investigator_model = strings.clone("looseprov/m1", runtime.heap_allocator())
 
-	review_session_record_activity(901, "claude", env.proj_dir, env.tr_path, 2, 1)
-	review_on_session_closed(901, "claude", env.proj_dir)
+	rr_loose, _ := review_run_apply(Review_Run{session_id = "901", harness = "claude", project = env.proj_dir, transcript_path = env.tr_path}, ui)
+	testing.expectf(t, rr_loose.ok, "explicit review_run should queue worker: %s", rr_loose.error)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes skipped")
 	testing.expect_value(t, len(review_pending_queue), 0)
 	used_after, _ := review_budget_used_24h()

@@ -470,6 +470,11 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	}
 
 	state.settings.review_model = "test/review-model"
+	// v3: Automatic synthesis LLM sweep is permanently disabled (must never launch background LLM runs).
+	synth_maybe_run_auto_sweep()
+	testing.expect(t, !review_is_running(), "v3: synth_maybe_run_auto_sweep must never launch background synthesis")
+	testing.expect(t, !review_is_synthesis_running(), "v3: synth_maybe_run_auto_sweep must leave synthesis inactive")
+
 	r_run, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
 	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`), "synthesis_run failed: %s %s", r_run.error, r_run.data)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "synthesis worker must finish and harvest")
@@ -762,6 +767,11 @@ pattern_synthesis_exit0_extraction_and_cluster_without_exit0_keeps_lessons :: pr
 			s0, s1, s0, s1)
 		return out, 250, true, ""
 	}
+
+	// v3: Automatic synthesis LLM sweep is permanently disabled (must never launch background LLM runs).
+	synth_maybe_run_auto_sweep()
+	testing.expect(t, !review_is_running(), "v3: synth_maybe_run_auto_sweep must never launch background synthesis")
+	testing.expect(t, !review_is_synthesis_running(), "v3: synth_maybe_run_auto_sweep must leave synthesis inactive")
 
 	r_run, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
 	testing.expectf(t, r_run.ok && strings.contains(r_run.data, `"started":true`), "synthesis_run failed: %s %s", r_run.error, r_run.data)

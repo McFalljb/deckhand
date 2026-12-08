@@ -96,8 +96,8 @@ atlas_metrics_review_quality_persistence_security_and_caps :: proc(t: ^testing.T
 	qpath := review_quality_path(context.temp_allocator)
 	testing.expect(t, strings.has_suffix(qpath, "/metrics/review-quality.json"), qpath)
 
-	// 1. Atomic write with 0600 permissions + rolling 7-day pruning.
-	old_ts := now - REVIEW_QUALITY_WINDOW_SECS - 3600
+	// 1. Atomic write with 0600 permissions + 90-day retention pruning.
+	old_ts := now - REVIEW_QUALITY_RETENTION_SECS - 3600
 	ok1, err1 := review_quality_record_decision(false, "memory", now_override = old_ts)
 	testing.expectf(t, ok1 && err1 == "", "record old failed: %s", err1)
 	ok2, err2 := review_quality_record_decision(false, "skill", now_override = now - 60)
@@ -387,17 +387,95 @@ atlas_metrics_approval_after_window_decay_clears_auto_pause :: proc(t: ^testing.
 	testing.expect(t, st.tripped && st.dismiss_tripped, "6/8 dismissals must trip breaker")
 	testing.expect(t, state.settings.learning_paused, "breaker must auto-pause learning")
 
-	// 2. Simulate >7 days passing so old dismissals decay out of the window (decided == 0 < 8).
-	future := now + REVIEW_QUALITY_WINDOW_SECS + 3600
+	// 2. Simulate >90 days passing so old dismissals age out of the retention window (decided == 0 < 8).
+	future := now + REVIEW_QUALITY_RETENTION_SECS + 3600
 	dec_fut, _, _, _ := review_quality_stats(state.settings.learning_resumed_ts, now_override = future)
 	testing.expect_value(t, dec_fut, 0)
-	testing.expect(t, !review_quality_is_paused(now_override = future), "decayed window is no longer >=8")
+	testing.expect(t, !review_quality_is_paused(now_override = future), "expired retention window is no longer >=8")
 	testing.expect(t, state.settings.learning_paused, "learning is still paused from earlier auto-pause")
 
-	// 3. Approving a proposal after window decay MUST still clear store.auto_paused and unpause learning!
+	// 3. Approving a proposal after retention decay MUST still clear store.auto_paused and unpause learning!
 	ok, err := review_quality_record_decision(true, "memory", now_override = future)
 	testing.expectf(t, ok && err == "", "approval after decay failed: %s", err)
-	testing.expect(t, !state.settings.learning_paused, "approval after 7d window decay must clear auto_paused and unpause learning")
+	testing.expect(t, !state.settings.learning_paused, "approval after retention decay must clear auto_paused and unpause learning")
+}
+
+@(test)
+atlas_metrics_sliding_count_window_low_volume_and_v3_kinds :: proc(t: ^testing.T) {
+	env := atlas_metrics_test_setup()
+	defer atlas_metrics_test_teardown(env)
+
+	now := time.now()._nsec / 1_000_000_000
+
+	// 1. Low-volume Inbox: 6 dismissals + 2 approvals spread across 22 days (>14d, well past old 7d window)
+	//    MUST still trip the sliding-8 dismissal circuit breaker!
+	v3_kinds := [8]string{
+		"skill_patch",
+		"rule_proposal",
+		"triggered_lesson",
+		"hygiene_cleanup",
+		"agents_md_promo",
+		"fix_brief",
+		"memory",
+		"skill",
+	}
+	for i in 0 ..< 6 {
+		ts := now - i64(22 - i * 3) * 86400
+		ok, err := review_quality_record_decision(false, v3_kinds[i], now_override = ts)
+		testing.expectf(t, ok && err == "", "record v3 dismiss %d failed: %s", i, err)
+	}
+	for i in 6 ..< 8 {
+		ts := now - i64(4 - (i - 6)) * 86400
+		ok, err := review_quality_record_decision(true, v3_kinds[i], now_override = ts)
+		testing.expectf(t, ok && err == "", "record v3 approve %d failed: %s", i, err)
+	}
+	// Policy dismissals are still strictly excluded even mixed in.
+	for i in 0 ..< 4 {
+		_, _ = review_quality_record_decision(false, "policy", now_override = now - 10 + i64(i))
+	}
+
+	dec, app, dis, rate := review_quality_stats(state.settings.learning_resumed_ts, now_override = now)
+	testing.expect_value(t, dec, 8)
+	testing.expect_value(t, app, 2)
+	testing.expect_value(t, dis, 6)
+	testing.expect(t, rate >= 0.749 && rate <= 0.751, "expected 75% dismissal rate over >14d low-volume window")
+	testing.expect(t, review_quality_is_paused(now_override = now), "6/8 dismissals across >14d must trip sliding-8 breaker")
+
+	st := review_check_circuit_breaker(apply_pause = true)
+	testing.expect(t, st.tripped && st.dismiss_tripped, "review_check_circuit_breaker must trip on >14d low-volume 6/8 dismissals")
+	testing.expect(t, state.settings.learning_paused, "learning must auto-pause")
+
+	// 2. Reset cleanly via review_reset_breaker -> clears breaker and unpauses learning.
+	rok, rerr := review_reset_breaker(now_override = now)
+	testing.expectf(t, rok && rerr == "", "review_reset_breaker failed: %s", rerr)
+	testing.expect(t, !state.settings.learning_paused, "review_reset_breaker must unpause learning")
+	testing.expect(t, !review_quality_is_paused(now_override = now + 1), "reset must clear sliding-8 window")
+
+	// 3. Sliding-8 sensitivity after good history: 10 approvals followed by 6 dismissals (16 total decisions)
+	//    -> last 8 decisions are 2 approvals + 6 dismissals (6/8 = 75%) -> MUST trip!
+	base_ts := max(now + 10, state.settings.learning_resumed_ts + 10)
+	for i in 0 ..< 10 {
+		ok, err := review_quality_record_decision(true, "skill_patch", now_override = base_ts + i64(i))
+		testing.expectf(t, ok && err == "", "approve %d failed: %s", i, err)
+	}
+	testing.expect(t, !review_quality_is_paused(now_override = base_ts + 15), "10 approvals must not trip")
+	for i in 0 ..< 5 {
+		ok, err := review_quality_record_decision(false, "fix_brief", now_override = base_ts + 20 + i64(i))
+		testing.expectf(t, ok && err == "", "dismiss %d failed: %s", i, err)
+	}
+	testing.expect(t, !review_quality_is_paused(now_override = base_ts + 26), "last 8 has 5/8 dismissed (62.5%), must not trip yet")
+	ok6, err6 := review_quality_record_decision(false, "rule_proposal", now_override = base_ts + 30)
+	testing.expectf(t, ok6 && err6 == "", "6th dismiss failed: %s", err6)
+	dec_s, app_s, dis_s, _ := review_quality_stats(state.settings.learning_resumed_ts, now_override = base_ts + 31)
+	testing.expect_value(t, dec_s, 8)
+	testing.expect_value(t, app_s, 2)
+	testing.expect_value(t, dis_s, 6)
+	testing.expect(t, review_quality_is_paused(now_override = base_ts + 31), "10 approvals then 6 dismissals -> last 8 is 6/8 (75%) -> must trip")
+
+	// 4. Approving while tripped resets the sliding window cleanly.
+	ok_app, err_app := review_quality_record_decision(true, "triggered_lesson", now_override = base_ts + 40)
+	testing.expectf(t, ok_app && err_app == "", "recovery approval failed: %s", err_app)
+	testing.expect(t, !review_quality_is_paused(now_override = base_ts + 41), "approval while tripped must clear sliding-8 breaker")
 }
 
 @(test)

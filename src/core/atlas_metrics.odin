@@ -1,12 +1,15 @@
 package core
 
-// Atlas Phase 1.1:
-// 1. Rolling 7-day Inbox triage outcomes (<data_dir>/metrics/review-quality.json) for the
+// Atlas Phase 1.1 / Harness v3:
+// 1. Sliding-count Inbox triage outcomes (<data_dir>/metrics/review-quality.json) for the
 //    dismissal-aware circuit breaker.
-//    - Tracks ONLY "memory" and "skill" proposal decisions (strictly excluding model-free
-//      "policy" loop-breakers).
-//    - Trips and auto-pauses review runs when the recent window has >= 8 decisions AND
-//      dismissal rate >= 75% (e.g. >= 6/8 dismissed).
+//    - Tracks eligible Atlas proposal kinds ("", "memory", "skill", "skill_patch", "rule_proposal",
+//      "triggered_lesson", "hygiene_cleanup", "agents_md_promo", "fix_brief"), strictly excluding
+//      model-free "policy" loop-breakers.
+//    - Retains entries for up to 90 days (REVIEW_QUALITY_RETENTION_SECS) / 1,024 entries so
+//      low-volume Inboxes stay protected without time-decaying out at 7 days.
+//    - Evaluates the most recent 8 eligible decisions since max(store.reset_ts, learning_resumed_ts):
+//      trips and auto-pauses learning when decided >= 8 AND dismissal rate >= 75% (>= 6/8 dismissed).
 //    - Resets cleanly when the user approves a proposal after tripping, calls
 //      `review_reset_breaker`, or toggles learning back on via `set_learning_paused(false)`.
 //    - Bounded at 1,024 entries / 256 KiB file cap, atomic 0600 O_NOFOLLOW, mutex-guarded.
@@ -20,6 +23,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -33,10 +37,10 @@ WEEKLY_LEARNED_WINDOW_SECS :: i64(7 * 86400)
 
 REVIEW_QUALITY_MAX_ENTRIES :: 1024
 REVIEW_QUALITY_FILE_MAX :: 256 * 1024
-REVIEW_QUALITY_WINDOW_SECS :: i64(7 * 86400)
+REVIEW_QUALITY_RETENTION_SECS :: i64(90 * 86400)
 REVIEW_CIRCUIT_BREAKER_MIN_DECISIONS :: 8
 REVIEW_CIRCUIT_BREAKER_DISMISS_RATIO :: 0.75
-REVIEW_CIRCUIT_BREAKER_DISMISS_REASON :: "Inbox dismissal rate reached 75% over last 7 days"
+REVIEW_CIRCUIT_BREAKER_DISMISS_REASON :: "Inbox dismissal rate reached 75% over last 8 decisions"
 
 // ---- path resolution & test override hooks ----
 
@@ -135,12 +139,16 @@ Review_Quality_Store :: struct {
 @(private = "file")
 review_quality_mu: sync.Mutex
 
-// Strictly limits dismissal tracking to "memory" and "skill" proposals
-// (empty kind allowed for backward-compatible direct calls; "policy" is always excluded).
+// Tracks eligible Atlas proposal kinds (including v3 typed kinds; empty kind allowed for
+// backward-compatible direct calls; "policy" is strictly excluded).
 @(private = "file")
 review_quality_kind_allowed :: proc(kind: string) -> bool {
 	k := strings.to_lower(strings.trim_space(kind), context.temp_allocator)
-	return k == "" || k == "memory" || k == "skill"
+	switch k {
+	case "", "memory", "skill", "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo", "fix_brief":
+		return true
+	}
+	return false
 }
 
 // Exact rational threshold check: decided >= 8 AND dismissed / decided >= 3 / 4 (75%).
@@ -175,7 +183,7 @@ review_quality_load_locked :: proc(path: string, now_unix: i64, allocator := con
 	arr, aok := root["outcomes"].(json.Array)
 	if !aok do return store, ""
 
-	cutoff := now_unix - REVIEW_QUALITY_WINDOW_SECS
+	cutoff := now_unix - REVIEW_QUALITY_RETENTION_SECS
 	for item in arr {
 		if len(store.outcomes) >= REVIEW_QUALITY_MAX_ENTRIES * 2 do break
 		o, ok := item.(json.Object)
@@ -226,12 +234,27 @@ review_quality_save_locked :: proc(path: string, store: Review_Quality_Store) ->
 
 @(private = "file")
 review_quality_count_window :: proc(store: Review_Quality_Store, since_ts, now_unix: i64) -> (decided, approved, dismissed: int, dismiss_rate: f64) {
-	cutoff := max(since_ts, max(store.reset_ts, now_unix - REVIEW_QUALITY_WINDOW_SECS))
-	for e in store.outcomes {
+	cutoff := max(since_ts, max(store.reset_ts, now_unix - REVIEW_QUALITY_RETENTION_SECS))
+	Item :: struct {
+		ts:       i64,
+		seq:      int,
+		approved: bool,
+	}
+	elig := make([dynamic]Item, 0, len(store.outcomes), context.temp_allocator)
+	for e, idx in store.outcomes {
 		if e.ts < cutoff do continue
 		if !review_quality_kind_allowed(e.kind) do continue
+		append(&elig, Item{ts = e.ts, seq = idx, approved = e.approved})
+	}
+	if len(elig) == 0 do return 0, 0, 0, 0.0
+	slice.sort_by(elig[:], proc(a, b: Item) -> bool {
+		if a.ts != b.ts do return a.ts < b.ts
+		return a.seq < b.seq
+	})
+	start := len(elig) > REVIEW_CIRCUIT_BREAKER_MIN_DECISIONS ? len(elig) - REVIEW_CIRCUIT_BREAKER_MIN_DECISIONS : 0
+	for it in elig[start:] {
 		decided += 1
-		if e.approved do approved += 1
+		if it.approved do approved += 1
 		else do dismissed += 1
 	}
 	if decided > 0 {
@@ -333,12 +356,11 @@ review_quality_stats :: proc(since_ts: i64, now_override: i64 = 0) -> (decided, 
 	return review_quality_count_window(store, since_ts, now)
 }
 
-// Returns true when the recent window (>= learning_resumed_ts and last 7 days) has
-// >= 8 memory/skill decisions AND dismissal rate >= 75%.
+// Returns true when the most recent 8 eligible decisions since max(store.reset_ts, learning_resumed_ts)
+// (retained up to 90 days) have count >= 8 AND dismissal rate >= 75%.
 review_quality_is_paused :: proc(now_override: i64 = 0) -> bool {
 	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
-	window_start := max(now - REVIEW_QUALITY_WINDOW_SECS, state.settings.learning_resumed_ts)
-	decided, _, dismissed, _ := review_quality_stats(window_start, now)
+	decided, _, dismissed, _ := review_quality_stats(state.settings.learning_resumed_ts, now)
 	return review_quality_tripped_counts(decided, dismissed)
 }
 
@@ -406,6 +428,10 @@ review_reset_breaker :: proc(now_override: i64 = 0) -> (ok: bool, err: string) {
 		state.settings.learning_paused = false
 		changed = true
 	}
+	// Explicitly resets dismissal/undo circuit breakers, Harness Health pause, and unpauses learning.
+	atlas_health_clear()
+	pi_provider_clear_review_error()
+	atlas_live_state_sync()
 	if changed {
 		persist.gen += 1
 		window_state_changed()

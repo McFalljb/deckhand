@@ -738,6 +738,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/review_loop.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
 		{"src/core/review_loop.odin", "review_watermarks_load_map", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-watermarks.json (0600, REVIEW_WATERMARKS_FILE_MAX)
 		{"src/core/review_loop.odin", "review_parse_proposals", "jg.parse_string", "", ""}, // review runner stdout proposals (REVIEW_RUN_STDOUT_CAP)
+		{"src/core/review_loop.odin", "atlas_classify_ndjson_error", "jg.parse_string", "", ""}, // structured NDJSON error events from runner stdout (REVIEW_RUN_STDOUT_CAP / INVESTIGATE_STDOUT_CAP)
 		{"src/core/atlas_metrics.odin", "review_quality_load_locked", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-quality.json (0600, REVIEW_QUALITY_FILE_MAX)
 		{"src/core/atlas_metrics.odin", "weekly_learned_load_locked", "jg.parse_string", "", ""}, // <data_dir>/metrics/weekly-learned.json (0600, WEEKLY_LEARNED_FILE_MAX)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)

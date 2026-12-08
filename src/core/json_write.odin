@@ -1207,6 +1207,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 	strings.write_byte(b, ']')
 	kv_u64(&w, "current_session", s.current_session)
 	kv_u64(&w, "shown_before", s.shown_before)
+	if s.auth_paused_model != "" do kv_str(&w, "auth_paused_model", s.auth_paused_model)
 	fmt.sbprintf(b, `,"pi_installed":%v`, pi_installed()) // pi found (harness.odin): stat, else the login shell's answer
 	fmt.sbprintf(b, `,"claude_installed":%v`, claude_installed()) // Claude Code found (claude.odin): new_claude_session would start
 	fmt.sbprintf(b, `,"codex_installed":%v`, codex_installed()) // Codex found (codex.odin): new_claude_session harness codex would start
@@ -1394,6 +1395,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		for e in pi_integration_optional() do kv_bool(&pe, e.name, e.on)
 		obj_end(&pe)
 		kv_str(&st, "agent_model", s.settings.agent_model)
+		kv_str(&st, "atlas_model", s.settings.atlas_model)
 		kv_str(&st, "review_model", s.settings.review_model)
 		kv_str(&st, "investigator_model", s.settings.investigator_model)
 		kv_str(&st, "agent_name", s.settings.agent_name)

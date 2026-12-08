@@ -843,9 +843,16 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	)
 	_ = atlas_replay_write_file(t, s17_path, s17_turn1)
 
-	// Run 1: scans full file, persists watermark at EOF.
-	review_session_record_activity(1701, "claude", env.repo_main, s17_path, 2, 0)
-	review_on_session_closed(1701, "claude", env.repo_main)
+	// v3: review_on_session_closed MUST NOT auto-spawn background single-session reviews,
+	// while still recording review_last_closed for explicit /learn (`review_run`).
+	review_session_record_activity(1700, "claude", env.repo_main, s17_path, 2, 0)
+	review_on_session_closed(1700, "claude", env.repo_main)
+	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn background reviews")
+	testing.expect_value(t, call_count(wm_calls_file), 0)
+
+	// Run 1 (incremental dispatch): scans full file, persists watermark at EOF.
+	out1 := review_dispatch_internal("1701", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
+	testing.expect(t, out1.ok && out1.launched, out1.err)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 first review finishes")
 	testing.expect_value(t, call_count(wm_calls_file), 1)
 
@@ -854,8 +861,8 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 
 	// Run 2 on unchanged transcript offset: skips cleanly with 0 spawns and 0 tokens burned!
 	budget_before, _ := review_budget_used_24h()
-	review_session_record_activity(1702, "claude", env.repo_main, s17_path, 2, 0)
-	review_on_session_closed(1702, "claude", env.repo_main)
+	out2 := review_dispatch_internal("1702", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
+	testing.expect(t, out2.ok && out2.launched, out2.err)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 unchanged review finishes")
 	testing.expect_value(t, call_count(wm_calls_file), 1)
 	budget_after, _ := review_budget_used_24h()
@@ -867,8 +874,8 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 		`{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-env-reads.py in core changes"}}`, "\n",
 	}, context.temp_allocator)
 	_ = atlas_replay_write_file(t, s17_path, s17_turn2)
-	review_session_record_activity(1703, "claude", env.repo_main, s17_path, 2, 0)
-	review_on_session_closed(1703, "claude", env.repo_main)
+	out3 := review_dispatch_internal("1703", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
+	testing.expect(t, out3.ok && out3.launched, out3.err)
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 delta review finishes")
 	testing.expect_value(t, call_count(wm_calls_file), 2)
 	wm2, has_wm2 := review_watermark_get(s17_path, context.temp_allocator)

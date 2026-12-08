@@ -239,14 +239,14 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 			break
 		}
 	}
-	if tab.status != .Running {
-		if item != nil do action_item_save_reply_draft(tab.id, item, resp.user_text)
-		toast_show("Reply not sent: that tab exited. Answer in Deckhand", true)
+	if item == nil {
+		toast_show("Reply not sent: this question is no longer open", true)
 		app.redraw = true
 		return false
 	}
-	if item == nil {
-		toast_show("Reply not sent: this question is no longer open", true)
+	if tab.status != .Running {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: that tab exited", true)
 		app.redraw = true
 		return false
 	}

@@ -129,6 +129,13 @@ ju: Jobs_Ui
 
 jobs_shown :: proc() -> bool {return state.layout.left_open && state.layout.left_tab == .Jobs}
 
+jobs_run_now_button_for_row :: proc(row_idx: int) -> int {
+	for b, bi in ju.buttons {
+		if b.what == .Run_Now && b.row_idx == row_idx do return bi
+	}
+	return -1
+}
+
 @(private = "file")
 job_row_of :: proc(id: string) -> ^core.Job_Row {
 	for &r in state.jobs do if r.id == id do return &r

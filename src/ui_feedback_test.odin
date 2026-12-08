@@ -296,9 +296,36 @@ feedback_confirm_bar_keyboard_and_queue :: proc(t: ^testing.T) {
 	clear(&state.pending_confirmations)
 	confirm_bar_sync_focus()
 
-	// (b) Local UI-raised confirmation + agent confirmation queued behind it:
+	// (b) Paired browser ({kind=.UI, web=true}) and unarmed/late {kind=.UI} prompts (remote machine,
+	//     background worktree cleanup) MUST NEVER auto-focus!
+	confirm_bar_note_local_dispatch()
+	append(&state.pending_confirmations, core.Pending_Confirmation{
+		token   = strings.clone("tok-web-1"),
+		summary = strings.clone("Close tab from phone?"),
+		command = core.Close_Tab{tab_id = 100},
+		caller  = {kind = .UI, web = true},
+	})
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !confirm_bar_is_focused(), "paired browser prompt never auto-focuses")
+	clear(&state.pending_confirmations)
+	confirm_bar_reset()
+
+	// Unarmed (no recent local dispatch, e.g. another machine or late worktree cleanup after typing):
+	append(&state.pending_confirmations, core.Pending_Confirmation{
+		token   = strings.clone("tok-remote-1"),
+		summary = strings.clone("On buildbox: Close tab?"),
+		command = core.Close_Tab{tab_id = 100},
+		caller  = {kind = .UI},
+	})
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !confirm_bar_is_focused(), "unarmed remote/late UI prompt never auto-focuses")
+	clear(&state.pending_confirmations)
+	confirm_bar_reset()
+
+	// (c) Local UI-raised confirmation + agent confirmation queued behind it:
 	//     UI head auto-focuses (shows Enter/Esc hints & 1 of 2 badge), Enter confirms #1,
 	//     and focus MUST NOT pass to #2 (agent-raised)!
+	confirm_bar_note_local_dispatch()
 	r1 := core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, {kind = .UI})
 	testing.expect_value(t, r1.error, "needs_confirmation")
 	append(&state.pending_confirmations, core.Pending_Confirmation{
@@ -331,17 +358,20 @@ feedback_confirm_bar_keyboard_and_queue :: proc(t: ^testing.T) {
 	testing.expect(t, state.settings.claude_skip_permissions, "Claude skip_permissions confirmed via Enter")
 	testing.expect_value(t, len(state.pending_confirmations), 1)
 	testing.expect_value(t, confirm_queue_text(), "")
-	confirm_bar_sync_focus()
+	_ = ui_layout(1280, 800)
+	bar_layout_done()
 	testing.expect(t, !confirm_bar_is_focused(), "focus did not pass to queued agent confirmation")
 	testing.expect(t, !confirm_bar_key(&ev_ent), "Enter does not confirm queued agent prompt")
 	testing.expect(t, !confirm_bar_key(&ev_esc), "Esc does not cancel queued agent prompt")
-	// Cancel #2 via palette action.
+	// Cancel #2 via palette action (guarded by bar_click_ok once shown).
+	bar_clicked = {}
 	action_run("cancel_pending")
 	core.inbox_drain()
 	clear(&state.pending_confirmations)
 	confirm_bar_sync_focus()
 
-	// (c) Local UI confirmation: immediate Esc cancels.
+	// (d) Local UI confirmation: immediate Esc cancels.
+	confirm_bar_note_local_dispatch()
 	r_cx := core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Codex}, {kind = .UI})
 	testing.expect_value(t, r_cx.error, "needs_confirmation")
 	confirm_bar_sync_focus()
@@ -351,8 +381,9 @@ feedback_confirm_bar_keyboard_and_queue :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.codex_full_access, "Codex stays off after Esc")
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 
-	// (d) Focused editor tab + UI confirmation: typing "a" OR clicking outside confirm bar clears
+	// (e) Focused editor tab + UI confirmation: typing "a" OR clicking outside confirm bar clears
 	//     focus so subsequent Enter/Esc go straight to the editor, NOT the confirm bar!
+	confirm_bar_note_local_dispatch()
 	r_ed := core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Codex}, {kind = .UI})
 	testing.expect_value(t, r_ed.error, "needs_confirmation")
 	_ = ui_layout(1280, 800)
@@ -758,8 +789,22 @@ feedback_notification_reply_draft_and_closed_session :: proc(t: ^testing.T) {
 		user_text       = "Ship with feature flag off",
 	})
 	testing.expect(t, !ok, "exited tab reply returns false")
-	testing.expect(t, toast.err && strings.contains(toast.text, "Reply not sent:") && strings.contains(toast.text, "Answer in Deckhand"), toast.text)
+	testing.expect(t, toast.err && toast.text == "Reply not sent: that tab exited", toast.text)
 	testing.expect_value(t, action_item_draft_text(700, "item-exited"), "Ship with feature flag off")
+
+	// Missing item on an exited tab reports "no longer open" and saves no draft.
+	toast_clear()
+	ok = notification_response_handle(Notification_Response{
+		session_id      = 70,
+		tab_id          = 700,
+		action_item_id  = "missing-on-exited",
+		action_item_rev = 1,
+		action          = .Reply,
+		user_text       = "Should not be saved",
+	})
+	testing.expect(t, !ok)
+	testing.expect(t, toast.err && toast.text == "Reply not sent: this question is no longer open", toast.text)
+	testing.expect_value(t, action_item_draft_text(700, "missing-on-exited"), "")
 
 	// Mark tab running & item already answered: toasts error AND preserves draft.
 	state.open_sessions[0].tabs[0].status = .Running
@@ -815,7 +860,9 @@ feedback_settings_antigravity_card_visible :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	cmds := ui_layout(1280, 2400)
 
-	// Verify the "ANTIGRAVITY" card header, agy_status row, and agy_accounts row ("Work" + dir) render!
+	// Verify the "ANTIGRAVITY" card header, agy_status row, and agy_accounts row ("Work" + dir)
+	// render strictly within the Antigravity card (stopping before CODEX/COPILOT).
+	in_agy_card := false
 	saw_card := false
 	saw_status := false
 	saw_agy_work := false
@@ -823,9 +870,23 @@ feedback_settings_antigravity_card_visible :: proc(t: ^testing.T) {
 		rc := clay.RenderCommandArray_Get(&cmds, i)
 		if rc.commandType != .Text do continue
 		txt := string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length])
-		if txt == "ANTIGRAVITY" do saw_card = true
-		if saw_card && (strings.contains(txt, "Installed") || strings.contains(txt, "Antigravity")) do saw_status = true
-		if saw_card && strings.contains(txt, "Work") do saw_agy_work = true
+		if txt == "ANTIGRAVITY" {
+			saw_card = true
+			in_agy_card = true
+			continue
+		}
+		if in_agy_card && (txt == "CODEX" || txt == "COPILOT") {
+			in_agy_card = false
+		}
+		if !in_agy_card do continue
+		// agy_status renders the "Antigravity tabs" harness status row inside the Antigravity card
+		// (distinct from "Add Antigravity account…").
+		if txt == "Antigravity tabs" {
+			saw_status = true
+		}
+		if txt == "Work" || strings.has_prefix(txt, "Work ") || strings.contains(txt, ".gemini-work") {
+			saw_agy_work = true
+		}
 	}
 	testing.expect(t, saw_card, "Antigravity card header rendered in Settings › Coding agents")
 	testing.expect(t, saw_status, "Antigravity status (agy_status) rendered inside Antigravity card")
@@ -1243,8 +1304,28 @@ feedback_notification_reply_draft_sync_cleanup_and_closed_tab :: proc(t: ^testin
 	})
 	testing.expect(t, !ok, "stale rev rejected")
 	testing.expect_value(t, tf_text(&action_item_ui.field), "Draft from notification")
+	testing.expect_value(t, action_item_ui.field.anchor, action_item_ui.field.cursor) // no select-all: typing appends
+	tf_insert(&action_item_ui.field, "!")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "Draft from notification!")
 	action_item_close(save_draft = true)
-	testing.expect_value(t, action_item_draft_text(800, "ai-1"), "Draft from notification")
+	testing.expect_value(t, action_item_draft_text(800, "ai-1"), "Draft from notification!")
+
+	// (a2) Open overlay with NON-EMPTY unsent text -> failed banner reply does NOT overwrite overlay text!
+	action_item_open_for(800, "ai-1")
+	tf_set(&action_item_ui.field, "Keep my overlay answer")
+	action_item_ui.field.anchor = action_item_ui.field.cursor
+	ok = notification_response_handle(Notification_Response{
+		session_id      = 80,
+		tab_id          = 800,
+		action_item_id  = "ai-1",
+		action_item_rev = 1,
+		action          = .Reply,
+		user_text       = "Older banner text",
+	})
+	testing.expect(t, !ok, "stale rev rejected")
+	testing.expect_value(t, tf_text(&action_item_ui.field), "Keep my overlay answer")
+	action_item_close(save_draft = true)
+	testing.expect_value(t, action_item_draft_text(800, "ai-1"), "Keep my overlay answer")
 
 	// (b) Core refuses a notification reply (!r.ok) while item still exists -> saves typed text as draft!
 	//     In-process Action_Item_Answer fails when no bridge is running for tab 800, preserving the reply text.
@@ -1353,6 +1434,7 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 
 	// (b) Duplicate job ID row lookup: row 0 is healthy, row 1 has the same ID with err != "".
 	//     Row 1's tooltip and click MUST use row 1's state (disabled with its error), NOT row 0!
+	//     Verify BOTH Atlas Jobs tab AND Jobs sidebar (ui_jobs.odin).
 	append(&state.jobs, core.Job_Row{id = "dup", name = "Good dup", enabled = true})
 	append(&state.jobs, core.Job_Row{id = "dup", name = "Broken dup", enabled = true, err = "duplicate job id"})
 	atlas_jobs_sync_ids()
@@ -1362,6 +1444,29 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	atlas_page_click(Hit_Atlas{what = .Job_Run, idx = 1})
 	core.inbox_drain()
 	testing.expect_value(t, toast.text, "") // disabled click sent nothing (did not trigger row 0!)
+
+	// Jobs sidebar: verify row-index lookup (job_row_at) distinguishes duplicate IDs on BOTH .Row
+	// tooltip and expanded .Button Run_Now tooltip (where row 0 is running and row 1 is idle).
+	state.settings.folders[.Jobs] = "/tmp"
+	state.layout.left_open = true
+	state.layout.left_tab = .Jobs
+	_ = ui_layout(1280, 800)
+	sb_row_tip, _ := jobs_tip(Hit_Jobs{what = .Row, index = 1})
+	testing.expect(t, strings.contains(sb_row_tip, "Broken dup"), sb_row_tip)
+	// Row 0 is running, row 1 is idle with the same id "dup": row 1's Run_Now button must report
+	// row 1 ("Run it now"), NOT row 0 ("already running")!
+	state.jobs[0].running = true
+	state.jobs[1].err = ""
+	jobs_click(Hit_Jobs{what = .Row, index = 0}) // expands "dup"
+	_ = ui_layout(1280, 800)
+	sb_btn_idx := jobs_run_now_button_for_row(1)
+	testing.expect(t, sb_btn_idx >= 0, "sidebar drew Run_Now button for duplicate row 1")
+	if sb_btn_idx >= 0 {
+		sb_tip, _ := jobs_tip(Hit_Jobs{what = .Button, index = sb_btn_idx})
+		testing.expect_value(t, sb_tip, "Run it now")
+	}
+	jobs_click(Hit_Jobs{what = .Row, index = 0}) // collapse back
+	state.settings.folders[.Jobs] = ""
 	clear(&state.jobs)
 
 	// (c) Atlas preview timeout vs confirm timeout (separate-core fake socket with elapsed sent_at).
@@ -1369,6 +1474,7 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
 	saved_client := client
+	saved_atlas := atlas_page
 	client = {}
 	client.attached = true
 	client.main = sync.current_thread_id()
@@ -1383,8 +1489,25 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	defer {
 		atlas_inst_adopt_op_clear(abandon = false)
 		atlas_inst_adopt_clear()
+		atlas_skill_adopt_op_clear(abandon = false)
+		atlas_skill_adopt_clear()
 		atlas_adopt_restore_op_clear(abandon = false)
 		atlas_adopt_confirm_clear()
+		// Clean up any loads started by atlas_refresh_all() so nothing leaks to later tests.
+		loads := [18]^Atlas_Async_Load{
+			&atlas_page.ov_load, &atlas_page.prop_load, &atlas_page.pol_load,
+			&atlas_page.rej_load, &atlas_page.mods_load, &atlas_page.mem_browse_load,
+			&atlas_page.mem_search_load, &atlas_page.mem_open_load, &atlas_page.skills_load,
+			&atlas_page.inst_load, &atlas_page.adopt_load, &atlas_page.rules_load,
+			&atlas_page.led_load, &atlas_page.inst_adopt_load, &atlas_page.skill_adopt_load,
+			&atlas_page.skills_trust_all_load, &atlas_page.adopt_restore_load, &atlas_page.skill_scope_load,
+		}
+		for l in loads {
+			delete(l.req_id, heap)
+			delete(l.err, heap)
+			l^ = {}
+		}
+		atlas_page.tab = saved_atlas.tab
 		cw.sock_destroy(&sock_win)
 		cw.sock_destroy(&sock_core)
 		for k, r in client.results {
@@ -1428,6 +1551,18 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.inst_adopt.active, "armed confirm banner cleared on timeout")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
 
+	// Skill adopt Single_Confirm timeout -> clears skill_adopt banner AND shows background refreshing toast.
+	atlas_page.skill_adopt.active = true
+	atlas_page.skill_adopt_op = .Single_Confirm
+	atlas_page.skill_adopt_load.loading = true
+	atlas_page.skill_adopt_load.req_id = strings.clone("req-sk-conf-1", heap)
+	atlas_page.skill_adopt_load.sock = rawptr(client.sock)
+	atlas_page.skill_adopt_load.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	toast_clear()
+	testing.expect(t, atlas_page_tick(), "skill adopt confirm timeout polled")
+	testing.expect(t, !atlas_page.skill_adopt.active, "armed skill_adopt banner cleared on timeout")
+	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
+
 	// Restore mutation timeout -> clears armed adopt_confirm banner AND shows background refreshing toast.
 	atlas_page.adopt_confirm.active = true
 	atlas_page.adopt_restore_load.loading = true
@@ -1438,4 +1573,74 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page_tick(), "restore timeout polled")
 	testing.expect(t, !atlas_page.adopt_confirm.active, "armed restore confirm banner cleared on timeout")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", toast.text)
+}
+
+// 18. ui_run preserves r.pending (setup_run reports timeout) and detached .New_File respects
+//     settings_page_shown() when user navigated to Deck (current_session == 0).
+@(test)
+feedback_round2_ui_run_pending_and_detached_new_file :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fb_reset()
+	defer fb_reset()
+
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	heap := runtime.heap_allocator()
+	saved_client := client
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	sock_win: cw.Sock_Transport
+	sock_core: cw.Sock_Transport
+	cw.sock_open(&sock_win, fds[0])
+	cw.sock_open(&sock_core, fds[1])
+	client.sock = &sock_win
+	defer {
+		settings_page_async_clear(abandon = false)
+		cw.sock_destroy(&sock_win)
+		cw.sock_destroy(&sock_core)
+		for k, r in client.results {
+			delete(k, heap)
+			core.result_free(r)
+		}
+		delete(client.results)
+		for k in client.abandoned do delete(k, heap)
+		delete(client.abandoned)
+		for _, v in client.tab_facts_sent do delete(v, heap)
+		delete(client.tab_facts_sent)
+		delete(client.facts_sent, heap)
+		delete(client.focus_wait, heap)
+		client = saved_client
+	}
+
+	// (a) Separate core does not reply within CLIENT_WAIT -> ui_run preserves pending=true,
+	//     so setup_run reports a timeout error instead of fake success!
+	r_pend := ui_run(core.Rename_Claude_Account{account = "a", label = "b", harness = .Claude})
+	testing.expect(t, r_pend.pending, "ui_run preserves pending=true on separate-core timeout")
+	ok_s, err_s := setup_run(core.Rename_Claude_Account{account = "a", label = "b", harness = .Claude}, "fallback")
+	testing.expect(t, !ok_s && strings.contains(err_s, "Timed out"), err_s)
+
+	// (b) Detached .New_File completes after user moved from Settings to Deck (current_session==0,
+	//     settings_page_shown()==false): toasts "Created note.md" instead of calling sp_open_file!
+	spage.on = false
+	deck.on = true
+	state.current_session = 0
+	req_id := strings.clone("req-newfile-1", heap)
+	append(&spage.detached_edits, Sp_Detached_Edit{
+		op = Client_Async{
+			active  = true,
+			req_id  = req_id,
+			sock    = rawptr(client.sock),
+			sent_at = time.tick_now(),
+		},
+		kind         = .New_File,
+		pending_path = strings.clone("/tmp/note.md", heap),
+	})
+	client.results[strings.clone("req-newfile-1", heap)] = core.Result{ok = true}
+	toast_clear()
+	testing.expect(t, settings_page_tick(), "detached New_File polled")
+	testing.expect(t, !toast.err && toast.text == "Created note.md", toast.text)
 }

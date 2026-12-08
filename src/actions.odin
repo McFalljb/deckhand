@@ -66,6 +66,7 @@ ACTIONS := [?]Action {
 	}, ui = proc() {
 		if len(state.pending_confirmations) == 0 do return
 		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		if !bar_click_ok(tok) do return
 		confirm_pending(tok)
 	}, detail = proc() -> string {
 		if len(state.pending_confirmations) == 0 do return ""
@@ -77,6 +78,7 @@ ACTIONS := [?]Action {
 	}, ui = proc() {
 		if len(state.pending_confirmations) == 0 do return
 		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		if !bar_click_ok(tok) do return
 		cancel_pending(tok)
 	}, detail = proc() -> string {
 		if len(state.pending_confirmations) == 0 do return ""

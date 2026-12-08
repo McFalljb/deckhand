@@ -1555,7 +1555,7 @@ files_edit_check :: proc() {
 // ui_do, but waiting for the answer: the field shows errors).
 ui_run :: proc(cmd: core.Command) -> core.Result {
 	r := client_run(cmd) // client.odin: after what was queued before it, its delta first
-	return core.Result{ok = r.ok, error = r.error, created_id = r.created_id}
+	return core.Result{ok = r.ok, pending = r.pending, error = r.error, created_id = r.created_id}
 }
 
 // Esc in the filter field clears it; Enter or ↓ moves into the tree.

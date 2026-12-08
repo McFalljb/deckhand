@@ -218,13 +218,17 @@ ai_draft_save :: proc(tab_id: u64, item_id: string, rev: u64, sig: u64, selected
 
 // Preserves typed inline-reply text as an in-memory draft on an existing action item so a
 // failed/stale macOS notification reply never silently throws away what the user wrote.
-// If the action-item overlay is currently open for that same item, sync its field too so closing
-// the overlay does not overwrite the saved draft with an empty field.
+// If the action-item overlay is currently open on that same item with an empty field, sync the
+// field (with cursor at end and no selection) so closing does not overwrite the draft and typing
+// appends; if the user already typed unsent text in the overlay, leave their overlay text alone.
 action_item_save_reply_draft :: proc(tab_id: u64, item: ^core.Action_Item, text: string) {
 	if tab_id == 0 || item == nil || text == "" do return
 	selected: [core.ACTION_ITEM_OPTIONS_MAX]bool
 	open_same := action_item_ui.open && action_item_ui.tab_id == tab_id && action_item_ui.item_id == item.id
 	if open_same {
+		if strings.trim_space(tf_text(&action_item_ui.field)) != "" {
+			return
+		}
 		selected = action_item_ui.selected
 	} else if idx := ai_draft_find(tab_id, item.id); idx >= 0 {
 		selected = action_item_ui.drafts[idx].selected
@@ -233,6 +237,7 @@ action_item_save_reply_draft :: proc(tab_id: u64, item: ^core.Action_Item, text:
 	ai_draft_save(tab_id, item.id, rev, ai_item_signature(item), selected, text)
 	if open_same {
 		tf_set(&action_item_ui.field, text)
+		action_item_ui.field.anchor = action_item_ui.field.cursor
 		app.redraw = true
 	}
 }

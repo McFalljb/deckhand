@@ -291,7 +291,6 @@ setup_account_set_label :: proc(i: int, label: string) {
 	}
 }
 
-@(private = "file")
 setup_run :: proc(cmd: core.Command, fallback: string) -> (ok: bool, err: string) {
 	r := ui_run(cmd)
 	if r.pending do return false, "Timed out waiting for Deckhand's background core — try again"

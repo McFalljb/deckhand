@@ -93,11 +93,10 @@ Sp_Edit_Kind :: enum u8 {
 SP_DETACHED_EDITS_MAX :: 16
 
 Sp_Detached_Edit :: struct {
-	op:             Client_Async,
-	kind:           Sp_Edit_Kind,
-	pending_path:   string, // heap; for .New_File to open on success
-	back:           bool, // machine_add_back for .Add_Machine
-	origin_session: u64, // session active when edit was committed
+	op:           Client_Async,
+	kind:         Sp_Edit_Kind,
+	pending_path: string, // heap; for .New_File to open on success
+	back:         bool, // machine_add_back for .Add_Machine
 }
 
 Spage :: struct {
@@ -116,10 +115,9 @@ Spage :: struct {
 		target:       string, // the row's path (owned)
 		field:        Text_Field,
 		err:          string, // why the last try failed (owned)
-		op:              Client_Async, // in-flight separate-core commit
-		pending_kind:    Sp_Edit_Kind, // kind of in-flight commit
-		pending_path:    string, // heap; for .New_File to open on success
-		pending_session: u64, // session active when edit was committed
+		op:           Client_Async, // in-flight separate-core commit
+		pending_kind: Sp_Edit_Kind, // kind of in-flight commit
+		pending_path: string, // heap; for .New_File to open on success
 	},
 	detached_edits: [dynamic]Sp_Detached_Edit, // in-flight edits detached on navigation/close so replies are never silently dropped
 	open_op: Client_Async, // in-flight Show_No_Session on separate core
@@ -301,7 +299,6 @@ sp_detached_free :: proc(d: ^Sp_Detached_Edit, abandon := true) {
 	d.pending_path = ""
 	d.kind = .None
 	d.back = false
-	d.origin_session = 0
 }
 
 sp_edit_end :: proc() {
@@ -315,22 +312,19 @@ sp_edit_end :: proc() {
 		back := machine_add_back && spage.edit.pending_kind == .Add_Machine
 		if back do machine_add_back = false
 		append(&spage.detached_edits, Sp_Detached_Edit{
-			op             = spage.edit.op,
-			kind           = spage.edit.pending_kind,
-			pending_path   = spage.edit.pending_path,
-			back           = back,
-			origin_session = spage.edit.pending_session,
+			op           = spage.edit.op,
+			kind         = spage.edit.pending_kind,
+			pending_path = spage.edit.pending_path,
+			back         = back,
 		})
 		spage.edit.op = {}
 		spage.edit.pending_path = ""
 		spage.edit.pending_kind = .None
-		spage.edit.pending_session = 0
 	} else {
 		client_async_drop(&spage.edit.op)
 		delete(spage.edit.pending_path, runtime.heap_allocator())
 		spage.edit.pending_path = ""
 		spage.edit.pending_kind = .None
-		spage.edit.pending_session = 0
 	}
 	spage.edit.kind = .None
 	delete(spage.edit.target)
@@ -431,6 +425,7 @@ sp_edit_commit :: proc() {
 		return
 	}
 	sp_edit_set_err("")
+	confirm_bar_note_local_dispatch()
 	r, ready, err := client_async_start(&spage.edit.op, cmd)
 	if err != "" {
 		sp_edit_set_err(err)
@@ -441,7 +436,6 @@ sp_edit_commit :: proc() {
 		return
 	}
 	spage.edit.pending_kind = spage.edit.kind
-	spage.edit.pending_session = state.current_session
 	heap := runtime.heap_allocator()
 	delete(spage.edit.pending_path, heap)
 	spage.edit.pending_path = new_file_path != "" ? strings.clone(new_file_path, heap) : ""
@@ -477,7 +471,6 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		delete(spage.edit.pending_path, heap)
 		spage.edit.pending_path = ""
 		spage.edit.pending_kind = .None
-		spage.edit.pending_session = 0
 		#partial switch status {
 		case .Done:
 			sp_edit_apply(kind, r, path_t)
@@ -496,7 +489,6 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		changed = true
 		kind := spage.detached_edits[i].kind
 		back := spage.detached_edits[i].back
-		origin_session := spage.detached_edits[i].origin_session
 		path_t := spage.detached_edits[i].pending_path != "" ? strings.clone(spage.detached_edits[i].pending_path, context.temp_allocator) : ""
 		sp_detached_free(&spage.detached_edits[i], abandon = false)
 		ordered_remove(&spage.detached_edits, i)
@@ -507,7 +499,7 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			} else if !r.ok {
 				toast_show(r.error != "" ? r.error : "Action failed", true)
 			} else if kind == .New_File && path_t != "" {
-				if state.current_session == origin_session {
+				if settings_page_shown() && state.current_session == 0 {
 					sp_open_file(path_t)
 				} else {
 					toast_show(fmt.tprintf("Created %s", filepath.base(path_t)))
@@ -531,7 +523,6 @@ settings_page_async_clear :: proc(abandon := false) {
 	delete(spage.edit.pending_path, runtime.heap_allocator())
 	spage.edit.pending_path = ""
 	spage.edit.pending_kind = .None
-	spage.edit.pending_session = 0
 	for &d in spage.detached_edits do sp_detached_free(&d, abandon = abandon)
 	clear(&spage.detached_edits)
 }

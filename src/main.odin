@@ -399,10 +399,15 @@ ui_do :: proc(cmd: core.Command) {
 	// a separate core: which widget has the keyboard is the core's (state.focus_widget), so the
 	// next event waits for it (bounded: client_before_event) before it is routed, as in process
 	// (⌘K, then typing). Not here: the caller may hold a view a delta's View_Drop would free.
-	if _, is := cmd.(core.Set_Focus); is && client_separate() && client.sock != nil {
-		client_send_focus(cmd) // client.odin
+	if _, is := cmd.(core.Set_Focus); is {
+		if client_separate() && client.sock != nil {
+			client_send_focus(cmd) // client.odin
+			return
+		}
+		client_send(cmd)
 		return
 	}
+	confirm_bar_note_local_dispatch()
 	client_send(cmd) // client.odin
 }
 
@@ -494,6 +499,7 @@ quit_notice_once :: proc() {
 ui_do_menu :: proc(cmd: core.Command, label: string) {
 	if window_only_quit(cmd) do return
 	if lost_core_save(cmd) do return
+	if _, is := cmd.(core.Set_Focus); !is do confirm_bar_note_local_dispatch()
 	client_send(cmd, menu = label)
 }
 
@@ -506,6 +512,7 @@ ui_do_checked :: proc(cmd: core.Command, label: string, done := "", done_on_pend
 	if sf, is := cmd.(core.Set_Focus); is && sf.widget != "files_name" do ui_focus_away += 1
 	if window_only_quit(cmd) do return
 	if lost_core_save(cmd) do return
+	if _, is := cmd.(core.Set_Focus); !is do confirm_bar_note_local_dispatch()
 	lbl := label != "" ? label : "Action"
 	if done != "" {
 		client_checked_start(cmd, lbl, done, done_on_pending = done_on_pending)
@@ -1345,15 +1352,24 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 
 // Token-bound, local-UI-only focus tracking for the confirm bar.
 //
-// Only local user-triggered confirmations (caller.kind == .UI && !caller.hub) auto-focus the bar
-// when they become head while no modal/overlay/text field is active. Agent/CLI/mod/hub-raised
+// Only confirmations raised immediately by this window's own action (caller.kind == .UI &&
+// !caller.hub && !caller.web, arriving within CONFIRM_BAR_AUTO_FOCUS_WINDOW of a local dispatch
+// with no intervening typing/click) auto-focus the bar when they become head while no
+// modal/overlay/text field is active. Agent/CLI/mod/hub/paired-browser/remote-machine/late-async
 // confirmations NEVER steal Enter/Esc from an active terminal, editor, browser or app tab; and
 // any click outside the confirm bar, any non-Enter/Esc keystroke, or any session/tab switch
 // immediately clears confirm-bar focus so typing in a tab can never accidentally confirm a prompt.
-confirm_bar_focus_token:  string // heap
-confirm_bar_seen_head:    string // heap
-confirm_bar_last_session: u64
-confirm_bar_last_tab:     u64
+CONFIRM_BAR_AUTO_FOCUS_WINDOW :: 500 * time.Millisecond
+
+confirm_bar_focus_token:       string // heap
+confirm_bar_seen_head:         string // heap
+confirm_bar_last_session:      u64
+confirm_bar_last_tab:          u64
+confirm_bar_local_dispatch_at: time.Tick
+
+confirm_bar_note_local_dispatch :: proc() {
+	confirm_bar_local_dispatch_at = time.tick_now()
+}
 
 @(private = "file")
 confirm_bar_active_tab_id :: proc() -> u64 {
@@ -1362,6 +1378,7 @@ confirm_bar_active_tab_id :: proc() -> u64 {
 }
 
 confirm_bar_clear_focus :: proc() {
+	confirm_bar_local_dispatch_at = {}
 	if confirm_bar_focus_token == "" do return
 	delete(confirm_bar_focus_token, runtime.heap_allocator())
 	confirm_bar_focus_token = ""
@@ -1376,6 +1393,7 @@ confirm_bar_reset :: proc() {
 	confirm_bar_seen_head = ""
 	confirm_bar_last_session = 0
 	confirm_bar_last_tab = 0
+	confirm_bar_local_dispatch_at = {}
 }
 
 confirm_bar_focus_head :: proc() {
@@ -1414,8 +1432,10 @@ confirm_bar_sync_focus :: proc() {
 		confirm_bar_seen_head = strings.clone(head.token, heap)
 		delete(confirm_bar_focus_token, heap)
 		confirm_bar_focus_token = ""
-		if head.caller.kind == .UI && !head.caller.hub && !overlay_active() && state.focus_widget == "" && !editor_bar_focused() {
+		local_recent := confirm_bar_local_dispatch_at != {} && time.tick_since(confirm_bar_local_dispatch_at) <= CONFIRM_BAR_AUTO_FOCUS_WINDOW
+		if local_recent && head.caller.kind == .UI && !head.caller.hub && !head.caller.web && !overlay_active() && state.focus_widget == "" && !editor_bar_focused() {
 			confirm_bar_focus_token = strings.clone(head.token, heap)
+			confirm_bar_local_dispatch_at = {}
 		}
 		app.redraw = true
 	} else if switched {
@@ -1438,7 +1458,11 @@ confirm_bar_is_focused :: proc() -> bool {
 }
 
 confirm_bar_mouse_down :: proc(e: ^sapp.Event) {
-	if e.type != .MOUSE_DOWN || len(state.pending_confirmations) == 0 do return
+	if e.type != .MOUSE_DOWN do return
+	if len(state.pending_confirmations) == 0 {
+		confirm_bar_local_dispatch_at = {}
+		return
+	}
 	hit := chrome_hit({e.mouse_x, e.mouse_y})
 	#partial switch _ in hit {
 	case Hit_Confirm, Hit_Cancel:
@@ -1451,13 +1475,16 @@ confirm_bar_mouse_down :: proc(e: ^sapp.Event) {
 
 // Keyboard answering for the confirm bar: plain Enter confirms and plain Esc cancels ONLY while
 // the confirm bar itself has focus. Pure modifiers leave focus alone; any other key immediately
-// yields focus so typing/shortcuts go straight to the active tab.
+// yields focus (and disarms any pending local auto-focus) so typing/shortcuts go straight to the active tab.
 confirm_bar_key :: proc(e: ^sapp.Event) -> bool {
 	confirm_bar_sync_focus()
 	if e.type != .KEY_DOWN do return false
-	if !confirm_bar_is_focused() do return false
 	#partial switch e.key_code {
 	case .LEFT_SHIFT, .RIGHT_SHIFT, .LEFT_CONTROL, .RIGHT_CONTROL, .LEFT_ALT, .RIGHT_ALT, .LEFT_SUPER, .RIGHT_SUPER:
+		return false
+	}
+	if !confirm_bar_is_focused() {
+		confirm_bar_local_dispatch_at = {}
 		return false
 	}
 	no_mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == 0

@@ -2821,8 +2821,8 @@ review_build_digest_with_env :: proc(
 					       compaction_count, ended_in_error, cost_usd, duration_ms
 					FROM session_stats
 					WHERE parent_session_id = ?1 AND is_subagent = 1
-					  AND (ended_in_error = 1 OR max_err_streak >= 2 OR max_identical_call_streak >= 2
-					       OR compaction_count >= 2 OR outcome IN ('blocked', 'block', 'partial', 'error'))
+					  AND (ended_in_error = 1 OR max_err_streak >= 3 OR max_identical_call_streak >= 4
+					       OR compaction_count >= 3 OR outcome IN ('blocked', 'partial', 'error'))
 					ORDER BY date_ts DESC
 					LIMIT 8
 				`); perr == "" && st != nil {
@@ -5883,6 +5883,9 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 			} else if (op == "append_guidance" && len(ptxt) > 4096) || len(ptxt) > SUBAGENT_PROFILE_MAX_BYTES {
 				status = "rejected"
 				msg = "subagent_profile proposal text exceeds size limit"
+			} else if ptxt != "" && subagent_proposal_text_has_frontmatter(ptxt) {
+				status = "rejected"
+				msg = "subagent_profile proposal text must not contain YAML frontmatter"
 			} else if ptxt != "" && customization_scan_user_text(ptxt) != "" {
 				status = "rejected"
 				msg = customization_scan_user_text(ptxt)
@@ -5900,7 +5903,7 @@ review_apply_run_proposals :: proc(r: ^Review_Async_Run) {
 					profile_slug          = slug,
 					profile_op            = op,
 					profile_text          = ptxt,
-					profile_expected_hash = cur_hash,
+					profile_expected_hash = exists ? cur_hash : SUBAGENT_PROFILE_HASH_ABSENT,
 					profile_model         = pmodel,
 					profile_thinking      = pthink,
 				})

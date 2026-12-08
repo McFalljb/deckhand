@@ -997,6 +997,41 @@ subagent_profile_normalize_slug :: proc(raw_role: string, allocator := context.t
 	return "", false, false
 }
 
+SUBAGENT_PROFILE_HASH_ABSENT :: "absent"
+
+// Returns true if proposal body text attempts to supply YAML frontmatter (leading `---` after
+// trimming BOM/whitespace, or parsed as frontmatter by `subagent_parse_md`). Used to block
+// frontmatter injection in `subagent_profile` proposals at both staging and approval.
+@(private = "package")
+subagent_proposal_text_has_frontmatter :: proc(text: string) -> bool {
+	if text == "" do return false
+	s, _ := strings.remove_all(text, "\x00", context.temp_allocator)
+	for strings.has_prefix(s, "\xef\xbb\xbf") {
+		s = s[3:]
+	}
+	s, _ = strings.replace_all(s, "\r\n", "\n", context.temp_allocator)
+	s, _ = strings.replace_all(s, "\r", "\n", context.temp_allocator)
+	trimmed := strings.trim_left_space(s)
+	if strings.has_prefix(trimmed, "---") {
+		return true
+	}
+	_, _, has_fm := subagent_parse_md(s, context.temp_allocator)
+	if has_fm do return true
+	_, _, has_fm_trim := subagent_parse_md(trimmed, context.temp_allocator)
+	return has_fm_trim
+}
+
+// Splits a raw subagent profile markdown document into its verbatim YAML frontmatter prefix
+// (if present) and remaining body text without re-serializing or dropping unknown keys/comments.
+@(private = "package")
+subagent_split_raw_frontmatter :: proc(raw: string) -> (fm_prefix, body: string, has_fm: bool) {
+	stripped := subagent_strip_yaml_frontmatter(raw)
+	if len(stripped) < len(raw) {
+		return raw[:len(raw) - len(stripped)], stripped, true
+	}
+	return "", raw, false
+}
+
 // Reads current on-disk state and CAS hash for `<notes_root>/instructions/agents/<slug>.md`
 // with full symlink/nofollow/credential guards (shared by proposal staging, preview, and approval).
 @(private = "package")
@@ -1110,9 +1145,15 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 	}
 
 	if c.expected_hash != "" {
-		cur_hash := prev_exists ? customization_sha256_hex(prev_raw, context.temp_allocator) : ""
-		if cur_hash != c.expected_hash {
-			return fail("subagent profile changed on disk (expected_hash mismatch)"), false
+		if c.expected_hash == SUBAGENT_PROFILE_HASH_ABSENT {
+			if prev_exists {
+				return fail("subagent profile was created on disk (expected_hash mismatch)"), false
+			}
+		} else {
+			cur_hash := prev_exists ? customization_sha256_hex(prev_raw, context.temp_allocator) : ""
+			if cur_hash != c.expected_hash {
+				return fail("subagent profile changed on disk (expected_hash mismatch)"), false
+			}
 		}
 	}
 

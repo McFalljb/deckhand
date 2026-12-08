@@ -1147,6 +1147,31 @@ usage_page_layout_audit :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	// Also audit period-empty state (month subagent spend only, Today selected -> shows muted empty note without 30d fallback).
+	{
+		month_only_roles := []core.Usage_Subagent_Role {
+			{role = "deckhand.worker", runs = 2, avg_duration_ms = 30_000, month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85}},
+		}
+		state.usage = entries
+		state.usage_subagents = core.Usage_Subagent_Summary {
+			parent_today   = {turns = 2, input = 50_000, output = 10_000, cost = 0.30},
+			parent_month   = {turns = 10, input = 200_000, output = 40_000, cost = 1.20},
+			subagent_month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85},
+			subagent_runs  = 2,
+			roles          = month_only_roles,
+		}
+		upage.period = .Today
+		cmds := ui_layout(1024, AUDIT_H)
+		for b in audit(cmds, "upage month-only Today", 1024) do testing.expectf(t, false, "%s", b)
+		saw_empty_note := false
+		saw_30d_leak := false
+		for p in pieces(cmds) {
+			if strings.contains(p.text, "No subagent activity in period") do saw_empty_note = true
+			if strings.contains(p.text, "$0.85") do saw_30d_leak = true
+		}
+		testing.expect(t, saw_empty_note, "Today view with zero Today subagent activity must show muted empty note")
+		testing.expect(t, !saw_30d_leak, "Today view must not fall back to 30d subagent role numbers")
+	}
 }
 
 @(test)

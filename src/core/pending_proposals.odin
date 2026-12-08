@@ -790,6 +790,17 @@ pending_proposals_stage_one_locked :: proc(
 		if np.mem_target == "" do np.mem_target = "recall"
 		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
 	}
+	if np.kind == "subagent_profile" {
+		if subagent_proposal_text_has_frontmatter(np.profile_text) {
+			return "", false, false, "subagent_profile proposal text must not contain YAML frontmatter"
+		}
+		if np.profile_expected_hash == "" {
+			_, _, ex, _, _, cur_h, rerr := subagent_profile_read_current(np.profile_slug, context.temp_allocator)
+			if rerr == "" {
+				np.profile_expected_hash = ex ? cur_h : SUBAGENT_PROFILE_HASH_ABSENT
+			}
+		}
+	}
 	append(entries, np)
 	return strings.clone(np.id, allocator), false, true, ""
 }
@@ -1376,7 +1387,10 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		} else if !is_builtin && !exists {
 			out.stale = true
 			if out.conflict_note == "" do out.conflict_note = fmt.tprintf("Custom subagent profile %q no longer exists on disk.", disp_slug)
-		} else if p.profile_expected_hash != "" && cur_hash != p.profile_expected_hash {
+		} else if p.profile_expected_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
+			out.stale = true
+			out.conflict_note = fmt.tprintf("Subagent profile %q was created on disk since this proposal was staged.", disp_slug)
+		} else if p.profile_expected_hash != "" && p.profile_expected_hash != SUBAGENT_PROFILE_HASH_ABSENT && cur_hash != p.profile_expected_hash {
 			out.stale = true
 			out.conflict_note = fmt.tprintf("Subagent profile %q changed on disk since this proposal was created.", disp_slug)
 		}
@@ -1776,7 +1790,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			return fail("unsupported customization command in proposal"), false
 		}
 	} else if p.kind == "subagent_profile" {
-		slug, is_builtin, exists, _, eff_base, _, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
+		slug, is_builtin, exists, raw_text, eff_base, _, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
 		if rerr != "" do return fail(rerr), false
 		if !is_builtin && !exists {
 			return fail("role must be worker, reviewer, researcher, simplifier, or an existing custom profile"), false
@@ -1784,8 +1798,16 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		op := strings.to_lower(strings.trim_space(p.profile_op), context.temp_allocator)
 		if op == "" do op = "append_guidance"
 
+		// Security: reject YAML frontmatter injection in profile_text for EVERY op.
+		if subagent_proposal_text_has_frontmatter(p.profile_text) {
+			return fail("subagent_profile proposal text must not contain YAML frontmatter"), false
+		}
+
 		pin_hash := strings.trim_space(c.base_hash)
 		if pin_hash == "" do pin_hash = strings.trim_space(p.profile_expected_hash)
+		if pin_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
+			return fail("subagent profile was created on disk since this proposal was staged (expected_hash mismatch)"), false
+		}
 
 		cmd := Subagent_Profile_Set{
 			role          = slug,
@@ -1797,20 +1819,39 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		if th := strings.trim_space(p.profile_thinking); th != "" {
 			cmd.thinking = th
 		}
+
+		fm_prefix, existing_body, has_existing_fm := subagent_split_raw_frontmatter(exists ? raw_text : "")
 		ptxt := strings.trim_space(p.profile_text)
 		switch op {
 		case "append_guidance":
 			if ptxt != "" {
-				base_trimmed := strings.trim_right_space(eff_base)
-				if base_trimmed != "" {
-					cmd.text = fmt.tprintf("%s\n\n%s\n", base_trimmed, ptxt)
+				if has_existing_fm {
+					// Preserve existing frontmatter verbatim and append only to body.
+					body_trimmed := strings.trim_right_space(existing_body)
+					fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
+					if body_trimmed != "" {
+						cmd.text = fmt.tprintf("%s%s\n\n%s\n", fm_hdr, body_trimmed, ptxt)
+					} else {
+						cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
+					}
 				} else {
-					cmd.text = fmt.tprintf("%s\n", ptxt)
+					base_trimmed := strings.trim_right_space(eff_base)
+					if base_trimmed != "" {
+						cmd.text = fmt.tprintf("%s\n\n%s\n", base_trimmed, ptxt)
+					} else {
+						cmd.text = fmt.tprintf("%s\n", ptxt)
+					}
 				}
 			}
 		case "replace_text":
 			if ptxt == "" do return fail("subagent_profile replace_text proposal is missing profile_text"), false
-			cmd.text = ptxt
+			if has_existing_fm {
+				// Preserve existing frontmatter verbatim and replace only body.
+				fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
+				cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
+			} else {
+				cmd.text = fmt.tprintf("%s\n", ptxt)
+			}
 		case "set_metadata":
 			if cmd.model == nil && cmd.thinking == nil {
 				return fail("subagent_profile set_metadata proposal has no metadata changes"), false

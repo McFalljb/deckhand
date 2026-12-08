@@ -167,10 +167,12 @@ session_clusters_query :: proc(
 
 	for spec in SESSION_CLUSTER_CAUSES {
 		sql_str := fmt.tprintf(
-			"SELECT harness, project_root, model, COALESCE(agent_role, ''), COUNT(*) AS cnt, MAX(%s) AS max_v " +
+			"SELECT harness, project_root, model, " +
+			"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END AS eff_role, " +
+			"COUNT(*) AS cnt, MAX(%s) AS max_v " +
 			"FROM session_stats " +
 			"WHERE date_ts >= ?1 AND %s >= ?2%s " +
-			"GROUP BY harness, project_root, model, COALESCE(agent_role, '') " +
+			"GROUP BY harness, project_root, model, eff_role " +
 			"HAVING cnt >= ?3 " +
 			"ORDER BY cnt DESC, max_v DESC " +
 			"LIMIT %d",
@@ -248,8 +250,12 @@ session_clusters_query :: proc(
 			if branch_n > 0 do strings.write_string(&sb, " UNION ALL ")
 			fmt.sbprintf(
 				&sb,
-				"SELECT '%s' AS cause, harness, project_root, model, COALESCE(agent_role, '') AS agent_role, title, date_ts, source_path, "+
-				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model, COALESCE(agent_role, '') ORDER BY date_ts DESC) AS rn "+
+				"SELECT '%s' AS cause, harness, project_root, model, "+
+				"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END AS agent_role, "+
+				"title, date_ts, source_path, "+
+				"ROW_NUMBER() OVER (PARTITION BY harness, project_root, model, "+
+				"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END "+
+				"ORDER BY date_ts DESC) AS rn "+
 				"FROM session_stats "+
 				"WHERE date_ts >= ?1 AND %s >= %d%s",
 				spec.cause, spec.column, spec.threshold, sample_scope_clause,

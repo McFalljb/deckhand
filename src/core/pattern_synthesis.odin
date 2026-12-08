@@ -1832,8 +1832,11 @@ synth_fetch_cluster_samples :: proc(
 	if !ok do return out
 
 	sql_str := fmt.tprintf(
-		"SELECT title, date_ts, source_path, COALESCE(agent_role, '') FROM session_stats "+
-		"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 AND COALESCE(agent_role, '') = ?6 "+
+		"SELECT title, date_ts, source_path, "+
+		"CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END "+
+		"FROM session_stats "+
+		"WHERE date_ts >= ?1 AND %s >= ?2 AND harness = ?3 AND project_root = ?4 AND model = ?5 "+
+		"AND (CASE WHEN is_subagent = 1 THEN COALESCE(NULLIF(agent_role, ''), 'subagent') ELSE '' END) = ?6 "+
 		"ORDER BY date_ts DESC LIMIT %d",
 		col, SYNTH_MAX_SESSIONS_PER_CLUSTER,
 	)

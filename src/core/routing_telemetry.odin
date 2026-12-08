@@ -345,7 +345,7 @@ routing_query_insights :: proc(
 			harness,
 			model,
 			COUNT(*) AS runs,
-			COALESCE(SUM(CASE WHEN ended_in_error = 1 OR outcome IN ('error', 'blocked', 'block') OR max_err_streak >= 3 THEN 1 ELSE 0 END), 0) AS error_runs,
+			COALESCE(SUM(CASE WHEN ended_in_error = 1 OR outcome IN ('error', 'blocked') OR max_err_streak >= 3 THEN 1 ELSE 0 END), 0) AS error_runs,
 			COALESCE(SUM(CASE WHEN max_err_streak >= 3 OR interrupts >= 2 THEN 1 ELSE 0 END), 0) AS bad_runs,
 			COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS total_tokens,
 			COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,

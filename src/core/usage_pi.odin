@@ -313,15 +313,15 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 		}
 		if len(line) < 20 do continue
 
-		// Fast role detection for subagent files without full JSON parse when `<active_agent` appears in raw line.
-		if is_subagent && found_role == "" {
-			if strings.contains(line, "<active_agent") {
-				unesc, _ := strings.replace_all(line, `\"`, `"`, context.temp_allocator)
-				found_role = subagent_extract_active_agent_tag(unesc, heap)
-			}
-		}
-
-		need_role_parse := is_subagent && found_role == "" && (strings.contains(line, `"session"`) || strings.contains(line, `"custom"`) || strings.contains(line, `"system"`))
+		// Only parse lines that can legitimately carry role metadata (session, custom, or system/developer/user message)
+		// or assistant usage — never scan raw JSONL lines (which would match toolResult stdout or assistant prose).
+		need_role_parse := is_subagent && found_role == "" && (
+			strings.contains(line, `"session"`) ||
+			strings.contains(line, `"custom"`) ||
+			strings.contains(line, `"system"`) ||
+			strings.contains(line, `"developer"`) ||
+			strings.contains(line, `"user"`)
+		)
 		has_usage := strings.contains(line, `"usage"`) && strings.contains(line, `"assistant"`)
 		if !has_usage && !need_role_parse do continue
 
@@ -817,20 +817,101 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 		if ra.runs != rb.runs do return ra.runs > rb.runs
 		return a < b
 	})
-	n_roles := min(len(rkeys), USAGE_SUBAGENT_ROLES_MAX)
-	roles := make([]Usage_Subagent_Role, n_roles, heap)
-	for rk, i in rkeys[:n_roles] {
-		ra := sub_agg.roles[rk]
-		avg_dur := ra.dur_count > 0 ? ra.dur_sum_ms / ra.dur_count : 0
-		roles[i] = Usage_Subagent_Role{
-			role            = strings.clone(rk, heap),
-			runs            = ra.runs,
-			today_runs      = ra.today_runs,
-			week_runs       = ra.week_runs,
-			today           = ra.today,
-			week            = ra.week,
-			month           = ra.month,
-			avg_duration_ms = avg_dur,
+	// Cap visible roles at USAGE_SUBAGENT_ROLES_MAX; when more distinct roles exist,
+	// fold all overflow roles beyond slot 15 into an "other" bucket so By Role always sums to Subagents total.
+	roles: []Usage_Subagent_Role
+	if len(rkeys) <= USAGE_SUBAGENT_ROLES_MAX {
+		roles = make([]Usage_Subagent_Role, len(rkeys), heap)
+		for rk, i in rkeys {
+			ra := sub_agg.roles[rk]
+			avg_dur := ra.dur_count > 0 ? ra.dur_sum_ms / ra.dur_count : 0
+			roles[i] = Usage_Subagent_Role{
+				role            = strings.clone(rk, heap),
+				runs            = ra.runs,
+				today_runs      = ra.today_runs,
+				week_runs       = ra.week_runs,
+				today           = ra.today,
+				week            = ra.week,
+				month           = ra.month,
+				avg_duration_ms = avg_dur,
+			}
+		}
+	} else {
+		existing_other_idx := -1
+		for rk, i in rkeys[:USAGE_SUBAGENT_ROLES_MAX] {
+			if rk == "other" {
+				existing_other_idx = i
+				break
+			}
+		}
+		if existing_other_idx >= 0 {
+			roles = make([]Usage_Subagent_Role, USAGE_SUBAGENT_ROLES_MAX, heap)
+			other_agg := sub_agg.roles["other"]
+			for rk in rkeys[USAGE_SUBAGENT_ROLES_MAX:] {
+				ra := sub_agg.roles[rk]
+				other_agg.runs += ra.runs
+				other_agg.today_runs += ra.today_runs
+				other_agg.week_runs += ra.week_runs
+				usage_period_add(&other_agg.today, ra.today)
+				usage_period_add(&other_agg.week, ra.week)
+				usage_period_add(&other_agg.month, ra.month)
+				other_agg.dur_sum_ms += ra.dur_sum_ms
+				other_agg.dur_count += ra.dur_count
+			}
+			for rk, i in rkeys[:USAGE_SUBAGENT_ROLES_MAX] {
+				ra := i == existing_other_idx ? other_agg : sub_agg.roles[rk]
+				avg_dur := ra.dur_count > 0 ? ra.dur_sum_ms / ra.dur_count : 0
+				roles[i] = Usage_Subagent_Role{
+					role            = strings.clone(rk, heap),
+					runs            = ra.runs,
+					today_runs      = ra.today_runs,
+					week_runs       = ra.week_runs,
+					today           = ra.today,
+					week            = ra.week,
+					month           = ra.month,
+					avg_duration_ms = avg_dur,
+				}
+			}
+		} else {
+			keep_n := USAGE_SUBAGENT_ROLES_MAX - 1
+			roles = make([]Usage_Subagent_Role, USAGE_SUBAGENT_ROLES_MAX, heap)
+			for rk, i in rkeys[:keep_n] {
+				ra := sub_agg.roles[rk]
+				avg_dur := ra.dur_count > 0 ? ra.dur_sum_ms / ra.dur_count : 0
+				roles[i] = Usage_Subagent_Role{
+					role            = strings.clone(rk, heap),
+					runs            = ra.runs,
+					today_runs      = ra.today_runs,
+					week_runs       = ra.week_runs,
+					today           = ra.today,
+					week            = ra.week,
+					month           = ra.month,
+					avg_duration_ms = avg_dur,
+				}
+			}
+			other_agg := Role_Agg{}
+			for rk in rkeys[keep_n:] {
+				ra := sub_agg.roles[rk]
+				other_agg.runs += ra.runs
+				other_agg.today_runs += ra.today_runs
+				other_agg.week_runs += ra.week_runs
+				usage_period_add(&other_agg.today, ra.today)
+				usage_period_add(&other_agg.week, ra.week)
+				usage_period_add(&other_agg.month, ra.month)
+				other_agg.dur_sum_ms += ra.dur_sum_ms
+				other_agg.dur_count += ra.dur_count
+			}
+			other_avg := other_agg.dur_count > 0 ? other_agg.dur_sum_ms / other_agg.dur_count : 0
+			roles[keep_n] = Usage_Subagent_Role{
+				role            = strings.clone("other", heap),
+				runs            = other_agg.runs,
+				today_runs      = other_agg.today_runs,
+				week_runs       = other_agg.week_runs,
+				today           = other_agg.today,
+				week            = other_agg.week,
+				month           = other_agg.month,
+				avg_duration_ms = other_avg,
+			}
 		}
 	}
 	res.subagent_summary = Usage_Subagent_Summary{

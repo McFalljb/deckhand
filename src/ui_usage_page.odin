@@ -585,31 +585,32 @@ up_subagents_card :: proc(sub: core.Usage_Subagent_Summary, period: Usage_Page_P
 					break
 				}
 			}
-			for sr in sub.roles {
-				rp := up_period_of(sr.today, sr.week, sr.month, period)
-				rruns: i64
-				switch period {
-				case .Today: rruns = sr.today_runs
-				case .Week:  rruns = sr.week_runs
-				case .Month: rruns = sr.runs
+			if !any_role_in_period {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childAlignment = {y = .Center}}}) {
+					clay.Text("No subagent activity in period", txt(th.text_muted, FONT_UI_SMALL))
 				}
-				if any_role_in_period && rp.turns <= 0 do continue
-				if !any_role_in_period {
-					rp = sr.month
-					rruns = sr.runs
-				}
-				if rp.turns <= 0 do continue
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					parts := make([dynamic]string, 0, 4, context.temp_allocator)
-					if rruns > 0 do append(&parts, fmt.tprintf("%d run%s", rruns, rruns == 1 ? "" : "s"))
-					append(&parts, fmt.tprintf("%s tok", core.usage_tokens_text(core.usage_period_tokens(rp))))
-					if rp.cost > 0 do append(&parts, core.usage_cost_text(rp.cost))
-					if dstr := up_duration_text(sr.avg_duration_ms); dstr != "" do append(&parts, fmt.tprintf("avg %s", dstr))
-					rstat := strings.join(parts[:], " · ", context.temp_allocator)
-					rw := text_w(rstat, FONT_UI_SMALL) + px(SP_2)
-					clay.TextDynamic(clip(sr.role, max(inner_w - rw, px(60)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-					spacer()
-					clay.TextDynamic(rstat, txt(th.text_muted, FONT_UI_SMALL))
+			} else {
+				for sr in sub.roles {
+					rp := up_period_of(sr.today, sr.week, sr.month, period)
+					if rp.turns <= 0 do continue
+					rruns: i64
+					switch period {
+					case .Today: rruns = sr.today_runs
+					case .Week:  rruns = sr.week_runs
+					case .Month: rruns = sr.runs
+					}
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+						parts := make([dynamic]string, 0, 4, context.temp_allocator)
+						if rruns > 0 do append(&parts, fmt.tprintf("%d run%s", rruns, rruns == 1 ? "" : "s"))
+						append(&parts, fmt.tprintf("%s tok", core.usage_tokens_text(core.usage_period_tokens(rp))))
+						if rp.cost > 0 do append(&parts, core.usage_cost_text(rp.cost))
+						if dstr := up_duration_text(sr.avg_duration_ms); dstr != "" do append(&parts, fmt.tprintf("avg %s", dstr))
+						rstat := strings.join(parts[:], " · ", context.temp_allocator)
+						rw := text_w(rstat, FONT_UI_SMALL) + px(SP_2)
+						clay.TextDynamic(clip(sr.role, max(inner_w - rw, px(60)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+						spacer()
+						clay.TextDynamic(rstat, txt(th.text_muted, FONT_UI_SMALL))
+					}
 				}
 			}
 		}

@@ -29,6 +29,8 @@ package core
 //     really is signed out).
 
 import "base:runtime"
+import "core:crypto"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -232,10 +234,20 @@ agy_sync_managed_plugin_link :: proc(profile_dir, link_name, target_dir: string)
 		if n > 0 && string(buf[:n]) == real_target {
 			return true
 		}
-		if posix.unlink(clink) != .OK do return false
 	}
+	rnd: [6]u8
+	crypto.rand_bytes(rnd[:])
+	tmp_link := fmt.tprintf("%s/.tmp-%s-%d-%s", plugins_dir, link_name, int(posix.getpid()), string(hex.encode(rnd[:], context.temp_allocator)))
+	ctmp := strings.clone_to_cstring(tmp_link, context.temp_allocator)
 	ctgt := strings.clone_to_cstring(real_target, context.temp_allocator)
-	return posix.symlink(ctgt, clink) == .OK
+	if posix.symlink(ctgt, ctmp) != .OK {
+		return false
+	}
+	if posix.rename(ctmp, clink) != 0 {
+		_ = posix.unlink(ctmp)
+		return false
+	}
+	return true
 }
 
 // Creates/maintains `<profile_dir>/config/plugins/deckhand-skills` -> `<data_dir>/harness-skills/agy-plugin`
@@ -252,11 +264,12 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
 }
 
-// Stages `<export_root>/agy-subagents/` and maintains `<profile_dir>/config/plugins/deckhand-subagents`
-// strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`).
+// Stages an immutable `<export_root>/agy-subagents/<sha16>/` (global agents only) and atomically
+// maintains `<profile_dir>/config/plugins/deckhand-subagents` strictly inside Deckhand-managed
+// profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`).
 @(private = "package")
-agy_sync_subagents_plugin_link :: proc(profile_dir: string, project_cwd := "") -> bool {
-	plugin_dir := subagent_stage_agy_plugin(project_cwd, context.temp_allocator)
+agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0) -> bool {
+	plugin_dir := subagent_stage_agy_plugin(tab_id, context.temp_allocator)
 	if plugin_dir == "" do return false
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-subagents", plugin_dir)
 }
@@ -296,7 +309,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		if acct.source == .Default || acct.source == .Profile {
 			os.make_directory_all(acct.dir, {.Read_User, .Write_User, .Execute_User})
 			_ = agy_sync_profile_plugin_link(acct.dir)
-			_ = agy_sync_subagents_plugin_link(acct.dir, cwd)
+			_ = agy_sync_subagents_plugin_link(acct.dir, tab_id)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
 			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)
@@ -319,6 +332,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 	env := pi_extra_env(extra[:])
 	agy_started_forget(tab_id)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env), {kind = .Agy}) {
+		agy_staged_forget(tab_id)
 		socket_forget_tab(tab_id)
 		return false, ""
 	}

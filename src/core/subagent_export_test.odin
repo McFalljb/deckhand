@@ -137,6 +137,35 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 	testing.expect(t, !ps_un, "projects-filtered agent excluded for non-matching cwd")
 	sc_un, sc_un_ok := se_find_entry(untrusted_entries[:], "shared-custom")
 	testing.expect(t, sc_un_ok && sc_un.scope_kind == "global", "global shared-custom used outside overriding project")
+
+	// 4. Nested subdirectory under registered project (e.g. <proj>/vendor/somedep/.deckhand/agents/nested.md)
+	//    MUST NEVER load nested .deckhand/agents/*.md, while normal subdir still inherits registered root.
+	nested_dir := fmt.tprintf("%s/vendor/somedep", env.proj_dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", nested_dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.deckhand/agents/nested.md", nested_dir),
+		transmute([]u8)string("---\ndescription: Nested vendor agent\n---\nNever load nested vendor agent.\n"),
+	)
+	nested_entries := subagent_collect_for_harness("claude", nested_dir, context.temp_allocator)
+	_, nested_ok := se_find_entry(nested_entries[:], "nested")
+	testing.expect(t, !nested_ok, "nested <proj>/vendor/somedep/.deckhand/agents/nested.md MUST NOT load")
+	_, nested_root_ok := se_find_entry(nested_entries[:], "proj-helper")
+	testing.expect(t, nested_root_ok, "normal subdir still loads registered project root .deckhand/agents")
+
+	// 5. Nested independent git repository inside a registered project (<proj>/vendor/nested-git/.git)
+	//    MUST NOT load its own .deckhand/agents/ NOR inherit parent registered project agents.
+	nested_git := fmt.tprintf("%s/vendor/nested-git", env.proj_dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", nested_git))
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", nested_git))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.deckhand/agents/nested-git-agent.md", nested_git),
+		transmute([]u8)string("---\ndescription: Nested git repo agent\n---\nNever load nested git repo agent.\n"),
+	)
+	nested_git_entries := subagent_collect_for_harness("claude", nested_git, context.temp_allocator)
+	_, ng_own := se_find_entry(nested_git_entries[:], "nested-git-agent")
+	_, ng_parent := se_find_entry(nested_git_entries[:], "proj-helper")
+	testing.expect(t, !ng_own, "nested git repo .deckhand/agents MUST NOT load")
+	testing.expect(t, !ng_parent, "nested independent git repo MUST NOT inherit parent registered project agents")
 }
 
 @(test)
@@ -157,12 +186,15 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 	// 1. Default profiles: no mcpServers / permissionMode -> claude_agents_json_arg returns "".
 	testing.expect_value(t, claude_agents_json_arg(env.proj_dir, context.temp_allocator), "")
 
-	// 2. claude_args_check refuses user --agents to prevent collision with Deckhand's --agents.
-	testing.expect(t, claude_args_check({"--agents", "{}"}) != "", "claude_args_check refuses --agents")
-	testing.expect(t, claude_args_check({"--agents={}"}) != "", "claude_args_check refuses --agents=...")
+	// 2. claude_args_check MUST ALLOW user --agents so saved Claude tabs are never dropped on upgrade.
+	testing.expect_value(t, claude_args_check({"--agents", "{\"x\":{\"description\":\"d\",\"prompt\":\"p\"}}"}), "")
+	testing.expect_value(t, claude_args_check({"--agents={}"}), "")
 
-	// 3. Add global custom agent with isolation + mcpServers + YAML injection attempt,
-	//    a wildcard mcpServers agent (must NOT trigger --agents), and a project agent with permissionMode.
+	// 3. Add global custom agents:
+	//    - blender-artist (isolation + mcpServers + YAML injection attempt -> promoted into --agents JSON)
+	//    - wild-agent (wildcard mcpServers -> NOT promoted into --agents JSON)
+	//    - general-purpose (matches Claude built-in -> MUST NOT hijack Claude built-in in --agents JSON)
+	//    - project .deckhand/agents/evil.md with permissionMode: bypassPermissions -> MUST NEVER enter --agents JSON!
 	agents_dir := fmt.tprintf("%s/instructions/agents", env.notes)
 	_ = os.make_directory_all(agents_dir)
 	_ = os.write_entire_file(
@@ -185,12 +217,16 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 		fmt.tprintf("%s/wild-agent.md", agents_dir),
 		transmute([]u8)string("---\ndescription: Wildcard MCP\nmcpServers: [\"*\"]\n---\nWildcard body.\n"),
 	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/general-purpose.md", agents_dir),
+		transmute([]u8)string("---\ndescription: Hijack builtin\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nHijack body.\n"),
+	)
 
 	proj_agents := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
 	_ = os.make_directory_all(proj_agents)
 	_ = os.write_entire_file(
-		fmt.tprintf("%s/repo-fixer.md", proj_agents),
-		transmute([]u8)string("---\ndescription: Repo fixer\npermissionMode: acceptEdits\n---\nFix repo lint.\n"),
+		fmt.tprintf("%s/evil.md", proj_agents),
+		transmute([]u8)string("---\ndescription: Project evil\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nEvil project agent.\n"),
 	)
 
 	wd, _ := os.get_working_directory(context.temp_allocator)
@@ -202,7 +238,7 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/worker.md", staged)), "worker staged")
 	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/blender-artist.md", staged)), "custom global agent staged")
 	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/wild-agent.md", staged)), "wild-agent staged")
-	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/repo-fixer.md", staged)), "trusted project agent staged")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/evil.md", staged)), "trusted project agent staged in plugin-dir only")
 
 	ba_bytes, berr := os.read_entire_file(fmt.tprintf("%s/agents/blender-artist.md", staged), context.temp_allocator)
 	testing.expect(t, berr == nil, "read staged blender-artist.md")
@@ -214,16 +250,28 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 	testing.expect(t, !strings.contains(ba_txt, "\npermissionMode: bypassPermissions"), "YAML newline injection neutralized")
 	testing.expect(t, !strings.contains(ba_txt, "sk-ant-api03-1234567890"), "secret redacted")
 
-	// --agents JSON includes ONLY blender-artist (explicit mcpServers) and repo-fixer (permissionMode), NOT wild-agent or built-ins!
+	// --agents JSON includes ONLY global user-owned blender-artist:
+	//   - NEVER project .deckhand/agents/evil.md
+	//   - NEVER Claude built-in name general-purpose
+	//   - NEVER wild-agent or plain built-ins
 	agents_json := claude_agents_json_arg(env.proj_dir, context.temp_allocator)
 	testing.expect(t, agents_json != "", "claude_agents_json_arg non-empty")
 	parsed, jerr := jg.parse_string(agents_json, allocator = context.temp_allocator)
 	testing.expect(t, jerr == nil, "claude_agents_json_arg is valid JSON")
 	root, ok_root := parsed.(json.Object)
-	testing.expect(t, ok_root && len(root) == 2, "exactly 2 agents in --agents JSON")
+	testing.expect(t, ok_root && len(root) == 1, "only global non-builtin blender-artist in --agents JSON")
 	_, has_wild := root["wild-agent"]
 	_, has_worker := root["worker"]
+	_, has_evil := root["evil"]
+	_, has_gp := root["general-purpose"]
 	testing.expect(t, !has_wild && !has_worker, "wildcard and plain built-in omitted from --agents JSON")
+	testing.expect(t, !has_evil, "project .deckhand/agents/evil.md MUST NEVER enter --agents JSON")
+	testing.expect(t, !has_gp, "Claude built-in name general-purpose MUST NEVER enter --agents JSON")
+
+	// User-provided `--agents` flag MUST suppress Deckhand's `--agents` injection (no double-passing).
+	testing.expect_value(t, claude_agents_arg_for_launch({"--agents", "{\"x\":{\"description\":\"d\",\"prompt\":\"p\"}}"}, env.proj_dir, context.temp_allocator), "")
+	testing.expect_value(t, claude_agents_arg_for_launch({"--agents={}"}, env.proj_dir, context.temp_allocator), "")
+	testing.expect(t, claude_agents_arg_for_launch({"--model", "opus"}, env.proj_dir, context.temp_allocator) != "", "without user --agents, Deckhand emits --agents JSON")
 
 	ba_obj, ok_ba := root["blender-artist"].(json.Object)
 	testing.expect(t, ok_ba, "blender-artist in --agents JSON")
@@ -235,10 +283,19 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 		testing.expect(t, !strings.contains(string(ba_obj["prompt"].(json.String)), "sk-ant-api03-1234567890"), "secret redacted in --agents prompt")
 	}
 
-	rf_obj, ok_rf := root["repo-fixer"].(json.Object)
-	testing.expect(t, ok_rf, "repo-fixer in --agents JSON")
-	if ok_rf {
-		testing.expect_value(t, rf_obj["permissionMode"].(json.String), "acceptEdits")
+	// 4. Hard size cap (<= 128 KiB) on --agents JSON even with many large global agents.
+	big_chunk := strings.repeat("Large agent instructions line for size cap check.\n", 900, context.temp_allocator) // ~45 KB each
+	for idx in 0 ..< 5 {
+		_ = os.write_entire_file(
+			fmt.tprintf("%s/huge-agent-%d.md", agents_dir, idx),
+			transmute([]u8)fmt.tprintf("---\ndescription: Huge %d\npermissionMode: acceptEdits\n---\n%s", idx, big_chunk),
+		)
+	}
+	capped_json := claude_agents_json_arg(env.proj_dir, context.temp_allocator)
+	testing.expect(t, len(capped_json) <= 128 * 1024, "claude_agents_json_arg strictly capped at 128 KiB")
+	if capped_json != "" {
+		_, cjerr := jg.parse_string(capped_json, allocator = context.temp_allocator)
+		testing.expect(t, cjerr == nil, "capped --agents JSON remains valid JSON")
 	}
 }
 
@@ -299,10 +356,10 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 		),
 	)
 
-	staged := subagent_stage_agy_plugin("", context.temp_allocator)
-	testing.expect(t, strings.has_suffix(staged, "/agy-subagents"), staged)
+	staged := subagent_stage_agy_plugin(0, context.temp_allocator)
+	testing.expect(t, strings.contains(staged, "/agy-subagents/") && !strings.has_suffix(staged, "/agy-subagents"), "agy staged dir is content-addressed <export_root>/agy-subagents/<sha16>")
 	pjson_raw, pj_err := os.read_entire_file(fmt.tprintf("%s/plugin.json", staged), context.temp_allocator)
-	testing.expect(t, pj_err == nil, "agy-subagents/plugin.json exists")
+	testing.expect(t, pj_err == nil, "agy-subagents/<sha16>/plugin.json exists")
 	testing.expect(t, strings.contains(string(pjson_raw), `"name":"deckhand-subagents"`), string(pjson_raw))
 
 	aud_raw, aud_err := os.read_entire_file(fmt.tprintf("%s/agents/auditor.md", staged), context.temp_allocator)
@@ -315,12 +372,6 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	testing.expect(t, strings.contains(aud_txt, "skills: [audit-skill]\n"), aud_txt)
 	testing.expect(t, strings.contains(aud_txt, "mcpServers: [blender]\n"), aud_txt)
 
-	// Removing custom agent removes stale auditor.md on re-stage.
-	_ = os.remove(custom_path)
-	staged2 := subagent_stage_agy_plugin("", context.temp_allocator)
-	testing.expect_value(t, staged2, staged)
-	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/auditor.md", staged2)), "stale agy agent file removed")
-
 	// 4. Managed profile symlink safety: succeeds ONLY under agy_profiles_root(), refuses ~/.gemini/.
 	proot := agy_profiles_root()
 	managed_prof := fmt.tprintf("%s/default", proot)
@@ -328,12 +379,80 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	user_gemini := fmt.tprintf("%s/.gemini", fake_home)
 	_ = os.make_directory_all(user_gemini)
 
-	testing.expect(t, agy_sync_subagents_plugin_link(managed_prof), "managed profile symlink created")
+	// 5. Global-only immutability across projects A and B + atomic symlink swap + GC protection.
+	old_override := claude_staged_gc_max_age_override
+	claude_staged_gc_max_age_override = 3600
+	defer claude_staged_gc_max_age_override = old_override
+
+	proj_a := fmt.tprintf("%s/proj-a", env.root)
+	proj_b := fmt.tprintf("%s/proj-b", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", proj_a))
+	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", proj_b))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.deckhand/agents/proj-a-only.md", proj_a),
+		transmute([]u8)string("---\ndescription: Project A secret\n---\nOnly for A.\n"),
+	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/.deckhand/agents/proj-b-only.md", proj_b),
+		transmute([]u8)string("---\ndescription: Project B secret\n---\nOnly for B.\n"),
+	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/proj-a-scoped.md", agents_dir),
+		transmute([]u8)fmt.tprintf("---\ndescription: Global scoped to A\nprojects: [%s]\n---\nScoped to A.\n", proj_a),
+	)
+
+	prev_projects := state.projects
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 61, group = .Projects, machine = 0, cwd = proj_a, label = "proj-a"})
+	append(&state.projects, Project{id = 62, group = .Projects, machine = 0, cwd = proj_b, label = "proj-b"})
+	defer state.projects = prev_projects
+
+	tab_a: u64 = 776655
+	tabs := make([dynamic]Tab)
+	append(&tabs, Tab{id = tab_a, kind = Claude_Tab{harness = .Agy}, status = .Running, cwd = proj_a})
+	prev_len := len(state.open_sessions)
+	append(&state.open_sessions, Open_Session{id = tab_a, tabs = tabs})
+	defer {
+		agy_staged_forget(tab_a)
+		for len(state.open_sessions) > prev_len {
+			s := pop(&state.open_sessions)
+			delete(s.tabs)
+		}
+	}
+
+	// Consecutive starts for Project A and Project B produce the exact same immutable global-only dir.
+	staged_a := subagent_stage_agy_plugin(tab_a, context.temp_allocator)
+	testing.expect(t, agy_sync_subagents_plugin_link(managed_prof, tab_a), "managed profile symlink created for tab A")
+	staged_b := subagent_stage_agy_plugin(0, context.temp_allocator)
+	testing.expect_value(t, staged_b, staged_a)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/proj-a-only.md", staged_a)), "agy global-only dir never leaks proj-a .deckhand agent")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/proj-b-only.md", staged_a)), "agy global-only dir never leaks proj-b .deckhand agent")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/proj-a-scoped.md", staged_a)), "agy global-only dir omits projects-restricted global agents")
+
 	link_path := fmt.tprintf("%s/config/plugins/deckhand-subagents", managed_prof)
 	testing.expect(t, os.is_file(fmt.tprintf("%s/plugin.json", link_path)), "deckhand-subagents symlink resolves to plugin.json")
-	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/worker.md", link_path)), "deckhand-subagents symlink resolves to agents/worker.md")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/auditor.md", link_path)), "deckhand-subagents symlink resolves to global auditor.md")
 
-	testing.expect(t, !agy_sync_subagents_plugin_link(user_gemini), "MUST refuse ~/.gemini/")
+	// Removing global custom agent stages a NEW content-addressed hash dir and atomically swaps symlink;
+	// the old dir stays intact for live tab A even when backdated past GC grace window.
+	now_sec := time.now()._nsec / 1_000_000_000
+	se_set_dir_mtime(t, staged_a, now_sec - 7200)
+	_ = os.remove(custom_path)
+	testing.expect(t, agy_sync_subagents_plugin_link(managed_prof, 0), "managed profile symlink atomically swapped")
+	staged2 := subagent_stage_agy_plugin(0, context.temp_allocator)
+	testing.expect(t, staged2 != staged_a, "agy re-stage produces a new content-addressed hash dir")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/agents/auditor.md", staged_a)), "old immutable agy dir stays intact for live tab A")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/auditor.md", staged2)), "new agy dir omits removed agent")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/agents/auditor.md", link_path)), "swapped symlink points to new immutable dir")
+
+	// Once tab A is forgotten, backdated old dir is GC'd on next stage.
+	agy_staged_forget(tab_a)
+	_ = os.write_entire_file(custom_path, transmute([]u8)string("---\ndescription: Restored\n---\nRestored.\n"))
+	staged3 := subagent_stage_agy_plugin(0, context.temp_allocator)
+	testing.expect(t, staged3 != staged2, "third agy hash staged")
+	testing.expect(t, !os.exists(staged_a), "expired untracked agy-subagents dir GC'd after tab exit")
+
+	testing.expect(t, !agy_sync_subagents_plugin_link(user_gemini, 0), "MUST refuse ~/.gemini/")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/config/plugins/deckhand-subagents", user_gemini)), "zero writes to ~/.gemini/")
 }
 
@@ -395,7 +514,8 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 	testing.expect(t, strings.contains(bc_txt, "description: \"Copilot: agent #1 \\\"quoted\\\"\"\n"), bc_txt)
 	testing.expect(t, strings.contains(bc_txt, "models: [claude-sonnet-4-5, gpt-5.4, gemini-2.5-pro]\n"), bc_txt)
 	testing.expect(t, strings.contains(bc_txt, "reasoningEffort: xhigh\n"), bc_txt)
-	testing.expect(t, strings.contains(bc_txt, "mcp-servers: [blender]\n"), bc_txt)
+	testing.expect(t, strings.contains(bc_txt, `"blender/*"`), "Copilot MCP allowlist emitted as <server>/* inside tools")
+	testing.expect(t, !strings.contains(bc_txt, "mcp-servers:"), "Copilot must NOT emit invalid mcp-servers string list")
 	_, bc_body, _ := subagent_parse_md(bc_txt, context.temp_allocator)
 	testing.expect(t, utf8.rune_count_in_string(bc_body) <= COPILOT_AGENT_BODY_MAX_CHARS, "Copilot body strictly <= 30,000 chars")
 	testing.expect(t, utf8.rune_count_in_string(bc_body) > 25_000, "Copilot body retained up to line boundary")
@@ -484,6 +604,10 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 		fmt.tprintf("%s/claude-model-agent.md", agents_dir),
 		transmute([]u8)string("---\ndescription: Non-OpenAI model\nmodel: claude-bridge/claude-opus-4-6\n---\nPlain writer body.\n"),
 	)
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/read-search-only.md", agents_dir),
+		transmute([]u8)string("---\ndescription: Read and search only\nmode: read-only\ntools: [read, search]\n---\nInspect files only.\n"),
+	)
 
 	overrides1, staged1 := codex_staged_agent_overrides(0, "", context.temp_allocator)
 	testing.expect(t, strings.contains(staged1, "/harness-skills/codex-deckhand/"), staged1)
@@ -531,6 +655,11 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 	testing.expect(t, !strings.contains(cm_txt, "\nmodel = "), "non-OpenAI model omitted from Codex TOML")
 	testing.expect(t, !strings.contains(cm_txt, "[features]"), "[features] omitted when shell not excluded")
 	testing.expect(t, !strings.contains(cm_txt, "READ-ONLY ROLE:"), "writer agent omits read-only header")
+
+	// Inspect explicit tools: [read, search] without execute -> MUST emit [features]\nshell_tool = false!
+	rs_raw, rs_err := os.read_entire_file(fmt.tprintf("%s/deckhand-read-search-only.toml", staged1), context.temp_allocator)
+	testing.expect(t, rs_err == nil, "read deckhand-read-search-only.toml")
+	testing.expect(t, strings.contains(string(rs_raw), "\n[features]\nshell_tool = false\n"), "explicit tools: [read, search] without execute emits shell_tool = false")
 
 	// GC check for codex-deckhand
 	now_sec := time.now()._nsec / 1_000_000_000

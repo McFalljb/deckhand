@@ -11,7 +11,7 @@ package core
 // Stages harness-native exports strictly under Deckhand's own export root (`skills_harness_export_root()`),
 // with ZERO writes to ~/.pi, ~/.claude, ~/.gemini, ~/.copilot, or ~/.codex:
 //   - Claude Code: <export_root>/claude-deckhand/<sha16>/agents/<slug>.md (+ optional --agents JSON)
-//   - Antigravity: <export_root>/agy-subagents/{plugin.json,agents/<slug>.md} (linked in managed profile)
+//   - Antigravity: <export_root>/agy-subagents/<sha16>/{plugin.json,agents/<slug>.md} (linked in managed profile, global-only)
 //   - Copilot CLI: <export_root>/copilot-deckhand/<sha16>/{plugin.json,agents/<slug>.agent.md}
 //   - Codex CLI:   <export_root>/codex-deckhand/<sha16>/deckhand-<slug>.toml (+ -c overrides)
 
@@ -30,6 +30,7 @@ import "core:sys/posix"
 import "core:unicode/utf8"
 
 COPILOT_AGENT_BODY_MAX_CHARS :: 30_000
+CLAUDE_AGENTS_JSON_MAX_BYTES :: 128 * 1024
 
 AGY_SUBAGENTS_PLUGIN_JSON :: "{\"name\":\"deckhand-subagents\",\"version\":\"1.0.0\",\"description\":\"Deckhand managed subagents\"}\n"
 COPILOT_SUBAGENTS_PLUGIN_JSON :: "{\"name\":\"deckhand-subagents\",\"description\":\"Deckhand managed subagents\",\"version\":\"1.0.0\",\"agents\":\"agents/\"}\n"
@@ -62,6 +63,11 @@ Subagent_Staged_File :: struct {
 	data: string,
 	exec: bool,
 }
+
+@(private = "file")
+agy_staged_mu: sync.Mutex
+@(private = "file")
+agy_staged_tabs: map[u64]string
 
 @(private = "file")
 copilot_staged_mu: sync.Mutex
@@ -301,6 +307,117 @@ subagent_export_extract_extra_fields :: proc(
 
 // ---- shared export collector ----
 
+@(private = "file")
+subagent_trim_path :: proc(p: string) -> string {
+	if p == "/" do return "/"
+	t := strings.trim_right(p, "/")
+	return t == "" ? "/" : t
+}
+
+@(private = "file")
+subagent_first_line :: proc(s: string) -> string {
+	t := s
+	if nl := strings.index_any(t, "\r\n"); nl >= 0 {
+		t = t[:nl]
+	}
+	return strings.trim_space(t)
+}
+
+@(private = "file")
+subagent_read_small_gitfile :: proc(path: string, allocator := context.temp_allocator) -> (string, bool) {
+	data, _, exists, rerr := subagent_read_file_bounded_nofollow(path, 8192, allocator)
+	if rerr != "" || !exists || len(data) == 0 do return "", false
+	return data, true
+}
+
+@(private = "file")
+subagent_verify_worktree_backlink :: proc(dotgit_path, gd_real, cd_real: string) -> bool {
+	if dotgit_path == "" || gd_real == "" || cd_real == "" do return false
+	cd_st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(cd_real, context.temp_allocator), &cd_st) != .OK ||
+	   !posix.S_ISDIR(cd_st.st_mode) {
+		return false
+	}
+	wt_prefix := fmt.tprintf("%s/worktrees/", cd_real)
+	if !strings.has_prefix(gd_real, wt_prefix) do return false
+	wt_name := gd_real[len(wt_prefix):]
+	if wt_name == "" || strings.index_byte(wt_name, '/') >= 0 || wt_name == "." || wt_name == ".." {
+		return false
+	}
+	back_path := fmt.tprintf("%s/gitdir", gd_real)
+	back_st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(back_path, context.temp_allocator), &back_st) != .OK ||
+	   !posix.S_ISREG(back_st.st_mode) {
+		return false
+	}
+	bdata, bok := subagent_read_small_gitfile(back_path, context.temp_allocator)
+	if !bok do return false
+	back := subagent_first_line(bdata)
+	if back == "" do return false
+	if !filepath.is_abs(back) {
+		back, _ = filepath.join({gd_real, back}, context.temp_allocator)
+	}
+	back_real := fs_real(back)
+	g_real := fs_real(dotgit_path)
+	return back_real != "" && g_real != "" && subagent_trim_path(back_real) == subagent_trim_path(g_real)
+}
+
+@(private = "file")
+subagent_git_repo_info :: proc(
+	real_path: string,
+	allocator := context.temp_allocator,
+) -> (has_git: bool, repo_root: string, common_git_dir: string, is_worktree: bool) {
+	if real_path == "" do return false, "", "", false
+	cur := subagent_trim_path(real_path)
+	for _ in 0 ..< SCOPE_GIT_WALK_MAX {
+		g := cur == "/" ? "/.git" : fmt.tprintf("%s/.git", cur)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) == .OK {
+			if posix.S_ISDIR(st.st_mode) {
+				cd := subagent_trim_path(fs_real(g))
+				if cd == "" do cd = g
+				return true, strings.clone(cur, allocator), strings.clone(cd, allocator), false
+			}
+			if posix.S_ISREG(st.st_mode) {
+				if data, rok := subagent_read_small_gitfile(g, context.temp_allocator); rok {
+					line := subagent_first_line(data)
+					if strings.has_prefix(line, "gitdir:") {
+						gd := strings.trim_space(line[len("gitdir:"):])
+						if gd != "" {
+							if !filepath.is_abs(gd) {
+								gd, _ = filepath.join({cur, gd}, context.temp_allocator)
+							}
+							gd_real := subagent_trim_path(fs_real(gd))
+							if gd_real != "" {
+								if wt_idx := strings.index(gd_real, "/.git/worktrees/"); wt_idx > 0 {
+									cd_real := subagent_trim_path(fmt.tprintf("%s/.git", gd_real[:wt_idx]))
+									if subagent_verify_worktree_backlink(g, gd_real, cd_real) {
+										return true, strings.clone(cur, allocator), strings.clone(cd_real, allocator), true
+									}
+								}
+								return true, strings.clone(cur, allocator), strings.clone(gd_real, allocator), false
+							}
+						}
+					}
+				}
+			}
+			return true, strings.clone(cur, allocator), strings.clone(g, allocator), false
+		}
+		if cur == "/" do break
+		parent := subagent_trim_path(filepath.dir(cur))
+		if parent == cur do break
+		cur = parent
+	}
+	return false, "", "", false
+}
+
+// Resolves `project_cwd` to the trusted root directory whose `.deckhand/agents/*.md` may be read.
+// ONLY trusts:
+//   - The exact canonical root of a registered project in `state.projects`
+//   - A subdirectory of a registered project (reads ONLY the registered project's root, NEVER a
+//     nested `<proj>/vendor/somedep/.deckhand/agents/` or an intervening nested git repo)
+//   - A verified linked git worktree sharing a registered project's verified git common dir (reads
+//     the worktree root's `.deckhand/agents/` if present, else the registered project root)
 @(private = "package")
 subagent_export_trusted_project_root :: proc(
 	project_cwd: string,
@@ -315,7 +432,8 @@ subagent_export_trusted_project_root :: proc(
 
 	real_cwd := strings.trim_right(fs_real(clean_cwd), "/")
 	if real_cwd == "" do real_cwd = clean_cwd
-	canon_cwd := skills_canonical_cwd(clean_cwd, context.temp_allocator)
+
+	cwd_has_git, cwd_git_root, cwd_common, cwd_is_wt := subagent_git_repo_info(real_cwd, context.temp_allocator)
 
 	for p in state.projects {
 		if p.group != .Projects || p.machine != 0 || p.cwd == "" do continue
@@ -324,23 +442,34 @@ subagent_export_trusted_project_root :: proc(
 		if p_clean == "" do continue
 		p_real := strings.trim_right(fs_real(p_clean), "/")
 		if p_real == "" do p_real = p_clean
-		p_canon := skills_canonical_cwd(p_clean, context.temp_allocator)
 
-		matched := false
-		if canon_cwd != "" && p_canon != "" && canon_cwd == p_canon {
-			matched = true
-		} else if real_cwd == p_real || (p_real != "/" && strings.has_prefix(real_cwd, fmt.tprintf("%s/", p_real))) {
-			matched = true
-		} else if clean_cwd == p_clean || (p_clean != "/" && strings.has_prefix(clean_cwd, fmt.tprintf("%s/", p_clean))) {
-			matched = true
+		// 1. Exact canonical registered project root match.
+		if real_cwd == p_real {
+			return true, strings.clone(p_real, allocator)
 		}
-		if !matched do continue
 
-		// Prefer the active worktree/cwd root if it directly owns .deckhand/agents, else the registered project root.
-		if os.is_dir(fmt.tprintf("%s/.deckhand/agents", real_cwd)) {
-			return true, strings.clone(real_cwd, allocator)
+		p_has_git, p_git_root, p_common, p_is_wt := subagent_git_repo_info(p_real, context.temp_allocator)
+
+		// 2. Verified linked git worktree sharing this registered project's verified common git dir.
+		if cwd_has_git && p_has_git && cwd_common != "" && cwd_common == p_common && (cwd_is_wt || p_is_wt) {
+			if cwd_git_root != "" && os.is_dir(fmt.tprintf("%s/.deckhand/agents", cwd_git_root)) {
+				return true, strings.clone(cwd_git_root, allocator)
+			}
+			return true, strings.clone(p_real, allocator)
 		}
-		return true, strings.clone(p_real, allocator)
+
+		// 3. Subdirectory strictly inside registered project `p`:
+		//    - Reject if `real_cwd` is inside a nested/different git repository (e.g. ~/workspace/untrusted-repo
+		//      or <proj>/vendor/nested-git).
+		//    - Always return `p_real` (NEVER `real_cwd`) so nested vendor/.deckhand/agents/ is never loaded.
+		if p_real != "/" && strings.has_prefix(real_cwd, fmt.tprintf("%s/", p_real)) {
+			if cwd_has_git {
+				if !p_has_git || cwd_common != p_common || cwd_git_root != p_git_root {
+					continue
+				}
+			}
+			return true, strings.clone(p_real, allocator)
+		}
 	}
 	return false, ""
 }
@@ -730,6 +859,11 @@ subagent_staged_forget_map :: proc(mu: ^sync.Mutex, tabs: ^map[u64]string, tab_i
 }
 
 @(private = "package")
+agy_staged_forget :: proc(tab_id: u64) {
+	subagent_staged_forget_map(&agy_staged_mu, &agy_staged_tabs, tab_id)
+}
+
+@(private = "package")
 copilot_staged_forget :: proc(tab_id: u64) {
 	subagent_staged_forget_map(&copilot_staged_mu, &copilot_staged_tabs, tab_id)
 }
@@ -855,9 +989,21 @@ subagent_export_claude_effective_digest :: proc() -> u64 {
 	return v
 }
 
-// Builds the optional Claude Code `--agents` JSON argument ONLY for enabled agents that explicitly
-// set fields Claude Code strips from `--plugin-dir` (`mcpServers` with non-empty non-wildcard server
-// names, or `permissionMode`). Returns "" when no agents require `--agents`.
+@(private = "file")
+subagent_is_claude_builtin_name :: proc(slug: string) -> bool {
+	low := strings.to_lower(strings.trim_space(slug), context.temp_allocator)
+	switch low {
+	case "general-purpose", "explore", "plan", "statusline-setup", "claude-code-guide":
+		return true
+	}
+	return false
+}
+
+// Builds the optional Claude Code `--agents` JSON argument ONLY for global user-owned enabled
+// agents (`<notes_root>/instructions/agents/*.md`, NEVER project `.deckhand/agents/*.md`) that
+// explicitly set fields Claude Code strips from `--plugin-dir` (`mcpServers` with non-empty
+// non-wildcard server names, or `permissionMode`), excluding Claude Code built-in agent names
+// and enforcing `CLAUDE_AGENTS_JSON_MAX_BYTES`. Returns "" when no agents require `--agents`.
 claude_agents_json_arg :: proc(project_cwd: string = "", allocator := context.temp_allocator) -> string {
 	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
@@ -873,10 +1019,69 @@ claude_agents_json_arg :: proc(project_cwd: string = "", allocator := context.te
 	}
 
 	for entry in entries {
+		// Security: project `.deckhand/agents/*.md` MUST NEVER be promoted into high-precedence
+		// `--agents` JSON (they stay strictly inside `--plugin-dir`).
+		if entry.scope_kind != "global" do continue
+		// Never shadow/hijack Claude Code's own built-in subagent names via `--agents`.
+		if subagent_is_claude_builtin_name(entry.slug) do continue
+
 		explicit_mcps, has_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
 		use_mcps := !has_wild && len(explicit_mcps) > 0
 		use_perm := entry.permission_mode != ""
 		if !use_mcps && !use_perm do continue
+
+		eb := strings.builder_make(context.temp_allocator)
+		json_quote(&eb, entry.slug)
+		strings.write_string(&eb, `:{"description":`)
+		json_quote(&eb, entry.description)
+
+		prompt_body := entry.body
+		if entry.is_builtin && entry.role_meta.claude_footer != "" {
+			prompt_body = fmt.tprintf("%s\n\n%s", entry.body, entry.role_meta.claude_footer)
+		}
+		strings.write_string(&eb, `,"prompt":`)
+		json_quote(&eb, prompt_body)
+
+		cl_tools, cl_disallowed := subagent_claude_tools_for_entry(entry, context.temp_allocator)
+		if len(cl_tools) > 0 {
+			strings.write_string(&eb, `,"tools":`)
+			write_json_str_list(&eb, cl_tools)
+		}
+		if len(cl_disallowed) > 0 {
+			strings.write_string(&eb, `,"disallowedTools":`)
+			write_json_str_list(&eb, cl_disallowed)
+		}
+		if eff_model := subagent_claude_model_name(entry.model, context.temp_allocator); eff_model != "" {
+			strings.write_string(&eb, `,"model":`)
+			json_quote(&eb, eff_model)
+		}
+		if eff_effort := subagent_claude_effort_from_thinking(entry.thinking); eff_effort != "" {
+			strings.write_string(&eb, `,"effort":`)
+			json_quote(&eb, eff_effort)
+		}
+		if len(entry.skills) > 0 {
+			strings.write_string(&eb, `,"skills":`)
+			write_json_str_list(&eb, entry.skills)
+		}
+		if entry.isolation != "" {
+			strings.write_string(&eb, `,"isolation":`)
+			json_quote(&eb, entry.isolation)
+		}
+		if use_mcps {
+			strings.write_string(&eb, `,"mcpServers":`)
+			write_json_str_list(&eb, explicit_mcps)
+		}
+		if use_perm {
+			strings.write_string(&eb, `,"permissionMode":`)
+			json_quote(&eb, entry.permission_mode)
+		}
+		strings.write_byte(&eb, '}')
+
+		entry_json := strings.to_string(eb)
+		// Enforce hard size cap (prefix '{' or ',' + entry_json + closing '}') so argv stays bounded.
+		if strings.builder_len(b) + 1 + len(entry_json) + 1 > CLAUDE_AGENTS_JSON_MAX_BYTES {
+			continue
+		}
 
 		if count == 0 {
 			strings.write_byte(&b, '{')
@@ -884,52 +1089,7 @@ claude_agents_json_arg :: proc(project_cwd: string = "", allocator := context.te
 			strings.write_byte(&b, ',')
 		}
 		count += 1
-
-		json_quote(&b, entry.slug)
-		strings.write_string(&b, `:{"description":`)
-		json_quote(&b, entry.description)
-
-		prompt_body := entry.body
-		if entry.is_builtin && entry.role_meta.claude_footer != "" {
-			prompt_body = fmt.tprintf("%s\n\n%s", entry.body, entry.role_meta.claude_footer)
-		}
-		strings.write_string(&b, `,"prompt":`)
-		json_quote(&b, prompt_body)
-
-		cl_tools, cl_disallowed := subagent_claude_tools_for_entry(entry, context.temp_allocator)
-		if len(cl_tools) > 0 {
-			strings.write_string(&b, `,"tools":`)
-			write_json_str_list(&b, cl_tools)
-		}
-		if len(cl_disallowed) > 0 {
-			strings.write_string(&b, `,"disallowedTools":`)
-			write_json_str_list(&b, cl_disallowed)
-		}
-		if eff_model := subagent_claude_model_name(entry.model, context.temp_allocator); eff_model != "" {
-			strings.write_string(&b, `,"model":`)
-			json_quote(&b, eff_model)
-		}
-		if eff_effort := subagent_claude_effort_from_thinking(entry.thinking); eff_effort != "" {
-			strings.write_string(&b, `,"effort":`)
-			json_quote(&b, eff_effort)
-		}
-		if len(entry.skills) > 0 {
-			strings.write_string(&b, `,"skills":`)
-			write_json_str_list(&b, entry.skills)
-		}
-		if entry.isolation != "" {
-			strings.write_string(&b, `,"isolation":`)
-			json_quote(&b, entry.isolation)
-		}
-		if use_mcps {
-			strings.write_string(&b, `,"mcpServers":`)
-			write_json_str_list(&b, explicit_mcps)
-		}
-		if use_perm {
-			strings.write_string(&b, `,"permissionMode":`)
-			json_quote(&b, entry.permission_mode)
-		}
-		strings.write_byte(&b, '}')
+		strings.write_string(&b, entry_json)
 	}
 
 	if count == 0 do return ""
@@ -1068,83 +1228,28 @@ subagent_render_agy_agent_md :: proc(entry: Subagent_Export_Entry, allocator := 
 	return strings.to_string(b)
 }
 
-// Stages `<export_root>/agy-subagents/` atomically with `plugin.json` and `agents/<slug>.md`
-// for all enabled Antigravity subagents. Zero writes to ~/.gemini/.
-// Returns the resolved `<export_root>/agy-subagents` directory path ("" on failure).
-subagent_stage_agy_plugin :: proc(project_cwd: string = "", allocator := context.temp_allocator) -> string {
-	exp_root := skills_harness_export_root(context.temp_allocator)
-	if exp_root == "" do return ""
+// Stages an immutable content-addressed Antigravity plugin directory
+// `<export_root>/agy-subagents/<sha16>/` containing `plugin.json` and `agents/<slug>.md`
+// for global unscoped Antigravity subagents only (never `.deckhand/agents/` or `projects:`-restricted
+// agents, preventing cross-project leakage across profiles shared by multiple tabs).
+// Zero writes to ~/.gemini/. Returns `<export_root>/agy-subagents/<sha16>` ("" on failure).
+subagent_stage_agy_plugin :: proc(tab_id: u64 = 0, allocator := context.temp_allocator) -> string {
+	entries := subagent_collect_for_harness("agy", "", context.temp_allocator)
+	if len(entries) == 0 do return ""
 
-	real_exp, eerr := memory_ensure_dir_nofollow(exp_root)
-	if eerr != "" do return ""
-
-	entries := subagent_collect_for_harness("agy", project_cwd, context.temp_allocator)
 	files := make([dynamic]Subagent_Staged_File, 0, len(entries) + 1, context.temp_allocator)
 	append(&files, Subagent_Staged_File{rel = "plugin.json", data = AGY_SUBAGENTS_PLUGIN_JSON})
-	want_agents := make(map[string]bool, len(entries), context.temp_allocator)
 	for entry in entries {
-		fname := fmt.tprintf("%s.md", entry.slug)
-		want_agents[fname] = true
 		append(&files, Subagent_Staged_File {
-			rel  = fmt.tprintf("agents/%s", fname),
+			rel  = fmt.tprintf("agents/%s.md", entry.slug),
 			data = subagent_render_agy_agent_md(entry, context.temp_allocator),
 		})
 	}
 
-	plugin_dir := fmt.tprintf("%s/agy-subagents", real_exp)
-	if memory_is_symlink_path(plugin_dir) do return ""
-
-	// Fast initial atomic creation via temp dir + rename when agy-subagents does not exist yet.
-	if !os.exists(plugin_dir) {
-		rnd: [6]u8
-		crypto.rand_bytes(rnd[:])
-		tmp_dir := fmt.tprintf("%s/.tmp-agy-sub-%d-%s", real_exp, int(posix.getpid()), string(hex.encode(rnd[:], context.temp_allocator)))
-		ok := claude_stage_mkdir(tmp_dir) && claude_stage_mkdir(fmt.tprintf("%s/agents", tmp_dir))
-		if ok {
-			for f in files {
-				if !claude_stage_write_file(fmt.tprintf("%s/%s", tmp_dir, f.rel), f.data, false) {
-					ok = false
-					break
-				}
-			}
-		}
-		if ok {
-			if posix.rename(strings.clone_to_cstring(tmp_dir, context.temp_allocator), strings.clone_to_cstring(plugin_dir, context.temp_allocator)) == 0 {
-				return strings.clone(plugin_dir, allocator)
-			}
-		}
-		skill_remove_tree_nofollow(real_exp, tmp_dir)
-		// Fall through to in-place atomic sync if another process created plugin_dir concurrently.
-	}
-
-	real_plugin, perr := memory_ensure_dir_nofollow(plugin_dir)
-	if perr != "" do return ""
-	real_agents, aerr := memory_ensure_dir_nofollow(fmt.tprintf("%s/agents", real_plugin))
-	if aerr != "" do return ""
-
-	// Write plugin.json and agents/<slug>.md atomically only when content changed.
-	for f in files {
-		dest := fmt.tprintf("%s/%s", real_plugin, f.rel)
-		cur, cur_ok, _ := memory_read_text_nofollow(dest, context.temp_allocator)
-		if !cur_ok || cur != f.data {
-			if wok, _ := memory_write_atomic(real_exp, dest, f.data); !wok {
-				return ""
-			}
-		}
-	}
-
-	// Remove stale .md files from agents/ no longer in the enabled export set.
-	if dir_entries, derr := os.read_all_directory_by_path(real_agents, context.temp_allocator); derr == nil {
-		for de in dir_entries {
-			if de.name == "." || de.name == ".." || strings.has_prefix(de.name, ".") do continue
-			if !strings.has_suffix(de.name, ".md") do continue
-			if want_agents[de.name] do continue
-			stale := fmt.tprintf("%s/%s", real_agents, de.name)
-			_ = posix.unlink(strings.clone_to_cstring(stale, context.temp_allocator))
-		}
-	}
-
-	return strings.clone(real_plugin, allocator)
+	target_dir, real_stage_root, sha16, ok := subagent_export_stage_tree("agy-subagents", {"agents"}, files[:], allocator)
+	if !ok do return ""
+	subagent_staged_track_and_gc_harness(&agy_staged_mu, &agy_staged_tabs, .Agy, tab_id, sha16, real_stage_root)
+	return target_dir
 }
 
 // ---- GitHub Copilot CLI exporter ----
@@ -1198,6 +1303,32 @@ subagent_copilot_tool_alias :: proc(raw: string, allocator := context.temp_alloc
 }
 
 @(private = "file")
+subagent_copilot_mcp_server_name_ok :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 128 do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.'
+		if !ok do return false
+	}
+	return true
+}
+
+@(private = "file")
+subagent_copilot_append_mcp_tools :: proc(out: ^[dynamic]string, entry: Subagent_Export_Entry, allocator := context.temp_allocator) {
+	if !entry.has_mcp_servers do return
+	clean_mcps, has_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
+	if has_wild do return
+	for srv in clean_mcps {
+		if !subagent_copilot_mcp_server_name_ok(srv) do continue
+		pat := fmt.aprintf("%s/*", srv, allocator = allocator)
+		if !slice.contains(out[:], pat) {
+			append(out, pat)
+		}
+	}
+}
+
+@(private = "file")
 subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator := context.temp_allocator) -> []string {
 	excluded := make([dynamic]string, 0, len(entry.exclude_tools), context.temp_allocator)
 	for ex in entry.exclude_tools {
@@ -1207,7 +1338,7 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 		}
 	}
 
-	out := make([dynamic]string, 0, 6, allocator)
+	out := make([dynamic]string, 0, 8, allocator)
 	if len(entry.fm.tools) > 0 {
 		for tok in entry.fm.tools {
 			alias := subagent_copilot_tool_alias(tok, allocator)
@@ -1217,6 +1348,7 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 				append(&out, alias)
 			}
 		}
+		subagent_copilot_append_mcp_tools(&out, entry, allocator)
 		return out[:]
 	}
 
@@ -1227,10 +1359,15 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 				append(&out, d)
 			}
 		}
+		subagent_copilot_append_mcp_tools(&out, entry, allocator)
 		return out[:]
 	}
 
-	if len(excluded) == 0 {
+	// For unrestricted writers, keep `["*"]` unless either `excludeTools` or an explicit non-wildcard
+	// `mcpServers` allowlist restricts which built-in / MCP tools should be exposed.
+	_, has_mcp_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
+	restricts_mcps := entry.has_mcp_servers && !has_mcp_wild
+	if len(excluded) == 0 && !restricts_mcps {
 		append(&out, "*")
 		return out[:]
 	}
@@ -1239,6 +1376,7 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 			append(&out, d)
 		}
 	}
+	subagent_copilot_append_mcp_tools(&out, entry, allocator)
 	return out[:]
 }
 
@@ -1280,13 +1418,6 @@ subagent_render_copilot_agent_md :: proc(entry: Subagent_Export_Entry, allocator
 	if effort != "" {
 		strings.write_string(&b, "\nreasoningEffort: ")
 		strings.write_string(&b, effort)
-	}
-	if entry.has_mcp_servers {
-		clean_mcps, has_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
-		if !has_wild {
-			strings.write_byte(&b, '\n')
-			subagent_export_write_yaml_list(&b, "mcp-servers", clean_mcps)
-		}
 	}
 	strings.write_string(&b, "\n---\n")
 	strings.write_string(&b, capped_body)
@@ -1365,12 +1496,26 @@ subagent_codex_reasoning_effort :: proc(thinking: string) -> string {
 }
 
 @(private = "file")
-subagent_codex_excludes_shell :: proc(exclude_tools: []string) -> bool {
-	for ex in exclude_tools {
-		t := strings.to_lower(strings.trim_space(ex), context.temp_allocator)
-		if t == "execute" || t == "bash" || t == "shell" || t == "run_command" {
-			return true
+subagent_codex_is_shell_token :: proc(raw: string) -> bool {
+	t := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	return t == "execute" || t == "bash" || t == "shell" || t == "run_command"
+}
+
+@(private = "file")
+subagent_codex_should_disable_shell :: proc(entry: Subagent_Export_Entry) -> bool {
+	for ex in entry.exclude_tools {
+		if subagent_codex_is_shell_token(ex) do return true
+	}
+	if len(entry.fm.tools) > 0 {
+		grants_shell := false
+		for tok in entry.fm.tools {
+			t := strings.trim_space(tok)
+			if t == "*" || subagent_codex_is_shell_token(t) {
+				grants_shell = true
+				break
+			}
 		}
+		if !grants_shell do return true
 	}
 	return false
 }
@@ -1411,7 +1556,7 @@ subagent_render_codex_agent_toml :: proc(entry: Subagent_Export_Entry, allocator
 	strings.write_string(&b, instr_q)
 	strings.write_byte(&b, '\n')
 
-	if subagent_codex_excludes_shell(entry.exclude_tools) {
+	if subagent_codex_should_disable_shell(entry) {
 		strings.write_string(&b, "\n[features]\nshell_tool = false\n")
 	}
 

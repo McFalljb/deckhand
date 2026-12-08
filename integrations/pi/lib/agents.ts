@@ -1547,13 +1547,33 @@ function settingsPackageRoot(source: string, configDir: string): string | undefi
 function piConfiguredAgentDirs(cwd?: string, projectTrusted?: boolean): string[] {
 	// A pi config dir (the agent dir, or a project's `.pi`): its settings' scan dirs and its packages,
 	// those the settings name apart from the rest of `npm/node_modules` (mostly their dependencies).
-	const sourcesOf = (configDir: string) => {
+	const seenScopeDirs = new Set<string>();
+	const sourcesOf = (configDir: string, installedBudget: number) => {
 		const settings = readJsonCached(path.join(configDir, "settings.json"), pickPiSettings);
 		const modules = path.join(configDir, "npm", "node_modules");
 		const installed: string[] = [];
-		for (const name of subdirNames(modules).filter((n) => !n.startsWith("."))) {
-			if (!name.startsWith("@")) installed.push(path.join(modules, name));
-			else for (const scoped of subdirNames(path.join(modules, name))) if (!scoped.startsWith(".")) installed.push(path.join(modules, name, scoped));
+		if (installedBudget > 0) {
+			for (const name of subdirNames(modules).filter((n) => !n.startsWith("."))) {
+				if (installed.length >= installedBudget) break;
+				if (!name.startsWith("@")) {
+					installed.push(path.join(modules, name));
+				} else {
+					if (seenScopeDirs.size >= PI_AGENT_SCAN_MAX_DIRS) continue;
+					const scopeDir = path.join(modules, name);
+					let scopeReal: string;
+					try {
+						scopeReal = realpathSync(scopeDir);
+					} catch {
+						continue;
+					}
+					if (seenScopeDirs.has(scopeReal)) continue;
+					seenScopeDirs.add(scopeReal);
+					for (const scoped of subdirNames(scopeDir)) {
+						if (installed.length >= installedBudget) break;
+						if (!scoped.startsWith(".")) installed.push(path.join(scopeDir, scoped));
+					}
+				}
+			}
 		}
 		return {
 			scanDirs: (settings?.scanDirs ?? []).flatMap(expandAgentScanDir).slice(0, PI_AGENT_SCAN_MAX_LIST),
@@ -1564,7 +1584,8 @@ function piConfiguredAgentDirs(cwd?: string, projectTrusted?: boolean): string[]
 
 	// Directories in pi-subagents' order of precedence (project, then user), so the first file found
 	// for a name is the one it runs. Packages the other way round and the named ones first, so the
-	// package cap is spent on the user's own before a project's `node_modules`.
+	// package and scope-dir caps are spent on the user's own before a project's `node_modules`.
+	const user = sourcesOf(piAgentDir(), PI_AGENT_SCAN_MAX_PACKAGES);
 	const dirs: string[] = [];
 	const projectNamed: string[] = [];
 	const projectInstalled: string[] = [];
@@ -1572,7 +1593,7 @@ function piConfiguredAgentDirs(cwd?: string, projectTrusted?: boolean): string[]
 		const home = canonicalPath(os.homedir());
 		let cur = path.resolve(cwd.trim());
 		for (let depth = 0; depth < 64 && canonicalPath(cur) !== home; depth++) {
-			const project = sourcesOf(path.join(cur, ".pi"));
+			const project = sourcesOf(path.join(cur, ".pi"), PI_AGENT_SCAN_MAX_PACKAGES - projectInstalled.length);
 			dirs.push(path.join(cur, ".pi", "agents"), path.join(cur, ".agents"), ...project.scanDirs);
 			projectNamed.push(cur, ...project.named);
 			projectInstalled.push(...project.installed);
@@ -1581,7 +1602,6 @@ function piConfiguredAgentDirs(cwd?: string, projectTrusted?: boolean): string[]
 			cur = parent;
 		}
 	}
-	const user = sourcesOf(piAgentDir());
 	const extra = (process.env.PI_SUBAGENT_EXTRA_AGENT_DIRS ?? "")
 		.split(path.delimiter)
 		.map((dir) => dir.trim())

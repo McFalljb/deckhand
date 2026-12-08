@@ -1822,6 +1822,7 @@ export default function memory(pi: ExtensionAPI) {
 				const cmd: R = {
 					type: "memory_recall",
 					prompt: errQuery,
+					trigger: "post_tool_error",
 					harness: "pi",
 					...(model ? { model } : {}),
 				};
@@ -1918,6 +1919,7 @@ export default function memory(pi: ExtensionAPI) {
 				const cmd: R = {
 					type: "memory_recall",
 					prompt: prompt.slice(0, 1024),
+					trigger: "prompt",
 					harness: "pi",
 					...(model ? { model } : {}),
 				};

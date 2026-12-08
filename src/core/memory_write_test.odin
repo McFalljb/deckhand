@@ -1468,3 +1468,84 @@ memory_pr4_p1_loaded_context_max_and_ref_overhead_cap :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ascii_ctx, "ASCII_TAIL_SURVIVES"), "worst-case ASCII tail entry must survive")
 	testing.expect(t, strings.contains(ascii_ctx, "Session 5 tail must survive"), "5th Recent Session must survive worst-case ASCII + full refs")
 }
+
+@(test)
+memory_entry_trigger_metadata_parse_format_and_validation :: proc(t: ^testing.T) {
+	// 1. Valid trigger kind + key pairs.
+	valid_pairs := [][2]string{
+		{"err_sig", "bash:odin:exit_1"},
+		{"err_sig", "clang:unsupported_nix_ld_flag"},
+		{"err_sig", "EADDRINUSE"},
+		{"op_class", "bash:odin"},
+		{"op_class", "mcp:blender"},
+		{"op_class", "read"},
+		{"path_glob", "src/core/*.odin"},
+		{"path_glob", "tools/**/hooks.odin"},
+		{"path_glob", "src/core/?.odin"},
+		{"path_glob", "*.c"},
+	}
+	for vp in valid_pairs {
+		testing.expectf(t, memory_trigger_valid(vp[0], vp[1]), "expected valid trigger %s=%s", vp[0], vp[1])
+	}
+
+	// 2. Rejected trigger kind + key pairs (generic, empty, whitespace/brackets, oversized, bad kind).
+	too_long := strings.repeat("a", MEMORY_TRIGGER_KEY_MAX + 1, context.temp_allocator)
+	bad_pairs := [][2]string{
+		{"", "bash:odin:exit_1"},
+		{"unknown", "bash:odin:exit_1"},
+		{"err_sig", ""},
+		{"err_sig", "*"},
+		{"err_sig", "**"},
+		{"err_sig", "bash"},
+		{"err_sig", "error"},
+		{"err_sig", "ERROR"},
+		{"err_sig", "fail"},
+		{"err_sig", "a"},
+		{"err_sig", "bash:odin] evil"},
+		{"err_sig", "bash odin"},
+		{"err_sig", "src/?.odin"},
+		{"op_class", "bash"},
+		{"op_class", "src/?.odin"},
+		{"path_glob", "*"},
+		{"path_glob", "**/*"},
+		{"path_glob", "???"},
+		{"err_sig", too_long},
+	}
+	for bp in bad_pairs {
+		testing.expectf(t, !memory_trigger_valid(bp[0], bp[1]), "expected invalid trigger to be rejected: %s=%s", bp[0], bp[1])
+	}
+
+	// 3. Format & parse round-trip preserves trigger:<kind>=<key> alongside project and refs.
+	entry := Memory_Entry{
+		id           = "mem_a1b2c3d4",
+		kind         = "lesson",
+		version      = 1,
+		source       = "user_approved",
+		project      = "deckhand",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:odin:exit_1",
+		refs         = []string{"sess_a1b2c3d4e5f67890#12"},
+		text         = "Pass PATH=/usr/bin:$PATH before ./build.sh.",
+	}
+	formatted := memory_format_entry(entry, context.temp_allocator)
+	expected := "- [kind:lesson v:1 src:user_approved project:deckhand trigger:err_sig=bash:odin:exit_1 refs:sess_a1b2c3d4e5f67890#12] Pass PATH=/usr/bin:$PATH before ./build.sh. <!-- ^mem_a1b2c3d4 -->"
+	testing.expect_value(t, formatted, expected)
+
+	parsed, ok := memory_parse_entry_line(formatted)
+	testing.expect(t, ok, "round-trip parse succeeds")
+	testing.expect_value(t, parsed.id, "mem_a1b2c3d4")
+	testing.expect_value(t, parsed.kind, "lesson")
+	testing.expect_value(t, parsed.source, "user_approved")
+	testing.expect_value(t, parsed.project, "deckhand")
+	testing.expect_value(t, parsed.trigger_kind, "err_sig")
+	testing.expect_value(t, parsed.trigger_key, "bash:odin:exit_1")
+	testing.expect_value(t, parsed.text, "Pass PATH=/usr/bin:$PATH before ./build.sh.")
+	testing.expect_value(t, len(parsed.refs), 1)
+
+	// 4. Invalid trigger attribute in raw file is ignored safely on parse without dropping the entry.
+	bad_line := "- [kind:lesson v:1 src:user trigger:err_sig=bash] Still parsed safely <!-- ^mem_deadbeef -->"
+	parsed_bad, ok_bad := memory_parse_entry_line(bad_line)
+	testing.expect(t, ok_bad, "invalid trigger token must not break parsing")
+	testing.expect_value(t, parsed_bad.trigger_kind, "")
+	testing.expect_value(t, parsed_bad.trigger_key, "")
+}

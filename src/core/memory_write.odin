@@ -75,6 +75,7 @@ MEMORY_ENTRY_TEXT_MAX :: 1000
 MEMORY_WRITE_FILE_MAX :: 2 * 1024 * 1024
 MEMORY_REFS_MAX_LOADED :: 2
 MEMORY_REFS_MAX_RECALL :: 4
+MEMORY_TRIGGER_KEY_MAX :: 96
 
 // Overridable in tests if needed.
 memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
@@ -105,14 +106,62 @@ memory_write_get_fail_hook :: proc() -> proc(path: string) -> bool {
 // ---- entry model & formatting ----
 
 Memory_Entry :: struct {
-	id:      string,
-	kind:    string,
-	version: int,
-	source:  string,
-	locked:  bool,
-	project: string,
-	refs:    []string,
-	text:    string,
+	id:           string,
+	kind:         string,
+	version:      int,
+	source:       string,
+	locked:       bool,
+	project:      string,
+	trigger_kind: string,
+	trigger_key:  string,
+	refs:         []string,
+	text:         string,
+}
+
+@(private = "package")
+memory_normalize_trigger_kind :: proc(raw: string) -> (string, bool) {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	switch s {
+	case "err_sig":   return "err_sig", true
+	case "op_class":  return "op_class", true
+	case "path_glob": return "path_glob", true
+	}
+	return "", false
+}
+
+// Strict validator for optional Recall entry `trigger:<kind>=<key>` metadata.
+// Kind must be one of "err_sig", "op_class", or "path_glob".
+// Key must be safe non-whitespace ASCII ([a-zA-Z0-9_.:/*\-], plus '?' for path_glob),
+// 2..96 bytes, contain at least one alphanumeric char, and not be a bare generic token.
+@(private = "package")
+memory_trigger_valid :: proc(kind, key: string) -> bool {
+	canon_kind, kok := memory_normalize_trigger_kind(kind)
+	if !kok do return false
+	if len(key) < 2 || len(key) > MEMORY_TRIGGER_KEY_MAX do return false
+	has_alnum := false
+	for i in 0 ..< len(key) {
+		c := key[i]
+		is_alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if is_alnum {
+			has_alnum = true
+			continue
+		}
+		if c == '_' || c == '.' || c == ':' || c == '/' || c == '*' || c == '-' {
+			continue
+		}
+		if canon_kind == "path_glob" && c == '?' {
+			continue
+		}
+		return false
+	}
+	if !has_alnum do return false
+	low := strings.to_lower(key, context.temp_allocator)
+	switch low {
+	case "bash", "error", "err", "fail", "failed", "failure", "exit",
+	     "sh", "zsh", "cmd", "tool", "unknown", "default", "none", "any", "all":
+		return false
+	}
+	return true
 }
 
 @(private = "package")
@@ -354,6 +403,12 @@ memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator
 		strings.write_string(&b, " project:")
 		strings.write_string(&b, e.project)
 	}
+	if canon_tk, tk_ok := memory_normalize_trigger_kind(e.trigger_kind); tk_ok && memory_trigger_valid(canon_tk, e.trigger_key) {
+		strings.write_string(&b, " trigger:")
+		strings.write_string(&b, canon_tk)
+		strings.write_byte(&b, '=')
+		strings.write_string(&b, e.trigger_key)
+	}
 	if len(e.refs) > 0 {
 		wrote_ref := false
 		for r in e.refs {
@@ -420,6 +475,16 @@ memory_parse_entry_line :: proc(line: string, max_refs := MEMORY_REFS_MAX_RECALL
 			e.source = p[4:]
 		} else if strings.has_prefix(p, "project:") {
 			e.project = p[8:]
+		} else if strings.has_prefix(p, "trigger:") {
+			raw_trig := p[8:]
+			if eq := strings.index_byte(raw_trig, '='); eq > 0 && eq + 1 < len(raw_trig) {
+				tk_raw := raw_trig[:eq]
+				tv := raw_trig[eq + 1:]
+				if canon_tk, tk_ok := memory_normalize_trigger_kind(tk_raw); tk_ok && memory_trigger_valid(canon_tk, tv) {
+					e.trigger_kind = canon_tk
+					e.trigger_key = tv
+				}
+			}
 		} else if strings.has_prefix(p, "refs:") && ref_cap > 0 {
 			raw_refs := p[5:]
 			for tok in strings.split_iterator(&raw_refs, ",") {

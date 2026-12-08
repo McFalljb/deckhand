@@ -269,18 +269,15 @@ investigate_finding_md_is_strictly_inert :: proc(t: ^testing.T) {
 		{session_id = hostile, from_turn = 2, to_turn = 4, why = hostile, verified = false},
 	}
 	f := core.Investigate_Finding{
-		schema_version = 1,
-		problem_id     = "prob_err_0123456789ab",
-		verdict        = "real_problem",
-		summary        = hostile,
-		cause          = hostile,
-		confidence     = "medium",
-		evidence_refs  = refs,
-		fix            = {kind = "instruction_change", target = hostile, draft = hostile},
-		prediction     = hostile,
-		falsifier      = hostile,
+		verdict       = "real_problem",
+		summary       = hostile,
+		cause         = hostile,
+		confidence    = "medium",
+		evidence_refs = refs,
+		fix           = {kind = "fix_brief", target = hostile, content = hostile},
 	}
-	md := core.investigate_format_finding_md(f, "test/frontier", 100, 50, 150, 0.01, true, "/tmp/run-1", context.temp_allocator)
+	rt := core.Investigate_Route{outcome = "not_staged", note = hostile}
+	md := core.investigate_format_finding_md(f, rt, "case_err_0123456789ab", "test/frontier", 100, 50, 150, 0.01, true, "/tmp/run-1", context.temp_allocator)
 	testing.expect(t, strings.contains(md, "Nothing was changed and nothing can be applied from this page."), "footer disclaimer present")
 	testing.expect(t, strings.contains(md, "Citations verified:** 1 of 2"), "footer citation count present")
 

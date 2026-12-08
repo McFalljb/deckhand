@@ -390,6 +390,26 @@ rejection_is_blocked :: proc(signature, target_surface, scope_key: string) -> (b
 	return false, ""
 }
 
+// Summaries of active (unexpired) proposal rejections, newest first, at most max_n (0 = all).
+// Case mutes are excluded. Read-only; used by the Investigator for Odin-side dedup and as
+// fenced negative-taste context.
+@(private = "package")
+rejection_recent_summaries :: proc(max_n: int, allocator := context.temp_allocator) -> (out: [dynamic]string, err: string) {
+	out = make([dynamic]string, 0, max_n > 0 ? max_n : 16, allocator)
+	sync.lock(&rejection_mu)
+	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	sync.unlock(&rejection_mu)
+	if lerr != "" do return out, lerr
+	now := time.time_to_unix(time.now())
+	for i := len(entries) - 1; i >= 0; i -= 1 {
+		e := entries[i]
+		if e.target_surface == "case" || rejection_entry_is_expired(e, now) || strings.trim_space(e.summary) == "" do continue
+		append(&out, strings.clone(e.summary, allocator))
+		if max_n > 0 && len(out) >= max_n do break
+	}
+	return out, ""
+}
+
 // Normalized token containment: shared / min(len(a), len(b)).
 // Guards against single-token noise against multi-token phrases while still allowing 1-of-1 exact matches.
 @(private = "package")

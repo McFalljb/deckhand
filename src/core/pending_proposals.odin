@@ -431,29 +431,19 @@ proposal_counts_for_quality :: proc(kind: string) -> bool {
 	return false
 }
 
-// Validates a v2 triggered_lesson payload: trigger_kind must be err_sig|op_class|path_glob,
-// trigger_key must be non-empty, sanitized, <= 128 bytes, and non-generic, and mem_text must pass write scan.
+// Validates a v2 triggered_lesson payload with the ONE trigger contract shared with Recall's
+// on-disk `trigger:<kind>=<key>` header (memory_trigger_valid: err_sig | op_class | path_glob,
+// safe printable ASCII key of 2..MEMORY_TRIGGER_KEY_MAX bytes, never a bare generic token) plus
+// the write scan on the lesson text.
 proposal_validate_triggered_lesson :: proc(trigger_kind, trigger_key, mem_text: string) -> string {
-	tk := strings.to_lower(strings.trim_space(trigger_kind), context.temp_allocator)
-	switch tk {
-	case "err_sig", "op_class", "path_glob":
-	case:
+	if _, ok := memory_normalize_trigger_kind(trigger_kind); !ok {
 		return "triggered_lesson trigger_kind must be err_sig, op_class, or path_glob"
 	}
 	key := strings.trim_space(trigger_key)
-	if key == "" || len(key) > 128 {
-		return "triggered_lesson trigger_key must be 1..128 bytes"
+	if !memory_trigger_valid(trigger_kind, key) {
+		return fmt.tprintf("triggered_lesson trigger_key %q is invalid or too generic (2..%d safe ASCII bytes, not a bare generic token)", cut_utf8(key, 64), MEMORY_TRIGGER_KEY_MAX)
 	}
-	for r in key {
-		if r < 0x20 || r == 0x7f || (r >= 0x200b && r <= 0x200f) || (r >= 0x2028 && r <= 0x202e) || r == 0xfeff {
-			return "triggered_lesson trigger_key contains invalid control or invisible characters"
-		}
-	}
-	low_key := strings.to_lower(key, context.temp_allocator)
-	switch low_key {
-	case "*", "**", "**/*", "error", "err", "fail", "failed", "failure", "bash", "bash:exit_nonzero", "unknown", "default", "any", "all", "tool":
-		return fmt.tprintf("triggered_lesson trigger_key %q is too generic", key)
-	}
+	if strings.trim_space(mem_text) == "" do return "triggered_lesson mem_text is empty"
 	if serr := memory_scan_write_text(mem_text); serr != "" {
 		return fmt.tprintf("triggered_lesson mem_text rejected: %s", serr)
 	}
@@ -2490,8 +2480,8 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		}
 		clean_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
 		if clean_text == "" do return fail("triggered_lesson mem_text is empty"), false
-		trig_prefix := fmt.tprintf("[trigger:%s=%s]", strings.to_lower(strings.trim_space(p.trigger_kind), context.temp_allocator), strings.trim_space(p.trigger_key))
-		final_text := strings.has_prefix(clean_text, trig_prefix) ? clean_text : fmt.tprintf("%s %s", trig_prefix, clean_text)
+		canon_tk, _ := memory_normalize_trigger_kind(p.trigger_kind)
+		final_text := clean_text
 		if inline_tag := proposal_format_inline_scope(eff_projects, eff_harnesses, eff_models); inline_tag != "" {
 			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
 		}
@@ -2514,7 +2504,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			source  = "user_approved",
 			project = proj_tag,
 			refs    = eff_refs,
-		}, caller, ledger_who = "atlas")
+		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
 	} else if p.kind == "hygiene_cleanup" {
 		archived := 0
 		last_change: u64 = 0

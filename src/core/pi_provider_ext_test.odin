@@ -284,7 +284,7 @@ ppe_write_fake_pi :: proc(dir, name, log_file, prob_id, list_out, baseline_rows,
 	json_f := fmt.tprintf("%s/%s.json.txt", dir, name)
 	_ = os.write_entire_file(list_f, transmute([]u8)fmt.tprintf("%s\n", list_out))
 	finding_txt := fmt.tprintf(
-		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"benign\",\"summary\":\"ok\",\"cause\":\"ok\",\"confidence\":\"low\",\"evidence_refs\":[],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"draft\":\"\"}},\"prediction\":\"none\",\"falsifier\":\"none\"}}\n```",
+		"```json\n{{\"schema_version\":1,\"problem_id\":%q,\"verdict\":\"benign\",\"summary\":\"ok\",\"cause\":\"ok\",\"confidence\":\"low\",\"evidence_refs\":[],\"fix\":{{\"kind\":\"nothing_to_do\",\"target\":\"\",\"op\":\"\",\"trigger_kind\":\"\",\"trigger_key\":\"\",\"content\":\"\"}},\"prediction\":\"none\",\"falsifier\":\"none\"}}\n```",
 		prob_id,
 	)
 	jb := strings.builder_make(context.temp_allocator)

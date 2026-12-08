@@ -251,6 +251,46 @@ review_budget_try_reserve_with_headroom :: proc(
 	return review_budget_save(path, entries[:])
 }
 
+// Daily-budget headroom always left for on-demand runs when an opt-in auto-investigation reserves.
+ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS :: 25_000
+ATLAS_AUTO_INVESTIGATE_PER_DAY :: 1
+
+// Reserves budget for one opt-in background auto-investigation: refuses when one already ran in
+// the rolling 24h (kind "auto_investigate"), or when the reservation would not leave
+// headroom_tokens of the daily budget for on-demand runs. Atomic under review_budget_mu.
+@(private = "package")
+review_budget_try_reserve_auto_investigate :: proc(path: string, daily_budget, tokens, headroom_tokens: int, case_id: string) -> (ok: bool, err: string) {
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	now := time.now()._nsec / 1_000_000_000
+	entries, lerr := review_budget_load(path, now, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	used, autos := 0, 0
+	for e in entries {
+		if e.kind == "auto_investigate" do autos += 1
+		if e.kind == "investigate" do continue
+		used += e.tokens
+	}
+	if autos >= ATLAS_AUTO_INVESTIGATE_PER_DAY do return false, "an auto-investigation already ran in the last 24h"
+	if daily_budget <= 0 || used + max(tokens, 1) + max(0, headroom_tokens) > daily_budget {
+		return false, fmt.tprintf("daily budget would not keep headroom for on-demand runs (%d/%d tokens used in last 24h)", used, daily_budget)
+	}
+	append(&entries, Review_Budget_Entry{ts = now, tokens = max(tokens, 1), session_id = papercut_sanitize_name(case_id), kind = "auto_investigate"})
+	return review_budget_save(path, entries[:])
+}
+
+// Number of auto-investigations reserved in the rolling 24h.
+@(private = "package")
+review_budget_auto_investigations_24h :: proc(path: string) -> int {
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	entries, lerr := review_budget_load(path, time.now()._nsec / 1_000_000_000, context.temp_allocator)
+	if lerr != "" do return ATLAS_AUTO_INVESTIGATE_PER_DAY // fail closed
+	n := 0
+	for e in entries do if e.kind == "auto_investigate" do n += 1
+	return n
+}
+
 // Maximum 24h token budget available to cluster-backed pattern synthesis (<= 30% of daily review budget).
 review_budget_synthesis_cap :: proc(daily_budget := 0) -> int {
 	b := daily_budget > 0 ? daily_budget : review_daily_budget()
@@ -865,6 +905,7 @@ Review_Async_Run :: struct {
 	queue_key:        string, // heap-owned (kind, target) dedup key
 	queue_seq:        u64,    // FIFO order within a priority
 	waiters:          [dynamic]u64, // request_ids that get this run's Finished_Event (<= ATLAS_RUNNER_MAX_WAITERS)
+	ndjson_oversize_dropped: bool,  // a --mode json stdout line exceeded the NDJSON caps and was dropped
 }
 
 @(private = "package")
@@ -880,6 +921,8 @@ review_current_run: ^Review_Async_Run
 // Called at production startup in serve.odin and main.odin (NOT in unit tests by default).
 review_install_jobs_launcher :: proc() {
 	review_launch_hook = review_jobs_launch_spec
+	// Cases left "investigating" by a previous core process: their queued/running runs died with it.
+	_, _ = atlas_cases_reset_stale_investigations(time.now()._nsec / 1_000_000_000)
 }
 
 @(private = "package")
@@ -1157,7 +1200,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 	stdout_buf := make([dynamic]u8, 0, 4096, runtime.heap_allocator())
 	defer delete(stdout_buf)
-	line_buf := make([dynamic]u8, 0, r.investigate_ctx != nil ? 4096 : 0, runtime.heap_allocator())
+	line_buf := make([dynamic]u8, 0, r.json_mode ? 4096 : 0, runtime.heap_allocator())
 	defer delete(line_buf)
 	drop_line := false
 	stderr_buf := make([dynamic]u8, 0, 1024, runtime.heap_allocator())
@@ -1223,7 +1266,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		}
 		if pr == 0 do continue
 		if out_idx >= 0 && (.IN in pfds[out_idx].revents || .HUP in pfds[out_idx].revents || .ERR in pfds[out_idx].revents) {
-			done_out := r.investigate_ctx != nil ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
+			done_out := r.json_mode ? investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.ndjson_oversize_dropped) : review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
 			if done_out do out_open = false
 		}
 		if err_idx >= 0 && (.IN in pfds[err_idx].revents || .HUP in pfds[err_idx].revents || .ERR in pfds[err_idx].revents) {
@@ -1235,10 +1278,10 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 	if r.out_fd >= 0 {
 		if out_open {
-			if r.investigate_ctx != nil do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
+			if r.json_mode do _ = investigate_drain_ndjson_fd(r.out_fd, &line_buf, &stdout_buf, INVESTIGATE_NDJSON_LINE_CAP, INVESTIGATE_STDOUT_CAP, &drop_line, &r.ndjson_oversize_dropped)
 			else do _ = review_drain_fd(r.out_fd, &stdout_buf, REVIEW_RUN_STDOUT_CAP)
 		}
-		if r.investigate_ctx != nil do investigate_flush_ndjson_line(&line_buf, &stdout_buf, INVESTIGATE_STDOUT_CAP, &drop_line, &r.investigate_ctx.oversize_dropped)
+		if r.json_mode do investigate_flush_ndjson_line(&line_buf, &stdout_buf, INVESTIGATE_STDOUT_CAP, &drop_line, &r.ndjson_oversize_dropped)
 		posix.close(r.out_fd)
 		r.out_fd = -1
 	}
@@ -1276,7 +1319,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	}
 	ended := time.now()._nsec / 1_000_000_000
 	if r.investigate_ctx != nil {
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(r.investigate_ctx.problem_id, r.model, final_status, ended, exit_code, 0, 0, 0, false, 0, "", 0, 0, stopped ? "investigation cancelled" : ""))
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(r.investigate_ctx.has_case ? r.investigate_ctx.case_id : r.investigate_ctx.problem_id, r.model, final_status, ended, exit_code, 0, 0, 0, false, 0, "", 0, 0, stopped ? "investigation cancelled" : ""))
 	} else {
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
 	}
@@ -1286,6 +1329,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	r.exit_code = exit_code
 	r.finished_ts = ended
 	r.timed_out = timed_out
+	// Parse + Odin-side dedup off the core thread; harvest then only routes and writes.
+	if r.investigate_ctx != nil do investigate_worker_finish(r)
 }
 
 // ---- shared priority queue (replaces every "busy" refusal) ----

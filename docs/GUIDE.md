@@ -2746,6 +2746,20 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `<data_dir>/atlas-investigate/runs/` (keeping the newest 20, with no apply path), opens
   `finding.md` in a Markdown tab with a verdict and token-count toast, and records exact tokens in
   `review-budget.json` under `kind = "investigate"` excluded from review totals.
+  An investigation works on one Atlas Case (`case_id`; a problem ID is matched to its Case) and
+  waits its turn on the shared Atlas runner queue instead of failing when another Atlas run is
+  busy: on-demand investigations go first, then `/learn`, then the opt-in auto-investigation, then
+  pattern synthesis, and asking again for the same Case joins the run already waiting. The Case
+  shows `investigating` while it waits or runs, and afterwards records the verdict, summary,
+  cause and confidence. Raw web pages fetched by a tool are cut to their status line, and memory
+  entries from untrusted sources (`src:job`, `atlas_auto`, `web`, `tool_output`, `pasted`) are never
+  sent. A `benign`, `cannot_tell` or `detector_noise` verdict only records on the Case
+  (`detector_noise` flags it as a detector candidate and never hides anything); a `real_problem`
+  with medium or high confidence and at least one citation Deckhand could verify stages exactly
+  one change for your approval in the Atlas Inbox (a skill step or recovery note on an unlocked
+  skill that allows Atlas patches, an AGENTS.md rule through the usual rule limits, a triggered
+  lesson, or a fix brief), unless the Case is muted, you rejected the same change before, or the
+  change repeats something already in your memory or the repo's `AGENTS.md`.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
@@ -3179,7 +3193,7 @@ One four-step loop governs everything:
 **What stays local vs. what leaves your machine:**
 - **Stays local:** local transcript search indexing, per-session streak counts, past-session policy checks, your dismissed-suggestions list, active runtime policies, and live pi runtime nudges (zero model calls).
 - **Sent to your own model account (only when `Atlas learns` is ON):** after a session ends, a secret-redacted summary goes to the `review_model` you configured on your own account, bounded by your 24-hour token budget.
-- **Sent when you run an investigation (`Investigate a problem…` / `atlas_investigate`):** sends, to the `investigator_model` you chose, verbatim excerpts from up to five recent sessions (your messages, the agent's replies, tool calls, and their output such as file contents and command output, each cut to a size), possibly from more than one project, after secret redaction; the problem's title and counts, which come from every session in scope; and your Atlas memory entries (`USER.md`, `MEMORY.md`, Recall) and the names and descriptions of skills that apply.
+- **Sent when you run an investigation (`Investigate a problem…` / `atlas_investigate`):** sends, to the `investigator_model` you chose, verbatim excerpts from up to five recent sessions (your messages, the agent's replies, tool calls, and their output such as file contents and command output, each cut to a size), possibly from more than one project, after secret redaction; the problem's title and counts, which come from every session in scope; the Case's title, summary and reported details; up to five of your recently rejected proposal summaries; and your trusted Atlas memory entries (`USER.md`, `MEMORY.md`, Recall, never entries from untrusted sources) and the names and descriptions of skills that apply. Raw web page content fetched by a tool is replaced by its status line.
 
 **How Atlas isolates its `pi` model calls:** End-of-session reviews, pattern synthesis, and problem investigations run `pi` with no tools—including agy's own tools on Antigravity models (Atlas's tool-less runs set `DECKHAND_NO_TOOLS=1`, which makes Deckhand's Antigravity gate refuse every agy action)—no MCP servers, skills, context files, prompt templates, themes, or extensions (`--no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`, with `PI_OFFLINE=1` and a stripped environment), loading at most the single extension or package that provides the chosen model's provider (`-e <path>`, which loads that provider package's extensions—pi may also register resources bundled in that single package, though `--no-tools` still keeps tools off and skills out of the prompt). Atlas resolves the provider fresh on the run's worker thread using a packages-only rule: it uses a provider from Deckhand's bundled extensions (`antigravity` / `antigravity-*`), pi's built-ins and `models.json` (`pi --no-extensions --list-models`, called directly with no `-e`), or exactly one user pi package from `pi list` whose source calls `registerProvider`, and ignores overrides elsewhere (loose files in `<agentDir>/extensions/`, project-level `.pi/` extensions, non-matching packages, and pi's built-in extensions such as `llama.cpp` are never loaded or probed). If no pi package provides the model (install local providers with `pi install <path>`), two packages provide it, any candidate package cannot be scanned within its limit, a candidate package with `registerProvider` has an `extensions` or `autoload` filter in `settings.json`, or any candidate probe fails or times out, Atlas refuses the call and surfaces the pause reason in Atlas and Settings (investigations: as the failure toast) rather than guessing or loading all of your extensions; there is no cached latch or startup warm-up, so a lookup problem appears at the next run and clears automatically on the next run once the package is installed or fixed.
 

@@ -584,7 +584,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "set_investigator_model", example = `{"type":"set_investigator_model","model":"anthropic/claude-opus-4-1"}`},
 	{type = "atlas_overview", example = `{"type":"atlas_overview"}`},
 	{type = "atlas_problems", example = `{"type":"atlas_problems","days":14,"limit":20}`},
-	{type = "atlas_investigate", example = `{"type":"atlas_investigate","problem_id":"prob_err_0123456789ab"}`},
+	{type = "atlas_investigate", example = `{"type":"atlas_investigate","case_id":"case_tool_0123456789ab"}`},
 	{type = "curator_report", example = `{"type":"curator_report"}`},
 	{type = "rule_list", example = `{"type":"rule_list","status":"pending"}`},
 	{type = "rule_propose", example = `{"type":"rule_propose","target_kind":"global","target_file":"AGENTS.md","add_lines":["- Run build.sh test before committing."],"evidence":"Caught regression twice","target_friction":"untested-commits","baseline_rate":0.25}`},

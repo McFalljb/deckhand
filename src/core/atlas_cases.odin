@@ -120,6 +120,13 @@ Atlas_Case :: struct {
 	dismissed_at_hits:      int,
 	dismissed_at_sessions:  int,
 	auto_retired_ts:        i64, // > 0 when the Problem->Case sync auto-retired this Case to "resolved" (reopens on re-detection)
+	// PR 4 investigation record (additive; omitted from JSON when empty):
+	last_confidence:        string, // "low" | "medium" | "high" of the last Investigator finding
+	last_finding_summary:   string, // last Investigator summary (verdict in last_verdict, cause in cause)
+	last_investigated_ts:   i64,
+	investigate_started_ts: i64,    // set while queued/running (status "investigating")
+	pre_investigate_status: string, // status restored when an investigation ends without staging
+	detector_noise:         bool,   // last verdict was detector_noise: candidate for a normalizer fix / fixture (never auto-suppressed)
 }
 
 Atlas_Stamped_Papercut :: struct {
@@ -258,7 +265,7 @@ atlas_cases_sort :: proc(cases: []Atlas_Case) {
 	})
 }
 
-@(private = "file")
+@(private = "package")
 atlas_case_clone :: proc(c: Atlas_Case, a: runtime.Allocator) -> Atlas_Case {
 	out := c
 	out.case_id = strings.clone(c.case_id, a)
@@ -278,6 +285,9 @@ atlas_case_clone :: proc(c: Atlas_Case, a: runtime.Allocator) -> Atlas_Case {
 	out.linked_session_id = strings.clone(c.linked_session_id, a)
 	out.linked_proposal_id = strings.clone(c.linked_proposal_id, a)
 	out.verified_summary = strings.clone(c.verified_summary, a)
+	out.last_confidence = strings.clone(c.last_confidence, a)
+	out.last_finding_summary = strings.clone(c.last_finding_summary, a)
+	out.pre_investigate_status = strings.clone(c.pre_investigate_status, a)
 
 	out.root_session_keys = make([dynamic]string, 0, len(c.root_session_keys), a)
 	for k in c.root_session_keys {
@@ -658,6 +668,12 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			dismissed_at_hits      = int_of(o, "dismissed_at_hits"),
 			dismissed_at_sessions  = int_of(o, "dismissed_at_sessions"),
 			auto_retired_ts        = i64_of(o, "auto_retired_ts"),
+			last_confidence        = str_of(o, "last_confidence", allocator),
+			last_finding_summary   = str_of(o, "last_finding_summary", allocator),
+			last_investigated_ts   = i64_of(o, "last_investigated_ts"),
+			investigate_started_ts = i64_of(o, "investigate_started_ts"),
+			pre_investigate_status = str_of(o, "pre_investigate_status", allocator),
+			detector_noise         = bool_of(o, "detector_noise"),
 		}
 		if c.unverified_source {
 			c.core_stamped = false
@@ -723,6 +739,12 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 	if c.auto_retired_ts > 0 {
 		fmt.sbprintf(b, `,"auto_retired_ts":%d`, c.auto_retired_ts)
 	}
+	if c.last_confidence != "" { strings.write_string(b, `,"last_confidence":`); json_quote(b, c.last_confidence) }
+	if c.last_finding_summary != "" { strings.write_string(b, `,"last_finding_summary":`); json_quote(b, c.last_finding_summary) }
+	if c.last_investigated_ts > 0 do fmt.sbprintf(b, `,"last_investigated_ts":%d`, c.last_investigated_ts)
+	if c.investigate_started_ts > 0 do fmt.sbprintf(b, `,"investigate_started_ts":%d`, c.investigate_started_ts)
+	if c.pre_investigate_status != "" { strings.write_string(b, `,"pre_investigate_status":`); json_quote(b, c.pre_investigate_status) }
+	if c.detector_noise do strings.write_string(b, `,"detector_noise":true`)
 	strings.write_byte(b, '}')
 }
 
@@ -925,6 +947,12 @@ atlas_cases_upsert :: proc(
 			if norm.applied_change_id == 0 do norm.applied_change_id = existing.applied_change_id
 			if norm.verified_ts == 0 do norm.verified_ts = existing.verified_ts
 			if norm.verified_summary == "" do norm.verified_summary = existing.verified_summary
+			if norm.last_confidence == "" do norm.last_confidence = existing.last_confidence
+			if norm.last_finding_summary == "" do norm.last_finding_summary = existing.last_finding_summary
+			if norm.last_investigated_ts == 0 do norm.last_investigated_ts = existing.last_investigated_ts
+			if norm.investigate_started_ts == 0 do norm.investigate_started_ts = existing.investigate_started_ts
+			if norm.pre_investigate_status == "" do norm.pre_investigate_status = existing.pre_investigate_status
+			if !norm.detector_noise do norm.detector_noise = existing.detector_noise
 			if norm.baseline_hits == 0 && existing.baseline_hits > 0 {
 				norm.baseline_hits = existing.baseline_hits
 				norm.baseline_uses = existing.baseline_uses
@@ -1041,6 +1069,95 @@ atlas_cases_record_verdict :: proc(case_id, status, last_verdict: string, verifi
 		}
 	}
 	return false, "case not found"
+}
+
+// Marks a Case "investigating" while its investigation is queued or running (remembering the
+// status to restore). Refuses a Case whose applied fix is in its verification window.
+@(private = "package")
+atlas_cases_begin_investigation :: proc(case_id: string, now_override: i64 = 0) -> (ok: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" do return false, "case_id is required"
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	for &c in store.cases {
+		if c.case_id != cid do continue
+		if c.status == "applied" do return false, "this Case has an applied fix that is still being verified"
+		if c.status != "investigating" {
+			c.pre_investigate_status = c.status
+			c.status = "investigating"
+		}
+		c.investigate_started_ts = now
+		c.updated_ts = now
+		return atlas_cases_store_save_locked(&store)
+	}
+	return false, "case not found"
+}
+
+// Ends an investigation: records the finding (when verdict != "") and moves the Case out of
+// "investigating" to change_ready (a proposal was staged) or back to its prior status. Never
+// mutes, suppresses or resolves anything.
+@(private = "package")
+atlas_cases_end_investigation :: proc(
+	case_id, verdict, summary, cause, confidence: string,
+	staged_proposal_id := "",
+	now_override: i64 = 0,
+) -> (ok: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" do return false, "case_id is required"
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	for &c in store.cases {
+		if c.case_id != cid do continue
+		if c.status == "investigating" {
+			restore := c.pre_investigate_status
+			if restore == "" || restore == "investigating" do restore = "observed"
+			c.status = staged_proposal_id != "" ? "change_ready" : restore
+			c.pre_investigate_status = ""
+		} else if staged_proposal_id != "" && atlas_case_is_open_status(c.status) && c.status != "applied" {
+			c.status = "change_ready"
+		}
+		c.investigate_started_ts = 0
+		if verdict != "" {
+			c.last_verdict = strings.clone(verdict, context.temp_allocator)
+			c.last_finding_summary = strings.clone(cut_utf8(summary, 600), context.temp_allocator)
+			if strings.trim_space(cause) != "" do c.cause = strings.clone(cut_utf8(cause, 600), context.temp_allocator)
+			c.last_confidence = strings.clone(confidence, context.temp_allocator)
+			c.last_investigated_ts = now
+			c.detector_noise = verdict == "detector_noise"
+		}
+		if staged_proposal_id != "" do c.linked_proposal_id = strings.clone(staged_proposal_id, context.temp_allocator)
+		c.updated_ts = now
+		return atlas_cases_store_save_locked(&store)
+	}
+	return false, "case not found"
+}
+
+// Restores Cases left "investigating" by a previous core process (started before boot_ts).
+@(private = "package")
+atlas_cases_reset_stale_investigations :: proc(boot_ts: i64) -> (reset: int, err: string) {
+	if boot_ts <= 0 do return 0, ""
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return 0, lerr
+	for &c in store.cases {
+		if c.status != "investigating" || c.investigate_started_ts >= boot_ts do continue
+		restore := c.pre_investigate_status
+		if restore == "" || restore == "investigating" do restore = "observed"
+		c.status = restore
+		c.pre_investigate_status = ""
+		c.investigate_started_ts = 0
+		reset += 1
+	}
+	if reset == 0 do return 0, ""
+	if wok, werr := atlas_cases_store_save_locked(&store); !wok do return 0, werr
+	return reset, ""
 }
 
 @(private = "package")

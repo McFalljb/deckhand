@@ -13338,35 +13338,35 @@ Atlas_Problem_Occurrences.c	dump	Atlas_Problem_Occurrences{problem_id="https://u
 Atlas_Problem_Occurrences.c	p.wire	ok Atlas_Problem_Occurrences{problem_id="https://user:pass@host1245.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1245#frag", days=0, project_id=5000001247, account="https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag", all_accounts=false, limit=0, offset=0}
 Atlas_Problem_Occurrences.c	ui.wire	=p.wire
 Atlas_Problem_Occurrences.c	clone	same
-Atlas_Investigate.zero	log	{"type":"atlas_investigate","problem_id":""}
+Atlas_Investigate.zero	log	{"type":"atlas_investigate"}
 Atlas_Investigate.zero	red	=log
 Atlas_Investigate.zero	wire	=log
-Atlas_Investigate.zero	var	{"atlas_investigate":{"problem_id":""}}
-Atlas_Investigate.zero	dump	Atlas_Investigate{problem_id=""}
+Atlas_Investigate.zero	var	{"atlas_investigate":{"problem_id":"","case_id":""}}
+Atlas_Investigate.zero	dump	Atlas_Investigate{problem_id="", case_id=""}
 Atlas_Investigate.zero	p.wire	=dump
 Atlas_Investigate.zero	ui.wire	=p.wire
 Atlas_Investigate.zero	clone	same
-Atlas_Investigate.a	log	{"type":"atlas_investigate","problem_id":"s1248 \"q\\\" \n\t ✓"}
+Atlas_Investigate.a	log	{"type":"atlas_investigate","problem_id":"s1248 \"q\\\" \n\t ✓","case_id":"s1249 \"q\\\" \n\t ✓"}
 Atlas_Investigate.a	red	=log
 Atlas_Investigate.a	wire	=log
-Atlas_Investigate.a	var	{"atlas_investigate":{"problem_id":"s1248 \"q\\\" \n\t ✓"}}
-Atlas_Investigate.a	dump	Atlas_Investigate{problem_id="s1248 \"q\\\" \n\t ✓"}
+Atlas_Investigate.a	var	{"atlas_investigate":{"problem_id":"s1248 \"q\\\" \n\t ✓","case_id":"s1249 \"q\\\" \n\t ✓"}}
+Atlas_Investigate.a	dump	Atlas_Investigate{problem_id="s1248 \"q\\\" \n\t ✓", case_id="s1249 \"q\\\" \n\t ✓"}
 Atlas_Investigate.a	p.wire	=dump
 Atlas_Investigate.a	ui.wire	=p.wire
 Atlas_Investigate.a	clone	same
-Atlas_Investigate.b	log	{"type":"atlas_investigate","problem_id":"timer wk1248: wait"}
+Atlas_Investigate.b	log	{"type":"atlas_investigate","problem_id":"timer wk1248: wait","case_id":"user:pw@bare1249.example/x"}
 Atlas_Investigate.b	red	=log
 Atlas_Investigate.b	wire	=log
-Atlas_Investigate.b	var	{"atlas_investigate":{"problem_id":"timer wk1248: wait"}}
-Atlas_Investigate.b	dump	Atlas_Investigate{problem_id="timer wk1248: wait"}
+Atlas_Investigate.b	var	{"atlas_investigate":{"problem_id":"timer wk1248: wait","case_id":"user:pw@bare1249.example/x"}}
+Atlas_Investigate.b	dump	Atlas_Investigate{problem_id="timer wk1248: wait", case_id="user:pw@bare1249.example/x"}
 Atlas_Investigate.b	p.wire	=dump
 Atlas_Investigate.b	ui.wire	=p.wire
 Atlas_Investigate.b	clone	same
-Atlas_Investigate.c	log	{"type":"atlas_investigate","problem_id":"https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag"}
+Atlas_Investigate.c	log	{"type":"atlas_investigate","problem_id":"https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag","case_id":"https://user:pass@host1249.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1249#frag"}
 Atlas_Investigate.c	red	=log
 Atlas_Investigate.c	wire	=log
-Atlas_Investigate.c	var	{"atlas_investigate":{"problem_id":"https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag"}}
-Atlas_Investigate.c	dump	Atlas_Investigate{problem_id="https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag"}
+Atlas_Investigate.c	var	{"atlas_investigate":{"problem_id":"https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag","case_id":"https://user:pass@host1249.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1249#frag"}}
+Atlas_Investigate.c	dump	Atlas_Investigate{problem_id="https://user:pass@host1248.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1248#frag", case_id="https://user:pass@host1249.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1249#frag"}
 Atlas_Investigate.c	p.wire	=dump
 Atlas_Investigate.c	ui.wire	=p.wire
 Atlas_Investigate.c	clone	same
@@ -14141,7 +14141,7 @@ set_investigator_model	parse.digest	381cc9db30ad8c57 21
 atlas_overview	parse.digest	168bf325e9ca02d4 11
 atlas_problems	parse.digest	faa836a5b4af8ebc 81
 atlas_problem_occurrences	parse.digest	702a056dd53f3fe8 81
-atlas_investigate	parse.digest	b37ea6f6713551cb 21
+atlas_investigate	parse.digest	c7eb0ffc7b6daef8 31
 curator_report	parse.digest	40d4a0c1e6b4d699 21
 rule_list	parse.digest	da62b559a1c58721 21
 rule_propose	parse.digest	b3b4bd42029c34b4 101

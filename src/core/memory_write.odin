@@ -158,7 +158,8 @@ memory_trigger_valid :: proc(kind, key: string) -> bool {
 	low := strings.to_lower(key, context.temp_allocator)
 	switch low {
 	case "bash", "error", "err", "fail", "failed", "failure", "exit",
-	     "sh", "zsh", "cmd", "tool", "unknown", "default", "none", "any", "all":
+	     "sh", "zsh", "cmd", "tool", "unknown", "default", "none", "any", "all",
+	     "bash:exit_nonzero":
 		return false
 	}
 	return true
@@ -1428,13 +1429,24 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 
 // ---- command handlers ----
 
-memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false) -> (Result, bool) {
+// trigger_kind / trigger_key: package-internal only (never on the public Memory_Write command,
+// so agents cannot self-grant error-time delivery). Used by the approved triggered_lesson path to
+// write the canonical `trigger:<kind>=<key>` header token on a new Recall entry; validated with
+// memory_trigger_valid and refused (fail closed) when invalid or not a Recall add.
+memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false, trigger_kind := "", trigger_key := "") -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
 	case "add", "update", "supersede", "archive":
 	case:
 		return fail("op must be add, update, supersede, or archive"), false
+	}
+	trig_kind, trig_key := "", strings.trim_space(trigger_key)
+	if strings.trim_space(trigger_kind) != "" || trig_key != "" {
+		canon, kok := memory_normalize_trigger_kind(trigger_kind)
+		if !kok || !memory_trigger_valid(canon, trig_key) do return fail("invalid trigger metadata"), false
+		if op != "add" do return fail("trigger metadata is only allowed when adding a Recall entry"), false
+		trig_kind = canon
 	}
 
 	// Master switch & emergency pause: refuse non-user writes when off or paused.
@@ -1582,6 +1594,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			project = proj_tag,
 			refs    = parsed_refs,
 			text    = clean_text,
+		}
+		if trig_kind != "" {
+			if target != "recall" do return fail("triggered entries are Recall-only"), false
+			new_entry.trigger_kind = trig_kind
+			new_entry.trigger_key = trig_key
 		}
 		line := memory_format_entry(new_entry)
 

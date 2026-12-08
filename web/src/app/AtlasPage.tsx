@@ -687,6 +687,14 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
   const [instructions, setInstructions] = useState<InstructionsData | null>(null);
   const [subagentProfiles, setSubagentProfiles] = useState<SubagentProfilesData | null>(null);
   const [previewProfileRole, setPreviewProfileRole] = useState<string | null>(null);
+  const [subprofMsg, setSubprofMsg] = useState("");
+  const [subprofBusy, setSubprofBusy] = useState(false);
+  const [newAgentOpen, setNewAgentOpen] = useState(false);
+  const [newAgentSlug, setNewAgentSlug] = useState("");
+  const [newAgentTpl, setNewAgentTpl] = useState("blank");
+  const [cloneKey, setCloneKey] = useState<string | null>(null);
+  const [cloneSlug, setCloneSlug] = useState("");
+  const [modelDrafts, setModelDrafts] = useState<Record<string, string>>({});
   const [skillsInv, setSkillsInv] = useState<SkillsInventoryData>({ deckhand_skills: [], native_skills: [] });
   const [custLoading, setCustLoading] = useState(false);
   const [custMsg, setCustMsg] = useState("");
@@ -736,6 +744,20 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
       setPolicies(Array.isArray(data.policies) ? data.policies : []);
       setPolMsg("");
     }
+  };
+
+  const runSubprofCmd = async (cmd: Record<string, unknown>, okText: string) => {
+    setSubprofBusy(true);
+    setSubprofMsg("");
+    const res = await app.run(cmd);
+    setSubprofBusy(false);
+    if (!res.ok) {
+      setSubprofMsg(res.error || "Subagent profile action failed");
+      return false;
+    }
+    setSubprofMsg(okText);
+    await loadInstructionsAndSkills();
+    return true;
   };
 
   useEffect(() => {
@@ -817,37 +839,344 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
                       <div class="atlas-card">
                         <div class="atlas-card-row">
                           <strong class="atlas-card-title">Subagent Profiles</strong>
-                          <span class="atlas-tag">pi &amp; Claude Code</span>
+                          <span class="atlas-tag">5 Harnesses</span>
                           <span class="spacer" />
-                          <span class="muted small">Edit &amp; reset on your Mac</span>
+                          <button
+                            type="button"
+                            class="btn small"
+                            disabled={subprofBusy}
+                            onClick={() => {
+                              setNewAgentOpen((v) => !v);
+                              setSubprofMsg("");
+                            }}
+                          >
+                            {newAgentOpen ? "Close" : "+ New Subagent"}
+                          </button>
                         </div>
                         <p class="muted small">
-                          Shared 1-file profiles under <span class="mono">instructions/agents/</span>. Tool allowlists and per-harness runtime footers stay code-owned.
+                          Single-file Markdown profiles with YAML frontmatter under <span class="mono">instructions/agents/</span> and <span class="mono">.deckhand/agents/</span>.
                         </p>
+                        {subprofMsg ? <p class="small">{subprofMsg}</p> : null}
+                        {newAgentOpen ? (
+                          <div class="atlas-kv atlas-kv-wrap">
+                            <div class="atlas-card-row">
+                              <strong class="small">New Subagent Profile</strong>
+                              <select
+                                class="btn small"
+                                aria-label="Starter template"
+                                value={newAgentTpl}
+                                onChange={(e) => {
+                                  const v = (e.target as HTMLSelectElement).value;
+                                  setNewAgentTpl(v);
+                                  if (!newAgentSlug.trim() && v !== "blank" && v !== "worker") setNewAgentSlug(v);
+                                }}
+                              >
+                                {(subagentProfiles.templates.length > 0
+                                  ? subagentProfiles.templates
+                                  : [{ id: "blank", title: "Blank", description: "", mode: "writer", thinking: "", cross_provider: false, tools: [], skills: [], mcp_servers: [] }]
+                                ).map((tpl) => (
+                                  <option key={tpl.id} value={tpl.id}>{tpl.title}</option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                class="atlas-search"
+                                placeholder="slug (e.g. security-auditor)"
+                                value={newAgentSlug}
+                                onInput={(e) => setNewAgentSlug((e.target as HTMLInputElement).value)}
+                              />
+                              <button
+                                type="button"
+                                class="btn small"
+                                disabled={subprofBusy || !newAgentSlug.trim()}
+                                onClick={async () => {
+                                  const slug = newAgentSlug.trim().toLowerCase();
+                                  const ok = await runSubprofCmd(
+                                    { type: "subagent_profile_create", slug, template: newAgentTpl },
+                                    `Created ${slug}.md`,
+                                  );
+                                  if (ok) {
+                                    setNewAgentSlug("");
+                                    setNewAgentOpen(false);
+                                  }
+                                }}
+                              >
+                                Create
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
                         <div class="atlas-kv-list">
                           {subagentProfiles.profiles.map((p) => {
-                            const open = previewProfileRole === p.role;
+                            const pKey = p.scope_kind === "project" ? `project:${p.project_path}:${p.role}` : p.role;
+                            const open = previewProfileRole === pKey;
+                            const cloning = cloneKey === pKey;
+                            const modelVal = modelDrafts[pKey] !== undefined ? modelDrafts[pKey] : p.model;
+                            const projBase = p.project_path ? p.project_path.split("/").pop() || p.project_path : "";
+                            const allHarnesses = p.harnesses.length === 0;
+                            const toggleHarness = (h: SupportedHarness) => {
+                              let next: string[];
+                              if (allHarnesses) {
+                                next = [h];
+                              } else if (p.harnesses.includes(h)) {
+                                next = p.harnesses.filter((x) => x !== h);
+                              } else {
+                                next = [...p.harnesses, h];
+                                if (next.length >= SUPPORTED_HARNESSES.length) next = [];
+                              }
+                              void runSubprofCmd(
+                                {
+                                  type: "subagent_profile_set",
+                                  role: p.role,
+                                  scope: p.scope_kind,
+                                  project_cwd: p.project_path || undefined,
+                                  harnesses: next,
+                                },
+                                `Updated harnesses for ${p.slug}`,
+                              );
+                            };
                             return (
-                              <div key={p.role} class="atlas-kv atlas-kv-wrap">
+                              <div key={pKey} class="atlas-kv atlas-kv-wrap">
                                 <div class="atlas-card-row">
                                   <strong>{p.title || p.role}</strong>
-                                  <span class="atlas-tag">{p.read_only ? "Read-only" : "Writer"}</span>
+                                  {p.scope_kind === "project" && projBase ? (
+                                    <span class="atlas-tag">Project: {projBase}</span>
+                                  ) : !p.is_builtin ? (
+                                    <span class="atlas-tag">Custom</span>
+                                  ) : null}
                                   <span class="atlas-tag">{p.customized ? "Customized" : "Default"}</span>
                                   <span class="spacer" />
                                   <span class="muted small">
                                     {p.lines.toLocaleString()} {p.lines === 1 ? "line" : "lines"} · {formatBytes(p.bytes)} · ~{p.estimated_tokens.toLocaleString()} tok
                                   </span>
+                                </div>
+                                <div class="atlas-card-row">
                                   <button
                                     type="button"
                                     class="btn small"
-                                    onClick={() => setPreviewProfileRole(open ? null : p.role)}
+                                    disabled={subprofBusy}
+                                    onClick={() =>
+                                      void runSubprofCmd(
+                                        {
+                                          type: "subagent_profile_set",
+                                          role: p.role,
+                                          scope: p.scope_kind,
+                                          project_cwd: p.project_path || undefined,
+                                          mode: p.read_only ? "writer" : "read-only",
+                                        },
+                                        `Set ${p.slug} mode to ${p.read_only ? "writer" : "read-only"}`,
+                                      )
+                                    }
+                                  >
+                                    {p.read_only ? "Read-only" : "Writer"}
+                                  </button>
+                                  <input
+                                    type="text"
+                                    class="atlas-search"
+                                    style={{ maxWidth: "180px" }}
+                                    placeholder="Model (inherit)"
+                                    value={modelVal}
+                                    onInput={(e) =>
+                                      setModelDrafts((prev) => ({ ...prev, [pKey]: (e.target as HTMLInputElement).value }))
+                                    }
+                                    onBlur={() => {
+                                      if (modelVal !== p.model) {
+                                        void runSubprofCmd(
+                                          {
+                                            type: "subagent_profile_set",
+                                            role: p.role,
+                                            scope: p.scope_kind,
+                                            project_cwd: p.project_path || undefined,
+                                            model: modelVal.trim(),
+                                          },
+                                          `Updated model for ${p.slug}`,
+                                        );
+                                      }
+                                    }}
+                                  />
+                                  <select
+                                    class="btn small"
+                                    aria-label={`Thinking for ${p.slug}`}
+                                    value={p.thinking}
+                                    disabled={subprofBusy}
+                                    onChange={(e) =>
+                                      void runSubprofCmd(
+                                        {
+                                          type: "subagent_profile_set",
+                                          role: p.role,
+                                          scope: p.scope_kind,
+                                          project_cwd: p.project_path || undefined,
+                                          thinking: (e.target as HTMLSelectElement).value,
+                                        },
+                                        `Updated thinking for ${p.slug}`,
+                                      )
+                                    }
+                                  >
+                                    <option value="">Think: default</option>
+                                    {["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((lvl) => (
+                                      <option key={lvl} value={lvl}>Think: {lvl}</option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    class="btn small"
+                                    disabled={subprofBusy}
+                                    onClick={() =>
+                                      void runSubprofCmd(
+                                        {
+                                          type: "subagent_profile_set",
+                                          role: p.role,
+                                          scope: p.scope_kind,
+                                          project_cwd: p.project_path || undefined,
+                                          cross_provider: !p.cross_provider,
+                                        },
+                                        `Updated cross-provider for ${p.slug}`,
+                                      )
+                                    }
+                                  >
+                                    Cross-provider: {p.cross_provider ? "On" : "Off"}
+                                  </button>
+                                </div>
+                                <div class="atlas-card-row">
+                                  <span class="muted small">Harnesses:</span>
+                                  <button
+                                    type="button"
+                                    class={"btn small" + (allHarnesses ? " on" : "")}
+                                    disabled={subprofBusy}
+                                    onClick={() =>
+                                      void runSubprofCmd(
+                                        {
+                                          type: "subagent_profile_set",
+                                          role: p.role,
+                                          scope: p.scope_kind,
+                                          project_cwd: p.project_path || undefined,
+                                          harnesses: [],
+                                        },
+                                        `Enabled all harnesses for ${p.slug}`,
+                                      )
+                                    }
+                                  >
+                                    All
+                                  </button>
+                                  {SUPPORTED_HARNESSES.map((h) => (
+                                    <button
+                                      key={h}
+                                      type="button"
+                                      class={"btn small" + (!allHarnesses && p.harnesses.includes(h) ? " on" : "")}
+                                      disabled={subprofBusy}
+                                      onClick={() => toggleHarness(h)}
+                                    >
+                                      {harnessShortLabel(h)}
+                                    </button>
+                                  ))}
+                                </div>
+                                {p.skills.length > 0 || p.mcp_servers.length > 0 ? (
+                                  <div class="muted small">
+                                    Skills: {p.skills.length > 0 ? p.skills.join(", ") : "none"} · MCP: {p.mcp_servers.length > 0 ? p.mcp_servers.join(", ") : "all"}
+                                  </div>
+                                ) : null}
+                                {p.shadowed_by.length > 0 ? (
+                                  <div class="small atlas-warn-line">
+                                    {p.shadowed_by.map((sh) =>
+                                      sh.pi_native_wins
+                                        ? `Shadowed in pi by ${sh.source_path}`
+                                        : `Collides with native ${harnessShortLabel(sh.harness)}: ${sh.source_path}`,
+                                    ).join(" · ")}
+                                  </div>
+                                ) : null}
+                                <div class="atlas-card-row">
+                                  <button
+                                    type="button"
+                                    class="btn small"
+                                    disabled={subprofBusy}
+                                    onClick={() => {
+                                      setCloneKey(cloning ? null : pKey);
+                                      setCloneSlug(`${p.slug}-copy`);
+                                    }}
+                                  >
+                                    Clone
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn small"
+                                    onClick={() => setPreviewProfileRole(open ? null : pKey)}
                                   >
                                     {open ? "Hide" : "Preview"}
                                   </button>
+                                  {p.is_builtin ? (
+                                    p.exists || p.customized ? (
+                                      <button
+                                        type="button"
+                                        class="btn small"
+                                        disabled={subprofBusy}
+                                        onClick={() =>
+                                          void runSubprofCmd(
+                                            { type: "subagent_profile_delete", role: p.role, expected_hash: p.hash || undefined },
+                                            `Reset ${p.role}.md to default`,
+                                          )
+                                        }
+                                      >
+                                        Reset
+                                      </button>
+                                    ) : null
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      class="btn small"
+                                      disabled={subprofBusy}
+                                      onClick={() =>
+                                        void runSubprofCmd(
+                                          {
+                                            type: "subagent_profile_delete",
+                                            role: p.role,
+                                            scope: p.scope_kind,
+                                            project_cwd: p.project_path || undefined,
+                                            expected_hash: p.hash || undefined,
+                                          },
+                                          `Deleted ${p.slug}.md (undoable in Change Log)`,
+                                        )
+                                      }
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
                                 </div>
-                                {open ? (
-                                  <pre class="atlas-mem-body">{p.text}</pre>
+                                {cloning ? (
+                                  <div class="atlas-card-row">
+                                    <input
+                                      type="text"
+                                      class="atlas-search"
+                                      placeholder="target slug"
+                                      value={cloneSlug}
+                                      onInput={(e) => setCloneSlug((e.target as HTMLInputElement).value)}
+                                    />
+                                    <button
+                                      type="button"
+                                      class="btn small"
+                                      disabled={subprofBusy || !cloneSlug.trim()}
+                                      onClick={async () => {
+                                        const tgt = cloneSlug.trim().toLowerCase();
+                                        const ok = await runSubprofCmd(
+                                          {
+                                            type: "subagent_profile_clone",
+                                            source_role: p.role,
+                                            target_slug: tgt,
+                                            scope: p.scope_kind,
+                                            project_cwd: p.project_path || undefined,
+                                            source_scope: p.scope_kind,
+                                            source_project_cwd: p.project_path || undefined,
+                                          },
+                                          `Cloned ${p.slug} to ${tgt}.md`,
+                                        );
+                                        if (ok) setCloneKey(null);
+                                      }}
+                                    >
+                                      Confirm Clone
+                                    </button>
+                                    <button type="button" class="btn small" onClick={() => setCloneKey(null)}>Cancel</button>
+                                  </div>
                                 ) : null}
+                                {open ? <pre class="atlas-mem-body">{p.text}</pre> : null}
                               </div>
                             );
                           })}
@@ -855,23 +1184,55 @@ function AtlasInstructionsPanel({ phone }: { phone?: boolean }) {
                         {subagentProfiles.custom_files.length > 0 ? (
                           <div class="atlas-kv-list">
                             <div class="atlas-card-row">
-                              <strong class="small">Custom Subagents</strong>
+                              <strong class="small">Discovered Native Agents</strong>
                               <span class="atlas-tag">{subagentProfiles.custom_files.length}</span>
-                              <span class="muted small">Read-only (~/.pi/agent/agents &amp; ~/.claude/agents)</span>
+                              <span class="spacer" />
+                              <button
+                                type="button"
+                                class="btn small"
+                                disabled={subprofBusy}
+                                onClick={() =>
+                                  void runSubprofCmd(
+                                    { type: "subagents_adopt_all", archive_native: true },
+                                    "Adopted discovered native agents into Deckhand",
+                                  )
+                                }
+                              >
+                                Adopt All
+                              </button>
                             </div>
-                            {subagentProfiles.custom_files.map((cf) => (
-                              <div key={`${cf.harness}:${cf.path}`} class="atlas-kv atlas-kv-wrap">
-                                <div class="atlas-card-row">
-                                  <span class="atlas-tag">{cf.harness === "claude" ? "Claude" : "pi"}</span>
-                                  <span>{cf.name}</span>
-                                  <span class="spacer" />
-                                  <span class="muted small">
-                                    {cf.lines.toLocaleString()} {cf.lines === 1 ? "line" : "lines"} · {formatBytes(cf.bytes)} · ~{cf.estimated_tokens.toLocaleString()} tok
-                                  </span>
+                            {subagentProfiles.custom_files.map((cf) => {
+                              const cfProj = cf.project_path ? cf.project_path.split("/").pop() || cf.project_path : "";
+                              return (
+                                <div key={`${cf.harness}:${cf.path}`} class="atlas-kv atlas-kv-wrap">
+                                  <div class="atlas-card-row">
+                                    <span class="atlas-tag">{harnessShortLabel(cf.harness)}</span>
+                                    <span class="atlas-tag">{cf.scope_kind === "project" && cfProj ? cfProj : "Global"}</span>
+                                    {cf.format === "toml" ? <span class="atlas-tag">TOML</span> : null}
+                                    <span>{cf.name}</span>
+                                    {cf.shadows.length > 0 ? <span class="atlas-tag warn">Collision</span> : null}
+                                    <span class="spacer" />
+                                    <span class="muted small">
+                                      {cf.lines.toLocaleString()} {cf.lines === 1 ? "line" : "lines"} · {formatBytes(cf.bytes)} · ~{cf.estimated_tokens.toLocaleString()} tok
+                                    </span>
+                                    <button
+                                      type="button"
+                                      class="btn small"
+                                      disabled={subprofBusy}
+                                      onClick={() =>
+                                        void runSubprofCmd(
+                                          { type: "subagent_adopt", source_path: cf.path, archive_native: cf.can_archive },
+                                          `Adopted ${cf.name}`,
+                                        )
+                                      }
+                                    >
+                                      {cf.can_archive ? "Adopt & Archive" : "Adopt (Copy)"}
+                                    </button>
+                                  </div>
+                                  <div class="muted small mono atlas-path-line">{cf.path}</div>
                                 </div>
-                                <div class="muted small mono atlas-path-line">{cf.path}</div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         ) : null}
                       </div>

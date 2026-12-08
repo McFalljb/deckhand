@@ -916,3 +916,345 @@ subagent_claude_yaml_injection_and_readonly_escalation_and_cap :: proc(t: ^testi
 	testing.expect(t, has_aa00 && has_aa63, "alphabetically first 64 custom profiles included")
 	testing.expect(t, !has_ab64 && !has_zz, "alphabetically later custom profiles excluded deterministically by cap")
 }
+
+@(test)
+subagent_profiles_create_clone_delete_templates_and_project_scope :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-crud-v2")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	ui := Caller{kind = .UI}
+	panel := Caller{kind = .Panel, tab_id = 7}
+	ctl := Caller{kind = .Control}
+	web := Caller{kind = .UI, web = true}
+	mod_all := Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}
+
+	// 1. Auth matrix: non-local callers refused on Create/Clone/Delete/Adopt/Adopt_All
+	for caller in ([]Caller{panel, ctl, web, mod_all}) {
+		testing.expect(t, !run_command(Subagent_Profile_Create{slug = "new-agent"}, caller).ok, "non-local caller refused create")
+		testing.expect(t, !run_command(Subagent_Profile_Clone{source_role = "reviewer", target_slug = "rev-copy"}, caller).ok, "non-local caller refused clone")
+		testing.expect(t, !run_command(Subagent_Profile_Delete{role = "reviewer"}, caller).ok, "non-local caller refused delete")
+		testing.expect(t, !run_command(Subagent_Adopt{source_path = "/tmp/x.md"}, caller).ok, "non-local caller refused adopt")
+		testing.expect(t, !run_command(Subagents_Adopt_All{}, caller).ok, "non-local caller refused adopt_all")
+	}
+
+	// 2. Templates list returned by Subagent_Profiles_Get (blank + 6 starter templates)
+	o0 := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+	tpls, tok := o0["templates"].(json.Array)
+	testing.expect(t, tok && len(tpls) == 7, "7 starter templates returned")
+
+	// 3. Create global custom profile from security-auditor template with overrides
+	c_res := sp_parse_obj(t, run_command(Subagent_Profile_Create{
+		slug     = "sec-audit",
+		template = "security-auditor",
+		model    = string("antigravity/gemini-4-neon"),
+		harnesses = []string{"pi", "claude"},
+	}, ui))
+	testing.expect_value(t, sp_str(c_res, "slug"), "sec-audit")
+	testing.expect_value(t, sp_str(c_res, "scope_kind"), "global")
+	testing.expect(t, sp_int(c_res, "change_id") > 0, "create recorded in ledger")
+	sec_path := sp_str(c_res, "path")
+	testing.expect(t, os.exists(sec_path), "sec-audit.md written to disk")
+
+	// Duplicate slug and built-in slug refused
+	testing.expect(t, !run_command(Subagent_Profile_Create{slug = "sec-audit"}, ui).ok, "duplicate global slug refused")
+	testing.expect(t, !run_command(Subagent_Profile_Create{slug = "worker"}, ui).ok, "built-in slug refused for global create")
+	testing.expect(t, !run_command(Subagent_Profile_Create{slug = "bad/slug"}, ui).ok, "invalid slug refused")
+	testing.expect(t, !run_command(Subagent_Profile_Create{slug = "ok-slug", template = "nonexistent"}, ui).ok, "unknown template refused")
+
+	o1 := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+	sa, found_sa := sp_find_profile(o1, "sec-audit")
+	testing.expect(t, found_sa, "created profile returned in get")
+	testing.expect_value(t, sp_str(sa, "mode"), "read-only")
+	testing.expect_value(t, sp_str(sa, "thinking"), "high")
+	testing.expect_value(t, sp_bool(sa, "cross_provider"), true)
+	testing.expect_value(t, sp_str(sa, "model"), "antigravity/gemini-4-neon")
+
+	// 4. Clone built-in reviewer -> api-reviewer (global)
+	cl_res := sp_parse_obj(t, run_command(Subagent_Profile_Clone{
+		source_role = "reviewer",
+		target_slug = "api-reviewer",
+	}, ui))
+	testing.expect_value(t, sp_str(cl_res, "slug"), "api-reviewer")
+	testing.expect_value(t, sp_str(cl_res, "source_role"), "reviewer")
+	api_raw, _ := os.read_entire_file(sp_str(cl_res, "path"), context.temp_allocator)
+	testing.expect(t, strings.contains(string(api_raw), "name: api-reviewer\n"), "cloned profile updated name:")
+
+	// 5. Create & edit project-scoped profile under <proj>/.deckhand/agents/
+	testing.expect(t, !run_command(Subagent_Profile_Create{
+		slug        = "proj-bot",
+		scope       = "project",
+		project_cwd = "/tmp/unregistered-proj",
+	}, ui).ok, "unregistered project_cwd refused")
+
+	pc_res := sp_parse_obj(t, run_command(Subagent_Profile_Create{
+		slug        = "proj-bot",
+		template    = "test-writer",
+		scope       = "project",
+		project_cwd = env.proj_dir,
+	}, ui))
+	testing.expect_value(t, sp_str(pc_res, "scope_kind"), "project")
+	proj_bot_path := sp_str(pc_res, "path")
+	testing.expect(t, strings.contains(proj_bot_path, "/.deckhand/agents/proj-bot.md"), proj_bot_path)
+	testing.expect(t, os.exists(proj_bot_path), "project agent written")
+
+	// Surfaced in Subagent_Profiles_Get with scope_kind="project"
+	o2 := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+	pb, found_pb := sp_find_profile(o2, "proj-bot")
+	testing.expect(t, found_pb, "project profile surfaced in get")
+	testing.expect_value(t, sp_str(pb, "scope_kind"), "project")
+	testing.expect(t, sp_str(pb, "project_path") != "", "project_path populated")
+	testing.expect_value(t, sp_str(pb, "mode"), "writer")
+
+	// Patch project-scoped profile via Subagent_Profile_Set
+	ps_res := run_command(Subagent_Profile_Set{
+		role        = "proj-bot",
+		scope       = "project",
+		project_cwd = env.proj_dir,
+		mode        = string("read-only"),
+	}, ui)
+	testing.expectf(t, ps_res.ok, "project profile set ok: %s", ps_res.error)
+
+	// 6. Delete custom profile (ledger-backed undoable) and restore via Ledger_Undo!
+	pb_raw_before, _ := os.read_entire_file(proj_bot_path, context.temp_allocator)
+	testing.expect(t, !run_command(Subagent_Profile_Delete{
+		role          = "proj-bot",
+		scope         = "project",
+		project_cwd   = env.proj_dir,
+		expected_hash = "wronghash",
+	}, ui).ok, "CAS mismatch on delete refused")
+
+	del_obj := sp_parse_obj(t, run_command(Subagent_Profile_Delete{
+		role        = "proj-bot",
+		scope       = "project",
+		project_cwd = env.proj_dir,
+	}, ui))
+	testing.expect_value(t, sp_bool(del_obj, "deleted"), true)
+	del_cid := u64(sp_int(del_obj, "change_id"))
+	testing.expect(t, del_cid > 0, "delete returns undoable change_id")
+	testing.expect(t, !os.exists(proj_bot_path), "deleted project profile unlinked")
+
+	undo_r := run_command(Ledger_Undo{change_id = del_cid}, ui)
+	testing.expectf(t, undo_r.ok, "ledger_undo restores deleted project profile: %s", undo_r.error)
+	pb_raw_after, _ := os.read_entire_file(proj_bot_path, context.temp_allocator)
+	testing.expect_value(t, string(pb_raw_after), string(pb_raw_before))
+}
+
+@(test)
+subagent_profiles_five_harness_discovery_shadowing_and_adopt :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-5h-adopt")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fake_home)
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	// Seed all 5 global native roots + decoys (skills/**, .chain.md, ~/.gemini/agents/ignored.md)
+	dirs := []string{
+		fmt.tprintf("%s/.pi/agent/agents", fake_home),
+		fmt.tprintf("%s/.agents/skills/skip-me", fake_home),
+		fmt.tprintf("%s/.agents/nested", fake_home),
+		fmt.tprintf("%s/.claude/agents", fake_home),
+		fmt.tprintf("%s/.gemini/config/agents", fake_home),
+		fmt.tprintf("%s/.gemini/agents", fake_home),
+		fmt.tprintf("%s/.copilot/agents", fake_home),
+		fmt.tprintf("%s/.codex/agents", fake_home),
+		fmt.tprintf("%s/.github/agents", env.proj_dir),
+		fmt.tprintf("%s/.codex/agents", env.proj_dir),
+	}
+	for d in dirs do _ = os.make_directory_all(d)
+
+	// 1. pi native agent shadowing built-in reviewer
+	pi_rev := fmt.tprintf("%s/.pi/agent/agents/reviewer.md", fake_home)
+	_ = os.write_entire_file(pi_rev, transmute([]u8)string("---\ndescription: Native pi reviewer\n---\nReview strictly.\n"))
+	// 2. ~/.agents nested agent + ignored skills/SKILL.md + ignored .chain.md
+	_ = os.write_entire_file(fmt.tprintf("%s/.agents/nested/helper.md", fake_home), transmute([]u8)string("Nested helper.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.agents/skills/skip-me/SKILL.md", fake_home), transmute([]u8)string("Skill ignored.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.agents/nested/pipe.chain.md", fake_home), transmute([]u8)string("Chain ignored.\n"))
+	// 3. claude native agent with disallowedTools + effort (and same name as codex for cross-harness collision)
+	cl_sec := fmt.tprintf("%s/.claude/agents/sec-scan.md", fake_home)
+	_ = os.write_entire_file(cl_sec, transmute([]u8)string("---\nname: sec-scan\ndescription: Claude security scanner\neffort: high\ndisallowedTools: Edit, Write\n---\nScan for SQLi.\n"))
+	// 4. agy ~/.gemini/config/agents/ + ignored ~/.gemini/agents/
+	agy_ag := fmt.tprintf("%s/.gemini/config/agents/agy-scout.md", fake_home)
+	_ = os.write_entire_file(agy_ag, transmute([]u8)string("Scout via agy.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.gemini/agents/ignored.md", fake_home), transmute([]u8)string("Must be ignored.\n"))
+	// 5. copilot *.agent.md (global + project) -> read-only / can_archive=false
+	cop_ag := fmt.tprintf("%s/.copilot/agents/ops-bot.agent.md", fake_home)
+	_ = os.write_entire_file(cop_ag, transmute([]u8)string("Ops helper.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.github/agents/repo-bot.agent.md", env.proj_dir), transmute([]u8)string("Repo copilot helper.\n"))
+	// 6. codex .toml (global) colliding cross-harness with claude sec-scan
+	cdx_toml := fmt.tprintf("%s/.codex/agents/sec-scan.toml", fake_home)
+	_ = os.write_entire_file(cdx_toml, transmute([]u8)string("name = \"sec-scan\"\ndescription = \"Codex security auditor\"\nmodel = \"gpt-5.4\"\nmodel_reasoning_effort = \"xhigh\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = \"\"\"\nAudit every input boundary.\nReport findings.\n\"\"\"\n"))
+
+	ui := Caller{kind = .UI}
+	o := sp_parse_obj(t, run_command(Subagent_Profiles_Get{}, ui))
+
+	// Built-in reviewer should report shadowed_by native pi reviewer (pi_native_wins=true)
+	rev, _ := sp_find_profile(o, "reviewer")
+	rev_sh, _ := rev["shadowed_by"].(json.Array)
+	testing.expect(t, len(rev_sh) == 1, "reviewer shadowed by native pi reviewer")
+	if len(rev_sh) == 1 {
+		sh0 := rev_sh[0].(json.Object)
+		testing.expect_value(t, sp_str(sh0, "harness"), "pi")
+		testing.expect_value(t, sp_bool(sh0, "pi_native_wins"), true)
+	}
+
+	// Verify all 5 harnesses discovered, decoys excluded, and cross-harness collision attached
+	cfs, _ := o["custom_files"].(json.Array)
+	seen_harnesses := make(map[string]bool, 8, context.temp_allocator)
+	saw_cross_collision := false
+	saw_cop_ro := false
+	for item in cfs {
+		co := item.(json.Object)
+		nm := sp_str(co, "name")
+		h := sp_str(co, "harness")
+		seen_harnesses[h] = true
+		testing.expect(t, nm != "ignored" && nm != "SKILL" && !strings.has_suffix(nm, ".chain"), fmt.tprintf("decoy %s should not be discovered", nm))
+		if h == "copilot" {
+			testing.expect(t, !sp_bool(co, "can_archive"), "copilot native agents must be copy-only (can_archive=false)")
+			saw_cop_ro = true
+		}
+		if h == "codex" && nm == "sec-scan" {
+			testing.expect_value(t, sp_str(co, "format"), "toml")
+			if shs, sok := co["shadows"].(json.Array); sok {
+				for s in shs {
+					if sp_str(s.(json.Object), "reason") == "cross_harness_collision" {
+						saw_cross_collision = true
+					}
+				}
+			}
+		}
+	}
+	for req_h in ([5]string{"pi", "claude", "agy", "copilot", "codex"}) {
+		testing.expectf(t, seen_harnesses[req_h], "expected harness %s discovered", req_h)
+	}
+	testing.expect(t, saw_cross_collision, "expected cross-harness collision on sec-scan")
+	testing.expect(t, saw_cop_ro, "expected copilot read-only check")
+
+	// Adopt Codex .toml with archive_native=true -> canonical .md + YAML frontmatter + Adoption_Manifest(kind="subagent")!
+	ad_cdx := sp_parse_obj(t, run_command(Subagent_Adopt{
+		source_path    = cdx_toml,
+		slug           = "codex-sec",
+		archive_native = true,
+	}, ui))
+	testing.expect_value(t, sp_str(ad_cdx, "slug"), "codex-sec")
+	testing.expect_value(t, sp_bool(ad_cdx, "archived"), true)
+	adopt_id := sp_str(ad_cdx, "adoption_id")
+	testing.expect(t, adopt_id != "", "adoption_id returned")
+	testing.expect(t, !os.exists(cdx_toml), "original codex .toml archived away")
+
+	cdx_dest := sp_str(ad_cdx, "dest_path")
+	cdx_md_bytes, _ := os.read_entire_file(cdx_dest, context.temp_allocator)
+	cdx_fm, cdx_body, cdx_has := subagent_parse_md(string(cdx_md_bytes), context.temp_allocator)
+	testing.expect(t, cdx_has, "adopted codex .toml converted to YAML frontmatter")
+	testing.expect_value(t, cdx_fm.name, "codex-sec")
+	testing.expect_value(t, cdx_fm.description, "Codex security auditor")
+	testing.expect_value(t, cdx_fm.model, "gpt-5.4")
+	testing.expect_value(t, cdx_fm.thinking, "xhigh")
+	testing.expect_value(t, cdx_fm.mode, "read-only")
+	testing.expect(t, strings.contains(cdx_body, "Audit every input boundary."), "developer_instructions became body")
+
+	// Adoption_Restore cleanly restores the original .toml AND removes the Deckhand copy when requested!
+	rest_obj := sp_parse_obj(t, run_command(Adoption_Restore{id = adopt_id, remove_deckhand_copy = true}, ui))
+	testing.expect_value(t, sp_bool(rest_obj, "restored"), true)
+	testing.expect_value(t, sp_bool(rest_obj, "removed_deckhand_copy"), true)
+	testing.expect(t, os.exists(cdx_toml), "original codex .toml restored")
+	testing.expect(t, !os.exists(cdx_dest), "Deckhand copy removed on restore")
+
+	// Adopt Claude .md normalizes effort -> thinking and disallowedTools -> excludeTools
+	ad_cl := sp_parse_obj(t, run_command(Subagent_Adopt{
+		source_path    = cl_sec,
+		archive_native = false,
+	}, ui))
+	cl_md_bytes, _ := os.read_entire_file(sp_str(ad_cl, "dest_path"), context.temp_allocator)
+	cl_fm, _, _ := subagent_parse_md(string(cl_md_bytes), context.temp_allocator)
+	testing.expect_value(t, cl_fm.thinking, "high")
+	testing.expect_value(t, len(cl_fm.exclude_tools), 2)
+
+	// Refused: archive_native=true on read-only Copilot source, and non-discovered arbitrary path
+	testing.expect(t, !run_command(Subagent_Adopt{source_path = cop_ag, archive_native = true}, ui).ok, "archive_native refused on read-only copilot source")
+	testing.expect(t, !run_command(Subagent_Adopt{source_path = "/etc/hosts"}, ui).ok, "non-discovered path refused")
+
+	// Subagents_Adopt_All bulk adopts remaining non-colliding agents, copy-only for Copilot
+	all_obj := sp_parse_obj(t, run_command(Subagents_Adopt_All{archive_native = true}, ui))
+	testing.expect(t, sp_int(all_obj, "adopted_count") >= 3, "bulk adopt imported remaining agents")
+	testing.expect(t, sp_int(all_obj, "skipped_count") >= 2, "bulk adopt skipped reviewer built-in collision and sec-scan already_exists")
+	testing.expect(t, os.exists(cop_ag), "copilot native file stayed intact (copy-only fallback)")
+}
+
+@(test)
+subagent_profiles_drift_lint_checks :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subprof-drift-lint")
+	defer ir_env_end(&env)
+
+	old_cust_home := customization_home_override
+	fake_home := fmt.tprintf("%s/home", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.pi/agent/agents", fake_home))
+	customization_home_override = fake_home
+	defer customization_home_override = old_cust_home
+
+	gdir := fmt.tprintf("%s/instructions/agents", env.notes)
+	pdir := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
+	_ = os.make_directory_all(gdir)
+	_ = os.make_directory_all(pdir)
+
+	// 1. Malformed unclosed frontmatter
+	_ = os.write_entire_file(fmt.tprintf("%s/broken.md", gdir), transmute([]u8)string("---\nname: broken\nmode: writer\nNo closing fence.\n"))
+	// 2. Invalid mode, thinking, harness + unknown agy tool
+	_ = os.write_entire_file(fmt.tprintf("%s/badfields.md", gdir), transmute([]u8)string("---\nmode: superuser\nthinking: galaxy\nharnesses: [pi, agy, bogus]\ntools: [read, NotebookEdit]\n---\nBody.\n"))
+	// 3. Oversized body (>30,000 chars) + shadowed by native pi agent
+	big_body := strings.repeat("x", 30_100, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/shadowed.md", pdir), transmute([]u8)fmt.tprintf("---\nmode: read-only\nharnesses: [claude]\ntools: [NotebookEdit]\n---\n%s\n", big_body))
+	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/agents/shadowed.md", fake_home), transmute([]u8)string("Native shadowed.\n"))
+	// Also a global agent shadowed by native pi
+	_ = os.write_entire_file(fmt.tprintf("%s/shadowed-g.md", gdir), transmute([]u8)string("---\nmode: writer\n---\nGlobal body.\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/agents/shadowed-g.md", fake_home), transmute([]u8)string("Native global shadow.\n"))
+
+	ui := Caller{kind = .UI}
+	d := sp_parse_obj(t, run_command(Rule_Drift_Lint{}, ui))
+	testing.expect_value(t, sp_bool(d, "ok"), false)
+	issues, iok := d["subagent_issues"].(json.Array)
+	testing.expect(t, iok && len(issues) >= 6, "expected >= 6 subagent drift lint issues")
+
+	codes := make(map[string]int, 16, context.temp_allocator)
+	for item in issues {
+		io := item.(json.Object)
+		code := sp_str(io, "code")
+		slug := sp_str(io, "slug")
+		codes[code] = codes[code] + 1
+		// shadowed.md restricts harnesses to [claude], so NotebookEdit must NOT trigger unknown_agy_tool on it!
+		if slug == "shadowed" {
+			testing.expect(t, code != "unknown_agy_tool", "claude-only agent must not emit unknown_agy_tool")
+			testing.expect(t, code != "shadowed_by_native", "claude-only agent must not collide with pi native agent")
+		}
+	}
+	testing.expect(t, codes["malformed_frontmatter"] >= 1, "malformed_frontmatter flagged")
+	testing.expect(t, codes["invalid_mode"] >= 1, "invalid_mode flagged")
+	testing.expect(t, codes["invalid_thinking"] >= 1, "invalid_thinking flagged")
+	testing.expect(t, codes["invalid_harness"] >= 1, "invalid_harness flagged")
+	testing.expect(t, codes["oversized_body"] >= 1, "oversized_body flagged")
+	testing.expect(t, codes["unknown_agy_tool"] >= 1, "unknown_agy_tool flagged")
+	testing.expect(t, codes["shadowed_by_native"] >= 1, "shadowed_by_native flagged")
+}

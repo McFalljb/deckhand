@@ -1878,12 +1878,12 @@ curator_build_report :: proc(
 		}
 	}
 
-	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
+	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget) + len(rep.drift_report.subagent_issues)
 	strings.write_string(&mb, "\n## Friction & Drift Summary\n")
 	fmt.sbprintf(&mb, "- High-undo areas: %d\n", len(rep.high_undo_areas))
 	fmt.sbprintf(&mb, "- Papercut hotspots: %d\n", len(rep.papercut_hotspots))
-	fmt.sbprintf(&mb, "- Cross-harness drift warnings: %d (duplicates=%d, contradictions=%d, over_budget=%d)\n",
-		drift_warnings, len(rep.drift_report.duplicates), len(rep.drift_report.contradictions), len(rep.drift_report.over_budget))
+	fmt.sbprintf(&mb, "- Cross-harness drift warnings: %d (duplicates=%d, contradictions=%d, over_budget=%d, subagent_issues=%d)\n",
+		drift_warnings, len(rep.drift_report.duplicates), len(rep.drift_report.contradictions), len(rep.drift_report.over_budget), len(rep.drift_report.subagent_issues))
 
 	strings.write_string(&mb, "\n## Instruction Rule Pruning Candidates\n")
 	if len(rep.prune_candidates) == 0 {
@@ -1975,7 +1975,7 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 	if err != "" do return fail(err), false
 	_, _, _ = curator_write_report_md(rep.report_md)
 
-	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget)
+	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget) + len(rep.drift_report.subagent_issues)
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"generated_ts":%d,"prompt_seeded":%v,"first_run_report_only":%v,"applied_archival":%v,"ledger":{{`,

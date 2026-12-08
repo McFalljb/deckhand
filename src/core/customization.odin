@@ -89,7 +89,7 @@ Adoption_Removed_Symlink :: struct {
 
 Adoption_Manifest :: struct {
 	id:               string,
-	kind:             string, // "instruction" | "skill"
+	kind:             string, // "instruction" | "skill" | "subagent"
 	harness:          string,
 	account:          string,
 	source_path:      string,
@@ -1808,7 +1808,20 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 				if adoption_remove_recursive_nofollow(clean_dest) == "" {
 					removed_copy = true
 					base := filepath.base(clean_dest)
-					if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" || base == "copilot.md" {
+					if m.kind == "subagent" && strings.has_suffix(base, ".md") {
+						slug := strings.trim_suffix(base, ".md")
+						if subagent_slug_valid(slug) {
+							_, _ = ledger_record_removal_internal(
+								fmt.tprintf("rule:agents/%s.md", slug),
+								.Prompt,
+								"user_direct",
+								fmt.tprintf("removed Deckhand subagent copy on restore of %s", m.id),
+								fmt.tprintf("removed agents/%s.md on adoption restore", slug),
+							)
+							memory_sync_trigger()
+							claude_reload_note_save(clean_dest)
+						}
+					} else if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" || base == "copilot.md" {
 						_, _ = ledger_record_removal_internal(
 							fmt.tprintf("rule:global/%s", base),
 							.Prompt,
@@ -1854,6 +1867,32 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 					skills_snapshot_invalidate_locked()
 					memory_sync_trigger()
 					_, _ = skills_sync_harnesses_locked()
+				}
+			} else if m.kind == "subagent" && !customization_path_has_dotdot(clean_dest) {
+				// Also allow removing a project-scoped Deckhand agent (<proj>/.deckhand/agents/<slug>.md) on restore.
+				base := filepath.base(clean_dest)
+				if strings.has_suffix(base, ".md") {
+					slug := strings.trim_suffix(base, ".md")
+					ag_dir := strings.trim_right(filepath.dir(clean_dest), "/")
+					dh_dir := strings.trim_right(filepath.dir(ag_dir), "/")
+					proj_dir := strings.trim_right(filepath.dir(dh_dir), "/")
+					if subagent_slug_valid(slug) && filepath.base(ag_dir) == "agents" && filepath.base(dh_dir) == ".deckhand" {
+						if proj_id, _, pok := subagent_resolve_registered_project(proj_dir, context.temp_allocator); pok {
+							sync.lock(&rules_mu)
+							defer sync.unlock(&rules_mu)
+							if adoption_remove_recursive_nofollow(clean_dest) == "" {
+								removed_copy = true
+								_, _ = ledger_record_removal_internal(
+									fmt.tprintf("rule:project:%d/agents/%s.md", proj_id, slug),
+									.Prompt,
+									"user_direct",
+									fmt.tprintf("removed project Deckhand subagent copy on restore of %s", m.id),
+									fmt.tprintf("removed project:%d/agents/%s.md on adoption restore", proj_id, slug),
+								)
+								memory_sync_trigger()
+							}
+						}
+					}
 				}
 			}
 		}

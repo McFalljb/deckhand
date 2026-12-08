@@ -126,15 +126,27 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
   assert.equal(empty.agents_dir, "");
   assert.deepEqual(empty.profiles, []);
   assert.deepEqual(empty.custom_files, []);
+  assert.deepEqual(empty.templates, []);
 
   const parsed = parseSubagentProfiles({
     agents_dir: "/Users/me/Notes/instructions/agents",
     profiles: [
       {
         role: "reviewer",
+        slug: "reviewer",
+        is_builtin: true,
+        scope_kind: "global",
+        project_path: "",
         title: "Reviewer",
         description: "Read-only reviewer",
         read_only: true,
+        mode: "read-only",
+        model: "antigravity/gemini-4-neon",
+        thinking: "high",
+        cross_provider: true,
+        skills: ["security-check"],
+        mcp_servers: ["blender"],
+        harnesses: ["pi", "claude"],
         path: "/Users/me/Notes/instructions/agents/reviewer.md",
         exists: true,
         customized: true,
@@ -144,16 +156,46 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
         bytes: 15,
         lines: 1,
         estimated_tokens: 4,
+        shadowed_by: [
+          {
+            harness: "pi",
+            account: "default",
+            source_path: "/Users/me/.pi/agent/agents/reviewer.md",
+            scope_kind: "global",
+            pi_native_wins: true,
+            reason: "shadows_deckhand",
+          },
+        ],
       },
     ],
     custom_files: [
       {
-        harness: "claude",
+        harness: "codex",
         name: "sec-scan",
-        path: "/Users/me/.claude/agents/sec-scan.md",
+        path: "/Users/me/.codex/agents/sec-scan.toml",
+        scope_kind: "global",
+        project_path: "",
+        account: "default",
+        format: "toml",
+        can_archive: true,
+        already_in_deckhand: false,
+        shadows: [],
         bytes: 40,
         lines: 3,
         estimated_tokens: 10,
+      },
+    ],
+    templates: [
+      {
+        id: "security-auditor",
+        title: "Security Auditor",
+        description: "Audit security boundaries.",
+        mode: "read-only",
+        thinking: "high",
+        cross_provider: true,
+        tools: ["read", "search", "execute"],
+        skills: [],
+        mcp_servers: [],
       },
     ],
   });
@@ -162,9 +204,18 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
   assert.equal(parsed.profiles[0].role, "reviewer");
   assert.equal(parsed.profiles[0].customized, true);
   assert.equal(parsed.profiles[0].read_only, true);
+  assert.equal(parsed.profiles[0].model, "antigravity/gemini-4-neon");
+  assert.equal(parsed.profiles[0].thinking, "high");
+  assert.equal(parsed.profiles[0].cross_provider, true);
+  assert.deepEqual(parsed.profiles[0].harnesses, ["pi", "claude"]);
+  assert.equal(parsed.profiles[0].shadowed_by.length, 1);
+  assert.equal(parsed.profiles[0].shadowed_by[0].pi_native_wins, true);
   assert.equal(parsed.custom_files.length, 1);
-  assert.equal(parsed.custom_files[0].harness, "claude");
-  assert.equal(parsed.custom_files[0].name, "sec-scan");
+  assert.equal(parsed.custom_files[0].harness, "codex");
+  assert.equal(parsed.custom_files[0].format, "toml");
+  assert.equal(parsed.custom_files[0].can_archive, true);
+  assert.equal(parsed.templates.length, 1);
+  assert.equal(parsed.templates[0].id, "security-auditor");
 });
 
 test("computeContextBudget and effectiveLayersForHarness evaluate thresholds and layers", () => {

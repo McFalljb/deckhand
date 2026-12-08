@@ -434,29 +434,58 @@ claude_subagents_panel :: proc(t: ^testing.T) {
 	context.allocator = x_reset()
 	defer x_done()
 	_, id := x_claude(t, "agents")
-	sub :: proc(id: u64, event: string, agent_id := "", kind := "", desc := "") -> core.Result {
-		return core.run_command(core.Claude_Subagent{tab_id = id, event = event, agent_id = agent_id, agent_type = kind, description = desc}, X_SCRIPT)
+	sub :: proc(id: u64, event: string, agent_id := "", kind := "", desc := "", model := "", transcript := "") -> core.Result {
+		return core.run_command(core.Claude_Subagent{tab_id = id, event = event, agent_id = agent_id, agent_type = kind, description = desc, model = model, transcript_path = transcript}, X_SCRIPT)
 	}
-	// the Agent tool's call (its description), then SubagentStart: paired by type
-	testing.expect(t, sub(id, "launch", kind = "Explore", desc = "Find the config").ok)
-	testing.expect(t, sub(id, "start", agent_id = "a1", kind = "Explore").ok)
-	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|● Explore|  Find the config")
-	testing.expect_value(t, x_tone(id, "subagents", 1), core.Panel_Tone.Accent)
-	testing.expect_value(t, x_tone(id, "subagents", 2), core.Panel_Tone.Muted)
+	sub_row :: proc(tab_id: u64, row_idx: int) -> (core.Panel_Row, bool) {
+		_, tab, _ := core.find_tab(tab_id)
+		if tab == nil do return {}, false
+		for p in tab.panels do if p.id == "subagents" {
+			if row_idx < 0 || row_idx >= len(p.rows) do return {}, false
+			return p.rows[row_idx], true
+		}
+		return {}, false
+	}
+	// the Agent tool's call (its description + model), then SubagentStart: paired by type into a structured card
+	testing.expect(t, sub(id, "launch", kind = "Explore", desc = "Find the config", model = "claude-sonnet-4-5").ok)
+	testing.expect(t, sub(id, "start", agent_id = "a1", kind = "Explore", transcript = "/tmp/fake-claude-sub.jsonl").ok)
+	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|● Explore")
+	r1, ok1 := sub_row(id, 1)
+	testing.expect(t, ok1)
+	testing.expect_value(t, r1.id, "a1")
+	testing.expect_value(t, r1.title, "Explore")
+	testing.expect_value(t, r1.subtitle, "Find the config")
+	testing.expect_value(t, r1.badge, "Running")
+	testing.expect_value(t, r1.tone, core.Panel_Tone.Accent)
+	testing.expect(t, r1.started_ms > 0 && r1.ended_ms == 0, "live wall-clock started_ms")
+	testing.expect(t, r1.clickable && len(r1.actions) == 1 && r1.actions[0].id == "open", "clickable transcript card")
+	testing.expect(t, len(r1.chips) == 1 && r1.chips[0].label == "claude-sonnet-4-5", "model chip")
+
 	// the other order (async hooks): the start first, its description after
 	sub(id, "start", agent_id = "a2", kind = "Plan")
 	sub(id, "launch", kind = "Plan", desc = "Plan it")
-	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 2 running|● Explore|  Find the config|● Plan|  Plan it")
+	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 2 running|● Explore|● Plan")
+	r2, _ := sub_row(id, 2)
+	testing.expect_value(t, r2.subtitle, "Plan it")
+	testing.expect(t, !r2.clickable && len(r2.actions) == 0, "no transcript -> not clickable")
+
 	sub(id, "stop", agent_id = "a1", kind = "Explore")
-	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|✓ Explore|  Find the config|● Plan|  Plan it")
-	testing.expect_value(t, x_tone(id, "subagents", 1), core.Panel_Tone.Success)
+	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|✓ Explore|● Plan")
+	r1, _ = sub_row(id, 1)
+	testing.expect_value(t, r1.tone, core.Panel_Tone.Success)
+	testing.expect_value(t, r1.badge, "Done")
+	testing.expect(t, r1.ended_ms >= r1.started_ms, "ended_ms recorded on stop")
+
 	// a stop before its start: done, and stays done
 	sub(id, "stop", agent_id = "a3", kind = "general-purpose")
 	sub(id, "start", agent_id = "a3", kind = "general-purpose")
 	testing.expect(t, strings.contains(x_rows(id, "subagents"), "✓ general-purpose"), x_rows(id, "subagents"))
 	// the user's next message: finished ones go, running ones stay
 	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "submitted"}, X_SCRIPT)
-	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|● Plan|  Plan it")
+	testing.expect_value(t, x_rows(id, "subagents"), "Subagents · 1 running|● Plan")
+	// stop_all marks all remaining running subagents done (standalone Antigravity Stop/kill_all)
+	testing.expect(t, sub(id, "stop_all").ok)
+	testing.expect_value(t, x_rows(id, "subagents"), "Subagents|✓ Plan")
 	// untrusted text, bad ids
 	sub(id, "start", agent_id = "a4", kind = "evil\x1b]0;x\x07‮name")
 	row := x_rows(id, "subagents")

@@ -218,9 +218,11 @@ Claude_Subagent.agent_id
 Claude_Subagent.agent_type
 Claude_Subagent.description
 Claude_Subagent.event
+Claude_Subagent.model
 Claude_Subagent.seq
 Claude_Subagent.tab_id
 Claude_Subagent.tool_name
+Claude_Subagent.transcript_path
 Claude_Task.active_form
 Claude_Task.event
 Claude_Task.seq
@@ -596,6 +598,7 @@ Panel_Action.confirm
 Panel_Action.panel
 Panel_Action.row
 Panel_Action.tab_id
+Panel_Action.text
 Panel_Remove.panel
 Panel_Remove.tab_id
 Panel_Set.panel

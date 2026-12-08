@@ -538,6 +538,25 @@ a { color: inherit; }
 .panel-head { display: flex; align-items: center; gap: 6px; width: 100%; height: 24px; padding: 0 4px; border: 0; background: none; color: var(--text-secondary); font-weight: 600; cursor: pointer; text-align: left; }
 .panel-row { display: flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 4px 0 22px; color: var(--text); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .panel-row.head { color: var(--text-secondary); font-weight: 600; padding-left: 4px; }
+.panel-row.panel-indent-1 { padding-left: 34px; }
+.panel-row.panel-indent-2 { padding-left: 46px; }
+.panel-card { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-field); }
+.panel-card.panel-indent-1 { margin-left: 12px; border-left: 2px solid var(--border); }
+.panel-card.panel-indent-2 { margin-left: 24px; border-left: 2px solid var(--border); }
+.panel-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.panel-card-chev { flex: none; font-size: 11px; color: var(--text-muted); }
+.panel-card-title { min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-card-meta { flex: none; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.panel-card-badge { flex: none; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--bg-elevated); white-space: nowrap; }
+.panel-card-sub { font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-card-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.panel-card-chip { font-size: 11px; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-app); border: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.panel-progress { height: 3px; border-radius: 2px; background: var(--bg-app); overflow: hidden; margin-top: 2px; }
+.panel-progress-fill { height: 100%; border-radius: 2px; background: var(--text-muted); }
+.panel-progress-fill.tone-accent { background: var(--accent); }
+.panel-progress-fill.tone-warning { background: var(--waiting); }
+.panel-progress-fill.tone-error { background: var(--error); }
+.panel-progress-fill.tone-success { background: var(--done); }
 /* Select text on a phone (Phone.tsx SelectSheet): the terminal's text, selectable by the phone's own selection */
 .select-sheet .select-text { margin: 0 0 8px; max-height: min(60vh, 540px); overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-field); font-family: var(--font-mono); font-size: 12px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 /* the right column's panels as a phone's sheet (Phone.tsx PanelsSheet): long rows wrap, the list scrolls */

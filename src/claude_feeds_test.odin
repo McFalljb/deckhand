@@ -577,7 +577,17 @@ claude_subagent_todos :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	core.claude_panels_tick(time.tick_now())
 	rows := f_rows(id, "subagents")
-	testing.expect(t, strings.has_suffix(rows, "|  Find it|  Todos 1/3|  ✓ Scan|  ▸ Grepping|  ○ Report"), rows)
+	testing.expect(t, strings.has_suffix(rows, "|✓ Scan|▸ Grepping|○ Report"), rows)
+	_, tab, _ := core.find_tab(id)
+	has_chip :: proc(tab: ^core.Tab, label: string) -> bool {
+		for p in tab.panels do if p.id == "subagents" do for r in p.rows do for ch in r.chips do if ch.label == label do return true
+		return false
+	}
+	testing.expect(t, has_chip(tab, "Todos 1/3"), "card has Todos 1/3 chip")
+	for p in tab.panels do if p.id == "subagents" {
+		testing.expect_value(t, p.rows[1].subtitle, "Find it")
+		testing.expect_value(t, p.rows[2].indent, 1)
+	}
 	// the main list is untouched
 	testing.expect_value(t, f_rows(id, "todos"), "Todos 0/1|○ Main work")
 	// an older list never overwrites a newer one
@@ -593,11 +603,11 @@ claude_subagent_todos :: proc(t: ^testing.T) {
 	for &m, i in many do m = {content = fmt.tprintf("t%d", i), status = "pending"}
 	core.run_command(core.Claude_Todos{tab_id = id, agent_id = "a1", seq = 6, todos = many}, F_SCRIPT)
 	rows = f_rows(id, "subagents")
-	testing.expect(t, strings.contains(rows, "  Todos 0/30") && strings.contains(rows, fmt.tprintf("  +%d more", 30 - core.CLAUDE_AGENT_TODOS_SHOWN)), rows)
-	// done: only its count
+	testing.expect(t, has_chip(tab, "Todos 0/30") && strings.contains(rows, fmt.tprintf("+%d more", 30 - core.CLAUDE_AGENT_TODOS_SHOWN)), rows)
+	// done: only its count chip, no child todo rows
 	core.run_command(core.Claude_Subagent{tab_id = id, event = "stop", agent_id = "a1"}, F_SCRIPT)
 	rows = f_rows(id, "subagents")
-	testing.expect(t, strings.contains(rows, "  Todos 0/30") && !strings.contains(rows, "○ t0"), rows)
+	testing.expect(t, has_chip(tab, "Todos 0/30") && !strings.contains(rows, "○ t0"), rows)
 }
 
 // Audit: a turn that went through a permission dialog, on a Claude Code without OSC 7501 (the

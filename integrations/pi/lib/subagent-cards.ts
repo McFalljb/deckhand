@@ -3,7 +3,7 @@
 // each listed run's status.json under pi-subagents' temp root. Every third-party field is optional:
 // a missing, renamed, or corrupt field omits its chip/field and never breaks the panel.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,7 @@ import {
 	type Line,
 	type PanelChip,
 	type PanelRowAction,
+	PANEL_ACTIONS_MAX,
 	PANEL_ROW_ID_MAX,
 	PANEL_SUBTITLE_MAX,
 	PANEL_TEXT_MAX,
@@ -24,7 +25,7 @@ import {
 	runningCount,
 } from "./rows.ts";
 
-export const SUBAGENT_CARDS_MAX = 12;
+export const SUBAGENT_CARDS_MAX = 24;
 export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
 export const ATTENTION_GRACE_MS = 5_000; // grace window when a control event arrives before the snapshot shows needs_attention
 
@@ -42,24 +43,52 @@ export interface AttentionEntry { kind: AttentionKind; at: number; seen: boolean
 export type ControlActionId = "interrupt" | "stop-run";
 export interface ControlSpec { id: ControlActionId; label: string; tone: Tone }
 export interface StatusTokens { window?: number; windowPeak?: number; total?: number }
+export interface SubagentLaunchMeta {
+	agent: string;
+	task: string;
+	cwd?: string;
+	model?: string;
+}
 export interface StatusStepInfo {
 	workflowKey?: string; runId?: string; agent?: string; sessionName?: string;
 	model?: string; thinking?: string; contextLimit?: number; tokens?: StatusTokens;
+	costUsd?: number; worktreePath?: string; cwd?: string; branch?: string;
 	outputFile?: string; transcriptPath?: string; sessionFile?: string;
-	runnerType?: string; runnerStop?: boolean; currentTool?: string;
+	runnerType?: string; runnerStop?: boolean; runnerSteer?: boolean; runnerResume?: boolean;
+	currentTool?: string;
 }
 export interface StatusInfo {
-	mode?: string; outputFile?: string; sessionFile?: string;
-	contextLimit?: number; totalTokens?: StatusTokens; steps?: StatusStepInfo[];
+	mode?: string; outputFile?: string; sessionFile?: string; cwd?: string;
+	contextLimit?: number; totalTokens?: StatusTokens; costUsd?: number; steps?: StatusStepInfo[];
 }
 export interface SubagentCardTarget {
 	rowId: string; runId: string; isMultiStep: boolean; live: boolean;
+	isGroupHeader?: boolean; groupId?: string; stepIndex?: number;
+	title?: string; badge?: string; subtitle?: string; agent?: string;
+	waitingOnSupervisor?: boolean; canSteer?: boolean; canResume?: boolean;
+	worktreeCwd?: string; rerun?: SubagentLaunchMeta;
 	controlAction?: ControlActionId; outputFile?: string; transcriptPath?: string; sessionFile?: string;
 }
 
 const posInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined);
+const posNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function parseCostUsd(raw: unknown): number | undefined {
+	if (typeof raw === "number") return posNum(raw);
+	if (!isObj(raw)) return undefined;
+	return posNum(raw.costUsd) ?? posNum(raw.total) ?? posNum(raw.cost);
+}
+
+/** Formats a positive USD amount compactly for card headers (e.g. "$0.14", "$0.004", "<$0.01"). */
+export function formatCostUsd(usd: number | undefined): string | undefined {
+	if (usd === undefined || !Number.isFinite(usd) || usd <= 0) return undefined;
+	if (usd < 0.001) return "<$0.01";
+	if (usd < 0.01) return `$${usd.toFixed(3)}`;
+	if (usd < 100) return `$${usd.toFixed(2)}`;
+	return `$${usd.toFixed(1)}`;
+}
 
 function parseTokens(raw: unknown): StatusTokens | undefined {
 	if (!isObj(raw)) return undefined;
@@ -74,8 +103,10 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 		mode: optStr(raw.mode),
 		outputFile: optStr(raw.outputFile),
 		sessionFile: optStr(raw.sessionFile),
+		cwd: optStr(raw.cwd),
 		contextLimit: posInt(raw.contextLimit),
 		totalTokens: parseTokens(raw.totalTokens),
+		costUsd: parseCostUsd(raw.totalCost) ?? parseCostUsd(raw.cost),
 	};
 	if (Array.isArray(raw.steps)) {
 		const steps: StatusStepInfo[] = [];
@@ -93,11 +124,17 @@ function parseStatusJson(raw: unknown): StatusInfo | undefined {
 				thinking: optStr(sr.thinking),
 				contextLimit: posInt(sr.contextLimit),
 				tokens: parseTokens(sr.tokens),
+				costUsd: parseCostUsd(sr.totalCost) ?? parseCostUsd(sr.cost),
+				worktreePath: optStr(sr.worktreePath),
+				cwd: optStr(sr.cwd),
+				branch: optStr(sr.branch),
 				outputFile: optStr(sr.outputFile) ?? optStr(sr.structuredOutputPath),
 				transcriptPath: optStr(sr.transcriptPath),
 				sessionFile: optStr(sr.sessionFile),
 				runnerType: runner ? optStr(runner.type) : undefined,
 				runnerStop: caps && typeof caps.stop === "boolean" ? caps.stop : undefined,
+				runnerSteer: caps && typeof caps.steer === "boolean" ? caps.steer : undefined,
+				runnerResume: caps && typeof caps.resume === "boolean" ? caps.resume : undefined,
 				currentTool: optStr(sr.currentTool),
 			});
 		}
@@ -175,9 +212,12 @@ function overrideWindowTokens(base: StatusTokens | undefined, nextWindow: number
 interface SessionUsage {
 	totalTokens: number;
 	isAgy: boolean;
+	costUsd?: number;
 }
 
 function parseLatestSessionUsage(text: string): SessionUsage | undefined {
+	let latest: { totalTokens: number; isAgy: boolean } | undefined;
+	let totalCost = 0;
 	let end = text.length;
 	while (end > 0) {
 		const nl = text.lastIndexOf("\n", end - 1);
@@ -193,12 +233,18 @@ function parseLatestSessionUsage(text: string): SessionUsage | undefined {
 		if (!isObj(entry) || entry.type !== "message" || !isObj(entry.message)) continue;
 		const msg = entry.message;
 		if (msg.role !== "assistant" || !isObj(msg.usage)) continue;
-		const rawTotal = msg.usage.totalTokens;
-		if (typeof rawTotal !== "number" || !Number.isFinite(rawTotal) || !Number.isInteger(rawTotal) || rawTotal <= 0) continue;
-		const isAgy = msg.api === "antigravity-acp" || AGY_PROVIDER_RE.test(String(msg.provider ?? ""));
-		return { totalTokens: rawTotal, isAgy };
+		const c = parseCostUsd(msg.usage.cost);
+		if (c !== undefined && c > 0) totalCost += c;
+		if (!latest) {
+			const rawTotal = msg.usage.totalTokens;
+			if (typeof rawTotal === "number" && Number.isFinite(rawTotal) && Number.isInteger(rawTotal) && rawTotal > 0) {
+				const isAgy = msg.api === "antigravity-acp" || AGY_PROVIDER_RE.test(String(msg.provider ?? ""));
+				latest = { totalTokens: rawTotal, isAgy };
+			}
+		}
 	}
-	return undefined;
+	if (!latest) return undefined;
+	return totalCost > 0 ? { ...latest, costUsd: totalCost } : latest;
 }
 
 /** Bounded, mtime+size-cached reader for `<asyncRoot>/<runId>/status.json` (listed runs only, <=256 KiB, no symlinks). */
@@ -291,11 +337,16 @@ export class SubagentStatusCache {
 			if (!usage) return info;
 			const overLimit = info.totalTokens.window !== undefined && info.contextLimit !== undefined && info.totalTokens.window > info.contextLimit;
 			if (!usage.isAgy && !(overLimit && usage.totalTokens < info.totalTokens.window!)) return info;
-			return { ...info, totalTokens: overrideWindowTokens(info.totalTokens, usage.totalTokens, info.contextLimit) };
+			return {
+				...info,
+				totalTokens: overrideWindowTokens(info.totalTokens, usage.totalTokens, info.contextLimit),
+				...(info.costUsd === undefined && usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+			};
 		}
 		const isSingle = steps.length === 1;
 		let changed = false;
 		let singleOverride: number | undefined;
+		let singleCostOverride: number | undefined;
 		const nextSteps = steps.map((step) => {
 			const sf = isSingle ? (step.sessionFile ?? info.sessionFile) : step.sessionFile;
 			if (!sf) return step;
@@ -309,8 +360,15 @@ export class SubagentStatusCache {
 			const shouldApply = usage.isAgy || (overLimit && tok?.window !== undefined && usage.totalTokens < tok.window);
 			if (!shouldApply) return step;
 			changed = true;
-			if (isSingle) singleOverride = usage.totalTokens;
-			return { ...step, tokens: overrideWindowTokens(step.tokens, usage.totalTokens, step.contextLimit) };
+			if (isSingle) {
+				singleOverride = usage.totalTokens;
+				if (step.costUsd === undefined && info.costUsd === undefined && usage.costUsd !== undefined) singleCostOverride = usage.costUsd;
+			}
+			return {
+				...step,
+				tokens: overrideWindowTokens(step.tokens, usage.totalTokens, step.contextLimit),
+				...(step.costUsd === undefined && usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+			};
 		});
 		if (!changed) return info;
 		return {
@@ -319,6 +377,7 @@ export class SubagentStatusCache {
 			...(singleOverride !== undefined && info.totalTokens
 				? { totalTokens: overrideWindowTokens(info.totalTokens, singleOverride, steps[0]?.contextLimit ?? info.contextLimit) }
 				: {}),
+			...(singleCostOverride !== undefined && info.costUsd === undefined ? { costUsd: singleCostOverride } : {}),
 		};
 	}
 
@@ -445,6 +504,39 @@ export function subagentCardTasksFromBranch(entries: Iterable<unknown>): Map<str
 	return out;
 }
 
+/** Extracts `[runId, SubagentLaunchMeta]` for a single-agent `subagent` tool call so finished cards can Re-run. */
+export function subagentLaunchMeta(input: unknown, details: unknown): [string, SubagentLaunchMeta] | undefined {
+	const i = input as { action?: unknown; agent?: unknown; task?: unknown; tasks?: unknown; chain?: unknown; cwd?: unknown; model?: unknown } | undefined;
+	const d = details as { asyncId?: unknown; runId?: unknown } | undefined;
+	const id = d?.asyncId ?? d?.runId;
+	if (!i || i.action !== undefined || Array.isArray(i.tasks) || Array.isArray(i.chain) || typeof id !== "string" || !id) return undefined;
+	const agent = optStr(i.agent);
+	const task = optStr(i.task);
+	if (!agent || !task) return undefined;
+	const cwd = optStr(i.cwd);
+	const model = optStr(i.model);
+	return [id, { agent, task, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}) }];
+}
+
+/** Recovers single-run launch metadata (`runId -> SubagentLaunchMeta`) from a session branch across reload/resume. */
+export function subagentLaunchMetaFromBranch(entries: Iterable<unknown>): Map<string, SubagentLaunchMeta> {
+	const calls = new Map<string, unknown>();
+	const out = new Map<string, SubagentLaunchMeta>();
+	for (const raw of entries) {
+		const e = raw as { type?: string; message?: { role?: string; content?: unknown; toolCallId?: unknown; toolName?: unknown; isError?: unknown; details?: unknown } } | undefined;
+		if (e?.type !== "message" || !e.message) continue;
+		const m = e.message;
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			for (const b of m.content) if (isObj(b) && b.type === "toolCall" && b.name === "subagent" && typeof b.id === "string") calls.set(b.id, b.arguments);
+		} else if (m.role === "toolResult" && m.toolName === "subagent" && !m.isError && typeof m.toolCallId === "string") {
+			const args = calls.get(m.toolCallId);
+			const parsed = args ? subagentLaunchMeta(args, m.details) : undefined;
+			if (parsed) out.set(parsed[0], parsed[1]);
+		}
+	}
+	return out;
+}
+
 const formatTokens = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const shortModel = (model: string) => { const s = model.lastIndexOf("/"); return s >= 0 && s < model.length - 1 ? model.slice(s + 1) : model; };
 
@@ -553,8 +645,15 @@ export function controlActionFor(opts: {
 	return { id: "stop-run", label: opts.isMultiStep ? "Stop whole run" : "Stop run", tone: "error" };
 }
 
-interface CardItem { group: 0 | 1 | 2; sortTs: number; row: Line; target: SubagentCardTarget }
-interface RunGroup { group: 0 | 1 | 2; sortTs: number; tieId: string; header?: Line; cards: CardItem[] }
+interface CardItem { group: 0 | 1 | 2; sortTs: number; row: Line; target: SubagentCardTarget; nestedCards?: CardItem[] }
+interface RunGroup {
+	group: 0 | 1 | 2;
+	sortTs: number;
+	tieId: string;
+	header?: { row: Line; target: SubagentCardTarget };
+	collapsed?: boolean;
+	cards: CardItem[];
+}
 
 function disambiguatedTitle(agentName: string, child: Run, duplicate: boolean): string {
 	if (!duplicate) return agentName;
@@ -565,11 +664,81 @@ function disambiguatedTitle(agentName: string, child: Run, duplicate: boolean): 
 	return agentName;
 }
 
+function detectWorktreeCwd(stepInfo: StatusStepInfo | undefined, status: StatusInfo | undefined, isMultiStep: boolean, parentCwd?: string): string | undefined {
+	const wt = stepInfo?.worktreePath;
+	if (wt && path.isAbsolute(wt)) return wt;
+	const cand = stepInfo?.cwd ?? (!isMultiStep ? status?.cwd : undefined);
+	if (!cand || !path.isAbsolute(cand)) return undefined;
+	if (!parentCwd || !path.isAbsolute(parentCwd)) return undefined;
+	return path.resolve(cand) !== path.resolve(parentCwd) ? cand : undefined;
+}
+
+function collectNestedNodes(node: Run | undefined, skipStepKind = false): Run[] {
+	if (!node || !Array.isArray(node.children) || !node.children.length) return [];
+	const out: Run[] = [];
+	for (const ch of node.children) {
+		if (!ch || ch.kind === "host-step") continue;
+		if (skipStepKind && ch.kind === "step") continue;
+		out.push(ch);
+		out.push(...collectNestedNodes(ch, false));
+	}
+	return out;
+}
+
+function buildNestedCard(parentRunId: string, parentGroupId: string, child: Run, idx: number, indentLevel: number, now: number): CardItem {
+	const childRunId = optStr(child.id) ?? `nested-${idx}`;
+	const rowId = subagentRowId(parentRunId, `nested:${childRunId}:${idx}`);
+	const rawState = String(child.state ?? "");
+	const act = child.activity;
+	const currentTool = optStr(act?.currentTool);
+	const cls = classifyCard(rawState, optStr(act?.state), undefined);
+	const title = one(child.agent ?? child.label) || "subagent";
+	const startedAt = posInt(child.startedAt);
+	const rawEnded = !cls.live ? posInt(child.endedAt) : undefined;
+	const endedAt = rawEnded !== undefined && (startedAt === undefined || rawEnded >= startedAt) ? rawEnded : undefined;
+	const took = startedAt !== undefined ? ` ${duration(Math.max(0, (endedAt ?? now) - startedAt))}` : "";
+	const extra = cls.live ? (currentTool ? ` · ${one(currentTool)}` : "") : cls.badge === "Done" ? "" : ` ${cls.badge.toLowerCase()}`;
+	const pad = "  ".repeat(Math.min(indentLevel, 2));
+	const text = cutUtf8Bytes(`${pad}${cls.icon} ${title}${took}${extra}`, PANEL_TEXT_MAX);
+	const chips: PanelChip[] = [];
+	const modelRaw = optStr(child.model);
+	if (modelRaw) chips.push({ label: shortModel(one(modelRaw)), tone: "muted" });
+	const thinkingRaw = optStr(child.thinking);
+	if (thinkingRaw) chips.push({ label: one(thinkingRaw), tone: "dim" });
+	if (cls.live && currentTool) chips.push({ label: one(currentTool), tone: "accent" });
+	const row: Line = {
+		text,
+		tone: cls.tone,
+		id: rowId,
+		copy_id: childRunId,
+		title,
+		badge: cls.badge,
+		...(chips.length ? { chips } : {}),
+		...(startedAt !== undefined ? { started_ms: startedAt } : {}),
+		...(endedAt !== undefined ? { ended_ms: endedAt } : {}),
+		clickable: true,
+		indent: Math.min(indentLevel, 2),
+		group_id: parentGroupId,
+	};
+	const target: SubagentCardTarget = {
+		rowId,
+		runId: childRunId,
+		isMultiStep: false,
+		live: cls.live,
+		groupId: parentGroupId,
+		title,
+		badge: cls.badge,
+		agent: optStr(child.agent),
+	};
+	return { group: cls.group, sortTs: startedAt ?? posInt(child.updatedAt) ?? endedAt ?? 0, row, target };
+}
+
 function buildCard(
 	run: Run,
 	stepNode: Run | undefined,
 	stepInfo: StatusStepInfo | undefined,
 	uniqueStepId: string | undefined,
+	stepIndex: number | undefined,
 	title: string,
 	isMultiStep: boolean,
 	d: Data,
@@ -605,8 +774,8 @@ function buildCard(
 
 	const took = startedAt !== undefined ? ` ${duration(Math.max(0, (endedAt ?? now) - startedAt))}` : "";
 	const extra = cls.live ? (currentTool ? ` · ${one(currentTool)}` : "") : cls.badge === "Done" ? "" : ` ${cls.badge.toLowerCase()}`;
-	const indent = isMultiStep ? "  " : "";
-	const plainBase = `${indent}${cls.icon} ${title}${took}${extra}`;
+	const indentStr = isMultiStep ? "  " : "";
+	const plainBase = `${indentStr}${cls.icon} ${title}${took}${extra}`;
 	const text = cutUtf8Bytes(subtitle ? `${plainBase} — ${subtitle}` : plainBase, PANEL_TEXT_MAX);
 
 	const chips: PanelChip[] = [];
@@ -616,22 +785,70 @@ function buildCard(
 	if (thinkingRaw) chips.push({ label: one(thinkingRaw), tone: "dim" });
 	const tok = stepInfo?.tokens ?? (!isMultiStep ? status?.totalTokens : undefined);
 	const used = tok?.window ?? tok?.windowPeak ?? tok?.total;
-	const limit = stepInfo?.contextLimit;
+	const limit = stepInfo?.contextLimit ?? (!isMultiStep ? status?.contextLimit : undefined);
+	let progress: number | undefined;
+	let progressTone: Tone | undefined;
 	if (used !== undefined && used > 0) {
-		chips.push(limit && limit > 0 ? { label: `${formatTokens(used)}/${formatTokens(limit)}`, tone: used / limit >= 0.85 ? "warning" : "dim" } : { label: `${formatTokens(used)} tok`, tone: "dim" });
+		if (limit && limit > 0) {
+			const ratio = Math.min(1, Math.max(0.01, used / limit));
+			progress = Math.round(ratio * 1000) / 1000;
+			progressTone = ratio >= 0.85 ? "error" : ratio >= 0.75 ? "warning" : "dim";
+			chips.push({ label: `${formatTokens(used)}/${formatTokens(limit)}`, tone: ratio >= 0.85 ? "error" : ratio >= 0.75 ? "warning" : "dim" });
+		} else {
+			chips.push({ label: `${formatTokens(used)} tok`, tone: "dim" });
+		}
 	}
 	if (cls.live && currentTool && !(cls.badge === "Waiting on supervisor" && currentTool === "contact_supervisor")) {
 		chips.push({ label: one(currentTool), tone: "accent" });
 	}
-	const nested = isMultiStep ? countNested(stepNode) : countNested(stepNode) + runAttachedNested(run);
-	if (nested > 0) chips.push({ label: `+${nested} nested`, tone: "muted" });
+	const nestedNodes = isMultiStep
+		? collectNestedNodes(stepNode, false)
+		: [...collectNestedNodes(stepNode, false), ...collectNestedNodes(run, true)];
+	const nestedCount = nestedNodes.length;
+	const singleGroupId = !isMultiStep && nestedCount > 0 ? runId : undefined;
+	const singleCollapsed = singleGroupId ? d.collapsedGroups?.has(singleGroupId) === true : false;
+	if (nestedCount > 0) chips.push({ label: `+${nestedCount} nested`, tone: "muted" });
+
+	const costUsd = stepInfo?.costUsd ?? (!isMultiStep ? status?.costUsd : undefined);
+	const costText = formatCostUsd(costUsd);
+	const worktreeCwd = detectWorktreeCwd(stepInfo, status, isMultiStep, d.parentCwd);
+	const isExternal = stepInfo?.runnerType === "external-cli" || stepInfo?.runnerType === "external-job";
+	const waitingOnSupervisor = cls.badge === "Waiting on supervisor";
+	const hasTargetRunId = !isMultiStep || Boolean(stepInfo?.runId);
+	const canSteer = !isExternal && hasTargetRunId && stepInfo?.runnerSteer !== false && rawState === "running";
+	const canResume = !isExternal && hasTargetRunId && stepInfo?.runnerResume !== false && (!cls.live || rawState === "paused");
+	const launchMeta = !isMultiStep ? d.launchMeta?.get(runId) : undefined;
+	const rerunMeta = !cls.live && !isMultiStep && launchMeta?.agent && launchMeta?.task ? launchMeta : undefined;
 
 	const ctrl = controlActionFor({
 		runKind: run.kind, runState, stepState: rawState, isMultiStep,
 		runnerType: stepInfo?.runnerType, runnerStop: stepInfo?.runnerStop, statusMode: status?.mode,
 	});
-	const actions: PanelRowAction[] | undefined = ctrl ? [{ id: ctrl.id, label: ctrl.label, tone: ctrl.tone, confirm: true }] : undefined;
 
+	const actionList: PanelRowAction[] = [];
+	if (waitingOnSupervisor) {
+		actionList.push({ id: "reply", label: "Reply to supervisor…", tone: "warning", prompt: "Reply to supervisor…" });
+	} else if (canSteer) {
+		actionList.push({ id: "steer", label: "Steer…", tone: "accent", prompt: "Steer subagent…" });
+	}
+	if (canResume) {
+		actionList.push({ id: "resume", label: "Resume…", tone: "accent", prompt: "Follow-up prompt…" });
+	}
+	if (rerunMeta) {
+		actionList.push({ id: "rerun", label: "Re-run", tone: "muted" });
+	}
+	if (worktreeCwd) {
+		actionList.push({ id: "open-diff", label: "Open Diff", tone: "accent" });
+	}
+	if (singleGroupId) {
+		actionList.push({ id: "toggle-group", label: singleCollapsed ? "Expand nested" : "Collapse nested", tone: "muted" });
+	}
+	if (ctrl) {
+		actionList.push({ id: ctrl.id, label: ctrl.label, tone: ctrl.tone, confirm: true });
+	}
+	const actions = actionList.length ? actionList.slice(0, PANEL_ACTIONS_MAX) : undefined;
+
+	const groupId = isMultiStep ? runId : singleGroupId;
 	const row: Line = {
 		text,
 		tone: cls.tone,
@@ -645,30 +862,91 @@ function buildCard(
 		...(endedAt !== undefined ? { ended_ms: endedAt } : {}),
 		clickable: true,
 		...(actions ? { actions } : {}),
+		...(progress !== undefined ? { progress, ...(progressTone ? { progress_tone: progressTone } : {}) } : {}),
+		...(costText ? { cost_text: costText } : {}),
+		...(isMultiStep ? { indent: 1 } : {}),
+		...(singleCollapsed ? { collapsed: true } : {}),
+		...(groupId ? { group_id: groupId } : {}),
+		...(worktreeCwd ? { worktree_cwd: worktreeCwd } : {}),
 	};
 	const target: SubagentCardTarget = {
 		rowId,
 		runId,
 		isMultiStep,
 		live: LIVE_STATES.has(runState),
+		...(groupId ? { groupId } : {}),
+		...(stepIndex !== undefined ? { stepIndex } : {}),
+		title,
+		badge: cls.badge,
+		subtitle,
+		agent: optStr(stepNode?.agent) ?? stepInfo?.agent ?? optStr(run.agent),
+		waitingOnSupervisor,
+		canSteer,
+		canResume,
+		...(worktreeCwd ? { worktreeCwd } : {}),
+		...(rerunMeta ? { rerun: rerunMeta } : {}),
 		controlAction: ctrl?.id,
 		outputFile: stepInfo?.outputFile ?? (!isMultiStep ? status?.outputFile : undefined),
 		transcriptPath: stepInfo?.transcriptPath,
 		sessionFile: stepInfo?.sessionFile ?? (!isMultiStep ? status?.sessionFile : undefined),
 	};
-	return { group: cls.group, sortTs: startedAt ?? posInt(stepNode?.updatedAt) ?? posInt(run.updatedAt) ?? endedAt ?? 0, row, target };
+	const nestedCards = nestedCount > 0 && !singleCollapsed
+		? nestedNodes.map((nc, ni) => buildNestedCard(runId, groupId ?? runId, nc, ni, isMultiStep ? 2 : 1, now))
+		: undefined;
+	return { group: cls.group, sortTs: startedAt ?? posInt(stepNode?.updatedAt) ?? posInt(run.updatedAt) ?? endedAt ?? 0, row, target, ...(nestedCards ? { nestedCards } : {}) };
 }
 
-function multiStepHeader(r: Run, count: number, now: number): Line {
-	const cls = classifyCard(String(r.state ?? ""), optStr(r.activity?.state), undefined);
+function multiStepHeader(r: Run, status: StatusInfo | undefined, count: number, liveCount: number, collapsed: boolean, now: number): { row: Line; target: SubagentCardTarget } {
+	const runId = typeof r.id === "string" && r.id ? r.id : "subagent";
+	const runState = String(r.state ?? "");
+	const cls = classifyCard(runState, optStr(r.activity?.state), undefined);
 	const startedAt = posInt(r.startedAt);
 	const endedAt = !cls.live ? posInt(r.endedAt) : undefined;
 	const took = startedAt !== undefined ? ` ${duration(Math.max(0, (endedAt ?? now) - startedAt))}` : "";
 	const extra = cls.live || cls.badge === "Done" ? "" : ` ${cls.badge.toLowerCase()}`;
-	return { text: cutUtf8Bytes(`${cls.icon} ${one(r.kind) || "run"} · ${count} agents${took}${extra}`, PANEL_TEXT_MAX), tone: cls.tone };
+	const title = `${one(r.kind) || "run"} · ${count} agents`;
+	const text = cutUtf8Bytes(`${cls.icon} ${title}${took}${extra}`, PANEL_TEXT_MAX);
+	const rowId = subagentRowId(runId, "group");
+	const costText = formatCostUsd(status?.costUsd);
+	const chips: PanelChip[] = [];
+	if (liveCount > 0) chips.push({ label: `${liveCount} active`, tone: "accent" });
+	else chips.push({ label: `${count} steps`, tone: "muted" });
+	const ctrl = controlActionFor({
+		runKind: r.kind, runState, stepState: runState, isMultiStep: true, statusMode: status?.mode,
+	});
+	const actions: PanelRowAction[] = [{ id: "toggle-group", label: collapsed ? "Expand" : "Collapse", tone: "muted" }];
+	if (ctrl) actions.push({ id: ctrl.id, label: ctrl.label, tone: ctrl.tone, confirm: true });
+	const row: Line = {
+		text,
+		tone: cls.tone,
+		id: rowId,
+		copy_id: runId,
+		title,
+		badge: cls.badge,
+		...(chips.length ? { chips } : {}),
+		...(startedAt !== undefined ? { started_ms: startedAt } : {}),
+		...(endedAt !== undefined ? { ended_ms: endedAt } : {}),
+		clickable: true,
+		actions,
+		...(costText ? { cost_text: costText } : {}),
+		...(collapsed ? { collapsed: true } : {}),
+		group_id: runId,
+	};
+	const target: SubagentCardTarget = {
+		rowId,
+		runId,
+		isMultiStep: true,
+		live: LIVE_STATES.has(runState),
+		isGroupHeader: true,
+		groupId: runId,
+		title,
+		badge: cls.badge,
+		controlAction: ctrl?.id,
+	};
+	return { row, target };
 }
 
-/** Builds structured subagent card rows (ordered, capped at 12 + "+N more" for truncated cards) and their action lookup map. */
+/** Builds structured subagent card rows (ordered, collapsible multi-step/nested trees, capped at SUBAGENT_CARDS_MAX + "+N more") and their action lookup map. */
 export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets: Map<string, SubagentCardTarget> } {
 	const runs = listedRuns(d, now);
 	const targets = new Map<string, SubagentCardTarget>();
@@ -684,6 +962,7 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 		const status = d.statuses?.get(runId);
 		const stepKids = Array.isArray(r.children) ? r.children.filter((c) => c && c.kind === "step") : [];
 		if (stepKids.length > 1) {
+			const collapsed = d.collapsedGroups?.has(runId) === true;
 			const claimed = new Set<StatusStepInfo>();
 			const stepInfos = stepKids.map((ch) => matchStepInfo(status, ch, false, claimed));
 			const agentCounts = new Map<string, number>();
@@ -704,24 +983,34 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 				// N5: duplicate workflow keys must not collide; disambiguate using step's own runId.
 				const uniqueStepId = (keyCounts.get(baseKey) ?? 0) > 1 ? `${baseKey}:${info?.runId ?? occ}` : baseKey;
 				const title = disambiguatedTitle(baseNames[i], ch, (agentCounts.get(baseNames[i]) ?? 0) > 1);
-				return buildCard(r, ch, info, uniqueStepId, title, true, d, now);
+				return buildCard(r, ch, info, uniqueStepId, i, title, true, d, now);
 			});
 			cards.sort((a, b) => a.group - b.group || b.sortTs - a.sortTs || a.target.rowId.localeCompare(b.target.rowId));
-			totalCards += cards.length;
+			const liveCount = cards.filter((c) => c.target.live && c.row.badge !== "Done" && c.row.badge !== "Failed" && c.row.badge !== "Stopped" && c.row.badge !== "Partial" && c.row.badge !== "Rejected").length;
+			const flatCards: CardItem[] = [];
+			if (!collapsed) {
+				for (const c of cards) {
+					flatCards.push(c);
+					if (c.nestedCards?.length) flatCards.push(...c.nestedCards);
+				}
+			}
+			totalCards += collapsed ? 1 : flatCards.length;
 			groups.push({
 				group: cards[0].group,
 				sortTs: Math.max(...cards.map((c) => c.sortTs)),
 				tieId: runId,
-				header: multiStepHeader(r, stepKids.length, now),
-				cards,
+				header: multiStepHeader(r, status, stepKids.length, liveCount, collapsed, now),
+				collapsed,
+				cards: flatCards,
 			});
 		} else {
 			const ch = stepKids[0];
 			const info = matchStepInfo(status, ch, true);
 			const title = one(ch?.agent ?? info?.agent ?? ch?.label ?? r.label) || "subagent";
-			const card = buildCard(r, ch, info, undefined, title, false, d, now);
-			totalCards += 1;
-			groups.push({ group: card.group, sortTs: card.sortTs, tieId: card.target.rowId, cards: [card] });
+			const card = buildCard(r, ch, info, undefined, 0, title, false, d, now);
+			const flatCards = [card, ...(card.nestedCards ?? [])];
+			totalCards += flatCards.length;
+			groups.push({ group: card.group, sortTs: card.sortTs, tieId: card.target.rowId, cards: flatCards });
 		}
 	}
 
@@ -731,9 +1020,18 @@ export function subagentCardRows(d: Data, now: number): { rows: Line[]; targets:
 	for (const g of groups) {
 		const room = SUBAGENT_CARDS_MAX - emitted;
 		if (room <= 0) break;
+		if (g.collapsed && g.header) {
+			rows.push(g.header.row);
+			targets.set(g.header.target.rowId, g.header.target);
+			emitted += 1;
+			continue;
+		}
 		const take = g.cards.slice(0, room);
 		if (!take.length) continue;
-		if (g.header) rows.push(g.header);
+		if (g.header) {
+			rows.push(g.header.row);
+			targets.set(g.header.target.rowId, g.header.target);
+		}
 		for (const it of take) {
 			rows.push(it.row);
 			targets.set(it.target.rowId, it.target);
@@ -810,7 +1108,7 @@ export function resolveSubagentFile(
 	target: SubagentCardTarget,
 	asyncRoot = defaultAsyncRunsRoot(),
 	sessionsDir: string | readonly string[] = defaultPiSessionsDir(),
-): { path?: string; error?: string } {
+): { path?: string; error?: string; outside?: boolean } {
 	const runDir = safeSegment(target.runId) ? path.join(path.resolve(asyncRoot), target.runId) : undefined;
 	const sessionRoots = normalizeSessionDirs(sessionsDir);
 	const checks: [string | undefined, readonly string[], boolean][] = [
@@ -831,7 +1129,124 @@ export function resolveSubagentFile(
 		else sawMissing = true;
 	}
 	if (lastErr) return { error: lastErr };
-	if (sawOutside) return { error: "Subagent file path is outside the allowed directory" };
+	if (sawOutside) return { error: "Subagent file path is outside the allowed directory", outside: true };
 	if (sawMissing) return { error: "Subagent output file is no longer on disk" };
 	return { error: "No output or transcript file available yet for this subagent" };
+}
+
+/** Private per-user directory for ephemeral live-peek markdown snapshots of running subagents. */
+export function defaultLivePeekDir(): string {
+	const scope = typeof process.getuid === "function" ? `uid-${process.getuid()}` : "shared";
+	return path.join(os.tmpdir(), `deckhand-subagent-peek-${scope}`);
+}
+
+/** Writes an ephemeral live-peek markdown snapshot atomically (0o600 in a 0o700 dir). */
+export function writeLivePeekSnapshot(opts: {
+	peekDir?: string;
+	rowId: string;
+	runId: string;
+	title?: string;
+	badge?: string;
+	subtitle?: string;
+	transcriptText?: string;
+	now?: number;
+}): string {
+	const dir = path.resolve(opts.peekDir ?? defaultLivePeekDir());
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const st = fs.lstatSync(dir);
+	if (!st.isDirectory() || st.isSymbolicLink()) throw new Error("Live peek directory is not a real directory");
+	const safeName = `peek-${createHash("sha256").update(opts.rowId).digest("hex").slice(0, 16)}.md`;
+	const dest = path.join(dir, safeName);
+	const tmp = path.join(dir, `.${safeName}.${randomUUID().slice(0, 8)}.tmp`);
+	const header = `# ${one(opts.title) || "Subagent"}${opts.badge ? ` (${one(opts.badge)})` : ""}`;
+	const meta = [
+		`- **Run:** \`${one(opts.runId)}\``,
+		`- **Updated:** ${new Date(opts.now ?? Date.now()).toISOString()}`,
+		...(opts.subtitle ? [`- **Task:** ${opts.subtitle}`] : []),
+	].join("\n");
+	const body = opts.transcriptText?.trim()
+		? opts.transcriptText.trim()
+		: "_Waiting for subagent transcript output…_";
+	const md = `${header}\n\n${meta}\n\n---\n\n${body}\n`;
+	fs.writeFileSync(tmp, md, { encoding: "utf8", mode: 0o600 });
+	fs.renameSync(tmp, dest);
+	return dest;
+}
+
+/**
+ * Answers a pending native pi-subagents supervisor request on disk (`<tempRoot>/supervisor-channels/<channel>/replies/<requestId>.json`).
+ * Returns `{ found: false }` when no pending request file exists for this run so callers can fall back cleanly.
+ */
+export function replyToSupervisorChannel(opts: {
+	asyncRoot?: string;
+	runId: string;
+	childRunId?: string;
+	agent?: string;
+	childIndex?: number;
+	message: string;
+}): { ok: boolean; found: boolean; requestId?: string; error?: string } {
+	const msg = opts.message.trim();
+	if (!msg) return { ok: false, found: false, error: "Reply message cannot be empty" };
+	const tempRoot = path.dirname(path.resolve(opts.asyncRoot ?? defaultAsyncRunsRoot()));
+	const channelRoot = path.join(tempRoot, "supervisor-channels");
+	let dirs: fs.Dirent[];
+	try {
+		const rst = fs.lstatSync(channelRoot);
+		if (!rst.isDirectory() || rst.isSymbolicLink()) return { ok: false, found: false };
+		dirs = fs.readdirSync(channelRoot, { withFileTypes: true });
+	} catch {
+		return { ok: false, found: false };
+	}
+	const matches: { channelDir: string; reqFile: string; id: string; createdAt: number; childIndex: number }[] = [];
+	for (const d of dirs) {
+		if (!d.isDirectory() || d.isSymbolicLink()) continue;
+		const channelDir = path.join(channelRoot, d.name);
+		const reqDir = path.join(channelDir, "requests");
+		let files: fs.Dirent[];
+		try {
+			const st = fs.lstatSync(reqDir);
+			if (!st.isDirectory() || st.isSymbolicLink()) continue;
+			files = fs.readdirSync(reqDir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const f of files) {
+			if (!f.isFile() || f.isSymbolicLink() || !f.name.endsWith(".json")) continue;
+			const reqFile = path.join(reqDir, f.name);
+			try {
+				const fst = fs.lstatSync(reqFile);
+				if (!fst.isFile() || fst.isSymbolicLink() || fst.size <= 0 || fst.size > 64 * 1024) continue;
+				const parsed = JSON.parse(fs.readFileSync(reqFile, "utf8")) as Record<string, unknown>;
+				if (parsed.type !== "subagent.supervisor.request" || parsed.expectsReply !== true) continue;
+				const runMatch = parsed.runId === opts.runId || (opts.childRunId !== undefined && parsed.runId === opts.childRunId);
+				if (!runMatch || typeof parsed.id !== "string" || !safeSegment(parsed.id)) continue;
+				const ci = typeof parsed.childIndex === "number" ? parsed.childIndex : 0;
+				if (opts.childIndex !== undefined && ci !== opts.childIndex) continue;
+				if (opts.agent && typeof parsed.agent === "string" && parsed.agent !== opts.agent) continue;
+				const createdAt = typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
+				matches.push({ channelDir, reqFile, id: parsed.id, createdAt, childIndex: ci });
+			} catch {}
+		}
+	}
+	if (!matches.length) return { ok: false, found: false };
+	matches.sort((a, b) => b.createdAt - a.createdAt);
+	const pick = matches[0]!;
+	try {
+		const repliesDir = path.join(pick.channelDir, "replies");
+		fs.mkdirSync(repliesDir, { recursive: true, mode: 0o700 });
+		const replyFile = path.join(repliesDir, `${pick.id}.json`);
+		const tmp = path.join(repliesDir, `.${pick.id}.${randomUUID().slice(0, 8)}.tmp`);
+		const payload = JSON.stringify({
+			type: "subagent.supervisor.reply",
+			requestId: pick.id,
+			createdAt: Date.now(),
+			message: msg,
+		}, null, "\t");
+		fs.writeFileSync(tmp, payload, { encoding: "utf8", mode: 0o600 });
+		fs.renameSync(tmp, replyFile);
+		try { fs.rmSync(pick.reqFile, { force: true }); } catch {}
+		return { ok: true, found: true, requestId: pick.id };
+	} catch (e) {
+		return { ok: false, found: true, error: e instanceof Error ? e.message : "Failed to write supervisor reply" };
+	}
 }

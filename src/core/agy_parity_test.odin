@@ -164,6 +164,36 @@ test_agy_full_harness_parity :: proc(t: ^testing.T) {
 		testing.expect_value(t, out_acp, "{}")
 	}
 
+	// Verify sibling "deckhand-subagents" hook group for standalone Antigravity subagent cards.
+	ds := hv.(json.Object)["deckhand-subagents"].(json.Object)
+	sub_pre := ds["PreToolUse"].(json.Array)
+	testing.expect_value(t, len(sub_pre), 1)
+	testing.expect_value(t, string(sub_pre[0].(json.Object)["matcher"].(json.String)), "invoke_subagent|run_workflow")
+	sub_pre_cmd := string(sub_pre[0].(json.Object)["hooks"].(json.Array)[0].(json.Object)["command"].(json.String))
+	testing.expect(t, strings.contains(sub_pre_cmd, "agy-subagent-pre"), "PreToolUse subagent hook command")
+	// PreToolUse fallback MUST emit {"decision":"allow"} (never {} which agy treats as deny).
+	{
+		out_u, code_u := agy_test_run_hook_sh(sub_pre_cmd, {})
+		testing.expect_value(t, code_u, 0)
+		testing.expect_value(t, out_u, `{"decision":"allow"}`)
+		out_a, code_a := agy_test_run_hook_sh(sub_pre_cmd, {"DECKHAND_AGY_ACP=1", "DECKHAND_CLI=/bin/echo"})
+		testing.expect_value(t, code_a, 0)
+		testing.expect_value(t, out_a, `{"decision":"allow"}`)
+	}
+	sub_post := ds["PostToolUse"].(json.Array)
+	testing.expect_value(t, len(sub_post), 1)
+	sub_post_cmd := string(sub_post[0].(json.Object)["hooks"].(json.Array)[0].(json.Object)["command"].(json.String))
+	testing.expect(t, strings.contains(sub_post_cmd, "agy-subagent-post"), "PostToolUse subagent hook command")
+	sub_stop := ds["Stop"].(json.Array)
+	testing.expect_value(t, len(sub_stop), 1)
+	sub_stop_cmd := string(sub_stop[0].(json.Object)["command"].(json.String))
+	testing.expect(t, strings.contains(sub_stop_cmd, "agy-stop"), "Stop subagent hook command")
+	for cmd in ([]string{sub_post_cmd, sub_stop_cmd}) {
+		out_u, code_u := agy_test_run_hook_sh(cmd, {})
+		testing.expect_value(t, code_u, 0)
+		testing.expect_value(t, out_u, "{}")
+	}
+
 	// 4. Active global & project-scoped agy skills export to agy-plugin/skills/ and agy-projects/<hash>/skills/.
 	proj_dir := fmt.tprintf("%s/repo-agy", env.root)
 	_ = os.make_directory_all(proj_dir)

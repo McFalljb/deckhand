@@ -708,6 +708,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "browser_url":    return &browser_url_field, fid("br_url_text"), fid("br_url_box") // browser_nav.odin
 	case "browser_find":   return &page_find_field, fid("pg_find_text"), fid("pg_find_box") // browser_polish.odin
 	case "browser_prompt": return &page_prompt_field, fid("pg_prompt_text"), fid("pg_prompt_box")
+	case "panel_prompt":   return &panel_ui.prompt.field, clay.ID("panel_prompt_text"), clay.ID("panel_prompt_field")
 	case "term_find":      return term_search_focused_field() // term_search.odin
 	case:                  return editor_focused_field()
 	}
@@ -1859,7 +1860,13 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 	inner_w := col_w - px(2 * SP_2) // inside the column's padding
 	pt := core.right_panels_tab(cs) // the active Claude tab's, else pi's (claude_panels.odin)
 	from_claude := false
-	if pt != nil do _, from_claude = pt.kind.(core.Claude_Tab)
+	from_agy := false
+	if pt != nil {
+		if ct, is := pt.kind.(core.Claude_Tab); is {
+			from_claude = true
+			from_agy = ct.harness == .Agy
+		}
+	}
 	if clay.UI(clay.ID("right"))({
 		layout = {
 			sizing = {clay.SizingFixed(col_w), clay.SizingGrow()},
@@ -1888,6 +1895,7 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 			has_action_items := pt != nil && len(pt.action_items) > 0
 			if (pt == nil || (len(pt.panels) == 0 && !has_action_items)) && mod_panel_n == 0 {
 				if cs != nil && cs.home do empty_state("Nothing running", "Atlas subagents, shells and todos show here", inner_w)
+				else if from_agy do empty_state("Nothing running", "Subagents from Antigravity", inner_w)
 				else if from_claude do empty_state("Nothing running", "Todos and subagents from Claude", inner_w)
 				else do empty_state("Nothing running", RIGHT_EMPTY_HINT, inner_w)
 			} else {
@@ -2021,6 +2029,7 @@ Hit :: union {
 	Hit_Job_Sheet, // the job sheet (ui_job_sheet.odin)
 	Hit_Action_Item, // right sidebar action item row (ui_action_item.odin)
 	Hit_Action_Item_UI, // action item overlay controls (ui_action_item.odin)
+	Hit_Panel_Prompt, // right sidebar inline panel prompt controls (ui_panel.odin)
 	Hit_Editor_Tool, // the editor's toolbar (editor_view.odin)
 	Hit_Files, // the left column's tab switch and the Files tab (ui_files.odin)
 	Hit_Reload, // the hot-reload bars' buttons (ui_reload.odin)

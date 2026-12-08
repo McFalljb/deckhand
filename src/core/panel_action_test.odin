@@ -52,6 +52,7 @@ pa_test_reset :: proc() {
 	state.pending_confirmations = {}
 	delete(show_agent_tabs)
 	show_agent_tabs = {}
+	claude_work_clear_all()
 	free_all(context.temp_allocator)
 }
 
@@ -997,4 +998,101 @@ panel_subagent_card_title_and_confirm_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, !r_ended.ok && r_ended.error == "That row changed; nothing was sent.", "ended run refuses confirm")
 	testing.expect_value(t, pa_captured_req, u64(0))
 	testing.expect_value(t, len(state.pending_confirmations), 0)
+}
+
+@(test)
+panel_v2_fields_prompt_text_and_claude_transcript :: proc(t: ^testing.T) {
+	pa_test_reset()
+	defer pa_test_reset()
+	saved := panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	defer {
+		panel_action_bridge_send = saved
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}
+
+	ui := Caller{kind = .UI}
+	bridge := Caller{kind = .Panel, tab_id = 101}
+	_, tab := pa_make_pi_tab(10, 101)
+
+	// 1. Parse & sanitize new additive Panel_Row fields + Panel_Row_Action.prompt.
+	raw := `{"type":"panel.set","panel":"subagents","title":"Subagents","rows":[` +
+		`{"text":"Subagents · 1 running","head":true},` +
+		`{"text":"● worker","tone":"accent","id":"run-v2","title":"worker","badge":"Running","progress":0.82,"progress_tone":"warning","cost_text":"$0.14\u202e","indent":1,"collapsed":true,"group_id":"wf-1","worktree_cwd":"/tmp/wt-1","clickable":true,"actions":[{"id":"steer","label":"Steer…","tone":"accent","prompt":"Steer subagent\nnow…"}]},` +
+		`{"text":"bad-indent","id":"bad-1","indent":99,"progress":0.5},` +
+		`{"text":"bad-progress","id":"bad-2","progress":1.5}` +
+	`]}`
+	cmd, err := parse_command(raw, context.temp_allocator)
+	testing.expectf(t, err == "", "parse v2 panel.set: %s", err)
+	ps := cmd.(Panel_Set)
+	ps.tab_id = 101
+	testing.expect(t, run_command(ps, bridge).ok)
+	r1 := tab.panels[0].rows[1]
+	testing.expect_value(t, r1.cost_text, "$0.14")
+	testing.expect(t, r1.progress > 0.81 && r1.progress < 0.83, "progress preserved")
+	testing.expect_value(t, r1.progress_tone, Panel_Tone.Warning)
+	testing.expect_value(t, r1.indent, 1)
+	testing.expect_value(t, r1.collapsed, true)
+	testing.expect_value(t, r1.group_id, "wf-1")
+	testing.expect_value(t, r1.worktree_cwd, "/tmp/wt-1")
+	testing.expect(t, len(r1.actions) == 1 && r1.actions[0].prompt == "Steer subagent now…", "action prompt sanitized")
+	// Out-of-range indent / progress degrade gracefully to plain text rows.
+	testing.expect_value(t, tab.panels[0].rows[2].id, "")
+	testing.expect_value(t, tab.panels[0].rows[3].id, "")
+
+	// 2. Prompted action requires non-empty text and forwards text in bridge payload.
+	r_empty := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-v2", action = "steer", text = "   "}, ui, request_id = 10)
+	testing.expect(t, !r_empty.ok, "empty text refused for prompted action")
+	pa_captured_req = 0
+	r_ok := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-v2", action = "steer", text = "Focus on tests"}, ui, request_id = 11)
+	testing.expectf(t, r_ok.ok && r_ok.pending && pa_captured_req == 11, "prompted action forwarded: %s", r_ok.error)
+	testing.expect(t, strings.contains(pa_captured_body, `"text":"Focus on tests"`), pa_captured_body)
+
+	// 3. Claude / standalone Agy subagent card click opens validated transcript excerpt in a tab and rejects unsafe paths.
+	tmp_dir := fmt.tprintf("%s/dh-claude-sub-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
+	_ = os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+	jsonl_path := fmt.tprintf("%s/agent-1.jsonl", tmp_dir)
+	_ = os.write_entire_file(jsonl_path, transmute([]u8)string(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Found the bug in ui_panel.odin"}]}}` + "\n"))
+
+	cs := Open_Session{
+		id            = 20,
+		agent         = .Claude,
+		pi_session_id = strings.clone("claude-sess"),
+		cwd           = strings.clone(tmp_dir),
+		active_tab    = 201,
+	}
+	append(&cs.tabs, Tab{
+		id     = 201,
+		kind   = Claude_Tab{harness = .Agy},
+		title  = strings.clone("agy"),
+		status = .Running,
+	})
+	append(&state.open_sessions, cs)
+	state.current_session = 20
+
+	claude_caller := Caller{kind = .Panel, tab_id = 201, claude = true}
+	testing.expect(t, run_command(Claude_Subagent{
+		tab_id          = 201,
+		event           = "start",
+		agent_id        = "ag-1",
+		agent_type      = "Researcher",
+		description     = "Check layout",
+		model           = "pro",
+		transcript_path = jsonl_path,
+	}, claude_caller).ok)
+	testing.expect(t, run_command(Claude_Subagent{
+		tab_id          = 201,
+		event           = "start",
+		agent_id        = "ag-bad",
+		agent_type      = "Evil",
+		transcript_path = "/etc/passwd",
+	}, claude_caller).ok)
+
+	r_open := run_command(Panel_Action{tab_id = 201, panel = "subagents", row = "ag-1", action = "default"}, ui)
+	testing.expectf(t, r_open.ok && r_open.created_id != 0, "subagent transcript opened in tab: %s", r_open.error)
+	r_bad := run_command(Panel_Action{tab_id = 201, panel = "subagents", row = "ag-bad", action = "default"}, ui)
+	testing.expect(t, !r_bad.ok, "disallowed transcript path outside allowed roots refused")
 }

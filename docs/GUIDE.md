@@ -213,29 +213,42 @@ then restart the tab.
 The Todos panel reads [rpiv-todo](https://www.npmjs.com/package/@juicesharp/rpiv-todo) and the
 Subagents panel [pi-subagents](https://www.npmjs.com/package/pi-subagents), when you have them
 installed in pi; another extension that publishes those panels itself takes them over. Each
-pi-subagents run (and each leaf step of a multi-step workflow, grouped under a `workflow · N
-agents` line with step keys appended when siblings share an agent) renders as a **Subagent
-card** showing the agent name, a two-line redacted task summary (recovered from the session's
-`subagent` tool calls across reloads and resumes, or the step's session name), a state badge
-(**Waiting on supervisor**, **Needs attention**, **Running**, **Queued**, **Paused**, **Done**,
-**Partial**, **Failed**, **Rejected**, or **Stopped** — waiting and needs-attention cards get a
-warning accent border and sort to the top), a live local elapsed counter, and compact chips for
-model, thinking level, context usage (`42k/200k` or raw tokens when no limit is known), current
-tool while running, and `+N nested` for deeper children. Cards are ordered waiting/attention
-first, then running/queued/paused, then finished (newest first within each group), capped at 12
-cards plus `+N more` for additional cards; completed runs stay for 5 minutes and other ended runs
-for 10 minutes. At this Mac (never from a paired browser or another machine, and disabled in
-read-only or child sessions), click a card to open the child's output file inside its run folder
-(falling back to its transcript or session file inside pi's sessions directory; a child whose
-session is saved outside pi's sessions directory cannot be opened from its card) in a tab, or
-right-click a card for **Copy id** (always copies the run id) and — when supported for the run's
-current state — **Interrupt** (pauses a running single-step native pi child), **Stop run** (stops
-a queued or paused single run, a single-card workflow, or an external CLI run), or **Stop whole
-run** (stops the whole live multi-step workflow from any of its cards; runners whose capabilities
-disallow stopping, such as external jobs, show no stop action). Control actions always ask in
+pi-subagents run (and each leaf step of a multi-step workflow, grouped under a collapsible
+`workflow · N agents` header card with a `▸`/`▾` chevron and indented child cards, plus expanded
+nested children) renders as a **Subagent card** showing the agent name, a two-line redacted task
+summary (recovered from the session's `subagent` tool calls across reloads and resumes, or the
+step's session name), a state badge (**Waiting on supervisor**, **Needs attention**, **Running**,
+**Queued**, **Paused**, **Done**, **Partial**, **Failed**, **Rejected**, or **Stopped** — waiting
+and needs-attention cards get a warning accent border and sort to the top), a live local elapsed
+counter, optional USD cost (`$0.14`) in the header, a thin context-occupancy bar along the bottom
+of the card (dim below 75%, amber 75–85%, red at 85%+), and compact chips for model, thinking
+level, context usage (`42k/200k` or raw tokens when no limit is known), and current tool while
+running. Cards are ordered waiting/attention first, then running/queued/paused, then finished
+(newest first within each group), capped at 24 cards plus `+N more` for additional cards;
+completed runs stay for 5 minutes and other ended runs for 10 minutes. At this Mac (never from a
+paired browser or another machine, and disabled in read-only or child sessions), click a card to
+open the child's output file inside its run folder (falling back to its transcript or session file
+inside pi's sessions directory, or — while running before output files exist — a live-refreshing
+transcript peek snapshot via `pi-subagents`; a child whose session is saved outside pi's sessions
+directory cannot be opened from its card) in a tab, or click a grouped workflow header to collapse
+or expand its child cards. Right-click a card for **Copy id** (always copies the run id) and —
+when supported for the run's current state — **Reply to supervisor…** (opens an inline prompt bar
+in the right sidebar to answer a waiting subagent), **Steer…** (opens an inline prompt bar to
+steer a running subagent), **Resume…** (opens an inline prompt bar to send a follow-up to a
+finished/failed/stopped run), **Re-run** (re-spawns a finished/failed/stopped single card with its
+original agent and task), **Open Changes / Diff** (opens the Changes view for a writer card's
+worktree), **Collapse / Expand** on workflow groups, **Interrupt** (pauses a running single-step
+native pi child), **Stop run** (stops a queued or paused single run, a single-card workflow, or an
+external CLI run), or **Stop whole run** (stops the whole live multi-step workflow from any of its
+cards; runners whose capabilities disallow stopping, such as external jobs, show no stop action).
+Prompted actions (**Steer…**, **Reply to supervisor…**, **Resume…**) open a compact inline input
+directly under the card (Enter sends, Esc cancels). Destructive control actions always ask in
 Deckhand's confirmation bar (`Run “<action>” on “<card>” (Subagents, <session>)?`) before
 anything is sent; if the run finishes or its state changes while the bar is up, Confirm sends
-nothing. When
+nothing. Claude Code and standalone Antigravity tabs render matching structured **Subagent cards**
+in the right sidebar (with agent kind, task summary, **Running** / **Done** badge, live elapsed
+time, chips for model, current tool or tool count, and todo progress, indented live todo rows
+under running subagents, and click-to-open transcript when a local transcript path is reported). When
 `rpiv-todo` is loaded in a Deckhand pi tab, Deckhand also restates the session's open todos to the
 agent after compaction, after `/tree` or resume, and after a long stretch (40 assistant replies
 since the last full todo list) so open work survives compaction without the model having to

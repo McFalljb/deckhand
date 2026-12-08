@@ -691,6 +691,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/snapshot.odin", "snapshot_unpack", "json.unmarshal", "json_shape_ok", ""},
 		{"src/core/socket.odin", "app_conn_line", "json.parse_string", "json_valid", ""},
 		{"src/core/titles.odin", "title_line", "jg.parse", "transcript", ""},
+		{"src/core/claude_panels.odin", "extract_jsonl_entry", "jg.parse_string", "", ""}, // subagent transcript JSONL excerpt (bounded 256 KiB tail)
 		{"src/core/web.odin", "web_devices_decode", "jg.parse_string", "", ""}, // web-devices.json
 		{"src/core/web_http.odin", "web_pair_body", "jg.parse_string", "", ""}, // a browser's /api/pair body (at most WEB_BODY_MAX)
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)

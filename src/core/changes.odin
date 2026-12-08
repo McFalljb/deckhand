@@ -1053,7 +1053,11 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		if s == nil do return fail(serr), false
 		dir := c.path != "" ? c.path : s.cwd
 		if caller.kind != .UI && caller.kind != .Internal && c.path != "" {
-			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" do return fail(err), false
+			if _, _, err := fs_check(c.path, caller, allow_root = true); err != "" {
+				if !(caller.kind == .Panel && wt_checkout_err(s.cwd, fs_abs(c.path, caller), listed = false) == "") {
+					return fail(err), false
+				}
+			}
 		}
 		root, err := changes_root_check(fs_real(fs_abs(dir, caller)))
 		if err != "" do return fail(err), false

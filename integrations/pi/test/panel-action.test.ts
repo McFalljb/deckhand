@@ -260,7 +260,7 @@ test("bridge panel.set size cap and N3 +N more count (250 rows -> +50 more, dete
 				for (const ch of row.chips) assert.ok(Buffer.byteLength(ch.label, "utf8") <= 48, "chip <= 48 bytes");
 			}
 			if (row.actions) {
-				assert.ok(row.actions.length <= 4, "actions <= 4");
+				assert.ok(row.actions.length <= 6, "actions <= 6");
 				for (const a of row.actions) {
 					assert.ok(Buffer.byteLength(a.id, "utf8") <= 32, "action id <= 32 bytes");
 					assert.ok(Buffer.byteLength(a.label, "utf8") <= 48, "action label <= 48 bytes");

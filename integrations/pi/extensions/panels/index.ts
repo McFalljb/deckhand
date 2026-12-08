@@ -25,20 +25,27 @@
  */
 
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
 import { adoptEnv, AGY_COMPACTED_EVENT, COMMAND_EVENT, type CommandOutcome, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
 import {
 	type AttentionEntry,
+	defaultLivePeekDir,
 	pruneAttention,
+	replyToSupervisorChannel,
 	resolveSubagentFile,
 	SUBAGENT_CONTROL_EVENT,
 	type SubagentCardTarget,
+	type SubagentLaunchMeta,
 	SubagentStatusCache,
 	subagentCardRows,
 	subagentCardTasks,
 	subagentCardTasksFromBranch,
+	subagentLaunchMeta,
+	subagentLaunchMetaFromBranch,
 	subagentSessionDirs,
+	writeLivePeekSnapshot,
 } from "../../lib/subagent-cards.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
@@ -71,12 +78,15 @@ export default function (pi: ExtensionAPI) {
 	adoptEnv(); // DECKHAND_* out of process.env: no child process inherits them (lib/protocol.ts)
 	const tasks = new Map<string, string[]>(); // run id -> task line per step (plain fallback)
 	const stepTasks = new Map<string, Map<string, string>>(); // run id -> stepKey -> 2-line task text (cards)
+	const launchMeta = new Map<string, SubagentLaunchMeta>(); // run id -> original spawn args (Re-run)
+	const collapsedGroups = new Set<string>(); // group_ids currently collapsed in the right sidebar
 	const taskAt = new Map<string, number>();
 	const finishedAt = new Map<string, number>(); // run id -> when first seen finished, for runs without endedAt
 	const attention = new Map<string, AttentionEntry>(); // runId (or childRunId:key) -> live control-event attention
+	const openLivePeeks = new Map<string, { filePath: string; runId: string; stepIndex?: number; lastAt: number }>();
 	let statusCache = new SubagentStatusCache();
 	let subagentTargets = new Map<string, SubagentCardTarget>();
-	const data: Data = { runs: [], todos: [], shells: [], tasks, stepTasks, finishedAt, attention };
+	const data: Data = { runs: [], todos: [], shells: [], tasks, stepTasks, finishedAt, attention, collapsedGroups, launchMeta };
 	let view = todoView();
 	let active = false; // session_start in a Deckhand pi tab, until session_shutdown
 	let desk = false; // the bridge says Deckhand draws panels
@@ -114,7 +124,92 @@ export default function (pi: ExtensionAPI) {
 					taskAt.set(id, now);
 				}
 			}
+			for (const [id, meta] of subagentLaunchMetaFromBranch(branch)) {
+				if (!launchMeta.has(id)) {
+					launchMeta.set(id, meta);
+					taskAt.set(id, now);
+				}
+			}
 		} catch {}
+	}
+
+	function callSubagentRpc(method: string, params: Record<string, unknown>, onDone: (reply: { success?: boolean; data?: any; error?: { message?: string } }) => void, timeoutMs = 5000) {
+		const requestId = randomUUID();
+		let settled = false;
+		const finish = (reply?: unknown) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try {
+				offRpc?.();
+			} catch {}
+			onDone((reply as { success?: boolean; data?: any; error?: { message?: string } } | undefined) ?? { success: false, error: { message: `Timed out waiting for subagent ${method}` } });
+		};
+		const offRpc = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
+		const timer = setTimeout(() => finish({ success: false, error: { message: `Timed out waiting for subagent ${method}` } }), timeoutMs);
+		timer.unref?.();
+		try {
+			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params });
+		} catch {
+			finish({ success: false, error: { message: `Failed to emit subagent ${method} request` } });
+		}
+	}
+
+	function callDeskCommand(command: Record<string, unknown>, onDone: (o: CommandOutcome) => void, timeoutMs = 5000) {
+		const requestId = randomUUID();
+		let settled = false;
+		const finish = (o: CommandOutcome) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try {
+				offReply?.();
+			} catch {}
+			onDone(o);
+		};
+		const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
+		const timer = setTimeout(() => finish({ error: `timed out running ${String(command.type ?? "command")}` }), timeoutMs);
+		timer.unref?.();
+		pi.events.emit(COMMAND_EVENT, { requestId, command, timeoutMs });
+	}
+
+	function refreshOpenLivePeeks(now: number) {
+		if (!active || !openLivePeeks.size) return;
+		const fresh = subagentCardRows(data, now).targets;
+		for (const [rowId, peek] of openLivePeeks) {
+			const target = fresh.get(rowId);
+			if (!target) {
+				openLivePeeks.delete(rowId);
+				continue;
+			}
+			if (now - peek.lastAt < 2000) continue;
+			peek.lastAt = now;
+			const params: Record<string, unknown> = { id: target.runId, view: "transcript", lines: 80 };
+			if (target.stepIndex !== undefined) params.index = target.stepIndex;
+			callSubagentRpc("status", params, (r) => {
+				if (!active || !openLivePeeks.has(rowId)) return;
+				try {
+					const txt = r?.success && typeof r.data?.text === "string" ? r.data.text : undefined;
+					writeLivePeekSnapshot({
+						peekDir: defaultLivePeekDir(),
+						rowId,
+						runId: target.runId,
+						title: target.title,
+						badge: target.badge,
+						subtitle: target.subtitle,
+						transcriptText: txt,
+					});
+				} catch {}
+				if (!target.live) openLivePeeks.delete(rowId);
+			}, 3000);
+		}
+	}
+
+	function cleanupLivePeeks() {
+		for (const peek of openLivePeeks.values()) {
+			try { fs.rmSync(peek.filePath, { force: true }); } catch {}
+		}
+		openLivePeeks.clear();
 	}
 
 	function canRestateTodos(): boolean {
@@ -165,6 +260,7 @@ export default function (pi: ExtensionAPI) {
 			const now = Date.now();
 			const cardsOn = subagentCardsAllowed();
 			data.subagentCards = cardsOn;
+			data.parentCwd = sessionCtx?.cwd;
 			let targets = new Map<string, SubagentCardTarget>();
 			// N7: build cards inside deskPanels' guarded section so an error never blocks shells or todos.
 			const list: Panel[] = deskPanels(data, now, (t) => {
@@ -257,7 +353,9 @@ export default function (pi: ExtensionAPI) {
 				pruneAttention(attention, data.runs, data.statuses, now);
 				const liveIds = new Set(runIds);
 				// Forget tasks of runs gone from the snapshot (a minute's grace: a read may predate a launch).
-				for (const [id, at] of taskAt) if (!liveIds.has(id) && now - at > 60_000) tasks.delete(id), stepTasks.delete(id), taskAt.delete(id);
+				for (const [id, at] of taskAt) if (!liveIds.has(id) && now - at > 60_000) tasks.delete(id), stepTasks.delete(id), launchMeta.delete(id), taskAt.delete(id);
+				for (const gid of collapsedGroups) if (!liveIds.has(gid)) collapsedGroups.delete(gid);
+				refreshOpenLivePeeks(now);
 			}
 			publish();
 			if (again && active) {
@@ -304,38 +402,164 @@ export default function (pi: ExtensionAPI) {
 
 	pi.events.on(PANEL_ACTION_EVENT, (raw: unknown) => {
 		if (!active || yielded.has("subagents") || !subagentCardsAllowed()) return;
-		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
+		const req = raw as { panel?: unknown; row?: unknown; action?: unknown; text?: unknown; handled?: boolean; reply?: (res: { ok: boolean; error?: string; data?: Record<string, unknown> }) => void } | undefined;
 		if (!req || req.panel !== "subagents" || typeof req.reply !== "function") return;
 		req.handled = true;
 		const action = typeof req.action === "string" && req.action ? req.action : "default";
 		const rowId = typeof req.row === "string" ? req.row : "";
+		const actionText = typeof req.text === "string" ? req.text.trim() : "";
 		// Refresh target snapshot from current state so finished runs are never acted on stale data.
 		const fresh = subagentCardRows(data, Date.now()).targets;
 		const target = fresh.get(rowId) ?? subagentTargets.get(rowId);
 		if (!target) return req.reply({ ok: false, error: "Subagent is no longer listed" });
 
+		// Group collapse/expand toggle (header primary click or explicit toggle-group action).
+		if (action === "toggle-group" || (action === "default" && target.isGroupHeader)) {
+			const gid = target.groupId ?? target.runId;
+			if (collapsedGroups.has(gid)) collapsedGroups.delete(gid);
+			else collapsedGroups.add(gid);
+			publish();
+			return req.reply({ ok: true });
+		}
+
 		if (action === "default" || action === "open") {
+			const openFileTab = (filePath: string) => {
+				callDeskCommand({ type: "show_file", path: filePath }, (o) => {
+					if ("error" in o) return req.reply!({ ok: false, error: o.error });
+					const res = o.result;
+					if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open subagent file") });
+					const tabId = typeof res.created_id === "number" && res.created_id > 0 ? res.created_id : undefined;
+					req.reply!({ ok: true, ...(tabId ? { data: { focus_tab_id: tabId } } : {}) });
+				});
+			};
 			const file = resolveSubagentFile(target, statusCache.root, statusCache.sessionsDirs);
-			if (!file.path) return req.reply({ ok: false, error: file.error ?? "No output file available" });
-			const requestId = randomUUID();
-			let settled = false;
-			const finish = (o: CommandOutcome) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timer);
+			if (file.path) return openFileTab(file.path);
+			// Security containment: never bypass an "outside" path refusal with a live-peek fallback.
+			if (file.outside) return req.reply({ ok: false, error: file.error ?? "Subagent file path is outside the allowed directory" });
+			// Live-peek fallback: query pi-subagents status transcript RPC and open an ephemeral markdown snapshot.
+			const params: Record<string, unknown> = { id: target.runId, view: "transcript", lines: 80 };
+			if (target.stepIndex !== undefined) params.index = target.stepIndex;
+			callSubagentRpc("status", params, (r) => {
+				const transcriptText = r?.success && typeof r.data?.text === "string" ? r.data.text : undefined;
+				if (!r?.success && !target.live) {
+					return req.reply!({ ok: false, error: file.error ?? r?.error?.message ?? "No output file available" });
+				}
 				try {
-					offReply?.();
-				} catch {}
+					const peekPath = writeLivePeekSnapshot({
+						peekDir: defaultLivePeekDir(),
+						rowId: target.rowId,
+						runId: target.runId,
+						title: target.title,
+						badge: target.badge,
+						subtitle: target.subtitle,
+						transcriptText,
+					});
+					if (target.live) {
+						openLivePeeks.set(target.rowId, { filePath: peekPath, runId: target.runId, stepIndex: target.stepIndex, lastAt: Date.now() });
+					}
+					openFileTab(peekPath);
+				} catch {
+					req.reply!({ ok: false, error: file.error ?? "Could not write live subagent peek snapshot" });
+				}
+			});
+			return;
+		}
+
+		if (action === "steer") {
+			const liveTarget = fresh.get(rowId);
+			if (!liveTarget || !liveTarget.live) return req.reply({ ok: false, error: "Subagent already finished" });
+			if (!liveTarget.canSteer) return req.reply({ ok: false, error: "Steer is not supported for this subagent" });
+			if (!actionText) return req.reply({ ok: false, error: "Steer message cannot be empty" });
+			const params: Record<string, unknown> = { id: liveTarget.runId, message: actionText };
+			if (liveTarget.stepIndex !== undefined && liveTarget.isMultiStep) params.index = liveTarget.stepIndex;
+			callSubagentRpc("steer", params, (r) => {
+				if (r?.success) {
+					subagentsChanged();
+					return req.reply!({ ok: true });
+				}
+				req.reply!({ ok: false, error: r?.error?.message || "Subagent steer failed" });
+			});
+			return;
+		}
+
+		if (action === "reply") {
+			const liveTarget = fresh.get(rowId);
+			if (!liveTarget || !liveTarget.live) return req.reply({ ok: false, error: "Subagent already finished" });
+			if (!actionText) return req.reply({ ok: false, error: "Reply message cannot be empty" });
+			const ch = replyToSupervisorChannel({
+				asyncRoot: statusCache.root,
+				runId: liveTarget.runId,
+				childRunId: liveTarget.childRunId,
+				agent: liveTarget.agent,
+				childIndex: liveTarget.stepIndex,
+				message: actionText,
+			});
+			if (ch.found) {
+				if (!ch.ok) return req.reply({ ok: false, error: ch.error || "Failed to send supervisor reply" });
+				for (const k of [...attention.keys()]) if (k === liveTarget.runId || k.startsWith(`${liveTarget.runId}:`)) attention.delete(k);
+				subagentsChanged();
+				return req.reply({ ok: true });
+			}
+			// Fallback when no pending file request exists: deliver via RPC steer.
+			const params: Record<string, unknown> = { id: liveTarget.runId, message: actionText };
+			if (liveTarget.stepIndex !== undefined && liveTarget.isMultiStep) params.index = liveTarget.stepIndex;
+			callSubagentRpc("steer", params, (r) => {
+				if (r?.success) {
+					for (const k of [...attention.keys()]) if (k === liveTarget.runId || k.startsWith(`${liveTarget.runId}:`)) attention.delete(k);
+					subagentsChanged();
+					return req.reply!({ ok: true });
+				}
+				req.reply!({ ok: false, error: r?.error?.message || "Failed to reply to subagent" });
+			});
+			return;
+		}
+
+		if (action === "resume") {
+			const curTarget = fresh.get(rowId) ?? target;
+			if (!curTarget.canResume) return req.reply({ ok: false, error: "Resume is not supported for this subagent" });
+			if (!actionText) return req.reply({ ok: false, error: "Follow-up message cannot be empty" });
+			const params: Record<string, unknown> = { id: curTarget.runId, message: actionText };
+			if (curTarget.stepIndex !== undefined && curTarget.isMultiStep) params.index = curTarget.stepIndex;
+			callSubagentRpc("resume", params, (r) => {
+				if (r?.success) {
+					subagentsChanged();
+					return req.reply!({ ok: true });
+				}
+				req.reply!({ ok: false, error: r?.error?.message || "Subagent resume failed" });
+			});
+			return;
+		}
+
+		if (action === "rerun") {
+			const curTarget = fresh.get(rowId) ?? target;
+			const meta = curTarget.rerun;
+			if (!meta || !meta.agent || !meta.task) return req.reply({ ok: false, error: "Original task metadata is unavailable for re-run" });
+			const params: Record<string, unknown> = {
+				agent: meta.agent,
+				task: meta.task,
+				async: true,
+				...(meta.cwd ? { cwd: meta.cwd } : {}),
+				...(meta.model ? { model: meta.model } : {}),
+			};
+			callSubagentRpc("spawn", params, (r) => {
+				if (r?.success) {
+					subagentsChanged();
+					return req.reply!({ ok: true });
+				}
+				req.reply!({ ok: false, error: r?.error?.message || "Subagent re-run failed" });
+			});
+			return;
+		}
+
+		if (action === "open-diff") {
+			const curTarget = fresh.get(rowId) ?? target;
+			if (!curTarget.worktreeCwd) return req.reply({ ok: false, error: "No worktree directory recorded for this subagent" });
+			callDeskCommand({ type: "changes_open", path: curTarget.worktreeCwd }, (o) => {
 				if ("error" in o) return req.reply!({ ok: false, error: o.error });
 				const res = o.result;
-				if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open subagent file") });
-				const tabId = typeof res.created_id === "number" && res.created_id > 0 ? res.created_id : undefined;
-				req.reply!({ ok: true, ...(tabId ? { data: { focus_tab_id: tabId } } : {}) });
-			};
-			const offReply = pi.events.on(`${COMMAND_EVENT}:reply:${requestId}`, (o) => finish(o as CommandOutcome));
-			const timer = setTimeout(() => finish({ error: "timed out opening subagent file" }), 5000);
-			timer.unref?.();
-			pi.events.emit(COMMAND_EVENT, { requestId, command: { type: "show_file", path: file.path }, timeoutMs: 5000 });
+				if (!res?.ok) return req.reply!({ ok: false, error: String(res?.error ?? "could not open changes for worktree") });
+				req.reply!({ ok: true });
+			});
 			return;
 		}
 
@@ -344,26 +568,13 @@ export default function (pi: ExtensionAPI) {
 			if (!liveTarget || !liveTarget.live) return req.reply({ ok: false, error: "Subagent already finished" });
 			if (liveTarget.controlAction !== action) return req.reply({ ok: false, error: `Action "${action}" is not supported for this subagent` });
 			const method = action === "interrupt" ? "interrupt" : "stop";
-			const requestId = randomUUID();
-			let settled = false;
-			const finish = (reply?: unknown) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timer);
-				try {
-					offRpc?.();
-				} catch {}
-				const r = reply as { success?: boolean; error?: { message?: string } } | undefined;
+			callSubagentRpc(method, { id: liveTarget.runId }, (r) => {
 				if (r?.success) {
 					subagentsChanged();
 					return req.reply!({ ok: true });
 				}
 				req.reply!({ ok: false, error: r?.error?.message || `Subagent ${method} failed` });
-			};
-			const offRpc = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, finish);
-			const timer = setTimeout(() => finish({ success: false, error: { message: `Timed out waiting for subagent ${method}` } }), 5000);
-			timer.unref?.();
-			pi.events.emit("subagents:rpc:v1:request", { version: 1, requestId, method, params: { id: liveTarget.runId } });
+			});
 			return;
 		}
 
@@ -389,6 +600,9 @@ export default function (pi: ExtensionAPI) {
 		statusCache = new SubagentStatusCache(undefined, undefined, subagentSessionDirs(sm?.getSessionDir?.(), sm?.getSessionFile?.()));
 		attention.clear();
 		subagentTargets.clear();
+		collapsedGroups.clear();
+		launchMeta.clear();
+		cleanupLivePeeks();
 		treeBoundaryIdx = -1;
 		lastCompactedId = undefined;
 		pendingRestateBody = undefined;
@@ -527,9 +741,11 @@ export default function (pi: ExtensionAPI) {
 			const now = Date.now();
 			const t = subagentTask(e.input, e.details);
 			const ct = subagentCardTasks(e.input, e.details);
+			const lm = subagentLaunchMeta(e.input, e.details);
 			if (t) tasks.set(t[0], t[1]), taskAt.set(t[0], now);
 			if (ct) stepTasks.set(ct[0], ct[1]), taskAt.set(ct[0], now);
-			if (t || ct) subagentsChanged();
+			if (lm) launchMeta.set(lm[0], lm[1]), taskAt.set(lm[0], now);
+			if (t || ct || lm) subagentsChanged();
 		}
 		const d = e.details as { action?: unknown; params?: { status?: unknown }; tasks?: unknown; nextId?: unknown } | undefined;
 		if (e.toolName !== "todo" || e.isError || !Array.isArray(d?.tasks)) return;
@@ -555,5 +771,10 @@ export default function (pi: ExtensionAPI) {
 		statusCache.clear();
 		attention.clear();
 		subagentTargets.clear();
+		collapsedGroups.clear();
+		launchMeta.clear();
+		cleanupLivePeeks();
+		collapsedGroups.clear();
+		cleanupLivePeeks();
 	});
 }

@@ -687,17 +687,17 @@ hook_tasks :: proc(t: ^testing.T) {
 @(test)
 hook_subagents :: proc(t: ^testing.T) {
 	cases := [][3]string {
-		{"agent-launch", `{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"Explore","description":"Find the config","prompt":"SECRET PROMPT"},"tool_use_id":"toolu_2"}`, `{"type":"claude.subagent","event":"launch","agent_type":"Explore","description":"Find the config"}`},
+		{"agent-launch", `{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"Explore","description":"Find the config","model":"claude-sonnet-4-5","prompt":"SECRET PROMPT"},"tool_use_id":"toolu_2"}`, `{"type":"claude.subagent","event":"launch","agent_type":"Explore","description":"Find the config","model":"claude-sonnet-4-5"}`},
 		{"agent-launch", `{"tool_name":"Task","tool_input":{"description":"Old name"}}`, `{"type":"claude.subagent","event":"launch","agent_type":"general-purpose","description":"Old name"}`},
 		{"subagent-start", `{"hook_event_name":"SubagentStart","agent_id":"agent-abc123","agent_type":"Explore"}`, `{"type":"claude.subagent","event":"start","agent_id":"agent-abc123","agent_type":"Explore"}`},
-		{"subagent-stop", `{"hook_event_name":"SubagentStop","agent_id":"def456","agent_type":"Explore","agent_transcript_path":"/secret/a.jsonl","last_assistant_message":"SECRET RESULT","stop_hook_active":false}`, `{"type":"claude.subagent","event":"stop","agent_id":"def456","agent_type":"Explore"}`},
+		{"subagent-stop", `{"hook_event_name":"SubagentStop","agent_id":"def456","agent_type":"Explore","agent_transcript_path":"/tmp/claude-projects/a.jsonl","last_assistant_message":"SECRET RESULT","stop_hook_active":false}`, `{"type":"claude.subagent","event":"stop","agent_id":"def456","agent_type":"Explore","transcript_path":"/tmp/claude-projects/a.jsonl"}`},
 	}
 	for k in cases {
 		f: Fake
 		c := test_ctx(&f, stdin = k[1])
 		testing.expect_value(t, run(&c, {"hook", k[0]}), 0)
 		testing.expectf(t, len(f.sent) == 1 && f.sent[0] == k[2], "%s: %v", k[0], f.sent)
-		for s in f.sent do testing.expect(t, !strings.contains(s, "SECRET") && !strings.contains(s, "transcript"))
+		for s in f.sent do testing.expect(t, !strings.contains(s, "SECRET"))
 		silent(t, &c)
 	}
 	for bad in ([][2]string{{"agent-launch", `{"tool_name":"Bash","tool_input":{"description":"x"}}`}, {"subagent-start", `{"agent_type":"x"}`}, {"subagent-stop", `garbage`}}) {
@@ -722,6 +722,111 @@ hook_subagents :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f2.sent), 0)
 	silent(t, &c)
 	testing.expect_value(t, strings.to_string(c.err), "")
+}
+
+@(test)
+hook_agy_subagents :: proc(t: ^testing.T) {
+	// 1. DECKHAND_AGY_ACP=1 bypass: PreToolUse MUST still emit {"decision":"allow"}, PostToolUse/Stop emit {}, zero socket calls.
+	acp_env := make(map[string]string, context.temp_allocator)
+	acp_env["DECKHAND_SOCKET"] = "/tmp/fake.sock"
+	acp_env["DECKHAND_CLAUDE_TOKEN"] = "tok"
+	acp_env["DECKHAND_AGY_ACP"] = "1"
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"tc1","name":"invoke_subagent","args":{"Role":"Researcher"}}}`, env = acp_env)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
+		testing.expect_value(t, len(f.sent), 0)
+	}
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"tc1","name":"manage_subagents","args":{"Action":"kill_all"}}}`, env = acp_env)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-post"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 0)
+	}
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"fullyIdle":true}`, env = acp_env)
+		testing.expect_value(t, run(&c, {"hook", "agy-stop"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 0)
+	}
+
+	// 2. Outside Deckhand (no socket/token): PreToolUse MUST still emit {"decision":"allow"}.
+	{
+		f: Fake
+		empty := make(map[string]string, context.temp_allocator)
+		empty["HOME"] = "/x"
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"tc1","name":"invoke_subagent","args":{"Role":"Researcher"}}}`, env = empty)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
+		testing.expect_value(t, len(f.sent), 0)
+	}
+
+	// 3. Standalone invoke_subagent PreToolUse emits {"decision":"allow"} and reports claude.subagent start.
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_42","name":"invoke_subagent","args":{"Role":"Codebase Researcher","TypeName":"research","Prompt":"Inspect panel layout\nline two","Model":"pro"}},"transcriptPath":"/tmp/agy-t/transcript.jsonl"}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"call_42","agent_type":"Codebase Researcher","description":"Inspect panel layout","model":"pro","transcript_path":"/tmp/agy-t/transcript.jsonl"}`)
+	}
+
+	// 4. Standalone run_workflow PreToolUse emits {"decision":"allow"} and skips "inherit" model.
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"wf_9","name":"run_workflow","args":{"Description":"Fan out review"}}}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-pre"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{"decision":"allow"}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"start","agent_id":"wf_9","agent_type":"workflow","description":"Fan out review"}`)
+	}
+
+	// 5. PostToolUse error stops subagent; manage_subagents kill & kill_all send stop/stop_all.
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"call_42","name":"invoke_subagent","args":{}},"error":"failed to spawn"}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-post"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"stop","agent_id":"call_42"}`)
+	}
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"m1","name":"manage_subagents","args":{"Action":"kill","ConversationIds":["conv-1","conv-2"]}}}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-post"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 2)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"stop","agent_id":"conv-1"}`)
+		testing.expect_value(t, f.sent[1], `{"type":"claude.subagent","event":"stop","agent_id":"conv-2"}`)
+	}
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"toolCall":{"id":"m2","name":"manage_subagents","args":{"Action":"kill_all"}}}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-subagent-post"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"stop_all"}`)
+	}
+
+	// 6. Stop hook: fullyIdle:false sends nothing; fullyIdle:true sends stop_all.
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"fullyIdle":false}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-stop"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 0)
+	}
+	{
+		f: Fake
+		c := test_ctx(&f, stdin = `{"fullyIdle":true}`)
+		testing.expect_value(t, run(&c, {"hook", "agy-stop"}), 0)
+		testing.expect_value(t, strings.to_string(c.out), `{}`)
+		testing.expect_value(t, len(f.sent), 1)
+		testing.expect_value(t, f.sent[0], `{"type":"claude.subagent","event":"stop_all"}`)
+	}
 }
 
 // A subagent's own TodoWrite list goes with its agent_id (pi-desk shows it under that subagent).

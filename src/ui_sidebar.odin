@@ -209,8 +209,9 @@ Menu_Target :: union {
 }
 
 Menu_Panel_Action :: struct {
-	id:    string,
-	label: string,
+	id:     string,
+	label:  string,
+	prompt: string,
 }
 
 Menu_Panel_Row :: struct {
@@ -285,8 +286,9 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 			snap.copy_id = strings.clone(r.copy_id != "" ? r.copy_id : pr.row_id)
 			for a in r.actions {
 				append(&menu.panel_actions, Menu_Panel_Action{
-					id    = strings.clone(a.id, heap),
-					label = strings.clone(a.label, heap),
+					id     = strings.clone(a.id, heap),
+					label  = strings.clone(a.label, heap),
+					prompt = a.prompt != "" ? strings.clone(a.prompt, heap) : "",
 				})
 			}
 		}
@@ -354,6 +356,7 @@ menu_close :: proc() {
 	for a in menu.panel_actions {
 		delete(a.id, heap)
 		delete(a.label, heap)
+		delete(a.prompt, heap)
 	}
 	clear(&menu.panel_actions)
 	delete(menu.default_model, heap)
@@ -701,8 +704,21 @@ menu_run :: proc(i: int) {
 				row    = strings.clone(pa.row, context.temp_allocator),
 				action = strings.clone(pa.action, context.temp_allocator),
 			}
+			prompt_placeholder := ""
+			prompt_label := ""
+			for a in menu.panel_actions {
+				if a.id == pa.action && a.prompt != "" {
+					prompt_placeholder = strings.clone(a.prompt, context.temp_allocator)
+					prompt_label = strings.clone(a.label, context.temp_allocator)
+					break
+				}
+			}
 			menu_close()
-			panel_action_run(pa_copy)
+			if prompt_placeholder != "" {
+				panel_prompt_open(pa_copy.tab_id, pa_copy.panel, pa_copy.row, pa_copy.action, prompt_label, prompt_placeholder)
+			} else {
+				panel_action_run(pa_copy)
+			}
 			return
 		}
 		// a tab's menu: Close tab is the user's own close (⇧⌘T reopens it: closed_tabs.odin)

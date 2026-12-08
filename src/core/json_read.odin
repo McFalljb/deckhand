@@ -355,13 +355,16 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		if r.err == "" do r.err = "rows must be a list"
 		return nil
 	}
-	parse_tone :: proc(o: json.Object) -> (Panel_Tone, bool) {
-		tv, has := o["tone"]
+	parse_tone_key :: proc(o: json.Object, key: string) -> (Panel_Tone, bool) {
+		tv, has := o[key]
 		if !has do return .Normal, true
 		s, ok_s := tv.(json.String)
 		if !ok_s do return .Normal, false
 		for name, tn in TONE_NAMES do if name != "" && name == s do return tn, true
 		return .Normal, true
+	}
+	parse_tone :: proc(o: json.Object) -> (Panel_Tone, bool) {
+		return parse_tone_key(o, "tone")
 	}
 	opt_str_ok :: proc(o: json.Object, key: string) -> (string, bool) {
 		val, has := o[key]
@@ -377,6 +380,17 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 			return i64(n), true
 		case json.Float:
 			if n >= 0 && n < 9223372036854775808.0 && n == f64(i64(n)) do return i64(n), true
+		}
+		return 0, false
+	}
+	opt_f32_ok :: proc(o: json.Object, key: string) -> (f32, bool) {
+		val, has := o[key]
+		if !has do return 0, true
+		#partial switch n in val {
+		case json.Integer:
+			return f32(n), true
+		case json.Float:
+			return f32(n), true
 		}
 		return 0, false
 	}
@@ -406,7 +420,14 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		st_ms, ok4 := opt_i64_ok(o, "started_ms")
 		en_ms, ok5 := opt_i64_ok(o, "ended_ms")
 		click_b, ok6 := opt_bool_ok(o, "clickable")
-		if !(ok1 && ok_cp && ok_t && ok2 && ok3 && ok4 && ok5 && ok6) do continue
+		prog_f, ok_pr := opt_f32_ok(o, "progress")
+		prog_tn, ok_pt := parse_tone_key(o, "progress_tone")
+		cost_s, ok_cs := opt_str_ok(o, "cost_text")
+		ind_i, ok_in := opt_i64_ok(o, "indent")
+		coll_b, ok_cl := opt_bool_ok(o, "collapsed")
+		grp_s, ok_gr := opt_str_ok(o, "group_id")
+		wt_s, ok_wt := opt_str_ok(o, "worktree_cwd")
+		if !(ok1 && ok_cp && ok_t && ok2 && ok3 && ok4 && ok5 && ok6 && ok_pr && ok_pt && ok_cs && ok_in && ok_cl && ok_gr && ok_wt) do continue
 
 		tmp_chips: []Panel_Chip
 		if cv, has := o["chips"]; has {
@@ -435,8 +456,9 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 				lbl, ok_l := ao["label"].(json.String)
 				tn, ok_t := parse_tone(ao)
 				conf, ok_c := opt_bool_ok(ao, "confirm")
-				if !ok_ao || !ok_id || !ok_l || !ok_t || !ok_c { bad_a = true; break }
-				tmp_acts[ai] = {id = aid, label = lbl, tone = tn, confirm = conf}
+				pr_s, ok_p := opt_str_ok(ao, "prompt")
+				if !ok_ao || !ok_id || !ok_l || !ok_t || !ok_c || !ok_p { bad_a = true; break }
+				tmp_acts[ai] = {id = aid, label = lbl, tone = tn, confirm = conf, prompt = pr_s}
 			}
 			if bad_a do continue
 		}
@@ -445,14 +467,26 @@ get_rows :: proc(r: ^Rd, k: string) -> []Panel_Row {
 		if title_s != "" do out[i].title = strings.clone(title_s, r.a)
 		if sub_s != "" do out[i].subtitle = strings.clone(sub_s, r.a)
 		if badge_s != "" do out[i].badge = strings.clone(badge_s, r.a)
+		if cost_s != "" do out[i].cost_text = strings.clone(cost_s, r.a)
+		if grp_s != "" do out[i].group_id = strings.clone(grp_s, r.a)
+		if wt_s != "" do out[i].worktree_cwd = strings.clone(wt_s, r.a)
 		out[i].started_ms, out[i].ended_ms, out[i].clickable = st_ms, en_ms, click_b
+		out[i].progress, out[i].progress_tone, out[i].indent, out[i].collapsed = prog_f, prog_tn, int(ind_i), coll_b
 		if len(tmp_chips) > 0 {
 			out[i].chips = make([]Panel_Chip, len(tmp_chips), r.a)
 			for c, ci in tmp_chips do out[i].chips[ci] = {label = strings.clone(c.label, r.a), tone = c.tone}
 		}
 		if len(tmp_acts) > 0 {
 			out[i].actions = make([]Panel_Row_Action, len(tmp_acts), r.a)
-			for act, ai in tmp_acts do out[i].actions[ai] = {id = strings.clone(act.id, r.a), label = strings.clone(act.label, r.a), tone = act.tone, confirm = act.confirm}
+			for act, ai in tmp_acts {
+				out[i].actions[ai] = {
+					id      = strings.clone(act.id, r.a),
+					label   = strings.clone(act.label, r.a),
+					tone    = act.tone,
+					confirm = act.confirm,
+					prompt  = act.prompt != "" ? strings.clone(act.prompt, r.a) : "",
+				}
+			}
 		}
 	}
 	return out

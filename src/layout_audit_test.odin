@@ -1511,3 +1511,55 @@ atlas_subagent_profiles_card_layout_audit :: proc(t: ^testing.T) {
 	}
 	state.layout.right_open = true
 }
+
+@(test)
+layout_audit_right_sidebar_v2_cards_and_prompt :: proc(t: ^testing.T) {
+	context.allocator = au_reset("")
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-v2-aud"), cwd = strings.clone("/pd-test")}
+	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	chips := make([]core.Panel_Chip, 3)
+	chips[0] = core.Panel_Chip{label = strings.clone("claude-sonnet-4-5"), tone = .Muted}
+	chips[1] = core.Panel_Chip{label = strings.clone("176k/200k"), tone = .Error}
+	chips[2] = core.Panel_Chip{label = strings.clone("run_command"), tone = .Accent}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents · 2 running"), head = true},
+		core.Panel_Row{
+			text = strings.clone("● workflow · 2 agents"), title = strings.clone("workflow · 2 agents"),
+			tone = .Accent, id = strings.clone("wf-aud:group"), group_id = strings.clone("wf-aud"),
+			badge = strings.clone("Running"), cost_text = strings.clone("$0.32"),
+			started_ms = now_ms - 95_000, clickable = true,
+		},
+		core.Panel_Row{
+			text = strings.clone("● deckhand.worker"), title = strings.clone("deckhand.worker"),
+			subtitle = strings.clone("Implement live execution right-sidebar cards and verify zero overlap"),
+			tone = .Warning, id = strings.clone("wf-aud:task-1"), group_id = strings.clone("wf-aud"),
+			indent = 1, badge = strings.clone("Waiting on supervisor"), cost_text = strings.clone("$0.18"),
+			chips = chips, progress = 0.88, progress_tone = .Error,
+			started_ms = now_ms - 45_000, clickable = true,
+		},
+	)
+	append(&pi.panels, p)
+	append(&s.tabs, pi)
+	s.active_tab = pi.id
+	append(&state.open_sessions, s)
+	saved_cur := state.current_session
+	saved_rw := state.layout.right_width
+	saved_ro := state.layout.right_open
+	state.current_session = s.id
+	defer {
+		panel_prompt_close()
+		state.current_session = saved_cur
+		state.layout.right_width = saved_rw
+		state.layout.right_open = saved_ro
+	}
+	state.layout.right_open = true
+	panel_prompt_open(pi.id, "subagents", "wf-aud:task-1", "reply", "Reply to supervisor…", "Reply to supervisor…")
+	for rw in ([]f32{200, core.RIGHT_WIDTH_DEFAULT, 360}) {
+		state.layout.right_width = rw
+		cmds := ui_layout(1280, AUDIT_H)
+		for b in audit(cmds, fmt.tprintf("v2 subagent cards rw=%.0f", rw), 1280) do testing.expectf(t, false, "%s", b)
+	}
+}

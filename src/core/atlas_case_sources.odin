@@ -27,6 +27,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import jg "../jsonguard"
 import sq "../sqlite"
 
 ATLAS_CASE_SOURCES_INTERVAL_S :: 3600
@@ -292,7 +293,7 @@ atlas_skill_uses_in_note :: proc(note: string, roots: []string, dst: ^[dynamic]s
 	args := strings.trim_space(note[close + 1:])
 	codex_extract_managed_skill_reads(args, roots, dst, context.temp_allocator)
 	if strings.equal_fold(tool, "Skill") && strings.has_prefix(args, "{") {
-		if v, perr := json.parse_string(args, allocator = context.temp_allocator); perr == nil {
+		if v, perr := jg.parse_string(args, .JSON, false, context.temp_allocator); perr == nil {
 			if obj, ok := v.(json.Object); ok {
 				for key in ([]string{"skill", "command", "name"}) {
 					if s, sok := obj[key].(json.String); sok {

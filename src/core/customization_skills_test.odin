@@ -376,10 +376,7 @@ test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing
 
 	run_dir := fmt.tprintf("%s/review-run-p2b", env.root)
 	os.make_directory_all(run_dir)
-	raw_payload := fmt.tprintf(
-		`{{"lessons":[],"skills":[],"skill_patches":[{{"name":"aaa-user-skill-00","op":"append_step","text":"2. Extra step.","base_version":1,"base_hash_prefix":%q,"why":"test"}}]}}`,
-		user_hash,
-	)
+	raw_payload := learn_test_ndjson(`{"proposals":[{"kind":"skill_patch","target":"aaa-user-skill-00","op":"append_step","content":"2. Extra step.","why":"test"}]}`)
 	run := Review_Async_Run{
 		run_dir         = run_dir,
 		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
@@ -387,9 +384,9 @@ test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing
 		stdout_raw      = raw_payload,
 		surfaced_skills = []string{"aaa-user-skill-00"},
 	}
-	review_apply_run_proposals(&run)
+	review_apply_typed_proposals(&run)
 	applied_json, _, _ := memory_read_text_nofollow(run.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_json, "does not allow automatic Atlas patches"), applied_json)
+	testing.expect(t, strings.contains(applied_json, "does not allow Atlas patches"), applied_json)
 }
 
 @(test)

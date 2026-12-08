@@ -1054,7 +1054,8 @@ pending_proposals_stage_one_locked :: proc(
 
 	for &existing in entries^ {
 		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
-			if p.kind == "memory" {
+			// Memory-like cards (incl. a re-proposed triggered lesson) consolidate sessions and citations.
+			if p.kind == "memory" || p.kind == "triggered_lesson" {
 				if p.session_id != "" {
 					base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
 					if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {

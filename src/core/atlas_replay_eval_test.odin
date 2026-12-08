@@ -794,7 +794,7 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	_, _, dup_spec := review_check_existing_overlap("Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches", existing[:], context.temp_allocator)
 	testing.expectf(t, dup_spec < 0.70, "specific lesson must not hit symmetric Jaccard >= 0.70 against short rule (got %v)", dup_spec)
 
-	// Apply proposals from Session 16: duplicate of recall/lesson.md (>= 0.70 Jaccard) MUST be hard-suppressed
+	// Apply typed /learn proposals from Session 16: a duplicate of recall/lesson.md MUST NOT stage
 	// while the distinct specific lesson IS staged!
 	run16_dir := fmt.tprintf("%s/run-s16", env.data_dir)
 	_ = os.make_directory_all(run16_dir)
@@ -807,14 +807,14 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 		project       = "atlas-app",
 		project_root  = env.repo_main,
 		session_model = "claude-sonnet-4-5",
-		stdout_raw    = "```json\n{\"lessons\":[" +
-			"{\"text\":\"Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking\",\"kind\":\"lesson\",\"why\":\"dup recall\"}," +
-			"{\"text\":\"Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches\",\"kind\":\"lesson\",\"why\":\"specific new rule\"}" +
-			"],\"skills\":[]}\n```",
+		stdout_raw    = learn_test_ndjson("```json\n{\"proposals\":[" +
+			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:clang_link_err\",\"content\":\"Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking\",\"why\":\"dup recall\"}," +
+			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:nix_linker_err\",\"content\":\"Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches\",\"why\":\"specific new rule\"}" +
+			"]}\n```"),
 	}
-	review_apply_run_proposals(&r16)
+	review_apply_typed_proposals(&r16)
 	app16_raw, a16_err := os.read_entire_file(r16.applied_path, context.temp_allocator)
-	testing.expectf(t, a16_err == nil && strings.contains(string(app16_raw), `"status":"suppressed_duplicate"`), "duplicate proposal must be hard-suppressed: %s", string(app16_raw))
+	testing.expectf(t, a16_err == nil && strings.contains(string(app16_raw), "duplicates an existing Recall entry"), "duplicate proposal must not stage: %s", string(app16_raw))
 	ls16 := run_command(Proposal_List{}, ui)
 	testing.expect(t, ls16.ok && !strings.contains(ls16.data, "quartz_recall_gate_15"), "suppressed duplicate must not be staged")
 	testing.expect(t, strings.contains(ls16.data, "nix clang linker mismatches"), "distinct specific lesson must be staged")
@@ -824,7 +824,8 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	review_install_jobs_launcher()
 	wm_calls_file := fmt.tprintf("%s/s17-wm-calls.txt", env.root)
 	fake_pi := fmt.tprintf("%s/fake-s17-pi.sh", env.root)
-	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n", wm_calls_file)
+	s17_payload := atlas_replay_write_file(t, fmt.tprintf("%s/s17-payload.ndjson", env.root), strings.concatenate({learn_test_ndjson(`{"proposals":[]}`), "\n"}, context.temp_allocator))
+	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\ncat %q\n", wm_calls_file, s17_payload)
 	_ = atlas_replay_write_file(t, fake_pi, fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
@@ -1097,28 +1098,7 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	testing.expect(t, !review_skill_commands_grounded(hallucinated_skill, d20.digest_text), "hallucinated 'pi subagent spawn' MUST fail review_skill_commands_grounded")
 	testing.expect(t, review_skill_commands_grounded(grounded_skill, d20.digest_text), "digest-grounded ./scripts/check-core-boundary.sh MUST pass review_skill_commands_grounded")
 
-	run20_dir := fmt.tprintf("%s/run-s20", env.data_dir)
-	_ = os.make_directory_all(run20_dir)
-	r20 := Review_Async_Run{
-		run_dir      = run20_dir,
-		meta_path    = fmt.tprintf("%s/meta.json", run20_dir),
-		applied_path = fmt.tprintf("%s/applied.json", run20_dir),
-		session_id   = "pi-s20",
-		harness      = "pi",
-		project      = "atlas-app",
-		project_root = env.repo_main,
-		digest_text  = d20.digest_text,
-		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":["+
-			"{{\"name\":\"hallucinated-spawn-skill\",\"description\":\"Spawn subagents\",\"body\":%q,\"evidence\":\"s20\",\"why\":\"test\"}},"+
-			"{{\"name\":\"grounded-boundary-skill\",\"description\":\"Check core boundary\",\"body\":%q,\"evidence\":\"s20\",\"why\":\"test\"}}"+
-			"]}}\n```", hallucinated_skill, grounded_skill),
-	}
-	review_apply_run_proposals(&r20)
-	app20_raw, a20_err := os.read_entire_file(r20.applied_path, context.temp_allocator)
-	testing.expectf(t, a20_err == nil && strings.contains(string(app20_raw), "skill commands not grounded in session digest"), "hallucinated skill rejected by grounding gate: %s", string(app20_raw))
-	ls20 := run_command(Proposal_List{}, ui)
-	testing.expect(t, ls20.ok && !strings.contains(ls20.data, "hallucinated-spawn-skill"), "ungrounded skill must NOT be staged")
-	testing.expect(t, strings.contains(ls20.data, "grounded-boundary-skill"), "grounded skill MUST be staged")
+	// (/learn no longer stages new skills; grounding still gates pattern-synthesis skill proposals.)
 }
 
 // PR 3 (Spec §§5.1 #8/#9/#10/#11 & 5.2): Deterministic Telemetry Precision Replay &

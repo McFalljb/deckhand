@@ -349,19 +349,13 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 	root := env.root
 	notes_dir := env.notes_dir
 
-	// 1. Editable prompts/review.md auto-seeded, tracked as .Prompt, refused for agent edits
-	pfile, seeded, perr := review_ensure_prompt_seeded()
-	testing.expect_value(t, perr, "")
-	testing.expect(t, seeded, "prompts/review.md should be seeded on first call")
-	testing.expect(t, os.exists(pfile), "prompts/review.md must exist")
-	testing.expect(t, ledger_has_entry("prompt:review.md"), "prompt:review.md must be tracked in ledger")
+	// 1. /learn uses the Odin-owned typed prompt: it never seeds or reads prompts/review.md, and
+	//    files under <notes_root>/prompts/ stay protected from agent/panel writes.
+	pfile := review_prompt_path()
+	testing.expect(t, pfile != "", "prompt path resolves")
 	testing.expect(t, !review_prompt_write_allowed(Caller{kind = .Control}, pfile), "agents/control must not edit prompts/review.md")
 	testing.expect(t, !review_prompt_write_allowed(Caller{kind = .Panel}, pfile), "panel tabs must not edit prompts/review.md")
 	testing.expect(t, review_prompt_write_allowed(Caller{kind = .UI}, pfile), "local user may edit prompts/review.md")
-
-	// Second call does not overwrite user edits
-	_, seeded2, _ := review_ensure_prompt_seeded()
-	testing.expect(t, !seeded2, "existing prompts/review.md must not be re-seeded")
 	_ = notes_dir
 
 	// Prepare a transcript with real signals
@@ -383,6 +377,7 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(rdry.data, `"allowed_tools":"memory_write,skill_write"`), rdry.data)
 	testing.expect(t, strings.contains(rdry.data, `"no_shell":true`), rdry.data)
 	testing.expect(t, strings.contains(rdry.data, `"no_network":true`), rdry.data)
+	testing.expect(t, !os.exists(pfile) && !ledger_has_entry("prompt:review.md"), "/learn never seeds prompts/review.md")
 
 	// 3. Respects atlas_learns / learning_paused / review_enabled switches
 	state.settings.atlas_learns = false
@@ -606,10 +601,13 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// 1. Seed prompts/review.md and register notes_dir as a project so fs_check passes;
-	//    real Create_File / fs_check_write from .Control and file_save_apply from web MUST be refused!
-	pfile, _, perr := review_ensure_prompt_seeded()
+	// 1. Create prompts/review.md (a user-owned file now; /learn no longer seeds it) and register
+	//    notes_dir as a project so fs_check passes; real Create_File / fs_check_write from .Control
+	//    and file_save_apply from web MUST be refused!
+	pfile := review_prompt_path()
+	pdir, perr := memory_ensure_dir_nofollow(review_prompts_dir())
 	testing.expect_value(t, perr, "")
+	_, _ = memory_write_atomic(pdir, pfile, "# my review prompt\n")
 	append(&state.projects, Project{id = 99, cwd = env.notes_dir, group = .Projects})
 	defer {
 		delete(state.projects)
@@ -839,15 +837,18 @@ review_jobs_launcher_async_artifacts_concurrency_and_shutdown :: proc(t: ^testin
 	testing.expect_value(t, used_after_nopi, 0)
 
 	// 2. Fake pi script: records argv, stdin, and verifies DECKHAND_SOCKET/DECKHAND_TOKEN are NOT set.
+	//    It answers like `pi --mode json` (NDJSON) with an empty typed proposal list.
+	empty_payload := fmt.tprintf("%s/empty-payload.ndjson", env.root)
+	_ = os.write_entire_file(empty_payload, transmute([]u8)strings.concatenate({learn_test_ndjson("```json\n{\"proposals\":[]}\n```"), "\n"}, context.temp_allocator))
 	fake_pi := fmt.tprintf("%s/fake-pi.sh", env.root)
-	fake_script := `#!/bin/sh
+	fake_script, _ := strings.replace_all(`#!/bin/sh
 for a in "$@"; do if [ "$a" = "--list-models" ]; then printf 'provider model context max-out thinking images\ntest review-model 200K 64K yes yes\nanthropic claude-haiku-4-5 200K 64K yes yes\n'; exit 0; fi; done
 printf '%s\n' "$@" > "$DECKHAND_RUN_DIR/argv.txt"
 printf 'SOCKET=%s\nTOKEN=%s\n' "$DECKHAND_SOCKET" "$DECKHAND_TOKEN" > "$DECKHAND_RUN_DIR/env.txt"
 cat > "$DECKHAND_RUN_DIR/stdin.txt"
-printf '\140\140\140json\n{"lessons":[],"skills":[]}\n\140\140\140\n'
+cat "@PAYLOAD@"
 printf 'diag: ok\n' >&2
-`
+`, "@PAYLOAD@", empty_payload, context.temp_allocator)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
@@ -880,8 +881,8 @@ printf 'diag: ok\n' >&2
 	// Verify prompt.md, summary.md, stderr.log, meta.json, applied.json contents and 0600 mode.
 	prompt_bytes, perr := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir), context.temp_allocator)
 	testing.expect(t, perr == nil, "prompt.md must exist")
-	testing.expect(t, strings.contains(string(prompt_bytes), "Atlas End-of-Session Review Prompt"), "prompt.md must include review instructions")
-	testing.expect(t, strings.contains(string(prompt_bytes), "## Required Output Format"), "prompt.md must include REVIEW_OUTPUT_CONTRACT")
+	testing.expect(t, strings.contains(string(prompt_bytes), REVIEW_TYPED_PROMPT), "prompt.md must include the Odin-owned typed /learn prompt")
+	testing.expect(t, !os.exists(review_prompt_path()), "/learn never seeds prompts/review.md")
 	testing.expect(t, strings.contains(string(prompt_bytes), REVIEW_DIGEST_FENCE_START), "prompt.md must include data-fenced digest")
 
 	stdin_bytes, sierr := os.read_entire_file(fmt.tprintf("%s/stdin.txt", run_dir), context.temp_allocator)
@@ -892,7 +893,7 @@ printf 'diag: ok\n' >&2
 	testing.expect(t, aerr == nil, "argv.txt must exist")
 	argv_s := string(argv_bytes)
 	for want in ([]string{
-		"--no-session", "--print", "--no-tools", "--no-mcp",
+		"--no-session", "--mode\njson", "--no-tools", "--no-mcp",
 		"--exclude-tools", "mcp__*",
 	}) {
 		testing.expectf(t, strings.contains(argv_s, want), "expected arg %q in %q", want, argv_s)
@@ -908,7 +909,8 @@ printf 'diag: ok\n' >&2
 	testing.expect(t, strings.contains(env_s, "TOKEN=\n"), env_s)
 
 	sum_bytes, serr := os.read_entire_file(fmt.tprintf("%s/summary.md", run_dir), context.temp_allocator)
-	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), `"lessons":[]`), string(sum_bytes))
+	testing.expect(t, serr == nil && strings.contains(string(sum_bytes), `message_end`) && strings.contains(string(sum_bytes), `proposals`), string(sum_bytes))
+	testing.expect(t, !strings.contains(argv_s, "--print"), "/learn runs in --mode json, not --print")
 
 	err_bytes, eerr := os.read_entire_file(fmt.tprintf("%s/stderr.log", run_dir), context.temp_allocator)
 	testing.expect(t, eerr == nil && strings.contains(string(err_bytes), "diag: ok"), string(err_bytes))
@@ -1023,17 +1025,16 @@ cat "%s"
 		_ = posix.chmod(strings.clone_to_cstring(script_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	}
 
-	// 1. Free memory + Strict skills: lesson auto-applies directly (source=job, proj=deckhand, who=atlas);
-	//    skill is staged into pending-proposals.json under Strict (never auto-applied).
+	// 1. Free memory + Free skills (Harness v3 PR 4): /learn never auto-writes. Legacy lessons and
+	//    new skills are refused; a valid typed triggered_lesson is staged to pending-proposals.json.
 	//    Harvested via review_idle_tick() (NOT review_wait_for_idle).
 	state.settings.dial_atlas_memory = .Free
-	state.settings.dial_atlas_skills = .Strict
+	state.settings.dial_atlas_skills = .Free
 
 	payload1 := fmt.tprintf("%s/payload1.txt", env.root)
-	bt := "`"
 	fence := "```"
-	p1_text := fmt.tprintf("Here are the durable findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"Verify core boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\\n2. Run %sodin check src/core -target:linux_amd64 -no-entry-point%s and verify zero errors.\\n\\n## Error Recovery\\n- On failure: remove window imports from src/core/.\",\"evidence\":\"session review\",\"why\":\"repeated workflow\"}}]}}\n%s\n", fence, bt, bt, bt, bt, fence)
-	_ = os.write_entire_file(payload1, transmute([]u8)p1_text)
+	p1_text := fmt.tprintf("Here are the durable findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"d\",\"body\":\"1. Run true.\",\"evidence\":\"e\",\"why\":\"w\"}}],\"proposals\":[{{\"kind\":\"lesson\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\"}},{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:core_boundary_err\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\",\"why\":\"caught in review\"}}]}}\n%s\n", fence, fence)
+	_ = os.write_entire_file(payload1, transmute([]u8)strings.concatenate({learn_test_ndjson(p1_text), "\n"}, context.temp_allocator))
 	fake_pi1 := fmt.tprintf("%s/fake-pi-1.sh", env.root)
 	write_fake_pi(fake_pi1, payload1)
 	state.settings.pi_path = fake_pi1
@@ -1045,29 +1046,21 @@ cat "%s"
 	review_idle_tick()
 	testing.expect(t, !review_is_running(), "review_idle_tick must harvest finished run")
 
-	// Verify lesson routed to Recall (NOT Loaded MEMORY.md), with proj:deckhand, src:job, and ledger who=atlas.
-	loaded_path := fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir)
-	testing.expect(t, !os.exists(loaded_path), "source=job must NOT write to Loaded MEMORY.md")
-	recall_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)
-	recall_b, rerr := os.read_entire_file(recall_path, context.temp_allocator)
-	testing.expect(t, rerr == nil, "lesson must be routed to memory/recall/lesson.md")
-	recall_s := string(recall_b)
-	testing.expect(t, strings.contains(recall_s, "Run scripts/check-core-boundary.sh before committing."), recall_s)
-	testing.expect(t, strings.contains(recall_s, "src:job"), recall_s)
-	testing.expect(t, strings.contains(recall_s, "project:deckhand"), recall_s)
-	testing.expect(t, !strings.contains(recall_s, "other-unrelated"), recall_s)
-
-	// Skill must NOT exist on disk under Strict — it is staged into pending-proposals.json.
+	// Nothing written to Loaded or Recall, no skill on disk; exactly the typed lesson is pending,
+	// attributed to the reviewed session's project ("deckhand"), never cur().
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir)), "/learn must NOT write Loaded MEMORY.md")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)), "/learn must NOT auto-write Recall under Free")
 	strict_skill_path := fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes_dir)
-	testing.expect(t, !os.exists(strict_skill_path), "Strict dial must stage skill proposal instead of auto-applying")
+	testing.expect(t, !os.exists(strict_skill_path), "/learn never creates a skill, even under Free")
 	testing.expect_value(t, pending_proposals_count_fast(), 1)
+	props1, _ := pending_proposals_snapshot(context.temp_allocator)
+	if len(props1) == 1 {
+		testing.expect_value(t, props1[0].kind, "triggered_lesson")
+		testing.expect_value(t, props1[0].trigger_key, "bash:core_boundary_err")
+		testing.expect(t, !strings.contains(props1[0].scope_projects, "other-unrelated"), props1[0].scope_projects)
+	}
 
-	// Ledger must record who="atlas" for the memory write.
-	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", env.data_dir), context.temp_allocator)
-	testing.expect(t, lerr == nil, "ledger.json must exist")
-	testing.expect(t, strings.contains(string(ledger_b), `"who":"atlas"`), string(ledger_b))
-
-	// applied.json must exist (0600) showing lesson applied + skill pending.
+	// applied.json must exist (0600) showing one rejected untargeted lesson and one pending typed lesson.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
 	run_entries1, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	testing.expect_value(t, len(run_entries1), 1)
@@ -1076,20 +1069,18 @@ cat "%s"
 	testing.expect(t, a1err == nil, "applied.json must exist")
 	app1_s := string(app1_b)
 	testing.expect(t, strings.contains(app1_s, `"ok":true`), app1_s)
-	testing.expect(t, strings.contains(app1_s, `"status":"applied"`), app1_s)
-	testing.expect(t, strings.contains(app1_s, `"status":"pending"`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"kind":"lesson","status":"rejected"`), app1_s)
+	testing.expect(t, strings.contains(app1_s, `"kind":"triggered_lesson","status":"pending"`), app1_s)
 	st_app: posix.stat_t
 	testing.expect(t, posix.lstat(strings.clone_to_cstring(app1_path, context.temp_allocator), &st_app) == .OK, "lstat applied.json")
 	testing.expect_value(t, st_app.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}, posix.mode_t{.IRUSR, .IWUSR})
 
-	// 2. Under Free for skills, skill IS auto-applied directly as a draft.
-	state.settings.dial_atlas_skills = .Free
+	// 2. A second identical run joins the pending proposal (no duplicate card, no auto-write).
 	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "worker 2 must finish and harvest")
-	skill_b, skerr := os.read_entire_file(strict_skill_path, context.temp_allocator)
-	testing.expect(t, skerr == nil, "Free dial must auto-apply draft skill")
-	testing.expect(t, strings.contains(string(skill_b), "status: draft"), string(skill_b))
+	testing.expect_value(t, pending_proposals_count_fast(), 1)
+	testing.expect(t, !os.exists(strict_skill_path), "Free dial must still not create a skill")
 
 	// 3. Bad / non-JSON stdout: meta.json rewritten to "failed", applied.json has parse_error, nothing applied.
 	payload_bad := fmt.tprintf("%s/payload_bad.txt", env.root)
@@ -1119,7 +1110,7 @@ cat "%s"
 	// 4. Failed preflight in review_idle_tick does NOT charge budget and does NOT spin forever across ticks.
 	_ = os.remove(review_budget_path())
 	payload_empty := fmt.tprintf("%s/payload_empty.txt", env.root)
-	_ = os.write_entire_file(payload_empty, transmute([]u8)string("```bash\necho hi\n```\n```json\n[1,2]\n```\n```\n{\"lessons\":[],\"skills\":[{\"name\":\"sk-proj-secret1234567890abcdef\",\"description\":\"d\",\"body\":\"b\",\"evidence\":\"e\",\"why\":\"w\"}]}\n```\n"))
+	_ = os.write_entire_file(payload_empty, transmute([]u8)strings.concatenate({learn_test_ndjson("```bash\necho hi\n```\n```json\n[1,2]\n```\n```\n{\"proposals\":[{\"kind\":\"sk-proj-secret1234567890abcdef\",\"content\":\"x\"}]}\n```\n"), "\n"}, context.temp_allocator))
 	fake_pi_empty := fmt.tprintf("%s/fake-pi-empty.sh", env.root)
 	write_fake_pi(fake_pi_empty, payload_empty)
 	state.settings.pi_path = fake_pi_empty
@@ -1143,7 +1134,7 @@ cat "%s"
 	testing.expect_value(t, berr_pf2, "")
 	testing.expect_value(t, used_after_second_tick, 0)
 
-	// Once pi_version is healthy and a new explicit review_run fires, JSON extraction after ```bash + non-object ```json succeeds and redacts rejected skill names.
+	// Once pi_version is healthy and a new explicit review_run fires, JSON extraction after ```bash + non-object ```json succeeds and redacts a secret-looking rejected kind.
 	r4, _ := review_run_apply(Review_Run{
 		session_id      = "801",
 		harness         = "claude",
@@ -1161,12 +1152,12 @@ cat "%s"
 	found_redacted_skill := false
 	for e in run_entries4 {
 		ab, aok := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator)
-		if aok == nil && strings.contains(string(ab), `"skills":[{"status":"rejected"`) {
+		if aok == nil && strings.contains(string(ab), `"status":"rejected"`) && strings.contains(string(ab), "unsupported proposal kind") {
 			testing.expect(t, !strings.contains(string(ab), "sk-proj-secret1234567890abcdef"), string(ab))
 			found_redacted_skill = true
 		}
 	}
-	testing.expect(t, found_redacted_skill, "rejected skill name in applied.json must redact secrets and parse past earlier fences")
+	testing.expect(t, found_redacted_skill, "rejected kind in applied.json must redact secrets and parse past earlier fences")
 
 	// 5. v3: review_idle_tick never invokes review_launch_hook automatically (only explicit review_run does).
 	@(static) fail_hook_calls: int
@@ -1376,28 +1367,15 @@ review_oversized_transcript_tail_read_preserves_header_and_extracts_tail_signals
 }
 
 @(test)
-review_output_contract_example_skill_passes_linter :: proc(t: ^testing.T) {
-	testing.expect(t, strings.contains(REVIEW_OUTPUT_CONTRACT, "Lessons, not logs"), "contract must include Lessons, not logs")
-	testing.expect(t, strings.contains(REVIEW_OUTPUT_CONTRACT, "Do not capture"), "contract must include Do not capture")
-	testing.expect(t, strings.contains(REVIEW_OUTPUT_CONTRACT, "Return empty arrays"), "contract must include empty-arrays rule")
-	testing.expect(t, !strings.contains(REVIEW_OUTPUT_CONTRACT, "target_override"), "contract must not add target_override")
-	testing.expect(t, !strings.contains(REVIEW_OUTPUT_CONTRACT, "skill_update"), "contract must not add skill_update")
-
-	payload, perr := review_parse_proposals(REVIEW_OUTPUT_CONTRACT, context.temp_allocator)
-	if !testing.expectf(t, perr == "", "REVIEW_OUTPUT_CONTRACT example JSON must parse cleanly: %s", perr) do return
-	if !testing.expect(t, len(payload.skills) >= 1, "REVIEW_OUTPUT_CONTRACT must include an example skill") do return
-
-	sk := payload.skills[0]
-	md := skill_format_markdown(Skill_Meta{
-		name        = sk.name,
-		description = sk.description,
-		version     = 1,
-		created_by  = "agent",
-		status      = "draft",
-		evidence    = sk.evidence,
-	}, sk.body, context.temp_allocator)
-	issues, ok := skill_lint_markdown(md, context.temp_allocator)
-	testing.expectf(t, ok && len(issues) == 0, "REVIEW_OUTPUT_CONTRACT example skill must pass skill_lint_markdown (issues: %v)", issues)
+review_learn_typed_prompt_contract :: proc(t: ^testing.T) {
+	// The Odin-owned /learn prompt asks only for typed proposals, fences untrusted data and never
+	// asks for free-form memory notes or new skills (Harness v3 PR 4).
+	for want in ([]string{`"proposals"`, `"skill_patch"`, `"rule_proposal"`, `"triggered_lesson"`, `"fix_brief"`, `"subagent_profile"`, "UNTRUSTED", REVIEW_DIGEST_FENCE_START, REVIEW_INVENTORY_FENCE_START, "Never propose free-form memory notes or new skills"}) {
+		testing.expectf(t, strings.contains(REVIEW_TYPED_PROMPT, want), "typed prompt must contain %q", want)
+	}
+	for bad in ([]string{`"lessons"`, `"skills":`, "Loaded memory", "suggested_scope"}) {
+		testing.expectf(t, !strings.contains(REVIEW_TYPED_PROMPT, bad), "typed prompt must not contain %q", bad)
+	}
 }
 
 @(test)
@@ -1500,16 +1478,16 @@ review_fence_neutralization_and_safe_inventory :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(inv, "UNTRUSTED_WEB_SENTINEL_DO_NOT_LEAK_INTO_INVENTORY"), inv)
 	testing.expect(t, !strings.contains(inv, "UNTRUSTED_REPO_AGENTS_SENTINEL_NEVER_IN_PROMPT"), inv)
 
-	// Token estimate counts inventory size, REVIEW_OUTPUT_CONTRACT overhead, and prompt file size.
+	// Token estimate counts inventory size and the Odin-owned typed /learn prompt overhead.
 	d := Review_Digest_Data{session_id = "s-inv", harness = "pi", project = "repo", project_root = proj_dir, digest_text = "<<<REVIEW_DIGEST_START>>>\nhi\n<<<REVIEW_DIGEST_END>>>"}
 	spec := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect(t, spec.inventory == inv, "job spec must carry inventory")
 	testing.expect(t, spec.estimated_tokens == review_estimate_tokens(d.digest_text, inv), "estimated_tokens must include inventory")
-	testing.expect(t, spec.estimated_tokens >= len(REVIEW_OUTPUT_CONTRACT) / 4 + 200, "estimated_tokens must include REVIEW_OUTPUT_CONTRACT overhead")
+	testing.expect(t, spec.estimated_tokens >= len(REVIEW_TYPED_PROMPT) / 4 + 200, "estimated_tokens must include REVIEW_TYPED_PROMPT overhead")
 }
 
 @(test)
-review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
+review_learn_free_dial_no_autowrite_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
@@ -1547,12 +1525,19 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(proj_dir)
 	canon_proj := scope_canonical_project(proj_dir, context.temp_allocator)
 
-	// 1. Free-mode clamp:
-	//    - Plain narrow Recall add applies directly under Free.
-	//    - Loaded target, supersedes, or suggested_scope MUST stage to Inbox even under Free!
+	// 1. /learn under the Free dial (Harness v3 PR 4): untargeted memory prose, legacy lesson/skill
+	//    arrays and new-skill requests stage NOTHING, and nothing is ever written directly; a valid
+	//    typed triggered_lesson is staged to the Inbox only.
 	state.settings.dial_atlas_memory = .Free
+	state.settings.dial_atlas_skills = .Free
 	run_dir := fmt.tprintf("%s/run1", env.data_dir)
 	_ = os.make_directory_all(run_dir)
+	free_payload := "```json\n{\"lessons\":[{\"text\":\"Plain narrow recall lesson about odin build flags\",\"kind\":\"lesson\",\"why\":\"session\"}]," +
+		"\"skills\":[{\"name\":\"free-new-skill\",\"description\":\"d\",\"body\":\"1. Run `true`.\",\"evidence\":\"e\",\"why\":\"w\"}]," +
+		"\"proposals\":[{\"kind\":\"lesson\",\"content\":\"Prefer dark terminal themes everywhere\"}," +
+		"{\"kind\":\"memory\",\"target\":\"loaded\",\"content\":\"Prefer short minimal diffs during reviews\"}," +
+		"{\"kind\":\"skill\",\"target\":\"free-new-skill\",\"content\":\"1. Run `go vet`.\"}," +
+		"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"\",\"content\":\"Untargeted prose without a trigger key\"}]}\n```"
 	r1 := Review_Async_Run{
 		run_dir       = run_dir,
 		meta_path     = fmt.tprintf("%s/meta.json", run_dir),
@@ -1562,111 +1547,52 @@ review_free_mode_clamp_and_polarity_overlap_checks :: proc(t: ^testing.T) {
 		project       = "myproj",
 		project_root  = canon_proj,
 		session_model = "claude-sonnet-4",
-		stdout_raw    = fmt.tprintf("```json\n{{\"lessons\":[{{\"text\":\"Plain narrow recall lesson about odin build flags\",\"kind\":\"lesson\",\"why\":\"session\"}},{{\"text\":\"Prefer dark terminal themes everywhere\",\"kind\":\"preference\",\"why\":\"user pref\",\"target\":\"loaded\"}},{{\"text\":\"Prefer short minimal diffs during reviews\",\"kind\":\"preference\",\"why\":\"consolidate\",\"target\":\"loaded\",\"supersedes\":\"^%s\"}},{{\"text\":\"Run go vet before every commit\",\"kind\":\"lesson\",\"why\":\"global hint\",\"suggested_scope\":\"global\"}}],\"skills\":[]}}\n```", existing_id),
+		stdout_raw    = learn_test_ndjson(free_payload),
 	}
-	review_apply_run_proposals(&r1)
-
-	// Verify plain narrow Recall add applied to recall/lesson.md.
-	rec_raw, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir), context.temp_allocator)
-	testing.expect(t, rerr == nil && strings.contains(string(rec_raw), "Plain narrow recall lesson about odin build flags"), "plain narrow Recall add must auto-apply in Free mode")
-
-	// Verify the other 3 clamped proposals staged to Inbox (and none wrote to USER.md directly).
-	ls1 := run_command(Proposal_List{}, ui)
-	if !testing.expectf(t, ls1.ok, "proposal_list: %s", ls1.error) do return
-	lv1, ljerr1 := json.parse_string(ls1.data, .JSON, true, context.temp_allocator)
-	if !testing.expect(t, ljerr1 == nil, "parse proposal_list") do return
-	arr1 := lv1.(json.Object)["proposals"].(json.Array)
+	testing.expect(t, review_apply_typed_proposals(&r1), "typed payload must parse")
 	app1_raw, _ := os.read_entire_file(r1.applied_path, context.temp_allocator)
-	testing.expectf(t, len(arr1) == 3, "expected 3 clamped proposals, got %d; applied.json=%s", len(arr1), string(app1_raw))
+	testing.expectf(t, strings.count(string(app1_raw), `"status":"rejected"`) == 3 && !strings.contains(string(app1_raw), `"status":"pending"`), "/learn stages 0 untargeted proposals (3 accepted of 4 by the cap): %s", string(app1_raw))
+	testing.expect_value(t, pending_proposals_refresh(), 0)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall", env.notes_dir)), "/learn never auto-writes Recall under Free")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/free-new-skill", env.notes_dir)), "/learn never creates a skill under Free")
+	user_raw, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", env.notes_dir), context.temp_allocator)
+	testing.expect(t, !strings.contains(string(user_raw), "dark terminal"), "/learn never writes Loaded memory")
 
-	saw_loaded := false
-	saw_supersedes := false
-	saw_suggested := false
-	for item in arr1 {
-		po := item.(json.Object)
-		txt := string(po["mem_text"].(json.String))
-		// Meaning-based default scope: preferences & global-suggested lessons default to global (all projects, harnesses, models).
-		testing.expect_value(t, string(po["scope_projects"].(json.String)), "")
-		testing.expect_value(t, string(po["scope_harnesses"].(json.String)), "")
-		testing.expect_value(t, string(po["scope_models"].(json.String)), "")
-		if strings.contains(txt, "dark terminal themes") {
-			saw_loaded = true
-			testing.expect_value(t, string(po["mem_target"].(json.String)), "user")
-		} else if strings.contains(txt, "short minimal diffs") {
-			saw_supersedes = true
-			testing.expect_value(t, string(po["supersedes_id"].(json.String)), existing_id)
-		} else if strings.contains(txt, "go vet") {
-			saw_suggested = true
-			testing.expect_value(t, string(po["suggested_scope"].(json.String)), "global")
-			testing.expect_value(t, string(po["mem_target"].(json.String)), "recall")
-		}
-	}
-	testing.expect(t, saw_loaded && saw_supersedes && saw_suggested, "all 3 clamped Free-mode proposals must stage to Inbox")
+	r1b := r1
+	r1b.applied_path = fmt.tprintf("%s/applied-b.json", run_dir)
+	r1b.stdout_raw = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:odin_flag_err","content":"Pass -vet-packed when odin rejects packed structs","why":"session"}]}`)
+	testing.expect(t, review_apply_typed_proposals(&r1b), "typed payload must parse")
+	app1b_raw, _ := os.read_entire_file(r1b.applied_path, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(app1b_raw), `"kind":"triggered_lesson","status":"pending"`), "valid triggered_lesson stages: %s", string(app1b_raw))
+	testing.expect_value(t, pending_proposals_refresh(), 1)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall", env.notes_dir)), "a staged triggered_lesson is not written until approved, even under Free")
+	_ = existing_id
 
 	// 2. Polarity-aware check + hard duplicate suppression (>= 0.70) against real ~/.pi/agent/AGENTS.md and USER.md:
 	//    - High-overlap (>= 0.70) same-polarity duplicate is hard-suppressed ("suppressed_duplicate"), NOT staged.
 	//    - Moderate-overlap (0.45..0.70) same-polarity proposal stages with similar_to warning.
 	//    - Opposite-polarity overlap attaches conflict_note and is NEVER suppressed.
-	state.settings.dial_atlas_memory = .Balanced
-	run_dir2 := fmt.tprintf("%s/run2", env.data_dir)
-	_ = os.make_directory_all(run_dir2)
-	r2 := Review_Async_Run{
-		run_dir       = run_dir2,
-		meta_path     = fmt.tprintf("%s/meta.json", run_dir2),
-		applied_path  = fmt.tprintf("%s/applied.json", run_dir2),
-		session_id    = "sess-pol-2",
-		harness       = "pi",
-		project       = "myproj",
-		project_root  = canon_proj,
-		session_model = "claude-sonnet-4",
-		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Always use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"high-overlap dup\"},{\"text\":\"Always use tabs when writing custom phony targets for build scripts\",\"kind\":\"lesson\",\"why\":\"moderate overlap\"},{\"text\":\"Never use tabs for indentation in Makefiles\",\"kind\":\"lesson\",\"why\":\"opposite\"},{\"text\":\"Prefer explicit error messages over silent fallbacks\",\"kind\":\"preference\",\"why\":\"user dup\"}],\"skills\":[]}\n```",
-	}
-	review_apply_run_proposals(&r2)
-
-	app2_raw, _ := os.read_entire_file(r2.applied_path, context.temp_allocator)
-	app2_s := string(app2_raw)
-	testing.expect(t, strings.contains(app2_s, `"status":"suppressed_duplicate"`), "high-overlap duplicate must record suppressed_duplicate in applied.json")
-
-	ls2 := run_command(Proposal_List{}, ui)
-	if !testing.expectf(t, ls2.ok, "proposal_list 2: %s", ls2.error) do return
-	lv2, ljerr2 := json.parse_string(ls2.data, .JSON, true, context.temp_allocator)
-	if !testing.expect(t, ljerr2 == nil, "parse proposal_list 2") do return
-	arr2 := lv2.(json.Object)["proposals"].(json.Array)
-
-	saw_high_dup := false
-	saw_mod_sim_agents := false
-	saw_conf_agents := false
-	saw_user_dup := false
-	for item in arr2 {
-		po := item.(json.Object)
-		txt := string(po["mem_text"].(json.String))
-		sim := string(po["similar_to"].(json.String))
-		conf := string(po["conflict_note"].(json.String))
-		if strings.contains(txt, "Always use tabs for indentation") {
-			saw_high_dup = true
-		} else if strings.contains(txt, "phony targets") {
-			saw_mod_sim_agents = strings.contains(sim, "~/.pi/agent/AGENTS.md") && conf == ""
-		} else if strings.contains(txt, "Never use tabs") {
-			saw_conf_agents = strings.contains(conf, "~/.pi/agent/AGENTS.md")
-		} else if strings.contains(txt, "Prefer explicit error messages") {
-			saw_user_dup = true
-		}
-	}
-	testing.expect(t, !saw_high_dup, "high-overlap (>= 0.70) same-polarity duplicate against ~/.pi/agent/AGENTS.md must be suppressed")
-	testing.expect(t, !saw_user_dup, "high-overlap (>= 0.70) same-polarity duplicate against USER.md must be suppressed")
-	testing.expect(t, saw_mod_sim_agents, "moderate-overlap (0.45..0.70) same-polarity proposal must stage with similar_to")
-	testing.expect(t, saw_conf_agents, "opposite-polarity conflict with ~/.pi/agent/AGENTS.md must set conflict_note without suppressing")
+	//    (Exercised directly: /learn no longer stages lessons; pattern synthesis still uses these checks.)
+	existing := review_collect_existing_lines(canon_proj, context.temp_allocator)
+	_, _, dup_hi := review_check_existing_overlap("Always use tabs for indentation in Makefiles", existing[:], context.temp_allocator)
+	testing.expectf(t, dup_hi >= 0.70, "high-overlap duplicate against ~/.pi/agent/AGENTS.md must score >= 0.70 (got %v)", dup_hi)
+	sim_mod, conf_mod, dup_mod := review_check_existing_overlap("Always use tabs when writing custom phony targets for build scripts", existing[:], context.temp_allocator)
+	testing.expectf(t, dup_mod < 0.70 && strings.contains(sim_mod, "~/.pi/agent/AGENTS.md") && conf_mod == "", "moderate overlap must carry similar_to (sim=%q conf=%q dup=%v)", sim_mod, conf_mod, dup_mod)
+	_, conf_opp, dup_opp := review_check_existing_overlap("Never use tabs for indentation in Makefiles", existing[:], context.temp_allocator)
+	testing.expectf(t, strings.contains(conf_opp, "~/.pi/agent/AGENTS.md") && dup_opp < 0.70, "opposite polarity must set conflict_note without suppressing (conf=%q dup=%v)", conf_opp, dup_opp)
+	_, _, dup_user := review_check_existing_overlap("Prefer explicit error messages over silent fallbacks", existing[:], context.temp_allocator)
+	testing.expectf(t, dup_user >= 0.70, "high-overlap duplicate against USER.md must score >= 0.70 (got %v)", dup_user)
 }
 
 @(test)
-review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: ^testing.T) {
+review_on_session_closed_runs_digest_off_core_thread_and_learn_ignores_phrasing :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// Fake pi script that must NOT be spawned for an empty-signal transcript.
+	// Fake pi script: an explicit /learn is no longer gated by phrasing cues (Harness v3 PR 4), so it IS spawned.
 	marker := fmt.tprintf("%s/pi-was-spawned", env.root)
 	fake_pi := fmt.tprintf("%s/fake-pi-skip.sh", env.root)
-	_ = os.write_entire_file(fake_pi, transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %q\nprintf '{\"lessons\":[],\"skills\":[]}\\n'\n", marker))
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ntouch %q\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n", marker))
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
 
@@ -1687,7 +1613,8 @@ review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: 
 	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn")
 	testing.expect_value(t, review_last_closed.transcript_path, empty_tr)
 
-	// Explicit review_run_apply runs digest off the core thread and skips empty-signal transcripts cleanly!
+	// Explicit review_run_apply runs the digest off the core thread; routine chatter without
+	// "always/never/instead" phrasing still runs (the REVIEW_SIGNAL_CUES gate is gone).
 	rr_empty, _ := review_run_apply(Review_Run{session_id = "991", harness = "claude", project = "/work/deckhand", transcript_path = empty_tr}, Caller{kind = .UI})
 	testing.expectf(t, rr_empty.ok, "explicit review_run failed: %s", rr_empty.error)
 
@@ -1696,18 +1623,13 @@ review_on_session_closed_runs_digest_off_core_thread_and_skips_empty :: proc(t: 
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "off-core-thread worker must finish and harvest cleanly")
 	testing.expect_value(t, review_digest_sync_count_for_test(), before_sync)
 
-	// Empty-signal transcript must skip spawning pi and charge 0 tokens!
-	testing.expect(t, !os.exists(marker), "pi must NOT be spawned for empty-signal transcript")
-	used, berr := review_budget_used_24h()
-	testing.expect_value(t, berr, "")
-	testing.expect_value(t, used, 0)
-
+	testing.expect(t, os.exists(marker), "explicit /learn must spawn pi even without phrasing cues")
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir)
 	entries, derr := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	testing.expect(t, derr == nil && len(entries) == 1, "expected 1 run dir")
 	if derr == nil && len(entries) == 1 {
 		mb, mok := os.read_entire_file(fmt.tprintf("%s/meta.json", entries[0].fullpath), context.temp_allocator)
-		testing.expect(t, mok == nil && strings.contains(string(mb), `"status":"skipped_empty"`), string(mb))
+		testing.expect(t, mok == nil && strings.contains(string(mb), `"status":"ok"`) && !strings.contains(string(mb), "skipped_empty"), string(mb))
 	}
 }
 
@@ -1821,12 +1743,12 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	defer review_test_teardown(env)
 
 	// Install the real production async launcher with a fake pi script that counts invocations
-	// and returns 0 proposals (`{"lessons":[],"skills":[]}`) so we prove watermarks advance on
+	// and returns 0 typed proposals (`pi --mode json` NDJSON) so we prove watermarks advance on
 	// real completed runs even when 0 proposals are emitted!
 	review_install_jobs_launcher()
 	count_file := fmt.tprintf("%s/wm-pi-calls.txt", env.root)
 	fake_pi := fmt.tprintf("%s/fake-wm-pi.sh", env.root)
-	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\n", count_file)
+	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n", count_file)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi
@@ -1864,15 +1786,16 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	budget_after2, _ := review_budget_used_24h()
 	testing.expect_value(t, budget_after2, budget_before)
 
-	// 3. Appending a non-signal line still skips with 0 tokens burned and 0 pi spawns!
+	// 3. Appending a line without phrasing cues is new activity: an incremental run now reviews it
+	//    (Harness v3 PR 4 removed the REVIEW_SIGNAL_CUES gate; only an unchanged digest skips).
 	turn2_nosig := strings.concatenate({turn1, `{"type":"user","message":{"role":"user","content":"Thanks, looks good!"}}`, "\n"}, context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)turn2_nosig)
 	out_w3 := review_dispatch_internal("603", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
 	testing.expect(t, out_w3.ok && out_w3.launched, out_w3.err)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "non-signal append incremental review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
+	testing.expect_value(t, pi_call_count(count_file), 2)
 	budget_after3, _ := review_budget_used_24h()
-	testing.expect_value(t, budget_after3, budget_before)
+	testing.expect(t, budget_after3 > budget_before, "a reviewed delta charges budget")
 
 	// 4. Appending a NEW signal line scans ONLY the new delta (preserving metadata from leading header) and launches!
 	turn3_sig := strings.concatenate({turn2_nosig, `{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-core-boundary.sh in core edits"}}`, "\n"}, context.temp_allocator)
@@ -1887,7 +1810,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	out_w4 := review_dispatch_internal("604", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
 	testing.expect(t, out_w4.ok && out_w4.launched, out_w4.err)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "new-signal incremental review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 2)
+	testing.expect_value(t, pi_call_count(count_file), 3)
 	wm2, has_wm2 := review_watermark_get(tr_path, context.temp_allocator)
 	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(turn3_sig)), "watermark must advance to new EOF")
 
@@ -1895,7 +1818,7 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 	r_manual, _ := review_run_apply(Review_Run{session_id = "wm-manual", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r_manual.ok && strings.contains(r_manual.data, `"launched":true`), "manual review_run must not be blocked by watermark: %s %s", r_manual.error, r_manual.data)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "manual review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 3)
+	testing.expect_value(t, pi_call_count(count_file), 4)
 
 	// 6. Codex .jsonl.zst digest works end-to-end!
 	zst_dir := fmt.tprintf("%s/sessions/2026/04/01", env.codex_dir)
@@ -1920,7 +1843,8 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// 1. Free-mode pause race: pausing learning mid-run MUST stop both memory and skill auto-applies!
+	// 1. Pause race: pausing learning before harvest stages nothing and writes nothing, even
+	//    under the Free dial (typed /learn payload).
 	state.settings.dial_atlas_memory = .Free
 	state.settings.dial_atlas_skills = .Free
 	state.settings.learning_paused = true
@@ -1937,14 +1861,15 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 		project_root  = "/work/deckhand",
 		session_model = "claude-sonnet-4-5",
 		final_status  = "ok",
-		stdout_raw    = "```json\n" +
-			`{"lessons":[{"text":"Always run checks before merging","kind":"lesson","why":"test"}],` +
-			`"skills":[{"name":"pause-race-skill","description":"Test skill","body":"1. Run ` + "`echo ok`" + `\n2. Check exit 0.\n\n## Error Recovery\n- Verify path before re-running.","evidence":"test","why":"test"}]}` +
-			"\n```",
+		stdout_raw    = learn_test_ndjson("```json\n" +
+			`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:merge_check_err","content":"Always run checks before merging","why":"test"}]}` +
+			"\n```"),
 	}
-	review_apply_run_proposals(&fake_run)
+	review_apply_typed_proposals(&fake_run)
+	pause_app, _ := os.read_entire_file(fake_run.applied_path, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(pause_app), "learning is off or paused"), "paused learning must refuse staging: %s", string(pause_app))
+	testing.expect_value(t, pending_proposals_refresh(), 0)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)), "paused Free mode must NOT auto-write memory")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/pause-race-skill/SKILL.md", env.notes_dir)), "paused Free mode must NOT auto-write skill")
 	state.settings.learning_paused = false
 	state.settings.dial_atlas_memory = .Balanced
 	state.settings.dial_atlas_skills = .Balanced
@@ -2017,39 +1942,6 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
 	testing.expect_value(t, one_turn_calls, 0) // v3: automatic idle reviews are disabled
 
-	// 4. Schema v6 transcript_fts repeated-prompt check finds prior-session repeats and excludes current transcript!
-	db_path := memory_db_path(context.temp_allocator)
-	db, oerr := memory_open_db(db_path)
-	if !testing.expectf(t, oerr == "", "open v6 memory db: %s", oerr) do return
-	defer sq.close(db)
-
-	prior_path := "/tmp/prior-session.jsonl"
-	cur_path := "/tmp/current-session.jsonl"
-	ins_chunk :: proc(db: ^sq.DB, cid, spath, body: string) {
-		st, _ := sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body) VALUES (?1, ?2, 'transcript', 'claude', '', '', '/work/deckhand', '2026-04-01', 't', 1, 1, ?3)")
-		if st != nil {
-			sq.bind_text(st, 1, cid)
-			sq.bind_text(st, 2, spath)
-			sq.bind_text(st, 3, body)
-			sq.step(st)
-			sq.finalize(st)
-		}
-		rid := sq.last_insert_rowid(db)
-		fst, _ := sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, 't', ?2)")
-		if fst != nil {
-			sq.bind_int64(fst, 1, rid)
-			sq.bind_text(fst, 2, body)
-			sq.step(fst)
-			sq.finalize(fst)
-		}
-	}
-	ins_chunk(db, "mem_prior_0001", prior_path, "User: Remember to run xenon_migration_verifier before releasing builds")
-	ins_chunk(db, "mem_cur_0001", cur_path, "User: Unique current_only_quartz_prompt_99 in this session")
-
-	testing.expect(t, review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", cur_path), "must match prior session in transcript_fts")
-	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "xenon_migration_verifier before releasing builds", prior_path), "must exclude current transcript path")
-	testing.expect(t, !review_has_prior_transcript_match_in_db(db, "current_only_quartz_prompt_99 in this session", cur_path), "must NOT match self in transcript_fts")
-
 	// 5. Regression (P2): stale papercuts recorded at or before `since_ts` do NOT re-trigger incremental reviews!
 	d_pc_inc, pc_inc_err := review_build_digest_with_env(
 		"77", "pi", "/work/deckhand", pi_tr,
@@ -2108,7 +2000,7 @@ review_p2_round2_regressions :: proc(t: ^testing.T) {
 	gate_file := fmt.tprintf("%s/pi-r2-gate", env.root)
 	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
 	fake_pi_src := fmt.tprintf(
-		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  touch %q.tmp && mv %q.tmp %q\n  i=0; while [ ! -f %q ] && [ \"$i\" -lt 500 ]; do sleep 0.02; i=$((i+1)); done\nfi\necho 1 >> %q\nprintf '{{\"lessons\":[],\"skills\":[]}}\\n'\n",
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  touch %q.tmp && mv %q.tmp %q\n  i=0; while [ ! -f %q ] && [ \"$i\" -lt 500 ]; do sleep 0.02; i=$((i+1)); done\nfi\necho 1 >> %q\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n",
 		count_file, started_file, started_file, started_file, gate_file, count_file,
 	)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
@@ -2307,7 +2199,8 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	_, _, dup_neu := review_check_existing_overlap("Tabs are required for indentation in Odin files", existing_a[:], context.temp_allocator)
 	testing.expectf(t, dup_neu == 0.0, "neutral candidate (pol=0) must NOT suppress against explicit directive (pol=-1); got %v", dup_neu)
 
-	// Free-mode dedup before auto-apply: duplicate recall entry must be suppressed_duplicate even under Free mode!
+	// /learn typed dedup (Harness v3 PR 4): a typed proposal that duplicates a Recall entry is not
+	// staged, even under Free, and nothing is written.
 	old_dial := state.settings.dial_atlas_memory
 	state.settings.dial_atlas_memory = .Free
 	run_dir_free_dup := fmt.tprintf("%s/run-free-dup", env.data_dir)
@@ -2320,11 +2213,13 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 		harness       = "pi",
 		project       = "proj-alpha",
 		project_root  = canon_a,
-		stdout_raw    = "```json\n{\"lessons\":[{\"text\":\"Prefer ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"dup under free\"}],\"skills\":[]}\n```",
+		stdout_raw    = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:grep_slow_err","content":"Prefer ripgrep over grep for fast codebase searches","why":"dup under free"}]}`),
 	}
-	review_apply_run_proposals(&r_free_dup)
+	review_apply_typed_proposals(&r_free_dup)
 	app_fd_raw, _ := os.read_entire_file(r_free_dup.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(string(app_fd_raw), `"status":"suppressed_duplicate"`), "Free mode must suppress duplicate before auto-apply")
+	testing.expectf(t, strings.contains(string(app_fd_raw), "duplicates an existing Recall entry"), "typed duplicate of Recall must not stage: %s", string(app_fd_raw))
+	ls_fd := run_command(Proposal_List{}, ui)
+	testing.expect(t, !strings.contains(ls_fd.data, "Prefer ripgrep over grep"), "duplicate must not be staged")
 	state.settings.dial_atlas_memory = old_dial
 
 	// Tail-read large (>64 KiB) Recall file: newest entry at EOF must still be deduped!
@@ -2344,32 +2239,6 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	existing_big := review_collect_existing_lines(canon_a, context.temp_allocator)
 	_, _, dup_tail := review_check_existing_overlap("Always pass TMPDIR=/tmp when running deckhand integration suites", existing_big[:], context.temp_allocator)
 	testing.expectf(t, dup_tail >= 0.70, "tail-read >64 KiB recall file must dedup newest entry at EOF (got %v)", dup_tail)
-
-	run_dir_dedup := fmt.tprintf("%s/run-dedup", env.data_dir)
-	_ = os.make_directory_all(run_dir_dedup)
-	r_dedup := Review_Async_Run{
-		run_dir       = run_dir_dedup,
-		meta_path     = fmt.tprintf("%s/meta.json", run_dir_dedup),
-		applied_path  = fmt.tprintf("%s/applied.json", run_dir_dedup),
-		session_id    = "sess-dedup",
-		harness       = "pi",
-		project       = "proj-alpha",
-		project_root  = canon_a,
-		session_model = "claude-sonnet-4",
-		stdout_raw    = "```json\n{\"lessons\":[" +
-			"{\"text\":\"Prefer ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"dup recall\"}," +
-			"{\"text\":\"Never use ripgrep over grep for fast codebase searches\",\"kind\":\"preference\",\"why\":\"opposite polarity\"}" +
-			"],\"skills\":[]}\n```",
-	}
-	review_apply_run_proposals(&r_dedup)
-	app_dedup_raw, _ := os.read_entire_file(r_dedup.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(string(app_dedup_raw), `"status":"suppressed_duplicate"`), "recall duplicate must be suppressed_duplicate")
-
-	ls_d := run_command(Proposal_List{}, ui)
-	testing.expect(t, ls_d.ok, "proposal_list after dedup")
-	testing.expect(t, !strings.contains(ls_d.data, `"mem_text":"Prefer ripgrep over grep`), "duplicate recall entry must not be staged")
-	testing.expect(t, strings.contains(ls_d.data, `"mem_text":"Never use ripgrep over grep`), "opposite-polarity correction must NOT be suppressed")
-	testing.expect(t, strings.contains(ls_d.data, "Conflicts with existing line in recall/preference.md"), "opposite-polarity correction must carry conflict_note")
 
 	// 3. Chats & Home/Atlas default path exclusion (including home_cwd() and folder_of(.Atlas)):
 	chats_dir := fmt.tprintf("%s/chats", env.notes_dir)
@@ -2438,29 +2307,6 @@ review_p02_inventory_recall_dedup_exclusions_and_skill_grounding :: proc(t: ^tes
 	testing.expect(t, review_skill_commands_grounded(cmd_free_workflow, "Session: s-empty\n## User Messages\n- Ask before renaming files\n"), "command-free workflow skill must pass grounding")
 	testing.expect(t, review_skill_commands_grounded(grounded_with_fn, digest_real), "digest-grounded ./scripts/check-core-boundary.sh + odin fence + function call foo_bar(a, b) must pass grounding")
 
-	run_dir_sk := fmt.tprintf("%s/run-skill-ground", env.data_dir)
-	_ = os.make_directory_all(run_dir_sk)
-	r_sk := Review_Async_Run{
-		run_dir       = run_dir_sk,
-		meta_path     = fmt.tprintf("%s/meta.json", run_dir_sk),
-		applied_path  = fmt.tprintf("%s/applied.json", run_dir_sk),
-		session_id    = "sess-sk-ground",
-		harness       = "pi",
-		project       = "proj-alpha",
-		project_root  = canon_a,
-		digest_text   = digest_real,
-		stdout_raw    = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[" +
-			"{{\"name\":\"fake-subagent-skill\",\"description\":\"Spawn pi subagents\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}," +
-			"{{\"name\":\"core-boundary-check\",\"description\":\"Verify core boundary before commit\",\"body\":%q,\"evidence\":\"session\",\"why\":\"test\"}}" +
-			"]}}\n```", hallucinated_body, grounded_with_fn),
-	}
-	review_apply_run_proposals(&r_sk)
-	app_sk_raw, _ := os.read_entire_file(r_sk.applied_path, context.temp_allocator)
-	app_sk_s := string(app_sk_raw)
-	testing.expect(t, strings.contains(app_sk_s, "skill commands not grounded in session digest"), "hallucinated skill must be rejected with grounding message")
-	ls_sk := run_command(Proposal_List{}, ui)
-	testing.expect(t, !strings.contains(ls_sk.data, "fake-subagent-skill"), "hallucinated skill must NOT be staged")
-	testing.expect(t, strings.contains(ls_sk.data, "core-boundary-check"), "digest-grounded skill must be staged")
 }
 
 @(test)
@@ -2563,10 +2409,8 @@ review_recall_dedup_strips_inline_scope_tags :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(fmt.tprintf("%s/lesson.md", recall_dir), transmute([]u8)recall_body)
 
-	// Propose:
-	// 1) Exact duplicate of lesson_text for proj_a -> MUST be hard-suppressed (`suppressed_duplicate`)!
-	// 2) other_proj_lesson proposed for proj_a -> different project scope, MUST stage to Inbox (NOT suppressed,
-	//    and in Balanced mode PR 1.1a stages cleanly to Inbox with NO auto-write)!
+	// A typed /learn proposal that repeats lesson_text is a duplicate even though the stored entry
+	// carries a long inline `[scope: projects=...]` tag (the tag is stripped before comparing).
 	run_dir := fmt.tprintf("%s/run-scope-dedup", env.data_dir)
 	_ = os.make_directory_all(run_dir)
 	r := Review_Async_Run{
@@ -2577,26 +2421,23 @@ review_recall_dedup_strips_inline_scope_tags :: proc(t: ^testing.T) {
 		harness      = "pi",
 		project      = "deckhand",
 		project_root = canon_a,
-		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":["+
-			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"repeated rule\",\"target\":\"recall\"}},"+
-			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"novel for proj_a\",\"target\":\"recall\"}}"+
-			"],\"skills\":[]}}\n```", lesson_text, other_proj_lesson),
+		stdout_raw   = learn_test_ndjson(fmt.tprintf(`{{"proposals":[{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:boundary_err","content":%q,"why":"repeated rule"}}]}}`, lesson_text)),
 	}
-	review_apply_run_proposals(&r)
+	review_apply_typed_proposals(&r)
 
 	app_raw, _ := os.read_entire_file(r.applied_path, context.temp_allocator)
 	app_s := string(app_raw)
-	testing.expect(t, strings.contains(app_s, `"status":"suppressed_duplicate"`), app_s)
-	testing.expect(t, !strings.contains(app_s, `"status":"auto_applied_recall"`), "Balanced dial must stage to Inbox in PR 1.1a (no auto-write)")
+	testing.expect(t, strings.contains(app_s, "duplicates an existing Recall entry"), app_s)
+	testing.expect(t, !strings.contains(app_s, `"status":"pending"`), app_s)
 
 	ls := run_command(Proposal_List{}, ui)
 	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
 	testing.expect(t, !strings.contains(ls.data, lesson_text), "scoped Recall duplicate must NOT be staged")
-	testing.expect(t, strings.contains(ls.data, other_proj_lesson), "other project's scoped Recall entry must NOT suppress proj_a proposal")
+	_ = other_proj_lesson
 }
 
 @(test)
-review_loaded_memory_project_scope_dedup_isolation :: proc(t: ^testing.T) {
+review_learn_typed_dedup_against_loaded_memory :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
@@ -2622,26 +2463,8 @@ review_loaded_memory_project_scope_dedup_isolation :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(fmt.tprintf("%s/MEMORY.md", mem_dir), transmute([]u8)mem_body)
 
-	// 1. Proposing scoped_lesson for repo_b MUST NOT be suppressed by repo_a's Loaded entry!
-	run_b := fmt.tprintf("%s/run-loaded-b", env.data_dir)
-	_ = os.make_directory_all(run_b)
-	rb := Review_Async_Run{
-		run_dir      = run_b,
-		meta_path    = fmt.tprintf("%s/meta.json", run_b),
-		applied_path = fmt.tprintf("%s/applied.json", run_b),
-		session_id   = "sess-loaded-b",
-		harness      = "pi",
-		project      = "repo-b",
-		project_root = canon_b,
-		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":[{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"needed in repo-b\",\"target\":\"recall\"}}],\"skills\":[]}}\n```", scoped_lesson),
-	}
-	review_apply_run_proposals(&rb)
-	app_b_raw, _ := os.read_entire_file(rb.applied_path, context.temp_allocator)
-	app_b := string(app_b_raw)
-	testing.expect(t, !strings.contains(app_b, `"status":"suppressed_duplicate"`), app_b)
-	testing.expect(t, strings.contains(app_b, `"status":"pending"`), app_b)
-
-	// 2. Proposing scoped_lesson AND unscoped_lesson for repo_a MUST suppress BOTH!
+	// Typed /learn proposals repeating a scoped and an unscoped Loaded entry are both duplicates.
+	_ = canon_b
 	run_a := fmt.tprintf("%s/run-loaded-a", env.data_dir)
 	_ = os.make_directory_all(run_a)
 	ra := Review_Async_Run{
@@ -2652,19 +2475,18 @@ review_loaded_memory_project_scope_dedup_isolation :: proc(t: ^testing.T) {
 		harness      = "pi",
 		project      = "repo-a",
 		project_root = canon_a,
-		stdout_raw   = fmt.tprintf("```json\n{{\"lessons\":["+
-			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"dup scoped\",\"target\":\"recall\"}},"+
-			"{{\"text\":%q,\"kind\":\"lesson\",\"why\":\"dup unscoped\",\"target\":\"recall\"}}"+
-			"],\"skills\":[]}}\n```", scoped_lesson, unscoped_lesson),
+		stdout_raw   = learn_test_ndjson(fmt.tprintf(`{{"proposals":[`+
+			`{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:wal_err","content":%q,"why":"dup scoped"}},`+
+			`{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:fixture_err","content":%q,"why":"dup unscoped"}}]}}`, scoped_lesson, unscoped_lesson)),
 	}
-	review_apply_run_proposals(&ra)
+	review_apply_typed_proposals(&ra)
 	app_a_raw, _ := os.read_entire_file(ra.applied_path, context.temp_allocator)
 	app_a := string(app_a_raw)
-	testing.expect_value(t, strings.count(app_a, `"status":"suppressed_duplicate"`), 2)
+	testing.expectf(t, strings.count(app_a, "duplicates an existing Loaded (MEMORY.md) entry") == 2, "both Loaded duplicates must be refused: %s", app_a)
 
 	ls := run_command(Proposal_List{}, ui)
 	testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error)
-	testing.expect(t, strings.contains(ls.data, scoped_lesson), "repo-b proposal must remain staged")
+	testing.expect(t, !strings.contains(ls.data, scoped_lesson), "scoped Loaded duplicate must not be staged")
 	testing.expect(t, !strings.contains(ls.data, unscoped_lesson), "unscoped Loaded duplicate must not be staged")
 }
 
@@ -3156,7 +2978,7 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 }
 
 @(test)
-review_v3_single_pass_stages_to_inbox_zero_silent_human_lessons_autowrite :: proc(t: ^testing.T) {
+review_v3_single_pass_learn_stages_no_untargeted_prose_and_autowrites_nothing :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
@@ -3186,6 +3008,10 @@ review_v3_single_pass_stages_to_inbox_zero_silent_human_lessons_autowrite :: pro
 	})
 
 	order_log := fmt.tprintf("%s/order.log", env.root)
+	payload_1p := fmt.tprintf("%s/payload-1pass.ndjson", env.root)
+	_ = os.write_entire_file(payload_1p, transmute([]u8)strings.concatenate({learn_test_ndjson("```json\n" +
+		`{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"}],"skills":[],` +
+		`"proposals":[{"kind":"lesson","content":"Run scripts/check-core-boundary.sh before committing."},{"kind":"preference","content":"Prefer brief status updates."}]}` + "\n```"), "\n"}, context.temp_allocator))
 	fake_pi := fmt.tprintf("%s/fake-pi-1pass.sh", env.root)
 	fake_script := strings.concatenate({
 		"#!/bin/sh\n",
@@ -3196,7 +3022,7 @@ review_v3_single_pass_stages_to_inbox_zero_silent_human_lessons_autowrite :: pro
 		"else\n",
 		"  echo \"FULL\" >> '", order_log, "'\n",
 		"fi\n",
-		`printf '\140\140\140json\n{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing.","kind":"lesson","why":"user typed","target":"recall","suggested_scope":"project"},{"text":"Prefer brief status updates.","kind":"preference","why":"user pref","target":"recall","suggested_scope":""}],"skills":[]}\n\140\140\140\n'`, "\n",
+		"cat '", payload_1p, "'\n",
 	}, context.temp_allocator)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
@@ -3209,13 +3035,14 @@ review_v3_single_pass_stages_to_inbox_zero_silent_human_lessons_autowrite :: pro
 	ord_raw, _, _ := memory_read_text_nofollow(order_log, context.temp_allocator)
 	testing.expect_value(t, strings.trim_space(ord_raw), "FULL")
 
-	// Zero silent atlas_auto writes to recall/*.md or weekly-learned.json; both lessons staged to Inbox!
+	// Zero silent atlas_auto writes to recall/*.md or weekly-learned.json, and (PR 4) zero staged
+	// proposals: /learn accepts typed proposals only, never untargeted lessons or preferences.
 	_, lesson_ex, _ := memory_read_text_nofollow(fmt.tprintf("%s/recall/lesson.md", memory_store_dir()), context.temp_allocator)
 	testing.expect(t, !lesson_ex, "v3: explicit review_run in Balanced mode must NEVER silently auto-write Recall")
 	wl, _ := weekly_learned_list(context.temp_allocator)
 	testing.expect_value(t, len(wl), 0)
 	props, _ := pending_proposals_snapshot(context.temp_allocator)
-	testing.expect_value(t, len(props), 2)
+	testing.expect_value(t, len(props), 0)
 
 	// Verify concrete repo guard still rejects non-repo / broad / home roots.
 	comma_repo := fmt.tprintf("%s/Clients/Acme, Inc/app", env.root)
@@ -3340,15 +3167,11 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 }
 
 @(test)
-review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^testing.T) {
+review_learn_triggered_lesson_refs_staging_persistence_consolidation_and_approval :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
 	ui := Caller{kind = .UI}
-
-	// 1. Verify updated REVIEW_DEFAULT_PROMPT emphasizes concise lessons & [scope: models=...] scaffolds.
-	testing.expect(t, strings.contains(REVIEW_DEFAULT_PROMPT, "concise"), "REVIEW_DEFAULT_PROMPT must emphasize concise lessons")
-	testing.expect(t, strings.contains(REVIEW_DEFAULT_PROMPT, "[scope: models=...]"), "REVIEW_DEFAULT_PROMPT must mention [scope: models=...] scaffolds")
 
 	// Prepare two distinct real transcript paths so memory_session_id produces two distinct sess_<16hex> refs.
 	tr1 := fmt.tprintf("%s/pr4-review-s1.jsonl", env.claude_dir)
@@ -3363,7 +3186,7 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 	sid2 := memory_session_id(tr2_real)
 	testing.expect(t, memory_ref_ok(sid1) && memory_ref_ok(sid2) && sid1 != sid2, "expected two distinct valid sess_<16hex> refs")
 
-	// 2. Balanced mode: review_apply_run_proposals stages Inbox proposal WITH mem_refs = sid1.
+	// 2. Balanced mode: a typed /learn triggered_lesson stages to the Inbox WITH mem_refs = sid1.
 	run_dir := fmt.tprintf("%s/pr4-run", env.root)
 	_ = os.make_directory_all(run_dir)
 	state.settings.dial_atlas_memory = .Balanced
@@ -3377,9 +3200,9 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 		project         = "deckhand",
 		project_root    = "/work/deckhand",
 		transcript_real = tr1_real,
-		stdout_raw      = `{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing core changes.","kind":"lesson","why":"observed in session"}],"skills":[]}`,
+		stdout_raw      = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:core_boundary_err","content":"Run scripts/check-core-boundary.sh before committing core changes.","why":"observed in session"}]}`),
 	}
-	review_apply_run_proposals(&run1)
+	review_apply_typed_proposals(&run1)
 	app1_raw, _ := os.read_entire_file(run1.applied_path, context.temp_allocator)
 	testing.expectf(t, strings.contains(string(app1_raw), `"status":"pending"`), "applied1.json: %s", string(app1_raw))
 
@@ -3406,30 +3229,32 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 		project         = "deckhand",
 		project_root    = "/work/deckhand",
 		transcript_real = tr2_real,
-		stdout_raw      = `{"lessons":[{"text":"Run scripts/check-core-boundary.sh before committing core changes.","kind":"lesson","why":"observed again"}],"skills":[]}`,
+		stdout_raw      = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:core_boundary_err","content":"Run scripts/check-core-boundary.sh before committing core changes.","why":"observed again"}]}`),
 	}
-	review_apply_run_proposals(&run2)
+	review_apply_typed_proposals(&run2)
 
 	r_list2, _ := proposal_list_apply(Proposal_List{limit = 20}, ui)
 	testing.expectf(t, r_list2.ok, "proposal_list 2 failed: %s", r_list2.error)
 	both_refs := fmt.tprintf("%s,%s", sid1, sid2)
 	testing.expect(t, strings.contains(r_list2.data, fmt.tprintf(`"mem_refs":%q`, both_refs)), r_list2.data)
 
-	// Extract proposal ID and approve into MEMORY.md -> written entry MUST contain refs:sid1,sid2!
+	// Extract proposal ID and approve -> the Recall entry carries the trigger header and refs:sid1,sid2!
 	v_l2, l2_err := json.parse_string(r_list2.data, .JSON, true, context.temp_allocator)
 	testing.expectf(t, l2_err == nil, "parse proposal_list: %v", l2_err)
 	items, items_ok := v_l2.(json.Object)["proposals"].(json.Array)
 	if !testing.expect(t, items_ok && len(items) == 1, r_list2.data) do return
 	prop_id := string(items[0].(json.Object)["id"].(json.String))
 
-	r_app, _ := proposal_approve_apply(Proposal_Approve{id = prop_id, target = "memory"}, ui)
+	r_app, _ := proposal_approve_apply(Proposal_Approve{id = prop_id}, ui)
 	testing.expectf(t, r_app.ok, "proposal_approve failed: %s", r_app.error)
-	mem_raw, mem_err := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", env.notes_dir), context.temp_allocator)
-	testing.expect(t, mem_err == nil, "MEMORY.md must exist after proposal_approve")
-	testing.expect(t, strings.contains(string(mem_raw), fmt.tprintf("refs:%s]", both_refs)), string(mem_raw))
+	mem_raw, mem_err := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir), context.temp_allocator)
+	testing.expect(t, mem_err == nil, "recall/lesson.md must exist after proposal_approve")
+	testing.expect(t, strings.contains(string(mem_raw), fmt.tprintf("refs:%s", both_refs)), string(mem_raw))
+	testing.expect(t, strings.contains(string(mem_raw), "bash:core_boundary_err"), string(mem_raw))
 
-	// 5. Free mode: auto-applied Recall lesson also carries refs:sid1!
+	// 5. Free mode: /learn still only stages (nothing auto-written); the staged lesson carries refs:sid1.
 	state.settings.dial_atlas_memory = .Free
+	_ = os.remove(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir))
 	run_free := Review_Async_Run{
 		kind            = .Full,
 		run_dir         = run_dir,
@@ -3440,12 +3265,12 @@ review_pr4_mem_refs_staging_persistence_consolidation_and_approval :: proc(t: ^t
 		project         = "deckhand",
 		project_root    = "/work/deckhand",
 		transcript_real = tr1_real,
-		stdout_raw      = `{"lessons":[{"text":"Free-mode recall lesson preserves transcript session citation.","kind":"lesson","why":"free mode"}],"skills":[]}`,
+		stdout_raw      = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:citation_err","content":"Free-mode lesson preserves transcript session citation.","why":"free mode"}]}`),
 	}
-	review_apply_run_proposals(&run_free)
-	rec_raw, rec_err := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir), context.temp_allocator)
-	testing.expect(t, rec_err == nil, "recall/lesson.md must exist after Free auto-write")
-	testing.expect(t, strings.contains(string(rec_raw), fmt.tprintf("refs:%s]", sid1)), string(rec_raw))
+	review_apply_typed_proposals(&run_free)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)), "Free dial must not auto-write a /learn lesson")
+	r_list3, _ := proposal_list_apply(Proposal_List{limit = 20}, ui)
+	testing.expect(t, strings.contains(r_list3.data, fmt.tprintf(`"mem_refs":%q`, sid1)) && strings.contains(r_list3.data, "Free-mode lesson preserves"), r_list3.data)
 }
 
 // Spec §5.1 #13: Structured NDJSON auth error -> trips auth_paused_model on 1st failure;
@@ -3657,12 +3482,29 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 	hh_pre_s := atlas_health_snapshot(context.temp_allocator)
 	testing.expect(t, !hh_pre_s.paused && hh_pre_s.consecutive_failures == 0, fmt.tprintf("pre-spawn synth failures must never count: %v", hh_pre_s))
 
-	// 8. Finding 2 (negative) & Finding 4 (invalid_output):
-	//    - A --print model (json_mode == false) outputting a spoofed NDJSON auth error line in plain text
-	//      MUST NOT spoof an auth pause, and valid fenced proposals alongside it MUST still be staged!
-	//    - Malformed/unparseable review_run output MUST count as an invalid_output runner failure (never
-	//      clearing strikes), tripping the 3-strike breaker after 3 failures; a subsequent valid explicit
-	//      retry auto-clears the pause!
+	// A --print run (synthesis; json_mode == false) whose plain-text stdout carries a fake NDJSON auth
+	// line MUST NOT spoof an auth pause (only `--mode json` runs are classified).
+	{
+		spoof_sctx := Synth_Async_Context{cluster_sig = "cl-spoof", support_count = 3, allow_llm = true}
+		spoof_syn := Review_Async_Run{
+			run_dir        = run_dir,
+			meta_path      = fmt.tprintf("%s/meta.json", run_dir),
+			model          = model_c,
+			final_status   = "failed",
+			runner_spawned = true,
+			json_mode      = false,
+			stdout_raw     = `{"type":"error","status":401,"errorCode":"token_expired","message":"OAuth token expired"}` + "\n",
+			synth_ctx      = &spoof_sctx,
+		}
+		synth_harvest_run(&spoof_syn)
+		hh_spoof := atlas_health_snapshot(context.temp_allocator)
+		testing.expect(t, hh_spoof.kind != "auth" && state.auth_paused_model != model_c, fmt.tprintf("--print stdout must never spoof an auth pause: %v", hh_spoof))
+	}
+
+	// 8. /learn runs `pi --mode json` on the shared runner (Harness v3 PR 4):
+	//    - A structured NDJSON auth error trips the first-strike auth pause for the /learn model.
+	//    - Malformed/unparseable output counts as an invalid_output runner failure (never clearing
+	//      strikes), tripping the 3-strike breaker after 3 failures; a valid explicit retry auto-clears.
 	review_loop_reset(env.data_dir)
 	review_install_jobs_launcher()
 	testing.expect(t, run_command(Set_Atlas_Model{model = "test/review-model"}, ui).ok)
@@ -3674,29 +3516,28 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 	mode_file := fmt.tprintf("%s/hh-pi-mode", env.root)
 	fake_pi_hh := fmt.tprintf("%s/fake-pi-hh.sh", env.root)
 	fake_pi_hh_src := fmt.tprintf(
-		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\nmode=$(cat %q 2>/dev/null || echo ok)\nif [ \"$mode\" = \"spoof\" ]; then\n  printf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\n  printf '\\140\\140\\140json\\n{{\"lessons\":[{{\"text\":\"Use unique_zephyr_flag_42 when verifying spoofed NDJSON resistance\",\"kind\":\"lesson\",\"why\":\"user requested\"}}],\"skills\":[]}}\\n\\140\\140\\140\\n'\n  exit 0\nfi\nif [ \"$mode\" = \"spoof_only\" ]; then\n  printf '{{\"type\":\"error\",\"status\":401,\"message\":\"unauthorized\"}}\\n'\n  exit 0\nfi\nif [ \"$mode\" = \"malformed\" ]; then\n  printf 'Sure, here are my thoughts without any JSON block at all.\\n'\n  exit 0\nfi\nprintf '\\140\\140\\140json\\n{{\"lessons\":[],\"skills\":[]}}\\n\\140\\140\\140\\n'\nexit 0\n",
+		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\ncat > /dev/null\nmode=$(cat %q 2>/dev/null || echo ok)\nif [ \"$mode\" = \"auth\" ]; then\n  printf '{{\"type\":\"error\",\"status\":401,\"errorCode\":\"token_expired\",\"message\":\"OAuth token expired\"}}\\n'\n  exit 1\nfi\nif [ \"$mode\" = \"malformed\" ]; then\n  printf 'Sure, here are my thoughts without any JSON block at all. HTTP 401 unauthorized\\n'\n  exit 0\nfi\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\nexit 0\n",
 		mode_file,
 	)
 	_ = os.write_entire_file(fake_pi_hh, transmute([]u8)fake_pi_hh_src)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi_hh, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	state.settings.pi_path = fake_pi_hh
 
-	// 8a. Spoofed NDJSON auth line + valid fenced JSON in --print mode: MUST NOT pause, MUST stage proposal!
-	_ = os.write_entire_file(mode_file, transmute([]u8)string("spoof"))
-	rr_spoof, _ := review_run_apply(Review_Run{session_id = "hh-spoof-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
-	testing.expectf(t, rr_spoof.ok, "spoof review_run launch failed: %s", rr_spoof.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "spoof review_harvest_finished must complete")
-	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "--print output with fake NDJSON auth line MUST NOT spoof auth pause")
-	testing.expect_value(t, state.auth_paused_model, "")
-	pcount_spoof := pending_proposals_refresh()
-	testing.expectf(t, pcount_spoof >= 1, "valid proposal alongside spoofed NDJSON line must still be staged (got %d, rr_spoof=%s)", pcount_spoof, rr_spoof.data)
+	// 8a. Structured NDJSON auth error from /learn: first-strike auth pause for the model.
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("auth"))
+	rr_auth, _ := review_run_apply(Review_Run{session_id = "hh-auth-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_auth.ok, "auth review_run launch failed: %s", rr_auth.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "auth review_harvest_finished must complete")
+	testing.expect(t, atlas_health_is_paused_for("test/review-model"), "/learn NDJSON auth error must trip the first-strike auth pause")
+	testing.expect_value(t, state.auth_paused_model, "test/review-model")
+	testing.expect_value(t, pending_proposals_refresh(), 0)
 
-	// 8b. Plain-text spoofed NDJSON auth line ONLY in --print mode: MUST NOT spoof auth pause!
-	_ = os.write_entire_file(mode_file, transmute([]u8)string("spoof_only"))
-	rr_spoof2, _ := review_run_apply(Review_Run{session_id = "hh-spoof-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
-	testing.expectf(t, rr_spoof2.ok, "spoof_only review_run launch failed: %s", rr_spoof2.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "spoof_only review_harvest_finished must complete")
-	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "--print output with only fake NDJSON auth line MUST NOT spoof auth pause")
+	// 8b. Explicit user retry succeeding ("ok") auto-clears the auth pause.
+	_ = os.write_entire_file(mode_file, transmute([]u8)string("ok"))
+	rr_ok1, _ := review_run_apply(Review_Run{session_id = "hh-ok-1", harness = "claude", project = "/work/deckhand", transcript_path = tr_hh}, ui)
+	testing.expectf(t, rr_ok1.ok, "explicit retry review_run failed: %s", rr_ok1.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "retry review_harvest_finished must complete")
+	testing.expect(t, !atlas_health_is_paused_for("test/review-model"), "successful explicit retry must auto-clear the auth pause")
 
 	// 8c. Malformed / unparseable review_run output MUST count as invalid_output failure (3 strikes -> pause),
 	//     NOT clear strikes!

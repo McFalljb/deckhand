@@ -92,7 +92,7 @@ and job run unless the user's own environment sets it (theirs wins).
   skills/
     <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
   prompts/
-    review.md                    editable end-of-session review prompt (auto-seeded, user-only)
+    review.md                    legacy user-editable review prompt (no longer seeded or read by /learn)
     curator.md                   editable weekly Curator prompt (auto-seeded, user-only)
   instructions/
     CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
@@ -485,10 +485,11 @@ controlled by the local user from the Atlas Page and CLI.
   pi, Claude Code and Codex (`SessionStart` hooks).
 - **Toolless end-of-session review runner** (`src/core/review_loop.odin`): builds a deterministic,
   secret-redacted, data-fenced digest in Odin from session transcripts (no LLM), then runs
-  `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__*` with no extensions or socket
-  environment against `<notes root>/prompts/review.md` and `REVIEW_OUTPUT_CONTRACT`. The JSON
-  output is validated and applied on the core thread via `memory_write_apply` and
-  `skill_write_apply` under `REVIEW_CALLER`. Run artifacts are written `0600` `O_NOFOLLOW` under
+  `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__*` with no extensions or socket
+  environment on the shared Atlas runner queue (`src/core/atlas_runner.odin`), using the Odin-owned
+  `REVIEW_TYPED_PROMPT`. The typed JSON reply is validated on the core thread and staged only
+  (never applied) through `atlas_stage_typed_fix` (`src/core/atlas_typed_staging.odin`), the same
+  path the Investigator uses. Run artifacts are written `0600` `O_NOFOLLOW` under
   `<data dir>/jobs/atlas-review/runs/`. Runs are gated by a rolling 24-hour token budget
   (`<data dir>/metrics/review-budget.json`) and a >30% 7-day undo circuit breaker. Friction reports
   (`papercut_report`, `deckhand papercut`) write Recall-only notes under

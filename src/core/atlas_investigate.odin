@@ -713,31 +713,7 @@ investigate_worker_finish :: proc(r: ^Review_Async_Run) {
 
 @(private = "package")
 investigate_dedup_hit :: proc(cand: string, ctx: ^Investigate_Async_Context) -> string {
-	if strings.trim_space(cand) == "" do return ""
-	check_raw :: proc(cand, raw, where_: string) -> string {
-		it := raw
-		for line in strings.split_lines_iterator(&it) {
-			t := strings.trim_space(line)
-			if t == "" do continue
-			text := t
-			if e, ok := memory_parse_entry_line(t); ok && e.text != "" do text = e.text
-			else if strings.has_prefix(text, "- ") do text = text[2:]
-			if semantic_dedup_is_duplicate(cand, text) do return fmt.tprintf("duplicates an existing %s entry", where_)
-		}
-		return ""
-	}
-	if h := check_raw(cand, ctx.inv_snap.user_raw, "Loaded (USER.md)"); h != "" do return h
-	if h := check_raw(cand, ctx.inv_snap.mem_raw, "Loaded (MEMORY.md)"); h != "" do return h
-	for raw in ctx.inv_snap.recall_raw do if h := check_raw(cand, raw, "Recall"); h != "" do return h
-	if ctx.single_proj != "" {
-		if txt, ok := review_read_text_bounded(fmt.tprintf("%s/AGENTS.md", ctx.single_proj), 256 * 1024, true, context.temp_allocator); ok {
-			if h := check_raw(cand, txt, "repo AGENTS.md"); h != "" do return h
-		}
-	}
-	if rej, rerr := rejection_recent_summaries(0, context.temp_allocator); rerr == "" {
-		for item in rej do if semantic_dedup_is_duplicate(cand, item) do return "duplicates a rejected proposal"
-	}
-	return ""
+	return atlas_typed_dedup_hit(cand, ctx.inv_snap, ctx.single_proj)
 }
 
 // Drops clearly non-matching NDJSON lines early while streaming (pi writes {"type":... first)
@@ -928,115 +904,12 @@ investigate_route_finding :: proc(f: Investigate_Finding, ctx: ^Investigate_Asyn
 		}
 	}
 	if ctx.dup_note != "" do return not_staged(ctx.dup_note)
-	summary := cut_utf8(redact_secrets(memory_clean_single_line(f.summary)), 200)
-	why := cut_utf8(redact_secrets(memory_clean_single_line(f.cause)), 240)
-	content := strings.trim_space(f.fix.content)
-
-	stage :: proc(p: Pending_Proposal, cand: string) -> Investigate_Route {
-		if blocked, reason, rerr := rejection_is_blocked_any_scope(p.signature, p.kind, cand); blocked || rerr != "" {
-			return {outcome = "not_staged", note = rerr != "" ? fmt.tprintf("rejection check failed: %s", rerr) : (reason != "" ? reason : "suppressed by a previous rejection")}
-		}
-		id, already, serr := pending_proposals_stage(p, context.temp_allocator)
-		if serr != "" do return {outcome = "not_staged", note = serr}
-		return {outcome = "staged", kind = p.kind, proposal_id = id, note = already ? "already pending" : ""}
-	}
-
-	switch f.fix.kind {
-	case "skill_patch":
-		name := strings.trim_space(f.fix.target)
-		op := f.fix.op
-		if !skill_name_ok(name) do return not_staged("invalid skill name")
-		if op != "append_step" && op != "append_recovery" do return not_staged("skill_patch op must be append_step or append_recovery")
-		if cs.target_kind == "skill" && cs.target_name != "" && name != cs.target_name do return not_staged("skill_patch must target the Case's skill")
-		if cs.target_kind != "skill" && !strings.contains(ctx.evidence_text, name) do return not_staged("the patched skill does not appear in the evidence")
-		recs, rerr := skills_list_records(context.temp_allocator)
-		if rerr != "" do return not_staged(rerr)
-		rec: Skill_Record
-		found := false
-		for sr in recs do if sr.meta.name == name { rec, found = sr, true; break }
-		if !found do return not_staged("skill not found")
-		if rec.meta.status == "archived" || rec.effective_status == "archived" do return not_staged("skill is archived")
-		if rec.meta.locked do return not_staged("skill is locked")
-		if !rec.meta.allow_atlas_patches do return not_staged("skill does not allow Atlas patches")
-		if rec.meta.scope.invalid do return not_staged("skill has invalid scope frontmatter")
-		if _, _, perr := skill_patch_project(rec.body, op, content, context.temp_allocator); perr != "" do return not_staged(perr)
-		// base_version and the base hash always come from Odin's live skill snapshot, never the model.
-		return stage(Pending_Proposal{
-			kind = "skill_patch", case_id = cs.case_id,
-			signature = proposal_skill_patch_signature(name, op, content, context.temp_allocator),
-			summary = cut_utf8(fmt.tprintf("Edit %s (%s): %s", name, op == "append_recovery" ? "add recovery" : "add step", summary), 200), why = why,
-			skill_name = name, skill_op = op, skill_patch_text = content,
-			skill_base_version = rec.meta.version, skill_base_hash = rec.body_hash,
-			skill_evidence = strings.join(refs[:], ",", context.temp_allocator),
-		}, fmt.tprintf("%s/%s: %s", name, op, content))
-
-	case "rule_proposal":
-		// Strictly through instruction_rules.odin rule_propose (200-line AGENTS.md cap, 5/week agent
-		// cap, safety-loosening highlight); never agents_md_propose.
-		tgt := strings.to_lower(strings.trim_space(f.fix.target), context.temp_allocator)
-		if col := strings.index_byte(tgt, ':'); col > 0 do tgt = tgt[:col]
-		if tgt == "" || tgt == "agents.md" do tgt = "global"
-		if tgt != "global" && tgt != "project" do return not_staged("rule_proposal target must be global or project")
-		pid: u64 = 0
-		if tgt == "project" {
-			pid = cs.origin_project_id
-			if pid == 0 && ctx.single_proj != "" do pid = atlas_find_registered_project_id(ctx.single_proj)
-			if pid == 0 do return not_staged("no registered project for a project rule")
-		}
-		lines := make([dynamic]string, 0, 4, context.temp_allocator)
-		rem := content
-		for ln in strings.split_lines_iterator(&rem) {
-			t := strings.trim_space(ln)
-			if t != "" do append(&lines, t)
-		}
-		if len(lines) == 0 do return not_staged("rule_proposal has no lines")
-		rule_target := fmt.tprintf("%s:AGENTS.md", tgt)
-		rule_text := strings.join(lines[:], "\n", context.temp_allocator)
-		sig := proposal_rule_signature(rule_target, rule_text, context.temp_allocator)
-		if blocked, reason, rerr := rejection_is_blocked_any_scope(sig, "rule_proposal", rule_text); blocked || rerr != "" {
-			return not_staged(rerr != "" ? fmt.tprintf("rejection check failed: %s", rerr) : (reason != "" ? reason : "suppressed by a previous rejection"))
-		}
-		rp, _ := rule_propose_apply(Rule_Propose{
-			target_kind = tgt, target_file = "AGENTS.md", project_id = pid, add_lines = lines[:],
-			evidence = cut_utf8(fmt.tprintf("Atlas Investigator (%s): %s [%s]", cs.case_id, summary, strings.join(refs[:], ",", context.temp_allocator)), 600),
-			target_friction = cs.case_id, why = why,
-		}, Caller{kind = .Control})
-		if !rp.ok do return not_staged(rp.error)
-		rule_id := json_path(rp.data, "proposal_id")
-		loosening := strings.contains(rp.data, `"safety_loosening":true`)
-		return stage(Pending_Proposal{
-			kind = "rule_proposal", case_id = cs.case_id, signature = sig, summary = summary, why = why,
-			rule_text = rule_text, rule_target = rule_target, rule_id = rule_id,
-			rule_project_root = tgt == "project" ? ctx.single_proj : "", rule_safety_loosening = loosening,
-		}, rule_text)
-
-	case "triggered_lesson":
-		tk, _ := memory_normalize_trigger_kind(f.fix.trigger_kind)
-		key := strings.trim_space(f.fix.trigger_key)
-		text := cut_utf8(memory_clean_single_line(content), 400)
-		if verr := proposal_validate_triggered_lesson(tk, key, text); verr != "" do return not_staged(verr)
-		return stage(Pending_Proposal{
-			kind = "triggered_lesson", case_id = cs.case_id,
-			signature = proposal_triggered_lesson_signature(tk, key, text, context.temp_allocator),
-			summary = summary, why = why, mem_text = text, mem_kind = "lesson", mem_target = "recall",
-			mem_refs = strings.join(refs[:min(len(refs), MEMORY_REFS_MAX_RECALL)], ",", context.temp_allocator),
-			trigger_kind = tk, trigger_key = key, scope_projects = ctx.single_proj,
-		}, fmt.tprintf("%s=%s: %s", tk, key, text))
-
-	case "fix_brief":
-		// Stage only: a fix brief never executes anything (PR 7 builds the pre-fill-only Fix Session).
-		tk := cs.target_kind != "" ? cs.target_kind : "target"
-		tn := cs.target_name != "" ? cs.target_name : strings.trim_space(f.fix.target)
-		erefs := make([dynamic]string, 0, len(refs), context.temp_allocator)
-		for x in refs do append(&erefs, x)
-		return stage(Pending_Proposal{
-			kind = "fix_brief", case_id = cs.case_id, signature = proposal_fix_brief_signature(cs.case_id, tk, tn, context.temp_allocator),
-			summary = summary, why = why, fix_target_kind = tk, fix_target_name = tn,
-			fix_origin_project_id = cs.origin_project_id, fix_core_stamped = cs.core_stamped, fix_unverified_source = cs.unverified_source || !cs.core_stamped,
-			fix_cause = cut_utf8(redact_secrets(f.cause), 1200), fix_evidence_refs = erefs, fix_suggested_data = content,
-		}, fmt.tprintf("%s/%s: %s", tk, tn, summary))
-	}
-	return not_staged("invalid fix")
+	return atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind = f.fix.kind, target = f.fix.target, op = f.fix.op, trigger_kind = f.fix.trigger_kind, trigger_key = f.fix.trigger_key,
+		content = f.fix.content, summary = f.summary, cause = f.cause, refs = refs[:],
+		has_case = true, case_snap = cs, evidence_text = ctx.evidence_text, project_root = ctx.single_proj,
+		label = "Atlas Investigator",
+	})
 }
 
 investigate_format_finding_md :: proc(f: Investigate_Finding, rt: Investigate_Route, case_id, model: string, tok_in, tok_out, tok_total: int, cost_usd: f64, has_cost: bool, run_dir: string, allocator := context.temp_allocator) -> string {

@@ -906,6 +906,7 @@ Review_Async_Run :: struct {
 	queue_seq:        u64,    // FIFO order within a priority
 	waiters:          [dynamic]u64, // request_ids that get this run's Finished_Event (<= ATLAS_RUNNER_MAX_WAITERS)
 	ndjson_oversize_dropped: bool,  // a --mode json stdout line exceeded the NDJSON caps and was dropped
+	learn_turn_count: int,          // /learn: turns in the reviewed transcript (citation bound), set by the worker
 }
 
 @(private = "package")

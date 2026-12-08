@@ -465,9 +465,9 @@ test_skill_patch_review_relevance_gate_free_clamp_and_rejection_isolation :: pro
 		session_id      = "s1",
 		harness         = "claude",
 		surfaced_skills = {"surfaced-skill"},
-		stdout_raw      = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[],\"skill_patches\":[{{\"name\":\"unrelated-skill\",\"op\":\"append_step\",\"text\":\"Run `true` and verify exit 0.\",\"base_version\":1,\"base_hash_prefix\":%q,\"rationale\":\"test\"}}]}}\n```", hash_prefix),
+		stdout_raw      = learn_test_ndjson("```json\n{\"proposals\":[{\"kind\":\"skill_patch\",\"target\":\"unrelated-skill\",\"op\":\"append_step\",\"content\":\"Run `true` and verify exit 0.\",\"why\":\"test\"}]}\n```"),
 	}
-	review_apply_run_proposals(&r_unrel)
+	review_apply_typed_proposals(&r_unrel)
 	applied_unrel_raw, _, _ := memory_read_text_nofollow(r_unrel.applied_path, context.temp_allocator)
 	testing.expect(t, strings.contains(applied_unrel_raw, `"status":"rejected"`) && strings.contains(applied_unrel_raw, "not surfaced"), "unrelated skill patch rejected")
 	testing.expect_value(t, pending_proposals_refresh(), 0)
@@ -481,11 +481,11 @@ test_skill_patch_review_relevance_gate_free_clamp_and_rejection_isolation :: pro
 		session_id      = "s1",
 		harness         = "claude",
 		surfaced_skills = {"surfaced-skill"},
-		stdout_raw      = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[],\"skill_patches\":[{{\"name\":\"surfaced-skill\",\"op\":\"append_step\",\"text\":%q,\"base_version\":1,\"base_hash_prefix\":%q,\"rationale\":\"caught in session\"}}]}}\n```", step_a, hash_prefix),
+		stdout_raw      = learn_test_ndjson(fmt.tprintf("```json\n{{\"proposals\":[{{\"kind\":\"skill_patch\",\"target\":\"surfaced-skill\",\"op\":\"append_step\",\"content\":%q,\"why\":\"caught in session\"}}]}}\n```", step_a)),
 	}
-	review_apply_run_proposals(&r_ok)
+	review_apply_typed_proposals(&r_ok)
 	applied_ok_raw, _, _ := memory_read_text_nofollow(r_ok.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_ok_raw, `"status":"pending"`), "Free-mode skill patch staged to pending, never auto-applied")
+	testing.expect(t, strings.contains(applied_ok_raw, `"status":"pending"`) && strings.contains(applied_ok_raw, `"kind":"skill_patch"`), "Free-mode skill patch staged to pending, never auto-applied")
 	testing.expect_value(t, pending_proposals_refresh(), 1)
 
 	// Verify disk skill is still v1 (NOT auto-applied).
@@ -508,16 +508,16 @@ test_skill_patch_review_relevance_gate_free_clamp_and_rejection_isolation :: pro
 	// Re-proposing step_a is suppressed.
 	r_dup := r_ok
 	r_dup.applied_path = fmt.tprintf("%s/applied-dup.json", run_d)
-	review_apply_run_proposals(&r_dup)
+	review_apply_typed_proposals(&r_dup)
 	applied_dup_raw, _, _ := memory_read_text_nofollow(r_dup.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_dup_raw, `"status":"suppressed_rejected"`), "dismissed skill_patch suppressed on re-proposal")
+	testing.expect(t, strings.contains(applied_dup_raw, `"status":"rejected"`) && pending_proposals_refresh() == 0, "dismissed skill_patch suppressed on re-proposal")
 
 	// Proposing a DIFFERENT step (step_b) to the SAME skill is NOT blocked!
 	step_b := "Run `scripts/check-env-reads.py` and confirm zero disallowed env reads."
 	r_other := r_ok
 	r_other.applied_path = fmt.tprintf("%s/applied-other.json", run_d)
-	r_other.stdout_raw = fmt.tprintf("```json\n{{\"lessons\":[],\"skills\":[],\"skill_patches\":[{{\"name\":\"surfaced-skill\",\"op\":\"append_step\",\"text\":%q,\"base_version\":1,\"base_hash_prefix\":%q,\"rationale\":\"different step\"}}]}}\n```", step_b, hash_prefix)
-	review_apply_run_proposals(&r_other)
+	r_other.stdout_raw = learn_test_ndjson(fmt.tprintf("```json\n{{\"proposals\":[{{\"kind\":\"skill_patch\",\"target\":\"surfaced-skill\",\"op\":\"append_step\",\"content\":%q,\"why\":\"different step\"}}]}}\n```", step_b))
+	review_apply_typed_proposals(&r_other)
 	applied_other_raw, _, _ := memory_read_text_nofollow(r_other.applied_path, context.temp_allocator)
 	testing.expect(t, strings.contains(applied_other_raw, `"status":"pending"`), "different edit to same skill is NOT blocked")
 
@@ -731,22 +731,15 @@ test_skill_patch_r1_review_regressions_relevance_rejection_undo_and_parse :: pro
 		}
 	}
 
-	// Finding 8: Malformed skill_patches entry ("base_version":"v3") must NOT fail review_parse_proposals
-	// or discard valid lessons/skills from the same review run.
-	malformed_out := "```json\n" +
-		`{"lessons":[{"text":"Always run ./build.sh test.","kind":"lesson","why":"user asked"}],"skills":[],"skill_patches":[{"name":"foo","op":"append_step","text":"Run true","base_version":"v3","base_hash_prefix":"abcdef123456"}]}` +
-		"\n```"
-	parsed, perr := review_parse_proposals(malformed_out, context.temp_allocator)
-	testing.expectf(t, perr == "", "malformed skill_patches must not fail payload parse, got: %s", perr)
-	testing.expect_value(t, len(parsed.lessons), 1)
-	testing.expect_value(t, len(parsed.skill_patches), 0)
-
-	// Round 2 P2: explicit JSON null for lessons/skills must still parse cleanly.
-	null_out := `{"lessons":null,"skills":null,"skill_patches":[]}`
-	parsed_null, nerr := review_parse_proposals(null_out, context.temp_allocator)
-	testing.expectf(t, nerr == "", "null lessons/skills must parse cleanly, got: %s", nerr)
-	testing.expect_value(t, len(parsed_null.lessons), 0)
-	testing.expect_value(t, len(parsed_null.skills), 0)
+	// /learn typed payload parse (Harness v3 PR 4 replaced the legacy lessons/skills parser): an
+	// explicit null proposals list parses cleanly to zero proposals; malformed JSON fails closed.
+	r_null := Review_Async_Run{stdout_raw = learn_test_ndjson(`{"proposals":null}`)}
+	parsed_null, nerr := review_parse_typed_payload(&r_null)
+	testing.expectf(t, nerr == "", "null proposals must parse cleanly, got: %s", nerr)
+	testing.expect_value(t, len(parsed_null.proposals), 0)
+	r_bad := Review_Async_Run{stdout_raw = learn_test_ndjson("```json\n{\"proposals\":[{\"kind\":\"skill_patch\",\"evidence_turns\":\"v3\"}]}\n```")}
+	_, berr := review_parse_typed_payload(&r_bad)
+	testing.expect(t, berr != "", "mistyped proposal fields fail closed")
 
 	// Round 2 P2: 4-backtick opener cannot be closed by 3-backtick closer (CommonMark).
 	_, _, fence4_err := skill_patch_project(SKILL_PATCH_SAMPLE_BODY, "append_step", "Run `make check` and verify exit 0.\n````\n```", context.temp_allocator)

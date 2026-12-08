@@ -82,27 +82,31 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	// Fake pi outputting 1 lesson + 1 skill.
+	// Fake pi (`--mode json` NDJSON) answering with legacy lesson/skill arrays (ignored since
+	// Harness v3 PR 4) plus two typed proposals: a triggered_lesson and a fix_brief.
 	payload_path := fmt.tprintf("%s/payload.txt", root)
 	bt := "`"
 	fence := "```"
 	payload_text := fmt.tprintf(
-		"%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"inbox-test-skill\",\"description\":\"Verify boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\\n2. Run %sodin check src/core -target:linux_amd64 -no-entry-point%s and verify zero errors.\\n\\n## Error Recovery\\n- On failure: remove window imports.\",\"evidence\":\"review\",\"why\":\"repeated\"}}]}}\n%s\n",
-		fence, bt, bt, bt, bt, fence,
+		"%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"inbox-test-skill\",\"description\":\"Verify boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\",\"evidence\":\"review\",\"why\":\"repeated\"}}]," +
+		"\"proposals\":[{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:core_boundary_err\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\",\"why\":\"caught in review\"}}," +
+		"{{\"kind\":\"fix_brief\",\"target\":\"pre-commit hook\",\"summary\":\"Add a pre-commit hook for the core boundary check\",\"cause\":\"The boundary check is run by hand and gets skipped\",\"content\":\"Run scripts/check-core-boundary.sh in a pre-commit hook\",\"evidence_turns\":[{{\"from_turn\":1,\"to_turn\":1}}]}}]}}\n%s\n",
+		fence, bt, bt, fence,
 	)
-	_ = os.write_entire_file(payload_path, transmute([]u8)payload_text)
+	_ = os.write_entire_file(payload_path, transmute([]u8)strings.concatenate({learn_test_ndjson(payload_text), "\n"}, context.temp_allocator))
 	fake_pi := fmt.tprintf("%s/fake-pi.sh", root)
 	pp_write_fake_pi(fake_pi, payload_path)
 	state.settings.pi_path = fake_pi
 	state.settings.review_model = "test/review-model"
 
-	// 1. Balanced mode stages BOTH lesson & skill into pending-proposals.json (does NOT write to memory/skills).
+	// 1. /learn stages ONLY the two typed proposals into pending-proposals.json (writes nothing;
+	//    the legacy lesson/skill arrays stage nothing).
 	r1, _ := review_run_apply(Review_Run{session_id = "s-bal-1", harness = "claude", project = proj_d, transcript_path = tr_path}, Caller{kind = .UI})
 	if !testing.expectf(t, r1.ok, "review_run failed: %s", r1.error) do return
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 1 must finish")
 
-	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", notes_d)), "Balanced must not auto-apply memory")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", notes_d)), "Balanced must not auto-apply skill")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", notes_d)), "/learn must not auto-apply memory")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", notes_d)), "/learn must not create skills")
 	testing.expect_value(t, pending_proposals_count_fast(), 2)
 	testing.expect_value(t, state.atlas_pending, 2)
 
@@ -112,7 +116,7 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 1b must finish")
 	testing.expect_value(t, pending_proposals_count_fast(), 2)
 
-	// Inspect Proposal_List: verify narrowest default scope (canonical project_root, claude, claude-haiku-4-5).
+	// Inspect Proposal_List: the triggered lesson is scoped to the reviewed session's canonical project.
 	ls := run_command(Proposal_List{}, Caller{kind = .UI})
 	if !testing.expectf(t, ls.ok, "proposal_list failed: %s", ls.error) do return
 	v, jerr := jg.parse_string(ls.data, .JSON, true, context.temp_allocator, max_depth = 8)
@@ -121,18 +125,18 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	testing.expect_value(t, len(arr), 2)
 
 	mem_id := ""
-	skill_id := ""
+	brief_id := ""
 	real_proj := scope_canonical_project(proj_d, context.temp_allocator)
 	for item in arr {
 		o := item.(json.Object)
 		k := string(o["kind"].(json.String))
-		testing.expect_value(t, string(o["scope_projects"].(json.String)), real_proj)
-		testing.expect_value(t, string(o["scope_harnesses"].(json.String)), "")
-		testing.expect_value(t, string(o["scope_models"].(json.String)), "")
-		if k == "memory" do mem_id = string(o["id"].(json.String))
-		if k == "skill" do skill_id = string(o["id"].(json.String))
+		if k == "triggered_lesson" {
+			mem_id = string(o["id"].(json.String))
+			testing.expect_value(t, string(o["scope_projects"].(json.String)), real_proj)
+		}
+		if k == "fix_brief" do brief_id = string(o["id"].(json.String))
 	}
-	testing.expect(t, mem_id != "" && skill_id != "", "must have both memory and skill proposal IDs")
+	testing.expect(t, mem_id != "" && brief_id != "", "must have both triggered_lesson and fix_brief proposal IDs")
 
 	// 2. Non-local / Panel callers are refused Proposal_List (Panel), Proposal_Approve & Proposal_Dismiss.
 	testing.expect(t, !run_command(Proposal_List{}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused proposal_list")
@@ -142,7 +146,7 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	testing.expect(t, !run_command(Proposal_Approve{id = mem_id}, Caller{kind = .UI, web = true}).ok, "web refused approve")
 	testing.expect(t, !run_command(Proposal_Dismiss{id = mem_id}, Caller{kind = .UI, hub = true}).ok, "hub refused dismiss")
 
-	// 3. Approve memory proposal (using default narrowest scope) -> writes recall memory with inline [scope: ...] and decrements atlas_pending!
+	// 3. Approve the triggered lesson (default narrowest scope) -> writes recall memory with inline [scope: ...] and decrements atlas_pending!
 	ap_mem := run_command(Proposal_Approve{id = mem_id}, Caller{kind = .UI})
 	if !testing.expectf(t, ap_mem.ok, "proposal_approve memory failed: %s", ap_mem.error) do return
 	testing.expect_value(t, pending_proposals_count_fast(), 1)
@@ -152,8 +156,8 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	testing.expect(t, strings.contains(string(recall_b), "[scope: projects="), string(recall_b))
 	testing.expect(t, strings.contains(string(recall_b), "src:user_approved"), string(recall_b))
 
-	// 4. Dismiss skill proposal with remember=true -> removes from inbox AND records rejection.
-	dm := run_command(Proposal_Dismiss{id = skill_id, remember = true, reason = "handled by git hook"}, Caller{kind = .UI})
+	// 4. Dismiss the fix brief with remember=true -> removes from inbox AND records rejection.
+	dm := run_command(Proposal_Dismiss{id = brief_id, remember = true, reason = "handled by git hook"}, Caller{kind = .UI})
 	if !testing.expectf(t, dm.ok, "proposal_dismiss failed: %s", dm.error) do return
 	testing.expect_value(t, pending_proposals_count_fast(), 0)
 	testing.expect_value(t, state.atlas_pending, 0)
@@ -163,47 +167,49 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	rej_id := string(dm_v.(json.Object)["rejection_id"].(json.String))
 	testing.expect(t, strings.has_prefix(rej_id, "rej_"), rej_id)
 
-	// 5. Next review run proposing the same skill is SUPPRESSED in Odin code even under Free mode!
+	// 5. The next /learn run proposing the same fix is SUPPRESSED in Odin code even under Free, and
+	//    the approved lesson is now a Recall duplicate: nothing is staged.
 	state.settings.dial_atlas_skills = .Free
+	state.settings.dial_atlas_memory = .Free
 	r2, _ := review_run_apply(Review_Run{session_id = "s-bal-2", harness = "claude", project = proj_d, transcript_path = tr_path}, Caller{kind = .UI})
 	if !testing.expectf(t, r2.ok, "review_run 2 failed: %s", r2.error) do return
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 2 must finish")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", notes_d)), "rejected skill must be suppressed even in Free mode")
+	testing.expect_value(t, pending_proposals_count_fast(), 0)
 
-	// Verify applied.json recorded "suppressed_rejected" for the skill.
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", data_d)
 	entries, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	saw_suppressed := false
 	for e in entries {
 		if ab, aerr := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator); aerr == nil {
-			if strings.contains(string(ab), `"status":"suppressed_rejected"`) {
+			if strings.contains(string(ab), `"kind":"fix_brief","status":"rejected"`) && strings.contains(string(ab), `"kind":"triggered_lesson","status":"rejected"`) {
 				saw_suppressed = true
 			}
 		}
 	}
-	testing.expect(t, saw_suppressed, "applied.json must record suppressed_rejected")
+	testing.expect(t, saw_suppressed, "applied.json must record the suppressed fix_brief and duplicate lesson")
 
-	// 6. Restore the rejection -> next review run (Balanced) stages the skill again!
+	// 6. Restore the rejection -> the next /learn run (Balanced) stages the fix brief again.
 	rest := run_command(Rejection_Restore{id = rej_id}, Caller{kind = .UI})
 	if !testing.expectf(t, rest.ok, "rejection_restore failed: %s", rest.error) do return
 	state.settings.dial_atlas_skills = .Balanced
+	state.settings.dial_atlas_memory = .Balanced
 	r3, _ := review_run_apply(Review_Run{session_id = "s-bal-3", harness = "claude", project = proj_d, transcript_path = tr_path}, Caller{kind = .UI})
 	if !testing.expectf(t, r3.ok, "review_run 3 failed: %s", r3.error) do return
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "worker 3 must finish")
+	testing.expect_value(t, pending_proposals_count_fast(), 1)
 
-	// Find restored skill proposal and approve it with scope override (clear projects with "*").
-	ls2 := run_command(Proposal_List{}, Caller{kind = .UI})
-	v2, _ := jg.parse_string(ls2.data, .JSON, true, context.temp_allocator, max_depth = 8)
-	arr2 := v2.(json.Object)["proposals"].(json.Array)
-	skill_id2 := ""
-	for item in arr2 {
-		o := item.(json.Object)
-		if string(o["kind"].(json.String)) == "skill" {
-			skill_id2 = string(o["id"].(json.String))
-		}
-	}
-	testing.expect(t, skill_id2 != "", "restored skill must be staged again")
-
+	// 7. Skill proposals (now staged by pattern synthesis, not /learn) still approve with a scope
+	//    override, keep created_by: agent and ledger who: "atlas".
+	skill_id2, _, sk_err := pending_proposals_stage(Pending_Proposal{
+		kind              = "skill",
+		signature         = proposal_skill_signature("inbox-test-skill", "Verify boundary checks before commit"),
+		summary           = "inbox-test-skill",
+		scope_projects    = real_proj,
+		skill_name        = "inbox-test-skill",
+		skill_description = "Verify boundary checks before commit",
+		skill_body        = "1. Run `scripts/check-core-boundary.sh` and verify exit status 0.\n2. Run `odin check src/core -target:linux_amd64 -no-entry-point` and verify zero errors.\n\n## Error Recovery\n- On failure: remove window imports.",
+	})
+	if !testing.expectf(t, sk_err == "", "stage skill proposal: %s", sk_err) do return
 	ap_sk := run_command(Proposal_Approve{id = skill_id2, scope_projects = "*", scope_harnesses = "pi", scope_models = "qwen"}, Caller{kind = .UI})
 	if !testing.expectf(t, ap_sk.ok, "proposal_approve skill with scope override failed: %s", ap_sk.error) do return
 	sk_b, skerr := os.read_entire_file(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", notes_d), context.temp_allocator)
@@ -212,7 +218,6 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	testing.expect(t, !strings.contains(sk_s, "scope_projects:"), sk_s)
 	testing.expect(t, strings.contains(sk_s, "scope_harnesses: pi"), sk_s)
 	testing.expect(t, strings.contains(sk_s, "scope_models: qwen"), sk_s)
-	// P2-A3: Approved agent-proposed skills retain created_by: agent and ledger who: "atlas".
 	testing.expect(t, strings.contains(sk_s, "created_by: agent"), sk_s)
 	ledger_b, lerr := os.read_entire_file(fmt.tprintf("%s/ledger.json", data_d), context.temp_allocator)
 	testing.expect(t, lerr == nil && strings.contains(string(ledger_b), `"who":"atlas"`), "ledger must record who=atlas for approved agent skill")
@@ -298,7 +303,8 @@ pending_proposals_scope_injection_lint_fail_closed_and_pause_regressions :: proc
 	testing.expect(t, !strings.contains(rec_s, "harnesses=pi,claude,codex"), rec_s)
 	testing.expect(t, strings.contains(rec_s, "harnesses=claude"), rec_s)
 
-	// P2-A3 + P2-A5: Review run proposing an unlintable skill, bad skill name, and secret in evidence must reject all of them (0 staged).
+	// P2-A3 + P2-A5: a /learn run proposing new skills (bad name, unlintable, secret evidence) and an
+	// invalid skill_patch target stages nothing.
 	tr_path := fmt.tprintf("%s/s2.jsonl", claude_d)
 	_ = os.write_entire_file(tr_path, transmute([]u8)fmt.tprintf(
 		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Please use ninja instead of make."}}}}`+"\n",
@@ -306,10 +312,10 @@ pending_proposals_scope_injection_lint_fail_closed_and_pause_regressions :: proc
 	))
 	payload_bad_sk := fmt.tprintf("%s/payload_bad_sk.txt", root)
 	fence := "```"
-	_ = os.write_entire_file(payload_bad_sk, transmute([]u8)fmt.tprintf(
-		"%sjson\n{{\"lessons\":[],\"skills\":[{{\"name\":\"../escape\",\"description\":\"bad name\",\"body\":\"1. Run foo\",\"evidence\":\"ok\",\"why\":\"x\"}},{{\"name\":\"valid-slug\",\"description\":\"short\",\"body\":\"no steps or error recovery\",\"evidence\":\"ghp_123456789012345678901234567890123456\",\"why\":\"x\"}}]}}\n%s\n",
+	_ = os.write_entire_file(payload_bad_sk, transmute([]u8)strings.concatenate({learn_test_ndjson(fmt.tprintf(
+		"%sjson\n{{\"skills\":[{{\"name\":\"../escape\",\"description\":\"bad name\",\"body\":\"1. Run foo\",\"evidence\":\"ok\",\"why\":\"x\"}}],\"proposals\":[{{\"kind\":\"skill\",\"target\":\"valid-slug\",\"content\":\"no steps or error recovery sk-proj-secret1234567890abcdef\"}},{{\"kind\":\"skill_patch\",\"target\":\"../escape\",\"op\":\"append_step\",\"content\":\"1. Run foo\"}}]}}\n%s\n",
 		fence, fence,
-	))
+	)), "\n"}, context.temp_allocator))
 	fake_pi := fmt.tprintf("%s/fake-pi-reg.sh", root)
 	pp_write_fake_pi(fake_pi, payload_bad_sk)
 	state.settings.pi_path = fake_pi
@@ -320,12 +326,12 @@ pending_proposals_scope_injection_lint_fail_closed_and_pause_regressions :: proc
 	testing.expect(t, review_wait_for_idle(5 * time.Second), "bad skills worker must finish")
 	testing.expect_value(t, pending_proposals_count_fast(), 0)
 
-	// P2-A6: Corrupt rejected-proposals.json -> review_apply_run_proposals fails closed and does NOT stage.
+	// P2-A6: Corrupt rejected-proposals.json -> /learn staging fails closed and does NOT stage.
 	payload_good := fmt.tprintf("%s/payload_good.txt", root)
-	_ = os.write_entire_file(payload_good, transmute([]u8)fmt.tprintf(
-		"%sjson\n{{\"lessons\":[{{\"text\":\"Prefer ninja over make in this repo.\",\"kind\":\"lesson\",\"why\":\"faster\"}}],\"skills\":[]}}\n%s\n",
+	_ = os.write_entire_file(payload_good, transmute([]u8)strings.concatenate({learn_test_ndjson(fmt.tprintf(
+		"%sjson\n{{\"proposals\":[{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:make_slow_err\",\"content\":\"Prefer ninja over make in this repo.\",\"why\":\"faster\"}}]}}\n%s\n",
 		fence, fence,
-	))
+	)), "\n"}, context.temp_allocator))
 	pp_write_fake_pi(fake_pi, payload_good)
 	os.make_directory_all(fmt.tprintf("%s/metrics", data_d))
 	rej_path := rejection_store_path(context.temp_allocator)

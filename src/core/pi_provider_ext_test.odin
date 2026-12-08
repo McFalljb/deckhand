@@ -384,11 +384,11 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 		}
 		testing.expectf(t, strings.contains(l, "|NO_TOOLS=1|"), "all three Atlas runs must set DECKHAND_NO_TOOLS=1: %s", l)
 		testing.expectf(t, !strings.contains(l, " -e "), "built-in model call must not pass -e: %s", l)
-		if strings.contains(l, "--mode json") do saw_investigate = true
-		else if strings.contains(l, "--print") {
+		// /learn (review) and the Investigator both run `--mode json` (review first); synthesis uses --print.
+		if strings.contains(l, "--mode json") {
 			if !saw_review do saw_review = true
-			else do saw_synth = true
-		}
+			else do saw_investigate = true
+		} else if strings.contains(l, "--print") do saw_synth = true
 	}
 	testing.expect_value(t, probe_cnt, 3) // resolves fresh per run (review, investigate, synthesis)
 	testing.expect(t, saw_review && saw_investigate && saw_synth, fmt.tprintf("expected review, investigate, and synthesis calls; log:\n%s", log_s))

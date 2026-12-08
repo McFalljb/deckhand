@@ -2608,9 +2608,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   prompts, and Recall-only `papercut_report` /
   `papercut_list` friction reports under `<notes root>/memory/papercuts/`, and reading the 64 KiB
   header plus the recent 4 MiB tail for transcripts larger than 16 MB instead of skipping them),
-  skip empty sessions,
-  use a user-editable `<notes root>/prompts/review.md` (tracked in the ledger as `.Prompt` and
-  protected from agent edits), enforce a rolling 24h token budget
+  enforce a rolling 24h token budget
   (`<data_dir>/metrics/review-budget.json`), and auto-pause learning with a notification if the
   7-day agent undo rate exceeds 30% or if the rolling 7-day Inbox dismissal rate
   (`<data_dir>/metrics/review-quality.json`, tracking `memory` and `skill` proposals only and
@@ -2620,32 +2618,30 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `review_digest` is called without `session_id` or `transcript_path` (for example via **Review now**
   or **Review last session now** in Atlas), it automatically targets the most recent eligible open or
   recently closed local session (excluding Home and Chats by default), or skips cleanly if none has a
-  transcript. In production, `review_run` and automatic idle/close triggers
-  dispatch an asynchronous, single-concurrency `pi --no-session --print --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`
-  runner (no tools—including agy's own tools on Antigravity models—no socket credentials, and at most one `-e <path>` for the chosen model's provider) with a bounded, data-fenced Deckhand-owned
+  transcript. `review_run` (`/learn`) is explicit and on demand only: Deckhand never starts it on
+  idle or session close, and phrasing such as "always" or "never" no longer decides whether a
+  session is worth reviewing. It runs on the shared Atlas runner queue (behind on-demand
+  investigations, ahead of auto-investigation and synthesis) as a
+  `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`
+  run (no tools—including agy's own tools on Antigravity models—no socket credentials, and at most one `-e <path>` for the chosen model's provider), so a structured
+  auth error pauses that model in Harness Health on the first strike and other failures count
+  toward its 3-strike breaker. Its prompt is owned by Deckhand (it no longer reads
+  `<notes root>/prompts/review.md`) and carries a bounded, data-fenced Deckhand-owned
   inventory (`USER.md`/`MEMORY.md` capacity headers and redacted `^id` one-liners plus existing skill
   summaries — never untrusted repo `AGENTS.md` or untrusted Recall bullets — counted in the token
-  estimate, with all `<<<…>>>` fence sequences neutralized); Deckhand core harvests its fenced JSON
-  proposals (`lessons`, `skills`, and up to 1 additive `skill_patches` entry per run) on the core
-  thread. For additive skill evolution, the review inventory includes redacted, fence-neutralized
-  body excerpts (with `version` and 12-char `base_hash_prefix`) ONLY for up to 2 skills actually
-  surfaced/used in that session (extracted from transcript `SKILL.md` reads, `skill_record_use`,
-  `memory_recall` tags, or skill papercuts); `skill_patches` supports only `append_step` (auto-numbered
-  with concrete check, max 40 steps) and `append_recovery` (non-placeholder bullet under
-  `## Error Recovery`), enforces the lint-delta rule (refuses any newly introduced lint issue while
-  allowing pre-existing warnings on hand-written skills), uses a separate `"skill_patch"` rejection
-  surface, and ALWAYS stages to Inbox under every Safety Dial setting (including `free`). Approving
-  a skill patch via `proposal_approve` (with optional `base_hash` SHA-256 body pin) runs a dedicated
-  hash-pinned path that refuses locked, archived, missing, invalid-scope, or stale (`base_hash`
-  mismatch) skills, preserves `created_by`, `status`, and draft graduation, and reuses the exact
-  projection engine so preview bytes equal applied bytes. Before applying or staging, core enforces
-  scope-insensitive same-surface dismissals (`rejected-proposals.json` exact signature or same-polarity
-  `>= 0.50` Jaccard similarity with `>= 3` shared tokens, plus `FORGOTTEN.md` for memory), consolidates
-  same-scope, same-polarity near-duplicate pending memory proposals by bumping `seen_sessions` once per
-  distinct session, and runs a polarity-aware check against real harness
-  instruction files (`~/.pi/agent/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
-  `<notes root>/instructions/*`, project `AGENTS.md`/`CLAUDE.md`) and Loaded memory (`USER.md`/
-  `MEMORY.md`) to attach `similar_to` or `conflict_note` warnings without suppressing conflicts.
+  estimate, with all `<<<…>>>` fence sequences neutralized) and redacted, fence-neutralized body
+  excerpts (with `version`) for up to 2 skills actually surfaced or used in that session. The model
+  may return at most 3 typed proposals, which Deckhand validates and **stages to the Inbox only,
+  under every Safety Dial setting (including `free`)**: a `skill_patch` (`append_step` or
+  `append_recovery`, only for a skill surfaced in the reviewed session, with Deckhand filling in the
+  live `base_version` and body hash), a `rule_proposal` (through the same line budgets and weekly cap
+  as `rule_propose`), a `triggered_lesson` (a one-line recovery hint with a valid trigger and a
+  specific key), a `fix_brief` (needs a cause and a turn citation inside the reviewed session), or a
+  `subagent_profile` change. Untargeted memory notes and new skills are no longer accepted from
+  `/learn`; nothing is ever written directly. Before staging, Deckhand drops proposals that
+  duplicate Loaded memory, Recall, the repo `AGENTS.md`, or a remembered dismissal, and keeps
+  previously dismissed proposals suppressed. The per-run `applied.json` lists each proposal's
+  `kind`, `status` (`pending` or `rejected`), `proposal_id`, and `message`.
   In `balanced` mode, Deckhand runs a smaller, input-isolated **Human-Only Lessons** pass ahead of
   the full review pass ONLY when ALL fail-closed conditions hold: the session is a brand-new, live,
   locally hosted interactive pi, Claude Code, or Codex session started in the current core lifetime
@@ -2685,9 +2681,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Deckhand commands, and a shell-capable agent that drives a PTY externally via `osascript`/`tmux` or
   edits transcripts directly can bypass transcript filters (such an agent can already call
   `memory_write` on Recall directly, so this adds no new capability).
-  In `free` mode only narrow Recall adds (no Loaded target, no `supersedes`, and no
-  `suggested_scope`) apply directly through `memory_write`; any Loaded-memory, `supersedes`, or
-  `suggested_scope` proposal always stages into
+  Atlas proposals wait in
   the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`
   with optional `brief: true` to omit raw `skill_body` and `limit` up to 200,
   approved with optional scope and `target` overrides via `proposal_approve`, or dismissed via

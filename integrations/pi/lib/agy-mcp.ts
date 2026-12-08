@@ -726,10 +726,11 @@ function normMcpServerName(s: string): string {
 
 /**
  * Filters bridged pi tools according to a subagent role's explicit `mcpServers` allowlist:
- * - `undefined` or containing `"*"`: leaves tools unchanged.
+ * - `undefined` or containing `"*"`: leaves tools unchanged (including the generic `"mcp"` tool).
  * - `[]`: removes the `mcp` dispatcher tool and any external direct `mcp__*` / `mcp:*` tools.
- * - Non-empty allowlist (e.g. `["blender"]`): keeps `mcp` and only direct MCP tools whose server
- *   is in the allowlist (normalizing `-` -> `_`), leaving non-MCP pi extension tools untouched.
+ * - Non-empty allowlist (e.g. `["blender"]`): drops the unrestricted generic `"mcp"` dispatcher
+ *   tool (matching `compileAgentDef`) and keeps only direct MCP tools whose server is in the
+ *   allowlist (normalizing `-` -> `_`), leaving non-MCP pi extension tools untouched.
  */
 export function filterToolsForSubagentMcp(
 	tools: readonly PiToolDef[],
@@ -741,7 +742,7 @@ export function filterToolsForSubagentMcp(
 	return tools.filter((t) => {
 		const name = t?.name ?? "";
 		if (!name) return false;
-		if (name === "mcp") return allowed.size > 0;
+		if (name === "mcp") return false;
 		const dunder = /^mcp__([^_][^]*?)__/.exec(name);
 		if (dunder) {
 			const srv = normMcpServerName(dunder[1]);

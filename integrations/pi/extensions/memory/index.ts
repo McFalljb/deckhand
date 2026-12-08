@@ -48,7 +48,8 @@ function sweepStaleWorkerBriefFiles(): void {
 		return;
 	}
 	for (const name of entries) {
-		if (!name.startsWith(WORKER_BRIEF_FILE_PREFIX) || !name.endsWith(".md")) continue;
+		if (!name.startsWith(WORKER_BRIEF_FILE_PREFIX)) continue;
+		if (!name.endsWith(".md") && !/\.md\.tmp-[A-Za-z0-9_-]+$/.test(name)) continue;
 		const full = path.join(dir, name);
 		if (currentEnv && full === currentEnv) continue;
 		try {

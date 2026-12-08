@@ -2349,13 +2349,18 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 			delete process.env.DECKHAND_WORKER_BRIEF_FILE;
 		});
 
-		// 3b. Stale (>24h) deckhand-worker-brief-*.md files are swept on parent startup while fresh ones stay intact
+		// 3b. Stale (>24h) deckhand-worker-brief-*.md and orphaned .md.tmp-* files are swept on parent startup while fresh ones stay intact
 		const oldBrief = path.join(os.tmpdir(), `deckhand-worker-brief-stale-${Date.now()}.md`);
+		const oldTmpBrief = path.join(os.tmpdir(), `deckhand-worker-brief-stale-${Date.now()}.md.tmp-deadbeef`);
 		const freshBrief = path.join(os.tmpdir(), `deckhand-worker-brief-fresh-${Date.now()}.md`);
+		const freshTmpBrief = path.join(os.tmpdir(), `deckhand-worker-brief-fresh-${Date.now()}.md.tmp-cafebabe`);
 		fs.writeFileSync(oldBrief, "old\n", { mode: 0o600 });
+		fs.writeFileSync(oldTmpBrief, "old-tmp\n", { mode: 0o600 });
 		fs.writeFileSync(freshBrief, "fresh\n", { mode: 0o600 });
+		fs.writeFileSync(freshTmpBrief, "fresh-tmp\n", { mode: 0o600 });
 		const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
 		fs.utimesSync(oldBrief, twoDaysAgo, twoDaysAgo);
+		fs.utimesSync(oldTmpBrief, twoDaysAgo, twoDaysAgo);
 		try {
 			await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
 				const pi = piRules();
@@ -2363,14 +2368,15 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 				await pi.start();
 			});
 			assert.equal(fs.existsSync(oldBrief), false, "parent startup swept stale (>24h) brief file");
+			assert.equal(fs.existsSync(oldTmpBrief), false, "parent startup swept stale (>24h) orphaned .md.tmp-* file");
 			assert.equal(fs.existsSync(freshBrief), true, "parent startup preserved fresh brief file");
+			assert.equal(fs.existsSync(freshTmpBrief), true, "parent startup preserved fresh .md.tmp-* file");
 		} finally {
-			try {
-				fs.unlinkSync(oldBrief);
-			} catch {}
-			try {
-				fs.unlinkSync(freshBrief);
-			} catch {}
+			for (const p of [oldBrief, oldTmpBrief, freshBrief, freshTmpBrief]) {
+				try {
+					fs.unlinkSync(p);
+				} catch {}
+			}
 		}
 
 		// 4. Parent with enabled: false (atlas_learns OFF) unlinks and clears DECKHAND_WORKER_BRIEF_FILE

@@ -791,7 +791,7 @@ subagent_append_unique :: proc(out: ^[dynamic]string, val: string, allocator: ru
 }
 
 // Verified agy 1.5.25 built-in tool names; unknown/foreign tools are dropped to avoid agy hangs.
-@(private = "file")
+@(private = "package")
 subagent_agy_tool_allowed :: proc(t: string) -> bool {
 	switch t {
 	case "read_file",
@@ -862,7 +862,6 @@ subagent_expand_tool_token :: proc(out: ^[dynamic]string, token, harness: string
 			subagent_append_unique(out, "read_file", allocator)
 		case "search":
 			subagent_append_unique(out, "read_file", allocator)
-			subagent_append_unique(out, "run_command", allocator)
 		case "edit":
 			subagent_append_unique(out, "edit_file", allocator)
 			subagent_append_unique(out, "write_file", allocator)

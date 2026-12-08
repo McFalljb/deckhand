@@ -224,7 +224,7 @@ codex_hook_overrides :: proc(cli: string) -> (out: []string, why: string) {
 // passed codex_args_check; Deckhand's come after them (its -c last: Codex applies -c in order). why:
 // none can start (a resume id that is not a UUID, a cwd that is not absolute, a CLI path that
 // cannot go into TOML, a refused flag).
-codex_args :: proc(cli, cwd, resume: string, user: []string = nil) -> (args: []string, why: string) {
+codex_args :: proc(cli, cwd, resume: string, user: []string = nil, agent_overrides: []string = nil) -> (args: []string, why: string) {
 	if !filepath.is_abs(cwd) do return nil, "the tab's folder is not an absolute path"
 	if resume != "" && !codex_id_ok(resume) do return nil, "not a Codex session id"
 	if e := codex_args_check(user); e != "" do return nil, e
@@ -236,6 +236,9 @@ codex_args :: proc(cli, cwd, resume: string, user: []string = nil) -> (args: []s
 	append(&out, "--no-daemon", "-C", cwd)
 	append(&out, ..hooks)
 	append(&out, "-c", codex_mcp_override(cli))
+	if len(agent_overrides) > 0 && !codex_user_disabled_agents(user) {
+		append(&out, ..agent_overrides)
+	}
 	return out[:], ""
 }
 
@@ -446,13 +449,14 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 	}
 	codex_plain_forget(tab_id)
 	plain := ""
-	if v := codex_version_of(bin); claude_version_below(v, CODEX_MIN_VERSION) {
+	codex_ver := codex_version_of(bin)
+	if claude_version_below(codex_ver, CODEX_MIN_VERSION) {
 		hint := codex_update_hint(bin)
-		if claude_version_below(v, CODEX_PLAIN_MIN_VERSION) { 	// no --no-daemon: not at all
-			term_note(t, codex_old_text(v, hint))
-			return false, fmt.tprintf("Codex %s is older than %s: update it %s", v, CODEX_PLAIN_MIN_VERSION, hint) // the refusal: short (a hub cuts it)
+		if claude_version_below(codex_ver, CODEX_PLAIN_MIN_VERSION) { 	// no --no-daemon: not at all
+			term_note(t, codex_old_text(codex_ver, hint))
+			return false, fmt.tprintf("Codex %s is older than %s: update it %s", codex_ver, CODEX_PLAIN_MIN_VERSION, hint) // the refusal: short (a hub cuts it)
 		}
-		plain = v // no OSC 7501: a plain tab
+		plain = codex_ver // no OSC 7501: a plain tab
 	}
 	// its account (claude_accounts.odin): only a configured one starts
 	if ct.account != "" && !claude_account_known(ct.account, harness = .Codex) {
@@ -470,9 +474,17 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 	if defaults do user = codex_with_defaults(user)
 	args: []string
 	awhy: string
-	if plain != "" do args, awhy = codex_plain_args(cwd, ct.session_id, user)
-	else do args, awhy = codex_args(cli, cwd, ct.session_id, user)
+	if plain != "" {
+		args, awhy = codex_plain_args(cwd, ct.session_id, user)
+	} else {
+		agent_overrides: []string
+		if codex_agents_allowed(codex_ver, user) {
+			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator)
+		}
+		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides)
+	}
 	if awhy != "" {
+		codex_staged_forget(tab_id)
 		why = fmt.tprintf("Codex can't start: %s.", awhy)
 		term_note(t, why)
 		return false, why
@@ -491,6 +503,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 	start := Held_Start{kind = .Codex} // tokens.json: never adopted as a Claude tab
 	if plain != "" do start.plain, _ = version_triple(plain) // and adopted plain again (holder_adopt)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), start) {
+		codex_staged_forget(tab_id)
 		socket_forget_tab(tab_id)
 		return false, ""
 	}

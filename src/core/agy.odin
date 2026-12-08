@@ -185,14 +185,15 @@ agy_args :: proc(resume: string, user: []string) -> (args: []string, why: string
 
 // ---- the start ----
 
-// Creates/maintains `<profile_dir>/config/plugins/deckhand-skills` -> `<data_dir>/harness-skills/agy-plugin`
+// Creates/maintains `<profile_dir>/config/plugins/<link_name>` -> `target_dir`
 // strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`
 // or user `.Found`/`.Added` folders). Never clobbers an existing non-symlink file/dir.
-@(private = "package")
-agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
+@(private = "file")
+agy_sync_managed_plugin_link :: proc(profile_dir, link_name, target_dir: string) -> bool {
 	if profile_dir == "" || !filepath.is_abs(profile_dir) || strings.index_byte(profile_dir, 0) >= 0 {
 		return false
 	}
+	if link_name == "" || target_dir == "" do return false
 	clean_prof, _ := filepath.clean(profile_dir, context.temp_allocator)
 	clean_prof = strings.trim_right(clean_prof, "/")
 	if clean_prof == "" || memory_is_symlink_path(clean_prof) do return false
@@ -208,15 +209,9 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	}
 	if !in_managed do return false
 
-	exp_root := skills_harness_export_root(context.temp_allocator)
-	if exp_root == "" do return false
-	plugin_dir := fmt.tprintf("%s/agy-plugin", strings.trim_right(exp_root, "/"))
-	if !os.is_file(fmt.tprintf("%s/plugin.json", plugin_dir)) || !os.is_file(fmt.tprintf("%s/hooks.json", plugin_dir)) {
-		_, _ = skills_sync_harnesses()
-	}
-	if !os.is_dir(plugin_dir) || memory_is_symlink_path(plugin_dir) do return false
-	real_target := strings.trim_right(fs_real(plugin_dir), "/")
-	if real_target == "" do real_target = plugin_dir
+	if !os.is_dir(target_dir) || memory_is_symlink_path(target_dir) do return false
+	real_target := strings.trim_right(fs_real(target_dir), "/")
+	if real_target == "" do real_target = target_dir
 
 	cfg_dir := fmt.tprintf("%s/config", clean_prof)
 	if memory_is_symlink_path(cfg_dir) do return false
@@ -227,7 +222,7 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	}
 	if memory_is_symlink_path(cfg_dir) || memory_is_symlink_path(plugins_dir) do return false
 
-	link_path := fmt.tprintf("%s/deckhand-skills", plugins_dir)
+	link_path := fmt.tprintf("%s/%s", plugins_dir, link_name)
 	clink := strings.clone_to_cstring(link_path, context.temp_allocator)
 	sb: posix.stat_t
 	if posix.lstat(clink, &sb) == .OK {
@@ -241,6 +236,29 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	}
 	ctgt := strings.clone_to_cstring(real_target, context.temp_allocator)
 	return posix.symlink(ctgt, clink) == .OK
+}
+
+// Creates/maintains `<profile_dir>/config/plugins/deckhand-skills` -> `<data_dir>/harness-skills/agy-plugin`
+// strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`
+// or user `.Found`/`.Added` folders). Never clobbers an existing non-symlink file/dir.
+@(private = "package")
+agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
+	exp_root := skills_harness_export_root(context.temp_allocator)
+	if exp_root == "" do return false
+	plugin_dir := fmt.tprintf("%s/agy-plugin", strings.trim_right(exp_root, "/"))
+	if !os.is_file(fmt.tprintf("%s/plugin.json", plugin_dir)) || !os.is_file(fmt.tprintf("%s/hooks.json", plugin_dir)) {
+		_, _ = skills_sync_harnesses()
+	}
+	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
+}
+
+// Stages `<export_root>/agy-subagents/` and maintains `<profile_dir>/config/plugins/deckhand-subagents`
+// strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`).
+@(private = "package")
+agy_sync_subagents_plugin_link :: proc(profile_dir: string, project_cwd := "") -> bool {
+	plugin_dir := subagent_stage_agy_plugin(project_cwd, context.temp_allocator)
+	if plugin_dir == "" do return false
+	return agy_sync_managed_plugin_link(profile_dir, "deckhand-subagents", plugin_dir)
 }
 
 // Starts agy in the tab's terminal (claude_start's .Agy). Passes the account's profile
@@ -278,6 +296,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		if acct.source == .Default || acct.source == .Profile {
 			os.make_directory_all(acct.dir, {.Read_User, .Write_User, .Execute_User})
 			_ = agy_sync_profile_plugin_link(acct.dir)
+			_ = agy_sync_subagents_plugin_link(acct.dir, cwd)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
 			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)

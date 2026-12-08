@@ -278,9 +278,16 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		sid = new_uuid()
 		minted = true
 	}
-	extra_plugins := skills_launch_dirs_for("copilot", cwd)
-	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins)
+	extra_plugins := make([dynamic]string, 0, 3, context.temp_allocator)
+	for d in skills_launch_dirs_for("copilot", cwd) {
+		append(&extra_plugins, d)
+	}
+	if agents_plugin := copilot_staged_agents_plugin_dir(tab_id, cwd, context.temp_allocator); agents_plugin != "" {
+		append(&extra_plugins, agents_plugin)
+	}
+	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins[:])
 	if awhy != "" {
+		copilot_staged_forget(tab_id)
 		if minted do delete(sid)
 		why = fmt.tprintf("Copilot can't start: %s.", awhy)
 		term_note(t, why)
@@ -292,6 +299,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli)))
 	append(&env, fmt.tprintf("DECKHAND_COPILOT_SESSION=%s", sid))
 	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Copilot}) {
+		copilot_staged_forget(tab_id)
 		if minted do delete(sid)
 		socket_forget_tab(tab_id)
 		return false, ""

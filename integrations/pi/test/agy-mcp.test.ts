@@ -4121,15 +4121,28 @@ test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mc
 		{ name: "mcp:linear:list_issues", description: "Linear issues" },
 	];
 
+	// Project-scoped agent MCP scoping respects projectTrusted (false -> ignored, true -> loaded)
+	const projDir = mkdtempSync(path.join(TMP_ROOT, "agy-mcp-proj-"));
+	mkdirSync(path.join(projDir, ".deckhand", "agents"), { recursive: true });
+	writeFileSync(
+		path.join(projDir, ".deckhand", "agents", "proj-artist.md"),
+		"---\nmode: writer\nmcpServers: [figma]\n---\nDesign UI.\n",
+	);
+	const projArtistCtx = {
+		messages: [{ role: "system", content: '<active_agent name="proj-artist"/>\n\nDesign UI.' }],
+	};
+	assert.equal(resolveSubagentMcpServers(projArtistCtx, { notesDir, cwd: projDir, projectTrusted: false }), undefined);
+	assert.deepEqual(resolveSubagentMcpServers(projArtistCtx, { notesDir, cwd: projDir, projectTrusted: true }), ["figma"]);
+
 	// Empty allowlist removes mcp + all external mcp__* / mcp:* tools, while preserving deckhand-pi (normalized deckhand_pi)
 	assert.deepEqual(
 		filterToolsForSubagentMcp(sampleTools, []).map((t) => t.name),
 		["contact_supervisor", "mcp__deckhand_pi__subagent"],
 	);
-	// Explicit allowlist normalizes hyphens to underscores (my-server matches mcp__my_server__ping)
+	// Explicit allowlist drops generic `mcp` dispatcher (matching compileAgentDef) and normalizes hyphens to underscores
 	assert.deepEqual(
 		filterToolsForSubagentMcp(sampleTools, ["blender", "my-server"]).map((t) => t.name),
-		["contact_supervisor", "mcp", "mcp__deckhand_pi__subagent", "mcp__blender__render", "mcp__my_server__ping"],
+		["contact_supervisor", "mcp__deckhand_pi__subagent", "mcp__blender__render", "mcp__my_server__ping"],
 	);
 	// Wildcard keeps everything
 	assert.deepEqual(
@@ -4186,7 +4199,7 @@ test("Antigravity per-role MCP scoping: extracts active_agent, scopes bridged mc
 		const entries = r.read();
 		const conn = entries.find((m) => m.mcpConnected === BRIDGE_MCP_SERVER);
 		assert.ok(conn);
-		assert.deepEqual([...conn.tools].sort(), ["contact_supervisor", "mcp", "mcp__blender__render", "mcp__deckhand_pi__subagent"]);
+		assert.deepEqual([...conn.tools].sort(), ["contact_supervisor", "mcp__blender__render", "mcp__deckhand_pi__subagent"]);
 		const snew = entries.find((m) => m.method === "session/new");
 		assert.match(snew.params._meta?.antigravity?.systemPrompt?.append ?? "", /Allowed external MCP servers for this subagent: blender\./);
 	} finally {

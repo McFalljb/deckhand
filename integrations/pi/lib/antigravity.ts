@@ -636,6 +636,8 @@ export interface AntigravityOptions {
 	onCompacted?: (info: { sessionId: string; piWillEmitCompact: boolean }) => void;
 	/** When true, bound `usage.input + usage.cacheRead` to context occupancy so subagent runners report real window usage instead of multi-step sums (default: `subagentChildSession`). */
 	windowBoundedUsage?: () => boolean;
+	/** Whether the current project folder is trusted for loading `<project>/.deckhand/agents/*.md`. */
+	projectTrusted?: () => boolean;
 }
 
 interface ParkedCall {
@@ -1326,7 +1328,9 @@ export function createAntigravity(o: AntigravityOptions) {
 		const nativePluginSkills = readNativePluginSkills();
 		const isSubagentChild = subagentChildSession();
 		const noDelegation = noDelegationSession();
-		const subagentMcpServers = isSubagentChild ? resolveSubagentMcpServers(context, { cwd: o.cwd() }) : undefined;
+		const subagentMcpServers = isSubagentChild
+			? resolveSubagentMcpServers(context, { cwd: o.cwd(), projectTrusted: o.projectTrusted?.() ?? false })
+			: undefined;
 		const collected = collectBridgedTools(context);
 		const bridgedTools = isSubagentChild
 			? filterToolsForSubagentMcp(collected.bridgedTools, subagentMcpServers)

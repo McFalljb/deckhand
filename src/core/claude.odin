@@ -518,7 +518,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 		term_note(t, why)
 		return false, why
 	}
-	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator)
+	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator, cwd)
 	if staged_plugin == "" do staged_plugin = plugin
 	cli := claude_cli_path()
 	// its account (claude_accounts.odin): only a configured one starts
@@ -538,6 +538,18 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	}
 	args := flags ? ct.args : nil // the user's; an agent's restart starts without them (§3)
 	if defaults do args = claude_with_defaults(args)
+	if agents_json := claude_agents_json_arg(cwd, context.temp_allocator); agents_json != "" {
+		user_has_agents := false
+		for a in args {
+			if a == "--agents" || strings.has_prefix(a, "--agents=") {
+				user_has_agents = true
+				break
+			}
+		}
+		if !user_has_agents {
+			append(&argv, "--agents", agents_json)
+		}
+	}
 	// Deckhand's status line (usage_claude.odin): --settings naming `deckhand statusline` here, or
 	// merged into the user's own --settings; never saved into the tab's flags
 	{
@@ -651,7 +663,7 @@ claude_id_ok :: proc(id: string) -> bool {
 // pick another session, are refused; no NUL or line breaks; at most CLAUDE_ARGS_MAX.
 claude_args_check :: proc(args: []string) -> string {
 	if len(args) > CLAUDE_ARGS_MAX do return fmt.tprintf("at most %d extra flags", CLAUDE_ARGS_MAX)
-	own := [?]string{"--plugin-dir", "--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--print", "-p"}
+	own := [?]string{"--plugin-dir", "--agents", "--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--print", "-p"}
 	for a in args {
 		if a == "" || len(a) > 1024 || strings.contains_any(a, "\x00\r\n") do return "an extra flag is empty, too long or has a line break"
 		name := a
@@ -1007,6 +1019,8 @@ tab_free_kind :: proc(tab: ^Tab) {
 	}
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
 	claude_staged_forget(tab.id)
+	copilot_staged_forget(tab.id)
+	codex_staged_forget(tab.id)
 }
 
 @(private = "file")
@@ -1034,6 +1048,8 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
 	agy_started_forget(tab.id) // agy.odin
 	claude_staged_forget(tab.id) // subagent_profiles.odin
+	copilot_staged_forget(tab.id) // subagent_export.odin
+	codex_staged_forget(tab.id) // subagent_export.odin
 	claude_work_reset(tab.id) // its panels went with the exit (Tab_Exited)
 	if r, _ := claude_record(ct.session_id); r != nil do r.used = time.now()._nsec / 1e9
 }

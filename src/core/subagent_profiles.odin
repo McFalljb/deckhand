@@ -403,7 +403,7 @@ subagent_line_count :: proc(s: string) -> int {
 }
 
 // Opens a regular file with O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC and reads up to max_bytes.
-@(private = "file")
+@(private = "package")
 subagent_read_file_bounded_nofollow :: proc(
 	path: string,
 	max_bytes: int,
@@ -453,7 +453,7 @@ subagent_read_file_bounded_nofollow :: proc(
 }
 
 // Verifies that `dir` is a non-symlink directory (returning its dev/ino) via lstat + O_NOFOLLOW open.
-@(private = "file")
+@(private = "package")
 subagent_verify_dir_nofollow :: proc(dir: string) -> (ok: bool, dev: posix.dev_t, ino: posix.ino_t) {
 	if dir == "" || strings.index_byte(dir, 0) >= 0 do return false, 0, 0
 	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
@@ -853,7 +853,7 @@ subagent_has_control_chars :: proc(s: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 subagent_strip_control_chars :: proc(s: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	for i in 0 ..< len(s) {
@@ -864,7 +864,7 @@ subagent_strip_control_chars :: proc(s: string, allocator := context.temp_alloca
 	return strings.trim_space(strings.to_string(b))
 }
 
-@(private = "file")
+@(private = "package")
 subagent_claude_valid_tool_item :: proc(s: string) -> bool {
 	if len(s) == 0 do return false
 	switch s[0] {
@@ -1181,7 +1181,7 @@ Claude_Staged_File :: struct {
 	exec: bool,
 }
 
-@(private = "file")
+@(private = "package")
 subagent_claude_model_name :: proc(raw_model: string, allocator := context.temp_allocator) -> string {
 	s := strings.trim_space(raw_model)
 	if s == "" || strings.equal_fold(s, "inherit") do return ""
@@ -1198,7 +1198,7 @@ subagent_claude_model_name :: proc(raw_model: string, allocator := context.temp_
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 subagent_claude_effort_from_thinking :: proc(thinking: string) -> string {
 	switch strings.to_lower(strings.trim_space(thinking), context.temp_allocator) {
 	case "minimal", "low":
@@ -1318,19 +1318,7 @@ subagent_render_claude_agent_md :: proc(m: Subagent_Role_Meta, allocator := cont
 // change it immediately.
 @(private = "package")
 subagent_profiles_claude_effective_digest :: proc() -> u64 {
-	hctx: sha2.Context_256
-	sha2.init_256(&hctx)
-	for m in SUBAGENT_ROLES {
-		rendered := subagent_render_claude_agent_md(m, context.temp_allocator)
-		hdr := fmt.tprintf("claude-subprof\x00%s\x00%d\x00", m.role, len(rendered))
-		sha2.update(&hctx, transmute([]u8)hdr)
-		sha2.update(&hctx, transmute([]u8)rendered)
-		sha2.update(&hctx, []u8{0})
-	}
-	digest: [sha2.DIGEST_SIZE_256]u8
-	sha2.final(&hctx, digest[:])
-	v, _ := endian.get_u64(digest[:8], .Little)
-	return v
+	return subagent_export_claude_effective_digest()
 }
 
 @(private = "file")
@@ -1348,7 +1336,7 @@ claude_stage_write_all_fd :: proc(fd: posix.FD, bytes: []u8) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 claude_stage_write_file :: proc(path, data: string, exec: bool) -> bool {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	mode: posix.mode_t = exec ? {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH} : {.IRUSR, .IWUSR, .IRGRP, .IROTH}
@@ -1359,7 +1347,7 @@ claude_stage_write_file :: proc(path, data: string, exec: bool) -> bool {
 	return ok
 }
 
-@(private = "file")
+@(private = "package")
 claude_stage_mkdir :: proc(path: string) -> bool {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	if posix.mkdir(cpath, {.IRUSR, .IWUSR, .IXUSR}) == .OK do return true
@@ -1391,7 +1379,7 @@ claude_staged_forget :: proc(tab_id: u64) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 claude_stage_touch_mtime :: proc(path: string) {
 	now_sec := time.now()._nsec / 1_000_000_000
 	times := [2]posix.timespec{
@@ -1401,7 +1389,7 @@ claude_stage_touch_mtime :: proc(path: string) {
 	_ = posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(path, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
 }
 
-@(private = "file")
+@(private = "package")
 claude_staged_gc_locked :: proc(real_stage_root: string, keep: map[string]bool) {
 	max_age := claude_staged_gc_max_age_override >= 0 ? claude_staged_gc_max_age_override : CLAUDE_STAGED_GC_MAX_AGE_SECS
 	now_sec := time.now()._nsec / 1_000_000_000
@@ -1469,11 +1457,10 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 }
 
 // Always stages an immutable content-addressed Claude Code plugin directory
-// `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and the 4
-// generated `agents/{worker,reviewer,researcher,simplifier}.md` files (with authoritative
-// code-owned YAML frontmatter + redacted effective role body + Claude runtime footer).
+// `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and all
+// enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped).
 // Falls back to `bundled_plugin` only when `export_root == ""` or staging cannot proceed.
-claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator) -> string {
+claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "") -> string {
 	if bundled_plugin == "" do return ""
 	exp_root := skills_harness_export_root(context.temp_allocator)
 	if exp_root == "" {
@@ -1511,12 +1498,11 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		})
 	}
 
-	for m in SUBAGENT_ROLES {
-		rendered := subagent_render_claude_agent_md(m, context.temp_allocator)
+	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator) {
 		append(&files, Claude_Staged_File {
-			rel  = fmt.tprintf("agents/%s.md", m.role),
-			data = rendered,
-			exec = false,
+			rel  = af.rel,
+			data = af.data,
+			exec = af.exec,
 		})
 	}
 
@@ -1548,9 +1534,16 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 	target_ready := false
 	if ok_t, _, _ := subagent_verify_dir_nofollow(target_dir); ok_t {
 		if os.exists(fmt.tprintf("%s/.claude-plugin/plugin.json", target_dir)) &&
-			os.exists(fmt.tprintf("%s/agents/worker.md", target_dir)) &&
-			os.exists(fmt.tprintf("%s/bin/deckhand", target_dir)) {
-			target_ready = true
+			os.exists(fmt.tprintf("%s/bin/deckhand", target_dir)) &&
+			os.is_dir(fmt.tprintf("%s/agents", target_dir)) {
+			all_present := true
+			for f in files {
+				if !os.is_file(fmt.tprintf("%s/%s", target_dir, f.rel)) {
+					all_present = false
+					break
+				}
+			}
+			target_ready = all_present
 		}
 	}
 

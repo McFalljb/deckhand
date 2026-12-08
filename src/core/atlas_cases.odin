@@ -897,18 +897,40 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 // ---- package-internal Case store APIs (used by PR 2, PR 3, PR 4, PR 6, PR 7) ----
 
 @(private = "package")
+// A workflow status transition requested together with an observation upsert. It is applied under
+// the same atlas_cases_mu acquisition as the write, and only when the stored Case still matches
+// (compare-and-set), so a concurrent approval / verdict is never overwritten.
+Atlas_Case_Transition :: struct {
+	to:              string,   // "" = no transition (the stored workflow state is kept)
+	from:            []string, // the stored status must be one of these (nil = any)
+	expect_linked:   bool,     // the stored linked_proposal_id must equal linked_from
+	linked_from:     string,
+	linked_to:       string,   // linked_proposal_id after the transition ("" clears it)
+	clear_dismissed: bool,     // reset the "Not now" watermark
+	auto_retired_ts: i64,      // auto_retired_ts after the transition (0 = a reopen / manual move)
+}
+
+// Inserts or updates a Case by field ownership:
+//   - observation fields (title, summary, cause, target, counter, counts, rates, friction, root keys,
+//     evidence refs, provenance, papercut text) always come from the caller;
+//   - workflow & verification fields (status, applied_*, baseline_*, post_*, verified_*, last_verdict,
+//     auto_retired_ts, linked_*, dismissed_*) are preserved from the stored Case and change only
+//     through `transition` (compare-and-set) or their dedicated setters (mark_applied,
+//     record_verification, record_verdict, on_proposal_dismissed, set_linked_session);
+//   - normalizer_ver is frozen once the Case was applied.
+// A newly created Case takes every field from the caller (status from `transition.to` if set).
 atlas_cases_upsert :: proc(
 	c: Atlas_Case,
 	now_override: i64 = 0,
 	allocator := context.temp_allocator,
 	replace_sets := false,
-	clear_linked_proposal := false,
-	clear_dismissed := false,
+	transition: Atlas_Case_Transition = {},
 ) -> (saved: Atlas_Case, created: bool, err: string) {
 	cid := strings.trim_space(c.case_id)
 	if cid == "" do return {}, false, "case_id is required"
 	if !atlas_case_valid_source_kind(c.source_kind) do return {}, false, "invalid source_kind"
-	st := c.status != "" ? c.status : "observed"
+	st := transition.to != "" ? transition.to : (c.status != "" ? c.status : "observed")
+	if transition.to != "" && !atlas_case_valid_status(transition.to) do return {}, false, "invalid status"
 
 	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
 
@@ -940,10 +962,6 @@ atlas_cases_upsert :: proc(
 
 	for &existing in store.cases {
 		if existing.case_id == cid {
-			// Downgrade safety: allow an unknown future status iff it matches the existing stored Case's status.
-			if !atlas_case_valid_status(st) && st != existing.status {
-				return {}, false, "invalid status"
-			}
 			if existing.first_seen_ts > 0 && existing.first_seen_ts < norm.first_seen_ts {
 				norm.first_seen_ts = existing.first_seen_ts
 			}
@@ -961,31 +979,47 @@ atlas_cases_upsert :: proc(
 				norm.evidence_refs = existing.evidence_refs
 			}
 
-			// Preserve linked metadata / verification / dismissal watermark fields if caller omitted them.
-			if norm.linked_session_id == "" do norm.linked_session_id = existing.linked_session_id
-			if !clear_linked_proposal && norm.linked_proposal_id == "" do norm.linked_proposal_id = existing.linked_proposal_id
-			if clear_dismissed {
-				norm.dismissed_at_hits = 0
-				norm.dismissed_at_sessions = 0
-			} else {
-				if norm.dismissed_at_hits == 0 do norm.dismissed_at_hits = existing.dismissed_at_hits
-				if norm.dismissed_at_sessions == 0 do norm.dismissed_at_sessions = existing.dismissed_at_sessions
+			// Workflow & verification fields belong to the stored Case (never to an observation).
+			norm.status = existing.status
+			norm.last_verdict = existing.last_verdict
+			norm.linked_session_id = existing.linked_session_id
+			norm.linked_proposal_id = existing.linked_proposal_id
+			norm.applied_ts = existing.applied_ts
+			norm.applied_change_id = existing.applied_change_id
+			norm.baseline_hits = existing.baseline_hits
+			norm.baseline_uses = existing.baseline_uses
+			norm.baseline_rate = existing.baseline_rate
+			norm.post_hits = existing.post_hits
+			norm.post_uses = existing.post_uses
+			norm.post_rate = existing.post_rate
+			norm.verified_ts = existing.verified_ts
+			norm.verified_summary = existing.verified_summary
+			norm.dismissed_at_hits = existing.dismissed_at_hits
+			norm.dismissed_at_sessions = existing.dismissed_at_sessions
+			norm.auto_retired_ts = existing.auto_retired_ts
+			if existing.applied_ts > 0 && existing.normalizer_ver > 0 {
+				norm.normalizer_ver = existing.normalizer_ver
 			}
-			if norm.last_verdict == "" do norm.last_verdict = existing.last_verdict
-			if norm.applied_ts == 0 do norm.applied_ts = existing.applied_ts
-			if norm.applied_change_id == 0 do norm.applied_change_id = existing.applied_change_id
-			if norm.verified_ts == 0 do norm.verified_ts = existing.verified_ts
-			if norm.verified_summary == "" do norm.verified_summary = existing.verified_summary
 			if norm.last_confidence == "" do norm.last_confidence = existing.last_confidence
 			if norm.last_finding_summary == "" do norm.last_finding_summary = existing.last_finding_summary
 			if norm.last_investigated_ts == 0 do norm.last_investigated_ts = existing.last_investigated_ts
 			if norm.investigate_started_ts == 0 do norm.investigate_started_ts = existing.investigate_started_ts
 			if norm.pre_investigate_status == "" do norm.pre_investigate_status = existing.pre_investigate_status
 			if !norm.detector_noise do norm.detector_noise = existing.detector_noise
-			if norm.baseline_hits == 0 && existing.baseline_hits > 0 {
-				norm.baseline_hits = existing.baseline_hits
-				norm.baseline_uses = existing.baseline_uses
-				norm.baseline_rate = existing.baseline_rate
+
+			// Compare-and-set status transition, checked against the stored Case at write time.
+			if transition.to != "" {
+				ok := transition.from == nil || slice.contains(transition.from, existing.status)
+				if ok && transition.expect_linked && existing.linked_proposal_id != transition.linked_from do ok = false
+				if ok {
+					norm.status = transition.to
+					norm.linked_proposal_id = transition.linked_to
+					norm.auto_retired_ts = transition.auto_retired_ts
+					if transition.clear_dismissed {
+						norm.dismissed_at_hits = 0
+						norm.dismissed_at_sessions = 0
+					}
+				}
 			}
 
 			existing = norm
@@ -1060,9 +1094,15 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			c.applied_ts = now
 			c.applied_change_id = applied_change_id
 			if linked_proposal_id != "" do c.linked_proposal_id = linked_proposal_id
-			// Snapshot the Case's own counter on EVERY apply (Spec §3.6.B), so a re-apply after a
-			// no_effect/regressed verdict never verifies against the previous cycle's stale baseline.
-			if c.current_hits > 0 || c.current_uses > 0 {
+			// Reset the baseline on EVERY apply (Spec §3.6.B) so a re-apply never verifies against the
+			// previous cycle. Detector and papercut Cases get an op-scoped baseline recomputed by the
+			// weekly pass over the window anchored at apply ([applied_ts - 14d, applied_ts)); the sync's
+			// total-calls denominator (current_uses) is never reused as a baseline.
+			if strings.has_prefix(c.counter_query, "detector=") || strings.has_prefix(c.counter_query, "papercut/") {
+				c.baseline_hits = 0
+				c.baseline_uses = 0
+				c.baseline_rate = 0
+			} else if c.current_hits > 0 || c.current_uses > 0 {
 				c.baseline_hits = c.current_hits
 				c.baseline_uses = c.current_uses
 				c.baseline_rate = c.current_rate
@@ -1320,6 +1360,7 @@ atlas_cases_set_linked_session :: proc(case_id, session_id: string, now_override
 }
 
 // Records a weekly-pass verification verdict (Spec §3.6.B) with the post-apply counter values.
+// Writes only while the Case is still `applied` (returns ok = false, err = "" otherwise).
 // Keeps applied_ts / applied_change_id / linked_proposal_id intact so a no_effect / regressed Case
 // reopens with its full Undo and Re-investigate history. `baseline_*` >= 0 overrides the stored
 // baseline (papercut Cases recompute it over an equal-length pre-apply window); pass -1 to keep it.
@@ -1344,6 +1385,9 @@ atlas_cases_record_verification :: proc(
 
 	for &c in store.cases {
 		if c.case_id == cid {
+			// Compare-and-set: a Case that left `applied` meanwhile (re-staged, resolved, re-applied
+			// verdict) is never overwritten by a stale weekly evaluation.
+			if c.status != "applied" do return false, ""
 			c.status = status
 			c.auto_retired_ts = 0
 			c.last_verdict = status
@@ -1404,7 +1448,8 @@ atlas_cases_write_receipts_json :: proc(b: ^strings.Builder, cases: []Atlas_Case
 	cutoff := now - i64(ATLAS_CASES_RECEIPTS_WINDOW_DAYS) * 86400
 	rows := make([dynamic]Atlas_Case, 0, 4, context.temp_allocator)
 	for c in cases {
-		if c.status == "verified" && c.verified_ts >= cutoff && c.verified_ts > 0 {
+		// Only measured wins: verified with >= 5 post-apply uses (never "(0 runs)").
+		if c.status == "verified" && c.verified_ts >= cutoff && c.verified_ts > 0 && c.post_uses >= 5 {
 			append(&rows, c)
 		}
 	}
@@ -2310,7 +2355,11 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 
 		saved_case := prev
 		if needs_upsert {
-			sc, _, uerr := atlas_cases_upsert(next_case, now, context.temp_allocator, replace_sets = true, clear_linked_proposal = reset_stale_proposal)
+			tr: Atlas_Case_Transition
+			if reset_stale_proposal {
+				tr = {to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = prev.linked_proposal_id}
+			}
+			sc, _, uerr := atlas_cases_upsert(next_case, now, context.temp_allocator, replace_sets = true, transition = tr)
 			if uerr != "" do return cases_updated, proposals_staged, uerr
 			saved_case = sc
 			cases_updated += 1
@@ -2392,11 +2441,9 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 				append(&active_promos, now)
 				promos_dirty = true
 			}
-			saved_case.status = "change_ready"
-			saved_case.linked_proposal_id = staged_id
-			saved_case.dismissed_at_hits = 0
-			saved_case.dismissed_at_sessions = 0
-			_, _, _ = atlas_cases_upsert(saved_case, now, context.temp_allocator, replace_sets = true, clear_dismissed = true)
+			_, _, _ = atlas_cases_upsert(saved_case, now, context.temp_allocator, replace_sets = true, transition = Atlas_Case_Transition{
+				to = "change_ready", from = {saved_case.status}, linked_to = staged_id, clear_dismissed = true,
+			})
 		}
 	}
 

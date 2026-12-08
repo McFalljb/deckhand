@@ -3926,11 +3926,11 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 	testing.expect(t, oksw && csw.source_kind == "swarm_health" && csw.current_uses == 6, "swarm_health Case stored with sample_uses")
 
 	// 2. Workflow status & applied normalizer_ver freeze preservation across resyncs.
-	c2.status = "applied"
-	c2.applied_ts = now_s
+	// (Workflow fields change only through their setters: upsert owns observations, mark_applied the apply.)
 	c2.normalizer_ver = 1
 	c2.cause = "investigator root cause"
 	_, _, _ = atlas_cases_upsert(c2, now_s, context.temp_allocator)
+	_, _ = atlas_cases_mark_applied(cid_t2, 0, "", now_s)
 	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2}, 100, now_s + 60, TOOL_CALLS_SCHEMA_VER)
 	c2_after, _, _ := atlas_cases_get(cid_t2, context.temp_allocator)
 	testing.expect_value(t, c2_after.status, "applied")

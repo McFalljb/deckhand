@@ -434,6 +434,7 @@ agents_md_collect_candidates :: proc(
 	existing_docs: []Agents_Md_Tokenized,
 	max_items: int,
 	allocator := context.temp_allocator,
+	out_ids: ^[dynamic]string = nil, // optional: ids of the selected entries (same order as `selected`)
 ) -> (selected: [dynamic]string, already_covered: int) {
 	selected = make([dynamic]string, 0, max_items, allocator)
 	mem_dir := memory_store_dir(context.temp_allocator)
@@ -504,6 +505,7 @@ agents_md_collect_candidates :: proc(
 
 			if len(selected) < max_items {
 				append(&selected, strings.clone(clean, allocator))
+				if out_ids != nil do append(out_ids, strings.clone(e.id, allocator))
 				append(&accepted_toks, Agents_Md_Tokenized{norm = norm, tokens = toks})
 			}
 		}
@@ -683,6 +685,7 @@ Agents_Md_Plan :: struct {
 	prev_exists:     bool,
 	prev_nlink:      u64,
 	selected:        [dynamic]string,
+	selected_ids:    [dynamic]string,
 	already_covered: int,
 	next_raw:        string,
 	diff:            string,
@@ -710,7 +713,8 @@ agents_md_plan_locked :: proc(dir_fd: posix.FD, canon_repo: string, limit: int) 
 	plan.prev_raw = prev_raw
 	plan.prev_exists = prev_exists
 	plan.prev_nlink = prev_nlink
-	plan.selected, plan.already_covered = agents_md_collect_candidates(canon_repo, existing_docs[:], limit, context.temp_allocator)
+	plan.selected_ids = make([dynamic]string, 0, limit, context.temp_allocator)
+	plan.selected, plan.already_covered = agents_md_collect_candidates(canon_repo, existing_docs[:], limit, context.temp_allocator, &plan.selected_ids)
 	plan.next_raw, plan.diff = agents_md_build_update(prev_raw, plan.selected[:], context.temp_allocator)
 	plan.preview_digest = agents_md_preview_digest(prev_raw, plan.next_raw, context.temp_allocator)
 	return plan, ""
@@ -719,21 +723,21 @@ agents_md_plan_locked :: proc(dir_fd: posix.FD, canon_repo: string, limit: int) 
 // Read-only dry run for the weekly curator sweep on memory_sync_worker (PR 6 Hygiene (c)).
 // Same collection, dedup and digest as `agents_md_propose` with apply = false; never writes.
 @(private = "package")
-agents_md_preview :: proc(project_root: string, max_items := AGENTS_MD_DEFAULT_MAX_ITEMS) -> (real_root: string, added: int, already_covered: int, diff: string, preview_digest: string, err: string) {
+agents_md_preview :: proc(project_root: string, max_items := AGENTS_MD_DEFAULT_MAX_ITEMS) -> (real_root: string, added: int, already_covered: int, diff: string, preview_digest: string, err: string, mem_ids: [dynamic]string) {
 	root, canon_repo, rerr := agents_md_resolve_project_root(project_root)
-	if rerr != "" do return "", 0, 0, "", "", rerr
-	if settings_credential_name(fmt.tprintf("%s/AGENTS.md", root)) do return "", 0, 0, "", "", "credential path refused"
+	if rerr != "" do return "", 0, 0, "", "", rerr, nil
+	if settings_credential_name(fmt.tprintf("%s/AGENTS.md", root)) do return "", 0, 0, "", "", "credential path refused", nil
 
 	sync.lock(&agents_md_mu)
 	defer sync.unlock(&agents_md_mu)
 
 	dir_fd, derr := agents_md_open_root_dirfd(root)
-	if derr != "" do return "", 0, 0, "", "", derr
+	if derr != "" do return "", 0, 0, "", "", derr, nil
 	defer posix.close(dir_fd)
 
 	plan, perr := agents_md_plan_locked(dir_fd, canon_repo, max(1, min(max_items, AGENTS_MD_MAX_ITEMS)))
-	if perr != "" do return "", 0, 0, "", "", perr
-	return root, len(plan.selected), plan.already_covered, plan.diff, plan.preview_digest, ""
+	if perr != "" do return "", 0, 0, "", "", perr, nil
+	return root, len(plan.selected), plan.already_covered, plan.diff, plan.preview_digest, "", plan.selected_ids
 }
 
 // ---- command handler ----

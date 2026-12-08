@@ -116,6 +116,63 @@ curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (pa
 	return abs, seeded, ""
 }
 
+// ---- retired opt-in weekly curator job (PR 6) ----
+
+CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
+
+@(private = "package")
+curator_job_retire_checked: bool // once per process (core thread)
+
+// The weekly curator sweep (curator_sweep.odin) replaced the opt-in markdown curator job. A user who
+// had enabled the Deckhand-seeded <jobs>/atlas-weekly-curator.md (seed marker
+// <data>/metrics/curator-job-seeded present and the note's frontmatter still Deckhand's) gets it
+// switched to `enabled: false` once, with one Atlas notice. The note is never deleted; a
+// user-authored note, or one the user re-enables afterwards, is left alone
+// (<data>/metrics/curator-job-retired records the one-time pass).
+curator_retire_seeded_job :: proc() -> (changed: bool, err: string) {
+	jobs_dir_raw := folder_of(.Jobs)
+	mdir_raw := skills_metrics_dir(context.temp_allocator)
+	if jobs_dir_raw == "" || mdir_raw == "" do return false, ""
+
+	sync.lock(&curator_mu)
+	defer sync.unlock(&curator_mu)
+
+	md := strings.trim_right(mdir_raw, "/")
+	_, seeded, serr := memory_read_text_nofollow(fmt.tprintf("%s/curator-job-seeded", md))
+	if serr != "" do return false, serr
+	if !seeded do return false, "" // Deckhand never seeded a curator job here
+	retired_path := fmt.tprintf("%s/curator-job-retired", md)
+	_, retired, rerr := memory_read_text_nofollow(retired_path)
+	if rerr != "" do return false, rerr
+	if retired do return false, ""
+
+	jobs_dir := strings.trim_right(jobs_dir_raw, "/")
+	abs := fmt.tprintf("%s/%s", jobs_dir, CURATOR_JOB_FILENAME)
+	raw, exists, nerr := memory_read_text_nofollow(abs)
+	if nerr != "" do return false, nerr
+	if exists && strings.has_prefix(raw, "---\n") {
+		fm_end := strings.index(raw[4:], "\n---")
+		if fm_end >= 0 {
+			fm := raw[:4 + fm_end + 1]
+			deckhand_seeded := strings.contains(fm, "\nupdated_by: deckhand\n") && strings.contains(fm, "\nid: atlas-weekly-curator\n")
+			if deckhand_seeded && strings.contains(fm, "\nenabled: true\n") {
+				new_fm, _ := strings.replace(fm, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
+				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_fm, raw[len(fm):]}, context.temp_allocator)); !wok {
+					return false, werr
+				}
+				changed = true
+				notify_info("Atlas", "The weekly curator sweep replaced the atlas-weekly-curator job, so it was turned off (the note is kept)")
+			}
+		}
+	}
+	mdir, mderr := memory_ensure_dir_nofollow(md)
+	if mderr != "" do return changed, mderr
+	if mok, mwerr := memory_write_atomic(mdir, fmt.tprintf("%s/curator-job-retired", mdir), "1\n"); !mok {
+		return changed, mwerr
+	}
+	return changed, ""
+}
+
 // ---- curator run state (<data_dir>/metrics/curator-state.json) ----
 
 @(private = "file")

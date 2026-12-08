@@ -424,6 +424,11 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
+		// The retired opt-in weekly curator job: turn a Deckhand-seeded, user-enabled note off once.
+		if !ODIN_TEST && !autotest_active && !curator_job_retire_checked {
+			curator_job_retire_checked = true
+			if changed, _ := curator_retire_seeded_job(); changed do jobs_scan(true)
+		}
 		return {ok = true}, jobs_rows_build()
 	case Jobs_Tick:
 		jobs_tick()

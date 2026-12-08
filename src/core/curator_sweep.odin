@@ -44,6 +44,11 @@ CURATOR_AGENTS_MD_MIN_LESSONS :: 2
 CURATOR_AGENTS_MD_ACTIVE_DAYS :: 30
 CURATOR_DEDUP_MAX_ENTRIES :: 600
 CURATOR_CARD_MAX_ITEMS :: 40
+// A staged card must survive pending-proposals.json reload caps unchanged (pending_proposals.odin):
+// larger sets roll over to later passes and the card says "N of M".
+CURATOR_CARD_MAX_TARGETS :: 64
+CURATOR_CARD_MAX_CLEANUP_ITEMS :: 128
+CURATOR_BASELINE_SECS :: i64(14 * 86400) // op-scoped baseline window, anchored at apply
 CURATOR_PREVIEW_TEXT_MAX :: 160
 CURATOR_INDEX_KEYS_MAX :: 5000
 
@@ -51,6 +56,7 @@ CURATOR_HYGIENE_PRIO_MIGRATION :: 0
 CURATOR_HYGIENE_PRIO_DEDUP :: 1
 CURATOR_HYGIENE_PRIO_AGENTS_MD :: 2
 CURATOR_HYGIENE_PRIO_DEAD_WEIGHT :: 3
+CURATOR_HYGIENE_PRIO_KEYED_LESSON :: 4
 
 @(private = "file")
 CURATOR_RECALL_KINDS :: [4]string{"fact", "lesson", "preference", "project"}
@@ -269,9 +275,11 @@ curator_sweep_run :: proc(opts: Curator_Sweep_Opts) -> (res: Curator_Sweep_Resul
 
 	// 3. Hygiene Cases.
 	cands := make([dynamic]Curator_Hygiene_Candidate, 0, 8, context.temp_allocator)
+	err_sigs, op_classes := curator_index_trigger_keys(db)
 	if res.first_scan {
-		curator_scan_migration(db, opts.project_roots, now, &cands)
+		curator_scan_migration(opts.project_roots, err_sigs, op_classes, now, &cands)
 	}
+	curator_scan_keyed_lessons(err_sigs, op_classes, &cands)
 	curator_scan_duplicates(&cands)
 	for root in opts.project_roots {
 		if curator_cancelled(opts.cancel) do break
@@ -394,8 +402,9 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 
 		if c.source_kind == "hygiene" {
 			_, summary := atlas_case_evaluate_verification(c, 0, 0, cur_ver)
-			if _, err := atlas_cases_record_verification(c.case_id, "unverifiable", summary, 0, 0, now_override = now); err != "" do return err
-			res.unverifiable += 1
+			wrote, err := atlas_cases_record_verification(c.case_id, "unverifiable", summary, 0, 0, now_override = now)
+			if err != "" do return err
+			if wrote do res.unverifiable += 1
 			continue
 		}
 
@@ -416,10 +425,18 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 				eval.baseline_rate = pre_u > 0 ? f64(pre_h) / f64(pre_u) : 0
 			}
 		} else if det, key, ok := curator_parse_counter_query(c.counter_query); ok && db != nil {
-			h, u, m, cerr := atlas_problems_count_case_window(db, opts.scope, det, key, c.applied_ts, now, opts.tz_off_s, opts.retention_days)
-			if cerr == "" && m {
+			// Op-scoped: the same op set (from the pre-apply window) for the baseline anchored at apply
+			// ([applied_ts - 14d, applied_ts)) and for the post-apply window.
+			op_from, op_to := c.applied_ts - CURATOR_BASELINE_SECS, c.applied_ts
+			bh, bu, bm, berr := atlas_problems_count_case_window(db, opts.scope, det, key, op_from, op_to, op_from, op_to)
+			ph, pu, pm, perr := atlas_problems_count_case_window(db, opts.scope, det, key, op_from, op_to, c.applied_ts, now + 1)
+			if berr == "" && perr == "" && bm && pm {
 				measured = true
-				post_hits, post_uses = h, u
+				post_hits, post_uses = ph, pu
+				base_hits, base_uses = bh, bu
+				eval.baseline_hits = bh
+				eval.baseline_uses = bu
+				eval.baseline_rate = bu > 0 ? f64(bh) / f64(bu) : 0
 			}
 		}
 
@@ -432,7 +449,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 				continue
 			}
 			status = "inconclusive"
-			summary = "inconclusive: counter unavailable or below the detector floor over the post-apply window"
+			summary = "inconclusive: no op-scoped counter for this Case (the fixed op never ran before apply, the index is unavailable, or the detector has no per-op uses)"
 		} else {
 			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
 			// Wait for more exercise inside the window; force the final verdict by 14 days.
@@ -442,7 +459,9 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 			}
 		}
 
-		if _, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, base_hits, base_uses, now); err != "" do return err
+		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, base_hits, base_uses, now)
+		if err != "" do return err
+		if !wrote do continue // the Case left `applied` meanwhile: never overwrite it
 		switch status {
 		case "verified":     res.verified += 1
 		case "no_effect":    res.no_effect += 1
@@ -679,12 +698,16 @@ curator_scan_duplicates :: proc(cands: ^[dynamic]Curator_Hygiene_Candidate) {
 		append(&citems, curator_item("file", "", 0, rel))
 		pb := strings.builder_make(context.temp_allocator)
 		ngroups := 0
+		total := 0
 		for g in groups {
-			in_file := false
+			n_here := 0
 			for r in g.retired {
-				if items[r].rel == rel do in_file = true
+				if items[r].rel == rel do n_here += 1
 			}
-			if !in_file do continue
+			if n_here == 0 do continue
+			total += n_here
+			// Whole groups only, within the reload caps; the rest rolls over to a later pass.
+			if len(targets) + n_here > CURATOR_CARD_MAX_TARGETS || len(citems) + 1 + n_here > CURATOR_CARD_MAX_CLEANUP_ITEMS do continue
 			ngroups += 1
 			s := items[g.survivor]
 			if ngroups > 1 do strings.write_byte(&pb, '\n')
@@ -701,6 +724,11 @@ curator_scan_duplicates :: proc(cands: ^[dynamic]Curator_Hygiene_Candidate) {
 		if len(targets) == 0 do continue
 		slice.sort(targets[:])
 		title := fmt.tprintf("Consolidate %d duplicate note(s) in %s", len(targets), rel)
+		preview := strings.to_string(pb)
+		if total > len(targets) {
+			title = fmt.tprintf("Consolidate %d of %d duplicate note(s) in %s", len(targets), total, rel)
+			preview = fmt.tprintf("%d of %d duplicates on this card; the rest roll over to a later weekly pass.\n%s", len(targets), total, preview)
+		}
 		append(cands, Curator_Hygiene_Candidate{
 			priority    = CURATOR_HYGIENE_PRIO_DEDUP,
 			case_id     = atlas_case_make_id("hygiene", {"dedup_merge", rel}),
@@ -715,7 +743,7 @@ curator_scan_duplicates :: proc(cands: ^[dynamic]Curator_Hygiene_Candidate) {
 				why             = "Weekly curator: polarity-safe semantic duplicates; the survivor keeps the lowest trust label of its group",
 				cleanup_op      = "dedup_merge",
 				cleanup_targets = targets,
-				cleanup_preview = strings.to_string(pb),
+				cleanup_preview = preview,
 				cleanup_items   = citems,
 			},
 		})
@@ -726,7 +754,7 @@ curator_scan_duplicates :: proc(cands: ^[dynamic]Curator_Hygiene_Candidate) {
 
 @(private = "file")
 curator_scan_agents_md :: proc(root: string, cands: ^[dynamic]Curator_Hygiene_Candidate) {
-	real_root, added, _, diff, digest, err := agents_md_preview(root)
+	real_root, added, _, diff, digest, err, mem_ids := agents_md_preview(root)
 	if err != "" || added < CURATOR_AGENTS_MD_MIN_LESSONS do return
 	for c in cands {
 		if c.proposal.kind == "agents_md_promo" && c.proposal.promo_project_root == real_root do return
@@ -747,6 +775,7 @@ curator_scan_agents_md :: proc(root: string, cands: ^[dynamic]Curator_Hygiene_Ca
 			promo_project_root    = real_root,
 			promo_expected_digest = digest,
 			promo_diff_preview    = diff,
+			promo_mem_ids         = mem_ids,
 		},
 	})
 }
@@ -761,9 +790,11 @@ curator_scan_dead_weight :: proc(now: i64, cands: ^[dynamic]Curator_Hygiene_Cand
 
 	// Recall only: curator_scan_recall_decay_candidates never reads USER.md / MEMORY.md and skips
 	// locked/pinned entries (60 days, 0 exposures, telemetry active for >= 60 days).
+	total := 0
 	recall, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
 	for rc in recall {
-		if len(targets) >= CURATOR_CARD_MAX_ITEMS do break
+		total += 1
+		if len(targets) >= CURATOR_CARD_MAX_ITEMS do continue
 		append(&targets, rc.id)
 		append(&citems, curator_item("archive", rc.id, rc.version, rc.rel_path))
 		if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
@@ -773,7 +804,6 @@ curator_scan_dead_weight :: proc(now: i64, cands: ^[dynamic]Curator_Hygiene_Cand
 	if recs, serr := skills_scan_all(context.temp_allocator); serr == "" {
 		usage := curator_read_skill_usage(context.temp_allocator)
 		for rec in recs {
-			if len(targets) >= CURATOR_CARD_MAX_ITEMS do break
 			// NEVER user-authored, pinned, locked, or already archived skills.
 			if rec.meta.created_by != "agent" || rec.meta.pinned || rec.meta.locked || rec.effective_status == "archived" do continue
 			ref_ts := rec.meta.last_used_ts
@@ -784,6 +814,8 @@ curator_scan_dead_weight :: proc(now: i64, cands: ^[dynamic]Curator_Hygiene_Cand
 			if ref_ts <= 0 do continue
 			idle_days := int(max(now - ref_ts, 0) / 86400)
 			if idle_days < CURATOR_DEAD_WEIGHT_DAYS do continue
+			total += 1
+			if len(targets) >= CURATOR_CARD_MAX_ITEMS do continue
 			append(&targets, fmt.tprintf("skill:%s", rec.meta.name))
 			append(&citems, curator_item("skill", rec.meta.name, rec.meta.version, ""))
 			if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
@@ -792,6 +824,11 @@ curator_scan_dead_weight :: proc(now: i64, cands: ^[dynamic]Curator_Hygiene_Cand
 	}
 	if len(targets) == 0 do return
 	title := fmt.tprintf("Archive %d unused item(s) (60 days, 0 uses)", len(targets))
+	preview := strings.to_string(pb)
+	if total > len(targets) {
+		title = fmt.tprintf("Archive %d of %d unused item(s) (60 days, 0 uses)", len(targets), total)
+		preview = fmt.tprintf("%d of %d unused items on this card; the rest roll over to a later weekly pass.\n%s", len(targets), total, preview)
+	}
 	append(cands, Curator_Hygiene_Candidate{
 		priority    = CURATOR_HYGIENE_PRIO_DEAD_WEIGHT,
 		case_id     = atlas_case_make_id("hygiene", {"archive_stale"}),
@@ -806,7 +843,7 @@ curator_scan_dead_weight :: proc(now: i64, cands: ^[dynamic]Curator_Hygiene_Cand
 			why             = "Weekly curator dead-weight checklist (archived, never deleted; Ledger undo)",
 			cleanup_op      = "archive_stale",
 			cleanup_targets = targets,
-			cleanup_preview = strings.to_string(pb),
+			cleanup_preview = preview,
 			cleanup_items   = citems,
 		},
 	})
@@ -864,59 +901,111 @@ curator_scope_matches_root :: proc(it: Curator_Mem_Item, roots: []string) -> (ro
 	return "", false
 }
 
+// Keyed post_tool_error lesson for one trusted, untriggered Recall note naming an exact index key.
 @(private = "file")
-curator_scan_migration :: proc(db: ^sq.DB, roots: []string, now: i64, cands: ^[dynamic]Curator_Hygiene_Candidate) {
+curator_note_trigger_key :: proc(it: Curator_Mem_Item, err_sigs, op_classes: map[string]struct{}) -> (kind, key: string, ok: bool) {
+	if it.locked || it.pinned || it.trigger_kind != "" do return "", "", false
+	if memory_source_is_untrusted(it.source) || curator_trust_rank(it.source) == 0 do return "", "", false
+	return curator_exact_trigger_key(it.compare_text, err_sigs, op_classes)
+}
+
+// 3d'. Keyed-lesson suggestions: their own observed Hygiene Cases (one per note), staged later through
+// the normal weekly cap as standard `triggered_lesson` cards (never from migration approval).
+@(private = "file")
+curator_scan_keyed_lessons :: proc(err_sigs, op_classes: map[string]struct{}, cands: ^[dynamic]Curator_Hygiene_Candidate) {
+	if len(err_sigs) == 0 && len(op_classes) == 0 do return
+	items := curator_collect_memory_items(include_loaded = false)
+	existing := make(map[string]bool, 16, context.temp_allocator)
+	for it in items {
+		if it.trigger_kind != "" do existing[fmt.tprintf("%s=%s", it.trigger_kind, it.trigger_key)] = true
+	}
+	n := 0
+	for it in items {
+		if n >= CURATOR_CARD_MAX_ITEMS do break
+		tk, key, ok := curator_note_trigger_key(it, err_sigs, op_classes)
+		if !ok || existing[fmt.tprintf("%s=%s", tk, key)] do continue // already keyed: nothing to suggest
+		text := it.compare_text
+		title := fmt.tprintf("Keyed lesson on %s=%s from Recall ^%s", tk, key, it.id)
+		append(cands, Curator_Hygiene_Candidate{
+			priority    = CURATOR_HYGIENE_PRIO_KEYED_LESSON,
+			case_id     = atlas_case_make_id("hygiene", {"keyed_lesson", it.id}),
+			title       = title,
+			summary     = "An untriggered Recall note names an exact error signature / op class in the index",
+			target_name = fmt.tprintf("keyed_lesson:%s", it.id),
+			items       = 1,
+			proposal    = Pending_Proposal{
+				kind         = "triggered_lesson",
+				signature    = proposal_triggered_lesson_signature(tk, key, text),
+				summary      = title,
+				why          = fmt.tprintf("Recall ^%s names %s %s present in the index", it.id, tk, key),
+				trigger_kind = tk,
+				trigger_key  = key,
+				mem_text     = text,
+				mem_kind     = "lesson",
+			},
+		})
+		n += 1
+	}
+}
+
+// 3d. One-time Recall migration card: archive dead prose and promote user notes to Loaded. Notes with
+// an exact keyed lesson, or routable to a repo's AGENTS.md, are left for their own Hygiene Cases.
+@(private = "file")
+curator_scan_migration :: proc(roots: []string, err_sigs, op_classes: map[string]struct{}, now: i64, cands: ^[dynamic]Curator_Hygiene_Candidate) {
 	items := curator_collect_memory_items(include_loaded = false)
 	if len(items) == 0 do return
-	err_sigs, op_classes := curator_index_trigger_keys(db)
 	_, last_seen := exposure_log_decay_snapshot(context.temp_allocator)
 	cutoff := now - i64(CURATOR_RECALL_DECAY_DAYS) * 86400
 
 	targets := make([dynamic]string, 0, 8, context.temp_allocator)
 	citems := make([dynamic]string, 0, 16, context.temp_allocator)
-	pb := strings.builder_make(context.temp_allocator)
-	n_actions := 0
+	lines := strings.builder_make(context.temp_allocator)
+	n_archive, n_promote, n_keyed, n_amd, total := 0, 0, 0, 0, 0
 	line :: proc(pb: ^strings.Builder, s: string) {
-		if strings.builder_len(pb^) > 0 do strings.write_byte(pb, '\n')
+		strings.write_byte(pb, '\n')
 		strings.write_string(pb, s)
 	}
 	for it in items {
-		if n_actions >= CURATOR_CARD_MAX_ITEMS do break
 		if it.locked || it.pinned do continue
-		untrusted := memory_source_is_untrusted(it.source) || curator_trust_rank(it.source) == 0
-		if !untrusted && it.trigger_kind == "" {
-			if tk, key, ok := curator_exact_trigger_key(it.compare_text, err_sigs, op_classes); ok {
-				append(&citems, curator_item("lesson", it.id, it.version, fmt.tprintf("%s=%s", tk, key)))
-				line(&pb, fmt.tprintf("Keyed lesson (%s=%s) ^%s: %s", tk, key, it.id, curator_clip(it.compare_text)))
-				n_actions += 1
-				continue
-			}
+		if _, _, ok := curator_note_trigger_key(it, err_sigs, op_classes); ok {
+			n_keyed += 1
+			continue
 		}
 		if it.source == "user_approved" && (it.kind == "lesson" || it.kind == "fact") {
-			if root, ok := curator_scope_matches_root(it, roots); ok {
-				append(&citems, curator_item("agents_md", it.id, it.version, root))
-				line(&pb, fmt.tprintf("Route to %s/AGENTS.md ^%s: %s", root, it.id, curator_clip(it.compare_text)))
-				n_actions += 1
+			if _, ok := curator_scope_matches_root(it, roots); ok {
+				n_amd += 1
 				continue
 			}
 		}
 		if it.source == "user" || it.source == "user_approved" {
+			total += 1
+			if n_archive + n_promote >= CURATOR_CARD_MAX_ITEMS do continue
 			to := it.kind == "preference" ? "user" : "memory"
 			append(&citems, curator_item("promote", it.id, it.version, to))
-			line(&pb, fmt.tprintf("Promote to Loaded (%s) ^%s: %s", to == "user" ? "USER.md" : "MEMORY.md", it.id, curator_clip(it.compare_text)))
-			n_actions += 1
+			line(&lines, fmt.tprintf("Promote to Loaded (%s) ^%s: %s", to == "user" ? "USER.md" : "MEMORY.md", it.id, curator_clip(it.compare_text)))
+			n_promote += 1
 			continue
 		}
 		if seen, was := last_seen[it.id]; was && seen >= cutoff do continue // recently useful: keep (searchable)
+		total += 1
+		if n_archive + n_promote >= CURATOR_CARD_MAX_ITEMS do continue
 		append(&citems, curator_item("archive", it.id, it.version, it.rel))
 		append(&targets, it.id)
-		line(&pb, fmt.tprintf("Archive dead prose ^%s (%s, src:%s): %s", it.id, it.rel, it.source, curator_clip(it.compare_text)))
-		n_actions += 1
+		line(&lines, fmt.tprintf("Archive dead prose ^%s (%s, src:%s): %s", it.id, it.rel, it.source, curator_clip(it.compare_text)))
+		n_archive += 1
 	}
+	n_actions := n_archive + n_promote
 	if n_actions == 0 do return
+	// Header: every action on the card, by kind (and what is offered separately).
+	pb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&pb, "%d to archive, %d to promote to Loaded", n_archive, n_promote)
+	if total > n_actions do fmt.sbprintf(&pb, " (%d of %d legacy notes; the rest roll over)", n_actions, total)
+	if n_keyed > 0 do fmt.sbprintf(&pb, "; %d keyed lesson%s offered separately", n_keyed, n_keyed == 1 ? "" : "s")
+	if n_amd > 0 do fmt.sbprintf(&pb, "; %d note%s offered for AGENTS.md promotion separately", n_amd, n_amd == 1 ? "" : "s")
+	strings.write_string(&pb, strings.to_string(lines))
 	sort_ids := make([dynamic]string, 0, len(citems), context.temp_allocator)
 	for ci in citems do append(&sort_ids, ci)
-	title := fmt.tprintf("Recall migration: %d legacy note(s) to Loaded, AGENTS.md, keyed lessons or ARCHIVE.md", n_actions)
+	title := fmt.tprintf("Recall migration: archive %d, promote %d legacy note(s) to Loaded", n_archive, n_promote)
 	append(cands, Curator_Hygiene_Candidate{
 		priority    = CURATOR_HYGIENE_PRIO_MIGRATION,
 		case_id     = atlas_case_make_id("hygiene", {"migrate_recall"}),
@@ -929,7 +1018,7 @@ curator_scan_migration :: proc(db: ^sq.DB, roots: []string, now: i64, cands: ^[d
 			// Signature over every action so a remembered rejection blocks exactly this migration.
 			signature       = proposal_hygiene_signature("migrate_recall", sort_ids[:]),
 			summary         = title,
-			why             = "One-time Recall migration (deterministic per-item suggestions; keyed lessons only for exact index keys)",
+			why             = "One-time Recall migration (deterministic per-item suggestions: archive or promote to Loaded)",
 			cleanup_op      = "migrate_recall",
 			cleanup_targets = targets, // archive-only ids: an older core approving this card can only archive them
 			cleanup_preview = strings.to_string(pb),
@@ -942,17 +1031,18 @@ curator_scan_migration :: proc(db: ^sq.DB, roots: []string, now: i64, cands: ^[d
 
 @(private = "file")
 curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64, res: ^Curator_Sweep_Result) -> string {
-	existing, lerr := atlas_cases_list("", "hygiene", context.temp_allocator)
-	if lerr != "" do return lerr
-	by_id := make(map[string]Atlas_Case, len(existing), context.temp_allocator)
-	for c in existing do by_id[c.case_id] = c
-
+	// Pending snapshot BEFORE reading Cases (lock order: pending_proposals_mu is never held while
+	// atlas_cases_mu is; every status write below is a compare-and-set re-checked at write time).
 	pending_ids := make(map[string]bool, 16, context.temp_allocator)
 	if snap, perr := pending_proposals_snapshot(context.temp_allocator); perr == "" {
 		for p in snap do pending_ids[p.id] = true
 	} else {
 		return perr
 	}
+	existing, lerr := atlas_cases_list("", "hygiene", context.temp_allocator)
+	if lerr != "" do return lerr
+	by_id := make(map[string]Atlas_Case, len(existing), context.temp_allocator)
+	for c in existing do by_id[c.case_id] = c
 
 	// Cards already waiting in the Inbox count against this pass's cap.
 	slots := CURATOR_SWEEP_MAX_CARDS
@@ -981,7 +1071,6 @@ curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64,
 		   (ex.status == "change_ready" && ex.linked_proposal_id != "" && pending_ids[ex.linked_proposal_id])) {
 			continue
 		}
-		stale_link := had && ex.status == "change_ready"
 		next := Atlas_Case{
 			case_id       = cand.case_id,
 			source_kind   = "hygiene",
@@ -995,10 +1084,20 @@ curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64,
 			current_uses  = cand.items,
 			last_seen_ts  = now,
 		}
-		saved, _, uerr := atlas_cases_upsert(next, now, context.temp_allocator, replace_sets = true, clear_linked_proposal = stale_link)
+		tr: Atlas_Case_Transition
+		if had {
+			switch {
+			case ex.status == "change_ready":
+				// Stale link (its card is gone): back to observed only if nothing moved it meanwhile.
+				tr = {to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = ex.linked_proposal_id}
+			case (ex.status == "resolved" && ex.auto_retired_ts > 0) || ex.status == "unverifiable" || ex.status == "verified":
+				tr = {to = "observed", from = {ex.status}} // the issue is back: reopen
+			}
+		}
+		saved, _, uerr := atlas_cases_upsert(next, now, context.temp_allocator, replace_sets = true, transition = tr)
 		if uerr != "" do return uerr
 
-		if slots <= 0 do continue
+		if slots <= 0 || saved.status != "observed" do continue
 		// "Not now" watermark: re-offer only once the Case has grown.
 		if saved.dismissed_at_hits > 0 && cand.items <= saved.dismissed_at_hits do continue
 		muted, _, _, _, merr := rejection_case_is_muted(cand.case_id, 0, now, context.temp_allocator, severity_tier = ATLAS_CASE_TIER_HYGIENE)
@@ -1020,10 +1119,11 @@ curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64,
 			if r.err != "" || r.id == "" do continue
 			c, found, gerr := atlas_cases_get(stage_cids[i], context.temp_allocator)
 			if gerr != "" || !found do continue
-			c.status = "change_ready"
-			c.linked_proposal_id = r.id
-			if _, _, uerr := atlas_cases_upsert(c, now, context.temp_allocator, replace_sets = true, clear_dismissed = true); uerr != "" do return uerr
-			if !r.already_pending {
+			saved, _, uerr := atlas_cases_upsert(c, now, context.temp_allocator, replace_sets = true, transition = Atlas_Case_Transition{
+				to = "change_ready", from = {"observed"}, linked_to = r.id, clear_dismissed = true,
+			})
+			if uerr != "" do return uerr
+			if !r.already_pending && saved.status == "change_ready" && saved.linked_proposal_id == r.id {
 				res.cards_staged += 1
 				append(&res.staged_case_ids, strings.clone(stage_cids[i], context.temp_allocator))
 			}
@@ -1033,10 +1133,9 @@ curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64,
 	// Hygiene Cases with nothing left to clean retire cleanly (they reopen when the issue returns).
 	for c in existing {
 		if seen[c.case_id] || c.status != "observed" do continue
-		r := c
-		r.status = "resolved"
-		r.auto_retired_ts = now
-		if _, _, uerr := atlas_cases_upsert(r, now, context.temp_allocator, replace_sets = true); uerr != "" do return uerr
+		if _, _, uerr := atlas_cases_upsert(c, now, context.temp_allocator, replace_sets = true, transition = Atlas_Case_Transition{
+			to = "resolved", from = {"observed"}, auto_retired_ts = now,
+		}); uerr != "" do return uerr
 	}
 	return ""
 }
@@ -1045,89 +1144,178 @@ curator_sync_hygiene_cases :: proc(cands: []Curator_Hygiene_Candidate, now: i64,
 
 @(private = "file")
 Curator_Archive_Want :: struct {
+	id:            string,
 	version:       int,
 	superseded_by: string,
 }
 
-// Supersedes the wanted entries of ONE recall file into ARCHIVE.md in a single Memory_File_Batch with
-// paired Ledger undo (source + ARCHIVE.md). Skips entries whose version changed, and locked/pinned
-// lines. Never loads or writes FORGOTTEN.md.
 @(private = "file")
-curator_archive_lines :: proc(rel: string, want: map[string]Curator_Archive_Want, caller: Caller, why: string) -> (cid: u64, archived: int, err: string) {
-	if !curator_recall_rel_ok(rel) do return 0, 0, fmt.tprintf("refused cleanup target file %q", rel)
+Curator_Archive_Outcome :: struct {
+	change_id: u64,
+	archived:  int,
+	already:   int, // already in ARCHIVE.md (a retried card): counted as done
+	skipped:   [dynamic]string,
+}
+
+// Supersedes every `archive` item into ARCHIVE.md under ONE memory_write_mu acquisition:
+//   1. pre-validates every file and item before writing anything: an entry whose version changed,
+//      a locked/pinned entry, or (dedup) a group whose survivor changed version, vanished or was
+//      superseded is skipped and reported, never archived; an item already in ARCHIVE.md is done;
+//   2. commits ARCHIVE.md and every touched recall file as ONE linked ledger group (one undo restores
+//      them all). Never loads or writes FORGOTTEN.md.
+// The source file of an item is its arg, or `fixed_rel` for dedup cards (whose arg is the survivor).
+@(private = "file")
+curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string, fixed_rel := "", dedup := false) -> (out: Curator_Archive_Outcome, err: string) {
+	out.skipped = make([dynamic]string, 0, 4, context.temp_allocator)
+	by_rel := make(map[string][dynamic]Curator_Archive_Want, 4, context.temp_allocator)
+	rels := make([dynamic]string, 0, 4, context.temp_allocator)
+	keep := make(map[string]int, 4, context.temp_allocator) // dedup survivor id -> recorded version
+	for it in items {
+		if dedup && it.action == "keep" && memory_id_ok(it.id) do keep[it.id] = it.version
+		if it.action != "archive" || !memory_id_ok(it.id) do continue
+		rel := fixed_rel != "" ? fixed_rel : it.arg
+		if !curator_recall_rel_ok(rel) {
+			append(&out.skipped, fmt.tprintf("^%s: refused target file %q", it.id, rel))
+			continue
+		}
+		if rel not_in by_rel {
+			by_rel[rel] = make([dynamic]Curator_Archive_Want, 0, 8, context.temp_allocator)
+			append(&rels, rel)
+		}
+		lst := by_rel[rel]
+		append(&lst, Curator_Archive_Want{id = it.id, version = it.version, superseded_by = dedup ? it.arg : ""})
+		by_rel[rel] = lst
+	}
+	if len(rels) == 0 do return out, ""
+	slice.sort(rels[:])
+
 	raw_dir := memory_store_dir(context.temp_allocator)
-	if raw_dir == "" do return 0, 0, "notes root is not configured"
+	if raw_dir == "" do return out, "notes root is not configured"
 	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
-	if derr != "" do return 0, 0, derr
+	if derr != "" do return out, derr
 
 	sync.lock(&memory_write_mu)
 	defer sync.unlock(&memory_write_mu)
 
-	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller, link_pair = true}
-	src_ix, serr := memory_batch_load(&batch, rel, fmt.tprintf("%s/%s", mem_dir, rel))
-	if serr != "" do return 0, 0, serr
-	if !batch.files[src_ix].prev_exists do return 0, 0, fmt.tprintf("%s no longer exists", rel)
-	arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", fmt.tprintf("%s/ARCHIVE.md", mem_dir))
-	if aerr != "" do return 0, 0, aerr
-
-	today := memory_today_utc()
-	kept := make([dynamic]string, 0, len(batch.files[src_ix].lines), context.temp_allocator)
-	arch := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + len(want), context.temp_allocator)
-	for l in batch.files[arch_ix].lines do append(&arch, l)
-	for ln in batch.files[src_ix].lines {
-		if e, ok := memory_parse_entry_line(ln); ok {
-			if w, wanted := want[e.id]; wanted && e.version == w.version && !e.locked && !curator_memory_line_is_pinned(ln) {
-				if w.superseded_by != "" {
-					append(&arch, fmt.tprintf("%s (superseded by ^%s on %s)", memory_format_entry(e), w.superseded_by, today))
-				} else {
-					append(&arch, fmt.tprintf("%s (archived %s)", memory_format_entry(e), today))
-				}
-				archived += 1
-				continue
+	// Dedup survivors: the recorded version, still live (not superseded). Otherwise fail closed.
+	bad_survivor := make(map[string]string, 2, context.temp_allocator)
+	if dedup {
+		for it in items {
+			if it.action != "archive" || it.arg == "" || it.arg in bad_survivor do continue
+			sid := it.arg
+			want_v, recorded := keep[sid]
+			loc, lerr := memory_locate_entry(mem_dir, sid)
+			switch {
+			case lerr != "":
+				bad_survivor[sid] = lerr
+			case !recorded:
+				bad_survivor[sid] = "not recorded on the card"
+			case !loc.found:
+				bad_survivor[sid] = "no longer exists"
+			case loc.entry.version != want_v:
+				bad_survivor[sid] = fmt.tprintf("edited since the card (v%d -> v%d)", want_v, loc.entry.version)
+			case loc.line_ix < 0 || loc.line_ix >= len(loc.lines) || memory_line_is_superseded(loc.lines[loc.line_ix]):
+				bad_survivor[sid] = "superseded since the card"
 			}
 		}
-		append(&kept, ln)
 	}
-	if archived == 0 do return 0, 0, fmt.tprintf("memory changed since this card was created: nothing left to archive in %s", rel)
 
-	summary := fmt.tprintf("curator: supersede %d entr%s (%s) into ARCHIVE.md", archived, archived == 1 ? "y" : "ies", rel)
-	// Crash-safe order: ARCHIVE.md first, then the source file; the pair is linked for 1-click undo.
-	memory_batch_mark_dirty(&batch, arch_ix, memory_join_lines(arch[:]), summary, primary = false)
-	memory_batch_mark_dirty(&batch, src_ix, memory_join_lines(kept[:]), summary, primary = true)
-	c, cerr := memory_batch_commit(&batch, "atlas", why)
-	if cerr != "" do return 0, 0, cerr
-	return c, archived, ""
-}
-
-// Groups `archive` items by their source file (item arg, or `fixed_rel` for dedup cards whose arg is
-// the survivor id) and supersedes each file in its own paired batch (undo is LIFO across files).
-// Returns the first committed change id for the Case link.
-@(private = "file")
-curator_archive_items :: proc(items: []Curator_Item, caller: Caller, why: string, fixed_rel := "", superseded := false) -> (first_cid: u64, archived: int, err: string) {
-	by_rel := make(map[string]map[string]Curator_Archive_Want, 4, context.temp_allocator)
-	rels := make([dynamic]string, 0, 4, context.temp_allocator)
-	for it in items {
-		if it.action != "archive" || !memory_id_ok(it.id) do continue
-		rel := fixed_rel != "" ? fixed_rel : it.arg
-		if rel == "" do continue
-		if rel not_in by_rel {
-			by_rel[rel] = make(map[string]Curator_Archive_Want, 8, context.temp_allocator)
-			append(&rels, rel)
-		}
-		m := by_rel[rel]
-		m[it.id] = Curator_Archive_Want{version = it.version, superseded_by = superseded ? it.arg : ""}
-		by_rel[rel] = m
+	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller, link_group = true}
+	arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", fmt.tprintf("%s/ARCHIVE.md", mem_dir))
+	if aerr != "" do return out, aerr
+	arch := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + 8, context.temp_allocator)
+	for l in batch.files[arch_ix].lines do append(&arch, l)
+	in_archive :: proc(arch: []string, id: string) -> bool {
+		marker := fmt.tprintf("^%s -->", id)
+		for l in arch do if strings.contains(l, marker) do return true
+		return false
 	}
-	slice.sort(rels[:])
+
+	Src_Next :: struct {
+		ix:       int,
+		rel:      string,
+		next_raw: string,
+		n:        int,
+	}
+	nexts := make([dynamic]Src_Next, 0, len(rels), context.temp_allocator)
+	today := memory_today_utc()
 	for rel in rels {
-		cid, n, aerr := curator_archive_lines(rel, by_rel[rel], caller, why)
-		if aerr != "" do return first_cid, archived, aerr
-		if first_cid == 0 do first_cid = cid
-		archived += n
+		src_ix, serr := memory_batch_load(&batch, rel, fmt.tprintf("%s/%s", mem_dir, rel))
+		if serr != "" do return out, serr
+		f := &batch.files[src_ix]
+		want := make(map[string]Curator_Archive_Want, len(by_rel[rel]), context.temp_allocator)
+		for w in by_rel[rel] do want[w.id] = w
+		found := make(map[string]bool, len(want), context.temp_allocator)
+		kept := make([dynamic]string, 0, len(f.lines), context.temp_allocator)
+		n := 0
+		for ln in f.lines {
+			e, ok := memory_parse_entry_line(ln)
+			w, wanted := want[e.id]
+			if !ok || !wanted || memory_line_is_superseded(ln) {
+				append(&kept, ln)
+				continue
+			}
+			found[e.id] = true
+			skip := ""
+			switch {
+			case w.superseded_by != "" && w.superseded_by in bad_survivor:
+				skip = fmt.tprintf("^%s: survivor ^%s %s; group skipped", e.id, w.superseded_by, bad_survivor[w.superseded_by])
+			case e.version != w.version:
+				skip = fmt.tprintf("^%s: edited since the card (v%d -> v%d)", e.id, w.version, e.version)
+			case e.locked || curator_memory_line_is_pinned(ln):
+				skip = fmt.tprintf("^%s: locked or pinned", e.id)
+			}
+			if skip != "" {
+				append(&out.skipped, skip)
+				append(&kept, ln)
+				continue
+			}
+			if w.superseded_by != "" {
+				append(&arch, fmt.tprintf("%s (superseded by ^%s on %s)", memory_format_entry(e), w.superseded_by, today))
+			} else {
+				append(&arch, fmt.tprintf("%s (archived %s)", memory_format_entry(e), today))
+			}
+			n += 1
+		}
+		for w in by_rel[rel] {
+			if found[w.id] do continue
+			if in_archive(batch.files[arch_ix].lines[:], w.id) {
+				out.already += 1
+			} else {
+				append(&out.skipped, fmt.tprintf("^%s: no longer in %s", w.id, rel))
+			}
+		}
+		if n > 0 {
+			append(&nexts, Src_Next{ix = src_ix, rel = rel, next_raw = memory_join_lines(kept[:]), n = n})
+			out.archived += n
+		}
 	}
-	return first_cid, archived, ""
+	if out.archived == 0 do return out, ""
+
+	summary := fmt.tprintf("curator: supersede %d entr%s into ARCHIVE.md (%d file%s)", out.archived, out.archived == 1 ? "y" : "ies", len(nexts), len(nexts) == 1 ? "" : "s")
+	// Crash-safe order: ARCHIVE.md first, then the source files; all linked for 1-click undo.
+	memory_batch_mark_dirty(&batch, arch_ix, memory_join_lines(arch[:]), summary, primary = false)
+	for nx, i in nexts {
+		memory_batch_mark_dirty(&batch, nx.ix, nx.next_raw, fmt.tprintf("curator: supersede %d entr%s (%s) into ARCHIVE.md", nx.n, nx.n == 1 ? "y" : "ies", nx.rel), primary = i == 0)
+	}
+	cid, cerr := memory_batch_commit(&batch, "atlas", why)
+	if cerr != "" do return out, cerr
+	out.change_id = cid
+	return out, ""
 }
 
+@(private = "file")
+curator_write_outcome :: proc(b: ^strings.Builder, op: string, out: Curator_Archive_Outcome) {
+	fmt.sbprintf(b, `{{"op":"%s","archived":%d,"already_archived":%d,"change_id":%d,"skipped":[`, op, out.archived, out.already, out.change_id)
+	for sk, i in out.skipped {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, sk)
+	}
+	strings.write_byte(b, ']')
+}
+
+// Approves a curator hygiene card. Succeeds when every remaining valid item applied; skipped items
+// (edited, locked, gone, or whose dedup survivor changed) are listed in `skipped`.
 curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> Result {
 	items := make([dynamic]Curator_Item, 0, len(p.cleanup_items), context.temp_allocator)
 	for raw in p.cleanup_items {
@@ -1138,107 +1326,58 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 	}
 	why := p.why != "" ? p.why : "Atlas weekly curator cleanup"
 	defer memory_sync_trigger()
+	b := strings.builder_make(context.temp_allocator)
 
 	switch p.cleanup_op {
 	case "dedup_merge":
 		rel := ""
-		survivors := make(map[string]bool, 4, context.temp_allocator)
 		for it in items {
 			if it.action == "file" do rel = it.arg
-			if it.action == "archive" && it.arg != "" do survivors[it.arg] = true
 		}
 		if rel == "" do return fail("dedup card is missing its source file")
-		// Fail closed when a survivor disappeared: never archive the last copy of a note.
-		mem_dir := memory_store_dir(context.temp_allocator)
-		for sid in survivors {
-			loc, lerr := memory_locate_entry(mem_dir, sid)
-			if lerr != "" do return fail(lerr)
-			if !loc.found do return fail(fmt.tprintf("survivor ^%s no longer exists; refusing to archive its duplicates", sid))
-		}
-		cid, n, err := curator_archive_items(items[:], caller, why, fixed_rel = rel, superseded = true)
+		out, err := curator_archive_apply(items[:], caller, why, fixed_rel = rel, dedup = true)
 		if err != "" do return fail(err)
-		return {ok = true, data = fmt.tprintf(`{{"op":"dedup_merge","archived":%d,"change_id":%d}}`, n, cid)}
+		curator_write_outcome(&b, "dedup_merge", out)
+		strings.write_byte(&b, '}')
+		return {ok = true, data = strings.to_string(b)}
 
 	case "archive_stale":
-		cid, n, err := curator_archive_items(items[:], caller, why)
+		out, err := curator_archive_apply(items[:], caller, why)
 		if err != "" do return fail(err)
 		skills_archived := 0
 		for it in items {
 			if it.action != "skill" do continue
 			// skill_curator_transition itself refuses user-authored, pinned and locked skills.
 			scid, changed, serr := skill_curator_transition(it.id, "archived", "Atlas dead-weight archive: unused for >= 60 days")
-			if serr == "" && changed {
+			if serr != "" {
+				append(&out.skipped, fmt.tprintf("skill %s: %s", it.id, serr))
+			} else if changed {
 				skills_archived += 1
-				if cid == 0 do cid = scid
+				if out.change_id == 0 do out.change_id = scid
 			}
 		}
-		return {ok = true, data = fmt.tprintf(`{{"op":"archive_stale","archived":%d,"skills_archived":%d,"change_id":%d}}`, n, skills_archived, cid)}
+		curator_write_outcome(&b, "archive_stale", out)
+		fmt.sbprintf(&b, `,"skills_archived":%d}}`, skills_archived)
+		return {ok = true, data = strings.to_string(b)}
 
 	case "migrate_recall":
-		cid, n, err := curator_archive_items(items[:], caller, why)
+		// Archive + promote-to-Loaded only: keyed lessons and AGENTS.md routing are their own Hygiene
+		// Cases, staged through the normal weekly cap (approval never stages more cards).
+		out, err := curator_archive_apply(items[:], caller, why)
 		if err != "" do return fail(err)
-		promoted, amd_cards, lesson_cards := 0, 0, 0
-		warnings := make([dynamic]string, 0, 2, context.temp_allocator)
-		mem_dir := memory_store_dir(context.temp_allocator)
-		roots := make([dynamic]string, 0, 2, context.temp_allocator)
+		promoted := 0
 		for it in items {
-			switch it.action {
-			case "promote":
-				r, _ := memory_curate_apply(Memory_Curate{op = "move", id = it.id, version = it.version, to = it.arg}, caller)
-				if r.ok {
-					promoted += 1
-					if cid == 0 do cid = proposal_extract_json_u64(r.data, "change_id")
-				} else {
-					append(&warnings, fmt.tprintf("^%s: %s", it.id, r.error))
-				}
-			case "agents_md":
-				if !slice.contains(roots[:], it.arg) do append(&roots, it.arg)
-			case "lesson":
-				eq := strings.index_byte(it.arg, '=')
-				if eq <= 0 do continue
-				tk, key := it.arg[:eq], it.arg[eq + 1:]
-				loc, lerr := memory_locate_entry(mem_dir, it.id)
-				if lerr != "" || !loc.found do continue
-				text := scope_strip_inline_tags(loc.entry.text, context.temp_allocator)
-				_, already, serr := pending_proposals_stage(Pending_Proposal{
-					kind         = "triggered_lesson",
-					signature    = proposal_triggered_lesson_signature(tk, key, text),
-					summary      = fmt.tprintf("Keyed lesson (%s=%s) from Recall migration", tk, key),
-					why          = fmt.tprintf("Recall migration: ^%s names %s %s present in the index", it.id, tk, key),
-					trigger_kind = tk,
-					trigger_key  = key,
-					mem_text     = text,
-					mem_kind     = "lesson",
-				})
-				if serr != "" {
-					append(&warnings, fmt.tprintf("^%s: %s", it.id, serr))
-				} else if !already {
-					lesson_cards += 1
-				}
+			if it.action != "promote" do continue
+			r, _ := memory_curate_apply(Memory_Curate{op = "move", id = it.id, version = it.version, to = it.arg}, caller)
+			if r.ok {
+				promoted += 1
+				if out.change_id == 0 do out.change_id = proposal_extract_json_u64(r.data, "change_id")
+			} else {
+				append(&out.skipped, fmt.tprintf("^%s: %s", it.id, r.error))
 			}
 		}
-		for root in roots {
-			real_root, added, _, diff, digest, perr := agents_md_preview(root)
-			if perr != "" || added == 0 do continue
-			_, already, serr := pending_proposals_stage(Pending_Proposal{
-				kind                  = "agents_md_promo",
-				signature             = proposal_agents_md_promo_signature(real_root, digest),
-				summary               = fmt.tprintf("Promote %d approved lesson(s) to %s/AGENTS.md", added, real_root),
-				why                   = "Recall migration routed project lessons to the repository's AGENTS.md",
-				promo_project_root    = real_root,
-				promo_expected_digest = digest,
-				promo_diff_preview    = diff,
-			})
-			if serr == "" && !already do amd_cards += 1
-		}
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"op":"migrate_recall","archived":%d,"promoted":%d,"agents_md_cards":%d,"lesson_cards":%d,"change_id":%d,"warnings":[`,
-			n, promoted, amd_cards, lesson_cards, cid)
-		for w, i in warnings {
-			if i > 0 do strings.write_byte(&b, ',')
-			json_quote(&b, w)
-		}
-		strings.write_string(&b, "]}")
+		curator_write_outcome(&b, "migrate_recall", out)
+		fmt.sbprintf(&b, `,"promoted":%d}}`, promoted)
 		return {ok = true, data = strings.to_string(b)}
 	}
 	return fail(fmt.tprintf("unsupported cleanup_op %q", p.cleanup_op))

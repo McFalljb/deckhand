@@ -715,10 +715,17 @@ controlled by the local user from the Atlas Page and CLI.
   per window) through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
   persisted; Receipts = verified in the last 14 days), and syncs Hygiene Cases (`source_kind
   "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
-  scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale`. `hygiene_cleanup` cards carry
-  additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`); approval supersedes into `ARCHIVE.md`
-  with paired Ledger undo, re-checks entry versions, and keyed lessons are staged as
-  `triggered_lesson` cards.
+  scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale` > keyed lessons (standard
+  `triggered_lesson` cards). The verification counter is op-scoped
+  (`atlas_problems_count_case_window`): the op set that produced the err_sig in the 14 days before
+  apply is the denominator for both the baseline and the post-apply window; an empty op set or a
+  detector without per-op uses is `inconclusive`. `atlas_cases_upsert` owns observation fields only:
+  workflow/verification fields change through compare-and-set transitions or their setters, and
+  `record_verification` writes only while a Case is still `applied`. `hygiene_cleanup` cards carry
+  additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`, at most 128 items / 64 targets per
+  card); approval pre-validates every file and item under `memory_write_mu`, skips and reports
+  edited, locked/pinned or survivor-changed items, treats already-archived items as done, and commits
+  every touched file plus `ARCHIVE.md` as one `link_group` ledger ring (one undo restores them all).
 
 ## 7. Delivery
 

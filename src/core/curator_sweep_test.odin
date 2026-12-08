@@ -125,6 +125,31 @@ cs_obj :: proc(t: ^testing.T, raw: string) -> json.Object {
 	return o
 }
 
+// Non-panicking JSON lookups (a panicking test would skip cs_end and leave ir_test_mu locked).
+@(private = "file")
+cs_int :: proc(o: json.Object, k: string) -> int {
+	if v, ok := o[k].(json.Integer); ok do return int(v)
+	return -1
+}
+
+@(private = "file")
+cs_arr :: proc(o: json.Object, k: string) -> json.Array {
+	v, _ := o[k].(json.Array)
+	return v
+}
+
+@(private = "file")
+cs_sub :: proc(o: json.Object, k: string) -> json.Object {
+	v, _ := o[k].(json.Object)
+	return v
+}
+
+@(private = "file")
+cs_s :: proc(v: json.Value) -> string {
+	s, _ := v.(json.String)
+	return string(s)
+}
+
 @(private = "file")
 cs_intern :: proc(db: ^sq.DB, val: string) -> i64 {
 	if val == "" do return 0
@@ -191,10 +216,11 @@ cs_call :: proc(db: ^sq.DB, source_id, ts_ms: i64, op_class, err_sig: string, n:
 	}
 }
 
-// An applied tool_problem Case whose apply-time baseline is hits/uses (snapshotted by mark_applied).
+// An applied tool_problem Case (its baseline is recomputed op-scoped by the weekly pass).
 @(private = "file")
-cs_applied_case :: proc(t: ^testing.T, tag, err_sig: string, hits, uses: int, applied_ts: i64, normalizer_ver := 0, source_kind := "tool_problem") -> string {
+cs_applied_case :: proc(t: ^testing.T, tag, err_sig: string, hits, uses: int, applied_ts: i64, normalizer_ver := 0, source_kind := "tool_problem", counter_query := "") -> string {
 	cid := atlas_case_make_id("tool_problem", {tag})
+	cq := counter_query != "" ? counter_query : fmt.tprintf("detector=recurring_failure;key=%s", err_sig)
 	_, _, uerr := atlas_cases_upsert(Atlas_Case{
 		case_id        = cid,
 		source_kind    = source_kind,
@@ -203,7 +229,7 @@ cs_applied_case :: proc(t: ^testing.T, tag, err_sig: string, hits, uses: int, ap
 		title          = fmt.tprintf("Case %s", tag),
 		target_kind    = "tool",
 		target_name    = err_sig,
-		counter_query  = fmt.tprintf("detector=recurring_failure;key=%s", err_sig),
+		counter_query  = cq,
 		normalizer_ver = normalizer_ver,
 		current_hits   = hits,
 		current_uses   = uses,
@@ -216,6 +242,7 @@ cs_applied_case :: proc(t: ^testing.T, tag, err_sig: string, hits, uses: int, ap
 }
 
 // §5.1 #11: verdicts inside the weekly pass, Receipts, reopen with Undo data, 7–14 day window.
+// The counter is op-scoped: uses are runs of the op set that produced the err_sig, never all calls.
 @(test)
 curator_sweep_rate_normalised_verification_verdicts :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -223,23 +250,45 @@ curator_sweep_rate_normalised_verification_verdicts :: proc(t: ^testing.T) {
 	defer cs_end(&env)
 
 	now := time.time_to_unix(time.now())
+	day :: i64(86400)
+	ms :: proc(ts: i64) -> i64 {return ts * 1000}
 	db_path := fmt.tprintf("%s/index.db", env.root)
 	db, oerr := memory_open_db(db_path)
 	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
 	s1 := cs_source(db, "/tmp/cs-s1.jsonl", now)
 	s2 := cs_source(db, "/tmp/cs-s2.jsonl", now)
-	post := (now - 5 * 86400) * 1000
-	cs_call(db, s1, post, "bash:ls", "", 20)
-	cs_call(db, s2, post, "bash:ls", "", 20)
-	cs_call(db, s1, post, "bash:make", "err:worse_after", 10) // 10 / 50 = 0.20
+	// verified: pre-apply 10 failures + 10 successes of `npm test` (0.5); post-apply 8 clean runs.
+	cs_call(db, s1, ms(now - 20 * day), "bash:npm test", "err:npm_fail", 10)
+	cs_call(db, s2, ms(now - 19 * day), "bash:npm test", "", 10)
+	cs_call(db, s1, ms(now - 4 * day), "bash:npm test", "", 8)
+	// regressed: pre-apply 5 / 50 runs of `make` (0.1); post-apply 10 / 20 (0.5).
+	cs_call(db, s1, ms(now - 18 * day), "bash:make", "err:make_fail", 5)
+	cs_call(db, s2, ms(now - 18 * day), "bash:make", "", 45)
+	cs_call(db, s1, ms(now - 5 * day), "bash:make", "err:make_fail", 10)
+	cs_call(db, s2, ms(now - 5 * day), "bash:make", "", 10)
+	// unexercised: pre-apply 10 / 15 runs of `cargo test`; after apply the op never runs, but 50
+	// unrelated calls do. A total-calls denominator would fake "10 -> 0 (50 runs)".
+	cs_call(db, s1, ms(now - 25 * day), "bash:cargo test", "err:cargo_fail", 10)
+	cs_call(db, s2, ms(now - 25 * day), "bash:cargo test", "", 5)
+	cs_call(db, s1, ms(now - 6 * day), "bash:ls", "", 25)
+	cs_call(db, s2, ms(now - 6 * day), "bash:ls", "", 25)
+	// sparse: 6 failures before both apply times, 2 runs after.
+	cs_call(db, s1, ms(now - 20 * day), "bash:sparse", "err:sparse", 6)
+	cs_call(db, s1, ms(now - 2 * day), "bash:sparse", "", 2)
 	sq.close(db)
 
-	applied := now - 10 * 86400
-	c_schema := cs_applied_case(t, "schema", "err:fixed_schema", 10, 100, applied, normalizer_ver = TOOL_CALLS_SCHEMA_VER - 1)
-	c_verified := cs_applied_case(t, "verified", "err:fixed_ok", 10, 100, applied) // 0.10 -> 0.00
-	c_regressed := cs_applied_case(t, "regressed", "err:worse_after", 5, 100, applied) // 0.05 -> 0.20
+	applied := now - 10 * day
+	c_schema := cs_applied_case(t, "schema", "err:npm_fail", 10, 100, applied, normalizer_ver = TOOL_CALLS_SCHEMA_VER - 1)
+	c_verified := cs_applied_case(t, "verified", "err:npm_fail", 10, 100, applied)
+	c_regressed := cs_applied_case(t, "regressed", "err:make_fail", 5, 100, applied)
+	c_unexercised := cs_applied_case(t, "unexercised", "err:cargo_fail", 10, 100, now - 15 * day)
+	c_no_op_measure := cs_applied_case(t, "slow", "x", 10, 100, now - 15 * day, counter_query = "detector=slow_op;key=bash:make")
 	c_hygiene := cs_applied_case(t, "hygiene", "dedup", 3, 3, applied, source_kind = "hygiene")
-	c_young := cs_applied_case(t, "young", "err:fixed_ok", 10, 100, now - 3 * 86400)
+	c_young := cs_applied_case(t, "young", "err:npm_fail", 10, 100, now - 3 * day)
+	c_few_wait := cs_applied_case(t, "few-wait", "err:sparse", 10, 100, now - 8 * day)
+	c_few_final := cs_applied_case(t, "few-final", "err:sparse", 10, 100, now - 15 * day)
+	// mark_applied never snapshots the sync's total-calls denominator as a detector baseline.
+	testing.expect_value(t, cs_case(c_verified).baseline_uses, 0)
 
 	res, err := cs_run(now, db_path = db_path)
 	testing.expect_value(t, err, "")
@@ -248,51 +297,104 @@ curator_sweep_rate_normalised_verification_verdicts :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(cs_case(c_schema).verified_summary, "normalizer"), cs_case(c_schema).verified_summary)
 	v := cs_case(c_verified)
 	testing.expect_value(t, v.status, "verified")
+	testing.expect_value(t, v.baseline_hits, 10)
+	testing.expect_value(t, v.baseline_uses, 20)
 	testing.expect_value(t, v.post_hits, 0)
-	testing.expect_value(t, v.post_uses, 50)
+	testing.expect_value(t, v.post_uses, 8)
 	r := cs_case(c_regressed)
 	testing.expect_value(t, r.status, "regressed")
 	testing.expect(t, atlas_case_is_open_status(r.status), "regressed Case reopens")
 	testing.expect_value(t, r.applied_change_id, u64(4242))
 	testing.expect_value(t, r.linked_proposal_id, "prop_regressed")
 	testing.expect_value(t, r.post_hits, 10)
+	testing.expect_value(t, r.post_uses, 20)
+	u := cs_case(c_unexercised)
+	testing.expectf(t, u.status == "inconclusive", "unexercised op must be inconclusive, got %s (%s)", u.status, u.verified_summary)
+	testing.expect_value(t, u.post_uses, 0)
+	testing.expect_value(t, cs_case(c_no_op_measure).status, "inconclusive")
 	testing.expect_value(t, cs_case(c_hygiene).status, "unverifiable")
 	testing.expect_value(t, cs_case(c_young).status, "applied") // < 7 days: not evaluated yet
-	testing.expect_value(t, res.awaiting, 1)
+	testing.expect_value(t, cs_case(c_few_wait).status, "applied") // uses < 5 inside the window: wait
+	ff := cs_case(c_few_final)
+	testing.expect_value(t, ff.status, "inconclusive") // forced by day 14
+	testing.expect(t, strings.contains(ff.verified_summary, "uses"), ff.verified_summary)
+	testing.expect_value(t, res.awaiting, 2)
 
 	// Receipts (verified in the last 14 days, before -> after) in atlas_cases_list and atlas_overview.
 	ui := Caller{kind = .UI}
 	lr := run_command(Atlas_Cases_List{}, ui)
 	testing.expect(t, lr.ok, lr.error)
-	rec := cs_obj(t, lr.data)["receipts"].(json.Object)
-	testing.expect_value(t, int(rec["verified_count"].(json.Integer)), 1)
-	items := rec["items"].(json.Array)
+	rec := cs_sub(cs_obj(t, lr.data), "receipts")
+	testing.expect_value(t, cs_int(rec, "verified_count"), 1)
+	items := cs_arr(rec, "items")
 	testing.expect_value(t, len(items), 1)
 	if len(items) == 1 {
-		it := items[0].(json.Object)
-		testing.expect_value(t, string(it["case_id"].(json.String)), c_verified)
-		testing.expect_value(t, int(it["baseline_hits"].(json.Integer)), 10)
-		testing.expect_value(t, int(it["post_uses"].(json.Integer)), 50)
+		it, _ := items[0].(json.Object)
+		testing.expect_value(t, cs_s(it["case_id"]), c_verified)
+		testing.expect_value(t, cs_int(it, "baseline_hits"), 10)
+		testing.expect_value(t, cs_int(it, "post_uses"), 8)
 	}
 	ov := run_command(Atlas_Overview{}, ui)
 	testing.expect(t, ov.ok, ov.error)
 	testing.expect(t, strings.contains(ov.data, fmt.tprintf(`"receipts":{{"window_days":14,"verified_count":1`)), ov.data)
+}
 
-	// Uses < 5: waits inside the window (day 8), forced inconclusive by day 14.
-	db2_path := fmt.tprintf("%s/sparse.db", env.root)
-	db2, oerr2 := memory_open_db(db2_path)
-	if !testing.expectf(t, oerr2 == "" && db2 != nil, "memory_open_db: %s", oerr2) do return
-	s3 := cs_source(db2, "/tmp/cs-s3.jsonl", now)
-	cs_call(db2, s3, (now - 2 * 86400) * 1000, "bash:ls", "", 2)
-	sq.close(db2)
-	c_few_wait := cs_applied_case(t, "few-wait", "err:sparse", 10, 100, now - 8 * 86400)
-	c_few_final := cs_applied_case(t, "few-final", "err:sparse", 10, 100, now - 15 * 86400)
-	_, err2 := cs_run(now, db_path = db2_path)
-	testing.expect_value(t, err2, "")
-	testing.expect_value(t, cs_case(c_few_wait).status, "applied")
-	ff := cs_case(c_few_final)
-	testing.expect_value(t, ff.status, "inconclusive")
-	testing.expect(t, strings.contains(ff.verified_summary, "uses"), ff.verified_summary)
+// A verified papercut Case keeps its verification when new papercuts arrive (upsert field ownership),
+// and Receipts list only verified Cases with >= 5 measured post-apply uses.
+@(test)
+curator_sweep_verified_case_survives_new_observations_and_receipts_gate :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-own")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+
+	pr := run_command(Papercut_Report{target_kind = "tool", target_name = "fd", what_tried = "fd -e md", expected = "matches", actual = "no output"}, ui)
+	testing.expectf(t, pr.ok, "papercut: %s", pr.error)
+	testing.expect(t, run_command(Atlas_Cases_List{}, ui).ok, "ingest")
+	cid := atlas_case_make_id("pc", {"tool", "fd"})
+	testing.expect(t, cs_case(cid).case_id == cid, "papercut Case created")
+	ok, merr := atlas_cases_mark_applied(cid, 77, "prop_pc", now - 10 * 86400)
+	testing.expectf(t, ok, "mark_applied: %s", merr)
+	vok, verr := atlas_cases_record_verification(cid, "verified", "verified: rate dropped", 1, 18, 12, 20, now - 3600)
+	testing.expectf(t, vok, "record_verification: %s", verr)
+
+	// One new papercut for the same target: the ingest upserts fresh observations.
+	pr2 := run_command(Papercut_Report{target_kind = "tool", target_name = "fd", what_tried = "fd -H x", expected = "hidden files", actual = "still nothing"}, ui)
+	testing.expectf(t, pr2.ok, "papercut 2: %s", pr2.error)
+	lr := run_command(Atlas_Cases_List{}, ui)
+	testing.expect(t, lr.ok, lr.error)
+	c := cs_case(cid)
+	testing.expect_value(t, c.current_hits, 2) // observation updated
+	testing.expect_value(t, c.status, "verified")
+	testing.expect_value(t, c.last_verdict, "verified")
+	testing.expect_value(t, c.post_hits, 1)
+	testing.expect_value(t, c.post_uses, 18)
+	testing.expect_value(t, c.baseline_hits, 12)
+	testing.expect_value(t, c.baseline_uses, 20)
+	testing.expect_value(t, c.applied_change_id, u64(77))
+	testing.expect_value(t, c.verified_ts, now - 3600)
+
+	// A "verified" Case without >= 5 measured post-apply uses never reaches Receipts.
+	c0 := cs_applied_case(t, "zero-runs", "err:zero", 10, 100, now - 10 * 86400)
+	_, _ = atlas_cases_record_verification(c0, "verified", "verified", 0, 0, now_override = now - 60)
+	rec := cs_sub(cs_obj(t, run_command(Atlas_Cases_List{}, ui).data), "receipts")
+	items := cs_arr(rec, "items")
+	testing.expect_value(t, cs_int(rec, "verified_count"), 1)
+	for it in items {
+		o, _ := it.(json.Object)
+		testing.expectf(t, cs_int(o, "post_uses") >= 5, "receipt with %v runs", o["post_uses"])
+		testing.expect(t, cs_s(o["case_id"]) != c0, "zero-run Case listed")
+	}
+
+	// Verification and status transitions are compare-and-set: they never overwrite a moved Case.
+	wrote, _ := atlas_cases_record_verification(c0, "regressed", "late", 9, 9, now_override = now)
+	testing.expect(t, !wrote, "record_verification only writes while the Case is still applied")
+	testing.expect_value(t, cs_case(c0).status, "verified")
+	_, _, _ = atlas_cases_upsert(Atlas_Case{case_id = c0, source_kind = "tool_problem", title = "obs"}, now,
+		transition = Atlas_Case_Transition{to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = "prop_zero-runs"})
+	testing.expect_value(t, cs_case(c0).status, "verified")
+	testing.expect_value(t, cs_case(c0).title, "obs")
 }
 
 // §5.1 #12: polarity-safe dedup over an anonymized fixture, trust rule, ARCHIVE.md, paired undo.
@@ -368,8 +470,8 @@ curator_sweep_dedup_fixture_trust_archive_and_undo :: proc(t: ^testing.T) {
 	testing.expect_value(t, cs_case(p.case_id).status, "unverifiable")
 
 	det := cs_obj(t, ar.data)
-	detail := cs_obj(t, string(det["detail"].(json.String)))
-	cid := u64(detail["change_id"].(json.Integer))
+	detail := cs_obj(t, cs_s(det["detail"]))
+	cid := u64(max(cs_int(detail, "change_id"), 0))
 	testing.expect(t, cid != 0, "change id")
 	ur := run_command(Ledger_Undo{change_id = cid}, ui)
 	testing.expectf(t, ur.ok, "undo: %s", ur.error)
@@ -487,6 +589,7 @@ curator_sweep_agents_md_promo_stale_digest_fails_closed :: proc(t: ^testing.T) {
 	p, found := cs_pending("agents_md_promo")
 	if !testing.expect(t, found, "agents_md_promo card staged") do return
 	testing.expect(t, !strings.contains(p.promo_diff_preview, "Untrusted job draft"), p.promo_diff_preview)
+	testing.expectf(t, len(p.promo_mem_ids) == 2, "promo_mem_ids %v", p.promo_mem_ids)
 
 	agents := fmt.tprintf("%s/AGENTS.md", repo)
 	edited := "# Edited by the user after the card was staged\n"
@@ -584,10 +687,10 @@ curator_sweep_inventory_live_counts_and_bom_skill :: proc(t: ^testing.T) {
 	testing.expect_value(t, res.inventory.agent_skills, 1)
 	testing.expect_value(t, res.inventory.papercuts, 1)
 	lr := run_command(Atlas_Cases_List{}, ui)
-	inv := cs_obj(t, lr.data)["curator_inventory"].(json.Object)
-	testing.expect_value(t, int(inv["skills"].(json.Integer)), 3)
-	testing.expect_value(t, int(inv["papercuts"].(json.Integer)), 1)
-	testing.expect_value(t, i64(inv["ts"].(json.Integer)), now)
+	inv := cs_sub(cs_obj(t, lr.data), "curator_inventory")
+	testing.expect_value(t, cs_int(inv, "skills"), 3)
+	testing.expect_value(t, cs_int(inv, "papercuts"), 1)
+	testing.expect_value(t, i64(cs_int(inv, "ts")), now)
 	ov := run_command(Atlas_Overview{}, ui)
 	testing.expect(t, strings.contains(ov.data, fmt.tprintf(`"curator_inventory":{{"skills":3,"agent_skills":1,"papercuts":1,"ts":%d}}`, now)), ov.data)
 	testing.expect(t, strings.contains(ov.data, `"curator_report_md":""`), "no stale report pointer")
@@ -621,23 +724,30 @@ curator_sweep_migration_keyed_lessons_only_with_valid_key :: proc(t: ^testing.T)
 	testing.expect_value(t, err, "")
 	p, found := cs_pending("migrate_recall")
 	if !testing.expect(t, found, "migration card on the first scan") do return
-	n_lessons := 0
+	// The migration card itself only archives and promotes; keyed lessons are their own Hygiene Cases.
 	for ci in p.cleanup_items {
-		if strings.has_prefix(ci, "lesson:") {
-			n_lessons += 1
-			testing.expect_value(t, ci, "lesson:mem_ef000001:1:err_sig=git:non_fast_forward")
-		}
+		testing.expectf(t, strings.has_prefix(ci, "archive:") || strings.has_prefix(ci, "promote:"), "unexpected migration item %q", ci)
 	}
-	testing.expect_value(t, n_lessons, 1)
-	testing.expect(t, strings.contains(p.cleanup_preview, "Keyed lesson (err_sig=git:non_fast_forward) ^mem_ef000001"), p.cleanup_preview)
+	testing.expect(t, strings.has_prefix(p.cleanup_preview, "2 to archive, 0 to promote to Loaded"), p.cleanup_preview)
+	testing.expect(t, strings.contains(p.cleanup_preview, "1 keyed lesson offered separately"), p.cleanup_preview)
+	// The keyed lesson takes the second card slot through standard triggered_lesson staging.
+	tl, has_tl := cs_pending("triggered_lesson")
+	if !testing.expect(t, has_tl, "keyed lesson staged as its own card") do return
+	testing.expect_value(t, tl.trigger_kind, "err_sig")
+	testing.expect_value(t, tl.trigger_key, "git:non_fast_forward")
+	kl_cid := atlas_case_make_id("hygiene", {"keyed_lesson", "mem_ef000001"})
+	testing.expect_value(t, tl.case_id, kl_cid)
+	testing.expect_value(t, cs_case(kl_cid).source_kind, "hygiene")
+	testing.expect_value(t, cs_case(kl_cid).status, "change_ready")
+	snap0, _ := pending_proposals_snapshot(context.temp_allocator)
+	testing.expect_value(t, len(snap0), 2)
 
 	ar := run_command(Proposal_Approve{id = p.id}, ui)
 	testing.expectf(t, ar.ok, "approve migration: %s", ar.error)
-	tl, has_tl := cs_pending("triggered_lesson")
-	testing.expect(t, has_tl, "keyed lesson staged through the triggered_lesson kind")
-	testing.expect_value(t, tl.trigger_kind, "err_sig")
-	testing.expect_value(t, tl.trigger_key, "git:non_fast_forward")
-	// The two unkeyed agent notes were archived (dead prose), the keyed one stays until its lesson is approved.
+	// Approval stages nothing outside the 2-card cap.
+	snap1, _ := pending_proposals_snapshot(context.temp_allocator)
+	testing.expect_value(t, len(snap1), 1)
+	// The two unkeyed agent notes were archived (dead prose), the keyed one stays for its lesson card.
 	lesson := cs_read(fmt.tprintf("%s/recall/lesson.md", mem))
 	testing.expect(t, strings.contains(lesson, "mem_ef000001"), lesson)
 	testing.expect(t, !strings.contains(lesson, "mem_ef000002") && !strings.contains(lesson, "mem_ef000003"), lesson)
@@ -646,4 +756,205 @@ curator_sweep_migration_keyed_lessons_only_with_valid_key :: proc(t: ^testing.T)
 	cs_run(now + 8 * 86400, db_path = db_path)
 	_, again := cs_pending("migrate_recall")
 	testing.expect(t, !again, "migration card is first-scan only")
+}
+
+// A multi-file archive card pre-validates every file under memory_write_mu: an edited entry is
+// skipped and reported, the rest applies as ONE linked ledger group (undo restores every file), and
+// a retry is idempotent.
+@(test)
+curator_sweep_multi_file_archive_skips_edited_entry_and_undoes_all :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-multi")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+
+	mem := fmt.tprintf("%s/memory", env.notes)
+	fact_path := fmt.tprintf("%s/recall/fact.md", mem)
+	lesson_path := fmt.tprintf("%s/recall/lesson.md", mem)
+	project_path := fmt.tprintf("%s/recall/project.md", mem)
+	archive_path := fmt.tprintf("%s/ARCHIVE.md", mem)
+	fact_raw := "- [kind:fact v:1 src:agent] The staging bucket rotates its keys every quarter <!-- ^mem_f1000001 -->\n" +
+		"- [kind:fact v:1 src:agent] Nightly exports land in the cold storage tier <!-- ^mem_f1000002 -->\n"
+	project_raw := "- [kind:project v:1 src:agent] The billing service is owned by the payments crew <!-- ^mem_f3000001 -->\n"
+	cs_write(t, fact_path, fact_raw)
+	cs_write(t, lesson_path, "- [kind:lesson v:1 src:agent] Prefer short feature branches for risky refactors <!-- ^mem_f2000001 -->\n")
+	cs_write(t, project_path, project_raw)
+
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("migrate_recall")
+	if !testing.expect(t, found, "migration card staged") do return
+	testing.expect_value(t, len(p.cleanup_targets), 4)
+
+	// The user edits the only lesson.md entry after the card was staged (version bump).
+	lesson_edited := "- [kind:lesson v:2 src:agent] Prefer short feature branches, and land refactors behind a flag <!-- ^mem_f2000001 -->\n"
+	cs_write(t, lesson_path, lesson_edited)
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approval must apply every remaining valid item: %s", ar.error) do return
+	detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
+	testing.expect_value(t, cs_int(detail, "archived"), 3)
+	skipped := cs_arr(detail, "skipped")
+	testing.expect_value(t, len(skipped), 1)
+	if len(skipped) == 1 do testing.expect(t, strings.contains(cs_s(skipped[0]), "mem_f2000001"), "skip names the edited entry")
+	testing.expect_value(t, cs_read(lesson_path), lesson_edited)
+	testing.expect(t, !strings.contains(cs_read(fact_path), "mem_f1"), cs_read(fact_path))
+	testing.expect(t, !strings.contains(cs_read(project_path), "mem_f3"), cs_read(project_path))
+	arch := cs_read(archive_path)
+	for id in ([]string{"mem_f1000001", "mem_f1000002", "mem_f3000001"}) do testing.expectf(t, strings.contains(arch, id), "%s archived", id)
+	testing.expect(t, !strings.contains(arch, "mem_f2000001"), "edited entry never archived")
+
+	// Retrying the same card is idempotent: already-archived items count as done, nothing is written.
+	again := curator_hygiene_cleanup_approve(p, ui)
+	testing.expectf(t, again.ok, "retry: %s", again.error)
+	ad := cs_obj(t, again.data)
+	testing.expect_value(t, cs_int(ad, "archived"), 0)
+	testing.expect_value(t, cs_int(ad, "already_archived"), 3)
+	testing.expect_value(t, cs_read(archive_path), arch)
+
+	// One undo restores every file of the linked group.
+	cid := u64(max(cs_int(detail, "change_id"), 0))
+	ur := run_command(Ledger_Undo{change_id = cid}, ui)
+	testing.expectf(t, ur.ok, "undo: %s", ur.error)
+	testing.expect_value(t, cs_read(fact_path), fact_raw)
+	testing.expect_value(t, cs_read(project_path), project_raw)
+	testing.expect_value(t, cs_read(lesson_path), lesson_edited)
+	testing.expect(t, !strings.contains(cs_read(archive_path), "mem_f1"), cs_read(archive_path))
+}
+
+// Dedup approval verifies the survivor's recorded version and that it is not superseded; a changed
+// survivor skips its group (fail closed) and the card reports it.
+@(test)
+curator_sweep_dedup_survivor_changed_skips_group :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-surv")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	atlas_cases_set_last_curator_scan_ts(now - 30 * 86400) // not a first scan
+
+	mem := fmt.tprintf("%s/memory", env.notes)
+	lesson_path := fmt.tprintf("%s/recall/lesson.md", mem)
+	cs_write(t, lesson_path,
+		"- [kind:lesson v:1 src:job] Use rg and fd instead of grep and find for repo search <!-- ^mem_aa000002 -->\n" +
+		"- [kind:lesson v:1 src:agent] Use rg and fd instead of grep and find for repository search <!-- ^mem_aa000001 -->\n" +
+		"- [kind:lesson v:1 src:agent] The main session orchestrates and delegates implementation to worker agents <!-- ^mem_bb000001 -->\n" +
+		"- [kind:lesson v:1 src:agent] The main session orchestrates and delegates the implementation to worker agents <!-- ^mem_bb000002 -->\n")
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("dedup_merge")
+	if !testing.expect(t, found, "dedup card staged") do return
+
+	// The user rewrites the rg/fd survivor after the card was staged (v2, different meaning).
+	raw := cs_read(lesson_path)
+	raw, _ = strings.replace(raw, "[kind:lesson v:1 src:job] Use rg and fd instead of grep and find for repo search", "[kind:lesson v:2 src:job] Use git grep inside submodules only", 1, context.temp_allocator)
+	cs_write(t, lesson_path, raw)
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	after := cs_read(lesson_path)
+	testing.expect(t, strings.contains(after, "mem_aa000001"), "group with a changed survivor is skipped")
+	testing.expect(t, !strings.contains(after, "mem_bb000001") || !strings.contains(after, "mem_bb000002"), "the other group still applies")
+	detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
+	sk := cs_arr(detail, "skipped")
+	testing.expect(t, len(sk) >= 1, "skip reported")
+	reported := false
+	for x in sk do if strings.contains(cs_s(x), "mem_aa000001") do reported = true
+	testing.expect(t, reported, "skip names the duplicate whose survivor changed")
+}
+
+// Cards are capped at staging to the pending-proposals reload caps (cleanup_items <= 128,
+// cleanup_targets <= 64); the rest rolls over and the preview says "N of M".
+@(test)
+curator_sweep_dedup_card_capped_to_reload_limits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-capsz")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	atlas_cases_set_last_curator_scan_ts(now - 30 * 86400)
+
+	word :: proc(i, j: int) -> string {
+		letters := "bcdfghjklmnpqrstvwxz"
+		vowels := "aeiou"
+		b := strings.builder_make(context.temp_allocator)
+		x := u32(i * 7919 + j * 104729 + 17)
+		for k in 0 ..< 4 {
+			x = x * 1103515245 + 12345
+			strings.write_byte(&b, letters[(x >> 16) % 20])
+			strings.write_byte(&b, vowels[(x >> 8) % 5])
+			_ = k
+		}
+		return strings.to_string(b)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	id := 0
+	for g in 0 ..< 70 {
+		w0, w1, w2, w3 := word(g, 0), word(g, 1), word(g, 2), word(g, 3)
+		fmt.sbprintf(&b, "- [kind:fact v:1 src:agent] Remember %s %s %s near %s <!-- ^mem_%08x -->\n", w0, w1, w2, w3, 0xc0000000 + id)
+		id += 1
+		fmt.sbprintf(&b, "- [kind:fact v:1 src:agent] Remember the %s %s %s near %s <!-- ^mem_%08x -->\n", w0, w1, w2, w3, 0xc0000000 + id)
+		id += 1
+	}
+	cs_write(t, fmt.tprintf("%s/memory/recall/fact.md", env.notes), strings.to_string(b))
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("dedup_merge") // reloaded from pending-proposals.json
+	if !testing.expect(t, found, "dedup card staged") do return
+	testing.expectf(t, len(p.cleanup_targets) == 63, "targets %d", len(p.cleanup_targets))
+	testing.expectf(t, len(p.cleanup_items) == 127, "items %d", len(p.cleanup_items))
+	testing.expect(t, strings.contains(p.summary, "63 of 70"), p.summary)
+	testing.expect(t, strings.contains(p.cleanup_preview, "63 of 70"), p.cleanup_preview)
+}
+
+// Users who had enabled the retired Deckhand-seeded weekly curator job: it is disabled once (never
+// deleted) with one Atlas notice. A user-authored or absent note is left alone.
+@(test)
+curator_sweep_retires_seeded_curator_job_once :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-job")
+	defer cs_end(&env)
+
+	jobs_dir := folder_of(.Jobs)
+	if !testing.expect(t, jobs_dir != "", "jobs folder") do return
+	os.make_directory_all(jobs_dir)
+	note := fmt.tprintf("%s/atlas-weekly-curator.md", jobs_dir)
+	mdir := skills_metrics_dir(context.temp_allocator)
+	os.make_directory_all(mdir)
+	marker := fmt.tprintf("%s/curator-job-seeded", mdir)
+	notices := proc() -> int {return len(state.notices.items)}
+
+	// Absent note: nothing happens.
+	changed, rerr := curator_retire_seeded_job()
+	testing.expect_value(t, rerr, "")
+	testing.expect(t, !changed, "absent note")
+	testing.expect_value(t, notices(), 0)
+
+	// A user-authored note (no seed marker) is never touched.
+	user_note := "---\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 10 * * 1\"\n---\n# Mine\n"
+	cs_write(t, note, user_note)
+	changed, rerr = curator_retire_seeded_job()
+	testing.expect(t, !changed && rerr == "", "user note untouched")
+	testing.expect_value(t, cs_read(note), user_note)
+	testing.expect_value(t, notices(), 0)
+
+	// The Deckhand-seeded note the user enabled: disabled once, with one notice, never deleted.
+	seeded := "---\ntype: job\nupdated_by: deckhand\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 9 * * 0\"\n---\n# Atlas Weekly Curator\n"
+	cs_write(t, note, seeded)
+	cs_write(t, marker, "1\n")
+	changed, rerr = curator_retire_seeded_job()
+	testing.expect_value(t, rerr, "")
+	testing.expect(t, changed, "seeded enabled job disabled")
+	after := cs_read(note)
+	testing.expect(t, strings.contains(after, "\nenabled: false\n") && !strings.contains(after, "enabled: true"), after)
+	testing.expect(t, strings.contains(after, "# Atlas Weekly Curator"), "rest of the note kept")
+	testing.expect_value(t, notices(), 1)
+	if notices() == 1 do testing.expect(t, strings.contains(state.notices.items[0].title, "weekly curator sweep"), state.notices.items[0].title)
+
+	// Once only: re-enabling it afterwards is the user's choice.
+	cs_write(t, note, seeded)
+	changed, rerr = curator_retire_seeded_job()
+	testing.expect(t, !changed && rerr == "", "retired only once")
+	testing.expect_value(t, cs_read(note), seeded)
+	testing.expect_value(t, notices(), 1)
 }

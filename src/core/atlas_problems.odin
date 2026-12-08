@@ -1853,75 +1853,92 @@ atlas_problems_detect_ex :: proc(
 	return problems, reindexing, ""
 }
 
-// Rate-normalised counter for ONE Case's own `counter_query` (detector + group key) over an explicit
-// [from_s, to_s] window, used by the weekly curator's post-apply verification (Spec §3.6.B).
-// recurring_failure and polling_loop are counted raw (threshold-free, same scope + bridge-mirror
-// dedup and the same total-calls denominator the Case sync used for its baseline). Other detectors
-// re-run their own detector over the window; when the group falls below that detector's floor the
-// result is `measured = false` (the caller reports inconclusive, never a fake 0).
+// Op-scoped rate counter for ONE Case's own `counter_query` (detector + group key) over [from_s, to_s),
+// used by the weekly curator's verification (Spec §3.6.B). Baseline and post-apply windows use the
+// SAME op set so "uses" means the fixed op actually ran:
+//   - recurring_failure: hits = non-benign calls with err_sig = key; uses = every call (success or
+//     failure, probes included) of the distinct (tool_id, op_id) that produced that err_sig in
+//     [op_from_s, op_to_s) (the pre-apply window), plus any hit outside that op set;
+//   - polling_loop: hits = polling calls of op `key`; uses = every call of that op.
+// An empty op set, or any other detector (no op-scoped uses measure), returns measured = false: the
+// caller reports inconclusive, never "verified" against a total-calls denominator.
 @(private = "package")
 atlas_problems_count_case_window :: proc(
 	db: ^sq.DB,
 	sc: Memory_Scope,
 	detector, group_key: string,
-	from_s, to_s, tz_off_s: i64,
-	retention_days: int,
+	op_from_s, op_to_s, from_s, to_s: i64,
 ) -> (hits, uses: int, measured: bool, err: string) {
 	if db == nil do return 0, 0, false, "memory index database is unavailable"
-	if to_s <= from_s do return 0, 0, false, "empty window"
-	from_ms, to_ms := from_s * 1000, to_s * 1000
+	if to_s <= from_s || op_to_s <= op_from_s do return 0, 0, false, "empty window"
 
-	count_one :: proc(db: ^sq.DB, sc: Memory_Scope, filter_sql: string, key: string, from_ms, to_ms: i64, label: string) -> (n: int, err: string) {
+	ERR_FILTER :: " AND tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.err_sig_id != 0 AND es.val = ?3"
+	POLL_OP_FILTER :: " AND COALESCE(op.val, 'bash') = ?3"
+
+	prep :: proc(db: ^sq.DB, sc: Memory_Scope, select_sql, filter_sql, key: string, from_s, to_s: i64) -> (st: ^sq.Stmt, err: string) {
 		scope_dedup, binds := atlas_prob_scope_and_dedup(sc, 3)
 		sql := fmt.tprintf(`
-			SELECT COUNT(*) FROM tool_calls tc
+			SELECT %s FROM tool_calls tc
 			JOIN sources s ON s.source_id = tc.source_id
 			LEFT JOIN tool_strings es ON es.id = tc.err_sig_id
 			LEFT JOIN tool_strings op ON op.id = tc.op_id
-			WHERE tc.ts_ms >= ?1 AND tc.ts_ms <= ?2 AND s.kind = 'transcript'%s%s
-		`, filter_sql, scope_dedup)
-		st, perr := sq.prepare(db, sql)
-		if perr != "" || st == nil do return 0, perr != "" ? perr : fmt.tprintf("failed to prepare %s counter", label)
+			WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2 AND s.kind = 'transcript'%s%s
+		`, select_sql, filter_sql, scope_dedup)
+		st_, perr := sq.prepare(db, sql)
+		if perr != "" || st_ == nil do return nil, perr != "" ? perr : "failed to prepare case window counter"
+		sq.bind_int64(st_, 1, from_s * 1000)
+		sq.bind_int64(st_, 2, to_s * 1000)
+		sq.bind_text(st_, 3, key)
+		atlas_prob_bind_text(st_, binds[:], 3)
+		return st_, ""
+	}
+	count :: proc(db: ^sq.DB, sc: Memory_Scope, filter_sql, key: string, from_s, to_s: i64) -> (n: int, err: string) {
+		st, perr := prep(db, sc, "COUNT(*)", filter_sql, key, from_s, to_s)
+		if perr != "" do return 0, perr
 		defer sq.finalize(st)
-		sq.bind_int64(st, 1, from_ms)
-		sq.bind_int64(st, 2, to_ms)
-		sq.bind_text(st, 3, key)
-		atlas_prob_bind_text(st, binds[:], 3)
 		rc := sq.step(st)
 		if rc == sq.ROW {
 			n = int(sq.column_int64(st, 0))
 			rc = sq.step(st)
 		}
-		if rc != sq.DONE do return 0, atlas_prob_step_err(db, label)
+		if rc != sq.DONE do return 0, atlas_prob_step_err(db, "case_window")
 		return n, ""
 	}
 
 	switch detector {
-	case "recurring_failure", "polling_loop":
-		tot, terr := count_one(db, sc, " AND ?3 = ?3", group_key, from_ms, to_ms, "case_window_total")
-		if terr != "" do return 0, 0, false, terr
-		filter := " AND tc.is_polling = 1 AND COALESCE(op.val, 'bash') = ?3"
-		if detector == "recurring_failure" {
-			filter = " AND tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.err_sig_id != 0 AND es.val = ?3"
+	case "recurring_failure":
+		// The op set: distinct (tool_id, op_id) that produced this err_sig before the fix.
+		st, perr := prep(db, sc, "DISTINCT tc.tool_id, tc.op_id", ERR_FILTER, group_key, op_from_s, op_to_s)
+		if perr != "" do return 0, 0, false, perr
+		ops := strings.builder_make(context.temp_allocator)
+		n_ops := 0
+		rc := sq.step(st)
+		for rc == sq.ROW && n_ops < 64 {
+			if n_ops > 0 do strings.write_string(&ops, " OR ")
+			fmt.sbprintf(&ops, "(tc.tool_id = %d AND tc.op_id = %d)", sq.column_int64(st, 0), sq.column_int64(st, 1))
+			n_ops += 1
+			rc = sq.step(st)
 		}
-		n, herr := count_one(db, sc, filter, group_key, from_ms, to_ms, "case_window_hits")
+		sq.finalize(st)
+		if rc != sq.DONE && rc != sq.ROW do return 0, 0, false, atlas_prob_step_err(db, "case_window_ops")
+		if n_ops == 0 do return 0, 0, false, ""
+		h, herr := count(db, sc, ERR_FILTER, group_key, from_s, to_s)
 		if herr != "" do return 0, 0, false, herr
-		return n, max(tot, n), true, ""
-	case "":
-		return 0, 0, false, "empty detector"
+		uses_filter := fmt.tprintf(" AND ((%s) OR (tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.err_sig_id != 0 AND es.val = ?3))", strings.to_string(ops))
+		u, uerr := count(db, sc, uses_filter, group_key, from_s, to_s)
+		if uerr != "" do return 0, 0, false, uerr
+		return h, max(u, h), true, ""
+	case "polling_loop":
+		seen, serr := count(db, sc, POLL_OP_FILTER, group_key, op_from_s, op_to_s)
+		if serr != "" do return 0, 0, false, serr
+		if seen == 0 do return 0, 0, false, ""
+		h, herr := count(db, sc, POLL_OP_FILTER + " AND tc.is_polling = 1", group_key, from_s, to_s)
+		if herr != "" do return 0, 0, false, herr
+		u, uerr := count(db, sc, POLL_OP_FILTER, group_key, from_s, to_s)
+		if uerr != "" do return 0, 0, false, uerr
+		return h, max(u, h), true, ""
 	}
-
-	days := int((to_s - from_s) / 86400)
-	if days < 1 do return 0, 0, false, "window shorter than one day"
-	cur_tot: i64 = 0
-	probs, _, derr := atlas_problems_detect_ex(db, sc, days, detector, to_s, tz_off_s, retention_days, context.temp_allocator, out_cur_tot = &cur_tot)
-	if derr != "" do return 0, 0, false, derr
-	for p in probs {
-		if p.detector != detector || p.group_key != group_key do continue
-		u := p.sample_uses > 0 ? max(p.sample_uses, p.count) : (cur_tot > 0 ? int(max(cur_tot, i64(p.count))) : max(p.count, 1))
-		return p.count, u, true, ""
-	}
-	return 0, int(max(cur_tot, 0)), false, ""
+	return 0, 0, false, ""
 }
 
 @(private = "package")

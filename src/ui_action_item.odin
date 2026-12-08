@@ -109,6 +109,8 @@ Action_Item_UI :: struct {
 	caret_at:        int,
 	md_src:          string, // heap copy of last parsed Markdown context
 	md_doc:          ^Md_Doc,
+	scroll_to_field: bool, // Tab into the field, typing, Enter, paste or IME input: keep it in view
+	scroll_passes:   u8, // layouts since scroll_to_field was set (Clay's geometry is a frame old)
 }
 
 action_item_ui: Action_Item_UI
@@ -472,6 +474,7 @@ action_item_close :: proc(save_draft := true) {
 	u.changed_notice = false
 	u.caret_shown = ""
 	u.caret_at = 0
+	u.scroll_to_field = false
 	ai_set_s(&u.err, "")
 	ai_free_md()
 	ime_cancel()
@@ -528,6 +531,33 @@ action_item_on_ime_commit :: proc() {
 	ai_field_clamp(&u.field)
 	ai_set_s(&u.err, "")
 	u.changed_notice = false
+	ai_want_field_scroll()
+}
+
+ai_want_field_scroll :: proc() {
+	action_item_ui.scroll_to_field = true
+	action_item_ui.scroll_passes = 0
+}
+
+// Scrolls act_body so the answer field shows; a field taller than the body keeps its caret line
+// (its last line when the caret is at the end) in view. Reports whether it scrolled.
+@(private = "file")
+ai_scroll_field_into_view :: proc() -> bool {
+	u := &action_item_ui
+	body := clay.GetElementData(clay.ID("act_body"))
+	fld := clay.GetElementData(clay.ID("actfield"))
+	if !body.found || !fld.found do return false
+	r := fld.boundingBox
+	if r.height > body.boundingBox.height {
+		lh := text_line_height(.UI) + px(2 * SP_2)
+		c := ime.caret_rect
+		if u.field.cursor < len(u.field.buf) && c[3] > 0 && c[1] >= r.y && c[1] + c[3] <= r.y + r.height {
+			r = {r.x, c[1] - px(SP_2), r.width, c[3] + px(2 * SP_2)}
+		} else {
+			r = {r.x, r.y + r.height - lh, r.width, lh}
+		}
+	}
+	return scroll_keep_rect_visible(clay.ID("act_body"), r)
 }
 
 // ---- inert Markdown rendering (strictly data: no clickable links, no images, no HTML) ----
@@ -727,10 +757,11 @@ action_item_section :: proc(cs: ^core.Open_Session, pt: ^core.Tab, width: f32) {
 		queued := it.status == .Answered_Pending
 		badge := queued ? "✓" : "●"
 		badge_col := queued ? th.done : th.waiting
-		suffix := queued ? " · queued" : (!local ? " · remote" : "")
+		suffix := queued ? "queued" : (!local ? "remote" : "")
+		// the row's padding, the badge and its gap, and the suffix with its gaps around the spacer
 		badge_w := text_w(badge) + px(SP_2)
-		suffix_w := suffix != "" ? text_w(suffix, FONT_UI_SMALL) + px(SP_1) : 0
-		room := max(width - px(2 * SP_2) - badge_w - suffix_w, px(36))
+		suffix_w := suffix != "" ? text_w(suffix, FONT_UI_SMALL) + px(2 * SP_2) : 0
+		room := max(width - px(2 * SP_2) - badge_w - suffix_w, 0)
 		if clay.UI(rid)({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(PANEL_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 			backgroundColor = local ? rbg : clay.Color{},
@@ -739,12 +770,9 @@ action_item_section :: proc(cs: ^core.Open_Session, pt: ^core.Tab, width: f32) {
 			clay.TextDynamic(badge, txt_single(badge_col))
 			tcol := (!local || queued) ? mix(th.text_secondary, th.text, rem) : th.text
 			clay.TextDynamic(clip(it.title, room), txt(tcol))
-			if queued {
+			if suffix != "" {
 				spacer()
-				clay.TextDynamic("queued", txt(th.text_muted, FONT_UI_SMALL))
-			} else if !local {
-				spacer()
-				clay.TextDynamic("remote", txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(suffix, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}
@@ -835,19 +863,23 @@ ai_draw_md_blocks :: proc(blocks: []Action_Item_Md_Block, inner_w: f32) {
 		case .Quote:
 			cfg := txt(th.text_secondary, FONT_UI)
 			cfg.wrapMode = .Words
-			if clay.UI()({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
-				border = {color = cc(th.border), width = {left = pu(2)}},
-			}) {
-				clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(2 * SP_2), px(64)), FONT_UI), cfg)
+			// nested in a list item: indented like it; the text clears the 2px left border too
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}}}) {
+				if clay.UI()({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2 + 2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+					border = {color = cc(th.border), width = {left = pu(2)}},
+				}) {
+					clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(2 * SP_2 + 2), px(64)), FONT_UI), cfg)
+				}
 			}
 		case .List_Item:
 			cfg := txt(th.text, FONT_UI)
 			cfg.wrapMode = .Words
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pad_l, 0, 0, 0}, childGap = pu(SP_2)}}) {
 				clay.TextDynamic(b.prefix, txt_single(th.text_muted, FONT_UI))
+				prefix_w := text_w(b.prefix, FONT_UI) + px(SP_2) // "100." is wider than "•"
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-					clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - px(24), px(64)), FONT_UI), cfg)
+					clay.TextDynamic(ai_wrap_long_words(b.text, max(avail - prefix_w, px(64)), FONT_UI), cfg)
 				}
 			}
 		case .Code, .Raw_Html:
@@ -948,6 +980,17 @@ action_item_layout :: proc(w, h: f32) {
 			}
 
 			// ---- scrollable body (vertical clip ONLY so children wrap properly; see clay.h:2502) ----
+			if u.scroll_to_field {
+				// Clay's geometry is the last layout's, so check again on the next one, and keep at
+				// it while the field still moves.
+				moved := u.focus == .Field && ai_scroll_field_into_view()
+				u.scroll_passes += 1
+				if moved || u.scroll_passes < 2 {
+					app.redraw = true
+				} else {
+					u.scroll_to_field = false
+				}
+			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
 			if clay.UI(clay.ID("act_body"))({
 				layout = {
@@ -1007,7 +1050,6 @@ action_item_layout :: proc(w, h: f32) {
 						hint := len(it.options) > 9 ? (it.mode == .Multi ? "Choose one or more (keys 1–9, ↑/↓, Space)" : "Choose one (keys 1–9, ↑/↓, Space)") : (it.mode == .Multi ? "Choose one or more (keys 1–9)" : "Choose one (keys 1–9)")
 						hint_w, _ := wrap_clip(hint, body_inner_w, 2, FONT_UI_SMALL)
 						clay.TextDynamic(hint_w, txt_wrap(th.text_secondary, FONT_UI_SMALL))
-						opt_text_w := max(body_inner_w - px(2 * SP_2 + 44), px(100))
 						for opt, i in it.options {
 							oid := clay.ID("actopt", u32(i))
 							sel := i < core.ACTION_ITEM_OPTIONS_MAX && u.selected[i]
@@ -1017,6 +1059,11 @@ action_item_layout :: proc(w, h: f32) {
 							border_col := cur ? th.accent : (sel ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0))
 							border_w := f32(cur ? FOCUS_RING_W : core.BORDER_W)
 							mark := it.mode == .Multi ? (sel ? "☑" : "☐") : (sel ? "●" : "○")
+							key_lbl := i < 9 ? fmt.tprintf("%d", i + 1) : ""
+							// padding, the mark and its gap, and the key with its gap
+							opt_text_w := body_inner_w - px(2 * SP_2) - text_w(mark) - px(SP_2)
+							if key_lbl != "" do opt_text_w -= text_w(key_lbl, FONT_UI_SMALL) + px(SP_2)
+							opt_text_w = max(opt_text_w, px(100))
 							if clay.UI(oid)({
 								layout = {
 									sizing = {clay.SizingFixed(body_inner_w), clay.SizingFit({min = px(ROW_H + SP_1)})},
@@ -1036,9 +1083,7 @@ action_item_layout :: proc(w, h: f32) {
 										clay.TextDynamic(wrap_long_tokens(opt.description, opt_text_w, FONT_UI_SMALL), txt_wrap(th.text_secondary, FONT_UI_SMALL, .Words))
 									}
 								}
-								if i < 9 {
-									clay.TextDynamic(fmt.tprintf("%d", i + 1), txt_single(th.text_muted, FONT_UI_SMALL))
-								}
+								if key_lbl != "" do clay.TextDynamic(key_lbl, txt_single(th.text_muted, FONT_UI_SMALL))
 							}
 						}
 					}
@@ -1092,6 +1137,12 @@ action_item_layout :: proc(w, h: f32) {
 			}
 
 			// ---- fixed footer (always visible) ----
+			submit_label := (it != nil && it.status == .Answered_Pending) ? "Update answer" : "Submit"
+			can_submit := it != nil && !u.submitting && u.pending_req == 0
+			cancel_w := text_w("Cancel") + px(2 * SP_3 + SP_2) + text_w("Esc", FONT_UI_SMALL)
+			submit_w := text_w(submit_label, WEIGHT_BOLD) + px(2 * SP_3)
+			if can_submit do submit_w += px(SP_2) + text_w("⌘↩", FONT_UI_SMALL)
+			foot_msg_w := max(box_w - px(2 * SP_3 + 2 * SP_2) - cancel_w - submit_w, px(60))
 			if clay.UI(clay.ID("act_foot"))({
 				layout = {
 					sizing = {clay.SizingGrow(), clay.SizingFit({min = px(BUTTON_H + SP_1)})},
@@ -1130,13 +1181,11 @@ action_item_layout :: proc(w, h: f32) {
 					}
 					fcfg := txt(foot_err ? th.error : th.text_muted, FONT_UI_SMALL)
 					fcfg.wrapMode = .Words
-					clay.TextDynamic(foot_msg, fcfg)
+					clay.TextDynamic(wrap_long_tokens(foot_msg, foot_msg_w, FONT_UI_SMALL), fcfg)
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}, border = ai_focus_ring(u.focus == .Cancel), cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))}) {
 					button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Action_Item_UI{what = .Cancel}), "Esc")
 				}
-				submit_label := (it != nil && it.status == .Answered_Pending) ? "Update answer" : "Submit"
-				can_submit := it != nil && !u.submitting && u.pending_req == 0
 				if can_submit {
 					if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}, border = ai_focus_ring(u.focus == .Submit), cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))}) {
 						button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Submit)), submit_label, true, ui_hover == Hit(Hit_Action_Item_UI{what = .Submit}), "⌘↩")
@@ -1464,6 +1513,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 				if u.focus == .Field {
 					f.cursor = len(f.buf)
 					f.anchor = f.cursor
+					ai_want_field_scroll()
 				}
 			}
 			return true
@@ -1474,7 +1524,9 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			case .ENTER, .KP_ENTER, .BACKSPACE, .DELETE: app.key_taken = true
 			}
 			#partial switch e.key_code {
-			case .ENTER, .KP_ENTER: ai_field_insert(f, "\n")
+			case .ENTER, .KP_ENTER:
+				ai_field_insert(f, "\n")
+				ai_want_field_scroll()
 			case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
 			case .DELETE:    tf_delete(f)
 			case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
@@ -1516,6 +1568,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 				ai_field_insert(f, utf8_string(r))
 				ai_set_s(&u.err, "")
 				u.changed_notice = false
+				ai_want_field_scroll()
 			}
 		}
 		app.redraw = true
@@ -1526,6 +1579,7 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			ai_field_insert(f, clipboard_text())
 			ai_set_s(&u.err, "")
 			u.changed_notice = false
+			ai_want_field_scroll()
 		}
 		app.redraw = true
 		return true

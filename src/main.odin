@@ -1238,6 +1238,8 @@ ui_dispatch_hit :: proc(hit: Hit, pane_id: u64 = 0) {
 		if h.what == .Tool {
 			if v := core.pane_changes(fp); v != nil do changes_tool_run(v, Changes_Tool(h.index))
 		}
+	case Hit_Files: // the Files header's "…" (ui_files.odin)
+		if h.what == .Tool do action_run(FILES_TOOLS[Files_Tool(h.index)].action)
 	}
 	app.redraw = true
 }

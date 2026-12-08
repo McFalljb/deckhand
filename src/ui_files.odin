@@ -81,6 +81,11 @@ FILES_TOOLS := [Files_Tool]struct {
 	.Reveal       = {"files_reveal_finder", .Reveal},
 }
 
+FILES_HEAD_NAME_MIN :: 80 // logical px of the folder's name before the header's tools fold into "…"
+
+// The Files header's "…" (its overflow menu's key: ui_kit.odin Menu_Overflow).
+FILES_TOOLS_OV_KEY :: proc() -> u32 {return clay.ID("files_tools_ov").id}
+
 LEFT_TAB_HITS := [core.Left_Tab]Files_Hit_Kind {
 	.Sessions = .Tab_Sessions,
 	.Files    = .Tab_Files,
@@ -226,13 +231,34 @@ files_panel :: proc(row_w_: f32) {
 	root := core.files_root()
 	files_follow_active(root)
 
-	// header: the folder's name, then its buttons (stacks tools on a second row when narrow so folder name never vanishes)
+	// header: the folder's name, then its buttons; too narrow for them all, New file and a "…"
+	// with the rest, so the name keeps its room on one line
 	{
 		name := root != "" ? core.files_tree_name() : "No folder" // the project's, as the sidebar names it; the switcher below names the checkout
-		room := row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE + GAP_GROUP) - f32(len(Files_Tool)) * px(FILES_TOOL + GAP_BUTTONS)
-		stack_tools := room < text_w("ab…", WEIGHT_BOLD)
-		draw_tools :: proc(th: ^Theme) {
+		head_w := row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE + GAP_GROUP)
+		room := head_w - f32(len(Files_Tool)) * px(FILES_TOOL + GAP_BUTTONS)
+		more_w := ui_button_w("…", .Ghost, small = true)
+		collapse := room < min(text_w(name, WEIGHT_BOLD), px(FILES_HEAD_NAME_MIN))
+		if collapse {
+			room = head_w - px(FILES_TOOL + 2 * GAP_BUTTONS) - more_w
+			ov_items := make([dynamic]UI_Overflow_Item, 0, len(Files_Tool) - 1, context.temp_allocator)
 			for tool in Files_Tool {
+				if tool == .New_File do continue
+				a := action_by_id(FILES_TOOLS[tool].action)
+				append(&ov_items, UI_Overflow_Item{label = a != nil ? action_label(a) : FILES_TOOLS[tool].action, hit = Hit_Files{what = .Tool, index = int(tool)}, disabled = !action_ok(FILES_TOOLS[tool].action)})
+			}
+			ui_overflow_reg(FILES_TOOLS_OV_KEY(), ov_items[:])
+		}
+		if clay.UI(clay.ID("files_head"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
+		}) {
+			// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
+			icon(.Folder, th.text_muted, KIND_ICON)
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
+			clay.TextDynamic(clip(name, max(room, px(24)), WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
+			if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
+			for tool in Files_Tool {
+				if collapse && tool != .New_File do continue
 				id := clay.ID("filestool", u32(tool))
 				enabled := action_ok(FILES_TOOLS[tool].action)
 				hovered := enabled && ui_hover == Hit(Hit_Files{what = .Tool, index = int(tool)})
@@ -248,30 +274,9 @@ files_panel :: proc(row_w_: f32) {
 					icon(ic, col, ICON_SIZE_SM)
 				}
 			}
-		}
-		if stack_tools {
-			full_room := max(row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE), px(32))
-			if clay.UI(clay.ID("files_head"))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(PAD_ROW), 0, pu(SP_1 / 2), pu(SP_1 / 2)}, childGap = pu(SP_1 / 2), layoutDirection = .TopToBottom},
-			}) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H - SP_1))}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
-					icon(.Folder, th.text_muted, KIND_ICON)
-					clay.TextDynamic(clip(name, full_room, WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
-				}
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_TOOL))}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}}}) {
-					draw_tools(th)
-				}
-			}
-		} else {
-			if clay.UI(clay.ID("files_head"))({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
-			}) {
-				// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
-				icon(.Folder, th.text_muted, KIND_ICON)
-				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
-				clay.TextDynamic(clip(name, room, WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
-				if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
-				draw_tools(th)
+			if collapse {
+				ov_hit := Hit(Hit_Overflow(FILES_TOOLS_OV_KEY()))
+				ui_button(clay.ID("banner_ov", FILES_TOOLS_OV_KEY()), "…", .Ghost, hovered = ui_hover == ov_hit, small = true, hit = ov_hit, tip = "More file actions", fixed_w = more_w)
 			}
 		}
 	}
@@ -448,7 +453,9 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 		if files_clip_is_cut(r.path) do col, ink = with_alpha(col, 0.45), with_alpha(ink, 0.45) // cut: dimmed until the paste or Esc
 		icon(core.file_kind_icon(core.file_kind(r.name, r.kind == .Dir), r.expanded), ink, FILES_KIND_ICON)
 		weight: u16 = active ? WEIGHT_BOLD : WEIGHT_REGULAR
-		room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px - px(ROW_BUTTON + SP_1), px(32))
+		// the name keeps the row but its git letter: the hover's "…" floats over the end (row_buttons_float)
+		letter_w := letter != "" ? text_w(letter, FONT_UI_SMALL) + px(SP_1) : 0
+		room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px - letter_w, px(32))
 		if has_fms && fms.icon != "" {
 			clay.TextDynamic(fms.icon, txt_single(col, FONT_UI_SMALL))
 			room = max(room - text_w(fms.icon, FONT_UI_SMALL) - px(SP_1), px(20))
@@ -465,18 +472,19 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 			clay.TextDynamic(clip(r.name, room, weight), txt(col, weight))
 		}
 		spacer()
+		if letter != "" do clay.TextDynamic(letter, txt_single(files_git_color(letter), FONT_UI_SMALL))
 		if hovered {
-			mid := clay.ID("fmore", u32(slot))
-			mbg, _ := overlay(mid, false, more_hover)
-			if clay.UI(mid)({
-				layout = {sizing = {clay.SizingFixed(px(ROW_BUTTON - SP_1)), clay.SizingFixed(px(ROW_BUTTON - SP_1))}, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = mbg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				icon(.More, more_hover ? th.text : th.text_muted, ICON_SIZE_SM)
+			if row_buttons_float(bg, FILES_ROW_H, SP_1, band ? 0 : RADIUS_SM) {
+				mid := clay.ID("fmore", u32(slot))
+				mbg, _ := overlay(mid, false, more_hover)
+				if clay.UI(mid)({
+					layout = {sizing = {clay.SizingFixed(px(ROW_BUTTON - SP_1)), clay.SizingFixed(px(ROW_BUTTON - SP_1))}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = mbg,
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					icon(.More, more_hover ? th.text : th.text_muted, ICON_SIZE_SM)
+				}
 			}
-		} else if letter != "" {
-			clay.TextDynamic(letter, txt_single(files_git_color(letter), FONT_UI_SMALL))
 		}
 	}
 }

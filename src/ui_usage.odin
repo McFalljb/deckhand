@@ -22,6 +22,38 @@ USAGE_LINE_H :: 20 // a bar's line
 USAGE_LABEL_W :: 22 // "5h", "wk"
 USAGE_STALE_ALPHA :: 0.5 // a read over an hour old
 
+USAGE_MAX_FRAC :: 0.35 // of the right sidebar's height, so Action items, subagents and todos keep room
+
+// The user unfolded USAGE while the right sidebar's tab had open Action items (which fold it on
+// their own); cleared once that tab has none open.
+usage_ai_unfolded: bool
+
+// USAGE is folded: by the user, or on its own while the right sidebar's tab has open Action items
+// (until the user unfolds it). Called by the layout, so it clears usage_ai_unfolded when none are open.
+usage_folded :: proc() -> bool {
+	pt := core.right_panels_tab(core.cur_view())
+	open := pt != nil && core.tab_open_action_items_count(pt^) > 0
+	if !open do usage_ai_unfolded = false
+	return state.sidebar.folded[.Usage] || (open && !usage_ai_unfolded)
+}
+
+// A click on the USAGE header: while open Action items fold it, unfold it just for now (and the
+// user's own fold too) or fold it again; otherwise the user's fold.
+usage_fold_click :: proc() {
+	pt := core.right_panels_tab(core.cur_view())
+	if pt == nil || core.tab_open_action_items_count(pt^) == 0 {
+		ui_do(core.Set_Sidebar_Folded{section = .Usage, folded = !state.sidebar.folded[.Usage]})
+		return
+	}
+	if usage_folded() {
+		usage_ai_unfolded = true
+		if state.sidebar.folded[.Usage] do ui_do(core.Set_Sidebar_Folded{section = .Usage, folded = false})
+	} else {
+		usage_ai_unfolded = false
+	}
+	app.redraw = true
+}
+
 // The USAGE section was drawn unfolded in the last layout (client_facts' usage_visible: the core
 // reads usage only then). ui_layout clears it; usage_section sets it.
 usage_section_shown: bool
@@ -33,7 +65,7 @@ usage_visible_now :: proc() -> bool {
 	if !usage_section_shown do return false
 	// and still so now: a layout made before a change (closing the right column) while
 	// frames were stopped must not say so for a frame
-	if !right_column_shown() || state.sidebar.folded[.Usage] do return false
+	if !right_column_shown() || usage_folded() do return false
 	head := clay.GetElementData(clay.ID("navhead", u32(core.Sidebar_Fold.Usage)))
 	col := clay.GetElementData(clay.ID("right"))
 	if !head.found || !col.found do return false
@@ -42,14 +74,17 @@ usage_visible_now :: proc() -> bool {
 }
 
 // The section, pinned to the bottom of the right sidebar (nothing while no account has usage to
-// show). Hugs its rows up to ~60% of the column height, then scrolls so the panels above stay usable.
+// show). Hugs its rows up to USAGE_MAX_FRAC of the sidebar's height, then scrolls so the panels
+// above stay usable.
 usage_section :: proc(text_w_max, win_h: f32) {
 	if len(state.usage) == 0 do return
 	th := theme()
 	rows := core.usage_rows(state.usage, core.usage_now())
-	folded := state.sidebar.folded[.Usage]
+	folded := usage_folded()
 	usage_section_shown = !folded
-	max_list_h := max(px(140), (win_h - px(TAB_STRIP_H + HEADER_H + 2 * SP_3 + SP_2)) * 0.6)
+	col_h := win_h - px(TAB_STRIP_H) // the last layout's height once there is one (bars above it)
+	if d := clay.GetElementData(clay.ID("right")); d.found && d.boundingBox.height > 0 do col_h = d.boundingBox.height
+	max_list_h := max(col_h * USAGE_MAX_FRAC - px(HEADER_H + 2 * SP_2 + core.BORDER_W), px(USAGE_LINE_H))
 	gap(SP_2)
 	if clay.UI(clay.ID("usage_box"))({
 		layout = {
@@ -79,7 +114,7 @@ usage_header :: proc(n: int) {
 		label_id := clay.ID("navhead", u32(core.Sidebar_Fold.Usage))
 		hit := Hit(Hit_Fold(core.Sidebar_Fold.Usage))
 		_, em := overlay(label_id, false, ui_hover == hit)
-		folded := state.sidebar.folded[.Usage]
+		folded := usage_folded()
 		if clay.UI(label_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			col := mix(th.text_muted, th.text_secondary, em)
 			clay.Text("USAGE", txt(col, FONT_UI_SMALL | WEIGHT_HEADER))

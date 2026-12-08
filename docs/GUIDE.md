@@ -961,7 +961,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   harness you just installed is offered. The same picker opens from a project's **…** menu
   (**New session**) and a worktree's **New session here**.
 - **To select a project**, click it; click it again to fold it.
-- **To act on a row**, hover it and click **…**, or right-click it (or ⌃-click). Projects offer
+- **To act on a row**, hover it and click **…**, or right-click it (or ⌃-click). A hovered row's
+  buttons float over its right end (its time and status), so its title keeps its full width even in
+  a narrow column; the Files tab's rows do the same with their **…**. Projects offer
   Pin, New session, New job for this project…, Rename…, the session order, Reveal in Finder, Copy
   path and Hide. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
   session info, Send to Atlas, [Peek](#peek) (open sessions that can be peeked), Mark as unread
@@ -1045,6 +1047,10 @@ right sidebar (regular sessions, Chats, and Atlas Control Center) in the native 
   answer box is not focused (options 10–12 have no digit shortcut), **↑** / **↓** to move through
   choices and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
+- **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
+  context, the choices, your answer and the footer's message), and the card's body scrolls while
+  **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting
+  or an input method's text scrolls it back into view, keeping the line you are typing on screen.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
   arrive together as one follow-up message when the turn finishes normally (or start a turn
   immediately if the agent is idle). If you stop the agent with **Esc** or navigate with `/tree`,
@@ -1085,6 +1091,9 @@ Other machines' accounts come later.
   from (*Codex app-server*, *Claude status line* or *background check*), the account's folder and
   when it was read, and why the last read failed, if it did.
 - **Folded** (click **USAGE**): one line per account, its fullest window (*5h 82% · 4m ago*).
+- **Room for the rest**: the section takes at most about a third of the sidebar's height; more
+  accounts scroll inside it. While the tab has open **Action items**, USAGE folds on its own; click
+  **USAGE** to unfold it anyway (it stays unfolded until no Action item is open).
 - **Old numbers**: a row read more than an hour ago fades. Once a window's reset time has passed
   since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
   fails keeps the last numbers (the hover says why). After a restart the last numbers show again,
@@ -2204,7 +2213,8 @@ Sessions.
   last tab, and terminals, browser and agent tabs need a real session (New session). Any reason a
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **Header buttons**: New file, New folder, Collapse all, Hide/Show ignored files, Refresh, Reveal
-  in Finder.
+  in Finder. In a column too narrow for them all and the folder's name, the header keeps the name,
+  **New file** and a **…** with the rest.
 - **New file / New folder**: the name field opens as the first row of the folder (the selected
   folder, the selected file's, else the project's), opened and scrolled to; an error shows under
   it. Enter (or a click elsewhere) creates and selects it; Esc, or no name, cancels.

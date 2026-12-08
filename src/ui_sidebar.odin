@@ -1184,21 +1184,11 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		// an agent acts in one of its browser tabs the user does not see (browser_act.odin)
 		acting := !remote && st != .Waiting && browser_act_session_background(s)
 		if acting do when_ = browser_act_session_text(s) // the acting tab's harness
-		// children: icon, [place ·], harness icon, title, [tag], spacer, then time and mark, or the buttons
+		// children: icon, [place ·], harness icon, title, [tag], spacer, then time and mark (the
+		// buttons float over them: row_buttons_float)
 		right := px(MARK) // its mark: always there, so the row never moves when its status changes
 		n := 5 // icon, harness icon, title, spacer, mark
-		if buttons {
-			if hovered {
-				right += 2 * px(ROW_BUTTON)
-				n += 2
-			}
-			if peek_shown {
-				right += px(ROW_BUTTON)
-				n += 1
-			}
-		} else if when_ != "" {
-			n += 1
-		}
+		if when_ != "" do n += 1
 		if !chat do n += 1
 		// which agent it runs (a Claude-only session, else pi), and the account of several
 		harness := core.open_session_harness(s)
@@ -1219,7 +1209,7 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		}
 		room := text_w_max - px(KIND_ICON + HARNESS_ICON_SIZE) - right - f32(n - 1) * px(GAP_INLINE)
 		lead := fmt.tprintf("%s ·", place)
-		if !buttons && when_ != "" {
+		if when_ != "" {
 			// waiting: what it asks, after its time, in the room the title leaves (the title keeps
 			// 60% of the row, or all it needs; at least 48 px of the message, else only the time)
 			if st == .Waiting && !acting {
@@ -1273,7 +1263,7 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		clay.TextDynamic(clip(title, max(room, f32(0))), txt_single(title_col))
 		if tag_shown != "" do clay.TextDynamic(tag_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 		spacer()
-		if !buttons && when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : acting ? th.accent : th.text_muted))
+		if when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : acting ? th.accent : th.text_muted))
 		// (not `mach_w > 0 && clay.UI()`: the element's close is deferred, opened or not)
 		if mach_w > 0 {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(mach_w), clay.SizingFit()}}}) {
@@ -1281,9 +1271,13 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 			}
 		}
 		status_mark_el(v, lit)
-		peek_row_button(clay.ID("openpeek", k), peek_shown, peek_hover)
-		row_button(clay.ID("openmore", k), "", hovered, more_hover, .More)
-		row_button(clay.ID("openclose", k), "", hovered, close_hover, .Close)
+		if buttons {
+			if row_buttons_float(bg) {
+				peek_row_button(clay.ID("openpeek", k), peek_shown, peek_hover)
+				row_button(clay.ID("openmore", k), "", hovered, more_hover, .More)
+				row_button(clay.ID("openclose", k), "", hovered, close_hover, .Close)
+			}
+		}
 	}
 }
 
@@ -1368,13 +1362,10 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 		for s in state.open_sessions do if !s.home && s.project_id == p.id do n_open += 1
 		marked := n_open > 0 || st != .None // a project with open sessions keeps its mark's room
 		right_text := r.hidden ? core.HIDE_REASON_TAGS[r.reason] : (n_open > 0 ? fmt.tprint(n_open) : "")
-		// children: chevron, folder, name, spacer, then count and dot, or three buttons
+		// children: chevron, folder, name, spacer, then count and dot (the buttons float over them)
 		right: f32
 		n := 4
-		if hovered {
-			right = 3 * px(ROW_BUTTON)
-			n += 3
-		} else if right_text != "" {
+		if right_text != "" {
 			right = text_w(right_text)
 			n += 1
 		}
@@ -1405,11 +1396,15 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 				clay.TextDynamic(kids, txt_single(kc, FONT_UI_SMALL))
 			}
 		}
-		if right_text != "" && !hovered do clay.TextDynamic(right_text, txt_single(th.text_muted))
+		if right_text != "" do clay.TextDynamic(right_text, txt_single(th.text_muted))
 		if marked do status_mark_el(v)
-		row_button(clay.ID("projpin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
-		row_button(clay.ID("projnew", u32(i)), "", hovered, new_hover, .Plus)
-		row_button(clay.ID("projmore", u32(i)), "", hovered, more_hover, .More)
+		if hovered {
+			if row_buttons_float(bg) {
+				row_button(clay.ID("projpin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
+				row_button(clay.ID("projnew", u32(i)), "", hovered, new_hover, .Plus)
+				row_button(clay.ID("projmore", u32(i)), "", hovered, more_hover, .More)
+			}
+		}
 	}
 }
 
@@ -1580,18 +1575,10 @@ session_rows :: proc(rows: []core.Sidebar_Row, project_id: u64, cs: ^core.Open_S
 			tag := remote ? "" : core.session_account_tag(s^) // several Claude accounts: which one (claude_accounts.odin; another machine's is unknown here)
 			tag_shown := ""
 			tag_w: f32 = 0
-			// children: harness icon, title, [account], spacer, then time and dot, or the buttons
-			right: f32
-			n := 3
-			if hovered {
-				nb := open_id != 0 ? 4 : 3
-				if !session_row_has_info(s^) do nb -= 1 // no ⓘ
-				right = f32(nb) * px(ROW_BUTTON)
-				n += nb
-			} else {
-				right = text_w(when_)
-				n += 1
-			}
+			// children: harness icon, title, [account], spacer, then time and dot (the buttons float
+			// over them: row_buttons_float)
+			right := text_w(when_)
+			n := 4
 			if tag != "" {
 				tag_max := min(text_w(tag, FONT_UI_SMALL), text_w_max * 0.30)
 				tag_shown = clip(tag, tag_max, FONT_UI_SMALL)
@@ -1609,7 +1596,7 @@ session_rows :: proc(rows: []core.Sidebar_Row, project_id: u64, cs: ^core.Open_S
 				room += tag_w + px(GAP_INLINE)
 				tag_shown = ""
 			}
-			if !hovered && st == .Waiting && when_ != "" {
+			if st == .Waiting && when_ != "" {
 				if room < px(64) {
 					room += text_w(when_)
 					when_ = "Waiting"
@@ -1627,12 +1614,16 @@ session_rows :: proc(rows: []core.Sidebar_Row, project_id: u64, cs: ^core.Open_S
 			clay.TextDynamic(clip(core.session_label(s^, chat), max(room, f32(0))), txt_single(col))
 			if tag_shown != "" do clay.TextDynamic(tag_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 			spacer()
-			if !hovered && when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : th.text_muted))
+			if when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : th.text_muted))
 			if marked do status_mark_el(v)
-			row_button(clay.ID(chat ? "chatpin" : "sesspin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
-			if session_row_has_info(s^) do row_button(clay.ID(chat ? "chatinfo" : "sessinfo", u32(i)), "", hovered, info_hover, .Info) // a Claude row's: Deckhand's own record
-			row_button(clay.ID(chat ? "chatmore" : "sessmore", u32(i)), "", hovered, more_hover, .More)
-			if open_id != 0 do row_button(clay.ID(chat ? "chatclose" : "sessclose", u32(i)), "", hovered, close_hover, .Close)
+			if hovered {
+				if row_buttons_float(bg) {
+					row_button(clay.ID(chat ? "chatpin" : "sesspin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
+					if session_row_has_info(s^) do row_button(clay.ID(chat ? "chatinfo" : "sessinfo", u32(i)), "", hovered, info_hover, .Info) // a Claude row's: Deckhand's own record
+					row_button(clay.ID(chat ? "chatmore" : "sessmore", u32(i)), "", hovered, more_hover, .More)
+					if open_id != 0 do row_button(clay.ID(chat ? "chatclose" : "sessclose", u32(i)), "", hovered, close_hover, .Close)
+				}
+			}
 		}
 	}
 }
@@ -1649,6 +1640,35 @@ session_row_has_info :: proc(s: core.Session) -> bool {
 // bell's: ui_peek.odin).
 peek_row_button :: proc(id: clay.ElementId, shown, hovered: bool) {
 	row_button(id, "", shown, hovered, .Eye)
+}
+
+// A hovered row's buttons float over its right end (its time and mark) on a backdrop of the row's
+// own colour, so they take no room from the title at any width; clipped to the list as the row is.
+// Hit tests ask for the buttons before their row.
+@(deferred_none = row_buttons_float_end)
+row_buttons_float :: proc(row_bg: clay.Color, row_h: f32 = ROW_H, pad_r: f32 = PAD_ROW, radius: f32 = RADIUS_MD) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(row_h))}},
+		backgroundColor = cc(theme().bg_sidebar), // under the row's translucent hover/selection colour
+		cornerRadius = clay.CornerRadiusAll(px(radius)),
+		// a layer of its own (1) over the row's time and mark, under every popover and menu; the
+		// pointer passes through to the row, so the gaps between buttons keep the row hovered
+		floating = {attachTo = .Parent, attachment = {element = .RightCenter, parent = .RightCenter}, zIndex = 1, pointerCaptureMode = .Passthrough, clipTo = .AttachedParent},
+	})
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(GAP_INLINE), pu(pad_r), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
+		backgroundColor = row_bg,
+		cornerRadius = clay.CornerRadiusAll(px(radius)),
+	})
+	return true
+}
+
+@(private = "file")
+row_buttons_float_end :: proc() {
+	clay._CloseElement()
+	clay._CloseElement()
 }
 
 // A small button on a row, shown while the row is hovered (fades).
@@ -1833,10 +1853,11 @@ sidebar_hit :: proc() -> Hit {
 	for m in state.machines do if clay.PointerOver(clay.ID("machfolder", u32(m.no))) do return Hit_Machine_Add_Folder(m.no)
 	if clay.PointerOver(clay.ID("machadd")) do return Hit_Machine_Add{}
 	for id, i in drawn.proj {
-		if clay.PointerOver(clay.ID("projkids", u32(i))) do return Hit_Kids(id)
+		// the floating buttons first: they lie over the "N folders" toggle in a narrow column
 		if clay.PointerOver(clay.ID("projpin", u32(i))) do return Hit_Pin_Project(id)
 		if clay.PointerOver(clay.ID("projnew", u32(i))) do return Hit_New_In(id)
 		if clay.PointerOver(clay.ID("projmore", u32(i))) do return Hit_More_Project(id)
+		if clay.PointerOver(clay.ID("projkids", u32(i))) do return Hit_Kids(id)
 		if clay.PointerOver(clay.ID("proj", u32(i))) do return Hit_Project(id)
 	}
 	if c := core.chats_project(); c != nil {
@@ -1923,7 +1944,8 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 		}
 	case Hit_Fold:
 		f := core.Sidebar_Fold(h)
-		ui_do(core.Set_Sidebar_Folded{section = f, folded = !state.sidebar.folded[f]})
+		if f == .Usage do usage_fold_click() // open Action items fold it on their own (ui_usage.odin)
+		else do ui_do(core.Set_Sidebar_Folded{section = f, folded = !state.sidebar.folded[f]})
 	case Hit_Filter:
 		filter_focus()
 	case Hit_Filter_Clear:

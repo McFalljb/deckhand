@@ -139,11 +139,19 @@ scroll_reset :: proc(container_id: clay.ElementId) {
 // Scrolls `container_id` just enough to keep `row_id` visible inside it (with vertical `pad` px).
 scroll_keep_visible :: proc(container_id, row_id: clay.ElementId, pad: f32 = 0) {
 	if clay.GetCurrentContext() == nil do return
+	row := clay.GetElementData(row_id)
+	if row.found do scroll_keep_rect_visible(container_id, row.boundingBox, pad)
+}
+
+// Scrolls `container_id` just enough to keep the on-screen rect `r` visible inside it; reports
+// whether it scrolled.
+scroll_keep_rect_visible :: proc(container_id: clay.ElementId, r: clay.BoundingBox, pad: f32 = 0) -> (moved: bool) {
+	if clay.GetCurrentContext() == nil do return false
 	sc := clay.GetScrollContainerData(container_id)
 	list := clay.GetElementData(container_id)
-	row := clay.GetElementData(row_id)
-	if !sc.found || sc.scrollPosition == nil || !list.found || !row.found do return
-	l, r := list.boundingBox, row.boundingBox
+	if !sc.found || sc.scrollPosition == nil || !list.found do return false
+	l := list.boundingBox
+	before := sc.scrollPosition.y
 	if r.y < l.y + pad {
 		sc.scrollPosition.y += (l.y + pad) - r.y
 	} else if r.y + r.height > l.y + l.height - pad {
@@ -156,6 +164,7 @@ scroll_keep_visible :: proc(container_id, row_id: clay.ElementId, pad: f32 = 0) 
 	} else if sc.scrollPosition.y > 0 {
 		sc.scrollPosition.y = 0
 	}
+	return abs(sc.scrollPosition.y - before) > 0.5
 }
 
 // Draws a thin vertical scrollbar thumb when `content_h > view_h` (extracted from ui_files.odin).

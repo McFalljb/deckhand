@@ -454,6 +454,17 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 
 	testing.expect(t, !agy_sync_subagents_plugin_link(user_gemini, 0), "MUST refuse ~/.gemini/")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/config/plugins/deckhand-subagents", user_gemini)), "zero writes to ~/.gemini/")
+
+	// When zero agents target agy, syncing removes the managed deckhand-subagents symlink so stale agents don't linger.
+	_ = os.remove(custom_path)
+	for slug in ([4]string{"worker", "reviewer", "researcher", "simplifier"}) {
+		_ = os.write_entire_file(
+			fmt.tprintf("%s/%s.md", agents_dir, slug),
+			transmute([]u8)string("---\nharnesses: [pi]\n---\nPi only.\n"),
+		)
+	}
+	testing.expect(t, !agy_sync_subagents_plugin_link(managed_prof, 0), "zero agy agents returns false")
+	testing.expect(t, !memory_is_symlink_path(link_path), "stale deckhand-subagents symlink removed when 0 agy agents apply")
 }
 
 @(test)
@@ -515,7 +526,22 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 	testing.expect(t, strings.contains(bc_txt, "models: [claude-sonnet-4-5, gpt-5.4, gemini-2.5-pro]\n"), bc_txt)
 	testing.expect(t, strings.contains(bc_txt, "reasoningEffort: xhigh\n"), bc_txt)
 	testing.expect(t, strings.contains(bc_txt, `"blender/*"`), "Copilot MCP allowlist emitted as <server>/* inside tools")
+	testing.expect(t, strings.contains(bc_txt, `"agent"`) && strings.contains(bc_txt, `"todo"`), "Copilot MCP-scoped writer retains built-in agent and todo tools")
+	testing.expect(t, !strings.contains(bc_txt, `"*"`), "Copilot MCP-scoped writer must not emit bare wildcard tool")
 	testing.expect(t, !strings.contains(bc_txt, "mcp-servers:"), "Copilot must NOT emit invalid mcp-servers string list")
+
+	// Explicit tools: ["*"] paired with scoped mcpServers expands "*" to built-in aliases + "<server>/*" (no bare "*").
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/wild-mcp.md", agents_dir),
+		transmute([]u8)string("---\ndescription: Wildcard with scoped MCP\nmode: writer\ntools: [\"*\"]\nmcpServers: [blender]\n---\nUse blender.\n"),
+	)
+	staged_wm := copilot_staged_agents_plugin_dir(0, "", context.temp_allocator)
+	wm_raw, _ := os.read_entire_file(fmt.tprintf("%s/agents/wild-mcp.agent.md", staged_wm), context.temp_allocator)
+	wm_txt := string(wm_raw)
+	testing.expect(t, strings.contains(wm_txt, `"blender/*"`), wm_txt)
+	testing.expect(t, strings.contains(wm_txt, `"agent"`) && strings.contains(wm_txt, `"todo"`), wm_txt)
+	testing.expect(t, !strings.contains(wm_txt, `"*"`), "explicit tools: ['*'] + scoped mcpServers must not emit bare '*'")
+	_ = os.remove(fmt.tprintf("%s/wild-mcp.md", agents_dir))
 	_, bc_body, _ := subagent_parse_md(bc_txt, context.temp_allocator)
 	testing.expect(t, utf8.rune_count_in_string(bc_body) <= COPILOT_AGENT_BODY_MAX_CHARS, "Copilot body strictly <= 30,000 chars")
 	testing.expect(t, utf8.rune_count_in_string(bc_body) > 25_000, "Copilot body retained up to line boundary")

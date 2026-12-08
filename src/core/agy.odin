@@ -264,13 +264,46 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
 }
 
+// Unlinks `<profile_dir>/config/plugins/<link_name>` strictly inside Deckhand-managed profiles
+// under `agy_profiles_root()` and ONLY when the entry is a symlink (never removes a real file/dir).
+@(private = "file")
+agy_remove_managed_plugin_link :: proc(profile_dir, link_name: string) -> bool {
+	if profile_dir == "" || !filepath.is_abs(profile_dir) || strings.index_byte(profile_dir, 0) >= 0 || link_name == "" {
+		return false
+	}
+	clean_prof, _ := filepath.clean(profile_dir, context.temp_allocator)
+	clean_prof = strings.trim_right(clean_prof, "/")
+	if clean_prof == "" || memory_is_symlink_path(clean_prof) do return false
+	proot := strings.trim_right(agy_profiles_root(), "/")
+	if proot == "" do return false
+	real_proot := strings.trim_right(fs_real(proot), "/")
+	real_prof := strings.trim_right(fs_real(clean_prof), "/")
+	in_managed := strings.has_prefix(clean_prof, fmt.tprintf("%s/", proot))
+	if !in_managed && real_proot != "" && real_prof != "" {
+		in_managed = strings.has_prefix(real_prof, fmt.tprintf("%s/", real_proot))
+	}
+	if !in_managed do return false
+	cfg_dir := fmt.tprintf("%s/config", clean_prof)
+	plugins_dir := fmt.tprintf("%s/plugins", cfg_dir)
+	if memory_is_symlink_path(cfg_dir) || memory_is_symlink_path(plugins_dir) do return false
+	link_path := fmt.tprintf("%s/%s", plugins_dir, link_name)
+	clink := strings.clone_to_cstring(link_path, context.temp_allocator)
+	sb: posix.stat_t
+	if posix.lstat(clink, &sb) != .OK do return false
+	if !posix.S_ISLNK(sb.st_mode) do return false
+	return posix.unlink(clink) == .OK
+}
+
 // Stages an immutable `<export_root>/agy-subagents/<sha16>/` (global agents only) and atomically
 // maintains `<profile_dir>/config/plugins/deckhand-subagents` strictly inside Deckhand-managed
 // profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`).
 @(private = "package")
 agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0) -> bool {
 	plugin_dir := subagent_stage_agy_plugin(tab_id, context.temp_allocator)
-	if plugin_dir == "" do return false
+	if plugin_dir == "" {
+		_ = agy_remove_managed_plugin_link(profile_dir, "deckhand-subagents")
+		return false
+	}
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-subagents", plugin_dir)
 }
 

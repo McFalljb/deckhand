@@ -1338,12 +1338,24 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 		}
 	}
 
-	out := make([dynamic]string, 0, 8, allocator)
+	_, has_mcp_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
+	restricts_mcps := entry.has_mcp_servers && !has_mcp_wild
+	COPILOT_WRITER_DEFAULTS :: [7]string{"read", "search", "edit", "execute", "web", "agent", "todo"}
+
+	out := make([dynamic]string, 0, 10, allocator)
 	if len(entry.fm.tools) > 0 {
 		for tok in entry.fm.tools {
 			alias := subagent_copilot_tool_alias(tok, allocator)
 			if alias == "" || slice.contains(excluded[:], alias) do continue
 			if entry.mode == "read-only" && (alias == "*" || alias == "edit") do continue
+			if alias == "*" && (restricts_mcps || len(excluded) > 0) {
+				for d in COPILOT_WRITER_DEFAULTS {
+					if !slice.contains(excluded[:], d) && !slice.contains(out[:], d) {
+						append(&out, d)
+					}
+				}
+				continue
+			}
 			if !slice.contains(out[:], alias) {
 				append(&out, alias)
 			}
@@ -1365,13 +1377,11 @@ subagent_copilot_tools_for_entry :: proc(entry: Subagent_Export_Entry, allocator
 
 	// For unrestricted writers, keep `["*"]` unless either `excludeTools` or an explicit non-wildcard
 	// `mcpServers` allowlist restricts which built-in / MCP tools should be exposed.
-	_, has_mcp_wild := subagent_export_clean_mcp_servers(entry.mcp_servers, allow_wildcard = false, allocator = context.temp_allocator)
-	restricts_mcps := entry.has_mcp_servers && !has_mcp_wild
 	if len(excluded) == 0 && !restricts_mcps {
 		append(&out, "*")
 		return out[:]
 	}
-	for d in ([5]string{"read", "search", "edit", "execute", "web"}) {
+	for d in COPILOT_WRITER_DEFAULTS {
 		if !slice.contains(excluded[:], d) {
 			append(&out, d)
 		}

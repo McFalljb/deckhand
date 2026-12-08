@@ -28,12 +28,15 @@ USAGE_PI_POLL_EVERY :: 30 // s between incremental transcript scans while visibl
 USAGE_PI_WINDOW_SECS :: 30 * 24 * 3600 // 30 days
 USAGE_PI_FILE_MAX :: 64 * 1024 * 1024 // skip abnormally huge files
 USAGE_PI_SUBDIR_MAX_DEPTH :: 3 // max nested directory levels below <sessions>/<project>/
-USAGE_PI_DIR_MAX_ENTRIES :: 4096 // per-directory entry cap (mirrors MEMORY_DIR_MAX_ENTRIES)
-USAGE_PI_WALK_MAX_ENTRIES :: 40000 // total walked entry cap (mirrors MEMORY_SUBAGENT_WALK_MAX_ENTRIES)
+USAGE_PI_DIR_MAX_ENTRIES :: 32768 // per-directory cap for top-level <sessions>/<project>/
+USAGE_PI_WALK_MAX_ENTRIES :: 80000 // top-level walked entry cap (mirrors MEMORY_WALK_MAX_ENTRIES)
+USAGE_PI_SUBAGENT_WALK_MAX_ENTRIES :: 40000 // separate subagent walk cap (mirrors MEMORY_SUBAGENT_WALK_MAX_ENTRIES)
+USAGE_PI_DIR_CUTOFF_GRACE_SECS :: 2 * 24 * 3600 // 2-day grace margin on folder mtime (mirrors memory_index.odin)
 
 // Overridable in unit tests so bounded directory walking can be exercised deterministically.
 usage_pi_dir_max_entries := USAGE_PI_DIR_MAX_ENTRIES
 usage_pi_walk_max_entries := USAGE_PI_WALK_MAX_ENTRIES
+usage_pi_subagent_walk_max_entries := USAGE_PI_SUBAGENT_WALK_MAX_ENTRIES
 
 // Local token & cost totals for one time window (today / 7d / 30d).
 Usage_Period :: struct {
@@ -321,7 +324,9 @@ usage_pi_read_dir_names_bounded :: proc(dir: string, max_entries: int, visited: 
 		visited^ += 1
 		append(&out, strings.clone(name, alloc))
 	}
-	slice.sort(out[:])
+	slice.sort_by(out[:], proc(a, b: string) -> bool {
+		return a > b
+	})
 	return out[:]
 }
 
@@ -436,66 +441,102 @@ usage_pi_scan_dir :: proc(root: string, now: i64, use_cache := true) -> ^Usage_P
 		}
 	}
 
-	walk_subdirs :: proc(ctx: ^Scan_Ctx, dir, root_real: string, depth: int, visited: ^int, max_entries, max_total: int) {
+	Sub_Dir_Entry :: struct {
+		path:  string,
+		name:  string,
+		mtime: i64,
+	}
+
+	sort_subdirs_newest_first :: proc(dirs: []Sub_Dir_Entry) {
+		slice.sort_by(dirs, proc(a, b: Sub_Dir_Entry) -> bool {
+			if a.mtime != b.mtime do return a.mtime > b.mtime
+			return a.name > b.name
+		})
+	}
+
+	walk_subdirs :: proc(ctx: ^Scan_Ctx, dir, root_real: string, depth: int, visited: ^int, max_total: int, dir_cutoff: i64) {
 		if depth > USAGE_PI_SUBDIR_MAX_DEPTH || visited^ >= max_total do return
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-		names := usage_pi_read_dir_names_bounded(dir, max_entries, visited, max_total, context.temp_allocator)
+		names := usage_pi_read_dir_names_bounded(dir, max_total, visited, max_total, context.temp_allocator)
+		child_dirs := make([dynamic]Sub_Dir_Entry, context.temp_allocator)
 		for name in names {
 			full := fmt.tprintf("%s/%s", dir, name)
 			sb, ok := usage_pi_lstat(full)
 			if !ok || posix.S_ISLNK(sb.st_mode) do continue
 			if posix.S_ISDIR(sb.st_mode) {
 				if name == "subagent-artifacts" || depth >= USAGE_PI_SUBDIR_MAX_DEPTH do continue
-				real := fs_real(full)
-				if real == "" || !within(real, root_real) do continue
-				walk_subdirs(ctx, real, root_real, depth + 1, visited, max_entries, max_total)
+				dir_mtime := i64(sb.st_mtim.tv_sec)
+				if dir_mtime < dir_cutoff do continue
+				append(&child_dirs, Sub_Dir_Entry{path = full, name = name, mtime = dir_mtime})
 				continue
 			}
 			if !posix.S_ISREG(sb.st_mode) || !strings.has_suffix(name, ".jsonl") do continue
+			size := i64(sb.st_size)
+			mtime := i64(sb.st_mtim.tv_sec)
+			if size <= 0 || size > USAGE_PI_FILE_MAX || mtime < ctx.cutoff do continue
 			real := fs_real(full)
 			if real == "" || !within(real, root_real) do continue
-			process_file(ctx, real, i64(sb.st_mtim.tv_sec), i64(sb.st_size))
+			process_file(ctx, real, mtime, size)
+		}
+		sort_subdirs_newest_first(child_dirs[:])
+		for cd in child_dirs {
+			if visited^ >= max_total do break
+			real := fs_real(cd.path)
+			if real == "" || !within(real, root_real) do continue
+			walk_subdirs(ctx, real, root_real, depth + 1, visited, max_total, dir_cutoff)
 		}
 	}
 
-	max_entries := usage_pi_dir_max_entries
-	max_total := usage_pi_walk_max_entries
-	visited := 0
-	sub_roots := make([dynamic]string, sa)
+	top_max_entries := usage_pi_dir_max_entries
+	top_max_total := usage_pi_walk_max_entries
+	sub_max_total := usage_pi_subagent_walk_max_entries
+	dir_cutoff := cutoff - USAGE_PI_DIR_CUTOFF_GRACE_SECS
+	top_visited := 0
+	sub_roots := make([dynamic]Sub_Dir_Entry, sa)
 	if root_real := fs_real(root); root_real != "" {
 		root_real = strings.trim_right(root_real, "/")
-		proj_names := usage_pi_read_dir_names_bounded(root_real, max_entries, &visited, max_total, sa)
+		proj_names := usage_pi_read_dir_names_bounded(root_real, top_max_entries, &top_visited, top_max_total, sa)
 		for pname in proj_names {
-			if visited >= max_total do break
+			if top_visited >= top_max_total do break
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 			pdir := fmt.tprintf("%s/%s", root_real, pname)
 			psb, pok := usage_pi_lstat(pdir)
 			if !pok || posix.S_ISLNK(psb.st_mode) || !posix.S_ISDIR(psb.st_mode) do continue
 			pdir_real := fs_real(pdir)
 			if pdir_real == "" || !within(pdir_real, root_real) do continue
-			entries := usage_pi_read_dir_names_bounded(pdir_real, max_entries, &visited, max_total, context.temp_allocator)
+			entries := usage_pi_read_dir_names_bounded(pdir_real, top_max_entries, &top_visited, top_max_total, context.temp_allocator)
 			for name in entries {
 				full := fmt.tprintf("%s/%s", pdir_real, name)
 				sb, ok := usage_pi_lstat(full)
 				if !ok || posix.S_ISLNK(sb.st_mode) do continue
 				if posix.S_ISDIR(sb.st_mode) {
 					if name == "subagent-artifacts" do continue
-					sub_real := fs_real(full)
-					if sub_real == "" || !within(sub_real, root_real) do continue
-					append(&sub_roots, strings.clone(sub_real, sa))
+					append(&sub_roots, Sub_Dir_Entry{
+						path  = strings.clone(full, sa),
+						name  = strings.clone(name, sa),
+						mtime = i64(sb.st_mtim.tv_sec),
+					})
 					continue
 				}
 				if !posix.S_ISREG(sb.st_mode) || !strings.has_suffix(name, ".jsonl") do continue
+				size := i64(sb.st_size)
+				mtime := i64(sb.st_mtim.tv_sec)
+				if size <= 0 || size > USAGE_PI_FILE_MAX || mtime < cutoff do continue
 				real := fs_real(full)
 				if real == "" || !within(real, root_real) do continue
-				process_file(&scan_ctx, real, i64(sb.st_mtim.tv_sec), i64(sb.st_size))
+				process_file(&scan_ctx, real, mtime, size)
 			}
 		}
-		// Walk nested subagent subdirectories (depth 1..3 below <sessions>/<project>/) after
-		// top-level transcripts so huge subagent trees cannot starve top-level discovery.
-		for sub_dir in sub_roots {
-			if visited >= max_total do break
-			walk_subdirs(&scan_ctx, sub_dir, root_real, 1, &visited, max_entries, max_total)
+		// Walk nested subagent subdirectories (depth 1..3 below <sessions>/<project>/) newest-first
+		// under a separate entry budget so neither top-level sessions nor old runs can starve
+		// recent subagent usage.
+		sort_subdirs_newest_first(sub_roots[:])
+		sub_visited := 0
+		for sr in sub_roots {
+			if sub_visited >= sub_max_total do break
+			sub_real := fs_real(sr.path)
+			if sub_real == "" || !within(sub_real, root_real) do continue
+			walk_subdirs(&scan_ctx, sub_real, root_real, 1, &sub_visited, sub_max_total, dir_cutoff)
 		}
 	}
 

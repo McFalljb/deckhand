@@ -4014,6 +4014,42 @@ test("extractPlainPiSystemPrompt strips tagged native blocks (<tools>, <rules>, 
 	assert.doesNotMatch(out, /<\/?cwd>|\/Users\/u\/repo\/worktree/, "<cwd> block must be stripped");
 });
 
+test("extractPlainPiSystemPrompt preserves custom agent body <rules> and code-fenced <cwd> while stripping only pi trailing native blocks", () => {
+	const customWithFence = [
+		'<active_agent name="custom"/>',
+		"You are a custom agent. Follow these rules:",
+		"<rules>\n- never touch prod\n</rules>",
+		"Example output format:\n```xml\n<cwd>\n/example/only\n```",
+		"Always report clearly.",
+		'<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="/Users/u/repo/AGENTS.md">\nDuplicate AGENTS.md\n</project_instructions>\n</project_context>',
+		"<cwd>\n/Users/u/repo/worktree\n</cwd>",
+	].join("\n\n");
+
+	const out = extractPiSystemPromptSections({ messages: [{ role: "system", content: customWithFence }] });
+	assert.ok(out);
+	assert.match(out, /<active_agent name="custom"\/>/);
+	assert.match(out, /<rules>\n- never touch prod\n<\/rules>/, "user agent body <rules> block must be preserved verbatim");
+	assert.match(out, /```xml\n<cwd>\n\/example\/only\n```/, "code-fenced <cwd> example must be preserved verbatim");
+	assert.match(out, /Always report clearly\./, "prose between code-fenced <cwd> and real trailing </cwd> must not be swallowed");
+	assert.doesNotMatch(out, /<\/?project_context>|Duplicate AGENTS\.md/, "trailing pi <project_context> must be stripped");
+	assert.doesNotMatch(out, /\/Users\/u\/repo\/worktree|<\/cwd>/, "trailing pi <cwd> must be stripped");
+
+	// Even when the custom body ends directly with <rules>...</rules> right before pi's <project_context>/<cwd>
+	const customTrailingRules = [
+		'<active_agent name="custom"/>',
+		"You are a custom agent.",
+		"<rules>\n- never touch prod\n</rules>",
+		'<project_context>\n<project_instructions path="/Users/u/repo/AGENTS.md">\nDup\n</project_instructions>\n</project_context>',
+		"<cwd>\n/Users/u/repo/worktree\n</cwd>",
+	].join("\n\n");
+
+	const out2 = extractPiSystemPromptSections({ messages: [{ role: "system", content: customTrailingRules }] });
+	assert.ok(out2);
+	assert.match(out2, /<rules>\n- never touch prod\n<\/rules>/, "custom agent <rules> without pi <tools>/<docs> must survive");
+	assert.doesNotMatch(out2, /<\/?project_context>|Dup/, "trailing pi <project_context> must be stripped");
+	assert.doesNotMatch(out2, /\/Users\/u\/repo\/worktree|<\/cwd>/, "trailing pi <cwd> must be stripped");
+});
+
 test("PI_SUBAGENT_CHILD=1 end-to-end: preserves custom preamble, uses [Deckhand pi subagent] framing, and omits contradictory bash_bg hint", async () => {
 	const prevChild = process.env.PI_SUBAGENT_CHILD;
 	process.env.PI_SUBAGENT_CHILD = "1";

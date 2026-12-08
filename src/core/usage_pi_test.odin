@@ -347,9 +347,9 @@ usage_pi_nested_incremental_cache_and_cap :: proc(t: ^testing.T) {
 		rf := fmt.tprintf("%s/session.jsonl", rdir)
 		testing.expect(t, os.write_entire_file_from_bytes(rf, transmute([]u8)line) == nil)
 	}
-	saved_cap := usage_pi_walk_max_entries
-	usage_pi_walk_max_entries = 6 // enough for proj (1) + top-level entries (2) + a few subdirs, far fewer than all 8 runs
-	defer usage_pi_walk_max_entries = saved_cap
+	saved_cap := usage_pi_subagent_walk_max_entries
+	usage_pi_subagent_walk_max_entries = 6 // strictly fewer entries than all 8 nested runs (2 entries per run)
+	defer usage_pi_subagent_walk_max_entries = saved_cap
 
 	r_cap := usage_pi_scan_dir(dir, now, use_cache = false)
 	defer usage_pi_result_free(r_cap)
@@ -359,5 +359,113 @@ usage_pi_nested_incremental_cache_and_cap :: proc(t: ^testing.T) {
 		testing.expect(t, r_cap.entries[0].today.turns >= 1, "top-level transcript must not be starved")
 		testing.expect(t, r_cap.entries[0].today.turns < 9, "walk cap must bound visited nested entries")
 	}
+}
+
+@(test)
+usage_pi_subagent_budget_and_newest_first :: proc(t: ^testing.T) {
+	usage_pi_reset_for_test()
+	defer usage_pi_reset_for_test()
+
+	dir, err := os.make_directory_temp("", "dh-usage-pi-budget-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(dir)
+
+	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
+	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
+
+	now := usage_now()
+	mk := proc(ts_s: i64, prov, model: string) -> string {
+		return fmt.tprintf(
+			`{{"type":"message","message":{{"role":"assistant","provider":"%s","model":"%s","timestamp":%d,"usage":{{"input":500,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0.01}}}}}}}}` + "\n",
+			prov, model, ts_s * 1000,
+		)
+	}
+	set_mtime :: proc(p: string, sec: i64) {
+		times := [2]posix.timespec{{tv_sec = posix.time_t(sec)}, {tv_sec = posix.time_t(sec)}}
+		_ = posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(p, context.temp_allocator), &times, {.SYMLINK_NOFOLLOW})
+	}
+
+	// Part A: 3 older subagent trees (openai, 10d ago) + 2 newest subagent trees (antigravity, today).
+	// Under a tight walk cap, newest trees must be visited first so antigravity survives.
+	old_ts := now - 10 * 86400
+	new_ts := now - 60
+	for i in 0 ..< 3 {
+		pdir := fmt.tprintf("%s/2026-01-0%d_old", proj, i + 1)
+		rdir := fmt.tprintf("%s/run-1", pdir)
+		testing.expect(t, os.make_directory_all(rdir) == nil)
+		rf := fmt.tprintf("%s/session.jsonl", rdir)
+		testing.expect(t, os.write_entire_file_from_bytes(rf, transmute([]u8)mk(old_ts, "openai", "gpt-6-astra")) == nil)
+		set_mtime(rf, old_ts)
+		set_mtime(rdir, old_ts)
+		set_mtime(pdir, old_ts)
+	}
+	for i in 0 ..< 2 {
+		pdir := fmt.tprintf("%s/2026-12-0%d_new", proj, i + 6)
+		rdir := fmt.tprintf("%s/run-1", pdir)
+		testing.expect(t, os.make_directory_all(rdir) == nil)
+		rf := fmt.tprintf("%s/session.jsonl", rdir)
+		testing.expect(t, os.write_entire_file_from_bytes(rf, transmute([]u8)mk(new_ts, "antigravity", "gemini-4-neon")) == nil)
+		set_mtime(rf, new_ts)
+		set_mtime(rdir, new_ts)
+		set_mtime(pdir, new_ts)
+	}
+
+	// Also add an aged-out (>32d) nested run dir inside a recent parent-stem to confirm folder-mtime skip.
+	aged_ts := now - 40 * 86400
+	aged_rdir := fmt.tprintf("%s/2026-12-07_new/run-0-aged", proj)
+	testing.expect(t, os.make_directory_all(aged_rdir) == nil)
+	aged_rf := fmt.tprintf("%s/session.jsonl", aged_rdir)
+	testing.expect(t, os.write_entire_file_from_bytes(aged_rf, transmute([]u8)mk(new_ts, "anthropic", "claude-opus")) == nil)
+	set_mtime(aged_rf, aged_ts)
+	set_mtime(aged_rdir, aged_ts)
+	set_mtime(fmt.tprintf("%s/2026-12-07_new", proj), new_ts)
+
+	saved_top := usage_pi_walk_max_entries
+	saved_sub := usage_pi_subagent_walk_max_entries
+	defer usage_pi_walk_max_entries = saved_top
+	defer usage_pi_subagent_walk_max_entries = saved_sub
+
+	// Subagent budget of 5 entries allows scanning both newest parent trees (2026-12-07_new has 2 entries
+	// at depth 1 + 1 at depth 2 = 3; 2026-12-06_new has 1 + 1 = 2; aged run-0-aged is skipped without
+	// descending!) while cutting off the 3 older trees.
+	usage_pi_subagent_walk_max_entries = 5
+
+	r := usage_pi_scan_dir(dir, now, use_cache = false)
+	defer usage_pi_result_free(r)
+	found_ag := false
+	found_oa := false
+	found_aged_anth := false
+	for e in r.entries {
+		if e.provider == "antigravity" && e.today.turns == 2 do found_ag = true
+		if e.provider == "openai" do found_oa = true
+		if e.provider == "anthropic" do found_aged_anth = true
+	}
+	testing.expect(t, found_ag, "newest subagent runs (antigravity, 2 turns) must survive under tight subagent cap")
+	testing.expect(t, !found_oa, "older subagent trees must be the ones truncated when subagent cap is reached")
+	testing.expect(t, !found_aged_anth, "aged-out (>32d) nested run dir must be skipped before descending")
+
+	// Part B: Top-level budget completely exhausted must NOT starve subagent walk.
+	dir2, err2 := os.make_directory_temp("", "dh-usage-pi-indep-*", context.temp_allocator)
+	testing.expect(t, err2 == nil)
+	defer os.remove_all(dir2)
+	proj2 := fmt.tprintf("%s/--Users-test-proj2--", dir2)
+	sub2 := fmt.tprintf("%s/parent-top/run-1", proj2)
+	testing.expect(t, os.make_directory_all(sub2) == nil)
+	for i in 0 ..< 6 {
+		tf := fmt.tprintf("%s/top-%d.jsonl", proj2, i)
+		testing.expect(t, os.write_entire_file_from_bytes(tf, transmute([]u8)mk(new_ts, "antigravity", "gemini-4-neon")) == nil)
+	}
+	sf2 := fmt.tprintf("%s/session.jsonl", sub2)
+	testing.expect(t, os.write_entire_file_from_bytes(sf2, transmute([]u8)mk(new_ts, "openai", "gpt-6-astra")) == nil)
+
+	usage_pi_walk_max_entries = 8 // 1 proj2 + 6 top files + 1 parent-top = 8 (100% of top-level budget used)
+	usage_pi_subagent_walk_max_entries = 10
+	r2 := usage_pi_scan_dir(dir2, now, use_cache = false)
+	defer usage_pi_result_free(r2)
+	found_sub_oa := false
+	for e in r2.entries {
+		if e.provider == "openai" && e.today.turns == 1 do found_sub_oa = true
+	}
+	testing.expect(t, found_sub_oa, "exhausting top-level walk budget must not starve separate subagent walk budget")
 }
 } // when TEST_HOOKS

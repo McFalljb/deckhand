@@ -417,6 +417,97 @@ function isPiBuiltinPreamble(text: string): boolean {
 
 const PI_HAS_TAGGED_SECTIONS_RE = /(?:^|\r?\n)<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\r?\n/;
 const PI_TAGGED_NATIVE_SECTION_RE = /(?:^|\r?\n+)<(tools|rules|docs|project_context|cwd)>\r?\n[\s\S]*?\r?\n<\/\1>(?=\r?\n|$)/g;
+const PI_TRAILING_SECTION_TAGS = new Set([
+	"tools",
+	"rules",
+	"docs",
+	"addendum",
+	"project_context",
+	"skills",
+	"available_skills",
+	"cwd",
+	"deckhand_memory",
+	"gpt_rules",
+	"autoresearch",
+	"runtime_policies",
+	"tool_guidance",
+]);
+
+function hasOddFenceCount(text: string): boolean {
+	let count = 0;
+	for (const line of text.split(/\r?\n/)) {
+		if (/^\s*`{3,}/.test(line)) count += 1;
+	}
+	return count % 2 === 1;
+}
+
+/**
+ * Strips pi's native tagged sections from the trailing pi-appended section sequence at the end
+ * of a flattened custom/replace-mode prompt, leaving `<rules>` or code-fenced `<cwd>` examples
+ * inside the custom agent's preamble body intact.
+ */
+function stripTrailingPiNativeSections(text: string): string {
+	let head = text.trimEnd();
+	let untaggedTail = "";
+
+	// Preserve an untagged `# Deckhand Managed Instructions` / `# Deckhand Loaded Memory` tail
+	// appended after pi's last tagged section (e.g. `</cwd>\n\n# Deckhand Loaded Memory...`).
+	const tailMatch = /([\s\S]*\r?\n<\/[a-z][a-z0-9_]*>)\r?\n+(# Deckhand (?:Managed Instructions|Loaded Memory)\b[\s\S]*)$/.exec(head);
+	if (tailMatch) {
+		head = tailMatch[1];
+		untaggedTail = tailMatch[2];
+	}
+
+	const trailing: { tag: string; raw: string }[] = [];
+	while (head.length > 0) {
+		const closeMatch = /\r?\n<\/([a-z][a-z0-9_]*)>$/.exec(head);
+		if (!closeMatch) break;
+		const tag = closeMatch[1];
+		if (!PI_TRAILING_SECTION_TAGS.has(tag)) break;
+		const beforeClose = head.slice(0, closeMatch.index);
+
+		// Find the LAST line-aligned `<tag>\n` before `</tag>` so a lone `<cwd>` inside an
+		// earlier code fence can never span down to pi's real trailing `</cwd>`.
+		const openRe = new RegExp(`(?:^|\\r?\\n)<${tag}>\\r?\\n`, "g");
+		let lastOpen: RegExpExecArray | null = null;
+		for (let m = openRe.exec(beforeClose); m !== null; m = openRe.exec(beforeClose)) {
+			lastOpen = m;
+		}
+		if (!lastOpen) break;
+
+		const blockStart = lastOpen[0].startsWith("\r\n")
+			? lastOpen.index + 2
+			: lastOpen[0].startsWith("\n") || lastOpen[0].startsWith("\r")
+				? lastOpen.index + 1
+				: lastOpen.index;
+		const inner = beforeClose.slice(lastOpen.index + lastOpen[0].length);
+		if (hasOddFenceCount(inner) || hasOddFenceCount(head.slice(0, blockStart))) break;
+
+		trailing.push({ tag, raw: head.slice(blockStart) });
+		head = head.slice(0, blockStart).trimEnd();
+	}
+
+	if (trailing.length === 0) return text;
+	trailing.reverse();
+
+	// In replace-mode prompts, pi replaces preamble/tools/rules/docs and appends project_context/
+	// skills/cwd. Only drop a trailing `<rules>` block when `<tools>` or `<docs>` is also in the
+	// trailing sequence, so a custom agent body ending with `<rules>...</rules>` stays intact.
+	const hasPiHeaderTags = trailing.some((s) => s.tag === "tools" || s.tag === "docs");
+	const kept: string[] = [];
+	if (head) kept.push(head);
+	for (const sec of trailing) {
+		if (sec.tag === "project_context" || sec.tag === "cwd" || sec.tag === "tools" || sec.tag === "docs") {
+			continue;
+		}
+		if (sec.tag === "rules" && hasPiHeaderTags) {
+			continue;
+		}
+		kept.push(sec.raw);
+	}
+	if (untaggedTail) kept.push(untaggedTail);
+	return kept.join("\n\n");
+}
 
 /**
  * Filters out `<skill>` blocks inside `<available_skills>` whose `<name>` is already loaded
@@ -492,9 +583,10 @@ function extractPlainPiSystemPrompt(joined: string, nativePluginSkills?: Readonl
 		}
 	} else if (hasTaggedSections) {
 		// Flattened `systemPromptMode: "replace"` prompts (e.g. `<active_agent name="..."/>`)
-		// still carry pi's tagged native blocks (`<tools>`, `<rules>`, `<docs>`, `<project_context>`,
-		// `<cwd>`). Strip them so `AGENTS.md` (already loaded by agy in `<user_rules>`) is not duplicated.
-		body = body.replace(PI_TAGGED_NATIVE_SECTION_RE, "\n\n");
+		// still carry pi's trailing tagged native blocks (`<project_context>`, `<cwd>`, etc.).
+		// Strip only from the trailing pi-appended sequence so `<rules>` or code-fenced `<cwd>`
+		// examples inside the custom agent's body stay intact.
+		body = stripTrailingPiNativeSections(body);
 	}
 	return filterAvailableSkills(body, nativePluginSkills).replace(/\n{3,}/g, "\n\n").trim();
 }

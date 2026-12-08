@@ -171,6 +171,15 @@ export class FakeElement extends FakeNode {
   }
   setPointerCapture() {}
   scrollTo() {}
+  // the nearest of this element and its parents matching `tag`, `.class` or `[attr="value"]`
+  closest(sel: string): FakeElement | null {
+    const attr = /^\[([\w-]+)="([^"]*)"\]$/.exec(sel);
+    for (let el: FakeNode | null = this; el; el = el.parentNode) {
+      if (!(el instanceof FakeElement)) continue;
+      if (attr ? el.getAttribute(attr[1]) === attr[2] : sel.startsWith(".") ? el.hasClass(sel.slice(1)) : el.localName === sel) return el;
+    }
+    return null;
+  }
   hasClass(cls: string): boolean {
     return this.className.split(/\s+/).includes(cls);
   }
@@ -279,7 +288,7 @@ export function loadBundle(exports: string): Promise<Bundle> {
 
 // Runs a test with a document, a window (its key listeners kept: press sends a key to them) and
 // local storage in place, and puts the real ones back after.
-export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; storage: Map<string, string>; press: (key: string) => FakeEvent }) => Promise<void>) {
+export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; storage: Map<string, string>; press: (key: string, target?: FakeElement) => FakeEvent }) => Promise<void>) {
   const g = globalThis as any;
   const saved = { document: g.document, window: g.window, localStorage: g.localStorage, Event: g.Event, ResizeObserver: g.ResizeObserver };
   const doc = new FakeDocument();
@@ -312,8 +321,10 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     removeEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" && keys.delete(fn)),
     innerWidth: 1280,
   };
-  const press = (key: string) => {
+  // a key reaching the window's (bubble) listeners, from the element that has the keyboard
+  const press = (key: string, target?: FakeElement) => {
     const e = new FakeEvent("keydown", { key });
+    e.target = target ?? null;
     for (const fn of [...keys]) fn(e);
     return e;
   };

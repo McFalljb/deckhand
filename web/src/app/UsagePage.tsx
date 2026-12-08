@@ -6,7 +6,7 @@
 // Refresh is refresh_usage, the user's, and its refusal is said on the page.
 
 import { useEffect, useState } from "preact/hooks";
-import { useApp, type App } from "./ctx.ts";
+import { isEditableOrDialogTarget, useApp, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import {
   PERIODS,
@@ -75,11 +75,13 @@ export function UsagePage({ onClose }: { onClose: () => void }) {
   const local = list.filter((e) => !isPlanAccount(e));
   const summary = summaryLine(list);
 
-  // Esc closes the page (an overlay over it takes Esc first)
+  // Esc closes the page (an overlay over it takes Esc first; in a field or a dialog, such as the
+  // left column's filter or a job limit's value, Esc is that field's)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const o = app.overlay;
       if (e.key !== "Escape" || e.defaultPrevented || o.palette || o.bell || o.menu || o.sheet || o.job || o.link || o.copy) return;
+      if (isEditableOrDialogTarget(e.target)) return;
       e.preventDefault();
       onClose();
     };

@@ -17,6 +17,10 @@ package core
 // section): enabled, touches, worktree and the ## Check section's command. Each is written only
 // when sent (an older page sends none: the note's own stay), and only when it differs from what
 // the note says (its line stays as it was otherwise).
+//
+// A new job (no path) is always created enabled (job_save: Create writes enabled: true, whatever
+// its text says), so for one `enabled` is not the form's: the note written and the form read say
+// enabled: true whatever was sent or typed, and the preview is the note Create writes.
 
 import "core:fmt"
 import "core:slice"
@@ -49,7 +53,7 @@ Job_Draft :: struct {
 	path:         string `cmd:"omit,red=bytes"`,
 	text:         string `cmd:"omit,red=bytes"`,
 	// write: the Advanced settings (not sent: the note's own stay)
-	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false
+	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false (a new job, no path: always true, as job_save creates it)
 	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated ("" = none: the line goes)
 	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
 	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Check section's command ("" = no section)
@@ -209,7 +213,7 @@ job_draft_note :: proc(c: Job_Draft, form: Job_Form, lenient: bool) -> (text: st
 @(private = "file")
 job_draft_extra_of :: proc(text, path: string) -> (x: Job_Draft_Extra) {
 	d := job_parse(text, job_draft_path(path), context.temp_allocator)
-	x.enabled = d.enabled
+	x.enabled = d.enabled || path == "" // a new job: created enabled (job_note_save)
 	x.touches = strings.join(d.touches, ", ", context.temp_allocator)
 	x.check = d.check
 	if vals, _, ok := note_front_values(text); ok do x.worktree = vals["worktree"]
@@ -223,7 +227,13 @@ job_draft_extra_of :: proc(text, path: string) -> (x: Job_Draft_Extra) {
 job_draft_extra_apply :: proc(text_: string, c: Job_Draft, lenient: bool) -> (text: string, err: string) {
 	text = text_
 	now := job_draft_extra_of(text, c.path)
-	if v, ok := c.enabled.?; ok {
+	if c.path == "" {
+		// a new job: Create writes enabled: true whatever the note says (job_note_save), so the
+		// note shown says it too
+		if !job_parse(text, job_draft_path(""), context.temp_allocator).enabled {
+			if t := job_note_set_enabled(text, true); t != "" do text = t
+		}
+	} else if v, ok := c.enabled.?; ok {
 		on := strings.trim_space(v)
 		switch on {
 		case "true", "false":

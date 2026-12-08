@@ -3787,8 +3787,9 @@ USAGE section stays as it is).
 
 - Jobs are grouped by **who they belong to**: your projects by name, then Atlas, Chats and
   Other, each group's row with its count and a dot while one of its jobs has an unread run. Click
-  a group to fold it (until the page reloads). Its **+** is New job for that group (not shown for a
-  project whose folder the page cannot tell). Other machines' jobs follow under their machine's
+  a group to fold it (until the page reloads). Its **+** is New job for that group, with that
+  project chosen (not shown for a project whose folder the page cannot tell; a job whose note
+  names a project you no longer have never decides it). Other machines' jobs follow under their machine's
   name (*On studio*), grouped the same way and read-only; while Machines over SSH is on, this
   machine's own sit under its name too.
 - The header shows the count of unread runs, **New job** (+), **Pause all** or **Resume all**
@@ -3814,7 +3815,9 @@ USAGE section stays as it is).
 **The job sheet** is the window's ([The job sheet](#the-job-sheet)), with two additions:
 
 - **Advanced** also shows the note's settings the window's form leaves alone:
-  **Enabled** (Off: it does not run on its schedule; Run now still runs it for you), **Folder**
+  **Enabled** (Off: it does not run on its schedule; Run now still runs it for you. For a job
+  that exists; a new job is always created enabled, so there Off is greyed and the sheet says to
+  turn it off after **Create**, with **Disable** in the job's menu or **Edit**), **Folder**
   (where it runs: `~/…` or an absolute path; choosing a Project sets it), **Touches** (the paths
   it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
   cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
@@ -3831,7 +3834,8 @@ USAGE section stays as it is).
 
 **The Changes tab's diff** has **Unified** and **Split** in the selected file's bar: Split shows
 the old file's lines on the left and the new file's on the right, each with its own line numbers
-(a removed line beside the line that replaced it). The choice is remembered per browser; a phone
+(a removed line beside the line that replaced it; the line-number columns keep one width down
+the whole diff). The choice is remembered per browser; a phone
 keeps its own reading mode. **Open in editor** there opens the file in an editor tab of the
 session, at its first change (greyed for a deleted file).
 

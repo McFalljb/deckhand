@@ -1500,8 +1500,9 @@ a { color: inherit; }
 /* side by side (reading.ts splitDiffRows): the old file's lines left, the new file's right */
 .diff-split { padding: 8px 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 18px; color: var(--text); }
 .ds-hunk { padding: 0 12px; color: var(--diff-modified); white-space: pre-wrap; overflow-wrap: anywhere; }
-.ds-row { display: grid; grid-template-columns: minmax(3ch, max-content) minmax(0, 1fr) minmax(3ch, max-content) minmax(0, 1fr); align-items: stretch; }
-.ds-num { padding: 0 6px 0 8px; color: var(--line-number); text-align: right; user-select: none; }
+/* both number gutters share one fixed width (--ds-gutter: Changes.tsx, from the diff's widest line number), so every row's columns line up and the divider between the files is straight */
+.ds-row { display: grid; grid-template-columns: var(--ds-gutter, calc(4ch + 14px)) minmax(0, 1fr) var(--ds-gutter, calc(4ch + 14px)) minmax(0, 1fr); align-items: stretch; }
+.ds-num { padding: 0 6px 0 8px; color: var(--line-number); text-align: right; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; user-select: none; }
 .ds-num.del { color: var(--diff-removed); }
 .ds-num.add { color: var(--diff-added); }
 .ds-cell { min-width: 0; padding: 0 8px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; border-right: 1px solid var(--border); }

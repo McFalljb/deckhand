@@ -24,7 +24,10 @@ import {
   runWhen,
   statusIcon,
 } from "../src/app/jobs.ts";
-import { DIFF_MODE_KEY, firstHunkLine, loadDiffMode, saveDiffMode, splitDiffRows } from "../src/app/reading.ts";
+import { DIFF_MODE_KEY, firstHunkLine, loadDiffMode, saveDiffMode, splitDiffRows, splitGutterDigits } from "../src/app/reading.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { FakeEvent, flush, loadBundle, makeApp, wait, withDom, type FakeElement } from "./fakedom.ts";
 
 const text = (el: FakeElement | null | undefined) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
@@ -56,9 +59,15 @@ test("jobs: grouped by owner in the Mac's order, with what New job writes for ea
     ["other", "Other", ["broken"], false],
   ]);
   assert.deepEqual(groups.map((g) => g.key), ["0:project:app", "0:project:Zeta", "0:atlas:Atlas", "0:chats:Chats", "0:other:Other"]);
-  const projects = [{ cwd: "/Users/me/code/zeta", machine: 0, group: "projects" }, { cwd: "/Users/me/code", machine: 0, group: "projects" }, { cwd: "/Users/me/Chats", group: "chats" }];
-  assert.deepEqual(groups.map((g) => groupOwnerValue(g, projects)), ["~/code/app", "/Users/me/code/zeta", "atlas", "chats", "none"], "a project by its folder: as a job wrote it, else the deepest listed project holding its jobs");
+  const projects = [
+    { cwd: "/Users/me/code/zeta", label: "~/code/zeta", machine: 0, group: "projects" },
+    { cwd: "/Users/me/code/app", label: "~/code/app", machine: 0, group: "projects" },
+    { cwd: "/Users/me/code", label: "~/code", machine: 0, group: "projects" },
+    { cwd: "/Users/me/Chats", label: "~/Chats", group: "chats" },
+  ];
+  assert.deepEqual(groups.map((g) => groupOwnerValue(g, projects)), ["/Users/me/code/app", "/Users/me/code/zeta", "atlas", "chats", "none"], "a project by its listed folder: the one a job named, else the deepest listed project holding its jobs");
   assert.equal(groupOwnerValue(groups[1], []), "", "a project the page cannot name: no New job for it");
+  assert.equal(groupOwnerValue(groups[0], []), "", "a for_project that names no listed project is never offered");
   // another machine's jobs are its own groups; an older core that names no owner: one flat list
   const remote = jobRows([job({ id: "r1", machine: 2, owner: "project", owner_name: "api" }), job({ id: "r2", machine: 2, owner: "atlas", owner_name: "Atlas" }), job({ id: "r3", machine: 3, owner: "other", owner_name: "" })]);
   assert.deepEqual(jobGroups(remote, 2).map((g) => [g.key, g.jobs.length]), [["2:project:api", 1], ["2:atlas:Atlas", 1]]);
@@ -66,6 +75,35 @@ test("jobs: grouped by owner in the Mac's order, with what New job writes for ea
   assert.deepEqual(jobGroups(remote, 0), []);
   assert.deepEqual(jobRows(undefined), []);
   assert.equal(jobRows([{ id: "x", owner: "weird" }])[0].owner, "other");
+});
+
+test("jobs: a group's New job never preselects a for_project that names no listed project (it falls back to the group's own)", () => {
+  const projects = [
+    { cwd: "/Users/me/code/app", label: "~/code/app", machine: 0, group: "projects" },
+    { cwd: "/Users/me/code", label: "~/code", machine: 0, group: "projects" },
+    { cwd: "/Users/me", label: "~", machine: 0, group: "projects" },
+    { cwd: "/Users/me/code/app", label: "~/code/app", machine: 2, group: "projects" },
+    { cwd: "/Users/me/old-project", label: "~/old-project", machine: 3, group: "projects" },
+  ];
+  const group = (...jobs: Record<string, any>[]) => jobGroups(jobRows(jobs.map((o, i) => job({ id: "g" + i, owner: "project", owner_name: "app", ...o }))))[0];
+  // the job's note still says a project that is gone (renamed, removed): the core grouped it by
+  // its folder under app, so "+" is for app, never for ~/old-project
+  const stale = group({ project: "~/old-project", folder: "/Users/me/code/app" });
+  assert.equal(groupOwnerValue(stale, projects), "/Users/me/code/app");
+  assert.equal(groupOwnerValue(group({ project: "/Users/me/old-project", folder: "/Users/me/code/app/web" }), projects), "/Users/me/code/app", "an absolute one too; the deepest project holding the folder");
+  // another machine's project of that path is not this machine's
+  assert.equal(groupOwnerValue(group({ project: "~/old-project", folder: "/Users/me/elsewhere" }), projects), "", "the home folder holds a job only when it runs exactly there");
+  assert.equal(groupOwnerValue(group({ project: "~/old-project", folder: "/Users/me" }), projects), "/Users/me");
+  // a for_project that names a listed project decides, wherever the job runs: by ~/…, by its
+  // full path (a trailing slash too), and beside a job with a stale one
+  assert.equal(groupOwnerValue(group({ project: "~/code/app", folder: "/tmp/scratch" }), projects), "/Users/me/code/app");
+  assert.equal(groupOwnerValue(group({ project: "/Users/me/code/app/", folder: "/tmp/scratch" }), projects), "/Users/me/code/app");
+  assert.equal(groupOwnerValue(group({ project: "~/old-project", folder: "/Users/me/code/app" }, { project: "~/code/app", folder: "/tmp/scratch" }), projects), "/Users/me/code/app");
+  // a name (not a path) is the core's to match: the folder decides here
+  assert.equal(groupOwnerValue(group({ project: "app", folder: "/Users/me/code/app/web" }), projects), "/Users/me/code/app");
+  assert.equal(groupOwnerValue(group({ project: "app", folder: "/srv/none" }), projects), "");
+  // with no project whose label says where home is, a ~/… is matched by the label itself
+  assert.equal(groupOwnerValue(group({ project: "~/code/app", folder: "/tmp/x" }), [{ cwd: "/data/app", label: "~/code/app", machine: 0, group: "projects" }]), "/data/app");
 });
 
 test("jobs: a row's line, why Run now is off, run marks and the note's run lines", () => {
@@ -164,6 +202,14 @@ test("diff: unified hunks as side-by-side rows with each file's line numbers; Op
   ]);
   assert.deepEqual(splitDiffRows("@@ -1 +1 @@\n+a\n-b\n"), [{ hunk: "@@ -1 +1 @@" }, { left: null, right: { n: 1, text: "a", add: true } }, { left: { n: 1, text: "b", del: true }, right: null }], "a removal after an addition is a new change");
   assert.deepEqual(splitDiffRows(""), []);
+  // one gutter width for the whole diff: the widest line number's digits (at least 3), so the
+  // column between the two files stays straight from line 999 to 1000
+  assert.equal(splitGutterDigits(rows), 3);
+  const long = splitDiffRows("@@ -998,3 +998,4 @@\n a\n b\n c\n+d\n");
+  assert.deepEqual(long.filter((r) => "right" in r).map((r: any) => [r.left?.n ?? null, r.right?.n ?? null]), [[998, 998], [999, 999], [1000, 1000], [null, 1001]]);
+  assert.equal(splitGutterDigits(long), 4);
+  assert.equal(splitGutterDigits(splitDiffRows("@@ -99990,2 +123456,2 @@\n a\n b\n")), 6);
+  assert.equal(splitGutterDigits([]), 3);
   assert.equal(firstHunkLine(diff), 10);
   assert.equal(firstHunkLine("@@ -0,0 +1,3 @@\n+a\n"), 1);
   assert.equal(firstHunkLine("@@ -3,2 +0,0 @@\n-a\n"), 1, "never line 0");
@@ -234,7 +280,7 @@ test("JobsPanel: owner groups with counts and an unread dot, folding, New job fo
     plus(2)!.click();
     plus(4)!.click();
     await flush();
-    assert.deepEqual(commands.map((c) => [c.type, c.op, c.job, c.for_project]), [["job_draft", "open", "", "~/code/app"], ["job_draft", "open", "", "atlas"], ["job_draft", "open", "", "none"]]);
+    assert.deepEqual(commands.map((c) => [c.type, c.op, c.job, c.for_project]), [["job_draft", "open", "", "/Users/me/code/app"], ["job_draft", "open", "", "atlas"], ["job_draft", "open", "", "none"]]);
     assert.deepEqual([app.overlay.job?.for_project, app.overlay.job?.tab], ["none", "form"]);
 
     // a click on a job's name opens it: warnings, everything it needs you for, its recent runs
@@ -551,6 +597,38 @@ test("JobSheet Advanced: a note that says worktree: true opens unfolded, On show
   });
 });
 
+test("JobSheet Advanced: a new job's Enabled is On and cannot be turned off (Create always writes enabled: true), and says so", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const writes: any[] = [];
+    const { app, commands } = makeApp({ onRun: (c) => (c.op === "write" ? (writes.push(c), { ok: true, data: { text: "---\nenabled: true\n---\n", err: "", next: "", next_ok: true, warnings: [] } }) : { ok: true, data: { path: "/Users/me/Notes/jobs/new.md" } }) });
+    app.overlay.job = { job: "", for_project: "", data: { ...opened(), path: "", shown: "", text: "", based_on: "" } };
+    mountSheet(bundle, root, app);
+    await wait(SETTLE);
+    root.one("job-advanced")!.click();
+    await flush();
+    const radios = () => fieldOf(root, "Enabled")!.findAll((el) => el.getAttribute("role") === "radio");
+    assert.deepEqual(radios().map((c) => [text(c), c.getAttribute("aria-checked"), c.disabled]), [["On", "true", false], ["Off", "false", true]]);
+    assert.equal(radios()[1].getAttribute("title"), "A new job is created enabled: turn it off after Create (Disable in its menu, or Edit)");
+    assert.equal(text(fieldOf(root, "Enabled")!.one("job-hint")), "A new job is always created enabled. To keep it from running on its schedule, turn it off after Create: Disable in the job's menu, or Edit.");
+    // a click on Off changes nothing, and no write ever asks for enabled: false
+    writes.length = 0;
+    radios()[1].click();
+    fieldOf(root, "Touches")!.find((el) => el.localName === "input")!.typeIn("src/");
+    await wait(SETTLE);
+    assert.ok(writes.length > 0);
+    for (const w of writes) assert.notEqual(w.enabled, "false");
+    assert.deepEqual(radios().map((c) => c.getAttribute("aria-checked")), ["true", "false"]);
+    // Create saves the note the core showed
+    commands.length = 0;
+    root.button("Create")!.click();
+    await flush();
+    const save = commands.find((c) => c.type === "job_save");
+    assert.deepEqual([save.text, save.path], ["---\nenabled: true\n---\n", undefined]);
+    for (const c of commands) assert.notEqual(c.enabled, "false");
+  });
+});
+
 test("JobSheet Advanced: a core that sends no Advanced settings shows hours and limits only, and none are sent", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
@@ -721,15 +799,33 @@ test("ChangesView (desktop): Split shows the old file beside the new one and is 
       [["ds-num del", "12"], ["ds-cell del", "old two"], ["ds-num add", "12"], ["ds-cell add", "new two"]],
     ]);
     assert.deepEqual(modes().map((b) => b.getAttribute("aria-checked")), ["false", "true"]);
+    assert.equal(root.one("diff-split")!.style["--ds-gutter"], "calc(3ch + 14px)", "one gutter width for every row");
 
     // Open in editor: the file in an editor tab of this session, at the first hunk's line
     root.button("Open in editor")!.click();
     await flush();
-    assert.deepEqual(commands, [{ type: "open_file", path: "/repo/app/src/first.ts", session: 10, line: 10 }]);
+    assert.deepEqual(commands, [{ type: "show_file", path: "/repo/app/src/first.ts", session: 10, line: 10 }], "show_file: open_file is the window's, and answers no_window to a browser");
     modes()[0].click();
     await flush();
     assert.equal(storage.get(DIFF_MODE_KEY), "unified");
     assert.ok(root.one("diff-text") && !root.one("diff-split"));
+  });
+  // a diff that crosses line 999: every row shares the 4-digit gutter (set once, on the diff), and
+  // the stylesheet sizes both number columns from it, never from each row's own digits
+  await withDom(bundle, async ({ root, storage }) => {
+    storage.set(DIFF_MODE_KEY, "split");
+    const sec = sections(0);
+    sec["webdiff:20"].text = "@@ -998,3 +998,4 @@\n a\n b\n c\n+d\n";
+    const { app } = makeApp({ sections: sec });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.ChangesView, { s: session, tab })), root as unknown as Element);
+    await flush();
+    assert.deepEqual(root.all("ds-row").map((r) => text(r.all("ds-num")[1])), ["998", "999", "1000", "1001"]);
+    assert.equal(root.one("diff-split")!.style["--ds-gutter"], "calc(4ch + 14px)");
+    for (const r of root.all("ds-row")) assert.equal(r.style["--ds-gutter"], undefined, "no row sets its own");
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "app.css"), "utf8");
+    const rule = /\.ds-row\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    assert.match(rule, /grid-template-columns:\s*var\(--ds-gutter[^;]*\)\s+minmax\(0,\s*1fr\)\s+var\(--ds-gutter[^;]*\)\s+minmax\(0,\s*1fr\)/);
+    assert.doesNotMatch(rule, /max-content/, "a column sized by its own row's content would jag the divider");
   });
   // remembered: the next Changes tab opens split; a deleted file has nothing to open
   await withDom(bundle, async ({ root, storage }) => {

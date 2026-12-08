@@ -9,8 +9,11 @@ package core
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 wu_obj :: proc(v: json.Value) -> json.Object {o, _ := v.(json.Object); return o}
@@ -177,8 +180,10 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	same.enabled, same.touches, same.worktree, same.check = "true", "", "", ""
 	testing.expect_value(t, wu_str(data(job_draft_apply(same)), "text"), plain)
 
-	// all four: enabled off, a touches list (a path with a colon quoted), worktree: false, a check
+	// all four: enabled off (a job that exists: a new one is created enabled, below), a touches
+	// list (a path with a colon quoted), worktree: false, a check
 	adv := base
+	adv.base, adv.id, adv.date, adv.path = plain, "", "", "/notes/jobs/triage.md"
 	adv.enabled, adv.touches, adv.worktree, adv.check = "false", " src/ , docs/a:b.md,, ", "false", "git status --porcelain | grep ."
 	d = data(job_draft_apply(adv))
 	text := wu_str(d, "text")
@@ -195,7 +200,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	testing.expect(t, def.err == "" && !def.enabled && len(def.touches) == 2 && def.touches[1] == "docs/a:b.md" && def.check == "git status --porcelain | grep .", "the parser reads what was written")
 
 	// read back into the form (Edit as note → Back to form, and open)
-	f := wu_obj(data(job_draft_apply({op = "read", text = text}))["form"])
+	f := wu_obj(data(job_draft_apply({op = "read", text = text, path = adv.path}))["form"])
 	testing.expect(t, wu_str(f, "enabled") == "false" && wu_str(f, "touches") == "src/, docs/a:b.md" && wu_str(f, "worktree") == "false" && wu_str(f, "check") == "git status --porcelain | grep ." && wu_str(f, "folder") == "~/code/app", "the form's Advanced settings")
 
 	// an edit: unchanged ones keep their lines (a comment stays); a cleared one's line goes
@@ -227,7 +232,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	bad := base
 	bad.worktree = "maybe"
 	testing.expect_value(t, wu_str(data(job_draft_apply(bad)), "err"), "Worktree: true or false")
-	bad = base
+	bad = adv
 	bad.enabled = "yes"
 	testing.expect_value(t, wu_str(data(job_draft_apply(bad)), "err"), "Enabled: true or false")
 	bad = base
@@ -316,4 +321,130 @@ web_settings_agy_status :: proc(t: ^testing.T) {
 	n := 0
 	for r in settings_file_rows() do if r.group == "agents" do n += 1
 	testing.expect_value(t, total, n) // every Coding agents row reaches the page, under one status
+}
+
+// The Changes tab's "Open in editor" in a browser is show_file, as its Files tree's: open_file is
+// the window's (a browser hosts no editor views: no_window), show_file opens the file's tab in the
+// session, in front, for a browser's caller too.
+@(test)
+web_open_in_editor_is_show_file :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	saved := state
+	defer state = saved
+	state = State{}
+	dir := fmt.aprintf("%s/dh-webopen-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(fmt.tprintf("%s/src", dir))
+	defer os.remove_all(dir)
+	file := fmt.aprintf("%s/src/first.ts", dir)
+	_ = os.write_entire_file(file, transmute([]u8)string("one\ntwo\nthree\n"))
+	append(&state.projects, Project{id = new_id(), group = .Projects, cwd = strings.clone(dir), label = strings.clone("app")})
+	s := Open_Session{id = new_id(), pi_session_id = strings.clone("p-1"), project_id = state.projects[0].id, cwd = strings.clone(dir)}
+	append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, title = strings.clone("pi"), status = .Exited})
+	s.active_tab = s.tabs[0].id
+	session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = s.id
+	sid := s.id
+	when TEST_HOOKS { // a browser's link stands in through a test hook
+		web := Window_Link{web = true}
+		old := window_link_swap_for_test(&web)
+		defer window_link_swap_for_test(old)
+		testing.expect(t, window_link_web() && !tab_host_up(), "a browser's link hosts no tabs")
+	}
+	browser := Caller{kind = .UI, web = true}
+	// open_file: the window's own; a browser gets no_window and no tab
+	r := run_command(Open_File{path = file, session = sid, line = 2}, browser)
+	testing.expect_value(t, r.error, NO_WINDOW_ERROR)
+	testing.expect(t, strings.contains(r.data, `"no_window"`), r.data)
+	testing.expect_value(t, len(find_session(sid).tabs), 1)
+	// show_file, with the session and the line the Changes tab sends: the file's editor tab, in front
+	testing.expect(t, caller_may(browser, Show_File{path = file, session = sid, line = 2}), "show_file is a browser's")
+	r = run_command(Show_File{path = file, session = sid, line = 2}, browser)
+	if !testing.expect(t, r.ok, r.error) do return
+	fs := find_session(sid)
+	if !testing.expect_value(t, len(fs.tabs), 2) do return
+	et, is := fs.tabs[1].kind.(Editor_Tab)
+	testing.expect(t, is && et.path == file && fs.tabs[1].id == r.created_id, "the file's editor tab")
+	testing.expect(t, fs.active_tab == r.created_id && state.current_session == sid, "in front, in its session")
+	testing.expect(t, strings.contains(r.data, `"kind":"editor"`) && strings.contains(r.data, `"already_open":false`), r.data)
+	// again: the same tab, not a second one
+	r = run_command(Show_File{path = file, session = sid, line = 3}, browser)
+	testing.expect(t, r.ok && strings.contains(r.data, `"already_open":true`), r.data)
+	testing.expect_value(t, len(find_session(sid).tabs), 2)
+}
+
+// A new job is created enabled, whatever the sheet sent (job_note_save: Create writes
+// enabled: true), so the sheet's note for a new job never says otherwise: what job_draft shows is
+// what Create writes. A job that exists keeps its own choice, through Save.
+@(test)
+web_job_draft_new_job_is_created_enabled :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	dir := fmt.aprintf("%s/dh-webjob-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	os.make_directory_all(fmt.tprintf("%s/jobs", notes))
+	old_root := home_root
+	home_root = fmt.aprintf("%s/data", dir)
+	os.make_directory_all(home_root)
+	jobs_reset()
+	saved := state.settings
+	state.settings.home_dir = strings.clone(notes)
+	defer {
+		jobs_reset()
+		jobs_rows_free_all()
+		state.settings = saved
+		home_root = old_root
+		os.remove_all(dir)
+	}
+	data :: proc(r: Result) -> json.Object {
+		v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
+		return wu_obj(v)
+	}
+	id, date := job_new_id_date()
+	draft := Job_Draft{op = "write", id = id, date = date, name = "Sheet job", prompt = "Look.", preset = "manual", for_project = "none", folder = "~"}
+
+	// a new job, Enabled: Off sent (an older page, or a script): the note still says enabled: true,
+	// and Create writes exactly the note the sheet showed
+	draft.enabled = "false"
+	d := data(job_draft_apply(draft))
+	shown := wu_str(d, "text")
+	testing.expect_value(t, wu_str(d, "err"), "")
+	testing.expect(t, strings.contains(shown, "enabled: true") && !strings.contains(shown, "enabled: false"), shown)
+	path, err := job_note_save("", shown)
+	if !testing.expect_value(t, err, "") do return
+	written, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(written), shown)
+	testing.expect(t, job_parse(string(written), path, context.temp_allocator).enabled, "created enabled")
+	// Edit as note for a new job: enabled: false typed by hand reads back as on, and writes as on
+	typed, _ := strings.replace(shown, "enabled: true", "enabled: false", 1, context.temp_allocator)
+	f := wu_obj(data(job_draft_apply({op = "read", text = typed}))["form"])
+	testing.expect_value(t, wu_str(f, "enabled"), "true")
+	back := draft
+	back.base, back.id, back.date, back.enabled = typed, "", "", nil
+	d = data(job_draft_apply(back))
+	testing.expect(t, strings.contains(wu_str(d, "text"), "enabled: true") && !strings.contains(wu_str(d, "text"), "enabled: false"), wu_str(d, "text"))
+
+	// the job exists now: its own Enabled is the user's, through the form and Save
+	jobs_scan(true)
+	edit := Job_Draft{op = "write", name = "Sheet job", prompt = "Look.", preset = "manual", for_project = "none", folder = "~", base = string(written), path = path, enabled = "false"}
+	d = data(job_draft_apply(edit))
+	off := wu_str(d, "text")
+	testing.expect_value(t, wu_str(d, "err"), "")
+	testing.expect(t, strings.contains(off, "enabled: false") && !strings.contains(off, "enabled: true"), off)
+	p2, err2 := job_note_save(path, off, job_note_hash(string(written)))
+	if !testing.expect_value(t, err2, "") do return
+	testing.expect_value(t, p2, path)
+	now, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(now), off)
+	testing.expect(t, !job_parse(string(now), path, context.temp_allocator).enabled, "saved disabled")
+	f = wu_obj(data(job_draft_apply({op = "read", text = string(now), path = path}))["form"])
+	testing.expect_value(t, wu_str(f, "enabled"), "false")
+	// and back on
+	edit.base, edit.enabled = string(now), "true"
+	on := wu_str(data(job_draft_apply(edit)), "text")
+	_, err = job_note_save(path, on, job_note_hash(string(now)))
+	testing.expect_value(t, err, "")
+	now, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, job_parse(string(now), path, context.temp_allocator).enabled, "saved enabled again")
 }

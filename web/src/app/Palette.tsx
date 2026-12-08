@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isPinnedTab, type OpenSession } from "../state.ts";
 import { sessionView } from "../status.ts";
-import { keysLabel, keysMatch, useApp, type App, type Keys } from "./ctx.ts";
+import { isEditableOrDialogTarget, keysLabel, keysMatch, useApp, type App, type Keys } from "./ctx.ts";
 import { score } from "./match.ts";
 import { ownFilter } from "./treefilter.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
@@ -186,21 +186,6 @@ export function focusFilter(app: App) {
   window.setTimeout(() => (document.getElementById("sidebar-filter") as HTMLInputElement | null)?.focus(), 60);
 }
 
-function isEditableOrDialogTarget(target: EventTarget | null): boolean {
-  const el = target as {
-    tagName?: string;
-    localName?: string;
-    isContentEditable?: boolean;
-    getAttribute?: (k: string) => string | null;
-    closest?: (s: string) => unknown;
-  } | null;
-  if (!el) return false;
-  const tag = (el.localName || el.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") return true;
-  if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") return true;
-  if (el.closest?.('[role="dialog"]')) return true;
-  return false;
-}
 
 // The page's shortcuts: capture, before the terminal sees the key.
 export function useShortcuts(app: App) {

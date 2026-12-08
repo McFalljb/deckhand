@@ -94,6 +94,25 @@ export function keysMatch(x: Keys, e: KeyboardEvent): boolean {
   return e.code === "Key" + x.k.toUpperCase() || (x.k === "," && e.code === "Comma");
 }
 
+// Whether a key's target is a field being typed in (input, textarea, select, contenteditable) or
+// inside a dialog: Esc there is that field's or dialog's own (it clears, it closes), never a
+// page-wide listener's (the compact panels, the Usage page).
+export function isEditableOrDialogTarget(target: EventTarget | null): boolean {
+  const el = target as {
+    tagName?: string;
+    localName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (k: string) => string | null;
+    closest?: (s: string) => unknown;
+  } | null;
+  if (!el) return false;
+  const tag = (el.localName || el.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") return true;
+  if (el.closest?.('[role="dialog"]')) return true;
+  return false;
+}
+
 // "2m", "3h", "4d" since a time in ns (State's time.Time); "" unknown.
 export function ago(ns: number | undefined, now = Date.now()): string {
   if (!ns || ns <= 0) return "";

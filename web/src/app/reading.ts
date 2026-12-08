@@ -165,3 +165,12 @@ export function firstHunkLine(text: string): number {
   const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(text);
   return m ? Math.max(Number(m[1]), 1) : 0;
 }
+
+// How many digits the side-by-side diff's line-number gutters hold: the widest line number in the
+// whole diff (at least 3), so both gutters have one width on every row and the column between the
+// two files stays straight (a row sized by its own digits would step at line 1000).
+export function splitGutterDigits(rows: SplitRow[]): number {
+  let max = 0;
+  for (const r of rows) if (!("hunk" in r)) max = Math.max(max, r.left?.n ?? 0, r.right?.n ?? 0);
+  return Math.max(3, String(max).length);
+}

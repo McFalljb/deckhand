@@ -12,7 +12,7 @@ import type { OpenSession, Tab } from "../state.ts";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { reviewPrompt } from "./review.ts";
-import { defaultDiffWrap, detectDiffSwipe, firstHunkLine, joinCheckoutPath, loadDiffMode, saveDiffMode, splitDiffRows, stagedLabel, type DiffMode } from "./reading.ts";
+import { defaultDiffWrap, detectDiffSwipe, firstHunkLine, joinCheckoutPath, loadDiffMode, saveDiffMode, splitDiffRows, splitGutterDigits, stagedLabel, type DiffMode } from "./reading.ts";
 
 interface ChangeFile {
   path: string;
@@ -399,7 +399,8 @@ export function ChangesView({ s, tab, phone }: { s: OpenSession; tab: Tab; phone
                 onClick={() => {
                   if (!l?.root) return;
                   const line = diff && diff.path === f.path ? firstHunkLine(diff.text) : 0;
-                  app.run({ type: "open_file", path: joinCheckoutPath(l.root, f.path), session: s.id, ...(line ? { line } : {}) });
+                  // show_file, as the Files tree and the phone's Open: open_file is the window's (no_window to a browser)
+                  app.run({ type: "show_file", path: joinCheckoutPath(l.root, f.path), session: s.id, ...(line ? { line } : {}) });
                 }}
               >
                 Open in editor
@@ -549,6 +550,7 @@ function DiffView({
   const lines = d.text.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
   const more = d.lines > d.shown && !d.cut;
+  const sideBySide = split && !phone ? splitDiffRows(d.text) : null;
   return (
     <div class="ch-diff" ref={box}>
       {phone && file ? (
@@ -564,9 +566,10 @@ function DiffView({
           ) : null}
         </div>
       ) : null}
-      {split && !phone ? (
-        <div class="diff-split" role="table" aria-label="Side by side diff">
-          {splitDiffRows(d.text).map((r) =>
+      {sideBySide ? (
+        // one gutter width for the whole diff (its widest line number, and the cell's 14px of padding)
+        <div class="diff-split" role="table" aria-label="Side by side diff" style={{ "--ds-gutter": `calc(${splitGutterDigits(sideBySide)}ch + 14px)` }}>
+          {sideBySide.map((r) =>
             "hunk" in r ? (
               <div class="ds-hunk" role="row">
                 {r.hunk}

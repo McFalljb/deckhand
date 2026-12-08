@@ -268,6 +268,48 @@ test("UsagePage: header, plan limits with reset countdowns, providers by period,
   });
 });
 
+test("UsagePage: Esc in a field or a dialog is that field's (the sidebar's filter, a limit's value): the page stays open", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root, press }) => {
+    const { app } = makeApp({ sections: { usage: section(Date.now() / 1000) } });
+    let closed = 0;
+    // the page beside the left column's filter field, a Jobs limit's field and a dialog, as in the window
+    bundle.render(
+      bundle.h(
+        bundle.AppCtx.Provider,
+        { value: app },
+        bundle.h(
+          "div",
+          {},
+          bundle.h("input", { id: "sidebar-filter", class: "filter-input" }),
+          bundle.h("textarea", { class: "note" }),
+          bundle.h("select", { class: "pick" }),
+          bundle.h("div", { class: "editable", contenteditable: "true" }),
+          bundle.h("div", { role: "dialog" }, bundle.h("button", { class: "in-dialog" }, "OK")),
+          bundle.h("button", { class: "plain" }, "Plain"),
+          bundle.h(bundle.UsagePage, { onClose: () => closed++ }),
+        ),
+      ),
+      root as unknown as Element,
+    );
+    await flush();
+    for (const cls of ["filter-input", "note", "pick", "editable", "in-dialog"]) {
+      const e = press("Escape", root.one(cls)!);
+      assert.equal(closed, 0, `Esc in .${cls} does not close Usage`);
+      assert.equal(e.defaultPrevented, false, `Esc in .${cls} is left to it`);
+    }
+    // anywhere else (a button, the page itself, nothing focused): Esc closes the page
+    assert.equal(press("Escape", root.one("plain")!).defaultPrevented, true);
+    assert.equal(closed, 1);
+    press("Escape", root.one("usage-title")!);
+    assert.equal(closed, 2);
+    press("Escape");
+    assert.equal(closed, 3);
+    press("Enter", root.one("plain")!);
+    assert.equal(closed, 3, "only Esc");
+  });
+});
+
 test("UsagePage: Refresh is busy until answered and while an account is read; a refusal is said on the page", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {

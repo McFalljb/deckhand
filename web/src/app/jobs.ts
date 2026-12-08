@@ -99,18 +99,44 @@ export function jobGroups(jobs: JobRow[], machine = 0): JobGroup[] {
 }
 
 // What New job writes as for_project for a group's "+" ("" = no "+": a project the page cannot
-// name by its folder): atlas, chats, none; a project by its folder (as a job of it wrote it, else
-// the listed project that holds its jobs' folder).
-export function groupOwnerValue(g: JobGroup, projects: { cwd: string; machine?: number; group?: string }[]): string {
+// name by its folder): atlas, chats, none; a project always by the folder of one of this machine's
+// listed projects, as the core's own rule finds a job's owner (jobs_owner.odin job_owner_resolve):
+// the listed project a job's for_project names by its path, else the deepest listed project that
+// holds the jobs the folder decided. A for_project that names no listed project (a project renamed
+// or removed since) is never offered: the core grouped that job by its folder, and so does this.
+export function groupOwnerValue(g: JobGroup, projects: { cwd: string; label?: string; machine?: number; group?: string }[]): string {
   if (g.kind === "atlas") return "atlas";
   if (g.kind === "chats") return "chats";
   if (g.kind === "other") return "none";
-  const written = g.jobs.find((j) => j.project.startsWith("~/") || j.project.startsWith("/"));
-  if (written) return written.project;
+  const listed = projects.filter((p) => !p.machine && (!p.group || p.group === "projects") && !!p.cwd);
+  // this machine's home folder, read off a project whose label is "~/…"
+  let home = "";
+  for (const p of listed) {
+    if (p.label?.startsWith("~/") && p.cwd.endsWith(p.label.slice(1))) home = p.cwd.slice(0, p.cwd.length - p.label.length + 1);
+    else if (p.label === "~") home = p.cwd;
+    if (home) break;
+  }
+  const trim = (s: string) => (s.length > 1 ? s.replace(/\/+$/, "") : s);
+  // the listed project a for_project path names ("" = none: a name, or a project not listed)
+  const named = (v: string): string => {
+    const t = trim(v.trim());
+    if (t.startsWith("/")) return listed.find((p) => p.cwd === t)?.cwd ?? "";
+    if (t !== "~" && !t.startsWith("~/")) return "";
+    if (home) return listed.find((p) => p.cwd === home + t.slice(1))?.cwd ?? "";
+    return listed.find((p) => p.label === t)?.cwd ?? "";
+  };
+  const byFolder: JobRow[] = [];
+  for (const j of g.jobs) {
+    const cwd = j.project ? named(j.project) : "";
+    if (cwd) return cwd; // for_project decides, and every job of a group has the one owner
+    byFolder.push(j);
+  }
+  // the folder decided: the deepest listed project holding every such job (the home folder and /
+  // hold a job only when it runs exactly there)
   let best = "";
-  for (const p of projects) {
-    if (p.machine || (p.group && p.group !== "projects") || !p.cwd) continue;
-    if (g.jobs.every((j) => j.folder === p.cwd || j.folder.startsWith(p.cwd + "/")) && p.cwd.length > best.length) best = p.cwd;
+  for (const p of listed) {
+    const container = p.cwd !== "/" && p.cwd !== home;
+    if (byFolder.every((j) => j.folder === p.cwd || (container && j.folder.startsWith(p.cwd + "/"))) && p.cwd.length > best.length) best = p.cwd;
   }
   return best;
 }

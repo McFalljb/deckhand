@@ -479,8 +479,25 @@ export function JobSheet() {
                   {advanced && extra ? (
                     <>
                       <Field label="Enabled">
-                        <Chips list={ENABLED} on={form.enabled ?? "true"} pick={(v) => set("enabled", v)} />
-                        <div class="job-hint">Off: it does not run on its schedule. Run now still runs it for you.</div>
+                        {edit ? (
+                          <>
+                            <Chips list={ENABLED} on={form.enabled ?? "true"} pick={(v) => set("enabled", v)} />
+                            <div class="job-hint">Off: it does not run on its schedule. Run now still runs it for you.</div>
+                          </>
+                        ) : (
+                          // a new job: Create always writes enabled: true (the core's rule), so Off is not offered here
+                          <>
+                            <div class="job-chips" role="radiogroup" aria-label="Enabled">
+                              <button type="button" role="radio" aria-checked="true" class="chip on">
+                                On
+                              </button>
+                              <button type="button" role="radio" aria-checked="false" class="chip" disabled title="A new job is created enabled: turn it off after Create (Disable in its menu, or Edit)">
+                                Off
+                              </button>
+                            </div>
+                            <div class="job-hint">A new job is always created enabled. To keep it from running on its schedule, turn it off after Create: Disable in the job's menu, or Edit.</div>
+                          </>
+                        )}
                       </Field>
                       <Field label="Folder">
                         <input class="field mono" type="text" value={form.folder} placeholder={HINTS.folder} spellcheck={false} aria-label="Folder" onInput={(e) => set("folder", (e.target as HTMLInputElement).value)} />

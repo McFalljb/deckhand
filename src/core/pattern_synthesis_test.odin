@@ -427,10 +427,14 @@ pattern_synthesis_free_mode_clamp_auth_and_dry_run :: proc(t: ^testing.T) {
 	testing.expect_value(t, pending_proposals_refresh(), 0)
 
 	// 3b. P1 #3 regression: busy review slot returns immediately with zero synchronous transcript reads!
-	review_set_active_for_test(true)
+	// v3 queue: an occupied slot queues synthesis at the lowest priority (never "busy").
+	occ := atlas_runner_occupy_for_test()
 	r_busy, _ := synthesis_run_apply(Synthesis_Run{dry_run = false}, Caller{kind = .UI})
-	review_set_active_for_test(false)
-	testing.expectf(t, r_busy.ok && strings.contains(r_busy.data, `"launched":false`) && strings.contains(r_busy.data, `"reason":"busy"`), "busy slot must return launched=false reason=busy: %s", r_busy.data)
+	testing.expectf(t, r_busy.ok && strings.contains(r_busy.data, `"launched":true`) && strings.contains(r_busy.data, `"queued":true`) && strings.contains(r_busy.data, `"position":1`) && strings.contains(r_busy.data, `"busy":false`), "occupied slot queues synthesis: %s", r_busy.data)
+	testing.expect(t, atlas_runner_cancel_key("synthesis"), "queued synthesis cancelled")
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "placeholder harvested")
+	_ = os.remove(synth_state_path(context.temp_allocator))
 	testing.expect_value(t, pending_proposals_refresh(), 0)
 
 	// 3c. With review_disabled=true, off-thread Step 1 (zero-LLM) runs with status "step1_only"

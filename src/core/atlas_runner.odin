@@ -860,6 +860,11 @@ Review_Async_Run :: struct {
 	// Non-nil when this review slot is running a user-requested problem investigation.
 	investigate_ctx:  ^Investigate_Async_Context,
 	timeout_override: time.Duration, // 0 = use review_run_timeout
+	// Shared queue bookkeeping (guarded by review_runner_mu; see atlas_runner_submit):
+	priority:         Atlas_Run_Priority,
+	queue_key:        string, // heap-owned (kind, target) dedup key
+	queue_seq:        u64,    // FIFO order within a priority
+	waiters:          [dynamic]u64, // request_ids that get this run's Finished_Event (<= ATLAS_RUNNER_MAX_WAITERS)
 }
 
 @(private = "package")
@@ -940,6 +945,8 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.digest_hash, alloc)
 	delete(r.digest_text, alloc)
 	delete(r.stdout_raw, alloc)
+	delete(r.queue_key, alloc)
+	delete(r.waiters)
 	free(r, alloc)
 }
 
@@ -1281,9 +1288,247 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	r.timed_out = timed_out
 }
 
-// Harvests a finished background review run on the core thread: joins its worker,
-// parses and applies JSON proposals (if status == "ok"), frees the run handle,
-// and clears review_run_active. Fast-paths via a single atomic load when idle.
+// ---- shared priority queue (replaces every "busy" refusal) ----
+//
+// One run executes at a time (review_current_run). Everything else waits in atlas_runner_queue,
+// ordered by (priority, enqueue seq): FIFO within a priority, and a queued user run (on-demand
+// Investigate, explicit /learn) always starts before queued background work (auto-investigate,
+// legacy synthesis). A running run is never pre-empted. The queue is bounded
+// (ATLAS_RUNNER_QUEUE_CAP); when it is full, queued background items are evicted to make room for
+// a user run, and only a queue holding nothing but user runs refuses a new one.
+//
+// Requests are deduplicated by (kind, target) key: a second request for the same Case / session
+// joins the existing item (its request_id becomes another waiter) and gets its position; a user
+// request for an item queued as background promotes it to the user priority.
+//
+// All queue mutation (submit, harvest, dequeue, cancel) runs on the core thread under
+// review_runner_mu; worker threads only touch their own run. Dequeue just starts a thread:
+// every disk read, digest build, budget reservation and spawn happens on that worker.
+
+ATLAS_RUNNER_QUEUE_CAP :: 16
+ATLAS_RUNNER_MAX_WAITERS :: 8
+ATLAS_RUNNER_QUEUE_FULL_MSG :: "Atlas run queue is full (16 user runs waiting); try again when one finishes"
+
+// Lower value = higher priority.
+Atlas_Run_Priority :: enum u8 {
+	On_Demand_Investigate = 1,
+	Learn                 = 2,
+	Auto_Investigate      = 3,
+	Synthesis             = 4,
+}
+
+@(private = "package")
+atlas_run_priority_is_user :: proc(p: Atlas_Run_Priority) -> bool {
+	return p == .On_Demand_Investigate || p == .Learn
+}
+
+@(private = "package")
+atlas_runner_queue: [dynamic]^Review_Async_Run // guarded by review_runner_mu
+@(private = "file")
+atlas_runner_queue_seq: u64 // guarded by review_runner_mu
+// Test hook: called on the core thread (under review_runner_mu) as each run is dequeued and started.
+@(private = "package")
+atlas_runner_test_on_start: proc(r: ^Review_Async_Run)
+
+@(private = "file")
+atlas_runner_queue_ensure_locked :: proc() {
+	if atlas_runner_queue == nil {
+		atlas_runner_queue = make([dynamic]^Review_Async_Run, 0, ATLAS_RUNNER_QUEUE_CAP, runtime.heap_allocator())
+	}
+}
+
+@(private = "file")
+atlas_runner_sort_queue_locked :: proc() {
+	// Insertion sort: bounded (<= 16) and stable on (priority, queue_seq).
+	q := atlas_runner_queue[:]
+	for i in 1 ..< len(q) {
+		cur := q[i]
+		j := i - 1
+		for j >= 0 && (q[j].priority > cur.priority || (q[j].priority == cur.priority && q[j].queue_seq > cur.queue_seq)) {
+			q[j + 1] = q[j]
+			j -= 1
+		}
+		q[j + 1] = cur
+	}
+}
+
+@(private = "file")
+atlas_runner_add_waiter :: proc(r: ^Review_Async_Run, request_id: u64) {
+	if r == nil || request_id == 0 do return
+	for w in r.waiters do if w == request_id do return
+	if len(r.waiters) >= ATLAS_RUNNER_MAX_WAITERS do return
+	if r.waiters == nil do r.waiters = make([dynamic]u64, 0, 2, runtime.heap_allocator())
+	append(&r.waiters, request_id)
+}
+
+// Position of the item with `key`: 0 = running now, N >= 1 = N-th in line; found=false if absent.
+@(private = "file")
+atlas_runner_position_locked :: proc(key: string) -> (position: int, found: bool) {
+	if key == "" do return 0, false
+	if review_current_run != nil && review_current_run.queue_key == key do return 0, true
+	for q, i in atlas_runner_queue do if q.queue_key == key do return i + 1, true
+	return 0, false
+}
+
+// Starts the head of the queue when the slot is free. Never blocks: thread creation only.
+@(private = "file")
+atlas_runner_start_next_locked :: proc() {
+	if review_current_run != nil || len(atlas_runner_queue) == 0 do return
+	r := atlas_runner_queue[0]
+	ordered_remove(&atlas_runner_queue, 0)
+	review_current_run = r
+	sync.atomic_store(&review_run_active, true)
+	when ODIN_TEST { if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r) }
+	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	if r.th == nil {
+		ended := time.now()._nsec / 1_000_000_000
+		r.final_status, r.exit_code, r.finished_ts = "failed", -1, ended
+		sync.atomic_store(&r.done, true)
+	}
+}
+
+// Joins an existing queued/running item with the same key (adding request_id as a waiter and
+// promoting its priority when the new request outranks it). Core thread only.
+@(private = "package")
+atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, request_id: u64) -> (position: int, joined: bool) {
+	if key == "" do return 0, false
+	_ = review_harvest_finished()
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	if review_current_run != nil && review_current_run.queue_key == key {
+		atlas_runner_add_waiter(review_current_run, request_id)
+		return 0, true
+	}
+	for q in atlas_runner_queue {
+		if q.queue_key != key do continue
+		atlas_runner_add_waiter(q, request_id)
+		if priority < q.priority do q.priority = priority
+		atlas_runner_sort_queue_locked()
+		pos, _ := atlas_runner_position_locked(key)
+		return pos, true
+	}
+	return 0, false
+}
+
+// Submits a fully prepared (not yet started) run. Takes ownership of `r` in every case: on a
+// dedup hit or refusal `r` is finalized/freed here and must not be used by the caller.
+// Core thread only. Returns position 0 when the run started immediately.
+@(private = "package")
+atlas_runner_submit :: proc(r: ^Review_Async_Run, priority: Atlas_Run_Priority, key: string, request_id: u64) -> (position: int, deduped: bool, err: string) {
+	if r == nil do return 0, false, "no run to submit"
+	if pos, joined := atlas_runner_join_existing(key, priority, request_id); joined {
+		atlas_runner_finalize_unstarted(r, "deduplicated", emit = false)
+		return pos, true, ""
+	}
+
+	evicted: ^Review_Async_Run
+	sync.lock(&review_runner_mu)
+	atlas_runner_queue_ensure_locked()
+	if len(atlas_runner_queue) >= ATLAS_RUNNER_QUEUE_CAP {
+		victim := -1
+		if atlas_run_priority_is_user(priority) {
+			// Newest, lowest-priority background item goes first.
+			for i := len(atlas_runner_queue) - 1; i >= 0; i -= 1 {
+				if !atlas_run_priority_is_user(atlas_runner_queue[i].priority) { victim = i; break }
+			}
+		}
+		if victim < 0 {
+			sync.unlock(&review_runner_mu)
+			atlas_runner_finalize_unstarted(r, "queue full", emit = false)
+			return 0, false, ATLAS_RUNNER_QUEUE_FULL_MSG
+		}
+		evicted = atlas_runner_queue[victim]
+		ordered_remove(&atlas_runner_queue, victim)
+	}
+	atlas_runner_queue_seq += 1
+	r.priority = priority
+	r.queue_seq = atlas_runner_queue_seq
+	delete(r.queue_key, runtime.heap_allocator())
+	r.queue_key = strings.clone(key, runtime.heap_allocator())
+	atlas_runner_add_waiter(r, request_id)
+	append(&atlas_runner_queue, r)
+	atlas_runner_sort_queue_locked()
+	atlas_runner_start_next_locked()
+	if review_current_run == r {
+		position = 0
+	} else {
+		for q, i in atlas_runner_queue do if q == r { position = i + 1; break }
+	}
+	sync.unlock(&review_runner_mu)
+
+	if evicted != nil {
+		log_fln("atlas runner: queue full (%d), evicted queued background run %s", ATLAS_RUNNER_QUEUE_CAP, evicted.queue_key)
+		atlas_runner_finalize_unstarted(evicted, "evicted by a user run")
+	}
+	atlas_live_state_sync()
+	return position, false, ""
+}
+
+// Number of queued (not running) items and whether a user item is among them.
+@(private = "package")
+atlas_runner_queue_stats :: proc() -> (queued: int, user_queued: int, running: bool) {
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	for q in atlas_runner_queue do if atlas_run_priority_is_user(q.priority) do user_queued += 1
+	return len(atlas_runner_queue), user_queued, review_current_run != nil
+}
+
+// Position for `key` (0 = running), for status replies.
+@(private = "package")
+atlas_runner_position :: proc(key: string) -> (position: int, found: bool) {
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	return atlas_runner_position_locked(key)
+}
+
+// Harvests a run that never started (cancelled, evicted, deduplicated, shut down) through the
+// same per-kind harvest as a finished run, so its Case status / waiters are cleaned up
+// identically. `emit = false` skips the per-kind harvest (dedup/refusal of a fresh run that no
+// one waits on and that touched no state).
+@(private = "package")
+atlas_runner_finalize_unstarted :: proc(r: ^Review_Async_Run, why: string, emit := true) {
+	if r == nil do return
+	if !emit {
+		if r.run_dir != "" {
+			_ = os.remove(r.meta_path)
+			_ = os.remove(r.prompt_path)
+			_ = os.remove(r.run_dir)
+		}
+		review_async_run_free(r)
+		return
+	}
+	ended := time.now()._nsec / 1_000_000_000
+	r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
+	sync.atomic_store(&r.done, true)
+	atlas_runner_harvest_one(r)
+}
+
+// Per-kind core-thread harvest, waiter Finished_Events, and free. Never touches the queue.
+@(private = "file")
+atlas_runner_harvest_one :: proc(r: ^Review_Async_Run) {
+	if r.th != nil {
+		thread.join(r.th)
+		thread.destroy(r.th)
+		r.th = nil
+	}
+	res: Result
+	has_res := false
+	if r.investigate_ctx != nil {
+		res = investigate_harvest_run(r)
+		has_res = true
+	} else if r.synth_ctx != nil {
+		synth_harvest_run(r)
+	} else {
+		review_harvest_run(r)
+	}
+	if has_res {
+		for w in r.waiters do emit_event(Finished_Event{request_id = w, result = res, private = true})
+	}
+	review_async_run_free(r)
+}
+
+// Harvests a finished run on the core thread (joins its worker, applies its output, frees it),
+// then starts the next queued run. Fast-paths via a single atomic load when idle.
 review_harvest_finished :: proc() -> bool {
 	if !sync.atomic_load(&review_run_active) do return false
 
@@ -1294,34 +1539,88 @@ review_harvest_finished :: proc() -> bool {
 		return false
 	}
 	review_current_run = nil
+	sync.atomic_store(&review_run_active, false)
 	sync.unlock(&review_runner_mu)
 
-	if r.th != nil {
-		thread.join(r.th)
-		thread.destroy(r.th)
-		r.th = nil
-	}
+	atlas_runner_harvest_one(r)
 
-	if r.investigate_ctx != nil {
-		investigate_harvest_run(r)
-	} else if r.synth_ctx != nil {
-		synth_harvest_run(r)
-	} else {
-		review_harvest_run(r)
-	}
-
-	review_async_run_free(r)
-	sync.atomic_store(&review_run_active, false)
+	sync.lock(&review_runner_mu)
+	atlas_runner_start_next_locked()
+	sync.unlock(&review_runner_mu)
 	atlas_live_state_sync()
 	return true
 }
 
-// Terminates any in-flight review run cleanly, joins its worker thread without
-// applying unharvested proposals, and clears the pending queue.
+// Cancels the item with `key`: a queued item is removed and finalized as stopped (its waiters get
+// a cancelled result); the running item gets stop_requested. Core thread only.
+@(private = "package")
+atlas_runner_cancel_key :: proc(key: string) -> bool {
+	if key == "" do return false
+	removed: ^Review_Async_Run
+	found := false
+	sync.lock(&review_runner_mu)
+	if review_current_run != nil && review_current_run.queue_key == key {
+		sync.atomic_store(&review_current_run.stop_requested, true)
+		found = true
+	} else {
+		for q, i in atlas_runner_queue {
+			if q.queue_key == key {
+				removed = q
+				ordered_remove(&atlas_runner_queue, i)
+				found = true
+				break
+			}
+		}
+	}
+	sync.unlock(&review_runner_mu)
+	if removed != nil do atlas_runner_finalize_unstarted(removed, "cancelled")
+	return found
+}
+
+// Request_Cancel for a waiter of an Atlas run (atlas_investigate). An explicit cancel by the
+// item's last waiter cancels the item itself; a closed connection only drops the waiter (a
+// run the user asked for keeps going and still stages its result).
+@(private = "package")
+atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
+	if request_id == 0 do return false
+	cancel_key := ""
+	found := false
+	sync.lock(&review_runner_mu)
+	drop :: proc(r: ^Review_Async_Run, id: u64) -> bool {
+		for w, i in r.waiters {
+			if w == id { ordered_remove(&r.waiters, i); return true }
+		}
+		return false
+	}
+	if review_current_run != nil && drop(review_current_run, request_id) {
+		found = true
+		if !closed && len(review_current_run.waiters) == 0 do cancel_key = strings.clone(review_current_run.queue_key, context.temp_allocator)
+	} else {
+		for q in atlas_runner_queue {
+			if drop(q, request_id) {
+				found = true
+				if !closed && len(q.waiters) == 0 do cancel_key = strings.clone(q.queue_key, context.temp_allocator)
+				break
+			}
+		}
+	}
+	sync.unlock(&review_runner_mu)
+	if !found do return false
+	if cancel_key != "" {
+		emit_event(Finished_Event{request_id = request_id, result = fail("investigation cancelled"), private = true})
+		_ = atlas_runner_cancel_key(cancel_key)
+	}
+	return true
+}
+
+// Terminates the in-flight run cleanly (joins its worker without applying unharvested proposals),
+// finalizes every queued run as stopped, and clears the legacy pending queue.
 review_shutdown :: proc() {
 	sync.lock(&review_runner_mu)
 	r := review_current_run
 	review_current_run = nil
+	queued := atlas_runner_queue
+	atlas_runner_queue = nil
 	sync.unlock(&review_runner_mu)
 	if r != nil {
 		sync.atomic_store(&r.stop_requested, true)
@@ -1330,35 +1629,39 @@ review_shutdown :: proc() {
 			thread.destroy(r.th)
 			r.th = nil
 		}
-		if r.investigate_ctx != nil do investigate_harvest_run(r)
+		if r.investigate_ctx != nil {
+			res := investigate_harvest_run(r)
+			for w in r.waiters do emit_event(Finished_Event{request_id = w, result = res, private = true})
+		}
 		review_async_run_free(r)
 	}
+	for q in queued do atlas_runner_finalize_unstarted(q, "shutdown")
+	delete(queued)
 	sync.atomic_store(&review_run_active, false)
 	review_pending_clear()
 }
 
+// Stops the running investigation and cancels every queued investigation (learning turned off
+// or paused).
 @(private = "package")
 review_stop_active_investigate :: proc() {
+	keys := make([dynamic]string, 0, 4, context.temp_allocator)
 	sync.lock(&review_runner_mu)
 	if review_current_run != nil && review_current_run.investigate_ctx != nil {
 		sync.atomic_store(&review_current_run.stop_requested, true)
 	}
+	for q in atlas_runner_queue do if q.investigate_ctx != nil do append(&keys, strings.clone(q.queue_key, context.temp_allocator))
 	sync.unlock(&review_runner_mu)
+	for k in keys do _ = atlas_runner_cancel_key(k)
 }
 
-@(private = "package")
-review_slot_is_busy :: proc() -> bool {
-	_ = review_harvest_finished()
-	return sync.atomic_load(&review_run_active)
-}
-
-// Returns whether a background review run is currently active (for unit tests).
+// Returns whether an Atlas run is currently executing (for unit tests and status).
 @(private = "package")
 review_is_running :: proc() -> bool {
 	return sync.atomic_load(&review_run_active)
 }
 
-// Returns true if the shared review execution slot is currently running pattern synthesis.
+// Returns true if the shared execution slot is currently running pattern synthesis.
 review_is_synthesis_running :: proc() -> bool {
 	if !sync.atomic_load(&review_run_active) do return false
 	sync.lock(&review_runner_mu)
@@ -1366,39 +1669,49 @@ review_is_synthesis_running :: proc() -> bool {
 	return review_current_run != nil && review_current_run.synth_ctx != nil
 }
 
-// Claims the shared review execution slot for lowest-priority pattern synthesis.
-// Refuses cleanly if a normal session review is active OR queued in review_pending.
+// Queues lowest-priority legacy pattern synthesis (dedup key "synthesis").
 @(private = "package")
-review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
-	_ = review_harvest_finished()
-	if len(review_pending_queue) > 0 do return false, true
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true
-	}
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-	return true, false
+review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (position: int, err: string) {
+	pos, _, serr := atlas_runner_submit(r, .Synthesis, "synthesis", 0)
+	return pos, serr
 }
 
+// Installs an inert placeholder as the running run so tests can exercise queue ordering
+// deterministically (no thread, no pi). Returns nil if a run is already executing.
 @(private = "package")
-review_slot_launch_investigate :: proc(r: ^Review_Async_Run) -> (ok: bool, busy: bool) {
-	_ = review_harvest_finished()
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true
-	}
+atlas_runner_occupy_for_test :: proc(key := "test:occupant", priority := Atlas_Run_Priority.Learn) -> ^Review_Async_Run {
+	r := new(Review_Async_Run, runtime.heap_allocator())
+	r.out_fd, r.err_fd = -1, -1
+	r.priority = priority
+	r.queue_key = strings.clone(key, runtime.heap_allocator())
 	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
+	defer sync.unlock(&review_runner_mu)
+	if review_current_run != nil {
+		review_async_run_free(r)
+		return nil
+	}
 	review_current_run = r
-	sync.unlock(&review_runner_mu)
-	return true, false
+	sync.atomic_store(&review_run_active, true)
+	return r
 }
 
-// Sets review_run_active directly for deterministic busy-path unit tests.
+// Marks a placeholder from atlas_runner_occupy_for_test finished; the next core-thread harvest
+// frees it and starts the next queued run.
 @(private = "package")
-review_set_active_for_test :: proc(active: bool) {
-	sync.atomic_store(&review_run_active, active)
+atlas_runner_release_for_test :: proc(r: ^Review_Async_Run) {
+	if r == nil do return
+	r.final_status = "stopped"
+	sync.atomic_store(&r.done, true)
+}
+
+// Snapshot of queued keys in run order (tests / diagnostics).
+@(private = "package")
+atlas_runner_queue_keys_for_test :: proc(allocator := context.temp_allocator) -> []string {
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	out := make([]string, len(atlas_runner_queue), allocator)
+	for q, i in atlas_runner_queue do out[i] = strings.clone(q.queue_key, allocator)
+	return out
 }
 
 // Waits for the active worker thread to finish WITHOUT harvesting (so tests can verify
@@ -1483,19 +1796,15 @@ review_jobs_launch_async :: proc(
 	require_tool_calls := false,
 	kind: Review_Run_Kind = .Full,
 	clean_eligible := false,
-) -> (ok: bool, busy: bool, err: string) {
-	_ = review_harvest_finished()
-
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return false, true, "a review run is already in progress"
-	}
-	started_async := false
-	defer if !started_async {
-		sync.atomic_store(&review_run_active, false)
+) -> (ok: bool, position: int, err: string) {
+	// Dedup by session target: a second /learn for the same transcript joins the queued/running run.
+	queue_key := fmt.tprintf("learn:%s", transcript_path != "" ? transcript_path : session_id)
+	if pos, joined := atlas_runner_join_existing(queue_key, .Learn, 0); joined {
+		return true, pos, ""
 	}
 
 	if perr := review_launch_preflight(); perr != "" {
-		return false, false, perr
+		return false, 0, perr
 	}
 	pi := job_pi_path()
 	runs_base := review_runs_base_dir(context.temp_allocator)
@@ -1510,7 +1819,7 @@ review_jobs_launch_async :: proc(
 	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
 	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
 	if derr != "" {
-		return false, false, fmt.tprintf("cannot create review run directory: %s", derr)
+		return false, 0, fmt.tprintf("cannot create review run directory: %s", derr)
 	}
 
 	alloc := runtime.heap_allocator()
@@ -1558,183 +1867,17 @@ review_jobs_launch_async :: proc(
 
 	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
 		review_async_run_free(r)
-		return false, false, fmt.tprintf("cannot write review meta.json: %s", werr)
+		return false, 0, fmt.tprintf("cannot write review meta.json: %s", werr)
 	}
 
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-
-	started_async = true
-	return true, false, ""
+	pos, _, serr := atlas_runner_submit(r, .Learn, queue_key, 0)
+	if serr != "" do return false, 0, serr
+	return true, pos, ""
 }
 
-// Production async review launcher wired to Deckhand's Jobs runner conventions.
-// Runs pi as pure text-in, JSON-out (--no-tools --no-mcp --exclude-tools mcp__*),
-// enforces single concurrency, writes 0600 O_NOFOLLOW artifacts under
-// <data_dir>/jobs/atlas-review/runs/<stamp>/, and runs pi in a tracked background thread.
-// Finished runs are harvested and their JSON proposals applied on the core thread via
-// review_harvest_finished() (invoked from review_idle_tick() and before the next launch).
+// Production /learn launcher marker: review_install_jobs_launcher installs it as review_launch_hook,
+// and review_dispatch_internal then queues the run on the shared runner (review_jobs_launch_async,
+// digest + spawn on the worker thread). It never spawns on the core thread itself.
 review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string) {
-	_ = review_harvest_finished()
-
-	if _, claimed := sync.atomic_compare_exchange_strong(&review_run_active, false, true); !claimed {
-		return 0, false, "a review run is already in progress"
-	}
-	started_async := false
-	defer if !started_async {
-		sync.atomic_store(&review_run_active, false)
-	}
-
-	if perr := review_launch_preflight(); perr != "" {
-		return 0, false, perr
-	}
-	pi := job_pi_path()
-	runs_base := review_runs_base_dir(context.temp_allocator)
-
-	now := time.now()._nsec / 1_000_000_000
-	utc := time.unix(now, 0)
-	y, mo, d := time.date(utc)
-	h, mi, s := time.clock(utc)
-	seq := sync.atomic_add(&review_run_seq, 1) + 1
-	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
-	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
-	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
-	if derr != "" {
-		return 0, false, fmt.tprintf("cannot create review run directory: %s", derr)
-	}
-
-	combined_prompt := ""
-	prompt_body := REVIEW_DEFAULT_PROMPT
-	if spec.prompt_file != "" {
-		if raw, exists, rerr := memory_read_text_nofollow(spec.prompt_file, context.temp_allocator); rerr == "" && exists && strings.trim_space(raw) != "" {
-			prompt_body = raw
-		}
-	}
-	if spec.inventory != "" {
-		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), spec.inventory, spec.digest)
-	} else {
-		combined_prompt = fmt.tprintf("%s\n\n%s\n%s\n", strings.trim_right(prompt_body, "\r\n"), strings.trim_right(REVIEW_OUTPUT_CONTRACT, "\r\n"), spec.digest)
-	}
-	prompt_path := fmt.tprintf("%s/prompt.md", run_dir)
-	if wok, werr := memory_write_atomic(run_dir, prompt_path, combined_prompt); !wok {
-		return 0, false, fmt.tprintf("cannot write review prompt.md: %s", werr)
-	}
-
-	alloc := runtime.heap_allocator()
-	r := new(Review_Async_Run, alloc)
-	r.kind = .Full
-	r.clean_eligible = false
-	r.run_dir = strings.clone(run_dir, alloc)
-	r.prompt_path = strings.clone(prompt_path, alloc)
-	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
-	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
-	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
-	r.applied_path = fmt.aprintf("%s/applied.json", run_dir, allocator = alloc)
-	r.session_id = strings.clone(spec.session_id, alloc)
-	r.transcript_real = strings.clone(spec.transcript_real, alloc)
-	r.harness = strings.clone(spec.harness, alloc)
-	r.project = strings.clone(spec.project, alloc)
-	r.project_root = strings.clone(spec.project_root, alloc)
-	r.session_model = strings.clone(spec.session_model, alloc)
-	r.model = strings.clone(spec.model, alloc)
-	r.digest_text = strings.clone(spec.digest, alloc)
-	r.allowed_tools = strings.clone(spec.allowed_tools != "" ? spec.allowed_tools : REVIEW_ALLOWED_TOOLS, alloc)
-	r.started = now
-	r.estimated_tokens = spec.estimated_tokens
-	if len(spec.surfaced_skills) > 0 {
-		r.surfaced_skills = make([]string, len(spec.surfaced_skills), alloc)
-		for sk, si in spec.surfaced_skills {
-			r.surfaced_skills[si] = strings.clone(sk, alloc)
-		}
-	}
-	r.out_fd = -1
-	r.err_fd = -1
-
-	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
-		review_async_run_free(r)
-		return 0, false, fmt.tprintf("cannot write review meta.json: %s", werr)
-	}
-
-	argv := review_build_pi_argv(pi, spec)
-	when ODIN_TEST do test_guard_argv("review_start_async_run", argv[:])
-	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
-	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-
-	env := pi_atlas_stripped_env(env_with_legacy({
-		"DECKHAND_JOB=atlas-review",
-		"DECKHAND_NO_TOOLS=1",
-		fmt.tprintf("DECKHAND_RUN=%s", stamp),
-		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}), context.temp_allocator)
-	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
-	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
-
-	in_fd := posix.open(strings.clone_to_cstring(prompt_path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
-	out_fds: [2]posix.FD
-	err_fds: [2]posix.FD
-	if in_fd < 0 || posix.pipe(&out_fds) != .OK {
-		if in_fd >= 0 do posix.close(in_fd)
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not open pipes for review run"
-	}
-	if posix.pipe(&err_fds) != .OK {
-		posix.close(in_fd)
-		posix.close(out_fds[0])
-		posix.close(out_fds[1])
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not open stderr pipe for review run"
-	}
-
-	posix.fcntl(out_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(err_fds[1], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(out_fds[0], .SETFL, posix.fcntl(out_fds[0], .GETFL) | posix.O_NONBLOCK)
-	posix.fcntl(err_fds[0], .SETFL, posix.fcntl(err_fds[0], .GETFL) | posix.O_NONBLOCK)
-
-	attr, fa: [512]u8
-	posix_spawnattr_init(&attr)
-	defer posix_spawnattr_destroy(&attr)
-	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
-	posix_spawnattr_setpgroup(&attr, 0)
-	posix_spawn_file_actions_init(&fa)
-	defer posix_spawn_file_actions_destroy(&fa)
-	posix_spawn_file_actions_adddup2(&fa, i32(in_fd), 0)
-	posix_spawn_file_actions_adddup2(&fa, i32(out_fds[1]), 1)
-	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
-	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
-
-	pid: posix.pid_t
-	sync.rw_mutex_shared_lock(&fork_lock)
-	spawn_err := posix.posix_spawn(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
-	sync.rw_mutex_shared_unlock(&fork_lock)
-
-	posix.close(in_fd)
-	posix.close(out_fds[1])
-	posix.close(err_fds[1])
-	if spawn_err != .NONE {
-		posix.close(out_fds[0])
-		posix.close(err_fds[0])
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "failed", now, -1, false, context.temp_allocator))
-		review_async_run_free(r)
-		return 0, false, "could not start review pi process"
-	}
-
-	r.pid = pid
-	r.out_fd = out_fds[0]
-	r.err_fd = err_fds[0]
-	r.runner_spawned = true
-	r.json_mode = false
-
-	sync.lock(&review_runner_mu)
-	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
-	review_current_run = r
-	sync.unlock(&review_runner_mu)
-
-	started_async = true
-	return spec.estimated_tokens, true, ""
+	return 0, false, "review runs are queued through review_dispatch_internal on the shared Atlas runner"
 }

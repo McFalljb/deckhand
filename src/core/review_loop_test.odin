@@ -944,8 +944,9 @@ printf 'diag: ok\n' >&2
 	testing.expect_value(t, berr1, "")
 
 	r_slow2, _ := review_run_apply(Review_Run{session_id = "s-slow-2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expect(t, !r_slow2.ok, "concurrent review run must be refused")
-	testing.expect(t, strings.contains(r_slow2.error, "already in progress"), r_slow2.error)
+	// v3 shared queue: a second /learn for the same session joins the running run (no busy failure,
+	// no second run directory, no double budget charge).
+	testing.expectf(t, r_slow2.ok && strings.contains(r_slow2.data, `"busy":false`) && strings.contains(r_slow2.data, `"position":0`), "same-session /learn joins the running run: %s %s", r_slow2.data, r_slow2.error)
 
 	used_after_second, berr2 := review_budget_used_24h()
 	testing.expect_value(t, berr2, "")
@@ -1184,7 +1185,6 @@ cat "%s"
 review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
-	defer review_set_active_for_test(false)
 
 	tr_path := fmt.tprintf("%s/queue-session.jsonl", env.claude_dir)
 	tr_body := strings.join({
@@ -1200,7 +1200,7 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 		append(&queue_dispatched, strings.clone(spec.session_id, context.temp_allocator))
 		return 100, true, ""
 	}
-	review_set_active_for_test(true)
+	occ := atlas_runner_occupy_for_test()
 
 	t0 := time.now()
 	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
@@ -1217,9 +1217,10 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	review_idle_tick(t0)
 	testing.expect_value(t, len(queue_dispatched), 0)
 
-	review_set_active_for_test(false)
+	atlas_runner_release_for_test(occ)
 	review_idle_tick(t0)
 	review_idle_tick(t0)
+	testing.expect(t, !review_is_running(), "placeholder harvested on idle tick")
 	testing.expect_value(t, len(queue_dispatched), 0)
 	testing.expect_value(t, len(review_pending_queue), 0)
 }

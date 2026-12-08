@@ -2237,16 +2237,16 @@ synth_llm_allowed_now :: proc(is_background := false) -> (allowed: bool, pi_path
 }
 
 @(private = "file")
-synth_launch_cluster_async :: proc(target: Synth_Cluster_Target, is_background := false) -> (started: bool, busy: bool, allow_llm: bool, err: string) {
+synth_launch_cluster_async :: proc(target: Synth_Cluster_Target, is_background := false) -> (started: bool, position: int, allow_llm: bool, err: string) {
 	if len(target.samples) < 2 {
-		return false, false, false, "cluster has fewer than 2 readable sample sessions"
+		return false, 0, false, "cluster has fewer than 2 readable sample sessions"
 	}
 
 	pi: string
 	allow_llm, pi = synth_llm_allowed_now(is_background)
 
 	runs_base := review_runs_base_dir(context.temp_allocator)
-	if runs_base == "" do return false, false, allow_llm, "review runs directory unavailable"
+	if runs_base == "" do return false, 0, allow_llm, "review runs directory unavailable"
 	budget_path := review_budget_path(context.temp_allocator)
 	prompt_file := ""
 	if allow_llm {
@@ -2261,7 +2261,7 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target, is_background :
 	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
 	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
 	if derr != "" {
-		return false, false, allow_llm, fmt.tprintf("cannot create synthesis run directory: %s", derr)
+		return false, 0, allow_llm, fmt.tprintf("cannot create synthesis run directory: %s", derr)
 	}
 
 	alloc := runtime.heap_allocator()
@@ -2319,15 +2319,13 @@ synth_launch_cluster_async :: proc(target: Synth_Cluster_Target, is_background :
 
 	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
 		review_async_run_free(r)
-		return false, false, allow_llm, fmt.tprintf("cannot write synthesis meta.json: %s", werr)
+		return false, 0, allow_llm, fmt.tprintf("cannot write synthesis meta.json: %s", werr)
 	}
 
-	ok, is_busy := review_slot_launch_synthesis(r)
-	if !ok {
-		review_async_run_free(r)
-		return false, is_busy, allow_llm, is_busy ? "busy" : "failed to launch synthesis"
-	}
-	return true, false, allow_llm, ""
+	// Lowest priority on the shared runner queue: user runs always start first.
+	pos, serr := review_slot_launch_synthesis(r)
+	if serr != "" do return false, 0, allow_llm, serr
+	return true, pos, allow_llm, ""
 }
 
 // v3: Automatic background synthesis LLM sweeps are permanently disabled.
@@ -2386,10 +2384,6 @@ synthesis_run_apply :: proc(c: Synthesis_Run, caller: Caller) -> (Result, bool) 
 		return fail("Atlas learning is off or paused"), false
 	}
 
-	if slot_busy {
-		return {ok = true, data = `{"launched":false,"started":false,"busy":true,"reason":"busy"}`}, false
-	}
-
 	targets, total_clusters, qerr := synth_query_eligible_targets(now, &st, include_samples = true, allocator = context.temp_allocator)
 	if qerr != "" do return fail(qerr), false
 
@@ -2400,31 +2394,31 @@ synthesis_run_apply :: proc(c: Synthesis_Run, caller: Caller) -> (Result, bool) 
 	}
 
 	// ALWAYS run off-thread on the shared review slot (ZERO synchronous transcript reads on core thread!).
+	// Queued on the shared runner at the lowest priority (never a "busy" refusal).
 	started := false
-	is_busy := false
+	position := 0
 	allow_llm := false
 	lerr2 := ""
 	launched_sig := targets[0].signature
 	for tgt in targets {
-		started, is_busy, allow_llm, lerr2 = synth_launch_cluster_async(tgt)
+		started, position, allow_llm, lerr2 = synth_launch_cluster_async(tgt)
 		if started {
 			launched_sig = tgt.signature
 			break
 		}
-		if is_busy do break
 	}
 	if !started {
 		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"launched":false,"started":false,"busy":%v,"cluster_sig":`, is_busy)
+		strings.write_string(&b, `{"launched":false,"started":false,"busy":false,"cluster_sig":`)
 		json_quote(&b, launched_sig)
 		strings.write_string(&b, `,"reason":`)
-		json_quote(&b, is_busy ? "busy" : lerr2)
+		json_quote(&b, lerr2)
 		strings.write_byte(&b, '}')
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"launched":true,"started":true,"step2_llm":%v,"eligible_count":%d,"cluster_sig":`, allow_llm, len(targets))
+	fmt.sbprintf(&b, `{{"launched":true,"started":true,"busy":false,"queued":%v,"position":%d,"step2_llm":%v,"eligible_count":%d,"cluster_sig":`, position > 0, position, allow_llm, len(targets))
 	json_quote(&b, launched_sig)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false

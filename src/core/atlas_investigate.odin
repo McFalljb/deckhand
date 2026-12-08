@@ -47,7 +47,6 @@ Investigate_Sent_Window :: struct { session_id: string, from_turn, to_turn: int 
 
 @(private = "package")
 Investigate_Async_Context :: struct {
-	request_id:      u64,
 	problem_id, detector, db_path, state_path, err_msg: string,
 	scope:           Memory_Scope,
 	project_labels:  [dynamic]Memory_Query_Project_Label,
@@ -154,7 +153,10 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	det, pid_ok := atlas_problem_id_parse(pid)
 	if !pid_ok do return fail("invalid problem_id (expected prob_<tag>_<12hex>)"), false
 	if perr := investigate_preflight(); perr != "" do return fail(perr), false
-	if review_slot_is_busy() do return fail("Atlas review slot is busy; try again when the current run finishes"), false
+	queue_key := fmt.tprintf("investigate:%s", pid)
+	if pos, joined := atlas_runner_join_existing(queue_key, .On_Demand_Investigate, request_id); joined {
+		return investigate_queued_result(pid, "", pos), false
+	}
 	db_path := memory_db_path(context.temp_allocator)
 	if db_path == "" do return fail("data directory is not available"), false
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{all_accounts = memory_is_local_user(caller)})
@@ -173,7 +175,7 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	when ODIN_TEST { if ov := sync.atomic_load(&atlas_problems_test_now_s); ov > 0 do now_s = ov }
 	ctx := new(Investigate_Async_Context, alloc)
 	ctx^ = {
-		request_id = request_id, problem_id = strings.clone(pid, alloc), detector = strings.clone(det, alloc),
+		problem_id = strings.clone(pid, alloc), detector = strings.clone(det, alloc),
 		db_path = strings.clone(db_path, alloc), state_path = strings.clone(atlas_problem_state_path(context.temp_allocator), alloc),
 		scope = sc, exclusions = review_snapshot_path_exclusions(alloc),
 		inv_snap = review_snapshot_inventory_sources(alloc, include_skills = true),
@@ -200,13 +202,19 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	}
 	_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(pid, r.model, "running", 0, 0, 0, 0, 0, false, 0, "", 0, 0, ""))
 
-	if ok, busy := review_slot_launch_investigate(r); !ok {
-		_ = os.remove(r.meta_path); _ = os.remove(r.run_dir); review_async_run_free(r)
-		return fail(busy ? "Atlas review slot is busy; try again when the current run finishes" : "could not launch investigator"), false
-	}
+	pos, _, qerr := atlas_runner_submit(r, .On_Demand_Investigate, queue_key, request_id)
+	if qerr != "" do return fail(qerr), false
+	return investigate_queued_result(pid, run_dir, pos), false
+}
+
+// Pending reply for a queued/running investigation: position 0 = running now.
+@(private = "file")
+investigate_queued_result :: proc(pid, run_dir: string, position: int) -> Result {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"problem_id":`); json_quote(&b, pid); strings.write_string(&b, `,"run_dir":`); json_quote(&b, run_dir); strings.write_byte(&b, '}')
-	return Result{ok = true, pending = true, data = strings.clone(strings.to_string(b), context.temp_allocator)}, false
+	strings.write_string(&b, `{"problem_id":`); json_quote(&b, pid)
+	if run_dir != "" { strings.write_string(&b, `,"run_dir":`); json_quote(&b, run_dir) }
+	fmt.sbprintf(&b, `,"queued":%v,"position":%d,"busy":false}`, position > 0, position)
+	return Result{ok = true, pending = true, data = strings.to_string(b)}
 }
 
 @(private = "package")
@@ -529,12 +537,11 @@ investigate_meta_json :: proc(pid, model, status: string, ts: i64, ec, ti, to, t
 }
 
 @(private = "package")
-investigate_harvest_run :: proc(r: ^Review_Async_Run) {
+investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	ctx := r.investigate_ctx
-	if ctx == nil do return
+	if ctx == nil do return fail("not an investigation run")
 	final_text, pi_err, ti, to, tt, cost, has_cost := investigate_parse_pi_events(r.stdout_raw, context.temp_allocator)
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, ctx.problem_id, "investigate")
-	emit_fin :: proc(req_id: u64, res: Result) { if req_id != 0 do emit_event(Finished_Event{request_id = req_id, result = res, private = true}) }
 
 	ndjson_out := r.json_mode ? r.stdout_raw : ""
 	if r.final_status == "stopped" || r.final_status == "timeout" || r.final_status != "ok" || ctx.err_msg != "" || pi_err != "" {
@@ -545,8 +552,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 			atlas_health_record_outcome(r.model, eff_status, ndjson_out, msg)
 		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, eff_status, r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
-		emit_fin(ctx.request_id, fail(redact_secrets(msg)))
-		return
+		return fail(redact_secrets(msg))
 	}
 	if ctx.oversize_dropped && strings.trim_space(final_text) == "" {
 		msg := "model output too large"
@@ -554,8 +560,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 			atlas_health_record_outcome(r.model, "failed", ndjson_out, msg)
 		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
-		emit_fin(ctx.request_id, fail(msg))
-		return
+		return fail(msg)
 	}
 	f, verr := investigate_parse_and_validate(final_text, ctx.problem_id, ctx.sent_windows[:], context.temp_allocator)
 	if verr != "" {
@@ -564,8 +569,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 			atlas_health_record_outcome(r.model, "invalid_output", ndjson_out, msg)
 		}
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(ctx.problem_id, r.model, "invalid_output", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
-		emit_fin(ctx.request_id, fail(msg))
-		return
+		return fail(msg)
 	}
 	if r.runner_spawned {
 		atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
@@ -584,5 +588,5 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) {
 	fmt.sbprintf(&rb, `,"input_tokens":%d,"output_tokens":%d,"tokens":%d,"verified_citations":%d,"total_citations":%d`, ti, to, tt, vn, len(f.evidence_refs))
 	if has_cost do fmt.sbprintf(&rb, `,"cost_usd":%.6f`, cost)
 	strings.write_byte(&rb, '}')
-	emit_fin(ctx.request_id, Result{ok = true, data = strings.to_string(rb)})
+	return Result{ok = true, data = strings.to_string(rb)}
 }

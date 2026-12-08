@@ -526,8 +526,12 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 	run_dir1 := json_path(r1.data, "run_dir")
 	for _ in 0 ..< 800 { if os.exists(started) do break; time.sleep(25 * time.Millisecond) }
 	testing.expect(t, os.exists(started), "fake pi started in background")
-	r_busy := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6002)
-	testing.expect(t, !r_busy.ok && strings.contains(r_busy.error, "busy"), "second call refused while slot busy")
+	runs_base_l := fmt.tprintf("%s/atlas-investigate/runs", env.root)
+	ents_before, _ := os.read_all_directory_by_path(runs_base_l, context.temp_allocator)
+	r_dup := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 6002)
+	testing.expectf(t, r_dup.ok && r_dup.pending && strings.contains(r_dup.data, `"position":0`) && strings.contains(r_dup.data, `"busy":false`), "second call for the same problem joins the running run (no busy failure): %s %s", r_dup.data, r_dup.error)
+	ents_after, _ := os.read_all_directory_by_path(runs_base_l, context.temp_allocator)
+	testing.expect_value(t, len(ents_after), len(ents_before))
 
 	// Multi-project inventory must be global-only.
 	pb1, _ := os.read_entire_file(fmt.tprintf("%s/prompt.md", run_dir1), context.temp_allocator)
@@ -803,14 +807,15 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	m5, _ := os.read_entire_file(fmt.tprintf("%s/meta.json", run_dir5), context.temp_allocator)
 	testing.expect(t, strings.contains(string(m5), `"kind":"investigate"`) && strings.contains(string(m5), `"status":"stopped"`), fmt.tprintf("honest meta.json on pre-spawn stop: %s", string(m5)))
 
-	// Item 3: busy check rejects BEFORE creating any run directory.
-	before_ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
-	review_set_active_for_test(true)
-	r_busy := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8106)
-	review_set_active_for_test(false)
-	after_ents, _ := os.read_all_directory_by_path(runs_base, context.temp_allocator)
-	testing.expect(t, !r_busy.ok && strings.contains(r_busy.error, "busy"), "busy check refuses immediately")
-	testing.expect_value(t, len(after_ents), len(before_ents))
+	// Item 3 (v3 queue): an occupied slot queues the investigation (never a busy failure).
+	occ := atlas_runner_occupy_for_test()
+	r_q := run_command(Atlas_Investigate{problem_id = pid}, Caller{kind = .UI}, request_id = 8106)
+	testing.expectf(t, r_q.ok && r_q.pending && strings.contains(r_q.data, `"queued":true`) && strings.contains(r_q.data, `"position":1`), "queued behind the running run: %s %s", r_q.data, r_q.error)
+	testing.expect(t, atlas_runner_cancel_key(fmt.tprintf("investigate:%s", pid)), "queued investigation can be cancelled")
+	fin6, got6 := inv_test_find_fin(8106)
+	testing.expect(t, got6 && !fin6.result.ok && strings.contains(fin6.result.error, "cancelled"), "cancelled queued run emits a cancelled Finished_Event")
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "placeholder harvested")
 }
 
 @(test)

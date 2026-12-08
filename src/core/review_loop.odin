@@ -5683,6 +5683,7 @@ Review_Dispatch_Outcome :: struct {
 	budget_used:     int,
 	budget_limit:    int,
 	circuit:         Review_Circuit_Status,
+	queue_position:  int, // 0 = running now on the shared Atlas runner
 }
 
 @(private = "package")
@@ -5749,14 +5750,6 @@ review_dispatch_internal :: proc(
 			out.skip_reason = "no eligible recent session with a transcript found"
 			return out
 		}
-		_ = review_harvest_finished()
-		if sync.atomic_load(&review_run_active) {
-			out.busy = true
-			out.skipped = true
-			out.skip_reason = "a review run is already in progress"
-			out.err = "a review run is already in progress"
-			return out
-		}
 		if pre_err := review_launch_preflight(); pre_err != "" {
 			out.err = pre_err
 			return out
@@ -5772,7 +5765,7 @@ review_dispatch_internal :: proc(
 			out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
 			return out
 		}
-		lok, is_busy, lerr := review_jobs_launch_async(
+		lok, qpos, lerr := review_jobs_launch_async(
 			session_id,
 			harness,
 			project_cwd,
@@ -5785,14 +5778,10 @@ review_dispatch_internal :: proc(
 			clean_eligible = false,
 		)
 		if !lok {
-			out.busy = is_busy
-			if is_busy {
-				out.skipped = true
-				out.skip_reason = "a review run is already in progress"
-			}
 			out.err = lerr != "" ? lerr : "review job launcher failed"
 			return out
 		}
+		out.queue_position = qpos
 		out.spec = Review_Job_Spec{
 			kind          = .Full,
 			session_id    = strings.clone(papercut_sanitize_name(session_id), context.temp_allocator),
@@ -6087,8 +6076,11 @@ review_run_apply :: proc(c: Review_Run, caller: Caller) -> (Result, bool) {
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"launched":%v,"dry_run":%v,"skipped":%v,"signal_count":%d,"tokens_used":%d`,
+	fmt.sbprintf(&b, `{{"launched":%v,"dry_run":%v,"skipped":%v,"signal_count":%d,"tokens_used":%d,"busy":false`,
 		out.launched, out.dry_run, out.skipped, out.digest.signal_count, out.tokens_used)
+	if out.async_queued {
+		fmt.sbprintf(&b, `,"queued":%v,"position":%d`, out.queue_position > 0, out.queue_position)
+	}
 	if out.skip_reason != "" {
 		strings.write_string(&b, `,"skip_reason":`); json_quote(&b, out.skip_reason)
 	}

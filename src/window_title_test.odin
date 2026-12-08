@@ -92,8 +92,8 @@ update_window_title_handles_multibyte_across_127 :: proc(t: ^testing.T) {
 	defer {
 		delete(p.cwd)
 		delete(p.label)
-		delete(sess_row.id)
-		delete(sess_row.title)
+		delete(state.sessions[0].id)
+		delete(state.sessions[0].title)
 		delete(s.pi_session_id)
 		delete(s.cwd)
 		delete(state.projects)
@@ -106,6 +106,20 @@ update_window_title_handles_multibyte_across_127 :: proc(t: ^testing.T) {
 	expected := fmt.tprintf("github · %s — Deckhand", prompt)
 	testing.expect_value(t, app.window_title, expected)
 	testing.expect(t, utf8.valid_string(app.window_title), "stored window title is valid UTF-8")
+
+	// Session title containing truncated multi-byte UTF-8 and an embedded NUL must be sanitized
+	// (before the fix, update_window_title stored and forwarded raw invalid UTF-8 unchanged).
+	bad_title_bytes := [?]u8{'b', 'a', 'd', 0x00, ' ', 0xE2, 0x80}
+	delete(state.sessions[0].title)
+	state.sessions[0].title = strings.clone(string(bad_title_bytes[:]))
+	update_window_title()
+	testing.expect(t, utf8.valid_string(app.window_title), "invalid UTF-8 session title sanitized before setting window title")
+	testing.expect(t, strings.index_byte(app.window_title, 0) < 0, "embedded NUL stripped before setting window title")
+
+	// Guard against reintroducing direct sapp.set_window_title calls in main.odin (issue #411:
+	// Sokol's 128-byte buffer truncates mid-rune and passes nil to -[NSWindow setTitle:]).
+	main_src :: #load("main.odin", string)
+	testing.expect(t, !strings.contains(main_src, "sapp.set_window_title"), "main.odin must route window titles through platform_set_window_title, never sapp.set_window_title")
 
 	// Also verify macOS native helper safely tolerates NULL and truncated UTF-8 without throwing.
 	when ODIN_OS == .Darwin {

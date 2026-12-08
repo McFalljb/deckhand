@@ -54,6 +54,7 @@ if (env.FAKE_AGY_CHILD === "1") {
 }
 log({
 	argv: args,
+	pid: process.pid,
 	cwd: process.cwd(),
 	deckhandEnv: Object.keys(env).filter((k) => k.startsWith("DECKHAND_")),
 	...(env.DECKHAND_AGY_FIRST !== undefined ? { deckhandFirst: env.DECKHAND_AGY_FIRST } : {}),
@@ -382,13 +383,54 @@ function serve() {
 			active = undefined;
 			return send({ id, result: { stopReason: "end_turn", usage: COMPACT_USAGE } });
 		}
-		// pi's own summary (lib/antigravity.ts summarize): FAKE_AGY_SUMMARY=error|empty, else a summary
-		// naming the prompt's length, with SUMMARY_USAGE
+		// pi's own summary (lib/antigravity.ts summarize): a summary naming the prompt's length, with
+		// SUMMARY_USAGE; FAKE_AGY_SUMMARY=error, empty, stall (never answers, ignores cancel),
+		// refused-cancel (asks to run a tool, then ends cancelled), refused-text (asks, then ends
+		// end_turn with partial text), question (agy's ask_question), slow (answers in 400 ms),
+		// tool (an auto-approved tool call, no request; the tool "runs" 500 ms on unless agy is stopped;
+		// ignores cancel), or toolong:<chars> (Prompt is too long above that many characters)
 		if (text.startsWith("You are a context summarization assistant")) {
-			s.summaries = (s.summaries ?? 0) + 1;
-			if (env.FAKE_AGY_SUMMARY === "error") return send({ id, error: { code: -32603, message: "Prompt is too long" } });
-			if (env.FAKE_AGY_SUMMARY !== "empty") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `## Goal\nSummary of ${text.length} chars` } });
-			return send({ id, result: { stopReason: "end_turn", usage: SUMMARY_USAGE } });
+			const how = env.FAKE_AGY_SUMMARY ?? "";
+			const convEnd = Math.max(text.lastIndexOf("\n</conversation>"), text.lastIndexOf("\n\n# Instructions"));
+			log({ event: "summary", chars: text.length, head: text.slice(0, 300), leftOut: text.includes("[The start of this conversation is left out"), conversationEnd: convEnd < 0 ? "" : text.slice(Math.max(0, convEnd - 200), convEnd) });
+			const turn = { sessionId: s.id, id, stubborn: how === "stall" || how === "tool" };
+			active = turn;
+			const finish = (result) => {
+				if (active === turn) active = undefined;
+				send({ id, result });
+			};
+			turn.end = (stopReason) => finish({ stopReason });
+			const toolong = /^toolong:(\d+)$/.exec(how);
+			if (how === "error" || (toolong && text.length > Number(toolong[1]))) {
+				active = undefined;
+				return send({ id, error: { code: -32603, message: "Prompt is too long" } });
+			}
+			if (how === "stall") return;
+			if (how === "tool") {
+				update(s.id, { sessionUpdate: "tool_call", toolCallId: "sum-run", title: "Run make clean", kind: "execute", status: "in_progress" });
+				return void setTimeout(() => log({ event: "summary-tool-ran" }), 500);
+			}
+			if (how === "refused-cancel" || how === "refused-text") {
+				const r = await ask("session/request_permission", { sessionId: s.id, toolCall: { toolCallId: "sum-tool", title: "Read src/main.ts", kind: "read" }, options: [
+					{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" },
+				] });
+				log({ event: "summary-permission", answer: r });
+				if (how === "refused-cancel") return finish({ stopReason: "cancelled" });
+				update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Let me check the file first." } });
+				return finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			}
+			if (how === "question") {
+				update(s.id, { sessionUpdate: "tool_call", toolCallId: "sum-q", title: "Run ask_question", kind: "other", status: "pending" });
+				update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Which part should I summarize?\n- [1] All" } });
+				return finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			}
+			const answerIt = () => {
+				if (active !== turn) return;
+				if (how !== "empty") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `## Goal\nSummary of ${text.length} chars` } });
+				finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			};
+			if (how === "slow") return void setTimeout(answerIt, 400);
+			return answerIt();
 		}
 		const occupancy = /^occupancy:(\d+)(?:\/(\d+))?$/m.exec(said);
 		if (occupancy) {

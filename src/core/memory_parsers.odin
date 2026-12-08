@@ -1319,6 +1319,16 @@ stats_record_usage :: proc(acc: ^Session_Stats_Acc, inp, outp, cache_read: i64, 
 	if cost > 0 do acc.cost_usd += cost
 }
 
+// The model call behind pi's compaction or branch summary entry (its `usage`; agyActual preferred).
+@(private = "file")
+stats_record_summary_usage :: proc(acc: ^Session_Stats_Acc, o: json.Object) {
+	u, ok := o["usage"].(json.Object)
+	if !ok do return
+	cost := 0.0
+	if co, cok := u["cost"].(json.Object); cok do cost = stats_json_f64(co, "total")
+	stats_record_usage(acc, usage_agy_actual(u, "input", stats_json_i64(u, "input")), usage_agy_actual(u, "output", stats_json_i64(u, "output")), usage_agy_actual(u, "cacheRead", stats_json_i64(u, "cacheRead")), cost)
+}
+
 // Normalizes a subagent role identifier (e.g. "deckhand.worker", "deckhand.reviewer",
 // "blender-artist"). Returns "" if invalid or generic non-role token.
 @(private = "package")
@@ -2927,6 +2937,10 @@ memory_chunk_pi_transcript :: proc(
 			}
 			sum_s, _ := o["summary"].(json.String)
 			tool_tracker_record_compaction(&c.tools, tok_before, string(sum_s))
+			stats_record_summary_usage(&c.acc, o)
+			return true
+		case "branch_summary":
+			stats_record_summary_usage(&c.acc, o)
 			return true
 		case "model_change":
 			mid, _ := o["modelId"].(json.String)
@@ -3070,6 +3084,10 @@ memory_chunk_pi_transcript :: proc(
 						if outp == 0 do outp = stats_json_i64(u, "output_tokens")
 						cr := stats_json_i64(u, "cacheRead")
 						if cr == 0 do cr = stats_json_i64(u, "cache_read_input_tokens")
+						// Antigravity's real counts when the visible ones are not (usage_pi.odin usage_agy_actual)
+						inp = usage_agy_actual(u, "input", inp)
+						outp = usage_agy_actual(u, "output", outp)
+						cr = usage_agy_actual(u, "cacheRead", cr)
 						cost := 0.0
 						if co, cok := u["cost"].(json.Object); cok {
 							cost = stats_json_f64(co, "total")

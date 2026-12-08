@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 @(test)
 usage_pi_formatting :: proc(t: ^testing.T) {
@@ -149,6 +150,74 @@ usage_pi_prefers_agy_actual :: proc(t: ^testing.T) {
 	testing.expect_value(t, ag.today.input, i64(655_853 + 1200))
 	testing.expect_value(t, ag.today.cache_read, i64(14_862_409 + 300))
 	testing.expect_value(t, ag.today.output, i64(4000 + 80))
+}
+
+// A partial or malformed `agyActual` falls back field by field to the visible numbers, never below
+// 0; pi's compaction and branch summary entries count their own model call (attributed to the
+// session's model then), so with agy's /compact on the next reply's agyActual every token counts once.
+@(test)
+usage_pi_agy_actual_fallback_and_summaries :: proc(t: ^testing.T) {
+	parse :: proc(s: string) -> json.Object {
+		v, _ := json.parse_string(s, allocator = context.temp_allocator)
+		return v.(json.Object) or_else nil
+	}
+	u := parse(`{"input":100,"output":50,"cacheRead":7,"agyActual":{"input":5000,"output":"lots","cacheRead":-3}}`)
+	testing.expect_value(t, usage_agy_actual(u, "input", 100), i64(5000))
+	testing.expect_value(t, usage_agy_actual(u, "output", 50), i64(50))     // malformed: visible
+	testing.expect_value(t, usage_agy_actual(u, "cacheRead", 7), i64(0))    // negative: 0
+	testing.expect_value(t, usage_agy_actual(u, "cacheWrite", 9), i64(9))   // missing: visible
+	testing.expect_value(t, usage_agy_actual(parse(`{"agyActual":[1]}`), "input", 4), i64(4))
+	testing.expect_value(t, usage_agy_actual(parse(`{"agyActual":{"input":12.0}}`), "input", 4), i64(12))
+	testing.expect_value(t, usage_agy_actual(parse(`{}`), "input", -4), i64(0))
+
+	dir, err := os.make_directory_temp("", "dh-usage-pi-sum-*", context.temp_allocator)
+	testing.expect(t, err == nil, "temp dir")
+	defer os.remove_all(dir)
+	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
+	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
+
+	now := usage_now()
+	ms := (now - 60) * 1000
+	y, mo, d := time.date(time.unix(now - 60, 0))
+	h, mi, sc := time.clock(time.unix(now - 60, 0))
+	iso := fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02d.000Z", y, int(mo), d, h, mi, sc)
+	s := strings.concatenate({
+		`{"type":"model_change","provider":"antigravity","modelId":"default"}`, "\n",
+		// pi summarized before any reply: the session's model from model_change
+		fmt.tprintf(`{{"type":"branch_summary","id":"b1","timestamp":"%s","summary":"S","usage":{{"input":10,"output":1,"cacheRead":0,"cacheWrite":0,"agyActual":{{"input":20}},"cost":{{"total":0}}}}}}`, iso), "\n",
+		// partial agyActual: input from it, output and cacheRead visible; cacheWrite clamped
+		fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":100,"output":50,"cacheRead":7,"cacheWrite":-5,"agyActual":{{"input":5000,"output":"x"}},"cost":{{"total":0}}}}}}}}`, ms), "\n",
+		// pi's compaction: agy wrote the summary (9,000 in, 700 out), counted here only
+		fmt.tprintf(`{{"type":"compaction","id":"c1","timestamp":"%s","summary":"S","firstKeptEntryId":"x","tokensBefore":1,"usage":{{"input":9000,"output":700,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0}}}}}}`, iso), "\n",
+		// the next reply: its own 1,200 + agy's /compact (400 in, 60 out, 50,000 cached) on agyActual
+		fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":1200,"output":80,"cacheRead":300,"cacheWrite":0,"agyActual":{{"input":1600,"output":140,"cacheRead":50300,"cacheWrite":0}},"cost":{{"total":0}}}}}}}}`, ms), "\n",
+		// another provider: pi's summary for it is counted too, as that provider's
+		`{"type":"model_change","provider":"anthropic","modelId":"claude-sonnet-4-5"}`, "\n",
+		fmt.tprintf(`{{"type":"compaction","id":"c2","timestamp":"%s","summary":"S","firstKeptEntryId":"y","tokensBefore":1,"usage":{{"input":3000,"output":200,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0.02}}}}}}`, iso), "\n",
+		// a compaction entry with no usage (an older pi, or a hook's summary): nothing
+		fmt.tprintf(`{{"type":"compaction","id":"c3","timestamp":"%s","summary":"S","firstKeptEntryId":"z","tokensBefore":1}}`, iso), "\n",
+	}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file_from_bytes(fmt.tprintf("%s/s.jsonl", proj), transmute([]u8)s) == nil, "write")
+
+	res := usage_pi_scan_dir(dir, now, use_cache = false)
+	defer usage_pi_result_free(res)
+	if !testing.expect_value(t, len(res.entries), 2) do return
+	for e in res.entries {
+		switch e.provider {
+		case "antigravity":
+			testing.expect_value(t, e.today.turns, i64(4))
+			testing.expect_value(t, e.today.input, i64(20 + 5000 + 9000 + 1600))
+			testing.expect_value(t, e.today.output, i64(1 + 50 + 700 + 140))
+			testing.expect_value(t, e.today.cache_read, i64(7 + 50300))
+			testing.expect_value(t, e.today.cache_write, i64(0))
+		case "anthropic":
+			testing.expect_value(t, e.today.turns, i64(1))
+			testing.expect_value(t, e.today.input, i64(3000))
+			testing.expect_value(t, e.today.output, i64(200))
+		case:
+			testing.expectf(t, false, "unexpected provider %s", e.provider)
+		}
+	}
 }
 
 when TEST_HOOKS {

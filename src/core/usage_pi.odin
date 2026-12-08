@@ -264,7 +264,23 @@ usage_pi_result_free :: proc(r: ^Usage_Pi_Result) {
 	free(r, runtime.heap_allocator())
 }
 
-// Parses one pi session `.jsonl` file for assistant turns with non-zero usage,
+// One token count (`input`, `output`, `cacheRead`, `cacheWrite`) of a pi usage object: its
+// `agyActual` field's when that is a number (Antigravity's real counts when the visible ones are
+// not: integrations/pi/lib/antigravity.ts usageOf), else `visible`; never below 0. A missing,
+// partial or malformed agyActual falls back field by field.
+usage_agy_actual :: proc(u: json.Object, k: string, visible: i64) -> i64 {
+	if a, ok := u["agyActual"].(json.Object); ok {
+		#partial switch x in a[k] {
+		case json.Integer: return max(i64(x), 0)
+		case json.Float:   return max(i64(x), 0)
+		}
+	}
+	return max(visible, 0)
+}
+
+// Parses one pi session `.jsonl` file for assistant turns with non-zero usage, and pi's
+// compaction and branch summaries' (their model calls: attributed to the session's model then,
+// the last assistant reply's or model_change before them),
 // plus optional subagent role (`<active_agent name="..."/>` / header metadata / path fallback)
 // and wall-clock span in a single pass with zero extra file reads.
 @(private = "file")
@@ -276,6 +292,17 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 
 	first_ts_ms: i64 = 0
 	last_ts_ms: i64 = 0
+	// the session's model so far (a summary entry names none)
+	last_prov, last_model: string
+	defer delete(last_prov, heap)
+	defer delete(last_model, heap)
+	note_model :: proc(prov, model: ^string, p, m: string, heap: runtime.Allocator) {
+		if p == "" || p == prov^ && m == model^ do return
+		delete(prov^, heap)
+		delete(model^, heap)
+		prov^ = strings.clone(p, heap)
+		model^ = strings.clone(m, heap)
+	}
 	record_ts_ms :: proc(first_ts, last_ts: ^i64, raw_ms: i64) {
 		if raw_ms <= 0 do return
 		ms := raw_ms > 1_000_000_000_000 ? raw_ms : raw_ms * 1000
@@ -322,8 +349,8 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 			strings.contains(line, `"developer"`) ||
 			strings.contains(line, `"user"`)
 		)
-		has_usage := strings.contains(line, `"usage"`) && strings.contains(line, `"assistant"`)
-		if !has_usage && !need_role_parse do continue
+		has_usage := strings.contains(line, `"usage"`) && (strings.contains(line, `"assistant"`) || strings.contains(line, `"compaction"`) || strings.contains(line, `"branch_summary"`))
+		if !has_usage && !need_role_parse && !strings.contains(line, `"model_change"`) do continue
 
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		val, jerr := jg.parse(transmute([]u8)line, .JSON, allocator = context.temp_allocator, max_depth = jg.MAX_DEPTH_TRANSCRIPT, fix_utf8 = true)
@@ -350,6 +377,36 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 			}
 		}
 
+		if typ_s == "model_change" {
+			p := strings.to_lower(strings.trim_space(string(obj["provider"].(json.String) or_else "")), context.temp_allocator)
+			note_model(&last_prov, &last_model, cut_utf8(p, USAGE_TEXT_MAX), cut_utf8(strings.trim_space(string(obj["modelId"].(json.String) or_else "")), USAGE_TEXT_MAX), heap)
+			continue
+		}
+		if typ_s == "compaction" || typ_s == "branch_summary" {
+			su, sok := obj["usage"].(json.Object)
+			if !sok || last_prov == "" do continue
+			inp := usage_agy_actual(su, "input", num_i64(su, "input"))
+			outp := usage_agy_actual(su, "output", num_i64(su, "output"))
+			cr := usage_agy_actual(su, "cacheRead", num_i64(su, "cacheRead"))
+			cw := usage_agy_actual(su, "cacheWrite", num_i64(su, "cacheWrite"))
+			cost := 0.0
+			if co, cok := su["cost"].(json.Object); cok do cost = num_f64(co, "total")
+			if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue
+			ts_ms: i64 = 0
+			if ots, otok := obj["timestamp"].(json.String); otok do ts_ms = tool_calls_parse_iso_ms(string(ots))
+			append(out, Pi_Usage_Turn{
+				ts          = ts_ms > 0 ? ts_ms / 1000 : fallback_ts,
+				provider    = strings.clone(last_prov, heap),
+				model       = strings.clone(last_model, heap),
+				is_subagent = is_subagent,
+				input       = inp,
+				output      = outp,
+				cache_read  = cr,
+				cache_write = cw,
+				cost        = cost,
+			})
+			continue
+		}
 		if typ_s != "message" do continue
 		msg, mok := obj["message"].(json.Object)
 		if !mok do continue
@@ -381,15 +438,14 @@ pi_parse_file :: proc(path: string, fallback_ts: i64, is_subagent: bool, out: ^[
 		if prov == "" do continue
 		prov = cut_utf8(prov, USAGE_TEXT_MAX)
 		model := cut_utf8(strings.trim_space(string(msg["model"].(json.String) or_else "")), USAGE_TEXT_MAX)
+		note_model(&last_prov, &last_model, prov, model, heap)
 
 		// Antigravity's real counts when the visible ones are not (a subagent's are its context size;
-		// agy's /compact calls and pi's summaries ride on the next reply): integrations/pi/lib/antigravity.ts usageOf
-		tok := u
-		if a, aok := u["agyActual"].(json.Object); aok do tok = a
-		inp := num_i64(tok, "input")
-		outp := num_i64(tok, "output")
-		cr := num_i64(tok, "cacheRead")
-		cw := num_i64(tok, "cacheWrite")
+		// agy's /compact calls ride on the next reply)
+		inp := usage_agy_actual(u, "input", num_i64(u, "input"))
+		outp := usage_agy_actual(u, "output", num_i64(u, "output"))
+		cr := usage_agy_actual(u, "cacheRead", num_i64(u, "cacheRead"))
+		cw := usage_agy_actual(u, "cacheWrite", num_i64(u, "cacheWrite"))
 		cost := 0.0
 		if co, cok := u["cost"].(json.Object); cok do cost = num_f64(co, "total")
 		if inp == 0 && outp == 0 && cr == 0 && cw == 0 && cost <= 0 do continue

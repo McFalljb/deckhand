@@ -106,19 +106,27 @@ const SUBCOMMANDS = ["status", "add", "login", "logout", "remove", "models", "ap
 /** How much pi's transcript grows before Deckhand's end-of-turn compaction is tried again after one that failed or stayed above the threshold. */
 const CUT_RETRY_GROWTH = 20_000;
 
-/** pi's transcript as pi would send it to another model, in tokens: characters / 4 (pi's estimateTokens), an image 1,200. */
-function transcriptTokens(ctx: ExtensionContext): number {
+/** The keepRecentTokens pi keeps when it compacts, unless settings say otherwise (pi's DEFAULT_COMPACTION_SETTINGS). */
+const KEEP_RECENT_TOKENS = 20_000;
+
+/**
+ * pi's transcript as pi would send it to another model, in tokens: characters / 4 (pi's
+ * estimateTokens, which rounds up per message, so never above pi's own), an image 1,200.
+ * `recent`: without pi's last compaction summary, what pi's next compaction would summarize from.
+ */
+function transcriptTokens(ctx: ExtensionContext, recent = false): number {
 	let chars = 0;
 	for (const m of (ctx.sessionManager as any).buildSessionProjection?.()?.messages ?? []) {
+		if ((recent && m?.role === "compactionSummary") || m?.excludeFromContext) continue;
 		for (const v of [m?.summary, m?.command, m?.output]) if (typeof v === "string") chars += v.length;
 		if (typeof m?.content === "string") chars += m.content.length;
 		else if (Array.isArray(m?.content))
-			for (const b of m.content) chars += b?.type === "image" ? 4800 : b?.type === "toolCall" ? JSON.stringify(b.arguments ?? {}).length : String(b?.text ?? b?.thinking ?? "").length;
+			for (const b of m.content) chars += b?.type === "image" ? 4800 : b?.type === "toolCall" ? String(b.name ?? "").length + JSON.stringify(b.arguments ?? {}).length : String(b?.text ?? b?.thinking ?? "").length;
 	}
-	return Math.ceil(chars / 4);
+	return Math.floor(chars / 4);
 }
 
-type CompactionSettings = { enabled?: boolean; reserveTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number }> };
+type CompactionSettings = { enabled?: boolean; reserveTokens?: number; keepRecentTokens?: number; modelOverrides?: Record<string, { reserveTokens?: number }> };
 
 /** Compatibility with pi versions that don't expose their effective settings to extensions. */
 function readCompactionSettings(file: string): CompactionSettings | undefined {
@@ -139,12 +147,24 @@ export default function antigravity(pi: ExtensionAPI) {
 	/** The session's context (session_start): its UI answers agy's approvals in a tab. */
 	let uiCtx: ExtensionContext | undefined;
 	let version = "";
-	/** agy compacted during this run and pi has not cut its transcript since (agent_settled). */
-	let agyCompacted = false;
+	/**
+	 * agy's compactions (onCompacted, /antigravity compact) counted, those a pi compaction has
+	 * followed (or that belong to a branch left), and the count when the running pi compaction
+	 * started: one that starts after it (an overlapping run) is still to follow. `agyTip`: pi's
+	 * branch tip at agy's last compaction.
+	 */
+	let agySeq = 0, coveredSeq = 0, startSeq = 0;
+	let agyTip: string | undefined;
 	/** Deckhand's own end-of-turn compaction is running; the branch tip it ran (or failed) at; the transcript estimate below which it is not tried again. */
 	let cutting = false;
 	let cutTip: string | undefined;
 	let cutFloor: number | undefined;
+	/** session_compact_failed events still to come from this extension's own { cancel: true }. */
+	let ownCancels = 0;
+	const noteAgyCompaction = (tip: string | undefined) => {
+		agySeq++;
+		agyTip = tip;
+	};
 	const live = new Map<string, { account: Account; ag: ReturnType<typeof createAntigravity> }>();
 
 	/** The accounts as accounts.json has them now (Deckhand may have changed it), `default` first. */
@@ -181,7 +201,7 @@ export default function antigravity(pi: ExtensionAPI) {
 		return a;
 	};
 
-	const compactionThreshold = (modelKey: string, window: number) => {
+	const compactionSettings = () => {
 		let global: CompactionSettings | undefined, project: CompactionSettings | undefined;
 		if (typeof pi.getSettings === "function") global = pi.getSettings().compaction;
 		else {
@@ -190,6 +210,15 @@ export default function antigravity(pi: ExtensionAPI) {
 			global = readCompactionSettings(path.join(dir, "settings.json"));
 			if (uiCtx?.isProjectTrusted?.()) project = readCompactionSettings(path.join(cwd, ".pi", "settings.json"));
 		}
+		return { global, project };
+	};
+	const keepRecentTokens = () => {
+		const { global, project } = compactionSettings();
+		const keep = project?.keepRecentTokens ?? global?.keepRecentTokens ?? KEEP_RECENT_TOKENS;
+		return Number.isSafeInteger(keep) && keep >= 0 ? keep : KEEP_RECENT_TOKENS;
+	};
+	const compactionThreshold = (modelKey: string, window: number) => {
+		const { global, project } = compactionSettings();
 		if ((project?.enabled ?? global?.enabled) === false) return undefined;
 		const reserve = project?.modelOverrides?.[modelKey]?.reserveTokens ?? global?.modelOverrides?.[modelKey]?.reserveTokens ?? project?.reserveTokens ?? global?.reserveTokens ?? 16_384;
 		return Number.isSafeInteger(reserve) && reserve >= 0 ? window - reserve : undefined;
@@ -261,7 +290,7 @@ export default function antigravity(pi: ExtensionAPI) {
 			getExtraPiTools: readExtraPiTools,
 			deferredProxyTool: DEFERRED_PROXY_TOOL,
 			onCompacted: ({ sessionId, piWillEmitCompact }) => {
-				agyCompacted = true;
+				noteAgyCompaction(uiCtx?.sessionManager?.getLeafId?.() ?? undefined);
 				if (!stopped) {
 					try {
 						pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId, deferred: piWillEmitCompact });
@@ -304,8 +333,9 @@ export default function antigravity(pi: ExtensionAPI) {
 		KILLERS.add(kill);
 
 		pi.on("session_start", async (_e: unknown, ctx: ExtensionContext) => {
-			agyCompacted = false;
-			cutTip = cutFloor = undefined;
+			agySeq = coveredSeq = startSeq = ownCancels = 0;
+			agyTip = cutTip = cutFloor = undefined;
+			cutting = false;
 			cwd = ctx.cwd || cwd;
 			uiCtx = ctx;
 			registry = (ctx as any).modelRegistry;
@@ -331,54 +361,67 @@ export default function antigravity(pi: ExtensionAPI) {
 		// agy compacts its own context; pi's transcript is cut by pi's own compaction (its summary
 		// written by agy: lib/antigravity.ts summarize) whenever agy compacts, so a switch to another
 		// model never sends a transcript far larger than what agy held:
-		// - threshold: once, right after agy's /compact at a turn's end; any other automatic one is
-		//   cancelled, as is overflow: agy's context is agy's to compact (no loop against agy).
+		// - threshold: once, right after agy's /compact at a turn's end (not in a print or json run,
+		//   a subagent child that ends there); any other automatic one is cancelled, as is overflow:
+		//   agy's context is agy's to compact (no loop against agy).
 		// - manual (/compact): agy's /compact on the live session first (cancelled if that fails),
-		//   then pi's. Deckhand's own end-of-turn compaction (agent_settled): pi's only.
+		//   then pi's; agy's is skipped when pi's cut would drop the answer that links pi's
+		//   transcript to agy's session (its next turn starts a new agy session from pi's summary).
+		// - Deckhand's own end-of-turn compaction (agent_settled): pi's only.
 		pi.on("session_before_compact", async (event, ctx) => {
+			const cancel = () => (ownCancels++, { cancel: true as const });
+			const proceed = () => ((startSeq = agySeq), undefined);
 			const ag = activeProvider(ctx);
-			if (!ag) return undefined;
-			if (event.signal?.aborted) return { cancel: true };
+			if (!ag) return proceed();
+			if (event.signal?.aborted) return cancel();
+			const sm = ctx.sessionManager;
+			const branch: any[] = event.branchEntries ?? sm.getBranch();
+			const entry = branch.findLast((e: any) => e.type === "message" && e.message.role === "assistant");
 			if (event.reason === "threshold" || event.reason === "overflow") {
-				if (event.reason !== "threshold") return { cancel: true };
-				const sm = ctx.sessionManager;
-				const entry = (event.branchEntries ?? sm.getBranch()).findLast((e: any) => e.type === "message" && e.message.role === "assistant");
+				if (event.reason !== "threshold") return cancel();
 				const answer = entry?.type === "message" && entry.message.role === "assistant" ? entry.message : undefined;
-				return ag.consumeAutoCompaction(sm.getSessionId?.() ?? "default", answer) ? undefined : { cancel: true };
+				if (!ag.consumeAutoCompaction(sm.getSessionId?.() ?? "default", answer)) return cancel();
+				return ctx.mode === "print" || ctx.mode === "json" ? cancel() : proceed();
 			}
-			if (cutting) return undefined;
+			if (cutting) return proceed();
+			const at = entry ? branch.findIndex((e: any) => e.id === entry.id) : -1;
+			if (at >= 0 && branch.findIndex((e: any) => e.id === event.preparation?.firstKeptEntryId) > at) return proceed();
 			const { r } = await compactActive(ag, ctx, event.signal);
 			if (r.status !== "compacted" && r.status !== "unverified" && r.status !== "no-session") {
 				if (ctx.hasUI) ctx.ui.notify(compactionNotice(r), "warning");
-				return { cancel: true };
+				return cancel();
 			}
-			return undefined;
+			return proceed();
 		});
 		pi.on("session_compact", async () => {
-			agyCompacted = false;
+			coveredSeq = Math.max(coveredSeq, startSeq);
 		});
 		pi.on("session_compact_failed", async (_e: unknown, ctx: ExtensionContext) => {
-			agyCompacted = false;
+			if (ownCancels > 0) return void ownCancels--; // this extension's own cancel: nothing failed
+			coveredSeq = Math.max(coveredSeq, startSeq);
 			cutTip = ctx.sessionManager.getLeafId?.() ?? undefined; // not tried again at this tip
 		});
-		// The end of a run: pi's compaction (ctx.compact) when agy compacted during the run and pi did
-		// not cut since (mid-turn, or below the threshold after the turn), or when pi's transcript
-		// outgrew the threshold while agy's context did not (a new agy session, an older transcript).
-		// Once per branch tip, never while a compaction runs, messages wait or agy still runs a step
-		// or tool call, and not again below the estimate where the last one failed or stayed above
-		// the threshold.
+		// The end of a run: pi's compaction (ctx.compact) when agy compacted on this branch and pi did
+		// not follow since (mid-turn, below the threshold after the turn, /antigravity compact), or
+		// when pi's transcript outgrew the threshold while agy's context did not (a new agy session,
+		// an older transcript). Never when pi would find nothing to compact (what it would summarize
+		// is under keepRecentTokens), while a compaction runs, messages wait or agy still runs a step
+		// or tool call; once per branch tip, and not again below the estimate where the last one
+		// failed or stayed above the threshold. An agy compaction on a branch left (/tree) is dropped.
 		pi.on("agent_settled", async (event: any, ctx: ExtensionContext) => {
+			const sm = ctx.sessionManager;
+			const tip = sm.getLeafId?.() ?? undefined;
+			if (agySeq > coveredSeq && agyTip && !sm.getBranch().some((e: any) => e.id === agyTip)) coveredSeq = agySeq;
 			const model = ctx.model;
 			const ag = activeProvider(ctx);
 			if (event?.aborted || cutting || !model || !ag || typeof ctx.compact !== "function") return;
-			if (ag.busy(ctx.sessionManager.getSessionId?.() ?? "default") || ctx.isIdle?.() === false) return;
+			if (ag.busy(sm.getSessionId?.() ?? "default") || ctx.isIdle?.() === false) return;
 			if (ctx.mode === "print" || ctx.mode === "json" || ctx.hasPendingMessages?.()) return; // a one-shot run ends here
-			const tip = ctx.sessionManager.getLeafId?.() ?? undefined;
 			const threshold = compactionThreshold(`${model.provider}/${model.id}`, model.contextWindow ?? 0);
 			if (!tip || tip === cutTip || threshold === undefined) return;
+			if (transcriptTokens(ctx, true) < keepRecentTokens()) return; // pi: "Nothing to compact (session too small)"
 			const estimate = transcriptTokens(ctx);
-			if (!agyCompacted && (estimate <= threshold || (cutFloor !== undefined && estimate < cutFloor + CUT_RETRY_GROWTH))) return;
-			agyCompacted = false;
+			if (agySeq <= coveredSeq && (estimate <= threshold || (cutFloor !== undefined && estimate < cutFloor + CUT_RETRY_GROWTH))) return;
 			cutting = true;
 			cutTip = tip;
 			ctx.compact({
@@ -929,7 +972,7 @@ export default function antigravity(pi: ExtensionAPI) {
 					const ag = activeProvider(ctx);
 					if (!ag) return ctx.ui.notify("Select an Antigravity model before compacting", "warning");
 					const { r } = await compactActive(ag, ctx, ctx.signal);
-					if (r.status === "compacted") agyCompacted = true; // pi's transcript follows at the next run's end
+					if (r.status === "compacted") noteAgyCompaction(ctx.sessionManager.getLeafId?.() ?? undefined); // pi's transcript follows at the next run's end
 					if (!stopped && r.status === "compacted") {
 						try {
 							pi.events?.emit(AGY_COMPACTED_EVENT, { sessionId: ctx.sessionManager.getSessionId?.() ?? "default", deferred: false });

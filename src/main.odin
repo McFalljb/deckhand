@@ -500,6 +500,7 @@ ui_do_menu :: proc(cmd: core.Command, label: string) {
 // First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
 FRAME_OVERLAY_NAMES := [?]string{
 	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
+	"picker_shadow", "picker",
 	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
 	"jobsheet_scrim", "act_scrim", "peek_scrim", "files_pane_drop", "files_drag", "linktip", "toast",
 	"tooltip", "pg_tooltip", "mod_prompt_scrim",
@@ -738,6 +739,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘K opens the palette from anywhere, and closes it
 	if e.type == .KEY_DOWN && e.key_code == .K && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if !palette_is_open() do palette_reset()
 		ui_do(core.Set_Focus{palette_is_open() ? "" : "palette"})
 		return
@@ -745,12 +747,14 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘P opens a file of the current project (the palette's file mode), and closes it
 	if e.type == .KEY_DOWN && e.key_code == .P && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		palette_open_files()
 		return
 	}
 	// ⇧⌘O opens symbol jump (palette pre-filled with "@") for the active editor, and closes it
 	if e.type == .KEY_DOWN && e.key_code == .O && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		palette_open_symbols()
 		app.key_taken = true
@@ -759,6 +763,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘J switches between Atlas and the previous session from anywhere (closing the palette).
 	if e.type == .KEY_DOWN && e.key_code == .J && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if palette_is_open() do ui_do(core.Set_Focus{""})
 		if state.home_open do atlas_page_close()
 		else do ui_do(core.Set_Home{open = true})
@@ -771,6 +776,7 @@ event :: proc(e: ^sapp.Event) {
 	// palette. The gear's popover: a click on the gear.
 	if e.type == .KEY_DOWN && only_cmd && (e.key_code == .COMMA || (e.key_code == .SLASH && !editor_takes_cmd_slash())) {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if e.key_code == .COMMA {
 			if settings_page_shown() do settings_page_close() // ⌘, again: back where it was opened from
@@ -782,6 +788,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘F: project-wide content search (project_search.odin), from anywhere
 	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if palette_is_open() do ui_do(core.Set_Focus{""})
 		project_search_toggle()
@@ -791,6 +798,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌥⇧⌘F: the left column's filter, from anywhere
 	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		filter_focus()
 		app.key_taken = true
@@ -799,6 +807,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘N: a new session in the selected project (⌘N is a new chat; both the harness picker, harness.odin)
 	if e.type == .KEY_DOWN && e.key_code == .N && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		action_run("new_session")
 		app.key_taken = true
@@ -808,6 +817,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘W unsplit; from anywhere but a text field
 	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		app.key_taken = true
 		return
@@ -815,6 +825,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘E: the Files tab with the keyboard, from anywhere; again: back to Sessions
 	if e.type == .KEY_DOWN && e.key_code == .E && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if files_shown() && state.focus_widget == "files" {
 			ui_do(core.Set_Left_Tab{tab = .Sessions})
@@ -830,12 +841,11 @@ event :: proc(e: ^sapp.Event) {
 		app.key_taken = false
 	}
 	if (e.type == .CHAR || e.type == .KEY_UP) && (app.key_taken || app.key_in_widget && state.focus_widget == "") do return
-	// an open menu (context or sort) takes all input until it closes
-	if menu.open && menu_event(e) {
-		if e.type == .KEY_DOWN do app.key_taken = true
+	// an open floating picker or context menu takes all input until it closes
+	if picker_open() && picker_event(e) {
 		return
 	}
-	if wt_menu.open && wt_menu_event(e) { 	// the Files tab's checkout switcher (ui_worktrees.odin)
+	if menu.open && menu_event(e) {
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return
 	}
@@ -1081,7 +1091,7 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Project_Search: project_search_click(int(hit)) // project search view (project_search.odin)
 		case Hit_Overflow:
 			menu_open_anchor(Menu_Overflow{key = u32(hit)}, anchor_of(clay.ID("banner_ov", u32(hit)), app.pointer))
-		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
+		case Hit_Menu_Row, Hit_Picker, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, picker_event, the divider, the popover, the sheet and the editor take these first
 		}
 		clay.SetPointerState(app.pointer, false)
 		app.redraw = true

@@ -928,6 +928,8 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return editor_tool_tip(int(x))
 	case Hit_Files:
 		return files_tip(x)
+	case Hit_Picker:
+		return picker_tip(x)
 	case Hit_Reload:
 		return reload_tip(x)
 	case Hit_Claude_Reload:

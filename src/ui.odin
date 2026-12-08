@@ -653,9 +653,9 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		}
 		files_drag_layout()
 		tab_drag_layout() // a tab being dragged: its drop indicator and ghost (panes_drag.odin)
-		wt_menu_layout(w, h)
 		ed_outline_layout(w, h)
 		menu_layout(w, h)
+		picker_layout(w, h)
 		settings_layout(w, h)
 		bell_layout(w, h)
 		shortcuts_layout(w, h)
@@ -695,6 +695,11 @@ field_text :: proc(id: clay.ElementId, f: ^Text_Field, placeholder: string) {
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	if mod_prompt_open() {
 		if state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
+		if mod_prompt_pick_searchable() do return &mod_prompt_ui.filter, clay.ID("mod_prompt_filter_text"), clay.ID("mod_prompt_filter_box")
+		return nil, {}, {}
+	}
+	if picker_open() && state.focus_widget != "atlas_skill_proj_filter" {
+		if picker_searchable() do return &picker.search, clay.ID("picker_search_text"), clay.ID("picker_search_box")
 		return nil, {}, {}
 	}
 	if job_sheet_open() do return &job_sheet.fields[job_sheet.focus], clay.ID("jstext"), clay.ID("jsfield", u32(job_sheet.focus))
@@ -2064,6 +2069,7 @@ Hit :: union {
 	Hit_Spage, // an item of the Settings page (ui_settings_page.odin)
 	Hit_Project_Search, // project-wide search controls and results (project_search.odin)
 	Hit_Overflow, // banner/bar `…` overflow menu trigger (ui_kit.odin)
+	Hit_Picker, // searchable virtualized floating picker (ui_picker.odin)
 }
 Hit_Attention :: distinct int // a core.Sidebar_View (the switch), ATTN_HIT_IDLE, ATTN_HIT_FOOTER
 Hit_Editor_Tool :: distinct int // button index
@@ -2115,6 +2121,7 @@ Hit_Sheet_Close :: struct {}
 
 ui_hit :: proc() -> Hit {
 	if mod_prompt_open() do return nil // mod_prompt covers everything under it (Z_MODAL_PROMPT)
+	if picker_open() && modal_open() do return picker_hit() // picker opened from inside another modal (Z_MODAL_POPOVER)
 	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside another modal (Z_MODAL_POPOVER)
 	if peek_is_open() do return peek_hit() // a peek's scrim covers everything: nothing under it is hit (ui_peek.odin)
 	if palette_is_open() {
@@ -2128,8 +2135,8 @@ ui_hit :: proc() -> Hit {
 	if action_item_open() do return action_item_hit() // and the action item overlay (ui_action_item.odin)
 	if settings_open() do return settings_hit() // and the settings popover
 	if bell_open() do return bell_hit() // and the bell's
+	if picker_open() do return picker_hit() // the floating picker covers everything too
 	if menu.open do return menu_hit() // the menu covers everything too
-	if wt_menu.open do return wt_menu_hit() // and the checkout switcher's (ui_worktrees.odin)
 	if h := toolbar_hit(); h != nil do return h
 	if h := ui_hit_lookup(); h != nil do return h // layout-registered interactive controls (ui_kit.odin)
 	// the per-tab bars below are tested with the ids of the pane under the pointer (cid)
@@ -2215,12 +2222,12 @@ multiline_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand), shown: st
 // Caret, selection and composition underline of the focused field (after
 // ui_draw). Also remembers the caret for the input method's candidate window.
 ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
-	if mod_prompt_open() && state.mod_prompt.kind != .Input do return
+	if mod_prompt_open() && state.mod_prompt.kind != .Input && !mod_prompt_pick_searchable() do return
 	f, text_id, box_id := focused_field()
 	if f == nil do return
 	d := clay.GetElementData(text_id)
 	if !d.found do return
-	if !mod_prompt_open() && (job_sheet_open() || action_item_open()) {
+	if !mod_prompt_open() && !picker_open() && (job_sheet_open() || action_item_open()) {
 		// multi-line sheets draw their own caret and composition;
 		// the input method's candidate window goes under that caret
 		r: [4]f32

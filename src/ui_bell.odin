@@ -440,6 +440,7 @@ Overlay :: enum u8 {
 	Setup,
 	Palette,
 	Menu,
+	Picker,
 	Checkouts, // the Files tab's checkout switcher (ui_worktrees.odin)
 	Deck,
 	Settings_Page, // the Settings page in the centre (ui_settings_page.odin)
@@ -458,7 +459,8 @@ overlays_shown :: proc() -> bit_set[Overlay] {
 	if setup_open() do o += {.Setup}
 	if palette_is_open() do o += {.Palette}
 	if menu.open do o += {.Menu}
-	if wt_menu.open do o += {.Checkouts}
+	if picker_open() do o += {.Picker}
+	if wt_menu_is_open() do o += {.Checkouts}
 	if deck_shown() do o += {.Deck}
 	if settings_page_shown() do o += {.Settings_Page}
 	if job_sheet_open() do o += {.Job_Sheet}

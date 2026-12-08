@@ -27,7 +27,7 @@ modal_open :: proc() -> bool {
 // Single source of truth for whether any floating overlay covers the window/panes.
 // Reconciles drawer.odin's over_overlay() and browser_polish.odin's duplicate predicate.
 overlay_active :: proc() -> bool {
-	return modal_open() || menu.open || wt_menu.open || ed_outline.open || settings_open() || bell_open()
+	return modal_open() || picker_open() || menu.open || ed_outline.open || settings_open() || bell_open()
 }
 
 // Z-index for a popover/menu: elevates above any open modal automatically.
@@ -47,9 +47,10 @@ overlay_modal_event :: proc(e: ^sapp.Event) -> bool {
 		if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return true
 		if e.type == .FILES_DROPPED do return true
 		// Highest Z layer wins:
-		// 1. Mod prompt (Z_MODAL_PROMPT = 24) has no child menus; beats pre-existing menus & lower modals.
+		// 1. Mod prompt (Z_MODAL_PROMPT = 24) has no child menus; beats pre-existing menus/pickers & lower modals.
 		if mod_prompt_open() do return mod_prompt_event(e)
-		// 2. Popover/menu opened over another modal (e.g. job_sheet dropdowns at Z_MODAL_POPOVER)
+		// 2. Popover/picker/menu opened over another modal (e.g. job_sheet dropdowns at Z_MODAL_POPOVER)
+		if picker_open() && modal_open() do return picker_event(e)
 		if menu.open && modal_open() do return menu_event(e)
 		// 3. Job sheet or Action item (Z_MODAL = 20)
 		if job_sheet_open() do return job_sheet_event(e)

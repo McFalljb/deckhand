@@ -30,6 +30,7 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	core.home_root = dir
 	defer {
 		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		if picker_open() do picker_close()
 		if menu.open do menu_close()
 		core.jobs_reset()
 		core.jobs_rows_free_all()
@@ -96,35 +97,35 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	sheet_click({what = .Preview})
 	testing.expect(t, !job_sheet.show_note, "preview toggled off")
 
-	// Menu_Job_Model shows pi's default (from settings.json), NOT Same as Atlas
-	menu_open(Menu_Job_Model{}, {0, 0})
-	mitems := menu_items()
-	testing.expect(t, len(mitems) >= 3, "model menu has default, models/sep, custom")
-	testing.expect_value(t, mitems[0].label, "pi's default (google/gemini-2.5-pro)")
-	testing.expect_value(t, mitems[len(mitems) - 1].label, "Custom model…")
+	// Job Model picker shows pi's default (from settings.json), NOT Same as Atlas, plus provider-grouped models
+	picker_open_job_model({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is_job_model(), "job model picker open")
+	testing.expect(t, len(picker.options) >= 3, "model picker has default, models, custom")
+	testing.expect_value(t, picker.options[0].label, "pi's default (google/gemini-2.5-pro)")
+	testing.expect_value(t, picker.options[len(picker.options) - 1].label, "Custom model…")
 
-	// Outside-menu MOUSE_SCROLL is swallowed cleanly while menu is open
+	// Outside-picker MOUSE_SCROLL is swallowed cleanly while picker is open
 	scroll_ev := sapp.Event{type = .MOUSE_SCROLL, mouse_x = -500, mouse_y = -500, scroll_y = -3}
-	testing.expect(t, job_sheet_event(&scroll_ev), "scroll swallowed while menu open")
-	testing.expect(t, menu.open, "menu stays open on scroll")
+	testing.expect(t, job_sheet_event(&scroll_ev), "scroll swallowed while picker open")
+	testing.expect(t, picker_open(), "picker stays open on scroll")
 
-	// Escape while menu is open closes ONLY the menu, NOT the job sheet
+	// Escape while picker is open closes ONLY the picker, NOT the job sheet
 	esc_ev := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
-	testing.expect(t, job_sheet_event(&esc_ev), "escape handled by menu")
-	testing.expect(t, !menu.open, "menu closed on Escape")
-	testing.expect(t, job_sheet_open(), "job sheet remains open after menu Escape")
+	testing.expect(t, job_sheet_event(&esc_ev), "escape handled by picker")
+	testing.expect(t, !picker_open(), "picker closed on Escape")
+	testing.expect(t, job_sheet_open(), "job sheet remains open after picker Escape")
 
-	menu_open(Menu_Job_Owner{}, {0, 0})
-	oitems := menu_items()
-	testing.expect(t, len(oitems) >= 2, "owner menu has Chats and None")
-	menu_close()
+	picker_open_job_owner({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is_job_owner(), "job owner picker open")
+	testing.expect(t, len(picker.options) >= 2, "owner picker has Chats and None")
+	picker_close()
 
-	// Menu_Review_Model shows "Not set (reviews paused)" when empty and includes live pi models
-	menu_open(Menu_Review_Model{}, {0, 0})
-	ritems := menu_items()
-	testing.expect(t, len(ritems) >= 3, "review model menu populated")
-	testing.expect_value(t, ritems[0].label, "Not set (reviews paused)")
-	menu_close()
+	// Review Model picker shows "Not set (reviews paused)" when empty and includes live pi models
+	picker_open_review_model({0, 0, 200, 28})
+	testing.expect(t, picker_open() && picker_is_review_model(), "review model picker open")
+	testing.expect(t, len(picker.options) >= 3, "review model picker populated")
+	testing.expect_value(t, picker.options[0].label, "Not set (reviews paused)")
+	picker_close()
 
 	// Close sheet cleanly
 	testing.expect(t, core.run_command(core.Job_Sheet{open = false}, ui).ok)
@@ -150,6 +151,7 @@ job_sheet_open_in_editor_discard_guard :: proc(t: ^testing.T) {
 	core.home_root = dir
 	defer {
 		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		if picker_open() do picker_close()
 		if menu.open do menu_close()
 		core.jobs_reset()
 		core.jobs_rows_free_all()

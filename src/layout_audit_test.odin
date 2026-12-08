@@ -140,11 +140,11 @@ containers :: proc(overlay: bool) -> [dynamic]Box {
 		return d.found
 	}
 	if overlay {
-		for name in ([]string{"settings_pop", "menu", "wt_menu", "wtnote", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot", "act_box", "jobsheet_box", "mod_prompt_overlay", "palette_box", "shortcuts_box"}) do one(&out, name)
+		for name in ([]string{"settings_pop", "menu", "picker", "picker_search_box", "picker_presets", "picker_list", "picker_custom", "picker_err", "picker_foot", "wt_menu", "wtnote", "bell_pop", "bell_head", "bell_markall", "bell_clear", "bell_list", "setup_box", "setup_head", "setup_body", "setup_foot", "act_box", "jobsheet_box", "mod_prompt_overlay", "mod_prompt_filter_box", "mod_prompt_list", "palette_box", "shortcuts_box"}) do one(&out, name)
 		for i in u32(0) ..< u32(len(Pop_Item)) do one(&out, "pop", i) // some rows show only at times (Reload pi): every id
 		one(&out, "bell_grid_head")
 		for i in u32(0) ..< 4 do one(&out, "bell_grid_row", i)
-		for name in ([]string{"menurow", "wtrow", "wtmore", "wthead", "bellrow", "bell_group", "setupopt", "setupbtn"}) do for i in u32(0) ..< 64 do if !one(&out, name, i) && i > 16 do break
+		for name in ([]string{"menurow", "picker_row", "picker_more", "picker_head", "picker_preset", "wtrow", "wtmore", "wthead", "bellrow", "bell_group", "setupopt", "setupbtn", "mod_prompt_item"}) do for i in u32(0) ..< 64 do if !one(&out, name, i) && i > 16 do break
 		return out
 	}
 	for name in ([]string{"sidebar", "sidebar_top", "lefttabs", "filter_box", "quick", "nav", "tabs", "tabs_scroll", "ed_tools", "right", "centre", "files_head", "wt_switch", "files_filter_box", "rename_field", "new", "newchatrow", "waitingfiltered", "search", "homebutton", "confirm_bar", "update_bar", "reload_bar", "restart_bar", "claude_reload_bar", "claude_update_bar", "dead_bar", "holder_bar", "cl_held_bar", "cl_status_bar", "cm_strip", "cm_ask_bar", "modbar", "bell", "bell_badge", "jobs_head", "jobs_list", "jobs_paused", "jobs_limits", "atlas_notes_line", "atlas_health_card", "spage", "spnav", "spbody", "sp_search_box", "sp_edit_box", "upage"}) do one(&out, name)
@@ -2070,4 +2070,128 @@ layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
 	}
 
 	testing.expectf(t, problems == 0, "%d hardened adversarial layout problems", problems)
+}
+
+@(test)
+layout_audit_ui_picker_narrow_and_dpi2 :: proc(t: ^testing.T) {
+	context.allocator = au_reset("")
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	defer {
+		if picker_open() do picker_close()
+		picker_destroy()
+		state.mod_prompt = {}
+		delete(mod_prompt_ui.field.buf)
+		delete(mod_prompt_ui.filter.buf)
+		mod_prompt_ui = {}
+		app.dpi = 1
+		fonts_apply(theme_font_config(theme()), 1)
+	}
+
+	problems := 0
+	check :: proc(t: ^testing.T, cmds: clay.ClayArray(clay.RenderCommand), tag: string, w, h: f32, problems: ^int) {
+		for b in audit(cmds, tag, w, h = h) {
+			testing.expectf(t, false, "%s", b)
+			problems^ += 1
+		}
+	}
+
+	// Build 260 provider-grouped model options with long realistic IDs.
+	provs := [4]string{"anthropic", "antigravity", "claude-bridge", "openai-codex"}
+	model_opts := make([dynamic]Picker_Option, 0, 260, context.temp_allocator)
+	for i in 0 ..< 260 {
+		p := provs[i % 4]
+		append(&model_opts, Picker_Option{
+			id           = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", p, i),
+			label        = fmt.tprintf("very-long-model-identifier-preview-2026-%03d", i),
+			group        = p,
+			detail       = i % 2 == 0 ? "thinking" : "",
+			search_extra = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", p, i),
+			checked      = i == 3,
+		})
+	}
+
+	// Build 40 multi-select project options with long paths and badges.
+	multi_opts := make([dynamic]Picker_Option, 0, 40, context.temp_allocator)
+	for i in 0 ..< 40 {
+		append(&multi_opts, Picker_Option{
+			id      = fmt.tprintf("/Users/developer/workspace/organization-monorepo/service-component-%02d", i),
+			label   = fmt.tprintf("service-component-with-long-name-%02d", i),
+			detail  = fmt.tprintf("~/workspace/organization-monorepo/service-component-%02d", i),
+			badge   = i == 0 ? "focused" : (i == 1 ? "open" : ""),
+			checked = i < 3,
+		})
+	}
+	multi_presets := [?]Picker_Preset{
+		{id = "global", label = "Global (all)", active = false},
+		{id = "only_focused", label = "Only service-component-with-long-name-00", active = false},
+		{id = "all", label = "All"},
+	}
+
+	for dpi in ([2]f32{1, 2}) {
+		app.dpi = dpi
+		fonts_apply(theme_font_config(theme()), dpi)
+		for log_w in ([2]f32{WINDOW_MIN_W, 1024}) {
+			for log_h in ([2]f32{540, 860}) {
+				w := log_w * dpi
+				h := log_h * dpi
+
+				// 1. Single-select 260-model picker anchored near top-right (tests horizontal clamp + scroll_thumb + custom footer).
+				picker_open_with({
+					mode         = .Single,
+					target       = Picker_Custom{},
+					anchor       = {w - px(140), px(90), px(120), px(28)},
+					searchable   = true,
+					allow_custom = true,
+					placeholder  = "Search models (provider/id)…",
+				}, model_opts[:])
+				tf_set(&picker.search, "claude")
+				picker_rebuild_rows()
+				cmds1 := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("picker")).found, "single picker laid out")
+				testing.expect(t, clay.GetElementData(clay.ID("picker_custom")).found, "custom footer laid out")
+				check(t, cmds1, fmt.tprintf("picker-single dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
+				picker_close()
+
+				// 2. Multi-select 40-item picker anchored near bottom edge (tests flip-above + presets + footer + scroll_thumb).
+				picker_open_with({
+					mode            = .Multi,
+					target          = Picker_Custom{},
+					anchor          = {px(40), h - px(48), px(180), px(28)},
+					searchable      = true,
+					empty_means_all = true,
+					empty_all_label = "All projects (Global)",
+					apply_label     = "Apply",
+					presets         = multi_presets[:],
+				}, multi_opts[:])
+				cmds2 := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("picker")).found, "multi picker laid out")
+				testing.expect(t, clay.GetElementData(clay.ID("picker_foot")).found, "multi picker footer laid out")
+				testing.expect(t, picker.box_rect[1] + picker.box_rect[3] <= h - px(SP_2) + 1, "flipped picker stays inside viewport")
+				check(t, cmds2, fmt.tprintf("picker-multi-flip dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
+				picker_close()
+
+				// 3. Mod .Pick prompt with 40 long options + search filter + scroll_thumb.
+				mod_items := make([dynamic]string, 0, 40, context.temp_allocator)
+				for i in 0 ..< 40 {
+					append(&mod_items, fmt.tprintf("very-long-mod-pick-option-for-narrow-window-verification-%02d", i))
+				}
+				state.mod_prompt = {
+					request_id = u64(1000 + int(dpi) * 100 + int(log_w)),
+					kind       = .Pick,
+					mod_id     = "audit-mod",
+					prompt     = "Select one of many long options without overflowing narrow viewports",
+					items      = mod_items,
+				}
+				mod_prompt_ui = {}
+				cmds3 := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("mod_prompt_filter_box")).found, "mod_prompt filter laid out")
+				testing.expect(t, clay.GetElementData(clay.ID("mod_prompt_thumb")).found, "mod_prompt thumb laid out")
+				check(t, cmds3, fmt.tprintf("mod-prompt-pick dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
+				state.mod_prompt = {}
+				mod_prompt_ui = {}
+			}
+		}
+	}
+
+	testing.expectf(t, problems == 0, "%d picker layout audit problems", problems)
 }

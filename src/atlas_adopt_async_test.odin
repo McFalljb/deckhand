@@ -690,8 +690,8 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 		testing.expect(t, o.name != "remote-one" && o.name != "temp-one" && o.name != "chats-one", "excluded project leaked into picker")
 	}
 
-	vis, total := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "", ATLAS_SKILL_PICKER_MAX_ROWS, context.temp_allocator)
-	testing.expect_value(t, len(vis), ATLAS_SKILL_PICKER_MAX_ROWS)
+	vis, total := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "", 0, context.temp_allocator)
+	testing.expect_value(t, len(vis), 1204) // uncapped: virtualized by ui_picker
 	testing.expect_value(t, total, 1204) // 1200 + pinned + open + focused + moved selected
 	testing.expect_value(t, vis[0].canonical, "/moved/legacy-repo")
 	testing.expect(t, vis[0].selected, "currently selected missing/moved project must sort first")
@@ -705,7 +705,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	testing.expect_value(t, vis[5].canonical, "/fake/workspace/proj-1198")
 
 	// Substring filtering across all 1,200+ projects finds deep match beyond row 12.
-	vis_q, total_q := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "proj-0042", ATLAS_SKILL_PICKER_MAX_ROWS, context.temp_allocator)
+	vis_q, total_q := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "proj-0042", 0, context.temp_allocator)
 	testing.expect_value(t, total_q, 1)
 	testing.expect_value(t, len(vis_q), 1)
 	testing.expect_value(t, vis_q[0].canonical, "/fake/workspace/proj-0042")

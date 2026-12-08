@@ -201,11 +201,6 @@ Menu_Target :: union {
 	Menu_Tab, // a tab (right click: ui_panes.odin)
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
-	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
-	Menu_Subprof_Model, // Atlas Page -> Subagent Profiles model picker
-	Menu_Subprof_Thinking, // Atlas Page -> Subagent Profiles thinking picker
-	Menu_Job_Model, // Job sheet -> Model dropdown picker (ui_job_sheet.odin)
-	Menu_Job_Owner, // Job sheet -> Project dropdown picker (ui_job_sheet.odin)
 	Menu_Panel_Row, // a right-sidebar panel row (right click: ui_panel.odin)
 	Menu_Overflow, // banner/bar `…` overflow actions (ui_kit.odin)
 }
@@ -224,22 +219,6 @@ Menu_Panel_Row :: struct {
 	valid:    bool,
 }
 
-Menu_Review_Model :: struct {}
-Menu_Subprof_Model :: struct {
-	role:        string,
-	scope:       string,
-	project_cwd: string,
-	current:     string,
-}
-Menu_Subprof_Thinking :: struct {
-	role:        string,
-	scope:       string,
-	project_cwd: string,
-	current:     string,
-}
-Menu_Job_Model :: struct {}
-Menu_Job_Owner :: struct {}
-
 Menu_Machine :: distinct u64 // its number
 
 Menu :: struct {
@@ -248,8 +227,6 @@ Menu :: struct {
 	at:             [2]f32, // framebuffer px
 	anchor:         [4]f32, // trigger bounding box {x, y, w, h} (w=h=0 for point/context menus)
 	selected:       int, // keyboard selection, -1 = none
-	models:         [dynamic]core.Pi_Model_Entry, // heap snapshot taken once in menu_open
-	default_model:  string, // heap snapshot of pi_default_model() taken once in menu_open
 	panel_actions:  [dynamic]Menu_Panel_Action, // heap snapshot of Menu_Panel_Row actions taken once in menu_open
 	overflow_items: [dynamic]UI_Overflow_Item, // heap snapshot of Menu_Overflow actions taken once in menu_open
 }
@@ -260,6 +237,7 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 }
 
 menu_open_anchor :: proc(target: Menu_Target, anchor: [4]f32) {
+	if picker_open() do picker_close(cancelled = true)
 	menu_close()
 	scroll_reset(clay.ID("menu"))
 	scroll_reset(clay.ID("menu_list"))
@@ -268,8 +246,6 @@ menu_open_anchor :: proc(target: Menu_Target, anchor: [4]f32) {
 	if s, ok := target.(Menu_Session); ok do menu.target = Menu_Session{s.project_id, strings.clone(s.pi_session_id), strings.clone(s.info), s.session}
 	if f, ok := target.(Menu_Files); ok do menu.target = Menu_Files{strings.clone(f.path), f.page}
 	if w, ok := target.(Menu_Worktree); ok do menu.target = Menu_Worktree{strings.clone(w.path), strings.clone(w.branch)}
-	if sm, ok := target.(Menu_Subprof_Model); ok do menu.target = Menu_Subprof_Model{strings.clone(sm.role), strings.clone(sm.scope), strings.clone(sm.project_cwd), strings.clone(sm.current)}
-	if st, ok := target.(Menu_Subprof_Thinking); ok do menu.target = Menu_Subprof_Thinking{strings.clone(st.role), strings.clone(st.scope), strings.clone(st.project_cwd), strings.clone(st.current)}
 	if j, ok := target.(Menu_Job); ok do menu.target = Menu_Job{strings.clone(j.id)}
 	if m, ok := target.(Menu_Browser); ok {
 		m.link = strings.clone(m.link)
@@ -305,16 +281,6 @@ menu_open_anchor :: proc(target: Menu_Target, anchor: [4]f32) {
 		menu.target = snap
 	}
 	#partial switch _ in target {
-	case Menu_Job_Model, Menu_Review_Model, Menu_Subprof_Model:
-		heap := runtime.heap_allocator()
-		if menu.models.allocator.procedure == nil do menu.models = make([dynamic]core.Pi_Model_Entry, heap)
-		snap := core.pi_models_snapshot(context.temp_allocator)
-		for m in snap[:min(len(snap), core.PI_MODELS_WIRE_MAX)] {
-			append(&menu.models, core.Pi_Model_Entry{id = strings.clone(m.id, heap), thinking = m.thinking})
-		}
-		if dm := core.pi_default_model(context.temp_allocator); dm != "" {
-			menu.default_model = strings.clone(dm, heap)
-		}
 	case Menu_Overflow:
 		ov, _ := target.(Menu_Overflow)
 		heap := runtime.heap_allocator()
@@ -370,21 +336,7 @@ menu_close :: proc() {
 		delete(w.path)
 		delete(w.branch)
 	}
-	if sm, ok := menu.target.(Menu_Subprof_Model); ok {
-		delete(sm.role)
-		delete(sm.scope)
-		delete(sm.project_cwd)
-		delete(sm.current)
-	}
-	if st, ok := menu.target.(Menu_Subprof_Thinking); ok {
-		delete(st.role)
-		delete(st.scope)
-		delete(st.project_cwd)
-		delete(st.current)
-	}
 	heap := runtime.heap_allocator()
-	for m in menu.models do delete(m.id, heap)
-	clear(&menu.models)
 	for a in menu.panel_actions {
 		delete(a.id, heap)
 		delete(a.label, heap)
@@ -400,8 +352,6 @@ menu_close :: proc() {
 		}
 	}
 	clear(&menu.overflow_items)
-	delete(menu.default_model, heap)
-	menu.default_model = ""
 	menu.target = nil
 	menu.open = false
 	app.redraw = true
@@ -558,93 +508,6 @@ menu_items :: proc() -> []core.Menu_Item {
 		handoff_items(&items, u64(t))
 	case Menu_Pi_Handoff:
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
-	case Menu_Review_Model:
-		cur := state.settings.review_model
-		append(&items, core.Menu_Item{label = "Not set (reviews paused)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
-		am := core.agent_model()
-		if am != "" {
-			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})
-		}
-		am_base, _ := core.agent_model_split(am)
-		cur_seen := cur == "" || cur == am
-		added_any := false
-		for m in menu.models {
-			if m.id == am || m.id == am_base do continue
-			if !added_any {
-				sep(&items)
-				added_any = true
-			}
-			if cur == m.id do cur_seen = true
-			append(&items, core.Menu_Item{label = m.id, check = cur == m.id, cmd = core.Set_Review_Model{model = m.id}})
-		}
-		if !cur_seen {
-			append(&items, core.Menu_Item{label = cur, check = true, cmd = core.Set_Review_Model{model = cur}})
-		}
-		append(&items, core.Menu_Item{sep = true})
-		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
-	case Menu_Subprof_Model:
-		cur := t.current
-		append(&items, core.Menu_Item{
-			label = "Inherit (parent default)",
-			check = cur == "" || cur == "inherit",
-			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string("")},
-		})
-		cur_seen := cur == "" || cur == "inherit"
-		if len(menu.models) > 0 {
-			sep(&items)
-			for m in menu.models {
-				if cur == m.id do cur_seen = true
-				append(&items, core.Menu_Item{
-					label = m.id,
-					check = cur == m.id,
-					cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(m.id)},
-				})
-			}
-		}
-		if !cur_seen {
-			sep(&items)
-			append(&items, core.Menu_Item{
-				label = cur,
-				check = true,
-				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(cur)},
-			})
-		}
-	case Menu_Subprof_Thinking:
-		cur := t.current
-		append(&items, core.Menu_Item{
-			label = "Default",
-			check = cur == "",
-			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string("")},
-		})
-		sep(&items)
-		for lvl in ([7]string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}) {
-			append(&items, core.Menu_Item{
-				label = lvl,
-				check = cur == lvl,
-				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string(lvl)},
-			})
-		}
-	case Menu_Job_Model:
-		base, _ := job_sheet_model_parts()
-		def_label := menu.default_model != "" ? fmt.tprintf("pi's default (%s)", menu.default_model) : "pi's default"
-		append(&items, core.Menu_Item{label = def_label, check = base == "" && !job_sheet.custom_model})
-		base_seen := base == ""
-		if len(menu.models) > 0 {
-			sep(&items)
-			for m in menu.models {
-				if m.id == base do base_seen = true
-				append(&items, core.Menu_Item{label = m.id, check = !job_sheet.custom_model && base == m.id})
-			}
-		}
-		if !base_seen && !job_sheet.custom_model {
-			append(&items, core.Menu_Item{label = base, check = true})
-		}
-		sep(&items)
-		append(&items, core.Menu_Item{label = "Custom model…", check = job_sheet.custom_model})
-	case Menu_Job_Owner:
-		for c in job_sheet.choices {
-			append(&items, core.Menu_Item{label = c.label, keys = clip_path_left(c.folder, px(MENU_W_MAX * 0.45), FONT_UI_SMALL), check = c.value == job_sheet.owner})
-		}
 	case Menu_Sort:
 		sec := core.Sort_Section(t)
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})
@@ -790,17 +653,6 @@ menu_run :: proc(i: int) {
 	} else if mm, ok := target.(Menu_Machine); ok && strings.has_prefix(it.label, "Add folder on ") {
 		palette_open_folders(u64(mm)) // the palette asks for the path
 		ui_do(core.Set_Focus{"palette"})
-	} else if _, ok := target.(Menu_Job_Model); ok {
-		if i == 0 {
-			job_sheet_pick_model("", false)
-		} else if it.label == "Custom model…" {
-			base, _ := job_sheet_model_parts()
-			job_sheet_pick_model(base, true)
-		} else {
-			job_sheet_pick_model(it.label, false)
-		}
-	} else if _, ok := target.(Menu_Job_Owner); ok {
-		job_sheet_pick_owner(i)
 	} else if _, ok := target.(Menu_Overflow); ok {
 		if i >= 0 && i < len(menu.overflow_items) && !menu.overflow_items[i].disabled {
 			item := menu.overflow_items[i]

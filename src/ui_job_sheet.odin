@@ -78,11 +78,10 @@ JOB_ACCESS_CHOICES := [?]string{"read", "full"}
 JOB_NOTIFY_CHOICES := [?]string{"always", "attention", "never"}
 SHEET_THINKING_VALUES := [?]string{"", "off", "minimal", "low", "medium", "high", "xhigh"}
 SHEET_THINKING_LABELS := [?]string{"Default", "Off", "Minimal", "Low", "Medium", "High", "XHigh"}
-SHEET_OWNER_MAX :: 40 // projects listed in the picker
 
 Sheet_Hit_Kind :: enum u8 {
 	Field,       // 0: index Sheet_Field
-	Owner_Menu,  // 1: opens Menu_Job_Owner (preserves original index of Owner)
+	Owner_Menu,  // 1: opens Picker_Job_Owner (preserves original index of Owner)
 	Preset,      // 2: index Sched_Preset
 	Access,      // 3
 	Notify,      // 4
@@ -92,7 +91,7 @@ Sheet_Hit_Kind :: enum u8 {
 	Cancel,      // 8: jsbtn 8
 	Save,        // 9: jsbtn 9
 	Reload,      // 10: jsbtn 10 (the note changed on disk: read it again)
-	Model_Menu,  // 11: opens Menu_Job_Model
+	Model_Menu,  // 11: opens Picker_Job_Model
 	Thinking,    // 12: index SHEET_THINKING_VALUES
 	Open_Editor, // 13: opens existing job note in Deckhand's editor
 }
@@ -172,8 +171,7 @@ sheet_owners_build :: proc() {
 	})
 	add :: proc(label, value, folder: string) {append(&job_sheet.choices, Sheet_Owner{strings.clone(label), strings.clone(value), strings.clone(folder)})}
 	found := false
-	for p, i in ps {
-		if i >= SHEET_OWNER_MAX do break
+	for p in ps {
 		t := core.path_tilde(p.cwd)
 		if t == u.owner do found = true
 		add(core.project_display(p^), t, t)
@@ -247,12 +245,9 @@ sheet_fill :: proc(f: Job_Form) {
 	sheet_owners_build()
 }
 
-// Closes any dropdown menu opened from the job sheet.
+// Closes any dropdown picker opened from the job sheet.
 job_sheet_close_menus :: proc() {
-	if !menu.open do return
-	#partial switch _ in menu.target {
-	case Menu_Job_Model, Menu_Job_Owner: menu_close()
-	}
+	if picker_is_job_model() || picker_is_job_owner() do picker_close(cancelled = true)
 }
 
 // Non-blocking focus take/release on separate core (avoids 250ms self-deadlock while core awaits
@@ -760,8 +755,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	if clay.UI()(row("", lw)) {
 		sheet_label("Project", lw)
 		olabel, ofolder := sheet_owner_display()
-		_, owner_open := menu.target.(Menu_Job_Owner)
-		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, menu.open && owner_open)
+		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, picker_is_job_owner())
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Schedule", lw)
@@ -791,8 +785,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	if clay.UI()(row("", lw)) {
 		sheet_label("Model", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-			_, model_open := menu.target.(Menu_Job_Model)
-			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", menu.open && model_open)
+			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is_job_model())
 			if u.custom_model do sheet_field(.Model, field_w = ctrl_w)
 		}
 	}
@@ -1024,10 +1017,9 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		tf.cursor = len(tf.buf)
 		tf.anchor = tf.cursor
 	case .Owner_Menu:
-		menu_open_anchor(Menu_Job_Owner{}, anchor_of(clay.ID("jsowner_btn"), app.pointer))
+		picker_open_job_owner(anchor_of(clay.ID("jsowner_btn"), app.pointer))
 	case .Model_Menu:
-		core.pi_models_refresh()
-		menu_open_anchor(Menu_Job_Model{}, anchor_of(clay.ID("jsmodel_btn"), app.pointer))
+		picker_open_job_model(anchor_of(clay.ID("jsmodel_btn"), app.pointer))
 	case .Thinking:
 		if h.index >= 0 && h.index < len(SHEET_THINKING_VALUES) {
 			job_sheet_pick_thinking(SHEET_THINKING_VALUES[h.index])
@@ -1083,6 +1075,9 @@ sheet_tab_order :: proc() -> []Sheet_Field {
 
 // Input while the sheet shows: it takes everything but ⌘Q.
 job_sheet_event :: proc(e: ^sapp.Event) -> bool {
+	if picker_open() {
+		return picker_event(e)
+	}
 	if menu.open {
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return menu_event(e)

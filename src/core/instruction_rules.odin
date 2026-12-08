@@ -961,6 +961,23 @@ rule_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: R
 	return store, ""
 }
 
+// Package-internal read-only lookup of a rule proposal in instruction-rules.json by proposal_id.
+@(private = "package")
+rule_proposal_lookup :: proc(proposal_id: string, allocator := context.temp_allocator) -> (prop: Rule_Proposal, found: bool, err: string) {
+	pid := strings.trim_space(proposal_id)
+	if pid == "" do return {}, false, ""
+	sync.lock(&rules_mu)
+	store, lerr := rule_store_load_locked(allocator)
+	sync.unlock(&rules_mu)
+	if lerr != "" do return {}, false, lerr
+	for p in store.proposals {
+		if p.id == pid {
+			return p, true, ""
+		}
+	}
+	return {}, false, ""
+}
+
 @(private = "file")
 rule_write_str_array :: proc(b: ^strings.Builder, items: []string) {
 	strings.write_byte(b, '[')

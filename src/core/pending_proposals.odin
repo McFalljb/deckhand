@@ -788,6 +788,18 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 }
 
 @(private = "file")
+proposal_rule_text_loosens_safety :: proc(rule_text: string) -> bool {
+	rem := strings.trim_space(rule_text)
+	if rem == "" do return false
+	lines := make([dynamic]string, 0, 4, context.temp_allocator)
+	for ln in strings.split_lines_iterator(&rem) {
+		t := strings.trim_space(ln)
+		if t != "" do append(&lines, t)
+	}
+	return rule_detect_safety_loosening(nil, lines[:])
+}
+
+@(private = "file")
 pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Proposal) -> bool {
 	switch p.kind {
 	case "skill_patch":
@@ -799,11 +811,12 @@ pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Propos
 		strings.write_byte(b, '}')
 		return true
 	case "rule_proposal":
+		eff_loosening := p.rule_safety_loosening || proposal_rule_text_loosens_safety(p.rule_text)
 		strings.write_string(b, `{"rule_text":`); json_quote(b, p.rule_text)
 		strings.write_string(b, `,"rule_target":`); json_quote(b, p.rule_target)
 		strings.write_string(b, `,"rule_id":`); json_quote(b, p.rule_id)
 		strings.write_string(b, `,"rule_project_root":`); json_quote(b, p.rule_project_root)
-		fmt.sbprintf(b, `,"rule_safety_loosening":%v}`, p.rule_safety_loosening)
+		fmt.sbprintf(b, `,"rule_safety_loosening":%v}`, eff_loosening)
 		return true
 	case "triggered_lesson":
 		strings.write_string(b, `{"trigger_kind":`); json_quote(b, p.trigger_kind)
@@ -821,8 +834,8 @@ pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Propos
 			if i > 0 do strings.write_byte(b, ',')
 			json_quote(b, ct)
 		}
-		strings.write_string(b, `],"cleanup_replacement":`); json_quote(b, p.cleanup_replacement)
-		strings.write_string(b, `,"cleanup_preview":`); json_quote(b, p.cleanup_preview)
+		strings.write_string(b, `],"cleanup_replacement":`); json_quote(b, redact_secrets(p.cleanup_replacement))
+		strings.write_string(b, `,"cleanup_preview":`); json_quote(b, redact_secrets(p.cleanup_preview))
 		strings.write_byte(b, '}')
 		return true
 	case "agents_md_promo":
@@ -1122,6 +1135,15 @@ pending_proposals_stage_one_locked :: proc(
 		if np.mem_kind == "" do np.mem_kind = "lesson"
 		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
 	}
+	if np.kind == "rule_proposal" {
+		if proposal_rule_text_loosens_safety(np.rule_text) {
+			np.rule_safety_loosening = true
+		}
+	}
+	if np.kind == "hygiene_cleanup" {
+		if np.cleanup_replacement != "" do np.cleanup_replacement = redact_secrets(np.cleanup_replacement)
+		if np.cleanup_preview != "" do np.cleanup_preview = redact_secrets(np.cleanup_preview)
+	}
 	if np.kind == "fix_brief" {
 		if np.fix_unverified_source || !np.fix_core_stamped {
 			np.fix_core_stamped = false
@@ -1307,12 +1329,13 @@ Proposal_Presentation :: struct {
 	target_locked:        bool,
 	conflict_note:        string,
 	// Additive skill patch live state (recomputed via skill_patch_project against skills_snapshot)
-	current_body_hash:    string,
-	stale:                bool,
-	skill_locked:         bool,
-	skill_created_by:     string,
-	patch_diff:           []string,
-	patch_error:          string,
+	current_body_hash:     string,
+	stale:                 bool,
+	skill_locked:          bool,
+	skill_created_by:      string,
+	patch_diff:            []string,
+	patch_error:           string,
+	rule_safety_loosening: bool,
 }
 
 @(private = "file")
@@ -1813,21 +1836,64 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		}
 
 	case "rule_proposal":
-		tgt := strings.trim_space(p.rule_target)
-		if tgt == "" do tgt = "global:AGENTS.md"
-		out.target_file = tgt
-		out.delivery = fmt.tprintf("If you turn this on: adds an instruction rule to %s via instruction_rules.", tgt)
-		if p.rule_safety_loosening && out.conflict_note == "" {
-			out.conflict_note = "Warning: this rule proposal loosens or modifies a safety constraint."
+		rid := strings.trim_space(p.rule_id)
+		if rid != "" {
+			rp, found, lerr := rule_proposal_lookup(rid, context.temp_allocator)
+			if lerr != "" || !found {
+				out.target_file = strings.trim_space(p.rule_target) != "" ? strings.trim_space(p.rule_target) : "global:AGENTS.md"
+				out.delivery = fmt.tprintf("Pending rule proposal %s is no longer available.", rid)
+				out.stale = true
+				out.conflict_note = fmt.tprintf("Referenced pending rule proposal %q no longer exists.", rid)
+				out.preview = ""
+			} else if rp.status != "pending" {
+				tgt := rp.rel_key != "" ? rp.rel_key : fmt.tprintf("%s:%s", rp.target_kind, rp.target_file)
+				out.target_file = tgt
+				out.delivery = fmt.tprintf("Rule proposal %s is already %s.", rp.id, rp.status)
+				out.stale = true
+				out.conflict_note = fmt.tprintf("Referenced rule proposal %q is already %s.", rp.id, rp.status)
+				out.preview = ""
+			} else {
+				tgt := rp.rel_key != "" ? rp.rel_key : fmt.tprintf("%s:%s", rp.target_kind, rp.target_file)
+				out.target_file = tgt
+				out.delivery = fmt.tprintf("If you turn this on: approves pending instruction rule %s for %s.", rp.id, tgt)
+				is_loosening := rule_detect_safety_loosening(rp.remove_lines, rp.add_lines) || rp.safety_loosening
+				out.rule_safety_loosening = is_loosening
+				if is_loosening && out.conflict_note == "" {
+					out.conflict_note = "Warning: this rule proposal loosens or modifies a safety constraint."
+				}
+				pb := strings.builder_make(context.temp_allocator)
+				for ln in rp.remove_lines {
+					if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+					strings.write_string(&pb, "- ")
+					strings.write_string(&pb, ln)
+				}
+				for ln in rp.add_lines {
+					if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+					strings.write_string(&pb, "+ ")
+					strings.write_string(&pb, ln)
+				}
+				out.preview = strings.to_string(pb)
+			}
+		} else {
+			tgt := strings.trim_space(p.rule_target)
+			if tgt == "" do tgt = "global:AGENTS.md"
+			out.target_file = tgt
+			out.delivery = fmt.tprintf("If you turn this on: adds an instruction rule to %s via instruction_rules.", tgt)
+			// Deterministically compute safety-loosening in Odin from rule_text (never trusting caller flag alone).
+			is_loosening := proposal_rule_text_loosens_safety(p.rule_text) || p.rule_safety_loosening
+			out.rule_safety_loosening = is_loosening
+			if is_loosening && out.conflict_note == "" {
+				out.conflict_note = "Warning: this rule proposal loosens or modifies a safety constraint."
+			}
+			pb := strings.builder_make(context.temp_allocator)
+			rem := strings.trim_space(p.rule_text)
+			for ln in strings.split_lines_iterator(&rem) {
+				if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
+				strings.write_string(&pb, "+ ")
+				strings.write_string(&pb, ln)
+			}
+			out.preview = strings.to_string(pb)
 		}
-		pb := strings.builder_make(context.temp_allocator)
-		rem := strings.trim_space(p.rule_text)
-		for ln in strings.split_lines_iterator(&rem) {
-			if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-			strings.write_string(&pb, "+ ")
-			strings.write_string(&pb, ln)
-		}
-		out.preview = strings.to_string(pb)
 
 	case "triggered_lesson":
 		out.target_file = fmt.tprintf("recall/%s.md", p.mem_kind != "" ? p.mem_kind : "lesson")
@@ -1838,7 +1904,27 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		op := p.cleanup_op != "" ? p.cleanup_op : "cleanup"
 		out.target_file = fmt.tprintf("memory hygiene (%s)", op)
 		out.delivery = fmt.tprintf("If you turn this on: runs %s across %d target(s) with Ledger undo.", op, len(p.cleanup_targets))
-		out.preview = p.cleanup_preview != "" ? p.cleanup_preview : fmt.tprintf("%s (%d target(s))", op, len(p.cleanup_targets))
+		// Always ground card presentation in real cleanup_targets & redacted cleanup_replacement.
+		pb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&pb, "Operation: %s (%d target(s))", op, len(p.cleanup_targets))
+		if len(p.cleanup_targets) > 0 {
+			strings.write_string(&pb, "\nTargets: ")
+			show_n := min(len(p.cleanup_targets), 12)
+			for i in 0 ..< show_n {
+				if i > 0 do strings.write_string(&pb, ", ")
+				strings.write_string(&pb, redact_secrets(memory_clean_single_line(p.cleanup_targets[i])))
+			}
+			if len(p.cleanup_targets) > show_n {
+				fmt.sbprintf(&pb, " (+%d more)", len(p.cleanup_targets) - show_n)
+			}
+		}
+		if rep := strings.trim_space(p.cleanup_replacement); rep != "" {
+			fmt.sbprintf(&pb, "\nReplacement: %s", redact_secrets(memory_clean_single_line(rep)))
+		}
+		if prev := strings.trim_space(p.cleanup_preview); prev != "" {
+			fmt.sbprintf(&pb, "\nNote: %s", redact_secrets(memory_clean_single_line(prev)))
+		}
+		out.preview = strings.to_string(pb)
 
 	case "agents_md_promo":
 		out.target_file = "AGENTS.md"
@@ -2020,10 +2106,16 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			if pres.patch_error != "" {
 				strings.write_string(&b, `,"patch_error":`); json_quote(&b, pres.patch_error)
 			}
+		} else if p.kind == "rule_proposal" {
+			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
 		}
 		if proposal_is_v2_kind(p.kind) || p.raw_payload_json != "" {
+			p_emit := p
+			if p.kind == "rule_proposal" && pres.rule_safety_loosening {
+				p_emit.rule_safety_loosening = true
+			}
 			strings.write_string(&b, `,"payload":`)
-			_ = pending_proposal_write_v2_payload(&b, p)
+			_ = pending_proposal_write_v2_payload(&b, p_emit)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}
@@ -2372,12 +2464,22 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			if !rp_res.ok {
 				apply_res = rp_res
 			} else if strings.contains(rp_res.data, `"applied":false`) {
-				// If safety_loosening left it pending in instruction-rules.json, approve as .User_Here.
-				if rule_pid := proposal_extract_json_str(rp_res.data, "proposal_id"); rule_pid != "" {
-					apply_res, _ = rule_approve_apply(Rule_Approve{proposal_id = rule_pid}, caller)
-				} else {
-					apply_res = rp_res
+				// Held pending in instruction-rules.json (safety-loosening, skill_or_mod, or Safety Dial):
+				// DO NOT auto-invoke rule_approve_apply and DO NOT mark the linked Case "applied"!
+				// Remove from Inbox pending queue (now tracked in Rules UI) and return rp_res cleanly.
+				sync.lock(&pending_proposals_mu)
+				if cur_entries, lerr_h := pending_proposals_load_locked(context.temp_allocator); lerr_h == "" {
+					for item, i in cur_entries {
+						if item.id == id {
+							ordered_remove(&cur_entries, i)
+							break
+						}
+					}
+					_, _ = pending_proposals_save_locked(cur_entries[:])
 				}
+				sync.unlock(&pending_proposals_mu)
+				atlas_live_state_sync()
+				return {ok = true, data = rp_res.data}, false
 			} else {
 				apply_res = rp_res
 			}
@@ -2532,17 +2634,6 @@ proposal_extract_json_u64 :: proc(raw, key: string) -> u64 {
 	return ok ? v : 0
 }
 
-@(private = "file")
-proposal_extract_json_str :: proc(raw, key: string) -> string {
-	pat := fmt.tprintf(`"%s":"`, key)
-	idx := strings.index(raw, pat)
-	if idx < 0 do return ""
-	rest := raw[idx + len(pat):]
-	end := strings.index_byte(rest, '"')
-	if end <= 0 do return ""
-	return rest[:end]
-}
-
 proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
 		return fail("proposal_dismiss requires the local user"), false
@@ -2602,6 +2693,10 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	wok, werr := pending_proposals_save_locked(cur_entries[:])
 	sync.unlock(&pending_proposals_mu)
 	if !wok do return fail(werr), false
+
+	if removed.case_id != "" {
+		_, _ = atlas_cases_on_proposal_dismissed(removed.case_id, removed.id)
+	}
 
 	atlas_live_state_sync()
 

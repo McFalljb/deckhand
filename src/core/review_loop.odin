@@ -345,6 +345,8 @@ papercut_entry_passes_rescan :: proc(e: Papercut_Entry) -> bool {
 papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allocator := context.temp_allocator) -> [dynamic]Papercut_Entry {
 	out := make([dynamic]Papercut_Entry, allocator)
 	if mem_dir == "" do return out
+	// Snapshot core's stamped_papercuts registry ONCE under atlas_cases_mu (O(1) map lookup per line).
+	stamp_map, stamp_err := atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
 	kinds := [3]string{"skill", "tool", "deckhand"}
 	for k in kinds {
 		if kind_filter != "" && k != kind_filter do continue
@@ -359,12 +361,20 @@ papercut_read_entries :: proc(mem_dir, kind_filter, project_filter: string, allo
 			if project_filter != "" && e.project != project_filter do continue
 
 			// Tamper-evident provenance check (Spec §3.2.C & §5.1 #3): NEVER trust disk tokens.
-			digest := atlas_papercut_content_sha256(
-				e.id, e.target_kind, e.target_name,
-				e.what_tried, e.expected, e.actual, e.suggested_fix,
-				context.temp_allocator,
-			)
-			stamp, verified := atlas_cases_verify_papercut_stamp(e.id, digest, context.temp_allocator)
+			stamp: Atlas_Stamped_Papercut
+			verified := false
+			if stamp_err == "" && e.id != "" {
+				digest := atlas_papercut_content_sha256(
+					e.id, e.target_kind, e.target_name,
+					e.project, e.harness, e.session_id, e.ts,
+					e.what_tried, e.expected, e.actual, e.suggested_fix,
+					context.temp_allocator,
+				)
+				if sp, has_sp := stamp_map[e.id]; has_sp && sp.content_sha256 == digest {
+					stamp = sp
+					verified = true
+				}
+			}
 
 			append(&out, Papercut_Entry{
 				id                = strings.clone(e.id, allocator),

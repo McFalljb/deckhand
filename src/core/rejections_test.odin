@@ -224,3 +224,69 @@ rejection_case_mutes_tier1_refusal_expiry_spike_autolift_and_isolation :: proc(t
 	muted4, _, _, _, _ := rejection_case_is_muted("case_pc_444444444444", 0.0, t0 + 100)
 	testing.expect(t, !muted4, "must no longer be muted after unmute")
 }
+
+// Adversarial review regressions: Fix #6 (downgrade-safe default 30d Case mute expiry & expired mute pruning before cap).
+@(test)
+rejection_case_mute_downgrade_expiry_and_pruning :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dh-rej-case-downgrade-%d-%d", posix.getpid(), time.now()._nsec)
+	_ = os.make_directory_all(fmt.tprintf("%s/metrics", root))
+	old_home := home_root
+	old_state := state
+	home_root = root
+	state = {}
+	defer {
+		home_root = old_home
+		state = old_state
+		_ = os.remove_all(root)
+	}
+
+	t0: i64 = 1760000000
+
+	// 1. Downgrade safety: older core stripped expires_ts from a "case" mute entry ->
+	//    MUST default to created_ts + 30*86400 (never permanent!).
+	rpath := rejection_store_path(context.temp_allocator)
+	downgraded := fmt.tprintf(`{{"version":1,"entries":[{{"id":"rej_down0001","signature":"case_pc_downgrade01","target_surface":"case","scope_key":"","summary":"Old mute","reason":"","created_ts":%d}}]}}` + "\n", t0)
+	_ = os.write_entire_file(rpath, transmute([]u8)downgraded)
+	// Force fresh load (mtime/size change) and test before & at 30d expiry:
+	m_before, _, _, ent_before, e_before := rejection_case_is_muted("case_pc_downgrade01", 0.1, t0 + 29 * 86400)
+	testing.expectf(t, m_before && e_before == "", "should still be muted at day 29: %s", e_before)
+	testing.expect_value(t, ent_before.expires_ts, t0 + 30 * 86400)
+
+	m_after, lifted, reason, _, e_after := rejection_case_is_muted("case_pc_downgrade01", 0.1, t0 + 30 * 86400)
+	testing.expectf(t, !m_after && lifted && reason == "expired" && e_after == "", "downgraded case mute must expire at 30d: lifted=%v reason=%s err=%s", lifted, reason, e_after)
+
+	// 2. Expired case mutes MUST be pruned BEFORE trimming to REJECTION_STORE_MAX_ENTRIES (500),
+	//    so dead Case mutes never evict valid user proposal rejections!
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"entries":[`)
+	// First entry: valid user proposal rejection (oldest slot, would be evicted if dead mutes aren't pruned first!).
+	fmt.sbprintf(&b, `{{"id":"rej_valid001","signature":"mem_keep_me","target_surface":"memory","scope_key":"","summary":"Keep valid rejection","reason":"","created_ts":%d}}`, t0)
+	// Next 499 entries: expired case mutes (expired long before now).
+	for i in 0 ..< 499 {
+		fmt.sbprintf(&b, `,{{"id":"rej_exp_%04d","signature":"case_exp_%04d","target_surface":"case","scope_key":"","summary":"Dead mute","reason":"","created_ts":%d,"expires_ts":%d}}`,
+			i, i, t0 - 100 * 86400, t0 - 10 * 86400)
+	}
+	strings.write_string(&b, "]}\n")
+	_ = os.write_entire_file(rpath, transmute([]u8)strings.to_string(b))
+
+	// Recording 1 more valid proposal rejection triggers rejection_store_save_locked:
+	// expired case mutes must be pruned first so rej_valid001 ("mem_keep_me") survives!
+	_, rok, rerr := rejection_record("mem_new_one", "memory", "", "New rejection", "")
+	testing.expectf(t, rok && rerr == "", "record new rejection: %s", rerr)
+	still_blocked, berr := rejection_is_blocked("mem_keep_me", "memory", "")
+	testing.expectf(t, still_blocked && berr == "", "valid user rejection must NOT be evicted by expired case mutes")
+
+	// 3. Fix #9: Tier-1 escalation & read_only mode on rejection_case_is_muted.
+	_, ok_t2, err_t2 := rejection_mute_case("case_esc_01", "Escalated case", "later", 2, 0.25, 30, t0)
+	testing.expectf(t, ok_t2 && err_t2 == "", "mute case_esc_01: %s", err_t2)
+	// read_only=true with severity_tier=1 reports muted=false without deleting entry from store:
+	m_ro, lifted_ro, reason_ro, _, err_ro := rejection_case_is_muted("case_esc_01", 0.25, t0 + 100, context.temp_allocator, severity_tier = 1, read_only = true)
+	testing.expectf(t, !m_ro && !lifted_ro && reason_ro == "tier1_escalation" && err_ro == "", "ro tier1: %v %v %s %s", m_ro, lifted_ro, reason_ro, err_ro)
+	still_present, _ := rejection_list_muted_cases(t0 + 100)
+	testing.expect_value(t, len(still_present), 1)
+	// read_only=false with severity_tier=1 auto-lifts and removes entry:
+	m_rw, lifted_rw, reason_rw, _, err_rw := rejection_case_is_muted("case_esc_01", 0.25, t0 + 100, context.temp_allocator, severity_tier = 1, read_only = false)
+	testing.expectf(t, !m_rw && lifted_rw && reason_rw == "tier1_escalation" && err_rw == "", "rw tier1: %v %v %s %s", m_rw, lifted_rw, reason_rw, err_rw)
+	after_lift, _ := rejection_list_muted_cases(t0 + 100)
+	testing.expect_value(t, len(after_lift), 0)
+}

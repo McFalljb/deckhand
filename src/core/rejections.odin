@@ -112,8 +112,21 @@ rejection_entry_clone :: proc(e: Rejection_Entry, a: runtime.Allocator) -> Rejec
 }
 
 @(private = "file")
+rejection_effective_expires_ts :: proc(e: Rejection_Entry) -> i64 {
+	if e.expires_ts > 0 do return e.expires_ts
+	if e.target_surface == "case" {
+		// Downgrade safety: if an older core rewrote rejected-proposals.json and stripped expires_ts,
+		// default Case mutes to created_ts + 30 days so a Case mute can never become permanent.
+		base := e.created_ts > 0 ? e.created_ts : 0
+		return base + i64(REJECTION_CASE_MUTE_DEFAULT_DAYS) * 86400
+	}
+	return 0
+}
+
+@(private = "file")
 rejection_entry_is_expired :: proc(e: Rejection_Entry, now_s: i64) -> bool {
-	return e.expires_ts > 0 && now_s >= e.expires_ts
+	exp := rejection_effective_expires_ts(e)
+	return exp > 0 && now_s >= exp
 }
 
 @(private = "file")
@@ -280,6 +293,11 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 		case json.Float:   brate = f64(tv)
 		}
 		brate = rejection_clean_rate(brate)
+		eff_ets := ets > 0 ? ets : 0
+		if string(surf) == "case" && eff_ets <= 0 {
+			base := cts > 0 ? cts : 0
+			eff_ets = base + i64(REJECTION_CASE_MUTE_DEFAULT_DAYS) * 86400
+		}
 		append(&entries, Rejection_Entry{
 			id                        = strings.clone(string(id), allocator),
 			signature                 = strings.clone(string(sig), allocator),
@@ -288,7 +306,7 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 			summary                   = strings.clone(string(summary), allocator),
 			reason                    = strings.clone(string(reason), allocator),
 			created_ts                = cts,
-			expires_ts                = ets > 0 ? ets : 0,
+			expires_ts                = eff_ets,
 			baseline_rate_at_suppress = brate,
 		})
 	}
@@ -297,19 +315,30 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 }
 
 @(private = "file")
-rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, err: string) {
+rejection_store_save_locked :: proc(entries: []Rejection_Entry, now_override: i64 = 0) -> (ok: bool, err: string) {
 	path := rejection_store_path(context.temp_allocator)
 	if path == "" do return false, "metrics directory unavailable"
 	dir := filepath.dir(path)
 	real_dir, derr := memory_ensure_dir_nofollow(dir)
 	if derr != "" do return false, derr
 
+	// Prune already-expired Case mutes BEFORE trimming to REJECTION_STORE_MAX_ENTRIES so dead
+	// Case mutes never evict valid user proposal rejections.
+	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
+	kept := make([dynamic]Rejection_Entry, 0, len(entries), context.temp_allocator)
+	for e in entries {
+		if e.target_surface == "case" && rejection_entry_is_expired(e, now) {
+			continue
+		}
+		append(&kept, e)
+	}
+
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"version":1,"entries":[`)
-	start := len(entries) > REJECTION_STORE_MAX_ENTRIES ? len(entries) - REJECTION_STORE_MAX_ENTRIES : 0
-	for i in start ..< len(entries) {
+	start := len(kept) > REJECTION_STORE_MAX_ENTRIES ? len(kept) - REJECTION_STORE_MAX_ENTRIES : 0
+	for i in start ..< len(kept) {
 		if i > start do strings.write_byte(&b, ',')
-		e := entries[i]
+		e := kept[i]
 		strings.write_string(&b, `{"id":`); json_quote(&b, e.id)
 		strings.write_string(&b, `,"signature":`); json_quote(&b, e.signature)
 		strings.write_string(&b, `,"target_surface":`); json_quote(&b, e.target_surface)
@@ -330,7 +359,7 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry) -> (ok: bool, er
 	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
 	if wok {
 		ex, _, mms, mmn, sz := rejection_stat_sig(path)
-		rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[start:])
+		rejection_cache_store_locked(path, ex, mms, mmn, sz, kept[start:])
 	} else {
 		rejection_cache.valid = false
 	}
@@ -612,7 +641,7 @@ rejection_mute_case :: proc(
 			e.created_ts = now
 			e.expires_ts = expires
 			e.baseline_rate_at_suppress = brate
-			if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+			if wok, werr := rejection_store_save_locked(entries[:], now); !wok {
 				return {}, false, werr
 			}
 			return rejection_entry_clone(e, allocator), true, ""
@@ -631,20 +660,24 @@ rejection_mute_case :: proc(
 		baseline_rate_at_suppress = brate,
 	}
 	append(&entries, ne)
-	if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+	if wok, werr := rejection_store_save_locked(entries[:], now); !wok {
 		return {}, false, werr
 	}
 	return rejection_entry_clone(ne, allocator), true, ""
 }
 
 // Checks whether a Case is actively muted in rejected-proposals.json.
-// Automatically lifts and removes the mute entry on expiry (expires_ts > 0 && now >= expires_ts)
-// OR a >= 2x rate spike (baseline > 0 && current >= baseline*2.0, or baseline <= 0 && current >= 2.0).
+// Automatically lifts and removes the mute entry (unless read_only == true) on:
+// - tier 1 escalation (severity_tier == 1: Harness / MCP Breakage can never remain muted),
+// - expiry (now >= effective expires_ts), OR
+// - a >= 2x rate spike (baseline > 0 && current >= baseline*2.0, or baseline <= 0 && current >= 2.0).
 rejection_case_is_muted :: proc(
 	case_id: string,
 	current_rate: f64,
 	now_override: i64 = 0,
 	allocator := context.temp_allocator,
+	severity_tier: int = 0,
+	read_only := false,
 ) -> (muted: bool, auto_lifted: bool, lift_reason: string, entry: Rejection_Entry, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, false, "", {}, ""
@@ -667,7 +700,9 @@ rejection_case_is_muted :: proc(
 
 	e := entries[idx]
 	reason := ""
-	if rejection_entry_is_expired(e, now) {
+	if severity_tier == 1 {
+		reason = "tier1_escalation"
+	} else if rejection_entry_is_expired(e, now) {
 		reason = "expired"
 	} else if !math.is_nan(current_rate) && !math.is_inf(current_rate, 0) && current_rate >= 0 {
 		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
@@ -678,8 +713,11 @@ rejection_case_is_muted :: proc(
 
 	if reason != "" {
 		cloned := rejection_entry_clone(e, allocator)
+		if read_only {
+			return false, false, reason, cloned, ""
+		}
 		ordered_remove(&entries, idx)
-		if wok, werr := rejection_store_save_locked(entries[:]); !wok {
+		if wok, werr := rejection_store_save_locked(entries[:], now); !wok {
 			return false, false, "", {}, werr
 		}
 		return false, true, reason, cloned, ""

@@ -1236,14 +1236,18 @@ panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T)
 	_, stale_err := os.stat(stale_ex, context.temp_allocator)
 	testing.expect(t, stale_err != nil, "stale >24h excerpt swept")
 
-	// claude_work_reset removes this tab's excerpt file while preserving another tab's fresh excerpt.
+	// claude_work_reset (restart / /clear) preserves the open excerpt; tab_free_kind (tab close) deletes it
+	// while preserving another tab's fresh excerpt.
 	other_ex := fmt.tprintf("%s/subagent-302-keep.md", excerpt_dir)
 	_ = os.write_entire_file(other_ex, transmute([]u8)string("keep\n"))
 	claude_work_reset(301)
+	_, ex_after_reset_err := os.stat(ex_path, context.temp_allocator)
+	testing.expect(t, ex_after_reset_err == nil, "claude_work_reset preserves open excerpt file")
+	tab_free_kind(&state.open_sessions[0].tabs[0])
 	_, ex_after_err := os.stat(ex_path, context.temp_allocator)
-	testing.expect(t, ex_after_err != nil, "claude_work_reset deletes tab's excerpt file")
+	testing.expect(t, ex_after_err != nil, "tab_free_kind deletes tab's excerpt file on close")
 	_, other_after_err := os.stat(other_ex, context.temp_allocator)
-	testing.expect(t, other_after_err == nil, "claude_work_reset preserves other tab's excerpt file")
+	testing.expect(t, other_after_err == nil, "tab_free_kind preserves other tab's excerpt file")
 }
 
 @(test)

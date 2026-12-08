@@ -241,9 +241,8 @@ crons_clear :: proc(w: ^Work) {
 }
 
 // A tab's todos, subagents and background work go (a new process, a new conversation, its exit
-// or close).
+// or close). Transcript excerpt files stay intact across /clear or restarts until tab close.
 claude_work_reset :: proc(tab_id: u64) {
-	subagent_excerpt_cleanup_tab(tab_id)
 	w, has := &claude_work[tab_id]
 	if !has do return
 	todos_clear(w)
@@ -266,7 +265,10 @@ claude_work_reset :: proc(tab_id: u64) {
 claude_work_clear_all :: proc() {
 	ids := make([dynamic]u64, 0, len(claude_work), context.temp_allocator)
 	for id in claude_work do append(&ids, id)
-	for id in ids do claude_work_reset(id)
+	for id in ids {
+		subagent_excerpt_cleanup_tab(id)
+		claude_work_reset(id)
+	}
 	delete(claude_work)
 	claude_work = {}
 }
@@ -538,6 +540,8 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 	if !has do return
 	w.drawn = now
 	if len(w.agents) > 0 {
+		sess_cwd := ""
+		if sess, _, _ := claude_tab_of(tab.id); sess != nil do sess_cwd = sess.cwd
 		p := Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
 		running := 0
 		for a in w.agents do if !a.done do running += 1
@@ -576,8 +580,12 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 				delete(chips_dyn)
 			}
 
-			actions: []Panel_Row_Action
+			can_open := false
 			if a.transcript_path != "" {
+				_, _, can_open = subagent_transcript_allowed(a.transcript_path, sess_cwd)
+			}
+			actions: []Panel_Row_Action
+			if can_open {
 				act := make([]Panel_Row_Action, 1)
 				act[0] = Panel_Row_Action{id = strings.clone("open"), label = strings.clone("Open transcript")}
 				actions = act
@@ -593,7 +601,7 @@ render :: proc(tab: ^Tab, now := time.Tick{}) {
 				chips      = chips,
 				started_ms = a.started_ms,
 				ended_ms   = a.done ? a.ended_ms : 0,
-				clickable  = a.transcript_path != "",
+				clickable  = can_open,
 				actions    = actions,
 			}
 			append(&p.rows, card)
@@ -1111,7 +1119,7 @@ subagent_excerpt_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/deckhand-subagents-%d", tmp, u64(posix.getuid()), allocator = allocator)
 }
 
-@(private = "file")
+@(private = "package")
 subagent_excerpt_cleanup_tab :: proc(tab_id: u64) {
 	if tab_id == 0 do return
 	dir := subagent_excerpt_dir(context.temp_allocator)

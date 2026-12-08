@@ -372,8 +372,9 @@ export default function (pi: ExtensionAPI) {
 				// Forget tasks of runs gone from the snapshot (a minute's grace: a read may predate a launch).
 				for (const [id, at] of taskAt) if (!liveIds.has(id) && now - at > 60_000) tasks.delete(id), stepTasks.delete(id), launchMeta.delete(id), taskAt.delete(id);
 				for (const gid of collapsedGroups) if (!liveIds.has(gid)) collapsedGroups.delete(gid);
+				const freshTargets = subagentCardRows(data, now).targets;
 				for (const [rowId, entry] of [...createdPeekFiles]) {
-					if (!liveIds.has(entry.runId)) unlinkPeekRow(rowId);
+					if (!liveIds.has(entry.runId) && !freshTargets.has(rowId)) unlinkPeekRow(rowId);
 				}
 				refreshOpenLivePeeks(now);
 			}

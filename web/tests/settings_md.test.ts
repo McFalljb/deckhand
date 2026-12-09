@@ -6,6 +6,7 @@
 //
 // Only strings, numbers and booleans go to assert: a fake-DOM node is never an assert's value
 // (fakedom.ts hideLinks keeps one cheap to inspect, but a failing diff on a deep tree is still big).
+// Every FakeElement hides its links (parentNode, childNodes, ownerDocument) with hideLinks.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -107,7 +108,7 @@ test("Skills (desktop): list and detail panes, the body stops scrolling, the sti
     assert.match(text(head.one("md-actions")), /At your Mac/);
     // more information per item
     const facts = text(root.one("md-facts"));
-    for (const f of ["Source", "User", "Status", "Active", "Version", "v2", "Uses", "3 uses", "Last used", "Never", "Harnesses", "All harnesses", "Projects", "All projects", "Path", "/n/skills/release-notes/SKILL.md"]) assert.ok(facts.includes(f), `the facts say ${f}`);
+    for (const f of ["Created by", "You", "Status", "Active", "Version", "v2", "Uses", "3 uses", "Last used", "Never", "Harnesses", "All harnesses", "Projects", "All projects", "Path", "/n/skills/release-notes/SKILL.md"]) assert.ok(facts.includes(f), `the facts say ${f}`);
     // a native skill: Adopt… and Delete…, at the Mac
     row(root, "native-one")!.click();
     await flush();
@@ -207,7 +208,7 @@ test("Subagents: rows lead with the slug; details carry model, thinking, harness
     const { app } = makeApp({ sections: { webset }, onRun: answers({ subagent_profiles_get: { ok: true, data: { ...SUBAGENTS, archived } } }) });
     await open(bundle, root, app, "subagents");
     assert.deepEqual(rowTitles(root), ["reviewer", "my-helper"], "slugs, not titles");
-    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived"]);
+    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
     row(root, "my-helper")!.click();
     await flush();
     assert.equal(text(root.one("md-title")), "my-helper");
@@ -215,7 +216,7 @@ test("Subagents: rows lead with the slug; details carry model, thinking, harness
     for (const f of ["Slug", "Title", "The my-helper title", "Model", "openai/gpt", "Thinking", "Harnesses", "Claude", "Skills", "release-notes", "MCP", "github"]) assert.ok(facts.includes(f), `the facts say ${f}`);
     assert.ok(has(root.one("md-scroll")), "its .md in a scroll box");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Clone…:true", "Delete…:true"]);
-    chip(root, "Archived")!.click();
+    chip(root, "Archived (1)")!.click();
     await flush();
     assert.deepEqual(rowTitles(root), ["old-helper"]);
     assert.match(text(root.all("md-row")[0]), /Archived /);
@@ -243,7 +244,26 @@ test("Policies: no \"(pi only)\"; a master-detail whose header holds Edit and Di
     assert.match(body, /pi, Claude Code and Codex/);
     assert.equal(text(root.one("md-title")), "p1");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Edit:true", "Disable:true"]);
-    assert.match(text(root.one("md-facts")), /Harnessesclaude,codex/);
+    const facts = text(root.one("md-facts"));
+    assert.match(facts, /KindExact retry blocker/, "a friendly kind");
+    assert.match(facts, /HarnessesClaude Code, Codex/);
+    assert.match(facts, /ProjectsAll projects/);
+    assert.match(text(root.one("md-head")), /Exact retry blocker/, "the kind in the header");
+    assert.match(text(root.one("md-detail")), /After 3 identical tool calls in a row, Deckhand sends the agent a short reminder to read the error before retrying\./, "what it does");
+    assert.equal(text(root.all("md-row")[0].one("md-row-sub")), "Exact retry blocker");
+  });
+  // a guardrail: its rule by name, and what it does
+  await withDom(bundle, async ({ root }) => {
+    const guard = { id: "g1", kind: "command_guard", rule: "prefer_rg_over_grep", enabled: true, threshold: 1, max_triggers_per_session: 3, scope_projects: "/u/app", scope_harnesses: "", scope_models: "" };
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ policy_list: { ok: true, data: { count: 1, policies: [guard] } } }) });
+    await open(bundle, root, app, "policies");
+    assert.equal(text(root.all("md-row")[0].one("md-row-sub")), "Command guardrail · Prefer rg over grep");
+    const facts = text(root.one("md-facts"));
+    assert.match(facts, /RulePrefer rg over grep/);
+    assert.match(facts, /HarnessesAll: pi, Claude Code and Codex/);
+    assert.match(facts, /Projectsapp/);
+    assert.match(text(root.one("md-detail")), /Steps in when an agent runs a command this rule covers: prefer rg over grep\./);
+    assert.doesNotMatch(text(root.one("md-detail")), /command_guard|prefer_rg_over_grep/, "no raw ids");
   });
   await withDom(bundle, async ({ root }) => {
     const { app } = makeApp({ sections: { webset }, onRun: answers({ policy_list: { ok: true, data: { count: 0, policies: [] } } }) });
@@ -303,7 +323,7 @@ test("Sessions › Folders: Missing project folders: N (local, not pinned, not o
     await flush();
     const sent = commands.filter((c) => c.type === "projects_forget_missing");
     assert.equal(sent.length, 1);
-    assert.deepEqual(Object.keys(sent[0]), ["type"], "every missing project: no cwds");
+    assert.deepEqual(sent[0].cwds, ["/u/gone-a", "/u/gone-b"], "the listed folders, and only those");
     assert.deepEqual(toasts, ["Removed 2 missing projects from Deckhand's list"], "the core's count, after its reply");
   });
   // Cancel sends nothing
@@ -337,4 +357,103 @@ test("Sessions › Folders: a failed projects_forget_missing makes exactly one t
     assert.equal(has(root.find((el) => el.getAttribute("data-row") === "missing-projects")), false);
     assert.ok(text(root.one("set-body")).includes("Chats folder"), "the Folders card is there");
   });
+});
+
+// ---- the window's wording (v0.23.1 parity) ----
+
+const NOW = Math.floor(Date.now() / 1000);
+
+test("Skills: the Deckhand badge (Created by You), Sync updated files at the Mac, Scope unreadable, Link, and dates without this year", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const inv = {
+    deckhand_skills: [
+      skill("synced", { assets: { has_assets: true, dirty: true, file_count: 2 } }),
+      skill("bad-scope", { scope_invalid: true }),
+      skill("shared", { scope_projects: ["/u/app"], scope_projects_other: 2 }),
+    ],
+    native_skills: [{ name: "linked", harness: "claude", account: "default", source_path: "/h/.claude/skills/linked", is_symlink: true }],
+  };
+  const adoptions = { adoptions: [{ id: "new", kind: "skill_removed", source_path: "/n/skills/this-year", ts: NOW }, { id: "old", kind: "skill_removed", source_path: "/n/skills/long-ago", ts: 1_600_000_000 }] };
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ skills_inventory: { ok: true, data: inv }, adoption_list: { ok: true, data: adoptions } }) });
+    await open(bundle, root, app, "skills");
+    const head = text(root.one("md-head"));
+    assert.match(head, /Deckhand/);
+    assert.doesNotMatch(head, /User/);
+    assert.match(text(root.one("md-facts")), /Created byYou/);
+    assert.deepEqual(headActions(root), [
+      { label: "Sync updated files", disabled: true, title: "At your Mac" },
+      { label: "Delete…", disabled: true, title: "At your Mac" },
+    ]);
+    const body = text(root.one("md-detail"));
+    assert.match(body, /Its files changed since they were last synced to your harnesses: Sync updated files\./);
+    assert.doesNotMatch(body, /Sync Updated/);
+    assert.match(text(row(root, "bad-scope")), /Scope unreadable/);
+    assert.doesNotMatch(text(row(root, "synced")), /Scope unreadable/);
+    assert.match(text(row(root, "linked")), /Link/);
+    row(root, "linked")!.click();
+    await flush();
+    assert.match(text(root.one("md-head")), /Link/);
+    assert.doesNotMatch(text(root.one("md-head")), /Symlink/);
+    row(root, "shared")!.click();
+    await flush();
+    assert.match(text(root.one("md-facts")), /Projectsapp \(\+2 more\)/);
+    chip(root, "Archived")!.click();
+    await flush();
+    const year = String(new Date().getFullYear());
+    const thisYear = text(row(root, "this-year"));
+    assert.match(thisYear, /Removed /);
+    assert.ok(!thisYear.includes(year), `no year this year: ${thisYear}`);
+    assert.match(text(row(root, "long-ago")), /2020/, "another year's has it");
+  });
+});
+
+test("Subagents: the model in the header, the title under it, a lint count on rows, Archived (N)", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const archived = [{ ...prof("old-helper"), archived_ts: 1_700_000_000 }];
+  const linty = prof("linty", { text: "---\nname: linty\nmode: boss\nthinking: turbo\n---\nbody" });
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ subagent_profiles_get: { ok: true, data: { ...SUBAGENTS, profiles: [...SUBAGENTS.profiles, linty], archived } } }) });
+    await open(bundle, root, app, "subagents");
+    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
+    assert.match(text(row(root, "linty")), /2 lint/);
+    assert.doesNotMatch(text(row(root, "my-helper")), /lint/);
+    row(root, "my-helper")!.click();
+    await flush();
+    const head = root.one("md-head")!;
+    assert.match(text(head), /openai\/gpt/, "the model badge");
+    assert.equal(text(head.one("md-subtitle")), "The my-helper title", "the title is the header's subtitle");
+  });
+});
+
+test("Mods: while paused, Resume mods shows greyed with At your Mac; not otherwise", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const mods = { mods: [{ id: "m1", name: "Mod One", status: "active", version: "1", caps: [], errors: 0 }] };
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = makeApp({ sections: { webset }, onRun: answers({ mod_list: { ok: true, data: { ...mods, paused: true } } }) });
+    await open(bundle, root, app, "mods");
+    const resume = root.button("Resume mods");
+    assert.ok(has(resume), "Resume mods shows");
+    assert.equal(resume!.disabled, true);
+    assert.equal(resume!.getAttribute("title"), "At your Mac");
+    assert.match(text(root.one("atlas-panel-bar")), /PausedResume modsAt your Mac/);
+    resume!.click();
+    await flush();
+    assert.equal(commands.some((c) => c.type === "set_mods_paused"), false, "nothing sent");
+  });
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ mod_list: { ok: true, data: { ...mods, paused: false } } }) });
+    await open(bundle, root, app, "mods");
+    assert.equal(has(root.button("Resume mods")), false);
+  });
+});
+
+test("dayLabel: \"Mar 4\" this year, with the year before", async () => {
+  const bundle = await loadBundle(`export { dayLabel } from "./settings/MasterDetail.tsx";`);
+  const now = new Date(2026, 11, 9);
+  const thisYear = bundle.dayLabel(Math.floor(new Date(2026, 2, 4).getTime() / 1000), now);
+  const before = bundle.dayLabel(Math.floor(new Date(2025, 2, 4).getTime() / 1000), now);
+  assert.ok(!thisYear.includes("2026") && /4/.test(thisYear), thisYear);
+  assert.ok(before.includes("2025"), before);
+  assert.equal(bundle.dayLabel(0, now), "");
 });

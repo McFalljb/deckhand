@@ -10,6 +10,7 @@ import {
   formatBytes,
   harnessShortLabel,
   parseSubagentProfiles,
+  subagentLintCount,
   type SubagentCustomFileItem,
   type SubagentProfileItem,
   type SubagentProfilesData,
@@ -45,11 +46,11 @@ function profileDetail(p: SubagentProfileItem, archivedTs = 0): MdDetail {
   const actions = archived ? ["Restore", "Delete permanently…"] : p.is_builtin ? (p.customized ? ["Clone…", "Reset to default…"] : ["Clone…"]) : ["Clone…", "Delete…"];
   return {
     title: slugOf(p),
-    badges: [scopeBadge(p), p.is_builtin ? "Built-in" : "Custom", p.read_only ? "Read-only" : "Writer", archived ? `Archived ${dayLabel(archivedTs)}` : "", p.shadowed_by.length ? { text: "Shadowed", warn: true } : ""],
+    subtitle: p.title && p.title !== slugOf(p) ? p.title : "",
+    badges: [scopeBadge(p), p.is_builtin ? "Built-in" : "Custom", p.read_only ? "Read-only" : "Writer", p.model, archived ? `Archived ${dayLabel(archivedTs)}` : "", p.shadowed_by.length ? { text: "Shadowed", warn: true } : ""],
     actions: <MacActions labels={actions} />,
     body: (
       <>
-        {p.title && p.title !== slugOf(p) ? <p class="small"><strong>{p.title}</strong></p> : null}
         {p.description ? <p class="small">{p.description}</p> : null}
         {archived ? <p class="muted small">Archived: no harness gets it. Restore it or delete it permanently at your Mac.</p> : null}
         {p.shadowed_by.length ? (
@@ -139,12 +140,17 @@ export function SubagentsPage() {
   });
   const natives = filter === "all" || filter === "native" ? (data?.custom_files ?? []).filter((cf) => hit(cf.name, cf.harness, cf.path, cf.account)) : [];
   const archived = filter === "archived" ? (data?.archived ?? []).filter((p) => hit(p.role, p.slug, p.title, p.description, p.model)) : [];
+  // the window's row badges: its scope, then its lint count (or Shadowed)
+  const lintOrShadow = (p: SubagentProfileItem): Badge => {
+    const n = subagentLintCount(p.text || p.default_text);
+    return n ? { text: `${n} lint`, warn: true } : p.shadowed_by.length ? { text: "Shadowed", warn: true } : "";
+  };
   const rows: MdRow[] = [
     ...profiles.map((p) => ({
       id: "p:" + profKey(p),
       title: slugOf(p),
       group: "Deckhand profiles",
-      badges: [scopeBadge(p), p.shadowed_by.length ? { text: "Shadow", warn: true } : ""],
+      badges: [scopeBadge(p), lintOrShadow(p)],
       sub: `${p.read_only ? "read-only" : "writer"} · ${p.model || "Inherit"}`,
     })),
     ...archived.map((p) => ({
@@ -196,7 +202,7 @@ export function SubagentsPage() {
             <div class="md-chips" role="group" aria-label="Subagent filter">
               {SUB_FILTERS.map(([f, lbl]) => (
                 <button type="button" aria-pressed={filter === f ? "true" : "false"} class={"md-chip" + (filter === f ? " on" : "")} onClick={() => setFilter(f)}>
-                  {lbl}
+                  {f === "archived" && data?.archived.length ? `${lbl} (${data.archived.length})` : lbl}
                 </button>
               ))}
             </div>

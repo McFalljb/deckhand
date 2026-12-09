@@ -32,6 +32,7 @@ export interface MdRow {
 
 export interface MdDetail {
   title: string;
+  subtitle?: string; // a line under the title, in the header (a subagent's title)
   badges: Badge[];
   actions: any;
   body: any;
@@ -108,6 +109,7 @@ export function MasterDetail(props: {
               ))}
             </div>
             <div class="md-actions">{d.actions}</div>
+            {d.subtitle ? <p class="md-subtitle muted small">{d.subtitle}</p> : null}
           </div>
           <div class="md-body">{d.body}</div>
         </>
@@ -167,8 +169,11 @@ export function ScrollText({ text, label }: { text: string; label: string }) {
   );
 }
 
-// A date for "archived" or "last used" (local, short).
-export function dayLabel(ts: number): string {
+// A date for "archived" or "last used" (local, short): "Mar 4" this year, "Mar 4, 2025" before,
+// as the window says it.
+export function dayLabel(ts: number, now: Date = new Date()): string {
   if (!ts) return "";
-  return new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const d = new Date(ts * 1000);
+  const year = d.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { year, month: "short", day: "numeric" });
 }

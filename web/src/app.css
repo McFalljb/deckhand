@@ -1838,6 +1838,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .md-head-title { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .md-title { font-size: 14px; overflow-wrap: anywhere; }
 .md-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.md-subtitle { flex: 1 0 100%; margin: 0; }
 .md-at-mac { color: var(--text-secondary); font-size: 12px; font-style: italic; }
 .md-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 14px; }
 .md-body p { margin: 0; }

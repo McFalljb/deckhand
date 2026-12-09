@@ -1,6 +1,7 @@
 // Settings › Extensions & Mods in a browser: the installed Lua mods (mod_list) as a master-detail
 // (MasterDetail.tsx), with Disable and Revert in the detail's header (a browser may send mod_disable
-// and mod_revert); Approve and Reload are at the Mac.
+// and mod_revert); Approve and Reload are at the Mac. While mods are paused (mod_list's `paused`),
+// Resume mods shows greyed with "At your Mac": resuming is this Mac's user's (set_mods_paused).
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
@@ -15,6 +16,7 @@ export function ModsList() {
   const app = useApp();
   const phone = app.phone;
   const [mods, setMods] = useState<ModItem[]>([]);
+  const [paused, setPaused] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [modsLoading, setModsLoading] = useState(false);
   const [modsMsg, setModsMsg] = useState("");
@@ -32,6 +34,7 @@ export function ModsList() {
     }
     const data = (r.data || {}) as ModListData;
     setMods(Array.isArray(data.mods) ? data.mods : []);
+    setPaused(!!data.paused);
     setModsMsg("");
   };
 
@@ -103,7 +106,16 @@ export function ModsList() {
     <div class="set-md-page set-readonly">
       <div class="atlas-panel-bar">
         <h3>Installed Lua Mods</h3>
+        {paused ? <span class="atlas-tag warn">Paused</span> : null}
         <span class="spacer" />
+        {paused ? (
+          <>
+            <button type="button" class="btn small" disabled title={AT_YOUR_MAC}>
+              Resume mods
+            </button>
+            <span class="md-at-mac">{AT_YOUR_MAC}</span>
+          </>
+        ) : null}
         <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
           {modsLoading ? "Loading…" : "Refresh"}
         </button>

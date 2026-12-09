@@ -758,7 +758,10 @@ controlled by the local user from the Atlas Page and CLI.
   past it) for the Inbox empty state; muted Cases stay on
   `atlas_cases_list include_muted` / `atlas_case_unmute` (a tier-1 Case cannot be muted; a `>= 2x`
   rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, secret-redacted issue text for a
-  `deckhand`-targeted Case, home paths as `~/<path>` and the login name as `<user>`, and posts nothing. Open Fix Session is for `core_stamped` Cases only
+  `deckhand`-targeted Case and posts nothing; best effort, ASCII case-insensitively, home-folder
+  paths (`/Users/<name>/…`, `/home/<name>/…`, `$HOME`, `~/…`, also after `file://`) become
+  `~/<path>` up to a space or quote, and the login name outside a longer letters-and-digits run
+  (also `<name>_tools`) becomes `<user>`; other paths and names stay. Open Fix Session is for `core_stamped` Cases only
   (anything else: "Unverified source"): `atlas_fix_session_preview` (`User`, read-only) re-scans
   every Case field, builds a fixed template that quotes only the title, target and evidence refs
   inside a data fence (never `suggested_fix`) and returns its hash plus the registered local
@@ -766,10 +769,14 @@ controlled by the local user from the Atlas Page and CLI.
   still names the same folder; a `tool` target is never auto-mapped). `atlas_fix_session_open`
   (`User_Here`) rebuilds the template and refuses a changed hash before it opens a fresh pi session
   in that project, then bracketed-pastes the text with every control character but `\n` stripped
-  and never submits it (at most 4 pending opens; an exit, stop or 30 s timeout puts the text on the clipboard with a
-  toast, a user close drops it silently), and adds the session to `linked_session_ids` (4 newest;
-  `linked_session_id` = newest) only once the tab exists, unlinking a pi that exited before it
-  reported. Neither preview nor issue draft is broadcast in an event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
+  and never submits it (at most 4 pending opens; an exit, stop, 30 s timeout or a close by anyone but this Mac's user
+  puts the text on the clipboard with a toast, the user's close drops it silently), and adds the
+  session to `linked_session_ids` (4 newest; `linked_session_id` = newest) with its project folder
+  (`linked_session_cwds`) only once the tab exists. `atlas_case_get` honours a link only from that
+  folder (a pi tab sets its own `pi_session_id`); a lone `linked_session_id` grants nothing beyond
+  the origin project. A pi that exited, or whose session closed, before it reported is unlinked,
+  and the link its open evicted comes back. Preview, open and issue draft are never broadcast in an
+  event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
   Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
   retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
   are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.

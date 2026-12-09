@@ -572,3 +572,148 @@ atlas_fix_session_linked_session_ids :: proc(t: ^testing.T) {
 	testing.expect(t, !reads(cid, tab1), "the oldest link fell off")
 	testing.expect(t, reads(cid, tab2), "the 4 newest still read it")
 }
+
+// ---- round 2: scope bound to the Fix Session's project, rollback on close, who closed ----
+
+// The open's result (pi_session_id, case_id) is the caller's only; a linked id reads the Case
+// only from the project its Fix Session was opened in: a session elsewhere that claims that
+// pi_session_id is refused, and a lone linked_session_id (no recorded project) grants nothing
+// beyond the Case's origin project.
+@(test)
+atlas_fix_session_link_bound_to_project :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	@(static) open_events: int
+	open_events = 0
+	old_ev := window.test_event
+	defer window.test_event = old_ev
+	window.test_event = proc(ev: Event) {
+		if ce, is_cmd := ev.(Command_Event); is_cmd {
+			if _, is_open := ce.command.(Atlas_Fix_Session_Open); is_open do open_events += 1
+		}
+	}
+	proj_c := fmt.tprintf("%s/work/third", e.root)
+	_ = os.make_directory_all(proj_c)
+	append(&state.projects, Project{id = 7, cwd = proj_c, label = "third", group = .Projects})
+	cid := fix_case(t, "bound", true) // origin project 4
+	s1, tab1, _, ok := fix_open(t, cid, 3)
+	if !ok do return
+	testing.expect_value(t, open_events, 0) // never broadcast: its data names the linked pi session
+	reads :: proc(cid: string, tab: u64) -> bool {
+		r, _ := atlas_case_get_apply(Atlas_Case_Get{case_id = cid}, Caller{kind = .Panel, tab_id = tab})
+		return r.ok
+	}
+	testing.expect(t, reads(cid, tab1), "the Fix Session in its own project reads the Case")
+
+	// A session in project 7 claims the linked pi session id: refused.
+	p7 := find_project(7)
+	if !testing.expect(t, p7 != nil, "project 7") do return
+	other := new_uuid()
+	defer delete(other)
+	r7, _ := open_new_session(p7^, other, "")
+	if !testing.expectf(t, r7.ok, "open in 7: %s", r7.error) do return
+	s7 := find_session(r7.created_id)
+	if !testing.expect(t, s7 != nil, "the project-7 session") do return
+	s7.pi_session_id = strings.clone(s1.pi_session_id)
+	testing.expect(t, !reads(cid, s7.active_tab), "a spoofed pi_session_id in another project is refused")
+
+	// A lone linked_session_id with no recorded project (an older file): only the origin project reads.
+	cpath := atlas_cases_path(context.temp_allocator)
+	raw, _ := os.read_entire_file(cpath, context.temp_allocator)
+	v, _ := jg.parse_string(string(raw), .JSON, true, context.temp_allocator)
+	_ = v
+	stripped := string(raw)
+	for key in ([]string{`"linked_session_ids":`, `"linked_session_cwds":`}) {
+		for {
+			at := strings.index(stripped, key)
+			if at < 0 do break
+			close := strings.index_byte(stripped[at:], ']')
+			stripped = strings.concatenate({stripped[:at], stripped[at + close + 2:]}, context.temp_allocator) // also its trailing comma
+		}
+	}
+	_ = os.write_entire_file(cpath, transmute([]u8)stripped)
+	atlas_cases_reset_for_test()
+	c, found, _ := atlas_cases_get(cid)
+	if !testing.expect(t, found && c.linked_session_id == s1.pi_session_id && len(c.linked_session_ids) == 0, "a lone linked_session_id") do return
+	testing.expect(t, !reads(cid, tab1), "a lone linked_session_id grants nothing outside the origin project")
+	// the origin project still reads it
+	p4 := find_project(4)
+	r4, _ := open_new_session(p4^, strings.clone(s1.pi_session_id), "")
+	if testing.expectf(t, r4.ok, "open in 4: %s", r4.error) {
+		if s4 := find_session(r4.created_id); s4 != nil do testing.expect(t, reads(cid, s4.active_tab), "the origin project reads it")
+	}
+}
+
+// A Fix Session closed by the user before its pi ever reported is unlinked again, and an id that
+// open evicted from the 4 slots comes back.
+@(test)
+atlas_fix_session_close_before_ready_unlinks :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	fix_rec.running, fix_rec.paste_on = true, true
+	cid := fix_case(t, "unlink-close", true)
+	ids := make([dynamic]string, context.temp_allocator)
+	for _ in 0 ..< 4 {
+		s, tab, _, ok := fix_open(t, cid, 3)
+		if !ok do return
+		_ = run_command(Pi_Status_Update{tab_id = tab, agent = .Idle}, Caller{kind = .Panel, tab_id = tab})
+		inject_at(&ids, 0, strings.clone(s.pi_session_id, context.temp_allocator))
+	}
+	c0, _, _ := atlas_cases_get(cid)
+	if !testing.expect_value(t, len(c0.linked_session_ids), 4) do return
+	// A fifth evicts the oldest; the user closes it before its pi reported.
+	s5, _, _, ok5 := fix_open(t, cid, 3)
+	if !ok5 do return
+	c5, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c5.linked_session_id, s5.pi_session_id)
+	close_session(s5.id, FIX_UI, "user")
+	c6, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c6.linked_session_id, ids[0])
+	if testing.expect_value(t, len(c6.linked_session_ids), 4) {
+		for id, i in ids do testing.expectf(t, c6.linked_session_ids[i] == id, "slot %d: %s, want %s", i, c6.linked_session_ids[i], id)
+	}
+	testing.expect_value(t, len(fix_rec.fallbacks), 0) // the user's close: silent
+}
+
+// Only this Mac's user closing it is silent; anyone else's close puts the text on the clipboard
+// and says so. Close_Tab cannot reach a Fix Session's tab: it is its session's main pi tab.
+@(test)
+atlas_fix_session_non_user_close_falls_back :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	cid := fix_case(t, "who-closes", true)
+	s, tab, _, ok := fix_open(t, cid, 3)
+	if !ok do return
+	testing.expect_value(t, s.tabs[0].id, tab)
+	rc := run_command(Close_Tab{tab_id = tab}, FIX_UI)
+	testing.expect(t, !rc.ok, "Close_Tab refuses a session's pi tab")
+	testing.expect_value(t, len(atlas_fix_pending), 1)
+	for who in ([]Caller{{kind = .Control}, {kind = .UI, hub = true}}) {
+		if len(atlas_fix_pending) == 0 {
+			_, _, _, ok2 := fix_open(t, cid, 3)
+			if !ok2 do return
+		}
+		sid := find_tab_session_id(atlas_fix_pending[0].tab)
+		n := len(fix_rec.fallbacks)
+		close_session(sid, who, "closed")
+		testing.expect_value(t, len(atlas_fix_pending), 0)
+		testing.expectf(t, len(fix_rec.fallbacks) == n + 1, "caller %v: the clipboard fallback", who.kind)
+	}
+	c, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, len(c.linked_session_ids), 0) // none ever reported: all unlinked
+}
+
+@(private = "file")
+find_tab_session_id :: proc(tab: u64) -> u64 {
+	s, _, _ := find_tab(tab)
+	return s == nil ? 0 : s.id
+}

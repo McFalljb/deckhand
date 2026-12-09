@@ -198,8 +198,14 @@ atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller) 
 		pi_sid   = strings.clone(pi_sid),
 		deadline = time.tick_add(time.tick_now(), ATLAS_FIX_PENDING_WAIT),
 	})
-	// Only once the session really exists: its pi may read the Case (linked_session_ids).
-	if ok, lerr := atlas_cases_set_linked_session(plan.case_id, pi_sid); !ok do log_fln("Deckhand: Fix Session: linked_session_id not recorded: %s", lerr)
+	// Only once the session really exists: its pi may read the Case (linked_session_ids), from this
+	// project only (linked_session_cwds).
+	ok, lerr, ev_id, ev_cwd := atlas_cases_set_linked_session(plan.case_id, pi_sid, p.cwd)
+	if !ok do log_fln("Deckhand: Fix Session: linked_session_id not recorded: %s", lerr)
+	if ev_id != "" {
+		pe := &atlas_fix_pending[len(atlas_fix_pending) - 1]
+		pe.evicted_id, pe.evicted_cwd = strings.clone(ev_id), strings.clone(ev_cwd)
+	}
 	if plan.target_kind != "tool" {
 		_, _ = atlas_cases_set_target_project_map(plan.target_kind, plan.target_name, p.id, p.cwd)
 	}
@@ -219,6 +225,7 @@ Atlas_Fix_Pending :: struct {
 	case_id:  string, // owned
 	text:     string, // owned
 	pi_sid:   string, // owned: the pi session linked to the Case at open
+	evicted_id, evicted_cwd: string, // owned: the link this open pushed out of the 4 slots ("" = none)
 	deadline: time.Tick,
 	ready:    bool, // pi reported (its first status); pasted once its input takes a bracketed paste
 }
@@ -237,6 +244,16 @@ atlas_fix_pending_free :: proc(e: Atlas_Fix_Pending) {
 	delete(e.case_id)
 	delete(e.text)
 	delete(e.pi_sid)
+	delete(e.evicted_id)
+	delete(e.evicted_cwd)
+}
+
+// A Fix Session whose pi never reported never was one: take its link off the Case again and give
+// back the one its open pushed out.
+@(private = "file")
+atlas_fix_unlink_unready :: proc(x: Atlas_Fix_Pending) {
+	if x.ready do return
+	if ok, err := atlas_cases_unlink_session(x.case_id, x.pi_sid, x.evicted_id, x.evicted_cwd); !ok && err != "" do log_fln("Deckhand: Fix Session: unlink: %s", err)
 }
 
 // Test seam (all nil outside tests): the tab's terminal as the paste sees it, the paste and the
@@ -304,28 +321,29 @@ atlas_fix_pending_status :: proc(tab: u64, waiting: bool) {
 	}
 }
 
-// The tab's pi exited (exited: on its own, Tab_Exited) or was stopped before its text went in: the
-// text goes to the clipboard. A pi that exited before it ever reported never was a Fix Session,
-// so its session is unlinked from the Case again.
-atlas_fix_pending_drop :: proc(tab: u64, exited := false) {
+// The tab's pi exited on its own (Tab_Exited), was stopped (hot reload), or someone other than this
+// Mac's user closed its session before its text went in: the text goes to the clipboard and that
+// is said. unlink: a pi that never reported is taken off the Case again (not on a stop: the same
+// session starts again).
+atlas_fix_pending_drop :: proc(tab: u64, unlink := false, why := "its pi exited") {
 	for e, i in atlas_fix_pending {
 		if e.tab != tab do continue
 		x := atlas_fix_pending_take(i)
 		defer atlas_fix_pending_free(x)
-		if exited && !x.ready {
-			if ok, err := atlas_cases_unlink_session(x.case_id, x.pi_sid); !ok && err != "" do log_fln("Deckhand: Fix Session: unlink: %s", err)
-		}
-		atlas_fix_failed(x.text, "its pi exited")
+		if unlink do atlas_fix_unlink_unready(x)
+		atlas_fix_failed(x.text, why)
 		return
 	}
 }
 
-// The user closed the tab (or its session) before the text went in: dropped, nothing said and the
-// clipboard left alone; the same Case may open again at once.
+// This Mac's user closed the session before the text went in: dropped, nothing said and the
+// clipboard left alone; unlinked if its pi never reported; the same Case may open again at once.
 atlas_fix_pending_forget :: proc(tab: u64) {
 	for e, i in atlas_fix_pending {
 		if e.tab != tab do continue
-		atlas_fix_pending_free(atlas_fix_pending_take(i))
+		x := atlas_fix_pending_take(i)
+		defer atlas_fix_pending_free(x)
+		atlas_fix_unlink_unready(x)
 		return
 	}
 }

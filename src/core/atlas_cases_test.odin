@@ -189,7 +189,7 @@ atlas_cases_store_roundtrip_atomic_nofollow_corrupt_and_ranking :: proc(t: ^test
 	testing.expect(t, ok_ap && err_ap == "", err_ap)
 	ok_vd, err_vd := atlas_cases_record_verdict(id_fric_hi, "verified", "verified", "rate dropped 80%", 1760200000)
 	testing.expect(t, ok_vd && err_vd == "", err_vd)
-	ok_ls, err_ls := atlas_cases_set_linked_session(id_brk, "sess_link_1", 1760200100)
+	ok_ls, err_ls, _, _ := atlas_cases_set_linked_session(id_brk, "sess_link_1", "/work/deckhand", 1760200100)
 	testing.expect(t, ok_ls && err_ls == "", err_ls)
 	ok_pm, err_pm := atlas_cases_set_target_project_map("deckhand", "pi-subagents", 42, "/work/deckhand")
 	testing.expect(t, ok_pm && err_pm == "", err_pm)
@@ -592,7 +592,7 @@ atlas_case_commands_auth_scoping_fencing_and_mute_lifecycle :: proc(t: ^testing.
 		target_name       = "tabs",
 		origin_project_id = 10,
 		core_stamped      = true,
-		linked_session_id = "sess_b222222222222222", // user opened Fix Session in tab_b
+		linked_session_id = "sess_b222222222222222", // an older file's lone link (no project folder)
 	})
 
 	// 1. atlas_cases_list permissions & sorting.
@@ -614,6 +614,12 @@ atlas_case_commands_auth_scoping_fencing_and_mute_lifecycle :: proc(t: ^testing.
 	gb_cross := run_command(Atlas_Case_Get{case_id = cid_a}, tab_b)
 	testing.expect(t, !gb_cross.ok, "other project tab must be refused cross-project case")
 
+	// A lone linked_session_id (no recorded project folder, as an older file has it) grants nothing
+	// outside the origin project; linked by a Fix Session opened in proj_b, tab_b reads it.
+	gb_lone := run_command(Atlas_Case_Get{case_id = cid_dh}, tab_b)
+	testing.expect(t, !gb_lone.ok, "a lone linked_session_id without its project is refused")
+	ok_link, err_link, _, _ := atlas_cases_set_linked_session(cid_dh, "sess_b222222222222222", proj_b)
+	testing.expectf(t, ok_link, "link: %s", err_link)
 	gb_linked := run_command(Atlas_Case_Get{case_id = cid_dh}, tab_b)
 	testing.expectf(t, gb_linked.ok, "linked Fix Session tab for deckhand target allowed: %s", gb_linked.error)
 

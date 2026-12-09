@@ -116,6 +116,7 @@ Atlas_Case :: struct {
 	last_verdict:           string,
 	linked_session_id:      string, // the newest of linked_session_ids (kept for older readers)
 	linked_session_ids:     [dynamic]string, // Fix Sessions' pi session ids, newest first, <= ATLAS_CASES_MAX_LINKED_SESSIONS (additive)
+	linked_session_cwds:    [dynamic]string, // the project folder each linked_session_ids entry was opened in (same index; additive)
 	linked_proposal_id:     string,
 	applied_ts:             i64,
 	applied_change_id:      u64,
@@ -335,6 +336,10 @@ atlas_case_clone :: proc(c: Atlas_Case, a: runtime.Allocator) -> Atlas_Case {
 	out.linked_session_ids = make([dynamic]string, 0, len(c.linked_session_ids), a)
 	for id in c.linked_session_ids {
 		append(&out.linked_session_ids, strings.clone(id, a))
+	}
+	out.linked_session_cwds = make([dynamic]string, 0, len(c.linked_session_cwds), a)
+	for cwd in c.linked_session_cwds {
+		append(&out.linked_session_cwds, strings.clone(cwd, a))
 	}
 	return out
 }
@@ -674,10 +679,24 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 				if rs, rsok := rv.(json.String); rsok do append(&raw_refs, string(rs))
 			}
 		}
-		raw_links := make([dynamic]string, context.temp_allocator)
+		// linked_session_ids and linked_session_cwds pair by index (a missing cwd: "", grants nothing)
+		raw_cwds := make([dynamic]string, context.temp_allocator)
+		if carr, cok := o["linked_session_cwds"].(json.Array); cok {
+			for cv in carr {
+				cs, _ := cv.(json.String)
+				append(&raw_cwds, string(cs))
+			}
+		}
+		link_ids := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, allocator)
+		link_cwds := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, allocator)
 		if larr, lok := o["linked_session_ids"].(json.Array); lok {
-			for lv in larr {
-				if ls, lsok := lv.(json.String); lsok do append(&raw_links, string(ls))
+			for lv, li in larr {
+				ls, lsok := lv.(json.String)
+				id := strings.trim_space(string(ls))
+				if !lsok || id == "" || slice.contains(link_ids[:], id) do continue
+				if len(link_ids) >= ATLAS_CASES_MAX_LINKED_SESSIONS do break
+				append(&link_ids, strings.clone(id, allocator))
+				append(&link_cwds, strings.clone(li < len(raw_cwds) ? raw_cwds[li] : "", allocator))
 			}
 		}
 
@@ -713,7 +732,8 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			suggested_fix          = str_of(o, "suggested_fix", allocator),
 			last_verdict           = str_of(o, "last_verdict", allocator),
 			linked_session_id      = str_of(o, "linked_session_id", allocator),
-			linked_session_ids     = atlas_cases_dedup_strings_bounded(raw_links[:], ATLAS_CASES_MAX_LINKED_SESSIONS, false, allocator),
+			linked_session_ids     = link_ids,
+			linked_session_cwds    = link_cwds,
 			linked_proposal_id     = str_of(o, "linked_proposal_id", allocator),
 			applied_ts             = i64_of(o, "applied_ts"),
 			applied_change_id      = u64_of(o, "applied_change_id"),
@@ -789,6 +809,11 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 		for id, i in c.linked_session_ids {
 			if i > 0 do strings.write_byte(b, ',')
 			json_quote(b, id)
+		}
+		strings.write_string(b, `],"linked_session_cwds":[`)
+		for _, i in c.linked_session_ids {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, i < len(c.linked_session_cwds) ? c.linked_session_cwds[i] : "")
 		}
 		strings.write_byte(b, ']')
 	}
@@ -1029,6 +1054,7 @@ atlas_cases_upsert :: proc(
 			norm.last_verdict = existing.last_verdict
 			norm.linked_session_id = existing.linked_session_id
 			norm.linked_session_ids = existing.linked_session_ids
+			norm.linked_session_cwds = existing.linked_session_cwds
 			norm.linked_proposal_id = existing.linked_proposal_id
 			norm.applied_ts = existing.applied_ts
 			norm.applied_change_id = existing.applied_change_id
@@ -1444,44 +1470,57 @@ atlas_cases_advance_last_seen :: proc(case_id: string, ts: i64) -> (ok: bool, er
 	return false, "case not found"
 }
 
+// Links a Fix Session's pi session (opened in the project folder cwd) to the Case: newest first,
+// at most ATLAS_CASES_MAX_LINKED_SESSIONS; linked_session_id = the newest. evicted: the link this
+// pushed out of the last slot (atlas_cases_unlink_session gives it back on a rollback).
 @(private = "package")
-atlas_cases_set_linked_session :: proc(case_id, session_id: string, now_override: i64 = 0) -> (ok: bool, err: string) {
+atlas_cases_set_linked_session :: proc(case_id, session_id, cwd: string, now_override: i64 = 0) -> (ok: bool, err: string, evicted_id, evicted_cwd: string) {
 	cid := strings.trim_space(case_id)
-	if cid == "" do return false, "case_id is required"
+	if cid == "" do return false, "case_id is required", "", ""
 	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
 
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	if lerr != "" do return false, lerr
+	if lerr != "" do return false, lerr, "", ""
 
 	sid := strings.trim_space(session_id)
 	for &c in store.cases {
-		if c.case_id == cid {
-			// newest first; a Case stored before the list keeps its one link as the next newest
-			ids := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
-			if sid != "" do append(&ids, sid)
-			olds := make([dynamic]string, 0, len(c.linked_session_ids) + 1, context.temp_allocator)
-			if c.linked_session_id != "" do append(&olds, c.linked_session_id) // also one an older build wrote alone
-			append(&olds, ..c.linked_session_ids[:])
-			for id in olds {
-				if id == sid || len(ids) >= ATLAS_CASES_MAX_LINKED_SESSIONS || slice.contains(ids[:], id) do continue
-				append(&ids, id)
-			}
-			c.linked_session_ids = ids
-			c.linked_session_id = len(ids) > 0 ? ids[0] : ""
-			c.updated_ts = now
-			return atlas_cases_store_save_locked(&store)
+		if c.case_id != cid do continue
+		ids := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
+		cwds := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
+		if sid != "" {
+			append(&ids, sid)
+			append(&cwds, cwd)
 		}
+		// a link without a recorded project (an older file) grants nothing: not carried on
+		for id, i in c.linked_session_ids {
+			ocwd := i < len(c.linked_session_cwds) ? c.linked_session_cwds[i] : ""
+			if id == sid || ocwd == "" || slice.contains(ids[:], id) do continue
+			if len(ids) >= ATLAS_CASES_MAX_LINKED_SESSIONS {
+				if evicted_id == "" do evicted_id, evicted_cwd = strings.clone(id, context.temp_allocator), strings.clone(ocwd, context.temp_allocator)
+				continue
+			}
+			append(&ids, id)
+			append(&cwds, ocwd)
+		}
+		c.linked_session_ids = ids
+		c.linked_session_cwds = cwds
+		c.linked_session_id = len(ids) > 0 ? ids[0] : ""
+		c.updated_ts = now
+		sok, serr := atlas_cases_store_save_locked(&store)
+		return sok, serr, evicted_id, evicted_cwd
 	}
-	return false, "case not found"
+	return false, "case not found", "", ""
 }
 
-// Takes a Fix Session's pi session off the Case again (it exited before it ever reported):
-// linked_session_id falls back to the next newest. ok false with err "": nothing to undo.
+// Takes a Fix Session's pi session off the Case again (its pi never reported: it exited, or its
+// session was closed) and gives back restore_id, the link that open pushed out (as the oldest, if
+// a slot is free): linked_session_id falls back to the next newest. ok false with err "": nothing
+// to undo.
 @(private = "package")
-atlas_cases_unlink_session :: proc(case_id, session_id: string) -> (ok: bool, err: string) {
+atlas_cases_unlink_session :: proc(case_id, session_id: string, restore_id := "", restore_cwd := "") -> (ok: bool, err: string) {
 	cid, sid := strings.trim_space(case_id), strings.trim_space(session_id)
 	if cid == "" || sid == "" do return false, ""
 
@@ -1493,10 +1532,20 @@ atlas_cases_unlink_session :: proc(case_id, session_id: string) -> (ok: bool, er
 
 	for &c in store.cases {
 		if c.case_id != cid do continue
-		ids := make([dynamic]string, 0, len(c.linked_session_ids), context.temp_allocator)
-		for id in c.linked_session_ids do if id != sid do append(&ids, id)
-		if len(ids) == len(c.linked_session_ids) && c.linked_session_id != sid do return false, ""
+		if !slice.contains(c.linked_session_ids[:], sid) && c.linked_session_id != sid do return false, ""
+		ids := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
+		cwds := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
+		for id, i in c.linked_session_ids {
+			if id == sid do continue
+			append(&ids, id)
+			append(&cwds, i < len(c.linked_session_cwds) ? c.linked_session_cwds[i] : "")
+		}
+		if restore_id != "" && restore_cwd != "" && restore_id != sid && !slice.contains(ids[:], restore_id) && len(ids) < ATLAS_CASES_MAX_LINKED_SESSIONS {
+			append(&ids, restore_id)
+			append(&cwds, restore_cwd)
+		}
 		c.linked_session_ids = ids
+		c.linked_session_cwds = cwds
 		c.linked_session_id = len(ids) > 0 ? ids[0] : ""
 		c.updated_ts = time.time_to_unix(time.now())
 		return atlas_cases_store_save_locked(&store)
@@ -3087,12 +3136,15 @@ atlas_case_get_apply :: proc(c: Atlas_Case_Get, caller: Caller) -> (Result, bool
 		allowed := false
 		if item.origin_project_id != 0 && item.origin_project_id == s.project_id {
 			allowed = true
-		} else if item.linked_session_id != "" &&
-		          (item.linked_session_id == s.pi_session_id || item.linked_session_id == sid_num) {
-			allowed = true
-		} else {
-			// any Fix Session still linked (a second open must not lock out the first)
-			for id in item.linked_session_ids do if id == s.pi_session_id || id == sid_num do allowed = true
+		} else if p := find_project(s.project_id); p != nil && p.cwd != "" {
+			// A linked Fix Session (any of them: a second open must not lock out the first), and only
+			// from the project folder it was opened in: a pi tab sets its own pi_session_id, so the id
+			// alone proves nothing. A lone linked_session_id with no recorded folder (an older file, a
+			// downgrade round-trip) grants nothing beyond the origin project above.
+			for id, i in item.linked_session_ids {
+				if id != s.pi_session_id && id != sid_num do continue
+				if i < len(item.linked_session_cwds) && item.linked_session_cwds[i] == p.cwd do allowed = true
+			}
 		}
 		if !allowed {
 			return fail("case is out of scope for this project session"), false
@@ -3274,45 +3326,56 @@ atlas_case_resolve_apply :: proc(c: Atlas_Case_Resolve, caller: Caller) -> (Resu
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-// Home-folder paths and the login name out of an issue draft's free text (temp): a path under a home
-// folder (`/Users/<name>/…`, `/home/<name>/…`, this Mac's $HOME, `$HOME/…`, `~/…`) becomes
-// `~/<path>` (`~` for the home folder itself) and the login name (the home folder's name) as a
-// whole word `<user>`.
-// Other absolute paths are left as they are.
+// Home-folder paths and the login name out of an issue draft's free text (temp), best effort.
+// Covered, ASCII case-insensitively: a path under a home folder (`/Users/<name>/…`, `/home/<name>/…`,
+// this Mac's $HOME, `$HOME/…`, `${HOME}/…`, `~/…`, each also after `file://`) becomes `~/<path>`
+// (`~` for the home folder itself; the path ends at a space or quote); the login name (the home
+// folder's name) where it is not inside a longer run of letters and digits (`<me>_tools`,
+// `github.com/<Me>`) becomes `<user>`. Not covered: the rest of a path after a space, other
+// absolute paths, other names.
 @(private = "package")
 atlas_issue_redact_paths :: proc(s: string) -> string {
 	STOPS :: " \t\n\"'`()[]<>,;"
 	path_char :: proc(c: u8) -> bool {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || c == '~' || c == '$'
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || c == '~' || c == '$' || c == ':'
 	}
-	word_char :: proc(c: u8) -> bool {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+	alnum :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 	}
-	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	ascii_lower :: proc(s: string) -> string {
+		b := make([]u8, len(s), context.temp_allocator)
+		for i in 0 ..< len(s) do b[i] = (s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i]
+		return string(b)
+	}
+	home := ascii_lower(strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"))
 	user := home == "" ? "" : filepath.base(home) // the home folder's name: the login name on a Mac
+	low := ascii_lower(s) // same length and offsets as s
 	b := strings.builder_make(context.temp_allocator)
 	i := 0
 	for i < len(s) {
-		rest := s[i:]
-		plen := 0 // the home prefix at i
-		if i == 0 || !path_char(s[i - 1]) {
+		rest := low[i:]
+		plen := 0 // the home prefix at i (with a file:// before it)
+		if i == 0 || !path_char(low[i - 1]) {
 			ends_at :: proc(rest: string, n: int) -> bool {return n == len(rest) || rest[n] == '/' || strings.index_byte(STOPS, rest[n]) >= 0}
-			if len(home) > 1 && strings.has_prefix(rest, home) && ends_at(rest, len(home)) {
+			skip := strings.has_prefix(rest, "file://") ? 7 : 0
+			r := rest[skip:]
+			if len(home) > 1 && strings.has_prefix(r, home) && ends_at(r, len(home)) {
 				plen = len(home)
-			} else if strings.has_prefix(rest, "${HOME}") && ends_at(rest, 7) {
+			} else if strings.has_prefix(r, "${home}") && ends_at(r, 7) {
 				plen = 7
-			} else if strings.has_prefix(rest, "$HOME") && ends_at(rest, 5) {
+			} else if strings.has_prefix(r, "$home") && ends_at(r, 5) {
 				plen = 5
-			} else if strings.has_prefix(rest, "~/") {
+			} else if strings.has_prefix(r, "~/") {
 				plen = 1
 			} else {
-				for root in ([]string{"/Users/", "/home/"}) {
-					if !strings.has_prefix(rest, root) do continue
+				for root in ([]string{"/users/", "/home/"}) {
+					if !strings.has_prefix(r, root) do continue
 					n := len(root)
-					for n < len(rest) && rest[n] != '/' && strings.index_byte(STOPS, rest[n]) < 0 do n += 1
+					for n < len(r) && r[n] != '/' && strings.index_byte(STOPS, r[n]) < 0 do n += 1
 					if n > len(root) do plen = n
 				}
 			}
+			if plen > 0 do plen += skip
 		}
 		if plen == 0 {
 			strings.write_byte(&b, s[i])
@@ -3327,19 +3390,20 @@ atlas_issue_redact_paths :: proc(s: string) -> string {
 	}
 	out := strings.to_string(b)
 	if len(user) < 2 do return out
+	out_low := ascii_lower(out)
 	ub := strings.builder_make(context.temp_allocator)
 	j := 0
 	for j < len(out) {
-		k := strings.index(out[j:], user)
+		k := strings.index(out_low[j:], user)
 		if k < 0 {
 			strings.write_string(&ub, out[j:])
 			break
 		}
 		at := j + k
 		after := at + len(user)
-		whole := (at == 0 || !word_char(out[at - 1])) && (after == len(out) || !word_char(out[after]))
+		whole := (at == 0 || !alnum(out[at - 1])) && (after == len(out) || !alnum(out[after]))
 		strings.write_string(&ub, out[j:at])
-		strings.write_string(&ub, whole ? "<user>" : user)
+		strings.write_string(&ub, whole ? "<user>" : out[at:after])
 		j = after
 	}
 	return strings.to_string(ub)
@@ -3347,7 +3411,7 @@ atlas_issue_redact_paths :: proc(s: string) -> string {
 
 // A summary of a deckhand-targeted Case for the user to copy into an issue (spec §4 #6). Read-only:
 // nothing is posted or written. Every field is re-scanned (fail closed) and secret-redacted, and the
-// free text has home-folder paths and the login name taken out (atlas_issue_redact_paths); session
+// free text has home-folder paths and the login name taken out, best effort (atlas_issue_redact_paths); session
 // handles, evidence refs, ids and project names are never put in. Other text is the Case's own.
 atlas_case_issue_draft_apply :: proc(c: Atlas_Case_Issue_Draft, caller: Caller) -> (Result, bool) {
 	if caller.kind == .Mod do return fail("atlas_case_issue_draft is not allowed for mods"), false

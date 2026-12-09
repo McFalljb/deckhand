@@ -1328,7 +1328,7 @@ curator_sweep_fix_brief_approval_starts_verification :: proc(t: ^testing.T) {
 		normalizer_ver = TOOL_CALLS_SCHEMA_VER, current_hits = 5, current_uses = 50, current_rate = 0.1,
 	}, now - day)
 	testing.expect_value(t, uerr, "")
-	_, _ = atlas_cases_set_linked_session(cid, "sess_0123456789abcdef")
+	_, _, _, _ = atlas_cases_set_linked_session(cid, "sess_0123456789abcdef", "/work/deckhand")
 	refs := make([dynamic]string, context.temp_allocator)
 	append(&refs, "sess_0123456789abcdef#3")
 	pid, _, serr := pending_proposals_stage(Pending_Proposal{

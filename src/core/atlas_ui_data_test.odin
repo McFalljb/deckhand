@@ -385,3 +385,24 @@ atlas_case_issue_draft_redacts_home_paths :: proc(t: ^testing.T) {
 	if home != "" do testing.expect(t, !strings.contains(b, home), b)
 	if len(user) >= 2 do testing.expect(t, !strings.contains(b, user), b)
 }
+
+// The best-effort redaction: home paths case-insensitively and after file://, the login name
+// case-insensitively and inside an `_`-joined word.
+@(test)
+atlas_case_issue_draft_redaction_cases :: proc(t: ^testing.T) {
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	me := home == "" ? "" : home[strings.last_index_byte(home, '/') + 1:]
+	if len(me) < 2 do return // no login name to check against
+	up := strings.to_upper(me, context.temp_allocator)
+	cases := [][2]string{
+		{fmt.tprintf("see file:///Users/%s/x now", me), "see ~/<path> now"},
+		{fmt.tprintf("/users/%s/x failed", up), "~/<path> failed"},
+		{fmt.tprintf("in %s_tools", me), "in <user>_tools"},
+		{fmt.tprintf("github.com/%s/repo", up), "github.com/<user>/repo"},
+	}
+	for c in cases {
+		got := atlas_issue_redact_paths(c[0])
+		testing.expectf(t, got == c[1], "%q -> %q, want %q", c[0], got, c[1])
+		testing.expectf(t, !strings.contains(strings.to_lower(got, context.temp_allocator), strings.to_lower(me, context.temp_allocator)), "%q kept the login name", got)
+	}
+}

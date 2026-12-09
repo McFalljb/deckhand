@@ -1,15 +1,15 @@
 package main
 
 // PR 6 (part 2): the sidebars.
-// - Left: a hovered row's buttons float over its right end (row_buttons_float): its title keeps
-//   every pixel in a narrow (200 pt) column, the buttons stay inside the row, a click on one hits
-//   the button, not the row, and the float's gaps keep the row hovered. A parent project row's
-//   "N folders" toggle stays uncovered and clickable while hovered (with or without its count and
-//   status mark).
+// - Left: a hovered session or open row's buttons float over its right end (row_buttons_float): its
+//   title keeps every pixel in a narrow (200 pt) column, the buttons stay inside the row, a click on
+//   one hits the button, not the row, and the float's gaps keep the row hovered. A parent project
+//   row keeps its buttons inline: at 200 and 300 pt (with or without its count and status mark) they
+//   stay inside the row, off its "N folders" toggle, which stays clickable.
 // - Right: USAGE takes at most USAGE_MAX_FRAC of the sidebar's height (its list scrolls), folds on
 //   its own while the tab has open Action items, a click on its header unfolds it there for now
 //   (never changing the saved fold), only on that tab (Settings and other tabs leave it be), and
-//   that ends once that tab has no open Action item.
+//   that ends once that tab has no open Action item, whether or not it is on screen.
 
 import "base:runtime"
 import "core:fmt"
@@ -115,15 +115,15 @@ pr6_sidebar_hover_keeps_folders_toggle_clickable :: proc(t: ^testing.T) {
 		core.platform = {}
 		state^ = core.State{}
 	}
-	for with_open in ([2]bool{false, true}) {
-		for lw in ([2]f32{200, core.LEFT_WIDTH_DEFAULT}) {
+	for with_open in ([2]bool{false, true}) do for n_kids in ([2]int{1, 12}) {
+		for lw in ([2]f32{200, 300}) {
 			_, _ = sp6_reset("A session")
 			state.layout.left_width = lw
 			par := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/sp6-parent", label = "sp6-parent"}
 			append(&state.projects, par)
-			append(&state.projects, core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/sp6-parent/kid", label = "kid", parent = par.id})
+			for k in 0 ..< n_kids do append(&state.projects, core.Project{id = core.new_id(), group = .Projects, cwd = fmt.tprintf("/tmp/sp6-parent/kid%d", k), label = fmt.tprintf("kid%d", k), parent = par.id})
 			if with_open do state.open_sessions[0].project_id = par.id // a count and a mark after the toggle
-			where_ := fmt.tprintf("open=%v left=%v", with_open, lw)
+			where_ := fmt.tprintf("open=%v kids=%d left=%v", with_open, n_kids, lw)
 			_ = ui_layout(1280, 800)
 			row := -1
 			for id, i in drawn.proj do if id == par.id do row = i
@@ -133,11 +133,21 @@ pr6_sidebar_hover_keeps_folders_toggle_clickable :: proc(t: ^testing.T) {
 			kids := clay.GetElementData(clay.ID("projkids", u32(row)))
 			if !testing.expectf(t, kids.found, "%s: the toggle drawn on hover", where_) do continue
 			kb := kids.boundingBox
+			rb := clay.GetElementData(clay.ID("proj", u32(row))).boundingBox
+			inside :: proc(b, r: clay.BoundingBox) -> bool {return b.x >= r.x - 0.5 && b.x + b.width <= r.x + r.width + 0.5}
+			testing.expectf(t, inside(kb, rb), "%s: the toggle (%.0f..%.0f) inside the row (%.0f..%.0f)", where_, kb.x, kb.x + kb.width, rb.x, rb.x + rb.width)
+			lead := rb.x + px(PAD_ROW + TREE_CHEVRON + GAP_INLINE + KIND_ICON) // past the chevron and folder icon
+			hc := chrome_hit({rb.x + px(PAD_ROW + TREE_CHEVRON / 2), kb.y + kb.height / 2})
+			testing.expectf(t, hc == Hit(Hit_Project(par.id)), "%s: the chevron is still the row (%v)", where_, hc)
 			for name in ([3]string{"projpin", "projnew", "projmore"}) {
 				b := clay.GetElementData(clay.ID(name, u32(row)))
 				testing.expectf(t, b.found, "%s: %s shown", where_, name)
 				bb := b.boundingBox
-				testing.expectf(t, bb.x + bb.width <= kb.x + 0.5, "%s: %s (%.0f..%.0f) left of the toggle (%.0f..)", where_, name, bb.x, bb.x + bb.width, kb.x)
+				testing.expectf(t, inside(bb, rb), "%s: %s (%.0f..%.0f) inside the row (%.0f..%.0f)", where_, name, bb.x, bb.x + bb.width, rb.x, rb.x + rb.width)
+				testing.expectf(t, bb.x >= lead - 0.5, "%s: %s (%.0f..) right of the chevron and folder icon (..%.0f)", where_, name, bb.x, lead)
+				testing.expectf(t, bb.x >= kb.x + kb.width - 0.5 || bb.x + bb.width <= kb.x + 0.5, "%s: %s (%.0f..%.0f) does not cover the toggle (%.0f..%.0f)", where_, name, bb.x, bb.x + bb.width, kb.x, kb.x + kb.width)
+				hb := chrome_hit({bb.x + bb.width / 2, bb.y + bb.height / 2})
+				testing.expectf(t, hb != Hit(Hit_Kids(par.id)) && hb != Hit(Hit_Project(par.id)), "%s: a click on %s hits the button (%v)", where_, name, hb)
 			}
 			h := chrome_hit({kb.x + kb.width / 2, kb.y + kb.height / 2})
 			testing.expectf(t, h == Hit(Hit_Kids(par.id)), "%s: a click on the toggle's centre hits it (%v)", where_, h)
@@ -212,6 +222,17 @@ pr6_usage_capped_and_folds_for_open_action_items :: proc(t: ^testing.T) {
 	state.current_session = first
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !usage_folded(), "back on the tab: still peeked")
+	// the peek ends once its tab has no open item, even while another is on screen: a new item
+	// there folds USAGE again
+	state.current_session = other.id
+	_ = ui_layout(1280, 800)
+	set_items(t, bridge, 0) // its item answered
+	_ = ui_layout(1280, 800)
+	set_items(t, bridge, 1) // and a new one
+	_ = ui_layout(1280, 800)
+	state.current_session = first
+	_ = ui_layout(1280, 800)
+	testing.expect(t, usage_folded(), "back on the tab with a new item: folded again")
 	set_items(t, core.Caller{kind = .Panel, tab_id = other.tabs[0].id}, 0)
 
 	set_items(t, bridge, 0)

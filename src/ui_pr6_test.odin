@@ -359,12 +359,26 @@ pr6_activity_ledger_kind_filter_and_bulk_undo_gate :: proc(t: ^testing.T) {
 	if !testing.expect(t, p6_begin(&h), "socketpair") do return
 	defer p6_end(&h)
 
+	// every chip sends a kind ledger_list takes (rules are recorded as prompt changes)
 	rule_i := -1
-	for k, i in ATLAS_LEDGER_KINDS do if k.val == "rule" do rule_i = i
+	for k, i in ATLAS_LEDGER_KINDS {
+		_, ok := core.ledger_kind_parse(k.val)
+		testing.expectf(t, k.val == "" || ok, "chip %q sends kind %q, which ledger_list takes", k.label, k.val)
+		if k.val == "prompt" do rule_i = i
+	}
+	if !testing.expect(t, rule_i >= 0, "a rules & prompts chip") do return
+	// another filter's rows never stay listed under this one: a failed load shows its error instead
+	stale := make([]core.Atlas_Wire_Ledger_Change, 1, context.temp_allocator)
+	stale[0] = {change_id = 7, kind = "memory"}
+	atlas_page.led_changes = stale
 	_ = atlas_history_click({what = .Ledger_Kind_Filter, idx = rule_i})
-	testing.expect_value(t, atlas_page.led_kind_filter, "rule")
-	_, p := p6_cmd(&h, "ledger_list")
-	testing.expect(t, strings.contains(p, `"kind":"rule"`), p)
+	testing.expect_value(t, atlas_page.led_kind_filter, "prompt")
+	testing.expect_value(t, len(atlas_page.led_changes), 0)
+	lid, p := p6_cmd(&h, "ledger_list")
+	testing.expect(t, strings.contains(p, `"kind":"prompt"`), p)
+	p6_reply(&h, lid, `"ok":false,"error":"could not read the change log"`)
+	testing.expect_value(t, len(atlas_page.led_changes), 0)
+	testing.expect(t, atlas_page.res[.Ledger].load.err != "", "the error shows")
 
 	// Undo since…: nothing without the confirmation; the confirmation carries since_ts
 	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
@@ -382,10 +396,19 @@ pr6_activity_ledger_kind_filter_and_bulk_undo_gate :: proc(t: ^testing.T) {
 	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Cancel}) // ignored while it runs
 	_, still := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
 	testing.expect(t, still, "Cancel does nothing while undoing")
-	p6_reply(&h, id, `"ok":true,"data":{"undone":3}`)
+	p6_reply(&h, id, `"ok":true,"data":{"undone":3,"ids":["a","b","c"],"skipped":["d","e"]}`)
 	_, still = atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
 	testing.expect(t, !still, "confirmation closed after the reply")
-	testing.expect_value(t, toast.text, "Undid Atlas changes (Last 1h)")
+	testing.expect_value(t, toast.text, "Undid 3 changes (Last 1h), 2 skipped")
+	// nothing in the window: no success claimed
+	for rw in ([2][2]string{{`{"undone":0,"ids":[],"skipped":[]}`, "Nothing to undo in Last 24h"}, {`{"undone":1,"ids":["a"],"skipped":[]}`, "Undid 1 change (Last 24h)"}}) {
+		reply, want := rw[0], rw[1]
+		_ = atlas_history_click({what = .Ledger_Bulk_Undo_Pick, idx = 1}) // Last 24h
+		_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+		uid, _ := p6_cmd(&h, "ledger_undo")
+		p6_reply(&h, uid, fmt.tprintf(`"ok":true,"data":%s`, reply))
+		testing.expect_value(t, toast.text, want)
+	}
 }
 
 @(test)
@@ -525,7 +548,8 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	sf := &atlas_page.tab_scope_filter
 	testing.expect(t, sf.active && sf.harness == "pi" && sf.model == "qwen-x", "the filter is the tab's (pi, qwen-x)")
 	testing.expect_value(t, toast.text, "Settings: showing what applies to pr6-applied · pi · qwen-x")
-	testing.expect(t, sf.project_root != "" && sp_inst_propose.selected_project == sf.project_root, "the page's project is the tab's, not the one picked before")
+	testing.expect(t, sf.project_root != "" && sp_inst_effective_project() == sf.project_root, "the page's project is the tab's, not the one picked before")
+	testing.expect_value(t, sp_inst_propose.selected_project, "/tmp/pr6-stale-picked") // the pick is never written
 	_ = ui_layout(1280, 800)
 	testing.expect_value(t, chip_text(), "Applied to: pr6-applied") // Instructions filters by the project only
 
@@ -541,6 +565,7 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 
 	atlas_page_click({what = .Sr_Scope_Clear})
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "Clear clears the filter")
+	testing.expect_value(t, sp_inst_effective_project(), "/tmp/pr6-stale-picked") // the user's own pick again
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip after Clear")
 	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "the list is whole again")
@@ -581,6 +606,26 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	testing.expect(t, !settings_page_shown() && !atlas_page.tab_scope_filter.active, "no Settings, no filter")
 	testing.expect_value(t, toast.text, LOST_NOTE)
 	testing.expect(t, toast.err, "the error toast stays")
+
+	// no pick: after the filter, a normal open follows the focused project again (never sticky)
+	sp_inst_set_project("")
+	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	testing.expect(t, atlas_page.tab_scope_filter.active && sp_inst_effective_project() == atlas_page.tab_scope_filter.project_root, "filtered: the tab's project")
+	settings_page_close()
+	core.inbox_drain()
+	other := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/pr6-other", label = "pr6-other"}
+	append(&state.projects, other)
+	os2 := core.Open_Session{id = core.new_id(), project_id = other.id, cwd = "/tmp/pr6-other", title = "Other"}
+	append(&os2.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	os2.active_tab = os2.tabs[0].id
+	append(&state.open_sessions, os2)
+	state.current_session = os2.id
+	settings_page_open(.Instructions)
+	core.inbox_drain()
+	testing.expect(t, settings_page_shown() && !atlas_page.tab_scope_filter.active, "a normal open")
+	testing.expect_value(t, sp_inst_propose.selected_project, "")
+	testing.expect_value(t, sp_inst_effective_project(), core.scope_canonical_project("/tmp/pr6-other"))
 }
 
 // PR 6 review: Memory's Search mode never lets the keyboard rewrite an entry through the Edit box it
@@ -703,8 +748,12 @@ pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testin
 	bulk_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); return open}
 	arch_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); return open}
 
-	// Bulk Undo: Esc closes it when idle; not while the undo runs
+	// Bulk Undo: its question says what it undoes; Esc closes it when idle; not while the undo runs
 	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
+	if testing.expect(t, audit_ui(), "fonts") {
+		shown := p6_texts(ui_layout(1280, 800))
+		testing.expect(t, strings.contains(shown, "Undo every tracked change since") && strings.contains(shown, "your own edits") && strings.contains(shown, "redone"), shown)
+	}
 	esc()
 	testing.expect(t, !bulk_open(), "Esc closes an idle Bulk Undo confirmation")
 	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
@@ -726,4 +775,54 @@ pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testin
 	testing.expect(t, arch_open(), "Esc keeps it while the archival runs")
 	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true}`)
 	testing.expect(t, !arch_open(), "the reply closes it")
+}
+
+// Opening or refreshing Insights never runs the curator report (core: a recorded run, a rewritten
+// curator-latest.md, on the core's command thread): it reads problems, rules and the overview's
+// cached routing summary. Run Curator Report runs it once, and its reply fills the routing table.
+@(test)
+pr6_insights_open_never_runs_curator_report :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+
+	atlas_refresh_tab(.Insights, force = true) // opening the tab
+	testing.expect(t, p6_none(&h, "curator_report"), "opening Insights runs no curator report")
+	atlas_insights_click({what = .Prob_Refresh}) // its Refresh
+	testing.expect(t, p6_none(&h, "curator_report"), "Refresh runs no curator report")
+
+	atlas_page_click({what = .Curator_Run})
+	id, q := p6_cmd(&h, "curator_report")
+	if !testing.expect(t, id != "", "Run Curator Report runs it") do return
+	testing.expect(t, !strings.contains(q, `"apply_archival":true`), q)
+	p6_reply(&h, id, `"ok":true,"data":{"routing":{"window_days":30,"min_sessions":5,"qualifying_cells":2,"recommendations":[{"project":"/p/api","best_harness":"claude","best_model":"sonnet","summary":"claude/sonnet retries less on api"}]},"skills_summary":{"stale_candidates":1}}`)
+	testing.expect(t, p6_none(&h, "curator_report"), "its reply is the table: no second run")
+	testing.expect(t, atlas_page.res[.Curator].loaded && len(atlas_page.curator.routing.recommendations) == 1, "the routing table is the report's")
+}
+
+// Before a report this run, Insights shows the overview's cached routing summary, or a prompt.
+@(test)
+pr6_insights_routing_shows_overview_summary_before_a_report :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	render :: proc() -> string {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			atlas_tab_insights(900)
+		}
+		return p6_texts(clay.EndLayout(0))
+	}
+	none := render()
+	testing.expect(t, strings.contains(none, "No routing recommendations in the last curator report."), none)
+	testing.expect(t, strings.contains(none, "Run Curator Report (below) for the full table."), none)
+	testing.expect(t, !strings.contains(none, "Not enough session data yet"), "no claim about session data before a report")
+	atlas_page.overview.routing_recommendations_count = 2
+	atlas_page.overview.routing_top_recommendation = "claude/sonnet retries less on api"
+	some := render()
+	testing.expect(t, strings.contains(some, "2 routing recommendations: claude/sonnet retries less on api"), some)
+	atlas_page.overview.routing_top_recommendation = ""
 }

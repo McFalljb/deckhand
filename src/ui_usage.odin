@@ -26,21 +26,24 @@ USAGE_MAX_FRAC :: 0.35 // of the right sidebar's height, so Action items, subage
 
 // The tab whose open Action items the user looked past: a click on the USAGE header unfolded it
 // there just for now (0 = none). Its own: another tab with open items still folds USAGE, and
-// Settings, the Deck or a tab without items leave it be; it ends once that tab has none open.
+// Settings, the Deck or a tab without items leave it be; it ends the first layout that tab has none
+// open (usage_peek_check, viewed or not), so a later item there folds USAGE again.
 // Never the user's own fold (state.sidebar.folded[.Usage], saved), which the peek does not change.
 usage_peek_tab: u64
 
+// Each layout (ui_layout): the peek ends once its tab has no open Action items (or is gone),
+// whichever tab is on screen.
+usage_peek_check :: proc() {
+	if usage_peek_tab == 0 do return
+	for s in state.open_sessions do for t in s.tabs do if t.id == usage_peek_tab && core.tab_open_action_items_count(t) > 0 do return
+	usage_peek_tab = 0 // none open there (or the tab is gone)
+}
+
 // USAGE is folded: by the user, or on its own while the right sidebar's tab has open Action items
-// (unless the user peeked on that tab). Called by the layout, so it ends the peek once its tab has
-// no open items.
+// (unless the user peeked on that tab).
 usage_folded :: proc() -> bool {
 	pt := core.right_panels_tab(core.cur_view())
-	if pt == nil do return state.sidebar.folded[.Usage]
-	open := core.tab_open_action_items_count(pt^) > 0
-	if !open {
-		if pt.id == usage_peek_tab do usage_peek_tab = 0
-		return state.sidebar.folded[.Usage]
-	}
+	if pt == nil || core.tab_open_action_items_count(pt^) == 0 do return state.sidebar.folded[.Usage]
 	return pt.id != usage_peek_tab
 }
 

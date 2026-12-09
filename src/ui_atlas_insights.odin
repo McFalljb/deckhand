@@ -2,7 +2,9 @@ package main
 
 // Atlas Insights & Problems tab:
 //   1. Problems & Investigation (Atlas_Problems filters, Atlas_Problem_Occurrences drill-down, Atlas_Investigate)
-//   2. Model & Role Routing Telemetry (read-only Curator_Report{apply_archival = false})
+//   2. Model & Role Routing Telemetry: the overview's cached summary (atlas_overview routing_*) until
+//      Run Curator Report (Curator_Report, which records a run and rewrites curator-latest.md, so
+//      never on open or Refresh) or Apply Archival returns a report with the full table
 //   3. Rules Hygiene & Weekly Curator (tracked rules + Open file, Drift Lint, configurable Rule_Prune,
 //      Run Curator Report, confirm-gated Apply Archival, Open Latest Report)
 
@@ -159,6 +161,7 @@ atlas_curator_res_apply :: proc(r: core.Result) {
 
 atlas_curator_archive_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	atlas_drawer_clear_if(Atlas_Drawer_Curator_Archive)
+	atlas_curator_res_apply(r) // its report is the latest: the routing table is this one's
 	msg := "Applied curator archival recommendations"
 	wire: core.Atlas_Wire_Curator_Report
 	if atlas_decode_temp(r.data, &wire) {
@@ -680,23 +683,28 @@ atlas_insights_routing_section :: proc(w: f32) {
 			if rt.window_days > 0 {
 				ui_badge(fmt.tprintf("%dd · %d cells", rt.window_days, rt.qualifying_cells), th.text_muted)
 			}
-			if (!c_slot.loaded && c_slot.load.async.active) || (c_slot.loaded && atlas_load_show_header(c_slot.load)) {
-				clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-			}
 		}
 		atlas_res_err(.Curator, "routing telemetry", inner_w)
 
+		// no report this run: the overview's cached summary of the last one, and how to get the table
+		if !c_slot.loaded {
+			ov := &atlas_page.overview
+			n := ov.routing_recommendations_count
+			if n > 0 {
+				top := ov.routing_top_recommendation != "" ? fmt.tprintf(": %s", ov.routing_top_recommendation) : ""
+				atlas_wrap_text(fmt.tprintf("%d routing recommendation%s%s", n, n == 1 ? "" : "s", top), inner_w, th.text, 3)
+			} else {
+				atlas_wrap_text("No routing recommendations in the last curator report.", inner_w, th.text, 2)
+			}
+			atlas_wrap_text("Run Curator Report (below) for the full table.", inner_w, th.text_muted, 2)
+			return
+		}
+
 		has_any := len(rt.recommendations) > 0 || len(rt.role_cells) > 0 || len(rt.role_recommendations) > 0
 		if !has_any {
-			if !c_slot.loaded && c_slot.load.async.active {
-				// Loading already shown
-			} else if !c_slot.loaded && c_slot.load.err != "" {
-				// Error shown above
-			} else {
-				min_s := rt.min_sessions > 0 ? rt.min_sessions : 5
-				win_d := rt.window_days > 0 ? rt.window_days : 30
-				atlas_wrap_text(fmt.tprintf("Not enough session data yet (need at least %d sessions per model/role in the last %d days) to generate routing recommendations.", min_s, win_d), inner_w, th.text_muted, 3)
-			}
+			min_s := rt.min_sessions > 0 ? rt.min_sessions : 5
+			win_d := rt.window_days > 0 ? rt.window_days : 30
+			atlas_wrap_text(fmt.tprintf("Not enough session data yet (need at least %d sessions per model/role in the last %d days) to generate routing recommendations.", min_s, win_d), inner_w, th.text_muted, 3)
 			return
 		}
 
@@ -904,9 +912,9 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_page.prob_include_resolved = !atlas_page.prob_include_resolved
 		atlas_prob_filters_changed()
 	case .Prob_Refresh:
-		atlas_res_refresh(.Problems, force = true)
-		atlas_res_refresh(.Curator, force = true)
+		atlas_res_refresh(.Problems, force = true) // not the curator report: only its button runs it
 		atlas_res_refresh(.Rules, force = true)
+		atlas_overview_refresh(force = true)
 	case .Prob_Occ_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.problems.problems) {
 			pid := atlas_page.problems.problems[h.idx].id

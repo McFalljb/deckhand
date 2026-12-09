@@ -1362,10 +1362,13 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 		for s in state.open_sessions do if !s.home && s.project_id == p.id do n_open += 1
 		marked := n_open > 0 || st != .None // a project with open sessions keeps its mark's room
 		right_text := r.hidden ? core.HIDE_REASON_TAGS[r.reason] : (n_open > 0 ? fmt.tprint(n_open) : "")
-		// children: chevron, folder, name, spacer, then count and dot (the buttons float over them)
+		// children: chevron, folder, name, spacer, then count and dot, or three buttons
 		right: f32
 		n := 4
-		if right_text != "" {
+		if hovered {
+			right = 3 * px(ROW_BUTTON)
+			n += 3
+		} else if right_text != "" {
 			right = text_w(right_text)
 			n += 1
 		}
@@ -1396,23 +1399,11 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 				clay.TextDynamic(kids, txt_single(kc, FONT_UI_SMALL))
 			}
 		}
-		if right_text != "" do clay.TextDynamic(right_text, txt_single(th.text_muted))
+		if right_text != "" && !hovered do clay.TextDynamic(right_text, txt_single(th.text_muted))
 		if marked do status_mark_el(v)
-		// a parent row's "N folders" stays in view and clickable: its buttons float just left of it
-		// (and of the count and mark after it), over the end of the name
-		inset: f32 = 0
-		if kids != "" {
-			inset = px(PAD_ROW) + kids_w
-			if right_text != "" do inset += px(GAP_INLINE) + text_w(right_text)
-			if marked do inset += px(GAP_INLINE + MARK)
-		}
-		if hovered {
-			if row_buttons_float(bg, right_inset = inset) {
-				row_button(clay.ID("projpin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
-				row_button(clay.ID("projnew", u32(i)), "", hovered, new_hover, .Plus)
-				row_button(clay.ID("projmore", u32(i)), "", hovered, more_hover, .More)
-			}
-		}
+		row_button(clay.ID("projpin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
+		row_button(clay.ID("projnew", u32(i)), "", hovered, new_hover, .Plus)
+		row_button(clay.ID("projmore", u32(i)), "", hovered, more_hover, .More)
 	}
 }
 
@@ -1652,10 +1643,10 @@ peek_row_button :: proc(id: clay.ElementId, shown, hovered: bool) {
 
 // A hovered row's buttons float over its right end (its time and mark) on a backdrop of the row's
 // own colour, so they take no room from the title at any width; clipped to the list as the row is.
-// Hit tests ask for the buttons before their row. right_inset (framebuffer px, from the row's right
-// edge) keeps what is right of it uncovered (a project row's "N folders" toggle).
+// Hit tests ask for the buttons before their row. (Project rows keep their buttons inline: a float
+// there would cover the "N folders" toggle or, made to clear it, the chevron and name at 200pt.)
 @(deferred_none = row_buttons_float_end)
-row_buttons_float :: proc(row_bg: clay.Color, row_h: f32 = ROW_H, pad_r: f32 = PAD_ROW, radius: f32 = RADIUS_MD, right_inset: f32 = 0) -> bool {
+row_buttons_float :: proc(row_bg: clay.Color, row_h: f32 = ROW_H, pad_r: f32 = PAD_ROW, radius: f32 = RADIUS_MD) -> bool {
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(row_h))}},
@@ -1663,11 +1654,11 @@ row_buttons_float :: proc(row_bg: clay.Color, row_h: f32 = ROW_H, pad_r: f32 = P
 		cornerRadius = clay.CornerRadiusAll(px(radius)),
 		// a layer of its own (1) over the row's time and mark, under every popover and menu; the
 		// pointer passes through to the row, so the gaps between buttons keep the row hovered
-		floating = {attachTo = .Parent, attachment = {element = .RightCenter, parent = .RightCenter}, offset = {-right_inset, 0}, zIndex = 1, pointerCaptureMode = .Passthrough, clipTo = .AttachedParent},
+		floating = {attachTo = .Parent, attachment = {element = .RightCenter, parent = .RightCenter}, zIndex = 1, pointerCaptureMode = .Passthrough, clipTo = .AttachedParent},
 	})
 	clay._OpenElement()
 	clay.ConfigureOpenElement({
-		layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(GAP_INLINE), right_inset > 0 ? pu(GAP_INLINE) : pu(pad_r), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(GAP_INLINE), pu(pad_r), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
 		backgroundColor = row_bg,
 		cornerRadius = clay.CornerRadiusAll(px(radius)),
 	})
@@ -1862,11 +1853,10 @@ sidebar_hit :: proc() -> Hit {
 	for m in state.machines do if clay.PointerOver(clay.ID("machfolder", u32(m.no))) do return Hit_Machine_Add_Folder(m.no)
 	if clay.PointerOver(clay.ID("machadd")) do return Hit_Machine_Add{}
 	for id, i in drawn.proj {
-		// the floating buttons first: they lie over the "N folders" toggle in a narrow column
+		if clay.PointerOver(clay.ID("projkids", u32(i))) do return Hit_Kids(id)
 		if clay.PointerOver(clay.ID("projpin", u32(i))) do return Hit_Pin_Project(id)
 		if clay.PointerOver(clay.ID("projnew", u32(i))) do return Hit_New_In(id)
 		if clay.PointerOver(clay.ID("projmore", u32(i))) do return Hit_More_Project(id)
-		if clay.PointerOver(clay.ID("projkids", u32(i))) do return Hit_Kids(id)
 		if clay.PointerOver(clay.ID("proj", u32(i))) do return Hit_Project(id)
 	}
 	if c := core.chats_project(); c != nil {

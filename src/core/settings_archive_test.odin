@@ -660,7 +660,9 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", broot, id)), "deep backup deleted")
 	testing.expect(t, !sa_dot_purge_left(broot), "no .purge- folder left in adoption-backups")
 
-	// files that cannot be removed: the reply says the skill is deleted and what stayed
+	// files that cannot be removed: the reply says the skill is deleted and what stayed (a read-only
+	// folder blocks an unlink only for a user that is not root)
+	if posix.geteuid() == 0 do return
 	sa_write(fmt.tprintf("%s/stuck-sk/SKILL.md", skills), "---\nname: stuck-sk\ndescription: Stuck\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# S\n")
 	locked_dir := fmt.tprintf("%s/stuck-sk/ro", skills)
 	sa_write(fmt.tprintf("%s/f.txt", locked_dir), "x\n")

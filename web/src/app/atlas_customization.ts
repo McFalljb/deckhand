@@ -1,6 +1,25 @@
 // Pure data types, parsers, context-budget calculations, and skill filters for
 // Atlas -> Instructions & Skills & Adoption History (web client parity).
 
+import type {
+  AtlasWireAdoption,
+  AtlasWireDeckhandSkill,
+  AtlasWireHarnessInstructions,
+  AtlasWireInstructions,
+  AtlasWireInstructionsAgy,
+  AtlasWireInstructionsGlobal,
+  AtlasWireNativeInstructionFile,
+  AtlasWireNativeSkill,
+  AtlasWireSkillAssets,
+  AtlasWireSkillShadow,
+  AtlasWireSkillsInventory,
+  AtlasWireSubagentCustomFile,
+  AtlasWireSubagentProfile,
+  AtlasWireSubagentProfiles,
+  AtlasWireSubagentShadow,
+  AtlasWireSubagentTemplate,
+} from "./atlas_wire.gen.ts";
+
 export type OverrideMode = "inherit" | "append" | "replace";
 export type SupportedHarness = "pi" | "claude" | "codex" | "agy" | "copilot";
 export type SkillFilter = "all" | "deckhand" | "native" | "atlas" | "shadowed";
@@ -10,200 +29,24 @@ export const HOOK_WARN_BYTES = 6000;
 export const PI_WARN_BYTES = 16384;
 export const COMBINED_CONTEXT_WARN_BYTES = 8192;
 
-export interface NativeInstructionFile {
-  harness: string;
-  account: string;
-  source_path: string;
-  filename: string;
-  bytes: number;
-  digest: string;
-  has_symlink_ancestor: boolean;
-  can_archive: boolean;
-  read_only: boolean;
-  linked_paths?: string[];
-}
-
-export interface HarnessInstructions {
-  mode: OverrideMode;
-  override_path: string;
-  override_exists: boolean;
-  override_text: string;
-  override_hash: string;
-  effective_text: string;
-  effective_bytes: number;
-  estimated_tokens: number;
-  truncated: boolean;
-  hook_cap_warning: boolean;
-  duplicate_warning: boolean;
-  native_files: NativeInstructionFile[];
-}
-
-export interface GlobalInstructions {
-  path: string;
-  exists: boolean;
-  text: string;
-  bytes: number;
-  lines: number;
-  hash: string;
-  estimated_tokens: number;
-}
-
-export interface AgyInstructionsInfo {
-  read_only: boolean;
-  note: string;
-  native_files: NativeInstructionFile[];
-}
-
-export interface InstructionsData {
-  global: GlobalInstructions;
-  harnesses: Record<SupportedHarness, HarnessInstructions>;
-  agy: AgyInstructionsInfo;
-}
-
-export interface SubagentShadowInfo {
-  harness: string;
-  account: string;
-  source_path: string;
-  scope_kind: string;
-  pi_native_wins: boolean;
-  reason: string;
-}
-
-export interface SubagentProfileItem {
-  role: string;
-  slug: string;
-  is_builtin: boolean;
-  scope_kind: string;
-  project_path: string;
-  title: string;
-  description: string;
-  read_only: boolean;
-  mode: string;
-  model: string;
-  thinking: string;
-  fallback_models: string[];
-  cross_provider: boolean;
-  tools: string[];
-  exclude_tools: string[];
-  skills: string[];
-  mcp_servers: string[];
-  harnesses: string[];
-  projects: string[];
-  async: boolean;
-  timeout_ms: number;
-  path: string;
-  exists: boolean;
-  customized: boolean;
-  text: string;
-  default_text: string;
-  hash: string;
-  bytes: number;
-  lines: number;
-  estimated_tokens: number;
-  shadowed_by: SubagentShadowInfo[];
-}
-
-export interface SubagentCustomFileItem {
-  harness: string;
-  name: string;
-  path: string;
-  scope_kind: string;
-  project_path: string;
-  account: string;
-  format: string;
-  can_archive: boolean;
-  already_in_deckhand: boolean;
-  shadows: SubagentShadowInfo[];
-  bytes: number;
-  lines: number;
-  estimated_tokens: number;
-}
-
-export interface SubagentTemplateItem {
-  id: string;
-  title: string;
-  description: string;
-  mode: string;
-  thinking: string;
-  cross_provider: boolean;
-  tools: string[];
-  skills: string[];
-  mcp_servers: string[];
-}
-
-export interface SubagentProfilesData {
-  agents_dir: string;
-  profiles: SubagentProfileItem[];
-  custom_files: SubagentCustomFileItem[];
-  templates: SubagentTemplateItem[];
-}
-
-export interface SkillAssetsStatus {
-  file_count: number;
-  total_bytes: number;
-  has_assets: boolean;
-  trusted: boolean;
-  dirty: boolean;
-}
-
-export interface SkillShadowInfo {
-  harness: string;
-  account: string;
-  source_path: string;
-  pi_native_wins: boolean;
-}
-
-export interface DeckhandSkillItem {
-  name: string;
-  description: string;
-  status: string;
-  created_by: string;
-  version: number;
-  usage_count: number;
-  locked: boolean;
-  pinned: boolean;
-  allow_atlas_patches: boolean;
-  matches_project?: boolean;
-  scope_harnesses: string[];
-  scope_projects: string[];
-  path: string;
-  assets: SkillAssetsStatus;
-  shadowed_by: SkillShadowInfo[];
-}
-
-export interface NativeSkillItem {
-  name: string;
-  description: string;
-  harness: string;
-  account: string;
-  source_path: string;
-  is_symlink: boolean;
-  has_symlink_ancestor: boolean;
-  can_archive: boolean;
-  file_count: number;
-  asset_files: string[];
-  linked_paths?: string[];
-  already_in_deckhand: boolean;
-}
-
-export interface SkillsInventoryData {
-  deckhand_skills: DeckhandSkillItem[];
-  native_skills: NativeSkillItem[];
-}
-
-export interface AdoptionItem {
-  id: string;
-  kind: string;
-  harness: string;
-  account: string;
-  source_path: string;
-  dest_path: string;
-  archived: boolean;
-  backup_rel: string;
-  ts: number;
-  restored: boolean;
-  restored_ts: number;
-}
+// The reply shapes are the generated wire types (atlas_wire.gen.ts, from src/core/atlas_wire.odin);
+// the parsers below fill what an older core leaves out. Only an override's mode is narrowed.
+export type NativeInstructionFile = AtlasWireNativeInstructionFile;
+export type HarnessInstructions = Omit<AtlasWireHarnessInstructions, "mode"> & { mode: OverrideMode };
+export type GlobalInstructions = AtlasWireInstructionsGlobal;
+export type AgyInstructionsInfo = AtlasWireInstructionsAgy;
+export type InstructionsData = Omit<AtlasWireInstructions, "harnesses"> & { harnesses: Record<SupportedHarness, HarnessInstructions> };
+export type SubagentShadowInfo = AtlasWireSubagentShadow;
+export type SubagentProfileItem = AtlasWireSubagentProfile;
+export type SubagentCustomFileItem = AtlasWireSubagentCustomFile;
+export type SubagentTemplateItem = AtlasWireSubagentTemplate;
+export type SubagentProfilesData = AtlasWireSubagentProfiles;
+export type SkillAssetsStatus = AtlasWireSkillAssets;
+export type SkillShadowInfo = AtlasWireSkillShadow;
+export type DeckhandSkillItem = AtlasWireDeckhandSkill;
+export type NativeSkillItem = AtlasWireNativeSkill;
+export type SkillsInventoryData = AtlasWireSkillsInventory;
+export type AdoptionItem = AtlasWireAdoption;
 
 export interface ContextBudgetSummary {
   effectiveBytes: number;
@@ -441,12 +284,16 @@ export function parseSkillsInventory(raw: unknown): SkillsInventoryData {
           created_by: asStr(s.created_by, "agent"),
           version: Math.max(0, Math.floor(asNum(s.version))),
           usage_count: Math.max(0, Math.floor(asNum(s.usage_count))),
+          last_used_ts: Math.max(0, Math.floor(asNum(s.last_used_ts))),
           locked: asBool(s.locked),
           pinned: asBool(s.pinned),
           allow_atlas_patches: asBool(s.allow_atlas_patches),
+          evidence: asStr(s.evidence),
           matches_project: s.matches_project === undefined ? undefined : asBool(s.matches_project),
           scope_harnesses: asStrArray(s.scope_harnesses),
           scope_projects: asStrArray(s.scope_projects),
+          scope_models: asStrArray(s.scope_models),
+          scope_invalid: asBool(s.scope_invalid),
           path: asStr(s.path),
           assets: {
             file_count: Math.max(0, Math.floor(asNum(a.file_count))),
@@ -467,11 +314,13 @@ export function parseSkillsInventory(raw: unknown): SkillsInventoryData {
           name: asStr(s.name),
           description: asStr(s.description),
           harness: asStr(s.harness),
+          also_codex: asBool(s.also_codex),
           account: asStr(s.account, "default"),
           source_path: asStr(s.source_path),
           is_symlink: asBool(s.is_symlink),
           has_symlink_ancestor: asBool(s.has_symlink_ancestor),
           can_archive: asBool(s.can_archive),
+          can_remove: asBool(s.can_remove),
           file_count: Math.max(0, Math.floor(asNum(s.file_count))),
           asset_files: asStrArray(s.asset_files),
           linked_paths: asStrArray(s.linked_paths),

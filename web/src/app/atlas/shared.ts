@@ -1,177 +1,42 @@
 // Shared by the Atlas panels (AtlasPage.tsx and atlas/*.tsx): the replies' shapes and the
 // plain-English helpers.
 
-export interface ProposalItem {
-  id: string;
-  kind: "memory" | "skill" | "policy" | "customization" | "subagent_profile" | string;
-  scope_projects?: string;
-  scope_harnesses?: string;
-  scope_models?: string;
-  summary?: string;
-  why?: string;
-  mem_text?: string;
-  mem_kind?: string;
-  mem_target?: string;
-  supersedes_id?: string;
-  suggested_scope?: string;
-  seen_sessions?: number;
-  similar_to?: string;
-  conflict_note?: string;
-  delivery?: string;
-  target_file?: string;
-  preview?: string;
-  capacity_note?: string;
-  target_locked?: boolean;
-  skill_name?: string;
-  skill_description?: string;
-  skill_body?: string;
-  skill_op?: string;
-  skill_patch_text?: string;
-  skill_base_version?: number;
-  skill_base_hash?: string;
-  current_body_hash?: string;
-  stale?: boolean;
-  skill_locked?: boolean;
-  skill_created_by?: string;
-  patch_diff?: string[];
-  patch_error?: string;
-  policy_kind?: string;
-  policy_threshold?: number;
-  check_summary?: string;
-  profile_slug?: string;
-  profile_op?: string;
-  profile_text?: string;
-  profile_model?: string;
-  profile_thinking?: string;
-  is_pattern?: boolean;
-  cluster_sig?: string;
-  created_ts?: number;
-}
+import type {
+  AtlasWireLedgerChange,
+  AtlasWireLedgerList,
+  AtlasWireMemoryCapacities,
+  AtlasWireMemoryHit,
+  AtlasWireMemoryItem,
+  AtlasWireMemoryList,
+  AtlasWireMemorySearch,
+  AtlasWireMod,
+  AtlasWireModList,
+  AtlasWireOverview,
+  AtlasWirePolicy,
+  AtlasWirePolicyList,
+  AtlasWireProposal,
+  AtlasWireProposalList,
+  AtlasWireRejection,
+  AtlasWireRejectionList,
+} from "../atlas_wire.gen.ts";
 
-export interface ProposalListData {
-  count?: number;
-  proposals?: ProposalItem[];
-}
-
-export interface AtlasOverviewData {
-  pending_mods?: number;
-  pending_rules?: number;
-  pending_proposals?: number;
-  total_pending?: number;
-  review_budget?: {
-    sessions_24h?: number;
-  };
-}
-
-export interface PolicyItem {
-  id: string;
-  kind: string;
-  enabled: boolean;
-  threshold: number;
-  max_triggers_per_session: number;
-  scope_projects?: string;
-  scope_harnesses?: string;
-  scope_models?: string;
-  why?: string;
-  nudge_text?: string;
-}
-
-export interface PolicyListData {
-  policies?: PolicyItem[];
-}
-
-export interface RejectionItem {
-  id: string;
-  signature: string;
-  target_surface?: string;
-  scope_key?: string;
-  summary?: string;
-  reason?: string;
-  created_ts?: number;
-}
-
-export interface RejectionListData {
-  entries?: RejectionItem[];
-}
-
-export interface ModItem {
-  id: string;
-  name?: string;
-  version?: string;
-  status: string;
-  caps?: string[];
-  pending_caps?: string[];
-  errors: number;
-  last_error?: string;
-  host_mode?: string;
-}
-
-export interface ModListData {
-  mods?: ModItem[];
-}
-
-export interface LedgerChange {
-  change_id: number;
-  entry_id: string;
-  kind: string;
-  action: string;
-  who: string;
-  why?: string;
-  diff_summary?: string;
-  ts: number;
-  undoable: boolean;
-}
-
-export interface LedgerListData {
-  changes?: LedgerChange[];
-  entries?: Array<{ id: string; kind: string; status: string; who: string; ts: number }>;
-}
-
-export interface MemoryHit {
-  id: string;
-  kind: string;
-  harness?: string;
-  date: string;
-  title?: string;
-  excerpt: string;
-}
-
-export interface MemorySearchData {
-  note?: string;
-  hits?: MemoryHit[];
-}
-
-export interface MemoryBrowseItem {
-  id: string;
-  version: number;
-  tier: "loaded" | "recall" | string;
-  kind: string;
-  source: string;
-  project?: string;
-  locked: boolean;
-  archived?: boolean;
-  date?: string;
-  file: string;
-  line: number;
-  line_chars: number;
-  preview: string;
-  text: string;
-}
-
-export interface MemoryCapacities {
-  user_used: number;
-  user_cap: number;
-  memory_used: number;
-  memory_cap: number;
-}
-
-export interface MemoryListData {
-  items?: MemoryBrowseItem[];
-  total?: number;
-  has_more?: boolean;
-  next_cursor?: string;
-  capacities?: MemoryCapacities;
-}
+// The replies' shapes: the generated wire types (atlas_wire.gen.ts, from src/core/atlas_wire.odin).
+export type ProposalItem = AtlasWireProposal;
+export type ProposalListData = AtlasWireProposalList;
+export type AtlasOverviewData = AtlasWireOverview;
+export type PolicyItem = AtlasWirePolicy;
+export type PolicyListData = AtlasWirePolicyList;
+export type RejectionItem = AtlasWireRejection;
+export type RejectionListData = AtlasWireRejectionList;
+export type ModItem = AtlasWireMod;
+export type ModListData = AtlasWireModList;
+export type LedgerChange = AtlasWireLedgerChange;
+export type LedgerListData = AtlasWireLedgerList;
+export type MemoryHit = AtlasWireMemoryHit;
+export type MemorySearchData = AtlasWireMemorySearch;
+export type MemoryBrowseItem = AtlasWireMemoryItem;
+export type MemoryCapacities = AtlasWireMemoryCapacities;
+export type MemoryListData = AtlasWireMemoryList;
 
 export function relTs(ts: number): string {
   if (!ts) return "";

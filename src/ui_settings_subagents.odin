@@ -572,7 +572,7 @@ sp_section_subagents :: proc(w: f32) {
 	atlas_res_ensure(.Skills)
 	slot := &atlas_page.res[.Subagents]
 	sp := &atlas_page.subagent_profiles
-	atlas_scope_chip(w)
+	atlas_scope_chip(w, model = false) // profiles match by project and harness (atlas_subprof_matches_scope)
 
 	// Header action strip
 	has_global_adoptable := false

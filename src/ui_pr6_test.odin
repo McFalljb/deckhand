@@ -457,7 +457,32 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
 	settings_page_off()
 	atlas_page_cleanup()
+	defer sp_inst_set_project("")
 	for res in ([3]Atlas_Resource{.Instructions, .Subagents, .Skills}) do atlas_page.res[res].loaded = true
+	// the tab: a pi tab on a model, in a project
+	proj := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/pr6-applied", label = "pr6-applied"}
+	append(&state.projects, proj)
+	sess := core.Open_Session{id = core.new_id(), project_id = proj.id, cwd = "/tmp/pr6-applied", title = "Applied"}
+	append(&sess.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{model = "qwen-x"}, title = "pi", status = .Running, agent = .Idle})
+	sess.active_tab = sess.tabs[0].id
+	append(&state.open_sessions, sess)
+	state.current_session = sess.id
+	sp_inst_set_project("/tmp/pr6-stale-picked") // a project picked on the page before
+	// The chip's text in the last layout ("" = none).
+	chip_text :: proc() -> string {
+		cmds := ui_layout(1280, 800)
+		chip := clay.GetElementData(clay.ID("atlas_sr_scope_chip"))
+		if !chip.found do return ""
+		b := chip.boundingBox
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			cb := c.boundingBox
+			if c.commandType != .Text || cb.y < b.y || cb.y > b.y + b.height || cb.x < b.x || cb.x > b.x + b.width do continue
+			txt := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
+			if strings.has_prefix(txt, "Applied to:") do return txt
+		}
+		return "?"
+	}
 	claude_only := make([]string, 1, context.temp_allocator)
 	claude_only[0] = "claude"
 	skills := make([dynamic]core.Atlas_Wire_Deckhand_Skill, 0, 2, context.temp_allocator)
@@ -468,15 +493,20 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	atlas_open_applied_to_tab()
 	core.inbox_drain()
 	testing.expect(t, settings_page_shown() && spage.section == .Instructions, "opens Settings → Instructions")
-	testing.expect(t, atlas_page.tab_scope_filter.active && atlas_page.tab_scope_filter.harness == "pi", "the filter is the tab's (pi)")
-	testing.expect(t, strings.has_prefix(toast.text, "Settings: showing what applies to"), toast.text)
+	sf := &atlas_page.tab_scope_filter
+	testing.expect(t, sf.active && sf.harness == "pi" && sf.model == "qwen-x", "the filter is the tab's (pi, qwen-x)")
+	testing.expect_value(t, toast.text, "Settings: showing what applies to pr6-applied · pi · qwen-x")
+	testing.expect(t, sf.project_root != "" && sp_inst_propose.selected_project == sf.project_root, "the page's project is the tab's, not the one picked before")
 	_ = ui_layout(1280, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Instructions")
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied") // Instructions filters by the project only
+
+	spage.section = .Subagents
+	_ = ui_layout(1280, 800)
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied · pi") // profiles: project and harness
 
 	spage.section = .Skills // moving inside Settings keeps the filter
 	_ = ui_layout(1280, 800)
-	_ = ui_layout(1280, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Skills")
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied · pi · qwen-x")
 	testing.expect(t, !clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "a Claude-only skill is hidden for a pi tab")
 	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 1)).found, "an unscoped skill shows")
 
@@ -486,17 +516,42 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip after Clear")
 	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "the list is whole again")
 
+	settings_page_close()
+	core.inbox_drain()
+	testing.expect(t, core.active_tab_view() != nil, "back on the tab")
 	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	testing.expect(t, atlas_page.tab_scope_filter.active, "on again")
 	settings_page_close()
 	core.inbox_drain()
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "closing Settings clears the filter")
 
+	// from Settings itself there is no tab: no filter, and the toast says so
 	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	atlas_open_applied_to_tab()
+	testing.expect(t, settings_page_shown() && !atlas_page.tab_scope_filter.active, "no tab: Settings unfiltered")
+	testing.expect(t, strings.has_prefix(toast.text, "No tab is open"), toast.text)
 	settings_page_off()
 	settings_page_open(.Skills) // ⌘, / palette / menu
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "a normal open has no filter")
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip on a normal open")
+
+	// Settings cannot open (the core's link is lost): its error toast stays, and no filter is set
+	settings_page_close()
+	core.inbox_drain()
+	testing.expect(t, core.active_tab_view() != nil, "back on the tab again")
+	saved_attached, saved_sock, saved_lost := client.attached, client.sock, client.lost
+	defer client.attached, client.sock, client.lost = saved_attached, saved_sock, saved_lost
+	fake_sock: cw.Sock_Transport
+	client.attached, client.sock, client.lost = true, &fake_sock, true
+	toast_clear()
+	atlas_open_applied_to_tab()
+	client.attached, client.sock, client.lost = saved_attached, saved_sock, saved_lost
+	testing.expect(t, !settings_page_shown() && !atlas_page.tab_scope_filter.active, "no Settings, no filter")
+	testing.expect_value(t, toast.text, LOST_NOTE)
+	testing.expect(t, toast.err, "the error toast stays")
 }
 
 // PR 6 review: Memory's Search mode never lets the keyboard rewrite an entry through the Edit box it

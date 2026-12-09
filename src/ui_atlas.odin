@@ -221,7 +221,8 @@ Atlas_Tab_Scope_Filter :: struct {
 	project_root: string, // heap (canonical via core.scope_canonical_project)
 	harness:      string, // heap ("pi" | "claude" | "codex" | "agy" | "copilot")
 	model:        string, // heap
-	label:        string, // heap
+	label:        string, // heap: project · harness · model
+	project_name: string, // heap: the label's project part
 }
 
 Atlas_Page_State :: struct {
@@ -615,6 +616,7 @@ atlas_clear_tab_scope_filter :: proc() {
 	delete(f.harness)
 	delete(f.model)
 	delete(f.label)
+	delete(f.project_name)
 	f^ = {}
 	app.redraw = true
 }
@@ -639,6 +641,7 @@ atlas_set_tab_scope_filter :: proc(cwd, harness, model: string) {
 		harness      = strings.clone(harness),
 		model        = strings.clone(model),
 		label        = strings.clone(strings.to_string(b)),
+		project_name = strings.clone(proj_name),
 	}
 	app.redraw = true
 }
@@ -654,26 +657,34 @@ atlas_tab_scope_matches :: proc(projects_csv, harnesses_csv, models_csv: string)
 atlas_open_applied_to_tab :: proc() {
 	tab := core.active_tab_view()
 	cs := core.cur_view()
+	if tab == nil {
+		// no tab to scope to: Settings unfiltered, and said so
+		settings_page_open(.Instructions)
+		atlas_clear_tab_scope_filter() // an earlier tab's, when asked from Settings itself
+		if spage.on || spage.open_op.active do toast_show("No tab is open, so Settings shows everything (nothing to filter by)")
+		app.redraw = true
+		return
+	}
 	cwd := cs != nil ? cs.cwd : ""
 	harness := "pi"
 	model := ""
-	if tab != nil {
-		#partial switch k in tab.kind {
-		case core.Pi_Tab:
-			harness = "pi"
-			model = k.model
-		case core.Claude_Tab:
-			switch k.harness {
-			case .Pi:      harness = "pi"
-			case .Claude:  harness = "claude"
-			case .Codex:   harness = "codex"
-			case .Agy:     harness = "agy"
-			case .Copilot: harness = "copilot"
-			}
+	#partial switch k in tab.kind {
+	case core.Pi_Tab:
+		harness = "pi"
+		model = k.model
+	case core.Claude_Tab:
+		switch k.harness {
+		case .Pi:      harness = "pi"
+		case .Claude:  harness = "claude"
+		case .Codex:   harness = "codex"
+		case .Agy:     harness = "agy"
+		case .Copilot: harness = "copilot"
 		}
 	}
 	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
+	if !spage.on && !spage.open_op.active do return // it did not open: its error toast stays, no filter
 	atlas_set_tab_scope_filter(cwd, harness, model)
+	sp_inst_set_project(atlas_page.tab_scope_filter.project_root) // the tab's, not a project picked before
 	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }
@@ -686,10 +697,14 @@ atlas_native_skill_matches_scope :: proc(ns: core.Atlas_Wire_Native_Skill) -> bo
 }
 
 // "Applied to: X [Clear]" at the top of the Settings pages that apply the filter (Instructions,
-// Subagents, Skills); nothing when it is off.
-atlas_scope_chip :: proc(w: f32) {
+// Subagents, Skills); nothing when it is off. X is the parts the page filters by: the project,
+// and the harness and model when it filters by them too.
+atlas_scope_chip :: proc(w: f32, harness := true, model := true) {
 	sf := &atlas_page.tab_scope_filter
 	if !sf.active do return
+	label := sf.project_name
+	if harness && sf.harness != "" do label = fmt.tprintf("%s · %s", label, sf.harness)
+	if model && sf.model != "" do label = fmt.tprintf("%s · %s", label, sf.model)
 	th := theme()
 	if clay.UI(clay.ID("atlas_sr_scope_chip"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -698,7 +713,7 @@ atlas_scope_chip :: proc(w: f32) {
 		border = {color = cc(with_alpha(th.accent, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		room := max(px(40), w - px(3 * SP_2) - atlas_pill_w("Clear"))
-		clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", sf.label), room, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", label), room, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_sr_scope_clear"), "Clear", {what = .Sr_Scope_Clear})
 	}

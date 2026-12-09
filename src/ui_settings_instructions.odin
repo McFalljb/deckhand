@@ -144,6 +144,16 @@ sp_inst_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	return true
 }
 
+// The page's project ("" = the focused one): a picked one, or the tab's for "Atlas: what's applied
+// to this tab". A change drops the proposal made for the one before.
+sp_inst_set_project :: proc(root: string) {
+	if root == sp_inst_propose.selected_project do return
+	sp_inst_async_clear(abandon = true)
+	sp_inst_propose_clear()
+	sp_sections_set_str(&sp_inst_propose.selected_project, root)
+	app.redraw = true
+}
+
 sp_inst_async_clear :: proc(abandon := false) {
 	client_async_drop(&sp_inst_propose.op, abandon = abandon)
 	sp_inst_propose.applying = false
@@ -166,12 +176,7 @@ sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 			checked = canon == cur,
 		})
 	}
-	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
-		sp_inst_async_clear(abandon = true)
-		sp_inst_propose_clear()
-		sp_sections_set_str(&sp_inst_propose.selected_project, val)
-		app.redraw = true
-	}
+	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {sp_inst_set_project(val)}
 	picker_open_with({
 		mode        = .Single,
 		kind        = .Custom,
@@ -190,7 +195,7 @@ sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 sp_section_instructions :: proc(w: f32) {
 	th := theme()
 	atlas_res_ensure(.Instructions)
-	atlas_scope_chip(w) // its project is the filter's (atlas_focused_project_root)
+	atlas_scope_chip(w, harness = false, model = false) // it filters by the project only (sp_inst_set_project)
 
 	// Shared Instructions UI (Global AGENTS.md, Per-Harness Overrides, Effective Preview, Native Files + 2-step Adopt)
 	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_3), layoutDirection = .TopToBottom}}) {

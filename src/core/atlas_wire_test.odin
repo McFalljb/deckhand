@@ -734,6 +734,10 @@ atlas_wire_writers_memory :: proc(t: ^testing.T) {
 	wire_write(t, fmt.tprintf("%s/memory/MEMORY.md", notes), "- [kind:fact v:2 src:agent locked project:deckhand] Uses the Odin core <!-- ^mem_22222222 -->\n")
 	wire_write(t, fmt.tprintf("%s/memory/recall/fact.md", notes), "- [kind:fact v:1 src:agent refs:sess_0123456789abcdef] Recall fact zeta_marmot_marker <!-- ^mem_33333333 -->\n")
 	wire_write(t, fmt.tprintf("%s/memory/recall/lesson.md", notes), "- [kind:lesson v:3 src:agent] Always run the tests before a PR <!-- ^mem_44444444 -->\n")
+	// files written behind the snapshot's back: without this the next list may come from the empty
+	// snapshot within its recheck window (it only reloads at once when the folder's real path changed,
+	// as it does behind macOS's /tmp symlink but not on Linux)
+	memory_snapshot_invalidate()
 	if wire_run(t, Memory_List{limit = 50}, &ml) && testing.expect_value(t, len(ml.items), 4) {
 		testing.expect_value(t, ml.total, 4)
 		testing.expect_value(t, ml.has_more, false)

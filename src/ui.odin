@@ -649,6 +649,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		// the window's title bar too (empty parts drag the window)
 		if clay.UI(clay.ID("main"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
 			tab_strip(cs, w)
+			quit_notice_bar() // the first close over a background core (quit_notice.odin)
 			if len(state.pending_confirmations) > 0 do confirm_bar(state.pending_confirmations[0])
 			mod_bars_layout(cs)
 			if clay.UI(clay.ID("body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight}}) {
@@ -2121,6 +2122,7 @@ Hit :: union {
 	Hit_Dead_Tab, // the bar over a pi tab whose process exited (dead_tab.odin)
 	Hit_Update, // the update bar's buttons (ui_update.odin)
 	Hit_Holder_Bar, // the lost session holder's bar (ui_holder.odin)
+	Hit_Quit_Notice, // the first close's notice over a background core (quit_notice.odin)
 	Hit_Comments, // the pending comments' strip, list and close prompt (ui_comments.odin)
 	Hit_Claude, // a Claude tab's held messages bar (ui_claude.odin)
 	Hit_Bell, // the bell's popover (ui_bell.odin)
@@ -2219,6 +2221,7 @@ ui_hit :: proc() -> Hit {
 	if h := project_search_hit(); h != nil do return h // project-wide search (project_search.odin)
 	if h := empty_hit(); h != nil do return h
 	if clay.PointerOver(clay.ID("new")) do return Hit_New{}
+	if h := quit_notice_hit(); h != nil do return h
 	if len(state.pending_confirmations) > 0 {
 		token := state.pending_confirmations[0].token
 		if clay.PointerOver(clay.ID("confirm_yes")) do return Hit_Confirm(token)

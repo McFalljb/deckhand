@@ -485,9 +485,11 @@ Deckhand is three programs:
   Deckhand Core when it restarts or updates.
 
 **⌘Q closes only the window** (so do Quit in the Dock and closing the window). Your sessions,
-shells and jobs keep running, and the first time a note says so. Open Deckhand again and
-everything is as you left it, a turn that went on meanwhile included. Unsaved files keep the
-window open until you save or close them.
+shells and jobs keep running. The first time, a bar at the top of the window says so, and the
+window stays open until you answer it: **Close Window** (or Enter, or ⌘Q again) closes it and
+the bar doesn't come back; **Stop All Sessions and Quit…** is the menu item below; **Cancel**
+(or Esc) keeps the window. Open Deckhand again and everything is as you left it, a turn that
+went on meanwhile included. Unsaved files keep the window open until you save or close them.
 
 **Quit Deckhand and Stop All Sessions…** (the Deckhand menu) stops everything: the window,
 Deckhand Core, the holder and every tab's program. It asks first while something runs. The next

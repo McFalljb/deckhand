@@ -10,6 +10,7 @@ import "core:testing"
 import "core:time"
 
 import "core"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(test)
 quit_paths_table :: proc(t: ^testing.T) {
@@ -257,4 +258,43 @@ reconnect_outage_survives_sleep :: proc(t: ^testing.T) {
 	client_core_tick(time.tick_add(t0, 40 * time.Second)) // the next tick, after a sleep: fails again
 	testing.expect(t, !client.gave_up, "not given up across a sleep: its 15 s start again")
 	testing.expect_value(t, fake.tries, 2)
+}
+
+// The first close over a separate core (quit_notice.odin): due until answered with Close Window;
+// Cancel and Esc write nothing; closing again while it shows is its Close Window; other keys, and
+// keys while it is not shown, go on as before.
+@(test)
+quit_notice_answers :: proc(t: ^testing.T) {
+	dir := test_dir("qn")
+	saved_root, saved_shown := core.home_root, quit_notice_shown
+	core.home_root = dir
+	defer {
+		core.home_root, quit_notice_shown = saved_root, saved_shown
+		delete(dir)
+	}
+	file := fmt.tprintf("%s/%s", dir, QUIT_NOTICE_FILE)
+	quit_notice_shown = false
+	testing.expect(t, quit_notice_due(), "a fresh data dir: the first close asks")
+	quit_notice_shown = true // as quit_notice_open
+	testing.expect(t, !os.exists(file), "nothing written while it shows")
+	quit_notice_answer(.Cancel)
+	testing.expect(t, !quit_notice_shown, "Cancel hides it")
+	testing.expect(t, !os.exists(file), "Cancel writes nothing")
+	testing.expect(t, quit_notice_due(), "the next close asks again")
+	quit_notice_shown = true
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, quit_notice_event(&esc), "Esc is the notice's")
+	testing.expect(t, !quit_notice_shown && !os.exists(file), "Esc is Cancel")
+	testing.expect(t, !quit_notice_event(&esc), "not shown: Esc goes on")
+	quit_notice_shown = true
+	cmd_esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE, modifiers = sapp.MODIFIER_SUPER}
+	a := sapp.Event{type = .KEY_DOWN, key_code = .A}
+	testing.expect(t, !quit_notice_event(&cmd_esc) && !quit_notice_event(&a), "other keys go on")
+	testing.expect(t, quit_notice_shown, "still shown")
+	testing.expect(t, !quit_notice_due(), "closing again while it shows: the window closes")
+	testing.expect(t, !quit_notice_shown, "and the notice goes")
+	testing.expect(t, os.exists(file), "as Close Window: written")
+	testing.expect(t, !quit_notice_due(), "never asked again on this data dir")
+	core.home_root = ""
+	testing.expect(t, !quit_notice_due(), "no data dir: never asks")
 }

@@ -1855,6 +1855,10 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .settings-phone .set-md-search { height: var(--tap); font-size: 16px; }
 .settings-phone .set-md-head .btn.small { min-height: var(--tap); padding: 0 14px; font-size: 14px; }
 .settings-phone .set-body.set-md-item { padding-top: 0; }
+/* a phone's item screen: the item alone, not the page's own bars ("Shown read-only…", the heading) */
+.settings-phone .set-md-item .set-md-page > .atlas-panel-bar { display: none; }
+/* Folders › Missing project folders: Remove…, Remove N and Cancel are touch targets */
+.settings-phone .set-row.missing-projects .btn { min-height: var(--tap); }
 
 /* ---- the job sheet (JobSheet.tsx; src/ui_job_sheet.odin) ---- */
 .job-scrim { align-items: stretch; padding: 24px 16px 16px; }

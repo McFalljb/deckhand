@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
 const EXPORTS = `
   export { SettingsPage } from "./Settings.tsx";
@@ -176,17 +176,28 @@ test("Skills (phone): the list screen, then an item's screen with Back in the ph
     assert.equal(md.getAttribute("data-layout"), "phone");
     assert.ok(has(md.one("set-md-list")) && !has(md.one("set-md-detail")), "the list alone");
     assert.equal(text(root.one("bar-title")), "Skills");
+    // the list scrolled down: the item's screen starts at its top, Back returns to the same place
+    const body = root.one("set-body")! as any;
+    body.scrollTo = (_x: number, y: number) => (body.scrollTop = y);
+    body.scrollTop = 240;
+    body.dispatchEvent(new FakeEvent("scroll"));
     row(root, "learned-one")!.click();
     await flush();
+    await flush(); // the phone bar's item, then its scroll (effects)
     md = root.one("set-md")!;
     assert.ok(!has(md.one("set-md-list")) && has(md.one("set-md-detail")), "the item alone");
+    assert.equal(body.scrollTop, 0, "the item from its top");
     assert.equal(text(root.one("bar-title")), "learned-one");
     assert.equal(has(root.one("set-heading")) || has(root.one("set-search")), false, "the item's screen has no heading or search");
+    assert.ok(has(root.one("set-md-item")), "the item's screen is marked (its page bars hidden by app.css)");
+    for (const bar of root.all("atlas-panel-bar")) assert.equal((bar.parentNode as FakeElement).hasClass("set-md-page"), true, "a page bar the rule hides");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Delete…:true"]);
     root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Back")!.click();
     await flush();
+    await flush();
     assert.equal(text(root.one("bar-title")), "Skills");
     assert.ok(has(root.one("set-md-list")) && !has(root.one("set-md-detail")), "back at the list");
+    assert.equal(body.scrollTop, 240, "Back keeps the list's position");
     assert.equal(rowTitles(root).length, 5);
   });
   const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
@@ -195,6 +206,8 @@ test("Skills (phone): the list screen, then an item's screen with Back in the ph
   assert.match(css, /\.settings-phone \.set-md-chip \{[^}]*min-height: var\(--tap\)/);
   assert.match(css, /\.settings-phone \.set-md-head \.btn\.small \{[^}]*min-height: var\(--tap\)/);
   assert.match(css, /--tap: 44px/);
+  assert.match(css, /\.settings-phone \.set-md-item \.set-md-page > \.atlas-panel-bar \{ display: none; \}/);
+  assert.match(css, /\.settings-phone \.set-row\.missing-projects \.btn \{[^}]*min-height: var\(--tap\)/);
   // long text: a box of bounded height that scrolls natively; the panes scroll on their own
   assert.match(css, /\.set-md-scroll \{[^}]*max-height: clamp\([^}]*overflow: auto/);
   assert.match(css, /\.set-md-list, \.set-md-detail \{[^}]*overflow-y: auto/);
@@ -377,6 +390,7 @@ test("Skills: the Deckhand badge (Created by You), Sync updated files at the Mac
   await withDom(bundle, async ({ root }) => {
     const { app } = makeApp({ sections: { webset }, onRun: answers({ skills_inventory: { ok: true, data: inv }, adoption_list: { ok: true, data: adoptions } }) });
     await open(bundle, root, app, "skills");
+    assert.equal(text(root.find((el) => el.localName === "h3")), "Skills", "the page's heading, as native (not Unified Skills)");
     const head = text(root.one("set-md-head"));
     assert.match(head, /Deckhand/);
     assert.doesNotMatch(head, /User/);
@@ -480,4 +494,23 @@ test("Settings' master-detail classes never reuse the Markdown preview's", () =>
   for (const c of preview) assert.doesNotMatch(css, new RegExp(`\\.set-md[^{]*\\.${c}\\b`), `a Settings rule styles .${c}`);
   assert.match(css, /\.set-md-body \{/);
   assert.equal((css.match(/^\.md-body \{/gm) ?? []).length, 1, "one .md-body rule: the preview's");
+});
+
+test("Mods: Approve or Enable, and Reload, show greyed with At your Mac, as native offers them; Disable and Revert work", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const mod = (id: string, over: object) => ({ id, name: id, status: "loaded", version: "1", caps: [], pending_caps: [], errors: 0, hash: "abc", ...over });
+  const cases: [object, string[]][] = [
+    [mod("loaded", {}), ["Disable:false:", "Revert:false:", "Reload:true:At your Mac"]],
+    [mod("off", { status: "disabled" }), ["Revert:false:", "Enable:true:At your Mac"]],
+    [mod("off-unapproved", { status: "disabled", hash: "" }), ["Revert:false:"]],
+    [mod("pending", { status: "pending_approval" }), ["Disable:false:", "Revert:false:", "Approve:true:At your Mac"]],
+  ];
+  for (const [m, want] of cases) {
+    await withDom(bundle, async ({ root }) => {
+      const { app } = makeApp({ sections: { webset }, onRun: answers({ mod_list: { ok: true, data: { mods: [m], paused: false } } }) });
+      await open(bundle, root, app, "mods");
+      assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}:${a.title}`), want, (m as any).id);
+      assert.equal(/At your Mac/.test(text(root.one("set-md-head"))), want.some((w) => w.endsWith("At your Mac")), (m as any).id);
+    });
+  }
 });

@@ -3965,7 +3965,8 @@ Lua mods, with **Disable** and **Revert** (approving and reloading a mod are at 
 the selected item's details. The page itself doesn't scroll: the list and the details each scroll on
 their own, and the details' header (the name, its badges and its buttons) stays at the top. In a
 window narrower than 1080 px the list is narrower. On a phone the list comes first; tap an item to
-open it on its own screen, and **Back** in the top bar (or Esc) returns to the list. Long text, such
+open it on its own screen (the item alone, without the page's own bars), and **Back** in the top bar
+(or Esc) returns to the list where you left it. Long text, such
 as a subagent's profile or a policy's nudge, sits in a box of fixed height that scrolls.
 
 - **Skills**: the filters are **All**, **Deckhand**, **Native**, **Atlas learned** (skills that
@@ -3984,7 +3985,8 @@ as a subagent's profile or a policy's nudge, sits in a box of fixed height that 
   kind, rule, threshold, scope, shadow mode, who created it and when, and its nudge text.
 - The buttons that only the Mac's user may use, such as **Delete…**, **Restore**, **Delete
   permanently…**, **Adopt…**, **Clone…**, **Reset to default…**, **Edit**, **Disable** and
-  **Enable**, show greyed in the header with *At your Mac*.
+  **Enable**, show greyed in the header with *At your Mac*. A mod's **Approve** or **Enable** and
+  **Reload** do too; its **Disable** and **Revert** work from the browser.
 
 Settings › **Sessions, Folders & Safety** › **Folders** shows *Missing project folders: N* with
 **Remove…** while Deckhand lists projects on this Mac whose folder is gone. N leaves out the pinned

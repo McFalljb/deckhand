@@ -38,7 +38,7 @@ export function MissingProjectsRow() {
     app.toast(removed ? `Removed ${removed} missing ${removed === 1 ? "project" : "projects"} from Deckhand's list` : "No missing projects could be removed (pinned, open or busy ones stay)");
   };
   return (
-    <div class={"set-row" + (asking ? " stack" : "")} data-row="missing-projects">
+    <div class={"set-row missing-projects" + (asking ? " stack" : "")} data-row="missing-projects">
       <div class="set-text">
         <div class="set-label">
           Missing project folders: {n}

@@ -211,7 +211,7 @@ export function SkillsPage() {
     <div class="set-md-page set-readonly">
       <RefreshBar loading={loading} err={err} load={load} />
       <div class="atlas-panel-bar">
-        <h3>Unified Skills</h3>
+        <h3>Skills</h3>
         <span class="atlas-tag">{skillsInv.deckhand_skills.length - skillsInv.deckhand_skills.filter((s) => s.status === "archived").length} Deckhand</span>
         <span class="atlas-tag">{skillsInv.native_skills.length} Native</span>
         {shadowedCount > 0 ? <span class="atlas-tag warn">{shadowedCount} Shadowed</span> : null}

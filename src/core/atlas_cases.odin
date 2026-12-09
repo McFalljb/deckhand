@@ -216,6 +216,20 @@ atlas_case_is_open_status :: proc(s: string) -> bool {
 	return s != "resolved" && s != "verified" && s != "unverifiable"
 }
 
+// New evidence dated within this long after a fix is applied (a session already running when the
+// fix landed) never ends a no-counter Case's verification early.
+ATLAS_CASE_FIX_GRACE_SECS :: i64(86400)
+
+// Whether the weekly verifier can measure this Case: a detector counter, or a papercut on a tool or
+// skill (per-session usage). Everything else (recurring_correction, skill_friction, deckhand
+// papercuts, ...) is decided by new evidence instead: a new occurrence after applied_ts + grace
+// ends verification as regressed; none by day 14 is inconclusive (and then auto-retires when stale).
+@(private = "package")
+atlas_case_has_counter :: proc(c: Atlas_Case) -> bool {
+	if c.source_kind == "papercut" do return c.target_kind == "tool" || c.target_kind == "skill"
+	return strings.has_prefix(c.counter_query, "detector=")
+}
+
 @(private = "file")
 atlas_case_clamp_tier :: proc(tier: int) -> int {
 	if tier < ATLAS_CASE_TIER_BREAKAGE || tier > ATLAS_CASE_TIER_HYGIENE {
@@ -1107,7 +1121,10 @@ atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_o
 }
 
 @(private = "package")
-atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked_proposal_id := "", applied_ts_override: i64 = 0) -> (ok: bool, err: string) {
+// stamp_watermark (an approved fix brief): set the "not now" watermark to the current counts, so the
+// same card is re-offered only on new evidence. applied_change_id 0 (no change made) never replaces
+// an apply by a real change: such a Case is left as it is.
+atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked_proposal_id := "", applied_ts_override: i64 = 0, stamp_watermark := false) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, "case_id is required"
 	now := applied_ts_override > 0 ? applied_ts_override : time.time_to_unix(time.now())
@@ -1120,6 +1137,11 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 
 	for &c in store.cases {
 		if c.case_id == cid {
+			if applied_change_id == 0 && c.status == "applied" && c.applied_change_id != 0 do return true, ""
+			if stamp_watermark {
+				c.dismissed_at_hits = max(c.current_hits, 1)
+				c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
+			}
 			c.status = "applied"
 			c.pre_investigate_status = "" // approved while investigating: applied wins over the restore
 			c.applied_ts = now
@@ -1402,6 +1424,7 @@ atlas_cases_record_verification :: proc(
 	baseline_hits := -1,
 	baseline_uses := -1,
 	now_override: i64 = 0,
+	stamp_watermark := false, // set the "not now" watermark to the current counts (no-counter inconclusive)
 ) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, "case_id is required"
@@ -1419,6 +1442,10 @@ atlas_cases_record_verification :: proc(
 			// Compare-and-set: a Case that left `applied` meanwhile (re-staged, resolved, re-applied
 			// verdict) is never overwritten by a stale weekly evaluation.
 			if c.status != "applied" do return false, ""
+			if stamp_watermark {
+				c.dismissed_at_hits = max(c.current_hits, 1)
+				c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
+			}
 			c.status = status
 			c.auto_retired_ts = 0
 			c.last_verdict = status
@@ -2198,6 +2225,8 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		stamped_project_conflict: bool,
 		first_ts:                 i64,
 		last_ts:                  i64,
+		last_dated_ts:            i64, // newest real report time (ts > 0) of all entries
+		last_stamped_ts:          i64, // ... of core-stamped entries (the ones counted as hits when any is stamped)
 		latest_entry:             Papercut_Entry,
 		has_latest_stamped:       bool,
 	}
@@ -2291,6 +2320,10 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		ets := e.ts > 0 ? e.ts : now
 		if cl.first_ts == 0 || ets < cl.first_ts do cl.first_ts = ets
 		if ets >= cl.last_ts do cl.last_ts = ets
+		if e.ts > 0 {
+			cl.last_dated_ts = max(cl.last_dated_ts, e.ts)
+			if e.core_stamped do cl.last_stamped_ts = max(cl.last_stamped_ts, e.ts)
+		}
 
 		// Prefer latest core_stamped entry for narrative fields so unverified disk edits cannot override core-stamped text.
 		if e.core_stamped {
@@ -2418,6 +2451,16 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			cases_updated += 1
 		}
 
+		// A no-counter Case (deckhand target) with its fix applied: a report dated after the grace
+		// window is a new occurrence after the fix and ends verification early (CAS on applied).
+		report_ts := cl.any_core_stamped ? cl.last_stamped_ts : cl.last_dated_ts
+		if saved_case.status == "applied" && saved_case.applied_ts > 0 && !atlas_case_has_counter(saved_case) &&
+		   report_ts > saved_case.applied_ts + ATLAS_CASE_FIX_GRACE_SECS {
+			if wrote, _ := atlas_cases_record_verification(cid, "regressed", "regressed: new occurrence after fix", 0, 0, now_override = now); wrote {
+				saved_case.status = "regressed"
+			}
+		}
+
 		// Gate Inbox proposal staging on atlas_learning_active(): Case observation still updates
 		// in atlas-cases.json, but zero new Inbox proposals are staged while learning is off/paused.
 		if !atlas_learning_active() {
@@ -2430,7 +2473,8 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		   saved_case.status == "applied" ||
 		   saved_case.status == "verified" ||
 		   saved_case.status == "resolved" ||
-		   saved_case.status == "change_ready" {
+		   saved_case.status == "change_ready" ||
+		   saved_case.status == "investigating" { // its investigation owns the next card
 			continue
 		}
 
@@ -2701,7 +2745,7 @@ atlas_cases_sync_from_problems :: proc(
 		append(&lift_checks, Auto_Lift_Check{cid = cid, rate = rate, tier = tier})
 	}
 
-	// Retire stale `observed` Cases (tool_problem / swarm_health, and the zero-LLM sources
+	// Retire stale `observed` (and no-counter `inconclusive`) Cases (tool_problem / swarm_health, and the zero-LLM sources
 	// recurring_correction / skill_friction, which are never in `detected`) not in current
 	// `detected`: either from an older normalizer_ver or unseen for >= ATLAS_PROB_RESOLVE_DAYS.
 	// Never touch change_ready, investigating, applied, verified, resolved, or unknown future statuses.
@@ -2712,7 +2756,8 @@ atlas_cases_sync_from_problems :: proc(
 		case:
 			continue
 		}
-		if existing.status != "observed" do continue
+		// An inconclusive no-counter Case (nothing new by day 14 after its fix) retires like an observed one.
+		if existing.status != "observed" && !(existing.status == "inconclusive" && !atlas_case_has_counter(existing)) do continue
 		if _, active := detected_ids[existing.case_id]; active do continue
 		obsolete_ver := existing.normalizer_ver > 0 && existing.normalizer_ver < nver
 		stale_unseen := existing.last_seen_ts > 0 && now - existing.last_seen_ts >= resolve_age_s

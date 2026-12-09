@@ -1382,3 +1382,75 @@ curator_sweep_stack_investigate_refuses_hygiene_case :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.error, "hygiene Cases are deterministic; nothing to investigate")
 	testing.expect_value(t, cs_case(cid).status, "observed")
 }
+
+// A no-counter Case (recurring_correction) with no new evidence: inconclusive at day 14 with the
+// dismissal watermark set, then auto-retired like an observed Case once stale. A measured Case
+// (detector counter) left inconclusive is never auto-retired.
+@(test)
+curator_sweep_no_counter_inconclusive_watermark_and_auto_retire :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-nocount")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	day :: i64(86400)
+	applied := now - 15 * day
+
+	cid := "case_corr_00aa11bb22cc"
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = cid, source_kind = "recurring_correction", severity_tier = 2, status = "observed",
+		title = "Repeated correction", target_kind = "user_preference", current_hits = 4, distinct_root_sessions = 4,
+		last_seen_ts = applied - day,
+	}, applied - day)
+	testing.expect_value(t, uerr, "")
+	ok, merr := atlas_cases_mark_applied(cid, 77, "prop_corr", applied)
+	testing.expectf(t, ok, "mark_applied: %s", merr)
+	measured := cs_applied_case(t, "measured-inc", "err:never_seen", 5, 100, applied)
+
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	c := cs_case(cid)
+	testing.expect_value(t, c.status, "inconclusive")
+	testing.expect_value(t, c.dismissed_at_hits, 4)
+	testing.expect_value(t, c.dismissed_at_sessions, 4)
+	m := cs_case(measured)
+	testing.expect_value(t, m.status, "inconclusive")
+
+	// Measured Case: make it look stale too; only the no-counter Case retires.
+	_, _, uerr2 := atlas_cases_upsert(Atlas_Case{case_id = measured, source_kind = "tool_problem", severity_tier = 2, title = m.title, counter_query = m.counter_query, last_seen_ts = applied - day}, now)
+	testing.expect_value(t, uerr2, "")
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now + 60, TOOL_CALLS_SCHEMA_VER)
+	testing.expect_value(t, serr, "")
+	r := cs_case(cid)
+	testing.expectf(t, r.status == "resolved" && r.auto_retired_ts == now + 60, "no-counter inconclusive auto-retires (status=%s retired=%d)", r.status, r.auto_retired_ts)
+	testing.expect_value(t, cs_case(measured).status, "inconclusive")
+}
+
+// mark_applied with change id 0 (a fix brief) on a Case already applied by a real change leaves it
+// as it is; a real change id still re-applies.
+@(test)
+curator_sweep_mark_applied_zero_keeps_real_apply :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-ma0")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	applied := now - 3 * 86400
+	cid := cs_applied_case(t, "ma0", "err:x", 5, 100, applied)
+	ok, _ := atlas_cases_set_baseline(cid, applied, 6, 30)
+	testing.expect(t, ok, "baseline saved")
+	before := cs_case(cid)
+
+	ok2, merr := atlas_cases_mark_applied(cid, 0, "prop_fb")
+	testing.expectf(t, ok2, "mark_applied 0: %s", merr)
+	c := cs_case(cid)
+	testing.expect_value(t, c.applied_change_id, u64(4242))
+	testing.expect_value(t, c.applied_ts, before.applied_ts)
+	testing.expect_value(t, c.baseline_uses, 30)
+	testing.expect_value(t, c.linked_proposal_id, before.linked_proposal_id)
+
+	ok3, _ := atlas_cases_mark_applied(cid, 99, "prop_real")
+	testing.expect(t, ok3, "real change id")
+	c2 := cs_case(cid)
+	testing.expect_value(t, c2.applied_change_id, u64(99))
+	testing.expect_value(t, c2.baseline_uses, 0)
+	testing.expect(t, c2.applied_ts > before.applied_ts, "window restarts for a real change")
+}

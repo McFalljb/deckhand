@@ -1123,3 +1123,137 @@ atlas_papercut_not_now_dismissal_stickiness_and_non_project_session_anti_spoofin
 	}
 	testing.expect(t, saw_home && saw_script, "expected both home and script papercuts")
 }
+
+// Shared fixture for the fix-brief / no-counter papercut tests: one project, one pi session, one agent.
+@(private = "file")
+atc_fix_brief_agent :: proc(env: Atlas_Cases_Test_Env) -> Caller {
+	papercut_daily_agent_cap = 20
+	proj_dir := fmt.tprintf("%s/work/app", env.root)
+	_ = os.make_directory_all(proj_dir)
+	append(&state.projects, Project{id = 11, cwd = proj_dir, label = "app", group = .Projects})
+	s1 := Open_Session{id = 1, project_id = 11, cwd = proj_dir, pi_session_id = "sess_1000000000000001"}
+	append(&s1.tabs, Tab{id = 201, kind = Pi_Tab{}})
+	append(&state.open_sessions, s1)
+	return Caller{kind = .Panel, tab_id = 201}
+}
+
+@(private = "file")
+atc_report :: proc(t: ^testing.T, agent: Caller, target, actual: string) -> bool {
+	r, _ := papercut_report_apply(Papercut_Report{
+		target_kind = "deckhand", target_name = target, what_tried = "opened the pane",
+		expected = "it opens", actual = actual, suggested_fix = "restore focus first",
+	}, agent)
+	return testing.expectf(t, r.ok, "papercut_report: %s", r.error)
+}
+
+@(private = "file")
+atc_pending_fix_brief :: proc(case_id: string) -> (Pending_Proposal, bool) {
+	snap, _ := pending_proposals_snapshot(context.temp_allocator)
+	for p in snap do if p.kind == "fix_brief" && p.case_id == case_id do return p, true
+	return {}, false
+}
+
+// P1: an approved fix brief on a target with no usage measure (deckhand/...) ends inconclusive at
+// day 14+, and the same card never comes back without new evidence; one new report re-offers it.
+@(test)
+atlas_papercut_fix_brief_no_restage_without_new_evidence :: proc(t: ^testing.T) {
+	env := atlas_cases_test_setup(t)
+	defer atlas_cases_test_teardown(env)
+	agent := atc_fix_brief_agent(env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	cid := atlas_case_make_id("pc", {"deckhand", "fb-pane"})
+
+	if !atc_report(t, agent, "fb-pane", "the pane stays closed") do return
+	p, found := atc_pending_fix_brief(cid)
+	if !testing.expect(t, found, "fix brief staged") do return
+	ls := run_command(Proposal_List{}, ui)
+	testing.expect(t, strings.contains(ls.data, "Deckhand verifies it over 7-14 days"), ls.data)
+	testing.expect(t, !strings.contains(ls.data, "mark resolved"), ls.data)
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	c, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c.status, "applied")
+	testing.expect_value(t, c.dismissed_at_hits, 1)
+
+	_, serr := curator_sweep_run(Curator_Sweep_Opts{now_s = now + 15 * 86400, learning_active = true, force = true, scope = Memory_Scope{all_accounts = true, allow_pi = true}, retention_days = 90})
+	testing.expect_value(t, serr, "")
+	c14, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c14.status, "inconclusive")
+
+	_, staged, ierr := atlas_cases_ingest_papercuts(now + 15 * 86400 + 60)
+	testing.expect_value(t, ierr, "")
+	testing.expect_value(t, staged, 0)
+	_, again := atc_pending_fix_brief(cid)
+	testing.expect(t, !again, "no card without a new report")
+	c_after, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c_after.status, "inconclusive")
+
+	if !atc_report(t, agent, "fb-pane", "the pane still stays closed") do return
+	_, back := atc_pending_fix_brief(cid)
+	testing.expect(t, back, "a new report re-offers the card")
+	c_back, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c_back.status, "change_ready")
+}
+
+// No-counter papercut (deckhand target): a new report within 24h of the fix is ignored; one dated
+// after applied_ts + 24h ends verification early as regressed and re-offers the card.
+@(test)
+atlas_papercut_no_counter_new_report_after_grace_regresses :: proc(t: ^testing.T) {
+	env := atlas_cases_test_setup(t)
+	defer atlas_cases_test_teardown(env)
+	agent := atc_fix_brief_agent(env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	cid := atlas_case_make_id("pc", {"deckhand", "early-pane"})
+
+	if !atc_report(t, agent, "early-pane", "the pane flickers") do return
+	p, found := atc_pending_fix_brief(cid)
+	if !testing.expect(t, found, "fix brief staged") do return
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+
+	// Within the 24h grace: ignored.
+	if !atc_report(t, agent, "early-pane", "the pane flickers again") do return
+	c1, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c1.status, "applied")
+	_, staged1 := atc_pending_fix_brief(cid)
+	testing.expect(t, !staged1, "no card inside the grace window")
+
+	// The fix landed two days ago: the next report is a new occurrence after the fix.
+	ok, merr := atlas_cases_mark_applied(cid, 0, p.id, now - 2 * 86400)
+	testing.expectf(t, ok, "backdate: %s", merr)
+	if !atc_report(t, agent, "early-pane", "the pane flickers a third time") do return
+	c2, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c2.last_verdict, "regressed")
+	testing.expect(t, strings.contains(c2.verified_summary, "new occurrence after fix"), c2.verified_summary)
+	testing.expect(t, atlas_case_is_open_status(c2.status) && c2.status != "applied", c2.status)
+	_, staged2 := atc_pending_fix_brief(cid)
+	testing.expect(t, staged2, "the regressed Case re-offers its card")
+}
+
+// Papercut staging never moves an investigating Case to change_ready (nor orphans its card).
+@(test)
+atlas_papercut_staging_skips_investigating_case :: proc(t: ^testing.T) {
+	env := atlas_cases_test_setup(t)
+	defer atlas_cases_test_teardown(env)
+	agent := atc_fix_brief_agent(env)
+	ui := Caller{kind = .UI}
+	cid := atlas_case_make_id("pc", {"deckhand", "inv-pane"})
+
+	if !atc_report(t, agent, "inv-pane", "the pane is blank") do return
+	p, found := atc_pending_fix_brief(cid)
+	if !testing.expect(t, found, "fix brief staged") do return
+	dr := run_command(Proposal_Dismiss{id = p.id}, ui) // "not now": watermark at 1 report
+	if !testing.expectf(t, dr.ok, "dismiss: %s", dr.error) do return
+	ok, berr := atlas_cases_begin_investigation(cid)
+	if !testing.expectf(t, ok, "begin: %s", berr) do return
+
+	if !atc_report(t, agent, "inv-pane", "the pane is blank again") do return
+	_, staged := atc_pending_fix_brief(cid)
+	testing.expect(t, !staged, "no papercut card while the Case is investigated")
+	c, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c.status, "investigating")
+	testing.expect_value(t, c.linked_proposal_id, "")
+}

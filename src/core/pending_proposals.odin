@@ -1958,9 +1958,9 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 	case "fix_brief":
 		out.target_file = p.fix_target_name != "" ? fmt.tprintf("%s/%s", p.fix_target_kind, p.fix_target_name) : "fix_brief"
 		if p.fix_core_stamped && !p.fix_unverified_source {
-			out.delivery = "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted) or mark resolved."
+			out.delivery = "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		} else {
-			out.delivery = "Unverified source Fix Brief: inspect evidence manually or mark resolved (Fix Session disabled)."
+			out.delivery = "Unverified source Fix Brief: inspect evidence manually (Fix Session disabled). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		}
 		pb := strings.builder_make(context.temp_allocator)
 		if p.fix_cause != "" do fmt.sbprintf(&pb, "Cause: %s", p.fix_cause)
@@ -2566,7 +2566,8 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		if p.kind == "fix_brief" {
 			// "I fixed it": verify like any apply (baseline, then the 7-14 day verdict; a fix that
 			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
-			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id)
+			// The watermark keeps the same card from coming back without a new report or session.
+			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id, stamp_watermark = true)
 		} else if p.kind == "hygiene_cleanup" && strings.has_prefix(apply_res.data, `{"applied":false`) {
 			// Every curator item was skipped: nothing to verify or undo. Back to observed (CAS on this
 			// card's link) so a later weekly pass re-stages only items that are still valid.

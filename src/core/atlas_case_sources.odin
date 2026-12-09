@@ -235,7 +235,7 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 			title = cut_utf8(fmt.tprintf("Repeated correction: %s", g.text), 160), summary = cut_utf8(g.text, 600),
 			target_kind = "user_preference", distinct_root_sessions = len(rkeys),
 			root_session_keys = rkeys, evidence_refs = erefs, last_seen_ts = last_seen,
-		}, prev, cid == prev.case_id, now_s)
+		}, prev, cid == prev.case_id, now_s, newest)
 		if uerr != "" do return n, uerr
 		if saved do n += 1
 	}
@@ -282,7 +282,8 @@ atlas_case_source_next_status :: proc(cur: Atlas_Case, found: bool, roots: []str
 // Without a new root, a newer evidence time only advances last_seen_ts (no status, no updated_ts),
 // so a pattern still active in the same sessions is never retired as stale.
 @(private = "file")
-atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64) -> (saved: bool, err: string) {
+// root_ts: newest evidence time per root (for the early end of a fix's verification).
+atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64, root_ts: map[string]i64 = nil) -> (saved: bool, err: string) {
 	cur := prev
 	found := has_prev
 	if !found {
@@ -310,6 +311,22 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	}
 	_, _, uerr := atlas_cases_upsert(nc, now_override = now_s, replace_sets = true, transition = tr)
 	if uerr != "" do return false, uerr
+	// A fix is being verified and this Case has no counter: a new root whose evidence is dated after
+	// the grace window is a new occurrence after the fix (CAS on applied: reopens as regressed).
+	if found && cur.status == "applied" && cur.applied_ts > 0 && !atlas_case_has_counter(cur) {
+		new_ts: i64 = 0
+		if root_ts == nil {
+			new_ts = c.last_seen_ts
+		} else {
+			outer: for k in c.root_session_keys {
+				for o in cur.root_session_keys do if o == k do continue outer
+				new_ts = max(new_ts, root_ts[k])
+			}
+		}
+		if new_ts > cur.applied_ts + ATLAS_CASE_FIX_GRACE_SECS {
+			_, _ = atlas_cases_record_verification(c.case_id, "regressed", "regressed: new occurrence after fix", 0, 0, now_override = now_s)
+		}
+	}
 	return true, ""
 }
 
@@ -407,7 +424,7 @@ atlas_skill_friction_scan :: proc(
 	for r in notes_r do append(&roots_list, r)
 	for r in export_r do append(&roots_list, r)
 
-	Skill_Hits :: struct { roots: [dynamic]string, refs: [dynamic]string, last_seen: i64 }
+	Skill_Hits :: struct { roots: [dynamic]string, refs: [dynamic]string, last_seen: i64, root_ts: map[string]i64 }
 	hits := make(map[string]^Skill_Hits, 8, context.temp_allocator)
 	for path in order {
 		if cancel_flag != nil && sync.atomic_load(cancel_flag) do return 0, ""
@@ -441,9 +458,11 @@ atlas_skill_friction_scan :: proc(
 							h = new(Skill_Hits, context.temp_allocator)
 							h.roots = make([dynamic]string, 0, 4, context.temp_allocator)
 							h.refs = make([dynamic]string, 0, 4, context.temp_allocator)
+							h.root_ts = make(map[string]i64, 4, context.temp_allocator)
 							hits[slug] = h
 						}
 						h.last_seen = max(h.last_seen, s.mtime_s) // every session counts for recency
+						h.root_ts[root] = max(h.root_ts[root], s.mtime_s)
 						seen := false
 						for r in h.roots do if r == root { seen = true; break }
 						if seen do continue
@@ -469,7 +488,7 @@ atlas_skill_friction_scan :: proc(
 			summary = fmt.tprintf("In %d sessions a tool failure or a correction followed within %d turns of using the %s skill.", len(h.roots), ATLAS_SKILL_FRICTION_LOOKBACK_TURNS, slug),
 			target_kind = "skill", target_name = slug, distinct_root_sessions = len(h.roots),
 			root_session_keys = h.roots, evidence_refs = h.refs, last_seen_ts = h.last_seen,
-		}, {}, false, now_s)
+		}, {}, false, now_s, h.root_ts)
 		if uerr != "" do return n, uerr
 		if saved do n += 1
 	}

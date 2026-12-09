@@ -417,3 +417,47 @@ atlas_case_sources_recency_keeps_alive_and_stale_never_created :: proc(t: ^testi
 	alive, _, _ := atlas_cases_get(cid)
 	testing.expect_value(t, alive.status, "observed")
 }
+
+// No-counter source Case with an approved fix (change id 0): a new root whose evidence is within
+// 24h of the fix is ignored; one after applied_ts + 24h ends verification early as regressed.
+@(test)
+atlas_case_sources_new_root_after_fix_regresses :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("fixregress")
+	defer cs_teardown(&env)
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	now_s := time.time_to_unix(time.now()) - 5 * 86400
+	corr := "No, don't use npm here, always use pnpm for installing packages"
+	add_root :: proc(db: ^sq.DB, env: ^Cs_Env, i: int, text: string, mtime_s: i64) {
+		p := fmt.tprintf("%s/fr%d.jsonl", env.proj, i)
+		_, sid := cs_insert_src(db, p, env.proj, "pi", mtime_s)
+		cs_insert_user_chunk(db, p, sid, text, 2)
+	}
+	for i in 0 ..< 4 do add_root(db, &env, i, corr, now_s - 3600 - i64(i) * 60)
+	atlas_case_sources_capture()
+	n, _, err := atlas_case_sources_sync(db, now_s, nil, force = true)
+	if !testing.expectf(t, err == "" && n == 1, "four roots create one Case: n=%d err=%s", n, err) do return
+	cases, _ := atlas_cases_list("", "recurring_correction")
+	if !testing.expect_value(t, len(cases), 1) do return
+	cid := cases[0].case_id
+	ok, merr := atlas_cases_mark_applied(cid, 0, "prop_fb", now_s)
+	if !testing.expectf(t, ok, "mark_applied: %s", merr) do return
+
+	// A new root still within the 24h grace (a session already running when the fix landed): ignored.
+	add_root(db, &env, 4, corr, now_s + 3600)
+	n, _, err = atlas_case_sources_sync(db, now_s + 7200, nil, force = true)
+	testing.expectf(t, err == "" && n == 1, "new root writes: n=%d err=%s", n, err)
+	c1, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c1.status, "applied")
+
+	// A new root on day 3: a new occurrence after the fix.
+	add_root(db, &env, 5, corr, now_s + 3 * 86400)
+	n, _, err = atlas_case_sources_sync(db, now_s + 3 * 86400 + 60, nil, force = true)
+	testing.expectf(t, err == "" && n == 1, "new root writes: n=%d err=%s", n, err)
+	c2, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c2.status, "regressed")
+	testing.expect(t, atlas_case_is_open_status(c2.status), "reopened")
+	testing.expect(t, strings.contains(c2.verified_summary, "new occurrence after fix"), c2.verified_summary)
+}

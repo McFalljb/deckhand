@@ -712,8 +712,16 @@ controlled by the local user from the Atlas Page and CLI.
   after the post-pass problem refresh, as the single writer of `atlas-cases.json`, and records
   `last_curator_scan_ts` only after success. A pass recomputes `curator_inventory`, verifies applied
   Cases 7–14 days after apply with their own `counter_query` (papercut Cases: distinct root sessions
-  per window; an approved `fix_brief` marks its Case applied with change id 0, so it is verified too) through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
-  persisted; Receipts = verified in the last 14 days), and syncs Hygiene Cases (`source_kind
+  per window; an approved `fix_brief` marks its Case applied with change id 0 and sets the
+  `dismissed_at_*` watermark to the current counts, so it is verified too and re-offered only on new
+  evidence; change id 0 never replaces an apply by a real change id). A Case without a counter
+  (`atlas_case_has_counter`: no `detector=` query, or a papercut not on a tool or skill) is decided by
+  evidence: a new root (Case sources) or report (papercut ingest) dated after `applied_ts + 24h`
+  records `regressed` ("new occurrence after fix", compare-and-set on `applied`); none by day 14
+  records `inconclusive` with the watermark, and the stale auto-retire then covers it like `observed`.
+  Measured verdicts go through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
+  persisted; Receipts = verified in the last 14 days); papercut staging never touches an
+  `investigating` Case. A pass also syncs Hygiene Cases (`source_kind
   "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
   scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale` > keyed lessons (standard
   `triggered_lesson` cards). The verification counter is op-scoped

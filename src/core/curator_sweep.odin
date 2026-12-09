@@ -483,6 +483,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 		}
 
 		status, summary: string
+		stamp := false
 		if c.normalizer_ver <= 0 || c.normalizer_ver != cur_ver {
 			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
 		} else if !measured {
@@ -492,6 +493,11 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 			}
 			status = "inconclusive"
 			summary = "inconclusive: no per-use counter for this Case (the fixed op or target was never used before apply, the index is unavailable, or the detector has no per-op uses)"
+			if !atlas_case_has_counter(c) {
+				// Decided by new evidence, and none came: re-offer only on a new report or session.
+				summary = "inconclusive: no new occurrence within 14 days of the fix (this Case has no per-use counter)"
+				stamp = true
+			}
 		} else {
 			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
 			// Wait for more exercise inside the window; force the final verdict by 14 days.
@@ -503,7 +509,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 
 		bh_arg, bu_arg := -1, -1
 		if base_ok do bh_arg, bu_arg = base_h, base_u
-		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, bh_arg, bu_arg, now)
+		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, bh_arg, bu_arg, now, stamp_watermark = stamp)
 		if err != "" do return err
 		if !wrote do continue // the Case left `applied` meanwhile: never overwrite it
 		switch status {

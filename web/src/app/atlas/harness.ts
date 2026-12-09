@@ -279,7 +279,7 @@ export const closedStatusLabel = (c: { status: string; auto_retired_ts?: number 
 export function caseWatching(c: AtlasWireCase | AtlasWireProposalCase): string {
   if ("watching" in c && c.watching) return c.watching;
   if (!c.counter_query) return "";
-  if (c.baseline_uses > 0) return `${c.counter_query} (baseline: ${c.baseline_hits} in ${plural(c.baseline_uses, "run")})`;
+  if (c.baseline_uses > 0) return `${c.counter_query} (baseline: ${c.baseline_hits} in ${c.baseline_uses} runs)`; // the core's exact form (pending_proposals.odin)
   if (c.distinct_root_sessions > 0) return `${c.counter_query} (baseline: ${plural(c.distinct_root_sessions, "session")})`;
   return c.counter_query;
 }

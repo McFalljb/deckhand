@@ -615,7 +615,7 @@ test("Inbox: one card shape for every kind, with its header, cause, body, eviden
     assert.equal(fix.button("Details"), null, "a v2 card shows its body on the card");
 
     const sp = kindCard(root, "skill_patch");
-    assert.match(text(sp.one("atlas-card-row")), /^Skill patch art-studio \(v6\) · 24 min across 3 sessions 3h ago$/);
+    assert.match(text(sp.one("atlas-card-row")), /^Skill patch art-studio \(v6 → v7\) · 24 min across 3 sessions 3h ago$/);
     assert.deepEqual(sp.all("atlas-diff-add").map(text), ["+ ## Error Recovery", "+ - Unresolved MCP selector `blender`: verify live server metadata first."]);
     assert.match(text(sp), /Evidence: sess_3f21a904dddddddd#9 Watching: skill_friction\/art-studio \(baseline: 3 in 7 runs\)/);
 

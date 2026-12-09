@@ -145,6 +145,10 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Sub_Native_Adopt_Archive,
 	Sub_Native_Adopt_Confirm,
 	Sub_Native_Adopt_Cancel,
+	Sub_Select_Archived, // an archived profile's row
+	Sub_Restore, // its Restore
+	Sub_Purge_Start, // its Delete permanently…
+	Sub_Purge_Confirm,
 	// Skills Master-Detail
 	Skill_Search_Box,
 	Skill_Filter,

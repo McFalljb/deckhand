@@ -42,7 +42,8 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_confirm_ui = {}
 	sp_sub.new_open = false
 	sp_sub.clone_open = false
-	sp_sub.reset_confirm = false
+	sp_sub.sel_is_archived = false
+	sp_sub.filter = .All
 	sp_sub.pending_switch_active = false
 	sp_sub.sel_is_native = false
 	sp_sections_set_str(&sp_sub.sel_key, "")
@@ -675,16 +676,17 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 		}
 	}
 
-	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Delete with expected_hash
+	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Archive with expected_hash: to Archived
 	idx = -1
 	for prof, i in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do idx = i
 	if testing.expect(t, idx >= 0, "diff-only still present before delete") {
 		sp_sub_select_profile_idx(idx, force = true)
 		settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
 		atlas_subprof_refresh(force = true)
-		still_there := false
+		still_there, archived := false, false
 		for prof in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do still_there = true
-		testing.expect(t, !still_there, "custom profile deleted via Subagent_Profile_Delete")
+		for prof in atlas_page.subagent_profiles.archived do if prof.slug == "diff-only" do archived = true
+		testing.expect(t, !still_there && archived, "custom profile archived via Subagent_Profile_Archive")
 	}
 
 	// Separate-core async save:

@@ -956,8 +956,6 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 				sp_md_confirm_close()
 			}
 		}
-	case .Sub_Reset_Cancel:
-		sp_md_confirm_close()
 	case .Sub_Restore, .Sub_Purge_Confirm:
 		if h.idx >= 0 && h.idx < len(atlas_page.subagent_profiles.archived) {
 			p := atlas_page.subagent_profiles.archived[h.idx]

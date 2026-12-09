@@ -372,7 +372,7 @@ atlas_prop_effective_file :: proc(p: core.Atlas_Wire_Proposal) -> string {
 		slug := p.profile_slug != "" ? p.profile_slug : "worker"
 		return fmt.tprintf("instructions/agents/%s.md", slug)
 	}
-	return "pi policy"
+	return "runtime policy"
 }
 
 atlas_warn_line :: proc(msg: string) -> string {

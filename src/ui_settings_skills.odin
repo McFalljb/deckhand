@@ -93,6 +93,12 @@ Sp_Skill_State :: struct {
 	new_body_field:    Text_Field,
 	body_caret_shown:  string, // temp (current layout): a body field's text as drawn, with its caret
 	body_caret_at:     int,
+	body_seen:         [4]int, // the focused body field, its caret, length and marked text at the last layout
+	body_follow:       u8, // layouts left to keep its caret in view (it moved)
+	// the SKILL.md the detail shows (Raw, a native skill's), read once (sp_skill_file)
+	file_path:         string, // heap
+	file_text:         string, // heap
+	file_ok:           bool,
 	new_models_field:  Text_Field,
 	new_projects_csv:  string, // heap
 	new_harnesses:     [ATLAS_HARNESS_COUNT]bool,
@@ -166,6 +172,7 @@ sp_skill_select_key :: proc(key: string, native, removed: bool) {
 	sp_skill.sel_is_native, sp_skill.sel_is_removed = native, removed
 	sp_sections_set_str(&sp_skill.sel_key, key)
 	sp_skill.body_editing = false
+	sp_skill_file_forget()
 	// a native skill's Adopt panel belongs to the one it was opened on
 	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
 		if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
@@ -508,12 +515,31 @@ sp_skill_write_apply :: proc(r: core.Result, ok_msg: string) {
 	app.redraw = true
 }
 
+when core.TEST_HOOKS {
+	sp_skill_file_reads: int // tests: SKILL.md reads (sp_skill_read_raw_file)
+}
+
 sp_skill_read_raw_file :: proc(path: string, allocator := context.temp_allocator) -> string {
+	when core.TEST_HOOKS do sp_skill_file_reads += 1
 	if path == "" || !os.exists(path) do return ""
 	data, err := os.read_entire_file(path, allocator)
 	if err != nil do return ""
 	return string(data)
 }
+
+// The SKILL.md the detail shows (Raw, a native skill's): read once for its path, not at every
+// layout; again after sp_skill_file_forget (the list reloaded after a write or a refresh, another
+// skill selected, Raw picked). "" when unreadable.
+sp_skill_file :: proc(path: string) -> string {
+	if !sp_skill.file_ok || path != sp_skill.file_path {
+		sp_sections_set_str(&sp_skill.file_path, path)
+		sp_sections_set_str(&sp_skill.file_text, sp_skill_read_raw_file(path))
+		sp_skill.file_ok = true
+	}
+	return sp_skill.file_text
+}
+
+sp_skill_file_forget :: proc() {sp_skill.file_ok = false}
 
 sp_skill_run_lint :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
 	if sp_skill.verify_op.active do return
@@ -731,6 +757,7 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Skill_View_Mode:
 		sp_clear_active_field()
 		sp_skill.view_mode = Sp_Skill_View_Mode(clamp(h.idx, 0, 1))
+		sp_skill_file_forget()
 	case .Skill_New_Toggle:
 		if sp_skill.new_open {
 			sp_skill.new_open = false

@@ -38,6 +38,8 @@ sk_setup :: proc() -> (base, notes, proj: string) {
 	sp_skill.view_mode = .Form
 	sp_skill.sel_is_native = false
 	sp_sections_set_str(&sp_skill.sel_key, "")
+	sp_sections_set_str(&sp_skill.edit_name, "") // no draft left from another test
+	sp_skill.body_editing = false
 	tf_set(&sp_skill.search_field, "")
 	toast_clear()
 	if picker_open() do picker_close(cancelled = true)
@@ -646,4 +648,109 @@ settings_skills_esc_and_edit :: proc(t: ^testing.T) {
 	tf_set(&sp_skill.search_field, "")
 	sp_clear_active_field()
 	state.focus_widget = ""
+}
+
+// The body's in-place editor is a box of a scroll box's height that scrolls on its own: the
+// 400-line body's caret stays in view, in the box and in the window, at its end, after Enter, ↑
+// and a paste, and back at its start.
+@(test)
+settings_skills_body_editor_keeps_caret :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_fixture(base)
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	W, H :: 1440, 900
+	win := clay.BoundingBox{0, 0, W, H}
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1})
+	sk_lay(W, H)
+	settings_ex_click({kind = .Skill_Body_Edit})
+	core.inbox_drain()
+	state.focus_widget = "settings_page"
+	testing.expect(t, spage.active_field == &sp_skill.body_field, "Edit body: the body field has the keyboard")
+	f := &sp_skill.body_field
+	testing.expect(t, strings.count(tf_text(f), "\n") >= 399, "the whole body loaded")
+
+	caret_in_view :: proc(t: ^testing.T, what: string, win: clay.BoundingBox) {
+		sk_lay(win.width, win.height)
+		cmds := ui_layout(win.width, win.height)
+		box, bok := sk_box("sp_sk_body_box")
+		testing.expectf(t, bok && box.height <= sp_scroll_box_h() + 0.5, "%s: the field %v at most a scroll box tall (%v)", what, box, sp_scroll_box_h())
+		clip, _ := sk_box("sp_sk_body_clip", int(Sp_Ex_Hit_Kind.Skill_Body_Box))
+		dv, _ := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
+		r, ok := sp_skill_body_caret_rect(cmds)
+		c := clay.BoundingBox{r[0], r[1], r[2], r[3]}
+		testing.expectf(t, ok && sk_within(c, clip) && sk_within(c, dv) && sk_within(c, win), "%s: the caret %v in the field %v, the detail %v and the window", what, c, clip, dv)
+	}
+	tf_end(f, false)
+	f.anchor = f.cursor
+	caret_in_view(t, "at the end", win)
+	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	for _ in 0 ..< 3 do testing.expect(t, settings_page_key(&enter), "Enter taken")
+	caret_in_view(t, "after Enter", win)
+	up := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	for _ in 0 ..< 40 do settings_page_key(&up)
+	caret_in_view(t, "after ↑", win)
+	f.cursor, f.anchor = 0, 0
+	caret_in_view(t, "at the start", win)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 120 do fmt.sbprintf(&b, "Pasted line %d\n", i)
+	tf_insert(f, strings.to_string(b))
+	caret_in_view(t, "after a paste", win)
+	sp_clear_active_field()
+	state.focus_widget = ""
+}
+
+// The detail's SKILL.md (Raw, a native skill's) is read once, not at every layout; again after
+// another skill is shown or the list reloads (a write), which shows the new text.
+@(test)
+settings_skills_file_read_once :: proc(t: ^testing.T) {
+	when core.TEST_HOOKS { // the read counter
+		context.allocator = runtime.heap_allocator()
+		if !testing.expect(t, audit_ui(), "fonts") do return
+		base, _, _ := sk_setup()
+		defer sk_teardown(base)
+		sk_add(t, "alpha", "1. The first body.")
+		sk_add(t, "beta")
+		nat := fmt.tprintf("%s/home/.claude/skills/nat-r", base)
+		os.make_directory_all(nat)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nat), transmute([]u8)string("---\nname: nat-r\ndescription: A native one\n---\nDo the native thing.\n"))
+		settings_page_open(.Skills)
+		core.inbox_drain()
+		sk_reload()
+		a := sk_idx("alpha")
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = a})
+		settings_ex_click({kind = .Skill_View_Mode, idx = 1})
+		sk_lay(1440, 900)
+		n := sp_skill_file_reads
+		sk_lay(1440, 900)
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0) // Raw: no read per layout
+		testing.expect(t, strings.contains(sk_texts(1440, 900), "The first body."), "Raw shows the file")
+
+		// a write, then the list reloads: read again, the new text shows
+		r := core.run_command(core.Skill_Write{op = "update", name = "alpha", expected_version = atlas_page.skills[a].version, body = "1. The second body."}, {kind = .UI})
+		testing.expectf(t, r.ok, "update: %s", r.error)
+		sk_reload()
+		sk_lay(1440, 900)
+		texts := sk_texts(1440, 900)
+		testing.expect(t, strings.contains(texts, "The second body.") && !strings.contains(texts, "The first body."), "Raw shows the new text")
+		n = sp_skill_file_reads
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0)
+
+		// a native skill: its SKILL.md read once too
+		ni := -1
+		for ns, i in atlas_page.native_skills do if ns.name == "nat-r" do ni = i
+		if !testing.expect(t, ni >= 0, "the native skill listed") do return
+		settings_ex_click({kind = .Skill_Select_Native, idx = ni})
+		sk_lay(1440, 900)
+		testing.expect(t, strings.contains(sk_texts(1440, 900), "Do the native thing."), "its SKILL.md shows")
+		n = sp_skill_file_reads
+		sk_lay(1440, 900)
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0) // native: no read per layout
+	}
 }

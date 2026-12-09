@@ -465,3 +465,27 @@ settings_md_nav_fits_small_windows :: proc(t: ^testing.T) {
 		if b, ok := md_box("spi", 0); ok do testing.expectf(t, abs(b.height - px(SEGMENT_H)) < 1, "the shortest rows (%v)", b.height)
 	}
 }
+
+// A resize keeps the selected row in view: the window gets shorter, then narrower, and the row
+// picked near the list's end stays inside the list's viewport, without another pick.
+@(test)
+settings_md_resize_keeps_selected :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base := md_setup()
+	defer md_teardown(base)
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	state.layout.left_open = false // both panes at every size below
+	md_lay(1440, 900)
+	md_demo.sel = 60
+	sp_md_selected()
+	md_lay(1440, 900)
+	for size in ([][2]f32{{1440, 900}, {1440, 600}, {1100, 600}, {1440, 1100}, {1100, 700}}) {
+		md_lay(size[0], size[1])
+		r, rok := md_box("md_demo_row", 60)
+		lv, _ := md_box("sp_md_list", int(sp_md_demo_section))
+		testing.expectf(t, rok && md_within(r, lv), "%v: the selected row %v in view in %v", size, r, lv)
+	}
+	testing.expect_value(t, md_demo.sel, 60)
+}

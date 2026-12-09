@@ -131,6 +131,8 @@ Sp_Md_State :: struct {
 	confirm:      string, // the open confirmation's key (heap; "" = none)
 	confirm_busy: bool, // as the last layout drew it
 	keep:         bool, // the selected row: into view at the next layouts
+	size:         [2]f32, // the row's width and the window's height at the last layout: another, keep
+	settle:       u8, // layouts to keep at it after a resize (the boxes it reads are a layout old)
 	list_y:       [2]f32, // the list's scroll offset at the last layout and at this one
 	stepping:     bool, // inside a ↑/↓ step: selecting keeps the list
 }
@@ -168,6 +170,12 @@ sp_md_set_key :: proc(key: string) {
 sp_md_begin :: proc(w: f32, keys: Sp_Md_Keys = {}) -> Sp_Md {
 	md := sp_md_layout(w, sp_md.show_detail)
 	sp_md.shown, sp_md.md, sp_md.keys = true, md, keys
+	// a resize wraps and clips the rows anew: the selected one stays in view
+	size := [2]f32{md.w, ui_win_h}
+	if size != sp_md.size {
+		if sp_md.size != ([2]f32{}) do sp_md.keep, sp_md.settle = true, 2
+		sp_md.size = size
+	}
 	return md
 }
 
@@ -398,7 +406,7 @@ sp_wrap_lines :: proc(text: string, w: f32, font: u16) -> []string {
 // ---- selection, confirmation, keys ----
 
 // The selected row, while the layout draws it (inside sp_md_scroll(.List)): into view in the list
-// once the selection moved (sp_md_selected, ↑/↓, ← Back). Its box is the last layout's, at that
+// once the selection moved (sp_md_selected, ↑/↓, ← Back) or the window was resized. Its box is the last layout's, at that
 // layout's scroll offset: moved by what the scroll did since.
 sp_md_keep_selected :: proc(row_id: clay.ElementId) {
 	if !sp_md.keep do return
@@ -407,7 +415,9 @@ sp_md_keep_selected :: proc(row_id: clay.ElementId) {
 	if !d.found || d.boundingBox.height <= 0 || !clay.GetScrollContainerData(sp_md_scroll_id(.List)).found do return
 	r := d.boundingBox
 	r.y += sp_md.list_y[1] - sp_md.list_y[0]
-	if !scroll_keep_rect_visible(sp_md_scroll_id(.List), r, px(SP_1)) do sp_md.keep = false
+	moved := scroll_keep_rect_visible(sp_md_scroll_id(.List), r, px(SP_1))
+	if sp_md.settle > 0 do sp_md.settle -= 1
+	else if !moved do sp_md.keep = false
 }
 
 // A section calls it when the user picks a row (a click, ↑/↓): the row is kept in view, and in a

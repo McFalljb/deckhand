@@ -7,7 +7,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
-import "core:slice"
 import "core:strings"
 import "core"
 import clay "../build/clay-odin"
@@ -46,17 +45,6 @@ Atlas_Skill_Scope_Picker_Mode :: enum u8 {
 	Adopt_Single,
 }
 
-Atlas_Skill_Project_Option :: struct {
-	canonical:  string, // heap
-	name:       string, // heap
-	short_path: string, // heap
-	selected:   bool,
-	focused:    bool,
-	open:       bool,
-	pinned:     bool,
-	newest_ns:  i64,
-}
-
 Atlas_Skill_Scope_Picker :: struct {
 	mode:             Atlas_Skill_Scope_Picker_Mode,
 	skill_name:       string, // heap
@@ -88,6 +76,7 @@ atlas_skills_apply :: proc(r: core.Result) {
 	copy(nats[:], wire.native_skills)
 	atlas_page.skills = dhs
 	atlas_page.native_skills = nats
+	sp_skill_file_forget() // Settings' SKILL.md: read again
 }
 
 atlas_skill_matches_scope :: proc(sk: core.Atlas_Wire_Deckhand_Skill) -> bool {
@@ -669,139 +658,6 @@ atlas_skill_picker_has_selected :: proc(selected: []string, canon: string) -> bo
 
 atlas_skill_picker_selected_csv :: proc(selected: []string, allocator := context.temp_allocator) -> string {
 	return atlas_join_csv(selected, ",", allocator)
-}
-
-atlas_skill_picker_collect_all :: proc(selected: []string, focused_proj: string, allocator := context.temp_allocator) -> [dynamic]Atlas_Skill_Project_Option {
-	out := make([dynamic]Atlas_Skill_Project_Option, 0, max(16, len(selected) + 16), allocator)
-	idx_by_canon := make(map[string]int, max(16, len(state.projects) + len(selected)), context.temp_allocator)
-	focused := atlas_skill_canonical_project(focused_proj, context.temp_allocator)
-
-	open_set := make(map[string]bool, max(4, len(state.open_sessions)), context.temp_allocator)
-	for s in state.open_sessions {
-		if s.home || s.machine != 0 do continue
-		if s.cwd != "" {
-			if c := atlas_skill_canonical_project(s.cwd, context.temp_allocator); c != "" do open_set[c] = true
-		}
-		if s.project_id != 0 {
-			if sp := core.find_project(s.project_id); sp != nil && sp.machine == 0 && sp.cwd != "" {
-				if c := atlas_skill_canonical_project(sp.cwd, context.temp_allocator); c != "" do open_set[c] = true
-			}
-		}
-	}
-
-	pinned_set := make(map[string]bool, max(4, len(state.sidebar.pinned_projects)), context.temp_allocator)
-	for pp in state.sidebar.pinned_projects {
-		if c := atlas_skill_canonical_project(pp, context.temp_allocator); c != "" do pinned_set[c] = true
-	}
-
-	for raw in selected {
-		c := atlas_skill_canonical_project(raw, context.temp_allocator)
-		if c == "" || (c in idx_by_canon) do continue
-		nm := filepath.base(c)
-		if nm == "" || nm == "/" || nm == "." do nm = c
-		idx_by_canon[c] = len(out)
-		append(&out, Atlas_Skill_Project_Option{
-			canonical  = strings.clone(c, allocator),
-			name       = strings.clone(nm, allocator),
-			short_path = strings.clone(core.path_tilde(c), allocator),
-			selected   = true,
-			focused    = focused != "" && c == focused,
-			open       = open_set[c],
-			pinned     = pinned_set[c],
-		})
-	}
-
-	for p in state.projects {
-		if p.machine != 0 || p.group != .Projects || p.temp || p.cwd == "" do continue
-		c := atlas_skill_canonical_project(p.cwd, context.temp_allocator)
-		if c == "" do continue
-		nm := core.project_name(p)
-		if nm == "" {
-			nm = filepath.base(c)
-			if nm == "" || nm == "/" || nm == "." do nm = c
-		}
-		is_focused := focused != "" && c == focused
-		is_open := open_set[c]
-		is_pinned := pinned_set[c] || core.project_pinned(p) >= 0
-		newest_ns := p.newest._nsec
-		if idx, exists := idx_by_canon[c]; exists {
-			opt := &out[idx]
-			if nm != "" && opt.name != nm {
-				delete(opt.name, allocator)
-				opt.name = strings.clone(nm, allocator)
-			}
-			opt.focused = opt.focused || is_focused
-			opt.open = opt.open || is_open
-			opt.pinned = opt.pinned || is_pinned
-			if newest_ns > opt.newest_ns do opt.newest_ns = newest_ns
-		} else {
-			idx_by_canon[c] = len(out)
-			append(&out, Atlas_Skill_Project_Option{
-				canonical  = strings.clone(c, allocator),
-				name       = strings.clone(nm, allocator),
-				short_path = strings.clone(core.path_tilde(c), allocator),
-				selected   = false,
-				focused    = is_focused,
-				open       = is_open,
-				pinned     = is_pinned,
-				newest_ns  = newest_ns,
-			})
-		}
-	}
-
-	if focused != "" && !(focused in idx_by_canon) {
-		nm := filepath.base(focused)
-		if nm == "" || nm == "/" || nm == "." do nm = focused
-		append(&out, Atlas_Skill_Project_Option{
-			canonical  = strings.clone(focused, allocator),
-			name       = strings.clone(nm, allocator),
-			short_path = strings.clone(core.path_tilde(focused), allocator),
-			selected   = false,
-			focused    = true,
-			open       = open_set[focused],
-			pinned     = pinned_set[focused],
-		})
-	}
-	return out
-}
-
-atlas_skill_picker_filter_and_cap :: proc(
-	all_opts: []Atlas_Skill_Project_Option,
-	selected: []string,
-	filter_q: string,
-	max_rows := 0,
-	allocator := context.temp_allocator,
-) -> (visible: []Atlas_Skill_Project_Option, total_matches: int) {
-	q := strings.trim_space(filter_q)
-	matches := make([dynamic]Atlas_Skill_Project_Option, 0, min(len(all_opts), 64), allocator)
-	for opt in all_opts {
-		if q != "" && !atlas_search_matches(q, opt.name, opt.short_path, opt.canonical) do continue
-		item := opt
-		item.selected = atlas_skill_picker_has_selected(selected, item.canonical)
-		append(&matches, item)
-	}
-	total_matches = len(matches)
-	if total_matches == 0 do return nil, 0
-
-	slice.sort_by(matches[:], proc(a, b: Atlas_Skill_Project_Option) -> bool {
-		if a.selected != b.selected do return a.selected
-		tier :: proc(o: Atlas_Skill_Project_Option) -> int {
-			if o.focused do return 0
-			if o.open do return 1
-			if o.pinned do return 2
-			return 3
-		}
-		ta, tb := tier(a), tier(b)
-		if ta != tb do return ta < tb
-		if a.newest_ns != b.newest_ns do return a.newest_ns > b.newest_ns
-		la := strings.to_lower(a.name, context.temp_allocator)
-		lb := strings.to_lower(b.name, context.temp_allocator)
-		if la != lb do return la < lb
-		return a.canonical < b.canonical
-	})
-
-	cap_n := max_rows > 0 ? min(len(matches), max_rows) : len(matches)
-	return matches[:cap_n], total_matches
 }
 
 @(private = "file")

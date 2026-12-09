@@ -275,7 +275,7 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		sp_ex_btn(clay.ID("sp_sk_open"), "Edit SKILL.md", {kind = .Skill_Open_Editor, idx = idx}, tip = "Open the file in an editor tab")
 	}
 	if sp_skill.view_mode == .Raw {
-		raw := sp_skill_read_raw_file(sk.path)
+		raw := sp_skill_file(sk.path)
 		sp_scroll_box(clay.ID("sp_sk_raw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
 		return
 	}
@@ -436,7 +436,7 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 		sp_skill_fact("Linked at", strings.join(links[:], "\n", context.temp_allocator), inner, mono = true)
 	}
 	sp_skill_label("SKILL.MD")
-	raw := sp_skill_read_raw_file(fmt.tprintf("%s/SKILL.md", strings.trim_right(ns.source_path, "/")))
+	raw := sp_skill_file(fmt.tprintf("%s/SKILL.md", strings.trim_right(ns.source_path, "/")))
 	sp_scroll_box(clay.ID("sp_sk_nraw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
 }
 
@@ -567,7 +567,10 @@ sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) 
 
 // ---- pieces ----
 
-// A multi-line field for a skill's body, as tall as its text (the detail scrolls).
+// A multi-line field for a skill's body: a box as tall as a scroll box (sp_scroll_box_h) that
+// scrolls on its own and keeps the caret in view whenever it moves (typing, Enter, a paste, ↑/↓),
+// in the box and in the detail. Its text is broken into lines here (sp_wrap_lines), so the caret's
+// line is known exactly, and only the lines in view are drawn, as in sp_scroll_box.
 @(private = "file")
 sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32, kind: Sp_Ex_Hit_Kind) {
 	th := theme()
@@ -575,30 +578,89 @@ sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32
 	focused := sp_field_focused(f)
 	hov := ui_hover == Hit(Hit_Spage_Ex{kind = kind})
 	f.multiline = true
-	inner := max(px(80), w - px(2 * SP_2))
+	bh := sp_scroll_box_h()
+	clip_id := clay.ID("sp_sk_body_clip", u32(kind))
+	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
+	fkind, _ := font_id_split(FONT_MONO)
+	lh := max(text_line_height(fkind), 1)
+
+	// the lines, joined in `shown`; the caret's line and column
+	s := tf_text(f)
+	text, raw_caret := s, -1
+	if focused {
+		text = strings.concatenate({s[:f.cursor], ime.marked, "▏", s[f.cursor:]}, context.temp_allocator)
+		raw_caret = f.cursor + clamp(ime.caret, 0, len(ime.marked))
+	}
+	lines := sp_wrap_lines(text, inner, FONT_MONO) // slices of text
+	starts := make([]int, len(lines), context.temp_allocator) // each line's offset in shown
+	caret_line, caret_col := -1, 0
+	b := strings.builder_make(context.temp_allocator)
+	base := uintptr(raw_data(text))
+	for ln, i in lines {
+		if i > 0 do strings.write_byte(&b, '\n')
+		starts[i] = strings.builder_len(b)
+		strings.write_string(&b, ln)
+		if p := uintptr(raw_data(ln)); raw_caret >= 0 && p >= base && int(p - base) <= raw_caret {
+			caret_line, caret_col = i, min(raw_caret - int(p - base), len(ln))
+		}
+	}
+	shown := strings.to_string(b)
+
+	// the caret moved: into view in the box (exactly: its line's place is known), then in the detail
+	if focused {
+		seen := [4]int{int(uintptr(f)), f.cursor, len(f.buf), len(ime.marked)}
+		if seen != sp_skill.body_seen {
+			sp_skill.body_seen = seen
+			sp_skill.body_follow = 2 // Clay's boxes are the last layout's: once more on the next
+		}
+	} else if sp_skill.body_seen[0] == int(uintptr(f)) {
+		sp_skill.body_seen = {}
+	}
+	if focused && sp_skill.body_follow > 0 && caret_line >= 0 {
+		sc := clay.GetScrollContainerData(clip_id)
+		cd := clay.GetElementData(clip_id)
+		if sc.found && sc.scrollPosition != nil && cd.found {
+			sp_skill.body_follow -= 1
+			view := sc.scrollContainerDimensions.height
+			y := f32(caret_line) * lh
+			pos := sc.scrollPosition.y
+			if y - lh < -pos do pos = -(y - lh)
+			else if y + 2 * lh > -pos + view do pos = -(y + 2 * lh - view)
+			pos = clamp(pos, min(view - f32(len(lines)) * lh, 0), 0)
+			moved := abs(pos - sc.scrollPosition.y) > 0.5
+			sc.scrollPosition.y = pos
+			r := clay.BoundingBox{cd.boundingBox.x, cd.boundingBox.y + pos + y - lh, cd.boundingBox.width, 3 * lh}
+			if scroll_keep_rect_visible(sp_md_scroll_id(.Detail), r) do moved = true
+			if moved do sp_skill.body_follow = max(sp_skill.body_follow, 1)
+			app.redraw = true
+		}
+	}
+
 	if clay.UI(box)({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit({min = px(112)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = .Top}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(bh)}, padding = {pu(SP_2), pu(2), pu(SP_1), pu(SP_1)}, childGap = pu(2)},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		s := tf_text(f)
-		if s == "" && !focused {
-			clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
-		} else {
-			shown := s
-			if focused {
-				combined := strings.concatenate({s[:f.cursor], ime.marked, "▏", s[f.cursor:]}, context.temp_allocator)
-				raw_caret := f.cursor + clamp(ime.caret, 0, len(ime.marked))
-				shown, sp_skill.body_caret_at = wrap_long_tokens_with_offset(combined, raw_caret, inner, FONT_MONO)
-				sp_skill.body_caret_shown = shown
+		if clay.UI(clip_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
+			if s == "" && !focused {
+				clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
 			} else {
-				shown = wrap_long_tokens(s, inner, FONT_MONO)
-			}
-			if clay.UI(text_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-				clay.TextDynamic(shown, txt_wrap(th.text, FONT_MONO, .Words))
+				off := -clay.GetScrollOffset().y
+				first := clamp(int(off / lh) - 2, 0, len(lines))
+				last := clamp(first + int(bh / lh) + 4, first, len(lines))
+				if first > 0 do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(first) * lh)}}}) {}
+				if clay.UI(text_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+					if last > first do clay.TextDynamic(shown[starts[first]:starts[last - 1] + len(lines[last - 1])], txt_wrap(th.text, FONT_MONO))
+				}
+				if last < len(lines) do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(len(lines) - last) * lh)}}}) {}
 			}
 		}
+		scroll_thumb_clay(clip_id, bh)
+	}
+	if focused && caret_line >= 0 {
+		sp_skill.body_caret_shown = shown
+		sp_skill.body_caret_at = starts[caret_line] + caret_col
 	}
 }
 

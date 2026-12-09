@@ -12,7 +12,8 @@ package main
 //   - ui_settings_instructions.odin: Instructions + Propose repo AGENTS.md.
 //   - ui_settings_subagents.odin: Master-Detail Subagents (all 15 YAML keys, Form/Raw/Preview).
 //   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint/verify).
-//   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD + Extensions & Mods.
+//   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD (and the Mods' Run check and clicks).
+//   - ui_settings_mods.odin: Extensions & Mods.
 //   - ui_settings_md.odin: the master-detail layout they share, sp_ex_btn; ui_project_picker.odin.
 
 import "base:runtime"
@@ -135,7 +136,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Sub_Clone_Cancel,
 	Sub_Reset_Start,
 	Sub_Reset_Confirm,
-	Sub_Reset_Cancel,
 	Sub_Adopt_All_Start,
 	Sub_Adopt_All_Archive,
 	Sub_Adopt_All_Confirm,

@@ -203,7 +203,7 @@ atlas_v3_cards_render_every_kind :: proc(t: ^testing.T) {
 		// kind tags (the browser's words)
 		"Fix brief", "Skill patch", "Rule", "Triggered lesson", "Hygiene cleanup", "Memory note",
 		// header: target · cost · age
-		"deckhand · 38 min across 2 sessions (2 repos)", "3h ago", "art-studio (v6) · came up in 3 sessions", "global AGENTS.md",
+		"deckhand · 38 min across 2 sessions (2 repos)", "3h ago", "art-studio (v6 → v7) · came up in 3 sessions", "global AGENTS.md",
 		// title, cause and the kind's body
 		"Adopted custom subagents disappear from pi-subagents", "Cause: Deckhand moved blender-artist.md out of the agents folder",
 		"Suggested fix (from the investigation, not verified):", "Load custom agents from agents/ too",
@@ -760,4 +760,153 @@ atlas_v3_empty_state_not_claimed_after_a_failed_load :: proc(t: ^testing.T) {
 
 	// both loaded: the claim is back
 	testing.expect(t, strings.contains(v3_inbox_layout(1200), "Nothing needs you"), "loaded: nothing needs you")
+}
+
+// ---- review round 2 ----
+
+@(private = "file")
+v3_one_card :: proc(p: core.Atlas_Wire_Proposal) -> string {
+	_ = atlas_prop_reset_arena()
+	append(&atlas_page.proposals, p)
+	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods, .Overview}) do atlas_page.res[r].loaded = true
+	return v3_inbox_layout(2000)
+}
+
+// The core marks every unstamped brief fix_unverified_source (a detector Case's and /learn's too);
+// only the Case join says the report itself came from outside Deckhand.
+@(test)
+atlas_v3_unverified_warning_only_from_the_case :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	brief := core.Atlas_Wire_Proposal{id = "p-fix", kind = "fix_brief", case_id = "case_pc_0123456789ab", summary = "Fix: lint loop",
+		payload = {fix_target_kind = "deckhand", fix_target_name = "deckhand", fix_unverified_source = true, fix_cause = "the linter reruns"}}
+
+	// a detector Case's brief: the Case is Deckhand's own
+	b := brief
+	b.linked_case = v3_case()
+	b.linked_case.core_stamped = false
+	b.linked_case.unverified_source = false
+	text := v3_one_card(b)
+	testing.expect(t, strings.contains(text, "Fix: lint loop"), text)
+	testing.expect(t, !strings.contains(text, "Unverified source"), "no warning for a detector Case's brief")
+
+	// /learn's brief, no Case joined: no warning either
+	text = v3_one_card(brief)
+	testing.expect(t, !strings.contains(text, "Unverified source"), "no warning without a Case")
+
+	// an unstamped papercut's Case: warned
+	b.linked_case.unverified_source = true
+	text = v3_one_card(b)
+	testing.expect(t, strings.contains(text, "Unverified source: Deckhand did not stamp this report itself."), text)
+}
+
+// A refused Retry re-reads the overview, so the banner shows the core's state after the refusal.
+@(test)
+atlas_v3_refused_retry_rereads_the_overview :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: V3_Harness
+	if !testing.expect(t, v3_begin(&h), "socketpair") do return
+	defer v3_end(&h)
+	atlas_page.res[.Overview].loaded = true
+	atlas_page.overview.harness_health = {paused = true, model = "test/model", kind = "auth"}
+	atlas_page_click({what = .Health_Retry})
+	id, _ := v3_cmd(&h, "atlas_health_retry")
+	testing.expect(t, id != "", "atlas_health_retry sent")
+	v3_reply(&h, id, `"ok":false,"error":"atlas_health_retry requires the local user"`)
+	testing.expect(t, toast.err, "the refusal is an error")
+	ov, _ := v3_cmd(&h, "atlas_overview")
+	testing.expect(t, ov != "", "the overview again after a refusal")
+}
+
+// The overview's first read still running: Loading…, not "Nothing needs you" before the verifying list.
+@(test)
+atlas_v3_empty_state_waits_for_the_overview :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	saved_learns := state.settings.atlas_learns
+	state.settings.atlas_learns = true
+	defer {
+		atlas_page.res[.Overview].load.async.active = false
+		state.settings.atlas_learns = saved_learns
+		atlas_page_cleanup()
+	}
+	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods}) do atlas_page.res[r].loaded = true
+	atlas_page.res[.Overview].loaded = false
+	atlas_page.res[.Overview].load.async.active = true
+	text := v3_inbox_layout(1200)
+	testing.expect(t, strings.contains(text, "Loading…"), text)
+	testing.expect(t, !strings.contains(text, "Nothing needs you"), "no claim before the overview")
+
+	atlas_page.res[.Overview].load.async.active = false
+	atlas_page.res[.Overview].loaded = true
+	testing.expect(t, strings.contains(v3_inbox_layout(1200), "Nothing needs you"), "loaded: the claim")
+}
+
+// The keyboard hint names what A does on every card (atlas_inbox_triage("approve")).
+@(test)
+atlas_v3_inbox_hint_says_approve :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	v3_fill_proposals()
+	text := v3_inbox_layout(2000)
+	testing.expect(t, strings.contains(text, "↑/↓ select · Enter details · A Approve · D Dismiss · X Not now"), text)
+	testing.expect(t, !strings.contains(text, "A Turn on"), "not Turn on")
+}
+
+// Esc closes the Evidence panel only while it is drawn (its card on the current Atlas tab); a panel
+// left on another tab does not swallow Esc.
+@(test)
+atlas_v3_esc_skips_a_hidden_evidence_panel :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("%s/pd-v3-esc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	os.make_directory_all(dir)
+	context.allocator = runtime.heap_allocator()
+	v3_window_reset(dir)
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	defer {
+		for _, x in core.terms do core.reader_stop_and_close(x)
+		state.home_open = false
+		atlas_page_cleanup()
+		os.remove_all(dir)
+	}
+	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	open_tab :: proc(tab: Atlas_Tab) {
+		atlas_page_open(tab)
+		core.inbox_drain()
+		atlas_page_sync()
+		v3_window_data(false, false, true)
+	}
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+
+	// on the Inbox, drawn: Esc closes the panel alone (a drawer stays)
+	open_tab(.Inbox)
+	atlas_evidence_open("p-fix", "sess_8879d3a3aaaabbbb#14")
+	atlas_page.drawer = Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h"}
+	_ = ui_layout(1600, AUDIT_H)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_ev_panel")).found, "the panel is drawn")
+	testing.expect(t, atlas_page_event(&esc), "Esc handled")
+	testing.expect(t, !atlas_evidence_is_open(), "closed")
+	testing.expect(t, atlas_page.drawer != nil, "the drawer stays: the panel went first, alone")
+
+	// open on the Inbox, then Memory: hidden; Esc does what it would without it
+	atlas_evidence_open("p-fix", "sess_8879d3a3aaaabbbb#14")
+	_ = ui_layout(1600, AUDIT_H)
+	open_tab(.Memory)
+	_ = ui_layout(1600, AUDIT_H)
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_ev_panel")).found, "not drawn on Memory")
+	testing.expect(t, atlas_evidence_is_open(), "still open for the Inbox")
+	testing.expect(t, atlas_page_event(&esc), "Esc handled")
+	testing.expect(t, atlas_page.drawer == nil, "the drawer cleared, as without a panel")
+	testing.expect(t, atlas_evidence_is_open(), "the hidden panel stays open")
+
+	// back on the Inbox it is drawn again, and Esc closes it
+	open_tab(.Inbox)
+	_ = ui_layout(1600, AUDIT_H)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_ev_panel")).found, "drawn again")
+	testing.expect(t, atlas_page_event(&esc) && !atlas_evidence_is_open(), "Esc closes it")
 }

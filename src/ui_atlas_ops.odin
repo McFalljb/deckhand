@@ -780,7 +780,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Rule_Prune:
 		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
 	case .Health_Retry:
-		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, on_done = atlas_health_retry_done}
+		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
 	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
 		return atlas_cases_op_spec(kind)
 	}

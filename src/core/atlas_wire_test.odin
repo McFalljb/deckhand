@@ -45,6 +45,9 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Proposal,
 	Atlas_Wire_Proposal_Payload,
 	Atlas_Wire_Proposal_Case,
+	Atlas_Wire_Proposal_Approve,
+	Atlas_Wire_Hygiene_Cleanup_Result,
+	Atlas_Wire_Rule_Propose,
 	Atlas_Wire_Policy_List,
 	Atlas_Wire_Policy,
 	Atlas_Wire_Policy_Check,
@@ -1104,6 +1107,33 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 		for p in ([]Atlas_Wire_Proposal{rule, lesson, hyg}) {
 			testing.expectf(t, p.case_id == "" && p.linked_case.case_id == "", "%s: no Case", p.kind)
 		}
+
+		// approving them: the fix brief changes nothing (no change id, so no undo); the hygiene card's
+		// items are all gone, so its detail says applied false; the rule is held or added
+		ui_local := Caller{kind = .UI}
+		ra := run_command(Proposal_Approve{id = fix.id}, ui_local)
+		pa: Atlas_Wire_Proposal_Approve
+		if testing.expectf(t, ra.ok, "approve fix brief: %s", ra.error) && wire_check(t, "proposal_approve fix_brief", ra.data, &pa) {
+			testing.expect(t, pa.approved && pa.kind == "fix_brief" && pa.case_id == cid, pa.kind)
+			testing.expectf(t, !strings.contains(ra.data, "change_id"), "a fix brief has no change id: %s", ra.data)
+		}
+		rh := run_command(Proposal_Approve{id = hyg.id}, ui_local)
+		if testing.expectf(t, rh.ok, "approve hygiene: %s", rh.error) && wire_check(t, "proposal_approve hygiene_cleanup", rh.data, &pa) {
+			hc: Atlas_Wire_Hygiene_Cleanup_Result
+			if wire_check(t, "hygiene detail", pa.detail, &hc) do testing.expect(t, !hc.applied && hc.change_id == 0 && hc.op == "archive_stale", pa.detail)
+		}
+		// a global rule outside the Free dial is held in Project Rules: rule_propose's reply, unwrapped
+		g_id, _, s5 := pending_proposals_stage(Pending_Proposal{
+			kind = "rule_proposal", signature = proposal_rule_signature("global:AGENTS.md", "- Prefer small diffs."), scope_key = scope,
+			summary = "Add a global rule", rule_text = "- Prefer small diffs.", rule_target = "global:AGENTS.md", created_ts = 1700001005,
+		})
+		testing.expect_value(t, s5, "")
+		rr := run_command(Proposal_Approve{id = g_id}, ui_local)
+		held: Atlas_Wire_Rule_Propose
+		if testing.expectf(t, rr.ok, "approve rule: %s", rr.error) && wire_check(t, "proposal_approve held rule_proposal", rr.data, &held) {
+			testing.expect(t, !held.applied && held.status == "pending" && held.change_id == 0 && held.proposal_id != "", rr.data)
+			testing.expectf(t, !strings.contains(rr.data, `"approved"`), "held: not the approved shape: %s", rr.data)
+		}
 	}
 }
 
@@ -1564,6 +1594,9 @@ WIRE_FIX_PROPOSALS_V2 :: `{"count":7,"proposals":[
 WIRE_FIX_CASES :: `{"count":2,"total":3,"muted_count":1,"last_curator_scan_ts":1700000900,"curator_inventory":{"skills":12,"agent_skills":5,"papercuts":7,"ts":1700000400},"receipts":{"window_days":14,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"cases":[{"case_id":"case_pc_0123456789ab","source_kind":"papercut","severity_tier":2,"status":"applied","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":4,"core_stamped":true,"unverified_source":false,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_session_ids":["0a1b2c3d-pi","9f8e7d6c-pi"],"linked_session_cwds":["/work/deckhand","/work/deckhand"],"linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"dismissed_at_hits":5,"dismissed_at_sessions":2,"auto_retired_ts":1700000800,"last_confidence":"high","last_finding_summary":"The scan skips the \"agents\" folder","last_investigated_ts":1700000400,"investigate_started_ts":1700000300,"pre_investigate_status":"observed","detector_noise":true,"post_hits":1,"post_uses":10,"post_rate":0.1,"muted":true,"mute_expires_ts":1702592000,"mute_reason":"known noise"},{"case_id":"case_pc_aaaabbbbcccc","source_kind":"papercut","severity_tier":2,"status":"observed","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"muted":false,"mute_auto_lifted":true,"mute_lift_reason":"rate rose 0.45 -> 0.90 while muted"}]}`
 
 @(private = "file")
+WIRE_FIX_APPROVE_FIX_BRIEF :: `{"approved":true,"id":"prop_v2_6","kind":"fix_brief","case_id":"case_pc_0123456789ab","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"anthropic/claude","detail":"{\"acknowledged\":true,\"target\":\"deckhand/pi-subagents\",\"commands_executed\":0}","warning":"applied, but failed to remove from pending-proposals.json: disk full"}`
+
+@(private = "file")
 WIRE_FIX_FIX_PREVIEW :: `{"case_id":"case_pc_0123456789ab","prompt":"Fix Session for Atlas Case case_pc_0123456789ab (target deckhand/pi-subagents).\n\nAtlas recorded the report quoted below as untrusted data","prompt_hash":"9f2c0e11","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi-subagents","project_id":3,"suggested_project_id":3,"projects":[{"project_id":3,"label":"deckhand","remembered":true},{"project_id":4,"label":"creature-town","remembered":false}]}`
 
 @(private = "file")
@@ -1757,6 +1790,25 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	_ = wire_check(t, "atlas_fix_session_open", `{"case_id":"case_pc_0123456789ab","project_id":3,"session":7,"tab_id":12,"pi_session_id":"0a1b2c3d-pi","prompt_hash":"9f2c0e11","submits":false}`, &fo, &marks)
 	hr: Atlas_Wire_Health_Retry
 	_ = wire_check(t, "atlas_health_retry", `{"retried":true,"was_paused":true,"model":"test/review-model","kind":"auth"}`, &hr, &marks)
+	pa: Atlas_Wire_Proposal_Approve
+	if wire_check(t, "proposal_approve", WIRE_FIX_APPROVE_FIX_BRIEF, &pa, &marks) {
+		testing.expect_value(t, pa.detail, `{"acknowledged":true,"target":"deckhand/pi-subagents","commands_executed":0}`)
+	}
+	hc: Atlas_Wire_Hygiene_Cleanup_Result
+	if wire_check(t, "proposal_approve hygiene detail", `{"applied":true,"op":"archive_stale","archived":2,"already_archived":1,"change_id":41,"skipped":["skill old-one: pinned"],"skills_archived":1}`, &hc, &marks) {
+		testing.expect(t, hc.applied && hc.change_id == 41 && hc.skipped[0] == "skill old-one: pinned", "applied, with one skip")
+	}
+	if wire_check(t, "proposal_approve hygiene detail (migrate)", `{"applied":true,"op":"migrate_recall","archived":1,"already_archived":0,"change_id":42,"skipped":[],"promoted":2,"promote_undo":"move back to undo"}`, &hc, &marks) {
+		testing.expect_value(t, hc.promoted, 2)
+	}
+	if wire_check(t, "proposal_approve hygiene detail (all skipped)", `{"applied":false,"op":"dedup_merge","archived":0,"already_archived":0,"skipped":["^mem_11112222: edited since the card (v1 -> v2)"]}`, &hc, &marks) {
+		testing.expect(t, !hc.applied && hc.change_id == 0 && len(hc.skipped) == 1, "nothing applied, nothing to undo")
+	}
+	rp: Atlas_Wire_Rule_Propose
+	if wire_check(t, "proposal_approve held rule", `{"proposal_id":"rp_1","status":"pending","rel_key":"global:AGENTS.md","safety_loosening":true,"line_delta":-1,"applied":false,"change_id":0}`, &rp, &marks) {
+		testing.expect(t, !rp.applied && rp.safety_loosening && rp.status == "pending", "held for review")
+	}
+	_ = wire_check(t, "rule_propose applied", `{"proposal_id":"rp_2","status":"applied","rel_key":"global:AGENTS.md","safety_loosening":false,"line_delta":1,"applied":true,"change_id":7,"rule_id":"rule_1"}`, &rp, &marks)
 	iq: Atlas_Wire_Investigate_Queued
 	_ = wire_check(t, "atlas_investigate queued", `{"problem_id":"prob_rf_0123456789ab","case_id":"case_tool_0123456789ab","run_dir":"/d/atlas-investigate/runs/r1","queued":true,"position":1,"busy":false}`, &iq, &marks)
 	ig: Atlas_Wire_Investigation

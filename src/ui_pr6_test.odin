@@ -816,13 +816,114 @@ pr6_insights_routing_shows_overview_summary_before_a_report :: proc(t: ^testing.
 		}
 		return p6_texts(clay.EndLayout(0))
 	}
+	// the overview not loaded yet, or failed: no summary line (its own error shows elsewhere)
+	SUMMARY_NONE :: "No project, harness or model routing recommendations from recent sessions."
+	PROMPT :: "Run Curator Report (below) for the full table, including subagent roles."
+	pending := render()
+	testing.expect(t, !strings.contains(pending, SUMMARY_NONE) && !strings.contains(pending, "routing recommendation"), pending)
+	testing.expect(t, strings.contains(pending, PROMPT), pending)
+	atlas_page.res[.Overview].loaded = true
+	atlas_load_set_err(&atlas_page.res[.Overview].load, "could not load Atlas overview")
+	failed := render()
+	testing.expect(t, !strings.contains(failed, SUMMARY_NONE), "no summary after a failed overview")
+	atlas_load_set_err(&atlas_page.res[.Overview].load, "")
+	// loaded: the summary from recent sessions (never "the last curator report")
 	none := render()
-	testing.expect(t, strings.contains(none, "No routing recommendations in the last curator report."), none)
-	testing.expect(t, strings.contains(none, "Run Curator Report (below) for the full table."), none)
+	testing.expect(t, strings.contains(none, SUMMARY_NONE), none)
+	testing.expect(t, strings.contains(none, PROMPT), none)
+	testing.expect(t, !strings.contains(none, "last curator report"), none)
 	testing.expect(t, !strings.contains(none, "Not enough session data yet"), "no claim about session data before a report")
 	atlas_page.overview.routing_recommendations_count = 2
 	atlas_page.overview.routing_top_recommendation = "claude/sonnet retries less on api"
 	some := render()
-	testing.expect(t, strings.contains(some, "2 routing recommendations: claude/sonnet retries less on api"), some)
+	testing.expect(t, strings.contains(some, "2 routing recommendations from recent sessions: claude/sonnet retries less on api"), some)
+	atlas_page.overview.routing_recommendations_count = 1
 	atlas_page.overview.routing_top_recommendation = ""
+	one := render()
+	testing.expect(t, strings.contains(one, "1 routing recommendation from recent sessions") && !strings.contains(one, "recommendations from"), one)
+	atlas_page.overview.routing_top_recommendation = ""
+}
+
+// The change log says "No recorded changes yet." only for a list that loaded and is empty: not after
+// a failed load (its error shows) and not while a new filter's list is on its way.
+@(test)
+pr6_activity_change_log_empty_text_only_for_a_loaded_empty_list :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	render :: proc() -> string {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			atlas_tab_history_safety(900)
+		}
+		return p6_texts(clay.EndLayout(0))
+	}
+	EMPTY :: "No recorded changes yet."
+	atlas_res_refresh(.Ledger, force = true)
+	id, _ := p6_cmd(&h, "ledger_list")
+	p6_reply(&h, id, `"ok":true,"data":{"changes":[]}`)
+	testing.expect(t, strings.contains(render(), EMPTY), "a loaded empty list says so")
+
+	// a chip: while its list is on its way, no empty text
+	mem_i := -1
+	for k, i in ATLAS_LEDGER_KINDS do if k.val == "memory" do mem_i = i
+	_ = atlas_history_click({what = .Ledger_Kind_Filter, idx = mem_i})
+	id, _ = p6_cmd(&h, "ledger_list")
+	testing.expect(t, !strings.contains(render(), EMPTY), "no empty text while the new filter's list is pending")
+	// it fails: the error, no empty text
+	p6_reply(&h, id, `"ok":false,"error":"could not read the change log"`)
+	failed := render()
+	testing.expect(t, strings.contains(failed, "could not read the change log"), failed)
+	testing.expect(t, !strings.contains(failed, EMPTY), "no empty text after a failed load")
+	// it loads empty: the empty text again
+	atlas_res_refresh(.Ledger, force = true)
+	id, _ = p6_cmd(&h, "ledger_list")
+	p6_reply(&h, id, `"ok":true,"data":{"changes":[]}`)
+	testing.expect(t, strings.contains(render(), EMPTY), "a loaded empty list says so again")
+}
+
+// Queue Pruning Proposals (rule_prune) says what its reply did: how many removal proposals it
+// queued, or how many candidates there were with none new to queue, or none.
+@(test)
+pr6_insights_queue_pruning_proposals_reports_the_reply :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	if testing.expect(t, audit_ui(), "fonts") {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			atlas_tab_insights(900)
+		}
+		shown := p6_texts(clay.EndLayout(0))
+		testing.expect(t, strings.contains(shown, "Queue Pruning Proposals (90d)") && !strings.contains(shown, "Check Pruning"), shown)
+	}
+	CAND :: `{{"rule_id":"r%d","rel_key":"AGENTS.md","target_friction":"","reason":"uncited","days_uncited":120,"days_since_applied":120,"baseline_rate":0.1,"current_rate":0.1}}`
+	cases := [?]struct{ made, cands: int, want: string }{
+		{2, 3, "Queued 2 rule removal proposals for approval"},
+		{1, 1, "Queued 1 rule removal proposal for approval"},
+		{0, 2, "2 pruning candidates; none new to queue"},
+		{0, 1, "1 pruning candidate; none new to queue"},
+		{0, 0, "No pruning candidates"},
+	}
+	for c in cases {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `"ok":true,"data":{{"min_age_days":90,"proposals_created":%d,"candidates":[`, c.made)
+		for i in 0 ..< c.cands {
+			if i > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, CAND, i)
+		}
+		strings.write_string(&b, "]}")
+		toast_clear()
+		_ = atlas_skills_click({what = .Rule_Prune})
+		id, q := p6_cmd(&h, "rule_prune")
+		if !testing.expectf(t, id != "", "%v: sent", c) do continue
+		testing.expect(t, strings.contains(q, `"min_age_days":90`), q)
+		p6_reply(&h, id, strings.to_string(b))
+		testing.expect_value(t, toast.text, c.want)
+	}
 }

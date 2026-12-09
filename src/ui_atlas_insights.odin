@@ -172,9 +172,23 @@ atlas_curator_archive_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: st
 	return true
 }
 
-atlas_rule_prune_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, _, _: string, uval: u64, _: bool) -> bool {
-	days := uval > 0 ? int(uval) : 90
-	toast_show(fmt.tprintf("Checked %d-day rule pruning candidates", days))
+// Queue Pruning Proposals' reply (core rule_prune_apply): the removal proposals it queued, else the
+// candidates it found (each already proposed, or with no lines to remove), else none. (Its per-call
+// cap is not in the reply, so whether more remain is not said.)
+atlas_rule_prune_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
+	wire: struct {
+		proposals_created: int,
+		candidates:        []struct {
+			rule_id: string,
+		},
+	}
+	_ = atlas_decode_temp(r.data, &wire)
+	made, n := wire.proposals_created, len(wire.candidates)
+	switch {
+	case made > 0: toast_show(fmt.tprintf("Queued %d rule removal proposal%s for approval", made, made == 1 ? "" : "s"))
+	case n > 0:    toast_show(fmt.tprintf("%d pruning candidate%s; none new to queue", n, n == 1 ? "" : "s"))
+	case:          toast_show("No pruning candidates")
+	}
 	return true
 }
 
@@ -686,17 +700,22 @@ atlas_insights_routing_section :: proc(w: f32) {
 		}
 		atlas_res_err(.Curator, "routing telemetry", inner_w)
 
-		// no report this run: the overview's cached summary of the last one, and how to get the table
+		// no report this run: the overview's summary (atlas_overview computes it from recent sessions,
+		// cached per day; project, harness and model recommendations only), once it has loaded, and how
+		// to get the full table (its error, if it failed, shows elsewhere)
 		if !c_slot.loaded {
-			ov := &atlas_page.overview
-			n := ov.routing_recommendations_count
-			if n > 0 {
-				top := ov.routing_top_recommendation != "" ? fmt.tprintf(": %s", ov.routing_top_recommendation) : ""
-				atlas_wrap_text(fmt.tprintf("%d routing recommendation%s%s", n, n == 1 ? "" : "s", top), inner_w, th.text, 3)
-			} else {
-				atlas_wrap_text("No routing recommendations in the last curator report.", inner_w, th.text, 2)
+			ov_slot := &atlas_page.res[.Overview]
+			if ov_slot.loaded && ov_slot.load.err == "" {
+				ov := &atlas_page.overview
+				n := ov.routing_recommendations_count
+				if n > 0 {
+					top := ov.routing_top_recommendation != "" ? fmt.tprintf(": %s", ov.routing_top_recommendation) : ""
+					atlas_wrap_text(fmt.tprintf("%d routing recommendation%s from recent sessions%s", n, n == 1 ? "" : "s", top), inner_w, th.text, 3)
+				} else {
+					atlas_wrap_text("No project, harness or model routing recommendations from recent sessions.", inner_w, th.text, 2)
+				}
 			}
-			atlas_wrap_text("Run Curator Report (below) for the full table.", inner_w, th.text_muted, 2)
+			atlas_wrap_text("Run Curator Report (below) for the full table, including subagent roles.", inner_w, th.text_muted, 2)
 			return
 		}
 
@@ -794,7 +813,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 		{
 			lint_lbl := atlas_op_in_flight(.Drift_Lint) ? "Linting…" : "Run Drift Lint"
 			prune_days := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
-			prune_lbl := atlas_op_in_flight(.Rule_Prune) ? "Checking…" : fmt.tprintf("Check Pruning (%dd)", prune_days)
+			prune_lbl := atlas_op_in_flight(.Rule_Prune) ? "Queuing…" : fmt.tprintf("Queue Pruning Proposals (%dd)", prune_days)
 			cur_lbl := atlas_op_in_flight(.Curator_Run) ? "Running…" : "Run Curator Report"
 			arch_lbl := atlas_op_in_flight(.Curator_Archive) ? "Applying…" : "Apply Archival…"
 			has_rep := ov.paths.curator_report_md != ""
@@ -816,7 +835,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 			}
 		}
 
-		// Configurable min_age_days selector for Check Pruning
+		// Configurable min_age_days selector for Queue Pruning Proposals
 		{
 			cur_age := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
 			pws := [5]f32{text_w("Prune min age:", FONT_UI_SMALL), atlas_pill_w("30d"), atlas_pill_w("60d"), atlas_pill_w("90d"), atlas_pill_w("180d")}

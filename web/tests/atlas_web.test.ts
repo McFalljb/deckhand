@@ -109,7 +109,9 @@ test("Insights: opening it only reads (no curator_report); problem filters send 
     await mount(bundle, root, app, "insights");
     assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_overview", "atlas_problems", "rule_list"]);
     assert.deepEqual(commands.find((c) => c.type === "atlas_problems"), { type: "atlas_problems", days: 14, limit: 25 });
-    assert.match(text(root), /2 routing recommendations: use m1 for reviews/);
+    assert.match(text(root), /2 routing recommendations from recent sessions: use m1 for reviews/);
+    assert.match(text(root), /Run Curator Report \(below\) for the full table, including subagent roles\./);
+    assert.doesNotMatch(text(root), /last curator report/);
 
     const window = root.find((el) => el.getAttribute("aria-label") === "Problem window")!;
     const days = window.findAll((el) => el.localName === "button");
@@ -142,15 +144,19 @@ test("Insights: opening it only reads (no curator_report); problem filters send 
 
 test("Insights: Queue Pruning Proposals reports the reply; a failed button command toasts once; reads on opening fail inline", async () => {
   const bundle = await loadBundle(EXPORTS);
-  assert.equal(bundle.pruneMessage({ proposals_created: 2, candidates: [{}, {}] }, 90), "Queued 2 rule removal proposals for approval at your Mac");
-  assert.equal(bundle.pruneMessage({ proposals_created: 1, candidates: [{}] }, 90), "Queued 1 rule removal proposal for approval at your Mac");
-  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [{}] }, 30), "1 pruning candidate (30d), already waiting for approval at your Mac");
-  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [] }, 90), "No pruning candidates (90d)");
+  assert.equal(bundle.pruneMessage({ proposals_created: 2, candidates: [{}, {}] }), "Queued 2 rule removal proposals for approval");
+  assert.equal(bundle.pruneMessage({ proposals_created: 1, candidates: [{}] }), "Queued 1 rule removal proposal for approval");
+  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [{}] }), "1 pruning candidate; none new to queue");
+  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [{}, {}] }), "2 pruning candidates; none new to queue");
+  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [] }), "No pruning candidates");
   await withDom(bundle, async ({ root }) => {
     let readsFail = true;
+    let pruneFails = false;
     const { app, commands, toasts } = toastingApp((c) =>
       c.type === "rule_prune"
-        ? { ok: true, data: { min_age_days: c.min_age_days, proposals_created: 3, candidates: [{}, {}, {}] } }
+        ? pruneFails
+          ? { ok: false, error: "prune failed here" }
+          : { ok: true, data: { min_age_days: c.min_age_days, proposals_created: 3, candidates: [{}, {}, {}] } }
         : c.type === "rule_drift_lint"
           ? { ok: false, error: "lint failed here" }
           : readsFail
@@ -167,13 +173,40 @@ test("Insights: Queue Pruning Proposals reports the reply; a failed button comma
     root.button("Queue Pruning Proposals (90d)")!.click();
     await flush();
     assert.deepEqual(commands[0], { type: "rule_prune", min_age_days: 90 });
-    assert.deepEqual(toasts, [{ text: "Queued 3 rule removal proposals for approval at your Mac", err: false }]);
-    assert.match(text(root), /Queued 3 rule removal proposals for approval at your Mac/);
+    assert.deepEqual(toasts, [{ text: "Queued 3 rule removal proposals for approval", err: false }]);
+    assert.match(text(root), /Queued 3 rule removal proposals for approval/);
+    assert.doesNotMatch(text(root), /already waiting/);
+
+    // a failed run: app.run's toast, and the last run's summary goes
+    toasts.length = 0;
+    pruneFails = true;
+    root.button("Queue Pruning Proposals (90d)")!.click();
+    await flush();
+    assert.deepEqual(toasts, [{ text: "prune failed here", err: true }]);
+    assert.doesNotMatch(text(root), /Queued 3 rule removal proposals/);
 
     toasts.length = 0;
     root.button("Run Drift Lint")!.click();
     await flush();
     assert.deepEqual(toasts, [{ text: "lint failed here", err: true }]);
+  });
+});
+
+test("Insights: a failed Problems load clears the last filter's rows and shows the error inline", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const problem = { id: "p1", detector: "polling_loop", title: "sleep-poll in CI", count: 4, sessions: 2, days: 14, total_ms: 0, trend: "", status: "open", top_ops: [] };
+    const { app, toasts } = toastingApp((c) =>
+      c.type === "atlas_problems" ? (c.days === 30 ? { ok: false, error: "problems timed out" } : { ok: true, data: { problems: [problem] } }) : { ok: true, data: {} },
+    );
+    await mount(bundle, root, app, "insights");
+    assert.match(text(root), /sleep-poll in CI/);
+    const window = root.find((el) => el.getAttribute("aria-label") === "Problem window")!;
+    window.findAll((el) => el.localName === "button")[2].click();
+    await flush();
+    assert.doesNotMatch(text(root), /sleep-poll in CI/, "no 14d rows under the 30d chip");
+    assert.match(text(root.one("atlas-warn-line")), /problems timed out/);
+    assert.deepEqual(toasts, []);
   });
 });
 

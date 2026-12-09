@@ -264,6 +264,7 @@ Atlas_Page_State :: struct {
 	led_changes:    []core.Atlas_Wire_Ledger_Change,
 	led_oob_count:  int,
 	led_checked:    bool,
+	led_list_stale:  bool, // the list shown is not this filter's yet (a chip was clicked; its list has not loaded)
 	led_kind_filter: string, // static literal: an ATLAS_LEDGER_KINDS val ("" | "memory" | "prompt" | "skill" | "policy" | "mod")
 
 	// Insights & Problems state

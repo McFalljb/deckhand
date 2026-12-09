@@ -1627,3 +1627,238 @@ atlas_auto_investigate_gate_default_off_and_every_condition :: proc(t: ^testing.
 	testing.expectf(t, merr == "", "mute case: %s", merr)
 	testing.expect(t, !atlas_auto_investigate_case_eligible(Atlas_Case{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99}), "muted Case must not qualify")
 }
+
+// ---- Round 1 review regressions (Harness v3 PR 4) ----
+
+@(private = "file")
+inv_r1_case :: proc(env: ^Inv_Test_Env, db: ^sq.DB, case_id: string, idx: int) -> string {
+	tp := fmt.tprintf("%s/r1-%s.jsonl", env.proj_a, case_id)
+	inv_write_pi_transcript(tp, "run the build script", "./build.sh", "clang: wrong toolchain")
+	_, sid_h := inv_insert_src(db, tp, env.proj_a, "", "", time.now()._nsec / 1_000_000_000 - 3600 - i64(idx))
+	sid := strings.clone(sid_h, context.temp_allocator)
+	delete(sid_h)
+	refs := make([dynamic]string, 0, 1, context.temp_allocator)
+	append(&refs, fmt.tprintf("%s#1-2", sid))
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = case_id, source_kind = "papercut", severity_tier = 2, status = "observed", title = "build script papercut",
+		core_stamped = true, target_kind = "tool", target_name = "build-script", evidence_refs = refs,
+	})
+	return sid
+}
+
+@(private = "file")
+inv_r1_fake_pi :: proc(env: ^Inv_Test_Env, sid, tag: string) {
+	payload := fmt.tprintf("```json\n{{\"verdict\":\"real_problem\",\"summary\":\"Build picks the wrong clang\",\"cause\":\"nix clang first on PATH\",\"confidence\":\"high\",\"evidence_refs\":[{{\"session_id\":%q,\"from_turn\":1,\"to_turn\":2,\"why\":\"seen\"}}],\"fix\":{{\"kind\":\"fix_brief\",\"target\":\"\",\"op\":\"\",\"trigger_kind\":\"\",\"trigger_key\":\"\",\"content\":\"Prefer /usr/bin clang in build.sh.\"}}}}\n```", sid)
+	nd := fmt.tprintf("%s/r1-out-%s.jsonl", env.root, tag)
+	_ = os.write_entire_file(nd, inv_ndjson_for(payload))
+	delete(state.settings.pi_path)
+	state.settings.pi_path = inv_write_fake_pi(env.root, fmt.tprintf("fake-pi-r1-%s.sh", tag), fmt.tprintf("#!/bin/sh\ncat %q\nprintf '\\n'\n", nd))
+}
+
+// Starts an on-demand investigation and holds it before spawning pi.
+@(private = "file")
+inv_r1_start_held :: proc(t: ^testing.T, case_id: string, req: u64) -> bool {
+	sync.atomic_store(&inv_test_hook_ready, false)
+	sync.atomic_store(&inv_test_hook_release, false)
+	investigate_test_before_spawn = inv_test_hold_before_spawn
+	r := run_command(Atlas_Investigate{case_id = case_id}, Caller{kind = .UI}, request_id = req)
+	if !testing.expectf(t, r.ok && r.pending, "investigation queued: %s", r.error) do return false
+	deadline := time.tick_now()
+	for !sync.atomic_load(&inv_test_hook_ready) && time.tick_since(deadline) < 10 * time.Second do time.sleep(5 * time.Millisecond)
+	return testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker reached the before-spawn hook within 10s")
+}
+
+@(private = "file")
+inv_r1_release :: proc(t: ^testing.T) {
+	sync.atomic_store(&inv_test_hook_release, true)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "investigation finishes")
+	investigate_test_before_spawn = nil
+}
+
+// Round 1 P1 #3: the harvest re-reads the live Case. A proposal dismissed mid-run restores
+// observed with the dismissal watermark (never change_ready without a proposal) and stages
+// nothing new; a Case resolved or applied mid-run keeps its verdict and linkage.
+@(test)
+atlas_investigate_harvest_respects_mid_run_changes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r1harvest")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+
+	// Baseline: a real finding stages one fix_brief and links it (change_ready).
+	cid := "case_pc_aaaaaaaaaaa1"
+	sid := inv_r1_case(&env, db, cid, 0)
+	inv_r1_fake_pi(&env, sid, "a")
+	if !inv_r1_start_held(t, cid, 9501) do return
+	inv_r1_release(t)
+	c0, _, _ := atlas_cases_get(cid)
+	if !testing.expectf(t, c0.status == "change_ready" && c0.linked_proposal_id != "", "baseline staged and linked: %s %q", c0.status, c0.linked_proposal_id) do return
+	p1 := strings.clone(c0.linked_proposal_id, context.temp_allocator)
+
+	// Dismissed mid-run.
+	if !inv_r1_start_held(t, cid, 9502) do return
+	d := run_command(Proposal_Dismiss{id = p1}, Caller{kind = .UI})
+	testing.expectf(t, d.ok, "dismiss: %s", d.error)
+	inv_r1_release(t)
+	c1, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c1.status, "observed")
+	testing.expect_value(t, c1.linked_proposal_id, "")
+	testing.expect(t, c1.dismissed_at_hits > 0 && c1.dismissed_at_sessions > 0, "dismissal watermark applied")
+	n1, _ := inv_count_pending("fix_brief")
+	testing.expect_value(t, n1, 0)
+
+	// Resolved mid-run: verdict and linkage untouched, nothing staged.
+	cid2 := "case_pc_aaaaaaaaaaa2"
+	sid2 := inv_r1_case(&env, db, cid2, 1)
+	inv_r1_fake_pi(&env, sid2, "b")
+	if !inv_r1_start_held(t, cid2, 9503) do return
+	rr := run_command(Atlas_Case_Resolve{case_id = cid2}, Caller{kind = .UI})
+	testing.expectf(t, rr.ok, "resolve: %s", rr.error)
+	mid2, _, _ := atlas_cases_get(cid2)
+	inv_r1_release(t)
+	c2, _, _ := atlas_cases_get(cid2)
+	testing.expect_value(t, c2.status, "resolved")
+	testing.expect_value(t, c2.last_verdict, mid2.last_verdict)
+	testing.expect_value(t, c2.linked_proposal_id, "")
+	testing.expect(t, c2.last_investigated_ts > 0, "the investigation time is still recorded")
+	n2, _ := inv_count_pending("fix_brief")
+	testing.expect_value(t, n2, 0)
+
+	// Approved (applied) mid-run: the applied fix and its proposal link win.
+	cid3 := "case_pc_aaaaaaaaaaa3"
+	sid3 := inv_r1_case(&env, db, cid3, 2)
+	inv_r1_fake_pi(&env, sid3, "c")
+	if !inv_r1_start_held(t, cid3, 9504) do return
+	_, _ = atlas_cases_mark_applied(cid3, 42, "prop_external")
+	inv_r1_release(t)
+	c3, _, _ := atlas_cases_get(cid3)
+	testing.expect_value(t, c3.status, "applied")
+	testing.expect_value(t, c3.linked_proposal_id, "prop_external")
+	testing.expect_value(t, c3.last_verdict, "")
+	n3, _ := inv_count_pending("fix_brief")
+	testing.expect_value(t, n3, 0)
+}
+
+// Round 1 P2 #8 / #10 / #11: an on-demand request that joins a queued auto run promotes it (no
+// auto budget gate, no auto budget entry); an auto run without readable evidence never reserves
+// the auto budget; "changed since the last investigation" means new evidence, not updated_ts.
+@(test)
+atlas_auto_investigate_join_promotes_and_budget_after_evidence :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r1auto")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	atlas_auto_investigate_reset_for_test(); defer atlas_auto_investigate_reset_for_test()
+	defer { state.settings.atlas_auto_investigate = false; state.settings.review_daily_token_budget = 0 }
+	state.settings.atlas_auto_investigate = true
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+
+	// #11: updated_ts alone is not new evidence.
+	testing.expect(t, !atlas_auto_investigate_case_eligible(Atlas_Case{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99, last_seen_ts = 10, last_investigated_ts = 50}), "updated_ts without a new occurrence never qualifies")
+	testing.expect(t, atlas_auto_investigate_case_eligible(Atlas_Case{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99, last_seen_ts = 60, last_investigated_ts = 50}), "a newer occurrence qualifies")
+
+	// #10: no readable evidence -> the auto budget is never reserved (or is refunded).
+	refs := make([dynamic]string, 0, 1, context.temp_allocator)
+	append(&refs, "sess_00000000deadbeef#1-2")
+	_, _, _ = atlas_cases_upsert(Atlas_Case{
+		case_id = "case_pc_cccccccccccc", source_kind = "papercut", severity_tier = 2, status = "observed", title = "no evidence",
+		core_stamped = true, target_kind = "tool", target_name = "x", evidence_refs = refs,
+	})
+	inv_r1_fake_pi(&env, "sess_00000000deadbeef", "none")
+	now := time.now()._nsec / 1_000_000_000
+	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), "case_pc_cccccccccccc")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "auto run finishes")
+	testing.expect_value(t, review_budget_auto_investigations_24h(review_budget_path()), 0)
+	_ = run_command(Atlas_Case_Resolve{case_id = "case_pc_cccccccccccc"}, Caller{kind = .UI}) // out of the way of the next pick
+
+	// #8: an on-demand request joins a queued auto run and promotes it past the auto budget gate.
+	atlas_auto_investigate_reset_for_test()
+	cid := "case_pc_dddddddddddd"
+	sid := inv_r1_case(&env, db, cid, 3)
+	inv_r1_fake_pi(&env, sid, "auto")
+	occ := atlas_runner_occupy_for_test("test:occupant", .Learn)
+	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
+	testing.expect_value(t, atlas_auto_investigate_tick(now + 1, force = true), cid)
+	j := run_command(Atlas_Investigate{case_id = cid}, Caller{kind = .UI}, request_id = 9601)
+	testing.expectf(t, j.ok && j.pending, "on-demand request joins: %s %s", j.error, j.data)
+	state.settings.review_daily_token_budget = ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS / 2 // no auto headroom left
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "promoted run finishes")
+	fin, got := inv_test_find_fin(9601)
+	testing.expectf(t, got && fin.result.ok, "the joined user request runs as on-demand: %s", fin.result.error)
+	testing.expect_value(t, review_budget_auto_investigations_24h(review_budget_path()), 0)
+}
+
+// Round 1 P2 #5 / #6 / #7: the shared typed staging path sanitizes every fix_brief field (both
+// producers), dedups a rule_proposal before rule_propose (no orphan rule, no weekly-cap burn),
+// and /learn keeps only the bare session ref when the session's turn count is unknown.
+@(test)
+atlas_typed_staging_fix_brief_clean_rule_dedup_and_citations :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r1stage")
+	defer inv_test_teardown(&env)
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	ui := Caller{kind = .UI}
+	refs := []string{"sess_0123456789abcdef#1-2"}
+
+	// #5: a /learn fix_brief never stores a secret, and its suggestion is capped.
+	secret :: "abcdef1234567890xyz"
+	rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind = "fix_brief", target = "build script", content = "set API_KEY=" + secret + " in build.sh", summary = "Build key",
+		cause = "Key missing from env", refs = refs, session_id = "sess-learn-1", label = "Atlas /learn",
+	})
+	snap, _ := pending_proposals_snapshot(context.temp_allocator)
+	for p in snap do testing.expectf(t, !strings.contains(p.fix_suggested_data, secret) && !strings.contains(p.fix_cause, secret), "secret never staged (%v)", rt)
+	long := strings.repeat("Prefer the Xcode clang toolchain. ", 200, context.temp_allocator)
+	rt = atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind = "fix_brief", target = "build toolchain", content = long, summary = "Toolchain", cause = strings.repeat("cause ", 600, context.temp_allocator),
+		refs = refs, session_id = "sess-learn-1", label = "Atlas /learn",
+	})
+	if testing.expectf(t, rt.outcome == "staged", "benign long brief stages: %v", rt) {
+		_, fb := inv_count_pending("fix_brief")
+		testing.expectf(t, len(fb.fix_suggested_data) <= INVESTIGATE_FIX_CONTENT_MAX, "suggestion capped (%d bytes)", len(fb.fix_suggested_data))
+		testing.expectf(t, len(fb.fix_cause) <= 1200, "cause capped (%d bytes)", len(fb.fix_cause))
+	}
+
+	// #6: the same rule from two /learn runs makes one card and one pending rule.
+	rule := Atlas_Typed_Fix{kind = "rule_proposal", target = "global", content = "Run widget-cli check before every deploy.", summary = "Check first", refs = refs, session_id = "sess-learn-2", label = "Atlas /learn"}
+	r1 := atlas_stage_typed_fix(rule)
+	testing.expectf(t, r1.outcome == "staged", "first rule stages: %v", r1)
+	rule.session_id = "sess-learn-3"
+	r2 := atlas_stage_typed_fix(rule)
+	testing.expectf(t, r2.outcome == "staged" && r2.proposal_id == r1.proposal_id, "duplicate joins the pending card: %v", r2)
+	count_rules :: proc() -> int {
+		rl, _ := rule_list_apply(Rule_List{}, Caller{kind = .UI})
+		return strings.count(rl.data, `"who":"agent"`)
+	}
+	testing.expect_value(t, count_rules(), 1)
+	// A pending rule with no Inbox card (made by an agent directly) is never duplicated either.
+	rp, _ := rule_propose_apply(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"Prefer widget-cli dry runs."}, evidence = "e", why = "w", target_friction = "widget dry runs"}, Caller{kind = .Control})
+	testing.expectf(t, rp.ok, "direct agent rule: %s", rp.error)
+	r3 := atlas_stage_typed_fix(Atlas_Typed_Fix{kind = "rule_proposal", target = "global", content = "Prefer widget-cli dry runs.", summary = "Dry runs", refs = refs, session_id = "sess-learn-4", label = "Atlas /learn"})
+	testing.expectf(t, r3.outcome == "not_staged", "identical pending rule refused: %v", r3)
+	testing.expect_value(t, count_rules(), 2)
+
+	// #7: unknown turn count -> only the bare session ref is kept.
+	tp := fmt.tprintf("%s/learn-session.jsonl", env.proj_a)
+	inv_write_pi_transcript(tp, "run it", "./build.sh", "boom")
+	sess := memory_session_id(tp, context.temp_allocator)
+	run_dir := fmt.tprintf("%s/learn-run", env.root)
+	_ = os.make_directory_all(run_dir)
+	lr := Review_Async_Run{
+		run_dir = run_dir, meta_path = fmt.tprintf("%s/meta.json", run_dir), applied_path = fmt.tprintf("%s/applied.json", run_dir),
+		session_id = "sess-learn-5", harness = "pi", transcript_real = tp, learn_turn_count = 0,
+		stdout_raw = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:widget_cite_err","content":"Pass --safe when widget-cli exits 3","why":"w","evidence_turns":[{"from_turn":900,"to_turn":905}]}]}`),
+	}
+	testing.expect(t, review_apply_typed_proposals(&lr), "typed payload parses")
+	_, tl := inv_count_pending("triggered_lesson")
+	testing.expectf(t, tl.mem_refs == sess, "only the bare session ref is kept (got %q, want %q)", tl.mem_refs, sess)
+	_ = ui
+}

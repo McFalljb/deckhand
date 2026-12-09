@@ -244,3 +244,78 @@ atlas_case_sources_skill_friction :: proc(t: ^testing.T) {
 	atlas_skill_uses_in_note(fmt.tprintf(`[tool_call: read] {{"path":%q}}`, skill_md), roots, &used)
 	testing.expect_value(t, len(used), 1) // same slug deduplicated
 }
+
+// Round 1 P1 #2: a source Case changes only on new evidence. A shrinking root set never reopens
+// a user-resolved Case or bumps updated_ts; a genuinely new root reopens it. Both zero-LLM kinds
+// are auto-retired like tool_problem Cases when unseen for ATLAS_PROB_RESOLVE_DAYS.
+@(test)
+atlas_case_sources_reopen_only_on_new_roots_and_stale_retire :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("reopen")
+	defer cs_teardown(&env)
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	now_s := time.time_to_unix(time.now())
+	// The same correction in every root keeps the group's representative text (and so the Case) stable.
+	corr := "No, don't use npm here, always use pnpm for installing packages"
+	paths := make([dynamic]string, 0, 6, context.temp_allocator)
+	add_root :: proc(db: ^sq.DB, env: ^Cs_Env, paths: ^[dynamic]string, i: int, text: string, now_s: i64) {
+		p := fmt.tprintf("%s/r%d.jsonl", env.proj, i)
+		_, sid := cs_insert_src(db, p, env.proj, "pi", now_s - 3600 - i64(i) * 60)
+		cs_insert_user_chunk(db, p, sid, text, 2)
+		append(paths, p)
+	}
+	for i in 0 ..< 4 do add_root(db, &env, &paths, i, corr, now_s)
+	atlas_case_sources_capture()
+	n, _, err := atlas_case_sources_sync(db, now_s, nil, force = true)
+	if !testing.expectf(t, err == "" && n == 1, "four roots create one Case: n=%d err=%s", n, err) do return
+	cases, _ := atlas_cases_list("", "recurring_correction")
+	if !testing.expect_value(t, len(cases), 1) do return
+	cid := cases[0].case_id
+	keys := cases[0].root_session_keys
+	for i in 1 ..< len(keys) do testing.expectf(t, keys[i - 1] < keys[i], "root keys stored sorted: %v", keys)
+
+	// The user resolves it; a later scan with one root fewer changes nothing.
+	_, _ = atlas_cases_record_verdict(cid, "resolved", "user_resolved", now_override = now_s + 10)
+	before, _, _ := atlas_cases_get(cid)
+	st, perr := sq.prepare_any(db, `DELETE FROM chunks WHERE source_path = ?1`)
+	if !testing.expectf(t, perr == "" && st != nil, "prepare delete: %s", perr) do return
+	sq.bind_text(st, 1, paths[3]); _ = sq.step(st); sq.finalize(st)
+	n, _, err = atlas_case_sources_sync(db, now_s + 60, nil, force = true)
+	testing.expectf(t, err == "" && n == 0, "a shrink writes nothing: n=%d err=%s", n, err)
+	after, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, after.status, "resolved")
+	testing.expect_value(t, after.updated_ts, before.updated_ts)
+
+	// A genuinely new root reopens it.
+	add_root(db, &env, &paths, 4, corr, now_s)
+	n, _, err = atlas_case_sources_sync(db, now_s + 120, nil, force = true)
+	testing.expectf(t, err == "" && n == 1, "a new root writes once: n=%d err=%s", n, err)
+	reopened, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, reopened.status, "observed")
+
+	// Stale retire: unseen for ATLAS_PROB_RESOLVE_DAYS, both zero-LLM kinds retire like tool_problem.
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = "case_skfr_0123456789ab", source_kind = "skill_friction", severity_tier = 2, status = "observed",
+		title = "skill friction", target_kind = "skill", target_name = "widget-deploy", last_seen_ts = now_s - 3600,
+	}, now_override = now_s)
+	testing.expectf(t, uerr == "", "upsert friction case: %s", uerr)
+	later := now_s + i64(ATLAS_PROB_RESOLVE_DAYS + 1) * 86400
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, later, TOOL_CALLS_SCHEMA_VER)
+	testing.expectf(t, serr == "", "sync from problems: %s", serr)
+	for id in ([]string{cid, "case_skfr_0123456789ab"}) {
+		c, _, _ := atlas_cases_get(id)
+		testing.expectf(t, c.status == "resolved" && c.auto_retired_ts == later, "%s auto-retired (status=%s auto_retired_ts=%d)", id, c.status, c.auto_retired_ts)
+	}
+	// Re-detection with no new root keeps it retired; a new root reopens it.
+	n, _, _ = atlas_case_sources_sync(db, now_s + 180, nil, force = true)
+	testing.expect_value(t, n, 0)
+	still, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, still.status, "resolved")
+	add_root(db, &env, &paths, 5, corr, now_s)
+	n, _, _ = atlas_case_sources_sync(db, now_s + 240, nil, force = true)
+	testing.expect_value(t, n, 1)
+	back, _, _ := atlas_cases_get(cid)
+	testing.expectf(t, back.status == "observed" && back.auto_retired_ts == 0, "a new root reopens an auto-retired Case (status=%s auto_retired_ts=%d)", back.status, back.auto_retired_ts)
+}

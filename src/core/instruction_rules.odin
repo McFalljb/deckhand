@@ -2062,6 +2062,42 @@ rule_propose_apply :: proc(c: Rule_Propose, caller: Caller) -> (Result, bool) {
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+// The id of a pending proposal that adds exactly these lines to the same target (Atlas staging
+// checks it before rule_propose_apply so a duplicate never burns the weekly agent cap).
+@(private = "package")
+rule_find_pending_duplicate :: proc(target_kind, target_file: string, project_id: u64, add_lines: []string) -> (id: string, found: bool) {
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	if lerr != "" do return "", false
+	outer: for p in store.proposals {
+		if p.status != "pending" || p.target_kind != target_kind || p.target_file != target_file || p.project_id != project_id do continue
+		if len(p.add_lines) != len(add_lines) || len(p.remove_lines) != 0 do continue
+		for l, i in add_lines do if strings.trim_space(p.add_lines[i]) != l do continue outer
+		return strings.clone(p.id, context.temp_allocator), true
+	}
+	return "", false
+}
+
+// Removes a still-pending proposal Atlas created but could not put in the Inbox (its staging
+// failed), so no orphan rule remains and it does not count toward the weekly cap.
+@(private = "package")
+rule_withdraw_pending :: proc(proposal_id: string) {
+	if proposal_id == "" do return
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	store, lerr := rule_store_load_locked(context.temp_allocator)
+	if lerr != "" do return
+	for p, i in store.proposals {
+		if p.id != proposal_id do continue
+		if p.status == "pending" {
+			ordered_remove(&store.proposals, i)
+			_, _ = rule_store_save_locked(&store)
+		}
+		return
+	}
+}
+
 rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
 		return fail("only the local user can approve or reject instruction rule proposals"), false

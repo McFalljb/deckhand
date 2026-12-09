@@ -3057,6 +3057,8 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 		}
 		if apply_pause {
 			was_paused := state.settings.learning_paused
+			// Same stop path as a user pause: no queued Atlas run may send transcripts afterwards.
+			atlas_runner_stop_learning_runs()
 			state.settings.learning_paused = true
 			if !was_paused {
 				if !undo_tripped && dismiss_tripped {
@@ -4305,12 +4307,14 @@ review_apply_typed_proposals :: proc(r: ^Review_Async_Run) -> (parsed_ok: bool) 
 		item := payload.proposals[i]
 		kind := strings.trim_space(item.kind)
 		// Citations: Odin pins them to the reviewed session and keeps only turn ranges inside it.
+		// Fail closed: with an unknown turn count (0) no range can be checked, so only the bare
+		// session ref is kept.
 		refs := make([dynamic]string, 0, 4, context.temp_allocator)
 		if memory_session_id_valid(sess_ref) {
 			for et in item.evidence_turns {
-				if len(refs) >= ATLAS_CASES_MAX_EVIDENCE_REFS do break
+				if len(refs) >= ATLAS_CASES_MAX_EVIDENCE_REFS || r.learn_turn_count <= 0 do break
 				if et.from_turn < 1 || et.to_turn < et.from_turn || et.to_turn - et.from_turn > 12 do continue
-				if r.learn_turn_count > 0 && et.to_turn > r.learn_turn_count do continue
+				if et.to_turn > r.learn_turn_count do continue
 				ref := et.from_turn == et.to_turn ? fmt.tprintf("%s#%d", sess_ref, et.from_turn) : fmt.tprintf("%s#%d-%d", sess_ref, et.from_turn, et.to_turn)
 				if memory_ref_ok(ref) do append(&refs, ref)
 			}

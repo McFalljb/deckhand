@@ -75,7 +75,9 @@ Investigate_Async_Context :: struct {
 	case_id:          string,
 	has_case:         bool,
 	case_snap:        Atlas_Case,
-	is_auto:          bool,
+	is_auto:          bool, // atomic: cleared when an on-demand request joins (on-demand semantics, no auto budget gate)
+	was_auto:         bool, // submitted by the auto-investigate tick (immutable)
+	auto_reserved_ts: i64,  // > 0 once the worker reserved the auto_investigate budget entry
 	scope:            Memory_Scope,
 	project_labels:   [dynamic]Memory_Query_Project_Label,
 	cred_ids:         [dynamic]Cred_Id,
@@ -95,6 +97,7 @@ Investigate_Async_Context :: struct {
 	finding_err:      string,
 	parsed:           bool,
 	dup_note:         string, // fix.content duplicates Loaded / Recall / repo AGENTS.md / a rejection
+	dismissed_mid_run: bool,  // harvest: the Case's linked proposal was dismissed while this run was queued / running
 }
 
 Investigate_Evidence_Ref :: struct {
@@ -246,7 +249,8 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	if perr := investigate_preflight(); perr != "" do return fail(perr), false
 
 	queue_key := has_case ? fmt.tprintf("investigate:%s", cs.case_id) : fmt.tprintf("investigate:%s", pid)
-	if pos, joined := atlas_runner_join_existing(queue_key, .On_Demand_Investigate, request_id); joined {
+	if pos, joined, jerr := atlas_runner_join_existing(queue_key, .On_Demand_Investigate, request_id); joined || jerr != "" {
+		if jerr != "" do return fail(jerr), false
 		return investigate_queued_result(pid, has_case ? cs.case_id : "", "", pos), false
 	}
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{all_accounts = memory_is_local_user(caller)})
@@ -309,6 +313,7 @@ investigate_build_run :: proc(cs: Atlas_Case, has_case: bool, pid, det: string, 
 		ctx.case_id = ctx.case_snap.case_id
 	}
 	ctx.is_auto = is_auto
+	ctx.was_auto = is_auto
 	ctx.scope = sc
 	ctx.scope.project_path = strings.clone(sc.project_path, a); ctx.scope.claude_account = strings.clone(sc.claude_account, a)
 	ctx.scope.codex_account = strings.clone(sc.codex_account, a); ctx.scope.copilot_account = strings.clone(sc.copilot_account, a)
@@ -512,15 +517,6 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	prev_temp := context.temp_allocator; context.temp_allocator = virtual.arena_allocator(&scratch); defer context.temp_allocator = prev_temp
 	a := virtual.arena_allocator(&ctx.arena)
 
-	// Opt-in background auto-investigation: at most one per rolling 24h, and only while the
-	// daily budget keeps headroom for on-demand runs (never starves user actions).
-	if ctx.is_auto {
-		est := INVESTIGATE_PROMPT_MAX_BYTES / 4
-		if rok, rerr := review_budget_try_reserve_auto_investigate(r.budget_path, r.daily_budget, est, ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS, label); !rok {
-			return fail_prep(r, ctx, label, fmt.tprintf("auto-investigate skipped: %s", rerr))
-		}
-	}
-
 	ro_db, db_status, oerr := atlas_prob_open_ro_db(ctx.db_path)
 	if db_status == .Invalid do return fail_prep(r, ctx, label, oerr != "" ? oerr : "failed to open memory index database")
 	if db_status != .Ready || ro_db == nil do return fail_prep(r, ctx, label, ctx.problem_id != "" ? "unknown problem_id (memory index is empty)" : "memory index is empty")
@@ -635,6 +631,16 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	}
 	if !multi_proj && single_proj != "" do ctx.single_proj = strings.clone(single_proj, a)
 	ctx.evidence_text = strings.clone(strings.to_string(ev_b), a)
+
+	// Opt-in background auto-investigation (reserved only once there is evidence to send): at
+	// most one per rolling 24h, and only while the daily budget keeps headroom for on-demand runs.
+	// An on-demand request that joined this run cleared is_auto: no auto gate then.
+	if sync.atomic_load(&ctx.is_auto) {
+		est := INVESTIGATE_PROMPT_MAX_BYTES / 4
+		rok, rerr, rts := review_budget_try_reserve_auto_investigate(r.budget_path, r.daily_budget, est, ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS, label)
+		if !rok do return fail_prep(r, ctx, label, fmt.tprintf("auto-investigate skipped: %s", rerr))
+		ctx.auto_reserved_ts = rts
+	}
 
 	inv := review_format_inventory_from_snapshot(
 		ctx.inv_snap, context.temp_allocator, nil,
@@ -895,6 +901,9 @@ investigate_route_finding :: proc(f: Investigate_Finding, ctx: ^Investigate_Asyn
 	if !ctx.has_case do return not_staged("no Case is linked to this problem yet; nothing staged")
 	if !atlas_learning_active() do return not_staged("Atlas learning is off or paused")
 	cs := ctx.case_snap
+	// The user decided the Case while it was investigated: the finding is information only.
+	if atlas_case_closed_for_investigation(cs.status) do return not_staged("the Case was applied, resolved or verified during the investigation: recorded as information only")
+	if ctx.dismissed_mid_run do return not_staged("the Case's proposal was dismissed during the investigation: nothing new staged")
 	if muted, _, _, _, merr := rejection_case_is_muted(cs.case_id, cs.current_rate, severity_tier = cs.severity_tier, read_only = true); merr != "" || muted {
 		return not_staged(merr != "" ? fmt.tprintf("Case mute check failed: %s", merr) : "the Case is muted")
 	}
@@ -961,9 +970,19 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	ti, to, tt, cost, has_cost := ctx.tok_in, ctx.tok_out, ctx.tok_total, ctx.cost_usd, ctx.has_cost
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, label, "investigate")
-	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "") {
+	if ctx.was_auto && !r.runner_spawned {
+		// An auto run that never reached pi spent nothing: refund its reservation (spawn failure).
+		if ctx.auto_reserved_ts > 0 && r.budget_path != "" {
+			_, _ = review_budget_refund_entry(r.budget_path, ctx.auto_reserved_ts, label, "auto_investigate")
+		}
+		// Release the in-memory once-a-day guard when it never got to try (evicted, cancelled,
+		// refused at dequeue, or its reservation failed). A run that tried and failed (no readable
+		// evidence, spawn failure) keeps the guard, so the tick never retries it in a loop.
+		if ctx.err_msg == "" || strings.has_prefix(ctx.err_msg, "auto-investigate skipped") do atlas_auto_investigate_release_guard()
+	}
+	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "", record_finding := true) {
 		if !ctx.has_case do return
-		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id)
+		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id, record_finding = record_finding)
 	}
 
 	ndjson_out := r.json_mode ? r.stdout_raw : ""
@@ -999,12 +1018,20 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	if r.runner_spawned do atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
 	f := ctx.finding
+	record_finding := true
 	if ctx.has_case {
-		// Route against the live Case (mutes, status and linked proposal may have changed while queued).
-		if live, found, _ := atlas_cases_get(ctx.case_id, virtual.arena_allocator(&ctx.arena)); found do ctx.case_snap = live
+		// Route against the live Case (mutes, status and linked proposal may have changed while
+		// queued / running). A muted Case keeps its verdict: only last_investigated_ts is recorded.
+		if live, found, _ := atlas_cases_get(ctx.case_id, virtual.arena_allocator(&ctx.arena)); found {
+			ctx.dismissed_mid_run = ctx.case_snap.linked_proposal_id != "" && live.linked_proposal_id == "" && live.dismissed_at_hits > 0
+			ctx.case_snap = live
+		}
+		if muted, _, _, _, merr := rejection_case_is_muted(ctx.case_id, ctx.case_snap.current_rate, severity_tier = ctx.case_snap.severity_tier, read_only = true); muted || merr != "" {
+			record_finding = false
+		}
 	}
 	rt := investigate_route_finding(f, ctx)
-	end_case(ctx, f, rt.outcome == "staged" ? rt.proposal_id : "")
+	end_case(ctx, f, rt.outcome == "staged" ? rt.proposal_id : "", record_finding)
 
 	vn := 0; for ref in f.evidence_refs do if ref.verified do vn += 1
 	fj_bytes, _ := json.marshal(f, allocator = context.temp_allocator)

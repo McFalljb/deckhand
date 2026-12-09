@@ -143,6 +143,14 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 		if blocked, reason, rerr := rejection_is_blocked_any_scope(sig, "rule_proposal", rule_text); blocked || rerr != "" {
 			return not_staged(rerr != "" ? fmt.tprintf("rejection check failed: %s", rerr) : (reason != "" ? reason : "suppressed by a previous rejection"))
 		}
+		// Dedup before rule_propose_apply (which has no duplicate check and counts toward the
+		// 5/week agent cap): an identical Inbox card or pending rule is never proposed again.
+		if snap, serr := pending_proposals_snapshot(context.temp_allocator); serr == "" {
+			for p in snap do if p.kind == "rule_proposal" && p.signature == sig do return {outcome = "staged", kind = p.kind, proposal_id = p.id, note = "already pending"}
+		} else {
+			return not_staged(serr)
+		}
+		if _, dup := rule_find_pending_duplicate(tgt, "AGENTS.md", pid, lines[:]); dup do return not_staged("an identical instruction rule proposal is already pending")
 		friction := case_id != "" ? case_id : (f.session_id != "" ? fmt.tprintf("session %s", f.session_id) : "atlas learn")
 		rp, _ := rule_propose_apply(Rule_Propose{
 			target_kind = tgt, target_file = "AGENTS.md", project_id = pid, add_lines = lines[:],
@@ -152,11 +160,14 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 		if !rp.ok do return not_staged(rp.error)
 		rule_id := json_path(rp.data, "proposal_id")
 		loosening := strings.contains(rp.data, `"safety_loosening":true`)
-		return stage(Pending_Proposal{
+		rt := stage(Pending_Proposal{
 			kind = "rule_proposal", case_id = case_id, session_id = f.session_id, signature = sig, summary = summary, why = why,
 			rule_text = rule_text, rule_target = rule_target, rule_id = rule_id,
 			rule_project_root = tgt == "project" ? f.project_root : "", rule_safety_loosening = loosening,
 		}, rule_text)
+		// Never leave a rule without its own new Inbox card.
+		if rt.outcome != "staged" || rt.note == "already pending" do rule_withdraw_pending(rule_id)
+		return rt
 
 	case "triggered_lesson":
 		tk, _ := memory_normalize_trigger_kind(f.trigger_kind)
@@ -173,11 +184,22 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 
 	case "fix_brief":
 		// Stage only: a fix brief never executes anything. It needs a cause and >= 1 verified citation.
+		// Every model-written field is sanitized, redacted, write-scanned and capped here, so both
+		// producers (Investigator, /learn) get the same treatment.
+		clean_fb :: proc(s: string, max_bytes: int) -> string {
+			return cut_utf8(redact_secrets(mod_sanitize_markdown(strings.trim_space(s), INVESTIGATE_FINDING_MAX_BYTES, context.temp_allocator)), max_bytes)
+		}
 		if len(f.refs) == 0 do return not_staged("fix_brief needs at least one verified citation")
-		if strings.trim_space(f.cause) == "" do return not_staged("fix_brief needs a cause")
+		fb_cause := clean_fb(f.cause, 1200)
+		if fb_cause == "" do return not_staged("fix_brief needs a cause")
 		tk := f.has_case && cs.target_kind != "" ? cs.target_kind : "target"
-		tn := f.has_case && cs.target_name != "" ? cs.target_name : cut_utf8(memory_clean_single_line(f.target), 120)
+		tn := f.has_case && cs.target_name != "" ? cs.target_name : cut_utf8(redact_secrets(memory_clean_single_line(f.target)), 120)
 		if tn == "" do return not_staged("fix_brief needs a target")
+		fb_data := clean_fb(content, INVESTIGATE_FIX_CONTENT_MAX)
+		for fld in ([]string{fb_cause, fb_data, tn}) {
+			if fld == "" do continue
+			if serr := memory_scan_write_text_opts(fld, INVESTIGATE_FINDING_MAX_BYTES, allow_tabs = true); serr != "" do return not_staged(fmt.tprintf("fix_brief %s", serr))
+		}
 		erefs := make([dynamic]string, 0, len(f.refs), context.temp_allocator)
 		for x in f.refs do append(&erefs, x)
 		stamped := f.has_case && cs.core_stamped && !cs.unverified_source
@@ -187,7 +209,7 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 			signature = proposal_fix_brief_signature(case_id != "" ? case_id : "learn", tk, tn, context.temp_allocator),
 			summary = summary, why = why, fix_target_kind = tk, fix_target_name = tn,
 			fix_origin_project_id = stamped ? cs.origin_project_id : 0, fix_core_stamped = stamped, fix_unverified_source = !stamped,
-			fix_cause = cut_utf8(redact_secrets(f.cause), 1200), fix_evidence_refs = erefs, fix_suggested_data = content,
+			fix_cause = fb_cause, fix_evidence_refs = erefs, fix_suggested_data = fb_data,
 		}, fmt.tprintf("%s/%s: %s", tk, tn, summary))
 
 	case "subagent_profile":

@@ -259,24 +259,42 @@ ATLAS_AUTO_INVESTIGATE_PER_DAY :: 1
 // the rolling 24h (kind "auto_investigate"), or when the reservation would not leave
 // headroom_tokens of the daily budget for on-demand runs. Atomic under review_budget_mu.
 @(private = "package")
-review_budget_try_reserve_auto_investigate :: proc(path: string, daily_budget, tokens, headroom_tokens: int, case_id: string) -> (ok: bool, err: string) {
+review_budget_try_reserve_auto_investigate :: proc(path: string, daily_budget, tokens, headroom_tokens: int, case_id: string) -> (ok: bool, err: string, reserved_ts: i64) {
 	sync.lock(&review_budget_mu)
 	defer sync.unlock(&review_budget_mu)
 	now := time.now()._nsec / 1_000_000_000
 	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
+	if lerr != "" do return false, lerr, 0
 	used, autos := 0, 0
 	for e in entries {
 		if e.kind == "auto_investigate" do autos += 1
 		if e.kind == "investigate" do continue
 		used += e.tokens
 	}
-	if autos >= ATLAS_AUTO_INVESTIGATE_PER_DAY do return false, "an auto-investigation already ran in the last 24h"
+	if autos >= ATLAS_AUTO_INVESTIGATE_PER_DAY do return false, "an auto-investigation already ran in the last 24h", 0
 	if daily_budget <= 0 || used + max(tokens, 1) + max(0, headroom_tokens) > daily_budget {
-		return false, fmt.tprintf("daily budget would not keep headroom for on-demand runs (%d/%d tokens used in last 24h)", used, daily_budget)
+		return false, fmt.tprintf("daily budget would not keep headroom for on-demand runs (%d/%d tokens used in last 24h)", used, daily_budget), 0
 	}
 	append(&entries, Review_Budget_Entry{ts = now, tokens = max(tokens, 1), session_id = papercut_sanitize_name(case_id), kind = "auto_investigate"})
-	return review_budget_save(path, entries[:])
+	sok, serr := review_budget_save(path, entries[:])
+	return sok, serr, sok ? now : 0
+}
+
+// Removes one reserved entry (matched by ts, session label and kind) that was never spent.
+@(private = "package")
+review_budget_refund_entry :: proc(path: string, ts: i64, session_id, kind: string) -> (ok: bool, err: string) {
+	sync.lock(&review_budget_mu)
+	defer sync.unlock(&review_budget_mu)
+	entries, lerr := review_budget_load(path, time.now()._nsec / 1_000_000_000, context.temp_allocator)
+	if lerr != "" do return false, lerr
+	sid := papercut_sanitize_name(session_id)
+	for e, i in entries {
+		if e.ts == ts && e.kind == kind && e.session_id == sid {
+			ordered_remove(&entries, i)
+			return review_budget_save(path, entries[:])
+		}
+	}
+	return true, ""
 }
 
 // Number of auto-investigations reserved in the rolling 24h.
@@ -1354,6 +1372,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 ATLAS_RUNNER_QUEUE_CAP :: 16
 ATLAS_RUNNER_MAX_WAITERS :: 8
 ATLAS_RUNNER_QUEUE_FULL_MSG :: "Atlas run queue is full (16 user runs waiting); try again when one finishes"
+ATLAS_RUNNER_WAITERS_FULL_MSG :: "too many requests are already waiting for this Atlas run; try again when it finishes"
 
 // Lower value = higher priority.
 Atlas_Run_Priority :: enum u8 {
@@ -1398,30 +1417,69 @@ atlas_runner_sort_queue_locked :: proc() {
 	}
 }
 
+// Adds request_id as a waiter. Returns false (never drops silently) when the run already has
+// ATLAS_RUNNER_MAX_WAITERS waiters, so the caller can refuse the request instead.
 @(private = "file")
-atlas_runner_add_waiter :: proc(r: ^Review_Async_Run, request_id: u64) {
-	if r == nil || request_id == 0 do return
-	for w in r.waiters do if w == request_id do return
-	if len(r.waiters) >= ATLAS_RUNNER_MAX_WAITERS do return
+atlas_runner_add_waiter :: proc(r: ^Review_Async_Run, request_id: u64) -> bool {
+	if r == nil do return false
+	if request_id == 0 do return true
+	for w in r.waiters do if w == request_id do return true
+	if len(r.waiters) >= ATLAS_RUNNER_MAX_WAITERS do return false
 	if r.waiters == nil do r.waiters = make([dynamic]u64, 0, 2, runtime.heap_allocator())
 	append(&r.waiters, request_id)
+	return true
 }
 
 // Position of the item with `key`: 0 = running now, N >= 1 = N-th in line; found=false if absent.
 @(private = "file")
 atlas_runner_position_locked :: proc(key: string) -> (position: int, found: bool) {
 	if key == "" do return 0, false
-	if review_current_run != nil && review_current_run.queue_key == key do return 0, true
+	if atlas_runner_is_live_current_locked(key) do return 0, true
 	for q, i in atlas_runner_queue do if q.queue_key == key do return i + 1, true
 	return 0, false
 }
 
-// Starts the head of the queue when the slot is free. Never blocks: thread creation only.
+// The running item has `key` and has not been told to stop (a stopping run is never joined,
+// reported or cancelled again: a new request for the same key queues a fresh run).
 @(private = "file")
-atlas_runner_start_next_locked :: proc() {
-	if review_current_run != nil || len(atlas_runner_queue) == 0 do return
-	r := atlas_runner_queue[0]
-	ordered_remove(&atlas_runner_queue, 0)
+atlas_runner_is_live_current_locked :: proc(key: string) -> bool {
+	r := review_current_run
+	return r != nil && r.queue_key == key && !sync.atomic_load(&r.stop_requested)
+}
+
+// Why a queued run must not start now (re-checked on the core thread at dequeue, before any
+// digest is built, evidence read or budget reserved). "" = may start.
+@(private = "file")
+atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
+	if !atlas_learning_active() do return "Atlas learning is off or paused"
+	if r.priority == .Auto_Investigate { // an on-demand join promotes the priority: no auto gates then
+		if !state.settings.atlas_auto_investigate do return "auto-investigation was turned off"
+		if atlas_health_is_paused_for(r.model) do return "Harness Health is paused for the investigator model"
+	} else if r.investigate_ctx == nil && r.synth_ctx == nil && r.needs_digest {
+		if state.settings.review_disabled do return "end-of-session review is disabled"
+	}
+	return ""
+}
+
+// Starts the head of the queue when the slot is free. Never blocks: thread creation only.
+// Items whose gates no longer hold (learning paused, auto off, health paused) are moved to
+// `refused`; the caller finalizes them after releasing review_runner_mu.
+@(private = "file")
+atlas_runner_start_next_locked :: proc(refused: ^[dynamic]^Review_Async_Run) {
+	if review_current_run != nil do return
+	r: ^Review_Async_Run
+	for len(atlas_runner_queue) > 0 {
+		head := atlas_runner_queue[0]
+		ordered_remove(&atlas_runner_queue, 0)
+		if why := atlas_runner_dequeue_refusal(head); why != "" {
+			log_fln("atlas runner: not starting queued run %s: %s", head.queue_key, why)
+			append(refused, head)
+			continue
+		}
+		r = head
+		break
+	}
+	if r == nil do return
 	review_current_run = r
 	sync.atomic_store(&review_run_active, true)
 	when ODIN_TEST { if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r) }
@@ -1434,26 +1492,39 @@ atlas_runner_start_next_locked :: proc() {
 }
 
 // Joins an existing queued/running item with the same key (adding request_id as a waiter and
-// promoting its priority when the new request outranks it). Core thread only.
+// promoting its priority when the new request outranks it). A stopping run is never joined. An
+// on-demand request promotes an auto-investigation to on-demand semantics (no auto budget gate).
+// err != "" when the item already has ATLAS_RUNNER_MAX_WAITERS waiters. Core thread only.
 @(private = "package")
-atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, request_id: u64) -> (position: int, joined: bool) {
-	if key == "" do return 0, false
+atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, request_id: u64) -> (position: int, joined: bool, err: string) {
+	if key == "" do return 0, false, ""
 	_ = review_harvest_finished()
 	sync.lock(&review_runner_mu)
 	defer sync.unlock(&review_runner_mu)
-	if review_current_run != nil && review_current_run.queue_key == key {
-		atlas_runner_add_waiter(review_current_run, request_id)
-		return 0, true
+	promote :: proc(r: ^Review_Async_Run, priority: Atlas_Run_Priority) {
+		if priority == .On_Demand_Investigate && r.investigate_ctx != nil do sync.atomic_store(&r.investigate_ctx.is_auto, false)
+	}
+	if atlas_runner_is_live_current_locked(key) {
+		if !atlas_runner_add_waiter(review_current_run, request_id) do return 0, false, ATLAS_RUNNER_WAITERS_FULL_MSG
+		promote(review_current_run, priority)
+		return 0, true, ""
 	}
 	for q in atlas_runner_queue {
 		if q.queue_key != key do continue
-		atlas_runner_add_waiter(q, request_id)
+		if !atlas_runner_add_waiter(q, request_id) do return 0, false, ATLAS_RUNNER_WAITERS_FULL_MSG
+		promote(q, priority)
 		if priority < q.priority do q.priority = priority
 		atlas_runner_sort_queue_locked()
 		pos, _ := atlas_runner_position_locked(key)
-		return pos, true
+		return pos, true, ""
 	}
-	return 0, false
+	return 0, false, ""
+}
+
+// Finalizes runs refused at dequeue (core thread, outside review_runner_mu).
+@(private = "file")
+atlas_runner_finalize_refused :: proc(refused: []^Review_Async_Run) {
+	for q in refused do atlas_runner_finalize_unstarted(q, "refused at dequeue")
 }
 
 // Submits a fully prepared (not yet started) run. Takes ownership of `r` in every case: on a
@@ -1462,10 +1533,11 @@ atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, re
 @(private = "package")
 atlas_runner_submit :: proc(r: ^Review_Async_Run, priority: Atlas_Run_Priority, key: string, request_id: u64) -> (position: int, deduped: bool, err: string) {
 	if r == nil do return 0, false, "no run to submit"
-	if pos, joined := atlas_runner_join_existing(key, priority, request_id); joined {
+	if pos, joined, jerr := atlas_runner_join_existing(key, priority, request_id); joined || jerr != "" {
 		atlas_runner_finalize_unstarted(r, "deduplicated", emit = false)
-		return pos, true, ""
+		return pos, joined, jerr
 	}
+	refused := make([dynamic]^Review_Async_Run, 0, 2, context.temp_allocator)
 
 	evicted: ^Review_Async_Run
 	sync.lock(&review_runner_mu)
@@ -1491,16 +1563,17 @@ atlas_runner_submit :: proc(r: ^Review_Async_Run, priority: Atlas_Run_Priority, 
 	r.queue_seq = atlas_runner_queue_seq
 	delete(r.queue_key, runtime.heap_allocator())
 	r.queue_key = strings.clone(key, runtime.heap_allocator())
-	atlas_runner_add_waiter(r, request_id)
+	_ = atlas_runner_add_waiter(r, request_id) // a fresh run has no waiters yet
 	append(&atlas_runner_queue, r)
 	atlas_runner_sort_queue_locked()
-	atlas_runner_start_next_locked()
+	atlas_runner_start_next_locked(&refused)
 	if review_current_run == r {
 		position = 0
 	} else {
 		for q, i in atlas_runner_queue do if q == r { position = i + 1; break }
 	}
 	sync.unlock(&review_runner_mu)
+	atlas_runner_finalize_refused(refused[:])
 
 	if evicted != nil {
 		log_fln("atlas runner: queue full (%d), evicted queued background run %s", ATLAS_RUNNER_QUEUE_CAP, evicted.queue_key)
@@ -1545,6 +1618,11 @@ atlas_runner_finalize_unstarted :: proc(r: ^Review_Async_Run, why: string, emit 
 	}
 	ended := time.now()._nsec / 1_000_000_000
 	r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
+	if r.investigate_ctx == nil && r.run_dir != "" && r.meta_path != "" {
+		// /learn and synthesis harvests do not rewrite meta for a run that never started: record
+		// the terminal state here so the run directory never keeps saying "running"/"queued".
+		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
+	}
 	sync.atomic_store(&r.done, true)
 	atlas_runner_harvest_one(r)
 }
@@ -1590,9 +1668,11 @@ review_harvest_finished :: proc() -> bool {
 
 	atlas_runner_harvest_one(r)
 
+	refused := make([dynamic]^Review_Async_Run, 0, 2, context.temp_allocator)
 	sync.lock(&review_runner_mu)
-	atlas_runner_start_next_locked()
+	atlas_runner_start_next_locked(&refused)
 	sync.unlock(&review_runner_mu)
+	atlas_runner_finalize_refused(refused[:])
 	atlas_live_state_sync()
 	return true
 }
@@ -1605,7 +1685,7 @@ atlas_runner_cancel_key :: proc(key: string) -> bool {
 	removed: ^Review_Async_Run
 	found := false
 	sync.lock(&review_runner_mu)
-	if review_current_run != nil && review_current_run.queue_key == key {
+	if atlas_runner_is_live_current_locked(key) {
 		sync.atomic_store(&review_current_run.stop_requested, true)
 		found = true
 	} else {
@@ -1652,10 +1732,10 @@ atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 	}
 	sync.unlock(&review_runner_mu)
 	if !found do return false
-	if cancel_key != "" {
-		emit_event(Finished_Event{request_id = request_id, result = fail("investigation cancelled"), private = true})
-		_ = atlas_runner_cancel_key(cancel_key)
-	}
+	// Every explicitly cancelled request gets its own Finished_Event (it left the waiter list, so
+	// the run's own harvest will not answer it); a closed connection needs no reply.
+	if !closed do emit_event(Finished_Event{request_id = request_id, result = fail("investigation cancelled"), private = true})
+	if cancel_key != "" do _ = atlas_runner_cancel_key(cancel_key)
 	return true
 }
 
@@ -1687,18 +1767,34 @@ review_shutdown :: proc() {
 	review_pending_clear()
 }
 
-// Stops the running investigation and cancels every queued investigation (learning turned off
-// or paused).
+// Learning turned off or paused (by the user or the circuit breaker): stops the running Atlas
+// run and cancels every queued one. Every kind (/learn, investigations, synthesis) sends
+// transcript excerpts to a model, so none may start afterwards. Core thread only.
 @(private = "package")
-review_stop_active_investigate :: proc() {
-	keys := make([dynamic]string, 0, 4, context.temp_allocator)
+atlas_runner_stop_learning_runs :: proc() {
+	atlas_runner_cancel_where(proc(r: ^Review_Async_Run) -> bool { return true }, stop_running = true)
+}
+
+// Cancels every queued item matching `pred` (finalized as stopped, waiters answered) and, when
+// stop_running, asks a matching running item to stop. Core thread only.
+@(private = "package")
+atlas_runner_cancel_where :: proc(pred: proc(r: ^Review_Async_Run) -> bool, stop_running := false) {
+	removed := make([dynamic]^Review_Async_Run, 0, 4, context.temp_allocator)
 	sync.lock(&review_runner_mu)
-	if review_current_run != nil && review_current_run.investigate_ctx != nil {
+	if stop_running && review_current_run != nil && pred(review_current_run) {
 		sync.atomic_store(&review_current_run.stop_requested, true)
 	}
-	for q in atlas_runner_queue do if q.investigate_ctx != nil do append(&keys, strings.clone(q.queue_key, context.temp_allocator))
+	for i := 0; i < len(atlas_runner_queue); {
+		if pred(atlas_runner_queue[i]) {
+			append(&removed, atlas_runner_queue[i])
+			ordered_remove(&atlas_runner_queue, i)
+		} else {
+			i += 1
+		}
+	}
 	sync.unlock(&review_runner_mu)
-	for k in keys do _ = atlas_runner_cancel_key(k)
+	for q in removed do atlas_runner_finalize_unstarted(q, "cancelled")
+	if len(removed) > 0 do atlas_live_state_sync()
 }
 
 // Returns whether an Atlas run is currently executing (for unit tests and status).
@@ -1845,7 +1941,7 @@ review_jobs_launch_async :: proc(
 ) -> (ok: bool, position: int, err: string) {
 	// Dedup by session target: a second /learn for the same transcript joins the queued/running run.
 	queue_key := fmt.tprintf("learn:%s", transcript_path != "" ? transcript_path : session_id)
-	if pos, joined := atlas_runner_join_existing(queue_key, .Learn, 0); joined {
+	if pos, joined, _ := atlas_runner_join_existing(queue_key, .Learn, 0); joined {
 		return true, pos, ""
 	}
 

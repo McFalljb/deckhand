@@ -2743,9 +2743,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   An investigation works on one Atlas Case (`case_id`; a problem ID is matched to its Case) and
   waits its turn on the shared Atlas runner queue instead of failing when another Atlas run is
   busy: on-demand investigations go first, then `/learn`, then the opt-in auto-investigation, then
-  pattern synthesis, and asking again for the same Case joins the run already waiting. The Case
+  pattern synthesis, and asking again for the same Case joins the run already waiting. Pausing
+  learning or turning it off (yourself, or the circuit breaker) stops the running Atlas run and
+  cancels every waiting one, `/learn` and synthesis included. The Case
   shows `investigating` while it waits or runs, and afterwards records the verdict, summary,
-  cause and confidence. Raw web pages fetched by a tool are cut to their status line, and memory
+  cause and confidence. If you approve, dismiss or resolve the Case's change while it is being
+  investigated, your decision wins: the finding stages nothing and leaves the Case's verdict as it is. Raw web pages fetched by a tool are cut to their status line, and memory
   entries from untrusted sources (`src:job`, `atlas_auto`, `web`, `tool_output`, `pasted`) are never
   sent. A `benign`, `cannot_tell` or `detector_noise` verdict only records on the Case
   (`detector_noise` flags it as a detector candidate and never hides anything); a `real_problem`
@@ -2761,8 +2764,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Harness Health has not paused your investigator model, and the daily review budget keeps room for
   the investigations you start yourself, and only for a papercut Case Deckhand stamped itself or a
   Harness / MCP Breakage Case that is not muted, not already waiting for your approval or applied,
-  and has changed since it was last investigated. Its tokens count as `kind = "auto_investigate"`
-  in `review-budget.json`.
+  and has a new occurrence since it was last investigated. Turning it off cancels an
+  auto-investigation that is still waiting; asking for that Case yourself turns it into an ordinary
+  investigation. Its tokens count as `kind = "auto_investigate"` in `review-budget.json`, reserved
+  only once the Case has evidence to send.
   For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
   `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
   via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —

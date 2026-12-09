@@ -17,6 +17,8 @@ rq_start_threads: [dynamic]bool // true when the start hook ran on a non-core (w
 
 @(private = "file")
 rq_core_thread_id: int
+@(private = "file")
+rq_prev_settings: [3]bool // atlas_learns, learning_paused, atlas_auto_investigate
 
 @(private = "file")
 rq_on_start :: proc(r: ^Review_Async_Run) {
@@ -33,6 +35,9 @@ rq_setup :: proc(tag: string) -> string {
 	root := fmt.aprintf("%s/dh-runner-test-%s-%d", strings.trim_right(tmp_raw, "/"), tag, time.now()._nsec, allocator = heap)
 	os.make_directory_all(root)
 	review_loop_reset(root)
+	// Queued runs start only while learning is active (and auto runs only while the switch is on).
+	rq_prev_settings = {state.settings.atlas_learns, state.settings.learning_paused, state.settings.atlas_auto_investigate}
+	state.settings.atlas_learns, state.settings.learning_paused, state.settings.atlas_auto_investigate = true, false, true
 	rq_core_thread_id = sync.current_thread_id()
 	sync.lock(&rq_started_mu)
 	if rq_started == nil do rq_started = make([dynamic]string, heap)
@@ -49,6 +54,7 @@ rq_setup :: proc(tag: string) -> string {
 rq_teardown :: proc(root: string) {
 	atlas_runner_test_on_start = nil
 	review_loop_reset("")
+	state.settings.atlas_learns, state.settings.learning_paused, state.settings.atlas_auto_investigate = rq_prev_settings[0], rq_prev_settings[1], rq_prev_settings[2]
 	_ = os.remove_all(root)
 	delete(root, runtime.heap_allocator())
 }
@@ -110,7 +116,7 @@ atlas_runner_queue_priority_fifo_dedup_cancel_and_core_thread_harvest :: proc(t:
 	testing.expect_value(t, p6, 1)
 	q, uq, running := atlas_runner_queue_stats()
 	testing.expect(t, q == 5 && uq == 4 && running, "5 queued (4 user), placeholder running")
-	pj, joined := atlas_runner_join_existing("learn:sess_x", .Learn, 0)
+	pj, joined, _ := atlas_runner_join_existing("learn:sess_x", .Learn, 0)
 	testing.expect(t, joined && pj == 3, "join_existing reports the queued position")
 
 	// Cancel a queued item.
@@ -195,4 +201,149 @@ atlas_runner_background_never_preempts_and_user_runs_first :: proc(t: ^testing.T
 	}
 	got := rq_started_snapshot()
 	testing.expect(t, len(got) == 2 && got[0] == "investigate:user" && got[1] == "investigate:bg_waiting", "user run starts before queued background work")
+}
+
+@(private = "file")
+rq_drain :: proc() -> bool {
+	for _ in 0 ..< 400 {
+		review_idle_tick()
+		if !review_is_running() do return true
+		time.sleep(5 * time.Millisecond)
+	}
+	return !review_is_running()
+}
+
+// Round 1 P1 #1 / P2 #13: pausing learning cancels every queued Atlas run (/learn, synthesis and
+// investigations all send transcript excerpts) and stops the running one; a run left in the queue
+// when learning is paused another way (the circuit breaker sets the flag) is refused at dequeue.
+// Never-started runs leave a terminal meta.json.
+@(test)
+atlas_runner_pause_cancels_every_queued_run_and_dequeue_rechecks :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := rq_setup("pause")
+	defer rq_teardown(root)
+
+	occ := atlas_runner_occupy_for_test("synthesis:running", .Synthesis)
+	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
+	for k in ([]string{"learn:sess_a", "learn:sess_b", "learn:sess_c"}) {
+		_, _, e := atlas_runner_submit(rq_run(root, k), .Learn, k, 0)
+		testing.expectf(t, e == "", "queue %s: %s", k, e)
+	}
+	_, _, _ = atlas_runner_submit(rq_run(root, "synthesis"), .Synthesis, "synthesis", 0)
+	r, _ := apply_set_learning_paused(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
+	testing.expect(t, r.ok, "pause")
+	q, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, q, 0)
+	testing.expect(t, sync.atomic_load(&occ.stop_requested), "the running (non-investigation) run is told to stop")
+	meta, _ := os.read_entire_file(fmt.tprintf("%s/learn_sess_a/meta.json", root), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(meta), `"stopped"`), "never-started /learn run gets a terminal meta.json: %s", string(meta))
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, rq_drain(), "drained")
+	testing.expect_value(t, len(rq_started_snapshot()), 0)
+
+	// Dequeue re-check: learning paused directly (the breaker path) with runs still queued.
+	state.settings.learning_paused = false
+	occ2 := atlas_runner_occupy_for_test("synthesis:running2", .Synthesis)
+	if !testing.expect(t, occ2 != nil, "placeholder occupies the slot again") do return
+	for k in ([]string{"learn:sess_d", "learn:sess_e", "learn:sess_f"}) do _, _, _ = atlas_runner_submit(rq_run(root, k), .Learn, k, 0)
+	state.settings.learning_paused = true
+	atlas_runner_release_for_test(occ2)
+	testing.expect(t, rq_drain(), "drained")
+	testing.expect_value(t, len(rq_started_snapshot()), 0)
+	meta2, _ := os.read_entire_file(fmt.tprintf("%s/learn_sess_d/meta.json", root), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(meta2), `"stopped"`), "refused /learn run gets a terminal meta.json: %s", string(meta2))
+}
+
+// Round 1 P2 #4: turning auto-investigation off cancels queued auto runs; a queued auto run is
+// re-checked against the switch at dequeue.
+@(test)
+atlas_runner_auto_off_cancels_queued_auto_runs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := rq_setup("autooff")
+	defer rq_teardown(root)
+
+	occ := atlas_runner_occupy_for_test()
+	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
+	_, _, _ = atlas_runner_submit(rq_run(root, "investigate:case_auto1"), .Auto_Investigate, "investigate:case_auto1", 0)
+	_, _, _ = atlas_runner_submit(rq_run(root, "learn:sess_keep"), .Learn, "learn:sess_keep", 0)
+	_, _ = apply_set_atlas_auto_investigate(Set_Atlas_Auto_Investigate{on = false})
+	keys := atlas_runner_queue_keys_for_test()
+	testing.expect_value(t, len(keys), 1)
+	if len(keys) == 1 do testing.expect_value(t, keys[0], "learn:sess_keep")
+
+	// Switch flipped without the command (settings load) while an auto run waits: refused at dequeue.
+	state.settings.atlas_auto_investigate = true
+	_, _, _ = atlas_runner_submit(rq_run(root, "investigate:case_auto2"), .Auto_Investigate, "investigate:case_auto2", 0)
+	state.settings.atlas_auto_investigate = false
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, rq_drain(), "drained")
+	got := rq_started_snapshot()
+	testing.expect_value(t, len(got), 1)
+	if len(got) == 1 do testing.expect_value(t, got[0], "learn:sess_keep")
+}
+
+@(private = "file")
+rq_fins: [dynamic]u64
+@(private = "file")
+rq_fins_mu: sync.Mutex
+
+@(private = "file")
+rq_capture :: proc(ev: Event) {
+	if f, ok := ev.(Finished_Event); ok {
+		sync.lock(&rq_fins_mu)
+		defer sync.unlock(&rq_fins_mu)
+		append(&rq_fins, f.request_id)
+	}
+}
+
+@(private = "file")
+rq_fin_count :: proc(id: u64) -> (n: int) {
+	sync.lock(&rq_fins_mu)
+	defer sync.unlock(&rq_fins_mu)
+	for f in rq_fins do if f == id do n += 1
+	return
+}
+
+// Round 1 P2 #12 / #9: every pending request gets an answer: a 9th waiter is refused instead of
+// silently dropped, a cancelled waiter gets its own Finished_Event, and a stopping run is never
+// joined (a new request queues a fresh run).
+@(test)
+atlas_runner_every_waiter_answered_and_no_dying_joins :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := rq_setup("waiters")
+	defer rq_teardown(root)
+	prev_ev := window.test_event
+	defer window.test_event = prev_ev
+	sync.lock(&rq_fins_mu)
+	if rq_fins == nil do rq_fins = make([dynamic]u64, runtime.heap_allocator())
+	clear(&rq_fins)
+	sync.unlock(&rq_fins_mu)
+	window.test_event = rq_capture
+
+	occ := atlas_runner_occupy_for_test()
+	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
+	key := "investigate:case_w"
+	for i in 0 ..< ATLAS_RUNNER_MAX_WAITERS {
+		_, _, e := atlas_runner_submit(rq_run(root, key), .On_Demand_Investigate, key, u64(9100 + i))
+		testing.expectf(t, e == "", "waiter %d accepted: %s", i, e)
+	}
+	_, joined9, e9 := atlas_runner_submit(rq_run(root, key), .On_Demand_Investigate, key, 9199)
+	testing.expectf(t, !joined9 && e9 != "", "9th waiter refused with an error (joined=%v err=%q)", joined9, e9)
+
+	// A per-waiter cancel (not the last waiter) answers that request.
+	testing.expect(t, atlas_runner_cancel_request(9101, false), "waiter cancelled")
+	testing.expect_value(t, rq_fin_count(9101), 1)
+	_, still := atlas_runner_position(key)
+	testing.expect(t, still, "the run keeps its other waiters")
+
+	// A stopping run is never joined.
+	occ_key := "learn:dying"
+	delete(occ.queue_key, runtime.heap_allocator())
+	occ.queue_key = strings.clone(occ_key, runtime.heap_allocator())
+	sync.atomic_store(&occ.stop_requested, true)
+	pos, joined, e := atlas_runner_submit(rq_run(root, occ_key), .Learn, occ_key, 0)
+	testing.expectf(t, e == "" && !joined && pos >= 1, "a request for a stopping run queues a fresh one (pos=%d joined=%v err=%q)", pos, joined, e)
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, rq_drain(), "drained")
+	testing.expect_value(t, rq_fin_count(9199), 0) // the refused 9th request was answered by its error reply, not a stray event
 }

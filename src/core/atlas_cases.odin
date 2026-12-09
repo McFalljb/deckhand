@@ -1027,6 +1027,7 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 	for &c in store.cases {
 		if c.case_id == cid {
 			c.status = "applied"
+			c.pre_investigate_status = "" // approved while investigating: applied wins over the restore
 			c.applied_ts = now
 			c.applied_change_id = applied_change_id
 			if linked_proposal_id != "" do c.linked_proposal_id = linked_proposal_id
@@ -1058,6 +1059,7 @@ atlas_cases_record_verdict :: proc(case_id, status, last_verdict: string, verifi
 	for &c in store.cases {
 		if c.case_id == cid {
 			c.status = status
+			c.pre_investigate_status = "" // a verdict recorded while investigating wins over the restore
 			c.auto_retired_ts = 0 // an explicit verdict (e.g. atlas_case_resolve) is never an auto-retirement
 			if last_verdict != "" do c.last_verdict = last_verdict
 			if status == "verified" || status == "no_effect" || status == "regressed" || status == "inconclusive" {
@@ -1096,14 +1098,34 @@ atlas_cases_begin_investigation :: proc(case_id: string, now_override: i64 = 0) 
 	return false, "case not found"
 }
 
+// The status an investigated Case returns to: its pre-investigation status, except never
+// "investigating" and never change_ready without a linked proposal (dismissed during the run).
+@(private = "package")
+atlas_case_restore_after_investigation :: proc(c: Atlas_Case) -> string {
+	restore := c.pre_investigate_status
+	if restore == "" || restore == "investigating" do restore = "observed"
+	if restore == "change_ready" && c.linked_proposal_id == "" do restore = "observed"
+	return restore
+}
+
+// A Case the user decided while it was investigated (applied fix, resolved / verified, ...):
+// a late finding must not stage, relink or overwrite its verdict.
+@(private = "package")
+atlas_case_closed_for_investigation :: proc(status: string) -> bool {
+	return status == "applied" || !atlas_case_is_open_status(status)
+}
+
 // Ends an investigation: records the finding (when verdict != "") and moves the Case out of
 // "investigating" to change_ready (a proposal was staged) or back to its prior status. Never
-// mutes, suppresses or resolves anything.
+// mutes, suppresses or resolves anything. Re-reads the live Case under atlas_cases_mu: when the
+// Case was applied or closed during the run (or record_finding is false, e.g. it was muted),
+// only last_investigated_ts is recorded and linked_proposal_id / last_verdict stay untouched.
 @(private = "package")
 atlas_cases_end_investigation :: proc(
 	case_id, verdict, summary, cause, confidence: string,
 	staged_proposal_id := "",
 	now_override: i64 = 0,
+	record_finding := true,
 ) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, "case_id is required"
@@ -1114,16 +1136,24 @@ atlas_cases_end_investigation :: proc(
 	if lerr != "" do return false, lerr
 	for &c in store.cases {
 		if c.case_id != cid do continue
+		if c.status != "investigating" && atlas_case_closed_for_investigation(c.status) {
+			c.pre_investigate_status = ""
+			c.investigate_started_ts = 0
+			if verdict != "" do c.last_investigated_ts = now
+			c.updated_ts = now
+			return atlas_cases_store_save_locked(&store)
+		}
 		if c.status == "investigating" {
-			restore := c.pre_investigate_status
-			if restore == "" || restore == "investigating" do restore = "observed"
+			restore := atlas_case_restore_after_investigation(c)
 			c.status = staged_proposal_id != "" ? "change_ready" : restore
 			c.pre_investigate_status = ""
-		} else if staged_proposal_id != "" && atlas_case_is_open_status(c.status) && c.status != "applied" {
+		} else if staged_proposal_id != "" {
 			c.status = "change_ready"
 		}
 		c.investigate_started_ts = 0
-		if verdict != "" {
+		if verdict != "" && !record_finding {
+			c.last_investigated_ts = now
+		} else if verdict != "" {
 			c.last_verdict = strings.clone(verdict, context.temp_allocator)
 			c.last_finding_summary = strings.clone(cut_utf8(summary, 600), context.temp_allocator)
 			if strings.trim_space(cause) != "" do c.cause = strings.clone(cut_utf8(cause, 600), context.temp_allocator)
@@ -1148,9 +1178,7 @@ atlas_cases_reset_stale_investigations :: proc(boot_ts: i64) -> (reset: int, err
 	if lerr != "" do return 0, lerr
 	for &c in store.cases {
 		if c.status != "investigating" || c.investigate_started_ts >= boot_ts do continue
-		restore := c.pre_investigate_status
-		if restore == "" || restore == "investigating" do restore = "observed"
-		c.status = restore
+		c.status = atlas_case_restore_after_investigation(c)
 		c.pre_investigate_status = ""
 		c.investigate_started_ts = 0
 		reset += 1
@@ -1183,6 +1211,13 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 				}
 				if c.status == "change_ready" {
 					c.status = "observed"
+					c.dismissed_at_hits = max(c.current_hits, 1)
+					c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
+					changed = true
+				} else if c.status == "investigating" && c.pre_investigate_status == "change_ready" {
+					// Dismissed while an investigation runs: record it now so the harvest restores
+					// observed (never change_ready without a proposal) with the PR 2 watermark.
+					c.pre_investigate_status = "observed"
 					c.dismissed_at_hits = max(c.current_hits, 1)
 					c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
 					changed = true
@@ -2382,12 +2417,17 @@ atlas_cases_sync_from_problems :: proc(
 		append(&lift_checks, Auto_Lift_Check{cid = cid, rate = rate, tier = tier})
 	}
 
-	// Retire stale `observed` Cases (tool_problem / swarm_health) not in current `detected`:
-	// either from an older normalizer_ver or unseen for >= ATLAS_PROB_RESOLVE_DAYS.
+	// Retire stale `observed` Cases (tool_problem / swarm_health, and the zero-LLM sources
+	// recurring_correction / skill_friction, which are never in `detected`) not in current
+	// `detected`: either from an older normalizer_ver or unseen for >= ATLAS_PROB_RESOLVE_DAYS.
 	// Never touch change_ready, investigating, applied, verified, resolved, or unknown future statuses.
 	resolve_age_s := i64(ATLAS_PROB_RESOLVE_DAYS) * 86400
 	for &existing in store.cases {
-		if existing.source_kind != "tool_problem" && existing.source_kind != "swarm_health" do continue
+		switch existing.source_kind {
+		case "tool_problem", "swarm_health", "recurring_correction", "skill_friction":
+		case:
+			continue
+		}
 		if existing.status != "observed" do continue
 		if _, active := detected_ids[existing.case_id]; active do continue
 		obsolete_ver := existing.normalizer_ver > 0 && existing.normalizer_ver < nver

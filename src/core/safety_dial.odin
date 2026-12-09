@@ -102,7 +102,7 @@ apply_set_safety_dial :: proc(c: Set_Safety_Dial) -> (Result, bool) {
 }
 
 apply_set_atlas_learns :: proc(c: Set_Atlas_Learns) -> (Result, bool) {
-	if !c.on do review_stop_active_investigate()
+	if !c.on do atlas_runner_stop_learning_runs()
 	if state.settings.atlas_learns == c.on do return {ok = true}, false
 	state.settings.atlas_learns = c.on
 	return {ok = true}, true
@@ -124,7 +124,7 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 		return fail("only the local user can resume learning"), false
 	}
 	if c.paused {
-		review_stop_active_investigate()
+		atlas_runner_stop_learning_runs()
 		if state.settings.learning_paused do return {ok = true}, false
 		state.settings.learning_paused = true
 		review_quality_set_auto_paused(false)

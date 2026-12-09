@@ -213,11 +213,13 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 		}
 		if cid == "" do cid = fmt.tprintf("case_corr_%s", atlas_case_hex12(strings.to_lower(g.text, context.temp_allocator)))
 		// Root keys / refs: the roots whose digest holds an item of this group.
+		// Sorted so the same roots always give the same stored set (no reorder churn).
 		rkeys := make([dynamic]string, 0, len(g.session_labels), context.temp_allocator)
+		for root in g.session_labels do append(&rkeys, root)
+		slice.sort(rkeys[:])
 		erefs := make([dynamic]string, 0, len(g.session_labels), context.temp_allocator)
 		last_seen: i64 = 0
-		for root in g.session_labels {
-			append(&rkeys, root)
+		for root in rkeys {
 			last_seen = max(last_seen, newest[root])
 			for it in items {
 				if it.root != root do continue
@@ -240,8 +242,27 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 	return n, ""
 }
 
-// Upserts one source Case unless it is muted or nothing changed; preserves the stored status
-// (investigating / change_ready / applied / ...) and every investigation field.
+// Status decision for a source Case seen again by a scan (kept in one place: PR 6 turns the
+// write into a compare-and-set transition). write=false when no new root session appeared (the
+// same set, a reorder or a shrink): the Case and its updated_ts stay untouched. A new root
+// reopens a resolved / verified Case (user- or auto-resolved alike); other statuses are kept.
+@(private = "package")
+atlas_case_source_next_status :: proc(cur: Atlas_Case, found: bool, roots: []string) -> (status: string, write: bool) {
+	if !found do return "observed", true
+	cmp := roots[:min(len(roots), ATLAS_CASES_MAX_ROOT_SESSIONS)] // the stored set is capped the same way
+	grew := false
+	outer: for k in cmp {
+		for o in cur.root_session_keys do if o == k do continue outer
+		grew = true
+		break
+	}
+	if !grew do return cur.status, false
+	if !atlas_case_is_open_status(cur.status) do return "observed", true
+	return cur.status, true
+}
+
+// Upserts one source Case unless it is muted or no new root session appeared; preserves the
+// stored status (investigating / change_ready / applied / ...) and every investigation field.
 @(private = "file")
 atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64) -> (saved: bool, err: string) {
 	cur := prev
@@ -254,18 +275,11 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	if muted, _, _, _, merr := rejection_case_is_muted(c.case_id, c.current_rate, severity_tier = c.severity_tier, read_only = true); merr != "" || muted {
 		return false, merr
 	}
+	status, write := atlas_case_source_next_status(cur, found, c.root_session_keys[:])
+	if !write do return false, ""
 	nc := c
-	if found {
-		if cur.distinct_root_sessions == c.distinct_root_sessions && atlas_str_slices_equal(cur.root_session_keys[:], c.root_session_keys[:]) && cur.title == c.title {
-			return false, ""
-		}
-		nc.status = cur.status
-		if !atlas_case_is_open_status(cur.status) && cur.status != "applied" do nc.status = "observed" // a closed Case with new evidence reopens
-		nc.first_seen_ts = cur.first_seen_ts
-	} else {
-		nc.status = "observed"
-		nc.first_seen_ts = now_s
-	}
+	nc.status = status
+	nc.first_seen_ts = found ? cur.first_seen_ts : now_s
 	if nc.last_seen_ts <= 0 do nc.last_seen_ts = now_s
 	_, _, uerr := atlas_cases_upsert(nc, now_override = now_s, replace_sets = true)
 	if uerr != "" do return false, uerr

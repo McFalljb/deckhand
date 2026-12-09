@@ -7,7 +7,7 @@ package core
 // A launch needs ALL of: learning active, Harness Health not paused for the investigator model,
 // no auto-investigation in the rolling 24h, daily budget headroom, and an eligible Case (a
 // core-stamped papercut Case or a tier-1 Harness / MCP Breakage Case that is not muted, not
-// change_ready / applied / investigating / closed, and changed since its last investigation).
+// change_ready / applied / investigating / closed, and seen again since its last investigation).
 
 import "core:fmt"
 import "core:strings"
@@ -25,9 +25,21 @@ atlas_auto_last_check_s: i64
 atlas_auto_last_launch_s: i64 // in-memory guard on top of the persisted per-day budget count
 
 apply_set_atlas_auto_investigate :: proc(c: Set_Atlas_Auto_Investigate) -> (Result, bool) {
+	if !c.on {
+		// Turning it off cancels auto runs still waiting in the queue (a run an on-demand request
+		// joined was promoted to on-demand priority and keeps going).
+		atlas_runner_cancel_where(proc(r: ^Review_Async_Run) -> bool { return r.priority == .Auto_Investigate })
+	}
 	if state.settings.atlas_auto_investigate == c.on do return {ok = true}, false
 	state.settings.atlas_auto_investigate = c.on
 	return {ok = true}, true
+}
+
+// Releases the in-memory once-a-day guard when the auto run spent nothing (evicted, cancelled,
+// refused at dequeue, no evidence, failed reservation or spawn). Core thread only.
+@(private = "package")
+atlas_auto_investigate_release_guard :: proc() {
+	atlas_auto_last_launch_s = 0
 }
 
 atlas_auto_investigate_reset_for_test :: proc() {
@@ -42,7 +54,9 @@ atlas_auto_investigate_case_eligible :: proc(cs: Atlas_Case) -> bool {
 	if !papercut && !breakage do return false
 	if !atlas_case_is_open_status(cs.status) do return false
 	if cs.status == "change_ready" || cs.status == "applied" || cs.status == "investigating" do return false
-	if cs.last_investigated_ts > 0 && cs.updated_ts <= cs.last_investigated_ts do return false
+	// New evidence since the last investigation: last_seen_ts is the newest actual occurrence /
+	// report (updated_ts also moves with total tool-call counts, so it is not evidence).
+	if cs.last_investigated_ts > 0 && cs.last_seen_ts <= cs.last_investigated_ts do return false
 	muted, _, _, _, merr := rejection_case_is_muted(cs.case_id, cs.current_rate, severity_tier = cs.severity_tier, read_only = true)
 	return merr == "" && !muted
 }
@@ -98,10 +112,12 @@ atlas_auto_investigate_tick :: proc(now_s: i64 = 0, force := false) -> string {
 		atlas_runner_finalize_unstarted(r, "case refused", emit = false)
 		return ""
 	}
+	// Set before submitting: a run refused or finalized during submit releases the guard itself.
+	atlas_auto_last_launch_s = now
 	if _, _, qerr := atlas_runner_submit(r, .Auto_Investigate, queue_key, 0); qerr != "" {
+		atlas_auto_last_launch_s = 0
 		_, _ = atlas_cases_end_investigation(cs.case_id, "", "", "", "")
 		return ""
 	}
-	atlas_auto_last_launch_s = now
 	return strings.clone(cs.case_id, context.temp_allocator)
 }

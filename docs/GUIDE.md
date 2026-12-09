@@ -3798,11 +3798,43 @@ Harnesses & Authoring, Atlas, Autonomy & Automation, Connectivity) and twelve pa
 window's order, with the same search; the ones a browser can't change show their value and
 *Change this at the Mac*. **Instructions**, **Subagents**, **Skills** and **Policies & Guardrails**
 are written at the Mac (*Manage this in Deckhand on your Mac.*); a browser shows them read-only:
-the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles
-(**Preview** shows one's text); the Deckhand and native skills with their filters; the runtime
-policies. **Extensions & Mods** also lists the installed Lua mods, with **Disable** and **Revert**
-(approving and reloading a mod are at the Mac). **Atlas & Learning** has **Open Atlas Operations →**,
-which opens Atlas at **Insights & Problems** (on a phone, the Atlas drawer).
+the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles;
+the Deckhand and native skills; the runtime policies. **Extensions & Mods** also lists the installed
+Lua mods, with **Disable** and **Revert** (approving and reloading a mod are at the Mac).
+**Atlas & Learning** has **Open Atlas Operations →**, which opens Atlas at **Insights & Problems**
+(on a phone, the Atlas drawer).
+
+**Skills**, **Subagents**, **Policies & Guardrails** and **Extensions & Mods** show a list beside
+the selected item's details. The page itself doesn't scroll: the list and the details each scroll on
+their own, and the details' header (the name, its badges and its buttons) stays at the top. In a
+window narrower than 1080 px the list is narrower. On a phone the list comes first; tap an item to
+open it on its own screen, and **Back** in the top bar (or Esc) returns to the list. Long text, such
+as a subagent's profile or a policy's nudge, sits in a box of fixed height that scrolls.
+
+- **Skills**: the filters are **All**, **Deckhand**, **Native**, **Atlas learned** (skills that
+  Atlas wrote), **Shadowed**, **Stale** and **Archived**. All of them except Stale and Archived leave
+  archived skills out, as at the Mac. Each row shows the skill's status, whether Atlas learned it,
+  Locked, Shadowed, *Needs sync*, its uses and when it was last used, and its harnesses and projects.
+  The details add the version, the models, Pinned, Atlas patches, its files, the evidence and the
+  path. **Archived** lists the archived skills, then the skills removed into Deckhand's backups and
+  not restored, each marked *Deckhand* or *Native* with the date it was removed.
+- **Subagents**: each profile is listed by its slug. The filters are **All**, **Built-in**,
+  **Global**, **Project**, **Native** and **Archived**. The details show the title, scope, mode,
+  model, fallback models, thinking, cross-provider, harnesses, projects, skills, MCP servers, tools,
+  size and path, then the profile's text. **Archived** lists the archived profiles, with the date
+  each was archived (a core older than 0.23.1 has none).
+- **Policies & Guardrails** cover pi, Claude Code and Codex tabs. The details show each policy's
+  kind, rule, threshold, scope, shadow mode, who created it and when, and its nudge text.
+- The buttons that only the Mac's user may use, such as **Delete…**, **Restore**, **Delete
+  permanently…**, **Adopt…**, **Clone…**, **Reset to default…**, **Edit**, **Disable** and
+  **Enable**, show greyed in the header with *At your Mac*.
+
+Settings › **Sessions, Folders & Safety** › **Folders** shows *Missing project folders: N* with
+**Remove…** while Deckhand lists projects on this Mac whose folder is gone. N leaves out the pinned
+projects and those with an open session. **Remove…** asks first, in the row: *Remove N missing
+projects from Deckhand's list? Their session history stays on disk; a project comes back if its
+folder does.* **Remove N** sends `projects_forget_missing`. The toast reports how many projects
+Deckhand removed, or why it couldn't remove them.
 Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents
 installed, once per account with the project's own first, the last used agent first; one starts

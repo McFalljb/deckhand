@@ -1,9 +1,13 @@
-// Settings › Extensions & Mods in a browser: the installed Lua mods (mod_list), with Disable and
-// Revert (a browser may send mod_disable and mod_revert); Approve and Reload are at the Mac.
+// Settings › Extensions & Mods in a browser: the installed Lua mods (mod_list) as a master-detail
+// (MasterDetail.tsx), with Disable and Revert in the detail's header (a browser may send mod_disable
+// and mod_revert); Approve and Reload are at the Mac.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { type ModItem, type ModListData } from "../atlas/shared.ts";
+import { AT_YOUR_MAC, dayLabel, Facts, MasterDetail, mdCurrent, type MdDetail, type MdRow } from "./MasterDetail.tsx";
+
+const warnStatus = (m: ModItem) => m.status === "disabled_blame" || m.status === "pending_approval";
 
 // The list loads with link.run (an inline error, no toast); Disable and Revert use app.run, which
 // toasts a failure itself.
@@ -11,6 +15,7 @@ export function ModsList() {
   const app = useApp();
   const phone = app.phone;
   const [mods, setMods] = useState<ModItem[]>([]);
+  const [chosen, setChosen] = useState<string | null>(null);
   const [modsLoading, setModsLoading] = useState(false);
   const [modsMsg, setModsMsg] = useState("");
   const seqRef = useRef(0);
@@ -50,44 +55,75 @@ export function ModsList() {
     }
   };
 
-  return (
-          <div class="atlas-panel-scroll set-readonly">
-            <div class="atlas-panel-bar">
-              <h3>Installed Lua Mods</h3>
-              <span class="spacer" />
-              <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
-                {modsLoading ? "Loading…" : "Refresh"}
+  const rows: MdRow[] = mods.map((m) => ({ id: m.id, title: m.name || m.id, badges: [{ text: m.status, warn: warnStatus(m) }], sub: `v${m.version || "0"} · ${m.errors} errors` }));
+  const current = mdCurrent(rows, chosen, phone);
+  const m = mods.find((x) => x.id === current);
+  const detail: MdDetail | null = m
+    ? {
+        title: m.name || m.id,
+        badges: [{ text: m.status, warn: warnStatus(m) }, m.version ? `v${m.version}` : ""],
+        actions: (
+          <>
+            {m.status !== "disabled" && m.status !== "disabled_blame" ? (
+              <button type="button" class="btn small" onClick={() => void disableMod(m.id)}>
+                Disable
               </button>
-            </div>
-            <p class="muted small">
-              {phone
-                ? "Approving & reloading mods requires Deckhand on your Mac (click Take Back there while this phone holds the view)."
-                : "Approving & reloading mods requires approval at your Mac."}
-            </p>
-            {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
-            {mods.length === 0 && !modsLoading ? (
-              <p class="muted small">No Lua mods installed yet.</p>
-            ) : (
-              <div class="atlas-list">
-                {mods.map((m) => (
-                  <div key={m.id} class={"atlas-card" + (m.status === "disabled_blame" || m.status === "pending_approval" ? " warn" : "")}>
-                    <div class="atlas-card-row">
-                      <strong class="atlas-card-title">{m.name || m.id}</strong>
-                      <span class="atlas-tag">{m.status}</span>
-                      <span class="spacer" />
-                      {m.status !== "disabled" && m.status !== "disabled_blame" ? (
-                        <button type="button" class="btn small" onClick={() => void disableMod(m.id)}>Disable</button>
-                      ) : null}
-                      <button type="button" class="btn small" onClick={() => void revertMod(m.id)}>Revert</button>
-                    </div>
-                    <div class="muted small">
-                      v{m.version || "0"} · {(m.pending_caps?.length ? m.pending_caps : m.caps || []).join(", ") || "none"} · {m.errors} errors
-                    </div>
-                    {m.last_error ? <div class="small">{m.last_error}</div> : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            ) : null}
+            <button type="button" class="btn small" onClick={() => void revertMod(m.id)}>
+              Revert
+            </button>
+            {m.status === "pending_approval" ? (
+              <button type="button" class="btn small" disabled title={AT_YOUR_MAC}>
+                Approve
+              </button>
+            ) : null}
+          </>
+        ),
+        body: (
+          <>
+            {m.description ? <p class="small">{m.description}</p> : null}
+            {m.last_error ? <p class="small atlas-warn-line">{m.last_error}</p> : null}
+            <Facts
+              rows={[
+                ["Id", <span class="mono">{m.id}</span>],
+                ["Capabilities", (m.caps || []).join(", ") || "None"],
+                ["Waiting for approval", (m.pending_caps || []).join(", ")],
+                ["Errors", String(m.errors)],
+                ["Uses", m.use_count ? String(m.use_count) : ""],
+                ["Last used", dayLabel(m.last_used_ts)],
+                ["Created by", m.created_by],
+              ]}
+            />
+          </>
+        ),
+      }
+    : null;
+
+  return (
+    <div class="set-md-page set-readonly">
+      <div class="atlas-panel-bar">
+        <h3>Installed Lua Mods</h3>
+        <span class="spacer" />
+        <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
+          {modsLoading ? "Loading…" : "Refresh"}
+        </button>
+      </div>
+      <p class="muted small">
+        {phone
+          ? "Approving & reloading mods requires Deckhand on your Mac (click Take Back there while this phone holds the view)."
+          : "Approving & reloading mods requires approval at your Mac."}
+      </p>
+      {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
+      <MasterDetail
+        name="Mods"
+        head={<div class="md-group">MODS ({mods.length})</div>}
+        rows={rows}
+        current={current}
+        onSelect={setChosen}
+        detail={detail}
+        empty={modsLoading ? "Loading…" : "No Lua mods installed yet."}
+        placeholder="Select a mod to see its details."
+      />
+    </div>
   );
 }

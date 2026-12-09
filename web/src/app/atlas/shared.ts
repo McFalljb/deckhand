@@ -75,12 +75,12 @@ export function policyTitle(kind?: string): string {
 
 export function policyWhatChanges(kind?: string, threshold = 3): string {
   if (kind === "error_streak_redirect") {
-    return `After ${threshold} failing tool calls in a row, Deckhand sends pi a short reminder to step back and try a different approach.`;
+    return `After ${threshold} failing tool calls in a row, Deckhand sends the agent a short reminder to step back and try a different approach.`;
   }
   if (kind === "exact_retry_blocker") {
-    return `After ${threshold} identical tool calls in a row, Deckhand sends pi a short reminder to inspect the error before retrying.`;
+    return `After ${threshold} identical tool calls in a row, Deckhand sends the agent a short reminder to inspect the error before retrying.`;
   }
-  return `Triggers after ${threshold} consecutive events in a pi tab.`;
+  return `Triggers after ${threshold} consecutive events in an agent tab.`;
 }
 
 export function proposalRareBadge(p: ProposalItem): string {

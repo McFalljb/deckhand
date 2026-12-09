@@ -742,7 +742,9 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		({ error, question } = runOutcome(e.messages));
 		update();
 	});
-	pi.on("agent_settled", () => update());
+	// after this tick: an extension's own compaction started from agent_settled (Antigravity's,
+	// ctx.compact) makes pi busy within it, so idle is not said before that compaction
+	pi.on("agent_settled", () => void setTimeout(update, 0));
 	// a newer model or thinking level: pi.status says it (modelInfo)
 	pi.on("model_select", (e) => {
 		selected = (e as { model?: unknown }).model;

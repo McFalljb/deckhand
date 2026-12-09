@@ -473,22 +473,6 @@ on_terminate :: proc "c" (logout: c.int) -> c.int {
 	return 0
 }
 
-// The first time the window closes over a separate core: a word that the sessions run on, and how
-// to stop them (once per data dir: QUIT_NOTICE_FILE).
-QUIT_NOTICE_FILE :: "background-core-noticed"
-
-quit_notice_once :: proc() {
-	if core.home_root == "" do return
-	path := fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE)
-	if os.exists(path) do return
-	_ = os.write_entire_file(path, transmute([]u8)string("shown\n"))
-	if core.autotest_active {
-		fmt.println("[autotest] quit notice")
-		return
-	}
-	platform_alert("Your sessions keep running", "Deckhand's window closes, and its background core keeps your sessions and jobs running. Open Deckhand again to see them. To stop them too, choose Quit Deckhand and Stop All Sessions… in the Deckhand menu.", "OK")
-}
-
 // A menu row's command: as ui_do, then its outcome is shown where nothing
 // else would show it (menu_result: a failure, a copy).
 ui_do_menu :: proc(cmd: core.Command, label: string) {
@@ -723,6 +707,7 @@ event :: proc(e: ^sapp.Event) {
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
+	if quit_notice_event(e) do return // the first close's notice: Enter closes the window, Esc keeps it (quit_notice.odin)
 	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input, the
 	// global ⌘ shortcuts too (they would move the keyboard from under them),
 	// and files dropped on them go nowhere; ⌘Q still quits
@@ -1035,6 +1020,7 @@ event :: proc(e: ^sapp.Event) {
 				if et, is := t.kind.(core.Editor_Tab); is && et.preview do ui_do(core.Keep_Tab{tab_id = t.id})
 			}
 		case Hit_Close_Tab: close_tab_click(u64(hit))
+		case Hit_Quit_Notice: quit_notice_answer(hit) // the first close's notice (quit_notice.odin)
 		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
 		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
@@ -1149,7 +1135,15 @@ event :: proc(e: ^sapp.Event) {
 				toast_show(client.lost ? "Save (⌘S) or close the files with unsaved changes first: Deckhand's background core is gone" : "Save or close the files with unsaved changes first: the window closes, the sessions run on", true)
 				return
 			}
-			if !app_closing() do quit_notice_once()
+			// the first close: the notice in the window, and the close waits for it (quit_notice.odin).
+			// The quit is cancelled first: while sokol's quit_requested holds, each frame calls
+			// -performClose: (sokol_app.h:6190). So nothing modal runs in this callback: an AppKit
+			// alert here kept frames running in its modal session, and AppKit beeped at each close.
+			if !app_closing() && quit_notice_due() {
+				sapp.cancel_quit()
+				quit_notice_open()
+				return
+			}
 			app.closing = true
 			platform_hide_windows()
 			if core.autotest_active do fmt.println("[autotest] quit: windows hidden")

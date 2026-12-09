@@ -1,0 +1,3 @@
+# tests/scripts/quit-notice.sh, run 2 (the same data dir): a close goes straight through.
+wait 500
+menu quit

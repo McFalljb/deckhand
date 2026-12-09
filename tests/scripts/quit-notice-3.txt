@@ -1,0 +1,7 @@
+# tests/scripts/quit-notice.sh, run 3 (a fresh data dir): ⌘Q while the notice shows is its Close
+# Window.
+wait 500
+menu quit
+eventually
+assert_drawn Your sessions keep running
+menu_key 12 q cmd menu

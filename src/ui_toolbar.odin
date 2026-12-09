@@ -981,6 +981,8 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return update_tip(x)
 	case Hit_Holder_Bar:
 		return holder_bar_tip()
+	case Hit_Quit_Notice:
+		return quit_notice_tip(x)
 	case Hit_Comments:
 		return comments_tip(x)
 	case Hit_Claude:

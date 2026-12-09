@@ -3053,10 +3053,66 @@ holder ends every session Deckhand runs on that machine.
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs
 folder (see [Jobs](#jobs)).
 
+### Instructions
+
+What every agent is told: the global `AGENTS.md`, each harness's override, the effective
+preview and the native instruction files Deckhand found (see
+[Instructions, subagents & skills](#instructions-subagents--skills-in-settings)). Below them,
+**Repository AGENTS.md** shows a project's own instructions: **Choose project ▾** is the same
+project picker as everywhere in Settings (one entry per repository, missing folders left out).
+**Preview suggestions** gathers the conventions you approved for that repository and shows the
+whole change to its `AGENTS.md` in a box that scrolls on its own; **Add to AGENTS.md** writes it
+(Deckhand never commits or pushes it), **Dismiss** drops it. **Learned rules →** opens Atlas's
+**Insights & Problems** tab, where the rules Atlas learned are; **Adoption backups →** opens
+**Activity & Audit**, where an adoption can be undone from its backup.
+
+### Policies & guardrails
+
+Runtime policies watch pi, Claude Code and Codex tabs for loops (the same failing call again and
+again) and risky commands, and step in with a short reminder to the agent. The section is a list
+and a detail (see the layout above). Each row shows the policy, its kind and whether it is
+**On**, **Off** or in **Shadow** (watching only). The detail's header holds **Edit**,
+**Enable** or **Disable**, and **Undo** (its last change) while one can be undone; the detail
+says what the policy does, why, its harnesses, projects and models, shadow mode (until when),
+its shadow hits over 7 days, who created it and when it was created and updated, and what the
+agent is told, in a box that scrolls on its own. **+ New policy** and **Edit** turn the detail
+into the editor, with **Save** and **Cancel** in its header (Esc cancels too): the kind, the
+rule for a command guardrail, **Enabled** and **Shadow mode** switches, the threshold, how often
+it may step in per session, the harnesses (none picked: all three), **Projects ▾** (the project
+picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
+through recent sessions for loops a policy would have caught.
+
+### Extensions & mods
+
+The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
+against what you approved), **Reload all** and **Restart without mods**. **Restart without
+mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
+mods** takes its place until you run them again. The installed mods are a list and a detail: a
+row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
+new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
+approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
+waits for approval, its errors, uses and when it was last used.
+
+### Harness overlays
+
+Under **Settings › Harnesses & Accounts**, **Harness overlays** lists what mods add to a coding
+agent's row: a minimum version, install and update commands (as they run, placeholders filled
+in) and status rules. **Approve** accepts a pending one; **Reject…** and **Remove…** ask first,
+in the row, and neither can be undone.
+
 ### Folders
 
 The main folder (**Main folder…**) and **Subfolders**, each one default or yours: see [Your folders](#your-folders).
 While no main folder is set, it offers **Set up…**.
+
+**Missing project folders: N · Remove…** shows while some of this Mac's projects point at a
+folder that no longer exists (it is hidden when there are none). It counts the ones Deckhand may
+drop: not pinned, with no open tab and no work waiting. **Remove…** asks in the row, listing them:
+"Remove N missing projects from Deckhand's list? Their session history stays on disk; a project
+comes back if its folder does." **Remove N** takes them out of the project list (and out of
+**Show hidden**); nothing on disk is deleted, and a toast says how many went. **Cancel** or Esc
+keeps them. The sidebar's **Show hidden** view has a **Remove missing projects…** link under the
+projects that opens this row.
 
 ### Deckhand
 

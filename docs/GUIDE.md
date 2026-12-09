@@ -3869,7 +3869,7 @@ What a browser can do in each tab:
     sweep); and **Rules Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue
     Pruning Proposals** (with its minimum age: it queues rule removals for approval at the Mac and
     says how many, how many candidates had none new to queue, or that there are no candidates) and
-    **Run Curator Report**. Occurrences, *All accounts* and *Include resolved* are at the Mac.
+    **Run Curator Report**. Occurrences are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
   **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
   the **Change Log** with its kind filter (All, memory, rules & prompts, skill, policy, mod), **Check

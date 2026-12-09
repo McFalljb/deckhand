@@ -28,6 +28,7 @@ import sapp "../vendor/sokol-odin/sokol/app"
 ATLAS_CURATOR_INV_W :: 240 // the curator inventory card beside Routing Telemetry
 ATLAS_CURATOR_INV_SIDE_MIN_W :: 640 // narrower: stacked under it
 ATLAS_CASE_MUTE_DAYS :: 30
+ATLAS_CASES_OTHER_FORM :: "Close the open form first" // another view's form holds the drawer (split panes)
 ATLAS_CASES_EARLY_MAX :: 16 // finished events kept while an Investigate's first reply is on its way
 ATLAS_CASE_INV_UNTRACKED :: "Queued, but this window can't follow it. If it finishes, its finding shows on this Case."
 ATLAS_CASE_INV_LINK_LOST :: "Lost track of this investigation: the connection to Deckhand's background core ended. If it finishes, its finding shows on this Case; if not, investigate again."
@@ -99,6 +100,7 @@ Atlas_Cases_State :: struct {
 	finished:        [dynamic]core.Finished_Event, // heap results, drained by atlas_cases_tick
 	kbd:             Atlas_Cases_Kbd,
 	fix:             Atlas_Fix_State, // ui_atlas_fix_session.odin
+	issue_req:       string, // heap: the Case whose Draft Issue was asked for last (only its reply opens)
 }
 
 atlas_cases: Atlas_Cases_State
@@ -252,6 +254,7 @@ atlas_cases_cleanup :: proc() {
 	delete(atlas_cases.finished)
 	sync.unlock(&atlas_cases.finished_mu)
 	delete(atlas_cases.details_case_id, heap)
+	delete(atlas_cases.issue_req, heap)
 	delete(atlas_cases.kbd.items)
 	atlas_fix_reset()
 	atlas_cases = {}
@@ -522,8 +525,11 @@ atlas_case_issue_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: strin
 		toast_show("Could not read the issue draft", err = true)
 		return true
 	}
-	// Only into an empty drawer or this Case's own draft: anything opened meanwhile (another
-	// Case's preview or draft, another view's form) stays.
+	// Only the latest request's reply (A then B: A's late reply opens nothing), and only into an
+	// empty drawer or this Case's own draft: anything opened meanwhile (another Case's preview or
+	// draft, another view's form) stays.
+	if key != atlas_cases.issue_req do return true
+	atlas_load_str_set(&atlas_cases.issue_req, "")
 	#partial switch d in atlas_page.drawer {
 	case nil:
 	case Atlas_Drawer_Case_Issue:
@@ -610,7 +616,7 @@ atlas_cases_kbd_ring :: proc(id: clay.ElementId) {
 	o := px(2)
 	if clay.UI()({
 		layout = {sizing = {clay.SizingFixed(d.boundingBox.width + 2 * o), clay.SizingFixed(d.boundingBox.height + 2 * o)}},
-		floating = {attachTo = .ElementWithId, parentId = id.id, offset = {-o, -o}, pointerCaptureMode = .Passthrough},
+		floating = {attachTo = .ElementWithId, parentId = id.id, offset = {-o, -o}, pointerCaptureMode = .Passthrough, clipTo = .AttachedParent}, // scrolled: never over the tab bar or banner
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD) + o),
 		border = {color = cc(theme().accent), width = clay.BorderOutside(pu(2))},
 	}) {}
@@ -657,6 +663,7 @@ atlas_cases_key :: proc(e: ^sapp.Event) -> bool {
 		if !k.has do return false
 		if e.key_repeat do return true
 		for it in k.items do if atlas_cases_kbd_focused(it) {
+			if atlas_cases_kbd_key(it.hit) != it.key do break // the list changed since the layout: press nothing
 			k.focus = it.hit
 			atlas_page_click(it.hit) // its own row now, wherever a reload moved it
 			return true
@@ -819,8 +826,14 @@ atlas_case_row :: proc(i: int, w: f32) {
 		if c.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", c.cause), inner, th.text_secondary, 3)
 		atlas_case_ref_chips(c.evidence_refs, c.case_id, inner, "atlas_ev_case", u32(i))
 		if c.counter_query != "" {
-			base := c.baseline_uses > 0 ? fmt.tprintf("baseline: %d in %d runs", c.baseline_hits, c.baseline_uses) : fmt.tprintf("baseline: %d", c.baseline_hits)
-			atlas_wrap_text(fmt.tprintf("Watching: %s (%s)", c.counter_query, base), inner, th.text_muted, 2)
+			// the core's Inbox forms (pending_proposals.odin), as the web's caseWatching
+			watching := c.counter_query
+			if c.baseline_uses > 0 {
+				watching = fmt.tprintf("%s (baseline: %d in %d runs)", c.counter_query, c.baseline_hits, c.baseline_uses)
+			} else if c.distinct_root_sessions > 0 {
+				watching = fmt.tprintf("%s (baseline: %d session%s)", c.counter_query, c.distinct_root_sessions, c.distinct_root_sessions == 1 ? "" : "s")
+			}
+			atlas_wrap_text(fmt.tprintf("Watching: %s", watching), inner, th.text_muted, 2)
 		}
 		if c.last_finding_summary != "" {
 			conf := c.last_confidence != "" ? fmt.tprintf(" (%s confidence)", c.last_confidence) : ""
@@ -1056,10 +1069,17 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 			atlas_drawer_clear() // its button again: closed
 			break
 		}
-		if !atlas_cases_drawer_mine() || atlas_op_in_flight(.Fix_Session_Open) do break // another form, or an Open's reply, decides first
+		if atlas_op_in_flight(.Fix_Session_Open) do break // an Open's reply decides first
+		if !atlas_cases_drawer_mine() {
+			toast_show(ATLAS_CASES_OTHER_FORM, err = true) // another view's form stays
+			break
+		}
 		atlas_drawer_clear() // another Case's preview or draft: the reply opens this one
 		cid := strings.clone(c.case_id, context.temp_allocator)
-		_ = atlas_op_start(.Case_Issue_Draft, core.Atlas_Case_Issue_Draft{case_id = cid}, key = cid)
+		atlas_load_str_set(&atlas_cases.issue_req, cid) // before the start: in process its reply applies inside it
+		if !atlas_op_start(.Case_Issue_Draft, core.Atlas_Case_Issue_Draft{case_id = cid}, key = cid) && atlas_cases.issue_req == cid {
+			atlas_load_str_set(&atlas_cases.issue_req, "")
+		}
 	case .Case_Issue_Copy:
 		if d, is := &atlas_page.drawer.(Atlas_Drawer_Case_Issue); is {
 			if win_os.set_clipboard == nil {

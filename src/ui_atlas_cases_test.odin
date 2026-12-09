@@ -637,6 +637,82 @@ cases_problem_details_miss_says_why :: proc(t: ^testing.T) {
 	atlas_cases_cleanup()
 }
 
+// The Watching line uses the core's three forms (its Inbox string and the web's).
+@(test)
+cases_watching_baseline_forms :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	defer atlas_page_cleanup()
+	atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 3, context.temp_allocator)
+	cases[0] = ct_case("case_a", "observed")
+	cases[0].counter_query, cases[0].baseline_hits, cases[0].baseline_uses = "bash:a", 3, 40
+	cases[1] = ct_case("case_b", "observed")
+	cases[1].counter_query, cases[1].baseline_hits, cases[1].distinct_root_sessions = "bash:b", 3, 2
+	cases[2] = ct_case("case_c", "observed")
+	cases[2].counter_query, cases[2].baseline_hits = "bash:c", 3
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	shown := ct_render()
+	testing.expect(t, strings.contains(shown, "Watching: bash:a (baseline: 3 in 40 runs)"), "with uses")
+	testing.expect(t, strings.contains(shown, "Watching: bash:b (baseline: 2 sessions)"), "with sessions")
+	testing.expect(t, strings.contains(shown, "Watching: bash:c\n"), "bare")
+	testing.expect(t, !strings.contains(shown, "(baseline: 3)"), "never a bare count")
+	atlas_cases_cleanup()
+}
+
+// Enter re-checks what the focused button acts on: a list changed since the last layout presses
+// nothing (the focus drops).
+@(test)
+cases_enter_after_list_change_presses_nothing :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	first := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	first[0], first[1] = ct_case("case_aaa_000000000001", "observed"), ct_case("case_bbb_000000000002", "observed")
+	atlas_cases.list.cases = first
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	testing.expect(t, ct_tab_to({what = .Case_Mute, idx = 0}), "Tab reaches A's Mute")
+	swapped := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	swapped[0], swapped[1] = first[1], first[0]
+	atlas_cases.list.cases = swapped // the list changed after the layout, before Enter
+	_ = ct_key(.ENTER)
+	testing.expect(t, ct_none(&h, "atlas_case_mute"), "nothing muted")
+	testing.expect(t, !atlas_cases.kbd.has, "the focus dropped")
+	atlas_cases_cleanup()
+}
+
+// Overlapping Draft Issue requests: only the latest one's reply opens.
+@(test)
+cases_overlapping_drafts_latest_wins :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0], cases[1] = ct_case("case_aaa_000000000001", "observed"), ct_case("case_bbb_000000000002", "observed")
+	for &c in cases do c.target_kind = "deckhand"
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	aid, _ := ct_cmd(&h, "atlas_case_issue_draft")
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 1})
+	bid, _ := ct_cmd(&h, "atlas_case_issue_draft")
+	ct_reply(&h, aid, `"ok":true,"data":{"case_id":"case_aaa_000000000001","title":"A","body":"a","posted":false}`)
+	testing.expect(t, atlas_page.drawer == nil, "A's late reply opens nothing")
+	ct_reply(&h, bid, `"ok":true,"data":{"case_id":"case_bbb_000000000002","title":"B","body":"b","posted":false}`)
+	d, is := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
+	testing.expect(t, is && d.case_id == "case_bbb_000000000002", "B's draft")
+	atlas_cases_cleanup()
+}
+
 // The keyboard focus follows its Case, never its row: after a re-sort Enter mutes the Case it was
 // on, and once that Case is gone Enter presses nothing.
 @(test)
@@ -862,15 +938,23 @@ cases_preview_keeps_another_views_drawer :: proc(t: ^testing.T) {
 	defer atlas_page_cleanup()
 	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
 	cases[0] = ct_case("case_cut_000000000001", "observed")
-	cases[0].core_stamped = true
+	cases[0].core_stamped, cases[0].target_kind = true, "deckhand"
 	atlas_cases.list.cases = cases
 	atlas_page.res[.Cases].loaded = true
 	_ = ct_render()
 	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 5})
+	toast_clear()
 	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
 	_, kept := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
 	testing.expect(t, kept, "the other form stays")
 	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "no preview asked")
+	testing.expect(t, toast.text == "Close the open form first" && toast.err, "says why (preview)")
+	toast_clear()
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	_, kept = atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
+	testing.expect(t, kept, "the other form stays (draft)")
+	testing.expect(t, ct_none(&h, "atlas_case_issue_draft"), "no draft asked")
+	testing.expect(t, toast.text == "Close the open form first" && toast.err, "says why (draft)")
 	atlas_drawer_clear()
 	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
 	testing.expect(t, atlas_fix_drawer_open(), "with no other form: the preview")

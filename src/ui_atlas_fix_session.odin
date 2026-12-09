@@ -216,7 +216,10 @@ atlas_fix_click :: proc(h: Hit_Atlas) -> bool {
 			break
 		}
 		if atlas_op_in_flight(.Fix_Session_Open) do break // its reply decides first
-		if !atlas_cases_drawer_mine() do break // another view's form stays (closed with Esc or its Cancel)
+		if !atlas_cases_drawer_mine() {
+			toast_show(ATLAS_CASES_OTHER_FORM, err = true) // another view's form stays (closed with Esc or its Cancel)
+			break
+		}
 		cid := strings.clone(c.case_id, context.temp_allocator)
 		atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone(cid, runtime.heap_allocator())})
 		atlas_fix_preview(cid, 0)

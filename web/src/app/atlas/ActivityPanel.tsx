@@ -27,7 +27,7 @@ import {
 export const LEDGER_KINDS: ReadonlyArray<readonly [string, string]> = [
   ["", "All"],
   ["memory", "memory"],
-  ["prompt", "rule"],
+  ["prompt", "rules & prompts"],
   ["skill", "skill"],
   ["policy", "policy"],
   ["mod", "mod"],

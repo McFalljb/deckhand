@@ -3800,7 +3800,7 @@ Problems** and **Activity & Audit**. What a browser can do in each:
   Report** are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
   **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
-  the **Change Log** with its kind filter (All, memory, rule, skill, policy, mod), **Check
+  the **Change Log** with its kind filter (All, memory, rules & prompts, skill, policy, mod), **Check
   Integrity** and each change's **Undo**; and the adopted files and dismissed suggestions,
   read-only (restoring them is at the Mac). **Undo since** (every change in the last hour, day or
   week) is at the Mac only: Deckhand refuses it from a browser or another machine.

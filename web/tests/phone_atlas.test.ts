@@ -2113,7 +2113,7 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
     await flush();
     assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "skill"), "kind filter");
     commands.length = 0;
-    button("rule")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    button("rules & prompts")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "prompt"), "a rule is recorded as a prompt");
   });

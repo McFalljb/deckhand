@@ -46,7 +46,7 @@ test("Activity: each kind chip sends a kind ledger_list takes (rule is a prompt)
     await mount(bundle, root, app, "history_safety");
     const group = root.find((el) => el.getAttribute("aria-label") === "Change log kind")!;
     const chips = group.findAll((el) => el.localName === "button");
-    assert.deepEqual(chips.map(text), ["All", "memory", "rule", "skill", "policy", "mod"]);
+    assert.deepEqual(chips.map(text), ["All", "memory", "rules & prompts", "skill", "policy", "mod"]);
     for (const [i, [k]] of (bundle.LEDGER_KINDS as Array<[string, string]>).entries()) {
       commands.length = 0;
       chips[i].click();

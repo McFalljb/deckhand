@@ -636,3 +636,44 @@ pr6_memory_search_mode_keyboard_never_reaches_hidden_edit :: proc(t: ^testing.T)
 	testing.expect(t, !atlas_op_in_flight(.Memory_Write_Update), "Enter rewrote nothing")
 	atlas_memory_edit_close()
 }
+
+// PR 6 review: a moved Atlas view's card button goes where that view lives now: Extensions & Mods to
+// Settings › Extensions & Mods, Jobs to the left sidebar's Jobs tab, Skills & Rules to Settings ›
+// Subagents (clicked where the button is drawn).
+@(test)
+pr6_atlas_legacy_redirect_cards_go_where_the_view_lives :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	saved_state := state^
+	defer {
+		settings_page_off()
+		ui_hover = nil
+		state^ = saved_state
+	}
+	for view in ([3]core.Atlas_View{.Mods, .Jobs, .Skills_Rules}) {
+		settings_page_off()
+		core.inbox_drain()
+		state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, left_tab = .Sessions}}
+		hs := core.Open_Session{id = 71, home = true, cwd = "/tmp"}
+		append(&hs.tabs, core.Tab{id = 711, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+		append(&hs.tabs, core.Tab{id = 712, title = "Moved", kind = core.Atlas_View_Tab{view = view}, pinned = true})
+		hs.active_tab = 712
+		core.session_panes_init(&hs)
+		append(&state.open_sessions, hs)
+		state.home, state.current_session, state.home_open = 71, 71, true
+		for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+		btn := clay.GetElementData(clay.ID("atlas_legacy_go", u32(view)))
+		if !testing.expectf(t, btn.found, "%v: the card's button", view) do continue
+		b := btn.boundingBox
+		h, ok := chrome_hit({b.x + b.width / 2, b.y + b.height / 2}).(Hit_Atlas)
+		if !testing.expectf(t, ok, "%v: the button is an Atlas hit", view) do continue
+		atlas_page_click(h)
+		core.inbox_drain()
+		switch view {
+		case .Mods:         testing.expect(t, settings_page_shown() && spage.section == .Mods, "Extensions & Mods: Settings › Extensions & Mods")
+		case .Jobs:         testing.expect(t, !settings_page_shown() && state.layout.left_tab == .Jobs, "Jobs: the left sidebar's Jobs tab")
+		case .Skills_Rules: testing.expect(t, settings_page_shown() && spage.section == .Subagents, "Skills & Rules: Settings › Subagents")
+		case .Inbox, .Memory, .Insights, .History_Safety:
+		}
+	}
+}

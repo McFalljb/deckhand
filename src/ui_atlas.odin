@@ -56,7 +56,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Start,
 	Notes,
 	Open_Inbox,
-	Open_Skills_Rules,
 	Open_Atlas_Settings,
 	Open_Policies, // the nudge bar's Why?: Settings → Policies
 	Atlas_Learns,
@@ -194,6 +193,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Rule_Reject,
 	Rule_Drift_Lint,
 	Rule_Prune,
+	Legacy_Go, // a moved Atlas view's card button: where it lives now (idx = its core.Atlas_View; atlas_page_open)
 }
 
 Hit_Atlas :: struct {
@@ -1288,11 +1288,10 @@ atlas_tab_legacy_redirect :: proc(view: core.Atlas_View, w: f32) {
 	th := theme()
 	msg := "This configuration surface now lives in Settings."
 	btn_lbl := "Open Settings →"
-	hit := Hit_Atlas{what = .Open_Atlas_Settings}
+	hit := Hit_Atlas{what = .Legacy_Go, idx = int(view)}
 	if view == .Skills_Rules {
 		msg = "Instructions, Subagents, Skills, and Policies now live in Settings."
 		btn_lbl = "Open Settings → Subagents"
-		hit = {what = .Open_Skills_Rules}
 	} else if view == .Mods {
 		msg = "Extensions & Mods configuration now lives in Settings."
 		btn_lbl = "Open Settings → Extensions & Mods"
@@ -1383,12 +1382,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	#partial switch h.what {
 	case .Open_Inbox:
 		atlas_page_open(.Inbox)
-	case .Open_Skills_Rules:
-		settings_page_open(.Subagents)
 	case .Open_Atlas_Settings:
 		settings_page_open(.Atlas)
 	case .Open_Policies:
 		settings_page_open(.Policies)
+	case .Legacy_Go:
+		if h.idx >= 0 && h.idx <= int(max(core.Atlas_View)) do atlas_page_open(atlas_view_to_tab(core.Atlas_View(h.idx)))
 	case .Model:
 		if ht := core.home_tab(); ht != nil do ui_do(core.Focus_Tab{ht.id})
 		action_run("agent_model")

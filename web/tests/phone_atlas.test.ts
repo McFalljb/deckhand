@@ -2065,7 +2065,7 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
     const expectedChecks: Array<[number, string, RegExp]> = [
       [1002, "inbox", /Inbox/],
       [1003, "memory", /What Atlas knows/],
-      [1004, "insights", /Problems & Investigation.*Model & Role Routing Telemetry.*Rules Hygiene & Weekly Curator/],
+      [1004, "insights", /Cases.*Model & Role Routing Telemetry.*Curator Inventory.*Rules Hygiene & Weekly Curator/],
       [1005, "mods", /Extensions & Mods configuration now lives in Settings/],
       [1006, "jobs", /Scheduled Jobs live in the Left Sidebar/],
       [1007, "history_safety", /Live Safety Meters & Emergency Controls.*Change Log/],

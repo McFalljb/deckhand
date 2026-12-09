@@ -221,7 +221,7 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
 
 test("the web never sends the User_Here or browser-refused authoring commands (Atlas and Settings pages)", () => {
   const dirs = ["../src/app/atlas/", "../src/app/settings/"];
-  const files: string[] = [];
+  const files: string[] = [readFileSync(new URL("../src/app/AtlasPage.tsx", import.meta.url), "utf8")];
   for (const d of dirs) {
     const url = new URL(d, import.meta.url);
     if (!existsSync(url)) continue;
@@ -252,6 +252,15 @@ test("the web never sends the User_Here or browser-refused authoring commands (A
     "proposal_approve",
     "rule_approve",
     "skill_remove",
+    // Harness v3 (scope "Browser permissions"): this Mac's user's only
+    "atlas_case_mute",
+    "atlas_case_unmute",
+    "atlas_fix_session_open",
+    "atlas_health_retry",
+    "set_atlas_auto_investigate",
+    "set_atlas_model",
+    "set_investigator_model",
+    "proposal_dismiss",
   ]) {
     assert.equal(src.includes(`"${forbidden}"`), false, `the web must not send ${forbidden}`);
   }

@@ -9,6 +9,7 @@ import { Link, type LinkStatus, type Result, type WindowRequest } from "../link.
 import { AppCtx, useApp, wishes, type App, type Overlay, type ToastAction, shownSession } from "./ctx.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { SessionPanes } from "./Panes.tsx";
+import { AtlasPinned } from "./atlas/Pinned.tsx";
 import { Deck } from "./Deck.tsx";
 import { ModHintBars, RightPanels, TopBar } from "./Bars.tsx";
 import { ModPromptModal, Palette, useShortcuts } from "./Palette.tsx";
@@ -434,6 +435,11 @@ export function Main({ compact }: { compact: boolean }) {
                 <UsagePage onClose={() => app.go({ screen: "home" })} />
               ) : settings ? (
                 <SettingsPage onClose={() => app.go({ screen: "home" })} />
+              ) : cs?.home ? (
+                <div class="atlas-home" key={cs.id}>
+                  <AtlasPinned />
+                  <SessionPanes s={cs} />
+                </div>
               ) : cs ? (
                 <SessionPanes s={cs} key={cs.id} />
               ) : (

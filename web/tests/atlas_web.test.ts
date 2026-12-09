@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
 const EXPORTS = `
   export { AtlasViewPanel } from "./AtlasPage.tsx";
@@ -95,43 +95,28 @@ test("Activity: reads on opening that fail show inline and toast nothing", async
   });
 });
 
-test("Insights: opening it only reads (no curator_report); problem filters send their arguments; Run Curator Report fills the routing table", async () => {
+test("Insights: opening it only reads (Cases with muted ones, the overview, the rules; no curator_report); Run Curator Report fills the routing table", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const routing = { window_days: 30, qualifying_cells: 1, min_sessions: 5, recommendations: [], role_recommendations: [], role_cells: [{ agent_role: "reviewer", provider: "anthropic", model: "m1", runs: 9, success_rate: 1, error_rate: 0, avg_tokens: 10, avg_cost_usd: 0.1, avg_duration_ms: 100 }] };
     const { app, commands, toasts } = toastingApp((c) =>
       c.type === "atlas_overview"
-        ? { ok: true, data: { routing_recommendations_count: 2, routing_top_recommendation: "use m1 for reviews" } }
+        ? { ok: true, data: { routing_recommendations_count: 2, routing_top_recommendation: "use m1 for reviews", curator_inventory: { skills: 12, agent_skills: 3, papercuts: 4, ts: Math.floor(Date.now() / 1000) - 7200 } } }
         : c.type === "curator_report"
           ? { ok: true, data: { routing } }
           : { ok: true, data: {} },
     );
     await mount(bundle, root, app, "insights");
-    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_overview", "atlas_problems", "rule_list"]);
-    assert.deepEqual(commands.find((c) => c.type === "atlas_problems"), { type: "atlas_problems", days: 14, limit: 25 });
+    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "rule_list"]);
+    assert.deepEqual(commands.find((c) => c.type === "atlas_cases_list"), { type: "atlas_cases_list", include_muted: true });
+    assert.equal(commands.some((c) => c.type === "atlas_problems"), false, "no standalone Problems list: Problems are a detector Case's drill-down");
+    assert.equal(root.find((el) => el.getAttribute("aria-label") === "Problem window"), null);
     assert.match(text(root), /2 routing recommendations from recent sessions: use m1 for reviews/);
     assert.match(text(root), /Run Curator Report \(below\) for the full table, including subagent roles\./);
     assert.doesNotMatch(text(root), /last curator report/);
-
-    const window = root.find((el) => el.getAttribute("aria-label") === "Problem window")!;
-    const days = window.findAll((el) => el.localName === "button");
-    assert.deepEqual(days.map((b) => b.getAttribute("aria-pressed")), ["false", "true", "false"]);
-    commands.length = 0;
-    days[2].click();
-    await flush();
-    assert.deepEqual(commands, [{ type: "atlas_problems", days: 30, limit: 25 }]);
-    assert.deepEqual(days.map((b) => b.getAttribute("aria-pressed")), ["false", "false", "true"]);
-    const select = (label: string) => root.find((el) => el.localName === "select" && el.getAttribute("aria-label") === label)!;
-    commands.length = 0;
-    select("Detector").value = "polling_loop";
-    select("Detector").dispatchEvent(new FakeEvent("change", { bubbles: true }));
-    await flush();
-    assert.deepEqual(commands, [{ type: "atlas_problems", days: 30, limit: 25, detector: "polling_loop" }]);
-    commands.length = 0;
-    select("Project").value = "1";
-    select("Project").dispatchEvent(new FakeEvent("change", { bubbles: true }));
-    await flush();
-    assert.deepEqual(commands, [{ type: "atlas_problems", days: 30, limit: 25, detector: "polling_loop", project_id: 1 }]);
+    // the curator inventory, beside Routing Telemetry
+    const pair = root.one("atlas-insights-pair")!;
+    assert.match(text(pair), /Model & Role Routing Telemetry.*Curator Inventory ?Skills ?12 ?Made by agents ?3 ?Papercuts ?4 ?Counted 2h ago by the weekly sweep\./);
 
     commands.length = 0;
     root.button("Run Curator Report")!.click();
@@ -165,7 +150,7 @@ test("Insights: Queue Pruning Proposals reports the reply; a failed button comma
     );
     await mount(bundle, root, app, "insights");
     assert.deepEqual(toasts, [], "reads on opening never toast");
-    assert.ok(root.all("atlas-warn-line").length >= 3, "problems, routing summary and rules show their errors");
+    assert.ok(root.all("atlas-warn-line").length >= 3, "Cases, routing summary and rules show their errors");
     readsFail = false;
 
     assert.equal(root.find((el) => el.localName === "button" && /^Check Pruning/.test(el.textContent.trim())), null);
@@ -192,20 +177,21 @@ test("Insights: Queue Pruning Proposals reports the reply; a failed button comma
   });
 });
 
-test("Insights: a failed Problems load clears the last filter's rows and shows the error inline", async () => {
+test("Insights: a failed Cases load clears the last list's rows and shows the error inline", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
-    const problem = { id: "p1", detector: "polling_loop", title: "sleep-poll in CI", count: 4, sessions: 2, days: 14, total_ms: 0, trend: "", status: "open", top_ops: [] };
+    const row = { case_id: "case_a", source_kind: "papercut", severity_tier: 2, status: "observed", title: "sleep-poll in CI", muted: false, core_stamped: true, evidence_refs: [] };
+    let fail = false;
     const { app, toasts } = toastingApp((c) =>
-      c.type === "atlas_problems" ? (c.days === 30 ? { ok: false, error: "problems timed out" } : { ok: true, data: { problems: [problem] } }) : { ok: true, data: {} },
+      c.type === "atlas_cases_list" ? (fail ? { ok: false, error: "cases timed out" } : { ok: true, data: { cases: [row], muted_count: 0, verifying: [] } }) : { ok: true, data: {} },
     );
     await mount(bundle, root, app, "insights");
     assert.match(text(root), /sleep-poll in CI/);
-    const window = root.find((el) => el.getAttribute("aria-label") === "Problem window")!;
-    window.findAll((el) => el.localName === "button")[2].click();
+    fail = true;
+    root.button("Refresh")!.click();
     await flush();
-    assert.doesNotMatch(text(root), /sleep-poll in CI/, "no 14d rows under the 30d chip");
-    assert.match(text(root.one("atlas-warn-line")), /problems timed out/);
+    assert.doesNotMatch(text(root), /sleep-poll in CI/, "no stale rows under a failed read");
+    assert.match(text(root.one("atlas-warn-line")), /cases timed out/);
     assert.deepEqual(toasts, []);
   });
 });

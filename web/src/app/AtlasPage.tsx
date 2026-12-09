@@ -3,7 +3,11 @@
 //   - Chat (Atlas terminal, or Start Atlas empty state)
 //   - Inbox (pending proposals from proposal_list; local-Mac-only approval note): atlas/InboxPanel.tsx
 //   - Memory (memory_list, memory_search, memory_open, memory_rebuild): atlas/MemoryPanel.tsx
-//   - Insights & Problems (atlas_problems, routing telemetry, rules hygiene): atlas/InsightsPanel.tsx
+//   - Insights & Problems (Cases with their Problem details, routing telemetry and the curator
+//     inventory, rules hygiene): atlas/InsightsPanel.tsx
+// Pinned above the tabs on every tab: the Harness Health banner (only while paused) and the
+// Receipts strip (only with a verified fix): atlas/Pinned.tsx (desktop: App.tsx, over the Atlas
+// session's panes; a phone: this page's drawer).
 //   - Activity & Audit (safety meters, pauses, change log with Undo / Undo since, adoptions,
 //     dismissed suggestions): atlas/ActivityPanel.tsx
 // The views the window moved out of Atlas (skills_rules, mods, jobs: still names a saved workspace
@@ -23,6 +27,7 @@ import { AtlasInboxPanel } from "./atlas/InboxPanel.tsx";
 import { AtlasMemoryPanel } from "./atlas/MemoryPanel.tsx";
 import { AtlasInsightsPanel } from "./atlas/InsightsPanel.tsx";
 import { AtlasActivityPanel } from "./atlas/ActivityPanel.tsx";
+import { AtlasPinned } from "./atlas/Pinned.tsx";
 
 export type AtlasTab = "chat" | "inbox" | "memory" | "insights" | "history";
 export type AtlasViewId = "inbox" | "memory" | "skills_rules" | "mods" | "jobs" | "history_safety" | "insights";
@@ -170,6 +175,7 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
         <span class="spacer" />
         <IconButton small={!phone} icon="close" label={`Close ${name}`} run={closePage} />
       </header>
+      <AtlasPinned />
 
       <div class="atlas-page-body">
         {tab === "chat" ? (

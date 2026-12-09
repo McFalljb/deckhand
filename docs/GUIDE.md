@@ -3402,7 +3402,7 @@ definition: the form only writes it.
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
   is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
   (always, attention, never); **Advanced** (folded): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and a **Check** command (written as the note's `## Check` block).
-- **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**.
+- **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
 - **Open in Editor** (when editing an existing job) closes the sheet and opens the job's note in an

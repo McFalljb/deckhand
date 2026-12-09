@@ -299,3 +299,102 @@ job_sheet_keyboard_never_reaches_hidden_fields :: proc(t: ^testing.T) {
 	send({type = .CHAR, char_code = '!'})
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Hidden keys!")
 }
+
+// PR 6 review: Run History's Open summary is Open in Editor's twin: with a clean form the sheet
+// closes; with unsaved changes it asks first (Keep editing keeps them; the prompt's Open summary
+// discards them and closes). And Tab into an Advanced field below the fold scrolls the form to it.
+@(test)
+job_sheet_open_summary_asks_when_dirty_and_tab_scrolls_advanced :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/dh-jssum-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(notes)
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		job_sheet.runs = nil
+		core.inbox_drain()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+	note, nerr := job_form_new_note(Job_Form{name = "Summaries", for_project = "none", folder = "~", schedule = "manual", prompt = "Check status.", access = "read", notify = "always"}, "sm1234", "2026-12-01")
+	testing.expect_value(t, nerr, "")
+	testing.expect(t, core.run_command(core.Job_Save{text = note}, ui).ok)
+	core.jobs_rows_build()
+	summary := fmt.tprintf("%s/summary.md", dir)
+	_ = os.write_entire_file(summary, transmute([]u8)string("# Run\n"))
+	runs := make([]Job_Sheet_Run_Wire, 1, context.temp_allocator)
+	runs[0] = {run = "r1", summary_path = summary}
+	open_history :: proc(t: ^testing.T, runs: []Job_Sheet_Run_Wire) -> bool {
+		r := core.run_command(core.Job_Sheet{open = true, job = "sm1234"}, {kind = .UI})
+		if !testing.expect(t, r.ok && job_sheet_open(), r.error) do return false
+		job_sheet.runs_loaded = true
+		sheet_click({what = .Tab_History})
+		job_sheet.runs = runs
+		return true
+	}
+
+	// clean: the sheet closes
+	if !open_history(t, runs[:]) do return
+	sheet_click({what = .Run_Open, index = 0})
+	core.inbox_drain()
+	testing.expect(t, !job_sheet_open(), "a clean form: Open summary closes the sheet")
+
+	// dirty: asked first
+	if !open_history(t, runs[:]) do return
+	tf_set(&job_sheet.fields[.Name], "Summaries (edited)")
+	sheet_click({what = .Run_Open, index = 0})
+	core.inbox_drain()
+	testing.expect(t, job_sheet_open() && job_sheet.open_armed, "unsaved changes: it asks")
+	_ = ui_layout(1280, 800)
+	testing.expect(t, clay.GetElementData(clay.ID("jsfoot_confirm")).found, "the prompt's Open summary shows")
+	sheet_click({what = .Keep_Editing})
+	testing.expect(t, job_sheet_open() && !job_sheet.open_armed, "Keep editing")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Summaries (edited)")
+	sheet_click({what = .Run_Open, index = 0})
+	sheet_click({what = .Confirm_Prompt})
+	core.inbox_drain()
+	testing.expect(t, !job_sheet_open(), "the prompt's Open summary discards and closes")
+	testing.expect_value(t, job_sheet.open_target, "")
+
+	// Tab into Advanced below the fold scrolls jobsheet_left to the field
+	r := core.run_command(core.Job_Sheet{open = true, job = "sm1234"}, ui)
+	if !testing.expect(t, r.ok && job_sheet_open(), r.error) do return
+	job_sheet.advanced = true
+	job_sheet.focus = .Prompt
+	for _ in 0 ..< 2 do _ = ui_layout(1280, 600)
+	left := clay.GetElementData(clay.ID("jobsheet_left")).boundingBox
+	below := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Check))).boundingBox
+	testing.expectf(t, below.y > left.y + left.height, "the Check field starts below the fold (%.0f > %.0f)", below.y, left.y + left.height)
+	for job_sheet.focus != .Check {
+		e := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
+		_ = job_sheet_event(&e)
+		for _ in 0 ..< 2 do _ = ui_layout(1280, 600)
+		if job_sheet.focus == .Name do break // wrapped: Check is not in the order
+	}
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Check)
+	left = clay.GetElementData(clay.ID("jobsheet_left")).boundingBox
+	fb := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Check))).boundingBox
+	testing.expectf(t, fb.y >= left.y - 0.5 && fb.y + fb.height <= left.y + left.height + 0.5, "Tab scrolled to Check (%.0f..%.0f in %.0f..%.0f)", fb.y, fb.y + fb.height, left.y, left.y + left.height)
+}

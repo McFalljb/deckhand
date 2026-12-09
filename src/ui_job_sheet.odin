@@ -149,7 +149,8 @@ Job_Sheet_UI :: struct {
 	discard:      bool, // Cancel / Esc opened inline "Discard unsaved changes?" prompt
 	stale:        bool, // Save was refused: the note changed on disk since it was read (Reload shows)
 	reload_armed: bool, // Reload opened inline "Discard unsaved changes and reload from disk?" prompt
-	open_armed:   bool, // Open in Editor opened inline "Discard unsaved changes and open in Editor?" prompt
+	open_armed:   bool, // Open in Editor / Open summary opened inline "Discard unsaved changes and open …?" prompt
+	open_target:  string, // heap: the file open_armed opens ("" = the job's note; else a run's summary.md)
 	path:         string, // heap: the note edited ("" = new)
 	job_id:       string, // heap: existing job's id (for Job_Runs history)
 	orig:         string, // heap: its text when opened (Save refuses when the file changed since)
@@ -716,7 +717,7 @@ sheet_confirm_accept :: proc() {
 	} else if u.reload_armed {
 		sheet_reload()
 	} else if u.open_armed {
-		sheet_open_editor()
+		sheet_open_editor(strings.clone(u.open_target, context.temp_allocator))
 	}
 }
 
@@ -745,20 +746,23 @@ sheet_mode :: proc() {
 	set_s(&u.err, "")
 }
 
-// Open in Editor (existing job): closes the sheet and opens the job's note in Deckhand's editor.
-// With unsaved changes, asks first (again: discards and opens).
+// Open in Editor (existing job): closes the sheet and opens the job's note in Deckhand's editor;
+// target (a run's summary.md, Run History's Open summary) instead of the note when given. With
+// unsaved changes, asks first (again: discards and opens).
 @(private = "file")
-sheet_open_editor :: proc() {
+sheet_open_editor :: proc(target := "") {
 	u := &job_sheet
-	if u.path == "" do return
+	path := strings.clone(target != "" ? target : u.path, context.temp_allocator)
+	if path == "" do return
 	if !u.open_armed && sheet_now_text() != u.start {
 		u.open_armed = true
 		u.discard = false
 		u.reload_armed = false
+		set_s(&u.open_target, target)
 		return
 	}
-	path := strings.clone(u.path, context.temp_allocator)
 	u.open_armed = false
+	set_s(&u.open_target, "")
 	job_sheet_close_menus()
 	ui_do(core.Job_Sheet{open = false})
 	ui_do(core.Open_File{path = path})
@@ -1358,7 +1362,7 @@ job_sheet_layout :: proc(w, h: f32) {
 			// the footer: explicit inline confirmation prompt when dirty-dismissing, else validation + buttons
 			_, verr := job_sheet_note()
 			if sheet_confirm_active() {
-				prompt_msg := u.discard ? "Discard unsaved changes?" : u.open_armed ? "Discard unsaved changes and open in Editor?" : "Discard unsaved changes and reload from disk?"
+				prompt_msg := u.discard ? "Discard unsaved changes?" : u.open_armed ? (u.open_target != "" ? "Discard unsaved changes and open this run's summary?" : "Discard unsaved changes and open in Editor?") : "Discard unsaved changes and reload from disk?"
 				if clay.UI(clay.ID("jobsheet_foot"))({
 					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 					backgroundColor = cc(with_alpha(th.waiting, 0.12)),
@@ -1376,7 +1380,7 @@ job_sheet_layout :: proc(w, h: f32) {
 					} else if u.reload_armed {
 						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", true, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), "Enter")
 					} else if u.open_armed {
-						button(clay.ID("jsfoot_confirm"), "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), "Enter")
+						button(clay.ID("jsfoot_confirm"), u.open_target != "" ? "Open summary" : "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), "Enter")
 					}
 				}
 			} else {
@@ -1516,17 +1520,8 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		}
 	case .Runs_Refresh:
 		if !u.runs_op.active do job_sheet_runs_refresh()
-	case .Run_Open:
-		if h.index >= 0 && h.index < len(u.runs) {
-			sp := strings.clone(u.runs[h.index].summary_path, context.temp_allocator)
-			if sp != "" {
-				if sheet_now_text() == u.start {
-					job_sheet_close_menus()
-					ui_do(core.Job_Sheet{open = false})
-				}
-				ui_do(core.Open_File{path = sp})
-			}
-		}
+	case .Run_Open: // as Open in Editor: the sheet closes, asking first when the form has changes
+		if h.index >= 0 && h.index < len(u.runs) && u.runs[h.index].summary_path != "" do sheet_open_editor(u.runs[h.index].summary_path)
 	}
 }
 
@@ -1620,6 +1615,7 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 			nf := &u.fields[u.focus]
 			nf.cursor = len(nf.buf)
 			nf.anchor = nf.cursor
+			scroll_keep_visible(clay.ID("jobsheet_left"), clay.ID("jsfield", u32(u.focus))) // an Advanced field below the fold
 		case .ENTER, .KP_ENTER:
 			if f.multiline do tf_insert(f, "\n")
 			else do sheet_save()

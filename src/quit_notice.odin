@@ -1,16 +1,19 @@
 package main
 
-// The first time the window closes over a separate core (once per data dir: QUIT_NOTICE_FILE): a
-// bar in the window, in the confirmation bar's place, says the sessions run on and how to stop
-// them. The close waits for it: Close Window (or Enter, or closing again) writes the file and
-// closes; Stop All Sessions and Quit… is the menu's; Cancel (or Esc) keeps the window.
+// A separate core's window closing (QUIT_REQUESTED, every route: the close button, ⌘Q, the menu's
+// and palette's Quit, the Dock's Quit). The first time on a data dir (QUIT_NOTICE_FILE) a bar in
+// the window, in the confirmation bar's place, says the sessions run on and how to stop them, and
+// the close waits for it: Close Window (or closing again) closes; Stop All Sessions and Quit… is
+// the menu's; Cancel keeps the window. Like the confirmation bar it takes clicks, never keys.
 //
 // Never an AppKit alert: it ran inside sokol's QUIT_REQUESTED, and its modal session kept the
-// display link's frames running, each calling -performClose: again (sokol_app.h, _sapp_macos_frame,
-// while quit_requested holds), which AppKit refused with a beep many times a second.
+// display link's frames running, each calling -performClose: again while sokol's quit_requested
+// held (sokol_app.h:6190, _sapp_macos_frame), which AppKit refused with a beep many times a second.
+// So the quit is cancelled first, and nothing modal runs in that callback.
 
 import "core:fmt"
 import "core:os"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -31,70 +34,92 @@ QUIT_NOTICE_IDS := [Hit_Quit_Notice]string {
 	.Close    = "quit_notice_close",
 }
 
-quit_notice_shown: bool
+quit_notice: struct {
+	shown:    bool,
+	shown_at: time.Tick, // a second close sooner than BAR_GUARD after is not an answer (a held ⌘Q)
+	answered: bool, // Close Window: the next close goes ahead (kept here: the marker may not be writable)
+	dock:     bool, // the close is the Dock's Quit (on_terminate): the app comes forward for the bar
+}
 
-// QUIT_REQUESTED with a separate core, before the window closes: true when this close is the
-// first (the notice shows instead; the caller cancels the quit). Closing again while it shows is
-// its Close Window.
-quit_notice_due :: proc() -> bool {
-	if quit_notice_shown {
-		quit_notice_seen()
-		return false
+Quit_Close :: enum u8 {
+	Close, // the window closes; the core runs on
+	Unsaved, // files with unsaved changes: the window stays
+	Notice, // the first close: the bar shows, the window stays until it is answered
+	Ignore, // a second close right after the bar showed: the window stays
+}
+
+// What a separate core's close does now (true: it goes ahead). main.odin's QUIT_REQUESTED.
+quit_close_separate :: proc(unsaved: bool) -> (go_on: bool) {
+	dock := quit_notice.dock
+	quit_notice.dock = false
+	switch quit_close_decide(unsaved, time.tick_now()) {
+	case .Close:
+		return true
+	case .Unsaved:
+		sapp.cancel_quit()
+		toast_show(client.lost ? "Save (⌘S) or close the files with unsaved changes first: Deckhand's background core is gone" : "Save or close the files with unsaved changes first: the window closes, the sessions run on", true)
+	case .Ignore:
+		sapp.cancel_quit()
+	case .Notice:
+		sapp.cancel_quit()
+		// in sight: a minimised window comes back, raised without taking the keyboard; the Dock's
+		// Quit (a click on Deckhand) brings the app forward, from another Space too
+		if window_minimised() do window_restore()
+		window_raise_without_focus()
+		if dock do app_activate()
+		if core.autotest_active do fmt.println(dock ? "[autotest] quit notice shown (activating)" : "[autotest] quit notice shown")
 	}
-	if core.home_root == "" do return false
-	return !os.exists(fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE))
+	return false
 }
 
-// The notice shows (in sight: a minimised window comes back, raised without taking the keyboard).
-quit_notice_open :: proc() {
-	quit_notice_shown = true
+// The decision, and the notice's state with it. The marker is written only as the window closes
+// after Close Window (a close the unsaved-files guard stops asks again next time).
+quit_close_decide :: proc(unsaved: bool, now: time.Tick) -> Quit_Close {
+	if core.app_quitting do return .Close // a confirmed quit (Stop All, the core's): asked already
+	if unsaved {
+		quit_notice.answered = false
+		return .Unsaved
+	}
+	if app.closing do return .Close
+	if client.lost { 	// the core is gone (the give-up, Take Back's Quit): nothing runs on to tell of
+		quit_notice.shown = false
+		return .Close
+	}
+	if quit_notice.shown {
+		if time.tick_diff(quit_notice.shown_at, now) < BAR_GUARD do return .Ignore
+		quit_notice.shown, quit_notice.answered = false, true // closing again: Close Window
+		app.redraw = true
+	}
+	if quit_notice.answered {
+		_ = os.write_entire_file(fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE), transmute([]u8)string("shown\n"))
+		return .Close
+	}
+	if core.home_root == "" || os.exists(fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE)) do return .Close
+	quit_notice.shown, quit_notice.shown_at = true, now
 	app.redraw = true
-	if window_minimised() do window_restore()
-	window_raise_without_focus()
-	if core.autotest_active do fmt.println("[autotest] quit notice shown")
+	return .Notice
 }
 
-// Answered with Close Window: not asked again on this data dir.
-@(private = "file")
-quit_notice_seen :: proc() {
-	quit_notice_shown = false
-	app.redraw = true
-	path := fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE)
-	_ = os.write_entire_file(path, transmute([]u8)string("shown\n"))
-}
+// ⌘Q's auto-repeat while the bar shows: not a second close (main.odin's ⌘Q).
+quit_notice_key_repeat :: proc(e: ^sapp.Event) -> bool {return quit_notice.shown && e.key_repeat}
 
 quit_notice_answer :: proc(h: Hit_Quit_Notice) {
-	if !quit_notice_shown do return
+	if !quit_notice.shown do return
 	if core.autotest_active do fmt.println("[autotest] quit notice:", h)
+	quit_notice.shown = false
+	app.redraw = true
 	switch h {
 	case .Cancel:
-		quit_notice_shown = false
-		app.redraw = true
-	case .Stop_All:
-		quit_notice_shown = false
-		app.redraw = true
-		action_run("quit_stop_sessions") // the core asks first, as from the menu
+	case .Stop_All: action_run("quit_stop_sessions") // the core asks first, as from the menu
 	case .Close:
-		quit_notice_seen()
-		app_request_quit() // closes now: the file is there
+		quit_notice.answered = true
+		app_request_quit()
 	}
-}
-
-// Enter is Close Window, Esc is Cancel, while the notice shows.
-quit_notice_event :: proc(e: ^sapp.Event) -> bool {
-	if !quit_notice_shown || e.type != .KEY_DOWN || e.key_repeat || e.modifiers != {} do return false
-	#partial switch e.key_code {
-	case .ENTER, .KP_ENTER: quit_notice_answer(.Close)
-	case .ESCAPE: quit_notice_answer(.Cancel)
-	case: return false
-	}
-	app.key_taken = true
-	return true
 }
 
 // Over the tabs, where the confirmation bar shows (ui.odin), with its look.
 quit_notice_bar :: proc() {
-	if !quit_notice_shown do return
+	if !quit_notice.shown do return
 	th := theme()
 	left, _ := column_widths()
 	bar_w := ui_win_w - left * app.dpi
@@ -119,16 +144,16 @@ quit_notice_bar :: proc() {
 }
 
 quit_notice_hit :: proc() -> Hit {
-	if !quit_notice_shown do return nil
+	if !quit_notice.shown do return nil
 	for id, h in QUIT_NOTICE_IDS do if clay.PointerOver(clay.ID(id)) do return h
 	return nil
 }
 
 quit_notice_tip :: proc(h: Hit_Quit_Notice) -> (label, keys: string) {
 	switch h {
-	case .Cancel: return "Keep the window open", "Esc"
+	case .Cancel: return "Keep the window open", ""
 	case .Stop_All: return "Quit Deckhand and stop every session and job (asks first)", ""
-	case .Close: return "Close the window: the sessions keep running in the background core", "Enter"
+	case .Close: return "Close the window: the sessions keep running in the background core", "⌘Q"
 	}
 	return "", ""
 }

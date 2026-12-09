@@ -274,8 +274,9 @@ Other files of the core and the window:
 
 - `<data dir>/window-floor`: one `X.Y.Z` line, the newest window version that attached, so a core
   that starts again still refuses an older window (PROTOCOL.md §5a).
-- `<data dir>/background-core-noticed`: an empty marker, written by the window once the first
-  ⌘Q's notice (the sessions run on) was shown.
+- `<data dir>/background-core-noticed`: a marker (one line, `shown`), written by the window as it
+  closes after the first close's notice (the sessions run on) was answered with Close Window or a
+  second ⌘Q. Until it exists, a close over a background core shows that notice first.
 - `<data dir>/machines.json` (`0600`): the machines added in Settings › Machines
   (`src/core/machines.odin`): `{"next": N, "machines": [{no, name, target, os, arch, core_path,
   via?}]}`; numbers come from `next` and are never reused. Written atomically when a machine is

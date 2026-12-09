@@ -472,7 +472,9 @@ on_terminate :: proc "c" (logout: c.int) -> c.int {
 	switch quit_route(from, client_separate(), app_closing()) {
 	case .Terminate: return 1
 	case .Ask_Core: ui_do(core.Quit{})
-	case .Close_Window: app_request_quit()
+	case .Close_Window:
+		quit_notice.dock = true // the first close's notice brings the app forward (quit_notice.odin)
+		app_request_quit()
 	case .Stop_All: ui_do(core.Quit{stop_sessions = true})
 	}
 	return 0
@@ -737,7 +739,6 @@ event :: proc(e: ^sapp.Event) {
 	// a toast's action button renders at Z_TOAST (above modals), so it gets clicks first;
 	// non-button toasts and clicks outside the button return false and fall through to modals.
 	if toast_event(e) do return
-	if quit_notice_event(e) do return // the first close's notice: Enter closes the window, Esc keeps it (quit_notice.odin)
 	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input
 	// in top-most Z-layer order (ui_overlay.odin); ⌘Q still quits
 	if overlay_modal_event(e) do return
@@ -956,7 +957,7 @@ event :: proc(e: ^sapp.Event) {
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 {
 			#partial switch e.key_code {
 			case .C: if ktab != nil do ui_do(core.Copy_Selection{ktab.id})
-			case .Q: ui_do(core.Quit{})
+			case .Q: if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			// ⌘N: a chat (Chats; the harness picker, harness.odin); ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
 			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("new_chat")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
@@ -1164,20 +1165,9 @@ event :: proc(e: ^sapp.Event) {
 		// a separate core: the window closes, the core and its sessions run on (quit_route)
 		if client_separate() {
 			app.close_asked = {}
-			if !core.app_quitting && len(tab_views_unsaved_paths()) > 0 {
-				sapp.cancel_quit()
-				toast_show(client.lost ? "Save (⌘S) or close the files with unsaved changes first: Deckhand's background core is gone" : "Save or close the files with unsaved changes first: the window closes, the sessions run on", true)
-				return
-			}
-			// the first close: the notice in the window, and the close waits for it (quit_notice.odin).
-			// The quit is cancelled first: while sokol's quit_requested holds, each frame calls
-			// -performClose: (sokol_app.h:6190). So nothing modal runs in this callback: an AppKit
-			// alert here kept frames running in its modal session, and AppKit beeped at each close.
-			if !app_closing() && quit_notice_due() {
-				sapp.cancel_quit()
-				quit_notice_open()
-				return
-			}
+			// files with unsaved changes keep the window; the first close shows the notice, and the
+			// close waits for it; never a modal here (quit_notice.odin)
+			if !quit_close_separate(len(tab_views_unsaved_paths()) > 0) do return
 			app.closing = true
 			platform_hide_windows()
 			if core.autotest_active do fmt.println("[autotest] quit: windows hidden")
@@ -1650,7 +1640,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			case ._1 ..= ._9, .GRAVE_ACCENT: // ⌥⌘1–⌥⌘6, ⌥⌘` ⌥⇧⌘`: sessions (menubar.odin)
 				if alt do return false
 				if in_palette && e.key_code != .GRAVE_ACCENT do palette_run_index(palette.first + int(e.key_code) - int(sapp.Keycode._1))
-			case .Q:             ui_do(core.Quit{})
+			case .Q:             if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			}
 			return true
 		}

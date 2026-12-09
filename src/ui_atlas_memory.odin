@@ -1927,6 +1927,8 @@ atlas_memory_click :: proc(h: Hit_Atlas) -> bool {
 	case .Mem_Mode_Search:
 		if atlas_page.mem_mode != .Search {
 			atlas_page.mem_mode = .Search
+			// the keyboard goes to the search box: never to an Edit (or + Remember) box Search hides
+			if atlas_input_focused() && !atlas_input_is(.Mem_Search) do atlas_focus_set(.Mem_Search)
 		}
 	case .Mem_Filter_All:
 		if atlas_page.mem_filter != .All {

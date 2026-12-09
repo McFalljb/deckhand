@@ -1382,7 +1382,8 @@ job_sheet_layout :: proc(w, h: f32) {
 			} else {
 				msg := u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
 				if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
+					// Run History: nothing to save or edit as a note here (Form again for those)
+					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
 						cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
 						cfg.wrapMode = .Words
@@ -1390,7 +1391,7 @@ job_sheet_layout :: proc(w, h: f32) {
 					}
 					if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
 					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
-					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
 				}
 			}
 		}
@@ -1498,14 +1499,14 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 	case .Access:      u.access = h.index
 	case .Notify:      u.notify = h.index
 	case .Advanced:    u.advanced = !u.advanced
-	case .Mode:        sheet_mode()
+	case .Mode:        if !u.history_tab do sheet_mode()
 	case .Preview:     u.show_note = !u.show_note
 	case .Open_Editor:  sheet_open_editor()
 	case .Cancel:       sheet_cancel(from_button = true)
 	case .Keep_Editing:   u.discard, u.reload_armed, u.open_armed = false, false, false
 	case .Confirm_Prompt: sheet_confirm_accept()
 	case .Reload:         sheet_reload()
-	case .Save:           sheet_save()
+	case .Save:           if !u.history_tab do sheet_save()
 	case .Enabled_Toggle: if u.path != "" do u.disabled = !u.disabled
 	case .Tab_Form:       u.history_tab = false
 	case .Tab_History:
@@ -1564,6 +1565,16 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
 	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+	// the Run History tab shows no field: typing, paste, Tab, Enter and ⌘↩ go nowhere (Esc closes,
+	// ⌘Q quits); so for a focused field the last layout did not draw (ui.odin hidden_field_drops)
+	text_input := e.type == .CHAR || e.type == .CLIPBOARD_PASTED || (e.type == .KEY_DOWN && e.key_code != .ESCAPE && !(cmd && e.key_code == .Q))
+	if text_input && !sheet_confirm_active() && (u.history_tab || hidden_field_drops()) {
+		if e.type == .KEY_DOWN {
+			app.key_taken = true
+			app.redraw = true
+		}
+		return true
+	}
 	#partial switch e.type {
 	case .KEY_DOWN:
 		app.redraw = true

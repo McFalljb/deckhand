@@ -674,6 +674,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		tooltip_layout(w, h)
 	}
 	cmds := clay.EndLayout(0)
+	hidden_field_note() // the Atlas / Job Sheet field the keyboard is on: drawn this time? (hidden_field_drops)
 	chrome_scroll_sync()
 	if tab_drag.dirty do tab_drag_refresh()
 	files_drop_cache_rects()
@@ -681,6 +682,41 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	pane_motion_layout(cs) // split panes: dim, the focus line's glide, a zoom's outline (ui_pane_motion.odin)
 	if panels_scroll_clamp() do panels_clamped = true // drawn again at the clamped offset (ui_wants_frame)
 	return cmds
+}
+
+// The keyboard must not reach a field that is not on screen (a Job Sheet form field behind the Run
+// History tab, an Atlas Memory edit box behind the Search mode): after each layout, the guarded
+// field that had focus and whether that layout drew it. A field focused since then counts as
+// shown until the next layout draws (or does not draw) it.
+Hidden_Field :: struct {
+	box:   u32,
+	shown: bool,
+}
+hidden_field: Hidden_Field
+
+// The box of the focused field this guard covers: the Job Sheet's and Atlas's (0 = none).
+@(private = "file")
+hidden_field_box :: proc() -> clay.ElementId {
+	if mod_prompt_open() || picker_open() do return {}
+	if job_sheet_open() do return clay.ID("jsfield", u32(job_sheet.focus))
+	if action_item_open() || !atlas_input_focused() do return {}
+	_, _, box := atlas_focused_field()
+	return box
+}
+
+hidden_field_note :: proc() {
+	box := hidden_field_box()
+	hidden_field = {box.id, box.id != 0 && clay.GetElementData(box).found}
+}
+
+// True when the focused Job Sheet / Atlas field was not drawn by the last layout: its text, Enter
+// and ⌘↩ go nowhere, and an Atlas field loses the focus.
+hidden_field_drops :: proc() -> bool {
+	box := hidden_field_box()
+	if box.id == 0 || box.id != hidden_field.box || hidden_field.shown do return false
+	if !job_sheet_open() do atlas_focus_clear()
+	app.redraw = true
+	return true
 }
 
 // A text field's text (with an input method's composition at the caret);

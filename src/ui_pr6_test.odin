@@ -21,6 +21,7 @@ import "core:time"
 import "core"
 import cw "corewire"
 import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 P6_Harness :: struct {
@@ -496,4 +497,58 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "a normal open has no filter")
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip on a normal open")
+}
+
+// PR 6 review: Memory's Search mode never lets the keyboard rewrite an entry through the Edit box it
+// hides. Switching to Search moves the keyboard to the search box; and a focused Edit box the last
+// layout did not draw loses the focus: its text and Enter go nowhere (ui.odin hidden_field_drops).
+@(test)
+pr6_memory_search_mode_keyboard_never_reaches_hidden_edit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	saved_state := state^
+	defer {
+		atlas_page.focus_input = .None
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	hs := core.Open_Session{id = 61, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 611, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 612, title = "Memory", kind = core.Atlas_View_Tab{view = .Memory}, pinned = true})
+	hs.active_tab = 612
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 61, 61, true
+
+	edit_open :: proc() {
+		atlas_page.mem_edit_open = true
+		atlas_load_str_set(&atlas_page.mem_edit_id, "mem_a1")
+		atlas_page.mem_edit_version = 3
+		tf_set(&atlas_page.mem_edit_text, "Prefer small PRs")
+	}
+	send :: proc(ev: sapp.Event) {e := ev; _ = widget_event(&e)}
+
+	// 1. Browse with the Edit box focused, then the Search pill: the keyboard is the search box's
+	atlas_page.mem_mode = .Browse
+	edit_open()
+	state.focus_widget = "atlas_input"
+	atlas_page.focus_input = .Mem_Edit_Text
+	atlas_page_click({what = .Mem_Mode_Search})
+	testing.expect(t, atlas_page.mem_mode == .Search && atlas_page.focus_input == .Mem_Search, "Search takes the keyboard")
+
+	// 2. the guard: Search shows, the hidden Edit box has the keyboard (however it got it)
+	state.focus_widget = "atlas_input"
+	atlas_page.focus_input = .Mem_Edit_Text
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_mem_edit_text_b")).found, "the Edit box is not drawn in Search")
+	send({type = .CHAR, char_code = 'q'})
+	testing.expect(t, atlas_page.focus_input == .None, "the hidden box lost the keyboard")
+	atlas_page.focus_input = .Mem_Edit_Text // and again, Enter alone
+	send({type = .KEY_DOWN, key_code = .ENTER})
+	testing.expect_value(t, tf_text(&atlas_page.mem_edit_text), "Prefer small PRs")
+	testing.expect(t, !atlas_op_in_flight(.Memory_Write_Update), "Enter rewrote nothing")
+	atlas_memory_edit_close()
 }

@@ -24,33 +24,35 @@ USAGE_STALE_ALPHA :: 0.5 // a read over an hour old
 
 USAGE_MAX_FRAC :: 0.35 // of the right sidebar's height, so Action items, subagents and todos keep room
 
-// The user unfolded USAGE while the right sidebar's tab had open Action items (which fold it on
-// their own); cleared once that tab has none open.
-usage_ai_unfolded: bool
+// The tab whose open Action items the user looked past: a click on the USAGE header unfolded it
+// there just for now (0 = none). Its own: another tab with open items still folds USAGE, and
+// Settings, the Deck or a tab without items leave it be; it ends once that tab has none open.
+// Never the user's own fold (state.sidebar.folded[.Usage], saved), which the peek does not change.
+usage_peek_tab: u64
 
 // USAGE is folded: by the user, or on its own while the right sidebar's tab has open Action items
-// (until the user unfolds it). Called by the layout, so it clears usage_ai_unfolded when none are open.
+// (unless the user peeked on that tab). Called by the layout, so it ends the peek once its tab has
+// no open items.
 usage_folded :: proc() -> bool {
 	pt := core.right_panels_tab(core.cur_view())
-	open := pt != nil && core.tab_open_action_items_count(pt^) > 0
-	if !open do usage_ai_unfolded = false
-	return state.sidebar.folded[.Usage] || (open && !usage_ai_unfolded)
+	if pt == nil do return state.sidebar.folded[.Usage]
+	open := core.tab_open_action_items_count(pt^) > 0
+	if !open {
+		if pt.id == usage_peek_tab do usage_peek_tab = 0
+		return state.sidebar.folded[.Usage]
+	}
+	return pt.id != usage_peek_tab
 }
 
-// A click on the USAGE header: while open Action items fold it, unfold it just for now (and the
-// user's own fold too) or fold it again; otherwise the user's fold.
+// A click on the USAGE header: while the tab's open Action items fold it, unfold it there just for
+// now, or fold it again (the saved fold stays as it is); otherwise the user's own fold.
 usage_fold_click :: proc() {
 	pt := core.right_panels_tab(core.cur_view())
 	if pt == nil || core.tab_open_action_items_count(pt^) == 0 {
 		ui_do(core.Set_Sidebar_Folded{section = .Usage, folded = !state.sidebar.folded[.Usage]})
 		return
 	}
-	if usage_folded() {
-		usage_ai_unfolded = true
-		if state.sidebar.folded[.Usage] do ui_do(core.Set_Sidebar_Folded{section = .Usage, folded = false})
-	} else {
-		usage_ai_unfolded = false
-	}
+	usage_peek_tab = usage_folded() ? pt.id : 0
 	app.redraw = true
 }
 

@@ -1093,7 +1093,7 @@ Other machines' accounts come later.
 - **Folded** (click **USAGE**): one line per account, its fullest window (*5h 82% · 4m ago*).
 - **Room for the rest**: the section takes at most about a third of the sidebar's height; more
   accounts scroll inside it. While the tab has open **Action items**, USAGE folds on its own; click
-  **USAGE** to unfold it anyway (it stays unfolded until no Action item is open).
+  **USAGE** to unfold it anyway on that tab (until it has no open Action item; other tabs with open items keep it folded). That click never changes your own fold.
 - **Old numbers**: a row read more than an hour ago fades. Once a window's reset time has passed
   since the read, it says *reset at 15:40, no new data* instead of an old percent. A read that
   fails keeps the last numbers (the hover says why). After a restart the last numbers show again,

@@ -1,4 +1,12 @@
 // Atlas › Inbox: the pending proposals (proposal_list, atlas_overview), read-only in a browser.
+// One card shape for every kind (skill_patch, rule_proposal, triggered_lesson, fix_brief,
+// hygiene_cleanup, agents_md_promo and the older memory, skill, policy, customization and
+// subagent_profile): kind · target · "N min across M sessions (K repos)" · age, then the cause or
+// why, the kind's own body (from payload), the evidence refs (copyable text: a browser has no
+// transcript view to open them at their turn) and "Watching: …". Approve and Dismiss are at the Mac.
+// Loads use link.run: a failure shows inline (no toast) and clears the last list; when the overview
+// fails, the empty state says so instead of "Nothing needs you". Refresh also has the pinned strip
+// read again.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
@@ -8,12 +16,30 @@ import {
   type AtlasOverviewData,
   relTs,
   scopeLabel,
-  proposalRareBadge,
   proposalIsLoaded,
   proposalTitle,
   proposalDeliveryFallback,
   warnLine,
 } from "./shared.ts";
+import { refreshAtlasPinned } from "./Pinned.tsx";
+import {
+  FIX_BRIEF_APPROVE,
+  MAC_APPROVE,
+  MAC_FIX_SESSION,
+  UNVERIFIED_SOURCE,
+  cleanupItemLine,
+  evidenceRefs,
+  proposalKindLabel,
+  proposalTarget,
+  reachLine,
+  skillPatchLines,
+  triggerLine,
+  verifyingHeadline,
+  verifyingWhen,
+} from "./harness.ts";
+
+// The kinds whose body is their payload (shown on the card); the older kinds keep Details.
+const V2_KINDS = new Set(["skill_patch", "rule_proposal", "triggered_lesson", "fix_brief", "hygiene_cleanup", "agents_md_promo"]);
 
 export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; onWaitingChange?: (n: number) => void }) {
   const app = useApp();
@@ -22,19 +48,21 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
   const [propLoading, setPropLoading] = useState(false);
   const [propMsg, setPropMsg] = useState("");
   const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
+  const [ovErr, setOvErr] = useState("");
   const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   const loadProposals = async () => {
     const seq = ++seqRef.current;
     setPropLoading(true);
-    const [r, ov] = await Promise.all([
-      app.run({ type: "proposal_list", brief: true }),
-      app.run({ type: "atlas_overview" }),
-    ]);
+    const [r, ov] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), app.link.run({ type: "atlas_overview" })]);
     if (seq !== seqRef.current) return;
     setPropLoading(false);
+    const ovData = ov.ok && ov.data ? (ov.data as AtlasOverviewData) : null;
+    setOverview(ovData);
+    setOvErr(ov.ok ? "" : ov.error || "Could not load Atlas's overview");
     if (!r.ok) {
+      setProposals([]); // never the last list under a failed read
       setPropMsg(r.error || "Could not load Inbox suggestions");
       return;
     }
@@ -42,14 +70,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
     const nextProposals = Array.isArray(data.proposals) ? data.proposals : [];
     setProposals(nextProposals);
     setPropMsg("");
-    if (ov.ok && ov.data) {
-      const ovData = ov.data as AtlasOverviewData;
-      setOverview(ovData);
-      const waiting = ovData.total_pending !== undefined ? Number(ovData.total_pending) : nextProposals.length;
-      onWaitingChange?.(waiting);
-    } else {
-      onWaitingChange?.(nextProposals.length);
-    }
+    onWaitingChange?.(ovData && ovData.total_pending !== undefined ? Number(ovData.total_pending) : nextProposals.length);
   };
 
   useEffect(() => {
@@ -61,162 +82,268 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
   const pendingRulesCount = Number(overview?.pending_rules ?? 0);
   const pendingModsCount = Number(overview?.pending_mods ?? 0);
   const sessionsReviewed24h = Number(overview?.review_budget?.sessions_24h ?? 0);
+  const verifying = Array.isArray(overview?.verifying) ? overview!.verifying : [];
 
   return (
-          <div class="atlas-panel-scroll">
-            <div class="atlas-panel-bar">
-              <h3>Inbox</h3>
-              {inboxWaiting > 0 ? <span class="atlas-tag warn">{inboxWaiting} waiting</span> : null}
-              <span class="spacer" />
-              <button type="button" class="btn small" disabled={propLoading} onClick={() => void loadProposals()}>
-                {propLoading ? "Loading…" : "Refresh"}
-              </button>
+    <div class="atlas-panel-scroll">
+      <div class="atlas-panel-bar">
+        <h3>Inbox</h3>
+        {inboxWaiting > 0 ? <span class="atlas-tag warn">{inboxWaiting} waiting</span> : null}
+        <span class="spacer" />
+        <button
+          type="button"
+          class="btn small"
+          disabled={propLoading}
+          onClick={() => {
+            refreshAtlasPinned();
+            void loadProposals();
+          }}
+        >
+          {propLoading ? "Loading…" : "Refresh"}
+        </button>
+      </div>
+      <p class="muted small">
+        {phone
+          ? "Read-only on phone — approve in Deckhand on your Mac (click Take Back there while this phone holds the view)."
+          : "Review and approve on your Mac (click Take Back there if this browser holds the view)."}
+      </p>
+      {propMsg ? <p class="small atlas-warn-line atlas-wrap-text">{propMsg}</p> : null}
+      {ovErr ? <p class="small atlas-warn-line atlas-wrap-text">Atlas's overview: {ovErr}</p> : null}
+      {propMsg || (ovErr && proposals.length === 0) ? null : proposals.length === 0 && !propLoading ? (
+        <div class="atlas-card atlas-empty-card">
+          {pendingRulesCount > 0 ? (
+            <>
+              <strong>
+                {pendingRulesCount} rule {pendingRulesCount === 1 ? "suggestion" : "suggestions"} waiting on your Mac
+              </strong>
+              <p class="muted small">Open Atlas → Inbox on your Mac to review pending project rule suggestions.</p>
+            </>
+          ) : pendingModsCount > 0 ? (
+            <>
+              <strong>
+                {pendingModsCount} mod {pendingModsCount === 1 ? "approval" : "approvals"} waiting on your Mac
+              </strong>
+              <p class="muted small">Open Atlas → Inbox or Settings → Extensions &amp; Mods on your Mac to review pending Lua mod approvals.</p>
+            </>
+          ) : !atlasLearns && !verifying.length ? (
+            <>
+              <strong>Atlas learns is off</strong>
+              <p class="muted small">
+                When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
+              </p>
+            </>
+          ) : (
+            <>
+              <strong>{verifyingHeadline(verifying)}</strong>
+              {verifying.length ? (
+                <ul class="atlas-verify-list">
+                  {verifying.map((v) => (
+                    <li key={v.case_id} class="small atlas-wrap-text">
+                      {v.title || v.case_id} <span class="muted">· {verifyingWhen(v)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <p class="muted small">
+                {sessionsReviewed24h > 0 ? `Reviewed ${sessionsReviewed24h} ${sessionsReviewed24h === 1 ? "session" : "sessions"} today. ` : ""}
+                Suggestions and fixes that need you will appear here.
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <div class="atlas-list">
+          {proposals.map((p) => (
+            <InboxCard key={p.id} p={p} phone={phone} open={expandedPropId === p.id} toggle={() => setExpandedPropId(expandedPropId === p.id ? null : p.id)} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolean; open: boolean; toggle: () => void }) {
+  const v2 = V2_KINDS.has(p.kind);
+  const pl = p.payload ?? {};
+  const title = proposalTitle(p);
+  const target = proposalTarget(p);
+  const reach = reachLine(p.case);
+  const isSkillPatch = p.kind === "skill" && !!p.skill_op;
+  const patchLike = isSkillPatch || p.kind === "skill_patch"; // the old and the v2 skill patch
+  const skillName = p.skill_name || pl.skill_name || "";
+  const patchDisabled = patchLike && (!!p.skill_locked || !!p.patch_error);
+  const ruleStale = p.kind === "rule_proposal" && !!p.stale;
+  // the warning line: a stale rule's reason; a patch error is its own line (the core repeats it here)
+  const conflict = ruleStale
+    ? p.conflict_note || "This rule proposal is out of date."
+    : p.patch_error && (p.conflict_note || "").includes(p.patch_error)
+      ? ""
+      : p.conflict_note;
+  const seen = Number(p.seen_sessions ?? 1);
+  const whyLine = seen > 1 && !reach ? (p.why ? `${p.why} · came up in ${seen} sessions` : `Came up in ${seen} sessions`) : p.why || "";
+  const cause = p.kind === "fix_brief" ? pl.fix_cause || "" : "";
+  // a fix brief's delivery already ends with the approval line (pending_proposals.odin)
+  const delivery = v2 ? p.delivery || (p.kind === "fix_brief" ? FIX_BRIEF_APPROVE : "") : proposalDeliveryFallback(p);
+  const fixSessionHere = p.kind === "fix_brief" && !!pl.fix_core_stamped && !pl.fix_unverified_source;
+  const unverified = p.kind === "fix_brief" && !!(pl.fix_unverified_source || p.case?.unverified_source);
+  const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error || pl.rule_safety_loosening);
+  const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
+  const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
+  const previewLines = p.patch_error ? [] : isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0 ? p.patch_diff : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
+  const refs = evidenceRefs(p);
+  const watching = p.case?.watching || "";
+  return (
+    <div class={"atlas-card" + (hasWarn ? " warn" : "")} data-kind={p.kind}>
+      <div class="atlas-card-row">
+        {p.is_pattern ? <span class="atlas-tag">Pattern</span> : null}
+        <span class={"atlas-tag" + (p.kind === "policy" ? " warn" : "")}>{proposalKindLabel(p)}</span>
+        {target ? <span class="small atlas-wrap-text atlas-card-target">{target}</span> : null}
+        {reach ? <span class="muted small">· {reach}</span> : null}
+        <span class="spacer" />
+        {p.created_ts ? <span class="muted small">{relTs(p.created_ts)}</span> : null}
+      </div>
+      <strong class="atlas-card-title">{title}</strong>
+      {cause ? <div class="small atlas-wrap-text">Cause: {cause}</div> : whyLine ? <div class="small muted atlas-wrap-text">{whyLine}</div> : null}
+      {delivery ? <div class="small atlas-wrap-text">{delivery}</div> : null}
+      {unverified ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}
+      {v2 ? <KindBody p={p} /> : null}
+      {patchLike && p.skill_created_by === "user" ? <div class="small atlas-warn-line">You wrote this skill</div> : null}
+      {patchLike && p.skill_locked ? (
+        <div class="small atlas-warn-line atlas-wrap-text">{warnLine(`Skill ${skillName || "this skill"} is locked: unlock it before applying this edit`)}</div>
+      ) : null}
+      {patchLike && p.patch_error ? <div class="small atlas-warn-line atlas-wrap-text">{warnLine(p.patch_error)}</div> : null}
+      {patchLike && p.stale && !patchDisabled ? (
+        <div class="small atlas-warn-line">Skill updated since proposed — showing fresh diff against current body.</div>
+      ) : null}
+      {!open && conflict ? (
+        <div class="small atlas-warn-line atlas-wrap-text">{warnLine(conflict)}</div>
+      ) : !open && p.similar_to ? (
+        <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div>
+      ) : !open && isLoaded && p.supersedes_id && targetFile ? (
+        <div class="small muted">Replaces an existing note in {targetFile}</div>
+      ) : null}
+      {refs.length ? <EvidenceRefs refs={refs} /> : null}
+      {watching ? <div class="small muted atlas-wrap-text">Watching: {watching}</div> : null}
+      <div class="atlas-card-row">
+        <span class="small atlas-mac-note">{phone ? `${MAC_APPROVE} (Take Back first)` : MAC_APPROVE}</span>
+        {fixSessionHere ? <span class="small atlas-mac-note">· {MAC_FIX_SESSION}</span> : null}
+        <span class="spacer" />
+        {v2 ? null : (
+          <button type="button" class="btn small" aria-expanded={open ? "true" : "false"} onClick={toggle}>
+            {open ? "Hide details" : "Details"}
+          </button>
+        )}
+      </div>
+      {open && !v2 ? (
+        <div class="atlas-prop-details">
+          {targetFile ? (
+            <div class="small muted">
+              {p.kind === "memory"
+                ? isLoaded && p.supersedes_id
+                  ? `Text replacing note in ${targetFile}:`
+                  : isLoaded
+                    ? `Text added to ${targetFile}:`
+                    : `Text added to ${targetFile} (only shown when relevant):`
+                : p.kind === "skill"
+                  ? isSkillPatch
+                    ? `Additive edit to ${targetFile}:`
+                    : `Draft skill added to ${targetFile}:`
+                  : "Safety check added for pi:"}
             </div>
-            <p class="muted small">
-              {phone
-                ? "Read-only on phone — approve in Deckhand on your Mac (click Take Back there while this phone holds the view)."
-                : "Review and approve on your Mac (click Take Back there if this browser holds the view)."}
-            </p>
-            {propMsg ? <p class="muted small">{propMsg}</p> : null}
-            {proposals.length === 0 && !propLoading ? (
-              <div class="atlas-card">
-                {pendingRulesCount > 0 ? (
-                  <>
-                    <strong>
-                      {pendingRulesCount} rule {pendingRulesCount === 1 ? "suggestion" : "suggestions"} waiting on your Mac
-                    </strong>
-                    <p class="muted small">Open Atlas → Inbox on your Mac to review pending project rule suggestions.</p>
-                  </>
-                ) : pendingModsCount > 0 ? (
-                  <>
-                    <strong>
-                      {pendingModsCount} mod {pendingModsCount === 1 ? "approval" : "approvals"} waiting on your Mac
-                    </strong>
-                    <p class="muted small">Open Atlas → Inbox or Settings → Extensions &amp; Mods on your Mac to review pending Lua mod approvals.</p>
-                  </>
-                ) : !atlasLearns ? (
-                  <>
-                    <strong>Atlas learns is off</strong>
-                    <p class="muted small">
-                      When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <strong>
-                      {sessionsReviewed24h > 0
-                        ? `Reviewed ${sessionsReviewed24h} ${sessionsReviewed24h === 1 ? "session" : "sessions"} today · nothing waiting`
-                        : "Nothing waiting for review."}
-                    </strong>
-                    <p class="muted small">Suggestions for memory notes, skills, and pi safety checks will appear here for your approval.</p>
-                  </>
-                )}
-              </div>
-            ) : (
-              <div class="atlas-list">
-                {proposals.map((p) => {
-                  const title = proposalTitle(p);
-                  const rareBadge = proposalRareBadge(p);
-                  const isSkillPatch = p.kind === "skill" && !!p.skill_op;
-                  const seen = Number(p.seen_sessions ?? 1);
-                  const whyLine = seen > 1 ? (p.why ? `${p.why} · came up in ${seen} sessions` : `Came up in ${seen} sessions`) : p.why || "";
-                  const delivery = proposalDeliveryFallback(p);
-                  const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error);
-                  const open = expandedPropId === p.id;
-                  const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
-                  const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
-                  const previewLines = isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0
-                    ? p.patch_diff
-                    : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
-                  return (
-                    <div key={p.id} class={"atlas-card" + (hasWarn ? " warn" : "")}>
-                      <div class="atlas-card-row">
-                        {p.is_pattern ? <span class="atlas-tag">Pattern</span> : null}
-                        {rareBadge ? <span class={"atlas-tag" + (p.kind === "policy" ? " warn" : "")}>{rareBadge}</span> : null}
-                        <strong class="atlas-card-title">{title}</strong>
-                        <span class="spacer" />
-                        {p.created_ts ? <span class="muted small">{relTs(p.created_ts)}</span> : null}
-                      </div>
-                      {whyLine ? <div class="small muted">{whyLine}</div> : null}
-                      {delivery ? <div class="small">{delivery}</div> : null}
-                      {isSkillPatch && p.skill_created_by === "user" ? (
-                        <div class="small atlas-warn-line">You wrote this skill</div>
-                      ) : null}
-                      {isSkillPatch && p.stale && !p.skill_locked && !p.patch_error ? (
-                        <div class="small atlas-warn-line">Skill updated since proposed — showing fresh diff against current body.</div>
-                      ) : null}
-                      {!open && p.conflict_note ? (
-                        <div class="small atlas-warn-line">{warnLine(p.conflict_note)}</div>
-                      ) : !open && p.similar_to ? (
-                        <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div>
-                      ) : !open && isLoaded && p.supersedes_id && targetFile ? (
-                        <div class="small muted">Replaces an existing note in {targetFile}</div>
-                      ) : null}
-                      <div class="atlas-card-row">
-                        <span class="muted small">{phone ? "Approve on your Mac (Take Back first)" : "Review and approve on your Mac"}</span>
-                        <span class="spacer" />
-                        <button
-                          type="button"
-                          class="btn small"
-                          aria-expanded={open ? "true" : "false"}
-                          onClick={() => setExpandedPropId(open ? null : p.id)}
-                        >
-                          {open ? "Hide details" : "Details"}
-                        </button>
-                      </div>
-                      {open ? (
-                        <div class="atlas-prop-details">
-                          {targetFile ? (
-                            <div class="small muted">
-                              {p.kind === "memory"
-                                ? isLoaded && p.supersedes_id
-                                  ? `Text replacing note in ${targetFile}:`
-                                  : isLoaded
-                                    ? `Text added to ${targetFile}:`
-                                    : `Text added to ${targetFile} (only shown when relevant):`
-                                : p.kind === "skill"
-                                  ? isSkillPatch
-                                    ? `Additive edit to ${targetFile}:`
-                                    : `Draft skill added to ${targetFile}:`
-                                  : "Safety check added for pi:"}
-                            </div>
-                          ) : null}
-                          {p.capacity_note ? (
-                            <div class={"small " + (p.capacity_note.includes("is full") ? "atlas-warn-line" : "muted")}>{p.capacity_note}</div>
-                          ) : null}
-                          {previewLines.length > 0 ? (
-                            <pre class="atlas-diff-box">
-                              {previewLines.map((ln, ix) => (
-                                <div key={ix} class={ln.startsWith("+ ") ? "atlas-diff-add" : ln.startsWith("- ") ? "atlas-diff-del" : ""}>
-                                  {ln}
-                                </div>
-                              ))}
-                            </pre>
-                          ) : null}
-                          {p.kind === "policy" ? (
-                            <div class="muted small">Past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div>
-                          ) : null}
-                          <div class="muted small">Starts with each agent's next session. Undo in Activity &amp; Audit.</div>
-                          {p.kind === "memory" ? (
-                            <div class="muted small">
-                              When agents see it: {isLoaded ? "Every session" : "Only when relevant"} · Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, false)}
-                            </div>
-                          ) : (
-                            <div class="muted small">Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, p.kind === "policy")}</div>
-                          )}
-                          {p.conflict_note ? (
-                            <div class="small atlas-warn-line">{warnLine(p.conflict_note)}</div>
-                          ) : null}
-                          {p.similar_to ? (
-                            <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          ) : null}
+          {p.capacity_note ? <div class={"small " + (p.capacity_note.includes("is full") ? "atlas-warn-line" : "muted")}>{p.capacity_note}</div> : null}
+          {previewLines.length > 0 ? <DiffBox lines={previewLines} /> : null}
+          {p.kind === "policy" ? <div class="muted small">Past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div> : null}
+          <div class="muted small">Starts with each agent's next session. Undo in Activity &amp; Audit.</div>
+          {p.kind === "memory" ? (
+            <div class="muted small">
+              When agents see it: {isLoaded ? "Every session" : "Only when relevant"} · Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, false)}
+            </div>
+          ) : (
+            <div class="muted small">Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, p.kind === "policy")}</div>
+          )}
+          {conflict ? <div class="small atlas-warn-line">{warnLine(conflict)}</div> : null}
+          {p.similar_to ? <div class="small atlas-warn-line">{warnLine(p.similar_to)}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// A v2 card's body, from its payload.
+function KindBody({ p }: { p: ProposalItem }) {
+  const pl = p.payload ?? {};
+  switch (p.kind) {
+    case "skill_patch": {
+      const lines = skillPatchLines(p);
+      return lines.length ? <DiffBox lines={lines} /> : null;
+    }
+    case "rule_proposal":
+      return (
+        <>
+          {pl.rule_safety_loosening ? <div class="small atlas-warn-line">⚠ Loosens a safety rule</div> : null}
+          {pl.rule_text && !p.stale ? <DiffBox lines={pl.rule_text.split("\n").map((ln) => `+ ${ln}`)} /> : null}
+        </>
+      );
+    case "triggered_lesson":
+      return (
+        <>
+          {pl.trigger_key ? <div class="small muted atlas-wrap-text">{triggerLine(pl.trigger_kind, pl.trigger_key)}</div> : null}
+          {pl.mem_text ? <pre class="atlas-diff-box">{pl.mem_text}</pre> : null}
+        </>
+      );
+    case "fix_brief":
+      return pl.fix_suggested_data ? (
+        <>
+          <div class="small muted">Suggested fix (from the investigation, not verified):</div>
+          <pre class="atlas-diff-box">{pl.fix_suggested_data}</pre>
+        </>
+      ) : null;
+    case "hygiene_cleanup": {
+      const items = Array.isArray(pl.cleanup_items) ? pl.cleanup_items : [];
+      return (
+        <>
+          {pl.cleanup_preview ? <pre class="atlas-diff-box">{pl.cleanup_preview}</pre> : null}
+          {items.length ? (
+            <ul class="atlas-cleanup-list">
+              {items.map((it, i) => (
+                <li key={i} class="small atlas-wrap-text">
+                  {cleanupItemLine(it)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      );
+    }
+    case "agents_md_promo":
+      return pl.promo_diff_preview ? <DiffBox lines={pl.promo_diff_preview.split("\n")} /> : null;
+  }
+  return null;
+}
+
+function DiffBox({ lines }: { lines: string[] }) {
+  return (
+    <pre class="atlas-diff-box">
+      {lines.map((ln, ix) => (
+        <div key={ix} class={ln.startsWith("+ ") ? "atlas-diff-add" : ln.startsWith("- ") ? "atlas-diff-del" : ""}>
+          {ln}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+// sess_<16hex>#turn refs, as text to copy (a tap or click selects the whole ref).
+export function EvidenceRefs({ refs }: { refs: string[] }) {
+  return (
+    <div class="small atlas-refs">
+      <span class="muted">Evidence:</span>
+      {refs.map((r) => (
+        <code key={r} class="atlas-ref">
+          {r}
+        </code>
+      ))}
+    </div>
   );
 }

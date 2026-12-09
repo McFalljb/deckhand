@@ -18,6 +18,7 @@ import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "
 import { applyMods } from "../phoneinput.ts";
 import { ActionItemsSection, agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
 import { AtlasPage, AtlasViewPanel } from "./AtlasPage.tsx";
+import { AtlasPinned } from "./atlas/Pinned.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge } from "./harness.ts";
@@ -307,7 +308,12 @@ export function PhoneSession({ id }: { id: number }) {
       ) : (
         <div class="phone-term">
           {atlasViewOf(tab) ? (
-            <AtlasViewPanel view={atlasViewOf(tab)!} phone />
+            <div class="atlas-home atlas-home-phone">
+              <AtlasPinned />
+              <div class="atlas-home-view">
+                <AtlasViewPanel view={atlasViewOf(tab)!} phone />
+              </div>
+            </div>
           ) : tabKind(tab) === "changes_tab" ? (
             <ChangesView s={s} tab={tab} />
           ) : fileTabPath(tab) ? (

@@ -3815,24 +3815,61 @@ Deckhand's integration once it is installed) and Copilot's. They are read-only i
 the Mac* (they open the window's own checklist).
 
 **Atlas in a browser** has the window's five tabs: **Chat**, **Inbox**, **Memory**, **Insights &
-Problems** and **Activity & Audit**. What a browser can do in each:
+Problems** and **Activity & Audit**. A browser is read-mostly: it shows everything, and where an
+action is this Mac's user's only it says *… at your Mac* instead of offering a button. Above the
+tabs, on every tab (on a phone, in the Atlas drawer):
 
-- **Inbox**: read the waiting suggestions and their details; approving them is at the Mac.
-- **Insights & Problems**: the detected **Problems** with the window's **7d** / **14d** / **30d**,
-  detector and project filters (a browser sees titles, operations and counts); **Model & Role
-  Routing Telemetry** (opening the tab shows how many project, harness or model routing
-  recommendations recent sessions give, and the top one; the full table, subagent roles included,
-  comes with **Run Curator Report**, which a browser never runs on its own); and **Rules Hygiene &
-  Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue Pruning Proposals** (with its
-  minimum age: it queues rule removals for approval at the Mac and says how many, how many
-  candidates had none new to queue, or that there are no candidates) and **Run Curator Report**.
-  **Occurrences**, **Investigate**, *All accounts* and *Include resolved* are at the Mac.
+- the **Harness Health** banner, only while Atlas's background model is paused: why (*Auth
+  expired*, *Repeated failures* or *Provider error*), the model, the reason and when it paused,
+  with *Switch model or retry at your Mac*;
+- the **Receipts** strip, only once a fix has been verified: *Receipts (last 14d): 2 fixes
+  verified*, then each fix's count before and after (*MCP launch errors 12 → 0 (18 runs)*).
+
+What a browser can do in each tab:
+
+- **Inbox**: every waiting suggestion as one card (**Skill patch**, **Rule**, **Triggered lesson**,
+  **Fix brief**, **Hygiene cleanup**, **AGENTS.md promotion**, **Subagent profile**, **Memory
+  note** and the rest): its kind, what it changes, how much friction it cost (*38 min across 2
+  sessions (2 repos)*) and its age; its cause; its body (a skill patch's added lines, the rule's
+  text, the lesson and when it is shown, the fix brief's suggested fix, the cleanup's items); the
+  evidence refs (`sess_…#turn`, as text to copy: a browser has no transcript to open them in); and
+  what Deckhand watches to verify it (*Watching: …*). A fix brief says *Approve once it is fixed:
+  Deckhand verifies it over 7-14 days and may reopen it.*, and its Fix Session is at the Mac.
+  A suggestion that no longer applies (a skill patch on a changed, locked or archived skill, a rule
+  already decided) says why. Approving and dismissing are at the Mac (*Approve or dismiss at your
+  Mac*). With nothing waiting it says so honestly: *Nothing needs you
+  · 2 fixes being verified (5d left)*, and lists them.
+- **Insights & Problems**:
+  - **Cases**, costliest first: each Case's tier, source, status (*Investigating…*, *Verifying
+    (5d left)*, *Verifying (awaiting sweep)*), friction, cause, the last investigation's finding,
+    its evidence refs and what it watches. A browser may use **Draft Issue** (a Deckhand Case: the
+    title and body with **Copy**, which says *Copied* once the clipboard has it; Deckhand never
+    posts it), **Preview Fix Session** (a Case Deckhand recorded itself: the full text a new pi
+    session's input would be pre-filled with, and the projects it can open in; a report from a tab
+    that Deckhand could not check says *Unverified source*) and, for a detector Case, **Problem
+    details** (its detected problem's counts, trend and operations, from the 25 top rows of the
+    last 30 days). **Investigate**, **Mute 30d** (never offered for Harness / MCP
+    breakage) and opening the Fix Session are at the Mac.
+  - **Muted (N)**: each muted Case with when its mute ends and why, and that it lifts by itself if
+    its rate doubles; Unmute is at the Mac. **Closed (N)**: resolved, auto-retired, verified (with
+    its result) and unverifiable Cases, without actions.
+  - **Model & Role Routing Telemetry** (opening the tab shows how many project, harness or model
+    routing recommendations recent sessions give, and the top one; the full table, subagent roles
+    included, comes with **Run Curator Report**, which a browser never runs on its own), with the
+    **Curator Inventory** beside it (skills, the ones agents made, and papercuts, from the weekly
+    sweep); and **Rules Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue
+    Pruning Proposals** (with its minimum age: it queues rule removals for approval at the Mac and
+    says how many, how many candidates had none new to queue, or that there are no candidates) and
+    **Run Curator Report**. Occurrences, *All accounts* and *Include resolved* are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
   **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
   the **Change Log** with its kind filter (All, memory, rules & prompts, skill, policy, mod), **Check
   Integrity** and each change's **Undo**; and the adopted files and dismissed suggestions,
   read-only (restoring them is at the Mac). **Undo since** (every change in the last hour, day or
   week) is at the Mac only: Deckhand refuses it from a browser or another machine.
+
+Settings › **Atlas & Learning** shows **Auto-investigate** on or off, read-only: *Change this at the
+Mac*.
 
 An Atlas tab from before (Instructions & Skills, Mods, Jobs) says where it lives now, with a button
 to Settings › Subagents, Settings › Extensions & Mods or the left column's Jobs tab.

@@ -1,41 +1,29 @@
 // Atlas › Insights & Problems (the window's src/ui_atlas_insights.odin), as a browser may see it:
-//   1. Problems (atlas_problems: window, detector and project filters). A browser gets titles,
-//      operations and counts, never session references, so Occurrences (atlas_problem_occurrences,
-//      refused to a browser) and Investigate (atlas_investigate, this Mac's user's only) stay at
-//      the Mac; so do All accounts and Include resolved (honoured for the local user only).
-//   2. Model & Role Routing Telemetry: opening the tab only reads (atlas_overview's cached routing
-//      summary); the full table comes with Run Curator Report, which records a curator run, so it
-//      never runs on its own here.
+//   1. Cases (atlas_cases_list, muted ones in "Muted (N)"): atlas/CasesSection.tsx. A detector
+//      Case's "Problem details" is its atlas_problems row (titles, operations and counts; a browser
+//      never gets Occurrences). Investigate, Mute, Unmute and opening a Fix Session are at the Mac.
+//   2. Model & Role Routing Telemetry, with the curator inventory beside it: opening the tab only
+//      reads (atlas_overview's cached routing summary and curator_inventory); the full table comes
+//      with Run Curator Report, which records a curator run, so it never runs on its own here.
 //   3. Rules Hygiene & Weekly Curator: tracked rules (rule_list), Run Drift Lint, Queue Pruning
 //      Proposals (rule_prune: queues removals for approval at the Mac), Run Curator Report.
 // Loads on opening the tab use link.run (an inline error, no toast); a button's command uses
 // app.run, which toasts a failure itself.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import type {
+  AtlasWireCuratorInventory,
   AtlasWireCuratorReport,
   AtlasWireDriftLint,
   AtlasWireOverview,
-  AtlasWireProblem,
-  AtlasWireProblems,
   AtlasWireRouting,
   AtlasWireRuleList,
   AtlasWireTrackedRule,
 } from "../atlas_wire.gen.ts";
-import { baseName, fmtMs, stripFence } from "./shared.ts";
+import { baseName, fmtMs, relTs } from "./shared.ts";
+import { CasesSection } from "./CasesSection.tsx";
 
-// The detectors (atlas_problems.odin), as the window lists them.
-export const PROBLEM_DETECTORS: ReadonlyArray<readonly [string, string]> = [
-  ["", "All detectors"],
-  ["recurring_failure", "Recurring failure"],
-  ["polling_loop", "Polling loop"],
-  ["slow_step", "Slow step"],
-  ["session_error_end", "Session error end"],
-  ["retry_loop", "Retry loop"],
-  ["high_compaction", "High compaction"],
-];
-const PROBLEM_DAYS = [7, 14, 30] as const;
 const PRUNE_DAYS = [30, 60, 90, 180] as const;
 
 function fmtTokens(n: number): string {
@@ -47,12 +35,55 @@ function fmtTokens(n: number): string {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export function AtlasInsightsPanel() {
+  const app = useApp();
   const [rt, setRt] = useState<AtlasWireRouting | null>(null);
+  const [ov, setOv] = useState<AtlasWireOverview | null>(null);
+  const [ovErr, setOvErr] = useState("");
+  useEffect(() => {
+    void app.link.run({ type: "atlas_overview" }).then((r) => {
+      if (r.ok) setOv((r.data || null) as AtlasWireOverview | null);
+      else setOvErr(r.error || "Could not load the routing summary");
+    });
+  }, []);
   return (
     <div class="atlas-panel-scroll">
-      <ProblemsSection />
-      <RoutingSection rt={rt} />
+      <CasesSection />
+      <div class="atlas-insights-pair">
+        <RoutingSection rt={rt} ov={ov} err={ovErr} />
+        <CuratorInventoryCard inv={ov ? (ov.curator_inventory ?? NO_INVENTORY) : null} />
+      </div>
       <RulesSection onReport={setRt} />
+    </div>
+  );
+}
+
+// The weekly curator sweep's live counts (atlas_overview curator_inventory; an older core: none yet).
+const NO_INVENTORY: AtlasWireCuratorInventory = { skills: 0, agent_skills: 0, papercuts: 0, ts: 0 };
+function CuratorInventoryCard({ inv }: { inv: AtlasWireCuratorInventory | null }) {
+  return (
+    <div class="atlas-card">
+      <strong class="atlas-card-title">Curator Inventory</strong>
+      {!inv ? null : !inv.ts ? (
+        <p class="muted small">Not counted yet: the weekly curator sweep has not run.</p>
+      ) : (
+        <>
+          <div class="atlas-kv-list">
+            <div class="atlas-kv">
+              <span>Skills</span>
+              <span>{inv.skills}</span>
+            </div>
+            <div class="atlas-kv">
+              <span>Made by agents</span>
+              <span>{inv.agent_skills}</span>
+            </div>
+            <div class="atlas-kv">
+              <span>Papercuts</span>
+              <span>{inv.papercuts}</span>
+            </div>
+          </div>
+          <p class="muted small">Counted {relTs(inv.ts)} by the weekly sweep.</p>
+        </>
+      )}
     </div>
   );
 }
@@ -67,119 +98,10 @@ export function pruneMessage(d: { proposals_created?: number; candidates?: unkno
   return "No pruning candidates";
 }
 
-function ProblemsSection() {
-  const app = useApp();
-  const [days, setDays] = useState<number>(14);
-  const [detector, setDetector] = useState("");
-  const [project, setProject] = useState(0);
-  const [data, setData] = useState<AtlasWireProblems | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState("");
-  const seq = useRef(0);
-  const projects = app.store.projects.filter((p) => !p.machine && !p.temp);
-
-  const load = async (d = days, det = detector, pid = project) => {
-    const n = ++seq.current;
-    setLoading(true);
-    const cmd: Record<string, unknown> = { type: "atlas_problems", days: d, limit: 25 };
-    if (det) cmd.detector = det;
-    if (pid) cmd.project_id = pid;
-    const r = await app.link.run(cmd);
-    if (n !== seq.current) return;
-    setLoading(false);
-    if (!r.ok) {
-      setData(null); // never the last filter's rows under this one
-      setErr(r.error || "Could not load problems");
-      return;
-    }
-    setErr("");
-    setData((r.data || null) as AtlasWireProblems | null);
-  };
-
-  useEffect(() => {
-    void load();
-  }, []);
-
-  const probs: AtlasWireProblem[] = Array.isArray(data?.problems) ? data!.problems : [];
-  return (
-    <>
-      <div class="atlas-panel-bar">
-        <h3>Problems &amp; Investigation</h3>
-        {probs.length > 0 ? <span class="atlas-tag warn">{probs.length}</span> : null}
-        <span class="spacer" />
-        <button type="button" class="btn small" disabled={loading} onClick={() => void load()}>
-          {loading ? "Loading…" : "Refresh"}
-        </button>
-      </div>
-      <div class="atlas-card atlas-filter-bar">
-        <span class="muted small">Window:</span>
-        <div class="segmented" role="group" aria-label="Problem window">
-          {PROBLEM_DAYS.map((d) => (
-            <button key={d} type="button" aria-pressed={days === d ? "true" : "false"} class={days === d ? "on" : ""} onClick={() => { setDays(d); void load(d); }}>
-              {d}d
-            </button>
-          ))}
-        </div>
-        <select class="field job-select" aria-label="Detector" value={detector} onChange={(e) => { const v = (e.target as HTMLSelectElement).value; setDetector(v); void load(days, v); }}>
-          {PROBLEM_DETECTORS.map(([v, l]) => (
-            <option key={v} value={v}>{l}</option>
-          ))}
-        </select>
-        <select class="field job-select" aria-label="Project" value={String(project)} onChange={(e) => { const v = Number((e.target as HTMLSelectElement).value); setProject(v); void load(days, detector, v); }}>
-          <option value="0">All projects</option>
-          {projects.map((p) => (
-            <option key={p.id} value={String(p.id)}>{p.label || p.name || baseName(p.cwd)}</option>
-          ))}
-        </select>
-      </div>
-      <p class="muted small">Occurrences, Investigate, All accounts and Include resolved are in Deckhand on your Mac: a browser sees titles, operations and counts only.</p>
-      {err ? <p class="small atlas-warn-line">{err}</p> : null}
-      {data?.note ? <p class="muted small">{data.note}</p> : null}
-      {probs.length === 0 && !loading && !err ? (
-        <p class="muted small">No recurring problems detected in this window. Adjust window/filters or check back as sessions accumulate.</p>
-      ) : (
-        <div class="atlas-list">
-          {probs.map((p) => {
-            const hot = p.detector === "session_error_end" || p.detector === "recurring_failure";
-            return (
-              <div key={p.id} class="atlas-card">
-                <div class="atlas-card-row">
-                  <span class={"atlas-tag" + (hot ? " warn" : "")}>{p.detector || "problem"}</span>
-                  {p.trend ? <span class={"atlas-tag" + (p.trend === "up" || p.trend === "new" ? " warn" : "")}>{p.trend}</span> : null}
-                  {p.status && p.status !== "open" ? <span class="atlas-tag">{p.status}</span> : null}
-                  <span class="spacer" />
-                  <span class="muted small">
-                    {p.count} hits · {p.sessions} sess · {p.days}d{p.total_ms > 0 ? ` · ${fmtMs(p.total_ms)}` : ""}
-                  </span>
-                </div>
-                <strong class="atlas-card-title atlas-wrap-text">{stripFence(p.title) || p.id}</strong>
-                {Array.isArray(p.top_ops) && p.top_ops.length > 0 ? (
-                  <div class="muted small atlas-wrap-text">
-                    Top ops: {p.top_ops.map((o) => `${o.op} ×${o.count}`).join(", ")}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
-  );
-}
-
 // Routing. Opening the tab reads atlas_overview's summary only (routing_query_insights over
 // recent sessions, cached per day; project/harness/model recommendations, not subagent roles);
 // the table, roles included, is the last Run Curator Report's (rt).
-function RoutingSection({ rt }: { rt: AtlasWireRouting | null }) {
-  const app = useApp();
-  const [ov, setOv] = useState<AtlasWireOverview | null>(null);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    void app.link.run({ type: "atlas_overview" }).then((r) => {
-      if (r.ok) setOv((r.data || null) as AtlasWireOverview | null);
-      else setErr(r.error || "Could not load the routing summary");
-    });
-  }, []);
+function RoutingSection({ rt, ov, err }: { rt: AtlasWireRouting | null; ov: AtlasWireOverview | null; err: string }) {
   const recs = rt?.recommendations ?? [];
   const roleRecs = rt?.role_recommendations ?? [];
   const cells = rt?.role_cells ?? [];

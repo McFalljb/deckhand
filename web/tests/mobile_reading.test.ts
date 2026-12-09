@@ -136,6 +136,16 @@ class FakeEvent {
   stopPropagation() {}
 }
 
+// node:assert builds a "+ actual - expected" diff of an assertion's failing value even when a message
+// is given, inspecting it with customInspect off (util.inspect.custom does not help), and that diff
+// costs memory quadratic in the inspected lines: an element whose parent, children and document were
+// enumerable dragged the whole fake document in, and one failing assert.equal(element, null) grew a
+// test process past 300 GB. So the links between nodes are not enumerable: an element inspects as
+// itself only.
+function hideLinks(o: object, ...keys: string[]): void {
+  for (const k of keys) Object.defineProperty(o, k, { enumerable: false, writable: true, configurable: true, value: (o as any)[k] });
+}
+
 class FakeNode {
   nodeType: number;
   parentNode: FakeNode | null = null;
@@ -144,6 +154,7 @@ class FakeNode {
   constructor(nodeType: number, data = "") {
     this.nodeType = nodeType;
     this._data = data;
+    hideLinks(this, "parentNode", "childNodes");
   }
   get data() {
     return this._data;
@@ -227,6 +238,7 @@ class FakeElement extends FakeNode {
     this.localName = tag.toLowerCase();
     this.tagName = tag.toUpperCase();
     this.ownerDocument = ownerDocument;
+    hideLinks(this, "ownerDocument", "listeners");
   }
   get className(): string {
     return this.attrs.get("class") ?? "";

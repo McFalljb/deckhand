@@ -163,6 +163,19 @@ atlas_fix_session_refuses_unverified_and_prefills_registered_project :: proc(t: 
 	testing.expect(t, !o0.ok && strings.has_prefix(o0.error, "Unverified source"), o0.error)
 	testing.expect_value(t, len(state.open_sessions), 0)
 
+	// A detector's Case is not stamped but not forged either: refused plainly, never "Unverified source".
+	det := atlas_case_make_id("tp", {"error_cluster", "git push"})
+	_, _, derr := atlas_cases_upsert(Atlas_Case{
+		case_id = det, source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_FRICTION, status = "observed",
+		title = "git push keeps failing", target_kind = "tool", target_name = "git",
+	})
+	testing.expect_value(t, derr, "")
+	r1, _ := fix_preview(t, det)
+	testing.expect(t, !r1.ok && strings.has_prefix(r1.error, "No Fix Session for this Case"), r1.error)
+	o1 := run_command(Atlas_Fix_Session_Open{case_id = det, project_id = 3, expected_prompt_hash = "x"}, FIX_UI)
+	testing.expect(t, !o1.ok && strings.has_prefix(o1.error, "No Fix Session for this Case"), o1.error)
+	testing.expect_value(t, len(state.open_sessions), 0)
+
 	cid := fix_case(t, "pi-subagents", true)
 	r, obj := fix_preview(t, cid)
 	if !testing.expectf(t, r.ok, "preview: %s", r.error) do return

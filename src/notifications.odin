@@ -35,6 +35,7 @@ Notif_Pending_Reply :: struct {
 	request_id: u64,
 	tab_id:     u64,
 	item_id:    string, // heap
+	user_text:  string, // heap; preserved as draft if core/bridge refuses
 	working:    bool,
 }
 
@@ -64,7 +65,10 @@ notif_clear_early :: proc() {
 notification_replies_reset :: proc() {
 	heap := runtime.heap_allocator()
 	notif_replies.calling = false
-	for p in notif_replies.pending do delete(p.item_id, heap)
+	for p in notif_replies.pending {
+		delete(p.item_id, heap)
+		delete(p.user_text, heap)
+	}
 	clear(&notif_replies.pending)
 	for f in notif_replies.finished do delete(f.error, heap)
 	clear(&notif_replies.finished)
@@ -100,13 +104,27 @@ notification_on_event :: proc(ev: core.Event) {
 }
 
 @(private = "file")
-notification_finish_reply :: proc(tab_id: u64, item_id: string, working, ok: bool, err: string) {
+notification_save_draft_if_exists :: proc(tab_id: u64, item_id, text: string) {
+	if tab_id == 0 || item_id == "" || text == "" do return
+	_, tab, _ := find_tab(tab_id)
+	if tab == nil do return
+	for &it in tab.action_items {
+		if it.id == item_id {
+			action_item_save_reply_draft(tab_id, &it, text)
+			return
+		}
+	}
+}
+
+notification_finish_reply :: proc(tab_id: u64, item_id, user_text: string, working, ok: bool, err: string) {
 	if !ok {
+		notification_save_draft_if_exists(tab_id, item_id, user_text)
 		msg := err != "" ? err : "could not submit answer"
 		toast_show(fmt.tprintf("Action item reply failed: %s", msg), true)
 		app.redraw = true
 		return
 	}
+	action_item_delete_draft(tab_id, item_id)
 	if action_item_open() && action_item_ui.tab_id == tab_id && action_item_ui.item_id == item_id {
 		action_item_close(save_draft = false)
 	}
@@ -137,8 +155,10 @@ notification_responses_tick :: proc() -> bool {
 		p := notif_replies.pending[idx]
 		ordered_remove(&notif_replies.pending, idx)
 		item_id := strings.clone(p.item_id, context.temp_allocator)
+		user_text := strings.clone(p.user_text, context.temp_allocator)
 		delete(p.item_id, heap)
-		notification_finish_reply(p.tab_id, item_id, p.working, f.ok, f.error)
+		delete(p.user_text, heap)
+		notification_finish_reply(p.tab_id, item_id, user_text, p.working, f.ok, f.error)
 		changed = true
 	}
 	return changed
@@ -182,20 +202,35 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 	if resp.tab_id != 0 {
 		sess, tab, _ = find_tab(resp.tab_id)
 	}
-	if tab == nil && resp.session_id != 0 {
-		if s := core.find_session(resp.session_id); s != nil {
-			for &t in s.tabs {
-				for it in t.action_items {
-					if it.id == resp.action_item_id {
-						sess, tab = s, &t
-						break
-					}
+	if sess == nil && resp.session_id != 0 {
+		sess = core.find_session(resp.session_id)
+	}
+	if tab == nil && sess != nil {
+		for &t in sess.tabs {
+			for it in t.action_items {
+				if it.id == resp.action_item_id {
+					tab = &t
+					break
 				}
-				if tab != nil do break
 			}
+			if tab != nil do break
 		}
 	}
-	if sess == nil || sess.machine != 0 || tab == nil || tab.status != .Running do return false
+	if sess == nil {
+		toast_show("Reply not sent: that session is closed", true)
+		app.redraw = true
+		return false
+	}
+	if sess.machine != 0 {
+		toast_show("Reply not sent: that session is on another machine. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
+	if tab == nil {
+		toast_show("Reply not sent: that tab is closed", true)
+		app.redraw = true
+		return false
+	}
 
 	item: ^core.Action_Item
 	for &it in tab.action_items {
@@ -204,11 +239,33 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 			break
 		}
 	}
-	if item == nil || item.status != .Open do return false
-	if item.mode != .Open && !item.allow_free_text do return false
+	if item == nil {
+		toast_show("Reply not sent: this question is no longer open", true)
+		app.redraw = true
+		return false
+	}
+	if tab.status != .Running {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: that tab exited", true)
+		app.redraw = true
+		return false
+	}
+	if item.status != .Open {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: this question was already answered", true)
+		app.redraw = true
+		return false
+	}
+	if item.mode != .Open && !item.allow_free_text {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
+		toast_show("Reply not sent: this question requires choosing an option. Answer in Deckhand", true)
+		app.redraw = true
+		return false
+	}
 
 	cur_rev := item.rev > 0 ? item.rev : 1
 	if cur_rev != resp.action_item_rev {
+		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("The agent changed this question. Review it in Deckhand and answer again.", true)
 		app.redraw = true
 		return false
@@ -228,12 +285,12 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 	notif_replies.calling = false
 	if !r.ok {
 		notif_clear_early()
-		notification_finish_reply(tab_id, item_id, working, false, r.error)
+		notification_finish_reply(tab_id, item_id, resp.user_text, working, false, r.error)
 		return false
 	}
 	if !r.pending || rid == 0 {
 		notif_clear_early()
-		notification_finish_reply(tab_id, item_id, working, true, "")
+		notification_finish_reply(tab_id, item_id, resp.user_text, working, true, "")
 		return true
 	}
 	// Fast path: Finished_Event may have arrived while ui_send_user_cmd was pumping.
@@ -242,7 +299,7 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 			ok := f.ok
 			err := strings.clone(f.error, context.temp_allocator)
 			notif_clear_early()
-			notification_finish_reply(tab_id, item_id, working, ok, err)
+			notification_finish_reply(tab_id, item_id, resp.user_text, working, ok, err)
 			return ok
 		}
 	}
@@ -250,12 +307,14 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 	heap := runtime.heap_allocator()
 	if len(notif_replies.pending) >= NOTIF_PENDING_MAX {
 		delete(notif_replies.pending[0].item_id, heap)
+		delete(notif_replies.pending[0].user_text, heap)
 		ordered_remove(&notif_replies.pending, 0)
 	}
 	append(&notif_replies.pending, Notif_Pending_Reply{
 		request_id = rid,
 		tab_id     = tab_id,
 		item_id    = strings.clone(item_id, heap),
+		user_text  = strings.clone(resp.user_text, heap),
 		working    = working,
 	})
 	app.redraw = true
@@ -270,7 +329,12 @@ notification_response_handle :: proc(resp: Notification_Response) -> bool {
 	// Default click or explicit "Open" button
 	if resp.session_id != 0 {
 		s := core.find_session(resp.session_id)
-		if s == nil || s.home do return false // stale/closed session: ignore safely
+		if s == nil {
+			toast_show("That session is closed", true)
+			app.redraw = true
+			return false
+		}
+		if s.home do return false // stale/home session: ignore safely
 		notification_clear_overlays()
 		attention_go(resp.session_id)
 		if resp.tab_id != 0 {

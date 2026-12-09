@@ -9,8 +9,18 @@ package core
 //              → {path, text, based_on, id, date, note (the note does not read as a form), err,
 //                 form, owners [{label, value, folder}], models [{id, thinking}], atlas_model, default_model}
 //   op "write" (the form's fields, base: the note it is written into ("" new: id, date), path)
-//              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok}
+//              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok,
+//                 warnings (the parser's, about the note as written)}
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
+//
+// The form also carries the note's settings the window's form leaves as they are (its Advanced
+// section): enabled, touches, worktree and the ## Check section's command. Each is written only
+// when sent (an older page sends none: the note's own stay), and only when it differs from what
+// the note says (its line stays as it was otherwise).
+//
+// A new job (no path) is always created enabled (job_save: Create writes enabled: true, whatever
+// its text says), so for one `enabled` is not the form's: the note written and the form read say
+// enabled: true whatever was sent or typed, and the preview is the note Create writes.
 
 import "core:fmt"
 import "core:slice"
@@ -42,6 +52,11 @@ Job_Draft :: struct {
 	date:         string `cmd:"omit,red=bytes"`,
 	path:         string `cmd:"omit,red=bytes"`,
 	text:         string `cmd:"omit,red=bytes"`,
+	// write: the Advanced settings (not sent: the note's own stay)
+	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false (a new job, no path: always true, as job_save creates it)
+	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated, one holding a comma in double quotes ("" = none: the line goes)
+	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
+	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Check section's command ("" = no section)
 }
 
 JOB_DRAFT_PRESETS := [Sched_Preset]string {
@@ -124,11 +139,17 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		json_quote(&b, err)
 		strings.write_string(&b, `,"next":`)
 		json_quote(&b, next)
-		fmt.sbprintf(&b, `,"next_ok":%v}}`, next_ok)
+		fmt.sbprintf(&b, `,"next_ok":%v,"warnings":[`, next_ok)
+		for w, i in job_parse(text, check, context.temp_allocator).warnings {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, w)
+		}
+		strings.write_string(&b, "]}")
 	case "read":
 		f, ferr := job_form_from_note(c.text)
 		if ferr == "" do ferr = job_form_check(f)
 		strings.write_string(&b, `{"form":`)
+		if c.path == "" do f.disabled = false // a new job: created enabled (job_note_save)
 		if ferr == "" do job_draft_form_json(&b, f)
 		else do strings.write_string(&b, "null")
 		strings.write_string(&b, `,"form_err":`)
@@ -160,19 +181,65 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 	f.notify = c.notify == "attention" || c.notify == "never" ? c.notify : "always"
 	f.model, f.hours, f.max_cost = strings.trim_space(c.model), strings.trim_space(c.hours), strings.trim_space(c.max_cost)
 	f.timeout, f.max_turns = strings.trim_space(c.timeout), strings.trim_space(c.max_turns)
+	// the fields this form does not show (enabled, touches, worktree, ## Check) stay as the note has them
+	if c.base != "" {
+		if g, gerr := job_form_from_note(c.base); gerr == "" do f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
+	}
 	p := Sched_Preset.Manual
 	for name, x in JOB_DRAFT_PRESETS do if name == c.preset do p = x
 	f.schedule, err = sched_preset_text(p, c.every_n, c.at, c.custom)
 	return
 }
 
-// The note the form writes (as the window's job_sheet_note).
+// The note the form writes (as the window's job_sheet_note), with the Advanced settings sent.
 @(private = "file")
-job_draft_note :: proc(c: Job_Draft, form: Job_Form, lenient: bool) -> (string, string) {
+job_draft_note :: proc(c: Job_Draft, form: Job_Form, lenient: bool) -> (text: string, err: string) {
 	f := form
 	if f.schedule == "" do f.schedule = "manual"
+	if aerr := job_draft_advanced(c, &f); aerr != "" && !lenient do return "", aerr
 	if c.base != "" do return job_note_apply_form(c.base, f, check = !lenient)
 	return job_form_new_note(f, c.id, c.date, check = !lenient)
+}
+
+// The Advanced settings c sends, into f (which holds the note's own: job_draft_form); written by
+// job_note_apply_form, which keeps an unchanged one's line as it was. A new job (no path) is
+// created enabled (job_note_save), whatever was sent. err: the first one that is not right (it
+// stays as the note has it, so the preview shows the note without it).
+@(private = "file")
+job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
+	if c.path == "" do f.disabled = false
+	else if v, ok := c.enabled.?; ok {
+		switch on := strings.trim_space(v); on {
+		case "true", "false": f.disabled = on == "false"
+		case: if err == "" do err = "Enabled: true or false"
+		}
+	}
+	if v, ok := c.worktree.?; ok {
+		switch w := strings.trim_space(v); w {
+		case "", "false", "true": f.worktree = w
+		case: if err == "" do err = "Worktree: true or false"
+		}
+	}
+	if v, ok := c.touches.?; ok {
+		// the form's text (touches_split: an item holding a comma is double-quoted), as the form shows it
+		items := touches_split(v)
+		bad := false
+		for p in items do if strings.contains_any(p, "]\r\n") do bad = true
+		if bad {
+			if err == "" do err = "Touches: a path cannot hold ] or a line break"
+		} else do f.touches = touches_join(items)
+	}
+	if v, ok := c.check.?; ok {
+		cmd := strings.trim_space(v)
+		bad := false
+		for l in strings.split_lines(cmd, context.temp_allocator) {
+			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
+		}
+		if bad {
+			if err == "" do err = "Check: it cannot hold a ``` line or a ## Prompt, ## Check or ## Recent runs heading"
+		} else do f.check = cmd
+	}
+	return
 }
 
 @(private = "file")
@@ -198,8 +265,12 @@ job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form) {
 	kv(b, "hours", f.hours)
 	kv(b, "max_cost", f.max_cost)
 	kv(b, "timeout", f.timeout)
-	strings.write_string(b, `"max_turns":`)
-	json_quote(b, f.max_turns)
+	kv(b, "max_turns", f.max_turns)
+	kv(b, "enabled", f.disabled ? "false" : "true")
+	kv(b, "touches", f.touches)
+	kv(b, "worktree", f.worktree)
+	strings.write_string(b, `"check":`)
+	json_quote(b, f.check)
 	strings.write_byte(b, '}')
 }
 

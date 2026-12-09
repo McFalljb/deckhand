@@ -885,3 +885,312 @@ action_item_window_submit_before_new_state_refused_then_resyncs :: proc(t: ^test
 	testing.expect(t, clay.GetElementData(clay.ID("act_changed")).found, "act_changed banner drawn")
 	testing.expect(t, ai_ui_has_text(ai_ui_texts(cmds)[:], "The agent changed this question"), "notice text rendered")
 }
+
+@(test)
+action_item_multiline_wraps_without_horizontal_clip :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+
+	_ = ai_ui_make_session(10, 1001)
+	bridge := core.Caller{kind = .Panel, tab_id = 1001}
+	long_body := "This action item asks whether we should migrate the database connection pool to a new pooled driver before deploying the release candidate across all staging and production clusters."
+	long_plan := "Proceed with the standard blue-green rollout strategy while keeping the legacy pool configuration intact until health checks pass on every cluster."
+	long_opt_label := "Migrate the connection pool driver immediately and verify every read replica under full synthetic load before cutover"
+	long_opt_desc := "Includes automated rollback triggers if p99 latency increases by more than fifteen milliseconds over the baseline measurement window."
+	long_id := "action-item-long-id-32-chars-001"
+
+	testing.expect(t, core.run_command(core.Action_Items_Set{
+		tab_id = 1001,
+		items  = []core.Action_Item_In{{
+			id              = long_id,
+			rev             = 1,
+			title           = "Confirm database pool migration plan",
+			body            = long_body,
+			default_plan    = long_plan,
+			mode            = .Single,
+			options         = []core.Action_Item_Option_In{{label = long_opt_label, description = long_opt_desc}},
+			allow_free_text = true,
+			status          = .Open,
+		}},
+	}, bridge).ok)
+
+	testing.expect(t, action_item_open_for(1001, long_id), "open multiline item")
+	action_item_ui.focus = .Field
+	tf_set(&action_item_ui.field, "Please run the staging canary first and wait for thirty minutes of green metrics before touching any production database replica or primary node.")
+
+	cmds := ui_layout(900, 820)
+	box := clay.GetElementData(clay.ID("act_box"))
+	close_b := clay.GetElementData(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Close)))
+	ctx_b := clay.GetElementData(clay.ID("act_context"))
+	plan_b := clay.GetElementData(clay.ID("act_plan"))
+	opt_b := clay.GetElementData(clay.ID("actopt", 0))
+	fld_b := clay.GetElementData(clay.ID("actfield"))
+	testing.expect(t, box.found && close_b.found && ctx_b.found && plan_b.found && opt_b.found && fld_b.found, "all act elements found")
+
+	// Close button stays inside act_box even with an 88-char item ID.
+	testing.expect(t, close_b.boundingBox.x + close_b.boundingBox.width <= box.boundingBox.x + box.boundingBox.width + 1, "close button stays inside card with long id")
+
+	// Count distinct Y lines inside each wrapping container.
+	count_lines :: proc(cmds: clay.ClayArray(clay.RenderCommand), bb: clay.BoundingBox) -> int {
+		ys: [dynamic]f32
+		ys.allocator = context.temp_allocator
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType != .Text do continue
+			b := c.boundingBox
+			if b.x >= bb.x - 1 && b.x < bb.x + bb.width + 1 && b.y >= bb.y - 1 && b.y + b.height <= bb.y + bb.height + 2 {
+				seen := false
+				for y in ys do if abs(y - b.y) < 2 { seen = true; break }
+				if !seen do append(&ys, b.y)
+			}
+		}
+		return len(ys)
+	}
+
+	// Each wrapping box must render > 1 line of text (and every text command inside act_box must stay within act_box.x..x+w).
+	testing.expect(t, count_lines(cmds, ctx_b.boundingBox) >= 3, "act_context wraps into multiple lines (header + >=2 body lines)")
+	testing.expect(t, count_lines(cmds, plan_b.boundingBox) >= 2, "act_plan wraps into >=2 lines")
+	testing.expect(t, count_lines(cmds, opt_b.boundingBox) >= 3, "actopt label+description wrap into >=3 lines")
+	testing.expect(t, count_lines(cmds, fld_b.boundingBox) >= 2, "actfield wraps typed answer into >=2 lines")
+
+	box_x0, box_x1 := box.boundingBox.x, box.boundingBox.x + box.boundingBox.width
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType != .Text || c.zIndex < Z_MODAL do continue
+		b := c.boundingBox
+		testing.expectf(t, b.x >= box_x0 - 1 && b.x + b.width <= box_x1 + 1, "act text %q (%.0f..%.0f) stays inside act_box (%.0f..%.0f)", string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]), b.x, b.x + b.width, box_x0, box_x1)
+	}
+}
+
+// PR 6 stress: ~8 KB of Markdown (headings, nested quotes, "100." and 9-digit list items, a code block with a
+// 160-char URL, a wide table), 12 options with unbroken tokens, a 16-line typed answer and an
+// unbroken footer error, at the smallest window (WINDOW_MIN_W × WINDOW_MIN_H), 800×600 and
+// 1280×800. Nothing escapes act_box or act_body sideways (checked at the top, scrolled to the options and scrolled to the answer), act_body
+// really scrolls, the footer stays inside the card, Tab / Enter / typing / paste / IME into the answer
+// field set scroll_to_field and scroll it back into view, so do the caret and delete keys, and a caret
+// on a line far off the window (no caret rect drawn there) brings that line into view.
+@(test)
+action_item_stress_layout_wraps_and_scrolls_to_field :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	win_os.get_clipboard = proc() -> string {return "pasted-line-with-an-unbroken-token-0123456789abcdefghijklmnopqrstuvwxyz"}
+
+	_ = ai_ui_make_session(20, 2001)
+	bridge := core.Caller{kind = .Panel, tab_id = 2001}
+	url := strings.concatenate({"https://example.com/", strings.repeat("x", 141, context.temp_allocator)}, context.temp_allocator)
+	md := strings.builder_make(context.temp_allocator)
+	for i := 0; strings.builder_len(md) < core.ACTION_ITEM_CONTEXT_MAX - 700; i += 1 {
+		fmt.sbprintf(&md, "## Section %d with a heading_that_has_an_unbroken_identifier_%d\n\n", i, i)
+		fmt.sbprintf(&md, "123456789. The widest ordinal: %s\n\n", strings.repeat("o", 150, context.temp_allocator))
+		fmt.sbprintf(&md, "> Quoted rationale for step %d.\n>\n> > Nested quote: keep_%s\n\n", i, strings.repeat("q", 150, context.temp_allocator))
+		fmt.sbprintf(&md, "100. Hundredth item: verify_%s\n101. Next item\n    > quoted in a list item: %s\n\n", strings.repeat("v", 150, context.temp_allocator), strings.repeat("n", 150, context.temp_allocator))
+		fmt.sbprintf(&md, "```\ncurl %s\n```\n\n", url)
+		fmt.sbprintf(&md, "| column_one_header | column_two_header | column_three_header | column_four_header | column_five |\n|---|---|---|---|---|\n| a_long_cell_value_%d | b | c | d | e |\n\n", i)
+	}
+	testing.expectf(t, strings.builder_len(md) > 7000, "context is ~8 KB (%d bytes)", strings.builder_len(md))
+	opts: [core.ACTION_ITEM_OPTIONS_MAX]core.Action_Item_Option_In
+	for i in 0 ..< core.ACTION_ITEM_OPTIONS_MAX {
+		opts[i] = {
+			label       = fmt.tprintf("Option %d %s", i + 1, strings.repeat("L", 100, context.temp_allocator)),
+			description = fmt.tprintf("%s and some words after it", strings.repeat("d", 300, context.temp_allocator)),
+		}
+	}
+	r := core.run_command(core.Action_Items_Set{
+		tab_id = 2001,
+		items  = []core.Action_Item_In{{
+			id = "ai-stress", title = "Stress: long everything", body = strings.to_string(md), mode = .Multi,
+			options = opts[:], allow_free_text = true, default_plan = "Wait", status = .Open,
+		}},
+	}, bridge)
+	if !testing.expect(t, r.ok, r.error) do return
+	answer := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 16 do fmt.sbprintf(&answer, "Line %d: %s\n", i + 1, strings.repeat("w", 90, context.temp_allocator))
+
+	// The text the last layout drew inside the card stays inside act_box, act_body and act_context
+	// sideways; reports whether text holding want was among the text checked inside act_body.
+	check_text :: proc(t: ^testing.T, vp: [2]f32, cmds: clay.ClayArray(clay.RenderCommand), want: string) -> bool {
+		box := clay.GetElementData(clay.ID("act_box")).boundingBox
+		body := clay.GetElementData(clay.ID("act_body")).boundingBox
+		foot := clay.GetElementData(clay.ID("act_foot")).boundingBox
+		ctx := clay.GetElementData(clay.ID("act_context")).boundingBox
+		bx0, bx1 := box.x, box.x + box.width
+		inside :: proc(b: clay.BoundingBox, x0, x1: f32) -> bool {return b.x >= x0 - 0.5 && b.x + b.width <= x1 + 0.5}
+		seen := false
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.zIndex < Z_MODAL || c.commandType != .Text do continue
+			b := c.boundingBox
+			s := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
+			testing.expectf(t, inside(b, bx0, bx1), "%v: text %q (%.1f..%.1f) inside act_box (%.1f..%.1f)", vp, s, b.x, b.x + b.width, bx0, bx1)
+			if b.y >= body.y - 0.5 && b.y + b.height <= foot.y + 0.5 {
+				testing.expectf(t, inside(b, body.x, body.x + body.width), "%v: body text %q (%.1f..%.1f) inside act_body (%.1f..%.1f)", vp, s, b.x, b.x + b.width, body.x, body.x + body.width)
+				if want != "" && strings.contains(s, want) do seen = true
+			}
+			if b.y >= max(ctx.y, body.y) && b.y + b.height <= min(ctx.y + ctx.height, foot.y) { // the Markdown keeps to act_context's padding
+				testing.expectf(t, inside(b, ctx.x + px(SP_2), ctx.x + ctx.width - px(SP_2)), "%v: context text %q (%.1f..%.1f) inside act_context (%.1f..%.1f)", vp, s, b.x, b.x + b.width, ctx.x + px(SP_2), ctx.x + ctx.width - px(SP_2))
+			}
+		}
+		return seen
+	}
+
+	for vp in ([3][2]f32{{WINDOW_MIN_W, WINDOW_MIN_H}, {800, 600}, {1280, 800}}) {
+		if !testing.expect(t, action_item_open_for(2001, "ai-stress"), "open") do return
+		u := &action_item_ui
+		tf_set(&u.field, strings.to_string(answer))
+		delete(u.err, runtime.heap_allocator())
+		u.err = strings.clone(fmt.tprintf("Could not deliver: %s", strings.repeat("E", 220, context.temp_allocator)), runtime.heap_allocator())
+		cmds := ui_layout(vp.x, vp.y)
+		cmds = ui_layout(vp.x, vp.y) // the scroll thumb appears once Clay knows the content height
+
+		box := clay.GetElementData(clay.ID("act_box")).boundingBox
+		body := clay.GetElementData(clay.ID("act_body")).boundingBox
+		foot := clay.GetElementData(clay.ID("act_foot")).boundingBox
+		bx0, bx1 := box.x, box.x + box.width
+		inside :: proc(b: clay.BoundingBox, x0, x1: f32) -> bool {return b.x >= x0 - 0.5 && b.x + b.width <= x1 + 0.5}
+		testing.expectf(t, check_text(t, vp, cmds, "Section 0"), "%v: the top of the context is checked", vp)
+		ids := make([dynamic]clay.ElementId, 0, 16, context.temp_allocator)
+		append(&ids, clay.ID("act_context"), clay.ID("act_plan"), clay.ID("actfield"))
+		for i in 0 ..< core.ACTION_ITEM_OPTIONS_MAX do append(&ids, clay.ID("actopt", u32(i)))
+		for id in ids {
+			d := clay.GetElementData(id)
+			testing.expectf(t, d.found && inside(d.boundingBox, body.x, body.x + body.width), "%v: %v box inside act_body", vp, id.stringId)
+		}
+		sc := clay.GetScrollContainerData(clay.ID("act_body"))
+		testing.expectf(t, sc.found && sc.contentDimensions.height > body.height + 100, "%v: act_body scrolls (%.0f > %.0f)", vp, sc.contentDimensions.height, body.height)
+		testing.expectf(t, foot.x >= bx0 - 0.5 && foot.x + foot.width <= bx1 + 0.5 && foot.y >= box.y && foot.y + foot.height <= box.y + box.height + 0.5, "%v: act_foot inside act_box", vp)
+		for k in ([2]Action_Item_Hit_Kind{.Cancel, .Submit}) {
+			b := clay.GetElementData(clay.ID("actbtn", u32(k))).boundingBox
+			testing.expectf(t, inside(b, bx0, bx1) && b.y >= foot.y - 0.5 && b.y + b.height <= box.y + box.height + 0.5, "%v: %v button inside act_box", vp, k)
+		}
+
+		// scrolled to the last option, then to the answer's end: their text is checked too
+		scroll_keep_visible(clay.ID("act_body"), clay.ID("actopt", u32(core.ACTION_ITEM_OPTIONS_MAX - 1)))
+		_ = ui_layout(vp.x, vp.y)
+		testing.expectf(t, check_text(t, vp, ui_layout(vp.x, vp.y), "dddd"), "%v: option descriptions are checked", vp)
+		scroll_keep_visible(clay.ID("act_body"), clay.ID("actfield"))
+		_ = ui_layout(vp.x, vp.y)
+		testing.expectf(t, check_text(t, vp, ui_layout(vp.x, vp.y), "Line 16:"), "%v: the answer's 16th line is checked", vp)
+
+		// Each way into the field scrolls it (its last line, as the caret is at the end) into view.
+		field_end_visible :: proc() -> bool {
+			b := clay.GetElementData(clay.ID("act_body")).boundingBox
+			f := clay.GetElementData(clay.ID("actfield")).boundingBox
+			return f.y + f.height <= b.y + b.height + 1 && f.y + f.height >= b.y + 40
+		}
+		to_top :: proc() {sc := clay.GetScrollContainerData(clay.ID("act_body")); sc.scrollPosition.y = 0}
+		ktab := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
+		kenter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+		kchar := sapp.Event{type = .CHAR, char_code = 'z'}
+		kpaste := sapp.Event{type = .CLIPBOARD_PASTED}
+		for how in ([5]string{"tab", "enter", "char", "paste", "ime"}) {
+			u.focus = how == "tab" ? .Options : .Field
+			to_top()
+			_ = ui_layout(vp.x, vp.y)
+			testing.expectf(t, !field_end_visible(), "%v %s: the field's end starts out of view", vp, how)
+			switch how {
+			case "tab":   _ = action_item_event(&ktab)
+			case "enter": _ = action_item_event(&kenter)
+			case "char":  _ = action_item_event(&kchar)
+			case "paste": _ = action_item_event(&kpaste)
+			case "ime":   action_item_on_ime_commit()
+			}
+			testing.expectf(t, u.focus == .Field && u.scroll_to_field, "%v %s: scroll_to_field set", vp, how)
+			for _ in 0 ..< 4 do _ = ui_layout(vp.x, vp.y)
+			testing.expectf(t, field_end_visible(), "%v %s: the field's end scrolled into view", vp, how)
+			testing.expectf(t, !u.scroll_to_field, "%v %s: scroll_to_field settles", vp, how)
+		}
+		testing.expect(t, strings.contains(tf_text(&u.field), "pasted-line-with-an-unbroken-token"), "the paste landed")
+
+		// the caret and delete keys keep the caret in view too
+		keys := [?]sapp.Event{
+			{type = .KEY_DOWN, key_code = .UP}, {type = .KEY_DOWN, key_code = .DOWN}, {type = .KEY_DOWN, key_code = .HOME},
+			{type = .KEY_DOWN, key_code = .END}, {type = .KEY_DOWN, key_code = .LEFT}, {type = .KEY_DOWN, key_code = .RIGHT},
+			{type = .KEY_DOWN, key_code = .BACKSPACE}, {type = .KEY_DOWN, key_code = .DELETE},
+			{type = .KEY_DOWN, key_code = .LEFT, modifiers = sapp.MODIFIER_SUPER}, {type = .KEY_DOWN, key_code = .RIGHT, modifiers = sapp.MODIFIER_SUPER},
+			{type = .KEY_DOWN, key_code = .BACKSPACE, modifiers = sapp.MODIFIER_SUPER},
+		}
+		for &k in keys {
+			u.scroll_to_field = false
+			_ = action_item_event(&k)
+			testing.expectf(t, u.scroll_to_field, "%v %v (mods %x): scroll_to_field set", vp, k.key_code, k.modifiers)
+			for _ in 0 ..< 4 do _ = ui_layout(vp.x, vp.y)
+		}
+
+		// a 60-line answer scrolled to its end; the caret goes to line 3, far above (off the window,
+		// so no caret rect is drawn for it): that line scrolls into view
+		long := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 60 do fmt.sbprintf(&long, "Line %d: %s\n", i + 1, strings.repeat("w", 40, context.temp_allocator))
+		tf_set(&u.field, strings.to_string(long))
+		u.focus = .Field
+		ai_want_field_scroll()
+		for _ in 0 ..< 4 do _ = ui_layout(vp.x, vp.y)
+		testing.expectf(t, field_end_visible(), "%v: the 60-line answer's end in view", vp)
+		testing.expectf(t, clay.GetElementData(clay.ID("actfield")).boundingBox.height > clay.GetElementData(clay.ID("act_body")).boundingBox.height, "%v: the answer is taller than the body", vp)
+		line_in_view :: proc(cmds: clay.ClayArray(clay.RenderCommand), want: string) -> bool {
+			body := clay.GetElementData(clay.ID("act_body")).boundingBox
+			for i in 0 ..< cmds.length {
+				c := &cmds.internalArray[i]
+				if c.commandType != .Text do continue
+				s := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
+				b := c.boundingBox
+				if strings.contains(s, want) && b.y >= body.y - 0.5 && b.y + b.height <= body.y + body.height + 0.5 do return true
+			}
+			return false
+		}
+		testing.expectf(t, !line_in_view(ui_layout(vp.x, vp.y), "Line 3:"), "%v: line 3 starts out of view", vp)
+		f := &u.field
+		f.cursor = strings.index(tf_text(f), "Line 3:") + len("Line 3: w") // the caret marker after the label
+		f.anchor = f.cursor
+		kright := sapp.Event{type = .KEY_DOWN, key_code = .RIGHT}
+		_ = action_item_event(&kright)
+		cmds = ui_layout(vp.x, vp.y)
+		for _ in 0 ..< 4 do cmds = ui_layout(vp.x, vp.y)
+		testing.expectf(t, line_in_view(cmds, "Line 3:"), "%v: the caret's line 3 scrolled into view", vp)
+		testing.expectf(t, !u.scroll_to_field, "%v: and it settles", vp)
+		action_item_close(save_draft = false)
+	}
+}
+
+// PR 6 review: ai_caret_line (which line of the answer holds the caret, counted from the text when
+// Clay draws no text for that line) agrees with the line Clay draws the caret on, for a long answer
+// with no newlines (only word wrapping) and a long unbroken token (wrap_long_tokens breaks it).
+@(test)
+action_item_caret_line_matches_clay_word_wrap :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	_ = ai_ui_make_session(21, 2101)
+	r := core.run_command(core.Action_Items_Set{tab_id = 2101, items = []core.Action_Item_In{{id = "ai-wrap", title = "Wrap", mode = .Open, status = .Open}}}, core.Caller{kind = .Panel, tab_id = 2101})
+	if !testing.expect(t, r.ok, r.error) do return
+	if !testing.expect(t, action_item_open_for(2101, "ai-wrap"), "open") do return
+	u := &action_item_ui
+	b := strings.builder_make(context.temp_allocator)
+	words := [?]string{"alpha", "be", "gamma-delta", "e", "zeta", "theta_iota", "kappa", "lambda", "mu", "omicron"}
+	for i in 0 ..< 120 {
+		if i > 0 do strings.write_byte(&b, ' ')
+		strings.write_string(&b, words[i % len(words)])
+		if i == 60 do strings.write_string(&b, strings.repeat("x0123456789", 30, context.temp_allocator)) // unbroken
+	}
+	text := strings.to_string(b)
+	tf_set(&u.field, text)
+	u.focus = .Field
+	lines_seen := 0
+	for at := 0; at < len(text); at += 37 {
+		u.field.cursor, u.field.anchor = at, at
+		ai_want_field_scroll()
+		cmds: clay.ClayArray(clay.RenderCommand)
+		for _ in 0 ..< 4 do cmds = ui_layout(1280, 800)
+		txt := clay.GetElementData(clay.ID("acttext"))
+		if !testing.expectf(t, txt.found && u.caret_shown != "", "at %d: the field is drawn focused", at) do continue
+		c, ok := multiline_caret_rect(cmds, u.caret_shown, u.caret_at)
+		if !testing.expectf(t, ok, "at %d: Clay drew the caret's line", at) do continue
+		clay_line := int((c[1] - txt.boundingBox.y) / c[3] + 0.5)
+		est := ai_caret_line(u.caret_shown, u.caret_at, txt.boundingBox.width)
+		testing.expectf(t, est == clay_line, "at %d: ai_caret_line %d, Clay's line %d", at, est, clay_line)
+		lines_seen = max(lines_seen, clay_line)
+	}
+	testing.expectf(t, lines_seen >= 8 && !strings.contains(text, "\n"), "word wrapping alone made %d lines", lines_seen + 1)
+	action_item_close(save_draft = false)
+}

@@ -448,7 +448,7 @@ tab_drag_layout :: proc() {
 			cornerRadius = clay.CornerRadiusAll(d.kind == .Strip ? 0 : px(RADIUS_MD)),
 			floating = {attachTo = .Root, offset = {r.x, r.y}, zIndex = 7},
 		}) {
-			if refused do clay.TextDynamic(d.refused, txt(th.text))
+			if refused do clay.TextDynamic(clip(d.refused, max(r.z - px(2 * SP_2), px(40))), txt_single(th.text))
 		}
 	}
 	s := core.cur()

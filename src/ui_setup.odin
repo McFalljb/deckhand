@@ -255,6 +255,23 @@ setup_account_set_default :: proc(i: int) {
 	u.touched = true
 }
 
+// Validates kept accounts: each must have a non-empty, unique label (case-insensitive, trimmed).
+setup_accounts_validate :: proc(accounts: []core.Setup_Account, kind_name: string) -> string {
+	for a, i in accounts {
+		if !a.keep do continue
+		la := strings.trim_space(a.label)
+		if la == "" do return fmt.tprintf("Each kept %s account needs a name.", kind_name)
+		for b, j in accounts {
+			if j <= i || !b.keep do continue
+			lb := strings.trim_space(b.label)
+			if strings.equal_fold(la, lb) {
+				return fmt.tprintf("Two %s accounts have the name %q — give each a unique name.", kind_name, la)
+			}
+		}
+	}
+	return ""
+}
+
 // A new label ("" = from the folder's name again).
 setup_account_set_label :: proc(i: int, label: string) {
 	u := &setup_ui
@@ -265,29 +282,97 @@ setup_account_set_label :: proc(i: int, label: string) {
 	if l == "" do l = list^[i].fixed ? "Claude" : core.claude_account_label_of(list^[i].dir, .Claude)
 	set_str(&list^[i].label, l)
 	u.touched = true
+	if verr := setup_accounts_validate(list^[:], agy_step() ? "Antigravity" : "Claude Code"); verr != "" {
+		set_str(&u.acct_msg, verr)
+		u.acct_msg_err = true
+	} else if u.acct_msg_err && strings.contains(u.acct_msg, "unique name") {
+		set_str(&u.acct_msg, "")
+		u.acct_msg_err = false
+	}
+}
+
+setup_run :: proc(cmd: core.Command, fallback: string) -> (ok: bool, err: string) {
+	r := ui_run(cmd)
+	if r.pending do return false, "Timed out waiting for Deckhand's background core — try again"
+	if !r.ok do return false, r.error != "" ? r.error : fallback
+	return true, ""
+}
+
+// Applies Claude account changes on Done: removals first, then adds, then 2-pass renames, then
+// default. Updates each entry's local baseline (was_kept, hand, orig_label) after every successful
+// mutation so retrying Done after a later failure never re-sends already-completed mutations.
+setup_accounts_apply :: proc() -> (err: string, applied: bool) {
+	u := &setup_ui
+	if !u.acct_show do return "", false
+	if verr := setup_accounts_validate(u.accounts[:], "Claude Code"); verr != "" do return verr, false
+	// 1. Removals first so a freed label can be reused by an add or rename in the same pass.
+	for &a in u.accounts {
+		if a.keep || a.hand || !a.was_kept || a.fixed do continue
+		ok, why := setup_run(core.Remove_Claude_Account{account = a.dir, harness = .Claude}, "could not remove account")
+		if !ok do return fmt.tprintf("Could not remove Claude Code account %q: %s", a.orig_label, why), applied
+		a.was_kept = false
+		applied = true
+	}
+	// 2. Adds (hand-added or re-enabled previously removed accounts).
+	for &a in u.accounts {
+		if !a.keep || (!a.hand && a.was_kept) do continue
+		def := core.claude_account_label_of(a.dir, .Claude)
+		add_label := a.label != def ? a.label : ""
+		ok, why := setup_run(core.Add_Claude_Account{dir = a.dir, label = add_label, harness = .Claude}, "could not add account")
+		if !ok do return fmt.tprintf("Could not add Claude Code account %q: %s", a.label, why), applied
+		a.hand = false
+		a.was_kept = true
+		set_str(&a.orig_label, a.label)
+		applied = true
+	}
+	// 3. Two-pass renames so swapped labels between kept accounts never collide.
+	renamed := make([dynamic]int, context.temp_allocator)
+	rollback :: proc(u: ^Setup_UI, indices: []int, finalized: int) {
+		for k in 0 ..< finalized {
+			idx := indices[k]
+			_ = ui_run(core.Rename_Claude_Account{account = u.accounts[idx].dir, label = fmt.tprintf("(renaming %d)", idx), harness = .Claude})
+		}
+		for idx in indices {
+			a := u.accounts[idx]
+			def := core.claude_account_label_of(a.dir, .Claude)
+			_ = ui_run(core.Rename_Claude_Account{account = a.dir, label = a.orig_label != def ? a.orig_label : "", harness = .Claude})
+		}
+	}
+	for a, i in u.accounts {
+		if !a.keep || a.label == a.orig_label do continue
+		ok, why := setup_run(core.Rename_Claude_Account{account = a.dir, label = fmt.tprintf("(renaming %d)", i), harness = .Claude}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], 0)
+			return fmt.tprintf("Could not rename Claude Code account %q: %s", a.orig_label, why), applied
+		}
+		append(&renamed, i)
+	}
+	for idx, pos in renamed {
+		a := u.accounts[idx]
+		def := core.claude_account_label_of(a.dir, .Claude)
+		ok, why := setup_run(core.Rename_Claude_Account{account = a.dir, label = a.label != def ? a.label : "", harness = .Claude}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], pos)
+			return fmt.tprintf("Could not rename Claude Code account to %q: %s", a.label, why), applied
+		}
+	}
+	for idx in renamed {
+		set_str(&u.accounts[idx].orig_label, u.accounts[idx].label)
+		applied = true
+	}
+	// 4. Default account.
+	if u.acct_default >= 0 && u.acct_default < len(u.accounts) && u.accounts[u.acct_default].keep {
+		ok, why := setup_run(core.Set_Claude_Account_Default{account = u.accounts[u.acct_default].dir, harness = .Claude}, "could not set default account")
+		if !ok do return fmt.tprintf("Could not set default Claude Code account: %s", why), applied
+		applied = true
+	}
+	return "", applied
 }
 
 // Done: the same commands Settings → Claude accounts sends (claude_accounts.odin).
 setup_accounts_done :: proc() {
-	u := &setup_ui
-	if !u.acct_show do return
-	// renames in two steps (to the folder's name, then the new one): labels swapped between two
-	// accounts would clash one at a time
-	for a, i in u.accounts do if a.keep && !a.hand && a.was_kept && a.label != a.orig_label do ui_do(core.Rename_Claude_Account{account = a.dir, label = fmt.tprintf("(renaming %d)", i), harness = .Claude})
-	for a in u.accounts {
-		if a.hand {
-			if a.keep do ui_do(core.Add_Claude_Account{dir = a.dir, label = a.label != core.claude_account_label_of(a.dir, .Claude) ? a.label : "", harness = .Claude})
-			continue
-		}
-		if !a.keep {
-			if a.was_kept && !a.fixed do ui_do(core.Remove_Claude_Account{account = a.dir, harness = .Claude})
-			continue
-		}
-		if !a.was_kept do ui_do(core.Add_Claude_Account{dir = a.dir, harness = .Claude})
-		if a.label != a.orig_label do ui_do(core.Rename_Claude_Account{account = a.dir, label = a.label != core.claude_account_label_of(a.dir, .Claude) ? a.label : "", harness = .Claude})
-	}
-	if u.acct_default >= 0 && u.acct_default < len(u.accounts) && u.accounts[u.acct_default].keep {
-		ui_do(core.Set_Claude_Account_Default{account = u.accounts[u.acct_default].dir, harness = .Claude})
+	if err, _ := setup_accounts_apply(); err != "" {
+		set_str(&setup_ui.err, err)
 	}
 }
 
@@ -329,27 +414,89 @@ setup_agy_account_add :: proc(d: string) -> (ok: bool, msg: string) {
 	return true, ""
 }
 
-// Done: the same commands Settings → Antigravity accounts sends.
-setup_agy_accounts_done :: proc() {
+// Applies Antigravity account changes on Done: removals first, then adds, then 2-pass renames,
+// then default. Updates each entry's local baseline after every successful mutation so retrying
+// Done after a later failure never re-sends already-completed mutations.
+setup_agy_accounts_apply :: proc() -> (err: string, applied: bool) {
 	u := &setup_ui
-	if !u.agy_show do return
-	// renames in two steps, as Claude's: labels swapped between two accounts would clash
-	for a, i in u.agy_accounts do if a.keep && !a.hand && a.was_kept && a.label != a.orig_label do ui_do(core.Rename_Antigravity_Account{account = a.name, label = fmt.tprintf("(renaming %d)", i)})
-	for a in u.agy_accounts {
-		if a.hand {
-			if a.keep do ui_do(core.Add_Antigravity_Account{dir = a.dir, label = a.label != core.agy_label_of(a.dir) ? a.label : ""})
-			continue
-		}
-		if !a.keep {
-			if a.was_kept && !a.fixed do ui_do(core.Remove_Antigravity_Account{account = a.name})
-			continue
-		}
-		if !a.was_kept do ui_do(core.Add_Antigravity_Account{dir = a.dir, label = a.label != core.agy_label_of(a.dir) ? a.label : ""})
-		else if a.label != a.orig_label do ui_do(core.Rename_Antigravity_Account{account = a.name, label = a.label})
+	if !u.agy_show do return "", false
+	if verr := setup_accounts_validate(u.agy_accounts[:], "Antigravity"); verr != "" do return verr, false
+	// 1. Removals first so a freed label can be reused by an add or rename in the same pass.
+	for &a in u.agy_accounts {
+		if a.keep || a.hand || !a.was_kept || a.fixed do continue
+		acct := a.name != "" ? a.name : a.dir
+		ok, why := setup_run(core.Remove_Antigravity_Account{account = acct}, "could not remove account")
+		if !ok do return fmt.tprintf("Could not remove Antigravity account %q: %s", a.orig_label, why), applied
+		a.was_kept = false
+		set_str(&a.name, "")
+		applied = true
 	}
+	// 2. Adds (hand-added or re-enabled previously removed accounts).
+	for &a in u.agy_accounts {
+		if !a.keep || (!a.hand && a.was_kept) do continue
+		def := core.agy_label_of(a.dir)
+		add_label := a.label != def ? a.label : ""
+		ok, why := setup_run(core.Add_Antigravity_Account{dir = a.dir, label = add_label}, "could not add account")
+		if !ok do return fmt.tprintf("Could not add Antigravity account %q: %s", a.label, why), applied
+		a.hand = false
+		a.was_kept = true
+		set_str(&a.orig_label, a.label)
+		for cur in core.agy_accounts() {
+			if cur.dir == a.dir || core.fs_real(cur.dir) == core.fs_real(a.dir) {
+				set_str(&a.name, cur.name)
+				break
+			}
+		}
+		applied = true
+	}
+	// 3. Two-pass renames so swapped labels between kept accounts never collide.
+	renamed := make([dynamic]int, context.temp_allocator)
+	rollback :: proc(u: ^Setup_UI, indices: []int, finalized: int) {
+		for k in 0 ..< finalized {
+			idx := indices[k]
+			a := u.agy_accounts[idx]
+			_ = ui_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = fmt.tprintf("(renaming %d)", idx)})
+		}
+		for idx in indices {
+			a := u.agy_accounts[idx]
+			_ = ui_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = a.orig_label})
+		}
+	}
+	for a, i in u.agy_accounts {
+		if !a.keep || a.label == a.orig_label do continue
+		ok, why := setup_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = fmt.tprintf("(renaming %d)", i)}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], 0)
+			return fmt.tprintf("Could not rename Antigravity account %q: %s", a.orig_label, why), applied
+		}
+		append(&renamed, i)
+	}
+	for idx, pos in renamed {
+		a := u.agy_accounts[idx]
+		ok, why := setup_run(core.Rename_Antigravity_Account{account = a.name != "" ? a.name : a.dir, label = a.label}, "could not rename account")
+		if !ok {
+			rollback(u, renamed[:], pos)
+			return fmt.tprintf("Could not rename Antigravity account to %q: %s", a.label, why), applied
+		}
+	}
+	for idx in renamed {
+		set_str(&u.agy_accounts[idx].orig_label, u.agy_accounts[idx].label)
+		applied = true
+	}
+	// 4. Default account.
 	if u.agy_default >= 0 && u.agy_default < len(u.agy_accounts) && u.agy_accounts[u.agy_default].keep {
 		a := u.agy_accounts[u.agy_default]
-		ui_do(core.Set_Antigravity_Account_Default{account = a.name != "" ? a.name : a.dir})
+		ok, why := setup_run(core.Set_Antigravity_Account_Default{account = a.name != "" ? a.name : a.dir}, "could not set default account")
+		if !ok do return fmt.tprintf("Could not set default Antigravity account: %s", why), applied
+		applied = true
+	}
+	return "", applied
+}
+
+// Done: the same commands Settings → Antigravity accounts sends.
+setup_agy_accounts_done :: proc() {
+	if err, _ := setup_agy_accounts_apply(); err != "" {
+		set_str(&setup_ui.err, err)
 	}
 }
 
@@ -468,20 +615,71 @@ setup_next :: proc() {
 		return
 	}
 	if u.step < setup_steps() - 1 {
+		if setup_step_kind() == .Accounts {
+			if verr := setup_accounts_validate(u.accounts[:], "Claude Code"); verr != "" {
+				set_str(&u.acct_msg, verr)
+				u.acct_msg_err = true
+				set_str(&u.err, verr)
+				return
+			}
+		} else if setup_step_kind() == .Agy_Accounts {
+			if verr := setup_accounts_validate(u.agy_accounts[:], "Antigravity"); verr != "" {
+				set_str(&u.acct_msg, verr)
+				u.acct_msg_err = true
+				set_str(&u.err, verr)
+				return
+			}
+		}
 		u.step += 1
 		set_str(&u.acct_msg, "") // each accounts step says its own
+		u.acct_msg_err = false
 		return
+	}
+	// Validate account labels BEFORE applying any mutations so duplicate names never corrupt accounts.
+	if u.acct_show {
+		if verr := setup_accounts_validate(u.accounts[:], "Claude Code"); verr != "" {
+			set_str(&u.err, verr)
+			return
+		}
+	}
+	if u.agy_show {
+		if verr := setup_accounts_validate(u.agy_accounts[:], "Antigravity"); verr != "" {
+			set_str(&u.err, verr)
+			return
+		}
 	}
 	main := setup_main_path()
 	set_str(&u.err, "")
-	setup_accounts_done()
-	setup_agy_accounts_done()
+	accounts_applied := false
+	if aerr, applied := setup_accounts_apply(); aerr != "" {
+		set_str(&u.err, aerr)
+		return
+	} else if applied {
+		accounts_applied = true
+	}
+	if aerr, applied := setup_agy_accounts_apply(); aerr != "" {
+		msg := accounts_applied ? fmt.tprintf("Claude Code accounts were saved, but %s", aerr) : aerr
+		set_str(&u.err, msg)
+		return
+	} else if applied {
+		accounts_applied = true
+	}
 	// chats first: the main folder then makes chats/ only when chats live there
 	if u.separate {
 		if !os.is_dir(u.chats) do os.make_directory_all(u.chats) // setup is the user's explicit choice
-		ui_do(core.Set_Folder{kind = .Chats, path = u.chats})
-	} else do ui_do(core.Set_Folder{kind = .Chats, path = ""})
-	ui_do(core.Set_Home_Dir{path = main, create = u.main == .Create, setup = true}) // closes the sheet only if it worked
+		if ok, why := setup_run(core.Set_Folder{kind = .Chats, path = u.chats}, "could not set chats folder"); !ok {
+			set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not use chats folder %s: %s", core.fs_display(u.chats), why) : fmt.tprintf("Could not use chats folder %s: %s", core.fs_display(u.chats), why))
+			return
+		}
+	} else {
+		if ok, why := setup_run(core.Set_Folder{kind = .Chats, path = ""}, "could not reset chats folder"); !ok {
+			set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not reset chats folder: %s", why) : fmt.tprintf("Could not reset chats folder: %s", why))
+			return
+		}
+	}
+	if ok, why := setup_run(core.Set_Home_Dir{path = main, create = u.main == .Create, setup = true}, "could not set main folder"); !ok { // closes the sheet only if it worked
+		set_str(&u.err, accounts_applied ? fmt.tprintf("Account changes were saved, but could not use %s: %s. Choose another folder.", core.fs_display(main), why) : fmt.tprintf("Could not use %s: %s. Choose another folder.", core.fs_display(main), why))
+	}
 }
 
 // A run on the coding agents step ended (harness_install.odin): what the sheet said about it goes.
@@ -520,11 +718,10 @@ setup_back :: proc() {
 // ---- layout ----
 
 @(private = "file")
-para :: proc(text: string, col: core.Rgba, font: u16 = FONT_UI_SMALL) {
+para :: proc(text: string, col: core.Rgba, font: u16 = FONT_UI_SMALL, max_w: f32 = 0) {
+	limit := max_w > 0 ? max_w : px(SHEET_W - 2 * SP_3 - 2 * SP_1)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 2, 2}}}) {
-		cfg := txt(col, font)
-		cfg.wrapMode = .Words
-		clay.TextDynamic(text, cfg)
+		clay.TextDynamic(wrap_long_tokens(text, limit, font), txt_wrap(col, font, .Words))
 	}
 }
 
@@ -544,7 +741,7 @@ option_row :: proc(i: int, title: string, details: []string, room: f32) {
 		border = {color = cc(sel ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
-			clay.TextDynamic(sel ? "●" : "○", txt(sel ? th.accent : th.text_muted))
+			clay.TextDynamic(sel ? "●" : "○", txt_single(sel ? th.accent : th.text_muted))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = 2}}) {
 			clay.TextDynamic(clip(title, room, WEIGHT_BOLD), txt(mix(th.text_secondary, th.text, max(em, sel ? 1 : 0)), WEIGHT_BOLD))
@@ -557,10 +754,14 @@ option_row :: proc(i: int, title: string, details: []string, room: f32) {
 @(private = "file")
 tree_line :: proc(depth: int, name, does: string, room: f32) {
 	th := theme()
+	pad_l := px(SP_2 + SP_3 * f32(depth))
+	pad_r := px(SP_1)
+	avail := max(room - pad_l - pad_r, px(48))
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SHEET_ROW_H))}, padding = {pu(SP_2 + SP_3 * f32(depth)), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		nw := min(text_w(name, FONT_MONO), room * 0.6)
-		clay.TextDynamic(clip(name, nw, FONT_MONO), txt(th.text, FONT_MONO))
-		if does != "" do clay.TextDynamic(clip(does, room - nw - px(SP_2 + SP_3 * f32(depth)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+		nw := min(text_w(name, FONT_MONO), does != "" ? avail * 0.6 : avail)
+		clay.TextDynamic(clip(name, nw, FONT_MONO), txt_single(th.text, FONT_MONO))
+		does_room := avail - nw - px(SP_2)
+		if does != "" && does_room > px(16) do clay.TextDynamic(clip(does, does_room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 
@@ -592,19 +793,22 @@ accounts_body :: proc(w: f32) {
 			// the checkbox (the environment's default: always ticked, muted)
 			if clay.UI(clay.ID("setupkeep", u32(i)))({layout = {sizing = {clay.SizingFixed(px(SP_3 + SP_1)), clay.SizingFit()}}}) {
 				col := a.fixed ? th.text_muted : a.keep ? th.accent : th.text_secondary
-				clay.TextDynamic(a.keep ? "☑" : "☐", txt(col))
+				clay.TextDynamic(a.keep ? "☑" : "☐", txt_single(col))
 			}
 			room := w - px(4 * SP_2 + SP_3 + SP_1) - def_w
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = 2}}) {
 				if u.edit == i {
-					if clay.UI(clay.ID("setup_field_box"))({
-						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
-						backgroundColor = cc(th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-						border = {color = cc(th.accent), width = clay.BorderOutside(pu(FOCUS_RING_W))},
-					}) {
-						field_text(clay.ID("setup_field_text"), &u.field, "")
-					}
+					ui_text_input({
+						box_id  = clay.ID("setup_field_box"),
+						text_id = clay.ID("setup_field_text"),
+						field   = &u.field,
+						focused = true,
+						width   = max(room, px(48)),
+						height  = BUTTON_H,
+						pad_l   = SP_1,
+						pad_r   = SP_1,
+						radius  = RADIUS_SM,
+					})
 				} else if clay.UI(clay.ID("setuplabel", u32(i)))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
 					clay.TextDynamic(clip(a.label, room, WEIGHT_BOLD), txt(a.keep ? th.text : th.text_muted, WEIGHT_BOLD))
 				}
@@ -619,25 +823,35 @@ accounts_body :: proc(w: f32) {
 			}
 			// Default (a radio)
 			if clay.UI(clay.ID("setupdef", u32(i)))({layout = {sizing = {clay.SizingFixed(def_w), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-				clay.TextDynamic(sel ? "● Default" : "○ Default", txt(sel ? th.accent : th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(sel ? "● Default" : "○ Default", txt_single(sel ? th.accent : th.text_muted, FONT_UI_SMALL))
 			}
 		}
 	}
 	// a folder anywhere: typed, or picked
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		editing := u.edit == SETUP_EDIT_PATH
-		if clay.UI(editing ? clay.ID("setup_field_box") : clay.ID("setuppath"))({
+		btns_w := text_w("Add") + text_w("Add folder…") + px(4 * SP_3 + 2 * SP_2)
+		path_w := max(w - btns_w, px(64))
+		if editing {
+			ui_text_input({
+				box_id      = clay.ID("setup_field_box"),
+				text_id     = clay.ID("setup_field_text"),
+				field       = &u.field,
+				placeholder = "Type a folder path (~/… or /…)",
+				focused     = true,
+				width       = path_w,
+				height      = BUTTON_H,
+				radius      = RADIUS_SM,
+			})
+		} else if clay.UI(clay.ID("setuppath"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 			backgroundColor = cc(th.bg_field),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			border = {color = cc(editing ? th.accent : th.border), width = clay.BorderOutside(pu(editing ? FOCUS_RING_W : core.BORDER_W))},
+			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 			clip = {horizontal = true},
 		}) {
-			if editing do field_text(clay.ID("setup_field_text"), &u.field, "")
-			else {
-				t := tf_text(&u.field)
-				clay.TextDynamic(t != "" ? t : "Type a folder path (~/… or /…)", txt(t != "" ? th.text : th.text_muted))
-			}
+			t := tf_text(&u.field)
+			clay.TextDynamic(clip(t != "" ? t : "Type a folder path (~/… or /…)", max(path_w - px(2 * SP_2), px(32))), txt_single(t != "" ? th.text : th.text_muted))
 		}
 		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Add)), "Add", false, ui_hover == Hit(Hit_Setup{what = .Acct_Add}))
 		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Pick)), "Add folder…", false, ui_hover == Hit(Hit_Setup{what = .Acct_Pick}))
@@ -654,7 +868,7 @@ setup_layout :: proc(w, h: f32) {
 	if clay.UI(clay.ID("setup_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(SHEET_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("setup_box"))({
 			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = h - px(SHEET_TOP + SP_4)})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2)},
@@ -667,9 +881,9 @@ setup_layout :: proc(w, h: f32) {
 			step := fmt.tprintf("Step %d of %d", u.step + 1, setup_steps())
 			if clay.UI(clay.ID("setup_head"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				sw := text_w(step, FONT_UI_SMALL)
-				clay.TextDynamic(clip(titles[kind], box_w - px(2 * SP_3 + 2 * SP_1 + SP_2) - sw, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+				clay.TextDynamic(clip(titles[kind], max(box_w - px(2 * SP_3 + 2 * SP_1 + SP_2) - sw, px(40)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 				spacer()
-				clay.TextDynamic(step, txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(step, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 			// scrolls when a step is taller than the window allows (the coding agents with a run's output)
 			if clay.UI(clay.ID("setup_body"))({

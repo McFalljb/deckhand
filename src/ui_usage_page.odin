@@ -10,8 +10,10 @@ package main
 // it. Esc, Close, or selecting any session returns cleanly.
 
 import "core:fmt"
+import "core:hash"
 import "core:math"
 import "core:strings"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -38,10 +40,16 @@ Usage_Page_Period :: enum u8 {
 	Month,
 }
 
+USAGE_REFRESH_TIMEOUT :: 8 * time.Second
+
 Usage_Page :: struct {
-	on:     bool,
-	period: Usage_Page_Period,
-	top:    bool, // reset scroll to top on open
+	on:          bool,
+	period:      Usage_Page_Period,
+	top:         bool, // reset scroll to top on open
+	refreshing:  bool,
+	refresh_at:  time.Tick,
+	refresh_sig: u64,
+	refresh_op:  Client_Async,
 }
 
 upage: Usage_Page = {period = .Week}
@@ -78,6 +86,81 @@ usage_page_sync :: proc() {
 	if upage.on && core.cur_view() != nil do upage.on = false
 }
 
+@(private = "file")
+usage_snapshot_sig :: proc() -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	feed_i64 :: proc(h: ^u64, v: i64) {
+		x := v
+		b := (^[8]u8)(&x)
+		h^ = hash.fnv64a(b[:], h^)
+	}
+	feed_i64(&h, i64(len(state.usage)))
+	for &e in state.usage {
+		feed_i64(&h, e.read_at)
+		feed_i64(&h, i64(e.status))
+		feed_i64(&h, e.today.turns)
+		feed_i64(&h, e.week.turns)
+		feed_i64(&h, e.month.turns)
+		if e.error != "" do h = hash.fnv64a(transmute([]u8)e.error, h)
+	}
+	return h
+}
+
+usage_page_refresh :: proc() {
+	if len(state.usage) == 0 || upage.refreshing do return
+	upage.refreshing = true
+	upage.refresh_at = time.tick_now()
+	upage.refresh_sig = usage_snapshot_sig()
+	r, ready, err := client_async_start(&upage.refresh_op, core.Refresh_Usage{})
+	if err != "" {
+		upage.refreshing = false
+		toast_show(fmt.tprintf("Refresh usage: %s", err), err = true)
+		app.redraw = true
+		return
+	}
+	if ready {
+		if !r.ok {
+			upage.refreshing = false
+			why := r.error != "" ? r.error : "could not refresh usage"
+			toast_show(fmt.tprintf("Refresh usage: %s", why), err = true)
+		}
+	}
+	app.redraw = true
+}
+
+usage_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	changed := false
+	if status, r := client_async_poll(&upage.refresh_op, timeout); status != .Idle && status != .Pending {
+		changed = true
+		#partial switch status {
+		case .Done:
+			if !r.ok {
+				upage.refreshing = false
+				why := r.error != "" ? r.error : "could not refresh usage"
+				toast_show(fmt.tprintf("Refresh usage: %s", why), err = true)
+			}
+		case .Lost:
+			upage.refreshing = false
+			toast_show(LOST_NOTE, err = true)
+		case .Timed_Out:
+			upage.refreshing = false
+			toast_show("Refresh usage: timed out waiting for Deckhand's background core", err = true)
+		}
+	}
+	if upage.refreshing && !upage.refresh_op.active {
+		if usage_snapshot_sig() != upage.refresh_sig || time.tick_since(upage.refresh_at) >= USAGE_REFRESH_TIMEOUT {
+			upage.refreshing = false
+			changed = true
+		}
+	}
+	return changed
+}
+
+usage_page_async_clear :: proc(abandon := false) {
+	client_async_drop(&upage.refresh_op, abandon = abandon)
+	upage.refreshing = false
+}
+
 usage_page_event :: proc(e: ^sapp.Event) -> bool {
 	if !usage_page_shown() do return false
 	#partial switch e.type {
@@ -87,7 +170,7 @@ usage_page_event :: proc(e: ^sapp.Event) -> bool {
 			return true
 		}
 		if e.key_code == .R && (e.modifiers & sapp.MODIFIER_SUPER != 0 || e.modifiers == 0) {
-			if len(state.usage) > 0 do ui_do(core.Refresh_Usage{})
+			usage_page_refresh()
 			return true
 		}
 	}
@@ -108,7 +191,7 @@ usage_page_hit :: proc() -> Hit {
 usage_page_click :: proc(k: int) {
 	switch k {
 	case UP_HIT_REFRESH:
-		if len(state.usage) > 0 do ui_do(core.Refresh_Usage{})
+		usage_page_refresh()
 	case UP_HIT_CLOSE:
 		usage_page_close()
 	case UP_HIT_PERIOD_TODAY:
@@ -146,19 +229,19 @@ up_period_label :: proc(p: Usage_Page_Period) -> string {
 }
 
 @(private = "file")
-up_button :: proc(id: clay.ElementId, hit_k: int, label: string, primary := false) {
+up_button :: proc(id: clay.ElementId, hit_k: int, label: string, primary := false, disabled := false) {
 	th := theme()
-	hov := ui_hover == Hit(Hit_Upage(hit_k))
-	bg := primary ? th.accent : th.bg_elevated
+	hov := !disabled && ui_hover == Hit(Hit_Upage(hit_k))
+	bg := disabled ? mix(th.bg_elevated, th.text, 0.03) : (primary ? th.accent : th.bg_elevated)
 	if hov do bg = primary ? mix(th.accent, th.text, 0.14) : mix(th.bg_elevated, th.text, 0.08)
-	fg := primary ? th.bg_app : th.text
+	fg := disabled ? with_alpha(th.text_muted, DISABLED_ALPHA + 0.2) : (primary ? th.text_on_accent : th.text)
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		border = {color = cc(primary ? bg : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+		border = {color = cc(primary && !disabled ? bg : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label, txt(fg, FONT_UI_SMALL | (primary ? WEIGHT_BOLD : WEIGHT_REGULAR)))
+		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL | (primary && !disabled ? WEIGHT_BOLD : WEIGHT_REGULAR)))
 	}
 }
 
@@ -190,9 +273,9 @@ usage_page_layout :: proc() {
 
 	// Centre width estimate for clipping text safely inside cards.
 	left_w, right_w := column_widths()
-	avail_w := max(ui_win_w - (left_w + right_w) * app.dpi - px(2 * SP_4), px(260))
+	avail_w := max(ui_win_w - (left_w + right_w) * app.dpi - px(2 * SP_4), px(180))
 	col_w := min(avail_w, px(UP_MAX_W))
-	card_inner_w := max(col_w - px(2 * SP_3), px(180))
+	card_inner_w := max(col_w - px(2 * SP_3), px(120))
 
 	if clay.UI(clay.ID("upage"))({
 		layout = {
@@ -216,7 +299,7 @@ usage_page_layout :: proc() {
 					sum := up_summary_line(len(plan_accts), len(local_accts), total_today_cost, total_week_cost, total_month_cost, total_today_tok, total_week_tok, total_month_tok)
 					if sum != "" do clay.TextDynamic(clip(sum, max(col_w - px(160), px(80)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 				}
-				if len(state.usage) > 0 do up_button(clay.ID("up_refresh"), UP_HIT_REFRESH, "Refresh")
+				if len(state.usage) > 0 do up_button(clay.ID("up_refresh"), UP_HIT_REFRESH, upage.refreshing ? "Refreshing…" : "Refresh", disabled = upage.refreshing)
 				up_button(clay.ID("up_close"), UP_HIT_CLOSE, "Close")
 			}
 
@@ -234,8 +317,11 @@ usage_page_layout :: proc() {
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 					border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 				}) {
-					clay.Text("No usage data yet", txt(th.text, WEIGHT_BOLD))
-					clay.Text("Install Codex or Claude Code for plan-limit bars, or run pi / Antigravity sessions for local token and cost totals.", txt(th.text_muted, FONT_UI_SMALL))
+					clay.Text("No usage data yet", txt_single(th.text, WEIGHT_BOLD))
+					desc_w, _ := wrap_clip("Install Codex or Claude Code for plan-limit bars, or run pi / Antigravity sessions for local token and cost totals.", max(col_w - px(2 * SP_4), px(80)), 4, FONT_UI_SMALL)
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childAlignment = {x = .Center}}}) {
+						clay.TextDynamic(desc_w, txt_wrap(th.text_muted, FONT_UI_SMALL, .Newlines, .Center))
+					}
 					gap(SP_1)
 					up_button(clay.ID("up_settings"), UP_HIT_SETTINGS, "Coding agents settings…")
 				}
@@ -253,9 +339,10 @@ usage_page_layout :: proc() {
 			// Section 2: Local providers (Antigravity & all pi providers)
 			if len(local_accts) > 0 {
 				if len(plan_accts) > 0 do gap(SP_2)
-				// Header + Today / 7d / 30d period pills
+				// Header + Today / 7d / 30d period pills (clipped left title so pills stay inside col_w)
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.Text("PROVIDERS (PI & ANTIGRAVITY)", txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+					pills_w := text_w("Today", FONT_UI_SMALL) + text_w("7d", FONT_UI_SMALL) + text_w("30d", FONT_UI_SMALL) + px(6 * SP_2 + 3 * SP_2)
+					clay.TextDynamic(clip("PROVIDERS (PI & ANTIGRAVITY)", max(col_w - pills_w, px(40)), FONT_UI_SMALL | WEIGHT_HEADER), txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 					spacer()
 					up_period_pill(clay.ID("up_p0"), UP_HIT_PERIOD_TODAY, "Today", upage.period == .Today)
 					up_period_pill(clay.ID("up_p1"), UP_HIT_PERIOD_WEEK, "7d", upage.period == .Week)
@@ -297,9 +384,9 @@ up_summary_line :: proc(n_plan, n_local: int, c_day, c_wk, c_mo: f64, t_day, t_w
 up_section_head :: proc(title, meta: string) {
 	th := theme()
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(title, txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+		clay.TextDynamic(title, txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 		spacer()
-		if meta != "" do clay.TextDynamic(meta, txt(th.text_muted, FONT_UI_SMALL))
+		if meta != "" do clay.TextDynamic(meta, txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 
@@ -308,14 +395,14 @@ up_period_pill :: proc(id: clay.ElementId, hit_k: int, label: string, active: bo
 	th := theme()
 	hov := ui_hover == Hit(Hit_Upage(hit_k))
 	bg := active ? th.accent : (hov ? mix(th.bg_panel, th.text, 0.08) : th.bg_panel)
-	fg := active ? th.bg_app : th.text_secondary
+	fg := active ? th.text_on_accent : th.text_secondary
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(22))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(active ? bg : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label, txt(fg, FONT_UI_SMALL | (active ? WEIGHT_BOLD : WEIGHT_REGULAR)))
+		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL | (active ? WEIGHT_BOLD : WEIGHT_REGULAR)))
 	}
 }
 
@@ -335,11 +422,12 @@ up_plan_card :: proc(e: core.Usage_Account, now: i64, inner_w: f32) {
 			src_text := e.via != .None ? core.USAGE_VIA_FROM[e.via] : core.USAGE_SOURCE_FROM[e.source]
 			age_text := r.reading ? "reading…" : r.age
 			right_meta := age_text != "" ? fmt.tprintf("%s · %s", src_text, age_text) : src_text
-			rw := text_w(right_meta, FONT_UI_SMALL) + px(SP_2)
+			rw := min(text_w(right_meta, FONT_UI_SMALL), inner_w * 0.45)
+			lw := max(inner_w - rw - px(SP_2), px(32))
 			title_str := e.plan != "" ? fmt.tprintf("%s  (%s)", r.title, core.usage_plan_name(e.plan)) : r.title
-			clay.TextDynamic(clip(title_str, max(inner_w - rw, px(60)), WEIGHT_BOLD), txt(with_alpha(th.text, k), WEIGHT_BOLD))
+			clay.TextDynamic(clip(title_str, lw, WEIGHT_BOLD), txt_single(with_alpha(th.text, k), WEIGHT_BOLD))
 			spacer()
-			clay.TextDynamic(right_meta, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+			clay.TextDynamic(clip(right_meta, rw, FONT_UI_SMALL), txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 		}
 
 		if r.note != "" {
@@ -417,9 +505,9 @@ up_window_bar :: proc(label: string, percent: int, level: core.Usage_Level, rese
 			}
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(pw), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-			clay.TextDynamic(pct_str, txt(with_alpha(usage_pct_col(level), k), FONT_UI_SMALL))
+			clay.TextDynamic(pct_str, txt_single(with_alpha(usage_pct_col(level), k), FONT_UI_SMALL))
 		}
-		if rw > 0 && reset != "" do clay.TextDynamic(reset, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+		if rw > 0 && reset != "" do clay.TextDynamic(reset, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 	}
 }
 
@@ -442,10 +530,11 @@ up_local_card :: proc(e: core.Usage_Account, period: Usage_Page_Period, inner_w:
 				if sel.cost > 0 do right_str = fmt.tprintf("%s · %s tok · %d turn%s", core.usage_cost_text(sel.cost), core.usage_tokens_text(sel_tok), sel.turns, sel.turns == 1 ? "" : "s")
 				else do right_str = fmt.tprintf("%s tok · %d turn%s", core.usage_tokens_text(sel_tok), sel.turns, sel.turns == 1 ? "" : "s")
 			}
-			rw := text_w(right_str, FONT_UI_SMALL) + px(SP_2)
-			clay.TextDynamic(clip(e.label != "" ? e.label : e.provider, max(inner_w - rw, px(60)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			rw := min(text_w(right_str, FONT_UI_SMALL), inner_w * 0.55)
+			lw := max(inner_w - rw - px(SP_2), px(32))
+			clay.TextDynamic(clip(e.label != "" ? e.label : e.provider, lw, WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 			spacer()
-			clay.TextDynamic(right_str, txt(sel.turns > 0 ? th.text_secondary : th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(clip(right_str, rw, FONT_UI_SMALL), txt_single(sel.turns > 0 ? th.text_secondary : th.text_muted, FONT_UI_SMALL))
 		}
 
 		// 3-period overview + token split for selected period
@@ -482,10 +571,11 @@ up_local_card :: proc(e: core.Usage_Account, period: Usage_Page_Period, inner_w:
 					if mp.turns <= 0 do continue
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 						mstat := mp.cost > 0 ? fmt.tprintf("%s · %s tok · %d", core.usage_cost_text(mp.cost), core.usage_tokens_text(core.usage_period_tokens(mp)), mp.turns) : fmt.tprintf("%s tok · %d", core.usage_tokens_text(core.usage_period_tokens(mp)), mp.turns)
-						mw := text_w(mstat, FONT_UI_SMALL) + px(SP_2)
-						clay.TextDynamic(clip(m.model, max(inner_w - mw, px(60)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+						mw := min(text_w(mstat, FONT_UI_SMALL), inner_w * 0.52)
+						lw := max(inner_w - mw - px(SP_2), px(32))
+						clay.TextDynamic(clip(m.model, lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 						spacer()
-						clay.TextDynamic(mstat, txt(th.text_muted, FONT_UI_SMALL))
+						clay.TextDynamic(clip(mstat, mw, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 					}
 				}
 			}
@@ -493,7 +583,6 @@ up_local_card :: proc(e: core.Usage_Account, period: Usage_Page_Period, inner_w:
 	}
 }
 
-@(private = "file")
 up_duration_text :: proc(ms: i64) -> string {
 	if ms <= 0 do return ""
 	if ms < 1000 do return fmt.tprintf("%dms", ms)
@@ -537,10 +626,11 @@ up_subagents_card :: proc(sub: core.Usage_Subagent_Summary, period: Usage_Page_P
 				if sub_p.cost > 0 do right_str = fmt.tprintf("%s · %s tok · %d%% of spend", core.usage_cost_text(sub_p.cost), core.usage_tokens_text(sub_tok), sub_share_pct)
 				else do right_str = fmt.tprintf("%s tok · %d%% of tokens", core.usage_tokens_text(sub_tok), sub_share_pct)
 			}
-			rw := text_w(right_str, FONT_UI_SMALL) + px(SP_2)
-			clay.TextDynamic(clip("Parent vs Subagents", max(inner_w - rw, px(60)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
+			rw := min(text_w(right_str, FONT_UI_SMALL), inner_w * 0.55)
+			lw := max(inner_w - rw - px(SP_2), px(32))
+			clay.TextDynamic(clip("Parent vs Subagents", lw, WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 			spacer()
-			clay.TextDynamic(right_str, txt(sub_p.turns > 0 ? th.text_secondary : th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(clip(right_str, rw, FONT_UI_SMALL), txt_single(sub_p.turns > 0 ? th.text_secondary : th.text_muted, FONT_UI_SMALL))
 		}
 
 		// Summary split line + horizontal split bar
@@ -606,10 +696,11 @@ up_subagents_card :: proc(sub: core.Usage_Subagent_Summary, period: Usage_Page_P
 						if rp.cost > 0 do append(&parts, core.usage_cost_text(rp.cost))
 						if dstr := up_duration_text(sr.avg_duration_ms); dstr != "" do append(&parts, fmt.tprintf("avg %s", dstr))
 						rstat := strings.join(parts[:], " · ", context.temp_allocator)
-						rw := text_w(rstat, FONT_UI_SMALL) + px(SP_2)
-						clay.TextDynamic(clip(sr.role, max(inner_w - rw, px(60)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
+						rw := min(text_w(rstat, FONT_UI_SMALL), inner_w * 0.55)
+						lw := max(inner_w - rw - px(SP_2), px(32))
+						clay.TextDynamic(clip(sr.role, lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
 						spacer()
-						clay.TextDynamic(rstat, txt(th.text_muted, FONT_UI_SMALL))
+						clay.TextDynamic(clip(rstat, rw, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 					}
 				}
 			}

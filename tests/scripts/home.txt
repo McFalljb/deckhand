@@ -42,15 +42,15 @@ key backspace
 key w cmd
 wait 300
 assert_state home.open true
-assert_state open_sessions.1.tabs.# 7
+assert_state open_sessions.1.tabs.# 5
 assert_state pending_confirmations.# 0
 # dynamic tab in Atlas: opens in the unified top tab bar and closes cleanly via ⌘W
 command {"type":"new_shell_tab","session":$homesess}
-assert_state open_sessions.1.tabs.# 8
+assert_state open_sessions.1.tabs.# 6
 key w cmd
 wait 300
 assert_state home.open true
-assert_state open_sessions.1.tabs.# 7
+assert_state open_sessions.1.tabs.# 5
 assert_state pending_confirmations.# 0
 # Esc is pi's (Atlas stays active); ⌘J returns to the previous project session
 key escape

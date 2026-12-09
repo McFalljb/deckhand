@@ -1050,3 +1050,37 @@ ledger_group_undo_poison_id_and_pair_format :: proc(t: ^testing.T) {
 	testing.expect(t, !r5.ok && strings.contains(r5.error, "secret"), r5.error)
 	for p, i in paths do testing.expect_value(t, read(p), fmt.tprintf("g%d v4\n", i))
 }
+
+// Undo since (bulk rollback, ledger_undo since_ts) is this Mac's user's only: a paired browser or a
+// hub is refused and nothing is restored; the local window's runs; one change's Undo stays a
+// browser's (ledger_undo_single_and_since_ts_and_safety).
+@(test)
+ledger_undo_since_is_local_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+	dir := lt_tmp_dir("undo-since-local")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	f := fmt.tprintf("%s/note.md", dir)
+	testing.expect(t, lt_write_file(f, "one\n"), "write v1")
+	_, ok1, _ := ledger_record_internal("memory:since", .Memory, f, "atlas", "create", "v1", allocator = context.temp_allocator)
+	testing.expect(t, lt_write_file(f, "two\n"), "write v2")
+	_, ok2, _ := ledger_record_internal("memory:since", .Memory, f, "atlas", "edit", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok1 && ok2, "recorded")
+
+	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+		r := run_command(Ledger_Undo{since_ts = 1}, c)
+		testing.expect(t, !r.ok, "a browser's or hub's Undo since is refused")
+		testing.expect_value(t, r.error, "Undo since is done at your Mac")
+		now, _ := os.read_entire_file(f, context.temp_allocator)
+		testing.expect_value(t, string(now), "two\n") // nothing restored
+	}
+
+	r := run_command(Ledger_Undo{since_ts = 1}, {kind = .UI})
+	testing.expectf(t, r.ok, "the local window's Undo since: %s", r.error)
+	now, _ := os.read_entire_file(f, context.temp_allocator)
+	testing.expect_value(t, string(now), "one\n")
+}

@@ -97,7 +97,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"sessions", {"sessions", "chats", "open_sessions", "current_session", "shown_before", "home"}},
 	{"view", {"sidebar", "files", "focus_widget", "layout", "home_open", "atlas_pending", "memory_indexing", "memory_sync_gen", "review_provider_error", "auth_paused_model", "system_light", "home_dir_prev"}},
 	{"settings", {"settings"}},
-	{"jobs", {"jobs", "jobs_unread", "jobs_notified", "machine_jobs"}},
+	{"jobs", {"jobs", "jobs_unread", "jobs_notified", "jobs_limit_reached", "machine_jobs"}},
 	{"confirmations", {"pending_confirmations", "comments_ask", "holder_ask"}},
 	{"notifications", {"notices", "agent"}},
 	{"reload", {"reload"}},

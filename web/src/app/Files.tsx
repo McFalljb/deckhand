@@ -987,7 +987,16 @@ function drawRow(app: App, root: string, r: Row, active: string, stop: boolean):
     case "wait":
       return <div class="row file-row muted-text" style={pad}>Listing…</div>;
     case "err":
-      return <div class={"row file-row error-ink" + (r.edit ? " file-err" : "")} style={r.edit ? { paddingLeft: 8 + r.depth * 16 + 32 + "px" } : pad} role={r.edit ? "alert" : undefined}>{r.text}</div>;
+      return (
+        <div
+          class="row file-row error-ink file-err"
+          style={r.edit ? { paddingLeft: 8 + r.depth * 16 + 32 + "px" } : pad}
+          role={r.edit ? "alert" : undefined}
+          title={r.text}
+        >
+          <span class="file-err-text">{r.text}</span>
+        </div>
+      );
     case "new":
       return (
         <div class="row file-row file-edit" style={pad}>

@@ -60,6 +60,30 @@ ACTIONS := [?]Action {
 	{id = "palette", label = "Search or run a command", keys = "⌘K", no_palette = true, prepare = proc() {
 		if !palette_is_open() do palette_reset()
 	}, make = proc() -> (core.Command, bool) {return core.Set_Focus{"palette"}, true}},
+	{id = "confirm_pending", label = "Confirm pending prompt", make = proc() -> (core.Command, bool) {
+		if len(state.pending_confirmations) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {
+		if len(state.pending_confirmations) == 0 do return
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		if !bar_click_ok(tok) do return
+		confirm_pending(tok)
+	}, detail = proc() -> string {
+		if len(state.pending_confirmations) == 0 do return ""
+		return state.pending_confirmations[0].summary
+	}},
+	{id = "cancel_pending", label = "Cancel pending prompt", make = proc() -> (core.Command, bool) {
+		if len(state.pending_confirmations) == 0 do return nil, false
+		return nil, true
+	}, ui = proc() {
+		if len(state.pending_confirmations) == 0 do return
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		if !bar_click_ok(tok) do return
+		cancel_pending(tok)
+	}, detail = proc() -> string {
+		if len(state.pending_confirmations) == 0 do return ""
+		return state.pending_confirmations[0].summary
+	}},
 	// a chat: outside any project (Chats); a session: in a project
 	// both: the installed harnesses' picker, or the only one at once (harness.odin)
 	{id = "new_chat", label = "New chat", keys = "⌘N", make = proc() -> (core.Command, bool) {
@@ -101,6 +125,9 @@ ACTIONS := [?]Action {
 	{id = "codex_default_flags", title = proc() -> string {return "Default Codex flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Codex, flags = state.settings.harness_flags[.Codex]}, true
 	}, ui = proc() {settings_page_flags_edit(.Codex)}, detail = proc() -> string {return flags_default_hint(.Codex)}},
+	{id = "agy_default_flags", title = proc() -> string {return "Default Antigravity flags…"}, make = proc() -> (core.Command, bool) {
+		return core.Set_Harness_Flags{harness = .Agy, flags = state.settings.harness_flags[.Agy]}, true
+	}, ui = proc() {settings_page_flags_edit(.Agy)}, detail = proc() -> string {return flags_default_hint(.Agy)}},
 	{id = "copilot_default_flags", title = proc() -> string {return "Default Copilot flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Copilot, flags = state.settings.harness_flags[.Copilot]}, true
 	}, ui = proc() {settings_page_flags_edit(.Copilot)}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
@@ -349,7 +376,7 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
-	// Direct section jump actions for Atlas Control Center
+	// Direct section jump actions for Atlas Control Center (5 pinned live ops tabs + legacy redirects)
 	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
@@ -362,22 +389,31 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {atlas_page_open(.Memory)}},
-	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
+	{id = "atlas_tab_insights", label = "Atlas: Insights & Problems", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_page_open(.Skills_Rules)}},
-	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {atlas_page_open(.Mods)}},
-	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {atlas_page_open(.Jobs)}},
-	{id = "atlas_tab_history_safety", label = "Atlas: History & Safety", make = proc() -> (core.Command, bool) {
+	}, ui = proc() {atlas_page_open(.Insights)}},
+	{id = "atlas_tab_history_safety", label = "Atlas: Activity & Audit", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {atlas_page_open(.History_Safety)}},
+	// Legacy palette jump actions kept for compatibility; redirect cleanly to Settings / Jobs sidebar.
+	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {settings_page_open(.Subagents)}},
+	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {settings_page_open(.Mods)}},
+	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
+		if !core.atlas_offered() do return nil, false
+		return nil, true
+	}, ui = proc() {
+		settings_page_off()
+		usage_page_off()
+		ui_do(core.Set_Left_Tab{tab = .Jobs})
+	}},
 	// Self-Improving Harness v2: inspect what applies to the focused tab + Inbox triage palette entries
 	{id = "atlas_applied_to_tab", label = "Atlas: what's applied to this tab", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false

@@ -1,73 +1,31 @@
 package main
 
 // The Files tab's checkout switcher (worktrees.odin has the model): a button
-// under the project's name showing which checkout the tree shows ("main
-// checkout · main", "worktree · feature"), and its menu: the repository's
-// checkouts (main first) with their state, then the local branches without
-// a checkout. Picking a checkout shows it in the tree (files_set_root);
-// each row's "…" opens its actions (the context menu, ui_sidebar.odin):
-// terminal or a session (the harness picker) there, Reveal, copy path or branch, and Clean up
-// for a merged, clean worktree (worktree_cleanup asks in the confirmation
-// bar). Branches are listed, never checked out here.
-//
-// Mouse: a click on a checkout picks it, on "…" (or a branch) opens its
-// actions; a click outside closes the menu. Keyboard while it is open: ↑/↓
-// move, Enter picks (a branch: its actions), → or Space its actions, Esc closes.
+// under the project's name showing branch-first which checkout the tree shows
+// ("main · main", "feature · worktree"), and its searchable virtualized picker
+// (ui_picker.odin): the repository's checkouts (main first) with their state,
+// then local branches without a checkout. Picking a checkout shows it in the
+// tree (files_set_root); each row's "…" (or right-click / →) opens its actions
+// (Menu_Worktree in ui_sidebar.odin). Branches are listed, never checked out here.
 
 import "core:fmt"
-import "core:mem/virtual"
 import "core:strings"
 import "core:time"
 import "core"
 import clay "../build/clay-odin"
-import sapp "../vendor/sokol-odin/sokol/app"
 
-WT_SWITCH_H :: BUTTON_H // the switcher's button
-WT_ROW_H :: 40 // a checkout's row: its branch and state, then where it is
-WT_HEAD_H :: 22 // "Worktrees", "Branches"
-WT_MENU_W :: 320
+WT_SWITCH_H   :: BUTTON_H // the switcher's button
+WT_MENU_W     :: 320
 WT_MENU_W_MAX :: 460
 
 Wt_Menu :: struct {
-	open:     bool,
-	selected: int, // keyboard selection (a row of wt_menu_rows), -1 = none
-	drawn:    int, // rows laid out last time (the rest did not fit)
-	at:       [2]f32, // framebuffer px: under the button
-	w:        f32, // the button's width (framebuffer px)
+	anchor: [4]f32, // framebuffer px bounding box of wt_switch button
+	sig:    u64,    // last rendered worktree/branch/badge signature
 }
 wt_menu: Wt_Menu
 
-// A row of the menu: a checkout or a branch (index into the repository's lists).
-Wt_Row :: struct {
-	checkout: int, // -1 = a branch
-	branch:   int,
-}
-
-// The rows of the last layout, by position: a checkout's path or a
-// branch's name, so a click acts on the row it was drawn for even when a
-// scan arrived since.
-@(private = "file")
-Wt_Key :: struct {
-	path, branch: string,
-}
-@(private = "file")
-wt_drawn_arena: virtual.Arena
-@(private = "file")
-wt_drawn: [dynamic]Wt_Key
-
-// Row i of the last layout, now (ok = false: gone since).
-@(private = "file")
-wt_drawn_row :: proc(i: int) -> (r: ^core.Wt_Repo, row: Wt_Row, ok: bool) {
-	if i < 0 || i >= len(wt_drawn) do return
-	k := wt_drawn[i]
-	r, _ = wt_current()
-	if r == nil do return
-	if k.path != "" {
-		for c, j in r.checkouts do if c.path == k.path do return r, {checkout = j, branch = -1}, true
-		return
-	}
-	for b, j in r.branches do if b.name == k.branch && !b.checkout do return r, {checkout = -1, branch = j}, true
-	return
+wt_menu_is_open :: proc() -> bool {
+	return picker_is(.Worktrees)
 }
 
 // A worktree row's context menu (ui_sidebar.odin draws it).
@@ -82,15 +40,6 @@ wt_current :: proc(counts := true) -> (r: ^core.Wt_Repo, root: string) {
 	base := core.files_base()
 	if base == "" do return nil, ""
 	return core.wt_repo_for(base, counts), core.files_root_for(base)
-}
-
-// The menu's rows: checkouts, then branches without one.
-wt_menu_rows :: proc(r: ^core.Wt_Repo) -> []Wt_Row {
-	out := make([dynamic]Wt_Row, context.temp_allocator)
-	if r == nil do return nil
-	for _, i in r.checkouts do append(&out, Wt_Row{checkout = i, branch = -1})
-	for b, i in r.branches do if !b.checkout do append(&out, Wt_Row{checkout = -1, branch = i})
-	return out[:]
 }
 
 // A piece of state shown after a name: its text and colour.
@@ -129,53 +78,67 @@ wt_branch_badges :: proc(b: core.Wt_Branch) -> []Wt_Badge {
 }
 
 @(private = "file")
-badges_w :: proc(bs: []Wt_Badge) -> f32 {
-	w: f32 = 0
-	for b in bs do w += text_w(b.text, FONT_UI_SMALL) + px(SP_2)
-	return w
+wt_badges_summary :: proc(bs: []Wt_Badge) -> (text: string, col: core.Rgba) {
+	if len(bs) == 0 do return "", {}
+	th := theme()
+	b := strings.builder_make(context.temp_allocator)
+	col = bs[0].col
+	for item, i in bs {
+		if i > 0 do strings.write_string(&b, "  ")
+		strings.write_string(&b, item.text)
+		// Highlight error > dirty > merged over plain secondary/muted.
+		if item.col == th.error {
+			col = th.error
+		} else if item.col == th.waiting && col != th.error {
+			col = th.waiting
+		} else if item.col == th.done && col != th.error && col != th.waiting {
+			col = th.done
+		}
+	}
+	return strings.to_string(b), col
 }
 
 @(private = "file")
-badges :: proc(bs: []Wt_Badge) {
-	for b, i in bs {
-		if i > 0 do if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_2)), clay.SizingFit()}}}) {}
-		clay.TextDynamic(b.text, txt(b.col, FONT_UI_SMALL))
-	}
+wt_checkout_tip :: proc(r: ^core.Wt_Repo, c: core.Wt_Checkout) -> string {
+	if c.missing do return fmt.tprintf("%s is gone (git worktree prune drops it)", core.fs_display(c.path))
+	if !core.wt_switchable_base(core.files_base()) do return fmt.tprintf("%s · the tree shows a checkout only for a project at its repository's top folder", core.fs_display(c.path))
+	vs := c.upstream != "" && !c.gone ? c.upstream : r.default_branch
+	if c.main && c.upstream == "" do return core.fs_display(c.path)
+	return fmt.tprintf("%s · ahead/behind %s", core.fs_display(c.path), vs)
 }
 
-// A path for a row: ~ for the home folder, the middle cut when long.
-wt_short_path :: proc(p: string, room: f32) -> string {
-	d := core.fs_display(p)
-	if text_w(d, FONT_UI_SMALL) <= room do return d
-	// keep the last folder whole: "…/parent/name"
-	i := strings.last_index_byte(d, '/')
-	if i > 0 {
-		if j := strings.last_index_byte(d[:i], '/'); j > 0 do return clip(strings.concatenate({"…", d[j:]}, context.temp_allocator), room, FONT_UI_SMALL)
-	}
-	return clip(d, room, FONT_UI_SMALL)
+@(private = "file")
+wt_branch_tip :: proc(b: core.Wt_Branch) -> string {
+	if b.subject != "" do return fmt.tprintf("%s: %s", b.name, b.subject)
+	return b.name
 }
 
-// The switcher's label: "main checkout · main", "worktree · feature".
+// The switcher's label: branch first so narrow sidebars never clip the branch name
+// (e.g. "feature · worktree", "main · main").
 wt_switch_label :: proc(r: ^core.Wt_Repo, root: string) -> string {
-	if c := core.wt_checkout(r, root); c != nil do return fmt.tprintf("%s · %s", core.wt_kind(c^), core.wt_branch_label(c^))
-	return core.wt_where(root).linked ? "worktree" : "main checkout"
+	if c := core.wt_checkout(r, root); c != nil {
+		kind := c.main ? "main" : "worktree"
+		return fmt.tprintf("%s · %s", core.wt_branch_label(c^), kind)
+	}
+	return core.wt_where(root).linked ? "worktree" : "main"
 }
 
 // ---- layout ----
 
 // The button under the Files header (only in a git repository).
 wt_switcher :: proc(row_w: f32) {
-	r, root := wt_current(counts = wt_menu.open)
+	open := wt_menu_is_open()
+	r, root := wt_current(counts = open)
 	if r == nil {
-		wt_menu.open = false
+		if open do picker_close()
 		return
 	}
 	th := theme()
 	id := clay.ID("wt_switch")
 	hovered := ui_hover == Hit(Hit_Files{what = .Switcher})
-	bg, em := overlay(id, wt_menu.open, hovered)
+	bg, em := overlay(id, open, hovered)
 	label := wt_switch_label(r, root)
-	room := row_w - px(2 * PAD_ROW + ICON_SIZE_SM + 2 * GAP_INLINE + ICON_SIZE_SM)
+	room := max(row_w - px(2 * PAD_ROW + ICON_SIZE_SM + 2 * GAP_INLINE + ICON_SIZE_SM), px(24))
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(WT_SWITCH_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
 		backgroundColor = bg,
@@ -183,300 +146,197 @@ wt_switcher :: proc(row_w: f32) {
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		icon(.Branch, mix(th.text_muted, th.text_secondary, em), ICON_SIZE_SM)
-		clay.TextDynamic(clip(label, room), txt(mix(th.text_secondary, th.text, em)))
+		clay.TextDynamic(clip(label, room), txt_single(mix(th.text_secondary, th.text, em)))
 		spacer()
 		icon(.Chevron_Down, th.text_muted, ICON_SIZE_SM)
 	}
-	if d := clay.GetElementData(id); d.found {
+	if d := clay.GetElementData(id); d.found && (d.boundingBox.width > 0 || d.boundingBox.height > 0) {
 		b := d.boundingBox
-		wt_menu.at = {b.x, b.y + b.height + px(SP_1)}
-		wt_menu.w = b.width
+		wt_menu.anchor = {b.x, b.y, b.width, b.height}
 	}
 }
 
-// The open menu, floating under the switcher.
-wt_menu_layout :: proc(w, h: f32) {
-	if !wt_menu.open do return
-	if !files_shown() {
-		wt_menu_close()
-		return
+// ---- picker wiring ----
+
+wt_picker_options :: proc(r: ^core.Wt_Repo, root: string) -> []Picker_Option {
+	opts := make([dynamic]Picker_Option, 0, len(r.checkouts) + len(r.branches), context.temp_allocator)
+	wt_group := r.loaded ? "Worktrees" : "Worktrees (reading git…)"
+	for c in r.checkouts {
+		badge_txt, badge_col := wt_badges_summary(wt_checkout_badges(c))
+		branch_lbl := core.wt_branch_label(c)
+		disp_path := core.fs_display(c.path)
+		append(&opts, Picker_Option{
+			id           = fmt.tprintf("c:%s", c.path),
+			label        = branch_lbl,
+			detail       = fmt.tprintf("%s · %s", core.wt_kind(c), disp_path),
+			group        = wt_group,
+			badge        = badge_txt,
+			badge_col    = badge_col,
+			search_extra = fmt.tprintf("%s %s %s", branch_lbl, core.wt_kind(c), disp_path),
+			tip          = wt_checkout_tip(r, c),
+			checked      = c.path == root,
+			has_more     = true,
+			two_line     = true,
+		})
 	}
-	r, root := wt_current()
-	if r == nil {
-		wt_menu_close()
-		return
+	br_group := fmt.tprintf("Branches without a worktree · vs %s", r.default_branch != "" ? r.default_branch : "?")
+	for b in r.branches {
+		if b.checkout do continue
+		badge_txt, badge_col := wt_badges_summary(wt_branch_badges(b))
+		append(&opts, Picker_Option{
+			id           = fmt.tprintf("b:%s", b.name),
+			label        = b.name,
+			detail       = b.subject != "" ? b.subject : "branch (no worktree)",
+			group        = br_group,
+			badge        = badge_txt,
+			badge_col    = badge_col,
+			search_extra = fmt.tprintf("%s %s", b.name, b.subject),
+			tip          = wt_branch_tip(b),
+			icon         = .Branch,
+			has_more     = true,
+			two_line     = true,
+		})
 	}
-	th := theme()
-	rows := wt_menu_rows(r)
-	box_w := clamp(wt_menu.w, px(WT_MENU_W), px(WT_MENU_W_MAX))
-	box_w = min(box_w, w - px(2 * SP_2))
-	x := clamp(wt_menu.at.x, 0, max(w - box_w, 0))
-	y := wt_menu.at.y
-	inner := box_w - px(2 * PAD_OVERLAY + 2 * PAD_ROW)
-	// rows that fit above the window's bottom edge
-	avail := h - y - px(SP_3 + 2 * PAD_OVERLAY)
-	used := px(WT_HEAD_H)
-	n := 0
-	for row, i in rows {
-		need := row.checkout >= 0 ? px(WT_ROW_H) : px(MENU_ROW_H)
-		if row.checkout < 0 && (i == 0 || rows[i - 1].checkout >= 0) do need += px(MENU_SEP_H + WT_HEAD_H)
-		if used + need > avail - px(MENU_ROW_H) && i < len(rows) - 1 do break // room for "N more"
-		used += need
-		n += 1
-	}
-	wt_menu.drawn = n
-	if wt_menu.selected >= n do wt_menu.selected = n - 1
-	virtual.arena_destroy(&wt_drawn_arena)
-	_ = virtual.arena_init_growing(&wt_drawn_arena)
-	da := virtual.arena_allocator(&wt_drawn_arena)
-	wt_drawn = make([dynamic]Wt_Key, da)
-	for row in rows[:n] {
-		if row.checkout >= 0 do append(&wt_drawn, Wt_Key{path = strings.clone(r.checkouts[row.checkout].path, da)})
-		else do append(&wt_drawn, Wt_Key{branch = strings.clone(r.branches[row.branch].name, da)})
-	}
-	if clay.UI(clay.ID("wt_menu"))({
-		layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(PAD_OVERLAY))},
-		backgroundColor = cc(th.bg_elevated),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
-		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
-	}) {
-		overlay_shadow("wt_menu_shadow", 8)
-		wt_heading("wthead", 0, r.loaded ? "Worktrees" : "Worktrees (reading git…)", inner)
-		for row, i in rows[:n] {
-			if row.checkout < 0 && (i == 0 || rows[i - 1].checkout >= 0) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_SEP_H))}, childAlignment = {y = .Center}}}) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
-				}
-				wt_heading("wthead", 1, fmt.tprintf("Branches without a worktree · vs %s", r.default_branch != "" ? r.default_branch : "?"), inner)
-			}
-			if row.checkout >= 0 do wt_checkout_row(r, r.checkouts[row.checkout], i, root, inner)
-			else do wt_branch_row(r.branches[row.branch], i, inner)
-		}
-		if n < len(rows) {
-			if clay.UI(clay.ID("wtnote"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(clip(fmt.tprintf("%d more (list_worktrees has them all)", len(rows) - n), inner, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-			}
-		}
-		if r.err != "" {
-			if clay.UI(clay.ID("wtnote", 1))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(clip(r.err, inner, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
-			}
-		}
-	}
+	return opts[:]
 }
 
-@(private = "file")
-wt_heading :: proc(name: string, i: u32, text: string, inner: f32) {
-	th := theme()
-	if clay.UI(clay.ID(name, i))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(WT_HEAD_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(clip(text, inner, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+// Computes a change signature over repo state, root, and checkout/branch badges so async
+// dirty/ahead/behind/merged/cleanup updates refresh the open picker while preserving scroll.
+wt_picker_sig :: proc(r: ^core.Wt_Repo, root: string) -> u64 {
+	h: u64 = 14695981039346656037
+	mix_u64 :: proc(h: ^u64, v: u64) {
+		h^ = (h^ ~ v) * 1099511628211
 	}
-}
-
-// The "…" of row i, shown while the row is hovered or selected.
-@(private = "file")
-wt_more_button :: proc(i: int, shown: bool) {
-	th := theme()
-	mid := clay.ID("wtmore", u32(i))
-	more_hover := ui_hover == Hit(Hit_Files{what = .Wt_More, index = i})
-	mbg, _ := overlay(mid, false, more_hover)
-	if clay.UI(mid)({
-		layout = {sizing = {clay.SizingFixed(px(ROW_BUTTON - SP_1)), clay.SizingFixed(px(ROW_BUTTON - SP_1))}, childAlignment = {x = .Center, y = .Center}},
-		backgroundColor = shown ? mbg : {},
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		icon(.More, shown ? (more_hover ? th.text : th.text_muted) : {}, ICON_SIZE_SM)
+	mix_str :: proc(h: ^u64, s: string) {
+		mix_u64(h, u64(len(s)))
+		for i in 0 ..< len(s) do mix_u64(h, u64(s[i]))
 	}
-}
-
-@(private = "file")
-wt_checkout_row :: proc(r: ^core.Wt_Repo, c: core.Wt_Checkout, i: int, root: string, inner: f32) {
-	th := theme()
-	id := clay.ID("wtrow", u32(i))
-	hovered := ui_hover == Hit(Hit_Files{what = .Wt_Row, index = i}) || ui_hover == Hit(Hit_Files{what = .Wt_More, index = i})
-	selected := i == wt_menu.selected
-	bg, em := overlay(id, selected, hovered)
-	current := c.path == root
-	bs := wt_checkout_badges(c)
-	text_room := inner - px(ICON_SIZE_SM + GAP_INLINE + ROW_BUTTON - SP_1 + GAP_INLINE)
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(WT_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		if current do icon(.Check, th.accent, ICON_SIZE_SM)
-		else do icon(.None, {}, ICON_SIZE_SM)
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(2)}}) {
-			// the branch, then the state
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
-				bw := min(badges_w(bs), text_room * 0.6)
-				weight: u16 = current ? WEIGHT_BOLD : WEIGHT_REGULAR
-				col := c.missing ? th.text_muted : mix(th.text_secondary, th.text, em)
-				clay.TextDynamic(clip(core.wt_branch_label(c), text_room - bw - px(SP_2), weight), txt(col, weight))
-				spacer()
-				if badges_w(bs) <= text_room * 0.6 do badges(bs)
-				else if len(bs) > 0 do clay.TextDynamic(clip(bs[0].text, bw, FONT_UI_SMALL), txt(bs[0].col, FONT_UI_SMALL)) // the first only
-			}
-			// where it is
-			kind := core.wt_kind(c)
-			kw := text_w(kind, FONT_UI_SMALL)
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(kind, txt(th.text_muted, FONT_UI_SMALL))
-				clay.TextDynamic(wt_short_path(c.path, text_room - kw - px(SP_2)), txt(th.text_muted, FONT_UI_SMALL))
-			}
-		}
-		wt_more_button(i, hovered || selected)
+	mix_u64(&h, r.loaded ? 1 : 0)
+	mix_str(&h, r.err)
+	mix_str(&h, r.default_branch)
+	mix_str(&h, root)
+	mix_u64(&h, u64(len(r.checkouts)))
+	for c in r.checkouts {
+		mix_str(&h, c.path)
+		mix_str(&h, c.branch)
+		mix_u64(&h, u64(c.ahead) | (u64(c.behind) << 16) | (u64(c.dirty) << 32))
+		flags: u64 = (c.merged ? 1 : 0) | (c.missing ? 2 : 0) | (c.prunable ? 4 : 0) | (c.locked ? 8 : 0) | (c.main ? 16 : 0) | (c.bare ? 32 : 0) | (c.gone ? 64 : 0)
+		mix_u64(&h, flags)
+		mix_str(&h, core.wt_cleanup_phase(c.path))
+		mix_str(&h, core.wt_cleanup_error(c.path))
 	}
-}
-
-@(private = "file")
-wt_branch_row :: proc(b: core.Wt_Branch, i: int, inner: f32) {
-	th := theme()
-	id := clay.ID("wtrow", u32(i))
-	hovered := ui_hover == Hit(Hit_Files{what = .Wt_Row, index = i}) || ui_hover == Hit(Hit_Files{what = .Wt_More, index = i})
-	selected := i == wt_menu.selected
-	bg, em := overlay(id, selected, hovered)
-	bs := wt_branch_badges(b)
-	text_room := inner - px(ICON_SIZE_SM + GAP_INLINE + ROW_BUTTON - SP_1 + GAP_INLINE)
-	bw := min(badges_w(bs), text_room * 0.6)
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		icon(.Branch, th.text_muted, ICON_SIZE_SM)
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(clip(b.name, text_room - bw - px(SP_2)), txt(mix(th.text_secondary, th.text, em)))
-			spacer()
-			if badges_w(bs) <= text_room * 0.6 do badges(bs)
-			else if len(bs) > 0 do clay.TextDynamic(clip(bs[0].text, bw, FONT_UI_SMALL), txt(bs[0].col, FONT_UI_SMALL))
-		}
-		wt_more_button(i, hovered || selected)
+	mix_u64(&h, u64(len(r.branches)))
+	for b in r.branches {
+		mix_str(&h, b.name)
+		mix_u64(&h, (b.checkout ? 1 : 0) | (b.merged ? 2 : 0))
+		mix_u64(&h, u64(b.ahead) | (u64(b.behind) << 16))
+		mix_u64(&h, u64(b.date))
+		mix_str(&h, b.subject)
 	}
+	return h
 }
-
-// ---- input ----
 
 wt_menu_toggle :: proc() {
-	if wt_menu.open {
+	if wt_menu_is_open() {
 		wt_menu_close()
 		return
 	}
-	menu_close()
-	wt_menu.open = true
-	wt_menu.selected = -1
-	if r, root := wt_current(); r != nil {
-		for row, i in wt_menu_rows(r) do if row.checkout >= 0 && r.checkouts[row.checkout].path == root do wt_menu.selected = i
+	r, root := wt_current(counts = true)
+	if r == nil do return
+	anchor := wt_menu.anchor
+	if anchor == {} do anchor = anchor_of(clay.ID("wt_switch"), app.pointer)
+	opts := wt_picker_options(r, root)
+	wt_menu.sig = wt_picker_sig(r, root)
+	on_pick :: proc(opt_id: string, _: bool, at: [2]f32, _: rawptr) {
+		wt_picker_pick(opt_id, at)
 	}
-	app.redraw = true
+	on_more :: proc(opt_id: string, at: [2]f32, _: rawptr) {
+		wt_picker_actions(opt_id, at)
+	}
+	on_sync :: proc(_: rawptr) -> bool {
+		return wt_picker_sync()
+	}
+	picker_open_with({
+		mode           = .Single,
+		kind           = .Worktrees,
+		cb             = {on_pick = on_pick, on_more = on_more, on_sync = on_sync},
+		anchor         = anchor,
+		searchable     = true,
+		two_line       = true,
+		placeholder    = "Filter worktrees & branches…",
+		empty_text     = "No matching worktrees or branches",
+		error_note     = r.err,
+		min_w          = WT_MENU_W,
+		max_w          = WT_MENU_W_MAX,
+		row_id_prefix  = "wtrow",
+		more_id_prefix = "wtmore",
+	}, opts)
 }
 
 wt_menu_close :: proc() {
-	if !wt_menu.open do return
-	wt_menu.open = false
-	app.redraw = true
+	if !wt_menu_is_open() do return
+	picker_close()
 }
 
-// What is under the pointer while the menu is open (it covers everything).
-wt_menu_hit :: proc() -> Hit {
-	for i in 0 ..< wt_menu.drawn {
-		if clay.PointerOver(clay.ID("wtmore", u32(i))) do return Hit_Files{what = .Wt_More, index = i}
-		if clay.PointerOver(clay.ID("wtrow", u32(i))) do return Hit_Files{what = .Wt_Row, index = i}
+// Keeps the open worktrees picker synced with live git scans and closes it if Files tab hides.
+wt_picker_sync :: proc() -> bool {
+	if !files_shown() {
+		picker_close()
+		return false
 	}
-	if clay.PointerOver(clay.ID("wt_switch")) do return Hit_Files{what = .Switcher}
-	if clay.PointerOver(clay.ID("wt_menu")) do return Hit_Files{what = .Wt_Box}
-	return nil
-}
-
-// Input while the menu is open: everything is consumed.
-wt_menu_event :: proc(e: ^sapp.Event) -> bool {
-	#partial switch e.type {
-	case .KEY_DOWN:
-		app.redraw = true
-		#partial switch e.key_code {
-		case .ESCAPE: wt_menu_close()
-		case .UP:     wt_menu_step(-1)
-		case .DOWN, .TAB: wt_menu_step(1)
-		case .ENTER, .KP_ENTER: if wt_menu.selected >= 0 do wt_menu_pick(wt_menu.selected)
-		case .RIGHT, .SPACE: if wt_menu.selected >= 0 do wt_menu_actions(wt_menu.selected, {})
-		}
-		return true
-	case .MOUSE_MOVE:
-		app.pointer = {e.mouse_x, e.mouse_y} // the tooltip shows here
-		clay.SetPointerState({e.mouse_x, e.mouse_y}, false)
-		set_hover(wt_menu_hit(), false)
-		return true
-	case .MOUSE_DOWN:
-		clay.SetPointerState({e.mouse_x, e.mouse_y}, false)
-		h, ok := wt_menu_hit().(Hit_Files)
-		if !ok {
-			wt_menu_close() // a click outside only closes it
-			return true
-		}
-		#partial switch h.what {
-		case .Switcher: wt_menu_close()
-		case .Wt_Row:
-			if e.mouse_button == .RIGHT do wt_menu_actions(h.index, {e.mouse_x, e.mouse_y})
-			else do wt_menu_pick(h.index)
-		case .Wt_More:
-			if d := clay.GetElementData(clay.ID("wtmore", u32(h.index))); d.found {
-				b := d.boundingBox
-				wt_menu_actions(h.index, {b.x, b.y + b.height})
-			}
-		}
-		return true
-	case .KEY_UP, .CHAR, .CLIPBOARD_PASTED, .MOUSE_SCROLL, .MOUSE_UP:
-		return true
+	r, root := wt_current(counts = true)
+	if r == nil {
+		picker_close()
+		return false
 	}
-	return false
-}
-
-@(private = "file")
-wt_menu_step :: proc(d: int) {
-	if wt_menu.drawn <= 0 do return
-	wt_menu.selected = (wt_menu.selected + d + wt_menu.drawn) %% wt_menu.drawn
+	sig := wt_picker_sig(r, root)
+	if sig != wt_menu.sig {
+		wt_menu.sig = sig
+		picker_replace_options(wt_picker_options(r, root), r.err)
+	}
+	return true
 }
 
 // A row picked: a checkout shows in the tree; a branch opens its actions.
-@(private = "file")
-wt_menu_pick :: proc(i: int) {
-	r, row, ok := wt_drawn_row(i)
-	if !ok do return
-	if row.checkout < 0 {
-		wt_menu_actions(i, {})
+wt_picker_pick :: proc(opt_id: string, at: [2]f32) {
+	r, _ := wt_current()
+	if r == nil do return
+	if strings.has_prefix(opt_id, "b:") {
+		wt_picker_actions(opt_id, at)
 		return
 	}
-	c := r.checkouts[row.checkout]
-	if c.missing || c.bare do return
-	// a project in a subfolder of its repository shows none of its other checkouts (the core refuses:
-	// wt_sibling_err): the row's actions instead (a terminal there, a session there)
+	if !strings.has_prefix(opt_id, "c:") do return
+	path := opt_id[2:]
+	c := core.wt_checkout(r, path)
+	if c == nil || c.missing || c.bare do return
+	// A project in a subfolder of its repository shows none of its other checkouts
+	// (the core refuses: wt_sibling_err): open the row's actions instead.
 	if !core.wt_switchable_base(core.files_base()) {
-		wt_menu_actions(i, {})
+		wt_picker_actions(opt_id, at)
 		return
 	}
-	ui_do(core.Files_Set_Root{base = core.files_base(), path = c.path}) // the window's tree: its base, never the core's idea of it
-	wt_menu_close()
+	ui_do(core.Files_Set_Root{base = core.files_base(), path = c.path})
 }
 
-// Row i's actions (the context menu) at `at` (framebuffer px; {} = beside the row).
-@(private = "file")
-wt_menu_actions :: proc(i: int, at: [2]f32) {
-	r, row, ok := wt_drawn_row(i)
-	if !ok do return
-	pos := at
-	if pos == {} {
-		if d := clay.GetElementData(clay.ID("wtrow", u32(i))); d.found {
-			b := d.boundingBox
-			pos = {b.x + b.width - px(MENU_W), b.y + b.height}
+// Row actions (the context menu) at `at` (framebuffer px).
+wt_picker_actions :: proc(opt_id: string, at: [2]f32) {
+	r, _ := wt_current()
+	if r == nil do return
+	if strings.has_prefix(opt_id, "c:") {
+		path := opt_id[2:]
+		if c := core.wt_checkout(r, path); c != nil {
+			menu_open(Menu_Worktree{path = c.path, branch = c.branch}, at)
 		}
+		return
 	}
-	wt_menu_close()
-	if row.checkout >= 0 {
-		c := r.checkouts[row.checkout]
-		menu_open(Menu_Worktree{path = c.path, branch = c.branch}, pos)
-	} else {
-		menu_open(Menu_Worktree{branch = r.branches[row.branch].name}, pos)
+	if strings.has_prefix(opt_id, "b:") {
+		branch := opt_id[2:]
+		for b in r.branches {
+			if b.name == branch && !b.checkout {
+				menu_open(Menu_Worktree{branch = b.name}, at)
+				return
+			}
+		}
 	}
 }
 
@@ -512,25 +372,8 @@ files_project :: proc() -> ^core.Project {
 	return nil
 }
 
-// Tooltips of the switcher and its rows.
+// Tooltips of the switcher button.
 wt_tip :: proc(h: Hit_Files) -> (label, keys: string) {
-	#partial switch h.what {
-	case .Switcher: return "Worktrees and branches of this repository", ""
-	case .Wt_More:  return "More actions", ""
-	case .Wt_Row:
-		r, row, ok := wt_drawn_row(h.index)
-		if !ok do break
-		if row.checkout < 0 {
-			b := r.branches[row.branch]
-			if b.subject != "" do return fmt.tprintf("%s: %s", b.name, b.subject), ""
-			return b.name, ""
-		}
-		c := r.checkouts[row.checkout]
-		if c.missing do return fmt.tprintf("%s is gone (git worktree prune drops it)", core.fs_display(c.path)), ""
-		if !core.wt_switchable_base(core.files_base()) do return fmt.tprintf("%s · the tree shows a checkout only for a project at its repository's top folder", core.fs_display(c.path)), ""
-		vs := c.upstream != "" && !c.gone ? c.upstream : r.default_branch
-		if c.main && c.upstream == "" do return core.fs_display(c.path), ""
-		return fmt.tprintf("%s · ahead/behind %s", core.fs_display(c.path), vs), ""
-	}
+	if h.what == .Switcher do return "Worktrees and branches of this repository", ""
 	return "", ""
 }

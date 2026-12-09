@@ -95,14 +95,14 @@ settings_page_opens_runs_and_goes_back :: proc(t: ^testing.T) {
 	settings_page_click(k)
 	core.inbox_drain()
 	testing.expect_value(t, state.settings.reduce_motion, !before)
-	// keyboard: Tab to the next item, Space runs it (here the second section, Notifications)
+	// keyboard: Tab to the next item, Space runs it (here the second section, Sessions)
 	tab := sp_key(.TAB)
 	settings_page_key(&tab)
 	settings_page_key(&tab)
 	testing.expect_value(t, spage.sel, 1)
 	space := sp_key(.SPACE)
 	settings_page_key(&space)
-	testing.expect_value(t, spage.section, core.Setting_Section.Notifications)
+	testing.expect_value(t, spage.section, core.Setting_Section.Sessions)
 	// "This project" is the session's project, from the session the page was opened from
 	testing.expect(t, strings.contains(core.settings_project_cwd(), "a-project-with-a-long-folder-name"), "this project")
 	// a folder: its files in the search

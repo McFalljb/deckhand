@@ -27,12 +27,36 @@ package main
 // user's); scripts open it with job_sheet.
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
 import clay "../build/clay-odin"
+
+Job_Sheet_Run_Meta :: struct {
+	status:    string   `json:"status"`,
+	started:   i64      `json:"started"`,
+	ended:     i64      `json:"ended"`,
+	exit:      int      `json:"exit"`,
+	cost:      f64      `json:"cost"`,
+	turns:     int      `json:"turns"`,
+	tokens:    int      `json:"tokens"`,
+	headline:  string   `json:"headline"`,
+	needs_you: []string `json:"needs_you,omitempty"`,
+}
+
+Job_Sheet_Run_Wire :: struct {
+	run:          string             `json:"run"`,
+	summary_path: string             `json:"summary_path"`,
+	meta:         Job_Sheet_Run_Meta `json:"meta"`,
+}
+
+Job_Sheet_Runs_Wire :: struct {
+	job:  string               `json:"job"`,
+	runs: []Job_Sheet_Run_Wire `json:"runs"`,
+}
 
 Sheet_Field :: enum u8 {
 	Name,
@@ -41,10 +65,14 @@ Sheet_Field :: enum u8 {
 	Custom,
 	Prompt,
 	Model,
+	Folder,
 	Hours,
 	Max_Cost,
 	Timeout,
 	Max_Turns,
+	Touches,
+	Worktree,
+	Check,
 	Note, // note mode: the whole note
 }
 SHEET_FIELD_LABELS := [Sheet_Field]string {
@@ -54,10 +82,14 @@ SHEET_FIELD_LABELS := [Sheet_Field]string {
 	.Custom    = "Schedule",
 	.Prompt    = "Prompt",
 	.Model     = "Model",
+	.Folder    = "Folder",
 	.Hours     = "Hours",
 	.Max_Cost  = "Max cost",
 	.Timeout   = "Timeout",
 	.Max_Turns = "Max turns",
+	.Touches   = "Touches",
+	.Worktree  = "Worktree",
+	.Check     = "Check",
 	.Note      = "Note",
 }
 SHEET_FIELD_HINTS := [Sheet_Field]string {
@@ -67,10 +99,14 @@ SHEET_FIELD_HINTS := [Sheet_Field]string {
 	.Custom    = `cron "0 7 * * 1-5", "every 30m" or "at 2026-11-03 09:00"`,
 	.Prompt    = "What should pi do, and what should its summary say?",
 	.Model     = "provider/id (default: pi's default)",
+	.Folder    = "~/code/project (working directory)",
 	.Hours     = `"07-22": only start in these hours`,
 	.Max_Cost  = "0.50 (USD per run)",
 	.Timeout   = "20m",
 	.Max_Turns = "40",
+	.Touches   = "src/, docs/ (comma-separated paths/areas)",
+	.Worktree  = "false",
+	.Check     = "Optional shell pre-check command (## Check)",
 	.Note      = "",
 }
 
@@ -78,11 +114,10 @@ JOB_ACCESS_CHOICES := [?]string{"read", "full"}
 JOB_NOTIFY_CHOICES := [?]string{"always", "attention", "never"}
 SHEET_THINKING_VALUES := [?]string{"", "off", "minimal", "low", "medium", "high", "xhigh"}
 SHEET_THINKING_LABELS := [?]string{"Default", "Off", "Minimal", "Low", "Medium", "High", "XHigh"}
-SHEET_OWNER_MAX :: 40 // projects listed in the picker
 
 Sheet_Hit_Kind :: enum u8 {
 	Field,       // 0: index Sheet_Field
-	Owner_Menu,  // 1: opens Menu_Job_Owner (preserves original index of Owner)
+	Owner_Menu,  // 1: opens Picker_Job_Owner (preserves original index of Owner)
 	Preset,      // 2: index Sched_Preset
 	Access,      // 3
 	Notify,      // 4
@@ -92,9 +127,16 @@ Sheet_Hit_Kind :: enum u8 {
 	Cancel,      // 8: jsbtn 8
 	Save,        // 9: jsbtn 9
 	Reload,      // 10: jsbtn 10 (the note changed on disk: read it again)
-	Model_Menu,  // 11: opens Menu_Job_Model
-	Thinking,    // 12: index SHEET_THINKING_VALUES
-	Open_Editor, // 13: opens existing job note in Deckhand's editor
+	Model_Menu,  // 11: opens Picker_Job_Model
+	Thinking,     // 12: index SHEET_THINKING_VALUES
+	Open_Editor,    // 13: opens existing job note in Deckhand's editor
+	Keep_Editing,   // 14: jsbtn 14 (dismiss inline discard/reload/open confirmation prompt)
+	Confirm_Prompt, // 15: jsfoot_confirm (confirm inline discard/reload/open prompt)
+	Enabled_Toggle, // 16: toggle enabled: true / false (existing jobs only)
+	Tab_Form,       // 17: switch sheet view to Form
+	Tab_History,    // 18: switch sheet view to Run History (existing jobs only)
+	Runs_Refresh,   // 19: refresh Job_Runs
+	Run_Open,       // 20: open run summary.md (index into runs)
 }
 Hit_Job_Sheet :: struct {
 	what:  Sheet_Hit_Kind,
@@ -104,11 +146,13 @@ Hit_Job_Sheet :: struct {
 Job_Sheet_UI :: struct {
 	open:         bool, // its own state: a focus change elsewhere does not drop the user's edits
 	start:        string, // heap: the note as the sheet showed it when opened (changed since: Cancel asks)
-	discard:      bool, // Cancel / Esc asked "Discard your changes?"; again discards
+	discard:      bool, // Cancel / Esc opened inline "Discard unsaved changes?" prompt
 	stale:        bool, // Save was refused: the note changed on disk since it was read (Reload shows)
-	reload_armed: bool, // Reload asked "Discard your changes and load the new version?"; again loads
-	open_armed:   bool, // Open in Editor asked "Discard your changes and open in editor?"; again opens
+	reload_armed: bool, // Reload opened inline "Discard unsaved changes and reload from disk?" prompt
+	open_armed:   bool, // Open in Editor / Open summary opened inline "Discard unsaved changes and open …?" prompt
+	open_target:  string, // heap: the file open_armed opens ("" = the job's note; else a run's summary.md)
 	path:         string, // heap: the note edited ("" = new)
+	job_id:       string, // heap: existing job's id (for Job_Runs history)
 	orig:         string, // heap: its text when opened (Save refuses when the file changed since)
 	base:         string, // heap: the note the form is written into ("" = a new one from the template)
 	id, date:     string, // heap: a new note's
@@ -119,10 +163,18 @@ Job_Sheet_UI :: struct {
 	preset:       Sched_Preset,
 	access:       int,
 	notify:       int,
+	disabled:     bool,   // existing jobs only (new jobs always preserve enabled: true)
 	custom_model: bool, // inline custom provider/id text input shown under Model dropdown
 	advanced:     bool,
 	note_mode:    bool,
 	show_note:    bool, // false by default: toggled by "Preview note"
+	history_tab:  bool, // Run History tab (existing jobs only)
+	runs_op:      Client_Async,
+	runs_arena:   virtual.Arena,
+	runs_init:    bool,
+	runs_loaded:  bool,
+	runs_err:     string, // heap
+	runs:         []Job_Sheet_Run_Wire,
 	err:          string, // heap
 	choices:      [dynamic]Sheet_Owner, // owner options for Menu_Job_Owner
 	caret_shown:  string, // the focused field's text as laid out this frame (temp allocator; "" = none)
@@ -145,7 +197,7 @@ set_s :: proc(dst: ^string, v: string) {
 @(private = "file")
 fset :: proc(f: Sheet_Field, s: string) {
 	tf := &job_sheet.fields[f]
-	tf.multiline = f == .Prompt || f == .Note
+	tf.multiline = f == .Prompt || f == .Note || f == .Check
 	tf_set(tf, s)
 	tf.anchor = tf.cursor
 }
@@ -172,8 +224,7 @@ sheet_owners_build :: proc() {
 	})
 	add :: proc(label, value, folder: string) {append(&job_sheet.choices, Sheet_Owner{strings.clone(label), strings.clone(value), strings.clone(folder)})}
 	found := false
-	for p, i in ps {
-		if i >= SHEET_OWNER_MAX do break
+	for p in ps {
 		t := core.path_tilde(p.cwd)
 		if t == u.owner do found = true
 		add(core.project_display(p^), t, t)
@@ -194,12 +245,18 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 	u := &job_sheet
 	f.name = strings.trim_space(ftext(.Name))
 	f.for_project = u.owner
-	f.folder = u.folder
+	fld := strings.trim_space(ftext(.Folder))
+	f.folder = fld != "" ? fld : u.folder
 	f.prompt = ftext(.Prompt)
 	f.access = JOB_ACCESS_CHOICES[clamp(u.access, 0, len(JOB_ACCESS_CHOICES) - 1)]
 	f.notify = JOB_NOTIFY_CHOICES[clamp(u.notify, 0, len(JOB_NOTIFY_CHOICES) - 1)]
 	f.model, f.hours, f.max_cost = strings.trim_space(ftext(.Model)), strings.trim_space(ftext(.Hours)), strings.trim_space(ftext(.Max_Cost))
 	f.timeout, f.max_turns = strings.trim_space(ftext(.Timeout)), strings.trim_space(ftext(.Max_Turns))
+	// Preserve enabled = true invariant on brand-new jobs; allow toggle only when editing an existing job.
+	f.disabled = u.path != "" ? u.disabled : false
+	f.touches = strings.trim_space(ftext(.Touches))
+	f.worktree = strings.trim_space(ftext(.Worktree))
+	f.check = strings.trim_space(ftext(.Check))
 	f.schedule, err = sched_preset_text(u.preset, ftext(.Every_N), ftext(.At), ftext(.Custom))
 	return
 }
@@ -228,7 +285,9 @@ sheet_fill :: proc(f: Job_Form) {
 	fset(.Name, f.name)
 	fset(.Prompt, f.prompt)
 	set_s(&u.owner, f.for_project)
-	set_s(&u.folder, f.folder != "" ? f.folder : "~")
+	fld := f.folder != "" ? f.folder : "~"
+	set_s(&u.folder, fld)
+	fset(.Folder, fld)
 	p, n, at := sched_preset_detect(f.schedule)
 	u.preset = p
 	fset(.Every_N, n != "" ? n : "2")
@@ -239,20 +298,164 @@ sheet_fill :: proc(f: Job_Form) {
 	for c, i in JOB_NOTIFY_CHOICES do if c == f.notify do u.notify = i
 	fset(.Model, f.model)
 	u.custom_model = false
+	u.disabled = f.disabled
 	fset(.Hours, f.hours)
 	fset(.Max_Cost, f.max_cost)
 	fset(.Timeout, f.timeout)
 	fset(.Max_Turns, f.max_turns)
-	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != ""
+	fset(.Touches, f.touches)
+	fset(.Worktree, f.worktree)
+	fset(.Check, f.check)
+	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != "" || f.disabled || f.touches != "" || f.worktree != "" || f.check != ""
 	sheet_owners_build()
 }
 
-// Closes any dropdown menu opened from the job sheet.
-job_sheet_close_menus :: proc() {
-	if !menu.open do return
-	#partial switch _ in menu.target {
-	case Menu_Job_Model, Menu_Job_Owner: menu_close()
+// ---- Run History async loader (Job_Runs) ----
+
+@(private = "file")
+job_sheet_runs_reset :: proc() {
+	u := &job_sheet
+	client_async_drop(&u.runs_op)
+	if u.runs_init {
+		virtual.arena_destroy(&u.runs_arena)
+		u.runs_init = false
 	}
+	u.runs = nil
+	u.runs_loaded = false
+	set_s(&u.runs_err, "")
+}
+
+@(private = "file")
+job_sheet_runs_apply :: proc(r: core.Result) {
+	u := &job_sheet
+	if !r.ok {
+		set_s(&u.runs_err, r.error != "" ? r.error : "Could not load run history")
+		app.redraw = true
+		return
+	}
+	if r.pending || r.data == "" {
+		set_s(&u.runs_err, "Background core reply did not finish")
+		app.redraw = true
+		return
+	}
+	next_arena: virtual.Arena
+	_ = virtual.arena_init_growing(&next_arena)
+	na := virtual.arena_allocator(&next_arena)
+	wire: Job_Sheet_Runs_Wire
+	ok, _ := core.atlas_wire_decode(r.data, &wire, na)
+	if !ok {
+		virtual.arena_destroy(&next_arena)
+		set_s(&u.runs_err, "Could not parse run history")
+		app.redraw = true
+		return
+	}
+	if u.runs_init do virtual.arena_destroy(&u.runs_arena)
+	u.runs_arena = next_arena
+	u.runs_init = true
+	u.runs = wire.runs
+	u.runs_loaded = true
+	set_s(&u.runs_err, "")
+	app.redraw = true
+}
+
+job_sheet_runs_refresh :: proc() {
+	u := &job_sheet
+	if u.job_id == "" do return
+	set_s(&u.runs_err, "")
+	jid := strings.clone(u.job_id, context.temp_allocator)
+	r, ready, err := client_async_start(&u.runs_op, core.Job_Runs{job = jid, limit = 30})
+	if err != "" {
+		set_s(&u.runs_err, err)
+		app.redraw = true
+		return
+	}
+	if ready {
+		job_sheet_runs_apply(r)
+	}
+	app.redraw = true
+}
+
+// Closes any dropdown picker opened from the job sheet.
+job_sheet_close_menus :: proc() {
+	if picker_is(.Job_Model) || picker_is(.Job_Owner) do picker_close(cancelled = true)
+}
+
+job_sheet_open_model_picker :: proc(anchor: [4]f32) {
+	core.pi_models_refresh()
+	base, _ := job_sheet_model_parts()
+	def_model := core.pi_default_model(context.temp_allocator)
+	def_label := def_model != "" ? fmt.tprintf("pi's default (%s)", def_model) : "pi's default"
+
+	top := [1]Picker_Option{{
+		id      = "",
+		label   = def_label,
+		checked = base == "" && !job_sheet.custom_model,
+	}}
+	bottom := [1]Picker_Option{{
+		id      = "__custom_inline__",
+		label   = "Custom model…",
+		group   = "Other",
+		checked = job_sheet.custom_model,
+	}}
+	opts := picker_build_pi_model_options(
+		top        = top[:],
+		cur_model  = job_sheet.custom_model ? "" : base,
+		bottom     = bottom[:],
+		cur_in_top = base == "",
+	)
+	on_pick :: proc(val: string, is_custom: bool, _: [2]f32, _: rawptr) {
+		if !is_custom && val == "__custom_inline__" {
+			cur_base, _ := job_sheet_model_parts()
+			job_sheet_pick_model(cur_base, true)
+		} else {
+			job_sheet_pick_model(val, false)
+		}
+	}
+	picker_open_with({
+		mode         = .Single,
+		kind         = .Job_Model,
+		cb           = {on_pick = on_pick},
+		anchor       = anchor,
+		searchable   = true,
+		allow_custom = true,
+		placeholder  = "Search models (provider/id)…",
+		empty_text   = "No matching models",
+		min_w        = 300,
+		max_w        = 460,
+	}, opts)
+}
+
+job_sheet_open_owner_picker :: proc(anchor: [4]f32) {
+	opts := make([dynamic]Picker_Option, 0, len(job_sheet.choices), context.temp_allocator)
+	for c in job_sheet.choices {
+		append(&opts, Picker_Option{
+			id           = c.value,
+			label        = c.label,
+			detail       = c.folder,
+			search_extra = c.folder,
+			checked      = c.value == job_sheet.owner,
+		})
+	}
+	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
+		for c, ci in job_sheet.choices {
+			if c.value == val {
+				job_sheet_pick_owner(ci)
+				return
+			}
+		}
+	}
+	picker_open_with({
+		mode          = .Single,
+		kind          = .Job_Owner,
+		cb            = {on_pick = on_pick},
+		anchor        = anchor,
+		searchable    = true,
+		placeholder   = "Search projects…",
+		empty_text    = "No matching projects",
+		min_w         = 280,
+		max_w         = 440,
+		row_id_prefix = "menurow", // preserves scene clickid menurow 0 (tests/scripts/jobs.txt)
+	}, opts[:])
 }
 
 // Non-blocking focus take/release on separate core (avoids 250ms self-deadlock while core awaits
@@ -273,7 +476,9 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 		if !job_sheet_open() do return {ok = true}, false
 		job_sheet_close_menus()
 		client_async_drop(&u.save_op)
+		job_sheet_runs_reset()
 		u.open = false
+		u.history_tab = false
 		job_sheet_focus(core.Focus_Release{widget = "job_sheet"})
 		return {ok = true}, true
 	}
@@ -283,12 +488,15 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 	if core.folder_of(.Jobs) == "" do return core.fail("no main folder (Set up Deckhand…, in the Jobs tab)"), false
 	core.pi_models_refresh()
 	client_async_drop(&u.save_op)
+	job_sheet_runs_reset()
 	set_s(&u.err, "")
 	set_s(&u.path, "")
+	set_s(&u.job_id, "")
 	set_s(&u.orig, "")
 	set_s(&u.base, "")
-	u.note_mode, u.show_note, u.focus = false, false, .Name
+	u.note_mode, u.show_note, u.history_tab, u.focus = false, false, false, .Name
 	u.custom_model = false
+	u.disabled = false
 	id, date := core.job_new_id_date()
 	set_s(&u.id, id)
 	set_s(&u.date, date)
@@ -296,6 +504,7 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 		path := ""
 		for r in state.jobs do if r.id == c.job do path = r.path
 		if path == "" do return core.fail("no such job"), false
+		set_s(&u.job_id, c.job)
 		if err := sheet_load(path); err != "" do return core.fail(err), false
 	} else {
 		owner, folder, oerr := core.job_owner_for_create(c.for_project)
@@ -347,6 +556,8 @@ sheet_reload :: proc() {
 	if u.path == "" do return
 	if !u.reload_armed && sheet_now_text() != u.start {
 		u.reload_armed = true
+		u.discard = false
+		u.open_armed = false
 		return
 	}
 	if err := sheet_load(u.path); err != "" {
@@ -373,7 +584,9 @@ job_sheet_saved :: proc(path, err: string) -> bool {
 		return false
 	}
 	job_sheet_close_menus()
+	job_sheet_runs_reset()
 	job_sheet.open = false
+	job_sheet.history_tab = false
 	job_sheet_focus(core.Focus_Release{widget = "job_sheet"})
 	if data, rerr := os.read_entire_file(path, context.temp_allocator); rerr == nil {
 		if vals, _, ok := core.note_front_values(string(data)); ok do jobs_ui_set(vals["id"], false)
@@ -404,31 +617,51 @@ sheet_save :: proc() {
 		app.redraw = true
 		return
 	}
-	ui_do(core.Job_Save{path = u.path, text = text, based_on = based_on})
+	u.stale = false
+	u.reload_armed = false
+	u.discard = false
+	u.open_armed = false
+	ui_do_checked(core.Job_Save{path = u.path, text = text, based_on = based_on}, "Save job")
 }
 
-// Polls an in-flight separate-core Job_Save (called each frame via ui_async_tick).
+// Polls in-flight separate-core Job_Save and Job_Runs (called each frame via ui_async_tick).
 job_sheet_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	changed := false
 	status, r := client_async_poll(&job_sheet.save_op, timeout)
-	if status == .Idle || status == .Pending do return false
-	#partial switch status {
-	case .Done:
-		if !r.ok && job_sheet_open() && !job_sheet.stale && job_sheet.err == "" {
-			set_s(&job_sheet.err, r.error != "" ? r.error : "Could not save job")
+	if status != .Idle && status != .Pending {
+		changed = true
+		#partial switch status {
+		case .Done:
+			if !r.ok && job_sheet_open() && !job_sheet.stale && job_sheet.err == "" {
+				set_s(&job_sheet.err, r.error != "" ? r.error : "Could not save job")
+			}
+		case .Lost:
+			if job_sheet_open() do set_s(&job_sheet.err, LOST_NOTE)
+			toast_show(LOST_NOTE, true)
+		case .Timed_Out:
+			msg := "Timed out waiting for Deckhand's background core"
+			if job_sheet_open() do set_s(&job_sheet.err, msg)
+			toast_show(msg, true)
 		}
-	case .Lost:
-		if job_sheet_open() do set_s(&job_sheet.err, LOST_NOTE)
-		toast_show(LOST_NOTE, true)
-	case .Timed_Out:
-		msg := "Timed out waiting for Deckhand's background core"
-		if job_sheet_open() do set_s(&job_sheet.err, msg)
-		toast_show(msg, true)
 	}
-	return true
+	rstat, rr := client_async_poll(&job_sheet.runs_op, timeout)
+	if rstat != .Idle && rstat != .Pending {
+		changed = true
+		#partial switch rstat {
+		case .Done:
+			job_sheet_runs_apply(rr)
+		case .Lost:
+			set_s(&job_sheet.runs_err, LOST_NOTE)
+		case .Timed_Out:
+			set_s(&job_sheet.runs_err, "Timed out waiting for Deckhand's background core")
+		}
+	}
+	return changed
 }
 
 job_sheet_async_clear :: proc(abandon := false) {
 	client_async_drop(&job_sheet.save_op, abandon = abandon)
+	client_async_drop(&job_sheet.runs_op, abandon = abandon)
 }
 
 // The note as the sheet shows it now (the form's, leniently; or the text).
@@ -440,7 +673,7 @@ sheet_now_text :: proc() -> string {
 }
 
 // Quit (commands.odin) while the sheet has changes: the sheet asks
-// "Discard your changes?" and the quit stops; asked already: it goes on.
+// "Discard unsaved changes?" and the quit stops; asked already: it goes on.
 job_sheet_holds_quit :: proc() -> bool {
 	u := &job_sheet
 	if !u.open || u.discard || sheet_now_text() == u.start do return false
@@ -449,15 +682,43 @@ job_sheet_holds_quit :: proc() -> bool {
 	return true
 }
 
-// Cancel / Esc: closes; with changes, asks first (again: discards).
+// Cancel / Esc when dirty opens an explicit inline confirmation prompt (Keep editing [Esc] vs
+// Discard [Enter] or clicking Discard). Pressing Esc while the prompt is open keeps editing —
+// never discards work on a repeated Esc.
 @(private = "file")
-sheet_cancel :: proc() {
+sheet_cancel :: proc(from_button := false) {
 	u := &job_sheet
 	if !u.discard && sheet_now_text() != u.start {
 		u.discard = true
+		u.reload_armed = false
+		u.open_armed = false
 		return
 	}
+	if u.discard && !from_button {
+		// Second Esc keeps editing rather than destroying edits!
+		u.discard = false
+		return
+	}
+	u.discard = false
 	ui_do(core.Job_Sheet{open = false})
+}
+
+@(private = "file")
+sheet_confirm_active :: proc() -> bool {
+	return job_sheet.discard || job_sheet.reload_armed || job_sheet.open_armed
+}
+
+@(private = "file")
+sheet_confirm_accept :: proc() {
+	u := &job_sheet
+	if u.discard {
+		u.discard = false
+		ui_do(core.Job_Sheet{open = false})
+	} else if u.reload_armed {
+		sheet_reload()
+	} else if u.open_armed {
+		sheet_open_editor(strings.clone(u.open_target, context.temp_allocator))
+	}
 }
 
 // Edit as note / Back to form.
@@ -485,18 +746,24 @@ sheet_mode :: proc() {
 	set_s(&u.err, "")
 }
 
-// Open in Editor (existing job): closes the sheet and opens the job's note in Deckhand's editor.
-// With unsaved changes, asks first (again: discards and opens).
+// Open in Editor (existing job): closes the sheet and opens the job's note in Deckhand's editor;
+// target (a run's summary.md, Run History's Open summary) instead of the note when given. With
+// unsaved changes, asks first (again: discards and opens).
 @(private = "file")
-sheet_open_editor :: proc() {
+sheet_open_editor :: proc(target := "") {
 	u := &job_sheet
-	if u.path == "" do return
-	if !u.open_armed && sheet_now_text() != u.start {
+	path := strings.clone(target != "" ? target : u.path, context.temp_allocator)
+	if path == "" do return
+	// asks with unsaved changes; an armed prompt opens only what it asked about (another target asks again)
+	if sheet_now_text() != u.start && (!u.open_armed || target != u.open_target) {
 		u.open_armed = true
+		u.discard = false
+		u.reload_armed = false
+		set_s(&u.open_target, target)
 		return
 	}
-	path := strings.clone(u.path, context.temp_allocator)
 	u.open_armed = false
+	set_s(&u.open_target, "")
 	job_sheet_close_menus()
 	ui_do(core.Job_Sheet{open = false})
 	ui_do(core.Open_File{path = path})
@@ -509,6 +776,7 @@ job_sheet_pick_owner :: proc(i: int) {
 	if c.value == u.owner do return
 	set_s(&u.owner, c.value)
 	set_s(&u.folder, c.folder)
+	fset(.Folder, c.folder)
 }
 
 job_sheet_model_parts :: proc() -> (base, thinking: string) {
@@ -615,9 +883,9 @@ sheet_dropdown :: proc(id_name: string, what: Sheet_Hit_Kind, label: string, sub
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(open ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(open ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label_shown, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(label_shown, txt_single(th.text, FONT_UI_SMALL))
 		spacer()
-		if sub_shown != "" do clay.TextDynamic(sub_shown, txt(th.text_muted, FONT_UI_SMALL))
+		if sub_shown != "" do clay.TextDynamic(sub_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 		icon(.Chevron_Down, mix(th.text_muted, th.text_secondary, hov || open ? 1 : 0), ICON_SIZE_SM)
 	}
 }
@@ -628,65 +896,109 @@ sheet_dropdown :: proc(id_name: string, what: Sheet_Hit_Kind, label: string, sub
 sheet_label :: proc(text: string, w: f32) {
 	th := theme()
 	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit({min = px(BUTTON_H)})}, childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(text, txt(th.text_secondary, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(th.text_secondary, FONT_UI_SMALL))
 	}
 }
 
 // A field: its text with a caret while it has the keyboard, else its hint.
+// Single-line fields clip horizontally with caret-following scroll; multiline fields wrap long tokens.
 @(private = "file")
-sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false) {
+sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false, field_w: f32 = 0) {
 	th := theme()
 	u := &job_sheet
 	id := clay.ID("jsfield", u32(f))
 	focused := u.focus == f
 	hov := ui_hover == Hit(Hit_Job_Sheet{what = .Field, index = int(f)})
+	tf := &u.fields[f]
+	font: u16 = mono ? FONT_MONO : FONT_UI
+	inner_w := field_w > px(32) ? field_w - px(2 * SP_2) : px(260)
+
+	if !tf.multiline && min_h == 0 {
+		// Single-line clipped field with caret-following horizontal scroll.
+		s := tf_text(tf)
+		shown := s
+		if focused {
+			shown = strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
+			u.caret_shown, u.caret_at = shown, tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+		}
+		ui_text_input_sync_scroll(tf, inner_w, focused, font)
+		if clay.UI(id)({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+			backgroundColor = cc(th.bg_field),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
+		}) {
+			js_clip := clay.ID("js_in_clip", u32(f))
+			ui_hscroll_clip_reg(js_clip)
+			if clay.UI(js_clip)({
+				layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childAlignment = {y = .Center}},
+				clip   = {horizontal = true, childOffset = {-tf.scroll_x, 0}},
+			}) {
+				if s == "" && !focused {
+					clay.TextDynamic(clip(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				} else if clay.UI(focused ? clay.ID("jstext") : clay.ID("jstext_idle", u32(f)))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
+					clay.TextDynamic(shown, txt_single(th.text, font))
+				}
+			}
+		}
+		return
+	}
+
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = max(px(BUTTON_H), min_h)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childAlignment = {y = min_h > 0 ? .Top : .Center}},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		tf := &u.fields[f]
 		s := tf_text(tf)
-		font: u16 = mono ? FONT_MONO : FONT_UI
 		if s == "" && !focused {
-			cfg := txt(th.text_muted, FONT_UI_SMALL)
-			cfg.wrapMode = .Words
-			clay.TextDynamic(SHEET_FIELD_HINTS[f], cfg)
+			clay.TextDynamic(wrap_long_tokens(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
 		} else {
 			shown := s
-			// an input method's composition shows at the caret until committed
 			if focused {
-				shown = strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
-				// for the candidate window (job_sheet_caret_rect): the composition's caret
-				u.caret_shown, u.caret_at = shown, tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+				combined := strings.concatenate({s[:tf.cursor], ime.marked, "▏", s[tf.cursor:]}, context.temp_allocator)
+				raw_caret := tf.cursor + clamp(ime.caret, 0, len(ime.marked))
+				shown, u.caret_at = wrap_long_tokens_with_offset(combined, raw_caret, inner_w, font)
+				u.caret_shown = shown
+			} else {
+				shown = wrap_long_tokens(s, inner_w, font)
 			}
-			cfg := txt(th.text, font)
-			cfg.wrapMode = tf.multiline && !mono ? .Words : .Newlines
 			if clay.UI(focused ? clay.ID("jstext") : clay.ID("jstext_idle", u32(f)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-				clay.TextDynamic(shown, cfg)
+				clay.TextDynamic(shown, txt_wrap(th.text, font, .Words))
 			}
 		}
 	}
 }
 
-// A row of choices (presets, access, notify).
+// A wrapping group of choice chips (presets, thinking, access, notify) using ui_flow_rows.
 @(private = "file")
-sheet_chips :: proc(what: Sheet_Hit_Kind, labels: []string, selected: int, first := 0) {
+sheet_chips :: proc(what: Sheet_Hit_Kind, labels: []string, selected: int, max_w: f32, first := 0) {
 	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
-		for l, j in labels {
-			i := first + j
-			id := clay.ID(SHEET_CHIP_IDS[what], u32(i))
-			on := i == selected
-			bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = what, index = i}))
-			if clay.UI(id)({
-				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
-				border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-			}) {
-				clay.TextDynamic(l, txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+	limit := max(max_w, px(80))
+	widths := make([]f32, len(labels), context.temp_allocator)
+	for l, j in labels {
+		widths[j] = min(text_w(l, FONT_UI_SMALL) + px(2 * CHIP_PAD), limit)
+	}
+	ranges := ui_flow_rows(widths, limit, px(SP_1))
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
+		for r in ranges {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
+				for j in r[0] ..< r[1] {
+					l := labels[j]
+					i := first + j
+					id := clay.ID(SHEET_CHIP_IDS[what], u32(i))
+					on := i == selected
+					bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = what, index = i}))
+					if clay.UI(id)({
+						layout = {sizing = {clay.SizingFixed(widths[j]), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+						backgroundColor = bg,
+						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+						border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+						clip = {horizontal = true},
+					}) {
+						clay.TextDynamic(clip(l, max(widths[j] - px(2 * CHIP_PAD), px(16)), FONT_UI_SMALL), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+					}
+				}
 			}
 		}
 	}
@@ -698,50 +1010,48 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 	.Notify      = "jsnotify",
 	.Thinking    = "jsthinking",
 	.Preview     = "jspreview",
-	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "",
+	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "", .Confirm_Prompt = "",
+	.Enabled_Toggle = "", .Tab_Form = "", .Tab_History = "", .Runs_Refresh = "", .Run_Open = "",
 }
 
 @(private = "file")
-sheet_form :: proc(lw: f32) {
+sheet_form :: proc(lw, form_w: f32) {
 	th := theme()
 	u := &job_sheet
+	ctrl_w := max(form_w - lw - px(SP_2), px(120))
 	row :: proc(label: string, lw: f32) -> clay.ElementDeclaration {
 		return {layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Top}}}
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Name", lw)
-		sheet_field(.Name)
+		sheet_field(.Name, field_w = ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Project", lw)
 		olabel, ofolder := sheet_owner_display()
-		_, owner_open := menu.target.(Menu_Job_Owner)
-		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, menu.open && owner_open)
+		sheet_dropdown("jsowner_btn", .Owner_Menu, olabel, ofolder, picker_is(.Job_Owner))
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Schedule", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 			labels: [len(Sched_Preset)]string
 			for p in Sched_Preset do labels[p] = SCHED_PRESET_LABELS[p]
-			sheet_chips(.Preset, labels[:3], int(u.preset))
-			sheet_chips(.Preset, labels[3:], int(u.preset), 3)
+			sheet_chips(.Preset, labels[:], int(u.preset), ctrl_w)
 			#partial switch u.preset {
 			case .Every_Hours: if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					sheet_field(.Every_N)
-					clay.TextDynamic("hours", txt(th.text_secondary, FONT_UI_SMALL))
+					sheet_field(.Every_N, field_w = max(ctrl_w - px(52), px(64)))
+					clay.TextDynamic("hours", txt_single(th.text_secondary, FONT_UI_SMALL))
 				}
 			case .Daily, .Weekdays: if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					clay.TextDynamic("at", txt(th.text_secondary, FONT_UI_SMALL))
-					sheet_field(.At)
+					clay.TextDynamic("at", txt_single(th.text_secondary, FONT_UI_SMALL))
+					sheet_field(.At, field_w = max(ctrl_w - px(28), px(64)))
 				}
-			case .Custom: sheet_field(.Custom)
+			case .Custom: sheet_field(.Custom, field_w = ctrl_w)
 			}
 			f, ferr := job_sheet_form()
 			line, ok := ferr != "" ? ferr : "", ferr == ""
 			if ok do line, ok = sched_next_text(f.schedule)
-			cfg := txt(ok ? th.text_muted : th.error, FONT_UI_SMALL)
-			cfg.wrapMode = .Words
-			clay.TextDynamic(line, cfg)
+			clay.TextDynamic(wrap_long_tokens(line, ctrl_w, FONT_UI_SMALL), txt_wrap(ok ? th.text_muted : th.error, FONT_UI_SMALL, .Words))
 		}
 	}
 	// Top-level Model dropdown + optional Custom input
@@ -749,33 +1059,44 @@ sheet_form :: proc(lw: f32) {
 	if clay.UI()(row("", lw)) {
 		sheet_label("Model", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-			_, model_open := menu.target.(Menu_Job_Model)
-			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", menu.open && model_open)
-			if u.custom_model do sheet_field(.Model)
+			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is(.Job_Model))
+			if u.custom_model do sheet_field(.Model, field_w = ctrl_w)
 		}
 	}
-	// Top-level Thinking chips (disabled when using Atlas default so ":high" without a model cannot be built)
+	// Top-level Thinking chips (wrapped via ui_flow_rows so they never spill into Preview)
 	if clay.UI()(row("", lw)) {
 		sheet_label("Thinking", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
 			if base_model == "" {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(BUTTON_H)})}, childAlignment = {y = .Center}}}) {
-					clay.TextDynamic("Choose a model to set thinking", txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip("Choose a model to set thinking", ctrl_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			} else {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
-					for lvl, i in SHEET_THINKING_VALUES {
-						if lvl == "minimal" && cur_thinking != "minimal" do continue
-						id := clay.ID("jsthinking", u32(i))
-						on := cur_thinking == lvl
-						bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = .Thinking, index = i}))
-						if clay.UI(id)({
-							layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
-							backgroundColor = bg,
-							cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
-							border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-						}) {
-							clay.TextDynamic(SHEET_THINKING_LABELS[i], txt(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+				th_idx := make([dynamic]int, 0, len(SHEET_THINKING_VALUES), context.temp_allocator)
+				th_w := make([dynamic]f32, 0, len(SHEET_THINKING_VALUES), context.temp_allocator)
+				for lvl, i in SHEET_THINKING_VALUES {
+					if lvl == "minimal" && cur_thinking != "minimal" do continue
+					append(&th_idx, i)
+					append(&th_w, min(text_w(SHEET_THINKING_LABELS[i], FONT_UI_SMALL) + px(2 * CHIP_PAD), ctrl_w))
+				}
+				ranges := ui_flow_rows(th_w[:], ctrl_w, px(SP_1))
+				for r in ranges {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1)}}) {
+						for pos in r[0] ..< r[1] {
+							i := th_idx[pos]
+							lvl := SHEET_THINKING_VALUES[i]
+							id := clay.ID("jsthinking", u32(i))
+							on := cur_thinking == lvl
+							bg, em := overlay(id, on, ui_hover == Hit(Hit_Job_Sheet{what = .Thinking, index = i}))
+							if clay.UI(id)({
+								layout = {sizing = {clay.SizingFixed(th_w[pos]), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+								backgroundColor = bg,
+								cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+								border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+								clip = {horizontal = true},
+							}) {
+								clay.TextDynamic(clip(SHEET_THINKING_LABELS[i], max(th_w[pos] - px(2 * CHIP_PAD), px(16)), FONT_UI_SMALL), txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+							}
 						}
 					}
 				}
@@ -784,29 +1105,142 @@ sheet_form :: proc(lw: f32) {
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Prompt", lw)
-		sheet_field(.Prompt, px(10 * SHEET_ROW_H))
+		sheet_field(.Prompt, px(10 * SHEET_ROW_H), field_w = ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Access", lw)
-		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)"}, u.access)
+		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)"}, u.access, ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Notify", lw)
-		sheet_chips(.Notify, JOB_NOTIFY_CHOICES[:], u.notify)
+		sheet_chips(.Notify, JOB_NOTIFY_CHOICES[:], u.notify, ctrl_w)
 	}
 	id := clay.ID("jsadvanced")
 	_, em := overlay(id, false, ui_hover == Hit(Hit_Job_Sheet{what = .Advanced}))
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		icon(u.advanced ? .Chevron_Down : .Chevron_Right, mix(th.text_muted, th.text, em), ICON_SIZE_SM)
-		clay.TextDynamic("Advanced: hours, limits", txt(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic("Advanced: folder, limits, check…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 	if u.advanced {
-		for f in ([]Sheet_Field{.Hours, .Max_Cost, .Timeout, .Max_Turns}) {
+		if u.path != "" {
 			if clay.UI()(row("", lw)) {
-				sheet_label(SHEET_FIELD_LABELS[f], lw)
-				sheet_field(f)
+				sheet_label("Enabled", lw)
+				eid := clay.ID("jsenabled")
+				on := !u.disabled
+				ebg, eem := overlay(eid, on, ui_hover == Hit(Hit_Job_Sheet{what = .Enabled_Toggle}))
+				if clay.UI(eid)({
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = ebg,
+					cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+					border = {color = cc(on ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+				}) {
+					clay.TextDynamic(on ? "Enabled" : "Disabled", txt_single(on ? th.text : mix(th.text_muted, th.text_secondary, eem), FONT_UI_SMALL))
+				}
 			}
 		}
+		for f in ([]Sheet_Field{.Folder, .Hours, .Max_Cost, .Timeout, .Max_Turns, .Touches, .Worktree}) {
+			if clay.UI()(row("", lw)) {
+				sheet_label(SHEET_FIELD_LABELS[f], lw)
+				sheet_field(f, field_w = ctrl_w)
+			}
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Check], lw)
+			sheet_field(.Check, px(3 * SHEET_ROW_H), mono = true, field_w = ctrl_w)
+		}
+	}
+}
+
+@(private = "file")
+sheet_run_history :: proc(avail_w, body_h_est: f32) {
+	th := theme()
+	u := &job_sheet
+	inner_w := max(avail_w - px(FILES_SCROLL_THUMB + 4), px(160))
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
+		if clay.UI(clay.ID("jobsheet_runs"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2), padding = {0, pu(SP_1), 0, pu(SP_1)}},
+			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		}) {
+			// Toolbar row
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				cnt_s := u.runs_loaded ? fmt.tprintf("Recent runs (%d)", len(u.runs)) : "Recent runs"
+				clay.TextDynamic(cnt_s, txt_single(th.text, WEIGHT_BOLD))
+				if u.runs_op.active do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
+				spacer()
+				ref_id := clay.ID("jsbtn", u32(Sheet_Hit_Kind.Runs_Refresh))
+				button(ref_id, u.runs_op.active ? "Loading…" : "Refresh", false, !u.runs_op.active && ui_hover == Hit(Hit_Job_Sheet{what = .Runs_Refresh}))
+			}
+			if u.runs_err != "" {
+				ui_err_line(fmt.tprintf("Could not load run history: %s", u.runs_err), inner_w, max_lines = 2)
+			}
+			if len(u.runs) == 0 {
+				if u.runs_op.active {
+					clay.Text("Loading run history…", txt_single(th.text_muted, FONT_UI_SMALL))
+				} else if u.runs_err == "" {
+					clay.Text("No runs recorded yet.", txt_single(th.text_muted, FONT_UI_SMALL))
+				}
+			} else {
+				for run, i in u.runs {
+					m := run.meta
+					st := m.status != "" ? m.status : "unknown"
+					scol := st == "ok" || st == "quiet" || st == "unchanged" ? th.done : (st == "needs_you" ? th.waiting : th.error)
+					stamp := run.run
+					if m.started > 0 {
+						c, _ := core.unix_to_local(m.started)
+						stamp = fmt.tprintf("%04d-%02d-%02d %02d:%02d", c.year, c.month, c.day, c.hour, c.minute)
+					}
+					dur_s := (m.started > 0 && m.ended >= m.started) ? up_duration_text((m.ended - m.started) * 1000) : ""
+					meta_b := strings.builder_make(context.temp_allocator)
+					if dur_s != "" do strings.write_string(&meta_b, dur_s)
+					if m.cost > 0 {
+						if strings.builder_len(meta_b) > 0 do strings.write_string(&meta_b, " · ")
+						fmt.sbprintf(&meta_b, "$%.2f", m.cost)
+					}
+					if m.tokens > 0 {
+						if strings.builder_len(meta_b) > 0 do strings.write_string(&meta_b, " · ")
+						fmt.sbprintf(&meta_b, "%s tok", atlas_fmt_tokens(m.tokens))
+					}
+					if m.turns > 0 {
+						if strings.builder_len(meta_b) > 0 do strings.write_string(&meta_b, " · ")
+						fmt.sbprintf(&meta_b, "%d turns", m.turns)
+					}
+					meta_s := strings.to_string(meta_b)
+					card_inner := max(inner_w - px(2 * SP_2), px(80))
+					if clay.UI(clay.ID("jsrun", u32(i)))(ui_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+							clay.TextDynamic(stamp, txt_single(th.text, FONT_UI_SMALL | WEIGHT_BOLD))
+							ui_badge(st, scol)
+							if meta_s != "" {
+								clay.TextDynamic(clip(meta_s, max(px(40), card_inner * 0.45), FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+							}
+							spacer()
+							if run.summary_path != "" {
+								oid := clay.ID("jsrun_open", u32(i))
+								ohov := ui_hover == Hit(Hit_Job_Sheet{what = .Run_Open, index = i})
+								obg, oem := overlay(oid, false, ohov)
+								if clay.UI(oid)({
+									layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
+									backgroundColor = obg,
+									cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+									border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+								}) {
+									clay.TextDynamic("Open summary", txt_single(mix(th.text_secondary, th.text, oem), FONT_UI_SMALL))
+								}
+							}
+						}
+						if m.headline != "" {
+							clay.TextDynamic(wrap_long_tokens(m.headline, card_inner, FONT_UI_SMALL), txt_wrap(th.text_secondary, FONT_UI_SMALL, .Words))
+						}
+						for ny in m.needs_you {
+							if ny != "" {
+								clay.TextDynamic(wrap_long_tokens(fmt.tprintf("Needs you: %s", ny), card_inner, FONT_UI_SMALL), txt_wrap(th.waiting, FONT_UI_SMALL, .Words))
+							}
+						}
+					}
+				}
+			}
+		}
+		scroll_thumb_clay(clay.ID("jobsheet_runs"), body_h_est)
 	}
 }
 
@@ -815,14 +1249,15 @@ job_sheet_layout :: proc(w, h: f32) {
 	if !job_sheet_open() do return
 	th := theme()
 	u := &job_sheet
-	box_w := min(px(1000), w - px(2 * SP_4))
-	box_h := h - px(SHEET_TOP / 2 + SP_4)
+	box_w := min(px(1000), max(w - px(2 * SP_4), px(320)))
+	box_h := max(h - px(SHEET_TOP / 2 + SP_4), px(240))
 	narrow := box_w < px(760)
 	lw := px(72)
+	body_inner_w := max(box_w - px(2 * SP_3), px(200))
 	if clay.UI(clay.ID("jobsheet_scrim"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(SHEET_TOP / 2), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("jobsheet_box"))({
 			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFixed(box_h)}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2)},
@@ -832,10 +1267,43 @@ job_sheet_layout :: proc(w, h: f32) {
 		}) {
 			title := u.path != "" ? "Edit job" : "New job"
 			if clay.UI(clay.ID("jobsheet_head"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(title, txt(th.text, WEIGHT_BOLD))
-				if u.path != "" do clay.TextDynamic(core.fs_display(u.path), txt(th.text_muted, FONT_UI_SMALL))
+				right_w: f32 = 0
+				if u.path != "" && u.job_id != "" {
+					right_w += text_w("Form", FONT_UI_SMALL) + px(2 * CHIP_PAD + SP_1)
+					right_w += text_w("Run History", FONT_UI_SMALL) + px(2 * CHIP_PAD + SP_2)
+				}
+				if !u.note_mode && !u.history_tab do right_w += text_w("Preview note", FONT_UI_SMALL) + px(2 * CHIP_PAD + SP_2)
+				if u.path != "" do right_w += text_w("Open in Editor") + px(2 * SP_3 + SP_2)
+				title_w := text_w(title, WEIGHT_BOLD) + px(SP_2)
+				path_room := max(body_inner_w - px(2 * SP_1) - title_w - right_w - px(SP_2), f32(0))
+				clay.TextDynamic(title, txt_single(th.text, WEIGHT_BOLD))
+				if u.path != "" && path_room > px(32) {
+					clay.TextDynamic(clip_path_left(core.fs_display(u.path), path_room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				}
 				spacer()
-				if !u.note_mode {
+				if u.path != "" && u.job_id != "" {
+					fid := clay.ID("jstab_form")
+					fbg, fem := overlay(fid, !u.history_tab, ui_hover == Hit(Hit_Job_Sheet{what = .Tab_Form}))
+					if clay.UI(fid)({
+						layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
+						backgroundColor = fbg,
+						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+						border = {color = cc(!u.history_tab ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+					}) {
+						clay.TextDynamic("Form", txt_single(!u.history_tab ? th.text : mix(th.text_muted, th.text_secondary, fem), FONT_UI_SMALL))
+					}
+					hid := clay.ID("jstab_history")
+					hbg, hem := overlay(hid, u.history_tab, ui_hover == Hit(Hit_Job_Sheet{what = .Tab_History}))
+					if clay.UI(hid)({
+						layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
+						backgroundColor = hbg,
+						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
+						border = {color = cc(u.history_tab ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+					}) {
+						clay.TextDynamic("Run History", txt_single(u.history_tab ? th.text : mix(th.text_muted, th.text_secondary, hem), FONT_UI_SMALL))
+					}
+				}
+				if !u.note_mode && !u.history_tab {
 					pid := clay.ID("jspreview", 0)
 					bg, em := overlay(pid, u.show_note, ui_hover == Hit(Hit_Job_Sheet{what = .Preview}))
 					if clay.UI(pid)({
@@ -844,53 +1312,92 @@ job_sheet_layout :: proc(w, h: f32) {
 						cornerRadius = clay.CornerRadiusAll(px(CHIP_H / 2)),
 						border = {color = cc(u.show_note ? th.accent : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 					}) {
-						clay.TextDynamic("Preview note", txt(u.show_note ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+						clay.TextDynamic("Preview note", txt_single(u.show_note ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 					}
 				}
 				if u.path != "" {
 					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", false, ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}))
 				}
 			}
+			body_h_est := max(box_h - px(HEADER_H + BUTTON_H + 5 * SP_3), px(120))
 			if clay.UI(clay.ID("jobsheet_body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(SP_3)}}) {
-				if u.note_mode {
-					if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-						sheet_field(.Note, box_h - px(HEADER_H + BUTTON_H + 6 * SP_3), mono = true)
+				if u.history_tab {
+					sheet_run_history(body_inner_w, body_h_est)
+				} else if u.note_mode {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
+						if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
+							sheet_field(.Note, box_h - px(HEADER_H + BUTTON_H + 6 * SP_3), mono = true, field_w = body_inner_w - px(FILES_SCROLL_THUMB + 2))
+						}
+						scroll_thumb_clay(clay.ID("jobsheet_left"), body_h_est)
 					}
 				} else {
 					if !narrow || !u.show_note {
-						left_w := u.show_note && !narrow ? clay.SizingPercent(0.55) : clay.SizingGrow()
-						if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {left_w, clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-							sheet_form(lw)
+						side_by_side := u.show_note && !narrow
+						form_col_w := side_by_side ? body_inner_w * 0.55 - px(SP_3 / 2) : body_inner_w
+						left_w := side_by_side ? clay.SizingFixed(form_col_w) : clay.SizingGrow()
+						if clay.UI()({layout = {sizing = {left_w, clay.SizingGrow()}, childGap = pu(2)}}) {
+							if clay.UI(clay.ID("jobsheet_left"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
+								sheet_form(lw, max(form_col_w - px(FILES_SCROLL_THUMB + 2), px(160)))
+							}
+							scroll_thumb_clay(clay.ID("jobsheet_left"), body_h_est)
 						}
 					}
 					if u.show_note {
-						if clay.UI(clay.ID("jobsheet_preview"))({
-							layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
-							backgroundColor = cc(th.bg_field),
-							cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-							clip = {vertical = true, horizontal = true, childOffset = clay.GetScrollOffset()},
-						}) {
-							text, _ := job_sheet_note(lenient = true)
-							cfg := txt(th.text_secondary, FONT_MONO)
-							cfg.wrapMode = .Newlines
-							clay.TextDynamic(text, cfg)
+						prev_col_w := !narrow ? max(body_inner_w * 0.45 - px(SP_3 / 2), px(160)) : body_inner_w
+						prev_inner_w := max(prev_col_w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2), px(100))
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, childGap = pu(2)}}) {
+							if clay.UI(clay.ID("jobsheet_preview"))({
+								layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
+								backgroundColor = cc(th.bg_field),
+								cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+								clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+							}) {
+								text, _ := job_sheet_note(lenient = true)
+								clay.TextDynamic(wrap_long_tokens(text, prev_inner_w, FONT_MONO), txt_wrap(th.text_secondary, FONT_MONO, .Words))
+							}
+							scroll_thumb_clay(clay.ID("jobsheet_preview"), body_h_est)
 						}
 					}
 				}
 			}
-			// the footer: what is wrong (or the next run), the buttons
+			// the footer: explicit inline confirmation prompt when dirty-dismissing, else validation + buttons
 			_, verr := job_sheet_note()
-			msg := u.discard ? "Discard your changes? Cancel or Esc again discards them" : u.open_armed ? "Discard your changes and open in editor? Click Open in Editor again" : u.reload_armed ? "Discard your changes and load the new version? Reload again loads it" : u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
-			if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
-					cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
-					cfg.wrapMode = .Words
-					clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
+			if sheet_confirm_active() {
+				prompt_msg := u.discard ? "Discard unsaved changes?" : u.open_armed ? (u.open_target != "" ? "Discard unsaved changes and open this run's summary?" : "Discard unsaved changes and open in Editor?") : "Discard unsaved changes and reload from disk?"
+				if clay.UI(clay.ID("jobsheet_foot"))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+					backgroundColor = cc(with_alpha(th.waiting, 0.12)),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+					border = {color = cc(with_alpha(th.waiting, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))},
+				}) {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+						cfg := txt(th.text, FONT_UI_SMALL | WEIGHT_BOLD)
+						cfg.wrapMode = .Words
+						clay.TextDynamic(prompt_msg, cfg)
+					}
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Keep_Editing)), "Keep editing", false, ui_hover == Hit(Hit_Job_Sheet{what = .Keep_Editing}), "Esc")
+					if u.discard {
+						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Discard", true, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}), "Enter")
+					} else if u.reload_armed {
+						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", true, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), "Enter")
+					} else if u.open_armed {
+						button(clay.ID("jsfoot_confirm"), u.open_target != "" ? "Open summary" : "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), "Enter")
+					}
 				}
-				if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), u.discard ? "Discard" : "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
-				button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+			} else {
+				msg := u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
+				if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					// Run History: nothing to save or edit as a note here (Form again for those)
+					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
+						cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
+						cfg.wrapMode = .Words
+						clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
+					}
+					if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
+					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
+					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+				}
 			}
 		}
 	}
@@ -899,11 +1406,19 @@ job_sheet_layout :: proc(w, h: f32) {
 // ---- input ----
 
 job_sheet_hit :: proc() -> Hit {
-	for k in ([]Sheet_Hit_Kind{.Mode, .Open_Editor, .Cancel, .Save, .Reload}) do if clay.PointerOver(clay.ID("jsbtn", u32(k))) do return Hit_Job_Sheet{what = k}
+	if clay.PointerOver(clay.ID("jsfoot_confirm")) do return Hit_Job_Sheet{what = .Confirm_Prompt}
+	for k in ([]Sheet_Hit_Kind{.Mode, .Open_Editor, .Cancel, .Save, .Reload, .Keep_Editing, .Runs_Refresh}) do if clay.PointerOver(clay.ID("jsbtn", u32(k))) do return Hit_Job_Sheet{what = k}
+	if clay.PointerOver(clay.ID("jstab_form")) do return Hit_Job_Sheet{what = .Tab_Form}
+	if clay.PointerOver(clay.ID("jstab_history")) do return Hit_Job_Sheet{what = .Tab_History}
+	if job_sheet.history_tab {
+		for _, i in job_sheet.runs do if clay.PointerOver(clay.ID("jsrun_open", u32(i))) do return Hit_Job_Sheet{what = .Run_Open, index = i}
+		return nil
+	}
 	if clay.PointerOver(clay.ID("jspreview", 0)) do return Hit_Job_Sheet{what = .Preview}
 	if clay.PointerOver(clay.ID("jsowner_btn")) do return Hit_Job_Sheet{what = .Owner_Menu}
 	if clay.PointerOver(clay.ID("jsmodel_btn")) do return Hit_Job_Sheet{what = .Model_Menu}
 	if clay.PointerOver(clay.ID("jsadvanced")) do return Hit_Job_Sheet{what = .Advanced}
+	if clay.PointerOver(clay.ID("jsenabled")) do return Hit_Job_Sheet{what = .Enabled_Toggle}
 	for f in Sheet_Field do if clay.PointerOver(clay.ID("jsfield", u32(f))) do return Hit_Job_Sheet{what = .Field, index = int(f)}
 	for i in 0 ..< len(SHEET_THINKING_VALUES) do if clay.PointerOver(clay.ID("jsthinking", u32(i))) do return Hit_Job_Sheet{what = .Thinking, index = i}
 	for i in 0 ..< len(Sched_Preset) do if clay.PointerOver(clay.ID("jspreset", u32(i))) do return Hit_Job_Sheet{what = .Preset, index = i}
@@ -926,9 +1441,19 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Mode:        return job_sheet.note_mode ? "Read the note into the form again" : "Edit the note's text itself", ""
 	case .Preview:     return "Show or hide the live Markdown preview", ""
 	case .Open_Editor: return "Open this job's Markdown note in Deckhand's editor", ""
-	case .Cancel:      return "Close without changing anything", "Esc"
-	case .Reload:      return "Read the note as it is on disk now", ""
-	case .Save:        return job_sheet.path != "" ? "Save the note" : "Write the job's note", "⌘↩"
+	case .Cancel:       return job_sheet.discard ? "Discard unsaved changes and close" : "Close without changing anything", job_sheet.discard ? "Enter" : "Esc"
+	case .Keep_Editing:   return "Return to editing without discarding changes", "Esc"
+	case .Confirm_Prompt:
+		if job_sheet.discard do return "Discard unsaved changes and close", "Enter"
+		if job_sheet.reload_armed do return "Discard unsaved changes and reload from disk", "Enter"
+		return "Discard unsaved changes and open in Editor", "Enter"
+	case .Reload:         return "Read the note as it is on disk now", ""
+	case .Save:           return job_sheet.path != "" ? "Save the note" : "Write the job's note", "⌘↩"
+	case .Enabled_Toggle: return job_sheet.disabled ? "Enable this job on its schedule" : "Disable this job without deleting it", ""
+	case .Tab_Form:       return "Edit this job's settings and prompt", ""
+	case .Tab_History:    return "Inspect recent runs for this job", ""
+	case .Runs_Refresh:   return "Refresh run history", ""
+	case .Run_Open:       return "Open this run's summary.md in the editor", ""
 	}
 	return "", ""
 }
@@ -943,6 +1468,9 @@ sheet_dropdown_pos :: proc(id_name: string) -> [2]f32 {
 
 sheet_click :: proc(h: Hit_Job_Sheet) {
 	u := &job_sheet
+	if h.what != .Cancel && h.what != .Reload && h.what != .Open_Editor && h.what != .Keep_Editing && h.what != .Confirm_Prompt {
+		u.discard, u.reload_armed, u.open_armed = false, false, false
+	}
 	switch h.what {
 	case .Field:
 		u.focus = Sheet_Field(h.index)
@@ -950,10 +1478,9 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		tf.cursor = len(tf.buf)
 		tf.anchor = tf.cursor
 	case .Owner_Menu:
-		menu_open(Menu_Job_Owner{}, sheet_dropdown_pos("jsowner_btn"))
+		job_sheet_open_owner_picker(anchor_of(clay.ID("jsowner_btn"), app.pointer))
 	case .Model_Menu:
-		core.pi_models_refresh()
-		menu_open(Menu_Job_Model{}, sheet_dropdown_pos("jsmodel_btn"))
+		job_sheet_open_model_picker(anchor_of(clay.ID("jsmodel_btn"), app.pointer))
 	case .Thinking:
 		if h.index >= 0 && h.index < len(SHEET_THINKING_VALUES) {
 			job_sheet_pick_thinking(SHEET_THINKING_VALUES[h.index])
@@ -976,13 +1503,38 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		}
 	case .Access:      u.access = h.index
 	case .Notify:      u.notify = h.index
-	case .Advanced:    u.advanced = !u.advanced
-	case .Mode:        sheet_mode()
+	case .Advanced:
+		u.advanced = !u.advanced
+		// folded: the keyboard leaves a field it hid (as a preset that hides its field)
+		if !u.advanced {
+			hid := true
+			for x in sheet_tab_order() do if x == u.focus do hid = false
+			if hid {
+				u.focus = .Name
+				nf := &u.fields[.Name]
+				nf.cursor = len(nf.buf)
+				nf.anchor = nf.cursor
+			}
+		}
+	case .Mode:        if !u.history_tab do sheet_mode()
 	case .Preview:     u.show_note = !u.show_note
-	case .Open_Editor: sheet_open_editor()
-	case .Cancel:      sheet_cancel()
-	case .Reload:      sheet_reload()
-	case .Save:        sheet_save()
+	case .Open_Editor:  sheet_open_editor()
+	case .Cancel:       sheet_cancel(from_button = true)
+	case .Keep_Editing:   u.discard, u.reload_armed, u.open_armed = false, false, false
+	case .Confirm_Prompt: sheet_confirm_accept()
+	case .Reload:         sheet_reload()
+	case .Save:           if !u.history_tab do sheet_save()
+	case .Enabled_Toggle: if u.path != "" do u.disabled = !u.disabled
+	case .Tab_Form:       u.history_tab = false
+	case .Tab_History:
+		if u.path != "" && u.job_id != "" {
+			u.history_tab = true
+			if !u.runs_loaded && !u.runs_op.active do job_sheet_runs_refresh()
+		}
+	case .Runs_Refresh:
+		if !u.runs_op.active do job_sheet_runs_refresh()
+	case .Run_Open: // as Open in Editor: the sheet closes, asking first when the form has changes
+		if h.index >= 0 && h.index < len(u.runs) && u.runs[h.index].summary_path != "" do sheet_open_editor(u.runs[h.index].summary_path)
 	}
 }
 
@@ -1003,12 +1555,15 @@ sheet_tab_order :: proc() -> []Sheet_Field {
 	}
 	if u.custom_model do append(&out, Sheet_Field.Model)
 	append(&out, Sheet_Field.Prompt)
-	if u.advanced do append(&out, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns)
+	if u.advanced do append(&out, Sheet_Field.Folder, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns, Sheet_Field.Touches, Sheet_Field.Worktree, Sheet_Field.Check)
 	return out[:]
 }
 
 // Input while the sheet shows: it takes everything but ⌘Q.
 job_sheet_event :: proc(e: ^sapp.Event) -> bool {
+	if picker_open() {
+		return picker_event(e)
+	}
 	if menu.open {
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return menu_event(e)
@@ -1018,9 +1573,36 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
 	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+	// the Run History tab shows no field: typing, paste, Tab, Enter and ⌘↩ go nowhere (Esc closes,
+	// ⌘Q quits), with a prompt up too (only its Enter answers it); for a focused field the last
+	// layout did not draw (ui.odin hidden_field_drops) the same, but Tab and ⌘↩ still work on the form
+	text_input := e.type == .CHAR || e.type == .CLIPBOARD_PASTED || (e.type == .KEY_DOWN && e.key_code != .ESCAPE && !(cmd && e.key_code == .Q))
+	enter := e.type == .KEY_DOWN && (e.key_code == .ENTER || e.key_code == .KP_ENTER)
+	prompt_key := sheet_confirm_active() && enter && !cmd && !alt
+	form_key := !u.history_tab && e.type == .KEY_DOWN && (e.key_code == .TAB || (cmd && enter))
+	if text_input && !prompt_key && !form_key && (u.history_tab || hidden_field_drops()) {
+		if e.type == .KEY_DOWN {
+			app.key_taken = true
+			app.redraw = true
+		}
+		return true
+	}
 	#partial switch e.type {
 	case .KEY_DOWN:
 		app.redraw = true
+		if sheet_confirm_active() {
+			if cmd && e.key_code == .Q do return false
+			if !cmd && !alt && (e.key_code == .ESCAPE || e.key_code == .ENTER || e.key_code == .KP_ENTER) {
+				app.key_taken = true
+				if e.key_code == .ESCAPE {
+					// Esc always dismisses the discard prompt and keeps editing (never destroys work!)
+					u.discard, u.reload_armed, u.open_armed = false, false, false
+				} else {
+					sheet_confirm_accept()
+				}
+				return true
+			}
+		}
 		if e.key_code != .ESCAPE && e.key_code != .LEFT_SHIFT && e.key_code != .RIGHT_SHIFT && e.key_code != .LEFT_SUPER && e.key_code != .RIGHT_SUPER {u.discard, u.reload_armed, u.open_armed = false, false, false} // anything else: the question is gone
 		if cmd {
 			app.key_taken = true // its CHAR goes nowhere
@@ -1050,6 +1632,7 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 			nf := &u.fields[u.focus]
 			nf.cursor = len(nf.buf)
 			nf.anchor = nf.cursor
+			scroll_keep_visible(clay.ID("jobsheet_left"), clay.ID("jsfield", u32(u.focus))) // an Advanced field below the fold
 		case .ENTER, .KP_ENTER:
 			if f.multiline do tf_insert(f, "\n")
 			else do sheet_save()
@@ -1078,9 +1661,9 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_DOWN:
 		h, ok := chrome_hit({e.mouse_x, e.mouse_y}).(Hit_Job_Sheet)
-		if !ok || h.what != .Cancel do u.discard = false
-		if !ok || h.what != .Reload do u.reload_armed = false
-		if !ok || h.what != .Open_Editor do u.open_armed = false
+		if !ok || (h.what != .Cancel && h.what != .Confirm_Prompt) do u.discard = false
+		if !ok || (h.what != .Reload && h.what != .Confirm_Prompt) do u.reload_armed = false
+		if !ok || (h.what != .Open_Editor && h.what != .Confirm_Prompt) do u.open_armed = false
 		if ok && e.mouse_button == .LEFT do sheet_click(h)
 		app.redraw = true
 		return true

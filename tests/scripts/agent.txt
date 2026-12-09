@@ -102,6 +102,6 @@ key k cmd
 type edit prompt
 key enter
 eventually
-assert_state open_sessions.1.tabs.7.title ATLAS.md
+assert_state open_sessions.1.tabs.5.title ATLAS.md
 shot agent/prompt
 quit

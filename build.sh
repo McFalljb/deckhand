@@ -377,6 +377,11 @@ test_targets() {
   odin check src -define:DECKHAND_TEST_HOOKS=false
 }
 test_guards() {
+  # window UI files must clip/wrap non-literal text or opt in via txt_single()/txt_wrap()
+  scripts/check-ui-text.sh
+  # mutating window commands must not use fire-and-forget ui_do()
+  scripts/check-ui-do.sh
+  sh tests/check-ui-do-test.sh
   if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
     # the core and the holder link no window code (docs/plans/background-core.md §10.2): the check,
     # then its test (each forbidden import planted in a temporary tree); CI runs these in core-boundary

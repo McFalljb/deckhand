@@ -42,7 +42,6 @@ Hit_Changes :: struct {
 Changes_Tool :: enum u8 {
 	Refresh,
 	Review,
-	Merge,
 	Commit,
 	Prev,
 	Next,
@@ -59,7 +58,6 @@ Changes_Tool :: enum u8 {
 TOOL_LABEL := [Changes_Tool]string {
 	.Refresh   = "Refresh",
 	.Review    = "Ask pi to review",
-	.Merge     = "Merge into main…",
 	.Commit    = "Commit",
 	.Prev      = "↑",
 	.Next      = "↓",
@@ -130,7 +128,7 @@ changes_tab_button :: proc(cs: ^core.Open_Session) {
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(button_label(r), txt(col))
+		clay.TextDynamic(button_label(r), txt_single(col))
 	}
 }
 
@@ -144,11 +142,6 @@ tool_label :: proc(t: Changes_Tool) -> string {
 	if t == .Review {
 		if v := active_changes(); v != nil {
 			if s, _, _ := find_tab(v.tab_id); s != nil && s.agent == .Claude do return fmt.tprintf("Ask %s to review", comments_agent_word(s))
-		}
-	}
-	if t == .Merge {
-		if v := active_changes(); v != nil {
-			if r := core.changes_repo(v.root); r != nil && r.default_branch != "" do return fmt.tprintf("Merge into %s…", r.default_branch)
 		}
 	}
 	if t == .Split {
@@ -181,8 +174,6 @@ changes_tool_state :: proc(v: ^core.Changes_View, t: Changes_Tool) -> (enabled: 
 		if pt == nil || pt.status != .Running do return false, "this session's pi is not running"
 		if pt.waiting do return false, "pi is waiting for you"
 		return true, ""
-	case .Merge:
-		return false, "coming later"
 	case .Commit:
 		if busy do return false, vbusy
 		staged := false
@@ -245,7 +236,7 @@ tool :: proc(v: ^core.Changes_View, t: Changes_Tool, primary := false) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(tool_label(t), txt(col, primary && enabled ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(tool_label(t), txt_single(col, primary && enabled ? WEIGHT_BOLD : WEIGHT_REGULAR))
 	}
 }
 
@@ -294,9 +285,9 @@ changes_bars_layout :: proc(p: ^core.Pane) {
 	v.laid_pass = ui_layout_pass
 	th := theme()
 	avail := pane_width() - px(2 * TERM_PAD)
-	// header: branch and path, the status slot, Refresh, Ask pi to review, Merge
+	// header: branch and path, the status slot, Refresh, Ask pi to review
 	if clay.UI(cid("ch_head"))(bar(cid("ch_head"), EDITOR_TOOLBAR_H)) {
-		tools := []Changes_Tool{.Refresh, .Review, .Merge}
+		tools := []Changes_Tool{.Refresh, .Review}
 		n := fit(tools, avail)
 		used: f32 = 0
 		for t, i in tools[:n] do used += tool_w(t) + (i > 0 ? px(GAP_BUTTONS) : 0)
@@ -312,7 +303,7 @@ changes_bars_layout :: proc(p: ^core.Pane) {
 		if room > px(ICON_SIZE_SM + SP_6) {
 			icon(.Branch, th.text_muted, ICON_SIZE_SM)
 			title := clip(branch_text(r), room - px(ICON_SIZE_SM + GAP_INLINE))
-			clay.TextDynamic(title, txt(th.text))
+			clay.TextDynamic(title, txt_single(th.text))
 			left := room - px(ICON_SIZE_SM + GAP_INLINE) - text_w(title) - px(GAP_INLINE)
 			if left > px(SP_6) {
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
@@ -322,30 +313,27 @@ changes_bars_layout :: proc(p: ^core.Pane) {
 		spacer()
 		if slot > 0 {
 			if clay.UI(cid("ch_status"))({layout = {sizing = {clay.SizingFixed(slot), clay.SizingFit()}}}) {
-				if status != "" do clay.TextDynamic(status, txt(th.text_muted, FONT_UI_SMALL))
+				if status != "" do clay.TextDynamic(status, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		for t in tools[:n] do tool(v, t)
 	}
-	// the commit row: message and Commit
+	// the commit row: message and Commit (clipped + caret-scrolling via ui_text_input)
 	if clay.UI(cid("ch_commit"))(bar(cid("ch_commit"), EDITOR_BAR_H)) {
 		cw := tool_w(.Commit)
 		field_w := avail - cw - px(GAP_INLINE)
 		focused := state.focus_widget == "changes_message" && core.pane_keys(p)
-		if field_w > px(SP_6 * 3) {
-			if clay.UI(cid("ch_field"))({
-				layout = {sizing = {clay.SizingFixed(field_w), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-				backgroundColor = cc(th.bg_field),
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
-				clip = {horizontal = true, childOffset = {}},
-			}) {
-				shown, _, _ := tf_display(&changes_message_field, focused ? ime.marked : "")
-				if clay.UI(cid("ch_field_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-					if shown == "" && !focused do clay.TextDynamic(clip("Commit message for the staged files", field_w - px(2 * SP_2)), txt(th.text_muted))
-					else do clay.TextDynamic(shown, txt(th.text))
-				}
-			}
+		if field_w > px(SP_6 * 2) {
+			ui_text_input({
+				box_id      = cid("ch_field"),
+				text_id     = cid("ch_field_text"),
+				field       = &changes_message_field,
+				placeholder = "Commit message for the staged files",
+				focused     = focused,
+				width       = field_w,
+				height      = BUTTON_H,
+				radius      = RADIUS_SM,
+			})
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
 		}
 		if avail >= cw do tool(v, .Commit, primary = true)
@@ -400,7 +388,10 @@ changes_list_layout :: proc(p: ^core.Pane) {
 			return
 		}
 		if r.err != "" {
-			empty_state("Could not read the changes", r.err, inner)
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(inner), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1)}}) {
+				clay.TextDynamic(clip("Could not read the changes", max(inner - px(2 * SP_2), px(40))), txt_single(th.text_secondary))
+				ui_err_line(r.err, max(inner - px(2 * SP_2), px(40)), max_lines = 4)
+			}
 			return
 		}
 		if len(rows) == 0 {
@@ -437,7 +428,7 @@ changes_list_layout :: proc(p: ^core.Pane) {
 				case 'U':      lcol = th.error
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(12)), clay.SizingFit()}}}) {
-					clay.TextDynamic(letter, txt(lcol, WEIGHT_BOLD))
+					clay.TextDynamic(letter, txt_single(lcol, WEIGHT_BOLD))
 				}
 				// +a −d, a staged dot
 				plus, minus := "", ""
@@ -450,20 +441,27 @@ changes_list_layout :: proc(p: ^core.Pane) {
 				mw := minus != "" ? text_w(minus, FONT_UI_SMALL) : 0
 				name := filepath.base(f.path)
 				dir := strings.trim_suffix(f.path[:len(f.path) - len(name)], "/")
-				// children: letter, name, dir, spacer, plus, minus, dot (gaps between)
+				// Ensure filename always keeps a minimum readable width beside diff counts.
+				row_inner := max(inner - px(2 * PAD_ROW), px(40))
+				min_name_w := min(px(56), row_inner * 0.45)
 				parts := 4 + (plus != "" ? 1 : 0) + (minus != "" ? 1 : 0) + (f.staged != .None ? 1 : 0)
 				fixed := px(12) + pw + mw + (f.staged != .None ? px(DOT) : 0) + f32(parts - 1) * px(GAP_INLINE)
-				room := inner - px(2 * PAD_ROW) - fixed
-				ncol := mix(th.text_secondary, th.text, em)
-				if room > px(SP_4) {
-					shown := clip(name, room)
-					clay.TextDynamic(shown, txt(ncol))
-					left := room - text_w(shown)
-					if dir != "" && left > px(SP_6) do clay.TextDynamic(clip(dir, left, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				if row_inner - fixed < min_name_w {
+					// Drop diff counts before filename vanishes.
+					plus, minus = "", ""
+					pw, mw = 0, 0
+					parts = 4 + (f.staged != .None ? 1 : 0)
+					fixed = px(12) + (f.staged != .None ? px(DOT) : 0) + f32(parts - 1) * px(GAP_INLINE)
 				}
+				room := max(row_inner - fixed, px(16))
+				ncol := mix(th.text_secondary, th.text, em)
+				shown := clip(name, room)
+				clay.TextDynamic(shown, txt_single(ncol))
+				left := room - text_w(shown)
+				if dir != "" && left > px(SP_6) do clay.TextDynamic(clip(dir, left, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 				spacer()
-				if plus != "" do clay.TextDynamic(plus, txt(f.binary ? th.text_muted : ec.diff_added, FONT_UI_SMALL))
-				if minus != "" do clay.TextDynamic(minus, txt(ec.diff_removed, FONT_UI_SMALL))
+				if plus != "" do clay.TextDynamic(plus, txt_single(f.binary ? th.text_muted : ec.diff_added, FONT_UI_SMALL))
+				if minus != "" do clay.TextDynamic(minus, txt_single(ec.diff_removed, FONT_UI_SMALL))
 				if f.staged != .None do dot(f.staged == .All ? th.done : th.waiting)
 			}
 		}
@@ -495,18 +493,53 @@ changes_file_bar_layout :: proc(p: ^core.Pane) {
 		for t in nav[:nn] do tool(v, t)
 		used: f32 = 0
 		for t, i in nav[:nn] do used += tool_w(t) + (i > 0 ? px(GAP_BUTTONS) : 0)
-		na := fit(acts, avail - used - px(GAP_GROUP))
+		acts_avail := max(avail - used - px(GAP_GROUP), f32(0))
+		na := fit(acts, acts_avail)
+		// Never silently drop Stage/Unstage/Discard in split panes: overflow trailing actions into `…`.
+		overflowed := na < len(acts)
+		more_w := ui_button_w("…", .Secondary, small = true)
+		if overflowed {
+			na = fit(acts, max(acts_avail - more_w - px(GAP_BUTTONS), f32(0)))
+			pane_id: u64 = p != nil ? p.id : 0
+			ov_items := make([dynamic]UI_Overflow_Item, 0, len(acts) - na, context.temp_allocator)
+			for t in acts[na:] {
+				en, _ := changes_tool_state(v, t)
+				append(&ov_items, UI_Overflow_Item{
+					label    = tool_label(t),
+					hit      = Hit_Changes{what = .Tool, index = int(t)},
+					disabled = !en,
+					pane_id  = pane_id,
+				})
+			}
+			ui_overflow_reg(cid("ch_file").id, ov_items[:])
+		}
 		aw: f32 = 0
 		for t, i in acts[:na] do aw += tool_w(t) + (i > 0 ? px(GAP_BUTTONS) : 0)
+		if overflowed do aw += more_w + (na > 0 ? px(GAP_BUTTONS) : 0)
 		room := avail - used - aw - 2 * px(GAP_GROUP)
 		if f != nil && room > px(SP_6) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_GROUP - GAP_BUTTONS)), clay.SizingFit()}}}) {}
 			label := f.path
 			if f.old_path != "" do label = fmt.tprintf("%s ← %s", f.path, f.old_path)
-			clay.TextDynamic(clip(label, room - px(GAP_GROUP - GAP_BUTTONS)), txt(th.text_secondary))
+			clay.TextDynamic(clip(label, room - px(GAP_GROUP - GAP_BUTTONS)), txt_single(th.text_secondary))
 		}
 		spacer()
 		for t in acts[:na] do tool(v, t)
+		if overflowed {
+			ov_key := cid("ch_file").id
+			ov_hit := Hit(Hit_Overflow(ov_key))
+			ui_button(
+				id      = clay.ID("banner_ov", ov_key),
+				label   = "…",
+				variant = .Secondary,
+				hovered = ui_hover == ov_hit,
+				small   = true,
+				hit     = ov_hit,
+				tip     = "More file actions",
+				pane_id = p != nil ? p.id : 0,
+				fixed_w = more_w,
+			)
+		}
 	}
 }
 
@@ -611,7 +644,6 @@ changes_tip :: proc(h: Hit_Changes) -> (label, keys: string) {
 		case .Review:
 			tip = "Ask this session's pi to review these changes"
 			if s, _, _ := find_tab(v.tab_id); s != nil && s.agent == .Claude do tip = fmt.tprintf("Ask this session's %s to review these changes (sent once it is idle and nothing is typed)", comments_agent_word(s))
-		case .Merge:   tip = fmt.tprintf("%s coming later", strings.trim_suffix(tool_label(.Merge), "…"))
 		case .Commit:  tip, keys = "Commit the staged files (your git hooks run)", "Enter"
 		case .Prev:    tip, keys = "Previous file", "K"
 		case .Next:    tip, keys = "Next file", "J"
@@ -623,7 +655,6 @@ changes_tip :: proc(h: Hit_Changes) -> (label, keys: string) {
 		case .Discard: tip = "Discard this file's uncommitted changes (asks first)"
 		case .More:    tip = fmt.tprintf("Show %d more lines", core.CHANGES_LINES_STEP)
 		}
-		if t == .Merge do return tip, ""
 		if !enabled && why != "" do tip = fmt.tprintf("%s: %s", tip, why)
 		return tip, keys
 	}
@@ -638,10 +669,12 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 	switch t {
 	case .Refresh: core.changes_refresh(r)
 	case .Review:
-		if cmd, _ := changes_review_command(s, changes_review_prompt(v, r)); cmd != nil do ui_do(cmd)
-	case .Merge:
+		if cmd, lbl := changes_review_command(s, changes_review_prompt(v, r)); cmd != nil {
+			done := s != nil && s.agent == .Claude ? fmt.tprintf("Sent to %s for review", comments_agent_word(s)) : "Sent to pi for review"
+			ui_do_checked(cmd, lbl != "" ? lbl : "Ask pi to review", done = done, done_on_pending = true)
+		}
 	case .Commit:
-		ui_do(core.Changes_Commit{tab_id = v.tab_id, message = tf_text(&changes_message_field)})
+		ui_do_checked(core.Changes_Commit{tab_id = v.tab_id, message = tf_text(&changes_message_field)}, "Commit")
 		if state.focus_widget == "changes_message" do ui_do(core.Set_Focus{""})
 	case .Prev:    core.changes_step(v, -1)
 	case .Next:    core.changes_step(v, 1)
@@ -652,9 +685,9 @@ changes_tool_run :: proc(v: ^core.Changes_View, t: Changes_Tool) {
 		v.split_mode = !v.split_mode
 	case .Open:
 		if f != nil && s != nil do ui_do(core.Open_File{path = strings.concatenate({v.root, "/", f.path}, context.temp_allocator), line = changes_line_at_cursor(v), session = s.id})
-	case .Stage:   if f != nil do ui_do(core.Changes_Stage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
-	case .Unstage: if f != nil do ui_do(core.Changes_Unstage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
-	case .Discard: if f != nil do ui_do(core.Changes_Discard{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)})
+	case .Stage:   if f != nil do ui_do_checked(core.Changes_Stage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Stage")
+	case .Unstage: if f != nil do ui_do_checked(core.Changes_Unstage{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Unstage")
+	case .Discard: if f != nil do ui_do_checked(core.Changes_Discard{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status)}, "Discard")
 	case .More:    changes_show_more(v)
 	}
 	app.redraw = true

@@ -1231,7 +1231,7 @@ ps_toggle_pill :: proc(id: clay.ElementId, hit_k: int, label: string, active: bo
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(border_col), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
-		clay.TextDynamic(label, txt(fg, FONT_MONO | (active ? WEIGHT_BOLD : WEIGHT_REGULAR)))
+		clay.TextDynamic(label, txt_single(fg, FONT_MONO | (active ? WEIGHT_BOLD : WEIGHT_REGULAR)))
 	}
 }
 
@@ -1428,7 +1428,7 @@ ps_render_row :: proc(i: int, col_w: f32) {
 				backgroundColor = cc(th.bg_elevated),
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(cnt_str, txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(cnt_str, txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		return
@@ -1451,9 +1451,9 @@ ps_render_row :: proc(i: int, col_w: f32) {
 	}) {
 		// Line number column
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(PS_LINE_NUM_W)), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-			clay.TextDynamic(fmt.tprintf("%d", m.line), txt(sel ? th.text_secondary : th.text_muted, FONT_MONO))
+			clay.TextDynamic(fmt.tprintf("%d", m.line), txt_single(sel ? th.text_secondary : th.text_muted, FONT_MONO))
 		}
-		// Excerpt with highlighted match span
+		// Excerpt pixel-windowed around the highlighted match so the hit stays visible even in narrow panes.
 		ex_room := max(col_w - px(PS_LINE_NUM_W + SP_6 + SP_4), px(60))
 		lo := clamp(m.match_lo, 0, len(m.excerpt))
 		hi := clamp(m.match_hi, lo, len(m.excerpt))
@@ -1461,22 +1461,50 @@ ps_render_row :: proc(i: int, col_w: f32) {
 		hit := m.excerpt[lo:hi]
 		post := m.excerpt[hi:]
 
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(ex_room), clay.SizingFit()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
-			if pre != "" {
-				clay.TextDynamic(pre, txt(th.text_secondary, FONT_MONO))
+		hit_font: u16 = FONT_MONO | WEIGHT_BOLD
+		hit_w := hit != "" ? text_w(hit, hit_font) + px(2) : f32(0)
+		pre_shown := pre
+		if pre != "" && text_w(pre, FONT_MONO) + hit_w > ex_room {
+			lead_budget := max(min(ex_room * 0.40, ex_room - hit_w - px(8)), px(12))
+			ell_w := text_w("…", FONT_MONO)
+			if lead_budget <= ell_w {
+				pre_shown = "…"
+			} else {
+				// Trim runes from the left of `pre` until "…" + suffix fits in lead_budget.
+				trim := 0
+				for trim < len(pre) {
+					if ell_w + text_w(pre[trim:], FONT_MONO) <= lead_budget do break
+					_, sz := utf8.decode_rune_in_string(pre[trim:])
+					trim += max(1, sz)
+				}
+				pre_shown = strings.concatenate({"…", pre[trim:]}, context.temp_allocator)
 			}
-			if hit != "" {
+		}
+		pre_w := pre_shown != "" ? text_w(pre_shown, FONT_MONO) : f32(0)
+		hit_shown := hit
+		if hit != "" && pre_w + hit_w > ex_room {
+			hit_shown = clip(hit, max(ex_room - pre_w - px(2), px(12)), hit_font)
+		}
+		hit_shown_w := hit_shown != "" ? text_w(hit_shown, hit_font) + px(2) : f32(0)
+		post_room := max(ex_room - pre_w - hit_shown_w, f32(0))
+		post_shown := post != "" && post_room > text_w("…", FONT_MONO) ? clip(post, post_room, FONT_MONO) : ""
+
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(ex_room), clay.SizingFit()}, childAlignment = {y = .Center}}, clip = {horizontal = true}}) {
+			if pre_shown != "" {
+				clay.TextDynamic(pre_shown, txt_single(th.text_secondary, FONT_MONO))
+			}
+			if hit_shown != "" {
 				match_bg := mix(th.bg_app, th.accent, core.theme_is_light() ? 0.22 : 0.32)
 				if clay.UI()({
 					layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, padding = {pu(1), pu(1), 0, 0}},
 					backgroundColor = cc(match_bg),
 					cornerRadius = clay.CornerRadiusAll(px(2)),
 				}) {
-					clay.TextDynamic(hit, txt(th.text, FONT_MONO | WEIGHT_BOLD))
+					clay.TextDynamic(hit_shown, txt_single(th.text, hit_font))
 				}
 			}
-			if post != "" {
-				clay.TextDynamic(post, txt(th.text_secondary, FONT_MONO))
+			if post_shown != "" {
+				clay.TextDynamic(post_shown, txt_single(th.text_secondary, FONT_MONO))
 			}
 		}
 	}

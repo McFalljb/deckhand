@@ -266,9 +266,17 @@ palette_move :: proc(d: int) {
 	palette_keep_visible()
 }
 
+// Number of result rows that fit in the current window height (at least 3, at most PALETTE_ROWS).
+palette_vis_rows :: proc(h: f32 = 0) -> int {
+	win_h := h > 0 ? h : ui_win_h
+	if win_h <= 0 do return PALETTE_ROWS
+	return clamp(int((win_h - px(PALETTE_TOP + 96)) / px(ROW_H)), 3, PALETTE_ROWS)
+}
+
 palette_keep_visible :: proc() {
+	vis := palette_vis_rows()
 	if palette.selected < palette.first do palette.first = palette.selected
-	if palette.selected >= palette.first + PALETTE_ROWS do palette.first = palette.selected - PALETTE_ROWS + 1
+	if palette.selected >= palette.first + vis do palette.first = palette.selected - vis + 1
 }
 
 // The query changed: back to the best match.
@@ -327,7 +335,7 @@ palette_run :: proc(it: Palette_Item) {
 	case .Flags:
 		flags_run(it) // ui_flags.odin
 	case .Folder:
-		ui_do(core.Add_Project{cwd = it.path, machine = it.id}) // a refusal, now or from there, is a toast (machine_route.odin)
+		ui_do_checked(core.Add_Project{cwd = it.path, machine = it.id}, "Add folder") // a refusal, now or from there, is a toast (machine_route.odin)
 	case .Machine:
 		// the same commands as the sidebar's: Remove asks first, Connect is the row's button
 		if palette.machine_pick == .Remove do ui_do_menu(core.Machine_Remove{no = it.id}, "Remove")
@@ -335,7 +343,7 @@ palette_run :: proc(it: Palette_Item) {
 	case .Mod_Action:
 		// Security invariant: NEVER execute an arbitrary core command under .UI authority;
 		// ALWAYS dispatch mod.action{mod_id, action_id} so the mod acts under its own .Mod token.
-		ui_do(core.Mod_Action{mod_id = it.mod_id, action_id = it.action_id})
+		ui_do_checked(core.Mod_Action{mod_id = it.mod_id, action_id = it.action_id}, it.title)
 	case .Problem:
 		investigate_start(it.session)
 	case .Symbol:
@@ -393,9 +401,22 @@ run_action :: proc(a: ^Action, menu := "") {
 		a.ui()
 		return
 	}
-	if menu != "" do ui_do_menu(cmd, menu)
-	else do ui_do(cmd)
-	if done != "" do toast_show(done) // a failure's toast (menu_result) replaces it
+	label := menu != "" ? menu : action_label(a)
+	if label == "" do label = a.id
+	if done != "" {
+		ui_do_checked(cmd, label, done)
+	} else if menu != "" {
+		ui_do_menu(cmd, menu)
+	} else {
+		// Focus changes and Save_File handle their own feedback (Save_File renders errors inline
+		// in e.notice and clears them on save; a 4s global toast would linger after re-saving).
+		#partial switch _ in cmd {
+		case core.Set_Focus, core.Save_File:
+			ui_do(cmd)
+		case:
+			ui_do_checked(cmd, label)
+		}
+	}
 }
 
 // Page mode: "PORT[/path]" opens on the machine asked for (the sidebar's Open web page…), else on

@@ -7,7 +7,7 @@ package core
 // `web` says whether a browser may send the setting's command (web_may_run, the gate itself), and
 // the page shows the rest with "Change this at the Mac".
 //
-//   webset  {sections [{id, name, note, empty}], settings [{id, section, card, label, hint,
+//   webset  {sections [{id, name, group, note, empty}], settings [{id, section, card, label, hint,
 //           keywords, kind, choices [{name, arg}], value, web, here, applies, button, show,
 //           items [{label, detail, button, acts, arg, codex}]}]}
 //
@@ -29,7 +29,7 @@ WEB_SETTINGS_SECTION :: "webset"
 
 // The settings a browser cannot use even though their command is not this Mac's user's only:
 // they open the window's own sheets (the setup sheet, the shortcuts list).
-WEB_SETTINGS_AT_MAC := [?]string{"pi_status", "claude_status", "codex_status", "copilot_status", "setup", "shortcuts"}
+WEB_SETTINGS_AT_MAC := [?]string{"pi_status", "claude_status", "codex_status", "agy_status", "copilot_status", "setup", "shortcuts"}
 
 // The sections a change of which may change the page.
 @(private = "file")
@@ -128,10 +128,19 @@ web_settings_json :: proc() -> string {
 		json_quote(&b, web_section_id(sec))
 		strings.write_string(&b, `,"name":`)
 		json_quote(&b, SETTING_SECTION_NAMES[sec])
+		strings.write_string(&b, `,"group":`) // the window's nav group heading (SETTING_SECTION_GROUP)
+		json_quote(&b, SETTING_GROUP_NAMES[SETTING_SECTION_GROUP[sec]])
 		strings.write_string(&b, `,"note":`)
 		json_quote(&b, web_section_note(sec, rows))
 		strings.write_string(&b, `,"empty":`)
-		json_quote(&b, sec == .Atlas && !atlas_offered() ? "Atlas runs on pi: install pi under Coding agents." : "")
+		empty_msg := ""
+		#partial switch sec {
+		case .Atlas:
+			if !atlas_offered() do empty_msg = "Atlas runs on pi: install pi under Harnesses & Accounts."
+		case .Instructions, .Subagents, .Skills, .Policies:
+			empty_msg = "Manage this in Deckhand on your Mac."
+		}
+		json_quote(&b, empty_msg)
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `],"settings":[`)
@@ -221,6 +230,13 @@ web_setting_json :: proc(b: ^strings.Builder, s: ^Setting, rows: []Settings_File
 		case "separate_core":           on = st.separate_core
 		case "tidy_projects":           on = !st.tidy_off
 		case "update_checks":           on = !update_view().checks_off
+		case "atlas_learns":            on = st.atlas_learns
+		case "review_enabled":          on = !st.review_disabled
+		case "prompt_recall_enabled":   on = st.prompt_recall_enabled
+		case "memory_cross_project":    on = st.memory_cross_project
+		case "mods_enabled":            on = st.mods_enabled
+		case "mod_allow_hide_rows":     on = st.mod_allow_hide_rows
+		case "jobs_paused":             on = st.jobs_paused
 		}
 		if s.ext != "" do on = pi_extension_on(s.ext)
 		fmt.sbprintf(b, "%v", on)
@@ -261,6 +277,28 @@ web_setting_detail :: proc(s: ^Setting) -> string {
 	case "atlas_model":
 		m := agent_model_short()
 		return m != "" ? m : "pi's default"
+	case "agent_name":
+		return agent_name()
+	case "review_model":
+		return state.settings.review_model != "" ? state.settings.review_model : "Not set"
+	case "investigator_model":
+		return state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
+	case "dial_mods":
+		return SAFETY_DIAL_NAMES[safety_dial_of(.Mods)]
+	case "dial_atlas_memory":
+		return SAFETY_DIAL_NAMES[safety_dial_of(.Atlas_Memory)]
+	case "dial_atlas_skills":
+		return SAFETY_DIAL_NAMES[safety_dial_of(.Atlas_Skills)]
+	case "review_daily_token_budget":
+		return fmt.tprintf("%d tokens/24h", review_daily_budget())
+	case "memory_fts_retention_days":
+		if state.settings.memory_fts_retention_chosen && state.settings.memory_fts_retention_days == 0 do return "Unlimited"
+		days := state.settings.memory_fts_retention_days > 0 ? state.settings.memory_fts_retention_days : MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS
+		return fmt.tprintf("%dd", days)
+	case "pi_path":
+		return state.settings.pi_path != "" ? state.settings.pi_path : "pi on PATH"
+	case "agy_default_flags":
+		return state.settings.harness_flags[.Agy]
 	case "web_listen": return web_listen_address()
 	}
 	return ""
@@ -281,7 +319,7 @@ web_setting_hint :: proc(s: ^Setting) -> string {
 web_setting_button :: proc(s: ^Setting) -> string {
 	if s.kind != .Button do return ""
 	switch s.id {
-	case "chats_dir", "atlas_model", "web_listen", "main_folder": return "Change…"
+	case "chats_dir", "atlas_model", "web_listen", "main_folder", "agent_name", "review_model", "investigator_model", "pi_path", "agy_default_flags": return "Change…"
 	case "machine_add":        return "Add…"
 	case "web_pair":           return "Pair…"
 	case "setup":              return "Set up…"
@@ -347,7 +385,7 @@ web_setting_items :: proc(b: ^strings.Builder, s: ^Setting, rows: []Settings_Fil
 	}
 	acts := make([dynamic]string, context.temp_allocator)
 	switch s.id {
-	case "pi_status", "claude_status", "codex_status", "copilot_status":
+	case "pi_status", "claude_status", "codex_status", "agy_status", "copilot_status":
 		for r in rows do if r.group == "agents" && setting_for_row(r.path) == s do item(b, &n, r, nil, "")
 	case "machines":
 		for r in rows do if strings.has_prefix(r.path, MACHINE_ROW) || strings.has_prefix(r.path, MACHINE_CHECK_ROW) {

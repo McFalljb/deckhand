@@ -2599,6 +2599,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	if c.id != "" && len(c.id) > LEDGER_ID_MAX {
 		return fail("invalid ledger id"), false
 	}
+	// Undo since (bulk, no redo, whoever made the changes) is this Mac's user's only, as resuming
+	// learning and applying archival are; one change's Undo stays a paired browser's.
+	if c.since_ts > 0 && c.change_id == 0 && c.id == "" && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
+		return fail("Undo since is done at your Mac"), false
+	}
 
 	Undo_Target :: struct {
 		id:            string,

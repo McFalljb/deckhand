@@ -258,7 +258,7 @@ export function insertPath(tabs: Tab[], active: number, path: string): InsertPat
 // On desktop, Atlas renders as a regular session inside <SessionPanes> (drawerShown is false),
 // so Atlas's Chat, Shell, and Claude terminals receive full keyboard and scroll input.
 export function covering(o: Overlay, atlasOverlayShown: boolean, inDrawer = false): boolean {
-  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.select !== null && o.select !== undefined || (atlasOverlayShown && !inDrawer));
+  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.compactPanels || (o.select !== null && o.select !== undefined) || (atlasOverlayShown && !inDrawer));
 }
 
 // Whether an Atlas overlay drawer covers the underlying view. Only a phone shows Atlas as an overlay
@@ -338,26 +338,25 @@ export function codeMetrics(phone: boolean): { cls: string; lineH: number } {
 }
 
 // ---- Atlas mobile tabs ----
-// Narrow phone screens use crisp short labels so all 6 tabs fit cleanly in a horizontal strip.
-export type AtlasTabId = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+// The window's 5 tabs (src/core/home.odin: Chat, then ATLAS_PINNED_VIEWS). Narrow phone screens use
+// crisp short labels so all 5 fit cleanly in a horizontal strip.
+export type AtlasTabId = "chat" | "inbox" | "memory" | "insights" | "history";
 
 export function atlasTabs(phone: boolean): ReadonlyArray<readonly [AtlasTabId, string]> {
   return phone
     ? [
         ["chat", "Chat"],
         ["inbox", "Inbox"],
-        ["instructions", "Skills"],
-        ["mods", "Mods"],
         ["memory", "Memory"],
-        ["history", "Safety"],
+        ["insights", "Insights"],
+        ["history", "Activity"],
       ]
     : [
         ["chat", "Chat"],
         ["inbox", "Inbox"],
-        ["instructions", "Instructions & Skills"],
-        ["mods", "Mods"],
         ["memory", "Memory"],
-        ["history", "History & Safety"],
+        ["insights", "Insights & Problems"],
+        ["history", "Activity & Audit"],
       ];
 }
 
@@ -493,7 +492,7 @@ export function initialPhoneScreen(opts: {
   ready: boolean;
   web: WebView | null;
   hash: string;
-  currentScreen: "home" | "session" | "deck" | "jobs" | "settings";
+  currentScreen: "home" | "session" | "deck" | "jobs" | "settings" | "usage";
   alreadyResolved: boolean;
 }): { resolved: boolean; nextScreen: "deck" | null } {
   if (opts.alreadyResolved) return { resolved: true, nextScreen: null };

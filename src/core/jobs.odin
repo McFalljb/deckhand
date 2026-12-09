@@ -35,6 +35,7 @@ import "core:hash"
 import "core:encoding/json"
 import jg "../jsonguard"
 import "core:fmt"
+import "core:math"
 import "core:math/rand"
 import "core:mem/virtual"
 import "core:os"
@@ -407,7 +408,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		money :: proc(dst: ^f64, v: Maybe(f64)) -> bool {
 			x, ok := v.?
 			if !ok do return true
-			if x < 0 do return false
+			if math.is_nan(x) || math.is_inf(x, 0) || x < 0 do return false
 			dst^ = x
 			return true
 		}
@@ -422,6 +423,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.stall.?; ok do l.stall = max(v, 1)
 		if v, ok := c.loop_calls.?; ok do l.loop_calls = max(v, 2)
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
+		state.jobs_limit_reached = period_limit_reached(jobs_now())
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
 		return {ok = true}, jobs_rows_build()
@@ -1596,6 +1598,7 @@ jobs_env_start :: proc() {
 jobs_rows_build :: proc() -> bool {
 	before := jobs_rows_json(state.jobs[:], context.temp_allocator)
 	before_unread := state.jobs_unread
+	before_limit := state.jobs_limit_reached
 	jobs_rows_free()
 	unread := 0
 	for j in sched.jobs {
@@ -1628,8 +1631,9 @@ jobs_rows_build :: proc() -> bool {
 		append(&state.jobs, row)
 	}
 	state.jobs_unread = unread
+	state.jobs_limit_reached = period_limit_reached(jobs_now())
 	jobs_owners_refresh()
-	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread
+	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread || state.jobs_limit_reached != before_limit
 }
 
 jobs_rows_free_all :: proc() {jobs_rows_free()}

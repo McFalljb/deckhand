@@ -28,21 +28,95 @@ Job_Form :: struct {
 	max_cost:    string,
 	timeout:     string,
 	max_turns:   string,
+	disabled:    bool,   // false = enabled: true (default for new jobs); true = enabled: false or no enabled line
+	touches:     string, // comma-separated paths/areas, an item holding a comma in double quotes (touches_split); written as a YAML [a, b] list
+	worktree:    string, // "" | "false" | "true"
+	check:       string, // ## Check fenced code block command ("" = none)
 }
 
 // The frontmatter keys the form writes, in the order new ones are added.
-JOB_FORM_KEYS := [?]string{"summary", "schedule", "folder", "for_project", "access", "notify", "model", "hours", "max_cost", "timeout", "max_turns"}
+JOB_FORM_KEYS := [?]string{"summary", "enabled", "schedule", "folder", "for_project", "access", "worktree", "notify", "touches", "model", "hours", "max_cost", "timeout", "max_turns"}
+
+// The form's touches text as items: split at commas outside double quotes; a quoted item keeps
+// its commas ("" inside quotes is a quote). Empty items go.
+touches_split :: proc(s: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	quoted, in_q := false, false
+	flush :: proc(out: ^[dynamic]string, b: ^strings.Builder, quoted: bool) {
+		item := strings.to_string(b^)
+		if !quoted do item = strings.trim_space(item)
+		if item != "" do append(out, strings.clone(item, context.temp_allocator))
+		strings.builder_reset(b)
+	}
+	for i := 0; i < len(s); i += 1 {
+		c := s[i]
+		switch {
+		case in_q && c == '"' && i + 1 < len(s) && s[i + 1] == '"':
+			strings.write_byte(&b, '"')
+			i += 1
+		case c == '"' && (in_q || strings.trim_space(strings.to_string(b)) == ""):
+			if !in_q do strings.builder_reset(&b) // spaces before the opening quote
+			in_q, quoted = !in_q, true
+		case c == ',' && !in_q:
+			flush(&out, &b, quoted)
+			quoted = false
+		case quoted && !in_q && (c == ' ' || c == '\t'): // spaces after the closing quote
+		case:
+			strings.write_byte(&b, c)
+		}
+	}
+	flush(&out, &b, quoted)
+	return out[:]
+}
+
+// The items as the form shows them: comma-separated, an item holding a comma or a quote (or
+// edge spaces) in double quotes.
+touches_join :: proc(items: []string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for it, i in items {
+		if i > 0 do strings.write_string(&b, ", ")
+		if strings.contains_any(it, ",\"") || it != strings.trim_space(it) {
+			strings.write_byte(&b, '"')
+			for c in transmute([]u8)it {
+				if c == '"' do strings.write_byte(&b, '"')
+				strings.write_byte(&b, c)
+			}
+			strings.write_byte(&b, '"')
+		} else {
+			strings.write_string(&b, it)
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+format_touches_yaml :: proc(s: string) -> string {
+	items := touches_split(s)
+	if len(items) == 0 do return ""
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '[')
+	for p, n in items {
+		if n > 0 do strings.write_string(&b, ", ")
+		strings.write_string(&b, yaml_quote(p))
+	}
+	strings.write_byte(&b, ']')
+	return strings.to_string(b)
+}
 
 // The form's value for a key.
 @(private = "file")
 form_value :: proc(f: Job_Form, key: string, summary := "") -> string {
 	switch key {
 	case "summary":     return summary != "" ? summary : f.name
+	case "enabled":     return f.disabled ? "false" : "true"
 	case "schedule":    return f.schedule
 	case "folder":      return f.folder
 	case "for_project": return f.for_project
 	case "access":      return f.access
+	case "worktree":    return f.worktree
 	case "notify":      return f.notify
+	case "touches":     return format_touches_yaml(f.touches)
 	case "model":       return f.model
 	case "hours":       return f.hours
 	case "max_cost":    return f.max_cost
@@ -85,6 +159,14 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	f.access = vals["access"] != "" ? vals["access"] : "read"
 	f.notify = vals["notify"] != "" ? vals["notify"] : "always"
 	f.model, f.hours, f.max_cost, f.timeout, f.max_turns = vals["model"], vals["hours"], vals["max_cost"], vals["timeout"], vals["max_turns"]
+	f.disabled = vals["enabled"] != "true" // as job_parse: only enabled: true runs
+	if list, has_t := note_front_list_values(text, "touches"); has_t && len(list) > 0 {
+		f.touches = touches_join(list)
+	}
+	f.worktree = vals["worktree"]
+	if chk_sec, has_chk := note_section(body, "check"); has_chk {
+		f.check = note_fenced(chk_sec)
+	}
 	return f, ""
 }
 
@@ -94,6 +176,12 @@ job_form_check :: proc(f: Job_Form) -> string {
 	if strings.contains_any(f.name, "\r\n") do return "Name: one line"
 	if strings.trim_space(f.prompt) == "" do return "Prompt: say what the job should do"
 	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Check or ## Recent runs heading"
+	if chk := strings.trim_space(f.check); chk != "" {
+		for l in strings.split_lines(chk, context.temp_allocator) {
+			if note_known_heading(l) do return "Check: it cannot hold a ## Prompt, ## Check or ## Recent runs heading"
+			if strings.has_prefix(strings.trim_space(l), "```") do return "Check: do not include ``` fence lines"
+		}
+	}
 	for k in JOB_FORM_KEYS do if strings.contains_any(form_value(f, k), "\r\n") do return fmt.tprintf("%s: one line", k)
 	return ""
 }
@@ -106,6 +194,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	if check do if e := job_form_check(f); e != "" do return "", e
 	vals, ferr, ok := note_front_values(base)
 	if !ok do return "", ferr
+	old_touches_items, has_old_touches := note_front_list_values(base, "touches")
 	eol := note_eol(base)
 	_, body, front_end, _ := note_split(base)
 	head := base[:front_end]
@@ -122,9 +211,15 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		if i == closing {
 			// the closing line: the form's keys that were not there go before it
 			for k in JOB_FORM_KEYS {
+				if done[k] do continue
+				if k == "enabled" && f.disabled do continue // no enabled line already means disabled
 				v := strings.trim_space(form_value(f, k, summary))
-				if done[k] || v == "" do continue
-				fmt.sbprintf(&b, "%s: %s%s", k, yaml_quote(v), eol)
+				if v == "" do continue
+				if k == "touches" {
+					fmt.sbprintf(&b, "%s: %s%s", k, v, eol)
+				} else {
+					fmt.sbprintf(&b, "%s: %s%s", k, yaml_quote(v), eol)
+				}
 			}
 			strings.write_string(&b, l)
 			continue
@@ -142,13 +237,25 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		done[key] = true
 		v := strings.trim_space(form_value(f, key, summary))
 		if v == "" do continue // cleared: the line goes
+		if key == "touches" {
+			// the same items (compared as items, never as text): its line stays as it was
+			new_items := touches_split(f.touches)
+			same := has_old_touches && len(new_items) == len(old_touches_items)
+			if same do for it, n in new_items do if it != old_touches_items[n] do same = false
+			if same {
+				strings.write_string(&b, l)
+				continue
+			}
+			fmt.sbprintf(&b, "%s: %s%s", key, v, eol)
+			continue
+		}
 		if old, has := vals[key]; has && old == v {
 			strings.write_string(&b, l) // unchanged: its quoting and comment stay
 			continue
 		}
 		fmt.sbprintf(&b, "%s: %s%s", key, yaml_quote(v), eol)
 	}
-	// the body: the title, then the Prompt section
+	// the body: the title, then the Prompt section, then optional Check section
 	name := strings.trim_space(one_line(f.name, context.temp_allocator))
 	prompt := strings.trim_space(f.prompt)
 	blines := strings.split_lines(body, context.temp_allocator)
@@ -189,6 +296,69 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		if end < len(out) do append(&final, "")
 		append(&final, ..out[end:])
 	}
+
+	// Update or insert/remove ## Check section when f.check is set or a fenced check was cleared.
+	chk_want := strings.trim_space(f.check)
+	c_start, c_end := -1, len(final)
+	for l, i in final {
+		n := strings.trim_right(l, "\r")
+		if c_start >= 0 && note_known_heading(n) {
+			c_end = i
+			break
+		}
+		if c_start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "check") do c_start = i
+	}
+	existing_chk_fenced := ""
+	if c_start >= 0 {
+		existing_chk_fenced = note_fenced(strings.join(final[c_start + 1:c_end], "\n", context.temp_allocator))
+	}
+	if chk_want != existing_chk_fenced {
+		next_final := make([dynamic]string, context.temp_allocator)
+		if chk_want != "" {
+			chk_lines := make([dynamic]string, context.temp_allocator)
+			append(&chk_lines, "## Check", "```sh")
+			for l in strings.split_lines(chk_want, context.temp_allocator) do append(&chk_lines, strings.trim_right(l, "\r"))
+			append(&chk_lines, "```")
+			if c_start >= 0 {
+				append(&next_final, ..final[:c_start])
+				append(&next_final, ..chk_lines[:])
+				if c_end < len(final) do append(&next_final, "")
+				append(&next_final, ..final[c_end:])
+			} else {
+				// Insert before ## Recent runs if present, else at end
+				rec_at := -1
+				for l, i in final {
+					n := strings.trim_right(l, "\r")
+					if strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "recent runs") {
+						rec_at = i
+						break
+					}
+				}
+				if rec_at >= 0 {
+					append(&next_final, ..final[:rec_at])
+					if len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) != "" do append(&next_final, "")
+					append(&next_final, ..chk_lines[:])
+					append(&next_final, "")
+					append(&next_final, ..final[rec_at:])
+				} else {
+					append(&next_final, ..final[:])
+					if len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) != "" do append(&next_final, "")
+					append(&next_final, ..chk_lines[:])
+				}
+			}
+		} else if c_start >= 0 && existing_chk_fenced != "" {
+			// User cleared a fenced ## Check section: drop it cleanly
+			append(&next_final, ..final[:c_start])
+			for len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) == "" && c_end >= len(final) {
+				pop(&next_final)
+			}
+			append(&next_final, ..final[c_end:])
+		} else {
+			append(&next_final, ..final[:])
+		}
+		final = next_final
+	}
+
 	for l, i in final {
 		if i > 0 do strings.write_string(&b, eol)
 		strings.write_string(&b, strings.trim_right(l, "\r"))

@@ -46,35 +46,40 @@ dead_shown :: proc(p: ^core.Pane) -> ^core.Tab {
 
 dead_tab_bar_layout :: proc(p: ^core.Pane) {
 	th := theme()
+	pane_id: u64 = p != nil ? p.id : 0
 	// a restart waiting for the old process: said, no buttons
 	if s := core.cur(); s != nil {
 		if tab := core.pane_shown(p); tab != nil && !(s.home && tab.id == core.session_main_tab(s)) && tab.status == .Exited && core.restart_waiting(tab.id) {
-			if clay.UI(cid("dead_bar"))({
-				clip = {horizontal = true}, // its pane's width at most (bar_w)
-				layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-				backgroundColor = cc(th.bg_elevated),
-				border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-			}) {
-				dot(th.text_muted)
-				_, is_claude := tab.kind.(core.Claude_Tab)
-				who := core.harness_short(core.tab_harness(tab^))
-				clay.TextDynamic(clip(is_claude ? fmt.tprintf("Restarting: waiting for the old %s to exit…", who) : "Restarting: waiting for the old pi to exit…", max(pane_width() - px(2 * TERM_PAD + DOT + SP_2), px(40))), txt(th.text))
-			}
+			_, is_claude := tab.kind.(core.Claude_Tab)
+			who := core.harness_short(core.tab_harness(tab^))
+			ui_banner({
+				id        = cid("dead_bar"),
+				has_dot   = true,
+				dot_col   = th.text_muted,
+				msg       = is_claude ? fmt.tprintf("Restarting: waiting for the old %s to exit…", who) : "Restarting: waiting for the old pi to exit…",
+				width     = pane_width(),
+				use_bar_w = true,
+				pane_id   = pane_id,
+				min_h     = EDITOR_BAR_H,
+				max_lines = 2,
+			})
 			return
 		}
 	}
 	// its process runs on in a holder that stopped answering: said, no Restart (a second copy)
 	if s := core.cur(); s != nil {
 		if tab := core.pane_shown(p); tab != nil && !(s.home && tab.id == core.session_main_tab(s)) && tab.status == .Exited && core.tab_held_away(tab) != 0 {
-			if clay.UI(cid("dead_bar"))({
-				clip = {horizontal = true},
-				layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-				backgroundColor = cc(th.bg_elevated),
-				border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-			}) {
-				dot(th.text_muted)
-				clay.TextDynamic(clip(core.HELD_AWAY_TEXT, max(pane_width() - px(2 * TERM_PAD + DOT + SP_2), px(40))), txt(th.text))
-			}
+			ui_banner({
+				id        = cid("dead_bar"),
+				has_dot   = true,
+				dot_col   = th.text_muted,
+				msg       = core.HELD_AWAY_TEXT,
+				width     = pane_width(),
+				use_bar_w = true,
+				pane_id   = pane_id,
+				min_h     = EDITOR_BAR_H,
+				max_lines = 3,
+			})
 			return
 		}
 	}
@@ -84,28 +89,33 @@ dead_tab_bar_layout :: proc(p: ^core.Pane) {
 	model := core.dead_tab_offers_model(tab) // "Restart with model…"
 	msg := core.dead_tab_tip(tab)
 	if failed do msg = strings.concatenate({msg, " — its last output is below"}, context.temp_allocator)
-	// a narrow centre: the short label, so both buttons keep their text
-	model_label := DEAD_LABELS[.Restart_Model]
-	buttons_w :: proc(model_label: string, model: bool) -> f32 {
-		w := text_w(DEAD_LABELS[.Restart], WEIGHT_BOLD) + px(2 * SP_3 + SP_2)
-		if model do w += text_w(model_label) + px(2 * SP_3 + SP_2)
-		return w
+	actions := make([dynamic]UI_Banner_Action, 0, 2, context.temp_allocator)
+	if model {
+		append(&actions, UI_Banner_Action{
+			id          = cid(DEAD_IDS[.Restart_Model]),
+			label       = DEAD_LABELS[.Restart_Model],
+			short_label = DEAD_MODEL_SHORT,
+			hit         = Hit_Dead_Tab{.Restart_Model},
+		})
 	}
-	fixed := px(2 * TERM_PAD + DOT + 2 * SP_2)
-	if model && pane_width() - fixed - buttons_w(model_label, model) < px(80) do model_label = DEAD_MODEL_SHORT
-	room := max(pane_width() - fixed - buttons_w(model_label, model), px(40))
-	if clay.UI(cid("dead_bar"))({
-		clip = {horizontal = true}, // its pane's width at most (bar_w)
-		layout = {sizing = {bar_w(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(failed ? th.error : th.text_muted)
-		clay.TextDynamic(clip(msg, room), txt(th.text))
-		spacer()
-		if model do button(cid(DEAD_IDS[.Restart_Model]), model_label, false, ui_hover == Hit(Hit_Dead_Tab{.Restart_Model}))
-		button(cid(DEAD_IDS[.Restart]), DEAD_LABELS[.Restart], true, ui_hover == Hit(Hit_Dead_Tab{.Restart}))
-	}
+	append(&actions, UI_Banner_Action{
+		id      = cid(DEAD_IDS[.Restart]),
+		label   = DEAD_LABELS[.Restart],
+		hit     = Hit_Dead_Tab{.Restart},
+		primary = true,
+	})
+	ui_banner({
+		id        = cid("dead_bar"),
+		has_dot   = true,
+		dot_col   = failed ? th.error : th.text_muted,
+		msg       = msg,
+		width     = pane_width(),
+		use_bar_w = true,
+		pane_id   = pane_id,
+		min_h     = EDITOR_BAR_H,
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 dead_tab_hit :: proc() -> Hit {
@@ -172,21 +182,25 @@ machine_bar_text :: proc(m: core.Machine_View) -> string {
 machine_bar :: proc() {
 	m, ok := machine_bar_machine()
 	if !ok do return
-	th := theme()
 	act := core.machine_action_label(m)
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2)
-	if act != "" do used += text_w(act) + px(2 * SP_3 + SP_2)
-	if clay.UI(clay.ID("machine_bar"))({
-		clip = {horizontal = true},
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(machine_dot(m))
-		clay.TextDynamic(clip(machine_bar_text(m), max(centre_width() - used, px(40))), txt(th.text))
-		spacer()
-		if act != "" do button(clay.ID("machine_bar_act"), act, false, ui_hover == Hit(Hit_Machine(m.no)))
+	actions := make([dynamic]UI_Banner_Action, 0, 1, context.temp_allocator)
+	if act != "" {
+		append(&actions, UI_Banner_Action{
+			id    = clay.ID("machine_bar_act"),
+			label = act,
+			hit   = Hit_Machine(m.no),
+		})
 	}
+	ui_banner({
+		id        = clay.ID("machine_bar"),
+		has_dot   = true,
+		dot_col   = machine_dot(m),
+		msg       = machine_bar_text(m),
+		width     = centre_width(),
+		min_h     = EDITOR_BAR_H,
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 // Its button: Hit_Machine, as the sidebar header's (sidebar_click runs it, its tooltip says what it does).

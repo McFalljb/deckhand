@@ -43,8 +43,11 @@ ui_init :: proc() {
 	clay.SetMeasureTextFunction(ui_measure_text, nil)
 }
 
+ui_error_count: int
+
 ui_error :: proc "c" (e: clay.ErrorData) {
 	context = core.app_context
+	ui_error_count += 1
 	fmt.eprintln("clay:", e.errorType, string(e.errorText.chars[:e.errorText.length]))
 }
 
@@ -575,7 +578,7 @@ section_header :: proc(id: clay.ElementId, label: string) {
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 	}) {
-		clay.TextDynamic(label, txt(theme().text_muted, WEIGHT_BOLD))
+		clay.TextDynamic(label, txt_single(theme().text_muted, WEIGHT_BOLD))
 	}
 }
 
@@ -592,15 +595,18 @@ centre_width :: proc() -> f32 {
 	return ui_win_w - (left + right) * app.dpi
 }
 
-// Two lines in a list that has nothing to show.
+// Two lines in a list that has nothing to show (hint wraps up to 2 lines).
 empty_state :: proc(title, hint: string, width: f32) {
 	th := theme()
 	if clay.UI()({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_2), pu(SP_2)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
 	}) {
-		room := width - px(2 * SP_2)
-		clay.TextDynamic(clip(title, room), txt(th.text_secondary))
-		clay.TextDynamic(clip(hint, room), txt(th.text_muted))
+		room := max(width - px(2 * SP_2), px(40))
+		clay.TextDynamic(clip(title, room), txt_single(th.text_secondary))
+		if hint != "" {
+			hw, _ := wrap_clip(hint, room, 2)
+			clay.TextDynamic(hw, txt_wrap(th.text_muted))
+		}
 	}
 }
 
@@ -611,24 +617,29 @@ ui_layout_pass: u64
 
 ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_layout_pass += 1
+	ui_hit_reset()
 	animating, pulsing, ages_shown = false, false, false
 	flash_lit_n, shine_drawn = 0, false
 	usage_section_shown = false // usage_section sets it again (ui_usage.odin)
+	usage_peek_check()
 	pulse_drawn = pulse_step()
 	age_minute_drawn = age_minute()
 	ui_win_w = w
+	ui_win_h = h
 	fleet_tally_frame() // once per frame: the pill's, the machine headers', the Dock's (ui_fleet.odin)
 	deck_sync() // a session shown again: the Deck view goes (ui_deck.odin)
 	settings_page_sync() // and the Settings page (ui_settings_page.odin)
 	usage_page_sync() // and the Usage page (ui_usage_page.odin)
 	project_search_sync() // and project search (project_search.odin)
-	atlas_page_sync() // and the Atlas Control Center (ui_atlas_page.odin)
+	atlas_page_sync() // and the Atlas Control Center (ui_atlas.odin)
+	confirm_bar_sync_focus()
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()
 	cs := core.cur_view() // another machine's session too: its tab bar and "Connecting…"
 	palette_sync()
 	panel_prompt_sync()
+	mod_prompt_sync()
 	if clay.UI(clay.ID("root"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .LeftToRight},
 		backgroundColor = cc(theme().bg_app),
@@ -647,9 +658,9 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		}
 		files_drag_layout()
 		tab_drag_layout() // a tab being dragged: its drop indicator and ghost (panes_drag.odin)
-		wt_menu_layout(w, h)
 		ed_outline_layout(w, h)
 		menu_layout(w, h)
+		picker_layout(w, h)
 		settings_layout(w, h)
 		bell_layout(w, h)
 		shortcuts_layout(w, h)
@@ -664,12 +675,49 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 		tooltip_layout(w, h)
 	}
 	cmds := clay.EndLayout(0)
+	hidden_field_note() // the Atlas / Job Sheet field the keyboard is on: drawn this time? (hidden_field_drops)
+	chrome_scroll_sync()
 	if tab_drag.dirty do tab_drag_refresh()
 	files_drop_cache_rects()
 	spinning, flash_seen = motion_visible(cmds, w, h) // frames for a turning mark or a flash only where it is seen
 	pane_motion_layout(cs) // split panes: dim, the focus line's glide, a zoom's outline (ui_pane_motion.odin)
 	if panels_scroll_clamp() do panels_clamped = true // drawn again at the clamped offset (ui_wants_frame)
 	return cmds
+}
+
+// The keyboard must not reach a field that is not on screen (a Job Sheet form field behind the Run
+// History tab, an Atlas Memory edit box behind the Search mode): after each layout, the guarded
+// field that had focus and whether that layout drew it. A field focused since then counts as
+// shown until the next layout draws (or does not draw) it.
+Hidden_Field :: struct {
+	box:   u32,
+	shown: bool,
+}
+hidden_field: Hidden_Field
+
+// The box of the focused field this guard covers: the Job Sheet's and Atlas's (0 = none).
+@(private = "file")
+hidden_field_box :: proc() -> clay.ElementId {
+	if mod_prompt_open() || picker_open() do return {}
+	if job_sheet_open() do return clay.ID("jsfield", u32(job_sheet.focus))
+	if action_item_open() || !atlas_input_focused() do return {}
+	_, _, box := atlas_focused_field()
+	return box
+}
+
+hidden_field_note :: proc() {
+	box := hidden_field_box()
+	hidden_field = {box.id, box.id != 0 && clay.GetElementData(box).found}
+}
+
+// True when the focused Job Sheet / Atlas field was not drawn by the last layout: its text, Enter
+// and ⌘↩ go nowhere, and an Atlas field loses the focus.
+hidden_field_drops :: proc() -> bool {
+	box := hidden_field_box()
+	if box.id == 0 || box.id != hidden_field.box || hidden_field.shown do return false
+	if !job_sheet_open() do atlas_focus_clear()
+	app.redraw = true
+	return true
 }
 
 // A text field's text (with an input method's composition at the caret);
@@ -679,13 +727,22 @@ field_text :: proc(id: clay.ElementId, f: ^Text_Field, placeholder: string) {
 	th := theme()
 	shown, _, _ := tf_display(f, ime.marked)
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-		if shown == "" && placeholder != "" do clay.TextDynamic(placeholder, txt(th.text_muted))
-		else do clay.TextDynamic(shown, txt(th.text))
+		if shown == "" && placeholder != "" do clay.TextDynamic(placeholder, txt_single(th.text_muted))
+		else do clay.TextDynamic(shown, txt_single(th.text))
 	}
 }
 
 // The focused text field, its text element and its box (for clicks).
 focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
+	if mod_prompt_open() {
+		if state.mod_prompt.kind == .Input do return &mod_prompt_ui.field, clay.ID("mod_prompt_field"), clay.ID("mod_prompt_input")
+		if mod_prompt_pick_searchable() do return &mod_prompt_ui.filter, clay.ID("mod_prompt_filter_text"), clay.ID("mod_prompt_filter_box")
+		return nil, {}, {}
+	}
+	if picker_open() {
+		if picker_searchable() do return &picker.search, clay.ID("picker_search_text"), clay.ID("picker_search_box")
+		return nil, {}, {}
+	}
 	if job_sheet_open() do return &job_sheet.fields[job_sheet.focus], clay.ID("jstext"), clay.ID("jsfield", u32(job_sheet.focus))
 	if action_item_open() do return action_item_focused_field()
 	if setup_open() && setup_ui.edit != SETUP_EDIT_NONE do return &setup_ui.field, clay.ID("setup_field_text"), clay.ID("setup_field_box") // the setup sheet's accounts step
@@ -693,12 +750,8 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "rename_project", "rename_session": return &rename_field, clay.ID("rename_text"), clay.ID("rename_field")
 	case "palette":        return &palette.field, clay.ID("palette_text"), clay.ID("palette_input")
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
-	case "atlas_memory_search": return &atlas_page.mem_field, clay.ID("atlas_mem_text"), clay.ID("atlas_mem_box")
-	case "atlas_sr_search": return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
-	case "atlas_skill_proj_filter": return &atlas_page.skill_picker.filter, clay.ID("atlas_sk_proj_text"), clay.ID("atlas_sk_proj_box")
-	case "atlas_subprof_slug": return &atlas_page.subprof_new_slug_field, clay.ID("atlas_subprof_slug_text"), clay.ID("atlas_subprof_slug_box")
-	case "atlas_subprof_clone_slug": return &atlas_page.subprof_clone_slug_field, clay.ID("atlas_subprof_clone_text"), clay.ID("atlas_subprof_clone_box")
-	case "atlas_subprof_meta_input": return &atlas_page.subprof_meta_field, clay.ID("atlas_subprof_meta_text"), clay.ID("atlas_subprof_meta_box")
+	case "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input":
+		return atlas_focused_field()
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
 	case "project_search": return project_search_field() // query or file-path filter (project_search.odin)
@@ -743,21 +796,23 @@ palette_layout :: proc(w, h: f32) {
 	rs := palette_results()
 	palette.selected = clamp(palette.selected, 0, max(len(rs) - 1, 0))
 	palette_keep_visible()
-	box_w := px(PALETTE_W)
+	box_w := min(px(PALETTE_W), max(w - px(2 * SP_4), px(240)))
+	vis_rows := palette_vis_rows(h)
 	if clay.UI(clay.ID("palette_scrim"))({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), 0}, childAlignment = {x = .Center}},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(h)}, padding = {0, 0, pu(PALETTE_TOP), pu(SP_4)}, childAlignment = {x = .Center}},
 		backgroundColor = cc(th.scrim),
-		floating = {attachTo = .Root, zIndex = 10},
+		floating = {attachTo = .Root, zIndex = Z_MODAL},
 	}) {
 		if clay.UI(clay.ID("palette_box"))({
-			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
+			layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit({max = max(h - px(PALETTE_TOP + SP_4), px(120))})}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(SP_2))},
 			backgroundColor = cc(th.bg_elevated),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		}) {
 			if clay.UI(clay.ID("palette_input"))({
 				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
 			}) {
-				field_text(clay.ID("palette_text"), &palette.field, palette.files ? "Open a file in this project (or @ for symbols)" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects")
+				ph := palette.files ? "Open a file in this project (or @ for symbols)" : palette.problems ? "Pick a problem (sends redacted transcript & tool-output excerpts to investigator model)" : palette.flags_for != nil ? "Flags, as on a command line: --model opus" : palette.apps ? "A command to run in an app tab" : palette.pages ? "A port on that machine, e.g. 3000 or 3000/admin" : palette.folder_for != 0 ? "A folder on that machine, e.g. ~/code/app or /srv/app" : palette.machine_pick == .Remove ? "Which machine to remove" : palette.machine_pick == .Connect ? "Which machine to connect to" : "Search actions, tabs, sessions, projects"
+				ui_text_input_inner(clay.ID("palette_text"), &palette.field, ph, true, max(box_w - px(2 * SP_2 + 2 * SP_3), px(80)))
 			}
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 			gap(SP_1)
@@ -769,7 +824,7 @@ palette_layout :: proc(w, h: f32) {
 					empty_state("No matches", "Try fewer letters", box_w - px(2 * SP_2))
 				}
 			}
-			for i in palette.first ..< min(len(rs), palette.first + PALETTE_ROWS) {
+			for i in palette.first ..< min(len(rs), palette.first + vis_rows) {
 				palette_row(rs[i], i, box_w - px(2 * SP_2))
 			}
 		}
@@ -801,17 +856,17 @@ palette_row :: proc(it: Palette_Item, i: int, width: f32) {
 			for _, off in title {
 				on := ri < 64 && it.matched & (1 << u64(ri)) != 0
 				if off > start && on != cur_on {
-					clay.TextDynamic(title[start:off], txt(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
+					clay.TextDynamic(title[start:off], txt_single(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
 					start = off
 				}
 				cur_on = on
 				ri += 1
 			}
-			if start < len(title) do clay.TextDynamic(title[start:], txt(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
+			if start < len(title) do clay.TextDynamic(title[start:], txt_single(cur_on ? th.text : th.text_secondary, cur_on ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		}
-		if detail != "" do clay.TextDynamic(detail, txt(th.text_muted))
+		if detail != "" do clay.TextDynamic(detail, txt_single(th.text_muted))
 		spacer()
-		clay.TextDynamic(right, txt(th.text_muted))
+		clay.TextDynamic(right, txt_single(th.text_muted))
 	}
 }
 
@@ -898,7 +953,7 @@ nudge_notice_bar_layout :: proc(p: ^core.Pane) {
 		}
 		msg = fmt.tprintf("Deckhand nudged %s · %s", who, raw_msg)
 	}
-	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Skills_Rules})
+	hov := ui_hover == Hit(Hit_Atlas{what = .Open_Policies})
 	bar_w := p != nil && p.frame.z > 0 ? p.frame.z : centre_width()
 	if clay.UI(pid(p, "nudge_notice_bar"))({
 		layout = {
@@ -970,24 +1025,20 @@ pane_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 						if atlas_chat_empty {
 							atlas_chat_empty_layout()
 						} else if empty && cs != nil && cs.missing {
-							clay.Text("Session gone", txt(th.text_secondary))
-							clay.Text("Its session file or folder no longer exists", txt(th.text_muted))
+							ui_placeholder("Session gone", "Its session file or folder no longer exists", pane_width())
 							action_button(.Empty_Close, false)
 						} else if b := pane_browser(p); b != nil && b.message != "" {
-							clay.TextDynamic(b.message, txt(th.text_secondary))
+							ui_placeholder(b.message, "", pane_width())
 							if b.closed_by_page do browser_reload_button() // browser.odin
 						} else if away := core.pane_shown(p); empty && away != nil && core.tab_held_away(away) != 0 {
-							clay.Text("Still running in the session holder", txt(th.text_secondary))
-							clay.Text(core.HELD_AWAY_TEXT, txt(th.text_muted))
+							ui_placeholder("Still running in the session holder", core.HELD_AWAY_TEXT, pane_width())
 						} else if empty && cs != nil && cs.machine != 0 {
 							// another machine's session: its terminals are relayed; its other tabs show there only
-							clay.Text("Shown on its machine only", txt(th.text_secondary))
-							clay.TextDynamic(fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), txt(th.text_muted))
+							ui_placeholder("Shown on its machine only", fmt.tprintf("This tab runs on %s. Its terminals work from here; this kind of tab does not yet.", core.machine_name(cs.machine)), pane_width())
 						} else if empty && cs == nil && core.fleet_any(fleet) {
 							fleet_empty_layout() // what runs and what needs you, instead of the bare prompt (ui_fleet.odin)
 						} else if empty {
-							clay.Text("No session open", txt(th.text_secondary))
-							clay.Text("Pick one on the left, or start a new chat", txt(th.text_muted))
+							ui_placeholder("No session open", "Pick one on the left, or start a new chat", pane_width())
 							if clay.UI()({layout = {childGap = pu(SP_2)}}) {
 								if button_enabled(.Empty_New_Chat) do action_button(.Empty_New_Chat, true)
 								action_button(.Empty_Add_Project, false) // "Add project…", as the Projects header's "+"
@@ -1039,10 +1090,17 @@ pane_strip_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 			}) {
-				clay.TextDynamic(zoom_label, txt(mix(th.text_secondary, th.text, zem), FONT_UI_SMALL))
+				clay.TextDynamic(zoom_label, txt_single(mix(th.text_secondary, th.text, zem), FONT_UI_SMALL))
 			}
 		}
 	}
+}
+
+// Queue badge shown in the confirmation bar when more than one confirmation is pending.
+confirm_queue_text :: proc() -> string {
+	n := len(state.pending_confirmations)
+	if n <= 1 do return ""
+	return fmt.tprintf("1 of %d", n)
 }
 
 // The oldest pending confirmation's summary as the bar shows it: wrapped to
@@ -1052,7 +1110,14 @@ pane_strip_layout :: proc(cs: ^core.Open_Session, p: ^core.Pane) {
 confirm_text :: proc(pc: core.Pending_Confirmation) -> (text: string, lines: int) {
 	left, _ := column_widths()
 	bar_w := ui_win_w - left * app.dpi // the bar spans the centre and the right column
-	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel") + text_w("Confirm", WEIGHT_BOLD)
+	focused := confirm_bar_is_focused()
+	used := px(2 * TERM_PAD + DOT + SP_1 + 4 * SP_2 + 4 * SP_3) + text_w("Cancel")
+	if focused do used += px(SP_2) + text_w("Esc", FONT_UI_SMALL)
+	if pc.command != nil {
+		used += text_w("Confirm", WEIGHT_BOLD)
+		if focused do used += px(SP_2) + text_w("Enter", FONT_UI_SMALL)
+	}
+	if q := confirm_queue_text(); q != "" do used += text_w(q, FONT_UI_SMALL) + px(2 * SP_1 + 2 * SP_2)
 	return wrap_clip(pc.summary, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
 
@@ -1068,23 +1133,34 @@ confirm_bar_h :: proc() -> f32 {
 @(private = "file")
 confirm_bar :: proc(pc: core.Pending_Confirmation) {
 	th := theme()
+	focused := confirm_bar_is_focused()
 	text, _ := confirm_text(pc)
+	queue_lbl := confirm_queue_text()
 	if clay.UI(clay.ID("confirm_bar"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(confirm_bar_h())}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+		border = {color = cc(focused ? th.accent : th.border), width = {bottom = pu(focused ? FOCUS_RING_W : core.BORDER_W)}},
 	}) {
 		dot(th.waiting)
 		gap_w :: proc() {if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_1)), clay.SizingFit()}}}) {}}
 		gap_w()
+		if queue_lbl != "" {
+			if clay.UI(clay.ID("confirm_count"))({
+				layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
+				backgroundColor = cc(with_alpha(th.waiting, 0.16)),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(queue_lbl, txt_single(th.waiting, FONT_UI_SMALL))
+			}
+		}
 		// takes the room between the dot and the buttons (clipped, should a line still be too wide)
 		if clay.UI(clay.ID("confirm_text"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}, clip = {horizontal = true}}) {
 			cfg := txt(th.text)
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)))
-		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token))) // nil: a newer core's command (confirm_pending)
+		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)), focused ? "Esc" : "")
+		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token)), focused ? "Enter" : "") // nil: a newer core's command (confirm_pending)
 	}
 }
 
@@ -1104,10 +1180,10 @@ button :: proc(id: clay.ElementId, label: string, primary, hovered: bool, keys :
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
+		clay.TextDynamic(label, txt_single(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
 		if keys != "" { 	// its shortcut, quieter, after a gap
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_2)), clay.SizingFit()}}}) {}
-			clay.TextDynamic(keys, txt(with_alpha(col, KEYS_ALPHA), FONT_UI_SMALL))
+			clay.TextDynamic(keys, txt_single(with_alpha(col, KEYS_ALPHA), FONT_UI_SMALL))
 		}
 	}
 }
@@ -1146,7 +1222,7 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 					border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 				}) {
-					clay.TextDynamic(label, txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(label, txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			}
 			if len(cs.panes) <= 1 {
@@ -1165,7 +1241,6 @@ tab_strip :: proc(cs: ^core.Open_Session, w: f32) {
 		wide := search_wide(cs, w - left * app.dpi)
 		spacer()
 		search_pill(wide)
-		spacer()
 		if deck_btn_shown do tool_button(.Deck, deck_shown()) // the Deck view: every session as a card (ui_deck.odin; it gives way in a narrow bar: fleet_pill_decide)
 		fleet_pill() // what needs you and what works, on every machine (ui_fleet.odin)
 		bell_button() // the notification centre (ui_bell.odin)
@@ -1190,7 +1265,7 @@ atlas_inbox_tab_badge :: proc() -> (label: string, is_err: bool) {
 	if n := atlas_pending_count(); n > 0 {
 		return n > 99 ? "99+" : fmt.tprint(n), false
 	}
-	if atlas_page.overview.rev_tripped || atlas_page.overview.mod_tripped {
+	if atlas_page.overview.review_circuit.tripped || atlas_page.overview.mod_circuit.tripped {
 		return "!", true
 	}
 	if state.settings.learning_paused || state.settings.mods_paused {
@@ -1218,10 +1293,11 @@ atlas_view_icon :: proc(v: core.Atlas_View) -> core.Icon {
 	switch v {
 	case .Inbox:          return .Bell
 	case .Memory:         return .File_Doc
+	case .Insights:       return .Search
+	case .History_Safety: return .Mark_Permission
 	case .Skills_Rules:   return .File_Agent
 	case .Mods:           return .File_Package
 	case .Jobs:           return .Clock
-	case .History_Safety: return .Mark_Permission
 	}
 	return .None
 }
@@ -1325,8 +1401,9 @@ tab_display_label :: proc(cs: ^core.Open_Session, tab: core.Tab, squeezed: bool)
 		}
 		if av, is_av := tab.kind.(core.Atlas_View_Tab); is_av {
 			#partial switch av.view {
+			case .Insights:       label = "Insights"
+			case .History_Safety: label = "Activity"
 			case .Skills_Rules:   label = "Skills"
-			case .History_Safety: label = "Safety"
 			}
 		}
 	}
@@ -1572,9 +1649,11 @@ tab_strip_plan :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) -> Tab_
 			slot.close = !squeezed || r.active
 			slot.extra = r.full_extra
 			fixed := tab_fixed_w(r.ic, r.show_mark, r.dirty, slot.extra, slot.close, r.badge)
-			title_room := max_tab + (slot.close ? tab_close_w() : 0) - fixed
+			min_title_w := text_w("mmmmmm", r.font) // keep at least ~6 characters readable before scrolling
+			tab_min := max(px(TAB_MIN_W), fixed + min_title_w)
+			title_room := max(max_tab + (slot.close ? tab_close_w() : 0) - fixed, min_title_w)
 			slot.title = clip(r.full_label, title_room, r.font)
-			slot.w = max(px(TAB_MIN_W), text_w(slot.title, r.font) + fixed)
+			slot.w = max(tab_min, text_w(slot.title, r.font) + fixed)
 		}
 
 		slots[si] = slot
@@ -1692,7 +1771,7 @@ strip_scroll_box :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 				col := mix(th.text_secondary, th.text, em)
 				if tab.status != .Running do col = th.text_muted
 				if slot.ic != .None do icon(slot.ic, col, KIND_ICON)
-				if slot.title != "" do clay.TextDynamic(slot.title, txt(col, slot.font))
+				if slot.title != "" do clay.TextDynamic(slot.title, txt_single(col, slot.font))
 				if slot.inbox_badge != "" {
 					if clay.UI(clay.ID("tab_inbox_badge"))({
 						layout = {sizing = {clay.SizingFit({min = px(16)}), clay.SizingFixed(px(16))}, padding = {pu(4), pu(4), 0, 0}, childAlignment = {x = .Center, y = .Center}},
@@ -1702,8 +1781,8 @@ strip_scroll_box :: proc(cs: ^core.Open_Session, p: ^core.Pane, room: f32) {
 						clay.TextDynamic(slot.inbox_badge, {textColor = cc(th.bg_app), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
 					}
 				}
-				if slot.badge != "" do clay.TextDynamic(slot.badge, txt(slot.badge_warn ? th.waiting : th.text_muted, FONT_UI_SMALL))
-				if slot.extra != "" do clay.TextDynamic(slot.extra, txt(th.text_muted))
+				if slot.badge != "" do clay.TextDynamic(slot.badge, txt_single(slot.badge_warn ? th.waiting : th.text_muted, FONT_UI_SMALL))
+				if slot.extra != "" do clay.TextDynamic(slot.extra, txt_single(th.text_muted))
 				if slot.close {
 					spacer() // the close button sits at the right edge of a padded tab
 					cbg, _ := overlay(close_id, false, close_hover)
@@ -1796,7 +1875,7 @@ top_bar_fixed_w :: proc() -> f32 {
 	if deck_btn_shown do w += px(TOOL_BUTTON + SP_1) // the Deck view's button, while it shows
 	if pw := fleet_pill_w(); pw > 0 do w += pw + px(SP_1) // the fleet pill, while it shows
 	if changes_btn_shown do w += changes_button_w(core.cur()) // the "±" button (ui_changes.odin), when it fits
-	if !state.layout.left_open do w += px(LIGHTS_X + LIGHTS_W + SP_2 - TERM_PAD) + 2 * px(TOOL_BUTTON + SP_1) + px(SP_2)
+	if !state.layout.left_open do w += px(LIGHTS_X + LIGHTS_W + SP_2 - TERM_PAD) + 2 * px(TOOL_BUTTON + SP_1) + px(SP_2) + 2 * px(SP_1) // lead and trail spacers also have childGap SP_1
 	return w
 }
 
@@ -1952,7 +2031,7 @@ right_section_header :: proc(id: clay.ElementId, fold_id: string, title: string,
 	}) {
 		col := mix(th.text_muted, th.text_secondary, em)
 		room := width - px(3 * SP_2) - text_w(chevron)
-		if chevron != "" do clay.TextDynamic(chevron, txt(col))
+		if chevron != "" do clay.TextDynamic(chevron, txt_single(col))
 		clay.TextDynamic(clip(title, room, WEIGHT_HEADER), txt(col, WEIGHT_HEADER))
 	}
 }
@@ -1985,6 +2064,7 @@ Hit :: union {
 	Hit_Pane_Divider,
 	Hit_Confirm,
 	Hit_Cancel,
+	Hit_Confirm_Bar,
 	Hit_Panel_Head,
 	Hit_Panel_Row,
 	Hit_Mod_Panel_Btn,
@@ -2052,7 +2132,10 @@ Hit :: union {
 	Hit_Deck_Card, // a card of the Deck view (ui_deck.odin)
 	Hit_Deck_More, // its "…"
 	Hit_Spage, // an item of the Settings page (ui_settings_page.odin)
+	Hit_Spage_Ex, // layout-registered controls on Settings subpages (ui_settings_*.odin)
 	Hit_Project_Search, // project-wide search controls and results (project_search.odin)
+	Hit_Overflow, // banner/bar `…` overflow menu trigger (ui_kit.odin)
+	Hit_Picker, // searchable virtualized floating picker (ui_picker.odin)
 }
 Hit_Attention :: distinct int // a core.Sidebar_View (the switch), ATTN_HIT_IDLE, ATTN_HIT_FOOTER
 Hit_Editor_Tool :: distinct int // button index
@@ -2066,6 +2149,7 @@ Hit_Pane_Zoom :: distinct u64 // the zoomed pane's "⤢ 1 of 3": restores the la
 Hit_Pane_Divider :: distinct u64 // a divider between panes (its split's id)
 Hit_Confirm :: distinct string // confirmation token
 Hit_Cancel :: distinct string
+Hit_Confirm_Bar :: struct {} // confirm bar background (click focuses it for Enter/Esc)
 Hit_Panel_Head :: distinct string // panel id: folds its section
 Hit_Palette_Row :: distinct int // result index
 Hit_Home :: struct {}
@@ -2103,29 +2187,31 @@ Hit_Pop :: distinct Pop_Item
 Hit_Sheet_Close :: struct {}
 
 ui_hit :: proc() -> Hit {
+	if mod_prompt_open() do return nil // mod_prompt covers everything under it (Z_MODAL_PROMPT)
+	if picker_open() && modal_open() do return picker_hit() // picker opened from inside another modal (Z_MODAL_POPOVER)
+	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside another modal (Z_MODAL_POPOVER)
 	if peek_is_open() do return peek_hit() // a peek's scrim covers everything: nothing under it is hit (ui_peek.odin)
 	if palette_is_open() {
 		// the palette covers everything: nothing under it is hit
-		for i in palette.first ..< palette.first + PALETTE_ROWS do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
+		for i in palette.first ..< palette.first + palette_vis_rows() do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
 		return nil
 	}
 	if shortcuts_open() do return sheet_hit() // so does the shortcuts sheet
 	if setup_open() do return setup_hit() // and the first-run sheet (ui_setup.odin)
-	if menu.open && job_sheet_open() do return menu_hit() // dropdown opened from the job sheet
 	if job_sheet_open() do return job_sheet_hit() // and the job sheet (ui_job_sheet.odin)
 	if action_item_open() do return action_item_hit() // and the action item overlay (ui_action_item.odin)
 	if settings_open() do return settings_hit() // and the settings popover
 	if bell_open() do return bell_hit() // and the bell's
+	if picker_open() do return picker_hit() // the floating picker covers everything too
 	if menu.open do return menu_hit() // the menu covers everything too
-	if wt_menu.open do return wt_menu_hit() // and the checkout switcher's (ui_worktrees.odin)
 	if h := toolbar_hit(); h != nil do return h
+	if h := ui_hit_lookup(); h != nil do return h // layout-registered interactive controls (ui_kit.odin)
 	// the per-tab bars below are tested with the ids of the pane under the pointer (cid)
 	old_ids := ids_pane_begin(hit_pane())
 	defer ids_pane_end(old_ids)
 	if h := pane_hit(); h != nil do return h // a pane strip's "+" (ui_panes.odin)
 	if (state.atlas_pending > 0 || state.settings.learning_paused || state.settings.mods_paused) && clay.PointerOver(clay.ID("atlas_pending_badge")) do return Hit_Atlas{what = .Open_Inbox}
 	if clay.PointerOver(clay.ID("homebutton")) do return Hit_Home{}
-	if h := atlas_page_hit(); h != nil do return h // the dedicated Atlas Page (ui_atlas_page.odin)
 	if h := deck_hit(); h != nil do return h // the Deck view's cards (ui_deck.odin)
 	if h := settings_page_hit(); h != nil do return h // the Settings page (ui_settings_page.odin)
 	if h := usage_page_hit(); h != nil do return h // the Usage page (ui_usage_page.odin)
@@ -2136,9 +2222,10 @@ ui_hit :: proc() -> Hit {
 		token := state.pending_confirmations[0].token
 		if clay.PointerOver(clay.ID("confirm_yes")) do return Hit_Confirm(token)
 		if clay.PointerOver(clay.ID("confirm_no")) do return Hit_Cancel(token)
+		if clay.PointerOver(clay.ID("confirm_bar")) do return Hit_Confirm_Bar{}
 	}
 	if h := comments_hit(); h != nil do return h
-	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Skills_Rules}
+	if pane_inside(hit_pane(), cid("nudge_notice_why"), app.pointer.x, app.pointer.y) do return Hit_Atlas{what = .Open_Policies}
 	if h := claude_hit(); h != nil do return h
 	if h := update_hit(); h != nil do return h
 	if h := mod_bars_hit(); h != nil do return h
@@ -2202,17 +2289,19 @@ multiline_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand), shown: st
 // Caret, selection and composition underline of the focused field (after
 // ui_draw). Also remembers the caret for the input method's candidate window.
 ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
-	f, text_id, _ := focused_field()
+	if mod_prompt_open() && state.mod_prompt.kind != .Input && !mod_prompt_pick_searchable() do return
+	f, text_id, box_id := focused_field()
 	if f == nil do return
 	d := clay.GetElementData(text_id)
 	if !d.found do return
-	if job_sheet_open() || action_item_open() {
-		// multi-line sheets draw their own caret and composition;
+	if !mod_prompt_open() && !picker_open() && (job_sheet_open() || action_item_open() || (settings_page_shown() && f.multiline)) {
+		// multi-line fields draw their own caret and composition;
 		// the input method's candidate window goes under that caret
 		r: [4]f32
 		ok: bool
 		if job_sheet_open() do r, ok = job_sheet_caret_rect(cmds)
-		else do r, ok = action_item_caret_rect(cmds)
+		else if action_item_open() do r, ok = action_item_caret_rect(cmds)
+		else do r, ok = sp_skill_body_caret_rect(cmds)
 		if ok {
 			ime.caret_rect = r
 			return
@@ -2223,29 +2312,49 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	}
 	th := theme()
 	b := d.boundingBox
-	lh := text_line_height(.UI)
+	weight := ui_input_weight(text_id)
+	kind, _ := font_id_split(weight)
+	lh := text_line_height(kind)
+	// Intersect caret/selection/IME rectangles with the inner text clip box (ui_in_clip) when present,
+	// so selection never paints over leading icons or trailing clear buttons; fall back to box_id.
+	clip_x0, clip_x1: f32 = -1e9, 1e9
+	if cd := clay.GetElementData(clay.ID("ui_in_clip", text_id.id)); cd.found && cd.boundingBox.width > 0 {
+		clip_x0 = cd.boundingBox.x
+		clip_x1 = cd.boundingBox.x + cd.boundingBox.width
+	} else if bd := clay.GetElementData(box_id); bd.found && bd.boundingBox.width > 0 {
+		clip_x0 = bd.boundingBox.x + px(core.BORDER_W)
+		clip_x1 = bd.boundingBox.x + bd.boundingBox.width - px(core.BORDER_W)
+	}
+	draw_clipped_rect :: proc(x, y, w, h, c0, c1: f32, col: core.Rgba) {
+		rx0 := max(x, c0)
+		rx1 := min(x + w, c1)
+		if rx1 > rx0 do draw_rect(rx0, y, rx1 - rx0, h, col)
+	}
 	shown, mlo, mhi := tf_display(f, ime.marked)
 	if ime.marked != "" {
-		x0, x1 := text_width(shown[:mlo], .UI), text_width(shown[:mhi], .UI)
-		draw_rect(b.x + x0, b.y + lh - px(core.BORDER_W), x1 - x0, px(core.BORDER_W), th.text)
-		xc := text_width(shown[:mlo + clamp(ime.caret, 0, mhi - mlo)], .UI)
-		draw_rect(b.x + xc, b.y, max(1, px(CARET_W)), lh, th.accent)
-		ime.caret_rect = {b.x + xc, b.y, px(CARET_W), lh}
+		x0, x1 := text_w(shown[:mlo], weight), text_w(shown[:mhi], weight)
+		draw_clipped_rect(b.x + x0, b.y + lh - px(core.BORDER_W), x1 - x0, px(core.BORDER_W), clip_x0, clip_x1, th.text)
+		xc := text_w(shown[:mlo + clamp(ime.caret, 0, mhi - mlo)], weight)
+		cw := max(1, px(CARET_W))
+		draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
+		ime.caret_rect = {clamp(b.x + xc, clip_x0, clip_x1), b.y, px(CARET_W), lh}
 		return
 	}
 	lo, hi := tf_selection(f)
 	s := tf_text(f)
-	xc, xlo, xhi := text_width(s[:f.cursor], .UI), text_width(s[:lo], .UI), text_width(s[:hi], .UI)
-	if hi > lo do draw_rect(b.x + xlo, b.y, xhi - xlo, lh, th.selection)
-	draw_rect(b.x + xc, b.y, max(1, px(CARET_W)), lh, th.accent)
-	ime.caret_rect = {b.x + xc, b.y, px(CARET_W), lh}
+	xc, xlo, xhi := text_w(s[:f.cursor], weight), text_w(s[:lo], weight), text_w(s[:hi], weight)
+	if hi > lo do draw_clipped_rect(b.x + xlo, b.y, xhi - xlo, lh, clip_x0, clip_x1, th.selection)
+	cw := max(1, px(CARET_W))
+	draw_clipped_rect(b.x + xc, b.y, cw, lh, clip_x0, clip_x1, th.accent)
+	ime.caret_rect = {clamp(b.x + xc, clip_x0, clip_x1), b.y, px(CARET_W), lh}
 }
 
 // Byte offset in the focused field under x (framebuffer px).
 field_offset_at :: proc(f: ^Text_Field, text_id: clay.ElementId, x: f32) -> int {
 	d := clay.GetElementData(text_id)
 	if !d.found do return len(f.buf)
-	return text_offset_at(tf_text(f), x - d.boundingBox.x, .UI)
+	kind, _ := font_id_split(ui_input_weight(text_id))
+	return text_offset_at(tf_text(f), x - d.boundingBox.x, kind)
 }
 
 // The focused pane's content rect (its "terminal" element, or "pane_body" on Atlas views) at the last layout.

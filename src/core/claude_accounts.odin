@@ -93,6 +93,8 @@ Rename_Claude_Account :: struct {
 Remove_Claude_Account :: struct {
 	account: string,
 	harness: Harness `cmd:"codec=harness_ct"`, // .Claude or .Codex
+	confirm: string `cmd:"omit,red=token"`,
+	ask:     bool `cmd:"ui,omit"`, // always confirm (Settings Remove…: UI only, not on the wire)
 }
 // The account new Claude (.Codex: Codex) sessions start with (unless their project last used
 // another): its label or folder; "" = the environment's default again.
@@ -708,6 +710,13 @@ claude_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, change
 		d, err := claude_account_resolve(c.account, c.harness)
 		if err != "" || d == "" do return fail(err != "" ? err : "account is needed"), false
 		if d == env_default(c.harness) do return fail(fmt.tprintf("the default account stays (it is what `%s` uses in your shell)", harness_word(c.harness))), false
+		if caller.kind != .Internal && (c.ask || c.confirm != "") {
+			label := claude_account_label_now(d, c.harness)
+			if label == "" do label = fs_display(d)
+			question := fmt.tprintf("Remove %s from Deckhand? Its folder is untouched and stays guarded. You can add it again any time.", label)
+			gr, go_on, ch := confirm_gate(Remove_Claude_Account{account = d, harness = c.harness}, .Settings_Write, caller, c.confirm, question, force_ask = true)
+			if !go_on do return gr, ch
+		}
 		st := setting_of(d, c.harness)
 		if st == nil {
 			list := settings_of(c.harness)

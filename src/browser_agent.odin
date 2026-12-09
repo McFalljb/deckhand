@@ -1292,8 +1292,8 @@ browser_agent_strip_layout :: proc(b: ^Browser, own_row: bool) {
 	t := agent_tab_of(b.tab_id)
 	th := theme()
 	if own_row {
-		room := pane_width() - px(2 * TERM_PAD + DOT + 3 * SP_2) - browser_agent_strip_buttons_w(b)
-		what, on := strip_text(b, max(room, 0))
+		room := max(pane_width() - px(2 * TERM_PAD + DOT + 3 * SP_2) - browser_agent_strip_buttons_w(b), f32(0))
+		what, on := strip_text(b, room)
 		if !on do return
 		if clay.UI(cid("br_agent_bar"))({
 			clip = {horizontal = true},
@@ -1301,21 +1301,25 @@ browser_agent_strip_layout :: proc(b: ^Browser, own_row: bool) {
 			backgroundColor = cc(th.bg_elevated),
 			border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 		}) {
-			strip_parts(t, what)
+			strip_parts(t, what, room)
 		}
 		return
 	}
-	what, on := strip_text(b)
+	room := max(min(pane_width() / 3 - px(DOT + 2 * SP_2), px(200)), px(40))
+	if d := clay.GetElementData(cid("browser_bar")); d.found {
+		room = max(min(d.boundingBox.width, pane_width()) / 3 - px(DOT + 2 * SP_2), px(40))
+	}
+	what, on := strip_text(b, room)
 	if !on do return
-	strip_parts(t, what)
+	strip_parts(t, what, room)
 }
 
 @(private = "file")
-strip_parts :: proc(t: ^Agent_Tab, what: string) {
+strip_parts :: proc(t: ^Agent_Tab, what: string, max_w: f32) {
 	th := theme()
 	if clay.UI(cid("br_agent"))({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		dot(t.user_control ? th.waiting : th.accent)
-		clay.TextDynamic(what, txt(th.text))
+		if what != "" do clay.TextDynamic(clip(what, max(max_w, px(24))), txt_single(th.text))
 		if t.user_control do button(cid("br_agent_handback"), "Hand back", false, clay.PointerOver(cid("br_agent_handback")))
 		else do button(cid("br_agent_takeover"), "Take over", false, clay.PointerOver(cid("br_agent_takeover")))
 		button(cid("br_agent_stop"), "Stop", false, clay.PointerOver(cid("br_agent_stop")))

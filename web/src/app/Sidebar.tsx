@@ -11,6 +11,8 @@ import { narrowTree, ownFilter } from "./treefilter.ts";
 import { newSessionChoices, newSessionPlan, newTabChoices } from "./harness.ts";
 import { HarnessIcon, Icon, StatusMark, dotMark } from "./icons.tsx";
 import { JobsPanel } from "./Jobs.tsx";
+import { openUsage } from "./UsagePage.tsx";
+import { isPlanAccount, localLine, usageAccounts, usageRow } from "./usage.ts";
 import { fold } from "./fold.ts";
 import { FilesPanel } from "./Files.tsx";
 import { modStyleCssColor, resolveModStyle } from "./mods.ts";
@@ -32,7 +34,21 @@ export function openHarness(store: Store, s: OpenSession): AgentTabKind {
   return agentTabKind(store.tabs(s.id)[0]) ?? "claude";
 }
 
-export function Sidebar({ width, onResize, forceSessions }: { width: number; onResize: (w: number, done: boolean) => void; forceSessions?: boolean }) {
+export function Sidebar({
+  width,
+  minWidth = 220,
+  maxWidth = 560,
+  defaultWidth = 300,
+  onResize,
+  forceSessions,
+}: {
+  width: number;
+  minWidth?: number;
+  maxWidth?: number;
+  defaultWidth?: number;
+  onResize: (w: number, done: boolean) => void;
+  forceSessions?: boolean;
+}) {
   const app = useApp();
   const { store } = app;
   const tab = forceSessions ? "sessions" : String(store.layout.left_tab ?? "sessions");
@@ -51,7 +67,7 @@ export function Sidebar({ width, onResize, forceSessions }: { width: number; onR
               if (t === "settings") {
                 app.go({ screen: "settings" });
               } else {
-                if (app.route.screen === "settings") app.go({ screen: "home" });
+                if (app.route.screen === "settings" || app.route.screen === "usage") app.go({ screen: "home" });
                 app.run({ type: "set_left_tab", tab: t });
               }
             }}
@@ -62,28 +78,78 @@ export function Sidebar({ width, onResize, forceSessions }: { width: number; onR
       </div>
       {!app.phone && atlasShown(store.homeSession, store.web) ? <AtlasSidebarButton /> : null}
       {tab === "jobs" ? <JobsPanel /> : tab === "files" ? <FilesPanel /> : <SessionsTab />}
-      <Divider width={width} onResize={onResize} />
+      <UsageSidebarButton />
+      <Divider width={width} minWidth={minWidth} maxWidth={maxWidth} defaultWidth={defaultWidth} onResize={onResize} />
     </aside>
   );
 }
 
-function Divider({ width, onResize }: { width: number; onResize: (w: number, done: boolean) => void }) {
-  const start = useRef<{ x: number; w: number } | null>(null);
+// The column's foot: Usage (the page), with the account nearest its plan limit beside it.
+function UsageSidebarButton() {
+  const app = useApp();
+  const on = app.route.screen === "usage";
+  const list = usageAccounts(app.store.usage);
+  const now = Date.now() / 1000;
+  let brief = "";
+  let top = -1;
+  for (const e of list) {
+    if (!isPlanAccount(e)) continue;
+    const r = usageRow(e, now);
+    const pct = r.fullest >= 0 ? r.bars[r.fullest].percent : -1;
+    if (pct > top) (top = pct), (brief = `${r.bars[r.fullest].label} ${pct}%`);
+  }
+  if (!brief) {
+    const local = list.find((e) => !isPlanAccount(e) && e.month.turns > 0);
+    if (local) brief = localLine(local);
+  }
+  return (
+    <button type="button" class={"side-usage" + (on ? " on" : "")} aria-pressed={on ? "true" : "false"} title="Usage: plan limits, providers and subagents" onClick={() => (on ? app.go({ screen: "home" }) : openUsage(app))}>
+      <Icon name="usage" size={14} />
+      <span class="side-usage-label">Usage</span>
+      {brief ? <span class="side-usage-brief">{brief}</span> : null}
+    </button>
+  );
+}
+
+function Divider({
+  width,
+  minWidth,
+  maxWidth,
+  defaultWidth,
+  onResize,
+}: {
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  defaultWidth: number;
+  onResize: (w: number, done: boolean) => void;
+}) {
+  const start = useRef<{ x: number; w: number; moved: boolean } | null>(null);
+  const clamp = (raw: number) => Math.max(minWidth, Math.min(maxWidth, raw));
   return (
     <div
       class="col-divider"
       onPointerDown={(e) => {
-        start.current = { x: e.clientX, w: width };
-        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, w: width, moved: false };
+        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
       }}
       onPointerMove={(e) => {
-        if (start.current) onResize(Math.max(220, Math.min(560, start.current.w + e.clientX - start.current.x)), false);
+        if (!start.current) return;
+        if (e.clientX === start.current.x && !start.current.moved) return;
+        start.current.moved = true;
+        onResize(clamp(start.current.w + e.clientX - start.current.x), false);
       }}
       onPointerUp={(e) => {
-        if (start.current) onResize(Math.max(220, Math.min(560, start.current.w + e.clientX - start.current.x)), true);
+        const s = start.current;
         start.current = null;
+        if (s?.moved) onResize(clamp(s.w + e.clientX - s.x), true);
       }}
-      onDblClick={() => onResize(300, true)}
+      onPointerCancel={() => {
+        const s = start.current;
+        start.current = null;
+        if (s?.moved) onResize(s.w, true);
+      }}
+      onDblClick={() => onResize(clamp(defaultWidth), true)}
     />
   );
 }

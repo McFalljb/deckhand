@@ -112,7 +112,7 @@ update-from-release | manual   | noci                  |   30 | tests/scripts/up
 restore             | required | pr-smoke,smoke        |   20 | src/core/titles.odin src/core/home.odin src/theme.odin src/core/theme_core.odin tests/scripts/restore* src/core/persist.odin src/core/term.odin
 run-home            | full     | test-data             |   15 | src/core/home.odin src/drawer.odin src/core/agent.odin tests/scripts/run.sh tests/scripts/home.txt | tests/scripts/run.sh tests/scripts/home.txt
 sign-dr             | full     |                       |    2 | src/trust/* scripts/sign.sh tests/sign-dr/* tests/scripts/sign-dr.sh
-settings            | required |                       |   21 | src/core/settings_files.odin src/core/settings_registry.odin src/core/files.odin src/ui_files.odin src/ui_settings_page.odin tests/scripts/settings.* src/core/ui_files_core.odin
+settings            | required |                       |   21 | src/core/settings_files.odin src/core/settings_registry.odin src/core/files.odin src/ui_files.odin src/ui_settings*.odin tests/scripts/settings.* src/core/ui_files_core.odin
 setup               | required |                       |   42 | src/ui_setup.odin src/core/folders.odin src/core/claude_accounts.odin src/jobs_form.odin tests/scripts/setup* tests/scripts/fake-pi-json.py src/core/ui_setup_core.odin
 sidebar             | full     |                       |   35 | src/core/sidebar.odin src/ui_sidebar.odin src/core/titles.odin src/icons.odin src/core/icons_core.odin tests/scripts/sidebar* src/core/ui_sidebar_core.odin
 subagents-v2        | full     |                       |   20 | src/core/subagent_profiles.odin src/core/subagent_frontmatter.odin src/core/subagent_export.odin tests/scripts/subagents-v2.*

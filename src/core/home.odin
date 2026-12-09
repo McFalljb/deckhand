@@ -136,15 +136,26 @@ is_home_main_tab :: proc(s: ^Open_Session, tab: Tab) -> bool {
 	return s != nil && s.home && len(s.tabs) > 0 && s.tabs[0].id == tab.id
 }
 
-// Display title for each pinned Atlas management view tab.
+// The 4 live operational Atlas views pinned beside Chat (5 pinned Atlas tabs total).
+// Legacy enum values (.Skills_Rules, .Mods, .Jobs) remain in Atlas_View / ATLAS_VIEW_NAMES
+// for grow-only wire and saved workspace.json compatibility, but are no longer pinned in Atlas.
+ATLAS_PINNED_VIEWS :: [?]Atlas_View{.Inbox, .Memory, .Insights, .History_Safety}
+
+atlas_view_is_pinned :: proc(v: Atlas_View) -> bool {
+	for pv in ATLAS_PINNED_VIEWS do if pv == v do return true
+	return false
+}
+
+// Display title for each Atlas view tab.
 atlas_view_title :: proc(v: Atlas_View) -> string {
 	switch v {
 	case .Inbox:          return "Inbox"
 	case .Memory:         return "Memory"
+	case .Insights:       return "Insights & Problems"
+	case .History_Safety: return "Activity & Audit"
 	case .Skills_Rules:   return "Instructions & Skills"
 	case .Mods:           return "Mods"
 	case .Jobs:           return "Jobs"
-	case .History_Safety: return "History & Safety"
 	}
 	return ""
 }
@@ -159,9 +170,11 @@ home_view_tab :: proc(v: Atlas_View) -> ^Tab {
 	return nil
 }
 
-// Ensures s (the Atlas/Home session) has its 7 leading pinned tabs in canonical order:
-// tabs[0] = Chat (Pi_Tab, pinned = true), followed by the 6 Atlas_View_Tabs in enum order.
-// Idempotent: existing pinned view tabs are kept in place and marked pinned/.Running.
+// Ensures s (the Atlas/Home session) has its 5 leading pinned tabs in canonical order:
+// tabs[0] = Chat (Pi_Tab, pinned = true), followed by ATLAS_PINNED_VIEWS
+// (Inbox, Memory, Insights & Problems, Activity & Audit).
+// Idempotent: existing pinned view tabs are kept in place (with titles updated) and marked pinned/.Running.
+// Legacy Atlas_View_Tabs (.Skills_Rules, .Mods, .Jobs) are never created.
 home_ensure_pinned_tabs :: proc(s: ^Open_Session) {
 	if s == nil || !s.home do return
 	if len(s.tabs) > 0 {
@@ -170,19 +183,20 @@ home_ensure_pinned_tabs :: proc(s: ^Open_Session) {
 		}
 	}
 	default_pane := len(s.panes) > 0 ? s.panes[0].id : u64(0)
-	for v in Atlas_View {
+	for v, vi in ATLAS_PINNED_VIEWS {
 		found := false
 		for &t in s.tabs {
 			if av, ok := t.kind.(Atlas_View_Tab); ok && av.view == v {
 				t.pinned = true
 				t.status = .Running
+				t.title = atlas_view_title(v)
 				if t.pane == 0 && default_pane != 0 do t.pane = default_pane
 				found = true
 				break
 			}
 		}
 		if found do continue
-		slot := min(1 + int(v), len(s.tabs))
+		slot := min(1 + vi, len(s.tabs))
 		inject_at(&s.tabs, slot, Tab{
 			id     = new_id(),
 			kind   = Atlas_View_Tab{view = v},

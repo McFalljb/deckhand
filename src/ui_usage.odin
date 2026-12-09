@@ -22,6 +22,43 @@ USAGE_LINE_H :: 20 // a bar's line
 USAGE_LABEL_W :: 22 // "5h", "wk"
 USAGE_STALE_ALPHA :: 0.5 // a read over an hour old
 
+USAGE_MAX_FRAC :: 0.35 // of the right sidebar's height, so Action items, subagents and todos keep room
+
+// The tab whose open Action items the user looked past: a click on the USAGE header unfolded it
+// there just for now (0 = none). Its own: another tab with open items still folds USAGE, and
+// Settings, the Deck or a tab without items leave it be; it ends the first layout that tab has none
+// open (usage_peek_check, viewed or not), so a later item there folds USAGE again.
+// Never the user's own fold (state.sidebar.folded[.Usage], saved), which the peek does not change.
+usage_peek_tab: u64
+
+// Each layout (ui_layout): the peek ends once its tab has no open Action items (or is gone),
+// whichever tab is on screen.
+usage_peek_check :: proc() {
+	if usage_peek_tab == 0 do return
+	for s in state.open_sessions do for t in s.tabs do if t.id == usage_peek_tab && core.tab_open_action_items_count(t) > 0 do return
+	usage_peek_tab = 0 // none open there (or the tab is gone)
+}
+
+// USAGE is folded: by the user, or on its own while the right sidebar's tab has open Action items
+// (unless the user peeked on that tab).
+usage_folded :: proc() -> bool {
+	pt := core.right_panels_tab(core.cur_view())
+	if pt == nil || core.tab_open_action_items_count(pt^) == 0 do return state.sidebar.folded[.Usage]
+	return pt.id != usage_peek_tab
+}
+
+// A click on the USAGE header: while the tab's open Action items fold it, unfold it there just for
+// now, or fold it again (the saved fold stays as it is); otherwise the user's own fold.
+usage_fold_click :: proc() {
+	pt := core.right_panels_tab(core.cur_view())
+	if pt == nil || core.tab_open_action_items_count(pt^) == 0 {
+		ui_do(core.Set_Sidebar_Folded{section = .Usage, folded = !state.sidebar.folded[.Usage]})
+		return
+	}
+	usage_peek_tab = usage_folded() ? pt.id : 0
+	app.redraw = true
+}
+
 // The USAGE section was drawn unfolded in the last layout (client_facts' usage_visible: the core
 // reads usage only then). ui_layout clears it; usage_section sets it.
 usage_section_shown: bool
@@ -33,7 +70,7 @@ usage_visible_now :: proc() -> bool {
 	if !usage_section_shown do return false
 	// and still so now: a layout made before a change (closing the right column) while
 	// frames were stopped must not say so for a frame
-	if !right_column_shown() || state.sidebar.folded[.Usage] do return false
+	if !right_column_shown() || usage_folded() do return false
 	head := clay.GetElementData(clay.ID("navhead", u32(core.Sidebar_Fold.Usage)))
 	col := clay.GetElementData(clay.ID("right"))
 	if !head.found || !col.found do return false
@@ -42,14 +79,17 @@ usage_visible_now :: proc() -> bool {
 }
 
 // The section, pinned to the bottom of the right sidebar (nothing while no account has usage to
-// show). Hugs its rows up to ~60% of the column height, then scrolls so the panels above stay usable.
+// show). Hugs its rows up to USAGE_MAX_FRAC of the sidebar's height, then scrolls so the panels
+// above stay usable.
 usage_section :: proc(text_w_max, win_h: f32) {
 	if len(state.usage) == 0 do return
 	th := theme()
 	rows := core.usage_rows(state.usage, core.usage_now())
-	folded := state.sidebar.folded[.Usage]
+	folded := usage_folded()
 	usage_section_shown = !folded
-	max_list_h := max(px(140), (win_h - px(TAB_STRIP_H + HEADER_H + 2 * SP_3 + SP_2)) * 0.6)
+	col_h := win_h - px(TAB_STRIP_H) // the last layout's height once there is one (bars above it)
+	if d := clay.GetElementData(clay.ID("right")); d.found && d.boundingBox.height > 0 do col_h = d.boundingBox.height
+	max_list_h := max(col_h * USAGE_MAX_FRAC - px(HEADER_H + 2 * SP_2 + core.BORDER_W), px(USAGE_LINE_H))
 	gap(SP_2)
 	if clay.UI(clay.ID("usage_box"))({
 		layout = {
@@ -79,7 +119,7 @@ usage_header :: proc(n: int) {
 		label_id := clay.ID("navhead", u32(core.Sidebar_Fold.Usage))
 		hit := Hit(Hit_Fold(core.Sidebar_Fold.Usage))
 		_, em := overlay(label_id, false, ui_hover == hit)
-		folded := state.sidebar.folded[.Usage]
+		folded := usage_folded()
 		if clay.UI(label_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			col := mix(th.text_muted, th.text_secondary, em)
 			clay.Text("USAGE", txt(col, FONT_UI_SMALL | WEIGHT_HEADER))
@@ -121,12 +161,14 @@ usage_line :: proc(r: core.Usage_Row, i: int, text_w_max: f32) {
 		line := r.line
 		lw := text_w(line, FONT_UI_SMALL)
 		title_room := max(text_w_max - lw - px(GAP_INLINE), px(40))
-		if title_room < text_w(r.title) && text_w_max - px(40 + GAP_INLINE) < lw do line = clip(line, max(text_w_max - px(40 + GAP_INLINE), px(20)), FONT_UI_SMALL)
-		clay.TextDynamic(clip(r.title, title_room), txt(with_alpha(th.text, k)))
+		title_shown := clip(r.title, title_room)
+		line_room := max(text_w_max - text_w(title_shown) - px(GAP_INLINE), px(20))
+		if lw > line_room do line = clip(line, line_room, FONT_UI_SMALL)
+		clay.TextDynamic(title_shown, txt_single(with_alpha(th.text, k)))
 		spacer()
 		col := th.text_muted
 		if r.fullest >= 0 do col = usage_pct_col(r.bars[r.fullest].level)
-		clay.TextDynamic(line, txt(with_alpha(col, k), FONT_UI_SMALL))
+		clay.TextDynamic(line, txt_single(with_alpha(col, k), FONT_UI_SMALL))
 	}
 }
 
@@ -148,7 +190,7 @@ usage_row_full :: proc(r: core.Usage_Row, i: int, text_w_max: f32) {
 			aw := age != "" ? text_w(age, FONT_UI_SMALL) + px(GAP_INLINE) : 0
 			clay.TextDynamic(clip(r.title, max(text_w_max - aw, px(20))), txt(with_alpha(th.text, k)))
 			spacer()
-			if age != "" do clay.TextDynamic(age, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+			if age != "" do clay.TextDynamic(age, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 		}
 		if r.note != "" { // in place of bars, or with them ("limit reached")
 			col := len(r.bars) > 0 ? th.error : th.text_muted
@@ -174,7 +216,7 @@ usage_bar_line :: proc(b: core.Usage_Bar, text_w_max: f32, k: f32) {
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(USAGE_LINE_H))}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
 		label_w := max(px(USAGE_LABEL_W), text_w(b.label, FONT_UI_SMALL))
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(label_w), clay.SizingFit()}}}) {
-			clay.TextDynamic(b.label, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+			clay.TextDynamic(b.label, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 		}
 		if b.passed {
 			clay.TextDynamic(clip(b.note, max(text_w_max - label_w - px(GAP_INLINE), px(20)), FONT_UI_SMALL), txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
@@ -207,9 +249,9 @@ usage_bar_line :: proc(b: core.Usage_Bar, text_w_max: f32, k: f32) {
 			}
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(pw), clay.SizingFit()}, childAlignment = {x = .Right}}}) {
-			clay.TextDynamic(pct, txt(with_alpha(usage_pct_col(b.level), k), FONT_UI_SMALL))
+			clay.TextDynamic(pct, txt_single(with_alpha(usage_pct_col(b.level), k), FONT_UI_SMALL))
 		}
-		if reset != "" do clay.TextDynamic(reset, txt(with_alpha(th.text_muted, k), FONT_UI_SMALL))
+		if reset != "" do clay.TextDynamic(reset, txt_single(with_alpha(th.text_muted, k), FONT_UI_SMALL))
 	}
 }
 

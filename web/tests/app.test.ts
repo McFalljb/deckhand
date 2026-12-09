@@ -357,7 +357,7 @@ test("openDesktopAtlasView: cold start waits for state stream homeSession + tabs
   };
 
   // Start opening Instructions & Skills while homeSession is still 0 (cold start)
-  const pending = openDesktopAtlasView(s, run, "skills_rules", 2000);
+  const pending = openDesktopAtlasView(s, run, "insights", 2000);
   await Promise.resolve();
   assert.deepEqual(sent, [{ type: "set_home", open: true }], "set_home sent first; focus_tab waits for tabs");
 
@@ -369,13 +369,13 @@ test("openDesktopAtlasView: cold start waits for state stream homeSession + tabs
       "tabs:42": [
         { id: 100, kind: { pi_tab: {} }, title: "Chat", status: "running", pinned: true },
         { id: 101, kind: { atlas_view_tab: { view: "inbox" } }, title: "Inbox", status: "running", pinned: true },
-        { id: 103, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", status: "running", pinned: true },
+        { id: 103, kind: { atlas_view_tab: { view: "insights" } }, title: "Insights & Problems", status: "running", pinned: true },
       ],
     },
   });
 
   const focused = await pending;
-  assert.equal(focused, true, "resolved true once skills_rules tab arrived");
+  assert.equal(focused, true, "resolved true once insights tab arrived");
   assert.deepEqual(sent, [
     { type: "set_home", open: true },
     { type: "focus_tab", tab_id: 103 },
@@ -394,7 +394,7 @@ test("openDesktopAtlasView: still focuses view tab when set_home returns ok=fals
       sessions: { current_session: 42, home: 42 },
       "tabs:42": [
         { id: 99, kind: { pi_tab: {} }, title: "Chat", status: "exited", pinned: true },
-        { id: 103, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", status: "running", pinned: true },
+        { id: 103, kind: { atlas_view_tab: { view: "insights" } }, title: "Insights & Problems", status: "running", pinned: true },
       ],
     },
   });
@@ -407,7 +407,7 @@ test("openDesktopAtlasView: still focuses view tab when set_home returns ok=fals
     return Promise.resolve({ ok: true });
   };
 
-  const focused = await openDesktopAtlasView(s, run, "skills_rules", 2000);
+  const focused = await openDesktopAtlasView(s, run, "insights", 2000);
   assert.equal(focused, true, "proceeds to focus_tab when Home session exists (created_id present)");
   assert.deepEqual(sent, [
     { type: "set_home", open: true },

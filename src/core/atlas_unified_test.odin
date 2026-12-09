@@ -99,7 +99,7 @@ au_teardown :: proc(e: ^Au_Env) {
 	delete(e.dir)
 }
 
-// 1. Atlas has 7 leading pinned tabs (Chat + 6 Atlas_View_Tabs); Close_Tab refuses closing
+// 1. Atlas has 5 leading pinned tabs (Chat + the 4 live ATLAS_PINNED_VIEWS); Close_Tab refuses closing
 // tabs[0] and any pinned Atlas_View_Tab, and allows closing dynamic tabs.
 // Atlas_View_Tabs never count as running processes in any_running() / quit_would_stop().
 @(test)
@@ -108,13 +108,18 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 	e := au_setup(t)
 	defer au_teardown(&e)
 
-	// Restore Atlas without starting pi: Chat is .Not_Started, 6 views are .Running
-	r := run_command(Restore_Session{pi_session_id = "atlas-pinned-1", home = true}, {kind = .Internal})
+	// Restore Atlas without starting pi: Chat is .Not_Started, 4 views are .Running
+	// An old saved workspace's legacy Atlas views (.Skills_Rules, .Mods, .Jobs) restore without a stale tab
+	r := run_command(Restore_Session{pi_session_id = "atlas-pinned-1", home = true, tabs = {
+		{kind = .Atlas_View, atlas_view = .Skills_Rules},
+		{kind = .Atlas_View, atlas_view = .Mods, active = true},
+		{kind = .Atlas_View, atlas_view = .Jobs},
+	}}, {kind = .Internal})
 	testing.expectf(t, r.ok, "restore home: %s", r.error)
 	hs := home_session()
 	if !testing.expect(t, hs != nil) do return
-	testing.expect_value(t, len(hs.tabs), 7)
-	testing.expect_value(t, session_pinned_count(hs), 7)
+	testing.expect_value(t, len(hs.tabs), 5)
+	testing.expect_value(t, session_pinned_count(hs), 5)
 	testing.expect_value(t, hs.tabs[0].title, "Chat")
 	testing.expect(t, hs.tabs[0].pinned, "Chat tab is pinned")
 	_, is_pi := hs.tabs[0].kind.(Pi_Tab)
@@ -126,10 +131,12 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 	testing.expect(t, !quit_would_stop(false), "quit_would_stop(false) false without running processes")
 	testing.expect(t, !quit_would_stop(true), "quit_would_stop(true) false without running processes")
 
-	// All 6 views exist in canonical enum order, marked pinned + .Running, and home_view_tab finds each
-	for v in Atlas_View {
-		idx := 1 + int(v)
+	// The 4 live views exist in ATLAS_PINNED_VIEWS order, marked pinned + .Running, and home_view_tab finds each
+	want_titles := [4]string{"Inbox", "Memory", "Insights & Problems", "Activity & Audit"}
+	for v, vi in ATLAS_PINNED_VIEWS {
+		idx := 1 + vi
 		tab := hs.tabs[idx]
+		testing.expect_value(t, tab.title, want_titles[vi])
 		av, is_av := tab.kind.(Atlas_View_Tab)
 		testing.expect(t, is_av, "pinned slot is Atlas_View_Tab")
 		testing.expect_value(t, av.view, v)
@@ -142,22 +149,30 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 
 	// Close_Tab refuses tabs[0] with the exact existing error, and refuses every pinned Atlas_View_Tab
 	testing.expect_value(t, run_command(Close_Tab{tab_id = hs.tabs[0].id}, AU_UI).error, "a session's pi tab cannot be closed")
-	for v in Atlas_View {
+	for v in ATLAS_PINNED_VIEWS {
 		vt := home_view_tab(v)
 		testing.expect_value(t, run_command(Close_Tab{tab_id = vt.id}, AU_UI).error, "a pinned tab cannot be closed")
 	}
 
-	// Dynamic tab (Shell_Tab) opens after all 7 pinned tabs and CAN be closed
+	// Dynamic tab (Shell_Tab) opens after all 5 pinned tabs and CAN be closed
 	sh := run_command(New_Shell_Tab{session = hs.id}, AU_UI)
 	testing.expectf(t, sh.ok && sh.created_id != 0, "new shell in Atlas: %s", sh.error)
-	testing.expect_value(t, len(hs.tabs), 8)
-	testing.expect_value(t, hs.tabs[7].id, sh.created_id)
-	testing.expect(t, !hs.tabs[7].pinned)
-	testing.expect_value(t, hs.tabs[7].title, "shell 1")
-	hs.tabs[7].status = .Exited // no busy-process confirmation needed
+	testing.expect_value(t, len(hs.tabs), 6)
+	testing.expect_value(t, hs.tabs[5].id, sh.created_id)
+	testing.expect(t, !hs.tabs[5].pinned)
+	testing.expect_value(t, hs.tabs[5].title, "shell 1")
+	hs.tabs[5].status = .Exited // no busy-process confirmation needed
 	cl := run_command(Close_Tab{tab_id = sh.created_id}, AU_UI)
 	testing.expectf(t, cl.ok, "close dynamic tab: %s", cl.error)
-	testing.expect_value(t, len(hs.tabs), 7)
+	testing.expect_value(t, len(hs.tabs), 5)
+
+	// Legacy views (.Skills_Rules, .Mods, .Jobs) stay valid wire/workspace names but never get a tab
+	for v in ([3]Atlas_View{.Skills_Rules, .Mods, .Jobs}) {
+		testing.expect(t, !atlas_view_is_pinned(v), "legacy view is not pinned")
+		testing.expect(t, home_view_tab(v) == nil, "legacy view has no Atlas tab")
+		testing.expect(t, ATLAS_VIEW_NAMES[v] != "", "legacy view keeps its wire name")
+	}
+	testing.expect_value(t, ATLAS_VIEW_NAMES[.Insights], "insights")
 }
 
 // 2. Unified selection: Set_Home{open=true/false} saves & restores last_non_home_session and
@@ -468,8 +483,8 @@ atlas_unified_persistence_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, hs2.pi_session_id, hid)
 	testing.expect_value(t, state.current_session, hs2.id)
 	testing.expect(t, state.home_open)
-	testing.expect_value(t, len(hs2.tabs), 9) // 7 pinned + 1 shell + 1 editor
-	testing.expect_value(t, session_pinned_count(hs2), 7)
+	testing.expect_value(t, len(hs2.tabs), 7) // 5 pinned + 1 shell + 1 editor
+	testing.expect_value(t, session_pinned_count(hs2), 5)
 	testing.expect_value(t, len(hs2.panes), 2)
 	testing.expect_value(t, session_check(hs2), "")
 
@@ -774,12 +789,12 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 	}, {kind = .Internal})
 	testing.expectf(t, r_res.ok, "restore home: %s", r_res.error)
 	hs := home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 8) do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 6) do return
 	ht_id := hs.tabs[0].id
-	restored_sh_id := hs.tabs[7].id
+	restored_sh_id := hs.tabs[5].id
 	hp0 := hs.panes[0].id
 	testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-	testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+	testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
 	testing.expect_value(t, state.current_session, proj_sess)
 
 	mod_all := Caller{kind = .Mod, mod_id = "matrix-mod", mod_caps = {.Focus, .Run_Process, .Network, .File_Write}}
@@ -817,7 +832,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 			testing.expect_value(t, state.current_session, proj_sess)
 			testing.expect(t, !state.home_open)
 			testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-			testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+			testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
 		}
 	}
 
@@ -839,7 +854,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 		testing.expectf(t, !r.ok, "home_bound ctl must be refused for %s on Atlas", command_type(cmd))
 		testing.expect_value(t, state.current_session, proj_sess)
 		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-		testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
 	}
 
 	// - Content opens (Show_File, Open_File, Markdown_Open, Browser_Open, New_App_Tab) with no session
@@ -859,7 +874,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 		testing.expect_value(t, state.current_session, proj_sess)
 		testing.expect(t, !state.home_open)
 		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-		testing.expect_value(t, hs.tabs[7].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
 	}
 
 	// (C) User switches into Atlas (cur() == Atlas): .Mod, outside .Panel, and unbound .Control

@@ -73,7 +73,7 @@ ICON_STROKE :: 1.25 // logical px (rounded to whole device px)
 TOOL_BUTTON :: TAB_H // square icon buttons
 SEARCH_W :: 280 // the "Search or run a command" pill, when the bar has room
 SEARCH_MIN_ROOM :: 160 // the bar's free width (beyond the pill) it keeps before the pill becomes an icon
-NEW_MENU_W :: 16 // the chevron beside the tab strip's "+"
+NEW_MENU_W :: 24 // the chevron beside the tab strip's "+" (≥ 24pt hit target)
 // Settings popover (the stopgap until the Settings tab) and the shortcuts sheet.
 POPOVER_W :: 300
 POPOVER_ROW_H :: 30

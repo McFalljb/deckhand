@@ -10,7 +10,7 @@ export type IconName =
   | "sliders" | "close" | "more" | "check" | "folder" | "chat" | "sort" | "bell" | "alert" | "clock"
   | "play" | "pause" | "stop" | "info" | "eye" | "deck" | "split-right" | "split-down" | "refresh"
   | "file" | "new-file" | "new-folder" | "collapse-all" | "branch" | "eye-off" | "folder-open"
-  | "file-code" | "file-doc" | "file-config" | "file-image" | "file-shell" | "file-lock" | "file-git" | "file-env" | "file-binary" | "file-agent" | "pi" | "claude" | "codex" | "agy" | "copilot" | "terminal" | "pin" | "keyboard" | "back" | "send" | "atlas" | "arrow-up" | "arrow-down";
+  | "file-code" | "file-doc" | "file-config" | "file-image" | "file-shell" | "file-lock" | "file-git" | "file-env" | "file-binary" | "file-agent" | "pi" | "claude" | "codex" | "agy" | "copilot" | "terminal" | "pin" | "keyboard" | "back" | "send" | "atlas" | "arrow-up" | "arrow-down" | "usage";
 
 function paths(name: IconName): ComponentChildren {
   switch (name) {
@@ -70,6 +70,8 @@ function paths(name: IconName): ComponentChildren {
       return <><rect x="2.25" y="3" width="11.5" height="10" rx="1.5" /><path d="M8 3v10" /></>;
     case "split-down":
       return <><rect x="2.25" y="3" width="11.5" height="10" rx="1.5" /><path d="M2.25 8h11.5" /></>;
+    case "usage":
+      return <path d="M3.5 12.75v-4M8 12.75v-9.5M12.5 12.75v-6.5" />;
     case "refresh":
       return <><path d="M13 8a5 5 0 1 1-1.5-3.55" /><path d="M11.75 2v2.75H9" /></>;
     case "file":

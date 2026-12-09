@@ -218,20 +218,17 @@ panel_prompt_draw :: proc(width: f32) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
 			clay.TextDynamic(clip(p.label, inner_w, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 		}
-		// Single-line input box
-		if clay.UI(clay.ID("panel_prompt_field"))({
-			layout = {
-				sizing         = {clay.SizingGrow(), clay.SizingFixed(px(FIELD_H))},
-				padding        = {pu(SP_2), pu(SP_2), 0, 0},
-				childAlignment = {y = .Center},
-			},
-			clip            = {horizontal = true},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius    = clay.CornerRadiusAll(px(RADIUS_SM)),
-			border          = {color = cc(state.focus_widget == "panel_prompt" ? th.accent : th.border), width = {bw, bw, bw, bw, 0}},
-		}) {
-			field_text(clay.ID("panel_prompt_text"), &p.field, p.placeholder)
-		}
+		// Single-line input box (clipped with caret-following horizontal scroll)
+		ui_text_input({
+			box_id      = clay.ID("panel_prompt_field"),
+			text_id     = clay.ID("panel_prompt_text"),
+			field       = &p.field,
+			placeholder = p.placeholder,
+			focused     = state.focus_widget == "panel_prompt",
+			width       = inner_w,
+			height      = FIELD_H,
+			radius      = RADIUS_SM,
+		})
 		// Action buttons (Cancel + Send)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 			spacer()
@@ -427,16 +424,16 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 					hdr := (r.group_id != "" && r.indent == 0) ? fmt.tprintf("%s %s", r.collapsed ? "▸" : "▾", base_hdr) : base_hdr
 					clay.TextDynamic(clip(hdr, title_room, WEIGHT_BOLD), txt(title_col, WEIGHT_BOLD))
 					if right_n > 0 do spacer()
-					if cost_txt != "" do clay.TextDynamic(cost_txt, txt(th.text_muted, FONT_UI_SMALL))
-					if elapsed != "" do clay.TextDynamic(elapsed, txt(th.text_muted, FONT_UI_SMALL))
-					if badge_txt != "" do clay.TextDynamic(badge_txt, txt(tone_color(r.tone), FONT_UI_SMALL))
+					if cost_txt != "" do clay.TextDynamic(cost_txt, txt_single(th.text_muted, FONT_UI_SMALL))
+					if elapsed != "" do clay.TextDynamic(elapsed, txt_single(th.text_muted, FONT_UI_SMALL))
+					if badge_txt != "" do clay.TextDynamic(badge_txt, txt_single(tone_color(r.tone), FONT_UI_SMALL))
 				}
 
 				// Subtitle: up to 2 wrapped inert lines.
 				if r.subtitle != "" {
 					l1, l2 := panel_wrap_two_lines(r.subtitle, inner_w, FONT_UI_SMALL)
-					if l1 != "" do clay.TextDynamic(l1, txt(th.text_secondary, FONT_UI_SMALL))
-					if l2 != "" do clay.TextDynamic(l2, txt(th.text_secondary, FONT_UI_SMALL))
+					if l1 != "" do clay.TextDynamic(l1, txt_single(th.text_secondary, FONT_UI_SMALL))
+					if l2 != "" do clay.TextDynamic(l2, txt_single(th.text_secondary, FONT_UI_SMALL))
 				}
 
 				// Chips: single compact line clipped to inner_w so narrow columns never overflow.
@@ -456,7 +453,7 @@ panel_section_draw :: proc(cs: ^core.Open_Session, pt: ^core.Tab, p: ^core.Panel
 							}
 							lbl := clip(ch.label, rem, FONT_UI_SMALL)
 							ccol := ch.tone != .Normal ? tone_color(ch.tone) : th.text_muted
-							clay.TextDynamic(lbl, txt(ccol, FONT_UI_SMALL))
+							clay.TextDynamic(lbl, txt_single(ccol, FONT_UI_SMALL))
 							used += text_w(lbl, FONT_UI_SMALL)
 						}
 					}

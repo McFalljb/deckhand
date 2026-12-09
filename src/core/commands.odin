@@ -1028,7 +1028,7 @@ Command :: union {
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_memory_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
 
 Result :: struct {
 	ok:              bool,
@@ -3135,6 +3135,12 @@ same_target :: proc(a, b: Command) -> bool {
 	case Machine_Remove:
 		y, ok := b.(Machine_Remove)
 		return ok && x.no == y.no
+	case Remove_Claude_Account:
+		y, ok := b.(Remove_Claude_Account)
+		return ok && x.account == y.account && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
+	case Remove_Antigravity_Account:
+		y, ok := b.(Remove_Antigravity_Account)
+		return ok && x.account == y.account
 	case Set_Machines_Reachable:
 		y, ok := b.(Set_Machines_Reachable)
 		return ok && x.on == y.on

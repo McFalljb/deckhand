@@ -1,6 +1,8 @@
 // The Settings page (src/ui_settings_page.odin): every setting by section, with a search box, in
-// the centre (desktop: the section list on its left) or as the phone's screens (the sections, then
-// one section). Sections, rows, values and what a browser may change come from the core's
+// the centre (desktop: the section list on its left, under the window's 4 group headings) or as
+// the phone's screens (the sections, then one section). Instructions, Subagents, Skills and
+// Policies are authored at the Mac; a browser shows them read-only (settings/*Page.tsx), and
+// Extensions & Mods lists the installed mods (settings/ModsList.tsx). Sections, rows, values and what a browser may change come from the core's
 // "webset" section (src/core/web_settings.odin), sent while this page shows (web_settings). Each
 // control sends the setting's own command; the ones a browser may not send (this Mac's user's
 // only, or the window's own sheets) show their value and "Change this at the Mac".
@@ -9,8 +11,14 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, wished, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
+import { onSettingsSection, takePendingSettingsSection } from "./settingsNav.ts";
 import { openDesktopAtlasView } from "./atlasNav.ts";
 import { requestAtlasTab } from "./AtlasPage.tsx";
+import { InstructionsPage } from "./settings/InstructionsPage.tsx";
+import { SubagentsPage } from "./settings/SubagentsPage.tsx";
+import { SkillsPage } from "./settings/SkillsPage.tsx";
+import { PoliciesPage } from "./settings/PoliciesPage.tsx";
+import { ModsList } from "./settings/ModsList.tsx";
 import {
   currentPushEnv,
   disablePush,
@@ -48,7 +56,7 @@ export interface WebSetting {
   items: WebSetItem[];
 }
 export interface WebSet {
-  sections: { id: string; name: string; note: string; empty: string }[];
+  sections: { id: string; name: string; group?: string; note: string; empty: string }[];
   settings: WebSetting[];
 }
 
@@ -57,11 +65,38 @@ const THIS_MAC_BADGE = "Only you, at this Mac";
 
 // The window's lines under each section's title (ui_settings_page.odin SP_SECTION_WHY).
 const WHY: Record<string, string> = {
-  appearance: "Applies at once, to this window.",
+  appearance: "Look, text size, motion, updates, setup and shortcuts.",
+  sessions: "Session lifecycle, folders, safety confirmation prompts and fix-ups.",
   notifications: "What reaches you from sessions you are not looking at.",
-  agents: "What is installed, and how Deckhand starts each one. Deckhand never edits these agents' own config: it opens their files for you.",
-  machines: "Other machines' sessions, over your own ssh.",
-  folders: "Where Deckhand keeps its own files.",
+  agents: "Installed coding harnesses, accounts, default flags, plugins, MCP servers and harness overlays.",
+  instructions: "Shared Global AGENTS.md, per-harness overrides, effective preview, native adoption and repo proposals.",
+  subagents: "Cross-harness subagent profiles (all 15 YAML keys, live frontmatter lint and 5-harness export preview).",
+  skills: "Shared Deckhand skills, governance (Lock, Pin, Atlas patches), scoping, verify/lint and native adoption.",
+  atlas: "Atlas identity, models, learning switches, safety dials, review token budget and transcript retention.",
+  policies: "Typed runtime policies and vetted command guardrails across harnesses.",
+  jobs: "Global job pause switch, custom pi binary path and all 10 job limits & safety stops.",
+  mods: "Lua mod switches, installed mods, capability review and integrity checks.",
+  machines: "Remote machines over SSH and paired browser web access.",
+};
+
+// The sections under their group headings, in order (a section without a group: under none).
+export function sectionGroups(set: WebSet): { group: string; sections: WebSet["sections"] }[] {
+  const out: { group: string; sections: WebSet["sections"] }[] = [];
+  for (const s of set.sections) {
+    const g = s.group ?? "";
+    if (!out.length || out[out.length - 1].group !== g) out.push({ group: g, sections: [] });
+    out[out.length - 1].sections.push(s);
+  }
+  return out;
+}
+
+// The pages authored at the Mac that a browser shows read-only, and Extensions & Mods' list.
+const PAGES: Record<string, () => any> = {
+  instructions: InstructionsPage,
+  subagents: SubagentsPage,
+  skills: SkillsPage,
+  policies: PoliciesPage,
+  mods: ModsList,
 };
 
 // The notifications grid's rows (ui_toolbar.odin BELL_GRID_LABELS).
@@ -156,9 +191,20 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const app = useApp();
   useWebSettings(app);
   const set = webSet(app);
-  const [section, setSection] = useState("appearance");
+  const [asked] = useState(takePendingSettingsSection);
+  const [section, setSection] = useState(asked ?? "appearance");
   const [query, setQuery] = useState("");
-  const [phoneSection, setPhoneSection] = useState<string | null>(null);
+  const [phoneSection, setPhoneSection] = useState<string | null>(asked);
+  useEffect(
+    () =>
+      onSettingsSection((id) => {
+        takePendingSettingsSection();
+        setSection(id);
+        setPhoneSection(id);
+        setQuery("");
+      }),
+    [],
+  );
   const body = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -198,16 +244,21 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           ) : sec ? (
             <Section set={set} id={sec.id} />
           ) : (
-            <div class="set-card set-nav-list">
-              {set.sections.map((s) => (
-                <button type="button" class="set-row set-nav-row" onClick={() => setPhoneSection(s.id)}>
-                  <span class="set-label">{s.name}</span>
-                  <span class="spacer" />
-                  {s.note ? <span class="set-note">{s.note}</span> : null}
-                  <Icon name="chevron-right" size={14} class="muted" />
-                </button>
-              ))}
-            </div>
+            sectionGroups(set).map((g) => (
+              <>
+                {g.group ? <div class="set-group-title" title={g.group}>{g.group.toUpperCase()}</div> : null}
+                <div class="set-card set-nav-list">
+                  {g.sections.map((s) => (
+                    <button type="button" class="set-row set-nav-row" onClick={() => setPhoneSection(s.id)}>
+                      <span class="set-label">{s.name}</span>
+                      <span class="spacer" />
+                      {s.note ? <span class="set-note">{s.note}</span> : null}
+                      <Icon name="chevron-right" size={14} class="muted" />
+                    </button>
+                  ))}
+                </div>
+              </>
+            ))
           )}
         </div>
       </div>
@@ -216,11 +267,16 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   return (
     <div class="settings-page" onKeyDown={onKey}>
       <nav class="set-nav" aria-label="Settings sections">
-        {(set?.sections ?? []).map((s) => (
-          <button type="button" class={"set-nav-item" + (s.id === section && !q ? " on" : "")} onClick={() => { setSection(s.id); setQuery(""); }}>
-            <span class="set-nav-name">{s.name}</span>
-            {s.note ? <span class="set-note">{s.note}</span> : null}
-          </button>
+        {(set ? sectionGroups(set) : []).map((g) => (
+          <>
+            {g.group ? <div class="set-group-title" title={g.group}>{g.group.toUpperCase()}</div> : null}
+            {g.sections.map((s) => (
+              <button type="button" class={"set-nav-item" + (s.id === section && !q ? " on" : "")} onClick={() => { setSection(s.id); setQuery(""); }}>
+                <span class="set-nav-name">{s.name}</span>
+                {s.note ? <span class="set-note">{s.note}</span> : null}
+              </button>
+            ))}
+          </>
         ))}
       </nav>
       <div class="set-body" ref={body}>
@@ -274,38 +330,33 @@ function Section({ set, id }: { set: WebSet; id: string }) {
   const app = useApp();
   const sec = set.sections.find((s) => s.id === id) ?? set.sections[0];
   if (!sec) return null;
-  const openAtlasInstructions = async () => {
-    if (app.phone) {
-      requestAtlasTab("instructions");
-      app.go({ screen: "home" });
-      app.setOverlay({ atlas: true });
-      return;
-    }
+  const Page = PAGES[sec.id];
+  // Atlas & Learning's way to Atlas itself (the window's "Open Atlas Operations (⌘J) →")
+  const openAtlas = () => {
     app.go({ screen: "home" });
-    await openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "skills_rules");
+    if (app.phone) {
+      requestAtlasTab("insights"); // the drawer opens at Insights & Problems, as the desktop's pane does
+      app.setOverlay({ atlas: true });
+    } else void openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "insights");
   };
   return (
     <>
       <Heading title={sec.name} why={WHY[sec.id]} />
       {sec.empty ? <p class="muted">{sec.empty}</p> : null}
+      {sec.id === "atlas" && !sec.empty ? (
+        <p>
+          <button type="button" class="btn small" onClick={openAtlas}>
+            Open Atlas Operations →
+          </button>
+        </p>
+      ) : null}
       {cardsOf(set, sec.id).map((c) => (
         <Card title={c.title} badge={c.badge}>
           {c.list.map((s) => (s.kind === "grid" ? <Grid s={s} /> : <SettingRows s={s} />))}
         </Card>
       ))}
       {sec.id === "notifications" ? <PushNotificationsCard /> : null}
-      {sec.id === "agents" ? (
-        <Card title="Deckhand Instructions & Skills">
-          <Row
-            label="Manage Deckhand Instructions & Skills"
-            hint="Global AGENTS.md, per-harness overrides, effective previews, and unified skills live in Atlas → Instructions & Skills."
-          >
-            <button type="button" class="btn small" onClick={openAtlasInstructions}>
-              Open in Atlas →
-            </button>
-          </Row>
-        </Card>
-      ) : null}
+      {Page ? <Page /> : null}
       {sec.id === "agents" || sec.id === "sessions" || sec.id === "atlas" ? <p class="muted small set-foot">Their files open in editor tabs in the Deckhand window.</p> : null}
     </>
   );

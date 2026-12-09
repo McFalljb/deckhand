@@ -362,8 +362,10 @@ Job_Delete.job
 Job_Draft.access
 Job_Draft.at
 Job_Draft.base
+Job_Draft.check
 Job_Draft.custom
 Job_Draft.date
+Job_Draft.enabled
 Job_Draft.every_n
 Job_Draft.folder
 Job_Draft.for_project
@@ -381,6 +383,8 @@ Job_Draft.preset
 Job_Draft.prompt
 Job_Draft.text
 Job_Draft.timeout
+Job_Draft.touches
+Job_Draft.worktree
 Job_List.unread
 Job_Mark_Read.job
 Job_Mark_Read.run
@@ -728,7 +732,9 @@ Remember.target
 Remember.text
 Remember.why
 Remove_Antigravity_Account.account
+Remove_Antigravity_Account.confirm
 Remove_Claude_Account.account
+Remove_Claude_Account.confirm
 Remove_Claude_Account.harness
 Rename_Antigravity_Account.account
 Rename_Antigravity_Account.label

@@ -55,8 +55,8 @@ Hit_Peek_Row :: distinct u64 // a row's eye button: peek at that open session
 // Its scrim, the panel's shadow (overlay_shadow: PEEK_Z_BOX - 1) and the panel: above the menus
 // and popovers (8) and the palette and sheets (10), which close or cannot open while it shows;
 // below the toast and the tooltips.
-PEEK_Z_SCRIM :: 11
-PEEK_Z_BOX :: 13
+PEEK_Z_SCRIM :: Z_MODAL
+PEEK_Z_BOX :: Z_MODAL + 2
 PEEK_SEEN_GAP :: 500 * time.Millisecond // a tab finished again while peeked: marked seen again at most this often
 
 Peek_State :: struct {
@@ -365,7 +365,7 @@ peek_layout :: proc(w, h: f32) {
 					clay.Text(answer_lbl, {textColor = cc(th.text_on_accent), fontId = FONT_UI_SMALL | FONT_BOLD, wrapMode = .None})
 				}
 			} else {
-				clay.TextDynamic(waiting ? "Open to answer" : "Looking only · ⌘↩ to open", txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(waiting ? "Open to answer" : "Looking only · ⌘↩ to open", txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
 		if clay.UI(clay.ID("peek_term"))({
@@ -409,8 +409,8 @@ peek_header :: proc(s: ^core.Open_Session, tab: ^core.Tab, inner_w: f32) {
 		if clay.UI(clay.ID("peek_title"))({layout = {sizing = {clay.SizingFixed(title_w), clay.SizingFit()}}}) {
 			clay.TextDynamic(clip(label, title_w, WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
 		}
-		if mach != "" do clay.TextDynamic(mach, txt(th.text_muted, FONT_UI_SMALL))
-		if age != "" do clay.TextDynamic(age, txt(th.text_muted, FONT_UI_SMALL))
+		if mach != "" do clay.TextDynamic(mach, txt_single(th.text_muted, FONT_UI_SMALL))
+		if age != "" do clay.TextDynamic(age, txt_single(th.text_muted, FONT_UI_SMALL))
 		spacer()
 		button(clay.ID("peek_open"), "Open", true, ui_hover == Hit(Hit_Peek(.Open)), keys ? "⌘↩" : "")
 		button(clay.ID("peek_close"), "Close", false, ui_hover == Hit(Hit_Peek(.Close)), keys ? "Esc" : "")

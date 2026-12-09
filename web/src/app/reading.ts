@@ -92,3 +92,85 @@ export function joinCheckoutPath(root: string, rel: string): string {
   if (rel.startsWith("/")) return rel;
   return root.replace(/\/+$/, "") + "/" + rel.replace(/^\/+/, "");
 }
+
+// ---- the desktop diff: unified or side by side (persisted per browser; src/ui_changes.odin Split) ----
+
+export type DiffMode = "unified" | "split";
+export const DIFF_MODE_KEY = "deckhand.diffMode";
+
+export function loadDiffMode(store: { get(k: string): string | null } = { get: storageGet }): DiffMode {
+  return store.get(DIFF_MODE_KEY) === "split" ? "split" : "unified";
+}
+
+export function saveDiffMode(mode: DiffMode, store: { set(k: string, v: string): void } = { set: storageSet }): DiffMode {
+  store.set(DIFF_MODE_KEY, mode);
+  return mode;
+}
+
+// One row of the side-by-side diff: a hunk's header across both sides, or the old file's line
+// beside the new file's (a side with no line there: null).
+export type SplitRow =
+  | { hunk: string }
+  | { left: { n: number; text: string; del: boolean } | null; right: { n: number; text: string; add: boolean } | null };
+
+// A unified diff's hunks as side-by-side rows: context lines on both sides, a run of removed
+// lines beside the added lines that follow it (the longer run goes on alone), with each file's
+// own line numbers from the hunk's header ("@@ -a,b +c,d @@").
+export function splitDiffRows(text: string): SplitRow[] {
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  const out: SplitRow[] = [];
+  let a = 0;
+  let b = 0;
+  let dels: string[] = [];
+  let adds: string[] = [];
+  const flush = () => {
+    const n = Math.max(dels.length, adds.length);
+    for (let i = 0; i < n; i++) {
+      out.push({
+        left: i < dels.length ? { n: a++, text: dels[i], del: true } : null,
+        right: i < adds.length ? { n: b++, text: adds[i], add: true } : null,
+      });
+    }
+    dels = [];
+    adds = [];
+  };
+  for (const ln of lines) {
+    if (ln.startsWith("@@")) {
+      flush();
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(ln);
+      a = m ? Number(m[1]) : 0;
+      b = m ? Number(m[2]) : 0;
+      out.push({ hunk: ln });
+    } else if (ln[0] === "-") {
+      if (adds.length) flush(); // removed lines after added ones: a new change
+      dels.push(ln.slice(1));
+    } else if (ln[0] === "+") adds.push(ln.slice(1));
+    else if (ln[0] === "\\") {
+      // "\ No newline at end of file": said beside the side it follows
+      flush();
+      out.push({ hunk: ln });
+    } else {
+      flush();
+      const t = ln.slice(1);
+      out.push({ left: { n: a++, text: t, del: false }, right: { n: b++, text: t, add: false } });
+    }
+  }
+  flush();
+  return out;
+}
+
+// The new file's line of a diff's first hunk (1-based; 0: no hunk): where Open in editor lands.
+export function firstHunkLine(text: string): number {
+  const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/m.exec(text);
+  return m ? Math.max(Number(m[1]), 1) : 0;
+}
+
+// How many digits the side-by-side diff's line-number gutters hold: the widest line number in the
+// whole diff (at least 3), so both gutters have one width on every row and the column between the
+// two files stays straight (a row sized by its own digits would step at line 1000).
+export function splitGutterDigits(rows: SplitRow[]): number {
+  let max = 0;
+  for (const r of rows) if (!("hunk" in r)) max = Math.max(max, r.left?.n ?? 0, r.right?.n ?? 0);
+  return Math.max(3, String(max).length);
+}

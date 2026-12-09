@@ -905,11 +905,11 @@ term_find_bar_draw :: proc(t: ^Term_View, p: ^core.Pane, avail_w: f32) {
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
 		}) {
-			shown, _, _ := tf_display(&s.query, focused ? ime.marked : "")
-			if clay.UI(text_id)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-				if shown == "" && !focused do clay.TextDynamic("Find", txt(th.text_muted))
-				else do clay.TextDynamic(shown, txt(th.text))
+			room := px(180)
+			if d := clay.GetElementData(box_id); d.found && d.boundingBox.width > 0 {
+				room = max(d.boundingBox.width - px(2 * SP_2), px(40))
 			}
+			ui_text_input_inner(text_id, &s.query, "Find", focused, room)
 		}
 		// Toggles: Aa (case sensitive), .* (regex)
 		term_find_toggle(case_id, "Aa", s.case_sensitive)
@@ -921,7 +921,7 @@ term_find_bar_draw :: proc(t: ^Term_View, p: ^core.Pane, avail_w: f32) {
 		else if tf_text(&s.query) == "" do count = ""
 		if count != "" {
 			if clay.UI()({layout = {padding = {pu(SP_1), pu(SP_1), 0, 0}, childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(count, txt(s.error != "" ? th.error : th.text_muted))
+				clay.TextDynamic(count, txt_single(s.error != "" ? th.error : th.text_muted))
 			}
 		}
 		// Navigation & close buttons
@@ -941,7 +941,7 @@ term_find_toggle :: proc(id: clay.ElementId, label: string, on: bool) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(on ? th.text : th.text_muted, WEIGHT_BOLD))
+		clay.TextDynamic(label, txt_single(on ? th.text : th.text_muted, WEIGHT_BOLD))
 	}
 }
 
@@ -955,7 +955,7 @@ term_find_button :: proc(id: clay.ElementId, label: string) {
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(th.text))
+		clay.TextDynamic(label, txt_single(th.text))
 	}
 }
 

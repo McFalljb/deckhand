@@ -1901,6 +1901,30 @@ ime_anchor :: proc() -> [4]f32 {
 	return ime.caret_rect // a field's caret, or the editor's (editor_draw)
 }
 
+// Sokol's _sapp.window_title is a fixed 128-byte char buffer (127 UTF-8 bytes + NUL) that
+// truncates without checking UTF-8 rune boundaries (issue #411).
+SOKOL_TITLE_MAX_BYTES :: 127
+
+// Ensures a window title is valid UTF-8 with no embedded NUL bytes; when max_bytes > 0, truncates
+// on a valid UTF-8 rune boundary so len(out) <= max_bytes.
+window_title_sanitize :: proc(title: string, max_bytes := 0, allocator := context.temp_allocator) -> string {
+	if (max_bytes <= 0 || len(title) <= max_bytes) && utf8.valid_string(title) && strings.index_byte(title, 0) < 0 {
+		return title
+	}
+	b := strings.builder_make(allocator)
+	i := 0
+	for i < len(title) {
+		r, w := utf8.decode_rune_in_string(title[i:])
+		if w <= 0 do break
+		i += w
+		if r == 0 do continue
+		enc, enc_n := utf8.encode_rune(r)
+		if max_bytes > 0 && strings.builder_len(b) + enc_n > max_bytes do break
+		strings.write_bytes(&b, enc[:enc_n])
+	}
+	return strings.to_string(b)
+}
+
 // Window title (hidden in the title bar; Mission Control, the Window menu
 // and ⌘` show it): the current session's title.
 update_window_title :: proc() {
@@ -1910,10 +1934,12 @@ update_window_title :: proc() {
 		title = fmt.tprintf("%s · %s — Deckhand", place, core.open_session_title(cs))
 		if cs.machine != 0 do title = fmt.tprintf("%s · %s", core.machine_name(cs.machine), title) // another machine's session
 	}
+	title = window_title_sanitize(title)
+	if title == "" do title = "Deckhand"
 	if title == app.window_title do return
 	delete(app.window_title)
 	app.window_title = strings.clone(title)
-	sapp.set_window_title(strings.clone_to_cstring(title, context.temp_allocator))
+	platform_set_window_title(title)
 }
 
 utf8_string :: proc(r: rune) -> string {

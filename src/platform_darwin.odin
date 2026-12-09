@@ -205,6 +205,7 @@ foreign pdplatform {
 	dh_mac_window_drag :: proc() ---
 	dh_mac_titlebar_double_click :: proc() ---
 	dh_mac_double_click_interval :: proc() -> f64 ---
+	dh_mac_set_title :: proc(title: cstring) ---
 	dh_mac_pick_folder :: proc(buf: [^]u8, cap: c.int) -> c.int ---
 	dh_mac_reveal :: proc(path: cstring) ---
 	dh_mac_open_url :: proc(url: cstring) -> c.int ---
@@ -416,6 +417,9 @@ platform_ime_caret_moved :: proc() {dh_mac_ime_caret_moved()}
 window_drag :: proc() {dh_mac_window_drag()}
 window_titlebar_double_click :: proc() {dh_mac_titlebar_double_click()}
 platform_double_click_interval :: proc() -> f64 {return dh_mac_double_click_interval()}
+platform_set_window_title :: proc(title: string) {
+	dh_mac_set_title(strings.clone_to_cstring(title, context.temp_allocator))
+}
 
 platform_pick_folder :: proc() -> string {
 	buf: [4096]u8

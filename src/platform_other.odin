@@ -3,7 +3,9 @@ package main
 
 import "core"
 import "core:c"
+import "core:strings"
 import "core:time"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 // Stubs until Linux/Windows get their own versions (frames drain the inbox).
 
@@ -41,6 +43,10 @@ platform_ime_caret_moved :: proc() {}
 window_drag :: proc() {}
 window_titlebar_double_click :: proc() {}
 platform_double_click_interval :: proc() -> f64 {return 0.5}
+platform_set_window_title :: proc(title: string) {
+	clamped := window_title_sanitize(title, SOKOL_TITLE_MAX_BYTES)
+	sapp.set_window_title(strings.clone_to_cstring(clamped, context.temp_allocator))
+}
 platform_pick_folder :: proc() -> string {return ""}
 platform_open_url :: proc(url: string) -> bool {return false}
 test_hit :: proc(x, y: f32) -> int {return 1}

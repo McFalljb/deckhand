@@ -1642,8 +1642,13 @@ ledger_has_entry :: proc(id: string) -> bool {
 // remove_deckhand_copy=true): appends a non-undoable change record and removes the
 // entry from ledger_store.data.entries so ledger_check never reports an out-of-band
 // missing file.
+//
+// drop_snapshots (a permanent delete): the entry's snapshots in ledger-backups are unlinked too,
+// unless another entry still refers to them. only_if_why: the entry is left alone (ok) unless it
+// is a removal (LEDGER_REMOVED_HASH) whose current change has that why: another change since
+// (a new file at the path, its own undo) keeps its entry.
 @(private = "package")
-ledger_record_removal_internal :: proc(id: string, kind: Ledger_Kind, who, why, diff_summary: string) -> (ok: bool, err: string) {
+ledger_record_removal_internal :: proc(id: string, kind: Ledger_Kind, who, why, diff_summary: string, drop_snapshots := false, only_if_why := "") -> (ok: bool, err: string) {
 	if id == "" do return true, ""
 	sync.lock(&ledger_store.write_mu)
 	defer sync.unlock(&ledger_store.write_mu)
@@ -1659,6 +1664,22 @@ ledger_record_removal_internal :: proc(id: string, kind: Ledger_Kind, who, why, 
 		}
 	}
 	if idx < 0 do return true, ""
+	if only_if_why != "" {
+		e := ledger_store.data.entries[idx]
+		want := ledger_sanitize_text(only_if_why, LEDGER_WHY_MAX, context.temp_allocator)
+		cur_why := e.why // the change itself may have left the capped history
+		for ch in ledger_store.data.changes do if ch.change_id == e.change_id {
+			cur_why = ch.why
+			break
+		}
+		if e.hash != LEDGER_REMOVED_HASH || e.why != want || cur_why != want do return true, ""
+	}
+	// the snapshots to drop: cloned now (a commit reloads the store's arena)
+	snaps := make([dynamic]string, context.temp_allocator)
+	if drop_snapshots {
+		e := ledger_store.data.entries[idx]
+		for s in ([2]string{e.snapshot_path, e.prev_snapshot_path}) do if s != "" && ledger_backup_name_ok(s) && !slice.contains(snaps[:], s) do append(&snaps, strings.clone(s, context.temp_allocator))
+	}
 
 	a := virtual.arena_allocator(&ledger_store.arena)
 	cid := ledger_store.data.next_change_id
@@ -1683,6 +1704,20 @@ ledger_record_removal_internal :: proc(id: string, kind: Ledger_Kind, who, why, 
 	}, a)
 	if cok, cwhy := ledger_commit_locked(); !cok {
 		return false, fmt.tprintf("cannot save ledger: %s", cwhy)
+	}
+	if len(snaps) > 0 {
+		bdfd, bok, _ := ledger_open_backups_dir()
+		if bok {
+			defer posix.close(bdfd)
+			for s in snaps {
+				still_ref := false
+				for e in ledger_store.data.entries do if e.snapshot_path == s || e.prev_snapshot_path == s {
+					still_ref = true
+					break
+				}
+				if !still_ref do posix.unlinkat(bdfd, strings.clone_to_cstring(s, context.temp_allocator), {})
+			}
+		}
 	}
 	return true, ""
 }

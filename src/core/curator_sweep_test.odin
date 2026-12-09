@@ -1262,7 +1262,8 @@ curator_sweep_stack_keyed_lesson_skips_pending_trigger :: proc(t: ^testing.T) {
 	cs_call(db, s1, (now - 86400) * 1000, "bash:git push", "git:non_fast_forward", 3)
 	sq.close(db)
 	cs_write(t, fmt.tprintf("%s/memory/recall/lesson.md", env.notes),
-		"- [kind:lesson v:1 src:agent] On git:non_fast_forward pull with rebase before pushing again <!-- ^mem_ef100001 -->\n")
+		"- [kind:lesson v:1 src:agent] On git:non_fast_forward pull with rebase before pushing again <!-- ^mem_ef100001 -->\n" +
+		"- [kind:lesson v:1 src:agent] Prefer short feature branches for risky refactors <!-- ^mem_ef100002 -->\n")
 	text := "Fetch and rebase onto the remote branch, then push again"
 	_, _, serr := pending_proposals_stage(Pending_Proposal{
 		kind = "triggered_lesson", case_id = "case_tool_0123456789ab", summary = "Investigator lesson",
@@ -1279,6 +1280,11 @@ curator_sweep_stack_keyed_lesson_skips_pending_trigger :: proc(t: ^testing.T) {
 	testing.expect_value(t, n_tl, 1)
 	kl := cs_case(atlas_case_make_id("hygiene", {"keyed_lesson", "mem_ef100001"}))
 	testing.expect(t, kl.status != "change_ready", "no keyed-lesson card while the trigger has one waiting")
+	// The migration card does not count it as a keyed lesson offered separately.
+	mig, has_mig := cs_pending("migrate_recall")
+	if testing.expect(t, has_mig, "migration card staged") {
+		testing.expect(t, !strings.contains(mig.cleanup_preview, "keyed lesson"), mig.cleanup_preview)
+	}
 }
 
 // Stack: auto-investigation never picks a Hygiene Case, whatever its tier.
@@ -1291,4 +1297,88 @@ curator_sweep_stack_auto_investigate_never_picks_hygiene :: proc(t: ^testing.T) 
 		c := Atlas_Case{case_id = "case_hyg_0123456789ab", source_kind = "hygiene", severity_tier = tier, status = "observed", last_seen_ts = 10}
 		testing.expectf(t, !atlas_auto_investigate_case_eligible(c), "hygiene Case (tier %d) must never be auto-investigated", tier)
 	}
+}
+
+// Approving a fix brief (it never runs anything) starts verification like any apply: the Case is
+// `applied` with change id 0 (no undo), keeps its linked session, saves a baseline on the next weekly
+// pass, and a day-8 counter regression reopens it.
+@(test)
+curator_sweep_fix_brief_approval_starts_verification :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-fixbrief")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	day :: i64(86400)
+
+	db_path := fmt.tprintf("%s/index.db", env.root)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	s1 := cs_source(db, "/tmp/cs-fb1.jsonl", now)
+	cs_call(db, s1, (now - 4 * day) * 1000, "bash:make", "err:make_fail", 5)
+	cs_call(db, s1, (now - 3 * day) * 1000, "bash:make", "", 45)
+	cs_call(db, s1, (now + 4 * day) * 1000, "bash:make", "err:make_fail", 10)
+	cs_call(db, s1, (now + 5 * day) * 1000, "bash:make", "", 10)
+	sq.close(db)
+
+	cid := atlas_case_make_id("tool_problem", {"fixbrief"})
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = cid, source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_FRICTION, status = "observed",
+		title = "make fails", target_kind = "tool", target_name = "make", counter_query = "detector=recurring_failure;key=err:make_fail",
+		normalizer_ver = TOOL_CALLS_SCHEMA_VER, current_hits = 5, current_uses = 50, current_rate = 0.1,
+	}, now - day)
+	testing.expect_value(t, uerr, "")
+	_, _ = atlas_cases_set_linked_session(cid, "sess_0123456789abcdef")
+	refs := make([dynamic]string, context.temp_allocator)
+	append(&refs, "sess_0123456789abcdef#3")
+	pid, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind = "fix_brief", case_id = cid, signature = proposal_fix_brief_signature(cid, "tool", "make"),
+		summary = "Fix brief for make", fix_target_kind = "tool", fix_target_name = "make", fix_cause = "stale build dir",
+		fix_evidence_refs = refs, fix_suggested_data = "clean the build dir first",
+	})
+	if !testing.expectf(t, serr == "" && pid != "", "stage fix_brief: %s", serr) do return
+
+	ar := run_command(Proposal_Approve{id = pid}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	testing.expect(t, strings.contains(ar.data, `\"commands_executed\":0`) || strings.contains(ar.data, `"commands_executed":0`), ar.data)
+	testing.expect(t, !strings.contains(ar.data, "change_id"), ar.data)
+	c := cs_case(cid)
+	testing.expect_value(t, c.status, "applied")
+	testing.expect(t, c.applied_ts > 0, "applied_ts recorded")
+	testing.expect_value(t, c.applied_change_id, u64(0))
+	testing.expect_value(t, c.linked_proposal_id, pid)
+	testing.expect_value(t, c.linked_session_id, "sess_0123456789abcdef")
+
+	// Day 3: baseline saved (5 / 50), still applied.
+	_, err := cs_run(c.applied_ts + 3 * day, db_path = db_path)
+	testing.expect_value(t, err, "")
+	c3 := cs_case(cid)
+	testing.expect_value(t, c3.status, "applied")
+	testing.expect_value(t, c3.baseline_hits, 5)
+	testing.expect_value(t, c3.baseline_uses, 50)
+
+	// Day 8: 10 / 20 after the fix is a regression; the Case reopens.
+	_, err2 := cs_run(c.applied_ts + 8 * day, db_path = db_path)
+	testing.expect_value(t, err2, "")
+	c8 := cs_case(cid)
+	testing.expectf(t, c8.status == "regressed", "day-8 regression: got %s (%s)", c8.status, c8.verified_summary)
+	testing.expect(t, atlas_case_is_open_status(c8.status), "reopened")
+}
+
+// On-demand investigation refuses a Hygiene Case before queueing or any model spend.
+@(test)
+curator_sweep_stack_investigate_refuses_hygiene_case :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-invhyg")
+	defer cs_end(&env)
+	cid := atlas_case_make_id("hygiene", {"archive_stale"})
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = cid, source_kind = "hygiene", severity_tier = ATLAS_CASE_TIER_HYGIENE, status = "observed",
+		title = "Dead weight", target_kind = "hygiene", target_name = "archive_stale",
+	})
+	testing.expect_value(t, uerr, "")
+	r := run_command(Atlas_Investigate{case_id = cid}, Caller{kind = .UI})
+	testing.expect(t, !r.ok, "hygiene Case must be refused")
+	testing.expect_value(t, r.error, "hygiene Cases are deterministic; nothing to investigate")
+	testing.expect_value(t, cs_case(cid).status, "observed")
 }

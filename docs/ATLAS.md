@@ -712,7 +712,7 @@ controlled by the local user from the Atlas Page and CLI.
   after the post-pass problem refresh, as the single writer of `atlas-cases.json`, and records
   `last_curator_scan_ts` only after success. A pass recomputes `curator_inventory`, verifies applied
   Cases 7–14 days after apply with their own `counter_query` (papercut Cases: distinct root sessions
-  per window) through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
+  per window; an approved `fix_brief` marks its Case applied with change id 0, so it is verified too) through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
   persisted; Receipts = verified in the last 14 days), and syncs Hygiene Cases (`source_kind
   "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
   scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale` > keyed lessons (standard
@@ -724,7 +724,8 @@ controlled by the local user from the Atlas Page and CLI.
   Investigator's record, `last_confidence` … `detector_noise`, only through begin/end investigation;
   the zero-LLM Case sources reopen a Case with a transition from the status they read), and
   `record_verification` writes only while a Case is still `applied`. Auto-investigation never picks a
-  hygiene Case. `hygiene_cleanup` cards carry
+  hygiene Case, and `atlas_investigate` refuses one ("hygiene Cases are deterministic; nothing to
+  investigate"). `hygiene_cleanup` cards carry
   additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`, at most 128 items / 64 targets per
   card); approval pre-validates every file and item under `memory_write_mu`, skips and reports
   edited, locked/pinned or survivor-changed items, treats already-archived items as done, and commits

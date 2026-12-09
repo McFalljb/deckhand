@@ -252,6 +252,7 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 		}
 	}
 	if !has_case && pid == "" do return fail("unknown case_id"), false
+	if has_case && cs.source_kind == "hygiene" do return fail("hygiene Cases are deterministic; nothing to investigate"), false
 	if has_case && cs.status == "applied" do return fail("this Case has an applied fix that is still being verified"), false
 	if perr := investigate_preflight(); perr != "" do return fail(perr), false
 

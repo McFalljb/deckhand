@@ -953,6 +953,24 @@ curator_note_trigger_key :: proc(it: Curator_Mem_Item, err_sigs, op_classes: map
 	return curator_exact_trigger_key(it.compare_text, err_sigs, op_classes)
 }
 
+// Triggers with a triggered_lesson card waiting in the Inbox.
+@(private = "file")
+curator_pending_trigger_owners :: proc() -> map[string]string {
+	owners := make(map[string]string, 4, context.temp_allocator) // "kind=key" -> that card's case_id
+	if snap, serr := pending_proposals_snapshot(context.temp_allocator); serr == "" {
+		for p in snap do if p.kind == "triggered_lesson" do owners[fmt.tprintf("%s=%s", p.trigger_kind, p.trigger_key)] = p.case_id
+	}
+	return owners
+}
+
+// The trigger already has a triggered_lesson card waiting for a Case other than this note's own
+// keyed-lesson Hygiene Case.
+@(private = "file")
+curator_trigger_taken :: proc(owners: map[string]string, tk, key, mem_id: string) -> bool {
+	owner, waiting := owners[fmt.tprintf("%s=%s", tk, key)]
+	return waiting && owner != atlas_case_make_id("hygiene", {"keyed_lesson", mem_id})
+}
+
 // 3d'. Keyed-lesson suggestions: their own observed Hygiene Cases (one per note), staged later through
 // the normal weekly cap as standard `triggered_lesson` cards (never from migration approval).
 @(private = "file")
@@ -965,16 +983,13 @@ curator_scan_keyed_lessons :: proc(err_sigs, op_classes: map[string]struct{}, ca
 	}
 	// A trigger with a triggered_lesson card already waiting (another Case's: the Investigator's or
 	// /learn's typed staging) gets no second card.
-	pending_trig := make(map[string]string, 4, context.temp_allocator) // "kind=key" -> that card's case_id
-	if snap, serr := pending_proposals_snapshot(context.temp_allocator); serr == "" {
-		for p in snap do if p.kind == "triggered_lesson" do pending_trig[fmt.tprintf("%s=%s", p.trigger_kind, p.trigger_key)] = p.case_id
-	}
+	pending_trig := curator_pending_trigger_owners()
 	n := 0
 	for it in items {
 		if n >= CURATOR_CARD_MAX_ITEMS do break
 		tk, key, ok := curator_note_trigger_key(it, err_sigs, op_classes)
 		if !ok || existing[fmt.tprintf("%s=%s", tk, key)] do continue // already keyed: nothing to suggest
-		if owner, waiting := pending_trig[fmt.tprintf("%s=%s", tk, key)]; waiting && owner != atlas_case_make_id("hygiene", {"keyed_lesson", it.id}) do continue
+		if curator_trigger_taken(pending_trig, tk, key, it.id) do continue
 		text := it.compare_text
 		title := fmt.tprintf("Keyed lesson on %s=%s from Recall ^%s", tk, key, it.id)
 		append(cands, Curator_Hygiene_Candidate{
@@ -1012,14 +1027,16 @@ curator_scan_migration :: proc(roots: []string, err_sigs, op_classes: map[string
 	citems := make([dynamic]string, 0, 16, context.temp_allocator)
 	lines := strings.builder_make(context.temp_allocator)
 	n_archive, n_promote, n_keyed, n_amd, total := 0, 0, 0, 0, 0
+	pending_trig := curator_pending_trigger_owners()
 	line :: proc(pb: ^strings.Builder, s: string) {
 		strings.write_byte(pb, '\n')
 		strings.write_string(pb, s)
 	}
 	for it in items {
 		if it.locked || it.pinned do continue
-		if _, _, ok := curator_note_trigger_key(it, err_sigs, op_classes); ok {
-			n_keyed += 1
+		if tk, key, ok := curator_note_trigger_key(it, err_sigs, op_classes); ok {
+			// Left for its keyed-lesson card; not "offered separately" when another Case's card holds the trigger.
+			if !curator_trigger_taken(pending_trig, tk, key, it.id) do n_keyed += 1
 			continue
 		}
 		if it.source == "user_approved" && (it.kind == "lesson" || it.kind == "fact") {

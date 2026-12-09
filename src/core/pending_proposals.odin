@@ -2564,7 +2564,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	// Update linked Atlas Case in atlas-cases.json when a case_id-linked proposal succeeds.
 	if p.case_id != "" {
 		if p.kind == "fix_brief" {
-			_, _ = atlas_cases_record_verdict(p.case_id, "resolved", "user_resolved", "fix brief resolved")
+			// "I fixed it": verify like any apply (baseline, then the 7-14 day verdict; a fix that
+			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
+			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id)
 		} else if p.kind == "hygiene_cleanup" && strings.has_prefix(apply_res.data, `{"applied":false`) {
 			// Every curator item was skipped: nothing to verify or undo. Back to observed (CAS on this
 			// card's link) so a later weekly pass re-stages only items that are still valid.

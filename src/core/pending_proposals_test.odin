@@ -1484,11 +1484,12 @@ pending_proposals_v2_envelope_v1_compat_and_typed_payloads :: proc(t: ^testing.T
 	testing.expect(t, c_trig_after.applied_ts > 0, "applied_ts must be recorded")
 	testing.expect_value(t, c_trig_after.linked_proposal_id, p_trg)
 
-	// 6. Approve fix_brief -> NEVER auto-executes commands, marks linked Case "resolved"!
+	// 6. Approve fix_brief -> NEVER auto-executes commands, starts verification (Case "applied", no undo)!
 	ap_fix := run_command(Proposal_Approve{id = p_fix}, ui)
 	testing.expectf(t, ap_fix.ok && strings.contains(ap_fix.data, `commands_executed`), "approve fix_brief: %s %s", ap_fix.error, ap_fix.data)
 	c_fix_after, _, _ := atlas_cases_get(cid_fix)
-	testing.expect_value(t, c_fix_after.status, "resolved")
+	testing.expect_value(t, c_fix_after.status, "applied")
+	testing.expect_value(t, c_fix_after.applied_change_id, u64(0))
 
 	// 7. Dismiss v2 skill_patch with remember=true -> records in rejected-proposals.json & feeds sliding-8 breaker.
 	dis := run_command(Proposal_Dismiss{id = p_skp, remember = true, reason = "not needed"}, ui)

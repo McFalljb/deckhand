@@ -7,7 +7,7 @@ package core
 // `web` says whether a browser may send the setting's command (web_may_run, the gate itself), and
 // the page shows the rest with "Change this at the Mac".
 //
-//   webset  {sections [{id, name, note, empty}], settings [{id, section, card, label, hint,
+//   webset  {sections [{id, name, group, note, empty}], settings [{id, section, card, label, hint,
 //           keywords, kind, choices [{name, arg}], value, web, here, applies, button, show,
 //           items [{label, detail, button, acts, arg, codex}]}]}
 //
@@ -128,6 +128,8 @@ web_settings_json :: proc() -> string {
 		json_quote(&b, web_section_id(sec))
 		strings.write_string(&b, `,"name":`)
 		json_quote(&b, SETTING_SECTION_NAMES[sec])
+		strings.write_string(&b, `,"group":`) // the window's nav group heading (SETTING_SECTION_GROUP)
+		json_quote(&b, SETTING_GROUP_NAMES[SETTING_SECTION_GROUP[sec]])
 		strings.write_string(&b, `,"note":`)
 		json_quote(&b, web_section_note(sec, rows))
 		strings.write_string(&b, `,"empty":`)

@@ -1655,6 +1655,12 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .set-nav { flex: 0 0 clamp(112px, 28%, 200px); display: flex; flex-direction: column; gap: 2px; padding: 8px; overflow-y: auto; background: var(--bg-sidebar); border-right: 1px solid var(--border); }
 .set-nav-item { display: flex; align-items: center; gap: 8px; height: var(--row-h); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-secondary); text-align: left; cursor: pointer; }
 .set-nav-item:hover { background: var(--hover); color: var(--text); }
+/* the window's 4 group headings over the sections (Settings.tsx sectionGroups) */
+.set-group-title { padding: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-group-title:first-child { padding-top: 2px; }
+.settings-phone .set-group-title { padding: 12px 4px 4px; }
+/* a read-only authoring page (settings/*Page.tsx) inside the content column */
+.set-body .set-readonly { padding: 0; overflow: visible; }
 .set-nav-item.on { background: var(--selected); color: var(--text); }
 .set-nav-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .set-note { flex: none; color: var(--text-muted); font-size: 12px; }

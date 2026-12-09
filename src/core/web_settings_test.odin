@@ -53,6 +53,16 @@ web_settings_rows :: proc(t: ^testing.T) {
 	for id in ([]string{"appearance", "keep_sessions", "tidy_projects", "update_checks", "chats_dir", "subfolders", "main_folder", "agent_notify"}) do testing.expectf(t, bool_of(by[id], "web"), "%s: a browser's", id)
 	secs, _ := root["sections"].(json.Array)
 	testing.expect_value(t, len(secs), len(Setting_Section) - 1) // This project's files are the window's
+	// in the window's order, each under its nav group (4 groups, 12 pages)
+	groups := make([dynamic]string, context.temp_allocator)
+	for sv, i in secs {
+		so := obj_of(sv)
+		sec := Setting_Section(i)
+		testing.expect_value(t, str_of(so, "id"), web_section_id(sec))
+		testing.expect_value(t, str_of(so, "group"), SETTING_GROUP_NAMES[SETTING_SECTION_GROUP[sec]])
+		if len(groups) == 0 || groups[len(groups) - 1] != str_of(so, "group") do append(&groups, str_of(so, "group"))
+	}
+	testing.expect_value(t, len(groups), len(Setting_Group))
 
 	// the view command: a browser's only; webset only while its page shows
 	testing.expect(t, !run_command(Web_Settings{open = true}, {kind = .UI}).ok, "the window's own page needs no webset")

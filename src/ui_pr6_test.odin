@@ -253,6 +253,35 @@ pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t:
 	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s3","turn_idx":1,"harness":"pi","op":"sleep 5"}]}`)
 	testing.expect_value(t, len(atlas_page.prob_occ_items), 3)
 
+	// PR 6 review: a filter change (window, accounts, resolved, detector, project) folds the
+	// Occurrences and drops their pages; a reply still on its way from before goes nowhere
+	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0}) // Hide occurrences
+	testing.expect_value(t, atlas_page.prob_occ_id, "")
+	OCC_REPLY :: `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"}]}`
+	for change in ([5]string{"days", "accounts", "resolved", "detector", "project"}) {
+		atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
+		oid, _ := p6_cmd(&h, "atlas_problem_occurrences")
+		pending := change == "resolved" // this round's reply comes after the change
+		if !pending {
+			p6_reply(&h, oid, OCC_REPLY)
+			testing.expectf(t, atlas_page.prob_occ_id == "pr_1" && len(atlas_page.prob_occ_items) == 1, "%s: open with a page", change)
+		}
+		switch change {
+		case "days":     atlas_insights_click({what = .Prob_Days, idx = 30})
+		case "accounts": atlas_insights_click({what = .Prob_All_Accounts})
+		case "resolved": atlas_insights_click({what = .Prob_Include_Resolved})
+		case "detector", "project":
+			atlas_insights_click({what = change == "detector" ? .Prob_Detector_Pick : .Prob_Project_Pick})
+			if testing.expectf(t, picker_open() && picker.cb.on_pick != nil, "%s: its picker opens", change) {
+				picker.cb.on_pick(change == "detector" ? "retry_loop" : "0", false, {}, nil)
+				picker_close()
+			}
+		}
+		_, _ = p6_cmd(&h, "atlas_problems")
+		if pending do p6_reply(&h, oid, OCC_REPLY)
+		testing.expectf(t, atlas_page.prob_occ_id == "" && len(atlas_page.prob_occ_items) == 0 && atlas_page.prob_occ_total == 0, "%s: Occurrences folded and dropped (open %q, %d items)", change, atlas_page.prob_occ_id, len(atlas_page.prob_occ_items))
+	}
+
 	// Investigate: Investigating… until the finding comes back
 	toast_clear()
 	atlas_insights_click({what = .Prob_Investigate, idx = 0})

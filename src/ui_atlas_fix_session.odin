@@ -4,9 +4,10 @@ package main
 // card (Atlas_Drawer_Fix_Session) that shows the full text atlas_fix_session_preview builds and
 // "Fix in: [registered project ▾]" (its projects, the remembered one first). Open sends
 // atlas_fix_session_open with the preview's hash and reads the direct reply (never broadcast): the
-// new pi tab is focused with the text in its input, never submitted. A changed Case ("preview it
-// again") previews again; a second open while one is pending says it is still opening. Changing
-// the project previews again too.
+// new pi tab is focused with the text in its input, never submitted. A refused open (the Case
+// changed since its preview, one still opening...) shows the core's reason and previews again, so
+// the drawer always holds the text Open would send; nothing depends on the reason's wording.
+// Changing the project previews again too.
 
 import "core:fmt"
 import "core:mem/virtual"
@@ -117,15 +118,8 @@ atlas_fix_open_fail :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string,
 		toast_show(msg, err = true)
 		return true
 	}
-	switch {
-	case strings.contains(msg, "preview it again"):
-		atlas_fix_set_note(key, "The Case changed since this preview. This is the new text: read it, then open again.")
-		atlas_fix_preview(key, atlas_cases.fix.project_id)
-	case strings.contains(msg, "still opening"):
-		atlas_fix_set_note(key, "A Fix Session for this Case is still opening. Wait for its tab.")
-	case:
-		atlas_fix_set_note(key, msg, err = true)
-	}
+	atlas_fix_set_note(key, fmt.tprintf("Not opened: %s. The text below is current: read it, then open again.", strings.trim_right(msg, ".")), err = true)
+	atlas_fix_preview(key, atlas_cases.fix.project_id) // a preview only reads: safe after any refusal
 	return true
 }
 

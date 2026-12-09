@@ -206,7 +206,7 @@ cases_rows_order_and_every_status_section :: proc(t: ^testing.T) {
 
 	cases := make([]core.Atlas_Wire_Case, 6, context.temp_allocator)
 	refs := []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6"}
-	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = "MCP server fails to launch", target_kind = "mcp", target_name = "blender", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 1, counter_query = "detector=recurring_failure;key=mcp:blender", baseline_hits = 12, baseline_uses = 18, evidence_refs = refs, core_stamped = true}
+	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = "MCP server fails to launch", target_kind = "mcp", target_name = "blender", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 1, counter_query = "detector=recurring_failure;key=mcp:blender", baseline_hits = 12, baseline_uses = 18, evidence_refs = refs}
 	cases[1] = {case_id = "case_cut_000000000002", source_kind = "papercut", severity_tier = 2, status = "applied", title = "Adopted custom subagents disappear", target_kind = "deckhand", target_name = "pi-subagents", friction_minutes = 38, distinct_root_sessions = 2, distinct_projects = 2, cause = "agents.ts only loads the 4 built-in roles", last_finding_summary = "the loader skips custom roles", last_confidence = "high", core_stamped = true}
 	cases[2] = {case_id = "case_cor_000000000003", source_kind = "recurring_correction", severity_tier = 2, status = "observed", title = "Keeps using npm instead of pnpm", friction_minutes = 9, distinct_root_sessions = 1}
 	cases[3] = {case_id = "case_mut_000000000004", source_kind = "papercut", severity_tier = 3, status = "observed", title = "A muted slow step", muted = true, mute_expires_ts = time.now()._nsec / 1_000_000_000 + 12 * 86400 - 60}
@@ -413,17 +413,26 @@ cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
 	if !testing.expect(t, ct_begin(&h), "socketpair") do return
 	defer ct_end(&h)
 
-	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases := make([]core.Atlas_Wire_Case, 6, context.temp_allocator)
 	cases[0] = ct_case("case_cut_000000000001", "observed")
 	cases[0].core_stamped = true
 	cases[1] = ct_case("case_cut_000000000002", "observed")
+	cases[1].unverified_source = true // an unstamped papercut, possibly hand-written
+	cases[2] = ct_case("case_det_000000000003", "observed", kind = "tool_problem") // Deckhand's own telemetry:
+	cases[3] = ct_case("case_cor_000000000004", "observed", kind = "recurring_correction") // not stamped, not
+	cases[4] = ct_case("case_skf_000000000005", "observed", kind = "skill_friction") // unverified either
+	cases[5] = ct_case("case_hyg_000000000006", "observed", tier = 4, kind = "hygiene")
 	atlas_cases.list.cases = cases
 	atlas_page.res[.Cases].loaded = true
 	shown := ct_render()
-	testing.expect(t, ct_found("atlas_case_fix", 0) && !ct_found("atlas_case_fix", 1), "Preview Fix Session for a core-stamped Case only")
-	testing.expect(t, strings.contains(shown, "Preview Fix Session") && strings.contains(shown, "Unverified source"), shown)
-	atlas_cases_click({what = .Case_Fix_Preview, idx = 1})
-	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "nothing for an unverified source")
+	testing.expect(t, ct_found("atlas_case_fix", 0), "Preview Fix Session for a core-stamped Case")
+	for i in 1 ..< 6 do testing.expectf(t, !ct_found("atlas_case_fix", i), "no Preview Fix Session for case %d", i)
+	testing.expect_value(t, strings.count(shown, "Unverified source"), 1) // the unstamped papercut's only
+	for i in 2 ..< 5 do testing.expectf(t, ct_found("atlas_case_inv", i), "Investigate stays for case %d", i)
+	for i in 1 ..< 6 {
+		atlas_cases_click({what = .Case_Fix_Preview, idx = i})
+		testing.expectf(t, ct_none(&h, "atlas_fix_session_preview"), "no preview for case %d", i)
+	}
 
 	// the preview: the full text and Fix in: the remembered project first
 	PROMPT_LINES :: [4]string{"You are fixing Deckhand Case case_cut_000000000001.", "Verify the report yourself before changing anything.", "Read the Case with atlas_case_get first.", "The last line of the fixed template."}
@@ -458,24 +467,24 @@ cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
 	preview(&h, id, "text for creature-town", "h2", 6)
 	testing.expect(t, strings.contains(ct_render(), "Fix in: creature-town ▾"), "the picked project")
 
-	// Open: its hash; "preview it again" previews again and says why
+	// Open: its hash. A refusal (whatever its wording: the Case changed, one still opening...)
+	// shows the core's reason and previews again, so the drawer holds the text Open would send
 	atlas_page_click({what = .Case_Fix_Open})
 	id, q = ct_cmd(&h, "atlas_fix_session_open")
 	testing.expect(t, strings.contains(q, `"project_id":6`) && strings.contains(q, `"expected_prompt_hash":"h2"`), q)
-	ct_reply(&h, id, `"ok":false,"error":"the Fix Session text changed since its preview: preview it again"`)
+	ct_reply(&h, id, `"ok":false,"error":"refusal number one"`)
 	id, q = ct_cmd(&h, "atlas_fix_session_preview")
 	testing.expect(t, strings.contains(q, `"project_id":6`), q)
 	preview(&h, id, "the changed text", "h3", 6)
 	shown = ct_render()
-	testing.expect(t, strings.contains(shown, "The Case changed since this preview") && strings.contains(shown, "the changed text"), shown)
-
-	// still opening: said so, nothing else sent
+	testing.expect(t, strings.contains(shown, "refusal number one") && strings.contains(shown, "the changed text"), shown)
 	atlas_page_click({what = .Case_Fix_Open})
 	id, q = ct_cmd(&h, "atlas_fix_session_open")
 	testing.expect(t, strings.contains(q, `"expected_prompt_hash":"h3"`), q)
-	ct_reply(&h, id, `"ok":false,"error":"a Fix Session for this Case is still opening"`)
-	testing.expect(t, strings.contains(ct_render(), "is still opening"), "still opening")
-	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "no preview for still opening")
+	ct_reply(&h, id, `"ok":false,"error":"another refusal"`)
+	id, _ = ct_cmd(&h, "atlas_fix_session_preview")
+	preview(&h, id, "the changed text", "h3", 6)
+	testing.expect(t, strings.contains(ct_render(), "another refusal"), "the second reason")
 
 	// opened: the reply's tab is focused; nothing is submitted
 	toast_clear()
@@ -495,6 +504,75 @@ cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page.drawer == nil, "the drawer closed")
 	testing.expect(t, strings.contains(toast.text, "not sent"), toast.text)
 	atlas_cases = {}
+}
+
+// A reloaded Cases list closes a Case's Fix Session preview or issue draft.
+@(test)
+cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	LIST :: `"ok":true,"data":{"count":1,"total":1,"muted_count":0,"cases":[{"case_id":"case_cut_000000000001","status":"observed","severity_tier":2,"source_kind":"papercut","title":"t","target_kind":"deckhand","core_stamped":true}]}`
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].target_kind, cases[0].core_stamped = "deckhand", true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	id, _ := ct_cmd(&h, "atlas_case_issue_draft")
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"T","body":"B","posted":false}`)
+	_, is_draft := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
+	testing.expect(t, is_draft, "the draft")
+	atlas_insights_click({what = .Prob_Refresh})
+	id, _ = ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, LIST)
+	testing.expect(t, atlas_page.drawer == nil, "the reload closed the draft")
+
+	_ = ct_render()
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	id, _ = ct_cmd(&h, "atlas_fix_session_preview")
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"p","prompt_hash":"h1","submits":false,"project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+	testing.expect(t, atlas_fix_drawer_open() && atlas_cases.fix.has_preview, "the preview")
+	atlas_insights_click({what = .Prob_Refresh})
+	id, _ = ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, LIST)
+	testing.expect(t, atlas_page.drawer == nil, "the reload closed the preview")
+	atlas_cases_cleanup()
+}
+
+// Problem details that find no row say why: none at all, or not among the top 25.
+@(test)
+cases_problem_details_miss_says_why :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_det_000000000001", "observed", kind = "tool_problem")
+	cases[0].counter_query = "detector=polling_loop;key=sleep 5"
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	atlas_insights_click({what = .Case_Details_Toggle, idx = 0})
+	id, _ := ct_cmd(&h, "atlas_problems")
+	ct_reply(&h, id, `"ok":true,"data":{"problems":[{"id":"prob_poll_000000000000","detector":"polling_loop","title":"another loop","count":3}]}`)
+	testing.expect(t, strings.contains(ct_render(), "Not in the top 25 detector rows for the last 30 days."), "rows, none of them its")
+	atlas_insights_click({what = .Prob_Refresh})
+	for _ in 0 ..< 3 {
+		qid, q := ct_cmd(&h, "atlas_problems")
+		if qid == "" do break
+		_ = q
+		ct_reply(&h, qid, `"ok":true,"data":{"problems":[]}`)
+	}
+	testing.expect(t, strings.contains(ct_render(), "No detector rows for this Case in the last 30 days."), "no rows at all")
+	atlas_cases_cleanup()
 }
 
 // Esc closes a Case drawer (not while Open runs); Tab stays in an open drawer; Enter never presses a
@@ -537,7 +615,8 @@ cases_drawer_keyboard_and_esc :: proc(t: ^testing.T) {
 	oid, _ := ct_cmd(&h, "atlas_fix_session_open")
 	esc()
 	testing.expect(t, atlas_fix_drawer_open(), "Esc keeps it while Open runs")
-	ct_reply(&h, oid, `"ok":false,"error":"a Fix Session for this Case is still opening"`)
+	ct_reply(&h, oid, `"ok":false,"error":"refused"`)
+	_, _ = ct_cmd(&h, "atlas_fix_session_preview") // a refusal previews again (its reply goes nowhere once closed)
 	esc()
 	testing.expect(t, !atlas_fix_drawer_open(), "Esc closes it")
 
@@ -600,7 +679,7 @@ cases_layout_audit_narrow_and_wide :: proc(t: ^testing.T) {
 	defer atlas_page_cleanup()
 	long := "A very long Case title that keeps going so it has to wrap at the narrowest pane: Averyveryverylongwordwithoutanyspaces"
 	cases := make([]core.Atlas_Wire_Case, 4, context.temp_allocator)
-	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = long, target_kind = "mcp", target_name = "blender-mcp-server-with-a-long-name", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 2, counter_query = "detector=recurring_failure;key=mcp:blender:a-long-group-key", baseline_hits = 12, baseline_uses = 18, evidence_refs = []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6", "sess_3f21a904cccc0000#9"}, core_stamped = true, cause = long, last_finding_summary = long, last_confidence = "high", last_investigated_ts = 1}
+	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = long, target_kind = "mcp", target_name = "blender-mcp-server-with-a-long-name", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 2, counter_query = "detector=recurring_failure;key=mcp:blender:a-long-group-key", baseline_hits = 12, baseline_uses = 18, evidence_refs = []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6", "sess_3f21a904cccc0000#9"}, cause = long, last_finding_summary = long, last_confidence = "high", last_investigated_ts = 1}
 	cases[1] = {case_id = "case_cut_000000000002", source_kind = "papercut", severity_tier = 2, status = "applied", title = long, target_kind = "deckhand", target_name = "pi-subagents", friction_minutes = 38, distinct_root_sessions = 2, core_stamped = true}
 	cases[2] = {case_id = "case_mut_000000000003", source_kind = "papercut", severity_tier = 3, status = "observed", title = long, muted = true, mute_reason = long, mute_expires_ts = time.now()._nsec / 1_000_000_000 + 86400 * 5}
 	cases[3] = {case_id = "case_ver_000000000004", source_kind = "skill_friction", severity_tier = 2, status = "verified", title = long, verified_summary = long}

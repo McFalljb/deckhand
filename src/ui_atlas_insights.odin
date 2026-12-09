@@ -250,7 +250,9 @@ atlas_prob_details_box :: proc(idx: int, p: ^core.Atlas_Wire_Problem, w: f32) {
 			return
 		}
 		if p == nil {
-			msg := p_slot.load.async.active ? "Loading problem details…" : "No detector rows for this Case in the last 30 days."
+			msg := "No detector rows for this Case in the last 30 days."
+			if p_slot.load.async.active do msg = "Loading problem details…"
+			else if len(atlas_page.problems.problems) > 0 do msg = "Not in the top 25 detector rows for the last 30 days."
 			clay.TextDynamic(msg, txt_single(th.text_muted, FONT_UI_SMALL))
 			return
 		}

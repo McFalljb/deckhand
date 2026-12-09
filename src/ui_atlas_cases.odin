@@ -211,6 +211,9 @@ atlas_cases_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Cases_List
 	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
 		atlas_cases.list = wire
+		// A reloaded list closes a Case's preview or draft (its text may be stale); not while
+		// Open runs: that reply decides.
+		if atlas_cases_drawer_case() != "" && !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear()
 	}
 }
 
@@ -768,10 +771,13 @@ atlas_case_row :: proc(i: int, w: f32) {
 				busy := atlas_op_in_flight(.Case_Issue_Draft, c.case_id)
 				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_issue", u32(i)), label = busy ? "Drafting…" : "Draft Issue", hit = {what = .Case_Issue_Draft, idx = i}, disabled = busy})
 			}
+			// Only a core-stamped Case gets a Fix Session; an unstamped papercut (possibly hand-written)
+			// says why it has none. Deckhand's own telemetry (detector, correction, skill friction,
+			// hygiene) is neither: no button, no warning.
 			if c.core_stamped && !c.unverified_source {
 				open := atlas_cases_drawer_case() == c.case_id && atlas_fix_drawer_open()
 				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_fix", u32(i)), label = "Preview Fix Session", hit = {what = .Case_Fix_Preview, idx = i}, active = open})
-			} else if c.source_kind != "hygiene" {
+			} else if c.unverified_source {
 				append(&acts, Atlas_Case_Action{note = "Unverified source"})
 			}
 		}

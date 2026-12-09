@@ -36,7 +36,7 @@ export interface AtlasWireHarnessHealth {
   paused: boolean;
   model: string;
   auth_paused_model: string;
-  kind: string; // "auth" | "failures" | "provider" | ""
+  kind: string; // "ok" | "auth" | "failures" | "provider"
   reason: string;
   consecutive_failures: number;
   since_ts: number; // 0 when not paused
@@ -162,7 +162,8 @@ export interface AtlasWireProposalList {
 // One pending proposal. The fields after target_locked depend on kind.
 export interface AtlasWireProposal {
   id: string;
-  kind: string; // memory, skill, policy, customization, subagent_profile
+  kind: string; // memory, skill, policy, customization, subagent_profile; v2: skill_patch, rule_proposal, triggered_lesson, hygiene_cleanup, agents_md_promo, fix_brief
+  case_id?: string; // the Atlas Case it came from
   signature: string;
   scope_key: string;
   scope_projects: string; // comma-separated, as stored
@@ -225,7 +226,74 @@ export interface AtlasWireProposal {
   profile_expected_hash?: string;
   profile_model?: string;
   profile_thinking?: string;
+  // the v2 kinds (and a stored payload of a kind this core does not know)
+  payload?: AtlasWireProposalPayload;
+  case?: AtlasWireProposalCase; // only while case_id names a Case
   created_ts: number;
+}
+
+// A v2 proposal's payload: the fields of its kind only.
+export interface AtlasWireProposalPayload {
+  // kind "skill_patch"
+  skill_name?: string;
+  skill_op?: string;
+  skill_patch_text?: string;
+  skill_base_version?: number;
+  skill_base_hash?: string;
+  // kind "rule_proposal"
+  rule_text?: string;
+  rule_target?: string; // e.g. "global:AGENTS.md", "project:AGENTS.md"
+  rule_id?: string;
+  rule_project_root?: string;
+  rule_safety_loosening?: boolean;
+  // kind "triggered_lesson"
+  trigger_kind?: string; // err_sig, op_class, path_glob
+  trigger_key?: string;
+  mem_text?: string;
+  mem_kind?: string;
+  mem_refs?: string; // comma-separated
+  project_tag?: string;
+  // kind "hygiene_cleanup" (a capped card says "N of M" in its summary)
+  cleanup_op?: string; // dedup_merge, archive_stale, migrate_recall
+  cleanup_targets?: string[];
+  cleanup_replacement?: string;
+  cleanup_preview?: string;
+  cleanup_items?: string[]; // "<action>:<id>:<version>:<arg>", one per item
+  // kind "agents_md_promo"
+  promo_project_root?: string;
+  promo_expected_digest?: string;
+  promo_diff_preview?: string;
+  promo_mem_ids?: string[];
+  // kind "fix_brief"
+  fix_target_kind?: string;
+  fix_target_name?: string;
+  fix_origin_project_id?: number; // 0 unless core-stamped
+  fix_core_stamped?: boolean;
+  fix_unverified_source?: boolean;
+  fix_cause?: string;
+  fix_evidence_refs?: string[];
+  fix_suggested_data?: string;
+}
+
+// The Case behind a proposal, for its Inbox card.
+export interface AtlasWireProposalCase {
+  case_id: string;
+  status: string;
+  title: string;
+  severity_tier: number;
+  friction_minutes: number;
+  distinct_root_sessions: number;
+  distinct_projects: number;
+  evidence_refs: string[]; // sess_<16hex>[#turn]
+  target_kind: string;
+  target_name: string;
+  core_stamped: boolean;
+  unverified_source: boolean;
+  counter_query: string;
+  baseline_hits: number;
+  baseline_uses: number;
+  baseline_rate: number;
+  watching: string; // "<counter> (baseline: ...)"; "" without a counter
 }
 
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
@@ -1269,4 +1337,208 @@ export interface AtlasWireProblemOp {
   op: string;
   count: number;
   total_ms: number;
+}
+
+// ---- atlas_cases_list (Atlas_Cases_List) ----
+
+export interface AtlasWireCasesList {
+  count: number; // rows in cases
+  total: number; // Cases that match the filters, muted ones included
+  muted_count: number; // of total; listed only with include_muted
+  last_curator_scan_ts: number;
+  curator_inventory: AtlasWireCuratorInventory;
+  receipts: AtlasWireReceipts;
+  verifying: AtlasWireVerifying[]; // soonest deadline first
+  cases: AtlasWireCase[]; // tier, then friction minutes, then sessions, then last seen
+}
+
+// One Case row. The fields from dismissed_at_hits on are written only when set.
+export interface AtlasWireCase {
+  case_id: string;
+  source_kind: string; // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health
+  severity_tier: number; // 1 (breakage: never muted) .. 4 (hygiene)
+  status: string; // observed, investigating, change_ready, applied, verified, no_effect, regressed, inconclusive, resolved
+  title: string;
+  summary: string;
+  cause: string;
+  target_kind: string;
+  target_name: string;
+  counter_query: string;
+  normalizer_ver: number;
+  baseline_hits: number;
+  baseline_uses: number;
+  baseline_rate: number;
+  current_hits: number;
+  current_uses: number;
+  current_rate: number;
+  friction_minutes: number;
+  distinct_root_sessions: number;
+  distinct_projects: number;
+  root_session_keys: string[];
+  evidence_refs: string[]; // sess_<16hex>[#turn]
+  origin_project_id: number;
+  core_stamped: boolean;
+  unverified_source: boolean;
+  what_tried: string;
+  expected: string;
+  actual: string;
+  suggested_fix: string;
+  last_verdict: string;
+  linked_session_id: string; // the newest of linked_session_ids
+  linked_session_ids?: string[]; // Fix Sessions' pi session ids, newest first
+  linked_session_cwds?: string[]; // the folder each was opened in (same index)
+  linked_proposal_id: string;
+  applied_ts: number;
+  applied_change_id: number; // 0: nothing to undo (a fix brief)
+  verified_ts: number;
+  verified_summary: string;
+  first_seen_ts: number;
+  last_seen_ts: number;
+  updated_ts: number;
+  dismissed_at_hits?: number;
+  dismissed_at_sessions?: number;
+  auto_retired_ts?: number;
+  last_confidence?: string; // low, medium, high
+  last_finding_summary?: string;
+  last_investigated_ts?: number;
+  investigate_started_ts?: number; // while queued or running
+  pre_investigate_status?: string;
+  detector_noise?: boolean;
+  post_hits?: number; // post_*: the counter over the post-apply window
+  post_uses?: number;
+  post_rate?: number;
+  muted: boolean;
+  mute_expires_ts?: number; // only while muted
+  mute_reason?: string;
+  mute_auto_lifted?: boolean; // a mute this list lifted (the rate spiked)
+  mute_lift_reason?: string;
+}
+
+// ---- atlas_case_mute (Atlas_Case_Mute), atlas_case_unmute (Atlas_Case_Unmute) ----
+
+export interface AtlasWireCaseMute {
+  muted: boolean; // always true
+  case_id: string;
+  rejection_id: string;
+  expires_ts: number;
+  baseline_rate_at_suppress: number;
+}
+
+export interface AtlasWireCaseUnmute {
+  unmuted: boolean; // always true ("case is not muted" is an error)
+  case_id: string;
+}
+
+// ---- atlas_case_issue_draft (Atlas_Case_Issue_Draft) ----
+
+// Text to copy into an issue; nothing is posted.
+export interface AtlasWireCaseIssueDraft {
+  case_id: string;
+  title: string;
+  body: string; // Markdown
+  posted: boolean; // always false
+}
+
+// ---- atlas_fix_session_preview (Atlas_Fix_Session_Preview), atlas_fix_session_open (Atlas_Fix_Session_Open) ----
+
+// Only a core-stamped Case has a preview: an unverified one is an error ("Unverified source: ...").
+export interface AtlasWireFixSessionPreview {
+  case_id: string;
+  prompt: string; // the exact text the input is pre-filled with
+  prompt_hash: string; // atlas_fix_session_open's expected_prompt_hash
+  submits: boolean; // always false
+  core_stamped: boolean; // always true
+  target_kind: string;
+  target_name: string;
+  project_id: number; // the request's; 0: none asked
+  suggested_project_id: number; // the remembered project; 0: the user picks
+  projects: AtlasWireFixSessionProject[]; // the remembered one first
+}
+
+export interface AtlasWireFixSessionProject {
+  project_id: number;
+  label: string;
+  remembered: boolean;
+}
+
+// The direct reply only: an open is never broadcast.
+export interface AtlasWireFixSessionOpen {
+  case_id: string;
+  project_id: number;
+  session: number;
+  tab_id: number;
+  pi_session_id: string;
+  prompt_hash: string;
+  submits: boolean; // always false
+}
+
+// ---- atlas_health_retry (Atlas_Health_Retry) ----
+
+export interface AtlasWireHealthRetry {
+  retried: boolean; // always true
+  was_paused: boolean;
+  model: string;
+  kind: string; // before the retry: "ok" | "auth" | "failures" | "provider"
+}
+
+// ---- atlas_investigate (Atlas_Investigate) ----
+
+// The first reply (pending): the run is queued; position 0 = running now.
+export interface AtlasWireInvestigateQueued {
+  problem_id: string; // "" for a Case with no detector problem
+  case_id: string; // "" for a problem with no Case
+  run_dir?: string; // absent when the request joined a queued run
+  queued: boolean;
+  position: number;
+  busy: boolean; // always false: a busy slot queues the run
+}
+
+// The finished result.
+export interface AtlasWireInvestigation {
+  finding: AtlasWireInvestigationFinding;
+  case_id: string;
+  problem_id: string;
+  routing: AtlasWireInvestigationRouting;
+  finding_json_path: string;
+  finding_md_path: string;
+  run_dir: string;
+  input_tokens: number;
+  output_tokens: number;
+  tokens: number;
+  verified_citations: number;
+  total_citations: number;
+  cost_usd?: number;
+}
+
+export interface AtlasWireInvestigationFinding {
+  verdict: string; // real_problem, benign, detector_noise, cannot_tell
+  summary: string;
+  cause: string;
+  confidence: string; // low, medium, high
+  evidence_refs: AtlasWireInvestigationRef[];
+  fix: AtlasWireInvestigationFix;
+}
+
+export interface AtlasWireInvestigationRef {
+  session_id: string;
+  from_turn: number;
+  to_turn: number;
+  why: string;
+  verified: boolean; // the core found the turns in what it sent
+}
+
+export interface AtlasWireInvestigationFix {
+  kind: string; // skill_patch, rule_proposal, triggered_lesson, fix_brief, nothing_to_do
+  target: string;
+  op: string; // append_step, append_recovery or ""
+  trigger_kind: string; // err_sig, op_class, path_glob or ""
+  trigger_key: string;
+  content: string;
+}
+
+export interface AtlasWireInvestigationRouting {
+  outcome: string; // recorded, detector_noise_flagged, staged, not_staged
+  kind: string; // the staged proposal's kind
+  proposal_id: string;
+  note: string;
 }

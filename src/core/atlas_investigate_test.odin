@@ -1310,6 +1310,8 @@ atlas_investigate_v2_case_benign_noise_trust_boundary :: proc(t: ^testing.T) {
 		req := u64(7300 + vi)
 		r := run_command(Atlas_Investigate{case_id = case_id}, Caller{kind = .UI}, request_id = req)
 		testing.expectf(t, r.ok && r.pending && strings.contains(r.data, fmt.tprintf(`"case_id":%q`, case_id)), "pending reply with case_id: %v %s %s", r.ok, r.error, r.data)
+		iq: Atlas_Wire_Investigate_Queued // the typed replies the window and web read (atlas_wire.odin)
+		if wire_check(t, "atlas_investigate queued", r.data, &iq) do testing.expect(t, iq.case_id == case_id && iq.run_dir != "" && !iq.busy, r.data)
 		deadline := time.tick_now()
 		for !sync.atomic_load(&inv_test_hook_ready) && time.tick_since(deadline) < 10 * time.Second do time.sleep(5 * time.Millisecond)
 		testing.expect(t, sync.atomic_load(&inv_test_hook_ready), "worker reached the before-spawn hook within 10s")
@@ -1322,6 +1324,11 @@ atlas_investigate_v2_case_benign_noise_trust_boundary :: proc(t: ^testing.T) {
 		fin, got := inv_test_find_fin(req)
 		testing.expectf(t, got && fin.result.ok, "finished ok: %s", fin.result.error)
 		testing.expectf(t, strings.contains(fin.result.data, `"outcome":"recorded"`) || strings.contains(fin.result.data, `"outcome":"detector_noise_flagged"`), "recorded only: %s", fin.result.data)
+		ig: Atlas_Wire_Investigation
+		if wire_check(t, "atlas_investigate finished", fin.result.data, &ig) {
+			testing.expect(t, ig.case_id == case_id && ig.finding.verdict == verdict && ig.finding.fix.content == "Never stage this", fin.result.data)
+			testing.expect(t, len(ig.finding.evidence_refs) == 1 && ig.finding_md_path != "" && ig.run_dir != "", fin.result.data)
+		}
 		c_after, _, _ := atlas_cases_get(case_id)
 		testing.expect_value(t, c_after.status, "observed")
 		testing.expect_value(t, c_after.last_verdict, verdict)

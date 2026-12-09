@@ -166,6 +166,10 @@ atlas_fix_session_refuses_unverified_and_prefills_registered_project :: proc(t: 
 	cid := fix_case(t, "pi-subagents", true)
 	r, obj := fix_preview(t, cid)
 	if !testing.expectf(t, r.ok, "preview: %s", r.error) do return
+	pv: Atlas_Wire_Fix_Session_Preview // the typed reply the window and web read (atlas_wire.odin)
+	if wire_check(t, "atlas_fix_session_preview", r.data, &pv) {
+		testing.expect(t, pv.case_id == cid && pv.core_stamped && !pv.submits && len(pv.projects) == 2 && pv.suggested_project_id == 0, r.data)
+	}
 	prompt, _ := obj["prompt"].(json.String)
 	hash, _ := obj["prompt_hash"].(json.String)
 	submits, _ := obj["submits"].(json.Boolean)
@@ -218,6 +222,11 @@ atlas_fix_session_refuses_unverified_and_prefills_registered_project :: proc(t: 
 	s := find_session(ro.created_id)
 	if !testing.expect(t, s != nil, "the Fix Session's open session") do return
 	testing.expect_value(t, s.project_id, u64(3))
+	fo: Atlas_Wire_Fix_Session_Open
+	if wire_check(t, "atlas_fix_session_open", ro.data, &fo) {
+		testing.expect(t, fo.case_id == cid && fo.project_id == 3 && fo.session == s.id && fo.tab_id == s.active_tab, ro.data)
+		testing.expect(t, fo.pi_session_id == s.pi_session_id && fo.prompt_hash == string(hash) && !fo.submits, ro.data)
+	}
 	testing.expect(t, strings.contains(ro.data, fmt.tprintf(`"pi_session_id":"%s"`, s.pi_session_id)), ro.data)
 	// Pre-fill only: the text waits for pi's input (bracketed paste), it is never a prompt.
 	if !testing.expect_value(t, len(atlas_fix_pending), 1) do return
@@ -236,7 +245,11 @@ atlas_fix_session_refuses_unverified_and_prefills_registered_project :: proc(t: 
 	testing.expect_value(t, len(atlas_fix_pending), 0)
 
 	// Remembered: offered first next time, by id while it is the same folder.
-	_, obj2 := fix_preview(t, cid)
+	r2, obj2 := fix_preview(t, cid)
+	pv2: Atlas_Wire_Fix_Session_Preview
+	if wire_check(t, "atlas_fix_session_preview remembered", r2.data, &pv2) && testing.expect_value(t, len(pv2.projects), 2) {
+		testing.expect(t, pv2.projects[0].remembered && pv2.projects[0].project_id == 3 && pv2.projects[0].label != "", r2.data)
+	}
 	sugg2 := fix_num(obj2["suggested_project_id"])
 	testing.expect_value(t, sugg2, 3)
 	projects2, _ := obj2["projects"].(json.Array)
@@ -268,6 +281,10 @@ atlas_fix_session_tool_target_never_auto_maps :: proc(t: ^testing.T) {
 	cid := fix_case(t, "rg", true, target_kind = "tool")
 	r, obj := fix_preview(t, cid)
 	if !testing.expectf(t, r.ok, "preview: %s", r.error) do return
+	pv: Atlas_Wire_Fix_Session_Preview // the typed reply the window and web read (atlas_wire.odin)
+	if wire_check(t, "atlas_fix_session_preview", r.data, &pv) {
+		testing.expect(t, pv.case_id == cid && pv.core_stamped && !pv.submits && len(pv.projects) == 2 && pv.suggested_project_id == 0, r.data)
+	}
 	hash, _ := obj["prompt_hash"].(json.String)
 	ro := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = string(hash)}, FIX_UI)
 	if !testing.expectf(t, ro.ok, "open: %s", ro.error) do return

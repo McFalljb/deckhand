@@ -90,7 +90,7 @@ Atlas_Wire_Harness_Health :: struct {
 	paused:               bool   `json:"paused"`,
 	model:                string `json:"model"`,
 	auth_paused_model:    string `json:"auth_paused_model"`,
-	kind:                 string `json:"kind"`,                 // "auth" | "failures" | "provider" | ""
+	kind:                 string `json:"kind"`,                 // "ok" | "auth" | "failures" | "provider"
 	reason:               string `json:"reason"`,
 	consecutive_failures: int    `json:"consecutive_failures"`,
 	since_ts:             i64    `json:"since_ts"`,             // 0 when not paused
@@ -216,7 +216,8 @@ Atlas_Wire_Proposal_List :: struct {
 // One pending proposal. The fields after target_locked depend on kind.
 Atlas_Wire_Proposal :: struct {
 	id:                    string   `json:"id"`,
-	kind:                  string   `json:"kind"`,                            // memory, skill, policy, customization, subagent_profile
+	kind:                  string   `json:"kind"`,                            // memory, skill, policy, customization, subagent_profile; v2: skill_patch, rule_proposal, triggered_lesson, hygiene_cleanup, agents_md_promo, fix_brief
+	case_id:               string   `json:"case_id,omitempty"`,               // the Atlas Case it came from
 	signature:             string   `json:"signature"`,
 	scope_key:             string   `json:"scope_key"`,
 	scope_projects:        string   `json:"scope_projects"`,                  // comma-separated, as stored
@@ -279,7 +280,74 @@ Atlas_Wire_Proposal :: struct {
 	profile_expected_hash: string   `json:"profile_expected_hash,omitempty"`,
 	profile_model:         string   `json:"profile_model,omitempty"`,
 	profile_thinking:      string   `json:"profile_thinking,omitempty"`,
+	// the v2 kinds (and a stored payload of a kind this core does not know)
+	payload:               Atlas_Wire_Proposal_Payload `json:"payload,omitempty"`,
+	linked_case:           Atlas_Wire_Proposal_Case    `json:"case,omitempty"`, // only while case_id names a Case
 	created_ts:            i64      `json:"created_ts"`,
+}
+
+// A v2 proposal's payload: the fields of its kind only.
+Atlas_Wire_Proposal_Payload :: struct {
+	// kind "skill_patch"
+	skill_name:            string   `json:"skill_name,omitempty"`,
+	skill_op:              string   `json:"skill_op,omitempty"`,
+	skill_patch_text:      string   `json:"skill_patch_text,omitempty"`,
+	skill_base_version:    int      `json:"skill_base_version,omitempty"`,
+	skill_base_hash:       string   `json:"skill_base_hash,omitempty"`,
+	// kind "rule_proposal"
+	rule_text:             string   `json:"rule_text,omitempty"`,
+	rule_target:           string   `json:"rule_target,omitempty"`,           // e.g. "global:AGENTS.md", "project:AGENTS.md"
+	rule_id:               string   `json:"rule_id,omitempty"`,
+	rule_project_root:     string   `json:"rule_project_root,omitempty"`,
+	rule_safety_loosening: bool     `json:"rule_safety_loosening,omitempty"`,
+	// kind "triggered_lesson"
+	trigger_kind:          string   `json:"trigger_kind,omitempty"`,          // err_sig, op_class, path_glob
+	trigger_key:           string   `json:"trigger_key,omitempty"`,
+	mem_text:              string   `json:"mem_text,omitempty"`,
+	mem_kind:              string   `json:"mem_kind,omitempty"`,
+	mem_refs:              string   `json:"mem_refs,omitempty"`,              // comma-separated
+	project_tag:           string   `json:"project_tag,omitempty"`,
+	// kind "hygiene_cleanup" (a capped card says "N of M" in its summary)
+	cleanup_op:            string   `json:"cleanup_op,omitempty"`,            // dedup_merge, archive_stale, migrate_recall
+	cleanup_targets:       []string `json:"cleanup_targets,omitempty"`,
+	cleanup_replacement:   string   `json:"cleanup_replacement,omitempty"`,
+	cleanup_preview:       string   `json:"cleanup_preview,omitempty"`,
+	cleanup_items:         []string `json:"cleanup_items,omitempty"`,         // "<action>:<id>:<version>:<arg>", one per item
+	// kind "agents_md_promo"
+	promo_project_root:    string   `json:"promo_project_root,omitempty"`,
+	promo_expected_digest: string   `json:"promo_expected_digest,omitempty"`,
+	promo_diff_preview:    string   `json:"promo_diff_preview,omitempty"`,
+	promo_mem_ids:         []string `json:"promo_mem_ids,omitempty"`,
+	// kind "fix_brief"
+	fix_target_kind:       string   `json:"fix_target_kind,omitempty"`,
+	fix_target_name:       string   `json:"fix_target_name,omitempty"`,
+	fix_origin_project_id: u64      `json:"fix_origin_project_id,omitempty"`, // 0 unless core-stamped
+	fix_core_stamped:      bool     `json:"fix_core_stamped,omitempty"`,
+	fix_unverified_source: bool     `json:"fix_unverified_source,omitempty"`,
+	fix_cause:             string   `json:"fix_cause,omitempty"`,
+	fix_evidence_refs:     []string `json:"fix_evidence_refs,omitempty"`,
+	fix_suggested_data:    string   `json:"fix_suggested_data,omitempty"`,
+}
+
+// The Case behind a proposal, for its Inbox card.
+Atlas_Wire_Proposal_Case :: struct {
+	case_id:                string   `json:"case_id"`,
+	status:                 string   `json:"status"`,
+	title:                  string   `json:"title"`,
+	severity_tier:          int      `json:"severity_tier"`,
+	friction_minutes:       f64      `json:"friction_minutes"`,
+	distinct_root_sessions: int      `json:"distinct_root_sessions"`,
+	distinct_projects:      int      `json:"distinct_projects"`,
+	evidence_refs:          []string `json:"evidence_refs"`,          // sess_<16hex>[#turn]
+	target_kind:            string   `json:"target_kind"`,
+	target_name:            string   `json:"target_name"`,
+	core_stamped:           bool     `json:"core_stamped"`,
+	unverified_source:      bool     `json:"unverified_source"`,
+	counter_query:          string   `json:"counter_query"`,
+	baseline_hits:          int      `json:"baseline_hits"`,
+	baseline_uses:          int      `json:"baseline_uses"`,
+	baseline_rate:          f64      `json:"baseline_rate"`,
+	watching:               string   `json:"watching"`,               // "<counter> (baseline: ...)"; "" without a counter
 }
 
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
@@ -1323,4 +1391,208 @@ Atlas_Wire_Problem_Op :: struct {
 	op:       string `json:"op"`,
 	count:    int    `json:"count"`,
 	total_ms: i64    `json:"total_ms"`,
+}
+
+// ---- atlas_cases_list (Atlas_Cases_List) ----
+
+Atlas_Wire_Cases_List :: struct {
+	count:                int                          `json:"count"`,                // rows in cases
+	total:                int                          `json:"total"`,                // Cases that match the filters, muted ones included
+	muted_count:          int                          `json:"muted_count"`,          // of total; listed only with include_muted
+	last_curator_scan_ts: i64                          `json:"last_curator_scan_ts"`,
+	curator_inventory:    Atlas_Wire_Curator_Inventory `json:"curator_inventory"`,
+	receipts:             Atlas_Wire_Receipts          `json:"receipts"`,
+	verifying:            []Atlas_Wire_Verifying       `json:"verifying"`,            // soonest deadline first
+	cases:                []Atlas_Wire_Case            `json:"cases"`,                // tier, then friction minutes, then sessions, then last seen
+}
+
+// One Case row. The fields from dismissed_at_hits on are written only when set.
+Atlas_Wire_Case :: struct {
+	case_id:                string   `json:"case_id"`,
+	source_kind:            string   `json:"source_kind"`,                      // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health
+	severity_tier:          int      `json:"severity_tier"`,                    // 1 (breakage: never muted) .. 4 (hygiene)
+	status:                 string   `json:"status"`,                           // observed, investigating, change_ready, applied, verified, no_effect, regressed, inconclusive, resolved
+	title:                  string   `json:"title"`,
+	summary:                string   `json:"summary"`,
+	cause:                  string   `json:"cause"`,
+	target_kind:            string   `json:"target_kind"`,
+	target_name:            string   `json:"target_name"`,
+	counter_query:          string   `json:"counter_query"`,
+	normalizer_ver:         int      `json:"normalizer_ver"`,
+	baseline_hits:          int      `json:"baseline_hits"`,
+	baseline_uses:          int      `json:"baseline_uses"`,
+	baseline_rate:          f64      `json:"baseline_rate"`,
+	current_hits:           int      `json:"current_hits"`,
+	current_uses:           int      `json:"current_uses"`,
+	current_rate:           f64      `json:"current_rate"`,
+	friction_minutes:       f64      `json:"friction_minutes"`,
+	distinct_root_sessions: int      `json:"distinct_root_sessions"`,
+	distinct_projects:      int      `json:"distinct_projects"`,
+	root_session_keys:      []string `json:"root_session_keys"`,
+	evidence_refs:          []string `json:"evidence_refs"`,                    // sess_<16hex>[#turn]
+	origin_project_id:      u64      `json:"origin_project_id"`,
+	core_stamped:           bool     `json:"core_stamped"`,
+	unverified_source:      bool     `json:"unverified_source"`,
+	what_tried:             string   `json:"what_tried"`,
+	expected:               string   `json:"expected"`,
+	actual:                 string   `json:"actual"`,
+	suggested_fix:          string   `json:"suggested_fix"`,
+	last_verdict:           string   `json:"last_verdict"`,
+	linked_session_id:      string   `json:"linked_session_id"`,                // the newest of linked_session_ids
+	linked_session_ids:     []string `json:"linked_session_ids,omitempty"`,     // Fix Sessions' pi session ids, newest first
+	linked_session_cwds:    []string `json:"linked_session_cwds,omitempty"`,    // the folder each was opened in (same index)
+	linked_proposal_id:     string   `json:"linked_proposal_id"`,
+	applied_ts:             i64      `json:"applied_ts"`,
+	applied_change_id:      u64      `json:"applied_change_id"`,                // 0: nothing to undo (a fix brief)
+	verified_ts:            i64      `json:"verified_ts"`,
+	verified_summary:       string   `json:"verified_summary"`,
+	first_seen_ts:          i64      `json:"first_seen_ts"`,
+	last_seen_ts:           i64      `json:"last_seen_ts"`,
+	updated_ts:             i64      `json:"updated_ts"`,
+	dismissed_at_hits:      int      `json:"dismissed_at_hits,omitempty"`,
+	dismissed_at_sessions:  int      `json:"dismissed_at_sessions,omitempty"`,
+	auto_retired_ts:        i64      `json:"auto_retired_ts,omitempty"`,
+	last_confidence:        string   `json:"last_confidence,omitempty"`,        // low, medium, high
+	last_finding_summary:   string   `json:"last_finding_summary,omitempty"`,
+	last_investigated_ts:   i64      `json:"last_investigated_ts,omitempty"`,
+	investigate_started_ts: i64      `json:"investigate_started_ts,omitempty"`, // while queued or running
+	pre_investigate_status: string   `json:"pre_investigate_status,omitempty"`,
+	detector_noise:         bool     `json:"detector_noise,omitempty"`,
+	post_hits:              int      `json:"post_hits,omitempty"`,              // post_*: the counter over the post-apply window
+	post_uses:              int      `json:"post_uses,omitempty"`,
+	post_rate:              f64      `json:"post_rate,omitempty"`,
+	muted:                  bool     `json:"muted"`,
+	mute_expires_ts:        i64      `json:"mute_expires_ts,omitempty"`,        // only while muted
+	mute_reason:            string   `json:"mute_reason,omitempty"`,
+	mute_auto_lifted:       bool     `json:"mute_auto_lifted,omitempty"`,       // a mute this list lifted (the rate spiked)
+	mute_lift_reason:       string   `json:"mute_lift_reason,omitempty"`,
+}
+
+// ---- atlas_case_mute (Atlas_Case_Mute), atlas_case_unmute (Atlas_Case_Unmute) ----
+
+Atlas_Wire_Case_Mute :: struct {
+	muted:                     bool   `json:"muted"`,                     // always true
+	case_id:                   string `json:"case_id"`,
+	rejection_id:              string `json:"rejection_id"`,
+	expires_ts:                i64    `json:"expires_ts"`,
+	baseline_rate_at_suppress: f64    `json:"baseline_rate_at_suppress"`,
+}
+
+Atlas_Wire_Case_Unmute :: struct {
+	unmuted: bool   `json:"unmuted"`, // always true ("case is not muted" is an error)
+	case_id: string `json:"case_id"`,
+}
+
+// ---- atlas_case_issue_draft (Atlas_Case_Issue_Draft) ----
+
+// Text to copy into an issue; nothing is posted.
+Atlas_Wire_Case_Issue_Draft :: struct {
+	case_id: string `json:"case_id"`,
+	title:   string `json:"title"`,
+	body:    string `json:"body"`,    // Markdown
+	posted:  bool   `json:"posted"`,  // always false
+}
+
+// ---- atlas_fix_session_preview (Atlas_Fix_Session_Preview), atlas_fix_session_open (Atlas_Fix_Session_Open) ----
+
+// Only a core-stamped Case has a preview: an unverified one is an error ("Unverified source: ...").
+Atlas_Wire_Fix_Session_Preview :: struct {
+	case_id:              string                           `json:"case_id"`,
+	prompt:               string                           `json:"prompt"`,               // the exact text the input is pre-filled with
+	prompt_hash:          string                           `json:"prompt_hash"`,          // atlas_fix_session_open's expected_prompt_hash
+	submits:              bool                             `json:"submits"`,              // always false
+	core_stamped:         bool                             `json:"core_stamped"`,         // always true
+	target_kind:          string                           `json:"target_kind"`,
+	target_name:          string                           `json:"target_name"`,
+	project_id:           u64                              `json:"project_id"`,           // the request's; 0: none asked
+	suggested_project_id: u64                              `json:"suggested_project_id"`, // the remembered project; 0: the user picks
+	projects:             []Atlas_Wire_Fix_Session_Project `json:"projects"`,             // the remembered one first
+}
+
+Atlas_Wire_Fix_Session_Project :: struct {
+	project_id: u64    `json:"project_id"`,
+	label:      string `json:"label"`,
+	remembered: bool   `json:"remembered"`,
+}
+
+// The direct reply only: an open is never broadcast.
+Atlas_Wire_Fix_Session_Open :: struct {
+	case_id:       string `json:"case_id"`,
+	project_id:    u64    `json:"project_id"`,
+	session:       u64    `json:"session"`,
+	tab_id:        u64    `json:"tab_id"`,
+	pi_session_id: string `json:"pi_session_id"`,
+	prompt_hash:   string `json:"prompt_hash"`,
+	submits:       bool   `json:"submits"`,       // always false
+}
+
+// ---- atlas_health_retry (Atlas_Health_Retry) ----
+
+Atlas_Wire_Health_Retry :: struct {
+	retried:    bool   `json:"retried"`,    // always true
+	was_paused: bool   `json:"was_paused"`,
+	model:      string `json:"model"`,
+	kind:       string `json:"kind"`,       // before the retry: "ok" | "auth" | "failures" | "provider"
+}
+
+// ---- atlas_investigate (Atlas_Investigate) ----
+
+// The first reply (pending): the run is queued; position 0 = running now.
+Atlas_Wire_Investigate_Queued :: struct {
+	problem_id: string `json:"problem_id"`,         // "" for a Case with no detector problem
+	case_id:    string `json:"case_id"`,            // "" for a problem with no Case
+	run_dir:    string `json:"run_dir,omitempty"`,  // absent when the request joined a queued run
+	queued:     bool   `json:"queued"`,
+	position:   int    `json:"position"`,
+	busy:       bool   `json:"busy"`,               // always false: a busy slot queues the run
+}
+
+// The finished result.
+Atlas_Wire_Investigation :: struct {
+	finding:            Atlas_Wire_Investigation_Finding `json:"finding"`,
+	case_id:            string                           `json:"case_id"`,
+	problem_id:         string                           `json:"problem_id"`,
+	routing:            Atlas_Wire_Investigation_Routing `json:"routing"`,
+	finding_json_path:  string                           `json:"finding_json_path"`,
+	finding_md_path:    string                           `json:"finding_md_path"`,
+	run_dir:            string                           `json:"run_dir"`,
+	input_tokens:       int                              `json:"input_tokens"`,
+	output_tokens:      int                              `json:"output_tokens"`,
+	tokens:             int                              `json:"tokens"`,
+	verified_citations: int                              `json:"verified_citations"`,
+	total_citations:    int                              `json:"total_citations"`,
+	cost_usd:           f64                              `json:"cost_usd,omitempty"`,
+}
+
+Atlas_Wire_Investigation_Finding :: struct {
+	verdict:       string                         `json:"verdict"`,       // real_problem, benign, detector_noise, cannot_tell
+	summary:       string                         `json:"summary"`,
+	cause:         string                         `json:"cause"`,
+	confidence:    string                         `json:"confidence"`,    // low, medium, high
+	evidence_refs: []Atlas_Wire_Investigation_Ref `json:"evidence_refs"`,
+	fix:           Atlas_Wire_Investigation_Fix   `json:"fix"`,
+}
+
+Atlas_Wire_Investigation_Ref :: struct {
+	session_id: string `json:"session_id"`,
+	from_turn:  int    `json:"from_turn"`,
+	to_turn:    int    `json:"to_turn"`,
+	why:        string `json:"why"`,
+	verified:   bool   `json:"verified"`,   // the core found the turns in what it sent
+}
+
+Atlas_Wire_Investigation_Fix :: struct {
+	kind:         string `json:"kind"`,         // skill_patch, rule_proposal, triggered_lesson, fix_brief, nothing_to_do
+	target:       string `json:"target"`,
+	op:           string `json:"op"`,           // append_step, append_recovery or ""
+	trigger_kind: string `json:"trigger_kind"`, // err_sig, op_class, path_glob or ""
+	trigger_key:  string `json:"trigger_key"`,
+	content:      string `json:"content"`,
+}
+
+Atlas_Wire_Investigation_Routing :: struct {
+	outcome:     string `json:"outcome"`,     // recorded, detector_noise_flagged, staged, not_staged
+	kind:        string `json:"kind"`,        // the staged proposal's kind
+	proposal_id: string `json:"proposal_id"`,
+	note:        string `json:"note"`,
 }

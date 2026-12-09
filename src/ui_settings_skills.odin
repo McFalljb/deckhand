@@ -74,6 +74,7 @@ Sp_Skill_State :: struct {
 	sel_key:           string, // heap; skill name, native source_path or backup (adoption) id
 	sel_pos:           int, // the selection's place in the list at the last layout: gone, the row there is next
 	pending:           Sp_Skill_Row, // a pick waiting on "Discard your changes?"
+	pending_name:      string, // heap; a skill just created: picked (sp_skill_pick) once the list has it
 	// the selected Deckhand skill's description and body, as edited (Save: skill_write update)
 	edit_name:         string, // heap; whose ("" = none)
 	edit_ver:          int, // the version they were loaded from: Save's expected_version
@@ -188,19 +189,21 @@ sp_skill_select :: proc(r: Sp_Skill_Row) {
 	}
 }
 
-// A row the user picked (a click, ↑/↓): unsaved edits ask first. Any + New skill or Adopt all
-// form showing in the detail closes.
+// A row the user picked (a click, ↑/↓, a search result, a skill just created): any + New skill or
+// Adopt all form showing in the detail closes first; then unsaved edits ask, in the detail (a
+// narrow window shows it).
 sp_skill_pick :: proc(r: Sp_Skill_Row) {
-	cur, found := sp_skill_selected_row()
-	if !(found && cur == r) && sp_skill_dirty() {
-		sp_skill.pending = r
-		sp_md_confirm_open("discard")
-		return
-	}
 	if sp_skill.new_open && !sp_skill.new_op.active do sp_skill.new_open = false
 	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm) {
 		if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
 		atlas_drawer_clear()
+	}
+	cur, found := sp_skill_selected_row()
+	if !(found && cur == r) && sp_skill_dirty() {
+		sp_skill.pending = r
+		sp_md_confirm_open("discard", carry = true) // a drawer closed above: the detail's item changes
+		sp_md_show_detail()
+		return
 	}
 	sp_skill_select(r)
 	sp_md_selected()
@@ -259,6 +262,13 @@ sp_skill_selected_row :: proc() -> (Sp_Skill_Row, bool) {
 // Every layout: the selection stays while the list shows it (or its edits are unsaved); else
 // (filtered out, deleted) the row at its place is selected. False: nothing to show.
 sp_skill_ensure_selection :: proc(rows: []Sp_Skill_Row) -> (Sp_Skill_Row, bool) {
+	if sp_skill.pending_name != "" && !sp_md_confirm_any() {
+		for sk, i in atlas_page.skills do if sk.name == sp_skill.pending_name {
+			sp_sections_set_str(&sp_skill.pending_name, "")
+			sp_skill_pick({.Deckhand, i}) // edits to another skill ask first
+			break
+		}
+	}
 	cur, found := sp_skill_selected_row()
 	if found {
 		shown := false
@@ -313,6 +323,13 @@ sp_skill_draft_load :: proc(sk: core.Atlas_Wire_Deckhand_Skill, body: string) {
 // still the ones they started from (a Lock or a scope changed), else on the version they were
 // loaded from, where Save meets the core's version check.
 sp_skill_draft_sync :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
+	if sk.status == "archived" && sk.name == sp_skill.edit_name && sp_skill_dirty() {
+		// archived: its edits can't be saved any more, and would keep asking "Discard?"
+		body, _ := sp_skill_file_body(sk)
+		sp_skill_draft_load(sk, body)
+		sp_skill.body_editing = false
+		return
+	}
 	if sk.name == sp_skill.edit_name && (sk.version == sp_skill.edit_seen || sp_skill.write_op.active) do return
 	body, _ := sp_skill_file_body(sk)
 	if sk.name == sp_skill.edit_name && sp_skill_dirty() {
@@ -475,10 +492,7 @@ sp_skill_new_apply :: proc(r: core.Result, name: string) {
 	}
 	sp_skill.new_open = false
 	sp_sections_set_str(&sp_skill.new_err, "")
-	if name != "" {
-		sp_skill.sel_is_native = false
-		sp_sections_set_str(&sp_skill.sel_key, name)
-	}
+	if name != "" do sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
 	sp_clear_active_field()
 	toast_show(fmt.tprintf("Created skill %s", name))
 	atlas_res_invalidate({.Skills}, refresh = true)

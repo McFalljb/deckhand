@@ -243,6 +243,29 @@ settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing
 
 	settings_ex_click({kind = .Search_Jump_Mod, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Mods)
+	testing.expect_value(t, sp_mods_find_selected(), 1) // the mod, not the list's first
+
+	// a narrow window: each jump shows its item's detail (the section switch starts the pane over)
+	for jump in ([]Hit_Spage_Ex{{kind = .Search_Jump_Subagent, idx = 1}, {kind = .Search_Jump_Skill, idx = 1}, {kind = .Search_Jump_Policy, idx = 1}, {kind = .Search_Jump_Mod, idx = 1}}) {
+		spage.section = .Appearance // from another section, its list shown
+		_ = ui_layout(800, 600)
+		sp_md_back()
+		settings_ex_click(jump)
+		for _ in 0 ..< 3 do _ = ui_layout(800, 600)
+		testing.expectf(t, sp_md_showing_detail(), "%v: narrow, the detail", jump.kind)
+		_, back := sk_box_ia("sp_md_back")
+		testing.expectf(t, back, "%v: ← Back shown", jump.kind)
+	}
+	testing.expect_value(t, sp_sub.sel_key, "sec-auditor")
+	testing.expect_value(t, sp_skill.sel_key, "deploy-verify")
+	testing.expect_value(t, sp_pol.selected_id, "rg-guard")
+	testing.expect_value(t, sp_mods_find_selected(), 1)
+}
+
+@(private = "file")
+sk_box_ia :: proc(name: string) -> (clay.BoundingBox, bool) {
+	d := clay.GetElementData(clay.ID(name))
+	return d.boundingBox, d.found && d.boundingBox.height > 0
 }
 
 // 3. Subagents Master-Detail form patches all 15 YAML frontmatter keys + live frontmatter lint
@@ -1004,4 +1027,72 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 			testing.expect_value(t, found_empty, 4)
 		}
 	}
+}
+
+// Policies: a row clicked while the editor holds changes asks "Discard your changes?" in the
+// editor's header (Discard picks the row); an unchanged editor just gives way. Esc while a save is
+// in flight is taken (Settings stays, the editor too). A save that fails once the editor has closed
+// says so in a toast.
+@(test)
+settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _, _ := sp_ia_test_setup()
+	defer os.remove_all(base)
+	defer sp_ia_test_setup()
+	settings_page_open(.Policies)
+	core.inbox_drain()
+	for id in ([]string{"pa", "pb"}) {
+		sp_pol_start_new()
+		tf_set(&sp_pol.id_field, id)
+		tf_set(&sp_pol.why_field, "Use rg")
+		sp_pol_submit()
+		testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "%s saved: %s", id, sp_pol.err)
+	}
+	find :: proc(id: string) -> int {
+		for p, i in atlas_page.policies do if p.id == id do return i
+		return -1
+	}
+	a, b := find("pa"), find("pb")
+	if !testing.expect(t, a >= 0 && b >= 0, "both listed") do return
+	W, H :: 1280, 800
+	settings_ex_click({kind = .Pol_Select, idx = a})
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Select, idx = b})
+	testing.expect(t, !sp_md_confirm_any() && !sp_pol.editing && sp_pol.selected_id == "pb", "unchanged: the row, no question")
+
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, always")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Select, idx = b})
+	testing.expect(t, sp_md_confirm_shown("discard"), "changes: asked")
+	testing.expect(t, sp_pol.editing && sp_pol.selected_id == "pa", "the editor stays")
+	cmds := ui_layout(W, H)
+	texts := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType == .Text do fmt.sbprintf(&texts, "%s\n", string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]))
+	}
+	testing.expect(t, strings.contains(strings.to_string(texts), "Discard your changes to pa?"), "the question in the header")
+	settings_ex_click({kind = .Pol_Discard})
+	testing.expect(t, !sp_pol.editing && sp_pol.selected_id == "pb" && !sp_md_confirm_any(), "Discard: the row picked")
+
+	// saving: Esc is taken and changes nothing
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	sp_pol.op.active = true
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, settings_page_key(&esc), "Esc taken while saving")
+	testing.expect(t, settings_page_shown() && sp_pol.editing, "Settings and the editor stay")
+	sp_pol.op.active = false
+	sp_pol_cancel()
+
+	// a failed save once the editor closed: a toast
+	toast_clear()
+	sp_pol_apply(core.Result{ok = false, error = "Could not write policies.json"}, "pa")
+	testing.expect(t, toast.err && toast.text == "Could not write policies.json", "a toast")
+	toast_clear()
 }

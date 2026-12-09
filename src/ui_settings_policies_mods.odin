@@ -61,6 +61,8 @@ Sp_Policy_Editor_State :: struct {
 	search:            Text_Field, // the list's filter
 	err:               string, // heap
 	op:                Client_Async,
+	form_sig:          string, // heap; the editor's fields as they opened (sp_pol_form_sig): another, unsaved changes
+	pending_idx:       int, // the row picked while the editor has changes ("discard")
 	// Mod_Check async state
 	mod_check_op:          Client_Async,
 	mod_check_summary:     string, // heap
@@ -73,6 +75,37 @@ Sp_Policy_Editor_State :: struct {
 }
 
 sp_pol: Sp_Policy_Editor_State
+
+// The editor's fields in one string: unsaved changes when it differs from form_sig.
+@(private = "file")
+sp_pol_form_sig :: proc() -> string {
+	return fmt.tprintf("%s|%d|%d|%v|%s|%s|%v|%s|%s|%v|%s|%s", tf_text(&sp_pol.id_field), sp_pol.kind_idx, sp_pol.rule_idx, sp_pol.enabled, tf_text(&sp_pol.threshold_field), tf_text(&sp_pol.max_trig_field), sp_pol.shadow_mode, tf_text(&sp_pol.shadow_days_field), tf_text(&sp_pol.projects_field), sp_pol.harnesses, tf_text(&sp_pol.models_field), tf_text(&sp_pol.why_field))
+}
+
+sp_pol_dirty :: proc() -> bool {return sp_pol.editing && sp_pol_form_sig() != sp_pol.form_sig}
+
+// A row the user picked (a click, a search result): an editor with unsaved changes asks first, in
+// its header (a narrow window shows it); one saving keeps the editor.
+sp_pol_pick :: proc(idx: int) {
+	if idx < 0 || idx >= len(atlas_page.policies) do return
+	if sp_pol.editing && sp_pol.op.active do return
+	if sp_pol_dirty() {
+		sp_pol.pending_idx = idx
+		sp_md_confirm_open("discard")
+		sp_md_show_detail()
+		return
+	}
+	sp_pol_select_idx(idx)
+	sp_md_selected()
+}
+
+// A save's failure: in the editor while it shows, else a toast (it closed meanwhile).
+@(private = "file")
+sp_pol_fail :: proc(msg: string) {
+	if sp_pol.editing do sp_sections_set_str(&sp_pol.err, msg)
+	else do toast_show(msg, err = true)
+	app.redraw = true
+}
 
 sp_pol_select_idx :: proc(idx: int) {
 	if idx >= 0 && idx < len(atlas_page.policies) {
@@ -101,6 +134,7 @@ sp_pol_start_new :: proc() {
 	tf_set(&sp_pol.why_field, "")
 	sp_sections_set_str(&sp_pol.err, "")
 	sp_focus_field(&sp_pol.id_field, clay.ID("sp_pol_id_text"), clay.ID("sp_pol_id_box"))
+	sp_sections_set_str(&sp_pol.form_sig, sp_pol_form_sig())
 	sp_md_selected() // a narrow window: the editor shows
 	app.redraw = true
 }
@@ -133,6 +167,7 @@ sp_pol_start_edit :: proc(pol: core.Atlas_Wire_Policy) {
 	tf_set(&sp_pol.why_field, pol.why)
 	sp_sections_set_str(&sp_pol.err, "")
 	sp_focus_field(&sp_pol.why_field, clay.ID("sp_pol_why_text"), clay.ID("sp_pol_why_box"))
+	sp_sections_set_str(&sp_pol.form_sig, sp_pol_form_sig())
 	sp_md_selected()
 	app.redraw = true
 }
@@ -239,16 +274,14 @@ sp_pol_submit :: proc() {
 	app.redraw = true
 }
 
-@(private = "file")
+// A save's reply (sp_pol_submit, sp_pol_tick).
 sp_pol_apply :: proc(r: core.Result, id: string) {
 	if !r.ok {
-		sp_sections_set_str(&sp_pol.err, r.error != "" ? r.error : "Could not save policy")
-		app.redraw = true
+		sp_pol_fail(r.error != "" ? r.error : "Could not save policy")
 		return
 	}
 	if r.pending {
-		sp_sections_set_str(&sp_pol.err, "Background core reply did not finish")
-		app.redraw = true
+		sp_pol_fail("Background core reply did not finish")
 		return
 	}
 	sp_pol.editing = false
@@ -349,8 +382,8 @@ sp_pol_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		changed = true
 		#partial switch status {
 		case .Done:      sp_pol_apply(r, strings.trim_space(tf_text(&sp_pol.id_field)))
-		case .Lost:      sp_sections_set_str(&sp_pol.err, LOST_NOTE)
-		case .Timed_Out: sp_sections_set_str(&sp_pol.err, "Timed out saving policy")
+		case .Lost:      sp_pol_fail(LOST_NOTE)
+		case .Timed_Out: sp_pol_fail("Timed out saving policy")
 		}
 	}
 	if status, r := client_async_poll(&sp_pol.mod_check_op, timeout); status != .Idle && status != .Pending {
@@ -413,11 +446,12 @@ sp_pol_step :: proc(d: int) {
 	sp_md_selected()
 }
 
-// Esc after a field and the confirmation: an open editor closes (its changes dropped).
+// Esc after a field and the confirmation: an open editor closes (its changes dropped); while it
+// saves, Esc waits (Settings stays).
 @(private = "file")
 sp_pol_escape :: proc() -> bool {
-	if !sp_pol.editing || sp_pol.op.active do return false
-	sp_pol_cancel()
+	if !sp_pol.editing do return false
+	if !sp_pol.op.active do sp_pol_cancel()
 	return true
 }
 
@@ -596,7 +630,8 @@ sp_section_policies :: proc(w: f32) {
 					{id = clay.ID("sp_pol_cancel"), label = "Cancel", hit = {kind = .Pol_Cancel}, disabled = saving, tip = "Esc"},
 				}
 				title := sp_pol.is_new ? "New policy" : tf_text(&sp_pol.id_field)
-				sp_md_header(md, title, {{sp_pol.is_new ? "New" : "Editing", th.accent}}, acts)
+				discard := Sp_Md_Confirm{text = sp_pol.is_new ? "Discard this new policy?" : fmt.tprintf("Discard your changes to %s?", title), ok_label = "Discard", ok = {kind = .Pol_Discard}}
+				sp_md_header(md, title, {{sp_pol.is_new ? "New" : "Editing", th.accent}}, acts, sp_md_confirm_shown("discard") ? &discard : nil)
 				if sp_pol.err != "" do ui_err_line(sp_pol.err, md.detail_w - px(2 * SP_3), max_lines = 3) // pinned, beside Save
 				if sp_md_scroll(.Detail, SP_2) do sp_pol_editor_form(md.detail_inner_w)
 			} else if sel_idx >= 0 {
@@ -814,7 +849,11 @@ sp_pol_enter :: proc() -> bool {
 sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 	#partial switch h.kind {
 	case .Pol_Select:
-		sp_pol_select_idx(h.idx)
+		sp_pol_pick(h.idx)
+	case .Pol_Discard:
+		if !sp_md_confirm_shown("discard") || sp_pol.op.active do break
+		sp_md_confirm_close()
+		sp_pol_select_idx(sp_pol.pending_idx)
 		sp_md_selected()
 	case .Pol_Search_Box:
 		sp_focus_field(&sp_pol.search, clay.ID("sp_pol_q_text"), clay.ID("sp_pol_q_box"))

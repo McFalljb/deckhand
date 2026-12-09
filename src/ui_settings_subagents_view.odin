@@ -206,7 +206,7 @@ sp_sub_profile_detail :: proc(md: Sp_Md, idx: int) {
 	} else {
 		cp = nil
 	}
-	sp_md_header(md, slug, sp_sub_header_badges(md, sp_sub_profile_badges(p)), acts[:], cp, subtitle = p.title != slug ? p.title : "")
+	sp_md_header(md, slug, sp_sub_profile_badges(p), acts[:], cp, subtitle = p.title != slug ? p.title : "")
 	if sp_sub.clone_open do sp_sub_clone_row(md, idx)
 	if sp_md_scroll(.Detail, SP_2) {
 		inner := md.detail_inner_w
@@ -272,7 +272,7 @@ sp_sub_archived_detail :: proc(md: Sp_Md, idx: int) {
 	badges := make([dynamic]Sp_Md_Badge, 0, 4, context.temp_allocator)
 	append(&badges, Sp_Md_Badge{p.archived_ts > 0 ? fmt.tprintf("Archived %s", sp_sub_date(p.archived_ts)) : "Archived", th.waiting})
 	append(&badges, ..sp_sub_profile_badges(p))
-	sp_md_header(md, slug, sp_sub_header_badges(md, badges[:]), acts, sp_md_confirm_shown("purge") ? &confirm : nil, subtitle = p.title != slug ? p.title : "")
+	sp_md_header(md, slug, badges[:], acts, sp_md_confirm_shown("purge") ? &confirm : nil, subtitle = p.title != slug ? p.title : "")
 	if sp_md_scroll(.Detail, SP_2) {
 		inner := md.detail_inner_w
 		nl, _ := wrap_clip("Archived: no harness gets it. Restore it to use it again.", inner, 2, FONT_UI_SMALL)
@@ -303,7 +303,7 @@ sp_sub_native_detail :: proc(md: Sp_Md, idx: int) {
 	append(&badges, Sp_Md_Badge{cf.scope_kind == "project" ? sp_project_name(cf.project_path) : "Global", th.accent})
 	if cf.already_in_deckhand do append(&badges, Sp_Md_Badge{"In Deckhand", th.done})
 	if len(cf.shadows) > 0 do append(&badges, Sp_Md_Badge{"Collision", th.waiting})
-	sp_md_header(md, cf.name, sp_sub_header_badges(md, badges[:]), acts[:], asking ? &confirm : nil)
+	sp_md_header(md, cf.name, badges[:], acts[:], asking ? &confirm : nil)
 	if sp_md_scroll(.Detail, SP_2) {
 		inner := md.detail_inner_w
 		facts := [][2]string{
@@ -671,19 +671,6 @@ sp_sub_profile_badges :: proc(p: core.Atlas_Wire_Subagent_Profile) -> []Sp_Md_Ba
 	if p.model != "" do append(&out, Sp_Md_Badge{p.model, th.text_secondary})
 	if len(p.shadowed_by) > 0 do append(&out, Sp_Md_Badge{"Shadowed", th.waiting})
 	return out[:]
-}
-
-// The badges that fit the header's row beside the title (sp_md_header measures them the same way).
-@(private = "file")
-sp_sub_header_badges :: proc(md: Sp_Md, badges: []Sp_Md_Badge) -> []Sp_Md_Badge {
-	inner := max(px(80), md.detail_w - px(2 * SP_3))
-	room := inner - px(120) - (md.wide ? 0 : sp_ex_btn_w("← Back") + px(SP_2))
-	used: f32 = 0
-	for b, i in badges {
-		used += text_w(b.text, FONT_UI_SMALL) + px(2 * (SP_1 + 2)) + px(SP_2)
-		if used > room do return badges[:i]
-	}
-	return badges
 }
 
 sp_sub_harness_label :: proc(key: string) -> string {

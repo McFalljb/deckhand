@@ -128,6 +128,20 @@ chrome_scroll_flush :: proc() {
 	p := pending
 	pending = {}
 	clay.SetPointerState(p.at, false)
+	// The innermost vertical scroller under the pointer that overflows, before the wheel moves it:
+	// at its end in the wheel's direction, the wheel goes on to the next one out (a long text box in
+	// a scrolling pane hands over at its top and bottom instead of swallowing the wheel).
+	chain_from := -1
+	if p.delta_px.y != 0 {
+		overs := clay.GetPointerOverIds()
+		for i := int(overs.length) - 1; i >= 0; i -= 1 {
+			sc := clay.GetScrollContainerData(overs.internalArray[i])
+			if !sc.found || sc.scrollPosition == nil || !sc.config.vertical || sc.contentDimensions.height <= sc.scrollContainerDimensions.height do continue
+			max_neg := -(sc.contentDimensions.height - sc.scrollContainerDimensions.height)
+			if (p.delta_px.y > 0 && sc.scrollPosition.y >= -0.5) || (p.delta_px.y < 0 && sc.scrollPosition.y <= max_neg + 0.5) do chain_from = i
+			break
+		}
+	}
 	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
 	// Clay's UpdateScrollContainers updates only the single innermost clip element under the pointer.
 	// When that element is horizontal-only (e.g. an inline ui_text_input inside a vertical scroll
@@ -152,6 +166,13 @@ chrome_scroll_flush :: proc() {
 		if top_vert_idx >= 0 && top_clip_idx > top_vert_idx {
 			max_neg := -max(top_vert_sc.contentDimensions.height - top_vert_sc.scrollContainerDimensions.height, f32(0))
 			top_vert_sc.scrollPosition.y = clamp(top_vert_sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
+		}
+		for i := chain_from - 1; chain_from >= 0 && i >= 0; i -= 1 {
+			sc := clay.GetScrollContainerData(overs.internalArray[i])
+			if !sc.found || sc.scrollPosition == nil || !sc.config.vertical || sc.contentDimensions.height <= sc.scrollContainerDimensions.height do continue
+			max_neg := -(sc.contentDimensions.height - sc.scrollContainerDimensions.height)
+			sc.scrollPosition.y = clamp(sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
+			break
 		}
 	}
 }

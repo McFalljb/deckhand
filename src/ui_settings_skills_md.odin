@@ -61,7 +61,8 @@ sp_section_skills :: proc(w: f32) {
 			case showing_all:
 				sp_skill_adopt_all_detail(md, adopt_all)
 			case !has:
-				sp_md_header(md, "Skills")
+				discard, asking := sp_skill_discard_confirm()
+				sp_md_header(md, "Skills", confirm = asking ? &discard : nil)
 				if sp_md_scroll(.Detail) {
 					el, _ := wrap_clip("Select a skill, or make one with + New skill.", md.detail_inner_w, 2, FONT_UI_SMALL)
 					clay.TextDynamic(el, txt_wrap(th.text_muted, FONT_UI_SMALL))
@@ -245,6 +246,8 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		if sp_md_confirm_shown("purge") {
 			confirm = {text = fmt.tprintf("Permanently delete %s? This can't be undone.", sk.name), ok_label = "Delete permanently", ok = {kind = .Skill_Purge, idx = idx}, busy = atlas_op_in_flight(.Skill_Purge, sk.name), busy_label = "Deleting…"}
 			shown = true
+		} else {
+			confirm, shown = sp_skill_discard_confirm()
 		}
 	} else {
 		dirty := sk.name == sp_skill.edit_name && sp_skill_dirty()
@@ -258,9 +261,8 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		if sp_md_confirm_shown("delete") {
 			confirm = {text = fmt.tprintf("Delete %s? It moves to Archived; you can restore it.", sk.name), ok_label = "Delete", ok = {kind = .Skill_Archive, idx = idx}, busy = atlas_op_in_flight(.Skill_Archive, sk.name), busy_label = "Deleting…"}
 			shown = true
-		} else if sp_md_confirm_shown("discard") {
-			confirm = {text = fmt.tprintf("Discard your changes to %s?", sk.name), ok_label = "Discard", ok = {kind = .Skill_Discard}}
-			shown = true
+		} else {
+			confirm, shown = sp_skill_discard_confirm()
 		}
 	}
 	sp_md_header(md, sk.name, badges[:], actions[:], shown ? &confirm : nil)
@@ -408,9 +410,9 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 	if !ns.already_in_deckhand do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_nadopt"), label = "Adopt…", hit = {kind = .Skill_Native_Adopt_Start, idx = idx}, primary = true, disabled = removing, tip = "Copy it into Deckhand"})
 	append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_nopen"), label = "Open SKILL.md", hit = {kind = .Skill_Native_Open, idx = idx}})
 	if ns.can_remove do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_ndel"), label = "Delete…", hit = {kind = .Skill_Native_Remove_Start, idx = idx}, warn = true, disabled = removing, tip = "It moves to Archived; you can restore it"})
-	confirm: Sp_Md_Confirm
-	shown := ns.can_remove && sp_md_confirm_shown("delete")
-	if shown {
+	confirm, shown := sp_skill_discard_confirm()
+	if ns.can_remove && sp_md_confirm_shown("delete") {
+		shown = true
 		text := fmt.tprintf("Delete %s? It moves to Archived; you can restore it.", ns.name)
 		if ns.is_symlink do text = fmt.tprintf("Delete the link %s? Only the link goes, not the folder it points to. It moves to Archived; you can restore it.", ns.name)
 		else if n := len(ns.linked_paths); n > 0 do text = fmt.tprintf("%s The %d %s to it go too, and come back with it.", text, n, n == 1 ? "link" : "links")
@@ -490,7 +492,8 @@ sp_skill_removed_detail :: proc(md: Sp_Md, idx: int) {
 		{id = clay.ID("sp_sk_rpurge"), label = "Delete permanently…", hit = {kind = .Skill_Removed_Purge_Start, idx = idx}, warn = true, disabled = busy, tip = "Its backup is deleted for good"},
 	}
 	confirm := Sp_Md_Confirm{text = fmt.tprintf("Permanently delete %s? This can't be undone.", name), ok_label = "Delete permanently", ok = {kind = .Skill_Removed_Purge, idx = idx}, busy = atlas_op_in_flight(.Adoption_Purge, ad.id), busy_label = "Deleting…"}
-	sp_md_header(md, name, badges, actions, sp_md_confirm_shown("purge") ? &confirm : nil)
+	discard, asking := sp_skill_discard_confirm()
+	sp_md_header(md, name, badges, actions, sp_md_confirm_shown("purge") ? &confirm : (asking ? &discard : nil))
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	inner := md.detail_inner_w
 	tl, _ := wrap_clip("Removed from its folder and kept in Deckhand's backups until you delete it permanently.", inner, 3, FONT_UI_SMALL)
@@ -513,7 +516,8 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 		{id = clay.ID("sp_sk_new_save"), label = busy ? "Creating…" : "Create skill", hit = {kind = .Skill_New_Save}, primary = true, disabled = busy},
 		{id = clay.ID("sp_sk_new_cancel"), label = "Cancel", hit = {kind = .Skill_New_Cancel}, disabled = busy, tip = "Esc"},
 	}
-	sp_md_header(md, "New skill", nil, actions)
+	discard, asking := sp_skill_discard_confirm()
+	sp_md_header(md, "New skill", nil, actions, asking ? &discard : nil)
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	inner := md.detail_inner_w
 	fw := min(inner, px(560))
@@ -558,7 +562,8 @@ sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) 
 		{id = clay.ID("sp_sk_aa_ok"), label = busy ? "Adopting…" : "Adopt all", hit = {kind = .Skill_Adopt_All_Confirm}, primary = true, disabled = busy || aa.count == 0},
 		{id = clay.ID("sp_sk_aa_no"), label = "Cancel", hit = {kind = .Skill_Adopt_All_Cancel}, disabled = busy, tip = "Esc"},
 	}
-	sp_md_header(md, fmt.tprintf("Adopt %d native %s", aa.count, aa.count == 1 ? "skill" : "skills"), nil, actions)
+	discard, asking := sp_skill_discard_confirm()
+	sp_md_header(md, fmt.tprintf("Adopt %d native %s", aa.count, aa.count == 1 ? "skill" : "skills"), nil, actions, asking ? &discard : nil)
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	tl, _ := wrap_clip("Deckhand gets its own copy of each native skill it doesn't have yet.", md.detail_inner_w, 3, FONT_UI_SMALL)
 	clay.TextDynamic(tl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
@@ -566,6 +571,14 @@ sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) 
 }
 
 // ---- pieces ----
+
+// "Discard your changes to <skill>?", while sp_skill_pick asks it: every detail draws it, whichever
+// shows (false: not asked).
+@(private = "file")
+sp_skill_discard_confirm :: proc() -> (Sp_Md_Confirm, bool) {
+	if !sp_md_confirm_shown("discard") do return {}, false
+	return {text = fmt.tprintf("Discard your changes to %s?", sp_skill.edit_name), ok_label = "Discard", ok = {kind = .Skill_Discard}}, true
+}
 
 // A multi-line field for a skill's body: a box as tall as a scroll box (sp_scroll_box_h) that
 // scrolls on its own and keeps the caret in view whenever it moves (typing, Enter, a paste, ↑/↓),

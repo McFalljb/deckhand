@@ -219,7 +219,7 @@ sp_sub_select :: proc(kind: Sp_Sub_Item_Kind, idx: int, force := false) {
 		sp_sub.pending_switch_active = true
 		sp_sub.pending_switch_kind = kind
 		sp_sub.pending_switch_idx = idx
-		sp_md_confirm_open("discard")
+		sp_md_confirm_open("discard", carry = true) // sp_sub_pick may have closed a drawer: the detail's item changes
 		app.redraw = true
 		return
 	}
@@ -236,6 +236,17 @@ sp_sub_select :: proc(kind: Sp_Sub_Item_Kind, idx: int, force := false) {
 		sp_sections_set_str(&sp_sub.draft.key, "")
 		sp_sub.draft.dirty = false
 	}
+}
+
+// A row the user picked (a click, ↑/↓, a search result): + New subagent and Adopt all… close first
+// (else the detail keeps showing them); unsaved changes ask in the detail, which a narrow window
+// then shows.
+sp_sub_pick :: proc(kind: Sp_Sub_Item_Kind, idx: int) {
+	if sp_sub.new_open && !atlas_op_in_flight(.Subprof_Create) do sp_sub.new_open = false
+	if sp_sub.adopt_all_open && !atlas_op_in_flight(.Subprof_Adopt_All) do sp_sub.adopt_all_open = false
+	sp_sub_select(kind, idx)
+	if sp_sub.pending_switch_active do sp_md_show_detail()
+	else do sp_md_selected()
 }
 
 // The rows the list shows, in order: the filter's, the scope chip's and the search's.
@@ -289,8 +300,7 @@ sp_sub_step :: proc(d: int) {
 	if len(items) == 0 do return
 	cur := sp_sub_visible_pos(items)
 	next := cur < 0 ? 0 : clamp(cur + d, 0, len(items) - 1)
-	sp_sub_select(items[next].kind, items[next].idx)
-	sp_md_selected()
+	sp_sub_pick(items[next].kind, items[next].idx)
 }
 
 // Esc, after the header's confirmation (Sp_Md_Keys.escape): Clone, then New, then Adopt all.
@@ -396,14 +406,14 @@ sp_sub_ensure_selection :: proc() -> (prof_idx: int, nat_idx: int) {
 			return i, -1
 		}
 	}
-	if len(profs) > 0 {
-		sp_sub_select_profile_idx(0, force = true)
-		return 0, -1
-	}
-	if len(nats) > 0 {
-		sp_sub.sel_is_native = true
-		sp_sections_set_str(&sp_sub.sel_key, nats[0].path)
-		return -1, 0
+	// gone (deleted, archived): the list's first row, within its filter
+	if items := sp_sub_visible_items(); len(items) > 0 {
+		it := items[0]
+		sp_sub_select(it.kind, it.idx, force = true)
+		#partial switch it.kind {
+		case .Profile: return it.idx, -1
+		case .Native:  return -1, it.idx
+		}
 	}
 	return -1, -1
 }
@@ -782,8 +792,7 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 		if len(items) > 0 && sp_sub_visible_pos(items) < 0 && !sp_sub_draft_dirty() do sp_sub_select(items[0].kind, items[0].idx)
 	case .Sub_Select_Profile, .Sub_Select_Native, .Sub_Select_Archived:
 		kind: Sp_Sub_Item_Kind = h.kind == .Sub_Select_Profile ? .Profile : (h.kind == .Sub_Select_Native ? .Native : .Archived)
-		sp_sub_select(kind, h.idx)
-		sp_md_selected()
+		sp_sub_pick(kind, h.idx)
 	case .Sub_Discard_Confirm:
 		if sp_sub.pending_switch_active {
 			kind, tidx := sp_sub.pending_switch_kind, sp_sub.pending_switch_idx

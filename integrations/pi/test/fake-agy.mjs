@@ -535,6 +535,15 @@ function serve() {
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "usage-after-tool-continued" } });
 			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
 		}
+		if (s.midturnStage === "after-batch-gaps" || s.midturnStage === "after-reply-then-batch") {
+			const text = `${s.midturnStage.slice("after-".length)}-continued`;
+			s.midturnStage = undefined;
+			s.used = 60_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
 		if (s.midturnStage === "noop-leg2") {
 			s.midturnStage = undefined;
 			s.used = 425_000;
@@ -889,6 +898,71 @@ function serve() {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-race-no-compact" } });
 					end("end_turn");
 				}, 5000);
+				return;
+			}
+			// agy announces a tool only when it starts running: one batch of three tools run one after
+			// another, 150 ms between one finishing and the next being announced, over the threshold
+			if (sc === "batch-gaps") {
+				s.used = 420_000;
+				s.size = 1_000_000;
+				let done = 0;
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: `bg_cancelled_after_${done}` });
+						s.midturnStage = "after-batch-gaps";
+					}
+					end(reason);
+				};
+				const run = () => {
+					const n = done + 1;
+					update(sid, { sessionUpdate: "tool_call", toolCallId: `bg_${n}`, title: `Edit bg${n}.ts`, kind: "edit", status: "in_progress" });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId: `bg_${n}`, status: "completed" });
+					done = n;
+					log({ midturnEvent: `bg_${n}_done` });
+					turn.timer = n < 3 ? setTimeout(run, 150) : setTimeout(() => {
+						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "batch-gaps-no-compact" } });
+						end("end_turn");
+					}, 5000);
+				};
+				run();
+				return;
+			}
+			// a finished tool batch, then a reply with no thought or message text whose usage_update
+			// crosses the threshold, then 40 ms later agy starts that reply's tool
+			if (sc === "reply-then-batch") {
+				s.used = 300_000;
+				s.size = 1_000_000;
+				let phase = "first-batch";
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "rb_1", title: "Read rb1.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "rb_1", status: "completed" });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: `rb_cancelled_${phase}` });
+						s.midturnStage = "after-reply-then-batch";
+					}
+					end(reason);
+				};
+				turn.timer = setTimeout(() => {
+					phase = "before-second-batch";
+					s.used = 420_000;
+					update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+					turn.timer = setTimeout(() => {
+						phase = "second-batch";
+						update(sid, { sessionUpdate: "tool_call", toolCallId: "rb_2", title: "Edit rb2.ts", kind: "edit", status: "in_progress" });
+						turn.timer = setTimeout(() => {
+							phase = "after-second-batch";
+							update(sid, { sessionUpdate: "tool_call_update", toolCallId: "rb_2", status: "completed" });
+							turn.timer = setTimeout(() => {
+								update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply-then-batch-no-compact" } });
+								end("end_turn");
+							}, 5000);
+						}, 100);
+					}, 40);
+				}, 30);
 				return;
 			}
 			if (sc === "usage-after-tool") {

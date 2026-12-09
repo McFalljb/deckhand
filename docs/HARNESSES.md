@@ -553,7 +553,12 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
   totals cannot blow past 100%. After a
   completed turn, the provider uses pi's `compaction.enabled`, `reserveTokens` and per-model
-  `modelOverrides` to decide whether to send agy a bare `/compact`.
+  `modelOverrides` to decide whether to send agy a bare `/compact`. Inside a turn it compacts at a
+  tool boundary: once agy's usage is over the threshold, a tool has finished and no announced tool
+  call, approval or bridged MCP call is outstanding, it waits for about 0.75 s of quiet from agy,
+  then sends `session/cancel`, `/compact` and a continuation prompt (at most 6 times a turn). agy
+  announces a tool call only when the tool starts running, not when the model issues it, so a
+  shorter wait cancelled tools the model had already issued.
   Only a reported drop in usage updates the completed answer's context meter; when agy completes
   `/compact` as a silent internal checkpoint summarization turn (reporting the summarizer call's own
   `totalTokens` in `usage_update` with no assistant text or tool calls) or reports post-compaction

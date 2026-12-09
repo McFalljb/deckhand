@@ -38,6 +38,8 @@ SP_MD_LIST_MIN :: 220
 SP_MD_NARROW :: 640 // a narrower body shows one pane at a time
 SP_MD_BOX_MIN :: 160 // sp_scroll_box's height: 45% of the window's, within these
 SP_MD_BOX_MAX :: 480
+SP_MD_BOX_SHARE :: 0.6 // of the detail's view, at most: the rest (about 40%) is what follows the box
+SP_MD_BOX_FLOOR :: 72
 
 // ---- which sections use it: one line each, so each lane flips only its own ----
 
@@ -130,7 +132,10 @@ Sp_Md_State :: struct {
 	detail_key:   string, // the detail's item (heap): another resets its scroll, closes the confirmation
 	confirm:      string, // the open confirmation's key (heap; "" = none)
 	confirm_busy: bool, // as the last layout drew it
+	confirm_carry: bool, // the confirmation outlives the next layout's change of item (a drawer closed to ask it)
 	keep:         bool, // the selected row: into view at the next layouts
+	size:         [2]f32, // the row's width and the window's height at the last layout: another, keep
+	settle:       u8, // layouts to keep at it after a resize (the boxes it reads are a layout old)
 	list_y:       [2]f32, // the list's scroll offset at the last layout and at this one
 	stepping:     bool, // inside a ↑/↓ step: selecting keeps the list
 }
@@ -168,6 +173,12 @@ sp_md_set_key :: proc(key: string) {
 sp_md_begin :: proc(w: f32, keys: Sp_Md_Keys = {}) -> Sp_Md {
 	md := sp_md_layout(w, sp_md.show_detail)
 	sp_md.shown, sp_md.md, sp_md.keys = true, md, keys
+	// a resize wraps and clips the rows anew: the selected one stays in view
+	size := [2]f32{md.w, ui_win_h}
+	if size != sp_md.size {
+		if sp_md.size != ([2]f32{}) do sp_md.keep, sp_md.settle = true, 2
+		sp_md.size = size
+	}
 	return md
 }
 
@@ -228,10 +239,11 @@ sp_md_detail :: proc(md: Sp_Md, key: string) -> bool {
 	if key != sp_md.detail_key {
 		if sp_md.detail_key != "" {
 			scroll_reset(sp_md_scroll_id(.Detail))
-			sp_md_confirm_close()
+			if !sp_md.confirm_carry do sp_md_confirm_close()
 		}
 		sp_md_set_key(key)
 	}
+	sp_md.confirm_carry = false
 	if !md.show_detail do return false
 	clay._OpenElementWithId(clay.ID("sp_md_detailpane"))
 	clay.ConfigureOpenElement(sp_md_pane_decl(md.detail_w, true, SP_3))
@@ -274,8 +286,19 @@ sp_md_header :: proc(md: Sp_Md, title: string, badges: []Sp_Md_Badge = nil, acti
 	inner := max(px(80), md.detail_w - px(2 * SP_3))
 	gap_x := px(SP_2)
 	back_w := md.wide ? 0 : sp_ex_btn_w("← Back") + gap_x
+	title_min := min(text_w(title, WEIGHT_HEADER), px(120)) + gap_x
+	// the badges that fit beside Back and the title's first letters, in order (the rest are left out)
+	badges := badges
 	badges_w: f32 = 0
-	for b in badges do if b.text != "" do badges_w += text_w(b.text, FONT_UI_SMALL) + px(2 * (SP_1 + 2)) + gap_x
+	for b, i in badges {
+		if b.text == "" do continue
+		bw := min(text_w(b.text, FONT_UI_SMALL) + px(2 * (SP_1 + 2)), px(160)) + gap_x
+		if back_w + title_min + badges_w + bw > inner {
+			badges = badges[:i]
+			break
+		}
+		badges_w += bw
+	}
 	acts_w: f32 = 0
 	for a in actions do acts_w += sp_ex_btn_w(a.label) + gap_x
 	one_row := back_w + min(text_w(title, WEIGHT_HEADER), px(160)) + badges_w + acts_w <= inner
@@ -338,10 +361,18 @@ sp_md_confirm_row :: proc(c: Sp_Md_Confirm, inner: f32) {
 	}
 }
 
-// The height of a scroll box: about half the window's, within SP_MD_BOX_MIN..SP_MD_BOX_MAX.
+// The height of a scroll box: about half the window's, within SP_MD_BOX_MIN..SP_MD_BOX_MAX, and in
+// a master-detail at most SP_MD_BOX_SHARE of the detail's view (as the last layout measured it),
+// so what follows the box shows beside it in a short window.
 sp_scroll_box_h :: proc() -> f32 {
 	dpi := app.dpi > 0 ? app.dpi : 1
-	return px(clamp(ui_win_h / dpi * 0.45, SP_MD_BOX_MIN, SP_MD_BOX_MAX))
+	h := px(clamp(ui_win_h / dpi * 0.45, SP_MD_BOX_MIN, SP_MD_BOX_MAX))
+	if sp_md.shown {
+		if d := clay.GetElementData(sp_md_scroll_id(.Detail)); d.found && d.boundingBox.height > 0 {
+			h = min(h, max(d.boundingBox.height * SP_MD_BOX_SHARE, px(SP_MD_BOX_FLOOR)))
+		}
+	}
+	return h
 }
 
 // Long text (a skill's body, a raw file, a preview, a diff) in a box of fixed height that scrolls
@@ -398,7 +429,7 @@ sp_wrap_lines :: proc(text: string, w: f32, font: u16) -> []string {
 // ---- selection, confirmation, keys ----
 
 // The selected row, while the layout draws it (inside sp_md_scroll(.List)): into view in the list
-// once the selection moved (sp_md_selected, ↑/↓, ← Back). Its box is the last layout's, at that
+// once the selection moved (sp_md_selected, ↑/↓, ← Back) or the window was resized. Its box is the last layout's, at that
 // layout's scroll offset: moved by what the scroll did since.
 sp_md_keep_selected :: proc(row_id: clay.ElementId) {
 	if !sp_md.keep do return
@@ -407,7 +438,9 @@ sp_md_keep_selected :: proc(row_id: clay.ElementId) {
 	if !d.found || d.boundingBox.height <= 0 || !clay.GetScrollContainerData(sp_md_scroll_id(.List)).found do return
 	r := d.boundingBox
 	r.y += sp_md.list_y[1] - sp_md.list_y[0]
-	if !scroll_keep_rect_visible(sp_md_scroll_id(.List), r, px(SP_1)) do sp_md.keep = false
+	moved := scroll_keep_rect_visible(sp_md_scroll_id(.List), r, px(SP_1))
+	if sp_md.settle > 0 do sp_md.settle -= 1
+	else if !moved do sp_md.keep = false
 }
 
 // A section calls it when the user picks a row (a click, ↑/↓): the row is kept in view, and in a
@@ -416,6 +449,19 @@ sp_md_selected :: proc() {
 	sp_md.keep = true
 	if !sp_md.stepping do sp_md.show_detail = true
 	app.redraw = true
+}
+
+// Narrow: the detail shows (a question it asks, such as "Discard your changes?", is seen).
+sp_md_show_detail :: proc() {
+	sp_md.show_detail = true
+	app.redraw = true
+}
+
+// A search result in another section: the section's state starts over now, not at the next
+// layout, and the item picked shows (narrow: its detail) and is kept in view in the list.
+sp_md_jump :: proc(sec: core.Setting_Section) {
+	sp_md_frame_begin(sec)
+	sp_md_selected()
 }
 
 // Narrow: the pane shown (true: the detail).
@@ -428,10 +474,12 @@ sp_md_back :: proc() {
 	app.redraw = true
 }
 
-sp_md_confirm_open :: proc(key: string) {
+// carry: it stays when the next layout's detail shows another item (+ New closed to ask it).
+sp_md_confirm_open :: proc(key: string, carry := false) {
 	delete(sp_md.confirm)
 	sp_md.confirm = strings.clone(key)
 	sp_md.confirm_busy = false
+	sp_md.confirm_carry = carry
 	app.redraw = true
 }
 

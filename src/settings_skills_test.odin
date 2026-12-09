@@ -38,6 +38,8 @@ sk_setup :: proc() -> (base, notes, proj: string) {
 	sp_skill.view_mode = .Form
 	sp_skill.sel_is_native = false
 	sp_sections_set_str(&sp_skill.sel_key, "")
+	sp_sections_set_str(&sp_skill.edit_name, "") // no draft left from another test
+	sp_skill.body_editing = false
 	tf_set(&sp_skill.search_field, "")
 	toast_clear()
 	if picker_open() do picker_close(cancelled = true)
@@ -401,6 +403,7 @@ settings_skills_delete_archives :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.skills[i].status, "archived")
 	testing.expect_value(t, atlas_page.skills[i].version, v + 2)
 	testing.expect(t, !toast.err, "no error")
+	testing.expect_value(t, toast.text, "Deleted alpha. It's in Archived.") // as Subagents says it
 	testing.expect(t, !sp_md_confirm_any(), "the confirmation closed")
 	sk_lay(1440, 900)
 	rows := sp_skill_rows()
@@ -646,4 +649,287 @@ settings_skills_esc_and_edit :: proc(t: ^testing.T) {
 	tf_set(&sp_skill.search_field, "")
 	sp_clear_active_field()
 	state.focus_widget = ""
+}
+
+// The body's in-place editor is a box of a scroll box's height that scrolls on its own: the
+// 400-line body's caret stays in view, in the box and in the window, at its end, after Enter, ↑
+// and a paste, and back at its start.
+@(test)
+settings_skills_body_editor_keeps_caret :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_fixture(base)
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	W, H :: 1440, 900
+	win := clay.BoundingBox{0, 0, W, H}
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1})
+	sk_lay(W, H)
+	settings_ex_click({kind = .Skill_Body_Edit})
+	core.inbox_drain()
+	state.focus_widget = "settings_page"
+	testing.expect(t, spage.active_field == &sp_skill.body_field, "Edit body: the body field has the keyboard")
+	f := &sp_skill.body_field
+	testing.expect(t, strings.count(tf_text(f), "\n") >= 399, "the whole body loaded")
+
+	caret_in_view :: proc(t: ^testing.T, what: string, win: clay.BoundingBox) {
+		sk_lay(win.width, win.height)
+		cmds := ui_layout(win.width, win.height)
+		box, bok := sk_box("sp_sk_body_box")
+		testing.expectf(t, bok && box.height <= sp_scroll_box_h() + 0.5, "%s: the field %v at most a scroll box tall (%v)", what, box, sp_scroll_box_h())
+		clip, _ := sk_box("sp_sk_body_clip", int(Sp_Ex_Hit_Kind.Skill_Body_Box))
+		dv, _ := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
+		r, ok := sp_skill_body_caret_rect(cmds)
+		c := clay.BoundingBox{r[0], r[1], r[2], r[3]}
+		testing.expectf(t, ok && sk_within(c, clip) && sk_within(c, dv) && sk_within(c, win), "%s: the caret %v in the field %v, the detail %v and the window", what, c, clip, dv)
+	}
+	tf_end(f, false)
+	f.anchor = f.cursor
+	caret_in_view(t, "at the end", win)
+	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	for _ in 0 ..< 3 do testing.expect(t, settings_page_key(&enter), "Enter taken")
+	caret_in_view(t, "after Enter", win)
+	up := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+	for _ in 0 ..< 40 do settings_page_key(&up)
+	caret_in_view(t, "after ↑", win)
+	f.cursor, f.anchor = 0, 0
+	caret_in_view(t, "at the start", win)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 120 do fmt.sbprintf(&b, "Pasted line %d\n", i)
+	tf_insert(f, strings.to_string(b))
+	caret_in_view(t, "after a paste", win)
+	sp_clear_active_field()
+	state.focus_widget = ""
+}
+
+// The detail's SKILL.md (Raw, a native skill's) is read once, not at every layout; again after
+// another skill is shown or the list reloads (a write), which shows the new text.
+@(test)
+settings_skills_file_read_once :: proc(t: ^testing.T) {
+	when core.TEST_HOOKS { // the read counter
+		context.allocator = runtime.heap_allocator()
+		if !testing.expect(t, audit_ui(), "fonts") do return
+		base, _, _ := sk_setup()
+		defer sk_teardown(base)
+		sk_add(t, "alpha", "1. The first body.")
+		sk_add(t, "beta")
+		nat := fmt.tprintf("%s/home/.claude/skills/nat-r", base)
+		os.make_directory_all(nat)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", nat), transmute([]u8)string("---\nname: nat-r\ndescription: A native one\n---\nDo the native thing.\n"))
+		settings_page_open(.Skills)
+		core.inbox_drain()
+		sk_reload()
+		a := sk_idx("alpha")
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = a})
+		settings_ex_click({kind = .Skill_View_Mode, idx = 1})
+		sk_lay(1440, 900)
+		n := sp_skill_file_reads
+		sk_lay(1440, 900)
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0) // Raw: no read per layout
+		testing.expect(t, strings.contains(sk_texts(1440, 900), "The first body."), "Raw shows the file")
+
+		// a write, then the list reloads: read again, the new text shows
+		r := core.run_command(core.Skill_Write{op = "update", name = "alpha", expected_version = atlas_page.skills[a].version, body = "1. The second body."}, {kind = .UI})
+		testing.expectf(t, r.ok, "update: %s", r.error)
+		sk_reload()
+		sk_lay(1440, 900)
+		texts := sk_texts(1440, 900)
+		testing.expect(t, strings.contains(texts, "The second body.") && !strings.contains(texts, "The first body."), "Raw shows the new text")
+		n = sp_skill_file_reads
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0)
+
+		// a native skill: its SKILL.md read once too
+		ni := -1
+		for ns, i in atlas_page.native_skills do if ns.name == "nat-r" do ni = i
+		if !testing.expect(t, ni >= 0, "the native skill listed") do return
+		settings_ex_click({kind = .Skill_Select_Native, idx = ni})
+		sk_lay(1440, 900)
+		testing.expect(t, strings.contains(sk_texts(1440, 900), "Do the native thing."), "its SKILL.md shows")
+		n = sp_skill_file_reads
+		sk_lay(1440, 900)
+		sk_lay(1440, 900)
+		testing.expect_value(t, sp_skill_file_reads - n, 0) // native: no read per layout
+	}
+}
+
+// The detail's header keeps its badges inside it: a locked, Atlas learned skill (more badges than
+// a narrow header holds) at 800×600 and 1000×700, the sidebar open and closed, trims the ones that
+// don't fit (sp_md_header) instead of pushing them past the pane.
+@(test)
+settings_skills_header_badges_fit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_fixture(base)
+	idx := 51 // locked (51 % 17), Atlas learned (51 % 3)
+	if !testing.expect(t, atlas_page.skills[idx].locked && atlas_page.skills[idx].created_by == "agent", "the fixture's skill") do return
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	for sz in ([][2]f32{{800, 600}, {1000, 700}}) {
+		for sidebar in ([]bool{true, false}) {
+			state.layout.left_open = sidebar
+			sk_lay(sz[0], sz[1])
+			settings_ex_click({kind = .Skill_Select_Deckhand, idx = idx})
+			sp_md_selected()
+			sk_lay(sz[0], sz[1])
+			cmds := ui_layout(sz[0], sz[1])
+			head, ok := sk_box("sp_md_head")
+			if !testing.expectf(t, ok, "%v: the header", sz) do continue
+			row, rok := sk_box("sp_md_row") // a fixed width: the pane can't grow past it
+			if !testing.expectf(t, rok, "%v: the row", sz) do continue
+			right := row.x + row.width - px(SP_3) // the detail pane's padding
+			testing.expectf(t, head.x + head.width <= right + 0.5, "%v sidebar %v: the header (%v) past the pane (%v)", sz, sidebar, head, right)
+			for i in 0 ..< int(cmds.length) {
+				c := clay.RenderCommandArray_Get(&cmds, i32(i))
+				if c.commandType != .Text && c.commandType != .Rectangle do continue
+				b := c.boundingBox
+				cy := b.y + b.height / 2
+				if cy < head.y || cy > head.y + head.height || b.x < head.x - 0.5 || b.x > head.x + head.width do continue
+				what := c.commandType == .Text ? string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]) : "a box"
+				testing.expectf(t, b.x + b.width <= right + 0.5, "%v sidebar %v: %q (%v) past the pane's right edge (%v)", sz, sidebar, what, b, right)
+			}
+		}
+	}
+}
+
+// Unsaved edits ask "Discard your changes?" wherever another skill comes from, and the question
+// shows: a narrow window's list click shows the detail; + New closes for it; a search result and
+// + New → Create ask too (Create's skill is picked once listed). An edited skill archived meanwhile
+// drops its draft (it can't be saved, and would keep asking).
+@(test)
+settings_skills_unsaved_edits_ask :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_add(t, "alpha")
+	sk_add(t, "beta")
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	sk_reload()
+	W, H :: 800, 600 // narrow: one pane at a time
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	edit :: proc() {tf_set(&sp_skill.desc_field, "Checks the release, edited")}
+	asked :: proc(t: ^testing.T, what: string, w, h: f32, loc := #caller_location) {
+		testing.expect(t, sp_md_confirm_shown("discard"), what, loc = loc)
+		testing.expect_value(t, sp_skill.sel_key, "alpha", loc = loc)
+		testing.expect(t, strings.contains(sk_texts(w, h), "Discard your changes to alpha?"), what, loc = loc)
+		_, shown := sk_box("sp_md_confirm")
+		testing.expect(t, shown, what, loc = loc)
+	}
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx("alpha")})
+	sk_lay(W, H)
+	edit()
+	sk_lay(W, H)
+	testing.expect(t, sp_skill_dirty(), "edited")
+
+	// the list (narrow): a click on beta asks, in the detail, which shows
+	sp_md_back()
+	sk_lay(W, H)
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx("beta")})
+	sk_lay(W, H)
+	testing.expect(t, sp_md_showing_detail(), "narrow: the detail shows the question")
+	asked(t, "narrow: asked", W, H)
+	settings_page_key(&esc)
+
+	// + New open: picking beta closes it, then asks
+	settings_ex_click({kind = .Skill_New_Toggle})
+	sk_lay(W, H)
+	testing.expect(t, sp_skill.new_open, "New open")
+	sp_md_back()
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx("beta")})
+	testing.expect(t, !sp_skill.new_open, "New closed")
+	sk_lay(W, H)
+	asked(t, "New: asked", W, H)
+	settings_page_key(&esc)
+
+	// a Settings search result
+	sp_clear_active_field()
+	settings_ex_click({kind = .Search_Jump_Skill, idx = sk_idx("beta")})
+	sk_lay(W, H)
+	asked(t, "search: asked", W, H)
+	settings_page_key(&esc)
+	testing.expect(t, sp_skill_dirty(), "Cancel keeps the edits")
+
+	// + New → Create: gamma is picked once listed, which asks too; Discard picks it
+	settings_ex_click({kind = .Skill_New_Toggle})
+	tf_set(&sp_skill.new_name_field, "gamma")
+	tf_set(&sp_skill.new_desc_field, "What gamma does")
+	settings_ex_click({kind = .Skill_New_Save})
+	for _ in 0 ..< 20 {
+		core.inbox_drain()
+		sp_skill_tick()
+		if !sp_skill.new_op.active do break
+	}
+	sk_reload()
+	sk_lay(W, H)
+	testing.expect(t, sk_idx("gamma") >= 0, "gamma created")
+	asked(t, "Create: asked", W, H)
+	settings_ex_click({kind = .Skill_Discard})
+	sk_lay(W, H)
+	testing.expect_value(t, sp_skill.sel_key, "gamma")
+	testing.expect(t, !sp_skill_dirty(), "discarded")
+
+	// edited, then archived meanwhile: the draft goes, nothing asks
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx("alpha")})
+	sk_lay(W, H)
+	edit()
+	sk_lay(W, H)
+	a := sk_idx("alpha")
+	r := core.run_command(core.Skill_Write{op = "archive", name = "alpha", expected_version = atlas_page.skills[a].version}, {kind = .UI})
+	testing.expectf(t, r.ok, "archive: %s", r.error)
+	sk_reload()
+	sk_lay(W, H)
+	testing.expect(t, !sp_skill_dirty(), "archived: the draft dropped")
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx("beta")})
+	testing.expect(t, !sp_md_confirm_any(), "nothing asks")
+	testing.expect_value(t, sp_skill.sel_key, "beta")
+}
+
+// A short window: the body's scroll box leaves most of the detail to what follows it (at most 60%
+// of the detail's view), and the wheel over the box, once the box is at its end, scrolls the
+// detail on, so GOVERNANCE below it comes into view, at 800×600 and 800×480.
+@(test)
+settings_skills_wheel_reaches_below_box :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_fixture(base)
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	long := SK_N - 1 // a 400-line body
+	for h in ([]f32{600, 480}) {
+		W :: 800
+		sk_lay(W, h)
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = long})
+		sp_md_selected()
+		scroll_reset(sp_md_scroll_id(.Detail))
+		sk_lay(W, h)
+		box, ok := sk_box("sp_sk_body")
+		pane := clay.GetElementData(sp_md_scroll_id(.Detail))
+		if !testing.expectf(t, ok && pane.found, "%v: the body box and the detail", h) do continue
+		view := pane.boundingBox
+		testing.expectf(t, box.height <= view.height * SP_MD_BOX_SHARE + 1, "%v: the box (%.0f) at most %.0f%% of the detail's view (%.0f)", h, box.height, SP_MD_BOX_SHARE * 100, view.height)
+		at := [2]f32{box.x + box.width / 2, box.y + min(box.height / 2, 20)}
+		seen := false
+		for _ in 0 ..< 400 {
+			chrome_scroll(at, {0, -3})
+			cmds := ui_layout(W, h)
+			for i in 0 ..< cmds.length {
+				rc := clay.RenderCommandArray_Get(&cmds, i)
+				if rc.commandType != .Text do continue
+				if string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]) != "GOVERNANCE" do continue
+				b := rc.boundingBox
+				if b.y >= view.y && b.y + b.height <= view.y + view.height do seen = true
+			}
+			if seen do break
+		}
+		testing.expectf(t, seen, "%v: GOVERNANCE, below the box, reached with the wheel over the box", h)
+	}
 }

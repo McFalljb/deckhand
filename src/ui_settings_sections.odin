@@ -1023,9 +1023,9 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Folders_Forget_Start:
 		if sp_missing_project_count() > 0 && !atlas_op_in_flight(.Projects_Forget_Missing) do sp_md_confirm_open(SP_FORGET_CONFIRM)
 	case .Folders_Forget_Confirm:
-		if !sp_md_confirm_shown(SP_FORGET_CONFIRM) || atlas_op_in_flight(.Projects_Forget_Missing) do break
+		if !sp_md_confirm_shown(SP_FORGET_CONFIRM) || atlas_op_in_flight(.Projects_Forget_Missing) || sp_missing_project_count() == 0 do break // no cwds: the core takes every one
 		sp_md_confirm_close()
-		_ = atlas_op_start(.Projects_Forget_Missing, core.Projects_Forget_Missing{})
+		_ = atlas_op_start(.Projects_Forget_Missing, sp_forget_missing_cmd()) // the listed folders only
 	case .Atlas_Dial_Set:
 		ui_do_checked(core.Set_Safety_Dial{area = core.Safety_Area(h.idx), level = core.Safety_Dial(h.idx2)}, "Safety dial")
 	case .Atlas_Budget_Preset:
@@ -1136,6 +1136,22 @@ sp_missing_project_count :: proc() -> int {
 	return n
 }
 
+// The projects the confirmation lists, in its order (temp).
+sp_missing_projects :: proc() -> []core.Project {
+	out := make([dynamic]core.Project, 0, 8, context.temp_allocator)
+	for p in state.projects do if sp_missing_project(p) do append(&out, p)
+	return out[:]
+}
+
+// Remove's command: exactly the folders the confirmation lists (not every project whose folder is
+// gone by the time the core runs it).
+sp_forget_missing_cmd :: proc() -> core.Projects_Forget_Missing {
+	ps := sp_missing_projects()
+	cwds := make([]string, len(ps), context.temp_allocator)
+	for p, i in ps do cwds[i] = p.cwd
+	return {cwds = cwds}
+}
+
 // The Folders card's row, hidden while there is none; Remove… asks inline, listing them.
 @(private = "file")
 sp_missing_projects_row :: proc() {
@@ -1152,7 +1168,7 @@ sp_missing_projects_row :: proc() {
 	if !asking do return
 	room := max(spage.card_w - px(2 * SP_3), px(120))
 	names := make([dynamic]string, 0, n, context.temp_allocator)
-	for p in state.projects do if sp_missing_project(p) do append(&names, fmt.tprintf("%s  %s", core.project_name(p), core.fs_display(p.cwd)))
+	for p in sp_missing_projects() do append(&names, fmt.tprintf("%s  %s", core.project_name(p), core.fs_display(p.cwd)))
 	noun := n == 1 ? "project" : "projects"
 	text := fmt.tprintf("Remove %d missing %s from Deckhand's list? Their session history stays on disk; a project comes back if its folder does.", n, noun)
 	sp_row_confirm(clay.ID("sp_forget_confirm"), text, fmt.tprintf("Remove %d", n), {kind = .Folders_Forget_Confirm}, busy, room, strings.join(names[:], "\n", context.temp_allocator))

@@ -1,13 +1,26 @@
 // Settings › Extensions & Mods in a browser: the installed Lua mods (mod_list) as a master-detail
 // (MasterDetail.tsx), with Disable and Revert in the detail's header (a browser may send mod_disable
-// and mod_revert); Approve and Reload are at the Mac.
+// and mod_revert); Approve or Enable, and Reload, show greyed with "At your Mac" (modMacLabels, as
+// the native detail offers them). While mods are paused (mod_list's `paused`),
+// Resume mods shows greyed with "At your Mac": resuming is this Mac's user's (set_mods_paused).
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { type ModItem, type ModListData } from "../atlas/shared.ts";
-import { AT_YOUR_MAC, dayLabel, Facts, MasterDetail, mdCurrent, type MdDetail, type MdRow } from "./MasterDetail.tsx";
+import { AT_YOUR_MAC, dayLabel, Facts, MacActions, MasterDetail, mdCurrent, type MdDetail, type MdRow } from "./MasterDetail.tsx";
 
 const warnStatus = (m: ModItem) => m.status === "disabled_blame" || m.status === "pending_approval";
+
+// The mod's buttons only this Mac's user may press, as native offers them (atlas_mod_actions):
+// Approve (a pending change) or Enable (disabled, with an approved version), then Reload (loaded).
+export function modMacLabels(m: ModItem): string[] {
+  const disabled = m.status === "disabled" || m.status === "disabled_blame";
+  const out: string[] = [];
+  if (m.status === "pending_approval" || (m.pending_caps || []).length > 0 || m.status === "out_of_band") out.push("Approve");
+  else if (disabled && m.hash) out.push("Enable");
+  if (m.status === "loaded") out.push("Reload");
+  return out;
+}
 
 // The list loads with link.run (an inline error, no toast); Disable and Revert use app.run, which
 // toasts a failure itself.
@@ -15,6 +28,7 @@ export function ModsList() {
   const app = useApp();
   const phone = app.phone;
   const [mods, setMods] = useState<ModItem[]>([]);
+  const [paused, setPaused] = useState(false);
   const [chosen, setChosen] = useState<string | null>(null);
   const [modsLoading, setModsLoading] = useState(false);
   const [modsMsg, setModsMsg] = useState("");
@@ -32,6 +46,7 @@ export function ModsList() {
     }
     const data = (r.data || {}) as ModListData;
     setMods(Array.isArray(data.mods) ? data.mods : []);
+    setPaused(!!data.paused);
     setModsMsg("");
   };
 
@@ -72,11 +87,7 @@ export function ModsList() {
             <button type="button" class="btn small" onClick={() => void revertMod(m.id)}>
               Revert
             </button>
-            {m.status === "pending_approval" ? (
-              <button type="button" class="btn small" disabled title={AT_YOUR_MAC}>
-                Approve
-              </button>
-            ) : null}
+            {modMacLabels(m).length ? <MacActions labels={modMacLabels(m)} /> : null}
           </>
         ),
         body: (
@@ -103,7 +114,16 @@ export function ModsList() {
     <div class="set-md-page set-readonly">
       <div class="atlas-panel-bar">
         <h3>Installed Lua Mods</h3>
+        {paused ? <span class="atlas-tag warn">Paused</span> : null}
         <span class="spacer" />
+        {paused ? (
+          <>
+            <button type="button" class="btn small" disabled title={AT_YOUR_MAC}>
+              Resume mods
+            </button>
+            <span class="set-md-at-mac">{AT_YOUR_MAC}</span>
+          </>
+        ) : null}
         <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
           {modsLoading ? "Loading…" : "Refresh"}
         </button>
@@ -116,7 +136,7 @@ export function ModsList() {
       {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
       <MasterDetail
         name="Mods"
-        head={<div class="md-group">MODS ({mods.length})</div>}
+        head={<div class="set-md-group">MODS ({mods.length})</div>}
         rows={rows}
         current={current}
         onSelect={setChosen}

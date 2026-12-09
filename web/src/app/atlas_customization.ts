@@ -311,6 +311,7 @@ export function parseSkillsInventory(raw: unknown): SkillsInventoryData {
           matches_project: s.matches_project === undefined ? undefined : asBool(s.matches_project),
           scope_harnesses: asStrArray(s.scope_harnesses),
           scope_projects: asStrArray(s.scope_projects),
+          scope_projects_other: Math.max(0, Math.floor(asNum(s.scope_projects_other))),
           scope_models: asStrArray(s.scope_models),
           scope_invalid: asBool(s.scope_invalid),
           path: asStr(s.path),
@@ -519,9 +520,92 @@ export function skillStatusLabel(status: string): string {
   }
 }
 
-// Where a skill came from (the window's "Atlas learned" badge is created_by == "agent").
+// Where a skill came from, as the window's badge says it ("Atlas learned" is created_by == "agent").
 export function skillOriginLabel(createdBy: string): string {
-  return createdBy === "agent" ? "Atlas learned" : "User";
+  return createdBy === "agent" ? "Atlas learned" : "Deckhand";
+}
+
+// Who made it, as the window's "Created by" fact says it.
+export function skillCreatedBy(createdBy: string): string {
+  return createdBy === "agent" ? "Atlas" : "You";
+}
+
+// ---- a subagent profile's frontmatter lint: the window's row badge ("N lint") ----
+
+function fmIsFence(line: string): boolean {
+  return line.startsWith("---") && /^[ \t]*$/.test(line.slice(3));
+}
+
+function fmStripComment(raw: string): string {
+  const s = raw.trim();
+  if (!s || s[0] === '"' || s[0] === "'") return s;
+  for (let i = 0; i < s.length; i++) if (s[i] === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t")) return s.slice(0, i).trim();
+  return s;
+}
+
+function fmUnquote(raw: string): string {
+  const s = raw.trim();
+  const m = /^"((?:[^"\\]|\\.)*)"[ \t]*(#.*)?$/.exec(s) ?? /^'((?:[^']|'')*)'[ \t]*(#.*)?$/.exec(s);
+  if (m) return s[0] === '"' ? m[1].replace(/\\(.)/g, (_, c) => ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[c] ?? c) : m[1].replace(/''/g, "'");
+  return fmStripComment(s);
+}
+
+function fmInlineList(raw: string): string[] {
+  const s = fmStripComment(raw);
+  if (!s) return [];
+  const inner = s.length >= 2 && s[0] === "[" && s[s.length - 1] === "]" ? s.slice(1, -1) : s;
+  return (inner.match(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+/g) ?? []).map(fmUnquote).filter(Boolean);
+}
+
+// How many frontmatter problems the window's lint finds in a profile's text (core
+// subagent_lint_raw_frontmatter, src/core/subagent_frontmatter.odin): an unclosed or keyless block,
+// a malformed line, an invalid mode, thinking or harness.
+export function subagentLintCount(raw: string): number {
+  const s = raw.replace(/\0/g, "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const nl0 = s.indexOf("\n");
+  if (nl0 < 0 || !fmIsFence(s.slice(0, nl0))) return 0;
+  const lines = s.slice(nl0 + 1).split("\n");
+  if (fmIsFence(lines[0]) || /^[ \t]*$/.test(lines[0])) return 0;
+  const end = lines.findIndex(fmIsFence);
+  if (end < 0) return 1;
+  const fm = lines.slice(0, end);
+  if (!fm.some((l) => /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/.test(l))) return 1;
+  let n = 0;
+  for (let i = 0; i < fm.length; ) {
+    const l = fm[i];
+    const lt = l.trim();
+    if (!lt || lt.startsWith("#") || l[0] === " " || l[0] === "\t") {
+      i++;
+      continue;
+    }
+    const colon = lt.indexOf(":");
+    if (colon <= 0) {
+      n++;
+      i++;
+      continue;
+    }
+    const k = lt.slice(0, colon).trim().toLowerCase();
+    const v = lt.slice(colon + 1).trim();
+    i++;
+    if (k === "mode") {
+      if (!["", "writer", "read-only", "readonly"].includes(fmUnquote(v).trim().toLowerCase())) n++;
+    } else if (k === "thinking") {
+      if (!["", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(fmUnquote(v).trim().toLowerCase())) n++;
+    } else if (k === "harnesses") {
+      let hs: string[] = [];
+      if (fmStripComment(v) === "") {
+        for (; i < fm.length; i++) {
+          const t = fm[i].trim();
+          if (!t || t.startsWith("#") || t === "-") continue;
+          if (!t.startsWith("- ")) break;
+          const item = fmUnquote(t.slice(2));
+          if (item) hs.push(item);
+        }
+      } else hs = fmInlineList(v);
+      n += hs.filter((h) => !["pi", "claude", "agy", "copilot", "codex"].includes(h.trim().toLowerCase())).length;
+    }
+  }
+  return n;
 }
 
 export function filterSkills(

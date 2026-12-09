@@ -581,7 +581,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	}
 
 	// Build 1,200 local projects plus special entries (focused, open, pinned, remote, temp, chats)
-	// and verify option ordering, 12-row cap, substring search, and moved/missing assigned project retention.
+	// and verify option ordering, no 12-row cap, search, and moved/missing assigned project retention.
 	projs := make([dynamic]core.Project, 0, 1210, context.temp_allocator)
 	for i in 0 ..< 1200 {
 		append(&projs, core.Project{
@@ -612,32 +612,32 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	state.sidebar.pinned_projects = pinned
 
 	selected_init := [1]string{"/moved/legacy-repo"}
-	all_opts := atlas_skill_picker_collect_all(selected_init[:], "/fake/workspace/focused-app", context.temp_allocator)
+	// the one project picker's options (sp_project_options; its own test has the rest of the order)
+	all_opts := sp_project_options(selected_init[:])
 
-	// Excluded projects must never appear; moved selected project MUST appear.
+	// Excluded projects must never appear; the moved selected project must, checked and badged.
 	for o in all_opts {
-		testing.expect(t, o.name != "remote-one" && o.name != "temp-one" && o.name != "chats-one", "excluded project leaked into picker")
+		testing.expect(t, o.label != "remote-one" && o.label != "temp-one" && o.label != "chats-one", "excluded project leaked into picker")
+	}
+	testing.expect_value(t, len(all_opts), 1204) // uncapped (ui_picker virtualizes): 1200 + pinned + open + focused + moved selected
+	if len(all_opts) == 1204 {
+		testing.expect_value(t, all_opts[0].id, "/moved/legacy-repo")
+		testing.expect(t, all_opts[0].checked && all_opts[0].badge == "missing", "currently selected missing/moved project sorts first, checked")
+		testing.expect_value(t, all_opts[1].id, "/fake/workspace/open-app") // open
+		testing.expect_value(t, all_opts[2].id, "/fake/workspace/pinned-app") // then pinned
+		testing.expect_value(t, all_opts[3].id, "/fake/workspace/proj-1199") // then the newest
+		testing.expect_value(t, all_opts[4].id, "/fake/workspace/proj-1198")
 	}
 
-	vis, total := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "", 0, context.temp_allocator)
-	testing.expect_value(t, len(vis), 1204) // uncapped: virtualized by ui_picker
-	testing.expect_value(t, total, 1204) // 1200 + pinned + open + focused + moved selected
-	testing.expect_value(t, vis[0].canonical, "/moved/legacy-repo")
-	testing.expect(t, vis[0].selected, "currently selected missing/moved project must sort first")
-	testing.expect_value(t, vis[1].canonical, "/fake/workspace/focused-app")
-	testing.expect(t, vis[1].focused, "focused project sorts right after selected")
-	testing.expect_value(t, vis[2].canonical, "/fake/workspace/open-app")
-	testing.expect(t, vis[2].open, "open-session project sorts after focused")
-	testing.expect_value(t, vis[3].canonical, "/fake/workspace/pinned-app")
-	testing.expect(t, vis[3].pinned, "pinned project sorts after open")
-	testing.expect_value(t, vis[4].canonical, "/fake/workspace/proj-1199")
-	testing.expect_value(t, vis[5].canonical, "/fake/workspace/proj-1198")
-
-	// Substring filtering across all 1,200+ projects finds deep match beyond row 12.
-	vis_q, total_q := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "proj-0042", 0, context.temp_allocator)
-	testing.expect_value(t, total_q, 1)
-	testing.expect_value(t, len(vis_q), 1)
-	testing.expect_value(t, vis_q[0].canonical, "/fake/workspace/proj-0042")
+	// Search across all 1,200+ projects finds a deep match beyond row 12.
+	hits := 0
+	for o in all_opts {
+		if _, _, _, ok := picker_score_option("proj-0042", o); ok {
+			hits += 1
+			testing.expect_value(t, o.id, "/fake/workspace/proj-0042")
+		}
+	}
+	testing.expect_value(t, hits, 1)
 
 	// Scope pill label formatting
 	p1 := [1]string{"/a/deckhand"}

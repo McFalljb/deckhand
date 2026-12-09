@@ -610,3 +610,113 @@ settings_subagents_keys :: proc(t: ^testing.T) {
 	settings_page_key(&esc)
 	testing.expect(t, !sp_sub.new_open, "Esc closes New")
 }
+
+// A row picked closes + New subagent and Adopt all… (else they kept the detail); unsaved changes
+// ask in the detail wherever the pick comes from (a click with New open, ↑/↓ in a narrow list, a
+// Settings search result), and a narrow window shows it. A selected profile gone (deleted) falls
+// back to the first row of the list as filtered, not of another filter.
+@(test)
+settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, proj := sub_setup()
+	defer sub_teardown(base)
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	sub_load(proj)
+	W, H :: 1440, 900
+	esc := sub_key(.ESCAPE)
+	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-03")})
+	sub_lay(W, H)
+	settings_ex_click({kind = .Sub_New_Toggle})
+	sp_clear_active_field()
+	sub_lay(W, H)
+	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-04")})
+	testing.expect(t, !sp_sub.new_open, "a pick closes New")
+	sub_lay(W, H)
+	testing.expect_value(t, sp_sub.draft.role, "custom-04")
+	settings_ex_click({kind = .Sub_Adopt_All_Start})
+	sub_lay(W, H)
+	testing.expect(t, sp_sub.adopt_all_open, "Adopt all open")
+	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-05")})
+	testing.expect(t, !sp_sub.adopt_all_open, "a pick closes Adopt all")
+	sub_lay(W, H)
+	testing.expect_value(t, sp_sub.draft.role, "custom-05")
+
+	asked :: proc(t: ^testing.T, what: string, w, h: f32, loc := #caller_location) {
+		cmds := sub_lay(w, h)
+		testing.expect(t, sp_md_confirm_shown("discard") && sp_sub.pending_switch_active, what, loc = loc)
+		testing.expect_value(t, sp_sub.draft.role, "custom-05", loc = loc)
+		testing.expect(t, strings.contains(sub_texts(cmds), "Discard"), what, loc = loc)
+		_, shown := sub_box("sp_md_confirm")
+		testing.expect(t, shown, what, loc = loc)
+	}
+	tf_set(&sp_sub.draft.desc_field, "Edited")
+	sub_lay(W, H)
+	// New open, then a row: New closes, the question stays through the next layouts
+	settings_ex_click({kind = .Sub_New_Toggle})
+	sp_clear_active_field()
+	sub_lay(W, H)
+	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-06")})
+	asked(t, "New: asked", W, H)
+	settings_page_key(&esc)
+	// narrow, the list shown: ↓ asks, and the detail shows the question
+	sp_md_back()
+	sub_lay(800, 600)
+	down := sub_key(.DOWN)
+	settings_page_key(&down)
+	asked(t, "narrow ↓: asked", 800, 600)
+	testing.expect(t, sp_md_showing_detail(), "narrow: the detail")
+	settings_page_key(&esc)
+	// a Settings search result
+	settings_ex_click({kind = .Search_Jump_Subagent, idx = sub_find("custom-07")})
+	asked(t, "search: asked", 800, 600)
+	settings_page_key(&esc)
+	settings_ex_click({kind = .Sub_Form_Revert})
+
+	// the selected project profile deleted: the Project filter's first row, not worker
+	sp_sub.filter = .Project
+	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("proj-agent-2")})
+	sub_lay(W, H)
+	sp_sections_set_str(&sp_sub.sel_key, "gone/proj-agent-x")
+	sub_lay(W, H)
+	testing.expect(t, strings.has_prefix(sp_sub.draft.role, "proj-agent-"), "within the filter")
+	sp_sub.filter = .All
+}
+
+// A scope saved at a linked worktree's path names the repo, as the project picker does, not the
+// worktree's folder: in the form's Projects row and in an archived profile's facts.
+@(test)
+settings_subagents_scope_names_the_repo :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, proj := sub_setup()
+	defer sub_teardown(base)
+	repo := fmt.tprintf("%s/org/app", base)
+	wt := fmt.tprintf("%s/org/app-wt/fix-x", base)
+	gitdir := fmt.tprintf("%s/.git/worktrees/fix-x", repo)
+	os.make_directory_all(gitdir)
+	os.make_directory_all(wt)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt))
+	if !testing.expect_value(t, sp_project_name(core.scope_canonical_project(wt)), "app") do return
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	sub_load(proj)
+	W, H :: 1440, 900
+	scoped := []string{wt}
+	i := sub_find("custom-03")
+	atlas_page.subagent_profiles.profiles[i].projects = scoped
+	atlas_page.subagent_profiles.archived[0].projects = scoped
+	settings_ex_click({kind = .Sub_Select_Profile, idx = i})
+	texts := sub_texts(sub_lay(W, H))
+	testing.expect(t, strings.contains(texts, "\napp\n"), "the form: app")
+	testing.expect(t, !strings.contains(texts, "fix-x"), "the form: not fix-x")
+	settings_ex_click({kind = .Sub_Select_Archived, idx = 0})
+	texts = sub_texts(sub_lay(W, H))
+	testing.expect(t, strings.contains(texts, "\napp\n"), "archived: app")
+	testing.expect(t, !strings.contains(texts, "fix-x"), "archived: not fix-x")
+	atlas_page.subagent_profiles.profiles[i].projects = nil
+	atlas_page.subagent_profiles.archived[0].projects = nil
+}

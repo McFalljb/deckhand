@@ -4,43 +4,46 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
-import { type PolicyItem, type PolicyListData, policyTitle, policyWhatChanges } from "../atlas/shared.ts";
+import { baseName, type PolicyItem, type PolicyListData, policyHarnessNames, policyKindLabel, policyRuleLabel, policyWhat } from "../atlas/shared.ts";
 import { RefreshBar } from "./RefreshBar.tsx";
 import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, ScrollText, type MdDetail, type MdRow } from "./MasterDetail.tsx";
 
 const stateBadge = (p: PolicyItem) => (p.enabled ? (p.shadow_active ? { text: "Shadow", warn: true } : "On") : "Off");
 const csv = (s: string, none: string) => (s || "").trim() || none;
+const projectNames = (s: string) => (s || "").split(",").map((p) => p.trim()).filter(Boolean).map(baseName).join(", ") || "All projects";
 
 function policyDetail(p: PolicyItem): MdDetail {
   return {
     title: p.id,
-    badges: [p.enabled ? "Enabled" : "Disabled", p.shadow_active ? { text: "Shadow mode", warn: true } : ""],
+    badges: [policyKindLabel(p.kind), p.enabled ? "Enabled" : "Disabled", p.shadow_active ? { text: "Shadow mode", warn: true } : ""],
     actions: <MacActions labels={["Edit", p.enabled ? "Disable" : "Enable"]} />,
     body: (
       <>
-        <p class="small">
-          <strong>{policyTitle(p.kind)}</strong>
-        </p>
-        <p class="small">{policyWhatChanges(p.kind, p.threshold)}</p>
+        {policyWhat(p.kind, p.threshold, p.rule) ? <p class="small">{policyWhat(p.kind, p.threshold, p.rule)}</p> : null}
         {p.why ? <p class="muted small">Why: {p.why}</p> : null}
         <Facts
           rows={[
-            ["Kind", p.kind],
-            ["Rule", p.rule ?? ""],
+            ["Kind", policyKindLabel(p.kind)],
+            ["Rule", policyRuleLabel(p.rule)],
             ["Threshold", String(p.threshold)],
-            ["Max/session", String(p.max_triggers_per_session)],
-            ["Harnesses", csv(p.scope_harnesses, "All")],
-            ["Projects", csv(p.scope_projects, "All")],
-            ["Models", csv(p.scope_models, "All")],
+            ["Max per session", String(p.max_triggers_per_session)],
+            ["Harnesses", policyHarnessNames(p.scope_harnesses)],
+            ["Projects", projectNames(p.scope_projects)],
+            ["Models", csv(p.scope_models, "All models")],
             ["Shadow mode", p.shadow_mode ? (p.shadow_until_ts ? `Until ${dayLabel(p.shadow_until_ts)}` : "On") : "Off"],
-            ["Shadow hits (7d)", p.shadow_mode || p.shadow_hits_7d ? String(p.shadow_hits_7d) : ""],
+            ["Shadow hits (7 days)", p.shadow_mode || p.shadow_hits_7d ? String(p.shadow_hits_7d) : ""],
             ["Created by", p.created_by],
             ["Created", dayLabel(p.created_ts)],
             ["Updated", dayLabel(p.updated_ts)],
           ]}
         />
         {p.shadow_summary ? <p class="muted small">{p.shadow_summary}</p> : null}
-        {p.nudge_text ? <ScrollText label="Nudge text" text={p.nudge_text} /> : null}
+        {p.nudge_text ? (
+          <>
+            <p class="muted small">What the agent is told</p>
+            <ScrollText label="What the agent is told" text={p.nudge_text} />
+          </>
+        ) : null}
       </>
     ),
   };
@@ -67,7 +70,7 @@ export function PoliciesPage() {
   useEffect(() => {
     void load();
   }, []);
-  const rows: MdRow[] = policies.map((p) => ({ id: p.id, title: p.id, badges: [stateBadge(p)], sub: p.rule ? `${p.kind} · ${p.rule}` : p.kind }));
+  const rows: MdRow[] = policies.map((p) => ({ id: p.id, title: p.id, badges: [stateBadge(p)], sub: p.rule ? `${policyKindLabel(p.kind)} · ${policyRuleLabel(p.rule)}` : policyKindLabel(p.kind) }));
   const current = mdCurrent(rows, chosen, app.phone);
   const sel = policies.find((p) => p.id === current);
   return (
@@ -79,7 +82,7 @@ export function PoliciesPage() {
       <p class="muted small">Runtime policies watch pi, Claude Code and Codex tabs for error or retry loops, with no extra model calls. Creating, editing and turning policies on or off are at your Mac.</p>
       <MasterDetail
         name="Policies"
-        head={<div class="md-group">POLICIES ({policies.length})</div>}
+        head={<div class="set-md-group">POLICIES ({policies.length})</div>}
         rows={rows}
         current={current}
         onSelect={setChosen}

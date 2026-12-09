@@ -268,7 +268,8 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 pt_key :: proc(k: sapp.Keycode) -> sapp.Event {return {type = .KEY_DOWN, key_code = k}}
 
 // Missing folders: count, exclusions, hidden at 0, the inline confirmation (Esc and Cancel close
-// it), and Remove sending projects_forget_missing, its reply's count in the toast.
+// it), and Remove sending projects_forget_missing with the listed folders only (one gone since
+// the last scan stays), its reply's count in the toast.
 @(test)
 settings_polish_folders_remove_missing :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -299,7 +300,10 @@ settings_polish_folders_remove_missing :: proc(t: ^testing.T) {
 	add(6, fmt.tprintf("%s-remote", gone), true, machine = 2) // another machine's: not this Mac's list
 	add(7, fmt.tprintf("%s/code/proj2", base), false) // there
 	os.make_directory_all(fmt.tprintf("%s/code/proj2", base))
+	add(8, fmt.tprintf("%s-unscanned", gone), false) // gone since the last scan: not listed, so not sent
 	testing.expect_value(t, sp_missing_project_count(), 2)
+	cmd := sp_forget_missing_cmd()
+	testing.expectf(t, len(cmd.cwds) == 2 && cmd.cwds[0] == fmt.tprintf("%s-a", gone) && cmd.cwds[1] == fmt.tprintf("%s-b", gone), "Remove sends the listed folders only: %v", cmd.cwds)
 
 	pt_lay(1440, 900)
 	b, ok := pt_box("sp_forget_start")
@@ -347,6 +351,9 @@ settings_polish_folders_remove_missing :: proc(t: ^testing.T) {
 	_, shown = pt_box("sp_forget_start")
 	testing.expect(t, !shown, "back at 0: the row hides")
 	for p in state.projects do testing.expectf(t, p.id != 2 && p.id != 3, "project %d left the list", p.id)
+	kept := false
+	for p in state.projects do if p.id == 8 do kept = true
+	testing.expect(t, kept, "the project the confirmation did not list stays")
 }
 
 // The sidebar's Show hidden view links to the row; the link opens Settings at Folders.

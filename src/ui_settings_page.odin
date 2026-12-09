@@ -12,7 +12,8 @@ package main
 //   - ui_settings_instructions.odin: Instructions + Propose repo AGENTS.md.
 //   - ui_settings_subagents.odin: Master-Detail Subagents (all 15 YAML keys, Form/Raw/Preview).
 //   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint/verify).
-//   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD + Extensions & Mods.
+//   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD (and the Mods' Run check and clicks).
+//   - ui_settings_mods.odin: Extensions & Mods.
 //   - ui_settings_md.odin: the master-detail layout they share, sp_ex_btn; ui_project_picker.odin.
 
 import "base:runtime"
@@ -135,7 +136,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Sub_Clone_Cancel,
 	Sub_Reset_Start,
 	Sub_Reset_Confirm,
-	Sub_Reset_Cancel,
 	Sub_Adopt_All_Start,
 	Sub_Adopt_All_Archive,
 	Sub_Adopt_All_Confirm,
@@ -229,6 +229,7 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Pol_Suggest_Run,
 	Pol_Refresh,
 	Pol_Search_Box,
+	Pol_Discard, // "Discard your changes?" (a row picked while the editor has changes): its Discard
 	// Extensions & Mods
 	Mod_Run_Check,
 	Mod_Search_Box,
@@ -910,31 +911,39 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Subagents, true
-		sp_sub_select_profile_idx(h.idx)
+		sp_md_frame_begin(.Subagents) // now: a section switch would close the question below
+		sp_sub_pick(.Profile, h.idx) // unsaved changes ask first; narrow: the detail shows
 		return
 	case .Search_Jump_Skill:
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Skills, true
-		sp_skill_select_deckhand_idx(h.idx)
+		sp_md_frame_begin(.Skills) // now: a section switch would close the question below
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_pick({.Deckhand, h.idx}) // unsaved edits ask first
 		return
 	case .Search_Jump_Native_Skill:
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Skills, true
-		sp_skill_select_native_idx(h.idx)
+		sp_md_frame_begin(.Skills)
+		if h.idx >= 0 && h.idx < len(atlas_page.native_skills) do sp_skill_pick({.Native, h.idx})
 		return
 	case .Search_Jump_Policy:
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Policies, true
-		sp_pol_select_idx(h.idx)
+		sp_md_frame_begin(.Policies)
+		sp_pol_pick(h.idx)
 		return
 	case .Search_Jump_Mod:
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Mods, true
 		sp_ensure_section_resources(.Mods)
+		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
+			sp_mods_select_idx(h.idx)
+			sp_md_jump(.Mods)
+		}
 		return
 	case .Nav_Section:
 		sp_edit_end()

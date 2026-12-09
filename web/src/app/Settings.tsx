@@ -218,9 +218,18 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!app.phone) search.current?.focus();
   }, []);
+  // a phone's list position, kept while an item shows: Back returns to it (native keeps the row too)
+  const listTop = useRef(0);
   useEffect(() => {
     body.current?.scrollTo(0, 0);
-  }, [section, phoneSection, phoneDetail?.title]);
+    listTop.current = 0;
+  }, [section, phoneSection]);
+  useEffect(() => {
+    body.current?.scrollTo(0, phoneDetail ? 0 : listTop.current);
+  }, [phoneDetail?.title]);
+  const keepListTop = () => {
+    if (!phoneDetail && body.current) listTop.current = body.current.scrollTop;
+  };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     if (query) setQuery("");
@@ -246,7 +255,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           <IconButton icon="back" label="Back" run={() => (item ? item.back() : sec && !q ? setPhoneSection(null) : onClose())} />
           <span class="bar-title">{item ? item.title : sec && !q ? sec.name : "Settings"}</span>
         </header>
-        <div class={"set-body" + (item ? " md-item" : "")} ref={body}>
+        <div class={"set-body" + (item ? " set-md-item" : "")} ref={body} onScroll={keepListTop}>
           {item ? null : searchBox}
           {!set ? (
             <p class="empty">Loading…</p>

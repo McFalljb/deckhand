@@ -15,6 +15,7 @@ import {
   parseSkillsInventory,
   removedSkills,
   SKILL_FILTERS,
+  skillCreatedBy,
   skillOriginLabel,
   skillStatusLabel,
   type AdoptionItem,
@@ -29,7 +30,8 @@ import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, type MdDetail, ty
 
 const natKey = (ns: NativeSkillItem) => `nat:${ns.harness}:${ns.account}:${ns.source_path}`;
 const harnessList = (hs: string[]) => (hs.length ? hs.map(harnessShortLabel).join(", ") : "All harnesses");
-const projectList = (ps: string[]) => (ps.length ? ps.map(baseName).join(", ") : "All projects");
+// "All projects" for none (the window's sp_skill_projects), else their names (and how many more).
+const projectList = (ps: string[], other = 0) => (ps.length || other ? ps.map(baseName).join(", ") + (other ? ` (+${other} more)` : "") : "All projects");
 const removedOrigin = (a: AdoptionItem) => (a.kind === "native_skill_removed" ? "Native" : "Deckhand");
 
 function deckhandDetail(sk: DeckhandSkillItem): MdDetail {
@@ -37,13 +39,13 @@ function deckhandDetail(sk: DeckhandSkillItem): MdDetail {
   const piNativeWins = sk.shadowed_by.some((sh) => sh.pi_native_wins);
   return {
     title: sk.name,
-    badges: [skillStatusLabel(sk.status), skillOriginLabel(sk.created_by), sk.locked ? "Locked" : "", sk.pinned ? "Pinned" : "", sk.version ? `v${sk.version}` : ""],
-    actions: <MacActions labels={archived ? ["Restore", "Delete permanently…"] : ["Delete…"]} />,
+    badges: [skillStatusLabel(sk.status), skillOriginLabel(sk.created_by), sk.locked ? "Locked" : "", sk.scope_invalid ? { text: "Scope unreadable", warn: true } : "", sk.pinned ? "Pinned" : "", sk.version ? `v${sk.version}` : ""],
+    actions: <MacActions labels={archived ? ["Restore", "Delete permanently…"] : sk.assets.dirty ? ["Sync updated files", "Delete…"] : ["Delete…"]} />,
     body: (
       <>
         {sk.description ? <p class="small">{sk.description}</p> : null}
         {archived ? <p class="muted small">Archived: agents don't load it. Restore it or delete it permanently at your Mac.</p> : null}
-        {sk.assets.dirty ? <p class="small atlas-warn-line">{warnLine("Files changed since the last sync: Sync Updated at your Mac.")}</p> : null}
+        {sk.assets.dirty && !archived ? <p class="small atlas-warn-line">{warnLine("Its files changed since they were last synced to your harnesses: Sync updated files.")}</p> : null}
         {sk.scope_invalid ? <p class="small atlas-warn-line">{warnLine("Its scope can't be read: fix it at your Mac.")}</p> : null}
         {sk.shadowed_by.length ? (
           <div class="atlas-shadow-banner">
@@ -61,19 +63,19 @@ function deckhandDetail(sk: DeckhandSkillItem): MdDetail {
         ) : null}
         <Facts
           rows={[
-            ["Source", skillOriginLabel(sk.created_by)],
+            ["Created by", skillCreatedBy(sk.created_by)],
             ["Status", skillStatusLabel(sk.status)],
             ["Version", sk.version ? `v${sk.version}` : ""],
             ["Uses", `${sk.usage_count} ${sk.usage_count === 1 ? "use" : "uses"}`],
             ["Last used", sk.last_used_ts ? dayLabel(sk.last_used_ts) : "Never"],
             ["Harnesses", harnessList(sk.scope_harnesses)],
-            ["Projects", projectList(sk.scope_projects) + (sk.scope_projects_other ? ` (+${sk.scope_projects_other} more)` : "")],
+            ["Projects", projectList(sk.scope_projects, sk.scope_projects_other)],
             ["Models", sk.scope_models.length ? sk.scope_models.join(", ") : "All models"],
             ["Locked", sk.locked ? "Yes: Atlas can't change it" : "No"],
             ["Pinned", sk.pinned ? "Yes: it never goes stale" : "No"],
             ["Atlas patches", sk.allow_atlas_patches ? "Allowed" : "Not allowed"],
             ["Files", sk.assets.has_assets ? `${sk.assets.file_count} ${sk.assets.file_count === 1 ? "file" : "files"} · ${formatBytes(sk.assets.total_bytes)}${sk.assets.trusted ? " · trusted" : " · not trusted"}` : ""],
-            ["Needs sync", sk.assets.dirty ? "Yes, at your Mac" : ""],
+            ["Needs sync", sk.assets.dirty && !archived ? "Yes: its files changed since the last sync" : ""],
             ["Evidence", sk.evidence],
             ["Path", sk.path ? <span class="mono">{sk.path}</span> : ""],
           ]}
@@ -86,7 +88,7 @@ function deckhandDetail(sk: DeckhandSkillItem): MdDetail {
 function nativeDetail(ns: NativeSkillItem): MdDetail {
   return {
     title: ns.name,
-    badges: [`Native · ${harnessShortLabel(ns.harness)} (${ns.account})`, ns.is_symlink || ns.has_symlink_ancestor ? "Symlink" : "", ns.already_in_deckhand ? { text: "Already in Deckhand", warn: true } : ""],
+    badges: [`Native · ${harnessShortLabel(ns.harness)} (${ns.account})`, ns.is_symlink || ns.has_symlink_ancestor ? "Link" : "", ns.already_in_deckhand ? { text: "Already in Deckhand", warn: true } : ""],
     actions: <MacActions labels={ns.can_remove ? ["Adopt…", "Delete…"] : ["Adopt…"]} />,
     body: (
       <>
@@ -171,6 +173,7 @@ export function SkillsPage() {
         sk.locked ? "Locked" : "",
         sk.shadowed_by.length && sk.status !== "archived" ? { text: "Shadowed", warn: true } : "",
         sk.assets.dirty && sk.status !== "archived" ? { text: "Needs sync", warn: true } : "",
+        sk.scope_invalid ? { text: "Scope unreadable", warn: true } : "",
       ],
       sub: `${sk.usage_count} ${sk.usage_count === 1 ? "use" : "uses"}${sk.last_used_ts ? ` · last ${dayLabel(sk.last_used_ts)}` : ""} · ${harnessList(sk.scope_harnesses)}${sk.scope_projects.length ? ` · Only: ${projectList(sk.scope_projects)}` : ""}`,
     })),
@@ -186,7 +189,7 @@ export function SkillsPage() {
       id: natKey(ns),
       title: ns.name,
       group: "Native skills",
-      badges: [`Native · ${harnessShortLabel(ns.harness)}`, ns.already_in_deckhand ? { text: "Already in Deckhand", warn: true } : ""],
+      badges: [`Native · ${harnessShortLabel(ns.harness)}`, ns.already_in_deckhand ? { text: "Already in Deckhand", warn: true } : "", ns.is_symlink ? "Link" : ""],
       sub: ns.description || ns.source_path,
     })),
   ];
@@ -208,7 +211,7 @@ export function SkillsPage() {
     <div class="set-md-page set-readonly">
       <RefreshBar loading={loading} err={err} load={load} />
       <div class="atlas-panel-bar">
-        <h3>Unified Skills</h3>
+        <h3>Skills</h3>
         <span class="atlas-tag">{skillsInv.deckhand_skills.length - skillsInv.deckhand_skills.filter((s) => s.status === "archived").length} Deckhand</span>
         <span class="atlas-tag">{skillsInv.native_skills.length} Native</span>
         {shadowedCount > 0 ? <span class="atlas-tag warn">{shadowedCount} Shadowed</span> : null}
@@ -218,14 +221,14 @@ export function SkillsPage() {
         name="Skills"
         head={
           <>
-            <div class="md-chips" role="group" aria-label="Skill filter">
+            <div class="set-md-chips" role="group" aria-label="Skill filter">
               {SKILL_FILTERS.map(([f, lbl]) => (
-                <button type="button" aria-pressed={skillFilter === f ? "true" : "false"} class={"md-chip" + (skillFilter === f ? " on" : "")} onClick={() => setSkillFilter(f)}>
+                <button type="button" aria-pressed={skillFilter === f ? "true" : "false"} class={"set-md-chip" + (skillFilter === f ? " on" : "")} onClick={() => setSkillFilter(f)}>
                   {lbl}
                 </button>
               ))}
             </div>
-            <input type="search" class="atlas-search-input md-search" placeholder="Filter skills…" value={skillQuery} onInput={(e) => setSkillQuery((e.target as HTMLInputElement).value)} />
+            <input type="search" class="atlas-search-input set-md-search" placeholder="Filter skills…" value={skillQuery} onInput={(e) => setSkillQuery((e.target as HTMLInputElement).value)} />
           </>
         }
         rows={rows}

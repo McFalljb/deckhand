@@ -27,7 +27,7 @@ export function SkillsPage() {
   const load = async () => {
     const n = ++seq.current;
     setLoading(true);
-    const r = await app.run({ type: "skills_inventory" });
+    const r = await app.link.run({ type: "skills_inventory" });
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) return setErr(r.error || "Could not load skills inventory");
@@ -64,7 +64,7 @@ export function SkillsPage() {
                     ["shadowed", "Shadowed"],
                   ] as const
                 ).map(([f, lbl]) => (
-                  <button key={f} type="button" class={skillFilter === f ? "on" : ""} onClick={() => setSkillFilter(f)}>
+                  <button key={f} type="button" aria-pressed={skillFilter === f ? "true" : "false"} class={skillFilter === f ? "on" : ""} onClick={() => setSkillFilter(f)}>
                     {lbl}
                   </button>
                 ))}

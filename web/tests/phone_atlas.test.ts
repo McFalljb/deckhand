@@ -2000,7 +2000,7 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
       home: true,
       title: "Atlas",
     };
-    const { app, store, commands, goCalls, toasts } = makeApp({
+    const { app, store, commands, goCalls } = makeApp({
       atlasOpen: false,
       phone: false,
       extraSections: {
@@ -2096,32 +2096,26 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
         goCalls.length = 0;
         go.dispatchEvent(new FakeEvent("click", { bubbles: true }));
         await flush();
-        if (view === "mods") assert.deepEqual(goCalls, [{ screen: "settings" }], "Mods goes to Settings");
+        if (view === "mods") assert.deepEqual(goCalls, [{ screen: "settings" }], "Mods goes to Settings (at Extensions & Mods: atlas_web.test.ts)");
         else assert.deepEqual(commands.slice(0, 2), [{ type: "set_left_tab", tab: "jobs" }, { type: "set_layout", left_open: true }], "Jobs opens the left Jobs tab");
       }
     }
 
-    // Activity & Audit (the last view shown): Undo since… asks first; only Confirm sends ledger_undo,
-    // and the toast comes with the core's answer.
+    // Activity & Audit (the last view shown): Undo since… is at the Mac (the core refuses a
+    // browser's ledger_undo since_ts), so there is no window button and no confirmation.
     const pane = () => root.find((el) => el.hasClass("atlas-view-pane"))!;
     const button = (label: string) => pane().find((el) => el.localName === "button" && el.textContent === label);
-    commands.length = 0;
-    toasts.length = 0;
-    button("Last 24h")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
-    await flush();
-    assert.equal(commands.some((c: any) => c.type === "ledger_undo"), false, "picking a window sends nothing");
-    assert.match(pane().textContent, /Confirm Bulk Undo/);
-    button("Confirm Undo")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
-    await flush();
-    const undo = commands.find((c: any) => c.type === "ledger_undo") as any;
-    assert.ok(undo && typeof undo.since_ts === "number" && undo.since_ts > 0, "Confirm sends ledger_undo since_ts");
-    assert.equal(undo.change_id, undefined);
-    assert.ok(toasts.some((t) => t.text === "Undid Atlas changes (Last 24h)" && !t.err), "toast after the reply");
+    assert.equal(button("Last 24h"), null);
+    assert.match(pane().textContent, /is done in Deckhand on your Mac/);
     // the ledger's kind filter asks the core for that kind
     commands.length = 0;
     button("skill")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "skill"), "kind filter");
+    commands.length = 0;
+    button("rule")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "prompt"), "a rule is recorded as a prompt");
   });
 });
 

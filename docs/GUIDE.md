@@ -3768,7 +3768,8 @@ are written at the Mac (*Manage this in Deckhand on your Mac.*); a browser shows
 the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles
 (**Preview** shows one's text); the Deckhand and native skills with their filters; the runtime
 policies. **Extensions & Mods** also lists the installed Lua mods, with **Disable** and **Revert**
-(approving and reloading a mod are at the Mac). **Atlas & Learning** has **Open Atlas Operations →**.
+(approving and reloading a mod are at the Mac). **Atlas & Learning** has **Open Atlas Operations →**,
+which opens Atlas at **Insights & Problems** (on a phone, the Atlas drawer).
 Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents
 installed, once per account with the project's own first, the last used agent first; one starts
@@ -3789,16 +3790,19 @@ Problems** and **Activity & Audit**. What a browser can do in each:
 - **Inbox**: read the waiting suggestions and their details; approving them is at the Mac.
 - **Insights & Problems**: the detected **Problems** with the window's **7d** / **14d** / **30d**,
   detector and project filters (a browser sees titles, operations and counts); **Model & Role
-  Routing Telemetry**; and **Rules Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**,
-  **Check Pruning** (with its minimum age) and **Run Curator Report**. **Occurrences**,
+  Routing Telemetry** (opening the tab shows the last curator report's routing summary; the full
+  table comes with **Run Curator Report**, which a browser never runs on its own); and **Rules
+  Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue Pruning Proposals**
+  (with its minimum age: it queues rule removals for approval at the Mac and says how many, or that
+  there are no candidates) and **Run Curator Report**. **Occurrences**,
   **Investigate**, *All accounts*, *Include resolved*, **Apply Archival…** and **Open Latest
   Report** are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
   **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
-  the **Change Log** with its kind filter, **Check Integrity**, each change's **Undo**, and **Undo
-  since:** **Last 1h**, **Last 24h** or **Last 7d**, which asks first (**Confirm Undo** or
-  **Cancel**); and the adopted files and dismissed suggestions, read-only (restoring them is at the
-  Mac).
+  the **Change Log** with its kind filter (All, memory, rule, skill, policy, mod), **Check
+  Integrity** and each change's **Undo**; and the adopted files and dismissed suggestions,
+  read-only (restoring them is at the Mac). **Undo since** (every change in the last hour, day or
+  week) is at the Mac only: Deckhand refuses it from a browser or another machine.
 
 An Atlas tab from before (Instructions & Skills, Mods, Jobs) says where it lives now, with a button
 to Settings › Subagents, Settings › Extensions & Mods or the left column's Jobs tab.

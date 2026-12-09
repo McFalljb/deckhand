@@ -211,6 +211,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
                         <button
                           key={t || "all"}
                           type="button"
+                          aria-pressed={memTier === t ? "true" : "false"}
                           class={memTier === t ? "on" : ""}
                           onClick={() => {
                             setMemTier(t);

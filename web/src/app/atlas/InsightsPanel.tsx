@@ -3,15 +3,21 @@
 //      operations and counts, never session references, so Occurrences (atlas_problem_occurrences,
 //      refused to a browser) and Investigate (atlas_investigate, this Mac's user's only) stay at
 //      the Mac; so do All accounts and Include resolved (honoured for the local user only).
-//   2. Model & Role Routing Telemetry (curator_report, report only: apply_archival=false).
-//   3. Rules Hygiene & Weekly Curator: tracked rules (rule_list), Run Drift Lint, Check Pruning,
-//      Run Curator Report. Apply Archival is the local user's only (the core refuses a browser).
+//   2. Model & Role Routing Telemetry: opening the tab only reads (atlas_overview's cached routing
+//      summary); the full table comes with Run Curator Report, which records a curator run, so it
+//      never runs on its own here.
+//   3. Rules Hygiene & Weekly Curator: tracked rules (rule_list), Run Drift Lint, Queue Pruning
+//      Proposals (rule_prune: queues removals for approval at the Mac), Run Curator Report. Apply
+//      Archival is the local user's only (the core refuses a browser).
+// Loads on opening the tab use link.run (an inline error, no toast); a button's command uses
+// app.run, which toasts a failure itself.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import type {
   AtlasWireCuratorReport,
   AtlasWireDriftLint,
+  AtlasWireOverview,
   AtlasWireProblem,
   AtlasWireProblems,
   AtlasWireRouting,
@@ -42,13 +48,23 @@ function fmtTokens(n: number): string {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export function AtlasInsightsPanel() {
+  const [rt, setRt] = useState<AtlasWireRouting | null>(null);
   return (
     <div class="atlas-panel-scroll">
       <ProblemsSection />
-      <RoutingSection />
-      <RulesSection />
+      <RoutingSection rt={rt} />
+      <RulesSection onReport={setRt} />
     </div>
   );
+}
+
+// What Queue Pruning Proposals' reply says (instruction_rules.odin rule_prune).
+export function pruneMessage(d: { proposals_created?: number; candidates?: unknown[] }, days: number): string {
+  const made = Number(d.proposals_created ?? 0);
+  const cands = Array.isArray(d.candidates) ? d.candidates.length : 0;
+  if (made > 0) return `Queued ${made} rule removal proposal${made === 1 ? "" : "s"} for approval at your Mac`;
+  if (cands > 0) return `${cands} pruning candidate${cands === 1 ? "" : "s"} (${days}d), already waiting for approval at your Mac`;
+  return `No pruning candidates (${days}d)`;
 }
 
 function ProblemsSection() {
@@ -68,7 +84,7 @@ function ProblemsSection() {
     const cmd: Record<string, unknown> = { type: "atlas_problems", days: d, limit: 25 };
     if (det) cmd.detector = det;
     if (pid) cmd.project_id = pid;
-    const r = await app.run(cmd);
+    const r = await app.link.run(cmd);
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) {
@@ -98,7 +114,7 @@ function ProblemsSection() {
         <span class="muted small">Window:</span>
         <div class="segmented" role="group" aria-label="Problem window">
           {PROBLEM_DAYS.map((d) => (
-            <button key={d} type="button" class={days === d ? "on" : ""} onClick={() => { setDays(d); void load(d); }}>
+            <button key={d} type="button" aria-pressed={days === d ? "true" : "false"} class={days === d ? "on" : ""} onClick={() => { setDays(d); void load(d); }}>
               {d}d
             </button>
           ))}
@@ -150,28 +166,18 @@ function ProblemsSection() {
   );
 }
 
-// The curator report's routing part: loaded with the tab (report only, as the window does).
-function RoutingSection() {
+// The curator report's routing part. Opening the tab reads atlas_overview's cached summary only;
+// the table is the last Run Curator Report's (rt).
+function RoutingSection({ rt }: { rt: AtlasWireRouting | null }) {
   const app = useApp();
-  const [rt, setRt] = useState<AtlasWireRouting | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [ov, setOv] = useState<AtlasWireOverview | null>(null);
   const [err, setErr] = useState("");
-
-  const load = async () => {
-    setLoading(true);
-    const r = await app.run({ type: "curator_report", apply_archival: false });
-    setLoading(false);
-    if (!r.ok) {
-      setErr(r.error || "Could not load routing telemetry");
-      return;
-    }
-    setErr("");
-    setRt(((r.data || {}) as AtlasWireCuratorReport).routing ?? null);
-  };
   useEffect(() => {
-    void load();
+    void app.link.run({ type: "atlas_overview" }).then((r) => {
+      if (r.ok) setOv((r.data || null) as AtlasWireOverview | null);
+      else setErr(r.error || "Could not load the routing summary");
+    });
   }, []);
-
   const recs = rt?.recommendations ?? [];
   const roleRecs = rt?.role_recommendations ?? [];
   const cells = rt?.role_cells ?? [];
@@ -180,15 +186,23 @@ function RoutingSection() {
       <div class="atlas-card-row">
         <strong class="atlas-card-title">Model &amp; Role Routing Telemetry</strong>
         {rt && rt.window_days > 0 ? <span class="atlas-tag">{rt.window_days}d · {rt.qualifying_cells} cells</span> : null}
-        {loading ? <span class="muted small">Loading…</span> : null}
       </div>
       {err ? <div class="small atlas-warn-line">{err}</div> : null}
-      {!recs.length && !roleRecs.length && !cells.length ? (
-        !loading && !err ? (
-          <p class="muted small">
-            Not enough session data yet (need at least {rt?.min_sessions || 5} sessions per model/role in the last {rt?.window_days || 30} days) to generate routing recommendations.
-          </p>
-        ) : null
+      {!rt ? (
+        <>
+          {ov ? (
+            <p class="small">
+              {ov.routing_recommendations_count > 0
+                ? `${ov.routing_recommendations_count} routing recommendation${ov.routing_recommendations_count === 1 ? "" : "s"}${ov.routing_top_recommendation ? `: ${ov.routing_top_recommendation}` : ""}`
+                : "No routing recommendations in the last curator report."}
+            </p>
+          ) : null}
+          <p class="muted small">Run Curator Report (below) for the full table.</p>
+        </>
+      ) : !recs.length && !roleRecs.length && !cells.length ? (
+        <p class="muted small">
+          Not enough session data yet (need at least {rt.min_sessions || 5} sessions per model/role in the last {rt.window_days || 30} days) to generate routing recommendations.
+        </p>
       ) : (
         <>
           {recs.length ? <div class="muted small atlas-subhead">Per-Project Harness &amp; Model Recommendations</div> : null}
@@ -237,7 +251,7 @@ function RoutingSection() {
   );
 }
 
-function RulesSection() {
+function RulesSection({ onReport }: { onReport: (rt: AtlasWireRouting | null) => void }) {
   const app = useApp();
   const [rules, setRules] = useState<AtlasWireTrackedRule[]>([]);
   const [loading, setLoading] = useState(false);
@@ -248,7 +262,7 @@ function RulesSection() {
 
   const load = async () => {
     setLoading(true);
-    const r = await app.run({ type: "rule_list" });
+    const r = await app.link.run({ type: "rule_list" });
     setLoading(false);
     if (!r.ok) {
       setErr(r.error || "Could not load tracked rules");
@@ -267,7 +281,7 @@ function RulesSection() {
     setBusy("lint");
     const r = await app.run({ type: "rule_drift_lint" });
     setBusy("");
-    if (!r.ok) return app.toast(r.error || "Drift lint failed", true);
+    if (!r.ok) return; // app.run toasted it
     const d = (r.data || {}) as AtlasWireDriftLint;
     const msg = d.warning_count === 0 ? `Drift lint clean (${d.files_scanned} files scanned)` : `Drift lint: ${d.warning_count} warning(s) across ${d.files_scanned} files`;
     setSummary(msg);
@@ -277,16 +291,19 @@ function RulesSection() {
     setBusy("prune");
     const r = await app.run({ type: "rule_prune", min_age_days: pruneDays });
     setBusy("");
-    if (!r.ok) return app.toast(r.error || "Rule prune check failed", true);
-    app.toast(`Checked ${pruneDays}-day rule pruning candidates`);
+    if (!r.ok) return;
+    const msg = pruneMessage((r.data || {}) as { proposals_created?: number; candidates?: unknown[] }, pruneDays);
+    setSummary(msg);
+    app.toast(msg);
     await load();
   };
   const curator = async () => {
     setBusy("curator");
     const r = await app.run({ type: "curator_report", apply_archival: false });
     setBusy("");
-    if (!r.ok) return app.toast(r.error || "Curator report failed", true);
+    if (!r.ok) return;
     const d = (r.data || {}) as AtlasWireCuratorReport;
+    onReport(d.routing ?? null);
     app.toast(d.skills_summary ? `Curator report ready (${d.skills_summary.stale_candidates} stale skill candidate(s))` : "Curator report generated");
   };
 
@@ -302,7 +319,7 @@ function RulesSection() {
           {busy === "lint" ? "Linting…" : "Run Drift Lint"}
         </button>
         <button type="button" class="btn small" disabled={!!busy} onClick={() => void prune()}>
-          {busy === "prune" ? "Checking…" : `Check Pruning (${pruneDays}d)`}
+          {busy === "prune" ? "Queuing…" : `Queue Pruning Proposals (${pruneDays}d)`}
         </button>
         <button type="button" class="btn small" disabled={!!busy} onClick={() => void curator()}>
           {busy === "curator" ? "Running…" : "Run Curator Report"}
@@ -312,7 +329,7 @@ function RulesSection() {
         <span class="muted small">Prune min age:</span>
         <div class="segmented" role="group" aria-label="Prune min age">
           {PRUNE_DAYS.map((d) => (
-            <button key={d} type="button" class={pruneDays === d ? "on" : ""} onClick={() => setPruneDays(d)}>
+            <button key={d} type="button" aria-pressed={pruneDays === d ? "true" : "false"} class={pruneDays === d ? "on" : ""} onClick={() => setPruneDays(d)}>
               {d}d
             </button>
           ))}

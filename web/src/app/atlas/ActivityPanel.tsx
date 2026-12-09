@@ -3,8 +3,8 @@
 //      7-day undo (or Inbox dismiss) rate, Pause Learning / Pause Mods. Resuming is the local
 //      user's only (the core refuses a browser); the settings themselves are in Settings › Atlas &
 //      Learning.
-//   2. Change Log (ledger_list, by kind), Check Integrity, one change's Undo and Undo since… (a
-//      browser may send ledger_undo; Undo since asks first, in the page).
+//   2. Change Log (ledger_list, by kind), Check Integrity and one change's Undo. Undo since… (bulk
+//      rollback) is this Mac's user's only: the core refuses ledger_undo since_ts from a browser.
 //   3. Adopted Native Files & Skills and Dismissed Suggestions: read-only here (adoption_restore and
 //      rejection_restore are this Mac's user's only).
 
@@ -22,32 +22,21 @@ import {
   relTs,
 } from "./shared.ts";
 
-// The change log's kind filter and the Undo since… windows, as the window offers them.
+// The change log's kind filter: the kinds ledger_list takes (ledger.odin LEDGER_KIND_NAMES); a
+// rule is recorded as a prompt.
 export const LEDGER_KINDS: ReadonlyArray<readonly [string, string]> = [
   ["", "All"],
   ["memory", "memory"],
-  ["rule", "rule"],
+  ["prompt", "rule"],
   ["skill", "skill"],
   ["policy", "policy"],
   ["mod", "mod"],
-  ["adoption", "adoption"],
-];
-export const BULK_UNDO_WINDOWS: ReadonlyArray<readonly [string, number]> = [
-  ["Last 1h", 3600],
-  ["Last 24h", 86400],
-  ["Last 7d", 7 * 86400],
 ];
 
 function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(Math.round(n));
-}
-
-function localTs(unix: number): string {
-  const d = new Date(unix * 1000);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 function Meter({ frac, level }: { frac: number; level: "ok" | "warn" | "over" }) {
@@ -68,8 +57,7 @@ export function AtlasActivityPanel() {
   const [ledgerMsg, setLedgerMsg] = useState("");
   const [undoBusy, setUndoBusy] = useState<number | null>(null);
   const [kind, setKind] = useState("");
-  const [bulk, setBulk] = useState<{ label: string; since: number } | null>(null);
-  const [bulkBusy, setBulkBusy] = useState(false);
+  const [listsMsg, setListsMsg] = useState("");
   const [checked, setChecked] = useState<number | null>(null);
   const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
   const seqRef = useRef(0);
@@ -79,15 +67,17 @@ export function AtlasActivityPanel() {
     setLedgerLoading(true);
     const ledger: Record<string, unknown> = { type: "ledger_list", limit: 50 };
     if (k) ledger.kind = k;
+    // reads on opening the tab (and after an action): an inline error each, never a toast
     const [lr, rr, ar, ov] = await Promise.all([
-      app.run(ledger),
-      app.run({ type: "rejection_list" }),
-      app.run({ type: "adoption_list" }),
-      app.run({ type: "atlas_overview" }),
+      app.link.run(ledger),
+      app.link.run({ type: "rejection_list" }),
+      app.link.run({ type: "adoption_list" }),
+      app.link.run({ type: "atlas_overview" }),
     ]);
     if (seq !== seqRef.current) return;
     setLedgerLoading(false);
     if (!lr.ok) {
+      setChanges([]); // never the last filter's rows under this one
       setLedgerMsg(lr.error || "Could not load change log");
     } else {
       const data = (lr.data || {}) as LedgerListData;
@@ -102,6 +92,7 @@ export function AtlasActivityPanel() {
       setAdoptions(parseAdoptionList(ar.data));
     }
     if (ov.ok && ov.data) setOverview(ov.data as AtlasOverviewData);
+    setListsMsg([rr, ar, ov].filter((r) => !r.ok).map((r) => r.error || "Could not load").join(" · "));
   };
 
   useEffect(() => {
@@ -110,10 +101,7 @@ export function AtlasActivityPanel() {
 
   const checkIntegrity = async () => {
     const r = await app.run({ type: "ledger_check" });
-    if (!r.ok) {
-      app.toast(r.error || "Integrity check failed", true);
-      return;
-    }
+    if (!r.ok) return; // app.run toasted it
     const d = (r.data || {}) as AtlasWireLedgerCheck;
     const n = Number(d.checked ?? 0);
     const oob = Math.max(0, n - Number(d.clean ?? 0));
@@ -126,26 +114,8 @@ export function AtlasActivityPanel() {
     setUndoBusy(changeId);
     const r = await app.run({ type: "ledger_undo", change_id: changeId });
     setUndoBusy(null);
-    if (!r.ok) {
-      app.toast(r.error || "Undo failed", true);
-      return;
-    }
+    if (!r.ok) return;
     app.toast(`Reverted change #${changeId}`);
-    await loadHistory();
-  };
-
-  // Undo since…: only from the confirmation below, and the toast only on the core's answer.
-  const runBulkUndo = async () => {
-    if (!bulk || bulkBusy) return;
-    setBulkBusy(true);
-    const r = await app.run({ type: "ledger_undo", since_ts: bulk.since });
-    setBulkBusy(false);
-    if (!r.ok) {
-      app.toast(r.error || "Undo failed", true);
-      return;
-    }
-    app.toast(`Undid Atlas changes (${bulk.label})`);
-    setBulk(null);
     await loadHistory();
   };
 
@@ -164,14 +134,12 @@ export function AtlasActivityPanel() {
 
   const pauseLearning = async () => {
     const r = await app.run({ type: "set_learning_paused", paused: true });
-    if (!r.ok) app.toast(r.error || "Could not pause learning", true);
-    else app.toast("Atlas learning paused");
+    if (r.ok) app.toast("Atlas learning paused");
   };
 
   const pauseMods = async () => {
     const r = await app.run({ type: "set_mods_paused", paused: true });
-    if (!r.ok) app.toast(r.error || "Could not pause mods", true);
-    else app.toast("Lua mods paused");
+    if (r.ok) app.toast("Lua mods paused");
   };
 
   return (
@@ -228,6 +196,7 @@ export function AtlasActivityPanel() {
               <p class="muted small">A paired browser or phone can pause at once; resuming is at your Mac.</p>
             </div>
 
+            {listsMsg ? <p class="small atlas-warn-line">{listsMsg}</p> : null}
             <div class="atlas-panel-bar">
               <h3>Dismissed Suggestions</h3>
             </div>
@@ -297,39 +266,15 @@ export function AtlasActivityPanel() {
               <span class="muted small">Filter:</span>
               <div class="segmented" role="group" aria-label="Change log kind">
                 {LEDGER_KINDS.map(([k, label]) => (
-                  <button key={k} type="button" class={kind === k ? "on" : ""} onClick={() => { setKind(k); void loadHistory(k); }}>
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span class="muted small">Undo since:</span>
-              <div class="atlas-btn-row">
-                {BULK_UNDO_WINDOWS.map(([label, secs]) => (
-                  <button key={label} type="button" class="btn small" disabled={bulkBusy} onClick={() => setBulk({ label, since: Math.max(1, Math.floor(Date.now() / 1000) - secs) })}>
+                  <button key={k} type="button" aria-pressed={kind === k ? "true" : "false"} class={kind === k ? "on" : ""} onClick={() => { setKind(k); void loadHistory(k); }}>
                     {label}
                   </button>
                 ))}
               </div>
             </div>
-            {bulk ? (
-              <div class="atlas-card atlas-confirm" role="alertdialog" aria-label="Confirm Bulk Undo">
-                <strong>Confirm Bulk Undo</strong>
-                <div class="small">
-                  Undo all Atlas changes since {localTs(bulk.since)} ({bulk.label})?
-                </div>
-                <div class="atlas-btn-row">
-                  <span class="spacer" />
-                  <button type="button" class="btn small" disabled={bulkBusy} onClick={() => setBulk(null)}>
-                    Cancel
-                  </button>
-                  <button type="button" class="btn small danger" disabled={bulkBusy} onClick={() => void runBulkUndo()}>
-                    {bulkBusy ? "Undoing…" : "Confirm Undo"}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {ledgerMsg ? <p class="muted small">{ledgerMsg}</p> : null}
-            {changes.length === 0 && !ledgerLoading ? (
+            <p class="muted small">Undo since… (every change in the last hour, day or week) is done in Deckhand on your Mac; here, undo one change at a time.</p>
+            {ledgerMsg ? <p class="small atlas-warn-line">{ledgerMsg}</p> : null}
+            {changes.length === 0 && !ledgerLoading && !ledgerMsg ? (
               <p class="muted small">No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.</p>
             ) : (
               <div class="atlas-list">

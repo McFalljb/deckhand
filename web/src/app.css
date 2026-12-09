@@ -974,7 +974,6 @@ a { color: inherit; }
 .atlas-filter-bar .job-select { width: auto; max-width: 100%; min-width: 0; }
 .atlas-wrap-text { overflow-wrap: anywhere; word-break: break-word; }
 .atlas-subhead { margin-top: 4px; font-weight: 600; }
-.atlas-confirm { border-color: var(--waiting); background: color-mix(in srgb, var(--waiting) 12%, var(--bg-panel)); }
 .atlas-meter { display: flex; flex-direction: column; gap: 4px; }
 .atlas-skills-controls .segmented { max-width: 100%; overflow-x: auto; }
 .atlas-shadow-banner {
@@ -1656,7 +1655,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .set-nav-item { display: flex; align-items: center; gap: 8px; height: var(--row-h); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-secondary); text-align: left; cursor: pointer; }
 .set-nav-item:hover { background: var(--hover); color: var(--text); }
 /* the window's 4 group headings over the sections (Settings.tsx sectionGroups) */
-.set-group-title { padding: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-group-title { padding: 8px 8px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; line-height: 1.3; color: var(--text-muted); white-space: normal; overflow-wrap: anywhere; }
 .set-group-title:first-child { padding-top: 2px; }
 .settings-phone .set-group-title { padding: 12px 4px 4px; }
 /* a read-only authoring page (settings/*Page.tsx) inside the content column */

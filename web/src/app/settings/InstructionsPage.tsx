@@ -30,7 +30,7 @@ export function InstructionsPage() {
   const load = async () => {
     const n = ++seq.current;
     setLoading(true);
-    const r = await app.run({ type: "instructions_get" });
+    const r = await app.link.run({ type: "instructions_get" });
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) return setErr(r.error || "Could not load instructions");

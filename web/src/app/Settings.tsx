@@ -13,6 +13,7 @@ import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
 import { onSettingsSection, takePendingSettingsSection } from "./settingsNav.ts";
 import { openDesktopAtlasView } from "./atlasNav.ts";
+import { requestAtlasTab } from "./AtlasPage.tsx";
 import { InstructionsPage } from "./settings/InstructionsPage.tsx";
 import { SubagentsPage } from "./settings/SubagentsPage.tsx";
 import { SkillsPage } from "./settings/SkillsPage.tsx";
@@ -245,7 +246,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           ) : (
             sectionGroups(set).map((g) => (
               <>
-                {g.group ? <div class="set-group-title">{g.group.toUpperCase()}</div> : null}
+                {g.group ? <div class="set-group-title" title={g.group}>{g.group.toUpperCase()}</div> : null}
                 <div class="set-card set-nav-list">
                   {g.sections.map((s) => (
                     <button type="button" class="set-row set-nav-row" onClick={() => setPhoneSection(s.id)}>
@@ -268,7 +269,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
       <nav class="set-nav" aria-label="Settings sections">
         {(set ? sectionGroups(set) : []).map((g) => (
           <>
-            {g.group ? <div class="set-group-title">{g.group.toUpperCase()}</div> : null}
+            {g.group ? <div class="set-group-title" title={g.group}>{g.group.toUpperCase()}</div> : null}
             {g.sections.map((s) => (
               <button type="button" class={"set-nav-item" + (s.id === section && !q ? " on" : "")} onClick={() => { setSection(s.id); setQuery(""); }}>
                 <span class="set-nav-name">{s.name}</span>
@@ -333,8 +334,10 @@ function Section({ set, id }: { set: WebSet; id: string }) {
   // Atlas & Learning's way to Atlas itself (the window's "Open Atlas Operations (⌘J) →")
   const openAtlas = () => {
     app.go({ screen: "home" });
-    if (app.phone) app.setOverlay({ atlas: true });
-    else void openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "insights");
+    if (app.phone) {
+      requestAtlasTab("insights"); // the drawer opens at Insights & Problems, as the desktop's pane does
+      app.setOverlay({ atlas: true });
+    } else void openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "insights");
   };
   return (
     <>

@@ -17,7 +17,7 @@ export function SubagentsPage() {
   const load = async () => {
     const n = ++seq.current;
     setLoading(true);
-    const r = await app.run({ type: "subagent_profiles_get" });
+    const r = await app.link.run({ type: "subagent_profiles_get" });
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) return setErr(r.error || "Could not load subagent profiles");

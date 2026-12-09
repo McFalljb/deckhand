@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { type ModItem, type ModListData } from "../atlas/shared.ts";
 
+// The list loads with link.run (an inline error, no toast); Disable and Revert use app.run, which
+// toasts a failure itself.
 export function ModsList() {
   const app = useApp();
   const phone = app.phone;
@@ -16,7 +18,7 @@ export function ModsList() {
   const loadMods = async () => {
     const seq = ++seqRef.current;
     setModsLoading(true);
-    const r = await app.run({ type: "mod_list" });
+    const r = await app.link.run({ type: "mod_list" });
     if (seq !== seqRef.current) return;
     setModsLoading(false);
     if (!r.ok) {
@@ -34,8 +36,7 @@ export function ModsList() {
 
   const disableMod = async (id: string) => {
     const r = await app.run({ type: "mod_disable", id });
-    if (!r.ok) app.toast(r.error || "Could not disable mod", true);
-    else {
+    if (r.ok) {
       app.toast(`Disabled mod ${id}`);
       await loadMods();
     }
@@ -43,8 +44,7 @@ export function ModsList() {
 
   const revertMod = async (id: string) => {
     const r = await app.run({ type: "mod_revert", id });
-    if (!r.ok) app.toast(r.error || "Could not revert mod", true);
-    else {
+    if (r.ok) {
       app.toast(`Reverted mod ${id}`);
       await loadMods();
     }

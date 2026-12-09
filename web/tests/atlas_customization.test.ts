@@ -247,10 +247,17 @@ test("the web never sends the User_Here or browser-refused authoring commands (A
     "memory_curate",
     "rejection_restore",
     "adoption_restore",
+    "mod_approve",
+    "mod_reload",
+    "proposal_approve",
+    "rule_approve",
+    "skill_remove",
   ]) {
     assert.equal(src.includes(`"${forbidden}"`), false, `the web must not send ${forbidden}`);
   }
   assert.equal(/apply_archival:\s*true/.test(src), false, "the web must not send apply_archival=true");
+  assert.equal(/paused:\s*false/.test(src), false, "resuming learning or mods is this Mac's user's only");
+  assert.equal(/since_ts\s*:/.test(src), false, "Undo since is this Mac's user's only");
 });
 
 test("computeContextBudget and effectiveLayersForHarness evaluate thresholds and layers", () => {

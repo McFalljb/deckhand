@@ -257,6 +257,17 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	testing.expect_value(t, wu_str(cf, "touches"), `"src/foo,bar", docs/`)
 	comma.base = ctext
 	testing.expect_value(t, wu_str(data(job_draft_apply(comma)), "text"), ctext)
+	// a path holding a quote: sent doubled inside quotes, written and read back as the one path,
+	// the same note when sent again
+	quote := adv
+	quote.base, quote.touches = text, `"src/say ""hi"".md", docs/`
+	qtext := wu_str(data(job_draft_apply(quote)), "text")
+	qd := job_parse(qtext, "/new.md", context.temp_allocator)
+	testing.expect(t, qd.err == "" && len(qd.touches) == 2 && qd.touches[0] == `src/say "hi".md` && qd.touches[1] == "docs/", qtext)
+	qf := wu_obj(data(job_draft_apply({op = "read", text = qtext, path = adv.path}))["form"])
+	testing.expect_value(t, wu_str(qf, "touches"), `"src/say ""hi"".md", docs/`)
+	quote.base = qtext
+	testing.expect_value(t, wu_str(data(job_draft_apply(quote)), "text"), qtext)
 
 	// CRLF notes keep their line endings
 	crlf, _ := strings.replace_all(plain, "\n", "\r\n", context.temp_allocator)

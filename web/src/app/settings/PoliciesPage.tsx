@@ -16,7 +16,7 @@ export function PoliciesPage() {
   const load = async () => {
     const n = ++seq.current;
     setLoading(true);
-    const r = await app.run({ type: "policy_list" });
+    const r = await app.link.run({ type: "policy_list" });
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) return setPolMsg(r.error || "Could not load runtime policies");

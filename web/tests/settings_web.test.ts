@@ -4,10 +4,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
 const EXPORTS = `
   export { SettingsPage } from "./Settings.tsx";
+  export { AtlasPage } from "./AtlasPage.tsx";
   export { openSettingsSection } from "./settingsNav.ts";
 `;
 const text = (el: FakeElement | null | undefined) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
@@ -60,6 +62,8 @@ test("Settings (desktop): the window's 4 group headings over its 12 pages, in or
     await flush();
     const body = text(root.one("set-body"));
     assert.match(body, /Manage this in Deckhand on your Mac\..*Unified Skills.*release-notes/);
+    const chips = root.one("set-body")!.findAll((el) => el.localName === "button" && el.getAttribute("aria-pressed") !== null);
+    assert.ok(chips.length >= 2 && chips.filter((b) => b.getAttribute("aria-pressed") === "true").length === 1, "the skill filter chips say which is on");
     assert.deepEqual(commands.map((c) => c.type), ["web_settings", "skills_inventory"]);
   });
 });
@@ -93,5 +97,37 @@ test("Settings: a page asked for from elsewhere (Atlas's links) opens there; on 
     await flush();
     assert.equal(app.overlay.atlas, false, "the Atlas drawer closes for the Settings screen");
     assert.equal(text(root.one("bar-title")), "Skills");
+  });
+});
+
+test("Settings: a group heading wraps rather than cutting off, and carries its full name as a title", async () => {
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  const rule = css.match(/\.set-group-title \{[^}]*\}/)?.[0] ?? "";
+  assert.ok(rule, "the .set-group-title rule");
+  assert.doesNotMatch(rule, /nowrap|ellipsis/);
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SettingsPage, { onClose() {} })), root as unknown as Element);
+    await flush();
+    assert.deepEqual(root.all("set-group-title").map((el) => el.getAttribute("title")), ["Workspace & App", "Coding Harnesses & Authoring", "Atlas, Autonomy & Automation", "Connectivity"]);
+  });
+});
+
+test("Settings (phone): Atlas & Learning's Open Atlas Operations opens the Atlas drawer at Insights", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ phone: true, sections: { webset: { ...webset, sections: webset.sections.map((s) => (s.id === "atlas" ? { ...s, empty: "" } : s)) } }, onRun: answers });
+    bundle.openSettingsSection(app, "atlas");
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SettingsPage, { onClose() {} })), root as unknown as Element);
+    await flush();
+    root.button("Open Atlas Operations →")!.click();
+    await flush();
+    assert.equal(app.route.screen, "home");
+    assert.equal(app.overlay.atlas, true);
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.AtlasPage, { phone: true })), root as unknown as Element);
+    await flush();
+    const on = root.find((el) => el.getAttribute("role") === "tab" && el.getAttribute("aria-selected") === "true");
+    assert.match(text(on), /Insights/);
   });
 });

@@ -3759,8 +3759,16 @@ and tablet viewports (761–1080 pixels wide), the left sidebar narrows locally 
 browser-local between 200 and 280 px without changing the Mac's layout) and the right panels open
 on demand as a browser-local overlay drawer over the session (dismissed via the right-panels
 button, clicking outside, or **Esc**, never changing the Mac's right-panel state).
-The Settings page shows every setting; the
-ones a browser can't change show their value and *Change this at the Mac*. Hovering a Deck card
+The Settings page shows every setting, in the window's four groups (Workspace & App, Coding
+Harnesses & Authoring, Atlas, Autonomy & Automation, Connectivity) and twelve pages, in the
+window's order, with the same search; the ones a browser can't change show their value and
+*Change this at the Mac*. **Instructions**, **Subagents**, **Skills** and **Policies & Guardrails**
+are written at the Mac (*Manage this in Deckhand on your Mac.*); a browser shows them read-only:
+the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles
+(**Preview** shows one's text); the Deckhand and native skills with their filters; the runtime
+policies. **Extensions & Mods** also lists the installed Lua mods, with **Disable** and **Revert**
+(approving and reloading a mod are at the Mac). **Atlas & Learning** has **Open Atlas Operations →**.
+Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents
 installed, once per account with the project's own first, the last used agent first; one starts
 at once). Over a Claude, Codex or pi tab, a strip shows the window's bars as text (held messages,
@@ -3773,6 +3781,26 @@ Code's, Codex's, **Antigravity**'s (Antigravity tabs with its version, or why it
 Deckhand's integration once it is installed) and Copilot's. They are read-only in a browser:
 **Install…**, **Update…**, **Install agy…** and **Update agy…** show greyed with *Change this at
 the Mac* (they open the window's own checklist).
+
+**Atlas in a browser** has the window's five tabs: **Chat**, **Inbox**, **Memory**, **Insights &
+Problems** and **Activity & Audit**. What a browser can do in each:
+
+- **Inbox**: read the waiting suggestions and their details; approving them is at the Mac.
+- **Insights & Problems**: the detected **Problems** with the window's **7d** / **14d** / **30d**,
+  detector and project filters (a browser sees titles, operations and counts); **Model & Role
+  Routing Telemetry**; and **Rules Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**,
+  **Check Pruning** (with its minimum age) and **Run Curator Report**. **Occurrences**,
+  **Investigate**, *All accounts*, *Include resolved*, **Apply Archival…** and **Open Latest
+  Report** are at the Mac.
+- **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
+  **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
+  the **Change Log** with its kind filter, **Check Integrity**, each change's **Undo**, and **Undo
+  since:** **Last 1h**, **Last 24h** or **Last 7d**, which asks first (**Confirm Undo** or
+  **Cancel**); and the adopted files and dismissed suggestions, read-only (restoring them is at the
+  Mac).
+
+An Atlas tab from before (Instructions & Skills, Mods, Jobs) says where it lives now, with a button
+to Settings › Subagents, Settings › Extensions & Mods or the left column's Jobs tab.
 
 **Not in a browser:** browser tabs and app tabs (they show a note there; open them at the Mac),
 adding or removing machines, **Continue this conversation on <machine>**, the Settings page's
@@ -3934,7 +3962,8 @@ in a sheet, kept up to date; folding one there doesn't fold it at the Mac. A lon
 (the folder button) it opens that row's menu as a sheet, where **Insert path** inserts that file's
 path into the composer draft (or types it straight into the terminal when using terminal keys,
 as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its consolidated header button with a live status dot and unread badge on the home screen, or the palette) opens full screen with its
-tabs (**Chat**, **Inbox**, **Skills**, **Mods**, **Memory**, **Safety** on phones; full names on desktop);
+tabs (**Chat**, **Inbox**, **Memory**, **Insights**, **Activity** on phones; full names on desktop: see
+[Atlas in a browser](#on-a-desktop));
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the

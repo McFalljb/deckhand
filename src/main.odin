@@ -373,7 +373,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); atlas_evidence_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin), an evidence read's (ui_atlas_evidence.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }

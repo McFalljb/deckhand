@@ -350,6 +350,48 @@ Atlas_Wire_Proposal_Case :: struct {
 	watching:               string   `json:"watching"`,               // "<counter> (baseline: ...)"; "" without a counter
 }
 
+// ---- proposal_approve (Proposal_Approve) ----
+
+// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo); a
+// rule_proposal held for review in Project Rules answers with Atlas_Wire_Rule_Propose instead.
+Atlas_Wire_Proposal_Approve :: struct {
+	approved:        bool   `json:"approved"`,          // always true
+	id:              string `json:"id"`,
+	kind:            string `json:"kind"`,
+	case_id:         string `json:"case_id,omitempty"`, // the Atlas Case it came from
+	scope_projects:  string `json:"scope_projects"`,
+	scope_harnesses: string `json:"scope_harnesses"`,
+	scope_models:    string `json:"scope_models"`,
+	detail:          string `json:"detail"`,            // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
+	warning:         string `json:"warning,omitempty"`, // applied, but the card could not be removed from the queue
+}
+
+// A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).
+Atlas_Wire_Hygiene_Cleanup_Result :: struct {
+	applied:          bool     `json:"applied"`,                   // false: every item was skipped (nothing to undo)
+	op:               string   `json:"op"`,                        // dedup_merge, archive_stale, migrate_recall
+	archived:         int      `json:"archived"`,
+	already_archived: int      `json:"already_archived"`,
+	change_id:        u64      `json:"change_id,omitempty"`,       // its undo; only when applied
+	skipped:          []string `json:"skipped"`,                   // one line per skipped item, and why
+	skills_archived:  int      `json:"skills_archived,omitempty"`, // archive_stale only
+	promoted:         int      `json:"promoted,omitempty"`,        // migrate_recall only
+	promote_undo:     string   `json:"promote_undo,omitempty"`,    // migrate_recall, when it promoted
+}
+
+// rule_propose's reply; also proposal_approve's for a rule_proposal held for review in Project Rules
+// (it loosens a safety rule, or the Safety Dial holds it): applied false, nothing changed yet.
+Atlas_Wire_Rule_Propose :: struct {
+	proposal_id:      string `json:"proposal_id"`,
+	status:           string `json:"status"`,            // pending, applied, rejected
+	rel_key:          string `json:"rel_key"`,
+	safety_loosening: bool   `json:"safety_loosening"`,
+	line_delta:       int    `json:"line_delta"`,
+	applied:          bool   `json:"applied"`,
+	change_id:        u64    `json:"change_id"`,         // 0 unless applied
+	rule_id:          string `json:"rule_id,omitempty"`,
+}
+
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
 
 Atlas_Wire_Policy_List :: struct {

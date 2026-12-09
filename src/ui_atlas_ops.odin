@@ -116,6 +116,7 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Prune,
+	Health_Retry, // the Harness Health banner's Retry (ui_atlas_banner.odin)
 }
 
 Atlas_Async_Op :: struct {
@@ -599,6 +600,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_adopt_restore_poll() do changed = true
 	if atlas_skill_scope_poll() do changed = true
 	if atlas_ops_poll() do changed = true
+	if atlas_evidence_poll() do changed = true
 	return changed && (atlas_session_active() || settings_page_shown())
 }
 
@@ -759,6 +761,8 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Prune:
 		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
+	case .Health_Retry:
+		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, on_done = atlas_health_retry_done}
 	}
 	return {}
 }
@@ -938,6 +942,7 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 atlas_page_cleanup :: proc() {
 	heap := runtime.heap_allocator()
 	atlas_ops_clear()
+	atlas_evidence_cleanup()
 	atlas_drawer_clear()
 	atlas_skill_picker_clear()
 	atlas_clear_tab_scope_filter()

@@ -296,6 +296,48 @@ export interface AtlasWireProposalCase {
   watching: string; // "<counter> (baseline: ...)"; "" without a counter
 }
 
+// ---- proposal_approve (Proposal_Approve) ----
+
+// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo); a
+// rule_proposal held for review in Project Rules answers with Atlas_Wire_Rule_Propose instead.
+export interface AtlasWireProposalApprove {
+  approved: boolean; // always true
+  id: string;
+  kind: string;
+  case_id?: string; // the Atlas Case it came from
+  scope_projects: string;
+  scope_harnesses: string;
+  scope_models: string;
+  detail: string; // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
+  warning?: string; // applied, but the card could not be removed from the queue
+}
+
+// A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).
+export interface AtlasWireHygieneCleanupResult {
+  applied: boolean; // false: every item was skipped (nothing to undo)
+  op: string; // dedup_merge, archive_stale, migrate_recall
+  archived: number;
+  already_archived: number;
+  change_id?: number; // its undo; only when applied
+  skipped: string[]; // one line per skipped item, and why
+  skills_archived?: number; // archive_stale only
+  promoted?: number; // migrate_recall only
+  promote_undo?: string; // migrate_recall, when it promoted
+}
+
+// rule_propose's reply; also proposal_approve's for a rule_proposal held for review in Project Rules
+// (it loosens a safety rule, or the Safety Dial holds it): applied false, nothing changed yet.
+export interface AtlasWireRulePropose {
+  proposal_id: string;
+  status: string; // pending, applied, rejected
+  rel_key: string;
+  safety_loosening: boolean;
+  line_delta: number;
+  applied: boolean;
+  change_id: number; // 0 unless applied
+  rule_id?: string;
+}
+
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
 
 export interface AtlasWirePolicyList {

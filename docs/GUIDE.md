@@ -2930,6 +2930,41 @@ own, open and save like Claude Code's; `hooks.json` and `hooks/` show **read-onl
 the plugins Codex installed by name and version only (their folders' names; nothing in them is
 opened).
 
+### Subagents
+
+The profiles of the subagents your coding agents hand work to: Deckhand's built-in ones
+(`worker`, `reviewer`, `researcher`, `simplifier`), your own (for every project, or for one
+project), and the native agent files Deckhand found in pi, Claude Code, Codex, Antigravity and
+Copilot. Changes here are yours, at this Mac only.
+
+- **The list** leads each row with the profile's slug, then where it applies (**Built-in**,
+  **Customized**, **Global** or the project's name), any **lint** problems or **Shadowed**, its
+  mode and model, and its description; a dot marks unsaved changes. Filter by **All**,
+  **Built-in**, **Global**, **Project**, **Native** or **Archived**, or type in **Filter
+  subagents…**.
+- **The header** of the selected profile shows its slug and title, badges (Built-in or Custom,
+  the scope, the model) and its buttons: **Save** and **Revert** (on once you change something;
+  Enter in a field saves too), **Clone…** (a copy under a new slug), and **Delete…** for your own
+  profiles or **Reset to default…** for a built-in you changed. Delete… asks first: "Delete
+  *slug*? It moves to Archived; you can restore it." Reset to default… puts back Deckhand's
+  built-in profile; Undo it in Atlas's Change Log. Picking another row with unsaved changes asks
+  whether to discard them.
+- **Form** edits the profile: its description, the harnesses and projects it applies to (the
+  **Projects** picker, where nothing picked means **All projects**), its model, thinking, fallback
+  models and **Fall back across providers**, **Writer** or **Read-only**, its tools, excluded
+  tools, skills and MCP servers, **In the background** and a timeout. Its scope, size and path
+  show above. **Profile file** shows the whole `.md` in a box of its own, and **Harness preview**
+  what each harness gets. **Open in editor** opens the file in an editor tab.
+- **Archived** lists the profiles you deleted, each with the date. **Restore** brings one back;
+  **Delete permanently…** asks "Permanently delete *slug*? This can't be undone." If something
+  stands in the way (a profile with the same slug, say), Deckhand says why and changes nothing.
+- **A native agent file** shows its harness, scope, format and path, with **Open in editor** and
+  **Adopt…**, which copies it into Deckhand's profiles and can archive the native file (restorable
+  from Atlas › Activity & Audit). **+ New subagent** (from a template, for all projects or only
+  the one you're in) and **Adopt all…** open in the detail.
+
+Esc cancels a confirmation, then closes Clone, New or Adopt all.
+
 ### Machines
 
 **Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and

@@ -124,6 +124,16 @@ Atlas_Op_Kind :: enum u8 {
 	Case_Issue_Draft,
 	Fix_Session_Preview,
 	Fix_Session_Open,
+	// Settings › Skills (ui_settings_skills.odin: sp_skill_op_spec)
+	Skill_Purge,
+	Skill_Removed_Restore, // adoption_restore of a removed skill's backup
+	Adoption_Purge,
+	// Settings › Subagents (ui_settings_subagents.odin: sp_sub_op_spec)
+	Subprof_Archive,
+	Subprof_Unarchive,
+	Subprof_Purge,
+	// Settings › Sessions, Folders & Safety (ui_settings_sections.odin: sp_sections_op_spec)
+	Projects_Forget_Missing,
 }
 
 Atlas_Async_Op :: struct {
@@ -783,6 +793,12 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
 	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
 		return atlas_cases_op_spec(kind)
+	case .Skill_Purge, .Skill_Removed_Restore, .Adoption_Purge:
+		return sp_skill_op_spec(kind)
+	case .Subprof_Archive, .Subprof_Unarchive, .Subprof_Purge:
+		return sp_sub_op_spec(kind)
+	case .Projects_Forget_Missing:
+		return sp_sections_op_spec(kind)
 	}
 	return {}
 }

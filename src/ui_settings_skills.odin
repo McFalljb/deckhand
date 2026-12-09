@@ -1113,3 +1113,16 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 	}
 	return true
 }
+
+// The Settings › Skills group of Atlas_Op_Kind (ui_atlas_ops.odin's atlas_op_spec delegates here).
+sp_skill_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
+	#partial switch kind {
+	case .Skill_Purge:
+		return {fail_msg = "Could not delete the skill permanently", invalidates = {.Skills}, refresh_on_err = true}
+	case .Skill_Removed_Restore:
+		return {fail_msg = "Could not restore the skill", invalidates = {.Skills, .Adoptions}, refresh_on_err = true}
+	case .Adoption_Purge:
+		return {fail_msg = "Could not delete the backup permanently", invalidates = {.Adoptions}, refresh_on_err = true}
+	}
+	return {}
+}

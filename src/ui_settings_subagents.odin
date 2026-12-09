@@ -1481,3 +1481,16 @@ sp_sub_click :: proc(h: Hit_Spage_Ex) -> bool {
 	}
 	return true
 }
+
+// The Settings › Subagents group of Atlas_Op_Kind (ui_atlas_ops.odin's atlas_op_spec delegates here).
+sp_sub_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
+	#partial switch kind {
+	case .Subprof_Archive:
+		return {fail_msg = "Could not delete the subagent profile", invalidates = {.Subagents}, refresh_on_err = true}
+	case .Subprof_Unarchive:
+		return {fail_msg = "Could not restore the subagent profile", invalidates = {.Subagents}, refresh_on_err = true}
+	case .Subprof_Purge:
+		return {fail_msg = "Could not delete the subagent profile permanently", invalidates = {.Subagents}, refresh_on_err = true}
+	}
+	return {}
+}

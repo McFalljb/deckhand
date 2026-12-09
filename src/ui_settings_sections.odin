@@ -1085,3 +1085,12 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 	}
 	return true
 }
+
+// The Settings › Sessions, Folders & Safety group of Atlas_Op_Kind (ui_atlas_ops.odin's atlas_op_spec delegates here).
+sp_sections_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
+	#partial switch kind {
+	case .Projects_Forget_Missing:
+		return {fail_msg = "Could not remove missing projects"}
+	}
+	return {}
+}

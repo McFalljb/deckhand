@@ -5,7 +5,7 @@ package main
 // Muted (N) and Unmute (also from the keyboard), Investigate queued then finished, the issue
 // draft (copy only), Open Fix Session (full text, project picker, unverified source, preview
 // again, still opening, the reply's tab focused and nothing submitted), the curator inventory,
-// and the layout at the smallest window and wide.
+// the Auto-investigate switch, and the layout at the smallest window and wide.
 
 import "base:runtime"
 import "core:fmt"
@@ -548,6 +548,46 @@ cases_drawer_keyboard_and_esc :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_cases.kbd.has, "dropped")
 	testing.expect_value(t, len(ct_sent(&h)), 0)
 	atlas_cases = {}
+}
+
+// Settings › Atlas & Learning: Auto-investigate (off by default) is the core's setting; a click sends
+// set_atlas_auto_investigate and the switch moves only when the core's state says so.
+@(test)
+cases_auto_investigate_switch_follows_the_core :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved_state := state^
+	defer {
+		settings_page_off()
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	state.home_open = true // Atlas is offered: its Settings page shows
+	s := core.setting_by_id("atlas_auto_investigate")
+	if !testing.expect(t, s != nil, "the registry row") do return
+	testing.expect_value(t, s.label, "Auto-investigate")
+	find :: proc() -> int {
+		for it, k in spage.items do if it.do_ == .Toggle_Setting && it.action == "atlas_auto_investigate" do return k
+		return -1
+	}
+	settings_page_open(.Atlas)
+	shown := ct_texts(ui_layout(1600, 2400))
+	testing.expectf(t, strings.contains(shown, "Auto-investigate") && strings.contains(shown, "At most one budgeted background"), "the row in Learning switches: %s", shown)
+	k := find()
+	if !testing.expect(t, k >= 0, "its switch") do return
+	testing.expect(t, !state.settings.atlas_auto_investigate, "off by default")
+	settings_page_click(k)
+	_, q := ct_cmd(&h, "set_atlas_auto_investigate")
+	testing.expect(t, strings.contains(q, `"on":true`), q)
+	testing.expect(t, !state.settings.atlas_auto_investigate, "no change before the core's state")
+	state.settings.atlas_auto_investigate = true // the core's state (a separate core's: its state stream)
+	_ = ui_layout(1600, 2400)
+	settings_page_click(find())
+	_, q = ct_cmd(&h, "set_atlas_auto_investigate")
+	testing.expect(t, strings.contains(q, `"on":false`), q)
 }
 
 // No overlap or clipping at the smallest window and wide: open, muted and closed rows, a finding

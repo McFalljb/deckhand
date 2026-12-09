@@ -73,6 +73,13 @@ eventually
 assert_state settings.pi_extensions.notes false
 key escape
 wait 200
+# ---- Atlas & Learning's Auto-investigate switch: found by the search, this Mac's only
+type auto-investigate
+eventually
+assert_drawn Auto-investigate
+assert_drawn At most one budgeted background
+key escape
+wait 200
 # ---- settings.json opens in an editor tab of the session the page was opened from
 type settings.json
 eventually

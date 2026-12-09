@@ -58,13 +58,14 @@ export function AtlasInsightsPanel() {
   );
 }
 
-// What Queue Pruning Proposals' reply says (instruction_rules.odin rule_prune).
-export function pruneMessage(d: { proposals_created?: number; candidates?: unknown[] }, days: number): string {
+// What Queue Pruning Proposals' reply says (instruction_rules.odin rule_prune): proposals it
+// queued, or candidates with none new to queue (already proposed, or nothing to remove).
+export function pruneMessage(d: { proposals_created?: number; candidates?: unknown[] }): string {
   const made = Number(d.proposals_created ?? 0);
   const cands = Array.isArray(d.candidates) ? d.candidates.length : 0;
-  if (made > 0) return `Queued ${made} rule removal proposal${made === 1 ? "" : "s"} for approval at your Mac`;
-  if (cands > 0) return `${cands} pruning candidate${cands === 1 ? "" : "s"} (${days}d), already waiting for approval at your Mac`;
-  return `No pruning candidates (${days}d)`;
+  if (made > 0) return `Queued ${made} rule removal proposal${made === 1 ? "" : "s"} for approval`;
+  if (cands > 0) return `${cands} pruning candidate${cands === 1 ? "" : "s"}; none new to queue`;
+  return "No pruning candidates";
 }
 
 function ProblemsSection() {
@@ -88,6 +89,7 @@ function ProblemsSection() {
     if (n !== seq.current) return;
     setLoading(false);
     if (!r.ok) {
+      setData(null); // never the last filter's rows under this one
       setErr(r.error || "Could not load problems");
       return;
     }
@@ -166,8 +168,9 @@ function ProblemsSection() {
   );
 }
 
-// The curator report's routing part. Opening the tab reads atlas_overview's cached summary only;
-// the table is the last Run Curator Report's (rt).
+// Routing. Opening the tab reads atlas_overview's summary only (routing_query_insights over
+// recent sessions, cached per day; project/harness/model recommendations, not subagent roles);
+// the table, roles included, is the last Run Curator Report's (rt).
 function RoutingSection({ rt }: { rt: AtlasWireRouting | null }) {
   const app = useApp();
   const [ov, setOv] = useState<AtlasWireOverview | null>(null);
@@ -193,11 +196,11 @@ function RoutingSection({ rt }: { rt: AtlasWireRouting | null }) {
           {ov ? (
             <p class="small">
               {ov.routing_recommendations_count > 0
-                ? `${ov.routing_recommendations_count} routing recommendation${ov.routing_recommendations_count === 1 ? "" : "s"}${ov.routing_top_recommendation ? `: ${ov.routing_top_recommendation}` : ""}`
-                : "No routing recommendations in the last curator report."}
+                ? `${ov.routing_recommendations_count} routing recommendation${ov.routing_recommendations_count === 1 ? "" : "s"} from recent sessions${ov.routing_top_recommendation ? `: ${ov.routing_top_recommendation}` : ""}`
+                : "No project, harness or model routing recommendations from recent sessions."}
             </p>
           ) : null}
-          <p class="muted small">Run Curator Report (below) for the full table.</p>
+          <p class="muted small">Run Curator Report (below) for the full table, including subagent roles.</p>
         </>
       ) : !recs.length && !roleRecs.length && !cells.length ? (
         <p class="muted small">
@@ -281,7 +284,7 @@ function RulesSection({ onReport }: { onReport: (rt: AtlasWireRouting | null) =>
     setBusy("lint");
     const r = await app.run({ type: "rule_drift_lint" });
     setBusy("");
-    if (!r.ok) return; // app.run toasted it
+    if (!r.ok) return setSummary(""); // app.run toasted it; the last run's result is not this one's
     const d = (r.data || {}) as AtlasWireDriftLint;
     const msg = d.warning_count === 0 ? `Drift lint clean (${d.files_scanned} files scanned)` : `Drift lint: ${d.warning_count} warning(s) across ${d.files_scanned} files`;
     setSummary(msg);
@@ -291,8 +294,8 @@ function RulesSection({ onReport }: { onReport: (rt: AtlasWireRouting | null) =>
     setBusy("prune");
     const r = await app.run({ type: "rule_prune", min_age_days: pruneDays });
     setBusy("");
-    if (!r.ok) return;
-    const msg = pruneMessage((r.data || {}) as { proposals_created?: number; candidates?: unknown[] }, pruneDays);
+    if (!r.ok) return setSummary("");
+    const msg = pruneMessage((r.data || {}) as { proposals_created?: number; candidates?: unknown[] });
     setSummary(msg);
     app.toast(msg);
     await load();

@@ -3791,13 +3791,14 @@ Problems** and **Activity & Audit**. What a browser can do in each:
 - **Inbox**: read the waiting suggestions and their details; approving them is at the Mac.
 - **Insights & Problems**: the detected **Problems** with the window's **7d** / **14d** / **30d**,
   detector and project filters (a browser sees titles, operations and counts); **Model & Role
-  Routing Telemetry** (opening the tab shows the last curator report's routing summary; the full
-  table comes with **Run Curator Report**, which a browser never runs on its own); and **Rules
-  Hygiene & Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue Pruning Proposals**
-  (with its minimum age: it queues rule removals for approval at the Mac and says how many, or that
-  there are no candidates) and **Run Curator Report**. **Occurrences**,
-  **Investigate**, *All accounts*, *Include resolved*, **Apply Archival…** and **Open Latest
-  Report** are at the Mac.
+  Routing Telemetry** (opening the tab shows how many project, harness or model routing
+  recommendations recent sessions give, and the top one; the full table, subagent roles included,
+  comes with **Run Curator Report**, which a browser never runs on its own); and **Rules Hygiene &
+  Weekly Curator**: the tracked rules, **Run Drift Lint**, **Queue Pruning Proposals** (with its
+  minimum age: it queues rule removals for approval at the Mac and says how many, how many
+  candidates had none new to queue, or that there are no candidates) and **Run Curator Report**.
+  **Occurrences**, **Investigate**, *All accounts*, *Include resolved*, **Apply Archival…** and
+  **Open Latest Report** are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
   **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
   the **Change Log** with its kind filter (All, memory, rules & prompts, skill, policy, mod), **Check

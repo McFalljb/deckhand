@@ -149,7 +149,7 @@ export function proposalTarget(p: AtlasWireProposal): string {
     case "skill_patch": {
       const name = p.skill_name || pl.skill_name || "";
       const v = Number(p.skill_base_version || pl.skill_base_version || 0);
-      return v > 0 ? `${name} (v${v})` : name;
+      return v > 0 ? `${name} (v${v} → v${v + 1})` : name; // a patch bumps the version by one
     }
     case "rule_proposal": {
       let file = pl.rule_target || "";

@@ -742,6 +742,7 @@ test("Inbox › skill patch: a patch error is a warning with no diff; stale, loc
     assert.match(text(locked), /⚠ This skill is locked: unlock it before applying the patch\. The skill changed since this was proposed/);
 
     assert.match(text(byTitle("mine")), /You wrote this skill\./);
+    assert.match(text(byTitle("mine")), /art-studio \(v6 → v7\)/, "the target as the window shows it (atlas_card_target)");
 
     const oldStale = text(byTitle("old-stale"));
     assert.match(oldStale, /Skill updated since proposed — showing fresh diff against current body\./);

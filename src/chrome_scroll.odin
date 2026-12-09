@@ -12,6 +12,7 @@ package main
 // next layout.
 
 import "base:runtime"
+import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -52,6 +53,14 @@ chrome_scroll_event :: proc(e: ^sapp.Event) {
 @(private = "file")
 PERSIST_SCROLL_NAMES :: [?]string{"nav", "jobs_list", "deckscroll", "spbody", "upbody", "atlas_tab_scroll", "right"}
 
+// And lists with one Clay id per index (clay.ID(name, i), i < n): each Settings section's
+// master-detail list (sp_md_scroll_id, ui_settings_md.odin), across sections and hide/show.
+@(private = "file")
+PERSIST_SCROLL_INDEXED :: [?]struct {
+	name: string,
+	n:    u32,
+}{{"sp_md_list", len(core.Setting_Section)}}
+
 @(private = "file")
 saved_scroll: map[u32][2]f32
 
@@ -68,39 +77,42 @@ chrome_scroll_sync :: proc() {
 	if clay.GetCurrentContext() == nil do return
 	if saved_scroll.allocator.procedure == nil do saved_scroll = make(map[u32][2]f32, 16, runtime.heap_allocator())
 	if live_scroll.allocator.procedure == nil do live_scroll = make(map[u32]bool, 16, runtime.heap_allocator())
-	for name in PERSIST_SCROLL_NAMES {
-		id := clay.ID(name)
-		sc := clay.GetScrollContainerData(id)
-		el := clay.GetElementData(id)
-		now_live := sc.found && sc.scrollPosition != nil && el.found
-		was_live := live_scroll[id.id]
-		if now_live {
-			if !was_live {
-				if pos, has := saved_scroll[id.id]; has && sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0 {
-					if sc.contentDimensions.width > 0 {
-						max_x := -max(sc.contentDimensions.width - sc.scrollContainerDimensions.width, f32(0))
-						sc.scrollPosition.x = clamp(pos.x, max_x, 0)
-					} else {
-						sc.scrollPosition.x = min(pos.x, f32(0))
-					}
-					if sc.contentDimensions.height > 0 {
-						max_y := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
-						sc.scrollPosition.y = clamp(pos.y, max_y, 0)
-					} else {
-						sc.scrollPosition.y = min(pos.y, f32(0))
-					}
-					if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 do app.redraw = true
+	for name in PERSIST_SCROLL_NAMES do chrome_scroll_persist(clay.ID(name))
+	for l in PERSIST_SCROLL_INDEXED do for i in 0 ..< l.n do chrome_scroll_persist(clay.ID(l.name, i))
+}
+
+@(private = "file")
+chrome_scroll_persist :: proc(id: clay.ElementId) {
+	sc := clay.GetScrollContainerData(id)
+	el := clay.GetElementData(id)
+	now_live := sc.found && sc.scrollPosition != nil && el.found
+	was_live := live_scroll[id.id]
+	if now_live {
+		if !was_live {
+			if pos, has := saved_scroll[id.id]; has && sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0 {
+				if sc.contentDimensions.width > 0 {
+					max_x := -max(sc.contentDimensions.width - sc.scrollContainerDimensions.width, f32(0))
+					sc.scrollPosition.x = clamp(pos.x, max_x, 0)
+				} else {
+					sc.scrollPosition.x = min(pos.x, f32(0))
 				}
+				if sc.contentDimensions.height > 0 {
+					max_y := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
+					sc.scrollPosition.y = clamp(pos.y, max_y, 0)
+				} else {
+					sc.scrollPosition.y = min(pos.y, f32(0))
+				}
+				if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 do app.redraw = true
 			}
-			if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 {
-				saved_scroll[id.id] = sc.scrollPosition^
-			} else {
-				delete_key(&saved_scroll, id.id)
-			}
-			live_scroll[id.id] = true
-		} else {
-			live_scroll[id.id] = false
 		}
+		if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 {
+			saved_scroll[id.id] = sc.scrollPosition^
+		} else {
+			delete_key(&saved_scroll, id.id)
+		}
+		live_scroll[id.id] = true
+	} else {
+		live_scroll[id.id] = false
 	}
 }
 

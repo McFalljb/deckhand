@@ -1641,6 +1641,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				if alt do return false
 				if in_palette && e.key_code != .GRAVE_ACCENT do palette_run_index(palette.first + int(e.key_code) - int(sapp.Keycode._1))
 			case .Q:             if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
+			case .F:             if in_spage && !alt && !ctrl && !shift do _ = sp_md_focus_filter() // a master-detail list's filter (ui_settings_md.odin)
 			}
 			return true
 		}

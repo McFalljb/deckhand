@@ -2371,8 +2371,9 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 
 **⌘,** opens Settings in the centre, in place of the session on screen. So do Deckhand ›
 Settings… in the menu bar, the palette's **Settings…** and the gear's **All settings…**. **⌘,**
-again, or Esc, goes back to the session you opened it from. Esc first closes an open name field,
-then clears the search, then goes back. Settings and the [Deck view](#what-needs-you-everywhere)
+again, or Esc, goes back to the session you opened it from. Esc closes the innermost thing first:
+an open field, then a confirmation, then an open drawer (such as a skill's Remove), then a narrow
+window's detail (back to its list), then the search, and only then Settings itself. Settings and the [Deck view](#what-needs-you-everywhere)
 (⇧⌘\) replace each other; they never stack. Showing any session closes it. Only you, at this
 window, open it: not Atlas or another agent, not a script, not another machine.
 
@@ -2384,6 +2385,15 @@ On the left is a 4-group list of sections:
 - **Connectivity:** **Machines & Web Access** (including machine SSH target and optional display name), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
 
 Click a section to show it. The body shows the section as cards or master-detail editors, with a global search box on top that searches settings, files, subagents, skills, policies, and mods across all sections.
+A master-detail section fits the window instead of growing into one long page: its list and its
+detail each scroll on their own, and the detail's header (its name, badges and buttons such as
+Save and Delete…) stays at the top of the detail, where a confirmation also opens, next to the
+button that asked for it. Long text, such as a skill's body, scrolls in a box of its own and is
+never cut. In the list, ↑ and ↓ select the next or previous item and ⌘F goes to the list's
+filter. In a narrow window the section shows one pane at a time: pick an item to see its detail,
+and **← Back** (or Esc) returns to the list with the item still selected. On a very wide window
+these sections stop at a comfortable width, and in a short window the section list on the left
+uses shorter rows so every section stays in reach.
 
 - **Every control runs what it ran before**: the same action as its row in the palette, the gear
   or the menu bar, with the same confirmations. The page adds no settings of its own.

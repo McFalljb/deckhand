@@ -127,7 +127,8 @@ subagent_obs_extraction_and_memory_query_columns :: proc(t: ^testing.T) {
 	sub_worker_dir := fmt.tprintf("%s/parent-sess/run-1", pi_proj)
 	sub_rev_dir := fmt.tprintf("%s/parent-sess/run-2", pi_proj)
 	sub_err_dir := fmt.tprintf("%s/parent-sess/run-3", pi_proj)
-	for d in ([]string{ddir, notes, pi_agent, proj, pi_proj, sub_worker_dir, sub_rev_dir, sub_err_dir}) {
+	sub_agy_dir := fmt.tprintf("%s/parent-sess/run-4", pi_proj)
+	for d in ([]string{ddir, notes, pi_agent, proj, pi_proj, sub_worker_dir, sub_rev_dir, sub_err_dir, sub_agy_dir}) {
 		os.make_directory_all(d)
 	}
 
@@ -197,6 +198,19 @@ subagent_obs_extraction_and_memory_query_columns :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, os.write_entire_file_from_bytes(err_path, transmute([]u8)err_body) == nil)
 
+	// an Antigravity worker: agyActual (partial: output falls back; negative: 0) over the visible
+	// counts, plus pi's compaction summary's own call
+	agy_path := fmt.tprintf("%s/session.jsonl", sub_agy_dir)
+	agy_body := fmt.tprintf(
+		`{{"type":"session","id":"a1","cwd":%q,"agentRole":"deckhand.worker"}}` + "\n" +
+		`{{"type":"message","message":{{"role":"user","timestamp":%d,"content":"Port it"}}}}` + "\n" +
+		`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":700,"output":90,"cacheRead":176000,"cacheWrite":0,"agyActual":{{"input":650000,"output":"x","cacheRead":-1}},"cost":{{"total":0}}}},"content":[{{"type":"text","text":"working"}}]}}}}` + "\n" +
+		`{{"type":"compaction","id":"c1","summary":"S","firstKeptEntryId":"x","tokensBefore":1,"usage":{{"input":9000,"output":700,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0}}}}}}` + "\n" +
+		`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"default","timestamp":%d,"usage":{{"input":100,"output":10,"cacheRead":5,"cacheWrite":0,"cost":{{"total":0}}}},"content":[{{"type":"text","text":"## Result\ndone — ported."}}]}}}}` + "\n",
+		proj, ts0, ts0 + 5_000, ts0 + 15_000,
+	)
+	testing.expect(t, os.write_entire_file_from_bytes(agy_path, transmute([]u8)agy_body) == nil)
+
 	ui := Caller{kind = .UI}
 	reb := run_command(Memory_Rebuild{full = true}, ui)
 	testing.expectf(t, reb.ok, "memory_rebuild: %s", reb.error)
@@ -223,6 +237,7 @@ subagent_obs_extraction_and_memory_query_columns :: proc(t: ^testing.T) {
 	check_row(t, db, worker_path, "deckhand.worker", 5000, 1200, 3000, 0.35, 45_000, "done")
 	check_row(t, db, rev_path, "deckhand.reviewer", 3000, 500, 800, 0.18, 20_000, "approve-with-fixes")
 	check_row(t, db, err_path, "blender-artist", 1000, 50, 0, 0.02, 10_000, "error")
+	check_row(t, db, agy_path, "deckhand.worker", 650_000 + 9000 + 100, 90 + 700 + 10, 0 + 5, 0, 15_000, "done")
 
 	// Verify memory_describe exposes all 7 new columns on sessions.
 	desc := run_command(Memory_Describe{}, ui)

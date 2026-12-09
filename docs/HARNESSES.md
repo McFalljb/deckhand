@@ -553,15 +553,18 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   back to a per-round average when `usage_update` is absent on multi-round turns so summed tool-step
   totals cannot blow past 100%. After a
   completed turn, the provider uses pi's `compaction.enabled`, `reserveTokens` and per-model
-  `modelOverrides` to decide whether to send agy a bare `/compact`.
+  `modelOverrides` to decide whether to send agy a bare `/compact`. Inside a turn it compacts at a
+  tool boundary: once agy's usage is over the threshold, a tool has finished and no announced tool
+  call, approval or bridged MCP call is outstanding, it waits for about 0.75 s of quiet from agy,
+  then sends `session/cancel`, `/compact` and a continuation prompt (at most 6 times a turn). agy
+  announces a tool call only when the tool starts running, not when the model issues it, so a
+  shorter wait cancelled tools the model had already issued.
   Only a reported drop in usage updates the completed answer's context meter; when agy completes
   `/compact` as a silent internal checkpoint summarization turn (reporting the summarizer call's own
   `totalTokens` in `usage_update` with no assistant text or tool calls) or reports post-compaction
   usage still above the threshold, the compaction is still recognized, pi's immediate post-turn
-  `threshold` compaction hook records a non-cutting compaction boundary (retaining the whole
-  currently-kept branch so pi's transcript and visible chat history are not trimmed, while pi's
-  context meter waits for the next turn's real occupancy without showing "Auto-compaction
-  cancelled" on that turn), and the new occupancy appears on the next turn. Mid-turn bridged
+  `threshold` compaction runs as pi's own (a real summary and cut, below), and the new occupancy
+  appears on the next turn. Mid-turn bridged
   `toolUse` legs omit over-threshold usage stamps so pi does not trigger auto-compaction from
   agy's occupancy while agy is paused for a tool result (pi's own trailing-message estimate can
   still cross the threshold if a prior turn ended just below it); other automatic
@@ -578,9 +581,32 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   on parked bridged MCP calls, and `planTurn` preserves unparked trailing tool results alongside
   any trailing user/restatement blocks. (On separate `claude-bridge*` forks, `deckhand-todos` rides
   as ordinary persisted transcript content like shell notices; not verified against that fork.)
-  Pi's explicit `/compact` preserves the live session's
-  assistant entry and leaves the transcript unchanged if agy fails or does not compact. Branch summaries still use a local note. Replays
-  (`disableContinuation`) are refused.
+  Pi's explicit `/compact` runs agy's `/compact` first and leaves the transcript unchanged if agy
+  fails or does not compact; when pi's preparation would cut the anchor (the last assistant entry,
+  which links pi's transcript to agy's session), agy's `/compact` is skipped and pi's cut goes
+  ahead. Whenever agy compacts, pi's transcript is cut too: the threshold hook lets pi's own
+  compaction run once after a verified end-of-turn compaction, and `agent_settled` calls
+  `ctx.compact()` after a mid-turn one (or when pi's transcript estimate is over the threshold).
+  One attempt per agy compaction: a pending one (`pendingAgy`, the branch tip then) is used up by
+  the first pi compaction attempted, whether it works or fails (also before the hook, as "Nothing
+  to compact"), so a failure is never retried at every run's end. Never while a compaction, a tool
+  call or an agy step runs, never in print/json mode, never at the last attempt's tip; a pending
+  agy compaction is dropped when the transcript since the last compaction is under twice
+  `keepRecentTokens` or its tip is on a branch left by `/tree`, and Deckhand's own compaction is
+  cancelled when pi's preparation has no messages to summarize. pi's summaries (compaction and branch
+  summaries) are written by a fresh agy session launched with no tools (`deckhand-notools`; an
+  account used in place gets only `--include-default-customizations=false`, because Deckhand never
+  writes into the user's own folder): the prompt is bounded to half the model's window (the end of
+  pi's `<conversation>` kept, and the stored summary prefixed with a fixed line saying its start is
+  not covered), the call ends after 90 s without an update from agy (an idle limit) or 360 s in
+  all, an abort or timeout cancels and stops agy as a turn does (at once while agy still starts:
+  no prompt is sent), and any tool call or request agy makes fails the summary at once
+  (`session/cancel`, then the process killed). In an account used in place, a tool the user's own
+  agy settings auto-approve may still run once before that kill. A failure is an `error`, so pi
+  cancels its compaction and cuts nothing. The summary's usage stays on pi's compaction or
+  branch-summary entry, where Deckhand's Usage reads it; agy's `/compact` calls and a failed
+  summary's tokens (pi drops it) ride on the next reply's `usage.agyActual`, so they are lost if pi
+  exits first. Replays (`disableContinuation`) are refused.
 - **Locks and pruning** (`lib/agy-lock.ts`): a session's lock and `accounts.json.lock` are
   written to a temp file and hard-linked into place, so they appear whole and only when no lock is
   there; a lock with no content counts as held for 2 s. A stale lock (its pid gone) is renamed

@@ -392,6 +392,32 @@ test("bridge: pi.status says pi's model, its provider and thinking level; a mode
 	}
 });
 
+test("bridge: idle is said only after agent_settled's other handlers ran, so a compaction one starts there (Antigravity's ctx.compact) never shows as idle first", async () => {
+	const dh = await fakeDeckhand();
+	try {
+		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
+			const pi = await bridgeWithModel({ id: "default", provider: "antigravity" });
+			await dh.waitFor("pi.status", (m) => m.type === "pi.status");
+			let running = true, compacting = false;
+			pi.ctx.isIdle = () => !running && !compacting;
+			// a later extension's agent_settled starts pi's compaction (pi's isCompacting is set within that tick)
+			await pi.load("/deckhand/pi/extensions/antigravity", (api: any) => api.on("agent_settled", () => void queueMicrotask(() => (compacting = true))));
+			await pi.fire("agent_start", { type: "agent_start" });
+			await dh.waitFor("pi.status working", (m) => m.type === "pi.status" && m.agent === "working");
+			const from = dh.got.length;
+			running = false;
+			await pi.fire("agent_settled", { type: "agent_settled", aborted: false });
+			await new Promise((res) => setTimeout(res, 100));
+			assert.ok(!dh.got.slice(from).some((m: any) => m.type === "pi.status" && m.agent === "idle"), "never idle before the compaction");
+			compacting = false;
+			await pi.fire("session_compact", { type: "session_compact", reason: "manual" });
+			await dh.waitFor("pi.status idle after it", (m) => m.type === "pi.status" && m.agent === "idle");
+		});
+	} finally {
+		dh.close();
+	}
+});
+
 test("bridge: with no model known (or a pi without ctx.model), pi.status has no model fields", async () => {
 	const dh = await fakeDeckhand();
 	try {

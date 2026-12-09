@@ -3756,6 +3756,7 @@ test("context usage (window-bounded subagent mode): bounds input + cacheRead to 
 		assert.equal(res.msg.stopReason, "stop");
 		assert.equal(res.msg.usage.totalTokens, 184_000);
 		assert.equal(res.msg.usage.input + res.msg.usage.cacheRead, 184_000, "end_turn bounds input + cacheRead to 184k (not 15.5M)");
+		assert.deepEqual(res.msg.usage.agyActual, { input: 655_853, output: 89_203, cacheRead: 14_862_409, cacheWrite: 0 }, "the real totals ride along for Deckhand's Usage");
 
 		const sys = { role: "system", content: "You are pi.", toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
 		const msgsBelow = [sys, user("occupancy:350000\nmcp-call: desk_state {}")];
@@ -3764,6 +3765,7 @@ test("context usage (window-bounded subagent mode): bounds input + cacheRead to 
 		assert.equal(leg1.msg.usage.totalTokens, 350_000);
 		assert.equal(leg1.msg.usage.input, 0, "intermediate toolUse leg does not inflate cumulative input");
 		assert.equal(leg1.msg.usage.cacheRead, 350_000, "intermediate toolUse leg stamps cacheRead so pi-subagents window updates live");
+		assert.deepEqual(leg1.msg.usage.agyActual, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, "a context size, not tokens spent: Deckhand's Usage counts none");
 		const tc1 = leg1.msg.content.find((b: any) => b.type === "toolCall");
 		const leg1Done = await drive(
 			ag.provider.streamSimple(MODEL, { messages: [...msgsBelow, leg1.msg, toolResult(tc1.id, tc1.name, [{ type: "text", text: "ok" }])] }, { sessionId: "pi-sub-ctx-2" }),
@@ -3793,6 +3795,7 @@ test("context usage (window-bounded subagent mode): bounds input + cacheRead to 
 		assert.equal(res.msg.stopReason, "stop");
 		assert.equal(res.msg.usage.totalTokens, 184_000);
 		assert.equal(res.msg.usage.input + res.msg.usage.cacheRead, 184_000);
+		assert.equal(res.msg.usage.agyActual?.cacheRead, 14_862_409);
 	} finally {
 		await rChild.ag.closeAll();
 		if (prevChild === undefined) delete process.env.PI_SUBAGENT_CHILD;

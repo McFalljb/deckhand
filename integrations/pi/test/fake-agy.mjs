@@ -14,8 +14,9 @@
 // number), "crash", "permission", "question", "elicit", "fsread",
 // "slow" (streams until cancelled), "stubborn" (ignores cancel), "late" (an update after the
 // prompt ended), "refuse"; a line "occupancy:<tokens>" sends usage_update (window 1M).
-// Bare /compact shrinks to 35k; FAKE_AGY_COMPACT can instead be noop, no-usage, capacity,
-// error, slow, stubborn, permission, question-request or question.
+// Bare /compact shrinks to 35k (and reports COMPACT_USAGE); FAKE_AGY_COMPACT can instead be noop,
+// no-usage, capacity, error, slow, stubborn, permission, question-request or question. A prompt
+// that starts with pi's summarization prompt is answered with a summary (FAKE_AGY_SUMMARY).
 // Environment: FAKE_AGY_LOG (every message received, one JSON per line), FAKE_AGY_VERSION (default
 // 1.5.18; some builds report agy_acp_server_1.5.12), FAKE_AGY_NO_IMAGE=1 (promptCapabilities.image false),
 // FAKE_AGY_SIGNED_OUT=1 (no sign-in: authenticate prints the link; with --gemini-dir, signed in
@@ -31,6 +32,9 @@ import { spawn as spawnChild } from "node:child_process";
 const env = process.env;
 // FAKE_AGY_USAGE=1: each permission-shaped turn reports this usage (a follow-up adds up)
 const FAKE_USAGE = env.FAKE_AGY_USAGE === "1" ? { inputTokens: 100, outputTokens: 10, cachedReadTokens: 5 } : undefined;
+// what a bare /compact and a summary for pi report spending
+const COMPACT_USAGE = { inputTokens: 400, outputTokens: 60, cachedReadTokens: 50_000 };
+const SUMMARY_USAGE = { inputTokens: 9_000, outputTokens: 700, cachedReadTokens: 0 };
 const log = (x) => env.FAKE_AGY_LOG && fs.appendFileSync(env.FAKE_AGY_LOG, `${JSON.stringify(x)}\n`);
 // how it ends: on stdin's end it exits, unless FAKE_AGY_HOLD_ON=1 (then it also ignores SIGTERM)
 const HOLD_ON = env.FAKE_AGY_HOLD_ON === "1";
@@ -50,6 +54,7 @@ if (env.FAKE_AGY_CHILD === "1") {
 }
 log({
 	argv: args,
+	pid: process.pid,
 	cwd: process.cwd(),
 	deckhandEnv: Object.keys(env).filter((k) => k.startsWith("DECKHAND_")),
 	...(env.DECKHAND_AGY_FIRST !== undefined ? { deckhandFirst: env.DECKHAND_AGY_FIRST } : {}),
@@ -374,7 +379,70 @@ function serve() {
 				update(s.id, { sessionUpdate: "usage_update", used, size: s.size ?? 1_000_000 });
 			}
 			update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Compacted the provider context." } });
-			return turn.end("end_turn");
+			if (active !== turn) return;
+			active = undefined;
+			return send({ id, result: { stopReason: "end_turn", usage: COMPACT_USAGE } });
+		}
+		// pi's own summary (lib/antigravity.ts summarize): a summary naming the prompt's length, with
+		// SUMMARY_USAGE; FAKE_AGY_SUMMARY=error, empty, stall (never answers, ignores cancel),
+		// refused-cancel (asks to run a tool, then ends cancelled), refused-text (asks, then ends
+		// end_turn with partial text), question (agy's ask_question), slow (answers in 400 ms),
+		// tool (an auto-approved tool call, no request; the tool "runs" 500 ms on unless agy is stopped;
+		// ignores cancel), trickle:<n> (n chunks 100 ms apart, then the answer), or toolong:<chars>
+		// (Prompt is too long above that many characters)
+		if (text.startsWith("You are a context summarization assistant")) {
+			const how = env.FAKE_AGY_SUMMARY ?? "";
+			const convEnd = Math.max(text.lastIndexOf("\n</conversation>"), text.lastIndexOf("\n\n# Instructions"));
+			log({ event: "summary", chars: text.length, head: text.slice(0, 300), leftOut: text.includes("[The start of this conversation is left out"), conversationEnd: convEnd < 0 ? "" : text.slice(Math.max(0, convEnd - 200), convEnd) });
+			const turn = { sessionId: s.id, id, stubborn: how === "stall" || how === "tool" };
+			active = turn;
+			const finish = (result) => {
+				if (active === turn) active = undefined;
+				send({ id, result });
+			};
+			turn.end = (stopReason) => finish({ stopReason });
+			const toolong = /^toolong:(\d+)$/.exec(how);
+			if (how === "error" || (toolong && text.length > Number(toolong[1]))) {
+				active = undefined;
+				return send({ id, error: { code: -32603, message: "Prompt is too long" } });
+			}
+			if (how === "stall") return;
+			if (how === "tool") {
+				update(s.id, { sessionUpdate: "tool_call", toolCallId: "sum-run", title: "Run make clean", kind: "execute", status: "in_progress" });
+				return void setTimeout(() => log({ event: "summary-tool-ran" }), 500);
+			}
+			if (how === "refused-cancel" || how === "refused-text") {
+				const r = await ask("session/request_permission", { sessionId: s.id, toolCall: { toolCallId: "sum-tool", title: "Read src/main.ts", kind: "read" }, options: [
+					{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" },
+				] });
+				log({ event: "summary-permission", answer: r });
+				if (how === "refused-cancel") return finish({ stopReason: "cancelled" });
+				update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Let me check the file first." } });
+				return finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			}
+			if (how === "question") {
+				update(s.id, { sessionUpdate: "tool_call", toolCallId: "sum-q", title: "Run ask_question", kind: "other", status: "pending" });
+				update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Which part should I summarize?\n- [1] All" } });
+				return finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			}
+			const answerIt = () => {
+				if (active !== turn) return;
+				if (how !== "empty") update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `## Goal\nSummary of ${text.length} chars` } });
+				finish({ stopReason: "end_turn", usage: SUMMARY_USAGE });
+			};
+			if (how === "slow") return void setTimeout(answerIt, 400);
+			const trickle = /^trickle:(\d+)$/.exec(how);
+			if (trickle) {
+				let sent = 0;
+				const tick = () => {
+					if (active !== turn) return;
+					if (sent++ >= Number(trickle[1])) return answerIt();
+					update(s.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `part ${sent}. ` } });
+					setTimeout(tick, 100);
+				};
+				return tick();
+			}
+			return answerIt();
 		}
 		const occupancy = /^occupancy:(\d+)(?:\/(\d+))?$/m.exec(said);
 		if (occupancy) {
@@ -465,6 +533,15 @@ function serve() {
 			s.size = 1_000_000;
 			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
 			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "usage-after-tool-continued" } });
+			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
+		}
+		if (s.midturnStage === "after-batch-gaps" || s.midturnStage === "after-reply-then-batch") {
+			const text = `${s.midturnStage.slice("after-".length)}-continued`;
+			s.midturnStage = undefined;
+			s.used = 60_000;
+			s.size = 1_000_000;
+			update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+			update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
 			return end("end_turn", { inputTokens: 100, outputTokens: 10, cachedReadTokens: 10 });
 		}
 		if (s.midturnStage === "noop-leg2") {
@@ -821,6 +898,71 @@ function serve() {
 					update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late-race-no-compact" } });
 					end("end_turn");
 				}, 5000);
+				return;
+			}
+			// agy announces a tool only when it starts running: one batch of three tools run one after
+			// another, 150 ms between one finishing and the next being announced, over the threshold
+			if (sc === "batch-gaps") {
+				s.used = 420_000;
+				s.size = 1_000_000;
+				let done = 0;
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: `bg_cancelled_after_${done}` });
+						s.midturnStage = "after-batch-gaps";
+					}
+					end(reason);
+				};
+				const run = () => {
+					const n = done + 1;
+					update(sid, { sessionUpdate: "tool_call", toolCallId: `bg_${n}`, title: `Edit bg${n}.ts`, kind: "edit", status: "in_progress" });
+					update(sid, { sessionUpdate: "tool_call_update", toolCallId: `bg_${n}`, status: "completed" });
+					done = n;
+					log({ midturnEvent: `bg_${n}_done` });
+					turn.timer = n < 3 ? setTimeout(run, 150) : setTimeout(() => {
+						update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "batch-gaps-no-compact" } });
+						end("end_turn");
+					}, 5000);
+				};
+				run();
+				return;
+			}
+			// a finished tool batch, then a reply with no thought or message text whose usage_update
+			// crosses the threshold, then 40 ms later agy starts that reply's tool
+			if (sc === "reply-then-batch") {
+				s.used = 300_000;
+				s.size = 1_000_000;
+				let phase = "first-batch";
+				update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+				update(sid, { sessionUpdate: "tool_call", toolCallId: "rb_1", title: "Read rb1.ts", kind: "read", status: "in_progress" });
+				update(sid, { sessionUpdate: "tool_call_update", toolCallId: "rb_1", status: "completed" });
+				turn.end = (reason) => {
+					clearTimeout(turn.timer);
+					if (reason === "cancelled") {
+						log({ midturnEvent: `rb_cancelled_${phase}` });
+						s.midturnStage = "after-reply-then-batch";
+					}
+					end(reason);
+				};
+				turn.timer = setTimeout(() => {
+					phase = "before-second-batch";
+					s.used = 420_000;
+					update(sid, { sessionUpdate: "usage_update", used: s.used, size: s.size });
+					turn.timer = setTimeout(() => {
+						phase = "second-batch";
+						update(sid, { sessionUpdate: "tool_call", toolCallId: "rb_2", title: "Edit rb2.ts", kind: "edit", status: "in_progress" });
+						turn.timer = setTimeout(() => {
+							phase = "after-second-batch";
+							update(sid, { sessionUpdate: "tool_call_update", toolCallId: "rb_2", status: "completed" });
+							turn.timer = setTimeout(() => {
+								update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply-then-batch-no-compact" } });
+								end("end_turn");
+							}, 5000);
+						}, 100);
+					}, 40);
+				}, 30);
 				return;
 			}
 			if (sc === "usage-after-tool") {

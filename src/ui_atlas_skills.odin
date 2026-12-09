@@ -148,8 +148,9 @@ atlas_skill_status_done :: proc(kind: Atlas_Op_Kind, _: core.Result, key, _, _: 
 	#partial switch kind {
 	case .Skill_Graduate:  toast_show(fmt.tprintf("Turned on skill %s", key))
 	case .Skill_Archive:   toast_show(fmt.tprintf("Archived skill %s", key))
-	case .Skill_Unarchive: toast_show(fmt.tprintf("Unarchived skill %s", key))
+	case .Skill_Unarchive: toast_show(fmt.tprintf("Restored skill %s", key))
 	}
+	sp_md_confirm_close() // Settings › Skills: Delete…'s confirmation
 	return true
 }
 
@@ -167,11 +168,12 @@ atlas_skill_remove_done :: proc(_: Atlas_Op_Kind, _: core.Result, key, arg1, arg
 	if arg1 == "deckhand" && atlas_page.skill_picker.mode == .Deckhand_Skill && atlas_page.skill_picker.skill_name == key {
 		atlas_skill_picker_clear()
 	}
+	sp_md_confirm_close() // Settings › Skills: Delete…'s confirmation
 	lbl := arg2 != "" ? arg2 : key
 	if arg1 == "native" && is_sym {
-		toast_show(fmt.tprintf("Removed symlink for %s (restorable in History & Safety)", lbl))
+		toast_show(fmt.tprintf("Removed the link %s. Restore it from Settings › Skills › Archived.", lbl))
 	} else {
-		toast_show(fmt.tprintf("Removed skill %s (restorable in History & Safety)", lbl))
+		toast_show(fmt.tprintf("Removed skill %s. Restore it from Settings › Skills › Archived.", lbl))
 	}
 	return true
 }
@@ -190,7 +192,6 @@ atlas_skill_trust_done :: proc(_: Atlas_Op_Kind, _: core.Result, key, _, _: stri
 
 // ---- Skill adopt / bulk adopt / trust-all / scope async flows (Client_Async) ----
 
-@(private = "file")
 atlas_skill_alt_slug :: proc(slug: string, allocator := context.temp_allocator) -> string {
 	suffix := strings.has_suffix(slug, "-imported") ? "-2" : "-imported"
 	max_base := 64 - len(suffix)
@@ -848,39 +849,13 @@ atlas_skill_picker_sync_presets :: proc() {
 
 @(private = "file")
 atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: bool, anchor: [4]f32) {
-	th := theme()
 	focused_proj := atlas_skill_canonical_project(atlas_focused_project_root(context.temp_allocator), context.temp_allocator)
-	all_opts := atlas_skill_picker_collect_all(initial_selected, focused_proj, context.temp_allocator)
-	sorted, _ := atlas_skill_picker_filter_and_cap(all_opts[:], initial_selected, "", 0, context.temp_allocator)
-	opts := make([dynamic]Picker_Option, 0, len(sorted), context.temp_allocator)
-	for opt in sorted {
-		badge := ""
-		bcol := core.Rgba{}
-		if opt.focused {
-			badge = "focused"
-			bcol = th.accent
-		} else if opt.open {
-			badge = "open"
-			bcol = th.done
-		} else if opt.pinned {
-			badge = "pinned"
-			bcol = th.text_muted
-		}
-		append(&opts, Picker_Option{
-			id           = opt.canonical,
-			label        = opt.name,
-			detail       = opt.short_path,
-			badge        = badge,
-			badge_col    = bcol,
-			search_extra = opt.canonical,
-			checked      = opt.selected,
-		})
-	}
+	opts := sp_project_options(initial_selected) // the one project picker's options (ui_project_picker.odin)
 	presets := make([dynamic]Picker_Preset, 0, 3, context.temp_allocator)
-	append(&presets, Picker_Preset{id = "global", label = "Global (all)", active = len(initial_selected) == 0})
+	append(&presets, Picker_Preset{id = "global", label = "All projects", active = len(initial_selected) == 0})
 	if focused_proj != "" {
 		is_only_f := len(initial_selected) == 1 && initial_selected[0] == focused_proj
-		append(&presets, Picker_Preset{id = "only_focused", label = fmt.tprintf("Only %s", filepath.base(focused_proj)), active = is_only_f})
+		append(&presets, Picker_Preset{id = "only_focused", label = fmt.tprintf("Only %s", sp_project_name(focused_proj)), active = is_only_f})
 	}
 	append(&presets, Picker_Preset{id = "all", label = "All"})
 
@@ -922,14 +897,14 @@ atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: 
 		anchor          = anchor,
 		searchable      = true,
 		empty_means_all = true,
-		empty_all_label = "All projects (Global)",
-		placeholder     = "Filter projects by name or path…",
-		empty_text      = len(all_opts) == 0 ? "No local projects found yet." : "No matching projects.",
+		empty_all_label = "All projects",
+		placeholder     = "Search projects…",
+		empty_text      = len(opts) == 0 ? "No local projects found yet." : "No matching projects.",
 		apply_label     = for_adopt ? "Done" : "Apply",
-		min_w           = 320,
-		max_w           = 460,
+		min_w           = min(320, sp_project_picker_max_w(ui_win_w / (app.dpi > 0 ? app.dpi : 1))),
+		max_w           = sp_project_picker_max_w(ui_win_w / (app.dpi > 0 ? app.dpi : 1)),
 		presets         = presets[:],
-	}, opts[:])
+	}, opts)
 }
 
 atlas_skill_picker_open_for_skill :: proc(sk: core.Atlas_Wire_Deckhand_Skill, anchor: [4]f32 = {}) {
@@ -986,7 +961,7 @@ atlas_skill_picker_apply_deckhand :: proc(selected_ids: []string) {
 	shar := strings.clone(p.scope_harnesses, context.temp_allocator)
 	expected_ver := p.expected_version
 	scope_invalid := p.scope_invalid
-	lbl := "Global (all projects)"
+	lbl := "All projects"
 	if len(selected_ids) == 1 {
 		lbl = fmt.tprintf("Only: %s", filepath.base(selected_ids[0]))
 	} else if len(selected_ids) == 2 {
@@ -1065,16 +1040,28 @@ atlas_skill_remove_confirm :: proc() {
 			expected_version = rc.expected_version,
 		}, key = sname, arg1 = "deckhand", arg2 = sname)
 	} else if rc.kind == "native" {
-		if rc.source_path == "" || atlas_row_mutating(.Skill_Remove, rc.source_path) do return
-		spath := strings.clone(rc.source_path, context.temp_allocator)
-		sname := strings.clone(rc.name, context.temp_allocator)
-		clean_syms := !rc.is_symlink && rc.has_linked_paths && rc.cleanup_symlinks
-		_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
-			kind             = "native",
-			source_path      = spath,
-			cleanup_symlinks = clean_syms,
-		}, key = spath, arg1 = "native", arg2 = sname, bval = rc.is_symlink)
+		atlas_skill_remove_native_path(rc.source_path, rc.name, rc.is_symlink, !rc.is_symlink && rc.has_linked_paths && rc.cleanup_symlinks)
 	}
+}
+
+// skill_remove kind=native: the skill's folder (or a direct symlink) into a backup that
+// adoption_list lists (Settings › Skills › Archived restores it). Settings' Delete… cleans the
+// links to it too, as the Atlas drawer does by default.
+atlas_skill_remove_native :: proc(ns: core.Atlas_Wire_Native_Skill) {
+	if !ns.can_remove do return
+	atlas_skill_remove_native_path(ns.source_path, ns.name, ns.is_symlink, !ns.is_symlink && len(ns.linked_paths) > 0)
+}
+
+@(private = "file")
+atlas_skill_remove_native_path :: proc(source_path, name: string, is_symlink, cleanup_symlinks: bool) {
+	if source_path == "" || atlas_row_mutating(.Skill_Remove, source_path) do return
+	spath := strings.clone(source_path, context.temp_allocator)
+	sname := strings.clone(name, context.temp_allocator)
+	_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
+		kind             = "native",
+		source_path      = spath,
+		cleanup_symlinks = cleanup_symlinks,
+	}, key = spath, arg1 = "native", arg2 = sname, bval = is_symlink)
 }
 
 // ---- Rule & Skill cards ----

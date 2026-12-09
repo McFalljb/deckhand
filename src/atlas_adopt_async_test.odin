@@ -742,7 +742,8 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
-	testing.expect(t, strings.contains(sc_payload, `"projects":"/fake/workspace/focused-app,/fake/workspace/open-app"`), sc_payload)
+	// the order follows sp_project_options (Settings' project first; none here, so the open one)
+	testing.expect(t, strings.contains(sc_payload, `"projects":"/fake/workspace/open-app,/fake/workspace/focused-app"`), sc_payload)
 	testing.expect(t, !strings.contains(sc_payload, `"harnesses"`), "valid skill should not overwrite harnesses on project-only Apply")
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"multi-sk","version":3}}}}}}`, sc_id))
 	client_io(50)
@@ -784,12 +785,12 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, picker_event(&enter_ev), "Enter (Done) commits adopt project scope")
 	if sa_d, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); testing.expect(t, ok, "adopt drawer open") {
-		testing.expect_value(t, sa_d.projects, "/fake/workspace/focused-app,/fake/workspace/open-app")
+		testing.expect_value(t, sa_d.projects, "/fake/workspace/open-app,/fake/workspace/focused-app") // sp_project_options' order
 	}
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
 	ad_id, ad_payload := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
 	testing.expect(t, ad_id != "", "sent skill_adopt confirm")
-	testing.expect(t, strings.contains(ad_payload, `"projects":"/fake/workspace/focused-app,/fake/workspace/open-app"`), ad_payload)
+	testing.expect(t, strings.contains(ad_payload, `"projects":"/fake/workspace/open-app,/fake/workspace/focused-app"`), ad_payload) // sp_project_options' order
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":false,"slug":"new-tool"}}}}}}`, ad_id))
 	client_io(50)
 	_ = atlas_page_tick()
@@ -875,7 +876,7 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_skill_mutating(atlas_page.skills[1].name), "mutating cleared on unarchive reply")
-	testing.expect_value(t, toast.text, "Unarchived skill arch-sk")
+	testing.expect_value(t, toast.text, "Restored skill arch-sk")
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh started after unarchive")
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	for res in Atlas_Resource do aa_load_clear(&atlas_page.res[res].load)
@@ -948,7 +949,7 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	_, rm_sym_after := atlas_page.drawer.(Atlas_Drawer_Skill_Remove)
 	testing.expect(t, !rm_sym_after, "symlink confirm cleared")
-	testing.expect(t, strings.contains(toast.text, "Removed symlink for nat-link"), toast.text)
+	testing.expect(t, strings.contains(toast.text, "Removed the link nat-link. Restore it from Settings › Skills › Archived."), toast.text)
 	testing.expect(t, atlas_page.res[.Skills].load.async.active && atlas_page.res[.Adoptions].load.async.active, "skills_load and adopt_load refreshed after symlink removal")
 
 	client.sock = nil
@@ -1249,8 +1250,7 @@ atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
 	if len(picker.options) == 1 {
 		opt := picker.options[0]
 		testing.expect(t, opt.checked, "single canonical row must be selected")
-		testing.expect_value(t, opt.badge, "focused")
-		testing.expect_value(t, opt.label, "Symlinked App")
+		testing.expect_value(t, opt.label, "real-repo") // sp_project_options: the repo's own folder name
 		testing.expect_value(t, opt.id, canon)
 	}
 

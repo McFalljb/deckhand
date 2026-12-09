@@ -175,12 +175,32 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Skill_Graduate,
 	Skill_Archive,
 	Skill_Unarchive,
-	Skill_Remove_Start,
 	Skill_Native_Open,
 	Skill_Native_Adopt_Start,
 	Skill_Native_Remove_Start,
 	Skill_Adopt_All_Start,
 	Skill_Trust_All,
+	Skill_Delete_Start, // Delete… (a Deckhand skill): its confirmation; ok is Skill_Archive
+	Skill_Purge_Start, // Delete permanently… (an archived skill)
+	Skill_Purge,
+	Skill_Native_Delete, // the native Delete…'s ok (Skill_Native_Remove_Start opens it)
+	Skill_Select_Removed, // a removed skill's backup (Archived)
+	Skill_Removed_Restore,
+	Skill_Removed_Purge_Start,
+	Skill_Removed_Purge,
+	Skill_Discard, // "Discard your changes?"'s ok
+	Skill_Save,
+	Skill_Revert,
+	Skill_Desc_Box,
+	Skill_Body_Box,
+	Skill_Body_Edit,
+	Skill_Adopt_Confirm,
+	Skill_Adopt_Cancel,
+	Skill_Adopt_Archive_Toggle,
+	Skill_Adopt_Rename,
+	Skill_Adopt_All_Confirm,
+	Skill_Adopt_All_Cancel,
+	Skill_Adopt_All_Archive_Toggle,
 	// Policies & Guardrails
 	Pol_Select,
 	Pol_New_Start,

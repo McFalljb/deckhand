@@ -2930,6 +2930,61 @@ own, open and save like Claude Code's; `hooks.json` and `hooks/` show **read-onl
 the plugins Codex installed by name and version only (their folders' names; nothing in them is
 opened).
 
+### Skills
+
+**Settings › Skills** lists the skills Deckhand manages (yours and the ones Atlas learned) and
+the native skills each agent loads by itself, beside the selected skill's detail. Above the list,
+**+ New skill** opens a form in the detail (name, description, body, harnesses, projects and
+models; **Create skill** or **Cancel**), **Adopt all native (N)…** asks in the detail before it
+copies the native skills Deckhand doesn't have yet (optionally archiving the originals), and
+**Sync updated files (N)** shows when skills' extra files changed since they were last synced.
+
+- **The list:** a filter box and the chips **All**, **Deckhand**, **Native**, **Atlas learned**,
+  **Shadowed**, **Stale** and **Archived**. Each row shows the skill's status when it isn't
+  active, compact badges (**Atlas learned**, **Locked**, **Pinned**, **Shadowed**, **Needs
+  sync**, **Scope unreadable**) and a line with its uses, when it was last used, its harnesses
+  and the projects it's limited to. A dot before the name means unsaved edits.
+- **The header** of the detail stays at the top with the skill's name, its badges (status;
+  **Deckhand** or **Atlas learned**; **Locked**; **Needs sync**; **Shadowed**) and its buttons:
+  **Save** (off until you change something), **Revert**, **Sync updated files**, **Lock** or
+  **Unlock**, and **Delete…**. A locked skill can't be deleted: its Delete… is off and says
+  "Unlock to delete".
+- **Delete…** asks in the header, next to the button: "Delete *name*? It moves to Archived; you
+  can restore it." Deleting archives the skill (`skill_write` with `op: archive` and the version
+  you were looking at): agents stop loading it, and it moves to **Archived**.
+- **Archived** lists archived skills, then the skills removed from their folders and kept in
+  Deckhand's backups, each badged **Deckhand** or **Native** with the date it was removed. Both
+  have **Restore** and **Delete permanently…**, which asks first: "Permanently delete *name*?
+  This can't be undone." An archived skill's Restore is `skill_write` with `op: unarchive`, and
+  Delete permanently is `skill_purge` (a locked one can't be: unlock it first). A removed skill's
+  Restore puts it back where it was (`adoption_restore`); if something else is there now,
+  Deckhand says so and leaves both as they are. Its Delete permanently deletes the backup
+  (`adoption_purge`).
+- **The description and body** are edited in place: type in the description, or **Edit body**
+  (or click the body) to change it; **Done** or Esc goes back to reading it. **Save**
+  (`skill_write` with `op: update`) keeps both; if its description or body changed elsewhere since
+  you started, Save is refused and your edits stay, and **Revert** loads what the skill holds now. Picking another skill
+  with unsaved edits asks "Discard your changes to *name*?" first.
+- **Form** shows the body in a box of its own that scrolls; **Raw SKILL.md** shows the whole file
+  the same way. **Edit SKILL.md** opens the file in an editor tab.
+- **About** lists who created it, its status, version, uses and last use, harnesses, projects
+  (with how many more a session can't see), models, whether it's locked or pinned, whether Atlas
+  may patch it, its files (count, size, trusted or not), whether it needs a sync, its evidence and
+  its path. Warnings above say when its scope can't be read or a native skill shadows it.
+- Below: **Pin**, **Allow Atlas patches** and **Activate** (a draft or stale skill), its
+  harnesses (**All** or each one), **Projects ▾** (the project picker: one entry per repository,
+  its worktrees folded in, folders that are gone left out; none picked means **All projects**),
+  its models (**Save models**), then **Lint SKILL.md**, **Verify** and **Run checks**.
+- **A native skill** shows its harness, account, files, path, the links to it and its
+  `SKILL.md`, with **Adopt…** (it asks in the detail, with **Archive the native copy** and, when
+  the name is taken, **Adopt as *name*-imported**), **Open SKILL.md** and **Delete…** where it
+  can be removed. Delete… asks first ("Delete *name*? It moves to Archived; you can restore
+  it."; for a link, only the link goes, never the folder it points to) and moves it into
+  Deckhand's backups (`skill_remove`), which **Archived** lists.
+- ↑ and ↓ pick the next or previous skill, ⌘F goes to the filter, and Esc closes a confirmation,
+  then the new-skill form or the body's field. In a narrow window the list and the detail show
+  one at a time, with **← Back**.
+
 ### Machines
 
 **Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and

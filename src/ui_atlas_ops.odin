@@ -43,9 +43,10 @@ Atlas_Resource :: enum u8 {
 	Mem_Browse,
 	Mem_Search,
 	Mem_Open,
+	Cases, // atlas_cases_list include_muted (ui_atlas_cases.odin)
 }
 
-ATLAS_STANDARD_RESOURCES :: [13]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -59,6 +60,7 @@ ATLAS_STANDARD_RESOURCES :: [13]Atlas_Resource{
 	.Ledger,
 	.Problems,
 	.Curator,
+	.Cases,
 }
 
 Atlas_Resource_Slot :: struct {
@@ -97,7 +99,6 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt_All,
 	Drift_Lint,
 	Curator_Run,
-	Investigate,
 	Review_Run,
 	Proposal_Triage,
 	Weekly_Learned_Undo,
@@ -116,6 +117,12 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Approve,
 	Rule_Reject,
 	Rule_Prune,
+	// Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
+	Case_Mute,
+	Case_Unmute,
+	Case_Issue_Draft,
+	Fix_Session_Preview,
+	Fix_Session_Open,
 }
 
 Atlas_Async_Op :: struct {
@@ -248,6 +255,8 @@ Atlas_Drawer :: union {
 	Atlas_Drawer_Subprof_Adopt,
 	Atlas_Drawer_Subprof_Adopt_All,
 	Atlas_Drawer_Ledger_Bulk_Undo,
+	Atlas_Drawer_Case_Issue,
+	Atlas_Drawer_Fix_Session,
 }
 
 // ---- Atlas_Drawer lifecycle ----
@@ -307,6 +316,13 @@ atlas_drawer_clear :: proc() {
 	case Atlas_Drawer_Subprof_Adopt:
 		delete(d.source_path, heap)
 	case Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Ledger_Bulk_Undo:
+	case Atlas_Drawer_Case_Issue:
+		delete(d.case_id, heap)
+		delete(d.title, heap)
+		delete(d.body, heap)
+	case Atlas_Drawer_Fix_Session:
+		delete(d.case_id, heap)
+		atlas_fix_reset()
 	}
 	atlas_page.drawer = nil
 }
@@ -405,6 +421,7 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
 	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
+	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true}}, atlas_cases_apply, "cases"}
 	}
 	return {}
 }
@@ -563,8 +580,10 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 	case .History_Safety:
 		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
 	case .Insights:
-		// not the curator report (only its buttons run it); routing shows the overview's summary until then
-		for res in ([2]Atlas_Resource{.Problems, .Rules}) do atlas_res_refresh(res, force)
+		// not the curator report (only its buttons run it); routing shows the overview's summary until then;
+		// a detector Case's Problem details reload only while one is open
+		for res in ([2]Atlas_Resource{.Cases, .Rules}) do atlas_res_refresh(res, force)
+		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
 	}
 }
 
@@ -593,6 +612,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_memory_search_poll() do changed = true
 	if atlas_memory_open_poll() do changed = true
 	if atlas_problem_occ_poll() do changed = true
+	if atlas_cases_tick() do changed = true
 	if atlas_inst_adopt_poll() do changed = true
 	if atlas_skill_adopt_poll() do changed = true
 	if atlas_skills_trust_all_poll() do changed = true
@@ -721,8 +741,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
 	case .Curator_Run:
 		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
-	case .Investigate:
-		return {fail_msg = "Investigation failed", on_done = atlas_investigate_done, on_fail = atlas_investigate_fail}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
@@ -759,6 +777,8 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Prune:
 		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
+	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
+		return atlas_cases_op_spec(kind)
 	}
 	return {}
 }
@@ -873,14 +893,14 @@ atlas_ops_poll :: proc() -> bool {
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
-			else if op.kind == .Investigate do atlas_investigate_set_err(key_t, LOST_NOTE)
+			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
 			msg := "Timed out waiting for Deckhand's background core"
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
-			else if op.kind == .Investigate do atlas_investigate_set_err(key_t, msg)
+			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
 			if !spec.silent_err {
 				toast_show(msg, err = true)
 				atlas_refresh_all()
@@ -955,6 +975,7 @@ atlas_page_cleanup :: proc() {
 	}
 	atlas_mem_browse_stage_discard()
 	atlas_insights_cleanup()
+	atlas_cases_cleanup()
 	delete(atlas_page.inbox_selected_id)
 	delete(atlas_page.inbox_expanded_id)
 	delete(atlas_page.mem_search_req_query, heap)
@@ -980,8 +1001,6 @@ atlas_page_cleanup :: proc() {
 		tab                 = .Chat,
 		inbox_expanded      = -1,
 		inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
-		prob_days           = 14,
-		prob_all_accounts   = true,
 		prune_min_age_days  = 90,
 		mem_s_all_projects  = true,
 		mem_s_all_accounts  = true,

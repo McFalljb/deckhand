@@ -1,0 +1,605 @@
+package main
+
+// Harness v3 PR 7b: Atlas › Insights & Problems › Cases against a fake separate core (a socketpair):
+// the rows and their order as the core gives them, every status's section, no Mute on tier 1,
+// Muted (N) and Unmute (also from the keyboard), Investigate queued then finished, the issue
+// draft (copy only), Open Fix Session (full text, project picker, unverified source, preview
+// again, still opening, the reply's tab focused and nothing submitted), the curator inventory,
+// and the layout at the smallest window and wide.
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+import "core"
+import cw "corewire"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
+
+@(private = "file")
+CT_Harness :: struct {
+	fds:          [2]posix.FD,
+	sock_win:     cw.Sock_Transport,
+	sock_core:    cw.Sock_Transport,
+	saved_client: Client,
+	saved_toast:  type_of(toast),
+}
+
+@(private = "file")
+ct_begin :: proc(h: ^CT_Harness) -> bool {
+	if posix.socketpair(.UNIX, .STREAM, .IP, &h.fds) != .OK do return false
+	heap := runtime.heap_allocator()
+	h.saved_client = client
+	h.saved_toast = toast
+	toast = {}
+	client = {}
+	client.attached = true
+	client.main = sync.current_thread_id()
+	client.results = make(map[string]core.Result, heap)
+	client.abandoned = make(map[string]bool, heap)
+	client.tab_facts_sent = make(map[u64]string, heap)
+	cw.sock_open(&h.sock_win, h.fds[0])
+	cw.sock_open(&h.sock_core, h.fds[1])
+	client.sock = &h.sock_win
+	atlas_page_cleanup()
+	atlas_cases_cleanup()
+	return true
+}
+
+@(private = "file")
+ct_end :: proc(h: ^CT_Harness) {
+	heap := runtime.heap_allocator()
+	atlas_page_cleanup()
+	settings_page_off()
+	toast_clear()
+	cw.sock_destroy(&h.sock_win)
+	cw.sock_destroy(&h.sock_core)
+	for k, r in client.results {
+		core.result_free(r)
+		delete(k, heap)
+	}
+	delete(client.results)
+	for k in client.abandoned do delete(k, heap)
+	delete(client.abandoned)
+	for k in client.pending do delete(k, heap)
+	delete(client.pending)
+	for _, v in client.tab_facts_sent do delete(v, heap)
+	delete(client.tab_facts_sent)
+	delete(client.facts_sent, heap)
+	delete(client.focus_wait, heap)
+	client = h.saved_client
+	toast = h.saved_toast
+}
+
+// The next command of type want the window sent (its id and JSON; "" when none came).
+@(private = "file")
+ct_cmd :: proc(h: ^CT_Harness, want: string) -> (id, payload: string) {
+	needle := fmt.tprintf(`"type":"%s"`, want)
+	for _ in 0 ..< 1000 {
+		cw.sock_wait(&h.sock_core, 50)
+		f, err := cw.sock_recv(&h.sock_core, context.temp_allocator)
+		if err != .None do break
+		text := string(f.payload)
+		if !strings.contains(text, needle) do continue
+		if i := strings.index(text, `"id":"`); i >= 0 {
+			rest := text[i + 6:]
+			if e := strings.index_byte(rest, '"'); e >= 0 do return strings.clone(rest[:e], context.temp_allocator), strings.clone(text, context.temp_allocator) // "": a ui command (its outcome is state)
+		}
+	}
+	return "", ""
+}
+
+// Every command the window sent since (drains them).
+@(private = "file")
+ct_sent :: proc(h: ^CT_Harness) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for _ in 0 ..< 8 {
+		cw.sock_wait(&h.sock_core, 20)
+		f, err := cw.sock_recv(&h.sock_core, context.temp_allocator)
+		if err != .None do break
+		append(&out, strings.clone(string(f.payload), context.temp_allocator))
+	}
+	return out[:]
+}
+
+@(private = "file")
+ct_none :: proc(h: ^CT_Harness, want: string) -> bool {
+	needle := fmt.tprintf(`"type":"%s"`, want)
+	for s in ct_sent(h) do if strings.contains(s, needle) do return false
+	return true
+}
+
+@(private = "file")
+ct_send :: proc(h: ^CT_Harness, payload: string) {
+	_ = cw.sock_send(&h.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)payload)
+	_, _ = cw.sock_flush(&h.sock_core)
+	client_io(50)
+	_ = atlas_page_tick()
+}
+
+// Replies to id with result (a JSON object's members: `"ok":true,"data":{…}`).
+@(private = "file")
+ct_reply :: proc(h: ^CT_Harness, id, result: string, request_id: u64 = 0) {
+	rid := request_id != 0 ? fmt.tprintf(`,"request_id":%d`, request_id) : ""
+	ct_send(h, fmt.tprintf(`{{"type":"result","id":"%s"%s,"result":{{%s}}}}`, id, rid, result))
+}
+
+@(private = "file")
+ct_texts :: proc(cmds_in: clay.ClayArray(clay.RenderCommand)) -> string {
+	cmds := cmds_in
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType != .Text do continue
+		strings.write_string(&b, string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]))
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+// The Insights pane at width w (tall enough for everything), its text.
+@(private = "file")
+ct_render :: proc(w: f32 = 1100, hgt: f32 = 6000) -> string {
+	ui_hit_reset()
+	clay.SetLayoutDimensions({w, hgt})
+	clay.BeginLayout()
+	if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(hgt)}, layoutDirection = .TopToBottom}}) {
+		atlas_view_pane_layout(.Insights, w)
+	}
+	return ct_texts(clay.EndLayout(0))
+}
+
+@(private = "file")
+ct_key :: proc(k: sapp.Keycode, shift := false) -> bool {
+	e := sapp.Event{type = .KEY_DOWN, key_code = k, modifiers = shift ? sapp.MODIFIER_SHIFT : 0}
+	return atlas_cases_key(&e)
+}
+
+// Tabs until the focus is on hit (false: it never got there).
+@(private = "file")
+ct_tab_to :: proc(hit: Hit_Atlas) -> bool {
+	for _ in 0 ..< 64 {
+		_ = ct_key(.TAB)
+		if atlas_cases.kbd.has && atlas_cases.kbd.focus == hit do return true
+	}
+	return false
+}
+
+@(private = "file")
+ct_found :: proc(name: string, i: int) -> bool {
+	return clay.GetElementData(clay.ID(name, u32(i))).found
+}
+
+@(private = "file")
+ct_case :: proc(id, status: string, tier := 2, kind := "papercut") -> core.Atlas_Wire_Case {
+	return {case_id = id, status = status, severity_tier = tier, source_kind = kind, title = fmt.tprintf("title of %s", id)}
+}
+
+@(test)
+cases_rows_order_and_every_status_section :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+
+	// every status the core writes (atlas_case_valid_status) has one section; an unknown one stays open
+	Want :: struct {
+		status: string,
+		sec:    Atlas_Case_Section,
+	}
+	want := []Want{
+		{"observed", .Main}, {"investigating", .Main}, {"change_ready", .Main}, {"applied", .Main},
+		{"no_effect", .Main}, {"regressed", .Main}, {"inconclusive", .Main},
+		{"verified", .Closed}, {"resolved", .Closed}, {"unverifiable", .Closed}, {"a_new_status", .Main},
+	}
+	for x in want {
+		st, sec := x.status, x.sec
+		testing.expectf(t, atlas_case_section(ct_case("c", st)) == sec, "%s: %v", st, sec)
+		m := ct_case("c", st)
+		m.muted = true
+		closed := st == "verified" || st == "resolved" || st == "unverifiable"
+		testing.expectf(t, atlas_case_section(m) == (closed ? .Closed : .Muted), "muted %s", st)
+	}
+
+	cases := make([]core.Atlas_Wire_Case, 6, context.temp_allocator)
+	refs := []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6"}
+	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = "MCP server fails to launch", target_kind = "mcp", target_name = "blender", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 1, counter_query = "detector=recurring_failure;key=mcp:blender", baseline_hits = 12, baseline_uses = 18, evidence_refs = refs, core_stamped = true}
+	cases[1] = {case_id = "case_cut_000000000002", source_kind = "papercut", severity_tier = 2, status = "applied", title = "Adopted custom subagents disappear", target_kind = "deckhand", target_name = "pi-subagents", friction_minutes = 38, distinct_root_sessions = 2, distinct_projects = 2, cause = "agents.ts only loads the 4 built-in roles", last_finding_summary = "the loader skips custom roles", last_confidence = "high", core_stamped = true}
+	cases[2] = {case_id = "case_cor_000000000003", source_kind = "recurring_correction", severity_tier = 2, status = "observed", title = "Keeps using npm instead of pnpm", friction_minutes = 9, distinct_root_sessions = 1}
+	cases[3] = {case_id = "case_mut_000000000004", source_kind = "papercut", severity_tier = 3, status = "observed", title = "A muted slow step", muted = true, mute_expires_ts = time.now()._nsec / 1_000_000_000 + 12 * 86400 - 60}
+	cases[4] = {case_id = "case_ver_000000000005", source_kind = "skill_friction", severity_tier = 2, status = "verified", title = "Skill recovery errors", verified_summary = "7 → 1 in 14 runs"}
+	cases[5] = {case_id = "case_res_000000000006", source_kind = "hygiene", severity_tier = 4, status = "resolved", title = "Old note", auto_retired_ts = 1}
+	atlas_cases.list.cases = cases
+	ver := make([]core.Atlas_Wire_Verifying, 1, context.temp_allocator)
+	ver[0] = {case_id = "case_cut_000000000002", days_left = 6}
+	atlas_cases.list.verifying = ver
+	atlas_page.res[.Cases].loaded = true
+
+	shown := ct_render()
+	WANT :: []string{
+		"Harness / MCP breakage", "Recurring friction", "Detector", "Papercut", "Correction",
+		"52 min across 3 sessions", "38 min across 2 sessions (2 repos)", "9 min across 1 session",
+		"Watching: detector=recurring_failure;key=mcp:blender", "Evidence:", "sess_8879d3a3aaaa0000#14",
+		"Cause: agents.ts only loads the 4 built-in roles", "Last finding (high confidence): the loader skips custom roles",
+		"Verifying (6d left)", "Muted (1)", "Closed (2)",
+	}
+	for s in WANT do testing.expectf(t, strings.contains(shown, s), "shows %q", s)
+	testing.expect(t, !strings.contains(shown, "A muted slow step") && !strings.contains(shown, "Skill recovery errors"), "Muted and Closed start folded")
+	// the core's order, as given
+	y := [3]f32{}
+	for i in 0 ..< 3 {
+		d := clay.GetElementData(clay.ID("atlas_case_card", u32(i)))
+		testing.expectf(t, d.found, "row %d", i)
+		y[i] = d.boundingBox.y
+	}
+	testing.expect(t, y[0] < y[1] && y[1] < y[2], "rows in the core's order")
+	testing.expect(t, !ct_found("atlas_case_card", 3) && !ct_found("atlas_case_closed", 4), "folded rows not drawn")
+
+	atlas_cases_click({what = .Case_Muted_Toggle})
+	atlas_cases_click({what = .Case_Closed_Toggle})
+	shown = ct_render()
+	for s in ([]string{"A muted slow step", "Muted for 12 more days", "Lifts by itself if its rate doubles", "Unmute", "Verified", "7 → 1 in 14 runs", "Auto-retired", "Old note"}) do testing.expectf(t, strings.contains(shown, s), "unfolded: %q", s)
+	testing.expect(t, ct_found("atlas_case_closed", 4) && !ct_found("atlas_case_mute", 4) && !ct_found("atlas_case_inv", 4), "a closed row has no actions")
+	testing.expect(t, ct_found("atlas_case_unmute", 3) && !ct_found("atlas_case_mute", 3) && !ct_found("atlas_case_inv", 3), "a muted row: Unmute only")
+
+	// curator inventory: the list's counts beside Routing Telemetry
+	testing.expect(t, strings.contains(shown, "Not counted yet"), "before the first sweep")
+	atlas_cases.list.curator_inventory = {skills = 14, agent_skills = 3, papercuts = 5, ts = time.now()._nsec / 1_000_000_000 - 2 * 86400}
+	shown = ct_render()
+	for s in ([]string{"Curator Inventory", "Skills", "14", "Made by agents", "Papercuts", "Counted 2d ago by the weekly sweep", "Model & Role Routing Telemetry", "Run Curator Report"}) do testing.expectf(t, strings.contains(shown, s), "inventory: %q", s)
+	inv, rt := clay.GetElementData(clay.ID("atlas_curator_inv")), clay.GetElementData(clay.ID("atlas_routing_card"))
+	testing.expect(t, inv.found && rt.found && inv.boundingBox.x >= rt.boundingBox.x + rt.boundingBox.width && abs(inv.boundingBox.y - rt.boundingBox.y) < 1, "beside it when wide")
+	_ = ct_render(px(CENTRE_MIN))
+	inv, rt = clay.GetElementData(clay.ID("atlas_curator_inv")), clay.GetElementData(clay.ID("atlas_routing_card"))
+	testing.expect(t, inv.found && rt.found && inv.boundingBox.y >= rt.boundingBox.y + rt.boundingBox.height, "under it when narrow")
+	// before the list loads, the overview's
+	atlas_page.res[.Cases].loaded = false
+	atlas_page.overview.curator_inventory = {skills = 2, ts = 1}
+	testing.expect(t, strings.contains(ct_render(), "Made by agents"), "the overview's inventory")
+	atlas_cases = {}
+	atlas_page.overview = {}
+}
+
+@(test)
+cases_mute_never_on_tier_1_and_unmute_from_the_keyboard :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+
+	cases := make([]core.Atlas_Wire_Case, 3, context.temp_allocator)
+	cases[0] = ct_case("case_brk_000000000001", "observed", tier = 1, kind = "tool_problem")
+	cases[1] = ct_case("case_cut_000000000002", "observed")
+	cases[2] = ct_case("case_mut_000000000003", "observed")
+	cases[2].muted = true
+	cases[2].mute_reason = "too noisy this week"
+	cases[2].mute_expires_ts = time.now()._nsec / 1_000_000_000 + 3 * 86400
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+
+	_ = ct_render()
+	testing.expect(t, !ct_found("atlas_case_mute", 0), "no Mute 30d on a tier-1 Case")
+	testing.expect(t, ct_found("atlas_case_mute", 1), "Mute 30d on a tier-2 Case")
+	atlas_cases_click({what = .Case_Mute, idx = 0})
+	testing.expect(t, ct_none(&h, "atlas_case_mute"), "never sent for tier 1")
+
+	toast_clear()
+	atlas_cases_click({what = .Case_Mute, idx = 1})
+	id, q := ct_cmd(&h, "atlas_case_mute")
+	testing.expect(t, strings.contains(q, `"case_id":"case_cut_000000000002"`) && strings.contains(q, `"days":30`), q)
+	testing.expect_value(t, toast.text, "") // nothing before the reply
+	ct_reply(&h, id, fmt.tprintf(`"ok":true,"data":{{"muted":true,"case_id":"case_cut_000000000002","rejection_id":"rej_1","expires_ts":%d,"baseline_rate_at_suppress":0.1}}`, time.now()._nsec / 1_000_000_000 + 30 * 86400))
+	testing.expect(t, strings.contains(toast.text, "Muted until"), toast.text)
+	lid, _ := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, lid != "", "the list again")
+
+	// Muted (1): Tab to it, Enter opens it; Tab to Unmute, Enter sends atlas_case_unmute
+	_ = ct_render()
+	testing.expect(t, ct_tab_to({what = .Case_Muted_Toggle}), "Tab reaches Muted (1)")
+	testing.expect(t, ct_key(.ENTER), "Enter presses it")
+	testing.expect(t, atlas_cases.show_muted, "opened")
+	shown := ct_render()
+	for s in ([]string{"Muted for 3 more days", "Reason: too noisy this week", "Lifts by itself if its rate doubles"}) do testing.expectf(t, strings.contains(shown, s), "%q", s)
+	testing.expect(t, ct_tab_to({what = .Case_Unmute, idx = 2}), "Tab reaches Unmute")
+	_ = ct_key(.SPACE)
+	id, q = ct_cmd(&h, "atlas_case_unmute")
+	testing.expect(t, strings.contains(q, `"case_id":"case_mut_000000000003"`), q)
+	ct_reply(&h, id, `"ok":true,"data":{"unmuted":true,"case_id":"case_mut_000000000003"}`)
+	testing.expect(t, strings.contains(toast.text, "Unmuted"), toast.text)
+	atlas_cases = {}
+}
+
+@(test)
+cases_investigate_queued_then_finished :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[1] = ct_case("case_hyg_000000000002", "observed", tier = 4, kind = "hygiene")
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	testing.expect(t, ct_found("atlas_case_inv", 0) && !ct_found("atlas_case_inv", 1), "no Investigate for a hygiene Case")
+
+	toast_clear()
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	id, q := ct_cmd(&h, "atlas_investigate")
+	testing.expect(t, strings.contains(q, `"case_id":"case_cut_000000000001"`), q)
+	testing.expect(t, strings.contains(ct_render(), "Investigating…"), "busy at once")
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	testing.expect(t, ct_none(&h, "atlas_investigate"), "not asked twice")
+
+	// queued (never busy): its position
+	ct_reply(&h, id, `"ok":true,"pending":true,"data":{"problem_id":"","case_id":"case_cut_000000000001","queued":true,"position":2,"busy":false}`, request_id = 77)
+	e := atlas_cases.invs[0]
+	testing.expect(t, e.phase == .Queued && e.request_id == 77 && e.position == 2, "queued, position 2")
+	testing.expect(t, strings.contains(ct_render(), "Queued for investigation (position 2)"), "its position")
+	testing.expect_value(t, toast.text, "")
+
+	// the finished event: the finding
+	ct_send(&h, `{"type":"finished","request_id":77,"result":{"ok":true,"data":{"finding":{"verdict":"real_problem","summary":"pi drops custom agents","cause":"the loader lists 4 roles","confidence":"high","evidence_refs":[{"session_id":"sess_8879d3a3aaaa0000","from_turn":14,"to_turn":14,"why":"x","verified":true},{"session_id":"sess_0000000000000bad","from_turn":2,"to_turn":3,"why":"y","verified":false}],"fix":{"kind":"fix_brief","target":"deckhand","op":"","trigger_kind":"","trigger_key":"","content":"load every role"}},"case_id":"case_cut_000000000001","problem_id":"","routing":{"outcome":"staged","kind":"fix_brief","proposal_id":"p1","note":""},"finding_json_path":"","finding_md_path":"/tmp/f.md","run_dir":"","input_tokens":1,"output_tokens":1,"tokens":2,"verified_citations":1,"total_citations":2}}}`)
+	testing.expect(t, atlas_cases.invs[0].phase == .Done, "finished")
+	shown := ct_render()
+	for s in ([]string{"Real problem", "high confidence", "pi drops custom agents", "Cause: the loader lists 4 roles", "Verified evidence:", "sess_8879d3a3aaaa0000#14", "1 of 2 citations", "load every role", "Sent to Inbox for your approval (fix_brief).", "Open finding"}) do testing.expectf(t, strings.contains(shown, s), "finding: %q", s)
+	testing.expect(t, !strings.contains(shown, "sess_0000000000000bad"), "an unverified citation is not shown as evidence")
+	testing.expect(t, strings.contains(toast.text, "Real problem"), toast.text)
+
+	// a refused one says why
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	id, _ = ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, id, `"ok":false,"error":"Atlas learning is paused"`)
+	testing.expect(t, atlas_cases.invs[0].phase == .Failed, "failed")
+	testing.expect(t, strings.contains(ct_render(), "Investigation failed: Atlas learning is paused"), "its error")
+	atlas_cases_cleanup()
+}
+
+@(test)
+cases_issue_draft_is_copy_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	@(static) clip: string
+	saved := win_os
+	defer {
+		win_os = saved
+		delete(clip)
+		clip = ""
+	}
+	win_os.set_clipboard = proc(s: string) {delete(clip); clip = strings.clone(s)}
+
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].target_kind = "deckhand"
+	cases[1] = ct_case("case_cut_000000000002", "observed")
+	cases[1].target_kind = "tool"
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	testing.expect(t, ct_found("atlas_case_issue", 0) && !ct_found("atlas_case_issue", 1), "Draft Issue for deckhand targets only")
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 1})
+	testing.expect(t, ct_none(&h, "atlas_case_issue_draft"), "not for another target")
+
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	id, q := ct_cmd(&h, "atlas_case_issue_draft")
+	testing.expect(t, strings.contains(q, `"case_id":"case_cut_000000000001"`), q)
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"Custom subagents vanish","body":"## What happened\nThey vanish.","posted":false}`)
+	shown := ct_render()
+	for s in ([]string{"Draft issue", "Deckhand posts nothing", "Custom subagents vanish", "## What happened", "They vanish.", "Copy"}) do testing.expectf(t, strings.contains(shown, s), "draft: %q", s)
+	atlas_page_click({what = .Case_Issue_Copy})
+	testing.expect_value(t, clip, "Custom subagents vanish\n\n## What happened\nThey vanish.")
+	testing.expect(t, strings.contains(toast.text, "Nothing was posted"), toast.text)
+	testing.expect(t, strings.contains(ct_render(), "Copied"), "Copied after the clipboard took it")
+	testing.expect_value(t, len(ct_sent(&h)), 0) // copying sends nothing anywhere
+	atlas_page_click({what = .Case_Drawer_Close})
+	testing.expect(t, atlas_page.drawer == nil, "closed")
+	atlas_cases = {}
+}
+
+@(test)
+cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].core_stamped = true
+	cases[1] = ct_case("case_cut_000000000002", "observed")
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	shown := ct_render()
+	testing.expect(t, ct_found("atlas_case_fix", 0) && !ct_found("atlas_case_fix", 1), "Preview Fix Session for a core-stamped Case only")
+	testing.expect(t, strings.contains(shown, "Preview Fix Session") && strings.contains(shown, "Unverified source"), shown)
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 1})
+	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "nothing for an unverified source")
+
+	// the preview: the full text and Fix in: the remembered project first
+	PROMPT_LINES :: [4]string{"You are fixing Deckhand Case case_cut_000000000001.", "Verify the report yourself before changing anything.", "Read the Case with atlas_case_get first.", "The last line of the fixed template."}
+	pb := strings.builder_make(context.temp_allocator)
+	for l, i in PROMPT_LINES {
+		if i > 0 do strings.write_string(&pb, `\n`)
+		strings.write_string(&pb, l)
+		if i == 1 do for _ in 0 ..< 30 do strings.write_string(&pb, `\nfiller line of the prompt`)
+	}
+	preview :: proc(h: ^CT_Harness, id, prompt, hash: string, project: u64) {
+		ct_reply(h, id, fmt.tprintf(`"ok":true,"data":{{"case_id":"case_cut_000000000001","prompt":"%s","prompt_hash":"%s","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi","project_id":%d,"suggested_project_id":5,"projects":[{{"project_id":5,"label":"deckhand","remembered":true}},{{"project_id":6,"label":"creature-town","remembered":false}}]}}`, prompt, hash, project))
+	}
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	id, q := ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, strings.contains(q, `"case_id":"case_cut_000000000001"`) && !strings.contains(q, `"project_id":5`), q)
+	testing.expect(t, strings.contains(ct_render(), "Building the text…"), "before the reply")
+	preview(&h, id, strings.to_string(pb), "h1", 0)
+	testing.expect_value(t, atlas_cases.fix.project_id, 5)
+	shown = ct_render()
+	for l in PROMPT_LINES do testing.expectf(t, strings.contains(shown, l), "the full text: %q", l)
+	testing.expect(t, strings.count(shown, "filler line of the prompt") == 30, "every line of it")
+	for s in ([]string{"Fix in: deckhand (remembered) ▾", "The text a new pi session's input is pre-filled with:", "Nothing is sent until you press Enter there.", "Open Fix Session", "Cancel"}) do testing.expectf(t, strings.contains(shown, s), "%q", s)
+
+	// another project: previewed again with it
+	atlas_page_click({what = .Case_Fix_Project_Pick})
+	if testing.expect(t, picker_open() && picker.cb.on_pick != nil, "the project picker") {
+		picker.cb.on_pick("6", false, {}, nil)
+		picker_close()
+	}
+	id, q = ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, strings.contains(q, `"project_id":6`), q)
+	preview(&h, id, "text for creature-town", "h2", 6)
+	testing.expect(t, strings.contains(ct_render(), "Fix in: creature-town ▾"), "the picked project")
+
+	// Open: its hash; "preview it again" previews again and says why
+	atlas_page_click({what = .Case_Fix_Open})
+	id, q = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(q, `"project_id":6`) && strings.contains(q, `"expected_prompt_hash":"h2"`), q)
+	ct_reply(&h, id, `"ok":false,"error":"the Fix Session text changed since its preview: preview it again"`)
+	id, q = ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, strings.contains(q, `"project_id":6`), q)
+	preview(&h, id, "the changed text", "h3", 6)
+	shown = ct_render()
+	testing.expect(t, strings.contains(shown, "The Case changed since this preview") && strings.contains(shown, "the changed text"), shown)
+
+	// still opening: said so, nothing else sent
+	atlas_page_click({what = .Case_Fix_Open})
+	id, q = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(q, `"expected_prompt_hash":"h3"`), q)
+	ct_reply(&h, id, `"ok":false,"error":"a Fix Session for this Case is still opening"`)
+	testing.expect(t, strings.contains(ct_render(), "is still opening"), "still opening")
+	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "no preview for still opening")
+
+	// opened: the reply's tab is focused; nothing is submitted
+	toast_clear()
+	atlas_page_click({what = .Case_Fix_Open})
+	id, _ = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect_value(t, toast.text, "")
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","project_id":6,"session":9,"tab_id":42,"pi_session_id":"u-1","prompt_hash":"h3","submits":false}`)
+	sent := ct_sent(&h)
+	focused := false
+	for s in sent {
+		if strings.contains(s, `"type":"focus_tab"`) && strings.contains(s, "42") do focused = true
+		for bad in ([]string{"send", "prompt", "submit", "paste", "type_text", "input"}) {
+			if strings.contains(s, fmt.tprintf(`"type":"%s`, bad)) || strings.contains(s, fmt.tprintf(`_%s"`, bad)) do testing.expectf(t, false, "nothing submitted: %s", s)
+		}
+	}
+	testing.expect(t, focused, "the new tab is focused")
+	testing.expect(t, atlas_page.drawer == nil, "the drawer closed")
+	testing.expect(t, strings.contains(toast.text, "not sent"), toast.text)
+	atlas_cases = {}
+}
+
+// Esc closes a Case drawer (not while Open runs); Tab stays in an open drawer; Enter never presses a
+// button that is no longer shown.
+@(test)
+cases_drawer_keyboard_and_esc :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved_state := state^
+	defer {
+		atlas_drawer_clear()
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	hs := core.Open_Session{id = 81, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 811, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 812, title = "Insights", kind = core.Atlas_View_Tab{view = .Insights}, pinned = true})
+	hs.active_tab = 812
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 81, 81, true
+	esc :: proc() {e := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}; _ = atlas_page_event(&e)}
+
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].core_stamped = true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	id, _ := ct_cmd(&h, "atlas_fix_session_preview")
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"p","prompt_hash":"h1","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi","project_id":0,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+	_ = ct_render()
+	for it in atlas_cases.kbd.items do testing.expectf(t, it.hit.what == .Case_Fix_Project_Pick || it.hit.what == .Case_Fix_Open || it.hit.what == .Case_Drawer_Close, "Tab stays in the drawer: %v", it.hit.what)
+	testing.expect(t, ct_tab_to({what = .Case_Fix_Open}), "Tab reaches Open Fix Session")
+	_ = ct_key(.ENTER)
+	oid, _ := ct_cmd(&h, "atlas_fix_session_open")
+	esc()
+	testing.expect(t, atlas_fix_drawer_open(), "Esc keeps it while Open runs")
+	ct_reply(&h, oid, `"ok":false,"error":"a Fix Session for this Case is still opening"`)
+	esc()
+	testing.expect(t, !atlas_fix_drawer_open(), "Esc closes it")
+
+	// the focus was on a drawer button: once the drawer is gone, Enter presses nothing
+	_ = ct_render()
+	testing.expect(t, atlas_cases.kbd.has, "the focus is still on the hidden button")
+	_ = ct_key(.ENTER)
+	testing.expect(t, !atlas_cases.kbd.has, "dropped")
+	testing.expect_value(t, len(ct_sent(&h)), 0)
+	atlas_cases = {}
+}
+
+// No overlap or clipping at the smallest window and wide: open, muted and closed rows, a finding
+// and the Fix Session drawer, with long words.
+@(test)
+cases_layout_audit_narrow_and_wide :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	long := "A very long Case title that keeps going so it has to wrap at the narrowest pane: Averyveryverylongwordwithoutanyspaces"
+	cases := make([]core.Atlas_Wire_Case, 4, context.temp_allocator)
+	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = long, target_kind = "mcp", target_name = "blender-mcp-server-with-a-long-name", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 2, counter_query = "detector=recurring_failure;key=mcp:blender:a-long-group-key", baseline_hits = 12, baseline_uses = 18, evidence_refs = []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6", "sess_3f21a904cccc0000#9"}, core_stamped = true, cause = long, last_finding_summary = long, last_confidence = "high", last_investigated_ts = 1}
+	cases[1] = {case_id = "case_cut_000000000002", source_kind = "papercut", severity_tier = 2, status = "applied", title = long, target_kind = "deckhand", target_name = "pi-subagents", friction_minutes = 38, distinct_root_sessions = 2, core_stamped = true}
+	cases[2] = {case_id = "case_mut_000000000003", source_kind = "papercut", severity_tier = 3, status = "observed", title = long, muted = true, mute_reason = long, mute_expires_ts = time.now()._nsec / 1_000_000_000 + 86400 * 5}
+	cases[3] = {case_id = "case_ver_000000000004", source_kind = "skill_friction", severity_tier = 2, status = "verified", title = long, verified_summary = long}
+	atlas_cases.list.cases = cases
+	atlas_cases.list.curator_inventory = {skills = 140, agent_skills = 30, papercuts = 5, ts = 1}
+	atlas_page.res[.Cases].loaded = true
+	atlas_cases.show_muted, atlas_cases.show_closed = true, true
+	atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone("case_cut_000000000002")})
+	atlas_cases.fix.has_preview = true
+	atlas_cases.fix.project_id = 5
+	projects := make([]core.Atlas_Wire_Fix_Session_Project, 1, context.temp_allocator)
+	projects[0] = {project_id = 5, label = "a-project-with-a-rather-long-name", remembered = true}
+	atlas_cases.fix.preview = {prompt = strings.concatenate({long, "\n", long, "\nshort line"}, context.temp_allocator), projects = projects}
+	invs := make([dynamic]Atlas_Case_Inv, 0, 1, runtime.heap_allocator())
+	refs := make([]core.Atlas_Wire_Investigation_Ref, 1, context.temp_allocator)
+	refs[0] = {session_id = "sess_8879d3a3aaaa0000", from_turn = 14, to_turn = 15, verified = true}
+	append(&invs, Atlas_Case_Inv{case_id = strings.clone("case_mcp_000000000001"), phase = .Done, result = {finding = {verdict = "real_problem", confidence = "high", summary = long, cause = long, evidence_refs = refs, fix = {kind = "fix_brief", target = "deckhand", content = long}}, routing = {outcome = "staged", kind = "fix_brief"}, finding_md_path = "/tmp/f.md", verified_citations = 1, total_citations = 1}})
+	atlas_cases.invs = invs
+	for w in ([]f32{px(CENTRE_MIN), 800, 2000}) {
+		hgt: f32 = 9000
+		ui_hit_reset()
+		clay.SetLayoutDimensions({w, hgt})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(hgt)}, layoutDirection = .TopToBottom}}) {
+			atlas_view_pane_layout(.Insights, w)
+		}
+		cmds := clay.EndLayout(0)
+		for b in audit(cmds, fmt.tprintf("insights cases %.0f", w), w, h = hgt) do testing.expectf(t, false, "%s", b)
+		col := clay.GetElementData(clay.ID("atlas_content_col", u32(core.Atlas_View.Insights)))
+		for name in ([]string{"atlas_case_card", "atlas_case_closed", "atlas_case_find"}) {
+			for i in 0 ..< 4 {
+				d := clay.GetElementData(clay.ID(name, u32(i)))
+				if !d.found do continue
+				testing.expectf(t, d.boundingBox.x >= col.boundingBox.x - 0.5 && d.boundingBox.x + d.boundingBox.width <= col.boundingBox.x + col.boundingBox.width + 0.5, "%s %d inside the column at %.0f", name, i, w)
+			}
+		}
+		fd := clay.GetElementData(clay.ID("atlas_fix_drawer"))
+		testing.expectf(t, fd.found && fd.boundingBox.x + fd.boundingBox.width <= col.boundingBox.x + col.boundingBox.width + 0.5, "the Fix Session drawer inside at %.0f", w)
+	}
+	atlas_drawer_clear()
+	atlas_cases_cleanup()
+}

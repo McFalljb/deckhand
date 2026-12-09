@@ -1,10 +1,12 @@
 package main
 
 // Atlas Insights & Problems tab:
-//   1. Problems & Investigation (Atlas_Problems filters, Atlas_Problem_Occurrences drill-down, Atlas_Investigate)
+//   1. Cases (ui_atlas_cases.odin): the primary list; a detector Case's Problem details are its
+//      atlas_problems row (Atlas_Problems for its detector, 30 days) with the Occurrences drill-down
+//      (Atlas_Problem_Occurrences) kept here
 //   2. Model & Role Routing Telemetry: the overview's cached summary (atlas_overview routing_*) until
 //      Run Curator Report (Curator_Report, which records a run, so never on open or Refresh)
-//      returns a report with the full table
+//      returns a report with the full table; the curator inventory sits beside it
 //   3. Rules Hygiene & Weekly Curator (tracked rules + Open file, Drift Lint, configurable Rule_Prune,
 //      Run Curator Report)
 
@@ -12,7 +14,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 import "core:time"
 import "core"
@@ -47,65 +48,10 @@ Atlas_Wire_Problem_Occurrence :: struct {
 	retry_pos:         int    `json:"retry_pos"`,
 }
 
-Atlas_Wire_Investigate_Fix :: struct {
-	kind:   string `json:"kind"`,
-	target: string `json:"target"`,
-	draft:  string `json:"draft"`,
-}
-
-Atlas_Wire_Investigate_Finding :: struct {
-	problem_id: string                     `json:"problem_id"`,
-	verdict:    string                     `json:"verdict"`,
-	summary:    string                     `json:"summary"`,
-	cause:      string                     `json:"cause"`,
-	confidence: string                     `json:"confidence"`,
-	fix:        Atlas_Wire_Investigate_Fix `json:"fix"`,
-	prediction: string                     `json:"prediction"`,
-	falsifier:  string                     `json:"falsifier"`,
-}
-
-Atlas_Wire_Investigate_Result :: struct {
-	finding:            Atlas_Wire_Investigate_Finding `json:"finding"`,
-	finding_json_path:  string                         `json:"finding_json_path"`,
-	finding_md_path:    string                         `json:"finding_md_path"`,
-	run_dir:            string                         `json:"run_dir"`,
-	input_tokens:       int                            `json:"input_tokens"`,
-	output_tokens:      int                            `json:"output_tokens"`,
-	tokens:             int                            `json:"tokens"`,
-	verified_citations: int                            `json:"verified_citations"`,
-	total_citations:    int                            `json:"total_citations"`,
-	cost_usd:           f64                            `json:"cost_usd,omitempty"`,
-}
-
-// Heap-owned cached investigation outcome per problem_id (cleared in atlas_insights_cleanup).
-Atlas_Investigate_Note :: struct {
-	verdict:         string,
-	confidence:      string,
-	summary:         string,
-	cause:           string,
-	fix_kind:        string,
-	fix_target:      string,
-	fix_draft:       string,
-	finding_md_path: string,
-	err:             string,
-	tokens:          int,
-}
-
-@(rodata)
-ATLAS_PROB_DAYS := [3]int{7, 14, 30}
 @(rodata)
 ATLAS_PRUNE_DAYS := [4]int{30, 60, 90, 180}
 ATLAS_PROB_OCC_PAGE :: 10
-
-ATLAS_PROB_DETECTORS :: [7]struct{ val, label: string }{
-	{"", "All detectors"},
-	{"recurring_failure", "Recurring failure"},
-	{"polling_loop", "Polling loop"},
-	{"slow_step", "Slow step"},
-	{"session_error_end", "Session error end"},
-	{"retry_loop", "Retry loop"},
-	{"high_compaction", "High compaction"},
-}
+ATLAS_PROB_DAYS :: 30 // a detector Case's Problem details: its rows and occurrences over the last 30 days
 
 // ---- Cleanup ----
 
@@ -115,34 +61,12 @@ atlas_insights_cleanup :: proc() {
 	delete(atlas_page.prob_occ_req_id, heap)
 	atlas_page.prob_occ_id = ""
 	atlas_page.prob_occ_req_id = ""
-	for k, v in atlas_page.prob_findings {
-		delete(k, heap)
-		delete(v.verdict, heap)
-		delete(v.confidence, heap)
-		delete(v.summary, heap)
-		delete(v.cause, heap)
-		delete(v.fix_kind, heap)
-		delete(v.fix_target, heap)
-		delete(v.fix_draft, heap)
-		delete(v.finding_md_path, heap)
-		delete(v.err, heap)
-	}
-	delete(atlas_page.prob_findings)
-	atlas_page.prob_findings = nil
 }
 
 // ---- Problems & Curator resource builders/appliers ----
 
 atlas_problems_make_cmd :: proc() -> core.Command {
-	days := atlas_page.prob_days > 0 ? atlas_page.prob_days : 14
-	return core.Atlas_Problems{
-		days             = days,
-		detector         = atlas_page.prob_detector,
-		project_id       = atlas_page.prob_project_id,
-		all_accounts     = atlas_page.prob_all_accounts,
-		include_resolved = atlas_page.prob_include_resolved,
-		limit            = 25,
-	}
+	return core.Atlas_Problems{days = ATLAS_PROB_DAYS, detector = atlas_cases_details_detector(), limit = 25}
 }
 
 atlas_problems_apply :: proc(r: core.Result) {
@@ -190,7 +114,7 @@ atlas_prob_occ_reset_arena :: proc() -> runtime.Allocator {
 }
 
 // Folds the open Occurrences list and drops its pages (a reply on its way goes nowhere): Hide, and
-// any change of the filters it was read with (window, detector, project, accounts, resolved).
+// closing or switching the Case whose Problem details hold it.
 atlas_prob_occ_close :: proc() {
 	atlas_page.prob_occ_seq += 1
 	atlas_load_clear(&atlas_page.res[.Problem_Occurrences].load, abandon = true)
@@ -199,33 +123,18 @@ atlas_prob_occ_close :: proc() {
 	_ = atlas_prob_occ_reset_arena()
 }
 
-// The Problems filters changed: the list again, and no Occurrences from the old filters.
-@(private = "file")
-atlas_prob_filters_changed :: proc() {
-	atlas_prob_occ_close()
-	atlas_res_refresh(.Problems, force = true)
-}
-
 atlas_problem_occ_fetch :: proc(problem_id: string, append_more := false) {
 	if problem_id == "" do return
 	pid := strings.clone(problem_id, context.temp_allocator)
 	l := &atlas_page.res[.Problem_Occurrences].load
 	offset := append_more ? len(atlas_page.prob_occ_items) : 0
-	days := atlas_page.prob_days > 0 ? atlas_page.prob_days : 14
 	atlas_page.prob_occ_seq += 1
 	seq := atlas_page.prob_occ_seq
 	atlas_page.prob_occ_req_seq = seq
 	atlas_page.prob_occ_req_append = append_more
 	atlas_load_str_set(&atlas_page.prob_occ_id, pid)
 	atlas_load_str_set(&atlas_page.prob_occ_req_id, pid)
-	cmd := core.Atlas_Problem_Occurrences{
-		problem_id   = pid,
-		days         = days,
-		project_id   = atlas_page.prob_project_id,
-		all_accounts = atlas_page.prob_all_accounts,
-		limit        = ATLAS_PROB_OCC_PAGE,
-		offset       = offset,
-	}
+	cmd := core.Atlas_Problem_Occurrences{problem_id = pid, days = ATLAS_PROB_DAYS, limit = ATLAS_PROB_OCC_PAGE, offset = offset}
 	if r, ready := atlas_load_start(l, cmd, force = true); ready {
 		atlas_problem_occ_apply(r, seq, pid, append_more)
 	}
@@ -296,70 +205,8 @@ atlas_problem_occ_poll :: proc() -> bool {
 	return false
 }
 
-// ---- Investigate ----
+// ---- Helpers ----
 
-@(private = "file")
-atlas_investigate_store :: proc(pid: string, note: Atlas_Investigate_Note) {
-	if pid == "" do return
-	heap := runtime.heap_allocator()
-	if atlas_page.prob_findings == nil {
-		atlas_page.prob_findings = make(map[string]Atlas_Investigate_Note, 8, heap)
-	}
-	if old, has := atlas_page.prob_findings[pid]; has {
-		delete(old.verdict, heap)
-		delete(old.confidence, heap)
-		delete(old.summary, heap)
-		delete(old.cause, heap)
-		delete(old.fix_kind, heap)
-		delete(old.fix_target, heap)
-		delete(old.fix_draft, heap)
-		delete(old.finding_md_path, heap)
-		delete(old.err, heap)
-		atlas_page.prob_findings[pid] = note
-		return
-	}
-	atlas_page.prob_findings[strings.clone(pid, heap)] = note
-}
-
-atlas_investigate_set_err :: proc(pid, msg: string) {
-	heap := runtime.heap_allocator()
-	atlas_investigate_store(pid, Atlas_Investigate_Note{err = strings.clone(msg, heap)})
-}
-
-atlas_investigate_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
-	wire: Atlas_Wire_Investigate_Result
-	heap := runtime.heap_allocator()
-	if atlas_decode_temp(r.data, &wire) {
-		pid := wire.finding.problem_id != "" ? wire.finding.problem_id : key
-		atlas_investigate_store(pid, Atlas_Investigate_Note{
-			verdict         = strings.clone(wire.finding.verdict, heap),
-			confidence      = strings.clone(wire.finding.confidence, heap),
-			summary         = strings.clone(wire.finding.summary, heap),
-			cause           = strings.clone(wire.finding.cause, heap),
-			fix_kind        = strings.clone(wire.finding.fix.kind, heap),
-			fix_target      = strings.clone(wire.finding.fix.target, heap),
-			fix_draft       = strings.clone(wire.finding.fix.draft, heap),
-			finding_md_path = strings.clone(wire.finding_md_path, heap),
-			tokens          = wire.tokens,
-		})
-		v := wire.finding.verdict != "" ? wire.finding.verdict : "complete"
-		toast_show(fmt.tprintf("Investigation complete (%s)", v))
-		return true
-	}
-	toast_show("Investigation complete")
-	return true
-}
-
-atlas_investigate_fail :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
-	msg := !r.ok ? (r.error != "" ? r.error : "Investigation failed") : "Investigation did not finish"
-	atlas_investigate_set_err(key, msg)
-	toast_show(msg, err = true)
-	return true
-}
-
-// ---- Helpers & pickers ----
-
-@(private = "file")
 atlas_strip_fence :: proc(s: string) -> string {
 	out := strings.trim_space(s)
 	if strings.has_prefix(out, "<<<") {
@@ -381,293 +228,120 @@ atlas_fmt_ms :: proc(ms: i64) -> string {
 	return fmt.tprintf("%.1fm", f64(ms) / 60_000.0)
 }
 
-@(private = "file")
-atlas_prob_detector_label :: proc(val: string) -> string {
-	for d in ATLAS_PROB_DETECTORS do if d.val == val do return d.label
-	return val != "" ? val : "All detectors"
-}
-
-@(private = "file")
-atlas_prob_project_label :: proc() -> string {
-	if atlas_page.prob_project_id == 0 do return "All projects"
-	if p := core.find_project(atlas_page.prob_project_id); p != nil do return core.project_display(p^)
-	return "Selected project"
-}
-
-@(private = "file")
-atlas_prob_open_detector_picker :: proc(anchor: [4]f32) {
-	opts := make([dynamic]Picker_Option, 0, len(ATLAS_PROB_DETECTORS), context.temp_allocator)
-	for d in ATLAS_PROB_DETECTORS {
-		append(&opts, Picker_Option{
-			id      = d.val,
-			label   = d.label,
-			detail  = d.val,
-			checked = atlas_page.prob_detector == d.val,
-		})
-	}
-	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
-		picked := ""
-		for d in ATLAS_PROB_DETECTORS do if d.val == val do picked = d.val
-		atlas_page.prob_detector = picked
-		atlas_prob_filters_changed()
-		app.redraw = true
-	}
-	picker_open_with({
-		mode        = .Single,
-		kind        = .Custom,
-		cb          = {on_pick = on_pick},
-		anchor      = anchor,
-		searchable  = true,
-		placeholder = "Filter detectors…",
-		empty_text  = "No detectors",
-		min_w       = 240,
-		max_w       = 360,
-	}, opts[:])
-}
-
-@(private = "file")
-atlas_prob_open_project_picker :: proc(anchor: [4]f32) {
-	opts := make([dynamic]Picker_Option, 0, len(state.projects) + 1, context.temp_allocator)
-	append(&opts, Picker_Option{
-		id      = "0",
-		label   = "All projects",
-		checked = atlas_page.prob_project_id == 0,
-	})
-	for p in state.projects {
-		if p.machine != 0 || p.group != .Projects || p.temp || p.cwd == "" do continue
-		append(&opts, Picker_Option{
-			id           = fmt.tprintf("%d", p.id),
-			label        = core.project_display(p),
-			detail       = core.fs_display(p.cwd),
-			search_extra = p.cwd,
-			checked      = atlas_page.prob_project_id == p.id,
-		})
-	}
-	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
-		pid, ok := strconv.parse_u64(val)
-		atlas_page.prob_project_id = ok ? pid : 0
-		atlas_prob_filters_changed()
-		app.redraw = true
-	}
-	picker_open_with({
-		mode        = .Single,
-		kind        = .Custom,
-		cb          = {on_pick = on_pick},
-		anchor      = anchor,
-		searchable  = true,
-		placeholder = "Filter projects…",
-		empty_text  = "No projects",
-		min_w       = 260,
-		max_w       = 420,
-	}, opts[:])
-}
-
 // ---- Insights & Problems tab layout ----
 
 atlas_tab_insights :: proc(w: f32) {
-	atlas_insights_problems_section(w)
-	atlas_insights_routing_section(w)
+	atlas_cases_kbd_begin()
+	atlas_cases_section(w)
+	atlas_insights_routing_row(w)
 	atlas_insights_rules_curator_section(w)
 }
 
-@(private = "file")
-atlas_insights_problems_section :: proc(w: f32) {
+// A detector Case's Problem details (ui_atlas_cases.odin, idx = the Case's): its atlas_problems row
+// for the last 30 days (p; nil: none matched) and that row's Occurrences.
+atlas_prob_details_box :: proc(idx: int, p: ^core.Atlas_Wire_Problem, w: f32) {
 	th := theme()
 	p_slot := &atlas_page.res[.Problems]
 	occ_slot := &atlas_page.res[.Problem_Occurrences]
-	probs := atlas_page.problems.problems
-	inner_w := max(px(80), w - px(2 * SP_2))
-
-	// Header
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Problems & Investigation", txt_single(th.text, WEIGHT_BOLD))
-		if len(probs) > 0 do ui_badge(fmt.tprintf("%d", len(probs)), th.waiting)
-		if p_slot.loaded && atlas_load_show_header(p_slot.load) do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-		spacer()
-		atlas_pill_btn(clay.ID("atlas_prob_refresh"), "Refresh", {what = .Prob_Refresh})
-	}
-
-	// Filter bar
-	if clay.UI(clay.ID("atlas_prob_filters"))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
-		f_inner := max(px(80), w - px(2 * SP_2))
-		det_lbl := fmt.tprintf("Detector: %s ▾", clip(atlas_prob_detector_label(atlas_page.prob_detector), px(120), FONT_UI_SMALL))
-		proj_lbl := fmt.tprintf("Project: %s ▾", clip(atlas_prob_project_label(), px(110), FONT_UI_SMALL))
-		acct_lbl := atlas_page.prob_all_accounts ? "All accounts: ON" : "All accounts: OFF"
-		res_lbl := atlas_page.prob_include_resolved ? "Include resolved: ON" : "Include resolved: OFF"
-		ws := [8]f32{
-			text_w("Window:", FONT_UI_SMALL),
-			atlas_pill_w("7d"),
-			atlas_pill_w("14d"),
-			atlas_pill_w("30d"),
-			atlas_pill_w(det_lbl),
-			atlas_pill_w(proj_lbl),
-			atlas_pill_w(acct_lbl),
-			atlas_pill_w(res_lbl),
+	inner_w := max(px(60), w - px(2 * SP_2))
+	if clay.UI(clay.ID("atlas_case_details", u32(idx)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_app)) {
+		if p_slot.load.err != "" {
+			ui_err_line(fmt.tprintf("Could not load problem details: %s", p_slot.load.err), inner_w, max_lines = 2)
+			return
 		}
-		cur_days := atlas_page.prob_days > 0 ? atlas_page.prob_days : 14
-		for r in ui_flow_rows(ws[:], f_inner, px(SP_1)) {
+		if p == nil {
+			msg := p_slot.load.async.active ? "Loading problem details…" : "No detector rows for this Case in the last 30 days."
+			clay.TextDynamic(msg, txt_single(th.text_muted, FONT_UI_SMALL))
+			return
+		}
+		expanded := atlas_page.prob_occ_id == p.id && p.id != ""
+		counts_s := fmt.tprintf("%d hits · %d sessions · last %dd", p.count, p.sessions, p.days > 0 ? p.days : ATLAS_PROB_DAYS)
+		if p.total_ms > 0 do counts_s = fmt.tprintf("%s · %s", counts_s, atlas_fmt_ms(p.total_ms))
+		occ_lbl := expanded ? "Hide occurrences" : "Occurrences"
+		ws := make([dynamic]f32, 0, 4, context.temp_allocator)
+		append(&ws, ui_badge_w(p.detector != "" ? p.detector : "problem"))
+		has_trend := p.trend != ""
+		if has_trend do append(&ws, ui_badge_w(p.trend))
+		cnt_idx := len(ws)
+		append(&ws, text_w(counts_s, FONT_UI_SMALL), atlas_pill_w(occ_lbl))
+		rows := ui_flow_rows(ws[:], inner_w, px(SP_1))
+		for r in rows {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					switch idx {
-					case 0: clay.Text("Window:", txt_single(th.text_muted, FONT_UI_SMALL))
-					case 1: atlas_pill_btn(clay.ID("atlas_prob_d7"), "7d", {what = .Prob_Days, idx = 7}, active = cur_days == 7)
-					case 2: atlas_pill_btn(clay.ID("atlas_prob_d14"), "14d", {what = .Prob_Days, idx = 14}, active = cur_days == 14)
-					case 3: atlas_pill_btn(clay.ID("atlas_prob_d30"), "30d", {what = .Prob_Days, idx = 30}, active = cur_days == 30)
-					case 4: atlas_pill_btn(clay.ID("atlas_prob_det"), det_lbl, {what = .Prob_Detector_Pick}, active = atlas_page.prob_detector != "")
-					case 5: atlas_pill_btn(clay.ID("atlas_prob_proj"), proj_lbl, {what = .Prob_Project_Pick}, active = atlas_page.prob_project_id != 0)
-					case 6: atlas_pill_btn(clay.ID("atlas_prob_acct"), acct_lbl, {what = .Prob_All_Accounts}, active = atlas_page.prob_all_accounts)
-					case 7: atlas_pill_btn(clay.ID("atlas_prob_res"), res_lbl, {what = .Prob_Include_Resolved}, active = atlas_page.prob_include_resolved)
+				for i in r[0] ..< r[1] {
+					switch {
+					case i == 0:
+						ui_badge(p.detector != "" ? p.detector : "problem", th.text_secondary)
+					case has_trend && i == 1:
+						ui_badge(p.trend, p.trend == "up" || p.trend == "new" ? th.waiting : (p.trend == "down" ? th.done : th.text_muted))
+					case i == cnt_idx:
+						clay.TextDynamic(clip(counts_s, inner_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+					case:
+						if len(rows) == 1 do spacer()
+						atlas_cases_btn(clay.ID("atlas_prob_occ", u32(idx)), occ_lbl, {what = .Prob_Occ_Toggle, idx = idx}, active = expanded)
 					}
 				}
 			}
 		}
-	}
-
-	atlas_res_err(.Problems, "problems", w)
-	if len(probs) == 0 {
-		if !p_slot.loaded && p_slot.load.async.active {
-			clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-		} else if !p_slot.loaded && p_slot.load.err != "" {
-			// Error shown above
-		} else {
-			atlas_wrap_text("No recurring problems detected in this window. Adjust window/filters or check back as sessions accumulate.", w, th.text_muted, 3)
+		if len(p.top_ops) > 0 {
+			ob := strings.builder_make(context.temp_allocator)
+			strings.write_string(&ob, "Top ops: ")
+			for op, oi in p.top_ops {
+				if oi > 0 do strings.write_string(&ob, ", ")
+				fmt.sbprintf(&ob, "%s (%d)", op.op, op.count)
+			}
+			atlas_wrap_text(strings.to_string(ob), inner_w, th.text_muted, 2)
 		}
+		if !expanded do return
+		if occ_slot.load.err != "" {
+			ui_err_line(fmt.tprintf("Could not load occurrences: %s", occ_slot.load.err), inner_w, max_lines = 2)
+		} else if occ_slot.load.async.active && len(atlas_page.prob_occ_items) == 0 {
+			clay.Text("Loading occurrences…", txt_single(th.text_muted, FONT_UI_SMALL))
+		} else if len(atlas_page.prob_occ_items) == 0 {
+			clay.Text("No occurrences in the last 30 days.", txt_single(th.text_muted, FONT_UI_SMALL))
+		} else {
+			clay.TextDynamic(fmt.tprintf("Showing %d of %d occurrence(s)", len(atlas_page.prob_occ_items), atlas_page.prob_occ_total), txt_single(th.text_muted, FONT_UI_SMALL))
+			for occ, oi in atlas_page.prob_occ_items {
+				if clay.UI(clay.ID("atlas_prob_occ_row", u32(oi)))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), pu(2), pu(2)}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+					backgroundColor = oi % 2 == 1 ? cc(with_alpha(th.text, 0.03)) : {},
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					if occ.harness != "" do ui_badge(occ.harness, th.accent)
+					if occ.agent_role != "" do ui_badge(occ.agent_role, th.text_secondary)
+					meta := fmt.tprintf("%s · turn %d", occ.project != "" ? filepath.base(occ.project) : occ.session_id, occ.turn_idx)
+					if occ.op != "" do meta = fmt.tprintf("%s · %s", meta, occ.op)
+					if occ.duration_ms > 0 do meta = fmt.tprintf("%s · %s", meta, atlas_fmt_ms(occ.duration_ms))
+					ts_s := occ.ts > 0 ? atlas_rel_ts(occ.ts) : ""
+					ts_w := ts_s != "" ? text_w(ts_s, FONT_UI_SMALL) + px(SP_2) : 0
+					badge_est := (occ.harness != "" ? ui_badge_w(occ.harness) + px(SP_1) : 0) + (occ.agent_role != "" ? ui_badge_w(occ.agent_role) + px(SP_1) : 0)
+					clay.TextDynamic(clip(meta, max(px(48), inner_w - badge_est - ts_w - px(2 * SP_1)), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
+					spacer()
+					if ts_s != "" do clay.TextDynamic(ts_s, txt_single(th.text_muted, FONT_UI_SMALL))
+				}
+			}
+			if len(atlas_page.prob_occ_items) < atlas_page.prob_occ_total {
+				loading_more := occ_slot.load.async.active
+				rem := atlas_page.prob_occ_total - len(atlas_page.prob_occ_items)
+				atlas_cases_btn(clay.ID("atlas_prob_occ_more"), loading_more ? "Loading…" : fmt.tprintf("Load more (%d remaining)", rem), {what = .Prob_Occ_More}, disabled = loading_more)
+			}
+		}
+	}
+}
+
+// Routing Telemetry with the curator inventory beside it (stacked under it when narrow).
+@(private = "file")
+atlas_insights_routing_row :: proc(w: f32) {
+	inv_w := px(ATLAS_CURATOR_INV_W)
+	if w < px(ATLAS_CURATOR_INV_SIDE_MIN_W) {
+		atlas_insights_routing_section(w)
+		atlas_curator_inventory_card(w)
 		return
 	}
-
-	for p, i in probs {
-		expanded := atlas_page.prob_occ_id == p.id && p.id != ""
-		investigating := atlas_op_in_flight(.Investigate, p.id)
-		det_col := p.detector == "session_error_end" || p.detector == "recurring_failure" ? th.error : th.waiting
-		if clay.UI(clay.ID("atlas_prob_card", u32(i)))(atlas_card_cfg(SP_2, SP_1, border_col = expanded ? th.accent : th.border)) {
-			// Top badges + actions
-			counts_s := fmt.tprintf("%d hits · %d sess · %dd", p.count, p.sessions, p.days)
-			if p.total_ms > 0 {
-				counts_s = fmt.tprintf("%s · %s", counts_s, atlas_fmt_ms(p.total_ms))
-			}
-			occ_lbl := expanded ? "Hide occurrences" : "Occurrences"
-			inv_lbl := investigating ? "Investigating…" : "Investigate"
-			hdr_ws := make([dynamic]f32, 0, 6, context.temp_allocator)
-			append(&hdr_ws, ui_badge_w(p.detector != "" ? p.detector : "problem"))
-			if p.trend != "" do append(&hdr_ws, ui_badge_w(p.trend))
-			if p.status != "" && p.status != "open" do append(&hdr_ws, ui_badge_w(p.status))
-			cnt_idx := len(hdr_ws)
-			append(&hdr_ws, text_w(counts_s, FONT_UI_SMALL))
-			occ_idx := len(hdr_ws)
-			append(&hdr_ws, atlas_pill_w(occ_lbl), atlas_pill_w(inv_lbl))
-			hrows := ui_flow_rows(hdr_ws[:], inner_w, px(SP_1))
-			for r in hrows {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-					for idx in r[0] ..< r[1] {
-						if idx == occ_idx && len(hrows) == 1 do spacer()
-						if idx == 0 {
-							ui_badge(p.detector != "" ? p.detector : "problem", det_col)
-						} else if idx == cnt_idx {
-							clay.TextDynamic(counts_s, txt_single(th.text_muted, FONT_UI_SMALL))
-						} else if idx == occ_idx {
-							atlas_pill_btn(clay.ID("atlas_prob_occ", u32(i)), occ_lbl, {what = .Prob_Occ_Toggle, idx = i}, active = expanded)
-						} else if idx == occ_idx + 1 {
-							atlas_pill_btn(clay.ID("atlas_prob_inv", u32(i)), inv_lbl, {what = .Prob_Investigate, idx = i}, active = !investigating, disabled = investigating)
-						} else {
-							k := idx - 1
-							if p.trend != "" {
-								if k == 0 {
-									tcol := p.trend == "up" || p.trend == "new" ? th.waiting : (p.trend == "down" ? th.done : th.text_muted)
-									ui_badge(p.trend, tcol)
-									continue
-								}
-								k -= 1
-							}
-							if p.status != "" && p.status != "open" {
-								ui_badge(p.status, p.status == "resolved" ? th.done : th.text_muted)
-							}
-						}
-					}
-				}
-			}
-
-			title := atlas_strip_fence(p.title)
-			if title == "" do title = p.id
-			atlas_wrap_text(title, inner_w, th.text, 3, WEIGHT_BOLD)
-
-			if len(p.top_ops) > 0 {
-				ob := strings.builder_make(context.temp_allocator)
-				strings.write_string(&ob, "Top ops: ")
-				for op, oi in p.top_ops {
-					if oi > 0 do strings.write_string(&ob, ", ")
-					fmt.sbprintf(&ob, "%s (%d)", op.op, op.count)
-				}
-				atlas_wrap_text(strings.to_string(ob), inner_w, th.text_muted, 2)
-			}
-
-			// Inline investigation finding or error
-			if atlas_page.prob_findings != nil {
-				if note, has := atlas_page.prob_findings[p.id]; has {
-					if note.err != "" {
-						ui_err_line(fmt.tprintf("Investigation failed: %s", note.err), inner_w, max_lines = 3)
-					} else {
-						f_inner := max(px(60), inner_w - px(2 * SP_2))
-						if clay.UI(clay.ID("atlas_prob_find", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.45))) {
-							if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-								vcol := note.verdict == "real_problem" ? th.waiting : (note.verdict == "benign" || note.verdict == "detector_noise" ? th.done : th.text_muted)
-								ui_badge(note.verdict != "" ? note.verdict : "finding", vcol)
-								if note.confidence != "" do ui_badge(fmt.tprintf("%s confidence", note.confidence), th.text_muted)
-								spacer()
-								if note.finding_md_path != "" {
-									atlas_pill_btn(clay.ID("atlas_prob_open_find", u32(i)), "Open finding.md", {what = .Prob_Open_Finding, idx = i})
-								}
-							}
-							if note.summary != "" do atlas_wrap_text(note.summary, f_inner, th.text, 4)
-							if note.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", note.cause), f_inner, th.text_secondary, 3)
-							if note.fix_kind != "" && note.fix_kind != "nothing_to_do" {
-								fix_s := note.fix_target != "" ? fmt.tprintf("Suggested fix (%s → %s): %s", note.fix_kind, note.fix_target, note.fix_draft) : fmt.tprintf("Suggested fix (%s): %s", note.fix_kind, note.fix_draft)
-								atlas_wrap_text(fix_s, f_inner, th.accent, 3)
-							}
-						}
-					}
-				}
-			}
-
-			// Expandable Occurrences drill-down
-			if expanded {
-				o_inner := max(px(60), inner_w - px(2 * SP_2))
-				if clay.UI(clay.ID("atlas_prob_occ_box", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_app)) {
-					if occ_slot.load.err != "" {
-						ui_err_line(fmt.tprintf("Could not load occurrences: %s", occ_slot.load.err), o_inner, max_lines = 2)
-					} else if occ_slot.load.async.active && len(atlas_page.prob_occ_items) == 0 {
-						clay.Text("Loading occurrences…", txt_single(th.text_muted, FONT_UI_SMALL))
-					} else if len(atlas_page.prob_occ_items) == 0 {
-						clay.Text("No occurrences in this window.", txt_single(th.text_muted, FONT_UI_SMALL))
-					} else {
-						clay.TextDynamic(fmt.tprintf("Showing %d of %d occurrence(s)", len(atlas_page.prob_occ_items), atlas_page.prob_occ_total), txt_single(th.text_muted, FONT_UI_SMALL))
-						for occ, oi in atlas_page.prob_occ_items {
-							if clay.UI(clay.ID("atlas_prob_occ_row", u32(oi)))({
-								layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), pu(2), pu(2)}, childGap = pu(SP_1), childAlignment = {y = .Center}},
-								backgroundColor = oi % 2 == 1 ? cc(with_alpha(th.text, 0.03)) : {},
-								cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-							}) {
-								if occ.harness != "" do ui_badge(occ.harness, th.accent)
-								if occ.agent_role != "" do ui_badge(occ.agent_role, th.text_secondary)
-								meta := fmt.tprintf("%s · turn %d", occ.project != "" ? filepath.base(occ.project) : occ.session_id, occ.turn_idx)
-								if occ.op != "" do meta = fmt.tprintf("%s · %s", meta, occ.op)
-								if occ.duration_ms > 0 do meta = fmt.tprintf("%s · %s", meta, atlas_fmt_ms(occ.duration_ms))
-								ts_s := occ.ts > 0 ? atlas_rel_ts(occ.ts) : ""
-								ts_w := ts_s != "" ? text_w(ts_s, FONT_UI_SMALL) + px(SP_2) : 0
-								badge_est := (occ.harness != "" ? ui_badge_w(occ.harness) + px(SP_1) : 0) + (occ.agent_role != "" ? ui_badge_w(occ.agent_role) + px(SP_1) : 0)
-								clay.TextDynamic(clip(meta, max(px(48), o_inner - badge_est - ts_w - px(2 * SP_1)), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
-								spacer()
-								if ts_s != "" do clay.TextDynamic(ts_s, txt_single(th.text_muted, FONT_UI_SMALL))
-							}
-						}
-						if len(atlas_page.prob_occ_items) < atlas_page.prob_occ_total {
-							loading_more := occ_slot.load.async.active
-							rem := atlas_page.prob_occ_total - len(atlas_page.prob_occ_items)
-							atlas_pill_btn(clay.ID("atlas_prob_occ_more"), loading_more ? "Loading…" : fmt.tprintf("Load more (%d remaining)", rem), {what = .Prob_Occ_More}, disabled = loading_more)
-						}
-					}
-				}
-			}
+	if clay.UI(clay.ID("atlas_routing_row"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_3), childAlignment = {y = .Top}}}) {
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(w - inv_w - px(SP_3)), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
+			atlas_insights_routing_section(w - inv_w - px(SP_3))
 		}
+		atlas_curator_inventory_card(inv_w)
 	}
 }
 
@@ -881,50 +555,22 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 
 atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
-	case .Prob_Days:
-		if h.idx == 7 || h.idx == 14 || h.idx == 30 {
-			atlas_page.prob_days = h.idx
-			atlas_prob_filters_changed()
-		}
-	case .Prob_Detector_Pick:
-		atlas_prob_open_detector_picker(anchor_of(clay.ID("atlas_prob_det"), app.pointer))
-	case .Prob_Project_Pick:
-		atlas_prob_open_project_picker(anchor_of(clay.ID("atlas_prob_proj"), app.pointer))
-	case .Prob_All_Accounts:
-		atlas_page.prob_all_accounts = !atlas_page.prob_all_accounts
-		atlas_prob_filters_changed()
-	case .Prob_Include_Resolved:
-		atlas_page.prob_include_resolved = !atlas_page.prob_include_resolved
-		atlas_prob_filters_changed()
 	case .Prob_Refresh:
-		atlas_res_refresh(.Problems, force = true) // not the curator report: only its button runs it
+		atlas_res_refresh(.Cases, force = true) // not the curator report: only its button runs it
+		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force = true)
 		atlas_res_refresh(.Rules, force = true)
 		atlas_overview_refresh(force = true)
 	case .Prob_Occ_Toggle:
-		if h.idx >= 0 && h.idx < len(atlas_page.problems.problems) {
-			pid := atlas_page.problems.problems[h.idx].id
-			if atlas_page.prob_occ_id == pid {
+		if p := atlas_cases_details_problem(h.idx); p != nil {
+			if atlas_page.prob_occ_id == p.id {
 				atlas_prob_occ_close()
 			} else {
-				atlas_problem_occ_fetch(pid, append_more = false)
+				atlas_problem_occ_fetch(p.id, append_more = false)
 			}
 		}
 	case .Prob_Occ_More:
 		if atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
 			atlas_problem_occ_fetch(atlas_page.prob_occ_id, append_more = true)
-		}
-	case .Prob_Investigate:
-		if h.idx >= 0 && h.idx < len(atlas_page.problems.problems) {
-			p := atlas_page.problems.problems[h.idx]
-			if p.id == "" || atlas_op_in_flight(.Investigate, p.id) do break
-			pid := strings.clone(p.id, context.temp_allocator)
-			_ = atlas_op_start(.Investigate, core.Atlas_Investigate{problem_id = pid}, key = pid)
-		}
-	case .Prob_Open_Finding:
-		if h.idx >= 0 && h.idx < len(atlas_page.problems.problems) && atlas_page.prob_findings != nil {
-			if note, has := atlas_page.prob_findings[atlas_page.problems.problems[h.idx].id]; has && note.finding_md_path != "" {
-				atlas_open_file_path(note.finding_md_path, "finding.md")
-			}
 		}
 	case .Rule_Open_File:
 		if h.idx >= 0 && h.idx < len(atlas_page.tracked_rules) {
@@ -938,7 +584,7 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 			atlas_page.prune_min_age_days = h.idx
 		}
 	case:
-		return false
+		return atlas_cases_click(h)
 	}
 	return true
 }

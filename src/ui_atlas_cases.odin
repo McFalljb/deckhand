@@ -1,0 +1,987 @@
+package main
+
+// Atlas › Insights & Problems › Cases (Harness v3 PR 7b): the primary list (atlas_cases_list
+// include_muted, sorted by the core: severity tier, then friction minutes), split here into
+//   - the open Cases, one card each: tier, status, target, "N min across M sessions", the counter
+//     ("Watching: …" / "Verifying: …"), evidence refs, the last finding, and Investigate,
+//     Mute 30d (never tier 1), Draft Issue (deckhand targets; copy only), Open Fix Session
+//     (core-stamped Cases; ui_atlas_fix_session.odin) and, for a detector Case, Problem details
+//     (its atlas_problems row and Occurrences: ui_atlas_insights.odin);
+//   - Muted (N), folded: expiry, reason, and Unmute;
+//   - Closed (N), folded: resolved, verified (with its receipt) and unverifiable Cases.
+// Investigate is queued, never busy: its first reply is the queue position, the finding comes in
+// the command's finished event (atlas_cases_on_event). Every result shows only once the core
+// replied. Tab / Shift+Tab and Enter / Space reach every button here (atlas_cases_key).
+
+import "base:runtime"
+import "core:crypto/sha2"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import "core"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
+
+ATLAS_CURATOR_INV_W :: 240 // the curator inventory card beside Routing Telemetry
+ATLAS_CURATOR_INV_SIDE_MIN_W :: 640 // narrower: stacked under it
+ATLAS_CASE_MUTE_DAYS :: 30
+ATLAS_CASES_EARLY_MAX :: 16 // finished events kept while an Investigate's first reply is on its way
+
+// Where a Case shows: every status the core writes (atlas_case_valid_status) has one; an unknown
+// one stays in the open list, so nothing vanishes.
+Atlas_Case_Section :: enum u8 {
+	Main,
+	Muted,
+	Closed,
+}
+
+Atlas_Case_Inv_Phase :: enum u8 {
+	Sending, // atlas_investigate sent; its first reply is on its way
+	Queued, // queued or running (position 0); the finding comes in its finished event
+	Done,
+	Failed,
+}
+
+Atlas_Case_Inv :: struct {
+	case_id:    string, // heap
+	phase:      Atlas_Case_Inv_Phase,
+	async:      Client_Async, // a separate core's first reply
+	request_id: u64, // the core's id for the run (its finished event's)
+	position:   int,
+	err:        string, // heap
+	result:     core.Atlas_Wire_Investigation, // in atlas_cases.inv_arena
+}
+
+// Atlas_Drawer variants (ui_atlas_ops.odin): one Case's issue draft, and its Fix Session preview
+// (the preview itself is atlas_cases.fix).
+Atlas_Drawer_Case_Issue :: struct {
+	case_id: string, // heap
+	title:   string, // heap
+	body:    string, // heap (Markdown)
+	copied:  bool, // the clipboard took it
+}
+
+Atlas_Drawer_Fix_Session :: struct {
+	case_id: string, // heap
+}
+
+Atlas_Cases_Kbd_Item :: struct {
+	hit: Hit_Atlas,
+	id:  clay.ElementId,
+}
+
+// Tab order: the buttons the last layout drew (inside an open Case drawer: its own only).
+Atlas_Cases_Kbd :: struct {
+	items: [dynamic]Atlas_Cases_Kbd_Item, // the last layout's (keys come between layouts)
+	focus: Hit_Atlas,
+	has:   bool,
+}
+
+Atlas_Cases_State :: struct {
+	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
+	show_muted:      bool,
+	show_closed:     bool,
+	details_case_id: string, // heap: the detector Case whose Problem details are open
+	invs:            [dynamic]Atlas_Case_Inv,
+	inv_arena:       virtual.Arena,
+	inv_arena_init:  bool,
+	finished_mu:     sync.Mutex, // finished events may come off the main thread (in process)
+	finished:        [dynamic]core.Finished_Event, // heap results, drained by atlas_cases_tick
+	kbd:             Atlas_Cases_Kbd,
+	fix:             Atlas_Fix_State, // ui_atlas_fix_session.odin
+}
+
+atlas_cases: Atlas_Cases_State
+
+// ---- status, tier and section words ----
+
+atlas_case_section :: proc(c: core.Atlas_Wire_Case) -> Atlas_Case_Section {
+	switch c.status {
+	case "resolved", "verified", "unverifiable": return .Closed
+	}
+	return c.muted ? .Muted : .Main
+}
+
+atlas_case_tier :: proc(tier: int) -> (string, core.Rgba) {
+	th := theme()
+	switch tier {
+	case 1: return "Harness / MCP breakage", th.error
+	case 2: return "Recurring friction", th.waiting
+	case 3: return "Performance regression", th.waiting
+	case 4: return "Hygiene", th.text_muted
+	}
+	return "Case", th.text_muted
+}
+
+atlas_case_source :: proc(kind: string) -> string {
+	switch kind {
+	case "tool_problem":         return "Detector"
+	case "papercut":             return "Papercut"
+	case "recurring_correction": return "Correction"
+	case "skill_friction":       return "Skill friction"
+	case "hygiene":              return "Hygiene"
+	case "swarm_health":         return "Subagents"
+	}
+	return kind
+}
+
+atlas_case_status :: proc(c: core.Atlas_Wire_Case) -> (string, core.Rgba) {
+	th := theme()
+	if atlas_case_investigating(c) do return "Investigating…", th.running
+	switch c.status {
+	case "observed":      return "", th.text_secondary // open: no chip
+	case "change_ready":  return "Fix waiting in Inbox", th.accent
+	case "applied":
+		for v in atlas_cases.list.verifying do if v.case_id == c.case_id {
+			if v.awaiting_sweep do return "Verifying (awaiting sweep)", th.accent
+			return fmt.tprintf("Verifying (%dd left)", max(v.days_left, 0)), th.accent
+		}
+		return "Verifying", th.accent
+	case "no_effect":     return "Fix had no effect", th.waiting
+	case "regressed":     return "Came back after fix", th.error
+	case "inconclusive":  return "Inconclusive", th.text_muted
+	case "verified":      return "Verified", th.done
+	case "resolved":      return c.auto_retired_ts > 0 ? "Auto-retired" : "Resolved", th.text_muted
+	case "unverifiable":  return "Unverifiable", th.text_muted
+	}
+	return c.status != "" ? c.status : "Open", th.text_secondary
+}
+
+@(private = "file")
+atlas_case_verdict_label :: proc(v: string) -> string {
+	switch v {
+	case "real_problem":   return "Real problem"
+	case "benign":         return "Harmless"
+	case "detector_noise": return "Detector noise"
+	case "cannot_tell":    return "Can't tell"
+	}
+	return v != "" ? v : "Finding"
+}
+
+@(private = "file")
+atlas_case_minutes :: proc(m: f64) -> string {
+	if m < 1 do return "under 1 min"
+	if m < 120 do return fmt.tprintf("%d min", int(m + 0.5))
+	return fmt.tprintf("%.1f h", m / 60)
+}
+
+@(private = "file")
+atlas_case_muted_for :: proc(expires_ts: i64) -> string {
+	left := expires_ts - time.now()._nsec / 1_000_000_000
+	if expires_ts <= 0 do return "Muted"
+	if left < 86400 do return "Muted for less than a day more"
+	days := int((left + 86399) / 86400)
+	return fmt.tprintf("Muted for %d more day%s", days, days == 1 ? "" : "s")
+}
+
+@(private = "file")
+atlas_case_date :: proc(ts: i64) -> string {
+	if ts <= 0 do return ""
+	y, mon, d := time.date(time.unix(ts, 0))
+	@(static, rodata) names := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	now_y, _, _ := time.date(time.now())
+	if y != now_y do return fmt.tprintf("%s %d, %d", names[int(mon) - 1], d, y)
+	return fmt.tprintf("%s %d", names[int(mon) - 1], d)
+}
+
+atlas_case_investigating :: proc(c: core.Atlas_Wire_Case) -> bool {
+	if c.status == "investigating" do return true
+	if i := atlas_case_inv_index(c.case_id); i >= 0 {
+		ph := atlas_cases.invs[i].phase
+		return ph == .Sending || ph == .Queued
+	}
+	return false
+}
+
+@(private = "file")
+atlas_case_can_investigate :: proc(c: core.Atlas_Wire_Case) -> bool {
+	return c.source_kind != "hygiene" && c.status != "applied" && atlas_case_section(c) == .Main
+}
+
+atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
+	if idx < 0 || idx >= len(atlas_cases.list.cases) do return nil
+	return &atlas_cases.list.cases[idx]
+}
+
+// ---- the resource, cleanup ----
+
+atlas_cases_apply :: proc(r: core.Result) {
+	wire: core.Atlas_Wire_Cases_List
+	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
+		atlas_cases.list = wire
+	}
+}
+
+atlas_cases_cleanup :: proc() {
+	heap := runtime.heap_allocator()
+	for &e in atlas_cases.invs {
+		client_async_drop(&e.async, abandon = false)
+		delete(e.case_id, heap)
+		delete(e.err, heap)
+	}
+	delete(atlas_cases.invs)
+	if atlas_cases.inv_arena_init do virtual.arena_destroy(&atlas_cases.inv_arena)
+	sync.lock(&atlas_cases.finished_mu)
+	for f in atlas_cases.finished do core.result_free(f.result)
+	delete(atlas_cases.finished)
+	sync.unlock(&atlas_cases.finished_mu)
+	delete(atlas_cases.details_case_id, heap)
+	delete(atlas_cases.kbd.items)
+	atlas_fix_reset()
+	atlas_cases = {}
+}
+
+// ---- a detector Case's Problem details ----
+
+// detector=<d>;key=<group key>: a tool_problem / swarm_health Case's counter (atlas_cases.odin).
+atlas_case_detector_key :: proc(c: core.Atlas_Wire_Case) -> (det, key: string, ok: bool) {
+	if c.source_kind != "tool_problem" && c.source_kind != "swarm_health" do return "", "", false
+	q := c.counter_query
+	if !strings.has_prefix(q, "detector=") do return "", "", false
+	semi := strings.index(q, ";key=")
+	if semi < 0 do return "", "", false
+	det, key = q[len("detector="):semi], q[semi + len(";key="):]
+	return det, key, det != "" && key != ""
+}
+
+// The hash part of the problem id atlas_problems gives (detector, group key): prob_<tag>_<the first
+// 12 hex digits of SHA-256(detector, 0, group key)> (core atlas_problem_id). The rows carry no key.
+atlas_case_problem_hex :: proc(det, key: string) -> string {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	zero := [1]u8{0}
+	sha2.update(&ctx, transmute([]u8)det)
+	sha2.update(&ctx, zero[:])
+	sha2.update(&ctx, transmute([]u8)key)
+	d: [32]u8
+	sha2.final(&ctx, d[:])
+	return fmt.tprintf("%02x%02x%02x%02x%02x%02x", d[0], d[1], d[2], d[3], d[4], d[5])
+}
+
+@(private = "file")
+atlas_cases_details_case :: proc() -> (^core.Atlas_Wire_Case, int) {
+	if atlas_cases.details_case_id == "" do return nil, -1
+	for &c, i in atlas_cases.list.cases do if c.case_id == atlas_cases.details_case_id do return &c, i
+	return nil, -1
+}
+
+// The detector of the Case whose Problem details are open ("" = none): atlas_problems_make_cmd's.
+atlas_cases_details_detector :: proc() -> string {
+	c, _ := atlas_cases_details_case()
+	if c == nil do return ""
+	det, _, _ := atlas_case_detector_key(c^)
+	return det
+}
+
+// The open Problem details' atlas_problems row for Case idx (nil: not open, or none matches).
+atlas_cases_details_problem :: proc(idx: int) -> ^core.Atlas_Wire_Problem {
+	c, ci := atlas_cases_details_case()
+	if c == nil || ci != idx do return nil
+	det, key, ok := atlas_case_detector_key(c^)
+	if !ok do return nil
+	suffix := fmt.tprintf("_%s", atlas_case_problem_hex(det, key))
+	for &p in atlas_page.problems.problems do if p.detector == det && strings.has_suffix(p.id, suffix) do return &p
+	return nil
+}
+
+@(private = "file")
+atlas_cases_details_toggle :: proc(idx: int) {
+	c := atlas_case_at(idx)
+	if c == nil do return
+	if _, _, ok := atlas_case_detector_key(c^); !ok do return
+	atlas_prob_occ_close()
+	if atlas_cases.details_case_id == c.case_id {
+		atlas_load_str_set(&atlas_cases.details_case_id, "")
+		return
+	}
+	atlas_load_str_set(&atlas_cases.details_case_id, c.case_id)
+	atlas_res_refresh(.Problems, force = true)
+}
+
+// ---- Investigate ----
+
+atlas_case_inv_index :: proc(case_id: string) -> int {
+	for e, i in atlas_cases.invs do if e.case_id == case_id do return i
+	return -1
+}
+
+@(private = "file")
+atlas_case_inv_fail :: proc(i: int, msg: string) {
+	e := &atlas_cases.invs[i]
+	client_async_drop(&e.async, abandon = false)
+	e.phase = .Failed
+	atlas_load_str_set(&e.err, msg)
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_case_investigate :: proc(idx: int) {
+	c := atlas_case_at(idx)
+	if c == nil || !atlas_case_can_investigate(c^) || atlas_case_investigating(c^) do return
+	heap := runtime.heap_allocator()
+	cid := strings.clone(c.case_id, context.temp_allocator)
+	i := atlas_case_inv_index(cid)
+	if i < 0 {
+		if atlas_cases.invs == nil do atlas_cases.invs = make([dynamic]Atlas_Case_Inv, 0, 4, heap)
+		append(&atlas_cases.invs, Atlas_Case_Inv{case_id = strings.clone(cid, heap)})
+		i = len(atlas_cases.invs) - 1
+	}
+	e := &atlas_cases.invs[i]
+	atlas_load_str_set(&e.err, "")
+	e.phase, e.request_id, e.position, e.result = .Sending, 0, 0, {}
+	cmd := core.Atlas_Investigate{case_id = cid}
+	if client_separate() {
+		_, _, err := client_async_start(&e.async, cmd)
+		if err != "" do atlas_case_inv_fail(i, err)
+		return
+	}
+	r, rid := ui_send_user_cmd(cmd, PANEL_ACTION_WAIT)
+	atlas_case_inv_first(i, r, rid)
+}
+
+// atlas_investigate's first reply: queued (pending), refused, or (no request id) the finding itself.
+@(private = "file")
+atlas_case_inv_first :: proc(i: int, r: core.Result, rid: u64) {
+	e := &atlas_cases.invs[i]
+	if !r.ok {
+		atlas_case_inv_fail(i, r.error != "" ? r.error : "Could not start the investigation")
+		return
+	}
+	if !r.pending {
+		atlas_case_inv_done(i, r)
+		return
+	}
+	q: core.Atlas_Wire_Investigate_Queued
+	_ = atlas_decode_temp(r.data, &q)
+	e.phase, e.request_id, e.position = .Queued, rid, q.position
+	atlas_res_refresh(.Cases) // its status is investigating now
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_case_inv_done :: proc(i: int, r: core.Result) {
+	e := &atlas_cases.invs[i]
+	if !r.ok || r.data == "" {
+		atlas_case_inv_fail(i, r.error != "" ? r.error : "The investigation did not finish")
+		atlas_res_refresh(.Cases)
+		return
+	}
+	if !atlas_cases.inv_arena_init {
+		_ = virtual.arena_init_growing(&atlas_cases.inv_arena)
+		atlas_cases.inv_arena_init = true
+	}
+	w: core.Atlas_Wire_Investigation
+	if ok, _ := core.atlas_wire_decode(r.data, &w, virtual.arena_allocator(&atlas_cases.inv_arena)); !ok {
+		atlas_case_inv_fail(i, "Could not read the finding")
+		return
+	}
+	e.phase, e.result = .Done, w
+	toast_show(fmt.tprintf("Investigation finished: %s", atlas_case_verdict_label(w.finding.verdict)))
+	atlas_res_refresh(.Cases)
+	atlas_overview_refresh()
+	app.redraw = true
+}
+
+// The window's finished events (main.odin's test_event): kept for atlas_cases_tick. Any thread.
+atlas_cases_on_event :: proc(ev: core.Event) {
+	f, ok := ev.(core.Finished_Event)
+	if !ok || f.request_id == 0 do return
+	sync.lock(&atlas_cases.finished_mu)
+	defer sync.unlock(&atlas_cases.finished_mu)
+	if len(atlas_cases.finished) >= ATLAS_CASES_EARLY_MAX {
+		core.result_free(atlas_cases.finished[0].result)
+		ordered_remove(&atlas_cases.finished, 0)
+	}
+	if atlas_cases.finished == nil do atlas_cases.finished = make([dynamic]core.Finished_Event, 0, 4, runtime.heap_allocator())
+	append(&atlas_cases.finished, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, runtime.heap_allocator())})
+	app.redraw = true
+}
+
+// Per frame (atlas_page_tick): first replies over a separate core, and finished investigations.
+atlas_cases_tick :: proc() -> bool {
+	changed := false
+	sending := false
+	for i := 0; i < len(atlas_cases.invs); i += 1 {
+		e := &atlas_cases.invs[i]
+		if e.phase != .Sending || !e.async.active do continue
+		rid := client.pending[e.async.req_id] or_else 0 // client_async_poll takes it with the result
+		status, r := client_async_poll(&e.async, ATLAS_ACTION_TIMEOUT)
+		#partial switch status {
+		case .Pending:
+			sending = true
+		case .Done:
+			atlas_case_inv_first(i, r, rid)
+			changed = true
+		case .Lost:
+			atlas_case_inv_fail(i, LOST_NOTE)
+			changed = true
+		case .Timed_Out:
+			atlas_case_inv_fail(i, "Timed out waiting for Deckhand's background core")
+			changed = true
+		}
+	}
+	// matched under the lock, applied after it (applying may run commands whose events come back here)
+	ready := make([dynamic]core.Finished_Event, 0, 2, context.temp_allocator)
+	sync.lock(&atlas_cases.finished_mu)
+	for j := 0; j < len(atlas_cases.finished); {
+		f := atlas_cases.finished[j]
+		matched := false
+		for e in atlas_cases.invs do if e.phase == .Queued && e.request_id == f.request_id do matched = true
+		if matched do append(&ready, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, context.temp_allocator)})
+		if matched || !sending { // nobody waits for its request id any more
+			core.result_free(f.result)
+			ordered_remove(&atlas_cases.finished, j)
+			continue
+		}
+		j += 1
+	}
+	sync.unlock(&atlas_cases.finished_mu)
+	for f in ready {
+		for e, i in atlas_cases.invs do if e.phase == .Queued && e.request_id == f.request_id {
+			atlas_case_inv_done(i, f.result)
+			changed = true
+			break
+		}
+	}
+	return changed
+}
+
+// ---- Mute, Unmute, Draft Issue ----
+
+atlas_cases_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
+	#partial switch kind {
+	case .Case_Mute:
+		return {fail_msg = "Could not mute this Case", invalidates = {.Cases}, on_done = atlas_case_mute_done}
+	case .Case_Unmute:
+		return {fail_msg = "Could not unmute this Case", ok_msg = "Unmuted: the Case is back in the list", invalidates = {.Cases}}
+	case .Case_Issue_Draft:
+		return {fail_msg = "Could not draft the issue", on_done = atlas_case_issue_done}
+	case .Fix_Session_Preview, .Fix_Session_Open:
+		return atlas_fix_op_spec(kind)
+	}
+	return {}
+}
+
+@(private = "file")
+atlas_case_mute_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
+	w: core.Atlas_Wire_Case_Mute
+	_ = atlas_decode_temp(r.data, &w)
+	until := atlas_case_date(w.expires_ts)
+	toast_show(until != "" ? fmt.tprintf("Muted until %s. It's under Muted if you change your mind.", until) : "Muted for 30 days. It's under Muted if you change your mind.")
+	return true
+}
+
+@(private = "file")
+atlas_case_issue_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
+	w: core.Atlas_Wire_Case_Issue_Draft
+	if !atlas_decode_temp(r.data, &w) {
+		toast_show("Could not read the issue draft", err = true)
+		return true
+	}
+	if !atlas_cases_drawer_mine() do return true // another drawer opened meanwhile: it stays
+	heap := runtime.heap_allocator()
+	atlas_drawer_set(Atlas_Drawer_Case_Issue{case_id = strings.clone(key, heap), title = strings.clone(w.title, heap), body = strings.clone(w.body, heap)})
+	app.redraw = true
+	return true
+}
+
+// No drawer, or one of the Cases' own (a late reply never replaces another tab's).
+atlas_cases_drawer_mine :: proc() -> bool {
+	#partial switch _ in atlas_page.drawer {
+	case nil, Atlas_Drawer_Case_Issue, Atlas_Drawer_Fix_Session: return true
+	}
+	return false
+}
+
+@(private = "file")
+atlas_cases_drawer_case :: proc() -> string {
+	#partial switch d in atlas_page.drawer {
+	case Atlas_Drawer_Case_Issue:  return d.case_id
+	case Atlas_Drawer_Fix_Session: return d.case_id
+	}
+	return ""
+}
+
+// ---- keyboard ----
+
+atlas_cases_kbd_begin :: proc() {
+	clear(&atlas_cases.kbd.items)
+}
+
+@(private = "file")
+atlas_cases_in_drawer :: proc(h: Hit_Atlas) -> bool {
+	#partial switch h.what {
+	case .Case_Issue_Copy, .Case_Drawer_Close, .Case_Fix_Project_Pick, .Case_Fix_Open: return true
+	}
+	return false
+}
+
+// A Cases button: Tab reaches it (inside an open Case drawer, only that drawer's); a focus ring
+// when focused.
+atlas_cases_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Atlas, active := false, warn := false, disabled := false) {
+	th := theme()
+	k := &atlas_cases.kbd
+	open := atlas_cases_drawer_case() != ""
+	reg := !disabled && (!open || atlas_cases_in_drawer(hit))
+	if reg {
+		if k.items == nil do k.items = make([dynamic]Atlas_Cases_Kbd_Item, 0, 32, runtime.heap_allocator())
+		append(&k.items, Atlas_Cases_Kbd_Item{hit, id})
+	}
+	focused := reg && k.has && k.focus == hit
+	if clay.UI()({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFit()}},
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		border = focused ? {color = cc(th.accent), width = clay.BorderOutside(pu(2))} : {},
+	}) {
+		atlas_pill_btn(id, label, hit, active = active, warn = warn, disabled = disabled)
+	}
+}
+
+// Insights' keys (atlas_page_event, no field focused): Tab / Shift+Tab move the focus over the
+// buttons the last layout drew; Enter / Space press the focused one, never one no longer shown.
+atlas_cases_key :: proc(e: ^sapp.Event) -> bool {
+	if (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT)) != 0 do return false
+	k := &atlas_cases.kbd
+	#partial switch e.key_code {
+	case .TAB:
+		n := len(k.items)
+		if n == 0 {
+			k.has = false
+			return true
+		}
+		back := (e.modifiers & sapp.MODIFIER_SHIFT) != 0
+		cur := -1
+		if k.has do for it, i in k.items do if it.hit == k.focus {
+			cur = i
+			break
+		}
+		next := cur < 0 ? (back ? n - 1 : 0) : (back ? (cur - 1 + n) % n : (cur + 1) % n)
+		k.focus, k.has = k.items[next].hit, true
+		scroll_keep_visible(atlas_scroll_id(.Insights), k.items[next].id, px(SP_4))
+		app.redraw = true
+		return true
+	case .ENTER, .KP_ENTER, .SPACE:
+		if !k.has do return false
+		if e.key_repeat do return true
+		for it in k.items do if it.hit == k.focus {
+			atlas_page_click(it.hit)
+			return true
+		}
+		k.has = false // what it was on is not shown any more: nothing is pressed
+		app.redraw = true
+		return true
+	}
+	return false
+}
+
+// ---- layout ----
+
+// Text whose line breaks matter (the Fix Session text, an issue body): each line wrapped to w,
+// none cut.
+atlas_wrap_block :: proc(text: string, w: f32, col: core.Rgba, font: u16 = FONT_UI_SMALL) {
+	b := strings.builder_make(context.temp_allocator)
+	for line, i in strings.split_lines(text, context.temp_allocator) {
+		if i > 0 do strings.write_byte(&b, '\n')
+		wrapped, _ := wrap_clip(line, max(px(40), w), 10_000, font)
+		strings.write_string(&b, wrapped)
+	}
+	clay.TextDynamic(strings.to_string(b), txt_wrap(col, font))
+}
+
+// Evidence refs (sess_<id>#turn) as plain chips. Lane N1's shared evidence component (excerpts
+// over memory_read_session) replaces this one proc's body at merge.
+atlas_case_ref_chips :: proc(refs: []string, owner_id: string, w: f32, label := "Evidence:") {
+	if len(refs) == 0 do return
+	th := theme()
+	_ = owner_id
+	ws := make([dynamic]f32, 0, len(refs) + 1, context.temp_allocator)
+	append(&ws, text_w(label, FONT_UI_SMALL))
+	for r in refs do append(&ws, ui_badge_w(r, max_w = w))
+	for row in ui_flow_rows(ws[:], w, px(SP_1)) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			for i in row[0] ..< row[1] {
+				if i == 0 {
+					clay.TextDynamic(label, txt_single(th.text_muted, FONT_UI_SMALL))
+				} else {
+					ui_badge(refs[i - 1], th.text_secondary, max_w = w, bg_alpha = 0.10, bordered = true)
+				}
+			}
+		}
+	}
+}
+
+Atlas_Case_Action :: struct {
+	id:       clay.ElementId,
+	label:    string,
+	hit:      Hit_Atlas,
+	active:   bool,
+	warn:     bool,
+	disabled: bool,
+	note:     string, // a plain note in place of a button ("Unverified source")
+}
+
+// A row of buttons, right-aligned when they fit on one line, else flowed left.
+atlas_cases_actions :: proc(acts: []Atlas_Case_Action, w: f32) {
+	if len(acts) == 0 do return
+	th := theme()
+	ws := make([dynamic]f32, 0, len(acts), context.temp_allocator)
+	for a in acts do append(&ws, a.note != "" ? text_w(a.note, FONT_UI_SMALL) : atlas_pill_w(a.label))
+	rows := ui_flow_rows(ws[:], w, px(SP_1))
+	for r in rows {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			if len(rows) == 1 do spacer()
+			for i in r[0] ..< r[1] {
+				a := acts[i]
+				if a.note != "" {
+					clay.TextDynamic(clip(a.note, w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				} else {
+					atlas_cases_btn(a.id, a.label, a.hit, active = a.active, warn = a.warn, disabled = a.disabled)
+				}
+			}
+		}
+	}
+}
+
+atlas_cases_section :: proc(w: f32) {
+	th := theme()
+	slot := &atlas_page.res[.Cases]
+	n: [Atlas_Case_Section]int
+	for c in atlas_cases.list.cases do n[atlas_case_section(c)] += 1
+
+	if clay.UI(clay.ID("atlas_cases_head"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		clay.Text("Cases", txt_single(th.text, WEIGHT_BOLD))
+		if n[.Main] > 0 do ui_badge(fmt.tprintf("%d", n[.Main]), th.waiting)
+		if slot.loaded && atlas_load_show_header(slot.load) do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
+		spacer()
+		atlas_cases_btn(clay.ID("atlas_prob_refresh"), "Refresh", {what = .Prob_Refresh})
+	}
+	atlas_wrap_text("Problems Deckhand keeps seeing, most serious first. Nothing changes until you approve it.", w, th.text_muted, 3)
+	atlas_res_err(.Cases, "cases", w)
+	if n[.Main] == 0 {
+		if !slot.loaded && slot.load.async.active {
+			clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
+		} else if slot.loaded {
+			atlas_wrap_text("Nothing open. Deckhand opens a Case when a problem keeps coming back.", w, th.text_muted, 2)
+		}
+	}
+	for c, i in atlas_cases.list.cases do if atlas_case_section(c) == .Main do atlas_case_row(i, w)
+
+	if n[.Muted] > 0 {
+		lbl := fmt.tprintf("Muted (%d) %s", n[.Muted], atlas_cases.show_muted ? "▾" : "▸")
+		atlas_cases_btn(clay.ID("atlas_cases_muted"), lbl, {what = .Case_Muted_Toggle}, active = atlas_cases.show_muted)
+		if atlas_cases.show_muted {
+			atlas_wrap_text("A muted Case comes back when its mute ends, or sooner if it starts happening twice as often.", w, th.text_muted, 2)
+			for c, i in atlas_cases.list.cases do if atlas_case_section(c) == .Muted do atlas_case_row(i, w)
+		}
+	}
+	if n[.Closed] > 0 {
+		lbl := fmt.tprintf("Closed (%d) %s", n[.Closed], atlas_cases.show_closed ? "▾" : "▸")
+		atlas_cases_btn(clay.ID("atlas_cases_closed"), lbl, {what = .Case_Closed_Toggle}, active = atlas_cases.show_closed)
+		if atlas_cases.show_closed {
+			for c, i in atlas_cases.list.cases do if atlas_case_section(c) == .Closed do atlas_case_closed_row(i, w)
+		}
+	}
+}
+
+@(private = "file")
+atlas_case_row :: proc(i: int, w: f32) {
+	th := theme()
+	c := &atlas_cases.list.cases[i]
+	inner := max(px(80), w - px(2 * SP_3))
+	sec := atlas_case_section(c^)
+	drawer_here := atlas_cases_drawer_case() == c.case_id
+	border := drawer_here ? th.accent : (c.severity_tier == 1 ? with_alpha(th.error, 0.55) : th.border)
+	if clay.UI(clay.ID("atlas_case_card", u32(i)))(atlas_card_cfg(SP_3, SP_2, border_col = border)) {
+		// tier · status · target … seen
+		tier_s, tier_col := atlas_case_tier(c.severity_tier)
+		src_s := atlas_case_source(c.source_kind)
+		status_s, status_col := atlas_case_status(c^)
+		target_s := c.target_name != "" ? (c.target_kind != "" ? fmt.tprintf("%s · %s", c.target_kind, c.target_name) : c.target_name) : c.target_kind
+		seen_s := c.last_seen_ts > 0 ? fmt.tprintf("seen %s", atlas_rel_ts(c.last_seen_ts)) : ""
+		tgt_w := target_s != "" ? min(text_w(target_s, FONT_UI_SMALL), inner * 0.6) : 0
+		ws := [5]f32{ui_badge_w(tier_s, max_w = inner, bold = true), src_s != "" ? ui_badge_w(src_s) : 0, status_s != "" ? ui_badge_w(status_s) : 0, tgt_w, seen_s != "" ? text_w(seen_s, FONT_UI_SMALL) : 0}
+		rows := ui_flow_rows(ws[:], inner, px(SP_2))
+		for r in rows {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				for k in r[0] ..< r[1] {
+					switch k {
+					case 0: ui_badge(tier_s, tier_col, max_w = inner, bold = true)
+					case 1: ui_badge(src_s, th.text_secondary)
+					case 2: ui_badge(status_s, status_col)
+					case 3: if target_s != "" do clay.TextDynamic(clip(target_s, tgt_w + 0.5, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
+					case 4:
+						if seen_s == "" do break
+						if len(rows) == 1 || r[0] > 0 do spacer()
+						clay.TextDynamic(seen_s, txt_single(th.text_muted, FONT_UI_SMALL))
+					}
+				}
+			}
+		}
+		title := atlas_strip_fence(c.title)
+		if title == "" do title = c.summary != "" ? c.summary : c.case_id
+		atlas_wrap_text(title, inner, th.text, 3, WEIGHT_BOLD)
+
+		reach := fmt.tprintf("%s across %d session%s", atlas_case_minutes(c.friction_minutes), c.distinct_root_sessions, c.distinct_root_sessions == 1 ? "" : "s")
+		if c.distinct_projects > 1 do reach = fmt.tprintf("%s (%d repos)", reach, c.distinct_projects)
+		atlas_wrap_text(reach, inner, th.text_secondary, 2)
+		if c.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", c.cause), inner, th.text_secondary, 3)
+		atlas_case_ref_chips(c.evidence_refs, c.case_id, inner)
+		if c.counter_query != "" {
+			base := c.baseline_uses > 0 ? fmt.tprintf("baseline %d in %d uses", c.baseline_hits, c.baseline_uses) : fmt.tprintf("baseline %d", c.baseline_hits)
+			atlas_wrap_text(fmt.tprintf("Watching: %s (%s)", c.counter_query, base), inner, th.text_muted, 2)
+		}
+		if c.last_finding_summary != "" {
+			conf := c.last_confidence != "" ? fmt.tprintf(" (%s confidence)", c.last_confidence) : ""
+			when_ := c.last_investigated_ts > 0 ? fmt.tprintf(", %s", atlas_rel_ts(c.last_investigated_ts)) : ""
+			atlas_wrap_text(fmt.tprintf("Last finding%s%s: %s", conf, when_, c.last_finding_summary), inner, th.text_secondary, 3)
+		}
+		if c.mute_auto_lifted {
+			why := c.mute_lift_reason != "" ? c.mute_lift_reason : "its rate doubled"
+			atlas_wrap_text(fmt.tprintf("Unmuted by itself: %s", why), inner, th.waiting, 2)
+		}
+		if sec == .Muted {
+			atlas_wrap_text(atlas_case_muted_for(c.mute_expires_ts), inner, th.text_muted, 1)
+			if c.mute_reason != "" do atlas_wrap_text(fmt.tprintf("Reason: %s", c.mute_reason), inner, th.text_muted, 2)
+			atlas_wrap_text("Lifts by itself if its rate doubles", inner, th.text_muted, 1)
+		}
+		atlas_case_inv_panel(i, c^, inner)
+
+		acts := make([dynamic]Atlas_Case_Action, 0, 6, context.temp_allocator)
+		if sec == .Muted {
+			append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_unmute", u32(i)), label = atlas_op_in_flight(.Case_Unmute, c.case_id) ? "Unmuting…" : "Unmute", hit = {what = .Case_Unmute, idx = i}, disabled = atlas_op_in_flight(.Case_Unmute, c.case_id)})
+		} else {
+			if _, _, is_det := atlas_case_detector_key(c^); is_det {
+				open := atlas_cases.details_case_id == c.case_id
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_det_btn", u32(i)), label = open ? "Hide problem details" : "Problem details", hit = {what = .Case_Details_Toggle, idx = i}, active = open})
+			}
+			if atlas_case_can_investigate(c^) {
+				busy := atlas_case_investigating(c^)
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv", u32(i)), label = busy ? "Investigating…" : "Investigate", hit = {what = .Case_Investigate, idx = i}, disabled = busy})
+			}
+			if c.severity_tier != 1 { // Harness / MCP Breakage: never muted (the core refuses)
+				busy := atlas_op_in_flight(.Case_Mute, c.case_id)
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_mute", u32(i)), label = busy ? "Muting…" : "Mute 30d", hit = {what = .Case_Mute, idx = i}, disabled = busy})
+			}
+			if c.target_kind == "deckhand" {
+				busy := atlas_op_in_flight(.Case_Issue_Draft, c.case_id)
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_issue", u32(i)), label = busy ? "Drafting…" : "Draft Issue", hit = {what = .Case_Issue_Draft, idx = i}, disabled = busy})
+			}
+			if c.core_stamped && !c.unverified_source {
+				open := atlas_cases_drawer_case() == c.case_id && atlas_fix_drawer_open()
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_fix", u32(i)), label = "Preview Fix Session", hit = {what = .Case_Fix_Preview, idx = i}, active = open})
+			} else if c.source_kind != "hygiene" {
+				append(&acts, Atlas_Case_Action{note = "Unverified source"})
+			}
+		}
+		atlas_cases_actions(acts[:], inner)
+
+		if drawer_here {
+			#partial switch d in atlas_page.drawer {
+			case Atlas_Drawer_Case_Issue:  atlas_case_issue_drawer(d, inner)
+			case Atlas_Drawer_Fix_Session: atlas_fix_drawer(d, inner)
+			}
+		}
+		if atlas_cases.details_case_id == c.case_id && sec == .Main {
+			atlas_prob_details_box(i, atlas_cases_details_problem(i), inner)
+		}
+	}
+}
+
+@(private = "file")
+atlas_case_closed_row :: proc(i: int, w: f32) {
+	th := theme()
+	c := &atlas_cases.list.cases[i]
+	inner := max(px(80), w - px(2 * SP_2))
+	if clay.UI(clay.ID("atlas_case_closed", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
+		status_s, status_col := atlas_case_status(c^)
+		seen_s := atlas_rel_ts(c.verified_ts > 0 ? c.verified_ts : c.updated_ts)
+		title := atlas_strip_fence(c.title)
+		if title == "" do title = c.case_id
+		sw := ui_badge_w(status_s)
+		tw := seen_s != "" ? text_w(seen_s, FONT_UI_SMALL) : 0
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			ui_badge(status_s, status_col)
+			clay.TextDynamic(clip(title, max(px(40), inner - sw - tw - px(2 * SP_2)), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
+			spacer()
+			if seen_s != "" do clay.TextDynamic(seen_s, txt_single(th.text_muted, FONT_UI_SMALL))
+		}
+		if c.status == "verified" && c.verified_summary != "" do atlas_wrap_text(c.verified_summary, inner, th.done, 2)
+	}
+}
+
+// Investigate's progress and finding on the Case's card.
+@(private = "file")
+atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
+	th := theme()
+	ei := atlas_case_inv_index(c.case_id)
+	if ei < 0 {
+		if c.status == "investigating" do atlas_wrap_text("Investigating. The finding shows here when it's done.", w, th.text_muted, 2)
+		return
+	}
+	e := &atlas_cases.invs[ei]
+	switch e.phase {
+	case .Sending:
+		atlas_wrap_text("Asking Deckhand to investigate…", w, th.text_muted, 2)
+	case .Queued:
+		msg := e.position <= 0 ? "Investigating now. This can take a few minutes." : fmt.tprintf("Queued for investigation (position %d). It starts when the ones ahead finish.", e.position)
+		atlas_wrap_text(msg, w, th.text_muted, 2)
+	case .Failed:
+		ui_err_line(fmt.tprintf("Investigation failed: %s", e.err), w, max_lines = 3)
+	case .Done:
+		f := &e.result.finding
+		fw := max(px(60), w - px(2 * SP_2))
+		if clay.UI(clay.ID("atlas_case_find", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.45))) {
+			vl := atlas_case_verdict_label(f.verdict)
+			conf := f.confidence != "" ? fmt.tprintf("%s confidence", f.confidence) : ""
+			has_md := e.result.finding_md_path != ""
+			ws := [3]f32{ui_badge_w(vl), conf != "" ? ui_badge_w(conf) : 0, has_md ? atlas_pill_w("Open finding") : 0}
+			rows := ui_flow_rows(ws[:], fw, px(SP_1))
+			for r in rows {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+					for k in r[0] ..< r[1] {
+						switch k {
+						case 0: ui_badge(vl, f.verdict == "real_problem" ? th.waiting : th.text_secondary, bold = true)
+						case 1: if conf != "" do ui_badge(conf, th.text_muted)
+						case 2:
+							if !has_md do break
+							if len(rows) == 1 do spacer()
+							atlas_cases_btn(clay.ID("atlas_case_find_open", u32(i)), "Open finding", {what = .Prob_Open_Finding, idx = i})
+						}
+					}
+				}
+			}
+			if f.summary != "" do atlas_wrap_text(f.summary, fw, th.text, 4)
+			if f.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", f.cause), fw, th.text_secondary, 3)
+			refs := make([dynamic]string, 0, len(f.evidence_refs), context.temp_allocator)
+			for ref in f.evidence_refs {
+				if !ref.verified do continue
+				append(&refs, ref.from_turn == ref.to_turn ? fmt.tprintf("%s#%d", ref.session_id, ref.from_turn) : fmt.tprintf("%s#%d-%d", ref.session_id, ref.from_turn, ref.to_turn))
+			}
+			atlas_case_ref_chips(refs[:], c.case_id, fw, label = "Verified evidence:")
+			if e.result.total_citations > 0 {
+				atlas_wrap_text(fmt.tprintf("%d of %d citations checked against the sessions", e.result.verified_citations, e.result.total_citations), fw, th.text_muted, 1)
+			}
+			if f.fix.kind != "" && f.fix.kind != "nothing_to_do" {
+				fix_s := f.fix.target != "" ? fmt.tprintf("Suggested fix (%s, %s): %s", f.fix.kind, f.fix.target, f.fix.content) : fmt.tprintf("Suggested fix (%s): %s", f.fix.kind, f.fix.content)
+				atlas_wrap_text(fix_s, fw, th.accent, 4)
+			}
+			rt := &e.result.routing
+			route := ""
+			switch rt.outcome {
+			case "staged":                 route = rt.kind != "" ? fmt.tprintf("Sent to Inbox for your approval (%s).", rt.kind) : "Sent to Inbox for your approval."
+			case "recorded":               route = "Recorded on the Case. Nothing to approve."
+			case "detector_noise_flagged": route = "Marked as likely detector noise. Nothing is hidden."
+			case "not_staged":             route = "Nothing sent to Inbox."
+			}
+			if rt.note != "" do route = route != "" ? fmt.tprintf("%s %s", route, rt.note) : rt.note
+			if route != "" do atlas_wrap_text(route, fw, th.text_muted, 3)
+		}
+	}
+}
+
+@(private = "file")
+atlas_case_issue_drawer :: proc(d: Atlas_Drawer_Case_Issue, w: f32) {
+	th := theme()
+	iw := max(px(60), w - px(2 * SP_2))
+	if clay.UI(clay.ID("atlas_case_issue_drawer"))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.55))) {
+		clay.Text("Draft issue", txt_single(th.text, WEIGHT_BOLD))
+		atlas_wrap_text("Text to paste into an issue. Deckhand posts nothing; copy it and file it yourself.", iw, th.text_muted, 2)
+		atlas_wrap_text(d.title, iw, th.text, 3, WEIGHT_BOLD)
+		if clay.UI(clay.ID("atlas_case_issue_body"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))}, backgroundColor = cc(th.bg_app), cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))}) {
+			atlas_wrap_block(d.body, iw - px(2 * SP_2), th.text_secondary)
+		}
+		acts := [2]Atlas_Case_Action{
+			{id = clay.ID("atlas_case_issue_copy"), label = d.copied ? "Copied" : "Copy", hit = {what = .Case_Issue_Copy}, active = true},
+			{id = clay.ID("atlas_case_issue_close"), label = "Close", hit = {what = .Case_Drawer_Close}},
+		}
+		atlas_cases_actions(acts[:], iw)
+	}
+}
+
+// The curator inventory: live skill and papercut counts from the weekly sweep (atlas_cases_list's,
+// else the overview's).
+atlas_curator_inventory_card :: proc(w: f32) {
+	th := theme()
+	inv := atlas_page.res[.Cases].loaded ? atlas_cases.list.curator_inventory : atlas_page.overview.curator_inventory
+	inner := max(px(60), w - px(2 * SP_3))
+	if clay.UI(clay.ID("atlas_curator_inv"))(ui_card_cfg(pad = SP_3, gap_v = SP_2, bg = th.bg_elevated, width = w)) {
+		clay.Text("Curator Inventory", txt_single(th.text, WEIGHT_BOLD))
+		if inv.ts == 0 {
+			atlas_wrap_text("Not counted yet. The weekly curator sweep counts skills and papercuts.", inner, th.text_muted, 3)
+			return
+		}
+		lines := [3]struct {
+			label: string,
+			n:     int,
+		}{{"Skills", inv.skills}, {"Made by agents", inv.agent_skills}, {"Papercuts", inv.papercuts}}
+		for l in lines {
+			n_s := fmt.tprintf("%d", l.n)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				clay.TextDynamic(clip(l.label, max(px(24), inner - text_w(n_s, WEIGHT_BOLD) - px(SP_2)), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
+				spacer()
+				clay.TextDynamic(n_s, txt_single(th.text, WEIGHT_BOLD))
+			}
+		}
+		atlas_wrap_text(fmt.tprintf("Counted %s by the weekly sweep", atlas_rel_ts(inv.ts)), inner, th.text_muted, 2)
+	}
+}
+
+// ---- clicks ----
+
+atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
+	#partial switch h.what {
+	case .Case_Muted_Toggle:
+		atlas_cases.show_muted = !atlas_cases.show_muted
+	case .Case_Closed_Toggle:
+		atlas_cases.show_closed = !atlas_cases.show_closed
+	case .Case_Details_Toggle:
+		atlas_cases_details_toggle(h.idx)
+	case .Case_Investigate:
+		atlas_case_investigate(h.idx)
+	case .Prob_Open_Finding:
+		if c := atlas_case_at(h.idx); c != nil {
+			if i := atlas_case_inv_index(c.case_id); i >= 0 && atlas_cases.invs[i].result.finding_md_path != "" {
+				atlas_open_file_path(atlas_cases.invs[i].result.finding_md_path, "finding.md")
+			}
+		}
+	case .Case_Mute:
+		c := atlas_case_at(h.idx)
+		if c == nil || c.severity_tier == 1 || c.muted || atlas_op_in_flight(.Case_Mute, c.case_id) do break
+		cid := strings.clone(c.case_id, context.temp_allocator)
+		_ = atlas_op_start(.Case_Mute, core.Atlas_Case_Mute{case_id = cid, days = ATLAS_CASE_MUTE_DAYS}, key = cid)
+	case .Case_Unmute:
+		c := atlas_case_at(h.idx)
+		if c == nil || !c.muted || atlas_op_in_flight(.Case_Unmute, c.case_id) do break
+		cid := strings.clone(c.case_id, context.temp_allocator)
+		_ = atlas_op_start(.Case_Unmute, core.Atlas_Case_Unmute{case_id = cid}, key = cid)
+	case .Case_Issue_Draft:
+		c := atlas_case_at(h.idx)
+		if c == nil || c.target_kind != "deckhand" || atlas_op_in_flight(.Case_Issue_Draft, c.case_id) do break
+		if d, is := atlas_page.drawer.(Atlas_Drawer_Case_Issue); is && d.case_id == c.case_id {
+			atlas_drawer_clear() // its button again: closed
+			break
+		}
+		cid := strings.clone(c.case_id, context.temp_allocator)
+		_ = atlas_op_start(.Case_Issue_Draft, core.Atlas_Case_Issue_Draft{case_id = cid}, key = cid)
+	case .Case_Issue_Copy:
+		if d, is := &atlas_page.drawer.(Atlas_Drawer_Case_Issue); is {
+			if win_os.set_clipboard == nil {
+				toast_show("Could not reach the clipboard", err = true)
+				break
+			}
+			clipboard_set(fmt.tprintf("%s\n\n%s", d.title, d.body))
+			d.copied = true
+			toast_show("Copied the issue text. Nothing was posted.")
+		}
+	case .Case_Drawer_Close:
+		if atlas_cases_drawer_case() != "" && !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear()
+	case .Case_Fix_Preview, .Case_Fix_Project_Pick, .Case_Fix_Open:
+		return atlas_fix_click(h)
+	case:
+		return false
+	}
+	app.redraw = true
+	return true
+}

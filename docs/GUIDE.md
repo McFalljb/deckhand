@@ -2755,7 +2755,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   change repeats something already in your memory or the repo's `AGENTS.md`. That duplicate check
   for lessons is not yet scoped by project: a lesson Recall already holds for one project can stop
   Atlas proposing the same lesson for another project, so add it there by hand.
-  Opt-in auto-investigation (`set_atlas_auto_investigate`, local user only, off by default, no UI;
+  Opt-in auto-investigation (the **Auto-investigate** switch in **Settings → Atlas & Learning**,
+  `set_atlas_auto_investigate`, local user only, off by default; a paired browser shows it read-only;
   persisted as `atlas_auto_investigate` in workspace settings) lets Deckhand start at most one
   investigation per rolling 24 hours on its own, with the same propose-only rules: it can only stage
   a change in the Inbox for your approval. It starts only while learning is on and not paused,

@@ -505,7 +505,7 @@ export function JobSheet() {
                       </Field>
                       <Field label="Touches">
                         <input class="field mono" type="text" value={form.touches ?? ""} placeholder={HINTS.touches} spellcheck={false} aria-label="Touches" onInput={(e) => set("touches", (e.target as HTMLInputElement).value)} />
-                        <div class="job-hint">The paths the job changes, comma-separated. Kept in the note; empty: no touches line.</div>
+                        <div class="job-hint">The paths the job changes, comma-separated (one holding a comma in double quotes). Kept in the note; empty: no touches line.</div>
                       </Field>
                       <Field label="Worktree">
                         <div class="job-chips" role="radiogroup" aria-label="Worktree">

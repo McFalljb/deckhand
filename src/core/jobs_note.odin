@@ -186,13 +186,37 @@ fm_value :: proc(s: string) -> (v: Fm_Value, err: string) {
 		if !fm_tail_ok(rest) do return {}, "text after a quoted string"
 		return {s = val}, ""
 	case '[':
-		end := strings.index_byte(s, ']')
+		// the items: split at commas outside quotes ("src/foo,bar" is one item); the list ends
+		// at the first ] outside quotes
+		parts := make([dynamic]string, context.temp_allocator)
+		end, start := -1, 1
+		q: u8 = 0
+		scan: for i := 1; i < len(s); i += 1 {
+			c := s[i]
+			switch {
+			case q == '"' && c == '\\':
+				i += 1
+			case q != 0 && c == q:
+				if q == '\'' && i + 1 < len(s) && s[i + 1] == '\'' do i += 1
+				else do q = 0
+			case q != 0:
+			case (c == '"' || c == '\'') && strings.trim_space(s[start:i]) == "":
+				q = c
+			case c == ',':
+				append(&parts, s[start:i])
+				start = i + 1
+			case c == ']':
+				end = i
+				break scan
+			}
+		}
 		if end < 0 do return {}, "a list that never ends (lists stay on one line)"
 		if !fm_tail_ok(s[end + 1:]) do return {}, "text after a list"
+		append(&parts, s[start:end])
 		inner := strings.trim_space(s[1:end])
 		items := make([dynamic]string, context.temp_allocator)
 		if inner != "" {
-			for part in strings.split(inner, ",", context.temp_allocator) {
+			for part in parts {
 				p := strings.trim_space(part)
 				if p == "" do return {}, "an empty list item"
 				if p[0] == '"' || p[0] == '\'' {

@@ -21,6 +21,7 @@ import "core:time"
 import "core"
 import cw "corewire"
 import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 P6_Harness :: struct {
@@ -252,6 +253,35 @@ pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t:
 	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s3","turn_idx":1,"harness":"pi","op":"sleep 5"}]}`)
 	testing.expect_value(t, len(atlas_page.prob_occ_items), 3)
 
+	// PR 6 review: a filter change (window, accounts, resolved, detector, project) folds the
+	// Occurrences and drops their pages; a reply still on its way from before goes nowhere
+	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0}) // Hide occurrences
+	testing.expect_value(t, atlas_page.prob_occ_id, "")
+	OCC_REPLY :: `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"}]}`
+	for change in ([5]string{"days", "accounts", "resolved", "detector", "project"}) {
+		atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
+		oid, _ := p6_cmd(&h, "atlas_problem_occurrences")
+		pending := change == "resolved" // this round's reply comes after the change
+		if !pending {
+			p6_reply(&h, oid, OCC_REPLY)
+			testing.expectf(t, atlas_page.prob_occ_id == "pr_1" && len(atlas_page.prob_occ_items) == 1, "%s: open with a page", change)
+		}
+		switch change {
+		case "days":     atlas_insights_click({what = .Prob_Days, idx = 30})
+		case "accounts": atlas_insights_click({what = .Prob_All_Accounts})
+		case "resolved": atlas_insights_click({what = .Prob_Include_Resolved})
+		case "detector", "project":
+			atlas_insights_click({what = change == "detector" ? .Prob_Detector_Pick : .Prob_Project_Pick})
+			if testing.expectf(t, picker_open() && picker.cb.on_pick != nil, "%s: its picker opens", change) {
+				picker.cb.on_pick(change == "detector" ? "retry_loop" : "0", false, {}, nil)
+				picker_close()
+			}
+		}
+		_, _ = p6_cmd(&h, "atlas_problems")
+		if pending do p6_reply(&h, oid, OCC_REPLY)
+		testing.expectf(t, atlas_page.prob_occ_id == "" && len(atlas_page.prob_occ_items) == 0 && atlas_page.prob_occ_total == 0, "%s: Occurrences folded and dropped (open %q, %d items)", change, atlas_page.prob_occ_id, len(atlas_page.prob_occ_items))
+	}
+
 	// Investigate: Investigating… until the finding comes back
 	toast_clear()
 	atlas_insights_click({what = .Prob_Investigate, idx = 0})
@@ -456,7 +486,32 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
 	settings_page_off()
 	atlas_page_cleanup()
+	defer sp_inst_set_project("")
 	for res in ([3]Atlas_Resource{.Instructions, .Subagents, .Skills}) do atlas_page.res[res].loaded = true
+	// the tab: a pi tab on a model, in a project
+	proj := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/pr6-applied", label = "pr6-applied"}
+	append(&state.projects, proj)
+	sess := core.Open_Session{id = core.new_id(), project_id = proj.id, cwd = "/tmp/pr6-applied", title = "Applied"}
+	append(&sess.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{model = "qwen-x"}, title = "pi", status = .Running, agent = .Idle})
+	sess.active_tab = sess.tabs[0].id
+	append(&state.open_sessions, sess)
+	state.current_session = sess.id
+	sp_inst_set_project("/tmp/pr6-stale-picked") // a project picked on the page before
+	// The chip's text in the last layout ("" = none).
+	chip_text :: proc() -> string {
+		cmds := ui_layout(1280, 800)
+		chip := clay.GetElementData(clay.ID("atlas_sr_scope_chip"))
+		if !chip.found do return ""
+		b := chip.boundingBox
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			cb := c.boundingBox
+			if c.commandType != .Text || cb.y < b.y || cb.y > b.y + b.height || cb.x < b.x || cb.x > b.x + b.width do continue
+			txt := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
+			if strings.has_prefix(txt, "Applied to:") do return txt
+		}
+		return "?"
+	}
 	claude_only := make([]string, 1, context.temp_allocator)
 	claude_only[0] = "claude"
 	skills := make([dynamic]core.Atlas_Wire_Deckhand_Skill, 0, 2, context.temp_allocator)
@@ -467,15 +522,20 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	atlas_open_applied_to_tab()
 	core.inbox_drain()
 	testing.expect(t, settings_page_shown() && spage.section == .Instructions, "opens Settings → Instructions")
-	testing.expect(t, atlas_page.tab_scope_filter.active && atlas_page.tab_scope_filter.harness == "pi", "the filter is the tab's (pi)")
-	testing.expect(t, strings.has_prefix(toast.text, "Settings: showing what applies to"), toast.text)
+	sf := &atlas_page.tab_scope_filter
+	testing.expect(t, sf.active && sf.harness == "pi" && sf.model == "qwen-x", "the filter is the tab's (pi, qwen-x)")
+	testing.expect_value(t, toast.text, "Settings: showing what applies to pr6-applied · pi · qwen-x")
+	testing.expect(t, sf.project_root != "" && sp_inst_propose.selected_project == sf.project_root, "the page's project is the tab's, not the one picked before")
 	_ = ui_layout(1280, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Instructions")
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied") // Instructions filters by the project only
+
+	spage.section = .Subagents
+	_ = ui_layout(1280, 800)
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied · pi") // profiles: project and harness
 
 	spage.section = .Skills // moving inside Settings keeps the filter
 	_ = ui_layout(1280, 800)
-	_ = ui_layout(1280, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "chip on Skills")
+	testing.expect_value(t, chip_text(), "Applied to: pr6-applied · pi · qwen-x")
 	testing.expect(t, !clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "a Claude-only skill is hidden for a pi tab")
 	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 1)).found, "an unscoped skill shows")
 
@@ -485,15 +545,185 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip after Clear")
 	testing.expect(t, clay.GetElementData(clay.ID("sp_sk_drow", 0)).found, "the list is whole again")
 
+	settings_page_close()
+	core.inbox_drain()
+	testing.expect(t, core.active_tab_view() != nil, "back on the tab")
 	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	testing.expect(t, atlas_page.tab_scope_filter.active, "on again")
 	settings_page_close()
 	core.inbox_drain()
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "closing Settings clears the filter")
 
+	// from Settings itself there is no tab: no filter, and the toast says so
 	atlas_open_applied_to_tab()
+	core.inbox_drain()
+	atlas_open_applied_to_tab()
+	testing.expect(t, settings_page_shown() && !atlas_page.tab_scope_filter.active, "no tab: Settings unfiltered")
+	testing.expect(t, strings.has_prefix(toast.text, "No tab is open"), toast.text)
 	settings_page_off()
 	settings_page_open(.Skills) // ⌘, / palette / menu
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "a normal open has no filter")
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !clay.GetElementData(clay.ID("atlas_sr_scope_chip")).found, "no chip on a normal open")
+
+	// Settings cannot open (the core's link is lost): its error toast stays, and no filter is set
+	settings_page_close()
+	core.inbox_drain()
+	testing.expect(t, core.active_tab_view() != nil, "back on the tab again")
+	saved_attached, saved_sock, saved_lost := client.attached, client.sock, client.lost
+	defer client.attached, client.sock, client.lost = saved_attached, saved_sock, saved_lost
+	fake_sock: cw.Sock_Transport
+	client.attached, client.sock, client.lost = true, &fake_sock, true
+	toast_clear()
+	atlas_open_applied_to_tab()
+	client.attached, client.sock, client.lost = saved_attached, saved_sock, saved_lost
+	testing.expect(t, !settings_page_shown() && !atlas_page.tab_scope_filter.active, "no Settings, no filter")
+	testing.expect_value(t, toast.text, LOST_NOTE)
+	testing.expect(t, toast.err, "the error toast stays")
+}
+
+// PR 6 review: Memory's Search mode never lets the keyboard rewrite an entry through the Edit box it
+// hides. Switching to Search moves the keyboard to the search box; and a focused Edit box the last
+// layout did not draw loses the focus: its text and Enter go nowhere (ui.odin hidden_field_drops).
+@(test)
+pr6_memory_search_mode_keyboard_never_reaches_hidden_edit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	saved_state := state^
+	defer {
+		atlas_page.focus_input = .None
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	hs := core.Open_Session{id = 61, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 611, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 612, title = "Memory", kind = core.Atlas_View_Tab{view = .Memory}, pinned = true})
+	hs.active_tab = 612
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 61, 61, true
+
+	edit_open :: proc() {
+		atlas_page.mem_edit_open = true
+		atlas_load_str_set(&atlas_page.mem_edit_id, "mem_a1")
+		atlas_page.mem_edit_version = 3
+		tf_set(&atlas_page.mem_edit_text, "Prefer small PRs")
+	}
+	send :: proc(ev: sapp.Event) {e := ev; _ = widget_event(&e)}
+
+	// 1. Browse with the Edit box focused, then the Search pill: the keyboard is the search box's
+	atlas_page.mem_mode = .Browse
+	edit_open()
+	state.focus_widget = "atlas_input"
+	atlas_page.focus_input = .Mem_Edit_Text
+	atlas_page_click({what = .Mem_Mode_Search})
+	testing.expect(t, atlas_page.mem_mode == .Search && atlas_page.focus_input == .Mem_Search, "Search takes the keyboard")
+
+	// 2. the guard: Search shows, the hidden Edit box has the keyboard (however it got it)
+	state.focus_widget = "atlas_input"
+	atlas_page.focus_input = .Mem_Edit_Text
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_mem_edit_text_b")).found, "the Edit box is not drawn in Search")
+	send({type = .CHAR, char_code = 'q'})
+	testing.expect(t, atlas_page.focus_input == .None, "the hidden box lost the keyboard")
+	atlas_page.focus_input = .Mem_Edit_Text // and again, Enter alone
+	send({type = .KEY_DOWN, key_code = .ENTER})
+	testing.expect_value(t, tf_text(&atlas_page.mem_edit_text), "Prefer small PRs")
+	testing.expect(t, !atlas_op_in_flight(.Memory_Write_Update), "Enter rewrote nothing")
+	atlas_memory_edit_close()
+}
+
+// PR 6 review: a moved Atlas view's card button goes where that view lives now: Extensions & Mods to
+// Settings › Extensions & Mods, Jobs to the left sidebar's Jobs tab, Skills & Rules to Settings ›
+// Subagents (clicked where the button is drawn).
+@(test)
+pr6_atlas_legacy_redirect_cards_go_where_the_view_lives :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	saved_state := state^
+	defer {
+		settings_page_off()
+		ui_hover = nil
+		state^ = saved_state
+	}
+	for view in ([3]core.Atlas_View{.Mods, .Jobs, .Skills_Rules}) {
+		settings_page_off()
+		core.inbox_drain()
+		state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, left_tab = .Sessions}}
+		hs := core.Open_Session{id = 71, home = true, cwd = "/tmp"}
+		append(&hs.tabs, core.Tab{id = 711, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+		append(&hs.tabs, core.Tab{id = 712, title = "Moved", kind = core.Atlas_View_Tab{view = view}, pinned = true})
+		hs.active_tab = 712
+		core.session_panes_init(&hs)
+		append(&state.open_sessions, hs)
+		state.home, state.current_session, state.home_open = 71, 71, true
+		for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+		btn := clay.GetElementData(clay.ID("atlas_legacy_go", u32(view)))
+		if !testing.expectf(t, btn.found, "%v: the card's button", view) do continue
+		b := btn.boundingBox
+		h, ok := chrome_hit({b.x + b.width / 2, b.y + b.height / 2}).(Hit_Atlas)
+		if !testing.expectf(t, ok, "%v: the button is an Atlas hit", view) do continue
+		atlas_page_click(h)
+		core.inbox_drain()
+		switch view {
+		case .Mods:         testing.expect(t, settings_page_shown() && spage.section == .Mods, "Extensions & Mods: Settings › Extensions & Mods")
+		case .Jobs:         testing.expect(t, !settings_page_shown() && state.layout.left_tab == .Jobs, "Jobs: the left sidebar's Jobs tab")
+		case .Skills_Rules: testing.expect(t, settings_page_shown() && spage.section == .Subagents, "Skills & Rules: Settings › Subagents")
+		case .Inbox, .Memory, .Insights, .History_Safety:
+		}
+	}
+}
+
+// PR 6 review: Esc in an Atlas view closes a Bulk Undo or Curator Archival confirmation, as its
+// Cancel does, but never while that undo or archival runs (its reply closes it).
+@(test)
+pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	saved_state := state^
+	defer {
+		atlas_drawer_clear()
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	hs := core.Open_Session{id = 81, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 811, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 812, title = "Activity", kind = core.Atlas_View_Tab{view = .History_Safety}, pinned = true})
+	hs.active_tab = 812
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 81, 81, true
+	esc :: proc() {e := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}; _ = atlas_page_event(&e)}
+	bulk_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); return open}
+	arch_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); return open}
+
+	// Bulk Undo: Esc closes it when idle; not while the undo runs
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
+	esc()
+	testing.expect(t, !bulk_open(), "Esc closes an idle Bulk Undo confirmation")
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+	id, _ := p6_cmd(&h, "ledger_undo")
+	esc()
+	testing.expect(t, bulk_open(), "Esc keeps it while the undo runs")
+	p6_reply(&h, id, `"ok":true,"data":{"undone":1}`)
+	testing.expect(t, !bulk_open(), "the reply closes it")
+
+	// Curator Archival: the same
+	atlas_drawer_set(Atlas_Drawer_Curator_Archive{})
+	esc()
+	testing.expect(t, !arch_open(), "Esc closes an idle archival confirmation")
+	_ = atlas_insights_click({what = .Curator_Archive_Start})
+	_ = atlas_insights_click({what = .Curator_Archive_Confirm})
+	id, _ = p6_cmd(&h, "curator_report")
+	esc()
+	testing.expect(t, arch_open(), "Esc keeps it while the archival runs")
+	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true}`)
+	testing.expect(t, !arch_open(), "the reply closes it")
 }

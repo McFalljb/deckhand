@@ -737,6 +737,8 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		case .Timed_Out:
 			toast_show("Timed out waiting for Deckhand's background core", true)
 		}
+		// it did not open: no "Applied to" filter is left behind (atlas_open_applied_to_tab)
+		if !(status == .Done && r.ok) && atlas_page.tab_scope_filter.active do atlas_clear_tab_scope_filter()
 	}
 	if status, r := client_async_poll(&spage.edit.op, timeout); status != .Idle && status != .Pending {
 		changed = true

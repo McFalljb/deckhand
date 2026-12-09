@@ -54,7 +54,7 @@ Job_Draft :: struct {
 	text:         string `cmd:"omit,red=bytes"`,
 	// write: the Advanced settings (not sent: the note's own stay)
 	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false (a new job, no path: always true, as job_save creates it)
-	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated ("" = none: the line goes)
+	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated, one holding a comma in double quotes ("" = none: the line goes)
 	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
 	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Check section's command ("" = no section)
 }
@@ -221,17 +221,13 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 		}
 	}
 	if v, ok := c.touches.?; ok {
-		items := make([dynamic]string, context.temp_allocator)
+		// the form's text (touches_split: an item holding a comma is double-quoted), as the form shows it
+		items := touches_split(v)
 		bad := false
-		for part in strings.split(v, ",", context.temp_allocator) {
-			p := strings.trim_space(part)
-			if p == "" do continue
-			if strings.contains_any(p, "]\r\n") do bad = true
-			append(&items, p)
-		}
+		for p in items do if strings.contains_any(p, "]\r\n") do bad = true
 		if bad {
 			if err == "" do err = "Touches: a path cannot hold ] or a line break"
-		} else do f.touches = strings.join(items[:], ", ", context.temp_allocator)
+		} else do f.touches = touches_join(items)
 	}
 	if v, ok := c.check.?; ok {
 		cmd := strings.trim_space(v)

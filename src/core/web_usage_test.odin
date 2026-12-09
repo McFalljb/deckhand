@@ -246,6 +246,18 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	bad.check = "```\nrm -rf /\n```"
 	testing.expect(t, strings.has_prefix(wu_str(data(job_draft_apply(bad)), "err"), "Check: "), "a fence in a check")
 
+	// a path holding a comma (PR 6's quote-aware touches): sent quoted, written as one item, read
+	// back into the form the same way, and left alone when sent again unchanged
+	comma := adv
+	comma.base, comma.touches = text, `"src/foo,bar", docs/`
+	ctext := wu_str(data(job_draft_apply(comma)), "text")
+	cd := job_parse(ctext, "/new.md", context.temp_allocator)
+	testing.expect(t, cd.err == "" && len(cd.touches) == 2 && cd.touches[0] == "src/foo,bar" && cd.touches[1] == "docs/", ctext)
+	cf := wu_obj(data(job_draft_apply({op = "read", text = ctext, path = adv.path}))["form"])
+	testing.expect_value(t, wu_str(cf, "touches"), `"src/foo,bar", docs/`)
+	comma.base = ctext
+	testing.expect_value(t, wu_str(data(job_draft_apply(comma)), "text"), ctext)
+
 	// CRLF notes keep their line endings
 	crlf, _ := strings.replace_all(plain, "\n", "\r\n", context.temp_allocator)
 	edit = base

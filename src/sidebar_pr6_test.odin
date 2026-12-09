@@ -3,10 +3,13 @@ package main
 // PR 6 (part 2): the sidebars.
 // - Left: a hovered row's buttons float over its right end (row_buttons_float): its title keeps
 //   every pixel in a narrow (200 pt) column, the buttons stay inside the row, a click on one hits
-//   the button, not the row, and the float's gaps keep the row hovered.
+//   the button, not the row, and the float's gaps keep the row hovered. A parent project row's
+//   "N folders" toggle stays uncovered and clickable while hovered (with or without its count and
+//   status mark).
 // - Right: USAGE takes at most USAGE_MAX_FRAC of the sidebar's height (its list scrolls), folds on
-//   its own while the tab has open Action items, a click on its header unfolds it for now, and
-//   that ends once no Action item is open.
+//   its own while the tab has open Action items, a click on its header unfolds it there for now
+//   (never changing the saved fold), only on that tab (Settings and other tabs leave it be), and
+//   that ends once that tab has no open Action item.
 
 import "base:runtime"
 import "core:fmt"
@@ -20,7 +23,7 @@ sp6_reset :: proc(title: string) -> (sid, pi_tab: u64) {
 	core.inbox_drain()
 	state^ = core.State{}
 	ui_hover = nil
-	usage_ai_unfolded = false
+	usage_peek_tab = 0
 	core.platform = {notify = proc(title, body: string) {}}
 	p := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/sp6-proj", label = "sp6-proj"}
 	append(&state.projects, p)
@@ -104,12 +107,51 @@ pr6_sidebar_hover_buttons_float_without_shrinking_titles :: proc(t: ^testing.T) 
 }
 
 @(test)
+pr6_sidebar_hover_keeps_folders_toggle_clickable :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	defer {
+		ui_hover = nil
+		core.platform = {}
+		state^ = core.State{}
+	}
+	for with_open in ([2]bool{false, true}) {
+		for lw in ([2]f32{200, core.LEFT_WIDTH_DEFAULT}) {
+			_, _ = sp6_reset("A session")
+			state.layout.left_width = lw
+			par := core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/sp6-parent", label = "sp6-parent"}
+			append(&state.projects, par)
+			append(&state.projects, core.Project{id = core.new_id(), group = .Projects, cwd = "/tmp/sp6-parent/kid", label = "kid", parent = par.id})
+			if with_open do state.open_sessions[0].project_id = par.id // a count and a mark after the toggle
+			where_ := fmt.tprintf("open=%v left=%v", with_open, lw)
+			_ = ui_layout(1280, 800)
+			row := -1
+			for id, i in drawn.proj do if id == par.id do row = i
+			if !testing.expectf(t, row >= 0, "%s: the parent row drawn", where_) do continue
+			ui_hover = Hit_Project(par.id)
+			for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+			kids := clay.GetElementData(clay.ID("projkids", u32(row)))
+			if !testing.expectf(t, kids.found, "%s: the toggle drawn on hover", where_) do continue
+			kb := kids.boundingBox
+			for name in ([3]string{"projpin", "projnew", "projmore"}) {
+				b := clay.GetElementData(clay.ID(name, u32(row)))
+				testing.expectf(t, b.found, "%s: %s shown", where_, name)
+				bb := b.boundingBox
+				testing.expectf(t, bb.x + bb.width <= kb.x + 0.5, "%s: %s (%.0f..%.0f) left of the toggle (%.0f..)", where_, name, bb.x, bb.x + bb.width, kb.x)
+			}
+			h := chrome_hit({kb.x + kb.width / 2, kb.y + kb.height / 2})
+			testing.expectf(t, h == Hit(Hit_Kids(par.id)), "%s: a click on the toggle's centre hits it (%v)", where_, h)
+		}
+	}
+}
+
+@(test)
 pr6_usage_capped_and_folds_for_open_action_items :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	defer {
 		ui_hover = nil
-		usage_ai_unfolded = false
+		usage_peek_tab = 0
 		core.platform = {}
 		state^ = core.State{}
 	}
@@ -145,23 +187,47 @@ pr6_usage_capped_and_folds_for_open_action_items :: proc(t: ^testing.T) {
 	testing.expect(t, clay.GetElementData(clay.ID("actitem", 0)).found, "the Action item row shows above")
 
 	usage_fold_click()
+	core.inbox_drain()
 	_ = ui_layout(1280, 800)
 	testing.expect(t, !usage_folded() && usage_section_shown, "a header click unfolds it while the items are open")
+	testing.expect(t, !state.sidebar.folded[.Usage], "the saved fold is untouched")
 	usage_fold_click()
 	testing.expect(t, usage_folded(), "and another folds it again")
 	usage_fold_click()
 
+	// the peek is this tab's: another session's tab with open items folds it; Settings and coming
+	// back keep it
+	other := core.Open_Session{id = core.new_id(), project_id = state.projects[0].id, pi_session_id = "pi-sp6b", cwd = "/tmp/sp6-proj", title = "Other"}
+	append(&other.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Idle})
+	other.active_tab = other.tabs[0].id
+	append(&state.open_sessions, other)
+	first := state.current_session
+	set_items(t, core.Caller{kind = .Panel, tab_id = other.tabs[0].id}, 1)
+	state.current_session = other.id
+	_ = ui_layout(1280, 800)
+	testing.expect(t, usage_folded(), "another tab with open items: folded")
+	settings_page_open(.Appearance)
+	_ = ui_layout(1280, 800)
+	settings_page_off()
+	state.current_session = first
+	_ = ui_layout(1280, 800)
+	testing.expect(t, !usage_folded(), "back on the tab: still peeked")
+	set_items(t, core.Caller{kind = .Panel, tab_id = other.tabs[0].id}, 0)
+
 	set_items(t, bridge, 0)
 	_ = ui_layout(1280, 800)
-	testing.expect(t, !usage_ai_unfolded, "no open Action items: the override ends")
+	testing.expect_value(t, usage_peek_tab, u64(0)) // no open Action items there: the peek ends
 	set_items(t, bridge, 1)
 	_ = ui_layout(1280, 800)
 	testing.expect(t, usage_folded(), "new open Action items fold it again")
 
-	// folded by the user too: the header click unfolds both
+	// saved folded: the peek shows it, the saved fold stays and comes back once the items go
 	state.sidebar.folded[.Usage] = true
 	usage_fold_click()
 	core.inbox_drain()
-	testing.expect(t, !usage_folded() && !state.sidebar.folded[.Usage], "the click unfolds the user's fold too")
+	testing.expect(t, !usage_folded(), "the peek unfolds it")
+	testing.expect(t, state.sidebar.folded[.Usage], "the saved fold is untouched")
 	set_items(t, bridge, 0)
+	_ = ui_layout(1280, 800)
+	testing.expect(t, usage_folded(), "the user's own fold again once no item is open")
 }

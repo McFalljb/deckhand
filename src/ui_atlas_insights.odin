@@ -185,6 +185,23 @@ atlas_prob_occ_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
+// Folds the open Occurrences list and drops its pages (a reply on its way goes nowhere): Hide, and
+// any change of the filters it was read with (window, detector, project, accounts, resolved).
+atlas_prob_occ_close :: proc() {
+	atlas_page.prob_occ_seq += 1
+	atlas_load_clear(&atlas_page.res[.Problem_Occurrences].load, abandon = true)
+	atlas_load_str_set(&atlas_page.prob_occ_id, "")
+	atlas_load_str_set(&atlas_page.prob_occ_req_id, "")
+	_ = atlas_prob_occ_reset_arena()
+}
+
+// The Problems filters changed: the list again, and no Occurrences from the old filters.
+@(private = "file")
+atlas_prob_filters_changed :: proc() {
+	atlas_prob_occ_close()
+	atlas_res_refresh(.Problems, force = true)
+}
+
 atlas_problem_occ_fetch :: proc(problem_id: string, append_more := false) {
 	if problem_id == "" do return
 	pid := strings.clone(problem_id, context.temp_allocator)
@@ -388,7 +405,7 @@ atlas_prob_open_detector_picker :: proc(anchor: [4]f32) {
 		picked := ""
 		for d in ATLAS_PROB_DETECTORS do if d.val == val do picked = d.val
 		atlas_page.prob_detector = picked
-		atlas_res_refresh(.Problems, force = true)
+		atlas_prob_filters_changed()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -425,7 +442,7 @@ atlas_prob_open_project_picker :: proc(anchor: [4]f32) {
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
 		pid, ok := strconv.parse_u64(val)
 		atlas_page.prob_project_id = ok ? pid : 0
-		atlas_res_refresh(.Problems, force = true)
+		atlas_prob_filters_changed()
 		app.redraw = true
 	}
 	picker_open_with({
@@ -874,7 +891,7 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	case .Prob_Days:
 		if h.idx == 7 || h.idx == 14 || h.idx == 30 {
 			atlas_page.prob_days = h.idx
-			atlas_res_refresh(.Problems, force = true)
+			atlas_prob_filters_changed()
 		}
 	case .Prob_Detector_Pick:
 		atlas_prob_open_detector_picker(anchor_of(clay.ID("atlas_prob_det"), app.pointer))
@@ -882,10 +899,10 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_prob_open_project_picker(anchor_of(clay.ID("atlas_prob_proj"), app.pointer))
 	case .Prob_All_Accounts:
 		atlas_page.prob_all_accounts = !atlas_page.prob_all_accounts
-		atlas_res_refresh(.Problems, force = true)
+		atlas_prob_filters_changed()
 	case .Prob_Include_Resolved:
 		atlas_page.prob_include_resolved = !atlas_page.prob_include_resolved
-		atlas_res_refresh(.Problems, force = true)
+		atlas_prob_filters_changed()
 	case .Prob_Refresh:
 		atlas_res_refresh(.Problems, force = true)
 		atlas_res_refresh(.Curator, force = true)
@@ -894,10 +911,7 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 		if h.idx >= 0 && h.idx < len(atlas_page.problems.problems) {
 			pid := atlas_page.problems.problems[h.idx].id
 			if atlas_page.prob_occ_id == pid {
-				atlas_page.prob_occ_seq += 1
-				atlas_load_clear(&atlas_page.res[.Problem_Occurrences].load, abandon = true)
-				atlas_load_str_set(&atlas_page.prob_occ_id, "")
-				atlas_load_str_set(&atlas_page.prob_occ_req_id, "")
+				atlas_prob_occ_close()
 			} else {
 				atlas_problem_occ_fetch(pid, append_more = false)
 			}

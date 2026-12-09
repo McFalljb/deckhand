@@ -56,7 +56,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Start,
 	Notes,
 	Open_Inbox,
-	Open_Skills_Rules,
 	Open_Atlas_Settings,
 	Open_Policies, // the nudge bar's Why?: Settings → Policies
 	Atlas_Learns,
@@ -194,6 +193,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Rule_Reject,
 	Rule_Drift_Lint,
 	Rule_Prune,
+	Legacy_Go, // a moved Atlas view's card button: where it lives now (idx = its core.Atlas_View; atlas_page_open)
 }
 
 Hit_Atlas :: struct {
@@ -221,7 +221,8 @@ Atlas_Tab_Scope_Filter :: struct {
 	project_root: string, // heap (canonical via core.scope_canonical_project)
 	harness:      string, // heap ("pi" | "claude" | "codex" | "agy" | "copilot")
 	model:        string, // heap
-	label:        string, // heap
+	label:        string, // heap: project · harness · model
+	project_name: string, // heap: the label's project part
 }
 
 Atlas_Page_State :: struct {
@@ -615,6 +616,7 @@ atlas_clear_tab_scope_filter :: proc() {
 	delete(f.harness)
 	delete(f.model)
 	delete(f.label)
+	delete(f.project_name)
 	f^ = {}
 	app.redraw = true
 }
@@ -639,6 +641,7 @@ atlas_set_tab_scope_filter :: proc(cwd, harness, model: string) {
 		harness      = strings.clone(harness),
 		model        = strings.clone(model),
 		label        = strings.clone(strings.to_string(b)),
+		project_name = strings.clone(proj_name),
 	}
 	app.redraw = true
 }
@@ -654,26 +657,34 @@ atlas_tab_scope_matches :: proc(projects_csv, harnesses_csv, models_csv: string)
 atlas_open_applied_to_tab :: proc() {
 	tab := core.active_tab_view()
 	cs := core.cur_view()
+	if tab == nil {
+		// no tab to scope to: Settings unfiltered, and said so
+		settings_page_open(.Instructions)
+		atlas_clear_tab_scope_filter() // an earlier tab's, when asked from Settings itself
+		if spage.on || spage.open_op.active do toast_show("No tab is open, so Settings shows everything (nothing to filter by)")
+		app.redraw = true
+		return
+	}
 	cwd := cs != nil ? cs.cwd : ""
 	harness := "pi"
 	model := ""
-	if tab != nil {
-		#partial switch k in tab.kind {
-		case core.Pi_Tab:
-			harness = "pi"
-			model = k.model
-		case core.Claude_Tab:
-			switch k.harness {
-			case .Pi:      harness = "pi"
-			case .Claude:  harness = "claude"
-			case .Codex:   harness = "codex"
-			case .Agy:     harness = "agy"
-			case .Copilot: harness = "copilot"
-			}
+	#partial switch k in tab.kind {
+	case core.Pi_Tab:
+		harness = "pi"
+		model = k.model
+	case core.Claude_Tab:
+		switch k.harness {
+		case .Pi:      harness = "pi"
+		case .Claude:  harness = "claude"
+		case .Codex:   harness = "codex"
+		case .Agy:     harness = "agy"
+		case .Copilot: harness = "copilot"
 		}
 	}
 	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
+	if !spage.on && !spage.open_op.active do return // it did not open: its error toast stays, no filter
 	atlas_set_tab_scope_filter(cwd, harness, model)
+	sp_inst_set_project(atlas_page.tab_scope_filter.project_root) // the tab's, not a project picked before
 	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }
@@ -686,10 +697,14 @@ atlas_native_skill_matches_scope :: proc(ns: core.Atlas_Wire_Native_Skill) -> bo
 }
 
 // "Applied to: X [Clear]" at the top of the Settings pages that apply the filter (Instructions,
-// Subagents, Skills); nothing when it is off.
-atlas_scope_chip :: proc(w: f32) {
+// Subagents, Skills); nothing when it is off. X is the parts the page filters by: the project,
+// and the harness and model when it filters by them too.
+atlas_scope_chip :: proc(w: f32, harness := true, model := true) {
 	sf := &atlas_page.tab_scope_filter
 	if !sf.active do return
+	label := sf.project_name
+	if harness && sf.harness != "" do label = fmt.tprintf("%s · %s", label, sf.harness)
+	if model && sf.model != "" do label = fmt.tprintf("%s · %s", label, sf.model)
 	th := theme()
 	if clay.UI(clay.ID("atlas_sr_scope_chip"))({
 		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -698,7 +713,7 @@ atlas_scope_chip :: proc(w: f32) {
 		border = {color = cc(with_alpha(th.accent, 0.45)), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
 		room := max(px(40), w - px(3 * SP_2) - atlas_pill_w("Clear"))
-		clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", sf.label), room, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(clip(fmt.tprintf("Applied to: %s", label), room, FONT_UI_SMALL), txt_single(th.text, FONT_UI_SMALL))
 		spacer()
 		atlas_pill_btn(clay.ID("atlas_sr_scope_clear"), "Clear", {what = .Sr_Scope_Clear})
 	}
@@ -1273,11 +1288,10 @@ atlas_tab_legacy_redirect :: proc(view: core.Atlas_View, w: f32) {
 	th := theme()
 	msg := "This configuration surface now lives in Settings."
 	btn_lbl := "Open Settings →"
-	hit := Hit_Atlas{what = .Open_Atlas_Settings}
+	hit := Hit_Atlas{what = .Legacy_Go, idx = int(view)}
 	if view == .Skills_Rules {
 		msg = "Instructions, Subagents, Skills, and Policies now live in Settings."
 		btn_lbl = "Open Settings → Subagents"
-		hit = {what = .Open_Skills_Rules}
 	} else if view == .Mods {
 		msg = "Extensions & Mods configuration now lives in Settings."
 		btn_lbl = "Open Settings → Extensions & Mods"
@@ -1368,12 +1382,12 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	#partial switch h.what {
 	case .Open_Inbox:
 		atlas_page_open(.Inbox)
-	case .Open_Skills_Rules:
-		settings_page_open(.Subagents)
 	case .Open_Atlas_Settings:
 		settings_page_open(.Atlas)
 	case .Open_Policies:
 		settings_page_open(.Policies)
+	case .Legacy_Go:
+		if h.idx >= 0 && h.idx <= int(max(core.Atlas_View)) do atlas_page_open(atlas_view_to_tab(core.Atlas_View(h.idx)))
 	case .Model:
 		if ht := core.home_tab(); ht != nil do ui_do(core.Focus_Tab{ht.id})
 		action_run("agent_model")
@@ -1519,9 +1533,13 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				else if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
 			case Atlas_Drawer_Adopt_Restore:
 				if atlas_page.adopt_restore_async.active do can_clear = false
+			case Atlas_Drawer_Curator_Archive: // as its Cancel: not while the archival runs (its done closes it)
+				if atlas_op_in_flight(.Curator_Archive) do can_clear = false
+			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
+				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,
 			     Atlas_Drawer_Subprof_Clone, Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt,
-			     Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
+			     Atlas_Drawer_Subprof_Adopt_All:
 			}
 			if can_clear {
 				atlas_drawer_clear()

@@ -109,7 +109,7 @@ Action_Item_UI :: struct {
 	caret_at:        int,
 	md_src:          string, // heap copy of last parsed Markdown context
 	md_doc:          ^Md_Doc,
-	scroll_to_field: bool, // Tab into the field, typing, Enter, paste or IME input: keep it in view
+	scroll_to_field: bool, // Tab into the field, typing, editing or caret keys, paste or IME input: keep it in view
 	scroll_passes:   u8, // layouts since scroll_to_field was set (Clay's geometry is a frame old)
 }
 
@@ -540,7 +540,9 @@ ai_want_field_scroll :: proc() {
 }
 
 // Scrolls act_body so the answer field shows; a field taller than the body keeps its caret line
-// (its last line when the caret is at the end) in view. Reports whether it scrolled.
+// (its last line when the caret is at the end) in view, with a line around it. The caret line is
+// counted from the text (ai_caret_line), not taken from the drawn caret: Clay draws no text for
+// lines off the window, so a caret there has no rect. Reports whether it scrolled.
 @(private = "file")
 ai_scroll_field_into_view :: proc() -> bool {
 	u := &action_item_ui
@@ -549,15 +551,44 @@ ai_scroll_field_into_view :: proc() -> bool {
 	if !body.found || !fld.found do return false
 	r := fld.boundingBox
 	if r.height > body.boundingBox.height {
-		lh := text_line_height(.UI) + px(2 * SP_2)
-		c := ime.caret_rect
-		if u.field.cursor < len(u.field.buf) && c[3] > 0 && c[1] >= r.y && c[1] + c[3] <= r.y + r.height {
-			r = {r.x, c[1] - px(SP_2), r.width, c[3] + px(2 * SP_2)}
+		lh := text_line_height(.UI)
+		txt := clay.GetElementData(clay.ID("acttext"))
+		if u.field.cursor < len(u.field.buf) && txt.found {
+			s := tf_text(&u.field)
+			combined := strings.concatenate({s[:u.field.cursor], ime.marked, "▏", s[u.field.cursor:]}, context.temp_allocator)
+			w := txt.boundingBox.width
+			shown, at := wrap_long_tokens_with_offset(combined, u.field.cursor + clamp(ime.caret, 0, len(ime.marked)), w, FONT_UI)
+			y := txt.boundingBox.y + f32(ai_caret_line(shown, at, w)) * lh
+			r = {r.x, y - lh - px(SP_2), r.width, 3 * lh + px(2 * SP_2)}
 		} else {
-			r = {r.x, r.y + r.height - lh, r.width, lh}
+			r = {r.x, r.y + r.height - lh - px(2 * SP_2), r.width, lh + px(2 * SP_2)}
 		}
 	}
 	return scroll_keep_rect_visible(clay.ID("act_body"), r)
+}
+
+// The line (from 0) of shown that holds byte caret_at, wrapped as Clay wraps .Words text w wide:
+// at newlines, and before a word that would pass w. The caret's word counts whole, as Clay wraps it.
+@(private = "file")
+ai_caret_line :: proc(shown: string, caret_at: int, w: f32) -> int {
+	end := clamp(caret_at, 0, len(shown))
+	for end < len(shown) && shown[end] != ' ' && shown[end] != '\n' do end += 1
+	space := text_width(" ", .UI)
+	line := 0
+	for para, i in strings.split(shown[:end], "\n", context.temp_allocator) {
+		if i > 0 do line += 1
+		x := f32(0)
+		rest := para
+		for word in strings.split_iterator(&rest, " ") {
+			ww := text_width(word, .UI)
+			if x > 0 && x + ww > w {
+				line += 1
+				x = 0
+			}
+			x += ww + space
+		}
+	}
+	return line
 }
 
 // ---- inert Markdown rendering (strictly data: no clickable links, no images, no HTML) ----
@@ -1485,6 +1516,9 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			case .RIGHT:            if u.focus == .Field do tf_end(f, shift)
 			case .BACKSPACE:        if u.focus == .Field do tf_delete_to_start(f)
 			}
+			#partial switch e.key_code {
+			case .X, .LEFT, .RIGHT, .BACKSPACE: if u.focus == .Field do ai_want_field_scroll() // the caret moved
+			}
 			return true
 		}
 
@@ -1535,6 +1569,9 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			case .END:       tf_end(f, shift)
 			case .UP:        tf_line_move(f, -1)
 			case .DOWN:      tf_line_move(f, 1)
+			}
+			#partial switch e.key_code {
+			case .BACKSPACE, .DELETE, .LEFT, .RIGHT, .HOME, .END, .UP, .DOWN: ai_want_field_scroll() // the caret moved
 			}
 			return true
 		}

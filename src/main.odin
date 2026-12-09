@@ -1602,6 +1602,17 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 	if state.focus_widget == "panel_prompt" && panel_prompt_sync() do return false
 	f, text_id, box_id := focused_field()
 	if f == nil do return false
+	// an Atlas field the last layout did not draw (Memory's Edit box behind Search) loses the
+	// focus; its text, paste, Enter and ⌘↩ go nowhere, other shortcuts go on (ui.odin)
+	if atlas_input_focused() && (e.type == .KEY_DOWN || e.type == .CHAR || e.type == .CLIPBOARD_PASTED) && hidden_field_drops() {
+		if e.type != .KEY_DOWN do return true
+		cmd_key := e.modifiers & sapp.MODIFIER_SUPER != 0
+		if !cmd_key || e.key_code == .ENTER || e.key_code == .KP_ENTER {
+			app.key_taken = true
+			return true
+		}
+		return false
+	}
 	in_palette := state.focus_widget == "palette"
 	in_filter := state.focus_widget == "sidebar_filter"
 	in_files_filter := state.focus_widget == "files_filter"
@@ -1829,6 +1840,7 @@ ime_commit :: proc(text: string) {
 	if !autotest_allows_input() do return
 	ime_set_marked("", 0)
 	if peek_is_open() { 	// a peek is for looking: the text goes nowhere (ui_peek.odin)
+	} else if hidden_field_drops() { 	// a Job Sheet / Atlas field not on screen (ui.odin)
 	} else if f, _, _ := focused_field(); f != nil {
 		if action_item_open() && f == &action_item_ui.field {
 			ai_field_insert(f, text)

@@ -13,9 +13,11 @@ package main
 //   - ui_settings_subagents.odin: Master-Detail Subagents (all 15 YAML keys, Form/Raw/Preview).
 //   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint/verify).
 //   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD + Extensions & Mods.
+//   - ui_settings_md.odin: the master-detail layout they share, sp_ex_btn; ui_project_picker.odin.
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
@@ -204,6 +206,9 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Pol_Refresh,
 	// Extensions & Mods
 	Mod_Run_Check,
+	// the master-detail layout (ui_settings_md.odin)
+	Md_Back,
+	Md_Confirm_Cancel,
 }
 
 Hit_Spage_Ex :: struct {
@@ -911,6 +916,7 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		sp_focus_field(&spage.edit.name_field, clay.ID("sp_mach_name_text"), clay.ID("sp_mach_name_box"))
 		return
 	}
+	if sp_md_click(h) do return
 	if sp_sections_click(h) do return
 	if sp_inst_click(h) do return
 	if sp_sub_click(h) do return
@@ -1037,9 +1043,11 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	multiline_active := spage.active_field != nil && spage.active_field.multiline && state.focus_widget == "settings_page"
 	#partial switch e.key_code {
 	case .ESCAPE:
+		// a field, then (the section showing) its confirmation, drawer, narrow detail, then the search, then back
 		switch {
 		case spage.active_field != nil:
 			sp_clear_active_field()
+		case spage.query == "" && sp_md_escape(spage.section):
 		case spage.edit.kind != .None:
 			if !spage.edit.op.active do sp_edit_end()
 		case tf_text(&spage.search) != "":
@@ -1055,6 +1063,7 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	case .DOWN:
 		if multiline_active {
 			tf_line_move(spage.active_field, 1)
+		} else if (!editing || sp_md_filter_has_keys()) && sp_md_step(1) {
 		} else if editing {
 			return false
 		} else {
@@ -1063,6 +1072,7 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	case .UP:
 		if multiline_active {
 			tf_line_move(spage.active_field, -1)
+		} else if (!editing || sp_md_filter_has_keys()) && sp_md_step(-1) {
 		} else if editing {
 			return false
 		} else {
@@ -1116,6 +1126,11 @@ settings_page_event :: proc(e: ^sapp.Event) -> bool {
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if state.focus_widget != "" do return false
+		mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT)
+		if e.key_code == .F && mods == sapp.MODIFIER_SUPER && spage.query == "" && sp_md_focus_filter() { // ⌘F: the list's filter
+			app.key_taken, app.redraw = true, true
+			return true
+		}
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT) != 0 do return false
 		return settings_page_key(e)
 	case .CHAR:
@@ -1160,18 +1175,18 @@ sp_nav_note :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row) -
 }
 
 SP_SECTION_WHY := [core.Setting_Section]string {
-	.Appearance    = "Look, text size, motion, updates, setup and shortcuts.",
-	.Sessions      = "Session lifecycle, folders, safety confirmation prompts and fix-ups.",
+	.Appearance    = "How Deckhand looks, plus updates, setup and shortcuts.",
+	.Sessions      = "How sessions start and close, where folders live, and when Deckhand asks before acting.",
 	.Notifications = "What reaches you from sessions you are not looking at.",
-	.Agents        = "Installed coding harnesses, accounts, default flags, plugins, MCP servers and harness overlays.",
-	.Instructions  = "Shared Global AGENTS.md, per-harness overrides, effective preview, native adoption and repo proposals.",
-	.Subagents     = "Cross-harness subagent profiles (all 15 YAML keys, live frontmatter lint and 5-harness export preview).",
-	.Skills        = "Shared Deckhand skills, governance (Lock, Pin, Atlas patches), scoping, verify/lint and native adoption.",
-	.Atlas         = "Atlas identity, models, learning switches, safety dials, review token budget and transcript retention.",
-	.Policies      = "Typed runtime policies and vetted command guardrails across harnesses.",
-	.Jobs          = "Global job pause switch, custom pi binary path and all 10 job limits & safety stops.",
-	.Mods          = "Lua mod switches, installed mods, capability review and integrity checks.",
-	.Machines      = "Remote machines over SSH and paired browser web access.",
+	.Agents        = "The coding agents on this Mac, their accounts and the flags new tabs start with.",
+	.Instructions  = "What every agent is told, for all projects and per harness.",
+	.Subagents     = "The helper agents your harnesses hand work to, and what each one may do.",
+	.Skills        = "Know-how your agents load when a task calls for it, and where each skill applies.",
+	.Atlas         = "How Atlas learns from your sessions, which models it uses and what it may spend.",
+	.Policies      = "Rules that step in when an agent loops or runs a risky command.",
+	.Jobs          = "When scheduled jobs run, and the limits that stop a runaway one.",
+	.Mods          = "Lua mods that extend Deckhand, and what each one may do.",
+	.Machines      = "Other Macs this window reaches over SSH, and browsers paired with this one.",
 	.Project       = "This project's own files. Deckhand opens them for you to edit, and makes a missing one only when you click Create.",
 }
 
@@ -1206,9 +1221,10 @@ sp_rows_now :: proc() -> []core.Settings_File_Row {
 	return sp_rows.rows
 }
 
+// The sections laid out at the body's width (capped at SP_MD_MAX_W), not the cards'.
 @(private = "file")
-sp_section_is_master_detail :: proc(sec: core.Setting_Section) -> bool {
-	return sec == .Subagents || sec == .Skills || sec == .Policies || sec == .Mods
+sp_section_wide :: proc(sec: core.Setting_Section) -> bool {
+	return sec == .Subagents || sec == .Skills || sec == .Policies || sec == .Mods || sp_section_is_master_detail(sec)
 }
 
 settings_page_layout :: proc() {
@@ -1218,6 +1234,7 @@ settings_page_layout :: proc() {
 	_ = virtual.arena_init_growing(&spage.arena)
 	if spage.items.allocator.procedure == nil do spage.items.allocator = runtime.heap_allocator()
 	clear(&spage.items)
+	sp_md_frame_begin(spage.section)
 	sp_scroll_to()
 	if spage.top {
 		spage.top = false
@@ -1249,8 +1266,13 @@ settings_page_layout :: proc() {
 	nav_w := clamp(total * 0.28, px(SP_NAV_MIN), px(SP_NAV_W))
 	body_pad_x := total < px(520) ? f32(SP_3) : f32(SP_6)
 	avail_body := max(px(200), total - nav_w - px(2 * body_pad_x))
-	spage.body_w = avail_body
+	spage.body_w = min(avail_body, px(SP_MD_MAX_W))
 	spage.card_w = clamp(avail_body, px(200), px(SP_CARD_W))
+	// a master-detail section fills the body's height, its panes scroll on their own (ui_settings_md.odin)
+	// (not a scroll then: Clay shrinks the panes to fit; the next section starts at the top)
+	md_body := query == "" && sp_section_is_master_detail(spage.section)
+	if md_body do chrome_scroll_forget(clay.ID("spbody"))
+	nav_row_h := sp_nav_row_h(project != "")
 
 	if clay.UI(clay.ID("spage"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}, backgroundColor = cc(th.bg_app)}) {
 		// 4-group left nav rail (vertically scrollable so small windows never clip items)
@@ -1269,7 +1291,7 @@ settings_page_layout :: proc() {
 				}
 				for sec in core.Setting_Section {
 					if sec == .Project || core.SETTING_SECTION_GROUP[sec] != grp do continue
-					sp_nav(sec, core.SETTING_SECTION_NAMES[sec], sp_nav_note(sec, rows), room)
+					sp_nav(sec, core.SETTING_SECTION_NAMES[sec], sp_nav_note(sec, rows), room, nav_row_h)
 				}
 			}
 			if project != "" {
@@ -1278,14 +1300,14 @@ settings_page_layout :: proc() {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), 0}}}) {
 					clay.TextDynamic(clip(strings.to_upper(core.SETTING_SECTION_NAMES[.Project], context.temp_allocator), room, FONT_UI_SMALL | WEIGHT_HEADER), txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 				}
-				sp_nav(.Project, filepath.base(project), "", room)
+				sp_nav(.Project, filepath.base(project), "", room, nav_row_h)
 			}
 		}
 
 		// Right scrollable content column (sticky search + active section or global results)
 		if clay.UI(clay.ID("spbody"))({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(body_pad_x), pu(body_pad_x), pu(SP_4), pu(SP_6)}, childGap = pu(SP_4), layoutDirection = .TopToBottom},
-			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(body_pad_x), pu(body_pad_x), pu(SP_4), pu(md_body ? SP_4 : SP_6)}, childGap = pu(SP_4), layoutDirection = .TopToBottom},
+			clip = md_body ? {} : {vertical = true, childOffset = clay.GetScrollOffset()},
 		}) {
 			ui_hit_clip_begin(clay.ID("spbody"))
 			defer ui_hit_clip_end()
@@ -1303,15 +1325,31 @@ settings_page_layout :: proc() {
 	}
 }
 
+// The nav's rows are shorter when the window is too short for all of them (from the last layout's
+// list: as tall as with full rows, so it never flips back and forth); the list still scrolls.
 @(private = "file")
-sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32) {
+sp_nav_row_h :: proc(has_project: bool) -> f32 {
+	full := px(POPOVER_ROW_H)
+	sc := clay.GetScrollContainerData(clay.ID("spnav"))
+	if !sc.found || sc.contentDimensions.height <= 0 do return full
+	n := f32(len(core.Setting_Section) - (has_project ? 0 : 1))
+	shown := clay.GetElementData(sp_id(0))
+	cur := shown.found && shown.boundingBox.height > 0 ? shown.boundingBox.height : full
+	need := sc.contentDimensions.height + n * (full - cur)
+	view := sc.scrollContainerDimensions.height
+	if need <= view do return full
+	return max(px(SEGMENT_H), full - (need - view) / n)
+}
+
+@(private = "file")
+sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32, row_h: f32) {
 	th := theme()
 	k := sp_item({do_ = .Nav, section = sec})
 	id := sp_id(k)
 	on := sec == spage.section && spage.query == ""
 	bg, em := overlay(id, on, sp_hovered(k))
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(POPOVER_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(math.floor(row_h))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = sp_ring(k),
@@ -1329,7 +1367,7 @@ sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32) {
 sp_search_box :: proc() {
 	th := theme()
 	focused := state.focus_widget == "settings_page" && spage.edit.kind == .None && spage.active_field == nil
-	sw := sp_section_is_master_detail(spage.section) && spage.query == "" ? spage.body_w : spage.card_w
+	sw := sp_section_wide(spage.section) && spage.query == "" ? spage.body_w : spage.card_w
 	if clay.UI(clay.ID("sp_search_box"))({
 		layout = {sizing = {clay.SizingFixed(sw), clay.SizingFixed(px(FIELD_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_field),
@@ -1365,8 +1403,12 @@ sp_heading :: proc(title, why: string, width: f32 = 0) {
 sp_section :: proc(sec: core.Setting_Section, rows: []core.Settings_File_Row, project: string) {
 	title := core.SETTING_SECTION_NAMES[sec]
 	if sec == .Project do title = fmt.tprintf("%s · %s", title, filepath.base(project))
-	hdr_w := sp_section_is_master_detail(sec) ? spage.body_w : spage.card_w
+	hdr_w := sp_section_wide(sec) ? spage.body_w : spage.card_w
 	sp_heading(title, SP_SECTION_WHY[sec], hdr_w)
+	if sp_md_demo != nil && sec == sp_md_demo_section { // a test's (settings_md_test.odin)
+		sp_md_demo(spage.body_w)
+		return
+	}
 	switch sec {
 	case .Appearance:
 		if sp_card("Appearance") {
@@ -1666,48 +1708,6 @@ sp_button :: proc(k: int, label: string, primary := false, disabled := false) {
 	}) {
 		clay.TextDynamic(clip(label, spage.card_w * 0.4, FONT_UI_SMALL), txt(fg, FONT_UI_SMALL))
 	}
-}
-
-// Layout-registered button using ui_hit_reg + Hit_Spage_Ex (used across extended Settings pages).
-sp_ex_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Spage_Ex, primary := false, warn := false, active := false, disabled := false, tip := "", max_w: f32 = 0) {
-	th := theme()
-	if !disabled do ui_hit_reg(id, hit, tip = tip)
-	hov := !disabled && ui_hover == Hit(hit)
-	h := disabled ? f32(0) : fade(id, 0, hov ? 1 : 0, DUR_HOVER)
-	bg: clay.Color
-	fg: core.Rgba
-	if disabled {
-		bg = cc(mix(th.bg_elevated, th.text, TINT_BUTTON * 0.5))
-		fg = with_alpha(th.text_muted, DISABLED_ALPHA + 0.2)
-	} else if primary {
-		bg = cc(mix(th.accent, th.text, h * TINT_PRIMARY_HOVER))
-		fg = th.text_on_accent
-	} else if warn {
-		bg = cc(mix(th.bg_elevated, th.error, 0.20 + 0.14 * h))
-		fg = th.error
-	} else if active {
-		bg = cc(mix(th.bg_sidebar, th.accent, 0.24 + 0.12 * h))
-		fg = th.text
-	} else {
-		bg = cc(mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON)))
-		fg = th.text_secondary
-	}
-	bcol: core.Rgba
-	if active do bcol = with_alpha(th.accent, 0.65)
-	else if warn do bcol = with_alpha(th.error, 0.55)
-	clip_lim := max_w > 0 ? max_w : max(px(80), spage.body_w * 0.45)
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SEGMENT_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		border = bcol.a > 0 ? clay.BorderElementConfig{color = cc(bcol), width = clay.BorderOutside(pu(core.BORDER_W))} : clay.BorderElementConfig{},
-	}) {
-		clay.TextDynamic(clip(label, clip_lim, FONT_UI_SMALL), txt_single(fg, FONT_UI_SMALL))
-	}
-}
-
-sp_ex_btn_w :: proc(label: string) -> f32 {
-	return text_w(label, FONT_UI_SMALL) + px(2 * SP_2 + 2)
 }
 
 sp_switch :: proc(k: int, on: bool) {

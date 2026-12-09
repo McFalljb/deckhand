@@ -403,6 +403,7 @@ settings_skills_delete_archives :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.skills[i].status, "archived")
 	testing.expect_value(t, atlas_page.skills[i].version, v + 2)
 	testing.expect(t, !toast.err, "no error")
+	testing.expect_value(t, toast.text, "Deleted alpha. It's in Archived.") // as Subagents says it
 	testing.expect(t, !sp_md_confirm_any(), "the confirmation closed")
 	sk_lay(1440, 900)
 	rows := sp_skill_rows()

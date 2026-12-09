@@ -454,7 +454,7 @@ sp_sub_form_view :: proc(p: core.Atlas_Wire_Subagent_Profile, inner: f32) {
 	}
 	proj_lbl := len(d.projects) == 0 ? "Projects: All projects ▾" : fmt.tprintf("Projects: %d selected ▾", len(d.projects))
 	names := make([dynamic]string, 0, len(d.projects), context.temp_allocator)
-	for pr in d.projects do append(&names, sp_project_name(pr))
+	for pr in d.projects do append(&names, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
 	sp_sub_pick_row(clay.ID("sp_sub_proj_pick"), proj_lbl, {kind = .Sub_Projects_Pick}, len(d.projects) > 0, strings.join(names[:], ", ", context.temp_allocator), inner)
 
 	// model
@@ -627,7 +627,7 @@ sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile, full: bool) ->
 		for h in p.harnesses do append(&hs, sp_sub_harness_label(h))
 		append(&out, [2]string{"Harnesses", len(hs) > 0 ? strings.join(hs[:], ", ", context.temp_allocator) : "All harnesses"})
 		ps := make([dynamic]string, 0, len(p.projects), context.temp_allocator)
-		for pr in p.projects do append(&ps, sp_project_name(pr))
+		for pr in p.projects do append(&ps, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
 		append(&out, [2]string{"Projects", len(ps) > 0 ? strings.join(ps[:], ", ", context.temp_allocator) : "All projects"})
 		append(&out, [2]string{"Skills", len(p.skills) > 0 ? strings.join(p.skills, ", ", context.temp_allocator) : "None"})
 		append(&out, [2]string{"MCP servers", len(p.mcp_servers) > 0 ? strings.join(p.mcp_servers, ", ", context.temp_allocator) : "All"})

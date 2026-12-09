@@ -683,3 +683,40 @@ settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(sp_sub.draft.role, "proj-agent-"), "within the filter")
 	sp_sub.filter = .All
 }
+
+// A scope saved at a linked worktree's path names the repo, as the project picker does, not the
+// worktree's folder: in the form's Projects row and in an archived profile's facts.
+@(test)
+settings_subagents_scope_names_the_repo :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, proj := sub_setup()
+	defer sub_teardown(base)
+	repo := fmt.tprintf("%s/org/app", base)
+	wt := fmt.tprintf("%s/org/app-wt/fix-x", base)
+	gitdir := fmt.tprintf("%s/.git/worktrees/fix-x", repo)
+	os.make_directory_all(gitdir)
+	os.make_directory_all(wt)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", wt), transmute([]u8)fmt.tprintf("gitdir: %s\n", gitdir))
+	_ = os.write_entire_file(fmt.tprintf("%s/commondir", gitdir), transmute([]u8)string("../..\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/gitdir", gitdir), transmute([]u8)fmt.tprintf("%s/.git\n", wt))
+	if !testing.expect_value(t, sp_project_name(core.scope_canonical_project(wt)), "app") do return
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	sub_load(proj)
+	W, H :: 1440, 900
+	scoped := []string{wt}
+	i := sub_find("custom-03")
+	atlas_page.subagent_profiles.profiles[i].projects = scoped
+	atlas_page.subagent_profiles.archived[0].projects = scoped
+	settings_ex_click({kind = .Sub_Select_Profile, idx = i})
+	texts := sub_texts(sub_lay(W, H))
+	testing.expect(t, strings.contains(texts, "\napp\n"), "the form: app")
+	testing.expect(t, !strings.contains(texts, "fix-x"), "the form: not fix-x")
+	settings_ex_click({kind = .Sub_Select_Archived, idx = 0})
+	texts = sub_texts(sub_lay(W, H))
+	testing.expect(t, strings.contains(texts, "\napp\n"), "archived: app")
+	testing.expect(t, !strings.contains(texts, "fix-x"), "archived: not fix-x")
+	atlas_page.subagent_profiles.profiles[i].projects = nil
+	atlas_page.subagent_profiles.archived[0].projects = nil
+}

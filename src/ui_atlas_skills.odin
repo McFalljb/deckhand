@@ -136,7 +136,7 @@ atlas_rule_decision_done :: proc(kind: Atlas_Op_Kind, _: core.Result, key, _, _:
 atlas_skill_status_done :: proc(kind: Atlas_Op_Kind, _: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
 	#partial switch kind {
 	case .Skill_Graduate:  toast_show(fmt.tprintf("Turned on skill %s", key))
-	case .Skill_Archive:   toast_show(fmt.tprintf("Archived skill %s", key))
+	case .Skill_Archive:   toast_show(fmt.tprintf("Deleted %s. It's in Archived.", key)) // Delete…, as Subagents says it
 	case .Skill_Unarchive: toast_show(fmt.tprintf("Restored skill %s", key))
 	}
 	sp_md_confirm_close() // Settings › Skills: Delete…'s confirmation
@@ -707,13 +707,12 @@ atlas_skill_picker_sync_presets :: proc() {
 atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: bool, anchor: [4]f32) {
 	focused_proj := atlas_skill_canonical_project(atlas_focused_project_root(context.temp_allocator), context.temp_allocator)
 	opts := sp_project_options(initial_selected) // the one project picker's options (ui_project_picker.odin)
-	presets := make([dynamic]Picker_Preset, 0, 3, context.temp_allocator)
+	presets := make([dynamic]Picker_Preset, 0, 2, context.temp_allocator) // no "All" (check every one): beside "All projects" it read the same
 	append(&presets, Picker_Preset{id = "global", label = "All projects", active = len(initial_selected) == 0})
 	if focused_proj != "" {
 		is_only_f := len(initial_selected) == 1 && initial_selected[0] == focused_proj
 		append(&presets, Picker_Preset{id = "only_focused", label = fmt.tprintf("Only %s", sp_project_name(focused_proj)), active = is_only_f})
 	}
-	append(&presets, Picker_Preset{id = "all", label = "All"})
 
 	on_toggle :: proc(_: string, _: bool, _: rawptr) {atlas_skill_picker_sync_presets()}
 	on_preset :: proc(pid: string, _: rawptr) {
@@ -725,7 +724,6 @@ atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: 
 			if focused != "" {
 				for &opt in picker.options do opt.checked = (opt.id == focused)
 			}
-		case "all":
 		}
 		atlas_skill_picker_sync_presets()
 	}

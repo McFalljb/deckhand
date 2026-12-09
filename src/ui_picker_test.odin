@@ -778,14 +778,13 @@ ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.
 		projects    = strings.clone("/tmp/scale-proj-0001"),
 	}
 
-	// Open Adopt picker, toggle items & run "all" preset across 1,200 projects, then Cancel -> projects unchanged!
+	// Open Adopt picker, check all 1,200 projects, then Cancel -> projects unchanged! (no "All"
+	// preset: beside "All projects" it read the same)
 	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
 	testing.expect(t, picker_is(.Skill_Scope), "adopt scope picker opened")
 	testing.expect_value(t, len(picker.options), 1200)
-	all_idx := -1
-	for pr, pi in picker.presets do if pr.id == "all" { all_idx = pi; break }
-	testing.expect(t, all_idx >= 0, "all preset present")
-	picker_run_preset(all_idx)
+	for pr in picker.presets do testing.expectf(t, pr.id != "all" && pr.label != "All", "no %q preset", pr.label)
+	for &o in picker.options do o.checked = true
 	testing.expect_value(t, picker_checked_count(), 1200)
 	if sa_d, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok {
 		testing.expect_value(t, sa_d.projects, "/tmp/scale-proj-0001") // NOT mutated live!

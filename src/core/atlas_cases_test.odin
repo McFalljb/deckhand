@@ -191,10 +191,10 @@ atlas_cases_store_roundtrip_atomic_nofollow_corrupt_and_ranking :: proc(t: ^test
 	testing.expect(t, ok_vd && err_vd == "", err_vd)
 	ok_ls, err_ls := atlas_cases_set_linked_session(id_brk, "sess_link_1", 1760200100)
 	testing.expect(t, ok_ls && err_ls == "", err_ls)
-	ok_pm, err_pm := atlas_cases_set_target_project_map("deckhand", "pi-subagents", 42)
+	ok_pm, err_pm := atlas_cases_set_target_project_map("deckhand", "pi-subagents", 42, "/work/deckhand")
 	testing.expect(t, ok_pm && err_pm == "", err_pm)
-	pid, pfound := atlas_cases_get_target_project_map("deckhand", "pi-subagents")
-	testing.expect(t, pfound && pid == 42, "target_project_map must round-trip")
+	pid, pcwd, pfound := atlas_cases_get_target_project_map("deckhand", "pi-subagents")
+	testing.expect(t, pfound && pid == 42 && pcwd == "/work/deckhand", "target_project_map must round-trip")
 
 	r_before, w_before := atlas_cases_io_counts_for_test()
 	testing.expect_value(t, atlas_cases_count_fast(), 5)

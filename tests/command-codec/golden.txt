@@ -13818,6 +13818,70 @@ Atlas_Case_Resolve.c	dump	Atlas_Case_Resolve{case_id="https://user:pass@host1290
 Atlas_Case_Resolve.c	p.wire	=dump
 Atlas_Case_Resolve.c	ui.wire	=p.wire
 Atlas_Case_Resolve.c	clone	same
+Atlas_Fix_Session_Preview.zero	log	{"type":"atlas_fix_session_preview","case_id":""}
+Atlas_Fix_Session_Preview.zero	red	=log
+Atlas_Fix_Session_Preview.zero	wire	=log
+Atlas_Fix_Session_Preview.zero	var	{"atlas_fix_session_preview":{"case_id":"","project_id":0}}
+Atlas_Fix_Session_Preview.zero	dump	Atlas_Fix_Session_Preview{case_id="", project_id=0}
+Atlas_Fix_Session_Preview.zero	p.wire	=dump
+Atlas_Fix_Session_Preview.zero	ui.wire	=p.wire
+Atlas_Fix_Session_Preview.zero	clone	same
+Atlas_Fix_Session_Preview.a	log	{"type":"atlas_fix_session_preview","case_id":"s1293 \"q\\\" \n\t ✓","project_id":45}
+Atlas_Fix_Session_Preview.a	red	=log
+Atlas_Fix_Session_Preview.a	wire	=log
+Atlas_Fix_Session_Preview.a	var	{"atlas_fix_session_preview":{"case_id":"s1293 \"q\\\" \n\t ✓","project_id":45}}
+Atlas_Fix_Session_Preview.a	dump	Atlas_Fix_Session_Preview{case_id="s1293 \"q\\\" \n\t ✓", project_id=45}
+Atlas_Fix_Session_Preview.a	p.wire	=dump
+Atlas_Fix_Session_Preview.a	ui.wire	=p.wire
+Atlas_Fix_Session_Preview.a	clone	same
+Atlas_Fix_Session_Preview.b	log	{"type":"atlas_fix_session_preview","case_id":"timer wk1293: wait","project_id":5000001294}
+Atlas_Fix_Session_Preview.b	red	=log
+Atlas_Fix_Session_Preview.b	wire	=log
+Atlas_Fix_Session_Preview.b	var	{"atlas_fix_session_preview":{"case_id":"timer wk1293: wait","project_id":5000001294}}
+Atlas_Fix_Session_Preview.b	dump	Atlas_Fix_Session_Preview{case_id="timer wk1293: wait", project_id=5000001294}
+Atlas_Fix_Session_Preview.b	p.wire	=dump
+Atlas_Fix_Session_Preview.b	ui.wire	=p.wire
+Atlas_Fix_Session_Preview.b	clone	same
+Atlas_Fix_Session_Preview.c	log	{"type":"atlas_fix_session_preview","case_id":"https://user:pass@host1293.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1293#frag","project_id":5000001294}
+Atlas_Fix_Session_Preview.c	red	=log
+Atlas_Fix_Session_Preview.c	wire	=log
+Atlas_Fix_Session_Preview.c	var	{"atlas_fix_session_preview":{"case_id":"https://user:pass@host1293.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1293#frag","project_id":5000001294}}
+Atlas_Fix_Session_Preview.c	dump	Atlas_Fix_Session_Preview{case_id="https://user:pass@host1293.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1293#frag", project_id=5000001294}
+Atlas_Fix_Session_Preview.c	p.wire	=dump
+Atlas_Fix_Session_Preview.c	ui.wire	=p.wire
+Atlas_Fix_Session_Preview.c	clone	same
+Atlas_Fix_Session_Open.zero	log	{"type":"atlas_fix_session_open","case_id":"","project_id":0,"expected_prompt_hash":""}
+Atlas_Fix_Session_Open.zero	red	=log
+Atlas_Fix_Session_Open.zero	wire	=log
+Atlas_Fix_Session_Open.zero	var	{"atlas_fix_session_open":{"case_id":"","project_id":0,"expected_prompt_hash":""}}
+Atlas_Fix_Session_Open.zero	dump	Atlas_Fix_Session_Open{case_id="", project_id=0, expected_prompt_hash=""}
+Atlas_Fix_Session_Open.zero	p.wire	=dump
+Atlas_Fix_Session_Open.zero	ui.wire	=p.wire
+Atlas_Fix_Session_Open.zero	clone	same
+Atlas_Fix_Session_Open.a	log	{"type":"atlas_fix_session_open","case_id":"s1296 \"q\\\" \n\t ✓","project_id":48,"expected_prompt_hash":"s1298 \"q\\\" \n\t ✓"}
+Atlas_Fix_Session_Open.a	red	=log
+Atlas_Fix_Session_Open.a	wire	=log
+Atlas_Fix_Session_Open.a	var	{"atlas_fix_session_open":{"case_id":"s1296 \"q\\\" \n\t ✓","project_id":48,"expected_prompt_hash":"s1298 \"q\\\" \n\t ✓"}}
+Atlas_Fix_Session_Open.a	dump	Atlas_Fix_Session_Open{case_id="s1296 \"q\\\" \n\t ✓", project_id=48, expected_prompt_hash="s1298 \"q\\\" \n\t ✓"}
+Atlas_Fix_Session_Open.a	p.wire	=dump
+Atlas_Fix_Session_Open.a	ui.wire	=p.wire
+Atlas_Fix_Session_Open.a	clone	same
+Atlas_Fix_Session_Open.b	log	{"type":"atlas_fix_session_open","case_id":"https://user:pw@host1296.example/p?q=1#f","project_id":5000001297,"expected_prompt_hash":"timer wk1298: wait"}
+Atlas_Fix_Session_Open.b	red	=log
+Atlas_Fix_Session_Open.b	wire	=log
+Atlas_Fix_Session_Open.b	var	{"atlas_fix_session_open":{"case_id":"https://user:pw@host1296.example/p?q=1#f","project_id":5000001297,"expected_prompt_hash":"timer wk1298: wait"}}
+Atlas_Fix_Session_Open.b	dump	Atlas_Fix_Session_Open{case_id="https://user:pw@host1296.example/p?q=1#f", project_id=5000001297, expected_prompt_hash="timer wk1298: wait"}
+Atlas_Fix_Session_Open.b	p.wire	=dump
+Atlas_Fix_Session_Open.b	ui.wire	=p.wire
+Atlas_Fix_Session_Open.b	clone	same
+Atlas_Fix_Session_Open.c	log	{"type":"atlas_fix_session_open","case_id":"https://user:pass@host1296.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1296#frag","project_id":5000001297,"expected_prompt_hash":"https://user:pass@host1298.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1298#frag"}
+Atlas_Fix_Session_Open.c	red	=log
+Atlas_Fix_Session_Open.c	wire	=log
+Atlas_Fix_Session_Open.c	var	{"atlas_fix_session_open":{"case_id":"https://user:pass@host1296.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1296#frag","project_id":5000001297,"expected_prompt_hash":"https://user:pass@host1298.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1298#frag"}}
+Atlas_Fix_Session_Open.c	dump	Atlas_Fix_Session_Open{case_id="https://user:pass@host1296.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1296#frag", project_id=5000001297, expected_prompt_hash="https://user:pass@host1298.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1298#frag"}
+Atlas_Fix_Session_Open.c	p.wire	=dump
+Atlas_Fix_Session_Open.c	ui.wire	=p.wire
+Atlas_Fix_Session_Open.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -14248,6 +14312,8 @@ atlas_case_get	parse.digest	a15759bf31954339 21
 atlas_case_mute	parse.digest	428504fb2822eee1 41
 atlas_case_unmute	parse.digest	1f47c7bd5c663c27 21
 atlas_case_resolve	parse.digest	82c99b30a23c15bb 21
+atlas_fix_session_preview	parse.digest	9557b4702d7d1c8a 31
+atlas_fix_session_open	parse.digest	630bae7123280513 41
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

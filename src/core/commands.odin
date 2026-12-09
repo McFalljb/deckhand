@@ -1019,6 +1019,9 @@ Command :: union {
 	Atlas_Case_Mute,
 	Atlas_Case_Unmute,
 	Atlas_Case_Resolve,
+	// Self-Improving Harness v3 PR 7: Open Fix Session (atlas_fix_session.odin)
+	Atlas_Fix_Session_Preview,
+	Atlas_Fix_Session_Open,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -2069,6 +2072,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return atlas_case_unmute_apply(c, caller)
 	case Atlas_Case_Resolve:
 		return atlas_case_resolve_apply(c, caller)
+	case Atlas_Fix_Session_Preview:
+		return atlas_fix_session_preview_apply(c, caller)
+	case Atlas_Fix_Session_Open:
+		return atlas_fix_session_open_apply(c, caller)
 	case Session_Clusters:
 		return session_clusters_apply(c, caller)
 	case Rejection_List:
@@ -2365,6 +2372,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		tab.exit = c.exit // shown by its bar and tooltips (dead_tab.odin); logged with this command
 		if agent_picker.tab == tab.id do agent_picker = {}
 		agent_pending_drop(tab.id) // Send to Atlas text waiting for it (session_info.odin)
+		atlas_fix_pending_drop(tab.id) // an Open Fix Session's text waiting for it (atlas_fix_session.odin)
 		tab_clear_panels(tab) // nobody publishes them any more
 		tab_clear_action_items(tab)
 		forget_confirmations_for(tab.id) // nothing left to confirm
@@ -2449,6 +2457,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 				}
 			}
 		}
+		if !ps.home && c.agent != .Unknown do atlas_fix_pending_status(tab.id, c.waiting) // an Open Fix Session's text (atlas_fix_session.odin)
 		notify_pi_status(ps, tab, c.agent, c.waiting, c.question) // the bell (notify.odin)
 		status_bridge_report(ps, tab, c.agent) // unseen, and when (agent_status.odin)
 		was := tab.agent
@@ -3544,6 +3553,7 @@ stop_pi_tab :: proc(tab: ^Tab) -> (pid: i32) {
 	tab_clear_action_items(tab)
 	if agent_picker.tab == tab.id do agent_picker = {}
 	agent_pending_drop(tab.id)
+	atlas_fix_pending_drop(tab.id)
 	tab.status, tab.agent, tab.waiting, tab.question = .Exited, .Unknown, false, false
 	window_state_changed() // from reload ticks too
 	for b in tab.blockers do delete(b)

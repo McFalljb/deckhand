@@ -52,6 +52,11 @@ Atlas_Cases_List.include_muted
 Atlas_Cases_List.limit
 Atlas_Cases_List.source_kind
 Atlas_Cases_List.status
+Atlas_Fix_Session_Open.case_id
+Atlas_Fix_Session_Open.expected_prompt_hash
+Atlas_Fix_Session_Open.project_id
+Atlas_Fix_Session_Preview.case_id
+Atlas_Fix_Session_Preview.project_id
 Atlas_Investigate.case_id
 Atlas_Investigate.problem_id
 Atlas_Problem_Occurrences.account

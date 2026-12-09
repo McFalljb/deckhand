@@ -154,6 +154,7 @@ Atlas_Target_Project_Map :: struct {
 	target_kind: string,
 	target_name: string,
 	project_id:  u64,
+	project_cwd: string, // the project's folder when the user chose it: project ids are per core run
 }
 
 Atlas_Cases_Store :: struct {
@@ -345,6 +346,7 @@ atlas_target_project_map_clone :: proc(m: Atlas_Target_Project_Map, a: runtime.A
 		target_kind = strings.clone(m.target_kind, a),
 		target_name = strings.clone(m.target_name, a),
 		project_id  = m.project_id,
+		project_cwd = strings.clone(m.project_cwd, a),
 	}
 }
 
@@ -631,6 +633,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 				target_kind = tk,
 				target_name = tn,
 				project_id  = pid,
+				project_cwd = str_of(o, "project_cwd", allocator),
 			})
 		}
 	}
@@ -861,7 +864,9 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 		if i > 0 do strings.write_byte(&prefix_b, ',')
 		strings.write_string(&prefix_b, `{"target_kind":`); json_quote(&prefix_b, tm.target_kind)
 		strings.write_string(&prefix_b, `,"target_name":`); json_quote(&prefix_b, tm.target_name)
-		fmt.sbprintf(&prefix_b, `,"project_id":%d}`, tm.project_id)
+		fmt.sbprintf(&prefix_b, `,"project_id":%d,"project_cwd":`, tm.project_id)
+		json_quote(&prefix_b, tm.project_cwd)
+		strings.write_byte(&prefix_b, '}')
 	}
 	strings.write_string(&prefix_b, `],"cases":[`)
 	prefix := strings.to_string(prefix_b)
@@ -1590,7 +1595,7 @@ atlas_cases_set_last_curator_scan_ts :: proc(ts: i64) -> (ok: bool, err: string)
 }
 
 @(private = "package")
-atlas_cases_set_target_project_map :: proc(target_kind, target_name: string, project_id: u64) -> (ok: bool, err: string) {
+atlas_cases_set_target_project_map :: proc(target_kind, target_name: string, project_id: u64, project_cwd := "") -> (ok: bool, err: string) {
 	tk := strings.trim_space(target_kind)
 	tn := strings.trim_space(target_name)
 	if tk == "" || tn == "" || project_id == 0 do return false, "target_kind, target_name, and registered project_id are required"
@@ -1603,7 +1608,9 @@ atlas_cases_set_target_project_map :: proc(target_kind, target_name: string, pro
 
 	for &tm in store.target_project_maps {
 		if tm.target_kind == tk && tm.target_name == tn {
+			if tm.project_id == project_id && tm.project_cwd == project_cwd do return true, ""
 			tm.project_id = project_id
+			tm.project_cwd = project_cwd
 			return atlas_cases_store_save_locked(&store)
 		}
 	}
@@ -1611,27 +1618,28 @@ atlas_cases_set_target_project_map :: proc(target_kind, target_name: string, pro
 		target_kind = tk,
 		target_name = tn,
 		project_id  = project_id,
+		project_cwd = project_cwd,
 	})
 	return atlas_cases_store_save_locked(&store)
 }
 
 @(private = "package")
-atlas_cases_get_target_project_map :: proc(target_kind, target_name: string) -> (project_id: u64, found: bool) {
+atlas_cases_get_target_project_map :: proc(target_kind, target_name: string, allocator := context.temp_allocator) -> (project_id: u64, project_cwd: string, found: bool) {
 	tk := strings.trim_space(target_kind)
 	tn := strings.trim_space(target_name)
-	if tk == "" || tn == "" do return 0, false
+	if tk == "" || tn == "" do return 0, "", false
 
 	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	sync.unlock(&atlas_cases_mu)
-	if lerr != "" do return 0, false
+	if lerr != "" do return 0, "", false
 
 	for tm in store.target_project_maps {
 		if tm.target_kind == tk && tm.target_name == tn {
-			return tm.project_id, true
+			return tm.project_id, strings.clone(tm.project_cwd, allocator), true
 		}
 	}
-	return 0, false
+	return 0, "", false
 }
 
 // ---- Shared Root-Session Identity Helper (Spec §3.2.A & §5.1 #10) ----
@@ -2952,7 +2960,7 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-@(private = "file")
+@(private = "package")
 atlas_case_safe_field :: proc(label, raw: string) -> (clean: string, err: string) {
 	t := strings.trim_space(raw)
 	if t == "" do return "", ""

@@ -184,7 +184,7 @@ atlas_fix_drawer :: proc(d: Atlas_Drawer_Fix_Session, w: f32) {
 		clay.Text("Open Fix Session", txt_single(th.text, WEIGHT_BOLD))
 		atlas_wrap_text("Opens a new pi tab in the project you pick, with this text in its input. Nothing is sent until you press Enter there.", iw, th.text_muted, 3)
 		proj_lbl := fmt.tprintf("Fix in: %s ▾", atlas_fix_project_label(f.project_id))
-		proj_lbl = clip(proj_lbl, iw, FONT_UI_SMALL)
+		proj_lbl = clip(proj_lbl, max(px(40), iw - px(2 * SP_2 + 4)), FONT_UI_SMALL) // the pill pads it
 		atlas_cases_btn(clay.ID("atlas_fix_project"), proj_lbl, {what = .Case_Fix_Project_Pick}, disabled = !f.has_preview || len(f.preview.projects) == 0 || opening)
 		if f.has_preview && len(f.preview.projects) == 0 {
 			atlas_wrap_text("No registered projects to open it in. Add the project in the sidebar first.", iw, th.waiting, 2)

@@ -1960,7 +1960,10 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		if p.fix_core_stamped && !p.fix_unverified_source {
 			out.delivery = "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		} else {
-			out.delivery = "Unverified source Fix Brief: inspect evidence manually (Fix Session disabled). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
+			// fix_unverified_source is set for every unstamped brief (a detector Case's or /learn's too),
+			// so the card says only that there is no Fix Session; the Case join says whether the
+			// source itself is unverified.
+			out.delivery = "No Fix Session for this brief (only a papercut Deckhand stamped from a project tab gets one): fix it by hand. Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		}
 		pb := strings.builder_make(context.temp_allocator)
 		if p.fix_cause != "" do fmt.sbprintf(&pb, "Cause: %s", p.fix_cause)

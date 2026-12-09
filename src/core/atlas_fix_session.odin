@@ -12,7 +12,8 @@ package core
 //       links the new pi session to the Case (linked_session_ids, newest first, at most 4;
 //       linked_session_id = the newest) and remembers (target_kind, target_name) → project.
 //
-// The rules: only a core_stamped Case (never "Unverified source"); every Case text field is
+// The rules: only a core_stamped Case (an unverified_source papercut is refused as "Unverified source",
+// any other unstamped Case, e.g. a detector's, with a plain "No Fix Session for this Case"); every Case text field is
 // re-scanned with memory_scan_write_text when the text is built (fail closed); the Case's words
 // are quoted as fenced data, never as instructions (no suggested_fix: the agent reads the evidence
 // with the read-only atlas_case_get tool, which re-scans it again); targets are registered local
@@ -79,8 +80,12 @@ atlas_fix_plan :: proc(case_id: string) -> (plan: Atlas_Fix_Plan, err: string) {
 	c, found, lerr := atlas_cases_get(cid, context.temp_allocator)
 	if lerr != "" do return plan, lerr
 	if !found do return plan, "case not found"
-	if !c.core_stamped || c.unverified_source {
+	if c.unverified_source {
 		return plan, "Unverified source: only a core-stamped Case can open a Fix Session; inspect its evidence by hand"
+	}
+	if !c.core_stamped {
+		// Not forged, just not a stamped papercut (a detector Case, say): no warning, only the rule.
+		return plan, "No Fix Session for this Case: only a papercut Deckhand stamped from one of your project tabs opens one; use Investigate or fix it by hand"
 	}
 	// Double scan: every text field the Case carries (atlas_case_get, which the agent calls, scans
 	// the same), fail closed on secrets, bidi controls or injection patterns.

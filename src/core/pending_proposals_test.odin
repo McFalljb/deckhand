@@ -1627,6 +1627,11 @@ pending_proposals_v2_rule_safety_hygiene_and_case_dismissal :: proc(t: ^testing.
 		fix_target_name = "dismiss-me",
 	})
 	testing.expectf(t, e3 == "" && p_dis != "", "stage p_dis: %s", e3)
+	// An unstamped brief says only that it has no Fix Session, never "Unverified source": a detector
+	// Case's or /learn's brief is not forged (the Case join carries unverified_source itself).
+	ls_dis := run_command(Proposal_List{}, ui)
+	testing.expect(t, ls_dis.ok && strings.contains(ls_dis.data, "No Fix Session for this brief"), ls_dis.data)
+	testing.expect(t, !strings.contains(ls_dis.data, "Unverified source Fix Brief"), ls_dis.data)
 	_, _, _ = atlas_cases_upsert(Atlas_Case{
 		case_id            = cid_dis,
 		source_kind        = "papercut",

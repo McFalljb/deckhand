@@ -762,7 +762,8 @@ controlled by the local user from the Atlas Page and CLI.
   paths (`/Users/<name>/…`, `/home/<name>/…`, `$HOME`, `~/…`, also after `file://`) become
   `~/<path>` up to a space or quote, and the login name outside a longer letters-and-digits run
   (also `<name>_tools`) becomes `<user>`; other paths and names stay. Open Fix Session is for `core_stamped` Cases only
-  (anything else: "Unverified source"): `atlas_fix_session_preview` (`User`, read-only) re-scans
+  (an `unverified_source` papercut: "Unverified source"; any other unstamped Case, such as a
+  detector's: "No Fix Session for this Case", with no warning): `atlas_fix_session_preview` (`User`, read-only) re-scans
   every Case field, builds a fixed template that quotes only the title, target and evidence refs
   inside a data fence (never `suggested_fix`) and returns its hash plus the registered local
   projects (numeric `project_id` only; the remembered target→project mapping is offered while it

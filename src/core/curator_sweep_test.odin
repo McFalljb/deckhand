@@ -1173,3 +1173,122 @@ curator_sweep_migration_promote_and_archive_same_file_undoes_archive :: proc(t: 
 	testing.expect(t, strings.contains(cs_read(memory_path), "mem_f5000001"), cs_read(memory_path))
 	testing.expect(t, !strings.contains(cs_read(archive_path), "mem_f5000002"), cs_read(archive_path))
 }
+
+// Stack (PR 4 + PR 6): the Investigator's record on a Case (last_confidence, last_finding_summary,
+// last_investigated_ts, investigate_started_ts, pre_investigate_status, detector_noise) belongs to
+// begin/end investigation; an observation upsert never takes those fields from its caller.
+@(test)
+curator_sweep_stack_upsert_never_takes_investigation_fields :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-invown")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	cid := "case_tool_0a0b0c0d0e0f"
+	base := Atlas_Case{case_id = cid, source_kind = "tool_problem", severity_tier = 2, status = "observed", title = "t", current_hits = 3, current_uses = 9}
+	_, _, uerr := atlas_cases_upsert(base, now - 100)
+	testing.expect_value(t, uerr, "")
+	ok, berr := atlas_cases_begin_investigation(cid, now - 90)
+	testing.expectf(t, ok, "begin: %s", berr)
+	ok2, eerr := atlas_cases_end_investigation(cid, "benign", "looks fine", "", "medium", now_override = now - 80)
+	testing.expectf(t, ok2, "end: %s", eerr)
+	ok, berr = atlas_cases_begin_investigation(cid, now - 70) // investigating again
+	testing.expectf(t, ok, "begin 2: %s", berr)
+	before := cs_case(cid)
+
+	obs := base
+	obs.current_hits = 4
+	obs.last_confidence = "low"
+	obs.last_finding_summary = "caller summary"
+	obs.last_investigated_ts = 1
+	obs.investigate_started_ts = 99
+	obs.pre_investigate_status = "applied"
+	obs.detector_noise = true
+	_, _, uerr = atlas_cases_upsert(obs, now)
+	testing.expect_value(t, uerr, "")
+	c := cs_case(cid)
+	testing.expect_value(t, c.current_hits, 4)
+	testing.expect_value(t, c.status, "investigating")
+	testing.expect_value(t, c.last_confidence, before.last_confidence)
+	testing.expect_value(t, c.last_finding_summary, before.last_finding_summary)
+	testing.expect_value(t, c.last_investigated_ts, before.last_investigated_ts)
+	testing.expect_value(t, c.investigate_started_ts, before.investigate_started_ts)
+	testing.expect_value(t, c.pre_investigate_status, "observed")
+	testing.expect_value(t, c.detector_noise, false)
+}
+
+// Stack: an all-skipped hygiene approval while its Case is being investigated clears the link, so
+// the investigation's end restores `observed` (never change_ready pointing at a removed card).
+@(test)
+curator_sweep_stack_all_skipped_while_investigating_restores_observed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-allskip-inv")
+	defer cs_end(&env)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	lesson_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes)
+	cs_write(t, lesson_path, "- [kind:lesson v:1 src:agent] Prefer short feature branches for risky refactors <!-- ^mem_f4100001 -->\n")
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	p, found := cs_pending("migrate_recall")
+	if !testing.expect(t, found, "migration card staged") do return
+	ok, berr := atlas_cases_begin_investigation(p.case_id)
+	if !testing.expectf(t, ok, "begin: %s", berr) do return
+	cs_write(t, lesson_path, "- [kind:lesson v:2 src:agent] Prefer short feature branches behind a flag <!-- ^mem_f4100001 -->\n")
+
+	ar := run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
+	mid := cs_case(p.case_id)
+	testing.expect_value(t, mid.status, "investigating")
+	testing.expect_value(t, mid.linked_proposal_id, "")
+	_, _ = atlas_cases_end_investigation(p.case_id, "", "", "", "")
+	c := cs_case(p.case_id)
+	testing.expect_value(t, c.status, "observed")
+	testing.expect_value(t, c.linked_proposal_id, "")
+	testing.expect_value(t, c.applied_ts, i64(0))
+}
+
+// Stack: a keyed-lesson Hygiene Case never stages a second triggered_lesson card for a trigger that
+// already has one waiting (e.g. staged by the Investigator or /learn through typed staging).
+@(test)
+curator_sweep_stack_keyed_lesson_skips_pending_trigger :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-klpend")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	db_path := fmt.tprintf("%s/index.db", env.root)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && db != nil, "memory_open_db: %s", oerr) do return
+	s1 := cs_source(db, "/tmp/cs-klpend.jsonl", now)
+	cs_call(db, s1, (now - 86400) * 1000, "bash:git push", "git:non_fast_forward", 3)
+	sq.close(db)
+	cs_write(t, fmt.tprintf("%s/memory/recall/lesson.md", env.notes),
+		"- [kind:lesson v:1 src:agent] On git:non_fast_forward pull with rebase before pushing again <!-- ^mem_ef100001 -->\n")
+	text := "Fetch and rebase onto the remote branch, then push again"
+	_, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind = "triggered_lesson", case_id = "case_tool_0123456789ab", summary = "Investigator lesson",
+		signature = proposal_triggered_lesson_signature("err_sig", "git:non_fast_forward", text),
+		trigger_kind = "err_sig", trigger_key = "git:non_fast_forward", mem_text = text, mem_kind = "lesson", mem_target = "recall",
+	})
+	if !testing.expect_value(t, serr, "") do return
+
+	_, err := cs_run(now, db_path = db_path)
+	testing.expect_value(t, err, "")
+	snap, _ := pending_proposals_snapshot(context.temp_allocator)
+	n_tl := 0
+	for p in snap do if p.kind == "triggered_lesson" do n_tl += 1
+	testing.expect_value(t, n_tl, 1)
+	kl := cs_case(atlas_case_make_id("hygiene", {"keyed_lesson", "mem_ef100001"}))
+	testing.expect(t, kl.status != "change_ready", "no keyed-lesson card while the trigger has one waiting")
+}
+
+// Stack: auto-investigation never picks a Hygiene Case, whatever its tier.
+@(test)
+curator_sweep_stack_auto_investigate_never_picks_hygiene :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-autohyg")
+	defer cs_end(&env)
+	for tier in ([]int{ATLAS_CASE_TIER_BREAKAGE, ATLAS_CASE_TIER_HYGIENE}) {
+		c := Atlas_Case{case_id = "case_hyg_0123456789ab", source_kind = "hygiene", severity_tier = tier, status = "observed", last_seen_ts = 10}
+		testing.expectf(t, !atlas_auto_investigate_case_eligible(c), "hygiene Case (tier %d) must never be auto-investigated", tier)
+	}
+}

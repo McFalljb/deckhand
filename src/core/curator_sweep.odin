@@ -963,11 +963,18 @@ curator_scan_keyed_lessons :: proc(err_sigs, op_classes: map[string]struct{}, ca
 	for it in items {
 		if it.trigger_kind != "" do existing[fmt.tprintf("%s=%s", it.trigger_kind, it.trigger_key)] = true
 	}
+	// A trigger with a triggered_lesson card already waiting (another Case's: the Investigator's or
+	// /learn's typed staging) gets no second card.
+	pending_trig := make(map[string]string, 4, context.temp_allocator) // "kind=key" -> that card's case_id
+	if snap, serr := pending_proposals_snapshot(context.temp_allocator); serr == "" {
+		for p in snap do if p.kind == "triggered_lesson" do pending_trig[fmt.tprintf("%s=%s", p.trigger_kind, p.trigger_key)] = p.case_id
+	}
 	n := 0
 	for it in items {
 		if n >= CURATOR_CARD_MAX_ITEMS do break
 		tk, key, ok := curator_note_trigger_key(it, err_sigs, op_classes)
 		if !ok || existing[fmt.tprintf("%s=%s", tk, key)] do continue // already keyed: nothing to suggest
+		if owner, waiting := pending_trig[fmt.tprintf("%s=%s", tk, key)]; waiting && owner != atlas_case_make_id("hygiene", {"keyed_lesson", it.id}) do continue
 		text := it.compare_text
 		title := fmt.tprintf("Keyed lesson on %s=%s from Recall ^%s", tk, key, it.id)
 		append(cands, Curator_Hygiene_Candidate{

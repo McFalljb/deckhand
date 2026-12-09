@@ -242,8 +242,8 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 	return n, ""
 }
 
-// Status decision for a source Case seen by a scan (kept in one place: PR 6 turns the write into
-// a compare-and-set transition). `roots` is the full sorted root set; `newest_ts` the newest
+// Status decision for a source Case seen by a scan (kept in one place; atlas_case_source_upsert
+// writes a status change as a compare-and-set transition). `roots` is the full sorted root set; `newest_ts` the newest
 // evidence time of those roots.
 //   - write=false when no new root session appeared (the same set, a reorder or a shrink): the
 //     Case, its status and updated_ts stay untouched (the caller only advances last_seen_ts).
@@ -302,7 +302,13 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	nc.status = status
 	nc.first_seen_ts = found ? cur.first_seen_ts : now_s
 	if nc.last_seen_ts <= 0 do nc.last_seen_ts = now_s
-	_, _, uerr := atlas_cases_upsert(nc, now_override = now_s, replace_sets = true)
+	// An existing Case's status belongs to the stored Case (atlas_cases_upsert): a reopen is a
+	// compare-and-set against the status (and link) read here; the link and watermark are kept.
+	tr: Atlas_Case_Transition
+	if found && status != cur.status {
+		tr = {to = status, from = {cur.status}, expect_linked = true, linked_from = cur.linked_proposal_id, linked_to = cur.linked_proposal_id}
+	}
+	_, _, uerr := atlas_cases_upsert(nc, now_override = now_s, replace_sets = true, transition = tr)
 	if uerr != "" do return false, uerr
 	return true, ""
 }

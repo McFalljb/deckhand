@@ -80,6 +80,7 @@ atlas_auto_investigate_reset_for_test :: proc() {
 
 @(private = "package")
 atlas_auto_investigate_case_eligible :: proc(cs: Atlas_Case) -> bool {
+	if cs.source_kind == "hygiene" do return false // weekly curator housekeeping: nothing to investigate
 	papercut := cs.source_kind == "papercut" && cs.core_stamped && !cs.unverified_source
 	breakage := cs.severity_tier == ATLAS_CASE_TIER_BREAKAGE
 	if !papercut && !breakage do return false

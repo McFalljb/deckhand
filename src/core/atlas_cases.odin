@@ -1000,12 +1000,13 @@ atlas_cases_upsert :: proc(
 			if existing.applied_ts > 0 && existing.normalizer_ver > 0 {
 				norm.normalizer_ver = existing.normalizer_ver
 			}
-			if norm.last_confidence == "" do norm.last_confidence = existing.last_confidence
-			if norm.last_finding_summary == "" do norm.last_finding_summary = existing.last_finding_summary
-			if norm.last_investigated_ts == 0 do norm.last_investigated_ts = existing.last_investigated_ts
-			if norm.investigate_started_ts == 0 do norm.investigate_started_ts = existing.investigate_started_ts
-			if norm.pre_investigate_status == "" do norm.pre_investigate_status = existing.pre_investigate_status
-			if !norm.detector_noise do norm.detector_noise = existing.detector_noise
+			// The investigation record belongs to begin/end investigation (PR 4), never to an observation.
+			norm.last_confidence = existing.last_confidence
+			norm.last_finding_summary = existing.last_finding_summary
+			norm.last_investigated_ts = existing.last_investigated_ts
+			norm.investigate_started_ts = existing.investigate_started_ts
+			norm.pre_investigate_status = existing.pre_investigate_status
+			norm.detector_noise = existing.detector_noise
 
 			// Compare-and-set status transition, checked against the stored Case at write time.
 			if transition.to != "" {

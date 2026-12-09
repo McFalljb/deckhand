@@ -720,8 +720,11 @@ controlled by the local user from the Atlas Page and CLI.
   (`atlas_problems_count_case_window`): the op set that produced the err_sig in the 14 days before
   apply is the denominator for both the baseline and the post-apply window; an empty op set or a
   detector without per-op uses is `inconclusive`. `atlas_cases_upsert` owns observation fields only:
-  workflow/verification fields change through compare-and-set transitions or their setters, and
-  `record_verification` writes only while a Case is still `applied`. `hygiene_cleanup` cards carry
+  workflow/verification fields change through compare-and-set transitions or their setters (the
+  Investigator's record, `last_confidence` … `detector_noise`, only through begin/end investigation;
+  the zero-LLM Case sources reopen a Case with a transition from the status they read), and
+  `record_verification` writes only while a Case is still `applied`. Auto-investigation never picks a
+  hygiene Case. `hygiene_cleanup` cards carry
   additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`, at most 128 items / 64 targets per
   card); approval pre-validates every file and item under `memory_write_mu`, skips and reports
   edited, locked/pinned or survivor-changed items, treats already-archived items as done, and commits

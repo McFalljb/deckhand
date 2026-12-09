@@ -1,68 +1,43 @@
-// Pinned above Atlas's tabs (desktop and tablet: over the Atlas session's panes, App.tsx; a phone:
-// the Atlas drawer, AtlasPage.tsx, and an Atlas view tab of the session screen, Phone.tsx), on every
-// tab: the Harness Health banner, only while Atlas's background model is paused, and the Receipts
-// strip, only when a fix was verified. Both come from atlas_overview, read with link.run (an inline
-// error, no toast) on opening and again when the view section's pause fields change, when the link
-// comes back, when Inbox or Cases is refreshed (refreshAtlasPinned), and a few times after a failed
-// read (PINNED_RETRY_MS) so an error does not stay pinned. Switch Model and Retry are this Mac's
-// user's only: the banner says so and has no buttons.
+// Pinned above Atlas's tabs, mounted once: over the Atlas session (desktop: its panes, App.tsx; a
+// phone: its session screen, Phone.tsx, unless the Atlas drawer covers it) and in the phone's Atlas
+// drawer (AtlasPage.tsx). Atlas's views live only in the Atlas session (core home.odin), so this is
+// every Atlas view: Chat, Inbox, Memory, Insights and Activity. It shows the Harness Health banner,
+// only while Atlas's background model is paused, and the Receipts strip, only when a fix was
+// verified, from the one shared atlas_overview read (overview.ts): read on mounting, again when the
+// view section's pause fields change or the link comes back (a store change, without a re-render),
+// when Inbox or Cases is refreshed, and on the loader's retries after a failed read. Switch Model
+// and Retry are this Mac's user's only: the banner says so and has no buttons.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { agentName } from "../Bars.tsx";
-import type { AtlasWireOverview } from "../atlas_wire.gen.ts";
 import { relTs } from "./shared.ts";
 import { MAC_HEALTH, healthHeadline, healthPaused, healthReason, receiptLine } from "./harness.ts";
+import { atlasOverview, useAtlasOverview } from "./overview.ts";
 
 const RECEIPTS_SHOWN = 3;
 
-// The waits before reading again after a failed read (then it stays failed until something changes).
-export const PINNED_RETRY_MS = [3_000, 10_000, 30_000];
-
-// Inbox's and Cases' Refresh: every pinned strip on the page reads again.
-let refreshGen = 0;
-const refreshListeners = new Set<(gen: number) => void>();
-export function refreshAtlasPinned(): void {
-  refreshGen++;
-  for (const fn of refreshListeners) fn(refreshGen);
-}
-
 export function AtlasPinned() {
   const app = useApp();
-  const [ov, setOv] = useState<AtlasWireOverview | null>(null);
-  const [err, setErr] = useState("");
-  const [gen, setGen] = useState(refreshGen);
-  const healthKey = app.store.atlasHealthKey;
-  const up = app.link.up;
+  const { ov, err } = useAtlasOverview(app);
 
   useEffect(() => {
-    refreshListeners.add(setGen);
-    return () => void refreshListeners.delete(setGen);
-  }, []);
-
-  useEffect(() => {
-    if (!up) return;
-    let live = true;
-    let timer = 0;
-    const read = (attempt: number) => {
-      void app.link.run({ type: "atlas_overview" }).then((r) => {
-        if (!live) return;
-        if (r.ok) {
-          setOv((r.data || null) as AtlasWireOverview | null);
-          setErr("");
-          return;
-        }
-        setOv(null); // never an old banner under a failed read
-        setErr(r.error || "Could not load Atlas's status");
-        if (attempt < PINNED_RETRY_MS.length) timer = window.setTimeout(() => read(attempt + 1), PINNED_RETRY_MS[attempt]);
-      });
-    };
-    read(0);
+    const loader = atlasOverview(app);
+    const unpin = loader.pin();
+    const keyOf = () => `${app.store.atlasHealthKey}\u0000${app.link.up}\u0000${app.link.serial}`;
+    let key = keyOf();
+    if (app.link.up) void loader.load();
+    const unsub = app.store.subscribe(() => {
+      const k = keyOf();
+      if (k === key) return;
+      key = k;
+      if (app.link.up) void loader.load();
+    });
     return () => {
-      live = false;
-      window.clearTimeout(timer);
+      unsub();
+      unpin();
     };
-  }, [healthKey, up, gen]);
+  }, []);
 
   const paused = healthPaused(ov);
   const items = Array.isArray(ov?.receipts?.items) ? ov!.receipts.items : [];

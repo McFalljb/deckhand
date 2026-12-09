@@ -25,6 +25,8 @@ export const MAC_UNMUTE = "Unmute at your Mac";
 export const MAC_FIX_OPEN = "Open Fix Session at your Mac: it pre-fills a new pi session and never sends it";
 export const FIX_BRIEF_APPROVE = "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.";
 export const UNVERIFIED_SOURCE = "Unverified source";
+// an Inbox card's (the window's ui_atlas_inbox_cards.odin)
+export const UNVERIFIED_INBOX = "Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.";
 export const NO_PROBLEM_ROWS = "No detector rows for this Case in the last 30 days.";
 export const NOT_IN_TOP_ROWS = "Not in the top 25 detector rows for the last 30 days.";
 export const MAC_FIX_SESSION = "Fix Session: at your Mac";
@@ -68,27 +70,47 @@ export function receiptLine(r: AtlasWireReceipt): string {
 }
 
 // ---- the honest empty state ----
-// "Nothing needs you · 2 fixes being verified (5d left)" (verifying is soonest deadline first).
+// The window's (ui_atlas_inbox_cards.odin atlas_verifying_left): the soonest fix still counting,
+// "due today" at 0, "awaiting the weekly check" when every fix waits for the weekly pass.
 export function verifyingHeadline(v: AtlasWireVerifying[] | undefined): string {
   const list = Array.isArray(v) ? v : [];
   if (!list.length) return "Nothing needs you";
-  const first = list[0];
-  const when = first.awaiting_sweep ? "awaiting the weekly check" : `${Math.max(0, first.days_left)}d left`;
+  let soonest = -1;
+  for (const x of list) if (!x.awaiting_sweep && (soonest < 0 || x.days_left < soonest)) soonest = x.days_left;
+  const when = soonest < 0 ? "awaiting the weekly check" : soonest <= 0 ? "due today" : `${soonest}d left`;
   return `Nothing needs you · ${plural(list.length, "fix", "fixes")} being verified (${when})`;
 }
 
 export function verifyingWhen(v: AtlasWireVerifying): string {
-  return v.awaiting_sweep ? "awaiting the weekly check" : `${Math.max(0, v.days_left)}d left`;
+  return v.awaiting_sweep ? "awaiting the weekly check" : v.days_left <= 0 ? "due today" : `${v.days_left}d left`;
 }
 
-// ---- reach: "38 min across 2 sessions (2 repos)" ----
-export function reachLine(c: { friction_minutes: number; distinct_root_sessions: number; distinct_projects: number } | undefined | null): string {
+// ---- reach ----
+type Reach = { friction_minutes: number; distinct_root_sessions: number; distinct_projects: number };
+const repos = (c: Reach) => (Number(c.distinct_projects || 0) > 1 ? ` (${c.distinct_projects} repos)` : "");
+
+// An Inbox card's header (the window's atlas_card_cost): "38 min across 2 sessions (2 repos)",
+// "under 1 min", "seen in 2 sessions"; with no Case, "came up in 3 sessions".
+export function proposalCost(p: AtlasWireProposal): string {
+  const c = p.case;
+  if (!c || !c.case_id) return Number(p.seen_sessions || 0) > 1 ? `came up in ${p.seen_sessions} sessions` : "";
+  const m = Number(c.friction_minutes || 0);
+  const mins = m >= 1 ? `${Math.round(m)} min` : m > 0 ? "under 1 min" : "";
+  const n = Number(c.distinct_root_sessions || 0);
+  const sess = n > 0 ? plural(n, "session") : "";
+  if (mins && sess) return `${mins} across ${sess}${repos(c)}`;
+  if (mins) return mins;
+  if (sess) return `seen in ${sess}${repos(c)}`;
+  return "";
+}
+
+// A Case row's reach (the window's ui_atlas_cases.odin): "under 1 min", "38 min" or "2.5 h" across
+// N sessions, then the repos when more than one.
+export function reachLine(c: Reach | undefined | null): string {
   if (!c) return "";
-  const sess = Number(c.distinct_root_sessions || 0);
-  const mins = Math.round(Number(c.friction_minutes || 0));
-  if (!sess && !mins) return "";
-  const repos = Number(c.distinct_projects || 0);
-  return `${mins} min across ${plural(sess, "session")}${repos > 0 ? ` (${plural(repos, "repo")})` : ""}`;
+  const m = Number(c.friction_minutes || 0);
+  const mins = m < 1 ? "under 1 min" : m < 120 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`;
+  return `${mins} across ${plural(Number(c.distinct_root_sessions || 0), "session")}${repos(c)}`;
 }
 
 // ---- Inbox cards ----
@@ -107,26 +129,40 @@ export function proposalKindLabel(p: AtlasWireProposal): string {
   return KIND_LABELS[p.kind] || proposalRareBadge(p) || p.kind;
 }
 
-const CLEANUP_OPS: Record<string, string> = { dedup_merge: "Merge duplicates", archive_stale: "Archive stale", migrate_recall: "Move to recall" };
-export const cleanupOpLabel = (op = "") => CLEANUP_OPS[op] || op;
+// A hygiene card's target (the window's atlas_card_target).
+const CLEANUP_OPS: Record<string, string> = { dedup_merge: "duplicate notes", archive_stale: "unused notes and skills", migrate_recall: "Recall notes" };
+export const cleanupOpLabel = (op = "") => CLEANUP_OPS[op] || "memory";
 
-const TRIGGER_KINDS: Record<string, string> = { err_sig: "an error", op_class: "an operation", path_glob: "a path" };
-export const triggerLine = (kind = "", key = "") => `Shown when ${TRIGGER_KINDS[kind] || kind || "a trigger"} matches ${key}`;
+// A triggered lesson's heading (the window's atlas_card_trigger_heading): a command (op_class), a
+// file (path_glob), else an error.
+export function triggerLine(kind = "", key = ""): string {
+  const what = kind === "op_class" ? "a command" : kind === "path_glob" ? "a file" : "an error";
+  const k = key.trim();
+  return k ? `Shown when ${what} matches ${k}:` : `Shown when ${what} matches:`;
+}
 
 // What a card is about: the skill, rule file, trigger, Case target or file.
 export function proposalTarget(p: AtlasWireProposal): string {
   const pl = p.payload ?? {};
   switch (p.kind) {
+    // the window's (atlas_card_target) for the new kinds
     case "skill_patch": {
-      const v = Number(pl.skill_base_version || 0);
-      return pl.skill_name ? (v > 0 ? `${pl.skill_name} (v${v} → v${v + 1})` : pl.skill_name) : "";
+      const name = p.skill_name || pl.skill_name || "";
+      const v = Number(p.skill_base_version || pl.skill_base_version || 0);
+      return v > 0 ? `${name} (v${v})` : name;
     }
-    case "rule_proposal":
-      return pl.rule_project_root ? `${baseName(pl.rule_project_root)} · ${pl.rule_target || ""}` : pl.rule_target || "";
+    case "rule_proposal": {
+      let file = pl.rule_target || "";
+      let kind = "global";
+      const c = file.indexOf(":");
+      if (c >= 0) [kind, file] = [file.slice(0, c), file.slice(c + 1)];
+      if (!file) file = "AGENTS.md";
+      return kind === "project" && pl.rule_project_root ? `${baseName(pl.rule_project_root)}/${file}` : `${kind} ${file}`;
+    }
     case "triggered_lesson":
-      return pl.project_tag || pl.trigger_key || "";
+      return pl.project_tag || "all projects";
     case "fix_brief":
-      return pl.fix_target_name || p.case?.target_name || pl.fix_target_kind || "";
+      return pl.fix_target_name || pl.fix_target_kind || "";
     case "hygiene_cleanup":
       return cleanupOpLabel(pl.cleanup_op);
     case "agents_md_promo":
@@ -141,27 +177,32 @@ export function proposalTarget(p: AtlasWireProposal): string {
   return p.target_file || p.case?.target_name || "";
 }
 
-// A hygiene card's item, "<action>:<id>:<version>:<arg>" (curator_sweep.odin curator_item): file (the
-// file the next items are in), keep, archive, promote (arg: user or memory) and skill (archive an
-// unused agent-made skill). Another action reads as itself.
+// A hygiene card's item, "<action>:<id>:<version>:<arg>" (curator_sweep.odin curator_item), in the
+// window's words (ui_atlas_inbox_cards.odin atlas_cleanup_item_text): file (a heading for the notes
+// after it; "" without one), keep, archive (arg: its file, or the note it is a copy of), promote and
+// skill. Another action reads as itself.
 export function cleanupItemLine(item: string): string {
   const parts = String(item || "").split(":");
-  const action = parts[0] || "";
-  const id = parts[1] || "";
+  if (parts.length < 4) return item;
+  const [action, id] = parts;
   const arg = parts.slice(3).join(":");
   switch (action) {
     case "file":
-      return `In ${arg || id}`;
+      return arg ? `In ${arg}:` : ""; // a heading for the notes that follow (dedup)
     case "keep":
-      return `Keep ${id}`;
+      return `Keep note ^${id} (the copy that stays)`;
     case "archive":
-      return `Archive ${id}`;
-    case "promote":
-      return `Promote ${id} to ${arg === "user" ? "USER.md" : "MEMORY.md"}`;
+      if (!arg) return `Archive note ^${id}`;
+      if (arg.includes("/") || arg.endsWith(".md")) return `Archive note ^${id} (${arg})`;
+      return `Archive note ^${id} (a copy of ^${arg})`; // dedup: arg is the note that stays
+    case "promote": {
+      const file = arg === "user" ? "USER.md" : arg === "memory" ? "MEMORY.md" : arg;
+      return file ? `Move note ^${id} to ${file} (read every session)` : `Move note ^${id} to every session`;
+    }
     case "skill":
-      return `Archive skill ${id}`;
+      return `Archive unused skill ${id}`;
   }
-  return [action, id].filter(Boolean).join(" ") + (arg ? ` (${arg})` : "");
+  return `${action} ${id}`;
 }
 
 // The refs to cite, once each (the Case's, then a fix brief's own).
@@ -195,13 +236,14 @@ const SOURCES: Record<string, string> = {
 export const sourceLabel = (s: string) => SOURCES[s] || s;
 
 const STATUSES: Record<string, string> = {
-  observed: "Observed",
-  investigating: "Investigating",
-  change_ready: "Change ready",
-  applied: "Being verified",
+  // the window's chips (ui_atlas_cases.odin atlas_case_status)
+  observed: "Open",
+  investigating: "Investigating…",
+  change_ready: "Fix waiting in Inbox",
+  applied: "Verifying",
   verified: "Verified",
-  no_effect: "No effect",
-  regressed: "Regressed",
+  no_effect: "Fix had no effect",
+  regressed: "Came back after fix",
   inconclusive: "Inconclusive",
   resolved: "Resolved",
   unverifiable: "Unverifiable",
@@ -251,9 +293,10 @@ export const caseMacNote = (c: AtlasWireCase) => (c.severity_tier === 1 ? MAC_IN
 // A muted Case's lines: "Muted for 12 more days", its reason, and when it lifts by itself.
 export function muteEndsLine(c: AtlasWireCase, nowS = Math.floor(Date.now() / 1000)): string {
   const ts = Number(c.mute_expires_ts || 0);
-  if (!ts) return "Muted";
-  const days = Math.max(0, Math.ceil((ts - nowS) / 86400));
-  return days > 0 ? `Muted for ${plural(days, "more day")}` : "Mute ends today";
+  if (ts <= 0) return "Muted";
+  const left = ts - nowS;
+  if (left < 86400) return "Muted for less than a day more"; // the window's atlas_case_muted_for
+  return `Muted for ${plural(Math.ceil(left / 86400), "more day")}`;
 }
 export const MUTE_AUTO_LIFT = "Lifts by itself if its rate doubles";
 

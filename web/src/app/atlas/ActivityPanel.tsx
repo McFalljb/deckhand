@@ -21,6 +21,7 @@ import {
   type LedgerListData,
   relTs,
 } from "./shared.ts";
+import { atlasOverview } from "./overview.ts";
 
 // The change log's kind filter: the kinds ledger_list takes (ledger.odin LEDGER_KIND_NAMES); a
 // rule is recorded as a prompt.
@@ -72,7 +73,7 @@ export function AtlasActivityPanel() {
       app.link.run(ledger),
       app.link.run({ type: "rejection_list" }),
       app.link.run({ type: "adoption_list" }),
-      app.link.run({ type: "atlas_overview" }),
+      atlasOverview(app).load(), // the one shared overview read (overview.ts)
     ]);
     if (seq !== seqRef.current) return;
     setLedgerLoading(false);
@@ -92,7 +93,9 @@ export function AtlasActivityPanel() {
       setAdoptions(parseAdoptionList(ar.data));
     }
     if (ov.ok && ov.data) setOverview(ov.data as AtlasOverviewData);
-    setListsMsg([rr, ar, ov].filter((r) => !r.ok).map((r) => r.error || "Could not load").join(" · "));
+    // the overview's error is the pinned strip's when one shows (said once)
+    const lists = atlasOverview(app).state.pinned ? [rr, ar] : [rr, ar, ov];
+    setListsMsg(lists.filter((r) => !r.ok).map((r) => r.error || "Could not load").join(" · "));
   };
 
   useEffect(() => {

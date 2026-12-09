@@ -4,9 +4,9 @@
 // subagent_profile): kind · target · "N min across M sessions (K repos)" · age, then the cause or
 // why, the kind's own body (from payload), the evidence refs (copyable text: a browser has no
 // transcript view to open them at their turn) and "Watching: …". Approve and Dismiss are at the Mac.
-// Loads use link.run: a failure shows inline (no toast) and clears the last list; when the overview
-// fails, the empty state says so instead of "Nothing needs you". Refresh also has the pinned strip
-// read again.
+// Loads use link.run: a failure shows inline (no toast) and clears the last list. The overview is the
+// one shared read (overview.ts), so Refresh also refreshes the pinned strip; when it fails the empty
+// state does not claim "Nothing needs you", and the error is said once: by the strip when one shows.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
@@ -21,17 +21,17 @@ import {
   proposalDeliveryFallback,
   warnLine,
 } from "./shared.ts";
-import { refreshAtlasPinned } from "./Pinned.tsx";
+import { atlasOverview, useAtlasOverview } from "./overview.ts";
 import {
   FIX_BRIEF_APPROVE,
   MAC_APPROVE,
   MAC_FIX_SESSION,
-  UNVERIFIED_SOURCE,
+  UNVERIFIED_INBOX,
   cleanupItemLine,
+  proposalCost,
   evidenceRefs,
   proposalKindLabel,
   proposalTarget,
-  reachLine,
   skillPatchLines,
   triggerLine,
   verifyingHeadline,
@@ -47,20 +47,19 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
   const [propLoading, setPropLoading] = useState(false);
   const [propMsg, setPropMsg] = useState("");
-  const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
-  const [ovErr, setOvErr] = useState("");
+  const shared = useAtlasOverview(app);
+  const overview: AtlasOverviewData | null = shared.ov;
+  const ovErr = shared.err;
   const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
   const seqRef = useRef(0);
 
   const loadProposals = async () => {
     const seq = ++seqRef.current;
     setPropLoading(true);
-    const [r, ov] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), app.link.run({ type: "atlas_overview" })]);
+    const [r, ov] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), atlasOverview(app).load()]);
     if (seq !== seqRef.current) return;
     setPropLoading(false);
     const ovData = ov.ok && ov.data ? (ov.data as AtlasOverviewData) : null;
-    setOverview(ovData);
-    setOvErr(ov.ok ? "" : ov.error || "Could not load Atlas's overview");
     if (!r.ok) {
       setProposals([]); // never the last list under a failed read
       setPropMsg(r.error || "Could not load Inbox suggestions");
@@ -94,10 +93,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
           type="button"
           class="btn small"
           disabled={propLoading}
-          onClick={() => {
-            refreshAtlasPinned();
-            void loadProposals();
-          }}
+          onClick={() => void loadProposals()}
         >
           {propLoading ? "Loading…" : "Refresh"}
         </button>
@@ -108,7 +104,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
           : "Review and approve on your Mac (click Take Back there if this browser holds the view)."}
       </p>
       {propMsg ? <p class="small atlas-warn-line atlas-wrap-text">{propMsg}</p> : null}
-      {ovErr ? <p class="small atlas-warn-line atlas-wrap-text">Atlas's overview: {ovErr}</p> : null}
+      {ovErr && !shared.pinned ? <p class="small atlas-warn-line atlas-wrap-text">Atlas's status: {ovErr}</p> : null}
       {propMsg || (ovErr && proposals.length === 0) ? null : proposals.length === 0 && !propLoading ? (
         <div class="atlas-card atlas-empty-card">
           {pendingRulesCount > 0 ? (
@@ -167,25 +163,23 @@ function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolea
   const pl = p.payload ?? {};
   const title = proposalTitle(p);
   const target = proposalTarget(p);
-  const reach = reachLine(p.case);
+  const reach = proposalCost(p);
   const isSkillPatch = p.kind === "skill" && !!p.skill_op;
   const patchLike = isSkillPatch || p.kind === "skill_patch"; // the old and the v2 skill patch
   const skillName = p.skill_name || pl.skill_name || "";
   const patchDisabled = patchLike && (!!p.skill_locked || !!p.patch_error);
   const ruleStale = p.kind === "rule_proposal" && !!p.stale;
-  // the warning line: a stale rule's reason; a patch error is its own line (the core repeats it here)
-  const conflict = ruleStale
-    ? p.conflict_note || "This rule proposal is out of date."
-    : p.patch_error && (p.conflict_note || "").includes(p.patch_error)
-      ? ""
-      : p.conflict_note;
-  const seen = Number(p.seen_sessions ?? 1);
-  const whyLine = seen > 1 && !reach ? (p.why ? `${p.why} · came up in ${seen} sessions` : `Came up in ${seen} sessions`) : p.why || "";
+  // the warning line: a stale rule's is in its body (KindBody); a patch error is its own line (the
+  // core repeats it here)
+  const conflict = ruleStale || (p.patch_error && (p.conflict_note || "").includes(p.patch_error)) ? "" : p.conflict_note;
+  const whyLine = p.why && p.why !== title ? p.why : "";
   const cause = p.kind === "fix_brief" ? pl.fix_cause || "" : "";
   // a fix brief's delivery already ends with the approval line (pending_proposals.odin)
   const delivery = v2 ? p.delivery || (p.kind === "fix_brief" ? FIX_BRIEF_APPROVE : "") : proposalDeliveryFallback(p);
   const fixSessionHere = p.kind === "fix_brief" && !!pl.fix_core_stamped && !pl.fix_unverified_source;
-  const unverified = p.kind === "fix_brief" && !!(pl.fix_unverified_source || p.case?.unverified_source);
+  // only a Case that is an unverified report (an unstamped papercut): the core marks every unstamped
+  // brief fix_unverified_source, a detector Case's and /learn's too (atlas_cases.odin)
+  const unverified = p.kind === "fix_brief" && !!p.case?.unverified_source;
   const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error || pl.rule_safety_loosening);
   const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
   const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
@@ -205,16 +199,20 @@ function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolea
       <strong class="atlas-card-title">{title}</strong>
       {cause ? <div class="small atlas-wrap-text">Cause: {cause}</div> : whyLine ? <div class="small muted atlas-wrap-text">{whyLine}</div> : null}
       {delivery ? <div class="small atlas-wrap-text">{delivery}</div> : null}
-      {unverified ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}
-      {v2 ? <KindBody p={p} /> : null}
-      {patchLike && p.skill_created_by === "user" ? <div class="small atlas-warn-line">You wrote this skill</div> : null}
+      {unverified ? <div class="small atlas-warn-line atlas-wrap-text">{UNVERIFIED_INBOX}</div> : null}
+      {/* the window's lines (ui_atlas_inbox_cards.odin: the v2 skill patch; the older skill edit) */}
+      {patchLike && p.skill_created_by === "user" ? <div class="small atlas-warn-line">{isSkillPatch ? "You wrote this skill" : "You wrote this skill."}</div> : null}
       {patchLike && p.skill_locked ? (
-        <div class="small atlas-warn-line atlas-wrap-text">{warnLine(`Skill ${skillName || "this skill"} is locked: unlock it before applying this edit`)}</div>
+        <div class="small atlas-warn-line atlas-wrap-text">
+          {isSkillPatch ? `⚠ Skill "${skillName}" is locked — unlock it before applying this edit` : "⚠ This skill is locked: unlock it before applying the patch."}
+        </div>
       ) : null}
       {patchLike && p.patch_error ? <div class="small atlas-warn-line atlas-wrap-text">{warnLine(p.patch_error)}</div> : null}
-      {patchLike && p.stale && !patchDisabled ? (
-        <div class="small atlas-warn-line">Skill updated since proposed — showing fresh diff against current body.</div>
+      {isSkillPatch && p.stale && !patchDisabled ? <div class="small atlas-warn-line">Skill updated since proposed — showing fresh diff against current body.</div> : null}
+      {!isSkillPatch && patchLike && p.stale && !p.patch_error ? (
+        <div class="small atlas-warn-line">The skill changed since this was proposed: the diff is against its current text.</div>
       ) : null}
+      {v2 ? <KindBody p={p} /> : null}
       {!open && conflict ? (
         <div class="small atlas-warn-line atlas-wrap-text">{warnLine(conflict)}</div>
       ) : !open && p.similar_to ? (
@@ -281,15 +279,17 @@ function KindBody({ p }: { p: ProposalItem }) {
     case "rule_proposal":
       return (
         <>
+          {/* the window's: why it is stale (the pending rule is gone or already decided) */}
+          {p.stale ? <div class="small atlas-warn-line atlas-wrap-text">{warnLine(p.conflict_note || p.delivery || "This rule proposal is no longer pending.")}</div> : null}
           {pl.rule_safety_loosening ? <div class="small atlas-warn-line">⚠ Loosens a safety rule</div> : null}
-          {pl.rule_text && !p.stale ? <DiffBox lines={pl.rule_text.split("\n").map((ln) => `+ ${ln}`)} /> : null}
+          {pl.rule_text ? <DiffBox lines={pl.rule_text.split("\n").map((ln) => `+ ${ln}`)} /> : null}
         </>
       );
     case "triggered_lesson":
       return (
         <>
-          {pl.trigger_key ? <div class="small muted atlas-wrap-text">{triggerLine(pl.trigger_kind, pl.trigger_key)}</div> : null}
-          {pl.mem_text ? <pre class="atlas-diff-box">{pl.mem_text}</pre> : null}
+          <div class="small muted atlas-wrap-text">{triggerLine(pl.trigger_kind, pl.trigger_key)}</div>
+          {pl.mem_text ? <DiffBox lines={pl.mem_text.trim().split("\n").map((ln) => `+ ${ln}`)} /> : null}
         </>
       );
     case "fix_brief":
@@ -300,15 +300,16 @@ function KindBody({ p }: { p: ProposalItem }) {
         </>
       ) : null;
     case "hygiene_cleanup": {
-      const items = Array.isArray(pl.cleanup_items) ? pl.cleanup_items : [];
+      // a "file" item heads the notes after it (the window's atlas_cleanup_item_text); "" is skipped
+      const items = (Array.isArray(pl.cleanup_items) ? pl.cleanup_items : []).map((it) => ({ text: cleanupItemLine(it), file: it.startsWith("file:") })).filter((it) => it.text);
       return (
         <>
           {pl.cleanup_preview ? <pre class="atlas-diff-box">{pl.cleanup_preview}</pre> : null}
           {items.length ? (
             <ul class="atlas-cleanup-list">
               {items.map((it, i) => (
-                <li key={i} class="small atlas-wrap-text">
-                  {cleanupItemLine(it)}
+                <li key={i} class={"small atlas-wrap-text" + (it.file ? " atlas-cleanup-file" : "")}>
+                  {it.text}
                 </li>
               ))}
             </ul>

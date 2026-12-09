@@ -274,6 +274,8 @@ export function PhoneSession({ id }: { id: number }) {
         <IconButton icon="more" label="Session menu" run={menu} />
       </header>
       <PhoneStrip s={s} active={tab?.id ?? 0} />
+      {/* the Atlas session's (as the desktop's, App.tsx): every Atlas view; the drawer has its own */}
+      {s.home && !drawerShown(app.phone, app.overlay, !!store.homeOpen) ? <AtlasPinned /> : null}
       {tab && !files ? <TabBars tab={tab} /> : null}
       {files ? (
         <div class="phone-term">
@@ -308,12 +310,7 @@ export function PhoneSession({ id }: { id: number }) {
       ) : (
         <div class="phone-term">
           {atlasViewOf(tab) ? (
-            <div class="atlas-home atlas-home-phone">
-              <AtlasPinned />
-              <div class="atlas-home-view">
-                <AtlasViewPanel view={atlasViewOf(tab)!} phone />
-              </div>
-            </div>
+            <AtlasViewPanel view={atlasViewOf(tab)!} phone />
           ) : tabKind(tab) === "changes_tab" ? (
             <ChangesView s={s} tab={tab} />
           ) : fileTabPath(tab) ? (

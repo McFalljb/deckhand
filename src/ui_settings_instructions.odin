@@ -1,10 +1,12 @@
 package main
 
-// Settings -> Instructions page:
-//   - Reuses atlas_instructions_section (atlas_page.res[.Instructions] & atlas_inst_* ops — zero duplication!)
-//   - Focused Project Instructions card (AGENTS.md / CLAUDE.md status + Open)
-//   - Propose repo AGENTS.md interactive 2-step flow calling core.Agents_Md_Propose
-//     (dry-run preview with unified diff + preview_digest CAS, then explicit Apply)
+// Settings › Instructions page:
+//   - Reuses atlas_instructions_section (atlas_page.res[.Instructions] & atlas_inst_* ops)
+//   - The repository's AGENTS.md card (AGENTS.md / CLAUDE.md status + Open; the project from the
+//     one project picker, sp_project_options)
+//   - Suggest additions to it: a 2-step flow calling core.Agents_Md_Propose (a dry run with the
+//     whole diff in a scroll box + preview_digest CAS, then an explicit Add)
+//   - Links to Atlas's learned rules (Insights & Problems) and adoption backups (Activity & Audit)
 
 import "base:runtime"
 import "core:fmt"
@@ -169,35 +171,25 @@ sp_inst_async_clear :: proc(abandon := false) {
 	sp_inst_propose.applying = false
 }
 
+// The one project picker's options (sp_project_options), one to pick: a repository has one AGENTS.md.
 @(private = "file")
 sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 	cur := sp_inst_effective_project(context.temp_allocator)
-	opts := make([dynamic]Picker_Option, 0, len(state.projects), context.temp_allocator)
-	seen := make(map[string]bool, len(state.projects), context.temp_allocator)
-	for p in state.projects {
-		if p.machine != 0 || p.group != .Projects || p.temp || p.cwd == "" do continue
-		canon := core.scope_canonical_project(p.cwd, context.temp_allocator)
-		if canon == "" || seen[canon] do continue
-		seen[canon] = true
-		append(&opts, Picker_Option{
-			id      = canon,
-			label   = core.project_name(p),
-			detail  = core.fs_display(canon),
-			checked = canon == cur,
-		})
-	}
+	sel := cur != "" ? []string{cur} : nil
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {sp_inst_set_project(val)}
+	dpi := app.dpi > 0 ? app.dpi : 1
+	max_w := sp_project_picker_max_w(ui_win_w / dpi)
 	picker_open_with({
 		mode        = .Single,
 		kind        = .Custom,
 		cb          = {on_pick = on_pick},
 		anchor      = anchor,
 		searchable  = true,
-		placeholder = "Choose local project…",
+		placeholder = "Search projects…",
 		empty_text  = "No local projects found",
-		min_w       = 280,
-		max_w       = 440,
-	}, opts[:])
+		min_w       = min(280, max_w),
+		max_w       = max_w,
+	}, sp_project_options(sel))
 }
 
 // ---- Instructions page layout ----
@@ -214,30 +206,30 @@ sp_section_instructions :: proc(w: f32) {
 
 	// Focused Project Instructions & Propose repo AGENTS.md
 	proj := sp_inst_effective_project(context.temp_allocator)
-	proj_name := proj != "" ? filepath.base(proj) : "None selected"
+	proj_name := proj != "" ? filepath.base(proj) : "None picked"
 	room := max(w - px(2 * SP_3), px(120))
-	if sp_card("Repository AGENTS.md & Proposal", width = w) {
+	if sp_card("Repository AGENTS.md", width = w) {
 		if proj != "" {
 			agents_p := fmt.tprintf("%s/AGENTS.md", proj)
 			claude_p := fmt.tprintf("%s/CLAUDE.md", proj)
 			has_a := os.exists(agents_p)
 			has_c := os.exists(claude_p)
-			status_s := has_a && has_c ? "AGENTS.md & CLAUDE.md present" : (has_a ? "AGENTS.md present" : (has_c ? "CLAUDE.md present" : "No repo AGENTS.md yet"))
+			status_s := has_a && has_c ? "has AGENTS.md and CLAUDE.md" : (has_a ? "has AGENTS.md" : (has_c ? "has CLAUDE.md, no AGENTS.md" : "no AGENTS.md yet"))
 			bw := sp_ex_btn_w("Choose project ▾") + (has_a ? sp_ex_btn_w("Open AGENTS.md") + px(SP_1) : 0)
 			if sp_row(fmt.tprintf("Project: %s", proj_name), fmt.tprintf("%s · %s", core.fs_display(proj), status_s), stack = true, controls_w = bw) {
 				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
 				if has_a do sp_ex_btn(clay.ID("sp_inst_repo_open"), "Open AGENTS.md", {kind = .Inst_Repo_Open})
 			}
 		} else {
-			if sp_row("Repository project", "No local git project focused. Choose a project to propose learned conventions for its AGENTS.md.", controls_w = sp_ex_btn_w("Choose project ▾")) {
+			if sp_row("Project", "No project picked. Pick a local git project to suggest additions to its AGENTS.md.", controls_w = sp_ex_btn_w("Choose project ▾")) {
 				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
 			}
 		}
 
 		// Propose repo AGENTS.md controls
 		busy_prev := sp_inst_propose.op.active && !sp_inst_propose.applying
-		prev_lbl := busy_prev ? "Previewing…" : "Propose repo AGENTS.md"
-		if sp_row("Propose repo AGENTS.md", "Collect durable user-approved conventions for this repo and preview a minimal unified diff (never commits or pushes).", controls_w = sp_ex_btn_w(prev_lbl)) {
+		prev_lbl := busy_prev ? "Previewing…" : "Preview suggestions"
+		if sp_row("Suggest additions", "Gathers the conventions you approved for this repository and shows the change to its AGENTS.md first. Deckhand never commits or pushes it.", controls_w = sp_ex_btn_w(prev_lbl)) {
 			sp_ex_btn(clay.ID("sp_inst_prop_prev"), prev_lbl, {kind = .Inst_Propose_Preview}, primary = !sp_inst_propose.has_preview, disabled = sp_inst_propose.op.active || proj == "")
 		}
 
@@ -254,37 +246,47 @@ sp_section_instructions :: proc(w: f32) {
 			}) {
 				summary := ""
 				if sp_inst_propose.added_count > 0 {
-					summary = fmt.tprintf("%d new convention(s) to add (%d already covered) → %s", sp_inst_propose.added_count, sp_inst_propose.already_covered, core.fs_display(sp_inst_propose.target_path))
+					summary = fmt.tprintf("%d new %s to add to %s (%d already there).", sp_inst_propose.added_count, sp_inst_propose.added_count == 1 ? "convention" : "conventions", core.fs_display(sp_inst_propose.target_path), sp_inst_propose.already_covered)
 				} else {
-					summary = fmt.tprintf("No new conventions to add (%d already covered in repo instructions).", sp_inst_propose.already_covered)
+					summary = fmt.tprintf("Nothing new to add: the repository's instructions already have all %d.", sp_inst_propose.already_covered)
 				}
 				lines, _ := wrap_clip(summary, room, 2, FONT_UI_SMALL)
 				clay.TextDynamic(lines, txt_wrap(sp_inst_propose.added_count > 0 ? th.text : th.text_muted, FONT_UI_SMALL))
 				if sp_inst_propose.diff != "" {
-					if clay.UI()({
-						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))},
-						backgroundColor = cc(th.bg_field),
-						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-					}) {
-						diff_cut := core.cut_utf8(sp_inst_propose.diff, 2000)
-						dlines, _ := wrap_clip(diff_cut, max(px(80), room - px(2 * SP_2)), 20, FONT_MONO)
-						clay.TextDynamic(dlines, txt_wrap(th.text_secondary, FONT_MONO))
-					}
+					// all of it, in a box that scrolls on its own (never cut)
+					sp_scroll_box(clay.ID("sp_inst_prop_diff"), sp_inst_propose.diff, room)
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					if sp_inst_propose.added_count > 0 {
 						busy_app := sp_inst_propose.op.active && sp_inst_propose.applying
-						sp_ex_btn(clay.ID("sp_inst_prop_apply"), busy_app ? "Applying…" : "Apply to AGENTS.md", {kind = .Inst_Propose_Apply}, primary = true, disabled = sp_inst_propose.op.active)
+						sp_ex_btn(clay.ID("sp_inst_prop_apply"), busy_app ? "Adding…" : "Add to AGENTS.md", {kind = .Inst_Propose_Apply}, primary = true, disabled = sp_inst_propose.op.active)
 					}
 					sp_ex_btn(clay.ID("sp_inst_prop_cancel"), "Dismiss", {kind = .Inst_Propose_Cancel}, disabled = sp_inst_propose.op.active)
 				}
 			}
 		}
 	}
+	sp_inst_links_card(w)
+}
+
+// Where Atlas keeps what it learned for instructions, and the backups an adoption leaves.
+@(private = "file")
+sp_inst_links_card :: proc(w: f32) {
+	if sp_card("Learned rules & backups", width = w) {
+		bw := sp_ex_btn_w("Learned rules →") + sp_ex_btn_w("Adoption backups →") + px(SP_2)
+		if sp_row("In Atlas", "Rules Atlas learned from your sessions are in Insights & Problems; the backups an adoption left, to undo it, are in Activity & Audit.", controls_w = bw) {
+			sp_ex_btn(clay.ID("sp_inst_rules"), "Learned rules →", {kind = .Inst_Open_Rules}, tip = "Atlas › Insights & Problems")
+			sp_ex_btn(clay.ID("sp_inst_backups"), "Adoption backups →", {kind = .Inst_Open_Backups}, tip = "Atlas › Activity & Audit")
+		}
+	}
 }
 
 sp_inst_click :: proc(h: Hit_Spage_Ex) -> bool {
 	#partial switch h.kind {
+	case .Inst_Open_Rules:
+		atlas_page_open(.Insights)
+	case .Inst_Open_Backups:
+		atlas_page_open(.History_Safety)
 	case .Inst_Propose_Project_Pick:
 		sp_inst_open_project_picker(anchor_of(clay.ID("sp_inst_proj_pick"), app.pointer))
 	case .Inst_Repo_Open:

@@ -2103,6 +2103,7 @@ Hit :: union {
 	Hit_Machine_More, // its header's "…": its menu
 	Hit_Machine_Add, // + Add a machine…
 	Hit_Machine_Add_Folder, // + Add folder on <machine>… (its empty list)
+	Hit_Forget_Missing, // Show hidden's "Remove missing projects…": Settings › Folders (ui_sidebar.odin)
 	Hit_Usage_Row, // a USAGE row: hover and click to open the Usage page (ui_usage.odin)
 	Hit_Usage_Open, // right sidebar USAGE header's Details button (ui_usage_page.odin)
 	Hit_Upage, // the full Usage page's controls (ui_usage_page.odin)
@@ -2184,6 +2185,7 @@ Hit_Machine_Head :: distinct u64 // a machine's header (machine number)
 Hit_Machine_More :: distinct u64 // another machine's header's "…" (machine number)
 Hit_Machine_Add :: struct {}
 Hit_Machine_Add_Folder :: distinct u64 // machine number
+Hit_Forget_Missing :: struct {}
 Hit_Usage_Row :: distinct int // a USAGE row (index into state.usage): its hover (ui_usage.odin)
 Hit_Button :: distinct Button
 Hit_Pop :: distinct Pop_Item

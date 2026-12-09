@@ -1328,6 +1328,10 @@ projects_section :: proc(cs: ^core.Open_Session, text_w_max, row_w: f32) {
 		}
 		if selected do project_sessions(p, cs, text_w_max, indent)
 	}
+	// Show hidden lists the missing folders: a way to clean them out (Settings › Folders)
+	if state.sidebar.show_hidden && sp_missing_project_count() > 0 {
+		action_row(clay.ID("forgetmissing"), Hit_Forget_Missing{}, .None, "Remove missing projects…", 0, text_w_max)
+	}
 }
 
 @(private = "file")
@@ -1852,6 +1856,7 @@ sidebar_hit :: proc() -> Hit {
 	}
 	for m in state.machines do if clay.PointerOver(clay.ID("machfolder", u32(m.no))) do return Hit_Machine_Add_Folder(m.no)
 	if clay.PointerOver(clay.ID("machadd")) do return Hit_Machine_Add{}
+	if clay.PointerOver(clay.ID("forgetmissing")) do return Hit_Forget_Missing{}
 	for id, i in drawn.proj {
 		if clay.PointerOver(clay.ID("projkids", u32(i))) do return Hit_Kids(id)
 		if clay.PointerOver(clay.ID("projpin", u32(i))) do return Hit_Pin_Project(id)
@@ -1957,6 +1962,8 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 		session_info_menu(string(h))
 	case Hit_New_Job_In:
 		if p := core.find_project(u64(h)); p != nil do ui_do(core.Job_Sheet{open = true, for_project = core.path_tilde(p.cwd)})
+	case Hit_Forget_Missing:
+		settings_page_open_card(.Sessions, "Folders") // its Remove missing projects row
 	case Hit_Show_More:
 		if int(h) == 0 do tree.all_sessions = true
 		else do tree.all_chats = true

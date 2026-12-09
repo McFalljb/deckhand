@@ -1049,8 +1049,9 @@ right sidebar (regular sessions, Chats, and Atlas Control Center) in the native 
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
 - **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
   context, the choices, your answer and the footer's message), and the card's body scrolls while
-  **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting
-  or an input method's text scrolls it back into view, keeping the line you are typing on screen.
+  **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,
+  an input method's text, the arrow keys, **Home**/**End**, ⌘←/⌘→, **Delete** and **Backspace**
+  scroll it back into view, keeping the line with the caret on screen.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
   arrive together as one follow-up message when the turn finishes normally (or start a turn
   immediately if the agent is idle). If you stop the agent with **Esc** or navigate with `/tree`,

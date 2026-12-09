@@ -82,6 +82,22 @@ Subagent_Profile_Delete :: struct {
 	expected_hash: string `cmd:"omit,red=bytes"`,
 }
 
+// Moves a custom profile to <agents dir>/.archived/<slug>.md (archived=true) or back (false).
+Subagent_Profile_Archive :: struct {
+	role:          string `cmd:"red=bytes"`,
+	scope:         string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
+	project_cwd:   string `cmd:"omit,red=bytes"`, // registered local project path when scope == "project"
+	expected_hash: string `cmd:"omit,red=bytes"`, // optional CAS: SHA-256 hex of the file being moved
+	archived:      bool,
+}
+
+// Permanently deletes an archived custom profile (<agents dir>/.archived/<slug>.md).
+Subagent_Profile_Purge :: struct {
+	role:        string `cmd:"red=bytes"`,
+	scope:       string `cmd:"omit,red=bytes"`, // "" | "global" | "project"
+	project_cwd: string `cmd:"omit,red=bytes"`, // registered local project path when scope == "project"
+}
+
 Subagent_Adopt :: struct {
 	source_path:    string `cmd:"red=bytes"`,
 	slug:           string `cmd:"omit,red=bytes"`,
@@ -103,6 +119,10 @@ SUBAGENT_PROFILE_RAW_READ_CAP :: 128 * 1024
 SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT :: 64
 SUBAGENT_CUSTOM_FILES_MAX_TOTAL :: 128
 SUBAGENT_CUSTOM_READ_CAP :: 64 * 1024
+// Archived custom profiles (subagent_profile_archive): <agents dir>/.archived/<slug>.md. Every scan of
+// an agents folder (profiles, exports, shadowing, pi's agents.ts) reads only its top-level *.md and
+// skips dot names, so an archived profile is never loaded.
+SUBAGENT_ARCHIVED_DIR :: ".archived"
 
 SUBAGENT_DEFAULT_WORKER     :: #load("../../integrations/pi/lib/agent-defaults/worker.md", string)
 SUBAGENT_DEFAULT_REVIEWER   :: #load("../../integrations/pi/lib/agent-defaults/reviewer.md", string)
@@ -311,6 +331,7 @@ Subagent_Profile_View :: struct {
 	lines:            int,
 	estimated_tokens: int,
 	shadowed_by:      []Subagent_Shadow_Info,
+	archived_ts:      i64, // an archived profile (agents/.archived/): its file's mtime, unix seconds; 0 = active
 }
 
 Subagent_Custom_File :: struct {
@@ -733,9 +754,10 @@ subagent_load_role_profile :: proc(m: Subagent_Role_Meta, allocator := context.t
 }
 
 // Loads all custom Deckhand-managed subagent `.md` files from `<notes_root>/instructions/agents/*.md`
-// (excluding the 4 built-in roles, symlinks, hidden files, invalid slugs, and credential files).
+// (excluding the 4 built-in roles, symlinks, hidden files, invalid slugs, and credential files);
+// archived: the ones in `agents/.archived/` instead (subagent_profile_archive), with archived_ts.
 @(private = "package")
-subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocator) -> [dynamic]Subagent_Profile_View {
+subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocator, archived := false) -> [dynamic]Subagent_Profile_View {
 	out := make([dynamic]Subagent_Profile_View, 0, 4, allocator)
 	adir_disp := subagent_profiles_dir(context.temp_allocator)
 	notes_root := memory_notes_root_dir(context.temp_allocator)
@@ -748,6 +770,11 @@ subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocato
 	if !inst_ok do return out
 
 	real_adir := fmt.tprintf("%s/agents", idir)
+	if archived {
+		if ok, _, _ := subagent_verify_dir_nofollow(real_adir); !ok do return out
+		real_adir = fmt.tprintf("%s/%s", real_adir, SUBAGENT_ARCHIVED_DIR)
+		adir_disp = adir_disp != "" ? fmt.tprintf("%s/%s", adir_disp, SUBAGENT_ARCHIVED_DIR) : ""
+	}
 	ag_ok, ag_dev, ag_ino := subagent_verify_dir_nofollow(real_adir)
 	if !ag_ok do return out
 
@@ -788,6 +815,7 @@ subagent_load_custom_managed_profiles :: proc(allocator := context.temp_allocato
 		disp_path := adir_disp != "" ? fmt.aprintf("%s/%s.md", adir_disp, stem, allocator = allocator) : strings.clone(file_path, allocator)
 
 		append(&out, Subagent_Profile_View {
+			archived_ts      = archived ? subagent_file_mtime(file_path) : 0,
 			role             = slug_copy,
 			slug             = slug_copy,
 			is_builtin       = false,
@@ -855,9 +883,10 @@ subagent_resolve_registered_project :: proc(project_cwd: string, allocator := co
 }
 
 // Loads all Deckhand project-scoped subagent `.md` files from registered local projects'
-// `<proj>/.deckhand/agents/*.md` (symlink-safe, bounded, alphabetically sorted).
+// `<proj>/.deckhand/agents/*.md` (symlink-safe, bounded, alphabetically sorted); archived: the
+// ones in `.deckhand/agents/.archived/` instead, with archived_ts.
 @(private = "package")
-subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator) -> [dynamic]Subagent_Profile_View {
+subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator, archived := false) -> [dynamic]Subagent_Profile_View {
 	out := make([dynamic]Subagent_Profile_View, 0, 4, allocator)
 	seen_projs := make(map[string]bool, 8, context.temp_allocator)
 
@@ -874,6 +903,10 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 		if !dh_ok do continue
 
 		ag_dir := fmt.tprintf("%s/agents", dh_dir)
+		if archived {
+			if ok, _, _ := subagent_verify_dir_nofollow(ag_dir); !ok do continue
+			ag_dir = fmt.tprintf("%s/%s", ag_dir, SUBAGENT_ARCHIVED_DIR)
+		}
 		ag_ok, ag_dev, ag_ino := subagent_verify_dir_nofollow(ag_dir)
 		if !ag_ok do continue
 
@@ -912,6 +945,7 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 			slug_copy := strings.clone(stem, allocator)
 
 			append(&out, Subagent_Profile_View {
+				archived_ts      = archived ? subagent_file_mtime(file_path) : 0,
 				role             = slug_copy,
 				slug             = slug_copy,
 				is_builtin       = false,
@@ -1312,7 +1346,16 @@ subagent_write_profile_view_json :: proc(b: ^strings.Builder, v: Subagent_Profil
 	strings.write_string(b, `,"hash":`); json_quote(b, v.hash)
 	fmt.sbprintf(b, `,"bytes":%d,"lines":%d,"estimated_tokens":%d,"shadowed_by":`, v.bytes, v.lines, v.estimated_tokens)
 	subagent_write_shadow_array_json(b, v.shadowed_by)
+	if v.archived_ts > 0 do fmt.sbprintf(b, `,"archived_ts":%d`, v.archived_ts)
 	strings.write_byte(b, '}')
+}
+
+// A file's modification time, unix seconds (0: cannot stat it).
+@(private = "file")
+subagent_file_mtime :: proc(path: string) -> i64 {
+	fi, err := os.lstat(path, context.temp_allocator)
+	if err != nil do return 0
+	return time.time_to_unix(fi.modification_time)
 }
 
 subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) -> (Result, bool) {
@@ -1357,30 +1400,41 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		}
 		append(&all_profiles, v)
 	}
-	for cv_in in custom_managed {
-		cv := cv_in
-		if scoped {
-			if len(cv.projects) > 0 {
-				kept_p := make([dynamic]string, 0, len(cv.projects), context.temp_allocator)
-				if caller_canon != "" {
-					for sp in cv.projects {
-						if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+	// The archived custom profiles (agents/.archived/) go to `archived`, filtered for the caller as
+	// the active ones are.
+	archived := make([dynamic]Subagent_Profile_View, 0, 4, context.temp_allocator)
+	archived_custom := subagent_load_custom_managed_profiles(context.temp_allocator, archived = true)
+	for list, li in ([2][]Subagent_Profile_View{custom_managed[:], archived_custom[:]}) {
+		dest := li == 0 ? &all_profiles : &archived
+		for cv_in in list {
+			cv := cv_in
+			if scoped {
+				if len(cv.projects) > 0 {
+					kept_p := make([dynamic]string, 0, len(cv.projects), context.temp_allocator)
+					if caller_canon != "" {
+						for sp in cv.projects {
+							if scope_project_entry_matches(sp, caller_canon) do append(&kept_p, sp)
+						}
 					}
+					if len(kept_p) == 0 do continue
+					cv.projects = kept_p[:]
 				}
-				if len(kept_p) == 0 do continue
-				cv.projects = kept_p[:]
+			} else if global_only {
+				if len(cv.projects) > 0 do continue
 			}
-		} else if global_only {
-			if len(cv.projects) > 0 do continue
+			append(dest, cv)
 		}
-		append(&all_profiles, cv)
 	}
 	if !global_only {
-		for pv in project_managed {
-			if scoped {
-				if caller_canon == "" || !scope_project_entry_matches(pv.project_path, caller_canon) do continue
+		archived_project := subagent_load_project_managed_profiles(context.temp_allocator, archived = true)
+		for list, li in ([2][]Subagent_Profile_View{project_managed[:], archived_project[:]}) {
+			dest := li == 0 ? &all_profiles : &archived
+			for pv in list {
+				if scoped {
+					if caller_canon == "" || !scope_project_entry_matches(pv.project_path, caller_canon) do continue
+				}
+				append(dest, pv)
 			}
-			append(&all_profiles, pv)
 		}
 	}
 
@@ -1402,6 +1456,11 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 	strings.write_string(&b, `{"agents_dir":`); json_quote(&b, adir)
 	strings.write_string(&b, `,"profiles":[`)
 	for v, i in all_profiles {
+		if i > 0 do strings.write_byte(&b, ',')
+		subagent_write_profile_view_json(&b, v)
+	}
+	strings.write_string(&b, `],"archived":[`)
+	for v, i in archived {
 		if i > 0 do strings.write_byte(&b, ',')
 		subagent_write_profile_view_json(&b, v)
 	}
@@ -2238,6 +2297,142 @@ subagent_profile_delete_apply :: proc(c: Subagent_Profile_Delete, caller: Caller
 	strings.write_string(&b, `,"project_path":`); json_quote(&b, tp.project_path)
 	strings.write_string(&b, `,"path":`); json_quote(&b, tp.abs_path)
 	fmt.sbprintf(&b, `,"deleted":true,"reset_builtin":%s,"change_id":%d}`, is_builtin ? "true" : "false", cid)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// The archived copy of tp's profile: <agents dir>/.archived and <agents dir>/.archived/<slug>.md.
+// Refuses a symlinked or non-directory .archived folder and a symlinked archived file.
+@(private = "file")
+subagent_archived_paths :: proc(tp: Subagent_Target_Paths, slug: string) -> (dir, path, err: string) {
+	dir = fmt.tprintf("%s/%s", tp.agents_dir, SUBAGENT_ARCHIVED_DIR)
+	path = fmt.tprintf("%s/%s.md", dir, slug)
+	if memory_is_symlink_path(dir) do return "", "", "archived profiles directory is a symlink"
+	if os.exists(dir) {
+		if ok, _, _ := subagent_verify_dir_nofollow(dir); !ok do return "", "", "archived profiles directory is not a safe directory"
+	}
+	if memory_is_symlink_path(path) do return "", "", "archived subagent profile is a symlink"
+	return dir, path, ""
+}
+
+// Resolves a custom profile's paths for archive and purge: a valid slug, never a built-in role's
+// global profile (those are reset, not archived), the agents folders checked as safe. Caller holds rules_mu.
+@(private = "file")
+subagent_custom_target_locked :: proc(role, scope, project_cwd: string) -> (slug: string, tp: Subagent_Target_Paths, arch_dir, arch_path, err: string) {
+	slug = strings.to_lower(strings.trim_space(role), context.temp_allocator)
+	sc := strings.to_lower(strings.trim_space(scope), context.temp_allocator)
+	if sc == "" do sc = "global"
+	if !subagent_slug_valid(slug) do return "", {}, "", "", "role must be a valid custom profile slug"
+	if _, is_bi := subagent_role_meta(slug); is_bi && sc == "global" {
+		return "", {}, "", "", fmt.tprintf("%q is a built-in profile: built-in profiles can't be archived or deleted; use Reset to default", slug)
+	}
+	tperr: string
+	tp, tperr = subagent_resolve_target_paths(sc, project_cwd, slug, context.temp_allocator)
+	if tperr != "" do return "", {}, "", "", tperr
+	if os.is_dir(tp.parent_dir) {
+		if ok, _, _ := subagent_verify_dir_nofollow(tp.parent_dir); !ok do return "", {}, "", "", "parent directory is not a safe directory"
+	}
+	if os.is_dir(tp.agents_dir) {
+		if ok, _, _ := subagent_verify_dir_nofollow(tp.agents_dir); !ok do return "", {}, "", "", "agents directory is not a safe directory"
+	}
+	arch_dir, arch_path, err = subagent_archived_paths(tp, slug)
+	return
+}
+
+// archived=true: copies the custom profile to .archived/<slug>.md, then removes the active file
+// through the ledger as subagent_profile_delete does (undoable: Undo brings the active profile
+// back, and the archived copy stays in Archived). archived=false: writes the archived text back
+// as the active profile (a recorded ledger change, not undoable: archive it again) and removes
+// the archived copy. Each refuses when the other copy exists.
+subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can archive Deckhand subagent profiles"), false
+	}
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	slug, tp, arch_dir, arch_path, perr := subagent_custom_target_locked(c.role, c.scope, c.project_cwd)
+	if perr != "" do return fail(perr), false
+	active_exists := os.exists(tp.abs_path) || memory_is_symlink_path(tp.abs_path)
+	arch_exists := os.exists(arch_path)
+
+	if c.archived {
+		if !active_exists do return fail(fmt.tprintf("custom subagent profile %q not found", slug)), false
+		raw, _, ex, rerr := subagent_read_file_bounded_nofollow(tp.abs_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
+		if rerr != "" do return fail(rerr), false
+		if !ex do return fail(fmt.tprintf("custom subagent profile %q not found", slug)), false
+		if c.expected_hash != "" && customization_sha256_hex(raw, context.temp_allocator) != c.expected_hash {
+			return fail("subagent profile changed on disk (expected_hash mismatch)"), false
+		}
+		if arch_exists {
+			return fail(fmt.tprintf("an archived profile named %q already exists: restore it or delete it permanently first", slug)), false
+		}
+		real_arch_dir, derr := memory_ensure_dir_nofollow(arch_dir)
+		if derr != "" do return fail(derr), false
+		arch_real_path := fmt.tprintf("%s/%s.md", real_arch_dir, slug)
+		if wok, werr := memory_write_atomic(real_arch_dir, arch_real_path, raw); !wok do return fail(werr), false
+		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key))
+		if !uok {
+			_ = posix.unlink(strings.clone_to_cstring(arch_real_path, context.temp_allocator))
+			return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before archiving"), false
+		}
+	} else {
+		if !arch_exists do return fail(fmt.tprintf("no archived subagent profile named %q", slug)), false
+		raw, _, ex, rerr := subagent_read_file_bounded_nofollow(arch_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
+		if rerr != "" do return fail(rerr), false
+		if !ex do return fail(fmt.tprintf("no archived subagent profile named %q", slug)), false
+		if c.expected_hash != "" && customization_sha256_hex(raw, context.temp_allocator) != c.expected_hash {
+			return fail("archived subagent profile changed on disk (expected_hash mismatch)"), false
+		}
+		if active_exists {
+			return fail(fmt.tprintf("An active profile named %q exists: delete or rename it, or delete the archived copy permanently", slug)), false
+		}
+		if len(raw) > SUBAGENT_PROFILE_MAX_BYTES {
+			return fail(fmt.tprintf("subagent profile exceeds %d-byte limit", SUBAGENT_PROFILE_MAX_BYTES)), false
+		}
+		_, _, cerr := subagent_commit_profile_locked(tp, slug, raw, "", false, "user restored archived subagent profile", fmt.tprintf("restored %s from archive", tp.rel_key))
+		if cerr != "" do return fail(cerr), false
+		if posix.unlink(strings.clone_to_cstring(arch_path, context.temp_allocator)) != .OK {
+			return fail(fmt.tprintf("profile %q was restored, but its archived copy could not be removed", slug)), false
+		}
+	}
+	memory_sync_trigger()
+	if tp.scope_kind == "global" {
+		claude_reload_note_save(tp.abs_path)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"role":`); json_quote(&b, slug)
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// The why of an archive's ledger change: a purge drops the entry only while that is its current change.
+SUBAGENT_ARCHIVE_WHY :: "user archived custom subagent profile"
+
+// Deletes an archived custom profile for good; the ledger records it (not undoable).
+subagent_profile_purge_apply :: proc(c: Subagent_Profile_Purge, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can delete Deckhand subagent profiles"), false
+	}
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+
+	slug, tp, _, arch_path, perr := subagent_custom_target_locked(c.role, c.scope, c.project_cwd)
+	if perr != "" do return fail(perr), false
+	lst: posix.stat_t
+	cpath := strings.clone_to_cstring(arch_path, context.temp_allocator)
+	if posix.lstat(cpath, &lst) != .OK do return fail(fmt.tprintf("no archived subagent profile named %q", slug)), false
+	if !posix.S_ISREG(lst.st_mode) do return fail("archived subagent profile is not a regular file"), false
+	if posix.unlink(cpath) != .OK do return fail(fmt.tprintf("cannot delete archived subagent profile: %s", posix.strerror(posix.errno()))), false
+	// The ledger's entry for the slug holds the archive's undo snapshot: dropped with a non-undoable
+	// record, and its snapshot with it. Only while the entry's current change is the archive's: an
+	// active profile of that slug made since (its undo, an undone archive) keeps its entry.
+	if !os.exists(tp.abs_path) && !memory_is_symlink_path(tp.abs_path) {
+		_, _ = ledger_record_removal_internal(tp.ledger_id, .Prompt, "user_direct", "user permanently deleted archived subagent profile", fmt.tprintf("deleted archived %s permanently", tp.rel_key), drop_snapshots = true, only_if_why = SUBAGENT_ARCHIVE_WHY)
+	}
+	memory_sync_trigger()
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"role":`); json_quote(&b, slug)
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 

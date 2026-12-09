@@ -61,10 +61,10 @@ test("Settings (desktop): the window's 4 group headings over its 12 pages, in or
     await flush();
     await flush();
     const body = text(root.one("set-body"));
-    assert.match(body, /Manage this in Deckhand on your Mac\..*Unified Skills.*release-notes/);
+    assert.match(body, /Manage this in Deckhand on your Mac\..*Skills1 Deckhand.*release-notes/);
     const chips = root.one("set-body")!.findAll((el) => el.localName === "button" && el.getAttribute("aria-pressed") !== null);
     assert.ok(chips.length >= 2 && chips.filter((b) => b.getAttribute("aria-pressed") === "true").length === 1, "the skill filter chips say which is on");
-    assert.deepEqual(commands.map((c) => c.type), ["web_settings", "skills_inventory"]);
+    assert.deepEqual(commands.map((c) => c.type), ["web_settings", "skills_inventory", "adoption_list"]);
   });
 });
 
@@ -79,7 +79,7 @@ test("Settings: a page asked for from elsewhere (Atlas's links) opens there; on 
     await flush();
     assert.equal(text(root.all("set-nav-item").find((b) => b.hasClass("on"))?.one("set-nav-name")), "Policies & Guardrails");
     assert.ok(commands.some((c) => c.type === "policy_list"));
-    assert.match(text(root.one("set-body")), /Break identical retry loops/);
+    assert.match(text(root.one("set-body")), /Exact retry blocker/);
     // while it shows, another link moves it
     bundle.openSettingsSection(app, "mods");
     await flush();

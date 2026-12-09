@@ -30,7 +30,7 @@ atlas_card_badge :: proc(p: core.Atlas_Wire_Proposal) -> (label: string, col: co
 	case "skill":            return p.skill_op != "" ? "Skill edit" : "Skill", p.skill_op != "" ? th.accent : th.done
 	case "policy":
 		if p.policy_kind == core.POLICY_KIND_COMMAND_GUARD do return p.policy_shadow_mode ? "Guardrail (shadow)" : "Guardrail", th.waiting
-		return "pi policy", th.waiting
+		return "Runtime policy", th.waiting
 	case "customization":    return "Customization", th.accent
 	case "subagent_profile": return "Subagent profile", th.accent
 	case "skill_patch":      return "Skill patch", th.accent

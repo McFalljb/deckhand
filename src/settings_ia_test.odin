@@ -42,7 +42,8 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_confirm_ui = {}
 	sp_sub.new_open = false
 	sp_sub.clone_open = false
-	sp_sub.reset_confirm = false
+	sp_sub.sel_is_archived = false
+	sp_sub.filter = .All
 	sp_sub.pending_switch_active = false
 	sp_sub.sel_is_native = false
 	sp_sections_set_str(&sp_sub.sel_key, "")
@@ -242,6 +243,29 @@ settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing
 
 	settings_ex_click({kind = .Search_Jump_Mod, idx = 1})
 	testing.expect_value(t, spage.section, core.Setting_Section.Mods)
+	testing.expect_value(t, sp_mods_find_selected(), 1) // the mod, not the list's first
+
+	// a narrow window: each jump shows its item's detail (the section switch starts the pane over)
+	for jump in ([]Hit_Spage_Ex{{kind = .Search_Jump_Subagent, idx = 1}, {kind = .Search_Jump_Skill, idx = 1}, {kind = .Search_Jump_Policy, idx = 1}, {kind = .Search_Jump_Mod, idx = 1}}) {
+		spage.section = .Appearance // from another section, its list shown
+		_ = ui_layout(800, 600)
+		sp_md_back()
+		settings_ex_click(jump)
+		for _ in 0 ..< 3 do _ = ui_layout(800, 600)
+		testing.expectf(t, sp_md_showing_detail(), "%v: narrow, the detail", jump.kind)
+		_, back := sk_box_ia("sp_md_back")
+		testing.expectf(t, back, "%v: ← Back shown", jump.kind)
+	}
+	testing.expect_value(t, sp_sub.sel_key, "sec-auditor")
+	testing.expect_value(t, sp_skill.sel_key, "deploy-verify")
+	testing.expect_value(t, sp_pol.selected_id, "rg-guard")
+	testing.expect_value(t, sp_mods_find_selected(), 1)
+}
+
+@(private = "file")
+sk_box_ia :: proc(name: string) -> (clay.BoundingBox, bool) {
+	d := clay.GetElementData(clay.ID(name))
+	return d.boundingBox, d.found && d.boundingBox.height > 0
 }
 
 // 3. Subagents Master-Detail form patches all 15 YAML frontmatter keys + live frontmatter lint
@@ -460,7 +484,8 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	sp_overlays_refresh()
 	testing.expect(t, sp_overlays.loaded && len(sp_overlays.list.overlays) >= 1, "overlays loaded")
 	if len(sp_overlays.list.overlays) > 0 {
-		settings_ex_click({kind = .Overlay_Remove, idx = 0})
+		settings_ex_click({kind = .Overlay_Remove, idx = 0}) // asks first (inline under its row)
+		settings_ex_click({kind = .Overlay_Confirm, idx = 0, idx2 = 1})
 		testing.expect_value(t, len(sp_overlays.list.overlays), 0)
 	}
 
@@ -675,16 +700,17 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 		}
 	}
 
-	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Delete with expected_hash
+	// Custom Delete via .Sub_Reset_Confirm sends Subagent_Profile_Archive with expected_hash: to Archived
 	idx = -1
 	for prof, i in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do idx = i
 	if testing.expect(t, idx >= 0, "diff-only still present before delete") {
 		sp_sub_select_profile_idx(idx, force = true)
 		settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
 		atlas_subprof_refresh(force = true)
-		still_there := false
+		still_there, archived := false, false
 		for prof in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do still_there = true
-		testing.expect(t, !still_there, "custom profile deleted via Subagent_Profile_Delete")
+		for prof in atlas_page.subagent_profiles.archived do if prof.slug == "diff-only" do archived = true
+		testing.expect(t, !still_there && archived, "custom profile archived via Subagent_Profile_Archive")
 	}
 
 	// Separate-core async save:
@@ -1001,4 +1027,147 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 			testing.expect_value(t, found_empty, 4)
 		}
 	}
+}
+
+// Policies: a row clicked while the editor holds changes asks "Discard your changes?" in the
+// editor's header (Discard picks the row); an unchanged editor just gives way. Esc while a save is
+// in flight is taken (Settings stays, the editor too). A save that fails once the editor has closed
+// says so in a toast.
+@(test)
+settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _, _ := sp_ia_test_setup()
+	defer os.remove_all(base)
+	defer sp_ia_test_setup()
+	settings_page_open(.Policies)
+	core.inbox_drain()
+	for id in ([]string{"pa", "pb"}) {
+		sp_pol_start_new()
+		tf_set(&sp_pol.id_field, id)
+		tf_set(&sp_pol.why_field, "Use rg")
+		sp_pol_submit()
+		testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "%s saved: %s", id, sp_pol.err)
+	}
+	find :: proc(id: string) -> int {
+		for p, i in atlas_page.policies do if p.id == id do return i
+		return -1
+	}
+	a, b := find("pa"), find("pb")
+	if !testing.expect(t, a >= 0 && b >= 0, "both listed") do return
+	W, H :: 1280, 800
+	settings_ex_click({kind = .Pol_Select, idx = a})
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Select, idx = b})
+	testing.expect(t, !sp_md_confirm_any() && !sp_pol.editing && sp_pol.selected_id == "pb", "unchanged: the row, no question")
+
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, always")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Select, idx = b})
+	testing.expect(t, sp_md_confirm_shown("discard"), "changes: asked")
+	testing.expect(t, sp_pol.editing && sp_pol.selected_id == "pa", "the editor stays")
+	cmds := ui_layout(W, H)
+	texts := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType == .Text do fmt.sbprintf(&texts, "%s\n", string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]))
+	}
+	testing.expect(t, strings.contains(strings.to_string(texts), "Discard your changes to pa?"), "the question in the header")
+	settings_ex_click({kind = .Pol_Discard})
+	testing.expect(t, !sp_pol.editing && sp_pol.selected_id == "pb" && !sp_md_confirm_any(), "Discard: the row picked")
+
+	// saving: Esc is taken and changes nothing
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	sp_pol.op.active = true
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	testing.expect(t, settings_page_key(&esc), "Esc taken while saving")
+	testing.expect(t, settings_page_shown() && sp_pol.editing, "Settings and the editor stay")
+	sp_pol.op.active = false
+	sp_pol_cancel()
+
+	// a failed save once the editor closed: a toast
+	toast_clear()
+	sp_pol_apply(core.Result{ok = false, error = "Could not write policies.json"}, "pa")
+	testing.expect(t, toast.err && toast.text == "Could not write policies.json", "a toast")
+	toast_clear()
+}
+
+// Policies' + New policy goes through the same question as a row: an editor with changes asks
+// "Discard…?" first (Discard opens the new form; Cancel keeps the edits), an unchanged one gives
+// way. While a save is in flight + New is off and a click on it changes nothing, so the reply
+// can't close a new form typed in meanwhile.
+@(test)
+settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _, _ := sp_ia_test_setup()
+	defer os.remove_all(base)
+	defer sp_ia_test_setup()
+	settings_page_open(.Policies)
+	core.inbox_drain()
+	sp_pol_start_new()
+	tf_set(&sp_pol.id_field, "pa")
+	tf_set(&sp_pol.why_field, "Use rg")
+	sp_pol_submit()
+	testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "pa saved: %s", sp_pol.err)
+	a := -1
+	for p, i in atlas_page.policies do if p.id == "pa" do a = i
+	if !testing.expect(t, a >= 0, "pa listed") do return
+	W, H :: 1280, 800
+	new_hit :: proc() -> bool {
+		for e in ui_hits do if e.hit == Hit(Hit_Spage_Ex{kind = .Pol_New_Start}) do return true
+		return false
+	}
+
+	// changes in pa's editor: + New asks; Discard opens the new form
+	settings_ex_click({kind = .Pol_Select, idx = a})
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, always")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_md_confirm_shown("discard"), "changes: + New asks")
+	testing.expect(t, sp_pol.editing && !sp_pol.is_new && tf_text(&sp_pol.why_field) == "Use rg, always", "the edits stay")
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Discard})
+	_ = ui_layout(W, H)
+	testing.expect(t, sp_pol.editing && sp_pol.is_new && tf_text(&sp_pol.id_field) == "" && !sp_md_confirm_any(), "Discard: the new form")
+
+	// changes in the new form: + New asks again; Cancel keeps them
+	tf_set(&sp_pol.id_field, "pz")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_md_confirm_shown("discard"), "a new form with changes: asked")
+	settings_ex_click({kind = .Md_Confirm_Cancel})
+	_ = ui_layout(W, H)
+	testing.expect(t, sp_pol.editing && sp_pol.is_new && tf_text(&sp_pol.id_field) == "pz" && !sp_md_confirm_any(), "Cancel: the form as typed")
+
+	// an unchanged editor gives way
+	sp_pol_cancel()
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, !sp_md_confirm_any() && sp_pol.editing && sp_pol.is_new, "unchanged: the new form, no question")
+
+	// a save in flight: + New is off, and its click waits (the reply would close a new form)
+	sp_pol_cancel()
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, please")
+	sp_clear_active_field()
+	sp_pol.op.active = true
+	_ = ui_layout(W, H)
+	testing.expect(t, !new_hit(), "saving: + New is off")
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_pol.editing && !sp_pol.is_new && !sp_md_confirm_any() && tf_text(&sp_pol.why_field) == "Use rg, please", "saving: + New waits")
+	sp_pol.op.active = false
+	_ = ui_layout(W, H)
+	testing.expect(t, new_hit(), "saved: + New is on again")
+	sp_pol_cancel()
 }

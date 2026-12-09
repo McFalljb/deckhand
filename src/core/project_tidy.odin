@@ -36,7 +36,12 @@ package core
 // 3. Missing folders: a project whose folder is gone is hidden ("folder
 //    missing") unless pinned, open or waiting; back when the folder is
 //    (the next scan sees it). A derived reason, never the user's hidden.
+//
+// Remove missing projects (projects_forget_missing) goes further: those
+// projects leave the list (Settings.forgotten_projects; Show hidden does not
+// list them) until their folder is back. It deletes nothing on disk.
 
+import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -125,6 +130,85 @@ project_hide_reason :: proc(p: Project) -> Hide_Reason {
 	if state.settings.tidy_off || !(p.temp || p.missing) do return .None
 	if project_pinned(p) >= 0 || project_open(p.id) do return .None
 	return p.temp ? .Temp : .Missing
+}
+
+// Whether projects_forget_missing may take p out of the list: this Mac's, its folder gone, not
+// pinned, no open tab and no work waiting.
+project_forgettable :: proc(p: Project) -> bool {
+	if p.group != .Projects || p.machine != 0 || p.cwd == "" || os.exists(p.cwd) do return false
+	return project_pinned(p) < 0 && !project_open(p.id) && project_status(p.id) != .Waiting
+}
+
+// Remove missing projects: the forgettable projects (cwds: only those; empty: all) leave the list
+// and are remembered in Settings.forgotten_projects, so a rescan leaves them out too while the
+// folder is missing (projects_drop_forgotten).
+projects_forget_missing :: proc(cwds: []string) -> (Result, bool) {
+	removed := 0
+	for i := len(state.projects) - 1; i >= 0; i -= 1 {
+		p := state.projects[i]
+		if !project_forgettable(p) do continue
+		if len(cwds) > 0 && !slice.contains(cwds, p.cwd) do continue
+		if forgotten_index(p.cwd) < 0 do append(&state.settings.forgotten_projects, Forgotten_Project{cwd = strings.clone(p.cwd), name = strings.clone(p.name), by_hand = p.by_hand, added = p.added})
+		ordered_remove(&state.projects, i)
+		removed += 1
+	}
+	if removed > 0 && find_project(state.selected_project) == nil {
+		// the selected one went: the first project's sessions instead (as apply_scan)
+		state.selected_project = 0
+		clear(&state.sessions)
+		for q in state.projects do if q.group == .Projects && q.machine == 0 {
+			state.selected_project = q.id
+			if q.dir != "" do scan_sessions(q)
+			break
+		}
+		claude_disk_rescan()
+	}
+	return {ok = true, data = fmt.tprintf(`{{"ok":true,"removed":%d}}`, removed)}, removed > 0
+}
+
+// After a scan (apply_scan) or a restore: forgotten projects whose folder is back are no longer
+// forgotten and are listed as they were: the scan's row (it found sessions there) gets the user's
+// name, by_hand and added; one it did not find comes back when added by hand or named (as apply_scan
+// keeps such a row). The rest stay out of the list while their folder is missing (one with an open
+// tab stays). New strings are context.allocator's (the list's).
+projects_drop_forgotten :: proc(list: ^[dynamic]Project) {
+	fp := &state.settings.forgotten_projects
+	for i := len(fp) - 1; i >= 0; i -= 1 {
+		f := fp[i]
+		if !os.exists(f.cwd) do continue
+		row: ^Project
+		for &p in list do if p.group == .Projects && p.machine == 0 && p.cwd == f.cwd {
+			row = &p
+			break
+		}
+		if row != nil {
+			if row.name == "" && f.name != "" do row.name = strings.clone(f.name)
+			if f.by_hand do row.by_hand = true
+			if row.added == {} do row.added = f.added
+		} else if f.by_hand || f.name != "" {
+			cwd := strings.clone(f.cwd)
+			inject_at(list, 0, Project{id = new_id(), cwd = cwd, label = short_label(cwd), name = strings.clone(f.name), added = f.added, by_hand = f.by_hand, repo = is_repo_root(cwd)})
+		}
+		forgotten_project_free(f)
+		ordered_remove(fp, i)
+	}
+	if len(fp) == 0 do return
+	for i := len(list) - 1; i >= 0; i -= 1 {
+		p := list[i]
+		if p.group != .Projects || p.machine != 0 || forgotten_index(p.cwd) < 0 || os.exists(p.cwd) || project_open(p.id) do continue
+		ordered_remove(list, i)
+	}
+}
+
+// Where cwd is in Settings.forgotten_projects; -1 = not there.
+forgotten_index :: proc(cwd: string) -> int {
+	for f, i in state.settings.forgotten_projects do if f.cwd == cwd do return i
+	return -1
+}
+
+forgotten_project_free :: proc(f: Forgotten_Project) {
+	delete(f.cwd)
+	delete(f.name)
 }
 
 // The folder holding path: a slice of it ("/a/b" -> "/a"; "/a" -> "/").

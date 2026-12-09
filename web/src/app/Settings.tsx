@@ -19,6 +19,8 @@ import { SubagentsPage } from "./settings/SubagentsPage.tsx";
 import { SkillsPage } from "./settings/SkillsPage.tsx";
 import { PoliciesPage } from "./settings/PoliciesPage.tsx";
 import { ModsList } from "./settings/ModsList.tsx";
+import { PhoneDetailCtx, type PhoneDetail } from "./settings/MasterDetail.tsx";
+import { MissingProjectsRow } from "./settings/MissingProjects.tsx";
 import {
   currentPushEnv,
   disablePush,
@@ -65,18 +67,18 @@ const THIS_MAC_BADGE = "Only you, at this Mac";
 
 // The window's lines under each section's title (ui_settings_page.odin SP_SECTION_WHY).
 const WHY: Record<string, string> = {
-  appearance: "Look, text size, motion, updates, setup and shortcuts.",
-  sessions: "Session lifecycle, folders, safety confirmation prompts and fix-ups.",
+  appearance: "How Deckhand looks, plus updates, setup and shortcuts.",
+  sessions: "How sessions start and close, where folders live, and when Deckhand asks before acting.",
   notifications: "What reaches you from sessions you are not looking at.",
-  agents: "Installed coding harnesses, accounts, default flags, plugins, MCP servers and harness overlays.",
-  instructions: "Shared Global AGENTS.md, per-harness overrides, effective preview, native adoption and repo proposals.",
-  subagents: "Cross-harness subagent profiles (all 15 YAML keys, live frontmatter lint and 5-harness export preview).",
-  skills: "Shared Deckhand skills, governance (Lock, Pin, Atlas patches), scoping, verify/lint and native adoption.",
-  atlas: "Atlas identity, models, learning switches, safety dials, review token budget and transcript retention.",
-  policies: "Typed runtime policies and vetted command guardrails across harnesses.",
-  jobs: "Global job pause switch, custom pi binary path and all 10 job limits & safety stops.",
-  mods: "Lua mod switches, installed mods, capability review and integrity checks.",
-  machines: "Remote machines over SSH and paired browser web access.",
+  agents: "The coding agents on this Mac, their accounts and the flags new tabs start with.",
+  instructions: "What every agent is told, for all projects and per harness.",
+  subagents: "The helper agents your harnesses hand work to, and what each one may do.",
+  skills: "Know-how your agents load when a task calls for it, and where each skill applies.",
+  atlas: "How Atlas learns from your sessions, which models it uses and what it may spend.",
+  policies: "Rules that step in when an agent loops or runs a risky command.",
+  jobs: "When scheduled jobs run, and the limits that stop a runaway one.",
+  mods: "Lua mods that extend Deckhand, and what each one may do.",
+  machines: "Other Macs this window reaches over SSH, and browsers paired with this one.",
 };
 
 // The sections under their group headings, in order (a section without a group: under none).
@@ -98,6 +100,10 @@ const PAGES: Record<string, () => any> = {
   policies: PoliciesPage,
   mods: ModsList,
 };
+
+// The pages laid out as a master-detail (settings/MasterDetail.tsx): on a desktop the page body
+// stops scrolling and their list and detail panes scroll on their own.
+const MASTER_DETAIL = new Set(["skills", "subagents", "policies", "mods"]);
 
 // The notifications grid's rows (ui_toolbar.odin BELL_GRID_LABELS).
 const BELL_LABELS: Record<string, string> = { waiting: "Needs you", finished: "Finished", errors: "Errors", jobs: "Jobs" };
@@ -195,6 +201,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [section, setSection] = useState(asked ?? "appearance");
   const [query, setQuery] = useState("");
   const [phoneSection, setPhoneSection] = useState<string | null>(asked);
+  // a phone's item screen inside a master-detail page (its title; Back goes to the list)
+  const [phoneDetail, setPhoneDetail] = useState<PhoneDetail | null>(null);
   useEffect(
     () =>
       onSettingsSection((id) => {
@@ -210,12 +218,22 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!app.phone) search.current?.focus();
   }, []);
+  // a phone's list position, kept while an item shows: Back returns to it (native keeps the row too)
+  const listTop = useRef(0);
   useEffect(() => {
     body.current?.scrollTo(0, 0);
+    listTop.current = 0;
   }, [section, phoneSection]);
+  useEffect(() => {
+    body.current?.scrollTo(0, phoneDetail ? 0 : listTop.current);
+  }, [phoneDetail?.title]);
+  const keepListTop = () => {
+    if (!phoneDetail && body.current) listTop.current = body.current.scrollTop;
+  };
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     if (query) setQuery("");
+    else if (app.phone && phoneDetail) phoneDetail.back();
     else if (app.phone && phoneSection) setPhoneSection(null);
     else onClose();
     e.preventDefault();
@@ -229,20 +247,22 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const q = query.trim();
   if (app.phone) {
     const sec = phoneSection ? set?.sections.find((s) => s.id === phoneSection) : null;
+    const item = sec && !q ? phoneDetail : null;
     return (
+      <PhoneDetailCtx.Provider value={setPhoneDetail}>
       <div class="phone-screen settings-phone" onKeyDown={onKey}>
         <header class="phone-bar">
-          <IconButton icon="back" label="Back" run={() => (sec && !q ? setPhoneSection(null) : onClose())} />
-          <span class="bar-title">{sec && !q ? sec.name : "Settings"}</span>
+          <IconButton icon="back" label="Back" run={() => (item ? item.back() : sec && !q ? setPhoneSection(null) : onClose())} />
+          <span class="bar-title">{item ? item.title : sec && !q ? sec.name : "Settings"}</span>
         </header>
-        <div class="set-body" ref={body}>
-          {searchBox}
+        <div class={"set-body" + (item ? " set-md-item" : "")} ref={body} onScroll={keepListTop}>
+          {item ? null : searchBox}
           {!set ? (
             <p class="empty">Loading…</p>
           ) : q ? (
             <Results set={set} query={q} />
           ) : sec ? (
-            <Section set={set} id={sec.id} />
+            <Section set={set} id={sec.id} bare={!!item} />
           ) : (
             sectionGroups(set).map((g) => (
               <>
@@ -262,8 +282,10 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           )}
         </div>
       </div>
+      </PhoneDetailCtx.Provider>
     );
   }
+  const md = !!set && !q && MASTER_DETAIL.has(section);
   return (
     <div class="settings-page" onKeyDown={onKey}>
       <nav class="set-nav" aria-label="Settings sections">
@@ -279,8 +301,8 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           </>
         ))}
       </nav>
-      <div class="set-body" ref={body}>
-        <div class="set-col">
+      <div class={"set-body" + (md ? " md" : "")} ref={body}>
+        <div class={"set-col" + (md ? " md" : "")}>
           <div class="set-top">
             {searchBox}
             <IconButton icon="close" label="Close Settings (Esc)" run={onClose} />
@@ -326,7 +348,7 @@ function cardsOf(set: WebSet, id: string): { title: string; badge: string; list:
   return cards;
 }
 
-function Section({ set, id }: { set: WebSet; id: string }) {
+function Section({ set, id, bare }: { set: WebSet; id: string; bare?: boolean }) {
   const app = useApp();
   const sec = set.sections.find((s) => s.id === id) ?? set.sections[0];
   if (!sec) return null;
@@ -339,10 +361,11 @@ function Section({ set, id }: { set: WebSet; id: string }) {
       app.setOverlay({ atlas: true });
     } else void openDesktopAtlasView(app.store, (cmd) => app.run(cmd), "insights");
   };
+  // a phone's item screen shows the item alone (the nulls keep the page's own place, and state)
   return (
     <>
-      <Heading title={sec.name} why={WHY[sec.id]} />
-      {sec.empty ? <p class="muted">{sec.empty}</p> : null}
+      {bare ? null : <Heading title={sec.name} why={WHY[sec.id]} />}
+      {sec.empty && !bare ? <p class="muted">{sec.empty}</p> : null}
       {sec.id === "atlas" && !sec.empty ? (
         <p>
           <button type="button" class="btn small" onClick={openAtlas}>
@@ -350,11 +373,14 @@ function Section({ set, id }: { set: WebSet; id: string }) {
           </button>
         </p>
       ) : null}
-      {cardsOf(set, sec.id).map((c) => (
-        <Card title={c.title} badge={c.badge}>
-          {c.list.map((s) => (s.kind === "grid" ? <Grid s={s} /> : <SettingRows s={s} />))}
-        </Card>
-      ))}
+      {bare
+        ? null
+        : cardsOf(set, sec.id).map((c) => (
+            <Card title={c.title} badge={c.badge}>
+              {c.list.map((s) => (s.kind === "grid" ? <Grid s={s} /> : <SettingRows s={s} />))}
+              {sec.id === "sessions" && c.title === "Folders" ? <MissingProjectsRow /> : null}
+            </Card>
+          ))}
       {sec.id === "notifications" ? <PushNotificationsCard /> : null}
       {Page ? <Page /> : null}
       {sec.id === "agents" || sec.id === "sessions" || sec.id === "atlas" ? <p class="muted small set-foot">Their files open in editor tabs in the Deckhand window.</p> : null}

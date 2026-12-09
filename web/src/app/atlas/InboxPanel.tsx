@@ -181,7 +181,7 @@ function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolea
   // brief fix_unverified_source, a detector Case's and /learn's too (atlas_cases.odin)
   const unverified = p.kind === "fix_brief" && !!p.case?.unverified_source;
   const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error || pl.rule_safety_loosening);
-  const targetFile = p.target_file || (p.kind === "policy" ? "pi policy" : "");
+  const targetFile = p.target_file || (p.kind === "policy" ? "runtime policy" : "");
   const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
   const previewLines = p.patch_error ? [] : isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0 ? p.patch_diff : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
   const refs = evidenceRefs(p);

@@ -2371,19 +2371,29 @@ does run the repository's configured clean filters (for example git-lfs) on chan
 
 **⌘,** opens Settings in the centre, in place of the session on screen. So do Deckhand ›
 Settings… in the menu bar, the palette's **Settings…** and the gear's **All settings…**. **⌘,**
-again, or Esc, goes back to the session you opened it from. Esc first closes an open name field,
-then clears the search, then goes back. Settings and the [Deck view](#what-needs-you-everywhere)
+again, or Esc, goes back to the session you opened it from. Esc closes the innermost thing first:
+an open field, then a confirmation, then an open form (such as + New subagent), then a narrow
+window's detail (back to its list), then the search, and only then Settings itself. Settings and the [Deck view](#what-needs-you-everywhere)
 (⇧⌘\) replace each other; they never stack. Showing any session closes it. Only you, at this
 window, open it: not Atlas or another agent, not a script, not another machine.
 
 On the left is a 4-group list of sections:
 
 - **Workspace & App:** **General & Appearance**, **Sessions, Folders & Safety** (including confirmation rules and close prompts), **Notifications**
-- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (master-detail editor covering all 15 YAML frontmatter keys, raw markdown, live frontmatter lint, and 5-harness export preview), **Skills** (master-detail library with `+ New Skill`, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, and native adoption)
+- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (built-in and custom profiles with their model, thinking, harnesses, skills and MCP servers, the profile file and harness preview; **Delete…** moves a custom profile to **Archived**), **Skills** (Deckhand and native skills with `+ New skill`, in-place editing, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, native adoption, and **Delete…** to **Archived**)
 - **Atlas, Autonomy & Automation:** **Atlas & Learning** (Atlas name, grouped model pickers, learning switches including **Auto-investigate** (off by default; at most one budgeted background investigation a day, which only proposes changes for your approval; only you, at this Mac), safety dials, 24h review token budget, and transcript retention), **Policies & Guardrails** (runtime policies and vetted command guardrails CRUD), **Automation & Jobs** (pause all, custom `pi` path, and all 10 global job limits with presets and custom numeric input), **Extensions & Mods** (mod switches, Lua mods management, and integrity check)
 - **Connectivity:** **Machines & Web Access** (including machine SSH target and optional display name), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
 
 Click a section to show it. The body shows the section as cards or master-detail editors, with a global search box on top that searches settings, files, subagents, skills, policies, and mods across all sections.
+A master-detail section fits the window instead of growing into one long page: its list and its
+detail each scroll on their own, and the detail's header (its name, badges and buttons such as
+Save and Delete…) stays at the top of the detail, where a confirmation also opens, next to the
+button that asked for it. Long text, such as a skill's body, comes last in the detail and is
+never cut: the detail scrolls, never a box inside it. In the list, ↑ and ↓ select the next or previous item and ⌘F goes to the list's
+filter. In a narrow window the section shows one pane at a time: pick an item to see its detail,
+and **← Back** (or Esc) returns to the list with the item still selected. On a very wide window
+these sections stop at a comfortable width, and in a short window the section list on the left
+uses shorter rows so every section stays in reach.
 
 - **Every control runs what it ran before**: the same action as its row in the palette, the gear
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -2920,6 +2930,99 @@ own, open and save like Claude Code's; `hooks.json` and `hooks/` show **read-onl
 the plugins Codex installed by name and version only (their folders' names; nothing in them is
 opened).
 
+### Skills
+
+**Settings › Skills** lists the skills Deckhand manages (yours and the ones Atlas learned) and
+the native skills each agent loads by itself, beside the selected skill's detail. Above the list,
+**+ New skill** opens a form in the detail (name, description, harnesses, projects, models and,
+last, the body; **Create skill** or **Cancel**), **Adopt all native (N)…** asks in the detail before it
+copies the native skills Deckhand doesn't have yet (optionally archiving the originals), and
+**Sync updated files (N)** shows when skills' extra files changed since they were last synced.
+
+- **The list:** a filter box and the chips **All**, **Deckhand**, **Native**, **Atlas learned**,
+  **Shadowed**, **Stale** and **Archived**. Each row shows the skill's status when it isn't
+  active, compact badges (**Atlas learned**, **Locked**, **Pinned**, **Shadowed**, **Needs
+  sync**, **Scope unreadable**) and a line with its uses, when it was last used, its harnesses
+  and the projects it's limited to. A dot before the name means unsaved edits.
+- **The header** of the detail stays at the top with the skill's name, its badges (status;
+  **Deckhand** or **Atlas learned**; **Locked**; **Needs sync**; **Shadowed**) and its buttons:
+  **Save** (off until you change something), **Revert**, **Sync updated files**, **Lock** or
+  **Unlock**, and **Delete…**. A locked skill can't be deleted: its Delete… is off and says
+  "Unlock to delete".
+- **Delete…** asks in the header, next to the button: "Delete *name*? It moves to Archived; you
+  can restore it." Deleting archives the skill (`skill_write` with `op: archive` and the version
+  you were looking at): agents stop loading it, and it moves to **Archived**.
+- **Archived** lists archived skills, then the skills removed from their folders and kept in
+  Deckhand's backups, each badged **Deckhand** or **Native** with the date it was removed. Both
+  have **Restore** and **Delete permanently…**, which asks first: "Permanently delete *name*?
+  This can't be undone." An archived skill's Restore is `skill_write` with `op: unarchive`, and
+  Delete permanently is `skill_purge` (a locked one can't be: unlock it first). A removed skill's
+  Restore puts it back where it was (`adoption_restore`); if something else is there now,
+  Deckhand says so and leaves both as they are. Its Delete permanently deletes the backup
+  (`adoption_purge`).
+- **The description and body** are edited in place: type in the description, or **Edit body**
+  (or click the body) to change it, with the caret at the body's start; **Done** or Esc goes back
+  to reading it. The header's buttons stay clickable while you type. **Save**
+  (`skill_write` with `op: update`) keeps both; if its description or body changed elsewhere since
+  you started, Save is refused and your edits stay, and **Revert** loads what the skill holds now. Picking another skill
+  with unsaved edits asks "Discard your changes to *name*?" first.
+- **Form** shows the body last, below everything else, all of it (the detail scrolls); while you
+  edit it, its field grows with the text and the detail keeps the caret in view. **Raw SKILL.md**
+  shows the whole file. **Edit SKILL.md** opens the file in an editor tab.
+- **About** lists who created it, its status, version, uses and last use, harnesses, projects
+  (with how many more a session can't see), models, whether it's locked or pinned, whether Atlas
+  may patch it, its files (count, size, trusted or not), whether it needs a sync, its evidence and
+  its path. Warnings above say when its scope can't be read or a native skill shadows it.
+- Below: **Pin**, **Allow Atlas patches** and **Activate** (a draft or stale skill), its
+  harnesses (**All** or each one), **Projects ▾** (the project picker: one entry per repository,
+  its worktrees folded in, folders that are gone left out; none picked means **All projects**),
+  its models (**Save models**), then **Lint SKILL.md**, **Verify** and **Run checks**, then the
+  body.
+- **A native skill** shows its harness, account, files, path, the links to it and its
+  `SKILL.md`, with **Adopt…** (it asks in the detail, with **Archive the native copy** and, when
+  the name is taken, **Adopt as *name*-imported**), **Open SKILL.md** and **Delete…** where it
+  can be removed. Delete… asks first ("Delete *name*? It moves to Archived; you can restore
+  it."; for a link, only the link goes, never the folder it points to) and moves it into
+  Deckhand's backups (`skill_remove`), which **Archived** lists.
+- ↑ and ↓ pick the next or previous skill, ⌘F goes to the filter, and Esc closes a confirmation,
+  then the new-skill form or the body's field. In a narrow window the list and the detail show
+  one at a time, with **← Back**.
+
+### Subagents
+
+The profiles of the subagents your coding agents hand work to: Deckhand's built-in ones
+(`worker`, `reviewer`, `researcher`, `simplifier`), your own (for every project, or for one
+project), and the native agent files Deckhand found in pi, Claude Code, Codex, Antigravity and
+Copilot. Changes here are yours, at this Mac only.
+
+- **The list** leads each row with the profile's slug, then where it applies (**Built-in**,
+  **Customized**, **Global** or the project's name), any **lint** problems or **Shadowed**, its
+  mode and model, and its description; a dot marks unsaved changes. Filter by **All**,
+  **Built-in**, **Global**, **Project**, **Native** or **Archived**, or type in **Filter
+  subagents…**.
+- **The header** of the selected profile shows its slug and title, badges (Built-in or Custom,
+  the scope, the model) and its buttons: **Save** and **Revert** (on once you change something;
+  Enter in a field saves too), **Clone…** (a copy under a new slug), and **Delete…** for your own
+  profiles or **Reset to default…** for a built-in you changed. Delete… asks first: "Delete
+  *slug*? It moves to Archived; you can restore it." Reset to default… puts back Deckhand's
+  built-in profile; Undo it in Atlas's Change Log. Picking another row with unsaved changes asks
+  whether to discard them.
+- **Form** edits the profile: its description, the harnesses and projects it applies to (the
+  **Projects** picker, where nothing picked means **All projects**), its model, thinking, fallback
+  models and **Fall back across providers**, **Writer** or **Read-only**, its tools, excluded
+  tools, skills and MCP servers, **In the background** and a timeout. Its scope, size and path
+  show above. **Profile file** shows the whole `.md` in a box of its own, and **Harness preview**
+  what each harness gets. **Open in editor** opens the file in an editor tab.
+- **Archived** lists the profiles you deleted, each with the date. **Restore** brings one back;
+  **Delete permanently…** asks "Permanently delete *slug*? This can't be undone." If something
+  stands in the way (a profile with the same slug, say), Deckhand says why and changes nothing.
+- **A native agent file** shows its harness, scope, format and path, with **Open in editor** and
+  **Adopt…**, which copies it into Deckhand's profiles and can archive the native file (restorable
+  from Atlas › Activity & Audit). **+ New subagent** (from a template, for all projects or only
+  the one you're in) and **Adopt all…** open in the detail.
+
+Esc cancels a confirmation, then closes Clone, New or Adopt all.
+
 ### Machines
 
 **Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and
@@ -3043,10 +3146,66 @@ holder ends every session Deckhand runs on that machine.
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs
 folder (see [Jobs](#jobs)).
 
+### Instructions
+
+What every agent is told: the global `AGENTS.md`, each harness's override, the effective
+preview and the native instruction files Deckhand found (see
+[Instructions, subagents & skills](#instructions-subagents--skills-in-settings)). Below them,
+**Repository AGENTS.md** shows a project's own instructions: **Choose project ▾** is the same
+project picker as everywhere in Settings (one entry per repository, missing folders left out).
+**Preview suggestions** gathers the conventions you approved for that repository and shows the
+whole change to its `AGENTS.md` below its buttons (the page scrolls); **Add to AGENTS.md** writes it
+(Deckhand never commits or pushes it), **Dismiss** drops it. **Learned rules →** opens Atlas's
+**Insights & Problems** tab, where the rules Atlas learned are; **Adoption backups →** opens
+**Activity & Audit**, where an adoption can be undone from its backup.
+
+### Policies & guardrails
+
+Runtime policies watch pi, Claude Code and Codex tabs for loops (the same failing call again and
+again) and risky commands, and step in with a short reminder to the agent. The section is a list
+and a detail (see the layout above). Each row shows the policy, its kind and whether it is
+**On**, **Off** or in **Shadow** (watching only). The detail's header holds **Edit**,
+**Enable** or **Disable**, and **Undo** (its last change) while one can be undone; the detail
+says what the policy does, why, its harnesses, projects and models, shadow mode (until when),
+its shadow hits over 7 days, who created it and when it was created and updated, and what the
+agent is told, below; the detail scrolls. **+ New policy** and **Edit** turn the detail
+into the editor, with **Save** and **Cancel** in its header (Esc cancels too): the kind, the
+rule for a command guardrail, **Enabled** and **Shadow mode** switches, the threshold, how often
+it may step in per session, the harnesses (none picked: all three), **Projects ▾** (the project
+picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
+through recent sessions for loops a policy would have caught.
+
+### Extensions & mods
+
+The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
+against what you approved), **Reload all** and **Restart without mods**. **Restart without
+mods** asks first, right under the button: it pauses every mod and stops its host; **Resume
+mods** takes its place until you run them again. The installed mods are a list and a detail: a
+row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
+new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
+approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
+waits for approval, its errors, uses and when it was last used.
+
+### Harness overlays
+
+Under **Settings › Harnesses & Accounts**, **Harness overlays** lists what mods add to a coding
+agent's row: a minimum version, install and update commands (as they run, placeholders filled
+in) and status rules. **Approve** accepts a pending one; **Reject…** and **Remove…** ask first,
+in the row, and neither can be undone.
+
 ### Folders
 
 The main folder (**Main folder…**) and **Subfolders**, each one default or yours: see [Your folders](#your-folders).
 While no main folder is set, it offers **Set up…**.
+
+**Missing project folders: N · Remove…** shows while some of this Mac's projects point at a
+folder that no longer exists (it is hidden when there are none). It counts the ones Deckhand may
+drop: not pinned, with no open tab and no work waiting. **Remove…** asks in the row, listing them:
+"Remove N missing projects from Deckhand's list? Their session history stays on disk; a project
+comes back if its folder does." **Remove N** takes them out of the project list (and out of
+**Show hidden**); nothing on disk is deleted, and a toast says how many went. **Cancel** or Esc
+keeps them. The sidebar's **Show hidden** view has a **Remove missing projects…** link under the
+projects that opens this row.
 
 ### Deckhand
 
@@ -3221,7 +3380,7 @@ One four-step loop governs everything:
 
 **Day-in-the-life walkthroughs:**
 1. *Project build habit:* You repeatedly remind Claude Code to run `PATH=/usr/bin:$PATH ./build.sh test` in `deckhand`. After the session ends, a **Memory note** card appears in **Atlas → Inbox** scoped to `Only: deckhand`. Press `A` (**Turn on**) — future sessions in `deckhand` (including its worktrees) get the note, while other repos never see it.
-2. *Model-specific retry loop (pi only):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy (pi only)** card shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice.
+2. *Model-specific retry loop (suggested from pi sessions):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy** card, scoped to pi, shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice. Atlas looks for these loops, and checks a rule against past sessions, in pi sessions only.
 3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
 
 **Unified Cases, hardened papercuts, and reversible mutes:**
@@ -3249,7 +3408,7 @@ Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
 #### Inbox tab
 The single place Deckhand asks for your approval: staged memory notes, skills, pi safety checks and every other suggestion kind (skill patches, rules, triggered lessons, fix briefs, hygiene cleanups, AGENTS.md promotions), pending project rule proposals, and pending Lua mods (draft skills live in **Settings → Skills**). Every suggestion uses one card shape:
-- the header: its kind (**Memory note**, **Skill**, **Skill edit**, **pi policy**, **Customization**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Fix brief**, **Hygiene cleanup**, **AGENTS.md promotion**), what it changes, what it cost (`38 min across 2 sessions (2 repos)`, measured from the Case it came from, or how many sessions it came up in) and its age;
+- the header: its kind (**Memory note**, **Skill**, **Skill edit**, **Runtime policy**, **Customization**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Fix brief**, **Hygiene cleanup**, **AGENTS.md promotion**), what it changes, what it cost (`38 min across 2 sessions (2 repos)`, measured from the Case it came from, or how many sessions it came up in) and its age;
 - its title, then its cause or why, then what it would change: a skill patch's diff (with **You wrote this skill.**, a locked skill, or a skill changed since the suggestion said on the card; when the patch can no longer apply, the card says why, shows no diff and **Apply patch** is off), a rule's text (`⚠ Loosens a safety rule` when it does; why, when its pending rule was already decided or is gone), a triggered lesson's text and when it is shown (`Shown when an error matches …`), a fix brief's **Suggested fix (from the investigation, not verified):**, or a hygiene cleanup's "N of M" and each item in plain words (`In recall/lesson.md:`, **Keep note**, **Archive note** (a copy of the note that stays, or from its file), **Move note … to USER.md**, **Archive unused skill**);
 - **Evidence:** chips (`sess_8879d3a3#14`) for the sessions it cites. Clicking one opens an **Evidence** panel under the card with that turn and two turns either side (**Turn 14 · cited**), read from Deckhand's local search index on this Mac, redacted and never showing a file path. **Show more** reads the next turns; **Close**, `Esc` or clicking the chip again closes it. Only one panel is open at a time. If the session is not in the index, or belongs to a project or account this window cannot read, the panel says so;
 - `Watching: <counter> (baseline …)`: what the weekly check measures after you approve it;
@@ -3282,13 +3441,14 @@ Below the queue (even when the queue is empty), **Learned this week** lists any 
 
 #### Instructions, subagents & skills (in Settings)
 Atlas's former **Instructions & Skills** tab moved to **Settings → Instructions**, **Settings → Subagents**, **Settings → Skills** and **Settings → Policies** (a saved workspace or script that still asks for it lands there). What they manage:
-- **Instructions:** manage your canonical **Global Instructions (`AGENTS.md`)** card (line/byte/token summary and **Edit AGENTS.md** in Atlas's built-in Markdown tab) and **Per-Harness Overrides** for **pi**, **Claude Code**, **Codex**, **Antigravity** (`agy`), and **Copilot** (`copilot`) with 3-way **Inherit** | **Append** | **Replace** pills and **Edit** buttons (`pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`). Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). Toggle **Effective Preview** (`pi` | `Claude` | `Codex` | `Antigravity` | `Copilot`) to inspect composed effective text, estimated tokens, hook-cap warnings, and apply timing (*Next turn in pi · Next start/resume in Claude, Codex, Antigravity & Copilot*). **Discovered Native Instruction Files** list per-account native files (including `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and read-only `$COPILOT_HOME` / `.github/` Copilot instruction files, never `<data_dir>/antigravity/profiles/`) with **Open** and non-destructive **Adopt…** (dry-run preview with optional **Archive native copy**, disabled automatically for symlinked or read-only paths). Below Instructions sits the **Subagent Profiles** section (`subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_delete`, `subagent_adopt`, `subagents_adopt_all`) for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
-  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs), **Thinking**, and **Skills ▾** (searchable, scrollable multi-select checklist over all Deckhand skills without a 12-skill cap — toggle with click or `Space`, use **All** / **Clear**, then **Apply** / `Enter` or **Cancel** / `Esc`), **Edit `<slug>.md`** to seed (if absent) and open in Atlas's built-in editor, **Preview** effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), or **Reset** / **Delete** (2-step **Confirm Reset** / **Cancel**) to snapshot the current on-disk bytes into the change ledger and remove the file cleanly while staying one-click recoverable via **Activity & Audit → Change Log** (`ledger_undo`). Paired web browsers display the same Subagent Profiles in read-only mode.
+- **Instructions:** manage your canonical **Global Instructions (`AGENTS.md`)** card (line/byte/token summary and **Edit AGENTS.md** in Atlas's built-in Markdown tab) and **Per-Harness Overrides** for **pi**, **Claude Code**, **Codex**, **Antigravity** (`agy`), and **Copilot** (`copilot`) with 3-way **Inherit** | **Append** | **Replace** pills and **Edit** buttons (`pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`). Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). Toggle **Effective Preview** (`pi` | `Claude` | `Codex` | `Antigravity` | `Copilot`) to inspect composed effective text, estimated tokens, hook-cap warnings, and apply timing (*Next turn in pi · Next start/resume in Claude, Codex, Antigravity & Copilot*). **Discovered Native Instruction Files** list per-account native files (including `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and read-only `$COPILOT_HOME` / `.github/` Copilot instruction files, never `<data_dir>/antigravity/profiles/`) with **Open** and non-destructive **Adopt…** (dry-run preview with optional **Archive native copy**, disabled automatically for symlinked or read-only paths). **Settings → Subagents** ([Subagents](#subagents); `subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`) manages for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
+  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs), **Thinking**, and **Skills ▾** (searchable, scrollable multi-select checklist over all Deckhand skills without a 12-skill cap — toggle with click or `Space`, use **All** / **Clear**, then **Apply** / `Enter` or **Cancel** / `Esc`), **Open in editor** to seed (if absent) and open `<slug>.md` in Atlas's built-in editor, **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header. Paired web browsers display the same Subagent Profiles in read-only mode.
   - **Non-mutating 5-harness export:** on launch, Deckhand exports active subagents to all five harnesses without writing to `~/.pi`, `~/.claude`, `~/.gemini`, `~/.copilot`, or `~/.codex`: `pi` loads global and trusted-project profiles live, **Claude Code** receives a staged `--plugin-dir` (plus optional global `--agents` JSON up to 128 KiB for `mcpServers`/`permissionMode` unless you pass your own `--agents`), **Copilot** receives a staged `--plugin-dir` with `.agent.md` files (30,000-char body cap and `<server>/*` MCP tool entries), **Codex** receives per-agent `-c agents.deckhand_<slug>.config_file=…` TOML overlays (with `[features] shell_tool = false` when shell is excluded, never `sandbox_mode`), and **standalone Antigravity** (managed profiles only) receives global non-project-restricted agents via an atomic `deckhand-subagents` plugin symlink (unlinked when zero agents apply; project-scoped agents are omitted because an Antigravity profile is shared across tabs).
-  - **5-harness native discovery, shadowing & reversible adoption:** **Discovered Native Subagents** scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Open**, **Adopt…** (`subagent_adopt`), and 2-step **Adopt All** (`subagents_adopt_all`, with optional reversible native archival into `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`, restorable in **Activity & Audit**; read-only Copilot sources stay copy-only automatically).
-  - Followed by **Tracked Atlas Rules & Hygiene** (**Run Drift Lint** — including YAML frontmatter syntax/key lint on subagent profiles — **Queue Pruning Proposals**, line budgets, and tracking status). - **Skills:** unified library with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, with an inline confirmation banner and optional **Archive native copies & clean symlinks** toggle; symlinked items stay copy-only automatically) and **Sync all updated files (M)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. Deckhand skill cards show origin (`User` / `Atlas`), status (`active` / `draft` / `stale` / `archived`), usage count, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), per-card **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Antigravity**, **Copilot**), an always-clickable **Scope** pill (`Scope: Global ▾`, `Scope: <project> ▾`, `Scope: N projects ▾`, or `Scope: Invalid — Fix ▾`) opening a searchable, scrollable floating multi-project checklist picker (quick **Global (all)**, **Only `<focused>`**, and **All** preset chips, fuzzy search across all known local projects with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Turn on**, **Edit SKILL.md**, **Archive**, and **Remove…** (`skill_remove`, local Mac user only, inline confirmation moving unlocked `skills/<slug>/` to a reversible backup and cleaning asset manifests and harness exports). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Unarchive** (`skill_write` `op = "unarchive"`), **Edit SKILL.md**, and **Remove…**. Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skill cards discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **Global**, **Only `<focused>`**, or **Choose projects…** via the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Remove…** (or **Remove link…** for direct symlinks, unlinking only the symlink without touching its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with On/Off toggle, 7-day shadow summaries, **Check past sessions for loops**, and 1-click Undo. 
+  - **5-harness native discovery, shadowing & reversible adoption:** the **Native** filter lists the native subagent files found (each row **Native · <harness>**): it scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Open in editor**, **Adopt…** (`subagent_adopt`, confirmed inline), and **Adopt all…** (`subagents_adopt_all`, confirmed in the detail pane, with optional reversible native archival into `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`, restorable in **Activity & Audit**; read-only Copilot sources stay copy-only automatically).
+  - **Lint:** a profile's detail shows its YAML frontmatter problems (syntax and keys); **Run Drift Lint** checks them too, beside the tracked Atlas rules, **Queue Pruning Proposals**, line budgets and tracking status, in Atlas (**Rules Hygiene & Weekly Curator**, above).
+- **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Edit SKILL.md**, and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with **Enable** / **Disable** and **Undo** in the policy's header, 7-day shadow summaries, and **Check past sessions for loops** (see [Policies & guardrails](#policies--guardrails)). 
 #### Mods (in Settings)
-Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Refresh**, **Restart without mods**, per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Also covers **Harness-Rule Overlays** and **Mod UI Surfaces** (`Mod hide rows: OFF` by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
 #### Activity & Audit tab
 Live meters and audit history; the switches, Safety Dials, Atlas learning model (**Atlas learning model…** in the palette; `set_atlas_model` / `set_review_model`, with an optional `set_investigator_model` override) and budgets themselves are in **Settings → Atlas & Learning** (**Configure in Settings →**). It shows the 24-hour Review Token Budget meter (**Edit cap →** opens Settings), the 7-day Undo Rate vs. 30% auto-pause breaker (or the Inbox dismiss rate while that pause is on), **Review last session now**, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Adopted & Removed Files & Skills** (`adoption_list` / `adoption_restore`, showing archived adoptions and removed Deckhand or native skills with **Restore** for removed items, **Restore original** and inline-confirmed **Restore & remove Deckhand copy** for adoptions, and an inline **Overwrite & Restore** prompt if a file was recreated at the original path), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with **Filter** chips by kind (All, memory, rules & prompts, skill, policy, mod; `ledger_list` `kind`; switching chips clears the list until the new one loads, and a failed load shows its error; "No recorded changes yet." means a list that loaded and is empty), one-click **Undo** (`ledger_undo`), **Undo since:** **Last 1h**, **Last 24h** or **Last 7d** (asks inline first, "Undo every tracked change since <time>? This includes your own edits to instructions, policies, skills and subagent profiles, and can't be redone.", then **Confirm Undo** runs `ledger_undo` with `since_ts`; the toast says how many changes were undone and how many were skipped, or "Nothing to undo in <window>"), and **Check Integrity** (`ledger_check`).
@@ -3798,11 +3958,46 @@ Harnesses & Authoring, Atlas, Autonomy & Automation, Connectivity) and twelve pa
 window's order, with the same search; the ones a browser can't change show their value and
 *Change this at the Mac*. **Instructions**, **Subagents**, **Skills** and **Policies & Guardrails**
 are written at the Mac (*Manage this in Deckhand on your Mac.*); a browser shows them read-only:
-the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles
-(**Preview** shows one's text); the Deckhand and native skills with their filters; the runtime
-policies. **Extensions & Mods** also lists the installed Lua mods, with **Disable** and **Revert**
-(approving and reloading a mod are at the Mac). **Atlas & Learning** has **Open Atlas Operations →**,
-which opens Atlas at **Insights & Problems** (on a phone, the Atlas drawer).
+the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles;
+the Deckhand and native skills; the runtime policies. **Extensions & Mods** also lists the installed
+Lua mods, with **Disable** and **Revert** (approving and reloading a mod are at the Mac).
+**Atlas & Learning** has **Open Atlas Operations →**, which opens Atlas at **Insights & Problems**
+(on a phone, the Atlas drawer).
+
+**Skills**, **Subagents**, **Policies & Guardrails** and **Extensions & Mods** show a list beside
+the selected item's details. The page itself doesn't scroll: the list and the details each scroll on
+their own, and the details' header (the name, its badges and its buttons) stays at the top. In a
+window narrower than 1080 px the list is narrower. On a phone the list comes first; tap an item to
+open it on its own screen (the item alone, without the page's own bars), and **Back** in the top bar
+(or Esc) returns to the list where you left it. Long text, such
+as a subagent's profile or a policy's nudge, sits in a box of fixed height that scrolls.
+
+- **Skills**: the filters are **All**, **Deckhand**, **Native**, **Atlas learned** (skills that
+  Atlas wrote), **Shadowed**, **Stale** and **Archived**. All of them except Stale and Archived leave
+  archived skills out, as at the Mac. Each row shows the skill's status, whether Atlas learned it,
+  Locked, Shadowed, *Needs sync*, its uses and when it was last used, and its harnesses and projects.
+  The details add the version, the models, Pinned, Atlas patches, its files, the evidence and the
+  path. **Archived** lists the archived skills, then the skills removed into Deckhand's backups and
+  not restored, each marked *Deckhand* or *Native* with the date it was removed.
+- **Subagents**: each profile is listed by its slug. The filters are **All**, **Built-in**,
+  **Global**, **Project**, **Native** and **Archived**. The details show the title, scope, mode,
+  model, fallback models, thinking, cross-provider, harnesses, projects, skills, MCP servers, tools,
+  size and path, then the profile's text. **Archived** lists the archived profiles, with the date
+  each was archived (a core older than 0.23.1 has none).
+- **Policies & Guardrails** cover pi, Claude Code and Codex tabs. The details show each policy's
+  kind, rule, threshold, scope, shadow mode, who created it and when, and its nudge text.
+- The buttons that only the Mac's user may use, such as **Delete…**, **Restore**, **Delete
+  permanently…**, **Adopt…**, **Clone…**, **Reset to default…**, **Edit**, **Disable** and
+  **Enable**, show greyed in the header with *At your Mac*. A mod's **Approve** or **Enable** and
+  **Reload** do too; its **Disable** and **Revert** work from the browser.
+
+Settings › **Sessions, Folders & Safety** › **Folders** shows *Missing project folders: N* with
+**Remove…** while Deckhand lists projects on this Mac whose folder is gone. N leaves out the pinned
+projects and those with an open session. **Remove…** asks first, in the row: *Remove N missing
+projects from Deckhand's list? Their session history stays on disk; a project comes back if its
+folder does.* **Remove N** sends `projects_forget_missing` with the folders it listed, and only
+those: a folder that went missing after the list was drawn stays. The toast reports how many projects
+Deckhand removed, or why it couldn't remove them.
 Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents
 installed, once per account with the project's own first, the last used agent first; one starts

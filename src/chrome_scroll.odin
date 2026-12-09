@@ -12,6 +12,7 @@ package main
 // next layout.
 
 import "base:runtime"
+import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -52,6 +53,14 @@ chrome_scroll_event :: proc(e: ^sapp.Event) {
 @(private = "file")
 PERSIST_SCROLL_NAMES :: [?]string{"nav", "jobs_list", "deckscroll", "spbody", "upbody", "atlas_tab_scroll", "right"}
 
+// And lists with one Clay id per index (clay.ID(name, i), i < n): each Settings section's
+// master-detail list (sp_md_scroll_id, ui_settings_md.odin), across sections and hide/show.
+@(private = "file")
+PERSIST_SCROLL_INDEXED :: [?]struct {
+	name: string,
+	n:    u32,
+}{{"sp_md_list", len(core.Setting_Section)}}
+
 @(private = "file")
 saved_scroll: map[u32][2]f32
 
@@ -68,39 +77,42 @@ chrome_scroll_sync :: proc() {
 	if clay.GetCurrentContext() == nil do return
 	if saved_scroll.allocator.procedure == nil do saved_scroll = make(map[u32][2]f32, 16, runtime.heap_allocator())
 	if live_scroll.allocator.procedure == nil do live_scroll = make(map[u32]bool, 16, runtime.heap_allocator())
-	for name in PERSIST_SCROLL_NAMES {
-		id := clay.ID(name)
-		sc := clay.GetScrollContainerData(id)
-		el := clay.GetElementData(id)
-		now_live := sc.found && sc.scrollPosition != nil && el.found
-		was_live := live_scroll[id.id]
-		if now_live {
-			if !was_live {
-				if pos, has := saved_scroll[id.id]; has && sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0 {
-					if sc.contentDimensions.width > 0 {
-						max_x := -max(sc.contentDimensions.width - sc.scrollContainerDimensions.width, f32(0))
-						sc.scrollPosition.x = clamp(pos.x, max_x, 0)
-					} else {
-						sc.scrollPosition.x = min(pos.x, f32(0))
-					}
-					if sc.contentDimensions.height > 0 {
-						max_y := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
-						sc.scrollPosition.y = clamp(pos.y, max_y, 0)
-					} else {
-						sc.scrollPosition.y = min(pos.y, f32(0))
-					}
-					if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 do app.redraw = true
+	for name in PERSIST_SCROLL_NAMES do chrome_scroll_persist(clay.ID(name))
+	for l in PERSIST_SCROLL_INDEXED do for i in 0 ..< l.n do chrome_scroll_persist(clay.ID(l.name, i))
+}
+
+@(private = "file")
+chrome_scroll_persist :: proc(id: clay.ElementId) {
+	sc := clay.GetScrollContainerData(id)
+	el := clay.GetElementData(id)
+	now_live := sc.found && sc.scrollPosition != nil && el.found
+	was_live := live_scroll[id.id]
+	if now_live {
+		if !was_live {
+			if pos, has := saved_scroll[id.id]; has && sc.scrollPosition.x == 0 && sc.scrollPosition.y == 0 {
+				if sc.contentDimensions.width > 0 {
+					max_x := -max(sc.contentDimensions.width - sc.scrollContainerDimensions.width, f32(0))
+					sc.scrollPosition.x = clamp(pos.x, max_x, 0)
+				} else {
+					sc.scrollPosition.x = min(pos.x, f32(0))
 				}
+				if sc.contentDimensions.height > 0 {
+					max_y := -max(sc.contentDimensions.height - sc.scrollContainerDimensions.height, f32(0))
+					sc.scrollPosition.y = clamp(pos.y, max_y, 0)
+				} else {
+					sc.scrollPosition.y = min(pos.y, f32(0))
+				}
+				if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 do app.redraw = true
 			}
-			if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 {
-				saved_scroll[id.id] = sc.scrollPosition^
-			} else {
-				delete_key(&saved_scroll, id.id)
-			}
-			live_scroll[id.id] = true
-		} else {
-			live_scroll[id.id] = false
 		}
+		if sc.scrollPosition.x != 0 || sc.scrollPosition.y != 0 {
+			saved_scroll[id.id] = sc.scrollPosition^
+		} else {
+			delete_key(&saved_scroll, id.id)
+		}
+		live_scroll[id.id] = true
+	} else {
+		live_scroll[id.id] = false
 	}
 }
 
@@ -116,30 +128,36 @@ chrome_scroll_flush :: proc() {
 	p := pending
 	pending = {}
 	clay.SetPointerState(p.at, false)
-	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
-	// Clay's UpdateScrollContainers updates only the single innermost clip element under the pointer.
-	// When that element is horizontal-only (e.g. an inline ui_text_input inside a vertical scroll
-	// list such as nav/spbody/atlas), vertical scroll deltas were swallowed by it. Forward delta_px.y
-	// to the innermost enclosing vertical scroll container that can scroll.
+	// Clay's UpdateScrollContainers scrolls one clip element under the pointer: of those, the last in
+	// its array (not the innermost), and the once-per-layout prune reorders that array. When it picks
+	// a horizontal-only one (an inline ui_text_input inside a vertical list such as nav, spbody, atlas
+	// or a Settings detail), the vertical delta is lost: forward it to the innermost enclosing
+	// vertical scroller that can scroll, unless Clay moved that one itself (then it would move twice).
+	// Settings never nests one vertical scroller in another (ui_settings_md.odin): Clay can't route
+	// the wheel between them.
+	target: clay.ElementId
+	target_y: f32
 	if p.delta_px.y != 0 {
 		overs := clay.GetPointerOverIds()
 		top_clip_idx := -1
-		top_vert_idx := -1
-		top_vert_sc: clay.ScrollContainerData
 		for i := int(overs.length) - 1; i >= 0; i -= 1 {
-			eid := overs.internalArray[i]
-			sc := clay.GetScrollContainerData(eid)
+			sc := clay.GetScrollContainerData(overs.internalArray[i])
 			if !sc.found || sc.scrollPosition == nil do continue
 			if top_clip_idx == -1 do top_clip_idx = i
 			if sc.config.vertical && sc.contentDimensions.height > sc.scrollContainerDimensions.height {
-				top_vert_idx = i
-				top_vert_sc = sc
+				if top_clip_idx > i {
+					target = overs.internalArray[i]
+					// as Clay clamps it before applying the wheel
+					target_y = clamp(sc.scrollPosition.y, -(sc.contentDimensions.height - sc.scrollContainerDimensions.height), 0)
+				}
 				break
 			}
 		}
-		if top_vert_idx >= 0 && top_clip_idx > top_vert_idx {
-			max_neg := -max(top_vert_sc.contentDimensions.height - top_vert_sc.scrollContainerDimensions.height, f32(0))
-			top_vert_sc.scrollPosition.y = clamp(top_vert_sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
-		}
+	}
+	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
+	if target.id == 0 do return
+	// looked up again: the update's prune moves entries in Clay's array
+	if sc := clay.GetScrollContainerData(target); sc.found && sc.scrollPosition != nil && abs(sc.scrollPosition.y - target_y) < 0.01 {
+		sc.scrollPosition.y = clamp(target_y + p.delta_px.y * 10, -(sc.contentDimensions.height - sc.scrollContainerDimensions.height), 0)
 	}
 }

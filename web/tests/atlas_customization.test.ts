@@ -13,8 +13,11 @@ import {
   parseInstructionsData,
   parseSkillsInventory,
   parseSubagentProfiles,
+  removedSkills,
+  skillCreatedBy,
   skillOriginLabel,
   skillStatusLabel,
+  subagentLintCount,
 } from "../src/app/atlas_customization.ts";
 
 test("parseInstructionsData parses instructions_get payload and defaults safely on empty input", () => {
@@ -261,6 +264,12 @@ test("the web never sends the User_Here or browser-refused authoring commands (A
     "set_atlas_model",
     "set_investigator_model",
     "proposal_dismiss",
+    // Settings polish (v0.23.1): deleting, restoring and purging are this Mac's user's only
+    "skill_write",
+    "skill_purge",
+    "adoption_purge",
+    "subagent_profile_archive",
+    "subagent_profile_purge",
   ]) {
     assert.equal(src.includes(`"${forbidden}"`), false, `the web must not send ${forbidden}`);
   }
@@ -485,8 +494,10 @@ test("parseAdoptionList and display formatters work as expected", () => {
   assert.equal(formatBytes(16384), "16 KB");
   assert.equal(harnessLabel("claude"), "Claude Code");
   assert.equal(overrideModeLabel("replace"), "Replace");
-  assert.equal(skillOriginLabel("user"), "User");
-  assert.equal(skillOriginLabel("agent"), "Atlas");
+  assert.equal(skillOriginLabel("user"), "Deckhand");
+  assert.equal(skillOriginLabel("agent"), "Atlas learned");
+  assert.equal(skillCreatedBy("user"), "You");
+  assert.equal(skillCreatedBy("agent"), "Atlas");
   assert.equal(skillStatusLabel("stale"), "Stale");
 });
 
@@ -499,4 +510,51 @@ test("Insights: a problem's title loses its memory fence lines; durations read s
   assert.equal(fmtMs(250), "250ms");
   assert.equal(fmtMs(1500), "1.5s");
   assert.equal(fmtMs(90_000), "1.5m");
+});
+
+test("filterSkills matches the window: All and Deckhand leave archived out; Stale; Archived; Atlas learned is created_by agent", () => {
+  const sk = (name: string, status: string, created_by = "user") => ({ name, status, created_by, scope_harnesses: [], scope_projects: [], shadowed_by: [] });
+  const inv = parseSkillsInventory({
+    deckhand_skills: [sk("a", "active"), sk("b", "stale", "agent"), sk("c", "archived", "agent"), sk("d", "draft", "adopted")],
+    native_skills: [{ name: "n", harness: "pi", source_path: "/p/n" }],
+  });
+  const names = (f: Parameters<typeof filterSkills>[1]) => filterSkills(inv, f, "").deckhand.map((s) => s.name);
+  assert.deepEqual(names("all"), ["a", "b", "d"]);
+  assert.equal(filterSkills(inv, "all", "").native.length, 1);
+  assert.deepEqual(names("deckhand"), ["a", "b", "d"]);
+  assert.deepEqual(names("atlas"), ["b"]);
+  assert.deepEqual(names("stale"), ["b"]);
+  assert.deepEqual(names("archived"), ["c"]);
+  assert.equal(filterSkills(inv, "archived", "").native.length, 0);
+  assert.equal(skillOriginLabel("adopted"), "Deckhand");
+});
+
+test("removedSkills: the skills removed into adoption-backups (Deckhand or native) not restored, newest first", () => {
+  const items = parseAdoptionList({
+    adoptions: [
+      { id: "1", kind: "native_skill_removed", ts: 10 },
+      { id: "2", kind: "skill_removed", ts: 20 },
+      { id: "3", kind: "skill_removed", ts: 30, restored: true },
+      { id: "4", kind: "instructions", ts: 40 },
+    ],
+  });
+  assert.deepEqual(removedSkills(items).map((a) => a.id), ["2", "1"]);
+});
+
+test("parseSubagentProfiles: archived profiles (and when) from a newer core; none from an older one", () => {
+  assert.deepEqual(parseSubagentProfiles({ profiles: [] }).archived, []);
+  const p = parseSubagentProfiles({ profiles: [], archived: [{ role: "old", slug: "old", model: "m", archived_ts: 1700000000 }, { role: "x" }] });
+  assert.deepEqual(p.archived.map((a) => [a.slug, a.model, a.archived_ts]), [["old", "m", 1700000000], ["x", "", 0]]);
+});
+
+test("subagentLintCount: the window's \"N lint\" (core subagent_lint_raw_frontmatter)", () => {
+  assert.equal(subagentLintCount(""), 0);
+  assert.equal(subagentLintCount("no frontmatter\n"), 0);
+  assert.equal(subagentLintCount("---\nname: ok\nmode: read-only\nthinking: high\nharnesses: [pi, claude]\n---\nbody"), 0);
+  assert.equal(subagentLintCount("---\nname: x\nbody without a closing fence"), 1, "unclosed");
+  assert.equal(subagentLintCount("---\n# only a comment\n---\n"), 1, "no key");
+  assert.equal(subagentLintCount("---\nname: x\nmode: boss\nthinking: \"turbo\" # why\n---\n"), 2, "invalid mode and thinking");
+  assert.equal(subagentLintCount("---\nname: x\nnot a key line\nharnesses:\n  - pi\n  - vim\n  - 'emacs'\n---\n"), 3, "a malformed line, two bad harnesses");
+  assert.equal(subagentLintCount("---\r\nname: x\r\nharnesses: pi, codex # all fine\r\n---\r\n"), 0, "CRLF, a comma list, a comment");
+  assert.equal(subagentLintCount("---\n---\nbody"), 0, "an empty block is no frontmatter");
 });

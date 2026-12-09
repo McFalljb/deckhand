@@ -54,6 +54,12 @@ Adoption_Restore :: struct {
 	force_overwrite:      bool   `cmd:"omit"`,
 }
 
+// Permanently deletes one backup folder, <data_dir>/adoption-backups/<id>/ (Settings › Skills ›
+// Archived › Delete permanently for a removed native skill). Local user only; not undoable.
+Adoption_Purge :: struct {
+	id: string `cmd:"red=bytes"`,
+}
+
 // ---- constants & test hooks ----
 
 CUSTOMIZATION_INSTRUCTION_MAX_BYTES :: 256 * 1024
@@ -1507,6 +1513,40 @@ adoption_list_apply :: proc(c: Adoption_List, caller: Caller) -> (Result, bool) 
 		adoption_write_manifest_json(&b, m)
 	}
 	strings.write_string(&b, `]}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+adoption_purge_apply :: proc(c: Adoption_Purge, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can permanently delete an adoption backup"), false
+	}
+	id := strings.trim_space(c.id)
+	if !adoption_id_ok(id) {
+		return fail("invalid adoption id"), false
+	}
+	broot := adoption_backups_root(context.temp_allocator)
+	if broot == "" || memory_is_symlink_path(broot) {
+		return fail("adoption backups directory is not available"), false
+	}
+	real_broot := strings.trim_right(fs_real(broot), "/")
+	if real_broot == "" || !os.is_dir(real_broot) do return fail("adoption backup not found"), false
+	entry_dir := fmt.tprintf("%s/%s", real_broot, id)
+	if memory_is_symlink_path(entry_dir) do return fail("refused symlink in adoption backups"), false
+	if !os.is_dir(entry_dir) do return fail("adoption backup not found"), false
+	if strings.trim_right(fs_real(entry_dir), "/") != entry_dir do return fail("adoption backup is outside the backups directory"), false
+
+	// Out of adoption_list in one rename (a dot name is never an id), then removed without
+	// following symlinks out of the backups folder.
+	trash := fmt.tprintf("%s/.purge-%s", real_broot, id)
+	purge_sweep_leftovers(real_broot) // an earlier purge's leftovers (this id's too)
+	if merr := adoption_move_path(entry_dir, trash); merr != "" do return fail(merr), false
+	purge_remove_tree_nofollow(real_broot, trash)
+	if os.exists(trash) || memory_is_symlink_path(trash) {
+		return fail(fmt.tprintf("adoption backup %s was deleted and is out of the list, but some of its files could not be removed: %s (the next permanent delete tries again)", id, trash)), false
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"id":`); json_quote(&b, id)
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 

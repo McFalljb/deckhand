@@ -581,7 +581,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	}
 
 	// Build 1,200 local projects plus special entries (focused, open, pinned, remote, temp, chats)
-	// and verify option ordering, 12-row cap, substring search, and moved/missing assigned project retention.
+	// and verify option ordering, no 12-row cap, search, and moved/missing assigned project retention.
 	projs := make([dynamic]core.Project, 0, 1210, context.temp_allocator)
 	for i in 0 ..< 1200 {
 		append(&projs, core.Project{
@@ -612,38 +612,38 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	state.sidebar.pinned_projects = pinned
 
 	selected_init := [1]string{"/moved/legacy-repo"}
-	all_opts := atlas_skill_picker_collect_all(selected_init[:], "/fake/workspace/focused-app", context.temp_allocator)
+	// the one project picker's options (sp_project_options; its own test has the rest of the order)
+	all_opts := sp_project_options(selected_init[:])
 
-	// Excluded projects must never appear; moved selected project MUST appear.
+	// Excluded projects must never appear; the moved selected project must, checked and badged.
 	for o in all_opts {
-		testing.expect(t, o.name != "remote-one" && o.name != "temp-one" && o.name != "chats-one", "excluded project leaked into picker")
+		testing.expect(t, o.label != "remote-one" && o.label != "temp-one" && o.label != "chats-one", "excluded project leaked into picker")
+	}
+	testing.expect_value(t, len(all_opts), 1204) // uncapped (ui_picker virtualizes): 1200 + pinned + open + focused + moved selected
+	if len(all_opts) == 1204 {
+		testing.expect_value(t, all_opts[0].id, "/moved/legacy-repo")
+		testing.expect(t, all_opts[0].checked && all_opts[0].badge == "missing", "currently selected missing/moved project sorts first, checked")
+		testing.expect_value(t, all_opts[1].id, "/fake/workspace/open-app") // open
+		testing.expect_value(t, all_opts[2].id, "/fake/workspace/pinned-app") // then pinned
+		testing.expect_value(t, all_opts[3].id, "/fake/workspace/proj-1199") // then the newest
+		testing.expect_value(t, all_opts[4].id, "/fake/workspace/proj-1198")
 	}
 
-	vis, total := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "", 0, context.temp_allocator)
-	testing.expect_value(t, len(vis), 1204) // uncapped: virtualized by ui_picker
-	testing.expect_value(t, total, 1204) // 1200 + pinned + open + focused + moved selected
-	testing.expect_value(t, vis[0].canonical, "/moved/legacy-repo")
-	testing.expect(t, vis[0].selected, "currently selected missing/moved project must sort first")
-	testing.expect_value(t, vis[1].canonical, "/fake/workspace/focused-app")
-	testing.expect(t, vis[1].focused, "focused project sorts right after selected")
-	testing.expect_value(t, vis[2].canonical, "/fake/workspace/open-app")
-	testing.expect(t, vis[2].open, "open-session project sorts after focused")
-	testing.expect_value(t, vis[3].canonical, "/fake/workspace/pinned-app")
-	testing.expect(t, vis[3].pinned, "pinned project sorts after open")
-	testing.expect_value(t, vis[4].canonical, "/fake/workspace/proj-1199")
-	testing.expect_value(t, vis[5].canonical, "/fake/workspace/proj-1198")
-
-	// Substring filtering across all 1,200+ projects finds deep match beyond row 12.
-	vis_q, total_q := atlas_skill_picker_filter_and_cap(all_opts[:], selected_init[:], "proj-0042", 0, context.temp_allocator)
-	testing.expect_value(t, total_q, 1)
-	testing.expect_value(t, len(vis_q), 1)
-	testing.expect_value(t, vis_q[0].canonical, "/fake/workspace/proj-0042")
+	// Search across all 1,200+ projects finds a deep match beyond row 12.
+	hits := 0
+	for o in all_opts {
+		if _, _, _, ok := picker_score_option("proj-0042", o); ok {
+			hits += 1
+			testing.expect_value(t, o.id, "/fake/workspace/proj-0042")
+		}
+	}
+	testing.expect_value(t, hits, 1)
 
 	// Scope pill label formatting
 	p1 := [1]string{"/a/deckhand"}
 	p2 := [2]string{"/a/deckhand", "/b/keel"}
 	p3 := [3]string{"/a/p1", "/b/p2", "/c/p3"}
-	testing.expect_value(t, atlas_skill_scope_pill_label(core.Atlas_Wire_Deckhand_Skill{}, context.temp_allocator), "Scope: Global ▾")
+	testing.expect_value(t, atlas_skill_scope_pill_label(core.Atlas_Wire_Deckhand_Skill{}, context.temp_allocator), "Scope: All projects ▾")
 	testing.expect_value(t, atlas_skill_scope_pill_label(core.Atlas_Wire_Deckhand_Skill{scope_projects = p1[:]}, context.temp_allocator), "Scope: deckhand ▾")
 	testing.expect_value(t, atlas_skill_scope_pill_label(core.Atlas_Wire_Deckhand_Skill{scope_projects = p2[:]}, context.temp_allocator), "Scope: deckhand, keel ▾")
 	testing.expect_value(t, atlas_skill_scope_pill_label(core.Atlas_Wire_Deckhand_Skill{scope_projects = p3[:]}, context.temp_allocator), "Scope: 3 projects ▾")
@@ -742,7 +742,8 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
-	testing.expect(t, strings.contains(sc_payload, `"projects":"/fake/workspace/focused-app,/fake/workspace/open-app"`), sc_payload)
+	// the order follows sp_project_options (Settings' project first; none here, so the open one)
+	testing.expect(t, strings.contains(sc_payload, `"projects":"/fake/workspace/open-app,/fake/workspace/focused-app"`), sc_payload)
 	testing.expect(t, !strings.contains(sc_payload, `"harnesses"`), "valid skill should not overwrite harnesses on project-only Apply")
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"multi-sk","version":3}}}}}}`, sc_id))
 	client_io(50)
@@ -784,12 +785,12 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, picker_event(&enter_ev), "Enter (Done) commits adopt project scope")
 	if sa_d, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); testing.expect(t, ok, "adopt drawer open") {
-		testing.expect_value(t, sa_d.projects, "/fake/workspace/focused-app,/fake/workspace/open-app")
+		testing.expect_value(t, sa_d.projects, "/fake/workspace/open-app,/fake/workspace/focused-app") // sp_project_options' order
 	}
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
 	ad_id, ad_payload := aa_read_cmd_frame(&sock_core, `"skill_adopt"`)
 	testing.expect(t, ad_id != "", "sent skill_adopt confirm")
-	testing.expect(t, strings.contains(ad_payload, `"projects":"/fake/workspace/focused-app,/fake/workspace/open-app"`), ad_payload)
+	testing.expect(t, strings.contains(ad_payload, `"projects":"/fake/workspace/open-app,/fake/workspace/focused-app"`), ad_payload) // sp_project_options' order
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":false,"slug":"new-tool"}}}}}}`, ad_id))
 	client_io(50)
 	_ = atlas_page_tick()
@@ -875,7 +876,7 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_skill_mutating(atlas_page.skills[1].name), "mutating cleared on unarchive reply")
-	testing.expect_value(t, toast.text, "Unarchived skill arch-sk")
+	testing.expect_value(t, toast.text, "Restored skill arch-sk")
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh started after unarchive")
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	for res in Atlas_Resource do aa_load_clear(&atlas_page.res[res].load)
@@ -948,7 +949,7 @@ atlas_skills_archived_unarchive_and_remove_async :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	_, rm_sym_after := atlas_page.drawer.(Atlas_Drawer_Skill_Remove)
 	testing.expect(t, !rm_sym_after, "symlink confirm cleared")
-	testing.expect(t, strings.contains(toast.text, "Removed symlink for nat-link"), toast.text)
+	testing.expect(t, strings.contains(toast.text, "Removed the link nat-link. Restore it from Settings › Skills › Archived."), toast.text)
 	testing.expect(t, atlas_page.res[.Skills].load.async.active && atlas_page.res[.Adoptions].load.async.active, "skills_load and adopt_load refreshed after symlink removal")
 
 	client.sock = nil
@@ -1249,8 +1250,7 @@ atlas_skill_picker_symlink_canonical_no_duplicate :: proc(t: ^testing.T) {
 	if len(picker.options) == 1 {
 		opt := picker.options[0]
 		testing.expect(t, opt.checked, "single canonical row must be selected")
-		testing.expect_value(t, opt.badge, "focused")
-		testing.expect_value(t, opt.label, "Symlinked App")
+		testing.expect_value(t, opt.label, "real-repo") // sp_project_options: the repo's own folder name
 		testing.expect_value(t, opt.id, canon)
 	}
 

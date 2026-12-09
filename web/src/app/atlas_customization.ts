@@ -22,7 +22,18 @@ import type {
 
 export type OverrideMode = "inherit" | "append" | "replace";
 export type SupportedHarness = "pi" | "claude" | "codex" | "agy" | "copilot";
-export type SkillFilter = "all" | "deckhand" | "native" | "atlas" | "shadowed";
+// The window's skill filters (ui_settings_skills.odin Sp_Skill_Filter): every one but Archived and
+// Stale leaves archived skills out, as the window does.
+export type SkillFilter = "all" | "deckhand" | "native" | "atlas" | "shadowed" | "stale" | "archived";
+export const SKILL_FILTERS: readonly [SkillFilter, string][] = [
+  ["all", "All"],
+  ["deckhand", "Deckhand"],
+  ["native", "Native"],
+  ["atlas", "Atlas learned"],
+  ["shadowed", "Shadowed"],
+  ["stale", "Stale"],
+  ["archived", "Archived"],
+];
 
 export const SUPPORTED_HARNESSES: readonly SupportedHarness[] = ["pi", "claude", "codex", "agy", "copilot"];
 export const HOOK_WARN_BYTES = 6000;
@@ -40,7 +51,11 @@ export type SubagentShadowInfo = AtlasWireSubagentShadow;
 export type SubagentProfileItem = AtlasWireSubagentProfile;
 export type SubagentCustomFileItem = AtlasWireSubagentCustomFile;
 export type SubagentTemplateItem = AtlasWireSubagentTemplate;
-export type SubagentProfilesData = AtlasWireSubagentProfiles;
+// An archived profile (subagent_profile_archive moved it to .archived/): the same shape, plus when.
+export type ArchivedSubagentProfile = AtlasWireSubagentProfile & { archived_ts: number };
+// `archived` is newer than some cores (absent means none); read through this local type so it
+// compiles before and after atlas_wire.gen.ts gains the field.
+export type SubagentProfilesData = Omit<AtlasWireSubagentProfiles, "archived"> & { archived: ArchivedSubagentProfile[] };
 export type SkillAssetsStatus = AtlasWireSkillAssets;
 export type SkillShadowInfo = AtlasWireSkillShadow;
 export type DeckhandSkillItem = AtlasWireDeckhandSkill;
@@ -171,49 +186,52 @@ function parseSubagentShadows(raw: unknown): SubagentShadowInfo[] {
   });
 }
 
+function parseSubagentProfile(item: unknown): SubagentProfileItem {
+  const p = asObj(item);
+  const role = asStr(p.role);
+  const read_only = asBool(p.read_only);
+  const text = asStr(p.text);
+  const bytes = Math.max(0, Math.floor(asNum(p.bytes, text.length)));
+  return {
+    role,
+    slug: asStr(p.slug, role),
+    is_builtin: asBool(p.is_builtin),
+    scope_kind: asStr(p.scope_kind, "global"),
+    project_path: asStr(p.project_path),
+    title: asStr(p.title),
+    description: asStr(p.description),
+    read_only,
+    mode: asStr(p.mode, read_only ? "read-only" : "writer"),
+    model: asStr(p.model),
+    thinking: asStr(p.thinking),
+    fallback_models: asStrArray(p.fallback_models),
+    cross_provider: asBool(p.cross_provider),
+    tools: asStrArray(p.tools),
+    exclude_tools: asStrArray(p.exclude_tools),
+    skills: asStrArray(p.skills),
+    mcp_servers: asStrArray(p.mcp_servers),
+    harnesses: asStrArray(p.harnesses),
+    projects: asStrArray(p.projects),
+    async: asBool(p.async),
+    timeout_ms: Math.max(0, Math.floor(asNum(p.timeout_ms))),
+    path: asStr(p.path),
+    exists: asBool(p.exists),
+    customized: asBool(p.customized),
+    text,
+    default_text: asStr(p.default_text),
+    hash: asStr(p.hash),
+    bytes,
+    lines: Math.max(0, Math.floor(asNum(p.lines))),
+    estimated_tokens: Math.max(0, Math.floor(asNum(p.estimated_tokens, Math.ceil(bytes / 4)))),
+    shadowed_by: parseSubagentShadows(p.shadowed_by),
+  };
+}
+
 export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
   const o = asObj(raw);
-  const profiles: SubagentProfileItem[] = Array.isArray(o.profiles)
-    ? o.profiles.map((item) => {
-        const p = asObj(item);
-        const role = asStr(p.role);
-        const read_only = asBool(p.read_only);
-        const text = asStr(p.text);
-        const bytes = Math.max(0, Math.floor(asNum(p.bytes, text.length)));
-        return {
-          role,
-          slug: asStr(p.slug, role),
-          is_builtin: asBool(p.is_builtin),
-          scope_kind: asStr(p.scope_kind, "global"),
-          project_path: asStr(p.project_path),
-          title: asStr(p.title),
-          description: asStr(p.description),
-          read_only,
-          mode: asStr(p.mode, read_only ? "read-only" : "writer"),
-          model: asStr(p.model),
-          thinking: asStr(p.thinking),
-          fallback_models: asStrArray(p.fallback_models),
-          cross_provider: asBool(p.cross_provider),
-          tools: asStrArray(p.tools),
-          exclude_tools: asStrArray(p.exclude_tools),
-          skills: asStrArray(p.skills),
-          mcp_servers: asStrArray(p.mcp_servers),
-          harnesses: asStrArray(p.harnesses),
-          projects: asStrArray(p.projects),
-          async: asBool(p.async),
-          timeout_ms: Math.max(0, Math.floor(asNum(p.timeout_ms))),
-          path: asStr(p.path),
-          exists: asBool(p.exists),
-          customized: asBool(p.customized),
-          text,
-          default_text: asStr(p.default_text),
-          hash: asStr(p.hash),
-          bytes,
-          lines: Math.max(0, Math.floor(asNum(p.lines))),
-          estimated_tokens: Math.max(0, Math.floor(asNum(p.estimated_tokens, Math.ceil(bytes / 4)))),
-          shadowed_by: parseSubagentShadows(p.shadowed_by),
-        };
-      })
+  const profiles: SubagentProfileItem[] = Array.isArray(o.profiles) ? o.profiles.map(parseSubagentProfile) : [];
+  const archived: ArchivedSubagentProfile[] = Array.isArray(o.archived)
+    ? o.archived.map((item) => ({ ...parseSubagentProfile(item), archived_ts: Math.max(0, Math.floor(asNum(asObj(item).archived_ts))) }))
     : [];
   const custom_files: SubagentCustomFileItem[] = Array.isArray(o.custom_files)
     ? o.custom_files.map((item) => {
@@ -257,6 +275,7 @@ export function parseSubagentProfiles(raw: unknown): SubagentProfilesData {
     profiles,
     custom_files,
     templates,
+    archived,
   };
 }
 
@@ -292,6 +311,7 @@ export function parseSkillsInventory(raw: unknown): SkillsInventoryData {
           matches_project: s.matches_project === undefined ? undefined : asBool(s.matches_project),
           scope_harnesses: asStrArray(s.scope_harnesses),
           scope_projects: asStrArray(s.scope_projects),
+          scope_projects_other: Math.max(0, Math.floor(asNum(s.scope_projects_other))),
           scope_models: asStrArray(s.scope_models),
           scope_invalid: asBool(s.scope_invalid),
           path: asStr(s.path),
@@ -500,8 +520,92 @@ export function skillStatusLabel(status: string): string {
   }
 }
 
+// Where a skill came from, as the window's badge says it ("Atlas learned" is created_by == "agent").
 export function skillOriginLabel(createdBy: string): string {
-  return createdBy === "user" ? "User" : "Atlas";
+  return createdBy === "agent" ? "Atlas learned" : "Deckhand";
+}
+
+// Who made it, as the window's "Created by" fact says it.
+export function skillCreatedBy(createdBy: string): string {
+  return createdBy === "agent" ? "Atlas" : "You";
+}
+
+// ---- a subagent profile's frontmatter lint: the window's row badge ("N lint") ----
+
+function fmIsFence(line: string): boolean {
+  return line.startsWith("---") && /^[ \t]*$/.test(line.slice(3));
+}
+
+function fmStripComment(raw: string): string {
+  const s = raw.trim();
+  if (!s || s[0] === '"' || s[0] === "'") return s;
+  for (let i = 0; i < s.length; i++) if (s[i] === "#" && (i === 0 || s[i - 1] === " " || s[i - 1] === "\t")) return s.slice(0, i).trim();
+  return s;
+}
+
+function fmUnquote(raw: string): string {
+  const s = raw.trim();
+  const m = /^"((?:[^"\\]|\\.)*)"[ \t]*(#.*)?$/.exec(s) ?? /^'((?:[^']|'')*)'[ \t]*(#.*)?$/.exec(s);
+  if (m) return s[0] === '"' ? m[1].replace(/\\(.)/g, (_, c) => ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[c] ?? c) : m[1].replace(/''/g, "'");
+  return fmStripComment(s);
+}
+
+function fmInlineList(raw: string): string[] {
+  const s = fmStripComment(raw);
+  if (!s) return [];
+  const inner = s.length >= 2 && s[0] === "[" && s[s.length - 1] === "]" ? s.slice(1, -1) : s;
+  return (inner.match(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+/g) ?? []).map(fmUnquote).filter(Boolean);
+}
+
+// How many frontmatter problems the window's lint finds in a profile's text (core
+// subagent_lint_raw_frontmatter, src/core/subagent_frontmatter.odin): an unclosed or keyless block,
+// a malformed line, an invalid mode, thinking or harness.
+export function subagentLintCount(raw: string): number {
+  const s = raw.replace(/\0/g, "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const nl0 = s.indexOf("\n");
+  if (nl0 < 0 || !fmIsFence(s.slice(0, nl0))) return 0;
+  const lines = s.slice(nl0 + 1).split("\n");
+  if (fmIsFence(lines[0]) || /^[ \t]*$/.test(lines[0])) return 0;
+  const end = lines.findIndex(fmIsFence);
+  if (end < 0) return 1;
+  const fm = lines.slice(0, end);
+  if (!fm.some((l) => /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/.test(l))) return 1;
+  let n = 0;
+  for (let i = 0; i < fm.length; ) {
+    const l = fm[i];
+    const lt = l.trim();
+    if (!lt || lt.startsWith("#") || l[0] === " " || l[0] === "\t") {
+      i++;
+      continue;
+    }
+    const colon = lt.indexOf(":");
+    if (colon <= 0) {
+      n++;
+      i++;
+      continue;
+    }
+    const k = lt.slice(0, colon).trim().toLowerCase();
+    const v = lt.slice(colon + 1).trim();
+    i++;
+    if (k === "mode") {
+      if (!["", "writer", "read-only", "readonly"].includes(fmUnquote(v).trim().toLowerCase())) n++;
+    } else if (k === "thinking") {
+      if (!["", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(fmUnquote(v).trim().toLowerCase())) n++;
+    } else if (k === "harnesses") {
+      let hs: string[] = [];
+      if (fmStripComment(v) === "") {
+        for (; i < fm.length; i++) {
+          const t = fm[i].trim();
+          if (!t || t.startsWith("#") || t === "-") continue;
+          if (!t.startsWith("- ")) break;
+          const item = fmUnquote(t.slice(2));
+          if (item) hs.push(item);
+        }
+      } else hs = fmInlineList(v);
+      n += hs.filter((h) => !["pi", "claude", "agy", "copilot", "codex"].includes(h.trim().toLowerCase())).length;
+    }
+  }
+  return n;
 }
 
 export function filterSkills(
@@ -534,23 +638,26 @@ export function filterSkills(
     );
   };
 
-  let deckhand: DeckhandSkillItem[] = [];
-  let native: NativeSkillItem[] = [];
-
-  if (filter === "all") {
-    deckhand = inventory.deckhand_skills.filter(matchesDeckhand);
-    native = inventory.native_skills.filter(matchesNative);
-  } else if (filter === "deckhand") {
-    deckhand = inventory.deckhand_skills.filter(matchesDeckhand);
-  } else if (filter === "native") {
-    native = inventory.native_skills.filter(matchesNative);
-  } else if (filter === "atlas") {
-    deckhand = inventory.deckhand_skills.filter((s) => s.created_by !== "user" && matchesDeckhand(s));
-  } else if (filter === "shadowed") {
-    deckhand = inventory.deckhand_skills.filter((s) => s.shadowed_by.length > 0 && matchesDeckhand(s));
-  }
+  const live = (s: DeckhandSkillItem) => s.status !== "archived";
+  const keep: Record<SkillFilter, (s: DeckhandSkillItem) => boolean> = {
+    all: live,
+    deckhand: live,
+    native: () => false,
+    atlas: (s) => live(s) && s.created_by === "agent",
+    shadowed: (s) => live(s) && s.shadowed_by.length > 0,
+    stale: (s) => s.status === "stale",
+    archived: (s) => s.status === "archived",
+  };
+  const deckhand = inventory.deckhand_skills.filter((s) => keep[filter](s) && matchesDeckhand(s));
+  const native = filter === "all" || filter === "native" ? inventory.native_skills.filter(matchesNative) : [];
 
   return { deckhand, native };
+}
+
+// Skills removed into adoption-backups/ and not restored (skill_remove: kind=native gives
+// "native_skill_removed", kind=deckhand "skill_removed"): the Archived filter lists them, newest first.
+export function removedSkills(adoptions: AdoptionItem[]): AdoptionItem[] {
+  return adoptions.filter((a) => (a.kind === "native_skill_removed" || a.kind === "skill_removed") && !a.restored).sort((a, b) => b.ts - a.ts);
 }
 
 export function adoptionStatusLabel(item: AdoptionItem): { label: string; warn: boolean } {

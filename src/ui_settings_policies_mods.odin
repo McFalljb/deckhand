@@ -1,17 +1,18 @@
 package main
 
-// Settings -> Policies & Guardrails (.Policies) and Extensions & Mods (.Mods):
-//   - .Policies: Master-detail list of runtime policies & vetted command guardrails + full
-//     + New Policy / Edit Policy form calling core.Policy_Set, enable/disable toggle, undo,
-//     and Check past sessions for loops (reusing atlas_page.res[.Policies] & .Ledger).
-//   - .Mods: Global switches (mods_enabled, mod_allow_hide_rows), Reload all, Restart without mods,
-//     Run Check (core.Mod_Check), and installed Lua mods list reusing atlas_mod_card / atlas_mods_click.
+// Settings › Policies & Guardrails (.Policies), a master-detail (ui_settings_md.odin): the runtime
+// policies and vetted command guardrails that watch pi, Claude Code and Codex tabs. The selected
+// policy's header holds Edit, Enable or Disable and Undo; Edit (and + New policy) turns the detail
+// into the editor (core.Policy_Set) with Save and Cancel in the header. Check past sessions for
+// loops; atlas_page.res[.Policies] & .Ledger. Also the Mods' Run check (core.Mod_Check, whose state
+// lives here) and the click dispatch of both sections; the Mods section is ui_settings_mods.odin.
 
 import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "core"
 import clay "../build/clay-odin"
 
@@ -38,6 +39,7 @@ SP_POLICY_RULE_LABELS := [3]string{
 }
 
 SP_POLICY_HARNESSES := [3]string{"pi", "claude", "codex"}
+SP_POLICY_HARNESS_LABELS := [3]string{"pi", "Claude Code", "Codex"}
 
 Sp_Policy_Editor_State :: struct {
 	selected_id:       string, // heap
@@ -56,6 +58,7 @@ Sp_Policy_Editor_State :: struct {
 	harnesses:         [3]bool, // pi, claude, codex (all false = all harnesses)
 	models_field:      Text_Field,
 	why_field:         Text_Field,
+	search:            Text_Field, // the list's filter
 	err:               string, // heap
 	op:                Client_Async,
 	// Mod_Check async state
@@ -76,6 +79,7 @@ sp_pol_select_idx :: proc(idx: int) {
 		sp_clear_active_field()
 		sp_sections_set_str(&sp_pol.selected_id, atlas_page.policies[idx].id)
 		sp_pol.editing = false
+		app.redraw = true
 	}
 }
 
@@ -97,6 +101,7 @@ sp_pol_start_new :: proc() {
 	tf_set(&sp_pol.why_field, "")
 	sp_sections_set_str(&sp_pol.err, "")
 	sp_focus_field(&sp_pol.id_field, clay.ID("sp_pol_id_text"), clay.ID("sp_pol_id_box"))
+	sp_md_selected() // a narrow window: the editor shows
 	app.redraw = true
 }
 
@@ -128,6 +133,7 @@ sp_pol_start_edit :: proc(pol: core.Atlas_Wire_Policy) {
 	tf_set(&sp_pol.why_field, pol.why)
 	sp_sections_set_str(&sp_pol.err, "")
 	sp_focus_field(&sp_pol.why_field, clay.ID("sp_pol_why_text"), clay.ID("sp_pol_why_box"))
+	sp_md_selected()
 	app.redraw = true
 }
 
@@ -177,7 +183,7 @@ sp_pol_submit :: proc() {
 	max_raw := strings.trim_space(tf_text(&sp_pol.max_trig_field))
 	max_t, mok := strconv.parse_int(max_raw)
 	if !mok || max_t < core.POLICY_MAX_TRIGGERS_MIN || max_t > core.POLICY_MAX_TRIGGERS_MAX {
-		sp_sections_set_str(&sp_pol.err, fmt.tprintf("Max triggers/session must be an integer between %d and %d.", core.POLICY_MAX_TRIGGERS_MIN, core.POLICY_MAX_TRIGGERS_MAX))
+		sp_sections_set_str(&sp_pol.err, fmt.tprintf("Max per session must be an integer between %d and %d.", core.POLICY_MAX_TRIGGERS_MIN, core.POLICY_MAX_TRIGGERS_MAX))
 		app.redraw = true
 		return
 	}
@@ -369,7 +375,7 @@ sp_pol_async_clear :: proc(abandon := false) {
 	sp_mod_check_clear_oob_ids()
 }
 
-@(private = "file")
+// The selected policy's index (the first while none is picked; -1: no policies).
 sp_pol_find_selected :: proc() -> int {
 	if len(atlas_page.policies) == 0 do return -1
 	for pol, i in atlas_page.policies {
@@ -378,41 +384,137 @@ sp_pol_find_selected :: proc() -> int {
 	return 0
 }
 
+// The policies the list's filter keeps (their indexes; temp).
+@(private = "file")
+sp_pol_visible :: proc() -> []int {
+	q := strings.to_lower(strings.trim_space(tf_text(&sp_pol.search)), context.temp_allocator)
+	out := make([dynamic]int, 0, len(atlas_page.policies), context.temp_allocator)
+	for pol, i in atlas_page.policies {
+		if q != "" {
+			hay := strings.to_lower(strings.join({pol.id, pol.kind, pol.rule, sp_pol_kind_label(pol.kind), pol.why, pol.scope_harnesses, pol.scope_models}, " ", context.temp_allocator), context.temp_allocator)
+			if !strings.contains(hay, q) do continue
+		}
+		append(&out, i)
+	}
+	return out[:]
+}
+
+// ↑/↓ in the list: the next or previous policy the filter keeps (not while editing one).
+@(private = "file")
+sp_pol_step :: proc(d: int) {
+	if sp_pol.editing do return
+	vis := sp_pol_visible()
+	if len(vis) == 0 do return
+	sel := sp_pol_find_selected()
+	at := -1
+	for i, k in vis do if i == sel do at = k
+	next := at < 0 ? (d > 0 ? 0 : len(vis) - 1) : clamp(at + d, 0, len(vis) - 1)
+	sp_pol_select_idx(vis[next])
+	sp_md_selected()
+}
+
+// Esc after a field and the confirmation: an open editor closes (its changes dropped).
+@(private = "file")
+sp_pol_escape :: proc() -> bool {
+	if !sp_pol.editing || sp_pol.op.active do return false
+	sp_pol_cancel()
+	return true
+}
+
+sp_pol_kind_label :: proc(kind: string) -> string {
+	for k, i in SP_POLICY_KINDS do if k == kind do return SP_POLICY_KIND_LABELS[i]
+	return kind
+}
+
+sp_pol_rule_label :: proc(rule: string) -> string {
+	for r, i in SP_POLICY_RULES do if r == rule do return SP_POLICY_RULE_LABELS[i]
+	return rule
+}
+
+// What a policy does, in one sentence.
+@(private = "file")
+sp_pol_what :: proc(pol: core.Atlas_Wire_Policy) -> string {
+	switch pol.kind {
+	case core.POLICY_KIND_ERROR_STREAK:
+		return fmt.tprintf("After %d failing tool calls in a row, Deckhand sends the agent a short reminder to step back and try something else.", pol.threshold)
+	case core.POLICY_KIND_EXACT_RETRY:
+		return fmt.tprintf("After %d identical tool calls in a row, Deckhand sends the agent a short reminder to read the error before retrying.", pol.threshold)
+	case core.POLICY_KIND_COMMAND_GUARD:
+		return fmt.tprintf("Steps in when an agent runs a command this rule covers: %s.", strings.to_lower(sp_pol_rule_label(pol.rule), context.temp_allocator))
+	}
+	return ""
+}
+
+// "pi, Claude Code" for a stored harness list ("" = every one).
+@(private = "file")
+sp_pol_harness_names :: proc(csv: string) -> string {
+	if strings.trim_space(csv) == "" do return "All: pi, Claude Code and Codex"
+	parts := make([dynamic]string, 0, 3, context.temp_allocator)
+	for part in strings.split(csv, ",", context.temp_allocator) {
+		t := strings.to_lower(strings.trim_space(part), context.temp_allocator)
+		if t == "" do continue
+		named := t
+		for hk, hi in SP_POLICY_HARNESSES do if hk == t do named = SP_POLICY_HARNESS_LABELS[hi]
+		append(&parts, named)
+	}
+	return strings.join(parts[:], ", ", context.temp_allocator)
+}
+
+// The projects of a stored list, by name ("" = all projects).
+sp_pol_project_names :: proc(csv: string) -> string {
+	parts := make([dynamic]string, 0, 4, context.temp_allocator)
+	for part in strings.split(csv, ",", context.temp_allocator) {
+		t := strings.trim_space(part)
+		if t != "" do append(&parts, sp_project_name(core.scope_canonical_project(t, context.temp_allocator)))
+	}
+	if len(parts) == 0 do return "All projects"
+	return strings.join(parts[:], ", ", context.temp_allocator)
+}
+
+// A date: "Mar 4" this year, "Mar 4, 2025" before (0: "").
+sp_day_label :: proc(ts: i64) -> string {
+	if ts <= 0 do return ""
+	y, mon, d := time.date(time.unix(ts, 0))
+	@(static, rodata) names := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+	now_y, _, _ := time.date(time.now())
+	if y != now_y do return fmt.tprintf("%s %d, %d", names[int(mon) - 1], d, y)
+	return fmt.tprintf("%s %d", names[int(mon) - 1], d)
+}
+
+// A fact of a detail: its label, then its value, wrapped (nothing when the value is "").
+sp_fact_row :: proc(label, value: string, inner: f32) {
+	if value == "" do return
+	th := theme()
+	lw := min(px(130), inner * 0.35)
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2)}}) {
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(lw), clay.SizingFit()}}}) {
+			clay.TextDynamic(clip(label, lw, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+		}
+		vl, _ := wrap_clip(value, max(px(60), inner - lw - px(SP_2)), 40, FONT_UI_SMALL)
+		clay.TextDynamic(vl, txt_wrap(th.text, FONT_UI_SMALL))
+	}
+}
+
+// Long text in a scroll box no taller than it needs (at most sp_scroll_box_h()).
+sp_fit_scroll_box :: proc(id: clay.ElementId, text: string, w: f32) {
+	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
+	n := len(sp_wrap_lines(text, inner, FONT_UI_SMALL))
+	fkind, _ := font_id_split(FONT_UI_SMALL)
+	need := f32(max(n, 1)) * max(text_line_height(fkind), 1) + px(2 * SP_1 + 4)
+	sp_scroll_box(id, text, w, min(need, sp_scroll_box_h()), mono = false)
+}
+
 @(private = "file")
 sp_pol_open_projects_picker :: proc(anchor: [4]f32) {
-	cur_csv := tf_text(&sp_pol.projects_field)
-	cur_set := make(map[string]bool, 8, context.temp_allocator)
-	for part in strings.split(cur_csv, ",", context.temp_allocator) {
-		t := strings.trim_space(part)
-		if t != "" do cur_set[core.scope_canonical_project(t, context.temp_allocator)] = true
-	}
-	opts := make([dynamic]Picker_Option, 0, len(state.projects), context.temp_allocator)
-	seen := make(map[string]bool, len(state.projects), context.temp_allocator)
-	for p in state.projects {
-		if p.machine != 0 || p.group != .Projects || p.temp || p.cwd == "" do continue
-		canon := core.scope_canonical_project(p.cwd, context.temp_allocator)
-		if canon == "" || seen[canon] do continue
-		seen[canon] = true
-		append(&opts, Picker_Option{id = canon, label = core.project_name(p), detail = core.fs_display(canon), checked = cur_set[canon]})
+	cur := make([dynamic]string, 0, 8, context.temp_allocator)
+	for part in strings.split(tf_text(&sp_pol.projects_field), ",", context.temp_allocator) {
+		if t := strings.trim_space(part); t != "" do append(&cur, t)
 	}
 	on_apply :: proc(ids: []string, _: rawptr) {
 		tf_set(&sp_pol.projects_field, strings.join(ids, ", ", context.temp_allocator))
 		app.redraw = true
 	}
-	picker_open_with({
-		mode            = .Multi,
-		kind            = .Custom,
-		cb              = {on_apply = on_apply},
-		anchor          = anchor,
-		searchable      = true,
-		empty_means_all = true,
-		empty_all_label = "All projects",
-		placeholder     = "Filter projects…",
-		empty_text      = "No local projects found",
-		apply_label     = "Apply",
-		min_w           = 280,
-		max_w           = 440,
-	}, opts[:])
+	sp_project_picker_open(anchor, cur[:], on_apply)
 }
 
 // ---- Section 3.2: Policies & Guardrails ----
@@ -423,156 +525,161 @@ sp_section_policies :: proc(w: f32) {
 	atlas_res_ensure(.Ledger)
 	slot := &atlas_page.res[.Policies]
 
-	// Top action toolbar (responsive flow rows)
+	// Toolbar (responsive flow rows)
 	sug_lbl := atlas_op_in_flight(.Policy_Suggest) ? "Checking…" : "Check past sessions for loops"
+	loading := slot.loaded && atlas_load_show_header(slot.load)
 	{
-		pws := [3]f32{sp_ex_btn_w("+ New Policy"), sp_ex_btn_w(sug_lbl), sp_ex_btn_w("Refresh")}
-		for r in ui_flow_rows(pws[:], w, px(SP_2)) {
+		pws := [4]f32{sp_ex_btn_w("+ New policy"), sp_ex_btn_w(sug_lbl), sp_ex_btn_w("Refresh"), loading ? text_w("Loading…", FONT_UI_SMALL) : 0}
+		for r in ui_flow_rows(pws[:loading ? 4 : 3], w, px(SP_2)) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				for idx in r[0] ..< r[1] {
 					switch idx {
-					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New Policy", {kind = .Pol_New_Start}, primary = true, max_w = w)
-					case 1: sp_ex_btn(clay.ID("sp_pol_sug"), sug_lbl, {kind = .Pol_Suggest_Run}, disabled = atlas_op_in_flight(.Policy_Suggest), max_w = w)
+					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New policy", {kind = .Pol_New_Start}, primary = true, max_w = w)
+					case 1: sp_ex_btn(clay.ID("sp_pol_sug"), sug_lbl, {kind = .Pol_Suggest_Run}, disabled = atlas_op_in_flight(.Policy_Suggest), max_w = w, tip = "Look through recent sessions for loops a policy would have caught")
 					case 2: sp_ex_btn(clay.ID("sp_pol_ref"), "Refresh", {kind = .Pol_Refresh}, max_w = w)
+					case 3: clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 					}
 				}
 			}
-		}
-		if slot.loaded && atlas_load_show_header(slot.load) {
-			clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 	}
 	atlas_res_err(.Policies, "policies", w)
 
-	wide := w >= px(640)
-	left_w := wide ? clamp(w * 0.36, px(200), px(280)) : w
-	right_w := wide ? max(px(260), w - left_w - px(SP_3)) : w
-
-	if clay.UI()({
-		layout = {
-			sizing          = {clay.SizingFixed(w), clay.SizingFit()},
-			childGap        = pu(SP_3),
-			layoutDirection = wide ? .LeftToRight : .TopToBottom,
-		},
-	}) {
-		// Master list
-		if clay.UI(clay.ID("sp_pol_list"))({
-			layout = {sizing = {clay.SizingFixed(left_w), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_1), layoutDirection = .TopToBottom},
-			backgroundColor = cc(th.bg_sidebar),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		}) {
+	md := sp_md_begin(w, {step = sp_pol_step, filter = &sp_pol.search, filter_text = clay.ID("sp_pol_q_text"), filter_box = clay.ID("sp_pol_q_box"), escape = sp_pol_escape})
+	if sp_md_row(md) {
+		sel_idx := sp_pol_find_selected()
+		if sp_md_list(md) {
+			qbox := clay.ID("sp_pol_q_box")
+			ui_hit_reg(qbox, Hit_Spage_Ex{kind = .Pol_Search_Box})
+			ui_text_input({box_id = qbox, text_id = clay.ID("sp_pol_q_text"), field = &sp_pol.search, placeholder = "Filter policies…", focused = sp_field_focused(&sp_pol.search), width = md.list_inner_w, height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
+			vis := sp_pol_visible()
 			clay.TextDynamic(fmt.tprintf("POLICIES (%d)", len(atlas_page.policies)), txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
-			if len(atlas_page.policies) == 0 {
-				lines, _ := wrap_clip("No runtime policies yet. Click + New Policy or Check past sessions for loops.", max(px(80), left_w - px(2 * SP_2)), 3, FONT_UI_SMALL)
-				clay.TextDynamic(lines, txt_wrap(th.text_muted, FONT_UI_SMALL))
-			}
-			sel_idx := sp_pol_find_selected()
-			row_inner := max(px(60), left_w - px(4 * SP_2))
-			for pol, i in atlas_page.policies {
-				on := !sp_pol.editing && i == sel_idx
-				rid := clay.ID("sp_pol_row", u32(i))
-				hit := Hit_Spage_Ex{kind = .Pol_Select, idx = i}
-				ui_hit_reg(rid, hit)
-				bg, _ := overlay(rid, on, ui_hover == Hit(hit))
-				if clay.UI(rid)({
-					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(2), layoutDirection = .TopToBottom},
-					backgroundColor = bg,
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-						clay.TextDynamic(clip(pol.id, max(px(50), row_inner - px(70)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
-						spacer()
-						ui_badge(pol.enabled ? (pol.shadow_active ? "Shadow" : "On") : "Off", pol.enabled ? (pol.shadow_active ? th.waiting : th.done) : th.text_muted)
+			if sp_md_scroll(.List) {
+				if len(atlas_page.policies) == 0 {
+					empty_state("No runtime policies yet", "They watch pi, Claude Code and Codex tabs for loops and risky commands. Click + New policy, or Check past sessions for loops.", md.list_inner_w)
+				} else if len(vis) == 0 {
+					empty_state("No matching policies", "Clear the filter to see them all.", md.list_inner_w)
+				}
+				row_inner := max(px(60), md.list_inner_w - px(2 * SP_2))
+				for i in vis {
+					pol := atlas_page.policies[i]
+					on := i == sel_idx
+					rid := clay.ID("sp_pol_row", u32(i))
+					hit := Hit_Spage_Ex{kind = .Pol_Select, idx = i}
+					ui_hit_reg(rid, hit)
+					bg, _ := overlay(rid, on, ui_hover == Hit(hit))
+					if clay.UI(rid)({
+						layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, childGap = pu(2), layoutDirection = .TopToBottom},
+						backgroundColor = bg,
+						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+					}) {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+							clay.TextDynamic(clip(pol.id, max(px(50), row_inner - px(70)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
+							spacer()
+							ui_badge(pol.enabled ? (pol.shadow_active ? "Shadow" : "On") : "Off", pol.enabled ? (pol.shadow_active ? th.waiting : th.done) : th.text_muted)
+						}
+						sub := pol.rule != "" ? fmt.tprintf("%s · %s", sp_pol_kind_label(pol.kind), sp_pol_rule_label(pol.rule)) : sp_pol_kind_label(pol.kind)
+						clay.TextDynamic(clip(sub, row_inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 					}
-					sub := pol.rule != "" ? fmt.tprintf("%s · %s", pol.kind, pol.rule) : pol.kind
-					clay.TextDynamic(clip(sub, row_inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+					if on do sp_md_keep_selected(rid)
 				}
 			}
 		}
-
-		// Detail / Editor pane
-		if clay.UI(clay.ID("sp_pol_detail"))({
-			layout = {sizing = {clay.SizingFixed(right_w), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_3)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
-			backgroundColor = cc(th.bg_sidebar),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		}) {
-			inner := max(px(120), right_w - px(2 * SP_3))
+		key := ""
+		if sp_pol.editing do key = sp_pol.is_new ? "\x00new" : fmt.tprintf("\x00edit:%s", sp_pol.selected_id)
+		else if sel_idx >= 0 do key = atlas_page.policies[sel_idx].id
+		if sp_md_detail(md, key) {
 			if sp_pol.editing {
-				sp_pol_editor_form(inner)
-			} else if sel := sp_pol_find_selected(); sel >= 0 && sel < len(atlas_page.policies) {
-				sp_pol_detail_view(atlas_page.policies[sel], sel, inner)
+				saving := sp_pol.op.active
+				acts := []Sp_Md_Action{
+					{id = clay.ID("sp_pol_save"), label = saving ? "Saving…" : "Save", hit = {kind = .Pol_Save}, primary = true, disabled = saving},
+					{id = clay.ID("sp_pol_cancel"), label = "Cancel", hit = {kind = .Pol_Cancel}, disabled = saving, tip = "Esc"},
+				}
+				title := sp_pol.is_new ? "New policy" : tf_text(&sp_pol.id_field)
+				sp_md_header(md, title, {{sp_pol.is_new ? "New" : "Editing", th.accent}}, acts)
+				if sp_pol.err != "" do ui_err_line(sp_pol.err, md.detail_w - px(2 * SP_3), max_lines = 3) // pinned, beside Save
+				if sp_md_scroll(.Detail, SP_2) do sp_pol_editor_form(md.detail_inner_w)
+			} else if sel_idx >= 0 {
+				pol := atlas_page.policies[sel_idx]
+				mutating := atlas_row_mutating(.Policy_Toggle, pol.id)
+				undo_cid: u64 = 0
+				pol_eid := fmt.tprintf("policy:%s", pol.id)
+				for ch in atlas_page.led_changes {
+					if ch.undoable && ch.entry_id == pol_eid {
+						undo_cid = ch.change_id
+						break
+					}
+				}
+				acts := make([dynamic]Sp_Md_Action, 0, 3, context.temp_allocator)
+				append(&acts, Sp_Md_Action{id = clay.ID("sp_pol_edit_btn"), label = "Edit", hit = {kind = .Pol_Edit_Start, idx = sel_idx}, primary = true})
+				append(&acts, Sp_Md_Action{id = clay.ID("sp_pol_tog"), label = mutating ? "Updating…" : (pol.enabled ? "Disable" : "Enable"), hit = {kind = .Pol_Toggle_Row, idx = sel_idx}, disabled = mutating})
+				if undo_cid > 0 {
+					undoing := atlas_op_in_flight(.Ledger_Undo, uval = undo_cid)
+					append(&acts, Sp_Md_Action{id = clay.ID("sp_pol_undo"), label = undoing ? "Undoing…" : "Undo", hit = {kind = .Pol_Undo_Row, uval = undo_cid}, disabled = undoing, tip = "Undo this policy's last change"})
+				}
+				badges := []Sp_Md_Badge{
+					{sp_pol_kind_label(pol.kind), th.text_muted},
+					{pol.enabled ? "Enabled" : "Disabled", pol.enabled ? th.done : th.text_muted},
+					{pol.shadow_active ? "Shadow mode" : "", th.waiting},
+				}
+				sp_md_header(md, pol.id, badges, acts[:])
+				if sp_md_scroll(.Detail, SP_2) do sp_pol_detail_view(pol, md.detail_inner_w)
 			} else {
-				el, _ := wrap_clip("Select a policy or click + New Policy to create one.", inner, 2, FONT_UI_SMALL)
-				clay.TextDynamic(el, txt_wrap(th.text_muted, FONT_UI_SMALL))
+				sp_md_header(md, "Policies")
+				if sp_md_scroll(.Detail, SP_2) {
+					el, _ := wrap_clip("Pick a policy, or click + New policy. Policies watch pi, Claude Code and Codex tabs.", md.detail_inner_w, 3, FONT_UI_SMALL)
+					clay.TextDynamic(el, txt_wrap(th.text_muted, FONT_UI_SMALL))
+				}
 			}
 		}
 	}
 }
 
 @(private = "file")
-sp_pol_detail_view :: proc(pol: core.Atlas_Wire_Policy, idx: int, inner: f32) {
+sp_pol_detail_view :: proc(pol: core.Atlas_Wire_Policy, inner: f32) {
 	th := theme()
-	mutating := atlas_row_mutating(.Policy_Toggle, pol.id)
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(clip(pol.id, max(px(80), inner - px(160)), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
-		ui_badge(pol.enabled ? "Enabled" : "Disabled", pol.enabled ? th.done : th.text_muted)
-		if pol.shadow_active do ui_badge("Shadow mode", th.waiting)
-		spacer()
-		sp_ex_btn(clay.ID("sp_pol_edit_btn"), "Edit", {kind = .Pol_Edit_Start, idx = idx}, primary = true)
-	}
-	meta := ""
-	if pol.rule != "" {
-		meta = fmt.tprintf("Kind: %s · Rule: %s · Threshold: %d · Max/session: %d", pol.kind, pol.rule, pol.threshold, pol.max_triggers_per_session)
-	} else {
-		meta = fmt.tprintf("Kind: %s · Threshold: %d · Max/session: %d", pol.kind, pol.threshold, pol.max_triggers_per_session)
-	}
-	ml, _ := wrap_clip(meta, inner, 3, FONT_UI_SMALL)
-	clay.TextDynamic(ml, txt_wrap(th.text_secondary, FONT_UI_SMALL))
-
-	scopes := fmt.tprintf("Harnesses: %s · Projects: %s · Models: %s",
-		pol.scope_harnesses != "" ? pol.scope_harnesses : "All",
-		pol.scope_projects != "" ? pol.scope_projects : "All",
-		pol.scope_models != "" ? pol.scope_models : "All")
-	sl, _ := wrap_clip(scopes, inner, 3, FONT_UI_SMALL)
-	clay.TextDynamic(sl, txt_wrap(th.text_muted, FONT_UI_SMALL))
-
-	if pol.why != "" {
-		wl, _ := wrap_clip(fmt.tprintf("Why: %s", pol.why), inner, 3, FONT_UI_SMALL)
+	if what := sp_pol_what(pol); what != "" {
+		wl, _ := wrap_clip(what, inner, 4, FONT_UI_SMALL)
 		clay.TextDynamic(wl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
 	}
-	if pol.nudge_text != "" {
-		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		}) {
-			nl, _ := wrap_clip(pol.nudge_text, max(px(80), inner - px(2 * SP_2)), 5, FONT_UI_SMALL)
-			clay.TextDynamic(nl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
-		}
+	if pol.why != "" {
+		wl, _ := wrap_clip(fmt.tprintf("Why: %s", pol.why), inner, 20, FONT_UI_SMALL)
+		clay.TextDynamic(wl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
+	}
+	shadow := "Off"
+	if pol.shadow_mode do shadow = pol.shadow_until_ts > 0 ? fmt.tprintf("Until %s", sp_day_label(pol.shadow_until_ts)) : "On"
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
+		sp_fact_row("Kind", sp_pol_kind_label(pol.kind), inner)
+		sp_fact_row("Rule", sp_pol_rule_label(pol.rule), inner)
+		sp_fact_row("Threshold", fmt.tprintf("%d", pol.threshold), inner)
+		sp_fact_row("Max per session", fmt.tprintf("%d", pol.max_triggers_per_session), inner)
+		sp_fact_row("Harnesses", sp_pol_harness_names(pol.scope_harnesses), inner)
+		sp_fact_row("Projects", sp_pol_project_names(pol.scope_projects), inner)
+		sp_fact_row("Models", strings.trim_space(pol.scope_models) != "" ? pol.scope_models : "All models", inner)
+		sp_fact_row("Shadow mode", shadow, inner)
+		sp_fact_row("Shadow hits (7 days)", pol.shadow_mode || pol.shadow_hits_7d > 0 ? fmt.tprintf("%d", pol.shadow_hits_7d) : "", inner)
+		sp_fact_row("Created by", pol.created_by, inner)
+		sp_fact_row("Created", sp_day_label(pol.created_ts), inner)
+		sp_fact_row("Updated", sp_day_label(pol.updated_ts), inner)
 	}
 	if pol.shadow_summary != "" {
-		shl, _ := wrap_clip(pol.shadow_summary, inner, 2, FONT_UI_SMALL)
+		shl, _ := wrap_clip(pol.shadow_summary, inner, 6, FONT_UI_SMALL)
 		clay.TextDynamic(shl, txt_wrap(th.waiting, FONT_UI_SMALL))
 	}
-
-	// Actions: Enable/Disable + Undo
-	undo_cid: u64 = 0
-	pol_eid := fmt.tprintf("policy:%s", pol.id)
-	for ch in atlas_page.led_changes {
-		if ch.undoable && ch.entry_id == pol_eid {
-			undo_cid = ch.change_id
-			break
-		}
+	if pol.nudge_text != "" {
+		clay.Text("What the agent is told", txt_single(th.text_muted, FONT_UI_SMALL))
+		sp_fit_scroll_box(clay.ID("sp_pol_nudge"), pol.nudge_text, inner)
 	}
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		tog_lbl := mutating ? "Updating…" : (pol.enabled ? "Disable" : "Enable")
-		sp_ex_btn(clay.ID("sp_pol_tog"), tog_lbl, {kind = .Pol_Toggle_Row, idx = idx}, disabled = mutating)
-		if undo_cid > 0 {
-			undoing := atlas_op_in_flight(.Ledger_Undo, uval = undo_cid)
-			sp_ex_btn(clay.ID("sp_pol_undo"), undoing ? "Undoing…" : "Undo last change", {kind = .Pol_Undo_Row, uval = undo_cid}, disabled = undoing)
-		}
+}
+
+// A labelled on/off switch of the editor (the click is the hit's).
+@(private = "file")
+sp_pol_switch :: proc(id: clay.ElementId, label: string, on: bool, hit: Hit_Spage_Ex) {
+	th := theme()
+	ui_hit_reg(id, hit)
+	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SEGMENT_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		switch_control(on)
+		clay.TextDynamic(label, txt_single(th.text, FONT_UI_SMALL))
 	}
 }
 
@@ -580,8 +687,6 @@ sp_pol_detail_view :: proc(pol: core.Atlas_Wire_Policy, idx: int, inner: f32) {
 sp_pol_editor_form :: proc(inner: f32) {
 	th := theme()
 	fw := clamp(inner, px(120), px(420))
-	clay.Text(sp_pol.is_new ? "Create Runtime Policy" : "Edit Runtime Policy", txt_single(th.text, WEIGHT_BOLD))
-	if sp_pol.err != "" do ui_err_line(sp_pol.err, inner, max_lines = 3)
 
 	// Policy ID
 	clay.Text("Policy ID", txt_single(th.text_muted, FONT_UI_SMALL))
@@ -603,7 +708,7 @@ sp_pol_editor_form :: proc(inner: f32) {
 	}
 
 	// Kind
-	clay.Text("Policy kind", txt_single(th.text_muted, FONT_UI_SMALL))
+	clay.Text("Kind", txt_single(th.text_muted, FONT_UI_SMALL))
 	kws: [3]f32
 	for kl, i in SP_POLICY_KIND_LABELS do kws[i] = sp_ex_btn_w(kl)
 	for r in ui_flow_rows(kws[:], inner, px(SP_1)) {
@@ -616,7 +721,7 @@ sp_pol_editor_form :: proc(inner: f32) {
 
 	// Rule (when command_guard)
 	if SP_POLICY_KINDS[clamp(sp_pol.kind_idx, 0, len(SP_POLICY_KINDS) - 1)] == core.POLICY_KIND_COMMAND_GUARD {
-		clay.Text("Command guardrail rule (Deckhand-vetted)", txt_single(th.text_muted, FONT_UI_SMALL))
+		clay.Text("Rule (vetted by Deckhand)", txt_single(th.text_muted, FONT_UI_SMALL))
 		rws: [3]f32
 		for rl, i in SP_POLICY_RULE_LABELS do rws[i] = sp_ex_btn_w(rl)
 		for r in ui_flow_rows(rws[:], inner, px(SP_1)) {
@@ -628,13 +733,13 @@ sp_pol_editor_form :: proc(inner: f32) {
 		}
 	}
 
-	// Enabled & Shadow mode toggles
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(clay.ID("sp_pol_en"), sp_pol.enabled ? "Enabled: ON" : "Enabled: OFF", {kind = .Pol_Enabled_Toggle}, active = sp_pol.enabled)
-		sp_ex_btn(clay.ID("sp_pol_sh"), sp_pol.shadow_mode ? "Shadow mode: ON" : "Shadow mode: OFF", {kind = .Pol_Shadow_Toggle}, active = sp_pol.shadow_mode)
+	// Enabled & Shadow mode switches
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_4), childAlignment = {y = .Center}}}) {
+		sp_pol_switch(clay.ID("sp_pol_en"), "Enabled", sp_pol.enabled, {kind = .Pol_Enabled_Toggle})
+		sp_pol_switch(clay.ID("sp_pol_sh"), "Shadow mode (watch only)", sp_pol.shadow_mode, {kind = .Pol_Shadow_Toggle})
 	}
 
-	// Numeric parameters (Threshold, Max triggers/session, Shadow days)
+	// Numeric parameters (Threshold, Max per session, Shadow days)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		nw := clamp((fw - px(2 * SP_2)) / 3, px(64), px(110))
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(nw), clay.SizingFit()}, childGap = pu(2), layoutDirection = .TopToBottom}}) {
@@ -644,7 +749,7 @@ sp_pol_editor_form :: proc(inner: f32) {
 			ui_text_input({box_id = tbox, text_id = clay.ID("sp_pol_thr_text"), field = &sp_pol.threshold_field, placeholder = "3", focused = sp_field_focused(&sp_pol.threshold_field), width = nw, height = FIELD_H, radius = RADIUS_SM})
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(nw), clay.SizingFit()}, childGap = pu(2), layoutDirection = .TopToBottom}}) {
-			clay.Text("Max / session", txt_single(th.text_muted, FONT_UI_SMALL))
+			clay.Text("Max per session", txt_single(th.text_muted, FONT_UI_SMALL))
 			mbox := clay.ID("sp_pol_max_box")
 			ui_hit_reg(mbox, Hit_Spage_Ex{kind = .Pol_Field_Max_Triggers})
 			ui_text_input({box_id = mbox, text_id = clay.ID("sp_pol_max_text"), field = &sp_pol.max_trig_field, placeholder = "3", focused = sp_field_focused(&sp_pol.max_trig_field), width = nw, height = FIELD_H, radius = RADIUS_SM})
@@ -654,114 +759,40 @@ sp_pol_editor_form :: proc(inner: f32) {
 				clay.Text("Shadow days", txt_single(th.text_muted, FONT_UI_SMALL))
 				sbox := clay.ID("sp_pol_sdays_box")
 				ui_hit_reg(sbox, Hit_Spage_Ex{kind = .Pol_Field_Shadow_Days})
-				sdays_ph := sp_pol.is_new ? "7" : "keep current (0)"
+				sdays_ph := sp_pol.is_new ? "7" : "keep current"
 				ui_text_input({box_id = sbox, text_id = clay.ID("sp_pol_sdays_text"), field = &sp_pol.shadow_days_field, placeholder = sdays_ph, focused = sp_field_focused(&sp_pol.shadow_days_field), width = nw, height = FIELD_H, radius = RADIUS_SM})
 			}
 		}
 	}
 
-	// Scope Harnesses
-	clay.Text("Harnesses (none selected = all)", txt_single(th.text_muted, FONT_UI_SMALL))
+	// Harnesses
+	clay.Text("Harnesses (none picked: all three)", txt_single(th.text_muted, FONT_UI_SMALL))
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-		for hk, hi in SP_POLICY_HARNESSES {
-			sp_ex_btn(clay.ID("sp_pol_h", u32(hi)), hk, {kind = .Pol_Harness_Toggle, idx = hi}, active = sp_pol.harnesses[hi])
+		for _, hi in SP_POLICY_HARNESSES {
+			sp_ex_btn(clay.ID("sp_pol_h", u32(hi)), SP_POLICY_HARNESS_LABELS[hi], {kind = .Pol_Harness_Toggle, idx = hi}, active = sp_pol.harnesses[hi])
 		}
 	}
 
-	// Scope Projects (picker + CSV field)
-	clay.Text("Projects scope (empty = all projects)", txt_single(th.text_muted, FONT_UI_SMALL))
+	// Projects (the one project picker)
+	clay.Text("Projects", txt_single(th.text_muted, FONT_UI_SMALL))
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		pbox := clay.ID("sp_pol_proj_box")
-		ui_hit_reg(pbox, Hit_Spage_Ex{kind = .Pol_Field_Projects})
-		ui_text_input({
-			box_id      = pbox,
-			text_id     = clay.ID("sp_pol_proj_text"),
-			field       = &sp_pol.projects_field,
-			placeholder = "Comma-separated project paths",
-			focused     = sp_field_focused(&sp_pol.projects_field),
-			width       = max(px(80), fw - sp_ex_btn_w("Pick…") - px(SP_2)),
-			height      = FIELD_H,
-			radius      = RADIUS_SM,
-		})
-		sp_ex_btn(clay.ID("sp_pol_proj_pick"), "Pick…", {kind = .Pol_Projects_Pick})
+		sp_ex_btn(clay.ID("sp_pol_proj_pick"), "Projects ▾", {kind = .Pol_Projects_Pick})
+		names := sp_pol_project_names(tf_text(&sp_pol.projects_field))
+		pl, _ := wrap_clip(names, max(px(60), inner - sp_ex_btn_w("Projects ▾") - px(SP_2)), 6, FONT_UI_SMALL)
+		clay.TextDynamic(pl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
 	}
 
-	// Scope Models
-	clay.Text("Models scope (optional CSV)", txt_single(th.text_muted, FONT_UI_SMALL))
+	// Models
+	clay.Text("Models (comma-separated; empty: all models)", txt_single(th.text_muted, FONT_UI_SMALL))
 	modbox := clay.ID("sp_pol_mod_box")
 	ui_hit_reg(modbox, Hit_Spage_Ex{kind = .Pol_Field_Models})
-	ui_text_input({box_id = modbox, text_id = clay.ID("sp_pol_mod_text"), field = &sp_pol.models_field, placeholder = "e.g. sonnet, qwen (empty = all)", focused = sp_field_focused(&sp_pol.models_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
+	ui_text_input({box_id = modbox, text_id = clay.ID("sp_pol_mod_text"), field = &sp_pol.models_field, placeholder = "e.g. sonnet, qwen", focused = sp_field_focused(&sp_pol.models_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
 
 	// Why
-	clay.Text("Reason / note (why)", txt_single(th.text_muted, FONT_UI_SMALL))
+	clay.Text("Why", txt_single(th.text_muted, FONT_UI_SMALL))
 	wbox := clay.ID("sp_pol_why_box")
 	ui_hit_reg(wbox, Hit_Spage_Ex{kind = .Pol_Field_Why})
 	ui_text_input({box_id = wbox, text_id = clay.ID("sp_pol_why_text"), field = &sp_pol.why_field, placeholder = "Why this policy exists", focused = sp_field_focused(&sp_pol.why_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
-
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(clay.ID("sp_pol_save"), sp_pol.op.active ? "Saving…" : "Save Policy", {kind = .Pol_Save}, primary = true, disabled = sp_pol.op.active)
-		sp_ex_btn(clay.ID("sp_pol_cancel"), "Cancel", {kind = .Pol_Cancel}, disabled = sp_pol.op.active)
-	}
-}
-
-// ---- Section 3.4: Extensions & Mods ----
-
-sp_section_mods :: proc(w: f32) {
-	th := theme()
-	atlas_res_ensure(.Mods)
-	atlas_res_ensure(.Overview)
-	rows := sp_rows_now()
-
-	// Global mod switches card
-	if sp_card("Global switches", width = w) {
-		sp_setting(core.setting_by_id("mods_enabled"), rows)
-		sp_setting(core.setting_by_id("mod_allow_hide_rows"), rows)
-	}
-
-	// Toolbar + Run Check (Mod_Check) — responsive flow rows
-	mods_slot := &atlas_page.res[.Mods]
-	{
-		chk_lbl := sp_pol.mod_check_op.active ? "Checking…" : "Run Check"
-		safe_lbl := atlas_op_in_flight(.Mod_Restart_Safe) ? "Stopping…" : "Restart without mods"
-		title_s := clip("Installed Lua Mods", w, WEIGHT_BOLD)
-		mws := [4]f32{text_w(title_s, WEIGHT_BOLD), sp_ex_btn_w(chk_lbl), atlas_pill_w("Reload all"), atlas_pill_w(safe_lbl)}
-		mrows := ui_flow_rows(mws[:], w, px(SP_2))
-		for r in mrows {
-			if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					if idx == 1 && len(mrows) == 1 do spacer()
-					switch idx {
-					case 0: clay.TextDynamic(title_s, txt_single(th.text, WEIGHT_BOLD))
-					case 1: sp_ex_btn(clay.ID("sp_mod_check"), chk_lbl, {kind = .Mod_Run_Check}, disabled = sp_pol.mod_check_op.active, max_w = w)
-					case 2: atlas_pill_btn(clay.ID("sp_mod_reload_all"), "Reload all", {what = .Mod_Reload_All})
-					case 3: atlas_pill_btn(clay.ID("sp_mod_safe"), safe_lbl, {what = .Mod_Restart_Safe}, warn = true)
-					}
-				}
-			}
-		}
-		if sp_pol.mod_check_done && sp_pol.mod_check_summary != "" {
-			ui_badge(clip(sp_pol.mod_check_summary, w, FONT_UI_SMALL), sp_pol.mod_check_oob == 0 ? th.done : th.waiting)
-		}
-		if mods_slot.loaded && atlas_load_show_header(mods_slot.load) {
-			clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-		}
-	}
-	atlas_res_err(.Mods, "mods", w)
-	if len(atlas_page.mods) == 0 {
-		if !mods_slot.loaded && mods_slot.load.async.active {
-			clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-		} else if !mods_slot.loaded && mods_slot.load.err != "" {
-			// Error shown above
-		} else {
-			clay.Text("No Lua mods installed yet.", txt_single(th.text_muted, FONT_UI_SMALL))
-		}
-		return
-	}
-	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), layoutDirection = .TopToBottom}}) {
-		for m, i in atlas_page.mods {
-			atlas_mod_card(m, i, w, "sp")
-		}
-	}
 }
 
 // ---- Click & Enter dispatch for Policies & Mods ----
@@ -784,6 +815,9 @@ sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 	#partial switch h.kind {
 	case .Pol_Select:
 		sp_pol_select_idx(h.idx)
+		sp_md_selected()
+	case .Pol_Search_Box:
+		sp_focus_field(&sp_pol.search, clay.ID("sp_pol_q_text"), clay.ID("sp_pol_q_box"))
 	case .Pol_New_Start:
 		sp_pol_start_new()
 	case .Pol_Edit_Start:
@@ -813,8 +847,6 @@ sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 		sp_focus_field(&sp_pol.shadow_days_field, clay.ID("sp_pol_sdays_text"), clay.ID("sp_pol_sdays_box"))
 	case .Pol_Projects_Pick:
 		sp_pol_open_projects_picker(anchor_of(clay.ID("sp_pol_proj_pick"), app.pointer))
-	case .Pol_Field_Projects:
-		sp_focus_field(&sp_pol.projects_field, clay.ID("sp_pol_proj_text"), clay.ID("sp_pol_proj_box"))
 	case .Pol_Harness_Toggle:
 		if h.idx >= 0 && h.idx < len(SP_POLICY_HARNESSES) do sp_pol.harnesses[h.idx] = !sp_pol.harnesses[h.idx]
 	case .Pol_Field_Models:
@@ -855,7 +887,7 @@ sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Mod_Run_Check:
 		sp_mod_check_run()
 	case:
-		return false
+		return sp_mods_click(h)
 	}
 	return true
 }

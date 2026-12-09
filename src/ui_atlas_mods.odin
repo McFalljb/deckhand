@@ -22,6 +22,31 @@ atlas_mod_is_pending :: proc(m: core.Atlas_Wire_Mod) -> bool {
 	return m.status == "pending_approval" || len(m.pending_caps) > 0 || m.status == "out_of_band"
 }
 
+// What a mod's buttons offer: Approve (a pending change) or Enable (a disabled mod with an approved
+// hash), Disable (not disabled yet), Reload (loaded); Revert always.
+Atlas_Mod_Actions :: struct {
+	approve: string, // "Approve", "Enable" or "" (none)
+	disable: bool,
+	reload:  bool,
+}
+
+atlas_mod_actions :: proc(m: core.Atlas_Wire_Mod) -> Atlas_Mod_Actions {
+	a: Atlas_Mod_Actions
+	disabled := m.status == "disabled" || m.status == "disabled_blame"
+	if atlas_mod_is_pending(m) do a.approve = "Approve"
+	else if disabled && m.hash != "" do a.approve = "Enable"
+	a.disable = !disabled
+	a.reload = m.status == "loaded"
+	return a
+}
+
+// Restart without mods (core.Restart_Without_Mods): every mod paused, their hosts stopped. Settings
+// asks first, inline beside its button (sp_section_mods); this runs it once confirmed.
+atlas_mods_restart_safe :: proc() {
+	if atlas_op_in_flight(.Mod_Restart_Safe) do return
+	_ = atlas_op_start(.Mod_Restart_Safe, core.Restart_Without_Mods{})
+}
+
 atlas_mod_card :: proc(m: core.Atlas_Wire_Mod, i: int, w: f32, ns: string) {
 	th := theme()
 	mutating := atlas_mod_mutating(m.id)
@@ -57,16 +82,15 @@ atlas_mod_card :: proc(m: core.Atlas_Wire_Mod, i: int, w: f32, ns: string) {
 			if mutating {
 				atlas_updating_label()
 			} else {
-				if has_pending {
-					atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i)), "Approve", {what = .Mod_Approve, idx = i}, active = true)
-				} else if (m.status == "disabled" || m.status == "disabled_blame") && m.hash != "" {
-					atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i)), "Enable", {what = .Mod_Approve, idx = i}, active = true)
+				acts := atlas_mod_actions(m)
+				if acts.approve != "" {
+					atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mok", ns), u32(i)), acts.approve, {what = .Mod_Approve, idx = i}, active = true)
 				}
-				if m.status != "disabled" && m.status != "disabled_blame" {
+				if acts.disable {
 					atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mdis", ns), u32(i)), "Disable", {what = .Mod_Disable, idx = i})
 				}
 				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mrev", ns), u32(i)), "Revert", {what = .Mod_Revert, idx = i})
-				if m.status == "loaded" {
+				if acts.reload {
 					atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_mrel", ns), u32(i)), "Reload", {what = .Mod_Reload, idx = i})
 				}
 			}
@@ -81,8 +105,7 @@ atlas_mods_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_mods_refresh()
 		atlas_overview_refresh()
 	case .Mod_Restart_Safe:
-		if atlas_op_in_flight(.Mod_Restart_Safe) do break
-		_ = atlas_op_start(.Mod_Restart_Safe, core.Restart_Without_Mods{})
+		atlas_mods_restart_safe()
 	case .Mod_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]

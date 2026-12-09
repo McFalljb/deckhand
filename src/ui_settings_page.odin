@@ -204,11 +204,29 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Pol_Undo_Row,
 	Pol_Suggest_Run,
 	Pol_Refresh,
+	Pol_Search_Box,
 	// Extensions & Mods
 	Mod_Run_Check,
+	Mod_Search_Box,
+	Mod_Select,
+	Mod_Approve,
+	Mod_Disable,
+	Mod_Revert,
+	Mod_Reload,
+	Mod_View_Code,
+	Mod_Reload_All,
+	Mod_Restart_Start,
+	Mod_Restart_Confirm,
+	Mod_Resume,
 	// the master-detail layout (ui_settings_md.odin)
 	Md_Back,
 	Md_Confirm_Cancel,
+	// Folders (Remove missing projects), overlay confirmations, Instructions links (ui_settings_sections.odin, ui_settings_instructions.odin)
+	Folders_Forget_Start,
+	Folders_Forget_Confirm,
+	Overlay_Confirm,
+	Inst_Open_Rules,
+	Inst_Open_Backups,
 }
 
 Hit_Spage_Ex :: struct {

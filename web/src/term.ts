@@ -39,6 +39,9 @@ export interface TermView {
   // raw keys: the terminal takes the keyboard itself (else the text field under it does); field: a
   // phone's keyboard, through the terminal's own hidden field (termfield.ts), not xterm.js's
   setKeyboard(on: boolean, field?: boolean): void;
+  // an overlay covers or uncovers this terminal: blocks stdin & blurs when covered, restores
+  // stdin on uncover without calling focus() (so closing a menu never steals focus from an input)
+  setCovered(on: boolean): void;
   // the phone's Show keyboard: the terminal's field takes the focus now. Call it from the tap's own
   // handler: iOS raises its keyboard only for a focus a user gesture makes
   showKeyboard(): void;
@@ -91,6 +94,22 @@ function xtermTheme(c: TermColors): ITheme {
 // The OSCs whose payload may be a colour query ("?"): 4 (palette), 10-19 (dynamic colours).
 const COLOUR_OSCS = [4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
+export interface TermCoveredTarget {
+  options: { disableStdin?: boolean };
+  textarea?: { inputMode: string };
+  blur(): void;
+}
+
+// Updates stdin blocking when an overlay covers or uncovers the terminal.
+// Never calls focus() on uncover so closing a menu/overlay cannot steal focus from inputs
+// opened by that menu (e.g. Files NameField after "New file…" / "Rename…").
+export function applyTermCovered(term: TermCoveredTarget, keyboardOn: boolean, covered: boolean): void {
+  const active = keyboardOn && !covered;
+  term.options.disableStdin = !active;
+  if (term.textarea) term.textarea.inputMode = active ? "text" : "none";
+  if (covered) term.blur();
+}
+
 export function createTerm(opts: { light: boolean; fontSize: number }): TermView {
   installCspStyleShim();
   const term = new Terminal({
@@ -117,6 +136,9 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
   let armedFn: () => boolean = () => false;
   let disarmFn: () => void = () => {};
   let plainOut = false; // a phone field's paste is being written (its output: plainFn)
+  let keyboardOn = false;
+  let keyboardViaField = false;
+  let covered = false;
   let scrollReports = false;
   const touchWheel = new WheelWindow(); // a touch scroll's wheel events being handled: output to scrollFn
   let touch: TouchScrolling | null = null;
@@ -372,15 +394,17 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
     },
     setKeyboard(on, viaField) {
       touch?.stop();
+      keyboardOn = on;
+      keyboardViaField = !!viaField;
       if (viaField) {
         // the field types; xterm.js's textarea takes nothing and never brings a keyboard up
         term.options.disableStdin = true;
         if (term.textarea) term.textarea.inputMode = "none";
         // never focused from here: only a tap on this terminal does (redirect), so a tab shown, a
         // sheet closed or a mode switched types nowhere until the user taps where they type
-        fieldOn = on;
+        fieldOn = on && !covered;
         const f = ensureField();
-        if (!on) {
+        if (!fieldOn) {
           f?.blur();
           term.blur();
         }
@@ -388,11 +412,25 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       }
       fieldOn = false;
       field?.blur();
-      term.options.disableStdin = !on;
+      const active = on && !covered;
+      term.options.disableStdin = !active;
       // off: a tap on the terminal must not bring up a phone's keyboard for input it drops
-      if (term.textarea) term.textarea.inputMode = on ? "text" : "none";
-      if (on) term.focus();
+      if (term.textarea) term.textarea.inputMode = active ? "text" : "none";
+      if (active) term.focus();
       else term.blur();
+    },
+    setCovered(on) {
+      covered = on;
+      if (on) touch?.stop();
+      if (keyboardViaField) {
+        fieldOn = keyboardOn && !covered;
+        if (covered) {
+          field?.blur();
+          term.blur();
+        }
+        return;
+      }
+      applyTermCovered(term, keyboardOn, covered);
     },
     showKeyboard() {
       // a phone (the field was made by setKeyboard(…, true)): its field; else xterm.js's own

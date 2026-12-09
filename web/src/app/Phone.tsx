@@ -16,7 +16,7 @@ import { ExitedBar, fileTabPath, newTabItems, tabHarness, tabTitle } from "./Pan
 import { FilesPanel, FileTab } from "./Files.tsx";
 import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
-import { agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
+import { ActionItemsSection, agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
 import { AtlasPage, AtlasViewPanel } from "./AtlasPage.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
@@ -805,32 +805,7 @@ export function PanelsSheet() {
       <div class="sheet bottom panels-sheet" role="dialog" aria-label="Panels" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">Panels</div>
         <div class="panels-scroll">
-          {openActions.length > 0 ? (
-            <section class="panel action-items-panel">
-              <div class="panel-head">
-                <span>Action items ({openActions.length})</span>
-              </div>
-              <p class="muted small action-items-note">
-                Answer in Deckhand on your Mac (tap Take Back there while this phone holds the view).
-              </p>
-              {openActions.map(({ tabId, item }) => (
-                <div class="action-item-card" key={`${tabId}:${item.id}`}>
-                  <div class="action-item-title">{item.title}</div>
-                  {item.context ? <div class="action-item-ctx">{item.context}</div> : null}
-                  {item.options && item.options.length > 0 ? (
-                    <div class="card-action-chips">
-                      {item.options.map((o) => (
-                        <span key={o.label} class="card-opt-chip">
-                          {o.label}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {item.default_plan ? <div class="muted small">Default: {item.default_plan}</div> : null}
-                </div>
-              ))}
-            </section>
-          ) : null}
+          <ActionItemsSection items={openActions} phone />
           {panels.length === 0 && openActions.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
           {panels.map((p) => {
             const shut = folds.has(id, p.id);

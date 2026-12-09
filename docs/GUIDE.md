@@ -1031,7 +1031,9 @@ do is up to the chats folder's own instructions, which you write: its `AGENTS.md
 A pi agent can leave non-blocking questions, choices, or clarifications for you using its
 `action_item` tool without pausing its current turn. Open items appear at the top of the session's
 right sidebar (regular sessions, Chats, and Atlas Control Center) in the native macOS window under
-**Action items** (the web/phone client does not show action items yet):
+**Action items**. Paired desktop web and phone clients also show open action items read-only at the
+top of the session's right panels (and as previews on Deck cards); answering stays in the native
+macOS window:
 
 - **Answering:** click any item in the right sidebar — or run **Answer open action item** from the
   command palette (⌘K) — to open its overlay with the asking tab/session, title, framed Markdown
@@ -1110,6 +1112,10 @@ Other machines' accounts come later.
   always sums to the Subagents total). Click **Refresh** (or press **R**; the button shows
   **Refreshing…** while a refresh is in flight) to re-read usage now, or press Esc / click **Close**
   to return to your session.
+- **In a browser** ([Deckhand in a browser](#deckhand-in-a-browser)): the same page, from
+  **Usage** at the foot of the left column, the top bar's Usage button or the palette, and a
+  compact **Usage** footer at the foot of the right column
+  ([the Usage page in a browser](#usage-jobs-and-diffs-in-a-browser)).
 - **When it reads**: only while you can see the section: the right sidebar open, the section
   unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5
@@ -3422,6 +3428,9 @@ definition: the form only writes it.
   shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
+- **In a browser** the sheet's **Advanced** section also has **Enabled**, **Folder**, **Touches**,
+  **Worktree** and **Check**, and a job being edited has a **Run history** tab
+  ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
 
@@ -3729,8 +3738,10 @@ views this one.
 
 ### On a desktop
 
-The browser has the window's layout: the left column (Sessions, Files, Jobs), the session's tabs
-and terminals, split panes, the Deck, the palette, the bell, the right column's panels, Atlas's
+The browser has the window's layout: the left column (Sessions, Files, Jobs, and **Usage** at its
+foot), the session's tabs
+and terminals, split panes, the Deck, the palette, the bell, the right column's panels (with a
+**Usage** footer), the [Usage page](#usage-jobs-and-diffs-in-a-browser), Atlas's
 unified session, Jobs and the job sheet, the Changes tab, the Files tab, and file tabs (Markdown rendered,
 editor tabs with line numbers, syntax colours and editing; ⌘S saves, Ctrl+S off a Mac; images
 as pictures, WebP too, up to 8 MB; an SVG has **Preview**/**Source**). A file changed on disk follows
@@ -3743,7 +3754,11 @@ Drag rows (or the selection) onto a folder, a file (its folder) or the empty spa
 **Filter files** (the field under the tree's header; on a phone the magnifier shows it) lists the project's files that match every word you type, as a flat list (name, then its folder), best first; ↑ ↓ and Enter open one, and Esc clears the filter and goes back to the tree with the file you opened shown. Ignored files are never searched; past 100 matches it says to type more.
 **Another checkout in a browser**: the tree's name (with its branch) opens the project's checkouts (a menu; on a phone a sheet). (Only for a project that is its repository's top folder.) Choosing one switches this page's tree only, never the window's, and the browser remembers it per project. There the tree is read-only (no New, Rename, Move, Trash, Copy, Cut, Paste, Duplicate or Undo; *Read-only here: open a session in this checkout to change files*): files open and read, but saving or changing them is refused until a session runs in that checkout (or the window's switcher shows it).
 The Sessions column's filter and its Running, Waiting and Pinned chips are each browser's own:
-they narrow that browser's list and never the Mac's (until the core restarts).
+they narrow that browser's list and never the Mac's (until the core restarts). On compact desktop
+and tablet viewports (761–1080 pixels wide), the left sidebar narrows locally (resizing stays
+browser-local between 200 and 280 px without changing the Mac's layout) and the right panels open
+on demand as a browser-local overlay drawer over the session (dismissed via the right-panels
+button, clicking outside, or **Esc**, never changing the Mac's right-panel state).
 The Settings page shows every setting; the
 ones a browser can't change show their value and *Change this at the Mac*. Hovering a Deck card
 peeks at that session. **New session** offers what the window's picker does there (the coding agents
@@ -3753,9 +3768,109 @@ hooks not running, an old version, Codex signed out, the hot-reload bars) with t
 a browser may use them (**Send now**, **Drop**, **Reload**, **Restart**, **Restart anyway**,
 **Later**, copying the update command); their **Dismiss** and **Details** are the window's.
 
+Settings › **Coding agents** lists every agent's status rows as the window does: pi's, Claude
+Code's, Codex's, **Antigravity**'s (Antigravity tabs with its version, or why it is not there, and
+Deckhand's integration once it is installed) and Copilot's. They are read-only in a browser:
+**Install…**, **Update…**, **Install agy…** and **Update agy…** show greyed with *Change this at
+the Mac* (they open the window's own checklist).
+
 **Not in a browser:** browser tabs and app tabs (they show a note there; open them at the Mac),
 adding or removing machines, **Continue this conversation on <machine>**, the Settings page's
 *This project* section, and the window's pickers.
+
+#### Usage, jobs and diffs in a browser
+
+**The Usage page.** Open it with **Usage** at the foot of the left column (it shows the account
+nearest its plan limit, such as *5h 82%*), the Usage button in the top bar, **Usage** in the
+palette, or **Details** in the right column's Usage footer; `#usage` in the address opens it
+directly. It is the window's [Usage](#usage) page:
+
+- The header has **Usage**, a summary line (how many plan accounts and providers, today's and the
+  last 7 days' cost or tokens), **Refresh** and **Close** (Esc closes too). **Refresh** reads every
+  account now, as **Refresh usage** does at the Mac: it says **Refreshing…** and cannot be pressed
+  again until Deckhand has answered and no account is still being read. When Deckhand refuses
+  (nothing to read, or the page is not connected), the reason shows on the page under the header.
+- **Plan limits**: a card per Claude Code and Codex account, with its plan, where the numbers come
+  from and their age, and a bar for each limit window (5h, wk, and each model's, such as Opus):
+  the percent used (amber from 80%, red from 95% or once the limit is reached), when it resets and
+  how long until then (*resets 15:40 · in 3h 05m*). Times are the browser's local time. A card
+  whose numbers are over an hour old is faded; a window whose reset has passed says so instead of
+  an old percent; an account with nothing to show says why (*signed out*, *no plan limits (API
+  key)*, *can't read: …*).
+- **Providers (pi & Antigravity)**: a card per provider, with a **Today | 7d | 30d** switch (7
+  days first): the period's cost, tokens and turns, all three periods at a glance, the tokens
+  split (in, out, cache read, cache write), and each model used in the period.
+- **Subagents breakdown** (only when subagents have run in the last 30 days): **Parent vs
+  Subagents**, the subagents' share of spend (of tokens when nothing costs) as a bar, and a **By
+  role** table: runs, tokens, cost and average duration per role in the period.
+- With no usage data at all, the page says so and offers **Coding agents settings…**.
+
+Deckhand reads usage by itself only while the Mac's window shows its USAGE section; a browser
+shows the last numbers with their age, and **Refresh** reads them now. On a phone the page takes
+the whole screen: open it with **Usage** under the session list, or from the palette.
+
+**The right column's Usage footer** sits under the session's panels, which scroll above it: one
+line per account (its fullest limit window with a small bar, or a provider's total) and
+**Details**, which opens the page. It takes at most about two fifths of the column and scrolls
+past that. While the session has open action items it folds itself to a single line, so they stay
+in view; click **Usage** to unfold or fold it yourself (this browser's own choice: the Mac's
+USAGE section stays as it is).
+
+**The Jobs tab** is the window's ([The Jobs tab](#the-jobs-tab)):
+
+- Jobs are grouped by **who they belong to**: your projects by name, then Atlas, Chats and
+  Other, each group's row with its count and a dot while one of its jobs has an unread run. Click
+  a group to fold it (until the page reloads). Its **+** is New job for that group, with that
+  project chosen (not shown for a project whose folder the page cannot tell; a job whose note
+  names a project you no longer have never decides it). Other machines' jobs follow under their machine's
+  name (*On studio*), grouped the same way and read-only; while Machines over SSH is on, this
+  machine's own sit under its name too.
+- The header shows the count of unread runs, **New job** (+), **Pause all** or **Resume all**
+  (whichever applies), and **Limits**. While all jobs are paused a bar says so, with **Resume
+  all**.
+- **Run now** is greyed, with the reason as its tooltip and on the row, when it cannot run: all
+  jobs are paused (*Resume all first*), the job's note does not parse, or the **Runs at once**
+  limit is reached (*No free slot: 1 of 1 running*). A spending limit that is reached is
+  Deckhand's to know: Run now then answers with that reason. A job that paused itself can still
+  be run by hand.
+- Click a job's name to open its row: its schedule and folder, its warnings, everything it needs
+  you for, its recent runs, and **Edit**, **Run history** and **Mark read**. Its **…** menu (or a
+  right click) has Run now or Stop, Pause or Resume, Enable or Disable, **Edit…**, **Run
+  history…**, Mark read and **Delete…**.
+- **Limits** (the sliders button) lists all ten limits and safety stops with their values: Cost
+  per run, Time per run, Turns per run, Spend per day, week and month, Runs at once, and the
+  safety stops Looping after (same call), Stalled after (silence) and Pause after failures. Click
+  a value to change it: the preset values the Mac's button steps through, as chips, and a field
+  for any other value (an amount in USD, a time in minutes, or a whole number) with **Set**. 0
+  turns a limit off; a safety stop cannot be turned off, and the field says so. What Deckhand
+  refuses shows under the field.
+
+**The job sheet** is the window's ([The job sheet](#the-job-sheet)), with two additions:
+
+- **Advanced** also shows the note's settings the window's form leaves alone:
+  **Enabled** (Off: it does not run on its schedule; Run now still runs it for you. For a job
+  that exists; a new job is always created enabled, so there Off is greyed and the sheet says to
+  turn it off after **Create**, with **Disable** in the job's menu or **Edit**), **Folder**
+  (where it runs: `~/…` or an absolute path; choosing a Project sets it), **Touches** (the paths
+  it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
+  cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
+  a note that says `worktree: true`: a note that already says so opens with On selected and says
+  it cannot be saved or run until you pick Off or Not set) and **Check** (a command, saved in the
+  note's `## Check` section as a draft: Deckhand does not run checks yet, so the prompt runs every
+  time). Each is written only when you change it; an unchanged one keeps its line in the note as
+  it was.
+- **Run history** (a tab beside **Job**, for a job being edited; also **Run history** on the
+  open row and **Run history…** in its menu) lists the runs Deckhand kept for the job, newest
+  first: its status, when it started, how long it took, its cost, turns and tokens, what it said,
+  what it needs you for, and a dot on a run you have not read. **Refresh** reads them again; when
+  that fails the reason shows there with **Try again**. Looking marks nothing read.
+
+**The Changes tab's diff** has **Unified** and **Split** in the selected file's bar: Split shows
+the old file's lines on the left and the new file's on the right, each with its own line numbers
+(a removed line beside the line that replaced it; the line-number columns keep one width down
+the whole diff). The choice is remembered per browser; a phone
+keeps its own reading mode. **Open in editor** there opens the file in an editor tab of the
+session, at its first change (greyed for a deleted file).
 
 **Keyboard.** On a Mac, the browser keeps ⌘T, ⌘W, ⌘N and ⌘1–⌘9 for itself, so:
 

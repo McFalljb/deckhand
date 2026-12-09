@@ -258,7 +258,7 @@ export function insertPath(tabs: Tab[], active: number, path: string): InsertPat
 // On desktop, Atlas renders as a regular session inside <SessionPanes> (drawerShown is false),
 // so Atlas's Chat, Shell, and Claude terminals receive full keyboard and scroll input.
 export function covering(o: Overlay, atlasOverlayShown: boolean, inDrawer = false): boolean {
-  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.select !== null && o.select !== undefined || (atlasOverlayShown && !inDrawer));
+  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.compactPanels || (o.select !== null && o.select !== undefined) || (atlasOverlayShown && !inDrawer));
 }
 
 // Whether an Atlas overlay drawer covers the underlying view. Only a phone shows Atlas as an overlay
@@ -493,7 +493,7 @@ export function initialPhoneScreen(opts: {
   ready: boolean;
   web: WebView | null;
   hash: string;
-  currentScreen: "home" | "session" | "deck" | "jobs" | "settings";
+  currentScreen: "home" | "session" | "deck" | "jobs" | "settings" | "usage";
   alreadyResolved: boolean;
 }): { resolved: boolean; nextScreen: "deck" | null } {
   if (opts.alreadyResolved) return { resolved: true, nextScreen: null };

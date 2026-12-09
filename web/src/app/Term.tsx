@@ -206,12 +206,15 @@ export function TermPane(props: {
 
   // a touch scroll in a TUI sends what the wheel would only into the pane typed into (the phone's
   // one tab takes its text field's typing even when its keys do not go straight in), and not while
-  // a menu, sheet or the palette is over it (a coast stops)
-  const reports = props.focused && !covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+  // a menu, sheet or the palette is over it (a coast stops). setCovered blocks stdin & blurs when
+  // covered and re-enables stdin on uncover without stealing focus from newly opened inputs.
+  const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+  const reports = props.focused && !covered;
   useEffect(() => {
+    h.current?.view.setCovered(covered);
     h.current?.view.setScrollReports(reports);
     h.current?.view.setPinch(app.phone && reports);
-  }, [reports, props.tabId, app.phone]);
+  }, [covered, reports, props.tabId, app.phone]);
   // a bar that asks something (a permission) comes up over the tab: a coast stops there
   const found = app.store.tab(props.tabId);
   const bars = found ? barsFor(app.store, found.tab).length : 0;

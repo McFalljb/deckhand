@@ -1376,7 +1376,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			case ._1 ..= ._9, .GRAVE_ACCENT: // ⌥⌘1–⌥⌘6, ⌥⌘` ⌥⇧⌘`: sessions (menubar.odin)
 				if alt do return false
 				if in_palette && e.key_code != .GRAVE_ACCENT do palette_run_index(palette.first + int(e.key_code) - int(sapp.Keycode._1))
-			case .Q:             ui_do(core.Quit{})
+			case .Q:             if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			}
 			return true
 		}

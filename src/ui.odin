@@ -880,6 +880,7 @@ centre :: proc(cs: ^core.Open_Session) {
 		comments_bars() // pending comments: the close prompt, the strip and its list (ui_comments.odin)
 		machine_bar() // another machine's session while it is not online (ui_dead_tab.odin)
 		if cs != nil && cs.home do atlas_notes_warning(centre_width()) // Atlas main-folder setup notice
+		if cs != nil && cs.home do atlas_session_bars(centre_width()) // Harness Health and Receipts, above every Atlas tab (ui_atlas_banner.odin)
 		// the session's panes (panes.odin): its layout tree, or its one (implicit) pane; with no
 		// session current, the Deck view in the empty centre's place (ui_deck.odin)
 		if clay.UI(clay.ID("panes"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}}}) {

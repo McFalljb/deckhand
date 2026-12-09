@@ -189,6 +189,11 @@ Atlas_Hit_Kind :: enum u8 {
 	Rule_Drift_Lint,
 	Rule_Prune,
 	Legacy_Go, // a moved Atlas view's card button: where it lives now (idx = its core.Atlas_View; atlas_page_open)
+	Health_Switch_Model, // the Harness Health banner (ui_atlas_banner.odin)
+	Health_Retry,
+	Evidence_Open, // an evidence chip (idx = atlas_ev.chips; ui_atlas_evidence.odin)
+	Evidence_More,
+	Evidence_Close,
 }
 
 Hit_Atlas :: struct {
@@ -735,6 +740,7 @@ atlas_focused_project_root :: proc(allocator := context.temp_allocator) -> strin
 
 // Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
 atlas_page_sync :: proc() {
+	atlas_evidence_frame_begin() // the chips are registered again as they are drawn
 	if !atlas_session_active() {
 		atlas_page.visible_views = {}
 		if !client_separate() do atlas_page.has_pending_tab = false
@@ -783,6 +789,7 @@ atlas_page_sync :: proc() {
 			return
 		}
 	}
+	atlas_banner_sync() // a pause or model change: the overview again, for the Harness Health banner
 	for v in newly_shown {
 		if v == .Inbox do atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
 		atlas_refresh_tab(atlas_view_to_tab(v))
@@ -820,6 +827,7 @@ atlas_page_close :: proc() {
 	atlas_drawer_clear_if(Atlas_Drawer_Skill_Remove)
 	atlas_drawer_clear_if(Atlas_Drawer_Subprof_Reset)
 	atlas_page.has_pending_tab = false
+	atlas_evidence_close()
 	if editor_bar_focused() do ui_do(core.Set_Focus{""})
 	if state.home_open {
 		ui_do(core.Set_Home{open = false})
@@ -1356,7 +1364,7 @@ atlas_open_review_model_picker :: proc(anchor: [4]f32) {
 		if !is_custom && val == "__settings_review_model__" {
 			action_run("review_model", "Custom model in Settings…")
 		} else {
-			ui_do_checked(core.Set_Review_Model{model = val}, "Review model")
+			ui_do_checked(core.Set_Atlas_Model{model = val}, "Atlas model")
 		}
 	}
 	picker_open_with({
@@ -1401,7 +1409,9 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 	case .Review_Run:
 		atlas_review_run()
 	case:
-		if !atlas_inbox_click(h) &&
+		if !atlas_banner_click(h) &&
+		   !atlas_evidence_click(h) &&
+		   !atlas_inbox_click(h) &&
 		   !atlas_memory_click(h) &&
 		   !atlas_insights_click(h) &&
 		   !atlas_history_click(h) &&
@@ -1511,6 +1521,10 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 
 	// Escape in an Atlas view clears inline drawers/filters — does NOT leave Atlas.
 	if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" && !over_overlay() {
+		if atlas_evidence_is_open() { // the Evidence panel first, alone
+			atlas_evidence_close()
+			return true
+		}
 		cleared := false
 		if atlas_page.drawer != nil {
 			can_clear := true

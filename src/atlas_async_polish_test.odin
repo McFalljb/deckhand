@@ -343,7 +343,7 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 		_ = atlas_page_tick()
 		testing.expect_value(t, len(atlas_page.proposals), 2)
 		testing.expect_value(t, atlas_page.proposals[0].id, "p-2")
-		testing.expect(t, strings.contains(toast.text, "History & Safety"), "dismiss toast shown after reply")
+		testing.expect(t, strings.contains(toast.text, "Activity & Audit"), "dismiss toast shown after reply")
 	}
 
 	// 2. Policy_Check superseding: rapid toggle abandons first request, applies second reply cleanly.

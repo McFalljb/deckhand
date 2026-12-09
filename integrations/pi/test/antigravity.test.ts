@@ -1544,6 +1544,37 @@ test("mid-turn auto-compaction also triggers when usage_update crosses threshold
 	}
 });
 
+// agy announces a tool only when it starts running, so the default settle window must outlast the
+// quiet between tools of one batch and between a reply and its first tool
+const midturnOrder = (f: ReturnType<typeof fake>) =>
+	f.read().flatMap((m) => (m.midturnEvent ? [m.midturnEvent] : m.method === "session/cancel" ? ["cancel"] : []));
+
+test("mid-turn auto-compaction (default settle) never cancels between the tools of one batch", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000 });
+	try {
+		const { msg } = await r.turn("midturn:batch-gaps");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.deepEqual(midturnOrder(r.f), ["bg_1_done", "bg_2_done", "bg_3_done", "cancel", "bg_cancelled_after_3"], "every tool of the batch ran before the cancel");
+		assert.equal(compactPrompts(r.f).length, 1);
+		assert.equal(textOfMsg(msg), "batch-gaps-continued");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
+test("mid-turn auto-compaction (default settle) never cancels a reply's tools when its usage crosses the threshold after an earlier batch", async () => {
+	const r = rig({}, { compactionThreshold: () => 400_000 });
+	try {
+		const { msg } = await r.turn("midturn:reply-then-batch");
+		assert.equal(msg.stopReason, "stop", msg.errorMessage);
+		assert.deepEqual(midturnOrder(r.f), ["cancel", "rb_cancelled_after-second-batch"], "cancelled only once the reply's tool finished");
+		assert.equal(compactPrompts(r.f).length, 1);
+		assert.equal(textOfMsg(msg), "reply-then-batch-continued");
+	} finally {
+		await r.ag.closeAll();
+	}
+});
+
 test("auto-compaction shrinks occupancy before the answer finishes and keeps the same live agy session", async () => {
 	const r = rig({ FAKE_AGY_DRIFT_DURING: "mode" }, { compactionThreshold: () => 400_000 });
 	try {

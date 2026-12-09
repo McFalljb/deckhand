@@ -101,8 +101,14 @@ const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const CANCEL_WAIT_MS = 10_000;
 const COMPACT_TIMEOUT_MS = 90_000;
 const COMPACT_RETRY_GROWTH = 20_000;
-/** Brief settle window after a tool batch completes so back-to-back pipe writes (next tool_call or final answer) are never spuriously cancelled. */
-const MID_TURN_SETTLE_MS = 15;
+/**
+ * Quiet from agy before a mid-turn compaction cancels the turn. agy announces a tool call only when
+ * the tool starts running, not when the model issues it, so a short quiet does not mean agy is idle:
+ * between tools of one batch it lasted up to 473 ms (99.9th percentile 146 ms), and from a reply to
+ * its first tool up to 1.14 s (over 500 ms 0.025% of the time). The next model call starts a median
+ * 5.4 s after the last tool, so waiting this long still compacts before it.
+ */
+const MID_TURN_SETTLE_MS = 750;
 /** Maximum automatic mid-turn compactions inside a single user turn (prevents infinite loops). */
 export const MID_TURN_COMPACTS_MAX = 6;
 /** Continuation prompt sent after a mid-turn auto-compaction succeeds. */

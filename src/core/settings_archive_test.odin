@@ -660,21 +660,36 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", broot, id)), "deep backup deleted")
 	testing.expect(t, !sa_dot_purge_left(broot), "no .purge- folder left in adoption-backups")
 
-	// files that cannot be removed: the reply says the skill is deleted and what stayed (a read-only
-	// folder blocks an unlink only for a user that is not root)
-	if posix.geteuid() == 0 do return
+	// a read-only folder in the skill (a package cache's 0555, or 0500) is made writable and emptied
+	sa_write(fmt.tprintf("%s/ro-sk/SKILL.md", skills), "---\nname: ro-sk\ndescription: Read-only parts\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# R\n")
+	Ro_Case :: struct {
+		name: string,
+		mode: posix.mode_t,
+	}
+	ro_cases := [2]Ro_Case{{"r555", {.IRUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH}}, {"r500", {.IRUSR, .IXUSR}}}
+	for c in ro_cases {
+		outer := fmt.tprintf("%s/ro-sk/%s", skills, c.name)
+		inner := fmt.tprintf("%s/inner", outer)
+		sa_write(fmt.tprintf("%s/f.txt", inner), "x\n")
+		posix.chmod(strings.clone_to_cstring(inner, context.temp_allocator), c.mode)
+		posix.chmod(strings.clone_to_cstring(outer, context.temp_allocator), c.mode)
+	}
+	skills_snapshot_reset_for_test()
+	_ = sa_obj(t, run_command(Skill_Purge{name = "ro-sk"}, ui))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/ro-sk", skills)), "read-only parts: the skill is gone")
+	testing.expect(t, !sa_dot_purge_left(skills), "read-only parts: nothing left behind")
+
+	// files that cannot be removed (another user's, an immutable one: refused here through the
+	// test hook): the reply says the skill is deleted and what stayed
 	sa_write(fmt.tprintf("%s/stuck-sk/SKILL.md", skills), "---\nname: stuck-sk\ndescription: Stuck\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# S\n")
-	locked_dir := fmt.tprintf("%s/stuck-sk/ro", skills)
-	sa_write(fmt.tprintf("%s/f.txt", locked_dir), "x\n")
-	posix.chmod(strings.clone_to_cstring(locked_dir, context.temp_allocator), {.IRUSR, .IXUSR})
+	sa_write(fmt.tprintf("%s/stuck-sk/ro/keep-me.txt", skills), "x\n")
+	purge_test_refuse = "/keep-me.txt"
 	skills_snapshot_reset_for_test()
 	r := run_command(Skill_Purge{name = "stuck-sk"}, ui)
+	purge_test_refuse = ""
 	testing.expectf(t, !r.ok && strings.contains(r.error, "was deleted") && strings.contains(r.error, ".purge-"), "honest about what stayed: ok=%v %q", r.ok, r.error)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/stuck-sk", skills)), "out of the list")
-	entries, _ := os.read_all_directory_by_path(skills, context.temp_allocator)
-	for e in entries do if strings.has_prefix(e.name, ".purge-") {
-		posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/ro", e.fullpath), context.temp_allocator), posix.S_IRWXU)
-	}
+	testing.expect(t, sa_dot_purge_left(skills), "what could not be removed stays in a .purge- folder")
 	// the next purge sweeps it
 	sa_write(fmt.tprintf("%s/next-sk/SKILL.md", skills), "---\nname: next-sk\ndescription: Next\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# N\n")
 	skills_snapshot_reset_for_test()

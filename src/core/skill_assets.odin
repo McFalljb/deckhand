@@ -523,10 +523,15 @@ skill_remove_tree_nofollow :: proc(real_export_root, target_dir: string) {
 	skill_remove_tree_nofollow_depth(real_export_root, target_dir, 0)
 }
 
+// Tests only: a path ending in this is left in place, as one that cannot be removed would be.
+@(private = "package")
+purge_test_refuse: string
+
 // A permanent delete's removal (skill_purge, adoption_purge): target, inside real_root (a folder
 // the caller has checked is Deckhand's), and everything in it, at any depth. Iterative (a deep tree
-// cannot run out of stack) and never following a symlink: one is unlinked, never descended. What
-// cannot be removed (an unreadable folder) stays, and so do the folders holding it.
+// cannot run out of stack) and never following a symlink: one is unlinked, never descended. A
+// read-only folder in it (a package cache's 0555) is made the owner's to empty first. What still
+// cannot be removed (another user's file, an immutable one) stays, and so do the folders holding it.
 @(private = "package")
 purge_remove_tree_nofollow :: proc(real_root, target: string) {
 	if target == "" || real_root == "" || skills_path_has_dotdot(target) do return
@@ -548,6 +553,12 @@ purge_remove_tree_nofollow :: proc(real_root, target: string) {
 			continue
 		}
 		stack[top].listed = true
+		when ODIN_TEST {
+			if purge_test_refuse != "" && strings.has_suffix(path, purge_test_refuse) {
+				pop(&stack)
+				continue
+			}
+		}
 		st: posix.stat_t
 		if posix.lstat(cpath, &st) != .OK {
 			pop(&stack)
@@ -558,6 +569,8 @@ purge_remove_tree_nofollow :: proc(real_root, target: string) {
 			pop(&stack)
 			continue
 		}
+		// a folder of the tree being deleted: the owner may list and empty it (never through a symlink)
+		if st.st_mode & posix.S_IRWXU != posix.S_IRWXU do _ = posix.fchmodat(posix.AT_FDCWD, cpath, posix.S_IRWXU, {.SYMLINK_NOFOLLOW})
 		dir_fd := posix.open(cpath, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 		if dir_fd < 0 {
 			pop(&stack)

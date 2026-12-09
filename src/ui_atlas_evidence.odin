@@ -366,16 +366,16 @@ atlas_evidence_poll :: proc() -> bool {
 
 // ---- drawing ----
 
-// "Evidence:" and a chip per ref; a click opens the panel under owner's card. id_name keeps the chips'
-// element ids apart from another view's (e.g. "atlas_ev_inb").
-atlas_evidence_chips :: proc(owner: string, refs: []string, w: f32, id_name: string, id_base: u32) {
+// label ("Evidence:") and a chip per ref; a click opens the panel under owner's card. id_name keeps
+// the chips' element ids apart from another view's (e.g. "atlas_ev_inb").
+atlas_evidence_chips :: proc(owner: string, refs: []string, w: f32, id_name: string, id_base: u32, label := "Evidence:") {
 	if len(refs) == 0 do return
 	th := theme()
 	heap := runtime.heap_allocator()
 	n := min(len(refs), ATLAS_EVIDENCE_CHIPS_MAX)
 	labels := make([]string, n, context.temp_allocator)
 	widths := make([dynamic]f32, 0, n + 2, context.temp_allocator)
-	append(&widths, text_w("Evidence:", FONT_UI_SMALL))
+	append(&widths, text_w(label, FONT_UI_SMALL))
 	for i in 0 ..< n {
 		labels[i] = clip(atlas_evidence_label(refs[i]), max(px(60), w - px(2 * SP_2)), FONT_UI_SMALL)
 		append(&widths, atlas_pill_w(labels[i]))
@@ -388,7 +388,7 @@ atlas_evidence_chips :: proc(owner: string, refs: []string, w: f32, id_name: str
 			for k in row[0] ..< row[1] {
 				switch {
 				case k == 0:
-					clay.Text("Evidence:", txt_single(th.text_secondary, FONT_UI_SMALL))
+					clay.TextDynamic(label, txt_single(th.text_secondary, FONT_UI_SMALL))
 				case k <= n:
 					i := k - 1
 					reg := len(atlas_ev.chips)

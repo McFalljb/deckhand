@@ -222,7 +222,7 @@ cases_rows_order_and_every_status_section :: proc(t: ^testing.T) {
 	WANT :: []string{
 		"Harness / MCP breakage", "Recurring friction", "Detector", "Papercut", "Correction",
 		"52 min across 3 sessions", "38 min across 2 sessions (2 repos)", "9 min across 1 session",
-		"Watching: detector=recurring_failure;key=mcp:blender", "Evidence:", "sess_8879d3a3aaaa0000#14",
+		"Watching: detector=recurring_failure;key=mcp:blender", "Evidence:", "sess_8879d3a3#14", // the shared chips' short label (atlas_evidence_label)
 		"Cause: agents.ts only loads the 4 built-in roles", "Last finding (high confidence): the loader skips custom roles",
 		"Verifying (6d left)", "Muted (1)", "Closed (2)",
 	}
@@ -348,8 +348,8 @@ cases_investigate_queued_then_finished :: proc(t: ^testing.T) {
 	ct_send(&h, `{"type":"finished","request_id":77,"result":{"ok":true,"data":{"finding":{"verdict":"real_problem","summary":"pi drops custom agents","cause":"the loader lists 4 roles","confidence":"high","evidence_refs":[{"session_id":"sess_8879d3a3aaaa0000","from_turn":14,"to_turn":14,"why":"x","verified":true},{"session_id":"sess_0000000000000bad","from_turn":2,"to_turn":3,"why":"y","verified":false}],"fix":{"kind":"fix_brief","target":"deckhand","op":"","trigger_kind":"","trigger_key":"","content":"load every role"}},"case_id":"case_cut_000000000001","problem_id":"","routing":{"outcome":"staged","kind":"fix_brief","proposal_id":"p1","note":""},"finding_json_path":"","finding_md_path":"/tmp/f.md","run_dir":"","input_tokens":1,"output_tokens":1,"tokens":2,"verified_citations":1,"total_citations":2}}}`)
 	testing.expect(t, atlas_cases.invs[0].phase == .Done, "finished")
 	shown := ct_render()
-	for s in ([]string{"Real problem", "high confidence", "pi drops custom agents", "Cause: the loader lists 4 roles", "Verified evidence:", "sess_8879d3a3aaaa0000#14", "1 of 2 citations", "load every role", "Sent to Inbox for your approval (fix_brief).", "Open finding"}) do testing.expectf(t, strings.contains(shown, s), "finding: %q", s)
-	testing.expect(t, !strings.contains(shown, "sess_0000000000000bad"), "an unverified citation is not shown as evidence")
+	for s in ([]string{"Real problem", "high confidence", "pi drops custom agents", "Cause: the loader lists 4 roles", "Verified evidence:", "sess_8879d3a3#14", "1 of 2 citations", "load every role", "Sent to Inbox for your approval (fix_brief).", "Open finding"}) do testing.expectf(t, strings.contains(shown, s), "finding: %q", s)
+	testing.expect(t, !strings.contains(shown, "sess_00000000"), "an unverified citation is not shown as evidence")
 	testing.expect(t, strings.contains(toast.text, "Real problem"), toast.text)
 
 	// a refused one says why
@@ -542,6 +542,44 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	id, _ = ct_cmd(&h, "atlas_cases_list")
 	ct_reply(&h, id, LIST)
 	testing.expect(t, atlas_page.drawer == nil, "the reload closed the preview")
+	atlas_cases_cleanup()
+}
+
+// A Case's evidence chips are the Inbox's (ui_atlas_evidence.odin): a click reads the cited turns
+// and the panel opens under that Case.
+@(test)
+cases_evidence_chip_opens_the_shared_panel :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	refs := []string{"sess_8879d3a3aaaabbbb#14"}
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_a", "observed")
+	cases[1] = ct_case("case_b", "observed")
+	cases[1].evidence_refs = refs
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	atlas_evidence_frame_begin()
+	text := ct_render()
+	testing.expect(t, strings.contains(text, "Evidence:"), "the chips' label")
+	testing.expect_value(t, len(atlas_ev.chips), 1)
+	if len(atlas_ev.chips) != 1 do return
+	testing.expect_value(t, atlas_ev.chips[0].owner, "case_b")
+
+	atlas_page_click({what = .Evidence_Open, idx = 0})
+	id, payload := ct_cmd(&h, "memory_read_session")
+	testing.expect(t, id != "" && strings.contains(payload, `"session_id":"sess_8879d3a3aaaabbbb"`) && strings.contains(payload, `"from_turn":12`), payload)
+	testing.expect_value(t, atlas_ev.owner, "case_b")
+	ct_reply(&h, id, `"ok":true,"data":{"session_id":"sess_8879d3a3aaaabbbb","from_turn":12,"to_turn":16,"returned_from":14,"returned_to":14,"turn_count":30,"content":"[Turn 14]\nthe cited turn's text"}`)
+	atlas_evidence_frame_begin()
+	text = ct_render()
+	testing.expect(t, strings.contains(text, "Evidence · sess_8879d3a3#14") && strings.contains(text, "the cited turn's text"), "the panel under the Case")
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_ev_panel")).found, "one panel")
+	atlas_page_click({what = .Evidence_Close})
+	testing.expect(t, !atlas_evidence_is_open(), "closed")
 	atlas_cases_cleanup()
 }
 

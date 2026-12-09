@@ -593,26 +593,13 @@ atlas_wrap_block :: proc(text: string, w: f32, col: core.Rgba, font: u16 = FONT_
 	clay.TextDynamic(strings.to_string(b), txt_wrap(col, font))
 }
 
-// Evidence refs (sess_<id>#turn) as plain chips. Lane N1's shared evidence component (excerpts
-// over memory_read_session) replaces this one proc's body at merge.
-atlas_case_ref_chips :: proc(refs: []string, owner_id: string, w: f32, label := "Evidence:") {
+// Evidence refs (sess_<id>#turn) as chips; a click opens the cited turns in the panel under them
+// (ui_atlas_evidence.odin, shared with the Inbox cards). owner keeps a Case's own refs and its
+// finding's verified refs apart, so the panel opens under the chips that were clicked.
+atlas_case_ref_chips :: proc(refs: []string, owner: string, w: f32, id_name: string, id_base: u32, label := "Evidence:") {
 	if len(refs) == 0 do return
-	th := theme()
-	_ = owner_id
-	ws := make([dynamic]f32, 0, len(refs) + 1, context.temp_allocator)
-	append(&ws, text_w(label, FONT_UI_SMALL))
-	for r in refs do append(&ws, ui_badge_w(r, max_w = w))
-	for row in ui_flow_rows(ws[:], w, px(SP_1)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			for i in row[0] ..< row[1] {
-				if i == 0 {
-					clay.TextDynamic(label, txt_single(th.text_muted, FONT_UI_SMALL))
-				} else {
-					ui_badge(refs[i - 1], th.text_secondary, max_w = w, bg_alpha = 0.10, bordered = true)
-				}
-			}
-		}
-	}
+	atlas_evidence_chips(owner, refs, w, id_name, id_base, label)
+	atlas_evidence_panel(owner, w)
 }
 
 Atlas_Case_Action :: struct {
@@ -730,7 +717,7 @@ atlas_case_row :: proc(i: int, w: f32) {
 		if c.distinct_projects > 1 do reach = fmt.tprintf("%s (%d repos)", reach, c.distinct_projects)
 		atlas_wrap_text(reach, inner, th.text_secondary, 2)
 		if c.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", c.cause), inner, th.text_secondary, 3)
-		atlas_case_ref_chips(c.evidence_refs, c.case_id, inner)
+		atlas_case_ref_chips(c.evidence_refs, c.case_id, inner, "atlas_ev_case", u32(i))
 		if c.counter_query != "" {
 			base := c.baseline_uses > 0 ? fmt.tprintf("baseline %d in %d uses", c.baseline_hits, c.baseline_uses) : fmt.tprintf("baseline %d", c.baseline_hits)
 			atlas_wrap_text(fmt.tprintf("Watching: %s (%s)", c.counter_query, base), inner, th.text_muted, 2)
@@ -865,7 +852,7 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 				if !ref.verified do continue
 				append(&refs, ref.from_turn == ref.to_turn ? fmt.tprintf("%s#%d", ref.session_id, ref.from_turn) : fmt.tprintf("%s#%d-%d", ref.session_id, ref.from_turn, ref.to_turn))
 			}
-			atlas_case_ref_chips(refs[:], c.case_id, fw, label = "Verified evidence:")
+			atlas_case_ref_chips(refs[:], fmt.tprintf("%s·finding", c.case_id), fw, "atlas_ev_casef", u32(i), label = "Verified evidence:")
 			if e.result.total_citations > 0 {
 				atlas_wrap_text(fmt.tprintf("%d of %d citations checked against the sessions", e.result.verified_citations, e.result.total_citations), fw, th.text_muted, 1)
 			}

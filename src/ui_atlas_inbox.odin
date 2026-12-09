@@ -437,7 +437,8 @@ atlas_tab_inbox :: proc(w: f32) {
 
 	inbox_any_initial_loading := (!prop_slot.loaded && prop_slot.load.async.active) ||
 		(!rules_slot.loaded && rules_slot.load.async.active) ||
-		(!mods_slot.loaded && mods_slot.load.async.active)
+		(!mods_slot.loaded && mods_slot.load.async.active) ||
+		(!ov_slot.loaded && ov_slot.load.async.active) // the verifying list: not "Nothing needs you" before it
 	inbox_any_initial_err := (!prop_slot.loaded && prop_slot.load.err != "") ||
 		(!rules_slot.loaded && rules_slot.load.err != "") ||
 		(!mods_slot.loaded && mods_slot.load.err != "")
@@ -492,7 +493,7 @@ atlas_tab_inbox :: proc(w: f32) {
 			}
 		}
 		if pending_props > 0 {
-			atlas_wrap_text("↑/↓ select · Enter details · A Turn on · D Dismiss · X Not now", w, th.text_muted, 2)
+			atlas_wrap_text("↑/↓ select · Enter details · A Approve · D Dismiss · X Not now", w, th.text_muted, 2)
 		}
 	}
 	atlas_res_err(.Overview, "Atlas overview", w)

@@ -50,7 +50,7 @@ atlas_card_target :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	case "skill_patch":
 		name := p.skill_name != "" ? p.skill_name : pl.skill_name
 		v := p.skill_base_version > 0 ? p.skill_base_version : pl.skill_base_version
-		return v > 0 ? fmt.tprintf("%s (v%d)", name, v) : name
+		return v > 0 ? fmt.tprintf("%s (v%d → v%d)", name, v, v + 1) : name // a patch bumps the version by one
 	case "rule_proposal":
 		file := pl.rule_target
 		kind := "global"
@@ -213,7 +213,7 @@ atlas_proposal_card :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32, selecte
 
 		cause := p.kind == "fix_brief" && pl.fix_cause != "" ? fmt.tprintf("Cause: %s", pl.fix_cause) : p.why
 		if cause != "" && cause != title do atlas_wrap_text(cause, inner_w, th.text_secondary, expanded ? 6 : 2)
-		if p.linked_case.unverified_source || pl.fix_unverified_source {
+		if p.linked_case.unverified_source { // the Case join, not fix_unverified_source: the core sets that on every unstamped brief
 			atlas_wrap_text("Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.", inner_w, th.waiting, 3)
 		}
 

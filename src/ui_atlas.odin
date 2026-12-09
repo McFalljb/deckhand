@@ -1524,7 +1524,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 
 	// Escape in an Atlas view clears inline drawers/filters — does NOT leave Atlas.
 	if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" && !over_overlay() {
-		if atlas_evidence_is_open() { // the Evidence panel first, alone
+		if atlas_evidence_is_shown() { // the Evidence panel first, alone, when its card is on this tab
 			atlas_evidence_close()
 			return true
 		}

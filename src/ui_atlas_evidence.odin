@@ -47,6 +47,7 @@ Atlas_Evidence_Read :: struct {
 Atlas_Evidence :: struct {
 	chips:          [dynamic]Atlas_Evidence_Chip, // the last layout's chips: what a click opens
 	owner:          string, // heap: the card the panel is open under ("" = closed)
+	drawn:          bool, // the last layout drew it (its card is on the current Atlas tab): Esc closes it
 	ref:            string, // heap: the chip clicked
 	session_id:     string, // heap
 	cite_from:      int,
@@ -124,6 +125,11 @@ atlas_evidence_is_open :: proc() -> bool {
 	return atlas_ev.owner != ""
 }
 
+// Open and drawn by the last layout: what Esc closes (a panel left on another Atlas tab is not).
+atlas_evidence_is_shown :: proc() -> bool {
+	return atlas_ev.owner != "" && atlas_ev.drawn
+}
+
 @(private = "file")
 atlas_evidence_set :: proc(dst: ^string, val: string) {
 	heap := runtime.heap_allocator()
@@ -134,6 +140,7 @@ atlas_evidence_set :: proc(dst: ^string, val: string) {
 
 // Before each layout (atlas_page_sync): the chips are registered again as they are drawn.
 atlas_evidence_frame_begin :: proc() {
+	atlas_ev.drawn = false
 	heap := runtime.heap_allocator()
 	for c in atlas_ev.chips {
 		delete(c.owner, heap)
@@ -406,6 +413,7 @@ atlas_evidence_chips :: proc(owner: string, refs: []string, w: f32, id_name: str
 // The turns read, under owner's card (nothing unless that card owns the panel).
 atlas_evidence_panel :: proc(owner: string, w: f32) {
 	if owner == "" || atlas_ev.owner != owner do return
+	atlas_ev.drawn = true
 	th := theme()
 	inner := max(px(80), w - px(2 * SP_2))
 	if clay.UI(clay.ID("atlas_ev_panel"))({

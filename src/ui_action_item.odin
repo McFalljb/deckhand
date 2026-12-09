@@ -569,7 +569,7 @@ ai_scroll_field_into_view :: proc() -> bool {
 
 // The line (from 0) of shown that holds byte caret_at, wrapped as Clay wraps .Words text w wide:
 // at newlines, and before a word that would pass w. The caret's word counts whole, as Clay wraps it.
-@(private = "file")
+@(private)
 ai_caret_line :: proc(shown: string, caret_at: int, w: f32) -> int {
 	end := clamp(caret_at, 0, len(shown))
 	for end < len(shown) && shown[end] != ' ' && shown[end] != '\n' do end += 1

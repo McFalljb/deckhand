@@ -56,8 +56,12 @@ sp_inst_propose_clear :: proc() {
 	sp_inst_propose.applying = false
 }
 
-@(private = "file")
+// The page's project: while "Atlas: what's applied to this tab" filters, the tab's; else one picked
+// on the page; else the focused project's. (The filter never writes the pick, so after it ends the
+// page follows the focused project again.)
+@(private)
 sp_inst_effective_project :: proc(allocator := context.temp_allocator) -> string {
+	if f := &atlas_page.tab_scope_filter; f.active && f.project_root != "" do return strings.clone(f.project_root, allocator)
 	if sp_inst_propose.selected_project != "" {
 		return strings.clone(sp_inst_propose.selected_project, allocator)
 	}
@@ -144,13 +148,19 @@ sp_inst_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	return true
 }
 
-// The page's project ("" = the focused one): a picked one, or the tab's for "Atlas: what's applied
-// to this tab". A change drops the proposal made for the one before.
+// The project picked on the page ("" = the focused one). A change drops the proposal made for the
+// one before.
 sp_inst_set_project :: proc(root: string) {
 	if root == sp_inst_propose.selected_project do return
+	sp_inst_drop_proposal()
+	sp_sections_set_str(&sp_inst_propose.selected_project, root)
+}
+
+// The page's project changed (a pick, or the "Applied to" filter on or off): a proposal made for
+// the one before goes.
+sp_inst_drop_proposal :: proc() {
 	sp_inst_async_clear(abandon = true)
 	sp_inst_propose_clear()
-	sp_sections_set_str(&sp_inst_propose.selected_project, root)
 	app.redraw = true
 }
 
@@ -195,7 +205,7 @@ sp_inst_open_project_picker :: proc(anchor: [4]f32) {
 sp_section_instructions :: proc(w: f32) {
 	th := theme()
 	atlas_res_ensure(.Instructions)
-	atlas_scope_chip(w, harness = false, model = false) // it filters by the project only (sp_inst_set_project)
+	atlas_scope_chip(w, harness = false, model = false) // it filters by the project only (sp_inst_effective_project)
 
 	// Shared Instructions UI (Global AGENTS.md, Per-Harness Overrides, Effective Preview, Native Files + 2-step Adopt)
 	if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_3), layoutDirection = .TopToBottom}}) {

@@ -11,15 +11,16 @@ import "core:time"
 import "core"
 import clay "../build/clay-odin"
 
+// The Change Log's kind chips: each val is a kind ledger_list takes (core.ledger_kind_parse; "" =
+// all). Rules are recorded as prompt changes.
 @(rodata)
-ATLAS_LEDGER_KINDS := [7]struct{ val, label: string }{
+ATLAS_LEDGER_KINDS := [6]struct{ val, label: string }{
 	{"", "All"},
 	{"memory", "memory"},
-	{"rule", "rule"},
+	{"prompt", "rules & prompts"},
 	{"skill", "skill"},
 	{"policy", "policy"},
 	{"mod", "mod"},
-	{"adoption", "adoption"},
 }
 
 @(rodata)
@@ -86,10 +87,22 @@ atlas_ledger_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, arg1, _: str
 	return true
 }
 
-atlas_ledger_bulk_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, arg1, _: string, _: u64, _: bool) -> bool {
+// The reply's counts: nothing undone says so; refused restores are counted.
+atlas_ledger_bulk_undo_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, arg1, _: string, _: u64, _: bool) -> bool {
 	atlas_drawer_clear_if(Atlas_Drawer_Ledger_Bulk_Undo)
 	lbl := arg1 != "" ? arg1 : "selected window"
-	toast_show(fmt.tprintf("Undid Atlas changes (%s)", lbl))
+	wire: struct {
+		undone:  int,
+		skipped: []string,
+	}
+	_ = atlas_decode_temp(r.data, &wire)
+	skipped := len(wire.skipped) > 0 ? fmt.tprintf(", %d skipped", len(wire.skipped)) : ""
+	if wire.undone == 0 {
+		toast_show(fmt.tprintf("Nothing to undo in %s%s", lbl, skipped))
+	} else {
+		toast_show(fmt.tprintf("Undid %d change%s (%s)%s", wire.undone, wire.undone == 1 ? "" : "s", lbl, skipped))
+	}
+	atlas_load_mark_mutated(&atlas_page.res[.Ledger].load)
 	return true
 }
 
@@ -530,7 +543,7 @@ atlas_tab_history_safety :: proc(w: f32) {
 		c_inner := max(px(80), w - px(2 * SP_2))
 		if clay.UI(clay.ID("atlas_led_bulk_confirm"))(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.waiting, 0.12), border_col = with_alpha(th.waiting, 0.75))) {
 			clay.Text("Confirm Bulk Undo", txt_single(th.waiting, WEIGHT_BOLD))
-			atlas_wrap_text(fmt.tprintf("Undo all Atlas changes since %s (%s)?", atlas_fmt_local_ts(bu.since_ts), bu.window_label), c_inner, th.text, 3)
+			atlas_wrap_text(fmt.tprintf("Undo every tracked change since %s (%s)? This includes your own edits to instructions, policies, skills and subagent profiles, and can't be redone.", atlas_fmt_local_ts(bu.since_ts), bu.window_label), c_inner, th.text, 4)
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				spacer()
 				atlas_pill_btn(clay.ID("atlas_led_bulk_no"), "Cancel", {what = .Ledger_Bulk_Undo_Cancel}, disabled = undoing)
@@ -598,6 +611,7 @@ atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 	case .Ledger_Kind_Filter:
 		if h.idx >= 0 && h.idx < len(ATLAS_LEDGER_KINDS) {
 			atlas_page.led_kind_filter = ATLAS_LEDGER_KINDS[h.idx].val
+			atlas_page.led_changes = nil // the other filter's rows never stand in for these (a failure shows its error)
 			atlas_res_refresh(.Ledger, force = true)
 		}
 	case .Ledger_Bulk_Undo_Pick:

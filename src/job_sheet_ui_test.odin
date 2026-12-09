@@ -207,8 +207,9 @@ job_sheet_open_in_editor_discard_guard :: proc(t: ^testing.T) {
 
 // PR 6 review: the keyboard never edits or saves a form the sheet does not show. On the Run History
 // tab, typing, paste, Tab, Enter and ⌘↩ change nothing and save nothing (Save and Edit as note are
-// gone); on the form, a field the last layout did not draw (an Advanced field while Advanced is
-// folded) takes no text and no Enter (ui.odin hidden_field_drops).
+// gone), with a confirmation prompt up too (only Esc and the prompt's Enter act); on the form,
+// folding Advanced moves the keyboard off a field it hides, and a field the last layout did not draw
+// takes no text and no Enter (ui.odin hidden_field_drops) while Tab and ⌘↩ still work.
 @(test)
 job_sheet_keyboard_never_reaches_hidden_fields :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -282,22 +283,62 @@ job_sheet_keyboard_never_reaches_hidden_fields :: proc(t: ^testing.T) {
 	sheet_click({what = .Mode})
 	testing.expect(t, !job_sheet.note_mode, "Edit as note does nothing on Run History")
 
-	// the form, keyboard on a folded Advanced field: no text, no save
+	// Run History with a prompt up (unsaved changes): its keys never reach the hidden form
+	tf_set(&job_sheet.fields[.Name], "Hidden keys (edited)")
+	prompt_keys :: proc() {
+		send({type = .KEY_DOWN, key_code = .BACKSPACE})
+		send({type = .KEY_DOWN, key_code = .DELETE})
+		send({type = .KEY_DOWN, key_code = .BACKSPACE, modifiers = sapp.MODIFIER_SUPER})
+		send({type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SUPER})
+		send({type = .CHAR, char_code = 'x'})
+		send({type = .CLIPBOARD_PASTED})
+		send({type = .KEY_DOWN, key_code = .TAB})
+	}
+	for prompt in ([2]string{"discard", "open in editor"}) {
+		if prompt == "discard" do send({type = .KEY_DOWN, key_code = .ESCAPE})
+		else do sheet_click({what = .Open_Editor})
+		testing.expectf(t, job_sheet.discard || job_sheet.open_armed, "%s: the prompt is up", prompt)
+		prompt_keys()
+		core.inbox_drain()
+		testing.expectf(t, job_sheet_open() && job_sheet.history_tab, "%s: still open on Run History", prompt)
+		testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Hidden keys (edited)")
+		testing.expect_value(t, on_disk(path), before)
+		send({type = .KEY_DOWN, key_code = .ESCAPE}) // Keep editing
+		testing.expectf(t, !job_sheet.discard && !job_sheet.open_armed && job_sheet_open(), "%s: Esc keeps editing", prompt)
+	}
+
+	// the form: folding Advanced moves the keyboard off the field it hides
 	sheet_click({what = .Tab_Form})
-	job_sheet.advanced = false
+	job_sheet.advanced = true
+	job_sheet.focus = .Max_Cost
+	_ = ui_layout(1280, 800)
+	sheet_click({what = .Advanced})
+	testing.expect(t, !job_sheet.advanced, "folded")
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Name)
+	// a focused field not drawn (however it got there): no text, no Enter; Tab and ⌘↩ still work
 	job_sheet.focus = .Max_Cost
 	_ = ui_layout(1280, 800)
 	cost0 := tf_text(&job_sheet.fields[.Max_Cost])
-	keys()
+	send({type = .KEY_DOWN, key_code = .BACKSPACE})
+	send({type = .CHAR, char_code = 'x'})
+	send({type = .CLIPBOARD_PASTED})
+	send({type = .KEY_DOWN, key_code = .ENTER})
 	core.inbox_drain()
 	testing.expect(t, job_sheet_open(), "a hidden field's Enter did not save")
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Max_Cost]), cost0)
 	testing.expect_value(t, on_disk(path), before)
+	send({type = .KEY_DOWN, key_code = .TAB})
+	testing.expect(t, job_sheet.focus != .Max_Cost, "Tab moves to a shown field")
 	// a drawn field still types
 	job_sheet.focus = .Name
 	_ = ui_layout(1280, 800)
 	send({type = .CHAR, char_code = '!'})
-	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Hidden keys!")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Hidden keys (edited)!")
+	job_sheet.focus = .Max_Cost
+	_ = ui_layout(1280, 800)
+	send({type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SUPER})
+	core.inbox_drain()
+	testing.expect(t, strings.contains(on_disk(path), "Hidden keys (edited)!"), "⌘↩ saves from a hidden field")
 }
 
 // PR 6 review: Run History's Open summary is Open in Editor's twin: with a clean form the sheet
@@ -369,6 +410,9 @@ job_sheet_open_summary_asks_when_dirty_and_tab_scrolls_advanced :: proc(t: ^test
 	testing.expect(t, job_sheet_open() && job_sheet.open_armed, "unsaved changes: it asks")
 	_ = ui_layout(1280, 800)
 	testing.expect(t, clay.GetElementData(clay.ID("jsfoot_confirm")).found, "the prompt's Open summary shows")
+	// armed for the summary, the header's Open in Editor asks again (for the note), not opens
+	sheet_click({what = .Open_Editor})
+	testing.expect(t, job_sheet_open() && job_sheet.open_armed && job_sheet.open_target == "", "another target asks again")
 	sheet_click({what = .Keep_Editing})
 	testing.expect(t, job_sheet_open() && !job_sheet.open_armed, "Keep editing")
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Summaries (edited)")

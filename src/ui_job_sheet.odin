@@ -754,7 +754,8 @@ sheet_open_editor :: proc(target := "") {
 	u := &job_sheet
 	path := strings.clone(target != "" ? target : u.path, context.temp_allocator)
 	if path == "" do return
-	if !u.open_armed && sheet_now_text() != u.start {
+	// asks with unsaved changes; an armed prompt opens only what it asked about (another target asks again)
+	if sheet_now_text() != u.start && (!u.open_armed || target != u.open_target) {
 		u.open_armed = true
 		u.discard = false
 		u.reload_armed = false
@@ -1502,7 +1503,19 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		}
 	case .Access:      u.access = h.index
 	case .Notify:      u.notify = h.index
-	case .Advanced:    u.advanced = !u.advanced
+	case .Advanced:
+		u.advanced = !u.advanced
+		// folded: the keyboard leaves a field it hid (as a preset that hides its field)
+		if !u.advanced {
+			hid := true
+			for x in sheet_tab_order() do if x == u.focus do hid = false
+			if hid {
+				u.focus = .Name
+				nf := &u.fields[.Name]
+				nf.cursor = len(nf.buf)
+				nf.anchor = nf.cursor
+			}
+		}
 	case .Mode:        if !u.history_tab do sheet_mode()
 	case .Preview:     u.show_note = !u.show_note
 	case .Open_Editor:  sheet_open_editor()
@@ -1561,9 +1574,13 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	// the Run History tab shows no field: typing, paste, Tab, Enter and ⌘↩ go nowhere (Esc closes,
-	// ⌘Q quits); so for a focused field the last layout did not draw (ui.odin hidden_field_drops)
+	// ⌘Q quits), with a prompt up too (only its Enter answers it); for a focused field the last
+	// layout did not draw (ui.odin hidden_field_drops) the same, but Tab and ⌘↩ still work on the form
 	text_input := e.type == .CHAR || e.type == .CLIPBOARD_PASTED || (e.type == .KEY_DOWN && e.key_code != .ESCAPE && !(cmd && e.key_code == .Q))
-	if text_input && !sheet_confirm_active() && (u.history_tab || hidden_field_drops()) {
+	enter := e.type == .KEY_DOWN && (e.key_code == .ENTER || e.key_code == .KP_ENTER)
+	prompt_key := sheet_confirm_active() && enter && !cmd && !alt
+	form_key := !u.history_tab && e.type == .KEY_DOWN && (e.key_code == .TAB || (cmd && enter))
+	if text_input && !prompt_key && !form_key && (u.history_tab || hidden_field_drops()) {
 		if e.type == .KEY_DOWN {
 			app.key_taken = true
 			app.redraw = true

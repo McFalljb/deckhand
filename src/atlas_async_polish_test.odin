@@ -479,6 +479,10 @@ trackpad_scroll_accumulators_palette_and_changes :: proc(t: ^testing.T) {
 atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !ap_ui() do return
+	// pi not installed, on every machine (the CI runner has none): the Atlas actions are offered by
+	// Atlas being open (core.atlas_offered), never by what this Mac has
+	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
+	defer core.harness_installed_probe[.Pi] = nil
 	saved_state := state^
 	saved_atlas := atlas_page
 	saved_os := win_os
@@ -538,13 +542,23 @@ atlas_keyboard_nav_file_strip_and_leak_fixes :: proc(t: ^testing.T) {
 		testing.expect_value(t, atlas_page.tab, sc.tab)
 		testing.expect(t, atlas_session_active(), "Atlas active after section action")
 	}
-	// Legacy section actions redirect: Instructions & Skills / Mods to Settings, Jobs to the left sidebar.
+	// Legacy section actions redirect: Instructions & Skills / Mods to Settings, Jobs to the left
+	// sidebar. Each from Atlas: from Settings, with pi not installed, no Atlas action is offered.
 	action_run("atlas_tab_skills_rules")
 	core.inbox_drain()
 	testing.expect(t, spage.on && spage.section == .Subagents, "atlas_tab_skills_rules opens Settings → Subagents")
+	testing.expect(t, !action_ok("atlas_tab_mods") && !action_ok("atlas_tab_jobs"), "Settings without pi: the Atlas actions are not offered")
+	back_to_atlas :: proc() {
+		settings_page_off()
+		atlas_page_open(.Chat)
+		core.inbox_drain()
+		atlas_page_sync()
+	}
+	back_to_atlas()
 	action_run("atlas_tab_mods")
 	core.inbox_drain()
 	testing.expect(t, spage.on && spage.section == .Mods, "atlas_tab_mods opens Settings → Mods")
+	back_to_atlas()
 	action_run("atlas_tab_jobs")
 	core.inbox_drain()
 	testing.expect(t, !spage.on, "atlas_tab_jobs leaves Settings")

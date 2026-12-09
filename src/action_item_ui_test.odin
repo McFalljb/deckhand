@@ -1152,3 +1152,45 @@ action_item_stress_layout_wraps_and_scrolls_to_field :: proc(t: ^testing.T) {
 		action_item_close(save_draft = false)
 	}
 }
+
+// PR 6 review: ai_caret_line (which line of the answer holds the caret, counted from the text when
+// Clay draws no text for that line) agrees with the line Clay draws the caret on, for a long answer
+// with no newlines (only word wrapping) and a long unbroken token (wrap_long_tokens breaks it).
+@(test)
+action_item_caret_line_matches_clay_word_wrap :: proc(t: ^testing.T) {
+	context.allocator = ai_ui_test_reset()
+	defer ai_ui_test_reset()
+	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	_ = ai_ui_make_session(21, 2101)
+	r := core.run_command(core.Action_Items_Set{tab_id = 2101, items = []core.Action_Item_In{{id = "ai-wrap", title = "Wrap", mode = .Open, status = .Open}}}, core.Caller{kind = .Panel, tab_id = 2101})
+	if !testing.expect(t, r.ok, r.error) do return
+	if !testing.expect(t, action_item_open_for(2101, "ai-wrap"), "open") do return
+	u := &action_item_ui
+	b := strings.builder_make(context.temp_allocator)
+	words := [?]string{"alpha", "be", "gamma-delta", "e", "zeta", "theta_iota", "kappa", "lambda", "mu", "omicron"}
+	for i in 0 ..< 120 {
+		if i > 0 do strings.write_byte(&b, ' ')
+		strings.write_string(&b, words[i % len(words)])
+		if i == 60 do strings.write_string(&b, strings.repeat("x0123456789", 30, context.temp_allocator)) // unbroken
+	}
+	text := strings.to_string(b)
+	tf_set(&u.field, text)
+	u.focus = .Field
+	lines_seen := 0
+	for at := 0; at < len(text); at += 37 {
+		u.field.cursor, u.field.anchor = at, at
+		ai_want_field_scroll()
+		cmds: clay.ClayArray(clay.RenderCommand)
+		for _ in 0 ..< 4 do cmds = ui_layout(1280, 800)
+		txt := clay.GetElementData(clay.ID("acttext"))
+		if !testing.expectf(t, txt.found && u.caret_shown != "", "at %d: the field is drawn focused", at) do continue
+		c, ok := multiline_caret_rect(cmds, u.caret_shown, u.caret_at)
+		if !testing.expectf(t, ok, "at %d: Clay drew the caret's line", at) do continue
+		clay_line := int((c[1] - txt.boundingBox.y) / c[3] + 0.5)
+		est := ai_caret_line(u.caret_shown, u.caret_at, txt.boundingBox.width)
+		testing.expectf(t, est == clay_line, "at %d: ai_caret_line %d, Clay's line %d", at, est, clay_line)
+		lines_seen = max(lines_seen, clay_line)
+	}
+	testing.expectf(t, lines_seen >= 8 && !strings.contains(text, "\n"), "word wrapping alone made %d lines", lines_seen + 1)
+	action_item_close(save_draft = false)
+}

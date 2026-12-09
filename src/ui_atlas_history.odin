@@ -49,6 +49,7 @@ atlas_ledger_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Ledger_List
 	if ok, _ := atlas_res_decode(.Ledger, r, &wire, "ledger"); ok {
 		atlas_page.led_changes = wire.changes
+		atlas_page.led_list_stale = false
 	}
 }
 
@@ -554,11 +555,10 @@ atlas_tab_history_safety :: proc(w: f32) {
 	}
 	atlas_res_err(.Ledger, "change log", w)
 	if len(atlas_page.led_changes) == 0 {
-		if !led_slot.loaded && led_slot.load.async.active {
+		if (!led_slot.loaded || atlas_page.led_list_stale) && led_slot.load.async.active {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
-		} else if !led_slot.loaded && led_slot.load.err != "" {
-			// Error already shown above.
-		} else {
+		} else if led_slot.loaded && led_slot.load.err == "" && !atlas_page.led_list_stale {
+			// only a list that loaded is empty (a failure's error shows above; a new filter's list is on its way)
 			clay.Text("No recorded changes yet. Edits to memory, skills, policies, prompts, and mods will appear here with one-click Undo.", {textColor = cc(th.text_muted), fontId = FONT_UI_SMALL, wrapMode = .Words})
 		}
 		return
@@ -613,6 +613,7 @@ atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 		if h.idx >= 0 && h.idx < len(ATLAS_LEDGER_KINDS) {
 			atlas_page.led_kind_filter = ATLAS_LEDGER_KINDS[h.idx].val
 			atlas_page.led_changes = nil // the other filter's rows never stand in for these (a failure shows its error)
+			atlas_page.led_list_stale = true
 			atlas_res_refresh(.Ledger, force = true)
 		}
 	case .Ledger_Bulk_Undo_Pick:

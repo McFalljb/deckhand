@@ -545,7 +545,8 @@ atlas_tab_inbox :: proc(w: f32) {
 			atlas_weekly_learned_section(w)
 			return
 		}
-		if inbox_any_initial_err {
+		// a failed load (above): not "Nothing needs you", which it cannot know
+		if inbox_any_initial_err || (state.settings.atlas_learns && (prop_slot.load.err != "" || ov_slot.load.err != "")) {
 			atlas_weekly_learned_section(w)
 			return
 		}

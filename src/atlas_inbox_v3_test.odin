@@ -26,9 +26,12 @@ import sapp "../vendor/sokol-odin/sokol/app"
 @(private = "file")
 V3_REFS := []string{"sess_8879d3a3aaaabbbb#14", "sess_941f68ebccccdddd#6"}
 @(private = "file")
-V3_ITEMS := []string{"skill:old-one:3:", "archive:mem_55555555:1:recall/lesson.md", "file:x:0:recall/lesson.md"}
+V3_ITEMS := []string{"skill:old-one:3:", "archive:mem_55555555:1:recall/lesson.md"} // as curator_sweep writes them
 @(private = "file")
 V3_DIFF := []string{"  ## Error Recovery", "+ - Unresolved MCP selector: verify live server metadata first."}
+
+@(private = "file")
+V3_FIX_DELIVERY :: "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it." // the core's (pending_proposals.odin)
 
 @(private = "file")
 v3_case :: proc() -> core.Atlas_Wire_Proposal_Case {
@@ -46,6 +49,7 @@ v3_fill_proposals :: proc() {
 	now := time.time_to_unix(time.now())
 	add :: proc(p: core.Atlas_Wire_Proposal) {append(&atlas_page.proposals, p)}
 	add({id = "p-fix", kind = "fix_brief", case_id = "case_pc_0123456789ab", summary = "Adopted custom subagents disappear from pi-subagents", seen_sessions = 1, created_ts = now - 3 * 3600,
+		delivery = V3_FIX_DELIVERY,
 		payload = {fix_target_kind = "deckhand", fix_target_name = "deckhand", fix_core_stamped = true, fix_cause = "Deckhand moved blender-artist.md out of the agents folder",
 			fix_suggested_data = "Load custom agents from agents/ too", fix_evidence_refs = V3_REFS},
 		linked_case = v3_case()})
@@ -206,20 +210,20 @@ atlas_v3_cards_render_every_kind :: proc(t: ^testing.T) {
 		"+ - Unresolved MCP selector: verify live server metadata first.",
 		"⚠ Loosens a safety rule", "+ - Force-push is fine on your own feature branches.",
 		"Shown when an error matches git-push-rejected:", "+ Pull before pushing.",
-		"Archive 2 of 5 unused item(s)", "• Archive skill old-one", "• Archive note ^mem_55555555 (recall/lesson.md)",
+		"Archive 2 of 5 unused item(s)", "• Archive unused skill old-one", "• Archive note ^mem_55555555 (recall/lesson.md)",
 		// evidence and what is watched
 		"Evidence:", "sess_8879d3a3#14", "sess_941f68eb#6", "Watching: bash:git push (baseline: 9 in 20 runs)",
 		// what each button does, and the buttons
-		"Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.",
+		"Fix Brief ready: open a pre-filled Fix Session (never auto-submitted).",
 		"Apply patch adds these lines to art-studio.", "Clean up applies every item that is still as listed",
 		"Dismiss: never suggest it again", "Approve  A", "Apply patch  A", "Save lesson  A", "Clean up  A", "Turn on  A", "Dismiss  D", "Not now  X",
 	}) {
 		testing.expectf(t, strings.contains(text, want), "the Inbox shows %q", want)
 	}
-	testing.expect(t, !strings.contains(text, "• file"), "a cleanup card's file marker is not an item")
-	// the file marker is not listed; the fix brief offers no Undo anywhere on its card
+	// the fix brief: the core's delivery once (it already ends with the Approve sentence), and no Undo anywhere on its card
 	fix_only := v3_card_text(t, 0)
 	testing.expect(t, !strings.contains(strings.to_lower(fix_only, context.temp_allocator), "undo"), fix_only)
+	testing.expect_value(t, strings.count(fix_only, "Approve once it is fixed"), 1)
 }
 
 // The text of card i alone (by its element box).
@@ -595,3 +599,165 @@ atlas_v3_window_banner_receipts_and_cards_layout :: proc(t: ^testing.T) {
 	}
 }
 
+
+// ---- review follow-ups: skill patch states, a stale rule, cleanup items, the banner's reason and refresh, a failed load ----
+
+@(test)
+atlas_v3_skill_patch_states_and_stale_rule :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	one :: proc(p: core.Atlas_Wire_Proposal) -> string {
+		_ = atlas_prop_reset_arena()
+		append(&atlas_page.proposals, p)
+		atlas_page.res[.Proposals].loaded = true
+		atlas_page.res[.Rules].loaded = true
+		atlas_page.res[.Mods].loaded = true
+		return v3_inbox_layout(2000)
+	}
+	patch := core.Atlas_Wire_Proposal{id = "p-patch", kind = "skill_patch", summary = "Add a recovery step", skill_name = "art-studio", skill_op = "append_recovery",
+		current_body_hash = "abc123", patch_diff = V3_DIFF, payload = {skill_name = "art-studio", skill_base_version = 6}}
+
+	// changed since proposed, locked, yours: each said; the diff is against the current text
+	p := patch
+	p.stale, p.skill_locked, p.skill_created_by = true, true, "user"
+	text := one(p)
+	for want in ([]string{"You wrote this skill.", "⚠ This skill is locked: unlock it before applying the patch.", "The skill changed since this was proposed", "+ - Unresolved MCP selector", "Apply patch (unavailable)"}) {
+		testing.expectf(t, strings.contains(text, want), "a stale, locked skill of yours shows %q", want)
+	}
+
+	// a patch that cannot apply: the core's reason as a warning, and no diff at all (not even the raw patch text)
+	p = patch
+	p.patch_error = `Target skill "art-studio" no longer exists.`
+	p.skill_patch_text = "- the raw patch line"
+	text = one(p)
+	testing.expect(t, strings.contains(text, `⚠ Target skill "art-studio" no longer exists.`), text)
+	testing.expect(t, !strings.contains(text, "Unresolved MCP selector") && !strings.contains(text, "the raw patch line"), "no diff with a patch error")
+	testing.expect(t, strings.contains(text, "Apply patch (unavailable)"), "Apply patch is off")
+	testing.expect(t, !strings.contains(text, "You wrote this skill"), "an agent's skill says nothing")
+
+	// a rule whose pending proposal was decided meanwhile: its reason
+	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", stale = true, delivery = "Rule proposal rp_1 is already applied.",
+		conflict_note = `Referenced rule proposal "rp_1" is already applied.`, payload = {rule_text = "- Force-push is fine."}})
+	testing.expect(t, strings.contains(text, `⚠ Referenced rule proposal "rp_1" is already applied.`), text)
+	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", stale = true, delivery = "Pending rule proposal rp_2 is no longer available.", payload = {rule_text = "- x"}})
+	testing.expect(t, strings.contains(text, "⚠ Pending rule proposal rp_2 is no longer available."), text)
+	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", payload = {rule_text = "- x"}})
+	testing.expect(t, !strings.contains(text, "⚠"), "a live rule shows no warning")
+}
+
+@(test)
+atlas_v3_cleanup_items_in_plain_words :: proc(t: ^testing.T) {
+	// the five actions curator_sweep writes ("action:id:version:arg")
+	testing.expect_value(t, atlas_cleanup_item_text("file::0:recall/lesson.md"), "In recall/lesson.md:")
+	testing.expect_value(t, atlas_cleanup_item_text("keep:mem_11111111:2:recall/lesson.md"), "Keep note ^mem_11111111 (the copy that stays)")
+	testing.expect_value(t, atlas_cleanup_item_text("archive:mem_22222222:1:mem_11111111"), "Archive note ^mem_22222222 (a copy of ^mem_11111111)")
+	testing.expect_value(t, atlas_cleanup_item_text("archive:mem_33333333:4:recall/fact.md"), "Archive note ^mem_33333333 (recall/fact.md)")
+	testing.expect_value(t, atlas_cleanup_item_text("promote:mem_44444444:1:user"), "Move note ^mem_44444444 to USER.md (read every session)")
+	testing.expect_value(t, atlas_cleanup_item_text("promote:mem_55555555:1:memory"), "Move note ^mem_55555555 to MEMORY.md (read every session)")
+	testing.expect_value(t, atlas_cleanup_item_text("skill:old-one:3:"), "Archive unused skill old-one")
+
+	// a dedup card: the file as a heading, its notes as items
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	@(static) items := []string{"file::0:recall/lesson.md", "keep:mem_11111111:2:recall/lesson.md", "archive:mem_22222222:1:mem_11111111"}
+	_ = atlas_prop_reset_arena()
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-dd", kind = "hygiene_cleanup", summary = "Merge 1 duplicate note", payload = {cleanup_op = "dedup_merge", cleanup_items = items}})
+	atlas_page.res[.Proposals].loaded = true
+	text := v3_inbox_layout(2000)
+	testing.expect(t, strings.contains(text, "In recall/lesson.md:") && !strings.contains(text, "• In "), text)
+	testing.expect(t, strings.contains(text, "• Keep note ^mem_11111111 (the copy that stays)") && strings.contains(text, "• Archive note ^mem_22222222 (a copy of ^mem_11111111)"), text)
+}
+
+@(test)
+atlas_v3_banner_reason_drops_the_cores_prefix :: proc(t: ^testing.T) {
+	// the core's reason is "Atlas paused (<model>): <why>"; the headline already says paused and the model
+	m := atlas_health_message({paused = true, model = "x/y", kind = "auth", reason = "Atlas paused (x/y): 401 token expired"}, "")
+	testing.expect_value(t, m, "Auth expired on x/y · 401 token expired")
+	m = atlas_health_message({paused = true, model = "x/y", kind = "failures", reason = "Atlas paused (x/y): repeated failures"}, "")
+	testing.expect_value(t, m, "Repeated failures on x/y · repeated failures")
+	m = atlas_health_message({paused = true, model = "x/y", kind = "auth", reason = "Atlas paused (x/y): "}, "")
+	testing.expect_value(t, m, "Auth expired on x/y")
+}
+
+@(private = "file")
+v3_drain :: proc(h: ^V3_Harness) {
+	for _ in 0 ..< 20 {
+		cw.sock_wait(&h.sock_core, 20)
+		if _, err := cw.sock_recv(&h.sock_core, context.temp_allocator); err != .None do break
+	}
+}
+
+@(test)
+atlas_v3_banner_follows_the_pause_state :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: V3_Harness
+	if !testing.expect(t, v3_begin(&h), "socketpair") do return
+	saved_err, saved_apm := state.review_provider_error, state.auth_paused_model
+	defer {
+		state.review_provider_error, state.auth_paused_model = saved_err, saved_apm
+		v3_end(&h)
+	}
+	state.review_provider_error, state.auth_paused_model = "", ""
+	atlas_page.res[.Overview].loaded = true
+	atlas_banner_sync() // the facts as they are now
+	v3_drain(&h)
+
+	// a new pause in the state snapshot: the overview again, and the banner from its reply
+	state.auth_paused_model = "test/model"
+	atlas_banner_sync()
+	id, _ := v3_cmd(&h, "atlas_overview")
+	testing.expect(t, id != "", "a pause re-reads the overview")
+	v3_reply(&h, id, `"ok":true,"data":{"harness_health":{"paused":true,"model":"test/model","auth_paused_model":"test/model","kind":"auth","reason":"Atlas paused (test/model): 401","consecutive_failures":1}}`)
+	testing.expect(t, atlas_health_paused(), "the banner shows")
+	atlas_banner_sync()
+	testing.expect(t, v3_none(&h, "atlas_overview"), "nothing changed: no second read")
+
+	// the pause cleared (Retry, or the core's own success): the overview again; the banner goes
+	state.auth_paused_model = ""
+	atlas_banner_sync()
+	id, _ = v3_cmd(&h, "atlas_overview")
+	testing.expect(t, id != "", "a cleared pause re-reads the overview")
+	v3_reply(&h, id, `"ok":true,"data":{"harness_health":{"paused":false,"model":"","auth_paused_model":"","kind":"ok","reason":"","consecutive_failures":0}}`)
+	testing.expect(t, !atlas_health_paused(), "the banner is gone")
+
+	// a provider error appearing: the overview again
+	state.review_provider_error = "provider returned 500"
+	atlas_banner_sync()
+	id, _ = v3_cmd(&h, "atlas_overview")
+	testing.expect(t, id != "", "a provider error re-reads the overview")
+}
+
+@(test)
+atlas_v3_empty_state_not_claimed_after_a_failed_load :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	saved_learns := state.settings.atlas_learns
+	state.settings.atlas_learns = true
+	defer {
+		state.settings.atlas_learns = saved_learns
+		atlas_page_cleanup()
+	}
+	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods, .Overview}) do atlas_page.res[r].loaded = true
+
+	// the overview failed (loaded before, or never): the error, not "Nothing needs you"
+	atlas_load_set_err(&atlas_page.res[.Overview].load, "timed out")
+	text := v3_inbox_layout(1200)
+	testing.expect(t, strings.contains(text, "Could not load Atlas overview: timed out"), text)
+	testing.expect(t, !strings.contains(text, "Nothing needs you"), "no claim without the overview")
+	atlas_load_set_err(&atlas_page.res[.Overview].load, "")
+
+	// the proposal list failed
+	atlas_load_set_err(&atlas_page.res[.Proposals].load, "the core is busy")
+	text = v3_inbox_layout(1200)
+	testing.expect(t, strings.contains(text, "Could not load proposals: the core is busy"), text)
+	testing.expect(t, !strings.contains(text, "Nothing needs you"), "no claim without the list")
+	atlas_load_set_err(&atlas_page.res[.Proposals].load, "")
+
+	// both loaded: the claim is back
+	testing.expect(t, strings.contains(v3_inbox_layout(1200), "Nothing needs you"), "loaded: nothing needs you")
+}

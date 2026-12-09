@@ -57,7 +57,11 @@ atlas_health_message :: proc(hh: core.Atlas_Wire_Harness_Health, auth_paused_mod
 	case "provider": what = "Provider error"
 	}
 	line2 := make([dynamic]string, 0, 2, context.temp_allocator)
-	if reason := strings.trim_space(core.one_line(hh.reason, context.temp_allocator)); reason != "" do append(&line2, strings.trim_right(reason, "."))
+	reason := strings.trim_space(core.one_line(hh.reason, context.temp_allocator))
+	if strings.has_prefix(reason, "Atlas paused (") { // the core's "Atlas paused (<model>): <why>": the headline says the rest
+		if i := strings.index(reason, "):"); i >= 0 do reason = strings.trim_space(reason[i + 2:])
+	}
+	if reason != "" do append(&line2, strings.trim_right(reason, "."))
 	if since := atlas_rel_ts(hh.since_ts); since != "" do append(&line2, since == "now" ? "paused just now" : fmt.tprintf("paused %s", since))
 	if len(line2) == 0 do return fmt.tprintf("%s on %s", what, model)
 	return fmt.tprintf("%s on %s · %s", what, model, strings.join(line2[:], " · ", context.temp_allocator))

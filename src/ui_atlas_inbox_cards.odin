@@ -132,6 +132,7 @@ atlas_card_approve_what :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	case "triggered_lesson":
 		return "Save lesson adds it to Recall: agents see it only when it matches. Undo it in Activity & Audit."
 	case "fix_brief":
+		if p.delivery != "" do return p.delivery // the core's, which already ends with "Approve once it is fixed: …"
 		return "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 	case "hygiene_cleanup":
 		return "Clean up applies every item that is still as listed (edited, locked or pinned ones are skipped). One Undo in Activity & Audit restores them."
@@ -170,11 +171,21 @@ atlas_cleanup_item_text :: proc(item: string) -> string {
 	if len(parts) != 4 do return item
 	action, id, arg := parts[0], parts[1], parts[3]
 	switch action {
-	case "archive": return arg != "" ? fmt.tprintf("Archive note ^%s (%s)", id, arg) : fmt.tprintf("Archive note ^%s", id)
-	case "keep":    return fmt.tprintf("Keep note ^%s", id)
-	case "promote": return arg != "" ? fmt.tprintf("Move note ^%s to %s", id, arg) : fmt.tprintf("Promote note ^%s", id)
-	case "skill":   return fmt.tprintf("Archive skill %s", id)
-	case "file":    return ""
+	case "file":
+		return arg != "" ? fmt.tprintf("In %s:", arg) : "" // a heading for the notes that follow (dedup)
+	case "keep":
+		return fmt.tprintf("Keep note ^%s (the copy that stays)", id)
+	case "archive":
+		switch {
+		case arg == "":                                                 return fmt.tprintf("Archive note ^%s", id)
+		case strings.contains(arg, "/") || strings.has_suffix(arg, ".md"): return fmt.tprintf("Archive note ^%s (%s)", id, arg)
+		}
+		return fmt.tprintf("Archive note ^%s (a copy of ^%s)", id, arg) // dedup: arg is the note that stays
+	case "promote":
+		file := arg == "user" ? "USER.md" : (arg == "memory" ? "MEMORY.md" : arg)
+		return file != "" ? fmt.tprintf("Move note ^%s to %s (read every session)", id, file) : fmt.tprintf("Move note ^%s to every session", id)
+	case "skill":
+		return fmt.tprintf("Archive unused skill %s", id)
 	}
 	return fmt.tprintf("%s %s", action, id)
 }
@@ -321,13 +332,20 @@ atlas_card_v2_body :: proc(p: core.Atlas_Wire_Proposal, w: f32, expanded: bool) 
 	switch p.kind {
 	case "skill_patch":
 		if p.skill_created_by == "user" do small("You wrote this skill.", w, th.waiting)
-		if p.patch_error != "" do small(atlas_warn_line(p.patch_error), w, th.error)
-		else if p.skill_locked do small("⚠ This skill is locked: unlock it before applying the patch.", w, th.error)
-		else if p.stale do small("The skill changed since this was proposed: the diff is against its current text.", w, th.waiting)
-		diff := strings.join(p.patch_diff, "\n", context.temp_allocator)
-		if diff == "" do diff = atlas_card_prefixed(p.skill_patch_text != "" ? p.skill_patch_text : pl.skill_patch_text, "+ ")
-		atlas_card_diff_box(diff, w, lines)
+		if p.skill_locked do small("⚠ This skill is locked: unlock it before applying the patch.", w, th.error)
+		if p.patch_error != "" {
+			small(atlas_warn_line(p.patch_error), w, th.error) // the patch cannot apply: no diff to show
+		} else {
+			if p.stale do small("The skill changed since this was proposed: the diff is against its current text.", w, th.waiting)
+			diff := strings.join(p.patch_diff, "\n", context.temp_allocator)
+			if diff == "" do diff = atlas_card_prefixed(p.skill_patch_text != "" ? p.skill_patch_text : pl.skill_patch_text, "+ ")
+			atlas_card_diff_box(diff, w, lines)
+		}
 	case "rule_proposal":
+		if p.stale {
+			why := p.conflict_note != "" ? p.conflict_note : p.delivery // the pending rule is gone or already decided
+			small(atlas_warn_line(why != "" ? why : "This rule proposal is no longer pending."), w, th.error)
+		}
 		if pl.rule_safety_loosening do small("⚠ Loosens a safety rule", w, th.waiting)
 		atlas_card_diff_box(atlas_card_prefixed(pl.rule_text, "+ "), w, lines)
 	case "triggered_lesson":
@@ -345,7 +363,8 @@ atlas_card_v2_body :: proc(p: core.Atlas_Wire_Proposal, w: f32, expanded: bool) 
 			s := atlas_cleanup_item_text(it)
 			if s == "" do continue
 			if strings.builder_len(b) > 0 do strings.write_byte(&b, '\n')
-			fmt.sbprintf(&b, "• %s", s)
+			if strings.has_prefix(it, "file:") do strings.write_string(&b, s)
+			else do fmt.sbprintf(&b, "• %s", s)
 		}
 		atlas_card_diff_box(strings.to_string(b), w, expanded ? ATLAS_CARD_BODY_MAX : 4)
 	case "agents_md_promo":

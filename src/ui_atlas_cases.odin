@@ -16,6 +16,7 @@ package main
 import "base:runtime"
 import "core:crypto/sha2"
 import "core:fmt"
+import "core:hash"
 import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
@@ -28,6 +29,8 @@ ATLAS_CURATOR_INV_W :: 240 // the curator inventory card beside Routing Telemetr
 ATLAS_CURATOR_INV_SIDE_MIN_W :: 640 // narrower: stacked under it
 ATLAS_CASE_MUTE_DAYS :: 30
 ATLAS_CASES_EARLY_MAX :: 16 // finished events kept while an Investigate's first reply is on its way
+ATLAS_CASE_INV_UNTRACKED :: "Queued, but this window can't follow it. If it finishes, its finding shows on this Case."
+ATLAS_CASE_INV_LINK_LOST :: "Lost track of this investigation: the connection to Deckhand's background core ended. If it finishes, its finding shows on this Case; if not, investigate again."
 
 // Where a Case shows: every status the core writes (atlas_case_valid_status) has one; an unknown
 // one stays in the open list, so nothing vanishes.
@@ -49,8 +52,9 @@ Atlas_Case_Inv :: struct {
 	phase:      Atlas_Case_Inv_Phase,
 	async:      Client_Async, // a separate core's first reply
 	request_id: u64, // the core's id for the run (its finished event's)
+	link:       rawptr, // client.sock it was queued over (nil in process): its finished event comes only there
 	position:   int,
-	err:        string, // heap
+	err:        string, // heap: the whole line shown
 	result:     core.Atlas_Wire_Investigation, // in atlas_cases.inv_arena
 }
 
@@ -70,13 +74,17 @@ Atlas_Drawer_Fix_Session :: struct {
 Atlas_Cases_Kbd_Item :: struct {
 	hit: Hit_Atlas,
 	id:  clay.ElementId,
+	key: u64, // what it acts on (a Case, an evidence chip's card and ref; 0: hit says it all)
 }
 
-// Tab order: the buttons the last layout drew (inside an open Case drawer: its own only).
+// Tab order: the buttons the last layout drew (inside an open Case drawer: its own only). The
+// focus follows what a button acts on, never its row: a reload or re-sort moves it with its Case,
+// and a Case gone takes it away.
 Atlas_Cases_Kbd :: struct {
-	items: [dynamic]Atlas_Cases_Kbd_Item, // the last layout's (keys come between layouts)
-	focus: Hit_Atlas,
-	has:   bool,
+	items:     [dynamic]Atlas_Cases_Kbd_Item, // the last layout's (keys come between layouts)
+	focus:     Hit_Atlas,
+	focus_key: u64,
+	has:       bool,
 }
 
 Atlas_Cases_State :: struct {
@@ -208,12 +216,25 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 // ---- the resource, cleanup ----
 
 atlas_cases_apply :: proc(r: core.Result) {
+	// the drawer's Case as it was (the old list's arena goes with the decode)
+	open_id := atlas_cases_drawer_case()
+	old_ts, had := i64(0), false
+	for c in atlas_cases.list.cases do if c.case_id == open_id {
+		old_ts, had = c.updated_ts, true
+		break
+	}
 	wire: core.Atlas_Wire_Cases_List
 	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
 		atlas_cases.list = wire
-		// A reloaded list closes a Case's preview or draft (its text may be stale); not while
-		// Open runs: that reply decides.
-		if atlas_cases_drawer_case() != "" && !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear()
+		// A Case that left the list or changed closes its preview or draft (its text may be
+		// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
+		if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
+		now_ts, has := i64(0), false
+		for c in atlas_cases.list.cases do if c.case_id == open_id {
+			now_ts, has = c.updated_ts, true
+			break
+		}
+		if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 	}
 }
 
@@ -310,6 +331,7 @@ atlas_case_inv_index :: proc(case_id: string) -> int {
 	return -1
 }
 
+// msg: the whole line the card shows.
 @(private = "file")
 atlas_case_inv_fail :: proc(i: int, msg: string) {
 	e := &atlas_cases.invs[i]
@@ -337,7 +359,7 @@ atlas_case_investigate :: proc(idx: int) {
 	cmd := core.Atlas_Investigate{case_id = cid}
 	if client_separate() {
 		_, _, err := client_async_start(&e.async, cmd)
-		if err != "" do atlas_case_inv_fail(i, err)
+		if err != "" do atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", err))
 		return
 	}
 	r, rid := ui_send_user_cmd(cmd, PANEL_ACTION_WAIT)
@@ -349,16 +371,22 @@ atlas_case_investigate :: proc(idx: int) {
 atlas_case_inv_first :: proc(i: int, r: core.Result, rid: u64) {
 	e := &atlas_cases.invs[i]
 	if !r.ok {
-		atlas_case_inv_fail(i, r.error != "" ? r.error : "Could not start the investigation")
+		atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", r.error != "" ? r.error : "could not start it"))
 		return
 	}
 	if !r.pending {
 		atlas_case_inv_done(i, r)
 		return
 	}
+	if rid == 0 { // queued, but no request id: no finished event can ever match it
+		atlas_case_inv_fail(i, ATLAS_CASE_INV_UNTRACKED)
+		atlas_res_refresh(.Cases)
+		return
+	}
 	q: core.Atlas_Wire_Investigate_Queued
 	_ = atlas_decode_temp(r.data, &q)
 	e.phase, e.request_id, e.position = .Queued, rid, q.position
+	e.link = client_separate() ? rawptr(client.sock) : nil
 	atlas_res_refresh(.Cases) // its status is investigating now
 	app.redraw = true
 }
@@ -367,7 +395,7 @@ atlas_case_inv_first :: proc(i: int, r: core.Result, rid: u64) {
 atlas_case_inv_done :: proc(i: int, r: core.Result) {
 	e := &atlas_cases.invs[i]
 	if !r.ok || r.data == "" {
-		atlas_case_inv_fail(i, r.error != "" ? r.error : "The investigation did not finish")
+		atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", r.error != "" ? r.error : "it did not finish"))
 		atlas_res_refresh(.Cases)
 		return
 	}
@@ -377,7 +405,7 @@ atlas_case_inv_done :: proc(i: int, r: core.Result) {
 	}
 	w: core.Atlas_Wire_Investigation
 	if ok, _ := core.atlas_wire_decode(r.data, &w, virtual.arena_allocator(&atlas_cases.inv_arena)); !ok {
-		atlas_case_inv_fail(i, "Could not read the finding")
+		atlas_case_inv_fail(i, "Investigation failed: could not read the finding")
 		return
 	}
 	e.phase, e.result = .Done, w
@@ -418,12 +446,22 @@ atlas_cases_tick :: proc() -> bool {
 			atlas_case_inv_first(i, r, rid)
 			changed = true
 		case .Lost:
-			atlas_case_inv_fail(i, LOST_NOTE)
+			atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", LOST_NOTE))
 			changed = true
 		case .Timed_Out:
-			atlas_case_inv_fail(i, "Timed out waiting for Deckhand's background core")
+			atlas_case_inv_fail(i, "Investigation failed: timed out waiting for Deckhand's background core")
 			changed = true
 		}
+	}
+	// A queued run's finished event comes only over the link it was queued on: once that link
+	// ended (a lost connection, a core restart), nothing will ever finish it here.
+	for i := 0; i < len(atlas_cases.invs); i += 1 {
+		e := &atlas_cases.invs[i]
+		if e.phase != .Queued || e.link == nil do continue
+		if rawptr(client.sock) == e.link && !client.lost do continue
+		atlas_case_inv_fail(i, ATLAS_CASE_INV_LINK_LOST)
+		atlas_res_refresh(.Cases)
+		changed = true
 	}
 	// matched under the lock, applied after it (applying may run commands whose events come back here)
 	ready := make([dynamic]core.Finished_Event, 0, 2, context.temp_allocator)
@@ -456,9 +494,10 @@ atlas_cases_tick :: proc() -> bool {
 atlas_cases_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	#partial switch kind {
 	case .Case_Mute:
-		return {fail_msg = "Could not mute this Case", invalidates = {.Cases}, on_done = atlas_case_mute_done}
+		// held until the list shows it muted: a second click meanwhile sends nothing
+		return {fail_msg = "Could not mute this Case", invalidates = {.Cases}, hold_until_refresh = true, on_done = atlas_case_mute_done}
 	case .Case_Unmute:
-		return {fail_msg = "Could not unmute this Case", ok_msg = "Unmuted: the Case is back in the list", invalidates = {.Cases}}
+		return {fail_msg = "Could not unmute this Case", ok_msg = "Unmuted: the Case is back in the list", invalidates = {.Cases}, hold_until_refresh = true}
 	case .Case_Issue_Draft:
 		return {fail_msg = "Could not draft the issue", on_done = atlas_case_issue_done}
 	case .Fix_Session_Preview, .Fix_Session_Open:
@@ -483,7 +522,15 @@ atlas_case_issue_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: strin
 		toast_show("Could not read the issue draft", err = true)
 		return true
 	}
-	if !atlas_cases_drawer_mine() do return true // another drawer opened meanwhile: it stays
+	// Only into an empty drawer or this Case's own draft: anything opened meanwhile (another
+	// Case's preview or draft, another view's form) stays.
+	#partial switch d in atlas_page.drawer {
+	case nil:
+	case Atlas_Drawer_Case_Issue:
+		if d.case_id != key do return true
+	case:
+		return true
+	}
 	heap := runtime.heap_allocator()
 	atlas_drawer_set(Atlas_Drawer_Case_Issue{case_id = strings.clone(key, heap), title = strings.clone(w.title, heap), body = strings.clone(w.body, heap)})
 	app.redraw = true
@@ -521,18 +568,59 @@ atlas_cases_in_drawer :: proc(h: Hit_Atlas) -> bool {
 	return false
 }
 
+// What a button acts on, for the focus to follow (0: its hit is the whole of it).
+@(private = "file")
+atlas_cases_kbd_key :: proc(hit: Hit_Atlas) -> u64 {
+	#partial switch hit.what {
+	case .Case_Investigate, .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Case_Fix_Preview, .Case_Details_Toggle, .Prob_Open_Finding, .Prob_Occ_Toggle:
+		if c := atlas_case_at(hit.idx); c != nil do return hash.fnv64a(transmute([]u8)c.case_id) | 1
+	case .Evidence_Open:
+		if hit.idx >= 0 && hit.idx < len(atlas_ev.chips) {
+			ch := atlas_ev.chips[hit.idx]
+			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", ch.owner, ch.ref)) | 1
+		}
+	}
+	return 0
+}
+
+@(private = "file")
+atlas_cases_kbd_focused :: proc(it: Atlas_Cases_Kbd_Item) -> bool {
+	k := &atlas_cases.kbd
+	if !k.has || it.hit.what != k.focus.what || it.key != k.focus_key do return false
+	return it.key != 0 || it.hit == k.focus
+}
+
+// Registers a button in the Tab order (inside an open Case drawer, only that drawer's): focused?
+@(private = "file")
+atlas_cases_kbd_add :: proc(hit: Hit_Atlas, id: clay.ElementId) -> bool {
+	k := &atlas_cases.kbd
+	if atlas_cases_drawer_case() != "" && !atlas_cases_in_drawer(hit) do return false
+	if k.items == nil do k.items = make([dynamic]Atlas_Cases_Kbd_Item, 0, 32, runtime.heap_allocator())
+	it := Atlas_Cases_Kbd_Item{hit, id, atlas_cases_kbd_key(hit)}
+	append(&k.items, it)
+	return atlas_cases_kbd_focused(it)
+}
+
+// The focus ring around a button drawn elsewhere (an evidence chip, the panel's buttons): floated
+// over it at its last laid-out size.
+@(private = "file")
+atlas_cases_kbd_ring :: proc(id: clay.ElementId) {
+	d := clay.GetElementData(id)
+	if !d.found do return
+	o := px(2)
+	if clay.UI()({
+		layout = {sizing = {clay.SizingFixed(d.boundingBox.width + 2 * o), clay.SizingFixed(d.boundingBox.height + 2 * o)}},
+		floating = {attachTo = .ElementWithId, parentId = id.id, offset = {-o, -o}, pointerCaptureMode = .Passthrough},
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD) + o),
+		border = {color = cc(theme().accent), width = clay.BorderOutside(pu(2))},
+	}) {}
+}
+
 // A Cases button: Tab reaches it (inside an open Case drawer, only that drawer's); a focus ring
 // when focused.
 atlas_cases_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Atlas, active := false, warn := false, disabled := false) {
 	th := theme()
-	k := &atlas_cases.kbd
-	open := atlas_cases_drawer_case() != ""
-	reg := !disabled && (!open || atlas_cases_in_drawer(hit))
-	if reg {
-		if k.items == nil do k.items = make([dynamic]Atlas_Cases_Kbd_Item, 0, 32, runtime.heap_allocator())
-		append(&k.items, Atlas_Cases_Kbd_Item{hit, id})
-	}
-	focused := reg && k.has && k.focus == hit
+	focused := !disabled && atlas_cases_kbd_add(hit, id)
 	if clay.UI()({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFit()}},
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
@@ -556,20 +644,21 @@ atlas_cases_key :: proc(e: ^sapp.Event) -> bool {
 		}
 		back := (e.modifiers & sapp.MODIFIER_SHIFT) != 0
 		cur := -1
-		if k.has do for it, i in k.items do if it.hit == k.focus {
+		for it, i in k.items do if atlas_cases_kbd_focused(it) {
 			cur = i
 			break
 		}
 		next := cur < 0 ? (back ? n - 1 : 0) : (back ? (cur - 1 + n) % n : (cur + 1) % n)
-		k.focus, k.has = k.items[next].hit, true
+		k.focus, k.focus_key, k.has = k.items[next].hit, k.items[next].key, true
 		scroll_keep_visible(atlas_scroll_id(.Insights), k.items[next].id, px(SP_4))
 		app.redraw = true
 		return true
 	case .ENTER, .KP_ENTER, .SPACE:
 		if !k.has do return false
 		if e.key_repeat do return true
-		for it in k.items do if it.hit == k.focus {
-			atlas_page_click(it.hit)
+		for it in k.items do if atlas_cases_kbd_focused(it) {
+			k.focus = it.hit
+			atlas_page_click(it.hit) // its own row now, wherever a reload moved it
 			return true
 		}
 		k.has = false // what it was on is not shown any more: nothing is pressed
@@ -596,10 +685,21 @@ atlas_wrap_block :: proc(text: string, w: f32, col: core.Rgba, font: u16 = FONT_
 // Evidence refs (sess_<id>#turn) as chips; a click opens the cited turns in the panel under them
 // (ui_atlas_evidence.odin, shared with the Inbox cards). owner keeps a Case's own refs and its
 // finding's verified refs apart, so the panel opens under the chips that were clicked.
+// Tab reaches the chips, then (when it is open under them) the panel's Close and Show more.
 atlas_case_ref_chips :: proc(refs: []string, owner: string, w: f32, id_name: string, id_base: u32, label := "Evidence:") {
 	if len(refs) == 0 do return
+	first := len(atlas_ev.chips)
 	atlas_evidence_chips(owner, refs, w, id_name, id_base, label)
+	for j in first ..< len(atlas_ev.chips) { // drawn in order: chip i's id is id_base * MAX + i
+		id := clay.ID(id_name, id_base * ATLAS_EVIDENCE_CHIPS_MAX + u32(j - first))
+		if atlas_cases_kbd_add({what = .Evidence_Open, idx = j}, id) do atlas_cases_kbd_ring(id)
+	}
 	atlas_evidence_panel(owner, w)
+	if atlas_ev.owner != owner do return
+	if close_id := clay.ID("atlas_ev_close"); atlas_cases_kbd_add({what = .Evidence_Close}, close_id) do atlas_cases_kbd_ring(close_id)
+	if atlas_ev.body != "" && atlas_ev.next_turn > 0 && !atlas_ev.loading { // Show more is drawn
+		if more_id := clay.ID("atlas_ev_more"); atlas_cases_kbd_add({what = .Evidence_More}, more_id) do atlas_cases_kbd_ring(more_id)
+	}
 }
 
 Atlas_Case_Action :: struct {
@@ -719,7 +819,7 @@ atlas_case_row :: proc(i: int, w: f32) {
 		if c.cause != "" do atlas_wrap_text(fmt.tprintf("Cause: %s", c.cause), inner, th.text_secondary, 3)
 		atlas_case_ref_chips(c.evidence_refs, c.case_id, inner, "atlas_ev_case", u32(i))
 		if c.counter_query != "" {
-			base := c.baseline_uses > 0 ? fmt.tprintf("baseline %d in %d uses", c.baseline_hits, c.baseline_uses) : fmt.tprintf("baseline %d", c.baseline_hits)
+			base := c.baseline_uses > 0 ? fmt.tprintf("baseline: %d in %d runs", c.baseline_hits, c.baseline_uses) : fmt.tprintf("baseline: %d", c.baseline_hits)
 			atlas_wrap_text(fmt.tprintf("Watching: %s (%s)", c.counter_query, base), inner, th.text_muted, 2)
 		}
 		if c.last_finding_summary != "" {
@@ -821,7 +921,7 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 		msg := e.position <= 0 ? "Investigating now. This can take a few minutes." : fmt.tprintf("Queued for investigation (position %d). It starts when the ones ahead finish.", e.position)
 		atlas_wrap_text(msg, w, th.text_muted, 2)
 	case .Failed:
-		ui_err_line(fmt.tprintf("Investigation failed: %s", e.err), w, max_lines = 3)
+		ui_err_line(e.err, w, max_lines = 3)
 	case .Done:
 		f := &e.result.finding
 		fw := max(px(60), w - px(2 * SP_2))
@@ -956,6 +1056,8 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 			atlas_drawer_clear() // its button again: closed
 			break
 		}
+		if !atlas_cases_drawer_mine() || atlas_op_in_flight(.Fix_Session_Open) do break // another form, or an Open's reply, decides first
+		atlas_drawer_clear() // another Case's preview or draft: the reply opens this one
 		cid := strings.clone(c.case_id, context.temp_allocator)
 		_ = atlas_op_start(.Case_Issue_Draft, core.Atlas_Case_Issue_Draft{case_id = cid}, key = cid)
 	case .Case_Issue_Copy:

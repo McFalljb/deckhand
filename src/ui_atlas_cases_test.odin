@@ -222,7 +222,7 @@ cases_rows_order_and_every_status_section :: proc(t: ^testing.T) {
 	WANT :: []string{
 		"Harness / MCP breakage", "Recurring friction", "Detector", "Papercut", "Correction",
 		"52 min across 3 sessions", "38 min across 2 sessions (2 repos)", "9 min across 1 session",
-		"Watching: detector=recurring_failure;key=mcp:blender", "Evidence:", "sess_8879d3a3#14", // the shared chips' short label (atlas_evidence_label)
+		"Watching: detector=recurring_failure;key=mcp:blender (baseline: 12 in 18 runs)", "Evidence:", "sess_8879d3a3#14", // the shared chips' short label (atlas_evidence_label)
 		"Cause: agents.ts only loads the 4 built-in roles", "Last finding (high confidence): the loader skips custom roles",
 		"Verifying (6d left)", "Muted (1)", "Closed (2)",
 	}
@@ -506,7 +506,8 @@ cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
 	atlas_cases = {}
 }
 
-// A reloaded Cases list closes a Case's Fix Session preview or issue draft.
+// A reloaded Cases list closes a Case's preview or draft only when that Case changed (updated_ts)
+// or left the list; an unchanged one keeps it, with its note.
 @(test)
 cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -515,10 +516,18 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	if !testing.expect(t, ct_begin(&h), "socketpair") do return
 	defer ct_end(&h)
 	defer atlas_page_cleanup()
-	LIST :: `"ok":true,"data":{"count":1,"total":1,"muted_count":0,"cases":[{"case_id":"case_cut_000000000001","status":"observed","severity_tier":2,"source_kind":"papercut","title":"t","target_kind":"deckhand","core_stamped":true}]}`
+	list :: proc(ts: int) -> string {
+		return fmt.tprintf(`"ok":true,"data":{{"count":1,"total":1,"muted_count":0,"cases":[{{"case_id":"case_cut_000000000001","status":"observed","severity_tier":2,"source_kind":"papercut","title":"t","target_kind":"deckhand","core_stamped":true,"updated_ts":%d}}]}}`, ts)
+	}
+	EMPTY :: `"ok":true,"data":{"count":0,"total":0,"muted_count":0,"cases":[]}`
+	reload :: proc(h: ^CT_Harness, reply: string) {
+		atlas_insights_click({what = .Prob_Refresh})
+		id, _ := ct_cmd(h, "atlas_cases_list")
+		ct_reply(h, id, reply)
+	}
 	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
 	cases[0] = ct_case("case_cut_000000000001", "observed")
-	cases[0].target_kind, cases[0].core_stamped = "deckhand", true
+	cases[0].target_kind, cases[0].core_stamped, cases[0].updated_ts = "deckhand", true, 100
 	atlas_cases.list.cases = cases
 	atlas_page.res[.Cases].loaded = true
 	_ = ct_render()
@@ -528,20 +537,23 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"T","body":"B","posted":false}`)
 	_, is_draft := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
 	testing.expect(t, is_draft, "the draft")
-	atlas_insights_click({what = .Prob_Refresh})
-	id, _ = ct_cmd(&h, "atlas_cases_list")
-	ct_reply(&h, id, LIST)
-	testing.expect(t, atlas_page.drawer == nil, "the reload closed the draft")
+	reload(&h, list(100))
+	_, is_draft = atlas_page.drawer.(Atlas_Drawer_Case_Issue)
+	testing.expect(t, is_draft, "an unchanged Case keeps its draft")
+	reload(&h, list(200))
+	testing.expect(t, atlas_page.drawer == nil, "a changed Case closes it")
 
 	_ = ct_render()
 	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
 	id, _ = ct_cmd(&h, "atlas_fix_session_preview")
 	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"p","prompt_hash":"h1","submits":false,"project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
 	testing.expect(t, atlas_fix_drawer_open() && atlas_cases.fix.has_preview, "the preview")
-	atlas_insights_click({what = .Prob_Refresh})
-	id, _ = ct_cmd(&h, "atlas_cases_list")
-	ct_reply(&h, id, LIST)
-	testing.expect(t, atlas_page.drawer == nil, "the reload closed the preview")
+	atlas_fix_set_note("case_cut_000000000001", "Not opened: timed out. The text below is current.", err = true)
+	reload(&h, list(200))
+	testing.expect(t, atlas_fix_drawer_open() && atlas_cases.fix.has_preview, "an unchanged Case keeps its preview")
+	testing.expect(t, strings.contains(atlas_cases.fix.note, "Not opened"), "and its note")
+	reload(&h, EMPTY)
+	testing.expect(t, atlas_page.drawer == nil, "a Case gone from the list closes it")
 	atlas_cases_cleanup()
 }
 
@@ -601,15 +613,268 @@ cases_problem_details_miss_says_why :: proc(t: ^testing.T) {
 	atlas_insights_click({what = .Case_Details_Toggle, idx = 0})
 	id, _ := ct_cmd(&h, "atlas_problems")
 	ct_reply(&h, id, `"ok":true,"data":{"problems":[{"id":"prob_poll_000000000000","detector":"polling_loop","title":"another loop","count":3}]}`)
-	testing.expect(t, strings.contains(ct_render(), "Not in the top 25 detector rows for the last 30 days."), "rows, none of them its")
+	shown := ct_render()
+	testing.expect(t, strings.contains(shown, "No detector rows for this Case in the last 30 days.") && !strings.contains(shown, "top 25"), "fewer than 25 rows, none of them its: there is none")
+	rows := strings.builder_make(context.temp_allocator)
+	for k in 0 ..< ATLAS_PROB_LIMIT {
+		if k > 0 do strings.write_byte(&rows, ',')
+		fmt.sbprintf(&rows, `{{"id":"prob_poll_%012x","detector":"polling_loop","title":"loop %d","count":%d}}`, k + 1, k, 100 - k)
+	}
 	atlas_insights_click({what = .Prob_Refresh})
 	for _ in 0 ..< 3 {
-		qid, q := ct_cmd(&h, "atlas_problems")
+		qid, _ := ct_cmd(&h, "atlas_problems")
 		if qid == "" do break
-		_ = q
+		ct_reply(&h, qid, fmt.tprintf(`"ok":true,"data":{{"problems":[%s]}}`, strings.to_string(rows)))
+	}
+	testing.expect(t, strings.contains(ct_render(), "Not in the top 25 detector rows for the last 30 days."), "25 rows, none of them its")
+	atlas_insights_click({what = .Prob_Refresh})
+	for _ in 0 ..< 3 {
+		qid, _ := ct_cmd(&h, "atlas_problems")
+		if qid == "" do break
 		ct_reply(&h, qid, `"ok":true,"data":{"problems":[]}`)
 	}
 	testing.expect(t, strings.contains(ct_render(), "No detector rows for this Case in the last 30 days."), "no rows at all")
+	atlas_cases_cleanup()
+}
+
+// The keyboard focus follows its Case, never its row: after a re-sort Enter mutes the Case it was
+// on, and once that Case is gone Enter presses nothing.
+@(test)
+cases_kbd_focus_follows_the_case_on_reorder :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	a, b, c := ct_case("case_aaa_000000000001", "observed"), ct_case("case_bbb_000000000002", "observed"), ct_case("case_ccc_000000000003", "observed")
+	first := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	first[0], first[1] = a, b
+	atlas_cases.list.cases = first
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	testing.expect(t, ct_tab_to({what = .Case_Mute, idx = 0}), "Tab reaches A's Mute")
+
+	resorted := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	resorted[0], resorted[1] = b, a // a reload re-sorted them: row 0 is B now
+	atlas_cases.list.cases = resorted
+	_ = ct_render()
+	testing.expect(t, ct_key(.ENTER), "Enter")
+	_, q := ct_cmd(&h, "atlas_case_mute")
+	testing.expect(t, strings.contains(q, `"case_id":"case_aaa_000000000001"`), q)
+
+	_ = ct_render()
+	testing.expect(t, ct_tab_to({what = .Case_Mute, idx = 0}), "Tab reaches B's Mute")
+	gone := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	gone[0] = c // B left the list; another Case sits in its row
+	atlas_cases.list.cases = gone
+	_ = ct_render()
+	_ = ct_key(.ENTER)
+	testing.expect(t, ct_none(&h, "atlas_case_mute"), "nothing muted: its Case is gone")
+	testing.expect(t, !atlas_cases.kbd.has, "the focus dropped")
+	atlas_cases_cleanup()
+}
+
+// A queued investigation that can never be finished here fails instead of "Investigating now"
+// forever: a queued reply without a request id, and the link it was queued on ending.
+@(test)
+cases_investigate_untracked_and_lost_link :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	QUEUED :: `"ok":true,"pending":true,"data":{"case_id":"case_cut_000000000001","queued":true,"position":0,"busy":false}`
+
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	id, _ := ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, id, QUEUED) // no request id
+	testing.expect(t, atlas_cases.invs[0].phase == .Failed, "untracked: failed, not queued")
+	shown := ct_render()
+	testing.expect(t, strings.contains(shown, "can't follow it") && !strings.contains(shown, "Investigating now"), shown)
+	testing.expect(t, ct_found("atlas_case_inv", 0), "Investigate is offered again")
+
+	_ = ct_sent(&h)
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	id, _ = ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, id, QUEUED, request_id = 91)
+	testing.expect(t, atlas_cases.invs[0].phase == .Queued, "queued")
+	testing.expect(t, strings.contains(ct_render(), "Investigating now"), "running")
+	client.lost = true // the link ended (a lost connection, a core restart)
+	_ = atlas_page_tick()
+	client.lost = false
+	testing.expect(t, atlas_cases.invs[0].phase == .Failed, "failed once its link ended")
+	shown = ct_render()
+	testing.expect(t, strings.contains(shown, "Lost track of this investigation") && !strings.contains(shown, "Investigating now"), shown)
+	// a finished event for it after that goes nowhere
+	ct_send(&h, `{"type":"finished","request_id":91,"result":{"ok":true,"data":{"finding":{"verdict":"benign","summary":"late"}}}}`)
+	testing.expect(t, atlas_cases.invs[0].phase == .Failed, "still failed")
+	atlas_cases_cleanup()
+}
+
+// A Draft Issue reply opens only into an empty drawer or that Case's own draft: one for Case A
+// never replaces Case B's preview opened meanwhile.
+@(test)
+cases_late_draft_reply_keeps_another_drawer :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_aaa_000000000001", "observed")
+	cases[1] = ct_case("case_bbb_000000000002", "observed")
+	for &c in cases do c.target_kind, c.core_stamped = "deckhand", true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	did, _ := ct_cmd(&h, "atlas_case_issue_draft")
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 1})
+	pid, _ := ct_cmd(&h, "atlas_fix_session_preview")
+	ct_reply(&h, did, `"ok":true,"data":{"case_id":"case_aaa_000000000001","title":"A","body":"a","posted":false}`)
+	d, is_fix := atlas_page.drawer.(Atlas_Drawer_Fix_Session)
+	testing.expect(t, is_fix && d.case_id == "case_bbb_000000000002", "B's preview stays")
+	ct_reply(&h, pid, `"ok":true,"data":{"case_id":"case_bbb_000000000002","prompt":"p","prompt_hash":"h","submits":false,"project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+
+	// Draft Issue clicked while another Case's preview is open: that one closes, the reply opens
+	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+	testing.expect(t, atlas_page.drawer == nil, "the click closed B's preview")
+	did, _ = ct_cmd(&h, "atlas_case_issue_draft")
+	ct_reply(&h, did, `"ok":true,"data":{"case_id":"case_aaa_000000000001","title":"A","body":"a","posted":false}`)
+	di, is_draft := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
+	testing.expect(t, is_draft && di.case_id == "case_aaa_000000000001", "A's draft")
+	atlas_cases_cleanup()
+}
+
+// Mute and Unmute hold until the list reloads: a second click meanwhile sends nothing.
+@(test)
+cases_mute_and_unmute_hold_until_the_reload :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[1] = ct_case("case_mut_000000000002", "observed")
+	cases[1].muted = true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+
+	atlas_cases_click({what = .Case_Mute, idx = 0})
+	id, _ := ct_cmd(&h, "atlas_case_mute")
+	ct_reply(&h, id, `"ok":true,"data":{"muted":true,"case_id":"case_cut_000000000001","expires_ts":0}`)
+	lid, _ := ct_cmd(&h, "atlas_cases_list") // the reload, on its way
+	testing.expect(t, lid != "", "the reload")
+	atlas_cases_click({what = .Case_Mute, idx = 0}) // the list still shows it open
+	testing.expect(t, ct_none(&h, "atlas_case_mute"), "not sent twice before the reload")
+	testing.expect(t, atlas_op_in_flight(.Case_Mute, "case_cut_000000000001"), "held")
+
+	atlas_cases_click({what = .Case_Unmute, idx = 1})
+	id, _ = ct_cmd(&h, "atlas_case_unmute")
+	ct_reply(&h, id, `"ok":true,"data":{"unmuted":true,"case_id":"case_mut_000000000002"}`)
+	atlas_cases_click({what = .Case_Unmute, idx = 1})
+	testing.expect(t, ct_none(&h, "atlas_case_unmute"), "Unmute not sent twice either")
+
+	// the reload lands: both let go
+	ct_reply(&h, lid, `"ok":true,"data":{"cases":[]}`)
+	for _ in 0 ..< 3 {
+		more, _ := ct_cmd(&h, "atlas_cases_list")
+		if more == "" do break
+		ct_reply(&h, more, `"ok":true,"data":{"cases":[]}`)
+	}
+	_ = atlas_page_tick()
+	testing.expect(t, !atlas_op_in_flight(.Case_Mute) && !atlas_op_in_flight(.Case_Unmute), "released after the reload")
+	atlas_cases_cleanup()
+}
+
+// Tab reaches a Case's evidence chips, then the open panel's Close and Show more after them.
+@(test)
+cases_evidence_chips_and_panel_in_the_tab_order :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].evidence_refs = []string{"sess_8879d3a3aaaabbbb#14", "sess_941f68ebbbbb0000#6"}
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	render :: proc() {atlas_evidence_frame_begin(); _ = ct_render()}
+	where_ :: proc(what: Atlas_Hit_Kind) -> (first, last: int) {
+		first, last = -1, -1
+		for it, i in atlas_cases.kbd.items do if it.hit.what == what {
+			if first < 0 do first = i
+			last = i
+		}
+		return
+	}
+	render()
+	f, l := where_(.Evidence_Open)
+	testing.expect(t, f >= 0 && l == f + 1, "both chips in the Tab order")
+	mute, _ := where_(.Case_Mute)
+	testing.expect(t, mute > l, "the row's buttons after its chips")
+
+	// Tab to the second chip, Enter opens the panel
+	for _ in 0 ..< 32 {
+		_ = ct_key(.TAB)
+		if atlas_cases.kbd.focus.what == .Evidence_Open && atlas_cases.kbd.focus.idx == 1 do break
+	}
+	testing.expect(t, atlas_cases.kbd.focus.what == .Evidence_Open && atlas_cases.kbd.focus.idx == 1, "Tab reaches a chip")
+	render()
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_ev_case", 1)).found, "the chip")
+	_ = ct_key(.ENTER)
+	id, q := ct_cmd(&h, "memory_read_session")
+	testing.expect(t, strings.contains(q, `"session_id":"sess_941f68ebbbbb0000"`), q)
+	ct_reply(&h, id, `"ok":true,"data":{"returned_from":6,"returned_to":8,"turn_count":30,"next_turn":9,"content":"[Turn 6]\nthe cited turn"}`)
+	render()
+	_, l = where_(.Evidence_Open)
+	cl, _ := where_(.Evidence_Close)
+	mo, _ := where_(.Evidence_More)
+	testing.expect(t, cl == l + 1 && mo == cl + 1, "the panel's Close and Show more right after the chips")
+	testing.expect(t, ct_tab_to({what = .Evidence_Close}), "Tab reaches Close")
+	_ = ct_key(.ENTER)
+	testing.expect(t, !atlas_evidence_is_open(), "Enter closed the panel")
+	atlas_cases_cleanup()
+}
+
+// Preview Fix Session never discards another view's open form.
+@(test)
+cases_preview_keeps_another_views_drawer :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	defer atlas_page_cleanup()
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].core_stamped = true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 5})
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	_, kept := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo)
+	testing.expect(t, kept, "the other form stays")
+	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "no preview asked")
+	atlas_drawer_clear()
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	testing.expect(t, atlas_fix_drawer_open(), "with no other form: the preview")
+	atlas_drawer_clear()
 	atlas_cases_cleanup()
 }
 

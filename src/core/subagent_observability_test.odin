@@ -415,10 +415,10 @@ subagent_obs_routing_telemetry_per_role :: proc(t: ^testing.T) {
 	}
 }
 
-// 5. Pattern synthesis & session clusters unlock subagent runs with agent_role attribution.
+// 5. Session clusters unlock subagent runs with agent_role attribution.
 @(test)
-subagent_obs_pattern_synthesis_and_clusters_on_subagents :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-synth-*")
+subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
+	root := so_make_temp_dir(t, "dh-so-clusters-*")
 	defer os.remove_all(root)
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
@@ -465,16 +465,6 @@ subagent_obs_pattern_synthesis_and_clusters_on_subagents :: proc(t: ^testing.T) 
 		testing.expect_value(t, clusters[0].support_count, 3)
 		testing.expect_value(t, len(clusters[0].sample_sessions), 3)
 		testing.expect_value(t, clusters[0].sample_sessions[0].agent_role, "deckhand.worker")
-
-		samples := synth_fetch_cluster_samples(db, clusters[0], now - 30 * 86400, context.temp_allocator)
-		testing.expect_value(t, len(samples), 3)
-		if len(samples) == 3 {
-			testing.expect_value(t, samples[0].agent_role, "deckhand.worker")
-		}
-
-		// Verify combined prompt carries agent_role attribution.
-		prompt := synth_build_combined_prompt("Body", "err_streak", "pi", "sub", "gpt-5", 3, nil, context.temp_allocator, agent_role = "deckhand.worker")
-		testing.expect(t, strings.contains(prompt, "agent_role=deckhand.worker"), prompt)
 	}
 }
 
@@ -778,7 +768,7 @@ subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
 }
 
 // 8. [R1 P1] Unlabelled subagent rows (is_subagent=1, agent_role='') must NEVER contaminate
-//    parent-session clusters or parent synthesis samples; they isolate in their own 'subagent' bucket.
+//    parent-session clusters; they isolate in their own 'subagent' bucket.
 @(test)
 subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^testing.T) {
 	root := so_make_temp_dir(t, "dh-so-r1-cl-*")
@@ -844,37 +834,6 @@ subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^t
 		if testing.expect(t, len(clusters[0].sample_sessions) > 0, "subagent cluster samples") {
 			testing.expect_value(t, clusters[0].sample_sessions[0].agent_role, "subagent")
 		}
-	}
-
-	// And synth_fetch_cluster_samples for a parent cluster (agent_role == "") must return ONLY
-	// the 2 parent sessions, NEVER any of the 10 unlabelled subagent rows!
-	parent_cl := Session_Cluster{
-		cause        = "err_streak",
-		harness      = "claude",
-		project_root = "/proj/iso",
-		model        = "claude-sonnet-4-5",
-		agent_role   = "",
-	}
-	parent_samples := synth_fetch_cluster_samples(db, parent_cl, now - 30 * 86400, context.temp_allocator)
-	testing.expect_value(t, len(parent_samples), 2)
-	for s in parent_samples {
-		testing.expect(t, strings.contains(s.source_path, "/parent-"), s.source_path)
-		testing.expect_value(t, s.agent_role, "")
-	}
-
-	// While synth_fetch_cluster_samples for agent_role == "subagent" returns ONLY the unlabelled subagents.
-	sub_cl := Session_Cluster{
-		cause        = "err_streak",
-		harness      = "claude",
-		project_root = "/proj/iso",
-		model        = "claude-sonnet-4-5",
-		agent_role   = "subagent",
-	}
-	sub_samples := synth_fetch_cluster_samples(db, sub_cl, now - 30 * 86400, context.temp_allocator)
-	testing.expect(t, len(sub_samples) > 0, "subagent samples present")
-	for s in sub_samples {
-		testing.expect(t, strings.contains(s.source_path, "/sub-"), s.source_path)
-		testing.expect_value(t, s.agent_role, "subagent")
 	}
 }
 

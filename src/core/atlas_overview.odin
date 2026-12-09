@@ -191,7 +191,6 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
-	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
 	learned, _ := weekly_learned_list(context.temp_allocator)
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
@@ -234,8 +233,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	fmt.sbprintf(&b, `,"native_import":{{"scanned_ts":%d,"claude_files":%d,"codex_files":%d,"total_items":%d,"new_items":%d,"already_covered":%d,"skipped_unsafe":%d}}`,
 		native_import.scanned_ts, native_import.claude_files, native_import.codex_files,
 		native_import.total_items, native_import.new_items, native_import.already_covered, native_import.skipped_unsafe)
-	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
-		synth_last_ts, synth_eligible, synth_active)
+	// Pattern synthesis was retired (pattern_synthesis.odin): kept on the wire, always idle.
+	strings.write_string(&b, `,"synthesis_last_ts":0,"synthesis_eligible_clusters":0,"synthesis_active":false`)
 	fmt.sbprintf(&b, `,"routing_recommendations_count":%d,"routing_top_recommendation":`, routing_rec_count)
 	json_quote(&b, routing_top_rec)
 	hh := atlas_health_snapshot(context.temp_allocator)

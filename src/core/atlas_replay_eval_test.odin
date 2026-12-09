@@ -405,7 +405,7 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 	testing.expect(t, f5 && h5 == "pi" && pr5 == env.repo_main, "s05 present in session_stats")
 	testing.expect_value(t, rep5, 1) // genuine repeated user prompt IS counted once (automated notices ignored)
 
-	// Automated notices MUST NOT appear in digests, synth user_corrections, or FTS search.
+	// Automated notices MUST NOT appear in digests or FTS search.
 	d01, err01 := review_build_digest("pi-s01", "pi", "", s01, context.temp_allocator)
 	testing.expect_value(t, err01, "")
 	testing.expect(t, d01.should_review && len(d01.user_messages) == 1, "s01 captures only the 1 real user correction")
@@ -423,17 +423,6 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 	d04, err04 := review_build_digest("pi-s04", "pi", "", s04, context.temp_allocator)
 	testing.expect_value(t, err04, "")
 	testing.expect_value(t, d04.project_root, env.repo_main)
-
-	denv := review_digest_env_capture(context.temp_allocator)
-	sd01, sd01_err := synth_build_session_digest_with_env("sess_01", "s01", "pi", env.repo_main, "claude-sonnet-4-5", s01, time.time_to_unix(time.now()), denv, context.temp_allocator)
-	testing.expect_value(t, sd01_err, "")
-	testing.expect_value(t, len(sd01.user_corrections), 1)
-	if len(sd01.user_corrections) == 1 {
-		testing.expect(t, strings.contains(sd01.user_corrections[0], "pi_real_token_01"), sd01.user_corrections[0])
-	}
-	sd03, sd03_err := synth_build_session_digest_with_env("sess_03", "s03", "pi", env.repo_main, "claude-sonnet-4-5", s03, time.time_to_unix(time.now()), denv, context.temp_allocator)
-	testing.expect_value(t, sd03_err, "")
-	testing.expect_value(t, len(sd03.user_corrections), 0)
 
 	r_auto_fts := run_command(Memory_Search{query = "notice_token_01", kind = "transcript"}, ui)
 	testing.expectf(t, r_auto_fts.ok && strings.contains(r_auto_fts.data, `"total":0`), "automated notice must not be indexed in FTS: %s", r_auto_fts.data)
@@ -783,17 +772,7 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	}, Caller{kind = .Panel, tab_id = 1501})
 	testing.expectf(t, r_rec.ok && strings.contains(r_rec.data, "[mem:mem_15000005]"), "memory_recall must deliver matching recall/lesson.md entry: %s", r_rec.data)
 
-	// === Session 16: Symmetric Jaccard >= 0.70 dedup & skipping < 3-token directives (@AGENTS.md) ===
-	existing := review_collect_existing_lines(env.repo_main, context.temp_allocator)
-	sim_at, conf_at, dup_at := review_check_existing_overlap("Always update AGENTS.md when adding new CLI flags", existing[:], context.temp_allocator)
-	testing.expect_value(t, sim_at, "")
-	testing.expect_value(t, conf_at, "")
-	testing.expect(t, dup_at == 0.0, "< 3-token directive @AGENTS.md must be skipped and never trigger similarity")
-
-	// Specific lesson must NOT be hard-suppressed by short generic "Run tests before pushing".
-	_, _, dup_spec := review_check_existing_overlap("Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches", existing[:], context.temp_allocator)
-	testing.expectf(t, dup_spec < 0.70, "specific lesson must not hit symmetric Jaccard >= 0.70 against short rule (got %v)", dup_spec)
-
+	// === Session 16: typed /learn dedup against Recall ===
 	// Apply typed /learn proposals from Session 16: a duplicate of recall/lesson.md MUST NOT stage
 	// while the distinct specific lesson IS staged!
 	run16_dir := fmt.tprintf("%s/run-s16", env.data_dir)
@@ -1051,7 +1030,7 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	lesson_after_c3, _, _ := memory_read_text_nofollow(lesson_path, context.temp_allocator)
 	testing.expect(t, strings.contains(lesson_after_c3, id_harmful), "undone entry must NEVER be re-quarantined")
 
-	// === Session 20: Native Memory Importer Safety & Skill Command Grounding ===
+	// === Session 20: Native Memory Importer Safety & fail->succeed digest ===
 	native_mem_dir := fmt.tprintf("%s/projects/replay-native/memory", env.claude_dir)
 	_ = os.make_directory_all(native_mem_dir)
 	hostile_native := strings.concatenate({
@@ -1077,7 +1056,7 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	testing.expect(t, strings.contains(ev_s, "check-core-boundary.sh"), "clean native bullet imported")
 
 	// Build real digest for Session 20 with a grounded fail->succeed command (`./scripts/check-core-boundary.sh`)
-	// and assert hallucinated `pi subagent spawn` FAILS `review_skill_commands_grounded` while grounded command PASSES.
+	// and assert the digest captures it.
 	iso20 := atlas_replay_recent_iso(0)
 	s20_path := atlas_replay_write_file(t, fmt.tprintf("%s/sessions/encoded-atlas-app/2026-11-28T19-00-00Z_pi-s20.jsonl", env.pi_dir), fmt.tprintf(
 		`{{"type":"session","id":"pi-s20","timestamp":%q,"cwd":%q}}`+"\n"+
@@ -1091,14 +1070,6 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	d20, d20_err := review_build_digest("pi-s20", "pi", "", s20_path, context.temp_allocator)
 	testing.expect_value(t, d20_err, "")
 	testing.expect(t, d20.should_review && len(d20.fail_to_succeed) >= 1, "s20 digest captures fail->succeed command")
-
-	hallucinated_skill := "1. Run `pi subagent spawn --role worker` to launch a worker.\n2. Verify exit 0.\n\n## Error Recovery\n- Re-check session status if spawn stalls."
-	grounded_skill := "1. Run `./scripts/check-core-boundary.sh` and verify exit 0.\n2. Confirm no window imports remain in `src/core/`.\n\n## Error Recovery\n- Boundary violation: move window code out of `src/core/` and re-run `./scripts/check-core-boundary.sh`."
-
-	testing.expect(t, !review_skill_commands_grounded(hallucinated_skill, d20.digest_text), "hallucinated 'pi subagent spawn' MUST fail review_skill_commands_grounded")
-	testing.expect(t, review_skill_commands_grounded(grounded_skill, d20.digest_text), "digest-grounded ./scripts/check-core-boundary.sh MUST pass review_skill_commands_grounded")
-
-	// (/learn no longer stages new skills; grounding still gates pattern-synthesis skill proposals.)
 }
 
 // PR 3 (Spec §§5.1 #8/#9/#10/#11 & 5.2): Deterministic Telemetry Precision Replay &

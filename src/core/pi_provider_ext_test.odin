@@ -20,7 +20,6 @@ Ppe_Test_Env :: struct {
 	prev_has_pi_env, prev_has_claude_env: bool,
 	prev_learns, prev_paused, prev_rev_dis: bool,
 	prev_launch_hook: proc(spec: Review_Job_Spec) -> (int, bool, string),
-	prev_synth_hook:  proc(prompt: string, digests: []Synth_Session_Digest) -> (string, int, bool, string),
 	prev_events:      proc(Event),
 	prev_test_now:    i64,
 	prev_probe_to:    time.Duration,
@@ -151,7 +150,6 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		prev_paused         = state.settings.learning_paused,
 		prev_rev_dis        = state.settings.review_disabled,
 		prev_launch_hook    = review_launch_hook,
-		prev_synth_hook     = synth_llm_test_hook,
 		prev_events         = window.test_event,
 		prev_test_now       = sync.atomic_load(&atlas_problems_test_now_s),
 		prev_probe_to       = pi_provider_probe_timeout,
@@ -179,14 +177,12 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 	state.settings.atlas_model = ""
 	state.settings.review_model = ""
 	state.settings.investigator_model = ""
-	synth_llm_test_hook = nil
 	window.test_event = ppe_capture_event
 	os.set_env("PI_CODING_AGENT_DIR", agent_dir)
 	os.set_env("CLAUDE_CONFIG_DIR", claude_dir)
 	review_loop_reset(root)
 	review_install_jobs_launcher()
 	pending_proposals_reset_cache_for_test()
-	synth_state_reset_cache_for_test()
 	memory_query_db_close()
 
 	now_s := time.time_to_unix(time.now())
@@ -251,7 +247,6 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	window.test_event = env.prev_events
 	sync.atomic_store(&atlas_problems_test_now_s, env.prev_test_now)
 	review_launch_hook = env.prev_launch_hook
-	synth_llm_test_hook = env.prev_synth_hook
 	home_root = env.prev_home_root
 	review_home_dir_override = env.prev_review_home_ov
 	pi_integration_override = env.prev_pi_integ
@@ -270,7 +265,6 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	if env.prev_has_claude_env do os.set_env("CLAUDE_CONFIG_DIR", env.prev_claude_env)
 	else do os.unset_env("CLAUDE_CONFIG_DIR")
 	pending_proposals_reset_cache_for_test()
-	synth_state_reset_cache_for_test()
 	memory_query_db_close()
 	_ = os.remove_all(env.root)
 	for s in ([]string{env.root, env.notes_dir, env.claude_dir, env.agent_dir, env.proj_dir, env.db_path, env.tr_path, env.prob_id, env.prev_pi_env, env.prev_claude_env}) {
@@ -331,7 +325,7 @@ exit 0
 	return p
 }
 
-// Built-in fast path + all three Atlas run kinds' argv & DECKHAND_NO_TOOLS=1 + explicit text-mode review argv.
+// Built-in fast path + both Atlas run kinds' argv & DECKHAND_NO_TOOLS=1 + explicit text-mode review argv.
 @(test)
 pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "builtin")
@@ -360,10 +354,6 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 	fin, got := ppe_wait_investigate(4001)
 	testing.expectf(t, got && fin.result.ok, "investigate finished ok: %s", fin.result.error)
 
-	sr, _ := synthesis_run_apply(Synthesis_Run{}, ui)
-	testing.expectf(t, sr.ok, "synthesis_run failed: %s", sr.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis finishes")
-
 	raw, _ := os.read_entire_file(log_file, context.temp_allocator)
 	log_s := string(raw)
 	lines := strings.split_lines(strings.trim_space(log_s), context.temp_allocator)
@@ -371,7 +361,7 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 	// Built-in fast path never runs `pi list` or probes third-party packages.
 	testing.expectf(t, !strings.contains(log_s, "|list "), "built-in fast path must never run pi list: %s", log_s)
 
-	saw_review, saw_investigate, saw_synth, probe_cnt := false, false, false, 0
+	saw_review, saw_investigate, probe_cnt := false, false, 0
 	for l in lines {
 		if strings.contains(l, "--list-models") {
 			probe_cnt += 1
@@ -382,16 +372,16 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 		for flag in ([]string{"--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
 			testing.expectf(t, strings.contains(l, flag), "model call missing %s: %s", flag, l)
 		}
-		testing.expectf(t, strings.contains(l, "|NO_TOOLS=1|"), "all three Atlas runs must set DECKHAND_NO_TOOLS=1: %s", l)
+		testing.expectf(t, strings.contains(l, "|NO_TOOLS=1|"), "every Atlas run must set DECKHAND_NO_TOOLS=1: %s", l)
 		testing.expectf(t, !strings.contains(l, " -e "), "built-in model call must not pass -e: %s", l)
-		// /learn (review) and the Investigator both run `--mode json` (review first); synthesis uses --print.
+		// /learn (review) and the Investigator both run `--mode json` (review first).
 		if strings.contains(l, "--mode json") {
 			if !saw_review do saw_review = true
 			else do saw_investigate = true
-		} else if strings.contains(l, "--print") do saw_synth = true
+		}
 	}
-	testing.expect_value(t, probe_cnt, 3) // resolves fresh per run (review, investigate, synthesis)
-	testing.expect(t, saw_review && saw_investigate && saw_synth, fmt.tprintf("expected review, investigate, and synthesis calls; log:\n%s", log_s))
+	testing.expect_value(t, probe_cnt, 2) // resolves fresh per run (review, investigate)
+	testing.expect(t, saw_review && saw_investigate, fmt.tprintf("expected review and investigate calls; log:\n%s", log_s))
 }
 
 // Static bundled manifest (antigravity, antigravity-*) resolves with ZERO probes.
@@ -737,46 +727,3 @@ pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) 
 	testing.expectf(t, elapsed < 5 * time.Second, "review_shutdown must stop hanging probe promptly (took %v)", elapsed)
 }
 
-// Synthesis provider refusal records skipped_provider (NOT step1_only) and must NOT consume the
-// cluster's 7-day cooldown, so once the package is installed synthesis runs immediately.
-@(test)
-pi_provider_ext_synthesis_refusal_does_not_burn_cooldown :: proc(t: ^testing.T) {
-	env := ppe_setup(t, "synthcd")
-	defer ppe_teardown(env)
-	ui := Caller{kind = .UI}
-
-	rules_f := fmt.tprintf("%s/synth.rules.sh", env.root)
-	log_file := fmt.tprintf("%s/calls.log", env.root)
-	_ = os.write_entire_file(rules_f, transmute([]u8)string(""))
-	fake_pi := ppe_write_fake_pi(env.root, "synth-pi.sh", log_file, env.prob_id, "No packages installed.", "anthropic claude-haiku-4-5 200K 64K yes yes", fmt.tprintf(". %q", rules_f))
-	list_f := fmt.tprintf("%s/synth-pi.sh.list.txt", env.root)
-	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
-	state.settings.review_model = strings.clone("synthprov/m1", runtime.heap_allocator())
-
-	// 1. Provider missing -> synthesis finishes skipped_provider without burning the 7-day cooldown.
-	sr1, _ := synthesis_run_apply(Synthesis_Run{}, ui)
-	testing.expectf(t, sr1.ok, "synthesis1 launch: %s", sr1.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis1 finishes")
-	st1, serr1 := synth_state_load(context.temp_allocator)
-	testing.expect_value(t, serr1, "")
-	testing.expect_value(t, len(st1.clusters), 1)
-	if len(st1.clusters) == 1 {
-		testing.expect_value(t, st1.clusters[0].last_status, "skipped_provider")
-		testing.expect_value(t, st1.clusters[0].last_run_ts, i64(0))
-	}
-
-	// 2. Install the package -> next synthesis_run_apply runs Step 2 immediately (no 7-day wait).
-	pkg := fmt.tprintf("%s/npm/node_modules/synth-pkg", env.agent_dir)
-	os.make_directory_all(pkg)
-	_ = os.write_entire_file(fmt.tprintf("%s/index.js", pkg), transmute([]u8)string(`export default function(pi) { pi.registerProvider("synthprov", {}); }`))
-	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", env.agent_dir), transmute([]u8)string(`{"packages":["npm:synth-pkg"]}`))
-	_ = os.write_entire_file(list_f, transmute([]u8)fmt.tprintf("User packages:\n  npm:synth-pkg\n    %s\n", pkg))
-	_ = os.write_entire_file(rules_f, transmute([]u8)fmt.tprintf(`if [ "$ext" = %q ]; then printf 'synthprov m1 128K 16K yes no\n'; fi` + "\n", pkg))
-
-	_ = os.write_entire_file(log_file, nil)
-	sr2, _ := synthesis_run_apply(Synthesis_Run{}, ui)
-	testing.expectf(t, sr2.ok, "synthesis2 launch after install: %s", sr2.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "synthesis2 finishes")
-	raw_log, _ := os.read_entire_file(log_file, context.temp_allocator)
-	testing.expectf(t, strings.contains(string(raw_log), "|NO_TOOLS=1|--no-session --print") && strings.contains(string(raw_log), fmt.tprintf("-e %s --model synthprov/m1", pkg)), "synthesis Step 2 must run immediately with no 7-day wait: %s", string(raw_log))
-}

@@ -556,17 +556,17 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 	r_web_arch := run_command(Curator_Report{apply_archival = true}, web_user)
 	testing.expect(t, !r_web_arch.ok, "web/hub user must not pass apply_archival=true")
 
-	// 3. First run: even with apply_archival=true, strictly report-only! Also seeds curator.md.
+	// 3. First run: even with apply_archival=true, strictly report-only. No curator.md is seeded (PR 6 retired the LLM job).
 	r_first := run_command(Curator_Report{apply_archival = true}, ui)
 	d_first := ir_parse_data(t, r_first)
-	testing.expect_value(t, ir_bool(d_first, "prompt_seeded"), true)
+	testing.expect_value(t, ir_bool(d_first, "prompt_seeded"), false)
 	testing.expect_value(t, ir_bool(d_first, "first_run_report_only"), true)
 	testing.expect_value(t, ir_bool(d_first, "applied_archival"), false)
 	testing.expect(t, strings.contains(ir_str(d_first, "report_md"), "# Atlas Weekly Curator Report"), "report_md header")
 
-	// Verify curator.md is seeded & protected from agent writes.
-	cpath := curator_prompt_path()
-	testing.expect(t, os.is_file(cpath), "prompts/curator.md must be seeded")
+	// prompts/curator.md is no longer seeded, and the prompts folder stays protected from agent writes.
+	cpath := fmt.tprintf("%s/curator.md", review_prompts_dir())
+	testing.expect(t, !os.exists(cpath), "prompts/curator.md must not be seeded")
 	testing.expect(t, !review_prompt_write_allowed(agent, cpath), "agents must not edit prompts/curator.md")
 	testing.expect(t, review_prompt_write_allowed(ui, cpath), "local user may edit prompts/curator.md")
 

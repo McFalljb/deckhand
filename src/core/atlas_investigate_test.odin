@@ -492,8 +492,6 @@ atlas_investigate_end_to_end_pack_citations_redaction_budget :: proc(t: ^testing
 	testing.expect_value(t, review_budget_sessions_24h(), 0)
 	room_ok, _, _, _ := review_budget_has_room(1000)
 	testing.expect(t, room_ok, "review budget unaffected by investigate entries")
-	sroom_ok, _, _, tot_u, _, _ := review_budget_synthesis_has_room(1000)
-	testing.expect(t, sroom_ok && tot_u == 0, "synthesis budget excludes investigate entries")
 }
 
 @(test)
@@ -730,15 +728,11 @@ atlas_investigate_review_round1_regressions :: proc(t: ^testing.T) {
 	testing.expect_value(t, dir_cnt, 20)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/20260101T000000Z-000001", runs_base)), "oldest run dir pruned")
 
-	// Item 10: all 3 review_budget_try_reserve* exclude kind="investigate".
+	// Item 10: review_budget_try_reserve_path excludes kind="investigate".
 	bpath := review_budget_path(context.temp_allocator)
 	_, _ = review_budget_record_kind_path(bpath, 900_000, pid, "investigate")
 	ok1, err1 := review_budget_try_reserve_path(bpath, 50_000, 1_000, "sess-rev-1")
 	testing.expect(t, ok1, fmt.tprintf("try_reserve_path excludes investigate: %s", err1))
-	ok2, err2 := review_budget_try_reserve_with_headroom(bpath, 50_000, 500, 1_000, "sess-rev-2", "human_lessons")
-	testing.expect(t, ok2, fmt.tprintf("try_reserve_with_headroom excludes investigate: %s", err2))
-	ok3, err3 := review_budget_try_reserve_synthesis_path(bpath, 50_000, 1_000, "cluster-1")
-	testing.expect(t, ok3, fmt.tprintf("try_reserve_synthesis_path excludes investigate: %s", err3))
 
 	// Item 5 + 7 + 11: atlas_learns off kills running pi, writes honest meta.json (kind=investigate, status=stopped), answers Finished_Event.
 	started := fmt.tprintf("%s/r1-started", env.root)

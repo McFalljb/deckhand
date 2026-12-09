@@ -2754,9 +2754,6 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	if c.remember && proposal_counts_for_quality(removed.kind) {
 		_, _ = review_quality_record_decision(false, removed.kind)
 	}
-	if removed.cluster_sig != "" && c.remember {
-		synth_state_on_proposal_dismissed(removed.cluster_sig, removed.id, c.remember)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dismissed":true,"id":`); json_quote(&b, removed.id)

@@ -3006,11 +3006,6 @@ review_watermark_get :: proc(transcript_path: string, allocator := context.temp_
 	return review_watermark_get_path(review_watermarks_path(context.temp_allocator), transcript_path, allocator)
 }
 
-@(private = "package")
-review_watermark_set :: proc(transcript_path: string, entry: Review_Watermark_Entry) -> (ok: bool, err: string) {
-	return review_watermark_set_path(review_watermarks_path(context.temp_allocator), transcript_path, entry)
-}
-
 // ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----
 
 Review_Circuit_Status :: struct {
@@ -3108,7 +3103,7 @@ Review_Job_Spec :: struct {
 	no_shell:         bool,   // always true
 	no_network:       bool,   // always true
 	prompt_file:      string, // <notes_root>/prompts/review.md
-	inventory:        string, // bounded Deckhand-owned Loaded memory + skills inventory (or trusted-only for Human_Lessons)
+	inventory:        string, // bounded Deckhand-owned Loaded memory + skills inventory
 	digest:           string,
 	surfaced_skills:  []string,
 	estimated_tokens: int,
@@ -3481,7 +3476,6 @@ review_format_inventory_from_snapshot :: proc(
 	surfaced_skills: []string = nil,
 	project_root := "",
 	include_skills := true,
-	strict_human_sources := false,
 	global_only := false,
 ) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -3495,18 +3489,14 @@ review_format_inventory_from_snapshot :: proc(
 
 	fmt.sbprintf(&b, "## Loaded Memory Capacity\nUSER.md [%d/1,500 chars]\nMEMORY.md [%d/4,000 chars]\n", user_chars, mem_chars)
 
-	source_allowed :: proc(raw_src: string, strict_human: bool) -> bool {
+	source_allowed :: proc(raw_src: string) -> bool {
 		src := strings.to_lower(strings.trim_space(raw_src), context.temp_allocator)
-		if memory_source_is_untrusted(src) do return false
-		if strict_human {
-			return src == "user" || src == "user_approved"
-		}
-		return true
+		return !memory_source_is_untrusted(src)
 	}
 
 	// Bounded redacted ^id one-liners and legacy plain bullets from Deckhand-owned USER.md & MEMORY.md ONLY.
 	loaded_b := strings.builder_make(context.temp_allocator)
-	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, strict_human: bool, proj_root: string, global_only: bool) {
+	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, proj_root: string, global_only: bool) {
 		if raw == "" || strings.builder_len(dst^) >= REVIEW_INVENTORY_LOADED_MAX_BYTES do return
 		wrote_hdr := false
 		for line in strings.split_lines(raw, context.temp_allocator) {
@@ -3515,8 +3505,7 @@ review_format_inventory_from_snapshot :: proc(
 			row := ""
 			if e, ok := memory_parse_entry_line(line); ok {
 				// Defense in depth: never feed untrusted-source bullets (including atlas_auto, job, web, pasted, tool_output) into the review prompt.
-				// In strict_human mode (Human_Lessons), also exclude src:agent; ONLY src:user and src:user_approved are included.
-				if !source_allowed(e.source, strict_human) do continue
+				if !source_allowed(e.source) do continue
 				san := review_inventory_sanitize(e.text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
 				if e.locked {
@@ -3526,7 +3515,6 @@ review_format_inventory_from_snapshot :: proc(
 					row = fmt.tprintf("- ^%s [%s]: %s\n", review_neutralize_fences(e.id), review_neutralize_fences(e.kind), san)
 				}
 			} else if t := strings.trim_space(line); strings.has_prefix(t, "- ") {
-				if strict_human do continue
 				bullet_text := strings.trim_space(t[2:])
 				san := review_inventory_sanitize(bullet_text, REVIEW_INVENTORY_ITEM_MAX)
 				if san == "" do continue
@@ -3543,8 +3531,8 @@ review_format_inventory_from_snapshot :: proc(
 			strings.write_string(dst, row)
 		}
 	}
-	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, strict_human_sources, project_root, global_only)
-	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, strict_human_sources, project_root, global_only)
+	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, project_root, global_only)
+	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, project_root, global_only)
 	if strings.builder_len(loaded_b) > 0 {
 		strings.write_string(&b, strings.to_string(loaded_b))
 	}
@@ -3566,14 +3554,10 @@ review_format_inventory_from_snapshot :: proc(
 				text := t
 				if e, ok := memory_parse_entry_line(t); ok {
 					// Defense in depth: never feed untrusted-source bullets (atlas_auto, web, tool_output, pasted, job) into the review prompt.
-					// In strict_human mode (Human_Lessons), ONLY src:user and src:user_approved Recall entries are included.
-					if !source_allowed(e.source, strict_human_sources) do continue
+					if !source_allowed(e.source) do continue
 					text = e.text
 				} else if strings.has_prefix(t, "- ") {
-					if strict_human_sources do continue
 					text = strings.trim_space(t[2:])
-				} else {
-					if strict_human_sources do continue
 				}
 				if !review_recall_line_matches_project(t, project_root, global_only) do continue
 				san := review_inventory_sanitize(text, REVIEW_INVENTORY_ITEM_MAX)
@@ -3593,7 +3577,7 @@ review_format_inventory_from_snapshot :: proc(
 		}
 	}
 
-	// Bounded existing Deckhand-owned skills: omitted completely for Human_Lessons (include_skills == false).
+	// Bounded existing Deckhand-owned skills (omitted when include_skills == false).
 	// Separate budgets ensure adopting 20+ user skills NEVER crowds Atlas-learned skills out of
 	// REVIEW_INVENTORY_SKILLS_MAX_BYTES: Atlas-learned skills get their full reserved budget first,
 	// and user skills fill their own bounded section afterwards.
@@ -3668,36 +3652,18 @@ review_build_inventory_impl :: proc(
 	surfaced_skills: []string = nil,
 	project_root := "",
 	include_skills := true,
-	strict_human_sources := false,
 	global_only := false,
 ) -> string {
 	snap := review_snapshot_inventory_sources(context.temp_allocator, include_skills)
-	return review_format_inventory_from_snapshot(snap, allocator, surfaced_skills, project_root, include_skills, strict_human_sources, global_only)
+	return review_format_inventory_from_snapshot(snap, allocator, surfaced_skills, project_root, include_skills, global_only)
 }
 
 @(private = "package")
 review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "", global_only := false) -> string {
-	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, strict_human_sources = false, global_only = global_only)
+	return review_build_inventory_impl(allocator, surfaced_skills, project_root, include_skills = true, global_only = global_only)
 }
 
-// Trusted-only inventory for the Human_Lessons pass:
-// Loaded memory (USER.md/MEMORY.md) capacity headers & trusted one-liners + trusted Recall one-liners ONLY.
-// ZERO skill bodies/excerpts/summaries, ZERO atlas_auto/job/web/pasted/tool_output/agent entries.
-@(private = "package")
-review_build_inventory_trusted :: proc(allocator := context.temp_allocator, project_root := "") -> string {
-	return review_build_inventory_impl(allocator, nil, project_root, include_skills = false, strict_human_sources = true)
-}
-
-// ---- real instruction-file & Loaded-memory overlap + polarity check (Odin-side) ----
-
-@(private = "package")
-Review_Existing_Line :: struct {
-	label:   string,
-	snippet: string,
-	tokens:  []string,
-	pol:     int,
-	body:    []string,
-}
+// ---- bounded text reads ----
 
 @(private = "package")
 review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator, tail := false) -> (text: string, ok: bool) {
@@ -3747,237 +3713,6 @@ review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, a
 		}
 	}
 	return res, true
-}
-
-@(private = "package")
-review_collect_existing_lines :: proc(project_root: string, allocator := context.temp_allocator, harness := "") -> [dynamic]Review_Existing_Line {
-	out := make([dynamic]Review_Existing_Line, allocator)
-
-	Source_Spec :: struct {
-		label:     string,
-		abs:       string,
-		nofollow:  bool,
-		is_memory: bool,
-		is_recall: bool,
-	}
-	sources := make([dynamic]Source_Spec, 0, 16, context.temp_allocator)
-	seen_real := make(map[string]bool, 16, context.temp_allocator)
-
-	add_source :: proc(sources: ^[dynamic]Source_Spec, seen: ^map[string]bool, label, abs: string, nofollow, is_memory: bool, is_recall := false) {
-		if abs == "" do return
-		key := fs_real(abs)
-		if key == "" do key = abs
-		if seen^[key] do return
-		seen^[key] = true
-		append(sources, Source_Spec{label = label, abs = abs, nofollow = nofollow, is_memory = is_memory, is_recall = is_recall})
-	}
-
-	// 1. Harness global instruction files (allow normal dotfiles symlinks).
-	if review_home_dir_override != "" {
-		h := strings.trim_right(review_home_dir_override, "/")
-		add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/.pi/agent/AGENTS.md", h), false, false)
-		add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", h), false, false)
-		add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", h), false, false)
-		add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", h), false, false)
-		add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", h), false, false)
-		add_source(&sources, &seen_real, "~/.copilot/copilot-instructions.md", fmt.tprintf("%s/.copilot/copilot-instructions.md", h), false, false)
-	} else {
-		if pdir := strings.trim_right(pi_agent_dir(), "/"); pdir != "" {
-			add_source(&sources, &seen_real, "~/.pi/agent/AGENTS.md", fmt.tprintf("%s/AGENTS.md", pdir), false, false)
-		}
-		if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
-			add_source(&sources, &seen_real, "~/.claude/CLAUDE.md", fmt.tprintf("%s/.claude/CLAUDE.md", home), false, false)
-			add_source(&sources, &seen_real, "~/.codex/AGENTS.md", fmt.tprintf("%s/.codex/AGENTS.md", home), false, false)
-			add_source(&sources, &seen_real, "~/.gemini/AGENTS.md", fmt.tprintf("%s/.gemini/AGENTS.md", home), false, false)
-			add_source(&sources, &seen_real, "~/.gemini/GEMINI.md", fmt.tprintf("%s/.gemini/GEMINI.md", home), false, false)
-		}
-		if cdir := strings.trim_right(copilot_home(), "/"); cdir != "" {
-			add_source(&sources, &seen_real, "~/.copilot/copilot-instructions.md", fmt.tprintf("%s/copilot-instructions.md", cdir), false, false)
-		}
-	}
-
-	// 2. Deckhand-managed instructions/* (strictly O_NOFOLLOW, overrides.json-aware).
-	if idir := rule_instructions_dir(context.temp_allocator); idir != "" && !memory_is_symlink_path(idir) {
-		if real_idir := fs_real(idir); real_idir != "" {
-			d := strings.trim_right(real_idir, "/")
-			h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
-			hfile := instruction_harness_filename(h)
-			if hfile != "" {
-				mode := instruction_override_mode(h)
-				switch mode {
-				case .Inherit:
-					add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
-				case .Append:
-					add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
-					add_source(&sources, &seen_real, fmt.tprintf("instructions/%s", hfile), fmt.tprintf("%s/%s", d, hfile), true, false)
-				case .Replace:
-					// Do NOT include instructions/AGENTS.md when harness is in replace mode.
-					add_source(&sources, &seen_real, fmt.tprintf("instructions/%s", hfile), fmt.tprintf("%s/%s", d, hfile), true, false)
-				}
-			} else {
-				add_source(&sources, &seen_real, "instructions/AGENTS.md", fmt.tprintf("%s/AGENTS.md", d), true, false)
-				if instruction_override_mode("claude") != .Inherit {
-					add_source(&sources, &seen_real, "instructions/CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", d), true, false)
-				}
-				if instruction_override_mode("pi") != .Inherit {
-					add_source(&sources, &seen_real, "instructions/pi.md", fmt.tprintf("%s/pi.md", d), true, false)
-				}
-				if instruction_override_mode("codex") != .Inherit {
-					add_source(&sources, &seen_real, "instructions/codex.md", fmt.tprintf("%s/codex.md", d), true, false)
-				}
-				if instruction_override_mode("agy") != .Inherit {
-					add_source(&sources, &seen_real, "instructions/agy.md", fmt.tprintf("%s/agy.md", d), true, false)
-				}
-				if instruction_override_mode("copilot") != .Inherit {
-					add_source(&sources, &seen_real, "instructions/copilot.md", fmt.tprintf("%s/copilot.md", d), true, false)
-				}
-			}
-		}
-	}
-
-	// 3. Project instruction files (bounded, credential-refused, nofollow; skip slow/network mounts).
-	if project_root != "" && !show_slow_path(project_root) {
-		pr := strings.trim_right(project_root, "/")
-		add_source(&sources, &seen_real, "AGENTS.md", fmt.tprintf("%s/AGENTS.md", pr), true, false)
-		add_source(&sources, &seen_real, "CLAUDE.md", fmt.tprintf("%s/CLAUDE.md", pr), true, false)
-		add_source(&sources, &seen_real, ".github/copilot-instructions.md", fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, false)
-	}
-
-	// 4. Deckhand Loaded memory (USER.md & MEMORY.md) & Recall memory (recall/*.md), strictly O_NOFOLLOW.
-	if mem_dir := memory_store_dir(); mem_dir != "" {
-		md := strings.trim_right(mem_dir, "/")
-		add_source(&sources, &seen_real, "USER.md", fmt.tprintf("%s/USER.md", md), true, true)
-		add_source(&sources, &seen_real, "MEMORY.md", fmt.tprintf("%s/MEMORY.md", md), true, true)
-		add_source(&sources, &seen_real, "recall/fact.md", fmt.tprintf("%s/recall/fact.md", md), true, true, is_recall = true)
-		add_source(&sources, &seen_real, "recall/lesson.md", fmt.tprintf("%s/recall/lesson.md", md), true, true, is_recall = true)
-		add_source(&sources, &seen_real, "recall/preference.md", fmt.tprintf("%s/recall/preference.md", md), true, true, is_recall = true)
-		add_source(&sources, &seen_real, "recall/project.md", fmt.tprintf("%s/recall/project.md", md), true, true, is_recall = true)
-	}
-
-	for src in sources {
-		raw, rok := review_read_text_bounded(src.abs, REVIEW_EXISTING_FILE_MAX_BYTES, src.nofollow, context.temp_allocator, tail = src.is_recall)
-		if !rok || raw == "" do continue
-		in_fence := false
-		for raw_line in strings.split_lines(raw, context.temp_allocator) {
-			t := strings.trim_space(raw_line)
-			if strings.has_prefix(t, "```") {
-				in_fence = !in_fence
-				continue
-			}
-			if in_fence || t == "" || strings.has_prefix(t, "#") || strings.has_prefix(t, "<!--") || strings.has_prefix(t, "|---") {
-				continue
-			}
-			if src.is_memory && memory_line_is_superseded(t) do continue
-			line_text := t
-			if src.is_memory {
-				if e, ok := memory_parse_entry_line(t); ok {
-					line_text = e.text
-				}
-				if !review_recall_line_matches_project(t, project_root) {
-					continue
-				}
-				line_text = scope_strip_inline_tags(line_text, context.temp_allocator)
-			}
-			norm := rule_normalize_line(line_text, context.temp_allocator)
-			if len(norm) < 8 do continue
-			pol, body := rule_extract_directive(norm, allocator)
-			toks := rule_tokenize(norm, drop_stop = true, allocator = allocator)
-			// Skip short directives/includes like "@AGENTS.md" (< 3 meaningful tokens) so they never produce false similarity warnings.
-			if len(toks) < 3 && len(body) < 3 do continue
-			append(&out, Review_Existing_Line{
-				label   = strings.clone(src.label, allocator),
-				snippet = strings.clone(cut_utf8(redact_secrets(memory_clean_single_line(line_text)), 120), allocator),
-				tokens  = toks,
-				pol     = pol,
-				body    = body,
-			})
-		}
-	}
-	return out
-}
-
-@(private = "file")
-review_token_jaccard :: proc(a, b: []string) -> f64 {
-	if len(a) == 0 || len(b) == 0 do return 0.0
-	set_a := make(map[string]bool, len(a), context.temp_allocator)
-	for tok in a do set_a[tok] = true
-	set_b := make(map[string]bool, len(b), context.temp_allocator)
-	for tok in b do set_b[tok] = true
-	shared := 0
-	for tok in set_a {
-		if set_b[tok] do shared += 1
-	}
-	union_n := len(set_a) + len(set_b) - shared
-	if union_n <= 0 do return 0.0
-	return f64(shared) / f64(union_n)
-}
-
-@(private = "package")
-review_check_existing_overlap :: proc(
-	cand_text: string,
-	existing: []Review_Existing_Line,
-	allocator := context.temp_allocator,
-) -> (similar_to: string, conflict_note: string, best_dup_sim: f64) {
-	if strings.trim_space(cand_text) == "" || len(existing) == 0 do return "", "", 0.0
-	norm := rule_normalize_line(cand_text, context.temp_allocator)
-	if len(norm) < 4 do return "", "", 0.0
-	pol, body := rule_extract_directive(norm, context.temp_allocator)
-	toks := rule_tokenize(norm, drop_stop = true, allocator = context.temp_allocator)
-
-	best_sim := 0.0
-	best_sim_ix := -1
-	best_dup_sim = 0.0
-	best_dup_ix := -1
-	best_conf := 0.0
-	best_conf_ix := -1
-
-	for ex, i in existing {
-		if pol != 0 && ex.pol != 0 && pol != ex.pol {
-			// Opposite polarity: check meaningful body token overlap (>= 0.45); NEVER suppress.
-			ov := review_token_containment(body, ex.body)
-			if ov >= 0.45 && ov > best_conf {
-				best_conf = ov
-				best_conf_ix = i
-			}
-			continue
-		}
-		// Moderate overlap warning uses containment (>= 0.45).
-		cont := review_token_containment(toks, ex.tokens)
-		if pol != 0 && pol == ex.pol {
-			cont = max(cont, review_token_containment(body, ex.body))
-		}
-		if cont >= 0.45 && cont > best_sim {
-			best_sim = cont
-			best_sim_ix = i
-		}
-		// Hard duplicate suppression requires BOTH matching polarity (pol == ex.pol, so neutral never
-		// suppresses against an explicit directive) AND symmetric Jaccard similarity (>= 0.70, so a
-		// short generic rule never suppresses a much more specific new lesson).
-		if pol == ex.pol {
-			jacc := review_token_jaccard(toks, ex.tokens)
-			if pol != 0 {
-				jacc = max(jacc, review_token_jaccard(body, ex.body))
-			}
-			if jacc >= 0.45 && jacc > best_dup_sim {
-				best_dup_sim = jacc
-				best_dup_ix = i
-			}
-		}
-	}
-
-	// If hard suppression will fire, attribute the message to the exact Jaccard-duplicate line.
-	if best_dup_ix >= 0 && best_dup_sim >= 0.70 {
-		ex := existing[best_dup_ix]
-		similar_to = fmt.aprintf("Similar to a line already in %s: %s", ex.label, ex.snippet, allocator = allocator)
-	} else if best_sim_ix >= 0 {
-		ex := existing[best_sim_ix]
-		similar_to = fmt.aprintf("Similar to a line already in %s: %s", ex.label, ex.snippet, allocator = allocator)
-	}
-	if best_conf_ix >= 0 {
-		ex := existing[best_conf_ix]
-		conflict_note = fmt.aprintf("Conflicts with existing line in %s: %s", ex.label, ex.snippet, allocator = allocator)
-	}
-	return similar_to, conflict_note, best_dup_sim
 }
 
 // ---- JSON proposal parsing & core-thread apply ----
@@ -4031,192 +3766,6 @@ review_extract_json_block :: proc(raw: string, allocator := context.temp_allocat
 		return strings.clone(trimmed, allocator), true
 	}
 	return "", false
-}
-
-
-// Parses and applies (in Free mode) or stages (in Balanced/Strict mode) a finished review run's
-// JSON proposals on the core thread, enforcing code-level rejection suppression FIRST and
-// writing <run_dir>/applied.json (0600, O_NOFOLLOW).
-@(private = "file")
-review_contains_token_boundary :: proc(haystack, needle: string) -> bool {
-	if needle == "" || len(needle) > len(haystack) do return false
-	is_ident :: proc(c: u8) -> bool {
-		return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'
-	}
-	pos := 0
-	for pos <= len(haystack) - len(needle) {
-		rel := strings.index(haystack[pos:], needle)
-		if rel < 0 do return false
-		idx := pos + rel
-		left_ok := idx == 0 || !is_ident(haystack[idx - 1])
-		right_idx := idx + len(needle)
-		right_ok := right_idx == len(haystack) || !is_ident(haystack[right_idx])
-		if left_ok && right_ok do return true
-		pos = idx + 1
-	}
-	return false
-}
-
-@(private = "package")
-review_is_subcmd_cli :: proc(cmd: string) -> bool {
-	switch cmd {
-	case "pi", "claude", "codex", "agy", "copilot", "git", "odin", "npm", "npx", "pnpm", "yarn",
-	     "cargo", "go", "docker", "kubectl", "gh", "brew", "python", "python3",
-	     "pip", "uv", "make", "deckhand", "deckhand-core-serve", "./build.sh":
-		return true
-	}
-	return false
-}
-
-@(private = "package")
-review_is_known_shell_cmd :: proc(cmd: string) -> bool {
-	if strings.has_prefix(cmd, "./") || strings.has_prefix(cmd, "../") || strings.has_prefix(cmd, "/") {
-		return true
-	}
-	if review_is_subcmd_cli(cmd) do return true
-	switch cmd {
-	case "rg", "grep", "fd", "find", "sed", "awk", "curl", "cmake",
-	     "sh", "bash", "zsh", "cat", "ls", "cp", "mv", "rm", "mkdir", "chmod",
-	     "sqlite3", "jq", "ssh", "scp", "rsync", "tar", "unzip", "xcodebuild",
-	     "swift", "clang", "gcc", "node", "bun", "deno", "pytest", "ruff":
-		return true
-	}
-	return false
-}
-
-// Deterministic command-grounding gate for review- and synthesis-proposed skills:
-// Scans BOTH inline backtick spans AND fenced code blocks across ALL non-heading lines of `skill_body`.
-// Rejects the skill if `digest_text` has no command/papercut evidence or if any shell command token
-// does not appear in `digest_text` on word boundaries (case-insensitive).
-@(private = "package")
-review_skill_commands_grounded :: proc(skill_body: string, digest_text: string) -> bool {
-	if strings.trim_space(digest_text) == "" do return false
-	has_cmd_section := strings.contains(digest_text, "## Commands Failed Then Succeeded") ||
-		strings.contains(digest_text, "## Papercuts") ||
-		strings.contains(digest_text, "#### Repeated Failing Commands") ||
-		strings.contains(digest_text, "#### Fail-to-Succeed Patterns")
-	has_digest_backtick := strings.contains(digest_text, "`")
-
-	low_digest := strings.to_lower(digest_text, context.temp_allocator)
-
-	check_single_cmd :: proc(raw_part, low_digest: string, saw_cmd: ^bool) -> bool {
-		span := strings.trim_space(raw_part)
-		if span == "" do return true
-		if strings.has_prefix(span, "$ ") do span = strings.trim_space(span[2:])
-		if span == "" || strings.has_prefix(span, "#") do return true
-
-		fields := strings.fields(span, context.temp_allocator)
-		if len(fields) == 0 do return true
-		fi := 0
-		for fi < len(fields) {
-			tok := fields[fi]
-			eq := strings.index_byte(tok, '=')
-			if eq > 0 && !strings.has_prefix(tok, "-") && !strings.has_prefix(tok, "./") && !strings.has_prefix(tok, "/") {
-				fi += 1
-				continue
-			}
-			break
-		}
-		if fi >= len(fields) do return true
-		raw_cmd := fields[fi]
-		// Do not misclassify function calls like `foo_bar(a, b)` or `pkg.fn(x)` as shell commands.
-		if strings.index_byte(raw_cmd, '(') >= 0 do return true
-		cmd := strings.to_lower(strings.trim_right(raw_cmd, ";|&)"), context.temp_allocator)
-		if cmd == "" do return true
-
-		has_args := fi + 1 < len(fields)
-		if !review_is_known_shell_cmd(cmd) && !has_args do return true
-		if !review_is_known_shell_cmd(cmd) && has_args {
-			looks_cmd := len(cmd) >= 2 && ((cmd[0] >= 'a' && cmd[0] <= 'z') || cmd[0] == '.' || cmd[0] == '/')
-			if !looks_cmd do return true
-		}
-
-		saw_cmd^ = true
-		if review_is_subcmd_cli(cmd) && fi + 1 < len(fields) {
-			sub := strings.to_lower(strings.trim_right(fields[fi + 1], ";|&)"), context.temp_allocator)
-			if len(sub) >= 2 && sub[0] >= 'a' && sub[0] <= 'z' && !strings.contains_any(sub, "/.<>$()") {
-				pair := fmt.tprintf("%s %s", cmd, sub)
-				return review_contains_token_boundary(low_digest, pair)
-			}
-		}
-		return review_contains_token_boundary(low_digest, cmd)
-	}
-
-	check_span :: proc(raw_span, low_digest: string, saw_cmd: ^bool) -> bool {
-		// Split chained shell commands on `&&`, `||`, `|`, and `;` so every command in a pipeline is checked.
-		rest := raw_span
-		for len(rest) > 0 {
-			cut_at := -1
-			skip := 1
-			for i := 0; i < len(rest); i += 1 {
-				b := rest[i]
-				if b == ';' || b == '|' {
-					cut_at = i
-					skip = (b == '|' && i + 1 < len(rest) && rest[i + 1] == '|') ? 2 : 1
-					break
-				}
-				if b == '&' && i + 1 < len(rest) && rest[i + 1] == '&' {
-					cut_at = i
-					skip = 2
-					break
-				}
-			}
-			part := cut_at < 0 ? rest : rest[:cut_at]
-			if !check_single_cmd(part, low_digest, saw_cmd) do return false
-			if cut_at < 0 do break
-			rest = rest[cut_at + skip:]
-		}
-		return true
-	}
-
-	is_shell_fence_lang :: proc(lang: string) -> bool {
-		switch strings.to_lower(strings.trim_space(lang), context.temp_allocator) {
-		case "", "sh", "bash", "zsh", "shell", "console":
-			return true
-		}
-		return false
-	}
-
-	saw_cmd := false
-	in_fence := false
-	fence_marker := ""
-	fence_is_shell := false
-	for raw_line in strings.split_lines(skill_body, context.temp_allocator) {
-		t := strings.trim_space(raw_line)
-		if !in_fence && (strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~")) {
-			in_fence = true
-			fence_marker = t[:3]
-			fence_is_shell = is_shell_fence_lang(t[3:])
-			continue
-		}
-		if in_fence {
-			if strings.has_prefix(t, fence_marker) {
-				in_fence = false
-				fence_marker = ""
-				fence_is_shell = false
-				continue
-			}
-			if fence_is_shell {
-				if !check_span(t, low_digest, &saw_cmd) do return false
-			}
-			continue
-		}
-		if t == "" || strings.has_prefix(t, "#") do continue
-		pos := 0
-		for pos < len(t) {
-			open_rel := strings.index_byte(t[pos:], '`')
-			if open_rel < 0 do break
-			start := pos + open_rel + 1
-			close_rel := strings.index_byte(t[start:], '`')
-			if close_rel < 0 do break
-			span := t[start : start + close_rel]
-			pos = start + close_rel + 1
-			if !check_span(span, low_digest, &saw_cmd) do return false
-		}
-	}
-	// If the skill invokes shell commands, require command/backtick evidence in the digest.
-	if saw_cmd && !has_cmd_section && !has_digest_backtick do return false
-	return true
 }
 
 // Extracts `id` and `change_id` from memory_write_apply's JSON result data.
@@ -4552,23 +4101,6 @@ review_session_record_activity :: proc(session_id: u64, harness, cwd, transcript
 	review_sessions[session_id] = tr
 }
 
-@(private = "file")
-review_track_is_due :: proc(tr: Review_Session_Track) -> bool {
-	if !tr.reviewed {
-		if tr.user_turns >= 2 || tr.tool_calls >= 1 do return true
-		// A 1-prompt session that finished a turn may have real tool calls in its transcript;
-		// let the off-thread digest worker verify d.tool_calls >= 1 once (zero core-thread I/O).
-		return tr.user_turns == 1 && tr.finished_turns >= 1 && !tr.one_turn_checked && tr.transcript_path != ""
-	}
-	// Re-review only when at least 2 new user turns occurred since the last review.
-	return tr.user_turns - tr.last_reviewed_turns >= 2
-}
-
-@(private = "file")
-review_track_needs_tool_check :: proc(tr: Review_Session_Track) -> bool {
-	return !tr.reviewed && tr.user_turns < 2 && tr.tool_calls == 0
-}
-
 @(private = "package")
 review_estimate_tokens :: proc(digest_text: string, inventory_text := "", prompt_bytes := 0) -> int {
 	// Conservative token estimate: ~4 chars/token + the typed /learn prompt + overhead.
@@ -4736,44 +4268,6 @@ review_pending_clear :: proc() {
 }
 
 @(private = "package")
-review_pending_push_front_full :: proc(session_id, harness, cwd, transcript_path: string, incremental, require_tool_calls: bool) {
-	review_pending_ensure()
-	for i := len(review_pending_queue) - 1; i >= 0; i -= 1 {
-		if review_pending_queue[i].session_id == session_id && review_pending_queue[i].paired_full {
-			e := review_pending_queue[i]
-			review_pending_entry_free(&e)
-			ordered_remove(&review_pending_queue, i)
-		}
-	}
-	if len(review_pending_queue) >= REVIEW_PENDING_QUEUE_CAP {
-		// Evict the oldest normal (non-paired_full) queued entry (matching review_pending_enqueue).
-		drop_idx := -1
-		for e, i in review_pending_queue {
-			if !e.paired_full {
-				drop_idx = i
-				break
-			}
-		}
-		if drop_idx < 0 do drop_idx = len(review_pending_queue) - 1
-		dropped := review_pending_queue[drop_idx]
-		log_fln("atlas review: pending queue full (%d), evicting oldest queued session %s", REVIEW_PENDING_QUEUE_CAP, dropped.session_id)
-		review_pending_entry_free(&dropped)
-		ordered_remove(&review_pending_queue, drop_idx)
-	}
-	alloc := runtime.heap_allocator()
-	inject_at(&review_pending_queue, 0, Review_Pending_Entry{
-		session_id         = strings.clone(session_id, alloc),
-		harness            = strings.clone(harness, alloc),
-		cwd                = strings.clone(cwd, alloc),
-		transcript_path    = strings.clone(transcript_path, alloc),
-		incremental        = incremental,
-		require_tool_calls = require_tool_calls,
-		clean_eligible     = false,
-		paired_full        = true,
-	})
-}
-
-@(private = "package")
 review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string, require_tool_calls := false, clean_eligible := false) {
 	review_pending_ensure()
 	// Deduplicate by session_id if already queued as a normal entry.
@@ -4812,30 +4306,6 @@ review_pending_enqueue :: proc(session_id, harness, cwd, transcript_path: string
 	})
 }
 
-@(private = "file")
-review_logged_no_model: bool
-
-@(private = "file")
-review_log_dispatch :: proc(sid: string, out: Review_Dispatch_Outcome) {
-	if review_effective_model() != "" {
-		review_logged_no_model = false
-	}
-	if out.err != "" && !out.busy {
-		if !state.settings.atlas_learns || state.settings.learning_paused || state.settings.review_disabled {
-			return
-		}
-		if out.err == REVIEW_NO_MODEL_MSG {
-			if review_logged_no_model do return
-			review_logged_no_model = true
-		}
-		log_fln("atlas review (session %s): %s", sid, redact_secrets(out.err))
-	} else if out.async_queued {
-		log_fln("atlas review (session %s): queued (digest building off-thread)", sid)
-	} else if out.launched {
-		log_fln("atlas review (session %s): launched (%d est tokens)", sid, out.tokens_used)
-	}
-}
-
 // Called from close_session() on session.closed semantic event.
 // v3: harvests finished runs, cleans up per-session tracking, and records review_last_closed
 // so explicit /learn (`review_run`) without args can target the most recently closed session.
@@ -4865,7 +4335,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 }
 
 // Called from core_loop.odin tick: unconditionally harvests any finished async run
-// (explicit review_run, atlas_investigate, synthesis_run) on the core thread.
+// (explicit review_run, atlas_investigate) on the core thread.
 // v3: NEVER launches or drains automatic idle/closed single-session reviews.
 review_idle_tick :: proc(now := time.Time{}) {
 	_ = now

@@ -93,10 +93,10 @@ atlas_runner_queue_priority_fifo_dedup_cancel_and_core_thread_harvest :: proc(t:
 	occ := atlas_runner_occupy_for_test("test:occupant", .Auto_Investigate)
 	testing.expect(t, occ != nil, "placeholder occupies the slot")
 
-	p1, d1, e1 := atlas_runner_submit(rq_run(root, "synthesis"), .Synthesis, "synthesis", 0)
-	testing.expect(t, e1 == "" && !d1 && p1 == 1, "synthesis queued first in line")
+	p1, d1, e1 := atlas_runner_submit(rq_run(root, "investigate:case_bg"), .Auto_Investigate, "investigate:case_bg", 0)
+	testing.expect(t, e1 == "" && !d1 && p1 == 1, "background run queued first in line")
 	p2, _, _ := atlas_runner_submit(rq_run(root, "investigate:case_auto"), .Auto_Investigate, "investigate:case_auto", 0)
-	testing.expect_value(t, p2, 1) // background investigate outranks legacy synthesis
+	testing.expect_value(t, p2, 2) // FIFO within the background priority
 	p3, _, _ := atlas_runner_submit(rq_run(root, "learn:sess_x"), .Learn, "learn:sess_x", 0)
 	testing.expect_value(t, p3, 1) // a user /learn outranks every background item
 	p4, _, _ := atlas_runner_submit(rq_run(root, "investigate:case_user"), .On_Demand_Investigate, "investigate:case_user", 7001)
@@ -105,7 +105,7 @@ atlas_runner_queue_priority_fifo_dedup_cancel_and_core_thread_harvest :: proc(t:
 	testing.expect_value(t, p5, 3) // FIFO within the /learn priority
 
 	keys := atlas_runner_queue_keys_for_test()
-	want := []string{"investigate:case_user", "learn:sess_x", "learn:sess_y", "investigate:case_auto", "synthesis"}
+	want := []string{"investigate:case_user", "learn:sess_x", "learn:sess_y", "investigate:case_bg", "investigate:case_auto"}
 	testing.expect_value(t, len(keys), len(want))
 	for k, i in want do if i < len(keys) do testing.expectf(t, keys[i] == k, "queue[%d] = %s, want %s", i, keys[i], k)
 
@@ -137,7 +137,7 @@ atlas_runner_queue_priority_fifo_dedup_cancel_and_core_thread_harvest :: proc(t:
 	}
 	testing.expect(t, !review_is_running(), "queue drained by core-thread ticks")
 	got := rq_started_snapshot()
-	want_order := []string{"investigate:case_auto", "investigate:case_user", "learn:sess_x", "synthesis"}
+	want_order := []string{"investigate:case_auto", "investigate:case_user", "learn:sess_x", "investigate:case_bg"}
 	testing.expect_value(t, len(got), len(want_order))
 	for k, i in want_order do if i < len(got) do testing.expectf(t, got[i] == k, "start[%d] = %s, want %s", i, got[i], k)
 	sync.lock(&rq_started_mu)
@@ -213,7 +213,7 @@ rq_drain :: proc() -> bool {
 	return !review_is_running()
 }
 
-// Round 1 P1 #1 / P2 #13: pausing learning cancels every queued Atlas run (/learn, synthesis and
+// Round 1 P1 #1 / P2 #13: pausing learning cancels every queued Atlas run (/learn and
 // investigations all send transcript excerpts) and stops the running one; a run left in the queue
 // when learning is paused another way (the circuit breaker sets the flag) is refused at dequeue.
 // Never-started runs leave a terminal meta.json.
@@ -223,13 +223,13 @@ atlas_runner_pause_cancels_every_queued_run_and_dequeue_rechecks :: proc(t: ^tes
 	root := rq_setup("pause")
 	defer rq_teardown(root)
 
-	occ := atlas_runner_occupy_for_test("synthesis:running", .Synthesis)
+	occ := atlas_runner_occupy_for_test("investigate:running", .Auto_Investigate)
 	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
 	for k in ([]string{"learn:sess_a", "learn:sess_b", "learn:sess_c"}) {
 		_, _, e := atlas_runner_submit(rq_run(root, k), .Learn, k, 0)
 		testing.expectf(t, e == "", "queue %s: %s", k, e)
 	}
-	_, _, _ = atlas_runner_submit(rq_run(root, "synthesis"), .Synthesis, "synthesis", 0)
+	_, _, _ = atlas_runner_submit(rq_run(root, "investigate:case_bg"), .Auto_Investigate, "investigate:case_bg", 0)
 	r, _ := apply_set_learning_paused(Set_Learning_Paused{paused = true}, Caller{kind = .UI})
 	testing.expect(t, r.ok, "pause")
 	q, _, _ := atlas_runner_queue_stats()
@@ -243,7 +243,7 @@ atlas_runner_pause_cancels_every_queued_run_and_dequeue_rechecks :: proc(t: ^tes
 
 	// Dequeue re-check: learning paused directly (the breaker path) with runs still queued.
 	state.settings.learning_paused = false
-	occ2 := atlas_runner_occupy_for_test("synthesis:running2", .Synthesis)
+	occ2 := atlas_runner_occupy_for_test("investigate:running2", .Auto_Investigate)
 	if !testing.expect(t, occ2 != nil, "placeholder occupies the slot again") do return
 	for k in ([]string{"learn:sess_d", "learn:sess_e", "learn:sess_f"}) do _, _, _ = atlas_runner_submit(rq_run(root, k), .Learn, k, 0)
 	state.settings.learning_paused = true

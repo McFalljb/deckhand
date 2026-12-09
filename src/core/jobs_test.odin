@@ -403,16 +403,3 @@ jobs_wait_for_a_handover :: proc(t: ^testing.T) {
 		}
 	}
 }
-
-@(test)
-job_effective_model_is_explicit_only :: proc(t: ^testing.T) {
-	old_state := state
-	defer state = old_state
-	state = {}
-	state.settings.agent_model = "openai/gpt-5"
-	state.settings.review_model = "anthropic/claude-haiku-4-5"
-
-	// The opt-in weekly curator job is gone (PR 6): no job inherits the Atlas models.
-	testing.expect_value(t, job_effective_model(Job_Def{id = "atlas-weekly-curator", model = ""}), "")
-	testing.expect_value(t, job_effective_model(Job_Def{id = "daily-check", model = " google/gemini-2.5-flash "}), "google/gemini-2.5-flash")
-}

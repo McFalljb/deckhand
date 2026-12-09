@@ -652,7 +652,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 
 	inv := review_format_inventory_from_snapshot(
 		ctx.inv_snap, context.temp_allocator, nil,
-		multi_proj ? "" : single_proj, include_skills = true, strict_human_sources = false,
+		multi_proj ? "" : single_proj, include_skills = true,
 		global_only = multi_proj || single_proj == "",
 	)
 	pb := strings.builder_make(context.temp_allocator)

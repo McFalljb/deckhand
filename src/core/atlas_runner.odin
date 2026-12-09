@@ -1,8 +1,8 @@
 package core
 
 // Shared Atlas runner (Self-Improving Harness v3, PR 4): the single execution slot every Atlas
-// LLM run uses (on-demand Investigate, explicit /learn `review_run`, budgeted auto-investigate,
-// legacy `synthesis_run`), its spawn + NDJSON harvest, provider isolation (pure text-in,
+// LLM run uses (on-demand Investigate, explicit /learn `review_run`, budgeted auto-investigate),
+// its spawn + NDJSON harvest, provider isolation (pure text-in,
 // JSON-out pi with at most one providing extension and no skills / context files / prompt
 // templates / themes), daily token budget reservation, and Immediate Harness Health.
 //
@@ -25,14 +25,12 @@ import jg "../jsonguard"
 
 // ---- daily token budget (<data_dir>/metrics/review-budget.json, 0600, rolling 24h) ----
 
-SYNTH_BUDGET_SHARE_PCT :: 30
-
 @(private = "file")
 Review_Budget_Entry :: struct {
 	ts:         i64,
 	tokens:     int,
 	session_id: string,
-	kind:       string, // "" / "review" | "synthesis" | "investigate"
+	kind:       string, // "" / "review" | "investigate" | "auto_investigate" ("synthesis": retired, still counted)
 }
 
 @(private = "package")
@@ -220,37 +218,6 @@ review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, 
 	return review_budget_save(path, entries[:])
 }
 
-// Atomically reserves `tokens` ONLY when BOTH `tokens` AND `headroom_tokens` fit inside `daily_budget`.
-// Used by the Human_Lessons pass so it never starves the paired Full review pass when only 1 slot remains.
-@(private = "package")
-review_budget_try_reserve_with_headroom :: proc(
-	path: string,
-	daily_budget, tokens, headroom_tokens: int,
-	session_id, kind: string,
-) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	if used >= daily_budget || used + tokens + max(0, headroom_tokens) > daily_budget {
-		return false, fmt.tprintf("insufficient daily review budget for both passes (%d/%d tokens used in last 24h)", used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-		kind       = kind,
-	})
-	return review_budget_save(path, entries[:])
-}
-
 // Daily-budget headroom always left for on-demand runs when an opt-in auto-investigation reserves.
 ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS :: 25_000
 ATLAS_AUTO_INVESTIGATE_PER_DAY :: 1
@@ -307,80 +274,6 @@ review_budget_auto_investigations_24h :: proc(path: string) -> int {
 	n := 0
 	for e in entries do if e.kind == "auto_investigate" do n += 1
 	return n
-}
-
-// Maximum 24h token budget available to cluster-backed pattern synthesis (<= 30% of daily review budget).
-review_budget_synthesis_cap :: proc(daily_budget := 0) -> int {
-	b := daily_budget > 0 ? daily_budget : review_daily_budget()
-	return (b * SYNTH_BUDGET_SHARE_PCT) / 100
-}
-
-// Tokens spent by pattern synthesis in the rolling 24h window.
-review_budget_synthesis_used_24h :: proc() -> (used: int, err: string) {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	if lerr != "" do return 0, lerr
-	for e in entries {
-		if e.kind == "synthesis" do used += e.tokens
-	}
-	return used, ""
-}
-
-// Checks whether synthesis has room under BOTH the 30% synthesis cap and the overall 24h review budget.
-review_budget_synthesis_has_room :: proc(estimated_tokens: int) -> (ok: bool, synth_used, synth_cap, total_used, total_budget: int, err: string) {
-	total_budget = review_daily_budget()
-	synth_cap = review_budget_synthesis_cap(total_budget)
-	sync.lock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(review_budget_path(), now, context.temp_allocator)
-	sync.unlock(&review_budget_mu)
-	if lerr != "" do return false, 0, synth_cap, 0, total_budget, lerr
-	for e in entries {
-		if e.kind == "investigate" do continue
-		total_used += e.tokens
-		if e.kind == "synthesis" do synth_used += e.tokens
-	}
-	if total_used >= total_budget || (estimated_tokens > 0 && total_used + estimated_tokens > total_budget) {
-		return false, synth_used, synth_cap, total_used, total_budget, ""
-	}
-	if synth_used >= synth_cap || (estimated_tokens > 0 && synth_used + estimated_tokens > synth_cap) {
-		return false, synth_used, synth_cap, total_used, total_budget, ""
-	}
-	return true, synth_used, synth_cap, total_used, total_budget, ""
-}
-
-// Worker-safe atomic budget check + reservation for pattern synthesis (<= 30% of rolling 24h budget).
-@(private = "package")
-review_budget_try_reserve_synthesis_path :: proc(path: string, daily_budget, tokens: int, cluster_sig: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	total_used := 0
-	synth_used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		total_used += e.tokens
-		if e.kind == "synthesis" do synth_used += e.tokens
-	}
-	synth_cap := review_budget_synthesis_cap(daily_budget)
-	if synth_used >= synth_cap || synth_used + tokens > synth_cap {
-		return false, fmt.tprintf("synthesis 24h budget cap exhausted (%d/%d tokens used; 30%% of %d)", synth_used, synth_cap, daily_budget)
-	}
-	if total_used >= daily_budget || total_used + tokens > daily_budget {
-		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", total_used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(cluster_sig),
-		kind       = "synthesis",
-	})
-	return review_budget_save(path, entries[:])
 }
 
 // ---- Immediate Harness Health (structured NDJSON auth + 3-strike outcome circuit breaker) ----
@@ -940,8 +833,6 @@ Review_Async_Run :: struct {
 	timed_out:        bool,
 	runner_spawned:   bool,   // true ONLY after posix_spawn succeeds (or a test LLM hook actually executes)
 	json_mode:        bool,   // true ONLY when spawned with `--mode json` (NDJSON stdout)
-	// Non-nil when this review slot is running cluster-backed pattern synthesis (lowest priority).
-	synth_ctx:        ^Synth_Async_Context,
 	// Non-nil when this review slot is running a user-requested problem investigation.
 	investigate_ctx:  ^Investigate_Async_Context,
 	timeout_override: time.Duration, // 0 = use review_run_timeout
@@ -996,10 +887,6 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 		r.th = nil
 	}
 	alloc := runtime.heap_allocator()
-	if r.synth_ctx != nil {
-		synth_async_context_free(r.synth_ctx)
-		r.synth_ctx = nil
-	}
 	if r.investigate_ctx != nil {
 		investigate_async_context_free(r.investigate_ctx)
 		r.investigate_ctx = nil
@@ -1234,10 +1121,6 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 		if !investigate_worker_prepare(r) {
 			return
 		}
-	} else if r.synth_ctx != nil {
-		if !synth_worker_prepare(r) {
-			return
-		}
 	} else if r.needs_digest {
 		if !review_worker_prepare(r) {
 			return
@@ -1383,8 +1266,8 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 //
 // One run executes at a time (review_current_run). Everything else waits in atlas_runner_queue,
 // ordered by (priority, enqueue seq): FIFO within a priority, and a queued user run (on-demand
-// Investigate, explicit /learn) always starts before queued background work (auto-investigate,
-// legacy synthesis). A running run is never pre-empted. The queue is bounded
+// Investigate, explicit /learn) always starts before queued background work (auto-investigate).
+// A running run is never pre-empted. The queue is bounded
 // (ATLAS_RUNNER_QUEUE_CAP); when it is full, queued background items are evicted to make room for
 // a user run, and only a queue holding nothing but user runs refuses a new one.
 //
@@ -1406,7 +1289,6 @@ Atlas_Run_Priority :: enum u8 {
 	On_Demand_Investigate = 1,
 	Learn                 = 2,
 	Auto_Investigate      = 3,
-	Synthesis             = 4,
 }
 
 @(private = "package")
@@ -1482,7 +1364,7 @@ atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
 	if r.priority == .Auto_Investigate { // an on-demand join promotes the priority: no auto gates then
 		if !state.settings.atlas_auto_investigate do return "auto-investigation was turned off"
 		if atlas_health_is_paused_for(r.model) do return "Harness Health is paused for the investigator model"
-	} else if r.investigate_ctx == nil && r.synth_ctx == nil && r.needs_digest {
+	} else if r.investigate_ctx == nil && r.needs_digest {
 		if state.settings.review_disabled do return "end-of-session review is disabled"
 	}
 	return ""
@@ -1658,7 +1540,7 @@ atlas_runner_finalize_unstarted :: proc(r: ^Review_Async_Run, why: string, emit 
 	ended := time.now()._nsec / 1_000_000_000
 	r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
 	if r.investigate_ctx == nil && r.run_dir != "" && r.meta_path != "" {
-		// /learn and synthesis harvests do not rewrite meta for a run that never started: record
+		// /learn harvests do not rewrite meta for a run that never started: record
 		// the terminal state here so the run directory never keeps saying "running"/"queued".
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
 	}
@@ -1679,8 +1561,6 @@ atlas_runner_harvest_one :: proc(r: ^Review_Async_Run) {
 	if r.investigate_ctx != nil {
 		res = investigate_harvest_run(r)
 		has_res = true
-	} else if r.synth_ctx != nil {
-		synth_harvest_run(r)
 	} else {
 		review_harvest_run(r)
 	}
@@ -1807,7 +1687,7 @@ review_shutdown :: proc() {
 }
 
 // Learning turned off or paused (by the user or the circuit breaker): stops the running Atlas
-// run and cancels every queued one. Every kind (/learn, investigations, synthesis) sends
+// run and cancels every queued one. Every kind (/learn, investigations) sends
 // transcript excerpts to a model, so none may start afterwards. Core thread only.
 @(private = "package")
 atlas_runner_stop_learning_runs :: proc() {
@@ -1840,21 +1720,6 @@ atlas_runner_cancel_where :: proc(pred: proc(r: ^Review_Async_Run) -> bool, stop
 @(private = "package")
 review_is_running :: proc() -> bool {
 	return sync.atomic_load(&review_run_active)
-}
-
-// Returns true if the shared execution slot is currently running pattern synthesis.
-review_is_synthesis_running :: proc() -> bool {
-	if !sync.atomic_load(&review_run_active) do return false
-	sync.lock(&review_runner_mu)
-	defer sync.unlock(&review_runner_mu)
-	return review_current_run != nil && review_current_run.synth_ctx != nil
-}
-
-// Queues lowest-priority legacy pattern synthesis (dedup key "synthesis").
-@(private = "package")
-review_slot_launch_synthesis :: proc(r: ^Review_Async_Run) -> (position: int, err: string) {
-	pos, _, serr := atlas_runner_submit(r, .Synthesis, "synthesis", 0)
-	return pos, serr
 }
 
 // Installs an inert placeholder as the running run so tests can exercise queue ordering
@@ -1946,7 +1811,7 @@ review_launch_preflight :: proc() -> string {
 	return ""
 }
 
-// Builds pure text-in, JSON-out pi CLI arguments for Atlas runs (reviews, synthesis, investigations).
+// Builds pure text-in, JSON-out pi CLI arguments for Atlas runs (reviews, investigations).
 // All three pass --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills
 // --no-context-files --no-prompt-templates --no-themes plus at most one -e <provider_ext>.
 @(private = "package")

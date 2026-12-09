@@ -3,9 +3,8 @@ package core
 // Atlas A5: Weekly Curator Report, Editable Curator Prompt & Stale-Skill Lifecycle (#192 A5).
 //
 // Storage layout:
-//   - Editable prompt: <notes_root>/prompts/curator.md (0600, O_NOFOLLOW, auto-seeded if missing,
-//     tracked as kind=.Prompt id="prompt:curator.md" in the shared ledger, protected from non-local
-//     writes by review_prompt_write_allowed).
+//   - No prompt file: the LLM curator job is gone (PR 6), so prompts/curator.md is no longer
+//     seeded; curator_report's prompt_seeded JSON field stays and is always false.
 //   - Curator run state: <data_dir>/metrics/curator-state.json (0600, O_NOFOLLOW, atomic, jsonguard;
 //     guarantees the first curator run is strictly report-only even if apply_archival is requested).
 //
@@ -65,56 +64,8 @@ CURATOR_NORTH_STAR_TOP_LIMIT :: 5
 CURATOR_USAGE_LOG_MAX_BYTES :: 4 * 1024 * 1024
 CURATOR_STATE_MAX_BYTES :: 64 * 1024
 
-CURATOR_DEFAULT_PROMPT :: `# Atlas Weekly Curator Prompt
-
-You are summarizing a deterministic weekly report of Deckhand's memory, skills, papercuts,
-instruction rules, and undo rates. Follow these rules without exception:
-
-1. **Report before acting:** Present stale skills, rule pruning candidates, and drift lint warnings
-   clearly with evidence before proposing any change.
-2. **Never delete user work:** User-authored, pinned, and locked skills or memories are permanent.
-   Stale agent skills are archived (never deleted) and remain recoverable via one-click undo.
-3. **Prefer subtraction:** Propose pruning uncited 90-day rules and deduplicating cross-harness
-   instruction drift before adding new instructions.
-4. **Highlight safety loosening:** Any proposal that removes or weakens a safety constraint must
-   be explicitly highlighted for local user approval.
-`
-
 @(private = "file")
 curator_mu: sync.Mutex
-
-// ---- editable curator prompt (<notes_root>/prompts/curator.md) ----
-
-curator_prompt_path :: proc(allocator := context.temp_allocator) -> string {
-	pdir := review_prompts_dir(context.temp_allocator)
-	if pdir == "" do return ""
-	return fmt.aprintf("%s/curator.md", pdir, allocator = allocator)
-}
-
-// Auto-seeds <notes_root>/prompts/curator.md (0600 O_NOFOLLOW) if missing and tracks it
-// in the shared ledger as kind=.Prompt, id="prompt:curator.md".
-curator_ensure_prompt_seeded :: proc(allocator := context.temp_allocator) -> (path: string, seeded: bool, err: string) {
-	pdir_raw := review_prompts_dir(context.temp_allocator)
-	if pdir_raw == "" do return "", false, "notes root is not configured"
-	pdir, derr := memory_ensure_dir_nofollow(pdir_raw)
-	if derr != "" do return "", false, derr
-
-	abs := fmt.aprintf("%s/curator.md", pdir, allocator = allocator)
-	_, exists, rerr := memory_read_text_nofollow(abs)
-	if rerr != "" do return "", false, rerr
-
-	if !exists {
-		if wok, werr := memory_write_atomic(pdir, abs, CURATOR_DEFAULT_PROMPT); !wok {
-			return "", false, werr
-		}
-		seeded = true
-	}
-
-	if !ledger_has_entry("prompt:curator.md") {
-		_, _, _ = ledger_record_internal("prompt:curator.md", .Prompt, abs, "baseline", "seed editable curator prompt", "seed prompts/curator.md")
-	}
-	return abs, seeded, ""
-}
 
 // ---- retired opt-in weekly curator job (PR 6) ----
 
@@ -1424,7 +1375,6 @@ curator_collect_search_health :: proc(now_ts: i64 = 0) -> (sh: Curator_Search_He
 
 Curator_Report_Data :: struct {
 	generated_ts:            i64,
-	prompt_seeded:           bool,
 	first_run_report_only:   bool,
 	applied_archival:        bool,
 	ledger_stats:            [Ledger_Kind]Ledger_Kind_Weekly_Stat,
@@ -1473,17 +1423,6 @@ curator_build_report :: proc(
 	rep.mods = make([dynamic]Curator_Mod_Row, allocator)
 	rep.high_undo_areas = make([dynamic]string, allocator)
 	rep.papercut_hotspots = make([dynamic]string, allocator)
-
-	// 0. Ensure editable curator prompt is seeded & ledger-tracked.
-	_, seeded, perr := curator_ensure_prompt_seeded(context.temp_allocator)
-	if perr != "" {
-		// Non-fatal if notes root is not configured yet in minimal test environments,
-		// only surface error if notes root is configured and seeding failed.
-		if memory_notes_root_dir(context.temp_allocator) != "" {
-			return rep, perr
-		}
-	}
-	rep.prompt_seeded = seeded
 
 	// Track first-run safety guard: first curator run is ALWAYS report-only.
 	sync.lock(&curator_mu)
@@ -1915,8 +1854,8 @@ curator_report_apply :: proc(c: Curator_Report, caller: Caller) -> (Result, bool
 	drift_warnings := len(rep.drift_report.duplicates) + len(rep.drift_report.contradictions) + len(rep.drift_report.over_budget) + len(rep.drift_report.subagent_issues)
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"generated_ts":%d,"prompt_seeded":%v,"first_run_report_only":%v,"applied_archival":%v,"ledger":{{`,
-		rep.generated_ts, rep.prompt_seeded, rep.first_run_report_only, rep.applied_archival)
+	fmt.sbprintf(&b, `{{"generated_ts":%d,"prompt_seeded":false,"first_run_report_only":%v,"applied_archival":%v,"ledger":{{`,
+		rep.generated_ts, rep.first_run_report_only, rep.applied_archival)
 	for k, ki in Ledger_Kind {
 		if ki > 0 do strings.write_byte(&b, ',')
 		st := rep.ledger_stats[k]

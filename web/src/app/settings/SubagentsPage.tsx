@@ -199,14 +199,14 @@ export function SubagentsPage() {
         name="Subagents"
         head={
           <>
-            <div class="md-chips" role="group" aria-label="Subagent filter">
+            <div class="set-md-chips" role="group" aria-label="Subagent filter">
               {SUB_FILTERS.map(([f, lbl]) => (
-                <button type="button" aria-pressed={filter === f ? "true" : "false"} class={"md-chip" + (filter === f ? " on" : "")} onClick={() => setFilter(f)}>
+                <button type="button" aria-pressed={filter === f ? "true" : "false"} class={"set-md-chip" + (filter === f ? " on" : "")} onClick={() => setFilter(f)}>
                   {f === "archived" && data?.archived.length ? `${lbl} (${data.archived.length})` : lbl}
                 </button>
               ))}
             </div>
-            <input type="search" class="atlas-search-input md-search" placeholder="Filter subagents…" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
+            <input type="search" class="atlas-search-input set-md-search" placeholder="Filter subagents…" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
           </>
         }
         rows={rows}

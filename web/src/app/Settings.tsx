@@ -246,7 +246,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           <IconButton icon="back" label="Back" run={() => (item ? item.back() : sec && !q ? setPhoneSection(null) : onClose())} />
           <span class="bar-title">{item ? item.title : sec && !q ? sec.name : "Settings"}</span>
         </header>
-        <div class={"set-body" + (item ? " md-item" : "")} ref={body}>
+        <div class={"set-body" + (item ? " set-md-item" : "")} ref={body}>
           {item ? null : searchBox}
           {!set ? (
             <p class="empty">Loading…</p>

@@ -82,7 +82,7 @@ export function PoliciesPage() {
       <p class="muted small">Runtime policies watch pi, Claude Code and Codex tabs for error or retry loops, with no extra model calls. Creating, editing and turning policies on or off are at your Mac.</p>
       <MasterDetail
         name="Policies"
-        head={<div class="md-group">POLICIES ({policies.length})</div>}
+        head={<div class="set-md-group">POLICIES ({policies.length})</div>}
         rows={rows}
         current={current}
         onSelect={setChosen}

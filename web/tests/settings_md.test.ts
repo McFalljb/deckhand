@@ -83,10 +83,10 @@ async function open(bundle: any, root: FakeElement, app: any, section: string) {
   await flush();
   await flush();
 }
-const rowTitles = (root: FakeElement) => root.all("md-row").map((r) => text(r.one("md-row-title")));
-const chip = (root: FakeElement, label: string) => root.find((el) => el.hasClass("md-chip") && text(el) === label);
-const row = (root: FakeElement, title: string) => root.all("md-row").find((r) => text(r.one("md-row-title")) === title);
-const headActions = (root: FakeElement) => (root.one("md-head")?.findAll((el) => el.localName === "button") ?? []).map((b) => ({ label: text(b), disabled: b.disabled, title: b.getAttribute("title") ?? "" }));
+const rowTitles = (root: FakeElement) => root.all("set-md-row").map((r) => text(r.one("set-md-row-title")));
+const chip = (root: FakeElement, label: string) => root.find((el) => el.hasClass("set-md-chip") && text(el) === label);
+const row = (root: FakeElement, title: string) => root.all("set-md-row").find((r) => text(r.one("set-md-row-title")) === title);
+const headActions = (root: FakeElement) => (root.one("set-md-head")?.findAll((el) => el.localName === "button") ?? []).map((b) => ({ label: text(b), disabled: b.disabled, title: b.getAttribute("title") ?? "" }));
 
 test("Skills (desktop): list and detail panes, the body stops scrolling, the sticky header holds the actions greyed At your Mac", async () => {
   const bundle = await loadBundle(EXPORTS);
@@ -96,18 +96,18 @@ test("Skills (desktop): list and detail panes, the body stops scrolling, the sti
     assert.ok(root.one("set-body")!.hasClass("md"), "the page body is the master-detail's frame");
     const md = root.one("set-md")!;
     assert.equal(md.getAttribute("data-layout"), "desktop");
-    assert.ok(has(md.one("md-list")) && has(md.one("md-detail")), "both panes");
+    assert.ok(has(md.one("set-md-list")) && has(md.one("set-md-detail")), "both panes");
     // "All": archived skills are left out, as the window does
     assert.deepEqual(rowTitles(root), ["release-notes", "learned-one", "adopted-one", "old-one", "native-one"]);
     // the first is shown; its header (title, badges, actions) sits on top of the detail
-    const head = root.one("md-head")!;
-    assert.equal(head.parentNode === root.one("md-detail"), true, "the header is the detail pane's own, first child");
-    assert.equal(text(head.one("md-title")), "release-notes");
+    const head = root.one("set-md-head")!;
+    assert.equal(head.parentNode === root.one("set-md-detail"), true, "the header is the detail pane's own, first child");
+    assert.equal(text(head.one("set-md-title")), "release-notes");
     assert.match(text(head), /Locked/);
     assert.deepEqual(headActions(root), [{ label: "Delete…", disabled: true, title: "At your Mac" }]);
-    assert.match(text(head.one("md-actions")), /At your Mac/);
+    assert.match(text(head.one("set-md-actions")), /At your Mac/);
     // more information per item
-    const facts = text(root.one("md-facts"));
+    const facts = text(root.one("set-md-facts"));
     for (const f of ["Created by", "You", "Status", "Active", "Version", "v2", "Uses", "3 uses", "Last used", "Never", "Harnesses", "All harnesses", "Projects", "All projects", "Path", "/n/skills/release-notes/SKILL.md"]) assert.ok(facts.includes(f), `the facts say ${f}`);
     // a native skill: Adopt… and Delete…, at the Mac
     row(root, "native-one")!.click();
@@ -121,7 +121,7 @@ test("Skills: the window's filters (Stale, Archived, Atlas learned = created_by 
   await withDom(bundle, async ({ root }) => {
     const { app, commands } = makeApp({ sections: { webset }, onRun: answers() });
     await open(bundle, root, app, "skills");
-    assert.deepEqual(root.all("md-chip").map(text), ["All", "Deckhand", "Native", "Atlas learned", "Shadowed", "Stale", "Archived"]);
+    assert.deepEqual(root.all("set-md-chip").map(text), ["All", "Deckhand", "Native", "Atlas learned", "Shadowed", "Stale", "Archived"]);
     chip(root, "Deckhand")!.click();
     await flush();
     assert.deepEqual(rowTitles(root), ["release-notes", "learned-one", "adopted-one", "old-one"]);
@@ -134,17 +134,17 @@ test("Skills: the window's filters (Stale, Archived, Atlas learned = created_by 
     chip(root, "Archived")!.click();
     await flush();
     assert.deepEqual(rowTitles(root), ["gone-one", "was-deckhand", "was-native"], "archived, then removed (newest first); a restored one is gone");
-    assert.deepEqual(root.all("md-group").map(text), ["Archived", "Removed"]);
+    assert.deepEqual(root.all("set-md-group").map(text), ["Archived", "Removed"]);
     const wasNative = text(row(root, "was-native"));
     assert.match(wasNative, /Native/);
     assert.match(wasNative, /Removed /);
     assert.match(text(row(root, "was-deckhand")), /Deckhand/);
-    assert.equal(text(root.one("md-title")), "gone-one");
+    assert.equal(text(root.one("set-md-title")), "gone-one");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}:${a.title}`), ["Restore:true:At your Mac", "Delete permanently…:true:At your Mac"]);
     row(root, "was-native")!.click();
     await flush();
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Restore:true", "Delete permanently…:true"]);
-    assert.ok(root.all("md-row").every((r) => r.hasClass("dim")), "archived rows are dimmed");
+    assert.ok(root.all("set-md-row").every((r) => r.hasClass("dim")), "archived rows are dimmed");
     // read-only: only reads went out
     assert.deepEqual([...new Set(commands.map((c) => c.type))].sort(), ["adoption_list", "skills_inventory", "web_settings"]);
   });
@@ -159,7 +159,7 @@ test("Skills (tablet, 761-1080 px): the same two panes with the narrower list", 
     const md = root.one("set-md")!;
     assert.equal(md.getAttribute("data-layout"), "tablet");
     assert.ok(md.hasClass("tablet"));
-    assert.ok(has(md.one("md-list")) && has(md.one("md-detail")));
+    assert.ok(has(md.one("set-md-list")) && has(md.one("set-md-detail")));
   });
   const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
   assert.match(css, /\.set-md \{[^}]*grid-template-columns: 320px minmax\(0, 1fr\)/);
@@ -174,30 +174,30 @@ test("Skills (phone): the list screen, then an item's screen with Back in the ph
     await open(bundle, root, app, "skills");
     let md = root.one("set-md")!;
     assert.equal(md.getAttribute("data-layout"), "phone");
-    assert.ok(has(md.one("md-list")) && !has(md.one("md-detail")), "the list alone");
+    assert.ok(has(md.one("set-md-list")) && !has(md.one("set-md-detail")), "the list alone");
     assert.equal(text(root.one("bar-title")), "Skills");
     row(root, "learned-one")!.click();
     await flush();
     md = root.one("set-md")!;
-    assert.ok(!has(md.one("md-list")) && has(md.one("md-detail")), "the item alone");
+    assert.ok(!has(md.one("set-md-list")) && has(md.one("set-md-detail")), "the item alone");
     assert.equal(text(root.one("bar-title")), "learned-one");
     assert.equal(has(root.one("set-heading")) || has(root.one("set-search")), false, "the item's screen has no heading or search");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Delete…:true"]);
     root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Back")!.click();
     await flush();
     assert.equal(text(root.one("bar-title")), "Skills");
-    assert.ok(has(root.one("md-list")) && !has(root.one("md-detail")), "back at the list");
+    assert.ok(has(root.one("set-md-list")) && !has(root.one("set-md-detail")), "back at the list");
     assert.equal(rowTitles(root).length, 5);
   });
   const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
-  assert.match(css, /\.md-head \{[^}]*position: sticky; top: 0/);
-  assert.match(css, /\.settings-phone \.md-row \{[^}]*min-height: var\(--tap\)/);
-  assert.match(css, /\.settings-phone \.md-chip \{[^}]*min-height: var\(--tap\)/);
-  assert.match(css, /\.settings-phone \.md-head \.btn\.small \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /\.set-md-head \{[^}]*position: sticky; top: 0/);
+  assert.match(css, /\.settings-phone \.set-md-row \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /\.settings-phone \.set-md-chip \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /\.settings-phone \.set-md-head \.btn\.small \{[^}]*min-height: var\(--tap\)/);
   assert.match(css, /--tap: 44px/);
   // long text: a box of bounded height that scrolls natively; the panes scroll on their own
-  assert.match(css, /\.md-scroll \{[^}]*max-height: clamp\([^}]*overflow: auto/);
-  assert.match(css, /\.md-list, \.md-detail \{[^}]*overflow-y: auto/);
+  assert.match(css, /\.set-md-scroll \{[^}]*max-height: clamp\([^}]*overflow: auto/);
+  assert.match(css, /\.set-md-list, \.set-md-detail \{[^}]*overflow-y: auto/);
   assert.match(css, /\.set-col\.md \{[^}]*width: min\(1280px, 100%\)/);
 });
 
@@ -208,18 +208,18 @@ test("Subagents: rows lead with the slug; details carry model, thinking, harness
     const { app } = makeApp({ sections: { webset }, onRun: answers({ subagent_profiles_get: { ok: true, data: { ...SUBAGENTS, archived } } }) });
     await open(bundle, root, app, "subagents");
     assert.deepEqual(rowTitles(root), ["reviewer", "my-helper"], "slugs, not titles");
-    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
+    assert.deepEqual(root.all("set-md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
     row(root, "my-helper")!.click();
     await flush();
-    assert.equal(text(root.one("md-title")), "my-helper");
-    const facts = text(root.one("md-facts"));
+    assert.equal(text(root.one("set-md-title")), "my-helper");
+    const facts = text(root.one("set-md-facts"));
     for (const f of ["Slug", "Title", "The my-helper title", "Model", "openai/gpt", "Thinking", "Harnesses", "Claude", "Skills", "release-notes", "MCP", "github"]) assert.ok(facts.includes(f), `the facts say ${f}`);
-    assert.ok(has(root.one("md-scroll")), "its .md in a scroll box");
+    assert.ok(has(root.one("set-md-scroll")), "its .md in a scroll box");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Clone…:true", "Delete…:true"]);
     chip(root, "Archived (1)")!.click();
     await flush();
     assert.deepEqual(rowTitles(root), ["old-helper"]);
-    assert.match(text(root.all("md-row")[0]), /Archived /);
+    assert.match(text(root.all("set-md-row")[0]), /Archived /);
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Restore:true", "Delete permanently…:true"]);
   });
   // an older core: no `archived` in the reply means none
@@ -228,8 +228,8 @@ test("Subagents: rows lead with the slug; details carry model, thinking, harness
     await open(bundle, root, app, "subagents");
     chip(root, "Archived")!.click();
     await flush();
-    assert.equal(root.all("md-row").length, 0);
-    assert.match(text(root.one("md-list")), /No archived subagents\./);
+    assert.equal(root.all("set-md-row").length, 0);
+    assert.match(text(root.one("set-md-list")), /No archived subagents\./);
   });
 });
 
@@ -242,33 +242,33 @@ test("Policies: no \"(pi only)\"; a master-detail whose header holds Edit and Di
     assert.match(body, /Runtime Policies & Guardrails/);
     assert.doesNotMatch(body, /pi only/);
     assert.match(body, /pi, Claude Code and Codex/);
-    assert.equal(text(root.one("md-title")), "p1");
+    assert.equal(text(root.one("set-md-title")), "p1");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Edit:true", "Disable:true"]);
-    const facts = text(root.one("md-facts"));
+    const facts = text(root.one("set-md-facts"));
     assert.match(facts, /KindExact retry blocker/, "a friendly kind");
     assert.match(facts, /HarnessesClaude Code, Codex/);
     assert.match(facts, /ProjectsAll projects/);
-    assert.match(text(root.one("md-head")), /Exact retry blocker/, "the kind in the header");
-    assert.match(text(root.one("md-detail")), /After 3 identical tool calls in a row, Deckhand sends the agent a short reminder to read the error before retrying\./, "what it does");
-    assert.equal(text(root.all("md-row")[0].one("md-row-sub")), "Exact retry blocker");
+    assert.match(text(root.one("set-md-head")), /Exact retry blocker/, "the kind in the header");
+    assert.match(text(root.one("set-md-detail")), /After 3 identical tool calls in a row, Deckhand sends the agent a short reminder to read the error before retrying\./, "what it does");
+    assert.equal(text(root.all("set-md-row")[0].one("set-md-row-sub")), "Exact retry blocker");
   });
   // a guardrail: its rule by name, and what it does
   await withDom(bundle, async ({ root }) => {
     const guard = { id: "g1", kind: "command_guard", rule: "prefer_rg_over_grep", enabled: true, threshold: 1, max_triggers_per_session: 3, scope_projects: "/u/app", scope_harnesses: "", scope_models: "" };
     const { app } = makeApp({ sections: { webset }, onRun: answers({ policy_list: { ok: true, data: { count: 1, policies: [guard] } } }) });
     await open(bundle, root, app, "policies");
-    assert.equal(text(root.all("md-row")[0].one("md-row-sub")), "Command guardrail · Prefer rg over grep");
-    const facts = text(root.one("md-facts"));
+    assert.equal(text(root.all("set-md-row")[0].one("set-md-row-sub")), "Command guardrail · Prefer rg over grep");
+    const facts = text(root.one("set-md-facts"));
     assert.match(facts, /RulePrefer rg over grep/);
     assert.match(facts, /HarnessesAll: pi, Claude Code and Codex/);
     assert.match(facts, /Projectsapp/);
-    assert.match(text(root.one("md-detail")), /Steps in when an agent runs a command this rule covers: prefer rg over grep\./);
-    assert.doesNotMatch(text(root.one("md-detail")), /command_guard|prefer_rg_over_grep/, "no raw ids");
+    assert.match(text(root.one("set-md-detail")), /Steps in when an agent runs a command this rule covers: prefer rg over grep\./);
+    assert.doesNotMatch(text(root.one("set-md-detail")), /command_guard|prefer_rg_over_grep/, "no raw ids");
   });
   await withDom(bundle, async ({ root }) => {
     const { app } = makeApp({ sections: { webset }, onRun: answers({ policy_list: { ok: true, data: { count: 0, policies: [] } } }) });
     await open(bundle, root, app, "policies");
-    assert.match(text(root.one("md-list")), /No runtime policies yet\. Create one at your Mac\./);
+    assert.match(text(root.one("set-md-list")), /No runtime policies yet\. Create one at your Mac\./);
     assert.doesNotMatch(text(root.one("set-body")), /pi only|pi runtime/);
   });
 });
@@ -279,8 +279,8 @@ test("Mods: a master-detail whose header Disable sends mod_disable (a browser ma
     const { app, commands } = makeApp({ sections: { webset }, onRun: answers() });
     await open(bundle, root, app, "mods");
     assert.equal(root.one("set-md")!.getAttribute("data-md"), "Mods");
-    assert.equal(text(root.one("md-title")), "Mod One");
-    root.one("md-head")!.find((el) => el.localName === "button" && text(el) === "Disable")!.click();
+    assert.equal(text(root.one("set-md-title")), "Mod One");
+    root.one("set-md-head")!.find((el) => el.localName === "button" && text(el) === "Disable")!.click();
     await flush();
     assert.ok(commands.some((c) => c.type === "mod_disable" && c.id === "m1"));
   });
@@ -377,15 +377,15 @@ test("Skills: the Deckhand badge (Created by You), Sync updated files at the Mac
   await withDom(bundle, async ({ root }) => {
     const { app } = makeApp({ sections: { webset }, onRun: answers({ skills_inventory: { ok: true, data: inv }, adoption_list: { ok: true, data: adoptions } }) });
     await open(bundle, root, app, "skills");
-    const head = text(root.one("md-head"));
+    const head = text(root.one("set-md-head"));
     assert.match(head, /Deckhand/);
     assert.doesNotMatch(head, /User/);
-    assert.match(text(root.one("md-facts")), /Created byYou/);
+    assert.match(text(root.one("set-md-facts")), /Created byYou/);
     assert.deepEqual(headActions(root), [
       { label: "Sync updated files", disabled: true, title: "At your Mac" },
       { label: "Delete…", disabled: true, title: "At your Mac" },
     ]);
-    const body = text(root.one("md-detail"));
+    const body = text(root.one("set-md-detail"));
     assert.match(body, /Its files changed since they were last synced to your harnesses: Sync updated files\./);
     assert.doesNotMatch(body, /Sync Updated/);
     assert.match(text(row(root, "bad-scope")), /Scope unreadable/);
@@ -393,11 +393,11 @@ test("Skills: the Deckhand badge (Created by You), Sync updated files at the Mac
     assert.match(text(row(root, "linked")), /Link/);
     row(root, "linked")!.click();
     await flush();
-    assert.match(text(root.one("md-head")), /Link/);
-    assert.doesNotMatch(text(root.one("md-head")), /Symlink/);
+    assert.match(text(root.one("set-md-head")), /Link/);
+    assert.doesNotMatch(text(root.one("set-md-head")), /Symlink/);
     row(root, "shared")!.click();
     await flush();
-    assert.match(text(root.one("md-facts")), /Projectsapp \(\+2 more\)/);
+    assert.match(text(root.one("set-md-facts")), /Projectsapp \(\+2 more\)/);
     chip(root, "Archived")!.click();
     await flush();
     const year = String(new Date().getFullYear());
@@ -415,14 +415,14 @@ test("Subagents: the model in the header, the title under it, a lint count on ro
   await withDom(bundle, async ({ root }) => {
     const { app } = makeApp({ sections: { webset }, onRun: answers({ subagent_profiles_get: { ok: true, data: { ...SUBAGENTS, profiles: [...SUBAGENTS.profiles, linty], archived } } }) });
     await open(bundle, root, app, "subagents");
-    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
+    assert.deepEqual(root.all("set-md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived (1)"]);
     assert.match(text(row(root, "linty")), /2 lint/);
     assert.doesNotMatch(text(row(root, "my-helper")), /lint/);
     row(root, "my-helper")!.click();
     await flush();
-    const head = root.one("md-head")!;
+    const head = root.one("set-md-head")!;
     assert.match(text(head), /openai\/gpt/, "the model badge");
-    assert.equal(text(head.one("md-subtitle")), "The my-helper title", "the title is the header's subtitle");
+    assert.equal(text(head.one("set-md-subtitle")), "The my-helper title", "the title is the header's subtitle");
   });
 });
 
@@ -456,4 +456,28 @@ test("dayLabel: \"Mar 4\" this year, with the year before", async () => {
   assert.ok(!thisYear.includes("2026") && /4/.test(thisYear), thisYear);
   assert.ok(before.includes("2025"), before);
   assert.equal(bundle.dayLabel(0, now), "");
+});
+
+// The Settings master-detail's classes are its own: none is a class the Files Markdown preview uses
+// (md-body there is the preview's centred, padded document), so neither restyles the other.
+test("Settings' master-detail classes never reuse the Markdown preview's", () => {
+  const classes = (file: string) => {
+    const src = readFileSync(new URL(file, import.meta.url), "utf8");
+    const out = new Set<string>();
+    for (const m of src.matchAll(/class(?:Name)?=\{?([^>}]*)/g)) for (const t of m[1].match(/[a-z][a-z0-9-]*/g) ?? []) out.add(t);
+    return out;
+  };
+  const preview = new Set<string>();
+  for (const f of ["../src/app/Files.tsx", "../src/app/Code.tsx", "../src/app/ImageView.tsx"]) for (const c of classes(f)) if (c.startsWith("md-")) preview.add(c);
+  assert.ok(preview.has("md-body") && preview.has("md-doc"), `the preview's classes found: ${[...preview].join(" ")}`);
+  const settings = new Set<string>();
+  for (const f of ["MasterDetail", "SkillsPage", "SubagentsPage", "PoliciesPage", "ModsList", "MissingProjects", "InstructionsPage"]) for (const c of classes(`../src/app/settings/${f}.tsx`)) settings.add(c);
+  assert.ok(settings.has("set-md-body") && settings.has("set-md-row") && settings.has("set-md-head"), "the Settings classes found");
+  const both = [...settings].filter((c) => preview.has(c) || c.startsWith("md-"));
+  assert.deepEqual(both, [], "a Settings class in the Markdown preview's md- namespace");
+  // and the stylesheet: the preview's rules name no Settings class, the Settings rules no preview class
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  for (const c of preview) assert.doesNotMatch(css, new RegExp(`\\.set-md[^{]*\\.${c}\\b`), `a Settings rule styles .${c}`);
+  assert.match(css, /\.set-md-body \{/);
+  assert.equal((css.match(/^\.md-body \{/gm) ?? []).length, 1, "one .md-body rule: the preview's");
 });

@@ -72,24 +72,24 @@ export function MasterDetail(props: {
 
   let lastGroup: string | undefined;
   const list = (
-    <div class="md-list" role="listbox" aria-label={props.name}>
-      <div class="md-list-head">{props.head}</div>
-      {props.rows.length === 0 ? <p class="muted small md-empty">{props.empty}</p> : null}
+    <div class="set-md-list" role="listbox" aria-label={props.name}>
+      <div class="set-md-list-head">{props.head}</div>
+      {props.rows.length === 0 ? <p class="muted small set-md-empty">{props.empty}</p> : null}
       {props.rows.map((r) => {
-        const head = r.group && r.group !== lastGroup ? <div class="md-group">{r.group}</div> : null;
+        const head = r.group && r.group !== lastGroup ? <div class="set-md-group">{r.group}</div> : null;
         lastGroup = r.group;
         const on = r.id === props.current;
         return (
           <>
             {head}
-            <button type="button" role="option" aria-selected={on ? "true" : "false"} class={"md-row" + (on ? " on" : "") + (r.dim ? " dim" : "")} data-id={r.id} onClick={() => props.onSelect(r.id)}>
-              <span class="md-row-top">
-                <span class="md-row-title">{r.title}</span>
+            <button type="button" role="option" aria-selected={on ? "true" : "false"} class={"set-md-row" + (on ? " on" : "") + (r.dim ? " dim" : "")} data-id={r.id} onClick={() => props.onSelect(r.id)}>
+              <span class="set-md-row-top">
+                <span class="set-md-row-title">{r.title}</span>
                 {(r.badges ?? []).map((b) => (
                   <Tag b={b} />
                 ))}
               </span>
-              {r.sub ? <span class="md-row-sub">{r.sub}</span> : null}
+              {r.sub ? <span class="set-md-row-sub">{r.sub}</span> : null}
             </button>
           </>
         );
@@ -98,23 +98,23 @@ export function MasterDetail(props: {
   );
   const d = props.detail;
   const detail = (
-    <div class="md-detail">
+    <div class="set-md-detail">
       {d ? (
         <>
-          <div class="md-head">
-            <div class="md-head-title">
-              <strong class="md-title">{d.title}</strong>
+          <div class="set-md-head">
+            <div class="set-md-head-title">
+              <strong class="set-md-title">{d.title}</strong>
               {d.badges.map((b) => (
                 <Tag b={b} />
               ))}
             </div>
-            <div class="md-actions">{d.actions}</div>
-            {d.subtitle ? <p class="md-subtitle muted small">{d.subtitle}</p> : null}
+            <div class="set-md-actions">{d.actions}</div>
+            {d.subtitle ? <p class="set-md-subtitle muted small">{d.subtitle}</p> : null}
           </div>
-          <div class="md-body">{d.body}</div>
+          <div class="set-md-body">{d.body}</div>
         </>
       ) : (
-        <p class="muted small md-empty">{props.placeholder}</p>
+        <p class="muted small set-md-empty">{props.placeholder}</p>
       )}
     </div>
   );
@@ -139,7 +139,7 @@ export function MacActions({ labels }: { labels: string[] }) {
           {l}
         </button>
       ))}
-      <span class="md-at-mac">{AT_YOUR_MAC}</span>
+      <span class="set-md-at-mac">{AT_YOUR_MAC}</span>
     </>
   );
 }
@@ -147,7 +147,7 @@ export function MacActions({ labels }: { labels: string[] }) {
 // Label and value pairs; an empty value is left out.
 export function Facts({ rows }: { rows: [string, any][] }) {
   return (
-    <dl class="md-facts">
+    <dl class="set-md-facts">
       {rows
         .filter(([, v]) => v !== "" && v !== null && v !== undefined)
         .map(([k, v]) => (
@@ -163,7 +163,7 @@ export function Facts({ rows }: { rows: [string, any][] }) {
 // Long text (a profile's body, a policy's nudge) in a box of fixed height that scrolls.
 export function ScrollText({ text, label }: { text: string; label: string }) {
   return (
-    <pre class="md-scroll" tabIndex={0} aria-label={label}>
+    <pre class="set-md-scroll" tabIndex={0} aria-label={label}>
       {text}
     </pre>
   );

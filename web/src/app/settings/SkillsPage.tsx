@@ -221,14 +221,14 @@ export function SkillsPage() {
         name="Skills"
         head={
           <>
-            <div class="md-chips" role="group" aria-label="Skill filter">
+            <div class="set-md-chips" role="group" aria-label="Skill filter">
               {SKILL_FILTERS.map(([f, lbl]) => (
-                <button type="button" aria-pressed={skillFilter === f ? "true" : "false"} class={"md-chip" + (skillFilter === f ? " on" : "")} onClick={() => setSkillFilter(f)}>
+                <button type="button" aria-pressed={skillFilter === f ? "true" : "false"} class={"set-md-chip" + (skillFilter === f ? " on" : "")} onClick={() => setSkillFilter(f)}>
                   {lbl}
                 </button>
               ))}
             </div>
-            <input type="search" class="atlas-search-input md-search" placeholder="Filter skills…" value={skillQuery} onInput={(e) => setSkillQuery((e.target as HTMLInputElement).value)} />
+            <input type="search" class="atlas-search-input set-md-search" placeholder="Filter skills…" value={skillQuery} onInput={(e) => setSkillQuery((e.target as HTMLInputElement).value)} />
           </>
         }
         rows={rows}

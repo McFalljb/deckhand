@@ -113,7 +113,7 @@ export function ModsList() {
             <button type="button" class="btn small" disabled title={AT_YOUR_MAC}>
               Resume mods
             </button>
-            <span class="md-at-mac">{AT_YOUR_MAC}</span>
+            <span class="set-md-at-mac">{AT_YOUR_MAC}</span>
           </>
         ) : null}
         <button type="button" class="btn small" disabled={modsLoading} onClick={() => void loadMods()}>
@@ -128,7 +128,7 @@ export function ModsList() {
       {modsMsg ? <p class="muted small">{modsMsg}</p> : null}
       <MasterDetail
         name="Mods"
-        head={<div class="md-group">MODS ({mods.length})</div>}
+        head={<div class="set-md-group">MODS ({mods.length})</div>}
         rows={rows}
         current={current}
         onSelect={setChosen}

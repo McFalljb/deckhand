@@ -1096,3 +1096,78 @@ settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
 	testing.expect(t, toast.err && toast.text == "Could not write policies.json", "a toast")
 	toast_clear()
 }
+
+// Policies' + New policy goes through the same question as a row: an editor with changes asks
+// "Discard…?" first (Discard opens the new form; Cancel keeps the edits), an unchanged one gives
+// way. While a save is in flight + New is off and a click on it changes nothing, so the reply
+// can't close a new form typed in meanwhile.
+@(test)
+settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _, _ := sp_ia_test_setup()
+	defer os.remove_all(base)
+	defer sp_ia_test_setup()
+	settings_page_open(.Policies)
+	core.inbox_drain()
+	sp_pol_start_new()
+	tf_set(&sp_pol.id_field, "pa")
+	tf_set(&sp_pol.why_field, "Use rg")
+	sp_pol_submit()
+	testing.expectf(t, !sp_pol.editing && sp_pol.err == "", "pa saved: %s", sp_pol.err)
+	a := -1
+	for p, i in atlas_page.policies do if p.id == "pa" do a = i
+	if !testing.expect(t, a >= 0, "pa listed") do return
+	W, H :: 1280, 800
+	new_hit :: proc() -> bool {
+		for e in ui_hits do if e.hit == Hit(Hit_Spage_Ex{kind = .Pol_New_Start}) do return true
+		return false
+	}
+
+	// changes in pa's editor: + New asks; Discard opens the new form
+	settings_ex_click({kind = .Pol_Select, idx = a})
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, always")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_md_confirm_shown("discard"), "changes: + New asks")
+	testing.expect(t, sp_pol.editing && !sp_pol.is_new && tf_text(&sp_pol.why_field) == "Use rg, always", "the edits stay")
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_Discard})
+	_ = ui_layout(W, H)
+	testing.expect(t, sp_pol.editing && sp_pol.is_new && tf_text(&sp_pol.id_field) == "" && !sp_md_confirm_any(), "Discard: the new form")
+
+	// changes in the new form: + New asks again; Cancel keeps them
+	tf_set(&sp_pol.id_field, "pz")
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_md_confirm_shown("discard"), "a new form with changes: asked")
+	settings_ex_click({kind = .Md_Confirm_Cancel})
+	_ = ui_layout(W, H)
+	testing.expect(t, sp_pol.editing && sp_pol.is_new && tf_text(&sp_pol.id_field) == "pz" && !sp_md_confirm_any(), "Cancel: the form as typed")
+
+	// an unchanged editor gives way
+	sp_pol_cancel()
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	sp_clear_active_field()
+	_ = ui_layout(W, H)
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, !sp_md_confirm_any() && sp_pol.editing && sp_pol.is_new, "unchanged: the new form, no question")
+
+	// a save in flight: + New is off, and its click waits (the reply would close a new form)
+	sp_pol_cancel()
+	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
+	tf_set(&sp_pol.why_field, "Use rg, please")
+	sp_clear_active_field()
+	sp_pol.op.active = true
+	_ = ui_layout(W, H)
+	testing.expect(t, !new_hit(), "saving: + New is off")
+	settings_ex_click({kind = .Pol_New_Start})
+	testing.expect(t, sp_pol.editing && !sp_pol.is_new && !sp_md_confirm_any() && tf_text(&sp_pol.why_field) == "Use rg, please", "saving: + New waits")
+	sp_pol.op.active = false
+	_ = ui_layout(W, H)
+	testing.expect(t, new_hit(), "saved: + New is on again")
+	sp_pol_cancel()
+}

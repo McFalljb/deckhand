@@ -146,6 +146,8 @@ window_occluded :: proc() -> bool {
 	if w == nil do return false
 	return intrinsics.objc_send(uint, w, "occlusionState") & (1 << 1) == 0
 }
+// Deckhand comes to the front, from another Space too (the Dock's Quit's notice: quit_notice.odin).
+app_activate :: proc() {NS.Application_activateIgnoringOtherApps(NS.Application_sharedApplication(), true)}
 app_deactivate :: proc() {intrinsics.objc_send(nil, NS.Application_sharedApplication(), "deactivate")}
 app_hide :: proc() {intrinsics.objc_send(nil, NS.Application_sharedApplication(), "hide:", rawptr(nil))}
 app_is_hidden :: proc() -> bool {return intrinsics.objc_send(bool, NS.Application_sharedApplication(), "isHidden")}

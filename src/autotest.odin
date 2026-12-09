@@ -166,6 +166,7 @@ package main
 //                              separate core quits too (Quit, as in process: keep_sessions holds),
 //                              so the next run on the data dir starts a fresh one
 //   quit_window                the same, but a separate core runs on (as ⌘Q: two-process, handover)
+//   dock_quit                  the Dock's Quit, as -[NSApp terminate:] asks (main.odin's on_terminate)
 //
 // DECKHAND_SCRIPT_FAIL_FAST=1 (the scenes' default: tests/scripts/fresh-build.sh, tests/scenes.py):
 // the first failed check, wait (waitfor, waitstate, waitresult, a command's TIMEOUT...) or missing
@@ -1318,6 +1319,8 @@ autotest_step :: proc() {
 				h, _ := core.screen_hash(x.gt)
 				fmt.printfln("[autotest] screen_hash %d %d %x", id, x.pty.held, h)
 			}
+		case "dock_quit":
+			if on_terminate(0) == 1 do script_fail("dock_quit: terminate now (the script would end here)")
 		case "quit", "quit_window":
 			// a separate core: the window process ran core work on its replica (core.run_command)
 			if core.replica_core_runs > 0 do script_fail("the window process ran", core.replica_core_runs, "core command(s) on its replica (see the log)")

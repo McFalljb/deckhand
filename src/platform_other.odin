@@ -26,6 +26,7 @@ platform_display_link_fps :: proc() -> f32 {return 0}
 platform_test_display_fps :: proc(fps: int) {}
 platform_display_link_cap :: proc(cap: int) {}
 window_restore :: proc() {}
+app_activate :: proc() {}
 app_deactivate :: proc() {}
 app_hide :: proc() {}
 app_unhide :: proc() {}

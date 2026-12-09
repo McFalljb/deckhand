@@ -1,0 +1,7 @@
+# tests/scripts/quit-notice.sh, run 4 (a fresh data dir): the notice's Stop All Sessions and Quit…
+# is the menu item's: the core quits too (it asks first while something runs), nothing is written.
+wait 500
+menu quit
+eventually
+assert_drawn Your sessions keep running
+clickid quit_notice_stop

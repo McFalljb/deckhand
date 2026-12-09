@@ -260,41 +260,109 @@ reconnect_outage_survives_sleep :: proc(t: ^testing.T) {
 	testing.expect_value(t, fake.tries, 2)
 }
 
-// The first close over a separate core (quit_notice.odin): due until answered with Close Window;
-// Cancel and Esc write nothing; closing again while it shows is its Close Window; other keys, and
-// keys while it is not shown, go on as before.
-@(test)
-quit_notice_answers :: proc(t: ^testing.T) {
-	dir := test_dir("qn")
-	saved_root, saved_shown := core.home_root, quit_notice_shown
-	core.home_root = dir
-	defer {
-		core.home_root, quit_notice_shown = saved_root, saved_shown
-		delete(dir)
+// The quit notice's tests: a data dir of their own, the window's state as a fresh separate core's.
+@(private = "file")
+notice_setup :: proc(root: string) -> (restore: proc()) {
+	@(static) saved_root: string
+	@(static) saved_state: type_of(quit_notice)
+	@(static) saved_lost, saved_quitting, saved_closing: bool
+	saved_root, saved_state = core.home_root, quit_notice
+	saved_lost, saved_quitting, saved_closing = client.lost, core.app_quitting, app.closing
+	core.home_root, quit_notice = root, {}
+	client.lost, core.app_quitting, app.closing = false, false, false
+	return proc() {
+		core.home_root, quit_notice = saved_root, saved_state
+		client.lost, core.app_quitting, app.closing = saved_lost, saved_quitting, saved_closing
 	}
+}
+
+// A separate core's close (quit_close_decide): the first shows the notice; a second right after it
+// (a held ⌘Q) is ignored, one later is its Close Window. Cancel asks again next time. Close Window
+// with files unsaved writes nothing (the guard keeps the window) and asks again; the marker is
+// written only when the window closes, and then the notice never shows again.
+@(test)
+quit_notice_close_decide :: proc(t: ^testing.T) {
+	dir := test_dir("qn")
+	defer delete(dir)
+	restore := notice_setup(dir)
+	defer restore()
 	file := fmt.tprintf("%s/%s", dir, QUIT_NOTICE_FILE)
-	quit_notice_shown = false
-	testing.expect(t, quit_notice_due(), "a fresh data dir: the first close asks")
-	quit_notice_shown = true // as quit_notice_open
-	testing.expect(t, !os.exists(file), "nothing written while it shows")
+	t0 := time.tick_now()
+	at :: proc(t0: time.Tick, ms: int) -> time.Tick {return time.tick_add(t0, time.Duration(ms) * time.Millisecond)}
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Notice)
+	testing.expect(t, quit_notice.shown, "the bar shows")
+	testing.expect_value(t, quit_close_decide(false, at(t0, 100)), Quit_Close.Ignore) // a held ⌘Q's repeat
+	testing.expect(t, quit_notice.shown && !os.exists(file), "still shown, nothing written")
 	quit_notice_answer(.Cancel)
-	testing.expect(t, !quit_notice_shown, "Cancel hides it")
-	testing.expect(t, !os.exists(file), "Cancel writes nothing")
-	testing.expect(t, quit_notice_due(), "the next close asks again")
-	quit_notice_shown = true
-	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
-	testing.expect(t, quit_notice_event(&esc), "Esc is the notice's")
-	testing.expect(t, !quit_notice_shown && !os.exists(file), "Esc is Cancel")
-	testing.expect(t, !quit_notice_event(&esc), "not shown: Esc goes on")
-	quit_notice_shown = true
-	cmd_esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE, modifiers = sapp.MODIFIER_SUPER}
-	a := sapp.Event{type = .KEY_DOWN, key_code = .A}
-	testing.expect(t, !quit_notice_event(&cmd_esc) && !quit_notice_event(&a), "other keys go on")
-	testing.expect(t, quit_notice_shown, "still shown")
-	testing.expect(t, !quit_notice_due(), "closing again while it shows: the window closes")
-	testing.expect(t, !quit_notice_shown, "and the notice goes")
-	testing.expect(t, os.exists(file), "as Close Window: written")
-	testing.expect(t, !quit_notice_due(), "never asked again on this data dir")
+	testing.expect(t, !quit_notice.shown && !os.exists(file), "Cancel: hidden, nothing written")
+	testing.expect_value(t, quit_close_decide(false, at(t0, 1000)), Quit_Close.Notice) // asked again
+	quit_notice_answer(.Close)
+	testing.expect(t, !quit_notice.shown, "Close Window hides it")
+	// the close it asked for meets files with unsaved changes: the window stays, nothing written
+	testing.expect_value(t, quit_close_decide(true, at(t0, 1100)), Quit_Close.Unsaved)
+	testing.expect(t, !os.exists(file), "the guard kept the window: nothing written")
+	testing.expect_value(t, quit_close_decide(false, at(t0, 2000)), Quit_Close.Notice) // so it shows next time
+	testing.expect_value(t, quit_close_decide(false, at(t0, 2000 + 350)), Quit_Close.Close) // ⌘Q again, past BAR_GUARD
+	testing.expect(t, !quit_notice.shown, "the bar goes")
+	testing.expect(t, os.exists(file), "the window closes: written")
+	quit_notice = {}
+	testing.expect_value(t, quit_close_decide(false, at(t0, 3000)), Quit_Close.Close) // never asked again
+	testing.expect(t, !quit_notice.shown)
+}
+
+// Close Window closes even when the marker can't be written (the answer is kept in memory).
+@(test)
+quit_notice_unwritable_still_closes :: proc(t: ^testing.T) {
+	dir := test_dir("qnw")
+	defer delete(dir)
+	root := fmt.tprintf("%s/missing/data", dir) // no such folder: the write fails
+	restore := notice_setup(root)
+	defer restore()
+	t0 := time.tick_now()
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Notice)
+	quit_notice_answer(.Close)
+	testing.expect_value(t, quit_close_decide(false, time.tick_add(t0, time.Second)), Quit_Close.Close)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", root, QUIT_NOTICE_FILE)), "not written (the folder is missing)")
+	testing.expect_value(t, quit_close_decide(false, time.tick_add(t0, 2 * time.Second)), Quit_Close.Close) // still answered
+}
+
+// No notice where it would be wrong or moot: the core is gone (the give-up, Take Back's Quit), a
+// confirmed quit (Stop All, the core's own), a window already closing, no data dir. None writes.
+@(test)
+quit_notice_skipped :: proc(t: ^testing.T) {
+	dir := test_dir("qns")
+	defer delete(dir)
+	restore := notice_setup(dir)
+	defer restore()
+	file := fmt.tprintf("%s/%s", dir, QUIT_NOTICE_FILE)
+	t0 := time.tick_now()
+	client.lost = true
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Close)
+	quit_notice.shown = true // a bar shown before the core went
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Close)
+	testing.expect(t, !quit_notice.shown, "the core is gone: the bar goes with the window")
+	client.lost = false
+	core.app_quitting = true
+	testing.expect_value(t, quit_close_decide(true, t0), Quit_Close.Close) // Stop All: the core asked already
+	core.app_quitting = false
+	app.closing = true
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Close)
+	app.closing = false
 	core.home_root = ""
-	testing.expect(t, !quit_notice_due(), "no data dir: never asks")
+	testing.expect_value(t, quit_close_decide(false, t0), Quit_Close.Close)
+	testing.expect(t, !os.exists(file), "nothing written")
+}
+
+// The bar takes no keys; a held ⌘Q's repeats while it shows are not a second close.
+@(test)
+quit_notice_keys :: proc(t: ^testing.T) {
+	restore := notice_setup("")
+	defer restore()
+	q := sapp.Event{type = .KEY_DOWN, key_code = .Q, modifiers = sapp.MODIFIER_SUPER}
+	rq := q
+	rq.key_repeat = true
+	testing.expect(t, !quit_notice_key_repeat(&rq), "not shown: ⌘Q goes on")
+	quit_notice.shown = true
+	testing.expect(t, quit_notice_key_repeat(&rq), "shown: a repeat is dropped")
+	testing.expect(t, !quit_notice_key_repeat(&q), "shown: a fresh ⌘Q goes on")
 }

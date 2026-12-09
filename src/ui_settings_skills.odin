@@ -925,8 +925,12 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 		sp_focus_field(&sp_skill.body_field, clay.ID("sp_sk_body_text"), clay.ID("sp_sk_body_box"))
 	case .Skill_Body_Edit:
 		sp_skill.body_editing = !sp_skill.body_editing
-		if sp_skill.body_editing do sp_focus_field(&sp_skill.body_field, clay.ID("sp_sk_body_text"), clay.ID("sp_sk_body_box"))
-		else do sp_clear_active_field()
+		if sp_skill.body_editing {
+			// the caret at the body's start, nothing selected: typing never replaces the whole body, and
+			// the detail stays at the body's top (not 400 lines down at its end)
+			sp_skill.body_field.cursor, sp_skill.body_field.anchor = 0, 0
+			sp_focus_field(&sp_skill.body_field, clay.ID("sp_sk_body_text"), clay.ID("sp_sk_body_box"))
+		} else do sp_clear_active_field()
 	// native skills
 	case .Skill_Native_Open:
 		atlas_page_click(Hit_Atlas{what = .Native_Skill_Open, idx = h.idx})

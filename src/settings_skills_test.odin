@@ -721,6 +721,83 @@ settings_skills_body_editor_keeps_caret :: proc(t: ^testing.T) {
 	}
 }
 
+// While the body's editor has the keyboard, a press on the pinned header (Save, Delete…, and
+// ← Back in a narrow window) is the header's: the field, as tall as its text, reaches past the
+// detail's top under the header, but a press there is not on the field where it shows. Sent as
+// real mouse-downs through widget_event, and ← Back through the whole event path. Edit body puts
+// the caret at the body's start with nothing selected.
+@(test)
+settings_skills_header_clicks_while_body_edits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	base, _, _ := sk_setup()
+	defer sk_teardown(base)
+	sk_fixture(base)
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	centre :: proc(b: clay.BoundingBox) -> [2]f32 {return {b.x + b.width / 2, b.y + b.height / 2}}
+	press :: proc(p: [2]f32) -> sapp.Event {return {type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = p.x, mouse_y = p.y}}
+	for sz in ([][2]f32{{1440, 900}, {800, 480}}) {
+		w, h := sz[0], sz[1]
+		where_ := fmt.tprintf("%.0fx%.0f", w, h)
+		sp_skill.body_editing = false
+		sk_lay(w, h)
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1})
+		sp_md_selected()
+		sk_lay(w, h)
+		settings_ex_click({kind = .Skill_Body_Edit})
+		core.inbox_drain()
+		state.focus_widget = "settings_page"
+		sk_lay(w, h)
+		f := &sp_skill.body_field
+		testing.expectf(t, spage.active_field == f, "%s: Edit body: the body field has the keyboard", where_)
+		testing.expectf(t, f.cursor == 0 && f.anchor == 0, "%s: Edit body: the caret at the start, nothing selected (%d, %d)", where_, f.cursor, f.anchor)
+
+		// typing at the end: the detail follows the caret there, and the field reaches over the header
+		tf_end(f, false)
+		f.anchor = f.cursor
+		tf_insert(f, "\nEdited at the end.")
+		sk_lay(w, h)
+		dv, _ := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
+		box, bok := sk_box("sp_sk_body_box")
+		testing.expectf(t, bok && box.y < dv.y, "%s: the field %v reaches past the detail's top %v", where_, box, dv)
+		names := [3]string{"sp_sk_save", "sp_sk_del", "sp_md_back"}
+		for name in names {
+			b, ok := sk_box(name)
+			if name == "sp_md_back" && w > 1000 do continue // only a narrow window has ← Back
+			if !testing.expectf(t, ok, "%s: %s drawn", where_, name) do continue
+			p := centre(b)
+			testing.expectf(t, inside(clay.ID("sp_sk_body_box"), p.x, p.y), "%s: %s under the field's box (the case)", where_, name)
+			ev := press(p)
+			testing.expectf(t, !widget_event(&ev), "%s: a press on %s is the header's, not the field's", where_, name)
+			testing.expectf(t, spage.active_field == f, "%s: the field keeps the keyboard after the press on %s", where_, name)
+		}
+		// a press on the field where it shows is the field's
+		in_field := [2]f32{box.x + box.width / 2, dv.y + dv.height / 2}
+		ev := press(in_field)
+		testing.expectf(t, widget_event(&ev), "%s: a press inside the shown field is the field's", where_)
+
+		// narrow: ← Back through the whole event path goes back to the list
+		if b, ok := sk_box("sp_md_back"); ok && w <= 1000 {
+			p := centre(b)
+			_ = ui_layout(w, h)
+			down := press(p)
+			event(&down)
+			core.inbox_drain()
+			up := sapp.Event{type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = p.x, mouse_y = p.y}
+			event(&up)
+			core.inbox_drain()
+			sk_lay(w, h)
+			_, list_shown := sk_box("sp_md_list", int(core.Setting_Section.Skills))
+			_, detail_shown := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
+			testing.expectf(t, list_shown && !detail_shown, "%s: ← Back, clicked while the body edits, shows the list (list %v, detail %v)", where_, list_shown, detail_shown)
+		}
+		settings_ex_click({kind = .Skill_Revert, idx = SK_N - 1})
+		sp_clear_active_field()
+		state.focus_widget = ""
+	}
+}
+
 // The detail's SKILL.md (Raw, a native skill's) is read once, not at every layout; again after
 // another skill is shown or the list reloads (a write), which shows the new text.
 @(test)

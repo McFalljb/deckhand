@@ -1729,7 +1729,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				return true
 			}
 			if !field_inside(box_id, e.mouse_x, e.mouse_y) do return true
-		} else if in_spage && !field_inside(box_id, e.mouse_x, e.mouse_y) {
+		} else if in_spage && !sp_field_press_inside(box_id, e.mouse_x, e.mouse_y) {
 			// the Settings page keeps the keyboard for its field while its controls are clicked
 			ime_cancel()
 			if !settings_page_shown() || !inside(clay.ID("spage"), e.mouse_x, e.mouse_y) do ui_do(core.Set_Focus{""})

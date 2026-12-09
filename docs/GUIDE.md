@@ -2961,7 +2961,8 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
   Deckhand says so and leaves both as they are. Its Delete permanently deletes the backup
   (`adoption_purge`).
 - **The description and body** are edited in place: type in the description, or **Edit body**
-  (or click the body) to change it; **Done** or Esc goes back to reading it. **Save**
+  (or click the body) to change it, with the caret at the body's start; **Done** or Esc goes back
+  to reading it. The header's buttons stay clickable while you type. **Save**
   (`skill_write` with `op: update`) keeps both; if its description or body changed elsewhere since
   you started, Save is refused and your edits stay, and **Revert** loads what the skill holds now. Picking another skill
   with unsaved edits asks "Discard your changes to *name*?" first.

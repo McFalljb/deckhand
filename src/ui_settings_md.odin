@@ -593,3 +593,20 @@ sp_ex_btn :: proc(id: clay.ElementId, label: string, hit: Hit_Spage_Ex, primary 
 sp_ex_btn_w :: proc(label: string) -> f32 {
 	return text_w(label, FONT_UI_SMALL) + px(2 * SP_2 + 2)
 }
+
+// Whether a press at (x, y) is on the Settings page's focused field where it shows. Its box is
+// Clay's, which ignores clipping: a field in a pane or the page body that scrolls (a skill's body
+// editor as tall as its text) reaches past the pane's top and bottom, over the pinned header and
+// its buttons. A press there is the header's, not the field's.
+sp_field_press_inside :: proc(box_id: clay.ElementId, x, y: f32) -> bool {
+	if !field_inside(box_id, x, y) do return false
+	fb := clay.GetElementData(box_id).boundingBox
+	for cid in ([3]clay.ElementId{sp_md_scroll_id(.Detail), sp_md_scroll_id(.List), clay.ID("spbody")}) {
+		c := clay.GetElementData(cid)
+		if !c.found do continue
+		cb := c.boundingBox
+		holds := fb.x >= cb.x - 1 && fb.x + fb.width <= cb.x + cb.width + 1 && fb.y < cb.y + cb.height && fb.y + fb.height > cb.y
+		if holds do return inside(cid, x, y)
+	}
+	return true
+}

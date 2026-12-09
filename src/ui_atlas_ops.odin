@@ -767,7 +767,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Rule_Reject:
 		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Prune:
-		return {fail_msg = "Rule prune check failed", refresh_all = true, on_done = atlas_rule_prune_done}
+		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
 	}
 	return {}
 }

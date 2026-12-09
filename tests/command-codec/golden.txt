@@ -13948,6 +13948,166 @@ Atlas_Health_Retry.c	dump	Atlas_Health_Retry{}
 Atlas_Health_Retry.c	p.wire	=dump
 Atlas_Health_Retry.c	ui.wire	=p.wire
 Atlas_Health_Retry.c	clone	same
+Skill_Purge.zero	log	{"type":"skill_purge","name":""}
+Skill_Purge.zero	red	{"type":"skill_purge","name":"<redacted 0 bytes>"}
+Skill_Purge.zero	wire	=log
+Skill_Purge.zero	var	{"skill_purge":{"name":"","expected_version":0}}
+Skill_Purge.zero	dump	Skill_Purge{name="", expected_version=0}
+Skill_Purge.zero	p.wire	=dump
+Skill_Purge.zero	ui.wire	=p.wire
+Skill_Purge.zero	clone	same
+Skill_Purge.a	log	{"type":"skill_purge","name":"s1305 \"q\\\" \n\t ✓","expected_version":7}
+Skill_Purge.a	red	{"type":"skill_purge","name":"<redacted 17 bytes>","expected_version":7}
+Skill_Purge.a	wire	=log
+Skill_Purge.a	var	{"skill_purge":{"name":"s1305 \"q\\\" \n\t ✓","expected_version":7}}
+Skill_Purge.a	dump	Skill_Purge{name="s1305 \"q\\\" \n\t ✓", expected_version=7}
+Skill_Purge.a	p.wire	=dump
+Skill_Purge.a	ui.wire	=p.wire
+Skill_Purge.a	clone	same
+Skill_Purge.b	log	{"type":"skill_purge","name":"shell sh1305: run it"}
+Skill_Purge.b	red	{"type":"skill_purge","name":"<redacted 20 bytes>"}
+Skill_Purge.b	wire	=log
+Skill_Purge.b	var	{"skill_purge":{"name":"shell sh1305: run it","expected_version":-3}}
+Skill_Purge.b	dump	Skill_Purge{name="shell sh1305: run it", expected_version=-3}
+Skill_Purge.b	p.wire	ok Skill_Purge{name="shell sh1305: run it", expected_version=0}
+Skill_Purge.b	ui.wire	=p.wire
+Skill_Purge.b	clone	same
+Skill_Purge.c	log	{"type":"skill_purge","name":"https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag"}
+Skill_Purge.c	red	{"type":"skill_purge","name":"<redacted 119 bytes>"}
+Skill_Purge.c	wire	=log
+Skill_Purge.c	var	{"skill_purge":{"name":"https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag","expected_version":-3}}
+Skill_Purge.c	dump	Skill_Purge{name="https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag", expected_version=-3}
+Skill_Purge.c	p.wire	ok Skill_Purge{name="https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag", expected_version=0}
+Skill_Purge.c	ui.wire	=p.wire
+Skill_Purge.c	clone	same
+Adoption_Purge.zero	log	{"type":"adoption_purge","id":""}
+Adoption_Purge.zero	red	{"type":"adoption_purge","id":"<redacted 0 bytes>"}
+Adoption_Purge.zero	wire	=log
+Adoption_Purge.zero	var	{"adoption_purge":{"id":""}}
+Adoption_Purge.zero	dump	Adoption_Purge{id=""}
+Adoption_Purge.zero	p.wire	=dump
+Adoption_Purge.zero	ui.wire	=p.wire
+Adoption_Purge.zero	clone	same
+Adoption_Purge.a	log	{"type":"adoption_purge","id":"s1308 \"q\\\" \n\t ✓"}
+Adoption_Purge.a	red	{"type":"adoption_purge","id":"<redacted 17 bytes>"}
+Adoption_Purge.a	wire	=log
+Adoption_Purge.a	var	{"adoption_purge":{"id":"s1308 \"q\\\" \n\t ✓"}}
+Adoption_Purge.a	dump	Adoption_Purge{id="s1308 \"q\\\" \n\t ✓"}
+Adoption_Purge.a	p.wire	=dump
+Adoption_Purge.a	ui.wire	=p.wire
+Adoption_Purge.a	clone	same
+Adoption_Purge.b	log	{"type":"adoption_purge","id":"timer wk1308: wait"}
+Adoption_Purge.b	red	{"type":"adoption_purge","id":"<redacted 18 bytes>"}
+Adoption_Purge.b	wire	=log
+Adoption_Purge.b	var	{"adoption_purge":{"id":"timer wk1308: wait"}}
+Adoption_Purge.b	dump	Adoption_Purge{id="timer wk1308: wait"}
+Adoption_Purge.b	p.wire	=dump
+Adoption_Purge.b	ui.wire	=p.wire
+Adoption_Purge.b	clone	same
+Adoption_Purge.c	log	{"type":"adoption_purge","id":"https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}
+Adoption_Purge.c	red	{"type":"adoption_purge","id":"<redacted 119 bytes>"}
+Adoption_Purge.c	wire	=log
+Adoption_Purge.c	var	{"adoption_purge":{"id":"https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}}
+Adoption_Purge.c	dump	Adoption_Purge{id="https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}
+Adoption_Purge.c	p.wire	=dump
+Adoption_Purge.c	ui.wire	=p.wire
+Adoption_Purge.c	clone	same
+Subagent_Profile_Archive.zero	log	{"type":"subagent_profile_archive","role":"","archived":false}
+Subagent_Profile_Archive.zero	red	{"type":"subagent_profile_archive","role":"<redacted 0 bytes>","archived":false}
+Subagent_Profile_Archive.zero	wire	=log
+Subagent_Profile_Archive.zero	var	{"subagent_profile_archive":{"role":"","scope":"","project_cwd":"","expected_hash":"","archived":false}}
+Subagent_Profile_Archive.zero	dump	Subagent_Profile_Archive{role="", scope="", project_cwd="", expected_hash="", archived=false}
+Subagent_Profile_Archive.zero	p.wire	=dump
+Subagent_Profile_Archive.zero	ui.wire	=p.wire
+Subagent_Profile_Archive.zero	clone	same
+Subagent_Profile_Archive.a	log	{"type":"subagent_profile_archive","role":"s1311 \"q\\\" \n\t ✓","scope":"s1312 \"q\\\" \n\t ✓","project_cwd":"s1313 \"q\\\" \n\t ✓","expected_hash":"s1314 \"q\\\" \n\t ✓","archived":true}
+Subagent_Profile_Archive.a	red	{"type":"subagent_profile_archive","role":"<redacted 17 bytes>","scope":"<redacted 17 bytes>","project_cwd":"<redacted 17 bytes>","expected_hash":"<redacted 17 bytes>","archived":true}
+Subagent_Profile_Archive.a	wire	=log
+Subagent_Profile_Archive.a	var	{"subagent_profile_archive":{"role":"s1311 \"q\\\" \n\t ✓","scope":"s1312 \"q\\\" \n\t ✓","project_cwd":"s1313 \"q\\\" \n\t ✓","expected_hash":"s1314 \"q\\\" \n\t ✓","archived":true}}
+Subagent_Profile_Archive.a	dump	Subagent_Profile_Archive{role="s1311 \"q\\\" \n\t ✓", scope="s1312 \"q\\\" \n\t ✓", project_cwd="s1313 \"q\\\" \n\t ✓", expected_hash="s1314 \"q\\\" \n\t ✓", archived=true}
+Subagent_Profile_Archive.a	p.wire	=dump
+Subagent_Profile_Archive.a	ui.wire	=p.wire
+Subagent_Profile_Archive.a	clone	same
+Subagent_Profile_Archive.b	log	{"type":"subagent_profile_archive","role":"https://user:pw@host1311.example/p?q=1#f","scope":"subagent","project_cwd":"timer wk1313: wait","expected_hash":"user:pw@bare1314.example/x","archived":false}
+Subagent_Profile_Archive.b	red	{"type":"subagent_profile_archive","role":"<redacted 40 bytes>","scope":"<redacted 8 bytes>","project_cwd":"<redacted 18 bytes>","expected_hash":"<redacted 26 bytes>","archived":false}
+Subagent_Profile_Archive.b	wire	=log
+Subagent_Profile_Archive.b	var	{"subagent_profile_archive":{"role":"https://user:pw@host1311.example/p?q=1#f","scope":"subagent","project_cwd":"timer wk1313: wait","expected_hash":"user:pw@bare1314.example/x","archived":false}}
+Subagent_Profile_Archive.b	dump	Subagent_Profile_Archive{role="https://user:pw@host1311.example/p?q=1#f", scope="subagent", project_cwd="timer wk1313: wait", expected_hash="user:pw@bare1314.example/x", archived=false}
+Subagent_Profile_Archive.b	p.wire	=dump
+Subagent_Profile_Archive.b	ui.wire	=p.wire
+Subagent_Profile_Archive.b	clone	same
+Subagent_Profile_Archive.c	log	{"type":"subagent_profile_archive","role":"https://user:pass@host1311.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1311#frag","scope":"https://user:pass@host1312.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1312#frag","project_cwd":"https://user:pass@host1313.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1313#frag","expected_hash":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","archived":false}
+Subagent_Profile_Archive.c	red	{"type":"subagent_profile_archive","role":"<redacted 119 bytes>","scope":"<redacted 119 bytes>","project_cwd":"<redacted 119 bytes>","expected_hash":"<redacted 119 bytes>","archived":false}
+Subagent_Profile_Archive.c	wire	=log
+Subagent_Profile_Archive.c	var	{"subagent_profile_archive":{"role":"https://user:pass@host1311.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1311#frag","scope":"https://user:pass@host1312.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1312#frag","project_cwd":"https://user:pass@host1313.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1313#frag","expected_hash":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","archived":false}}
+Subagent_Profile_Archive.c	dump	Subagent_Profile_Archive{role="https://user:pass@host1311.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1311#frag", scope="https://user:pass@host1312.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1312#frag", project_cwd="https://user:pass@host1313.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1313#frag", expected_hash="https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag", archived=false}
+Subagent_Profile_Archive.c	p.wire	=dump
+Subagent_Profile_Archive.c	ui.wire	=p.wire
+Subagent_Profile_Archive.c	clone	same
+Subagent_Profile_Purge.zero	log	{"type":"subagent_profile_purge","role":""}
+Subagent_Profile_Purge.zero	red	{"type":"subagent_profile_purge","role":"<redacted 0 bytes>"}
+Subagent_Profile_Purge.zero	wire	=log
+Subagent_Profile_Purge.zero	var	{"subagent_profile_purge":{"role":"","scope":"","project_cwd":""}}
+Subagent_Profile_Purge.zero	dump	Subagent_Profile_Purge{role="", scope="", project_cwd=""}
+Subagent_Profile_Purge.zero	p.wire	=dump
+Subagent_Profile_Purge.zero	ui.wire	=p.wire
+Subagent_Profile_Purge.zero	clone	same
+Subagent_Profile_Purge.a	log	{"type":"subagent_profile_purge","role":"s1314 \"q\\\" \n\t ✓","scope":"s1315 \"q\\\" \n\t ✓","project_cwd":"s1316 \"q\\\" \n\t ✓"}
+Subagent_Profile_Purge.a	red	{"type":"subagent_profile_purge","role":"<redacted 17 bytes>","scope":"<redacted 17 bytes>","project_cwd":"<redacted 17 bytes>"}
+Subagent_Profile_Purge.a	wire	=log
+Subagent_Profile_Purge.a	var	{"subagent_profile_purge":{"role":"s1314 \"q\\\" \n\t ✓","scope":"s1315 \"q\\\" \n\t ✓","project_cwd":"s1316 \"q\\\" \n\t ✓"}}
+Subagent_Profile_Purge.a	dump	Subagent_Profile_Purge{role="s1314 \"q\\\" \n\t ✓", scope="s1315 \"q\\\" \n\t ✓", project_cwd="s1316 \"q\\\" \n\t ✓"}
+Subagent_Profile_Purge.a	p.wire	=dump
+Subagent_Profile_Purge.a	ui.wire	=p.wire
+Subagent_Profile_Purge.a	clone	same
+Subagent_Profile_Purge.b	log	{"type":"subagent_profile_purge","role":"user:pw@bare1314.example/x","scope":"shell sh1315: run it","project_cwd":"https://user:pw@host1316.example/p?q=1#f"}
+Subagent_Profile_Purge.b	red	{"type":"subagent_profile_purge","role":"<redacted 26 bytes>","scope":"<redacted 20 bytes>","project_cwd":"<redacted 40 bytes>"}
+Subagent_Profile_Purge.b	wire	=log
+Subagent_Profile_Purge.b	var	{"subagent_profile_purge":{"role":"user:pw@bare1314.example/x","scope":"shell sh1315: run it","project_cwd":"https://user:pw@host1316.example/p?q=1#f"}}
+Subagent_Profile_Purge.b	dump	Subagent_Profile_Purge{role="user:pw@bare1314.example/x", scope="shell sh1315: run it", project_cwd="https://user:pw@host1316.example/p?q=1#f"}
+Subagent_Profile_Purge.b	p.wire	=dump
+Subagent_Profile_Purge.b	ui.wire	=p.wire
+Subagent_Profile_Purge.b	clone	same
+Subagent_Profile_Purge.c	log	{"type":"subagent_profile_purge","role":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","scope":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","project_cwd":"https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}
+Subagent_Profile_Purge.c	red	{"type":"subagent_profile_purge","role":"<redacted 119 bytes>","scope":"<redacted 119 bytes>","project_cwd":"<redacted 119 bytes>"}
+Subagent_Profile_Purge.c	wire	=log
+Subagent_Profile_Purge.c	var	{"subagent_profile_purge":{"role":"https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag","scope":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","project_cwd":"https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}}
+Subagent_Profile_Purge.c	dump	Subagent_Profile_Purge{role="https://user:pass@host1314.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1314#frag", scope="https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag", project_cwd="https://user:pass@host1316.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1316#frag"}
+Subagent_Profile_Purge.c	p.wire	=dump
+Subagent_Profile_Purge.c	ui.wire	=p.wire
+Subagent_Profile_Purge.c	clone	same
+Projects_Forget_Missing.zero	log	{"type":"projects_forget_missing"}
+Projects_Forget_Missing.zero	red	=log
+Projects_Forget_Missing.zero	wire	=log
+Projects_Forget_Missing.zero	var	{"projects_forget_missing":{"cwds":[]}}
+Projects_Forget_Missing.zero	dump	Projects_Forget_Missing{cwds=nil}
+Projects_Forget_Missing.zero	p.wire	=dump
+Projects_Forget_Missing.zero	ui.wire	=p.wire
+Projects_Forget_Missing.zero	clone	same
+Projects_Forget_Missing.a	log	{"type":"projects_forget_missing","cwds":["s1318 \"q\\\" \n\t ✓","s1319 \"q\\\" \n\t ✓"]}
+Projects_Forget_Missing.a	red	{"type":"projects_forget_missing","cwds":2}
+Projects_Forget_Missing.a	wire	=log
+Projects_Forget_Missing.a	var	{"projects_forget_missing":{"cwds":["s1318 \"q\\\" \n\t ✓","s1319 \"q\\\" \n\t ✓"]}}
+Projects_Forget_Missing.a	dump	Projects_Forget_Missing{cwds=["s1318 \"q\\\" \n\t ✓", "s1319 \"q\\\" \n\t ✓"]}
+Projects_Forget_Missing.a	p.wire	=dump
+Projects_Forget_Missing.a	ui.wire	=p.wire
+Projects_Forget_Missing.a	clone	same
+Projects_Forget_Missing.b	log	{"type":"projects_forget_missing","cwds":["timer wk1318: wait"]}
+Projects_Forget_Missing.b	red	{"type":"projects_forget_missing","cwds":1}
+Projects_Forget_Missing.b	wire	=log
+Projects_Forget_Missing.b	var	{"projects_forget_missing":{"cwds":["timer wk1318: wait"]}}
+Projects_Forget_Missing.b	dump	Projects_Forget_Missing{cwds=["timer wk1318: wait"]}
+Projects_Forget_Missing.b	p.wire	=dump
+Projects_Forget_Missing.b	ui.wire	=p.wire
+Projects_Forget_Missing.b	clone	same
+Projects_Forget_Missing.c	log	{"type":"projects_forget_missing","cwds":["https://user:pass@host1318.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1318#frag"]}
+Projects_Forget_Missing.c	red	{"type":"projects_forget_missing","cwds":1}
+Projects_Forget_Missing.c	wire	=log
+Projects_Forget_Missing.c	var	{"projects_forget_missing":{"cwds":["https://user:pass@host1318.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1318#frag"]}}
+Projects_Forget_Missing.c	dump	Projects_Forget_Missing{cwds=["https://user:pass@host1318.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1318#frag"]}
+Projects_Forget_Missing.c	p.wire	=dump
+Projects_Forget_Missing.c	ui.wire	=p.wire
+Projects_Forget_Missing.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -14015,6 +14175,7 @@ holder_recover	parse.digest	2c2e2eaab024a70e 21
 core_handover	parse.digest	45d2a2cacae8f0b6 21
 set_keep_sessions	parse.digest	0b5aab24dc8c8654 21
 set_tidy_projects	parse.digest	d77cc4239b1a3bc4 21
+projects_forget_missing	parse.digest	5d7f1844c2cee002 21
 set_pinned	parse.digest	c13ed3e7b7285f40 61
 set_hidden	parse.digest	1a9ae30870fcb0a3 51
 set_sort	parse.digest	c23c9e3f18bea6d2 31
@@ -14316,11 +14477,14 @@ instructions_set	parse.digest	584ba39bf78e9755 51
 instructions_adopt	parse.digest	78dc8ba93daeb9f5 71
 adoption_list	parse.digest	618be6ca9bb0c6e4 11
 adoption_restore	parse.digest	9cdff59e33f23c83 41
+adoption_purge	parse.digest	0669b2053e2baf8d 21
 subagent_profiles_get	parse.digest	a70b6edb11b4b750 11
 subagent_profile_set	parse.digest	12a9eb633c17dccb 211
 subagent_profile_create	parse.digest	2645453e0164e691 141
 subagent_profile_clone	parse.digest	e1a2b564c2e5e128 71
 subagent_profile_delete	parse.digest	b635846b89a4546f 51
+subagent_profile_archive	parse.digest	11dc03aec0b2585c 61
+subagent_profile_purge	parse.digest	103a6b2dd039ebb7 41
 subagent_adopt	parse.digest	c6af8f0d50b2b530 61
 subagents_adopt_all	parse.digest	e8a47dee9f714fab 41
 skills_inventory	parse.digest	9f81c6f96432ce7c 21
@@ -14330,6 +14494,7 @@ skill_adopt	parse.digest	8a1ab35c8e9741f1 81
 skills_adopt_all	parse.digest	a4549ec579040daa 61
 skills_trust_all	parse.digest	249a8bf718dc8e20 21
 skill_remove	parse.digest	3a512155572362e9 61
+skill_purge	parse.digest	c558f0335023e367 31
 session_clusters	parse.digest	3dcf22fd78a8fed1 31
 rejection_list	parse.digest	e2ffa2d042df413b 11
 rejection_restore	parse.digest	af00753041c5d0b8 21

@@ -64,6 +64,13 @@ Skill_Remove :: struct {
 	cleanup_symlinks: bool   `cmd:"omit"`,           // for kind="native"
 }
 
+// Permanently deletes an archived, unlocked Deckhand skill's folder (Settings › Skills › Archived ›
+// Delete permanently). Local user only; not undoable.
+Skill_Purge :: struct {
+	name:             string `cmd:"red=bytes"`,
+	expected_version: int    `cmd:"omit,nonneg"`, // optional CAS; >0 enforces
+}
+
 // ---- constants & data structures ----
 
 NATIVE_SKILL_DIR_MAX :: 256
@@ -880,6 +887,76 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 	strings.write_string(&b, `,"source_path":`); json_quote(&b, skill_dir)
 	strings.write_string(&b, `,"backup_id":`); json_quote(&b, backup_id)
 	strings.write_string(&b, `,"archived":true,"was_symlink":false}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) {
+		return fail("only the local user can permanently delete skills"), false
+	}
+	name := strings.trim_space(c.name)
+	if !skill_name_ok(name) {
+		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
+	}
+	raw_dir := skills_store_dir(context.temp_allocator)
+	if raw_dir == "" do return fail("skills directory is not configured"), false
+
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+
+	if memory_is_symlink_path(raw_dir) do return fail("refused symlink skills directory"), false
+	real_sdir := strings.trim_right(fs_real(raw_dir), "/")
+	if real_sdir == "" || !os.is_dir(real_sdir) do return fail(fmt.tprintf("skill %q not found", name)), false
+
+	skill_dir := fmt.tprintf("%s/%s", real_sdir, name)
+	if memory_is_symlink_path(skill_dir) do return fail("refused symlink in skills directory"), false
+	if !os.is_dir(skill_dir) do return fail(fmt.tprintf("skill %q not found", name)), false
+	skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+	if memory_is_symlink_path(skill_md) do return fail("refused symlink for SKILL.md"), false
+	raw, exists, rerr := memory_read_text_nofollow(skill_md, context.temp_allocator)
+	if rerr != "" do return fail(rerr), false
+	if !exists do return fail(fmt.tprintf("skill %q has no SKILL.md", name)), false
+	meta, _, fm_ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
+	if !fm_ok do return fail("cannot verify the skill's status: its SKILL.md has invalid frontmatter"), false
+	if meta.locked do return fail("skill is locked; unlock it before deleting it"), false
+	if meta.status != "archived" do return fail(fmt.tprintf("skill %q is not archived; archive it before deleting it permanently", name)), false
+	if c.expected_version > 0 && meta.version != c.expected_version {
+		return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
+	}
+
+	// Out of the list in one rename (a dot name is never a skill), then removed without following
+	// symlinks out of the skills folder.
+	trash := fmt.tprintf("%s/.purge-%s", real_sdir, rule_gen_id("sk", context.temp_allocator))
+	if merr := adoption_move_path(skill_dir, trash); merr != "" do return fail(merr), false
+	skill_remove_tree_nofollow(real_sdir, trash)
+
+	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
+	if _, has_m := manifests[name]; has_m {
+		delete_key(&manifests, name)
+		_, _ = skills_asset_manifests_save_locked(manifests)
+	}
+	stats := skills_stats_load_locked(context.temp_allocator)
+	if _, has_st := stats[name]; has_st {
+		delete_key(&stats, name)
+		_, _ = skills_stats_save_locked(stats)
+	}
+	_, _ = ledger_record_removal_internal(
+		fmt.tprintf("skill:%s", name),
+		.Skill,
+		"user_direct",
+		"user permanently deleted archived skill",
+		fmt.tprintf("deleted skills/%s permanently", name),
+	)
+	skills_snapshot_invalidate_locked()
+	memory_sync_trigger()
+	_, _ = skills_sync_harnesses_locked()
+
+	if os.exists(trash) || memory_is_symlink_path(trash) {
+		return fail(fmt.tprintf("skill %q was deleted, but some of its files could not be removed: %s", name, trash)), false
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"ok":true,"name":`); json_quote(&b, name)
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 

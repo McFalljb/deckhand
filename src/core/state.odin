@@ -448,6 +448,10 @@ Settings :: struct {
 	memory_fts_retention_chosen: bool,
 	// Mod surfaces safety lever (mod_surfaces.odin; #191 item 10)
 	mod_allow_hide_rows:       bool, // allow mods to hide non-urgent sidebar/file rows (default false)
+	// Remove missing projects (projects_forget_missing, project_tidy.odin): local project cwds left out
+	// of the project list while their folder is missing; one whose folder is back is listed again and
+	// leaves this list. Nothing on disk is deleted.
+	forgotten_projects: [dynamic]string,
 }
 
 // Left column sections, each sorted on its own.

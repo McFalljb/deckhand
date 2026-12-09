@@ -171,6 +171,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 		}
 	}
 	inject_at(&scan.projects, 0, ..kept[:])
+	projects_drop_forgotten(&scan.projects) // Remove missing projects: out while their folder is missing (project_tidy.odin)
 	if home_root != "" {
 		if chats_id == 0 do chats_id = new_id()
 		chats.id = chats_id

@@ -704,6 +704,10 @@ workspace_json :: proc() -> string {
 	if st.investigator_model != "" do ks(&w, "investigator_model", st.investigator_model)
 	if st.notify_off do kb(&w, "notify", false)
 	if st.tidy_off do kb(&w, "tidy_projects", false)
+	if len(st.forgotten_projects) > 0 { 	// Remove missing projects (project_tidy.odin)
+		k(&w, "forgotten_projects")
+		write_strings(&w.b, st.forgotten_projects[:])
+	}
 	if st.keep_sessions_chosen do kb(&w, "keep_sessions", st.keep_sessions) // only the user's choice: else the default applies (keep_sessions_default)
 	if st.separate_core != separate_core_default_on do kb(&w, "separate_core", st.separate_core) // an opt-out (or in): read by the window before it starts (separate_core_wanted)
 	if st.remote_machines != remote_machines_default_on do kb(&w, "remote_machines", st.remote_machines) // Machines over SSH (machines.odin): saved when it differs from the default
@@ -900,6 +904,13 @@ workspace_restore :: proc(text: string) -> string {
 		if im, iok := st["investigator_model"].(json.String); iok do run(Set_Investigator_Model{model = im})
 		if no, nok := st["notify"].(json.Boolean); nok do run(Set_Notify{on = bool(no)})
 		if tp, tok := st["tidy_projects"].(json.Boolean); tok do run(Set_Tidy_Projects{on = bool(tp)})
+		{ 	// Remove missing projects (project_tidy.odin): applied to the list after the projects below
+			fp := &state.settings.forgotten_projects
+			for x in fp do delete(x)
+			clear(fp)
+			saved, _ := st["forgotten_projects"].(json.Array)
+			for v in saved do if cwd, sok := v.(json.String); sok && strings.has_prefix(string(cwd), "/") && list_index(fp[:], string(cwd)) < 0 do append(fp, strings.clone(string(cwd)))
+		}
 		if ks, kok := st["keep_sessions"].(json.Boolean); kok do run(Set_Keep_Sessions{on = bool(ks)})
 		if sc, sok := st["separate_core"].(json.Boolean); sok do state.settings.separate_core = bool(sc)
 		if rm, rok := st["remote_machines"].(json.Boolean); rok do state.settings.remote_machines = bool(rm)
@@ -1007,6 +1018,7 @@ workspace_restore :: proc(text: string) -> string {
 		p.by_hand = bool(added)
 		if claude, _ := po["claude"].(json.Boolean); claude && p.dir == "" do p.claude = true
 	}
+	projects_drop_forgotten(&state.projects) // Remove missing projects (project_tidy.odin)
 	projects_tidy() // hand-added ones keep their rows
 
 	// open sessions, not started; the current one starts once the window

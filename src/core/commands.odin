@@ -275,6 +275,12 @@ Set_Notify :: struct {
 Set_Tidy_Projects :: struct {
 	on: bool,
 }
+// Settings › Folders › Remove missing projects (project_tidy.odin): local projects whose folder is
+// gone leave the list (Settings.forgotten_projects) until their folder is back. Nothing on disk is
+// deleted. cwds omitted: every one that may go.
+Projects_Forget_Missing :: struct {
+	cwds: []string `cmd:"omit,red=len:cwds"`,
+}
 // Keep sessions running in the session holder when Deckhand quits and while it updates
 // (docs/plans/background-core.md). On by default (keep_sessions_default). User-only.
 Set_Keep_Sessions :: struct {
@@ -1024,6 +1030,12 @@ Command :: union {
 	Atlas_Fix_Session_Open,
 	Atlas_Case_Issue_Draft,
 	Atlas_Health_Retry,
+	// Settings polish v0.23.1: Archived › Delete permanently, Remove missing projects
+	Skill_Purge,
+	Adoption_Purge,
+	Subagent_Profile_Archive,
+	Subagent_Profile_Purge,
+	Projects_Forget_Missing,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1141,7 +1153,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	if after_command_check != nil do after_command_check(cmd) // the unit tests' (panes_test.odin)
 	// what the tidy project list depends on (project_tidy.odin)
 	#partial switch _ in cmd {
-	case Add_Project, Rename_Project, Set_Pinned, Set_Hidden, Restore_Sidebar, Set_Tidy_Projects:
+	case Add_Project, Rename_Project, Set_Pinned, Set_Hidden, Restore_Sidebar, Set_Tidy_Projects, Projects_Forget_Missing:
 		if changed do projects_tidy()
 	case:
 		// a project shown or hidden by an opened or closed session: nesting skips hidden rows
@@ -1176,7 +1188,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -2070,6 +2082,14 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return skills_trust_all_apply(c, caller)
 	case Skill_Remove:
 		return skill_remove_apply(c, caller)
+	case Skill_Purge:
+		return skill_purge_apply(c, caller)
+	case Adoption_Purge:
+		return adoption_purge_apply(c, caller)
+	case Subagent_Profile_Archive:
+		return subagent_profile_archive_apply(c, caller)
+	case Subagent_Profile_Purge:
+		return subagent_profile_purge_apply(c, caller)
 	case Agents_Md_Propose:
 		return agents_md_propose_apply(c, caller)
 	case Atlas_Cases_List:
@@ -2245,6 +2265,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if state.settings.tidy_off == !c.on do return {ok = true}, false
 		state.settings.tidy_off = !c.on
 		return {ok = true}, true // projects_tidy runs after (run_command)
+	case Projects_Forget_Missing:
+		return projects_forget_missing(c.cwds) // projects_tidy runs after (run_command)
 	case Copy_Control_Token:
 		if !socket_running() do return fail("Deckhand's control socket is not running"), false
 		// multi-use (each `deckhand --ctl` says hello with it anew), so the clipboard is the risk:

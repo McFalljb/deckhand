@@ -409,7 +409,7 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
-	case .Curator:      return {proc() -> core.Command {return core.Curator_Report{apply_archival = false}}, atlas_curator_res_apply, "routing telemetry & curator report"}
+	case .Curator:      return {} // never loaded on its own: Curator_Report records a run and rewrites curator-latest.md; Run Curator Report's (and Apply Archival's) reply fills it (atlas_curator_res_apply)
 	}
 	return {}
 }
@@ -568,7 +568,8 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 	case .History_Safety:
 		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
 	case .Insights:
-		for res in ([3]Atlas_Resource{.Problems, .Curator, .Rules}) do atlas_res_refresh(res, force)
+		// not the curator report (only its buttons run it); routing shows the overview's summary until then
+		for res in ([2]Atlas_Resource{.Problems, .Rules}) do atlas_res_refresh(res, force)
 	}
 }
 
@@ -724,9 +725,9 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Drift_Lint:
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
 	case .Curator_Run:
-		return {fail_msg = "Curator report failed", invalidates = {.Overview, .Curator}, on_done = atlas_curator_done}
+		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
 	case .Curator_Archive:
-		return {fail_msg = "Curator archival failed", invalidates = {.Overview, .Curator, .Rules, .Skills}, on_done = atlas_curator_archive_done}
+		return {fail_msg = "Curator archival failed", invalidates = {.Overview, .Rules, .Skills}, on_done = atlas_curator_archive_done}
 	case .Investigate:
 		return {fail_msg = "Investigation failed", on_done = atlas_investigate_done, on_fail = atlas_investigate_fail}
 	case .Review_Run:

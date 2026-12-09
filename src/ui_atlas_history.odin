@@ -153,6 +153,7 @@ atlas_curator_run :: proc() {
 }
 
 atlas_curator_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
+	atlas_curator_res_apply(r) // the routing table is this report's
 	msg := "Curator report generated"
 	wire: core.Atlas_Wire_Curator_Report
 	if atlas_decode_temp(r.data, &wire) {

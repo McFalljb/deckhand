@@ -776,3 +776,53 @@ pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testin
 	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true}`)
 	testing.expect(t, !arch_open(), "the reply closes it")
 }
+
+// Opening or refreshing Insights never runs the curator report (core: a recorded run, a rewritten
+// curator-latest.md, on the core's command thread): it reads problems, rules and the overview's
+// cached routing summary. Run Curator Report runs it once, and its reply fills the routing table.
+@(test)
+pr6_insights_open_never_runs_curator_report :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+
+	atlas_refresh_tab(.Insights, force = true) // opening the tab
+	testing.expect(t, p6_none(&h, "curator_report"), "opening Insights runs no curator report")
+	atlas_insights_click({what = .Prob_Refresh}) // its Refresh
+	testing.expect(t, p6_none(&h, "curator_report"), "Refresh runs no curator report")
+
+	atlas_page_click({what = .Curator_Run})
+	id, q := p6_cmd(&h, "curator_report")
+	if !testing.expect(t, id != "", "Run Curator Report runs it") do return
+	testing.expect(t, !strings.contains(q, `"apply_archival":true`), q)
+	p6_reply(&h, id, `"ok":true,"data":{"routing":{"window_days":30,"min_sessions":5,"qualifying_cells":2,"recommendations":[{"project":"/p/api","best_harness":"claude","best_model":"sonnet","summary":"claude/sonnet retries less on api"}]},"skills_summary":{"stale_candidates":1}}`)
+	testing.expect(t, p6_none(&h, "curator_report"), "its reply is the table: no second run")
+	testing.expect(t, atlas_page.res[.Curator].loaded && len(atlas_page.curator.routing.recommendations) == 1, "the routing table is the report's")
+}
+
+// Before a report this run, Insights shows the overview's cached routing summary, or a prompt.
+@(test)
+pr6_insights_routing_shows_overview_summary_before_a_report :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	render :: proc() -> string {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			atlas_tab_insights(900)
+		}
+		return p6_texts(clay.EndLayout(0))
+	}
+	none := render()
+	testing.expect(t, strings.contains(none, "No routing recommendations in the last curator report."), none)
+	testing.expect(t, strings.contains(none, "Run Curator Report (below) for the full table."), none)
+	testing.expect(t, !strings.contains(none, "Not enough session data yet"), "no claim about session data before a report")
+	atlas_page.overview.routing_recommendations_count = 2
+	atlas_page.overview.routing_top_recommendation = "claude/sonnet retries less on api"
+	some := render()
+	testing.expect(t, strings.contains(some, "2 routing recommendations: claude/sonnet retries less on api"), some)
+	atlas_page.overview.routing_top_recommendation = ""
+}

@@ -1,0 +1,340 @@
+// Settings in a browser, v0.23.1 polish: Skills, Subagents, Policies and Mods as a master-detail
+// (settings/MasterDetail.tsx) per width (desktop, tablet = app.compact, phone = app.phone), the
+// detail's sticky header holding its actions (the Mac's own greyed with "At your Mac"), the Archived
+// lists, the skill filters ("All" leaves archived out), the copy fixes, and Sessions › Folders'
+// "Missing project folders: N · Remove…" (projects_forget_missing).
+//
+// Only strings, numbers and booleans go to assert: a fake-DOM node is never an assert's value
+// (fakedom.ts hideLinks keeps one cheap to inspect, but a failing diff on a deep tree is still big).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+
+const EXPORTS = `
+  export { SettingsPage } from "./Settings.tsx";
+  export { openSettingsSection } from "./settingsNav.ts";
+`;
+const text = (el: FakeElement | null | undefined) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
+const has = (el: FakeElement | null | undefined) => !!el;
+
+const SECTIONS = [
+  ["appearance", "General & Appearance"],
+  ["sessions", "Sessions, Folders & Safety"],
+  ["subagents", "Subagents"],
+  ["skills", "Skills"],
+  ["policies", "Policies & Guardrails"],
+  ["mods", "Extensions & Mods"],
+];
+const AUTHORED = new Set(["subagents", "skills", "policies"]);
+const setting = (id: string, section: string, card: string, label: string) => ({ id, section, card, label, hint: "", keywords: "", kind: "button", web: true, here: false, applies: "", choices: [], value: "", show: true, button: "Change…", items: [] });
+const webset = {
+  sections: SECTIONS.map(([id, name]) => ({ id, name, group: "G", note: "", empty: AUTHORED.has(id) ? "Manage this in Deckhand on your Mac." : "" })),
+  settings: [setting("chats_dir", "sessions", "Folders", "Chats folder…")],
+};
+
+const skill = (name: string, over: object = {}) => ({ name, description: `${name} does things`, status: "active", created_by: "user", version: 2, usage_count: 3, scope_harnesses: [], scope_projects: [], assets: {}, shadowed_by: [], path: `/n/skills/${name}/SKILL.md`, ...over });
+const SKILLS = {
+  deckhand_skills: [
+    skill("release-notes", { locked: true }),
+    skill("learned-one", { created_by: "agent" }),
+    skill("adopted-one", { created_by: "adopted" }),
+    skill("old-one", { status: "stale" }),
+    skill("gone-one", { status: "archived", created_by: "agent" }),
+  ],
+  native_skills: [{ name: "native-one", description: "a claude skill", harness: "claude", account: "default", source_path: "/h/.claude/skills/native-one", can_remove: true }],
+};
+const ADOPTIONS = {
+  adoptions: [
+    { id: "rm1", kind: "native_skill_removed", harness: "claude", account: "default", source_path: "/h/.claude/skills/was-native", ts: 1_700_000_000 },
+    { id: "rm2", kind: "skill_removed", harness: "deckhand", source_path: "/n/skills/was-deckhand", ts: 1_700_100_000 },
+    { id: "rm3", kind: "native_skill_removed", source_path: "/h/.claude/skills/came-back", ts: 1_700_000_000, restored: true },
+    { id: "ad1", kind: "instructions", source_path: "/h/.claude/CLAUDE.md", ts: 1_700_000_000 },
+  ],
+};
+const prof = (role: string, over: object = {}) => ({ role, slug: role, title: `The ${role} title`, is_builtin: false, scope_kind: "global", model: "openai/gpt", text: `---\nname: ${role}\n---\nbody`, ...over });
+const SUBAGENTS = { profiles: [prof("reviewer", { is_builtin: true }), prof("my-helper", { skills: ["release-notes"], mcp_servers: ["github"], harnesses: ["claude"] })], custom_files: [], templates: [] };
+const POLICIES = { count: 1, policies: [{ id: "p1", kind: "exact_retry_blocker", enabled: true, threshold: 3, max_triggers_per_session: 2, scope_projects: "", scope_harnesses: "claude,codex", scope_models: "", why: "loops" }] };
+
+function answers(over: Record<string, any> = {}) {
+  return (c: any) => {
+    if (c.type in over) return over[c.type];
+    switch (c.type) {
+      case "skills_inventory":
+        return { ok: true, data: SKILLS };
+      case "adoption_list":
+        return { ok: true, data: ADOPTIONS };
+      case "subagent_profiles_get":
+        return { ok: true, data: SUBAGENTS };
+      case "policy_list":
+        return { ok: true, data: POLICIES };
+      case "mod_list":
+        return { ok: true, data: { mods: [{ id: "m1", name: "Mod One", status: "active", version: "1", caps: ["ui"], errors: 0 }] } };
+    }
+    return { ok: true, data: {} };
+  };
+}
+
+async function open(bundle: any, root: FakeElement, app: any, section: string) {
+  bundle.openSettingsSection(app, section);
+  bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SettingsPage, { onClose() {} })), root as unknown as Element);
+  await flush();
+  await flush();
+}
+const rowTitles = (root: FakeElement) => root.all("md-row").map((r) => text(r.one("md-row-title")));
+const chip = (root: FakeElement, label: string) => root.find((el) => el.hasClass("md-chip") && text(el) === label);
+const row = (root: FakeElement, title: string) => root.all("md-row").find((r) => text(r.one("md-row-title")) === title);
+const headActions = (root: FakeElement) => (root.one("md-head")?.findAll((el) => el.localName === "button") ?? []).map((b) => ({ label: text(b), disabled: b.disabled, title: b.getAttribute("title") ?? "" }));
+
+test("Skills (desktop): list and detail panes, the body stops scrolling, the sticky header holds the actions greyed At your Mac", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "skills");
+    assert.ok(root.one("set-body")!.hasClass("md"), "the page body is the master-detail's frame");
+    const md = root.one("set-md")!;
+    assert.equal(md.getAttribute("data-layout"), "desktop");
+    assert.ok(has(md.one("md-list")) && has(md.one("md-detail")), "both panes");
+    // "All": archived skills are left out, as the window does
+    assert.deepEqual(rowTitles(root), ["release-notes", "learned-one", "adopted-one", "old-one", "native-one"]);
+    // the first is shown; its header (title, badges, actions) sits on top of the detail
+    const head = root.one("md-head")!;
+    assert.equal(head.parentNode === root.one("md-detail"), true, "the header is the detail pane's own, first child");
+    assert.equal(text(head.one("md-title")), "release-notes");
+    assert.match(text(head), /Locked/);
+    assert.deepEqual(headActions(root), [{ label: "Delete…", disabled: true, title: "At your Mac" }]);
+    assert.match(text(head.one("md-actions")), /At your Mac/);
+    // more information per item
+    const facts = text(root.one("md-facts"));
+    for (const f of ["Source", "User", "Status", "Active", "Version", "v2", "Uses", "3 uses", "Last used", "Never", "Harnesses", "All harnesses", "Projects", "All projects", "Path", "/n/skills/release-notes/SKILL.md"]) assert.ok(facts.includes(f), `the facts say ${f}`);
+    // a native skill: Adopt… and Delete…, at the Mac
+    row(root, "native-one")!.click();
+    await flush();
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Adopt…:true", "Delete…:true"]);
+  });
+});
+
+test("Skills: the window's filters (Stale, Archived, Atlas learned = created_by agent); Archived lists archived and removed skills read-only", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = makeApp({ sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "skills");
+    assert.deepEqual(root.all("md-chip").map(text), ["All", "Deckhand", "Native", "Atlas learned", "Shadowed", "Stale", "Archived"]);
+    chip(root, "Deckhand")!.click();
+    await flush();
+    assert.deepEqual(rowTitles(root), ["release-notes", "learned-one", "adopted-one", "old-one"]);
+    chip(root, "Atlas learned")!.click();
+    await flush();
+    assert.deepEqual(rowTitles(root), ["learned-one"], "created_by agent only (not adopted), archived left out");
+    chip(root, "Stale")!.click();
+    await flush();
+    assert.deepEqual(rowTitles(root), ["old-one"]);
+    chip(root, "Archived")!.click();
+    await flush();
+    assert.deepEqual(rowTitles(root), ["gone-one", "was-deckhand", "was-native"], "archived, then removed (newest first); a restored one is gone");
+    assert.deepEqual(root.all("md-group").map(text), ["Archived", "Removed"]);
+    const wasNative = text(row(root, "was-native"));
+    assert.match(wasNative, /Native/);
+    assert.match(wasNative, /Removed /);
+    assert.match(text(row(root, "was-deckhand")), /Deckhand/);
+    assert.equal(text(root.one("md-title")), "gone-one");
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}:${a.title}`), ["Restore:true:At your Mac", "Delete permanently…:true:At your Mac"]);
+    row(root, "was-native")!.click();
+    await flush();
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Restore:true", "Delete permanently…:true"]);
+    assert.ok(root.all("md-row").every((r) => r.hasClass("dim")), "archived rows are dimmed");
+    // read-only: only reads went out
+    assert.deepEqual([...new Set(commands.map((c) => c.type))].sort(), ["adoption_list", "skills_inventory", "web_settings"]);
+  });
+});
+
+test("Skills (tablet, 761-1080 px): the same two panes with the narrower list", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers() });
+    app.compact = true;
+    await open(bundle, root, app, "skills");
+    const md = root.one("set-md")!;
+    assert.equal(md.getAttribute("data-layout"), "tablet");
+    assert.ok(md.hasClass("tablet"));
+    assert.ok(has(md.one("md-list")) && has(md.one("md-detail")));
+  });
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  assert.match(css, /\.set-md \{[^}]*grid-template-columns: 320px minmax\(0, 1fr\)/);
+  assert.match(css, /\.set-md\.tablet \{[^}]*grid-template-columns: 240px/);
+  assert.match(css, /@media \(min-width: 761px\) and \(max-width: 1080px\) \{[^@]*\.set-md \{ grid-template-columns: 240px/);
+});
+
+test("Skills (phone): the list screen, then an item's screen with Back in the phone bar; the actions stay in a sticky header", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ phone: true, sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "skills");
+    let md = root.one("set-md")!;
+    assert.equal(md.getAttribute("data-layout"), "phone");
+    assert.ok(has(md.one("md-list")) && !has(md.one("md-detail")), "the list alone");
+    assert.equal(text(root.one("bar-title")), "Skills");
+    row(root, "learned-one")!.click();
+    await flush();
+    md = root.one("set-md")!;
+    assert.ok(!has(md.one("md-list")) && has(md.one("md-detail")), "the item alone");
+    assert.equal(text(root.one("bar-title")), "learned-one");
+    assert.equal(has(root.one("set-heading")) || has(root.one("set-search")), false, "the item's screen has no heading or search");
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Delete…:true"]);
+    root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Back")!.click();
+    await flush();
+    assert.equal(text(root.one("bar-title")), "Skills");
+    assert.ok(has(root.one("md-list")) && !has(root.one("md-detail")), "back at the list");
+    assert.equal(rowTitles(root).length, 5);
+  });
+  const css = readFileSync(new URL("../src/app.css", import.meta.url), "utf8");
+  assert.match(css, /\.md-head \{[^}]*position: sticky; top: 0/);
+  assert.match(css, /\.settings-phone \.md-row \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /\.settings-phone \.md-chip \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /\.settings-phone \.md-head \.btn\.small \{[^}]*min-height: var\(--tap\)/);
+  assert.match(css, /--tap: 44px/);
+  // long text: a box of bounded height that scrolls natively; the panes scroll on their own
+  assert.match(css, /\.md-scroll \{[^}]*max-height: clamp\([^}]*overflow: auto/);
+  assert.match(css, /\.md-list, \.md-detail \{[^}]*overflow-y: auto/);
+  assert.match(css, /\.set-col\.md \{[^}]*width: min\(1280px, 100%\)/);
+});
+
+test("Subagents: rows lead with the slug; details carry model, thinking, harnesses, skills and MCP; Archived from the reply", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const archived = [{ ...prof("old-helper"), archived_ts: 1_700_000_000 }];
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ subagent_profiles_get: { ok: true, data: { ...SUBAGENTS, archived } } }) });
+    await open(bundle, root, app, "subagents");
+    assert.deepEqual(rowTitles(root), ["reviewer", "my-helper"], "slugs, not titles");
+    assert.deepEqual(root.all("md-chip").map(text), ["All", "Built-in", "Global", "Project", "Native", "Archived"]);
+    row(root, "my-helper")!.click();
+    await flush();
+    assert.equal(text(root.one("md-title")), "my-helper");
+    const facts = text(root.one("md-facts"));
+    for (const f of ["Slug", "Title", "The my-helper title", "Model", "openai/gpt", "Thinking", "Harnesses", "Claude", "Skills", "release-notes", "MCP", "github"]) assert.ok(facts.includes(f), `the facts say ${f}`);
+    assert.ok(has(root.one("md-scroll")), "its .md in a scroll box");
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Clone…:true", "Delete…:true"]);
+    chip(root, "Archived")!.click();
+    await flush();
+    assert.deepEqual(rowTitles(root), ["old-helper"]);
+    assert.match(text(root.all("md-row")[0]), /Archived /);
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Restore:true", "Delete permanently…:true"]);
+  });
+  // an older core: no `archived` in the reply means none
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "subagents");
+    chip(root, "Archived")!.click();
+    await flush();
+    assert.equal(root.all("md-row").length, 0);
+    assert.match(text(root.one("md-list")), /No archived subagents\./);
+  });
+});
+
+test("Policies: no \"(pi only)\"; a master-detail whose header holds Edit and Disable at the Mac; the empty line", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "policies");
+    const body = text(root.one("set-body"));
+    assert.match(body, /Runtime Policies & Guardrails/);
+    assert.doesNotMatch(body, /pi only/);
+    assert.match(body, /pi, Claude Code and Codex/);
+    assert.equal(text(root.one("md-title")), "p1");
+    assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Edit:true", "Disable:true"]);
+    assert.match(text(root.one("md-facts")), /Harnessesclaude,codex/);
+  });
+  await withDom(bundle, async ({ root }) => {
+    const { app } = makeApp({ sections: { webset }, onRun: answers({ policy_list: { ok: true, data: { count: 0, policies: [] } } }) });
+    await open(bundle, root, app, "policies");
+    assert.match(text(root.one("md-list")), /No runtime policies yet\. Create one at your Mac\./);
+    assert.doesNotMatch(text(root.one("set-body")), /pi only|pi runtime/);
+  });
+});
+
+test("Mods: a master-detail whose header Disable sends mod_disable (a browser may)", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = makeApp({ sections: { webset }, onRun: answers() });
+    await open(bundle, root, app, "mods");
+    assert.equal(root.one("set-md")!.getAttribute("data-md"), "Mods");
+    assert.equal(text(root.one("md-title")), "Mod One");
+    root.one("md-head")!.find((el) => el.localName === "button" && text(el) === "Disable")!.click();
+    await flush();
+    assert.ok(commands.some((c) => c.type === "mod_disable" && c.id === "m1"));
+  });
+});
+
+// ---- Sessions › Folders: Missing project folders ----
+
+const project = (id: number, cwd: string, over: object = {}): any => ({ id, machine: 0, group: "projects", name: cwd.split("/").pop(), cwd, label: cwd, ...over });
+const PROJECTS = [
+  project(1, "/u/app"),
+  project(2, "/u/gone-a", { missing: true }),
+  project(3, "/u/gone-b", { missing: true }),
+  project(4, "/u/gone-pinned", { missing: true }),
+  project(5, "/u/gone-open", { missing: true }),
+  project(6, "/r/gone-remote", { missing: true, machine: 2 }),
+];
+const projState = (projects: any[]) => ({
+  webset,
+  projects: { projects },
+  sessions: { open_sessions: [{ id: 9, machine: 0, agent: "pi", pi_session_id: "", project_id: 5, cwd: "/u/gone-open", active_tab: 0, title: "" }], current_session: 0, home: 0 },
+  view: { sidebar: { pinned_projects: ["/u/gone-pinned"] } },
+});
+const CONFIRM = "Remove 2 missing projects from Deckhand's list? Their session history stays on disk; a project comes back if its folder does.";
+
+test("Sessions › Folders: Missing project folders: N (local, not pinned, not open) · Remove… asks in the row, then sends projects_forget_missing", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands, toasts } = makeApp({ sections: projState(PROJECTS), onRun: answers({ projects_forget_missing: { ok: true, data: { ok: true, removed: 2 } } }) });
+    await open(bundle, root, app, "sessions");
+    const rowEl = () => root.find((el) => el.getAttribute("data-row") === "missing-projects");
+    assert.ok(has(rowEl()), "the row shows");
+    assert.equal(rowEl()!.closest(".set-card")?.one("set-card-title")?.textContent, "FOLDERS", "in the Folders card");
+    assert.match(text(rowEl()), /^Missing project folders: 2/);
+    rowEl()!.find((el) => el.localName === "button" && text(el) === "Remove…")!.click();
+    await flush();
+    assert.ok(text(rowEl()).includes(CONFIRM), "the confirmation, inline");
+    assert.equal(commands.some((c) => c.type === "projects_forget_missing"), false, "nothing sent before the confirmation");
+    assert.equal(toasts.length, 0);
+    rowEl()!.find((el) => el.localName === "button" && text(el) === "Remove 2")!.click();
+    await flush();
+    const sent = commands.filter((c) => c.type === "projects_forget_missing");
+    assert.equal(sent.length, 1);
+    assert.deepEqual(Object.keys(sent[0]), ["type"], "every missing project: no cwds");
+    assert.deepEqual(toasts, ["Removed 2 missing projects from Deckhand's list"], "the core's count, after its reply");
+  });
+  // Cancel sends nothing
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = makeApp({ sections: projState(PROJECTS), onRun: answers() });
+    await open(bundle, root, app, "sessions");
+    root.button("Remove…")!.click();
+    await flush();
+    root.find((el) => el.getAttribute("data-row") === "missing-projects")!.find((el) => el.localName === "button" && text(el) === "Cancel")!.click();
+    await flush();
+    assert.equal(commands.some((c) => c.type === "projects_forget_missing"), false);
+    assert.ok(has(root.button("Remove…")));
+  });
+});
+
+test("Sessions › Folders: a failed projects_forget_missing makes exactly one toast; none missing hides the row", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, toasts } = makeApp({ sections: projState(PROJECTS), onRun: answers({ projects_forget_missing: { ok: false, error: "unknown command" } }) });
+    await open(bundle, root, app, "sessions");
+    root.button("Remove…")!.click();
+    await flush();
+    root.button("Remove 2")!.click();
+    await flush();
+    assert.deepEqual(toasts, ["unknown command"]);
+  });
+  await withDom(bundle, async ({ root }) => {
+    const none = PROJECTS.filter((p) => !p.missing || p.machine || p.id === 4 || p.id === 5);
+    const { app } = makeApp({ sections: projState(none), onRun: answers() });
+    await open(bundle, root, app, "sessions");
+    assert.equal(has(root.find((el) => el.getAttribute("data-row") === "missing-projects")), false);
+    assert.ok(text(root.one("set-body")).includes("Chats folder"), "the Folders card is there");
+  });
+});

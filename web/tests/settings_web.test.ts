@@ -64,7 +64,7 @@ test("Settings (desktop): the window's 4 group headings over its 12 pages, in or
     assert.match(body, /Manage this in Deckhand on your Mac\..*Unified Skills.*release-notes/);
     const chips = root.one("set-body")!.findAll((el) => el.localName === "button" && el.getAttribute("aria-pressed") !== null);
     assert.ok(chips.length >= 2 && chips.filter((b) => b.getAttribute("aria-pressed") === "true").length === 1, "the skill filter chips say which is on");
-    assert.deepEqual(commands.map((c) => c.type), ["web_settings", "skills_inventory"]);
+    assert.deepEqual(commands.map((c) => c.type), ["web_settings", "skills_inventory", "adoption_list"]);
   });
 });
 

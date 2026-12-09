@@ -251,8 +251,19 @@ export class FakeDocument extends FakeNode {
   getSelection() {
     return { toString: () => "" };
   }
-  addEventListener() {}
-  removeEventListener() {}
+  // only "visibilitychange" is kept (the Atlas overview's retry hangs on it); a page's other
+  // document listeners stay inert here, as before
+  private shownListeners = new Set<(e: any) => void>();
+  addEventListener(type: string, fn: (e: any) => void) {
+    if (type === "visibilitychange") this.shownListeners.add(fn);
+  }
+  removeEventListener(type: string, fn: (e: any) => void) {
+    if (type === "visibilitychange") this.shownListeners.delete(fn);
+  }
+  dispatchEvent(ev: FakeEvent): boolean {
+    if (ev.type === "visibilitychange") for (const fn of [...this.shownListeners]) fn(ev);
+    return true;
+  }
 }
 
 export async function flush() {

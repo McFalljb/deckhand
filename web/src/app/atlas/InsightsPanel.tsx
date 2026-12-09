@@ -23,6 +23,7 @@ import type {
 } from "../atlas_wire.gen.ts";
 import { baseName, fmtMs, relTs } from "./shared.ts";
 import { CasesSection } from "./CasesSection.tsx";
+import { atlasOverview, useAtlasOverview } from "./overview.ts";
 
 const PRUNE_DAYS = [30, 60, 90, 180] as const;
 
@@ -37,14 +38,12 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 export function AtlasInsightsPanel() {
   const app = useApp();
   const [rt, setRt] = useState<AtlasWireRouting | null>(null);
-  const [ov, setOv] = useState<AtlasWireOverview | null>(null);
-  const [ovErr, setOvErr] = useState("");
+  // the one shared overview read (overview.ts); its error is the pinned strip's when one shows
+  const { ov, err, pinned } = useAtlasOverview(app);
   useEffect(() => {
-    void app.link.run({ type: "atlas_overview" }).then((r) => {
-      if (r.ok) setOv((r.data || null) as AtlasWireOverview | null);
-      else setOvErr(r.error || "Could not load the routing summary");
-    });
+    void atlasOverview(app).load();
   }, []);
+  const ovErr = err && !pinned ? err : "";
   return (
     <div class="atlas-panel-scroll">
       <CasesSection />

@@ -2189,19 +2189,43 @@ test("Pinned strip: the desktop's Atlas session has it over its panes (and anoth
   });
 });
 
-test("Pinned strip: a phone's session screen showing an Atlas view tab has it above the view", async () => {
+test("Pinned strip: a phone has it on the Atlas session's screen, as the desktop does (never on another session's Atlas view tab), and mounts one with the drawer open", async () => {
+  const pinned = (root: any) => root.findAll((el: any) => el.hasClass("atlas-pinned"));
+  // the Atlas session (100), on its Chat tab: the strip right under the header strip
   await withPhoneDom(async ({ root, bundle, makeApp }) => {
-    const { app } = makeApp({ atlasOpen: false, phone: true, sessionId: 101, sessionTabs: [{ kind: { atlas_view_tab: { view: "memory" } }, title: "Memory" }] });
+    const { app } = makeApp({ atlasOpen: false, phone: true, homeTabOver: { kind: { atlas_view_tab: { view: "memory" } }, title: "Memory" } });
+    answerOverview(app.link);
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 100 })), root as unknown as Element);
+    await flush();
+    await flush();
+    const strips = pinned(root);
+    assert.equal(strips.length, 1);
+    assert.ok(strips[0].parentNode.hasClass("phone-screen") && strips[0].parentNode.hasClass("session"), "on the session screen, above its tabs");
+    assert.match(strips[0].textContent, /Atlas paused · Auth expired on p\/m/);
+    assert.ok(root.find((el: any) => el.hasClass("atlas-view-pane")), "the view below it");
+  });
+  // another session with an Atlas view tab: none (the desktop shows none there either)
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands } = makeApp({ atlasOpen: false, phone: true, sessionId: 101, sessionTabs: [{ kind: { atlas_view_tab: { view: "memory" } }, title: "Memory" }] });
     answerOverview(app.link);
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 101 })), root as unknown as Element);
     await flush();
     await flush();
-    const home = root.find((el) => el.hasClass("atlas-home-phone"))!;
-    assert.ok(home);
-    const kids = home.childNodes.filter((n: any) => n.nodeType === 1) as any[];
-    assert.ok(kids[0].hasClass("atlas-pinned"));
-    assert.ok(kids[1].hasClass("atlas-home-view") && kids[1].find((el: any) => el.hasClass("atlas-view-pane")));
-    assert.match(kids[0].textContent, /Atlas paused · Auth expired on p\/m/);
+    assert.equal(pinned(root).length, 0);
+    assert.ok(root.find((el: any) => el.hasClass("atlas-view-pane")), "the view itself still shows");
+    assert.equal(commands.filter((c: any) => c.type === "atlas_overview").length, 0, "and nothing reads for a strip");
+  });
+  // the drawer open over the Atlas session: one strip (the drawer's), one read
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands } = makeApp({ atlasOpen: true, phone: true, homeTabOver: { kind: { atlas_view_tab: { view: "memory" } }, title: "Memory" } });
+    answerOverview(app.link);
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 100 })), root as unknown as Element);
+    await flush();
+    await flush();
+    const strips = pinned(root);
+    assert.equal(strips.length, 1, "one strip, not the session's and the drawer's");
+    assert.ok(strips[0].parentNode.hasClass("atlas-page"), "the drawer's");
+    assert.equal(commands.filter((c: any) => c.type === "atlas_overview").length, 1);
   });
 });
 

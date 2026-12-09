@@ -3816,14 +3816,18 @@ the Mac* (they open the window's own checklist).
 
 **Atlas in a browser** has the window's five tabs: **Chat**, **Inbox**, **Memory**, **Insights &
 Problems** and **Activity & Audit**. A browser is read-mostly: it shows everything, and where an
-action is this Mac's user's only it says *… at your Mac* instead of offering a button. Above the
-tabs, on every tab (on a phone, in the Atlas drawer):
+action is this Mac's user's only it says *… at your Mac* instead of offering a button. Above
+every Atlas tab, on a computer and a phone alike (over the Atlas session, or in a phone's Atlas
+drawer), shown once:
 
 - the **Harness Health** banner, only while Atlas's background model is paused: why (*Auth
   expired*, *Repeated failures* or *Provider error*), the model, the reason and when it paused,
   with *Switch model or retry at your Mac*;
 - the **Receipts** strip, only once a fix has been verified: *Receipts (last 14d): 2 fixes
   verified*, then each fix's count before and after (*MCP launch errors 12 → 0 (18 runs)*).
+
+If Atlas's status can't be read, one line says so there; it tries again after 3, 10 and 30
+seconds, then every minute, and as soon as the page is back in view.
 
 What a browser can do in each tab:
 
@@ -3834,21 +3838,24 @@ What a browser can do in each tab:
   text, the lesson and when it is shown, the fix brief's suggested fix, the cleanup's items); the
   evidence refs (`sess_…#turn`, as text to copy: a browser has no transcript to open them in); and
   what Deckhand watches to verify it (*Watching: …*). A fix brief says *Approve once it is fixed:
-  Deckhand verifies it over 7-14 days and may reopen it.*, and its Fix Session is at the Mac.
+  Deckhand verifies it over 7-14 days and may reopen it.*, and its Fix Session is at the Mac; a
+  brief for a report Deckhand did not stamp itself says *Unverified source*.
   A suggestion that no longer applies (a skill patch on a changed, locked or archived skill, a rule
   already decided) says why. Approving and dismissing are at the Mac (*Approve or dismiss at your
   Mac*). With nothing waiting it says so honestly: *Nothing needs you
-  · 2 fixes being verified (5d left)*, and lists them.
+  · 2 fixes being verified (5d left)* (the soonest; *due today* on the last day), and lists them.
 - **Insights & Problems**:
-  - **Cases**, costliest first: each Case's tier, source, status (*Investigating…*, *Verifying
-    (5d left)*, *Verifying (awaiting sweep)*), friction, cause, the last investigation's finding,
+  - **Cases**, costliest first: each Case's tier, source, status (*Investigating…*, *Fix waiting
+    in Inbox*, *Verifying (5d left)*, *Verifying (awaiting sweep)*, *Fix had no effect*, *Came back
+    after fix*), friction, cause, the last investigation's finding,
     its evidence refs and what it watches. A browser may use **Draft Issue** (a Deckhand Case: the
     title and body with **Copy**, which says *Copied* once the clipboard has it; Deckhand never
     posts it), **Preview Fix Session** (a Case Deckhand recorded itself: the full text a new pi
     session's input would be pre-filled with, and the projects it can open in; a report from a tab
     that Deckhand could not check says *Unverified source*) and, for a detector Case, **Problem
     details** (its detected problem's counts, trend and operations, from the 25 top rows of the
-    last 30 days). **Investigate**, **Mute 30d** (never offered for Harness / MCP
+    last 30 days; **Hide problem details** closes them). A Case whose mute lifted by itself says
+    *Unmuted by itself* and why. **Investigate**, **Mute 30d** (never offered for Harness / MCP
     breakage) and opening the Fix Session are at the Mac.
   - **Muted (N)**: each muted Case with when its mute ends and why, and that it lifts by itself if
     its rate doubles; Unmute is at the Mac. **Closed (N)**: resolved, auto-retired, verified (with

@@ -23,7 +23,7 @@ import type {
 } from "../atlas_wire.gen.ts";
 import { fmtMs, relTs, stripFence } from "./shared.ts";
 import { EvidenceRefs } from "./InboxPanel.tsx";
-import { refreshAtlasPinned } from "./Pinned.tsx";
+import { atlasOverview } from "./overview.ts";
 import {
   MAC_FIX_OPEN,
   MAC_UNMUTE,
@@ -91,20 +91,18 @@ export function CasesSection() {
           class="btn small"
           disabled={loading}
           onClick={() => {
-            refreshAtlasPinned();
+            void atlasOverview(app).load(); // the pinned strip too
             void load();
           }}
         >
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
+      <p class="muted small">Problems Deckhand keeps seeing, most serious first. Nothing changes until you approve it.</p>
       <p class="muted small">Draft Issue and the Fix Session preview work here. Investigate, Mute, Unmute and opening a Fix Session are at your Mac.</p>
       {err ? <p class="small atlas-warn-line atlas-wrap-text">{err}</p> : null}
       {!err && !loading && data && open.length === 0 ? (
-        <div class="atlas-card atlas-empty-card">
-          <strong>No open Cases</strong>
-          <p class="muted small">Recurring problems, papercuts and friction from your sessions show here, the costliest first.</p>
-        </div>
+        <p class="muted small atlas-empty-card">Nothing open. Deckhand opens a Case when a problem keeps coming back.</p>
       ) : null}
       {open.length ? (
         <div class="atlas-list">
@@ -211,7 +209,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       {reach ? <div class="small muted">{reach}</div> : null}
       {c.cause ? <div class="small atlas-wrap-text">Cause: {c.cause}</div> : c.summary && c.summary !== c.title ? <div class="small atlas-wrap-text">{c.summary}</div> : null}
       {c.unverified_source ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}
-      {c.mute_auto_lifted ? <div class="small atlas-warn-line atlas-wrap-text">Mute lifted{c.mute_lift_reason ? `: ${c.mute_lift_reason}` : ""}</div> : null}
+      {c.mute_auto_lifted ? <div class="small atlas-warn-line atlas-wrap-text">Unmuted by itself: {c.mute_lift_reason || "its rate doubled"}</div> : null}
       {c.investigate_started_ts ? <div class="small muted">Investigation queued or running (started {relTs(c.investigate_started_ts)})</div> : null}
       {c.last_finding_summary ? (
         <div class="small atlas-wrap-text">
@@ -224,7 +222,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       <div class="atlas-btn-row">
         {det ? (
           <button type="button" class="btn small" disabled={!!busy} aria-expanded={panel === "problems" ? "true" : "false"} onClick={() => void toggleProblems!()}>
-            {busy === "problems" ? "Loading…" : "Problem details"}
+            {busy === "problems" ? "Loading…" : panel === "problems" ? "Hide problem details" : "Problem details"}
           </button>
         ) : null}
         {caseCanDraftIssue(c) ? (
@@ -314,7 +312,7 @@ function ProblemRows({ rows, seen }: { rows: AtlasWireProblem[]; seen: number })
             {p.trend ? <span class={"atlas-tag" + (p.trend === "up" || p.trend === "new" ? " warn" : "")}>{p.trend}</span> : null}
             <span class="spacer" />
             <span class="muted small">
-              {p.count} hits · {p.sessions} sess · {p.days}d{p.total_ms > 0 ? ` · ${fmtMs(p.total_ms)}` : ""}
+              {p.count} hits · {p.sessions} sessions · last {p.days || 30}d{p.total_ms > 0 ? ` · ${fmtMs(p.total_ms)}` : ""}
             </span>
           </div>
           <div class="small atlas-wrap-text">{stripFence(p.title) || p.id}</div>

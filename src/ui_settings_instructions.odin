@@ -252,10 +252,6 @@ sp_section_instructions :: proc(w: f32) {
 				}
 				lines, _ := wrap_clip(summary, room, 2, FONT_UI_SMALL)
 				clay.TextDynamic(lines, txt_wrap(sp_inst_propose.added_count > 0 ? th.text : th.text_muted, FONT_UI_SMALL))
-				if sp_inst_propose.diff != "" {
-					// all of it, in a box that scrolls on its own (never cut)
-					sp_scroll_box(clay.ID("sp_inst_prop_diff"), sp_inst_propose.diff, room)
-				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					if sp_inst_propose.added_count > 0 {
 						busy_app := sp_inst_propose.op.active && sp_inst_propose.applying
@@ -263,6 +259,8 @@ sp_section_instructions :: proc(w: f32) {
 					}
 					sp_ex_btn(clay.ID("sp_inst_prop_cancel"), "Dismiss", {kind = .Inst_Propose_Cancel}, disabled = sp_inst_propose.op.active)
 				}
+				// all of it, below the buttons, in the page's scroll (never cut)
+				if sp_inst_propose.diff != "" do sp_long_text(clay.ID("sp_inst_prop_diff"), sp_inst_propose.diff, room)
 			}
 		}
 	}

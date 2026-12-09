@@ -128,51 +128,36 @@ chrome_scroll_flush :: proc() {
 	p := pending
 	pending = {}
 	clay.SetPointerState(p.at, false)
-	// The innermost vertical scroller under the pointer that overflows, before the wheel moves it:
-	// at its end in the wheel's direction, the wheel goes on to the next one out (a long text box in
-	// a scrolling pane hands over at its top and bottom instead of swallowing the wheel).
-	chain_from := -1
-	if p.delta_px.y != 0 {
-		overs := clay.GetPointerOverIds()
-		for i := int(overs.length) - 1; i >= 0; i -= 1 {
-			sc := clay.GetScrollContainerData(overs.internalArray[i])
-			if !sc.found || sc.scrollPosition == nil || !sc.config.vertical || sc.contentDimensions.height <= sc.scrollContainerDimensions.height do continue
-			max_neg := -(sc.contentDimensions.height - sc.scrollContainerDimensions.height)
-			if (p.delta_px.y > 0 && sc.scrollPosition.y >= -0.5) || (p.delta_px.y < 0 && sc.scrollPosition.y <= max_neg + 0.5) do chain_from = i
-			break
-		}
-	}
-	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
-	// Clay's UpdateScrollContainers updates only the single innermost clip element under the pointer.
-	// When that element is horizontal-only (e.g. an inline ui_text_input inside a vertical scroll
-	// list such as nav/spbody/atlas), vertical scroll deltas were swallowed by it. Forward delta_px.y
-	// to the innermost enclosing vertical scroll container that can scroll.
+	// Clay's UpdateScrollContainers scrolls one clip element under the pointer: of those, the last in
+	// its array (not the innermost), and the once-per-layout prune reorders that array. When it picks
+	// a horizontal-only one (an inline ui_text_input inside a vertical list such as nav, spbody, atlas
+	// or a Settings detail), the vertical delta is lost: forward it to the innermost enclosing
+	// vertical scroller that can scroll, unless Clay moved that one itself (then it would move twice).
+	// Settings never nests one vertical scroller in another (ui_settings_md.odin): Clay can't route
+	// the wheel between them.
+	target: clay.ElementId
+	target_y: f32
 	if p.delta_px.y != 0 {
 		overs := clay.GetPointerOverIds()
 		top_clip_idx := -1
-		top_vert_idx := -1
-		top_vert_sc: clay.ScrollContainerData
 		for i := int(overs.length) - 1; i >= 0; i -= 1 {
-			eid := overs.internalArray[i]
-			sc := clay.GetScrollContainerData(eid)
+			sc := clay.GetScrollContainerData(overs.internalArray[i])
 			if !sc.found || sc.scrollPosition == nil do continue
 			if top_clip_idx == -1 do top_clip_idx = i
 			if sc.config.vertical && sc.contentDimensions.height > sc.scrollContainerDimensions.height {
-				top_vert_idx = i
-				top_vert_sc = sc
+				if top_clip_idx > i {
+					target = overs.internalArray[i]
+					// as Clay clamps it before applying the wheel
+					target_y = clamp(sc.scrollPosition.y, -(sc.contentDimensions.height - sc.scrollContainerDimensions.height), 0)
+				}
 				break
 			}
 		}
-		if top_vert_idx >= 0 && top_clip_idx > top_vert_idx {
-			max_neg := -max(top_vert_sc.contentDimensions.height - top_vert_sc.scrollContainerDimensions.height, f32(0))
-			top_vert_sc.scrollPosition.y = clamp(top_vert_sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
-		}
-		for i := chain_from - 1; chain_from >= 0 && i >= 0; i -= 1 {
-			sc := clay.GetScrollContainerData(overs.internalArray[i])
-			if !sc.found || sc.scrollPosition == nil || !sc.config.vertical || sc.contentDimensions.height <= sc.scrollContainerDimensions.height do continue
-			max_neg := -(sc.contentDimensions.height - sc.scrollContainerDimensions.height)
-			sc.scrollPosition.y = clamp(sc.scrollPosition.y + p.delta_px.y * 10, max_neg, 0)
-			break
-		}
+	}
+	clay.UpdateScrollContainers(false, p.delta_px, 1.0 / 60)
+	if target.id == 0 do return
+	// looked up again: the update's prune moves entries in Clay's array
+	if sc := clay.GetScrollContainerData(target); sc.found && sc.scrollPosition != nil && abs(sc.scrollPosition.y - target_y) < 0.01 {
+		sc.scrollPosition.y = clamp(target_y + p.delta_px.y * 10, -(sc.contentDimensions.height - sc.scrollContainerDimensions.height), 0)
 	}
 }

@@ -73,8 +73,8 @@ md_demo_section :: proc(w: f32) {
 			sp_md_header(md, name, {{"Active", th.done}, {"Atlas learned", th.accent}}, actions, sp_md_confirm_shown("delete") ? &confirm : nil)
 			if sp_md_scroll(.Detail, SP_2) {
 				if md_demo.drawer do clay.Text("A drawer", txt_single(th.text))
-				sp_scroll_box(clay.ID("md_demo_body"), md_demo.body, md.detail_inner_w)
 				for j in 0 ..< 60 do clay.TextDynamic(fmt.tprintf("Setting %d", j), txt_single(th.text_secondary))
+				sp_long_text(clay.ID("md_demo_body"), md_demo.body, md.detail_inner_w) // long text last
 			}
 		}
 	}
@@ -236,14 +236,15 @@ settings_md_layout_measured :: proc(t: ^testing.T) {
 				}
 				dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
 				testing.expectf(t, dsc.found && dsc.contentDimensions.height > dsc.scrollContainerDimensions.height, "%s: the detail scrolls on its own", where_)
+				// the long text in the detail's own scroll, last: at the detail's end its bottom is in view
+				testing.expectf(t, dsc.found && dsc.contentDimensions.height > 400 * px(10), "%s: all 400 lines in the detail's scroll (%v)", where_, dsc.contentDimensions.height)
+				testing.expectf(t, !clay.GetScrollContainerData(clay.ID("md_demo_body")).found, "%s: the long text has no scroll of its own", where_)
+				if dsc.found do dsc.scrollPosition.y = -1e7
+				md_lay(w, h)
 				box, xok := md_box("md_demo_body")
-				want := sp_scroll_box_h()
-				testing.expectf(t, xok && abs(box.height - (want - px(2 * SP_1))) < 1.5, "%s: the scroll box %v is %v tall", where_, box.height, want)
-				testing.expectf(t, want >= px(SP_MD_BOX_MIN) - 0.5 && want <= px(SP_MD_BOX_MAX) + 0.5, "%s: the box's height %v", where_, want)
-				xsc := clay.GetScrollContainerData(clay.ID("md_demo_body"))
-				testing.expectf(t, xsc.found && xsc.contentDimensions.height > 400 * px(10), "%s: all 400 lines in the box (%v)", where_, xsc.contentDimensions.height)
+				dv, _ := md_box("sp_md_detail", int(sp_md_demo_section))
+				testing.expectf(t, xok && box.height > 400 * px(10) && box.y + box.height <= dv.y + dv.height + 0.5 && dv.y + dv.height - (box.y + box.height) < px(SP_3), "%s: at the detail's end, the long text %v ends it (%v)", where_, box, dv)
 				// scrolled down, then Delete…: the confirmation in the pinned header, in view
-				if dsc.found do dsc.scrollPosition.y = -10000
 				sp_md_confirm_open("delete")
 				md_lay(w, h)
 				for id in ([]string{"sp_md_confirm", "sp_md_confirm_ok", "sp_md_confirm_no", "md_demo_del"}) {

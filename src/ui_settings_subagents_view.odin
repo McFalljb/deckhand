@@ -231,7 +231,7 @@ sp_sub_profile_detail :: proc(md: Sp_Md, idx: int) {
 		case .Form:
 			sp_sub_form_view(p, inner)
 		case .Raw:
-			sp_scroll_box(clay.ID("sp_sub_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
+			sp_long_text(clay.ID("sp_sub_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
 		case .Preview:
 			sp_sub_preview_view(p, raw_md, inner)
 		}
@@ -280,7 +280,7 @@ sp_sub_archived_detail :: proc(md: Sp_Md, idx: int) {
 		sp_sub_facts(sp_sub_profile_facts(p, full = true), inner)
 		raw_md := p.text != "" ? p.text : p.default_text
 		clay.TextDynamic(fmt.tprintf("%s.md", slug), txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_BOLD))
-		sp_scroll_box(clay.ID("sp_sub_arch_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
+		sp_long_text(clay.ID("sp_sub_arch_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
 	}
 }
 
@@ -559,7 +559,7 @@ sp_sub_preview_view :: proc(p: core.Atlas_Wire_Subagent_Profile, raw_md: string,
 		}
 	}
 	rendered := core.subagent_preview_harness_export(ATLAS_HARNESS_KEYS[hi], p.slug != "" ? p.slug : p.role, raw_md, p.is_builtin, p.scope_kind, context.temp_allocator)
-	sp_scroll_box(clay.ID("sp_sub_preview"), rendered, inner)
+	sp_long_text(clay.ID("sp_sub_preview"), rendered, inner)
 }
 
 // ---- pieces ----

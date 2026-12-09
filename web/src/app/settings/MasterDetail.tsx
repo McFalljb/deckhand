@@ -2,8 +2,8 @@
 // window's src/ui_settings_md.odin): a list pane and a detail pane that scroll on their own, the
 // detail's title, badges and actions in a header that stays put. Wider than 1080 px: a 320 px list;
 // 761-1080 px: a narrower list; a phone (≤ 760 px, app.phone): the list, then one item's screen,
-// with Back in the phone bar (Settings.tsx PhoneDetailCtx). Long text sits in a fixed-height box
-// that scrolls (ScrollText), so nothing grows the page past the window.
+// with Back in the phone bar (Settings.tsx PhoneDetailCtx). Long text (LongText) goes last in the
+// detail and scrolls with it: one scroller per pane, never a box that scrolls inside another.
 
 import { createContext } from "preact";
 import { useContext, useEffect } from "preact/hooks";
@@ -160,10 +160,10 @@ export function Facts({ rows }: { rows: [string, any][] }) {
   );
 }
 
-// Long text (a profile's body, a policy's nudge) in a box of fixed height that scrolls.
-export function ScrollText({ text, label }: { text: string; label: string }) {
+// Long text (a profile's body, a policy's nudge), all of it, in the detail's own scroll: put it last.
+export function LongText({ text, label }: { text: string; label: string }) {
   return (
-    <pre class="set-md-scroll" tabIndex={0} aria-label={label}>
+    <pre class="set-md-long" aria-label={label}>
       {text}
     </pre>
   );

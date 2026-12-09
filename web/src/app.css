@@ -1846,7 +1846,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .set-md-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12px; }
 .set-md-facts dt { color: var(--text-muted); }
 .set-md-facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.set-md-scroll { flex: none; max-height: clamp(160px, 36vh, 420px); overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-app); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.set-md-long { flex: none; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-app); font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings-phone .set-md { display: block; min-height: 0; }
 .settings-phone .set-md-list, .settings-phone .set-md-detail { overflow: visible; }
 .settings-phone .set-md-list-head { position: static; }

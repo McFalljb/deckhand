@@ -2388,8 +2388,8 @@ Click a section to show it. The body shows the section as cards or master-detail
 A master-detail section fits the window instead of growing into one long page: its list and its
 detail each scroll on their own, and the detail's header (its name, badges and buttons such as
 Save and Delete…) stays at the top of the detail, where a confirmation also opens, next to the
-button that asked for it. Long text, such as a skill's body, scrolls in a box of its own and is
-never cut. In the list, ↑ and ↓ select the next or previous item and ⌘F goes to the list's
+button that asked for it. Long text, such as a skill's body, comes last in the detail and is
+never cut: the detail scrolls, never a box inside it. In the list, ↑ and ↓ select the next or previous item and ⌘F goes to the list's
 filter. In a narrow window the section shows one pane at a time: pick an item to see its detail,
 and **← Back** (or Esc) returns to the list with the item still selected. On a very wide window
 these sections stop at a comfortable width, and in a short window the section list on the left
@@ -2934,8 +2934,8 @@ opened).
 
 **Settings › Skills** lists the skills Deckhand manages (yours and the ones Atlas learned) and
 the native skills each agent loads by itself, beside the selected skill's detail. Above the list,
-**+ New skill** opens a form in the detail (name, description, body, harnesses, projects and
-models; **Create skill** or **Cancel**), **Adopt all native (N)…** asks in the detail before it
+**+ New skill** opens a form in the detail (name, description, harnesses, projects, models and,
+last, the body; **Create skill** or **Cancel**), **Adopt all native (N)…** asks in the detail before it
 copies the native skills Deckhand doesn't have yet (optionally archiving the originals), and
 **Sync updated files (N)** shows when skills' extra files changed since they were last synced.
 
@@ -2965,8 +2965,9 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
   (`skill_write` with `op: update`) keeps both; if its description or body changed elsewhere since
   you started, Save is refused and your edits stay, and **Revert** loads what the skill holds now. Picking another skill
   with unsaved edits asks "Discard your changes to *name*?" first.
-- **Form** shows the body in a box of its own that scrolls; **Raw SKILL.md** shows the whole file
-  the same way. **Edit SKILL.md** opens the file in an editor tab.
+- **Form** shows the body last, below everything else, all of it (the detail scrolls); while you
+  edit it, its field grows with the text and the detail keeps the caret in view. **Raw SKILL.md**
+  shows the whole file. **Edit SKILL.md** opens the file in an editor tab.
 - **About** lists who created it, its status, version, uses and last use, harnesses, projects
   (with how many more a session can't see), models, whether it's locked or pinned, whether Atlas
   may patch it, its files (count, size, trusted or not), whether it needs a sync, its evidence and
@@ -2974,7 +2975,8 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
 - Below: **Pin**, **Allow Atlas patches** and **Activate** (a draft or stale skill), its
   harnesses (**All** or each one), **Projects ▾** (the project picker: one entry per repository,
   its worktrees folded in, folders that are gone left out; none picked means **All projects**),
-  its models (**Save models**), then **Lint SKILL.md**, **Verify** and **Run checks**.
+  its models (**Save models**), then **Lint SKILL.md**, **Verify** and **Run checks**, then the
+  body.
 - **A native skill** shows its harness, account, files, path, the links to it and its
   `SKILL.md`, with **Adopt…** (it asks in the detail, with **Archive the native copy** and, when
   the name is taken, **Adopt as *name*-imported**), **Open SKILL.md** and **Delete…** where it
@@ -3151,7 +3153,7 @@ preview and the native instruction files Deckhand found (see
 **Repository AGENTS.md** shows a project's own instructions: **Choose project ▾** is the same
 project picker as everywhere in Settings (one entry per repository, missing folders left out).
 **Preview suggestions** gathers the conventions you approved for that repository and shows the
-whole change to its `AGENTS.md` in a box that scrolls on its own; **Add to AGENTS.md** writes it
+whole change to its `AGENTS.md` below its buttons (the page scrolls); **Add to AGENTS.md** writes it
 (Deckhand never commits or pushes it), **Dismiss** drops it. **Learned rules →** opens Atlas's
 **Insights & Problems** tab, where the rules Atlas learned are; **Adoption backups →** opens
 **Activity & Audit**, where an adoption can be undone from its backup.
@@ -3165,7 +3167,7 @@ and a detail (see the layout above). Each row shows the policy, its kind and whe
 **Enable** or **Disable**, and **Undo** (its last change) while one can be undone; the detail
 says what the policy does, why, its harnesses, projects and models, shadow mode (until when),
 its shadow hits over 7 days, who created it and when it was created and updated, and what the
-agent is told, in a box that scrolls on its own. **+ New policy** and **Edit** turn the detail
+agent is told, below; the detail scrolls. **+ New policy** and **Edit** turn the detail
 into the editor, with **Save** and **Cancel** in its header (Esc cancels too): the kind, the
 rule for a command guardrail, **Enabled** and **Shadow mode** switches, the threshold, how often
 it may step in per session, the harnesses (none picked: all three), **Projects ▾** (the project

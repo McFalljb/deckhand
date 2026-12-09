@@ -266,13 +266,17 @@ settings_subagents_layout_measured :: proc(t: ^testing.T) {
 				}
 				for p in audit(cmds, where_, w, h = h) do testing.expectf(t, false, "%s", p)
 				sp_md_confirm_close()
-				// the profile file: all 400 lines in a box of its own
+				// the profile file: all 400 lines, last, in the detail's own scroll
 				sp_sub.view_mode = .Raw
 				sub_lay(w, h)
-				xsc := clay.GetScrollContainerData(clay.ID("sp_sub_md"))
-				testing.expectf(t, xsc.found && xsc.contentDimensions.height > 400 * px(10), "%s: the whole file in the box (%v)", where_, xsc.contentDimensions.height)
+				xsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+				testing.expectf(t, xsc.found && xsc.contentDimensions.height > 400 * px(10), "%s: the whole file in the detail's scroll (%v)", where_, xsc.contentDimensions.height)
+				testing.expectf(t, !clay.GetScrollContainerData(clay.ID("sp_sub_md")).found, "%s: the file has no scroll of its own", where_)
+				if xsc.found do xsc.scrollPosition.y = -100000
+				sub_lay(w, h)
 				box, xok := sub_box("sp_sub_md")
-				testing.expectf(t, xok && box.height <= sp_scroll_box_h() + 0.5, "%s: the box %v", where_, box.height)
+				xdv, _ := sub_box("sp_md_detail", int(core.Setting_Section.Subagents))
+				testing.expectf(t, xok && box.y + box.height <= xdv.y + xdv.height + 0.5 && xdv.y + xdv.height - (box.y + box.height) < px(SP_3), "%s: at the detail's end, the file %v ends it (%v)", where_, box, xdv)
 				sp_sub.view_mode = .Form
 			}
 		}

@@ -529,15 +529,6 @@ sp_fact_row :: proc(label, value: string, inner: f32) {
 	}
 }
 
-// Long text in a scroll box no taller than it needs (at most sp_scroll_box_h()).
-sp_fit_scroll_box :: proc(id: clay.ElementId, text: string, w: f32) {
-	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
-	n := len(sp_wrap_lines(text, inner, FONT_UI_SMALL))
-	fkind, _ := font_id_split(FONT_UI_SMALL)
-	need := f32(max(n, 1)) * max(text_line_height(fkind), 1) + px(2 * SP_1 + 4)
-	sp_scroll_box(id, text, w, min(need, sp_scroll_box_h()), mono = false)
-}
-
 @(private = "file")
 sp_pol_open_projects_picker :: proc(anchor: [4]f32) {
 	cur := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -703,7 +694,7 @@ sp_pol_detail_view :: proc(pol: core.Atlas_Wire_Policy, inner: f32) {
 	}
 	if pol.nudge_text != "" {
 		clay.Text("What the agent is told", txt_single(th.text_muted, FONT_UI_SMALL))
-		sp_fit_scroll_box(clay.ID("sp_pol_nudge"), pol.nudge_text, inner)
+		sp_long_text(clay.ID("sp_pol_nudge"), pol.nudge_text, inner, mono = false)
 	}
 }
 

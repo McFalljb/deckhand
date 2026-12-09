@@ -305,16 +305,16 @@ test("Atlas tabs: phone uses crisp short labels, desktop keeps full labels", asy
   const { atlasTabs } = await import("../src/app/phone.ts");
   assert.deepEqual(
     atlasTabs(true).map(([, label]) => label),
-    ["Chat", "Inbox", "Skills", "Mods", "Memory", "Safety"],
+    ["Chat", "Inbox", "Memory", "Insights", "Activity"],
   );
   assert.deepEqual(
     atlasTabs(false).map(([, label]) => label),
-    ["Chat", "Inbox", "Instructions & Skills", "Mods", "Memory", "History & Safety"],
+    ["Chat", "Inbox", "Memory", "Insights & Problems", "Activity & Audit"],
   );
   assert.deepEqual(
     atlasTabs(true).map(([id]) => id),
     atlasTabs(false).map(([id]) => id),
-    "same 6 tab ids in both modes",
+    "same 5 tab ids in both modes",
   );
 });
 

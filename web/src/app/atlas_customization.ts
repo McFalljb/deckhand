@@ -1,5 +1,5 @@
 // Pure data types, parsers, context-budget calculations, and skill filters for
-// Atlas -> Instructions & Skills & Adoption History (web client parity).
+// Settings › Instructions, Subagents and Skills, and Atlas › Activity & Audit's adoptions (web client parity).
 
 import type {
   AtlasWireAdoption,

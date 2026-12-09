@@ -338,26 +338,25 @@ export function codeMetrics(phone: boolean): { cls: string; lineH: number } {
 }
 
 // ---- Atlas mobile tabs ----
-// Narrow phone screens use crisp short labels so all 6 tabs fit cleanly in a horizontal strip.
-export type AtlasTabId = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+// The window's 5 tabs (src/core/home.odin: Chat, then ATLAS_PINNED_VIEWS). Narrow phone screens use
+// crisp short labels so all 5 fit cleanly in a horizontal strip.
+export type AtlasTabId = "chat" | "inbox" | "memory" | "insights" | "history";
 
 export function atlasTabs(phone: boolean): ReadonlyArray<readonly [AtlasTabId, string]> {
   return phone
     ? [
         ["chat", "Chat"],
         ["inbox", "Inbox"],
-        ["instructions", "Skills"],
-        ["mods", "Mods"],
         ["memory", "Memory"],
-        ["history", "Safety"],
+        ["insights", "Insights"],
+        ["history", "Activity"],
       ]
     : [
         ["chat", "Chat"],
         ["inbox", "Inbox"],
-        ["instructions", "Instructions & Skills"],
-        ["mods", "Mods"],
         ["memory", "Memory"],
-        ["history", "History & Safety"],
+        ["insights", "Insights & Problems"],
+        ["history", "Activity & Audit"],
       ];
 }
 

@@ -115,3 +115,22 @@ export function proposalDeliveryFallback(p: ProposalItem): string {
 export function warnLine(s: string): string {
   return s.startsWith("⚠") ? s : `⚠ ${s}`;
 }
+
+// A problem's title without the memory fence lines around it (untrusted telemetry, shown as text).
+export function stripFence(s: string): string {
+  let out = (s || "").trim();
+  if (out.startsWith("<<<")) {
+    const nl = out.indexOf("\n");
+    if (nl >= 0) out = out.slice(nl + 1);
+  }
+  const end = out.lastIndexOf("\n<<<");
+  if (end >= 0) out = out.slice(0, end);
+  return out.trim();
+}
+
+export function fmtMs(ms: number): string {
+  if (ms <= 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${(ms / 60_000).toFixed(1)}m`;
+}

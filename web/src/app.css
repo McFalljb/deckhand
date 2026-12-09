@@ -968,6 +968,14 @@ a { color: inherit; }
   border: 1px solid var(--border);
 }
 .atlas-skills-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Insights & Problems, Activity & Audit (atlas/InsightsPanel.tsx, atlas/ActivityPanel.tsx) */
+.atlas-filter-bar { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; }
+.atlas-filter-bar .segmented { max-width: 100%; overflow-x: auto; }
+.atlas-filter-bar .job-select { width: auto; max-width: 100%; min-width: 0; }
+.atlas-wrap-text { overflow-wrap: anywhere; word-break: break-word; }
+.atlas-subhead { margin-top: 4px; font-weight: 600; }
+.atlas-confirm { border-color: var(--waiting); background: color-mix(in srgb, var(--waiting) 12%, var(--bg-panel)); }
+.atlas-meter { display: flex; flex-direction: column; gap: 4px; }
 .atlas-skills-controls .segmented { max-width: 100%; overflow-x: auto; }
 .atlas-shadow-banner {
   display: flex;

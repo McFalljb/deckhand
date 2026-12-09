@@ -92,7 +92,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
                     <strong>
                       {pendingModsCount} mod {pendingModsCount === 1 ? "approval" : "approvals"} waiting on your Mac
                     </strong>
-                    <p class="muted small">Open Atlas → Inbox or Mods on your Mac to review pending Lua mod approvals.</p>
+                    <p class="muted small">Open Atlas → Inbox or Settings → Extensions &amp; Mods on your Mac to review pending Lua mod approvals.</p>
                   </>
                 ) : !atlasLearns ? (
                   <>
@@ -196,7 +196,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
                           {p.kind === "policy" ? (
                             <div class="muted small">Past sessions: {p.check_summary || "Not enough recent sessions to check yet."}</div>
                           ) : null}
-                          <div class="muted small">Starts with each agent's next session. Undo in History &amp; Safety.</div>
+                          <div class="muted small">Starts with each agent's next session. Undo in Activity &amp; Audit.</div>
                           {p.kind === "memory" ? (
                             <div class="muted small">
                               When agents see it: {isLoaded ? "Every session" : "Only when relevant"} · Where: {scopeLabel(p.scope_projects, p.scope_harnesses, p.scope_models, false)}

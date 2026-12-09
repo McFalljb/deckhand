@@ -1003,7 +1003,7 @@ test("phone Atlas renders crisp short mobile tab labels, Take Back notice, Shift
     const tabs = atlasPage
       .findAll((el) => el.localName === "button" && el.getAttribute("role") === "tab")
       .map((el) => el.textContent);
-    assert.deepEqual(tabs, ["Chat", "Inbox", "Skills", "Mods", "Memory", "Safety"]);
+    assert.deepEqual(tabs, ["Chat", "Inbox", "Memory", "Insights", "Activity"]);
 
     // Switch to Keys mode to inspect full raw key bar.
     findKeysToggle(atlasPage)!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
@@ -1983,10 +1983,10 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
       { id: 1001, machine: 0, kind: { pi_tab: {} }, title: "Chat", pinned: true, pane: 1, status: "running", agent: "idle", waiting: false, question: false, unseen: false, has_term: true },
       { id: 1002, machine: 0, kind: { atlas_view_tab: { view: "inbox" } }, title: "Inbox", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
       { id: 1003, machine: 0, kind: { atlas_view_tab: { view: "memory" } }, title: "Memory", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
-      { id: 1004, machine: 0, kind: { atlas_view_tab: { view: "skills_rules" } }, title: "Instructions & Skills", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1004, machine: 0, kind: { atlas_view_tab: { view: "insights" } }, title: "Insights & Problems", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
       { id: 1005, machine: 0, kind: { atlas_view_tab: { view: "mods" } }, title: "Mods", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
       { id: 1006, machine: 0, kind: { atlas_view_tab: { view: "jobs" } }, title: "Jobs", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
-      { id: 1007, machine: 0, kind: { atlas_view_tab: { view: "history_safety" } }, title: "History & Safety", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+      { id: 1007, machine: 0, kind: { atlas_view_tab: { view: "history_safety" } }, title: "Activity & Audit", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
       { id: 1008, machine: 0, kind: { shell_tab: {} }, title: "zsh", pinned: false, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false, has_term: true },
     ];
     const atlasSession = {
@@ -2000,7 +2000,7 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
       home: true,
       title: "Atlas",
     };
-    const { app, store, commands } = makeApp({
+    const { app, store, commands, goCalls, toasts } = makeApp({
       atlasOpen: false,
       phone: false,
       extraSections: {
@@ -2060,14 +2060,15 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
     assert.deepEqual(termRecords[0].keyboardCalls[termRecords[0].keyboardCalls.length - 1], { on: true, viaField: false });
     assert.equal(termRecords[0].scrollReportsCalls[termRecords[0].scrollReportsCalls.length - 1], true, "desktop Atlas terminal must NOT be covered by homeOpen");
 
-    // Switching to each of the 6 Atlas management views renders AtlasViewPanel cleanly with no duplicate header.
+    // Switching to each Atlas management view renders AtlasViewPanel cleanly with no duplicate header;
+    // the views moved out of Atlas (mods, jobs: a saved workspace's tabs) say where they live now.
     const expectedChecks: Array<[number, string, RegExp]> = [
       [1002, "inbox", /Inbox/],
       [1003, "memory", /What Atlas knows/],
-      [1004, "skills_rules", /Instructions & Skills/],
-      [1005, "mods", /Lua Mods/],
-      [1006, "jobs", /Daily Check/],
-      [1007, "history_safety", /Emergency Pauses/],
+      [1004, "insights", /Problems & Investigation.*Model & Role Routing Telemetry.*Rules Hygiene & Weekly Curator/],
+      [1005, "mods", /Extensions & Mods configuration now lives in Settings/],
+      [1006, "jobs", /Scheduled Jobs live in the Left Sidebar/],
+      [1007, "history_safety", /Live Safety Meters & Emergency Controls.*Change Log/],
     ];
     for (const [tabId, view, textRe] of expectedChecks) {
       store.applyDelta({
@@ -2089,7 +2090,38 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
       assert.equal(viewPane.getAttribute("data-atlas-view"), view);
       assert.equal(root.find((el) => el.hasClass("atlas-page-head")), null, `no duplicate atlas-page-head inside desktop pane for ${view}`);
       assert.match(viewPane.textContent, textRe, `expected content for ${view}`);
+      if (view === "mods" || view === "jobs") {
+        const go = viewPane.find((el) => el.localName === "button" && el.hasClass("primary"))!;
+        commands.length = 0;
+        goCalls.length = 0;
+        go.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+        await flush();
+        if (view === "mods") assert.deepEqual(goCalls, [{ screen: "settings" }], "Mods goes to Settings");
+        else assert.deepEqual(commands.slice(0, 2), [{ type: "set_left_tab", tab: "jobs" }, { type: "set_layout", left_open: true }], "Jobs opens the left Jobs tab");
+      }
     }
+
+    // Activity & Audit (the last view shown): Undo since… asks first; only Confirm sends ledger_undo,
+    // and the toast comes with the core's answer.
+    const pane = () => root.find((el) => el.hasClass("atlas-view-pane"))!;
+    const button = (label: string) => pane().find((el) => el.localName === "button" && el.textContent === label);
+    commands.length = 0;
+    toasts.length = 0;
+    button("Last 24h")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(commands.some((c: any) => c.type === "ledger_undo"), false, "picking a window sends nothing");
+    assert.match(pane().textContent, /Confirm Bulk Undo/);
+    button("Confirm Undo")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    const undo = commands.find((c: any) => c.type === "ledger_undo") as any;
+    assert.ok(undo && typeof undo.since_ts === "number" && undo.since_ts > 0, "Confirm sends ledger_undo since_ts");
+    assert.equal(undo.change_id, undefined);
+    assert.ok(toasts.some((t) => t.text === "Undid Atlas changes (Last 24h)" && !t.err), "toast after the reply");
+    // the ledger's kind filter asks the core for that kind
+    commands.length = 0;
+    button("skill")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "skill"), "kind filter");
   });
 });
 

@@ -1,30 +1,30 @@
-// Dedicated Atlas Page for desktop web and phone (Self-Improving Harness v2 parity).
-// Mirrors the native Atlas Control Center with calm plain-English wording:
+// Dedicated Atlas Page for desktop web and phone: the window's 5 tabs (src/core/home.odin
+// ATLAS_PINNED_VIEWS, after Chat), with calm plain-English wording:
 //   - Chat (Atlas terminal, or Start Atlas empty state)
-//   - Inbox (pending proposals from proposal_list; local-Mac-only approval note)
-//   - Instructions & Skills (instructions_get, skills_inventory, and pi-only runtime policies)
-//   - Mods (Lua mods from mod_list; remote Disable/Revert, local-Mac-only Approve/Reload)
-//   - Memory (memory_search, memory_open inline expansion, memory_rebuild)
-//   - History & Safety (Emergency Pauses, Safety Dials, Dismissed list from rejection_list,
-//     Adopted Native Files & Skills from adoption_list, and Change Log with one-click Undo)
+//   - Inbox (pending proposals from proposal_list; local-Mac-only approval note): atlas/InboxPanel.tsx
+//   - Memory (memory_list, memory_search, memory_open, memory_rebuild): atlas/MemoryPanel.tsx
+//   - Insights & Problems (atlas_problems, routing telemetry, rules hygiene): atlas/InsightsPanel.tsx
+//   - Activity & Audit (safety meters, pauses, change log with Undo / Undo since, adoptions,
+//     dismissed suggestions): atlas/ActivityPanel.tsx
+// The views the window moved out of Atlas (skills_rules, mods, jobs: still names a saved workspace
+// or an older core may give a tab) show where they live now: Settings, or the Jobs list.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { tabKind } from "../state.ts";
 import { shownSession, useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton } from "./Sidebar.tsx";
-import { JobsPanel } from "./Jobs.tsx";
 import { TermPane, type TermHandle } from "./Term.tsx";
 import { PhoneTerminal } from "./Phone.tsx";
 import { agentName, toggleAtlas } from "./Bars.tsx";
 import { ATLAS_START, atlasNeedsStart, atlasTabs } from "./phone.ts";
+import { openJobs, openSettingsSection } from "./settingsNav.ts";
 import { AtlasInboxPanel } from "./atlas/InboxPanel.tsx";
-import { AtlasInstructionsPanel } from "./atlas/InstructionsPanel.tsx";
-import { AtlasModsPanel } from "./atlas/ModsPanel.tsx";
 import { AtlasMemoryPanel } from "./atlas/MemoryPanel.tsx";
-import { AtlasHistoryPanel } from "./atlas/HistoryPanel.tsx";
+import { AtlasInsightsPanel } from "./atlas/InsightsPanel.tsx";
+import { AtlasActivityPanel } from "./atlas/ActivityPanel.tsx";
 
-export type AtlasTab = "chat" | "inbox" | "instructions" | "mods" | "memory" | "history";
+export type AtlasTab = "chat" | "inbox" | "memory" | "insights" | "history";
 export type AtlasViewId = "inbox" | "memory" | "skills_rules" | "mods" | "jobs" | "history_safety" | "insights";
 
 export function normalizeAtlasView(view: string): AtlasViewId | null {
@@ -102,21 +102,14 @@ export function AtlasViewPanel({
     <div class="atlas-view-pane" data-atlas-view={normalized ?? view}>
       {normalized === "inbox" ? (
         <AtlasInboxPanel phone={phone} onWaitingChange={onInboxWaitingChange} />
-      ) : normalized === "skills_rules" ? (
-        <AtlasInstructionsPanel phone={phone} />
-      ) : normalized === "mods" ? (
-        <AtlasModsPanel phone={phone} />
       ) : normalized === "memory" ? (
         <AtlasMemoryPanel phone={phone} />
-      ) : normalized === "jobs" ? (
-        <AtlasJobsPanel />
-      ) : normalized === "history_safety" ? (
-        <AtlasHistoryPanel phone={phone} />
       ) : normalized === "insights" ? (
-        <div class="pane-note">
-          <Icon name="search" size={20} />
-          <div>Insights & Problems is shown in Deckhand on your Mac.</div>
-        </div>
+        <AtlasInsightsPanel />
+      ) : normalized === "history_safety" ? (
+        <AtlasActivityPanel />
+      ) : normalized === "skills_rules" || normalized === "mods" || normalized === "jobs" ? (
+        <AtlasMovedView view={normalized} />
       ) : (
         <div class="pane-note">
           <Icon name="file-agent" size={20} />
@@ -213,10 +206,32 @@ export function AtlasPage({ phone }: { phone?: boolean }) {
   );
 }
 
-function AtlasJobsPanel() {
+// Where a view the window moved out of Atlas lives now (src/ui_atlas.odin atlas_tab_legacy_redirect).
+export const ATLAS_MOVED: Record<"skills_rules" | "mods" | "jobs", { title: string; text: string; button: string; settings?: string }> = {
+  skills_rules: {
+    title: "Instructions & Skills",
+    text: "Instructions, Subagents, Skills, and Policies now live in Settings.",
+    button: "Open Settings → Subagents",
+    settings: "subagents",
+  },
+  mods: { title: "Mods", text: "Extensions & Mods configuration now lives in Settings.", button: "Open Settings → Extensions & Mods", settings: "mods" },
+  jobs: { title: "Jobs", text: "Scheduled Jobs live in the Left Sidebar → Jobs tab.", button: "Open Jobs" },
+};
+
+function AtlasMovedView({ view }: { view: "skills_rules" | "mods" | "jobs" }) {
+  const app = useApp();
+  const m = ATLAS_MOVED[view];
   return (
-    <div class="atlas-jobs-pane">
-      <JobsPanel />
+    <div class="atlas-panel-scroll">
+      <div class="atlas-card">
+        <strong class="atlas-card-title">{m.title}</strong>
+        <p class="muted small">{m.text}</p>
+        <div class="atlas-btn-row">
+          <button type="button" class="btn small primary" onClick={() => (m.settings ? openSettingsSection(app, m.settings) : openJobs(app))}>
+            {m.button}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

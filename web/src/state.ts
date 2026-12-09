@@ -614,8 +614,9 @@ export function agentTabKind(t: Tab | undefined | null): AgentTabKind | null {
   return null;
 }
 
-// The Atlas management view name for an atlas_view_tab ("inbox" | "memory" | "skills_rules" |
-// "mods" | "jobs" | "history_safety" | "insights"), or null for any other tab kind.
+// The Atlas management view name for an atlas_view_tab ("inbox" | "memory" | "insights" |
+// "history_safety"; or a view moved out of Atlas, "skills_rules" | "mods" | "jobs", from a saved
+// workspace), or null for any other tab kind.
 export function atlasViewOf(t: Tab | undefined | null): string | null {
   if (!t || tabKind(t) !== "atlas_view_tab") return null;
   const v = t.kind?.atlas_view_tab?.view;

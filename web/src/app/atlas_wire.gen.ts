@@ -23,7 +23,59 @@ export interface AtlasWireOverview {
   routing_top_recommendation: string;
   review_provider_error?: string;
   weekly_learned: AtlasWireWeeklyLearned[]; // newest first
+  auth_paused_model?: string; // only while an auth pause is on
+  harness_health: AtlasWireHarnessHealth;
+  curator_inventory: AtlasWireCuratorInventory;
+  receipts: AtlasWireReceipts;
+  verifying: AtlasWireVerifying[]; // soonest deadline first
   paths: AtlasWireOverviewPaths;
+}
+
+// Harness Health (Harness v3 PR 1): the background model's pause, for the pinned banner.
+export interface AtlasWireHarnessHealth {
+  paused: boolean;
+  model: string;
+  auth_paused_model: string;
+  kind: string; // "auth" | "failures" | "provider" | ""
+  reason: string;
+  consecutive_failures: number;
+  since_ts: number; // 0 when not paused
+}
+
+// Live skill and papercut counts from the weekly curator sweep (Harness v3 PR 6).
+export interface AtlasWireCuratorInventory {
+  skills: number;
+  agent_skills: number;
+  papercuts: number;
+  ts: number; // the sweep that counted them; 0 before the first
+}
+
+// Verified fixes in the last window_days (Harness v3 PR 6): only measured wins (post_uses >= 5).
+export interface AtlasWireReceipts {
+  window_days: number;
+  verified_count: number;
+  items: AtlasWireReceipt[]; // newest first
+}
+
+export interface AtlasWireReceipt {
+  case_id: string;
+  title: string;
+  counter_query: string;
+  baseline_hits: number;
+  baseline_uses: number;
+  post_hits: number;
+  post_uses: number;
+  verified_ts: number;
+  summary: string;
+}
+
+// A fix being verified (Harness v3 PR 7a), for the honest empty state.
+export interface AtlasWireVerifying {
+  case_id: string;
+  title: string;
+  applied_ts: number;
+  days_left: number; // to the verdict deadline (hygiene: day 7; others: day 14)
+  awaiting_sweep: boolean; // past the deadline, waiting for the next weekly pass
 }
 
 export interface AtlasWireReviewBudget {
@@ -1129,6 +1181,9 @@ export interface AtlasWireReviewRun {
   skipped: boolean;
   signal_count: number;
   tokens_used: number;
+  busy: boolean; // always false: a busy slot queues the run (Harness v3 PR 4)
+  queued?: boolean; // only for an async run handed to the queue
+  position?: number; // 0 = running now
   skip_reason?: string;
   job_spec?: AtlasWireReviewJobSpec; // absent when skipped
   budget: AtlasWireReviewRunBudget;

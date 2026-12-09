@@ -77,7 +77,59 @@ Atlas_Wire_Overview :: struct {
 	routing_top_recommendation:    string                         `json:"routing_top_recommendation"`,
 	review_provider_error:         string                         `json:"review_provider_error,omitempty"`,
 	weekly_learned:                []Atlas_Wire_Weekly_Learned    `json:"weekly_learned"`,                  // newest first
+	auth_paused_model:             string                         `json:"auth_paused_model,omitempty"`,     // only while an auth pause is on
+	harness_health:                Atlas_Wire_Harness_Health      `json:"harness_health"`,
+	curator_inventory:             Atlas_Wire_Curator_Inventory   `json:"curator_inventory"`,
+	receipts:                      Atlas_Wire_Receipts            `json:"receipts"`,
+	verifying:                     []Atlas_Wire_Verifying         `json:"verifying"`,                       // soonest deadline first
 	paths:                         Atlas_Wire_Overview_Paths      `json:"paths"`,
+}
+
+// Harness Health (Harness v3 PR 1): the background model's pause, for the pinned banner.
+Atlas_Wire_Harness_Health :: struct {
+	paused:               bool   `json:"paused"`,
+	model:                string `json:"model"`,
+	auth_paused_model:    string `json:"auth_paused_model"`,
+	kind:                 string `json:"kind"`,                 // "auth" | "failures" | "provider" | ""
+	reason:               string `json:"reason"`,
+	consecutive_failures: int    `json:"consecutive_failures"`,
+	since_ts:             i64    `json:"since_ts"`,             // 0 when not paused
+}
+
+// Live skill and papercut counts from the weekly curator sweep (Harness v3 PR 6).
+Atlas_Wire_Curator_Inventory :: struct {
+	skills:       int `json:"skills"`,
+	agent_skills: int `json:"agent_skills"`,
+	papercuts:    int `json:"papercuts"`,
+	ts:           i64 `json:"ts"`,           // the sweep that counted them; 0 before the first
+}
+
+// Verified fixes in the last window_days (Harness v3 PR 6): only measured wins (post_uses >= 5).
+Atlas_Wire_Receipts :: struct {
+	window_days:    int                  `json:"window_days"`,
+	verified_count: int                  `json:"verified_count"`,
+	items:          []Atlas_Wire_Receipt `json:"items"`,          // newest first
+}
+
+Atlas_Wire_Receipt :: struct {
+	case_id:       string `json:"case_id"`,
+	title:         string `json:"title"`,
+	counter_query: string `json:"counter_query"`,
+	baseline_hits: int    `json:"baseline_hits"`,
+	baseline_uses: int    `json:"baseline_uses"`,
+	post_hits:     int    `json:"post_hits"`,
+	post_uses:     int    `json:"post_uses"`,
+	verified_ts:   i64    `json:"verified_ts"`,
+	summary:       string `json:"summary"`,
+}
+
+// A fix being verified (Harness v3 PR 7a), for the honest empty state.
+Atlas_Wire_Verifying :: struct {
+	case_id:        string `json:"case_id"`,
+	title:          string `json:"title"`,
+	applied_ts:     i64    `json:"applied_ts"`,
+	days_left:      int    `json:"days_left"`,      // to the verdict deadline (hygiene: day 7; others: day 14)
+	awaiting_sweep: bool   `json:"awaiting_sweep"`, // past the deadline, waiting for the next weekly pass
 }
 
 Atlas_Wire_Review_Budget :: struct {
@@ -1183,6 +1235,9 @@ Atlas_Wire_Review_Run :: struct {
 	skipped:         bool                          `json:"skipped"`,
 	signal_count:    int                           `json:"signal_count"`,
 	tokens_used:     int                           `json:"tokens_used"`,
+	busy:            bool                          `json:"busy"`,                  // always false: a busy slot queues the run (Harness v3 PR 4)
+	queued:          bool                          `json:"queued,omitempty"`,      // only for an async run handed to the queue
+	position:        int                           `json:"position,omitempty"`,    // 0 = running now
 	skip_reason:     string                        `json:"skip_reason,omitempty"`,
 	job_spec:        Atlas_Wire_Review_Job_Spec    `json:"job_spec,omitempty"`,    // absent when skipped
 	budget:          Atlas_Wire_Review_Run_Budget  `json:"budget"`,

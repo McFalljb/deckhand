@@ -92,7 +92,7 @@ and job run unless the user's own environment sets it (theirs wins).
     <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
   prompts/
     review.md                    legacy user-editable review prompt (no longer seeded or read by /learn)
-    curator.md                   editable weekly Curator prompt (auto-seeded, user-only)
+    curator.md                   legacy Curator prompt (no longer seeded or read)
   instructions/
     CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
   jobs/
@@ -531,7 +531,7 @@ controlled by the local user from the Atlas Page and CLI.
     or starve other harnesses; subagent rows are removed only when `lstat` fails or the run has aged
     out, never because a walk was truncated. Subagent runs skip FTS chunking and are excluded from
     legacy top-level views (`memory_sessions`, `memory_search`, `session_clusters`,
-    `pattern_synthesis`, `policy_check`, `routing_telemetry`, `curator`, and status `docs` counts)
+    `policy_check`, `routing_telemetry`, `curator`, and status `docs` counts)
     while remaining readable on demand via `memory_read_session`. Claude Code sessions are never
     hidden from search; `claude-bridge` mirrors are de-duplicated at **read time** by detectors via
     `TOOL_CALLS_DEDUP_PREDICATE_SQL` (skipping a Claude bridge row when a `pi` row with the same
@@ -677,7 +677,7 @@ controlled by the local user from the Atlas Page and CLI.
     `prompt.md`, filtered `events.jsonl`, `finding.json`, inert `finding.md` where all model
     fields sit inside dynamically fenced plain-text blocks so no image, link, autolink, HTML, or
     heading can become live, and `meta.json`), and records exact tokens in `review-budget.json`
-    under `kind = "investigate"` (excluded from review and synthesis totals). Pausing learning or
+    under `kind = "investigate"` (excluded from review totals). Pausing learning or
     turning `atlas_learns` off stops an active investigation before or after spawn. Nothing can be
     staged or applied from an investigation finding.
   - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
@@ -701,8 +701,8 @@ controlled by the local user from the Atlas Page and CLI.
   | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (all non-local `rule_propose` calls still require `User_Here` approval) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
-- **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): uses editable
-  `<notes root>/prompts/curator.md` and persists run state in `<data dir>/metrics/curator-state.json`;
+- **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): deterministic (no prompt file;
+  `curator_report`'s `prompt_seeded` is always `false`) and persists run state in `<data dir>/metrics/curator-state.json`;
   `curator_report` returns its report (no markdown file is written). Marks unused agent skills stale after 14 days and archives unused agent skills and mods
   after 30 days (ledger-recorded, never deleted; user-authored, pinned and locked items are never
   touched).
@@ -746,6 +746,30 @@ controlled by the local user from the Atlas Page and CLI.
   `linked_change_id = 1<<62`, an id an older build can never follow, so it refuses to undo a member
   alone). `migrate_recall` runs its promotes (`memory_curate` moves, "move back to undo") before the
   archive batch, so the batch is the last write to each Recall file and stays undoable.
+- **Atlas page data and Open Fix Session** (Harness v3 PR 7; `src/core/atlas_fix_session.odin`,
+  `atlas_runner.odin`, `atlas_overview.odin`, `atlas_cases.odin`, `pending_proposals.odin`):
+  additive data for the redesigned page. `harness_health.since_ts` dates a pause and
+  `atlas_health_retry` clears it (no run starts; Switch Model is `set_atlas_model`). Each
+  `proposal_list` item from a Case carries a `case` card (`friction_minutes`, distinct sessions and
+  projects, `sess_#turn` refs, target, `core_stamped`, counter query, baseline and a `watching`
+  line). `atlas_overview` and `atlas_cases_list` return `verifying` (`applied` Cases with
+  `days_left` of the 14-day window) for the Inbox empty state; muted Cases stay on
+  `atlas_cases_list include_muted` / `atlas_case_unmute` (a tier-1 Case cannot be muted; a `>= 2x`
+  rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, redacted issue text for a
+  `deckhand`-targeted Case and posts nothing. Open Fix Session is for `core_stamped` Cases only
+  (anything else: "Unverified source"): `atlas_fix_session_preview` (`User`, read-only) re-scans
+  every Case field, builds a fixed template that quotes only the title, target and evidence refs
+  inside a data fence (never `suggested_fix`) and returns its hash plus the registered local
+  projects (numeric `project_id` only; the remembered target→project mapping is offered while it
+  still names the same folder; a `tool` target is never auto-mapped). `atlas_fix_session_open`
+  (`User_Here`) rebuilds the template and refuses a changed hash before it opens a fresh pi session
+  in that project, then bracketed-pastes the text with every control character but `\n` stripped
+  and never submits it (at most 4 pending opens, dropped on exit, stop or a 30 s timeout; else the
+  text goes to the clipboard with a toast), and records `linked_session_id` only once the tab
+  exists. The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
+  Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
+  retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
+  are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.
 
 ## 7. Delivery
 

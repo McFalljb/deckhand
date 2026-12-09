@@ -2621,7 +2621,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   transcript. `review_run` (`/learn`) is explicit and on demand only: Deckhand never starts it on
   idle or session close, and phrasing such as "always" or "never" no longer decides whether a
   session is worth reviewing. It runs on the shared Atlas runner queue (behind on-demand
-  investigations, ahead of auto-investigation and synthesis) as a
+  investigations, ahead of auto-investigation) as a
   `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`
   run (no tools—including agy's own tools on Antigravity models—no socket credentials, and at most one `-e <path>` for the chosen model's provider), so a structured
   auth error pauses that model in Harness Health on the first strike and other failures count
@@ -2662,7 +2662,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to
   64 MB, scanning the 64 KiB header plus recent 16 MiB tail while preserving prior tool-call
   history for >64 MB transcripts, and re-normalising the last 60 days in the background whenever
-  the normaliser version bumps). `session_clusters` and pattern synthesis include subagent runs
+  the normaliser version bumps). `session_clusters` includes subagent runs
   with `agent_role` attribution alongside parent sessions, routing telemetry surfaces per-role
   `(agent_role, model, provider)` performance and cost alongside parent project routing, and
   `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
@@ -2706,10 +2706,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `review-budget.json` under `kind = "investigate"` excluded from review totals.
   An investigation works on one Atlas Case (`case_id`; a problem ID is matched to its Case) and
   waits its turn on the shared Atlas runner queue instead of failing when another Atlas run is
-  busy: on-demand investigations go first, then `/learn`, then the opt-in auto-investigation, then
-  pattern synthesis, and asking again for the same Case joins the run already waiting. Pausing
+  busy: on-demand investigations go first, then `/learn`, then the opt-in auto-investigation, and
+  asking again for the same Case joins the run already waiting. Pausing
   learning or turning it off (yourself, or the circuit breaker) stops the running Atlas run and
-  cancels every waiting one, `/learn` and synthesis included. The Case
+  cancels every waiting one, `/learn` included. The Case
   shows `investigating` while it waits or runs, and afterwards records the verdict, summary,
   cause and confidence. If you approve, dismiss or resolve the Case's change while it is being
   investigated, your decision wins: the finding stages nothing and leaves the Case's verdict as it is. Raw web pages fetched by a tool are cut to their status line, and memory
@@ -2748,34 +2748,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   complete and when background indexing updates `session_stats`) stage
   policy proposals into the pending inbox where they always require local approval (never
   auto-applied, even in `free` mode).
-  Deckhand also performs cluster-backed multi-session pattern synthesis (`synthesis_run`, local user
-  only; also triggered automatically after background index sync at most once per 24 hours, or via
-  **Check patterns** in the Atlas Inbox) over top recurring session clusters (`support >= 3` over
-  30 days, top 3 eligible clusters). Step 1 runs deterministically with zero LLM tokens to detect
-  recurring same-polarity user corrections across sampled sessions as internal signals (raw
-  transcript text is never staged verbatim to the Inbox). Step 2 runs off the
-  core thread on the shared review slot at lowest priority (never preempting a normal session
-  review and capped at 30% of the rolling 24h review token budget), reading tail-only bounded
-  transcript slices (at most 64 KiB header + 1 MiB tail for up to 3 recent sessions per cluster,
-  <= 2 KiB per digest, zero FTS5 queries), sending a single tool-less `pi` call using the editable
-  prompt at `<notes root>/prompts/synthesis.md` (<= 16 KiB total), enforcing Odin-side quote
-  grounding across at least 2 cited sessions, and staging at most 2 lessons and 1 skill per run.
-  Synthesized skills are additionally execution-verified: each session digest extracts canonical
-  exit-0 shell command/subcommand keys (`Observed Exit-0 Commands`, preserving clean relative
-  `./...` paths with no arguments or flags, skipping piped/multiline/background launches and
-  requiring explicit exit-0 status across Codex shell tools), skill proposals require at least 2
-  cited sessions with observed exit-0 commands sharing at least 1 canonical key (clusters without
-  `>= 2` exit-0 trajectories skip skills while still staging lessons), every backticked or fenced
-  shell command in numbered steps (including flag-bearing CLIs and shell-evasion wrappers) must
-  match the cited sessions' exit-0 command/subcommand allowlist with at least one shared key used
-  in the numbered steps (alongside whole-body digest command grounding across preamble and Error
-  Recovery), and staged skills append a deterministic verified exit-0 summary to `evidence`.
-  All pattern synthesis proposals show a **Pattern** pill alongside `"Came up in N sessions"` in
-  both the native and web Atlas Inbox and always require local approval (never auto-applied, even
-  under Safety Dial `free`). Per-cluster state is persisted in `<data_dir>/metrics/synth-state.json`
-  (capped at 200 entries) with a 7-day + >= 2 new sessions re-run cooldown, pending-proposal
-  suppression, and a 90-day cooldown when all proposals from a cluster are dismissed with
-  **Dismiss** (`remember: true`).
+  Pattern synthesis is retired (Harness v3 PR 7): `synthesis_run` (local user only) stays for older
+  clients and always refuses with "pattern synthesis was retired; use Investigate on a Case",
+  reading, spawning and changing nothing; nothing starts it in the background. Recurring
+  same-polarity corrections across sessions now become Atlas Cases with zero LLM tokens, and you
+  diagnose a Case with **Investigate**. An old `<data_dir>/metrics/synth-state.json` is left on disk
+  unread.
   Review runs write `0600` artifacts (`prompt.md`,
   `summary.md`, `stderr.log`, `meta.json`, `applied.json`) under
   `<data_dir>/jobs/atlas-review/runs/<stamp>/` with a hard timeout and clean shutdown reaping.
@@ -2813,8 +2791,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   baseline so `ledger_undo` restores an existing `AGENTS.md` to its previous contents or restores a
   newly created `AGENTS.md` to an empty file and `undoable` is reported, without ever committing or
   pushing).
-  Weekly curation (`curator_report`, seeded at
-  `<notes root>/prompts/curator.md`) summarizes 7d & 30d North Star metrics (`session_stats`
+  Weekly curation (`curator_report`, deterministic; it no longer seeds a
+  `<notes root>/prompts/curator.md` prompt and its `prompt_seeded` field is always `false`) summarizes 7d & 30d North Star metrics (`session_stats`
   error/retry streaks, interrupts per session, and weekly recall/skill exposures from
   `<data_dir>/metrics/memory-exposures.jsonl`, also exposed in `atlas_overview`'s `north_star`
   object), short-window 7d & 30d search health telemetry (`search_health` from
@@ -3172,7 +3150,7 @@ One four-step loop governs everything:
 - **Sent to your own model account (only when `Atlas learns` is ON):** after a session ends, a secret-redacted summary goes to the `review_model` you configured on your own account, bounded by your 24-hour token budget.
 - **Sent when you run an investigation (`Investigate a problem…` / `atlas_investigate`):** sends, to the `investigator_model` you chose, verbatim excerpts from up to five recent sessions (your messages, the agent's replies, tool calls, and their output such as file contents and command output, each cut to a size), possibly from more than one project, after secret redaction; the problem's title and counts, which come from every session in scope; the Case's title, summary and reported details; up to five of your recently rejected proposal summaries; and your trusted Atlas memory entries (`USER.md`, `MEMORY.md`, Recall, never entries from untrusted sources) and the names and descriptions of skills that apply. Raw web page content fetched by a tool is replaced by its status line.
 
-**How Atlas isolates its `pi` model calls:** End-of-session reviews, pattern synthesis, and problem investigations run `pi` with no tools—including agy's own tools on Antigravity models (Atlas's tool-less runs set `DECKHAND_NO_TOOLS=1`, which makes Deckhand's Antigravity gate refuse every agy action)—no MCP servers, skills, context files, prompt templates, themes, or extensions (`--no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`, with `PI_OFFLINE=1` and a stripped environment), loading at most the single extension or package that provides the chosen model's provider (`-e <path>`, which loads that provider package's extensions—pi may also register resources bundled in that single package, though `--no-tools` still keeps tools off and skills out of the prompt). Atlas resolves the provider fresh on the run's worker thread using a packages-only rule: it uses a provider from Deckhand's bundled extensions (`antigravity` / `antigravity-*`), pi's built-ins and `models.json` (`pi --no-extensions --list-models`, called directly with no `-e`), or exactly one user pi package from `pi list` whose source calls `registerProvider`, and ignores overrides elsewhere (loose files in `<agentDir>/extensions/`, project-level `.pi/` extensions, non-matching packages, and pi's built-in extensions such as `llama.cpp` are never loaded or probed). If no pi package provides the model (install local providers with `pi install <path>`), two packages provide it, any candidate package cannot be scanned within its limit, a candidate package with `registerProvider` has an `extensions` or `autoload` filter in `settings.json`, or any candidate probe fails or times out, Atlas refuses the call and surfaces the pause reason in Atlas and Settings (investigations: as the failure toast) rather than guessing or loading all of your extensions; there is no cached latch or startup warm-up, so a lookup problem appears at the next run and clears automatically on the next run once the package is installed or fixed.
+**How Atlas isolates its `pi` model calls:** End-of-session reviews and problem investigations run `pi` with no tools—including agy's own tools on Antigravity models (Atlas's tool-less runs set `DECKHAND_NO_TOOLS=1`, which makes Deckhand's Antigravity gate refuse every agy action)—no MCP servers, skills, context files, prompt templates, themes, or extensions (`--no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`, with `PI_OFFLINE=1` and a stripped environment), loading at most the single extension or package that provides the chosen model's provider (`-e <path>`, which loads that provider package's extensions—pi may also register resources bundled in that single package, though `--no-tools` still keeps tools off and skills out of the prompt). Atlas resolves the provider fresh on the run's worker thread using a packages-only rule: it uses a provider from Deckhand's bundled extensions (`antigravity` / `antigravity-*`), pi's built-ins and `models.json` (`pi --no-extensions --list-models`, called directly with no `-e`), or exactly one user pi package from `pi list` whose source calls `registerProvider`, and ignores overrides elsewhere (loose files in `<agentDir>/extensions/`, project-level `.pi/` extensions, non-matching packages, and pi's built-in extensions such as `llama.cpp` are never loaded or probed). If no pi package provides the model (install local providers with `pi install <path>`), two packages provide it, any candidate package cannot be scanned within its limit, a candidate package with `registerProvider` has an `extensions` or `autoload` filter in `settings.json`, or any candidate probe fails or times out, Atlas refuses the call and surfaces the pause reason in Atlas and Settings (investigations: as the failure toast) rather than guessing or loading all of your extensions; there is no cached latch or startup warm-up, so a lookup problem appears at the next run and clears automatically on the next run once the package is installed or fixed.
 
 **How `Applies to` scoping works:**
 - Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).

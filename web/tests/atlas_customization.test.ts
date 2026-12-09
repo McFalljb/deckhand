@@ -219,8 +219,8 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
   assert.equal(parsed.templates[0].id, "security-auditor");
 });
 
-test("AtlasPage keeps paired-web Subagent Profiles read-only (no dead User_Here write commands)", () => {
-  const src = readFileSync(new URL("../src/app/AtlasPage.tsx", import.meta.url), "utf8");
+test("Atlas › Instructions keeps paired-web Subagent Profiles read-only (no dead User_Here write commands)", () => {
+  const src = readFileSync(new URL("../src/app/atlas/InstructionsPanel.tsx", import.meta.url), "utf8");
   assert.ok(src.includes("Create, edit &amp; adopt on your Mac"));
   for (const forbidden of [
     "subagent_profile_create",
@@ -230,7 +230,7 @@ test("AtlasPage keeps paired-web Subagent Profiles read-only (no dead User_Here 
     "subagent_adopt",
     "subagents_adopt_all",
   ]) {
-    assert.equal(src.includes(forbidden), false, `AtlasPage.tsx must not invoke User_Here command ${forbidden}`);
+    assert.equal(src.includes(forbidden), false, `InstructionsPanel.tsx must not invoke User_Here command ${forbidden}`);
   }
 });
 

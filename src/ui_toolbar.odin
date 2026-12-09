@@ -873,6 +873,8 @@ hit_tip :: proc(h: Hit) -> (label, keys: string) {
 		return act("add_project")
 	case Hit_Machine_Add:
 		return MACHINE_ADD_TIP, ""
+	case Hit_Forget_Missing:
+		return "Open Settings › Folders to remove missing projects from Deckhand's list", ""
 	case Hit_Machine_Add_Folder:
 		return "A folder that is on that machine becomes one of its projects: type its path (/… or ~/…)", ""
 	case Hit_Machine: // its button: what it does

@@ -1,10 +1,11 @@
 package main
 
 // Extended Settings sections:
-//   - .Sessions: Running, Folders, Safety Prompts (Set_Confirm_Policy + Set_Close_Confirm), Fix-ups
-//   - .Agents: Cross-links to Instructions/Subagents/Skills, canonical 5-harness order (pi, Claude Code,
-//     Codex, Antigravity, Copilot), upgraded Add Antigravity Account form (dir, name, method, GCP),
-//     and Harness Overlays card (Harness_Overlay_List/Approve/Remove)
+//   - .Sessions: Running, Folders (with Remove missing projects: projects_forget_missing, its
+//     confirmation inline in the row), Safety Prompts (Set_Confirm_Policy + Set_Close_Confirm), Fix-ups
+//   - .Agents: canonical 5-harness order (pi, Claude Code, Codex, Antigravity, Copilot), upgraded Add
+//     Antigravity Account form (dir, name, method, GCP), and the Harness overlays card
+//     (Harness_Overlay_List/Approve/Remove; Reject and Remove confirm inline under their row)
 //   - .Atlas: Identity (agent_name), grouped searchable model pickers (review_model, investigator_model),
 //     learning switches, 3 safety dials, 24h review token budget (presets + custom), transcript retention,
 //     and Open Atlas Operations deep-link
@@ -104,7 +105,7 @@ sp_confirm_ui: Sp_Confirm_UI_State
 // ---- Safety prompts tables ----
 
 SP_CONFIRM_CALLERS := [3]core.Caller_Kind{.Script, .Control, .Panel}
-SP_CONFIRM_CALLER_LABELS := [3]string{"Script", "Control", "Panel"}
+SP_CONFIRM_CALLER_LABELS := [3]string{"Scripts", "Home agent", "Tab panels"}
 
 SP_CONFIRM_CLASSES := [8]core.Command_Class{
 	.Tab_Close,
@@ -398,14 +399,15 @@ sp_section_sessions :: proc(rows: []core.Settings_File_Row) {
 		sp_setting(core.setting_by_id("main_folder"), rows)
 		sp_setting(core.setting_by_id("chats_dir"), rows)
 		sp_setting(core.setting_by_id("subfolders"), rows)
+		sp_missing_projects_row()
 		sp_files(rows, .Sessions, "Folders")
 	}
 	if sp_card("Safety prompts") {
 		room := max(spage.card_w - px(2 * SP_3), px(140))
 		// 1) Caller x Command Class direct 3-way selector (Settings.confirm -> Set_Confirm_Policy)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_2), pu(SP_1)}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
-			clay.Text("Caller confirmation rules", txt_single(th.text, WEIGHT_BOLD))
-			lines, _ := wrap_clip("Choose whether Script, Control, or Panel callers must Ask, are Trusted, or run Auto for each command class. Setting Auto asks to confirm first.", room, 2, FONT_UI_SMALL)
+			clay.Text("Who asks before acting", txt_single(th.text, WEIGHT_BOLD))
+			lines, _ := wrap_clip("For scripts, the Home agent and tab panels: whether each kind of action waits for you to confirm it here (Ask), lets the caller confirm it itself (Trusted), or runs with no confirmation (Auto). Choosing Auto asks you first.", room, 3, FONT_UI_SMALL)
 			clay.TextDynamic(lines, txt_wrap(th.text_muted, FONT_UI_SMALL))
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_1), 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				for cl, ki in SP_CONFIRM_CALLER_LABELS {
@@ -434,7 +436,7 @@ sp_section_sessions :: proc(rows: []core.Settings_File_Row) {
 					layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_2)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
 					backgroundColor = cc(with_alpha(th.waiting, 0.12)),
 				}) {
-					prompt := fmt.tprintf("Allow %s to run %s without asking?", SP_CONFIRM_CALLER_LABELS[ki], SP_CONFIRM_CLASS_LABELS[ci])
+					prompt := fmt.tprintf("Let %s run %s without asking you?", strings.to_lower(SP_CONFIRM_CALLER_LABELS[ki], context.temp_allocator), strings.to_lower(SP_CONFIRM_CLASS_LABELS[ci], context.temp_allocator))
 					pl, _ := wrap_clip(prompt, room, 2, FONT_UI_SMALL)
 					clay.TextDynamic(pl, txt_wrap(th.text, FONT_UI_SMALL))
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -450,7 +452,7 @@ sp_section_sessions :: proc(rows: []core.Settings_File_Row) {
 			border = {color = cc(th.border), width = {top = pu(core.BORDER_W)}},
 		}) {
 			clay.Text("Close tab confirmation", txt_single(th.text, WEIGHT_BOLD))
-			lines, _ := wrap_clip("When closing a running tab asks first (Auto, Always, or Never).", room, 2, FONT_UI_SMALL)
+			lines, _ := wrap_clip("Whether closing a running tab asks first: Auto (when something is still running in it), Always or Never.", room, 2, FONT_UI_SMALL)
 			clay.TextDynamic(lines, txt_wrap(th.text_muted, FONT_UI_SMALL))
 		}
 		for tk, ti in SP_CLOSE_TAB_KINDS {
@@ -485,16 +487,7 @@ sp_section_agents :: proc(rows: []core.Settings_File_Row) {
 			sp_files(rows, .Agents, card)
 		}
 	}
-	// Concise cross-links to sibling Settings authoring pages (replaces old Atlas portal card)
-	if sp_card("Shared Authoring") {
-		bw := sp_ex_btn_w("Instructions →") + sp_ex_btn_w("Subagents →") + sp_ex_btn_w("Skills →") + px(2 * SP_2)
-		if sp_row("Cross-harness authoring", "Manage shared instructions, subagent profiles, and skills right here in Settings.", controls_w = bw) {
-			sp_ex_btn(clay.ID("sp_link_inst"), "Instructions →", {kind = .Nav_Section, idx = int(core.Setting_Section.Instructions)})
-			sp_ex_btn(clay.ID("sp_link_sub"), "Subagents →", {kind = .Nav_Section, idx = int(core.Setting_Section.Subagents)})
-			sp_ex_btn(clay.ID("sp_link_sk"), "Skills →", {kind = .Nav_Section, idx = int(core.Setting_Section.Skills)})
-		}
-	}
-	// Harness Overlays card (Harness_Overlay_List / Approve / Remove)
+	// Harness overlays card (Harness_Overlay_List / Approve / Remove)
 	sp_overlays_card()
 }
 
@@ -592,8 +585,8 @@ sp_overlays_card :: proc() {
 	th := theme()
 	room := max(spage.card_w - px(2 * SP_3), px(120))
 	badge := sp_overlays.list.pending_count > 0 ? fmt.tprintf("%d pending", sp_overlays.list.pending_count) : ""
-	if sp_card("Harness Overlays", badge) {
-		if sp_row("Mod-proposed & custom harness overlays", "Version minimums, install/update commands, or status match rules.", controls_w = sp_ex_btn_w("Refresh")) {
+	if sp_card("Harness overlays", badge) {
+		if sp_row("Overlays", "What mods add to a coding agent's row: a minimum version, install and update commands, status rules.", controls_w = sp_ex_btn_w("Refresh")) {
 			sp_ex_btn(clay.ID("sp_ov_refresh"), sp_overlays.load_op.active ? "Loading…" : "Refresh", {kind = .Overlay_Refresh}, disabled = sp_overlays.load_op.active)
 		}
 		if sp_overlays.err != "" {
@@ -611,19 +604,28 @@ sp_overlays_card :: proc() {
 				title := fmt.tprintf("%s · %s (%s)", ov.harness, ov.row_id, ov.mod_id != "" ? ov.mod_id : ov.owner_kind)
 				detail_parts := make([dynamic]string, 0, 4, context.temp_allocator)
 				if ov.min_version != "" do append(&detail_parts, fmt.tprintf("min %s", ov.min_version))
-				if ov.install_cmd != "" do append(&detail_parts, fmt.tprintf("install: %s", ov.install_cmd))
-				if ov.update_cmd != "" do append(&detail_parts, fmt.tprintf("update: %s", ov.update_cmd))
+				// the commands as they run (placeholders filled in), when the core expanded them
+				if c := ov.expanded_install_cmd != "" ? ov.expanded_install_cmd : ov.install_cmd; c != "" do append(&detail_parts, fmt.tprintf("install: %s", c))
+				if c := ov.expanded_update_cmd != "" ? ov.expanded_update_cmd : ov.update_cmd; c != "" do append(&detail_parts, fmt.tprintf("update: %s", c))
 				if len(ov.status_rules) > 0 do append(&detail_parts, fmt.tprintf("%d status rule(s)", len(ov.status_rules)))
 				if ov.why != "" do append(&detail_parts, ov.why)
 				detail := strings.join(detail_parts[:], " · ", context.temp_allocator)
-				bw := is_pending ? sp_ex_btn_w("Approve") + sp_ex_btn_w("Reject") + px(SP_2) : sp_ex_btn_w("Remove")
+				bw: f32
+				rej_key, rm_key := sp_overlay_confirm_key(ov.overlay_id, false), sp_overlay_confirm_key(ov.overlay_id, true)
+				asking_rej, asking_rm := sp_md_confirm_shown(rej_key), sp_md_confirm_shown(rm_key)
+				bw = is_pending ? sp_ex_btn_w("Approve") + sp_ex_btn_w("Reject…") + px(SP_2) : sp_ex_btn_w("Remove…")
 				if sp_row(title, detail, []string{ov.status}, stack = is_pending, controls_w = bw) {
 					if is_pending {
 						sp_ex_btn(clay.ID("sp_ov_ok", u32(i)), busy ? "Working…" : "Approve", {kind = .Overlay_Approve, idx = i}, primary = true, disabled = busy)
-						sp_ex_btn(clay.ID("sp_ov_rej", u32(i)), "Reject", {kind = .Overlay_Reject, idx = i}, warn = true, disabled = busy)
+						sp_ex_btn(clay.ID("sp_ov_rej", u32(i)), "Reject…", {kind = .Overlay_Reject, idx = i}, warn = true, active = asking_rej, disabled = busy)
 					} else {
-						sp_ex_btn(clay.ID("sp_ov_rm", u32(i)), busy ? "Removing…" : "Remove", {kind = .Overlay_Remove, idx = i}, warn = true, disabled = busy)
+						sp_ex_btn(clay.ID("sp_ov_rm", u32(i)), busy ? "Removing…" : "Remove…", {kind = .Overlay_Remove, idx = i}, warn = true, active = asking_rm, disabled = busy)
 					}
+				}
+				if asking_rej || asking_rm {
+					what := fmt.tprintf("%s · %s", ov.harness, ov.row_id)
+					text := asking_rm ? fmt.tprintf("Remove the overlay for %s? Deckhand stops applying it. This can't be undone.", what) : fmt.tprintf("Reject the overlay for %s? It is deleted without being applied. This can't be undone.", what)
+					sp_row_confirm(clay.ID("sp_ov_confirm"), text, asking_rm ? "Remove" : "Reject", {kind = .Overlay_Confirm, idx = i, idx2 = asking_rm ? 1 : 0}, busy, room)
 				}
 			}
 		}
@@ -640,7 +642,7 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 	}
 	atlas_res_ensure(.Overview)
 
-	if sp_card("Identity, Prompt & Models") {
+	if sp_card("Identity & Models") {
 		sp_setting(core.setting_by_id("agent_name"), rows)
 		sp_setting(core.setting_by_id("atlas_model"), rows)
 		sp_files(rows, .Atlas, "")
@@ -743,7 +745,7 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 			{0, "Unlimited"},
 		}
 		rw := sp_ex_btn_w("30d") + sp_ex_btn_w("90d") + sp_ex_btn_w("365d") + sp_ex_btn_w("Unlimited") + px(3 * SP_1)
-		if sp_row("Transcript search retention", "Transcripts older than this window leave the FTS5 index (files stay on disk).", nil, stack = true, controls_w = rw) {
+		if sp_row("Transcript search retention", "Transcripts older than this drop out of Atlas's search; the files stay on disk.", nil, stack = true, controls_w = rw) {
 			for ro, ri in ret_opts {
 				sp_ex_btn(clay.ID("sp_ret_opt", u32(ri)), ro.label, {kind = .Atlas_Retention_Set, idx = ro.days}, active = cur_ret == ro.days)
 			}
@@ -751,7 +753,7 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 	}
 
 	if sp_card("Operations") {
-		if sp_row("Atlas Operations Console", "Chat, Inbox triage, Memory search, Insights & Audit log.", controls_w = sp_ex_btn_w("Open Atlas Operations →")) {
+		if sp_row("Atlas", "Chat, the Inbox, Memory search, Insights and the activity log.", controls_w = sp_ex_btn_w("Open Atlas Operations →")) {
 			sp_ex_btn(clay.ID("sp_open_atlas_ops"), "Open Atlas Operations →", {kind = .Open_Atlas_Ops}, primary = true)
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), 0, pu(SP_2)}}}) {
@@ -1006,16 +1008,24 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 			ov := sp_overlays.list.overlays[h.idx]
 			sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Approve{overlay_id = ov.overlay_id, reject = false}, "Harness overlay approved")
 		}
-	case .Overlay_Reject:
-		if h.idx >= 0 && h.idx < len(sp_overlays.list.overlays) {
-			ov := sp_overlays.list.overlays[h.idx]
-			sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Approve{overlay_id = ov.overlay_id, reject = true}, "Harness overlay rejected")
+	case .Overlay_Reject, .Overlay_Remove: // they ask first, inline under their row
+		if h.idx >= 0 && h.idx < len(sp_overlays.list.overlays) && !sp_overlays.mut_op.active {
+			sp_md_confirm_open(sp_overlay_confirm_key(sp_overlays.list.overlays[h.idx].overlay_id, h.kind == .Overlay_Remove))
 		}
-	case .Overlay_Remove:
-		if h.idx >= 0 && h.idx < len(sp_overlays.list.overlays) {
-			ov := sp_overlays.list.overlays[h.idx]
-			sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Remove{overlay_id = ov.overlay_id}, "Harness overlay removed")
-		}
+	case .Overlay_Confirm:
+		if h.idx < 0 || h.idx >= len(sp_overlays.list.overlays) do break
+		ov := sp_overlays.list.overlays[h.idx]
+		remove := h.idx2 == 1
+		if !sp_md_confirm_shown(sp_overlay_confirm_key(ov.overlay_id, remove)) do break
+		sp_md_confirm_close()
+		if remove do sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Remove{overlay_id = ov.overlay_id}, "Harness overlay removed")
+		else do sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Approve{overlay_id = ov.overlay_id, reject = true}, "Harness overlay rejected")
+	case .Folders_Forget_Start:
+		if sp_missing_project_count() > 0 && !atlas_op_in_flight(.Projects_Forget_Missing) do sp_md_confirm_open(SP_FORGET_CONFIRM)
+	case .Folders_Forget_Confirm:
+		if !sp_md_confirm_shown(SP_FORGET_CONFIRM) || atlas_op_in_flight(.Projects_Forget_Missing) do break
+		sp_md_confirm_close()
+		_ = atlas_op_start(.Projects_Forget_Missing, core.Projects_Forget_Missing{})
 	case .Atlas_Dial_Set:
 		ui_do_checked(core.Set_Safety_Dial{area = core.Safety_Area(h.idx), level = core.Safety_Dial(h.idx2)}, "Safety dial")
 	case .Atlas_Budget_Preset:
@@ -1090,7 +1100,89 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 sp_sections_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	#partial switch kind {
 	case .Projects_Forget_Missing:
-		return {fail_msg = "Could not remove missing projects"}
+		return {fail_msg = "Could not remove the missing projects", on_done = sp_forget_missing_done}
 	}
 	return {}
+}
+
+// The reply's count, never assumed: a project that got pinned, opened or busy meanwhile stays.
+@(private = "file")
+sp_forget_missing_done :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
+	wire: struct {
+		removed: int `json:"removed"`,
+	}
+	_ = atlas_decode_temp(r.data, &wire)
+	n := max(wire.removed, 0)
+	if n == 0 do toast_show("No missing projects were removed (pinned, open and busy ones stay)")
+	else do toast_show(fmt.tprintf("Removed %d missing %s from Deckhand's list", n, n == 1 ? "project" : "projects"))
+	return true
+}
+
+// ---- Remove missing projects (Sessions, Folders & Safety › Folders; the sidebar's Show hidden links here) ----
+
+SP_FORGET_CONFIRM :: "forget_missing" // its inline confirmation's key (sp_md_confirm_open)
+
+// Whether Remove missing projects takes p out of Deckhand's list, by the core's rule
+// (core.project_forgettable) as the state shows it: this Mac's project, its folder gone
+// (Project.missing), not pinned, no open tab, no work waiting.
+sp_missing_project :: proc(p: core.Project) -> bool {
+	if p.group != .Projects || p.machine != 0 || p.cwd == "" || !p.missing do return false
+	return core.project_pinned(p) < 0 && !core.project_open(p.id) && core.project_status(p.id) != .Waiting
+}
+
+sp_missing_project_count :: proc() -> int {
+	n := 0
+	for p in state.projects do if sp_missing_project(p) do n += 1
+	return n
+}
+
+// The Folders card's row, hidden while there is none; Remove… asks inline, listing them.
+@(private = "file")
+sp_missing_projects_row :: proc() {
+	n := sp_missing_project_count()
+	asking := sp_md_confirm_shown(SP_FORGET_CONFIRM)
+	if n == 0 {
+		if asking do sp_md_confirm_close()
+		return
+	}
+	busy := atlas_op_in_flight(.Projects_Forget_Missing)
+	if sp_row(fmt.tprintf("Missing project folders: %d", n), "Projects whose folder no longer exists", controls_w = sp_ex_btn_w("Remove…")) {
+		sp_ex_btn(clay.ID("sp_forget_start"), busy ? "Removing…" : "Remove…", {kind = .Folders_Forget_Start}, active = asking, disabled = busy)
+	}
+	if !asking do return
+	room := max(spage.card_w - px(2 * SP_3), px(120))
+	names := make([dynamic]string, 0, n, context.temp_allocator)
+	for p in state.projects do if sp_missing_project(p) do append(&names, fmt.tprintf("%s  %s", core.project_name(p), core.fs_display(p.cwd)))
+	noun := n == 1 ? "project" : "projects"
+	text := fmt.tprintf("Remove %d missing %s from Deckhand's list? Their session history stays on disk; a project comes back if its folder does.", n, noun)
+	sp_row_confirm(clay.ID("sp_forget_confirm"), text, fmt.tprintf("Remove %d", n), {kind = .Folders_Forget_Confirm}, busy, room, strings.join(names[:], "\n", context.temp_allocator))
+}
+
+@(private = "file")
+sp_overlay_confirm_key :: proc(overlay_id: string, remove: bool) -> string {
+	return fmt.tprintf("overlay_%s:%s", remove ? "remove" : "reject", overlay_id)
+}
+
+// A confirmation inline under a card's row: the question, an optional list in a scroll box, then
+// [ok_label] [Cancel] (Cancel and Esc close it: sp_md_confirm_close).
+@(private = "file")
+sp_row_confirm :: proc(id: clay.ElementId, text, ok_label: string, ok: Hit_Spage_Ex, busy: bool, room: f32, list := "") {
+	th := theme()
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_2)}}}) {
+		if clay.UI(id)({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2)), childGap = pu(SP_2), layoutDirection = .TopToBottom},
+			backgroundColor = cc(with_alpha(th.error, 0.10)),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			border = {color = cc(with_alpha(th.error, 0.6)), width = clay.BorderOutside(pu(core.BORDER_W))},
+		}) {
+			inner := max(px(80), room - px(2 * SP_2))
+			lines, _ := wrap_clip(text, inner, 4, FONT_UI_SMALL)
+			clay.TextDynamic(lines, txt_wrap(th.text, FONT_UI_SMALL))
+			if list != "" do sp_fit_scroll_box(clay.ID("sp_row_confirm_list"), list, inner)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				sp_ex_btn(clay.ID("sp_row_confirm_ok"), busy ? "Working…" : ok_label, ok, warn = true, disabled = busy)
+				sp_ex_btn(clay.ID("sp_row_confirm_no"), "Cancel", {kind = .Md_Confirm_Cancel}, disabled = busy, tip = "Esc")
+			}
+		}
+	}
 }

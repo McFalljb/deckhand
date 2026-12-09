@@ -460,7 +460,8 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	sp_overlays_refresh()
 	testing.expect(t, sp_overlays.loaded && len(sp_overlays.list.overlays) >= 1, "overlays loaded")
 	if len(sp_overlays.list.overlays) > 0 {
-		settings_ex_click({kind = .Overlay_Remove, idx = 0})
+		settings_ex_click({kind = .Overlay_Remove, idx = 0}) // asks first (inline under its row)
+		settings_ex_click({kind = .Overlay_Confirm, idx = 0, idx2 = 1})
 		testing.expect_value(t, len(sp_overlays.list.overlays), 0)
 	}
 

@@ -67,18 +67,18 @@ const THIS_MAC_BADGE = "Only you, at this Mac";
 
 // The window's lines under each section's title (ui_settings_page.odin SP_SECTION_WHY).
 const WHY: Record<string, string> = {
-  appearance: "Look, text size, motion, updates, setup and shortcuts.",
-  sessions: "Session lifecycle, folders, safety confirmation prompts and fix-ups.",
+  appearance: "How Deckhand looks, plus updates, setup and shortcuts.",
+  sessions: "How sessions start and close, where folders live, and when Deckhand asks before acting.",
   notifications: "What reaches you from sessions you are not looking at.",
-  agents: "Installed coding harnesses, accounts, default flags, plugins, MCP servers and harness overlays.",
-  instructions: "Shared Global AGENTS.md, per-harness overrides, effective preview, native adoption and repo proposals.",
-  subagents: "Cross-harness subagent profiles (all 15 YAML keys, live frontmatter lint and 5-harness export preview).",
-  skills: "Shared Deckhand skills, governance (Lock, Pin, Atlas patches), scoping, verify/lint and native adoption.",
-  atlas: "Atlas identity, models, learning switches, safety dials, review token budget and transcript retention.",
-  policies: "Typed runtime policies and vetted command guardrails across harnesses.",
-  jobs: "Global job pause switch, custom pi binary path and all 10 job limits & safety stops.",
-  mods: "Lua mod switches, installed mods, capability review and integrity checks.",
-  machines: "Remote machines over SSH and paired browser web access.",
+  agents: "The coding agents on this Mac, their accounts and the flags new tabs start with.",
+  instructions: "What every agent is told, for all projects and per harness.",
+  subagents: "The helper agents your harnesses hand work to, and what each one may do.",
+  skills: "Know-how your agents load when a task calls for it, and where each skill applies.",
+  atlas: "How Atlas learns from your sessions, which models it uses and what it may spend.",
+  policies: "Rules that step in when an agent loops or runs a risky command.",
+  jobs: "When scheduled jobs run, and the limits that stop a runaway one.",
+  mods: "Lua mods that extend Deckhand, and what each one may do.",
+  machines: "Other Macs this window reaches over SSH, and browsers paired with this one.",
 };
 
 // The sections under their group headings, in order (a section without a group: under none).

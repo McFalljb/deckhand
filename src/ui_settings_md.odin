@@ -49,9 +49,9 @@ sp_section_is_master_detail :: proc(sec: core.Setting_Section) -> bool {
 	case .Subagents:
 		return false // Subagents
 	case .Policies:
-		return false // Policies & Guardrails
+		return true // Policies & Guardrails
 	case .Mods:
-		return false // Extensions & Mods
+		return true // Extensions & Mods
 	case .Instructions:
 		return false // Instructions
 	}

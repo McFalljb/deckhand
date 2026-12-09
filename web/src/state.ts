@@ -491,6 +491,12 @@ export class Store {
   get memorySyncGen(): number {
     return Number(this.sec("view").memory_sync_gen ?? 0);
   }
+  // Atlas's background-model health as the view section carries it (atlas_live_state_sync): changes
+  // when a pause starts or clears, so the pinned Harness Health banner reads atlas_overview again.
+  get atlasHealthKey(): string {
+    const v = this.sec("view");
+    return `${v.review_provider_error ?? ""}\u0000${v.auth_paused_model ?? ""}`;
+  }
   get jobs(): Json[] {
     return this.sec("jobs").jobs ?? [];
   }

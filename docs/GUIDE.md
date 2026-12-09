@@ -3791,9 +3791,11 @@ What a browser can do in each tab:
   sessions (2 repos)*) and its age; its cause; its body (a skill patch's added lines, the rule's
   text, the lesson and when it is shown, the fix brief's suggested fix, the cleanup's items); the
   evidence refs (`sess_…#turn`, as text to copy: a browser has no transcript to open them in); and
-  what Deckhand watches to verify it (*Watching: …*). A fix brief adds *Approve once it is fixed:
-  Deckhand verifies it over 7-14 days and may reopen it.* Approving and dismissing are at the Mac
-  (*Approve or dismiss at your Mac*). With nothing waiting it says so honestly: *Nothing needs you
+  what Deckhand watches to verify it (*Watching: …*). A fix brief says *Approve once it is fixed:
+  Deckhand verifies it over 7-14 days and may reopen it.*, and its Fix Session is at the Mac.
+  A suggestion that no longer applies (a skill patch on a changed, locked or archived skill, a rule
+  already decided) says why. Approving and dismissing are at the Mac (*Approve or dismiss at your
+  Mac*). With nothing waiting it says so honestly: *Nothing needs you
   · 2 fixes being verified (5d left)*, and lists them.
 - **Insights & Problems**:
   - **Cases**, costliest first: each Case's tier, source, status (*Investigating…*, *Verifying
@@ -3801,9 +3803,10 @@ What a browser can do in each tab:
     its evidence refs and what it watches. A browser may use **Draft Issue** (a Deckhand Case: the
     title and body with **Copy**, which says *Copied* once the clipboard has it; Deckhand never
     posts it), **Preview Fix Session** (a Case Deckhand recorded itself: the full text a new pi
-    session's input would be pre-filled with, and the projects it can open in; any other Case says
-    *Unverified source*) and, for a detector Case, **Problem details** (its detected problem's
-    counts, trend and operations). **Investigate**, **Mute 30d** (never offered for Harness / MCP
+    session's input would be pre-filled with, and the projects it can open in; a report from a tab
+    that Deckhand could not check says *Unverified source*) and, for a detector Case, **Problem
+    details** (its detected problem's counts, trend and operations, from the 25 top rows of the
+    last 30 days). **Investigate**, **Mute 30d** (never offered for Harness / MCP
     breakage) and opening the Fix Session are at the Mac.
   - **Muted (N)**: each muted Case with when its mute ends and why, and that it lifts by itself if
     its rate doubles; Unmute is at the Mac. **Closed (N)**: resolved, auto-retired, verified (with

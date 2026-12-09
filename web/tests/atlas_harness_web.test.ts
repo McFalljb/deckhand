@@ -7,12 +7,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
 const EXPORTS = `
   export { AtlasViewPanel, AtlasPage } from "./AtlasPage.tsx";
-  export { AtlasPinned } from "./atlas/Pinned.tsx";
+  export { AtlasPinned, PINNED_RETRY_MS, refreshAtlasPinned } from "./atlas/Pinned.tsx";
   export { SettingsPage } from "./Settings.tsx";
   export * as H from "./atlas/harness.ts";
 `;
@@ -82,7 +82,7 @@ const PAUSED = {
     model: "claude-bridge-work/claude-opus-5-5",
     auth_paused_model: "claude-bridge-work/claude-opus-5-5",
     kind: "auth",
-    reason: "Background investigation paused on first failure",
+    reason: "Atlas paused (claude-bridge-work/claude-opus-5-5): 401 Unauthorized: OAuth token expired",
     consecutive_failures: 1,
     since_ts: NOW - 3 * 3600 - 30,
   },
@@ -139,6 +139,7 @@ const prop = (id: string, kind: string, summary: string, extra: Record<string, u
 });
 const PROPOSALS = [
   prop("p1", "fix_brief", "Adopted custom subagents disappear from pi-subagents", {
+    delivery: "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.",
     case_id: "case_pc_1",
     case: PCASE,
     payload: {
@@ -162,7 +163,7 @@ const PROPOSALS = [
     payload: { trigger_kind: "err_sig", trigger_key: "ModuleNotFoundError: tomllib", mem_text: "Put /opt/homebrew/bin first on PATH.", project_tag: "deckhand" },
   }),
   prop("p5", "hygiene_cleanup", "Archive 2 of 5 stale notes", {
-    payload: { cleanup_op: "archive_stale", cleanup_preview: "2 notes nobody recalled in 90 days", cleanup_items: ["archive:mem_1:3:", "merge:mem_2:1:mem_3"] },
+    payload: { cleanup_op: "archive_stale", cleanup_preview: "2 notes nobody recalled in 90 days", cleanup_items: ["archive:mem_b2:1:notes/old.md", "skill:old-helper:4:"] },
   }),
   prop("p6", "subagent_profile", "Update reviewer profile", { profile_slug: "reviewer", target_file: "~/.pi/agent/agents/reviewer.md" }),
   prop("p7", "memory", "Prefer rg over grep", { mem_text: "Prefer rg", mem_target: "memory", target_file: "MEMORY.md", preview: "+ Prefer rg over grep" }),
@@ -216,10 +217,13 @@ const CASES = [
     last_finding_summary: "The MCP binary moved",
     last_confidence: "high",
     last_investigated_ts: NOW - 86400 - 30,
+    core_stamped: false,
   }),
   caseRow({ case_id: "case_pc", title: "Adopted custom subagents disappear", target_kind: "deckhand", target_name: "deckhand", cause: "Moved out of the agents folder", distinct_root_sessions: 2, friction_minutes: 38 }),
   caseRow({ case_id: "case_un", severity_tier: 3, title: "A report from a tab", target_kind: "deckhand", target_name: "deckhand", core_stamped: false, unverified_source: true }),
-  caseRow({ case_id: "case_poll", source_kind: "tool_problem", title: "sleep-poll in CI", counter_query: "detector=polling_loop;key=bash:sleep 5", target_kind: "tool", target_name: "bash" }),
+  caseRow({ case_id: "case_poll", source_kind: "tool_problem", title: "sleep-poll in CI", counter_query: "detector=polling_loop;key=bash:sleep 5", target_kind: "tool", target_name: "bash", core_stamped: false }),
+  caseRow({ case_id: "case_poll9", source_kind: "tool_problem", title: "sleep 9 in deploy", counter_query: "detector=polling_loop;key=bash:sleep 9", target_kind: "tool", target_name: "bash", core_stamped: false }),
+  caseRow({ case_id: "case_corr", source_kind: "recurring_correction", title: "Asked twice to use rg", core_stamped: false }),
   caseRow({ case_id: "case_m", title: "A muted thing", muted: true, mute_expires_ts: NOW + 12 * 86400 - 60, mute_reason: "noisy while migrating" }),
   caseRow({ case_id: "case_inv", title: "Being looked at", status: "investigating", investigate_started_ts: NOW - 120 }),
   caseRow({ case_id: "case_app", title: "A fix landed", status: "applied" }),
@@ -236,6 +240,24 @@ const card = (root: FakeElement, id: string) => root.find((el) => el.getAttribut
 const kindCard = (root: FakeElement, kind: string) => root.find((el) => el.getAttribute("data-kind") === kind)!;
 
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+// ---- the fake DOM stays cheap to assert about ----
+
+test("fakedom: an element inspects as itself, as node:assert inspects a failing value (no whole-document diff)", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: PROPOSALS.length, proposals: PROPOSALS } } : { ok: true, data: RUNNING }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "inbox" }));
+    const card = kindCard(root, "skill_patch");
+    // node:assert's own options (lib/internal/assert/assertion_error.js): a diff of these lines costs
+    // memory quadratic in their count, so an element must not pull in its parents, children or document
+    const lines = inspect(card, { compact: false, customInspect: false, depth: 1000, maxArrayLength: Infinity, showHidden: false, showProxy: false, sorted: true, getters: true }).split("\n").length;
+    assert.ok(lines < 200, `a card inspects to ${lines} lines`);
+    const t0 = Date.now();
+    assert.throws(() => assert.equal(card, null, "a failing assertion about an element"));
+    assert.ok(Date.now() - t0 < 1000, "and failing on it is quick");
+  });
+});
 
 // ---- helpers ----
 
@@ -277,8 +299,17 @@ test("harness helpers: SHA-256 and the problem id hash match the core's; the lin
   assert.equal(H.verifyingHeadline([{ case_id: "a", title: "", applied_ts: 0, days_left: 0, awaiting_sweep: true }]), "Nothing needs you · 1 fix being verified (awaiting the weekly check)");
   assert.equal(H.reachLine({ friction_minutes: 38.4, distinct_root_sessions: 2, distinct_projects: 2 }), "38 min across 2 sessions (2 repos)");
   assert.equal(H.reachLine({ friction_minutes: 1, distinct_root_sessions: 1, distinct_projects: 0 }), "1 min across 1 session");
-  assert.equal(H.cleanupItemLine("archive:mem_1:3:"), "archive mem_1");
-  assert.equal(H.cleanupItemLine("merge:mem_2:1:mem_3"), "merge mem_2 (mem_3)");
+  // the actions the core writes (curator_sweep.odin curator_item): file, keep, archive, promote, skill
+  assert.equal(H.cleanupItemLine("file::0:MEMORY.md"), "In MEMORY.md");
+  assert.equal(H.cleanupItemLine("keep:mem_a1:3:MEMORY.md"), "Keep mem_a1");
+  assert.equal(H.cleanupItemLine("archive:mem_b2:1:mem_a1"), "Archive mem_b2");
+  assert.equal(H.cleanupItemLine("promote:mem_c3:2:user"), "Promote mem_c3 to USER.md");
+  assert.equal(H.cleanupItemLine("promote:mem_d4:2:memory"), "Promote mem_d4 to MEMORY.md");
+  assert.equal(H.cleanupItemLine("skill:old-helper:4:"), "Archive skill old-helper");
+  assert.equal(H.cleanupItemLine("later:x:1:y"), "later x (y)", "an action this page does not know reads as itself");
+  assert.equal(H.healthReason("Atlas paused (p/m (beta)): auth error"), "auth error");
+  assert.equal(H.healthReason("Atlas paused (p/m): repeated failures"), "repeated failures");
+  assert.equal(H.healthReason("provider down"), "provider down");
   assert.equal(H.healthHeadline(undefined, "anthropic/m"), "Auth expired on anthropic/m");
   assert.equal(H.healthHeadline({ kind: "failures", model: "p/m" }), "Repeated failures on p/m");
 });
@@ -299,7 +330,7 @@ test("Pinned (phone drawer): the paused banner and Receipts sit above the body o
     );
     const banner = root.one("atlas-health")!;
     assert.equal(banner.getAttribute("role"), "status");
-    assert.equal(text(banner), "⚠ Atlas paused · Auth expired on claude-bridge-work/claude-opus-5-5 Background investigation paused on first failure · paused 3h ago Switch model or retry at your Mac");
+    assert.equal(text(banner), "⚠ Atlas paused · Auth expired on claude-bridge-work/claude-opus-5-5 401 Unauthorized: OAuth token expired · paused 3h ago Switch model or retry at your Mac");
     assert.equal(text(root.one("atlas-receipts")), "✓ Receipts (last 14d): 2 fixes verified MCP launch errors 12 → 0 (18 runs) art-studio skill recovery errors 7 → 1 (14 runs)");
     noMacButtons(root);
     // another tab: still pinned
@@ -334,9 +365,96 @@ test("Pinned: nothing while running with no receipts; an older core's auth pause
   });
 });
 
-test("Pinned (desktop, tablet): App.tsx puts the strip over the Atlas session's panes", () => {
-  const src = readFileSync(new URL("../src/app/App.tsx", import.meta.url), "utf8");
-  assert.match(src, /cs\?\.home \? \(\s*<div class="atlas-home" key=\{cs\.id\}>\s*<AtlasPinned \/>\s*<SessionPanes s=\{cs\} \/>/);
+test("Pinned re-reads: a pause that starts after mount shows and a later clear hides it (the view section's pause fields); a reconnect reads again", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    let answer: any = { ok: true, data: RUNNING };
+    const { app, store, commands } = toastingApp(() => answer);
+    const tree = () => bundle.h(bundle.AtlasPinned, {});
+    const view = (v: Record<string, unknown>) => store.applyDelta({ version: store.version + 1, sections: { view: v } } as any);
+    await mount(bundle, root, app, tree());
+    assert.equal(root.one("atlas-pinned"), null);
+    assert.equal(commands.length, 1);
+
+    // the pause starts: the view section says so, the strip reads the overview again
+    answer = { ok: true, data: PAUSED };
+    view({ auth_paused_model: "claude-bridge-work/claude-opus-5-5" });
+    await mount(bundle, root, app, tree());
+    assert.equal(commands.length, 2);
+    assert.match(text(root.one("atlas-health")), /Atlas paused · Auth expired on claude-bridge-work\/claude-opus-5-5/);
+
+    // it clears (retried at the Mac): hidden again
+    answer = { ok: true, data: RUNNING };
+    view({});
+    await mount(bundle, root, app, tree());
+    assert.equal(commands.length, 3);
+    assert.equal(root.one("atlas-health"), null);
+
+    // a provider error the same way
+    answer = { ok: true, data: { ...RUNNING, harness_health: { ...RUNNING.harness_health, paused: true, kind: "provider", model: "p/m", reason: "provider overloaded" } } };
+    view({ review_provider_error: "provider overloaded" });
+    await mount(bundle, root, app, tree());
+    assert.match(text(root.one("atlas-health")), /Provider error on p\/m provider overloaded/);
+
+    // the link drops and comes back: read again
+    answer = { ok: true, data: RUNNING };
+    (app.link as any).up = false;
+    await mount(bundle, root, app, tree());
+    const before = commands.length;
+    (app.link as any).up = true;
+    await mount(bundle, root, app, tree());
+    assert.equal(commands.length, before + 1);
+    assert.equal(root.one("atlas-health"), null);
+  });
+});
+
+test("Pinned: a failed read retries a bounded number of times, so an error does not stay pinned", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const saved = [...bundle.PINNED_RETRY_MS];
+  bundle.PINNED_RETRY_MS.splice(0, saved.length, 15, 15, 15);
+  try {
+    await withDom(bundle, async ({ root }) => {
+      let fails = 1;
+      const { app, commands, toasts } = toastingApp(() => (fails-- > 0 ? { ok: false, error: "core busy" } : { ok: true, data: RUNNING }));
+      await mount(bundle, root, app, bundle.h(bundle.AtlasPinned, {}));
+      await flush();
+      assert.equal(commands.length, 2, "read, failed, read again");
+      assert.equal(root.one("atlas-pinned"), null, "the error went with the good read");
+
+      // always failing: three retries, then it stops
+      bundle.render(null, root as unknown as Element);
+      fails = 100;
+      commands.length = 0;
+      await mount(bundle, root, app, bundle.h(bundle.AtlasPinned, {}));
+      await flush();
+      await flush();
+      assert.equal(commands.length, 4, "one read and three retries, no more");
+      assert.equal(text(root.one("atlas-warn-line")), "Atlas's status: core busy");
+      assert.deepEqual(toasts, []);
+    });
+  } finally {
+    bundle.PINNED_RETRY_MS.splice(0, 3, ...saved);
+  }
+});
+
+test("Pinned: Inbox's and Cases' Refresh have the strip read again", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  for (const view of ["inbox", "insights"]) {
+    await withDom(bundle, async ({ root }) => {
+      let answer: any = { ok: true, data: RUNNING };
+      const { app, commands } = toastingApp((c) =>
+        c.type === "atlas_overview" ? answer : c.type === "proposal_list" ? { ok: true, data: { count: 0, proposals: [] } } : c.type === "atlas_cases_list" ? { ok: true, data: { ...CASES_LIST, cases: [] } } : { ok: true, data: {} },
+      );
+      await mount(bundle, root, app, bundle.h("div", {}, bundle.h(bundle.AtlasPinned, {}), bundle.h(bundle.AtlasViewPanel, { view })));
+      assert.equal(root.one("atlas-health"), null);
+      answer = { ok: true, data: PAUSED };
+      const reads = commands.filter((c) => c.type === "atlas_overview").length;
+      root.button("Refresh")!.click();
+      await flush();
+      assert.ok(commands.filter((c) => c.type === "atlas_overview").length >= reads + 1, `${view}: the strip read again`);
+      assert.ok(root.one("atlas-health"), `${view}: the pause shows`);
+    });
+  }
 });
 
 // ---- Inbox ----
@@ -357,8 +475,9 @@ test("Inbox: one card shape for every kind, with its header, cause, body, eviden
     assert.match(text(fix), /Suggested fix \(from the investigation, not verified\): Load custom roles/);
     assert.deepEqual(fix.all("atlas-ref").map(text), ["sess_8879d3a3aaaaaaaa#14", "sess_941f68ebbbbbbbbb#6", "sess_cccccccccccccccc#2"], "the Case's refs then the brief's, once each");
     assert.match(text(fix), /Watching: papercut\/deckhand:pi-subagents-agents \(baseline: 2 sessions\)/);
-    assert.match(text(fix), /Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it\./);
-    assert.equal(text(fix.one("atlas-mac-note")), "Approve or dismiss at your Mac");
+    assert.equal(text(fix).split("Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.").length - 1, 1, "the approval line once, as the core's delivery has it");
+    assert.match(text(fix), /Fix Brief ready: open a pre-filled Fix Session \(never auto-submitted\)\./);
+    assert.deepEqual(fix.all("atlas-mac-note").map(text), ["Approve or dismiss at your Mac", "· Fix Session: at your Mac"]);
     assert.equal(fix.button("Details"), null, "a v2 card shows its body on the card");
 
     const sp = kindCard(root, "skill_patch");
@@ -375,7 +494,7 @@ test("Inbox: one card shape for every kind, with its header, cause, body, eviden
 
     const hyg = kindCard(root, "hygiene_cleanup");
     assert.match(text(hyg), /^Hygiene cleanup Archive stale 3h ago Archive 2 of 5 stale notes 2 notes nobody recalled in 90 days/);
-    assert.deepEqual(hyg.all("atlas-cleanup-list")[0].findAll((el) => el.localName === "li").map(text), ["archive mem_1", "merge mem_2 (mem_3)"]);
+    assert.deepEqual(hyg.all("atlas-cleanup-list")[0].findAll((el) => el.localName === "li").map(text), ["Archive mem_b2", "Archive skill old-helper"]);
 
     const prof = kindCard(root, "subagent_profile");
     assert.match(text(prof.one("atlas-card-row")), /^Subagent profile reviewer 3h ago$/);
@@ -386,7 +505,7 @@ test("Inbox: one card shape for every kind, with its header, cause, body, eviden
     assert.equal(mem.button("Hide details")!.getAttribute("aria-expanded"), "true");
     assert.match(text(mem), /Text added to MEMORY\.md: \+ Prefer rg over grep/);
 
-    assert.equal(root.all("atlas-mac-note").length, PROPOSALS.length, "every card has the note");
+    assert.equal(root.all("atlas-mac-note").length, PROPOSALS.length + 1, "every card has the note (and the core-stamped brief its Fix Session one)");
     noMacButtons(root);
     noMacOnly(commands);
     assert.deepEqual(toasts, []);
@@ -444,6 +563,95 @@ test("Inbox: a failed load clears the last list and shows the error inline, no t
   });
 });
 
+test("Inbox › skill patch: a patch error is a warning with no diff; stale, locked and You wrote this skill show as for the old skill edit", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const sp = (id: string, extra: Record<string, unknown>) =>
+    prop(id, "skill_patch", `Patch ${id}`, {
+      delivery: "If you turn this on: appends an error recovery bullet to art-studio (v6).",
+      payload: { skill_name: "art-studio", skill_op: "append_recovery", skill_patch_text: "- verify live server metadata first", skill_base_version: 6 },
+      current_body_hash: "h",
+      patch_diff: ["  ## Error Recovery", "+ - verify live server metadata first"],
+      ...extra,
+    });
+  const list = [
+    sp("err", {
+      stale: true,
+      patch_error: 'Target skill "art-studio" is archived and cannot be patched.',
+      conflict_note: 'Target skill "art-studio" is archived and cannot be patched.',
+      patch_diff: [],
+      current_body_hash: "",
+    }),
+    sp("stale", { stale: true }),
+    sp("locked", { stale: true, skill_locked: true, target_locked: true }),
+    sp("mine", { skill_created_by: "user" }),
+  ];
+  await withDom(bundle, async ({ root }) => {
+    const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: list.length, proposals: list } } : { ok: true, data: RUNNING }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "inbox" }));
+    const cards = root.all("atlas-card").filter((el) => el.getAttribute("data-kind") === "skill_patch");
+    const byTitle = (t: string) => cards.find((c) => text(c).includes(`Patch ${t}`))!;
+
+    const err = byTitle("err");
+    assert.ok(err.hasClass("warn"));
+    assert.equal(err.one("atlas-diff-box"), null, "no diff for a patch that no longer applies");
+    assert.equal(err.all("atlas-warn-line").map(text).join(" | "), '⚠ Target skill "art-studio" is archived and cannot be patched.', "the error once (the core repeats it as the conflict note)");
+    assert.doesNotMatch(text(err), /showing fresh diff/);
+
+    const stale = byTitle("stale");
+    assert.match(text(stale), /Skill updated since proposed — showing fresh diff against current body\./);
+    assert.deepEqual(stale.all("atlas-diff-add").map(text), ["+ - verify live server metadata first"]);
+
+    const locked = byTitle("locked");
+    assert.match(text(locked), /⚠ Skill art-studio is locked: unlock it before applying this edit/);
+    assert.doesNotMatch(text(locked), /showing fresh diff/, "locked: not offered as a fresh diff");
+
+    assert.match(text(byTitle("mine")), /You wrote this skill/);
+  });
+});
+
+test("Inbox › a stale rule proposal says why and shows no rule text; an unknown kind renders as a generic card", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const list = [
+    prop("r1", "rule_proposal", "Run the web checks before a PR", {
+      stale: true,
+      delivery: "Rule proposal rp_7 is already approved.",
+      conflict_note: 'Referenced rule proposal "rp_7" is already approved.',
+      payload: { rule_text: "Run `npm run check` in web/ before a PR.", rule_target: "project:AGENTS.md", rule_id: "rp_7" },
+    }),
+    prop("u1", "future_kind", "Something a newer core proposes", { delivery: "If you turn this on: does a new thing.", target_file: "notes/new.md", preview: "+ a new line" }),
+  ];
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: list.length, proposals: list } } : { ok: true, data: RUNNING }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "inbox" }));
+    const rule = kindCard(root, "rule_proposal");
+    assert.ok(rule.hasClass("warn"));
+    assert.match(text(rule), /Rule proposal rp_7 is already approved\. ⚠ Referenced rule proposal "rp_7" is already approved\./);
+    assert.equal(rule.one("atlas-diff-box"), null, "a stale rule's text is not offered");
+
+    const u = kindCard(root, "future_kind");
+    assert.equal(text(u.one("atlas-card-row")), "future_kind notes/new.md 3h ago");
+    assert.match(text(u), /Something a newer core proposes If you turn this on: does a new thing\. Approve or dismiss at your Mac Details/);
+    u.button("Details")!.click();
+    await flush();
+    assert.match(text(u), /\+ a new line/);
+    noMacOnly(commands);
+  });
+});
+
+test("Inbox: when the overview fails, the empty state says so instead of Nothing needs you", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, toasts } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: 0, proposals: [] } } : { ok: false, error: "overview timed out" }), {
+      sections: { settings: { settings: { atlas_learns: true } } },
+    });
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "inbox" }));
+    assert.equal(text(root.one("atlas-warn-line")), "Atlas's overview: overview timed out");
+    assert.equal(root.one("atlas-empty-card"), null);
+    assert.doesNotMatch(text(root), /Nothing needs you/);
+    assert.deepEqual(toasts, []);
+  });
+});
+
 // ---- Cases ----
 
 test("Cases: each row's tier, source, reach, cause, last finding, refs and Watching; Investigate, Mute and Unmute are notes; Muted (N) lists expiry, reason and auto-lift", async () => {
@@ -460,7 +668,9 @@ test("Cases: each row's tier, source, reach, cause, last finding, refs and Watch
     assert.deepEqual(brk.all("atlas-ref").map(text), ["sess_aaaaaaaaaaaaaaaa#3"]);
     assert.match(text(brk), /Watching: detector=recurring_failure;key=mcp:launch \(baseline: 5 in 40 runs\)/);
     assert.equal(text(brk.one("atlas-mac-note")), "Investigate at your Mac", "tier 1 is never muted");
-    assert.ok(brk.button("Problem details") && brk.button("Preview Fix Session"));
+    assert.ok(brk.button("Problem details"));
+    assert.equal(brk.button("Preview Fix Session"), null, "a detector Case is not core-stamped: no Fix Session");
+    assert.doesNotMatch(text(brk), /Unverified source/, "and no warning: it is not an unverified report");
     assert.equal(brk.button("Draft Issue"), null, "a tool target has no issue draft");
 
     const pc = card(root, "case_pc");
@@ -472,6 +682,10 @@ test("Cases: each row's tier, source, reach, cause, last finding, refs and Watch
     const un = card(root, "case_un");
     assert.match(text(un), /Unverified source/);
     assert.equal(un.button("Preview Fix Session"), null, "no Fix Session for an unverified Case");
+    for (const id of ["case_poll", "case_poll9", "case_corr"]) {
+      assert.equal(card(root, id).button("Preview Fix Session"), null, `${id}: not core-stamped, no Fix Session`);
+      assert.doesNotMatch(text(card(root, id)), /Unverified source/, `${id}: no warning`);
+    }
 
     // Muted (1): shut, then its row
     assert.equal(card(root, "case_m"), null);
@@ -596,17 +810,43 @@ test("Cases › Preview Fix Session: sends the Case id, shows the full prompt an
   });
 });
 
+test("Cases: reloading the list shuts an open Fix Session preview or issue draft", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app } = toastingApp((c) =>
+      c.type === "atlas_cases_list"
+        ? { ok: true, data: CASES_LIST }
+        : c.type === "atlas_fix_session_preview"
+          ? { ok: true, data: { case_id: c.case_id, prompt: "verify first", prompt_hash: "h", submits: false, core_stamped: true, target_kind: "deckhand", target_name: "deckhand", project_id: 0, suggested_project_id: 0, projects: [] } }
+          : c.type === "atlas_case_issue_draft"
+            ? { ok: true, data: { case_id: c.case_id, title: "t", body: "b", posted: false } }
+            : { ok: true, data: RUNNING },
+    );
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
+    card(root, "case_pc").button("Preview Fix Session")!.click();
+    await flush();
+    card(root, "case_un").button("Draft Issue")!.click();
+    await flush();
+    assert.ok(card(root, "case_pc").one("atlas-prompt") && /Issue text to copy/.test(text(card(root, "case_un"))));
+    root.button("Refresh")!.click();
+    await flush();
+    assert.equal(card(root, "case_pc").one("atlas-prompt"), null, "the preview went with the old list");
+    assert.doesNotMatch(text(card(root, "case_un")), /Issue text to copy/, "and the draft");
+    assert.equal(card(root, "case_pc").button("Preview Fix Session")!.getAttribute("aria-expanded"), "false");
+  });
+});
+
 test("Cases › a button's read that fails toasts once (app.run) and its panel stays shut", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const { app, toasts } = toastingApp((c) =>
-      c.type === "atlas_cases_list" ? { ok: true, data: CASES_LIST } : c.type === "atlas_fix_session_preview" ? { ok: false, error: "Unverified source: not core-stamped" } : { ok: true, data: RUNNING },
+      c.type === "atlas_cases_list" ? { ok: true, data: CASES_LIST } : c.type === "atlas_fix_session_preview" ? { ok: false, error: "refused here" } : { ok: true, data: RUNNING },
     );
     await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
     const pc = card(root, "case_pc");
     pc.button("Preview Fix Session")!.click();
     await flush();
-    assert.deepEqual(toasts, [{ text: "Unverified source: not core-stamped", err: true }]);
+    assert.deepEqual(toasts, [{ text: "refused here", err: true }]);
     assert.equal(pc.one("atlas-prompt"), null);
     assert.equal(pc.button("Preview Fix Session")!.getAttribute("aria-expanded"), "false");
   });
@@ -621,7 +861,7 @@ test("Cases › Problem details: a detector Case's atlas_problems row, matched b
       c.type === "atlas_cases_list"
         ? { ok: true, data: CASES_LIST }
         : c.type === "atlas_problems"
-          ? { ok: true, data: { problems: [row("prob_poll_000000000000", "curl"), row(mine, "bash")] } }
+          ? { ok: true, data: { problems: c.detector === "polling_loop" ? [row("prob_poll_000000000000", "curl"), row(mine, "bash")] : [] } }
           : { ok: true, data: RUNNING },
     );
     await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
@@ -639,7 +879,13 @@ test("Cases › Problem details: a detector Case's atlas_problems row, matched b
     brk.button("Problem details")!.click();
     await flush();
     assert.deepEqual(commands[1], { type: "atlas_problems", days: 30, detector: "recurring_failure", limit: 25 });
-    assert.match(text(brk), /No detector rows for this Case in the last 30 days\./);
+    assert.match(text(brk), /No detector rows for this Case in the last 30 days\./, "the detector had no rows");
+
+    const poll9 = card(root, "case_poll9");
+    poll9.button("Problem details")!.click();
+    await flush();
+    assert.match(text(poll9), /Not in the top 25 detector rows for the last 30 days\./, "rows came back, none of them this Case's");
+    assert.doesNotMatch(text(poll9), /No detector rows/);
     assert.deepEqual(toasts, []);
   });
 });
@@ -649,6 +895,9 @@ test("Cases › Problem details: a detector Case's atlas_problems row, matched b
 test("Settings › Atlas & Learning: Auto-investigate shows its state read-only with the Mac's note, and sends nothing", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
+    // lane N2's registry row as web_settings.odin sends it: id atlas_auto_investigate, section Atlas,
+    // kind Switch, label "Auto-investigate", command set_atlas_auto_investigate (User_Here, so web
+    // false and here true)
     const webset = {
       sections: [{ id: "atlas", name: "Atlas & Learning", group: "Atlas, Autonomy & Automation", note: "", empty: "" }],
       settings: [

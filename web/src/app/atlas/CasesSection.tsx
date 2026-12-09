@@ -7,8 +7,9 @@
 //     "Unverified source"): the full pre-filled prompt and the projects it can open in;
 //   - Problem details (a detector Case): its atlas_problems row, matched by key.
 // Investigate, Mute 30d, Unmute and Open Fix Session are this Mac's user's only: a note, no button.
-// The list loads with link.run (an inline error, no toast; a failed load clears the rows); a button's
-// read uses app.run, which toasts a failure itself (and the panel stays shut).
+// The list loads with link.run (an inline error, no toast; a failed load clears the rows, and every
+// load shuts any open preview or draft); a button's read uses app.run, which toasts a failure itself
+// (and the panel stays shut). Refresh also has the pinned strip read again.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
@@ -22,10 +23,12 @@ import type {
 } from "../atlas_wire.gen.ts";
 import { fmtMs, relTs, stripFence } from "./shared.ts";
 import { EvidenceRefs } from "./InboxPanel.tsx";
+import { refreshAtlasPinned } from "./Pinned.tsx";
 import {
   MAC_FIX_OPEN,
   MAC_UNMUTE,
   MUTE_AUTO_LIFT,
+  NOT_IN_TOP_ROWS,
   NO_PROBLEM_ROWS,
   UNVERIFIED_SOURCE,
   caseCanDraftIssue,
@@ -50,11 +53,13 @@ export function CasesSection() {
   const [err, setErr] = useState("");
   const [mutedOpen, setMutedOpen] = useState(false);
   const [closedOpen, setClosedOpen] = useState(false);
+  const [loads, setLoads] = useState(0); // a Case card's key part: a reload shuts its open panel
   const seq = useRef(0);
 
   const load = async () => {
     const n = ++seq.current;
     setLoading(true);
+    setLoads((x) => x + 1);
     const r = await app.link.run({ type: "atlas_cases_list", include_muted: true });
     if (n !== seq.current) return;
     setLoading(false);
@@ -81,7 +86,15 @@ export function CasesSection() {
         <h3>Cases</h3>
         {open.length > 0 ? <span class="atlas-tag warn">{open.length}</span> : null}
         <span class="spacer" />
-        <button type="button" class="btn small" disabled={loading} onClick={() => void load()}>
+        <button
+          type="button"
+          class="btn small"
+          disabled={loading}
+          onClick={() => {
+            refreshAtlasPinned();
+            void load();
+          }}
+        >
           {loading ? "Loading…" : "Refresh"}
         </button>
       </div>
@@ -96,7 +109,7 @@ export function CasesSection() {
       {open.length ? (
         <div class="atlas-list">
           {open.map((c) => (
-            <CaseCard key={c.case_id} c={c} chip={caseStatusChip(c, verifying)} />
+            <CaseCard key={`${c.case_id}:${loads}`} c={c} chip={caseStatusChip(c, verifying)} />
           ))}
         </div>
       ) : null}
@@ -157,6 +170,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
   const [issue, setIssue] = useState<AtlasWireCaseIssueDraft | null>(null);
   const [fix, setFix] = useState<AtlasWireFixSessionPreview | null>(null);
   const [rows, setRows] = useState<AtlasWireProblem[]>([]);
+  const [rowsSeen, setRowsSeen] = useState(0); // the detector's rows the read returned, this Case's or not
   const det = caseDetector(c);
   const reach = reachLine(c);
   const watching = caseWatching(c);
@@ -179,6 +193,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       ? toggle("problems", { type: "atlas_problems", days: 30, detector: det.detector, limit: 25 }, (d) => {
           const list = Array.isArray((d as AtlasWireProblems).problems) ? (d as AtlasWireProblems).problems : [];
           setRows(list.filter((p) => problemMatchesCase(p.id, p.detector, det)));
+          setRowsSeen(list.length);
         })
       : undefined;
 
@@ -195,7 +210,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       <strong class="atlas-card-title atlas-wrap-text">{c.title || c.case_id}</strong>
       {reach ? <div class="small muted">{reach}</div> : null}
       {c.cause ? <div class="small atlas-wrap-text">Cause: {c.cause}</div> : c.summary && c.summary !== c.title ? <div class="small atlas-wrap-text">{c.summary}</div> : null}
-      {!c.core_stamped || c.unverified_source ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}
+      {c.unverified_source ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}
       {c.mute_auto_lifted ? <div class="small atlas-warn-line atlas-wrap-text">Mute lifted{c.mute_lift_reason ? `: ${c.mute_lift_reason}` : ""}</div> : null}
       {c.investigate_started_ts ? <div class="small muted">Investigation queued or running (started {relTs(c.investigate_started_ts)})</div> : null}
       {c.last_finding_summary ? (
@@ -226,7 +241,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       <div class="small atlas-mac-note">{caseMacNote(c)}</div>
       {panel === "issue" && issue ? <IssueDraft d={issue} /> : null}
       {panel === "fix" && fix ? <FixPreview p={fix} /> : null}
-      {panel === "problems" ? <ProblemRows rows={rows} /> : null}
+      {panel === "problems" ? <ProblemRows rows={rows} seen={rowsSeen} /> : null}
     </div>
   );
 }
@@ -287,8 +302,9 @@ function FixPreview({ p }: { p: AtlasWireFixSessionPreview }) {
 }
 
 // A detector Case's atlas_problems row (titles, operations and counts: occurrences are at the Mac).
-function ProblemRows({ rows }: { rows: AtlasWireProblem[] }) {
-  if (!rows.length) return <div class="atlas-prop-details small muted">{NO_PROBLEM_ROWS}</div>;
+// None of this Case's: the detector had no rows, or this Case's key was not in the 25 returned.
+function ProblemRows({ rows, seen }: { rows: AtlasWireProblem[]; seen: number }) {
+  if (!rows.length) return <div class="atlas-prop-details small muted">{seen > 0 ? NOT_IN_TOP_ROWS : NO_PROBLEM_ROWS}</div>;
   return (
     <div class="atlas-prop-details">
       {rows.map((p) => (

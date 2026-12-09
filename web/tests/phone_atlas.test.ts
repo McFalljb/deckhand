@@ -75,6 +75,16 @@ class FakeEvent {
   }
 }
 
+// node:assert builds a "+ actual - expected" diff of an assertion's failing value even when a message
+// is given, inspecting it with customInspect off (util.inspect.custom does not help), and that diff
+// costs memory quadratic in the inspected lines: an element whose parent, children and document were
+// enumerable dragged the whole fake document in, and one failing assert.equal(element, null) grew a
+// test process past 300 GB. So the links between nodes are not enumerable: an element inspects as
+// itself only.
+function hideLinks(o: object, ...keys: string[]): void {
+  for (const k of keys) Object.defineProperty(o, k, { enumerable: false, writable: true, configurable: true, value: (o as any)[k] });
+}
+
 class FakeNode {
   nodeType: number;
   parentNode: FakeNode | null = null;
@@ -83,6 +93,7 @@ class FakeNode {
   constructor(nodeType: number, data = "") {
     this.nodeType = nodeType;
     this._data = data;
+    hideLinks(this, "parentNode", "childNodes");
   }
   get data() {
     return this._data;
@@ -184,6 +195,7 @@ class FakeElement extends FakeNode {
     this.localName = tag.toLowerCase();
     this.tagName = tag.toUpperCase();
     this.ownerDocument = ownerDocument;
+    hideLinks(this, "ownerDocument", "listeners");
   }
   get className(): string {
     return this.attrs.get("class") ?? "";
@@ -2116,6 +2128,80 @@ test("desktop Atlas in SessionPanes: renders pinned view tabs + divider + dynami
     button("rules & prompts")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
     await flush();
     assert.ok(commands.some((c: any) => c.type === "ledger_list" && c.kind === "prompt"), "a rule is recorded as a prompt");
+  });
+});
+
+// The pinned Harness Health banner and Receipts (atlas/Pinned.tsx) over Atlas on every surface: the
+// desktop's Atlas session (App.tsx Main) and a phone's session screen showing an Atlas view tab.
+const PINNED_OVERVIEW = {
+  harness_health: { paused: true, model: "p/m", auth_paused_model: "p/m", kind: "auth", reason: "Atlas paused (p/m): auth error", consecutive_failures: 1, since_ts: 0 },
+  receipts: { window_days: 14, verified_count: 1, items: [{ case_id: "c1", title: "MCP launch errors", counter_query: "", baseline_hits: 12, baseline_uses: 20, post_hits: 0, post_uses: 18, verified_ts: 1, summary: "" }] },
+  verifying: [],
+};
+const answerOverview = (link: any) => {
+  const run = link.run;
+  link.run = async (cmd: any) => (cmd.type === "atlas_overview" ? (await run(cmd), { ok: true, data: PINNED_OVERVIEW }) : run(cmd));
+};
+
+test("Pinned strip: the desktop's Atlas session has it over its panes (and another session has none)", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const atlasTabs = [
+      { id: 1002, machine: 0, kind: { atlas_view_tab: { view: "memory" } }, title: "Memory", pinned: true, pane: 1, status: "running", agent: "unknown", waiting: false, question: false, unseen: false },
+    ];
+    const { app, store } = makeApp({
+      atlasOpen: false,
+      phone: false,
+      sessionId: 501,
+      extraSections: {
+        sessions: {
+          home: 100,
+          current_session: 100,
+          open_sessions: [
+            { id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 1002, home: true, title: "Atlas" },
+            { id: 501, machine: 0, agent: "pi", pi_session_id: "s501", project_id: 1, cwd: "/a", active_tab: 5010, title: "Work" },
+          ],
+        },
+        "tabs:100": atlasTabs,
+        "tabs:501": [{ id: 5010, machine: 0, kind: { atlas_view_tab: { view: "memory" } }, title: "Memory", status: "running", agent: "unknown", waiting: false, question: false, unseen: false }],
+        view: { home_open: true, layout: { left_open: false, right_open: false, left_width: 300, right_width: 320, left_tab: "sessions", collapsed: [] } },
+      },
+    });
+    answerOverview(app.link);
+    app.compact = false;
+    const render = () => bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Main, { compact: false })), root as unknown as Element);
+    render();
+    await flush();
+    await flush();
+    const home = root.find((el) => el.hasClass("atlas-home"))!;
+    assert.ok(home, "the Atlas session is wrapped");
+    const kids = home.childNodes.filter((n: any) => n.nodeType === 1) as any[];
+    assert.ok(kids[0].hasClass("atlas-pinned"), "the strip first");
+    assert.ok(kids[1].find((el: any) => el.hasClass("atlas-view-pane")), "then the panes");
+    assert.match(kids[0].textContent, /Atlas paused · Auth expired on p\/mauth error/);
+    assert.match(kids[0].textContent, /Receipts \(last 14d\): 1 fix verified/);
+
+    // another session: no strip
+    store.applyDelta({ version: store.version + 1, sections: { sessions: { ...store.sections.get("sessions"), current_session: 501 } } } as any);
+    render();
+    await flush();
+    assert.equal(root.find((el) => el.hasClass("atlas-pinned")), null);
+    assert.equal(root.find((el) => el.hasClass("atlas-home")), null);
+  });
+});
+
+test("Pinned strip: a phone's session screen showing an Atlas view tab has it above the view", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app } = makeApp({ atlasOpen: false, phone: true, sessionId: 101, sessionTabs: [{ kind: { atlas_view_tab: { view: "memory" } }, title: "Memory" }] });
+    answerOverview(app.link);
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PhoneSession, { id: 101 })), root as unknown as Element);
+    await flush();
+    await flush();
+    const home = root.find((el) => el.hasClass("atlas-home-phone"))!;
+    assert.ok(home);
+    const kids = home.childNodes.filter((n: any) => n.nodeType === 1) as any[];
+    assert.ok(kids[0].hasClass("atlas-pinned"));
+    assert.ok(kids[1].hasClass("atlas-home-view") && kids[1].find((el: any) => el.hasClass("atlas-view-pane")));
+    assert.match(kids[0].textContent, /Atlas paused · Auth expired on p\/m/);
   });
 });
 

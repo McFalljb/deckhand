@@ -26,6 +26,8 @@ export const MAC_FIX_OPEN = "Open Fix Session at your Mac: it pre-fills a new pi
 export const FIX_BRIEF_APPROVE = "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.";
 export const UNVERIFIED_SOURCE = "Unverified source";
 export const NO_PROBLEM_ROWS = "No detector rows for this Case in the last 30 days.";
+export const NOT_IN_TOP_ROWS = "Not in the top 25 detector rows for the last 30 days.";
+export const MAC_FIX_SESSION = "Fix Session: at your Mac";
 
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
@@ -48,6 +50,15 @@ export function healthHeadline(h: AtlasWireHarnessHealth | undefined, authPaused
   const kind = h?.kind && h.kind !== "ok" ? h.kind : authPausedModel ? "auth" : "";
   const model = h?.model || h?.auth_paused_model || authPausedModel;
   return model ? `${healthKindLabel(kind)} on ${model}` : healthKindLabel(kind);
+}
+
+// The banner's second line: the core's reason is "Atlas paused (<model>): <why>" (atlas_runner.odin
+// atlas_health_snapshot), and the headline already says who paused, so only <why> is shown.
+export function healthReason(reason: string): string {
+  const r = String(reason || "").trim();
+  if (!r.startsWith("Atlas paused (")) return r;
+  const at = r.indexOf("): ");
+  return at >= 0 ? r.slice(at + 3).trim() : r;
 }
 
 // ---- Receipts ----
@@ -130,12 +141,26 @@ export function proposalTarget(p: AtlasWireProposal): string {
   return p.target_file || p.case?.target_name || "";
 }
 
-// A hygiene card's item, "<action>:<id>:<version>:<arg>": "archive mem_1", "merge mem_2 (into mem_3)".
+// A hygiene card's item, "<action>:<id>:<version>:<arg>" (curator_sweep.odin curator_item): file (the
+// file the next items are in), keep, archive, promote (arg: user or memory) and skill (archive an
+// unused agent-made skill). Another action reads as itself.
 export function cleanupItemLine(item: string): string {
   const parts = String(item || "").split(":");
   const action = parts[0] || "";
   const id = parts[1] || "";
   const arg = parts.slice(3).join(":");
+  switch (action) {
+    case "file":
+      return `In ${arg || id}`;
+    case "keep":
+      return `Keep ${id}`;
+    case "archive":
+      return `Archive ${id}`;
+    case "promote":
+      return `Promote ${id} to ${arg === "user" ? "USER.md" : "MEMORY.md"}`;
+    case "skill":
+      return `Archive skill ${id}`;
+  }
   return [action, id].filter(Boolean).join(" ") + (arg ? ` (${arg})` : "");
 }
 
@@ -146,8 +171,10 @@ export function evidenceRefs(p: AtlasWireProposal): string[] {
   return out;
 }
 
-// The lines a skill patch adds, as a diff ("+ " each), unless the core sent the diff itself.
+// The lines a skill patch adds, as a diff ("+ " each), unless the core sent the diff itself; none
+// when the patch no longer applies (patch_error).
 export function skillPatchLines(p: AtlasWireProposal): string[] {
+  if (p.patch_error) return [];
   if (Array.isArray(p.patch_diff) && p.patch_diff.length) return p.patch_diff;
   const text = p.payload?.skill_patch_text || p.skill_patch_text || "";
   return text ? text.split("\n").map((ln) => `+ ${ln}`) : [];

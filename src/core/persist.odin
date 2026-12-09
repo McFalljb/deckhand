@@ -704,9 +704,18 @@ workspace_json :: proc() -> string {
 	if st.investigator_model != "" do ks(&w, "investigator_model", st.investigator_model)
 	if st.notify_off do kb(&w, "notify", false)
 	if st.tidy_off do kb(&w, "tidy_projects", false)
-	if len(st.forgotten_projects) > 0 { 	// Remove missing projects (project_tidy.odin)
+	if len(st.forgotten_projects) > 0 { 	// Remove missing projects (project_tidy.odin): each as a project's entry
 		k(&w, "forgotten_projects")
-		write_strings(&w.b, st.forgotten_projects[:])
+		strings.write_byte(&w.b, '[')
+		for f, i in st.forgotten_projects {
+			if i > 0 do strings.write_byte(&w.b, ',')
+			open_obj(&w)
+			ks(&w, "cwd", f.cwd)
+			if f.name != "" do ks(&w, "name", f.name)
+			if f.by_hand do kb(&w, "added", true)
+			close_obj(&w)
+		}
+		strings.write_byte(&w.b, ']')
 	}
 	if st.keep_sessions_chosen do kb(&w, "keep_sessions", st.keep_sessions) // only the user's choice: else the default applies (keep_sessions_default)
 	if st.separate_core != separate_core_default_on do kb(&w, "separate_core", st.separate_core) // an opt-out (or in): read by the window before it starts (separate_core_wanted)
@@ -906,10 +915,22 @@ workspace_restore :: proc(text: string) -> string {
 		if tp, tok := st["tidy_projects"].(json.Boolean); tok do run(Set_Tidy_Projects{on = bool(tp)})
 		{ 	// Remove missing projects (project_tidy.odin): applied to the list after the projects below
 			fp := &state.settings.forgotten_projects
-			for x in fp do delete(x)
+			for f in fp do forgotten_project_free(f)
 			clear(fp)
 			saved, _ := st["forgotten_projects"].(json.Array)
-			for v in saved do if cwd, sok := v.(json.String); sok && strings.has_prefix(string(cwd), "/") && list_index(fp[:], string(cwd)) < 0 do append(fp, strings.clone(string(cwd)))
+			for v in saved {
+				cwd, name: json.String
+				by_hand: json.Boolean
+				#partial switch x in v {
+				case json.String: cwd = x // an earlier build of this list's: a cwd alone
+				case json.Object:
+					cwd, _ = x["cwd"].(json.String)
+					name, _ = x["name"].(json.String)
+					by_hand, _ = x["added"].(json.Boolean)
+				}
+				if !strings.has_prefix(string(cwd), "/") || forgotten_index(string(cwd)) >= 0 do continue
+				append(fp, Forgotten_Project{cwd = strings.clone(string(cwd)), name = strings.clone(strings.trim_space(string(name))), by_hand = bool(by_hand)})
+			}
 		}
 		if ks, kok := st["keep_sessions"].(json.Boolean); kok do run(Set_Keep_Sessions{on = bool(ks)})
 		if sc, sok := st["separate_core"].(json.Boolean); sok do state.settings.separate_core = bool(sc)

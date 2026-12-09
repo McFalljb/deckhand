@@ -907,6 +907,7 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 	if memory_is_symlink_path(raw_dir) do return fail("refused symlink skills directory"), false
 	real_sdir := strings.trim_right(fs_real(raw_dir), "/")
 	if real_sdir == "" || !os.is_dir(real_sdir) do return fail(fmt.tprintf("skill %q not found", name)), false
+	purge_sweep_leftovers(real_sdir) // an earlier purge's leftovers
 
 	skill_dir := fmt.tprintf("%s/%s", real_sdir, name)
 	if memory_is_symlink_path(skill_dir) do return fail("refused symlink in skills directory"), false
@@ -928,7 +929,7 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 	// symlinks out of the skills folder.
 	trash := fmt.tprintf("%s/.purge-%s", real_sdir, rule_gen_id("sk", context.temp_allocator))
 	if merr := adoption_move_path(skill_dir, trash); merr != "" do return fail(merr), false
-	skill_remove_tree_nofollow(real_sdir, trash)
+	purge_remove_tree_nofollow(real_sdir, trash)
 
 	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
 	if _, has_m := manifests[name]; has_m {
@@ -946,13 +947,15 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 		"user_direct",
 		"user permanently deleted archived skill",
 		fmt.tprintf("deleted skills/%s permanently", name),
+		drop_snapshots = true,
 	)
 	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
 	_, _ = skills_sync_harnesses_locked()
 
 	if os.exists(trash) || memory_is_symlink_path(trash) {
-		return fail(fmt.tprintf("skill %q was deleted, but some of its files could not be removed: %s", name, trash)), false
+		// out of the list, its manifests, stats, exports and ledger entry gone: only files stayed
+		return fail(fmt.tprintf("skill %q was deleted and is out of the list, but some of its files could not be removed: %s (the next permanent delete tries again)", name, trash)), false
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"name":`); json_quote(&b, name)

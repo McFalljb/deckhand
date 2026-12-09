@@ -12,6 +12,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -367,7 +368,7 @@ projects_forget_missing_skips_and_comes_back :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "forget-missing")
 	defer ir_env_end(&env)
 	defer {
-		for x in state.settings.forgotten_projects do delete(x)
+		for f in state.settings.forgotten_projects do forgotten_project_free(f)
 		delete(state.settings.forgotten_projects)
 		delete(state.sidebar.pinned_projects)
 		delete(state.open_sessions)
@@ -414,9 +415,269 @@ projects_forget_missing_skips_and_comes_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(scan), 2)
 	testing.expect(t, scan[0].cwd == gone[1] && scan[1].cwd == env.proj_dir, "gone-b is back, gone-a is not")
 	testing.expect_value(t, len(state.settings.forgotten_projects), 1)
-	testing.expect_value(t, state.settings.forgotten_projects[0], gone[0])
+	testing.expect_value(t, state.settings.forgotten_projects[0].cwd, gone[0])
 	os.make_directory_all(gone[0])
 	projects_drop_forgotten(&scan)
 	testing.expect_value(t, len(state.settings.forgotten_projects), 0)
 	testing.expect(t, os.is_dir(gone[0]) && os.is_dir(gone[1]), "nothing on disk is deleted")
+}
+
+// Remove missing projects keeps what it needs to list a project again: a hand-added one with no
+// sessions comes back too, and a project the scan finds again keeps its name, by_hand and added.
+// Saved with the workspace (and an older file's plain cwds read without trouble).
+@(test)
+projects_forget_missing_comes_back_whole :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	env := ir_env_begin(t, "forget-whole")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+
+	hand := fmt.tprintf("%s/gone-hand", env.root) // added by hand, no sessions
+	named := fmt.tprintf("%s/gone-named", env.root) // has sessions (the scan finds it again), renamed
+	t0 := time.now()
+	append(&state.projects, Project{id = 500, cwd = hand, label = "gone-hand", name = "Mine", by_hand = true, added = t0, missing = true})
+	append(&state.projects, Project{id = 501, cwd = named, label = "gone-named", name = "Named", dir = "/nonexistent/sessions", missing = true})
+	append(&state.sidebar.hidden_projects, strings.clone(hand))
+	state.selected_project = 42
+
+	o := sa_obj(t, run_command(Projects_Forget_Missing{}, ui))
+	testing.expect_value(t, sa_int(o, "removed"), 2)
+	testing.expect(t, project_by_cwd(hand) == nil && project_by_cwd(named) == nil, "both left the list")
+	saved := strings.clone(workspace_json())
+	testing.expectf(t, strings.contains(saved, `"name":"Mine"`) && strings.contains(saved, `"name":"Named"`), "the rows are saved: %s", saved)
+
+	// both folders are back: the scan finds the named one (a new row), not the hand-added one
+	os.make_directory_all(hand)
+	os.make_directory_all(named)
+	scan := make([dynamic]Project, 0, 4, context.temp_allocator)
+	append(&scan, Project{id = 900, cwd = named, label = "gone-named", dir = "/nonexistent/sessions"}, Project{id = 901, cwd = env.proj_dir})
+	projects_drop_forgotten(&scan)
+	testing.expect_value(t, len(state.settings.forgotten_projects), 0)
+	h, n: ^Project
+	for &p in scan {
+		if p.cwd == hand do h = &p
+		if p.cwd == named do n = &p
+	}
+	if testing.expect(t, h != nil, "the hand-added project is listed again") {
+		testing.expect_value(t, h.name, "Mine")
+		testing.expect(t, h.by_hand, "still added by hand")
+		testing.expect(t, h.added == t0, "its added time")
+		testing.expect(t, h.group == .Projects && h.machine == 0 && !h.missing, "a local project that is there")
+		testing.expect(t, project_hidden(h^), "still hidden (keyed by cwd)")
+	}
+	if testing.expect(t, n != nil, "the scanned project is listed") {
+		testing.expect_value(t, n.name, "Named")
+		testing.expect(t, !n.by_hand, "not added by hand")
+	}
+
+	// after a restart: the saved rows come back the same way
+	state.settings.forgotten_projects = {}
+	testing.expect_value(t, workspace_restore(saved), "")
+	hp := project_by_cwd(hand)
+	if testing.expect(t, hp != nil, "restored from the saved workspace") {
+		testing.expect_value(t, hp.name, "Mine")
+		testing.expect(t, hp.by_hand, "added by hand after a restart")
+	}
+	np := project_by_cwd(named)
+	testing.expect(t, np != nil && np.name == "Named", "the renamed one too")
+	testing.expect_value(t, len(state.settings.forgotten_projects), 0)
+
+	// an older file's forgotten_projects (plain cwds) does not lose the other settings
+	old := fmt.tprintf(`{{"v":%d,"settings":{{"tidy_projects":false,"forgotten_projects":["%s/still-gone",7,{{"cwd":5}}]}},"projects":[]}}`, WORKSPACE_VERSION, env.root)
+	testing.expect_value(t, workspace_restore(old), "")
+	testing.expect(t, state.settings.tidy_off, "the other settings load")
+	testing.expect_value(t, len(state.settings.forgotten_projects), 1)
+}
+
+// Adding a forgotten project by hand clears its forgotten mark: the next scan keeps it.
+@(test)
+projects_add_clears_forgotten :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	env := ir_env_begin(t, "forget-add")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+
+	gone := fmt.tprintf("%s/gone-x", env.root)
+	append(&state.projects, Project{id = 600, cwd = gone, label = "gone-x", missing = true})
+	state.selected_project = 42
+	o := sa_obj(t, run_command(Projects_Forget_Missing{}, ui))
+	testing.expect_value(t, sa_int(o, "removed"), 1)
+	testing.expect_value(t, len(state.settings.forgotten_projects), 1)
+
+	a := run_command(Add_Project{cwd = gone}, ui)
+	testing.expectf(t, a.ok, "add: %s", a.error)
+	testing.expect_value(t, len(state.settings.forgotten_projects), 0)
+	projects_drop_forgotten(&state.projects)
+	testing.expect(t, project_by_cwd(gone) != nil, "the next scan keeps it")
+}
+
+// The ledger as saved (ledger.json; the store itself is ledger.odin's).
+@(private = "file")
+sa_ledger_data :: proc() -> Ledger_Data {
+	body, _ := os.read_entire_file(ledger_file_path(), context.temp_allocator)
+	d, _, _ := ledger_parse(string(body), context.temp_allocator)
+	return d
+}
+
+@(private = "file")
+sa_ledger_snaps :: proc(id: string) -> (snap, prev: string) {
+	for e in sa_ledger_data().entries do if e.id == id do return e.snapshot_path, e.prev_snapshot_path
+	return "", ""
+}
+
+// Delete permanently leaves no copy in ledger-backups: the removed entry's snapshots go, unless
+// another entry still refers to them.
+@(test)
+purge_drops_ledger_snapshots :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	env := ir_env_begin(t, "purge-snaps")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+	backups := fmt.tprintf("%s/ledger-backups", env.data_root)
+
+	// a skill archived through skill_write, then purged
+	skills := fmt.tprintf("%s/skills", env.notes)
+	sa_write(fmt.tprintf("%s/snap-sk/SKILL.md", skills), "---\nname: snap-sk\ndescription: Snap\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# S\n")
+	sa_write(fmt.tprintf("%s/keep-sk/SKILL.md", skills), "---\nname: keep-sk\ndescription: Keep\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# K\n")
+	skills_snapshot_reset_for_test()
+	for nm in ([]string{"snap-sk", "keep-sk"}) {
+		aw, _ := skill_write_apply(Skill_Write{op = "archive", name = nm, expected_version = 1}, ui)
+		testing.expectf(t, aw.ok, "archive %s: %s", nm, aw.error)
+	}
+	s1, p1 := sa_ledger_snaps("skill:snap-sk")
+	testing.expectf(t, s1 != "" || p1 != "", "the archive left snapshots (%q, %q)", s1, p1)
+	for x in ([]string{s1, p1}) do if x != "" do testing.expectf(t, os.is_file(fmt.tprintf("%s/%s", backups, x)), "snapshot %s there", x)
+	_ = sa_obj(t, run_command(Skill_Purge{name = "snap-sk"}, ui))
+	for x in ([]string{s1, p1}) do if x != "" do testing.expectf(t, !os.exists(fmt.tprintf("%s/%s", backups, x)), "snapshot %s gone after the purge", x)
+
+	// another entry refers to the same snapshot: it stays
+	s2, p2 := sa_ledger_snaps("skill:keep-sk")
+	shared := s2 != "" ? s2 : p2
+	{ 	// a second entry with the same snapshot, written into ledger.json and loaded again
+		body, _ := os.read_entire_file(ledger_file_path(), context.temp_allocator)
+		text := string(body)
+		start := strings.index(text, `{"id":"skill:keep-sk"`)
+		end := start + strings.index(text[start:], "}") + 1 // an entry holds no nested object
+		other, _ := strings.replace(text[start:end], `"id":"skill:keep-sk"`, `"id":"skill:other-ref"`, 1, context.temp_allocator)
+		at := strings.index(text, `],"changes":[`)
+		testing.expect(t, start >= 0 && at >= end, "the entry in ledger.json")
+		_ = os.write_entire_file(ledger_file_path(), transmute([]u8)strings.concatenate({text[:at], ",", other, text[at:]}, context.temp_allocator))
+		ledger_reset(env.data_root)
+		testing.expect(t, ledger_has_entry("skill:other-ref"), "the second entry loads")
+	}
+	_ = sa_obj(t, run_command(Skill_Purge{name = "keep-sk"}, ui))
+	testing.expect(t, shared != "" && os.is_file(fmt.tprintf("%s/%s", backups, shared)), "a snapshot another entry refers to stays")
+
+	// a subagent profile archived, then purged
+	g := sa_obj(t, run_command(Subagent_Profile_Create{slug = "snap-bot", template = "docs-writer"}, ui))
+	_ = g
+	_ = sa_obj(t, run_command(Subagent_Profile_Archive{role = "snap-bot", archived = true}, ui))
+	s3, p3 := sa_ledger_snaps("rule:agents/snap-bot.md")
+	testing.expectf(t, p3 != "", "the archive's undo snapshot (%q)", p3)
+	testing.expect(t, os.is_file(fmt.tprintf("%s/%s", backups, p3)), "there before the purge")
+	_ = sa_obj(t, run_command(Subagent_Profile_Purge{role = "snap-bot"}, ui))
+	for x in ([]string{s3, p3}) do if x != "" do testing.expectf(t, !os.exists(fmt.tprintf("%s/%s", backups, x)), "snapshot %s gone after the purge", x)
+}
+
+// Archive A, create B, delete B (undoable), purge A: B's undo stays.
+@(test)
+subagent_purge_keeps_another_undo :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	env := ir_env_begin(t, "subprof-purge-undo")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+
+	a := sa_obj(t, run_command(Subagent_Profile_Create{slug = "dup-bot", template = "docs-writer"}, ui))
+	path := sa_str(a, "path")
+	_ = sa_obj(t, run_command(Subagent_Profile_Archive{role = "dup-bot", archived = true}, ui))
+	_ = sa_obj(t, run_command(Subagent_Profile_Create{slug = "dup-bot", template = "test-writer"}, ui))
+	b_raw, _ := os.read_entire_file(path, context.temp_allocator)
+	b := strings.clone(string(b_raw), context.temp_allocator)
+	d := run_command(Subagent_Profile_Delete{role = "dup-bot"}, ui)
+	testing.expectf(t, d.ok, "delete B: %s", d.error)
+	testing.expect(t, !os.exists(path), "B deleted")
+	_, b_snap := sa_ledger_snaps("rule:agents/dup-bot.md")
+	testing.expect(t, b_snap != "", "B's undo snapshot")
+
+	_ = sa_obj(t, run_command(Subagent_Profile_Purge{role = "dup-bot"}, ui))
+	testing.expect(t, ledger_has_entry("rule:agents/dup-bot.md"), "B's entry stays")
+	testing.expect(t, b_snap != "" && os.is_file(fmt.tprintf("%s/ledger-backups/%s", env.data_root, b_snap)), "B's snapshot stays")
+	u := run_command(Ledger_Undo{id = "rule:agents/dup-bot.md"}, ui)
+	testing.expectf(t, u.ok, "B's undo still works: %s", u.error)
+	back, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(back), b)
+}
+
+// A purge removes a tree of any depth, sweeps .purge-* left by an earlier one, and says so when
+// files stay behind.
+@(test)
+purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	env := ir_env_begin(t, "purge-deep")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+
+	deep :: proc(root: string, levels: int) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, root)
+		for i in 0 ..< levels do fmt.sbprintf(&b, "/d%d", i)
+		return strings.to_string(b)
+	}
+	skills := fmt.tprintf("%s/skills", env.notes)
+	sa_write(fmt.tprintf("%s/deep-sk/SKILL.md", skills), "---\nname: deep-sk\ndescription: Deep\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# D\n")
+	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/deep-sk", skills), 24)), "deep\n")
+	// left by an earlier purge (a crash between the rename and the delete), deep too
+	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-skold", skills), 20)), "old\n")
+	skills_snapshot_reset_for_test()
+	o := sa_obj(t, run_command(Skill_Purge{name = "deep-sk"}, ui))
+	testing.expect_value(t, sa_str(o, "name"), "deep-sk")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/deep-sk", skills)), "deep skill deleted")
+	testing.expect(t, !sa_dot_purge_left(skills), "no .purge- folder left, the old one included")
+
+	// adoption backups: a deep payload and an old leftover
+	sa_write(fmt.tprintf("%s/skills/rm-deep/SKILL.md", env.notes), "---\nname: rm-deep\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n")
+	skills_snapshot_reset_for_test()
+	rm := sa_obj(t, run_command(Skill_Remove{kind = "deckhand", name = "rm-deep"}, ui))
+	id := sa_str(rm, "backup_id")
+	broot := adoption_backups_root(context.temp_allocator)
+	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/%s/payload/rm-deep", broot, id), 22)), "deep\n")
+	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-rm_old0001", broot), 18)), "old\n")
+	o = sa_obj(t, run_command(Adoption_Purge{id = id}, ui))
+	testing.expect_value(t, sa_str(o, "id"), id)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", broot, id)), "deep backup deleted")
+	testing.expect(t, !sa_dot_purge_left(broot), "no .purge- folder left in adoption-backups")
+
+	// files that cannot be removed: the reply says the skill is deleted and what stayed (a read-only
+	// folder blocks an unlink only for a user that is not root)
+	if posix.geteuid() == 0 do return
+	sa_write(fmt.tprintf("%s/stuck-sk/SKILL.md", skills), "---\nname: stuck-sk\ndescription: Stuck\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# S\n")
+	locked_dir := fmt.tprintf("%s/stuck-sk/ro", skills)
+	sa_write(fmt.tprintf("%s/f.txt", locked_dir), "x\n")
+	posix.chmod(strings.clone_to_cstring(locked_dir, context.temp_allocator), {.IRUSR, .IXUSR})
+	skills_snapshot_reset_for_test()
+	r := run_command(Skill_Purge{name = "stuck-sk"}, ui)
+	testing.expectf(t, !r.ok && strings.contains(r.error, "was deleted") && strings.contains(r.error, ".purge-"), "honest about what stayed: ok=%v %q", r.ok, r.error)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/stuck-sk", skills)), "out of the list")
+	entries, _ := os.read_all_directory_by_path(skills, context.temp_allocator)
+	for e in entries do if strings.has_prefix(e.name, ".purge-") {
+		posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/ro", e.fullpath), context.temp_allocator), posix.S_IRWXU)
+	}
+	// the next purge sweeps it
+	sa_write(fmt.tprintf("%s/next-sk/SKILL.md", skills), "---\nname: next-sk\ndescription: Next\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# N\n")
+	skills_snapshot_reset_for_test()
+	_ = sa_obj(t, run_command(Skill_Purge{name = "next-sk"}, ui))
+	testing.expect(t, !sa_dot_purge_left(skills), "swept at the next purge")
 }

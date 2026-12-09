@@ -523,6 +523,71 @@ skill_remove_tree_nofollow :: proc(real_export_root, target_dir: string) {
 	skill_remove_tree_nofollow_depth(real_export_root, target_dir, 0)
 }
 
+// A permanent delete's removal (skill_purge, adoption_purge): target, inside real_root (a folder
+// the caller has checked is Deckhand's), and everything in it, at any depth. Iterative (a deep tree
+// cannot run out of stack) and never following a symlink: one is unlinked, never descended. What
+// cannot be removed (an unreadable folder) stays, and so do the folders holding it.
+@(private = "package")
+purge_remove_tree_nofollow :: proc(real_root, target: string) {
+	if target == "" || real_root == "" || skills_path_has_dotdot(target) do return
+	real_parent := strings.trim_right(fs_real(strings.trim_right(filepath.dir(target), "/")), "/")
+	if real_parent == "" || (real_parent != real_root && !strings.has_prefix(real_parent, fmt.tprintf("%s/", real_root))) do return
+	Item :: struct {
+		path:   string,
+		listed: bool, // its entries are on the stack above it: rmdir when it is on top again
+	}
+	stack := make([dynamic]Item, 0, 16, context.temp_allocator)
+	append(&stack, Item{path = target})
+	for len(stack) > 0 {
+		top := len(stack) - 1
+		path := stack[top].path
+		cpath := strings.clone_to_cstring(path, context.temp_allocator)
+		if stack[top].listed {
+			_ = posix.rmdir(cpath)
+			pop(&stack)
+			continue
+		}
+		stack[top].listed = true
+		st: posix.stat_t
+		if posix.lstat(cpath, &st) != .OK {
+			pop(&stack)
+			continue
+		}
+		if !posix.S_ISDIR(st.st_mode) { 	// a file, or a symlink itself
+			_ = posix.unlink(cpath)
+			pop(&stack)
+			continue
+		}
+		dir_fd := posix.open(cpath, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if dir_fd < 0 {
+			pop(&stack)
+			continue
+		}
+		dp := posix.fdopendir(dir_fd)
+		if dp == nil {
+			posix.close(dir_fd)
+			pop(&stack)
+			continue
+		}
+		for {
+			ent := posix.readdir(dp)
+			if ent == nil do break
+			nm := string(cstring(&ent.d_name[0]))
+			if nm == "." || nm == ".." do continue
+			append(&stack, Item{path = fmt.tprintf("%s/%s", path, nm)})
+		}
+		posix.closedir(dp)
+	}
+}
+
+// Removes what an earlier permanent delete left in real_root (.purge-*: a crash between its rename
+// and its removal, or files it could not remove then).
+@(private = "package")
+purge_sweep_leftovers :: proc(real_root: string) {
+	entries, _ := os.read_all_directory_by_path(real_root, context.temp_allocator)
+	for e in entries do if strings.has_prefix(e.name, ".purge-") do purge_remove_tree_nofollow(real_root, fmt.tprintf("%s/%s", real_root, e.name))
+}
+
 @(private = "file")
 skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mode_t) -> (ok: bool, err: string) {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)

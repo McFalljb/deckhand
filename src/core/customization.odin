@@ -1538,13 +1538,11 @@ adoption_purge_apply :: proc(c: Adoption_Purge, caller: Caller) -> (Result, bool
 	// Out of adoption_list in one rename (a dot name is never an id), then removed without
 	// following symlinks out of the backups folder.
 	trash := fmt.tprintf("%s/.purge-%s", real_broot, id)
-	if os.exists(trash) || memory_is_symlink_path(trash) {
-		skill_remove_tree_nofollow(real_broot, trash)
-	}
+	purge_sweep_leftovers(real_broot) // an earlier purge's leftovers (this id's too)
 	if merr := adoption_move_path(entry_dir, trash); merr != "" do return fail(merr), false
-	skill_remove_tree_nofollow(real_broot, trash)
+	purge_remove_tree_nofollow(real_broot, trash)
 	if os.exists(trash) || memory_is_symlink_path(trash) {
-		return fail(fmt.tprintf("adoption backup %s was deleted, but some of its files could not be removed: %s", id, trash)), false
+		return fail(fmt.tprintf("adoption backup %s was deleted and is out of the list, but some of its files could not be removed: %s (the next permanent delete tries again)", id, trash)), false
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"id":`); json_quote(&b, id)

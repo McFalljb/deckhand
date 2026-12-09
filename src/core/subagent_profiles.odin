@@ -2370,7 +2370,7 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 		if derr != "" do return fail(derr), false
 		arch_real_path := fmt.tprintf("%s/%s.md", real_arch_dir, slug)
 		if wok, werr := memory_write_atomic(real_arch_dir, arch_real_path, raw); !wok do return fail(werr), false
-		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user archived custom subagent profile", fmt.tprintf("archived %s", tp.rel_key))
+		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key))
 		if !uok {
 			_ = posix.unlink(strings.clone_to_cstring(arch_real_path, context.temp_allocator))
 			return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before archiving"), false
@@ -2405,6 +2405,9 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+// The why of an archive's ledger change: a purge drops the entry only while that is its current change.
+SUBAGENT_ARCHIVE_WHY :: "user archived custom subagent profile"
+
 // Deletes an archived custom profile for good; the ledger records it (not undoable).
 subagent_profile_purge_apply :: proc(c: Subagent_Profile_Purge, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
@@ -2421,10 +2424,10 @@ subagent_profile_purge_apply :: proc(c: Subagent_Profile_Purge, caller: Caller) 
 	if !posix.S_ISREG(lst.st_mode) do return fail("archived subagent profile is not a regular file"), false
 	if posix.unlink(cpath) != .OK do return fail(fmt.tprintf("cannot delete archived subagent profile: %s", posix.strerror(posix.errno()))), false
 	// The ledger's entry for the slug holds the archive's undo snapshot: dropped with a non-undoable
-	// record. Not when an active profile of that slug exists again (an undone archive): that entry is
-	// the active file's.
+	// record, and its snapshot with it. Only while the entry's current change is the archive's: an
+	// active profile of that slug made since (its undo, an undone archive) keeps its entry.
 	if !os.exists(tp.abs_path) && !memory_is_symlink_path(tp.abs_path) {
-		_, _ = ledger_record_removal_internal(tp.ledger_id, .Prompt, "user_direct", "user permanently deleted archived subagent profile", fmt.tprintf("deleted archived %s permanently", tp.rel_key))
+		_, _ = ledger_record_removal_internal(tp.ledger_id, .Prompt, "user_direct", "user permanently deleted archived subagent profile", fmt.tprintf("deleted archived %s permanently", tp.rel_key), drop_snapshots = true, only_if_why = SUBAGENT_ARCHIVE_WHY)
 	}
 	memory_sync_trigger()
 	b := strings.builder_make(context.temp_allocator)

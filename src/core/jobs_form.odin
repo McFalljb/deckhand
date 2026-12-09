@@ -29,7 +29,7 @@ Job_Form :: struct {
 	timeout:     string,
 	max_turns:   string,
 	disabled:    bool,   // false = enabled: true (default for new jobs); true = enabled: false or no enabled line
-	touches:     string, // comma-separated paths/areas (written as YAML [a, b] list)
+	touches:     string, // comma-separated paths/areas, an item holding a comma in double quotes (touches_split); written as a YAML [a, b] list
 	worktree:    string, // "" | "false" | "true"
 	check:       string, // ## Check fenced code block command ("" = none)
 }
@@ -37,21 +37,69 @@ Job_Form :: struct {
 // The frontmatter keys the form writes, in the order new ones are added.
 JOB_FORM_KEYS := [?]string{"summary", "enabled", "schedule", "folder", "for_project", "access", "worktree", "notify", "touches", "model", "hours", "max_cost", "timeout", "max_turns"}
 
+// The form's touches text as items: split at commas outside double quotes; a quoted item keeps
+// its commas ("" inside quotes is a quote). Empty items go.
+touches_split :: proc(s: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	quoted, in_q := false, false
+	flush :: proc(out: ^[dynamic]string, b: ^strings.Builder, quoted: bool) {
+		item := strings.to_string(b^)
+		if !quoted do item = strings.trim_space(item)
+		if item != "" do append(out, strings.clone(item, context.temp_allocator))
+		strings.builder_reset(b)
+	}
+	for i := 0; i < len(s); i += 1 {
+		c := s[i]
+		switch {
+		case in_q && c == '"' && i + 1 < len(s) && s[i + 1] == '"':
+			strings.write_byte(&b, '"')
+			i += 1
+		case c == '"' && (in_q || strings.trim_space(strings.to_string(b)) == ""):
+			if !in_q do strings.builder_reset(&b) // spaces before the opening quote
+			in_q, quoted = !in_q, true
+		case c == ',' && !in_q:
+			flush(&out, &b, quoted)
+			quoted = false
+		case quoted && !in_q && (c == ' ' || c == '\t'): // spaces after the closing quote
+		case:
+			strings.write_byte(&b, c)
+		}
+	}
+	flush(&out, &b, quoted)
+	return out[:]
+}
+
+// The items as the form shows them: comma-separated, an item holding a comma or a quote (or
+// edge spaces) in double quotes.
+touches_join :: proc(items: []string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for it, i in items {
+		if i > 0 do strings.write_string(&b, ", ")
+		if strings.contains_any(it, ",\"") || it != strings.trim_space(it) {
+			strings.write_byte(&b, '"')
+			for c in transmute([]u8)it {
+				if c == '"' do strings.write_byte(&b, '"')
+				strings.write_byte(&b, c)
+			}
+			strings.write_byte(&b, '"')
+		} else {
+			strings.write_string(&b, it)
+		}
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 format_touches_yaml :: proc(s: string) -> string {
-	trimmed := strings.trim_space(s)
-	if trimmed == "" do return ""
+	items := touches_split(s)
+	if len(items) == 0 do return ""
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '[')
-	n := 0
-	for part in strings.split(trimmed, ",", context.temp_allocator) {
-		p := strings.trim_space(part)
-		if p == "" do continue
+	for p, n in items {
 		if n > 0 do strings.write_string(&b, ", ")
 		strings.write_string(&b, yaml_quote(p))
-		n += 1
 	}
-	if n == 0 do return ""
 	strings.write_byte(&b, ']')
 	return strings.to_string(b)
 }
@@ -113,7 +161,7 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	f.model, f.hours, f.max_cost, f.timeout, f.max_turns = vals["model"], vals["hours"], vals["max_cost"], vals["timeout"], vals["max_turns"]
 	f.disabled = vals["enabled"] != "true" // as job_parse: only enabled: true runs
 	if list, has_t := note_front_list_values(text, "touches"); has_t && len(list) > 0 {
-		f.touches = strings.join(list, ", ", context.temp_allocator)
+		f.touches = touches_join(list)
 	}
 	f.worktree = vals["worktree"]
 	if chk_sec, has_chk := note_section(body, "check"); has_chk {
@@ -147,7 +195,6 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	vals, ferr, ok := note_front_values(base)
 	if !ok do return "", ferr
 	old_touches_items, has_old_touches := note_front_list_values(base, "touches")
-	old_touches_str := has_old_touches ? strings.join(old_touches_items, ", ", context.temp_allocator) : ""
 	eol := note_eol(base)
 	_, body, front_end, _ := note_split(base)
 	head := base[:front_end]
@@ -191,7 +238,11 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		v := strings.trim_space(form_value(f, key, summary))
 		if v == "" do continue // cleared: the line goes
 		if key == "touches" {
-			if has_old_touches && strings.trim_space(format_touches_yaml(old_touches_str)) == v {
+			// the same items (compared as items, never as text): its line stays as it was
+			new_items := touches_split(f.touches)
+			same := has_old_touches && len(new_items) == len(old_touches_items)
+			if same do for it, n in new_items do if it != old_touches_items[n] do same = false
+			if same {
 				strings.write_string(&b, l)
 				continue
 			}

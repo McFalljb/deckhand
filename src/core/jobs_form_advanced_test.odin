@@ -82,3 +82,41 @@ jobs_draft_write_keeps_fields_it_does_not_show :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r.data, "make lint"), r.data)
 	testing.expect(t, strings.contains(r.data, "new"), r.data)
 }
+
+// PR 6 review (data): a touches item holding a comma keeps its boundaries. The sheet shows it
+// quoted ("src/foo,bar", docs/), an untouched list is never rewritten (even by another field's
+// edit), and editing the text round-trips back to the same two items.
+@(test)
+jobs_form_touches_with_commas_round_trip :: proc(t: ^testing.T) {
+	note := "---\ntype: job\nid: tch123\nenabled: true\nschedule: manual\nfolder: ~\nfor_project: none\naccess: read\nnotify: always\ntouches: [\"src/foo,bar\", docs/]\nsummary: Commas\n---\n\n# Commas\n\n## Prompt\n\nCheck.\n"
+	d0 := job_parse(note, "/n/jobs/tch.md", context.temp_allocator)
+	testing.expect_value(t, d0.err, "")
+	if !testing.expect_value(t, len(d0.touches), 2) do return
+	f, ferr := job_form_from_note(note)
+	testing.expect_value(t, ferr, "")
+	testing.expect_value(t, f.touches, `"src/foo,bar", docs/`)
+	same, _ := job_note_apply_form(note, f) // (the writer tidies the prompt's blank lines once)
+	testing.expect(t, strings.contains(same, "\ntouches: [\"src/foo,bar\", docs/]\n"), same)
+	again, _ := job_note_apply_form(same, f)
+	testing.expect_value(t, again, same) // nothing changed: nothing rewritten
+	f.prompt = "Check again." // another field's edit keeps the list's line as it was
+	other, oerr := job_note_apply_form(note, f)
+	testing.expect_value(t, oerr, "")
+	testing.expect(t, strings.contains(other, "\ntouches: [\"src/foo,bar\", docs/]\n"), other)
+	d1 := job_parse(other, "/n/jobs/tch.md", context.temp_allocator)
+	if testing.expect_value(t, len(d1.touches), 2) {
+		testing.expect_value(t, d1.touches[0], "src/foo,bar")
+		testing.expect_value(t, d1.touches[1], "docs/")
+	}
+	// an edit to the list writes each item once, the comma kept inside its item
+	f.touches = `"src/foo,bar", docs/, lib/`
+	edited, eerr := job_note_apply_form(note, f)
+	testing.expect_value(t, eerr, "")
+	d2 := job_parse(edited, "/n/jobs/tch.md", context.temp_allocator)
+	if testing.expect_value(t, len(d2.touches), 3) {
+		testing.expect_value(t, d2.touches[0], "src/foo,bar")
+		testing.expect_value(t, d2.touches[2], "lib/")
+	}
+	g, _ := job_form_from_note(edited)
+	testing.expect_value(t, g.touches, `"src/foo,bar", docs/, lib/`)
+}

@@ -45,7 +45,7 @@ sp_section_is_master_detail :: proc(sec: core.Setting_Section) -> bool {
 	if sp_md_demo != nil && sec == sp_md_demo_section do return true
 	#partial switch sec {
 	case .Skills:
-		return false // Skills
+		return true // Skills
 	case .Subagents:
 		return true // Subagents
 	case .Policies:

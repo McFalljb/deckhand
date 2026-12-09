@@ -663,6 +663,7 @@ export interface AtlasWireInstructionsAdoptPreview {
 export interface AtlasWireSubagentProfiles {
   agents_dir: string;
   profiles: AtlasWireSubagentProfile[];
+  archived?: AtlasWireSubagentProfile[]; // custom profiles in agents/.archived/ (subagent_profile_archive), each with archived_ts
   custom_files: AtlasWireSubagentCustomFile[];
   templates: AtlasWireSubagentTemplate[];
 }
@@ -699,6 +700,7 @@ export interface AtlasWireSubagentProfile {
   lines: number;
   estimated_tokens: number;
   shadowed_by: AtlasWireSubagentShadow[];
+  archived_ts?: number; // in archived only: when it was archived (the file's mtime, unix seconds)
 }
 
 export interface AtlasWireSubagentShadow {

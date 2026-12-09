@@ -717,6 +717,7 @@ Atlas_Wire_Instructions_Adopt_Preview :: struct {
 Atlas_Wire_Subagent_Profiles :: struct {
 	agents_dir:   string                            `json:"agents_dir"`,
 	profiles:     []Atlas_Wire_Subagent_Profile     `json:"profiles"`,
+	archived:     []Atlas_Wire_Subagent_Profile     `json:"archived,omitempty"`, // custom profiles in agents/.archived/ (subagent_profile_archive), each with archived_ts
 	custom_files: []Atlas_Wire_Subagent_Custom_File `json:"custom_files"`,
 	templates:    []Atlas_Wire_Subagent_Template    `json:"templates"`,
 }
@@ -753,6 +754,7 @@ Atlas_Wire_Subagent_Profile :: struct {
 	lines:            int                          `json:"lines"`,
 	estimated_tokens: int                          `json:"estimated_tokens"`,
 	shadowed_by:      []Atlas_Wire_Subagent_Shadow `json:"shadowed_by"`,
+	archived_ts:      i64                          `json:"archived_ts,omitempty"`, // in archived only: when it was archived (the file's mtime, unix seconds)
 }
 
 Atlas_Wire_Subagent_Shadow :: struct {

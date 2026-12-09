@@ -16,6 +16,7 @@ Add_Claude_Account.harness
 Add_Claude_Account.label
 Add_Project.cwd
 Add_Project.machine
+Adoption_Purge.id
 Adoption_Restore.force_overwrite
 Adoption_Restore.id
 Adoption_Restore.remove_deckhand_copy
@@ -711,6 +712,7 @@ Policy_Trigger_Record.auto_paused
 Policy_Trigger_Record.policy_id
 Policy_Trigger_Record.shadow
 Policy_Trigger_Record.triggers_in_session
+Projects_Forget_Missing.cwds
 Proposal_Approve.base_hash
 Proposal_Approve.id
 Proposal_Approve.scope_harnesses
@@ -923,6 +925,8 @@ Skill_Graduate.pinned
 Skill_Graduate.why
 Skill_Lint.content
 Skill_List.status
+Skill_Purge.expected_version
+Skill_Purge.name
 Skill_Record_Use.cost_delta_usd
 Skill_Record_Use.harness
 Skill_Record_Use.name
@@ -972,6 +976,11 @@ Subagent_Adopt.project_cwd
 Subagent_Adopt.scope
 Subagent_Adopt.slug
 Subagent_Adopt.source_path
+Subagent_Profile_Archive.archived
+Subagent_Profile_Archive.expected_hash
+Subagent_Profile_Archive.project_cwd
+Subagent_Profile_Archive.role
+Subagent_Profile_Archive.scope
 Subagent_Profile_Clone.project_cwd
 Subagent_Profile_Clone.scope
 Subagent_Profile_Clone.source_project_cwd
@@ -995,6 +1004,9 @@ Subagent_Profile_Delete.expected_hash
 Subagent_Profile_Delete.project_cwd
 Subagent_Profile_Delete.role
 Subagent_Profile_Delete.scope
+Subagent_Profile_Purge.project_cwd
+Subagent_Profile_Purge.role
+Subagent_Profile_Purge.scope
 Subagent_Profile_Set.async
 Subagent_Profile_Set.cross_provider
 Subagent_Profile_Set.description

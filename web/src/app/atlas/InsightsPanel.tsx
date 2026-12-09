@@ -7,8 +7,7 @@
 //      summary); the full table comes with Run Curator Report, which records a curator run, so it
 //      never runs on its own here.
 //   3. Rules Hygiene & Weekly Curator: tracked rules (rule_list), Run Drift Lint, Queue Pruning
-//      Proposals (rule_prune: queues removals for approval at the Mac), Run Curator Report. Apply
-//      Archival is the local user's only (the core refuses a browser).
+//      Proposals (rule_prune: queues removals for approval at the Mac), Run Curator Report.
 // Loads on opening the tab use link.run (an inline error, no toast); a button's command uses
 // app.run, which toasts a failure itself.
 
@@ -338,7 +337,6 @@ function RulesSection({ onReport }: { onReport: (rt: AtlasWireRouting | null) =>
           ))}
         </div>
       </div>
-      <div class="muted small">Apply Archival and Open Latest Report are in Deckhand on your Mac.</div>
       {summary ? <div class="small">{summary}</div> : null}
       {err ? <div class="small atlas-warn-line">{err}</div> : null}
       {rules.length === 0 && !loading && !err ? (

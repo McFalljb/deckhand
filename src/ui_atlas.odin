@@ -110,11 +110,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Ledger_Bulk_Undo_Pick,
 	Ledger_Bulk_Undo_Confirm,
 	Ledger_Bulk_Undo_Cancel,
-	Curator_Report_Open,
 	Curator_Run,
-	Curator_Archive_Start,
-	Curator_Archive_Confirm,
-	Curator_Archive_Cancel,
 	Prob_Days,
 	Prob_Detector_Pick,
 	Prob_Project_Pick,
@@ -128,7 +124,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Rule_Open_File,
 	Rule_Prune_Days,
 	Review_Run,
-	Synthesis_Run,
 	Proposal_Select,
 	Proposal_Toggle_Details,
 	Proposal_Scope_Project,
@@ -844,7 +839,7 @@ atlas_is_managed_path :: proc(path: string) -> bool {
 		return rb != "" && a == rb
 	}
 	pths := &atlas_page.overview.paths
-	for p in ([5]string{pths.user_md, pths.memory_md, pths.forgotten_md, pths.review_prompt_md, pths.curator_report_md}) {
+	for p in ([3]string{pths.user_md, pths.memory_md, pths.forgotten_md}) {
 		if same_path(rp, p) do return true
 	}
 	if pths.mods_dir != "" {
@@ -902,7 +897,7 @@ atlas_after_file_tab_change :: proc() {
 		atlas_drawer_clear()
 	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_New, Atlas_Drawer_Subprof_Clone,
 	     Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
-	     Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
+	     Atlas_Drawer_Ledger_Bulk_Undo:
 	}
 	atlas_skill_picker_clear()
 	for res in ([4]Atlas_Resource{.Overview, .Instructions, .Subagents, .Skills}) do atlas_res_refresh(res)
@@ -1401,14 +1396,10 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_refresh_all(force = true)
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
-	case .Curator_Report_Open:
-		atlas_open_file_path(atlas_page.overview.paths.curator_report_md, "curator-latest.md")
 	case .Curator_Run:
 		atlas_curator_run()
 	case .Review_Run:
 		atlas_review_run()
-	case .Synthesis_Run:
-		atlas_synthesis_run()
 	case:
 		if !atlas_inbox_click(h) &&
 		   !atlas_memory_click(h) &&
@@ -1535,8 +1526,6 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				else if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
 			case Atlas_Drawer_Adopt_Restore:
 				if atlas_page.adopt_restore_async.active do can_clear = false
-			case Atlas_Drawer_Curator_Archive: // as its Cancel: not while the archival runs (its done closes it)
-				if atlas_op_in_flight(.Curator_Archive) do can_clear = false
 			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
 				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,

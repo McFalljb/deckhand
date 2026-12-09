@@ -271,28 +271,6 @@ atlas_review_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: 
 	return true
 }
 
-atlas_synthesis_run :: proc() {
-	if atlas_page.overview.synthesis_active || atlas_op_in_flight(.Synthesis_Run) do return
-	_ = atlas_op_start(.Synthesis_Run, core.Synthesis_Run{})
-}
-
-atlas_synthesis_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	msg := "Checked recurring session patterns"
-	wire: core.Atlas_Wire_Synthesis_Run
-	if atlas_decode_temp(r.data, &wire) {
-		if wire.launched {
-			atlas_page.overview.synthesis_active = true
-			msg = "Checking recurring session patterns in the background"
-		} else if wire.busy {
-			msg = "A session review or pattern check is already running"
-		} else if elig, has_elig := wire.eligible_count.?; has_elig && elig == 0 {
-			msg = "No new recurring pattern clusters ready yet"
-		}
-	}
-	toast_show(msg)
-	return true
-}
-
 // ---- Proposal formatting & policy helpers ----
 
 atlas_policy_title :: proc(kind: string, rule := "") -> string {
@@ -793,13 +771,12 @@ atlas_tab_inbox :: proc(w: f32) {
 		(mods_slot.loaded && atlas_load_show_header(mods_slot.load)) ||
 		(ov_slot.loaded && atlas_load_show_header(ov_slot.load))
 	{
-		synth_lbl := (ov.synthesis_active || atlas_op_in_flight(.Synthesis_Run)) ? "Checking patterns…" : "Check patterns"
 		rev_lbl := atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review now"
 		hdr_left_w := text_w("Inbox", WEIGHT_BOLD)
 		if total_queue > 0 do hdr_left_w += px(SP_2) + ui_badge_w(fmt.tprintf("%d waiting", total_queue))
 		if (total_queue > 0 || !inbox_any_initial_loading) && inbox_header_loading do hdr_left_w += px(SP_2) + text_w("Loading…", FONT_UI_SMALL)
 		hdr_right_w := atlas_pill_w("Refresh")
-		if state.settings.atlas_learns do hdr_right_w += atlas_pill_w(synth_lbl) + atlas_pill_w(rev_lbl) + px(2 * SP_2)
+		if state.settings.atlas_learns do hdr_right_w += atlas_pill_w(rev_lbl) + px(SP_2)
 		if hdr_left_w + hdr_right_w + px(SP_2) <= w {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				clay.Text("Inbox", txt_single(th.text, WEIGHT_BOLD))
@@ -809,7 +786,6 @@ atlas_tab_inbox :: proc(w: f32) {
 				}
 				spacer()
 				if state.settings.atlas_learns {
-					atlas_pill_btn(clay.ID("atlas_inb_synth"), synth_lbl, {what = .Synthesis_Run}, disabled = ov.synthesis_active || atlas_op_in_flight(.Synthesis_Run))
 					atlas_pill_btn(clay.ID("atlas_inb_review"), rev_lbl, {what = .Review_Run})
 				}
 				atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
@@ -822,17 +798,16 @@ atlas_tab_inbox :: proc(w: f32) {
 					clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			}
-			bws := make([dynamic]f32, 0, 3, context.temp_allocator)
-			if state.settings.atlas_learns do append(&bws, atlas_pill_w(synth_lbl), atlas_pill_w(rev_lbl))
+			bws := make([dynamic]f32, 0, 2, context.temp_allocator)
+			if state.settings.atlas_learns do append(&bws, atlas_pill_w(rev_lbl))
 			append(&bws, atlas_pill_w("Refresh"))
 			for r in ui_flow_rows(bws[:], w, px(SP_2)) {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					for idx in r[0] ..< r[1] {
 						if state.settings.atlas_learns {
 							switch idx {
-							case 0: atlas_pill_btn(clay.ID("atlas_inb_synth"), synth_lbl, {what = .Synthesis_Run}, disabled = ov.synthesis_active || atlas_op_in_flight(.Synthesis_Run))
-							case 1: atlas_pill_btn(clay.ID("atlas_inb_review"), rev_lbl, {what = .Review_Run})
-							case 2: atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
+							case 0: atlas_pill_btn(clay.ID("atlas_inb_review"), rev_lbl, {what = .Review_Run})
+							case 1: atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
 							}
 						} else {
 							atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})

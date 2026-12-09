@@ -97,11 +97,9 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt_All,
 	Drift_Lint,
 	Curator_Run,
-	Curator_Archive,
 	Investigate,
 	Review_Run,
 	Proposal_Triage,
-	Synthesis_Run,
 	Weekly_Learned_Undo,
 	Policy_Toggle,
 	Rejection_Restore,
@@ -232,8 +230,6 @@ Atlas_Drawer_Subprof_Adopt_All :: struct {
 	archive: bool,
 }
 
-Atlas_Drawer_Curator_Archive :: struct {}
-
 Atlas_Drawer_Ledger_Bulk_Undo :: struct {
 	window_label: string, // static literal e.g. "Last 1h"
 	since_ts:     i64,
@@ -251,7 +247,6 @@ Atlas_Drawer :: union {
 	Atlas_Drawer_Subprof_Reset,
 	Atlas_Drawer_Subprof_Adopt,
 	Atlas_Drawer_Subprof_Adopt_All,
-	Atlas_Drawer_Curator_Archive,
 	Atlas_Drawer_Ledger_Bulk_Undo,
 }
 
@@ -311,7 +306,7 @@ atlas_drawer_clear :: proc() {
 		delete(d.role_key, heap)
 	case Atlas_Drawer_Subprof_Adopt:
 		delete(d.source_path, heap)
-	case Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
+	case Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Ledger_Bulk_Undo:
 	}
 	atlas_page.drawer = nil
 }
@@ -409,7 +404,7 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
-	case .Curator:      return {} // never loaded on its own: Curator_Report records a run and rewrites curator-latest.md; Run Curator Report's (and Apply Archival's) reply fills it (atlas_curator_res_apply)
+	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
 	}
 	return {}
 }
@@ -726,16 +721,12 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
 	case .Curator_Run:
 		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
-	case .Curator_Archive:
-		return {fail_msg = "Curator archival failed", invalidates = {.Overview, .Rules, .Skills}, on_done = atlas_curator_archive_done}
 	case .Investigate:
 		return {fail_msg = "Investigation failed", on_done = atlas_investigate_done, on_fail = atlas_investigate_fail}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
 		return {fail_msg = "Could not update suggestion", invalidates = {.Proposals}, refresh_all = true, on_done = atlas_proposal_triage_done, on_fail = atlas_proposal_triage_fail}
-	case .Synthesis_Run:
-		return {fail_msg = "Could not check patterns", invalidates = {.Overview, .Proposals}, on_done = atlas_synthesis_done}
 	case .Weekly_Learned_Undo:
 		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true, hold_until_refresh = true}
 	case .Policy_Toggle:

@@ -3,10 +3,10 @@ package main
 // Atlas Insights & Problems tab:
 //   1. Problems & Investigation (Atlas_Problems filters, Atlas_Problem_Occurrences drill-down, Atlas_Investigate)
 //   2. Model & Role Routing Telemetry: the overview's cached summary (atlas_overview routing_*) until
-//      Run Curator Report (Curator_Report, which records a run and rewrites curator-latest.md, so
-//      never on open or Refresh) or Apply Archival returns a report with the full table
+//      Run Curator Report (Curator_Report, which records a run, so never on open or Refresh)
+//      returns a report with the full table
 //   3. Rules Hygiene & Weekly Curator (tracked rules + Open file, Drift Lint, configurable Rule_Prune,
-//      Run Curator Report, confirm-gated Apply Archival, Open Latest Report)
+//      Run Curator Report)
 
 import "base:runtime"
 import "core:fmt"
@@ -157,19 +157,6 @@ atlas_curator_res_apply :: proc(r: core.Result) {
 	if ok, _ := atlas_res_decode(.Curator, r, &wire, "routing telemetry & curator report"); ok {
 		atlas_page.curator = wire
 	}
-}
-
-atlas_curator_archive_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	atlas_drawer_clear_if(Atlas_Drawer_Curator_Archive)
-	atlas_curator_res_apply(r) // its report is the latest: the routing table is this one's
-	msg := "Applied curator archival recommendations"
-	wire: core.Atlas_Wire_Curator_Report
-	if atlas_decode_temp(r.data, &wire) {
-		msg = fmt.tprintf("Archival applied (%d skills, %d recall notes, %d quarantined)",
-			wire.skills_summary.archived, wire.recall_decay.archived, wire.quarantine.archived)
-	}
-	toast_show(msg)
-	return true
 }
 
 // Queue Pruning Proposals' reply (core rule_prune_apply): the removal proposals it queued, else the
@@ -815,11 +802,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 			prune_days := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
 			prune_lbl := atlas_op_in_flight(.Rule_Prune) ? "Queuing…" : fmt.tprintf("Queue Pruning Proposals (%dd)", prune_days)
 			cur_lbl := atlas_op_in_flight(.Curator_Run) ? "Running…" : "Run Curator Report"
-			arch_lbl := atlas_op_in_flight(.Curator_Archive) ? "Applying…" : "Apply Archival…"
-			has_rep := ov.paths.curator_report_md != ""
-			ws := make([dynamic]f32, 0, 5, context.temp_allocator)
-			append(&ws, atlas_pill_w(lint_lbl), atlas_pill_w(prune_lbl), atlas_pill_w(cur_lbl), atlas_pill_w(arch_lbl))
-			if has_rep do append(&ws, atlas_pill_w("Open Latest Report"))
+			ws := [3]f32{atlas_pill_w(lint_lbl), atlas_pill_w(prune_lbl), atlas_pill_w(cur_lbl)}
 			for r in ui_flow_rows(ws[:], inner_w, px(SP_2)) {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					for idx in r[0] ..< r[1] {
@@ -827,8 +810,6 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 						case 0: atlas_pill_btn(clay.ID("atlas_ins_lint"), lint_lbl, {what = .Rule_Drift_Lint}, disabled = atlas_op_in_flight(.Drift_Lint))
 						case 1: atlas_pill_btn(clay.ID("atlas_ins_prune"), prune_lbl, {what = .Rule_Prune}, disabled = atlas_op_in_flight(.Rule_Prune))
 						case 2: atlas_pill_btn(clay.ID("atlas_ins_curator"), cur_lbl, {what = .Curator_Run}, disabled = atlas_op_in_flight(.Curator_Run))
-						case 3: atlas_pill_btn(clay.ID("atlas_ins_archive"), arch_lbl, {what = .Curator_Archive_Start}, warn = true, disabled = atlas_op_in_flight(.Curator_Archive))
-						case 4: atlas_pill_btn(clay.ID("atlas_ins_open_rep"), "Open Latest Report", {what = .Curator_Report_Open})
 						}
 					}
 				}
@@ -849,21 +830,6 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 							atlas_pill_btn(clay.ID("atlas_prune_age", u32(idx - 1)), fmt.tprintf("%dd", d), {what = .Rule_Prune_Days, idx = d}, active = cur_age == d)
 						}
 					}
-				}
-			}
-		}
-
-		// Confirm-gated Apply Archival drawer
-		if _, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); open {
-			applying := atlas_op_in_flight(.Curator_Archive)
-			c_inner := max(px(60), inner_w - px(2 * SP_2))
-			if clay.UI(clay.ID("atlas_curator_arch_confirm"))(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.waiting, 0.12), border_col = with_alpha(th.waiting, 0.75))) {
-				clay.Text("Confirm Curator Archival", txt_single(th.waiting, WEIGHT_BOLD))
-				atlas_wrap_text("Apply weekly curator archival recommendations (archive stale skills, decay idle recall notes, and quarantine harmful items)? Every change is recorded in Activity & Audit and can be undone.", c_inner, th.text, 3)
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					spacer()
-					atlas_pill_btn(clay.ID("atlas_cur_arch_no"), "Cancel", {what = .Curator_Archive_Cancel}, disabled = applying)
-					atlas_pill_btn(clay.ID("atlas_cur_arch_ok"), applying ? "Applying…" : "Confirm Apply Archival", {what = .Curator_Archive_Confirm}, active = !applying, warn = !applying, disabled = applying)
 				}
 			}
 		}
@@ -971,16 +937,6 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 		if h.idx == 30 || h.idx == 60 || h.idx == 90 || h.idx == 180 {
 			atlas_page.prune_min_age_days = h.idx
 		}
-	case .Curator_Archive_Start:
-		if atlas_op_in_flight(.Curator_Archive) do break
-		atlas_drawer_set(Atlas_Drawer_Curator_Archive{})
-	case .Curator_Archive_Confirm:
-		// only from the inline confirmation (never a stray click or key)
-		if _, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); !open || atlas_op_in_flight(.Curator_Archive) do break
-		_ = atlas_op_start(.Curator_Archive, core.Curator_Report{apply_archival = true})
-	case .Curator_Archive_Cancel:
-		if atlas_op_in_flight(.Curator_Archive) do break
-		atlas_drawer_clear_if(Atlas_Drawer_Curator_Archive)
 	case:
 		return false
 	}

@@ -16,9 +16,9 @@ export interface AtlasWireOverview {
   memory: AtlasWireMemoryIndex;
   north_star: AtlasWireOverviewNorthStar;
   native_import: AtlasWireNativeImport;
-  synthesis_last_ts: number;
-  synthesis_eligible_clusters: number;
-  synthesis_active: boolean;
+  synthesis_last_ts: number; // retired: always 0
+  synthesis_eligible_clusters: number; // retired: always 0
+  synthesis_active: boolean; // retired: always false
   routing_recommendations_count: number;
   routing_top_recommendation: string;
   review_provider_error?: string;
@@ -148,7 +148,7 @@ export interface AtlasWireOverviewPaths {
   memory_md: string;
   forgotten_md: string;
   review_prompt_md: string;
-  curator_report_md: string;
+  curator_report_md: string; // retired: always "" (no report file)
   mods_dir: string;
 }
 
@@ -1287,7 +1287,8 @@ export interface AtlasWireReviewRunCircuit {
 
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
-// What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
+// Retired (Harness v3 PR 7a): synthesis_run always refuses and no client calls it; the struct
+// stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
 // not started (reason says why).
 export interface AtlasWireSynthesisRun {
   launched: boolean;

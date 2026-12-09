@@ -4,8 +4,7 @@ package main
 // - Memory: + Remember (memory_write add, error keeps the text), inline Edit (update with the
 //   CAS version, a refused save keeps the edit), filtered memory_search, Full rebuild;
 // - Insights & Problems: atlas_problems filters, the occurrences drill-down (paged),
-//   atlas_investigate, routing telemetry from a curator report, rule_prune's min_age_days,
-//   Apply Archival only from its inline confirmation;
+//   atlas_investigate, routing telemetry from a curator report, rule_prune's min_age_days;
 // - Activity & Audit: the change log's kind filter and Undo since… only from its confirmation;
 // - the Job Sheet: a new job stays enabled, Run History from job_runs;
 // - the centred 960pt content column and the health card's Settings link.
@@ -302,22 +301,6 @@ pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t:
 	_ = atlas_skills_click({what = .Rule_Prune})
 	_, q = p6_cmd(&h, "rule_prune")
 	testing.expect(t, strings.contains(q, `"min_age_days":30`), q)
-
-	// Apply Archival: only from the inline confirmation
-	atlas_insights_click({what = .Curator_Archive_Confirm})
-	testing.expect(t, p6_none(&h, "curator_report"), "no archival without the confirmation")
-	atlas_insights_click({what = .Curator_Archive_Start})
-	_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive)
-	testing.expect(t, open, "confirmation shown")
-	toast_clear()
-	atlas_insights_click({what = .Curator_Archive_Confirm})
-	id, q = p6_cmd(&h, "curator_report")
-	testing.expect(t, strings.contains(q, `"apply_archival":true`), q)
-	testing.expect_value(t, toast.text, "")
-	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true,"skills_summary":{"archived":2},"recall_decay":{"archived":1},"quarantine":{"archived":0}}`)
-	_, still := atlas_page.drawer.(Atlas_Drawer_Curator_Archive)
-	testing.expect(t, !still, "confirmation closed after the reply")
-	testing.expect(t, strings.contains(toast.text, "2 skills"), toast.text)
 }
 
 @(test)
@@ -349,7 +332,38 @@ pr6_insights_routing_telemetry_renders_from_curator_report :: proc(t: ^testing.T
 	testing.expect(t, strings.contains(full, "claude/sonnet retries less on api"), "project recommendation shown")
 	testing.expect(t, strings.contains(full, "Subagent Role Performance"), "role cells shown")
 	testing.expect(t, strings.contains(full, "reviewer"), "the role")
+	// Run Curator Report stays; Apply Archival (weekly Hygiene Inbox cards replace it) and Open
+	// Latest Report (no report file) are retired (Harness v3 PR 7b)
+	testing.expect(t, strings.contains(full, "Run Curator Report"), full)
+	testing.expect(t, !strings.contains(full, "Apply Archival") && !strings.contains(full, "Open Latest Report"), full)
 	atlas_page.curator = {}
+}
+
+// Retired in Harness v3 PR 7b: the Inbox's Check patterns (pattern synthesis) and Memory's
+// prompts/review.md chip (/learn's prompt is built in); Review now and the memory files stay.
+@(test)
+pr6_atlas_retired_check_patterns_and_review_prompt_chip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	saved := state.settings.atlas_learns
+	defer state.settings.atlas_learns = saved
+	state.settings.atlas_learns = true
+	render :: proc(tab: proc(w: f32)) -> string {
+		clay.SetLayoutDimensions({1280, 2400})
+		clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
+			tab(900)
+		}
+		return p6_texts(clay.EndLayout(0))
+	}
+	inbox := render(atlas_tab_inbox)
+	testing.expect(t, strings.contains(inbox, "Review now") && !strings.contains(inbox, "Check patterns"), inbox)
+	atlas_page.overview.paths = {user_md = "/n/memory/USER.md", review_prompt_md = "/n/prompts/review.md"}
+	memory := render(atlas_tab_memory)
+	testing.expect(t, strings.contains(memory, "USER.md") && !strings.contains(memory, "review.md"), memory)
+	atlas_page.overview.paths = {}
 }
 
 @(test)
@@ -723,10 +737,10 @@ pr6_atlas_legacy_redirect_cards_go_where_the_view_lives :: proc(t: ^testing.T) {
 	}
 }
 
-// PR 6 review: Esc in an Atlas view closes a Bulk Undo or Curator Archival confirmation, as its
-// Cancel does, but never while that undo or archival runs (its reply closes it).
+// PR 6 review: Esc in an Atlas view closes a Bulk Undo confirmation, as its Cancel does, but never
+// while that undo runs (its reply closes it).
 @(test)
-pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testing.T) {
+pr6_atlas_esc_keeps_busy_bulk_undo_confirmation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	h: P6_Harness
 	if !testing.expect(t, p6_begin(&h), "socketpair") do return
@@ -746,7 +760,6 @@ pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testin
 	state.home, state.current_session, state.home_open = 81, 81, true
 	esc :: proc() {e := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}; _ = atlas_page_event(&e)}
 	bulk_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); return open}
-	arch_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); return open}
 
 	// Bulk Undo: its question says what it undoes; Esc closes it when idle; not while the undo runs
 	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
@@ -763,22 +776,10 @@ pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testin
 	testing.expect(t, bulk_open(), "Esc keeps it while the undo runs")
 	p6_reply(&h, id, `"ok":true,"data":{"undone":1}`)
 	testing.expect(t, !bulk_open(), "the reply closes it")
-
-	// Curator Archival: the same
-	atlas_drawer_set(Atlas_Drawer_Curator_Archive{})
-	esc()
-	testing.expect(t, !arch_open(), "Esc closes an idle archival confirmation")
-	_ = atlas_insights_click({what = .Curator_Archive_Start})
-	_ = atlas_insights_click({what = .Curator_Archive_Confirm})
-	id, _ = p6_cmd(&h, "curator_report")
-	esc()
-	testing.expect(t, arch_open(), "Esc keeps it while the archival runs")
-	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true}`)
-	testing.expect(t, !arch_open(), "the reply closes it")
 }
 
-// Opening or refreshing Insights never runs the curator report (core: a recorded run, a rewritten
-// curator-latest.md, on the core's command thread): it reads problems, rules and the overview's
+// Opening or refreshing Insights never runs the curator report (core: a recorded run, on the
+// core's command thread): it reads problems, rules and the overview's
 // cached routing summary. Run Curator Report runs it once, and its reply fills the routing table.
 @(test)
 pr6_insights_open_never_runs_curator_report :: proc(t: ^testing.T) {

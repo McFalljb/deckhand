@@ -70,9 +70,9 @@ Atlas_Wire_Overview :: struct {
 	memory:                        Atlas_Wire_Memory_Index        `json:"memory"`,
 	north_star:                    Atlas_Wire_Overview_North_Star `json:"north_star"`,
 	native_import:                 Atlas_Wire_Native_Import       `json:"native_import"`,
-	synthesis_last_ts:             i64                            `json:"synthesis_last_ts"`,
-	synthesis_eligible_clusters:   int                            `json:"synthesis_eligible_clusters"`,
-	synthesis_active:              bool                           `json:"synthesis_active"`,
+	synthesis_last_ts:             i64                            `json:"synthesis_last_ts"`,           // retired: always 0
+	synthesis_eligible_clusters:   int                            `json:"synthesis_eligible_clusters"`, // retired: always 0
+	synthesis_active:              bool                           `json:"synthesis_active"`,            // retired: always false
 	routing_recommendations_count: int                            `json:"routing_recommendations_count"`,
 	routing_top_recommendation:    string                         `json:"routing_top_recommendation"`,
 	review_provider_error:         string                         `json:"review_provider_error,omitempty"`,
@@ -202,7 +202,7 @@ Atlas_Wire_Overview_Paths :: struct {
 	memory_md:         string `json:"memory_md"`,
 	forgotten_md:      string `json:"forgotten_md"`,
 	review_prompt_md:  string `json:"review_prompt_md"`,
-	curator_report_md: string `json:"curator_report_md"`,
+	curator_report_md: string `json:"curator_report_md"`, // retired: always "" (no report file)
 	mods_dir:          string `json:"mods_dir"`,
 }
 
@@ -1341,7 +1341,8 @@ Atlas_Wire_Review_Run_Circuit :: struct {
 
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
-// What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
+// Retired (Harness v3 PR 7a): synthesis_run always refuses and no client calls it; the struct
+// stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
 // not started (reason says why).
 Atlas_Wire_Synthesis_Run :: struct {
 	launched:       bool       `json:"launched"`,

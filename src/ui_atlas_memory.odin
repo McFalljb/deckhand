@@ -667,15 +667,14 @@ atlas_tab_memory :: proc(w: f32) {
 
 	// Quick-open file chips + index stats summary
 	{
-		qfiles := [4]struct{ label, path: string }{
+		qfiles := [3]struct{ label, path: string }{
 			{"USER.md", ov.paths.user_md},
 			{"MEMORY.md", ov.paths.memory_md},
 			{"FORGOTTEN.md", ov.paths.forgotten_md},
-			{"prompts/review.md", ov.paths.review_prompt_md},
 		}
 		stats_s := clip(indexing ? "Indexing…" : ((!ov_slot.loaded && ov_slot.load.async.active) ? "Loading…" : fmt.tprintf("%d docs · %d chunks · %s", ov.memory.docs, ov.memory.chunks, atlas_fmt_bytes(ov.memory.db_bytes))), max(px(80), w * 0.45), FONT_UI_SMALL)
-		qidxs := make([dynamic]int, 0, 4, context.temp_allocator)
-		qws := make([dynamic]f32, 0, 5, context.temp_allocator)
+		qidxs := make([dynamic]int, 0, 3, context.temp_allocator)
+		qws := make([dynamic]f32, 0, 4, context.temp_allocator)
 		for qf, qi in qfiles {
 			if qf.path == "" do continue
 			append(&qidxs, qi)
@@ -896,9 +895,9 @@ atlas_memory_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_memory_open_selected_file()
 	case .Quick_File:
 		pths := &atlas_page.overview.paths
-		paths := [4]string{pths.user_md, pths.memory_md, pths.forgotten_md, pths.review_prompt_md}
-		labels := [4]string{"USER.md", "MEMORY.md", "FORGOTTEN.md", "review.md"}
-		if h.idx >= 0 && h.idx < 4 do atlas_open_file_path(paths[h.idx], labels[h.idx])
+		paths := [3]string{pths.user_md, pths.memory_md, pths.forgotten_md}
+		labels := [3]string{"USER.md", "MEMORY.md", "FORGOTTEN.md"}
+		if h.idx >= 0 && h.idx < 3 do atlas_open_file_path(paths[h.idx], labels[h.idx])
 	case:
 		return false
 	}

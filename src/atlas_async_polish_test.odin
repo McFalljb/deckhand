@@ -103,9 +103,10 @@ ap_atlas_cleanup :: proc() {
 	atlas_page_cleanup()
 }
 
-// Separate-core socketpair tests proving the 7 false-success actions (ledger undo/check, drift
-// lint, curator, review, policy suggest, synthesis) dispatch without blocking, NEVER toast
-// success while in flight, and toast/refresh accurately when the late reply arrives.
+// Separate-core socketpair tests proving the 6 false-success actions (ledger undo/check, drift
+// lint, curator, review, policy suggest) dispatch without blocking, NEVER toast success while in
+// flight, and toast/refresh accurately when the late reply arrives. (Pattern synthesis was retired:
+// the window no longer sends synthesis_run.)
 @(test)
 atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -244,19 +245,6 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 		client_io(50)
 		_ = atlas_page_tick()
 		testing.expect_value(t, toast.text, "Found 3 recurring loop pattern(s) — added to Inbox")
-	}
-
-	// 7. Synthesis_Run: non-blocking, no toast while pending, updates synthesis_active on launched reply.
-	toast_clear()
-	atlas_page_click({what = .Synthesis_Run})
-	testing.expect_value(t, toast.text, "")
-	testing.expect(t, !atlas_page.overview.synthesis_active, "synthesis_active false before reply")
-	if sid := ap_read_cmd_id(&sock_core, `"synthesis_run"`); sid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"launched":true,"eligible_count":2}}}}}}`, sid))
-		client_io(50)
-		_ = atlas_page_tick()
-		testing.expect(t, atlas_page.overview.synthesis_active, "synthesis_active true after reply")
-		testing.expect_value(t, toast.text, "Checking recurring session patterns in the background")
 	}
 
 	client.sock = nil

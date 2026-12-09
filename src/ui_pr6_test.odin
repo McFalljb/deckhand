@@ -677,3 +677,53 @@ pr6_atlas_legacy_redirect_cards_go_where_the_view_lives :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// PR 6 review: Esc in an Atlas view closes a Bulk Undo or Curator Archival confirmation, as its
+// Cancel does, but never while that undo or archival runs (its reply closes it).
+@(test)
+pr6_atlas_esc_keeps_busy_bulk_undo_and_archival_confirmations :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	saved_state := state^
+	defer {
+		atlas_drawer_clear()
+		state^ = saved_state
+	}
+	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	hs := core.Open_Session{id = 81, home = true, cwd = "/tmp"}
+	append(&hs.tabs, core.Tab{id = 811, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
+	append(&hs.tabs, core.Tab{id = 812, title = "Activity", kind = core.Atlas_View_Tab{view = .History_Safety}, pinned = true})
+	hs.active_tab = 812
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 81, 81, true
+	esc :: proc() {e := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}; _ = atlas_page_event(&e)}
+	bulk_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Ledger_Bulk_Undo); return open}
+	arch_open :: proc() -> bool {_, open := atlas_page.drawer.(Atlas_Drawer_Curator_Archive); return open}
+
+	// Bulk Undo: Esc closes it when idle; not while the undo runs
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
+	esc()
+	testing.expect(t, !bulk_open(), "Esc closes an idle Bulk Undo confirmation")
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h", since_ts = 1})
+	_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+	id, _ := p6_cmd(&h, "ledger_undo")
+	esc()
+	testing.expect(t, bulk_open(), "Esc keeps it while the undo runs")
+	p6_reply(&h, id, `"ok":true,"data":{"undone":1}`)
+	testing.expect(t, !bulk_open(), "the reply closes it")
+
+	// Curator Archival: the same
+	atlas_drawer_set(Atlas_Drawer_Curator_Archive{})
+	esc()
+	testing.expect(t, !arch_open(), "Esc closes an idle archival confirmation")
+	_ = atlas_insights_click({what = .Curator_Archive_Start})
+	_ = atlas_insights_click({what = .Curator_Archive_Confirm})
+	id, _ = p6_cmd(&h, "curator_report")
+	esc()
+	testing.expect(t, arch_open(), "Esc keeps it while the archival runs")
+	p6_reply(&h, id, `"ok":true,"data":{"applied_archival":true}`)
+	testing.expect(t, !arch_open(), "the reply closes it")
+}

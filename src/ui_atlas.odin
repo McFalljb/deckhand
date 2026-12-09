@@ -1533,9 +1533,13 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				else if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
 			case Atlas_Drawer_Adopt_Restore:
 				if atlas_page.adopt_restore_async.active do can_clear = false
+			case Atlas_Drawer_Curator_Archive: // as its Cancel: not while the archival runs (its done closes it)
+				if atlas_op_in_flight(.Curator_Archive) do can_clear = false
+			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
+				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,
 			     Atlas_Drawer_Subprof_Clone, Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt,
-			     Atlas_Drawer_Subprof_Adopt_All, Atlas_Drawer_Curator_Archive, Atlas_Drawer_Ledger_Bulk_Undo:
+			     Atlas_Drawer_Subprof_Adopt_All:
 			}
 			if can_clear {
 				atlas_drawer_clear()

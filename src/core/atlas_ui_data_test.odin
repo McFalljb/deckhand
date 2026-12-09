@@ -230,3 +230,158 @@ atlas_case_issue_draft_text :: proc(t: ^testing.T) {
 	rb := run_command(Atlas_Case_Issue_Draft{case_id = cid}, ui)
 	testing.expect(t, !rb.ok && strings.contains(rb.error, "failed safety scan"), rb.error)
 }
+
+@(private = "file")
+ui_result_meta :: proc(type: string) -> (Command_Result_Meta, bool) {
+	for m in COMMAND_RESULT_META do if m.type == type do return m, true
+	return {}, false
+}
+
+// Every key a command's data_schema lists as required is in its result data (top level).
+schema_required_keys_present :: proc(t: ^testing.T, type, data: string, loc := #caller_location) {
+	meta, ok := ui_result_meta(type)
+	if !testing.expectf(t, ok && meta.data_schema != "", "%s has a data_schema", type, loc = loc) do return
+	sv, serr := jg.parse_string(meta.data_schema, .JSON, true, context.temp_allocator)
+	if !testing.expectf(t, serr == nil, "%s data_schema parses", type, loc = loc) do return
+	so, _ := sv.(json.Object)
+	dv, derr := jg.parse_string(data, .JSON, true, context.temp_allocator)
+	if !testing.expectf(t, derr == nil, "%s data parses: %s", type, data, loc = loc) do return
+	do_, _ := dv.(json.Object)
+	req, _ := so["required"].(json.Array)
+	props, _ := so["properties"].(json.Object)
+	for rv in req {
+		k, _ := rv.(json.String)
+		_, has := do_[string(k)]
+		testing.expectf(t, has, "%s: required %q missing from %s", type, string(k), data, loc = loc)
+		_, described := props[string(k)]
+		testing.expectf(t, described, "%s: required %q has no property", type, string(k), loc = loc)
+	}
+}
+
+// Retry is the local user's only (as Switch Model): a hub or a paired browser cannot lift a pause.
+@(test)
+atlas_health_retry_is_local_user_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := ui_data_setup()
+	defer ui_data_teardown(e)
+	model := "test/atlas-model"
+	atlas_health_record_outcome(model, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	for who in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}}) {
+		r := run_command(Atlas_Health_Retry{}, who)
+		testing.expectf(t, !r.ok, "hub %v web %v must be refused", who.hub, who.web)
+	}
+	testing.expect(t, atlas_health_snapshot(context.temp_allocator).paused, "the pause stays")
+	spec := command_spec("atlas_health_retry")
+	if testing.expect(t, spec != nil, "atlas_health_retry row") do testing.expect_value(t, spec.who, Command_Who.User_Here)
+	r := run_command(Atlas_Health_Retry{}, Caller{kind = .UI})
+	testing.expectf(t, r.ok, "the local user retries: %s", r.error)
+	schema_required_keys_present(t, "atlas_health_retry", r.data)
+}
+
+// One continuous pause keeps when it began, whatever its kind becomes; a provider error has its
+// own since_ts while it lasts.
+@(test)
+atlas_health_since_ts_survives_kind_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := ui_data_setup()
+	defer ui_data_teardown(e)
+	defer pi_provider_clear_review_error()
+	model := "test/atlas-model"
+	for _ in 0 ..< ATLAS_HEALTH_FAILURE_THRESHOLD {
+		atlas_health_record_outcome(model, "failed", `{"type":"error","status":500,"message":"overloaded"}`, "")
+	}
+	h1 := atlas_health_snapshot(context.temp_allocator)
+	if !testing.expect(t, h1.paused && h1.kind == "failures" && h1.since_ts > 0, h1.reason) do return
+	time.sleep(1100 * time.Millisecond)
+	atlas_health_record_outcome(model, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+	h2 := atlas_health_snapshot(context.temp_allocator)
+	testing.expect_value(t, h2.kind, "auth")
+	testing.expect_value(t, h2.since_ts, h1.since_ts)
+	_ = run_command(Atlas_Health_Retry{}, Caller{kind = .UI})
+
+	// Provider: the cached "no pi package provides …" error for the Atlas model.
+	state.settings.atlas_model = model
+	before := time.time_to_unix(time.now())
+	pi_provider_set_review_status(model, "No pi package provides 'test'.")
+	p1 := atlas_health_snapshot(context.temp_allocator)
+	testing.expect_value(t, p1.kind, "provider")
+	testing.expect(t, p1.since_ts >= before, "a provider error says since when")
+	time.sleep(1100 * time.Millisecond)
+	pi_provider_set_review_status(model, "two pi packages provide 'test': a, b")
+	testing.expect_value(t, atlas_health_snapshot(context.temp_allocator).since_ts, p1.since_ts)
+	pi_provider_clear_review_error()
+	testing.expect_value(t, atlas_health_snapshot(context.temp_allocator).since_ts, i64(0))
+}
+
+// verifying follows the weekly pass's own clock: hygiene is decided at day 7; a counter or
+// no-counter Case between day 7 and day 14 (inconclusive at 14 at the latest); past that it waits
+// for the next pass (awaiting_sweep).
+@(test)
+atlas_verifying_follows_decision_clock :: proc(t: ^testing.T) {
+	e := ui_data_setup()
+	defer ui_data_teardown(e)
+	now := time.time_to_unix(time.now())
+	mk :: proc(t: ^testing.T, name, kind: string, age_days: i64, now: i64) -> string {
+		cid := atlas_case_make_id("pc", {"deckhand", name})
+		_, _, err := atlas_cases_upsert(Atlas_Case{case_id = cid, source_kind = kind, severity_tier = kind == "hygiene" ? 4 : 2, status = "observed", title = name, target_kind = "deckhand", target_name = name, counter_query = kind == "hygiene" ? "" : fmt.tprintf("papercut/deckhand:%s", name)})
+		testing.expect_value(t, err, "")
+		ok, merr := atlas_cases_mark_applied(cid, 1, "", now - age_days * 86400)
+		testing.expectf(t, ok, "mark_applied %s: %s", name, merr)
+		return cid
+	}
+	hy_new := mk(t, "hygiene-new", "hygiene", 3, now)
+	hy_due := mk(t, "hygiene-due", "hygiene", 8, now)
+	pc_mid := mk(t, "counter-mid", "papercut", 9, now)
+	pc_due := mk(t, "counter-due", "papercut", 15, now)
+	cl := run_command(Atlas_Cases_List{}, Caller{kind = .UI})
+	if !testing.expectf(t, cl.ok, "atlas_cases_list: %s", cl.error) do return
+	co := ui_data_obj(t, cl.data)
+	ver, _ := co["verifying"].(json.Array)
+	testing.expect_value(t, len(ver), 4)
+	want := make(map[string][2]i64, context.temp_allocator)
+	want[hy_new], want[hy_due], want[pc_mid], want[pc_due] = {4, 0}, {0, 1}, {5, 0}, {0, 1}
+	for v in ver {
+		o, _ := v.(json.Object)
+		cid, _ := o["case_id"].(json.String)
+		w, known := want[string(cid)]
+		if !testing.expectf(t, known, "unexpected %s", string(cid)) do continue
+		aw, has_aw := o["awaiting_sweep"].(json.Boolean)
+		testing.expectf(t, ui_num(o["days_left"]) == w[0], "%s days_left %d, want %d", string(cid), ui_num(o["days_left"]), w[0])
+		testing.expectf(t, has_aw && bool(aw) == (w[1] == 1), "%s awaiting_sweep %v, want %v", string(cid), aw, w[1] == 1)
+	}
+	ov := run_command(Atlas_Overview{}, Caller{kind = .UI})
+	testing.expect(t, ov.ok && strings.contains(ov.data, `"awaiting_sweep":true`), ov.data)
+	meta, _ := ui_result_meta("atlas_overview")
+	for k in ([]string{`"since_ts"`, `"verifying"`, `"awaiting_sweep"`, `"days_left"`}) {
+		testing.expectf(t, strings.contains(meta.data_schema, k), "atlas_overview data_schema lacks %s", k)
+	}
+}
+
+// The issue draft keeps home paths and the login name out of the free-text fields.
+@(test)
+atlas_case_issue_draft_redacts_home_paths :: proc(t: ^testing.T) {
+	e := ui_data_setup()
+	defer ui_data_teardown(e)
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	user := home == "" ? "" : home[strings.last_index_byte(home, '/') + 1:]
+	cid := atlas_case_make_id("pc", {"deckhand", "paths"})
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = cid, source_kind = "papercut", severity_tier = 2, status = "observed", title = "Build breaks",
+		target_kind = "deckhand", target_name = "build", what_tried = fmt.tprintf("ran %s/work/app/build.sh", home),
+		actual = "/Users/x/proj/foo failed", cause = "config in /home/someone/.config/app is stale",
+		suggested_fix = fmt.tprintf("ask %s to check ~/proj/foo", user != "" ? user : "nobody"), summary = "the build",
+	})
+	testing.expect_value(t, uerr, "")
+	r := run_command(Atlas_Case_Issue_Draft{case_id = cid}, Caller{kind = .UI})
+	if !testing.expectf(t, r.ok, "draft: %s", r.error) do return
+	schema_required_keys_present(t, "atlas_case_issue_draft", r.data)
+	o := ui_data_obj(t, r.data)
+	body, _ := o["body"].(json.String)
+	b := string(body)
+	testing.expect(t, strings.contains(b, "**Actual:** ~/<path> failed"), b)
+	testing.expect(t, strings.contains(b, "**What was tried:** ran ~/<path>"), b)
+	testing.expect(t, strings.contains(b, "config in ~/<path> is stale"), b)
+	testing.expect(t, !strings.contains(b, "/Users/") && !strings.contains(b, "/home/") && !strings.contains(b, "proj/foo"), b)
+	if home != "" do testing.expect(t, !strings.contains(b, home), b)
+	if len(user) >= 2 do testing.expect(t, !strings.contains(b, user), b)
+}

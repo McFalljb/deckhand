@@ -39,6 +39,7 @@ Pi_Ext_Cand :: struct { path: string, filtered: bool }
 pi_prov_state: struct {
 	mu:                       sync.Mutex,
 	review_model, review_err: string,
+	review_err_ts:            i64, // unix seconds review_err was first set for review_model (0: none)
 }
 
 @(private = "package")
@@ -355,11 +356,14 @@ pi_provider_resolve_on_worker :: proc(model: string, env: Pi_Provider_Env, is_re
 	return ext_path, err
 }
 
-@(private = "file")
+@(private = "package")
 pi_provider_set_review_status :: proc(model, err_msg: string) {
 	h := runtime.heap_allocator()
 	sync.lock(&pi_prov_state.mu)
 	changed := pi_prov_state.review_model != model || pi_prov_state.review_err != err_msg
+	// since when: kept while the same model stays refused, whatever the message says now
+	if err_msg == "" do pi_prov_state.review_err_ts = 0
+	else if pi_prov_state.review_model != model || pi_prov_state.review_err == "" do pi_prov_state.review_err_ts = time.time_to_unix(time.now())
 	delete(pi_prov_state.review_model, h); delete(pi_prov_state.review_err, h)
 	pi_prov_state.review_model, pi_prov_state.review_err = strings.clone(model, h), strings.clone(err_msg, h)
 	sync.unlock(&pi_prov_state.mu)
@@ -370,15 +374,15 @@ pi_provider_set_review_status :: proc(model, err_msg: string) {
 pi_provider_clear_review_error :: proc() { pi_provider_set_review_status("", "") }
 
 @(private = "package")
-pi_provider_review_error_cached :: proc(alloc := context.temp_allocator) -> string {
+pi_provider_review_error_cached :: proc(alloc := context.temp_allocator) -> (msg: string, since_ts: i64) {
 	rm := review_effective_model()
-	if rm == "" do return ""
+	if rm == "" do return "", 0
 	sync.lock(&pi_prov_state.mu)
 	defer sync.unlock(&pi_prov_state.mu)
 	if pi_prov_state.review_model == rm && pi_prov_state.review_err != "" {
-		return fmt.aprintf("Reviews paused: %s", pi_prov_state.review_err, allocator = alloc)
+		return fmt.aprintf("Reviews paused: %s", pi_prov_state.review_err, allocator = alloc), pi_prov_state.review_err_ts
 	}
-	return ""
+	return "", 0
 }
 
 @(private = "package")
@@ -387,5 +391,6 @@ pi_provider_reset :: proc() {
 	sync.lock(&pi_prov_state.mu)
 	delete(pi_prov_state.review_model, h); pi_prov_state.review_model = ""
 	delete(pi_prov_state.review_err, h); pi_prov_state.review_err = ""
+	pi_prov_state.review_err_ts = 0
 	sync.unlock(&pi_prov_state.mu)
 }

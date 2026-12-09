@@ -306,7 +306,7 @@ Atlas_Health_Snapshot :: struct {
 	kind:                 string, // "ok" | "auth" | "failures" | "provider"
 	reason:               string,
 	consecutive_failures: int,
-	since_ts:             i64, // unix seconds the pause began (0: not paused, or a provider error)
+	since_ts:             i64, // unix seconds the pause began (0: not paused); a provider error: since it was first seen for this model
 }
 
 @(private = "file")
@@ -625,7 +625,7 @@ atlas_health_is_paused_for :: proc(model: string) -> bool {
 atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atlas_Health_Snapshot) {
 	active_model := atlas_effective_model()
 	if active_model == "" do active_model = investigator_effective_model()
-	prov_err := pi_provider_review_error_cached(context.temp_allocator)
+	prov_err, prov_since := pi_provider_review_error_cached(context.temp_allocator)
 
 	sync.lock(&atlas_health_state.mu)
 	apm := atlas_health_state.auth_paused_model != "" ? strings.clone(atlas_health_state.auth_paused_model, allocator) : ""
@@ -657,6 +657,7 @@ atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atl
 		snap.model = active_model != "" ? strings.clone(active_model, allocator) : ""
 		snap.auth_paused_model = ""
 		snap.kind = "provider"
+		snap.since_ts = prov_since
 		snap.reason = strings.clone(prov_err, allocator)
 		snap.consecutive_failures = (fm != "" && fm == active_model) ? cf : 0
 		return snap
@@ -715,13 +716,15 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 	}
 	cf := atlas_health_state.consecutive_failures
 
+	// One continuous pause of this model keeps when it began, even if its kind changes.
+	still_paused := atlas_health_state.auth_paused_model == m && atlas_health_state.kind != .Ok
 	if nd.kind == .Auth {
 		was_same := atlas_health_state.auth_paused_model == m && atlas_health_state.kind == .Auth
 		delete(atlas_health_state.auth_paused_model, h)
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Auth
-		if !was_same do atlas_health_state.paused_ts = time.time_to_unix(time.now())
+		if !still_paused do atlas_health_state.paused_ts = time.time_to_unix(time.now())
 		reason := fmt.tprintf("Atlas paused (%s): auth error: %s", m, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
@@ -735,7 +738,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Failures
-		if !was_same do atlas_health_state.paused_ts = time.time_to_unix(time.now())
+		if !still_paused do atlas_health_state.paused_ts = time.time_to_unix(time.now())
 		reason := fmt.tprintf("Atlas paused (%s): %d consecutive failures: %s", m, cf, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
@@ -758,6 +761,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 Atlas_Health_Retry :: struct {}
 
 atlas_health_retry_apply :: proc(c: Atlas_Health_Retry, caller: Caller) -> (Result, bool) {
+	if !memory_is_local_user(caller) do return fail("atlas_health_retry requires the local user"), false
 	before := atlas_health_snapshot(context.temp_allocator)
 	atlas_health_clear()
 	pi_provider_clear_review_error()

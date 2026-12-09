@@ -67,6 +67,7 @@ ATLAS_CASES_MAX_CASES :: 500
 ATLAS_CASES_MAX_BYTES :: 2 * 1024 * 1024
 ATLAS_CASES_MAX_ROOT_SESSIONS :: 32
 ATLAS_CASES_MAX_EVIDENCE_REFS :: 12
+ATLAS_CASES_MAX_LINKED_SESSIONS :: 4 // Fix Sessions that may read a Case (linked_session_ids)
 ATLAS_CASES_MAX_STAMPED_PAPERCUTS :: 500
 ATLAS_CASES_MAX_TARGET_MAPS :: 200
 ATLAS_CASES_PAPERCUT_PROMO_WINDOW_SECS :: 7 * 86400
@@ -113,7 +114,8 @@ Atlas_Case :: struct {
 	actual:                 string,
 	suggested_fix:          string,
 	last_verdict:           string,
-	linked_session_id:      string,
+	linked_session_id:      string, // the newest of linked_session_ids (kept for older readers)
+	linked_session_ids:     [dynamic]string, // Fix Sessions' pi session ids, newest first, <= ATLAS_CASES_MAX_LINKED_SESSIONS (additive)
 	linked_proposal_id:     string,
 	applied_ts:             i64,
 	applied_change_id:      u64,
@@ -329,6 +331,10 @@ atlas_case_clone :: proc(c: Atlas_Case, a: runtime.Allocator) -> Atlas_Case {
 	out.evidence_refs = make([dynamic]string, 0, len(c.evidence_refs), a)
 	for r in c.evidence_refs {
 		append(&out.evidence_refs, strings.clone(r, a))
+	}
+	out.linked_session_ids = make([dynamic]string, 0, len(c.linked_session_ids), a)
+	for id in c.linked_session_ids {
+		append(&out.linked_session_ids, strings.clone(id, a))
 	}
 	return out
 }
@@ -668,6 +674,12 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 				if rs, rsok := rv.(json.String); rsok do append(&raw_refs, string(rs))
 			}
 		}
+		raw_links := make([dynamic]string, context.temp_allocator)
+		if larr, lok := o["linked_session_ids"].(json.Array); lok {
+			for lv in larr {
+				if ls, lsok := lv.(json.String); lsok do append(&raw_links, string(ls))
+			}
+		}
 
 		c := Atlas_Case{
 			case_id                = cid,
@@ -701,6 +713,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 			suggested_fix          = str_of(o, "suggested_fix", allocator),
 			last_verdict           = str_of(o, "last_verdict", allocator),
 			linked_session_id      = str_of(o, "linked_session_id", allocator),
+			linked_session_ids     = atlas_cases_dedup_strings_bounded(raw_links[:], ATLAS_CASES_MAX_LINKED_SESSIONS, false, allocator),
 			linked_proposal_id     = str_of(o, "linked_proposal_id", allocator),
 			applied_ts             = i64_of(o, "applied_ts"),
 			applied_change_id      = u64_of(o, "applied_change_id"),
@@ -771,6 +784,14 @@ atlas_case_write_json :: proc(b: ^strings.Builder, c: Atlas_Case) {
 	strings.write_string(b, `,"suggested_fix":`); json_quote(b, c.suggested_fix)
 	strings.write_string(b, `,"last_verdict":`); json_quote(b, c.last_verdict)
 	strings.write_string(b, `,"linked_session_id":`); json_quote(b, c.linked_session_id)
+	if len(c.linked_session_ids) > 0 {
+		strings.write_string(b, `,"linked_session_ids":[`)
+		for id, i in c.linked_session_ids {
+			if i > 0 do strings.write_byte(b, ',')
+			json_quote(b, id)
+		}
+		strings.write_byte(b, ']')
+	}
 	strings.write_string(b, `,"linked_proposal_id":`); json_quote(b, c.linked_proposal_id)
 	fmt.sbprintf(b, `,"applied_ts":%d,"applied_change_id":%d,"verified_ts":%d`,
 		c.applied_ts, c.applied_change_id, c.verified_ts)
@@ -1007,6 +1028,7 @@ atlas_cases_upsert :: proc(
 			norm.status = existing.status
 			norm.last_verdict = existing.last_verdict
 			norm.linked_session_id = existing.linked_session_id
+			norm.linked_session_ids = existing.linked_session_ids
 			norm.linked_proposal_id = existing.linked_proposal_id
 			norm.applied_ts = existing.applied_ts
 			norm.applied_change_id = existing.applied_change_id
@@ -1434,14 +1456,52 @@ atlas_cases_set_linked_session :: proc(case_id, session_id: string, now_override
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
 	if lerr != "" do return false, lerr
 
+	sid := strings.trim_space(session_id)
 	for &c in store.cases {
 		if c.case_id == cid {
-			c.linked_session_id = strings.trim_space(session_id)
+			// newest first; a Case stored before the list keeps its one link as the next newest
+			ids := make([dynamic]string, 0, ATLAS_CASES_MAX_LINKED_SESSIONS, context.temp_allocator)
+			if sid != "" do append(&ids, sid)
+			olds := make([dynamic]string, 0, len(c.linked_session_ids) + 1, context.temp_allocator)
+			if c.linked_session_id != "" do append(&olds, c.linked_session_id) // also one an older build wrote alone
+			append(&olds, ..c.linked_session_ids[:])
+			for id in olds {
+				if id == sid || len(ids) >= ATLAS_CASES_MAX_LINKED_SESSIONS || slice.contains(ids[:], id) do continue
+				append(&ids, id)
+			}
+			c.linked_session_ids = ids
+			c.linked_session_id = len(ids) > 0 ? ids[0] : ""
 			c.updated_ts = now
 			return atlas_cases_store_save_locked(&store)
 		}
 	}
 	return false, "case not found"
+}
+
+// Takes a Fix Session's pi session off the Case again (it exited before it ever reported):
+// linked_session_id falls back to the next newest. ok false with err "": nothing to undo.
+@(private = "package")
+atlas_cases_unlink_session :: proc(case_id, session_id: string) -> (ok: bool, err: string) {
+	cid, sid := strings.trim_space(case_id), strings.trim_space(session_id)
+	if cid == "" || sid == "" do return false, ""
+
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+
+	for &c in store.cases {
+		if c.case_id != cid do continue
+		ids := make([dynamic]string, 0, len(c.linked_session_ids), context.temp_allocator)
+		for id in c.linked_session_ids do if id != sid do append(&ids, id)
+		if len(ids) == len(c.linked_session_ids) && c.linked_session_id != sid do return false, ""
+		c.linked_session_ids = ids
+		c.linked_session_id = len(ids) > 0 ? ids[0] : ""
+		c.updated_ts = time.time_to_unix(time.now())
+		return atlas_cases_store_save_locked(&store)
+	}
+	return false, ""
 }
 
 // Records a weekly-pass verification verdict (Spec §3.6.B) with the post-apply counter values.
@@ -1584,23 +1644,30 @@ atlas_cases_write_receipts_json :: proc(b: ^strings.Builder, cases: []Atlas_Case
 }
 
 // The honest empty state's data (PR 7): Cases whose fix is applied and waiting for the weekly
-// verification, with the days until its last verdict day (14 days after apply), soonest first.
+// verification, with the days until their verdict deadline (hygiene: day 7; others: day 14) and
+// awaiting_sweep once that is past, soonest deadline first.
 @(private = "package")
 atlas_cases_write_verifying_json :: proc(b: ^strings.Builder, cases: []Atlas_Case, now: i64) {
 	rows := make([dynamic]Atlas_Case, 0, 4, context.temp_allocator)
 	for c in cases do if c.status == "applied" && c.applied_ts > 0 do append(&rows, c)
 	slice.sort_by(rows[:], proc(a, b: Atlas_Case) -> bool {
-		if a.applied_ts != b.applied_ts do return a.applied_ts < b.applied_ts
+		da := a.applied_ts + (a.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
+		db := b.applied_ts + (b.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
+		if da != db do return da < db
 		return a.case_id < b.case_id
 	})
 	strings.write_byte(b, '[')
 	for c, i in rows {
 		if i > 0 do strings.write_byte(b, ',')
-		left := c.applied_ts + 14 * 86400 - now
+		// The weekly pass's clock (curator_sweep.odin): a hygiene Case is decided at day 7; any other
+		// is evaluated from day 7 and decided by day 14 at the latest (inconclusive then). Past its
+		// deadline it waits for the next weekly pass.
+		deadline := c.applied_ts + (c.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
+		left := deadline - now
 		days_left := left <= 0 ? 0 : int((left + 86399) / 86400)
 		strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
 		strings.write_string(b, `,"title":`); json_quote(b, c.title)
-		fmt.sbprintf(b, `,"applied_ts":%d,"days_left":%d}}`, c.applied_ts, days_left)
+		fmt.sbprintf(b, `,"applied_ts":%d,"days_left":%d,"awaiting_sweep":%v}}`, c.applied_ts, days_left, left <= 0)
 	}
 	strings.write_byte(b, ']')
 }
@@ -3023,6 +3090,9 @@ atlas_case_get_apply :: proc(c: Atlas_Case_Get, caller: Caller) -> (Result, bool
 		} else if item.linked_session_id != "" &&
 		          (item.linked_session_id == s.pi_session_id || item.linked_session_id == sid_num) {
 			allowed = true
+		} else {
+			// any Fix Session still linked (a second open must not lock out the first)
+			for id in item.linked_session_ids do if id == s.pi_session_id || id == sid_num do allowed = true
 		}
 		if !allowed {
 			return fail("case is out of scope for this project session"), false
@@ -3119,6 +3189,14 @@ atlas_case_get_apply :: proc(c: Atlas_Case_Get, caller: Caller) -> (Result, bool
 	strings.write_string(&b, `,"suggested_fix":`); json_quote(&b, suggested_fix)
 	strings.write_string(&b, `,"last_verdict":`); json_quote(&b, last_verdict)
 	strings.write_string(&b, `,"linked_session_id":`); json_quote(&b, linked_session_id)
+	strings.write_string(&b, `,"linked_session_ids":[`)
+	for id, i in item.linked_session_ids {
+		clean_id, e_id := atlas_case_safe_field("linked_session_ids", id)
+		if e_id != "" do return fail(e_id), false
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, clean_id)
+	}
+	strings.write_string(&b, `]`)
 	strings.write_string(&b, `,"linked_proposal_id":`); json_quote(&b, linked_proposal_id)
 	fmt.sbprintf(&b, `,"applied_ts":%d,"applied_change_id":%d,"verified_ts":%d`,
 		item.applied_ts, item.applied_change_id, item.verified_ts)
@@ -3196,9 +3274,81 @@ atlas_case_resolve_apply :: proc(c: Atlas_Case_Resolve, caller: Caller) -> (Resu
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+// Home-folder paths and the login name out of an issue draft's free text (temp): a path under a home
+// folder (`/Users/<name>/…`, `/home/<name>/…`, this Mac's $HOME, `$HOME/…`, `~/…`) becomes
+// `~/<path>` (`~` for the home folder itself) and the login name (the home folder's name) as a
+// whole word `<user>`.
+// Other absolute paths are left as they are.
+@(private = "package")
+atlas_issue_redact_paths :: proc(s: string) -> string {
+	STOPS :: " \t\n\"'`()[]<>,;"
+	path_char :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' || c == '~' || c == '$'
+	}
+	word_char :: proc(c: u8) -> bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+	}
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	user := home == "" ? "" : filepath.base(home) // the home folder's name: the login name on a Mac
+	b := strings.builder_make(context.temp_allocator)
+	i := 0
+	for i < len(s) {
+		rest := s[i:]
+		plen := 0 // the home prefix at i
+		if i == 0 || !path_char(s[i - 1]) {
+			ends_at :: proc(rest: string, n: int) -> bool {return n == len(rest) || rest[n] == '/' || strings.index_byte(STOPS, rest[n]) >= 0}
+			if len(home) > 1 && strings.has_prefix(rest, home) && ends_at(rest, len(home)) {
+				plen = len(home)
+			} else if strings.has_prefix(rest, "${HOME}") && ends_at(rest, 7) {
+				plen = 7
+			} else if strings.has_prefix(rest, "$HOME") && ends_at(rest, 5) {
+				plen = 5
+			} else if strings.has_prefix(rest, "~/") {
+				plen = 1
+			} else {
+				for root in ([]string{"/Users/", "/home/"}) {
+					if !strings.has_prefix(rest, root) do continue
+					n := len(root)
+					for n < len(rest) && rest[n] != '/' && strings.index_byte(STOPS, rest[n]) < 0 do n += 1
+					if n > len(root) do plen = n
+				}
+			}
+		}
+		if plen == 0 {
+			strings.write_byte(&b, s[i])
+			i += 1
+			continue
+		}
+		end := plen
+		for end < len(rest) && strings.index_byte(STOPS, rest[end]) < 0 do end += 1
+		for end > plen && (rest[end - 1] == '.' || rest[end - 1] == ':') do end -= 1 // a sentence's end stays
+		strings.write_string(&b, strings.trim_right(rest[plen:end], "/") == "" ? "~" : "~/<path>")
+		i += end
+	}
+	out := strings.to_string(b)
+	if len(user) < 2 do return out
+	ub := strings.builder_make(context.temp_allocator)
+	j := 0
+	for j < len(out) {
+		k := strings.index(out[j:], user)
+		if k < 0 {
+			strings.write_string(&ub, out[j:])
+			break
+		}
+		at := j + k
+		after := at + len(user)
+		whole := (at == 0 || !word_char(out[at - 1])) && (after == len(out) || !word_char(out[after]))
+		strings.write_string(&ub, out[j:at])
+		strings.write_string(&ub, whole ? "<user>" : user)
+		j = after
+	}
+	return strings.to_string(ub)
+}
+
 // A summary of a deckhand-targeted Case for the user to copy into an issue (spec §4 #6). Read-only:
-// nothing is posted or written. Every field is re-scanned (fail closed) and secret-redacted; no
-// session handles, paths or project names go in (they mean nothing outside this Mac).
+// nothing is posted or written. Every field is re-scanned (fail closed) and secret-redacted, and the
+// free text has home-folder paths and the login name taken out (atlas_issue_redact_paths); session
+// handles, evidence refs, ids and project names are never put in. Other text is the Case's own.
 atlas_case_issue_draft_apply :: proc(c: Atlas_Case_Issue_Draft, caller: Caller) -> (Result, bool) {
 	if caller.kind == .Mod do return fail("atlas_case_issue_draft is not allowed for mods"), false
 	cid := strings.trim_space(c.case_id)
@@ -3211,7 +3361,7 @@ atlas_case_issue_draft_apply :: proc(c: Atlas_Case_Issue_Draft, caller: Caller) 
 		if err^ != "" do return ""
 		clean, e := atlas_case_safe_field(label, raw)
 		if e != "" do err^ = e
-		return one_line(clean, context.temp_allocator)
+		return one_line(atlas_issue_redact_paths(clean), context.temp_allocator)
 	}
 	err := ""
 	title := f("title", item.title, &err)

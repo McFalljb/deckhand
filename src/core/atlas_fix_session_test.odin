@@ -355,3 +355,220 @@ atlas_fix_session_paste_text_strips_controls :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(atlas_fix_pending), 1) do return
 	testing.expect(t, !strings.contains(atlas_fix_pending[0].text, "\x1b") && !strings.contains(atlas_fix_pending[0].text, "\r"), atlas_fix_pending[0].text)
 }
+
+// ---- the delivery path, recorded (atlas_fix_test_hooks) ----
+
+@(private = "file")
+Fix_Rec :: struct {
+	running, paste_on: bool,
+	pastes:            [dynamic]string,
+	submits:           int,
+	fallbacks:         [dynamic]string,
+}
+
+@(private = "file")
+fix_rec: Fix_Rec
+
+@(private = "file")
+fix_hooks_on :: proc() {
+	fix_rec = {pastes = make([dynamic]string, runtime.heap_allocator()), fallbacks = make([dynamic]string, runtime.heap_allocator())}
+	atlas_fix_test_hooks = {
+		term = proc(tab: u64) -> (running, paste_on: bool) {return fix_rec.running, fix_rec.paste_on},
+		paste = proc(tab: u64, text: string, submit: bool) {
+			append(&fix_rec.pastes, strings.clone(text, runtime.heap_allocator()))
+			if submit do fix_rec.submits += 1
+		},
+		fallback = proc(text, why: string) {append(&fix_rec.fallbacks, strings.clone(why, runtime.heap_allocator()))},
+	}
+}
+
+@(private = "file")
+fix_hooks_off :: proc() {
+	atlas_fix_test_hooks = {}
+	for s in fix_rec.pastes do delete(s, runtime.heap_allocator())
+	for s in fix_rec.fallbacks do delete(s, runtime.heap_allocator())
+	delete(fix_rec.pastes)
+	delete(fix_rec.fallbacks)
+	fix_rec = {}
+}
+
+// Preview, then open in project_id: the open session and its pi tab.
+@(private = "file")
+fix_open :: proc(t: ^testing.T, cid: string, project_id: u64, loc := #caller_location) -> (s: ^Open_Session, tab: u64, prompt: string, ok: bool) {
+	r, obj := fix_preview(t, cid)
+	if !testing.expectf(t, r.ok, "preview: %s", r.error, loc = loc) do return
+	p, _ := obj["prompt"].(json.String)
+	hash, _ := obj["prompt_hash"].(json.String)
+	ro := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = project_id, expected_prompt_hash = string(hash)}, FIX_UI)
+	if !testing.expectf(t, ro.ok, "open in %d: %s", project_id, ro.error, loc = loc) do return
+	schema_required_keys_present(t, "atlas_fix_session_preview", r.data, loc = loc)
+	schema_required_keys_present(t, "atlas_fix_session_open", ro.data, loc = loc)
+	s = find_session(ro.created_id)
+	if !testing.expect(t, s != nil, "the open session", loc = loc) do return
+	return s, s.active_tab, string(p), true
+}
+
+@(private = "file")
+fix_tab_ptr :: proc(tab: u64) -> ^Tab {
+	_, tp, _ := find_tab(tab)
+	return tp
+}
+
+// The real path: the pending text goes in once pi reported and its input takes a bracketed paste,
+// exactly once and never submitted; the deadline, pi exiting and a stop say so (clipboard).
+@(test)
+atlas_fix_session_delivery_path :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	cid := fix_case(t, "deliver", true)
+	s, tab, prompt, ok := fix_open(t, cid, 3)
+	if !ok do return
+	_ = s
+	fix_rec.running = true
+	// pi has not reported: no paste, even with paste mode on.
+	fix_rec.paste_on = true
+	atlas_fix_pending_tick(time.tick_now())
+	testing.expect_value(t, len(fix_rec.pastes), 0)
+	testing.expect_value(t, len(atlas_fix_pending), 1)
+	// pi reported, its input takes no bracketed paste (2004 off): no paste.
+	fix_rec.paste_on = false
+	sr := run_command(Pi_Status_Update{tab_id = tab, agent = .Idle}, Caller{kind = .Panel, tab_id = tab})
+	testing.expectf(t, sr.ok, "status: %s", sr.error)
+	atlas_fix_pending_tick(time.tick_now())
+	testing.expect_value(t, len(fix_rec.pastes), 0)
+	testing.expect_value(t, len(fix_rec.fallbacks), 0)
+	if !testing.expect_value(t, len(atlas_fix_pending), 1) do return
+	testing.expect(t, atlas_fix_pending[0].ready, "ready once pi reported")
+	// 2004 on: exactly one paste, the sanitised text, never submitted.
+	fix_rec.paste_on = true
+	atlas_fix_pending_tick(time.tick_now())
+	if !testing.expect_value(t, len(fix_rec.pastes), 1) do return
+	testing.expect_value(t, fix_rec.pastes[0], atlas_fix_paste_text(prompt))
+	testing.expect_value(t, fix_rec.submits, 0)
+	testing.expect_value(t, len(atlas_fix_pending), 0)
+	atlas_fix_pending_tick(time.tick_now())
+	testing.expect_value(t, len(fix_rec.pastes), 1) // a second tick never pastes again
+	testing.expect_value(t, len(fix_rec.fallbacks), 0)
+
+	// The deadline: pi never reported → the clipboard fallback, no paste.
+	_, _, _, ok2 := fix_open(t, cid, 3)
+	if !ok2 do return
+	if !testing.expect_value(t, len(atlas_fix_pending), 1) do return
+	atlas_fix_pending_tick(time.tick_add(atlas_fix_pending[0].deadline, time.Second))
+	testing.expect_value(t, len(atlas_fix_pending), 0)
+	testing.expect_value(t, len(fix_rec.pastes), 1)
+	if testing.expect_value(t, len(fix_rec.fallbacks), 1) do testing.expect_value(t, fix_rec.fallbacks[0], "its pi took too long to start")
+
+	// pi exits on its own (Tab_Exited): dropped, said.
+	_, tab3, _, ok3 := fix_open(t, cid, 3)
+	if !ok3 do return
+	er := run_command(Tab_Exited{tab_id = tab3}, Caller{kind = .Internal})
+	testing.expectf(t, er.ok, "tab_exited: %s", er.error)
+	testing.expect_value(t, len(atlas_fix_pending), 0)
+	if testing.expect_value(t, len(fix_rec.fallbacks), 2) do testing.expect_value(t, fix_rec.fallbacks[1], "its pi exited")
+
+	// Deckhand stops the pi (hot reload): dropped, said.
+	_, tab4, _, ok4 := fix_open(t, cid, 3)
+	if !ok4 do return
+	tp := fix_tab_ptr(tab4)
+	if !testing.expect(t, tp != nil, "the pi tab") do return
+	_ = stop_pi_tab(tp)
+	testing.expect_value(t, len(atlas_fix_pending), 0)
+	testing.expect_value(t, len(fix_rec.fallbacks), 3)
+	testing.expect_value(t, len(fix_rec.pastes), 1)
+}
+
+// The user closes the Fix Session before its text went in: dropped silently (no clipboard, no
+// toast or notice), and the same Case opens again at once.
+@(test)
+atlas_fix_session_user_close_drops_silently :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	cid := fix_case(t, "close", true)
+	s, _, _, ok := fix_open(t, cid, 3)
+	if !ok do return
+	if !testing.expect_value(t, len(atlas_fix_pending), 1) do return
+	close_session(s.id, FIX_UI, "user")
+	testing.expect_value(t, len(atlas_fix_pending), 0)
+	testing.expect_value(t, len(fix_rec.fallbacks), 0) // clipboard untouched, nothing said
+	_, _, _, ok2 := fix_open(t, cid, 3) // not "still opening"
+	testing.expect(t, ok2, "the same Case opens again at once")
+	testing.expect_value(t, len(fix_rec.fallbacks), 0)
+}
+
+// Each open adds its pi session to linked_session_ids (at most 4, newest first; linked_session_id
+// = the newest), so an earlier Fix Session in another project still reads its Case; a Fix Session
+// whose pi exits before it ever reported is unlinked again.
+@(test)
+atlas_fix_session_linked_session_ids :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+	proj_c := fmt.tprintf("%s/work/third", e.root)
+	_ = os.make_directory_all(proj_c)
+	append(&state.projects, Project{id = 7, cwd = proj_c, label = "third", group = .Projects})
+	cid := fix_case(t, "linked", true) // origin project 4: projects 3 and 7 read it only through a link
+	fix_rec.running, fix_rec.paste_on = true, true
+	deliver :: proc(t: ^testing.T, tab: u64) {
+		_ = run_command(Pi_Status_Update{tab_id = tab, agent = .Idle}, Caller{kind = .Panel, tab_id = tab})
+		testing.expect_value(t, len(atlas_fix_pending), 0)
+	}
+	reads :: proc(cid: string, tab: u64) -> bool {
+		r, _ := atlas_case_get_apply(Atlas_Case_Get{case_id = cid}, Caller{kind = .Panel, tab_id = tab})
+		return r.ok
+	}
+	links :: proc(t: ^testing.T, cid: string) -> (ids: [dynamic]string) {
+		ids = make([dynamic]string, context.temp_allocator)
+		r := run_command(Atlas_Case_Get{case_id = cid}, Caller{kind = .UI})
+		v, _ := jg.parse_string(r.data, .JSON, true, context.temp_allocator)
+		o, _ := v.(json.Object)
+		co, _ := o["case"].(json.Object)
+		if len(co) == 0 do co = o
+		arr, _ := co["linked_session_ids"].(json.Array)
+		for x in arr do if s, is_s := x.(json.String); is_s do append(&ids, string(s))
+		return
+	}
+	s1, tab1, _, ok1 := fix_open(t, cid, 3)
+	if !ok1 do return
+	deliver(t, tab1)
+	s2, tab2, _, ok2 := fix_open(t, cid, 7)
+	if !ok2 do return
+	deliver(t, tab2)
+	testing.expect(t, reads(cid, tab1), "the first Fix Session (project 3) still reads its Case after a second open")
+	testing.expect(t, reads(cid, tab2), "the second Fix Session (project 7) reads it")
+	c, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c.linked_session_id, s2.pi_session_id)
+	l := links(t, cid)
+	if testing.expect_value(t, len(l), 2) {
+		testing.expect_value(t, l[0], s2.pi_session_id)
+		testing.expect_value(t, l[1], s1.pi_session_id)
+	}
+
+	// A third whose pi exits before it ever reported: unlinked, the previous one is back.
+	_, tab3, _, ok3 := fix_open(t, cid, 3)
+	if !ok3 do return
+	_ = run_command(Tab_Exited{tab_id = tab3}, Caller{kind = .Internal})
+	c3, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c3.linked_session_id, s2.pi_session_id)
+	testing.expect(t, !reads(cid, tab3), "an unlinked session no longer reads the Case")
+	testing.expect_value(t, len(links(t, cid)), 2)
+
+	// At most 4: the oldest falls off.
+	for _ in 0 ..< 3 {
+		_, tn, _, okn := fix_open(t, cid, 7)
+		if !okn do return
+		deliver(t, tn)
+	}
+	l4 := links(t, cid)
+	testing.expect_value(t, len(l4), 4)
+	testing.expect(t, !reads(cid, tab1), "the oldest link fell off")
+	testing.expect(t, reads(cid, tab2), "the 4 newest still read it")
+}

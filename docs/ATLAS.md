@@ -748,15 +748,17 @@ controlled by the local user from the Atlas Page and CLI.
   archive batch, so the batch is the last write to each Recall file and stays undoable.
 - **Atlas page data and Open Fix Session** (Harness v3 PR 7; `src/core/atlas_fix_session.odin`,
   `atlas_runner.odin`, `atlas_overview.odin`, `atlas_cases.odin`, `pending_proposals.odin`):
-  additive data for the redesigned page. `harness_health.since_ts` dates a pause and
-  `atlas_health_retry` clears it (no run starts; Switch Model is `set_atlas_model`). Each
+  additive data for the redesigned page. `harness_health.since_ts` dates a pause (kept while the
+  same model stays paused, whatever its kind; a provider error's from when it was first seen) and
+  `atlas_health_retry` (`User_Here`) clears it (no run starts; Switch Model is `set_atlas_model`). Each
   `proposal_list` item from a Case carries a `case` card (`friction_minutes`, distinct sessions and
   projects, `sess_#turn` refs, target, `core_stamped`, counter query, baseline and a `watching`
   line). `atlas_overview` and `atlas_cases_list` return `verifying` (`applied` Cases with
-  `days_left` of the 14-day window) for the Inbox empty state; muted Cases stay on
+  `days_left` to the weekly pass's deadline: day 7 for hygiene, day 14 otherwise; `awaiting_sweep`
+  past it) for the Inbox empty state; muted Cases stay on
   `atlas_cases_list include_muted` / `atlas_case_unmute` (a tier-1 Case cannot be muted; a `>= 2x`
-  rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, redacted issue text for a
-  `deckhand`-targeted Case and posts nothing. Open Fix Session is for `core_stamped` Cases only
+  rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, secret-redacted issue text for a
+  `deckhand`-targeted Case, home paths as `~/<path>` and the login name as `<user>`, and posts nothing. Open Fix Session is for `core_stamped` Cases only
   (anything else: "Unverified source"): `atlas_fix_session_preview` (`User`, read-only) re-scans
   every Case field, builds a fixed template that quotes only the title, target and evidence refs
   inside a data fence (never `suggested_fix`) and returns its hash plus the registered local
@@ -764,9 +766,10 @@ controlled by the local user from the Atlas Page and CLI.
   still names the same folder; a `tool` target is never auto-mapped). `atlas_fix_session_open`
   (`User_Here`) rebuilds the template and refuses a changed hash before it opens a fresh pi session
   in that project, then bracketed-pastes the text with every control character but `\n` stripped
-  and never submits it (at most 4 pending opens, dropped on exit, stop or a 30 s timeout; else the
-  text goes to the clipboard with a toast), and records `linked_session_id` only once the tab
-  exists. The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
+  and never submits it (at most 4 pending opens; an exit, stop or 30 s timeout puts the text on the clipboard with a
+  toast, a user close drops it silently), and adds the session to `linked_session_ids` (4 newest;
+  `linked_session_id` = newest) only once the tab exists, unlinking a pi that exited before it
+  reported. Neither preview nor issue draft is broadcast in an event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
   Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
   retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
   are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.

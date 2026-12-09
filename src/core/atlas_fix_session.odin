@@ -9,7 +9,8 @@ package core
 //   atlas_fix_session_open {case_id, project_id, expected_prompt_hash}   (.User_Here): rebuilds
 //       the text, refuses a different hash, starts pi in the project (as New_Chat does), pastes
 //       the text once pi's input takes a bracketed paste (as Send to Atlas does, never submitted),
-//       records linked_session_id on the Case and remembers (target_kind, target_name) → project.
+//       links the new pi session to the Case (linked_session_ids, newest first, at most 4;
+//       linked_session_id = the newest) and remembers (target_kind, target_name) → project.
 //
 // The rules: only a core_stamped Case (never "Unverified source"); every Case text field is
 // re-scanned with memory_scan_write_text when the text is built (fail closed); the Case's words
@@ -194,9 +195,10 @@ atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller) 
 		tab      = tab,
 		case_id  = strings.clone(plan.case_id),
 		text     = strings.clone(plan.text),
+		pi_sid   = strings.clone(pi_sid),
 		deadline = time.tick_add(time.tick_now(), ATLAS_FIX_PENDING_WAIT),
 	})
-	// Only once the session really exists: close the loop for verification.
+	// Only once the session really exists: its pi may read the Case (linked_session_ids).
 	if ok, lerr := atlas_cases_set_linked_session(plan.case_id, pi_sid); !ok do log_fln("Deckhand: Fix Session: linked_session_id not recorded: %s", lerr)
 	if plan.target_kind != "tool" {
 		_, _ = atlas_cases_set_target_project_map(plan.target_kind, plan.target_name, p.id, p.cwd)
@@ -216,6 +218,7 @@ Atlas_Fix_Pending :: struct {
 	tab:      u64,
 	case_id:  string, // owned
 	text:     string, // owned
+	pi_sid:   string, // owned: the pi session linked to the Case at open
 	deadline: time.Tick,
 	ready:    bool, // pi reported (its first status); pasted once its input takes a bracketed paste
 }
@@ -233,11 +236,34 @@ atlas_fix_pending_take :: proc(i: int) -> Atlas_Fix_Pending {
 atlas_fix_pending_free :: proc(e: Atlas_Fix_Pending) {
 	delete(e.case_id)
 	delete(e.text)
+	delete(e.pi_sid)
+}
+
+// Test seam (all nil outside tests): the tab's terminal as the paste sees it, the paste and the
+// clipboard fallback, recorded instead of done.
+Atlas_Fix_Test_Hooks :: struct {
+	term:     proc(tab: u64) -> (running, paste_on: bool),
+	paste:    proc(tab: u64, text: string, submit: bool),
+	fallback: proc(text, why: string),
+}
+atlas_fix_test_hooks: Atlas_Fix_Test_Hooks
+
+// Whether the tab's pi runs and its input takes a bracketed paste now.
+@(private = "file")
+atlas_fix_takes_paste :: proc(tab: u64) -> (running, paste_on: bool) {
+	if atlas_fix_test_hooks.term != nil do return atlas_fix_test_hooks.term(tab)
+	t := term_of(tab)
+	if t == nil || !t.running do return false, false
+	return true, mode_on(t, 2004)
 }
 
 // Text that could not go in: on the clipboard, and said.
 @(private = "file")
 atlas_fix_failed :: proc(text, why: string) {
+	if atlas_fix_test_hooks.fallback != nil {
+		atlas_fix_test_hooks.fallback(text, why)
+		return
+	}
 	window_clipboard_set(text)
 	notify_failed("Open Fix Session", fmt.tprintf("%s: copied to the clipboard", why))
 	window_toast(fmt.tprintf("Open Fix Session: %s: copied to the clipboard", why), err = true)
@@ -246,10 +272,15 @@ atlas_fix_failed :: proc(text, why: string) {
 // Pastes into the tab's pi input, never submitting it; "" = in, else why not.
 @(private = "file")
 atlas_fix_deliver :: proc(tab: u64, text: string) -> string {
-	t := term_of(tab)
-	if t == nil || !t.running do return "its pi is not running"
-	if !mode_on(t, 2004) do return "its input does not take pasted text now" // without bracketed paste a newline would send
-	term_paste(t, atlas_fix_paste_text(text)) // submit stays false
+	running, paste_on := atlas_fix_takes_paste(tab)
+	if !running do return "its pi is not running"
+	if !paste_on do return "its input does not take pasted text now" // without bracketed paste a newline would send
+	clean := atlas_fix_paste_text(text)
+	if atlas_fix_test_hooks.paste != nil {
+		atlas_fix_test_hooks.paste(tab, clean, false)
+		return ""
+	}
+	term_paste(term_of(tab), clean) // submit stays false
 	return ""
 }
 
@@ -264,8 +295,7 @@ atlas_fix_pending_status :: proc(tab: u64, waiting: bool) {
 			return
 		}
 		atlas_fix_pending[i].ready = true
-		t := term_of(tab)
-		if t != nil && t.running && mode_on(t, 2004) {
+		if running, paste_on := atlas_fix_takes_paste(tab); running && paste_on {
 			x := atlas_fix_pending_take(i)
 			defer atlas_fix_pending_free(x)
 			if why := atlas_fix_deliver(x.tab, x.text); why != "" do atlas_fix_failed(x.text, why)
@@ -274,13 +304,28 @@ atlas_fix_pending_status :: proc(tab: u64, waiting: bool) {
 	}
 }
 
-// The tab's pi exited or was stopped before its text went in.
-atlas_fix_pending_drop :: proc(tab: u64) {
+// The tab's pi exited (exited: on its own, Tab_Exited) or was stopped before its text went in: the
+// text goes to the clipboard. A pi that exited before it ever reported never was a Fix Session,
+// so its session is unlinked from the Case again.
+atlas_fix_pending_drop :: proc(tab: u64, exited := false) {
 	for e, i in atlas_fix_pending {
 		if e.tab != tab do continue
 		x := atlas_fix_pending_take(i)
 		defer atlas_fix_pending_free(x)
+		if exited && !x.ready {
+			if ok, err := atlas_cases_unlink_session(x.case_id, x.pi_sid); !ok && err != "" do log_fln("Deckhand: Fix Session: unlink: %s", err)
+		}
 		atlas_fix_failed(x.text, "its pi exited")
+		return
+	}
+}
+
+// The user closed the tab (or its session) before the text went in: dropped, nothing said and the
+// clipboard left alone; the same Case may open again at once.
+atlas_fix_pending_forget :: proc(tab: u64) {
+	for e, i in atlas_fix_pending {
+		if e.tab != tab do continue
+		atlas_fix_pending_free(atlas_fix_pending_take(i))
 		return
 	}
 }
@@ -292,7 +337,7 @@ atlas_fix_pending_tick :: proc(now := time.Tick{}) {
 	for i := len(atlas_fix_pending) - 1; i >= 0; i -= 1 {
 		e := atlas_fix_pending[i]
 		if e.ready {
-			if t := term_of(e.tab); t != nil && t.running && mode_on(t, 2004) {
+			if running, paste_on := atlas_fix_takes_paste(e.tab); running && paste_on {
 				x := atlas_fix_pending_take(i)
 				defer atlas_fix_pending_free(x)
 				if why := atlas_fix_deliver(x.tab, x.text); why != "" do atlas_fix_failed(x.text, why)

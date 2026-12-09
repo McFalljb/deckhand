@@ -9,6 +9,7 @@ package main
 // the drawer always holds the text Open would send; nothing depends on the reason's wording.
 // Changing the project previews again too.
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:strconv"
@@ -215,8 +216,9 @@ atlas_fix_click :: proc(h: Hit_Atlas) -> bool {
 			break
 		}
 		if atlas_op_in_flight(.Fix_Session_Open) do break // its reply decides first
+		if !atlas_cases_drawer_mine() do break // another view's form stays (closed with Esc or its Cancel)
 		cid := strings.clone(c.case_id, context.temp_allocator)
-		atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone(cid)})
+		atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone(cid, runtime.heap_allocator())})
 		atlas_fix_preview(cid, 0)
 	case .Case_Fix_Project_Pick:
 		if f.has_preview && len(f.preview.projects) > 0 && !atlas_op_in_flight(.Fix_Session_Open) {

@@ -52,6 +52,7 @@ Atlas_Wire_Problem_Occurrence :: struct {
 ATLAS_PRUNE_DAYS := [4]int{30, 60, 90, 180}
 ATLAS_PROB_OCC_PAGE :: 10
 ATLAS_PROB_DAYS :: 30 // a detector Case's Problem details: its rows and occurrences over the last 30 days
+ATLAS_PROB_LIMIT :: 25 // Problem details: the detector's top rows read
 
 // ---- Cleanup ----
 
@@ -66,7 +67,7 @@ atlas_insights_cleanup :: proc() {
 // ---- Problems & Curator resource builders/appliers ----
 
 atlas_problems_make_cmd :: proc() -> core.Command {
-	return core.Atlas_Problems{days = ATLAS_PROB_DAYS, detector = atlas_cases_details_detector(), limit = 25}
+	return core.Atlas_Problems{days = ATLAS_PROB_DAYS, detector = atlas_cases_details_detector(), limit = ATLAS_PROB_LIMIT}
 }
 
 atlas_problems_apply :: proc(r: core.Result) {
@@ -252,7 +253,7 @@ atlas_prob_details_box :: proc(idx: int, p: ^core.Atlas_Wire_Problem, w: f32) {
 		if p == nil {
 			msg := "No detector rows for this Case in the last 30 days."
 			if p_slot.load.async.active do msg = "Loading problem details…"
-			else if len(atlas_page.problems.problems) > 0 do msg = "Not in the top 25 detector rows for the last 30 days."
+			else if len(atlas_page.problems.problems) >= ATLAS_PROB_LIMIT do msg = "Not in the top 25 detector rows for the last 30 days." // fewer: none is its
 			clay.TextDynamic(msg, txt_single(th.text_muted, FONT_UI_SMALL))
 			return
 		}

@@ -208,8 +208,9 @@ test("Skills (phone): the list screen, then an item's screen with Back in the ph
   assert.match(css, /--tap: 44px/);
   assert.match(css, /\.settings-phone \.set-md-item \.set-md-page > \.atlas-panel-bar \{ display: none; \}/);
   assert.match(css, /\.settings-phone \.set-row\.missing-projects \.btn \{[^}]*min-height: var\(--tap\)/);
-  // long text: a box of bounded height that scrolls natively; the panes scroll on their own
-  assert.match(css, /\.set-md-scroll \{[^}]*max-height: clamp\([^}]*overflow: auto/);
+  // long text: in the detail's own scroll, never a scroller of its own; the panes scroll on their own
+  assert.match(css, /\.set-md-long \{/);
+  assert.doesNotMatch(css, /\.set-md-long \{[^}]*(max-height|overflow:|overflow-y|overscroll-behavior)/);
   assert.match(css, /\.set-md-list, \.set-md-detail \{[^}]*overflow-y: auto/);
   assert.match(css, /\.set-col\.md \{[^}]*width: min\(1280px, 100%\)/);
 });
@@ -227,7 +228,7 @@ test("Subagents: rows lead with the slug; details carry model, thinking, harness
     assert.equal(text(root.one("set-md-title")), "my-helper");
     const facts = text(root.one("set-md-facts"));
     for (const f of ["Slug", "Title", "The my-helper title", "Model", "openai/gpt", "Thinking", "Harnesses", "Claude", "Skills", "release-notes", "MCP", "github"]) assert.ok(facts.includes(f), `the facts say ${f}`);
-    assert.ok(has(root.one("set-md-scroll")), "its .md in a scroll box");
+    assert.ok(has(root.one("set-md-long")), "its .md, all of it");
     assert.deepEqual(headActions(root).map((a) => `${a.label}:${a.disabled}`), ["Clone…:true", "Delete…:true"]);
     chip(root, "Archived (1)")!.click();
     await flush();

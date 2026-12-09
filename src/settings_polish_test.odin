@@ -220,10 +220,15 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 					lv, _ := pt_box("sp_md_list", int(core.Setting_Section.Policies))
 					testing.expectf(t, pt_within(row, lv), "%s: the last row %v kept in view in %v", where_, row, lv)
 				}
+				// the 60-line nudge, last, in the detail's own scroll: at its end the nudge ends it, not cut
+				testing.expectf(t, !clay.GetScrollContainerData(clay.ID("sp_pol_nudge")).found, "%s: the nudge has no scroll of its own", where_)
+				if nsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); nsc.found do nsc.scrollPosition.y = -100000
+				pt_lay(w, h)
 				nb, nok := pt_box("sp_pol_nudge")
-				testing.expectf(t, nok && nb.height <= sp_scroll_box_h() + 0.5, "%s: the nudge text in its scroll box (%v)", where_, nb)
-				xsc := clay.GetScrollContainerData(clay.ID("sp_pol_nudge"))
-				testing.expectf(t, xsc.found && xsc.contentDimensions.height > xsc.scrollContainerDimensions.height, "%s: the 60-line nudge scrolls, not cut", where_)
+				ndv, _ := pt_box("sp_md_detail", int(core.Setting_Section.Policies))
+				testing.expectf(t, nok && nb.height > 60 * px(10) && nb.y + nb.height <= ndv.y + ndv.height + 0.5 && ndv.y + ndv.height - (nb.y + nb.height) < px(SP_3), "%s: the whole nudge %v ends the detail %v", where_, nb, ndv)
+				scroll_reset(sp_md_scroll_id(.Detail))
+				pt_lay(w, h)
 				edit_y, _ := pt_box("sp_pol_edit_btn")
 				lp, _ := pt_box("sp_md_listpane")
 				dp, _ := pt_box("sp_md_detailpane")

@@ -245,12 +245,22 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 					b, bok := sk_box(id)
 					testing.expectf(t, bok && sk_within(b, dp) && sk_within(b, win), "%s: %s %v in the pinned header, in view", where_, id, b)
 				}
+				// the body in the detail's own scroll, last, below GOVERNANCE and VERIFY & LINT
+				dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+				testing.expectf(t, dsc.found && dsc.contentDimensions.height > 400 * px(10), "%s: all 400 lines in the detail's scroll (%v)", where_, dsc.contentDimensions.height)
+				testing.expectf(t, !clay.GetScrollContainerData(clay.ID("sp_sk_body")).found, "%s: the body has no scroll of its own", where_)
 				box, xok := sk_box("sp_sk_body")
-				testing.expectf(t, xok && box.height <= sp_scroll_box_h() + 0.5, "%s: the body in a scroll box (%v)", where_, box)
-				xsc := clay.GetScrollContainerData(clay.ID("sp_sk_body"))
-				testing.expectf(t, xsc.found && xsc.contentDimensions.height > 400 * px(10), "%s: all 400 lines in the box (%v)", where_, xsc.contentDimensions.height)
+				pin, pok := sk_box("sp_sk_pin")
+				lint, lok2 := sk_box("sp_sk_lint")
+				testing.expectf(t, xok && pok && lok2 && pin.y < box.y && lint.y < box.y, "%s: GOVERNANCE (%v) and VERIFY & LINT (%v) above the body (%v)", where_, pin.y, lint.y, box.y)
+				// scrolled to the end: the body ends the detail, its last line in view
+				if dsc.found do dsc.scrollPosition.y = -1e7
+				sk_lay(w, h)
+				box, _ = sk_box("sp_sk_body")
+				dv, _ := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
+				testing.expectf(t, box.y + box.height <= dv.y + dv.height + 0.5 && dv.y + dv.height - (box.y + box.height) < px(SP_3), "%s: at the detail's end, the body %v ends it (%v)", where_, box, dv)
+				testing.expectf(t, strings.contains(sk_texts(w, h), "400. Run `./scripts/step-399.sh"), "%s: the body's last line in view at the detail's end", where_)
 				// scrolled down, then Delete…: the confirmation in the pinned header, in view
-				if dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); dsc.found do dsc.scrollPosition.y = -10000
 				sp_md_confirm_open("delete")
 				sk_lay(w, h)
 				for id in ([]string{"sp_md_confirm", "sp_md_confirm_ok", "sp_md_confirm_no", "sp_sk_del"}) {
@@ -265,7 +275,7 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 	}
 }
 
-// Raw shows the whole SKILL.md, in a scroll box: no cut at 40 lines or 3,500 bytes.
+// Raw shows the whole SKILL.md, in the detail's scroll: no cut at 40 lines or 3,500 bytes.
 @(test)
 settings_skills_raw_not_truncated :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -278,11 +288,12 @@ settings_skills_raw_not_truncated :: proc(t: ^testing.T) {
 	sp_skill_select_deckhand_idx(SK_N - 1)
 	sp_skill.view_mode = .Raw
 	sk_lay(1440, 900)
-	xsc := clay.GetScrollContainerData(clay.ID("sp_sk_raw"))
-	testing.expectf(t, xsc.found && xsc.contentDimensions.height > 400 * px(10), "all 400 lines in the Raw box (%v)", xsc.contentDimensions.height)
-	if xsc.found do xsc.scrollPosition.y = -xsc.contentDimensions.height
+	dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+	testing.expectf(t, dsc.found && dsc.contentDimensions.height > 400 * px(10), "all 400 lines in the detail's scroll (%v)", dsc.contentDimensions.height)
+	testing.expect(t, !clay.GetScrollContainerData(clay.ID("sp_sk_raw")).found, "Raw has no scroll of its own")
+	if dsc.found do dsc.scrollPosition.y = -dsc.contentDimensions.height
 	sk_lay(1440, 900)
-	testing.expect(t, strings.contains(sk_texts(1440, 900), "400. Run `./scripts/step-399.sh"), "the last line shows at the box's end")
+	testing.expect(t, strings.contains(sk_texts(1440, 900), "400. Run `./scripts/step-399.sh"), "the last line shows at the detail's end")
 }
 
 // Both project pickers (a new skill's, a skill's own) are the one project picker: one entry per
@@ -651,9 +662,9 @@ settings_skills_esc_and_edit :: proc(t: ^testing.T) {
 	state.focus_widget = ""
 }
 
-// The body's in-place editor is a box of a scroll box's height that scrolls on its own: the
-// 400-line body's caret stays in view, in the box and in the window, at its end, after Enter, ↑
-// and a paste, and back at its start.
+// The body's in-place editor grows with its text, in the detail's scroll (no scroller of its own):
+// the 400-line body's caret stays in the detail's view and the window at its end, after Enter, ↑
+// and a paste, and back at its start, at 1440×900 and 800×480.
 @(test)
 settings_skills_body_editor_keeps_caret :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -663,45 +674,51 @@ settings_skills_body_editor_keeps_caret :: proc(t: ^testing.T) {
 	sk_fixture(base)
 	settings_page_open(.Skills)
 	core.inbox_drain()
-	W, H :: 1440, 900
-	win := clay.BoundingBox{0, 0, W, H}
-	settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1})
-	sk_lay(W, H)
-	settings_ex_click({kind = .Skill_Body_Edit})
-	core.inbox_drain()
-	state.focus_widget = "settings_page"
-	testing.expect(t, spage.active_field == &sp_skill.body_field, "Edit body: the body field has the keyboard")
-	f := &sp_skill.body_field
-	testing.expect(t, strings.count(tf_text(f), "\n") >= 399, "the whole body loaded")
-
 	caret_in_view :: proc(t: ^testing.T, what: string, win: clay.BoundingBox) {
 		sk_lay(win.width, win.height)
 		cmds := ui_layout(win.width, win.height)
 		box, bok := sk_box("sp_sk_body_box")
-		testing.expectf(t, bok && box.height <= sp_scroll_box_h() + 0.5, "%s: the field %v at most a scroll box tall (%v)", what, box, sp_scroll_box_h())
-		clip, _ := sk_box("sp_sk_body_clip", int(Sp_Ex_Hit_Kind.Skill_Body_Box))
+		testing.expectf(t, bok && box.height > 400 * px(10), "%s: the field %v as tall as its text", what, box)
+		testing.expectf(t, !clay.GetScrollContainerData(clay.ID("sp_sk_body_box")).found, "%s: the field has no scroll of its own", what)
 		dv, _ := sk_box("sp_md_detail", int(core.Setting_Section.Skills))
 		r, ok := sp_skill_body_caret_rect(cmds)
 		c := clay.BoundingBox{r[0], r[1], r[2], r[3]}
-		testing.expectf(t, ok && sk_within(c, clip) && sk_within(c, dv) && sk_within(c, win), "%s: the caret %v in the field %v, the detail %v and the window", what, c, clip, dv)
+		testing.expectf(t, ok && sk_within(c, box) && sk_within(c, dv) && sk_within(c, win), "%s: the caret %v in the field %v, the detail %v and the window", what, c, box, dv)
 	}
-	tf_end(f, false)
-	f.anchor = f.cursor
-	caret_in_view(t, "at the end", win)
-	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	for _ in 0 ..< 3 do testing.expect(t, settings_page_key(&enter), "Enter taken")
-	caret_in_view(t, "after Enter", win)
-	up := sapp.Event{type = .KEY_DOWN, key_code = .UP}
-	for _ in 0 ..< 40 do settings_page_key(&up)
-	caret_in_view(t, "after ↑", win)
-	f.cursor, f.anchor = 0, 0
-	caret_in_view(t, "at the start", win)
-	b := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 120 do fmt.sbprintf(&b, "Pasted line %d\n", i)
-	tf_insert(f, strings.to_string(b))
-	caret_in_view(t, "after a paste", win)
-	sp_clear_active_field()
-	state.focus_widget = ""
+	for sz in ([][2]f32{{1440, 900}, {800, 480}}) {
+		win := clay.BoundingBox{0, 0, sz[0], sz[1]}
+		where_ := fmt.tprintf("%.0fx%.0f", sz[0], sz[1])
+		sp_skill.body_editing = false
+		sk_lay(sz[0], sz[1])
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1})
+		sp_md_selected()
+		sk_lay(sz[0], sz[1])
+		settings_ex_click({kind = .Skill_Body_Edit})
+		core.inbox_drain()
+		state.focus_widget = "settings_page"
+		testing.expectf(t, spage.active_field == &sp_skill.body_field, "%s: Edit body: the body field has the keyboard", where_)
+		f := &sp_skill.body_field
+		testing.expectf(t, strings.count(tf_text(f), "\n") >= 399, "%s: the whole body loaded", where_)
+		tf_end(f, false)
+		f.anchor = f.cursor
+		caret_in_view(t, fmt.tprintf("%s: at the end", where_), win)
+		enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+		for _ in 0 ..< 3 do testing.expect(t, settings_page_key(&enter), "Enter taken")
+		caret_in_view(t, fmt.tprintf("%s: after Enter", where_), win)
+		up := sapp.Event{type = .KEY_DOWN, key_code = .UP}
+		for _ in 0 ..< 40 do settings_page_key(&up)
+		caret_in_view(t, fmt.tprintf("%s: after ↑", where_), win)
+		f.cursor, f.anchor = 0, 0
+		caret_in_view(t, fmt.tprintf("%s: at the start", where_), win)
+		b := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 120 do fmt.sbprintf(&b, "Pasted line %d\n", i)
+		tf_insert(f, strings.to_string(b))
+		caret_in_view(t, fmt.tprintf("%s: after a paste", where_), win)
+		// the edits dropped: the next size starts from the skill as saved
+		settings_ex_click({kind = .Skill_Revert, idx = SK_N - 1})
+		sp_clear_active_field()
+		state.focus_widget = ""
+	}
 }
 
 // The detail's SKILL.md (Raw, a native skill's) is read once, not at every layout; again after
@@ -891,11 +908,12 @@ settings_skills_unsaved_edits_ask :: proc(t: ^testing.T) {
 	testing.expect_value(t, sp_skill.sel_key, "beta")
 }
 
-// A short window: the body's scroll box leaves most of the detail to what follows it (at most 60%
-// of the detail's view), and the wheel over the box, once the box is at its end, scrolls the
-// detail on, so GOVERNANCE below it comes into view, at 800×600 and 800×480.
+// One vertical scroller per pane: one wheel step over the body text, or over the description
+// field (a horizontal clip inside the detail), moves the detail by exactly one step, down and back
+// up, at 800×600 and 800×480 and after a Skills → Subagents → Skills switch (which reorders Clay's
+// scroll containers). Positions only: nothing here depends on how long the temp path is.
 @(test)
-settings_skills_wheel_reaches_below_box :: proc(t: ^testing.T) {
+settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base, _, _ := sk_setup()
@@ -903,33 +921,80 @@ settings_skills_wheel_reaches_below_box :: proc(t: ^testing.T) {
 	sk_fixture(base)
 	settings_page_open(.Skills)
 	core.inbox_drain()
-	long := SK_N - 1 // a 400-line body
-	for h in ([]f32{600, 480}) {
-		W :: 800
+	W :: 800
+	step := f32(3 * SCROLL_STEP * 10)
+	detail_y :: proc() -> f32 {
+		sc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+		return sc.found && sc.scrollPosition != nil ? sc.scrollPosition.y : 1
+	}
+	// one step down at `at`, then one back up: the detail moves by exactly `step` each time
+	wheel :: proc(t: ^testing.T, what: string, at: [2]f32, h, step: f32) {
+		y0 := detail_y()
+		chrome_scroll(at, {0, -3})
 		sk_lay(W, h)
-		settings_ex_click({kind = .Skill_Select_Deckhand, idx = long})
+		y1 := detail_y()
+		testing.expectf(t, abs(y1 - (y0 - step)) < 0.5, "%s: one step down moves the detail %.1f (want %.1f)", what, y1 - y0, -step)
+		chrome_scroll(at, {0, 3})
+		sk_lay(W, h)
+		y2 := detail_y()
+		testing.expectf(t, abs(y2 - y1 - step) < 0.5, "%s: one step up moves the detail %.1f (want %.1f)", what, y2 - y1, step)
+	}
+	cases := []struct {
+		h:      f32,
+		switch_: bool,
+	}{{600, false}, {480, false}, {600, true}, {480, true}}
+	for c in cases {
+		where_ := fmt.tprintf("800x%.0f%s", c.h, c.switch_ ? " after a section switch" : "")
+		if c.switch_ {
+			settings_page_open(.Subagents)
+			sk_lay(W, c.h)
+			settings_page_open(.Skills)
+			sk_lay(W, c.h)
+		}
+		sp_skill.view_mode = .Form
+		sk_lay(W, c.h)
+		settings_ex_click({kind = .Skill_Select_Deckhand, idx = SK_N - 1}) // the 400-line body
 		sp_md_selected()
 		scroll_reset(sp_md_scroll_id(.Detail))
-		sk_lay(W, h)
-		box, ok := sk_box("sp_sk_body")
-		pane := clay.GetElementData(sp_md_scroll_id(.Detail))
-		if !testing.expectf(t, ok && pane.found, "%v: the body box and the detail", h) do continue
-		view := pane.boundingBox
-		testing.expectf(t, box.height <= view.height * SP_MD_BOX_SHARE + 1, "%v: the box (%.0f) at most %.0f%% of the detail's view (%.0f)", h, box.height, SP_MD_BOX_SHARE * 100, view.height)
-		at := [2]f32{box.x + box.width / 2, box.y + min(box.height / 2, 20)}
-		seen := false
-		for _ in 0 ..< 400 {
-			chrome_scroll(at, {0, -3})
-			cmds := ui_layout(W, h)
-			for i in 0 ..< cmds.length {
-				rc := clay.RenderCommandArray_Get(&cmds, i)
-				if rc.commandType != .Text do continue
-				if string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]) != "GOVERNANCE" do continue
-				b := rc.boundingBox
-				if b.y >= view.y && b.y + b.height <= view.y + view.height do seen = true
-			}
-			if seen do break
+		sk_lay(W, c.h)
+		view := clay.GetElementData(sp_md_scroll_id(.Detail))
+		if !testing.expectf(t, view.found, "%s: the detail", where_) do continue
+		v := view.boundingBox
+		// the description field, at the detail's top
+		desc, dok := sk_box("sp_sk_desc_box")
+		if testing.expectf(t, dok && sk_within(desc, v), "%s: the description field %v in the detail %v", where_, desc, v) {
+			wheel(t, fmt.tprintf("%s, over the description", where_), {desc.x + desc.width / 2, desc.y + desc.height / 2}, c.h, step)
 		}
-		testing.expectf(t, seen, "%v: GOVERNANCE, below the box, reached with the wheel over the box", h)
+		// the body text, scrolled to the detail's top
+		body, bok := sk_box("sp_sk_body")
+		if !testing.expectf(t, bok, "%s: the body", where_) do continue
+		if sc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); sc.found do sc.scrollPosition.y -= body.y - v.y
+		sk_lay(W, c.h)
+		body, _ = sk_box("sp_sk_body")
+		at := [2]f32{body.x + body.width / 2, max(body.y, v.y) + min(v.height / 2, px(40))}
+		if !testing.expectf(t, at.y > v.y && at.y < v.y + v.height && at.y < body.y + body.height, "%s: the body %v in the detail %v", where_, body, v) do continue
+		wheel(t, fmt.tprintf("%s, over the body", where_), at, c.h, step)
+		// the body's lines are in the detail's scroll, not in a scroller of their own
+		clay.SetPointerState(at, false)
+		overs := clay.GetPointerOverIds()
+		n := 0
+		for i in 0 ..< int(overs.length) {
+			sc := clay.GetScrollContainerData(overs.internalArray[i])
+			if sc.found && sc.config.vertical && sc.contentDimensions.height > sc.scrollContainerDimensions.height + 0.5 do n += 1
+		}
+		testing.expectf(t, n == 1, "%s: %d vertical scrollers under the pointer over the body (want 1: the detail)", where_, n)
+		// on to the detail's end with the wheel there (from two steps before it): the whole body is reached
+		if sc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); sc.found {
+			sc.scrollPosition.y = min(-(sc.contentDimensions.height - sc.scrollContainerDimensions.height) + 2 * step, 0)
+		}
+		sk_lay(W, c.h)
+		for _ in 0 ..< 10 {
+			y0 := detail_y()
+			chrome_scroll(at, {0, -3})
+			sk_lay(W, c.h)
+			if detail_y() == y0 do break
+		}
+		body, _ = sk_box("sp_sk_body")
+		testing.expectf(t, body.height > 400 * px(10) && body.y + body.height <= v.y + v.height + 0.5, "%s: at the detail's end, the body's bottom in view (%v in %v)", where_, body, v)
 	}
 }

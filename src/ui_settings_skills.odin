@@ -96,6 +96,7 @@ Sp_Skill_State :: struct {
 	body_caret_at:     int,
 	body_seen:         [4]int, // the focused body field, its caret, length and marked text at the last layout
 	body_follow:       u8, // layouts left to keep its caret in view (it moved)
+	body_used_y:       f32, // the detail's scroll offset the last layout drew the body field at
 	// the SKILL.md the detail shows (Raw, a native skill's), read once (sp_skill_file)
 	file_path:         string, // heap
 	file_text:         string, // heap

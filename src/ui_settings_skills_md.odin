@@ -278,7 +278,7 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	}
 	if sp_skill.view_mode == .Raw {
 		raw := sp_skill_file(sk.path)
-		sp_scroll_box(clay.ID("sp_sk_raw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
+		sp_long_text(clay.ID("sp_sk_raw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
 		return
 	}
 	if sk.scope_invalid do sp_skill_warn("Its scope can't be read: pick its harnesses and projects again, and save its models, to fix it.", inner)
@@ -296,17 +296,6 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		dbox := clay.ID("sp_sk_desc_box")
 		ui_hit_reg(dbox, Hit_Spage_Ex{kind = .Skill_Desc_Box})
 		ui_text_input({box_id = dbox, text_id = clay.ID("sp_sk_desc_text"), field = &sp_skill.desc_field, placeholder = "When and how agents should use this skill", focused = sp_field_focused(&sp_skill.desc_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
-	}
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_skill_label("BODY")
-		spacer()
-		if !archived do sp_ex_btn(clay.ID("sp_sk_body_edit"), sp_skill.body_editing ? "Done" : "Edit body", {kind = .Skill_Body_Edit}, active = sp_skill.body_editing, tip = sp_skill.body_editing ? "Back to reading it (Esc); Save keeps your changes" : "Edit the body here")
-	}
-	if sp_skill.body_editing && !archived {
-		sp_skill_body_input(clay.ID("sp_sk_body_box"), clay.ID("sp_sk_body_text"), &sp_skill.body_field, inner, .Skill_Body_Box)
-	} else {
-		body := tf_text(&sp_skill.body_field)
-		sp_scroll_box(clay.ID("sp_sk_body"), body != "" ? body : "(no body)", inner)
 	}
 
 	sp_skill_label("ABOUT")
@@ -326,7 +315,10 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	if !archived && sk.assets.dirty do sp_skill_fact("Needs sync", "Yes: its files changed since the last sync", inner)
 	sp_skill_fact("Evidence", sk.evidence, inner)
 	sp_skill_fact("Path", core.fs_display(sk.path), inner, mono = true)
-	if archived do return
+	if archived {
+		sp_skill_body_section(archived, inner)
+		return
+	}
 
 	sp_skill_label("GOVERNANCE")
 	{
@@ -393,6 +385,23 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 			}
 		}
 	}
+	sp_skill_body_section(archived, inner)
+}
+
+// The Form view's BODY, last in the detail (it can be hundreds of lines): read, or edited in place.
+@(private = "file")
+sp_skill_body_section :: proc(archived: bool, inner: f32) {
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+		sp_skill_label("BODY")
+		spacer()
+		if !archived do sp_ex_btn(clay.ID("sp_sk_body_edit"), sp_skill.body_editing ? "Done" : "Edit body", {kind = .Skill_Body_Edit}, active = sp_skill.body_editing, tip = sp_skill.body_editing ? "Back to reading it (Esc); Save keeps your changes" : "Edit the body here")
+	}
+	if sp_skill.body_editing && !archived {
+		sp_skill_body_input(clay.ID("sp_sk_body_box"), clay.ID("sp_sk_body_text"), &sp_skill.body_field, inner, .Skill_Body_Box)
+	} else {
+		body := tf_text(&sp_skill.body_field)
+		sp_long_text(clay.ID("sp_sk_body"), body != "" ? body : "(no body)", inner)
+	}
 }
 
 // ---- a native skill ----
@@ -439,7 +448,7 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 	}
 	sp_skill_label("SKILL.MD")
 	raw := sp_skill_file(fmt.tprintf("%s/SKILL.md", strings.trim_right(ns.source_path, "/")))
-	sp_scroll_box(clay.ID("sp_sk_nraw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
+	sp_long_text(clay.ID("sp_sk_nraw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
 }
 
 // The single Adopt… drawer, in its native skill's detail.
@@ -533,9 +542,6 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 	ui_hit_reg(dbox, Hit_Spage_Ex{kind = .Skill_New_Desc_Box})
 	ui_text_input({box_id = dbox, text_id = clay.ID("sp_sk_new_desc_text"), field = &sp_skill.new_desc_field, placeholder = "When and how agents should use this skill", focused = sp_field_focused(&sp_skill.new_desc_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
 
-	clay.TextDynamic(clip("Body (Markdown · Enter adds a line)", inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
-	sp_skill_body_input(clay.ID("sp_sk_new_body_box"), clay.ID("sp_sk_new_body_text"), &sp_skill.new_body_field, fw, .Skill_New_Body_Box)
-
 	clay.Text("Harnesses (none: all)", txt_single(th.text_muted, FONT_UI_SMALL))
 	hws: [ATLAS_HARNESS_COUNT]f32
 	for hl, hi in SP_SUB_HARNESS_LABELS do hws[hi] = sp_ex_btn_w(hl)
@@ -552,6 +558,10 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 	mbox := clay.ID("sp_sk_new_mod_box")
 	ui_hit_reg(mbox, Hit_Spage_Ex{kind = .Skill_New_Models_Box})
 	ui_text_input({box_id = mbox, text_id = clay.ID("sp_sk_new_mod_text"), field = &sp_skill.new_models_field, placeholder = "Models, comma-separated (empty: all)", focused = sp_field_focused(&sp_skill.new_models_field), width = min(fw, px(300)), height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
+
+	// the body last: it grows with its text
+	clay.TextDynamic(clip("Body (Markdown · Enter adds a line)", inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+	sp_skill_body_input(clay.ID("sp_sk_new_body_box"), clay.ID("sp_sk_new_body_text"), &sp_skill.new_body_field, fw, .Skill_New_Body_Box)
 }
 
 @(private = "file")
@@ -580,10 +590,13 @@ sp_skill_discard_confirm :: proc() -> (Sp_Md_Confirm, bool) {
 	return {text = fmt.tprintf("Discard your changes to %s?", sp_skill.edit_name), ok_label = "Discard", ok = {kind = .Skill_Discard}}, true
 }
 
-// A multi-line field for a skill's body: a box as tall as a scroll box (sp_scroll_box_h) that
-// scrolls on its own and keeps the caret in view whenever it moves (typing, Enter, a paste, ↑/↓),
-// in the box and in the detail. Its text is broken into lines here (sp_wrap_lines), so the caret's
-// line is known exactly, and only the lines in view are drawn, as in sp_scroll_box.
+// A multi-line field for a skill's body, in the detail's scroll: as tall as its text (at least
+// SP_SKILL_BODY_MIN lines), no scroller of its own, and the detail keeps the caret in view whenever
+// it moves (typing, Enter, a paste, ↑/↓). Its text is broken into lines here (sp_wrap_lines), so the
+// caret's line is known exactly; drawn in chunks of SP_LONG_TEXT_CHUNK lines, as sp_long_text.
+@(private = "file")
+SP_SKILL_BODY_MIN :: 8
+
 @(private = "file")
 sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32, kind: Sp_Ex_Hit_Kind) {
 	th := theme()
@@ -591,9 +604,7 @@ sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32
 	focused := sp_field_focused(f)
 	hov := ui_hover == Hit(Hit_Spage_Ex{kind = kind})
 	f.multiline = true
-	bh := sp_scroll_box_h()
-	clip_id := clay.ID("sp_sk_body_clip", u32(kind))
-	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
+	inner := max(px(40), w - px(2 * SP_2))
 	fkind, _ := font_id_split(FONT_MONO)
 	lh := max(text_line_height(fkind), 1)
 
@@ -619,7 +630,10 @@ sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32
 	}
 	shown := strings.to_string(b)
 
-	// the caret moved: into view in the box (exactly: its line's place is known), then in the detail
+	// the caret moved: its line (and one on each side) into view in the detail. The text's box is
+	// the last layout's, at that layout's scroll offset: moved by what the scroll did since.
+	used: f32 // the detail's offset this layout draws at
+	if dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); dsc.found && dsc.scrollPosition != nil do used = dsc.scrollPosition.y
 	if focused {
 		seen := [4]int{int(uintptr(f)), f.cursor, len(f.buf), len(ime.marked)}
 		if seen != sp_skill.body_seen {
@@ -630,46 +644,29 @@ sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32
 		sp_skill.body_seen = {}
 	}
 	if focused && sp_skill.body_follow > 0 && caret_line >= 0 {
-		sc := clay.GetScrollContainerData(clip_id)
-		cd := clay.GetElementData(clip_id)
-		if sc.found && sc.scrollPosition != nil && cd.found {
+		if td := clay.GetElementData(text_id); td.found {
 			sp_skill.body_follow -= 1
-			view := sc.scrollContainerDimensions.height
-			y := f32(caret_line) * lh
-			pos := sc.scrollPosition.y
-			if y - lh < -pos do pos = -(y - lh)
-			else if y + 2 * lh > -pos + view do pos = -(y + 2 * lh - view)
-			pos = clamp(pos, min(view - f32(len(lines)) * lh, 0), 0)
-			moved := abs(pos - sc.scrollPosition.y) > 0.5
-			sc.scrollPosition.y = pos
-			r := clay.BoundingBox{cd.boundingBox.x, cd.boundingBox.y + pos + y - lh, cd.boundingBox.width, 3 * lh}
-			if scroll_keep_rect_visible(sp_md_scroll_id(.Detail), r) do moved = true
-			if moved do sp_skill.body_follow = max(sp_skill.body_follow, 1)
+			y := td.boundingBox.y + (used - sp_skill.body_used_y) + f32(caret_line) * lh
+			if scroll_keep_rect_visible(sp_md_scroll_id(.Detail), {td.boundingBox.x, y - lh, td.boundingBox.width, 3 * lh}) do sp_skill.body_follow = max(sp_skill.body_follow, 1)
 			app.redraw = true
 		}
 	}
+	sp_skill.body_used_y = used
 
 	if clay.UI(box)({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(bh)}, padding = {pu(SP_2), pu(2), pu(SP_1), pu(SP_1)}, childGap = pu(2)},
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit({min = f32(SP_SKILL_BODY_MIN) * lh + px(2 * SP_1)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
 	}) {
-		if clay.UI(clip_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-			if s == "" && !focused {
-				clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
-			} else {
-				off := -clay.GetScrollOffset().y
-				first := clamp(int(off / lh) - 2, 0, len(lines))
-				last := clamp(first + int(bh / lh) + 4, first, len(lines))
-				if first > 0 do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(first) * lh)}}}) {}
-				if clay.UI(text_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
-					if last > first do clay.TextDynamic(shown[starts[first]:starts[last - 1] + len(lines[last - 1])], txt_wrap(th.text, FONT_MONO))
-				}
-				if last < len(lines) do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(len(lines) - last) * lh)}}}) {}
+		if s == "" && !focused {
+			clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
+		} else if clay.UI(text_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
+			for i := 0; i < len(lines); i += SP_LONG_TEXT_CHUNK {
+				last := min(i + SP_LONG_TEXT_CHUNK, len(lines)) - 1
+				clay.TextDynamic(shown[starts[i]:starts[last] + len(lines[last])], txt_wrap(th.text, FONT_MONO))
 			}
 		}
-		scroll_thumb_clay(clip_id, bh)
 	}
 	if focused && caret_line >= 0 {
 		sp_skill.body_caret_shown = shown

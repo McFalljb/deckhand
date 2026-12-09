@@ -2,8 +2,9 @@ package main
 
 // The Settings page's master-detail layout, shared by the authoring sections (Skills, Subagents,
 // Policies, Mods): a list and a detail that fill the page's height and scroll on their own, the
-// detail's header (title, badges, actions, an inline confirmation) pinned above its scroll, scroll
-// boxes for long text, one pane at a time below SP_MD_NARROW, the whole capped at SP_MD_MAX_W.
+// detail's header (title, badges, actions, an inline confirmation) pinned above its scroll, long
+// text last in the detail, in its one scroll (sp_long_text), one pane at a time below SP_MD_NARROW,
+// the whole capped at SP_MD_MAX_W.
 // The page (ui_settings_page.odin) stops scrolling its body for a section that opts in
 // (sp_section_is_master_detail), wires Esc, ↑/↓ and ⌘F to the hooks a section gives sp_md_begin,
 // and routes the .Md_* hits here (sp_md_click).
@@ -20,13 +21,15 @@ package main
 //		}
 //		if sp_md_detail(md, sel_name) {                  // a new key: the detail back at its top, any confirmation closed
 //			sp_md_header(md, sel_name, badges, actions, sp_md_confirm_shown("delete") ? &confirm : nil)
-//			if sp_md_scroll(.Detail) { ...; sp_scroll_box(clay.ID("sp_x_body"), body, md.detail_inner_w) }
+//			if sp_md_scroll(.Detail) { ...; sp_long_text(clay.ID("sp_x_body"), body, md.detail_inner_w) }  // long text last
 //		}
 //	}
 //
 // and flip the section's own line in sp_section_is_master_detail. Drawers go inside the detail
 // (or its header), not above the row: whatever sits above the row takes height from both panes.
 // Buttons: sp_ex_btn everywhere on these pages (primary, warn, active = a chip that is on).
+// One vertical scroller per pane: nothing that scrolls on its own goes inside the detail's scroll
+// (Clay's wheel picks one of two nested scrollers at random, chrome_scroll.odin).
 
 import "core:strings"
 import "core"
@@ -36,10 +39,7 @@ SP_MD_MAX_W :: 1280 // the whole master-detail (and every wide section), at most
 SP_MD_LIST_W :: 320 // the list pane, at most
 SP_MD_LIST_MIN :: 220
 SP_MD_NARROW :: 640 // a narrower body shows one pane at a time
-SP_MD_BOX_MIN :: 160 // sp_scroll_box's height: 45% of the window's, within these
-SP_MD_BOX_MAX :: 480
-SP_MD_BOX_SHARE :: 0.6 // of the detail's view, at most: the rest (about 40%) is what follows the box
-SP_MD_BOX_FLOOR :: 72
+SP_LONG_TEXT_CHUNK :: 32 // sp_long_text's lines per text element (Clay skips those out of view)
 
 // ---- which sections use it: one line each, so each lane flips only its own ----
 
@@ -361,47 +361,22 @@ sp_md_confirm_row :: proc(c: Sp_Md_Confirm, inner: f32) {
 	}
 }
 
-// The height of a scroll box: about half the window's, within SP_MD_BOX_MIN..SP_MD_BOX_MAX, and in
-// a master-detail at most SP_MD_BOX_SHARE of the detail's view (as the last layout measured it),
-// so what follows the box shows beside it in a short window.
-sp_scroll_box_h :: proc() -> f32 {
-	dpi := app.dpi > 0 ? app.dpi : 1
-	h := px(clamp(ui_win_h / dpi * 0.45, SP_MD_BOX_MIN, SP_MD_BOX_MAX))
-	if sp_md.shown {
-		if d := clay.GetElementData(sp_md_scroll_id(.Detail)); d.found && d.boundingBox.height > 0 {
-			h = min(h, max(d.boundingBox.height * SP_MD_BOX_SHARE, px(SP_MD_BOX_FLOOR)))
-		}
-	}
-	return h
-}
-
-// Long text (a skill's body, a raw file, a preview, a diff) in a box of fixed height that scrolls
-// on its own: all of it, never cut. `h` 0: sp_scroll_box_h(). Only the lines in view are drawn,
-// spacers hold the rest: Clay drops a clip that leaves the window (the detail scrolled past the
-// box), and the text it held would then show below it.
-sp_scroll_box :: proc(id: clay.ElementId, text: string, w: f32, h: f32 = 0, mono := true) {
+// Long text (a skill's body, a raw file, a preview, a diff) in a framed well as tall as its text,
+// in the detail's scroll: all of it, never cut, and no scroller of its own (put it last in the
+// detail, so what follows it is not under 400 lines). Drawn in chunks of SP_LONG_TEXT_CHUNK lines.
+sp_long_text :: proc(id: clay.ElementId, text: string, w: f32, mono := true) {
 	th := theme()
-	bh := h > 0 ? h : sp_scroll_box_h()
 	font: u16 = mono ? FONT_MONO : FONT_UI_SMALL
-	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
-	lines := sp_wrap_lines(text, inner, font)
-	fkind, _ := font_id_split(font)
-	lh := max(text_line_height(fkind), 1)
-	if clay.UI()({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(bh)}, padding = {pu(SP_2), pu(2), pu(SP_1), pu(SP_1)}, childGap = pu(2)},
+	lines := sp_wrap_lines(text, max(px(40), w - px(2 * SP_2)), font)
+	if clay.UI(id)({
+		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(th.bg_field),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
 	}) {
-		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}, clip = {vertical = true, childOffset = clay.GetScrollOffset()}}) {
-			off := -clay.GetScrollOffset().y
-			first := clamp(int(off / lh) - 2, 0, len(lines))
-			last := clamp(first + int(bh / lh) + 4, first, len(lines))
-			if first > 0 do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(first) * lh)}}}) {}
-			if last > first do clay.TextDynamic(strings.join(lines[first:last], "\n", context.temp_allocator), txt_wrap(th.text_secondary, font))
-			if last < len(lines) do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(len(lines) - last) * lh)}}}) {}
+		for i := 0; i < len(lines); i += SP_LONG_TEXT_CHUNK {
+			clay.TextDynamic(strings.join(lines[i:min(i + SP_LONG_TEXT_CHUNK, len(lines))], "\n", context.temp_allocator), txt_wrap(th.text_secondary, font))
 		}
-		scroll_thumb_clay(id, bh)
 	}
 }
 

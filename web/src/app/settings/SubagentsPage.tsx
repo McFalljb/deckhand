@@ -17,7 +17,7 @@ import {
 } from "../atlas_customization.ts";
 import { baseName } from "../atlas/shared.ts";
 import { RefreshBar } from "./RefreshBar.tsx";
-import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, ScrollText, type Badge, type MdDetail, type MdRow } from "./MasterDetail.tsx";
+import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, LongText, type Badge, type MdDetail, type MdRow } from "./MasterDetail.tsx";
 
 // The window's filter chips (SP_SUB_FILTER_LABELS), and Archived.
 type SubFilter = "all" | "builtin" | "global" | "project" | "native" | "archived";
@@ -80,7 +80,7 @@ function profileDetail(p: SubagentProfileItem, archivedTs = 0): MdDetail {
             ["Path", p.path ? <span class="mono">{p.path}</span> : ""],
           ]}
         />
-        {p.text || p.default_text ? <ScrollText label={`${slugOf(p)}.md`} text={p.text || p.default_text} /> : null}
+        {p.text || p.default_text ? <LongText label={`${slugOf(p)}.md`} text={p.text || p.default_text} /> : null}
       </>
     ),
   };

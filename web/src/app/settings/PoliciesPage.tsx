@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { baseName, type PolicyItem, type PolicyListData, policyHarnessNames, policyKindLabel, policyRuleLabel, policyWhat } from "../atlas/shared.ts";
 import { RefreshBar } from "./RefreshBar.tsx";
-import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, ScrollText, type MdDetail, type MdRow } from "./MasterDetail.tsx";
+import { dayLabel, Facts, MacActions, MasterDetail, mdCurrent, LongText, type MdDetail, type MdRow } from "./MasterDetail.tsx";
 
 const stateBadge = (p: PolicyItem) => (p.enabled ? (p.shadow_active ? { text: "Shadow", warn: true } : "On") : "Off");
 const csv = (s: string, none: string) => (s || "").trim() || none;
@@ -41,7 +41,7 @@ function policyDetail(p: PolicyItem): MdDetail {
         {p.nudge_text ? (
           <>
             <p class="muted small">What the agent is told</p>
-            <ScrollText label="What the agent is told" text={p.nudge_text} />
+            <LongText label="What the agent is told" text={p.nudge_text} />
           </>
         ) : null}
       </>

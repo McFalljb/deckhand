@@ -1179,8 +1179,8 @@ sp_overlay_confirm_key :: proc(overlay_id: string, remove: bool) -> string {
 	return fmt.tprintf("overlay_%s:%s", remove ? "remove" : "reject", overlay_id)
 }
 
-// A confirmation inline under a card's row: the question, an optional list in a scroll box, then
-// [ok_label] [Cancel] (Cancel and Esc close it: sp_md_confirm_close).
+// A confirmation inline under a card's row: the question, [ok_label] [Cancel] (Cancel and Esc
+// close it: sp_md_confirm_close), then an optional list (all of it, in the page's scroll).
 @(private = "file")
 sp_row_confirm :: proc(id: clay.ElementId, text, ok_label: string, ok: Hit_Spage_Ex, busy: bool, room: f32, list := "") {
 	th := theme()
@@ -1194,11 +1194,11 @@ sp_row_confirm :: proc(id: clay.ElementId, text, ok_label: string, ok: Hit_Spage
 			inner := max(px(80), room - px(2 * SP_2))
 			lines, _ := wrap_clip(text, inner, 4, FONT_UI_SMALL)
 			clay.TextDynamic(lines, txt_wrap(th.text, FONT_UI_SMALL))
-			if list != "" do sp_fit_scroll_box(clay.ID("sp_row_confirm_list"), list, inner)
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				sp_ex_btn(clay.ID("sp_row_confirm_ok"), busy ? "Working…" : ok_label, ok, warn = true, disabled = busy)
 				sp_ex_btn(clay.ID("sp_row_confirm_no"), "Cancel", {kind = .Md_Confirm_Cancel}, disabled = busy, tip = "Esc")
 			}
+			if list != "" do sp_long_text(clay.ID("sp_row_confirm_list"), list, inner, mono = false)
 		}
 	}
 }

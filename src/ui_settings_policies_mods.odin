@@ -62,7 +62,7 @@ Sp_Policy_Editor_State :: struct {
 	err:               string, // heap
 	op:                Client_Async,
 	form_sig:          string, // heap; the editor's fields as they opened (sp_pol_form_sig): another, unsaved changes
-	pending_idx:       int, // the row picked while the editor has changes ("discard")
+	pending_idx:       int, // the row picked while the editor has changes ("discard"); -1: + New policy
 	// Mod_Check async state
 	mod_check_op:          Client_Async,
 	mod_check_summary:     string, // heap
@@ -84,10 +84,10 @@ sp_pol_form_sig :: proc() -> string {
 
 sp_pol_dirty :: proc() -> bool {return sp_pol.editing && sp_pol_form_sig() != sp_pol.form_sig}
 
-// A row the user picked (a click, a search result): an editor with unsaved changes asks first, in
-// its header (a narrow window shows it); one saving keeps the editor.
+// A row the user picked (a click, a search result), or + New policy (idx -1): an editor with
+// unsaved changes asks first, in its header (a narrow window shows it); one saving keeps the editor.
 sp_pol_pick :: proc(idx: int) {
-	if idx < 0 || idx >= len(atlas_page.policies) do return
+	if idx < -1 || idx >= len(atlas_page.policies) do return
 	if sp_pol.editing && sp_pol.op.active do return
 	if sp_pol_dirty() {
 		sp_pol.pending_idx = idx
@@ -95,8 +95,16 @@ sp_pol_pick :: proc(idx: int) {
 		sp_md_show_detail()
 		return
 	}
-	sp_pol_select_idx(idx)
-	sp_md_selected()
+	sp_pol_open(idx)
+}
+
+@(private = "file")
+sp_pol_open :: proc(idx: int) {
+	if idx < 0 do sp_pol_start_new()
+	else {
+		sp_pol_select_idx(idx)
+		sp_md_selected()
+	}
 }
 
 // A save's failure: in the editor while it shows, else a toast (it closed meanwhile).
@@ -529,15 +537,6 @@ sp_fact_row :: proc(label, value: string, inner: f32) {
 	}
 }
 
-// Long text in a scroll box no taller than it needs (at most sp_scroll_box_h()).
-sp_fit_scroll_box :: proc(id: clay.ElementId, text: string, w: f32) {
-	inner := max(px(40), w - px(2 * SP_2 + FILES_SCROLL_THUMB + 2))
-	n := len(sp_wrap_lines(text, inner, FONT_UI_SMALL))
-	fkind, _ := font_id_split(FONT_UI_SMALL)
-	need := f32(max(n, 1)) * max(text_line_height(fkind), 1) + px(2 * SP_1 + 4)
-	sp_scroll_box(id, text, w, min(need, sp_scroll_box_h()), mono = false)
-}
-
 @(private = "file")
 sp_pol_open_projects_picker :: proc(anchor: [4]f32) {
 	cur := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -568,7 +567,7 @@ sp_section_policies :: proc(w: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				for idx in r[0] ..< r[1] {
 					switch idx {
-					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New policy", {kind = .Pol_New_Start}, primary = true, max_w = w)
+					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New policy", {kind = .Pol_New_Start}, primary = true, disabled = sp_pol.op.active, max_w = w, tip = sp_pol.op.active ? "Wait for the save to finish" : "")
 					case 1: sp_ex_btn(clay.ID("sp_pol_sug"), sug_lbl, {kind = .Pol_Suggest_Run}, disabled = atlas_op_in_flight(.Policy_Suggest), max_w = w, tip = "Look through recent sessions for loops a policy would have caught")
 					case 2: sp_ex_btn(clay.ID("sp_pol_ref"), "Refresh", {kind = .Pol_Refresh}, max_w = w)
 					case 3: clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
@@ -703,7 +702,7 @@ sp_pol_detail_view :: proc(pol: core.Atlas_Wire_Policy, inner: f32) {
 	}
 	if pol.nudge_text != "" {
 		clay.Text("What the agent is told", txt_single(th.text_muted, FONT_UI_SMALL))
-		sp_fit_scroll_box(clay.ID("sp_pol_nudge"), pol.nudge_text, inner)
+		sp_long_text(clay.ID("sp_pol_nudge"), pol.nudge_text, inner, mono = false)
 	}
 }
 
@@ -853,12 +852,11 @@ sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Pol_Discard:
 		if !sp_md_confirm_shown("discard") || sp_pol.op.active do break
 		sp_md_confirm_close()
-		sp_pol_select_idx(sp_pol.pending_idx)
-		sp_md_selected()
+		sp_pol_open(sp_pol.pending_idx)
 	case .Pol_Search_Box:
 		sp_focus_field(&sp_pol.search, clay.ID("sp_pol_q_text"), clay.ID("sp_pol_q_box"))
 	case .Pol_New_Start:
-		sp_pol_start_new()
+		sp_pol_pick(-1)
 	case .Pol_Edit_Start:
 		if h.idx >= 0 && h.idx < len(atlas_page.policies) do sp_pol_start_edit(atlas_page.policies[h.idx])
 	case .Pol_Cancel:

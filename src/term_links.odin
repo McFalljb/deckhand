@@ -703,19 +703,20 @@ term_link_tip_layout :: proc() {
 	th := theme()
 	// a copy for this frame: the layout's text outlives any change to t.link
 	raw := t.link.is_file ? file_link_display(t.link.url, t.link.line, t.link.anchor) : t.link.url
-	text := strings.clone(link_label(raw, LINK_TIP_MAX), context.temp_allocator)
 	pad := term_pad()
+	max_tip_w := max(t.w - 2 * pad, px(40))
+	text := strings.clone(clip(link_label(raw, LINK_TIP_MAX), max(max_tip_w - px(2 * SP_2), px(24)), FONT_UI_SMALL), context.temp_allocator)
 	x := t.x + pad
 	y := t.y + t.h - pad - px(TIP_H)
 	if t.link_at.y > y - font.cell_h do y = t.y + pad
 	if clay.UI(clay.ID("linktip"))({
-		layout = {sizing = {clay.SizingFit({max = max(t.w - 2 * pad, 0)}), clay.SizingFixed(px(TIP_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingFit({max = max_tip_w}), clay.SizingFixed(px(TIP_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 30},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_TOOLTIP},
 	}) {
-		clay.TextDynamic(text, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(th.text, FONT_UI_SMALL))
 	}
 }
 

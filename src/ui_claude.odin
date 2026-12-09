@@ -69,19 +69,22 @@ claude_bars :: proc(p: ^core.Pane) {
 	if t == nil do return
 	th := theme()
 	msg := claude_held_message(t, ct)
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2) + text_w("Drop", WEIGHT_BOLD) + text_w("Send now", WEIGHT_BOLD) + px(4 * SP_3 + 2 * SP_2)
-	if clay.UI(cid("cl_held_bar"))({
-		clip = {horizontal = true}, // its pane's width at most (bar_w)
-		layout = {sizing = {bar_w(), clay.SizingFixed(px(BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(th.waiting)
-		clay.TextDynamic(clip(msg, max(pane_width() - used, px(80))), txt(th.text))
-		spacer()
-		button(cid(CLAUDE_BAR_IDS[1]), "Drop", false, ui_hover == Hit(Hit_Claude(1)))
-		button(cid(CLAUDE_BAR_IDS[0]), "Send now", true, ui_hover == Hit(Hit_Claude(0)))
+	pane_id: u64 = p != nil ? p.id : 0
+	actions := [2]UI_Banner_Action{
+		{id = cid(CLAUDE_BAR_IDS[1]), label = "Drop", hit = Hit_Claude(1)},
+		{id = cid(CLAUDE_BAR_IDS[0]), label = "Send now", short_label = "Send", hit = Hit_Claude(0), primary = true},
 	}
+	ui_banner({
+		id        = cid("cl_held_bar"),
+		has_dot   = true,
+		dot_col   = th.waiting,
+		msg       = msg,
+		width     = pane_width(),
+		use_bar_w = true,
+		pane_id   = pane_id,
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 // A Claude tab's status: its hooks never reported, or its Claude Code is old (claude_status.odin).
@@ -90,23 +93,30 @@ status_bar :: proc(p: ^core.Pane) {
 	t, msg, hooks := status_tab(p)
 	if t == nil do return
 	th := theme()
+	pane_id: u64 = p != nil ? p.id : 0
 	go_label := status_go_label(hooks)
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2) + text_w(go_label, WEIGHT_BOLD) + text_w("Dismiss") + px(4 * SP_3 + 2 * SP_2)
-	text, n := wrap_clip(msg, max(pane_width() - used, px(80)), STATUS_LINES)
-	if clay.UI(cid("cl_status_bar"))({
-		clip = {horizontal = true}, // its pane's width at most (bar_w)
-		layout = {sizing = {bar_w(), clay.SizingFixed(max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2)))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(hooks ? th.error : th.waiting)
-		clay.TextDynamic(text, txt(th.text))
-		spacer()
-		button(cid(STATUS_IDS[1]), "Dismiss", false, ui_hover == Hit(Hit_Claude(3)))
-		// no command to copy for nix or mise (claude_update_command): their package manager updates it;
-		// a Codex tab's bars (signed out, hooks silent: codex.odin) say what to do in Codex itself
-		if core.harness_is_claude(core.tab_harness(t^)) && (hooks || status_update_command(t) != "") do button(cid(STATUS_IDS[0]), go_label, true, ui_hover == Hit(Hit_Claude(2)))
+	actions := make([dynamic]UI_Banner_Action, 0, 2, context.temp_allocator)
+	append(&actions, UI_Banner_Action{id = cid(STATUS_IDS[1]), label = "Dismiss", hit = Hit_Claude(3)})
+	if core.harness_is_claude(core.tab_harness(t^)) && (hooks || status_update_command(t) != "") {
+		append(&actions, UI_Banner_Action{
+			id          = cid(STATUS_IDS[0]),
+			label       = go_label,
+			short_label = hooks ? "Settings" : "Copy cmd",
+			hit         = Hit_Claude(2),
+			primary     = true,
+		})
 	}
+	ui_banner({
+		id        = cid("cl_status_bar"),
+		has_dot   = true,
+		dot_col   = hooks ? th.error : th.waiting,
+		msg       = msg,
+		width     = pane_width(),
+		use_bar_w = true,
+		pane_id   = pane_id,
+		max_lines = STATUS_LINES,
+		actions   = actions[:],
+	})
 }
 
 claude_hit :: proc() -> Hit {

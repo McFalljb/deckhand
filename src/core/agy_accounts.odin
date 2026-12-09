@@ -130,6 +130,8 @@ Rename_Antigravity_Account :: struct {
 }
 Remove_Antigravity_Account :: struct {
 	account: string,
+	confirm: string `cmd:"omit,red=token"`,
+	ask:     bool `cmd:"ui,omit"`, // always confirm (Settings Remove…: UI only, not on the wire)
 }
 Set_Antigravity_Account_Default :: struct {
 	account: string `cmd:"opt"`, // "" = `default` again
@@ -1121,6 +1123,12 @@ agy_account_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: 
 		// the keychain's account (the shared rule, accounts_make): removed here, its keychain sign-in
 		// would pass to the next keychain account. A pi tab's remove signs it out first.
 		if a.keyring do return fail(agy_keyring_remove_hint(a.name)), false
+		if caller.kind != .Internal && (c.ask || c.confirm != "") {
+			label := a.label != "" ? a.label : a.name
+			question := fmt.tprintf("Remove %s from Deckhand? Its folder is untouched and stays guarded. You can add it again any time.", label)
+			gr, go_on, ch := confirm_gate(Remove_Antigravity_Account{account = a.name}, .Settings_Write, caller, c.confirm, question, force_ask = true)
+			if !go_on do return gr, ch
+		}
 		// the folder is never deleted: it is remembered as removed (and stays guarded while it holds agy's files)
 		ed := Edit{remove = true, name = a.name, dir = path_kind(a.dir) == .Dir ? a.dir : ""}
 		res, ch := run(&ed)

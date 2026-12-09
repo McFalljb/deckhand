@@ -10,6 +10,7 @@ package main
 // only when .Done arrives, or surface errors cleanly on .Lost / .Timed_Out.
 
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:time"
 import "core"
@@ -115,10 +116,116 @@ client_async_poll :: proc(a: ^Client_Async, timeout := CLIENT_ASYNC_DEFAULT_TIME
 	return .Pending, {}
 }
 
+CHECKED_OPS_MAX :: 32
+
+@(private = "file")
+Checked_Op :: struct {
+	async:           Client_Async,
+	label:           string, // heap
+	done:            string, // heap
+	done_on_pending: bool,
+}
+
+@(private = "file")
+checked_ops: [dynamic]Checked_Op
+
+@(private = "file")
+checked_op_free :: proc(op: ^Checked_Op, abandon := true) {
+	client_async_drop(&op.async, abandon = abandon)
+	heap := runtime.heap_allocator()
+	delete(op.label, heap)
+	delete(op.done, heap)
+	op.label, op.done = "", ""
+}
+
+// Applies the core.Result of a checked mutation:
+// - needs_confirmation and CLAUDE_MISSING are handled by their own UI (no toast)
+// - failures toast "<Label>: <reason>" (err = true)
+// - pending without done_on_pending does not toast; with done_on_pending and r.ok it toasts `done`
+// - ok with non-empty done toasts done (never before core accepts)
+checked_op_apply :: proc(label, done: string, r: core.Result, done_on_pending := false) {
+	if r.error == "needs_confirmation" || r.error == core.CLAUDE_MISSING do return
+	if !r.ok {
+		if r.pending do return
+		why := r.error != "" ? r.error : "it did not work"
+		lbl := strings.trim_suffix(label, "…")
+		toast_show(lbl != "" ? fmt.tprintf("%s: %s", lbl, why) : why, err = true)
+		app.redraw = true
+		return
+	}
+	if r.pending && !done_on_pending do return
+	if done != "" {
+		toast_show(done)
+		app.redraw = true
+	}
+}
+
+// Dispatches a checked command whose reply must be tracked (so `done` is shown ONLY when
+// r.ok && (!r.pending || done_on_pending) && r.error != "needs_confirmation", never optimistically).
+client_checked_start :: proc(cmd: core.Command, label, done: string, done_on_pending := false) {
+	a: Client_Async
+	r, ready, err := client_async_start(&a, cmd)
+	if err != "" {
+		lbl := strings.trim_suffix(label, "…")
+		toast_show(lbl != "" ? fmt.tprintf("%s: %s", lbl, err) : err, err = true)
+		app.redraw = true
+		return
+	}
+	if ready {
+		checked_op_apply(label, done, r, done_on_pending = done_on_pending)
+		return
+	}
+	heap := runtime.heap_allocator()
+	if len(checked_ops) >= CHECKED_OPS_MAX {
+		checked_op_free(&checked_ops[0], abandon = true)
+		ordered_remove(&checked_ops, 0)
+	}
+	append(&checked_ops, Checked_Op{
+		async           = a,
+		label           = strings.clone(label, heap),
+		done            = strings.clone(done, heap),
+		done_on_pending = done_on_pending,
+	})
+}
+
+checked_ops_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
+	if len(checked_ops) == 0 do return false
+	changed := false
+	for i := len(checked_ops) - 1; i >= 0; i -= 1 {
+		status, r := client_async_poll(&checked_ops[i].async, timeout)
+		if status == .Idle || status == .Pending do continue
+		changed = true
+		lbl := strings.clone(checked_ops[i].label, context.temp_allocator)
+		done := strings.clone(checked_ops[i].done, context.temp_allocator)
+		done_on_pending := checked_ops[i].done_on_pending
+		checked_op_free(&checked_ops[i], abandon = false)
+		ordered_remove(&checked_ops, i)
+		#partial switch status {
+		case .Done:
+			checked_op_apply(lbl, done, r, done_on_pending = done_on_pending)
+		case .Lost:
+			toast_show(LOST_NOTE, err = true)
+			app.redraw = true
+		case .Timed_Out:
+			clean := strings.trim_suffix(lbl, "…")
+			toast_show(clean != "" ? fmt.tprintf("%s: timed out waiting for Deckhand's background core", clean) : "Timed out waiting for Deckhand's background core", err = true)
+			app.redraw = true
+		}
+	}
+	return changed
+}
+
+checked_ops_clear :: proc(abandon := false) {
+	for &op in checked_ops do checked_op_free(&op, abandon = abandon)
+	clear(&checked_ops)
+}
+
 // Polls all non-Atlas window async operations each frame (main.odin).
 ui_async_tick :: proc() -> bool {
 	changed := false
+	if checked_ops_tick() do changed = true
 	if settings_page_tick() do changed = true
+	if usage_page_tick() do changed = true
 	if browser_async_tick() do changed = true
 	if annot_async_tick() do changed = true
 	if job_sheet_tick() do changed = true
@@ -127,7 +234,9 @@ ui_async_tick :: proc() -> bool {
 
 // Frees all pending window async state on shutdown (main.odin cleanup).
 ui_async_shutdown :: proc() {
+	checked_ops_clear(abandon = false)
 	settings_page_async_clear(abandon = false)
+	usage_page_async_clear(abandon = false)
 	browser_async_clear(abandon = false)
 	annot_async_clear(abandon = false)
 	job_sheet_async_clear(abandon = false)

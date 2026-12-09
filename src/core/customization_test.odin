@@ -157,7 +157,7 @@ customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
 }
 
 @(test)
-customization_replace_mode_drift_lint_and_review_loop :: proc(t: ^testing.T) {
+customization_replace_mode_drift_lint :: proc(t: ^testing.T) {
 	sync.lock(&ir_test_mu)
 	defer sync.unlock(&ir_test_mu)
 	context.allocator = runtime.heap_allocator()
@@ -189,44 +189,13 @@ customization_replace_mode_drift_lint_and_review_loop :: proc(t: ^testing.T) {
 	}
 
 	// 2b. When pi is in "inherit" mode, an inactive pi.md with duplicates/contradictions is skipped by
-	//     both rule_run_drift_lint and review_collect_existing_lines("").
+	//     rule_run_drift_lint.
 	_ = os.write_entire_file(fmt.tprintf("%s/pi.md", idir), transmute([]u8)string("- Never use tabs for indentation.\n- Keep diffs small and focused.\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"pi":"inherit","claude":"inherit","codex":"inherit"}`))
 	rep_inh, err3 := rule_run_drift_lint(0, context.temp_allocator)
 	testing.expect_value(t, err3, "")
 	testing.expect_value(t, len(rep_inh.duplicates), 0)
 	testing.expect_value(t, len(rep_inh.contradictions), 0)
-	prev_rev_home_inh := review_home_dir_override
-	review_home_dir_override = fmt.tprintf("%s/fakehome", env.root)
-	existing_any := review_collect_existing_lines("", context.temp_allocator, harness = "")
-	review_home_dir_override = prev_rev_home_inh
-	for el in existing_any {
-		testing.expect(t, el.label != "instructions/pi.md" && el.label != "instructions/CLAUDE.md" && el.label != "instructions/codex.md", "inherit-mode inactive override files must be skipped by review_collect_existing_lines")
-	}
-	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"claude":"replace","codex":"replace"}`))
-
-	// 3. review_collect_existing_lines in replace mode for claude excludes instructions/AGENTS.md, includes instructions/CLAUDE.md.
-	prev_rev_home := review_home_dir_override
-	review_home_dir_override = fmt.tprintf("%s/fakehome", env.root)
-	defer { review_home_dir_override = prev_rev_home }
-
-	existing_cl := review_collect_existing_lines("", context.temp_allocator, harness = "claude")
-	saw_agents := false
-	saw_claude := false
-	for el in existing_cl {
-		if el.label == "instructions/AGENTS.md" do saw_agents = true
-		if el.label == "instructions/CLAUDE.md" do saw_claude = true
-	}
-	testing.expect(t, !saw_agents, "review_collect_existing_lines must exclude instructions/AGENTS.md when claude is in replace mode")
-	testing.expect(t, saw_claude, "review_collect_existing_lines must include instructions/CLAUDE.md when claude is in replace mode")
-
-	// In inherit mode for pi, instructions/AGENTS.md IS included.
-	existing_pi := review_collect_existing_lines("", context.temp_allocator, harness = "pi")
-	saw_agents_pi := false
-	for el in existing_pi {
-		if el.label == "instructions/AGENTS.md" do saw_agents_pi = true
-	}
-	testing.expect(t, saw_agents_pi, "review_collect_existing_lines must include instructions/AGENTS.md when pi is in inherit mode")
 }
 
 @(test)

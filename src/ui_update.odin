@@ -79,25 +79,34 @@ update_bar :: proc() {
 	if !update_bar_shows() do return
 	th := theme()
 	msg, parts := update_bar_parts()
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2)
+	failed := core.update_view().phase == .Failed
+	actions := make([dynamic]UI_Banner_Action, 0, len(parts), context.temp_allocator)
 	for p in parts {
 		primary := p == .Update || p == .Install
-		used += text_w(update_part_label(p), primary ? WEIGHT_BOLD : WEIGHT_REGULAR) + px(2 * SP_3 + SP_2)
+		tip_s, _ := update_tip(Hit_Update{p})
+		short := ""
+		if p == .Notes do short = "Notes"
+		else if p == .Skip do short = "Skip"
+		else if p == .Install do short = "Restart"
+		append(&actions, UI_Banner_Action{
+			id          = clay.ID(UPDATE_IDS[p]),
+			label       = update_part_label(p),
+			short_label = short,
+			hit         = Hit_Update{p},
+			tip         = tip_s,
+			primary     = primary,
+		})
 	}
-	if clay.UI(clay.ID("update_bar"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		failed := core.update_view().phase == .Failed
-		dot(failed ? th.error : th.accent)
-		clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(failed ? th.error : th.text))
-		spacer()
-		for p in parts {
-			primary := p == .Update || p == .Install
-			button(clay.ID(UPDATE_IDS[p]), update_part_label(p), primary, ui_hover == Hit(Hit_Update{p}))
-		}
-	}
+	ui_banner({
+		id        = clay.ID("update_bar"),
+		has_dot   = true,
+		dot_col   = failed ? th.error : th.accent,
+		msg       = msg,
+		msg_col   = failed ? th.error : th.text,
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 update_hit :: proc() -> Hit {
@@ -126,8 +135,8 @@ update_click :: proc(h: Hit_Update) {
 		if win_os.open_url != nil do _ = win_os.open_url(url)
 	case .Skip:    ui_do(core.Update_Skip{})
 	case .Later:   ui_do(core.Update_Later{})
-	case .Update:  ui_do(core.Update_Download{})
-	case .Install: ui_do(core.Update_Install{})
+	case .Update:  ui_do_checked(core.Update_Download{}, "Update")
+	case .Install: ui_do_checked(core.Update_Install{}, "Install update")
 	}
 	app.redraw = true
 }

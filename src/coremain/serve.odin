@@ -173,6 +173,7 @@ serve_main :: proc(args: []string) -> int {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
+		_ = core.atlas_cases_refresh()
 		core.atlas_live_state_sync()
 	}
 	// the restored current tab is focused (its session starts), as the in-process window does after
@@ -183,7 +184,6 @@ serve_main :: proc(args: []string) -> int {
 	if files && !core.setup_due() {
 		core.chats_instructions_ensure(core.date_stamp())
 		if !core.autotest_active {
-			_, _, _ = core.curator_ensure_job_seeded()
 			core.memory_sync_enable_auto()
 		}
 	}

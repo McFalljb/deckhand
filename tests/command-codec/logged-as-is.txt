@@ -13,6 +13,17 @@ Agy_Install_Done.version
 Agy_Install_Step.step
 App_Call.method
 App_Events.topic
+Atlas_Case_Get.case_id
+Atlas_Case_Issue_Draft.case_id
+Atlas_Case_Mute.case_id
+Atlas_Case_Resolve.case_id
+Atlas_Case_Unmute.case_id
+Atlas_Cases_List.source_kind
+Atlas_Cases_List.status
+Atlas_Fix_Session_Open.case_id
+Atlas_Fix_Session_Open.expected_prompt_hash
+Atlas_Fix_Session_Preview.case_id
+Atlas_Investigate.case_id
 Atlas_Investigate.problem_id
 Atlas_Problem_Occurrences.account
 Atlas_Problem_Occurrences.problem_id
@@ -308,6 +319,7 @@ Set_Pi_Extension.name
 Set_Pi_Path.path
 Set_Pinned.cwd
 Set_Pinned.pi_session_id
+Set_Atlas_Model.model
 Set_Review_Model.model
 Set_Row_Expanded.path
 Set_Unread.pi_session_id

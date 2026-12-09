@@ -274,8 +274,9 @@ Other files of the core and the window:
 
 - `<data dir>/window-floor`: one `X.Y.Z` line, the newest window version that attached, so a core
   that starts again still refuses an older window (PROTOCOL.md §5a).
-- `<data dir>/background-core-noticed`: an empty marker, written by the window once the first
-  ⌘Q's notice (the sessions run on) was shown.
+- `<data dir>/background-core-noticed`: a marker (one line, `shown`), written by the window as it
+  closes after the first close's notice (the sessions run on) was answered with Close Window or a
+  second ⌘Q. Until it exists, a close over a background core shows that notice first.
 - `<data dir>/machines.json` (`0600`): the machines added in Settings › Machines
   (`src/core/machines.odin`): `{"next": N, "machines": [{no, name, target, os, arch, core_path,
   via?}]}`; numbers come from `next` and are never reused. Written atomically when a machine is
@@ -303,7 +304,7 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, and two-proportion
   `z >= 1.96`, emitting sanitized project basenames only—disambiguated as `<parent>/<basename>` on
   collision, never prompt text or raw paths), surfaced in `curator_report` (`routing` /
-  `curator-latest.md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
+  `report_md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
   extra SQLite queries on warm hits. Near-duplicate detection (`src/core/semantic_dedup.odin`) runs
   purely in memory (char 3-gram cosine + stemmed token Jaccard with a strict negation/polarity
   guard and an optional `Semantic_Embedder_Proc` callback seam for future local embeddings—no

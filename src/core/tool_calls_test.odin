@@ -277,11 +277,11 @@ tool_calls_error_signature_normalization :: proc(t: ^testing.T) {
 	testing.expect_value(t, s_nst1, "tool_use_error:no_such_tool:bash")
 	testing.expect(t, s_nst1 != s_nst2, "distinct missing tools must NOT merge")
 
-	// Bare exit codes stay distinct by op_class!
+	// Bare exit codes stay distinct by op_class and preserve numeric exit code!
 	s_b1 := tool_calls_normalize_error("bash", "bash:build.sh test", "Command exited with code 1")
 	s_b2 := tool_calls_normalize_error("bash", "bash:cargo test", "Command exited with code 2")
-	testing.expect_value(t, s_b1, "bash:build.sh test:exit_nonzero")
-	testing.expect_value(t, s_b2, "bash:cargo test:exit_nonzero")
+	testing.expect_value(t, s_b1, "bash:build.sh test:exit_1")
+	testing.expect_value(t, s_b2, "bash:cargo test:exit_2")
 	testing.expect(t, s_b1 != s_b2, "bare exit codes from different commands must NOT merge")
 
 	// Python runtime exceptions stay distinct by exception class!
@@ -754,7 +754,7 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 	r_inc := run_command(Memory_Rebuild{full = false}, ui)
 	testing.expectf(t, r_inc.ok, "incremental backfill: %s", r_inc.error)
 	ro, _ := memory_query_db_get(db_path, create_if_missing = false)
-	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_rec), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_rec), i64(TOOL_CALLS_SCHEMA_VER))
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_old), i64(0))
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(1))
 }
@@ -1180,7 +1180,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	testing.expect_value(t, tc_q_int(ro, "SELECT rowid FROM chunks WHERE source_path = ?1", real_pi), i64(88))
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH '\"preserved_v9_chunk_body\"'"), i64(1))
 	testing.expect_value(t, tc_q_int(ro, "SELECT source_id FROM sources WHERE path = ?1", real_pi), sid_pi_before)
-	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_pi), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_pi), i64(TOOL_CALLS_SCHEMA_VER))
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls WHERE source_id = ?1", fmt.tprintf("%d", sid_pi_before)), i64(1))
 	// Codex source must NOT be re-parsed during backfill (tool_calls_ver stays 0 until Codex PR lands!)
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cx), i64(0))
@@ -1560,7 +1560,7 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 	// Row 6 (B7): pi `(no output)\n\nCommand exited with code 1` == Claude Code `Exit code 1`
 	s_pi_silent := tool_calls_normalize_error("bash", "bash:build.sh test", "(no output)\n\nCommand exited with code 1")
 	s_cl_silent := tool_calls_normalize_error("bash", "bash:build.sh test", "Exit code 1")
-	testing.expect_value(t, s_pi_silent, "bash:build.sh test:exit_nonzero")
+	testing.expect_value(t, s_pi_silent, "bash:build.sh test:exit_1")
 	testing.expect_value(t, s_cl_silent, s_pi_silent)
 
 	// Row 7 (B7): cross-harness cwd_missing, text_not_found (all wordings), read:enoent, generic MCP stripping
@@ -1601,17 +1601,17 @@ tool_calls_review_b_signatures_and_privacy :: proc(t: ^testing.T) {
 	s_dv_b := tool_calls_normalize_error("bash", "bash:build.sh check", "Error: error running script \"./build.sh\" in Devbox: exit status 1")
 	testing.expectf(t, s_dv_a != s_dv_b, "bare devbox failures on different targets must differ (%q vs %q)", s_dv_a, s_dv_b)
 
-	// Error-line picker fixes (2B-1): E31 ENOENT beats earlier code match; trailer-only noise -> exit_nonzero
+	// Error-line picker fixes (2B-1): E31 ENOENT beats earlier code match; trailer-only noise -> structured exit_<code>
 	s_e31 := tool_calls_normalize_error("bash", "bash:rg", "src/a.go:42: return fmt.Errorf(\"error: bad\")\nrg: missing.txt: No such file or directory")
 	testing.expect_value(t, s_e31, "bash:enoent")
 	s_brace := tool_calls_normalize_error("bash", "bash:build.sh test", "func f() {\n}\nCommand exited with code 1")
-	testing.expect_value(t, s_brace, "bash:build.sh test:exit_nonzero")
+	testing.expect_value(t, s_brace, "bash:build.sh test:exit_1")
 	s_brace_only := tool_calls_normalize_error("bash", "bash:build.sh test", "}")
 	testing.expect_value(t, s_brace_only, "bash:build.sh test:exit_nonzero")
 	s_time := tool_calls_normalize_error("bash", "bash:build.sh test", "real 0m1.2s\nuser 0m0.8s\nsys 0m0.1s\nCommand exited with code 1")
-	testing.expect_value(t, s_time, "bash:build.sh test:exit_nonzero")
+	testing.expect_value(t, s_time, "bash:build.sh test:exit_1")
 	s_quit := tool_calls_normalize_error("bash", "bash:python3", "Blender quit\nCommand exited with code 1")
-	testing.expect_value(t, s_quit, "bash:python3:exit_nonzero")
+	testing.expect_value(t, s_quit, "bash:python3:exit_1")
 	s_tb_quit := tool_calls_normalize_error("bash", "bash:python3", "Traceback (most recent call last):\n  File \"a.py\", line 10\nRuntimeError: bad mesh\nBlender quit\nCommand exited with code 1")
 	testing.expect_value(t, s_tb_quit, "bash:runtimeerror: bad mesh")
 
@@ -1969,4 +1969,409 @@ tool_calls_session_abort_and_rate_limit_family :: proc(t: ^testing.T) {
 	testing.expect(t, cl_rl.ended_in_error, "Claude rate_limit must set ended_in_error")
 	testing.expect_value(t, cl_rl.end_error_sig, "session:rate_limit")
 	_ = heap
+}
+
+// 16. PR 3: Outcome-based zero-cost probes (Spec §3.2.B.1 & §5.1 #8), hardened err_sig (code/grep rejection,
+//     structured <prefix>:exit_<code>, never bare bash:exit_nonzero), and external web:* signatures.
+@(test)
+tool_calls_pr3_outcome_probes_and_hardened_err_sig :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	// ---- A. Hardened err_sig: reject code comments, em-dash prose, and non-diagnostic grep lines ----
+	s_comment := tool_calls_normalize_error("bash", "bash:build.sh test", "// error: this is just a source comment\nCommand exited with code 1")
+	testing.expect_value(t, s_comment, "bash:build.sh test:exit_1")
+
+	s_block_comment := tool_calls_normalize_error("bash", "bash:build.sh test", "/* fatal: comment banner */\n * error: another comment\nCommand exited with code 2")
+	testing.expect_value(t, s_block_comment, "bash:build.sh test:exit_2")
+
+	s_emdash := tool_calls_normalize_error("bash", "bash:build.sh test", "check_foo — error: prose explanation with em-dash\nCommand exited with code 1")
+	testing.expect_value(t, s_emdash, "bash:build.sh test:exit_1")
+
+	s_grep_line := tool_calls_normalize_error("bash", "bash:rg", "src/core/foo.odin:42: err_msg := \"error: failed to open\"\nCommand exited with code 1")
+	testing.expect_value(t, s_grep_line, "bash:rg:exit_1")
+
+	s_grep_col := tool_calls_normalize_error("bash", "bash:rg", "src/foo.c:10:5: return fatal_err;\nCommand exited with code 1")
+	testing.expect_value(t, s_grep_col, "bash:rg:exit_1")
+
+	// Genuine compiler & runtime diagnostics MUST still be extracted cleanly!
+	s_clang := tool_calls_normalize_error("bash", "bash:clang", "foo.c:10:5: error: use of undeclared identifier 'x'\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_clang, "undeclared identifier"), "real clang diagnostic must be kept (got %q)", s_clang)
+
+	s_odin := tool_calls_normalize_error("bash", "bash:odin test", "src/a.odin(10:5) Error: Undeclared name: bar\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_odin, "undeclared name"), "real Odin diagnostic must be kept (got %q)", s_odin)
+
+	s_fail := tool_calls_normalize_error("bash", "bash:build.sh test", "FAIL: my_unit_test expected 1 got 2\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_fail, "my_unit_test"), "real FAIL summary must be kept (got %q)", s_fail)
+
+	// Never emit bare "bash:exit_nonzero"!
+	s_bare_code := tool_calls_normalize_error("bash", "bash", "Command exited with code 1")
+	testing.expect_value(t, s_bare_code, "bash:cmd:exit_1")
+	s_bare_nocode := tool_calls_normalize_error("bash", "bash", "}")
+	testing.expect_value(t, s_bare_nocode, "bash:cmd:exit_nonzero")
+	testing.expect(t, s_bare_nocode != "bash:exit_nonzero", "must never emit bare bash:exit_nonzero")
+
+	// ---- B. External web-fetch errors encoded inside err_sig (`web:*`) ----
+	testing.expect_value(t, tool_calls_normalize_error("fetch_content", "fetch_content", "HTTP 403 Forbidden (Cloudflare challenge)"), "web:http_403")
+	testing.expect_value(t, tool_calls_normalize_error("web_fetch", "web_fetch", "Status 404 Not Found: page not found"), "web:http_404")
+	testing.expect_value(t, tool_calls_normalize_error("fetch_content", "fetch_content", "Please enable JavaScript to view this page"), "web:js_rendered")
+	testing.expect_value(t, tool_calls_normalize_error("web_fetch", "web_fetch", "Error: PDF too large (42MB exceeds page limit)"), "web:pdf_too_large")
+	testing.expect_value(t, tool_calls_normalize_error("bash", "bash:curl", "curl: (22) The requested URL returned error: 403 Forbidden"), "web:http_403")
+	testing.expect(t, tool_calls_is_external_web_sig("web:http_403"), "web:http_403 is external web sig")
+	testing.expect(t, tool_calls_is_external_web_sig("web:pdf_too_large"), "web:pdf_too_large is external web sig")
+	testing.expect(t, !tool_calls_is_external_web_sig("session:auth"), "session:auth is NOT external web sig")
+	// Negative: API/auth 403 on a non-web tool must NOT become web:http_403!
+	s_nonweb_403 := tool_calls_normalize_error("bash", "bash:git push", "remote: HTTP 403 Forbidden: token lacks push permission")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_nonweb_403), "git push 403 must NOT be misclassified as web:* (got %q)", s_nonweb_403)
+
+	// ---- C. Outcome-based zero-cost probes (Spec §3.2.B.1 & §5.1 #8) ----
+	parse_arg :: proc(raw: string) -> json.Value {
+		v, err := json.parse_string(raw, .JSON, false, context.temp_allocator)
+		if err != nil do return nil
+		return v
+	}
+	{
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/Users/fakeacct", context.temp_allocator)
+
+		// Turn 1: single read:enoent followed by a different successful op (glob) -> ZERO-COST PROBE!
+		tool_tracker_record_call(&tr, "p1", "read", parse_arg(`{"path":"missing.txt"}`), 1000, 1, 1, "m")
+		tool_tracker_record_result(&tr, "p1", "read", true, "ENOENT: no such file or directory", 1100, 1, "m")
+		tool_tracker_record_call(&tr, "p2", "glob", parse_arg(`{"pattern":"*.txt"}`), 1200, 1, 1, "m")
+		tool_tracker_record_result(&tr, "p2", "glob", false, "found.txt", 1300, 1, "m")
+
+		// Turn 2: git check-ignore / test -f followed by different successful write -> ZERO-COST PROBE!
+		tool_tracker_record_call(&tr, "p3", "bash", parse_arg(`{"command":"git check-ignore foo.txt"}`), 2000, 1, 2, "m")
+		tool_tracker_record_result(&tr, "p3", "bash", true, "Command exited with code 1", 2100, 2, "m")
+		tool_tracker_record_call(&tr, "p4", "bash", parse_arg(`{"command":"test -f bar.txt"}`), 2200, 1, 2, "m")
+		tool_tracker_record_result(&tr, "p4", "bash", true, "Command exited with code 1", 2300, 2, "m")
+		tool_tracker_record_call(&tr, "p5", "write", parse_arg(`{"path":"bar.txt","content":"hi"}`), 2400, 1, 2, "m")
+		tool_tracker_record_result(&tr, "p5", "write", false, "ok", 2500, 2, "m")
+
+		// Turn 3: repeated hallucinated-path read retry (same op family in same turn) -> STAYS FRICTION!
+		tool_tracker_record_call(&tr, "r1", "read", parse_arg(`{"path":"bad1.txt"}`), 3000, 1, 3, "m")
+		tool_tracker_record_result(&tr, "r1", "read", true, "ENOENT: no such file or directory", 3100, 3, "m")
+		tool_tracker_record_call(&tr, "r2", "read", parse_arg(`{"path":"bad2.txt"}`), 3200, 1, 3, "m")
+		tool_tracker_record_result(&tr, "r2", "read", true, "ENOENT: no such file or directory", 3300, 3, "m")
+		tool_tracker_record_call(&tr, "r3", "glob", parse_arg(`{"pattern":"*.txt"}`), 3400, 1, 3, "m")
+		tool_tracker_record_result(&tr, "r3", "glob", false, "ok", 3500, 3, "m")
+
+		// Turn 4: single isolated error with NO subsequent different successful op in same turn -> STAYS FRICTION!
+		tool_tracker_record_call(&tr, "iso1", "read", parse_arg(`{"path":"lonely.txt"}`), 4000, 1, 4, "m")
+		tool_tracker_record_result(&tr, "iso1", "read", true, "ENOENT: no such file or directory", 4100, 4, "m")
+
+		// Turn 5: Tier-1 harness breakage followed by different successful op -> NEVER demoted to probe!
+		tool_tracker_record_call(&tr, "h1", "foo_missing", parse_arg(`{}`), 5000, 1, 5, "m")
+		tool_tracker_record_result(&tr, "h1", "foo_missing", true, "<tool_use_error>Error: No such tool available: foo_missing</tool_use_error>", 5100, 5, "m")
+		tool_tracker_record_call(&tr, "h2", "write", parse_arg(`{"path":"ok.txt"}`), 5200, 1, 5, "m")
+		tool_tracker_record_result(&tr, "h2", "write", false, "ok", 5300, 5, "m")
+
+		// Turn 6: External web:http_403 followed by different successful op -> NEVER demoted to is_benign_err!
+		tool_tracker_record_call(&tr, "w1", "fetch_content", parse_arg(`{"url":"https://example.com"}`), 6000, 1, 6, "m")
+		tool_tracker_record_result(&tr, "w1", "fetch_content", true, "HTTP 403 Forbidden", 6100, 6, "m")
+		tool_tracker_record_call(&tr, "w2", "write", parse_arg(`{"path":"ok2.txt"}`), 6200, 1, 6, "m")
+		tool_tracker_record_result(&tr, "w2", "write", false, "ok", 6300, 6, "m")
+
+		// Turn 7: Single read:enoent followed by successful glob, BUT user interrupts in turn 8 -> STAYS FRICTION!
+		tool_tracker_record_call(&tr, "i1", "read", parse_arg(`{"path":"intr.txt"}`), 7000, 1, 7, "m")
+		tool_tracker_record_result(&tr, "i1", "read", true, "ENOENT: no such file or directory", 7100, 7, "m")
+		tool_tracker_record_call(&tr, "i2", "glob", parse_arg(`{"pattern":"*.txt"}`), 7200, 1, 7, "m")
+		tool_tracker_record_result(&tr, "i2", "glob", false, "ok", 7300, 7, "m")
+		tool_tracker_record_user_interrupt(&tr, 8)
+
+		// Turn 9: Single read:enoent followed by successful glob, BUT user sends concise correction in turn 10 -> STAYS FRICTION!
+		tool_tracker_record_call(&tr, "c1", "read", parse_arg(`{"path":"corr.txt"}`), 9000, 1, 9, "m")
+		tool_tracker_record_result(&tr, "c1", "read", true, "ENOENT: no such file or directory", 9100, 9, "m")
+		tool_tracker_record_call(&tr, "c2", "glob", parse_arg(`{"pattern":"*.txt"}`), 9200, 1, 9, "m")
+		tool_tracker_record_result(&tr, "c2", "glob", false, "ok", 9300, 9, "m")
+		tool_tracker_record_user_correction(&tr, 10)
+
+		tool_tracker_finalize(&tr)
+
+		// Verify exact outcomes by index.
+		testing.expect_value(t, len(tr.rows), 17)
+		if len(tr.rows) == 17 {
+			// Turn 1 p1: demoted to zero-cost probe
+			testing.expect(t, tr.rows[0].is_benign_err && !tr.rows[0].is_error && tr.rows[0].err_sig == "", "Turn 1 read:enoent followed by glob must be zero-cost probe")
+			// Turn 2 p3 & p4: git check-ignore + test -f (distinct op_classes bash:git check-ignore vs bash:test) followed by write -> both probes
+			testing.expect(t, tr.rows[2].is_benign_err && !tr.rows[2].is_error && tr.rows[2].err_sig == "", "Turn 2 git check-ignore must be zero-cost probe")
+			testing.expect(t, tr.rows[3].is_benign_err && !tr.rows[3].is_error && tr.rows[3].err_sig == "", "Turn 2 test -f must be zero-cost probe")
+			// Turn 3 r1 & r2: repeated read retry -> MUST remain is_error=true
+			testing.expect(t, tr.rows[5].is_error && !tr.rows[5].is_benign_err && tr.rows[5].err_sig == "read:enoent", "Turn 3 repeated read retry #1 stays error")
+			testing.expect(t, tr.rows[6].is_error && !tr.rows[6].is_benign_err && tr.rows[6].err_sig == "read:enoent", "Turn 3 repeated read retry #2 stays error")
+			// Turn 4 iso1: isolated error with no subsequent success -> stays error
+			testing.expect(t, tr.rows[8].is_error && !tr.rows[8].is_benign_err, "Turn 4 isolated error stays error")
+			// Turn 5 h1: Tier-1 harness breakage -> NEVER demoted
+			testing.expect(t, tr.rows[9].is_error && !tr.rows[9].is_benign_err && tr.rows[9].err_sig == "tool_use_error:no_such_tool:foo_missing", "Turn 5 Tier-1 breakage must never be demoted")
+			// Turn 6 w1: external web:http_403 -> keeps web:http_403 (not demoted to benign)
+			testing.expect(t, tr.rows[11].is_error && !tr.rows[11].is_benign_err && tr.rows[11].err_sig == "web:http_403", "Turn 6 web:http_403 keeps explicit web:* err_sig")
+			// Turn 7 i1: user interrupt in next turn -> stays error
+			testing.expect(t, tr.rows[13].is_error && !tr.rows[13].is_benign_err, "Turn 7 error before user interrupt stays error")
+			// Turn 9 c1: user correction in next turn -> stays error
+			testing.expect(t, tr.rows[15].is_error && !tr.rows[15].is_benign_err, "Turn 9 error before user correction stays error")
+		}
+	}
+
+	// Verify user correction prevents probe demotion explicitly in a small tracker.
+	{
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/Users/fakeacct", context.temp_allocator)
+		tool_tracker_record_call(&tr, "c1", "read", `{"path":"corr.txt"}`, 1000, 1, 1, "m")
+		tool_tracker_record_result(&tr, "c1", "read", true, "ENOENT: no such file or directory", 1100, 1, "m")
+		tool_tracker_record_call(&tr, "c2", "glob", `{"pattern":"*.txt"}`, 1200, 1, 1, "m")
+		tool_tracker_record_result(&tr, "c2", "glob", false, "ok", 1300, 1, "m")
+		tool_tracker_record_user_correction(&tr, 2)
+		tool_tracker_finalize(&tr)
+		testing.expect_value(t, len(tr.rows), 2)
+		if len(tr.rows) == 2 {
+			testing.expect(t, tr.rows[0].is_error && !tr.rows[0].is_benign_err, "user correction in next turn prevents probe demotion")
+		}
+	}
+}
+
+// 17. PR 3 review failing-first regression tests:
+//     - P1 #1: web:* never leaks onto non-web tools (wrangler/pytest) or loopback/localhost targets
+//     - P2 #4 & #5: user-turn alignment for multi-step agent loops & error-end turns, plus session_stats consistency
+//     - P2 #8: tsc/go/ruff/flake8 compiler/linter diagnostics preserved while grep lines stay rejected
+@(test)
+tool_calls_pr3_review_fixes_regression :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	parse_arg :: proc(raw: string) -> json.Value {
+		v, err := json.parse_string(raw, .JSON, false, context.temp_allocator)
+		if err != nil do return nil
+		return v
+	}
+
+	// ---- P1 #1: web:* MUST require web tool AND exclude loopback/localhost targets ----
+	s_wrangler := tool_calls_normalize_error("bash", "bash:npx wrangler", "Error: Cloudflare API authentication failed (403 Forbidden)")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_wrangler), "P1#1: npx wrangler Cloudflare auth error must NOT be web:* (got %q)", s_wrangler)
+
+	s_pytest_pdf := tool_calls_normalize_error("bash", "bash:pytest", "AssertionError: generated PDF exceeds 10MB size limit")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_pytest_pdf), "P1#1: pytest PDF size error must NOT be web:* (got %q)", s_pytest_pdf)
+
+	s_pytest_js := tool_calls_normalize_error("bash", "bash:pytest", "AssertionError: expected page not to say 'Please enable JavaScript'")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_pytest_js), "P1#1: pytest JS error must NOT be web:* (got %q)", s_pytest_js)
+
+	s_curl_local_out := tool_calls_normalize_error("bash", "bash:curl", "curl: (22) http://localhost:3000/api returned error: 404 Not Found")
+	testing.expectf(t, !tool_calls_is_external_web_sig(s_curl_local_out), "P1#1: curl to localhost in output must NOT be web:* (got %q)", s_curl_local_out)
+
+	// Loopback URL only present in tool input arguments (output only says "HTTP 404 Not Found" / "HTTP 403 Forbidden")
+	{
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/Users/fakeacct", context.temp_allocator)
+		tool_tracker_record_call(&tr, "loc1", "bash", parse_arg(`{"command":"curl -f http://localhost:3000/api/health"}`), 1000, 1, 1, "m")
+		tool_tracker_record_result(&tr, "loc1", "bash", true, "curl: (22) The requested URL returned error: 404 Not Found", 1100, 1, "m")
+		tool_tracker_record_call(&tr, "loc2", "fetch_content", parse_arg(`{"url":"http://127.0.0.1:8080/status"}`), 2000, 1, 2, "m")
+		tool_tracker_record_result(&tr, "loc2", "fetch_content", true, "HTTP 403 Forbidden", 2100, 2, "m")
+		tool_tracker_record_call(&tr, "ext1", "fetch_content", parse_arg(`{"url":"https://docs.example.com/manual.pdf"}`), 3000, 1, 3, "m")
+		tool_tracker_record_result(&tr, "ext1", "fetch_content", true, "HTTP 403 Forbidden", 3100, 3, "m")
+		tool_tracker_finalize(&tr)
+		testing.expect_value(t, len(tr.rows), 3)
+		if len(tr.rows) == 3 {
+			testing.expectf(t, !tool_calls_is_external_web_sig(tr.rows[0].err_sig), "P1#1: curl localhost input must NOT be web:* (got %q)", tr.rows[0].err_sig)
+			testing.expectf(t, !tool_calls_is_external_web_sig(tr.rows[1].err_sig), "P1#1: fetch_content 127.0.0.1 input must NOT be web:* (got %q)", tr.rows[1].err_sig)
+			testing.expect_value(t, tr.rows[2].err_sig, "web:http_403")
+		}
+	}
+
+	// ---- P2 #8: Real compiler/linter diagnostics without `error:` prefix preserved; grep lines rejected ----
+	s_tsc := tool_calls_normalize_error("bash", "bash:tsc", "src/app.ts:10:5 - error TS2322: Type 'string' is not assignable to type 'number'.\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_tsc, "ts2322"), "P2#8: tsc --pretty diagnostic must be preserved (got %q)", s_tsc)
+
+	s_go_undef := tool_calls_normalize_error("bash", "bash:go build", "pkg/foo.go:42:12: undefined: myHelper\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_go_undef, "undefined: myhelper"), "P2#8: go build undefined diagnostic must be preserved (got %q)", s_go_undef)
+
+	s_go_cannot := tool_calls_normalize_error("bash", "bash:go build", "pkg/foo.go:18:5: cannot use x (variable of type int) as string value\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_go_cannot, "cannot use"), "P2#8: go build cannot-use diagnostic must be preserved (got %q)", s_go_cannot)
+
+	s_ruff := tool_calls_normalize_error("bash", "bash:ruff", "src/main.py:12:1: F401 `os` imported but unused\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_ruff, "f401"), "P2#8: ruff F401 diagnostic must be preserved (got %q)", s_ruff)
+
+	s_grep_still_rej := tool_calls_normalize_error("bash", "bash:rg", "src/a.go:42: return fmt.Errorf(\"error: bad\")\nCommand exited with code 1")
+	testing.expect_value(t, s_grep_still_rej, "bash:rg:exit_1")
+
+	// ---- P2 #4 & #5: Real Pi transcript user-turn alignment & session_stats consistency ----
+	dir, derr := os.make_directory_temp("", "dh-tc-pr3-rev-*", context.temp_allocator)
+	if !testing.expectf(t, derr == nil, "make temp dir: %v", derr) do return
+	defer os.remove_all(dir)
+
+	parse_pi_rows :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat pi fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "pi", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse pi fixture")
+		return row
+	}
+
+	// P2 #4a: Multi-step agent loop within ONE user turn with assistant prose between calls:
+	//   user prompt (user_turn 1) ->
+	//   asst prose + read fail (prose turn 1) ->
+	//   asst prose + grep ok   (prose turn 2) ->
+	//   asst prose + read retry (prose turn 3)
+	// Both reads are in the SAME user turn -> read #1 MUST NOT be demoted to a probe!
+	row_loop := parse_pi_rows(t, dir, "multi_step_loop.jsonl", strings.concatenate({
+		`{"type":"session","id":"loop1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Check config file"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Let me read config.toml"},{"type":"toolCall","id":"l1","name":"read","arguments":{"path":"config.toml"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"l1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Let me search for config"},{"type":"toolCall","id":"l2","name":"grep","arguments":{"pattern":"config"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"l2","toolName":"grep","isError":false,"content":"cfg/settings.toml"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:06Z","message":{"role":"assistant","content":[{"type":"text","text":"Trying another path"},{"type":"toolCall","id":"l3","name":"read","arguments":{"path":"cfg/missing.toml"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:07Z","message":{"role":"toolResult","toolCallId":"l3","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_loop.tool_call_rows), 3)
+	if len(row_loop.tool_call_rows) == 3 {
+		testing.expect(t, row_loop.tool_call_rows[0].is_error && !row_loop.tool_call_rows[0].is_benign_err, "P2#4: read fail before grep + read retry in same user turn must stay is_error=true")
+		testing.expect(t, row_loop.tool_call_rows[2].is_error && !row_loop.tool_call_rows[2].is_benign_err, "P2#4: second read fail stays is_error=true")
+	}
+
+	// P2 #5: Clean zero-cost probe in a single user turn (read fail -> glob ok, no further read) MUST be demoted
+	// AND session_stats.max_err_streak must agree (0, not 1)!
+	row_probe := parse_pi_rows(t, dir, "clean_probe_stats.jsonl", strings.concatenate({
+		`{"type":"session","id":"prb1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Find and write file"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Checking file"},{"type":"toolCall","id":"p1","name":"read","arguments":{"path":"maybe.txt"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"p1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Writing it"},{"type":"toolCall","id":"p2","name":"write","arguments":{"path":"maybe.txt","content":"hi"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"p2","toolName":"write","isError":false,"content":"ok"}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_probe.tool_call_rows), 2)
+	if len(row_probe.tool_call_rows) == 2 {
+		testing.expect(t, row_probe.tool_call_rows[0].is_benign_err && !row_probe.tool_call_rows[0].is_error, "P2#4: single read probe followed by write in same user turn demoted")
+		testing.expect_value(t, row_probe.max_err_streak, 0)
+	}
+
+	// P2 #4b: Assistant turn ending in error after prose-incremented turn_idx in same user turn prevents probe demotion!
+	row_err_end := parse_pi_rows(t, dir, "error_end_same_user_turn.jsonl", strings.concatenate({
+		`{"type":"session","id":"ee1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:01Z","message":{"role":"user","content":"Check and update"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Reading"},{"type":"toolCall","id":"e1","name":"read","arguments":{"path":"missing.txt"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:03Z","message":{"role":"toolResult","toolCallId":"e1","toolName":"read","isError":true,"content":"ENOENT: no such file or directory"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:04Z","message":{"role":"assistant","content":[{"type":"text","text":"Writing"},{"type":"toolCall","id":"e2","name":"write","arguments":{"path":"missing.txt","content":"ok"}}]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:05Z","message":{"role":"toolResult","toolCallId":"e2","toolName":"write","isError":false,"content":"ok"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:06Z","message":{"role":"assistant","stopReason":"error","errorMessage":"provider failed","content":[]}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:10Z","message":{"role":"user","content":"Next unrelated task"}}`, "\n",
+		`{"type":"message","timestamp":"2026-10-08T10:00:11Z","message":{"role":"assistant","content":[{"type":"text","text":"All good"}]}}`, "\n",
+	}, context.temp_allocator))
+	testing.expect_value(t, len(row_err_end.tool_call_rows), 2)
+	if len(row_err_end.tool_call_rows) == 2 {
+		testing.expect(t, row_err_end.tool_call_rows[0].is_error && !row_err_end.tool_call_rows[0].is_benign_err, "P2#4: error_end in same user turn must prevent probe demotion even when later user turn succeeds")
+	}
+	_ = heap
+}
+
+// PR 3 Round 2 review fixes: grep hits on `type`/`cannot` lines are not diagnostics, and session_stats
+// recounts after a probe demotion use the same rules as the streaming path.
+@(test)
+tool_calls_pr3_round2_grep_diag_and_demotion_stats :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+
+	// ---- P2: grep match lines are not diagnostics ----
+	for out in ([]string{
+		"pkg/x.go:12:type Foo struct {\nCommand exited with code 1",
+		"src/a.ts:3:type Props = {\nCommand exited with code 1",
+		"docs/a.md:12:cannot be used with --force\nCommand exited with code 1",
+	}) {
+		s := tool_calls_normalize_error("bash", "bash:rg", out)
+		testing.expectf(t, s == "bash:rg:exit_1", "grep hit must be rejected as a diagnostic: %q -> %q", out, s)
+	}
+	s_cannot := tool_calls_normalize_error("bash", "bash:go build", "x.go:12:5: cannot use y (variable of type int) as string value\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_cannot, "cannot use"), "go build cannot-use diagnostic kept (got %q)", s_cannot)
+	s_undef := tool_calls_normalize_error("bash", "bash:go build", "x.go:3:2: undefined: foo\nCommand exited with code 1")
+	testing.expectf(t, strings.contains(s_undef, "undefined: foo"), "go build undefined diagnostic kept (got %q)", s_undef)
+	s_ts := tool_calls_normalize_error("bash", "bash:tsc", "src/app.ts:10:5 - error TS2322: Type 'string' is not assignable to type 'number'.\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_ts, "ts2322"), "tsc diagnostic kept (got %q)", s_ts)
+	s_cc := tool_calls_normalize_error("bash", "bash:make", "src/main.c:7: error: expected ';' before '}' token\nCommand exited with code 2")
+	testing.expectf(t, strings.contains(s_cc, "expected"), "compiler error: diagnostic kept (got %q)", s_cc)
+
+	// ---- P2: session_stats recount after a probe demotion ----
+	dir, derr := os.make_directory_temp("", "dh-tc-pr3-r2-*", context.temp_allocator)
+	if !testing.expectf(t, derr == nil, "make temp dir: %v", derr) do return
+	defer os.remove_all(dir)
+
+	parse_pi :: proc(t: ^testing.T, dir, name, body: string) -> Session_Stats_Row {
+		p := fmt.tprintf("%s/%s", dir, name)
+		_ = os.write_entire_file(p, transmute([]u8)body)
+		real_p := fs_real(p)
+		sb: posix.stat_t
+		ok := posix.lstat(strings.clone_to_cstring(real_p, context.temp_allocator), &sb) == .OK
+		testing.expect(t, ok, "stat pi fixture")
+		st := stamp_of_stat(&sb)
+		src := Memory_Source{path = real_p, root_real = fs_real(dir), kind = "transcript", harness = "pi", mtime_ns = st.mtime, size = st.size, inode = st.inode}
+		_, _, _, _, row, pok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		testing.expect(t, pok, "parse pi fixture")
+		return row
+	}
+	call_line :: proc(b: ^strings.Builder, id, name, args: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"step %s"}},{{"type":"toolCall","id":%q,"name":%q,"arguments":%s}}]}}}}`+"\n", sec / 60, sec % 60, id, id, name, args)
+	}
+	result_line :: proc(b: ^strings.Builder, id, name: string, is_err: bool, content: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.500Z","message":{{"role":"toolResult","toolCallId":%q,"toolName":%q,"isError":%v,"content":%q}}}}`+"\n", sec / 60, sec % 60, id, name, is_err, content)
+	}
+	user_line :: proc(b: ^strings.Builder, text: string, sec: int) {
+		fmt.sbprintf(b, `{{"type":"message","timestamp":"2026-10-08T10:%02d:%02d.000Z","message":{{"role":"user","content":%q}}}}`+"\n", sec / 60, sec % 60, text)
+	}
+
+	// 1. Long session past the per-parse row cap (cap 5, 10 rows) with ONE demoted probe:
+	//    streaming counts 9 errors -> recount MUST be 9 - 1 = 8 (not 5 retained error rows).
+	{
+		old_per_parse := tool_calls_max_per_parse
+		defer tool_calls_max_per_parse = old_per_parse
+		tool_calls_max_per_parse = 5
+
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"session","id":"cap1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`+"\n")
+		user_line(&b, "Create the notes file", 1)
+		call_line(&b, "p1", "read", `{"path":"notes.txt"}`, 2)
+		result_line(&b, "p1", "read", true, "ENOENT: no such file or directory", 2)
+		call_line(&b, "p2", "write", `{"path":"notes.txt","content":"hi"}`, 3)
+		result_line(&b, "p2", "write", false, "ok", 3)
+		user_line(&b, "Now build every target", 10)
+		for i in 0 ..< 8 {
+			id := fmt.tprintf("m%d", i)
+			call_line(&b, id, "bash", fmt.tprintf(`{"command":"make target%d"}`, i), 11 + i)
+			result_line(&b, id, "bash", true, fmt.tprintf("make: *** No rule to make target 'target%d'.  Stop.\nCommand exited with code 2", i), 11 + i)
+		}
+		row := parse_pi(t, dir, "long_cap_probe.jsonl", strings.to_string(b))
+		testing.expect_value(t, len(row.tool_call_rows), 5)
+		testing.expectf(t, strings.contains(row.episode_summary, "8 errors"), "tool_err_count must be streaming 9 - 1 demoted = 8 (summary %q)", row.episode_summary)
+		testing.expect_value(t, row.max_err_streak, 8) // rows trimmed -> streaming streak kept
+	}
+
+	// 2. Untrimmed session with a demoted probe: failed_then_succeeded keyed on stats_canonical_tool_sig.
+	//    read b.txt fails, read b.txt+limit succeeds (same arg_hash, different canonical sig) -> NOT counted;
+	//    read c.txt fails, read c.txt succeeds (identical call) -> counted. Streaming value = 1.
+	{
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"session","id":"fts1","timestamp":"2026-10-08T10:00:00Z","cwd":"/tmp/p"}`+"\n")
+		user_line(&b, "Inspect files", 1)
+		call_line(&b, "r1", "read", `{"path":"b.txt"}`, 2)
+		result_line(&b, "r1", "read", true, "EACCES: permission denied", 2)
+		call_line(&b, "r2", "read", `{"path":"b.txt","limit":5}`, 3)
+		result_line(&b, "r2", "read", false, "line1", 3)
+		call_line(&b, "r3", "read", `{"path":"c.txt"}`, 4)
+		result_line(&b, "r3", "read", true, "EACCES: permission denied", 4)
+		call_line(&b, "r4", "read", `{"path":"c.txt"}`, 5)
+		result_line(&b, "r4", "read", false, "line1", 5)
+		user_line(&b, "Create the notes file", 10)
+		call_line(&b, "p1", "read", `{"path":"notes.txt"}`, 11)
+		result_line(&b, "p1", "read", true, "ENOENT: no such file or directory", 11)
+		call_line(&b, "p2", "write", `{"path":"notes.txt","content":"hi"}`, 12)
+		result_line(&b, "p2", "write", false, "ok", 12)
+		row := parse_pi(t, dir, "fts_keying_probe.jsonl", strings.to_string(b))
+		testing.expect_value(t, len(row.tool_call_rows), 6)
+		if len(row.tool_call_rows) == 6 {
+			testing.expect(t, row.tool_call_rows[4].is_benign_err && !row.tool_call_rows[4].is_error, "notes.txt read probe demoted")
+		}
+		testing.expect_value(t, row.failed_then_succeeded, 1)
+		testing.expect_value(t, row.max_err_streak, 1)
+		testing.expectf(t, strings.contains(row.episode_summary, "2 errors"), "tool_err_count = 3 - 1 demoted (summary %q)", row.episode_summary)
+	}
 }

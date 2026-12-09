@@ -52,11 +52,8 @@ Files_Hit_Kind :: enum u8 {
 	List, // empty space in the list
 	Name, // the inline name field
 	Retry, // a folder that could not be listed: list it again (index: the drawn slot)
-	// the checkout switcher and its menu (ui_worktrees.odin)
+	// the checkout switcher (ui_worktrees.odin)
 	Switcher,
-	Wt_Row, // index: the menu's row
-	Wt_More, // a row's "…"
-	Wt_Box, // the menu's empty space
 }
 Hit_Files :: struct {
 	what:  Files_Hit_Kind,
@@ -83,6 +80,11 @@ FILES_TOOLS := [Files_Tool]struct {
 	.Refresh      = {"files_refresh", .Refresh},
 	.Reveal       = {"files_reveal_finder", .Reveal},
 }
+
+FILES_HEAD_NAME_MIN :: 80 // logical px of the folder's name before the header's tools fold into "…"
+
+// The Files header's "…" (its overflow menu's key: ui_kit.odin Menu_Overflow).
+FILES_TOOLS_OV_KEY :: proc() -> u32 {return clay.ID("files_tools_ov").id}
 
 LEFT_TAB_HITS := [core.Left_Tab]Files_Hit_Kind {
 	.Sessions = .Tab_Sessions,
@@ -208,7 +210,7 @@ left_tabs_switch :: proc() {
 			}) {
 				col := on ? th.text : mix(th.text_muted, th.text_secondary, em)
 				if icons_only do icon(LEFT_TAB_ICONS[tab], col, ICON_SIZE_SM)
-				else do clay.TextDynamic(LEFT_TAB_LABELS[tab], txt(col, FONT_UI_SMALL))
+				else do clay.TextDynamic(LEFT_TAB_LABELS[tab], txt_single(col, FONT_UI_SMALL))
 				if tab == .Jobs && state.jobs_unread > 0 do dot(th.accent) // unread job runs
 			}
 		}
@@ -229,31 +231,52 @@ files_panel :: proc(row_w_: f32) {
 	root := core.files_root()
 	files_follow_active(root)
 
-	// header: the folder's name, then its buttons
-	if clay.UI(clay.ID("files_head"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
-	}) {
-		// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
+	// header: the folder's name, then its buttons; too narrow for them all, New file and a "…"
+	// with the rest, so the name keeps its room on one line
+	{
 		name := root != "" ? core.files_tree_name() : "No folder" // the project's, as the sidebar names it; the switcher below names the checkout
-		room := row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE + GAP_GROUP) - f32(len(Files_Tool)) * px(FILES_TOOL + GAP_BUTTONS)
-		icon(.Folder, th.text_muted, KIND_ICON)
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
-		clay.TextDynamic(clip(name, room, WEIGHT_BOLD), txt(th.text_secondary, WEIGHT_BOLD))
-		if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
-		for tool in Files_Tool {
-			id := clay.ID("filestool", u32(tool))
-			enabled := action_ok(FILES_TOOLS[tool].action)
-			hovered := enabled && ui_hover == Hit(Hit_Files{what = .Tool, index = int(tool)})
-			bg, em := overlay(id, false, hovered)
-			if clay.UI(id)({
-				layout = {sizing = {clay.SizingFixed(px(FILES_TOOL)), clay.SizingFixed(px(FILES_TOOL))}, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				col := enabled ? mix(th.text_muted, th.text, em) : with_alpha(th.text_muted, DISABLED_ALPHA)
-				ic := FILES_TOOLS[tool].icon
-				if tool == .Ignored && state.files.hide_ignored do ic = .Eye_Off
-				icon(ic, col, ICON_SIZE_SM)
+		head_w := row_w - px(PAD_ROW + KIND_ICON + GAP_INLINE + GAP_GROUP)
+		room := head_w - f32(len(Files_Tool)) * px(FILES_TOOL + GAP_BUTTONS)
+		more_w := ui_button_w("…", .Ghost, small = true)
+		collapse := room < min(text_w(name, WEIGHT_BOLD), px(FILES_HEAD_NAME_MIN))
+		if collapse {
+			room = head_w - px(FILES_TOOL + 2 * GAP_BUTTONS) - more_w
+			ov_items := make([dynamic]UI_Overflow_Item, 0, len(Files_Tool) - 1, context.temp_allocator)
+			for tool in Files_Tool {
+				if tool == .New_File do continue
+				a := action_by_id(FILES_TOOLS[tool].action)
+				append(&ov_items, UI_Overflow_Item{label = a != nil ? action_label(a) : FILES_TOOLS[tool].action, hit = Hit_Files{what = .Tool, index = int(tool)}, disabled = !action_ok(FILES_TOOLS[tool].action)})
+			}
+			ui_overflow_reg(FILES_TOOLS_OV_KEY(), ov_items[:])
+		}
+		if clay.UI(clay.ID("files_head"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), 0, 0, 0}, childGap = pu(GAP_BUTTONS), childAlignment = {y = .Center}},
+		}) {
+			// the folder's name on the left (as the Sessions tab's project rows: a folder), the buttons on the right
+			icon(.Folder, th.text_muted, KIND_ICON)
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
+			clay.TextDynamic(clip(name, max(room, px(24)), WEIGHT_BOLD), txt_single(th.text_secondary, WEIGHT_BOLD))
+			if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
+			for tool in Files_Tool {
+				if collapse && tool != .New_File do continue
+				id := clay.ID("filestool", u32(tool))
+				enabled := action_ok(FILES_TOOLS[tool].action)
+				hovered := enabled && ui_hover == Hit(Hit_Files{what = .Tool, index = int(tool)})
+				bg, em := overlay(id, false, hovered)
+				if clay.UI(id)({
+					layout = {sizing = {clay.SizingFixed(px(FILES_TOOL)), clay.SizingFixed(px(FILES_TOOL))}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = bg,
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					col := enabled ? mix(th.text_muted, th.text, em) : with_alpha(th.text_muted, DISABLED_ALPHA)
+					ic := FILES_TOOLS[tool].icon
+					if tool == .Ignored && state.files.hide_ignored do ic = .Eye_Off
+					icon(ic, col, ICON_SIZE_SM)
+				}
+			}
+			if collapse {
+				ov_hit := Hit(Hit_Overflow(FILES_TOOLS_OV_KEY()))
+				ui_button(clay.ID("banner_ov", FILES_TOOLS_OV_KEY()), "…", .Ghost, hovered = ui_hover == ov_hit, small = true, hit = ov_hit, tip = "More file actions", fixed_w = more_w)
 			}
 		}
 	}
@@ -358,12 +381,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 	append(&fu.drawn_dir, r.kind == .Dir)
 	append(&fu.drawn_row, i)
 	id := clay.ID("frow", u32(slot))
+	indent_px := min(px(FILES_INDENT * f32(r.depth)), max(row_w * 0.40, px(0)))
+	indent_lp := indent_px / max(app.dpi, 1)
 	if r.error != "" {
 		// a folder that could not be listed: why, and Retry (never an empty-looking folder)
 		retry_w := text_w("Retry", FONT_UI_SMALL) + px(2 * SP_2)
-		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			room := row_w - px(2 * SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X + SP_1) - retry_w
-			clay.TextDynamic(clip(r.error, room, FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp + FILES_NAME_X), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
+			room := max(row_w - px(2 * SP_2 + FILES_NAME_X + SP_1) - indent_px - retry_w, px(24))
+			clay.TextDynamic(clip(r.error, room, FONT_UI_SMALL), txt_single(th.error, FONT_UI_SMALL))
 			spacer()
 			rid := clay.ID("fretry", u32(slot))
 			rh := ui_hover == Hit(Hit_Files{what = .Retry, index = slot})
@@ -374,14 +399,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 				backgroundColor = rbg,
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic("Retry", txt(mix(th.text_secondary, th.text, rem), FONT_UI_SMALL))
+				clay.TextDynamic("Retry", txt_single(mix(th.text_secondary, th.text, rem), FONT_UI_SMALL))
 			}
 		}
 		return
 	}
 	if r.more > 0 {
-		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X), 0, 0, 0}, childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(fmt.tprintf("%d more…", r.more), txt(th.text_muted, FONT_UI_SMALL))
+		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp + FILES_NAME_X), 0, 0, 0}, childAlignment = {y = .Center}}}) {
+			clay.TextDynamic(clip(fmt.tprintf("%d more…", r.more), max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px, px(24)), FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		return
 	}
@@ -401,14 +426,14 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 	if is_cursor && state.focus_widget == "files" do ring = th.accent
 	else if is_cursor && fu.multi do ring = th.text_muted
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(r.depth)), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(band ? 0 : RADIUS_SM)),
 		border = {color = cc(ring), width = clay.BorderOutside(pu(ring != {} ? core.BORDER_W : 0))},
 	}) {
 		chev := r.kind == .Dir ? (r.expanded ? "▾" : "▸") : ""
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
-			if chev != "" do clay.TextDynamic(chev, txt(th.text_muted, FONT_UI_SMALL))
+			if chev != "" do clay.TextDynamic(chev, txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		code := core.fs_git_code_cached(r.path, r.kind == .Dir)
 		letter := core.files_git_letter(code, r.kind == .Dir)
@@ -428,9 +453,11 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 		if files_clip_is_cut(r.path) do col, ink = with_alpha(col, 0.45), with_alpha(ink, 0.45) // cut: dimmed until the paste or Esc
 		icon(core.file_kind_icon(core.file_kind(r.name, r.kind == .Dir), r.expanded), ink, FILES_KIND_ICON)
 		weight: u16 = active ? WEIGHT_BOLD : WEIGHT_REGULAR
-		room := row_w - px(2 * SP_2 + FILES_INDENT * f32(r.depth) + FILES_NAME_X) - px(ROW_BUTTON + SP_1)
+		// the name keeps the row but its git letter: the hover's "…" floats over the end (row_buttons_float)
+		letter_w := letter != "" ? text_w(letter, FONT_UI_SMALL) + px(SP_1) : 0
+		room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px - letter_w, px(32))
 		if has_fms && fms.icon != "" {
-			clay.TextDynamic(fms.icon, txt(col, FONT_UI_SMALL))
+			clay.TextDynamic(fms.icon, txt_single(col, FONT_UI_SMALL))
 			room = max(room - text_w(fms.icon, FONT_UI_SMALL) - px(SP_1), px(20))
 		}
 		if fu.edit == .Rename && fu.target == r.path && state.focus_widget == "files_name" {
@@ -445,18 +472,19 @@ files_row :: proc(rows: []core.Files_Row, i, slot: int, row_w: f32, a: runtime.A
 			clay.TextDynamic(clip(r.name, room, weight), txt(col, weight))
 		}
 		spacer()
+		if letter != "" do clay.TextDynamic(letter, txt_single(files_git_color(letter), FONT_UI_SMALL))
 		if hovered {
-			mid := clay.ID("fmore", u32(slot))
-			mbg, _ := overlay(mid, false, more_hover)
-			if clay.UI(mid)({
-				layout = {sizing = {clay.SizingFixed(px(ROW_BUTTON - SP_1)), clay.SizingFixed(px(ROW_BUTTON - SP_1))}, childAlignment = {x = .Center, y = .Center}},
-				backgroundColor = mbg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				icon(.More, more_hover ? th.text : th.text_muted, ICON_SIZE_SM)
+			if row_buttons_float(bg, FILES_ROW_H, SP_1, band ? 0 : RADIUS_SM) {
+				mid := clay.ID("fmore", u32(slot))
+				mbg, _ := overlay(mid, false, more_hover)
+				if clay.UI(mid)({
+					layout = {sizing = {clay.SizingFixed(px(ROW_BUTTON - SP_1)), clay.SizingFixed(px(ROW_BUTTON - SP_1))}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = mbg,
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					icon(.More, more_hover ? th.text : th.text_muted, ICON_SIZE_SM)
+				}
 			}
-		} else if letter != "" {
-			clay.TextDynamic(letter, txt(files_git_color(letter), FONT_UI_SMALL))
 		}
 	}
 }
@@ -493,12 +521,14 @@ files_filter_row :: proc(row_w: f32) {
 		}) {
 			icon(.Search, focused ? th.text_secondary : th.text_muted, ICON_SIZE_SM)
 			if focused {
-				field_text(clay.ID("files_filter_text"), &files_filter_field, "Filter files")
+				clear_w := state.files.filter != "" ? px(ROW_BUTTON + SP_1) : f32(0)
+				inner_w := max(row_w - px(2 * SP_2 + SP_1 + ICON_SIZE_SM + SP_2) - clear_w, px(32))
+				ui_text_input_inner(clay.ID("files_filter_text"), &files_filter_field, "Filter files", true, inner_w)
 			} else {
 				room := row_w - px(3 * SP_2 + SP_6 + ICON_SIZE_SM)
 				text := state.files.filter
-				if text != "" do clay.TextDynamic(clip(text, room), txt(th.text))
-				else do clay.TextDynamic(clip("Filter files", room), txt(th.text_muted))
+				if text != "" do clay.TextDynamic(clip(text, room), txt_single(th.text))
+				else do clay.TextDynamic(clip("Filter files", room), txt_single(th.text_muted))
 			}
 			spacer()
 			if state.files.filter != "" {
@@ -524,9 +554,11 @@ files_new_slot :: proc(part, depth: int, row_w: f32) {
 	append(&fu.drawn, "")
 	append(&fu.drawn_dir, false)
 	append(&fu.drawn_row, -1)
-	room := row_w - px(2 * SP_2 + FILES_INDENT * f32(depth) + FILES_NAME_X)
+	indent_px := min(px(FILES_INDENT * f32(depth)), max(row_w * 0.40, px(0)))
+	indent_lp := indent_px / max(app.dpi, 1)
+	room := max(row_w - px(2 * SP_2 + FILES_NAME_X) - indent_px, px(32))
 	if clay.UI(clay.ID("fnew", u32(part)))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + FILES_INDENT * f32(depth)), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2 + indent_lp), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3)), clay.SizingFit()}}}) {
 			if part == 0 && fu.edit == .New_Folder do clay.TextDynamic("▸", txt(th.text_muted, FONT_UI_SMALL))
@@ -549,23 +581,22 @@ machine_edit_begin :: proc(no: u64 = 0) {
 	for m in state.machines do if m.no == no do sp_edit_begin(.Rename_Machine, fmt.tprintf("%s%d", core.MACHINE_ROW, no), m.name)
 }
 
-// The name field (rename in a row, or new file/folder): accent ring.
+// The name field (rename in a row, or new file/folder): accent ring, clipped + caret-scrolling.
 @(private = "file")
 files_name_box :: proc(w: f32, placeholder := "") {
-	th := theme()
-	if clay.UI(clay.ID("files_name_box"))({
-		layout = {sizing = {w > 0 ? clay.SizingFixed(w) : clay.SizingGrow(), clay.SizingFixed(px(FILES_ROW_H - 2))}, padding = clay.PaddingAll(pu(FOCUS_RING_W))},
-		backgroundColor = cc(fu.edit_err != "" ? th.error : th.accent),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-	}) {
-		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(SP_1), 0, 0, 0}, childAlignment = {y = .Center}},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM - FOCUS_RING_W)),
-		}) {
-			field_text(clay.ID("files_name_text"), &files_name_field, placeholder)
-		}
-	}
+	ui_text_input({
+		box_id      = clay.ID("files_name_box"),
+		text_id     = clay.ID("files_name_text"),
+		field       = &files_name_field,
+		placeholder = placeholder,
+		focused     = state.focus_widget == "files_name",
+		width       = w > 0 ? w : 0,
+		height      = FILES_ROW_H - 2,
+		pad_l       = SP_1,
+		pad_r       = SP_1,
+		radius      = RADIUS_SM,
+		err         = fu.edit_err != "",
+	})
 }
 
 // A press on a row, or a drag from it, ends where it is: nothing opens or drops (an overlay
@@ -837,14 +868,18 @@ files_drag_layout :: proc() {
 	files_pane_drop_layout() // the pane under the pointer ringed (ui_files_drops.odin)
 	if label := files_pane_drop_label(); label != "" do name = fmt.tprintf("%s: %s", label, name)
 	else if files_drag_copy do name = fmt.tprintf("+ Copy %s", name) // ⌥ held: the drop copies
+	max_ghost_w := min(px(260), max(ui_win_w - px(2 * SP_4), px(80)))
+	shown_name := clip(name, max(max_ghost_w - px(2 * SP_2), px(40)))
+	ghost_w := text_w(shown_name) + px(2 * SP_2)
+	gx := clamp(app.pointer.x + px(SP_3), px(SP_1), max(ui_win_w - ghost_w - px(SP_1), px(SP_1)))
 	if clay.UI(clay.ID("files_drag"))({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(FILES_ROW_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = {color = cc(th.accent), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {app.pointer.x + px(SP_3), app.pointer.y + px(SP_2)}, zIndex = 20},
+		floating = {attachTo = .Root, offset = {gx, app.pointer.y + px(SP_2)}, zIndex = Z_MODAL},
 	}) {
-		clay.TextDynamic(name, txt(th.text))
+		clay.TextDynamic(shown_name, txt_single(th.text))
 	}
 }
 
@@ -913,7 +948,7 @@ files_tip :: proc(h: Hit_Files) -> (label, keys: string) {
 	case .Filter:       return "Filter files", ""
 	case .Filter_Clear: return "Clear the filter", "Esc"
 	case .More:         return "More actions", ""
-	case .Switcher, .Wt_Row, .Wt_More: return wt_tip(h)
+	case .Switcher: return wt_tip(h)
 	}
 	return "", ""
 }
@@ -999,7 +1034,6 @@ files_event :: proc(e: ^sapp.Event) -> bool {
 			if state.focus_widget != "files" do ui_do(core.Set_Focus{"files"})
 		case .Name: return false // the field's own handling (widget_event) ran first
 		case .Switcher: wt_menu_toggle()
-		case .Wt_Row, .Wt_More, .Wt_Box: // wt_menu_event took these
 		}
 		return true
 	case .MOUSE_MOVE:
@@ -1529,7 +1563,7 @@ files_edit_check :: proc() {
 // ui_do, but waiting for the answer: the field shows errors).
 ui_run :: proc(cmd: core.Command) -> core.Result {
 	r := client_run(cmd) // client.odin: after what was queued before it, its delta first
-	return core.Result{ok = r.ok, error = r.error, created_id = r.created_id}
+	return core.Result{ok = r.ok, pending = r.pending, error = r.error, created_id = r.created_id}
 }
 
 // Esc in the filter field clears it; Enter or ↓ moves into the tree.
@@ -1570,25 +1604,25 @@ settings_row_op :: proc(path: string, op: Settings_Row_Op) {
 		else if path == core.CLAUDE_FLAGS_ROW do action_run("claude_skip_permissions") // the Claude Code group's default flags
 		else if strings.has_prefix(path, core.PI_EXT_ROW) { 	// the pi extensions group
 			name := path[len(core.PI_EXT_ROW):]
-			ui_do(core.Set_Pi_Extension{name = name, on = !core.pi_extension_on(name)})
+			ui_do_checked(core.Set_Pi_Extension{name = name, on = !core.pi_extension_on(name)}, "Extension")
 		}
 		else if settings_folder_button(path) {} // the Folders group (folders.odin)
 		else if harness_settings_button(path) {} // the Coding agents group (ui_harness.odin)
 		else if path != "" do core.settings_create(path) // the explicit click: then it opens
 	case .Reset:
-		if k, ok := core.folder_row_kind(path); ok do ui_do(core.Set_Folder{kind = k, path = ""})
+		if k, ok := core.folder_row_kind(path); ok do ui_do_checked(core.Set_Folder{kind = k, path = ""}, "Reset folder")
 	case .Remove:
-		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do(core.Remove_Claude_Account{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude})
-		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do(core.Remove_Claude_Account{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex})
-		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do(core.Remove_Antigravity_Account{account = path[len(core.AGY_ACCOUNT_ROW):]})
+		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do_checked(core.Remove_Claude_Account{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude, ask = true}, "Remove")
+		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do_checked(core.Remove_Claude_Account{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex, ask = true}, "Remove")
+		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do_checked(core.Remove_Antigravity_Account{account = path[len(core.AGY_ACCOUNT_ROW):], ask = true}, "Remove")
 		else if no, ok := core.machine_row_no(path); ok do ui_do_menu(core.Machine_Remove{no = no}, "Remove") // asks first
 	case .Default:
-		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do(core.Set_Claude_Account_Default{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude})
-		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do(core.Set_Claude_Account_Default{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex})
-		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do(core.Set_Antigravity_Account_Default{account = path[len(core.AGY_ACCOUNT_ROW):]})
+		if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) do ui_do_checked(core.Set_Claude_Account_Default{account = path[len(core.CLAUDE_ACCOUNT_ROW):], harness = .Claude}, "Make default")
+		else if strings.has_prefix(path, core.CODEX_ACCOUNT_ROW) do ui_do_checked(core.Set_Claude_Account_Default{account = path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex}, "Make default")
+		else if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) do ui_do_checked(core.Set_Antigravity_Account_Default{account = path[len(core.AGY_ACCOUNT_ROW):]}, "Make default")
 	case .Reveal:
-		if path == core.FOLDER_MAIN_ROW do ui_do(core.Reveal_In_Finder{path = state.settings.home_dir})
-		else if k, ok := core.folder_row_kind(path); ok do ui_do(core.Reveal_In_Finder{path = core.folder_of(k)})
+		if path == core.FOLDER_MAIN_ROW do ui_do_checked(core.Reveal_In_Finder{path = state.settings.home_dir}, "Reveal")
+		else if k, ok := core.folder_row_kind(path); ok do ui_do_checked(core.Reveal_In_Finder{path = core.folder_of(k)}, "Reveal")
 	}
 }
 
@@ -1601,7 +1635,7 @@ settings_folder_button :: proc(path: string) -> bool {
 		return true
 	}
 	if path == core.CLAUDE_ACCOUNT_SCAN_ROW {
-		ui_do(core.Rescan{}) // looks for config folders again, then their projects and sessions
+		ui_do_checked(core.Rescan{}, "Rescan") // looks for config folders again, then their projects and sessions
 		return true
 	}
 	if strings.has_prefix(path, core.CLAUDE_ACCOUNT_ROW) {
@@ -1619,13 +1653,13 @@ settings_folder_button :: proc(path: string) -> bool {
 		sp_edit_begin(.Rename_Account, path, core.claude_account_label_now(path[len(core.CODEX_ACCOUNT_ROW):], harness = .Codex))
 		return true
 	}
-	// an Antigravity account's (agy_accounts.odin): Add account… (a folder picker), Scan again, Rename…
+	// an Antigravity account's (agy_accounts.odin): Add account… opens the full inline form (dir, name, method, GCP)
 	if path == core.AGY_ACCOUNT_ADD_ROW || path == core.AGY_ACCOUNT_MORE_ROW {
-		action_run("agy_account_add")
+		sp_agy_add_open()
 		return true
 	}
 	if path == core.AGY_ACCOUNT_SCAN_ROW {
-		ui_do(core.Rescan{}) // looks for agy profiles again, with Claude's config folders
+		ui_do_checked(core.Rescan{}, "Rescan") // looks for agy profiles again, with Claude's config folders
 		return true
 	}
 	if strings.has_prefix(path, core.AGY_ACCOUNT_ROW) {
@@ -1683,7 +1717,7 @@ settings_folder_button :: proc(path: string) -> bool {
 		else do action_run("home_dir")
 		return true
 	case core.FOLDER_PREV_ROW:
-		ui_do(core.Reveal_In_Finder{path = state.home_dir_prev})
+		ui_do_checked(core.Reveal_In_Finder{path = state.home_dir_prev}, "Reveal")
 		return true
 	case core.FOLDER_ENV_ROW:
 		return true

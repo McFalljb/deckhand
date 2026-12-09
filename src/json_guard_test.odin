@@ -701,33 +701,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web_push.odin", "web_push_subscribe_parse", "jg.parse_string", "", ""}, // /api/push/subscribe body (at most WEB_BODY_MAX)
 		{"src/core/web_push.odin", "web_push_unsubscribe_parse", "jg.parse_string", "", ""}, // /api/push/unsubscribe body (at most WEB_BODY_MAX)
 		{"src/core/update.odin", "update_load", "jg.parse", "", ""},
-		{"src/ui_atlas_page.odin", "atlas_overview_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_proposals_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_policies_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_rejections_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_policy_check_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_policy_suggest_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_memory_search_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_memory_open_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_memory_browse_apply_page", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_memory_curate_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_ledger_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_ledger_check_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_mods_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_instructions_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_subprof_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_adoptions_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_inst_adopt_preview_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_skill_adopt_preview_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_skills_adopt_all_preview_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_skills_adopt_all_confirm_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_skills_trust_all_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_skills_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_rules_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_drift_lint_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_curator_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_review_apply", "jg.parse_string", "custom", ""},
-		{"src/ui_atlas_page.odin", "atlas_synthesis_apply", "jg.parse_string", "custom", ""},
 		{"src/palette.odin", "investigate_apply_locked", "jg.unmarshal_string", "", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
@@ -735,9 +708,11 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/mod_host.odin", "mod_state_load", "jg.parse_string", "", ""}, // <data_dir>/mod-state.json (0600, MOD_STATE_MAX)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
-		{"src/core/review_loop.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
+		{"src/core/atlas_runner.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
 		{"src/core/review_loop.odin", "review_watermarks_load_map", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-watermarks.json (0600, REVIEW_WATERMARKS_FILE_MAX)
-		{"src/core/review_loop.odin", "review_parse_proposals", "jg.parse_string", "", ""}, // review runner stdout proposals (REVIEW_RUN_STDOUT_CAP)
+		{"src/core/review_loop.odin", "review_parse_typed_payload", "jg.unmarshal_string", "", ""}, // /learn typed proposals JSON (REVIEW_TYPED_JSON_MAX_BYTES)
+		{"src/core/atlas_case_sources.odin", "atlas_skill_uses_in_note", "jg.parse_string", "", ""}, // a Skill-tool call's argument object from an indexed transcript window (MEMORY_CHUNK_MAX_BYTES-bounded note)
+		{"src/core/atlas_runner.odin", "atlas_classify_ndjson_error", "jg.parse_string", "", ""}, // structured NDJSON error events from runner stdout (REVIEW_RUN_STDOUT_CAP / INVESTIGATE_STDOUT_CAP)
 		{"src/core/atlas_metrics.odin", "review_quality_load_locked", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-quality.json (0600, REVIEW_QUALITY_FILE_MAX)
 		{"src/core/atlas_metrics.odin", "weekly_learned_load_locked", "jg.parse_string", "", ""}, // <data_dir>/metrics/weekly-learned.json (0600, WEEKLY_LEARNED_FILE_MAX)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
@@ -750,12 +725,12 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/native_memory_import.odin", "native_memory_load_summary", "jg.parse_string", "", ""}, // local metrics/native-memory-evidence.json (0600, O_NOFOLLOW, NATIVE_MEMORY_EVIDENCE_MAX_BYTES)
 		{"src/core/rejections.odin", "rejection_store_load_locked", "jg.parse_string", "", ""}, // local metrics/rejected-proposals.json (0600, REJECTION_STORE_MAX_BYTES)
 		{"src/core/pending_proposals.odin", "pending_proposals_load_locked", "jg.parse_string", "", ""}, // local metrics/pending-proposals.json (0600, PENDING_PROPOSALS_MAX_BYTES)
-		{"src/core/synth_state.odin", "synth_state_load_locked", "jg.parse_string", "", ""}, // local metrics/synth-state.json (0600, size-capped)
+		{"src/core/atlas_cases.odin", "atlas_cases_store_load_locked", "jg.parse_string", "", ""}, // local metrics/atlas-cases.json (0600, O_NOFOLLOW, ATLAS_CASES_MAX_BYTES)
 		{"src/core/atlas_problems.odin", "atlas_problem_state_load_path", "jg.parse_string", "", ""}, // local metrics/problem-state.json (0600, O_NOFOLLOW, ATLAS_PROBLEM_STATE_MAX_BYTES)
 		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)
-		{"src/core/pattern_synthesis.odin", "synth_parse_llm_payload", "jg.parse_string", "", ""}, // synthesis runner stdout payload (REVIEW_RUN_STDOUT_CAP)
+		{"src/core/atlas_wire.odin", "atlas_wire_decode", "jg.unmarshal_string", "", ""}, // Atlas result payloads, written by the core itself
 		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
 		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count

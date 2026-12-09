@@ -5,7 +5,9 @@
  *   `<PI_KIT_NOTES_DIR>/instructions/agents/*.md` and `<projectRoot>/.deckhand/agents/*.md`
  *   with pi-subagents via `pi-subagents:runtime-agent-register:v1`, honoring canonical YAML
  *   frontmatter, cross-provider/fallback model routing, and live refresh on `before_agent_start`
- *   and model switches.
+ *   and model switches. A name that one of pi-subagents' own agent files already uses (the
+ *   user's, or a trusted project's) is left to that file, since registering both breaks every
+ *   `subagent` call, and reported once as a warning.
  * - Exposes Deckhand's bundled workflow skills (`delegate`, `adversarial-review`, `research`,
  *   `simplify`, `worktree-discipline`) and prompt templates (`/delegate`, `/review`, `/research`,
  *   `/simplify`) through pi's `resources_discover` hook (stepping back for pi-kit's overlapping
@@ -23,8 +25,17 @@ import {
 } from "../../lib/agents.ts";
 import { commandPaths } from "../../lib/claims.ts";
 import { isKitGuardrails } from "../../lib/guardrails.ts";
+import { ANSI } from "../../lib/text.ts";
 
 const INTEGRATION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+/** Control characters and the invisible ones that reorder or hide text (bidi marks, overrides and isolates, zero-width, line separators). */
+const CONTROL_AND_INVISIBLE = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
+
+/** A name or a file path as inert text for a notification: a path is whatever its owner called it. */
+function plainText(s: string): string {
+	return s.replace(ANSI, "").replace(CONTROL_AND_INVISIBLE, "");
+}
 
 function notesDirFromEnv(): string | undefined {
 	return process.env.PI_KIT_NOTES_DIR?.trim() || undefined;
@@ -97,6 +108,19 @@ export default function deckhandAgents(pi: any) {
 	let lastParentModel: string | undefined;
 	let lastAvailSig: string | undefined;
 	let lastSig: string | undefined;
+	let lastShadowed = ""; // the shadowed-profiles warning as last shown
+
+	/** Shows the warning about shadowed profiles once per distinct text, and again after they clear or the session ends. */
+	const warnShadowed = (ctx?: any) => {
+		const text = (active?.shadowed ?? [])
+			.map((s) => `Deckhand agent "${plainText(s.name)}" is not registered: ${plainText(s.path)} already gives pi-subagents an agent of that name, and registering both breaks every subagent call. pi-subagents runs its own until you archive or rename that file.`)
+			.join("\n");
+		if (!text) lastShadowed = "";
+		else if (text !== lastShadowed && ctx?.hasUI) {
+			ctx.ui.notify(text, "warning");
+			lastShadowed = text; // only once shown: a session without a UI yet still owes it
+		}
+	};
 
 	const register = (ctx?: any) => {
 		const notesDir = notesDirFromEnv();
@@ -119,6 +143,7 @@ export default function deckhandAgents(pi: any) {
 				: undefined;
 		if (active) active.disposeAll();
 		active = registerDeckhandAgents(pi, INTEGRATION_DIR, undefined, notesDir, opts);
+		warnShadowed(ctx);
 		lastNotesDir = notesDir;
 		lastCwd = cwd;
 		lastProjectTrusted = projectTrusted;
@@ -143,6 +168,7 @@ export default function deckhandAgents(pi: any) {
 			availSig === lastAvailSig &&
 			sig === lastSig
 		) {
+			warnShadowed(ctx);
 			return;
 		}
 		register(ctx);
@@ -171,5 +197,6 @@ export default function deckhandAgents(pi: any) {
 		lastParentModel = undefined;
 		lastAvailSig = undefined;
 		lastSig = undefined;
+		lastShadowed = "";
 	});
 }

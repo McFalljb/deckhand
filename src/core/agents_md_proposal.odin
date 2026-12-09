@@ -434,6 +434,7 @@ agents_md_collect_candidates :: proc(
 	existing_docs: []Agents_Md_Tokenized,
 	max_items: int,
 	allocator := context.temp_allocator,
+	out_ids: ^[dynamic]string = nil, // optional: ids of the selected entries (same order as `selected`)
 ) -> (selected: [dynamic]string, already_covered: int) {
 	selected = make([dynamic]string, 0, max_items, allocator)
 	mem_dir := memory_store_dir(context.temp_allocator)
@@ -504,6 +505,7 @@ agents_md_collect_candidates :: proc(
 
 			if len(selected) < max_items {
 				append(&selected, strings.clone(clean, allocator))
+				if out_ids != nil do append(out_ids, strings.clone(e.id, allocator))
 				append(&accepted_toks, Agents_Md_Tokenized{norm = norm, tokens = toks})
 			}
 		}
@@ -675,6 +677,69 @@ agents_md_preview_digest :: proc(prev_raw, next_raw: string, allocator := contex
 	return strings.to_lower(string(hex.encode(digest[:], context.temp_allocator)), allocator)
 }
 
+// ---- shared dry-run plan (zero writes) ----
+
+@(private = "file")
+Agents_Md_Plan :: struct {
+	prev_raw:        string,
+	prev_exists:     bool,
+	prev_nlink:      u64,
+	selected:        [dynamic]string,
+	selected_ids:    [dynamic]string,
+	already_covered: int,
+	next_raw:        string,
+	diff:            string,
+	preview_digest:  string,
+}
+
+// Reads AGENTS.md / CLAUDE.md through the pinned `dir_fd` and computes the dry-run diff + digest.
+// Caller holds agents_md_mu and owns dir_fd.
+@(private = "file")
+agents_md_plan_locked :: proc(dir_fd: posix.FD, canon_repo: string, limit: int) -> (plan: Agents_Md_Plan, err: string) {
+	prev_raw, prev_exists, prev_nlink, aerr := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+	claude_raw, claude_exists, _, cerr := agents_md_read_from_dirfd(dir_fd, "CLAUDE.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+
+	if aerr != "" do return {}, aerr
+
+	existing_docs := make([dynamic]Agents_Md_Tokenized, 0, 64, context.temp_allocator)
+	if prev_exists && prev_raw != "" {
+		agents_md_tokenize_doc(prev_raw, &existing_docs)
+	}
+	// Skip symlinked or missing CLAUDE.md silently (repos often symlink CLAUDE.md -> AGENTS.md).
+	if cerr == "" && claude_exists && claude_raw != "" {
+		agents_md_tokenize_doc(claude_raw, &existing_docs)
+	}
+
+	plan.prev_raw = prev_raw
+	plan.prev_exists = prev_exists
+	plan.prev_nlink = prev_nlink
+	plan.selected_ids = make([dynamic]string, 0, limit, context.temp_allocator)
+	plan.selected, plan.already_covered = agents_md_collect_candidates(canon_repo, existing_docs[:], limit, context.temp_allocator, &plan.selected_ids)
+	plan.next_raw, plan.diff = agents_md_build_update(prev_raw, plan.selected[:], context.temp_allocator)
+	plan.preview_digest = agents_md_preview_digest(prev_raw, plan.next_raw, context.temp_allocator)
+	return plan, ""
+}
+
+// Read-only dry run for the weekly curator sweep on memory_sync_worker (PR 6 Hygiene (c)).
+// Same collection, dedup and digest as `agents_md_propose` with apply = false; never writes.
+@(private = "package")
+agents_md_preview :: proc(project_root: string, max_items := AGENTS_MD_DEFAULT_MAX_ITEMS) -> (real_root: string, added: int, already_covered: int, diff: string, preview_digest: string, err: string, mem_ids: [dynamic]string) {
+	root, canon_repo, rerr := agents_md_resolve_project_root(project_root)
+	if rerr != "" do return "", 0, 0, "", "", rerr, nil
+	if settings_credential_name(fmt.tprintf("%s/AGENTS.md", root)) do return "", 0, 0, "", "", "credential path refused", nil
+
+	sync.lock(&agents_md_mu)
+	defer sync.unlock(&agents_md_mu)
+
+	dir_fd, derr := agents_md_open_root_dirfd(root)
+	if derr != "" do return "", 0, 0, "", "", derr, nil
+	defer posix.close(dir_fd)
+
+	plan, perr := agents_md_plan_locked(dir_fd, canon_repo, max(1, min(max_items, AGENTS_MD_MAX_ITEMS)))
+	if perr != "" do return "", 0, 0, "", "", perr, nil
+	return root, len(plan.selected), plan.already_covered, plan.diff, plan.preview_digest, "", plan.selected_ids
+}
+
 // ---- command handler ----
 
 agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result, bool) {
@@ -703,23 +768,11 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 	if derr != "" do return fail(derr), false
 	defer posix.close(dir_fd)
 
-	prev_raw, prev_exists, prev_nlink, aerr := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
-	claude_raw, claude_exists, _, cerr := agents_md_read_from_dirfd(dir_fd, "CLAUDE.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
-
-	if aerr != "" do return fail(aerr), false
-
-	existing_docs := make([dynamic]Agents_Md_Tokenized, 0, 64, context.temp_allocator)
-	if prev_exists && prev_raw != "" {
-		agents_md_tokenize_doc(prev_raw, &existing_docs)
-	}
-	// Skip symlinked or missing CLAUDE.md silently (repos often symlink CLAUDE.md -> AGENTS.md).
-	if cerr == "" && claude_exists && claude_raw != "" {
-		agents_md_tokenize_doc(claude_raw, &existing_docs)
-	}
-
-	selected, already_covered := agents_md_collect_candidates(canon_repo, existing_docs[:], limit, context.temp_allocator)
-	next_raw, diff := agents_md_build_update(prev_raw, selected[:], context.temp_allocator)
-	preview_digest := agents_md_preview_digest(prev_raw, next_raw, context.temp_allocator)
+	plan, perr := agents_md_plan_locked(dir_fd, canon_repo, limit)
+	if perr != "" do return fail(perr), false
+	prev_raw, prev_exists, prev_nlink := plan.prev_raw, plan.prev_exists, plan.prev_nlink
+	selected, already_covered := plan.selected, plan.already_covered
+	next_raw, diff, preview_digest := plan.next_raw, plan.diff, plan.preview_digest
 
 	if c.apply {
 		if c.expected_digest == "" || c.expected_digest != preview_digest {

@@ -39,6 +39,7 @@ Atlas_View :: enum u8 {
 	Mods,
 	Jobs,
 	History_Safety,
+	Insights,
 }
 Atlas_View_Tab :: struct {
 	view: Atlas_View,
@@ -381,8 +382,9 @@ Settings :: struct {
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
 	agent_model:   string, // the agent's model, "provider/id[:thinking]" ("" = pi's default); user-only
-	review_model:       string, // model for Atlas end-of-session review runner, any pi "provider/id[:thinking]" ("" = not set, reviews paused); user-only
-	investigator_model: string, // model for on-demand Atlas problem investigations, any pi "provider/id[:thinking]" ("" = not set, no fallback); local user only
+	atlas_model:        string, // consolidated model for Atlas background runs & investigations, any pi "provider/id[:thinking]" ("" = unset, zero silent fallback); local user only
+	review_model:       string, // legacy alias kept for grow-only wire & downgrade safety (mirrored with atlas_model); local user only
+	investigator_model: string, // optional explicit override for Atlas problem investigations, any pi "provider/id[:thinking]" ("" = uses atlas_model, zero fallback to agent_model); local user only
 	notify_off:    bool, // no OS notifications from the agent while the window is in the background
 	bell_off:      bit_set[Bell_Group], // kinds the bell does not collect (notify.odin); default: all on
 	// the one switch older builds know: true while every group's macOS is never (Set_Bell keeps
@@ -436,6 +438,7 @@ Settings :: struct {
 	// Atlas A3 end-of-session review loop settings (review_loop.odin; #192 A3)
 	review_disabled:           bool, // default false (enabled when atlas_learns is on)
 	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
+	atlas_auto_investigate:    bool, // opt-in propose-only background Investigator (default false; atlas_auto_investigate.odin)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
 	// Opt-in cross-project memory search for local project tabs (memory_index.odin; default false)
@@ -520,7 +523,8 @@ State :: struct {
 	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
 	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
 	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes
-	review_provider_error: string, // live pause reason when review_model's pi provider cannot be resolved (pi_provider_ext.odin; not saved)
+	review_provider_error: string, // live pause reason when Atlas model provider cannot be resolved or Harness Health paused (not saved)
+	auth_paused_model:     string, // live model currently paused by Harness Health auth/failure circuit breaker ("" = healthy; not saved)
 	agent:                 Agent_Info, // the agent's unread count (agent.odin), from its bridge status
 	home_model:            string, // agent_model when Atlas last started (agent.odin: --model again only when it changed)
 	home_fork_from:        string, // Atlas's old session file while its fork into home_cwd() is not on disk yet (home.odin; "" = none)
@@ -532,6 +536,7 @@ State :: struct {
 	jobs:                  [dynamic]Job_Row, // Atlas's jobs as the Jobs tab shows them (jobs.odin; from the notes and the data dir)
 	jobs_unread:           int, // unread job runs
 	jobs_notified:         int, // OS notifications sent for jobs (tests)
+	jobs_limit_reached:    bool, // a spending limit (day, week or month) is reached (jobs.odin)
 	machine_jobs:          [dynamic]Job_Row, // other machines' jobs, read-only (machine_mirror.odin; its arena's, never saved)
 	home_dir_prev:         string, // the main folder before the user changed it (offered in Finder; not saved)
 	comments_ask:          Comments_Ask, // the close prompt: a tab or session closed with comments not sent (comments.odin)

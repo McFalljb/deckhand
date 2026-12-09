@@ -3608,6 +3608,9 @@ memory_sync_worker :: proc() {
 
 			memory_sync_job_free(job)
 			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
+			// Zero-LLM weekly curator sweep (curator_sweep.odin), on this single writer thread after the
+			// Case sync so verification sees fresh counters; no-op unless the core-thread 7-day check fired.
+			curator_sweep_from_worker(refresh_snap, &memory_sync.shutdown_atomic)
 			atlas_problems_refresh_snap_free(&refresh_snap, heap)
 			free_all(context.temp_allocator)
 
@@ -3955,7 +3958,8 @@ memory_sync_tick :: proc() {
 
 	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
 		_, _ = policy_suggest_from_clusters()
-		synth_maybe_run_auto_sweep()
+		_, _, _ = atlas_cases_ingest_papercuts()
+		// v3: automatic background synthesis LLM sweeps are disabled (keep explicit synthesis_run stub).
 	}
 
 	memory_read_session_tick()

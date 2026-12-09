@@ -141,18 +141,23 @@ atlas_north_star_read_cached :: proc(
 	return
 }
 
-// Syncs state.atlas_pending, state.memory_indexing, and state.memory_sync_gen from in-memory state only (zero disk I/O).
+// Syncs state.atlas_pending, state.memory_indexing, state.memory_sync_gen,
+// state.review_provider_error, and state.auth_paused_model from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
 	pending := mod_pending_count_fast() + rule_pending_count_fast() + pending_proposals_count_fast()
 	indexing := memory_sync_is_running()
 	sync_gen := memory_sync_completed_gen()
-	rev_err := pi_provider_review_error_cached()
-	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen || state.review_provider_error != rev_err {
+	hh := atlas_health_snapshot(context.temp_allocator)
+	rev_err := hh.paused ? hh.reason : ""
+	apm := hh.auth_paused_model
+	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen || state.review_provider_error != rev_err || state.auth_paused_model != apm {
 		state.atlas_pending = pending
 		state.memory_indexing = indexing
 		state.memory_sync_gen = sync_gen
 		delete(state.review_provider_error)
 		state.review_provider_error = rev_err != "" ? strings.clone(rev_err) : ""
+		delete(state.auth_paused_model)
+		state.auth_paused_model = apm != "" ? strings.clone(apm) : ""
 		window_state_changed()
 	}
 }
@@ -167,6 +172,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	pending_mods := mod_pending_count_refresh()
 	pending_rules := rule_pending_count_refresh()
 	pending_proposals := pending_proposals_refresh()
+	_ = atlas_cases_refresh()
 	draft_skills := skill_draft_count()
 	total_pending := pending_mods + pending_rules + pending_proposals
 
@@ -185,7 +191,6 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 
 	rev_cb := review_check_circuit_breaker(apply_pause = false)
 	mod_cb := mod_check_circuit_breaker(apply_pause = false)
-	synth_last_ts, synth_eligible, synth_active := synth_overview_stats()
 	learned, _ := weekly_learned_list(context.temp_allocator)
 
 	notes_root := memory_notes_root_dir(context.temp_allocator)
@@ -194,13 +199,15 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	memory_md := ""
 	forgotten_md := ""
 	review_prompt_md := ""
+	// The markdown curator report is gone (PR 6): `curator_report_md` stays in the JSON (grow-only) but is
+	// always "" so a stale curator-latest.md is never presented as current. Live counts are in
+	// `curator_inventory` (with the ts of the weekly pass that computed them).
 	curator_report_md := ""
 	if notes_root != "" {
 		user_md = existing_path(fmt.tprintf("%s/memory/USER.md", notes_root))
 		memory_md = existing_path(fmt.tprintf("%s/memory/MEMORY.md", notes_root))
 		forgotten_md = existing_path(fmt.tprintf("%s/memory/FORGOTTEN.md", notes_root))
 		review_prompt_md = existing_path(review_prompt_path(context.temp_allocator))
-		curator_report_md = existing_path(fmt.tprintf("%s/memory/curator-latest.md", notes_root))
 	}
 	mods_dir := existing_path(mod_mods_dir(context.temp_allocator))
 
@@ -226,14 +233,28 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	fmt.sbprintf(&b, `,"native_import":{{"scanned_ts":%d,"claude_files":%d,"codex_files":%d,"total_items":%d,"new_items":%d,"already_covered":%d,"skipped_unsafe":%d}}`,
 		native_import.scanned_ts, native_import.claude_files, native_import.codex_files,
 		native_import.total_items, native_import.new_items, native_import.already_covered, native_import.skipped_unsafe)
-	fmt.sbprintf(&b, `,"synthesis_last_ts":%d,"synthesis_eligible_clusters":%d,"synthesis_active":%v`,
-		synth_last_ts, synth_eligible, synth_active)
+	// Pattern synthesis was retired (pattern_synthesis.odin): kept on the wire, always idle.
+	strings.write_string(&b, `,"synthesis_last_ts":0,"synthesis_eligible_clusters":0,"synthesis_active":false`)
 	fmt.sbprintf(&b, `,"routing_recommendations_count":%d,"routing_top_recommendation":`, routing_rec_count)
 	json_quote(&b, routing_top_rec)
-	if rpe := pi_provider_review_error_cached(); rpe != "" {
+	hh := atlas_health_snapshot(context.temp_allocator)
+	if hh.paused && hh.reason != "" {
 		strings.write_string(&b, `,"review_provider_error":`)
-		json_quote(&b, rpe)
+		json_quote(&b, hh.reason)
 	}
+	if hh.auth_paused_model != "" {
+		strings.write_string(&b, `,"auth_paused_model":`)
+		json_quote(&b, hh.auth_paused_model)
+	}
+	fmt.sbprintf(&b, `,"harness_health":{{"paused":%v,"model":`, hh.paused)
+	json_quote(&b, hh.model)
+	strings.write_string(&b, `,"auth_paused_model":`)
+	json_quote(&b, hh.auth_paused_model)
+	strings.write_string(&b, `,"kind":`)
+	json_quote(&b, hh.kind)
+	strings.write_string(&b, `,"reason":`)
+	json_quote(&b, hh.reason)
+	fmt.sbprintf(&b, `,"consecutive_failures":%d,"since_ts":%d}}`, hh.consecutive_failures, hh.since_ts)
 	strings.write_string(&b, `,"weekly_learned":[`)
 	wl_written := 0
 	#reverse for wl in learned {
@@ -247,6 +268,14 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		fmt.sbprintf(&b, `,"ts":%d,"change_id":%d}}`, wl.ts, wl.change_id)
 	}
 	strings.write_byte(&b, ']')
+	inv, _ := atlas_cases_curator_inventory()
+	strings.write_string(&b, `,"curator_inventory":`)
+	atlas_cases_write_inventory_json(&b, inv)
+	all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
+	strings.write_string(&b, `,"receipts":`)
+	atlas_cases_write_receipts_json(&b, all_cases[:], time.time_to_unix(time.now()))
+	strings.write_string(&b, `,"verifying":`)
+	atlas_cases_write_verifying_json(&b, all_cases[:], time.time_to_unix(time.now()))
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

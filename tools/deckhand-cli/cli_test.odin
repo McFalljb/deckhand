@@ -2435,6 +2435,7 @@ hook_tool_error_recall_and_hooks_json :: proc(t: ^testing.T) {
 	testing.expect_value(t, f1.timeouts[0], TOOL_ERROR_RECALL_CALL_MS)
 	req1, _ := parse_obj(f1.sent[0])
 	testing.expect_value(t, get_text(req1, "type"), "memory_recall")
+	testing.expect_value(t, get_text(req1, "trigger"), "post_tool_error")
 	testing.expect_value(t, get_text(req1, "harness"), "claude")
 	testing.expect_value(t, get_text(req1, "model"), "claude-sonnet-4")
 	q1 := get_text(req1, "prompt")

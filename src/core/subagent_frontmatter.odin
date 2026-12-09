@@ -1024,7 +1024,6 @@ Subagent_Fm_Lint_Issue :: struct {
 
 // Inspects raw subagent markdown for malformed YAML frontmatter fences or invalid
 // enum values (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores.
-@(private = "package")
 subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> []Subagent_Fm_Lint_Issue {
 	out := make([dynamic]Subagent_Fm_Lint_Issue, 0, 4, allocator)
 	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)

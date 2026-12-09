@@ -957,3 +957,130 @@ ledger_record_batch_atomicity_and_cleanup :: proc(t: ^testing.T) {
 	r_chk := run_command(Ledger_Check{kind = "memory"}, {kind = .UI})
 	testing.expectf(t, r_chk.ok && strings.contains(r_chk.data, `"out_of_band":[]`), "ledger_check must be clean: %s", r_chk.data)
 }
+
+// A link_group batch of 3+ files stores group_id (first change id) on every member and a poison
+// linked_change_id older builds can never follow; undo by any member restores all of them. With
+// group_id stripped (an older build rewrote the ledger) every member refuses. A 2-file group stays a
+// plain mutual pair on disk.
+@(test)
+ledger_group_undo_poison_id_and_pair_format :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+	root := lt_tmp_dir("group")
+	defer os.remove_all(root)
+	ddir := fmt.tprintf("%s/data", root)
+	os.make_directory_all(ddir)
+	ledger_reset(ddir)
+	defer ledger_reset()
+	ui := Caller{kind = .UI}
+	ledger_json := fmt.tprintf("%s/%s", ddir, LEDGER_FILE)
+	read :: proc(p: string) -> string {
+		b, err := os.read_entire_file(p, context.temp_allocator)
+		return err == nil ? string(b) : ""
+	}
+
+	paths: [3]string
+	for i in 0 ..< 3 {
+		paths[i] = fmt.tprintf("%s/g%d.md", root, i)
+		lt_write_file(paths[i], fmt.tprintf("g%d v1\n", i))
+		_, ok, err := ledger_record_internal(fmt.tprintf("memory:g%d", i), .Memory, paths[i], "atlas", "v1", "v1", allocator = context.temp_allocator)
+		testing.expectf(t, ok, "record v1: %s", err)
+	}
+	record_group :: proc(paths: []string, ver: string) -> ([]Ledger_Entry, bool, string) {
+		items := make([]Ledger_Record_Item, len(paths), context.temp_allocator)
+		for p, i in paths {
+			lt_write_file(p, fmt.tprintf("g%d %s\n", i, ver))
+			items[i] = {id = fmt.tprintf("memory:g%d", i), kind = .Memory, path = p, who = "atlas", why = "group", diff_summary = ver, link_group = true}
+		}
+		return ledger_record_batch_internal(items)
+	}
+
+	// 1. Serialisation: poison link and group_id on all three members.
+	ents, ok, err := record_group(paths[:], "v2")
+	if !testing.expectf(t, ok && len(ents) == 3, "group batch: %s", err) do return
+	raw := read(ledger_json)
+	testing.expect_value(t, strings.count(raw, fmt.tprintf(`"linked_change_id":%d`, LEDGER_LINK_POISON)), 3)
+	testing.expect_value(t, strings.count(raw, fmt.tprintf(`"group_id":%d`, ents[0].change_id)), 3)
+
+	// 2. Undo by a non-primary member restores every file.
+	ur := run_command(Ledger_Undo{change_id = ents[1].change_id}, ui)
+	testing.expectf(t, ur.ok, "undo by member 2: %s", ur.error)
+	testing.expect(t, strings.contains(ur.data, `"undone":3`), ur.data)
+	for p, i in paths do testing.expect_value(t, read(p), fmt.tprintf("g%d v1\n", i))
+
+	// 3. A 2-file link_group batch is a plain mutual pair (no group_id, no poison).
+	pp := [2]string{fmt.tprintf("%s/p0.md", root), fmt.tprintf("%s/p1.md", root)}
+	pitems: [2]Ledger_Record_Item
+	for p, i in pp {
+		lt_write_file(p, "pair v1\n")
+		pitems[i] = {id = fmt.tprintf("memory:p%d", i), kind = .Memory, path = p, who = "atlas", why = "pair", diff_summary = "v1", link_group = true}
+	}
+	pents, pok, perr := ledger_record_batch_internal(pitems[:])
+	if !testing.expectf(t, pok && len(pents) == 2, "pair batch: %s", perr) do return
+	raw = read(ledger_json)
+	testing.expect(t, strings.contains(raw, fmt.tprintf(`"undoable":false,"linked_change_id":%d}`, pents[1].change_id)), raw)
+	testing.expect(t, strings.contains(raw, fmt.tprintf(`"undoable":false,"linked_change_id":%d}`, pents[0].change_id)), raw)
+	testing.expect_value(t, strings.count(raw, `"group_id"`), 3)
+
+	// 4. An older build rewrote the ledger and dropped group_id: every member refuses, since too.
+	ents2, ok2, err2 := record_group(paths[:], "v3")
+	if !testing.expectf(t, ok2 && len(ents2) == 3, "group batch 2: %s", err2) do return
+	raw = read(ledger_json)
+	stripped, _ := strings.replace_all(raw, fmt.tprintf(`,"group_id":%d`, ents2[0].change_id), "", context.temp_allocator)
+	testing.expect(t, stripped != raw, "group_id present before stripping")
+	testing.expect(t, lt_write_file(ledger_json, stripped), "write stripped ledger")
+	ledger_reset(ddir)
+	for e in ents2 {
+		r := run_command(Ledger_Undo{change_id = e.change_id}, ui)
+		testing.expectf(t, !r.ok, "undo of change %d without group_id must refuse", e.change_id)
+	}
+	_ = run_command(Ledger_Undo{since_ts = 1}, ui)
+	for p, i in paths do testing.expect_value(t, read(p), fmt.tprintf("g%d v3\n", i))
+
+	// 5. Every member's target is checked (path shape, secret path) before the first file is restored.
+	ents3, ok3, err3 := record_group(paths[:], "v4")
+	if !testing.expectf(t, ok3 && len(ents3) == 3, "group batch 3: %s", err3) do return
+	raw = read(ledger_json)
+	secret, _ := strings.replace_all(raw, `/g2.md"`, `/g2.pem"`, context.temp_allocator)
+	testing.expect(t, secret != raw, "member path present")
+	testing.expect(t, lt_write_file(ledger_json, secret), "write ledger")
+	ledger_reset(ddir)
+	r5 := run_command(Ledger_Undo{change_id = ents3[0].change_id}, ui)
+	testing.expect(t, !r5.ok && strings.contains(r5.error, "secret"), r5.error)
+	for p, i in paths do testing.expect_value(t, read(p), fmt.tprintf("g%d v4\n", i))
+}
+
+// Undo since (bulk rollback, ledger_undo since_ts) is this Mac's user's only: a paired browser or a
+// hub is refused and nothing is restored; the local window's runs; one change's Undo stays a
+// browser's (ledger_undo_single_and_since_ts_and_safety).
+@(test)
+ledger_undo_since_is_local_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	lt_reset_state()
+	defer lt_reset_state()
+	dir := lt_tmp_dir("undo-since-local")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+
+	f := fmt.tprintf("%s/note.md", dir)
+	testing.expect(t, lt_write_file(f, "one\n"), "write v1")
+	_, ok1, _ := ledger_record_internal("memory:since", .Memory, f, "atlas", "create", "v1", allocator = context.temp_allocator)
+	testing.expect(t, lt_write_file(f, "two\n"), "write v2")
+	_, ok2, _ := ledger_record_internal("memory:since", .Memory, f, "atlas", "edit", "v2", allocator = context.temp_allocator)
+	testing.expect(t, ok1 && ok2, "recorded")
+
+	for c in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+		r := run_command(Ledger_Undo{since_ts = 1}, c)
+		testing.expect(t, !r.ok, "a browser's or hub's Undo since is refused")
+		testing.expect_value(t, r.error, "Undo since is done at your Mac")
+		now, _ := os.read_entire_file(f, context.temp_allocator)
+		testing.expect_value(t, string(now), "two\n") // nothing restored
+	}
+
+	r := run_command(Ledger_Undo{since_ts = 1}, {kind = .UI})
+	testing.expectf(t, r.ok, "the local window's Undo since: %s", r.error)
+	now, _ := os.read_entire_file(f, context.temp_allocator)
+	testing.expect_value(t, string(now), "one\n")
+}

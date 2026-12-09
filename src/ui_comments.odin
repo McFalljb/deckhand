@@ -294,7 +294,7 @@ strip_button :: proc(part: Comments_Part, label: string, primary: bool, enabled 
 		backgroundColor = cc(mix(th.bg_elevated, th.text, TINT_BUTTON / 2)),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
-		clay.TextDynamic(label, txt(th.text_muted))
+		clay.TextDynamic(label, txt_single(th.text_muted))
 	}
 }
 
@@ -311,7 +311,7 @@ filter_pill :: proc(part: Comments_Part, label: string, active: bool) {
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 		border = active ? {color = cc(with_alpha(th.accent, 0.5)), width = {pu(1), pu(1), pu(1), pu(1), 0}} : {},
 	}) {
-		clay.TextDynamic(label, txt(col, active ? (FONT_UI_SMALL | WEIGHT_BOLD) : FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(col, active ? (FONT_UI_SMALL | WEIGHT_BOLD) : FONT_UI_SMALL))
 	}
 }
 
@@ -327,7 +327,7 @@ row_action_btn :: proc(part: Comments_Part, label: string, index: int, accent :=
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(col, FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
 	}
 }
 
@@ -364,15 +364,20 @@ ask_bar :: proc(s: ^core.Open_Session, tab: ^core.Tab, n: int) {
 	th := theme()
 	msg, send := comments_ask_text(s, tab, n)
 	can, _ := core.comments_can_send(s, for_tab = tab != nil)
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2) + labels_w({"Cancel", "Drop and close", send})
-	if clay.UI(clay.ID("cm_ask_bar"))(bar_layout()) {
-		dot(th.waiting)
-		clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(th.text))
-		spacer()
-		strip_button(.Ask_Cancel, "Cancel", false)
-		strip_button(.Ask_Drop, "Drop and close", false)
-		strip_button(.Ask_Send, send, true, can)
+	actions := [3]UI_Banner_Action{
+		{id = clay.ID(IDS[.Ask_Cancel]), label = "Cancel", hit = Hit_Comments{part = .Ask_Cancel}},
+		{id = clay.ID(IDS[.Ask_Drop]), label = "Drop and close", short_label = "Drop", hit = Hit_Comments{part = .Ask_Drop}},
+		{id = clay.ID(IDS[.Ask_Send]), label = send, short_label = "Send", hit = Hit_Comments{part = .Ask_Send}, primary = true, disabled = !can},
 	}
+	ui_banner({
+		id        = clay.ID("cm_ask_bar"),
+		has_dot   = true,
+		dot_col   = th.waiting,
+		msg       = msg,
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 @(private = "file")
@@ -387,28 +392,25 @@ new_bar :: proc() {
 	} else {
 		head = fmt.tprintf("Comment on box %q:", d.label != "" ? d.label : d.box_id)
 	}
-	max_head := max(centre_width() * 0.4, px(120))
+	avail := max(centre_width() - px(2 * TERM_PAD + DOT + 4 * SP_2) - labels_w({"Cancel", "Add"}), px(80))
+	max_head := min(avail * 0.42, px(220))
 	head_clipped := clip(head, max_head)
-	room := centre_width() - px(2 * TERM_PAD + DOT + 3 * SP_2) - text_w(head_clipped) - labels_w({"Cancel", "Add"})
+	field_w := max(avail - text_w(head_clipped), px(48))
 	focused := state.focus_widget == "comment_new"
 	target_s, _, _ := find_tab(d.tab_id)
 	if clay.UI(clay.ID("cm_new_bar"))(bar_layout()) {
 		dot(th.accent)
-		clay.TextDynamic(head_clipped, txt(th.text))
-		if clay.UI(clay.ID(IDS[.New_Field]))({
-			layout = {sizing = {clay.SizingFixed(max(room, px(SP_6 * 3))), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-			backgroundColor = cc(th.bg_field),
-			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
-			clip = {horizontal = true, childOffset = {}},
-		}) {
-			shown, _, _ := tf_display(&comment_new_field, focused ? ime.marked : "")
-			if clay.UI(clay.ID("cm_new_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-				if shown == "" && !focused do clay.TextDynamic(fmt.tprintf("What should %s know about it?", comments_to_word(target_s)), txt(th.text_muted))
-				else do clay.TextDynamic(shown, txt(th.text))
-			}
-		}
-		spacer()
+		clay.TextDynamic(head_clipped, txt_single(th.text))
+		ui_text_input({
+			box_id      = clay.ID(IDS[.New_Field]),
+			text_id     = clay.ID("cm_new_text"),
+			field       = &comment_new_field,
+			placeholder = fmt.tprintf("What should %s know about it?", comments_to_word(target_s)),
+			focused     = focused,
+			width       = field_w,
+			height      = BUTTON_H,
+			radius      = RADIUS_SM,
+		})
 		strip_button(.New_Cancel, "Cancel", false)
 		strip_button(.New_Add, "Add", true, strings.trim_space(tf_text(&comment_new_field)) != "")
 	}
@@ -423,17 +425,21 @@ strip :: proc(s: ^core.Open_Session) {
 	if core.comments_claude_target(s) != nil do ready = true
 	view := comments_ui.open ? "Hide" : "Review Queue"
 	send_label := "Send to agent"
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2) + labels_w({view, "Clear", send_label})
-	if clay.UI(clay.ID("cm_strip"))(bar_layout()) {
-		dot(open_n == 0 ? th.done : (ready ? th.accent : th.waiting))
-		if clay.UI(clay.ID("cm_message"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-			clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(th.text))
-		}
-		spacer()
-		strip_button(.View, view, false)
-		strip_button(.Clear, "Clear", false)
-		strip_button(.Send, send_label, true, can)
+	actions := [3]UI_Banner_Action{
+		{id = clay.ID(IDS[.View]), label = view, short_label = comments_ui.open ? "Hide" : "Queue", hit = Hit_Comments{part = .View}},
+		{id = clay.ID(IDS[.Clear]), label = "Clear", hit = Hit_Comments{part = .Clear}},
+		{id = clay.ID(IDS[.Send]), label = send_label, short_label = "Send", hit = Hit_Comments{part = .Send}, primary = true, disabled = !can},
 	}
+	ui_banner({
+		id        = clay.ID("cm_strip"),
+		has_dot   = true,
+		dot_col   = open_n == 0 ? th.done : (ready ? th.accent : th.waiting),
+		msg       = msg,
+		msg_id    = clay.ID("cm_message"),
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 }
 
 @(private = "file")
@@ -533,14 +539,14 @@ list :: proc(s: ^core.Open_Session) {
 						backgroundColor = cc(with_alpha(scol, 0.16)),
 						cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 					}) {
-						clay.TextDynamic(slabel, txt(scol, FONT_UI_SMALL | WEIGHT_BOLD))
+						clay.TextDynamic(slabel, txt_single(scol, FONT_UI_SMALL | WEIGHT_BOLD))
 					}
 					used := text_w(slabel, FONT_UI_SMALL | WEIGHT_BOLD) + px(2 * (SP_1 + 2) + SP_2)
 
 					// For Code comments: clickable file:line jump badge
 					if c.source == .Code && c.file != "" {
 						loc := c.line > 0 ? (c.end_line > c.line ? fmt.tprintf("%s:%d-%d", c.file, c.line, c.end_line) : fmt.tprintf("%s:%d", c.file, c.line)) : c.file
-						loc_shown := clip(loc, max(room * 0.32, px(90)), FONT_UI_SMALL)
+						loc_shown := clip(loc, min(room * 0.28, px(160)), FONT_UI_SMALL)
 						jhov := ui_hover == Hit(Hit_Comments{.Jump, slot})
 						jbg := jhov ? with_alpha(th.accent, 0.22) : mix(th.bg_elevated, th.text, TINT_BUTTON)
 						if clay.UI(clay.ID(IDS[.Jump], u32(slot)))({
@@ -548,14 +554,14 @@ list :: proc(s: ^core.Open_Session) {
 							backgroundColor = cc(jbg),
 							cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 						}) {
-							clay.TextDynamic(loc_shown, txt(c.resolved ? th.text_muted : th.accent, FONT_UI_SMALL))
+							clay.TextDynamic(loc_shown, txt_single(c.resolved ? th.text_muted : th.accent, FONT_UI_SMALL))
 						}
 						used += text_w(loc_shown, FONT_UI_SMALL) + px(2 * (SP_1 + 2) + SP_2)
 					}
 
 					res_label := c.resolved ? "Reopen" : "Resolve"
 					btns_w := text_w(res_label, FONT_UI_SMALL) + text_w("Edit", FONT_UI_SMALL) + text_w("Delete", FONT_UI_SMALL) + px(6 * SP_2 + 3 * SP_2)
-					text_room := max(room - used - btns_w, px(60))
+					text_room := max(room - used - btns_w - px(SP_2), f32(0))
 
 					body: string
 					if c.source == .Code {
@@ -566,7 +572,9 @@ list :: proc(s: ^core.Open_Session) {
 					}
 					if c.resolved do body = fmt.tprintf("[Resolved] %s", body)
 					tcol := c.resolved ? th.text_muted : th.text_secondary
-					clay.TextDynamic(clip(strings.trim_space(core.one_line(body, context.temp_allocator)), text_room), txt(tcol))
+					if text_room > px(16) {
+						clay.TextDynamic(clip(strings.trim_space(core.one_line(body, context.temp_allocator)), text_room), txt_single(tcol))
+					}
 					spacer()
 					row_action_btn(.Resolve, res_label, slot, accent = c.resolved)
 					row_action_btn(.Edit, "Edit", slot)
@@ -577,27 +585,23 @@ list :: proc(s: ^core.Open_Session) {
 		if matched == 0 {
 			clay.TextDynamic("No comments match this filter", txt(th.text_muted, FONT_UI_SMALL))
 		} else if matched > COMMENTS_LIST_ROWS {
-			clay.TextDynamic(fmt.tprintf("+%d more", matched - COMMENTS_LIST_ROWS), txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(fmt.tprintf("+%d more", matched - COMMENTS_LIST_ROWS), txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 	}
 }
 
 @(private = "file")
 edit_row :: proc(i: int, w: f32) {
-	th := theme()
-	focused := state.focus_widget == "comment_edit"
-	if clay.UI(clay.ID(IDS[.Field]))({
-		layout = {sizing = {clay.SizingFixed(max(w, px(SP_6 * 3))), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_field),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
-		clip = {horizontal = true, childOffset = {}},
-	}) {
-		shown, _, _ := tf_display(&comment_edit_field, focused ? ime.marked : "")
-		if clay.UI(clay.ID("cm_edit_text"))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
-			clay.TextDynamic(shown, txt(th.text))
-		}
-	}
+	_ = i
+	ui_text_input({
+		box_id  = clay.ID(IDS[.Field]),
+		text_id = clay.ID("cm_edit_text"),
+		field   = &comment_edit_field,
+		focused = state.focus_widget == "comment_edit",
+		width   = max(w, px(48)),
+		height  = BUTTON_H,
+		radius  = RADIUS_SM,
+	})
 	spacer()
 }
 
@@ -683,7 +687,7 @@ edit_end :: proc() {
 
 @(private = "file")
 edit_save :: proc() {
-	if comments_ui.edit_id != 0 do ui_do(core.Comment_Edit{comment_id = comments_ui.edit_id, text = tf_text(&comment_edit_field)})
+	if comments_ui.edit_id != 0 do ui_do_checked(core.Comment_Edit{comment_id = comments_ui.edit_id, text = tf_text(&comment_edit_field)}, "Edit comment")
 	edit_end()
 }
 
@@ -733,7 +737,7 @@ comments_click :: proc(h: Hit_Comments) {
 			closed_tab_answered(core.Close_Tab{tab_id = a.tab_id}, true)
 			ui_do(core.Close_Tab{tab_id = a.tab_id, comments = .Send})
 		} else {
-			ui_do(core.Comments_Send_Now{session = a.session})
+			ui_do_checked(core.Comments_Send_Now{session = a.session}, "Send comments")
 			ui_do(core.Comments_Ask_Cancel{})
 		}
 		return
@@ -765,10 +769,10 @@ comments_click :: proc(h: Hit_Comments) {
 		comments_ui.open = !comments_ui.open
 		if !comments_ui.open do edit_end()
 	case .Send:
-		if ok, _ := core.comments_can_send(s); ok do ui_do(core.Comments_Send_Now{session = s.id})
+		if ok, _ := core.comments_can_send(s); ok do ui_do_checked(core.Comments_Send_Now{session = s.id}, "Send comments")
 	case .Clear:
 		edit_end()
-		ui_do(core.Comments_Clear{session = s.id})
+		ui_do_checked(core.Comments_Clear{session = s.id}, "Clear comments")
 	case .Filter_All:     comments_ui.source_filter = .All
 	case .Filter_Code:    comments_ui.source_filter = .Code
 	case .Filter_Browser: comments_ui.source_filter = .Browser
@@ -783,7 +787,7 @@ comments_click :: proc(h: Hit_Comments) {
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
 		cid := comments_ui.shown_ids[h.index]
 		if _, pc, _ := core.comment_find(cid); pc != nil {
-			ui_do(core.Comment_Resolve{comment_id = cid, resolved = !pc.resolved})
+			ui_do_checked(core.Comment_Resolve{comment_id = cid, resolved = !pc.resolved}, pc.resolved ? "Reopen comment" : "Resolve comment")
 		}
 	case .Edit:
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
@@ -797,7 +801,7 @@ comments_click :: proc(h: Hit_Comments) {
 		if h.index < 0 || h.index >= comments_ui.shown_n do return
 		cid := comments_ui.shown_ids[h.index]
 		if comments_ui.edit_id == cid do edit_end()
-		ui_do(core.Comment_Delete{comment_id = cid})
+		ui_do_checked(core.Comment_Delete{comment_id = cid}, "Delete comment")
 	case .Save:   edit_save()
 	case .Cancel: edit_end()
 	case .Field:  if state.focus_widget != "comment_edit" do ui_do(core.Set_Focus{"comment_edit"})

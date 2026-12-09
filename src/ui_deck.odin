@@ -359,8 +359,8 @@ deck_label :: proc(g: core.Attention_Group, n: int, first: bool, room: f32) {
 	// a little more room above a group than between its rows (none above the first)
 	top := first ? 0 : pu(SP_2)
 	if clay.UI(clay.ID("decklabel", u32(g)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, top, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.TextDynamic(ATTENTION_LABELS[g], txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
-		clay.TextDynamic(fmt.tprint(n), txt(g == .Needs_You ? th.waiting : th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(ATTENTION_LABELS[g], txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+		clay.TextDynamic(fmt.tprint(n), txt_single(g == .Needs_You ? th.waiting : th.text_muted, FONT_UI_SMALL))
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
 	}
 }
@@ -419,15 +419,16 @@ deck_card :: proc(r: core.Attention_Row, i: int, w, h: f32) {
 			// the room the texts share: less the mark, the right box and the gaps between the parts
 			// (mark, [place,] title, spacer, right box)
 			left := room - px(MARK) - right - f32(ic != .Chat ? 4 : 3) * px(SP_2)
+			title_weight: u16 = g == .Idle ? WEIGHT_REGULAR : WEIGHT_HEADER
 			if ic != .Chat {
 				// the place keeps 40% of the room, or all it needs (as the rows' does)
 				lead := fmt.tprintf("%s ·", place)
-				pw := min(text_w(lead), max(left * 0.4, left - text_w(title, WEIGHT_HEADER)))
-				clay.TextDynamic(clip(lead, pw), txt(th.text_muted))
+				pw := min(text_w(lead), max(left * 0.4, left - text_w(title, title_weight)))
+				clay.TextDynamic(clip(lead, pw), txt_single(th.text_muted))
 				left -= pw
 			}
-			if g == .Idle do clay.TextDynamic(clip(title, left), txt(th.text_secondary))
-			else do clay.TextDynamic(clip(title, left, WEIGHT_HEADER), txt(th.text, WEIGHT_HEADER))
+			if g == .Idle do clay.TextDynamic(clip(title, max(left, px(16))), txt_single(th.text_secondary))
+			else do clay.TextDynamic(clip(title, max(left, px(16)), WEIGHT_HEADER), txt_single(th.text, WEIGHT_HEADER))
 			spacer()
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(right), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {x = .Right, y = .Center}}}) {
 				if hovered && (can_peek || !remote) {
@@ -477,21 +478,36 @@ deck_meta_line :: proc(s: ^core.Open_Session, from: ^core.Tab, room: f32) {
 	tabs_w := ndots > 0 ? f32(ndots) * px(DOT + SP_1) + text_w(tabs, small) : 0
 	left := room - px(HARNESS_ICON_SIZE) - tabs_w - f32(parts - 1) * px(GAP_INLINE)
 	chip_w: f32
-	if mach != "" do chip_w = max(0, min(text_w(mach, small) + px(2 * SP_1), max(left * 0.5, left - text_w(harness.name, small))))
+	min_lbl := text_w("ab…", small)
+	if mach != "" {
+		mach_tw := text_w(mach, small)
+		har_tw := text_w(harness.name, small)
+		cw := min(mach_tw + px(2 * SP_1), max(left * 0.5, left - har_tw))
+		mach_ok := cw - px(2 * SP_1) >= min(mach_tw, min_lbl)
+		har_ok := left - cw >= min(har_tw, min_lbl)
+		if mach_ok && har_ok do chip_w = cw
+	}
 	name_w := max(0, left - chip_w)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(meta_h())}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
 		icon(harness.glyph, th.text_muted, HARNESS_ICON_SIZE)
-		clay.TextDynamic(clip(harness.name, name_w, small), txt(th.text_muted, small))
-		if mach != "" {
-			if clay.UI()({layout = {sizing = {clay.SizingFixed(chip_w), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}, backgroundColor = cc(th.selected), cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))}) {
-				clay.TextDynamic(clip(mach, chip_w - px(2 * SP_1), small), txt(th.text_secondary, small))
+		if name_w >= min(text_w(harness.name, small), min_lbl) {
+			clay.TextDynamic(clip(harness.name, name_w, small), txt_single(th.text_muted, small))
+		}
+		if mach != "" && chip_w > 0 {
+			if clay.UI()({
+				clip = {horizontal = true},
+				layout = {sizing = {clay.SizingFixed(chip_w), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}},
+				backgroundColor = cc(th.selected),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}) {
+				clay.TextDynamic(clip(mach, max(chip_w - px(2 * SP_1), text_w("…", small)), small), txt_single(th.text_secondary, small))
 			}
 		}
 		spacer()
 		if ndots > 0 {
 			if clay.UI()({layout = {childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				for c in dots[:ndots] do dot(c)
-				clay.TextDynamic(tabs, txt(th.text_muted, small))
+				clay.TextDynamic(tabs, txt_single(th.text_muted, small))
 			}
 		}
 	}

@@ -75,6 +75,7 @@ MEMORY_ENTRY_TEXT_MAX :: 1000
 MEMORY_WRITE_FILE_MAX :: 2 * 1024 * 1024
 MEMORY_REFS_MAX_LOADED :: 2
 MEMORY_REFS_MAX_RECALL :: 4
+MEMORY_TRIGGER_KEY_MAX :: 96
 
 // Overridable in tests if needed.
 memory_daily_agent_cap := MEMORY_DAILY_AGENT_WRITE_CAP
@@ -105,14 +106,63 @@ memory_write_get_fail_hook :: proc() -> proc(path: string) -> bool {
 // ---- entry model & formatting ----
 
 Memory_Entry :: struct {
-	id:      string,
-	kind:    string,
-	version: int,
-	source:  string,
-	locked:  bool,
-	project: string,
-	refs:    []string,
-	text:    string,
+	id:           string,
+	kind:         string,
+	version:      int,
+	source:       string,
+	locked:       bool,
+	project:      string,
+	trigger_kind: string,
+	trigger_key:  string,
+	refs:         []string,
+	text:         string,
+}
+
+@(private = "package")
+memory_normalize_trigger_kind :: proc(raw: string) -> (string, bool) {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	switch s {
+	case "err_sig":   return "err_sig", true
+	case "op_class":  return "op_class", true
+	case "path_glob": return "path_glob", true
+	}
+	return "", false
+}
+
+// Strict validator for optional Recall entry `trigger:<kind>=<key>` metadata.
+// Kind must be one of "err_sig", "op_class", or "path_glob".
+// Key must be safe non-whitespace ASCII ([a-zA-Z0-9_.:/*\-], plus '?' for path_glob),
+// 2..96 bytes, contain at least one alphanumeric char, and not be a bare generic token.
+@(private = "package")
+memory_trigger_valid :: proc(kind, key: string) -> bool {
+	canon_kind, kok := memory_normalize_trigger_kind(kind)
+	if !kok do return false
+	if len(key) < 2 || len(key) > MEMORY_TRIGGER_KEY_MAX do return false
+	has_alnum := false
+	for i in 0 ..< len(key) {
+		c := key[i]
+		is_alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if is_alnum {
+			has_alnum = true
+			continue
+		}
+		if c == '_' || c == '.' || c == ':' || c == '/' || c == '*' || c == '-' {
+			continue
+		}
+		if canon_kind == "path_glob" && c == '?' {
+			continue
+		}
+		return false
+	}
+	if !has_alnum do return false
+	low := strings.to_lower(key, context.temp_allocator)
+	switch low {
+	case "bash", "error", "err", "fail", "failed", "failure", "exit",
+	     "sh", "zsh", "cmd", "tool", "unknown", "default", "none", "any", "all",
+	     "bash:exit_nonzero":
+		return false
+	}
+	return true
 }
 
 @(private = "package")
@@ -354,6 +404,12 @@ memory_format_entry :: proc(e: Memory_Entry, allocator := context.temp_allocator
 		strings.write_string(&b, " project:")
 		strings.write_string(&b, e.project)
 	}
+	if canon_tk, tk_ok := memory_normalize_trigger_kind(e.trigger_kind); tk_ok && memory_trigger_valid(canon_tk, e.trigger_key) {
+		strings.write_string(&b, " trigger:")
+		strings.write_string(&b, canon_tk)
+		strings.write_byte(&b, '=')
+		strings.write_string(&b, e.trigger_key)
+	}
 	if len(e.refs) > 0 {
 		wrote_ref := false
 		for r in e.refs {
@@ -420,6 +476,16 @@ memory_parse_entry_line :: proc(line: string, max_refs := MEMORY_REFS_MAX_RECALL
 			e.source = p[4:]
 		} else if strings.has_prefix(p, "project:") {
 			e.project = p[8:]
+		} else if strings.has_prefix(p, "trigger:") {
+			raw_trig := p[8:]
+			if eq := strings.index_byte(raw_trig, '='); eq > 0 && eq + 1 < len(raw_trig) {
+				tk_raw := raw_trig[:eq]
+				tv := raw_trig[eq + 1:]
+				if canon_tk, tk_ok := memory_normalize_trigger_kind(tk_raw); tk_ok && memory_trigger_valid(canon_tk, tv) {
+					e.trigger_kind = canon_tk
+					e.trigger_key = tv
+				}
+			}
 		} else if strings.has_prefix(p, "refs:") && ref_cap > 0 {
 			raw_refs := p[5:]
 			for tok in strings.split_iterator(&raw_refs, ",") {
@@ -1184,6 +1250,7 @@ Memory_File_Batch :: struct {
 	dirty_count: int,
 	link_pair:           bool, // when true and dirty_count == 2, link both ledger changes for paired undo
 	seed_empty_baseline: bool, // when true, seed an empty baseline snapshot for newly created files so the first write is 1-click undoable
+	link_group:          bool, // when true and dirty_count >= 2, link every ledger change (a pair, or a group_id group for 3+) so one undo restores all files
 }
 
 @(private = "package")
@@ -1282,7 +1349,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 		lid := fmt.tprintf("memory:%s", f.rel)
 		if ledger_has_entry(lid) do continue
 		if !f.prev_exists {
-			if !b.link_pair && !b.seed_empty_baseline do continue
+			if !b.link_pair && !b.link_group && !b.seed_empty_baseline do continue
 			if wok, werr := memory_write_atomic(b.mem_dir, f.abs, ""); !wok {
 				return 0, werr
 			}
@@ -1335,6 +1402,7 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 			why          = why,
 			diff_summary = f.summary,
 			link_pair    = b.link_pair && b.dirty_count == 2,
+			link_group   = b.link_group && b.dirty_count >= 2,
 		})
 	}
 	entries, lok, lerr := ledger_record_batch_internal(items[:])
@@ -1363,13 +1431,24 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 
 // ---- command handlers ----
 
-memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false) -> (Result, bool) {
+// trigger_kind / trigger_key: package-internal only (never on the public Memory_Write command,
+// so agents cannot self-grant error-time delivery). Used by the approved triggered_lesson path to
+// write the canonical `trigger:<kind>=<key>` header token on a new Recall entry; validated with
+// memory_trigger_valid and refused (fail closed) when invalid or not a Recall add.
+memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false, trigger_kind := "", trigger_key := "") -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
 	case "add", "update", "supersede", "archive":
 	case:
 		return fail("op must be add, update, supersede, or archive"), false
+	}
+	trig_kind, trig_key := "", strings.trim_space(trigger_key)
+	if strings.trim_space(trigger_kind) != "" || trig_key != "" {
+		canon, kok := memory_normalize_trigger_kind(trigger_kind)
+		if !kok || !memory_trigger_valid(canon, trig_key) do return fail("invalid trigger metadata"), false
+		if op != "add" do return fail("trigger metadata is only allowed when adding a Recall entry"), false
+		trig_kind = canon
 	}
 
 	// Master switch & emergency pause: refuse non-user writes when off or paused.
@@ -1518,6 +1597,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			refs    = parsed_refs,
 			text    = clean_text,
 		}
+		if trig_kind != "" {
+			if target != "recall" do return fail("triggered entries are Recall-only"), false
+			new_entry.trigger_kind = trig_kind
+			new_entry.trigger_key = trig_key
+		}
 		line := memory_format_entry(new_entry)
 
 		abs_path, rel, tier := memory_target_path(mem_dir, target, kind)
@@ -1656,15 +1740,19 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		parsed_refs, refs_err := memory_parse_refs_strict(c.refs, MEMORY_REFS_MAX_RECALL, "recall")
 		if refs_err != "" do return fail(refs_err), false
 
+		has_valid_trig := memory_trigger_valid(loc.entry.trigger_kind, loc.entry.trigger_key)
+		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		new_entry := Memory_Entry{
-			id      = memory_gen_id(),
-			kind    = kind,
-			version = 1,
-			source  = src,
-			locked  = c.locked,
-			project = proj_tag != "" ? proj_tag : loc.entry.project,
-			refs    = parsed_refs,
-			text    = clean_text,
+			id           = memory_gen_id(),
+			kind         = kind,
+			version      = 1,
+			source       = src,
+			locked       = c.locked,
+			project      = proj_tag != "" ? proj_tag : loc.entry.project,
+			trigger_kind = (dest_tier == "recall" && has_valid_trig) ? loc.entry.trigger_kind : "",
+			trigger_key  = (dest_tier == "recall" && has_valid_trig) ? loc.entry.trigger_key : "",
+			refs         = parsed_refs,
+			text         = clean_text,
 		}
 		new_line := memory_format_entry(new_entry)
 
@@ -1672,7 +1760,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 
 		// Resolve final destination BEFORE staging writes so overflow back to loc.path
 		// (e.g. recall/fact.md -> full MEMORY.md -> recall/fact.md) collapses cleanly to dest_ix == loc_ix.
-		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, target, kind)
 		cap_chars := memory_cap_for_target(target)
 		ref_ovh := memory_ref_overhead_for_target(target)
 		if cap_chars > 0 {
@@ -1697,6 +1784,11 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				orig_rel := dest_rel
 				target = "recall"
 				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
+				if has_valid_trig {
+					new_entry.trigger_kind = loc.entry.trigger_kind
+					new_entry.trigger_key = loc.entry.trigger_key
+					new_line = memory_format_entry(new_entry)
+				}
 				routed_to_recall = true
 				note = fmt.tprintf("Loaded tier (%s) exceeded %d-char cap on supersede; routed ^%s to %s", orig_rel, cap_chars, new_entry.id, dest_rel)
 			} else if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {

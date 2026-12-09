@@ -248,10 +248,8 @@ routing_telemetry_filtering_spread_ranking_tiebreak_and_curator_surfacing :: pro
 	testing.expect(t, !strings.contains(md, "noisy-small-spread"), "sub-0.12 spread project must not appear")
 	testing.expect(t, !strings.contains(md, "noisy-low-z"), "sub-1.96 z-score project must not appear")
 
-	// Verify curator-latest.md written to disk also has the section.
-	latest_raw, latest_err := os.read_entire_file(fmt.tprintf("%s/memory/curator-latest.md", notes), context.temp_allocator)
-	testing.expectf(t, latest_err == nil, "curator-latest.md should exist: %v", latest_err)
-	testing.expect(t, strings.contains(string(latest_raw), "## Model & Harness Routing Insights"), "curator-latest.md missing routing section")
+	// curator_report is report-only (PR 6): no curator-latest.md on disk.
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/curator-latest.md", notes)), "curator-latest.md must not be written")
 }
 
 @(test)

@@ -1,0 +1,20 @@
+# tests/scripts/quit-notice.sh, run 1: the first close over a separate core shows the notice in the
+# window and waits for it. It takes no keys (Esc and Enter go where they would); Cancel keeps the
+# window (nothing written); Close Window writes the file and closes.
+wait 500
+menu quit
+eventually
+assert_drawn Your sessions keep running
+wait 600
+key escape
+key enter
+assert_drawn Your sessions keep running
+assert_not_file $datadir/background-core-noticed shown
+clickid quit_notice_cancel
+eventually
+assert_not_drawn Your sessions keep running
+assert_not_file $datadir/background-core-noticed shown
+menu quit
+eventually
+assert_drawn Your sessions keep running
+clickid quit_notice_close

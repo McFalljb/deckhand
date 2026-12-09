@@ -1468,3 +1468,164 @@ memory_pr4_p1_loaded_context_max_and_ref_overhead_cap :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ascii_ctx, "ASCII_TAIL_SURVIVES"), "worst-case ASCII tail entry must survive")
 	testing.expect(t, strings.contains(ascii_ctx, "Session 5 tail must survive"), "5th Recent Session must survive worst-case ASCII + full refs")
 }
+
+@(test)
+memory_entry_trigger_metadata_parse_format_and_validation :: proc(t: ^testing.T) {
+	// 1. Valid trigger kind + key pairs.
+	valid_pairs := [][2]string{
+		{"err_sig", "bash:odin:exit_1"},
+		{"err_sig", "clang:unsupported_nix_ld_flag"},
+		{"err_sig", "EADDRINUSE"},
+		{"op_class", "bash:odin"},
+		{"op_class", "mcp:blender"},
+		{"op_class", "read"},
+		{"path_glob", "src/core/*.odin"},
+		{"path_glob", "tools/**/hooks.odin"},
+		{"path_glob", "src/core/?.odin"},
+		{"path_glob", "*.c"},
+	}
+	for vp in valid_pairs {
+		testing.expectf(t, memory_trigger_valid(vp[0], vp[1]), "expected valid trigger %s=%s", vp[0], vp[1])
+	}
+
+	// 2. Rejected trigger kind + key pairs (generic, empty, whitespace/brackets, oversized, bad kind).
+	too_long := strings.repeat("a", MEMORY_TRIGGER_KEY_MAX + 1, context.temp_allocator)
+	bad_pairs := [][2]string{
+		{"", "bash:odin:exit_1"},
+		{"unknown", "bash:odin:exit_1"},
+		{"err_sig", ""},
+		{"err_sig", "*"},
+		{"err_sig", "**"},
+		{"err_sig", "bash"},
+		{"err_sig", "error"},
+		{"err_sig", "ERROR"},
+		{"err_sig", "fail"},
+		{"err_sig", "a"},
+		{"err_sig", "bash:odin] evil"},
+		{"err_sig", "bash odin"},
+		{"err_sig", "src/?.odin"},
+		{"op_class", "bash"},
+		{"op_class", "src/?.odin"},
+		{"path_glob", "*"},
+		{"path_glob", "**/*"},
+		{"path_glob", "???"},
+		{"err_sig", too_long},
+	}
+	for bp in bad_pairs {
+		testing.expectf(t, !memory_trigger_valid(bp[0], bp[1]), "expected invalid trigger to be rejected: %s=%s", bp[0], bp[1])
+	}
+
+	// 3. Format & parse round-trip preserves trigger:<kind>=<key> alongside project and refs.
+	entry := Memory_Entry{
+		id           = "mem_a1b2c3d4",
+		kind         = "lesson",
+		version      = 1,
+		source       = "user_approved",
+		project      = "deckhand",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:odin:exit_1",
+		refs         = []string{"sess_a1b2c3d4e5f67890#12"},
+		text         = "Pass PATH=/usr/bin:$PATH before ./build.sh.",
+	}
+	formatted := memory_format_entry(entry, context.temp_allocator)
+	expected := "- [kind:lesson v:1 src:user_approved project:deckhand trigger:err_sig=bash:odin:exit_1 refs:sess_a1b2c3d4e5f67890#12] Pass PATH=/usr/bin:$PATH before ./build.sh. <!-- ^mem_a1b2c3d4 -->"
+	testing.expect_value(t, formatted, expected)
+
+	parsed, ok := memory_parse_entry_line(formatted)
+	testing.expect(t, ok, "round-trip parse succeeds")
+	testing.expect_value(t, parsed.id, "mem_a1b2c3d4")
+	testing.expect_value(t, parsed.kind, "lesson")
+	testing.expect_value(t, parsed.source, "user_approved")
+	testing.expect_value(t, parsed.project, "deckhand")
+	testing.expect_value(t, parsed.trigger_kind, "err_sig")
+	testing.expect_value(t, parsed.trigger_key, "bash:odin:exit_1")
+	testing.expect_value(t, parsed.text, "Pass PATH=/usr/bin:$PATH before ./build.sh.")
+	testing.expect_value(t, len(parsed.refs), 1)
+
+	// 4. Invalid trigger attribute in raw file is ignored safely on parse without dropping the entry.
+	bad_line := "- [kind:lesson v:1 src:user trigger:err_sig=bash] Still parsed safely <!-- ^mem_deadbeef -->"
+	parsed_bad, ok_bad := memory_parse_entry_line(bad_line)
+	testing.expect(t, ok_bad, "invalid trigger token must not break parsing")
+	testing.expect_value(t, parsed_bad.trigger_kind, "")
+	testing.expect_value(t, parsed_bad.trigger_key, "")
+
+	// 5. memory_write supersede preserves trigger_kind/trigger_key when staying in Recall,
+	//    and omits trigger metadata when superseded/promoted into Loaded (memory/user).
+	root := mw_test_dir("pr5-trig-supersede")
+	defer os.remove_all(root)
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	recall_dir := fmt.tprintf("%s/memory/recall", notes)
+	for d in ([]string{notes, data, recall_dir}) do os.make_directory_all(d)
+
+	old_state := state
+	old_home := home_root
+	old_cooldown := memory_sync_cooldown
+	old_data_env := os.get_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	os.set_env("DECKHAND_DATA_DIR", data)
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	defer {
+		memory_sync_cooldown = old_cooldown
+		memory_sync_reset()
+		ledger_reset("")
+		state = old_state
+		home_root = old_home
+		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+	}
+
+	state = {}
+	home_root = data
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+	ledger_reset(data)
+
+	ui := Caller{kind = .UI}
+	seed_recall := memory_format_entry(Memory_Entry{
+		id           = "mem_ab12cd34",
+		kind         = "lesson",
+		version      = 1,
+		source       = "user_approved",
+		project      = "deckhand",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:odin:exit_1",
+		text         = "Old fix for odin exit 1",
+	}, context.temp_allocator)
+	lesson_path := fmt.tprintf("%s/lesson.md", recall_dir)
+	_ = os.write_entire_file(lesson_path, transmute([]u8)fmt.tprintf("%s\n", seed_recall))
+
+	// 5a. Supersede staying in Recall must preserve trigger:err_sig=bash:odin:exit_1.
+	r_sup_rec := run_command(Memory_Write{
+		op      = "supersede",
+		id      = "mem_ab12cd34",
+		version = 1,
+		target  = "recall",
+		text    = "Updated fix: pass PATH=/usr/bin:$PATH before ./build.sh",
+	}, ui)
+	testing.expectf(t, r_sup_rec.ok, "supersede in recall failed: %s", r_sup_rec.error)
+	rec_after, _ := os.read_entire_file(lesson_path, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(rec_after), "trigger:err_sig=bash:odin:exit_1"), "supersede in recall must preserve trigger metadata, got: %s", string(rec_after))
+	new_rec_id := ""
+	for ln in strings.split_lines(string(rec_after), context.temp_allocator) {
+		if pe, pok := memory_parse_entry_line(ln); pok && strings.contains(pe.text, "Updated fix:") {
+			new_rec_id = pe.id
+			testing.expect_value(t, pe.trigger_kind, "err_sig")
+			testing.expect_value(t, pe.trigger_key, "bash:odin:exit_1")
+		}
+	}
+	testing.expect(t, new_rec_id != "", "found superseded recall entry id")
+
+	// 5b. Supersede promoting from Recall into Loaded (target="memory") must omit trigger metadata.
+	r_sup_load := run_command(Memory_Write{
+		op      = "supersede",
+		id      = new_rec_id,
+		version = 1,
+		target  = "memory",
+		text    = "Always pass PATH=/usr/bin:$PATH before ./build.sh",
+	}, ui)
+	testing.expectf(t, r_sup_load.ok, "supersede to loaded failed: %s", r_sup_load.error)
+	mem_after, _ := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(mem_after), "Always pass PATH=/usr/bin:$PATH"), "loaded entry written: %s", string(mem_after))
+	testing.expectf(t, !strings.contains(string(mem_after), "trigger:"), "superseded loaded entry must omit trigger metadata, got: %s", string(mem_after))
+}

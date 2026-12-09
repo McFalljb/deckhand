@@ -148,7 +148,7 @@ head_button :: proc(what: Bell_Hit_What, name, label: string) {
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 }
 
@@ -157,7 +157,10 @@ bell_layout :: proc(w, h: f32) {
 		bell.opened = false
 		return
 	}
-	if !bell.opened do bell.selected = -1
+	if !bell.opened {
+		bell.selected = -1
+		scroll_reset(clay.ID("bell_list"))
+	}
 	bell.opened = true
 	th := theme()
 	box_w := min(px(BELL_POP_W), w - px(2 * SP_2))
@@ -190,18 +193,19 @@ bell_layout :: proc(w, h: f32) {
 		}
 	}
 	content = f32(groups) * px(BELL_GROUP_H) + f32(len(items)) * (px(BELL_ROW_H) + px(2))
-	room := h - y - px(SP_4) - head_h - px(2 * PAD_OVERLAY + core.BORDER_W + 4)
-	list_h := clamp(content, 0, max(room, px(BELL_ROW_H)))
-	inner_w := box_w - px(2 * PAD_OVERLAY)
+	room := max(h - y - px(SP_4) - head_h - px(2 * PAD_OVERLAY + core.BORDER_W + 4), px(BELL_ROW_H))
+	list_h := clamp(content, 0, room)
+	scrolling := content > list_h + 1
+	inner_w := box_w - px(2 * PAD_OVERLAY) - (scrolling ? px(FILES_SCROLL_THUMB + 2) : 0)
 	bell.n = 0
 	if clay.UI(clay.ID("bell_pop"))({
 		layout = {sizing = {clay.SizingFixed(box_w), clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(PAD_OVERLAY)), childGap = pu(2)},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = 8},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = Z_POPOVER},
 	}) {
-		overlay_shadow("bell_shadow", 8)
+		overlay_shadow("bell_shadow", Z_POPOVER)
 		if clay.UI(clay.ID("bell_head"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(head_h)}, padding = {pu(SP_2), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}},
 		}) {
@@ -215,6 +219,7 @@ bell_layout :: proc(w, h: f32) {
 			empty_state("No notifications", "Sessions you are not looking at report here", inner_w)
 			return
 		}
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(list_h)}, childGap = pu(2)}}) {
 		if clay.UI(clay.ID("bell_list"))({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(list_h)}, layoutDirection = .TopToBottom, childGap = pu(2)},
 			clip = {vertical = true, childOffset = clay.GetScrollOffset()},
@@ -228,7 +233,7 @@ bell_layout :: proc(w, h: f32) {
 					if clay.UI(clay.ID("bell_group", u32(g)))({
 						layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BELL_GROUP_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Bottom}},
 					}) {
-						clay.TextDynamic(g == 0 ? "Today" : "Earlier", txt(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
+						clay.TextDynamic(g == 0 ? "Today" : "Earlier", txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_HEADER))
 					}
 				}
 				i := bell.n
@@ -262,10 +267,12 @@ bell_layout :: proc(w, h: f32) {
 						clay.TextDynamic(clip(what, room, weight), txt(n.read ? mix(th.text_secondary, th.text, em) : th.text, weight))
 						if where_ != "" do clay.TextDynamic(clip(where_, room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 					}
-					clay.TextDynamic(ago, txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(ago, txt_single(th.text_muted, FONT_UI_SMALL))
 					peek_row_button(clay.ID("bellpeek", u32(i)), peek_shown, peek_hover)
 				}
 			}
+		}
+		if scrolling do scroll_thumb_clay(clay.ID("bell_list"), list_h)
 		}
 	}
 }
@@ -357,9 +364,16 @@ bell_peek_ok :: proc(id: u64) -> bool {
 bell_event :: proc(e: ^sapp.Event) -> bool {
 	return popover_event(e, close = proc() {ui_do(core.Set_Focus{""})}, keys = proc(e: ^sapp.Event) {
 		#partial switch e.key_code {
-		case .UP:     if bell.n > 0 do bell.selected = bell.selected <= 0 ? bell.n - 1 : bell.selected - 1
+		case .UP:
+			if bell.n > 0 {
+				bell.selected = bell.selected <= 0 ? bell.n - 1 : bell.selected - 1
+				scroll_keep_visible(clay.ID("bell_list"), clay.ID("bellrow", u32(bell.selected)))
+			}
 		case .DOWN, .TAB:
-			if bell.n > 0 do bell.selected = (bell.selected + 1) %% bell.n
+			if bell.n > 0 {
+				bell.selected = (bell.selected + 1) %% bell.n
+				scroll_keep_visible(clay.ID("bell_list"), clay.ID("bellrow", u32(bell.selected)))
+			}
 		case .ENTER, .KP_ENTER, .SPACE:
 			if bell.selected >= 0 && bell.selected < bell.n do bell_activate(bell.rows[bell.selected])
 		}
@@ -426,11 +440,13 @@ Overlay :: enum u8 {
 	Setup,
 	Palette,
 	Menu,
-	Checkouts, // the Files tab's checkout switcher (ui_worktrees.odin)
+	Picker,
 	Deck,
 	Settings_Page, // the Settings page in the centre (ui_settings_page.odin)
 	Job_Sheet,
 	Action_Item,
+	Outline,
+	Mod_Prompt,
 }
 
 overlays_shown :: proc() -> bit_set[Overlay] {
@@ -442,11 +458,13 @@ overlays_shown :: proc() -> bit_set[Overlay] {
 	if setup_open() do o += {.Setup}
 	if palette_is_open() do o += {.Palette}
 	if menu.open do o += {.Menu}
-	if wt_menu.open do o += {.Checkouts}
+	if picker_open() do o += {.Picker}
 	if deck_shown() do o += {.Deck}
 	if settings_page_shown() do o += {.Settings_Page}
 	if job_sheet_open() do o += {.Job_Sheet}
 	if action_item_open() do o += {.Action_Item}
+	if ed_outline.open do o += {.Outline}
+	if mod_prompt_open() do o += {.Mod_Prompt}
 	return o
 }
 

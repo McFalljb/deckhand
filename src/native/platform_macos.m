@@ -381,7 +381,7 @@ void dh_mac_titlebar_double_click(void) {
 double dh_mac_double_click_interval(void) { return NSEvent.doubleClickInterval; }
 
 void dh_mac_set_title(const char* title) {
-    win.title = [NSString stringWithUTF8String:title] ?: @"";
+    win.title = [NSString stringWithUTF8String:(title ? title : "")] ?: @"";
 }
 
 // Folder picker (modal). Copies the path into buf; returns its length, 0 if cancelled.

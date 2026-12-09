@@ -23,23 +23,25 @@ export interface Overlay {
   sheet: { title: string; body?: string; items: MenuItem[] } | null;
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
-  job: { job: string; for_project: string; data?: any } | null; // the job sheet (JobSheet.tsx): a job to edit, or "" new; data: its job_draft open, read before it shows
+  job: { job: string; for_project: string; data?: any; tab?: "form" | "history" } | null; // the job sheet (JobSheet.tsx): a job to edit, or "" new; data: its job_draft open, read before it shows; tab: the one it opens on
   peek: { session: number; tab: number; x: number; y: number } | null; // a look at another session (Peek.tsx)
   atlas: boolean; // a phone's own Atlas drawer (phone.ts drawerShown; the desktop follows the core's home_open)
   select: string | null; // a phone's Select text sheet: the terminal's text (Phone.tsx SelectSheet)
   panels: number | null; // a phone's sheet of a session's right-column panels (Phone.tsx PanelsSheet): that session's id
+  compactPanels?: boolean; // compact-desktop (761-1080px) browser-local right-panel overlay
 }
 
 export interface App {
   link: Link;
   store: Store;
   phone: boolean;
+  compact?: boolean;
   run(command: object): Promise<Result>;
   toast(text: string, err?: boolean, action?: ToastAction): void;
   overlay: Overlay;
   setOverlay(o: Partial<Overlay>): void;
   // the session and tab the phone shows (the desktop follows the core's current session)
-  route: { screen: "home" | "session" | "deck" | "jobs" | "settings"; session: number; project: number };
+  route: { screen: "home" | "session" | "deck" | "jobs" | "settings" | "usage"; session: number; project: number };
   go(r: Partial<App["route"]>): void;
   // the terminal pane that has the keyboard (desktop), for window.request term_fit and keys
   fit(): { cols: number; rows: number; cellW: number; cellH: number } | null;
@@ -90,6 +92,25 @@ export function keysMatch(x: Keys, e: KeyboardEvent): boolean {
   if (key === x.k) return true;
   // ⌥ changes the character on a Mac: compare the physical key
   return e.code === "Key" + x.k.toUpperCase() || (x.k === "," && e.code === "Comma");
+}
+
+// Whether a key's target is a field being typed in (input, textarea, select, contenteditable) or
+// inside a dialog: Esc there is that field's or dialog's own (it clears, it closes), never a
+// page-wide listener's (the compact panels, the Usage page).
+export function isEditableOrDialogTarget(target: EventTarget | null): boolean {
+  const el = target as {
+    tagName?: string;
+    localName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (k: string) => string | null;
+    closest?: (s: string) => unknown;
+  } | null;
+  if (!el) return false;
+  const tag = (el.localName || el.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (el.isContentEditable || el.getAttribute?.("contenteditable") === "true" || el.getAttribute?.("contenteditable") === "") return true;
+  if (el.closest?.('[role="dialog"]')) return true;
+  return false;
 }
 
 // "2m", "3h", "4d" since a time in ns (State's time.Time); "" unknown.

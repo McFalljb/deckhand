@@ -183,6 +183,7 @@ init :: proc "c" () {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
+		_ = core.atlas_cases_refresh()
 		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)
@@ -195,7 +196,6 @@ init :: proc "c" () {
 	if (!core.autotest_active || core.hook_env(.Data_Dir) != "") && !core.setup_due() {
 		core.chats_instructions_ensure(core.date_stamp())
 		if !core.autotest_active {
-			_, _, _ = core.curator_ensure_job_seeded()
 			core.memory_sync_enable_auto()
 		}
 	}
@@ -373,7 +373,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); atlas_evidence_on_event(ev); atlas_cases_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin), an evidence read's (ui_atlas_evidence.odin), an Atlas Case's investigation (ui_atlas_cases.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -399,10 +399,15 @@ ui_do :: proc(cmd: core.Command) {
 	// a separate core: which widget has the keyboard is the core's (state.focus_widget), so the
 	// next event waits for it (bounded: client_before_event) before it is routed, as in process
 	// (⌘K, then typing). Not here: the caller may hold a view a delta's View_Drop would free.
-	if _, is := cmd.(core.Set_Focus); is && client_separate() && client.sock != nil {
-		client_send_focus(cmd) // client.odin
+	if _, is := cmd.(core.Set_Focus); is {
+		if client_separate() && client.sock != nil {
+			client_send_focus(cmd) // client.odin
+			return
+		}
+		client_send(cmd)
 		return
 	}
+	confirm_bar_note_local_dispatch()
 	client_send(cmd) // client.odin
 }
 
@@ -467,26 +472,12 @@ on_terminate :: proc "c" (logout: c.int) -> c.int {
 	switch quit_route(from, client_separate(), app_closing()) {
 	case .Terminate: return 1
 	case .Ask_Core: ui_do(core.Quit{})
-	case .Close_Window: app_request_quit()
+	case .Close_Window:
+		quit_notice.dock = true // the first close's notice brings the app forward (quit_notice.odin)
+		app_request_quit()
 	case .Stop_All: ui_do(core.Quit{stop_sessions = true})
 	}
 	return 0
-}
-
-// The first time the window closes over a separate core: a word that the sessions run on, and how
-// to stop them (once per data dir: QUIT_NOTICE_FILE).
-QUIT_NOTICE_FILE :: "background-core-noticed"
-
-quit_notice_once :: proc() {
-	if core.home_root == "" do return
-	path := fmt.tprintf("%s/%s", core.home_root, QUIT_NOTICE_FILE)
-	if os.exists(path) do return
-	_ = os.write_entire_file(path, transmute([]u8)string("shown\n"))
-	if core.autotest_active {
-		fmt.println("[autotest] quit notice")
-		return
-	}
-	platform_alert("Your sessions keep running", "Deckhand's window closes, and its background core keeps your sessions and jobs running. Open Deckhand again to see them. To stop them too, choose Quit Deckhand and Stop All Sessions… in the Deckhand menu.", "OK")
 }
 
 // A menu row's command: as ui_do, then its outcome is shown where nothing
@@ -494,12 +485,32 @@ quit_notice_once :: proc() {
 ui_do_menu :: proc(cmd: core.Command, label: string) {
 	if window_only_quit(cmd) do return
 	if lost_core_save(cmd) do return
+	if _, is := cmd.(core.Set_Focus); !is do confirm_bar_note_local_dispatch()
 	client_send(cmd, menu = label)
+}
+
+// A mutating UI command whose failures (and optional `done` success toast) must always surface:
+// - When done == "", routes through client_send(cmd, menu = label) so core.menu_result toasts
+//   failures in both in-process and separate-core modes with zero extra async plumbing.
+// - When done != "", tracks the reply via client_checked_start so `done` is shown ONLY when
+//   r.ok && !r.pending && r.error != "needs_confirmation", never optimistically.
+ui_do_checked :: proc(cmd: core.Command, label: string, done := "", done_on_pending := false) {
+	if sf, is := cmd.(core.Set_Focus); is && sf.widget != "files_name" do ui_focus_away += 1
+	if window_only_quit(cmd) do return
+	if lost_core_save(cmd) do return
+	if _, is := cmd.(core.Set_Focus); !is do confirm_bar_note_local_dispatch()
+	lbl := label != "" ? label : "Action"
+	if done != "" {
+		client_checked_start(cmd, lbl, done, done_on_pending = done_on_pending)
+		return
+	}
+	client_send(cmd, menu = lbl)
 }
 
 // First Clay render-command index drawn AFTER the terminals, editors, browser pages and Atlas page.
 FRAME_OVERLAY_NAMES := [?]string{
-	"tab_drop", "tab_ghost", "palette_scrim", "wt_menu_shadow", "wt_menu", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
+	"tab_drop", "tab_ghost", "palette_scrim", "ed_outline_shadow", "ed_outline", "menu_shadow", "menu",
+	"picker_shadow", "picker",
 	"settings_shadow", "settings_pop", "bell_shadow", "bell_pop", "sheet_scrim", "setup_scrim",
 	"jobsheet_scrim", "act_scrim", "peek_scrim", "files_pane_drop", "files_drag", "linktip", "toast",
 	"tooltip", "pg_tooltip", "mod_prompt_scrim",
@@ -542,6 +553,7 @@ frame :: proc "c" () {
 	// Output-driven redraws are capped near 60 Hz; input redraws at once.
 	pv := peek_view() // a peeked tab's, over the centre (ui_peek.odin)
 	drags_follow_focus()
+	confirm_bar_sync_focus()
 	left_down := win_os.left_button == nil || win_os.left_button()
 	if t != nil do term_drag_tick(t, left_down) // a selection dragged past the grid's edge scrolls
 	shown_changed := false // a terminal in another pane on screen (panes.odin)
@@ -557,7 +569,7 @@ frame :: proc "c" () {
 	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
 	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
 	if project_search_tick() do app.redraw = true // background project search results arrived (project_search.odin)
-	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_page.odin)
+	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_ops.odin)
 	if ui_async_tick() do app.redraw = true // non-blocking settings, browser, annotate and job-sheet replies (client_async.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
 	if app_frames_tick() do app.redraw = true // app tabs: a frame arrived, an exit, a stall (app_tab.odin)
@@ -716,36 +728,22 @@ event :: proc(e: ^sapp.Event) {
 	files_event_begin(e) // did this event move the keyboard off a Files name field? (ui_files.odin)
 	defer files_event_end()
 	term_links_event(e) // ⌘ down or up, before anything takes the key (term_links.odin)
-	drags_follow_focus() // a tab switch the last event or a command made
+	drags_follow_focus()
+	confirm_bar_sync_focus() // a tab switch the last event or a command made
 	if e.type == .MOUSE_DOWN do count_click(e.mouse_x, e.mouse_y)
 	if e.type == .MOUSE_DOWN || e.type == .KEY_DOWN || e.type == .MOUSE_SCROLL do tip_dismiss()
 	only_cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER
 	// a key's repeats after an overlay or sheet opened or closed go nowhere: the key that opened
 	// or closed it (Esc, Enter, ⌘W), one held in the terminal under it (ui_bell.odin)
 	if popover_repeat_event(e) do return
-	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input, the
-	// global ⌘ shortcuts too (they would move the keyboard from under them),
-	// and files dropped on them go nowhere; ⌘Q still quits
-	if job_sheet_open() || mod_prompt_open() || action_item_open() {
-		#partial switch e.type {
-		case .KEY_DOWN, .KEY_UP, .CHAR, .MOUSE_DOWN, .MOUSE_UP, .MOUSE_MOVE, .MOUSE_SCROLL, .CLIPBOARD_PASTED, .FILES_DROPPED:
-			if e.type == .KEY_DOWN {
-				app.key_in_widget = true
-				app.key_taken = false
-			}
-			if (e.type == .CHAR || e.type == .KEY_UP) && app.key_taken do return
-			handled := e.type == .FILES_DROPPED
-			if !handled {
-				if job_sheet_open() do handled = job_sheet_event(e)
-				else if mod_prompt_open() do handled = mod_prompt_event(e)
-				else do handled = action_item_event(e)
-			}
-			if handled do return
-		}
-	}
+	// a toast's action button renders at Z_TOAST (above modals), so it gets clicks first;
+	// non-button toasts and clicks outside the button return false and fall through to modals.
+	if toast_event(e) do return
+	// modal sheets (ui_job_sheet.odin, ui_mod_prompt.odin, ui_action_item.odin) take all input
+	// in top-most Z-layer order (ui_overlay.odin); ⌘Q still quits
+	if overlay_modal_event(e) do return
 	// a peek (ui_peek.odin) is for looking: like the bell's popover it takes the keys and clicks
 	// (nothing reaches its terminal or what is under it); a ⌘ chord not its own closes it and goes on
-	if toast_event(e) do return // a toast's Undo (toast.odin)
 	if peek_event(e) do return
 	// a Files drag takes every key, paste and dropped file until it ends (Esc cancels): before the
 	// global shortcuts, so none acts mid-drag and nothing reaches a terminal (ui_files.odin)
@@ -753,6 +751,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘K opens the palette from anywhere, and closes it
 	if e.type == .KEY_DOWN && e.key_code == .K && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if !palette_is_open() do palette_reset()
 		ui_do(core.Set_Focus{palette_is_open() ? "" : "palette"})
 		return
@@ -760,12 +759,14 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘P opens a file of the current project (the palette's file mode), and closes it
 	if e.type == .KEY_DOWN && e.key_code == .P && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		palette_open_files()
 		return
 	}
 	// ⇧⌘O opens symbol jump (palette pre-filled with "@") for the active editor, and closes it
 	if e.type == .KEY_DOWN && e.key_code == .O && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		palette_open_symbols()
 		app.key_taken = true
@@ -774,6 +775,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌘J switches between Atlas and the previous session from anywhere (closing the palette).
 	if e.type == .KEY_DOWN && e.key_code == .J && only_cmd {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if palette_is_open() do ui_do(core.Set_Focus{""})
 		if state.home_open do atlas_page_close()
 		else do ui_do(core.Set_Home{open = true})
@@ -786,6 +788,7 @@ event :: proc(e: ^sapp.Event) {
 	// palette. The gear's popover: a click on the gear.
 	if e.type == .KEY_DOWN && only_cmd && (e.key_code == .COMMA || (e.key_code == .SLASH && !editor_takes_cmd_slash())) {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if e.key_code == .COMMA {
 			if settings_page_shown() do settings_page_close() // ⌘, again: back where it was opened from
@@ -797,6 +800,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘F: project-wide content search (project_search.odin), from anywhere
 	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if palette_is_open() do ui_do(core.Set_Focus{""})
 		project_search_toggle()
@@ -806,6 +810,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⌥⇧⌘F: the left column's filter, from anywhere
 	if e.type == .KEY_DOWN && e.key_code == .F && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_ALT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		filter_focus()
 		app.key_taken = true
@@ -814,6 +819,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘N: a new session in the selected project (⌘N is a new chat; both the harness picker, harness.odin)
 	if e.type == .KEY_DOWN && e.key_code == .N && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		action_run("new_session")
 		app.key_taken = true
@@ -823,6 +829,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘W unsplit; from anywhere but a text field
 	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		app.key_taken = true
 		return
@@ -830,6 +837,7 @@ event :: proc(e: ^sapp.Event) {
 	// ⇧⌘E: the Files tab with the keyboard, from anywhere; again: back to Sessions
 	if e.type == .KEY_DOWN && e.key_code == .E && e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT {
 		ime_cancel()
+		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
 		if files_shown() && state.focus_widget == "files" {
 			ui_do(core.Set_Left_Tab{tab = .Sessions})
@@ -845,12 +853,11 @@ event :: proc(e: ^sapp.Event) {
 		app.key_taken = false
 	}
 	if (e.type == .CHAR || e.type == .KEY_UP) && (app.key_taken || app.key_in_widget && state.focus_widget == "") do return
-	// an open menu (context or sort) takes all input until it closes
-	if menu.open && menu_event(e) {
-		if e.type == .KEY_DOWN do app.key_taken = true
+	// an open floating picker or context menu takes all input until it closes
+	if picker_open() && picker_event(e) {
 		return
 	}
-	if wt_menu.open && wt_menu_event(e) { 	// the Files tab's checkout switcher (ui_worktrees.odin)
+	if menu.open && menu_event(e) {
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return
 	}
@@ -888,6 +895,8 @@ event :: proc(e: ^sapp.Event) {
 	if shortcuts_open() && shortcuts_event(e) do return
 	if setup_open() && setup_event(e) do return // the first-run sheet (ui_setup.odin)
 	if bell_open() && bell_event(e) do return
+	confirm_bar_sync_focus()
+	confirm_bar_mouse_down(e)
 	// a press on a pane divider drags it; a press in a pane without the keyboard focuses it first,
 	// then acts in it, a page or an app too (click-through: ui_panes.odin)
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !over_overlay() {
@@ -909,9 +918,16 @@ event :: proc(e: ^sapp.Event) {
 	if changes_field_key(e) do return // the commit message's Enter and Esc (ui_changes.odin)
 	if comments_field_key(e) do return // a comment's edit field: Enter and Esc (ui_comments.odin)
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
-	if browser_polish_event(fp, e) do return // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
-	if term_search_event(fp, e) do return // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
+	if browser_polish_event(fp, e) { // a browser tab's bars, ⋯, ⌘F, zoom keys, pointer shape (browser_polish.odin)
+		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
+		return
+	}
+	if term_search_event(fp, e) { // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
+		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
+		return
+	}
 	if state.focus_widget != "" && widget_event(e) do return
+	if confirm_bar_key(e) do return // Enter confirms, Esc cancels ONLY while the confirm bar itself has focus
 	if state.focus_widget == "" && deck_event(e) do return // the Deck view: its keys, wheel, a card's menu (ui_deck.odin)
 	if state.focus_widget == "" && usage_page_event(e) do return // the full Usage page: Esc, R (ui_usage_page.odin)
 	if (state.focus_widget == "" || state.focus_widget == "project_search") && project_search_event(e) do return // project search: wheel, fallback keys (project_search.odin)
@@ -941,7 +957,7 @@ event :: proc(e: ^sapp.Event) {
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 {
 			#partial switch e.key_code {
 			case .C: if ktab != nil do ui_do(core.Copy_Selection{ktab.id})
-			case .Q: ui_do(core.Quit{})
+			case .Q: if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			// ⌘N: a chat (Chats; the harness picker, harness.odin); ⇧⌘N: a session in the selected project. ⌥⌘T: a Claude tab
 			case .N: if e.modifiers & sapp.MODIFIER_ALT == 0 do action_run("new_chat")
 			case .T: // ⇧⌘T: reopen the last tab the user closed (closed_tabs.odin)
@@ -1035,8 +1051,10 @@ event :: proc(e: ^sapp.Event) {
 				if et, is := t.kind.(core.Editor_Tab); is && et.preview do ui_do(core.Keep_Tab{tab_id = t.id})
 			}
 		case Hit_Close_Tab: close_tab_click(u64(hit))
-		case Hit_Confirm:   if bar_click_ok(string(hit)) do confirm_pending(string(hit))
-		case Hit_Cancel:    if bar_click_ok(string(hit)) do cancel_pending(string(hit))
+		case Hit_Quit_Notice: quit_notice_answer(hit) // the first close's notice (quit_notice.odin)
+		case Hit_Confirm:     if bar_click_ok(string(hit)) do confirm_pending(string(hit))
+		case Hit_Cancel:      if bar_click_ok(string(hit)) do cancel_pending(string(hit))
+		case Hit_Confirm_Bar: confirm_bar_focus_head()
 		case Hit_Panel_Head: ui_do(core.Set_Panel_Collapsed{panel = string(hit), collapsed = !core.panel_collapsed(string(hit))})
 		case Hit_Panel_Row: panel_row_click(hit)
 		case Hit_Panel_Prompt: panel_prompt_click(hit)
@@ -1093,8 +1111,11 @@ event :: proc(e: ^sapp.Event) {
 		case Hit_Peek: // peek_event takes the panel's clicks first
 		case Hit_Deck_Card, Hit_Deck_More: deck_click(hit, app.pointer) // the Deck view's cards (ui_deck.odin)
 		case Hit_Spage:     settings_page_click(int(hit)) // the Settings page (ui_settings_page.odin)
+		case Hit_Spage_Ex:  settings_ex_click(hit) // Settings authoring & extended controls
 		case Hit_Project_Search: project_search_click(int(hit)) // project search view (project_search.odin)
-		case Hit_Menu_Row, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, the divider, the popover, the sheet and the editor take these first
+		case Hit_Overflow:
+			menu_open_anchor(Menu_Overflow{key = u32(hit)}, anchor_of(clay.ID("banner_ov", u32(hit)), app.pointer))
+		case Hit_Menu_Row, Hit_Picker, Hit_Divider, Hit_Pop, Hit_Sheet_Close, Hit_Setup, Hit_Job_Sheet, Hit_Action_Item_UI, Hit_Editor_Tool, Hit_Bell, Hit_Changes: // menu_event, picker_event, the divider, the popover, the sheet and the editor take these first
 		}
 		clay.SetPointerState(app.pointer, false)
 		app.redraw = true
@@ -1144,12 +1165,9 @@ event :: proc(e: ^sapp.Event) {
 		// a separate core: the window closes, the core and its sessions run on (quit_route)
 		if client_separate() {
 			app.close_asked = {}
-			if !core.app_quitting && len(tab_views_unsaved_paths()) > 0 {
-				sapp.cancel_quit()
-				toast_show(client.lost ? "Save (⌘S) or close the files with unsaved changes first: Deckhand's background core is gone" : "Save or close the files with unsaved changes first: the window closes, the sessions run on", true)
-				return
-			}
-			if !app_closing() do quit_notice_once()
+			// files with unsaved changes keep the window; the first close shows the notice, and the
+			// close waits for it; never a modal here (quit_notice.odin)
+			if !quit_close_separate(len(tab_views_unsaved_paths()) > 0) do return
 			app.closing = true
 			platform_hide_windows()
 			if core.autotest_active do fmt.println("[autotest] quit: windows hidden")
@@ -1174,6 +1192,40 @@ event :: proc(e: ^sapp.Event) {
 		core.persist_quit() // while the shells still run (their cwd is saved; held ids with a handover)
 		core.close_all()
 	}
+}
+
+// Dispatches a Hit selected from a `…` overflow menu (ui_kit.odin / Menu_Overflow).
+ui_dispatch_hit :: proc(hit: Hit, pane_id: u64 = 0) {
+	fp := core.focused_pane()
+	if pane_id != 0 {
+		if cs := core.cur(); cs != nil {
+			if found := core.session_pane(cs, pane_id); found != nil do fp = found
+		}
+	}
+	#partial switch h in hit {
+	case Hit_Update:        update_click(h)
+	case Hit_Reload:        reload_click(h)
+	case Hit_Claude_Reload: claude_reload_click(h)
+	case Hit_Dead_Tab:      dead_tab_click(fp, h)
+	case Hit_Holder_Bar:    holder_bar_click()
+	case Hit_Comments:      comments_click(h)
+	case Hit_Claude:        claude_click(fp, h)
+	case Hit_Machine:       sidebar_click(h, app.pointer)
+	case Hit_Mod_Bar:
+		for b in state.mod_bars {
+			if b.mod_id == h.mod_id && b.bar_id == h.bar_id && b.session_id == h.session_id && b.action_id == h.action_id && b.action_id != "" {
+				ui_do(core.Mod_Action{mod_id = b.mod_id, action_id = b.action_id})
+				break
+			}
+		}
+	case Hit_Changes:
+		if h.what == .Tool {
+			if v := core.pane_changes(fp); v != nil do changes_tool_run(v, Changes_Tool(h.index))
+		}
+	case Hit_Files: // the Files header's "…" (ui_files.odin)
+		if h.what == .Tool do action_run(FILES_TOOLS[Files_Tool(h.index)].action)
+	}
+	app.redraw = true
 }
 
 // The confirmation bar's content as last drawn, and when it changed: a
@@ -1229,7 +1281,7 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	if a, is := h.(Hit_Action_Item_UI); is && a.what == .Field do cursor = .IBEAM
 	if _, is := h.(Hit_Divider); is do cursor = .RESIZE_EW
 	if d, is := h.(Hit_Pane_Divider); is do cursor = pane_divider_across(u64(d)) ? .RESIZE_EW : .RESIZE_NS
-	if sapp.get_mouse_cursor() != cursor do sapp.set_mouse_cursor(cursor)
+	if sapp.isvalid() && sapp.get_mouse_cursor() != cursor do sapp.set_mouse_cursor(cursor)
 	if h == ui_hover do return
 	// own copies: session ids and tokens point into lists that get replaced
 	#partial switch x in ui_hover {
@@ -1285,6 +1337,187 @@ set_hover :: proc(h: Hit, over_terminal: bool) {
 	app.redraw = true
 }
 
+// Token-bound, local-UI-only focus tracking for the confirm bar.
+//
+// Only confirmations raised immediately by this window's own action (caller.kind == .UI &&
+// !caller.hub && !caller.web, arriving within CONFIRM_BAR_AUTO_FOCUS_WINDOW of a local dispatch
+// with no intervening typing/click) auto-focus the bar when they become head while no
+// modal/overlay/text field is active. Agent/CLI/mod/hub/paired-browser/remote-machine/late-async
+// confirmations NEVER steal Enter/Esc from an active terminal, editor, browser or app tab; and
+// any click outside the confirm bar, any non-Enter/Esc keystroke, or any session/tab switch
+// immediately clears confirm-bar focus so typing in a tab can never accidentally confirm a prompt.
+CONFIRM_BAR_AUTO_FOCUS_WINDOW :: 500 * time.Millisecond
+
+confirm_bar_focus_token:       string // heap
+confirm_bar_seen_head:         string // heap
+confirm_bar_last_session:      u64
+confirm_bar_last_tab:          u64
+confirm_bar_local_dispatch_at: time.Tick
+
+confirm_bar_note_local_dispatch :: proc() {
+	confirm_bar_local_dispatch_at = time.tick_now()
+}
+
+@(private = "file")
+confirm_bar_active_tab_id :: proc() -> u64 {
+	if t := core.active_tab_view(); t != nil do return t.id
+	return 0
+}
+
+confirm_bar_clear_focus :: proc() {
+	confirm_bar_local_dispatch_at = {}
+	if confirm_bar_focus_token == "" do return
+	delete(confirm_bar_focus_token, runtime.heap_allocator())
+	confirm_bar_focus_token = ""
+	app.redraw = true
+}
+
+confirm_bar_reset :: proc() {
+	heap := runtime.heap_allocator()
+	delete(confirm_bar_focus_token, heap)
+	delete(confirm_bar_seen_head, heap)
+	confirm_bar_focus_token = ""
+	confirm_bar_seen_head = ""
+	confirm_bar_last_session = 0
+	confirm_bar_last_tab = 0
+	confirm_bar_local_dispatch_at = {}
+}
+
+confirm_bar_focus_head :: proc() {
+	if len(state.pending_confirmations) == 0 do return
+	if overlay_active() || state.focus_widget != "" || editor_bar_focused() do return
+	tok := state.pending_confirmations[0].token
+	if confirm_bar_focus_token == tok do return
+	heap := runtime.heap_allocator()
+	delete(confirm_bar_focus_token, heap)
+	confirm_bar_focus_token = strings.clone(tok, heap)
+	app.redraw = true
+}
+
+confirm_bar_sync_focus :: proc() {
+	heap := runtime.heap_allocator()
+	cur_sess := state.current_session
+	cur_tab := confirm_bar_active_tab_id()
+	switched := cur_sess != confirm_bar_last_session || cur_tab != confirm_bar_last_tab
+	confirm_bar_last_session = cur_sess
+	confirm_bar_last_tab = cur_tab
+	if len(state.pending_confirmations) == 0 {
+		if confirm_bar_focus_token != "" {
+			delete(confirm_bar_focus_token, heap)
+			confirm_bar_focus_token = ""
+			app.redraw = true
+		}
+		if confirm_bar_seen_head != "" {
+			delete(confirm_bar_seen_head, heap)
+			confirm_bar_seen_head = ""
+		}
+		return
+	}
+	head := state.pending_confirmations[0]
+	if head.token != confirm_bar_seen_head {
+		delete(confirm_bar_seen_head, heap)
+		confirm_bar_seen_head = strings.clone(head.token, heap)
+		delete(confirm_bar_focus_token, heap)
+		confirm_bar_focus_token = ""
+		local_recent := confirm_bar_local_dispatch_at != {} && time.tick_since(confirm_bar_local_dispatch_at) <= CONFIRM_BAR_AUTO_FOCUS_WINDOW
+		if local_recent && head.caller.kind == .UI && !head.caller.hub && !head.caller.web && !overlay_active() && state.focus_widget == "" && !editor_bar_focused() {
+			confirm_bar_focus_token = strings.clone(head.token, heap)
+			confirm_bar_local_dispatch_at = {}
+		}
+		app.redraw = true
+	} else if switched {
+		confirm_bar_clear_focus()
+	} else if confirm_bar_focus_token != "" && confirm_bar_focus_token != head.token {
+		confirm_bar_clear_focus()
+	}
+	if overlay_active() || state.focus_widget != "" || editor_bar_focused() {
+		confirm_bar_clear_focus()
+	}
+}
+
+confirm_bar_is_focused :: proc() -> bool {
+	return len(state.pending_confirmations) > 0 &&
+		confirm_bar_focus_token != "" &&
+		confirm_bar_focus_token == state.pending_confirmations[0].token &&
+		!overlay_active() &&
+		state.focus_widget == "" &&
+		!editor_bar_focused()
+}
+
+confirm_bar_mouse_down :: proc(e: ^sapp.Event) {
+	if e.type != .MOUSE_DOWN do return
+	if len(state.pending_confirmations) == 0 {
+		confirm_bar_local_dispatch_at = {}
+		return
+	}
+	hit := chrome_hit({e.mouse_x, e.mouse_y})
+	#partial switch _ in hit {
+	case Hit_Confirm, Hit_Cancel:
+	case Hit_Confirm_Bar:
+		if e.mouse_button == .LEFT do confirm_bar_focus_head()
+	case:
+		confirm_bar_clear_focus()
+	}
+}
+
+// Keyboard answering for the confirm bar: plain Enter confirms and plain Esc cancels ONLY while
+// the confirm bar itself has focus. Pure modifiers leave focus alone; any other key immediately
+// yields focus (and disarms any pending local auto-focus) so typing/shortcuts go straight to the active tab.
+confirm_bar_key :: proc(e: ^sapp.Event) -> bool {
+	confirm_bar_sync_focus()
+	if e.type != .KEY_DOWN do return false
+	#partial switch e.key_code {
+	case .LEFT_SHIFT, .RIGHT_SHIFT, .LEFT_CONTROL, .RIGHT_CONTROL, .LEFT_ALT, .RIGHT_ALT, .LEFT_SUPER, .RIGHT_SUPER:
+		return false
+	}
+	if !confirm_bar_is_focused() {
+		confirm_bar_local_dispatch_at = {}
+		return false
+	}
+	no_mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT) == 0
+	if no_mods && (e.key_code == .ENTER || e.key_code == .KP_ENTER || e.key_code == .ESCAPE) {
+		if e.key_repeat do return false
+		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+		confirm_bar_clear_focus()
+		if e.key_code == .ESCAPE {
+			cancel_pending(tok)
+		} else {
+			confirm_pending(tok)
+		}
+		app.key_taken = true
+		app.redraw = true
+		return true
+	}
+	confirm_bar_clear_focus()
+	return false
+}
+
+@(private = "file")
+confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
+	#partial switch c in cmd {
+	case core.Set_Claude_Default_Flags:
+		if c.harness == .Codex do return "Codex full access", c.skip_permissions ? "Codex full access on" : "Codex full access off"
+		return "Skip permissions", c.skip_permissions ? "Skip permissions on" : "Skip permissions off"
+	case core.Remove_Claude_Account, core.Remove_Antigravity_Account:
+		return "Remove account", ""
+	case core.Machine_Remove:
+		return "Remove machine", ""
+	case core.Set_Machines_Reachable:
+		return "Allow other machines", ""
+	case core.Set_Web_Access:
+		return "Web access", ""
+	case core.Delete_Path:
+		return "Delete", ""
+	case core.Job_Delete:
+		return "Delete job", ""
+	case core.Changes_Discard:
+		return "Discard changes", ""
+	case core.Quit:
+		return "Quit", ""
+	}
+	return "Confirm", ""
+}
+
 // The user confirmed a pending command: resend it with its token.
 confirm_pending :: proc(token: string) {
 	// TODO(M6-D/E): another machine's confirmations asked here (machine_route.odin) re-send the
@@ -1292,6 +1525,7 @@ confirm_pending :: proc(token: string) {
 	// can't be confirmed from here. Not reachable yet: only terminal tabs' commands reach one.
 	for p in state.pending_confirmations {
 		if p.token != token do continue
+		confirm_bar_clear_focus()
 		// a command this window cannot decode (a newer core's: the replica holds nil) is never
 		// confirmed blind; Cancel still works
 		if p.command == nil {
@@ -1322,6 +1556,8 @@ confirm_pending :: proc(token: string) {
 		case core.Markdown_Follow: cmd = core.Markdown_Follow{tab_id = c.tab_id, url = c.url, confirm = token}
 		case core.Set_Claude_Default_Flags: cmd = core.Set_Claude_Default_Flags{skip_permissions = c.skip_permissions, harness = c.harness, confirm = token}
 		case core.Machine_Remove: cmd = core.Machine_Remove{no = c.no, confirm = token}
+		case core.Remove_Claude_Account: cmd = core.Remove_Claude_Account{account = c.account, harness = c.harness, confirm = token}
+		case core.Remove_Antigravity_Account: cmd = core.Remove_Antigravity_Account{account = c.account, confirm = token}
 		case core.Set_Machines_Reachable: cmd = core.Set_Machines_Reachable{on = c.on, confirm = token}
 		case core.Set_Web_Access: cmd = core.Set_Web_Access{on = c.on, confirm = token}
 		case core.Install_Agy: cmd = core.Install_Agy{confirm = token}
@@ -1338,7 +1574,8 @@ confirm_pending :: proc(token: string) {
 			return
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)
-		ui_do(cmd)
+		lbl, done := confirm_action_feedback(cmd)
+		ui_do_checked(cmd, lbl, done)
 		return
 	}
 }
@@ -1349,6 +1586,17 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 	if state.focus_widget == "panel_prompt" && panel_prompt_sync() do return false
 	f, text_id, box_id := focused_field()
 	if f == nil do return false
+	// an Atlas field the last layout did not draw (Memory's Edit box behind Search) loses the
+	// focus; its text, paste, Enter and ⌘↩ go nowhere, other shortcuts go on (ui.odin)
+	if atlas_input_focused() && (e.type == .KEY_DOWN || e.type == .CHAR || e.type == .CLIPBOARD_PASTED) && hidden_field_drops() {
+		if e.type != .KEY_DOWN do return true
+		cmd_key := e.modifiers & sapp.MODIFIER_SUPER != 0
+		if !cmd_key || e.key_code == .ENTER || e.key_code == .KP_ENTER {
+			app.key_taken = true
+			return true
+		}
+		return false
+	}
 	in_palette := state.focus_widget == "palette"
 	in_filter := state.focus_widget == "sidebar_filter"
 	in_files_filter := state.focus_widget == "files_filter"
@@ -1392,7 +1640,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			case ._1 ..= ._9, .GRAVE_ACCENT: // ⌥⌘1–⌥⌘6, ⌥⌘` ⌥⇧⌘`: sessions (menubar.odin)
 				if alt do return false
 				if in_palette && e.key_code != .GRAVE_ACCENT do palette_run_index(palette.first + int(e.key_code) - int(sapp.Keycode._1))
-			case .Q:             ui_do(core.Quit{})
+			case .Q:             if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			}
 			return true
 		}
@@ -1415,22 +1663,16 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				palette_run_index(palette.selected)
 			} else if in_filter {
 				filter_enter()
-			} else if state.focus_widget == "atlas_skill_proj_filter" {
-				atlas_skill_picker_filter_enter()
-			} else if state.focus_widget == "atlas_subprof_slug" {
-				atlas_subprof_new_submit()
-			} else if state.focus_widget == "atlas_subprof_clone_slug" {
-				atlas_subprof_clone_submit()
-			} else if state.focus_widget == "atlas_subprof_meta_input" {
-				atlas_subprof_meta_save()
+			} else if atlas_input_focused() {
+				atlas_input_submit()
 			} else if state.focus_widget == "panel_prompt" {
 				panel_prompt_submit()
 			} else if state.focus_widget == "rename_session" {
-				if r, _ := core.claude_record(rename_session); r != nil do ui_do(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}) // a Claude row (claude.odin)
+				if r, _ := core.claude_record(rename_session); r != nil do ui_do_checked(core.Claude_Rename{claude_session_id = rename_session, title = tf_text(f)}, "Rename") // a Claude row (claude.odin)
 				else do ui_do_menu(core.Pi_Rename{pi_session_id = rename_session, name = tf_text(f)}, "Rename") // a pi session: its pi names it (pi_rename.odin); a refusal toasts
 				ui_do(core.Set_Focus{""})
 			} else {
-				ui_do(core.Rename_Project{state.selected_project, tf_text(f)})
+				ui_do_checked(core.Rename_Project{state.selected_project, tf_text(f)}, "Rename project")
 				ui_do(core.Set_Focus{""})
 			}
 		case .ESCAPE:
@@ -1454,8 +1696,8 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			else if !(in_filter && attention_step(1)) do tf_end(f, shift)
 		case .SPACE: // the Attention view's keyboard row: Peek (ui_peek.odin); else a space (its CHAR)
 			if in_filter && attention_peek_key() do app.key_taken = true
-		case .PAGE_UP:   if in_palette do palette_move(-PALETTE_ROWS)
-		case .PAGE_DOWN: if in_palette do palette_move(PALETTE_ROWS)
+		case .PAGE_UP:   if in_palette do palette_move(-palette_vis_rows())
+		case .PAGE_DOWN: if in_palette do palette_move(palette_vis_rows())
 		case .TAB:       if in_palette do palette_move(shift ? -1 : 1)
 		}
 		return true
@@ -1503,6 +1745,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			return false
 		}
 		if ime.marked != "" do return true // the input method owns the caret
+		if f.multiline do return true
 		off := field_offset_at(f, text_id, e.mouse_x)
 		tf_click(f, off, app.clicks, shift)
 		app.field_drag = true
@@ -1530,7 +1773,7 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			steps := int(palette.scroll_acc)
 			if steps != 0 {
 				palette.scroll_acc -= f32(steps)
-				palette.first = clamp(palette.first - steps, 0, max(len(palette_results()) - PALETTE_ROWS, 0))
+				palette.first = clamp(palette.first - steps, 0, max(len(palette_results()) - palette_vis_rows(), 0))
 				app.redraw = true
 			}
 			return true
@@ -1581,6 +1824,7 @@ ime_commit :: proc(text: string) {
 	if !autotest_allows_input() do return
 	ime_set_marked("", 0)
 	if peek_is_open() { 	// a peek is for looking: the text goes nowhere (ui_peek.odin)
+	} else if hidden_field_drops() { 	// a Job Sheet / Atlas field not on screen (ui.odin)
 	} else if f, _, _ := focused_field(); f != nil {
 		if action_item_open() && f == &action_item_ui.field {
 			ai_field_insert(f, text)
@@ -1641,6 +1885,30 @@ ime_anchor :: proc() -> [4]f32 {
 	return ime.caret_rect // a field's caret, or the editor's (editor_draw)
 }
 
+// Sokol's _sapp.window_title is a fixed 128-byte char buffer (127 UTF-8 bytes + NUL) that
+// truncates without checking UTF-8 rune boundaries (issue #411).
+SOKOL_TITLE_MAX_BYTES :: 127
+
+// Ensures a window title is valid UTF-8 with no embedded NUL bytes; when max_bytes > 0, truncates
+// on a valid UTF-8 rune boundary so len(out) <= max_bytes.
+window_title_sanitize :: proc(title: string, max_bytes := 0, allocator := context.temp_allocator) -> string {
+	if (max_bytes <= 0 || len(title) <= max_bytes) && utf8.valid_string(title) && strings.index_byte(title, 0) < 0 {
+		return title
+	}
+	b := strings.builder_make(allocator)
+	i := 0
+	for i < len(title) {
+		r, w := utf8.decode_rune_in_string(title[i:])
+		if w <= 0 do break
+		i += w
+		if r == 0 do continue
+		enc, enc_n := utf8.encode_rune(r)
+		if max_bytes > 0 && strings.builder_len(b) + enc_n > max_bytes do break
+		strings.write_bytes(&b, enc[:enc_n])
+	}
+	return strings.to_string(b)
+}
+
 // Window title (hidden in the title bar; Mission Control, the Window menu
 // and ⌘` show it): the current session's title.
 update_window_title :: proc() {
@@ -1650,10 +1918,12 @@ update_window_title :: proc() {
 		title = fmt.tprintf("%s · %s — Deckhand", place, core.open_session_title(cs))
 		if cs.machine != 0 do title = fmt.tprintf("%s · %s", core.machine_name(cs.machine), title) // another machine's session
 	}
+	title = window_title_sanitize(title)
+	if title == "" do title = "Deckhand"
 	if title == app.window_title do return
 	delete(app.window_title)
 	app.window_title = strings.clone(title)
-	sapp.set_window_title(strings.clone_to_cstring(title, context.temp_allocator))
+	platform_set_window_title(title)
 }
 
 utf8_string :: proc(r: rune) -> string {
@@ -1664,6 +1934,7 @@ utf8_string :: proc(r: rune) -> string {
 cleanup :: proc "c" () {
 	context = core.app_context
 	if client_separate() { // the core's things are the core process's
+		confirm_bar_reset()
 		ui_async_shutdown()
 		project_search_shutdown()
 		cw.sock_flush(client.sock)
@@ -1691,6 +1962,7 @@ cleanup :: proc "c" () {
 	app_shutdown() // app tabs' processes (app_tab.odin)
 	core.comments_shutdown() // this run's crops (comments.odin)
 	comments_draft_shutdown() // and the comment bar's (ui_comments.odin)
+	confirm_bar_reset()
 	ui_async_shutdown() // pending window async ops (client_async.odin)
 	project_search_shutdown() // background search worker & heap results (project_search.odin)
 	sgl.shutdown()
@@ -1848,6 +2120,7 @@ holder_ask_tick :: proc() {
 
 // The user cancelled a pending command (the bar's Cancel).
 cancel_pending :: proc(token: string) {
+	confirm_bar_clear_focus()
 	for p in state.pending_confirmations do if p.token == token && p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, false) // closed_tabs.odin
 	ui_do(core.Cancel_Confirmation{token})
 }

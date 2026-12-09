@@ -24,8 +24,9 @@ import sapp "../vendor/sokol-odin/sokol/app"
 
 filter_field: Text_Field
 
-// Window width (framebuffer px) of the last layout.
+// Window size (framebuffer px) of the last layout.
 ui_win_w: f32
+ui_win_h: f32
 
 // Rows of the last layout, by element index.
 Drawn :: struct {
@@ -200,12 +201,8 @@ Menu_Target :: union {
 	Menu_Tab, // a tab (right click: ui_panes.odin)
 	Menu_Handoff, // the palette's New session on another machine…, several matches (ui_handoff.odin)
 	Menu_Pi_Handoff, // the palette's Continue this conversation on another machine…, several matches (ui_handoff.odin)
-	Menu_Review_Model, // Atlas Page -> History & Safety review model picker
-	Menu_Subprof_Model, // Atlas Page -> Subagent Profiles model picker
-	Menu_Subprof_Thinking, // Atlas Page -> Subagent Profiles thinking picker
-	Menu_Job_Model, // Job sheet -> Model dropdown picker (ui_job_sheet.odin)
-	Menu_Job_Owner, // Job sheet -> Project dropdown picker (ui_job_sheet.odin)
 	Menu_Panel_Row, // a right-sidebar panel row (right click: ui_panel.odin)
+	Menu_Overflow, // banner/bar `…` overflow actions (ui_kit.odin)
 }
 
 Menu_Panel_Action :: struct {
@@ -222,44 +219,33 @@ Menu_Panel_Row :: struct {
 	valid:    bool,
 }
 
-Menu_Review_Model :: struct {}
-Menu_Subprof_Model :: struct {
-	role:        string,
-	scope:       string,
-	project_cwd: string,
-	current:     string,
-}
-Menu_Subprof_Thinking :: struct {
-	role:        string,
-	scope:       string,
-	project_cwd: string,
-	current:     string,
-}
-Menu_Job_Model :: struct {}
-Menu_Job_Owner :: struct {}
-
 Menu_Machine :: distinct u64 // its number
 
 Menu :: struct {
-	open:          bool,
-	target:        Menu_Target,
-	at:            [2]f32, // framebuffer px
-	selected:      int, // keyboard selection, -1 = none
-	models:        [dynamic]core.Pi_Model_Entry, // heap snapshot taken once in menu_open
-	default_model: string, // heap snapshot of pi_default_model() taken once in menu_open
-	panel_actions: [dynamic]Menu_Panel_Action, // heap snapshot of Menu_Panel_Row actions taken once in menu_open
+	open:           bool,
+	target:         Menu_Target,
+	at:             [2]f32, // framebuffer px
+	anchor:         [4]f32, // trigger bounding box {x, y, w, h} (w=h=0 for point/context menus)
+	selected:       int, // keyboard selection, -1 = none
+	panel_actions:  [dynamic]Menu_Panel_Action, // heap snapshot of Menu_Panel_Row actions taken once in menu_open
+	overflow_items: [dynamic]UI_Overflow_Item, // heap snapshot of Menu_Overflow actions taken once in menu_open
 }
 menu: Menu
 
 menu_open :: proc(target: Menu_Target, at: [2]f32) {
+	menu_open_anchor(target, {at.x, at.y, 0, 0})
+}
+
+menu_open_anchor :: proc(target: Menu_Target, anchor: [4]f32) {
+	if picker_open() do picker_close(cancelled = true)
 	menu_close()
+	scroll_reset(clay.ID("menu"))
+	scroll_reset(clay.ID("menu_list"))
 	handoff_drawn_clear() // what the last menu drew (ui_handoff.odin)
 	menu.target = target
 	if s, ok := target.(Menu_Session); ok do menu.target = Menu_Session{s.project_id, strings.clone(s.pi_session_id), strings.clone(s.info), s.session}
 	if f, ok := target.(Menu_Files); ok do menu.target = Menu_Files{strings.clone(f.path), f.page}
 	if w, ok := target.(Menu_Worktree); ok do menu.target = Menu_Worktree{strings.clone(w.path), strings.clone(w.branch)}
-	if sm, ok := target.(Menu_Subprof_Model); ok do menu.target = Menu_Subprof_Model{strings.clone(sm.role), strings.clone(sm.scope), strings.clone(sm.project_cwd), strings.clone(sm.current)}
-	if st, ok := target.(Menu_Subprof_Thinking); ok do menu.target = Menu_Subprof_Thinking{strings.clone(st.role), strings.clone(st.scope), strings.clone(st.project_cwd), strings.clone(st.current)}
 	if j, ok := target.(Menu_Job); ok do menu.target = Menu_Job{strings.clone(j.id)}
 	if m, ok := target.(Menu_Browser); ok {
 		m.link = strings.clone(m.link)
@@ -295,18 +281,30 @@ menu_open :: proc(target: Menu_Target, at: [2]f32) {
 		menu.target = snap
 	}
 	#partial switch _ in target {
-	case Menu_Job_Model, Menu_Review_Model, Menu_Subprof_Model:
+	case Menu_Overflow:
+		ov, _ := target.(Menu_Overflow)
 		heap := runtime.heap_allocator()
-		if menu.models.allocator.procedure == nil do menu.models = make([dynamic]core.Pi_Model_Entry, heap)
-		snap := core.pi_models_snapshot(context.temp_allocator)
-		for m in snap[:min(len(snap), core.PI_MODELS_WIRE_MAX)] {
-			append(&menu.models, core.Pi_Model_Entry{id = strings.clone(m.id, heap), thinking = m.thinking})
-		}
-		if dm := core.pi_default_model(context.temp_allocator); dm != "" {
-			menu.default_model = strings.clone(dm, heap)
+		if menu.overflow_items.allocator.procedure == nil do menu.overflow_items = make([dynamic]UI_Overflow_Item, heap)
+		for it in ui_overflow_get(ov.key) {
+			cloned_hit := it.hit
+			if mb, ok := cloned_hit.(Hit_Mod_Bar); ok {
+				cloned_hit = Hit_Mod_Bar{
+					mod_id     = strings.clone(mb.mod_id, heap),
+					bar_id     = strings.clone(mb.bar_id, heap),
+					action_id  = strings.clone(mb.action_id, heap),
+					session_id = mb.session_id,
+				}
+			}
+			append(&menu.overflow_items, UI_Overflow_Item{
+				label    = strings.clone(it.label, heap),
+				hit      = cloned_hit,
+				disabled = it.disabled,
+				pane_id  = it.pane_id,
+			})
 		}
 	}
-	menu.at = at
+	menu.anchor = anchor
+	menu.at = {anchor[0], anchor[1] + anchor[3]}
 	menu.selected = -1
 	menu.open = true
 	app.redraw = true
@@ -338,29 +336,22 @@ menu_close :: proc() {
 		delete(w.path)
 		delete(w.branch)
 	}
-	if sm, ok := menu.target.(Menu_Subprof_Model); ok {
-		delete(sm.role)
-		delete(sm.scope)
-		delete(sm.project_cwd)
-		delete(sm.current)
-	}
-	if st, ok := menu.target.(Menu_Subprof_Thinking); ok {
-		delete(st.role)
-		delete(st.scope)
-		delete(st.project_cwd)
-		delete(st.current)
-	}
 	heap := runtime.heap_allocator()
-	for m in menu.models do delete(m.id, heap)
-	clear(&menu.models)
 	for a in menu.panel_actions {
 		delete(a.id, heap)
 		delete(a.label, heap)
 		delete(a.prompt, heap)
 	}
 	clear(&menu.panel_actions)
-	delete(menu.default_model, heap)
-	menu.default_model = ""
+	for it in menu.overflow_items {
+		delete(it.label, heap)
+		if mb, ok := it.hit.(Hit_Mod_Bar); ok {
+			delete(mb.mod_id, heap)
+			delete(mb.bar_id, heap)
+			delete(mb.action_id, heap)
+		}
+	}
+	clear(&menu.overflow_items)
 	menu.target = nil
 	menu.open = false
 	app.redraw = true
@@ -517,93 +508,6 @@ menu_items :: proc() -> []core.Menu_Item {
 		handoff_items(&items, u64(t))
 	case Menu_Pi_Handoff:
 		if s := core.find_session(u64(t)); s != nil do pi_handoff_items(&items, s.project_id, s.pi_session_id)
-	case Menu_Review_Model:
-		cur := state.settings.review_model
-		append(&items, core.Menu_Item{label = "Not set (reviews paused)", check = cur == "", cmd = core.Set_Review_Model{model = ""}})
-		am := core.agent_model()
-		if am != "" {
-			append(&items, core.Menu_Item{label = fmt.tprintf("Atlas's model (%s)", am), check = cur == am, cmd = core.Set_Review_Model{model = am}})
-		}
-		am_base, _ := core.agent_model_split(am)
-		cur_seen := cur == "" || cur == am
-		added_any := false
-		for m in menu.models {
-			if m.id == am || m.id == am_base do continue
-			if !added_any {
-				sep(&items)
-				added_any = true
-			}
-			if cur == m.id do cur_seen = true
-			append(&items, core.Menu_Item{label = m.id, check = cur == m.id, cmd = core.Set_Review_Model{model = m.id}})
-		}
-		if !cur_seen {
-			append(&items, core.Menu_Item{label = cur, check = true, cmd = core.Set_Review_Model{model = cur}})
-		}
-		append(&items, core.Menu_Item{sep = true})
-		append(&items, core.Menu_Item{label = "Custom model in Settings…", action = "review_model"})
-	case Menu_Subprof_Model:
-		cur := t.current
-		append(&items, core.Menu_Item{
-			label = "Inherit (parent default)",
-			check = cur == "" || cur == "inherit",
-			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string("")},
-		})
-		cur_seen := cur == "" || cur == "inherit"
-		if len(menu.models) > 0 {
-			sep(&items)
-			for m in menu.models {
-				if cur == m.id do cur_seen = true
-				append(&items, core.Menu_Item{
-					label = m.id,
-					check = cur == m.id,
-					cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(m.id)},
-				})
-			}
-		}
-		if !cur_seen {
-			sep(&items)
-			append(&items, core.Menu_Item{
-				label = cur,
-				check = true,
-				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, model = string(cur)},
-			})
-		}
-	case Menu_Subprof_Thinking:
-		cur := t.current
-		append(&items, core.Menu_Item{
-			label = "Default",
-			check = cur == "",
-			cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string("")},
-		})
-		sep(&items)
-		for lvl in ([7]string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}) {
-			append(&items, core.Menu_Item{
-				label = lvl,
-				check = cur == lvl,
-				cmd   = core.Subagent_Profile_Set{role = t.role, scope = t.scope, project_cwd = t.project_cwd, thinking = string(lvl)},
-			})
-		}
-	case Menu_Job_Model:
-		base, _ := job_sheet_model_parts()
-		def_label := menu.default_model != "" ? fmt.tprintf("pi's default (%s)", menu.default_model) : "pi's default"
-		append(&items, core.Menu_Item{label = def_label, check = base == "" && !job_sheet.custom_model})
-		base_seen := base == ""
-		if len(menu.models) > 0 {
-			sep(&items)
-			for m in menu.models {
-				if m.id == base do base_seen = true
-				append(&items, core.Menu_Item{label = m.id, check = !job_sheet.custom_model && base == m.id})
-			}
-		}
-		if !base_seen && !job_sheet.custom_model {
-			append(&items, core.Menu_Item{label = base, check = true})
-		}
-		sep(&items)
-		append(&items, core.Menu_Item{label = "Custom model…", check = job_sheet.custom_model})
-	case Menu_Job_Owner:
-		for c in job_sheet.choices {
-			append(&items, core.Menu_Item{label = c.label, keys = clip_path_left(c.folder, px(MENU_W_MAX * 0.45), FONT_UI_SMALL), check = c.value == job_sheet.owner})
-		}
 	case Menu_Sort:
 		sec := core.Sort_Section(t)
 		for by in core.Sort_By do append(&items, core.Menu_Item{label = SORT_LABELS[by], check = state.sidebar.sort[sec] == by, cmd = core.Set_Sort{section = sec, by = by}})
@@ -616,6 +520,10 @@ menu_items :: proc() -> []core.Menu_Item {
 			}
 			if len(menu.panel_actions) > 0 do sep(&items)
 			append(&items, core.Menu_Item{label = "Copy id", copy = t.copy_id != "" ? t.copy_id : t.row_id})
+		}
+	case Menu_Overflow:
+		for it in menu.overflow_items {
+			append(&items, core.Menu_Item{label = it.label, note = it.disabled})
 		}
 	}
 	return items[:]
@@ -745,17 +653,13 @@ menu_run :: proc(i: int) {
 	} else if mm, ok := target.(Menu_Machine); ok && strings.has_prefix(it.label, "Add folder on ") {
 		palette_open_folders(u64(mm)) // the palette asks for the path
 		ui_do(core.Set_Focus{"palette"})
-	} else if _, ok := target.(Menu_Job_Model); ok {
-		if i == 0 {
-			job_sheet_pick_model("", false)
-		} else if it.label == "Custom model…" {
-			base, _ := job_sheet_model_parts()
-			job_sheet_pick_model(base, true)
-		} else {
-			job_sheet_pick_model(it.label, false)
+	} else if _, ok := target.(Menu_Overflow); ok {
+		if i >= 0 && i < len(menu.overflow_items) && !menu.overflow_items[i].disabled {
+			item := menu.overflow_items[i]
+			menu_close()
+			ui_dispatch_hit(item.hit, item.pane_id)
+			return
 		}
-	} else if _, ok := target.(Menu_Job_Owner); ok {
-		job_sheet_pick_owner(i)
 	}
 	menu_close()
 }
@@ -823,15 +727,7 @@ menu_step :: proc(d: int) {
 		if !items[i].sep && !items[i].note do break
 	}
 	menu.selected = i
-	if clay.GetCurrentContext() == nil do return
-	sc := clay.GetScrollContainerData(clay.ID("menu"))
-	list, row := clay.GetElementData(clay.ID("menu")), clay.GetElementData(clay.ID("menurow", u32(i)))
-	if sc.found && list.found && row.found {
-		pad := px(PAD_OVERLAY)
-		l, r := list.boundingBox, row.boundingBox
-		if r.y < l.y + pad do sc.scrollPosition.y += (l.y + pad) - r.y
-		else if r.y + r.height > l.y + l.height - pad do sc.scrollPosition.y -= (r.y + r.height) - (l.y + l.height - pad)
-	}
+	scroll_keep_visible(clay.ID("menu_list"), clay.ID("menurow", u32(i)), px(PAD_OVERLAY))
 }
 
 // Menu rows under the pointer (while a menu is open nothing else is hit).
@@ -1070,12 +966,14 @@ filter_row :: proc(row_w: f32) {
 		}) {
 			icon(.Search, focused ? th.text_secondary : th.text_muted, ICON_SIZE_SM)
 			if focused {
-				field_text(clay.ID("filter_text"), &filter_field, "Filter projects and sessions")
+				clear_w := state.sidebar.filter != "" ? px(ROW_BUTTON + SP_1) : f32(0)
+				inner_w := max(row_w - px(2 * SP_2 + SP_1 + ICON_SIZE_SM + SP_2) - clear_w, px(32))
+				ui_text_input_inner(clay.ID("filter_text"), &filter_field, "Filter projects and sessions", true, inner_w)
 			} else {
 				text := state.sidebar.filter
 				room := row_w - px(3 * SP_2 + SP_6 + ICON_SIZE_SM) - text_w("⌥⇧⌘F")
-				if text != "" do clay.TextDynamic(clip(text, room), txt(th.text))
-				else do clay.TextDynamic(clip("Filter", room), txt(th.text_muted))
+				if text != "" do clay.TextDynamic(clip(text, room), txt_single(th.text))
+				else do clay.TextDynamic(clip("Filter", room), txt_single(th.text_muted))
 			}
 			spacer()
 			if state.sidebar.filter != "" {
@@ -1130,7 +1028,7 @@ quick_chips :: proc(row_w: f32) {
 				if !compact && i == 0 do dot(th.running)
 				if !compact && i == 1 do dot(th.waiting)
 				text := compact ? clip(label, share - px(2 * SP_2), FONT_UI_SMALL) : label
-				clay.TextDynamic(text, txt(on[i] ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
+				clay.TextDynamic(text, txt_single(on[i] ? th.text : mix(th.text_muted, th.text_secondary, em), FONT_UI_SMALL))
 			}
 		}
 	}
@@ -1151,8 +1049,8 @@ nav_header :: proc(name: string, fold: core.Sidebar_Fold, count: int, sort: Mayb
 		folded := state.sidebar.folded[fold]
 		if clay.UI(label_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), pu(SP_1), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			col := mix(th.text_muted, th.text_secondary, em)
-			clay.TextDynamic(name, txt(col, FONT_UI_SMALL | WEIGHT_HEADER))
-			if count > 0 do clay.TextDynamic(fmt.tprint(count), txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(name, txt_single(col, FONT_UI_SMALL | WEIGHT_HEADER))
+			if count > 0 do clay.TextDynamic(fmt.tprint(count), txt_single(th.text_muted, FONT_UI_SMALL))
 			a := fade(label_id, 7, folded || ui_hover == hit ? 1 : 0, DUR_HOVER)
 			icon(folded ? .Chevron_Right : .Chevron_Down, with_alpha(col, a), ICON_SIZE_SM - 2)
 		}
@@ -1286,28 +1184,23 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		// an agent acts in one of its browser tabs the user does not see (browser_act.odin)
 		acting := !remote && st != .Waiting && browser_act_session_background(s)
 		if acting do when_ = browser_act_session_text(s) // the acting tab's harness
-		// children: icon, [place ·], harness icon, title, [tag], spacer, then time and mark, or the buttons
+		// children: icon, [place ·], harness icon, title, [tag], spacer, then time and mark (the
+		// buttons float over them: row_buttons_float)
 		right := px(MARK) // its mark: always there, so the row never moves when its status changes
 		n := 5 // icon, harness icon, title, spacer, mark
-		if buttons {
-			if hovered {
-				right += 2 * px(ROW_BUTTON)
-				n += 2
-			}
-			if peek_shown {
-				right += px(ROW_BUTTON)
-				n += 1
-			}
-		} else if when_ != "" {
-			n += 1
-		}
+		if when_ != "" do n += 1
 		if !chat do n += 1
 		// which agent it runs (a Claude-only session, else pi), and the account of several
 		harness := core.open_session_harness(s)
 		tag := "" // another machine's account is that machine's, unknown here: never this Mac's label
 		if !remote && s.agent == .Claude && len(s.tabs) > 0 do if ct, is := s.tabs[0].kind.(core.Claude_Tab); is do tag = core.claude_account_tag(ct.account, ct.harness)
+		tag_shown := ""
+		tag_w: f32 = 0
 		if tag != "" {
-			right += text_w(tag, FONT_UI_SMALL)
+			tag_max := min(text_w(tag, FONT_UI_SMALL), text_w_max * 0.30)
+			tag_shown = clip(tag, tag_max, FONT_UI_SMALL)
+			tag_w = text_w(tag_shown, FONT_UI_SMALL)
+			right += tag_w
 			n += 1
 		}
 		if mach_w > 0 {
@@ -1316,7 +1209,7 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		}
 		room := text_w_max - px(KIND_ICON + HARNESS_ICON_SIZE) - right - f32(n - 1) * px(GAP_INLINE)
 		lead := fmt.tprintf("%s ·", place)
-		if !buttons && when_ != "" {
+		if when_ != "" {
 			// waiting: what it asks, after its time, in the room the title leaves (the title keeps
 			// 60% of the row, or all it needs; at least 48 px of the message, else only the time)
 			if st == .Waiting && !acting {
@@ -1329,10 +1222,17 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 				case text_w(long) <= give:                            when_ = long
 				case v.msg != "" && give - text_w(prefix) >= px(48):  when_ = clip(long, give) // enough of it to read
 				case age != "":                                       when_ = age // the mark says waiting
-				case:                                                 when_ = "Waiting for you"
+				case room - text_w("Waiting for you") >= px(88):      when_ = "Waiting for you"
+				case room - text_w("Waiting") >= px(64):              when_ = "Waiting"
+				case:                                                 when_ = "" // the waiting mark already shows
 				}
 			}
-			room -= text_w(when_)
+			if when_ != "" do room -= text_w(when_)
+		}
+		// Drop account tag before title room falls below 64px.
+		if tag_shown != "" && room < px(64) {
+			room += tag_w + px(GAP_INLINE)
+			tag_shown = ""
 		}
 		// a column too narrow for the machine's name too: the title keeps its room (the tooltip
 		// says where it runs)
@@ -1344,23 +1244,26 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		elsewhere := current && !chat && s.project_id != state.selected_project
 		icon(ic, elsewhere ? th.accent : th.text_muted, KIND_ICON)
 		if !chat {
-			pw := min(text_w(lead), max(room * 0.4, room - text_w(title)))
-			clay.TextDynamic(clip(lead, pw), txt(elsewhere ? th.accent : th.text_muted))
-			room -= pw
+			lead_w := text_w(lead)
+			pw := min(lead_w, max(room * 0.4, room - text_w(title)))
+			if (pw >= lead_w || pw >= px(28)) && room - pw >= px(32) {
+				clay.TextDynamic(clip(lead, pw), txt_single(elsewhere ? th.accent : th.text_muted))
+				room -= pw
+			}
 		}
 		icon(core.open_session_row_icon(s, !live), th.text_muted, HARNESS_ICON_SIZE) // a Files session's: none
 		title_col := live ? mix(th.text_secondary, th.text, em) : th.text_muted
 		if ms, has_ms := core.mod_style_for_target("session", fmt.tprintf("%d", s.id), s.pi_session_id, s); has_ms {
 			if ms.color != "" && live do title_col = mod_surface_color(ms.color, title_col)
 			if ms.icon != "" {
-				clay.TextDynamic(ms.icon, txt(title_col, FONT_UI_SMALL))
+				clay.TextDynamic(ms.icon, txt_single(title_col, FONT_UI_SMALL))
 				room = max(room - text_w(ms.icon, FONT_UI_SMALL) - px(GAP_INLINE), px(20))
 			}
 		}
-		clay.TextDynamic(clip(title, room), txt(title_col))
-		if tag != "" do clay.TextDynamic(tag, txt(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(clip(title, max(room, f32(0))), txt_single(title_col))
+		if tag_shown != "" do clay.TextDynamic(tag_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 		spacer()
-		if !buttons && when_ != "" do clay.TextDynamic(when_, txt(st == .Waiting ? th.waiting : acting ? th.accent : th.text_muted))
+		if when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : acting ? th.accent : th.text_muted))
 		// (not `mach_w > 0 && clay.UI()`: the element's close is deferred, opened or not)
 		if mach_w > 0 {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(mach_w), clay.SizingFit()}}}) {
@@ -1368,9 +1271,13 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 			}
 		}
 		status_mark_el(v, lit)
-		peek_row_button(clay.ID("openpeek", k), peek_shown, peek_hover)
-		row_button(clay.ID("openmore", k), "", hovered, more_hover, .More)
-		row_button(clay.ID("openclose", k), "", hovered, close_hover, .Close)
+		if buttons {
+			if row_buttons_float(bg) {
+				peek_row_button(clay.ID("openpeek", k), peek_shown, peek_hover)
+				row_button(clay.ID("openmore", k), "", hovered, more_hover, .More)
+				row_button(clay.ID("openclose", k), "", hovered, close_hover, .Close)
+			}
+		}
 	}
 }
 
@@ -1489,10 +1396,10 @@ project_row :: proc(r: core.Sidebar_Row, i: int, cs: ^core.Open_Session, text_w_
 			if clay.UI(clay.ID("projkids", u32(i)))({layout = {childGap = pu(GAP_INLINE), childAlignment = {y = .Center}}}) {
 				kc := kids_hover ? th.text : th.text_muted
 				icon(r.open ? .Chevron_Down : .Chevron_Right, kc, ICON_SIZE_SM)
-				clay.TextDynamic(kids, txt(kc, FONT_UI_SMALL))
+				clay.TextDynamic(kids, txt_single(kc, FONT_UI_SMALL))
 			}
 		}
-		if right_text != "" && !hovered do clay.TextDynamic(right_text, txt(th.text_muted))
+		if right_text != "" && !hovered do clay.TextDynamic(right_text, txt_single(th.text_muted))
 		if marked do status_mark_el(v)
 		row_button(clay.ID("projpin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
 		row_button(clay.ID("projnew", u32(i)), "", hovered, new_hover, .Plus)
@@ -1565,7 +1472,7 @@ group_row :: proc(r: core.Sidebar_Row, i: int, indent, text_w_max: f32) {
 		icon(.Folder, th.text_muted, KIND_ICON)
 		clay.TextDynamic(clip(r.name, room), txt(mix(th.text_secondary, th.text, em)))
 		spacer()
-		clay.TextDynamic(count, txt(th.text_muted))
+		clay.TextDynamic(count, txt_single(th.text_muted))
 	}
 }
 
@@ -1665,20 +1572,17 @@ session_rows :: proc(rows: []core.Sidebar_Row, project_id: u64, cs: ^core.Open_S
 			if st != .Waiting && !r.hidden && s.path == "" && !s.claude do when_ = "new" // pi has not written it yet
 			if st != .Waiting && s.gone do when_ = "transcript gone" // Claude Code removed it (claude_disk.odin)
 			tag := remote ? "" : core.session_account_tag(s^) // several Claude accounts: which one (claude_accounts.odin; another machine's is unknown here)
-			// children: harness icon, title, [account], spacer, then time and dot, or the buttons
-			right: f32
-			n := 3
-			if hovered {
-				nb := open_id != 0 ? 4 : 3
-				if !session_row_has_info(s^) do nb -= 1 // no ⓘ
-				right = f32(nb) * px(ROW_BUTTON)
-				n += nb
-			} else {
-				right = text_w(when_)
-				n += 1
-			}
+			tag_shown := ""
+			tag_w: f32 = 0
+			// children: harness icon, title, [account], spacer, then time and dot (the buttons float
+			// over them: row_buttons_float)
+			right := text_w(when_)
+			n := 4
 			if tag != "" {
-				right += text_w(tag, FONT_UI_SMALL)
+				tag_max := min(text_w(tag, FONT_UI_SMALL), text_w_max * 0.30)
+				tag_shown = clip(tag, tag_max, FONT_UI_SMALL)
+				tag_w = text_w(tag_shown, FONT_UI_SMALL)
+				right += tag_w
 				n += 1
 			}
 			if marked {
@@ -1687,19 +1591,38 @@ session_rows :: proc(rows: []core.Sidebar_Row, project_id: u64, cs: ^core.Open_S
 			}
 			lead := px(HARNESS_ICON_SIZE)
 			room := text_w_max - px(indent) - lead - right - f32(n - 1) * px(GAP_INLINE)
+			if tag_shown != "" && room < px(64) {
+				room += tag_w + px(GAP_INLINE)
+				tag_shown = ""
+			}
+			if st == .Waiting && when_ != "" {
+				if room < px(64) {
+					room += text_w(when_)
+					when_ = "Waiting"
+					room -= text_w(when_)
+				}
+				if room < px(44) {
+					room += text_w(when_) + px(GAP_INLINE)
+					when_ = ""
+				}
+			}
 			col := mix(th.text_secondary, th.text, em)
 			if r.hidden || s.gone || !live do col = th.text_muted
 			// which agent it runs (pi or Claude Code): every row, in Chats too (in the bubble's place)
 			icon(core.harness_row_icon(core.session_harness(s^), r.hidden || s.gone || !live), th.text_muted, HARNESS_ICON_SIZE)
-			clay.TextDynamic(clip(core.session_label(s^, chat), room), txt(col))
-			if tag != "" do clay.TextDynamic(tag, txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(clip(core.session_label(s^, chat), max(room, f32(0))), txt_single(col))
+			if tag_shown != "" do clay.TextDynamic(tag_shown, txt_single(th.text_muted, FONT_UI_SMALL))
 			spacer()
-			if !hovered do clay.TextDynamic(when_, txt(st == .Waiting ? th.waiting : th.text_muted))
+			if when_ != "" do clay.TextDynamic(when_, txt_single(st == .Waiting ? th.waiting : th.text_muted))
 			if marked do status_mark_el(v)
-			row_button(clay.ID(chat ? "chatpin" : "sesspin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
-			if session_row_has_info(s^) do row_button(clay.ID(chat ? "chatinfo" : "sessinfo", u32(i)), "", hovered, info_hover, .Info) // a Claude row's: Deckhand's own record
-			row_button(clay.ID(chat ? "chatmore" : "sessmore", u32(i)), "", hovered, more_hover, .More)
-			if open_id != 0 do row_button(clay.ID(chat ? "chatclose" : "sessclose", u32(i)), "", hovered, close_hover, .Close)
+			if hovered {
+				if row_buttons_float(bg) {
+					row_button(clay.ID(chat ? "chatpin" : "sesspin", u32(i)), r.pin >= 0 ? "★" : "☆", hovered, pin_hover)
+					if session_row_has_info(s^) do row_button(clay.ID(chat ? "chatinfo" : "sessinfo", u32(i)), "", hovered, info_hover, .Info) // a Claude row's: Deckhand's own record
+					row_button(clay.ID(chat ? "chatmore" : "sessmore", u32(i)), "", hovered, more_hover, .More)
+					if open_id != 0 do row_button(clay.ID(chat ? "chatclose" : "sessclose", u32(i)), "", hovered, close_hover, .Close)
+				}
+			}
 		}
 	}
 }
@@ -1718,6 +1641,36 @@ peek_row_button :: proc(id: clay.ElementId, shown, hovered: bool) {
 	row_button(id, "", shown, hovered, .Eye)
 }
 
+// A hovered row's buttons float over its right end (its time and mark) on a backdrop of the row's
+// own colour, so they take no room from the title at any width; clipped to the list as the row is.
+// Hit tests ask for the buttons before their row. (Project rows keep their buttons inline: a float
+// there would cover the "N folders" toggle or, made to clear it, the chevron and name at 200pt.)
+@(deferred_none = row_buttons_float_end)
+row_buttons_float :: proc(row_bg: clay.Color, row_h: f32 = ROW_H, pad_r: f32 = PAD_ROW, radius: f32 = RADIUS_MD) -> bool {
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(row_h))}},
+		backgroundColor = cc(theme().bg_sidebar), // under the row's translucent hover/selection colour
+		cornerRadius = clay.CornerRadiusAll(px(radius)),
+		// a layer of its own (1) over the row's time and mark, under every popover and menu; the
+		// pointer passes through to the row, so the gaps between buttons keep the row hovered
+		floating = {attachTo = .Parent, attachment = {element = .RightCenter, parent = .RightCenter}, zIndex = 1, pointerCaptureMode = .Passthrough, clipTo = .AttachedParent},
+	})
+	clay._OpenElement()
+	clay.ConfigureOpenElement({
+		layout = {sizing = {clay.SizingFit(), clay.SizingGrow()}, padding = {pu(GAP_INLINE), pu(pad_r), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
+		backgroundColor = row_bg,
+		cornerRadius = clay.CornerRadiusAll(px(radius)),
+	})
+	return true
+}
+
+@(private = "file")
+row_buttons_float_end :: proc() {
+	clay._CloseElement()
+	clay._CloseElement()
+}
+
 // A small button on a row, shown while the row is hovered (fades).
 @(private = "file")
 row_button :: proc(id: clay.ElementId, glyph: string, shown, hovered: bool, ic := core.Icon.None) {
@@ -1732,7 +1685,7 @@ row_button :: proc(id: clay.ElementId, glyph: string, shown, hovered: bool, ic :
 	}) {
 		col := with_alpha(hovered ? th.text : th.text_muted, a)
 		if ic != .None do icon(ic, col, ICON_SIZE_SM)
-		else do clay.TextDynamic(glyph, txt(col))
+		else do clay.TextDynamic(glyph, txt_single(col))
 	}
 }
 
@@ -1742,17 +1695,19 @@ row_button :: proc(id: clay.ElementId, glyph: string, shown, hovered: bool, ic :
 @(private = "file")
 rename_field_layout :: proc(indent: f32 = 0) {
 	th := theme()
+	left, _ := column_widths()
+	est_w := max(left * app.dpi - px(2 * SP_2 + PAD_ROW + indent), px(64))
 	if clay.UI(clay.ID("rename_field"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(ROW_H))}, padding = clay.PaddingAll(pu(FOCUS_RING_W))},
 		backgroundColor = cc(th.accent),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
 		if clay.UI()({
-			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(PAD_ROW - FOCUS_RING_W + indent), 0, 0, 0}, childAlignment = {y = .Center}},
+			layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, padding = {pu(PAD_ROW - FOCUS_RING_W + indent), pu(SP_1), 0, 0}, childAlignment = {y = .Center}},
 			backgroundColor = cc(th.bg_field),
 			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD - FOCUS_RING_W)),
 		}) {
-			field_text(clay.ID("rename_text"), &rename_field, "")
+			ui_text_input_inner(clay.ID("rename_text"), &rename_field, "", true, est_w)
 		}
 	}
 }
@@ -1775,50 +1730,59 @@ menu_layout :: proc(w, h: f32) {
 		if !it.sep do need = max(need, menu_row_need(it))
 	}
 	box_w := clamp(need + px(2 * PAD_OVERLAY + 2 * PAD_ROW), px(MENU_W), px(MENU_W_MAX))
-	inner := box_w - px(2 * PAD_OVERLAY + 2 * PAD_ROW)
-	max_h := max(h - px(2 * SP_4), px(MENU_ROW_H * 4))
-	scrolling := box_h > max_h
-	final_h := scrolling ? max_h : box_h
-	x := clamp(menu.at.x, 0, max(w - box_w, 0))
-	y := clamp(menu.at.y, 0, max(h - final_h, 0))
-	z: i16 = job_sheet_open() ? 12 : 8
-	clip_cfg := scrolling ? clay.ClipElementConfig{vertical = true, childOffset = clay.GetScrollOffset()} : clay.ClipElementConfig{}
+	anchor := menu.anchor
+	if anchor == {} do anchor = {menu.at.x, menu.at.y, 0, 0}
+	place := place_popover(anchor, box_w, box_h, w, h)
+	scrolling := place.scrolling
+	if scrolling {
+		box_w = min(place.w + px(FILES_SCROLL_THUMB + 2), max(w - px(2 * SP_2), px(MENU_W)))
+		place = place_popover(anchor, box_w, box_h, w, h)
+	}
+	inner := max(place.w - px(2 * PAD_OVERLAY + 2 * PAD_ROW) - (scrolling ? px(FILES_SCROLL_THUMB + 2) : 0), px(40))
+	z := z_for_popover()
+	list_h := max(place.h - px(2 * PAD_OVERLAY), px(MENU_ROW_H))
 	if clay.UI(clay.ID("menu"))({
-		layout = {sizing = {clay.SizingFixed(box_w), scrolling ? clay.SizingFixed(final_h) : clay.SizingFit()}, layoutDirection = .TopToBottom, padding = clay.PaddingAll(pu(PAD_OVERLAY))},
+		layout = {sizing = {clay.SizingFixed(place.w), scrolling ? clay.SizingFixed(place.h) : clay.SizingFit()}, layoutDirection = .LeftToRight, padding = clay.PaddingAll(pu(PAD_OVERLAY)), childGap = pu(scrolling ? 2 : 0)},
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD + SP_1)),
 		border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		clip = clip_cfg,
-		floating = {attachTo = .Root, offset = {x, y}, zIndex = z},
+		floating = {attachTo = .Root, offset = {place.x, place.y}, zIndex = z},
 	}) {
 		overlay_shadow("menu_shadow", z)
-		for it, i in items {
-			if it.sep {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_SEP_H))}, childAlignment = {y = .Center}}}) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
+		list_clip := scrolling ? clay.ClipElementConfig{vertical = true, childOffset = clay.GetScrollOffset()} : clay.ClipElementConfig{}
+		if clay.UI(clay.ID("menu_list"))({
+			layout = {sizing = {clay.SizingGrow(), scrolling ? clay.SizingFixed(list_h) : clay.SizingFit()}, layoutDirection = .TopToBottom},
+			clip = list_clip,
+		}) {
+			for it, i in items {
+				if it.sep {
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_SEP_H))}, childAlignment = {y = .Center}}}) {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(core.BORDER_W))}}, backgroundColor = cc(th.border)}) {}
+					}
+					continue
 				}
-				continue
-			}
-			id := clay.ID("menurow", u32(i))
-			if it.note {
-				if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
-					clay.TextDynamic(clip(it.label, inner, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				id := clay.ID("menurow", u32(i))
+				if it.note {
+					if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childAlignment = {y = .Center}}}) {
+						clay.TextDynamic(clip(it.label, inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+					}
+					continue
 				}
-				continue
-			}
-			bg, em := overlay(id, i == menu.selected, ui_hover == Hit(Hit_Menu_Row(i)))
-			if clay.UI(id)({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
-				backgroundColor = bg,
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-			}) {
-				if it.icon != .None do icon(it.icon, mix(th.text_muted, th.text_secondary, em), menu_icon_size(it.icon))
-				clay.TextDynamic(clip(it.label, inner - (menu_row_need(it) - text_w(it.label))), txt(mix(th.text_secondary, th.text, em)))
-				spacer()
-				if it.keys != "" do clay.TextDynamic(it.keys, txt(th.text_muted, FONT_UI_SMALL))
-				if it.check do icon(.Check, th.accent, ICON_SIZE_SM)
+				bg, em := overlay(id, i == menu.selected, ui_hover == Hit(Hit_Menu_Row(i)))
+				if clay.UI(id)({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(MENU_ROW_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(GAP_INLINE), childAlignment = {y = .Center}},
+					backgroundColor = bg,
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					if it.icon != .None do icon(it.icon, mix(th.text_muted, th.text_secondary, em), menu_icon_size(it.icon))
+					clay.TextDynamic(clip(it.label, max(inner - (menu_row_need(it) - text_w(it.label)), px(24))), txt_single(mix(th.text_secondary, th.text, em)))
+					spacer()
+					if it.keys != "" do clay.TextDynamic(it.keys, txt_single(th.text_muted, FONT_UI_SMALL))
+					if it.check do icon(.Check, th.accent, ICON_SIZE_SM)
+				}
 			}
 		}
+		if scrolling do scroll_thumb_clay(clay.ID("menu_list"), list_h)
 	}
 }
 
@@ -1965,9 +1929,9 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 			if p := core.find_project(s.project_id); p != nil && p.group == .Projects && p.id != state.selected_project do ui_do(core.Select_Project{p.id})
 		}
 	case Hit_Pin_Project:
-		if p := core.find_project(u64(h)); p != nil do ui_do(core.Set_Pinned{project_id = p.id, pinned = core.project_pinned(p^) < 0})
+		if p := core.find_project(u64(h)); p != nil do ui_do_checked(core.Set_Pinned{project_id = p.id, pinned = core.project_pinned(p^) < 0}, "Pin")
 	case Hit_Pin_Session:
-		ui_do(core.Set_Pinned{pi_session_id = string(h), pinned = core.session_pinned(string(h)) < 0})
+		ui_do_checked(core.Set_Pinned{pi_session_id = string(h), pinned = core.session_pinned(string(h)) < 0}, "Pin")
 	case Hit_New_In:
 		new_session_ui(u64(h), at = at) // the harness picker (harness.odin)
 	case Hit_Add_Project:
@@ -1975,11 +1939,12 @@ sidebar_click :: proc(hit: Hit, at: [2]f32) {
 	case Hit_Sort:
 		if d := clay.GetElementData(clay.ID("sort", u32(core.Sort_Section(h)))); d.found {
 			b := d.boundingBox
-			menu_open(Menu_Sort(core.Sort_Section(h)), {b.x, b.y + b.height})
+			menu_open_anchor(Menu_Sort(core.Sort_Section(h)), {b.x, b.y, b.width, b.height})
 		}
 	case Hit_Fold:
 		f := core.Sidebar_Fold(h)
-		ui_do(core.Set_Sidebar_Folded{section = f, folded = !state.sidebar.folded[f]})
+		if f == .Usage do usage_fold_click() // open Action items fold it on their own (ui_usage.odin)
+		else do ui_do(core.Set_Sidebar_Folded{section = f, folded = !state.sidebar.folded[f]})
 	case Hit_Filter:
 		filter_focus()
 	case Hit_Filter_Clear:
@@ -2115,7 +2080,7 @@ add_project_dialog :: proc() {
 	core.platform.run_later(proc() {
 		path := strings.clone(win_os.pick_folder())
 		defer delete(path)
-		if path != "" do ui_do(core.Add_Project{cwd = path})
+		if path != "" do ui_do_checked(core.Add_Project{cwd = path}, "Add folder")
 	})
 }
 
@@ -2128,7 +2093,7 @@ sidebar_drop :: proc(paths: []string, x, y: f32) {
 	if job_sheet_open() || mod_prompt_open() || action_item_open() do return // modal sheets: nothing behind them takes files
 	if over_sidebar(x) {
 		if files_finder_drop(paths, x, y) do return
-		for p in paths do if os.is_dir(p) do ui_do(core.Add_Project{cwd = p})
+		for p in paths do if os.is_dir(p) do ui_do_checked(core.Add_Project{cwd = p}, "Add folder")
 		return
 	}
 	if over_overlay() || bell_open() do return
@@ -2165,15 +2130,26 @@ waiting_filtered_row :: proc() {
 	th := theme()
 	id := clay.ID("waitingfiltered")
 	bg, em := overlay(id, false, ui_hover == Hit(Hit_Waiting_Filtered{}))
+	left, _ := column_widths()
+	row_w := max(left * app.dpi - px(2 * SP_2), px(120))
+	msg := fmt.tprintf("%d waiting (filtered)", n)
+	clear_lbl := "Clear filter"
+	avail := max(row_w - px(2 * SP_2 + DOT + 3 * SP_2), px(40))
+	if text_w(msg, FONT_UI_SMALL) + text_w(clear_lbl, FONT_UI_SMALL) > avail {
+		clear_lbl = "Clear"
+	}
+	clear_w := text_w(clear_lbl, FONT_UI_SMALL)
+	msg_room := max(avail - clear_w, px(24))
 	if clay.UI(id)({
+		clip = {horizontal = true},
 		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
 		dot(th.waiting)
-		clay.TextDynamic(fmt.tprintf("%d waiting (filtered)", n), txt(mix(th.waiting, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic(clip(msg, msg_room, FONT_UI_SMALL), txt_single(mix(th.waiting, th.text, em), FONT_UI_SMALL))
 		spacer()
-		clay.Text("Clear filter", txt(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(clear_lbl, txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 
@@ -2383,7 +2359,7 @@ machine_header :: proc(no: u64, dot_col: core.Rgba, name, label, act: string, co
 		clay.TextDynamic(clip(name, name_w, FONT_UI_SMALL | WEIGHT_HEADER), txt(col, FONT_UI_SMALL | WEIGHT_HEADER))
 		if lw := room - name_w; label != "" && lw > px(SP_6) do clay.TextDynamic(clip(label, lw, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
 		if counts_w > 0 do fleet_counts_el(counts, counts_compact, FONT_UI_SMALL, px(HEAD_COUNTS_GAP), th.text_muted)
-		if cnt != "" do clay.TextDynamic(cnt, txt(th.text_muted, FONT_UI_SMALL))
+		if cnt != "" do clay.TextDynamic(cnt, txt_single(th.text_muted, FONT_UI_SMALL))
 		a := fade(id, 7, folded || ui_hover == hit ? 1 : 0, DUR_HOVER)
 		icon(folded ? .Chevron_Right : .Chevron_Down, with_alpha(col, a), ICON_SIZE_SM - 2)
 		spacer()
@@ -2395,7 +2371,7 @@ machine_header :: proc(no: u64, dot_col: core.Rgba, name, label, act: string, co
 				backgroundColor = bg,
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(act, txt(mix(th.text_secondary, th.text, bem), FONT_UI_SMALL))
+				clay.TextDynamic(act, txt_single(mix(th.text_secondary, th.text, bem), FONT_UI_SMALL))
 			}
 		}
 		// every action has a button: its menu (Rename…, Remove…, Open web page…, Try again; this
@@ -2587,8 +2563,8 @@ attention_header :: proc(g: core.Attention_Group, count: int, foldable, open: bo
 	_, em := overlay(id, false, foldable && ui_hover == hit)
 	if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(HEADER_H))}, padding = {pu(PAD_ROW), pu(PAD_ROW), 0, 0}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		col := mix(th.text_muted, th.text_secondary, em)
-		clay.TextDynamic(ATTENTION_LABELS[g], txt(col, FONT_UI_SMALL | WEIGHT_HEADER))
-		clay.TextDynamic(fmt.tprint(count), txt(g == .Needs_You ? th.waiting : th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(ATTENTION_LABELS[g], txt_single(col, FONT_UI_SMALL | WEIGHT_HEADER))
+		clay.TextDynamic(fmt.tprint(count), txt_single(g == .Needs_You ? th.waiting : th.text_muted, FONT_UI_SMALL))
 		if foldable {
 			a := fade(id, 7, !open || ui_hover == hit ? 1 : 0, DUR_HOVER)
 			icon(open ? .Chevron_Down : .Chevron_Right, with_alpha(col, a), ICON_SIZE_SM - 2)

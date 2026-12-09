@@ -254,6 +254,10 @@ pi_models_local :: proc() -> []Pi_Model_Entry {
 		base, th := agent_model_split(m)
 		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
 	}
+	if m := state.settings.atlas_model; m != "" {
+		base, th := agent_model_split(m)
+		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
+	}
 	if m := state.settings.review_model; m != "" {
 		base, th := agent_model_split(m)
 		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})

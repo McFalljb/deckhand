@@ -134,23 +134,25 @@ bar :: proc(kind: Bar_Kind) {
 	why: string
 	if !codex && !copilot do silent, why = claude_reload_silent_tab(update)
 	if silent != nil do msg = fmt.tprintf("%s · %s: %s", msg, silent.title, why)
-	labels := [4]string{open ? "Hide details" : "Details", "Later", "Restart", "Restart anyway"}
-	used := px(2 * TERM_PAD + DOT + 2 * SP_2)
-	for l, i in labels do if i < 2 || (i == 2 && can) || (i == 3 && silent != nil) do used += text_w(l, i == 2 ? WEIGHT_BOLD : WEIGHT_REGULAR) + px(2 * SP_3 + SP_2)
 	bar_id := update ? "claude_update_bar" : codex ? "codex_reload_bar" : copilot ? "copilot_reload_bar" : "claude_reload_bar"
-	if clay.UI(clay.ID(bar_id))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BAR_H))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
-		backgroundColor = cc(th.bg_elevated),
-		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
-	}) {
-		dot(update ? th.done : th.accent)
-		clay.TextDynamic(clip(msg, max(centre_width() - used, px(80))), txt(th.text))
-		spacer()
-		button(clay.ID(IDS[details]), labels[0], false, ui_hover == Hit(Hit_Claude_Reload{details}))
-		button(clay.ID(IDS[later]), labels[1], false, ui_hover == Hit(Hit_Claude_Reload{later}))
-		if silent != nil do button(clay.ID(IDS[anyway]), labels[3], false, ui_hover == Hit(Hit_Claude_Reload{anyway}))
-		if can do button(clay.ID(IDS[go]), labels[2], true, ui_hover == Hit(Hit_Claude_Reload{go}))
-	}
+	actions := make([dynamic]UI_Banner_Action, 0, 4, context.temp_allocator)
+	td, _ := claude_reload_tip(Hit_Claude_Reload{details})
+	tl, _ := claude_reload_tip(Hit_Claude_Reload{later})
+	ta, _ := claude_reload_tip(Hit_Claude_Reload{anyway})
+	tg, _ := claude_reload_tip(Hit_Claude_Reload{go})
+	append(&actions, UI_Banner_Action{id = clay.ID(IDS[details]), label = open ? "Hide details" : "Details", short_label = open ? "Hide" : "Details", hit = Hit_Claude_Reload{details}, tip = td})
+	append(&actions, UI_Banner_Action{id = clay.ID(IDS[later]), label = "Later", hit = Hit_Claude_Reload{later}, tip = tl})
+	if silent != nil do append(&actions, UI_Banner_Action{id = clay.ID(IDS[anyway]), label = "Restart anyway", short_label = "Anyway", hit = Hit_Claude_Reload{anyway}, tip = ta})
+	if can do append(&actions, UI_Banner_Action{id = clay.ID(IDS[go]), label = "Restart", hit = Hit_Claude_Reload{go}, tip = tg, primary = true})
+	ui_banner({
+		id        = clay.ID(bar_id),
+		has_dot   = true,
+		dot_col   = update ? th.done : th.accent,
+		msg       = msg,
+		width     = centre_width(),
+		max_lines = 2,
+		actions   = actions[:],
+	})
 	if open do details_list(kind)
 }
 
@@ -190,20 +192,27 @@ details_list :: proc(kind: Bar_Kind) {
 	}) {
 		room := centre_width() - px(2 * TERM_PAD + DOT + SP_2)
 		if len(lines) > 0 {
-			clay.Text(codex ? "Changed (read when Codex starts)" : copilot ? "Changed (read when Copilot starts)" : "Changed (read when Claude starts)", txt(th.text_secondary, FONT_UI_SMALL))
-			for l in lines do clay.TextDynamic(clip(l, room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			hdr := codex ? "Changed (read when Codex starts)" : copilot ? "Changed (read when Copilot starts)" : "Changed (read when Claude starts)"
+			hw, _ := wrap_clip(hdr, max(px(60), room), 2, FONT_UI_SMALL)
+			clay.TextDynamic(hw, txt_wrap(th.text_secondary, FONT_UI_SMALL))
+			for l in lines do clay.TextDynamic(clip(l, room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 		if len(tabs) > 0 {
-			clay.Text(codex ? "Codex tabs (each resumes its conversation; what it runs stops)" : copilot ? "Copilot tabs (each resumes its conversation; what it runs stops)" : "Claude tabs (each resumes its conversation; its background work stops)", txt(th.text_secondary, FONT_UI_SMALL))
+			thdr := codex ? "Codex tabs (each resumes its conversation; what it runs stops)" : copilot ? "Copilot tabs (each resumes its conversation; what it runs stops)" : "Claude tabs (each resumes its conversation; its background work stops)"
+			tw, _ := wrap_clip(thdr, max(px(60), room), 2, FONT_UI_SMALL)
+			clay.TextDynamic(tw, txt_wrap(th.text_secondary, FONT_UI_SMALL))
 			for l, i in tabs {
 				if i == RELOAD_DETAIL_ROWS {
-					clay.TextDynamic(fmt.tprintf("+%d more", len(tabs) - i), txt(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(fmt.tprintf("+%d more", len(tabs) - i), txt_single(th.text_muted, FONT_UI_SMALL))
 					break
 				}
-				clay.TextDynamic(clip(l, room, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+				clay.TextDynamic(clip(l, room, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
-		if len(lines) == 0 && len(tabs) == 0 do clay.Text(codex ? "No Codex tab is running" : copilot ? "No Copilot tab is running" : "No Claude tab is running", txt(th.text_muted, FONT_UI_SMALL))
+		if len(lines) == 0 && len(tabs) == 0 {
+			none_s := codex ? "No Codex tab is running" : copilot ? "No Copilot tab is running" : "No Claude tab is running"
+			clay.TextDynamic(clip(none_s, max(px(60), room), FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+		}
 	}
 }
 

@@ -10,11 +10,11 @@ assert_state focus.id settings_page
 assert_menu settings_tab checked
 assert_drawn Appearance
 shot settings/page-dark
-# ---- Coding agents (its first card); the search lists pi's files by an allowlist, never
+# ---- Harnesses & Accounts (its first card); the search lists pi's files by an allowlist, never
 # credentials or pi's own folders (a search: the rows stay at the top of a short window)
 clickid spi @Agents
 wait 500
-assert_drawn Coding agents
+assert_drawn Harnesses & Accounts
 shot settings/agents-dark
 type agent/
 eventually
@@ -71,6 +71,13 @@ assert_state settings.pi_extensions.notes true
 clickid spi @notes
 eventually
 assert_state settings.pi_extensions.notes false
+key escape
+wait 200
+# ---- Atlas & Learning's Auto-investigate switch: found by the search, this Mac's only
+type auto-investigate
+eventually
+assert_drawn Auto-investigate
+assert_drawn At most one budgeted background
 key escape
 wait 200
 # ---- settings.json opens in an editor tab of the session the page was opened from

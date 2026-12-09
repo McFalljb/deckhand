@@ -35,6 +35,7 @@ import "core:hash"
 import "core:encoding/json"
 import jg "../jsonguard"
 import "core:fmt"
+import "core:math"
 import "core:math/rand"
 import "core:mem/virtual"
 import "core:os"
@@ -407,7 +408,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		money :: proc(dst: ^f64, v: Maybe(f64)) -> bool {
 			x, ok := v.?
 			if !ok do return true
-			if x < 0 do return false
+			if math.is_nan(x) || math.is_inf(x, 0) || x < 0 do return false
 			dst^ = x
 			return true
 		}
@@ -422,13 +423,9 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if v, ok := c.stall.?; ok do l.stall = max(v, 1)
 		if v, ok := c.loop_calls.?; ok do l.loop_calls = max(v, 2)
 		if v, ok := c.fail_pause.?; ok do l.fail_pause = max(v, 1)
+		state.jobs_limit_reached = period_limit_reached(jobs_now())
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
-		if !ODIN_TEST && !autotest_active && memory_notes_root_dir(context.temp_allocator) != "" {
-			if _, seeded, _ := curator_ensure_job_seeded(context.temp_allocator); seeded {
-				jobs_scan(true)
-			}
-		}
 		return {ok = true}, jobs_rows_build()
 	case Jobs_Tick:
 		jobs_tick()
@@ -849,7 +846,7 @@ jobs_tick :: proc() {
 	if !sched.scanned || time.tick_since(sched.scan_at) >= JOBS_SCAN_EVERY do jobs_scan()
 	now := jobs_now()
 	env_ready := sched.env_known || now >= sched.env_until
-	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_check(now)
+	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_first_check(now)
 	if time.tick_since(sched.watch_at) >= time.Second {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
@@ -877,6 +874,17 @@ jobs_timer :: proc() {
 	}
 }
 
+// The due check, with the one-time retirement of the Deckhand-seeded weekly curator job (curator.odin)
+// run BEFORE it on the first check of a launch, so a retired job due on that tick never starts.
+@(private = "package")
+jobs_first_check :: proc(now: i64) {
+	if !curator_job_retire_checked && !autotest_active {
+		curator_job_retire_checked = true
+		if changed, _ := curator_retire_seeded_job(); changed do jobs_scan(true)
+	}
+	jobs_check(now)
+}
+
 // The due check: start what is due, skip (with a reason) what is too late
 // or not allowed now, queue what waits for a free slot.
 jobs_check :: proc(now: i64) {
@@ -884,6 +892,8 @@ jobs_check :: proc(now: i64) {
 	if sched.started == 0 do sched.started = now
 	sched.last_check = now
 	for j in sched.jobs {
+		// Never start atlas-weekly-curator before its one-time retirement check (jobs_first_check).
+		if j.def.id == CURATOR_JOB_ID && !curator_job_retire_checked do continue
 		if j.gone || job_runnable(j) != "" || !job_enabled(j) || j.def.schedule.kind == .Manual {
 			if j.next_due != 0 && !j.gone && j.def.schedule.kind != .At {
 				j.next_due = 0 // computed again from when it may run
@@ -1139,7 +1149,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	}
 	preamble := fmt.tprintf("%s/preamble.md", dir)
 	_ = os.write_entire_file(preamble, transmute([]u8)job_preamble(j, scheduled))
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), job_effective_model(j.def), job_atlas_prompt(), preamble, j.def.prompt, j.def.access)
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, j.def.prompt, j.def.access)
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -1149,9 +1159,6 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
-	if j.def.id == CURATOR_JOB_ID {
-		_, _, _ = curator_write_latest_report()
-	}
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1
@@ -1162,19 +1169,6 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	j.run = r
 	jobs_running_changed()
 	sched_log("%s: started %s (scheduled %s)", j.def.id, name, local_stamp(scheduled))
-	return ""
-}
-
-// Resolves the effective model for a job run.
-// For the Weekly Curator job, if no explicit job model is set, fall back to the
-// configured Atlas review model, and then to the Atlas agent model.
-@(private = "package")
-job_effective_model :: proc(def: Job_Def) -> string {
-	if m := strings.trim_space(def.model); m != "" do return m
-	if def.id == CURATOR_JOB_ID {
-		if rm := review_effective_model(); rm != "" do return rm
-		if am := strings.trim_space(state.settings.agent_model); am != "" do return am
-	}
 	return ""
 }
 
@@ -1604,6 +1598,7 @@ jobs_env_start :: proc() {
 jobs_rows_build :: proc() -> bool {
 	before := jobs_rows_json(state.jobs[:], context.temp_allocator)
 	before_unread := state.jobs_unread
+	before_limit := state.jobs_limit_reached
 	jobs_rows_free()
 	unread := 0
 	for j in sched.jobs {
@@ -1636,8 +1631,9 @@ jobs_rows_build :: proc() -> bool {
 		append(&state.jobs, row)
 	}
 	state.jobs_unread = unread
+	state.jobs_limit_reached = period_limit_reached(jobs_now())
 	jobs_owners_refresh()
-	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread
+	return jobs_rows_json(state.jobs[:], context.temp_allocator) != before || unread != before_unread || state.jobs_limit_reached != before_limit
 }
 
 jobs_rows_free_all :: proc() {jobs_rows_free()}
@@ -1904,4 +1900,5 @@ jobs_reset :: proc() {
 	if sched.log != nil do os.close(sched.log)
 	sched = {}
 	jobs_clock_offset = 0
+	curator_job_retire_checked = false
 }

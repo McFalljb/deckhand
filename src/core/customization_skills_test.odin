@@ -376,10 +376,7 @@ test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing
 
 	run_dir := fmt.tprintf("%s/review-run-p2b", env.root)
 	os.make_directory_all(run_dir)
-	raw_payload := fmt.tprintf(
-		`{{"lessons":[],"skills":[],"skill_patches":[{{"name":"aaa-user-skill-00","op":"append_step","text":"2. Extra step.","base_version":1,"base_hash_prefix":%q,"why":"test"}}]}}`,
-		user_hash,
-	)
+	raw_payload := learn_test_ndjson(`{"proposals":[{"kind":"skill_patch","target":"aaa-user-skill-00","op":"append_step","content":"2. Extra step.","why":"test"}]}`)
 	run := Review_Async_Run{
 		run_dir         = run_dir,
 		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
@@ -387,9 +384,9 @@ test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing
 		stdout_raw      = raw_payload,
 		surfaced_skills = []string{"aaa-user-skill-00"},
 	}
-	review_apply_run_proposals(&run)
+	review_apply_typed_proposals(&run)
 	applied_json, _, _ := memory_read_text_nofollow(run.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_json, "does not allow automatic Atlas patches"), applied_json)
+	testing.expect(t, strings.contains(applied_json, "does not allow Atlas patches"), applied_json)
 }
 
 @(test)
@@ -1219,9 +1216,12 @@ skills_inventory_and_skill_list_project_tab_session_scope :: proc(t: ^testing.T)
 		testing.expect_value(t, p2b_str(o_ls_ag, "via"), "agy")
 		testing.expect(t, has_name(collect_names(o_ls_ag["skills"].(json.Array))[:], "agy-only-active"), "antigravity pi tab skill_list sees agy-only-active")
 		testing.expect(t, !strings.contains(r_ls_ag.data, repo_b), "antigravity pi tab skill_list must not leak repo_b")
-		// Recall for antigravity pi tab also includes agy-only-active.
+		// Globally exported active `agy-only-active` is already advertised via agy-plugin/skills/ (excluded on trigger="prompt"),
+		// while project-scoped active `a-only-active` still delivers via prompt-time recall.
 		r_rec_ag, _ := memory_recall_apply(Memory_Recall{prompt = "Skill agy-only-active", limit = 5}, agy_caller)
-		testing.expect(t, strings.contains(p2b_str(p2b_parse_data(t, r_rec_ag), "context"), "agy-only-active"), "antigravity pi tab recall sees agy-only-active")
+		testing.expect(t, !strings.contains(p2b_str(p2b_parse_data(t, r_rec_ag), "context"), "agy-only-active"), "globally exported agy-only-active excluded from prompt recall")
+		r_rec_proj_ag, _ := memory_recall_apply(Memory_Recall{prompt = "Skill a-only-active", limit = 5}, agy_caller)
+		testing.expect(t, strings.contains(p2b_str(p2b_parse_data(t, r_rec_proj_ag), "context"), "a-only-active"), "project-scoped active skill delivers on antigravity pi tab prompt recall")
 	}
 
 	// ---- 3. Passing own project_id succeeds; passing B's project_id is refused ----
@@ -2108,9 +2108,10 @@ skill_restore_force_overwrite_locks_and_backups :: proc(t: ^testing.T) {
 	r_corrupt_ov, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, ui)
 	testing.expect(t, !r_corrupt_ov.ok && strings.contains(r_corrupt_ov.error, "locked"), r_corrupt_ov.error)
 
+	// One leading UTF-8 BOM is stripped (PR 6 inventory fix), so the lock is parsed and honoured directly.
 	bom_locked_md := "\xef\xbb\xbf---\nname: ov-sk\nlocked: true\n---\n\nBOM locked body\n"
-	_, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
-	testing.expect(t, !bom_fm_ok, "UTF-8 BOM frontmatter must fail skill_parse_frontmatter")
+	bom_meta, _, bom_fm_ok, _ := skill_parse_frontmatter(bom_locked_md, context.temp_allocator)
+	testing.expect(t, bom_fm_ok && bom_meta.locked, "UTF-8 BOM frontmatter parses with its lock")
 	_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", ov_dir), transmute([]u8)bom_locked_md)
 	r_bom_rm, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, ui)
 	testing.expect(t, !r_bom_rm.ok && strings.contains(r_bom_rm.error, "locked"), r_bom_rm.error)

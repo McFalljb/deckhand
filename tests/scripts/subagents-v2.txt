@@ -71,15 +71,17 @@ ui_command {"type":"subagent_profiles_get"}
 assert_result ok true
 assert_result data.profiles.# 7
 
-# 4. Navigate Atlas -> Instructions & Skills cleanly with zero errors
+# 4. The legacy palette entry "Atlas: Instructions & Skills" lands on Settings → Subagents (PR 6)
 key k cmd
 type Atlas: Instructions & Skills
 assert_palette 0 action:atlas_tab_skills_rules
 key enter
 eventually
-assert_state home.open true
-assert_drawn Subagent Profiles
-shot subagents-v2/atlas-instructions-skills
+assert_drawn Subagents
+assert_drawn perf-auditor-clone
+shot subagents-v2/settings-subagents
+key escape
+wait 200
 
 # 5. Navigate full Usage page cleanly (including offline seeded Subagents Breakdown)
 key k cmd

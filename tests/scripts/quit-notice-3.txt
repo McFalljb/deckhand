@@ -1,0 +1,8 @@
+# tests/scripts/quit-notice.sh, run 3 (a fresh data dir): the Dock's Quit shows the notice (the app
+# activated); ⌘Q again, past the repeat guard, is its Close Window.
+wait 500
+dock_quit
+eventually
+assert_drawn Your sessions keep running
+wait 600
+menu_key 12 q cmd menu

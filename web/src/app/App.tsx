@@ -9,6 +9,7 @@ import { Link, type LinkStatus, type Result, type WindowRequest } from "../link.
 import { AppCtx, useApp, wishes, type App, type Overlay, type ToastAction, shownSession } from "./ctx.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { SessionPanes } from "./Panes.tsx";
+import { AtlasPinned } from "./atlas/Pinned.tsx";
 import { Deck } from "./Deck.tsx";
 import { ModHintBars, RightPanels, TopBar } from "./Bars.tsx";
 import { ModPromptModal, Palette, useShortcuts } from "./Palette.tsx";
@@ -18,13 +19,30 @@ import { PanelsSheet, PhoneHome, PhoneSession, SelectSheet } from "./Phone.tsx";
 import { fitFor, focusedFit } from "./Term.tsx";
 import { pairScreen } from "../ui/pair.ts";
 import { SettingsPage } from "./Settings.tsx";
+import { UsagePage } from "./UsagePage.tsx";
 import { JobSheet } from "./JobSheet.tsx";
 import { Peek } from "./Peek.tsx";
 import { forgetTypingMode, initialPhoneScreen } from "./phone.ts";
 import { storageGet, storageRemove } from "../ui/dom.ts";
 
 const PHONE = "(max-width: 760px)";
-const NO_OVERLAY: Overlay = { menu: null, palette: false, bell: false, sheet: null, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null };
+const COMPACT = "(min-width: 761px) and (max-width: 1080px)";
+const NO_OVERLAY: Overlay = { menu: null, palette: false, bell: false, sheet: null, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null, compactPanels: false };
+
+export function desktopSidebarWidths(rawLeft: number, rawRight: number, compact: boolean): { leftWidth: number; rightWidth: number } {
+  const left = Math.round(rawLeft || 300);
+  const right = Math.round(rawRight || 320);
+  if (!compact) return { leftWidth: left, rightWidth: right };
+  return {
+    leftWidth: Math.min(Math.max(200, left), 240),
+    rightWidth: Math.min(Math.max(240, right), 300),
+  };
+}
+
+export function desktopMaxLeftWidth(viewportW: number, rightOpen: boolean): number {
+  const cap = Math.max(240, viewportW - (rightOpen ? 760 : 420));
+  return Math.min(560, Math.round(cap));
+}
 
 // away's n: each time it is shown (its key: a new one starts with its button not busy)
 type Screen = { kind: "pair" } | { kind: "away"; n: number; title: string; text: string; button: string; act: () => void } | { kind: "main" };
@@ -41,6 +59,7 @@ function Root() {
   const [overlay, setOverlayState] = useState<Overlay>(NO_OVERLAY);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches);
+  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT).matches);
   const [route, setRoute] = useState<App["route"]>(() => parseHash());
   const toastId = useRef(0);
   const initialRouteDone = useRef(false);
@@ -147,6 +166,9 @@ function Root() {
     const mq = window.matchMedia(PHONE);
     const onMq = () => setPhone(mq.matches);
     mq.addEventListener("change", onMq);
+    const cmq = window.matchMedia(COMPACT);
+    const onCmq = () => setCompact(cmq.matches);
+    cmq.addEventListener("change", onCmq);
     const vv = () => {
       const v = window.visualViewport;
       document.documentElement.style.setProperty("--vvh", `${v ? v.height : window.innerHeight}px`);
@@ -163,6 +185,7 @@ function Root() {
     window.addEventListener("hashchange", onHash);
     return () => {
       mq.removeEventListener("change", onMq);
+      cmq.removeEventListener("change", onCmq);
       window.visualViewport?.removeEventListener("resize", vv);
       window.visualViewport?.removeEventListener("scroll", vv);
       window.removeEventListener("resize", vv);
@@ -206,6 +229,7 @@ function Root() {
     link,
     store: link.store,
     phone,
+    compact,
     async run(command: object): Promise<Result> {
       const r = await link.run(command);
       // needs_confirmation by the user: it waits in the confirmation bar, from state
@@ -219,7 +243,7 @@ function Root() {
     go: (r) => {
       initialRouteDone.current = true;
       const next = { ...route, ...r };
-      const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" ? next.screen : "";
+      const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" || next.screen === "jobs" || next.screen === "settings" || next.screen === "usage" ? next.screen : "";
       if (location.hash.slice(1) !== hash) location.hash = hash;
       setRoute(next);
     },
@@ -248,7 +272,7 @@ function Root() {
       ) : screen.kind === "away" ? (
         <Away key={screen.n} s={screen} />
       ) : (
-        <Main />
+        <Main compact={compact} />
       )}
       {reconnecting && screen.kind === "main" ? (
         <div class="status-line" role="status" aria-live="polite">
@@ -280,7 +304,7 @@ function Root() {
 function parseHash(): App["route"] {
   const [kind, a] = location.hash.slice(1).split("/");
   if (kind === "s" && Number(a)) return { screen: "session", session: Number(a), project: 0 };
-  if (kind === "deck" || kind === "jobs" || kind === "settings") return { screen: kind, session: 0, project: 0 };
+  if (kind === "deck" || kind === "jobs" || kind === "settings" || kind === "usage") return { screen: kind, session: 0, project: 0 };
   return { screen: "home", session: 0, project: 0 };
 }
 
@@ -331,17 +355,35 @@ function Away({ s }: { s: Extract<Screen, { kind: "away" }> }) {
   );
 }
 
-function Main() {
+export function Main({ compact }: { compact: boolean }) {
   const app = useApp();
   useShortcuts(app);
   const { store } = app;
   const [leftW, setLeftW] = useState<number | null>(null);
+  const [compactLeftW, setCompactLeftW] = useState<number | null>(null);
+  const [viewportW, setViewportW] = useState<number>(() => (typeof window === "undefined" ? 1280 : window.innerWidth || 1280));
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth || 1280);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const cs = store.ready ? store.session(shownSession(app)) : undefined;
+  const usage = app.route.screen === "usage";
+  // a page in the centre (Settings, Usage): no session's panes or panels under it
+  const settings = app.route.screen === "settings" || usage;
+  useEffect(() => {
+    if (app.overlay.compactPanels && (!compact || app.phone || !cs || settings)) {
+      app.setOverlay({ compactPanels: false });
+    }
+  }, [app.overlay.compactPanels, compact, app.phone, cs?.id, settings]);
   if (!store.ready) return <div class="loading">Connecting…</div>;
   const stale = store.stale || app.link.status.kind === "reconnecting";
   if (app.phone) {
     return (
       <div class={"main-shell" + (stale ? " stale" : "")}>
-        {app.route.screen === "settings" ? (
+        {usage ? (
+          <UsagePage onClose={() => app.go({ screen: "home" })} />
+        ) : app.route.screen === "settings" ? (
           <SettingsPage onClose={() => app.go({ screen: "home" })} />
         ) : app.route.screen === "session" && app.route.session ? (
           <PhoneSession id={app.route.session} />
@@ -352,18 +394,35 @@ function Main() {
     );
   }
   const layout = store.layout;
-  const width = leftW ?? Math.round(Number(layout.left_width) || 300);
-  const cs = store.session(shownSession(app));
-  const settings = app.route.screen === "settings";
+  const rawLeft = leftW ?? Math.round(Number(layout.left_width) || 300);
+  const rawRight = Math.round(Number(layout.right_width) || 320);
+  const showRight = Boolean((compact ? app.overlay.compactPanels : layout.right_open) && cs && !settings);
+  const baseWidths = desktopSidebarWidths(rawLeft, rawRight, compact);
+  const maxLeftW = compact ? 280 : desktopMaxLeftWidth(viewportW, showRight);
+  const minLeftW = compact ? 200 : 220;
+  const defaultLeftW = compact ? 240 : Math.min(300, maxLeftW);
+  const leftWidth = compact ? (compactLeftW ?? baseWidths.leftWidth) : Math.max(minLeftW, Math.min(maxLeftW, baseWidths.leftWidth));
+  const rightWidth = baseWidths.rightWidth;
   return (
     <div class={"main-shell" + (stale ? " stale" : "")}>
-      <div class={"window" + (layout.left_open ? "" : " no-left") + (layout.right_open ? "" : " no-right")} style={{ "--left-w": width + "px", "--right-w": Math.round(Number(layout.right_width) || 320) + "px" }}>
+      <div
+        class={"window" + (compact ? " compact" : "") + (layout.left_open ? "" : " no-left") + (showRight ? "" : " no-right")}
+        style={{ "--left-w": leftWidth + "px", "--right-w": rightWidth + "px" }}
+      >
         {layout.left_open ? (
           <Sidebar
-            width={width}
+            width={leftWidth}
+            minWidth={minLeftW}
+            maxWidth={maxLeftW}
+            defaultWidth={defaultLeftW}
             onResize={(w, done) => {
-              setLeftW(done ? null : w);
-              if (done) app.run({ type: "set_layout", left_width: w });
+              if (compact) {
+                setCompactLeftW(Math.max(200, Math.min(280, Math.round(w))));
+                return;
+              }
+              const clamped = Math.max(minLeftW, Math.min(maxLeftW, Math.round(w)));
+              setLeftW(done ? null : clamped);
+              if (done) app.run({ type: "set_layout", left_width: clamped });
             }}
           />
         ) : null}
@@ -371,8 +430,24 @@ function Main() {
           <TopBar />
           <ModHintBars />
           <div class="centre-body">
-            <div class="panes">{settings ? <SettingsPage onClose={() => app.go({ screen: "home" })} /> : cs ? <SessionPanes s={cs} key={cs.id} /> : <Deck />}</div>
-            {layout.right_open && cs && !settings ? <RightPanels /> : null}
+            <div class="panes">
+              {usage ? (
+                <UsagePage onClose={() => app.go({ screen: "home" })} />
+              ) : settings ? (
+                <SettingsPage onClose={() => app.go({ screen: "home" })} />
+              ) : cs?.home ? (
+                <div class="atlas-home" key={cs.id}>
+                  <AtlasPinned />
+                  <SessionPanes s={cs} />
+                </div>
+              ) : cs ? (
+                <SessionPanes s={cs} key={cs.id} />
+              ) : (
+                <Deck />
+              )}
+            </div>
+            {showRight && compact ? <div class="right-scrim" onMouseDown={() => app.setOverlay({ compactPanels: false })} /> : null}
+            {showRight ? <RightPanels /> : null}
           </div>
         </div>
       </div>

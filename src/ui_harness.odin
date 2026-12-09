@@ -103,7 +103,7 @@ item_line :: proc(it: core.Harness_Item, w: f32, head: bool) {
 	if clay.UI(clay.ID("agent_item_row", u32(it.row)))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Top}}}) {
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_3 + SP_1)), clay.SizingFit()}, padding = {0, 0, 2, 0}}}) {
 			if head do icon(core.harness_icon(r.harness), th.text, HARNESS_ICON_SIZE)
-			else do clay.TextDynamic(mark, txt(mcol))
+			else do clay.TextDynamic(mark, txt_single(mcol))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = 2}}) {
 			status := core.harness_item_text(it)
@@ -213,7 +213,7 @@ harness_card :: proc(h: core.Harness, w: f32) {
 sub_head :: proc(text: string) {
 	th := theme()
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3 + SP_1 + SP_2), 0, 2, 0}}}) {
-		clay.TextDynamic(text, txt(th.text_muted, FONT_UI_SMALL))
+		clay.TextDynamic(text, txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 }
 

@@ -227,14 +227,8 @@ mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(rcmd.data, `"mods_summary":{`), rcmd.data)
 	testing.expect(t, strings.contains(rcmd.data, `"claim":"old helper"`), rcmd.data)
 
-	// Verify curator-latest.md is written strictly inside the temp dir (never leaking to PI_KIT_NOTES_DIR).
-	latest_path, latest_ok, latest_err := curator_write_latest_report(context.temp_allocator)
-	testing.expect_value(t, latest_err, "")
-	testing.expect(t, latest_ok, "curator_write_latest_report must succeed inside temp dir")
-	dir_real := fs_real(dir)
-	if dir_real == "" do dir_real = dir
-	testing.expect(t, strings.has_prefix(latest_path, dir_real) && strings.has_suffix(latest_path, "/memory/curator-latest.md"), latest_path)
-	testing.expect(t, os.is_file(fmt.tprintf("%s/memory/curator-latest.md", dir)), "curator-latest.md must exist inside temp dir")
+	// The markdown report path is gone (PR 6): curator_report never writes curator-latest.md.
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/curator-latest.md", dir)), "curator-latest.md must not be written")
 }
 
 @(test)

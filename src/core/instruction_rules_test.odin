@@ -556,17 +556,17 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 	r_web_arch := run_command(Curator_Report{apply_archival = true}, web_user)
 	testing.expect(t, !r_web_arch.ok, "web/hub user must not pass apply_archival=true")
 
-	// 3. First run: even with apply_archival=true, strictly report-only! Also seeds curator.md.
+	// 3. First run: even with apply_archival=true, strictly report-only. No curator.md is seeded (PR 6 retired the LLM job).
 	r_first := run_command(Curator_Report{apply_archival = true}, ui)
 	d_first := ir_parse_data(t, r_first)
-	testing.expect_value(t, ir_bool(d_first, "prompt_seeded"), true)
+	testing.expect_value(t, ir_bool(d_first, "prompt_seeded"), false)
 	testing.expect_value(t, ir_bool(d_first, "first_run_report_only"), true)
 	testing.expect_value(t, ir_bool(d_first, "applied_archival"), false)
 	testing.expect(t, strings.contains(ir_str(d_first, "report_md"), "# Atlas Weekly Curator Report"), "report_md header")
 
-	// Verify curator.md is seeded & protected from agent writes.
-	cpath := curator_prompt_path()
-	testing.expect(t, os.is_file(cpath), "prompts/curator.md must be seeded")
+	// prompts/curator.md is no longer seeded, and the prompts folder stays protected from agent writes.
+	cpath := fmt.tprintf("%s/curator.md", review_prompts_dir())
+	testing.expect(t, !os.exists(cpath), "prompts/curator.md must not be seeded")
 	testing.expect(t, !review_prompt_write_allowed(agent, cpath), "agents must not edit prompts/curator.md")
 	testing.expect(t, review_prompt_write_allowed(ui, cpath), "local user may edit prompts/curator.md")
 
@@ -1215,100 +1215,27 @@ rule_round2_safety_rewording_crlf_noop_and_graduate_clock :: proc(t: ^testing.T)
 }
 
 @(test)
-curator_weekly_job_seeding_idempotent_and_never_resurrects :: proc(t: ^testing.T) {
+curator_report_is_report_only_and_writes_no_markdown_or_job :: proc(t: ^testing.T) {
 	sync.lock(&ir_test_mu)
 	defer sync.unlock(&ir_test_mu)
 	context.allocator = runtime.heap_allocator()
 
-	env := ir_env_begin(t, "curator-job-seed")
+	env := ir_env_begin(t, "curator-report-only")
 	defer ir_env_end(&env)
 
-	// (a) First call seeds <jobs_folder>/atlas-weekly-curator.md (0600), <notes_root>/prompts/curator.md,
-	// and marker (0600), and job_parse parses it cleanly with err == "", zero warnings, and enabled == false.
-	path, seeded, err := curator_ensure_job_seeded(context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect(t, seeded, "first call must seed atlas-weekly-curator.md")
-	testing.expect(t, strings.has_suffix(path, "/atlas-weekly-curator.md"), path)
-
-	// prompts/curator.md must also be seeded alongside the job note.
-	prompt_path := curator_prompt_path(context.temp_allocator)
-	testing.expect(t, os.is_file(prompt_path), "curator_ensure_job_seeded must also seed prompts/curator.md")
-
-	raw, rerr := os.read_entire_file(path, context.temp_allocator)
-	testing.expect(t, rerr == nil, "seeded curator job note must be readable")
-	raw_s := string(raw)
-	testing.expect(t, strings.contains(raw_s, "prompts/curator.md"), raw_s)
-	testing.expect(t, strings.contains(raw_s, "memory/curator-latest.md"), raw_s)
-	testing.expect(t, strings.contains(raw_s, "deckhand curator report --apply-archival"), raw_s)
-
-	def := job_parse(raw_s, path, context.temp_allocator)
-	testing.expect_value(t, def.err, "")
-	testing.expect_value(t, len(def.warnings), 0)
-	testing.expect(t, !def.enabled, "seeded weekly curator job must be opt-in (enabled: false)")
-	testing.expect_value(t, def.id, CURATOR_JOB_ID)
-	testing.expect_value(t, def.schedule.kind, Schedule_Kind.Cron)
-	testing.expect_value(t, def.for_project, "atlas")
-	testing.expect_value(t, def.access, Job_Access.Read)
-
-	// (a2) curator_write_latest_report() creates <notes_root>/memory/curator-latest.md (0600) with real sections.
-	rep_path, rep_ok, rep_err := curator_write_latest_report(context.temp_allocator)
-	testing.expect_value(t, rep_err, "")
-	testing.expect(t, rep_ok, "curator_write_latest_report must succeed")
-	testing.expect(t, strings.has_suffix(rep_path, "/memory/curator-latest.md"), rep_path)
-	rep_bytes, rep_rerr := os.read_entire_file(rep_path, context.temp_allocator)
-	testing.expect(t, rep_rerr == nil, "curator-latest.md must be readable")
-	rep_md := string(rep_bytes)
-	for sec in ([]string{
-		"# Atlas Weekly Curator Report",
-		"## Ledger & Undo Rates (7d)",
-		"## Skills & Usage",
-		"## Papercut Clusters",
-		"## Friction & Drift Summary",
-		"## Instruction Rule Pruning Candidates",
-	}) {
-		testing.expectf(t, strings.contains(rep_md, sec), "curator-latest.md missing section %q", sec)
-	}
-	st_rep: posix.stat_t
-	perm_mask_rep := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
-	testing.expect(t, posix.lstat(strings.clone_to_cstring(rep_path, context.temp_allocator), &st_rep) == .OK, "lstat curator-latest.md")
-	testing.expect_value(t, st_rep.st_mode & perm_mask_rep, posix.mode_t{.IRUSR, .IWUSR})
-
-	// (a3) curator_write_latest_report() MUST preserve the first-run report-only guard:
-	// run_count must stay 0 so the first real curator_report_apply(apply_archival = true)
-	// still runs in report-only mode and does not archive anything.
+	// The weekly zero-LLM sweep (curator_sweep.odin) replaced the opt-in markdown curator job:
+	// curator_report stays (report-only first run) but no longer writes memory/curator-latest.md, and
+	// nothing seeds the atlas-weekly-curator job note.
 	r_first, _ := curator_report_apply(Curator_Report{apply_archival = true}, Caller{kind = .UI})
 	testing.expectf(t, r_first.ok, "first curator_report_apply failed: %s", r_first.error)
 	d_first := ir_parse_data(t, r_first)
 	testing.expect_value(t, ir_bool(d_first, "first_run_report_only"), true)
 	testing.expect_value(t, ir_bool(d_first, "applied_archival"), false)
 
-	// Verify 0600 permissions on note and one-time marker.
-	st: posix.stat_t
-	perm_mask := posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
-	testing.expect(t, posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) == .OK, "lstat job note")
-	testing.expect_value(t, st.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR})
-	marker := fmt.tprintf("%s/metrics/curator-job-seeded", env.data_root)
-	testing.expect(t, posix.lstat(strings.clone_to_cstring(marker, context.temp_allocator), &st) == .OK, "lstat marker")
-	testing.expect_value(t, st.st_mode & perm_mask, posix.mode_t{.IRUSR, .IWUSR})
-
-	// (b) Deleting the file does NOT resurrect it on a second call.
-	testing.expect(t, os.remove(path) == nil, "remove seeded curator job note")
-	_, seeded2, err2 := curator_ensure_job_seeded(context.temp_allocator)
-	testing.expect_value(t, err2, "")
-	testing.expect(t, !seeded2, "deleted curator job must not be re-seeded")
-	testing.expect(t, !os.exists(path), "deleted curator job must never be resurrected")
-
-	// (c) Never overwrites an existing user-edited atlas-weekly-curator.md.
-	_ = os.remove(marker)
-	custom_note := "---\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 10 * * 1\"\nfolder: ~\n---\n# Custom Curator\n\n## Prompt\nMy custom curator prompt.\n"
-	_ = os.write_entire_file(path, transmute([]u8)custom_note)
-	_, seeded3, err3 := curator_ensure_job_seeded(context.temp_allocator)
-	testing.expect_value(t, err3, "")
-	testing.expect(t, !seeded3, "existing user note must not be overwritten")
-	after_raw, aerr := os.read_entire_file(path, context.temp_allocator)
-	testing.expect(t, aerr == nil, "read existing note")
-	testing.expect_value(t, string(after_raw), custom_note)
-	testing.expect(t, os.exists(marker), "marker must be written after observing existing note")
+	notes := memory_notes_root_dir(context.temp_allocator)
+	testing.expect(t, notes != "", "notes root configured")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/curator-latest.md", notes)), "curator_report must not write curator-latest.md")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/metrics/curator-job-seeded", env.data_root)), "no curator job seed marker")
 }
 
 @(test)

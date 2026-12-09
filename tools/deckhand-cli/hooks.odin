@@ -1533,6 +1533,7 @@ hook_tool_error_recall :: proc(c: ^Ctx, input: json.Object) {
 	w := jw_begin()
 	jw_str(&w, "type", "memory_recall")
 	jw_str(&w, "prompt", query)
+	jw_str(&w, "trigger", "post_tool_error")
 	jw_str(&w, "harness", "claude")
 	model := get_text(input, "model")
 	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)

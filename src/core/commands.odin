@@ -253,8 +253,12 @@ Set_Agent_Name :: struct {
 Set_Agent_Model :: struct {
 	model: string `cmd:"opt"`,
 }
-// Model for Atlas end-of-session review runner: "provider/id", optionally ":thinking";
-// "" = not set (reviews paused; never silently falls back to agent_model).
+// Consolidated model for Atlas background runs & investigations: "provider/id", optionally ":thinking";
+// "" = not set (never silently falls back to agent_model).
+Set_Atlas_Model :: struct {
+	model: string `cmd:"opt"`,
+}
+// Legacy alias for set_atlas_model (kept for grow-only wire & downgrade safety).
 Set_Review_Model :: struct {
 	model: string `cmd:"opt"`,
 }
@@ -915,6 +919,7 @@ Command :: union {
 	Set_Review_Budget,
 	Set_Review_Model,
 	Set_Investigator_Model,
+	Set_Atlas_Auto_Investigate,
 	// Atlas A5 learned instruction rules, drift lint, 90d pruning & weekly curator report (instruction_rules.odin, curator.odin; #192 A5)
 	Atlas_Overview,
 	Curator_Report,
@@ -1006,11 +1011,24 @@ Command :: union {
 	Subagent_Profile_Delete,
 	Subagent_Adopt,
 	Subagents_Adopt_All,
+	// Atlas Harness v3: consolidated Atlas learning & investigation model
+	Set_Atlas_Model,
+	// Self-Improving Harness v3 PR 2: Unified Case Store (atlas_cases.odin)
+	Atlas_Cases_List,
+	Atlas_Case_Get,
+	Atlas_Case_Mute,
+	Atlas_Case_Unmute,
+	Atlas_Case_Resolve,
+	// Self-Improving Harness v3 PR 7: Open Fix Session (atlas_fix_session.odin)
+	Atlas_Fix_Session_Preview,
+	Atlas_Fix_Session_Open,
+	Atlas_Case_Issue_Draft,
+	Atlas_Health_Retry,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_memory_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt"}
 
 Result :: struct {
 	ok:              bool,
@@ -1136,6 +1154,14 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		window_state_changed()
 	}
 	if changed do tab_term_facts_tick(time.tick_now()) // a terminal it made or dropped: its tab's record says so (core_loop.odin)
+	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
+	return r
+}
+
+// Whether a command's outcome stays its caller's: no Command_Event (not in the event log, not to
+// subscribers). A command_table entry that says "Never broadcast" is one of these
+// (command_no_event_test.odin checks every one).
+command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	_, q1 := cmd.(Get_State)
 	_, q2 := cmd.(List_Commands)
 	// the scheduler's own bookkeeping and the job queries: no event unless State moved
@@ -1150,7 +1176,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
-	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1169,8 +1195,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	_, q4 := cmd.(Editor_State)
 	_, q5 := cmd.(List_Dir)
 	_, q6 := cmd.(Find_Files) // a project's paths: its caller's only, as list_dir
-	if !q1 && !q2 && !q3 && !q4 && !q5 && !q6 do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
-	return r
+	return q1 || q2 || q3 || q4 || q5 || q6
 }
 
 // The focus_widget string focus_take made (heap). Other writers set literals or clones nobody
@@ -1513,6 +1538,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		comments_close_act(s, tab.id, c.comments) // send or drop them (the close is going ahead)
 		claude_tab_gone(tab) // a Claude tab's held texts; its history entry is used now
+		// (no Open Fix Session text to drop: a Fix Session's tab is its session's main pi tab, refused above)
 		tab_free_kind(tab)
 		drop_term(tab.id)
 		forget_confirmations_for(tab.id)
@@ -1937,22 +1963,53 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_set_review_enabled(c)
 	case Set_Review_Budget:
 		return apply_set_review_budget(c)
+	case Set_Atlas_Auto_Investigate:
+		return apply_set_atlas_auto_investigate(c)
+	case Set_Atlas_Model:
+		model := strings.trim_space(c.model)
+		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
+		old_model := strings.clone(atlas_effective_model(), context.temp_allocator)
+		changed := model != state.settings.atlas_model || model != state.settings.review_model
+		if changed {
+			delete(state.settings.atlas_model)
+			state.settings.atlas_model = strings.clone(model)
+			delete(state.settings.review_model)
+			state.settings.review_model = strings.clone(model)
+			pi_provider_clear_review_error()
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
+		}
+		atlas_live_state_sync()
+		return {ok = true}, changed
 	case Set_Review_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		if model == state.settings.review_model do return {ok = true}, false
-		delete(state.settings.review_model)
-		state.settings.review_model = strings.clone(model)
-		pi_provider_clear_review_error()
+		old_model := strings.clone(atlas_effective_model(), context.temp_allocator)
+		changed := model != state.settings.atlas_model || model != state.settings.review_model
+		if changed {
+			delete(state.settings.atlas_model)
+			state.settings.atlas_model = strings.clone(model)
+			delete(state.settings.review_model)
+			state.settings.review_model = strings.clone(model)
+			pi_provider_clear_review_error()
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
+		}
 		atlas_live_state_sync()
-		return {ok = true}, true
+		return {ok = true}, changed
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		if model == state.settings.investigator_model do return {ok = true}, false
-		delete(state.settings.investigator_model)
-		state.settings.investigator_model = strings.clone(model)
-		return {ok = true}, true
+		old_model := strings.clone(state.settings.investigator_model, context.temp_allocator)
+		changed := model != state.settings.investigator_model
+		if changed {
+			delete(state.settings.investigator_model)
+			state.settings.investigator_model = strings.clone(model)
+			if old_model != "" do atlas_health_clear_for_model(old_model)
+			if model != "" do atlas_health_clear_for_model(model)
+		}
+		atlas_live_state_sync()
+		return {ok = true}, changed
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
 	case Atlas_Problems:
@@ -2015,6 +2072,24 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return skill_remove_apply(c, caller)
 	case Agents_Md_Propose:
 		return agents_md_propose_apply(c, caller)
+	case Atlas_Cases_List:
+		return atlas_cases_list_apply(c, caller)
+	case Atlas_Case_Get:
+		return atlas_case_get_apply(c, caller)
+	case Atlas_Case_Mute:
+		return atlas_case_mute_apply(c, caller)
+	case Atlas_Case_Unmute:
+		return atlas_case_unmute_apply(c, caller)
+	case Atlas_Case_Resolve:
+		return atlas_case_resolve_apply(c, caller)
+	case Atlas_Fix_Session_Preview:
+		return atlas_fix_session_preview_apply(c, caller)
+	case Atlas_Fix_Session_Open:
+		return atlas_fix_session_open_apply(c, caller)
+	case Atlas_Case_Issue_Draft:
+		return atlas_case_issue_draft_apply(c, caller)
+	case Atlas_Health_Retry:
+		return atlas_health_retry_apply(c, caller)
 	case Session_Clusters:
 		return session_clusters_apply(c, caller)
 	case Rejection_List:
@@ -2311,6 +2386,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		tab.exit = c.exit // shown by its bar and tooltips (dead_tab.odin); logged with this command
 		if agent_picker.tab == tab.id do agent_picker = {}
 		agent_pending_drop(tab.id) // Send to Atlas text waiting for it (session_info.odin)
+		atlas_fix_pending_drop(tab.id, unlink = true) // an Open Fix Session's text waiting for it (atlas_fix_session.odin)
 		tab_clear_panels(tab) // nobody publishes them any more
 		tab_clear_action_items(tab)
 		forget_confirmations_for(tab.id) // nothing left to confirm
@@ -2395,6 +2471,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 				}
 			}
 		}
+		if !ps.home && c.agent != .Unknown do atlas_fix_pending_status(tab.id, c.waiting) // an Open Fix Session's text (atlas_fix_session.odin)
 		notify_pi_status(ps, tab, c.agent, c.waiting, c.question) // the bell (notify.odin)
 		status_bridge_report(ps, tab, c.agent) // unseen, and when (agent_status.odin)
 		was := tab.agent
@@ -3058,6 +3135,12 @@ same_target :: proc(a, b: Command) -> bool {
 	case Machine_Remove:
 		y, ok := b.(Machine_Remove)
 		return ok && x.no == y.no
+	case Remove_Claude_Account:
+		y, ok := b.(Remove_Claude_Account)
+		return ok && x.account == y.account && claude_kind_harness(x.harness) == claude_kind_harness(y.harness)
+	case Remove_Antigravity_Account:
+		y, ok := b.(Remove_Antigravity_Account)
+		return ok && x.account == y.account
 	case Set_Machines_Reachable:
 		y, ok := b.(Set_Machines_Reachable)
 		return ok && x.on == y.on
@@ -3218,8 +3301,13 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_is_chat := open_session_is_chat(s)
 	closed_cwd := strings.clone(s.cwd, context.temp_allocator)
 	closed_clean_eligible := review_session_is_clean_eligible(s)
+	user_here := caller.kind == .UI && memory_is_local_user(caller)
 	for &tab in s.tabs {
 		claude_tab_gone(&tab)
+		// an Open Fix Session's text: this Mac's user closing it drops it silently; anyone else's
+		// close puts it on the clipboard and says so (atlas_fix_session.odin)
+		if user_here do atlas_fix_pending_forget(tab.id)
+		else do atlas_fix_pending_drop(tab.id, unlink = true, why = "its session was closed")
 		tab_free_kind(&tab)
 		drop_term(tab.id)
 		forget_confirmations_for(tab.id)
@@ -3490,6 +3578,7 @@ stop_pi_tab :: proc(tab: ^Tab) -> (pid: i32) {
 	tab_clear_action_items(tab)
 	if agent_picker.tab == tab.id do agent_picker = {}
 	agent_pending_drop(tab.id)
+	atlas_fix_pending_drop(tab.id)
 	tab.status, tab.agent, tab.waiting, tab.question = .Exited, .Unknown, false, false
 	window_state_changed() // from reload ticks too
 	for b in tab.blockers do delete(b)

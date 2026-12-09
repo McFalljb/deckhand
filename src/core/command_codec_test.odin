@@ -358,7 +358,7 @@ command_redacted_leaks :: proc(t: ^testing.T) {
 	holds(t, js, `"cwd":"/Users/u/p"`)
 	holds(t, js, `"title":"Docs"`)
 
-	for cmd in ([]Command{Set_Machines_Reachable{on = true, confirm = TOKEN}, Machine_Remove{no = 1, confirm = TOKEN}}) {
+	for cmd in ([]Command{Set_Machines_Reachable{on = true, confirm = TOKEN}, Machine_Remove{no = 1, confirm = TOKEN}, Remove_Claude_Account{account = "work", confirm = TOKEN}, Remove_Antigravity_Account{account = "work", confirm = TOKEN}}) {
 		js = red(cmd)
 		lacks(t, js, TOKEN)
 		holds(t, js, `"confirm":"<redacted>"`)

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
   adoptionStatusLabel,
   computeContextBudget,
@@ -219,9 +219,16 @@ test("parseSubagentProfiles parses subagent_profiles_get payload and defaults sa
   assert.equal(parsed.templates[0].id, "security-auditor");
 });
 
-test("AtlasPage keeps paired-web Subagent Profiles read-only (no dead User_Here write commands)", () => {
-  const src = readFileSync(new URL("../src/app/AtlasPage.tsx", import.meta.url), "utf8");
-  assert.ok(src.includes("Create, edit &amp; adopt on your Mac"));
+test("the web never sends the User_Here or browser-refused authoring commands (Atlas and Settings pages)", () => {
+  const dirs = ["../src/app/atlas/", "../src/app/settings/"];
+  const files: string[] = [readFileSync(new URL("../src/app/AtlasPage.tsx", import.meta.url), "utf8")];
+  for (const d of dirs) {
+    const url = new URL(d, import.meta.url);
+    if (!existsSync(url)) continue;
+    for (const f of readdirSync(url)) if (/\.tsx?$/.test(f)) files.push(readFileSync(new URL(f, url), "utf8"));
+  }
+  assert.ok(files.length > 0);
+  const src = files.join("\n");
   for (const forbidden of [
     "subagent_profile_create",
     "subagent_profile_clone",
@@ -229,9 +236,37 @@ test("AtlasPage keeps paired-web Subagent Profiles read-only (no dead User_Here 
     "subagent_profile_set",
     "subagent_adopt",
     "subagents_adopt_all",
+    "instructions_set",
+    "instructions_adopt",
+    "skill_adopt",
+    "skills_adopt_all",
+    "skill_set_scope",
+    "policy_set",
+    "atlas_investigate",
+    "atlas_problem_occurrences",
+    "memory_curate",
+    "rejection_restore",
+    "adoption_restore",
+    "mod_approve",
+    "mod_reload",
+    "proposal_approve",
+    "rule_approve",
+    "skill_remove",
+    // Harness v3 (scope "Browser permissions"): this Mac's user's only
+    "atlas_case_mute",
+    "atlas_case_unmute",
+    "atlas_fix_session_open",
+    "atlas_health_retry",
+    "set_atlas_auto_investigate",
+    "set_atlas_model",
+    "set_investigator_model",
+    "proposal_dismiss",
   ]) {
-    assert.equal(src.includes(forbidden), false, `AtlasPage.tsx must not invoke User_Here command ${forbidden}`);
+    assert.equal(src.includes(`"${forbidden}"`), false, `the web must not send ${forbidden}`);
   }
+  assert.equal(/apply_archival:\s*true/.test(src), false, "the web must not send apply_archival=true");
+  assert.equal(/paused:\s*false/.test(src), false, "resuming learning or mods is this Mac's user's only");
+  assert.equal(/since_ts\s*:/.test(src), false, "Undo since is this Mac's user's only");
 });
 
 test("computeContextBudget and effectiveLayersForHarness evaluate thresholds and layers", () => {
@@ -453,4 +488,15 @@ test("parseAdoptionList and display formatters work as expected", () => {
   assert.equal(skillOriginLabel("user"), "User");
   assert.equal(skillOriginLabel("agent"), "Atlas");
   assert.equal(skillStatusLabel("stale"), "Stale");
+});
+
+test("Insights: a problem's title loses its memory fence lines; durations read short", async () => {
+  const { stripFence, fmtMs } = await import("../src/app/atlas/shared.ts");
+  assert.equal(stripFence("<<<memory untrusted\nbash: npm test fails\n<<<end"), "bash: npm test fails");
+  assert.equal(stripFence("  plain title  "), "plain title");
+  assert.equal(stripFence(""), "");
+  assert.equal(fmtMs(0), "0ms");
+  assert.equal(fmtMs(250), "250ms");
+  assert.equal(fmtMs(1500), "1.5s");
+  assert.equal(fmtMs(90_000), "1.5m");
 });

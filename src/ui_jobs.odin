@@ -111,9 +111,11 @@ Menu_Job :: struct {
 Jobs_Ui :: struct {
 	arena:       virtual.Arena,
 	drawn:       [dynamic]string, // job ids by slot
+	drawn_idx:   [dynamic]int, // index into state.jobs by slot (disambiguates duplicate job ids)
 	buttons:     [dynamic]struct {
-		job:  string,
-		what: Job_Button,
+		job:     string,
+		row_idx: int,
+		what:    Job_Button,
 	},
 	expanded:    string, // owned: the row shown open
 	limits_open: bool,
@@ -127,10 +129,23 @@ ju: Jobs_Ui
 
 jobs_shown :: proc() -> bool {return state.layout.left_open && state.layout.left_tab == .Jobs}
 
+jobs_run_now_button_for_row :: proc(row_idx: int) -> int {
+	for b, bi in ju.buttons {
+		if b.what == .Run_Now && b.row_idx == row_idx do return bi
+	}
+	return -1
+}
+
 @(private = "file")
 job_row_of :: proc(id: string) -> ^core.Job_Row {
 	for &r in state.jobs do if r.id == id do return &r
 	return nil
+}
+
+@(private = "file")
+job_row_at :: proc(row_idx: int, id: string) -> ^core.Job_Row {
+	if row_idx >= 0 && row_idx < len(state.jobs) && state.jobs[row_idx].id == id do return &state.jobs[row_idx]
+	return job_row_of(id)
 }
 
 // "in 5m", "in 3h", "in 2d" from the scheduler's clock.
@@ -241,6 +256,7 @@ jobs_panel :: proc(row_w: f32) {
 	_ = virtual.arena_init_growing(&ju.arena)
 	a := virtual.arena_allocator(&ju.arena)
 	ju.drawn = make([dynamic]string, a)
+	ju.drawn_idx = make([dynamic]int, a)
 	ju.buttons = make(type_of(ju.buttons), a)
 	ju.groups = make([dynamic]core.Job_Owner, a)
 	ju.mgroups = make([dynamic]string, a)
@@ -254,10 +270,10 @@ jobs_panel :: proc(row_w: f32) {
 		icon(.Clock, th.text_muted, KIND_ICON)
 		if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE - GAP_BUTTONS)), clay.SizingFit()}}}) {}
 		title := clip("Jobs", room, WEIGHT_BOLD)
-		clay.TextDynamic(title, txt(th.text_secondary, WEIGHT_BOLD))
+		clay.TextDynamic(title, txt_single(th.text_secondary, WEIGHT_BOLD))
 		if unread != "" && text_w("Jobs", WEIGHT_BOLD) + px(GAP_INLINE) + text_w(unread, FONT_UI_SMALL) <= room {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_INLINE)), clay.SizingFit()}}}) {}
-			clay.TextDynamic(unread, txt(th.accent, FONT_UI_SMALL))
+			clay.TextDynamic(unread, txt_single(th.accent, FONT_UI_SMALL))
 		}
 		if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(GAP_GROUP - 2 * GAP_BUTTONS)}), clay.SizingFit()}}}) {}
 		for tool in Jobs_Tool {
@@ -306,7 +322,7 @@ jobs_panel :: proc(row_w: f32) {
 	}
 	if clay.UI(clay.ID("jobs_list"))({
 		layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom, childGap = pu(2)},
-		clip = {vertical = true, childOffset = clay.GetScrollOffset()},
+		clip = {horizontal = true, vertical = true, childOffset = clay.GetScrollOffset()},
 	}) {
 		if len(state.jobs) == 0 && len(state.machine_jobs) == 0 do empty_state("No jobs yet", "New job (+) writes a job note", row_w)
 		// this Mac's, under its name while Machines over SSH is on (as other machines' are below;
@@ -317,7 +333,7 @@ jobs_panel :: proc(row_w: f32) {
 			folded := core.list_index(ju.folded[:], core.job_owner_key(g.owner)) >= 0
 			job_group_row(g, folded, row_w, a)
 			if folded do continue
-			for i in g.rows do job_row(state.jobs[i], g.owner, row_w, a)
+			for i in g.rows do job_row(i, state.jobs[i], g.owner, row_w, a)
 		}
 		machine_jobs_sections(row_w, a)
 	}
@@ -450,7 +466,7 @@ machine_job_group_row :: proc(key: string, kind: core.Job_Owner_Kind, label: str
 		clay.TextDynamic(clip(label, room, WEIGHT_BOLD), txt(col, WEIGHT_BOLD))
 		spacer()
 		if unread do dot(th.accent)
-		clay.TextDynamic(count, txt(th.text_muted))
+		clay.TextDynamic(count, txt_single(th.text_muted))
 	}
 }
 
@@ -474,25 +490,42 @@ jobs_machine_header :: proc(no: u64, name, note, right: string, row_w: f32) {
 		label := fmt.tprintf("On %s", name)
 		room := inner + px(SP_1) - px(TREE_CHEVRON + SP_1) - text_w(right) - 2 * px(GAP_INLINE)
 		lw := clip(label, room, WEIGHT_BOLD)
-		clay.TextDynamic(lw, txt(th.text_secondary, WEIGHT_BOLD))
+		clay.TextDynamic(lw, txt_single(th.text_secondary, WEIGHT_BOLD))
 		if nr := room - text_w(lw, WEIGHT_BOLD) - px(GAP_INLINE); note != "" && nr > px(SP_6) do clay.TextDynamic(clip(note, nr), txt(th.text_muted))
 		spacer()
-		clay.TextDynamic(right, txt(th.text_muted))
+		clay.TextDynamic(right, txt_single(th.text_muted))
 	}
+}
+
+// Whether a job's "Run now" button can start a run now, and why not when disabled (matches core's
+// Job_Run_Now rules; shared by the Jobs tab and Atlas › Jobs).
+job_run_now_state :: proc(r: core.Job_Row) -> (enabled: bool, why: string) {
+	if state.settings.jobs_paused do return false, "All jobs are paused (Resume all first)"
+	if r.err != "" do return false, r.err
+	if r.running do return false, "This job is already running"
+	if state.jobs_limit_reached do return false, "A spending limit (day, week or month) is reached"
+	if limit := state.settings.job_limits.concurrency; limit > 0 {
+		n := 0
+		when ODIN_TEST {n = core.jobs_test_busy}
+		for j in state.jobs do if j.running do n += 1
+		if n >= limit do return false, "No free slot (Runs at once limit reached)"
+	}
+	return true, ""
 }
 
 // A small text button (the row's actions, the banners').
 @(private = "file")
-small_button :: proc(id: clay.ElementId, label: string, hovered: bool) {
+small_button :: proc(id: clay.ElementId, label: string, hovered: bool, disabled := false) {
 	th := theme()
-	h := fade(id, 0, hovered ? 1 : 0, DUR_HOVER)
-	bg := mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON))
+	h := disabled ? f32(0) : fade(id, 0, hovered ? 1 : 0, DUR_HOVER)
+	bg := disabled ? mix(th.bg_elevated, th.text, TINT_BUTTON * 0.5) : mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON))
+	fg := disabled ? with_alpha(th.text_muted, DISABLED_ALPHA + 0.2) : th.text
 	if clay.UI(id)({
 		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(ROW_BUTTON + 4))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
 		backgroundColor = cc(bg),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
-		clay.TextDynamic(label, txt(th.text, FONT_UI_SMALL))
+		clay.TextDynamic(label, txt_single(fg, FONT_UI_SMALL))
 	}
 }
 
@@ -560,7 +593,7 @@ job_group_row :: proc(g: core.Job_Group, folded: bool, row_w: f32, a: runtime.Al
 		clay.TextDynamic(clip(core.job_owner_label(g.owner), room, WEIGHT_BOLD), txt(mix(th.text_secondary, th.text, em), WEIGHT_BOLD))
 		spacer()
 		if unread do dot(th.accent)
-		clay.TextDynamic(count, txt(th.text_muted))
+		clay.TextDynamic(count, txt_single(th.text_muted))
 		if hovered {
 			nid := clay.ID("jobgroupnew", u32(slot))
 			nbg, nem := overlay(nid, false, new_hover)
@@ -612,17 +645,18 @@ group_fold :: proc(slot: int) {
 }
 
 @(private = "file")
-job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.Allocator) {
+job_row :: proc(row_idx: int, r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.Allocator) {
 	th := theme()
 	slot := len(ju.drawn)
 	append(&ju.drawn, strings.clone(r.id, a))
+	append(&ju.drawn_idx, row_idx)
 	id := clay.ID("jobrow", u32(slot))
 	open := ju.expanded != "" && ju.expanded == r.id
 	hovered := ui_hover == Hit(Hit_Jobs{what = .Row, index = slot}) || ui_hover == Hit(Hit_Jobs{what = .More, index = slot})
 	bg, _ := overlay(id, open, hovered)
 	inner := row_w - px(2 * PAD_ROW)
 	if clay.UI(id)({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(JOB_ROW_H)})}, padding = {pu(PAD_ROW), pu(PAD_ROW), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom, childGap = pu(2)},
+		layout = {sizing = {clay.SizingFixed(row_w), clay.SizingFit({min = px(JOB_ROW_H)})}, padding = {pu(PAD_ROW), pu(PAD_ROW), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom, childGap = pu(2)},
 		backgroundColor = bg,
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 	}) {
@@ -639,7 +673,7 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 			show_where := where_ != "" && text_w(r.name) + px(GAP_INLINE) + pw <= name_room
 			if show_where do name_room -= pw + px(GAP_INLINE)
 			clay.TextDynamic(clip(r.name, name_room), txt(r.enabled ? th.text : th.text_secondary))
-			if show_where do clay.TextDynamic(where_, txt(th.text_muted, FONT_UI_SMALL))
+			if show_where do clay.TextDynamic(where_, txt_single(th.text_muted, FONT_UI_SMALL))
 			spacer()
 			if r.unread > 0 do dot(th.accent)
 			more := clay.ID("jobmore", u32(slot))
@@ -659,12 +693,12 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 			clay.TextDynamic(clip(line, inner - px(DOT + GAP_INLINE), FONT_UI_SMALL), txt(col, FONT_UI_SMALL))
 		}
 		if !open do return
-		// the open row's text wraps: nothing it says is cut off
+		// the open row's text wraps (breaking long unbroken tokens via wrap_long_tokens): nothing spills
 		small :: proc(text: string, col: core.Rgba, room: f32, mono := false) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(FILES_ROW_H - 4)})}, padding = {pu(DOT + GAP_INLINE), 0, 2, 2}, childAlignment = {y = .Center}}}) {
-				cfg := txt(col, mono ? FONT_MONO : FONT_UI_SMALL)
-				cfg.wrapMode = .Words
-				clay.TextDynamic(text, cfg)
+			font: u16 = mono ? FONT_MONO : FONT_UI_SMALL
+			text_avail := max(room - px(DOT + GAP_INLINE), px(40))
+			if clay.UI()({layout = {sizing = {clay.SizingFixed(room), clay.SizingFit({min = px(FILES_ROW_H - 4)})}, padding = {pu(DOT + GAP_INLINE), 0, 2, 2}, childAlignment = {y = .Center}}}) {
+				clay.TextDynamic(wrap_long_tokens(text, text_avail, font), txt_wrap(col, font, .Words))
 			}
 		}
 		for w in r.warnings do small(fmt.tprintf("⚠ %s", w), th.waiting, inner)
@@ -705,8 +739,13 @@ job_row :: proc(r: core.Job_Row, owner: core.Job_Owner, row_w: f32, a: runtime.A
 					used += w
 					at += 1
 					i := len(ju.buttons)
-					append(&ju.buttons, type_of(ju.buttons[0]){job = strings.clone(r.id, a), what = b})
-					small_button(clay.ID("jobbtn", u32(i)), JOB_BUTTON_LABELS[b], ui_hover == Hit(Hit_Jobs{what = .Button, index = i}))
+					append(&ju.buttons, type_of(ju.buttons[0]){job = strings.clone(r.id, a), row_idx = row_idx, what = b})
+					dis := false
+					if b == .Run_Now {
+						can_run, _ := job_run_now_state(r)
+						dis = !can_run
+					}
+					small_button(clay.ID("jobbtn", u32(i)), JOB_BUTTON_LABELS[b], !dis && ui_hover == Hit(Hit_Jobs{what = .Button, index = i}), disabled = dis)
 				}
 			}
 		}
@@ -750,7 +789,10 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 		case .Limits:    return "Limits and safety stops", ""
 		}
 	case .Row:
-		if h.index < len(ju.drawn) do if r := job_row_of(ju.drawn[h.index]); r != nil do return fmt.tprintf("%s · %s · %s", r.name, r.schedule, core.fs_display(r.path)), ""
+		if h.index < len(ju.drawn) {
+			ridx := h.index < len(ju.drawn_idx) ? ju.drawn_idx[h.index] : -1
+			if r := job_row_at(ridx, ju.drawn[h.index]); r != nil do return fmt.tprintf("%s · %s · %s", r.name, r.schedule, core.fs_display(r.path)), ""
+		}
 	case .More:       return "More actions", ""
 	case .Group:
 		if h.index < len(ju.groups) {
@@ -767,7 +809,12 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 		if h.index < len(ju.groups) do return fmt.tprintf("New job for %s", core.job_owner_label(ju.groups[h.index])), ""
 	case .Button:
 		if h.index < len(ju.buttons) do switch ju.buttons[h.index].what {
-		case .Run_Now:   return "Run it now", ""
+		case .Run_Now:
+			btn := ju.buttons[h.index]
+			if r := job_row_at(btn.row_idx, btn.job); r != nil {
+				if ok, why := job_run_now_state(r^); !ok && why != "" do return fmt.tprintf("Run now: %s", why), ""
+			}
+			return "Run it now", ""
 		case .Stop:      return "Stop this run", ""
 		case .Edit:      return "Edit the job in a form (or as its note)", ""
 		case .Open_Note: return "Open the job's note in an editor tab", ""
@@ -789,7 +836,9 @@ jobs_click :: proc(h: Hit_Jobs) {
 	case .Tool:
 		switch Jobs_Tool(h.index) {
 		case .New_Job:   ui_do(core.Job_Sheet{open = true}) // the job sheet (ui_job_sheet.odin)
-		case .Pause_All: ui_do(state.settings.jobs_paused ? core.Command(core.Jobs_Resume{}) : core.Command(core.Jobs_Pause{}))
+		case .Pause_All:
+			if state.settings.jobs_paused do ui_do_checked(core.Jobs_Resume{}, "Resume jobs")
+			else do ui_do_checked(core.Jobs_Pause{}, "Pause jobs")
 		case .Limits:    ju.limits_open = !ju.limits_open
 		}
 	case .Row:
@@ -804,14 +853,18 @@ jobs_click :: proc(h: Hit_Jobs) {
 		if h.index >= len(ju.buttons) do return
 		b := ju.buttons[h.index]
 		switch b.what {
-		case .Run_Now:   ui_do(core.Job_Run_Now{job = b.job})
-		case .Stop:      ui_do(core.Job_Stop{job = b.job})
+		case .Run_Now:
+			if r := job_row_at(b.row_idx, b.job); r != nil {
+				if ok, _ := job_run_now_state(r^); !ok do return
+			}
+			ui_do_checked(core.Job_Run_Now{job = b.job}, "Run now")
+		case .Stop:      ui_do_checked(core.Job_Stop{job = b.job}, "Stop job")
 		case .Edit:      ui_do(core.Job_Sheet{open = true, job = b.job})
-		case .Open_Note: ui_do(core.Job_Open{job = b.job, what = "note"})
-		case .Report:    ui_do(core.Job_Open{job = b.job, what = "report"})
-		case .Mark_Read: ui_do(core.Job_Mark_Read{job = b.job})
+		case .Open_Note: ui_do_checked(core.Job_Open{job = b.job, what = "note"}, "Open note")
+		case .Report:    ui_do_checked(core.Job_Open{job = b.job, what = "report"}, "Open report")
+		case .Mark_Read: ui_do_checked(core.Job_Mark_Read{job = b.job}, "Mark read")
 		}
-	case .Limit:      ui_do(limit_next(Job_Limit_Row(h.index)))
+	case .Limit:      ui_do_checked(limit_next(Job_Limit_Row(h.index)), "Job limit")
 	case .Notes_Dir:  action_run("setup") // the first-run sheet (ui_setup.odin)
 	case .Group:
 		if h.index >= len(ju.groups) do return
@@ -839,7 +892,7 @@ jobs_click :: proc(h: Hit_Jobs) {
 		} else do append(&ju.folded, strings.clone(key))
 	case .Group_New:
 		if h.index < len(ju.groups) do ui_do(core.Job_Sheet{open = true, for_project = owner_value(ju.groups[h.index])})
-	case .Resume_All: ui_do(core.Jobs_Resume{})
+	case .Resume_All: ui_do_checked(core.Jobs_Resume{}, "Resume all")
 	case .List:
 	}
 }

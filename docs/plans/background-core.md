@@ -1119,7 +1119,8 @@ and E's last commit flips the default after D merges. Elapsed: about **6–7.5 w
   core saves on launchd's SIGTERM, the in-process window in its cleanup). `-[NSApp terminate:]`
   reaches it through an `applicationShouldTerminate:` added to sokol's delegate at run time; a
   quit Apple event with a reason is logout, restart or shutdown. The first ⌘Q's notice is a
-  one-time alert (`<data>/background-core-noticed`).
+  one-time bar in the window, never a modal alert (`src/quit_notice.odin`;
+  `<data>/background-core-noticed`).
 - **Reconnect, not quit:** when `core.sock` closes, the window dials again, launching a core every
   second while none answers (≤ 15 s, blocking the main thread meanwhile), then drops its terminal
   copies and facts and takes a fresh `state.full`. A stopping core lets its window go last, after

@@ -1224,9 +1224,10 @@ Session_Stats_Acc :: struct {
 	max_err_streak:              int,
 	cur_ident_streak:            int,
 	max_identical_call_streak:   int,
-	interrupts:                  int,
-	interrupt_counted_this_turn: bool,
-	failed_then_succeeded:       int,
+	interrupts:                     int,
+	interrupt_counted_this_turn:    bool,
+	had_tool_err_since_user_prompt: bool,
+	failed_then_succeeded:          int,
 	repeated_prompts:            int,
 	edited_files:                [2]string,
 	edited_file_count:           int,
@@ -1584,16 +1585,39 @@ stats_normalize_prompt :: proc(raw: string, alloc: runtime.Allocator) -> string 
 }
 
 @(private = "file")
-stats_record_user_prompt :: proc(acc: ^Session_Stats_Acc, raw_txt: string, alloc: runtime.Allocator) {
+stats_prompt_is_concise_correction :: proc(raw_txt: string) -> bool {
+	trimmed := strings.trim_space(raw_txt)
+	if trimmed == "" || len(trimmed) > 280 do return false
+	low := strings.to_lower(trimmed, context.temp_allocator)
+	for pref in ([]string{
+		"no,", "no ", "nope", "wrong", "don't ", "dont ", "do not ",
+		"stop", "actually,", "actually ", "not that", "that's wrong", "thats wrong",
+		"instead,", "instead ", "you missed", "you forgot",
+	}) {
+		if strings.has_prefix(low, pref) do return true
+	}
+	for sub in ([]string{
+		"instead of", "wrong file", "wrong path", "wrong command", "try again",
+	}) {
+		if strings.contains(low, sub) do return true
+	}
+	return false
+}
+
+@(private = "file")
+stats_record_user_prompt :: proc(acc: ^Session_Stats_Acc, raw_txt: string, alloc: runtime.Allocator) -> (is_correction: bool) {
 	// A new real user prompt starts a fresh turn for interrupt deduplication.
 	acc.interrupt_counted_this_turn = false
+	had_err := acc.had_tool_err_since_user_prompt
+	acc.had_tool_err_since_user_prompt = false
 	norm := stats_normalize_prompt(raw_txt, alloc)
-	if norm == "" do return
+	if norm == "" do return false
 	if acc.last_user_prompt != "" && norm == acc.last_user_prompt {
 		acc.repeated_prompts += 1
-	} else {
-		acc.last_user_prompt = norm
+		return true
 	}
+	acc.last_user_prompt = norm
+	return had_err && stats_prompt_is_concise_correction(raw_txt)
 }
 
 @(private = "file")
@@ -1761,9 +1785,8 @@ memory_build_episode_summary :: proc(
 }
 
 @(private = "file")
-stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false, benign_miss := false) {
+stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool_name: string, is_err: bool, out_text: string, alloc: runtime.Allocator, codex_mode := false, benign_miss := false) -> (key: string) {
 	err_now := !benign_miss && (is_err || (codex_mode ? stats_codex_output_looks_error(out_text) : review_output_looks_error(out_text)))
-	key := ""
 	if call_id != "" {
 		key = acc.call_sig_by_id[call_id]
 	}
@@ -1772,6 +1795,7 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 	}
 	if err_now {
 		acc.tool_err_count += 1
+		acc.had_tool_err_since_user_prompt = true
 		acc.cur_err_streak += 1
 		if acc.cur_err_streak > acc.max_err_streak {
 			acc.max_err_streak = acc.cur_err_streak
@@ -1789,11 +1813,48 @@ stats_record_tool_result :: proc(acc: ^Session_Stats_Acc, call_id, fallback_tool
 			acc.failed_then_succeeded += 1
 		}
 	}
+	return key
+}
+
+// Recounts session_stats after `tool_tracker_finalize` demoted zero-cost probes, with the streaming
+// path's rules: a demoted row counts like a benign miss, and failed_then_succeeded is keyed on
+// `stats_canonical_tool_sig` (the `stats_key` stamped on each row).
+@(private = "file")
+stats_recompute_from_tracker :: proc(acc: ^Session_Stats_Acc, tr: ^Tool_Call_Tracker) {
+	if tr.probes_demoted <= 0 do return
+	// Exact: demotion only touches retained rows, each counted once as an error while streaming.
+	acc.tool_err_count = max(acc.tool_err_count - tr.probes_demoted, 0)
+	// Trimmed rows no longer cover the whole session, so keep the streaming streak and failed_then_succeeded values.
+	if tr.rows_trimmed do return
+	cur_streak := 0
+	max_streak := 0
+	fts := 0
+	failed_sigs := make(map[string]bool, 16, context.temp_allocator)
+	for r in tr.rows {
+		if r.is_error {
+			cur_streak += 1
+			if cur_streak > max_streak do max_streak = cur_streak
+			if r.stats_key != "" && len(failed_sigs) < STATS_FAILED_MAP_CAP {
+				failed_sigs[r.stats_key] = true
+			}
+		} else {
+			cur_streak = 0
+			if r.stats_key != "" && failed_sigs[r.stats_key] {
+				delete_key(&failed_sigs, r.stats_key)
+				fts += 1
+			}
+		}
+	}
+	acc.failed_then_succeeded = fts
+	// An overflow reset the streaming streak at a point rows don't record; keep the streaming streak then.
+	if !tr.saw_overflow {
+		acc.cur_err_streak = cur_streak
+		acc.max_err_streak = max_streak
+	}
 }
 
 @(private = "file")
 stats_attach_tool_tracker :: proc(row: ^Session_Stats_Row, tr: ^Tool_Call_Tracker, partial_scan: bool) {
-	tool_tracker_finalize(tr)
 	row.ended_in_error = tr.ended_in_error
 	row.end_error_sig = tr.end_error_sig
 	row.compaction_count = tr.compaction_count
@@ -2753,7 +2814,11 @@ memory_chunk_claude_transcript :: proc(
 						out_txt = strings.to_string(rb)
 					}
 					_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), "", bool(is_err), out_txt, line_ts_ms, c.turn_idx, c.acc.model)
-					stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+					if stats_err_has_interrupt_or_denial(out_txt) {
+						tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
+					}
+					skey := stats_record_tool_result(&c.acc, string(tid), "", bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+					if n := len(c.tools.rows); n > 0 do c.tools.rows[n - 1].stats_key = skey
 					if collect_turns {
 						memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), "", bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 					}
@@ -2777,8 +2842,11 @@ memory_chunk_claude_transcript :: proc(
 			// Known Claude Code interrupt shapes: `[Request interrupted...]` user lines (below) and
 			// assistant error/interrupted messages carrying interrupt/abort text (Claude's API has no stop_reason:"aborted").
 			is_abort := stats_is_interrupt_text(err_detail) || stats_err_has_interrupt_or_denial(err_detail)
+			if is_abort {
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
+			}
 			stop_err := !is_abort && (bool(is_api_err) || string(err_s) != "" || string(stop_r) == "error")
-			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail)
+			tool_tracker_record_asst_turn(&c.tools, line_ts_ms, tool_use_batch > 0, stop_err, err_detail, c.turn_idx)
 			if txt != "" {
 				tail := len(txt) > 4096 ? txt[len(txt) - 4096:] : txt
 				c.last_asst_text = strings.clone(tail, c.alloc)
@@ -2789,13 +2857,16 @@ memory_chunk_claude_transcript :: proc(
 		if role == "user" {
 			if stats_is_interrupt_text(txt) {
 				stats_record_interrupt(&c.acc)
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 				c.tools.ended_in_error = false
 				c.tools.end_error_sig = ""
 				return true
 			}
 			if transcript_is_automated_notice(txt) do return true
-			stats_record_user_prompt(&c.acc, txt, c.alloc)
 			tool_tracker_record_user_turn(&c.tools, line_ts_ms, c.is_subagent)
+			if stats_record_user_prompt(&c.acc, txt, c.alloc) {
+				tool_tracker_record_user_correction(&c.tools, c.tools.cur_user_turn_idx)
+			}
 			if c.first_prompt == "" do c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 		}
 
@@ -2837,6 +2908,8 @@ memory_chunk_claude_transcript :: proc(
 		chunks, chunks_truncated = memory_emit_turn_chunks(src, title, ctx.turns[:], alloc)
 		memory_emit_tool_chunks(src, title, ctx.tool_turns[:], &chunks, alloc)
 	}
+	tool_tracker_finalize(&ctx.tools)
+	stats_recompute_from_tracker(&ctx.acc, &ctx.tools)
 	stats_row = stats_finalize(&ctx.acc, "claude", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
@@ -2984,6 +3057,7 @@ memory_chunk_pi_transcript :: proc(
 			}
 			if sr, srok := msg["stopReason"].(json.String); srok && sr == "aborted" {
 				stats_record_interrupt(&c.acc)
+				tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 			}
 
 			ms: i64 = 0
@@ -3099,7 +3173,7 @@ memory_chunk_pi_transcript :: proc(
 					sr, _ := msg["stopReason"].(json.String)
 					err_msg, _ := msg["errorMessage"].(json.String)
 					stop_err := string(sr) != "aborted" && (string(sr) == "error" || strings.trim_space(string(err_msg)) != "")
-					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg))
+					tool_tracker_record_asst_turn(&c.tools, entry_ts_ms, call_batch > 0, stop_err, string(err_msg), c.turn_idx)
 					if txt != "" {
 						tail := len(txt) > 4096 ? txt[len(txt) - 4096:] : txt
 						c.last_asst_text = strings.clone(tail, c.alloc)
@@ -3115,13 +3189,16 @@ memory_chunk_pi_transcript :: proc(
 					}
 					if stats_is_interrupt_text(txt) {
 						stats_record_interrupt(&c.acc)
+						tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
 						c.tools.ended_in_error = false
 						c.tools.end_error_sig = ""
 						return true
 					}
 					if transcript_is_automated_notice(txt) do return true
-					stats_record_user_prompt(&c.acc, txt, c.alloc)
 					tool_tracker_record_user_turn(&c.tools, entry_ts_ms, c.is_subagent)
+					if stats_record_user_prompt(&c.acc, txt, c.alloc) {
+						tool_tracker_record_user_correction(&c.tools, c.tools.cur_user_turn_idx)
+					}
 					if c.first_prompt == "" {
 						c.first_prompt = strings.clone(memory_first_line(txt), c.alloc)
 					}
@@ -3175,7 +3252,11 @@ memory_chunk_pi_transcript :: proc(
 					out_txt = strings.to_string(rb)
 				}
 				_, benign_miss := tool_tracker_record_result(&c.tools, string(tid), string(tname), bool(is_err), out_txt, entry_ts_ms, c.turn_idx, c.acc.model, explicit_dur_ms = explicit_dur_ms)
-				stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+				if stats_err_has_interrupt_or_denial(out_txt) {
+					tool_tracker_record_user_interrupt(&c.tools, c.tools.saw_user_turn ? c.tools.cur_user_turn_idx : c.turn_idx)
+				}
+				skey := stats_record_tool_result(&c.acc, string(tid), string(tname), bool(is_err), out_txt, c.alloc, benign_miss = benign_miss)
+				if n := len(c.tools.rows); n > 0 do c.tools.rows[n - 1].stats_key = skey
 				if collect_turns {
 					memory_tool_record_result(&c.pending_tools, &c.tool_turns, string(tid), string(tname), bool(is_err), out_txt, c.turn_idx, ts_date, c.alloc)
 				}
@@ -3207,6 +3288,8 @@ memory_chunk_pi_transcript :: proc(
 	if ctx.is_subagent && ctx.acc.agent_role == "" {
 		ctx.acc.agent_role = subagent_extract_role_from_path(src.subagent_run != "" ? src.subagent_run : src.path, alloc)
 	}
+	tool_tracker_finalize(&ctx.tools)
+	stats_recompute_from_tracker(&ctx.acc, &ctx.tools)
 	stats_row = stats_finalize(&ctx.acc, "pi", project_path, title, read_stamp.mtime, alloc)
 	stats_row.turn_count = partial_scan ? -1 : ctx.turn_idx
 	stats_row.skipped_oversized_lines = ctx.skipped_oversized_lines
@@ -3269,7 +3352,7 @@ codex_is_path_right_delim :: proc(c: u8) -> bool {
 // Extracts validated Deckhand-managed skill slugs strictly under `<notes_root>/skills/<slug>/SKILL.md`
 // or `<harness-skills>/codex/<slug>/SKILL.md`. Rejects arbitrary repo `skills/`, wrong harnesses,
 // and any path traversal (`..`). Handles spaces in macOS paths (e.g. "Application Support").
-@(private = "file")
+@(private = "package")
 codex_extract_managed_skill_reads :: proc(text: string, roots: []string, dst: ^[dynamic]string, alloc: runtime.Allocator) {
 	if text == "" || len(roots) == 0 || len(dst^) >= CODEX_MAX_USED_SKILLS do return
 	for root in roots {

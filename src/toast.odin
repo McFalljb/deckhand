@@ -119,7 +119,7 @@ toast_layout :: proc(w, h: f32) {
 		backgroundColor = cc(th.bg_elevated),
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 		border = {color = cc(toast.err ? th.error : th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
-		floating = {attachTo = .Root, offset = {max((w - box_w) / 2, 0), max(h - box_h - px(SP_3 * 2), 0)}, zIndex = 29, pointerCaptureMode = .Passthrough},
+		floating = {attachTo = .Root, offset = {max((w - box_w) / 2, 0), max(h - box_h - px(SP_3 * 2), 0)}, zIndex = Z_TOAST, pointerCaptureMode = .Passthrough},
 	}) {
 		clay.TextDynamic(shown, cfg)
 		if action_w > 0 {
@@ -130,7 +130,7 @@ toast_layout :: proc(w, h: f32) {
 				backgroundColor = bg,
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}) {
-				clay.TextDynamic(toast.action, txt(mix(th.accent, th.text, em)))
+				clay.TextDynamic(toast.action, txt_single(mix(th.accent, th.text, em)))
 			}
 		}
 	}

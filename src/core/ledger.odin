@@ -51,6 +51,9 @@ LEDGER_REMOVED_HASH :: "00000000000000000000000000000000000000000000000000000000
 
 LEDGER_MAX_ENTRIES :: 512
 LEDGER_MAX_CHANGES :: 500
+// linked_change_id of every member of a 3+ file group (see Ledger_Change.group_id): never a real change
+// id, so an older build (which follows linked_change_id one hop) refuses to undo a group member alone.
+LEDGER_LINK_POISON :: u64(1) << 62
 LEDGER_ID_MAX :: 256
 LEDGER_PATH_MAX :: 1024
 LEDGER_WHO_MAX :: 128
@@ -147,7 +150,8 @@ Ledger_Change :: struct {
 	diff_summary:     string,
 	ts:               i64,
 	undoable:         bool,
-	linked_change_id: u64, // optional companion change_id (e.g. 2-file memory move) restored together on undo
+	linked_change_id: u64, // optional companion change_id (e.g. 2-file memory move) restored together on undo; LEDGER_LINK_POISON for a 3+ file group
+	group_id:         u64, // 3+ file group (link_group): the batch's first change_id on every member, all restored together on undo
 }
 
 Ledger_Data :: struct {
@@ -789,6 +793,9 @@ write_ledger_change :: proc(b: ^strings.Builder, c: Ledger_Change) {
 	if c.linked_change_id > 0 {
 		strings.write_string(b, `,"linked_change_id":`); strings.write_u64(b, c.linked_change_id)
 	}
+	if c.group_id > 0 {
+		strings.write_string(b, `,"group_id":`); strings.write_u64(b, c.group_id)
+	}
 	strings.write_byte(b, '}')
 }
 
@@ -927,6 +934,10 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 		if lcid, lok := o["linked_change_id"].(json.Integer); lok && lcid > 0 {
 			linked_cid = u64(lcid)
 		}
+		group_id: u64 = 0
+		if gid, gok := o["group_id"].(json.Integer); gok && gid > 0 {
+			group_id = u64(gid)
+		}
 		append(&changes, Ledger_Change {
 			change_id        = u64(cid),
 			entry_id         = strings.clone(string(eid), allocator),
@@ -938,6 +949,7 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 			ts               = i64(ts),
 			undoable         = bool(undo),
 			linked_change_id = linked_cid,
+			group_id         = group_id,
 		})
 	}
 
@@ -1017,6 +1029,7 @@ ledger_append_change_locked :: proc(c: Ledger_Change, a: runtime.Allocator) {
 		ts               = c.ts,
 		undoable         = c.undoable,
 		linked_change_id = c.linked_change_id,
+		group_id         = c.group_id,
 	})
 	if len(ledger_store.data.changes) > LEDGER_MAX_CHANGES {
 		remove_range(&ledger_store.data.changes, 0, len(ledger_store.data.changes) - LEDGER_MAX_CHANGES)
@@ -1035,6 +1048,7 @@ Ledger_Record_Item :: struct {
 	status:       Ledger_Status, // default .Active
 	action:       Ledger_Action, // default .Recorded
 	link_pair:    bool,          // when 2 items in a batch both set link_pair, mutually link their change_ids for paired undo
+	link_group:   bool,          // when every item (>= 2) sets link_group, one undo restores them all: 2 items are stored exactly like link_pair; 3+ get group_id = the first change_id and linked_change_id = LEDGER_LINK_POISON
 }
 
 ledger_record_batch_internal :: proc(
@@ -1256,9 +1270,14 @@ ledger_record_batch_internal :: proc(
 				append(&ledger_store.data.entries, new_entry)
 			}
 
-			linked_cid: u64 = 0
-			if len(prepared) == 2 && prepared[0].item.link_pair && prepared[1].item.link_pair {
+			all_group := len(prepared) >= 2
+			for q in prepared do if !q.item.link_group do all_group = false
+			linked_cid, group_id: u64 = 0, 0
+			if len(prepared) == 2 && (all_group || (prepared[0].item.link_pair && prepared[1].item.link_pair)) {
 				linked_cid = i == 0 ? p.cid + 1 : p.cid - 1
+			} else if all_group {
+				linked_cid = LEDGER_LINK_POISON
+				group_id = prepared[0].cid
 			}
 			ledger_append_change_locked(Ledger_Change {
 				change_id        = p.cid,
@@ -1271,6 +1290,7 @@ ledger_record_batch_internal :: proc(
 				ts               = now,
 				undoable         = !p.is_dir && p.prev_snap != "",
 				linked_change_id = linked_cid,
+				group_id         = group_id,
 			}, a)
 		}
 
@@ -2427,6 +2447,21 @@ apply_ledger_record :: proc(c: Ledger_Record) -> (Result, bool) {
 // over `target_path` (refusing symlinks, devices, directories, and credential/secret paths).
 // If `expected_hash` is non-empty, verifies the streamed SHA-256 against `expected_hash` BEFORE
 // renaming into place. Returns the domain-separated SHA-256 hash of the restored bytes.
+// The deterministic target-path refusals of ledger_restore_backup_file ("" = fine): also run for every
+// target of a linked undo before the first file is restored.
+@(private = "file")
+ledger_restore_target_refusal :: proc(target_path: string, cred: ^Ledger_Cred_Snap) -> string {
+	context.allocator = context.temp_allocator
+	if target_path == "" || !strings.has_prefix(target_path, "/") || strings.index_byte(target_path, 0) >= 0 || len(target_path) > LEDGER_PATH_MAX {
+		return "invalid target path"
+	}
+	if ledger_path_is_secret(target_path, cred, virtual.arena_allocator(&cred.arena)) do return "credential or secret path refused"
+	parent := filepath.dir(target_path)
+	base := filepath.base(target_path)
+	if parent == "" || base == "" || base == "." || base == ".." || strings.index_byte(base, '/') >= 0 do return "invalid target path"
+	return ""
+}
+
 @(private = "file")
 ledger_restore_backup_file :: proc(
 	bdfd: posix.FD,
@@ -2439,19 +2474,10 @@ ledger_restore_backup_file :: proc(
 	if backup_name == "" || !ledger_backup_name_ok(backup_name) {
 		return "", false, "invalid or missing backup snapshot"
 	}
-	if target_path == "" || !strings.has_prefix(target_path, "/") || strings.index_byte(target_path, 0) >= 0 || len(target_path) > LEDGER_PATH_MAX {
-		return "", false, "invalid target path"
-	}
+	if why := ledger_restore_target_refusal(target_path, cred); why != "" do return "", false, why
 	sa := virtual.arena_allocator(&cred.arena)
-	if ledger_path_is_secret(target_path, cred, sa) {
-		return "", false, "credential or secret path refused"
-	}
-
 	parent := filepath.dir(target_path)
 	base := filepath.base(target_path)
-	if parent == "" || base == "" || base == "." || base == ".." || strings.index_byte(base, '/') >= 0 {
-		return "", false, "invalid target path"
-	}
 
 	// Open validated relative backup filename inside <data_dir>/ledger-backups/.
 	cbak := strings.clone_to_cstring(backup_name, context.temp_allocator)
@@ -2573,6 +2599,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	if c.id != "" && len(c.id) > LEDGER_ID_MAX {
 		return fail("invalid ledger id"), false
 	}
+	// Undo since (bulk, no redo, whoever made the changes) is this Mac's user's only, as resuming
+	// learning and applying archival are; one change's Undo stays a paired browser's.
+	if c.since_ts > 0 && c.change_id == 0 && c.id == "" && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {
+		return fail("Undo since is done at your Mac"), false
+	}
 
 	Undo_Target :: struct {
 		id:            string,
@@ -2604,15 +2635,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			return nil
 		}
 
-		append_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, primary_cid: u64) -> string {
-			linked_cid: u64 = 0
-			for ch in ledger_store.data.changes {
-				if ch.change_id == primary_cid {
-					linked_cid = ch.linked_change_id
-					break
-				}
-			}
-			if linked_cid == 0 do return ""
+		append_one_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, linked_cid: u64) -> string {
 			for ch in ledger_store.data.changes {
 				if ch.change_id == linked_cid && ch.undoable {
 					for &e2 in ledger_store.data.entries {
@@ -2633,6 +2656,33 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				}
 			}
 			return "cannot undo move: linked change was superseded"
+		}
+
+		append_linked_if_undoable :: proc(targets: ^[dynamic]Undo_Target, primary_cid: u64) -> string {
+			linked_cid, group_id: u64 = 0, 0
+			for ch in ledger_store.data.changes {
+				if ch.change_id == primary_cid {
+					linked_cid = ch.linked_change_id
+					group_id = ch.group_id
+					break
+				}
+			}
+			if group_id != 0 {
+				// A 3+ file group: every member, all undoable (the first, cid == group_id, must still be
+				// in the ledger: changes are trimmed oldest first, so then none of the group is missing).
+				has_first := false
+				for ch in ledger_store.data.changes {
+					if ch.group_id != group_id do continue
+					if ch.change_id == group_id do has_first = true
+					if ch.change_id == primary_cid do continue
+					if lerr := append_one_linked_if_undoable(targets, ch.change_id); lerr != "" do return lerr
+				}
+				if !has_first do return "cannot undo: part of the linked change group is no longer in the ledger"
+				return ""
+			}
+			if linked_cid == LEDGER_LINK_POISON do return "cannot undo: linked change group was rewritten by an older version"
+			if linked_cid == 0 do return ""
+			return append_one_linked_if_undoable(targets, linked_cid)
 		}
 
 		if c.change_id > 0 {
@@ -2706,7 +2756,19 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				if seen[ch.entry_id] do continue
 				e := find_entry(ch.entry_id)
 				if e == nil || ch.change_id != e.change_id do continue
-				if ch.linked_change_id != 0 {
+				if ch.group_id != 0 || ch.linked_change_id == LEDGER_LINK_POISON {
+					// A 3+ file group is eligible only if every member is (each is appended on its own visit).
+					group_ok := ch.group_id != 0
+					has_first := false
+					for ch2 in ledger_store.data.changes {
+						if !group_ok do break
+						if ch2.group_id != ch.group_id do continue
+						if ch2.change_id == ch.group_id do has_first = true
+						e2 := find_entry(ch2.entry_id)
+						if !ch2.undoable || e2 == nil || e2.change_id != ch2.change_id || e2.prev_snapshot_path == "" do group_ok = false
+					}
+					if !group_ok || !has_first do continue
+				} else if ch.linked_change_id != 0 {
 					partner_ok := false
 					for ch2 in ledger_store.data.changes {
 						if ch2.change_id == ch.linked_change_id && ch2.undoable {
@@ -2756,6 +2818,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			for tgt in targets {
 				if tgt.restore_snap == "" || !ledger_backup_name_ok(tgt.restore_snap) {
 					return fail("paired undo refused: missing backup snapshot"), false
+				}
+				if !(tgt.kind == .Policy && strings.has_prefix(tgt.id, "policy:")) {
+					if why := ledger_restore_target_refusal(tgt.path, &cred); why != "" {
+						return fail(fmt.tprintf("paired undo refused: %s", why)), false
+					}
 				}
 				cbak := strings.clone_to_cstring(tgt.restore_snap, context.temp_allocator)
 				bfd := posix.openat(bdfd, cbak, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})

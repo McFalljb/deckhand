@@ -2,7 +2,7 @@ import { atlasViewOf, type Store } from "../state.ts";
 
 let cancelPending: (() => void) | null = null;
 
-// Opens Atlas on desktop and focuses a specific pinned Atlas_View_Tab (e.g. "skills_rules").
+// Opens Atlas on desktop and focuses a specific pinned Atlas_View_Tab (e.g. "insights").
 // Handles cold start where `set_home` resolves BEFORE the state stream delivers `homeSession`
 // and `tabs:<hid>`: waits for the view tab to appear via `store.subscribe`, sends `focus_tab`
 // once, and cleans up (with a bounded timeout so an interrupted open never leaks a listener).

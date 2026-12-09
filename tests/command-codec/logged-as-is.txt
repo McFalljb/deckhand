@@ -14,6 +14,7 @@ Agy_Install_Step.step
 App_Call.method
 App_Events.topic
 Atlas_Case_Get.case_id
+Atlas_Case_Issue_Draft.case_id
 Atlas_Case_Mute.case_id
 Atlas_Case_Resolve.case_id
 Atlas_Case_Unmute.case_id

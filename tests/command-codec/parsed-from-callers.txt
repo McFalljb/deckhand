@@ -43,6 +43,7 @@ App_Restart.tab_id
 App_Screenshot.rect
 App_Screenshot.tab_id
 Atlas_Case_Get.case_id
+Atlas_Case_Issue_Draft.case_id
 Atlas_Case_Mute.case_id
 Atlas_Case_Mute.days
 Atlas_Case_Mute.reason

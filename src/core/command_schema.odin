@@ -618,6 +618,8 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "atlas_case_resolve", example = `{"type":"atlas_case_resolve","case_id":"case_pc_0123456789ab"}`},
 	{type = "atlas_fix_session_preview", example = `{"type":"atlas_fix_session_preview","case_id":"case_pc_0123456789ab","project_id":3}`},
 	{type = "atlas_fix_session_open", example = `{"type":"atlas_fix_session_open","case_id":"case_pc_0123456789ab","project_id":3,"expected_prompt_hash":"9f2c0e…"}`},
+	{type = "atlas_case_issue_draft", example = `{"type":"atlas_case_issue_draft","case_id":"case_pc_0123456789ab"}`},
+	{type = "atlas_health_retry", example = `{"type":"atlas_health_retry"}`},
 	{type = "session_clusters", example = `{"type":"session_clusters","days":30,"min_support":2}`},
 	{type = "rejection_list", example = `{"type":"rejection_list"}`},
 	{type = "rejection_restore", example = `{"type":"rejection_restore","id":"rej_01234567"}`},

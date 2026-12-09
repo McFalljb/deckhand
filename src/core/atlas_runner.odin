@@ -413,6 +413,7 @@ Atlas_Health_Snapshot :: struct {
 	kind:                 string, // "ok" | "auth" | "failures" | "provider"
 	reason:               string,
 	consecutive_failures: int,
+	since_ts:             i64, // unix seconds the pause began (0: not paused, or a provider error)
 }
 
 @(private = "file")
@@ -423,6 +424,7 @@ atlas_health_state: struct {
 	kind:                 Atlas_Health_Kind,
 	fail_model:           string, // heap
 	consecutive_failures: int,
+	paused_ts:            i64, // unix seconds auth_paused_model was set
 }
 
 @(private = "file")
@@ -682,6 +684,7 @@ atlas_health_clear :: proc() {
 	atlas_health_state.fail_model = ""
 	atlas_health_state.kind = .Ok
 	atlas_health_state.consecutive_failures = 0
+	atlas_health_state.paused_ts = 0
 	sync.unlock(&atlas_health_state.mu)
 }
 
@@ -697,6 +700,7 @@ atlas_health_clear_for_model :: proc(model: string) {
 		atlas_health_state.auth_paused_model = ""
 		atlas_health_state.auth_paused_reason = ""
 		atlas_health_state.kind = .Ok
+		atlas_health_state.paused_ts = 0
 	}
 	if atlas_health_state.fail_model == m {
 		delete(atlas_health_state.fail_model, h)
@@ -736,9 +740,11 @@ atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atl
 	hk := atlas_health_state.kind
 	fm := atlas_health_state.fail_model != "" ? strings.clone(atlas_health_state.fail_model, context.temp_allocator) : ""
 	cf := atlas_health_state.consecutive_failures
+	pts := atlas_health_state.paused_ts
 	sync.unlock(&atlas_health_state.mu)
 
 	if apm != "" {
+		snap.since_ts = pts
 		snap.paused = true
 		snap.model = strings.clone(apm, allocator)
 		snap.auth_paused_model = apm
@@ -822,6 +828,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Auth
+		if !was_same do atlas_health_state.paused_ts = time.time_to_unix(time.now())
 		reason := fmt.tprintf("Atlas paused (%s): auth error: %s", m, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
@@ -835,6 +842,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		delete(atlas_health_state.auth_paused_reason, h)
 		atlas_health_state.auth_paused_model = strings.clone(m, h)
 		atlas_health_state.kind = .Failures
+		if !was_same do atlas_health_state.paused_ts = time.time_to_unix(time.now())
 		reason := fmt.tprintf("Atlas paused (%s): %d consecutive failures: %s", m, cf, detail)
 		atlas_health_state.auth_paused_reason = strings.clone(reason, h)
 		if !was_same {
@@ -849,6 +857,25 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 		notify_atlas_warning("atlas-harness-health", notice_title, notice_body)
 	}
 	atlas_live_state_sync()
+}
+
+// Harness Health banner's Retry (spec §3.3.A): clears the pause and the cached provider error so
+// the next background run tries the model again (its first auth error pauses it again at once).
+// Starts no run itself. Switch Model is set_atlas_model.
+Atlas_Health_Retry :: struct {}
+
+atlas_health_retry_apply :: proc(c: Atlas_Health_Retry, caller: Caller) -> (Result, bool) {
+	before := atlas_health_snapshot(context.temp_allocator)
+	atlas_health_clear()
+	pi_provider_clear_review_error()
+	atlas_live_state_sync()
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"retried":true,"was_paused":%v,"model":`, before.paused)
+	json_quote(&b, before.model)
+	strings.write_string(&b, `,"kind":`)
+	json_quote(&b, before.kind)
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, before.paused
 }
 
 REVIEW_RUN_TIMEOUT_DEFAULT :: 120 * time.Second

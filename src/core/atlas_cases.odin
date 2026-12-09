@@ -55,6 +55,11 @@ Atlas_Case_Resolve :: struct {
 	case_id: string,
 }
 
+// Copy / Draft Issue for a deckhand-targeted Case (PR 7): read-only text, never posted anywhere.
+Atlas_Case_Issue_Draft :: struct {
+	case_id: string,
+}
+
 // ---- constants & types ----
 
 ATLAS_CASES_STORE_VERSION :: 1
@@ -1578,6 +1583,28 @@ atlas_cases_write_receipts_json :: proc(b: ^strings.Builder, cases: []Atlas_Case
 	strings.write_string(b, `]}`)
 }
 
+// The honest empty state's data (PR 7): Cases whose fix is applied and waiting for the weekly
+// verification, with the days until its last verdict day (14 days after apply), soonest first.
+@(private = "package")
+atlas_cases_write_verifying_json :: proc(b: ^strings.Builder, cases: []Atlas_Case, now: i64) {
+	rows := make([dynamic]Atlas_Case, 0, 4, context.temp_allocator)
+	for c in cases do if c.status == "applied" && c.applied_ts > 0 do append(&rows, c)
+	slice.sort_by(rows[:], proc(a, b: Atlas_Case) -> bool {
+		if a.applied_ts != b.applied_ts do return a.applied_ts < b.applied_ts
+		return a.case_id < b.case_id
+	})
+	strings.write_byte(b, '[')
+	for c, i in rows {
+		if i > 0 do strings.write_byte(b, ',')
+		left := c.applied_ts + 14 * 86400 - now
+		days_left := left <= 0 ? 0 : int((left + 86399) / 86400)
+		strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
+		strings.write_string(b, `,"title":`); json_quote(b, c.title)
+		fmt.sbprintf(b, `,"applied_ts":%d,"days_left":%d}}`, c.applied_ts, days_left)
+	}
+	strings.write_byte(b, ']')
+}
+
 @(private = "package")
 atlas_cases_write_inventory_json :: proc(b: ^strings.Builder, inv: Atlas_Curator_Inventory) {
 	fmt.sbprintf(b, `{{"skills":%d,"agent_skills":%d,"papercuts":%d,"ts":%d}}`, inv.skills, inv.agent_skills, inv.papercuts, inv.ts)
@@ -2933,6 +2960,8 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	atlas_cases_write_inventory_json(&b, store.curator_inventory)
 	strings.write_string(&b, `,"receipts":`)
 	atlas_cases_write_receipts_json(&b, store.cases[:], now)
+	strings.write_string(&b, `,"verifying":`)
+	atlas_cases_write_verifying_json(&b, store.cases[:], now)
 	strings.write_string(&b, `,"cases":[`)
 	for i in 0 ..< out_count {
 		if i > 0 do strings.write_byte(&b, ',')
@@ -3164,5 +3193,54 @@ atlas_case_resolve_apply :: proc(c: Atlas_Case_Resolve, caller: Caller) -> (Resu
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"resolved":true,"case_id":`); json_quote(&b, cid)
 	strings.write_string(&b, `,"status":"resolved"}`)
+	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// A summary of a deckhand-targeted Case for the user to copy into an issue (spec §4 #6). Read-only:
+// nothing is posted or written. Every field is re-scanned (fail closed) and secret-redacted; no
+// session handles, paths or project names go in (they mean nothing outside this Mac).
+atlas_case_issue_draft_apply :: proc(c: Atlas_Case_Issue_Draft, caller: Caller) -> (Result, bool) {
+	if caller.kind == .Mod do return fail("atlas_case_issue_draft is not allowed for mods"), false
+	cid := strings.trim_space(c.case_id)
+	if cid == "" do return fail("case_id is required"), false
+	item, found, lerr := atlas_cases_get(cid, context.temp_allocator)
+	if lerr != "" do return fail(lerr), false
+	if !found do return fail("case not found"), false
+	if item.target_kind != "deckhand" do return fail("only a deckhand-targeted Case has an issue draft"), false
+	f :: proc(label, raw: string, err: ^string) -> string {
+		if err^ != "" do return ""
+		clean, e := atlas_case_safe_field(label, raw)
+		if e != "" do err^ = e
+		return one_line(clean, context.temp_allocator)
+	}
+	err := ""
+	title := f("title", item.title, &err)
+	summary := f("summary", item.summary, &err)
+	target := f("target_name", item.target_name, &err)
+	what_tried := f("what_tried", item.what_tried, &err)
+	expected := f("expected", item.expected, &err)
+	actual := f("actual", item.actual, &err)
+	cause := f("cause", item.cause, &err)
+	suggested := f("suggested_fix", item.suggested_fix, &err)
+	if err != "" do return fail(err), false
+	if title == "" do title = summary != "" ? summary : fmt.tprintf("Papercut in %s", target)
+
+	bb := strings.builder_make(context.temp_allocator)
+	if summary != "" && summary != title do fmt.sbprintf(&bb, "%s\n\n", summary)
+	if target != "" do fmt.sbprintf(&bb, "**Area:** %s\n", target)
+	if what_tried != "" do fmt.sbprintf(&bb, "**What was tried:** %s\n", what_tried)
+	if expected != "" do fmt.sbprintf(&bb, "**Expected:** %s\n", expected)
+	if actual != "" do fmt.sbprintf(&bb, "**Actual:** %s\n", actual)
+	if cause != "" do fmt.sbprintf(&bb, "**Likely cause:** %s\n", cause)
+	if suggested != "" do fmt.sbprintf(&bb, "**Suggested fix (unverified):** %s\n", suggested)
+	fmt.sbprintf(&bb, "\nSeen in %d session%s", item.distinct_root_sessions, item.distinct_root_sessions == 1 ? "" : "s")
+	if item.friction_minutes > 0 do fmt.sbprintf(&bb, ", about %d min of friction", int(item.friction_minutes + 0.5))
+	strings.write_string(&bb, ". Drafted by Deckhand Atlas from a local Case; review before posting.")
+
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"case_id":`); json_quote(&b, item.case_id)
+	strings.write_string(&b, `,"title":`); json_quote(&b, cut_utf8(title, 200))
+	strings.write_string(&b, `,"body":`); json_quote(&b, strings.to_string(bb))
+	strings.write_string(&b, `,"posted":false}`)
 	return {ok = true, data = strings.to_string(b)}, false
 }

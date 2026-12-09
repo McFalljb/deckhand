@@ -255,7 +255,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	json_quote(&b, hh.kind)
 	strings.write_string(&b, `,"reason":`)
 	json_quote(&b, hh.reason)
-	fmt.sbprintf(&b, `,"consecutive_failures":%d}}`, hh.consecutive_failures)
+	fmt.sbprintf(&b, `,"consecutive_failures":%d,"since_ts":%d}}`, hh.consecutive_failures, hh.since_ts)
 	strings.write_string(&b, `,"weekly_learned":[`)
 	wl_written := 0
 	#reverse for wl in learned {
@@ -275,6 +275,8 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
 	strings.write_string(&b, `,"receipts":`)
 	atlas_cases_write_receipts_json(&b, all_cases[:], time.time_to_unix(time.now()))
+	strings.write_string(&b, `,"verifying":`)
+	atlas_cases_write_verifying_json(&b, all_cases[:], time.time_to_unix(time.now()))
 	strings.write_string(&b, `,"paths":{"user_md":`)
 	json_quote(&b, user_md)
 	strings.write_string(&b, `,"memory_md":`)

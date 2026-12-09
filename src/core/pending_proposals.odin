@@ -1973,6 +1973,40 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 	return
 }
 
+// A proposal's linked Case as its Inbox card shows it: measured cost, clickable sess_#turn
+// citations and what the weekly verification watches (`watching`: the counter and its baseline).
+@(private = "file")
+proposal_write_case_card :: proc(b: ^strings.Builder, c: Atlas_Case) {
+	strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
+	strings.write_string(b, `,"status":`); json_quote(b, c.status)
+	strings.write_string(b, `,"title":`); json_quote(b, c.title)
+	fmt.sbprintf(b, `,"severity_tier":%d,"friction_minutes":%.2f,"distinct_root_sessions":%d,"distinct_projects":%d`,
+		c.severity_tier, c.friction_minutes, c.distinct_root_sessions, c.distinct_projects)
+	strings.write_string(b, `,"evidence_refs":[`)
+	for r, i in c.evidence_refs {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, r)
+	}
+	strings.write_string(b, `],"target_kind":`); json_quote(b, c.target_kind)
+	strings.write_string(b, `,"target_name":`); json_quote(b, c.target_name)
+	fmt.sbprintf(b, `,"core_stamped":%v,"unverified_source":%v`, c.core_stamped && !c.unverified_source, c.unverified_source)
+	strings.write_string(b, `,"counter_query":`); json_quote(b, c.counter_query)
+	fmt.sbprintf(b, `,"baseline_hits":%d,"baseline_uses":%d,"baseline_rate":%.4f`, c.baseline_hits, c.baseline_uses, c.baseline_rate)
+	watching := ""
+	if c.counter_query != "" {
+		switch {
+		case c.baseline_uses > 0:
+			watching = fmt.tprintf("%s (baseline: %d in %d runs)", c.counter_query, c.baseline_hits, c.baseline_uses)
+		case c.distinct_root_sessions > 0:
+			watching = fmt.tprintf("%s (baseline: %d session%s)", c.counter_query, c.distinct_root_sessions, c.distinct_root_sessions == 1 ? "" : "s")
+		case:
+			watching = c.counter_query
+		}
+	}
+	strings.write_string(b, `,"watching":`); json_quote(b, watching)
+	strings.write_byte(b, '}')
+}
+
 // ---- command handlers ----
 
 proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
@@ -2002,6 +2036,15 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	}
 
 	max_out := c.limit > 0 ? min(c.limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
+
+	// The linked Cases, once, for each card's cost, citations and counter (PR 7's Inbox card).
+	linked := make(map[string]Atlas_Case, 8, context.temp_allocator)
+	for p in entries {
+		if p.case_id == "" do continue
+		all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
+		for ac in all_cases do linked[ac.case_id] = ac
+		break
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
@@ -2140,6 +2183,10 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			}
 			strings.write_string(&b, `,"payload":`)
 			_ = pending_proposal_write_v2_payload(&b, p_emit)
+		}
+		if lc, ok := linked[p.case_id]; ok && p.case_id != "" {
+			strings.write_string(&b, `,"case":`)
+			proposal_write_case_card(&b, lc)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}

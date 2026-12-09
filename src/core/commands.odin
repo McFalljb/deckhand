@@ -1022,6 +1022,8 @@ Command :: union {
 	// Self-Improving Harness v3 PR 7: Open Fix Session (atlas_fix_session.odin)
 	Atlas_Fix_Session_Preview,
 	Atlas_Fix_Session_Open,
+	Atlas_Case_Issue_Draft,
+	Atlas_Health_Retry,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -2076,6 +2078,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return atlas_fix_session_preview_apply(c, caller)
 	case Atlas_Fix_Session_Open:
 		return atlas_fix_session_open_apply(c, caller)
+	case Atlas_Case_Issue_Draft:
+		return atlas_case_issue_draft_apply(c, caller)
+	case Atlas_Health_Retry:
+		return atlas_health_retry_apply(c, caller)
 	case Session_Clusters:
 		return session_clusters_apply(c, caller)
 	case Rejection_List:

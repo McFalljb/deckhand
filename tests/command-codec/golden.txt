@@ -13882,6 +13882,70 @@ Atlas_Fix_Session_Open.c	dump	Atlas_Fix_Session_Open{case_id="https://user:pass@
 Atlas_Fix_Session_Open.c	p.wire	=dump
 Atlas_Fix_Session_Open.c	ui.wire	=p.wire
 Atlas_Fix_Session_Open.c	clone	same
+Atlas_Case_Issue_Draft.zero	log	{"type":"atlas_case_issue_draft","case_id":""}
+Atlas_Case_Issue_Draft.zero	red	=log
+Atlas_Case_Issue_Draft.zero	wire	=log
+Atlas_Case_Issue_Draft.zero	var	{"atlas_case_issue_draft":{"case_id":""}}
+Atlas_Case_Issue_Draft.zero	dump	Atlas_Case_Issue_Draft{case_id=""}
+Atlas_Case_Issue_Draft.zero	p.wire	=dump
+Atlas_Case_Issue_Draft.zero	ui.wire	=p.wire
+Atlas_Case_Issue_Draft.zero	clone	same
+Atlas_Case_Issue_Draft.a	log	{"type":"atlas_case_issue_draft","case_id":"s1299 \"q\\\" \n\t ✓"}
+Atlas_Case_Issue_Draft.a	red	=log
+Atlas_Case_Issue_Draft.a	wire	=log
+Atlas_Case_Issue_Draft.a	var	{"atlas_case_issue_draft":{"case_id":"s1299 \"q\\\" \n\t ✓"}}
+Atlas_Case_Issue_Draft.a	dump	Atlas_Case_Issue_Draft{case_id="s1299 \"q\\\" \n\t ✓"}
+Atlas_Case_Issue_Draft.a	p.wire	=dump
+Atlas_Case_Issue_Draft.a	ui.wire	=p.wire
+Atlas_Case_Issue_Draft.a	clone	same
+Atlas_Case_Issue_Draft.b	log	{"type":"atlas_case_issue_draft","case_id":"user:pw@bare1299.example/x"}
+Atlas_Case_Issue_Draft.b	red	=log
+Atlas_Case_Issue_Draft.b	wire	=log
+Atlas_Case_Issue_Draft.b	var	{"atlas_case_issue_draft":{"case_id":"user:pw@bare1299.example/x"}}
+Atlas_Case_Issue_Draft.b	dump	Atlas_Case_Issue_Draft{case_id="user:pw@bare1299.example/x"}
+Atlas_Case_Issue_Draft.b	p.wire	=dump
+Atlas_Case_Issue_Draft.b	ui.wire	=p.wire
+Atlas_Case_Issue_Draft.b	clone	same
+Atlas_Case_Issue_Draft.c	log	{"type":"atlas_case_issue_draft","case_id":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}
+Atlas_Case_Issue_Draft.c	red	=log
+Atlas_Case_Issue_Draft.c	wire	=log
+Atlas_Case_Issue_Draft.c	var	{"atlas_case_issue_draft":{"case_id":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}}
+Atlas_Case_Issue_Draft.c	dump	Atlas_Case_Issue_Draft{case_id="https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}
+Atlas_Case_Issue_Draft.c	p.wire	=dump
+Atlas_Case_Issue_Draft.c	ui.wire	=p.wire
+Atlas_Case_Issue_Draft.c	clone	same
+Atlas_Health_Retry.zero	log	{"type":"atlas_health_retry"}
+Atlas_Health_Retry.zero	red	=log
+Atlas_Health_Retry.zero	wire	=log
+Atlas_Health_Retry.zero	var	{"atlas_health_retry":{}}
+Atlas_Health_Retry.zero	dump	Atlas_Health_Retry{}
+Atlas_Health_Retry.zero	p.wire	=dump
+Atlas_Health_Retry.zero	ui.wire	=p.wire
+Atlas_Health_Retry.zero	clone	same
+Atlas_Health_Retry.a	log	{"type":"atlas_health_retry"}
+Atlas_Health_Retry.a	red	=log
+Atlas_Health_Retry.a	wire	=log
+Atlas_Health_Retry.a	var	{"atlas_health_retry":{}}
+Atlas_Health_Retry.a	dump	Atlas_Health_Retry{}
+Atlas_Health_Retry.a	p.wire	=dump
+Atlas_Health_Retry.a	ui.wire	=p.wire
+Atlas_Health_Retry.a	clone	same
+Atlas_Health_Retry.b	log	{"type":"atlas_health_retry"}
+Atlas_Health_Retry.b	red	=log
+Atlas_Health_Retry.b	wire	=log
+Atlas_Health_Retry.b	var	{"atlas_health_retry":{}}
+Atlas_Health_Retry.b	dump	Atlas_Health_Retry{}
+Atlas_Health_Retry.b	p.wire	=dump
+Atlas_Health_Retry.b	ui.wire	=p.wire
+Atlas_Health_Retry.b	clone	same
+Atlas_Health_Retry.c	log	{"type":"atlas_health_retry"}
+Atlas_Health_Retry.c	red	=log
+Atlas_Health_Retry.c	wire	=log
+Atlas_Health_Retry.c	var	{"atlas_health_retry":{}}
+Atlas_Health_Retry.c	dump	Atlas_Health_Retry{}
+Atlas_Health_Retry.c	p.wire	=dump
+Atlas_Health_Retry.c	ui.wire	=p.wire
+Atlas_Health_Retry.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -14314,6 +14378,8 @@ atlas_case_unmute	parse.digest	1f47c7bd5c663c27 21
 atlas_case_resolve	parse.digest	82c99b30a23c15bb 21
 atlas_fix_session_preview	parse.digest	9557b4702d7d1c8a 31
 atlas_fix_session_open	parse.digest	630bae7123280513 41
+atlas_case_issue_draft	parse.digest	f018b4d6d7246687 21
+atlas_health_retry	parse.digest	d7d0cb41aa06a58c 11
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

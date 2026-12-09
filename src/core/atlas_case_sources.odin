@@ -242,27 +242,45 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 	return n, ""
 }
 
-// Status decision for a source Case seen again by a scan (kept in one place: PR 6 turns the
-// write into a compare-and-set transition). write=false when no new root session appeared (the
-// same set, a reorder or a shrink): the Case and its updated_ts stay untouched. A new root
-// reopens a resolved / verified Case (user- or auto-resolved alike); other statuses are kept.
+// Status decision for a source Case seen by a scan (kept in one place: PR 6 turns the write into
+// a compare-and-set transition). `roots` is the full sorted root set; `newest_ts` the newest
+// evidence time of those roots.
+//   - write=false when no new root session appeared (the same set, a reorder or a shrink): the
+//     Case, its status and updated_ts stay untouched (the caller only advances last_seen_ts).
+//   - Growth is judged against the full set: a key missing from the stored keys counts when the
+//     stored set was not truncated or the key sorts inside the stored range; beyond the 32 stored
+//     keys, a root count above distinct_root_sessions counts too.
+//   - A new root reopens a resolved / verified Case unless its newest evidence is already past
+//     the retire threshold; a pattern whose newest evidence is past it is never created.
 @(private = "package")
-atlas_case_source_next_status :: proc(cur: Atlas_Case, found: bool, roots: []string) -> (status: string, write: bool) {
-	if !found do return "observed", true
-	cmp := roots[:min(len(roots), ATLAS_CASES_MAX_ROOT_SESSIONS)] // the stored set is capped the same way
-	grew := false
-	outer: for k in cmp {
-		for o in cur.root_session_keys do if o == k do continue outer
-		grew = true
-		break
+atlas_case_source_next_status :: proc(cur: Atlas_Case, found: bool, roots: []string, newest_ts: i64 = 0, now_s: i64 = 0) -> (status: string, write: bool) {
+	stale := newest_ts > 0 && now_s > 0 && now_s - newest_ts >= i64(ATLAS_PROB_RESOLVE_DAYS) * 86400
+	if !found {
+		if stale do return "", false
+		return "observed", true
+	}
+	stored := cur.root_session_keys[:]
+	truncated := len(stored) >= ATLAS_CASES_MAX_ROOT_SESSIONS || cur.distinct_root_sessions > len(stored)
+	max_key := ""
+	for k in stored do if k > max_key do max_key = k
+	grew := truncated && len(roots) > cur.distinct_root_sessions
+	if !grew {
+		outer: for k in roots {
+			for o in stored do if o == k do continue outer
+			if truncated && k > max_key do continue // beyond the stored range: may be an old root
+			grew = true
+			break
+		}
 	}
 	if !grew do return cur.status, false
-	if !atlas_case_is_open_status(cur.status) do return "observed", true
+	if !atlas_case_is_open_status(cur.status) && !stale do return "observed", true
 	return cur.status, true
 }
 
 // Upserts one source Case unless it is muted or no new root session appeared; preserves the
 // stored status (investigating / change_ready / applied / ...) and every investigation field.
+// Without a new root, a newer evidence time only advances last_seen_ts (no status, no updated_ts),
+// so a pattern still active in the same sessions is never retired as stale.
 @(private = "file")
 atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64) -> (saved: bool, err: string) {
 	cur := prev
@@ -275,8 +293,11 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	if muted, _, _, _, merr := rejection_case_is_muted(c.case_id, c.current_rate, severity_tier = c.severity_tier, read_only = true); merr != "" || muted {
 		return false, merr
 	}
-	status, write := atlas_case_source_next_status(cur, found, c.root_session_keys[:])
-	if !write do return false, ""
+	status, write := atlas_case_source_next_status(cur, found, c.root_session_keys[:], c.last_seen_ts, now_s)
+	if !write {
+		if found && c.last_seen_ts > cur.last_seen_ts do _, _ = atlas_cases_advance_last_seen(c.case_id, c.last_seen_ts)
+		return false, ""
+	}
 	nc := c
 	nc.status = status
 	nc.first_seen_ts = found ? cur.first_seen_ts : now_s
@@ -416,13 +437,13 @@ atlas_skill_friction_scan :: proc(
 							h.refs = make([dynamic]string, 0, 4, context.temp_allocator)
 							hits[slug] = h
 						}
+						h.last_seen = max(h.last_seen, s.mtime_s) // every session counts for recency
 						seen := false
 						for r in h.roots do if r == root { seen = true; break }
 						if seen do continue
 						append(&h.roots, root)
 						ref := tn.turn_idx == ev ? fmt.tprintf("%s#%d", s.session_id, ev) : fmt.tprintf("%s#%d-%d", s.session_id, tn.turn_idx, ev)
 						if memory_ref_ok(ref) do append(&h.refs, ref)
-						h.last_seen = max(h.last_seen, s.mtime_s)
 					}
 				}
 			}

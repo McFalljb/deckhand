@@ -9,6 +9,7 @@ package core
 // core-stamped papercut Case or a tier-1 Harness / MCP Breakage Case that is not muted, not
 // change_ready / applied / investigating / closed, and seen again since its last investigation).
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -42,9 +43,39 @@ atlas_auto_investigate_release_guard :: proc() {
 	atlas_auto_last_launch_s = 0
 }
 
+@(private = "file")
+atlas_auto_cancelled: map[string]i64 // case_id -> when a user cancelled its investigation (core thread)
+
+// A user cancelled an investigation of this Case: the auto tick leaves it alone for 24h.
+@(private = "package")
+atlas_auto_investigate_note_cancelled :: proc(case_id: string, now_s: i64) {
+	if case_id == "" do return
+	if atlas_auto_cancelled == nil do atlas_auto_cancelled = make(map[string]i64, 8, runtime.heap_allocator())
+	for k, ts in atlas_auto_cancelled {
+		if now_s - ts >= 24 * 3600 {
+			delete_key(&atlas_auto_cancelled, k)
+			delete(k, runtime.heap_allocator())
+			break // at most one per call keeps iteration safe; the map stays small
+		}
+	}
+	if _, have := atlas_auto_cancelled[case_id]; !have {
+		atlas_auto_cancelled[strings.clone(case_id, runtime.heap_allocator())] = now_s
+	} else {
+		atlas_auto_cancelled[case_id] = now_s
+	}
+}
+
+@(private = "file")
+atlas_auto_case_cooling :: proc(case_id: string, now_s: i64) -> bool {
+	ts, have := atlas_auto_cancelled[case_id]
+	return have && now_s - ts < 24 * 3600
+}
+
 atlas_auto_investigate_reset_for_test :: proc() {
 	atlas_auto_last_check_s = 0
 	atlas_auto_last_launch_s = 0
+	for k in atlas_auto_cancelled do delete(k, runtime.heap_allocator())
+	clear(&atlas_auto_cancelled)
 }
 
 @(private = "package")
@@ -77,7 +108,7 @@ atlas_auto_investigate_pick :: proc(now_s: i64) -> (pick: Atlas_Case, ok: bool, 
 	cases, lerr := atlas_cases_list("", "", context.temp_allocator)
 	if lerr != "" do return {}, false, lerr
 	for cs in cases {
-		if !atlas_auto_investigate_case_eligible(cs) do continue
+		if !atlas_auto_investigate_case_eligible(cs) || atlas_auto_case_cooling(cs.case_id, now_s) do continue
 		// Most severe tier first, then the most recently changed Case.
 		if !ok || cs.severity_tier < pick.severity_tier || (cs.severity_tier == pick.severity_tier && cs.updated_ts > pick.updated_ts) {
 			pick, ok = cs, true

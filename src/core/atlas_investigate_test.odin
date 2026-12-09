@@ -1862,3 +1862,179 @@ atlas_typed_staging_fix_brief_clean_rule_dedup_and_citations :: proc(t: ^testing
 	testing.expectf(t, tl.mem_refs == sess, "only the bare session ref is kept (got %q, want %q)", tl.mem_refs, sess)
 	_ = ui
 }
+
+// ---- Round 2 review regressions (Harness v3 PR 4) ----
+
+@(private = "file")
+inv_r2_calls: int // atomic: before-spawn hook entries
+@(private = "file")
+inv_r2_released: int // atomic: hook entry n proceeds once this exceeds n
+
+// Holds the n-th worker before spawning pi until inv_r2_released > n, even after a stop request
+// (so a stopping run stays unharvested while a new request arrives). Hard 30s deadline.
+@(private = "file")
+inv_r2_hook :: proc(r: ^Review_Async_Run) {
+	n := sync.atomic_add(&inv_r2_calls, 1)
+	start := time.tick_now()
+	for sync.atomic_load(&inv_r2_released) <= n && time.tick_since(start) < 30 * time.Second do time.sleep(5 * time.Millisecond)
+}
+
+// Round 2 P2 #2: cancelling and re-investigating during the old run's kill grace keeps the Case
+// `investigating` until the new run ends (the old harvest leaves the status to it).
+@(test)
+atlas_investigate_reinvestigate_during_kill_grace_keeps_status :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r2grace")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	atlas_auto_investigate_reset_for_test(); defer atlas_auto_investigate_reset_for_test()
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+	cid := "case_pc_eeeeeeeeeee1"
+	sid := inv_r1_case(&env, db, cid, 0)
+	inv_r1_fake_pi(&env, sid, "grace")
+
+	sync.atomic_store(&inv_r2_calls, 0)
+	sync.atomic_store(&inv_r2_released, 0)
+	investigate_test_before_spawn = inv_r2_hook
+	defer { sync.atomic_store(&inv_r2_released, 1000); investigate_test_before_spawn = nil }
+	r1 := run_command(Atlas_Investigate{case_id = cid}, Caller{kind = .UI}, request_id = 9701)
+	if !testing.expectf(t, r1.ok && r1.pending, "first run queued: %s", r1.error) do return
+	deadline := time.tick_now()
+	for sync.atomic_load(&inv_r2_calls) < 1 && time.tick_since(deadline) < 10 * time.Second do time.sleep(5 * time.Millisecond)
+	if !testing.expect(t, sync.atomic_load(&inv_r2_calls) >= 1, "first run reached the hook") do return
+	testing.expect(t, atlas_runner_cancel_request(9701, false), "first run cancelled")
+	r2 := run_command(Atlas_Investigate{case_id = cid}, Caller{kind = .UI}, request_id = 9702)
+	if !testing.expectf(t, r2.ok && r2.pending, "re-investigate queued: %s", r2.error) do return
+
+	// The old run ends and is harvested; the new run starts and waits at the hook.
+	sync.atomic_store(&inv_r2_released, 1)
+	deadline = time.tick_now()
+	for sync.atomic_load(&inv_r2_calls) < 2 && time.tick_since(deadline) < 10 * time.Second {
+		_ = review_harvest_finished()
+		time.sleep(5 * time.Millisecond)
+	}
+	if !testing.expect(t, sync.atomic_load(&inv_r2_calls) >= 2, "the new run started after the old harvest") do return
+	mid, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, mid.status, "investigating")
+
+	sync.atomic_store(&inv_r2_released, 2)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "new run finishes")
+	end, _, _ := atlas_cases_get(cid)
+	testing.expectf(t, end.status == "change_ready" && end.investigate_started_ts == 0, "the last run restores (status=%s started=%d)", end.status, end.investigate_started_ts)
+	fin, got := inv_test_find_fin(9702)
+	testing.expectf(t, got && fin.result.ok, "new run answered ok: %s", fin.result.error)
+}
+
+// Round 2 P2 #3: a user who joins a queued auto run and cancels it does not hand the auto tick a
+// quick relaunch: the once-a-day guard stays, and the Case cools down for 24h even without it.
+@(test)
+atlas_auto_investigate_user_cancel_cools_down_case :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r2cancel")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	atlas_auto_investigate_reset_for_test(); defer atlas_auto_investigate_reset_for_test()
+	defer state.settings.atlas_auto_investigate = false
+	state.settings.atlas_auto_investigate = true
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+	cid := "case_pc_eeeeeeeeeee2"
+	sid := inv_r1_case(&env, db, cid, 1)
+	inv_r1_fake_pi(&env, sid, "cancel")
+	now := time.now()._nsec / 1_000_000_000
+
+	occ := atlas_runner_occupy_for_test("test:occupant", .Learn)
+	if !testing.expect(t, occ != nil, "placeholder occupies the slot") do return
+	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), cid)
+	j := run_command(Atlas_Investigate{case_id = cid}, Caller{kind = .UI}, request_id = 9801)
+	testing.expectf(t, j.ok && j.pending, "user joins the auto run: %s", j.error)
+	testing.expect(t, atlas_runner_cancel_request(9801, false), "user cancels")
+	atlas_runner_release_for_test(occ)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "idle")
+
+	testing.expect_value(t, atlas_auto_investigate_tick(now + 600, force = true), "")
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "idle")
+	atlas_auto_investigate_release_guard() // e.g. after a restart of the in-memory guard
+	_, ok, why := atlas_auto_investigate_pick(now + 600)
+	testing.expectf(t, !ok, "the cancelled Case cools down for 24h (%s)", why)
+	_, ok2, why2 := atlas_auto_investigate_pick(now + 25 * 3600)
+	testing.expectf(t, ok2, "eligible again after 24h: %s", why2)
+}
+
+// Round 2 P2 #4: an auto run with no readable evidence marks its Case investigated, so the next
+// pick goes to another eligible Case instead of the same evidence-less one.
+@(test)
+atlas_auto_investigate_no_evidence_case_yields_pick :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r2noev")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	atlas_auto_investigate_reset_for_test(); defer atlas_auto_investigate_reset_for_test()
+	defer state.settings.atlas_auto_investigate = false
+	state.settings.atlas_auto_investigate = true
+	db, oerr := memory_open_db(env.db_path)
+	if !testing.expect(t, oerr == "" && db != nil, "open db") do return
+	defer sq.close(db)
+	b := "case_pc_eeeeeeeeeee3"
+	sid := inv_r1_case(&env, db, b, 2)
+	inv_r1_fake_pi(&env, sid, "noev")
+	refs := make([dynamic]string, 0, 1, context.temp_allocator)
+	append(&refs, "sess_00000000deadbee1#1-2")
+	a := "case_tool_eeeeeeeeeee4"
+	_, _, uerr := atlas_cases_upsert(Atlas_Case{
+		case_id = a, source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_BREAKAGE, status = "observed", title = "breakage without evidence", evidence_refs = refs,
+	})
+	if !testing.expectf(t, uerr == "", "upsert: %s", uerr) do return
+	now := time.now()._nsec / 1_000_000_000
+
+	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), a)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "auto run finishes")
+	ca, _, _ := atlas_cases_get(a)
+	testing.expectf(t, ca.last_investigated_ts > 0 && ca.status == "observed", "no-evidence Case marked investigated (ts=%d status=%s)", ca.last_investigated_ts, ca.status)
+	testing.expect_value(t, atlas_auto_investigate_tick(now + 1, force = true), b)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "second auto run finishes")
+}
+
+// Round 2 P2 #5: a project rule's Inbox signature names its project (repo A never joins repo B's
+// card); global signatures and a card staged under the older project signature stay stable.
+@(test)
+atlas_typed_staging_project_rule_signature_scoped :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("r2rulesig")
+	defer inv_test_teardown(&env)
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	refs := []string{"sess_0123456789abcdef#1-2"}
+	mk :: proc(content, root: string, refs: []string, target := "project") -> Atlas_Typed_Fix {
+		return Atlas_Typed_Fix{kind = "rule_proposal", target = target, content = content, summary = "rule", refs = refs, session_id = "sess-r2", project_root = root, label = "Atlas /learn"}
+	}
+	rb := atlas_stage_typed_fix(mk("Run widget-cli lint before committing.", env.proj_b, refs))
+	if !testing.expectf(t, rb.outcome == "staged" && rb.note == "", "repo B card: %v", rb) do return
+	ra := atlas_stage_typed_fix(mk("Run widget-cli lint before committing.", env.proj_a, refs))
+	testing.expectf(t, ra.outcome == "staged" && ra.note == "" && ra.proposal_id != rb.proposal_id, "repo A gets its own card (A=%v B=%s)", ra, rb.proposal_id)
+
+	rg := atlas_stage_typed_fix(mk("Prefer widget-cli dry runs everywhere.", "", refs, "global"))
+	if testing.expectf(t, rg.outcome == "staged", "global card: %v", rg) {
+		snap, _ := pending_proposals_snapshot(context.temp_allocator)
+		for p in snap do if p.id == rg.proposal_id {
+			testing.expect_value(t, p.signature, proposal_rule_signature("global:AGENTS.md", "Prefer widget-cli dry runs everywhere."))
+		}
+	}
+
+	// A project card staged under the older signature (no project) still dedups for its project.
+	legacy_text := "Keep widget fixtures under testdata."
+	rp, _ := rule_propose_apply(Rule_Propose{target_kind = "project", target_file = "AGENTS.md", project_id = 9001, add_lines = []string{legacy_text}, evidence = "e", why = "w", target_friction = "fixtures"}, Caller{kind = .Control})
+	if !testing.expectf(t, rp.ok, "legacy rule: %s", rp.error) do return
+	legacy_id, _, lerr := pending_proposals_stage(Pending_Proposal{
+		kind = "rule_proposal", signature = proposal_rule_signature("project:AGENTS.md", legacy_text), summary = "legacy", why = "w",
+		rule_text = legacy_text, rule_target = "project:AGENTS.md", rule_id = json_path(rp.data, "proposal_id"), rule_project_root = env.proj_a,
+	}, context.temp_allocator)
+	if !testing.expectf(t, lerr == "", "legacy card: %s", lerr) do return
+	rl := atlas_stage_typed_fix(mk(legacy_text, env.proj_a, refs))
+	testing.expectf(t, rl.proposal_id == legacy_id && rl.note == "already pending", "the older card still matches its own project: %v (want %s)", rl, legacy_id)
+}

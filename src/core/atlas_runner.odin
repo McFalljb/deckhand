@@ -1521,6 +1521,18 @@ atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, re
 	return 0, false, ""
 }
 
+// Whether a run other than `self` with `key` is queued or running (a re-request made while
+// `self` was stopping). Core thread only.
+@(private = "package")
+atlas_runner_key_pending_other :: proc(key: string, self: ^Review_Async_Run) -> bool {
+	if key == "" do return false
+	sync.lock(&review_runner_mu)
+	defer sync.unlock(&review_runner_mu)
+	if review_current_run != nil && review_current_run != self && review_current_run.queue_key == key do return true
+	for q in atlas_runner_queue do if q != self && q.queue_key == key do return true
+	return false
+}
+
 // Finalizes runs refused at dequeue (core thread, outside review_runner_mu).
 @(private = "file")
 atlas_runner_finalize_refused :: proc(refused: []^Review_Async_Run) {

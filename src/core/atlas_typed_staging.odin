@@ -139,14 +139,30 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 		if len(lines) == 0 do return not_staged("rule_proposal has no lines")
 		rule_target := fmt.tprintf("%s:AGENTS.md", tgt)
 		rule_text := strings.join(lines[:], "\n", context.temp_allocator)
-		sig := proposal_rule_signature(rule_target, rule_text, context.temp_allocator)
-		if blocked, reason, rerr := rejection_is_blocked_any_scope(sig, "rule_proposal", rule_text); blocked || rerr != "" {
-			return not_staged(rerr != "" ? fmt.tprintf("rejection check failed: %s", rerr) : (reason != "" ? reason : "suppressed by a previous rejection"))
+		// A project rule's signature names its project, so repo A's proposal never joins repo B's
+		// card. Global signatures are unchanged; a project card staged before this (signature
+		// without the project) still matches when its pending rule is for the same project, and
+		// an exact rejection recorded under that older signature still applies.
+		legacy_sig := proposal_rule_signature(rule_target, rule_text, context.temp_allocator)
+		sig := tgt == "project" ? proposal_rule_signature(fmt.tprintf("project:%d:AGENTS.md", pid), rule_text, context.temp_allocator) : legacy_sig
+		for rs in ([]string{sig, legacy_sig}) {
+			if blocked, reason, rerr := rejection_is_blocked_any_scope(rs, "rule_proposal", rule_text); blocked || rerr != "" {
+				return not_staged(rerr != "" ? fmt.tprintf("rejection check failed: %s", rerr) : (reason != "" ? reason : "suppressed by a previous rejection"))
+			}
+			if sig == legacy_sig do break
 		}
 		// Dedup before rule_propose_apply (which has no duplicate check and counts toward the
 		// 5/week agent cap): an identical Inbox card or pending rule is never proposed again.
 		if snap, serr := pending_proposals_snapshot(context.temp_allocator); serr == "" {
-			for p in snap do if p.kind == "rule_proposal" && p.signature == sig do return {outcome = "staged", kind = p.kind, proposal_id = p.id, note = "already pending"}
+			for p in snap {
+				if p.kind != "rule_proposal" do continue
+				same := p.signature == sig
+				if !same && sig != legacy_sig && p.signature == legacy_sig {
+					rp_old, found, _ := rule_proposal_lookup(p.rule_id, context.temp_allocator)
+					same = found && rp_old.project_id == pid
+				}
+				if same do return {outcome = "staged", kind = p.kind, proposal_id = p.id, note = "already pending"}
+			}
 		} else {
 			return not_staged(serr)
 		}

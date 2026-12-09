@@ -1126,6 +1126,8 @@ atlas_cases_end_investigation :: proc(
 	staged_proposal_id := "",
 	now_override: i64 = 0,
 	record_finding := true,
+	mark_investigated := false, // no verdict, but stamp last_investigated_ts (auto run with no readable evidence)
+	superseded := false, // another run for this Case is queued: leave investigating / pre_investigate_status to it
 ) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, "case_id is required"
@@ -1143,14 +1145,19 @@ atlas_cases_end_investigation :: proc(
 			c.updated_ts = now
 			return atlas_cases_store_save_locked(&store)
 		}
-		if c.status == "investigating" {
+		if c.status == "investigating" && superseded {
+			// The next run restores; a proposal staged by this one is what it returns to.
+			if staged_proposal_id != "" do c.pre_investigate_status = "change_ready"
+		} else if c.status == "investigating" {
 			restore := atlas_case_restore_after_investigation(c)
 			c.status = staged_proposal_id != "" ? "change_ready" : restore
 			c.pre_investigate_status = ""
+			c.investigate_started_ts = 0
 		} else if staged_proposal_id != "" {
 			c.status = "change_ready"
 		}
-		c.investigate_started_ts = 0
+		if c.status != "investigating" do c.investigate_started_ts = 0
+		if verdict == "" && mark_investigated do c.last_investigated_ts = now
 		if verdict != "" && !record_finding {
 			c.last_investigated_ts = now
 		} else if verdict != "" {
@@ -1229,6 +1236,25 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 		}
 	}
 	return false, ""
+}
+
+// Silently advances last_seen_ts (never backwards) without touching status or updated_ts: the
+// recency signal source Cases use for stale retirement.
+@(private = "package")
+atlas_cases_advance_last_seen :: proc(case_id: string, ts: i64) -> (ok: bool, err: string) {
+	cid := strings.trim_space(case_id)
+	if cid == "" || ts <= 0 do return false, ""
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return false, lerr
+	for &c in store.cases {
+		if c.case_id != cid do continue
+		if ts <= c.last_seen_ts do return true, ""
+		c.last_seen_ts = ts
+		return atlas_cases_store_save_locked(&store)
+	}
+	return false, "case not found"
 }
 
 @(private = "package")

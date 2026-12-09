@@ -60,6 +60,12 @@ INVESTIGATE_DATA_END :: "<<<INVESTIGATOR_DATA_END>>>"
 investigator_run_timeout: time.Duration = INVESTIGATOR_RUN_TIMEOUT_DEFAULT
 @(private = "package")
 investigate_test_before_spawn: proc(^Review_Async_Run)
+
+// Worker failures meaning "nothing readable to send" (an auto run marks the Case investigated so
+// the auto pick skips it until a new occurrence arrives).
+INVESTIGATE_NO_EVIDENCE_PROBLEM_MSG :: "no readable transcript occurrences available for this problem"
+INVESTIGATE_NO_EVIDENCE_CASE_MSG :: "this Case has no readable evidence sessions to investigate"
+INVESTIGATE_ALL_EXCLUDED_MSG :: "all occurrences of this problem are in excluded folders (Chats or Home/Atlas)"
 @(private = "file")
 investigate_run_seq: int // atomic
 
@@ -98,6 +104,7 @@ Investigate_Async_Context :: struct {
 	parsed:           bool,
 	dup_note:         string, // fix.content duplicates Loaded / Recall / repo AGENTS.md / a rejection
 	dismissed_mid_run: bool,  // harvest: the Case's linked proposal was dismissed while this run was queued / running
+	superseded:       bool,  // harvest: another run for the same Case is queued / running
 }
 
 Investigate_Evidence_Ref :: struct {
@@ -589,7 +596,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 			seen_roots[root] = true
 			note_proj(&single_proj, &multi_proj, occ.canon_proj != "" ? occ.canon_proj : scope_canonical_repo_root(occ.project_path, context.temp_allocator))
 		}
-		if len(raw_occs) > 0 && len(ctx.sent_windows) == 0 && excluded_n == len(raw_occs) do return fail_prep(r, ctx, label, "all occurrences of this problem are in excluded folders (Chats or Home/Atlas)")
+		if len(raw_occs) > 0 && len(ctx.sent_windows) == 0 && excluded_n == len(raw_occs) do return fail_prep(r, ctx, label, INVESTIGATE_ALL_EXCLUDED_MSG)
 	}
 	if ctx.has_case && len(ctx.sent_windows) == 0 {
 		// Case evidence refs (papercut / recurring_correction / skill_friction / tool Cases whose
@@ -626,8 +633,8 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	}
 	if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
 	if len(ctx.sent_windows) == 0 {
-		if have_problem do return fail_prep(r, ctx, label, "no readable transcript occurrences available for this problem")
-		return fail_prep(r, ctx, label, "this Case has no readable evidence sessions to investigate")
+		if have_problem do return fail_prep(r, ctx, label, INVESTIGATE_NO_EVIDENCE_PROBLEM_MSG)
+		return fail_prep(r, ctx, label, INVESTIGATE_NO_EVIDENCE_CASE_MSG)
 	}
 	if !multi_proj && single_proj != "" do ctx.single_proj = strings.clone(single_proj, a)
 	ctx.evidence_text = strings.clone(strings.to_string(ev_b), a)
@@ -970,19 +977,31 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	ti, to, tt, cost, has_cost := ctx.tok_in, ctx.tok_out, ctx.tok_total, ctx.cost_usd, ctx.has_cost
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, label, "investigate")
+	promoted := ctx.was_auto && !sync.atomic_load(&ctx.is_auto) // a user request joined it
+	no_evidence := ctx.err_msg == INVESTIGATE_NO_EVIDENCE_CASE_MSG || ctx.err_msg == INVESTIGATE_NO_EVIDENCE_PROBLEM_MSG || ctx.err_msg == INVESTIGATE_ALL_EXCLUDED_MSG
 	if ctx.was_auto && !r.runner_spawned {
 		// An auto run that never reached pi spent nothing: refund its reservation (spawn failure).
 		if ctx.auto_reserved_ts > 0 && r.budget_path != "" {
 			_, _ = review_budget_refund_entry(r.budget_path, ctx.auto_reserved_ts, label, "auto_investigate")
 		}
 		// Release the in-memory once-a-day guard when it never got to try (evicted, cancelled,
-		// refused at dequeue, or its reservation failed). A run that tried and failed (no readable
-		// evidence, spawn failure) keeps the guard, so the tick never retries it in a loop.
-		if ctx.err_msg == "" || strings.has_prefix(ctx.err_msg, "auto-investigate skipped") do atlas_auto_investigate_release_guard()
+		// refused at dequeue, its reservation failed) or found no readable evidence (the Case is
+		// then marked investigated, so the next pick skips it). A spawn failure keeps the guard
+		// (no retry loop), and so does a run a user took over.
+		if !promoted && (ctx.err_msg == "" || no_evidence || strings.has_prefix(ctx.err_msg, "auto-investigate skipped")) do atlas_auto_investigate_release_guard()
 	}
-	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "", record_finding := true) {
+	// A user-requested run (on-demand, or an auto run a user joined) that was cancelled: the auto
+	// tick must not relaunch that Case within 24h.
+	if ctx.has_case && r.final_status == "stopped" && !sync.atomic_load(&ctx.is_auto) {
+		atlas_auto_investigate_note_cancelled(ctx.case_id, time.now()._nsec / 1_000_000_000)
+	}
+	// Another run for the same Case is already queued (re-investigate during the kill grace of
+	// this one): it owns the investigating status, so this harvest leaves it in place.
+	ctx.superseded = ctx.has_case && atlas_runner_key_pending_other(r.queue_key, r)
+	mark_no_evidence := ctx.was_auto && no_evidence
+	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "", record_finding := true, mark_investigated := false) {
 		if !ctx.has_case do return
-		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id, record_finding = record_finding)
+		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id, record_finding = record_finding, mark_investigated = mark_investigated, superseded = ctx.superseded)
 	}
 
 	ndjson_out := r.json_mode ? r.stdout_raw : ""
@@ -992,7 +1011,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 		eff_status := r.final_status != "ok" ? r.final_status : "failed"
 		if r.runner_spawned do atlas_health_record_outcome(r.model, eff_status, ndjson_out, msg)
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, eff_status, r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
-		end_case(ctx)
+		end_case(ctx, mark_investigated = mark_no_evidence)
 		return fail(redact_secrets(msg))
 	}
 	if r.ndjson_oversize_dropped && strings.trim_space(ctx.final_text) == "" {

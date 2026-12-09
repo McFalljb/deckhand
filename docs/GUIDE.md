@@ -2756,7 +2756,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   one change for your approval in the Atlas Inbox (a skill step or recovery note on an unlocked
   skill that allows Atlas patches, an AGENTS.md rule through the usual rule limits, a triggered
   lesson, or a fix brief), unless the Case is muted, you rejected the same change before, or the
-  change repeats something already in your memory or the repo's `AGENTS.md`.
+  change repeats something already in your memory or the repo's `AGENTS.md`. That duplicate check
+  for lessons is not yet scoped by project: a lesson Recall already holds for one project can stop
+  Atlas proposing the same lesson for another project, so add it there by hand.
   Opt-in auto-investigation (`set_atlas_auto_investigate`, local user only, off by default, no UI;
   persisted as `atlas_auto_investigate` in workspace settings) lets Deckhand start at most one
   investigation per rolling 24 hours on its own, with the same propose-only rules: it can only stage
@@ -2764,7 +2766,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   Harness Health has not paused your investigator model, and the daily review budget keeps room for
   the investigations you start yourself, and only for a papercut Case Deckhand stamped itself or a
   Harness / MCP Breakage Case that is not muted, not already waiting for your approval or applied,
-  and has a new occurrence since it was last investigated. Turning it off cancels an
+  and has a new occurrence since it was last investigated (a Case with no readable evidence counts
+  as investigated, and a Case whose investigation you cancelled is left alone for 24 hours).
+  Turning it off cancels an
   auto-investigation that is still waiting; asking for that Case yourself turns it into an ordinary
   investigation. Its tokens count as `kind = "auto_investigate"` in `review-budget.json`, reserved
   only once the Case has evidence to send.

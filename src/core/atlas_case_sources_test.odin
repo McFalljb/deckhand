@@ -3,6 +3,7 @@ package core
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -13,6 +14,7 @@ Cs_Env :: struct {
 	root, notes, proj: string,
 	prev_home, prev_home_dir: string,
 	prev_learns, prev_paused: bool,
+	prev_data_env:          string,
 }
 
 @(private = "file")
@@ -31,6 +33,12 @@ cs_setup :: proc(tag: string) -> Cs_Env {
 	}
 	os.make_directory_all(fmt.tprintf("%s/memory/recall", env.notes))
 	os.make_directory_all(env.proj)
+	// Each test gets its own data dir (memory index): the process-wide fake HOME is shared by
+	// every test in the binary, and the correction groups span the whole index.
+	env.prev_data_env = os.get_env("DECKHAND_DATA_DIR", heap)
+	ddir := fmt.tprintf("%s/data", root)
+	os.make_directory_all(ddir)
+	os.set_env("DECKHAND_DATA_DIR", ddir)
 	home_root = root
 	state.settings.home_dir = env.notes
 	state.settings.atlas_learns = true
@@ -43,6 +51,8 @@ cs_setup :: proc(tag: string) -> Cs_Env {
 
 @(private = "file")
 cs_teardown :: proc(env: ^Cs_Env) {
+	if env.prev_data_env != "" do os.set_env("DECKHAND_DATA_DIR", env.prev_data_env)
+	else do os.unset_env("DECKHAND_DATA_DIR")
 	home_root = env.prev_home
 	state.settings.home_dir = env.prev_home_dir
 	state.settings.atlas_learns = env.prev_learns
@@ -318,4 +328,92 @@ atlas_case_sources_reopen_only_on_new_roots_and_stale_retire :: proc(t: ^testing
 	testing.expect_value(t, n, 1)
 	back, _, _ := atlas_cases_get(cid)
 	testing.expectf(t, back.status == "observed" && back.auto_retired_ts == 0, "a new root reopens an auto-retired Case (status=%s auto_retired_ts=%d)", back.status, back.auto_retired_ts)
+}
+
+// Round 2 P2 #1: growth is judged against the full root set, also beyond the 32 stored keys (a
+// new root sorting after them still counts); a shrink that slides an old root into the stored
+// range is not growth.
+@(test)
+atlas_case_source_next_status_full_set_growth :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	all := make([dynamic]string, 0, 41, context.temp_allocator)
+	for i in 0 ..< 40 do append(&all, fmt.tprintf("sess_k%02d", i))
+	stored := make([dynamic]string, 0, 32, context.temp_allocator)
+	for k in all[:ATLAS_CASES_MAX_ROOT_SESSIONS] do append(&stored, k)
+	cur := Atlas_Case{case_id = "case_corr_aaaaaaaaaaaa", status = "resolved", root_session_keys = stored, distinct_root_sessions = 40}
+
+	_, w0 := atlas_case_source_next_status(cur, true, all[:])
+	testing.expect(t, !w0, "the same 40 roots are not growth")
+	grown := make([dynamic]string, 0, 41, context.temp_allocator)
+	for k in all do append(&grown, k)
+	append(&grown, "sess_zz_new") // sorts after every stored key
+	s1, w1 := atlas_case_source_next_status(cur, true, grown[:])
+	testing.expectf(t, w1 && s1 == "observed", "a 41st root sorting last is growth and reopens (write=%v status=%s)", w1, s1)
+	_, w2 := atlas_case_source_next_status(cur, true, all[1:])
+	testing.expect(t, !w2, "a shrink that slides root 33 into the stored range is not growth")
+	inrange := make([dynamic]string, 0, 41, context.temp_allocator)
+	for k in all do append(&inrange, k)
+	append(&inrange, "sess_k15a")
+	slice.sort(inrange[:]) // scans pass the full set sorted
+	_, w3 := atlas_case_source_next_status(cur, true, inrange[:])
+	testing.expect(t, w3, "a new key inside the stored range is growth")
+	three := make([dynamic]string, 0, 3, context.temp_allocator)
+	for k in all[:3] do append(&three, k)
+	small := Atlas_Case{case_id = "case_corr_bbbbbbbbbbbb", status = "observed", root_session_keys = three, distinct_root_sessions = 3}
+	s4, w4 := atlas_case_source_next_status(small, true, []string{"sess_k00", "sess_k01", "sess_k02", "sess_zz_new"})
+	testing.expect(t, w4 && s4 == "observed", "an untruncated set grows by any new key")
+}
+
+// Round 2 P2 #1: ongoing activity in the same root sessions advances last_seen_ts silently (no
+// status or updated_ts change) so the Case is not retired; a pattern whose newest evidence is
+// already past the retire threshold is never created.
+@(test)
+atlas_case_sources_recency_keeps_alive_and_stale_never_created :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("recency")
+	defer cs_teardown(&env)
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	now_s := time.time_to_unix(time.now())
+	corr := "No, don't use npm here, always use pnpm for installing packages"
+
+	// Stale: every root's newest evidence is 10 days old -> no Case.
+	for i in 0 ..< 3 {
+		p := fmt.tprintf("%s/old%d.jsonl", env.proj, i)
+		_, sid := cs_insert_src(db, p, env.proj, "pi", now_s - 10 * 86400 - i64(i) * 60)
+		cs_insert_user_chunk(db, p, sid, corr, 2)
+	}
+	atlas_case_sources_capture()
+	n, _, err := atlas_case_sources_sync(db, now_s, nil, force = true)
+	testing.expectf(t, err == "" && n == 0, "a stale pattern is not created: n=%d err=%s", n, err)
+	c0, _ := atlas_cases_list("", "recurring_correction")
+	testing.expect_value(t, len(c0), 0)
+
+	// Fresh pattern: created. Then the same roots keep producing evidence.
+	paths := make([dynamic]string, 0, 3, context.temp_allocator)
+	for i in 0 ..< 3 {
+		p := fmt.tprintf("%s/old%d.jsonl", env.proj, i)
+		_, _ = cs_insert_src(db, p, env.proj, "pi", now_s - 3600 - i64(i) * 60)
+		append(&paths, p)
+	}
+	n, _, err = atlas_case_sources_sync(db, now_s, nil, force = true)
+	if !testing.expectf(t, err == "" && n == 1, "fresh roots create the Case: n=%d err=%s", n, err) do return
+	cases, _ := atlas_cases_list("", "recurring_correction")
+	if !testing.expect_value(t, len(cases), 1) do return
+	cid := cases[0].case_id
+	before := cases[0]
+	later := now_s + 5 * 86400
+	_, _ = cs_insert_src(db, paths[0], env.proj, "pi", later)
+	n, _, err = atlas_case_sources_sync(db, later, nil, force = true)
+	testing.expectf(t, err == "" && n == 0, "same roots write no Case update: n=%d err=%s", n, err)
+	after, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, after.last_seen_ts, later)
+	testing.expect_value(t, after.updated_ts, before.updated_ts)
+	testing.expect_value(t, after.status, "observed")
+	// 9 days after creation (but 4 after the latest activity): not retired.
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now_s + 9 * 86400, TOOL_CALLS_SCHEMA_VER)
+	testing.expectf(t, serr == "", "sync from problems: %s", serr)
+	alive, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, alive.status, "observed")
 }

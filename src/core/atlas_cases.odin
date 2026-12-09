@@ -1120,10 +1120,30 @@ atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_o
 	return false, "case not found"
 }
 
+// Adds n new occurrences after a no-counter Case's fix to post_hits and returns the running total.
+// Compare-and-set: only while the Case is still applied in the same apply cycle (applied_ts).
 @(private = "package")
+atlas_cases_add_fix_occurrences :: proc(case_id: string, applied_ts: i64, n: int) -> (total: int, ok: bool) {
+	if n <= 0 do return 0, false
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	if lerr != "" do return 0, false
+	for &c in store.cases {
+		if c.case_id != case_id do continue
+		if c.status != "applied" || c.applied_ts != applied_ts do return 0, false
+		c.post_hits += n
+		if wok, _ := atlas_cases_store_save_locked(&store); !wok do return 0, false
+		return c.post_hits, true
+	}
+	return 0, false
+}
+
 // stamp_watermark (an approved fix brief): set the "not now" watermark to the current counts, so the
 // same card is re-offered only on new evidence. applied_change_id 0 (no change made) never replaces
-// an apply by a real change: such a Case is left as it is.
+// an apply by a real change: such a Case is left as it is; on a reopened Case it starts a new window
+// but keeps the earlier real change id.
+@(private = "package")
 atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked_proposal_id := "", applied_ts_override: i64 = 0, stamp_watermark := false) -> (ok: bool, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return false, "case_id is required"
@@ -1145,7 +1165,9 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			c.status = "applied"
 			c.pre_investigate_status = "" // approved while investigating: applied wins over the restore
 			c.applied_ts = now
-			c.applied_change_id = applied_change_id
+			// Change id 0 (a fix brief, nothing changed here) keeps a real change id from an earlier
+			// apply (a reopened Case): its Undo data stays.
+			if applied_change_id != 0 do c.applied_change_id = applied_change_id
 			if linked_proposal_id != "" do c.linked_proposal_id = linked_proposal_id
 			// Reset the baseline on EVERY apply (Spec §3.6.B) so a re-apply never verifies against the
 			// previous cycle. Detector and papercut Cases get an op-scoped baseline recomputed by the

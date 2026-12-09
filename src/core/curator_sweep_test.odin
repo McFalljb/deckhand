@@ -1454,3 +1454,29 @@ curator_sweep_mark_applied_zero_keeps_real_apply :: proc(t: ^testing.T) {
 	testing.expect_value(t, c2.baseline_uses, 0)
 	testing.expect(t, c2.applied_ts > before.applied_ts, "window restarts for a real change")
 }
+
+// A fix brief approved on a reopened Case (regressed after a real change) starts a new verification
+// window but keeps the real change id (its Undo data).
+@(test)
+curator_sweep_mark_applied_zero_on_reopened_keeps_change_id :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-ma0r")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	applied := now - 9 * 86400
+	cid := cs_applied_case(t, "ma0r", "err:y", 5, 100, applied)
+	ok, _ := atlas_cases_set_baseline(cid, applied, 6, 30)
+	testing.expect(t, ok, "baseline saved")
+	wrote, _ := atlas_cases_record_verification(cid, "regressed", "regressed", 9, 10, now_override = now - 86400)
+	testing.expect(t, wrote, "regressed")
+
+	ok2, merr := atlas_cases_mark_applied(cid, 0, "prop_fb", now, stamp_watermark = true)
+	testing.expectf(t, ok2, "mark_applied 0: %s", merr)
+	c := cs_case(cid)
+	testing.expect_value(t, c.status, "applied")
+	testing.expect_value(t, c.applied_change_id, u64(4242))
+	testing.expect_value(t, c.applied_ts, now)
+	testing.expect_value(t, c.baseline_uses, 0)
+	testing.expect_value(t, c.linked_proposal_id, "prop_fb")
+	testing.expect(t, c.dismissed_at_hits > 0, "watermark stamped")
+}

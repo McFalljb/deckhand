@@ -452,12 +452,102 @@ atlas_case_sources_new_root_after_fix_regresses :: proc(t: ^testing.T) {
 	c1, _, _ := atlas_cases_get(cid)
 	testing.expect_value(t, c1.status, "applied")
 
-	// A new root on day 3: a new occurrence after the fix.
+	// One new root on day 3: a correction's evidence time is its transcript's mtime (a session that
+	// kept running looks new), so one root alone never ends verification.
 	add_root(db, &env, 5, corr, now_s + 3 * 86400)
 	n, _, err = atlas_case_sources_sync(db, now_s + 3 * 86400 + 60, nil, force = true)
+	testing.expectf(t, err == "" && n == 1, "new root writes: n=%d err=%s", n, err)
+	c15, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c15.status, "applied")
+	testing.expect_value(t, c15.post_hits, 1) // counted toward the 2 needed
+
+	// A second new root after the grace window: a new occurrence after the fix.
+	add_root(db, &env, 6, corr, now_s + 3 * 86400 + 120)
+	n, _, err = atlas_case_sources_sync(db, now_s + 3 * 86400 + 180, nil, force = true)
 	testing.expectf(t, err == "" && n == 1, "new root writes: n=%d err=%s", n, err)
 	c2, _, _ := atlas_cases_get(cid)
 	testing.expect_value(t, c2.status, "regressed")
 	testing.expect(t, atlas_case_is_open_status(c2.status), "reopened")
 	testing.expect(t, strings.contains(c2.verified_summary, "new occurrence after fix"), c2.verified_summary)
+}
+
+// skill_friction: the early end uses the friction event's own time, not the transcript mtime. A
+// root whose event predates the fix but whose session kept running (mtime after the grace window),
+// dropping out of one scan and coming back, never regresses; a genuinely new event does.
+@(test)
+atlas_case_sources_skill_friction_fix_uses_event_time :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("skfrfix")
+	defer cs_teardown(&env)
+	w, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check`.\n2. Run `widget-cli run`."}, Caller{kind = .UI})
+	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	skills_snapshot_reset_for_test()
+	skill_md := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", env.notes)
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	now_s := time.time_to_unix(time.now()) - 5 * 86400
+	day :: i64(86400)
+	mk :: proc(db: ^sq.DB, env: ^Cs_Env, name, skill_md: string, event_s, mtime_s: i64) -> i64 {
+		p := fmt.tprintf("%s/%s.jsonl", env.proj, name)
+		cs_write_transcript(p, skill_md, false)
+		id, _ := cs_insert_src(db, p, env.proj, "pi", mtime_s)
+		cs_insert_tc(db, id, event_s * 1000, 2, true, false)
+		return id
+	}
+	mk(db, &env, "f1", skill_md, now_s - 600, now_s - 600)
+	id2 := mk(db, &env, "f2", skill_md, now_s - 500, now_s - 500)
+	atlas_case_sources_capture()
+	_, f0, err := atlas_case_sources_sync(db, now_s, nil, force = true)
+	if !testing.expectf(t, err == "" && f0 == 1, "two roots stage one Case: f=%d err=%s", f0, err) do return
+	cases, _ := atlas_cases_list("", "skill_friction")
+	if !testing.expect_value(t, len(cases), 1) do return
+	cid := cases[0].case_id
+	ok, merr := atlas_cases_mark_applied(cid, 0, "prop_fb", now_s)
+	if !testing.expectf(t, ok, "mark_applied: %s", merr) do return
+
+	// f2 drops out for one scan while f3 (event before the fix) appears: the stored set loses f2.
+	st, perr := sq.prepare_any(db, `DELETE FROM tool_calls WHERE source_id = ?1`)
+	if !testing.expectf(t, perr == "" && st != nil, "prepare delete: %s", perr) do return
+	sq.bind_int64(st, 1, id2); _ = sq.step(st); sq.finalize(st)
+	mk(db, &env, "f3", skill_md, now_s - 400, now_s - 400)
+	_, _, err = atlas_case_sources_sync(db, now_s + day, nil, force = true)
+	testing.expect_value(t, err, "")
+	c1, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c1.status, "applied")
+
+	// f2 comes back: same pre-fix event, but its session kept running (mtime day 2).
+	mk(db, &env, "f2", skill_md, now_s - 500, now_s + 2 * day)
+	_, _, err = atlas_case_sources_sync(db, now_s + 2 * day + 60, nil, force = true)
+	testing.expect_value(t, err, "")
+	c2, _, _ := atlas_cases_get(cid)
+	testing.expectf(t, c2.status == "applied", "a pre-fix event in a still-running session never regresses (got %s: %s)", c2.status, c2.verified_summary)
+
+	// A genuinely new friction event after the grace window.
+	mk(db, &env, "f4", skill_md, now_s + 3 * day, now_s + 3 * day)
+	_, _, err = atlas_case_sources_sync(db, now_s + 3 * day + 60, nil, force = true)
+	testing.expect_value(t, err, "")
+	c3, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, c3.status, "regressed")
+}
+
+// The early end applies the stored-range rule: in a truncated stored set (32 of 40 roots), a key
+// beyond the stored range may be an old root and never counts as new on its own.
+@(test)
+atlas_case_source_new_fix_roots_truncated_set :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	all := make([dynamic]string, 0, 41, context.temp_allocator)
+	for i in 0 ..< 40 do append(&all, fmt.tprintf("sess_k%02d", i))
+	stored := make([dynamic]string, 0, 32, context.temp_allocator)
+	for k in all[:ATLAS_CASES_MAX_ROOT_SESSIONS] do append(&stored, k)
+	applied: i64 = 1_000_000
+	cur := Atlas_Case{case_id = "case_skfr_aaaaaaaaaaaa", source_kind = "skill_friction", status = "applied", applied_ts = applied, root_session_keys = stored, distinct_root_sessions = 40}
+	ts := make(map[string]i64, 4, context.temp_allocator)
+	ts["sess_k35"] = applied + 3 * 86400 // beyond the stored range (old root, newly active)
+	testing.expect_value(t, atlas_case_source_new_fix_roots(cur, all[:], ts), 0) // a key beyond the stored range is not new on its own
+	inrange := make([dynamic]string, 0, 41, context.temp_allocator)
+	for k in all do append(&inrange, k)
+	append(&inrange, "sess_k15a")
+	ts["sess_k15a"] = applied + 3 * 86400
+	testing.expect_value(t, atlas_case_source_new_fix_roots(cur, inrange[:], ts), 1) // a new key inside the stored range counts
 }

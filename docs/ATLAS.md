@@ -717,7 +717,11 @@ controlled by the local user from the Atlas Page and CLI.
   evidence; change id 0 never replaces an apply by a real change id). A Case without a counter
   (`atlas_case_has_counter`: no `detector=` query, or a papercut not on a tool or skill) is decided by
   evidence: a new root (Case sources) or report (papercut ingest) dated after `applied_ts + 24h`
-  records `regressed` ("new occurrence after fix", compare-and-set on `applied`); none by day 14
+  records `regressed` ("new occurrence after fix", compare-and-set on `applied`). The date is the
+  event's own time (a `skill_friction` root: its newest failing tool call; a papercut: its report),
+  except for `recurring_correction`, whose index has no turn time: its roots use the transcript mtime
+  and need 2 new roots, tallied across scans in `post_hits` for that apply. A key past a truncated
+  stored set's range never counts as new; none by day 14
   records `inconclusive` with the watermark, and the stale auto-retire then covers it like `observed`.
   Measured verdicts go through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
   persisted; Receipts = verified in the last 14 days); papercut staging never touches an

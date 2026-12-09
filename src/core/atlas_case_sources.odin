@@ -235,7 +235,7 @@ atlas_corrections_upsert :: proc(items: []Atlas_Correction_Item, now_s: i64) -> 
 			title = cut_utf8(fmt.tprintf("Repeated correction: %s", g.text), 160), summary = cut_utf8(g.text, 600),
 			target_kind = "user_preference", distinct_root_sessions = len(rkeys),
 			root_session_keys = rkeys, evidence_refs = erefs, last_seen_ts = last_seen,
-		}, prev, cid == prev.case_id, now_s, newest)
+		}, prev, cid == prev.case_id, now_s, newest, min_new_roots = 2) // newest = transcript mtime (the index has no turn time): one root that kept running is not enough
 		if uerr != "" do return n, uerr
 		if saved do n += 1
 	}
@@ -282,8 +282,9 @@ atlas_case_source_next_status :: proc(cur: Atlas_Case, found: bool, roots: []str
 // Without a new root, a newer evidence time only advances last_seen_ts (no status, no updated_ts),
 // so a pattern still active in the same sessions is never retired as stale.
 @(private = "file")
-// root_ts: newest evidence time per root (for the early end of a fix's verification).
-atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64, root_ts: map[string]i64 = nil) -> (saved: bool, err: string) {
+// root_ts: newest evidence time per root (for the early end of a fix's verification); min_new_roots:
+// new roots past the grace window needed to end it.
+atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool, now_s: i64, root_ts: map[string]i64 = nil, min_new_roots := 1) -> (saved: bool, err: string) {
 	cur := prev
 	found := has_prev
 	if !found {
@@ -313,21 +314,35 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	if uerr != "" do return false, uerr
 	// A fix is being verified and this Case has no counter: a new root whose evidence is dated after
 	// the grace window is a new occurrence after the fix (CAS on applied: reopens as regressed).
-	if found && cur.status == "applied" && cur.applied_ts > 0 && !atlas_case_has_counter(cur) {
-		new_ts: i64 = 0
-		if root_ts == nil {
-			new_ts = c.last_seen_ts
-		} else {
-			outer: for k in c.root_session_keys {
-				for o in cur.root_session_keys do if o == k do continue outer
-				new_ts = max(new_ts, root_ts[k])
+	// New post-grace roots accumulate across scans (post_hits, CAS on this apply) until min_new_roots.
+	if found {
+		if n := atlas_case_source_new_fix_roots(cur, c.root_session_keys[:], root_ts); n > 0 {
+			if total, tok := atlas_cases_add_fix_occurrences(c.case_id, cur.applied_ts, n); tok && total >= max(min_new_roots, 1) {
+				_, _ = atlas_cases_record_verification(c.case_id, "regressed", "regressed: new occurrence after fix", total, 0, now_override = now_s)
 			}
-		}
-		if new_ts > cur.applied_ts + ATLAS_CASE_FIX_GRACE_SECS {
-			_, _ = atlas_cases_record_verification(c.case_id, "regressed", "regressed: new occurrence after fix", 0, 0, now_override = now_s)
 		}
 	}
 	return true, ""
+}
+
+// New roots in a scan that count as occurrences after a no-counter Case's fix: the Case is applied,
+// the root is not in the stored set, and its evidence time (root_ts) is after applied_ts + grace.
+// "New" uses the same rule as atlas_case_source_next_status: beyond a truncated stored set's range a
+// key may be an old root and never counts.
+@(private = "package")
+atlas_case_source_new_fix_roots :: proc(cur: Atlas_Case, roots: []string, root_ts: map[string]i64) -> int {
+	if cur.status != "applied" || cur.applied_ts <= 0 || atlas_case_has_counter(cur) || root_ts == nil do return 0
+	stored := cur.root_session_keys[:]
+	truncated := len(stored) >= ATLAS_CASES_MAX_ROOT_SESSIONS || cur.distinct_root_sessions > len(stored)
+	max_key := ""
+	for k in stored do if k > max_key do max_key = k
+	n := 0
+	outer: for k in roots {
+		for o in stored do if o == k do continue outer
+		if truncated && k > max_key do continue
+		if root_ts[k] > cur.applied_ts + ATLAS_CASE_FIX_GRACE_SECS do n += 1
+	}
+	return n
 }
 
 // ---- skill_friction ----
@@ -336,6 +351,7 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 Atlas_Friction_Session :: struct {
 	session_id, source_path, parent, harness: string,
 	events:                                   [dynamic]int,
+	event_ts:                                 map[int]i64, // turn -> newest tool-call time (s); correction events have none
 	mtime_s:                                  i64,
 }
 
@@ -383,22 +399,23 @@ atlas_skill_friction_scan :: proc(
 ) -> (n: int, err: string) {
 	sessions := make(map[string]^Atlas_Friction_Session, 32, context.temp_allocator)
 	order := make([dynamic]string, 0, 32, context.temp_allocator)
-	add_event :: proc(sessions: ^map[string]^Atlas_Friction_Session, order: ^[dynamic]string, sid, path, parent, harness: string, turn: int, mtime_s: i64) {
+	add_event :: proc(sessions: ^map[string]^Atlas_Friction_Session, order: ^[dynamic]string, sid, path, parent, harness: string, turn: int, mtime_s: i64, event_s: i64 = 0) {
 		if turn < 1 || path == "" do return
 		s, ok := sessions[path]
 		if !ok {
 			if len(order) >= ATLAS_SKILL_FRICTION_MAX_SESSIONS do return
 			s = new(Atlas_Friction_Session, context.temp_allocator)
-			s^ = {session_id = sid, source_path = path, parent = parent, harness = harness, events = make([dynamic]int, 0, 4, context.temp_allocator), mtime_s = mtime_s}
+			s^ = {session_id = sid, source_path = path, parent = parent, harness = harness, events = make([dynamic]int, 0, 4, context.temp_allocator), event_ts = make(map[int]i64, 4, context.temp_allocator), mtime_s = mtime_s}
 			sessions[path] = s
 			append(order, path)
 		}
+		if event_s > 0 do s.event_ts[turn] = max(s.event_ts[turn], event_s)
 		for e in s.events do if e == turn do return
 		if len(s.events) < ATLAS_SKILL_FRICTION_MAX_EVENTS_PER_SESSION do append(&s.events, turn)
 	}
 	since_ms := (now_s - ATLAS_CASE_SOURCES_WINDOW_DAYS * 86400) * 1000
 	st, perr := sq.prepare(ro_db, `
-		SELECT s.session_id, s.path, s.parent_session_id, s.harness, tc.turn_idx, s.mtime_ns
+		SELECT s.session_id, s.path, s.parent_session_id, s.harness, tc.turn_idx, s.mtime_ns, tc.ts_ms
 		FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
 		WHERE tc.is_error = 1 AND tc.is_benign_err = 0 AND tc.is_polling = 0 AND tc.turn_idx >= 1 AND tc.ts_ms >= ?1
 		  AND s.kind = 'transcript' AND ` + TOOL_CALLS_DEDUP_PREDICATE_SQL + `
@@ -411,7 +428,7 @@ atlas_skill_friction_scan :: proc(
 			if !memory_session_id_valid(sid) do continue
 			add_event(&sessions, &order, strings.clone(sid, context.temp_allocator), strings.clone(sq.column_text(st, 1), context.temp_allocator),
 				strings.clone(sq.column_text(st, 2), context.temp_allocator), strings.clone(sq.column_text(st, 3), context.temp_allocator),
-				int(sq.column_int64(st, 4)), sq.column_int64(st, 5) / 1_000_000_000)
+				int(sq.column_int64(st, 4)), sq.column_int64(st, 5) / 1_000_000_000, sq.column_int64(st, 6) / 1000)
 		}
 		sq.finalize(st)
 	}
@@ -461,8 +478,11 @@ atlas_skill_friction_scan :: proc(
 							h.root_ts = make(map[string]i64, 4, context.temp_allocator)
 							hits[slug] = h
 						}
-						h.last_seen = max(h.last_seen, s.mtime_s) // every session counts for recency
-						h.root_ts[root] = max(h.root_ts[root], s.mtime_s)
+						// The friction event's own time (a still-running session's mtime is not evidence);
+						// a correction event has none, so its transcript mtime counts for recency only.
+						ets := s.event_ts[ev]
+						h.last_seen = max(h.last_seen, ets > 0 ? ets : s.mtime_s) // every session counts for recency
+						h.root_ts[root] = max(h.root_ts[root], ets)
 						seen := false
 						for r in h.roots do if r == root { seen = true; break }
 						if seen do continue

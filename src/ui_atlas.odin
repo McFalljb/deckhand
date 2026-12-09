@@ -111,15 +111,9 @@ Atlas_Hit_Kind :: enum u8 {
 	Ledger_Bulk_Undo_Confirm,
 	Ledger_Bulk_Undo_Cancel,
 	Curator_Run,
-	Prob_Days,
-	Prob_Detector_Pick,
-	Prob_Project_Pick,
-	Prob_All_Accounts,
-	Prob_Include_Resolved,
 	Prob_Refresh,
 	Prob_Occ_Toggle,
 	Prob_Occ_More,
-	Prob_Investigate,
 	Prob_Open_Finding,
 	Rule_Open_File,
 	Rule_Prune_Days,
@@ -194,6 +188,19 @@ Atlas_Hit_Kind :: enum u8 {
 	Evidence_Open, // an evidence chip (idx = atlas_ev.chips; ui_atlas_evidence.odin)
 	Evidence_More,
 	Evidence_Close,
+	// Insights & Problems › Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin; idx = the Case's index in atlas_cases.list.cases)
+	Case_Investigate,
+	Case_Mute,
+	Case_Unmute,
+	Case_Issue_Draft,
+	Case_Issue_Copy,
+	Case_Drawer_Close,
+	Case_Fix_Preview,
+	Case_Fix_Project_Pick,
+	Case_Fix_Open,
+	Case_Details_Toggle,
+	Case_Muted_Toggle,
+	Case_Closed_Toggle,
 }
 
 Hit_Atlas :: struct {
@@ -268,12 +275,7 @@ Atlas_Page_State :: struct {
 	led_kind_filter: string, // static literal: an ATLAS_LEDGER_KINDS val ("" | "memory" | "prompt" | "skill" | "policy" | "mod")
 
 	// Insights & Problems state
-	problems:             core.Atlas_Wire_Problems,
-	prob_days:            int,    // 7 | 14 | 30 (default 14)
-	prob_detector:        string, // static literal or "" (All)
-	prob_project_id:      u64,    // 0 = All projects
-	prob_all_accounts:    bool,
-	prob_include_resolved: bool,
+	problems:             core.Atlas_Wire_Problems, // the expanded detector Case's rows (atlas_cases_details_detector)
 	prob_occ_id:          string, // heap; expanded problem id
 	prob_occ_seq:         u64,
 	prob_occ_req_seq:     u64,
@@ -281,7 +283,6 @@ Atlas_Page_State :: struct {
 	prob_occ_req_append:  bool,
 	prob_occ_total:       int,
 	prob_occ_items:       [dynamic]Atlas_Wire_Problem_Occurrence,
-	prob_findings:        map[string]Atlas_Investigate_Note, // heap-keyed by problem_id
 	curator:              core.Atlas_Wire_Curator_Report,
 	prune_min_age_days:   int, // 30 | 60 | 90 | 180 (default 90)
 
@@ -394,8 +395,6 @@ atlas_page: Atlas_Page_State = {
 	tab                 = .Chat,
 	inbox_expanded      = -1,
 	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
-	prob_days           = 14,
-	prob_all_accounts   = true,
 	prune_min_age_days  = 90,
 	mem_s_all_projects  = true,
 	mem_s_all_accounts  = true,
@@ -905,7 +904,7 @@ atlas_after_file_tab_change :: proc() {
 		atlas_drawer_clear()
 	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_New, Atlas_Drawer_Subprof_Clone,
 	     Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
-	     Atlas_Drawer_Ledger_Bulk_Undo:
+	     Atlas_Drawer_Ledger_Bulk_Undo, Atlas_Drawer_Case_Issue, Atlas_Drawer_Fix_Session:
 	}
 	atlas_skill_picker_clear()
 	for res in ([4]Atlas_Resource{.Overview, .Instructions, .Subagents, .Skills}) do atlas_res_refresh(res)
@@ -1519,6 +1518,10 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		}
 	}
 
+	// Insights: Tab / Shift+Tab move between its buttons (inside an open Case drawer only), Enter or
+	// Space presses the one shown focused (ui_atlas_cases.odin)
+	if av == .Insights && state.focus_widget == "" && !over_overlay() && e.type == .KEY_DOWN && atlas_cases_key(e) do return true
+
 	// Escape in an Atlas view clears inline drawers/filters — does NOT leave Atlas.
 	if e.type == .KEY_DOWN && e.key_code == .ESCAPE && state.focus_widget == "" && !over_overlay() {
 		if atlas_evidence_is_open() { // the Evidence panel first, alone
@@ -1542,6 +1545,9 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 				if atlas_page.adopt_restore_async.active do can_clear = false
 			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
 				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
+			case Atlas_Drawer_Fix_Session: // its reply focuses the new tab: not while Open runs
+				if atlas_op_in_flight(.Fix_Session_Open) do can_clear = false
+			case Atlas_Drawer_Case_Issue:
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,
 			     Atlas_Drawer_Subprof_Clone, Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt,
 			     Atlas_Drawer_Subprof_Adopt_All:

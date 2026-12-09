@@ -71,6 +71,44 @@ web_settings_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(out), 0)
 }
 
+// Auto-investigate (set_atlas_auto_investigate, this Mac's user only): a registry switch in Atlas &
+// Learning whose value is the core's setting, and the window's state stream carries that setting
+// (state_wire.odin's settings section), so a separate core's window shows it after a restart.
+@(test)
+web_settings_auto_investigate_row :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	state = State{}
+	core_detach_window()
+	defer {
+		state = State{}
+		core_detach_window()
+	}
+	s := setting_by_id("atlas_auto_investigate")
+	if !testing.expect(t, s != nil, "a registry row") do return
+	testing.expect(t, s.section == .Atlas && s.card == "Learning switches" && s.kind == .Switch && s.command == "set_atlas_auto_investigate", "an Atlas & Learning switch")
+	testing.expect_value(t, s.label, "Auto-investigate")
+	testing.expect(t, setting_this_mac_only(s), "this Mac's user's only")
+	row_of :: proc(t: ^testing.T) -> json.Object {
+		v, err := json.parse_string(web_settings_json(), allocator = context.temp_allocator)
+		testing.expect_value(t, err, json.Error.None)
+		rows, _ := obj_of(v)["settings"].(json.Array)
+		for r in rows do if str_of(obj_of(r), "id") == "atlas_auto_investigate" do return obj_of(r)
+		return nil
+	}
+	off := row_of(t)
+	testing.expect(t, !bool_of(off, "value") && !bool_of(off, "web") && bool_of(off, "here"), "off by default; read-only in a browser")
+	testing.expect(t, run_command(Set_Atlas_Auto_Investigate{on = true}, {kind = .UI}).ok, "the user at this Mac turns it on")
+	testing.expect(t, bool_of(row_of(t), "value"), "the row follows the core's setting")
+	// the window's replica gets it from the state stream
+	text := state_full_json(&state)
+	r: State
+	testing.expect_value(t, replica_apply(&r, text, context.temp_allocator), "")
+	testing.expect(t, r.settings.atlas_auto_investigate, "the state stream carries it")
+	testing.expect(t, run_command(Set_Atlas_Auto_Investigate{on = false}, {kind = .UI}).ok, "and off again")
+	testing.expect(t, !bool_of(row_of(t), "value"), "off")
+}
+
 // job_draft: the window's form → note, its messages and its next run; the note back into a form.
 @(test)
 web_job_draft :: proc(t: ^testing.T) {

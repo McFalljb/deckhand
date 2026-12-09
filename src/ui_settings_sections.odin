@@ -653,6 +653,7 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 		sp_setting(core.setting_by_id("review_enabled"), rows)
 		sp_setting(core.setting_by_id("prompt_recall_enabled"), rows)
 		sp_setting(core.setting_by_id("memory_cross_project"), rows)
+		sp_setting(core.setting_by_id("atlas_auto_investigate"), rows)
 	}
 
 	if sp_card("Safety dials") {

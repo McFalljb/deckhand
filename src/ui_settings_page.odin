@@ -927,6 +927,8 @@ sp_toggle_setting :: proc(id: string) {
 		ui_do_checked(core.Set_Review_Enabled{on = state.settings.review_disabled}, "Session reviews")
 	case "prompt_recall_enabled":
 		ui_do_checked(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled}, "Prompt recall")
+	case "atlas_auto_investigate": // the switch follows the core's setting (state), never this click
+		ui_do_checked(core.Set_Atlas_Auto_Investigate{on = !state.settings.atlas_auto_investigate}, "Auto-investigate")
 	case "mods_enabled":
 		ui_do_checked(core.Set_Mods_Enabled{on = !state.settings.mods_enabled}, "Lua mods")
 	case "mod_allow_hide_rows":
@@ -1762,6 +1764,7 @@ sp_switch_on :: proc(s: ^core.Setting) -> bool {
 	case "review_enabled":          return !st.review_disabled
 	case "prompt_recall_enabled":   return st.prompt_recall_enabled
 	case "memory_cross_project":    return st.memory_cross_project
+	case "atlas_auto_investigate":  return st.atlas_auto_investigate
 	case "mods_enabled":            return st.mods_enabled
 	case "mod_allow_hide_rows":     return st.mod_allow_hide_rows
 	case "jobs_paused":             return st.jobs_paused

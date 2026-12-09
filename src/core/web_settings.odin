@@ -234,6 +234,7 @@ web_setting_json :: proc(b: ^strings.Builder, s: ^Setting, rows: []Settings_File
 		case "review_enabled":          on = !st.review_disabled
 		case "prompt_recall_enabled":   on = st.prompt_recall_enabled
 		case "memory_cross_project":    on = st.memory_cross_project
+		case "atlas_auto_investigate":  on = st.atlas_auto_investigate
 		case "mods_enabled":            on = st.mods_enabled
 		case "mod_allow_hide_rows":     on = st.mod_allow_hide_rows
 		case "jobs_paused":             on = st.jobs_paused

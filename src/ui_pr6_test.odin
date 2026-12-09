@@ -3,8 +3,8 @@ package main
 // PR 6 (part 1): the 5-tab Atlas's live views against a fake separate core (a socketpair):
 // - Memory: + Remember (memory_write add, error keeps the text), inline Edit (update with the
 //   CAS version, a refused save keeps the edit), filtered memory_search, Full rebuild;
-// - Insights & Problems: atlas_problems filters, the occurrences drill-down (paged),
-//   atlas_investigate, routing telemetry from a curator report, rule_prune's min_age_days;
+// - Insights & Problems: a detector Case's Problem details and occurrences drill-down (paged),
+//   routing telemetry from a curator report, rule_prune's min_age_days;
 // - Activity & Audit: the change log's kind filter and Undo since… only from its confirmation;
 // - the Job Sheet: a new job stays enabled, Run History from job_runs;
 // - the centred 960pt content column and the health card's Settings link.
@@ -212,86 +212,58 @@ pr6_memory_remember_edit_filtered_search_and_full_rebuild :: proc(t: ^testing.T)
 	testing.expect(t, !atlas_op_in_flight(.Memory_Rebuild), "done")
 }
 
+// PR 7b: the filtered Problems list is gone; a detector Case's Problem details are its
+// atlas_problems row (30 days, its detector), matched by the problem id's group-key hash, with
+// PR 6's Occurrences drill-down (paged) under it. Investigate is the Case's (ui_atlas_cases_test).
 @(test)
-pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t: ^testing.T) {
+pr6_insights_case_problem_details_occurrences_and_prune :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	h: P6_Harness
 	if !testing.expect(t, p6_begin(&h), "socketpair") do return
 	defer p6_end(&h)
 
-	// filters → atlas_problems
-	atlas_page.prob_days = 30
-	atlas_page.prob_detector = "polling_loop"
-	atlas_page.prob_project_id = 9
-	atlas_page.prob_all_accounts = false
-	atlas_page.prob_include_resolved = true
-	pc, is_pc := atlas_problems_make_cmd().(core.Atlas_Problems)
-	testing.expect(t, is_pc, "an atlas_problems command")
-	testing.expect(t, pc.days == 30 && pc.detector == "polling_loop" && pc.project_id == 9 && !pc.all_accounts && pc.include_resolved, "filters")
-	atlas_insights_click({what = .Prob_Days, idx = 7})
-	_, p := p6_cmd(&h, "atlas_problems")
-	testing.expect(t, strings.contains(p, `"days":7`) && strings.contains(p, `"detector":"polling_loop"`) && strings.contains(p, `"include_resolved":true`), p)
-	testing.expect_value(t, atlas_page.prob_days, 7)
-	atlas_insights_click({what = .Prob_Days, idx = 5}) // not a window: ignored
-	testing.expect_value(t, atlas_page.prob_days, 7)
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = {case_id = "case_poll_aaaaaaaaaaaa", source_kind = "tool_problem", severity_tier = 2, status = "observed", title = "sleep 5 loop", counter_query = "detector=polling_loop;key=sleep 5"}
+	cases[1] = {case_id = "case_cut_bbbbbbbbbbbb", source_kind = "papercut", severity_tier = 2, status = "observed", title = "a papercut"}
+	atlas_cases.list.cases = cases
+	testing.expect_value(t, atlas_case_problem_hex("polling_loop", "sleep 5"), "b557777951fc") // SHA-256("polling_loop\x00sleep 5"), as the core's atlas_problem_id
+	testing.expect_value(t, atlas_cases_details_detector(), "")
 
-	probs := make([]core.Atlas_Wire_Problem, 1, context.temp_allocator)
-	probs[0] = {id = "pr_1", detector = "polling_loop", title = "sleep 5 loop", count = 12, sessions = 4, days = 7}
-	atlas_page.problems.problems = probs
+	// a papercut has no Problem details
+	atlas_insights_click({what = .Case_Details_Toggle, idx = 1})
+	testing.expect(t, p6_none(&h, "atlas_problems"), "no details for a papercut Case")
+	// a detector Case: atlas_problems for its detector, the last 30 days
+	atlas_insights_click({what = .Case_Details_Toggle, idx = 0})
+	id, q := p6_cmd(&h, "atlas_problems")
+	testing.expect(t, strings.contains(q, `"days":30`) && strings.contains(q, `"detector":"polling_loop"`) && strings.contains(q, `"limit":25`), q)
+	testing.expect_value(t, atlas_cases_details_detector(), "polling_loop")
+	p6_reply(&h, id, `"ok":true,"data":{"problems":[{"id":"prob_poll_000000000000","detector":"polling_loop","title":"another loop","count":3},{"id":"prob_poll_b557777951fc","detector":"polling_loop","title":"sleep 5 loop","count":12,"sessions":4,"days":30}]}`)
+	p := atlas_cases_details_problem(0)
+	testing.expect(t, p != nil && p.id == "prob_poll_b557777951fc", "the row whose group key is the Case's")
+	testing.expect(t, atlas_cases_details_problem(1) == nil, "only the open Case's")
 
 	// occurrences: first page, then Load more with the next offset
 	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
-	id, q := p6_cmd(&h, "atlas_problem_occurrences")
-	testing.expect(t, strings.contains(q, `"problem_id":"pr_1"`) && strings.contains(q, `"limit":10`), q)
-	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"},{"session_id":"s2","turn_idx":8,"harness":"claude","op":"sleep 5"}]}`)
+	id, q = p6_cmd(&h, "atlas_problem_occurrences")
+	testing.expect(t, strings.contains(q, `"problem_id":"prob_poll_b557777951fc"`) && strings.contains(q, `"limit":10`) && strings.contains(q, `"days":30`), q)
+	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"prob_poll_b557777951fc","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"},{"session_id":"s2","turn_idx":8,"harness":"claude","op":"sleep 5"}]}`)
 	testing.expect_value(t, len(atlas_page.prob_occ_items), 2)
 	testing.expect_value(t, atlas_page.prob_occ_total, 12)
 	atlas_insights_click({what = .Prob_Occ_More})
 	id, q = p6_cmd(&h, "atlas_problem_occurrences")
 	testing.expect(t, strings.contains(q, `"offset":2`), q)
-	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s3","turn_idx":1,"harness":"pi","op":"sleep 5"}]}`)
+	p6_reply(&h, id, `"ok":true,"data":{"problem_id":"prob_poll_b557777951fc","total":12,"occurrences":[{"session_id":"s3","turn_idx":1,"harness":"pi","op":"sleep 5"}]}`)
 	testing.expect_value(t, len(atlas_page.prob_occ_items), 3)
-
-	// PR 6 review: a filter change (window, accounts, resolved, detector, project) folds the
-	// Occurrences and drops their pages; a reply still on its way from before goes nowhere
 	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0}) // Hide occurrences
 	testing.expect_value(t, atlas_page.prob_occ_id, "")
-	OCC_REPLY :: `"ok":true,"data":{"problem_id":"pr_1","total":12,"occurrences":[{"session_id":"s1","turn_idx":3,"harness":"pi","op":"sleep 5"}]}`
-	for change in ([5]string{"days", "accounts", "resolved", "detector", "project"}) {
-		atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
-		oid, _ := p6_cmd(&h, "atlas_problem_occurrences")
-		pending := change == "resolved" // this round's reply comes after the change
-		if !pending {
-			p6_reply(&h, oid, OCC_REPLY)
-			testing.expectf(t, atlas_page.prob_occ_id == "pr_1" && len(atlas_page.prob_occ_items) == 1, "%s: open with a page", change)
-		}
-		switch change {
-		case "days":     atlas_insights_click({what = .Prob_Days, idx = 30})
-		case "accounts": atlas_insights_click({what = .Prob_All_Accounts})
-		case "resolved": atlas_insights_click({what = .Prob_Include_Resolved})
-		case "detector", "project":
-			atlas_insights_click({what = change == "detector" ? .Prob_Detector_Pick : .Prob_Project_Pick})
-			if testing.expectf(t, picker_open() && picker.cb.on_pick != nil, "%s: its picker opens", change) {
-				picker.cb.on_pick(change == "detector" ? "retry_loop" : "0", false, {}, nil)
-				picker_close()
-			}
-		}
-		_, _ = p6_cmd(&h, "atlas_problems")
-		if pending do p6_reply(&h, oid, OCC_REPLY)
-		testing.expectf(t, atlas_page.prob_occ_id == "" && len(atlas_page.prob_occ_items) == 0 && atlas_page.prob_occ_total == 0, "%s: Occurrences folded and dropped (open %q, %d items)", change, atlas_page.prob_occ_id, len(atlas_page.prob_occ_items))
-	}
 
-	// Investigate: Investigating… until the finding comes back
-	toast_clear()
-	atlas_insights_click({what = .Prob_Investigate, idx = 0})
-	id, q = p6_cmd(&h, "atlas_investigate")
-	testing.expect(t, strings.contains(q, `"problem_id":"pr_1"`), q)
-	testing.expect(t, atlas_op_in_flight(.Investigate, "pr_1"), "Investigating…")
-	testing.expect_value(t, toast.text, "")
-	p6_reply(&h, id, `"ok":true,"data":{"finding":{"problem_id":"pr_1","verdict":"confirmed","summary":"pi polls a build","cause":"no wait tool","confidence":"high","fix":{"kind":"policy","target":"pi","draft":"use watch"}},"finding_md_path":"/tmp/f.md"}`)
-	note, has := atlas_page.prob_findings["pr_1"]
-	testing.expect(t, has && note.verdict == "confirmed" && note.finding_md_path == "/tmp/f.md", "finding kept")
-	testing.expect(t, strings.contains(toast.text, "confirmed"), toast.text)
+	// closing the details folds their Occurrences; a reply still on its way goes nowhere
+	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
+	oid, _ := p6_cmd(&h, "atlas_problem_occurrences")
+	atlas_insights_click({what = .Case_Details_Toggle, idx = 0})
+	p6_reply(&h, oid, `"ok":true,"data":{"problem_id":"prob_poll_b557777951fc","total":12,"occurrences":[{"session_id":"s1","turn_idx":3}]}`)
+	testing.expect(t, atlas_page.prob_occ_id == "" && len(atlas_page.prob_occ_items) == 0, "Occurrences folded and dropped")
+	testing.expect_value(t, atlas_cases_details_detector(), "")
 
 	// rule_prune uses the picked minimum age
 	atlas_insights_click({what = .Rule_Prune_Days, idx = 30})
@@ -301,6 +273,7 @@ pr6_insights_problems_occurrences_investigate_prune_and_archival_gate :: proc(t:
 	_ = atlas_skills_click({what = .Rule_Prune})
 	_, q = p6_cmd(&h, "rule_prune")
 	testing.expect(t, strings.contains(q, `"min_age_days":30`), q)
+	atlas_cases.list = {}
 }
 
 @(test)

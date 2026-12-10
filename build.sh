@@ -35,6 +35,12 @@ if [ "$MODE" = scenes ]; then shift; exec python3 tests/scenes.py "$@"; fi
 # check_link_minos below fails the build on any linked object or bundled file newer than this.
 MACOS_MIN=14.0
 export MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
+# Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
+# package, so LLVM uses every core inside the big packages (the window's test binary 23 s -> 10 s, the
+# core's 42 s -> 7 s). Test, debug and probe builds only: a release (-o:speed) stays one module per
+# package, as it ships. Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
+# ODIN_MODULE_PER_FILE there); check it again whenever ODIN_VERSION (.github/workflows) is bumped.
+ODIN_MODULE_PER_FILE=-internal-module-per-file
 
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64)  GHOSTTY_TARGET=aarch64-macos ;;
@@ -71,9 +77,10 @@ build_fake_app() {
 # don't. Checked before linking, so a failure leaves the last good binary. Odin's own
 # objects are built for MACOS_MIN (-minimum-os-version).
 check_link_minos() { # odin build args (package and defines)
-  # a package that doesn't compile is left to the build itself to report
+  # a package that doesn't compile is left to the build itself to report; only the linker flags
+  # are wanted, so the cheapest build that prints them
   pkg=${1##*/}
-  flags=$(odin build "$@" -out:build/.minos-probe-"$pkg" -minimum-os-version:$MACOS_MIN -print-linker-flags 2>/dev/null) || return 0
+  flags=$(odin build "$@" -out:build/.minos-probe-"$pkg" -o:none $ODIN_MODULE_PER_FILE -minimum-os-version:$MACOS_MIN -print-linker-flags 2>/dev/null) || return 0
   set --
   for f in $(printf '%s\n' "$flags" | grep -oE '"[^"]+\.(a|o|dylib)"' | tr -d '"'); do
     if [ -e "$f" ]; then set -- "$@" "$f"; fi # Odin's own objects are not written yet
@@ -154,7 +161,7 @@ if [ "${DECKHAND_NO_CEF:-0}" != 1 ] && [ "$MODE" != test ]; then
 fi
 OUT=build/deckhand
 OPT=-o:speed
-if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT=-o:none; fi
+if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT="-o:none $ODIN_MODULE_PER_FILE"; fi
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
@@ -203,9 +210,12 @@ build_mod_host() {
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
 # (build/claude-code; bundle-app.sh copies both into the app)
-build_claude() {
-  odin build tools/deckhand-cli -out:build/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
-  build_mod_host
+build_cli() {
+  rm -f build/.deckhand-cli.new
+  odin build tools/deckhand-cli -out:build/.deckhand-cli.new $OPT -minimum-os-version:$MACOS_MIN
+  mv -f build/.deckhand-cli.new build/deckhand-cli
+}
+build_claude() { # after build_cli and build_mod_host
   rm -rf build/claude-code build/copilot
   cp -R integrations/claude-code build/claude-code
   cp -R integrations/copilot build/copilot
@@ -258,10 +268,11 @@ build_core_hooks() {
   mv -f build/.deckhand-core-swapped.new build/deckhand-core-swapped
 }
 
-# The test jobs have separate logs and outputs. Within a job, dependencies stay serial (ABI
-# fixture before binding tests, signed hooks before holder tests, guard tests after their guards).
-# Sliding worker pool of size TEST_JOBS: as soon as any job finishes, the next starts.
-# On failure print the job's log immediately, drain the already running siblings, start no more.
+# The build's and the test's jobs have separate logs and outputs ($JOB_DIR/NAME.log). Within a job,
+# dependencies stay serial (ABI fixture before binding tests, signed hooks before holder tests, guard
+# tests after their guards). Sliding worker pool of size TEST_JOBS: as soon as any job finishes, the
+# next starts. On failure print the job's log immediately, drain the already running siblings,
+# start no more. $JOB_DIR/NAME.done: the job's exit status and seconds (job_times).
 test_reap() {
   _reap_active=
   _reap_count=0
@@ -269,7 +280,7 @@ test_reap() {
   for _reap_job in $test_active; do
     _reap_pid=${_reap_job%%:*}
     _reap_name=${_reap_job#*:}
-    if [ -f "build/test/$_reap_name.done" ] || ! kill -0 "$_reap_pid" 2>/dev/null; then
+    if [ -f "$JOB_DIR/$_reap_name.done" ] || ! kill -0 "$_reap_pid" 2>/dev/null; then
       if wait "$_reap_pid"; then
         test_ok="$test_ok $_reap_name"
       else
@@ -288,20 +299,37 @@ test_reap() {
 test_start() {
   _job_name=$1; shift
   if [ "$test_failed" -ne 0 ]; then return 0; fi
-  _job_log="build/test/$_job_name.log"
-  _job_done="build/test/$_job_name.done"
+  _job_log="$JOB_DIR/$_job_name.log"
+  _job_done="$JOB_DIR/$_job_name.done"
   rm -f "$_job_done" "$_job_done.tmp"
   while [ "$test_active_count" -ge "$TEST_JOBS" ]; do
     if ! test_reap; then sleep 0.1; fi
     if [ "$test_failed" -ne 0 ]; then return 0; fi
   done
   (
-    trap 'status=$?; if [ "$status" -ne 0 ]; then printf "\n=== %s FAILED (%s) ===\n" "'"$_job_name"'" "'"$_job_log"'" >&3; cat "'"$_job_log"'" >&3; fi; printf "%s\n" "$status" > "'"$_job_done"'.tmp" && mv -f "'"$_job_done"'.tmp" "'"$_job_done"'"; exit "$status"' EXIT
+    _job_t0=$(date +%s)
+    trap 'status=$?; if [ "$status" -ne 0 ]; then printf "\n=== %s FAILED (%s) ===\n" "'"$_job_name"'" "'"$_job_log"'" >&3; cat "'"$_job_log"'" >&3; fi; printf "%s %s\n" "$status" "$(($(date +%s) - _job_t0))" > "'"$_job_done"'.tmp" && mv -f "'"$_job_done"'.tmp" "'"$_job_done"'"; exit "$status"' EXIT
     "$@"
   ) 3>&2 >"$_job_log" 2>&1 &
   test_active="$test_active $!:$_job_name"
   test_active_count=$((test_active_count + 1))
   test_order="$test_order $_job_name"
+  job_names="$job_names $_job_name"
+}
+# one line, the slowest first: each job's seconds (a regression shows here)
+job_times() {
+  for _t_name in $job_names; do
+    _t_secs=$(cut -d' ' -f2 "$JOB_DIR/$_t_name.done" 2>/dev/null) || _t_secs=
+    printf '%s %s\n' "${_t_secs:-?}" "$_t_name"
+  done | sort -rn | awk -v total="$(($(date +%s) - job_t0))" '{ s = s sep $2 " " $1 "s"; sep = ", " } END { print "build.sh: jobs (" total " s in all): " s }'
+}
+job_init() { # the pool, its log folder and Ctrl-C handling
+  JOB_DIR=$1
+  mkdir -p "$JOB_DIR"
+  test_active= test_active_count=0 test_ok= test_order= test_failed=0 job_names= job_t0=$(date +%s)
+  trap 'test_stop 130' INT
+  trap 'test_stop 143' TERM
+  trap 'test_stop 129' HUP
 }
 test_wait() {
   for _wait_job in $test_active; do
@@ -317,8 +345,10 @@ test_wait() {
   for _wait_name in $test_order; do
     case " $test_ok " in
       *" $_wait_name "*)
-        printf '\n=== %s (build/test/%s.log) ===\n' "$_wait_name" "$_wait_name"
-        cat "build/test/$_wait_name.log" ;;
+        if [ -s "$JOB_DIR/$_wait_name.log" ]; then
+          printf '\n=== %s (%s/%s.log) ===\n' "$_wait_name" "$JOB_DIR" "$_wait_name"
+          cat "$JOB_DIR/$_wait_name.log"
+        fi ;;
     esac
   done
   result=$test_failed
@@ -395,12 +425,6 @@ test_guards() {
   sh tests/scripts/install-test.sh
   # scripts/bundle-app.sh's Info.plist generator: valid XML and required TCC usage strings
   sh tests/bundle-plist-test.sh
-  # the scenes runner's --changed selection (no app, no git)
-  python3 -B tests/scenes_test.py -q
-  # the memory benchmark & local telemetry report utility
-  python3 -B tests/memory_bench_test.py -q
-  # the unit test runner's per-process timeout and process-group kill
-  python3 -B tests/unit_test.py -q
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh
@@ -411,54 +435,105 @@ test_guards() {
     sh tests/check-scoped-kills-test.sh
   fi
 }
-case "$MODE" in
-  test) ;;
-  *) check_link_minos src $DEFINES ;;
-esac
+# the Python tools' tests (a job of their own: tests/unit_test.py alone takes ~25 s, mostly waits)
+test_runner_tests() {
+  # the scenes runner's --changed selection (no app, no git)
+  python3 -B tests/scenes_test.py -q
+  # the memory benchmark & local telemetry report utility
+  python3 -B tests/memory_bench_test.py -q
+  # the unit test runner's per-process timeout and process-group kill
+  python3 -B tests/unit_test.py -q
+}
+# the window's own compile, beside the installed one: installed once every job passed, check_link_minos too
+build_app() {
+  rm -rf build/.deckhand-app.new build/.deckhand-app.new.dSYM
+  odin build src -out:build/.deckhand-app.new "$@" -minimum-os-version:$MACOS_MIN $DEFINES
+}
+# the unit tests (tests/unit.py) for shard $1: their binaries and build/deckhand-mod-host (which they
+# run) at once, then the tests, beside the other test jobs; the timing group waits for those
+# (build/test/.checks-done) so it runs alone
+test_unit() {
+  build_mod_host &
+  _unit_mh=$!
+  python3 tests/unit.py --build-only
+  wait $_unit_mh
+  python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done
+}
 
 case "$MODE" in
-  debug) odin build src -out:$OUT -debug -define:SOKOL_DEBUG=false -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
+  debug|release|run)
+    # the compiles don't depend on one another, and at -o:speed each is mostly LLVM on one core
+    # (one module per package): all at once, so the build takes about as long as the app's
+    TEST_JOBS=8
+    sign_resolve
+    job_init build/jobs
+    if [ "$MODE" = debug ]; then
+      test_start app build_app -debug -define:SOKOL_DEBUG=false $ODIN_MODULE_PER_FILE
+    else
+      test_start app build_app -o:speed
+    fi
+    test_start core build_core
+    test_start minos check_link_minos src $DEFINES
+    test_start cli build_cli
+    test_start mod-host build_mod_host
+    test_wait || { job_times; exit 1; }
+    trap - INT TERM HUP
+    job_times
+    mv -f build/.deckhand-app.new "$OUT"
+    # a debug build's symbols, where a debugger looks for them: beside the binary
+    if [ -d build/.deckhand-app.new.dSYM ]; then rm -rf "$OUT.dSYM"; mv build/.deckhand-app.new.dSYM "$OUT.dSYM"; fi
+    build_claude ;;
   test)
     # Keep a small number of compilers active; Odin already uses multiple threads internally.
     cpus=$(sysctl -n hw.logicalcpu)
     default_jobs=3; if [ "$cpus" -ge 8 ]; then default_jobs=6; fi
     TEST_JOBS=${TEST_JOBS:-$default_jobs}
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
-    trap 'test_stop 130' INT
-    trap 'test_stop 143' TERM
-    trap 'test_stop 129' HUP
-    mkdir -p build/test
-    test_active= test_active_count=0 test_ok= test_order= test_failed=0
-    # The test-mode unit binaries need a fresh build/deckhand-mod-host, not the shipping core/CLI or plugin copies.
-    # Keep the timing group and ordinary test processes away from the concurrent build jobs.
-    # Start slowest jobs first so shorter checks pack cleanly into the sliding pool.
+    # shard I/N: the unit tests' share I of N (tests/unit.py --shard); shard 1 runs every other job
     shard=${2:-1/1}
-    case "$shard" in 1/1|1/2|2/2) ;; *) echo "build.sh test: expected shard 1/2 or 2/2" >&2; exit 2 ;; esac
-    test_start unit-build python3 tests/unit.py --build-only
-    if [ "$shard" != 2/2 ]; then
-      test_start wires test_wires
+    shard_i=${shard%/*} shard_n=${shard#*/}
+    case "$shard" in
+      [1-9]*/[1-9]*) case "$shard_i$shard_n" in *[!0-9]*) shard_n=0 ;; esac ;;
+      *) shard_n=0 ;;
+    esac
+    if [ "$shard_n" -eq 0 ] || [ "$shard_i" -gt "$shard_n" ]; then
+      echo "build.sh test: expected shard I/N with 1 <= I <= N (e.g. 1/2)" >&2; exit 2
     fi
-    test_start mod-host build_mod_host
-    if [ "$shard" != 2/2 ]; then
-      test_start targets test_targets
-      test_start link-check check_link_minos src
-      test_start bindings test_bindings
-      # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
-      test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false
-      test_start guards test_guards
+    job_init build/test
+    rm -f build/test/.checks-done
+    # The unit tests are the longest job: first, and their tests start as soon as their binaries
+    # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
+    test_start unit test_unit "$shard"
+    if [ "$shard_i" = 1 ]; then
       # DECKHAND_CI_MAC_UNIT=1 (set only by ci.yml's macOS unit job) skips checks already covered by
       # dedicated Ubuntu jobs (pi, core-boundary, linux) and scenes (fake-app). Local runs stay 100% full.
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start javascript scripts/test-js.sh
+      fi
+      test_start runner-tests test_runner_tests
+      test_start guards test_guards
+      test_start targets test_targets
+      test_start wires test_wires
+      test_start link-check check_link_minos src
+      # the Deckhand CLI for Claude tabs (its tests share a fake environment: one thread)
+      test_start cli odin test tools/deckhand-cli -out:build/deckhand-cli-tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false $ODIN_MODULE_PER_FILE
+      test_start bindings test_bindings
+      if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
         test_start fake-app build_fake_app
         # sandboxed Lua 5.4 runtime (`deckhand do`)
         test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       fi
     fi
-    test_wait
+    # every job but the unit tests done: their timing group may start
+    while [ "$test_active_count" -gt 1 ] || { [ "$test_active_count" = 1 ] && case "$test_active" in *:unit) false ;; *) true ;; esac; }; do
+      test_reap || sleep 0.1
+    done
+    : > build/test/.checks-done
+    test_order="${test_order# unit} unit" # its summary last
+    test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
-    exec python3 tests/unit.py --no-build --shard "$shard" ;;
-  release|run) odin build src -out:$OUT -o:speed -minimum-os-version:$MACOS_MIN $DEFINES; build_claude; build_core ;;
+    job_times
+    exit 0 ;;
   *) echo "usage: ./build.sh [release|debug|run|test|fake-app|scenes ARGS]"; exit 1 ;;
 esac
 

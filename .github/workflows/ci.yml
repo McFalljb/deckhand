@@ -143,8 +143,8 @@ jobs:
             scripts/test-js.sh pi
           fi
 
-  # The macOS unit tests: one job compiles their binaries (./build.sh test build), four run a
-  # quarter of them each on that build (tests/unit.py --shard I/4; the timing tests, alone and last,
+  # The macOS unit tests: two jobs compile their binaries (./build.sh test build PKG: the window's,
+  # and the core's with the mod host), four run a quarter of them each on that build (tests/unit.py --shard I/4; the timing tests, alone and last,
   # on 1/4), one runs every other test job (./build.sh test checks): each under 2 minutes, where a
   # shard compiling the binaries itself was not (40-64 s of compile on a 3-core runner).
   unit-build:
@@ -152,26 +152,36 @@ jobs:
     if: needs.paths.outputs.native == 'true'
     runs-on: macos-15 # arm64
     timeout-minutes: 15
-    name: unit build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: src, files: "build/deckhand-core-tests*", artifact: unit-build-src }
+          # src/core/mod_host_test.odin runs build/deckhand-mod-host
+          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host*", artifact: unit-build-core }
+    name: unit build (${{ matrix.pkg }})
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { cef: "false", web: "true", submodules: "true" }
-      - name: The unit tests' binaries and the mod host
-        run: ./build.sh test build
-      - name: Pack them for the unit jobs
+      - name: The test binary
+        run: ./build.sh test build ${{ matrix.pkg }}
+      - name: Pack it for the unit jobs
+        env:
+          FILES: ${{ matrix.files }}
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
           git rev-parse HEAD > build/.ci-commit
-          # what the tests run (src/core/mod_host_test.odin runs build/deckhand-mod-host); the holder
-          # binaries a test wants it builds itself when absent (src/core/launchd_test.odin), as before
-          tar -cf - build/.ci-commit build/deckhand-core-tests* build/deckhand-core-unit-tests* build/deckhand-mod-host* \
-            | zstd -T0 -3 -q -o "$RUNNER_TEMP/unit-build.tar.zst"
-          ls -l "$RUNNER_TEMP/unit-build.tar.zst"
+          # what the tests run; the holder binaries a test wants it builds itself when absent
+          # (src/core/launchd_test.odin), as before
+          # shellcheck disable=SC2086 # FILES: globs
+          tar -cf - build/.ci-commit $FILES | zstd -T0 -3 -q -o "$RUNNER_TEMP/$ARTIFACT.tar.zst"
+          ls -l "$RUNNER_TEMP/$ARTIFACT.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
-          name: unit-build
-          path: ${{ runner.temp }}/unit-build.tar.zst
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.artifact }}.tar.zst
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -196,12 +206,14 @@ jobs:
       - uses: ./.github/actions/setup
         with: { cef: "false", vendor: "false" }
       - uses: actions/download-artifact@v4
-        with: { name: unit-build, path: "${{ runner.temp }}" }
+        with: { pattern: unit-build-*, merge-multiple: true, path: "${{ runner.temp }}" }
       - name: Unpack the build (this commit's)
         run: |
           # -m: unpacked after the checkout, so newer than the sources
-          zstd -dc "$RUNNER_TEMP/unit-build.tar.zst" | tar -xmf -
-          [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::the build is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
+          for f in unit-build-src unit-build-core; do
+            zstd -dc "$RUNNER_TEMP/$f.tar.zst" | tar -xmf -
+            [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::$f is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
+          done
       - name: Unit tests
         run: python3 tests/unit.py --no-build --shard ${{ matrix.shard }}/4
       - name: Upload logs on failure

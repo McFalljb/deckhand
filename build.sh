@@ -9,7 +9,8 @@
 #                       src/trust),
 #                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
-#   ./build.sh test build    CI (ci.yml): only what the unit tests run (their binaries, the mod host),
+#   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
+#                       the mod host; with a package, its binary only, the mod host with src/core),
 #                       for `tests/unit.py --no-build --shard I/N` on other machines
 #   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
@@ -456,11 +457,11 @@ build_app() {
 # the unit tests (tests/unit.py) for shard $1: their binaries and build/deckhand-mod-host (which they
 # run) at once, then the tests, beside the other test jobs; the timing group waits for those
 # (build/test/.checks-done) so it runs alone
-test_unit_build() {
-  build_mod_host &
-  _unit_mh=$!
-  python3 tests/unit.py --build-only
-  wait $_unit_mh
+test_unit_build() { # [package: src or src/core (tests/unit.py --package)]
+  _unit_mh=
+  if [ "${1:-src/core}" = src/core ]; then build_mod_host & _unit_mh=$!; fi
+  python3 tests/unit.py --build-only ${1:+--package "$1"}
+  if [ -n "$_unit_mh" ]; then wait $_unit_mh; fi
 }
 test_unit() {
   test_unit_build
@@ -507,8 +508,8 @@ case "$MODE" in
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
     # shard I/N: the unit tests' share I of N (tests/unit.py --shard); shard 1 runs every other job.
     # `build`: only the unit tests' build half (test_unit_build); `checks`: shard 1 without the unit tests
-    part=all
-    case "${2:-}" in build|checks) part=$2; set -- "$1" 1/1 ;; esac
+    part=all unit_pkg=
+    case "${2:-}" in build|checks) part=$2; unit_pkg=${3:-}; set -- "$1" 1/1 ;; esac
     shard=${2:-1/1}
     shard_i=${shard%/*} shard_n=${shard#*/}
     case "$shard" in
@@ -524,7 +525,7 @@ case "$MODE" in
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
     case $part in
       all) test_start unit test_unit "$shard" ;;
-      build) test_start unit-build test_unit_build ;;
+      build) test_start unit-build test_unit_build $unit_pkg ;;
     esac
     if [ "$shard_i" = 1 ] && [ $part != build ]; then
       # DECKHAND_CI_MAC_UNIT=1 (set only by ci.yml's macOS unit job) skips checks already covered by

@@ -17,7 +17,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only [--package PKG]] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
@@ -691,6 +691,8 @@ def main():
     build = ap.add_mutually_exclusive_group()
     build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
     build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
+    ap.add_argument("--package", metavar="PKG",
+                    help="with --build-only: compile only this package's test binary (src or src/core; CI's unit build jobs)")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
     ap.add_argument("--only", help="comma-separated test names (still one process per file, or per SPLIT part)")
     ap.add_argument("--timing-after", metavar="FILE",
@@ -708,6 +710,12 @@ def main():
             raise ValueError
     except ValueError:
         ap.error("--shard requires I/N with 1 <= I <= N")
+    if a.package is not None:
+        known = [pkg for pkg, _, _ in PACKAGES]
+        if a.package not in known:
+            ap.error(f"--package: unknown package {a.package!r} (one of: {', '.join(known)})")
+        if not a.build_only:
+            ap.error("--package is for --build-only (a run takes every package's tests)")
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
@@ -735,6 +743,8 @@ def main():
         procs = []
         try:
             for pkg, binary, _ in packages():
+                if a.package and pkg != a.package:
+                    continue
                 procs.append((binary, subprocess.Popen(build_cmd(pkg, binary))))
             bad = [binary for binary, p in procs if p.wait() != 0]
         except BaseException:

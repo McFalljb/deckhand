@@ -311,6 +311,15 @@ class UnitRunnerTimeout(unittest.TestCase):
             rc, out, _ = self.run_runner(extra_args=args, env_extra=extra_env, outer_timeout=10)
             self.assertNotEqual(rc, 0, f"expected error for env={env_val!r} args={args!r}:\n{out}")
 
+    def test_package_option_validated(self):
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        rc, out, _ = self.run_runner(extra_args=("--package", "src/nope"), outer_timeout=10)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("unknown package", out)
+        rc, out, _ = self.run_runner(extra_args=("--package", "src"), outer_timeout=10)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("--package is for --build-only", out)
+
     def _assert_signal_cleans_up(self, sig, test_name):
         self.write_test_file("a_hang_test.odin", [test_name])
         env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="30")

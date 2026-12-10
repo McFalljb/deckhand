@@ -307,13 +307,15 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertIn("2/2 tests ran", out)
 
     def test_timing_after_stops_when_orphaned(self):
-        # build.sh killed (SIGKILL: no trap): unit.py must not wait for its file forever
+        # build.sh killed (SIGKILL: no trap): unit.py must not wait for its file forever. As in
+        # build.sh, a job subshell sits between them and outlives the shell: unit.py's parent stays
+        # alive, so it watches the shell named by --timing-after-pid ($$, the main shell's pid)
         self.write_test_file("fast_test.odin", ["fast_one"])
         self.write_test_file("perf_test.odin", ["timing_one"])
         log = os.path.join(self.tmp, "orphan.log")
         env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="5", UNIT_TEST_TIMING_AFTER_TIMEOUT="60")
-        # the parent shell starts the runner, then exits while it waits
-        subprocess.run(["sh", "-c", '"$@" >"$0" 2>&1 & echo $! > "$0.pid"; sleep 1.5', log,
+        # the shell starts a job subshell running the runner, then exits while it waits
+        subprocess.run(["sh", "-c", '( "$@" --timing-after-pid $$ >"$0" 2>&1 & echo $! > "$0.pid"; wait ) & sleep 1.5', log,
                         sys.executable, "-B", "-c", DRIVER, TESTS_DIR, self.tmp, '["timing_one"]', "[]",
                         "--timing-after", os.path.join(self.tmp, "never")], env=env, timeout=10)
         with open(log + ".pid") as fh:

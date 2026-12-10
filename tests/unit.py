@@ -17,7 +17,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
@@ -320,9 +320,9 @@ def chunk_weight(name, test_names):
 _split_share = {}  # SPLIT part -> its share of its file's TEST_COSTS (make_chunks)
 
 
-def wait_for_file(path, parent):
-    """--timing-after: waits for path; stops (exit 1) if the process that started this one is gone
-    (build.sh killed: nothing will write it), and gives up after TIMING_AFTER_TIMEOUT s (then the
+def wait_for_file(path, watch):
+    """--timing-after: waits for path; stops (exit 1) once process `watch` is gone (build.sh killed:
+    nothing will write it; --timing-after-pid, since a job subshell between them outlives it), and gives up after TIMING_AFTER_TIMEOUT s (then the
     timing tests run anyway, beside whatever still runs)."""
     if os.path.exists(path):
         return
@@ -330,7 +330,7 @@ def wait_for_file(path, parent):
           flush=True)
     end = time.monotonic() + TIMING_AFTER_TIMEOUT
     while not os.path.exists(path):
-        if os.getppid() != parent:
+        if not pid_alive(watch):
             sys.exit(f"unit: FAILED: stopped waiting for {path}: the process that started tests/unit.py is gone")
         if time.monotonic() >= end:
             print(f"unit: gave up waiting for {path} after {TIMING_AFTER_TIMEOUT:g} s; the timing tests run now", flush=True)
@@ -751,6 +751,8 @@ def main():
     ap.add_argument("--only", help="comma-separated test names (still one process per file, or per SPLIT part)")
     ap.add_argument("--timing-after", metavar="FILE",
                     help="start the timing tests only once FILE exists (build.sh: when its other test jobs are done)")
+    ap.add_argument("--timing-after-pid", metavar="PID", type=int,
+                    help="with --timing-after: stop waiting once PID is gone (build.sh's own; default: the parent)")
     ap.add_argument("--timing-only", action="store_true", help="only the timing group (TIMING): the perf layer")
     ap.add_argument("--perf-strict", action="store_true",
                     help="a time budget over its limit fails the run (DECKHAND_PERF_STRICT=1; a quiet machine only)")
@@ -768,7 +770,8 @@ def main():
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
     jobs = a.j or max(2, min(6, (os.cpu_count() or 4) // 2))
-    parent = os.getppid()  # --timing-after: gone (build.sh killed) is a reason to stop waiting
+    # --timing-after: this process gone (build.sh killed) is a reason to stop waiting
+    watch = a.timing_after_pid or os.getppid()
 
     t_start = time.monotonic()
     if not a.no_build:
@@ -907,7 +910,7 @@ def main():
         w0 = time.monotonic()
         # alone: after the other test jobs build.sh runs beside this one, too
         if timing and a.timing_after:
-            wait_for_file(a.timing_after, parent)
+            wait_for_file(a.timing_after, watch)
         wait_secs = time.monotonic() - w0
         t0 = time.monotonic()
         # the timing tests, one process per package they are in, one after the other

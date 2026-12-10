@@ -335,6 +335,8 @@ The causes seen so far, and the rule each one taught:
 - **Order that depends on the clock** (commits in the same second). Give fixtures fixed dates.
 - **Rows found by position.** Use `clickid`/`rclickid NAME @PATH`, so a new row above can't move it.
 - **A fake's writes in the wrong order** (argv before env). Write what the test reads last.
+- **A fake's "ready" said by the wrong process** (a parent's `echo $!` before its child's `trap`).
+  Have the process the test depends on say it, once it is set up.
 - **A file watcher's backlog.** A scene that makes 10,000 files just before the app starts queues
   their FSEvents ahead of everything after; under load they took over 10 s to drain, and the Files
   tab of a separate core's window waited behind them for Deckhand's own New file, rename and

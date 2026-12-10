@@ -418,7 +418,8 @@ def check_map(scenes, special):
     for sh in sorted(f for f in tracked if f.startswith("tests/scripts/") and f.endswith(".sh")):
         if not any(sh in s.command.split() for s in scenes) and sh not in (
                 "tests/scripts/fresh-build.sh", "tests/scripts/claude-stub.sh", "tests/scripts/fake-bridge.sh",
-                "tests/scripts/fake-fish.sh", "tests/scripts/fake-install.sh", "tests/scripts/text-sample.sh"):
+                "tests/scripts/fake-fish.sh", "tests/scripts/fake-install.sh", "tests/scripts/text-sample.sh",
+                "tests/scripts/install-test.sh"):  # (build.sh test runs it, not a scene)
             print(f"{sh} is not in tests/scenes.txt")
             bad += 1
     print(f"check-map: {bad} problem(s)")

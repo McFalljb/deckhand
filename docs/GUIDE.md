@@ -3723,17 +3723,29 @@ would ask you about is blocked instead, and the run reports it under "Needs you"
 sessions in Deckhand and prompt them. Read runs get none. That connection:
 
 - **is the job's**: every command it sends is recorded as that job's run. A session it opens shows
-  **from job *name*** in the sidebar, and the run's report lists what it opened under **Opened**
-  (and `meta.json`'s `opened`). Sessions it opens keep running after the run ends;
+  **from job *name*** in the sidebar (before an account's tag), and the run's report lists what
+  it opened under **Opened** (and `meta.json`'s `opened`);
+- **prompts only its own sessions**: it can type, prompt, click or send comments only in sessions
+  this run opened, never in your other sessions, and it cannot start, show or prompt Atlas;
 - **never waits for you**: a command that would ask you to confirm is refused at once
   (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
   nobody answers. What your confirmation settings let an agent do without asking (Auto, or
-  Trusted) goes ahead;
+  Trusted) goes ahead; the report lists what Trusted let through under **Done without asking
+  (trusted)**;
 - **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
   in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
   prompt says so too. It acts on this Mac only, never on another machine's sessions;
+- **cannot teach itself**: it cannot write memory, skills, rules, instructions, harness overlays
+  or mods through Deckhand;
+- **keeps the run alive while it waits**: waiting on a session it opened counts as activity, so
+  the run is not stopped as stalled; its timeout still applies;
 - **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
   or updating), its token is revoked and the connection closed.
+
+What it opens is not part of the run: sessions and tabs it opens run with your normal login
+environment (not the job's), keep running after the run ends, and are not stopped by its
+timeout or limits. Such a session can still write job notes with its own tools; only the job's
+own Deckhand connection is refused, and the job's prompt tells it not to.
 
 A full run's memory writes (`memory_update`) still queue for your approval in the run's folder,
 as every job's do: its Deckhand connection is for sessions and projects, not memory.

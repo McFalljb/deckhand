@@ -4516,6 +4516,7 @@ memory_is_local_user :: proc(caller: Caller) -> bool {
 // Always false for .Mod, hub, web, .Script, .UI, .Internal, and non-Home project tabs.
 @(private = "package")
 memory_caller_is_atlas :: proc(caller: Caller) -> bool {
+	if caller.job_run != 0 do return false // a job run's connection is unbound control, never Atlas (jobs_control.odin)
 	if caller.kind == .Mod || caller.kind == .Script || caller.kind == .None || caller.kind == .App || caller.kind == .Tab_Host {
 		return false
 	}

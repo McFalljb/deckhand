@@ -1272,6 +1272,7 @@ job_finish :: proc(r: ^Job_Run) {
 		for n in needs do fmt.sbprintf(&sb, "- %s\n", n)
 	}
 	job_opened_summary(&sb, r) // what its Deckhand connection opened (jobs_control.odin)
+	job_trusted_summary(&sb, r) // ...and did without asking, by the user's Trusted policy
 	summary_path := fmt.tprintf("%s/summary.md", r.dir)
 	_ = os.write_entire_file(summary_path, transmute([]u8)strings.to_string(sb))
 	os.chmod(summary_path, {.Read_User, .Write_User})

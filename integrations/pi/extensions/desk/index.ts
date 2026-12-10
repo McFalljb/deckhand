@@ -41,7 +41,7 @@
 import net from "node:net";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { adoptEnv, backoff, browserRefusal, deckhandEnv, deskSocket, CONTROL_EVENT, CONTROL_READY, envToken, HelloFlow, line, parse, TAB_EVENT } from "../../lib/protocol.ts";
+import { adoptEnv, backoff, browserRefusal, deckhandEnv, deskSocket, CONTROL_EVENT, CONTROL_READY, envToken, heartbeat, HelloFlow, line, parse, TAB_EVENT } from "../../lib/protocol.ts";
 import { appCallCommand, appEventsText, appInputEvents, appReplyText, shotFile, shotText } from "../../lib/app.ts";
 import { type Cmd, COMMANDS, confirmedBy, parkedFor, parseCommands, runDescription } from "../../lib/commands.ts";
 import { agentTabOf, agentTarget, type AgentKind, alreadyTrue, errorText, eventsText, exited, filterState, findTab, fires, idleCommand, idleText, type Notice, noticeFor, type On, promptCommand, promptSent, refusal, resultText, type Seen, seenFrom, seenOf, stateText, tabLabel, tabLine, WATCH_ON, watchHits, watchText } from "../../lib/state.ts";
@@ -416,7 +416,7 @@ export default function (pi: ExtensionAPI) {
 				const why = refusal(cmd, cmd.type === "send_text" ? await getState(signal) : undefined, own());
 				if (why) throw new Error(why);
 				const ms = seconds(p.timeout_s) * 1000;
-				const { result, waited } = await run(cmd, ms, signal);
+				const { result, waited } = await heartbeat(onUpdate, `Waiting for Deckhand's ${cmd.type}`, run(cmd, ms, signal)); // a job run's: not silent (stall watchdog)
 				const nc = result.needs_confirmation;
 				if (result.error !== "needs_confirmation" || !nc) return text(`${waited ? "Finished: " : ""}${resultText(result)}`);
 				if (nc.by === "caller")
@@ -463,7 +463,7 @@ export default function (pi: ExtensionAPI) {
 			description: `Send a prompt to another session in Deckhand (its pi or Claude Code tab, by tab_id or open session id), as a user message there. A Claude tab's text is held until Claude is idle and the user types nothing (the result says "held: why"). With wait: true, also wait until it is idle and return its status; otherwise return at once. Refused while pi has a dialog open. You cannot prompt your own tab.`,
 			promptSnippet: "Send a prompt to another pi or Claude session in Deckhand, optionally waiting until it is idle",
 			parameters: Type.Object({ ...target, text: Type.String({ description: "The prompt" }), wait: Type.Optional(Type.Boolean({ description: "Wait until it is idle" })), timeout_s }),
-			async execute(_id, p, signal) {
+			async execute(_id, p, signal, onUpdate) {
 				const { tab, kind } = await agentTab(p, signal);
 				const go = async () => {
 					const { result } = await run(promptCommand(kind, tab, p.text), 60_000, signal);
@@ -474,7 +474,7 @@ export default function (pi: ExtensionAPI) {
 					const head = kind === "pi" ? "Prompt delivered." : sent;
 					return p.wait ? `${head} ${await waitIdle(tab, kind, seconds(p.timeout_s), signal, promptId)}` : `${sent} ${await tabStatus(tab, signal)}`;
 				};
-				return text(await go());
+				return text(await heartbeat(onUpdate, "Waiting for the session", go())); // a job run's: not silent (stall watchdog)
 			},
 		});
 
@@ -484,9 +484,9 @@ export default function (pi: ExtensionAPI) {
 			description: "Wait until another session in Deckhand is idle (pi: no run, nothing queued, no background shells or workers; Claude: its turn ended, nothing held, the user not typing), then return its status, or say it is still busy at the timeout.",
 			promptSnippet: "Wait until another pi or Claude session in Deckhand is idle",
 			parameters: Type.Object({ ...target, timeout_s }),
-			async execute(_id, p, signal) {
+			async execute(_id, p, signal, onUpdate) {
 				const { tab, kind } = await agentTab(p, signal);
-				return text(await waitIdle(tab, kind, seconds(p.timeout_s), signal));
+				return text(await heartbeat(onUpdate, `Waiting for tab ${tab}`, waitIdle(tab, kind, seconds(p.timeout_s), signal))); // a job run's: not silent (stall watchdog)
 			},
 		});
 

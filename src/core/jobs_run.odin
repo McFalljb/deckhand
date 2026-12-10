@@ -117,6 +117,7 @@ Job_Run :: struct {
 	ref:          u64, // its commands' Caller.job_run (every run has one)
 	opened:       [dynamic]Job_Opened, // sessions and projects it opened
 	asked:        [dynamic]string, // confirmations nobody could give (needs_confirmation_unattended)
+	trusted:      [dynamic]string, // confirmations the user's Trusted policy skipped (confirm_gate)
 }
 
 RUN_KILL_AFTER :: 5 * time.Second
@@ -451,6 +452,7 @@ run_free :: proc(r: ^Job_Run) {
 		thread.destroy(r.th)
 	}
 	if r.lock_fd >= 0 do posix.close(posix.FD(r.lock_fd))
+	job_run_control_free(r) // first: it keeps the run's job id and name (jobs_control.odin)
 	delete(r.job_id)
 	delete(r.name)
 	delete(r.dir)
@@ -471,6 +473,5 @@ run_free :: proc(r: ^Job_Run) {
 	}
 	delete(r.commands)
 	delete(r.tree)
-	job_run_control_free(r)
 	free(r)
 }

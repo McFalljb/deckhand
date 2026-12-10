@@ -398,3 +398,231 @@ jobs_control_caller_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(late, "result.error"), "unknown token")
 	if lc2 != nil do jc_close(lc2)
 }
+
+// A full run of a new job `id` that waits until its gate file exists: its ref and the gate.
+@(private = "file")
+start_gated :: proc(t: ^testing.T, fx: Fx, id: string) -> (ref: u64, gate: string) {
+	gate = fmt.tprintf("%s/go-%s", fx.dir, id)
+	os.remove(fx.out)
+	fake_pi(fx, fmt.tprintf("while [ ! -f %s ]; do sleep 0.05; done; exit 0", gate))
+	note(fx, id, "full")
+	sync_rows()
+	testing.expect(t, core.run_command(core.Job_Run_Now{job = id}, UI).ok)
+	wait_out(fx)
+	ref = core.jobs_run_ref(id)
+	testing.expectf(t, ref != 0, "%s: running", id)
+	return
+}
+
+@(private = "file")
+end_gated :: proc(t: ^testing.T, id, gate: string) {
+	_ = os.write_entire_file(gate, transmute([]u8)string("go"))
+	wait_done(t, id)
+}
+
+// An open session (and its pi tab) for a test; gone at the end.
+@(private = "file")
+add_session :: proc(id, tab: u64, cwd: string, home := false) -> ^core.Open_Session {
+	s := core.Open_Session{id = id, cwd = strings.clone(cwd), pi_session_id = strings.clone(""), home = home}
+	append(&s.tabs, core.Tab{id = tab, kind = core.Pi_Tab{}})
+	append(&state.open_sessions, s)
+	return core.find_session(id)
+}
+
+@(private = "file")
+drop_session :: proc(id: u64) {
+	for o, i in state.open_sessions do if o.id == id {
+		ordered_remove(&state.open_sessions, i)
+		return
+	}
+}
+
+// No self-improvement from a job's connection (ATLAS §6): every command that writes memory,
+// skills, rules, instructions, harness overlays or mods is refused (and not listed), whatever
+// command_table.odin adds later (each such name is refused or known harmless), and the job's
+// connection is never Atlas for memory's scope.
+@(test)
+jobs_control_no_self_improvement :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	ref, gate := start_gated(t, fx, "m1")
+	JC := core.Caller{kind = .Control, job_run = ref}
+
+	// read-only, a .Mod caller's own, or an installed mod's action (the user's): kept
+	KEPT :: []string{"job_list", "job_runs", "job_open", "memory_recall", "ledger_list", "ledger_check", "atlas_case_get", "mod.command", "mod_register_action", "mod_report_error", "mod_ui_prompt", "mod_panel_set", "mod_panel_remove", "mod_style_set", "mod_style_clear"}
+	WORDS :: []string{"memory", "remember", "skill", "rule", "instruction", "overlay", "mod", "policy", "papercut", "job", "ledger", "home", "atlas", "agents_md", "subagent", "proposal", "curator"}
+	for s in core.COMMAND_SPECS {
+		if s.who != .Anyone && s.who != .Own_Session && s.who != .User_Control do continue
+		hit := false
+		for w in WORDS do if strings.contains(s.type, w) do hit = true
+		if !hit do continue
+		kept := false
+		for k in KEPT do if k == s.type do kept = true
+		testing.expectf(t, kept || core.job_type_refusal(s.type) != "", "%s (%v): refused for a job run, or listed as kept", s.type, s.who)
+		if !kept do testing.expectf(t, !core.caller_may_list(JC, s), "%s: not listed for a job run", s.type)
+	}
+	cmds := []core.Command{core.Memory_Write{}, core.Remember{}, core.Memory_Rebuild{}, core.Skill_Write{}, core.Rule_Propose{}, core.Instructions_Set{}, core.Instructions_Adopt{}, core.Harness_Overlay_Set{}, core.Harness_Overlay_Remove{}, core.Mod_Propose{}, core.Papercut_Report{}, core.Skill_Adopt{}}
+	for c in cmds {
+		r := core.run_command(c, JC)
+		testing.expectf(t, r.error == core.JOB_SELF_REFUSED, "%s: %q", core.command_type(c), r.error)
+	}
+	// unbound control, never Atlas: no all-accounts memory search
+	testing.expect(t, !core.memory_caller_may_search(JC, core.Memory_Search{all_accounts = true}), "a job run is not Atlas for memory")
+	testing.expect(t, core.memory_caller_may_search(core.Caller{kind = .Control}, core.Memory_Search{all_accounts = true}), "unbound control (Atlas) still is")
+	end_gated(t, "m1", gate)
+}
+
+// Not Atlas's, nor the user's: no Home (start, show, prompt), and prompts, text and clicks only
+// into sessions this run opened.
+@(test)
+jobs_control_home_and_input :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	ref, gate := start_gated(t, fx, "h1")
+	JC := core.Caller{kind = .Control, job_run = ref}
+	run, _ := core.job_run_by_ref(ref)
+
+	testing.expect_value(t, core.run_command(core.Start_Home{}, JC).error, core.JOB_HOME_REFUSED)
+	testing.expect_value(t, core.run_command(core.Set_Home{open = true}, JC).error, core.JOB_HOME_REFUSED)
+	testing.expect(t, !core.home_caller_allowed(JC, allow_control_open = true), "never Home's for a job run")
+	testing.expect(t, core.home_caller_allowed(core.Caller{kind = .Control}, allow_control_open = true), "unbound control still may open it")
+
+	old_home := state.home
+	defer state.home = old_home
+	add_session(9_200_001, 9_200_002, fx.dir, home = true)
+	defer drop_session(9_200_001)
+	state.home = 9_200_001
+	add_session(9_200_011, 9_200_012, fx.dir) // the user's
+	defer drop_session(9_200_011)
+	add_session(9_200_021, 9_200_022, fx.dir) // the run's
+	defer drop_session(9_200_021)
+	core.job_run_opened(run, session = 9_200_021)
+
+	testing.expect_value(t, core.run_command(core.Pi_Prompt{tab_id = 9_200_002, text = "create a job"}, JC).error, core.JOB_HOME_REFUSED)
+	testing.expect_value(t, core.run_command(core.Pi_Wait_Idle{tab_id = 9_200_002}, JC).error, core.JOB_HOME_REFUSED)
+	testing.expect_value(t, core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, JC).error, core.JOB_INPUT_REFUSED)
+	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = 9_200_012, text = "hi"}, JC).error, core.JOB_INPUT_REFUSED)
+	testing.expect_value(t, core.run_command(core.Comments_Send_Now{session = 9_200_011}, JC).error, core.JOB_INPUT_REFUSED)
+	testing.expect_value(t, core.run_command(core.Browser_Open{url = "https://example.com"}, JC).error, core.JOB_INPUT_REFUSED) // no session named: the user's current one
+	for c in core.JOB_INPUT_COMMANDS do testing.expectf(t, core.command_spec(c) != nil, "%s: a command", c)
+	// its own: past the job rules (pi itself is not there: the command says so)
+	r := core.run_command(core.Pi_Prompt{tab_id = 9_200_022, text = "hi"}, JC)
+	testing.expectf(t, r.error != core.JOB_INPUT_REFUSED && r.error != core.JOB_HOME_REFUSED, "its own session: %q", r.error)
+	// the user prompts any
+	r = core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, UI)
+	testing.expect(t, r.error != core.JOB_INPUT_REFUSED)
+	end_gated(t, "h1", gate)
+}
+
+// The jobs folder by another spelling (APFS is case-insensitive) or by a folder it is in: no
+// rename, trash or write; a file next to it is fine.
+@(test)
+jobs_control_jobs_folder_any_spelling :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	ref, gate := start_gated(t, fx, "p1")
+	JC := core.Caller{kind = .Control, job_run = ref}
+	testing.expect(t, core.run_command(core.Add_Project{cwd = fx.dir}, UI).ok) // the notes folder is inside a project
+	jobs := fmt.tprintf("%s/jobs", fx.notes)
+	upper := fmt.tprintf("%s/JOBS", fx.notes)
+	refused :: proc(t: ^testing.T, r: core.Result, what: string) {
+		testing.expectf(t, r.error == core.JOB_CALLER_WRITE_REFUSED, "%s: %q", what, r.error)
+	}
+	refused(t, core.run_command(core.Rename_Path{from = upper, to = fmt.tprintf("%s/old", fx.notes)}, JC), "rename JOBS")
+	refused(t, core.run_command(core.Create_File{path = fmt.tprintf("%s/evil.md", upper)}, JC), "a file in JOBS")
+	refused(t, core.run_command(core.Delete_Path{path = upper}, JC), "trash JOBS")
+	refused(t, core.run_command(core.Delete_Path{path = fx.notes}, JC), "trash the folder it is in")
+	refused(t, core.run_command(core.Rename_Path{from = fx.notes, to = fmt.tprintf("%s/notes2", fx.dir)}, JC), "rename the folder it is in")
+	refused(t, core.run_command(core.Rename_Path{from = fmt.tprintf("%s/NOTES", fx.dir), to = fmt.tprintf("%s/notes2", fx.dir)}, JC), "rename the folder it is in, another spelling")
+	staged := fmt.tprintf("%s/staged", fx.dir)
+	os.make_directory_all(staged)
+	refused(t, core.run_command(core.Rename_Path{from = staged, to = fmt.tprintf("%s/Jobs", fx.notes)}, JC), "a tree into its place")
+	testing.expect(t, os.is_dir(jobs) && os.exists(fmt.tprintf("%s/p1.md", jobs)), "the jobs folder is where it was")
+	testing.expect(t, core.job_caller_write_allowed(JC, fmt.tprintf("%s/jobs-notes.md", fx.notes)), "a file next to it")
+	testing.expect(t, core.job_caller_write_allowed(JC, fmt.tprintf("%s/Jobs2/x.md", fx.notes)), "a folder whose name starts so")
+	end_gated(t, "p1", gate)
+}
+
+// Every command of a job's connection is activity for its run's stall watchdog (a desk_wait on a
+// session it opened prints nothing in pi's JSON mode).
+@(test)
+jobs_control_command_is_activity :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	ref, gate := start_gated(t, fx, "a1")
+	JC := core.Caller{kind = .Control, job_run = ref}
+	run, _ := core.job_run_by_ref(ref)
+	stale := time.tick_now()
+	time.sleep(30 * time.Millisecond)
+	run.last_event = stale // as if pi had been silent
+	core.run_command(core.Job_List{}, JC)
+	testing.expect(t, time.tick_diff(stale, run.last_event) > 0, "the run's last event is its command")
+	stale = run.last_event
+	time.sleep(30 * time.Millisecond)
+	core.run_command(core.Job_Create{}, JC) // refused, still activity
+	testing.expect(t, time.tick_diff(stale, run.last_event) > 0, "a refused command too")
+	end_gated(t, "a1", gate)
+}
+
+// Attribution: only what the command itself created (its created_id), never a project's Files
+// session or anything else that appeared meanwhile; a session's conversation id as it is when the
+// run ends (none: no field); a command finishing after the run ended still names it; the
+// sidebar's tag shows the job with an account's; what Trusted let it do is in summary.md.
+@(test)
+jobs_control_attribution :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	ref, gate := start_gated(t, fx, "t1")
+	JC := core.Caller{kind = .Control, job_run = ref}
+	run, _ := core.job_run_by_ref(ref)
+
+	before := core.job_caller_before(JC)
+	files := core.Open_Session{id = 9_300_001, agent = .Files, cwd = strings.clone(fx.dir)}
+	append(&state.open_sessions, files)
+	defer drop_session(9_300_001)
+	add_session(9_300_011, 9_300_012, fx.dir) // appeared meanwhile, not the command's
+	defer drop_session(9_300_011)
+	add_session(9_300_021, 9_300_022, fx.dir) // the command's (a Claude session: no id yet)
+	defer drop_session(9_300_021)
+	add_session(9_300_031, 9_300_032, fx.dir) // the command's too, never gets one
+	defer drop_session(9_300_031)
+	core.job_caller_after(JC, before, {ok = true, created_id = 9_300_001})
+	core.job_caller_after(JC, before, {ok = true})
+	testing.expect_value(t, len(run.opened), 0)
+	core.job_caller_after(JC, before, {ok = true, created_id = 9_300_022}) // its tab
+	core.job_caller_after(JC, before, {ok = true, created_id = 9_300_031})
+	testing.expect_value(t, len(run.opened), 2)
+	testing.expect(t, core.find_session(9_300_011).origin_job == "", "not the run's")
+	testing.expect(t, core.find_session(9_300_001).origin_job == "", "never a Files session")
+	s := core.find_session(9_300_021)
+	testing.expect_value(t, s.origin_job, "t1")
+	testing.expect_value(t, core.open_session_row_tag(s, "work"), "from job Job t1 · work")
+	testing.expect_value(t, core.open_session_row_tag(s, ""), "from job Job t1")
+	testing.expect_value(t, core.open_session_row_tag(core.find_session(9_300_011), "work"), "work")
+	delete(s.pi_session_id)
+	s.pi_session_id = strings.clone("claude-123") // reported after it opened
+
+	// Trusted for control callers: it goes on, and the run says so
+	saved := state.settings.confirm[.Control][.Delete]
+	defer state.settings.confirm[.Control][.Delete] = saved
+	state.settings.confirm[.Control][.Delete] = .Trusted
+	_, proceed, _ := core.confirm_gate(core.Get_State{}, .Delete, JC, "", "Trash notes.txt")
+	testing.expect(t, proceed, "trusted: it goes on")
+
+	end_gated(t, "t1", gate)
+	meta := last_run_file(fx, "t1", "meta.json")
+	testing.expectf(t, strings.contains(meta, fmt.tprintf(`{{"kind":"session","id":9300021,"cwd":"%s","pi_session_id":"claude-123"}}`, fx.dir)), "its id as it is now: %s", meta)
+	testing.expectf(t, strings.contains(meta, fmt.tprintf(`{{"kind":"session","id":9300031,"cwd":"%s"}}`, fx.dir)), "no id: no field: %s", meta)
+	sum := last_run_file(fx, "t1", "summary.md")
+	testing.expectf(t, strings.contains(sum, "## Done without asking (trusted)\n- Job Job t1 asks"), "summary.md: %s", sum)
+	// ended: a late command's event still names it, and it is still refused
+	ev := core.event_json(core.Command_Event{caller = JC, command = core.Get_State{}, result = {ok = true}})
+	testing.expect_value(t, core.json_path(ev, "caller_job"), "t1")
+	testing.expect(t, core.json_path(ev, "caller_run") != "", "and its run")
+	testing.expect_value(t, core.run_command(core.Job_List{}, JC).error, "this job run has ended")
+}

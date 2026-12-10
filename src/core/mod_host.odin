@@ -19,7 +19,7 @@ package core
 // - Agents NEVER overwrite user-owned mods (created_by == "user").
 // - Safety Dial governs proposals: Strict -> pending approval; Balanced -> display-only
 //   without cap increase auto-loads, elevated or cap increase -> pending approval; Free ->
-//   loads and announces. A mod that newly asks for exec waits for approval on every dial.
+//   loads and announces. An exec mod's every new version waits for approval on every dial.
 // - Post-crash safety: when hc.previous == "crash", mods start paused with a bell notice.
 // - 3 consecutive errors/overruns/crashes auto-disable the mod (Disabled_Blame), revoke its
 //   .Mod token, stop its host (if isolated), and emit a blame notification.
@@ -1813,10 +1813,11 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 	if origin == .Local_User && cand.manifest.created_by == "user" {
 		return true
 	}
-	// exec runs any command on this Mac: new, or gained on an update, it always waits for the
-	// user's approval, whatever the Safety Dial says (Free included)
-	if .Exec in cand.manifest.capabilities && (approved == nil || .Exec not_in approved.manifest.capabilities) {
-		return false
+	// exec runs any command on this Mac: every new version of an exec mod (new code or manifest,
+	// exec new or kept) waits for the user's approval, whatever the Safety Dial says (Free
+	// included); only the very bytes the user approved load
+	if .Exec in cand.manifest.capabilities {
+		return approved != nil && approved.hash == cand.hash
 	}
 	switch safety_dial_of(.Mods) {
 	case .Strict:

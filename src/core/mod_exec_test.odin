@@ -151,10 +151,20 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 	// approved by the user: loads, isolated
 	r2 := run_command(Mod_Approve{id = "agent_exec"}, {kind = .UI})
 	testing.expect(t, r2.ok && strings.contains(r2.data, `"status":"loaded"`) && strings.contains(r2.data, `"host_mode":"isolated"`), "approved exec mod runs isolated")
-	// an update that keeps exec: Free loads it (the user approved exec already)
-	exec_toml2, _ := strings.replace_all(exec_toml, "1.0", "1.1", context.temp_allocator)
-	r3 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml2, init_lua = lua}, {kind = .Control})
-	testing.expect(t, r3.ok && strings.contains(r3.data, `"status":"loaded"`), "an update keeping exec loads under Free")
+	approved_hash := mod_host.mods["agent_exec"].approved.hash
+	// an update that keeps exec (new code, same caps): parked even under Free; the approved
+	// version keeps running
+	r3 := run_command(Mod_Propose{id = "agent_exec", manifest_toml = exec_toml, init_lua = "deck.log('changed')\n"}, {kind = .Control})
+	testing.expectf(t, r3.ok && strings.contains(r3.data, `"status":"pending_approval"`), "an update keeping exec parks under Free: %s", r3.data)
+	ae := mod_host.mods["agent_exec"]
+	testing.expect(t, ae != nil && ae.has_candidate && ae.has_approved && ae.approved.hash == approved_hash, "the approved version stays")
+	_, has_tok := socket_mod_token_id_for_test("agent_exec")
+	testing.expect(t, has_tok && mod_should_run(ae), "and keeps running")
+	// the user approves it: it loads
+	r3b := run_command(Mod_Approve{id = "agent_exec"}, {kind = .UI})
+	testing.expect(t, r3b.ok && strings.contains(r3b.data, `"status":"loaded"`), "approved update loads")
+	// a disk reload of the very approved bytes loads as before
+	testing.expect(t, mod_policy_accepts(&ae.approved, &ae.approved, .Agent), "the approved bytes themselves pass")
 
 	// a loaded mod that gains exec on an update: parked, the approved version keeps running
 	plain_toml := "id = \"gains_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"run_process\"]\n"

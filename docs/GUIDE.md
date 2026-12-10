@@ -3190,8 +3190,9 @@ new version or new permissions) or **Enable**, **Disable**, **Revert** (back to 
 approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
 waits for approval, its errors, uses and when it was last used. A mod that may run commands
 (`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
-**Inbox**; a mod that newly asks for `exec` always waits for your **Approve**, whatever the Mods
-Safety Dial says (Free too).
+**Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
+setting (Free too), while the version you approved keeps running; your own local mods load as
+today.
 
 ### Harness overlays
 

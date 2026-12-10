@@ -209,7 +209,9 @@ machine_page_children :: proc(t: ^testing.T) {
 
 	// review round 3: the group gets SIGKILL after PAGE_KILL_WAIT even when the ssh itself ended at
 	// SIGTERM (a ProxyCommand helper that ignores it), and only then is the ssh reaped
-	page_ssh_argv_for_test = sh("(trap '' TERM; exec sleep 31) & echo \"helper $!\"; wait")
+	// (the helper says its pid only once its trap is set: a parent's `echo $!` can come first, and
+	// under load the group's SIGTERM then ends the helper before it ignores it)
+	page_ssh_argv_for_test = sh(`sh -c 'trap "" TERM; echo "helper $$"; exec sleep 31' & wait`)
 	_, _ = page_forward_open(9, m, 3000, "/", ui, 75)
 	ready()
 	helper := 0

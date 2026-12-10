@@ -50,6 +50,13 @@ esac
 
 mkdir -p build
 
+# PID and every process under it, children before parents (a background job's compile ignores
+# SIGINT, and a grandchild outlives a killed parent: the whole tree is listed first, then stopped)
+job_tree() {
+  for _jt in $(pgrep -P "$1" 2>/dev/null); do job_tree "$_jt"; done
+  echo "$1"
+}
+
 # app tabs' frame channel (Mach + IOSurface + Metal; docs/ENGINE-BRIDGE.md §2)
 build_frames() {
   if [ ! -f build/dh_frames.a ] || [ src/native/frames_macos.m -nt build/dh_frames.a ]; then
@@ -117,36 +124,61 @@ scripts/build-lua.sh
 # macOS vendored static archives (Sokol, Clay, Tree-sitter, stb_truetype), cached separately from build.sh
 scripts/build-vendor.sh
 
-# text backend (macOS: CoreText + CoreGraphics), rebuilt when its source changes
-if [ ! -f build/dh_text.a ] || [ src/native/text_coretext.c -nt build/dh_text.a ]; then
-  clang -c -O2 -Wall src/native/text_coretext.c -o build/dh_text.o
-  ar rcs build/dh_text.a build/dh_text.o
-fi
-
+# The native archives below: each rebuilt when its sources change, all at once (each one's rule in
+# the background; native_wait fails the build if any failed, their compiler output above it)
+# text backend (macOS: CoreText + CoreGraphics)
+build_text() {
+  if [ ! -f build/dh_text.a ] || [ src/native/text_coretext.c -nt build/dh_text.a ]; then
+    clang -c -O2 -Wall src/native/text_coretext.c -o build/dh_text.o
+    ar rcs build/dh_text.a build/dh_text.o
+  fi
+}
 # window pieces sokol lacks (macOS: title bar, input methods, window drag, the menu bar)
-if [ ! -f build/dh_platform.a ] || [ src/native/platform_macos.m -nt build/dh_platform.a ] || [ src/native/menubar_macos.m -nt build/dh_platform.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/platform_macos.m -o build/dh_platform.o
-  clang -c -O2 -Wall -fobjc-arc src/native/menubar_macos.m -o build/dh_menubar.o
-  rm -f build/dh_platform.a
-  ar rcs build/dh_platform.a build/dh_platform.o build/dh_menubar.o
-fi
-
+build_platform() {
+  if [ ! -f build/dh_platform.a ] || [ src/native/platform_macos.m -nt build/dh_platform.a ] || [ src/native/menubar_macos.m -nt build/dh_platform.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/platform_macos.m -o build/dh_platform.o
+    clang -c -O2 -Wall -fobjc-arc src/native/menubar_macos.m -o build/dh_menubar.o
+    rm -f build/dh_platform.a
+    ar rcs build/dh_platform.a build/dh_platform.o build/dh_menubar.o
+  fi
+}
 # a Files drag out of the window: AppKit's drag session (macOS; src/files_drag_out_darwin.odin); its
 # test hook a member of its own (only builds with test hooks call it, so only they link it)
-if [ ! -f build/dh_dragout.a ] || [ src/native/dragout_macos.m -nt build/dh_dragout.a ] || [ src/native/dragout_test_macos.m -nt build/dh_dragout.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/dragout_macos.m -o build/dh_dragout.o
-  clang -c -O2 -Wall -fobjc-arc src/native/dragout_test_macos.m -o build/dh_dragout_test.o
-  rm -f build/dh_dragout.a
-  ar rcs build/dh_dragout.a build/dh_dragout.o build/dh_dragout_test.o
-fi
-
+build_dragout() {
+  if [ ! -f build/dh_dragout.a ] || [ src/native/dragout_macos.m -nt build/dh_dragout.a ] || [ src/native/dragout_test_macos.m -nt build/dh_dragout.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/dragout_macos.m -o build/dh_dragout.o
+    clang -c -O2 -Wall -fobjc-arc src/native/dragout_test_macos.m -o build/dh_dragout_test.o
+    rm -f build/dh_dragout.a
+    ar rcs build/dh_dragout.a build/dh_dragout.o build/dh_dragout_test.o
+  fi
+}
 # editor and file-system model: FSEvents watcher, Trash, Finder (macOS)
-if [ ! -f build/dh_editor.a ] || [ src/native/editor_macos.m -nt build/dh_editor.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/editor_macos.m -o build/dh_editor.o
-  ar rcs build/dh_editor.a build/dh_editor.o
-fi
-
-build_frames
+build_editor() {
+  if [ ! -f build/dh_editor.a ] || [ src/native/editor_macos.m -nt build/dh_editor.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/editor_macos.m -o build/dh_editor.o
+    ar rcs build/dh_editor.a build/dh_editor.o
+  fi
+}
+native_pids=
+native_stop() {
+  trap - INT TERM HUP
+  _ns=; for _p in $native_pids; do _ns="$_ns $(job_tree "$_p")"; done
+  # shellcheck disable=SC2086
+  [ -z "$_ns" ] || kill -TERM $_ns 2>/dev/null || true
+  exit "$1"
+}
+trap 'native_stop 130' INT
+trap 'native_stop 143' TERM
+trap 'native_stop 129' HUP
+for f in build_text build_platform build_dragout build_editor build_frames; do
+  $f &
+  native_pids="$native_pids $!"
+done
+native_failed=0
+for p in $native_pids; do wait "$p" || native_failed=1; done
+trap - INT TERM HUP
+native_pids=
+if [ $native_failed != 0 ]; then echo "build.sh: a native library failed to compile (above)"; exit 1; fi
 
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh),
 # the shim (src/native/cef_macos.m) and the helper (src/native/cef_helper.c),
@@ -360,12 +392,6 @@ test_wait() {
   result=$test_failed
   test_ok= test_order= test_failed=0
   return "$result"
-}
-# PID and every process under it, children before parents (a background job's compile ignores
-# SIGINT, and a grandchild outlives a killed parent: the whole tree is listed first, then stopped)
-job_tree() {
-  for _jt in $(pgrep -P "$1" 2>/dev/null); do job_tree "$_jt"; done
-  echo "$1"
 }
 test_stop() {
   code=$1

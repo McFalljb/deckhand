@@ -2563,6 +2563,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			})
 		}
 		peer_pi_on_status(ps, tab, was, was_waiting)
+		job_handoff_on_status(tab) // a job handed this session off: its prompt, once pi is up (jobs_handoff.odin)
 		return {ok = true}, true
 	case Panel_Set:
 		_, tab := pi_tab(c.tab_id)

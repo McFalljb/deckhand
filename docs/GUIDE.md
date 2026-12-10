@@ -3615,7 +3615,8 @@ definition: the form only writes it.
   on the text while it cannot.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
   form shows, the title, the `## Prompt` section and the script's block (other settings, such as
-  `script_timeout`, `script_env` and `run_agent`, and `## Recent runs` stay; a `## Check` block
+  `script_timeout`, `script_env`, `run_agent`, `max_sessions` and `handoff_model`, a
+  `## Handoff` section and `## Recent runs` stay; a `## Check` block
   keeps its heading; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
@@ -3670,6 +3671,7 @@ job's folder, with `/bin/sh`, the jobs' `PATH` and the same few environment vari
 | prints nothing, or `[]` | **quiet**, no model, no notification |
 | prints the same as the last run that delivered | **unchanged**, no model, no notification |
 | prints something new, and the job has no prompt | **ok**: the lines that came and went are the report, no model |
+| prints something new, no prompt, and a `## Handoff` | its output is the list of items to [hand off](#handing-work-off-to-sessions), no model |
 | prints something new, and the job has a prompt | pi runs the prompt |
 
 ````markdown
@@ -3708,7 +3710,62 @@ still runs pi. A script that itself fails is **check_failed** either way.
 
 **Upgrading:** Deckhand used to keep a `## Check` command without running it. It now runs, before
 the prompt, as the job's script. And `## Script` now starts the script's section in any job note:
-if a prompt has a `## Script` heading of its own, the prompt ends there.
+if a prompt has a `## Script` heading of its own, the prompt ends there. The same holds for
+`## Handoff` ([handing work off](#handing-work-off-to-sessions)).
+
+### Handing work off to sessions
+
+A job can end by opening one pi session per item, each with the same prompt, and then finish while
+those sessions keep working: say, one session per repository with "fix these findings in one pull
+request; never merge". Add a `## Handoff` section with that prompt. The items come either from the
+job's [script](#a-jobs-script) (a job with a `## Script` and no `## Prompt`: the script prints them)
+or from pi (a job with a `## Prompt` and `access: full`: pi writes them to `handoff.json` in its run
+folder, `$DECKHAND_RUN_DIR`; it is told where and how). Either way they are JSON:
+
+```json
+{"items": [{"key": "svc-a", "folder": "~/code/svc-a", "clone_url": "git@github.com:acme/svc-a.git",
+            "title": "3 CVEs, 2 Renovate PRs", "data": "the findings for svc-a…"}]}
+```
+
+````markdown
+---
+id: 9c2d71
+enabled: true
+schedule: "0 8 * * 1-5"
+access: read
+max_sessions: 5               # sessions opened per run at most (default 5, up to 20)
+handoff_model: anthropic/claude-sonnet-4-5   # optional: the sessions' model
+---
+# Fix findings
+
+## Script
+```sh
+~/bin/collect-findings --json
+```
+
+## Handoff
+Fix everything listed in {item_file} for {title}, in {folder}, in one pull request. Loop until CI
+and the full test suite pass. Never merge.
+````
+
+For each item, in order, Deckhand:
+- skips it if the session it opened for that `key` on an earlier run is still open (**skipped
+  (still open)**), or once `max_sessions` sessions are opened (**skipped (cap)**);
+- clones `clone_url` into `folder` when the folder is missing (`https://…`, `ssh://…` or
+  `git@host:path` only; never asking for a password; 10 minutes at most; **failed (clone)**);
+  without a `clone_url` a missing folder is **failed (folder missing)**;
+- adds the folder as a project if it is not one (your selected project stays selected), opens a pi
+  session there (not switched to; marked "from job …" in the sidebar), and sends it the prompt once
+  pi is up (**opened**).
+
+The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`. An item's `data` (or the file
+named by its `file`) is never put into the prompt: it is saved as `handoff/<key>.md` in the run's
+folder, and `{item_file}` is that file's path. An item with a bad field (a `key` other than letters,
+digits, `.`, `_` and `-`; a folder that is not absolute or `~/…`; another kind of URL) is **failed
+(invalid: …)**; the other items still go. The run's report and its row say what happened to each
+item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs you*. If an item failed
+or was capped, the next run tries it again even when the script prints the same. **Stop**, **Pause**
+or **Pause all** before the sessions open opens none.
 
 ### No approval step
 

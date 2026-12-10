@@ -4,7 +4,8 @@ package core
 // stays the source of truth: the form is read from a note and written into
 // one, changing only the frontmatter keys it shows, the `# Title` line and
 // the `## Prompt` and `## Script` sections. Every other line (unknown keys, comments, `id`,
-// script_timeout, script_env, run_agent, `## Recent runs`) stays as it is. A note's
+// script_timeout, script_env, run_agent, max_sessions, handoff_model, `## Handoff`, `## Recent runs`)
+// stays as it is. A note's
 // `## Check` (the old name of `## Script`) is the form's script too, and keeps its heading.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
@@ -177,10 +178,10 @@ job_form_check :: proc(f: Job_Form) -> string {
 	if strings.contains_any(f.name, "\r\n") do return "Name: one line"
 	// no prompt: the script's changes are the report (docs/ATLAS.md §3.3)
 	if strings.trim_space(f.prompt) == "" && strings.trim_space(f.check) == "" do return "Prompt: say what the job should do"
-	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
 	if chk := strings.trim_space(f.check); chk != "" {
 		for l in strings.split_lines(chk, context.temp_allocator) {
-			if note_known_heading(l) do return "Script: it cannot hold a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+			if note_known_heading(l) do return "Script: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
 			if strings.has_prefix(strings.trim_space(l), "```") do return "Script: do not include ``` fence lines"
 		}
 	}

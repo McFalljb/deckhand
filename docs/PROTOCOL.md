@@ -1305,7 +1305,7 @@ Semantic lifecycle events (each with `seq` and RFC 3339 UTC `ts`):
   `since`:
   `{"v":1,"type":"event","event":"mod.exec.done","seq":N,"exec_id":E,"mod_id":"m","command":"git -C /repo fetch","cwd":"/repo","code":0,"signal":0,"timed_out":false,"cancelled":false,"truncated":false,"duration_ms":812,"stdout":"…","stderr":"…","ts":"…"}`.
   `code` is the exit status, or 128 + the signal that ended it (`signal`), or -1 when it never
-  ran (`error` says why). `command` is argv (or cmd) secret-redacted and capped. Its one line in
+  ran (`error` says why). A quit kills the running execs; each is still logged, with `cancelled: true` and `error: "killed: the core quit"` (a queued one: `code: -1`, `error: "cancelled before it started: the core quit"`). A queued or running exec keeps a core with no window from its idle exit. `command` is argv (or cmd) secret-redacted and capped. Its one line in
   `commands.log` has `stdout_bytes` and `stderr_bytes` instead of the output.
 - `missed` — gap notice emitted during `subscribe` `since` replay when the ring has already
   overwritten `since + 1`: `{"v":1,"type":"event","event":"missed","from":M,"to":N}`.

@@ -301,6 +301,35 @@ mod_exec_timeout_kills_the_group_and_is_not_a_mod_error :: proc(t: ^testing.T) {
 	}
 }
 
+// A queued or running exec keeps a windowless core from idling out (core_idle_facts); the quit
+// kills it, and the command log says so (one line per exec).
+@(test)
+mod_exec_keeps_the_core_and_the_quit_logs_its_kills :: proc(t: ^testing.T) {
+	dir, old := exec_test_setup("quit")
+	defer exec_test_teardown(old)
+	caller := exec_test_mod(t, "longrun")
+	testing.expect(t, !core_idle_facts().mod_exec, "no exec yet")
+	for _ in 0 ..< MOD_EXEC_RUNNING + 1 do testing.expect(t, run_command(Mod_Exec{argv = {"/bin/sleep", "300"}}, caller).ok)
+	f := core_idle_facts()
+	testing.expect(t, f.mod_exec, "running execs keep the core")
+	since: time.Tick
+	t0 := time.tick_now()
+	testing.expect(t, !core_idle_due(&since, f, t0) && !core_idle_due(&since, f, time.tick_add(t0, 2 * CORE_IDLE_EXIT)), "never idle while one runs")
+
+	event_log_open(dir)
+	mod_exec_shutdown()
+	event_log_close()
+	testing.expect(t, !core_idle_facts().mod_exec, "none after the quit")
+	data, _ := os.read_entire_file(fmt.tprintf("%s/commands.log", dir), context.temp_allocator)
+	killed, never := 0, 0
+	for line in strings.split_lines(string(data), context.temp_allocator) {
+		if !strings.contains(line, `"event":"mod.exec.done"`) || !strings.contains(line, `"mod_id":"longrun"`) do continue
+		if strings.contains(line, `"cancelled":true`) && strings.contains(line, `"error":"killed: the core quit"`) && strings.contains(line, `"signal":15`) do killed += 1
+		if strings.contains(line, `"code":-1`) && strings.contains(line, `"error":"cancelled before it started: the core quit"`) do never += 1
+	}
+	testing.expectf(t, killed == MOD_EXEC_RUNNING && never == 1, "one log line per exec the quit ended (killed %d, never started %d): %s", killed, never, string(data))
+}
+
 @(test)
 mod_exec_output_cap :: proc(t: ^testing.T) {
 	_, old := exec_test_setup("cap")

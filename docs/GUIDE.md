@@ -4981,8 +4981,10 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
   stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
   output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
-  mod host restart) or when Deckhand quits. Each run is one line in the command log: the mod, the
-  command (secrets redacted), the folder, the exit and how long it took; never its output. A
+  mod host restart) or when Deckhand quits (a running command keeps a Deckhand with no window from
+  closing for being idle). Each run is one line in the command log: the mod, the command (secrets
+  redacted), the folder, the exit and how long it took, and `killed: the core quit` for one that
+  Deckhand's quit stopped; never its output. A
   command that times out does not count as one of the mod's errors. Example:
   [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
   projects**, results in a panel).

@@ -81,7 +81,7 @@ Mod_Exec_Done_Event :: struct {
 	timed_out:    bool,
 	cancelled:    bool,
 	truncated:    bool,
-	error:        string, // it never ran: why
+	error:        string, // it never ran: why (code -1); or "killed: the core quit"
 	duration_ms:  i64,
 	stdout:       string,
 	stderr:       string,
@@ -126,6 +126,7 @@ Mod_Exec_Job :: struct {
 	lookup:      bool, // argv[0] is a name to find on the exec's PATH (by the worker)
 	phase:       Mod_Exec_Phase,
 	stop:        bool, // atomic: cancel
+	quit:        bool, // stopped by mod_exec_shutdown
 	done:        bool, // atomic: the worker finished; out and duration_ms are set
 	reported:    bool, // mod.exec.done emitted
 	th:          ^thread.Thread,
@@ -189,7 +190,7 @@ apply_mod_exec_status :: proc(c: Mod_Exec_Status, caller: Caller) -> (Result, bo
 	fmt.sbprintf(&b, `{{"exec_id":%d,"state":"%s"`, j.id, MOD_EXEC_PHASE_NAMES[j.phase])
 	if j.phase == .Done {
 		strings.write_byte(&b, ',')
-		mod_exec_write_result(&b, mod_exec_code(j), j.out, j.duration_ms, true)
+		mod_exec_write_result(&b, j.out.code, j.out, j.duration_ms, true)
 	}
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
@@ -226,20 +227,46 @@ mod_exec_tick :: proc() {
 	mod_exec_prune()
 }
 
-// Quit (and tests): every running exec's group is stopped (TERM, grace, KILL) and waited for;
-// nothing is reported.
+// Quit (and tests): every running exec's group is stopped (TERM, grace, KILL) and waited for.
+// Each exec not yet reported is, so the command log shows what the quit ended ("killed: the core
+// quit"; a queued one never started).
 mod_exec_shutdown :: proc() {
-	for j in mod_exec_jobs do if j.phase == .Running do sync.atomic_store(&j.stop, true)
+	h := runtime.heap_allocator()
+	for j in mod_exec_jobs do if j.phase == .Running && !sync.atomic_load(&j.done) && !sync.atomic_load(&j.stop) {
+		j.quit = true
+		sync.atomic_store(&j.stop, true)
+	}
 	for j in mod_exec_jobs {
 		if j.th != nil {
 			thread.join(j.th)
 			thread.destroy(j.th)
 			j.th = nil
 		}
+		if !j.reported {
+			why := ""
+			if j.phase == .Queued {
+				j.out.cancelled = true
+				j.out.code = -1
+				why = "cancelled before it started: the core quit"
+			} else if j.quit && j.out.cancelled {
+				why = "killed: the core quit"
+			}
+			if why != "" {
+				delete(j.out.error, h)
+				j.out.error = strings.clone(why, h)
+			}
+			mod_exec_report(j)
+		}
 		mod_exec_free(j)
 	}
 	delete(mod_exec_jobs)
 	mod_exec_jobs = nil
+}
+
+// An exec is queued or running: it keeps a windowless core from idling out (core_idle_facts).
+mod_exec_any_live :: proc() -> bool {
+	for j in mod_exec_jobs do if j.phase != .Done do return true
+	return false
 }
 
 // How many of a mod's execs are queued and running (tests, diagnostics).
@@ -349,7 +376,7 @@ mod_exec_report :: proc(j: ^Mod_Exec_Job) {
 		mod_token_id = j.token_id,
 		command      = j.command,
 		cwd          = j.cwd,
-		code         = mod_exec_code(j),
+		code         = j.out.code,
 		signal       = j.out.signal,
 		timed_out    = j.out.timed_out,
 		cancelled    = j.out.cancelled,
@@ -473,12 +500,6 @@ mod_exec_one_line :: proc(s: string) -> string {
 	return strings.to_string(b)
 }
 
-// The exit as reported: -1 when it never ran.
-@(private = "file")
-mod_exec_code :: proc(j: ^Mod_Exec_Job) -> int {
-	return j.out.error != "" ? -1 : j.out.code
-}
-
 // code, signal, timed_out, cancelled, truncated, duration_ms, error? and (with output) stdout,
 // stderr, as JSON members (no braces).
 mod_exec_write_result :: proc(b: ^strings.Builder, code: int, o: Mod_Exec_Outcome, duration_ms: i64, output: bool) {
@@ -573,7 +594,6 @@ mod_exec_run :: proc(argv: []string, dir: string, env: []string, input: string, 
 	posix.close(pout[1])
 	posix.close(perr[1])
 	if serr != .NONE {
-		o.code = 127
 		o.error = strings.clone(fmt.tprintf("cannot start %s (%v)", argv[0], serr), a)
 		return
 	}

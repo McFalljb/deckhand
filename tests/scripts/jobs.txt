@@ -47,6 +47,8 @@ ui_command {"type":"job_run_now","job":"ok1"}
 assert_result ok true
 ui_command {"type":"job_run_now","job":"ok1"}
 assert_result error this job is running
+# jobs.sh's hold kept that run going (fake-pi-json.py): let it finish
+replace_in_file $homedir/hold-ok1 hold|go
 ui_command {"type":"job_run_now","job":"blk1"}
 ui_command {"type":"job_run_now","job":"cost1"}
 ui_command {"type":"job_run_now","job":"gone1"}

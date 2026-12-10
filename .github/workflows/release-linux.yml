@@ -63,6 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      # build.sh and tests/unit.py use Odin's undocumented -internal-module-per-file for test/debug builds: re-check it when bumping
       ODIN_VERSION: dev-2026-09
       # ci.yml's pins (update both with ODIN_VERSION); .github/actions/setup checks it
       ODIN_SHA256_LINUX: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283

@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # build.sh and tests/unit.py use Odin's undocumented -internal-module-per-file for test/debug builds: re-check it when bumping
   ODIN_VERSION: dev-2026-09
   # sha256 of odin-macos-arm64-dev-2026-09.tar.gz (the release asset). Update with ODIN_VERSION.
   ODIN_SHA256: 3e6cbc1f247d8d14fe02c3151272d0a5b8d6d77acb7219f5b62914e4d95d97f7

@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -107,7 +108,7 @@ print(f"Finished {{n}} {{'test' if n == 1 else 'tests'}} in 1.0ms. All tests wer
 """
 
 DRIVER = """
-import json, sys
+import json, os, sys
 tests_dir, repo, timing_json, alone_json = sys.argv[1:5]
 extra = sys.argv[5:]
 sys.path.insert(0, tests_dir)
@@ -116,6 +117,7 @@ unit.ROOT = repo
 unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
+unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
 sys.argv = ["tests/unit.py", "--no-build"] + extra
 unit.main()
 """
@@ -244,6 +246,40 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertLess(secs, 5)
         self.assertIn("unit: all passed", out)
         self.assertNotIn("TIMEOUT", out)
+
+    def test_split_file_runs_in_parts(self):
+        # a SPLIT file's tests dealt out over its parts, each its own process; every test counted
+        self.write_test_file("big_test.odin", ["big_1", "big_2", "big_3", "big_4", "big_5"])
+        self.write_test_file("small_test.odin", ["small_1"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5", "UNIT_TEST_SPLIT": '{"big_test": 2}'})
+        self.assertEqual(rc, 0, f"split run failed:\n{out}")
+        self.assertIn("6/6 tests ran in 3 processes", out)
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            ran = sorted(fh.read().split())
+        self.assertEqual(ran, ["big_1,big_3,big_5", "big_2,big_4", "small_1"])
+
+    def test_split_names_a_missing_file(self):
+        self.write_test_file("small_test.odin", ["small_1"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TEST_SPLIT": '{"gone_test": 2}'})
+        self.assertNotEqual(rc, 0)
+        self.assertIn("gone_test is listed in SPLIT", out)
+
+    def test_timing_waits_for_timing_after_file(self):
+        # --timing-after: the timing group starts only once the file exists (build.sh's other jobs done)
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        self.write_test_file("perf_test.odin", ["timing_one"])
+        flag = os.path.join(self.tmp, "checks-done")
+        timer = threading.Timer(1.5, lambda: open(flag, "w").close())
+        timer.start()
+        try:
+            rc, out, secs = self.run_runner(timing=["timing_one"], extra_args=["--timing-after", flag],
+                                            env_extra={"UNIT_TIMEOUT": "5"})
+        finally:
+            timer.cancel()
+        self.assertEqual(rc, 0, f"run failed:\n{out}")
+        self.assertGreaterEqual(secs, 1.5)
+        self.assertIn("waiting for the other jobs", out)
+        self.assertIn("2/2 tests ran", out)
 
     def test_timing_phase_enforces_timeout(self):
         self.write_test_file("fast_test.odin", ["fast_one"])
@@ -473,6 +509,7 @@ unit.ROOT = repo
 unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
+unit.SPLIT = {}
 calls = []
 orig = unit.find_all_chunk_leaks
 def counted(chunks_meta, pgid_sid_meta=None):
@@ -510,6 +547,7 @@ unit.ROOT = repo
 unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
+unit.SPLIT = {}
 unit.SWEEP_INTERVAL_S = 0.4
 sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]
 unit.main()

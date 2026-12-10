@@ -98,8 +98,10 @@ clickid cl_status_go
 eventually
 assert_state focus.id settings_page
 # the Settings page at Harnesses & Accounts, Claude Code's card (#128: the old Settings tab's "Claude Code
-# (global)" group is gone); its files are further down the card, below pi's at this window's size
-assert_drawn Harnesses & Accounts
+# (global)" group is gone); its files are further down the card, below pi's at this window's size.
+# The card scrolls to the page's top, past the section's heading: the section shows as the nav's
+# row, its name clipped ("Harnesses & Acc…") beside its "1 update" note at this window's size
+assert_drawn Harnesses & Acc…
 assert_drawn CLAUDE CODE
 # the Claude Code card scrolled into view and outlined a moment
 eventually

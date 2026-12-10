@@ -3191,8 +3191,9 @@ approved), **Reload** and **View init.lua**, and the detail lists what the mod m
 waits for approval, its errors, uses and when it was last used. A mod that may run commands
 (`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
-setting (Free too), while the version you approved keeps running; your own local mods load as
-today.
+setting (Free too). The version you approved keeps running until Deckhand restarts; after a
+restart the mod waits until you approve (or reject) the pending version, and never runs it
+unapproved. Your own local mods load as today.
 
 ### Harness overlays
 
@@ -4981,11 +4982,14 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
   stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
   output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
-  mod host restart) or when Deckhand quits (a running command keeps a Deckhand with no window from
-  closing for being idle); if Deckhand crashes, its next start stops the commands left running. Each run is one line in the command log: the mod, the command (secrets
-  redacted), the folder, the exit and how long it took, and `killed: the core quit` for one that
-  Deckhand's quit stopped; never its output. A
-  command that times out does not count as one of the mod's errors. Example:
+  mod host restart) or when Deckhand quits. A running or waiting command keeps a Deckhand with no
+  window from closing for being idle, so a mod that runs commands more often than every 10 minutes
+  keeps Deckhand's background core running. If Deckhand crashes, its next start stops the
+  commands left running, but only a command whose first process is still alive: what it left
+  behind after that process exited, or what left its process group, is not stopped. Each run is
+  one line in the command log: the mod, the command (secrets redacted), the folder, the exit and
+  how long it took, and `killed: the core quit` for one that Deckhand's quit stopped; never its
+  output. A command that times out does not count as one of the mod's errors. Example:
   [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
   projects**, results in a panel).
 

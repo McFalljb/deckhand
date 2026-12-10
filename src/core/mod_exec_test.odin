@@ -180,6 +180,45 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 	exec_test_mod(t, "user_exec")
 }
 
+// A parked update of an exec mod is written to disk over the approved bytes (as for any parked
+// mod). The approved version runs until the core restarts; after that the mod waits for the user's
+// decision on the pending version and never loads those unapproved bytes.
+@(test)
+mod_exec_parked_update_waits_after_a_restart :: proc(t: ^testing.T) {
+	dir, old := exec_test_setup("restart")
+	defer exec_test_teardown(old)
+	lua := "deck.log('v1')\n"
+	toml := "id = \"agent_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"exec\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, init_lua = lua}, {kind = .Control}).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "agent_exec"}, {kind = .UI}).ok, "approved")
+	r := run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, init_lua = "deck.log('v2 unapproved')\n"}, {kind = .Control})
+	testing.expect(t, r.ok && strings.contains(r.data, `"status":"pending_approval"`), "the update parks")
+	cand := strings.clone(mod_host.mods["agent_exec"].candidate.hash, context.temp_allocator)
+	_, running := socket_mod_token_id_for_test("agent_exec")
+	testing.expect(t, running, "the approved version runs until a restart")
+
+	// restart: everything in memory goes; the scan reads the disk with the saved approved_hash
+	mod_host_reset(dir, no_spawn = true)
+	state.settings.mods_enabled = true
+	state.settings.mods_paused = false
+	state.settings.dial_mods = .Free
+	mod_host_on_startup()
+	rec := mod_host.mods["agent_exec"]
+	testing.expect(t, rec != nil, "the mod is known")
+	if rec == nil do return
+	testing.expect_value(t, mod_status(rec), Mod_Status.Pending_Approval)
+	testing.expect(t, rec.has_candidate && rec.candidate.hash == cand, "the pending version is the parked one")
+	testing.expect(t, !rec.has_approved || rec.approved.hash != cand, "never approved by the restart")
+	testing.expect(t, !mod_should_run(rec), "it does not run")
+	_, tok := socket_mod_token_id_for_test("agent_exec")
+	testing.expect(t, !tok, "no host, no token")
+	caller := Caller{kind = .Mod, mod_id = "agent_exec", mod_caps = {.Exec}}
+	testing.expect(t, !run_command(Mod_Exec{argv = {"/usr/bin/true"}}, caller).ok, "it cannot exec")
+	// the user approves it: it loads
+	ra := run_command(Mod_Approve{id = "agent_exec"}, {kind = .UI})
+	testing.expect(t, ra.ok && strings.contains(ra.data, `"status":"loaded"`), "approved after the restart, it loads")
+}
+
 @(test)
 mod_exec_runs_reports_and_logs :: proc(t: ^testing.T) {
 	_, old := exec_test_setup("run")

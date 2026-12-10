@@ -2,8 +2,14 @@
 # Browser scripts on a fake DOM and the bundled pi integration on Node 22.18+ (never runs pi).
 # `pi` is the light CI lane for changes only in integrations/pi/.
 set -eu
-# Isolate from outer Deckhand/pi subagent or job environments when run from an agent tab.
-unset PI_SUBAGENT_CHILD PI_KIT_READONLY PI_KIT_NOTES_DIR DECKHAND_CONTROL_TOKEN DECKHAND_JOB DECKHAND_RUN_DIR
+# Isolate from outer Deckhand/pi subagent or job environments when run from an agent tab: no
+# DECKHAND_* or PI_* variable from outside (the tests set the ones they want).
+for v in $(env | sed -nE 's/^((DECKHAND|PI)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$v"; done
+# a short temp folder: macOS's default TMPDIR (/var/folders/...) makes a Unix socket's path in it
+# longer than sun_path's 104 bytes (listen EINVAL); tests/unit.py uses /tmp for the same reason
+TMPDIR=$(mktemp -d /tmp/dhjs.XXXXXX)
+trap 'rm -rf "$TMPDIR"' EXIT
+export TMPDIR="$TMPDIR/"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 if ! command -v node >/dev/null; then

@@ -23,7 +23,7 @@ merge, so don't run the whole suite locally to stand in for CI.
 
 | When | Command | Time (dev Mac) |
 |---|---|---|
-| Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1 min; scenes ~0.5–2 min |
+| Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1–1.5 min; scenes ~0.5–2 min |
 | A change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
 | A change to an `@all` file (the build, `vendor/`, the runner) or a large refactor | `./build.sh scenes --all` | ~3 min + the build |
@@ -60,13 +60,16 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
-- `unit (1/2, 2/2)`: `./build.sh test 1/2` and `./build.sh test 2/2` with `DECKHAND_CI_MAC_UNIT=1` (sliding worker pool + sharded `tests/unit.py`, with cached vendor archives and `web/dist`; skips checks already covered by `core-boundary`, `linux`, `pi`, and `scenes`; local `./build.sh test` still runs everything);
-- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
+- `unit build`, `unit (1/4 … 4/4)`, `unit checks`: what `./build.sh test` runs, split so that no macOS job takes more than about 2 minutes. Two `unit build` jobs run `./build.sh test build src` and `./build.sh test build src/core` (one unit-test binary each, the mod host and the signed hooks holder with the core's; cached vendor archives and `web/dist`; `tests/unit.py --build-only --package`). They pass the binaries, with the commit they were built from, to the four `unit` jobs. Each of those runs `tests/unit.py --no-build --shard I/4` (the timing tests run alone and last on shard 1). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder, targets, the link check, the CLI, guards), without the checks already covered by `core-boundary`, `linux`, `pi` and `scenes`. A local `./build.sh test` still runs everything;
+- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries; the core's test build with `-internal-module-per-file`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
-- `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) built without CEF unless browser/packaging files changed (when `cef` is true, builds with CEF and also runs `tests/scripts/browser.sh browser`);
-- `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in one job with `./build.sh debug` (with CEF).
+- `ci-ok`: needs every other job and runs always; fails if any of them failed or was cancelled. A job skipped by the paths filter counts as passing. A job skipped because a job it needs failed also shows as skipped, but `ci-ok` still fails, because that failed job is in its `needs` too. The one check to require in branch protection;
+- `scenes build`, `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) on the build of `scenes build`, which builds without CEF unless browser/packaging files changed (when `cef` is true, it builds with CEF and the smoke job also runs `tests/scripts/browser.sh browser`);
+- `scenes build`, `scenes (required, …)` (`main` and manual runs): `scenes build` builds the app once with `./build.sh debug` (with CEF; `DECKHAND_SKIP_LINK_MINOS=1`: `unit checks` runs the link check of `src`, which links no CEF, so the build checks only the CEF shim `build/dh_cef.a` itself; `check-minos.sh` still checks the bundle) and the fake app. It passes them, signed and tagged with their commit, to four jobs: `--required --shard I/2` with the separate core and with `--in-process`. Each job checks the commit and the signature (`.github/scripts/unpack-scenes-build.sh`) before running scenes.
+
+macOS jobs check out without submodules. The setup action fetches only `vendor/sokol-odin` and `vendor/clay`, at depth 1; `vendor/ghostty` is only for `scripts/build-ghostty.sh`. A pull request starts 4 macOS jobs (the two `unit build`s, `unit checks`, `scenes build`), then the four `unit` shards and `scenes`. A push starts the two `unit build`s, `unit checks` and `scenes build`, then 4 unit and 4 scene shards. GitHub queues whatever is past the account's 5 macOS runners.
 
 `release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle on pull requests while tag and manual releases build `web/dist` fresh from source) and installs it once
 (`tests/linux-release-check.sh`) on `v*` tags, manual runs, and pull requests touching Linux-shipped paths (excluding `*_test.odin`).
@@ -74,7 +77,7 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 `scenes-full.yml` (nightly and on demand, **Actions › Scenes (full) › Run workflow**): required +
 full in four shards with `./build.sh` (`-o:speed`), where a scene that fails again on its retry fails the run, full tier included
 (one that passes on the retry is reported FLAKY); the required scenes
-`--in-process` in one job with `./build.sh debug` (also on every push to `main`); and the strict time budgets as a report.
+`--in-process` in one job with `./build.sh debug` (`ci.yml` runs them on every push to `main`); and the strict time budgets as a report.
 Neither runs paid scenes, manual tools, or scenes tagged `noci`. A scene moves to the required
 tier once it has passed in the nightly run a few times.
 
@@ -108,9 +111,21 @@ with the rest.
 | `web/tests/*.test.ts` (`npm run check` in `web/`) | the browser client: the wire, pairing and its key, the state store, the app's helpers; then a typecheck and the bundle | CI's `web` job; by hand after a change in `web/` |
 | `tests/web-smoke.py [build/deckhand-core-serve]` | the listener end to end, in test mode on `127.0.0.1`: the page and its headers, whoami, `web pair`, `/api/pair` (wrong origin, wrong code, the right one), the WebSocket upgrade and hello, a command, a refused `User_Here` command, `web list`, `web revoke`, unpair | by hand after `./build.sh`, before a release that touches web access; not in CI |
 
+**How `./build.sh test` runs.** It is one sliding pool of jobs (`TEST_JOBS`, default 6 on 8+
+cores), each logging to `build/test/NAME.log`. The unit tests start first, as one job: the mod host
+and both test binaries build at once (with `-internal-module-per-file`, ~10–20 s), then
+`tests/unit.py` runs while the checks (JavaScript, guards, the runner tests, targets, wires, …)
+finish beside it. The timing group waits for those (`--timing-after build/test/.checks-done`) so it
+still runs alone. The last line prints each job's seconds (`build.sh: jobs (N s in all): unit …`).
+`./build.sh test I/N` runs share I of N of the unit tests (any `1 <= I <= N`); shard 1 also runs
+every other job.
+
 The unit tests share the global `State`, so each process runs one thread. `tests/unit.py` runs one
 process per source file, at most half the CPUs (max 6; `UNIT_JOBS=1` for one at a time), each with
-its own short `TMPDIR`. It fails when a test fails, and when the number of tests that ran differs
+its own short `TMPDIR`. The slowest single tests get a process of their own (`ALONE`), and the
+slowest files are dealt over several processes (`SPLIT`; each of their tests must pass when run
+alone), since the slowest process bounds the run. Shards are balanced by `CHUNK_WEIGHTS`, measured
+seconds per process (refresh them from `build/unit-times.json` when a file gets much slower). It fails when a test fails, and when the number of tests that ran differs
 from the number of `@(test)` procs, so a test can't silently drop out. Logs: `build/unit/`. Every
 test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`).
 Each process (including the timing-tests phase) has a wall-clock limit of **600 s** (10 minutes;

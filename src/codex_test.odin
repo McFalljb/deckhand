@@ -293,7 +293,7 @@ codex_full_access_default :: proc(t: ^testing.T) {
 	pid := core.run_command(core.Add_Project{cwd = dir}, CX_UI).created_id
 	argv_of :: proc(t: ^testing.T, pid: u64, args: []string, caller: core.Caller) -> string {
 		f := fmt.tprintf("%s/argv-%d", cx_dir("fa"), time.now()._nsec)
-		os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, f))
+		os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, f, f, f))
 		r := core.run_command(core.New_Claude_Session{project_id = pid, harness = .Codex, args = args}, caller)
 		testing.expect(t, r.ok, r.error)
 		for _ in 0 ..< 50 {
@@ -346,7 +346,7 @@ codex_session_start_and_row :: proc(t: ^testing.T) {
 	defer cx_done()
 	dir := cx_dir("argv")
 	argf := fmt.tprintf("%s/argv", dir)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; env | grep -E '^DECKHAND_(CLAUDE_TAB|SOCKET|CLI)=' | sed 's/=.*//' >> '%s'; exec sleep 30`, argf, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; env | grep -E '^DECKHAND_(CLAUDE_TAB|SOCKET|CLI)=' | sed 's/=.*//' >> '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf, argf))
 	_, sess, tab := cx_codex_session(t, "start")
 	testing.expect(t, tab != 0)
 	s := core.find_session(sess)
@@ -498,7 +498,7 @@ codex_hub_starts :: proc(t: ^testing.T) {
 	defer cx_done()
 	dir := cx_dir("hub")
 	argf := fmt.tprintf("%s/argv", dir)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf))
 	read_argv :: proc(path: string) -> string {
 		for _ in 0 ..< 50 {
 			data, _ := os.read_entire_file(path, context.temp_allocator)
@@ -647,7 +647,7 @@ codex_resume_from_row :: proc(t: ^testing.T) {
 	core.run_command(core.Close_Session{session = sess}, core.Caller{kind = .Internal})
 	testing.expect(t, core.find_session(sess) == nil, "closed")
 	argf := fmt.tprintf("%s/argv", dir)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf))
 	r := core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI)
 	testing.expect(t, r.ok, r.error)
 	_, tb, ct := core.claude_tab_of(r.created_id)
@@ -1130,7 +1130,7 @@ codex_sessions_on_disk :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(js, fmt.tprintf(`"id":"%s","project":`, ids[0])) && strings.contains(js, `"harness":"codex","found":true`), js)
 	// a click: `codex resume <id>` in a Codex-only session of the project
 	argf := fmt.tprintf("%s/argv", dir)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf))
 	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = ids[0]}, CX_UI)
 	testing.expect(t, r.ok, r.error)
 	s := core.find_session(r.created_id)
@@ -1567,6 +1567,8 @@ cx_acct_done :: proc(a: ^Cx_Acct) {
 	os.unset_env("CODEX_HOME")
 }
 
+// The first non-empty read of path: a stand-in writes the file whole, to path.tmp and then renamed
+// (mv), or this can return it half written ("resume\n<id>\n" without the rest of the argv).
 @(private = "file")
 cx_wait_file :: proc(path: string) -> string {
 	for _ in 0 ..< 2000 {
@@ -1821,7 +1823,7 @@ codex_app_chats_in_chats :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(js, fmt.tprintf(`"id":"%s","project":"%s"`, cx_id(1), chats.cwd)), "the browser's Chats too")
 	// its click: `codex resume` in the chat's own folder, not the chats folder
 	argf := fmt.tprintf("%s/argv", cx_dir("appchats-out"))
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf))
 	r := core.run_command(core.Open_Session_Cmd{project_id = chats.id, pi_session_id = cx_id(1)}, CX_UI)
 	testing.expect(t, r.ok, r.error)
 	want := fmt.tprintf("resume\n%s\n--no-daemon\n-C\n%s\n", cx_id(1), chat)
@@ -1894,7 +1896,7 @@ codex_app_chat_history_refiled :: proc(t: ^testing.T) {
 	}}, core.Caller{kind = .Internal})
 	// that chat open in its project
 	argf := fmt.tprintf("%s/argv", cx_dir("refile-out"))
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec sleep 30`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, argf, argf, argf))
 	ro := core.run_command(core.Claude_Resume{claude_session_id = cx_id(3)}, CX_UI)
 	testing.expect(t, ro.ok, ro.error)
 	got := cx_wait_file(argf)
@@ -2010,7 +2012,7 @@ codex_reload_bar_and_restart :: proc(t: ^testing.T) {
 	defer cx_reload_done()
 	argd := cx_dir("rflow-argv")
 	argf := fmt.tprintf("%s/argv", argd)
-	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s'; exec cat`, argf))
+	os.set_env("DECKHAND_CODEX_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec cat`, argf, argf, argf))
 	dir, _, tab := cx_codex_session(t, "rflow")
 	testing.expect(t, tab != 0)
 	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad531"

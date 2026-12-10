@@ -5,8 +5,8 @@ package main) in parallel processes.
 The tests share the global State, so each process runs one thread; the speed comes from running
 several processes at once, each with its own TMPDIR (temp folders, the control socket's runtime
 dir). One test binary is built per package (the core's links no sokol, Clay or CEF), then every
-file's tests run as one chunk; chunks go to -j workers, the slowest first (build/unit-times.json,
-from the last run). The timing tests
+file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several); chunks go to
+-j workers, the slowest first (build/unit-times.json, from the last run). The timing tests
 (TIMING below) run after the rest, one at a time, so the other chunks' load does not skew them.
 
 The perf layer: a time budget (perf_expect, src/core/cpu_clock_test.odin) never fails this run unless
@@ -17,7 +17,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only [--package PKG]] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE [--timing-after-pid PID]] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse
@@ -47,6 +47,8 @@ KILL_GRACE = 2.0
 # chunks are running (plus once at phase end) to catch short-lived setsid/setpgrp orphans promptly
 # without paying ps -E on every chunk exit.
 SWEEP_INTERVAL_S = 2.0
+# --timing-after: the longest wait for build.sh's other test jobs (they take ~1 min)
+TIMING_AFTER_TIMEOUT = 900.0
 
 _live_lock = threading.Lock()
 _live_procs = set()
@@ -90,46 +92,106 @@ TIMING = [
     "syntax_large_parse",
     "buffer_large_file",
 ]
-# Slow tests that get a process of their own (their file's other tests run in another)
-ALONE = ["layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4"]
-# Static serial duration weights (seconds) for chunks > ~2 s. Used for deterministic
+# Slow tests that get a process of their own (their file's other tests run in another): the slowest
+# chunk bounds the parallel phase
+ALONE = [
+    "layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4",
+    "markdown_preview_audit", "settings_md_wheel_one_scroller",
+    "settings_ia_all_12_sections_layout_and_legacy_aliases", "state_wire_decode_is_bounded",
+]
+# Slow files whose tests run in N processes instead of one (chunks "<stem>.1" to "<stem>.N"), for the
+# same reason. Their tests must not depend on one another's order or leftovers: each passes run alone
+# (-tests:NAME). The tests are dealt out by TEST_COSTS, the costliest first, each to the part with
+# the least so far (deterministic: every shard agrees), and run in file order within a part.
+SPLIT = {
+    "settings_skills_test": 3,
+    "settings_md_test": 3,
+    "settings_subagents_test": 2,
+    "changes_test": 2,
+    "holder_client_test": 2,
+    "term_view_stream_test": 2,
+}
+# Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
+# of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
+TEST_COSTS = {
+    "settings_skills_body_editor_keeps_caret": 2.7, "settings_skills_unsaved_edits_ask": 2.5,
+    "settings_skills_file_read_once": 2.3, "settings_skills_header_badges_fit": 1.8,
+    "settings_skills_archived_restore_purge": 1.7, "settings_skills_header_clicks_while_body_edits": 1.5,
+    "settings_skills_esc_and_edit": 0.9,
+    "settings_md_escape_order": 1.9, "settings_md_keys_and_scroll": 1.7, "settings_md_resize_keeps_selected": 1.2,
+    "settings_subagents_pick_and_fallback": 2.4, "settings_subagents_keys": 1.9,
+    "settings_subagents_layout_measured": 1.0, "settings_subagents_archived_restore_purge_refusal": 0.9,
+    "settings_subagents_delete_archives_and_builtins_reset": 0.8,
+    "changes_stage_unstage_discard": 1.7, "changes_commit_timeout_stops_the_group": 1.3,
+    "changes_commit_runs_hooks": 1.2, "changes_select_for_a_browser": 0.8,
+    "holder_recover_alive_attach_only": 1.2, "holder_shell_busy_check": 1.0,
+    "holder_never_drained_unlinked": 0.8, "holder_stale_socket_removed": 0.8,
+    "stream_history_after_ready": 2.2, "stream_scrollback_limit": 1.3,
+}
+TEST_COST_DEFAULT = 0.3
+# Static serial duration weights (seconds) for chunks > ~1.5 s (build/unit-times.json, two local runs;
+# only their ratios matter: CI's are ~1.5-2x). Used for deterministic
 # duration-balanced --shard assignment across CI workers (which have no shared unit-times.json)
 # and as the LPT scheduling fallback when build/unit-times.json is absent.
 CHUNK_WEIGHTS = {
-    "holder_client_test": 17.3,
-    "changes_test": 15.4,
-    "socket_test": 14.1,
-    "codex_test": 12.8,
-    "core/customization_bulk_auth_test": 8.3,
-    "files_test": 8.0,
-    "worktrees_test": 8.0,
-    "claude_test": 6.1,
-    "home_test": 6.1,
-    "core/launchd_test": 6.0,
-    "core/machine_page_test": 5.7,
-    "agent_test": 5.3,
-    "core/skill_verify_test": 4.5,
-    "claude_accounts_test": 4.5,
-    "dead_tab_test": 4.4,
-    "core/review_loop_test": 4.3,
-    "claude_extras_test": 4.3,
-    "term_view_stream_test": 3.8,
-    "layout_audit_test": 3.6,
-    "settings_files_test": 3.6,
-    "editor_test": 3.4,
-    "files_copy_confirm_test": 3.4,
-    "core/atlas_investigate_test": 3.4,
-    "core/state_wire_test": 3.4,
-    "palette_test": 3.3,
-    "core/memory_index_test": 3.3,
-    "core/agy_install_test": 3.2,
-    "claude_feeds_test": 3.1,
-    "core/peer_pi_test": 2.9,
-    "core/login_env_test": 2.8,
-    "reload_test": 2.8,
-    "harness_test": 2.6,
-    "claude_sessions_test": 2.5,
-    "settings_page_test": 2.2,
+    # a SPLIT file's weight is shared by its parts (by TEST_COSTS); an ALONE test's own is left out of its file's
+    "settings_skills_test": 35.7,
+    "settings_md_wheel_one_scroller": 19.6,
+    "settings_subagents_test": 13.0,
+    "settings_files_test": 12.1,
+    "changes_test": 11.5,
+    "markdown_preview_audit": 10.9,
+    "holder_client_test": 10.4,
+    "palette_test": 9.2,
+    "settings_md_test": 8.5,
+    "core/customization_bulk_auth_test": 7.7,
+    "settings_polish_test": 7.5,
+    "worktrees_test": 7.2,
+    "core/atlas_investigate_test": 6.8,
+    "state_wire_decode_is_bounded": 5.9,
+    "core/memory_index_test": 5.8,
+    "term_view_stream_test": 5.6,
+    "claude_accounts_test": 4.9,
+    "codex_test": 4.7,
+    "editor_test": 4.1,
+    "settings_ia_all_12_sections_layout_and_legacy_aliases": 4.0,
+    "core/agy_install_test": 3.9,
+    "agent_test": 3.7,
+    "core/launchd_test": 3.7,
+    "core/fs_read_test": 3.7,
+    "files_copy_confirm_test": 3.5,
+    "files_test": 3.4,
+    "socket_test": 3.4,
+    "core/skill_verify_test": 3.4,
+    "settings_page_test": 3.2,
+    "diff_view_test": 3.2,
+    "settings_ia_test": 3.0,
+    "dead_tab_test": 3.0,
+    "layout_no_overlap_4": 3.0,
+    "json_guard_test": 3.0,
+    "core/login_env_test": 2.9,
+    "claude_test": 2.8,
+    "claude_extras_test": 2.8,
+    "snapshot_test": 2.8,
+    "layout_no_overlap_2": 2.7,
+    "core/review_loop_test": 2.7,
+    "layout_no_overlap_1": 2.7,
+    "layout_no_overlap_3": 2.7,
+    "core/customization_skills_test": 2.6,
+    "core/fs_copy_test": 2.6,
+    "harness_test": 2.3,
+    "core/atlas_ui_data_test": 2.3,
+    "core/skills_test": 1.9,
+    "update_test": 1.8,
+    "jobs_review_test": 1.8,
+    "core/pi_provider_ext_test": 1.7,
+    "docs_test": 1.7,
+    "core/subagent_export_test": 1.7,
+    "layout_audit_test": 1.7,
+    "client_facts_test": 1.6,
+    "core/memory_query_test": 1.5,
+    "client_core_test": 1.5,
+    "border_draw_test": 1.5,
 }
 # Serial-equivalent weight of the TIMING group (runs sequentially on shard 1: ~5.1 s locally
 # after adding tool_calls_perf_and_row_size_10000 and markdown_pathological, ~10-12 s on CI;
@@ -139,6 +201,11 @@ TIMING_WEIGHT = 11.0
 # (docs/plans/background-core.md §10.2, M2-B); before the move everything is in src.
 PACKAGES = [("src", "build/deckhand-core-tests", ""), ("src/core", "build/deckhand-core-unit-tests", "core/")]
 DEFINES = ["-define:ODIN_TEST_THREADS=1", "-define:DECKHAND_UPDATE_TEST=true"]
+# Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
+# package, so LLVM runs on every core inside the big packages (a test binary in ~7-10 s, not 23-42 s).
+# Test and debug builds only (build.sh's ODIN_MODULE_PER_FILE, the same flag); verified on Odin
+# dev-2026-09 (2757 tests pass on it): check it again whenever ODIN_VERSION is bumped.
+ODIN_MODULE_PER_FILE = ["-internal-module-per-file"]
 
 
 def packages():
@@ -146,7 +213,7 @@ def packages():
 
 
 def build_cmd(pkg, binary):
-    return ["odin", "build", pkg, "-build-mode:test", "-out:" + binary] + DEFINES
+    return ["odin", "build", pkg, "-build-mode:test", "-out:" + binary] + DEFINES + ODIN_MODULE_PER_FILE
 
 
 def find_tests():
@@ -243,7 +310,57 @@ def kill_process_group(p, grace=KILL_GRACE):
 
 
 def chunk_weight(name, test_names):
-    return CHUNK_WEIGHTS.get(name, len(test_names) * 0.2)
+    stem, _, part = name.rpartition(".")
+    if stem in SPLIT and part.isdigit() and stem in CHUNK_WEIGHTS and name in _split_share:
+        return CHUNK_WEIGHTS[stem] * _split_share[name]
+    # a file not listed: measured, ~0.15 s a process and ~0.025 s a test
+    return CHUNK_WEIGHTS.get(name, 0.15 + len(test_names) * 0.025)
+
+
+_split_share = {}  # SPLIT part -> its share of its file's TEST_COSTS (make_chunks)
+
+
+def wait_for_file(path, watch):
+    """--timing-after: waits for path; stops (exit 1) once process `watch` is gone (build.sh killed:
+    nothing will write it; --timing-after-pid, since a job subshell between them outlives it), and gives up after TIMING_AFTER_TIMEOUT s (then the
+    timing tests run anyway, beside whatever still runs)."""
+    if os.path.exists(path):
+        return
+    print(f"unit: the timing tests wait for {path} (build.sh's other test jobs; at most {TIMING_AFTER_TIMEOUT:g} s)",
+          flush=True)
+    end = time.monotonic() + TIMING_AFTER_TIMEOUT
+    while not os.path.exists(path):
+        if not pid_alive(watch):
+            sys.exit(f"unit: FAILED: stopped waiting for {path}: the process that started tests/unit.py is gone")
+        if time.monotonic() >= end:
+            print(f"unit: gave up waiting for {path} after {TIMING_AFTER_TIMEOUT:g} s; the timing tests run now", flush=True)
+            return
+        time.sleep(0.1)
+
+
+def make_chunks(tests):
+    """{chunk name: [test names]} for (stem, name, binary) tests, the TIMING ones left out: one chunk
+    per file, an ALONE test in its own, a SPLIT file's tests dealt out over its parts."""
+    chunks = {}
+    for stem, n, _ in tests:
+        if n in ALONE:
+            chunks[n] = [n]
+        elif n not in TIMING:
+            chunks.setdefault(stem, []).append(n)
+    for stem, parts in SPLIT.items():
+        names = chunks.pop(stem, None)
+        if names:
+            k = min(parts, len(names))
+            cost = lambda n: TEST_COSTS.get(n, TEST_COST_DEFAULT)
+            bins, sums = [[] for _ in range(k)], [0.0] * k
+            for i in sorted(range(len(names)), key=lambda i: (-cost(names[i]), i)):
+                b = min(range(k), key=lambda b: (sums[b], b))
+                bins[b].append(i)
+                sums[b] += cost(names[i])
+            for b in range(k):
+                chunks[f"{stem}.{b + 1}"] = [names[i] for i in sorted(bins[b])]
+                _split_share[f"{stem}.{b + 1}"] = sums[b] / sum(sums)
+    return chunks
 
 
 def assign_shards(chunks, shards, timing_weight=0.0):
@@ -630,8 +747,14 @@ def main():
     build = ap.add_mutually_exclusive_group()
     build.add_argument("--no-build", action="store_true", help="use the existing test binaries")
     build.add_argument("--build-only", action="store_true", help="compile only (vendor archives already prepared by build.sh)")
+    ap.add_argument("--package", metavar="PKG",
+                    help="with --build-only: compile only this package's test binary (src or src/core; CI's unit build jobs)")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
-    ap.add_argument("--only", help="comma-separated test names (still one process per file)")
+    ap.add_argument("--only", help="comma-separated test names (still one process per file, or per SPLIT part)")
+    ap.add_argument("--timing-after", metavar="FILE",
+                    help="start the timing tests only once FILE exists (build.sh: when its other test jobs are done)")
+    ap.add_argument("--timing-after-pid", metavar="PID", type=int,
+                    help="with --timing-after: stop waiting once PID is gone (build.sh's own; default: the parent)")
     ap.add_argument("--timing-only", action="store_true", help="only the timing group (TIMING): the perf layer")
     ap.add_argument("--perf-strict", action="store_true",
                     help="a time budget over its limit fails the run (DECKHAND_PERF_STRICT=1; a quiet machine only)")
@@ -645,15 +768,22 @@ def main():
             raise ValueError
     except ValueError:
         ap.error("--shard requires I/N with 1 <= I <= N")
+    if a.package is not None:
+        known = [pkg for pkg, _, _ in PACKAGES]
+        if a.package not in known:
+            ap.error(f"--package: unknown package {a.package!r} (one of: {', '.join(known)})")
+        if not a.build_only:
+            ap.error("--package is for --build-only (a run takes every package's tests)")
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
     jobs = a.j or max(2, min(6, (os.cpu_count() or 4) // 2))
+    # --timing-after: this process gone (build.sh killed) is a reason to stop waiting
+    watch = a.timing_after_pid or os.getppid()
 
     t_start = time.monotonic()
     if not a.no_build:
         b0 = time.monotonic()
-        # one package at a time (odin uses several cores already)
         built = []
         if not a.build_only:  # build.sh has already built these in --build-only mode
             for lib in ("zstd", "sqlite", "lua"):
@@ -668,10 +798,22 @@ def main():
                 sys.exit("unit.py: the test build failed: build/deckhand-mod-host")
             os.replace(mod_host_tmp, "build/deckhand-mod-host")
             built.append("build/deckhand-mod-host")
-        for pkg, binary, _ in packages():
-            if subprocess.run(build_cmd(pkg, binary)).returncode != 0:
-                sys.exit(f"unit.py: the test build failed: {binary}")
-            built.append(binary)
+        # every package at once: with ODIN_MODULE_PER_FILE each keeps several cores busy only part of the time
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+        procs = []
+        try:
+            for pkg, binary, _ in packages():
+                if a.package and pkg != a.package:
+                    continue
+                procs.append((binary, subprocess.Popen(build_cmd(pkg, binary))))
+            bad = [binary for binary, p in procs if p.wait() != 0]
+        except BaseException:
+            for _, p in procs:
+                p.kill()
+            raise
+        if bad:
+            sys.exit(f"unit.py: the test build failed: {', '.join(bad)}")
+        built += [binary for binary, _ in procs]
         print(f"unit: built {', '.join(built)} in {time.monotonic() - b0:.1f} s")
     if a.build_only:
         return
@@ -682,6 +824,14 @@ def main():
     for n in TIMING + ALONE:
         if n not in names:
             sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test in src/ (renamed? update the list)")
+    stems = {s for s, _, _ in tests}
+    for s in SPLIT:
+        if s not in stems:
+            sys.exit(f"unit.py: {s} is listed in SPLIT but is not a test file in src/ (renamed? update the list)")
+    split_tests = {n for s, n, _ in tests if s in SPLIT}
+    for n in TEST_COSTS:
+        if n not in split_tests:
+            sys.exit(f"unit.py: {n} is listed in TEST_COSTS but is not a test in a SPLIT file (renamed? update the list)")
     if a.timing_only:
         a.only = ",".join(TIMING)
     if a.only:
@@ -692,12 +842,7 @@ def main():
         tests = [t for t in tests if t[1] in want]
 
 
-    chunks = {}
-    for stem, n, _ in tests:
-        if n in ALONE:
-            chunks[n] = [n]
-        elif n not in TIMING:
-            chunks.setdefault(stem, []).append(n)
+    chunks = make_chunks(tests)
     timing = [n for _, n, _ in tests if n in TIMING]
     if sum(map(len, chunks.values())) + len(timing) != len(tests):
         sys.exit("unit: FAILED: not every discovered test was scheduled")
@@ -772,6 +917,11 @@ def main():
             with _live_lock:
                 _finished_chunks.clear()
         par_secs = time.monotonic() - p0
+        w0 = time.monotonic()
+        # alone: after the other test jobs build.sh runs beside this one, too
+        if timing and a.timing_after:
+            wait_for_file(a.timing_after, watch)
+        wait_secs = time.monotonic() - w0
         t0 = time.monotonic()
         # the timing tests, one process per package they are in, one after the other
         for k, binary in enumerate(sorted({bin_of[n] for n in timing})):
@@ -859,7 +1009,9 @@ def main():
     slow = sorted(results, key=lambda r: -r[3])[:5]
     print("unit: slowest chunks: " + ", ".join(f"{r[0]} {r[3]:.1f}s" for r in slow))
     print(f"unit: {ran}/{expected} tests ran in {len(results)} processes, {jobs} at a time: "
-          f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s; {time.monotonic() - t_start:.1f} s in all")
+          f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s"
+          + (f" (after {wait_secs:.1f} s waiting for the other jobs)" if wait_secs >= 0.1 else "")
+          + f"; {time.monotonic() - t_start:.1f} s in all")
     if failed:
         labels = [
             f"{r[0]} (TIMEOUT)" if r[5] else (f"{r[0]} (LEAK)" if r[7] else r[0])

@@ -69,6 +69,20 @@ links (never the system's libsqlite3; its only way to open a file is read only a
 `build.sh` and `tests/unit.py` run both, and so must anything that runs `odin build` or `odin
 test` on `src/core`, `src/coremain` or `src` by hand (`odin check` does not need them).
 
+Odin has no incremental builds, so every `./build.sh` compiles everything again. The compiles
+don't depend on one another, so `build.sh` runs them at once in a job pool: the window, the core
+(holder and `deckhand-core-serve`), the CLI, the mod host, and the minimum-macOS probe. Each job's
+log is `build/jobs/NAME.log`, and a failed job's log is printed. Each binary is built beside its
+place (`build/.NAME.new`, the window's `build/.deckhand-app.new`), and the whole set is renamed in
+only once every job has passed, the minimum-macOS check included. A failed build leaves the last
+good set, never a new core beside an old window, and a running holder keeps its file (a rename,
+never a rewrite in place). Ctrl-C stops every job's whole process tree. A release build (`-o:speed`, one LLVM
+module per package, which runs on one core) takes about as long as the window's own compile, ~1.5–2
+min on an M3 Pro; the last line prints each job's seconds. Debug and test builds also pass
+`ODIN_MODULE_PER_FILE` (`-internal-module-per-file`, an undocumented Odin flag: one LLVM module per
+file, so LLVM uses every core); `./build.sh debug` takes ~20–25 s. Release builds never use that
+flag. It was verified on Odin dev-2026-09; check it again whenever `ODIN_VERSION` is bumped.
+
 The minimum macOS is 14.0 (`MACOS_MIN` in `build.sh`). `scripts/check-minos.sh` checks it twice:
 on every native library Odin links, and after bundling on every Mach-O in `Deckhand.app`, CEF
 included. Anything newer fails the build. Deckhand has not yet run on a real macOS 14 machine.

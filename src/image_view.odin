@@ -139,6 +139,8 @@ image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.I
 	if fit_w > 0 && fit_h > 0 {
 		v.tw, v.th = min(fit_w, v.w, IMAGE_TEX_MAX), min(fit_h, v.h, IMAGE_TEX_MAX)
 		v.pixels = make([]u8, v.tw * v.th * 4)
+		// stb_image_resize v1, as the pinned Odin (dev-2026-09) binds it: Odin dev-2026-12 ships
+		// stb_image_resize2, whose resize takes other arguments. Check this call on an ODIN_VERSION bump.
 		if v.tw == v.w && v.th == v.h do copy(v.pixels, src)
 		else if stbi.resize_uint8_srgb(px, w, h, 0, raw_data(v.pixels), c.int(v.tw), c.int(v.th), 0, 4, 3, 0) == 0 {
 			delete(v.pixels)

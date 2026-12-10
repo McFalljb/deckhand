@@ -672,6 +672,7 @@ frame :: proc "c" () {
 	app.redraw = font_frame_done() || md_texture_redraw // atlas changed or a Markdown texture needs alt text
 	md_texture_redraw = false
 	images_frame_done() // closed or reloaded image tabs' textures (image_view.odin)
+	md_images_frame_done() // queued Markdown image decodes of tabs not drawn: not on a screen (markdown_view.odin)
 	if t != nil do t.changed = false
 	for x in views_on_screen() do x.changed = false // every pane's terminal was drawn
 	if v := peek_view(); v != nil do v.changed = false // (looked up again: a pump since may have dropped it)

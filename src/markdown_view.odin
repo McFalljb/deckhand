@@ -163,10 +163,11 @@ MD_EMBED_PIECES_MAX :: 256 // repeated embeds still use draw commands
 // Texture pixels held (decoded at their shown size: pixels waiting for upload, or textures) and
 // being decoded, for images off the screen; soft for those on it, which are always decoded.
 MD_EMBED_PIXELS_MAX :: 24_000_000
-// A larger image shows its alt: an image tab's ceiling. The worker decodes one image at a time, so
-// the transient memory (stb_image's RGBA buffer, up to 400 MB, and its working buffers) is what one
-// image tab already takes, once for all Markdown tabs, and the main thread never waits for it.
-MD_EMBED_SOURCE_PIXELS_MAX :: core.IMAGE_PIXELS_MAX
+// A larger image shows its alt (an image tab shows up to core.IMAGE_PIXELS_MAX). A decode takes
+// stb_image's RGBA buffer and its working buffers (a progressive JPEG's coefficients, a 16-bit PNG's
+// rows): near 1 GB at 100 MP, which a preview should not take on a scroll with no one asking; at
+// 50 MP about half, once at a time (one worker).
+MD_EMBED_SOURCE_PIXELS_MAX :: 50_000_000
 MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total bytes the layout reads for sizes per document
 MD_EMBED_HEAD_BYTES :: 64 << 10 // the layout reads this much of an image for its size (all of it: a JPEG whose header is further in)
 // File bytes read for the worker a frame, at least one file (a few ms from the page cache): the rest
@@ -526,11 +527,18 @@ md_embed_queue :: proc(v: ^Md_View, m: ^Md_Embed, slot, tw, th: int, on_screen: 
 		v.embeds_changed = true
 		return n
 	}
+	job := Md_Image_Job{tab_id = v.tab_id, gen = v.embed_gen, slot = slot, stamp = st, f = f, w = m.w, h = m.h, tw = tw, th = th, on_screen = on_screen, seen = md_image_frames, data = data}
+	if !md_images_start() {
+		// no worker (its thread could not be made; tried again at the next decode): decoded here, as
+		// before there was one, so no image waits for it
+		md_image_decode(&job)
+		md_embed_adopt(v, m, job.pic)
+		return n
+	}
 	md_image_ids += 1
-	m.job, m.job_px = md_image_ids, i64(tw) * i64(th)
+	job.id = md_image_ids
+	m.job, m.job_px = job.id, i64(tw) * i64(th)
 	v.embed_reserved += m.job_px
-	job := Md_Image_Job{id = m.job, tab_id = v.tab_id, gen = v.embed_gen, slot = slot, stamp = st, f = f, w = m.w, h = m.h, tw = tw, th = th, on_screen = on_screen, data = data}
-	md_images_start()
 	sync.lock(&md_images.mu)
 	append(&md_images.queue, job)
 	sync.cond_signal(&md_images.wake)
@@ -538,14 +546,28 @@ md_embed_queue :: proc(v: ^Md_View, m: ^Md_Embed, slot, tw, th: int, on_screen: 
 	return n
 }
 
+// A decode's pixels in place of the texture the embed held; none (it could not be decoded): its alt
+// shows after the next layout.
+@(private = "file")
+md_embed_adopt :: proc(v: ^Md_View, m: ^Md_Embed, pic: Image_View) {
+	md_embed_release(v, m)
+	if pic.w == 0 {
+		m.failed = true
+		v.embeds_changed = true
+		return
+	}
+	m.pic = pic
+	v.embed_pixels += i64(pic.tw) * i64(pic.th)
+}
+
 // Queues the decodes of the images on the screen (top..bottom, document px), then of those within
 // a screen above and below it, at the size they are shown: at most MD_EMBED_QUEUE_MAX waiting and
 // MD_EMBED_READ_BYTES_PER_FRAME read a call (at least one file), at most one per image. Those on
-// the screen are always decoded, letting go of others to keep MD_EMBED_PIXELS_MAX where it can; the
-// others only while it allows (counting the decodes under way), and none over
-// MD_EMBED_PREFETCH_SOURCE_MAX. One shown 1.5x larger than its texture (a wider window) is decoded
-// again, its old texture drawn meanwhile. A decode not started whose image is no longer near is
-// dropped; the worker starts those on the screen first. True: call again next frame (more to read,
+// the screen are always decoded, letting go of others to keep MD_EMBED_PIXELS_MAX where it can, and
+// take the place of a queued decode only near a screen; the others only while it allows (counting
+// the decodes under way), and none over MD_EMBED_PREFETCH_SOURCE_MAX. One shown 1.5x larger than
+// its texture (a wider window) is decoded again, its old texture drawn meanwhile. A decode not
+// started whose image is no longer near is dropped; the worker starts those on a screen first. True: call again next frame (more to read,
 // or a file changed and the layout must follow); a finished decode brings its own frame
 // (md_images_tick). CPU only: the textures are made when drawn (image_paint).
 md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
@@ -571,7 +593,7 @@ md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
 		}
 		m := &v.embeds[j.slot]
 		if m.near == v.draws {
-			j.on_screen = m.shown == v.draws
+			j.on_screen, j.seen = m.shown == v.draws, md_image_frames
 			i += 1
 			continue
 		}
@@ -592,7 +614,12 @@ md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
 			tw, th := md_embed_fit(&m)
 			if m.pic.w > 0 && 2 * tw < 3 * m.pic.tw && 2 * th < 3 * m.pic.th do continue // held, large enough
 			if !on_screen && i64(m.w) * i64(m.h) > MD_EMBED_PREFETCH_SOURCE_MAX do continue
-			if waiting >= MD_EMBED_QUEUE_MAX do break enqueue // the next finished decode brings a frame
+			if waiting >= MD_EMBED_QUEUE_MAX {
+				// full: one on the screen takes the place of a decode only near one (any tab's); else
+				// the next finished decode brings a frame
+				if !on_screen || !md_images_bump() do break enqueue
+				waiting -= 1
+			}
 			if read > 0 && i64(read) + m.stamp.size > MD_EMBED_READ_BYTES_PER_FRAME {
 				more = true
 				break enqueue
@@ -619,7 +646,8 @@ Md_Image_Job :: struct {
 	f:         core.Image_Format,
 	w, h:      int, // the image's, by its header: the decode must agree
 	tw, th:    int, // the texture's (md_embed_fit)
-	on_screen: bool, // started before those only near (updated every draw)
+	on_screen: bool, // started before those only near (updated every draw of its tab)
+	seen:      u64, // the frame its tab last drew (md_image_frames): not drawn since, not on a screen
 	data:      []u8, // the file (heap): the worker frees it once decoded
 	pic:       Image_View, // the result (pixels on the heap); w == 0: it could not be decoded
 }
@@ -635,21 +663,77 @@ md_images: struct {
 	running: bool,
 	stop:    bool,
 	paused:  bool, // tests: the worker starts nothing (a decode stays queued)
+	hold:    bool, // tests: the worker takes a decode (running) and waits before decoding it
 	worker:  ^thread.Thread, // started at the first decode, joined by md_images_shutdown
 }
 md_image_ids: u64 // the last job's id (main thread)
 md_embed_gens: u64 // the last embed generation given (main thread)
+md_image_frames: u64 // frames drawn (md_images_frame_done; main thread)
 
+// Makes the worker's thread (tests: one that cannot be made).
+md_images_spawn := proc() -> ^thread.Thread {return thread.create(md_images_work)}
+
+// The worker, started at the first decode. False: its thread could not be made (tried again at the
+// next decode).
 @(private = "file")
-md_images_start :: proc() {
-	if md_images.worker != nil do return
+md_images_start :: proc() -> bool {
+	if md_images.worker != nil do return true
 	context.allocator = runtime.heap_allocator()
 	sync.lock(&md_images.mu)
 	if md_images.queue == nil do md_images.queue = make([dynamic]Md_Image_Job)
 	if md_images.done == nil do md_images.done = make([dynamic]Md_Image_Job)
 	sync.unlock(&md_images.mu)
-	md_images.worker = thread.create(md_images_work)
-	if md_images.worker != nil do thread.start(md_images.worker)
+	md_images.worker = md_images_spawn()
+	if md_images.worker == nil do return false
+	thread.start(md_images.worker)
+	return true
+}
+
+// Decodes a job's bytes (and frees them) to its texture size; pic.w == 0: it could not be, or it is
+// not the size the layout read. Pure: the worker's, or the main thread's when there is none.
+@(private = "file")
+md_image_decode :: proc(job: ^Md_Image_Job) {
+	h := runtime.heap_allocator()
+	pic, why, _ := image_decode(job.data, job.f, MD_EMBED_SOURCE_PIXELS_MAX, job.tw, job.th)
+	delete(job.data, h)
+	job.data = nil
+	if why != "" || pic.w != job.w || pic.h != job.h {
+		delete(pic.pixels, h)
+		pic = {}
+	}
+	job.pic = pic
+}
+
+// An image on the screen finds the queue full: the last queued decode of one only near a screen
+// (any tab's) is dropped for it, its bytes freed and its embed no longer waiting. False: every
+// queued decode is of one on a screen.
+@(private = "file")
+md_images_bump :: proc() -> bool {
+	sync.lock(&md_images.mu)
+	defer sync.unlock(&md_images.mu)
+	for i := len(md_images.queue) - 1; i >= 0; i -= 1 {
+		j := md_images.queue[i]
+		if j.on_screen do continue
+		delete(j.data, runtime.heap_allocator())
+		ordered_remove(&md_images.queue, i)
+		if v := md_view_of(j.tab_id); v != nil && v.embed_gen == j.gen && j.slot < len(v.embeds) && v.embeds[j.slot].job == j.id {
+			m := &v.embeds[j.slot]
+			v.embed_reserved -= m.job_px
+			m.job, m.job_px = 0, 0
+		}
+		return true
+	}
+	return false
+}
+
+// After a frame is drawn (main.odin): a queued decode whose tab did not draw in it (another tab
+// shown now) is no longer one on a screen, so those on one go first. Not in md_images_tick, which
+// runs before the tabs draw (and in frames that draw nothing).
+md_images_frame_done :: proc() {
+	sync.lock(&md_images.mu)
+	for &j in md_images.queue do if j.seen != md_image_frames do j.on_screen = false
+	sync.unlock(&md_images.mu)
+	md_image_frames += 1
 }
 
 @(private = "file")
@@ -671,16 +755,11 @@ md_images_work :: proc(t: ^thread.Thread) {
 		job := md_images.queue[k]
 		ordered_remove(&md_images.queue, k)
 		md_images.running = true
+		sync.cond_broadcast(&md_images.idle) // md_images_wait_running
+		for md_images.hold && !md_images.stop do sync.cond_wait(&md_images.wake, &md_images.mu)
 		sync.unlock(&md_images.mu)
 
-		pic, why, _ := image_decode(job.data, job.f, MD_EMBED_SOURCE_PIXELS_MAX, job.tw, job.th)
-		delete(job.data)
-		job.data = nil
-		if why != "" || pic.w != job.w || pic.h != job.h {
-			delete(pic.pixels)
-			pic = {}
-		}
-		job.pic = pic
+		md_image_decode(&job)
 		free_all(context.temp_allocator)
 
 		sync.lock(&md_images.mu)
@@ -705,20 +784,17 @@ md_images_tick :: proc() -> bool {
 		v := md_view_of(j.tab_id)
 		m: ^Md_Embed
 		if v != nil && v.embed_gen == j.gen && j.slot < len(v.embeds) do m = &v.embeds[j.slot]
-		if m == nil || m.job != j.id || m.stamp != j.stamp || m.failed {
+		if m == nil || m.job != j.id {
 			delete(j.pic.pixels, runtime.heap_allocator())
 			continue
 		}
-		v.embed_reserved -= m.job_px
+		v.embed_reserved -= m.job_px // it waits no more, adopted or not
 		m.job, m.job_px = 0, 0
-		md_embed_release(v, m)
-		if j.pic.w == 0 {
-			m.failed = true
-			v.embeds_changed = true
+		if m.stamp != j.stamp || m.failed {
+			delete(j.pic.pixels, runtime.heap_allocator())
 			continue
 		}
-		m.pic = j.pic
-		v.embed_pixels += i64(m.pic.tw) * i64(m.pic.th)
+		md_embed_adopt(v, m, j.pic)
 	}
 	clear(&md_images.done)
 	return true
@@ -755,6 +831,21 @@ md_images_drain :: proc() -> bool {
 	return md_images_tick()
 }
 
+// Tests: waits until the worker has taken a decode and holds it (md_images_hold), the queue empty.
+md_images_wait_running :: proc() {
+	sync.lock(&md_images.mu)
+	defer sync.unlock(&md_images.mu)
+	for md_images.worker != nil && !(md_images.running && len(md_images.queue) == 0) do sync.cond_wait(&md_images.idle, &md_images.mu)
+}
+
+// Tests: the worker takes the next decode and waits before decoding it (held), or goes on.
+md_images_hold :: proc(held: bool) {
+	sync.lock(&md_images.mu)
+	md_images.hold = held
+	sync.cond_broadcast(&md_images.wake)
+	sync.unlock(&md_images.mu)
+}
+
 // Tests: holds the worker (paused: every decode stays queued) or lets it go on.
 md_images_pause :: proc(paused: bool) {
 	sync.lock(&md_images.mu)
@@ -764,7 +855,9 @@ md_images_pause :: proc(paused: bool) {
 }
 
 // At quit (main.odin cleanup) and in tests: the worker stops after the decode it is running and is
-// joined; every queued file and finished picture is freed.
+// joined; every queued file and finished picture is freed. Quitting waits for that one decode: at
+// most one image of MD_EMBED_SOURCE_PIXELS_MAX (about 300 ms at 50 MP), and a thread left running
+// at exit could still be writing the heap.
 md_images_shutdown :: proc() {
 	if md_images.worker != nil {
 		sync.lock(&md_images.mu)
@@ -783,7 +876,7 @@ md_images_shutdown :: proc() {
 	delete(md_images.queue)
 	delete(md_images.done)
 	md_images.queue, md_images.done = nil, nil
-	md_images.stop, md_images.running, md_images.paused = false, false, false
+	md_images.stop, md_images.running, md_images.paused, md_images.hold = false, false, false, false
 }
 
 // ---- layout ----

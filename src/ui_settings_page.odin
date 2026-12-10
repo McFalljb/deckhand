@@ -1412,10 +1412,10 @@ sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32, row_h:
 		// cut short (clip draws an ellipsis): the tooltip names it whole
 		if shown_note != note do spage.items[k].tip = fmt.aprintf("%s · %s", label, note, allocator = virtual.arena_allocator(&spage.arena))
 		else if shown != label do spage.items[k].tip = strings.clone(label, virtual.arena_allocator(&spage.arena))
-		clay.TextDynamic(shown, txt(on ? th.text : mix(th.text_secondary, th.text, em)))
+		clay.TextDynamic(shown, txt_single(on ? th.text : mix(th.text_secondary, th.text, em)))
 		if note != "" {
 			spacer()
-			clay.TextDynamic(shown_note, txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(shown_note, txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 	}
 }

@@ -261,7 +261,10 @@ jobs:
           # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
           # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox)
           scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
-          wait $z && wait $s && wait $l
+          # one wait each: under -e only the last command of an && list fails the step
+          wait $z
+          wait $s
+          wait $l
           pids=() names=()
           job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
           # the longest first. -internal-module-per-file: one LLVM module per file, so the core's

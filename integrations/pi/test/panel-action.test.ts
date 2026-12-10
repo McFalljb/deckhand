@@ -18,6 +18,17 @@ registerHooks({
 		spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx),
 });
 
+/** Waits for `f` (a reply, a task's end); HANG_MS only catches a hang, never paces a test. */
+const HANG_MS = 30_000;
+async function waitUntil<T>(f: () => T | Promise<T>, what: string): Promise<NonNullable<T>> {
+	const end = Date.now() + HANG_MS;
+	for (let v = await f(); ; v = await f()) {
+		if (v) return v as NonNullable<T>;
+		assert.ok(Date.now() < end, `timed out waiting for ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+}
+
 function fakePi() {
 	const handlers = new Map<string, ((...a: any[]) => any)[]>();
 	const events = new Map<string, ((...a: any[]) => any)[]>();
@@ -185,13 +196,19 @@ test("bridge panel.set size cap and N3 +N more count (250 rows -> +50 more, dete
 		const already = receivedRaw.find(pred);
 		if (already) return Promise.resolve(already);
 		return new Promise<string>((resolve, reject) => {
-			const entry = { pred, resolve };
-			waiters.push(entry);
-			realSetTimeout(() => {
+			const timer = realSetTimeout(() => {
 				const idx = waiters.indexOf(entry);
 				if (idx >= 0) waiters.splice(idx, 1);
 				reject(new Error(`timeout waiting for ${what}`));
-			}, 2000);
+			}, HANG_MS);
+			const entry = {
+				pred,
+				resolve: (raw: string) => {
+					clearTimeout(timer);
+					resolve(raw);
+				},
+			};
+			waiters.push(entry);
 		});
 	};
 	const srv = net.createServer((s) => {
@@ -336,12 +353,12 @@ test("bridge: forwards panel.action to PANEL_ACTION_EVENT and returns data.focus
 		const { default: bridge } = await import("../extensions/bridge/index.ts");
 		bridge(f.pi);
 		await f.fire("session_start", {}, f.ctx());
+		await waitUntil(() => received.some((m) => m.type === "hello"), "the bridge's hello");
 		assert.ok(clientSock, "bridge connected");
 
 		// Unhandled panel.action replies with clean error.
 		clientSock!.write(JSON.stringify({ v: 1, id: "d1", type: "panel.action", panel: "shells", row: "sh1", action: "default" }) + "\n");
-		await new Promise((r) => setTimeout(r, 40));
-		const r1 = received.find((m) => m.id === "d1");
+		const r1 = await waitUntil(() => received.find((m) => m.id === "d1"), "the reply to d1");
 		assert.equal(r1?.result?.ok, false);
 		assert.match(r1?.result?.error ?? "", /no panel action handler/);
 
@@ -352,8 +369,7 @@ test("bridge: forwards panel.action to PANEL_ACTION_EVENT and returns data.focus
 			req.reply({ ok: true, data: { focus_tab_id: 42 } });
 		});
 		clientSock!.write(JSON.stringify({ v: 1, id: "d2", type: "panel.action", panel: "shells", row: "sh1", action: "default" }) + "\n");
-		await new Promise((r) => setTimeout(r, 40));
-		const r2 = received.find((m) => m.id === "d2");
+		const r2 = await waitUntil(() => received.find((m) => m.id === "d2"), "the reply to d2");
 		assert.deepEqual(r2?.result, { ok: true, data: { focus_tab_id: 42 } });
 
 		await f.fire("session_shutdown");
@@ -404,7 +420,8 @@ test("shell extension: panel.action opens running and finished task logs via sho
 	assert.deepEqual(showCalls.at(-1), { type: "show_file", path: outPath });
 
 	// Wait for task to finish, then click again: finished task's log still opens.
-	await new Promise((r) => setTimeout(r, 400));
+	const shellList = f.tools.get("shell_list");
+	await waitUntil(async () => new RegExp(`^${id}  exit 0`, "m").test((await shellList.execute("tc2", {}))?.content?.[0]?.text ?? ""), `${id} to finish`);
 	const rFinished = await dispatch(id);
 	assert.deepEqual(rFinished, { ok: true, data: { focus_tab_id: 88 } });
 

@@ -21,7 +21,7 @@ Core_Live :: struct {
 	machine:   string, // this machine's name (machine_here_name): the sidebar's and the Jobs tab's header over its own rows
 	holder_lost: Holder_Lost_Live, // the session holder is lost: the window's bar and its Restart session holder (holder_recover.odin)
 	web:       Web_Live, // Settings › Machines › Web access: the listener and the paired browsers (web.odin)
-	agy:       Agy_Install_Live, // Settings › Coding agents: Install agy…'s run (agy_install.odin)
+	agy:       Agy_Install_Live, // Settings › Harnesses & Accounts: Install agy…'s run (agy_install.odin)
 }
 
 // One row of the checklist, as another machine's Deckhand shows it (read-only, Copy).

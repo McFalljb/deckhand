@@ -1607,7 +1607,7 @@ settings_row_op :: proc(path: string, op: Settings_Row_Op) {
 			ui_do_checked(core.Set_Pi_Extension{name = name, on = !core.pi_extension_on(name)}, "Extension")
 		}
 		else if settings_folder_button(path) {} // the Folders group (folders.odin)
-		else if harness_settings_button(path) {} // the Coding agents group (ui_harness.odin)
+		else if harness_settings_button(path) {} // the Harnesses & Accounts rows (ui_harness.odin)
 		else if path != "" do core.settings_create(path) // the explicit click: then it opens
 	case .Reset:
 		if k, ok := core.folder_row_kind(path); ok do ui_do_checked(core.Set_Folder{kind = k, path = ""}, "Reset folder")

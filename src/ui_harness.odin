@@ -9,7 +9,7 @@ package main
 //     Every Install or Update shows its exact command before the click; a layout Deckhand does not
 //     run (nix, mise, unknown, an npm folder that needs sudo) gets Copy instead. A run shows below
 //     the cards in a terminal: its output live, how it ended, Close.
-//   - The Settings tab's Coding agents group: the same states as rows; Install… and Update… open the
+//   - The Settings page's Harnesses & Accounts section: the same states as rows; Install… and Update… open the
 //     sheet at that step (one place runs installs).
 
 import "core:fmt"
@@ -372,9 +372,9 @@ harness_step_event :: proc(e: ^sapp.Event) -> bool {
 	return true
 }
 
-// ---- the Settings tab's Coding agents group ----
+// ---- the Settings page's Harnesses & Accounts section ----
 
-// A Coding agents row's button: the sheet's checklist. False: not such a row.
+// A Harnesses & Accounts row's button: the sheet's checklist. False: not such a row.
 harness_settings_button :: proc(path: string) -> bool {
 	if !strings.has_prefix(path, core.HARNESS_SETTINGS_ROW) do return false
 	// Antigravity's Install agy… / Update agy…: the core asks first (the bar), then downloads
@@ -388,7 +388,7 @@ harness_settings_button :: proc(path: string) -> bool {
 	return true
 }
 
-// A Coding agents row's tooltip ("" = not such a row).
+// A Harnesses & Accounts row's tooltip ("" = not such a row).
 harness_settings_tip :: proc(path: string, on_button: bool) -> string {
 	if !strings.has_prefix(path, core.HARNESS_SETTINGS_ROW) do return ""
 	it := core.harness_item(path[len(core.HARNESS_SETTINGS_ROW):])

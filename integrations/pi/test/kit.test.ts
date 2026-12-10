@@ -854,10 +854,14 @@ test("read-only scanner: 100 KB nested quotes, $(, repeated =, deep arrays, and 
 		envChain,
 		nohupChain,
 	];
-	const t0 = performance.now();
+	// CPU time, not wall time: a loaded machine stretches the wall clock (time waiting for a core), never
+	// the work. A linear scan takes about 30 ms of CPU; a quadratic one takes seconds. (process.cpuUsage:
+	// CI's Node 22 has no threadCpuUsage.)
+	const cpu0 = process.cpuUsage();
 	for (const c of cases) commandVerdict(c, true);
-	const elapsed = performance.now() - t0;
-	assert.ok(elapsed < 500, `100 KB scan took ${elapsed.toFixed(1)}ms (expected < 500ms)`);
+	const cpu = process.cpuUsage(cpu0);
+	const elapsed = (cpu.user + cpu.system) / 1000;
+	assert.ok(elapsed < 500, `100 KB scan took ${elapsed.toFixed(1)}ms of CPU (expected < 500ms)`);
 	// Deeply nested $(, array literals, coproc, and long wrapper chains fail closed without throwing
 	assert.ok(commandVerdict("$(".repeat(50_000), true).block?.startsWith(READONLY_PREFIX));
 	assert.ok(commandVerdict("a=(".repeat(200_000), true).block?.startsWith(READONLY_PREFIX));

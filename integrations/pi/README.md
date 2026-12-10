@@ -22,7 +22,7 @@ written to `~/.pi`, and pi outside Deckhand runs exactly as before. It needs pi 
 | `notes` | Optional, off by default. pi-kit's notes reminder: past `PI_KIT_NOTES_REMIND_PERCENT` (75) of the context, one note to update the session note (in `PI_KIT_NOTES_DIR` when set) | not in pi-subagents children |
 | `action-items` | Optional, on by default. Non-blocking `action_item` tool for questions, choices, or clarifications persisted on the session branch and published via `action_items.set`; user answers (`pi.action_item_answer`) queue as `answered_pending` while working and deliver as one batched `followUp` custom message when the turn ends (or immediately when idle) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, interactive TUI, not in `PI_SUBAGENT_CHILD=1` or `PI_KIT_READONLY=1` |
 
-Optional ones are the user's switches under **Deckhand's pi extensions** (Settings › Coding agents ›
+Optional ones are the user's switches under **Deckhand's pi extensions** (Settings › Harnesses & Accounts ›
 pi; `extensions.json` `default` until chosen; only the user at this Mac changes them) and apply at
 a tab's next start. `skills/deckhand-desk` is Atlas's desk
 skill, passed with `--skill` to Atlas only. It has its own name because pi lists `--skill` paths

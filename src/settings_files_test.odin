@@ -50,7 +50,7 @@ setup :: proc() -> (home, proj: string) {
 	os.unset_env("PI_CODING_AGENT_DIR")
 	os.unset_env("XDG_CONFIG_HOME")
 	os.unset_env("PI_KIT_NOTES_DIR") // the Folders group shows the user's own as a row
-	// pi's files and the Coding agents rows are listed as on a machine with pi and Claude Code
+	// pi's files and the Harnesses & Accounts rows are listed as on a machine with pi and Claude Code
 	core.harness_installed_probe[.Pi] = stand_in_installed
 	core.harness_installed_probe[.Claude] = stand_in_installed
 	ad = fmt.tprintf("%s/.pi/agent", home)
@@ -476,7 +476,7 @@ settings_tree_contents :: proc(t: ^testing.T) {
 	home, proj := setup()
 	ad := fmt.tprintf("%s/.pi/agent", home)
 	for d in ([]string{"sessions/--x--", "npm/node_modules", "git", "bin", "logs", "skills/review", "extensions/subagent/lib"}) do os.make_directory_all(fmt.tprintf("%s/%s", ad, d))
-	write_mode(fmt.tprintf("%s/bin/pi", ad), "#!/bin/sh\nexit 1\n", 0o755) // a pi binary for the Coding agents rows (pi's managed install; never run)
+	write_mode(fmt.tprintf("%s/bin/pi", ad), "#!/bin/sh\nexit 1\n", 0o755) // a pi binary for the Harnesses & Accounts rows (pi's managed install; never run)
 	write_mode(fmt.tprintf("%s/prompts/fix.md", ad), "fix", 0o644)
 	write_mode(fmt.tprintf("%s/prompts/token.json", ad), `{"t": "x"}`, 0o600) // private: a credential
 	write_mode(fmt.tprintf("%s/prompts/.env", ad), "K=v", 0o644)
@@ -487,7 +487,7 @@ settings_tree_contents :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/.pi/prompts", proj))
 	write_mode(fmt.tprintf("%s/.pi/prompts/p.md", proj), "p", 0o644)
 	write_mode(fmt.tprintf("%s/.pi/.env", proj), "K=v", 0o644)
-	// the Coding agents rows look at this HOME only: no claude or pi of this machine's PATH (its
+	// the Harnesses & Accounts rows look at this HOME only: no claude or pi of this machine's PATH (its
 	// version would show), no stand-in binary named by another test
 	old_path := strings.clone(os.get_env("PATH", context.temp_allocator))
 	defer os.set_env("PATH", old_path)
@@ -496,11 +496,11 @@ settings_tree_contents :: proc(t: ^testing.T) {
 	os.unset_env("DECKHAND_CODEX_BIN")
 	os.unset_env("DECKHAND_AGY_BIN")
 	os.unset_env("DECKHAND_COPILOT_BIN")
-	core.harness_checklist_forget() // the Coding agents rows look at this HOME (another test's are cached)
+	core.harness_checklist_forget() // the Harnesses & Accounts rows look at this HOME (another test's are cached)
 	core.settings_watch = true // as while the Settings page shows: its folders are polled
 	defer core.settings_watch = false
 	got := sf_text()
-	want := "[pi (global)]\nsettings.json\nmodels.json\nprompts\nskills\nextensions\n[This project · proj]\n.pi/settings.json (create)\nAGENTS.md (create)\n[Extensions]\npi-subagents config\nsubagent\n[Atlas]\nATLAS.md (create)\nModel: pi's default [Change…]\n[Chats]\nChat instructions (AGENTS.md) (create)\n[Folders]\nMain folder: not set [Set up…]\nsessions/: no main folder [Change…]\njobs/: no main folder [Change…]\nmemory/: no main folder [Change…]\natlas/: no main folder [Change…]\nchats/: default · ~/Chats [Change…]\n[Coding agents]\npi\n  Deckhand integration\n  pi-subagents\n  rpiv-todo: Not installed [Install…]\n  pi-ask-user: Not installed [Install…]\n  pi-web-access: Not installed [Install…]\n  rpiv-btw: Not installed [Install…]\n  Antigravity (through pi)\nClaude Code\n  Deckhand integration\nCodex: Not installed [Install…]\nAntigravity tabs\nCopilot: Not installed [Install…]\n[Machines]\nMachines over SSH is off: turn it on to add a machine [Turn on]\nAllow other machines to connect: off [Turn on…]\nWeb access: off · a browser you pair acts as you on this machine [Turn on…]\nListen address: 0.0.0.0:7433 · Plain HTTP: use it over Tailscale, a VPN or an HTTPS proxy [Change…]\n" // the harness checklist (ui_harness.odin), then the Machines group (always shown)
+	want := "[pi (global)]\nsettings.json\nmodels.json\nprompts\nskills\nextensions\n[This project · proj]\n.pi/settings.json (create)\nAGENTS.md (create)\n[Extensions]\npi-subagents config\nsubagent\n[Atlas]\nATLAS.md (create)\nModel: pi's default [Change…]\n[Chats]\nChat instructions (AGENTS.md) (create)\n[Folders]\nMain folder: not set [Set up…]\nsessions/: no main folder [Change…]\njobs/: no main folder [Change…]\nmemory/: no main folder [Change…]\natlas/: no main folder [Change…]\nchats/: default · ~/Chats [Change…]\n[Harnesses & Accounts]\npi\n  Deckhand integration\n  pi-subagents\n  rpiv-todo: Not installed [Install…]\n  pi-ask-user: Not installed [Install…]\n  pi-web-access: Not installed [Install…]\n  rpiv-btw: Not installed [Install…]\n  Antigravity (through pi)\nClaude Code\n  Deckhand integration\nCodex: Not installed [Install…]\nAntigravity tabs\nCopilot: Not installed [Install…]\n[Machines]\nMachines over SSH is off: turn it on to add a machine [Turn on]\nAllow other machines to connect: off [Turn on…]\nWeb access: off · a browser you pair acts as you on this machine [Turn on…]\nListen address: 0.0.0.0:7433 · Plain HTTP: use it over Tailscale, a VPN or an HTTPS proxy [Change…]\n" // the harness checklist (ui_harness.odin), then the Machines group (always shown)
 	testing.expect_value(t, got, want)
 	// pi's own folders (the Folders group's sessions/ is Deckhand's, below [Chats])
 	pis := got[:max(strings.index(got, "[Chats]"), 0)]

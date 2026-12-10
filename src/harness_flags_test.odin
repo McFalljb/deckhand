@@ -214,7 +214,7 @@ harness_flags_entries :: proc(t: ^testing.T) {
 	testing.expect_value(t, flags_last[.Pi], "--model sonnet")
 }
 
-// Settings › Coding agents › Default flags…: the page's field, the core's reason when refused.
+// Settings › Harnesses & Accounts › Default flags…: the page's field, the core's reason when refused.
 @(test)
 harness_flags_settings_field :: proc(t: ^testing.T) {
 	alloc, _ := hf_reset()

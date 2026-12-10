@@ -2,7 +2,7 @@ package core
 
 // Claude Code's usage (usage.odin; docs/CLAUDE-TABS.md §6c): its plan limits (the 5-hour and
 // weekly windows, per-model weekly ones, extra usage), from two places, each with its own switch
-// (Settings › Coding agents › Claude Code; both on by default):
+// (Settings › Harnesses & Accounts › Claude Code; both on by default):
 //
 //   - Live, from Claude tabs: the status line. Claude Code hands its status line command a JSON
 //     object on stdin that has `rate_limits` (five_hour and seven_day: used_percentage, resets_at
@@ -38,7 +38,7 @@ import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 
-// ---- the switches (Settings › Coding agents › Claude Code) ----
+// ---- the switches (Settings › Harnesses & Accounts › Claude Code) ----
 
 // Show Claude usage (wraps your status line): the tabs started from now on get the status line.
 usage_claude_statusline_on :: proc() -> bool {return !state.settings.claude_usage_statusline_off}

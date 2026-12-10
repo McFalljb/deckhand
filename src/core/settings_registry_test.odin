@@ -92,6 +92,13 @@ settings_registry_search :: proc(t: ^testing.T) {
 	testing.expect(t, h.kind == .File && h.row.label == "modes.json" && h.section == .Agents && h.card == "pi", "modes.json")
 	h = first("nuc", rows) // a machine's row by its name, in Machines
 	testing.expect(t, h.kind == .Row && h.section == .Machines && h.setting != nil && h.setting.id == "machines", "nuc")
+	// the section's old name (Coding agents, before Harnesses & Accounts) still finds its rows
+	agent_rows := []Settings_File_Row{{group = "agents", label = "Codex", detail = "Not installed", path = HARNESS_SETTINGS_ROW + "codex", button = "Install…"}}
+	for q in ([]string{"coding agents", "coding", "agents codex"}) {
+		found := false
+		for x in settings_search(q, agent_rows) do if x.kind == .Row && x.section == .Agents && x.row.label == "Codex" do found = true
+		testing.expectf(t, found, "settings_search(%q) finds the Harnesses & Accounts rows", q)
+	}
 	h = first("chat agents", rows) // a file by its label and name
 	testing.expect(t, h.kind == .File && h.section == .Sessions, "chat instructions")
 	// "machine" finds the machine settings and the machine's row

@@ -1,6 +1,6 @@
 package core
 
-// Install agy… and Update agy… (Settings › Coding agents, the Antigravity (through pi) row): Google's
+// Install agy… and Update agy… (Settings › Harnesses & Accounts, the Antigravity (through pi) row): Google's
 // Antigravity CLI, put at ~/.local/bin/agy the way Google's own installer does
 // (https://antigravity.google/cli/install.sh), with more checks and never running agy
 // (docs/HARNESSES.md §3a, §6; docs/GUIDE.md).

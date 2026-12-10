@@ -1,8 +1,8 @@
 package core
 
 // The harness manifest (docs/HARNESSES.md §6, §7): one row per item a harness needs or Deckhand
-// recommends with it, read by the setup sheet's checklist (ui_harness.odin) and the Settings tab's
-// Coding agents group. A new harness adds rows here (and its Harness value), not code paths.
+// recommends with it, read by the setup sheet's checklist (ui_harness.odin) and the Settings page's
+// Harnesses & Accounts rows. A new harness adds rows here (and its Harness value), not code paths.
 //
 //   - kind: the harness itself, Deckhand's own integration (ships in the app: "built in", never
 //     installed), or a third-party item (installed by the matching package manager on a click).
@@ -798,7 +798,7 @@ harness_checklist_refresh :: proc(full := false, bump := true) {
 		x.target, x.target_real, x.path_dir, x.pm = keep(it.target), keep(it.target_real), keep(it.path_dir), keep(it.pm)
 		append(&harness_items, x)
 	}
-	if bump do settings_gen += 1 // the Settings tab's Coding agents rows
+	if bump do settings_gen += 1 // the Settings page's Harnesses & Accounts rows
 	window_state_changed()
 }
 

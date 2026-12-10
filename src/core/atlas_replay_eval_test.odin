@@ -893,25 +893,32 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	testing.expectf(t, r_reb18.ok, "s18 Memory_Rebuild: %s", r_reb18.error)
 
 	// Verify deterministic ~15% holdout rate across 200 synthetic sessions (identical across repeat calls).
+	// The rate is counted against a fixed entry id: id18 is random (memory_gen_id), and over a random
+	// id the count is Binomial(200, 0.15), outside 15..45 in about 0.2% of runs. For this id it is 34.
+	RATE_ID :: "mem_5e1ec7ed"
 	hold_cnt1 := 0
 	hold_cnt2 := 0
 	hold_sess18 := ""
 	exp_sess18 := ""
 	for i in 0 ..< 200 {
 		sid := fmt.tprintf("raw-secret-session-s18-%04d", i)
-		h1 := exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		h2 := exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT)
+		h1 := exposure_is_holdout(sid, RATE_ID, EXPOSURE_DEFAULT_HOLDOUT_PCT)
+		h2 := exposure_is_holdout(sid, RATE_ID, EXPOSURE_DEFAULT_HOLDOUT_PCT)
 		testing.expect_value(t, h1, h2)
-		if h1 {
-			hold_cnt1 += 1
+		if h1 do hold_cnt1 += 1
+		if h2 do hold_cnt2 += 1
+		// id18's own holdout and exposed sessions, for the rest of the test
+		g1 := exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT)
+		testing.expect_value(t, g1, exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT))
+		if g1 {
 			if hold_sess18 == "" do hold_sess18 = sid
 		} else {
 			if exp_sess18 == "" do exp_sess18 = sid
 		}
-		if h2 do hold_cnt2 += 1
 	}
 	testing.expect_value(t, hold_cnt1, hold_cnt2)
 	testing.expectf(t, hold_cnt1 >= 15 && hold_cnt1 <= 45, "expected ~15%% of 200 sessions in holdout (15..45), got %d", hold_cnt1)
+	testing.expect_value(t, hold_cnt1, 34)
 	if !testing.expect(t, hold_sess18 != "" && exp_sess18 != "", "found holdout and exposed session IDs") do return
 
 	state.projects = make([dynamic]Project, context.temp_allocator)

@@ -22,7 +22,7 @@ package main
 //      indexing; adopt .Timed_Out refreshes and shows background message.
 //   9. notification_handle_reply toasts and preserves draft on dead/stale tab/item; closed-session
 //      notification click toasts "That session is closed".
-//  10. macOS Settings › Coding agents renders the "Antigravity" card (agy_status + agy_accounts)
+//  10. macOS Settings › Harnesses & Accounts renders the "Antigravity" card (agy_status + agy_accounts)
 //      and Antigravity is searchable in Settings search.
 
 import "base:runtime"
@@ -824,7 +824,7 @@ feedback_notification_reply_draft_and_closed_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, action_item_draft_text(700, "item-exited"), "Updated answer text")
 }
 
-// 10. macOS Settings › Coding agents renders the "Antigravity" card (agy_status + agy_accounts)
+// 10. macOS Settings › Harnesses & Accounts renders the "Antigravity" card (agy_status + agy_accounts)
 //     and Antigravity is searchable in Settings search.
 @(test)
 feedback_settings_antigravity_card_visible :: proc(t: ^testing.T) {
@@ -889,7 +889,7 @@ feedback_settings_antigravity_card_visible :: proc(t: ^testing.T) {
 			saw_agy_work = true
 		}
 	}
-	testing.expect(t, saw_card, "Antigravity card header rendered in Settings › Coding agents")
+	testing.expect(t, saw_card, "Antigravity card header rendered in Settings › Harnesses & Accounts")
 	testing.expect(t, saw_status, "Antigravity status (agy_status) rendered inside Antigravity card")
 	testing.expect(t, saw_agy_work, "Antigravity account row rendered inside Antigravity card")
 

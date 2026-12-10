@@ -810,13 +810,16 @@ const pidAlive = (pid: number) => {
 		return e?.code === "EPERM";
 	}
 };
-const until = async (f: () => boolean, ms = 3000) => {
+/** Waits for `f` (an event in a log, a process's end); HANG_MS only catches a hang, never paces a test. */
+const HANG_MS = 30_000;
+const until = async (f: () => boolean, ms = HANG_MS) => {
 	const end = Date.now() + ms;
 	while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
 	return f();
 };
+const waitUntil = async (f: () => boolean) => assert.ok(await until(f), "condition met before timeout");
 const childOf = async (f: any) => {
-	await until(() => f.read().some((m: any) => m.event === "child"), 2000);
+	await until(() => f.read().some((m: any) => m.event === "child"));
 	return f.read().find((m: any) => m.event === "child")!.pid as number;
 };
 
@@ -955,7 +958,7 @@ test("gap A3: each launch's sweep prunes session records unused for 30 days and 
 	}
 });
 
-test("gap A4: ending pi's session closes its agy processes in parallel within about 3 s, even ones that ignore stdin and SIGTERM", async () => {
+test("gap A4: ending pi's session closes its agy processes in parallel within about 3 s, even ones that ignore stdin and SIGTERM", async (t) => {
 	assert.equal(CLOSE_STDIN_WAIT_MS, 1000);
 	assert.equal(CLOSE_TERM_GRACE_MS, 2000);
 	// Scale the 1 s + 2 s default grace down to 150 ms + 250 ms = 400 ms so parallel vs sequential
@@ -963,10 +966,15 @@ test("gap A4: ending pi's session closes its agy processes in parallel within ab
 	const r = rig({ FAKE_AGY_HOLD_ON: "1" }, { closeTimes: { stdinWaitMs: 150, termGraceMs: 250 } });
 	await r.turn("one", { sessionId: "pi-1" });
 	await r.turn("two", { sessionId: "pi-2" });
+	const kill = t.mock.method(process, "kill");
 	const t0 = Date.now();
 	await r.ag.closeAll();
 	const took = Date.now() - t0;
-	assert.ok(took >= 320 && took < 790, `closed in parallel in ${took} ms`);
+	const signals = kill.mock.calls.map((c) => c.arguments[1]).filter((sig) => sig === "SIGTERM" || sig === "SIGKILL");
+	kill.mock.restore();
+	assert.ok(took >= 320, `waited out both graces: ${took} ms`);
+	// in parallel: both got SIGTERM before either got SIGKILL (in turn would be TERM, KILL, TERM, KILL)
+	assert.deepEqual(signals, ["SIGTERM", "SIGTERM", "SIGKILL", "SIGKILL"]);
 	assert.equal(r.f.read().filter((m) => m.event === "sigterm").length, 2, "both got SIGTERM after their stdin closed");
 });
 
@@ -1171,8 +1179,8 @@ test("the antigravity tool: a fresh agy session in the tab's folder, default mod
 		assert.match(q.content[0].text, /Refused: question not answered \(no UI\): Which file\?/);
 		// abort: session/cancel, and the call fails
 		const ac = new AbortController();
-		const slow = t.execute("c3", { task: "slow" }, ac.signal, () => {}, ctx);
-		setTimeout(() => ac.abort(), 300);
+		// abort once agy streams its answer (mode updates before the prompt also report progress)
+		const slow = t.execute("c3", { task: "slow" }, ac.signal, (u: any) => /tick/.test(u.content[0].text) && ac.abort(), ctx);
 		await assert.rejects(slow, /cancel/i);
 		assert.ok(methods(f.read()).includes("session/cancel"));
 		// an account that is not signed in (or does not exist)
@@ -1487,13 +1495,16 @@ test("mid-turn auto-compaction blocks cancel while bridged MCP call is parked an
 	const sys = { ...SYS, toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
 	// 1. Parked bridged MCP call blocks mid-turn cancel even when another tool finishes with titles.size === 0.
 	{
-		const r = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+		const gate = path.join(mkdtempSync(path.join(TMP_ROOT, "aux-gate-")), "parked");
+		const r = rig({ FAKE_AGY_AUX_GATE: gate }, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
 		try {
 			const messages = [sys, user("midturn:mcp-parked")];
 			const opts = { sessionId: "pi-mcp-parked" };
 			const first = await drive(r.ag.provider.streamSimple(MODEL, { messages }, opts));
 			assert.equal(first.msg.stopReason, "toolUse", first.msg.errorMessage);
-			// Wait well past midTurnSettleMs while aux_1 completes and desk_state remains parked.
+			// desk_state is parked: now aux_1 completes; wait well past midTurnSettleMs after it is sent
+			writeFileSync(gate, "");
+			await waitUntil(() => r.f.read().some((m) => m.event === "aux-sent"));
 			await new Promise((resolve) => setTimeout(resolve, 50));
 			assert.equal(methods(r.f.read()).filter((m) => m === "session/cancel").length, 0, "must not cancel while bridged MCP call is parked");
 			const { id, name } = first.msg.content.find((b: any) => b.type === "toolCall");
@@ -1864,7 +1875,8 @@ test("round 2, finding 1: agy changing its mode or model between turns is seen; 
 		const pro = { ...MODEL, id: "gemini-3.8-pro" }; // a model picked in /model (not agy's own pick)
 		try {
 			await r.turn("one", {}, pro);
-			await new Promise((res) => setTimeout(res, 50)); // agy's update arrives between turns
+			const agy = r.ag.sessions.get("pi-1")!.agy!;
+			await waitUntil(() => (what === "mode" ? agy.currentMode === "auto" : agy.currentModel === "gemini-3.8-flash")); // agy's update arrives between turns
 			const two = await r.turn("two", {}, pro);
 			assert.equal(two.msg.stopReason, "stop", what);
 			assert.match(textOfMsg(two.msg), want, `${what}: set back before turn 2`);
@@ -1887,7 +1899,8 @@ test("round 2, finding 1: agy switching its mode during a turn is shown; the nex
 	const s = rig({ FAKE_AGY_DRIFT_BETWEEN: "mode", FAKE_AGY_DRIFT_STICKY: "1" });
 	try {
 		await s.turn("one");
-		await new Promise((res) => setTimeout(res, 50));
+		const agy = s.ag.sessions.get("pi-1")!.agy!;
+		await waitUntil(() => agy.currentMode === "auto"); // agy's update arrives between turns
 		const before = s.prompts().length;
 		const two = await s.turn("two");
 		assert.equal(two.msg.stopReason, "error");
@@ -2200,6 +2213,8 @@ test("pi's summaries: written by agy in a fresh session of their own (never a pl
 		const sent = r.prompts().at(-1)!;
 		assert.equal(sent.length, 1);
 		assert.match(sent[0].text, /^You are a context summarization assistant[^]*\[User\]: fix the build/, "pi's prompt and conversation, as text");
+		// closed after: summarize answers pi first, then closes its agy
+		await waitUntil(() => methods(r.f.read()).includes("session/close"));
 		assert.equal(methods(r.f.read()).filter((m) => m === "session/close").length, 1, "closed after");
 		const next = await r.turn("next");
 		assert.equal(next.msg.responseId, r.messages[2].responseId, "the conversation's session goes on");
@@ -2262,7 +2277,7 @@ const settlesWithin = (p: Promise<unknown>, ms: number) => {
 	let timer: NodeJS.Timeout | undefined;
 	return Promise.race([p.then((v) => ({ ok: v }), (e) => ({ err: e as Error })), new Promise<"hung">((res) => (timer = setTimeout(() => res("hung"), ms)))]).finally(() => clearTimeout(timer));
 };
-const untilGone = (pid: number) => until(() => !pidAlive(pid), 4000);
+const untilGone = (pid: number) => until(() => !pidAlive(pid));
 /** Every stand-in agy `f` started, killed: a regression that leaves one running fails its test instead of holding the runner. */
 const killFakes = (f: ReturnType<typeof fake>) => {
 	for (const m of f.read().filter((m) => m.argv && m.pid)) {
@@ -2273,8 +2288,7 @@ const killFakes = (f: ReturnType<typeof fake>) => {
 };
 /** The stand-in agy writing pi's summary, once it has the prompt: its pid. */
 async function summaryAgy(f: ReturnType<typeof fake>) {
-	for (let i = 0; i < 100 && !f.read().some((m) => m.event === "summary"); i++) await new Promise((res) => setTimeout(res, 30));
-	assert.ok(f.read().some((m) => m.event === "summary"), "agy has pi's summary prompt");
+	assert.ok(await until(() => f.read().some((m) => m.event === "summary")), "agy has pi's summary prompt");
 	return f.read().filter((m) => m.argv).at(-1).pid as number;
 }
 
@@ -2297,11 +2311,19 @@ test("pi's summaries (no pi needed): a tool call, a declined request or a questi
 		}
 	}
 	for (const how of ["abort", "idle", "closeAll", "killAll"] as const) {
-		const r = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...QUICK_CLOSE, compactTimeoutMs: how === "idle" ? 300 : 60_000 });
+		const pids: number[] = [];
+		const spawnImpl = ((cmd: string, args: string[], opts: any) => {
+			const child = spawn(cmd, args, opts);
+			pids.push(child.pid!);
+			return child;
+		}) as typeof spawn;
+		const r = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...QUICK_CLOSE, compactTimeoutMs: how === "idle" ? 300 : 60_000, spawnImpl });
 		try {
 			const ac = new AbortController();
-			const out = settlesWithin(summaryOf(r, { signal: ac.signal }), 4000);
-			const pid = await summaryAgy(r.f);
+			const out = settlesWithin(summaryOf(r, { signal: ac.signal }), HANG_MS);
+			// the idle limit counts from the start, agy's startup included: on a loaded machine it may end
+			// the summary before agy has the prompt, so only the other cases wait for it
+			if (how !== "idle") await summaryAgy(r.f);
 			if (how === "abort") ac.abort();
 			if (how === "closeAll") await r.ag.closeAll();
 			if (how === "killAll") r.ag.killAll();
@@ -2309,7 +2331,8 @@ test("pi's summaries (no pi needed): a tool call, a declined request or a questi
 			assert.notEqual(res, "hung", how);
 			if (how === "abort") assert.deepEqual([res.ok.msg.stopReason, res.ok.msg.errorMessage], ["aborted", "Request was aborted"]);
 			if (how === "idle") assert.deepEqual([res.ok.msg.stopReason, res.ok.msg.errorMessage], ["error", "Antigravity could not write pi's summary: nothing from agy for 0.3 s"]);
-			assert.ok(await untilGone(pid), `${how}: agy stopped`);
+			assert.equal(pids.length, 1, how);
+			assert.ok(await untilGone(pids[0]), `${how}: agy stopped`);
 		} finally {
 			killFakes(r.f);
 			await r.ag.closeAll();
@@ -2318,7 +2341,7 @@ test("pi's summaries (no pi needed): a tool call, a declined request or a questi
 });
 
 test("pi's summary: Esc while its agy still starts ends it at once (no prompt sent, no wait for agy)", async () => {
-	const r = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...QUICK_CLOSE, cancelWaitMs: 5000 });
+	const r = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...QUICK_CLOSE, cancelWaitMs: 2 * HANG_MS });
 	try {
 		const ac = new AbortController();
 		const t0 = Date.now();
@@ -2326,8 +2349,8 @@ test("pi's summary: Esc while its agy still starts ends it at once (no prompt se
 		setTimeout(() => ac.abort(), 5);
 		const { msg } = await out;
 		assert.equal(msg.stopReason, "aborted");
-		assert.ok(Date.now() - t0 < 2000, `settled in ${Date.now() - t0} ms, not after cancelWaitMs`);
-		await until(() => r.f.read().some((m) => m.argv) && r.f.read().filter((m) => m.argv).every((m) => !pidAlive(m.pid)), 4000);
+		assert.ok(Date.now() - t0 < HANG_MS, `settled in ${Date.now() - t0} ms, not after cancelWaitMs`);
+		await until(() => r.f.read().some((m) => m.argv) && r.f.read().filter((m) => m.argv).every((m) => !pidAlive(m.pid)));
 		assert.ok(!methods(r.f.read()).includes("session/prompt"), "pi's prompt never sent");
 	} finally {
 		killFakes(r.f);
@@ -2336,19 +2359,20 @@ test("pi's summary: Esc while its agy still starts ends it at once (no prompt se
 });
 
 test("pi's summary: the time limit is on agy's silence (each update resets it), within four times that overall", async () => {
-	const ok = rig({ FAKE_AGY_SUMMARY: "trickle:8" }, { ...QUICK_CLOSE, compactTimeoutMs: 400 });
+	// updates 0.1 s apart against a 1 s limit: room for a loaded machine (agy's start counts as silence too)
+	const ok = rig({ FAKE_AGY_SUMMARY: "trickle:12" }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
 	try {
 		const { msg } = await summaryOf(ok);
 		assert.equal(msg.stopReason, "stop", msg.errorMessage);
-		assert.match(textOfMsg(msg), /^part 1\. [^]*part 8\. ## Goal/, "0.8 s of answer, never 0.4 s without an update");
+		assert.match(textOfMsg(msg), /^part 1\. [^]*part 12\. ## Goal/, "1.2 s of answer, never 1 s without an update");
 	} finally {
 		killFakes(ok.f);
 		await ok.ag.closeAll();
 	}
-	const cap = rig({ FAKE_AGY_SUMMARY: "trickle:60" }, { ...QUICK_CLOSE, compactTimeoutMs: 400 });
+	const cap = rig({ FAKE_AGY_SUMMARY: "trickle:60" }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
 	try {
 		const { msg } = await summaryOf(cap);
-		assert.deepEqual([msg.stopReason, msg.errorMessage], ["error", "Antigravity could not write pi's summary: no answer within 1.6 s"]);
+		assert.deepEqual([msg.stopReason, msg.errorMessage], ["error", "Antigravity could not write pi's summary: no answer within 4 s"]);
 	} finally {
 		killFakes(cap.f);
 		await cap.ag.closeAll();
@@ -2411,7 +2435,7 @@ test("pi's real compact(): a summary agy did not finish (it asked to act, used a
 			assert.ok(!asked || asked.answer?.outcome?.optionId === "deny", "agy's request was declined (if agy lived to read the answer)");
 			if (how === "tool") {
 				// an account used in place: agy has its tools, and the user's settings may approve one
-				assert.ok(Date.now() - started < 2000, "not at the turn's end (it never ends)");
+				assert.ok(Date.now() - started < HANG_MS, "not at the turn's end (it never ends), nor at the 90 s idle limit");
 				for (const m of r.f.read().filter((m) => m.argv)) assert.ok(await untilGone(m.pid), "agy stopped at once");
 				assert.ok(methods(r.f.read()).includes("session/cancel"));
 				await new Promise((res) => setTimeout(res, 600));
@@ -2433,7 +2457,7 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 		const compaction = piCompact(a.ag, PI_CONVERSATION(), ac.signal);
 		const pid = await summaryAgy(a.f);
 		ac.abort();
-		const out = await settlesWithin(compaction, 3000);
+		const out = await settlesWithin(compaction, HANG_MS);
 		assert.notEqual(out, "hung", "pi's compaction ends");
 		assert.ok(await untilGone(pid), "the summary's agy is stopped");
 		assert.ok(methods(a.f.read()).includes("session/cancel"));
@@ -2446,7 +2470,7 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 	try {
 		const compaction = piCompact(t.ag, PI_CONVERSATION());
 		const pid = await summaryAgy(t.f);
-		const out = await settlesWithin(compaction, 3000);
+		const out = await settlesWithin(compaction, HANG_MS);
 		assert.notEqual(out, "hung");
 		assert.match((out as { err: Error }).err?.message ?? "", /^Summarization failed: Antigravity could not write pi's summary: nothing from agy for 0\.3 s$/);
 		assert.ok(await untilGone(pid));
@@ -2457,7 +2481,7 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 	for (const how of ["closeAll", "killAll"] as const) {
 		const c = rig({ FAKE_AGY_SUMMARY: "stall" }, quick);
 		try {
-			const settled = settlesWithin(piCompact(c.ag, PI_CONVERSATION()), 4000);
+			const settled = settlesWithin(piCompact(c.ag, PI_CONVERSATION()), HANG_MS);
 			const pid = await summaryAgy(c.f);
 			if (how === "closeAll") await c.ag.closeAll();
 			else c.ag.killAll();
@@ -2495,7 +2519,7 @@ test("replays refused; busy refused", async () => {
 		assert.equal(replay.msg.stopReason, "error");
 		assert.match(replay.msg.errorMessage, /replaying a request is not supported/);
 		const slow = r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("slow")] }, { sessionId: "pi-1" });
-		await new Promise((res) => setTimeout(res, 300));
+		await waitUntil(() => r.f.read().some((m) => m.method === "session/prompt" && m.params.prompt.at(-1)?.text === "slow"));
 		const busy = await drive(r.ag.provider.streamSimple(MODEL, { messages: [...r.messages, user("x")] }, { sessionId: "pi-1" }));
 		assert.match(busy.msg.errorMessage, /still answering/);
 		await r.ag.closeAll();
@@ -2522,7 +2546,7 @@ test("an update agy sends after its turn ended is dropped, not shown in the next
 	const r = rig();
 	try {
 		await r.turn("late please");
-		await new Promise((res) => setTimeout(res, 120));
+		await waitUntil(() => r.f.read().some((m) => m.event === "late-sent")); // the update reaches pi before the next prompt
 		const { msg } = await r.turn("next");
 		assert.ok(!textOfMsg(msg).includes("LATE"), textOfMsg(msg));
 	} finally {
@@ -4250,11 +4274,6 @@ test("agy 1.5.25 session/fork & -32002 fallbacks: FAKE_AGY_NO_FORK, -32002 on re
 test("agy 1.5.25 idle session reaper: closes idle agy after idleTimeoutMs, transparently resumes with remounted MCP bridge, skips busy/waiting/no-resume, and awaits mid-idle-close without racing", async () => {
 	assert.equal(DEFAULT_IDLE_TIMEOUT_MS, 15 * 60_000);
 	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-	const waitUntil = async (fn: () => boolean, maxMs = 2000) => {
-		const end = Date.now() + maxMs;
-		while (!fn() && Date.now() < end) await wait(15);
-		assert.ok(fn(), "condition met before timeout");
-	};
 
 	// 1. Idle agy closes after idleTimeoutMs and transparently resumes via session/resume with remounted MCP bridge
 	{
@@ -4352,12 +4371,6 @@ test("agy 1.5.25 idle session reaper: closes idle agy after idleTimeoutMs, trans
 });
 
 test("Fix 1: session/fork guards against busy parent (in-process, cross-process busyPid, dead busyPid), removes resume-to-fork claim-race downgrade, and rejects post-fork TOCTOU races", async () => {
-	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-	const waitUntil = async (fn: () => boolean, maxMs = 2000) => {
-		const end = Date.now() + maxMs;
-		while (!fn() && Date.now() < end) await wait(15);
-		assert.ok(fn(), "condition met before timeout");
-	};
 	const ledgerFileFor = (dir: string, id: string) => path.join(dir, `${createHash("sha256").update(id).digest("hex").slice(0, 32)}.json`);
 
 	// 1. Same-process parent mid-turn (busy): child refuses session/fork and falls back to session/new + catchUpText
@@ -4494,20 +4507,24 @@ test("Fix 1: session/fork guards against busy parent (in-process, cross-process 
 	}
 });
 
-test("Fix 2: killAll() synchronously kills agy processes currently mid-close in reapIdle", async () => {
-	const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-	const waitUntil = async (fn: () => boolean, maxMs = 2000) => {
-		const end = Date.now() + maxMs;
-		while (!fn() && Date.now() < end) await wait(15);
-		assert.ok(fn(), "condition met before timeout");
-	};
+test("Fix 2: killAll() synchronously kills agy processes currently mid-close in reapIdle", async (t) => {
 	const r = rig({ FAKE_AGY_CLOSE_DELAY_MS: "5000" }, { idleTimeoutMs: 40 });
 	try {
 		await r.turn("delayed close");
 		const st = r.ag.sessions.get("pi-1")!;
+		// reapIdle detaches agy and closes it; session/close is answered only after 5 s, so it is mid-close
 		await waitUntil(() => !st.agy && !!st.closingAgy && (st.closingAgys?.size ?? 0) === 1);
+		const pid: number = ([...st.closingAgys!][0].conn as any).child.pid;
+		const kill = t.mock.method(process, "kill");
 		r.ag.killAll();
-		await waitUntil(() => r.f.read().some((m) => m.event === "sigterm") && (st.closingAgys?.size ?? 0) === 0);
+		const sent = kill.mock.calls.map((c) => c.arguments);
+		kill.mock.restore();
+		// synchronous: SIGTERM went to the closing agy's group before killAll returned (a gentle close would
+		// only end its stdin, after session/close's 2 s limit)
+		assert.deepEqual(sent, [[-pid, "SIGTERM"]]);
+		// then it ends (the stand-in may see its stdin close first: the close under way goes on at once,
+		// so whether it logs "sigterm" or "stdin closed" is a race of its own)
+		await waitUntil(() => !pidAlive(pid) && (st.closingAgys?.size ?? 0) === 0);
 	} finally {
 		await r.ag.closeAll();
 	}

@@ -158,8 +158,9 @@ jobs:
       matrix:
         include:
           - { pkg: src, files: "build/deckhand-core-tests*", artifact: unit-build-src }
-          # src/core/mod_host_test.odin runs build/deckhand-mod-host
-          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host*", artifact: unit-build-core }
+          # src/core/mod_host_test.odin runs build/deckhand-mod-host, src/core/launchd_test.odin the
+          # signed holders with test hooks (build.sh's hooks job)
+          - { pkg: src/core, files: "build/deckhand-core-unit-tests* build/deckhand-mod-host* build/deckhand-core-hooks build/deckhand-core-swapped", artifact: unit-build-core }
     name: unit build (${{ matrix.pkg }})
     steps:
       - uses: actions/checkout@v4
@@ -174,8 +175,7 @@ jobs:
           ARTIFACT: ${{ matrix.artifact }}
         run: |
           git rev-parse HEAD > build/.ci-commit
-          # what the tests run; the holder binaries a test wants it builds itself when absent
-          # (src/core/launchd_test.odin), as before
+          # what the tests run
           # shellcheck disable=SC2086 # FILES: globs
           tar -cf - build/.ci-commit $FILES | zstd -T0 -3 -q -o "$RUNNER_TEMP/$ARTIFACT.tar.zst"
           ls -l "$RUNNER_TEMP/$ARTIFACT.tar.zst"
@@ -203,7 +203,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      # Odin: src/core/launchd_test.odin builds the holder when no fresh one is there
+      # Odin: src/core/launchd_test.odin builds the holder itself when the shipped one is not fresh
       - uses: ./.github/actions/setup
         with: { cef: "false", vendor: "false" }
       - uses: actions/download-artifact@v4

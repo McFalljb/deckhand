@@ -10,7 +10,8 @@
 #                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
-#                       the mod host; with a package, its binary only, the mod host with src/core),
+#                       the mod host, the hooks holder; with a package, its binary only, the mod
+#                       host and hooks holder with src/core),
 #                       for `tests/unit.py --no-build --shard I/N` on other machines
 #   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
@@ -54,6 +55,13 @@ case "$(uname -s)-$(uname -m)" in
 esac
 
 mkdir -p build
+
+# PID and every process under it, children before parents (a background job's compile ignores
+# SIGINT, and a grandchild outlives a killed parent: the whole tree is listed first, then stopped)
+job_tree() {
+  for _jt in $(pgrep -P "$1" 2>/dev/null); do job_tree "$_jt"; done
+  echo "$1"
+}
 
 # app tabs' frame channel (Mach + IOSurface + Metal; docs/ENGINE-BRIDGE.md §2)
 build_frames() {
@@ -122,36 +130,61 @@ scripts/build-lua.sh
 # macOS vendored static archives (Sokol, Clay, Tree-sitter, stb_truetype), cached separately from build.sh
 scripts/build-vendor.sh
 
-# text backend (macOS: CoreText + CoreGraphics), rebuilt when its source changes
-if [ ! -f build/dh_text.a ] || [ src/native/text_coretext.c -nt build/dh_text.a ]; then
-  clang -c -O2 -Wall src/native/text_coretext.c -o build/dh_text.o
-  ar rcs build/dh_text.a build/dh_text.o
-fi
-
+# The native archives below: each rebuilt when its sources change, all at once (each one's rule in
+# the background; native_wait fails the build if any failed, their compiler output above it)
+# text backend (macOS: CoreText + CoreGraphics)
+build_text() {
+  if [ ! -f build/dh_text.a ] || [ src/native/text_coretext.c -nt build/dh_text.a ]; then
+    clang -c -O2 -Wall src/native/text_coretext.c -o build/dh_text.o
+    ar rcs build/dh_text.a build/dh_text.o
+  fi
+}
 # window pieces sokol lacks (macOS: title bar, input methods, window drag, the menu bar)
-if [ ! -f build/dh_platform.a ] || [ src/native/platform_macos.m -nt build/dh_platform.a ] || [ src/native/menubar_macos.m -nt build/dh_platform.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/platform_macos.m -o build/dh_platform.o
-  clang -c -O2 -Wall -fobjc-arc src/native/menubar_macos.m -o build/dh_menubar.o
-  rm -f build/dh_platform.a
-  ar rcs build/dh_platform.a build/dh_platform.o build/dh_menubar.o
-fi
-
+build_platform() {
+  if [ ! -f build/dh_platform.a ] || [ src/native/platform_macos.m -nt build/dh_platform.a ] || [ src/native/menubar_macos.m -nt build/dh_platform.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/platform_macos.m -o build/dh_platform.o
+    clang -c -O2 -Wall -fobjc-arc src/native/menubar_macos.m -o build/dh_menubar.o
+    rm -f build/dh_platform.a
+    ar rcs build/dh_platform.a build/dh_platform.o build/dh_menubar.o
+  fi
+}
 # a Files drag out of the window: AppKit's drag session (macOS; src/files_drag_out_darwin.odin); its
 # test hook a member of its own (only builds with test hooks call it, so only they link it)
-if [ ! -f build/dh_dragout.a ] || [ src/native/dragout_macos.m -nt build/dh_dragout.a ] || [ src/native/dragout_test_macos.m -nt build/dh_dragout.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/dragout_macos.m -o build/dh_dragout.o
-  clang -c -O2 -Wall -fobjc-arc src/native/dragout_test_macos.m -o build/dh_dragout_test.o
-  rm -f build/dh_dragout.a
-  ar rcs build/dh_dragout.a build/dh_dragout.o build/dh_dragout_test.o
-fi
-
+build_dragout() {
+  if [ ! -f build/dh_dragout.a ] || [ src/native/dragout_macos.m -nt build/dh_dragout.a ] || [ src/native/dragout_test_macos.m -nt build/dh_dragout.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/dragout_macos.m -o build/dh_dragout.o
+    clang -c -O2 -Wall -fobjc-arc src/native/dragout_test_macos.m -o build/dh_dragout_test.o
+    rm -f build/dh_dragout.a
+    ar rcs build/dh_dragout.a build/dh_dragout.o build/dh_dragout_test.o
+  fi
+}
 # editor and file-system model: FSEvents watcher, Trash, Finder (macOS)
-if [ ! -f build/dh_editor.a ] || [ src/native/editor_macos.m -nt build/dh_editor.a ]; then
-  clang -c -O2 -Wall -fobjc-arc src/native/editor_macos.m -o build/dh_editor.o
-  ar rcs build/dh_editor.a build/dh_editor.o
-fi
-
-build_frames
+build_editor() {
+  if [ ! -f build/dh_editor.a ] || [ src/native/editor_macos.m -nt build/dh_editor.a ]; then
+    clang -c -O2 -Wall -fobjc-arc src/native/editor_macos.m -o build/dh_editor.o
+    ar rcs build/dh_editor.a build/dh_editor.o
+  fi
+}
+native_pids=
+native_stop() {
+  trap - INT TERM HUP
+  _ns=; for _p in $native_pids; do _ns="$_ns $(job_tree "$_p")"; done
+  # shellcheck disable=SC2086
+  [ -z "$_ns" ] || kill -TERM $_ns 2>/dev/null || true
+  exit "$1"
+}
+trap 'native_stop 130' INT
+trap 'native_stop 143' TERM
+trap 'native_stop 129' HUP
+for f in build_text build_platform build_dragout build_editor build_frames; do
+  $f &
+  native_pids="$native_pids $!"
+done
+native_failed=0
+for p in $native_pids; do wait "$p" || native_failed=1; done
+trap - INT TERM HUP
+native_pids=
+if [ $native_failed != 0 ]; then echo "build.sh: a native library failed to compile (above)"; exit 1; fi
 
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh),
 # the shim (src/native/cef_macos.m) and the helper (src/native/cef_helper.c),
@@ -198,19 +231,27 @@ if [ $WITH_CEF = 1 ]; then
   # bundle-app.sh rewrites it: a failed compile leaves the last working command in place
 fi
 # supervised sandboxed Lua mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
+# Built beside (build/.deckhand-mod-host.new): install_new moves it in
 build_mod_host() {
   _mh_stamp="$(odin version 2>/dev/null || true)|$MODE"
+  rm -f build/.deckhand-mod-host.new build/.deckhand-mod-host.stamp.new
   if [ "$MODE" = test ] && [ -x build/deckhand-mod-host ] \
      && [ "$(cat build/deckhand-mod-host.stamp 2>/dev/null || :)" = "$_mh_stamp" ] \
      && [ ! build/lua/liblua.a -nt build/deckhand-mod-host ] \
      && [ -z "$(find tools/deckhand-mod-host src/lua_sandbox src/jsonguard -newer build/deckhand-mod-host 2>/dev/null)" ]; then
     return 0
   fi
-  rm -f build/.deckhand-mod-host.new build/.deckhand-mod-host.stamp.new
   odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
-  mv -f build/.deckhand-mod-host.new build/deckhand-mod-host
   printf '%s\n' "$_mh_stamp" > build/.deckhand-mod-host.stamp.new
-  mv -f build/.deckhand-mod-host.stamp.new build/deckhand-mod-host.stamp
+}
+# NAME...: build/.NAME.new (where built) renamed to build/NAME, each one atomic; a binary is never
+# rewritten in place (a holder running build/deckhand-core keeps its file: a signed binary changed
+# in place is killed at its next page-in). Called once every job passed, so a failed build leaves
+# the last good set, not a mix.
+install_new() {
+  for _in in "$@"; do
+    if [ -e "build/.$_in.new" ]; then mv -f "build/.$_in.new" "build/$_in"; fi
+  done
 }
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
 # (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
@@ -218,7 +259,6 @@ build_mod_host() {
 build_cli() {
   rm -f build/.deckhand-cli.new
   odin build tools/deckhand-cli -out:build/.deckhand-cli.new $OPT -minimum-os-version:$MACOS_MIN
-  mv -f build/.deckhand-cli.new build/deckhand-cli
 }
 build_claude() { # after build_cli and build_mod_host
   rm -rf build/claude-code build/copilot
@@ -240,7 +280,7 @@ build_pi() {
 # separate core (src/coremain, §10.3 M4-C): build/deckhand-core-serve; signed
 # (scripts/sign.sh) with its own identifier (bundle-app.sh copies it into the app). Links libSystem, and
 # Security and CoreFoundation (an upgrade checks the new image's code: src/trust/code_darwin.odin).
-# Built and signed beside it, then renamed in: a holder running build/deckhand-core (a scene's)
+# Built and signed beside it, then renamed in (install_new): a holder running build/deckhand-core (a scene's)
 # keeps its file (a signed binary changed in place is killed at its next page-in).
 build_core() {
   rm -f build/.deckhand-core.new build/.deckhand-core-serve.new
@@ -257,8 +297,6 @@ build_core() {
   sign_resolve
   sign_code -i dev.deckhand.core build/.deckhand-core.new
   sign_code -i dev.deckhand.core build/.deckhand-core-serve.new
-  mv -f build/.deckhand-core.new build/deckhand-core
-  mv -f build/.deckhand-core-serve.new build/deckhand-core-serve
 }
 # test builds only: the holder with its test hooks (src/holder/keeper.odin) for the re-exec tests,
 # and the same binary signed with another identifier (the swapped binary they must refuse); ad hoc,
@@ -294,7 +332,7 @@ test_reap() {
       _reap_any=1
     else
       _reap_active="$_reap_active $_reap_job"
-      _reap_count=$((_reap_count + 1))
+      [ "$_reap_name" = "$JOB_EXEMPT" ] || _reap_count=$((_reap_count + 1))
     fi
   done
   test_active=$_reap_active
@@ -307,7 +345,7 @@ test_start() {
   _job_log="$JOB_DIR/$_job_name.log"
   _job_done="$JOB_DIR/$_job_name.done"
   rm -f "$_job_done" "$_job_done.tmp"
-  while [ "$test_active_count" -ge "$TEST_JOBS" ]; do
+  while [ "$_job_name" != "$JOB_EXEMPT" ] && [ "$test_active_count" -ge "$TEST_JOBS" ]; do
     if ! test_reap; then sleep 0.1; fi
     if [ "$test_failed" -ne 0 ]; then return 0; fi
   done
@@ -317,7 +355,7 @@ test_start() {
     "$@"
   ) 3>&2 >"$_job_log" 2>&1 &
   test_active="$test_active $!:$_job_name"
-  test_active_count=$((test_active_count + 1))
+  [ "$_job_name" = "$JOB_EXEMPT" ] || test_active_count=$((test_active_count + 1))
   test_order="$test_order $_job_name"
   job_names="$job_names $_job_name"
 }
@@ -328,10 +366,11 @@ job_times() {
     printf '%s %s\n' "${_t_secs:-?}" "$_t_name"
   done | sort -rn | awk -v total="$(($(date +%s) - job_t0))" '{ s = s sep $2 " " $1 "s"; sep = ", " } END { print "build.sh: jobs (" total " s in all): " s }'
 }
-job_init() { # the pool, its log folder and Ctrl-C handling
+job_init() { # DIR [EXEMPT]: the pool, its log folder and Ctrl-C handling
   JOB_DIR=$1
   mkdir -p "$JOB_DIR"
   test_active= test_active_count=0 test_ok= test_order= test_failed=0 job_names= job_t0=$(date +%s)
+  JOB_EXEMPT=${2:-} # a job that waits for the others (the unit tests' timing group): not counted in TEST_JOBS
   trap 'test_stop 130' INT
   trap 'test_stop 143' TERM
   trap 'test_stop 129' HUP
@@ -363,12 +402,16 @@ test_wait() {
 test_stop() {
   code=$1
   trap - INT TERM HUP
-  for job in $test_active; do
-    pid=${job%%:*}
-    pkill -TERM -P "$pid" 2>/dev/null || true
-    kill -TERM "$pid" 2>/dev/null || true
-  done
+  pids=
+  for job in $test_active; do pids="$pids $(job_tree "${job%%:*}")"; done
+  # shellcheck disable=SC2086
+  [ -z "$pids" ] || kill -TERM $pids 2>/dev/null || true
   exit "$code"
+}
+# NAME: wait for a job started before this one; fails if it failed
+wait_job() {
+  while [ ! -f "$JOB_DIR/$1.done" ]; do sleep 0.1; done
+  [ "$(cut -d' ' -f1 "$JOB_DIR/$1.done")" = 0 ] || { echo "build.sh: the $1 job failed"; return 1; }
 }
 
 test_bindings() {
@@ -390,8 +433,9 @@ test_wires() {
   odin test src/trust -out:build/trust-tests
   # the session holder (src/holder): an in-process holder and a fake core over a socketpair,
   # /bin/sh children; its half of the launcher's ready handshake; and UPGRADE with real
-  # processes (build/deckhand-core-hooks: 5 re-execs under load, refusals, the keeper adopting)
-  build_core_hooks
+  # processes (build/deckhand-core-hooks: 5 re-execs under load, refusals, the keeper adopting;
+  # built by the hooks job, which the unit tests need too)
+  wait_job hooks
   odin test src/holder -out:build/holder-tests
 }
 test_targets() {
@@ -455,16 +499,18 @@ build_app() {
   odin build src -out:build/.deckhand-app.new "$@" -minimum-os-version:$MACOS_MIN $DEFINES
 }
 # the unit tests (tests/unit.py) for shard $1: their binaries and build/deckhand-mod-host (which they
-# run) at once, then the tests, beside the other test jobs; the timing group waits for those
-# (build/test/.checks-done) so it runs alone
-test_unit_build() { # [package: src or src/core (tests/unit.py --package)]
+# run) at once, then the tests (once the hooks job has built build/deckhand-core-hooks, which they
+# run too), beside the other test jobs; the timing group waits for those (build/test/.checks-done)
+# so it runs alone
+test_unit_build() { # [package: src or src/core (tests/unit.py --package); the mod host with src/core]
   _unit_mh=
   if [ "${1:-src/core}" = src/core ]; then build_mod_host & _unit_mh=$!; fi
   python3 tests/unit.py --build-only ${1:+--package "$1"}
-  if [ -n "$_unit_mh" ]; then wait $_unit_mh; fi
+  if [ -n "$_unit_mh" ]; then wait $_unit_mh; install_new deckhand-mod-host deckhand-mod-host.stamp; fi
 }
 test_unit() {
   test_unit_build
+  wait_job hooks
   python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done
 }
 
@@ -496,6 +542,8 @@ case "$MODE" in
     test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
     job_times
+    # every job passed: the whole set moves in together
+    install_new deckhand-cli deckhand-mod-host deckhand-mod-host.stamp deckhand-core deckhand-core-serve
     mv -f build/.deckhand-app.new "$OUT"
     # a debug build's symbols, where a debugger looks for them: beside the binary
     if [ -d build/.deckhand-app.new.dSYM ]; then rm -rf "$OUT.dSYM"; mv build/.deckhand-app.new.dSYM "$OUT.dSYM"; fi
@@ -519,9 +567,14 @@ case "$MODE" in
     if [ "$shard_n" -eq 0 ] || [ "$shard_i" -gt "$shard_n" ]; then
       echo "build.sh test: expected shard I/N with 1 <= I <= N (e.g. 1/2)" >&2; exit 2
     fi
-    job_init build/test
+    # the unit job waits for every other one (its timing group): outside the TEST_JOBS count, so
+    # TEST_JOBS=1 cannot deadlock
+    job_init build/test unit
     rm -f build/test/.checks-done
-    # The unit tests are the longest job: first, and their tests start as soon as their binaries
+    # the holder with test hooks, which the unit tests and the holder's own (wires) run: first
+    # (`test build src`: the window's tests don't run it)
+    if [ $part != build ] || [ "$unit_pkg" != src ]; then test_start hooks build_core_hooks; fi
+    # The unit tests are the longest job: then, and their tests start as soon as their binaries
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
     case $part in
       all) test_start unit test_unit "$shard" ;;
@@ -547,12 +600,13 @@ case "$MODE" in
         test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
       fi
     fi
-    # every job but the unit tests done: their timing group may start
-    while [ "$test_active_count" -gt 1 ] || { [ "$test_active_count" = 1 ] && case "$test_active" in *:unit) false ;; *) true ;; esac; }; do
+    # every job but the unit tests done (the unit job is not counted): their timing group may start
+    while [ "$test_active_count" -gt 0 ]; do
       test_reap || sleep 0.1
     done
     : > build/test/.checks-done
-    test_order="${test_order# unit} unit" # its summary last
+    _order=; for _n in $test_order; do [ "$_n" = unit ] || _order="$_order $_n"; done
+    test_order="$_order unit" # its summary last
     test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
     job_times

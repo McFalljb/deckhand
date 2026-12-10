@@ -118,6 +118,8 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
 unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
+unit.TEST_COSTS = json.loads(os.environ.get("UNIT_TEST_COSTS", "{}"))
+unit.TIMING_AFTER_TIMEOUT = float(os.environ.get("UNIT_TEST_TIMING_AFTER_TIMEOUT", "900"))
 sys.argv = ["tests/unit.py", "--no-build"] + extra
 unit.main()
 """
@@ -280,6 +282,50 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertGreaterEqual(secs, 1.5)
         self.assertIn("waiting for the other jobs", out)
         self.assertIn("2/2 tests ran", out)
+
+    def test_split_deals_by_cost(self):
+        # the costliest tests spread over the parts, not dealt round robin; file order within a part
+        self.write_test_file("big_test.odin", ["big_1", "big_2", "big_3", "big_4", "big_5", "big_6"])
+        rc, out, _ = self.run_runner(env_extra={
+            "UNIT_TIMEOUT": "5", "UNIT_TEST_SPLIT": '{"big_test": 2}',
+            "UNIT_TEST_COSTS": '{"big_1": 3, "big_3": 3, "big_2": 1}',
+        })
+        self.assertEqual(rc, 0, f"split run failed:\n{out}")
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            ran = sorted(fh.read().split())
+        self.assertEqual(ran, ["big_1,big_2", "big_3,big_4,big_5,big_6"])
+
+    def test_timing_after_gives_up_after_timeout(self):
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        self.write_test_file("perf_test.odin", ["timing_one"])
+        rc, out, secs = self.run_runner(
+            timing=["timing_one"], extra_args=["--timing-after", os.path.join(self.tmp, "never")],
+            env_extra={"UNIT_TIMEOUT": "5", "UNIT_TEST_TIMING_AFTER_TIMEOUT": "1"})
+        self.assertEqual(rc, 0, f"run failed:\n{out}")
+        self.assertIn("the timing tests wait for", out)
+        self.assertIn("gave up waiting", out)
+        self.assertIn("2/2 tests ran", out)
+
+    def test_timing_after_stops_when_orphaned(self):
+        # build.sh killed (SIGKILL: no trap): unit.py must not wait for its file forever
+        self.write_test_file("fast_test.odin", ["fast_one"])
+        self.write_test_file("perf_test.odin", ["timing_one"])
+        log = os.path.join(self.tmp, "orphan.log")
+        env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="5", UNIT_TEST_TIMING_AFTER_TIMEOUT="60")
+        # the parent shell starts the runner, then exits while it waits
+        subprocess.run(["sh", "-c", '"$@" >"$0" 2>&1 & echo $! > "$0.pid"; sleep 1.5', log,
+                        sys.executable, "-B", "-c", DRIVER, TESTS_DIR, self.tmp, '["timing_one"]', "[]",
+                        "--timing-after", os.path.join(self.tmp, "never")], env=env, timeout=10)
+        with open(log + ".pid") as fh:
+            pid = int(fh.read())
+        self.pids_to_clean.append(pid)
+        deadline = time.monotonic() + 10
+        while pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        with open(log) as fh:
+            out = fh.read()
+        self.assertFalse(pid_alive(pid), f"unit.py still waiting after its parent left:\n{out}")
+        self.assertIn("the process that started tests/unit.py is gone", out)
 
     def test_timing_phase_enforces_timeout(self):
         self.write_test_file("fast_test.odin", ["fast_one"])
@@ -519,6 +565,7 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
 unit.SPLIT = {}
+unit.TEST_COSTS = {}
 calls = []
 orig = unit.find_all_chunk_leaks
 def counted(chunks_meta, pgid_sid_meta=None):
@@ -557,6 +604,7 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
 unit.SPLIT = {}
+unit.TEST_COSTS = {}
 unit.SWEEP_INTERVAL_S = 0.4
 sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]
 unit.main()

@@ -70,7 +70,13 @@ rig_new :: proc(t: ^testing.T) -> (^Rig, bool) {
 	r.run = fmt.aprintf("%s/r", r.dir)
 	r.data = fmt.aprintf("%s/d", r.dir)
 	r.hooks = fmt.aprintf("%s/h", r.dir)
-	for d in ([]string{r.dir, r.run, r.data, r.hooks}) do posix.mkdir(strings.clone_to_cstring(d, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	// 0700 set after mkdir: the umask is the process's, and another test's holder sets 0177 around
+	// its bind (holder_listen) meanwhile: a 0600 folder the holder cannot enter (instance.lock: EACCES)
+	for d in ([]string{r.dir, r.run, r.data, r.hooks}) {
+		cd := strings.clone_to_cstring(d, context.temp_allocator)
+		posix.mkdir(cd, {.IRUSR, .IWUSR, .IXUSR})
+		testing.expectf(t, posix.chmod(cd, {.IRUSR, .IWUSR, .IXUSR}) == .OK, "chmod %s", d)
+	}
 	r.bin = strings.clone(abs_path(HOOKS_BIN))
 	if !os.is_file(r.bin) {
 		testing.expect(t, false, "build/deckhand-core-hooks is missing: run ./build.sh test")
@@ -147,12 +153,20 @@ rig_start :: proc(t: ^testing.T, r: ^Rig, nofile: u64 = 0, leak: c.int = -1) -> 
 	}
 	sync_unlock()
 	r.pid = c.int(pid)
+	// until it listens or exits (a start failure: its log says why); the deadline only catches a hang
 	start := time.tick_now()
-	for time.tick_since(start) < 5 * time.Second {
+	for time.tick_since(start) < 30 * time.Second {
 		files, _ := os.read_all_directory_by_path(r.run, context.temp_allocator)
 		for fi in files do if strings.has_prefix(fi.name, "holder-") && strings.has_suffix(fi.name, ".sock") {
 			r.sock = strings.clone(fi.fullpath)
 			return true
+		}
+		st: c.int
+		if waitpid(r.pid, &st, WNOHANG) == r.pid {
+			r.pid = -1
+			code, sig, _ := exit_from_wait(st)
+			testing.expectf(t, false, "the holder exited before it listened: code %d, signal %d", code, sig)
+			return false
 		}
 		time.sleep(5 * time.Millisecond)
 	}

@@ -626,28 +626,41 @@ awake_clock_advances :: proc(t: ^testing.T) {
 }
 
 // Past queue_cap queued for a core that does not read, the masters are not read (the program
-// blocks); once the core reads, everything arrives in order.
+// blocks); once the core reads, everything arrives in order. Waits on the queue and the EXITED,
+// not a fixed time: a loaded runner can take seconds to produce or pass on 3 MB. The deadlines
+// only catch a hang.
 @(test)
 backpressure :: proc(t: ^testing.T) {
 	cfg := test_cfg()
 	cfg.queue_cap = 256 * 1024
+	cfg.pong_timeout = time.Hour // the fake core never pings: only the deadlines below end the test
 	h := new_test_holder(t, cfg)
 	defer holder_free(h, true)
 	f := fake_connect(t, h)
 	defer fake_free(f)
 	hello(t, h, f)
 	spawn_ok(t, h, f, 1, `yes 0123456789abcdef | head -c 3000000; printf END`)
-	// the fake core stops reading
+	// the fake core stops reading: step until the queue is full
 	start := time.tick_now()
-	for time.tick_since(start) < 250 * time.Millisecond do holder_step(h, 2)
+	for queued(h.core) < cfg.queue_cap {
+		if time.tick_since(start) > 10 * time.Second {
+			testing.expectf(t, false, "the queue never filled: %d of %d bytes queued, %d read", queued(h.core), cfg.queue_cap, h.terms[0].offset)
+			return
+		}
+		holder_step(h, 2)
+	}
+	// from now on the master is not read: the offset stays put (50 steps and 100 ms at least)
 	stuck := h.terms[0].offset
+	start = time.tick_now()
+	for i := 0; i < 50 || time.tick_since(start) < 100 * time.Millisecond; i += 1 do holder_step(h, 2)
+	testing.expect_value(t, h.terms[0].offset, stuck)
 	testing.expectf(t, stuck < u64(cfg.queue_cap + 1024 * 1024), "read %d bytes past a full queue", stuck)
 	testing.expect(t, queued(h.core) >= cfg.queue_cap)
 	testing.expect(t, !h.terms[0].reaped, "the program did not block")
-	for time.tick_since(start) < 350 * time.Millisecond do holder_step(h, 2)
-	testing.expect_value(t, h.terms[0].offset, stuck)
 	// now it reads
-	e, ok := exited_of(t, h, f, 1)
+	g, ok := wait_for(h, f, .Exited, 1, 20 * time.Second)
+	e: holderwire.Exited
+	if ok do decode_got(g, .Exited, &e)
 	testing.expect(t, ok)
 	out := output_of(t, f, 1)
 	testing.expect(t, strings.has_suffix(out, "END"))

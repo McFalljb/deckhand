@@ -537,11 +537,13 @@ case "$MODE" in
     test_start core build_core
     # DECKHAND_SKIP_LINK_MINOS=1 (set only by ci.yml's scenes build): the probe is a second full
     # compile of src, as long as the app's on a 3-core runner. CI's unit checks job runs
-    # check_link_minos src; the CEF-only inputs (dh_cef.a, cef_helper) are compiled above for
-    # MACOS_MIN; the prebuilt CEF framework is still checked by check-minos.sh on the bundle below.
-    # Local builds, release.sh and the nightly CI build keep it.
+    # check_link_minos src, which links no CEF: the CEF shim (build/dh_cef.a, linked only with
+    # DECKHAND_CEF) is checked here instead; the helpers and the prebuilt CEF framework are checked
+    # by check-minos.sh on the bundle below. Local builds, release.sh and the nightly CI build keep it.
     if [ "${DECKHAND_SKIP_LINK_MINOS:-0}" != 1 ]; then
       test_start minos check_link_minos src $DEFINES
+    elif [ $WITH_CEF = 1 ]; then
+      test_start minos scripts/check-minos.sh $MACOS_MIN build/dh_cef.a
     fi
     test_start cli build_cli
     test_start mod-host build_mod_host

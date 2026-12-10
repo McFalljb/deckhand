@@ -12,7 +12,10 @@ package main
 // point), over a checkerboard, with its size under it; no zoom. It follows the file on disk as
 // text tabs do (editor_check_disk). WebP (and anything stb_image cannot decode) says it cannot be
 // shown here (a browser shows WebP). The texture goes when the tab closes or the file reloads,
-// destroyed after the frame's commit (images_frame_done).
+// destroyed after the frame's commit (images_frame_done). An image tab reads and decodes on the
+// main thread (a large one costs one long frame; the Markdown preview decodes on a worker,
+// markdown_view.odin's md_images: moving image tabs there is a follow-up). image_decode is pure
+// (no GPU, no shared state) so that worker can call it.
 
 import "core:c"
 import "core:fmt"
@@ -106,18 +109,18 @@ image_info :: proc(data: []u8) -> (w, h: int, ok: bool) {
 	return int(cw), int(ch), true
 }
 
-// How many image pixels each way one texture pixel averages: enough that the texture fits
-// IMAGE_TEX_MAX, and with a fit target (fit_w x fit_h, the size it is shown at; 0: none) as many as
-// keep the texture at least that size.
-image_step :: proc(w, h: int, fit_w := 0, fit_h := 0) -> int {
-	step := max((w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
-	if fit_w > 0 && fit_h > 0 do step = max(step, min(w / fit_w, h / fit_h))
-	return step
+// How many image pixels each way one texture pixel averages so that the texture fits
+// IMAGE_TEX_MAX (an image tab's, image_decode without a fit).
+image_step :: proc(w, h: int) -> int {
+	return max((w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
 }
 
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
-// freed before it returns), or why it cannot be shown. fit_w x fit_h: the size it is shown at (a
-// Markdown preview), so a large image holds a texture near that size (image_step). Pure: no GPU (tests).
+// freed before it returns), or why it cannot be shown. fit_w x fit_h (a Markdown preview: the size
+// it is shown at): the texture is exactly that size, never larger than the image nor than
+// IMAGE_TEX_MAX, resampled by stb_image_resize (sRGB, alpha-weighted); without one, the image's own
+// size, averaged by a box filter past IMAGE_TEX_MAX (image_step). Pure: no GPU, no shared state, so
+// any thread may call it (the Markdown preview's worker; tests).
 image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX, fit_w := 0, fit_h := 0) -> (v: Image_View, why: string, over_budget: bool) {
 	v.format = f
 	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window", false
@@ -132,12 +135,22 @@ image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.I
 	if px == nil do return v, "Can't display this image: it could not be decoded", false
 	defer stbi.image_free(px)
 	v.w, v.h = int(w), int(h)
-	// each texture pixel the average of a step x step block (cut at the image's edge), so the
-	// texture fits IMAGE_TEX_MAX and the fit target (it is shown smaller anyway); never 0 wide or
-	// high (8193 x 1)
-	step := image_step(v.w, v.h, fit_w, fit_h)
-	v.tw, v.th = max(v.w / step, 1), max(v.h / step, 1)
 	src := px[:v.w * v.h * 4]
+	if fit_w > 0 && fit_h > 0 {
+		v.tw, v.th = min(fit_w, v.w, IMAGE_TEX_MAX), min(fit_h, v.h, IMAGE_TEX_MAX)
+		v.pixels = make([]u8, v.tw * v.th * 4)
+		if v.tw == v.w && v.th == v.h do copy(v.pixels, src)
+		else if stbi.resize_uint8_srgb(px, w, h, 0, raw_data(v.pixels), c.int(v.tw), c.int(v.th), 0, 4, 3, 0) == 0 {
+			delete(v.pixels)
+			v.pixels, v.tw, v.th = nil, 0, 0
+			return v, "Can't display this image: it could not be scaled", false
+		}
+		return v, "", false
+	}
+	// each texture pixel the average of a step x step block (cut at the image's edge), so the
+	// texture fits IMAGE_TEX_MAX (it is shown smaller anyway); never 0 wide or high (8193 x 1)
+	step := image_step(v.w, v.h)
+	v.tw, v.th = max(v.w / step, 1), max(v.h / step, 1)
 	v.pixels = make([]u8, v.tw * v.th * 4)
 	if step == 1 do copy(v.pixels, src)
 	else do for y in 0 ..< v.th do for x in 0 ..< v.tw {

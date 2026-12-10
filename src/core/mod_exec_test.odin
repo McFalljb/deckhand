@@ -509,15 +509,25 @@ deck.action({
     end)
   end
 })
+deck.action({
+  id = "big",
+  title = "Big",
+  handler = function(ev)
+    -- 1 MiB on each stream, stderr as control bytes (\u0001 escapes): a done line of about 8 MiB
+    deck.exec({ argv = { "/bin/sh", "-c", "head -c 1048576 /dev/zero | tr '\\000' a; head -c 1048576 /dev/zero | tr '\\000' '\\001' >&2" } }, function(done)
+      deck.call("mod.e2e_exec.got", { args = { big = #done.stdout + #done.stderr, a = done.stdout:sub(-1), ctl = done.stderr:byte(-1) } })
+    end)
+  end
+})
 `
 	r := run_command(Mod_Propose{id = "e2e_exec", manifest_toml = toml, init_lua = lua_src}, {kind = .UI})
 	testing.expectf(t, r.ok && strings.contains(r.data, `"host_mode":"isolated"`), "an exec mod runs in its own host: %s %s", r.error, r.data)
 	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
-	for time.tick_diff(time.tick_now(), deadline) > 0 && len(state.mod_actions) < 1 {
+	for time.tick_diff(time.tick_now(), deadline) > 0 && len(state.mod_actions) < 2 {
 		inbox_drain()
 		time.sleep(10 * time.Millisecond)
 	}
-	testing.expect(t, len(state.mod_actions) == 1, "the host registered the action")
+	testing.expect(t, len(state.mod_actions) == 2, "the host registered the actions")
 
 	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_exec", action_id = "run"}, {kind = .UI}).ok)
 	deadline = time.tick_add(time.tick_now(), 10 * time.Second)
@@ -528,4 +538,16 @@ deck.action({
 	}
 	testing.expectf(t, strings.contains(exec_e2e_args, `"out":"e2e-out\n"`) && strings.contains(exec_e2e_args, `"code":4`), "the callback ran with the result: %q (%s)", exec_e2e_args, run_command(Mod_List{}, {kind = .UI}).data)
 	testing.expect(t, len(exec_events) == 1 && exec_events[0].mod_id == "e2e_exec", "one mod.exec.done")
+
+	// a done line of megabytes reaches the callback whole (the host reads it 8 KiB at a time)
+	delete(exec_e2e_args, runtime.heap_allocator())
+	exec_e2e_args = ""
+	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_exec", action_id = "big"}, {kind = .UI}).ok)
+	deadline = time.tick_add(time.tick_now(), 20 * time.Second)
+	for time.tick_diff(time.tick_now(), deadline) > 0 && exec_e2e_args == "" {
+		inbox_drain()
+		mod_host_tick()
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expectf(t, strings.contains(exec_e2e_args, `"big":2097152`) && strings.contains(exec_e2e_args, `"a":"a"`) && strings.contains(exec_e2e_args, `"ctl":1`), "the big result arrived whole: %q", exec_e2e_args)
 }

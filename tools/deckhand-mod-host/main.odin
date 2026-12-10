@@ -37,6 +37,7 @@ Mod_Entry :: struct {
 	fd:                posix.FD,
 	open:              bool,
 	buf:               [dynamic]u8,
+	scanned:           int, // the first bytes of buf, known to hold no newline (buf_take_line)
 	req_seq:           int,
 	last_seq:          u64,
 	dropped_at_seq:    u64,
@@ -115,15 +116,28 @@ sock_send_line :: proc(fd: posix.FD, line: string, timeout_ms := 5000) -> bool {
 	return true
 }
 
+// The first complete line in m.buf, taken out (temp). Only bytes not searched before are searched:
+// a 16 MiB line read 8 KiB at a time is not searched again from its start after each read.
+@(private = "file")
+buf_take_line :: proc(m: ^Mod_Entry) -> (line: string, ok: bool) {
+	m.scanned = min(m.scanned, len(m.buf))
+	idx := strings.index_byte(string(m.buf[m.scanned:]), '\n')
+	if idx < 0 {
+		m.scanned = len(m.buf)
+		return "", false
+	}
+	idx += m.scanned
+	line = strings.clone(strings.trim_right(string(m.buf[:idx]), "\r"), context.temp_allocator)
+	remove_range(&m.buf, 0, idx + 1)
+	m.scanned = 0
+	return line, true
+}
+
 @(private = "file")
 sock_next_line :: proc(m: ^Mod_Entry, timeout_ms := 5000) -> (line: string, ok: bool, eof: bool) {
 	start := time.tick_now()
 	for {
-		if idx := strings.index_byte(string(m.buf[:]), '\n'); idx >= 0 {
-			out := strings.clone(strings.trim_right(string(m.buf[:idx]), "\r"), context.temp_allocator)
-			remove_range(&m.buf, 0, idx + 1)
-			return out, true, false
-		}
+		if out, got := buf_take_line(m); got do return out, true, false
 		left := timeout_ms - int(time.duration_milliseconds(time.tick_since(start)))
 		if left <= 0 do return "", false, false
 		pfd := posix.pollfd{fd = m.fd, events = {.IN}}
@@ -217,6 +231,7 @@ mod_connect_and_hello :: proc(m: ^Mod_Entry, sock_path: string) -> bool {
 		m.open = false
 	}
 	clear(&m.buf)
+	m.scanned = 0
 	fd, cok := sock_connect(sock_path)
 	if !cok do return false
 	m.fd, m.open = fd, true
@@ -414,9 +429,7 @@ mod_drain_queued :: proc(m: ^Mod_Entry, a: runtime.Allocator) {
 			delete(ev, a)
 			progressed = true
 		}
-		if idx := strings.index_byte(string(m.buf[:]), '\n'); idx >= 0 {
-			line := strings.clone(strings.trim_right(string(m.buf[:idx]), "\r"), context.temp_allocator)
-			remove_range(&m.buf, 0, idx + 1)
+		if line, got := buf_take_line(m); got {
 			mod_dispatch_event_line(m, line)
 			progressed = true
 		}

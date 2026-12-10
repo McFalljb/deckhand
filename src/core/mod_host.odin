@@ -11,7 +11,7 @@ package core
 // - Isolation policy:
 //     * Display-only mods (caps <= {.Display, .Read_State, .Focus}) share ONE display host.
 //     * Any mod with elevated capabilities (Send_Text, Run_Process, File_Write, Network,
-//       Harness_Overlay) gets its OWN dedicated host process.
+//       Harness_Overlay, Exec) gets its OWN dedicated host process.
 // - Inherited fd token delivery: freshly minted .Mod tokens are written once to a private
 //   config pipe (--config-fd) and closed; NEVER passed via environment variables or argv.
 //   A keepalive pipe (--keepalive-fd) stays open in core so hosts exit immediately on core
@@ -19,7 +19,7 @@ package core
 // - Agents NEVER overwrite user-owned mods (created_by == "user").
 // - Safety Dial governs proposals: Strict -> pending approval; Balanced -> display-only
 //   without cap increase auto-loads, elevated or cap increase -> pending approval; Free ->
-//   loads and announces.
+//   loads and announces. A mod that newly asks for exec waits for approval on every dial.
 // - Post-crash safety: when hc.previous == "crash", mods start paused with a bell notice.
 // - 3 consecutive errors/overruns/crashes auto-disable the mod (Disabled_Blame), revoke its
 //   .Mod token, stop its host (if isolated), and emit a blame notification.
@@ -529,6 +529,7 @@ mod_host_resume :: proc() {
 
 // Resets all in-memory mod host state (used by unit tests and shutdown).
 mod_host_reset :: proc(dir_override := "", no_spawn := false) {
+	mod_exec_shutdown()
 	mod_host_stop_all()
 	a := runtime.heap_allocator()
 	if mod_host.init {
@@ -1812,6 +1813,11 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 	if origin == .Local_User && cand.manifest.created_by == "user" {
 		return true
 	}
+	// exec runs any command on this Mac: new, or gained on an update, it always waits for the
+	// user's approval, whatever the Safety Dial says (Free included)
+	if .Exec in cand.manifest.capabilities && (approved == nil || .Exec not_in approved.manifest.capabilities) {
+		return false
+	}
 	switch safety_dial_of(.Mods) {
 	case .Strict:
 		return false
@@ -1993,6 +1999,7 @@ mod_host_on_startup :: proc(after_crash := false) {
 }
 
 mod_host_tick :: proc() {
+	mod_exec_tick() // mods' commands: ended, reported, started (mod_exec.odin)
 	if !mod_host.init do return
 	// 0. Reap previously terminated host processes (escalate to SIGKILL after 5s).
 	mod_host_reap_pending()

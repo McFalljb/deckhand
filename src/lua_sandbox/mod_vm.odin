@@ -8,6 +8,9 @@ package lua_sandbox
 //   calls `mod_register_action` over `cfg.call_fn` and stores handler in Lua registry.
 // - `deck.ui.input(prompt, opts?)` and `deck.ui.pick(prompt, items, opts?)` — calls
 //   `mod_ui_prompt` over `cfg.call_fn`, returning `(value, nil)` or `(nil, reason)`.
+// - `deck.exec(spec, fn?)` — calls `mod_exec` and returns its exec_id; `fn` (kept in a registry
+//   table by exec_id, so allowed after load, unlike deck.on) runs once on that exec's
+//   `mod.exec.done` under the normal per-event budget. No blocking variant: the 5 s deadline.
 // - Per-event instruction & wall-clock budget reset on every `mod_vm_dispatch` call.
 
 import "base:runtime"
@@ -21,9 +24,10 @@ import jg "../jsonguard"
 
 MOD_REG_EVENTS  :: "__dh_mod_events"
 MOD_REG_ACTIONS :: "__dh_mod_actions"
+MOD_REG_EXECS   :: "__dh_mod_execs" // exec_id -> deck.exec callback
 
 MOD_SURFACE_PRELUDE :: `
-local backing, call = ...
+local backing, call, execs = ...
 local function ro(t)
 	return setmetatable({}, {
 		__index = t,
@@ -53,6 +57,15 @@ backing.bar = ro({
 		return call("bar.remove", t)
 	end,
 })
+backing.exec = function(spec, fn)
+	if type(spec) ~= "table" then error("deck.exec: expected a spec table {argv | cmd, cwd?, stdin?, env?, timeout_s?}", 2) end
+	if fn ~= nil and type(fn) ~= "function" then error("deck.exec: second argument must be a function", 2) end
+	local r = call("mod_exec", spec)
+	local id = r and r.data and r.data.exec_id
+	if math.type(id) ~= "integer" then error("deck.exec: no exec_id in the reply", 2) end
+	if fn ~= nil then execs[id] = fn end
+	return id
+end
 backing.style = ro({
 	set = function(spec)
 		if type(spec) ~= "table" then error("deck.style.set: expected table", 2) end
@@ -376,6 +389,8 @@ mod_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, LUA_REGISTRYINDEX, MOD_REG_EVENTS)
 	lua_createtable(L, 0, 8)
 	lua_setfield(L, LUA_REGISTRYINDEX, MOD_REG_ACTIONS)
+	lua_createtable(L, 0, 4)
+	lua_setfield(L, LUA_REGISTRYINDEX, MOD_REG_EXECS)
 
 	// deck.ui backing + read-only proxy
 	lua_createtable(L, 0, 2)
@@ -414,7 +429,8 @@ mod_setup_cb :: proc "c" (L: ^State) -> c.int {
 	}
 	lua_pushvalue(L, -2) // deck_backing
 	lua_pushcfunction(L, deck_call_cb)
-	if lua_pcall(L, 2, 0, 0) != LUA_OK {
+	lua_getfield(L, LUA_REGISTRYINDEX, MOD_REG_EXECS)
+	if lua_pcall(L, 3, 0, 0) != LUA_OK {
 		return lua_error(L)
 	}
 
@@ -579,6 +595,31 @@ mod_vm_dispatch :: proc(vm: ^Mod_VM, event_name, event_json: string, action_id :
 			lua_pop(L, 1)
 		}
 		lua_pop(L, 1) // actions table
+	}
+
+	// 3. For mod.exec.done, the deck.exec callback of that exec_id, once
+	if event_name == "mod.exec.done" {
+		if obj, is_obj := ev_val.(json.Object); is_obj {
+			if id, is_int := obj["exec_id"].(json.Integer); is_int {
+				lua_getfield(L, LUA_REGISTRYINDEX, MOD_REG_EXECS)
+				lua_pushinteger(L, i64(id))
+				lua_rawget(L, -2)
+				if lua_type(L, -1) == LUA_TFUNCTION {
+					// forget it first: a failing callback is not run again
+					lua_pushinteger(L, i64(id))
+					lua_pushnil(L)
+					lua_rawset(L, -4)
+					vm.last_ran = true
+					if iok, ierr := invoke_fn(L, sb, ev_val, allocator); !iok {
+						lua_pop(L, 1) // execs table
+						return false, ierr
+					}
+				} else {
+					lua_pop(L, 1)
+				}
+				lua_pop(L, 1) // execs table
+			}
+		}
 	}
 
 	return true, ""

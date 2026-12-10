@@ -10,6 +10,8 @@ package deckhand_mod_host
 // - Each mod runs in its own isolated `lua_sandbox.Mod_VM` with its own `.Mod` socket connection.
 // - `deck.on` and `deck.action` are load-time only; handler errors are reported to core via
 //   `mod_report_error` so core enforces the 3-error auto-disable rule.
+// - An exec mod hears mod.exec.done for its own execs without subscribing (core delivers it to
+//   its token's connection only), so `deck.exec` callbacks run without read_state.
 
 import "base:runtime"
 import "core:c"
@@ -26,7 +28,7 @@ import lua "../../src/lua_sandbox"
 PROTOCOL_VERSION :: 1
 CONFIG_MAX_BYTES :: 8 * 1024 * 1024
 SCRIPT_MAX_BYTES :: 256 * 1024
-LINE_MAX_BYTES   :: 1024 * 1024
+LINE_MAX_BYTES   :: 16 * 1024 * 1024 // a mod.exec.done line: 1 MiB of stdout and of stderr, JSON-escaped
 
 Mod_Entry :: struct {
 	id:                string,

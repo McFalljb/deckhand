@@ -360,6 +360,7 @@ serve_stop :: proc(run: string) {
 	core.web_stop() // no more browsers: the listener goes (its link with the window door, below)
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
 	core.review_shutdown()
 	core.mod_host_flush_metrics()

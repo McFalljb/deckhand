@@ -1,5 +1,6 @@
 package lua_sandbox
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -110,4 +111,90 @@ deck.action({
 
 	ok, derr := mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"slow_mod","action_id":"slow_ask"}`, "slow_ask", context.temp_allocator)
 	testing.expectf(t, ok, "deck.ui.input wait must be excluded from execution deadline, got: %s", derr)
+}
+
+// deck.exec works after load (unlike deck.on): it calls mod_exec, and its callback runs once on
+// that exec's mod.exec.done under the normal per-event budget; other execs' events do not run it.
+@(test)
+mod_vm_exec_callback_after_load :: proc(t: ^testing.T) {
+	Call_Log :: struct {
+		calls: [dynamic]string,
+		next:  int,
+	}
+	cl: Call_Log
+	defer delete(cl.calls)
+	call_fn :: proc(ud: rawptr, cmd_json: string) -> (string, string) {
+		c := (^Call_Log)(ud)
+		append(&c.calls, strings.clone(cmd_json, context.temp_allocator))
+		if strings.contains(cmd_json, `"type":"mod_exec"`) {
+			c.next += 1
+			return fmt.tprintf(`{{"ok":true,"data":{{"exec_id":%d,"state":"running"}}}}`, 40 + c.next), ""
+		}
+		if strings.contains(cmd_json, `"type":"refuse_me"`) do return `{"ok":false,"error":"nope"}`, ""
+		return `{"ok":true}`, ""
+	}
+	src := `
+deck.action({
+  id = "run",
+  title = "Run",
+  handler = function(ev)
+    local id = deck.exec({ argv = { "git", "status" }, cwd = "/tmp", timeout_s = 5 }, function(done)
+      deck.call("mod.demo.done", { id = done.exec_id, code = done.code, out = done.stdout })
+    end)
+    deck.call("mod.demo.started", { id = id })
+    local bare = deck.exec({ cmd = "true" }) -- no callback: still an exec_id
+    deck.call("mod.demo.bare", { id = bare })
+  end
+})
+deck.action({
+  id = "bad",
+  title = "Bad",
+  handler = function(ev) deck.exec("git status", function() end) end
+})
+deck.action({
+  id = "boom",
+  title = "Boom",
+  handler = function(ev) deck.exec({ argv = { "x" } }, function() error("callback blew up") end) end
+})
+`
+	vm, err := mod_vm_create("demo", src, "@demo/init.lua", Config{call_fn = call_fn, call_ud = &cl}, context.temp_allocator)
+	testing.expectf(t, vm != nil && err == "", "mod_vm_create failed: %s", err)
+	defer mod_vm_destroy(vm)
+
+	ok, derr := mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"demo","action_id":"run"}`, "run", context.temp_allocator)
+	testing.expectf(t, ok, "deck.exec after load: %s", derr)
+	found_exec := false
+	for c in cl.calls do if strings.contains(c, `"type":"mod_exec"`) && strings.contains(c, `"argv":["git","status"]`) && strings.contains(c, `"timeout_s":5`) do found_exec = true
+	testing.expect(t, found_exec, "deck.exec sends mod_exec with the spec")
+	started, bare := false, false
+	for c in cl.calls {
+		if strings.contains(c, `"mod.demo.started"`) && strings.contains(c, `"id":41`) do started = true
+		if strings.contains(c, `"mod.demo.bare"`) && strings.contains(c, `"id":42`) do bare = true
+	}
+	testing.expect(t, started && bare, "deck.exec returns the exec_id")
+
+	n := len(cl.calls)
+	// another exec's end: no callback
+	ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":42,"code":0,"stdout":"","stderr":""}`, "", context.temp_allocator)
+	testing.expectf(t, ok, "dispatch 42: %s", derr)
+	testing.expect_value(t, len(cl.calls), n)
+	// its own end: the callback, with the event
+	ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":41,"code":3,"signal":0,"timed_out":false,"stdout":"on main","stderr":"","truncated":false,"duration_ms":12}`, "", context.temp_allocator)
+	testing.expectf(t, ok, "dispatch 41: %s", derr)
+	testing.expect(t, vm.last_ran, "a callback ran")
+	testing.expect_value(t, len(cl.calls), n + 1)
+	last := cl.calls[len(cl.calls) - 1]
+	testing.expect(t, strings.contains(last, `"mod.demo.done"`) && strings.contains(last, `"code":3`) && strings.contains(last, `"out":"on main"`) && strings.contains(last, `"id":41`), "the callback gets the event")
+	// once only
+	ok, _ = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":41,"code":3}`, "", context.temp_allocator)
+	testing.expect(t, ok && len(cl.calls) == n + 1, "a callback runs once")
+
+	// a bad spec is a Lua error in the handler
+	ok, derr = mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"demo","action_id":"bad"}`, "bad", context.temp_allocator)
+	testing.expect(t, !ok && strings.contains(derr, "deck.exec: expected a spec table"), "deck.exec wants a table")
+	// a failing callback is the mod's error (reported like any handler's)
+	ok, _ = mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"demo","action_id":"boom"}`, "boom", context.temp_allocator)
+	testing.expect(t, ok, "boom starts")
+	ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":43,"code":0}`, "", context.temp_allocator)
+	testing.expect(t, !ok && strings.contains(derr, "callback blew up"), "a callback's error is reported")
 }

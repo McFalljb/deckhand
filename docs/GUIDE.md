@@ -3188,7 +3188,10 @@ mods** takes its place until you run them again. The installed mods are a list a
 row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
 new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
 approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
-waits for approval, its errors, uses and when it was last used.
+waits for approval, its errors, uses and when it was last used. A mod that may run commands
+(`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
+**Inbox**; a mod that newly asks for `exec` always waits for your **Approve**, whatever the Mods
+Safety Dial says (Free too).
 
 ### Harness overlays
 
@@ -4950,7 +4953,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
 with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,
-`network`, `harness_overlay`).
+`network`, `harness_overlay`, `exec`).
 
 - **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
   web access, pairing, control tokens, remote machines, and model selection) are never grantable
@@ -4965,6 +4968,23 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   an arbitrary core command under `ui` authority), and mod-namespaced commands use
   `mod.<mod_id>.<action>` (`mod.command`, isolated to the calling mod's own `mod_id`) with
   default redaction of `args` to `args_bytes` in logs and events.
+- **Running commands (`exec`):** an approved mod with `exec` can run any command on this Mac,
+  with no list of allowed programs: approving it is trusting it. `deck.exec({argv = {...}} or
+  {cmd = "..."}, cwd?, stdin?, env?, timeout_s?}, function(done) ... end)` returns an exec id at
+  once (`mod_exec`); `argv` runs the program directly, `cmd` through your login shell, in `cwd`
+  (default: your home folder) with the PATH jobs use plus the mod's `env`. The function runs when
+  the command ends, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
+  `stderr` and `duration_ms` (the `mod.exec.done` event, which only that mod receives; it needs no
+  `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. There is no waiting
+  inside a handler (handlers stop after 5 seconds). The limits exist only so a stuck command
+  cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
+  stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
+  output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
+  mod host restart) or when Deckhand quits. Each run is one line in the command log: the mod, the
+  command (secrets redacted), the folder, the exit and how long it took; never its output. A
+  command that times out does not count as one of the mod's errors. Example:
+  [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
+  projects**, results in a panel).
 
 ## Coming soon
 

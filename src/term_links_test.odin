@@ -172,6 +172,31 @@ term_link_osc8_hard_wrapped_table :: proc(t: ^testing.T) {
 	}
 }
 
+// An OSC 8 link whose label is wide characters (CJK, emoji), broken over three rows: each row's
+// cells are one run (a wide character's second cell is the link's too), so the underline is one
+// segment per row, never one per character.
+@(test)
+term_link_osc8_wide_label_hard_wrapped :: proc(t: ^testing.T) {
+	open := "\x1b]8;;https://example.com/wide\x1b\\"
+	close := "\x1b]8;;\x1b\\"
+	text := strings.concatenate({
+		"a ", open, "链接链接链接", close, " b\r\n",
+		"a ", open, "🔗🔗🔗🔗🔗🔗", close, " b\r\n",
+		"a ", open, "文档文档文档", close, " b\r\n",
+	}, context.temp_allocator)
+	g := vt(text, 30, 5)
+	defer gh.terminal_free(g)
+	for y in 0 ..< 3 {
+		l, ok := term_link_at_cell(g, 30, 5, {4, y})
+		testing.expectf(t, ok, "a link on row %d", y)
+		testing.expect_value(t, l.url, "https://example.com/wide")
+		testing.expect_value(t, l.a, [2]int{2, y})
+		testing.expect_value(t, l.b, [2]int{13, y})
+		testing.expectf(t, l.nsegs == 3, "one segment per row from row %d: %d", y, l.nsegs)
+		if l.nsegs == 3 do for r in 0 ..< 3 do testing.expect_value(t, l.segs[r], core.Term_Link_Seg{y = r, x0 = 2, x1 = 13})
+	}
+}
+
 // The same table in plain text: no guessing which rows go together, so a hover reads its row only
 // (the first row's part is a URL, the others none), and nothing is underlined beyond a..b.
 @(test)

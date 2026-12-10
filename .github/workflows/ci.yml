@@ -431,9 +431,10 @@ jobs:
       - name: Sessions outlive systemctl --user stop (the holder in its own scope)
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 tests/linux-holder-smoke.py --systemd build/deckhand-core-serve
 
-  # Pull requests run one fast separate-core smoke job (no CEF unless a browser/bundle file changed).
+  # Pull requests run the separate-core smoke scenes in one job, on the build of `scenes build`
+  # below (no CEF unless a browser/bundle file changed).
   scenes:
-    needs: paths
+    needs: [paths, scenes-build]
     if: github.event_name == 'pull_request' && needs.paths.outputs.native == 'true'
     runs-on: macos-15
     timeout-minutes: 15
@@ -441,22 +442,15 @@ jobs:
       SCENE_JOBS: "2"
       SCENE_TIMEOUT_X: "5"
       SCENE_MAX_MINUTES: "10"
-      WITH_CEF: ${{ needs.paths.outputs.cef }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "${{ needs.paths.outputs.cef }}", web: "true", submodules: "true" }
-      - name: Build the app and scene stand-in
-        # the unit checks job runs check_link_minos src (build.sh: DECKHAND_SKIP_LINK_MINOS)
-        env: { DECKHAND_SKIP_LINK_MINOS: "1" }
-        run: |
-          if [ "$WITH_CEF" = true ]; then
-            ./build.sh debug
-          else
-            DECKHAND_NO_CEF=1 ./build.sh debug
-          fi
-          ./build.sh fake-app
+        with: { odin: "false", cef: "false" }
+      - uses: actions/download-artifact@v4
+        with: { name: scenes-build, path: "${{ runner.temp }}" }
+      - name: Unpack the build (this commit's, signed)
+        run: .github/scripts/unpack-scenes-build.sh
       - name: Scenes (PR smoke)
         run: |
           python3 tests/scenes.py --pr-smoke --ci --list
@@ -479,22 +473,31 @@ jobs:
   # Pushes to main and manual runs: every required scene, with the core in its own process (the
   # default) and in the window's (--in-process: DECKHAND_SEPARATE_CORE=0, still a setting; nightly
   # in scenes-full.yml too), in the debug CEF app (-o:speed is verified nightly in scenes-full.yml
-  # and by release.sh). One job builds it; four run the scenes on that build, two per mode.
+  # and by release.sh). One job builds it; four run the scenes on that build, two per mode. On a
+  # pull request the same job builds for the smoke scenes above, with CEF only when `cef`.
   scenes-build:
     needs: paths
-    if: github.event_name != 'pull_request' && needs.paths.outputs.native == 'true'
+    if: needs.paths.outputs.native == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     name: scenes build
+    env:
+      WITH_CEF: ${{ github.event_name != 'pull_request' || needs.paths.outputs.cef == 'true' }}
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "true", web: "true", submodules: "true" }
-      - name: Build (debug with CEF) and scene stand-in
+        with: { cef: "${{ env.WITH_CEF }}", web: "true", submodules: "true" }
+      - name: Build (debug, with CEF but on a pull request that touches no browser file) and scene stand-in
         # the unit checks job runs check_link_minos src (build.sh: DECKHAND_SKIP_LINK_MINOS)
         env: { DECKHAND_SKIP_LINK_MINOS: "1" }
-        run: ./build.sh debug && ./build.sh fake-app
+        run: |
+          if [ "$WITH_CEF" = true ]; then
+            ./build.sh debug
+          else
+            DECKHAND_NO_CEF=1 ./build.sh debug
+          fi
+          ./build.sh fake-app
       - name: Pack the build for the scene jobs
         run: |
           git rev-parse HEAD > build/.ci-commit
@@ -550,12 +553,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: scenes-build, path: "${{ runner.temp }}" }
       - name: Unpack the build (this commit's, signed)
-        run: |
-          # -m: unpacked after the checkout, so newer than the sources (tests/scripts/fresh-build.sh);
-          # the commit check below is what proves it is this commit's build
-          zstd -dc "$RUNNER_TEMP/scenes-build.tar.zst" | tar -xmf -
-          [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::the build is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
-          codesign --verify --deep --strict build/Deckhand.app
+        run: .github/scripts/unpack-scenes-build.sh
       - name: Scenes
         run: python3 tests/scenes.py $SCENES --no-build
       - name: Upload screenshots and logs on failure

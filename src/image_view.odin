@@ -98,9 +98,27 @@ image_ensure :: proc(e: ^Editor) {
 	e.refused = fmt.aprintf("%s image, %d × %d px (not text)", core.IMAGE_NAME[f], v.w, v.h)
 }
 
+// An image's size from its header, without decoding it (a Markdown preview lays out with it).
+image_info :: proc(data: []u8) -> (w, h: int, ok: bool) {
+	cw, ch, n: c.int
+	if len(data) == 0 || len(data) > int(max(c.int)) do return 0, 0, false
+	if stbi.info_from_memory(raw_data(data), c.int(len(data)), &cw, &ch, &n) == 0 || cw <= 0 || ch <= 0 do return 0, 0, false
+	return int(cw), int(ch), true
+}
+
+// How many image pixels each way one texture pixel averages: enough that the texture fits
+// IMAGE_TEX_MAX, and with a fit target (fit_w x fit_h, the size it is shown at; 0: none) as many as
+// keep the texture at least that size.
+image_step :: proc(w, h: int, fit_w := 0, fit_h := 0) -> int {
+	step := max((w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
+	if fit_w > 0 && fit_h > 0 do step = max(step, min(w / fit_w, h / fit_h))
+	return step
+}
+
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
-// freed before it returns), or why it cannot be shown. Pure: no GPU (tests).
-image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string, over_budget: bool) {
+// freed before it returns), or why it cannot be shown. fit_w x fit_h: the size it is shown at (a
+// Markdown preview), so a large image holds a texture near that size (image_step). Pure: no GPU (tests).
+image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX, fit_w := 0, fit_h := 0) -> (v: Image_View, why: string, over_budget: bool) {
 	v.format = f
 	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window", false
 	w, h, n: c.int
@@ -114,16 +132,24 @@ image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.I
 	if px == nil do return v, "Can't display this image: it could not be decoded", false
 	defer stbi.image_free(px)
 	v.w, v.h = int(w), int(h)
-	// one in every `step` pixels each way, so the texture fits IMAGE_TEX_MAX (it is shown smaller
-	// anyway); never 0 wide or high (8193 x 1)
-	step := max((v.w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (v.h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
+	// each texture pixel the average of a step x step block (cut at the image's edge), so the
+	// texture fits IMAGE_TEX_MAX and the fit target (it is shown smaller anyway); never 0 wide or
+	// high (8193 x 1)
+	step := image_step(v.w, v.h, fit_w, fit_h)
 	v.tw, v.th = max(v.w / step, 1), max(v.h / step, 1)
 	src := px[:v.w * v.h * 4]
 	v.pixels = make([]u8, v.tw * v.th * 4)
 	if step == 1 do copy(v.pixels, src)
 	else do for y in 0 ..< v.th do for x in 0 ..< v.tw {
-		s := ((y * step) * v.w + x * step) * 4
-		copy(v.pixels[(y * v.tw + x) * 4:][:4], src[s:s + 4])
+		sum: [4]int
+		y1, x1 := min(y * step + step, v.h), min(x * step + step, v.w)
+		for sy in y * step ..< y1 do for sx in x * step ..< x1 {
+			s := (sy * v.w + sx) * 4
+			sum += {int(src[s]), int(src[s + 1]), int(src[s + 2]), int(src[s + 3])}
+		}
+		n := (y1 - y * step) * (x1 - x * step)
+		d := (y * v.tw + x) * 4
+		for k in 0 ..< 4 do v.pixels[d + k] = u8((sum[k] + n / 2) / n)
 	}
 	return v, "", false
 }

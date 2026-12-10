@@ -194,7 +194,7 @@ jobs:
         with: { persist-credentials: false }
       # Odin: src/core/launchd_test.odin builds the holder when no fresh one is there
       - uses: ./.github/actions/setup
-        with: { cef: "false" }
+        with: { cef: "false", vendor: "false" }
       - uses: actions/download-artifact@v4
         with: { name: unit-build, path: "${{ runner.temp }}" }
       - name: Unpack the build (this commit's)

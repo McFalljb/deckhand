@@ -11,6 +11,9 @@ inputs:
   odin:
     description: install Odin and restore the vendor archives (jobs that build; not the scene shards)
     default: "true"
+  vendor:
+    description: restore the compiled vendor archives (with odin; not the unit shards, which only run tests)
+    default: "true"
   submodules:
     description: fetch the vendor/sokol-odin and vendor/clay submodules, shallow (jobs that call build.sh); vendor/ghostty is never needed in CI
     default: "false"
@@ -53,7 +56,7 @@ runs:
         "$RUNNER_TEMP/odin/odin" version
 
     - name: Vendor cache toolchain
-      if: inputs.odin == 'true'
+      if: inputs.odin == 'true' && inputs.vendor == 'true'
       id: vendor
       shell: bash
       run: |
@@ -65,7 +68,7 @@ runs:
         echo "toolchain=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
         echo "DECKHAND_BUILD_CACHE=$RUNNER_TEMP/deckhand-build" >> "$GITHUB_ENV"
     - name: Cache compiled vendor archives
-      if: inputs.odin == 'true'
+      if: inputs.odin == 'true' && inputs.vendor == 'true'
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/deckhand-build

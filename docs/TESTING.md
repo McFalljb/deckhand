@@ -60,13 +60,15 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
-- `unit (1/2, 2/2)`: `./build.sh test 1/2` and `./build.sh test 2/2` with `DECKHAND_CI_MAC_UNIT=1` (sliding worker pool + sharded `tests/unit.py`, with cached vendor archives and `web/dist`; skips checks already covered by `core-boundary`, `linux`, `pi`, and `scenes`; local `./build.sh test` still runs everything);
-- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
+- `unit build`, `unit (1/4 … 4/4)`, `unit checks`: what `./build.sh test` runs, split so that no macOS job takes more than about 2 minutes. `unit build` runs `./build.sh test build` (the two unit-test binaries and the mod host, with cached vendor archives and `web/dist`) and passes them, with the commit they were built from, to the four `unit` jobs. Each of those runs `tests/unit.py --no-build --shard I/4` (the timing tests run alone and last on shard 1). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder, targets, the link check, the CLI, guards), without the checks already covered by `core-boundary`, `linux`, `pi` and `scenes`. A local `./build.sh test` still runs everything;
+- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries; the core's test build with `-internal-module-per-file`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
 - `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) built without CEF unless browser/packaging files changed (when `cef` is true, builds with CEF and also runs `tests/scripts/browser.sh browser`);
-- `scenes-main` (`main` and manual runs): the full `--required` scenes, separate core, in one job with `./build.sh debug` (with CEF).
+- `scenes build`, `scenes (required, …)` (`main` and manual runs): `scenes build` builds the app once with `./build.sh debug` (with CEF; `DECKHAND_SKIP_LINK_MINOS=1`, since `unit checks` runs the link check) and the fake app. It passes them, signed and tagged with their commit, to four jobs: `--required --shard I/2` with the separate core and with `--in-process`. Each job checks the commit and `codesign --verify --deep --strict` before running scenes. The PR `scenes` job sets `DECKHAND_SKIP_LINK_MINOS=1` too.
+
+macOS jobs check out without submodules. The setup action fetches only `vendor/sokol-odin` and `vendor/clay`, at depth 1; `vendor/ghostty` is only for `scripts/build-ghostty.sh`. A pull request starts 3 macOS jobs (`unit build`, `unit checks`, `scenes`), then the four `unit` shards. A push starts `unit build`, `unit checks` and `scenes build`, then 4 unit and 4 scene shards. GitHub queues whatever is past the account's 5 macOS runners.
 
 `release-linux.yml` builds the Linux release tarball (`-o:speed`, reusing the cached `web/dist` bundle on pull requests while tag and manual releases build `web/dist` fresh from source) and installs it once
 (`tests/linux-release-check.sh`) on `v*` tags, manual runs, and pull requests touching Linux-shipped paths (excluding `*_test.odin`).
@@ -74,7 +76,7 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 `scenes-full.yml` (nightly and on demand, **Actions › Scenes (full) › Run workflow**): required +
 full in four shards with `./build.sh` (`-o:speed`), where a scene that fails again on its retry fails the run, full tier included
 (one that passes on the retry is reported FLAKY); the required scenes
-`--in-process` in one job with `./build.sh debug` (also on every push to `main`); and the strict time budgets as a report.
+`--in-process` in one job with `./build.sh debug` (`ci.yml` runs them on every push to `main`); and the strict time budgets as a report.
 Neither runs paid scenes, manual tools, or scenes tagged `noci`. A scene moves to the required
 tier once it has passed in the nightly run a few times.
 

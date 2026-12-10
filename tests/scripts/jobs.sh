@@ -32,6 +32,8 @@ printf '{"type":"session","version":3,"id":"jjjj-1","cwd":"%s"}\n' "$PROJ" \
   > "$FAKE_HOME/.pi/agent/sessions/--proj--/2026-10-30T10-00-00-000Z_jjjj-1.jsonl"
 cp tests/scripts/fake-pi-json.py "$FAKE_HOME/bin/pi"
 chmod 755 "$FAKE_HOME/bin/pi"
+# ok1's first Run now stays running until jobs.txt releases it (fake-pi-json.py's hold)
+echo hold > "$FAKE_HOME/hold-ok1"
 # Atlas's prompt as the user customised it, in the data folder (§8 moves a copy)
 printf '# Atlas\n\nCustom prompt text from the data folder.\n' > "$W/data/atlas/ATLAS.md"
 

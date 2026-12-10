@@ -16,6 +16,9 @@ starting with "-" before `--` is an option (unknown ones are errors), one
 starting with "@" is a file to attach (anywhere, after `--` too): this fake
 refuses both, so a prompt passed unguarded fails its run.
 It writes its arguments and environment to $HOME/pi-env-<job>.txt.
+While $HOME/hold-<job> says "hold", it waits (an event every 0.5 s, so no
+stall) before it acts: a run that is surely still going until the script
+releases it (`replace_in_file $homedir/hold-<job> hold|go`).
 """
 import json, os, sys, time
 
@@ -56,6 +59,10 @@ with open(os.path.join(os.environ.get("HOME", "/tmp"), f"pi-env-{job}.txt"), "w"
 
 out({"type": "session", "version": 3, "id": "fake", "cwd": os.getcwd()})
 out({"type": "agent_start"})
+hold = os.path.join(os.environ.get("HOME", "/tmp"), f"hold-{job}")
+while os.path.exists(hold) and open(hold).read().strip() == "hold":
+    out({"type": "turn_start"})
+    time.sleep(0.5)
 word = prompt.split()[0].lstrip("-@") if prompt.split() else ""
 sched = os.environ.get("DECKHAND_SCHEDULED_AT", "")
 

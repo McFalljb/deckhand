@@ -481,7 +481,7 @@ run_free :: proc(r: ^Job_Run) {
 	delete(r.error_text)
 	delete(r.spawn_error)
 	job_script_free(&r.script)
-	job_handoff_free(&r.handoff)
+	job_handoff_free(&r.handoff, r.ref)
 	delete(r.outcome)
 	delete(r.outcome_headline)
 	delete(r.outcome_summary)

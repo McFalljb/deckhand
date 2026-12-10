@@ -3715,8 +3715,8 @@ if a prompt has a `## Script` heading of its own, the prompt ends there. The sam
 
 ### Handing work off to sessions
 
-A job can end by opening one pi session per item, each with the same prompt, and then finish while
-those sessions keep working: say, one session per repository with "fix these findings in one pull
+A job can end by opening one pi session per item, each with the same prompt, and then finish
+(once each session has its prompt) while those sessions keep working: say, one session per repository with "fix these findings in one pull
 request; never merge". Add a `## Handoff` section with that prompt. The items come either from the
 job's [script](#a-jobs-script) (a job with a `## Script` and no `## Prompt`: the script prints them)
 or from pi (a job with a `## Prompt` and `access: full`: pi writes them to `handoff.json` in its run
@@ -3749,23 +3749,33 @@ and the full test suite pass. Never merge.
 ````
 
 For each item, in order, Deckhand:
-- skips it if the session it opened for that `key` on an earlier run is still open (**skipped
-  (still open)**), or once `max_sessions` sessions are opened (**skipped (cap)**);
+- skips it if the session that took its prompt for that `key` (upper and lower case count as the
+  same key) on an earlier run is still open on that conversation (**skipped (still open)**; `/new`
+  in that session frees the key for the next run), or once `max_sessions` sessions are ready
+  (**skipped (cap)**);
 - clones `clone_url` into `folder` when the folder is missing (`https://…`, `ssh://…` or
-  `git@host:path` only; never asking for a password; 10 minutes at most; **failed (clone)**);
-  without a `clone_url` a missing folder is **failed (folder missing)**;
-- adds the folder as a project if it is not one (your selected project stays selected), opens a pi
-  session there (not switched to; marked "from job …" in the sidebar), and sends it the prompt once
-  pi is up (**opened**).
+  `git@host:path` only; never asking for a password; 10 minutes at most; at most `max_sessions`
+  clones a run, later ones **skipped (cap)**; **failed (clone)**); without a `clone_url` a missing
+  folder is **failed (folder missing)**;
+- adds the folder as a project if it is not one (your selected project is selected again after;
+  with nothing or Chats selected, the new project stays selected), opens a pi session there (not
+  switched to; marked "from job …" in the sidebar), and sends it the prompt once pi is up.
+  **opened** means the session took the prompt. The run waits up to 2 minutes for that: a pi that
+  exits first is **failed (pi exited)**, a session you close **failed (session closed)**, one not
+  up in time **failed (pi not ready)** (it stays open, without the prompt).
 
 The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`. An item's `data` (or the file
 named by its `file`) is never put into the prompt: it is saved as `handoff/<key>.md` in the run's
 folder, and `{item_file}` is that file's path. An item with a bad field (a `key` other than letters,
 digits, `.`, `_` and `-`; a folder that is not absolute or `~/…`; another kind of URL) is **failed
 (invalid: …)**; the other items still go. The run's report and its row say what happened to each
-item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs you*. If an item failed
-or was capped, the next run tries it again even when the script prints the same. **Stop**, **Pause**
-or **Pause all** before the sessions open opens none.
+item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs you*. If an item was
+capped or failed (other than **invalid**), the next run tries it again even when the script prints
+the same; three such runs in a row pause the job, as three failures do. **Stop**, **Pause** or
+**Pause all** before the sessions open opens none; **Stop** while they wait for their prompts ends
+the run (those are **failed (stopped)**, their sessions stay). `handoff/<key>.md` is in the run's
+folder, which goes after 30 days (or 100 newer runs), even under a session still open. A clone
+interrupted by a crash can leave a hidden `.dh-clone-…` folder next to the folder; delete it.
 
 ### No approval step
 

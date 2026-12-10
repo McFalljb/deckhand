@@ -708,7 +708,7 @@ job_load :: proc(j: ^Job) {
 			if a, ok := o["recent"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.recent) < RECENT_MAX do append(&j.recent, strings.clone(string(str)))
 			if a, ok := o["needs_you"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.needs_you) < 50 do append(&j.needs_you, strings.clone(string(str)))
 			if m, ok := o["handoff_open"].(json.Object); ok do for k, x in m {
-				if sid, sok := x.(json.String); sok && handoff_key_valid(k) && sid != "" && len(j.handoff_open) < 1000 do j.handoff_open[strings.clone(k)] = strings.clone(string(sid))
+				if sid, sok := x.(json.String); sok && handoff_key_valid(k) && sid != "" && len(j.handoff_open) < 1000 && strings.to_lower(k, context.temp_allocator) not_in j.handoff_open do j.handoff_open[strings.to_lower(k)] = strings.clone(string(sid))
 			}
 		}
 	}
@@ -878,7 +878,7 @@ jobs_tick :: proc() {
 	if time.tick_since(sched.watch_at) >= time.Second {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
-		job_handoff_prompts_tidy() // a handed-off session's prompt whose tab is gone (jobs_handoff.odin)
+		jobs_handoff_watch()
 	}
 	if sched.dirty {
 		sched.dirty = false
@@ -1349,12 +1349,21 @@ job_finish :: proc(r: ^Job_Run) {
 		if r.stop == .None do status, headline = job_run_gate(j, r, r.handoff.from_agent ? "its agent ran" : "its script ran", "no sessions opened")
 		job_handoff_open(r, j.def, r.stop == .None && status == "", status != "" ? "not opened" : "stopped")
 		if status != "" do job_run_outcome(r, status, headline)
-		// the keys it opened: the next runs skip them while their sessions stay open
+		// the run waits (running, its lock held) until each session took its prompt; the jobs'
+		// watch calls job_finish again when that is over (jobs_handoff_watch)
+		else if r.stop == .None && job_handoff_wait(r) do return
+	}
+	if r.handoff.waiting && !job_handoff_wait_over(r) do return // not over yet (never: only the watch and quit come here)
+	if r.handoff.launched {
+		job_handoff_settle(r) // what did not take its prompt fails; the run's prompts go
+		// the keys whose session took its prompt: the next runs skip them while it stays open
+		// (lower case: one file, one key, on a case-insensitive disk)
 		if j.handoff_open == nil do j.handoff_open = make(map[string]string)
 		for it in r.handoff.items do if it.status == .Opened {
-			if old, had := j.handoff_open[it.key]; had do delete(old)
-			else do j.handoff_open[strings.clone(it.key)] = ""
-			j.handoff_open[it.key] = strings.clone(it.pi_session_id)
+			key := strings.to_lower(it.key, context.temp_allocator)
+			if old, had := j.handoff_open[key]; had do delete(old)
+			else do j.handoff_open[strings.clone(key)] = ""
+			j.handoff_open[key] = strings.clone(it.pi_session_id)
 		}
 	}
 	// the run ends here (not at the script's hand-over to pi above): its Deckhand connection ends
@@ -1515,7 +1524,7 @@ job_finish :: proc(r: ^Job_Run) {
 	// the failure streak and auto-pause (§4.5)
 	nudge := false
 	switch {
-	case job_failure(status):
+	case job_failure(status) || job_handoff_failing(r): // a handoff item that failed and may pass: retried, a few times in a row at most
 		j.failures += 1
 		if j.failures >= limit_fail() && !j.paused {
 			job_pause(j, fmt.tprintf("%d failures in a row", j.failures))
@@ -1989,6 +1998,18 @@ job_event_json :: proc(e: Job_Event) -> string {
 jobs_watch_all :: proc() {
 	now := jobs_now()
 	for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
+	jobs_handoff_watch()
+}
+
+// The handoffs' delivery waits (jobs_handoff.odin), with the watchdog: a prompt whose session
+// closed fails, and a run whose wait is over (every prompt taken or failed, Stop, the deadline)
+// ends.
+@(private = "file")
+jobs_handoff_watch :: proc() {
+	job_handoff_prompts_tidy()
+	done := make([dynamic]^Job_Run, context.temp_allocator)
+	for j in sched.jobs do if j.run != nil && j.run.handoff.waiting && job_handoff_wait_over(j.run) do append(&done, j.run)
+	for r in done do job_finish(r)
 }
 
 // Tests: a run's pid and whether its reader has reaped pi.

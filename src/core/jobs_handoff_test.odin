@@ -15,6 +15,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -35,6 +36,8 @@ Hx_Note :: struct {
 hx_notified: [dynamic]Hx_Note
 @(private = "file")
 hx_connected: map[u64]bool
+@(private = "file")
+hx_auto: bool // hx_run: each handed-off session's pi comes up (connected, idle) at once
 
 @(private = "file")
 hx_setup :: proc() -> (fx: Hx) {
@@ -63,6 +66,7 @@ hx_setup :: proc() -> (fx: Hx) {
 	handoff_test_file_urls = true
 	clear(&hx_notified)
 	clear(&hx_connected)
+	hx_auto = true
 	handoff_bridge_notify = proc(tab_id: u64, body: string) -> bool {
 		if !hx_connected[tab_id] do return false
 		append(&hx_notified, Hx_Note{tab_id, strings.clone(body)})
@@ -100,6 +104,7 @@ hx_done :: proc(fx: Hx) {
 	terms = {}
 	handoff_test_file_urls = false
 	HANDOFF_CLONE_TIMEOUT = 10 * time.Minute
+	HANDOFF_READY_WAIT = 120 * time.Second
 	handoff_bridge_notify = socket_bridge_notify
 	handoff_bridge_connected = socket_bridge_connected
 	for n in hx_notified do delete(n.body)
@@ -150,8 +155,16 @@ hx_run :: proc(t: ^testing.T, id: string, loc := #caller_location) -> Job_Row {
 	if r := hx_row(id); r != nil do before = strings.clone(r.last_run, context.temp_allocator)
 	res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
 	testing.expectf(t, res.ok, "run now: %s", res.error, loc = loc)
+	return hx_wait(t, id, before, loc)
+}
+
+// Waits for the job's run after `before` to end (its row then); with hx_auto, every handed-off
+// session waiting for its prompt comes up meanwhile.
+@(private = "file")
+hx_wait :: proc(t: ^testing.T, id, before: string, loc := #caller_location) -> Job_Row {
 	for _ in 0 ..< 1500 {
 		inbox_drain()
+		if hx_auto do hx_up_all()
 		jobs_watch_all()
 		run_command(Jobs_Sync{})
 		if r := hx_row(id); r != nil && !r.running && r.last_run != before do return r^
@@ -159,6 +172,27 @@ hx_run :: proc(t: ^testing.T, id: string, loc := #caller_location) -> Job_Row {
 	}
 	testing.expectf(t, false, "%s: the run did not end", id, loc = loc)
 	return {}
+}
+
+// Every session whose prompt waits: its bridge connects and pi reports idle.
+@(private = "file")
+hx_up_all :: proc() {
+	tabs := make([dynamic]u64, context.temp_allocator)
+	for &s in state.open_sessions do if tab := session_pi_tab(&s); tab != nil && job_handoff_pending(tab.id) != "" do append(&tabs, tab.id)
+	for id in tabs do hx_up(id)
+}
+
+@(private = "file")
+hx_up :: proc(tab: u64) {
+	hx_connected[tab] = true
+	run_command(Pi_Status_Update{tab_id = tab, agent = .Idle}, Caller{kind = .Panel, tab_id = tab})
+}
+
+// The prompt sent to tab ("" = none).
+@(private = "file")
+hx_sent :: proc(tab: u64) -> string {
+	for n in hx_notified do if n.tab == tab do return n.body
+	return ""
 }
 
 @(private = "file")
@@ -284,16 +318,16 @@ jobs_handoff_checks_and_render :: proc(t: ^testing.T) {
 	bad := []string{
 		"", "file:///tmp/x.git", "ext::sh -c touch% /tmp/pwned", "/tmp/local.git", "../rel", "-oProxyCommand=x@h:p",
 		"ssh://-oProxyCommand=x@host/a", "https://-host/a", "git@host:", "https://host", "https://host/", "a b@host:x",
-		"git@host/x:y", "http://host/a", "git://host/a", "host:path", "@host:path", "https://ho st/a", "fd::17",
+		"git@host/x:y", "git@host:-oProxyCommand=x", "http://host/a", "git://host/a", "host:path", "@host:path", "https://ho st/a", "fd::17",
 	}
 	handoff_test_file_urls = false
 	defer handoff_test_file_urls = false
 	for u in good do testing.expectf(t, handoff_url_valid(u), "refused url %q", u)
 	for u in bad do testing.expectf(t, !handoff_url_valid(u), "accepted url %q", u)
 	home := os.get_env("HOME", context.temp_allocator)
-	testing.expect_value(t, handoff_folder("/a/./b//c/"), "/a/b/c")
-	testing.expect_value(t, handoff_folder("~/code/x"), fmt.tprintf("%s/code/x", home))
-	for p in ([]string{"", "code/x", "./x", "~user/x", "/a\nb"}) do testing.expectf(t, handoff_folder(p) == "", "accepted folder %q", p)
+	testing.expect_value(t, handoff_folder("/a/./b//c/", home), "/a/b/c")
+	testing.expect_value(t, handoff_folder("~/code/x", home), fmt.tprintf("%s/code/x", home))
+	for p in ([]string{"", "code/x", "./x", "~user/x", "/a\nb"}) do testing.expectf(t, handoff_folder(p, home) == "", "accepted folder %q", p)
 	// one pass: only the four placeholders; the title one line; a value holding a placeholder stays
 	it := Handoff_Item{key = "svc", folder = "/w/svc", title = "  Fix {item_file}\nnow  "}
 	got := job_handoff_render("[{key}] {title} in {folder}; read {item_file}. {script_output} {unknown}", it, "/run/handoff/svc.md")
@@ -345,7 +379,7 @@ jobs_handoff_from_script :: proc(t: ^testing.T) {
 		"- `gone`: failed (folder missing)",
 		"- `badclone`: failed (clone) · ",
 		"- `cloned`: opened",
-		"- `known`: failed (invalid: the key is used by an earlier item)",
+		"- `known`: failed (invalid: duplicate key)",
 		"- `capped`: skipped (cap)",
 		"- `rel`: failed (invalid: folder: an absolute path or ~/…)",
 		"- `local`: failed (invalid: clone_url: ",
@@ -375,25 +409,13 @@ jobs_handoff_from_script :: proc(t: ^testing.T) {
 	item_file := fmt.tprintf("%s/handoff/known.md", dir)
 	testing.expect_value(t, hx_read(item_file), evil)
 	tab := session_pi_tab(s)
-	prompt := job_handoff_pending(tab.id)
-	testing.expect_value(t, prompt, fmt.tprintf("Work on known (Known one) in %s. The details are in %s.", known, item_file))
-	testing.expect(t, !strings.contains(prompt, "IGNORE"), prompt)
-	// sent on its first idle status with its bridge connected, once
-	panel := Caller{kind = .Panel, tab_id = tab.id}
-	run_command(Pi_Status_Update{tab_id = tab.id, agent = .Idle}, panel)
-	testing.expect_value(t, len(hx_notified), 0) // not connected yet
-	hx_connected[tab.id] = true
-	run_command(Pi_Status_Update{tab_id = tab.id, agent = .Working}, panel)
-	testing.expect_value(t, len(hx_notified), 0) // not idle
-	run_command(Pi_Status_Update{tab_id = tab.id, agent = .Idle}, panel)
-	testing.expect_value(t, len(hx_notified), 1)
-	if len(hx_notified) == 1 {
-		testing.expect(t, strings.has_prefix(hx_notified[0].body, `"pi.prompt","text":"Work on known`), hx_notified[0].body)
-		testing.expect(t, !strings.contains(hx_notified[0].body, "IGNORE"), hx_notified[0].body)
-	}
-	testing.expect_value(t, job_handoff_pending(tab.id), "")
-	run_command(Pi_Status_Update{tab_id = tab.id, agent = .Idle}, panel)
-	testing.expect_value(t, len(hx_notified), 1)
+	sent := hx_sent(tab.id)
+	want := strings.builder_make(context.temp_allocator)
+	strings.write_string(&want, `"pi.prompt","text":`)
+	json_quote(&want, fmt.tprintf("Work on known (Known one) in %s. The details are in %s.", known, item_file))
+	testing.expect_value(t, sent, strings.to_string(want))
+	testing.expect(t, !strings.contains(sent, "IGNORE"), sent)
+	testing.expect_value(t, len(hx_notified), 3) // one prompt per opened session
 	// a capped item: the output is not kept as seen, so the next run tries it again
 	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/jobs/hs/state.json", fx.data)), `"script_hash":""`), "hash not kept")
 }
@@ -450,7 +472,7 @@ jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(path, transmute([]u8)string(`[{"key":"a"}]`))
 	r6 := hx_run(t, "hd")
 	testing.expect_value(t, r6.last_status, "failed")
-	testing.expect(t, strings.has_prefix(r6.last_headline, "handoff: the items are not"), r6.last_headline)
+	testing.expect(t, strings.has_prefix(r6.last_headline, "Nothing was handed off: the items are not"), r6.last_headline)
 }
 
 // Source 2: the agent writes handoff.json; the preamble says where and how; Deckhand opens the
@@ -461,6 +483,8 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := hx_setup()
 	defer hx_done(fx)
+	// the sessions' pi records its arguments (handoff_model reaches it as --model)
+	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s/tab.args; exec sleep 60`, fx.dir))
 	repo := hx_mkdir(fx, "repo")
 	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)hx_items({"repo", repo, "", "Fix CVE", "details"}))
 	hx_note(fx, "ha", "", "Find what needs fixing.", "Fix {title}: {item_file}", "handoff_model: anthropic/claude-sonnet-4-5")
@@ -477,7 +501,12 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	s := hx_session_in(repo)
 	testing.expect(t, s != nil && s.origin_job == "ha", "the session, from the job")
 	if s != nil {
-		testing.expect_value(t, job_handoff_pending(session_pi_tab(s).id), fmt.tprintf("Fix Fix CVE: %s/handoff/repo.md", dir))
+		testing.expect_value(t, hx_sent(session_pi_tab(s).id), fmt.tprintf(`"pi.prompt","text":"Fix Fix CVE: %s/handoff/repo.md"`, dir))
+		for _ in 0 ..< 250 {
+			if strings.contains(hx_read(fmt.tprintf("%s/tab.args", fx.dir)), "--model\nanthropic/claude-sonnet-4-5\n") do break
+			time.sleep(20 * time.Millisecond)
+		}
+		testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/tab.args", fx.dir)), "--model\nanthropic/claude-sonnet-4-5\n"), hx_read(fmt.tprintf("%s/tab.args", fx.dir)))
 		testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/repo.md", dir)), "details")
 		t_ := terms[session_pi_tab(s).id]
 		testing.expect(t, t_ != nil, "its terminal")
@@ -542,6 +571,8 @@ sleep 30
 	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)git)
 	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
 	os.set_env("PATH", fmt.tprintf("%s:%s", bin, fx.old_path))
+	os.set_env("GIT_ASKPASS", "/bin/false")
+	defer os.unset_env("GIT_ASKPASS")
 	HANDOFF_CLONE_TIMEOUT = 600 * time.Millisecond
 	slow := fmt.tprintf("%s/work/slow", fx.dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)hx_items({"slow", slow, "https://git.example.com/acme/slow.git", "", ""}))
@@ -556,9 +587,212 @@ sleep 30
 	testing.expectf(t, len(left) == 0, "the half clone is removed: %v", len(left))
 	args := hx_read(fmt.tprintf("%s/git.args", fx.dir))
 	testing.expect(t, strings.contains(args, "protocol.allow=never\n"), args)
-	testing.expect(t, strings.contains(args, fmt.tprintf("clone\n--quiet\n--\nhttps://git.example.com/acme/slow.git\n%s/work/.slow.deckhand-clone-", fx.dir)), args)
+	testing.expect(t, strings.contains(args, fmt.tprintf("clone\n--quiet\n--\nhttps://git.example.com/acme/slow.git\n%s/work/.dh-clone-", fx.dir)), args)
 	env := hx_read(fmt.tprintf("%s/git.env", fx.dir))
 	testing.expect(t, strings.contains(env, "GIT_TERMINAL_PROMPT=0\n"), "no prompt")
+	testing.expect(t, strings.contains(env, "SSH_ASKPASS_REQUIRE=never\n") && !strings.contains(env, "GIT_ASKPASS=") && !strings.contains(env, "\nSSH_ASKPASS="), "no askpass")
 	testing.expect(t, strings.contains(env, "GIT_ALLOW_PROTOCOL=https:ssh:file\n"), "protocols")
 	testing.expect_value(t, len(state.open_sessions), 0)
+}
+
+// The handoff waits for each session it opened to take its prompt: one whose pi exits before
+// its first idle status is failed (pi exited), one not ready within HANDOFF_READY_WAIT failed (pi
+// not ready) and left open, one that took it opened. The prompt goes only on an idle status with
+// the bridge connected, once. Only a delivered key is recorded: the next run opens the others again.
+@(test)
+jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	hx_auto = false
+	HANDOFF_READY_WAIT = 1500 * time.Millisecond
+	a := hx_mkdir(fx, "a")
+	b := hx_mkdir(fx, "b")
+	c := hx_mkdir(fx, "c")
+	path := fmt.tprintf("%s/items.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"a", a, "", "", ""}, {"b", b, "", "", ""}, {"c", c, "", "", ""}))
+	hx_note(fx, "hw", fmt.tprintf("cat %s", path), "", "Go {key}.")
+	res := run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
+	testing.expect(t, res.ok, res.error)
+	// the sessions open; the run goes on while their prompts wait
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		jobs_watch_all()
+		if hx_session_in(c) != nil do break
+		time.sleep(20 * time.Millisecond)
+	}
+	sa, sb, sc := hx_session_in(a), hx_session_in(b), hx_session_in(c)
+	if !testing.expect(t, sa != nil && sb != nil && sc != nil, "the three sessions") do return
+	ta, tb, tc := session_pi_tab(sa).id, session_pi_tab(sb).id, session_pi_tab(sc).id
+	run_command(Jobs_Sync{})
+	testing.expect(t, hx_row("hw").running, "the run waits for its prompts")
+	// a: pi exits before its first idle status
+	run_command(Tab_Exited{tab_id = ta}, Caller{kind = .Internal})
+	testing.expect_value(t, job_handoff_pending(ta), "")
+	// b: not connected, then working: nothing sent; idle and connected: sent, once
+	run_command(Pi_Status_Update{tab_id = tb, agent = .Idle}, Caller{kind = .Panel, tab_id = tb})
+	hx_connected[tb] = true
+	run_command(Pi_Status_Update{tab_id = tb, agent = .Working}, Caller{kind = .Panel, tab_id = tb})
+	testing.expect_value(t, len(hx_notified), 0)
+	hx_up(tb)
+	hx_up(tb)
+	testing.expect_value(t, len(hx_notified), 1)
+	testing.expect_value(t, hx_sent(tb), `"pi.prompt","text":"Go b."`)
+	// c: never ready; the run ends at HANDOFF_READY_WAIT
+	row := hx_wait(t, "hw", "")
+	testing.expect_value(t, row.last_status, "needs_you")
+	testing.expect_value(t, row.last_headline, "opened 1 session, failed 2")
+	summary := hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hw", row)))
+	for l in ([]string{"- `a`: failed (pi exited)", "- `b`: opened", "- `c`: failed (pi not ready)"}) {
+		testing.expectf(t, strings.contains(summary, l), "summary lacks %q:\n%s", l, summary)
+	}
+	testing.expect_value(t, job_handoff_pending(tc), "") // dropped at the end
+	testing.expect(t, hx_session_in(c) != nil, "a session not ready stays open")
+	st := hx_read(fmt.tprintf("%s/jobs/hw/state.json", fx.data))
+	testing.expect(t, strings.contains(st, `"handoff_open":{"b":"`) && !strings.contains(st, `"a":"`) && !strings.contains(st, `"c":"`), st)
+	testing.expect(t, strings.contains(st, `"script_hash":""`), "retried: the output is not kept as seen")
+	// the next run: b skipped (still open), a and c opened again (delivered this time)
+	hx_auto = true
+	r2 := hx_run(t, "hw")
+	testing.expect_value(t, r2.last_headline, "opened 2 sessions, skipped 1 (still open)")
+	testing.expect_value(t, hx_count_sessions_in(a), 2)
+	testing.expect_value(t, hx_count_sessions_in(c), 2)
+	// a prompt is dropped with its session (the user closed it): failed (session closed)
+	hx_auto = false
+	d := hx_mkdir(fx, "d")
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"d", d, "", "", ""}))
+	before3 := strings.clone(r2.last_run, context.temp_allocator)
+	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		jobs_watch_all()
+		if hx_session_in(d) != nil do break
+		time.sleep(20 * time.Millisecond)
+	}
+	if sd := hx_session_in(d); testing.expect(t, sd != nil, "d's session") do close_session(sd.id, Caller{kind = .Internal})
+	r3 := hx_wait(t, "hw", before3)
+	testing.expect_value(t, r3.last_status, "failed")
+	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hw", r3))), "- `d`: failed (session closed)"), "closed")
+	// Stop during the wait: the run ends at once, the session stays, its prompt goes
+	before4 := strings.clone(r3.last_run, context.temp_allocator)
+	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
+	sd: ^Open_Session
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		jobs_watch_all()
+		if sd = hx_session_in(d); sd != nil do break
+		time.sleep(20 * time.Millisecond)
+	}
+	if !testing.expect(t, sd != nil, "d's session again") do return
+	td := session_pi_tab(sd).id
+	testing.expect(t, job_handoff_pending(td) != "", "waiting")
+	run_command(Job_Stop{job = "hw"}, Caller{kind = .UI})
+	r4 := hx_wait(t, "hw", before4)
+	testing.expect_value(t, r4.last_headline, "stopped by the user")
+	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hw", r4))), "- `d`: failed (stopped)"), "stopped")
+	testing.expect_value(t, job_handoff_pending(td), "")
+	testing.expect(t, hx_session_in(d) != nil, "the session stays")
+}
+
+// Keys differ by case only: the same file on a case-insensitive disk, so the second is a
+// duplicate; dedupe folds case too.
+@(test)
+jobs_handoff_keys_fold_case :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	a := hx_mkdir(fx, "a")
+	b := hx_mkdir(fx, "b")
+	path := fmt.tprintf("%s/items.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"Svc", a, "", "", "one"}, {"svc", b, "", "", "two"}))
+	hx_note(fx, "hk", fmt.tprintf("cat %s", path), "", "Go {key}.")
+	r1 := hx_run(t, "hk")
+	summary := hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hk", r1)))
+	testing.expect(t, strings.contains(summary, "- `svc`: failed (invalid: duplicate key)"), summary)
+	testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/Svc.md", hx_run_dir(fx, "hk", r1))), "one")
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"SVC", a, "", "", "three"}))
+	r2 := hx_run(t, "hk")
+	testing.expect_value(t, r2.last_headline, "opened 0 sessions, skipped 1 (still open)")
+}
+
+// At most max_sessions clones are tried per run (each may take HANDOFF_CLONE_TIMEOUT): a later
+// item that needs one is skipped (cap); one whose folder is there still opens. A dangling
+// symlink where the folder should be is not missing: never cloned over.
+@(test)
+jobs_handoff_clone_cap :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	there := hx_mkdir(fx, "there")
+	nope := fmt.tprintf("file://%s/nope.git", fx.dir)
+	path := fmt.tprintf("%s/items.json", fx.dir)
+	link := fmt.tprintf("%s/work/link", fx.dir) // a dangling symlink: never cloned over
+	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/nowhere", fx.dir), context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator))
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"link", link, nope, "", ""}, {"x1", fmt.tprintf("%s/work/x1", fx.dir), nope, "", ""}, {"x2", fmt.tprintf("%s/work/x2", fx.dir), nope, "", ""}, {"there", there, "", "", ""}))
+	hx_note(fx, "hcc", fmt.tprintf("cat %s", path), "", "Go.", "max_sessions: 1")
+	row := hx_run(t, "hcc")
+	summary := hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hcc", row)))
+	for l in ([]string{"- `link`: failed (folder is not a directory)", "- `x1`: failed (clone)", "- `x2`: skipped (cap)", "- `there`: opened"}) {
+		testing.expectf(t, strings.contains(summary, l), "summary lacks %q:\n%s", l, summary)
+	}
+}
+
+// What is retried and how long: an invalid item is never retried (the output is kept as seen, so
+// the same output is unchanged next time); an item that failed for another reason is retried,
+// and such runs count toward the job's failure streak (paused after 3 in a row).
+@(test)
+jobs_handoff_retry_bounds :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	ok := hx_mkdir(fx, "ok")
+	path := fmt.tprintf("%s/items.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok", ok, "", "", ""}, {"bad key", ok, "", "", ""}))
+	hx_note(fx, "hr", fmt.tprintf("cat %s", path), "", "Go.")
+	r1 := hx_run(t, "hr")
+	testing.expect_value(t, r1.last_status, "needs_you")
+	r2 := hx_run(t, "hr")
+	testing.expect_value(t, r2.last_status, "unchanged")
+	// a folder that is missing (no clone_url): retried each run, paused after 3
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok", ok, "", "", ""}, {"gone", fmt.tprintf("%s/work/gone", fx.dir), "", "", ""}))
+	for i in 0 ..< 3 {
+		r := hx_run(t, "hr")
+		testing.expectf(t, r.last_status == "needs_you", "run %d: %s", i, r.last_status)
+		testing.expect_value(t, r.paused, i == 2)
+	}
+}
+
+// script_env values in an item's data and title are hidden in its file and its prompt; more than
+// HANDOFF_ITEMS_MAX items: the rest are not read, and the report says so.
+@(test)
+jobs_handoff_secrets_and_overflow :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	os.set_env("HX_TOKEN", "tok-9f8e7d6c5b")
+	defer os.unset_env("HX_TOKEN")
+	a := hx_mkdir(fx, "a")
+	script := strings.concatenate({`printf '{"items":[{"key":"a","folder":"`, a, `","title":"t %s","data":"x %s y"}]}' "$HX_TOKEN" "$HX_TOKEN"`}, context.temp_allocator)
+	hx_note(fx, "hsec", script, "", "Fix {title}: {item_file}", "script_env: [HX_TOKEN]")
+	row := hx_run(t, "hsec")
+	testing.expect_value(t, row.last_headline, "opened 1 session")
+	file := hx_read(fmt.tprintf("%s/handoff/a.md", hx_run_dir(fx, "hsec", row)))
+	testing.expect_value(t, file, "x " + SCRIPT_ENV_HIDDEN + " y")
+	if s := hx_session_in(a); testing.expect(t, s != nil, "a's session") {
+		sent := hx_sent(session_pi_tab(s).id)
+		testing.expect(t, !strings.contains(sent, "tok-9f8e7d6c5b") && strings.contains(sent, "t " + SCRIPT_ENV_HIDDEN), sent)
+	}
+	// 101 items: 100 read
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"items":[`)
+	for i in 0 ..< HANDOFF_ITEMS_MAX + 1 {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"key":"bad key %d","folder":"/x"}}`, i)
+	}
+	strings.write_string(&b, "]}")
+	path := fmt.tprintf("%s/many.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(b))
+	hx_note(fx, "hmany", fmt.tprintf("cat %s", path), "", "Go.")
+	many := hx_run(t, "hmany")
+	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hmany", many))), fmt.tprintf("- 1 more items not read (at most %d per run)", HANDOFF_ITEMS_MAX)), "overflow")
 }

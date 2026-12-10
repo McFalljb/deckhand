@@ -408,7 +408,8 @@ worktree is removed by retention unless its branch has commits, which are listed
 
 A job may end by handing work off: a `## Handoff` section holds a fixed prompt, and after the run
 Deckhand (core code, no model: `src/core/jobs_handoff.odin`) opens one pi session per item, each
-with that prompt; the run ends while those sessions keep working. The items are JSON:
+with that prompt; the run ends once each session has taken its prompt, and those sessions keep
+working. The items are JSON:
 
 ```json
 {"items": [{"key": "svc-a", "folder": "~/code/svc-a", "clone_url": "git@github.com:acme/svc-a.git",
@@ -426,9 +427,10 @@ with that prompt; the run ends while those sessions keep working. The items are 
   a `## Prompt`, or an empty one.
 
 **Items are data, checked field by field.** `key`: `[A-Za-z0-9._-]`, not starting with `.`, at most
-64, unique in the run. `folder`: absolute or `~/…`, cleaned. `clone_url` (optional): `https://…`,
+64, unique in the run ignoring case (`Svc` and `svc` are one file on a case-insensitive disk: the
+second is `failed (invalid: duplicate key)`; dedupe ignores case too). `folder`: absolute or `~/…`, cleaned. `clone_url` (optional): `https://…`,
 `ssh://…` or scp-style `user@host:path` only, never a local path, `file://`, `ext::` or anything
-starting with `-`. `title` (optional): one line, at most 200 bytes. `data` (text, or any JSON value,
+starting with `-` (nor an scp-style path starting with `-`). `title` (optional): one line, at most 200 bytes. `data` (text, or any JSON value,
 written as JSON) or `file` (an absolute path of a regular file, copied, never linked): at most
 1 MiB. At most 100 items are read per run, the items' file at most 8 MiB. A bad item is
 `failed (invalid: …)`; the others go on. The `script_env` values are hidden in what is written, and
@@ -436,39 +438,59 @@ an item whose key, folder or clone URL holds one is invalid.
 
 **The item's text never becomes a prompt.** Each item's `data` (or `file`) is written to
 `<run dir>/handoff/<key>.md`. The prompt's placeholders are `{key}`, `{folder}`, `{title}` and
-`{item_file}` (that file's path), replaced in one pass; nothing else of the item reaches it.
+`{item_file}` (that file's path), replaced in one pass; nothing else of the item reaches it. The
+file lives in the run's folder, so run retention (§3.5: 30 days, the newest 100 runs) removes it
+under a session that is still open by then.
 
 **Per item, in order:**
-1. its session still open → `skipped (still open)`: `state.json` `handoff_open` maps each key to the
-   pi session id of the session it opened; still open = an open session of this Mac has that id
-   now (so it holds across core restarts; an entry whose session closed or moved to another
-   conversation goes, and the key opens again);
-2. `max_sessions` (default 5, at most 20) sessions opened already → `skipped (cap)`; only an item
+1. its session still open → `skipped (still open)`: `state.json` `handoff_open` maps each key
+   (lower case) to the pi session id of the session that took its prompt; still open = an open
+   session of this Mac has that id now (an entry whose session closed or moved to another
+   conversation, `/new` in it, goes at the next run that reaches the handoff, and the key opens
+   again). Only a delivered key is recorded, so nothing of a handoff needs to outlive the run;
+2. `max_sessions` (default 5, at most 20) sessions ready already → `skipped (cap)`; only an item
    that will open counts;
 3. its folder missing: with a `clone_url`, `git clone` (argv, `--` before the URL and the folder;
    `protocol.allow=never` with `https` and `ssh` allowed, also over the user's own
-   `GIT_ALLOW_PROTOCOL`; `GIT_TERMINAL_PROMPT=0`, stdin `/dev/null`, the user's environment for
-   their ssh agent and credential helpers; its own process group, 10 minutes, killed on Stop, quit or
-   a core's handover; into a hidden folder next to it, renamed to the folder once complete, so a
-   clone that did not finish leaves nothing and only what it made is removed) → else
-   `failed (clone)`; without one `failed (folder missing)`;
+   `GIT_ALLOW_PROTOCOL`; `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, no `GIT_ASKPASS` or
+   `SSH_ASKPASS`, stdin `/dev/null`; otherwise the user's environment, for their ssh agent and
+   credential helpers, taken on the main thread when the phase starts; its own process group,
+   10 minutes, killed on Stop, quit or a core's handover; into a hidden folder next to it,
+   `.dh-clone-<pid>-<n>`, renamed to the folder once complete, so a clone that did not finish
+   leaves nothing and only what it made is removed; a core that dies mid-clone leaves that hidden
+   folder behind, for the user to delete) → else `failed (clone)`; without one `failed (folder
+   missing)`; anything else there (a file, a dangling symlink) → `failed (folder is not a
+   directory)`. At most `max_sessions` clones are tried per run: a later item that needs one is
+   `skipped (cap)`;
 4. **Gate:** before any session opens, the run's gate (§3.3, `job_run_gate`) again: a note that
    changed (or lost its `## Handoff`) → `failed`, a pause or disable since the start → `stopped
    (paused)` ("… no sessions opened"); nothing opens;
-5. `add_project` when the folder is not a project (the user's selected project stays), then a pi
-   session in it (not focused; `handoff_model` as `--model`), marked as this run's (`origin`: the
-   sidebar's "from job X", `meta.json` `opened[]`, §3.7); its prompt goes over its bridge on its
-   first idle status → `opened`.
+5. `add_project` when the folder is not a project (the selected project is selected again after;
+   when none was selected, or the selection is a row `select_project` refuses, such as Chats, the
+   added project stays selected), then a pi session in it (not focused; `handoff_model` as
+   `--model`), marked as this run's (`origin`: the sidebar's "from job X", `meta.json` `opened[]`,
+   §3.7);
+6. **Delivery:** its prompt goes over its bridge on its first idle status (the bridge connected)
+   → `opened`. The run waits for that, at most 2 minutes for all its sessions: pi exited first →
+   `failed (pi exited)`, the session closed → `failed (session closed)`, not ready in time →
+   `failed (pi not ready)` (the session stays open, without the prompt); Stop, quit or a core's
+   handover → `failed (stopped)`.
 
 The handoff is a phase of the run, as the script is: the run stays running and holds its lock.
+Its longest: `max_sessions` clones of 10 minutes (≤ 200 minutes), then the 2-minute delivery
+wait. The job's `timeout` does not count it (pi's time only); Stop ends it at once.
 
 **Report.** One line per item (`opened`, `skipped (still open)`, `skipped (cap)`, `failed
 (<reason>)`) in `summary.md` (`## Handoff`) and `meta.json` (`handoff[]`: `{key, status, folder,
 reason?, detail?, session?, pi_session_id?}`); the headline (the job row, the bell) counts them:
 "opened 3 sessions, skipped 1 (cap)". A failed item is under `## Needs you` and makes the run
 `needs_you` (every item failed: `failed`; the items unreadable: `failed`; no items from a script:
-`quiet`). A run in which an item failed or was capped does not keep the script's output as seen
-(§3.3), so the next run tries them again (the ones still open are skipped).
+`quiet`). A run in which an item was capped, or failed for a reason that may pass (a clone, pi, a
+missing folder, a Stop), does not keep the script's output as seen (§3.3), so the next run tries
+them again (the ones still open are skipped). An `invalid` item is not retried: the same output
+would fail the same way. A run with such a passing failure counts toward the job's failure streak
+(§4.5): after 3 in a row the job pauses and the user is told, so a failure that never clears does
+not run the job (and a paid agent before it) on every tick.
 
 ## 4. Permissions and safety
 

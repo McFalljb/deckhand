@@ -86,8 +86,9 @@ env_scrubs_are_explicit :: proc(t: ^testing.T) {
 	testing.expect(t, slice_has(env, "TERM_PROGRAM=Deckhand"))
 }
 
-// pi and Node CLIs send OSC 8 links in a tab (term.odin child_env), so a link they wrap over rows
-// opens whole; the user's own value of either wins, once.
+// pi sends OSC 8 links in a tab (term.odin child_env), so a link it wraps over rows opens whole;
+// the user's own value wins, once. FORCE_HYPERLINK is never added: Node CLIs would write OSC 8 into
+// pipes and files too.
 @(test)
 child_env_hyperlinks :: proc(t: ^testing.T) {
 	count :: proc(env: []string, k: string) -> (n: int, last: string) {
@@ -98,15 +99,15 @@ child_env_hyperlinks :: proc(t: ^testing.T) {
 	os.unset_env("FORCE_HYPERLINK")
 	env := core.child_env()
 	testing.expect(t, slice_has(env, "PI_HYPERLINKS=1"), "pi sends OSC 8")
-	testing.expect(t, slice_has(env, "FORCE_HYPERLINK=1"), "supports-hyperlinks says yes")
+	n, last := count(env, "FORCE_HYPERLINK")
+	testing.expect_value(t, n, 0)
 
 	os.set_env("PI_HYPERLINKS", "0")
 	defer os.unset_env("PI_HYPERLINKS")
 	env = core.child_env()
-	n, last := count(env, "PI_HYPERLINKS")
+	n, last = count(env, "PI_HYPERLINKS")
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, last, "PI_HYPERLINKS=0")
-	testing.expect(t, slice_has(env, "FORCE_HYPERLINK=1"))
 }
 
 @(private = "file")

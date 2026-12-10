@@ -483,6 +483,9 @@ test_guards() {
   # every environment read names a known variable (test knobs go through hook_env)
   python3 -I scripts/check-env-reads.py
   sh tests/check-env-reads-test.sh
+  # tests/scenes.txt's map: every source file in a scene's areas, @all, @core or @unit; every area
+  # glob matches a file (a scene's --changed selection depends on it)
+  python3 -B tests/scenes.py --check-map
   if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then
     # a test stops only what it started: no unscoped pkill or killall in tests/ (and the check's test);
     # CI runs these in core-boundary

@@ -208,6 +208,7 @@ if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT="-o:none $ODIN_MODULE_PER
 DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
   [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
+  [ "${DECKHAND_SKIP_LINK_MINOS:-0}" = 1 ] && { echo "build.sh: DECKHAND_SKIP_LINK_MINOS=1 is for CI's scene builds, never with DECKHAND_RELEASE=1"; exit 1; }
   DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
   export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
 fi

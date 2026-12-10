@@ -2148,7 +2148,8 @@ guide).
   show inline (PNG, JPEG, GIF and BMP; WebP too in the browser). The browser reads only files
   it can open inside a project or checkout. Remote images are never fetched; remote, missing or
   unsupported images show as alt text. Images load as they come near the screen, so a long
-  document with many images shows them all.
+  document with many images shows them all. Images over 50 megapixels show as alt text in the
+  preview; they still open in an image tab.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab

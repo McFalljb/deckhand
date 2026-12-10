@@ -580,7 +580,7 @@ markdown_image_decoded_at_its_shown_size :: proc(t: ^testing.T) {
 	defer os.remove_all(dir)
 	defer editor_drop(tab)
 	defer md_drop(tab)
-	md_big_bmp(t, dir, "a.png", 4000, 3000)
+	md_big_bmp(t, dir, "a.png", 2400, 1800)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
@@ -590,7 +590,7 @@ markdown_image_decoded_at_its_shown_size :: proc(t: ^testing.T) {
 	md_settle(v, 0, 600)
 	m := v.embeds[0]
 	want_w, want_h := int(math.ceil(p.w)), int(math.ceil(p.h))
-	testing.expectf(t, m.pic.w == 4000 && m.pic.tw >= want_w && m.pic.tw < 2 * want_w && m.pic.th >= want_h && m.pic.th < 2 * want_h,
+	testing.expectf(t, m.pic.w == 2400 && m.pic.tw >= want_w && m.pic.tw < 2 * want_w && m.pic.th >= want_h && m.pic.th < 2 * want_h,
 		"shown %d x %d: held %d x %d", want_w, want_h, m.pic.tw, m.pic.th)
 	testing.expect_value(t, v.embed_pixels, i64(m.pic.tw) * i64(m.pic.th))
 	testing.expect_value(t, v.embed_pixels, md_held(v))
@@ -601,9 +601,9 @@ markdown_image_decoded_at_its_shown_size :: proc(t: ^testing.T) {
 @(test)
 markdown_table_of_large_images_all_decode :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	ROWS :: 4
+	ROWS :: 3
 	COLS :: 3
-	W :: 2000
+	W :: 1800
 	H :: 1500
 	text := strings.builder_make(context.temp_allocator)
 	strings.write_string(&text, "| a | b | c |\n|---|---|---|\n")
@@ -627,16 +627,19 @@ markdown_table_of_large_images_all_decode :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.embed_pixels, md_held(v))
 }
 
-// A window made wider shows an image much larger than it was decoded: it is decoded again at the
-// new size. Narrower again, the larger texture is kept.
+// A window made wider shows images much larger than they were decoded: each is decoded again at
+// the new size, one a frame (the per-frame cap), drawing its old texture meanwhile. Narrower
+// again, the larger textures are kept.
 @(test)
 markdown_image_decoded_again_when_shown_larger :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir, tab := md_setup(t, "a.md", "![photo](a.png)\n")
+	N :: 3
+	dir, tab := md_setup(t, "a.md", "![a](0.png)\n\n![b](1.png)\n\n![c](2.png)\n")
 	defer os.remove_all(dir)
 	defer editor_drop(tab)
 	defer md_drop(tab)
-	md_big_bmp(t, dir, "a.png", 3200, 2400)
+	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 1800, 1350)
+	testing.expect(t, 1800 * 1350 > MD_EMBED_DECODE_PIXELS_PER_FRAME, "one decode a frame")
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
 	testing.expect(t, audit_ui(), "fonts")
@@ -645,18 +648,113 @@ markdown_image_decoded_again_when_shown_larger :: proc(t: ^testing.T) {
 		return 0
 	}
 	md_ensure_layout(v, e, 300)
-	md_settle(v, 0, 600)
-	if !testing.expect_value(t, len(v.embeds), 1) do return
+	md_settle(v, 0, v.lay.height + 1)
+	if !testing.expect_value(t, len(v.embeds), N) do return
 	small := v.embeds[0].pic.tw
 	testing.expect(t, small >= shown(v) && small < 2 * shown(v), "decoded at the narrow size")
 	md_ensure_layout(v, e, 900)
-	md_settle(v, 0, 600)
-	testing.expectf(t, v.embeds[0].pic.tw >= shown(v) && 2 * v.embeds[0].pic.tw >= 3 * small, "decoded again: %d, was %d", v.embeds[0].pic.tw, small)
-	testing.expect_value(t, v.embed_pixels, md_held(v))
+	for frame in 0 ..< 16 {
+		more := md_embeds_prepare(v, 0, v.lay.height + 1)
+		for m, i in v.embeds do testing.expectf(t, m.pic.w == 1800, "frame %d: image %d still drawn", frame, i)
+		testing.expect_value(t, v.embed_pixels, md_held(v))
+		if !more do break
+	}
+	for m, i in v.embeds do testing.expectf(t, m.pic.tw >= shown(v) && 2 * m.pic.tw >= 3 * small, "image %d decoded again: %d, was %d", i, m.pic.tw, small)
 	before := raw_data(v.embeds[0].pic.pixels)
 	md_ensure_layout(v, e, 300)
-	md_settle(v, 0, 600)
+	md_settle(v, 0, v.lay.height + 1)
 	testing.expect_value(t, raw_data(v.embeds[0].pic.pixels), before)
+}
+
+// Images on the screen together are all decoded, even past MD_EMBED_PIXELS_MAX, and once they
+// are, a draw decodes nothing more.
+@(test)
+markdown_images_on_the_screen_all_decode :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	N :: 10
+	SIDE :: 1671 // shown 836 px wide: held whole (2.8 megapixels)
+	text := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< N do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
+	dir, tab := md_setup(t, "a.md", strings.to_string(text))
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), SIDE, SIDE)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	if !testing.expect_value(t, len(v.embeds), N) do return
+	bottom := v.lay.height + 1 // a pane tall enough for all of them
+	md_settle(v, 0, bottom)
+	for m, i in v.embeds do testing.expectf(t, m.pic.tw == SIDE, "image %d decoded whole", i)
+	testing.expect(t, v.embed_pixels > MD_EMBED_PIXELS_MAX, "the screen's images are over the budget")
+	testing.expect_value(t, v.embed_pixels, md_held(v))
+	held: [N]rawptr
+	for m, i in v.embeds do held[i] = raw_data(m.pic.pixels)
+	testing.expect(t, !md_embeds_prepare(v, 0, bottom), "nothing more to do")
+	for m, i in v.embeds do testing.expectf(t, raw_data(m.pic.pixels) == held[i], "image %d not decoded again", i)
+}
+
+// An image over MD_EMBED_PREFETCH_SOURCE_MAX is not decoded while it is only near the screen;
+// once on the screen it is.
+@(test)
+markdown_large_image_not_prefetched :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![first](a.png)\n\n![large](b.png)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_big_bmp(t, dir, "a.png", 1000, 1000) // shown 836 x 836: fills the pane
+	md_big_bmp(t, dir, "b.png", 3000, 3000) // 9 megapixels
+	testing.expect(t, 3000 * 3000 > MD_EMBED_PREFETCH_SOURCE_MAX, "the fixture is over the prefetch limit")
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	if !testing.expect_value(t, len(v.embeds), 2) do return
+	large: Md_Piece
+	for p in v.lay.pieces do if p.kind == .Image && p.text == "large" do large = p
+	pane: f32 = 600
+	testing.expect(t, large.y > pane && large.y < 2 * pane, "near the first screen, not on it")
+	md_settle(v, 0, pane)
+	testing.expect(t, v.embeds[0].pic.w == 1000, "the first is decoded")
+	testing.expect(t, v.embeds[1].near == v.draws && v.embeds[1].pic.w == 0, "the large one is near and not decoded")
+	md_settle(v, large.y, large.y + pane)
+	testing.expect(t, v.embeds[1].pic.w == 3000, "the large one is decoded once on the screen")
+	testing.expect_value(t, v.embed_pixels, md_held(v))
+}
+
+// A texture that cannot be made when drawn (md_embed_unpaintable: image_paint needs a GPU, so the
+// failure is called directly): its pixels go, the next layout shows its alt, until the file changes.
+@(test)
+markdown_unpaintable_image_shows_alt :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![pic](a.png) ![other](b.png)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_image_fixture(t, dir, "a.png", TINY_PNG)
+	md_image_fixture(t, dir, "b.png", TINY_PNG + "\x00") // another file, the same picture
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	md_settle(v, 0, 600)
+	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].pic.w == 2 && v.embeds[1].pic.w == 2, "both decoded") do return
+	md_texture_redraw = false
+	md_embed_unpaintable(v, &v.embeds[0])
+	testing.expect(t, v.embeds[0].failed && v.embeds[0].pic.w == 0 && v.embeds[0].pic.pixels == nil, "its pixels go")
+	testing.expect(t, v.embeds_changed && md_texture_redraw, "laid out again at the next frame")
+	md_texture_redraw = false
+	testing.expect_value(t, v.embed_pixels, md_held(v))
+	testing.expect_value(t, v.embed_pixels, 2)
+	md_layout_now(t, tab)
+	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "its alt shows")
+	md_settle(v, 0, 600)
+	testing.expect(t, v.embeds[0].pic.w == 0, "not decoded again")
+	md_image_fixture(t, dir, "a.png", TINY_PNG + "\x00\x00") // changed
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	md_settle(v, 0, 600)
+	testing.expect(t, v.embeds[0].pic.w == 2 && !strings.contains(md_shown_text(), "🖼"), "shown again once the file changes")
 }
 
 // embed_pixels is what the view holds after a file changes at the poll, and after one changes
@@ -724,22 +822,22 @@ markdown_image_sizes_from_their_first_bytes :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.embed_bytes, MD_EMBED_HEAD_BYTES + i64(jpeg_size))
 }
 
-// An image over core.IMAGE_PIXELS_MAX shows its alt; once the file is replaced by a smaller one it
-// shows.
+// An image over MD_EMBED_SOURCE_PIXELS_MAX shows its alt (one just under it is laid out); once the
+// file is replaced by a smaller one it shows.
 @(test)
 markdown_embed_over_budget_recovers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir, tab := md_setup(t, "a.md", "![huge](a.png) ![small](b.png)\n")
+	dir, tab := md_setup(t, "a.md", "![huge](a.png) ![large](b.png)\n")
 	defer os.remove_all(dir)
 	defer editor_drop(tab)
 	defer md_drop(tab)
-	// a PNG header that says 12000 x 10000 (120 megapixels), and no pixels
-	md_image_fixture(t, dir, "a.png", "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x2e\xe0\x00\x00\x27\x10\x08\x06\x00\x00\x00\xd1\x4f\xd0\x3b")
-	md_image_fixture(t, dir, "b.png", TINY_PNG)
+	md_big_bmp(t, dir, "a.png", 7072, 7072) // 50.01 megapixels
+	md_big_bmp(t, dir, "b.png", 7071, 7071) // 49.998
+	testing.expect(t, 7072 * 7072 > MD_EMBED_SOURCE_PIXELS_MAX && 7071 * 7071 <= MD_EMBED_SOURCE_PIXELS_MAX, "either side of the ceiling")
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
-	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].w == 0 && v.embeds[1].w == 2, "the huge one is refused, the small one laid out") do return
+	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].w == 0 && v.embeds[1].w == 7071, "the huge one is refused, the large one laid out") do return
 	testing.expect(t, strings.contains(md_shown_text(), "huge"), "the huge one shows its alt")
 	md_image_fixture(t, dir, "a.png", TINY_PNG)
 	md_embeds_check_disk(v, e)

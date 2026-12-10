@@ -15,8 +15,8 @@ package main
 // by it, or labelled while it has none (mermaid: "diagram (coming soon)").
 // Relative local images can show inline; remote images show only alt text. Layout reads an image's
 // size from its header; its pixels are decoded only while it is on or near the screen
-// (md_embeds_prepare), at about the size it is shown, at most MD_EMBED_PIXELS_MAX held at once.
-// Links: http(s) and mailto
+// (md_embeds_prepare), at about the size it is shown; those on the screen always, the others while
+// MD_EMBED_PIXELS_MAX allows. Links: http(s) and mailto
 // open in the browser, relative .md files in a Markdown tab (other files in
 // the editor), #anchors scroll to the heading.
 
@@ -155,10 +155,17 @@ Md_Layout :: struct {
 
 MD_EMBEDS_MAX :: 256 // distinct images per document
 MD_EMBED_PIECES_MAX :: 256 // repeated embeds still use draw commands
-MD_EMBED_PIXELS_MAX :: 24_000_000 // held at once (decoded at about their shown size: pixels waiting for upload, or textures)
+// Texture pixels held (decoded at about their shown size: pixels waiting for upload, or textures)
+// for images off the screen; soft for those on it, which are always decoded.
+MD_EMBED_PIXELS_MAX :: 24_000_000
+MD_EMBED_SOURCE_PIXELS_MAX :: 50_000_000 // a larger image shows its alt (an image tab shows up to core.IMAGE_PIXELS_MAX)
 MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total bytes the layout reads for sizes per document
 MD_EMBED_HEAD_BYTES :: 64 << 10 // the layout reads this much of an image for its size (all of it: a JPEG whose header is further in)
-MD_EMBED_DECODE_PIXELS_PER_FRAME :: 8_000_000 // source pixels decoded a frame (at least one image); the rest wait (a placeholder with its alt)
+// Source pixels decoded a frame, at least one image; the rest wait (a placeholder with its alt).
+// stb_image decodes a 1600 x 900 JPEG (with the RGBA copy) in 8.6 ms at best, 14.6 ms median at a
+// load of ~35 (about 6 ns a source pixel): one such image a frame.
+MD_EMBED_DECODE_PIXELS_PER_FRAME :: 1_500_000
+MD_EMBED_PREFETCH_SOURCE_MAX :: 8_000_000 // a larger image (~50 ms to decode) is decoded only once on the screen
 
 Md_Embed :: struct {
 	path:   string, // owned, cleaned absolute path
@@ -382,7 +389,7 @@ md_embed :: proc(v: ^Md_View, src: string) -> i32 {
 		// bytes, or all of them when its header is further in.
 		w, h, kind, ok := md_embed_info(v, m, whole = false)
 		if !ok && kind != .None && kind != .WebP && m.stamp.size > m.bytes do w, h, _, ok = md_embed_info(v, m, whole = true)
-		if !ok || i64(w) * i64(h) > core.IMAGE_PIXELS_MAX do return -1
+		if !ok || i64(w) * i64(h) > MD_EMBED_SOURCE_PIXELS_MAX do return -1
 		m.w, m.h = w, h
 	}
 	return m.w > 0 && !m.failed ? i32(slot) : -1
@@ -416,6 +423,15 @@ md_embed_fit :: proc(m: ^Md_Embed) -> (tw, th: int) {
 	return max(m.w / step, 1), max(m.h / step, 1)
 }
 
+// Its texture could not be made (out of GPU memory): the next layout shows the usual muted alt,
+// until the file changes.
+md_embed_unpaintable :: proc(v: ^Md_View, m: ^Md_Embed) {
+	m.failed = true
+	md_embed_release(v, m)
+	v.embeds_changed = true
+	md_texture_redraw = true
+}
+
 @(private = "file")
 md_embed_release :: proc(v: ^Md_View, m: ^Md_Embed) {
 	v.embed_pixels -= i64(m.pic.tw) * i64(m.pic.th)
@@ -438,9 +454,10 @@ md_embeds_evict :: proc(v: ^Md_View, need: i64, keep_near: bool) -> bool {
 	return true
 }
 
-// Reads and decodes an image the layout placed by its header, to about the size it is shown. A
-// file that is no longer the one the layout read is read again at the next layout; one that cannot
-// be decoded shows its alt.
+// Reads and decodes an image the layout placed by its header, to about the size it is shown, in
+// place of the texture it holds (a smaller one) once the new one is ready. A file that is no longer
+// the one the layout read is read again at the next layout; one that cannot be decoded shows its
+// alt. Either way the old texture goes.
 @(private = "file")
 md_embed_decode :: proc(v: ^Md_View, m: ^Md_Embed) {
 	data, st, refused := disk_read(m.path, limit = core.IMAGE_FILE_MAX, binary_ok = true, block_secrets = true)
@@ -449,14 +466,17 @@ md_embed_decode :: proc(v: ^Md_View, m: ^Md_Embed) {
 		if f := core.image_sniff(data[:min(len(data), 16)]); f != .None && f != .WebP {
 			pic, why, _ := image_decode(data, f, fit_w = m.want_w, fit_h = m.want_h)
 			if why == "" && pic.w == m.w && pic.h == m.h {
+				md_embed_release(v, m)
 				m.pic = pic
 				v.embed_pixels += i64(pic.tw) * i64(pic.th)
 				return
 			}
 			image_release(&pic)
 		}
+		md_embed_release(v, m)
 		m.failed = true
 	} else {
+		md_embed_release(v, m)
 		v.embed_bytes -= m.bytes
 		m.tried, m.bytes, m.w, m.h = false, 0, 0, 0
 	}
@@ -465,10 +485,11 @@ md_embed_decode :: proc(v: ^Md_View, m: ^Md_Embed) {
 
 // Decodes the images on the screen (top..bottom, document px), then those within a screen above
 // and below it, at about the size they are shown, at most MD_EMBED_DECODE_PIXELS_PER_FRAME source
-// pixels a call (at least one image), keeping at most MD_EMBED_PIXELS_MAX held. One shown much
-// larger than it was decoded (a wider window) is decoded again. One on the screen with no room
-// shows its alt in its box. True: call again next frame (more to decode, or a file changed and
-// the layout must follow). CPU only: the textures are made when drawn (image_paint).
+// pixels a call (at least one image). Those on the screen are always decoded, letting go of others
+// to keep MD_EMBED_PIXELS_MAX where it can; the others only while it allows, and none over
+// MD_EMBED_PREFETCH_SOURCE_MAX. One shown 1.5x larger than its texture (a wider window) is decoded
+// again, its old texture drawn meanwhile. True: call again next frame (more to decode, or a file
+// changed and the layout must follow). CPU only: the textures are made when drawn (image_paint).
 md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
 	if len(v.embeds) == 0 do return false
 	v.draws += 1
@@ -483,23 +504,23 @@ md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
 		m.near = v.draws
 		if p.y <= bottom && p.y + p.h >= top do m.shown = v.draws
 	}
-	for &m in v.embeds do if m.near == v.draws && m.pic.w > 0 {
-		tw, th := md_embed_fit(&m)
-		if 2 * tw >= 3 * m.pic.tw || 2 * th >= 3 * m.pic.th do md_embed_release(v, &m)
-	}
 	decoded: i64 // source pixels
 	more := false
 	for pass in 0 ..< 2 {
 		for &m in v.embeds {
-			if m.near != v.draws || m.pic.w > 0 || m.failed || m.w == 0 do continue
-			if (pass == 0) != (m.shown == v.draws) do continue // on the screen first
+			if m.near != v.draws || m.failed || m.w == 0 do continue
+			on_screen := m.shown == v.draws
+			if (pass == 0) != on_screen do continue // on the screen first
+			tw, th := md_embed_fit(&m)
+			if m.pic.w > 0 && 2 * tw < 3 * m.pic.tw && 2 * th < 3 * m.pic.th do continue // held, large enough
 			cost := i64(m.w) * i64(m.h)
+			if !on_screen && cost > MD_EMBED_PREFETCH_SOURCE_MAX do continue
 			if decoded > 0 && decoded + cost > MD_EMBED_DECODE_PIXELS_PER_FRAME {
 				more = true
 				break
 			}
-			tw, th := md_embed_fit(&m)
-			if !md_embeds_evict(v, i64(tw) * i64(th), keep_near = pass == 1) do continue
+			room := md_embeds_evict(v, i64(tw) * i64(th) - i64(m.pic.tw) * i64(m.pic.th), keep_near = !on_screen)
+			if !room && !on_screen do continue // a prefetch keeps what it holds
 			decoded += cost
 			md_embed_decode(v, &m)
 		}
@@ -1481,18 +1502,14 @@ md_draw :: proc(v: ^Md_View, e: ^Editor, x, y, w, h: f32) {
 		if p.kind == .Image {
 			m := &v.embeds[p.image]
 			if m.pic.w == 0 {
-				// not decoded yet (or no room to hold it): its alt in its box
+				// not decoded yet: its alt in its box
 				draw_rect(ox + p.x, oy + p.y, p.w, p.h, mix(th.bg_app, th.text, 0.04))
 				pad := px(SP_1)
 				if p.text != "" && p.h >= text_line_height(.UI_Small) + 2 * pad {
 					draw_text(ox + p.x + pad, oy + p.y + pad, text_clip(p.text, p.w - 2 * pad, .UI_Small), th.text_muted, .UI_Small)
 				}
 			} else if !image_paint(&m.pic, ox + p.x, oy + p.y, p.w, p.h) {
-				// On a texture allocation failure the next layout shows the usual muted alt.
-				m.failed = true
-				md_embed_release(v, m)
-				v.embeds_changed = true
-				md_texture_redraw = true
+				md_embed_unpaintable(v, m)
 			}
 			continue
 		}

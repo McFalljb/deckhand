@@ -850,7 +850,7 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 	// Antigravity's accounts (agy_accounts.odin), once agy is there or several are: each one's row,
 	// Add account… (an agy profile folder, used in place) and Scan again
 	agy_settings_rows(&out)
-	// Coding agents (ui_harness.odin): the harness checklist's states; Install…/Update… open the sheet
+	// Harnesses & Accounts (ui_harness.odin): the harness checklist's states; Install…/Update… open the sheet
 	for r in harness_settings_rows() do add(&out, r)
 	// Machines over SSH (machines.odin): always there, so turning it off never looks like the
 	// machines were deleted (the off row says so, with Turn on)
@@ -1380,7 +1380,7 @@ settings_group_label :: proc(group, cwd: string) -> string {
 	case "claude-accounts": return "Claude accounts"
 	case "agy-accounts": return "Antigravity accounts"
 	case "codex-accounts": return "Codex accounts"
-	case "agents":  return "Coding agents"
+	case "agents":  return "Harnesses & Accounts"
 	case "machines": return "Machines"
 	case "claude-project": return fmt.tprintf("Claude Code · %s", filepath.base(cwd))
 	case "claude-plugin": return "Claude Code plugins"

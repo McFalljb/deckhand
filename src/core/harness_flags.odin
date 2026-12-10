@@ -8,7 +8,7 @@ package core
 //     Codex's allowlist (codex_args_check), pi's allowlist here (pi_args_check). The window's
 //     "… with flags…" entries type them as one line, split here as a shell splits words
 //     (flags_split: quotes honoured, nothing evaluated).
-//   - Defaults: one line per harness in Settings › Coding agents (Set_Harness_Flags, this Mac's
+//   - Defaults: one line per harness in Settings › Harnesses & Accounts (Set_Harness_Flags, this Mac's
 //     user's only: User_Here, like the skip-permissions switch), checked by the same rule when set
 //     and again when used. At each start the user makes they go first and the tab's own flags
 //     after them (harness_with_defaults; a default the tab names itself is left out), as the
@@ -20,7 +20,7 @@ package core
 import "core:fmt"
 import "core:strings"
 
-// Settings › Coding agents › <harness> › Default flags (this Mac's user's only).
+// Settings › Harnesses & Accounts › <harness> › Default flags (this Mac's user's only).
 Set_Harness_Flags :: struct {
 	harness: Harness `cmd:"names=harness,codec=harness_key"`,
 	flags:   string `cmd:"opt,red=len:flags_bytes"`, // one line, split as a shell splits words (flags_split); "" = none

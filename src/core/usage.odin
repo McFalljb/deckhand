@@ -112,7 +112,7 @@ Usage_Account :: struct {
 	key:          string, // "codex:<home>"
 	source:       Usage_Source,
 	home:         string, // the account's folder (a Codex home)
-	label:        string, // the account's name (Settings › Coding agents)
+	label:        string, // the account's name (Settings › Harnesses & Accounts)
 	plan:         string, // "plus", "pro" … ("" = not said)
 	status:       Usage_Status,
 	windows:      []Usage_Window, // the main limit's first (at most USAGE_WINDOWS_MAX)

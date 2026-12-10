@@ -1,6 +1,6 @@
 package core
 
-// What Settings lists of Codex's installed plugins (Settings → Coding agents → Codex: Plugins;
+// What Settings lists of Codex's installed plugins (Settings → Harnesses & Accounts → Codex: Plugins;
 // docs/CODEX.md §6), read-only, by folder names only.
 //
 // Codex keeps them in its home's plugins/cache/<marketplace>/<plugin>/<version>/ (Codex fills

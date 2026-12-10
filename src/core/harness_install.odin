@@ -57,7 +57,7 @@ harness_install_apply :: proc(c: Harness_Install) -> Result {
 	}
 	if harness_run.status != .Running do harness_checklist_refresh(bump = false) // what is there now
 	why := ""
-	if it := harness_item(c.item); it == nil || it.command != c.command do why = "The checklist changed: nothing was run. Look at it again (Settings → Coding agents, Refresh)"
+	if it := harness_item(c.item); it == nil || it.command != c.command do why = "The checklist changed: nothing was run. Look at it again (Settings → Harnesses & Accounts, Refresh)"
 	else do why = harness_run_start(c.item)
 	if why != "" {
 		window_toast(why, err = true) // the window does not wait for the answer
@@ -128,7 +128,7 @@ harness_run_script :: proc(r: Harness_Row, action: Harness_Action, plan: Harness
 	refuse :: proc(b: ^strings.Builder, lines: ..string) {
 		strings.write_string(b, "{ printf '%s\\n'")
 		for l in lines do fmt.sbprintf(b, " %s", l)
-		strings.write_string(b, " 'Nothing was run. Open the checklist again (Settings → Coding agents, Refresh).'; exit 1; }")
+		strings.write_string(b, " 'Nothing was run. Open the checklist again (Settings → Harnesses & Accounts, Refresh).'; exit 1; }")
 	}
 	if r.kind == .Harness && action == .Install {
 		// never a second copy: one found by the login shell or in its installer's folder stops here

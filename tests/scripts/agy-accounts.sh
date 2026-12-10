@@ -5,7 +5,7 @@
 # sign-in: a file account, since the default account holds the keychain; ~/.gemini-work with a fake file sign-in, mode 000: stat only;
 # ~/.config/gemini-lab), and one outside HOME picked on the first-run sheet's Antigravity step:
 # one renamed, one unticked, the default chosen; Done writes accounts.json under its lock. Then
-# Settings › Coding agents › Antigravity: the rows, Rename… and Scan again.
+# Settings › Harnesses & Accounts › Antigravity: the rows, Rename… and Scan again.
 # Writes build/agy-accounts/ and build/shots/agy-accounts/. Needs ./build.sh.
 # Usage: tests/scripts/agy-accounts.sh
 set -eu

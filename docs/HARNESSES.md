@@ -107,7 +107,7 @@ does, in load order.
 **Loading** (`src/core/pi_integration.odin`). Every pi start (`start_pi`: a new tab, session or chat,
 Atlas, a restore, Restart, a dead tab's restart, a hot-reload restart) gets one
 `-e <dir>/extensions/<name>` per required extension, and per optional one turned on
-(`pi_extension_on`: the user's choice on the Settings page (Coding agents › pi; `set_pi_extension`,
+(`pi_extension_on`: the user's choice on the Settings page (Harnesses & Accounts › pi; `set_pi_extension`,
 this Mac's user only), else the manifest's `default`), in the manifest's order, before pi's own arguments. Each pi tab
 records which optional ones it started with; a later change marks it for the restart bar ("pi
 extensions changed — Restart N idle tabs"), since `-e` is fixed for a process's life. Atlas also
@@ -151,7 +151,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   needs `/antigravity path`); a few stats at load. No environment variable picks the binary (what Deckhand ships reads
   only the variables `scripts/check-env-reads.py` lists). Not found: the extension registers
   only `/antigravity`, which says where to get agy (1.5.25 or newer) and offers `/antigravity path`
-(on a Mac, Settings › Coding agents can install it: **Install agy…**, §6);
+(on a Mac, Settings › Harnesses & Accounts can install it: **Install agy…**, §6);
   no provider, hook, status line or output. Found (at load, or when `/antigravity path` sets a path
   later in the session): the accounts' providers and hooks for
   `session_start`, `session_shutdown` and `session_before_compact` (pi takes providers and hooks
@@ -208,7 +208,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   user's `~/.gemini` `config/skills`, `antigravity-cli/skills`, `config/skills.json`, `AGENTS.md`
   and `GEMINI.md` linked in. No automatic switching, rotation or fallback between accounts.
 - **Deckhand's side** (`src/core/agy_accounts.odin`): the core is the accounts' UI (Settings ›
-  Coding agents › Antigravity, the setup sheet's step, `add_antigravity_account`,
+  Harnesses & Accounts › Antigravity, the setup sheet's step, `add_antigravity_account`,
   `rename_antigravity_account`, `remove_antigravity_account`, `set_antigravity_account_default`:
   the user's only, so an agent never names a folder). One file is the list, so pi outside Deckhand
   keeps working and neither side keeps a copy to drift: the core implements `agy-lock.ts`'s
@@ -720,7 +720,7 @@ covers the checklist only: a new harness adds its rows and its `Harness` value h
 its own elsewhere (its tab and how it starts, its integration, its flag rule, its sessions found
 on disk). Some of those places are an exhaustive `switch` on `Harness`, so the compiler names
 them (`harness_version_of`, `harness_args_check`, `disk_files`, `disk_first_line`). The
-setup sheet's first step and Settings → Coding agents draw it (`src/ui_harness.odin`). Setup reads the user's harness config and never
+setup sheet's first step and Settings → Harnesses & Accounts draw it (`src/ui_harness.odin`). Setup reads the user's harness config and never
 writes it.
 
 **A harness on the Claude tab kind.** Claude Code and Codex share the Claude tab kind: a

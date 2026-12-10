@@ -1,7 +1,7 @@
 package core
 
 // What a browser's Usage page, its Jobs tab's limits and run history, its job sheet's Advanced
-// section and its Settings › Coding agents read (web/src/app/UsagePage.tsx, Jobs.tsx,
+// section and its Settings › Harnesses & Accounts read (web/src/app/UsagePage.tsx, Jobs.tsx,
 // JobSheet.tsx, Settings.tsx): the state stream's `usage` and `settings` sections as a browser's
 // link gets them, the gate's answers for their commands, the form's Advanced settings written
 // into a note and read back, and Antigravity's status rows in webset. Same rules as
@@ -296,7 +296,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	testing.expect(t, perr == "" && !has_en && !has_touches, "not sent: unset")
 }
 
-// Settings › Coding agents in a browser: Antigravity's status rows are sent with pi's, Claude
+// Settings › Harnesses & Accounts in a browser: Antigravity's status rows are sent with pi's, Claude
 // Code's, Codex's and Copilot's (each harness's rows under its own status, read-only: Install…
 // and Update… open the window's sheet, at the Mac).
 @(test)
@@ -317,7 +317,7 @@ web_settings_agy_status :: proc(t: ^testing.T) {
 	agy, has := by["agy_status"]
 	if !testing.expect(t, has, "agy_status sent") do return
 	may, _ := agy["web"].(json.Boolean)
-	testing.expect(t, wu_str(agy, "kind") == "status" && wu_str(agy, "section") == "agents" && wu_str(agy, "card") == "Antigravity" && !bool(may), "a status of Coding agents, changed at the Mac")
+	testing.expect(t, wu_str(agy, "kind") == "status" && wu_str(agy, "section") == "agents" && wu_str(agy, "card") == "Antigravity" && !bool(may), "a status of Harnesses & Accounts, changed at the Mac")
 	items, _ := agy["items"].(json.Array)
 	if !testing.expect(t, len(items) > 0, "Antigravity's rows are sent") do return
 	// the checklist's rows of the Antigravity harness, each once, under no other status
@@ -343,7 +343,7 @@ web_settings_agy_status :: proc(t: ^testing.T) {
 	}
 	n := 0
 	for r in settings_file_rows() do if r.group == "agents" do n += 1
-	testing.expect_value(t, total, n) // every Coding agents row reaches the page, under one status
+	testing.expect_value(t, total, n) // every Harnesses & Accounts row reaches the page, under one status
 }
 
 // The Changes tab's "Open in editor" in a browser is show_file, as its Files tree's: open_file is

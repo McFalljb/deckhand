@@ -323,7 +323,7 @@ usage_page_layout :: proc() {
 						clay.TextDynamic(desc_w, txt_wrap(th.text_muted, FONT_UI_SMALL, .Newlines, .Center))
 					}
 					gap(SP_1)
-					up_button(clay.ID("up_settings"), UP_HIT_SETTINGS, "Coding agents settings…")
+					up_button(clay.ID("up_settings"), UP_HIT_SETTINGS, "Harnesses & Accounts settings…")
 				}
 				return
 			}

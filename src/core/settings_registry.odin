@@ -312,7 +312,7 @@ setting_this_mac_only :: proc(s: ^Setting) -> bool {
 }
 
 // Which setting a Settings row stands for (settings_file_rows' path): an exact `row`, else the
-// longest prefix one (nil = none). A Coding agents row picks its harness's Status.
+// longest prefix one (nil = none). A Harnesses & Accounts row picks its harness's Status.
 setting_for_row :: proc(path: string) -> ^Setting {
 	if !settings_setting_row(path) do return nil
 	if strings.has_prefix(path, HARNESS_SETTINGS_ROW) {

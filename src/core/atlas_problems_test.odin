@@ -1025,19 +1025,31 @@ atlas_problems_perf_700k_rows :: proc(t: ^testing.T) {
 		}
 	}
 
+	// The core thread must not run the query: with the worker held before its detection, the apply
+	// still returns pending and no detection has run (by count, not wall time: a loaded machine
+	// made a 25 ms wall-clock limit fail). Its own cost is this thread's CPU time, a perf budget.
+	sync.atomic_store(&atlas_problems_test_detect_runs, 0)
+	atlas_problems_test_set_hold_before_detect(true)
 	t_async := time.tick_now()
+	cpu_apply := thread_cpu_now()
 	r_async := run_command(Atlas_Problems{all_accounts = true}, Caller{kind = .UI}, request_id = 99001)
-	core_apply_ms := time.duration_milliseconds(time.tick_since(t_async))
+	cpu_apply = thread_cpu_since(cpu_apply)
+	core_apply_ms := time.duration_milliseconds(cpu_apply)
 	testing.expectf(t, r_async.ok && r_async.pending, "async perf apply must return pending (ok=%v pending=%v err=%q)", r_async.ok, r_async.pending, r_async.error)
+	held := atlas_problems_test_wait_before_detect()
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 0)
+	atlas_problems_test_set_hold_before_detect(false)
+	if !testing.expect(t, held, "the worker reached its detection") do return
 	if !testing.expect(t, atlas_problems_wait(), "perf atlas_problems_wait timed out") do return
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 1)
 	worker_ms := time.duration_milliseconds(time.tick_since(t_async))
 	memory_sync_tick()
 	testing.expect(t, perf_got_fin, "async perf query must deliver private Finished_Event with detected problems")
-	testing.expectf(t, core_apply_ms < 25.0, "core-thread apply must not block (took %.2fms)", core_apply_ms)
+	perf_expect(t, "atlas_problems_perf: the core thread's apply (CPU)", cpu_apply, 25 * time.Millisecond)
 
 	if full_700k {
 		fmt.printf(
-			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), session_error_end=%.2fms (%d), combined_all=%.2fms (%d), async_core_apply=%.2fms, async_worker_total=%.2fms\n",
+			"PERF 700K (%d rows, insert=%.1fms): recurring_failure=%.2fms (%d), polling_loop=%.2fms (%d), slow_step=%.2fms (%d), session_error_end=%.2fms (%d), combined_all=%.2fms (%d), async_core_apply_cpu=%.2fms, async_worker_total=%.2fms\n",
 			total_rows, ins_ms, ms_err, len(p_err), ms_poll, len(p_poll), ms_slow, len(p_slow), ms_end, len(p_end), ms_all, len(p_all), core_apply_ms, worker_ms,
 		)
 	}

@@ -174,7 +174,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	d := data(job_draft_apply(base))
 	plain := wu_str(d, "text")
 	testing.expect_value(t, wu_str(d, "err"), "")
-	testing.expect(t, strings.contains(plain, "enabled: true") && strings.contains(plain, `folder: ~/code/app`) && !strings.contains(plain, "touches:") && !strings.contains(plain, "worktree:") && !strings.contains(plain, "## Check"), plain)
+	testing.expect(t, strings.contains(plain, "enabled: true") && strings.contains(plain, `folder: ~/code/app`) && !strings.contains(plain, "touches:") && !strings.contains(plain, "worktree:") && !strings.contains(plain, "## Script"), plain)
 	// sent as the note already says: byte for byte the same note
 	same := base
 	same.enabled, same.touches, same.worktree, same.check = "true", "", "", ""
@@ -190,14 +190,14 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	testing.expect_value(t, wu_str(d, "err"), "")
 	testing.expect(t, strings.contains(text, "enabled: false") && !strings.contains(text, "enabled: true"), text)
 	testing.expect(t, strings.contains(text, `touches: [src/, "docs/a:b.md"]`) && strings.contains(text, "worktree: false"), text)
-	testing.expect(t, strings.contains(text, "## Check\n```sh\ngit status --porcelain | grep .\n```\n\n## Recent runs"), text)
-	testing.expect(t, strings.index(text, "## Prompt") < strings.index(text, "## Check"), "the check goes after the prompt")
+	testing.expect(t, strings.contains(text, "## Script\n```sh\ngit status --porcelain | grep .\n```\n\n## Recent runs"), text)
+	testing.expect(t, strings.index(text, "## Prompt") < strings.index(text, "## Script"), "the script goes after the prompt")
 	// the parser's warnings about the note as written come with it (a list; what it holds is
 	// job_parse's: jobs_note.odin)
 	_, has_warns := d["warnings"].(json.Array)
 	testing.expect(t, has_warns, "warnings")
 	def := job_parse(text, "/new.md", context.temp_allocator)
-	testing.expect(t, def.err == "" && !def.enabled && len(def.touches) == 2 && def.touches[1] == "docs/a:b.md" && def.check == "git status --porcelain | grep .", "the parser reads what was written")
+	testing.expect(t, def.err == "" && !def.enabled && len(def.touches) == 2 && def.touches[1] == "docs/a:b.md" && def.script == "git status --porcelain | grep .", "the parser reads what was written")
 
 	// read back into the form (Edit as note → Back to form, and open)
 	f := wu_obj(data(job_draft_apply({op = "read", text = text, path = adv.path}))["form"])
@@ -212,14 +212,14 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	d = data(job_draft_apply(edit))
 	cleared := wu_str(d, "text")
 	testing.expect_value(t, wu_str(d, "err"), "")
-	testing.expect(t, strings.contains(cleared, "enabled: true") && !strings.contains(cleared, "touches:") && !strings.contains(cleared, "worktree:") && !strings.contains(cleared, "## Check") && !strings.contains(cleared, "```"), cleared)
+	testing.expect(t, strings.contains(cleared, "enabled: true") && !strings.contains(cleared, "touches:") && !strings.contains(cleared, "worktree:") && !strings.contains(cleared, "## Script") && !strings.contains(cleared, "```"), cleared)
 	testing.expect(t, strings.contains(cleared, "## Prompt\nLook at the PRs.") && strings.contains(cleared, "## Recent runs"), "the rest of the note stays")
 	// a check replaced in place
 	edit.base = text
 	edit.enabled, edit.touches, edit.worktree, edit.check = nil, nil, nil, "make test"
 	d = data(job_draft_apply(edit))
 	swapped := wu_str(d, "text")
-	testing.expect(t, strings.contains(swapped, "## Check\n```sh\nmake test\n```\n\n## Recent runs") && !strings.contains(swapped, "grep") && strings.count(swapped, "## Check") == 1, swapped)
+	testing.expect(t, strings.contains(swapped, "## Script\n```sh\nmake test\n```\n\n## Recent runs") && !strings.contains(swapped, "grep") && strings.count(swapped, "## Script") == 1, swapped)
 	testing.expect(t, strings.contains(swapped, "enabled: false") && strings.contains(swapped, "worktree: false") && strings.contains(swapped, "touches: [src/"), "the ones not sent stay as the note has them")
 
 	// what Create or Save would refuse, in the parser's and the form's own words; the preview
@@ -241,10 +241,10 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	bad = base
 	bad.check = "echo hi\n## Recent runs"
 	d = data(job_draft_apply(bad))
-	testing.expect_value(t, wu_str(d, "err"), "Check: it cannot hold a ``` line or a ## Prompt, ## Check or ## Recent runs heading")
-	testing.expect(t, !strings.contains(wu_str(d, "text"), "## Check"), "a check that is not right is not written")
+	testing.expect_value(t, wu_str(d, "err"), "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check or ## Recent runs heading")
+	testing.expect(t, !strings.contains(wu_str(d, "text"), "## Script"), "a script that is not right is not written")
 	bad.check = "```\nrm -rf /\n```"
-	testing.expect(t, strings.has_prefix(wu_str(data(job_draft_apply(bad)), "err"), "Check: "), "a fence in a check")
+	testing.expect(t, strings.has_prefix(wu_str(data(job_draft_apply(bad)), "err"), "Script: "), "a fence in a script")
 
 	// a path holding a comma (PR 6's quote-aware touches): sent quoted, written as one item, read
 	// back into the form the same way, and left alone when sent again unchanged
@@ -275,7 +275,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	edit.base, edit.id, edit.date = crlf, "", ""
 	edit.touches, edit.check = "src/", "true"
 	out := wu_str(data(job_draft_apply(edit)), "text")
-	testing.expect(t, strings.contains(out, "touches: [src/]\r\n") && strings.contains(out, "## Check\r\n```sh\r\ntrue\r\n```\r\n"), "CRLF kept")
+	testing.expect(t, strings.contains(out, "touches: [src/]\r\n") && strings.contains(out, "## Script\r\n```sh\r\ntrue\r\n```\r\n"), "CRLF kept")
 	stripped, _ := strings.replace_all(out, "\r\n", "", context.temp_allocator)
 	testing.expect(t, !strings.contains(stripped, "\n") && !strings.contains(stripped, "\r"), "no bare line feed or carriage return")
 

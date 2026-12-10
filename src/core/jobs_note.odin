@@ -3,8 +3,8 @@ package core
 // Job notes (docs/ATLAS.md §3.1): `<notes>/jobs/<slug>.md`, one job each.
 // The definition is the frontmatter (a strict flat YAML subset: `key:
 // value`, quoted strings, `[a, b]` lists, `#` comments) plus the `##
-// Prompt` and `## Check` sections. `## Recent runs` is Deckhand's, written by
-// the scheduler only (job_note_set_recent). Anything the parser does not
+// Prompt` and `## Script` sections (`## Check`: its old name, same meaning).
+// `## Recent runs` is Deckhand's, written by the scheduler only (job_note_set_recent). Anything the parser does not
 // know is an error on the job's row, and the job does not run: a job never
 // runs with a key Deckhand does not understand (an `approved: true` too:
 // approval was never a note key, and jobs need none).
@@ -62,8 +62,11 @@ Job_Def :: struct {
 	max_cost:    f64, // 0 = the global limit (if any)
 	timeout:     i64, // seconds; 0 = the global limit
 	max_turns:   int,
-	prompt:      string,
-	check:       string,
+	prompt:      string, // "" only with a script (its changes are delivered as they are)
+	script:      string, // the ## Script (or ## Check) section's command ("" = none; jobs_script.odin)
+	script_timeout: i64, // seconds; 0 = SCRIPT_TIMEOUT_DEFAULT
+	script_env:     []string, // names passed through from Deckhand's environment to the script only
+	agent_always:   bool, // run_agent: always (pi runs on unchanged output too)
 	err:         string, // why it cannot run ("" = fine)
 	warnings:    []string,
 }
@@ -72,7 +75,7 @@ JOB_ID_MAX :: 64
 
 // The frontmatter keys a job note may have: the notes vault's fields, then
 // the job's (docs/ATLAS.md §3.1).
-JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "aliases", "updated_by", "id", "enabled", "schedule", "hours", "model", "folder", "for_project", "access", "worktree", "notify", "touches", "max_cost", "timeout", "max_turns"}
+JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "aliases", "updated_by", "id", "enabled", "schedule", "hours", "model", "folder", "for_project", "access", "worktree", "notify", "touches", "max_cost", "timeout", "max_turns", "script_timeout", "script_env", "run_agent"}
 
 // A frontmatter value: a scalar or a list.
 @(private = "file")
@@ -253,7 +256,7 @@ h2 :: proc(line: string) -> string {
 @(private = "file")
 known_section :: proc(name: string) -> bool {
 	n := strings.to_lower(name, context.temp_allocator)
-	return n == "prompt" || n == "check" || n == "recent runs"
+	return n == "prompt" || n == "script" || n == "check" || n == "recent runs"
 }
 
 // The text of section `name` in body (between its heading and the next
@@ -273,7 +276,7 @@ note_section :: proc(body, name: string) -> (text: string, found: bool) {
 	return strings.join(lines[start:], "\n", context.temp_allocator), true
 }
 
-// The fenced code block in a Check section ("" = none).
+// The fenced code block in a Script (or Check) section ("" = none).
 note_fenced :: proc(s: string) -> string {
 	lines := strings.split_lines(s, context.temp_allocator)
 	open := -1
@@ -319,8 +322,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	d.slug = strings.clone(strings.trim_suffix(base, ".md"))
 	d.name = d.slug
 	d.hours_from, d.hours_to = -1, -1
-	warns := make([dynamic]string)
-	defer d.warnings = warns[:]
+	warns := make([dynamic]string) // d.warnings at the end (a defer cannot set a named result)
 	bad :: proc(d: ^Job_Def, msg: string) {if d.err == "" do d.err = strings.clone(msg)}
 
 	front, body, _, ok := note_split(text)
@@ -351,7 +353,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		for x in JOB_KEYS do if x == k do known = true
 		if !known do bad(&d, fmt.tprintf("%s: not a job setting (check the spelling; see docs/ATLAS.md §3.1)", k))
 	}
-	for k in keys do if vals[k].is_list && k != "touches" && k != "tags" && k != "aliases" do bad(&d, fmt.tprintf("%s: a list where one value is expected", k))
+	for k in keys do if vals[k].is_list && k != "touches" && k != "tags" && k != "aliases" && k != "script_env" do bad(&d, fmt.tprintf("%s: a list where one value is expected", k))
 
 	id, _ := str(vals, "id")
 	if id == "" do bad(&d, "id: missing (a short stable id, e.g. id: 7f3a2c)")
@@ -436,13 +438,57 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		d.max_turns = max(n, 0)
 	}
 
+	// the script (jobs_script.odin): ## Script, or ## Check (its old name)
+	if st, _ := str(vals, "script_timeout"); st != "" {
+		s := parse_duration(st)
+		if s <= 0 do bad(&d, `script_timeout: e.g. "5m", "90s", "1h"`)
+		d.script_timeout = max(s, 0)
+	}
+	if v, has := vals["script_env"]; has {
+		list := v.is_list ? v.list : (v.s != "" ? []string{v.s} : nil)
+		out := make([]string, len(list))
+		for x, i in list {
+			if !env_name_valid(x) do bad(&d, fmt.tprintf("script_env: %q is not an environment variable name", x))
+			else if strings.has_prefix(x, "DECKHAND_") || strings.has_prefix(x, "PI_DESK_") do bad(&d, fmt.tprintf("script_env: %s is Deckhand's own (never passed to a script)", x))
+			out[i] = strings.clone(x)
+		}
+		d.script_env = out
+	}
+	ra, _ := str(vals, "run_agent")
+	switch ra {
+	case "", "changed": d.agent_always = false
+	case "always":      d.agent_always = true
+	case:               bad(&d, "run_agent: changed or always")
+	}
+	script_sec, has_script := note_section(body, "script")
+	check_sec, has_check := note_section(body, "check")
+	if has_script && has_check do bad(&d, "## Script and ## Check: keep one (## Check is the old name of ## Script)")
+	if !has_script do script_sec = check_sec
+	d.script = strings.clone(note_fenced(script_sec))
+	if (has_script || has_check) && d.script == "" do append(&warns, fmt.tprintf("## %s has no fenced command: nothing runs before the prompt", has_script ? "Script" : "Check"))
+	if d.script == "" && (st_set(vals, "script_timeout") || st_set(vals, "script_env") || st_set(vals, "run_agent")) do append(&warns, "script_timeout, script_env and run_agent do nothing without a ## Script command")
+
 	prompt, _ := note_section(body, "prompt")
 	d.prompt = strings.clone(strings.trim_space(prompt))
-	check_sec, has_check := note_section(body, "check")
-	if has_check do d.check = strings.clone(note_fenced(check_sec))
-	if d.prompt == "" do bad(&d, "## Prompt is empty")
-	if d.check != "" do append(&warns, "## Check is not run yet (a later Deckhand step): the prompt runs every time")
+	if d.prompt == "" && d.script == "" do bad(&d, "## Prompt is empty")
+	d.warnings = warns[:]
 	return
+}
+
+@(private = "file")
+st_set :: proc(vals: map[string]Fm_Value, k: string) -> bool {
+	v, has := vals[k]
+	return has && (v.is_list ? len(v.list) > 0 : v.s != "")
+}
+
+// An environment variable name: [A-Za-z_][A-Za-z0-9_]*.
+env_name_valid :: proc(s: string) -> bool {
+	if s == "" do return false
+	for c, i in s {
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')
+		if !ok do return false
+	}
+	return true
 }
 
 // ---- writing the note (Deckhand's parts only) ----
@@ -781,7 +827,7 @@ note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool)
 	return out, true
 }
 
-// Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Check, ## Recent runs).
+// Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Script, ## Check, ## Recent runs).
 note_known_heading :: proc(line: string) -> bool {
 	n := h2(line)
 	return n != "" && known_section(n)

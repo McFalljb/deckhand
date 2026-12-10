@@ -112,6 +112,13 @@ Job_Run :: struct {
 	tree:         [dynamic]posix.pid_t, // pi's descendants seen at the stop (SIGKILLed with it)
 	exit_code:    int, // set by the reader at the end
 	spawn_error:  string,
+	// the ## Script stage (jobs_script.odin)
+	script:       Job_Script,
+	script_phase: bool, // the script runs (r.th is its worker); job_finish takes it from there
+	agent_started: i64, // wall clock pi started (its timeout counts from there)
+	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
+	outcome_headline: string,
+	outcome_summary:  string, // the report's Summary ("" = the headline)
 }
 
 RUN_KILL_AFTER :: 5 * time.Second
@@ -264,7 +271,7 @@ run_watch :: proc(r: ^Job_Run, now: i64) {
 		return
 	}
 	if r.stall > 0 && time.duration_seconds(time.tick_since(last)) >= f64(r.stall) do run_stop(r, .Stalled)
-	else if r.timeout > 0 && now - r.started >= r.timeout do run_stop(r, .Timeout)
+	else if r.timeout > 0 && now - max(r.started, r.agent_started) >= r.timeout do run_stop(r, .Timeout)
 }
 
 @(private = "file")
@@ -453,6 +460,10 @@ run_free :: proc(r: ^Job_Run) {
 	delete(r.final_text)
 	delete(r.error_text)
 	delete(r.spawn_error)
+	job_script_free(&r.script)
+	delete(r.outcome)
+	delete(r.outcome_headline)
+	delete(r.outcome_summary)
 	for b in r.blocked {
 		delete(b.tool)
 		delete(b.command)

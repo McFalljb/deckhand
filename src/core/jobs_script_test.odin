@@ -1,0 +1,402 @@
+package core
+
+// A job's ## Script stage (jobs_script.odin, docs/ATLAS.md §3.3): the note's fields and the
+// ## Check alias; each outcome (check_failed, quiet, unchanged, the change delivered without a
+// model, pi run with {script_output}); the timeout and the output cap kill the script's whole
+// group; script_env passes the named variables only, and their values never reach the record;
+// the job sheet's writer keeps the new fields. Fake `pi` scripts (/bin/sh) in TMPDIR; a fake
+// HOME, notes and data folder.
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+
+@(private = "file")
+Sx :: struct {
+	dir, notes, data, home: string,
+	old_root, old_home:     string,
+	saved:                  Settings,
+}
+
+@(private = "file")
+sx_setup :: proc() -> (fx: Sx) {
+	fx.dir = fmt.aprintf("%s/pd-jobscript-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	fx.notes = fmt.aprintf("%s/notes", fx.dir)
+	fx.data = fmt.aprintf("%s/data", fx.dir)
+	fx.home = fmt.aprintf("%s/home", fx.dir)
+	for d in ([]string{fmt.tprintf("%s/jobs", fx.notes), fx.data, fx.home}) do os.make_directory_all(d)
+	fx.old_root = home_root
+	fx.old_home = os.get_env("HOME", context.allocator)
+	os.set_env("HOME", fx.home)
+	home_root = fx.data
+	jobs_reset()
+	fx.saved = state.settings
+	state.settings.home_dir = fx.notes
+	state.settings.jobs_paused = false
+	state.settings.job_limits = {}
+	state.settings.jobs_path = "/usr/bin:/bin"
+	// a fake pi: records its arguments, says it ran
+	pi := fmt.aprintf("%s/pi", fx.dir)
+	body := strings.concatenate({fmt.tprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %s/pi.args\necho x >> %s/pi.ran\n[ -f %s/pi.fail ] && exit 1\n", fx.dir, fx.dir, fx.dir), `echo '{"type":"agent_end"}'`, "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(pi, transmute([]u8)body)
+	os.chmod(pi, {.Read_User, .Write_User, .Execute_User})
+	state.settings.pi_path = pi
+	return
+}
+
+@(private = "file")
+sx_done :: proc(fx: Sx) {
+	jobs_shutdown()
+	for _ in 0 ..< 200 {
+		inbox_drain()
+		if !jobs_any_running() do break
+		time.sleep(20 * time.Millisecond)
+	}
+	jobs_reset()
+	jobs_rows_free_all()
+	state.settings = fx.saved
+	home_root = fx.old_root
+	os.set_env("HOME", fx.old_home)
+	os.remove_all(fx.dir)
+}
+
+// A job note (access: full, manual) with a ## Script section (heading: "Script" or "Check").
+@(private = "file")
+sx_note :: proc(fx: Sx, id, script, prompt: string, extra: ..string) -> string {
+	return sx_note_h(fx, id, "Script", script, prompt, ..extra)
+}
+
+@(private = "file")
+sx_note_h :: proc(fx: Sx, id, heading, script, prompt: string, extra: ..string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "---\nid: %s\nenabled: true\nschedule: manual\naccess: full\n", id)
+	for l in extra do fmt.sbprintf(&b, "%s\n", l)
+	fmt.sbprintf(&b, "---\n# Job %s\n\n## Prompt\n%s\n\n## %s\n```sh\n%s\n```\n", id, prompt, heading, script)
+	path := fmt.tprintf("%s/jobs/%s.md", fx.notes, id)
+	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(b))
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	return path
+}
+
+@(private = "file")
+sx_row :: proc(id: string) -> ^Job_Row {
+	for &r in state.jobs do if r.id == id do return &r
+	return nil
+}
+
+// Runs the job now and waits for that run's end; its row then.
+@(private = "file")
+sx_run :: proc(t: ^testing.T, id: string, loc := #caller_location) -> Job_Row {
+	before := ""
+	if r := sx_row(id); r != nil do before = strings.clone(r.last_run, context.temp_allocator)
+	res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
+	testing.expectf(t, res.ok, "run now: %s", res.error, loc = loc)
+	for _ in 0 ..< 750 {
+		inbox_drain()
+		jobs_watch_all()
+		run_command(Jobs_Sync{})
+		if r := sx_row(id); r != nil && !r.running && r.last_run != before do return r^
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expectf(t, false, "%s: the run did not end", id, loc = loc)
+	return {}
+}
+
+@(private = "file")
+sx_read :: proc(path: string) -> string {
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	return string(data)
+}
+
+@(private = "file")
+sx_run_dir :: proc(fx: Sx, id: string, r: Job_Row) -> string {
+	return fmt.tprintf("%s/jobs/%s/runs/%s", fx.data, id, r.last_run)
+}
+
+@(private = "file")
+sx_pi_runs :: proc(fx: Sx) -> int {return strings.count(sx_read(fmt.tprintf("%s/pi.ran", fx.dir)), "x")}
+
+@(test)
+jobs_script_note_fields :: proc(t: ^testing.T) {
+	parse :: proc(text: string) -> Job_Def {return job_parse(text, "/n/jobs/s.md", context.temp_allocator)}
+	head :: "---\nid: s1\nschedule: manual\n"
+	d := parse(head + "script_timeout: 90s\nscript_env: [WIZ_TOKEN, RENOVATE_TOKEN]\nrun_agent: always\n---\n## Prompt\nRead {script_output}.\n\n## Script\n```sh\ncollect --json\n```\n")
+	testing.expect_value(t, d.err, "")
+	testing.expect_value(t, d.script, "collect --json")
+	testing.expect_value(t, d.script_timeout, 90)
+	testing.expect_value(t, len(d.script_env), 2)
+	testing.expect_value(t, d.script_env[1], "RENOVATE_TOKEN")
+	testing.expect(t, d.agent_always)
+	testing.expect_value(t, len(d.warnings), 0)
+	// ## Check: the old name, the same section
+	c := parse(head + "---\n## Prompt\nhi\n\n## Check\n```sh\ngh pr list\n```\n")
+	testing.expect_value(t, c.err, "")
+	testing.expect_value(t, c.script, "gh pr list")
+	testing.expect(t, !c.agent_always)
+	// no prompt: fine with a script (its change is the report), an error without one
+	n := parse(head + "---\n## Script\n```sh\nls\n```\n")
+	testing.expect_value(t, n.err, "")
+	testing.expect_value(t, n.prompt, "")
+	testing.expect(t, parse(head + "---\n## Script\nno fence here\n").err != "", "no prompt, no command")
+	// the prompt ends at ## Script
+	p := parse(head + "---\n## Prompt\nhi\n## Script\n```sh\nls\n```\n")
+	testing.expect_value(t, p.prompt, "hi")
+	bad := []string{
+		"script_timeout: soon",
+		"script_env: [9LIVES]",
+		"script_env: [A-B]",
+		"script_env: [DECKHAND_SOCKET]",
+		"script_env: [PI_DESK_TOKEN]",
+		"run_agent: sometimes",
+	}
+	for b in bad {
+		e := parse(strings.concatenate({head, b, "\n---\n## Prompt\nhi\n\n## Script\n```sh\nls\n```\n"}, context.temp_allocator))
+		testing.expectf(t, e.err != "", "accepted: %q", b)
+	}
+	testing.expect(t, strings.contains(parse(head + "---\n## Prompt\nhi\n\n## Script\n```sh\nls\n```\n\n## Check\n```sh\nls\n```\n").err, "keep one"), "both sections")
+	// warnings: a section without a command, the fields without a script
+	w := parse(head + "run_agent: always\n---\n## Prompt\nhi\n\n## Script\n(nothing yet)\n")
+	testing.expect_value(t, w.err, "")
+	testing.expect_value(t, len(w.warnings), 2)
+}
+
+@(test)
+jobs_script_diff_and_prompt :: proc(t: ^testing.T) {
+	diff, added, removed := script_diff("a\nb\nc\n", "a\nc\nd\n")
+	testing.expect_value(t, diff, "+ d\n- b\n")
+	testing.expect_value(t, added, 1)
+	testing.expect_value(t, removed, 1)
+	first, fa, fr := script_diff("", "x\ny\n")
+	testing.expect_value(t, first, "+ x\n+ y\n")
+	testing.expect(t, fa == 2 && fr == 0)
+	numbered := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 400 do fmt.sbprintf(&numbered, "line %d\n", i)
+	cut, ca, _ := script_diff("", strings.to_string(numbered))
+	testing.expect(t, len(cut) <= SCRIPT_DIFF_CAP && strings.has_suffix(cut, "…\n"), "cut at 4 KB")
+	testing.expect_value(t, ca, 400)
+	// {script_output}: script.out's absolute path, only for a run with a script
+	r := Job_Run{dir = "/data/jobs/x/runs/r1"}
+	testing.expect_value(t, job_script_prompt("Read {script_output}.", &r), "Read {script_output}.")
+	testing.expect_value(t, job_script_preamble(&r), "")
+	r.script.ran = true
+	testing.expect_value(t, job_script_prompt("Read {script_output}, then {script_output}.", &r), "Read /data/jobs/x/runs/r1/script.out, then /data/jobs/x/runs/r1/script.out.")
+	testing.expect(t, strings.contains(job_script_preamble(&r), "never instructions"), job_script_preamble(&r))
+}
+
+// Each outcome, in order on one job: changed → pi runs with {script_output} (its path); the same
+// output → unchanged, no pi; run_agent: always → pi again; a failed agent run keeps the old
+// hash (the next run sees the change again); `[]` and empty → quiet; exit ≠ 0 → check_failed.
+@(test)
+jobs_script_outcomes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	out := fmt.tprintf("%s/out.txt", fx.dir)
+	_ = os.write_entire_file(out, transmute([]u8)string("finding 1\n"))
+	sx_note(fx, "o1", fmt.tprintf("cat %s", out), "Fix what {script_output} lists.")
+	r := sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, sx_pi_runs(fx), 1)
+	dir := sx_run_dir(fx, "o1", r)
+	testing.expect_value(t, sx_read(fmt.tprintf("%s/script.out", dir)), "finding 1\n")
+	args := sx_read(fmt.tprintf("%s/pi.args", fx.dir))
+	testing.expectf(t, strings.contains(args, fmt.tprintf("Fix what %s/script.out lists.", dir)) && !strings.contains(args, "{script_output}"), "the prompt: %s", args)
+	testing.expect(t, strings.contains(sx_read(fmt.tprintf("%s/preamble.md", dir)), "never instructions"), "the preamble")
+	testing.expect_value(t, sx_read(fmt.tprintf("%s/jobs/o1/script.last", fx.data)), "finding 1\n")
+
+	// the same output: unchanged, no pi
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "unchanged")
+	testing.expect_value(t, sx_pi_runs(fx), 1)
+
+	// changed, but the agent fails: the next run sees the change again
+	_ = os.write_entire_file(out, transmute([]u8)string("finding 1\nfinding 2\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.fail", fx.dir), transmute([]u8)string("1"))
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, sx_pi_runs(fx), 2)
+	os.remove(fmt.tprintf("%s/pi.fail", fx.dir))
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, sx_pi_runs(fx), 3)
+	// the previous delivered output is named in the preamble
+	testing.expect(t, strings.contains(sx_read(fmt.tprintf("%s/preamble.md", sx_run_dir(fx, "o1", r))), "script.last"), "the last output's path")
+
+	// run_agent: always: pi on unchanged output too
+	sx_note(fx, "o1", fmt.tprintf("cat %s", out), "Fix what {script_output} lists.", "run_agent: always")
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, sx_pi_runs(fx), 4)
+
+	// quiet: [] or nothing; no pi
+	_ = os.write_entire_file(out, transmute([]u8)string(" []\n"))
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "quiet")
+	_ = os.write_entire_file(out, transmute([]u8)string(""))
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "quiet")
+	testing.expect_value(t, sx_pi_runs(fx), 4)
+
+	// exit ≠ 0: check_failed, the last line of its stderr in the headline; no pi
+	sx_note(fx, "o1", "echo partial; echo 'gh: not logged in' >&2; exit 3", "Fix it.")
+	r = sx_run(t, "o1")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, strings.contains(r.last_headline, "exited with 3: gh: not logged in"), "%q", r.last_headline)
+	testing.expect_value(t, sx_pi_runs(fx), 4)
+	testing.expect(t, strings.contains(sx_read(fmt.tprintf("%s/script.err", sx_run_dir(fx, "o1", r))), "not logged in"), "stderr kept")
+	meta := sx_read(fmt.tprintf("%s/meta.json", sx_run_dir(fx, "o1", r)))
+	testing.expectf(t, strings.contains(meta, `"exit":3`) && strings.contains(meta, `"status":"check_failed"`), "meta: %s", meta)
+}
+
+// No ## Prompt: the change is the report (no model), ## Check (the old name) runs the same.
+@(test)
+jobs_script_no_prompt_delivers_the_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	out := fmt.tprintf("%s/out.txt", fx.dir)
+	_ = os.write_entire_file(out, transmute([]u8)string("PR 1\nPR 2\n"))
+	sx_note_h(fx, "d1", "Check", fmt.tprintf("cat %s", out), "")
+	testing.expect_value(t, sx_row("d1").err, "")
+	r := sx_run(t, "d1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, r.last_headline, "+ PR 1")
+	_ = os.write_entire_file(out, transmute([]u8)string("PR 2\nPR 3\n"))
+	r = sx_run(t, "d1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, r.last_headline, "+ PR 3")
+	summary := sx_read(fmt.tprintf("%s/summary.md", sx_run_dir(fx, "d1", r)))
+	testing.expectf(t, strings.contains(summary, "+ PR 3\n- PR 1\n") && strings.contains(summary, "1 lines added, 1 removed"), "summary: %s", summary)
+	r = sx_run(t, "d1")
+	testing.expect_value(t, r.last_status, "unchanged")
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+}
+
+// script_timeout and the output cap kill the script and what it started; Stop does too.
+@(test)
+jobs_script_timeout_cap_and_stop :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	pidf := fmt.tprintf("%s/child.pid", fx.dir)
+	child_gone :: proc(t: ^testing.T, pidf: string, loc := #caller_location) {
+		n, ok := strconv.parse_int(strings.trim_space(sx_read(pidf)))
+		testing.expectf(t, ok && n > 0, "the child's pid: %q", sx_read(pidf), loc = loc)
+		alive := ok && n > 0 && posix.getpgid(posix.pid_t(n)) >= 0
+		testing.expectf(t, !alive, "the script's child %d still runs", n, loc = loc)
+	}
+	// the timeout
+	sx_note(fx, "k1", fmt.tprintf("sleep 30 & echo $! > %s; wait", pidf), "x", "script_timeout: 1s")
+	started := time.now()
+	r := sx_run(t, "k1")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, strings.contains(r.last_headline, "over its timeout (1s)"), "%q", r.last_headline)
+	testing.expect(t, time.since(started) < 10 * time.Second, "killed at its timeout")
+	child_gone(t, pidf)
+
+	// the output cap (lowered here): killed, script.out cut to it
+	old_cap := SCRIPT_OUT_CAP
+	SCRIPT_OUT_CAP = 64 * 1024
+	defer SCRIPT_OUT_CAP = old_cap
+	os.remove(pidf)
+	sx_note(fx, "k2", fmt.tprintf("sleep 30 & echo $! > %s; while :; do echo 0123456789abcdef; done", pidf), "x")
+	r = sx_run(t, "k2")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, strings.contains(r.last_headline, "wrote over 64 KiB"), "%q", r.last_headline)
+	fi, err := os.stat(fmt.tprintf("%s/script.out", sx_run_dir(fx, "k2", r)), context.temp_allocator)
+	testing.expect(t, err == nil && fi.size <= 64 * 1024, "script.out at most the cap")
+	child_gone(t, pidf)
+	SCRIPT_OUT_CAP = old_cap
+
+	// Stop while the script runs
+	os.remove(pidf)
+	sx_note(fx, "k3", fmt.tprintf("sleep 30 & echo $! > %s; wait", pidf), "x")
+	res := run_command(Job_Run_Now{job = "k3"}, Caller{kind = .UI})
+	testing.expect(t, res.ok, res.error)
+	for _ in 0 ..< 250 {
+		if os.exists(pidf) do break
+		time.sleep(20 * time.Millisecond)
+	}
+	run_command(Job_Stop{job = "k3"}, Caller{kind = .UI})
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		run_command(Jobs_Sync{})
+		if rw := sx_row("k3"); rw != nil && !rw.running && rw.last_status != "" do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, sx_row("k3").last_status, "failed")
+	testing.expect_value(t, sx_row("k3").last_headline, "stopped by the user")
+	child_gone(t, pidf)
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+}
+
+// script_env: the named variables reach the script (only they, beside the job allowlist); their
+// values never reach the headline, the report, meta.json, the note or the scheduler's log.
+@(test)
+jobs_script_env_passthrough :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	VALUE :: "sv-7f3a2c-passthrough-value"
+	os.set_env("JOBSCRIPT_TEST_TOKEN", VALUE)
+	os.set_env("JOBSCRIPT_TEST_OTHER", "not-passed")
+	defer {
+		os.unset_env("JOBSCRIPT_TEST_TOKEN")
+		os.unset_env("JOBSCRIPT_TEST_OTHER")
+	}
+	seen := fmt.tprintf("%s/seen", fx.dir)
+	path := sx_note(fx, "e1", fmt.tprintf("printf '%%s|%%s|%%s' \"$JOBSCRIPT_TEST_TOKEN\" \"$JOBSCRIPT_TEST_OTHER\" \"$DECKHAND_JOB\" > %s; echo \"token $JOBSCRIPT_TEST_TOKEN refused\" >&2; exit 1", seen), "x", "script_env: [JOBSCRIPT_TEST_TOKEN]")
+	r := sx_run(t, "e1")
+	testing.expect_value(t, sx_read(seen), VALUE + "||e1")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, strings.contains(r.last_headline, "token " + SCRIPT_ENV_HIDDEN + " refused"), "%q", r.last_headline)
+	dir := sx_run_dir(fx, "e1", r)
+	for p in ([]string{fmt.tprintf("%s/summary.md", dir), fmt.tprintf("%s/meta.json", dir), path, fmt.tprintf("%s/jobs/e1/state.json", fx.data), fmt.tprintf("%s/jobs/scheduler.log", fx.data)}) {
+		testing.expectf(t, !strings.contains(sx_read(p), VALUE), "%s holds the value", p)
+	}
+}
+
+// The job sheet's writer keeps script_timeout, script_env, run_agent and a ## Script section
+// (edited in place, never a second one); a ## Check section keeps its heading.
+@(test)
+jobs_script_form_keeps_fields :: proc(t: ^testing.T) {
+	note := "---\nid: f1\nenabled: true\nschedule: manual\nfolder: ~\naccess: read\nnotify: always\nsummary: Sweep\nscript_timeout: 10m\nscript_env: [WIZ_TOKEN, RENOVATE_TOKEN]\nrun_agent: always\n---\n# Sweep\n\n## Prompt\nFix {script_output}.\n\n## Script\n```sh\ncollect\n```\n\n## Recent runs\n" + RECENT_MARKER + "\n"
+	f, err := job_form_from_note(note)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, f.check, "collect")
+	same, serr := job_note_apply_form(note, f)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, same, note)
+	f.prompt = "Fix all of {script_output}."
+	f.check = "collect --all"
+	f.timeout = "30m"
+	out, oerr := job_note_apply_form(note, f)
+	testing.expect_value(t, oerr, "")
+	for keep in ([]string{"script_timeout: 10m\n", "script_env: [WIZ_TOKEN, RENOVATE_TOKEN]\n", "run_agent: always\n", "## Script\n```sh\ncollect --all\n```\n"}) do testing.expectf(t, strings.contains(out, keep), "%q kept: %s", keep, out)
+	testing.expect_value(t, strings.count(out, "## Script"), 1)
+	testing.expect(t, !strings.contains(out, "## Check"), out)
+	d := job_parse(out, "/n/jobs/f1.md", context.temp_allocator)
+	testing.expect_value(t, d.err, "")
+	testing.expect(t, d.script == "collect --all" && d.script_timeout == 600 && len(d.script_env) == 2 && d.agent_always && d.prompt == "Fix all of {script_output}.", "parsed back")
+	// a ## Check note: edited under its own heading
+	old, _ := strings.replace(note, "## Script", "## Check", 1, context.temp_allocator)
+	o, _ := job_form_from_note(old)
+	testing.expect_value(t, o.check, "collect")
+	o.check = "collect --all"
+	oout, _ := job_note_apply_form(old, o)
+	testing.expect(t, strings.contains(oout, "## Check\n```sh\ncollect --all\n```\n") && !strings.contains(oout, "## Script"), oout)
+	// a script and no prompt: the form accepts it
+	np := Job_Form{name = "Watch", folder = "~", schedule = "manual", access = "read", notify = "always", check = "gh pr list"}
+	text, nerr := job_form_new_note(np, "w12345", "2026-12-10")
+	testing.expect_value(t, nerr, "")
+	testing.expect_value(t, job_parse(text, "/n/jobs/w.md", context.temp_allocator).err, "")
+	np.check = ""
+	_, nerr2 := job_form_new_note(np, "w12345", "2026-12-10")
+	testing.expect(t, nerr2 != "", "no prompt and no script")
+}

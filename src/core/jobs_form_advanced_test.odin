@@ -1,6 +1,6 @@
 package core
 
-// The job sheet's Advanced fields (PR 6): enabled, touches, worktree and the ## Check block round
+// The job sheet's Advanced fields (PR 6): enabled, touches, worktree and the ## Script block round
 // trip through job_form_new_note / job_note_apply_form / job_form_from_note; a new job is always
 // written enabled: true; a note without an enabled line reads as disabled (as job_parse); the web
 // form (Job_Draft), which does not show these fields, keeps them as the note has them.
@@ -16,11 +16,11 @@ jobs_form_advanced_fields_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "\nenabled: true\n"), text)
 	testing.expect(t, strings.contains(text, "\ntouches: [src/, docs/]\n"), text)
 	testing.expect(t, strings.contains(text, "\nworktree: false\n"), text)
-	testing.expect(t, strings.contains(text, "## Check\n```sh\nmake test\n```"), text)
+	testing.expect(t, strings.contains(text, "## Script\n```sh\nmake test\n```"), text)
 	d := job_parse(text, "/n/jobs/adv.md", context.temp_allocator)
 	testing.expect_value(t, d.err, "")
 	testing.expect(t, d.enabled, "a new job runs")
-	testing.expect_value(t, d.check, "make test")
+	testing.expect_value(t, d.script, "make test")
 	testing.expect_value(t, len(d.touches), 2)
 
 	g, gerr := job_form_from_note(text)
@@ -41,12 +41,12 @@ jobs_form_advanced_fields_round_trip :: proc(t: ^testing.T) {
 	on, _ := job_note_apply_form(off, h)
 	testing.expect(t, strings.contains(on, "\nenabled: true\n"), on)
 
-	// clearing the check drops the ## Check block; changing touches rewrites the list
+	// clearing the script drops the ## Script block; changing touches rewrites the list
 	h.check = ""
 	h.touches = "lib/"
 	cleared, cerr := job_note_apply_form(on, h)
 	testing.expect_value(t, cerr, "")
-	testing.expect(t, !strings.contains(cleared, "## Check"), cleared)
+	testing.expect(t, !strings.contains(cleared, "## Script"), cleared)
 	testing.expect(t, strings.contains(cleared, "\ntouches: [lib/]\n"), cleared)
 	testing.expect(t, strings.contains(cleared, "## Recent runs"), "the runs section stays")
 

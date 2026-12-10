@@ -9,36 +9,30 @@ package core
 // run ends, whatever ended it (job_finish; jobs_shutdown at once for quit and a core's handover),
 // and a command from a run that has ended is refused.
 //
-// What a job caller is (every rule keys on Caller.job_run, never on the token):
-//   - never more than a control caller: caller_may as for any .Control, and no as_mod downgrade;
+// What a job caller is (every rule keys on Caller.job_run, never on the token): the same control
+// connection Atlas has (caller_may, confirmation policy, memory and Home as for any unbound
+// .Control caller), with the plan's rules on top:
+//   - no as_mod downgrade, and this machine only (a command routed to another machine's core
+//     would be a plain control caller there);
 //   - no jobs from jobs (Decision 2): every command that creates, edits, deletes, runs, stops or
-//     pauses jobs is refused (job_command), and so is a file write that is, is inside or holds
-//     the notes folder's jobs/ (job_caller_write_allowed, from fs_check_write and fs_copy's target;
-//     save_file);
-//   - no self-improvement (ATLAS §6: a job's memory is queued for review): no command that writes
-//     memory, skills, rules, instructions, harness overlays or mods (JOB_SELF_COMMANDS), and it is
-//     never Atlas for memory's scope (memory_caller_is_atlas);
-//   - not Atlas's, nor the user's sessions: no start_home or set_home, nothing that names the Home
-//     session, and text, prompts, keys or clicks only into sessions this run opened
-//     (job_caller_target_refusal, JOB_INPUT_COMMANDS);
-//   - each of its commands is activity for the run's stall watchdog (job_caller_refusal);
+//     pauses jobs is refused (job_command; list_commands leaves them out), and so is a file write
+//     that is, is inside or holds the notes folder's jobs/ (job_caller_write_allowed, from
+//     fs_check_write and fs_copy's target; save_file);
 //   - it never parks: a command that would ask the user answers needs_confirmation_unattended at
-//     once (confirm_gate), and the run lists it under "Needs you"; where a control caller may
-//     confirm its own token (trusted), it goes on, and the run lists it under "Done without
-//     asking (trusted)";
+//     once (confirm_gate), and the run lists it under "Needs you"; where the user's policy lets a
+//     control caller confirm its own token (trusted) or not ask (auto), it goes on as Atlas's would;
+//   - each of its commands is activity for the run's stall watchdog (job_caller_refusal);
 //   - attribution: every command event says caller_job and caller_run (also when the command
-//     finishes after its run ended: job_ended); a session or project a command of its creates
-//     (its created_id; never a project's Files session) carries origin_job / origin_run (the
-//     sidebar's "from job X"), and the run's record lists what it opened (meta.json opened[],
-//     summary.md "## Opened").
+//     finishes after its run ended: job_ended); the memory ledger's writer is job:<id>
+//     (memory_who_label); a session or project a command of its creates (its created_id; never a
+//     project's Files session) carries origin_job / origin_run (the sidebar's "from job X"), and
+//     the run's record lists what it opened (meta.json opened[], summary.md "## Opened").
 //
 // For core code acting for a run (a handoff that opens sessions without a model): run commands as
 // job_caller(r), or call job_run_opened(r, session = id) after opening one as .Internal.
 
-import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
-import "core:reflect"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -51,10 +45,9 @@ JOB_OPENED_MAX :: 200
 JOB_ASKED_MAX :: 20
 
 // Appended to a full run's preamble when its connection is set up.
-JOB_CONTROL_PREAMBLE :: `- You have Deckhand control: the desk tools (desk_state, desk_run, desk_prompt, desk_wait). You may open projects and sessions in Deckhand with them; each is marked as opened by this job and listed in this run's report. Sessions you open keep running after this run exits.
+JOB_CONTROL_PREAMBLE :: `- You have Deckhand control, as Atlas does: the desk tools (desk_state, desk_run, desk_prompt, desk_wait). You may open projects and sessions in Deckhand and prompt sessions with them; what you open is marked as opened by this job and listed in this run's report. Sessions you open keep running after this run exits.
 - Nobody can confirm anything for you: a Deckhand command that needs the user's confirmation is refused at once (needs_confirmation_unattended) and listed under "## Needs you" for you. Do not retry it.
-- You can prompt, type into or click in only the sessions this run opened; never Atlas's Home session or the user's other sessions.
-- Through Deckhand you cannot create, edit, delete, run, stop or pause jobs, nor write in the jobs folder, nor write memory, skills, rules, instructions, harness overlays or mods (your memory is queued for review).
+- Through Deckhand you cannot create, edit, delete, run, stop or pause jobs, nor write in the jobs folder.
 `
 
 Job_Opened :: struct {
@@ -134,50 +127,13 @@ job_command_type :: proc(type: string) -> bool {
 	return false
 }
 
-// The commands that write memory, skills, rules, instructions, harness overlays or mods: a job's
-// connection never does (ATLAS §6: its memory goes to memory-pending.json for review; a proposed
-// mod could run processes, so jobs, on the Free dial). From command_table.odin: every command such
-// a caller could otherwise send (Anyone, Own_Session) that writes one of them. A test checks that
-// every command of those names is in this list or known to be harmless.
-JOB_SELF_COMMANDS := [?]string{
-	"memory_write", "remember", "memory_rebuild", "papercut_report",
-	"skill_write", "skill_record_use", "skill_set_scope", "skill_trust_assets", "skill_adopt", "skills_adopt_all", "skills_trust_all",
-	"rule_propose", "instructions_set", "instructions_adopt", "policy_trigger_record",
-	"harness_overlay_set", "harness_overlay_remove", "mod_propose",
-}
-// Atlas's Home session: a job's connection never starts, shows or uses it (Atlas may create jobs).
-JOB_HOME_COMMANDS := [?]string{"start_home", "set_home"}
-// The commands that put text, prompts, keys, clicks or a panel's action into a tab: a job's
-// connection only into sessions its run opened (job_caller_target_refusal).
-JOB_INPUT_COMMANDS := [?]string{
-	"pi_prompt", "claude_prompt", "send_text", "pi_tab_send", "pi_reload", "pi_restart", "claude_restart",
-	"comments_send_now", "comments_clear", "comment_edit", "comment_delete", "comment_resolve",
-	"app_input", "app_call", "markdown_link",
-	"browser_open", "browser_navigate", "browser_back", "browser_forward", "browser_reload", "browser_stop",
-	"browser_click", "browser_type", "browser_press", "browser_scroll", "browser_select", "browser_hover", "browser_upload",
-}
-
-JOB_SELF_REFUSED :: "a job run cannot write memory, skills, rules, instructions, harness overlays or mods (its memory is queued for review)"
-JOB_HOME_REFUSED :: "a job run cannot start or use Atlas's Home session"
-JOB_INPUT_REFUSED :: "a job run can prompt or send input only to sessions it opened"
-
 job_command :: proc(cmd: Command) -> bool {return job_command_type(command_type(cmd))}
 
-// Why a job caller may never send a command of this type ("" = it may): caller_may and
-// list_commands leave these out.
-job_type_refusal :: proc(type: string) -> string {
-	if job_command_type(type) do return "a job run cannot create, edit, delete, run, stop or pause jobs"
-	for x in JOB_SELF_COMMANDS do if x == type do return JOB_SELF_REFUSED
-	for x in JOB_HOME_COMMANDS do if x == type do return JOB_HOME_REFUSED
-	return ""
-}
-
-// Why run_command refuses a job caller's command ("" = it does not): its run ended, a job, self-
-// improvement or Home command (job_type_refusal), a target that is not the run's
-// (job_caller_target_refusal), or one for another machine (there it would be a control caller
-// without these rules, and what it opened not the run's). Every command from a live run, refused
-// or not, is activity: the stall watchdog does not stop a run that waits on a session over its
-// connection.
+// Why run_command refuses a job caller's command ("" = it does not): its run ended, a job command
+// (caller_may refuses those too, so list_commands leaves them out), or one for another machine
+// (there it would be a control caller without these rules, and what it opened not the run's).
+// Every command from a live run, refused or not, is activity: the stall watchdog does not stop a
+// run that waits on a session over its connection.
 job_caller_refusal :: proc(c: Caller, cmd: Command) -> string {
 	if c.job_run == 0 do return ""
 	r, _ := job_run_by_ref(c.job_run)
@@ -185,55 +141,10 @@ job_caller_refusal :: proc(c: Caller, cmd: Command) -> string {
 	sync.lock(&r.mu)
 	r.last_event = time.tick_now()
 	sync.unlock(&r.mu)
-	if why := job_type_refusal(command_type(cmd)); why != "" do return why
-	if why := job_caller_target_refusal(r, cmd); why != "" do return why
+	if job_command(cmd) do return "a job run cannot create, edit, delete, run, stop or pause jobs"
 	no, mixed := command_machine(cmd)
 	if ap, is := cmd.(Add_Project); is do no = ap.machine
 	if no != 0 || mixed do return "a job run acts on this machine only"
-	return ""
-}
-
-// Whether run r opened open session s (job_run_opened).
-job_run_owns :: proc(r: ^Job_Run, s: ^Open_Session) -> bool {
-	if r == nil || s == nil do return false
-	if s.origin_job != "" && s.origin_job == r.job_id && s.origin_run == r.name do return true
-	for o in r.opened do if !o.project && o.id == s.id do return true
-	return false
-}
-
-// A job caller's command that names Atlas's Home session (by a tab, session or comment id), or an
-// input command (JOB_INPUT_COMMANDS) into a session its run did not open: why it is refused.
-@(private = "file")
-job_caller_target_refusal :: proc(r: ^Job_Run, cmd: Command) -> string {
-	type := command_type(cmd)
-	input := false
-	for x in JOB_INPUT_COMMANDS do if x == type do input = true
-	cmd := cmd
-	v := reflect.get_union_variant(cmd)
-	if v.data == nil do return ""
-	st, ok := runtime.type_info_base(type_info_of(v.id)).variant.(runtime.Type_Info_Struct)
-	if !ok do return ""
-	named := false
-	for k in 0 ..< int(st.field_count) {
-		if st.types[k].id != typeid_of(u64) do continue
-		id := (^u64)(uintptr(v.data) + st.offsets[k])^
-		if id == 0 do continue
-		s: ^Open_Session
-		switch st.names[k] {
-		case "tab_id", "tab", "opener":   s, _, _ = find_tab(id)
-		case "session", "session_id":     s = find_session(id)
-		case "comment_id":                s, _, _ = comment_find(id)
-		case "pane", "pane_id":           s, _ = pane_find(id)
-		case:                             continue
-		}
-		if s == nil do continue
-		named = true
-		if s.home do return JOB_HOME_REFUSED
-		if input && !job_run_owns(r, s) do return JOB_INPUT_REFUSED
-	}
-	// an input command that names none of its sessions (none, or no such one): the current
-	// session would be the user's
-	if input && !named do return JOB_INPUT_REFUSED
 	return ""
 }
 
@@ -286,15 +197,6 @@ job_caller_write_allowed :: proc(c: Caller, path: string) -> bool {
 }
 
 JOB_CALLER_WRITE_REFUSED :: "a job run cannot write in the jobs folder"
-
-// A confirmation a job caller did not need because the user's policy trusts control callers for
-// its class (confirm_gate): kept for the run's summary.md "Done without asking (trusted)".
-job_caller_trusted :: proc(c: Caller, summary: string) {
-	r, _ := job_run_by_ref(c.job_run)
-	if r == nil || len(r.trusted) >= JOB_ASKED_MAX do return
-	for a in r.trusted do if a == summary do return
-	append(&r.trusted, strings.clone(summary))
-}
 
 // A confirmation a job caller would need: refused at once, kept for the run's Needs you.
 job_caller_unattended :: proc(c: Caller, summary: string) -> Result {
@@ -413,14 +315,6 @@ job_opened_summary :: proc(b: ^strings.Builder, r: ^Job_Run) {
 	}
 }
 
-// summary.md's "## Done without asking (trusted)": what the user's Trusted policy let its
-// connection do without a confirmation (nothing when none).
-job_trusted_summary :: proc(b: ^strings.Builder, r: ^Job_Run) {
-	if len(r.trusted) == 0 do return
-	strings.write_string(b, "\n## Done without asking (trusted)\n")
-	for a in r.trusted do fmt.sbprintf(b, "- %s\n", one_line(a, context.temp_allocator))
-}
-
 // The sidebar row's tag of s: "from job X" (a job run opened it) before its account's tag, so
 // neither hides the other ("" = none).
 open_session_row_tag :: proc(s: ^Open_Session, account: string) -> string {
@@ -440,6 +334,4 @@ job_run_control_free :: proc(r: ^Job_Run) {
 	delete(r.opened)
 	for a in r.asked do delete(a)
 	delete(r.asked)
-	for a in r.trusted do delete(a)
-	delete(r.trusted)
 }

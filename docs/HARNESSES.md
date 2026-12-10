@@ -119,7 +119,8 @@ skill may still be listed beside it; the Atlas prompt names ours. Jobs run `pi -
 none: the required parts are inert there (each starts only in the interactive TUI), and the
 optional ones are for pi tabs, not jobs (the Settings rows say so). Two exceptions: the optional
 `memory`, and for an `access: full` run the required `desk` with the deckhand-desk skill, which
-starts in JSON mode when `DECKHAND_JOB` is set (its own control connection, ATLAS.md §3.7). A pi known to be older than
+starts in JSON mode when `DECKHAND_JOB` is set (its own control connection, ATLAS.md §3.7; the
+`memory` extension then uses that connection as Atlas's does). A pi known to be older than
 1.4.0 (its version read from its package on disk, never by running it) gets none either: its tabs show a bar ("pi X is older than
 1.4.0…", Copy update command, Dismiss) and so does the setup sheet. Without the integration in the
 build, pi starts without it.

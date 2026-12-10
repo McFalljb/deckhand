@@ -117,7 +117,6 @@ Job_Run :: struct {
 	ref:          u64, // its commands' Caller.job_run (every run has one)
 	opened:       [dynamic]Job_Opened, // sessions and projects it opened
 	asked:        [dynamic]string, // confirmations nobody could give (needs_confirmation_unattended)
-	trusted:      [dynamic]string, // confirmations the user's Trusted policy skipped (confirm_gate)
 }
 
 RUN_KILL_AFTER :: 5 * time.Second

@@ -3719,36 +3719,36 @@ a read job fails with that message instead of starting. `access: full` runs pi w
 would ask you about is blocked instead, and the run reports it under "Needs you".
 
 **Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
-`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own, so it can open projects and
-sessions in Deckhand and prompt them. Read runs get none. That connection:
+`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own. Read runs get none. It is the
+same control connection Atlas has, so a full run can do in Deckhand what Atlas can: open projects
+and sessions, prompt other sessions (Atlas too), and, where your confirmation settings let an agent
+go ahead without asking, write files. The Deckhand commands it sends go through the same checks as
+Atlas's. Only four things differ:
 
-- **is the job's**: every command it sends is recorded as that job's run. A session it opens shows
-  **from job *name*** in the sidebar (before an account's tag), and the run's report lists what
-  it opened under **Opened** (and `meta.json`'s `opened`);
-- **prompts only its own sessions**: it can type, prompt, click or send comments only in sessions
-  this run opened, never in your other sessions, and it cannot start, show or prompt Atlas;
+- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
+  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
+  prompt says so too;
 - **never waits for you**: a command that would ask you to confirm is refused at once
   (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
   nobody answers. What your confirmation settings let an agent do without asking (Auto, or
-  Trusted) goes ahead; the report lists what Trusted let through under **Done without asking
-  (trusted)**;
-- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
-  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
-  prompt says so too. It acts on this Mac only, never on another machine's sessions;
-- **cannot teach itself**: it cannot write memory, skills, rules, instructions, harness overlays
-  or mods through Deckhand;
-- **keeps the run alive while it waits**: waiting on a session it opened counts as activity, so
-  the run is not stopped as stalled; its timeout still applies;
+  Trusted) goes ahead, as it would for Atlas;
+- **this Mac only**: it never acts on another machine's sessions;
 - **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
   or updating), its token is revoked and the connection closed.
 
-What it opens is not part of the run: sessions and tabs it opens run with your normal login
-environment (not the job's), keep running after the run ends, and are not stopped by its
-timeout or limits. Such a session can still write job notes with its own tools; only the job's
-own Deckhand connection is refused, and the job's prompt tells it not to.
+What it does is the job's: every command it sends is recorded as that job's run, its memory writes
+are recorded as the job's, a session it opens shows **from job *name*** in the sidebar (before an
+account's tag), and the run's report lists what it opened under **Opened** (and `meta.json`'s
+`opened`). Waiting on a session counts as activity, so the run is not stopped as stalled; its
+timeout still applies.
 
-A full run's memory writes (`memory_update`) still queue for your approval in the run's folder,
-as every job's do: its Deckhand connection is for sessions and projects, not memory.
+Sessions and tabs it opens are ordinary sessions, not part of the run: they run with your normal
+login environment (not the job's), keep running after the run ends, are not stopped by its timeout
+or limits, and can write memory, skills or job notes with their own tools, like any session.
+
+Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
+caps, recorded as the job's). Read and workspace runs have no connection: their memory writes
+(`memory_update`) queue for your approval in the run's folder, as before.
 
 ## Notifications
 

@@ -167,23 +167,19 @@ The first message on a connection is `hello`:
   (`Caller.job_run`; hello `tab_id` `0`; never in `tokens.json`). Both are revoked and its
   connections hang up when the run ends, whatever ended it (finished, failed, timeout, stopped,
   quit, a core's update handover, a pi that never started); a command from an ended run is refused
-  (`"this job run has ended"`). It is a `control` caller with these differences: no `as_mod`
-  downgrade (`"a job run's token cannot downgrade to a mod caller"`); every command that creates,
-  edits, deletes, runs, stops or pauses jobs is refused (`"a job run cannot create, edit, delete,
-  run, stop or pause jobs"`; `list_commands` leaves them out) and so is a file write under the
-  notes folder's `jobs/`, or one that is or holds that folder under any spelling (`"a job run
-  cannot write in the jobs folder"`); every command that writes memory, skills, rules,
-  instructions, harness overlays or mods is refused (`"a job run cannot write memory, skills,
-  rules, instructions, harness overlays or mods (its memory is queued for review)"`; not listed),
-  and so are `start_home`, `set_home` and any command naming the Home session (`"a job run cannot
-  start or use Atlas's Home session"`); text, prompts, keys and clicks go only to sessions the run
-  opened (`"a job run can prompt or send input only to sessions it opened"`); each command is
-  activity for the run's stall watchdog; it acts on this
-  machine only (`"a job run acts on this machine only"`: nothing routed to another machine's
-  core, where it would be a plain `control` caller); it never parks a
-  confirmation (`needs_confirmation_unattended`, below); and what it does is the job's: its
-  `command` events carry `caller_job` and `caller_run`, a session it opens carries `origin` in
-  the snapshot (only what a command of its created: its `created_id`).
+  (`"this job run has ended"`). It is the same `control` caller Atlas's unbound control token is
+  (what it may send, the confirmation policy for `control`, memory scope, the Home session), with
+  these differences: every command that creates, edits, deletes, runs, stops or pauses jobs is
+  refused (`"a job run cannot create, edit, delete, run, stop or pause jobs"`; `list_commands`
+  leaves them out), and so is a file write into the notes folder's `jobs/`, or one that is or
+  holds that folder under any spelling (`"a job run cannot write in the jobs folder"`); it never
+  parks a confirmation (`needs_confirmation_unattended`, below); it acts on this machine only
+  (`"a job run acts on this machine only"`: nothing routed to another machine's core, where it
+  would be a plain `control` caller); and no `as_mod` downgrade (`"a job run's token cannot
+  downgrade to a mod caller"`). Each command is activity for the run's stall watchdog. What it
+  does is the job's: its `command` events carry `caller_job` and `caller_run`, its memory
+  ledger entries are `job:<id>`'s, and a session it opens carries `origin` in the snapshot (only
+  what a command of its created: its `created_id`).
 - **Tokens that outlive the core** (`keep_sessions`, on by default). A pi or Claude process kept
   running by the session holder across a core restart or update keeps its token. With the setting on,
   the tokens of tabs whose process runs in the holder (sha256 hashes only, never a token), each

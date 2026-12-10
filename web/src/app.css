@@ -1090,6 +1090,9 @@ a { color: inherit; }
 .job-detail-head { margin-top: 4px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .job-detail-line { font-size: 12px; overflow-wrap: anywhere; }
 .job-detail-line.muted { color: var(--text-muted); }
+button.job-opened { display: block; width: 100%; padding: 0; border: 0; background: none; color: var(--accent); text-align: left; font: inherit; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+button.job-opened:hover { text-decoration: underline; }
+.row .origin { flex: 0 1 auto; min-width: 0; max-width: 35%; color: var(--text-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .job-detail-btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .jobs-unread { flex: none; margin-left: 6px; color: var(--accent); font-size: 12px; white-space: nowrap; }
 .jobs-unread-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
@@ -1918,6 +1921,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .job-tabs button { flex: none; padding: 0 10px; white-space: nowrap; }
 .job-hint { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .job-check { min-height: 52px; resize: vertical; font-size: 12.5px; }
+.job-handoff { min-height: 84px; resize: vertical; }
 .job-warnings { display: flex; flex-direction: column; gap: 2px; padding-left: 80px; }
 .job-sheet.phone .job-warnings { padding-left: 0; }
 .job-sheet .field.mono { font-family: var(--font-mono); font-size: 12.5px; }

@@ -105,11 +105,21 @@ Job_Row :: struct {
 	unread:        int,
 	recent:        [dynamic]string, // the note's run lines, newest first
 	needs_you:     [dynamic]string, // the last run's
+	opened:        [dynamic]Job_Opened_Link, // the sessions the last run opened (its row's "Opened N sessions"; this Mac's only)
 	machine:       u64, // another machine's (State.machine_jobs, machine_mirror.odin: read-only, its strings cleaned; 0 = this Mac's)
 	// whose it is, as its own machine's Jobs tab groups it (jobs_owners_refresh): display only. Another
 	// machine's: as that machine sent them, cleaned; owner_name "" = an older core that sends none
 	owner:         Job_Owner_Kind,
 	owner_name:    string, // the group's label there: the project's shown name, its agent's name, Chats, Other
+}
+
+// A session a job's last run opened (a handoff's, or its Deckhand connection's: jobs_control.odin),
+// as the job's row links to it: found by its conversation id (job_opened_session), also after a
+// restart; its id is the open session's when the run ended (0 once read from state.json).
+Job_Opened_Link :: struct {
+	pi_session_id: string,
+	cwd:           string,
+	session:       u64,
 }
 
 // ---- runtime ----
@@ -135,6 +145,7 @@ Job :: struct {
 	last_headline: string,
 	last_run:      string,
 	needs_you:     [dynamic]string,
+	last_opened:   [dynamic]Job_Opened_Link, // the last run's sessions (Job_Row.opened)
 	skip_reason:   string, // recent[0] is this skip, skip_count times
 	skip_count:    int,
 	script_hash:   string, // sha256 of the script output the last delivered run saw (jobs_script.odin)
@@ -669,6 +680,7 @@ job_clear_state :: proc(j: ^Job) {
 	}
 	delete(j.handoff_open)
 	j.handoff_open = nil
+	job_opened_links_free(&j.last_opened)
 	j.paused_why, j.last_status, j.last_headline, j.last_run, j.skip_reason, j.script_hash = "", "", "", "", "", ""
 	j.recent, j.needs_you = {}, {}
 	j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count = 0, 0, 0, 0, false, 0
@@ -707,6 +719,12 @@ job_load :: proc(j: ^Job) {
 			j.script_hash = s(o, "script_hash")
 			if a, ok := o["recent"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.recent) < RECENT_MAX do append(&j.recent, strings.clone(string(str)))
 			if a, ok := o["needs_you"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.needs_you) < 50 do append(&j.needs_you, strings.clone(string(str)))
+			if a, ok := o["opened"].(json.Array); ok do for x in a {
+				ob, _ := x.(json.Object)
+				sid, _ := ob["pi_session_id"].(json.String)
+				cwd, _ := ob["cwd"].(json.String)
+				if (sid != "" || cwd != "") && len(j.last_opened) < JOB_OPENED_MAX do append(&j.last_opened, Job_Opened_Link{pi_session_id = strings.clone(string(sid)), cwd = strings.clone(string(cwd))})
+			}
 			if m, ok := o["handoff_open"].(json.Object); ok do for k, x in m {
 				if sid, sok := x.(json.String); sok && handoff_key_valid(k) && sid != "" && len(j.handoff_open) < 1000 && strings.to_lower(k, context.temp_allocator) not_in j.handoff_open do j.handoff_open[strings.to_lower(k)] = strings.clone(string(sid))
 			}
@@ -751,6 +769,16 @@ job_save :: proc(j: ^Job) {
 		}
 		strings.write_byte(&b, ']')
 	}
+	strings.write_string(&b, `,"opened":[`)
+	for l, i in j.last_opened {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"pi_session_id":`)
+		json_quote(&b, l.pi_session_id)
+		strings.write_string(&b, `,"cwd":`)
+		json_quote(&b, l.cwd)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, ']')
 	// sorted, so the same map writes the same file
 	keys := make([dynamic]string, context.temp_allocator)
 	for k in j.handoff_open do append(&keys, k)
@@ -1511,6 +1539,7 @@ job_finish :: proc(r: ^Job_Run) {
 	for n in j.needs_you do delete(n)
 	clear(&j.needs_you)
 	for n in needs do append(&j.needs_you, strings.clone(n))
+	job_opened_links(r, &j.last_opened) // the row's "Opened N sessions" (jobs_control.odin)
 	j.last_end = now
 	if j.def.schedule.kind == .Every do j.next_due = now + j.def.schedule.every
 	if cost > 0 do append(&sched.ledger, Spent{now, cost})
@@ -1837,6 +1866,7 @@ jobs_rows_build :: proc() -> bool {
 		for w in d.warnings do append(&row.warnings, strings.clone(w))
 		for l in j.recent do append(&row.recent, strings.clone(l))
 		for l in j.needs_you do append(&row.needs_you, strings.clone(l))
+		for l in j.last_opened do append(&row.opened, Job_Opened_Link{strings.clone(l.pi_session_id), strings.clone(l.cwd), l.session})
 		unread += row.unread
 		append(&state.jobs, row)
 	}
@@ -1869,6 +1899,7 @@ jobs_rows_free :: proc() {
 		delete(r.recent)
 		for l in r.needs_you do delete(l)
 		delete(r.needs_you)
+		job_opened_links_free(&r.opened)
 	}
 	clear(&state.jobs)
 }

@@ -437,6 +437,10 @@ workspace_json :: proc() -> string {
 		active := write_session_tabs(&w, s)
 		ki(&w, "active_tab", active)
 		if len(s.panes) > 1 do write_panes(&w, s) // one pane: no key (the file as before panes)
+		if s.origin_job != "" { 	// a job run opened it (jobs_control.odin): "from job X" after a restart too
+			ks(&w, "origin_job", s.origin_job)
+			ks(&w, "origin_run", s.origin_run)
+		}
 		close_obj(&w)
 	}
 	strings.write_byte(&w.b, ']')
@@ -1117,6 +1121,14 @@ workspace_restore :: proc(text: string) -> string {
 		r := claude ? run(Restore_Session{project_id = p.id, pi_session_id = id, tabs = tabs[:], agent = .Claude, layout = layout}) : run(Restore_Session{project_id = p.id, pi_session_id = id, session_dir = dir, cwd = scwd != pcwd ? string(scwd) : "", tabs = tabs[:], layout = layout, pi_pane = pi_pane, pi_active = pi_active, pi_held = pi_held, no_file = bool(no_file)})
 		if r.ok && has_current && i64(i) == i64(current) {
 			if s := find_session(r.created_id); s != nil do persist.focus_tab = s.active_tab
+		}
+		// the job run that opened it (jobs_control.odin): its id and run's name, as written
+		if oj, _ := so["origin_job"].(json.String); r.ok && job_id_valid(string(oj)) {
+			orun, _ := so["origin_run"].(json.String)
+			if s := find_session(r.created_id); s != nil && s.origin_job == "" && len(orun) <= 128 {
+				s.origin_job = strings.clone(string(oj))
+				s.origin_run = strings.clone(one_line(string(orun), context.temp_allocator))
+			}
 		}
 	}
 

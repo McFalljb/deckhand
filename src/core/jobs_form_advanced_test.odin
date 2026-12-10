@@ -5,6 +5,7 @@ package core
 // written enabled: true; a note without an enabled line reads as disabled (as job_parse); the web
 // form (Job_Draft), which does not show these fields, keeps them as the note has them.
 
+import "core:encoding/json"
 import "core:strings"
 import "core:testing"
 
@@ -119,4 +120,131 @@ jobs_form_touches_with_commas_round_trip :: proc(t: ^testing.T) {
 	}
 	g, _ := job_form_from_note(edited)
 	testing.expect_value(t, g.touches, `"src/foo,bar", docs/, lib/`)
+}
+
+// PR E: the sheet's Script and Handoff fields (script_timeout, script_env, ## Handoff,
+// max_sessions, handoff_model) round trip; a job with a script and no prompt gets no empty
+// ## Prompt; editing one field rewrites only its line or section, never the note's other content
+// or its order; clearing one drops it.
+@(test)
+jobs_form_script_and_handoff_round_trip :: proc(t: ^testing.T) {
+	f := Job_Form{name = "Sweep", for_project = "none", folder = "~", schedule = "manual", access = "read", notify = "always", check = "collect --json", script_timeout = "2m", script_env = "WIZ_CLIENT_ID, WIZ_CLIENT_SECRET", handoff = "Fix {key} in {folder}: {item_file}.", max_sessions = "3", handoff_model = "openai/gpt-5:high"}
+	text, err := job_form_new_note(f, "sw1234", "2026-12-10")
+	testing.expect_value(t, err, "")
+	for want in ([]string{"\nscript_timeout: 2m\n", "\nscript_env: [WIZ_CLIENT_ID, WIZ_CLIENT_SECRET]\n", "\nmax_sessions: 3\n", "\nhandoff_model: \"openai/gpt-5:high\"\n", "## Script\n```sh\ncollect --json\n```\n\n## Handoff\nFix {key} in {folder}: {item_file}.\n"}) do testing.expectf(t, strings.contains(text, want), "%q in: %s", want, text)
+	d := job_parse(text, "/n/jobs/sw.md", context.temp_allocator)
+	testing.expect_value(t, d.err, "")
+	testing.expect_value(t, len(d.warnings), 0)
+	testing.expect(t, d.script_timeout == 120 && len(d.script_env) == 2 && d.max_sessions == 3 && d.handoff_model == "openai/gpt-5:high" && d.handoff == "Fix {key} in {folder}: {item_file}.", "parsed")
+	g, gerr := job_form_from_note(text)
+	testing.expect_value(t, gerr, "")
+	testing.expect_value(t, g, f)
+	again, _ := job_note_apply_form(text, g)
+	testing.expect_value(t, again, text) // nothing changed: nothing rewritten
+
+	// a hand-written note: its comments, unknown-to-the-form lines, list spacing and sections stay
+	note := "---\nid: h9\nenabled: true\nschedule: manual\n# the sweep's own comment\naccess: read\nnotify: always\nscript_env: [ A_TOKEN,B_TOKEN ]\nrun_agent: always\nmax_sessions: 2\nsummary: Mine\n---\n# Mine\n\nIntro line.\n\n## Script\n```sh\nlist\n```\n\n## Handoff\nOld {key}.\n\nSecond paragraph.\n\n## Recent runs\n" + RECENT_MARKER + "\n- 2026-12-09 ok\n"
+	h, herr := job_form_from_note(note)
+	testing.expect_value(t, herr, "")
+	testing.expect_value(t, h.script_env, "A_TOKEN, B_TOKEN")
+	testing.expect_value(t, h.handoff, "Old {key}.\n\nSecond paragraph.")
+	same, _ := job_note_apply_form(note, h)
+	testing.expect_value(t, same, note)
+	h.handoff = "New {key}."
+	h.max_sessions = "7"
+	ed, eerr := job_note_apply_form(note, h)
+	testing.expect_value(t, eerr, "")
+	want := "---\nid: h9\nenabled: true\nschedule: manual\n# the sweep's own comment\naccess: read\nnotify: always\nscript_env: [ A_TOKEN,B_TOKEN ]\nrun_agent: always\nmax_sessions: 7\nsummary: Mine\n---\n# Mine\n\nIntro line.\n\n## Script\n```sh\nlist\n```\n\n## Handoff\nNew {key}.\n\n## Recent runs\n" + RECENT_MARKER + "\n- 2026-12-09 ok\n"
+	testing.expect_value(t, ed, want)
+	// cleared: the section and the lines go, the rest stays
+	h.handoff, h.max_sessions, h.script_env = "", "", ""
+	cl, _ := job_note_apply_form(note, h)
+	testing.expect(t, !strings.contains(cl, "## Handoff") && !strings.contains(cl, "max_sessions") && !strings.contains(cl, "script_env"), cl)
+	testing.expect(t, strings.contains(cl, "# the sweep's own comment\naccess: read\nnotify: always\nrun_agent: always\nsummary: Mine\n") && strings.contains(cl, "```\n\n## Recent runs\n"), cl)
+	testing.expect_value(t, job_parse(cl, "/n/jobs/h9.md", context.temp_allocator).err, "")
+	// a new section goes before ## Recent runs
+	plain := "---\nid: p1\nenabled: true\nschedule: manual\naccess: read\nnotify: always\nsummary: P\n---\n# P\n\n## Script\n```sh\nlist\n```\n\n## Recent runs\n" + RECENT_MARKER + "\n"
+	p, _ := job_form_from_note(plain)
+	p.handoff = "Go {key}."
+	pn, _ := job_note_apply_form(plain, p)
+	testing.expect(t, strings.contains(pn, "# P\n\n## Script\n```sh\nlist\n```\n\n## Handoff\nGo {key}.\n\n## Recent runs\n"), pn) // and no empty ## Prompt is added
+	// what the form refuses itself; what the parser says (the sheet shows both)
+	bad := f
+	bad.handoff = "a\n## Prompt\nb"
+	_, berr := job_note_apply_form(text, bad)
+	testing.expect(t, strings.has_prefix(berr, "Handoff: "), berr)
+	bad = f
+	bad.script_env = "A]B"
+	_, berr = job_note_apply_form(text, bad)
+	testing.expect(t, strings.has_prefix(berr, "Script env: "), berr)
+	pr := f
+	pr.prompt = "List them into handoff.json."
+	pt, _ := job_note_apply_form(text, pr) // read access: the parser refuses a handoff with a prompt
+	testing.expect(t, strings.contains(job_parse(pt, "/n/jobs/sw.md", context.temp_allocator).err, "access: full"), "handoff + prompt + read")
+	nos := f
+	nos.check = ""
+	nos.prompt = ""
+	_, nerr := job_note_apply_form(text, nos)
+	testing.expect(t, nerr != "", "neither script nor prompt")
+	ms := f
+	ms.max_sessions = "21"
+	mt, _ := job_note_apply_form(text, ms)
+	testing.expect(t, strings.contains(job_parse(mt, "/n/jobs/sw.md", context.temp_allocator).err, "max_sessions"), "max_sessions 21")
+}
+
+// PR E: the browser's sheet (job_draft) carries the Script and Handoff fields: not sent, the
+// note's own stay; sent, they are written; read back in the form; the parser's refusal is the
+// preview's err; the wire's log never holds them.
+@(test)
+jobs_draft_script_and_handoff_fields :: proc(t: ^testing.T) {
+	str :: proc(data, k: string) -> string {
+		v, _ := json.parse_string(data, allocator = context.temp_allocator)
+		o, _ := v.(json.Object)
+		s, _ := o[k].(json.String)
+		return string(s)
+	}
+	base := "---\ntype: job\nid: w2\nenabled: true\nschedule: manual\nfolder: ~\naccess: read\nnotify: always\nscript_env: [A_TOKEN]\nmax_sessions: 2\nsummary: Web\n---\n# Web\n\n## Script\n```sh\nlist\n```\n\n## Handoff\nFix {key}.\n\n## Recent runs\n"
+	w := Job_Draft{op = "write", base = base, path = "/n/jobs/w2.md", name = "Web", preset = "manual", access = "read", notify = "always", folder = "~"}
+	r := job_draft_apply(w)
+	testing.expect(t, r.ok, r.error)
+	kept := str(r.data, "text")
+	testing.expect_value(t, str(r.data, "err"), "")
+	testing.expect(t, strings.contains(kept, "script_env: [A_TOKEN]\nmax_sessions: 2\n") && strings.contains(kept, "## Handoff\nFix {key}.\n"), kept)
+	// sent: written
+	w.handoff, w.max_sessions, w.handoff_model, w.script_env, w.script_timeout = "Fix {key} in {folder}.", "4", "openai/gpt-5", "A_TOKEN, B_TOKEN", "90s"
+	r = job_draft_apply(w)
+	text := str(r.data, "text")
+	testing.expect_value(t, str(r.data, "err"), "")
+	for want in ([]string{"script_env: [A_TOKEN, B_TOKEN]\n", "max_sessions: 4\n", "handoff_model: openai/gpt-5\n", "script_timeout: 90s\n", "## Handoff\nFix {key} in {folder}.\n\n## Recent runs"}) do testing.expectf(t, strings.contains(text, want), "%q in: %s", want, text)
+	// read back into the form
+	rd := job_draft_apply(Job_Draft{op = "read", text = text, path = "/n/jobs/w2.md"})
+	v, _ := json.parse_string(rd.data, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	form, _ := o["form"].(json.Object)
+	for kv in ([][2]string{{"handoff", "Fix {key} in {folder}."}, {"max_sessions", "4"}, {"handoff_model", "openai/gpt-5"}, {"script_env", "A_TOKEN, B_TOKEN"}, {"script_timeout", "90s"}}) {
+		got, _ := form[kv[0]].(json.String)
+		testing.expectf(t, string(got) == kv[1], "%s: %q", kv[0], string(got))
+	}
+	// the parser's refusals are the preview's err (as the window's sheet shows them)
+	bad := w
+	bad.max_sessions = "21"
+	testing.expect(t, strings.contains(str(job_draft_apply(bad).data, "err"), "max_sessions"), "max_sessions 21")
+	bad = w
+	bad.prompt = "List them."
+	testing.expect(t, strings.contains(str(job_draft_apply(bad).data, "err"), "access: full"), "handoff + prompt + read")
+	bad = w
+	bad.handoff = "x\n## Script\ny"
+	testing.expect(t, strings.has_prefix(str(job_draft_apply(bad).data, "err"), "Handoff: "), "a heading in the handoff")
+	bad = w
+	bad.script_env = "A]B"
+	testing.expect_value(t, str(job_draft_apply(bad).data, "err"), "Script env: variable names, comma-separated")
+	// the wire: optional, and never in the redacted log
+	cmd, perr := parse_command(`{"type":"job_draft","op":"write","handoff":"SECRET-HANDOFF","script_env":"SECRET_ENV","handoff_model":"x/y","max_sessions":"3","script_timeout":"1m"}`, context.temp_allocator)
+	jd, is := cmd.(Job_Draft)
+	if testing.expect(t, perr == "" && is, perr) {
+		ho, has := jd.handoff.?
+		testing.expect(t, has && ho == "SECRET-HANDOFF", "parsed")
+		red := command_json(cmd, redact = true)
+		testing.expect(t, !strings.contains(red, "SECRET-HANDOFF") && !strings.contains(red, "SECRET_ENV"), red)
+	}
 }

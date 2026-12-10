@@ -5,8 +5,9 @@ package main
 // all, Limits, the unread count. Rows: a status dot, the name, the project
 // (or global), next run and last result, an unread dot, warnings (paused,
 // an error, a schedule more often than 30 min); a click expands a row to
-// its runs (skipped ticks included), what needs the user and its buttons
-// (Run now, Edit, Open note, Report). Each row's "…" (and a right click) has
+// its runs (skipped ticks included), what needs the user, the sessions its
+// last run opened (a click shows one still open; a closed one says so) and
+// its buttons (Run now, Edit, Open note, Report). Each row's "…" (and a right click) has
 // Run now, Stop, Pause/Resume, Enable/Disable, Edit, Open note, Open last
 // report, Open run folder, Mark read, Delete. Jobs need no approval: a note
 // runs as it says. Without a notes folder the tab asks for one. Every
@@ -34,6 +35,7 @@ Jobs_Hit_Kind :: enum u8 {
 	Group_New, // its "+": New job for it
 	Machine, // index: a machine's number (0 = this Mac): its "On <name>" header folds it
 	Machine_Group, // index: another machine's drawn owner row (ju.mgroups): folds it
+	Opened, // index: ju.opened: a session the job's last run opened (shows it)
 }
 Hit_Jobs :: struct {
 	what:  Jobs_Hit_Kind,
@@ -122,6 +124,7 @@ Jobs_Ui :: struct {
 	groups:      [dynamic]core.Job_Owner, // drawn group rows by slot (strings in the arena)
 	folded:      [dynamic]string, // owned: folded groups (job_owner_key; another machine's: machine_group_key); not saved
 	mgroups:     [dynamic]string, // another machine's drawn owner rows by slot: their fold keys (in the arena)
+	opened:      [dynamic]u64, // the open row's "Opened" links by slot: the open session each shows
 }
 
 @(private = "file")
@@ -260,6 +263,7 @@ jobs_panel :: proc(row_w: f32) {
 	ju.buttons = make(type_of(ju.buttons), a)
 	ju.groups = make([dynamic]core.Job_Owner, a)
 	ju.mgroups = make([dynamic]string, a)
+	ju.opened = make([dynamic]u64, a)
 
 	// header: Jobs, unread, then the buttons
 	if clay.UI(clay.ID("jobs_head"))({
@@ -707,6 +711,27 @@ job_row :: proc(row_idx: int, r: core.Job_Row, owner: core.Job_Owner, row_w: f32
 			small("Needs you:", th.text_secondary, inner)
 			for n in r.needs_you do small(fmt.tprintf("• %s", n), th.waiting, inner)
 		}
+		if len(r.opened) > 0 {
+			small(fmt.tprintf("Opened %d session%s:", len(r.opened), len(r.opened) == 1 ? "" : "s"), th.text_secondary, inner)
+			for l in r.opened {
+				where_ := core.path_tilde(l.cwd)
+				s := core.job_opened_session(l)
+				if s == nil {
+					small(fmt.tprintf("• %s (closed)", where_), th.text_muted, inner)
+					continue
+				}
+				// a link: a click shows the session
+				slot := len(ju.opened)
+				append(&ju.opened, s.id)
+				id := clay.ID("jobopened", u32(slot))
+				hov := ui_hover == Hit(Hit_Jobs{what = .Opened, index = slot})
+				title := core.open_session_title(s)
+				label := title != "" ? fmt.tprintf("• %s · %s", where_, title) : fmt.tprintf("• %s", where_)
+				if clay.UI(id)({layout = {sizing = {clay.SizingFixed(inner), clay.SizingFixed(px(FILES_ROW_H - 4))}, padding = {pu(DOT + GAP_INLINE), 0, 0, 0}, childAlignment = {y = .Center}}}) {
+					clay.TextDynamic(clip(label, inner - px(DOT + GAP_INLINE), FONT_UI_SMALL), txt_single(hov ? th.text : th.accent, FONT_UI_SMALL))
+				}
+			}
+		}
 		if len(r.recent) > 0 {
 			small("Recent runs:", th.text_secondary, inner)
 			for l in r.recent {
@@ -765,6 +790,7 @@ jobs_hit :: proc() -> Hit {
 	if ju.limits_open do for row in Job_Limit_Row do if clay.PointerOver(clay.ID("joblimit", u32(row))) do return Hit_Jobs{what = .Limit, index = int(row)}
 	if !clay.PointerOver(clay.ID("jobs_list")) do return nil
 	for _, i in ju.buttons do if clay.PointerOver(clay.ID("jobbtn", u32(i))) do return Hit_Jobs{what = .Button, index = i}
+	for _, i in ju.opened do if clay.PointerOver(clay.ID("jobopened", u32(i))) do return Hit_Jobs{what = .Opened, index = i}
 	if clay.PointerOver(clay.ID("jobmach", 0)) do return Hit_Jobs{what = .Machine, index = 0}
 	for m in state.machines do if clay.PointerOver(clay.ID("jobmach", u32(m.no))) do return Hit_Jobs{what = .Machine, index = int(m.no)}
 	for _, i in ju.mgroups do if clay.PointerOver(clay.ID("jobmgroup", u32(i))) do return Hit_Jobs{what = .Machine_Group, index = i}
@@ -821,6 +847,7 @@ jobs_tip :: proc(h: Hit_Jobs) -> (label, keys: string) {
 		case .Report:    return "Open the last run's report", ""
 		case .Mark_Read: return "Mark its runs read", ""
 		}
+	case .Opened:     return "Show this session (its last run opened it)", ""
 	case .Limit:      return "Click for the next value", ""
 	case .Notes_Dir:  return "Choose the main folder (job notes go in its jobs/)", ""
 	case .Resume_All: return "Resume all jobs", ""
@@ -864,6 +891,8 @@ jobs_click :: proc(h: Hit_Jobs) {
 		case .Report:    ui_do_checked(core.Job_Open{job = b.job, what = "report"}, "Open report")
 		case .Mark_Read: ui_do_checked(core.Job_Mark_Read{job = b.job}, "Mark read")
 		}
+	case .Opened:
+		if h.index < len(ju.opened) do ui_do(core.Focus_Session{session = ju.opened[h.index], reopen = true})
 	case .Limit:      ui_do_checked(limit_next(Job_Limit_Row(h.index)), "Job limit")
 	case .Notes_Dir:  action_run("setup") // the first-run sheet (ui_setup.odin)
 	case .Group:

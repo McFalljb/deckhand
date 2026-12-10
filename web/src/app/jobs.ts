@@ -25,9 +25,18 @@ export interface JobRow {
   unread: number;
   recent: string[];
   needs_you: string[];
+  opened: OpenedLink[]; // the sessions its last run opened (this Mac's jobs)
   machine: number;
   owner: OwnerKind;
   owner_name: string;
+}
+
+// A session a job's last run opened (Job_Opened_Link, src/core/jobs.odin): found again by its
+// conversation id; its open session's id when the run ended (0 once the core restarted).
+export interface OpenedLink {
+  pi_session_id: string;
+  cwd: string;
+  session: number;
 }
 
 export type OwnerKind = "project" | "atlas" | "chats" | "other";
@@ -71,10 +80,26 @@ export function jobRows(raw: unknown): JobRow[] {
       unread: num(j.unread),
       recent: list(j.recent),
       needs_you: list(j.needs_you),
+      opened: Array.isArray(j.opened) ? j.opened.filter((o: any) => o && typeof o === "object").map((o: any) => ({ pi_session_id: str(o.pi_session_id), cwd: str(o.cwd), session: num(o.session) })) : [],
       machine: num(j.machine),
       owner: (OWNER_ORDER as string[]).includes(j.owner) ? j.owner : "other",
       owner_name: str(j.owner_name),
     }));
+}
+
+// The open session a job row's link names (core: job_opened_session): this Mac's with its
+// conversation id, else (it had none yet) the one with its id; undefined = closed or gone.
+export function openedSession<S extends { id: number; machine?: number; pi_session_id: string }>(l: OpenedLink, open: S[]): S | undefined {
+  if (l.pi_session_id) return open.find((s) => !s.machine && s.pi_session_id === l.pi_session_id);
+  return l.session ? open.find((s) => !s.machine && s.id === l.session) : undefined;
+}
+
+// An open session's "from job X" (core: open_session_origin_label): the job's name from this
+// Mac's rows, else its id; "" = no job opened it.
+export function originLabel(s: { origin_job?: string; machine?: number }, jobs: { id: string; name: string; machine: number }[]): string {
+  if (!s.origin_job || s.machine) return "";
+  const j = jobs.find((x) => !x.machine && x.id === s.origin_job);
+  return `from job ${(j?.name || s.origin_job).replace(/\s+/g, " ")}`;
 }
 
 // A machine's jobs by owner, in the Mac's order: projects by name, then Atlas, Chats, Other. A

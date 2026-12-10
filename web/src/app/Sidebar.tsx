@@ -14,6 +14,7 @@ import { JobsPanel } from "./Jobs.tsx";
 import { openUsage } from "./UsagePage.tsx";
 import { isPlanAccount, localLine, usageAccounts, usageRow } from "./usage.ts";
 import { fold } from "./fold.ts";
+import { jobRows, originLabel } from "./jobs.ts";
 import { FilesPanel } from "./Files.tsx";
 import { modStyleCssColor, resolveModStyle } from "./mods.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
@@ -453,6 +454,7 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
   const ms = resolveModStyle(store.modStyles, "session", String(s.id), s.pi_session_id);
   const modColor = modStyleCssColor(w?.mod_color ?? ms?.color);
   const modIcon = w?.mod_icon ?? ms?.icon;
+  const origin = originLabel(s, jobRows(store.jobs)); // a job run opened it (the window's "from job X")
   return (
     <div
       class={"row open-row" + (current ? " current" : "")}
@@ -470,6 +472,11 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
       {s.agent === "files" ? null : <HarnessIcon harness={openHarness(store, s)} />}
       {modIcon ? <span class="mod-icon" style={modColor ? { color: modColor } : undefined}>{modIcon}</span> : null}
       <span class="title" style={modColor ? { color: modColor } : undefined}>{w?.title ?? s.title}</span>
+      {origin ? (
+        <span class="origin" title={s.origin_run ? `${origin} (run ${s.origin_run})` : origin}>
+          {origin}
+        </span>
+      ) : null}
       <span class="spacer" />
       {mach ? <span class="mach">{mach}</span> : null}
       <span class={"when" + (v.dot === "waiting" ? " waiting" : "")}>{when}</span>

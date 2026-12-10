@@ -276,7 +276,7 @@ disabled. `HEARTBEAT.md` is the user's checklist ("CI red on main?").
 | In the job note (`## Recent runs`) | In `<data dir>/jobs/<id>/` |
 |---|---|
 | last 10 runs, one line each: time, status (with skip reason), duration, cost, headline, link | `runs/<UTC stamp>-<n>/`: `events.jsonl`, `stderr.log`, `script.out`, `script.err`, `handoff.json` (an agent's items, §3.8), `handoff/<key>.md` (each handed-off item's text), `summary.md` (redacted), `meta.json` (status, scheduled time, exit, cost, tokens, needs-you items, blocked actions, `opened[]`, `handoff[]`, delivered, read) |
-| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, `handoff_open`: a handoff's key → the pi session id of the session it opened, action allowlist, failure streak), `script.last`, `run.lock` |
+| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, `handoff_open`: a handoff's key → the pi session id of the session it opened, `opened`: the sessions the last run opened `[{pi_session_id, cwd}]` (the job row's links), action allowlist, failure streak), `script.last`, `run.lock` |
 
 Statuses: `ok`, `quiet`, `unchanged`, `needs_you`, `failed`, `check_failed`, `timeout`,
 `over_limit`, `looping`, `stalled`, `folder_missing`, `skipped (<reason>)`. Retention: runs older
@@ -388,7 +388,8 @@ And for the run itself:
   finishes after its run ended: the last 32 ended runs are remembered for this only), and its
   memory ledger entries are `job:<id>`'s; a session or project a command of its created (the
   command's `created_id`, never a project's Files session) carries `origin {job, run}`
-  (get_state; the sidebar's "from job X", shown with an account's tag), and the run's `meta.json`
+  (get_state; the sidebar's "from job X", shown with an account's tag, a browser's too; saved with
+  the workspace, so it is still there after a restart), and the run's `meta.json`
   `opened[]` (`{kind: session|project, id, cwd, pi_session_id?}`: a session's conversation id as
   it is when the run ends, absent while it has none) and `summary.md` (`## Opened`) list the
   sessions and projects it opened;

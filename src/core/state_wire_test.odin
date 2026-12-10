@@ -248,6 +248,7 @@ sample_state :: proc() -> State {
 	job := Job_Row{id = "j1", name = "nightly", schedule = "0 3 * * *", enabled = true, running = true, next_due = 1_790_000_000, last_status = "ok"}
 	append(&job.recent, "2026-11-07 ok", "2026-11-06 failed")
 	append(&job.needs_you, "approve the deploy")
+	append(&job.opened, Job_Opened_Link{pi_session_id = "conv-1", cwd = "/Users/x/proj", session = 10})
 	append(&s.jobs, job, Job_Row{id = "j2", name = "weekly", err = "bad schedule"})
 	s.jobs_unread = 1
 	append(&s.notices.items, Notice{id = 1, kind = .Waiting, session = 10, title = "fix it", read = true})

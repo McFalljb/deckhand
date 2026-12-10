@@ -442,3 +442,105 @@ job_sheet_open_summary_asks_when_dirty_and_tab_scrolls_advanced :: proc(t: ^test
 	fb := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Check))).boundingBox
 	testing.expectf(t, fb.y >= left.y - 0.5 && fb.y + fb.height <= left.y + left.height + 0.5, "Tab scrolled to Check (%.0f..%.0f in %.0f..%.0f)", fb.y, fb.y + fb.height, left.y, left.y + left.height)
 }
+
+// PR E: the sheet's Script and Handoff fields (script_timeout, script_env, ## Handoff,
+// max_sessions, handoff_model): read from the note (Advanced opens for them), written back, the
+// parser's refusal in the footer's message, Handoff model's own picker (Model's stays as it was),
+// and Tab reaches them.
+@(test)
+job_sheet_script_and_handoff_fields :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/dh-jsho-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(notes)
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", fake_pi), transmute([]u8)string(`{"defaultProvider":"google","defaultModel":"gemini-2.5-pro","enabledModels":["openai/gpt-5"]}`))
+
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		if picker_open() do picker_close()
+		if menu.open do menu_close()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+
+	f := Job_Form{name = "Sweep", for_project = "none", folder = "~", schedule = "manual", access = "read", notify = "always", model = "anthropic/claude-sonnet-4", check = "collect", script_env = "WIZ_CLIENT_ID", handoff = "Fix {key}.", max_sessions = "2"}
+	note, nerr := job_form_new_note(f, "ho1234", "2026-12-10")
+	testing.expect_value(t, nerr, "")
+	sr := core.run_command(core.Job_Save{text = note}, ui)
+	testing.expect(t, sr.ok, sr.error)
+	core.jobs_rows_build()
+
+	r := core.run_command(core.Job_Sheet{open = true, job = "ho1234"}, ui)
+	if !testing.expect(t, r.ok && job_sheet_open(), r.error) do return
+	testing.expect(t, job_sheet.advanced, "a handoff opens Advanced")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Handoff]), "Fix {key}.")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Script_Env]), "WIZ_CLIENT_ID")
+	testing.expect_value(t, tf_text(&job_sheet.fields[.Max_Sessions]), "2")
+	testing.expect(t, job_sheet.fields[.Handoff].multiline, "the handoff is a multi-line editor")
+	for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
+	for fld in ([]Sheet_Field{.Script_Timeout, .Script_Env, .Handoff, .Max_Sessions}) do testing.expectf(t, clay.GetElementData(clay.ID("jsfield", u32(fld))).found, "%v drawn", fld)
+	testing.expect(t, clay.GetElementData(clay.ID("jshandoff_model_btn")).found, "Handoff model's dropdown drawn")
+
+	// edited: written into the note; the parser's refusal is the footer's message
+	tf_set(&job_sheet.fields[.Handoff], "Fix {key} in {folder}.\nOpen one PR.")
+	tf_set(&job_sheet.fields[.Script_Timeout], "2m")
+	text, err := job_sheet_note()
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.contains(text, "## Handoff\nFix {key} in {folder}.\nOpen one PR.\n") && strings.contains(text, "script_timeout: 2m\n"), text)
+	tf_set(&job_sheet.fields[.Max_Sessions], "21")
+	_, err = job_sheet_note()
+	testing.expect(t, strings.contains(err, "max_sessions"), err)
+	tf_set(&job_sheet.fields[.Max_Sessions], "4")
+	tf_set(&job_sheet.fields[.Prompt], "List the repos.") // a prompt and a handoff need access: full
+	_, err = job_sheet_note()
+	testing.expect(t, strings.contains(err, "access: full"), err)
+	job_sheet.access = 1
+	_, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+
+	// Handoff model: its own picker; Model stays as it was
+	job_sheet_open_model_picker({0, 0, 200, 28}, handoff = true)
+	testing.expect(t, picker_open() && picker_is(.Job_Model) && job_sheet.picking_handoff, "handoff model picker open")
+	picker_close()
+	job_sheet_pick_model("openai/gpt-5", false)
+	g, _ := job_sheet_form()
+	testing.expect_value(t, g.handoff_model, "openai/gpt-5")
+	testing.expect_value(t, g.model, "anthropic/claude-sonnet-4")
+	job_sheet_pick_model("", true)
+	testing.expect(t, job_sheet.custom_handoff_model && !job_sheet.custom_model, "custom handoff model only")
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Handoff_Model)
+	job_sheet_open_model_picker({0, 0, 200, 28})
+	picker_close()
+	job_sheet_pick_model("openai/gpt-5", false)
+	g, _ = job_sheet_form()
+	testing.expect_value(t, g.model, "openai/gpt-5")
+	testing.expect_value(t, g.handoff_model, "openai/gpt-5")
+
+	// Tab reaches the handoff
+	job_sheet.focus = .Check
+	e := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
+	for _ in 0 ..< 3 do _ = job_sheet_event(&e)
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Handoff)
+}

@@ -1,0 +1,13 @@
+{
+  "findings": [
+    {"repo": "acme/billing-api", "clone_url": "git@github.com:acme/billing-api.git", "cve": "CVE-2026-10001", "severity": "HIGH", "package": "lodash", "installed": "4.17.20", "fixed": "4.17.21", "manifest": "package-lock.json"},
+    {"repo": "acme/billing-api", "clone_url": "git@github.com:acme/billing-api.git", "cve": "CVE-2026-10002", "severity": "MEDIUM", "package": "express", "installed": "4.18.1", "fixed": "4.19.2", "manifest": "package-lock.json"},
+    {"repo": "acme/web", "clone_url": "https://github.com/acme/web.git", "cve": "CVE-2026-10003", "severity": "CRITICAL", "package": "golang.org/x/net", "installed": "v0.17.0", "fixed": "v0.23.0", "manifest": "go.mod"},
+    {"repo": "acme/web", "clone_url": "https://github.com/acme/web.git", "cve": "CVE-2026-10004", "severity": "LOW", "package": "golang.org/x/crypto", "installed": "v0.14.0", "fixed": "", "manifest": "go.mod"},
+    {"repo": "acme/web", "clone_url": "https://github.com/acme/web.git", "cve": "CVE-2026-10003", "severity": "CRITICAL", "package": "golang.org/x/net", "installed": "v0.17.0", "fixed": "v0.23.0", "manifest": "go.mod"}
+  ],
+  "renovate": [
+    {"repo": "acme/billing-api", "url": "https://github.com/acme/billing-api/pull/412", "title": "Update dependency lodash to v4.17.21"},
+    {"repo": "acme/docs", "url": "https://github.com/acme/docs/pull/9", "title": "Update dependency mkdocs to v1.6.1"}
+  ]
+}

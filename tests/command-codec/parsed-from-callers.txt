@@ -370,10 +370,13 @@ Job_Draft.enabled
 Job_Draft.every_n
 Job_Draft.folder
 Job_Draft.for_project
+Job_Draft.handoff
+Job_Draft.handoff_model
 Job_Draft.hours
 Job_Draft.id
 Job_Draft.job
 Job_Draft.max_cost
+Job_Draft.max_sessions
 Job_Draft.max_turns
 Job_Draft.model
 Job_Draft.name
@@ -382,6 +385,8 @@ Job_Draft.op
 Job_Draft.path
 Job_Draft.preset
 Job_Draft.prompt
+Job_Draft.script_env
+Job_Draft.script_timeout
 Job_Draft.text
 Job_Draft.timeout
 Job_Draft.touches

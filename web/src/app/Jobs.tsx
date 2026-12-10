@@ -8,7 +8,7 @@
 import { useState } from "preact/hooks";
 import { menuAt, useApp, type App, type MenuItem } from "./ctx.ts";
 import { Icon, StatusMark, type IconName } from "./icons.tsx";
-import { IconButton } from "./Sidebar.tsx";
+import { IconButton, focusSession } from "./Sidebar.tsx";
 import { openJobSheet } from "./JobSheet.tsx";
 import type { Mark } from "../status.ts";
 import {
@@ -22,6 +22,7 @@ import {
   limitParse,
   limitText,
   limitValue,
+  openedSession,
   recentLine,
   runBlocked,
   type JobGroup,
@@ -224,6 +225,24 @@ function JobRowView({ j, all, now, again, remote }: { j: Job; all: Job[]; now: n
               {j.needs_you.map((n) => (
                 <div class="job-detail-line waiting-ink">• {n}</div>
               ))}
+            </>
+          ) : null}
+          {j.opened.length ? (
+            <>
+              <div class="job-detail-head">
+                Opened {j.opened.length} {j.opened.length === 1 ? "session" : "sessions"}
+              </div>
+              {j.opened.map((l) => {
+                const s = openedSession(l, app.store.openSessions);
+                return s ? (
+                  <button type="button" class="job-detail-line job-opened" title="Show this session (its last run opened it)" onClick={() => focusSession(app, s.id)}>
+                    • {l.cwd}
+                    {s.title ? ` · ${s.title}` : ""}
+                  </button>
+                ) : (
+                  <div class="job-detail-line job-opened muted">• {l.cwd} (closed)</div>
+                );
+              })}
             </>
           ) : null}
           {j.recent.length ? (

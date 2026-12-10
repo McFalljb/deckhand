@@ -17,6 +17,8 @@ import {
   limitParse,
   limitText,
   limitValue,
+  openedSession,
+  originLabel,
   recentLine,
   relFuture,
   runBlocked,
@@ -470,6 +472,59 @@ test("Job limits: every limit's value, its preset chips and a typed value, with 
   });
 });
 
+test("jobs: the sessions a job's last run opened, found again by conversation id; an open session's from job X", () => {
+  const [row] = jobRows([job({ id: "sweep", name: "CVE sweep", opened: [{ pi_session_id: "conv-a", cwd: "/w/a", session: 7 }, { pi_session_id: "", cwd: "/w/b", session: 9 }, { pi_session_id: "conv-c", cwd: "/w/c", session: 0 }, null] })]);
+  assert.deepEqual(row.opened, [{ pi_session_id: "conv-a", cwd: "/w/a", session: 7 }, { pi_session_id: "", cwd: "/w/b", session: 9 }, { pi_session_id: "conv-c", cwd: "/w/c", session: 0 }]);
+  assert.deepEqual(jobRows([job({})])[0].opened, [], "an older core: none");
+  const open = [{ id: 70, pi_session_id: "conv-a" }, { id: 9, pi_session_id: "" }, { id: 11, machine: 2, pi_session_id: "conv-c" }];
+  assert.equal(openedSession(row.opened[0], open)?.id, 70, "by its conversation id (its id changed: a restart)");
+  assert.equal(openedSession(row.opened[1], open)?.id, 9, "no conversation id yet: by its id");
+  assert.equal(openedSession(row.opened[2], open), undefined, "another machine's is not it: closed");
+  const jobs = jobRows([job({ id: "sweep", name: "CVE\nsweep" })]);
+  assert.equal(originLabel({ origin_job: "sweep" }, jobs), "from job CVE sweep");
+  assert.equal(originLabel({ origin_job: "gone1" }, jobs), "from job gone1", "a job that is gone: its id");
+  assert.equal(originLabel({ origin_job: "" }, jobs), "");
+  assert.equal(originLabel({ origin_job: "sweep", machine: 2 }, jobs), "", "another machine's session: never this Mac's job");
+});
+
+test("JobsPanel: an open row lists the sessions its last run opened; an open one shows its session, a closed one says so", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const sections = jobsSections();
+    sections.jobs.jobs = [job({ id: "sweep", name: "CVE sweep", last_run: "r1", last_status: "ok", last_headline: "opened 2 sessions", opened: [{ pi_session_id: "conv-a", cwd: "/w/svc-a", session: 7 }, { pi_session_id: "conv-b", cwd: "/w/svc-b", session: 8 }] })];
+    const { app, commands } = makeApp({ sections: { ...sections, sessions: { open_sessions: [{ id: 7, machine: 0, agent: "pi", pi_session_id: "conv-a", project_id: 1, cwd: "/w/svc-a", active_tab: 0, title: "Fix CVEs", origin_job: "sweep", origin_run: "r1" }], current_session: 0, home: 0 } } });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.JobsPanel, {})), root as unknown as Element);
+    await flush();
+    rowOf(root, "CVE sweep").one("job-name")!.click();
+    await flush();
+    const row = rowOf(root, "CVE sweep");
+    assert.deepEqual(row.all("job-detail-head").map(text), ["Opened 2 sessions"]);
+    assert.deepEqual(row.all("job-opened").map((el) => [el.localName, text(el)]), [["button", "• /w/svc-a · Fix CVEs"], ["div", "• /w/svc-b (closed)"]]);
+    commands.length = 0;
+    row.all("job-opened")[0].click();
+    await flush();
+    assert.deepEqual(commands.map((c) => [c.type, c.session]), [["focus_session", 7]]);
+    assert.deepEqual([app.route.screen, app.route.session], ["session", 7]);
+  });
+});
+
+test("OpenRow: a session a job run opened says from job X (the job's name), as the window's sidebar", async () => {
+  const bundle = await loadBundle(`export { OpenRow } from "./Sidebar.tsx";`);
+  await withDom(bundle, async ({ root }) => {
+    const sections = jobsSections();
+    sections.jobs.jobs = [job({ id: "sweep", name: "CVE sweep" })];
+    const s = { id: 7, machine: 0, agent: "pi", pi_session_id: "conv-a", project_id: 1, cwd: "/w/svc-a", active_tab: 0, title: "Fix CVEs", origin_job: "sweep", origin_run: "20261210-0800" };
+    const plain = { ...s, id: 8, pi_session_id: "conv-b", origin_job: undefined, origin_run: undefined };
+    const { app } = makeApp({ sections: { ...sections, sessions: { open_sessions: [s, plain], current_session: 0, home: 0 } } });
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h("div", {}, bundle.h(bundle.OpenRow, { s }), bundle.h(bundle.OpenRow, { s: plain }))), root as unknown as Element);
+    await flush();
+    const rows = root.all("open-row");
+    assert.equal(text(rows[0].one("origin")), "from job CVE sweep");
+    assert.equal(rows[0].one("origin")!.getAttribute("title"), "from job CVE sweep (run 20261210-0800)");
+    assert.equal(rows[1].one("origin"), null);
+  });
+});
+
 // job_draft open's answer for an existing job (src/core/web_jobs.odin)
 const FORM = { name: "Triage PRs", for_project: "~/code/app", folder: "~/code/app", preset: "weekdays", every_n: "2", at: "07:30", custom: "", prompt: "Look at the PRs.", access: "read", notify: "always", model: "", hours: "", max_cost: "", timeout: "", max_turns: "", enabled: "true", touches: "", worktree: "", check: "" };
 const opened = (form: Record<string, any> = FORM) => ({
@@ -565,6 +620,63 @@ test("JobSheet Advanced: enabled, folder, touches, worktree and script are shown
     assert.deepEqual([commands[1].path, commands[1].text, commands[1].based_on], [opened().path, "note(false,src/, docs/a.md,false,git status --porcelain | grep .)", "h1"]);
     assert.equal(app.overlay.job, null, "saved: the sheet closes");
     assert.equal(root.one("job-sheet"), null);
+  });
+});
+
+test("JobSheet Advanced: the script's timeout and env names and the handoff (its prompt, max sessions, model) are shown, hinted and written through job_draft; the core's refusal shows", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const writes: any[] = [];
+    const { app } = makeApp({
+      onRun: (c) => {
+        if (c.type === "job_draft" && c.op === "write") {
+          writes.push(c);
+          const bad = c.max_sessions === "21" ? "max_sessions: a number from 1 to 20" : c.prompt && c.handoff ? "## Handoff with a ## Prompt needs access: full (a read-only run cannot write handoff.json)" : "";
+          return { ok: true, data: { text: "t", err: bad, next: "", next_ok: true, warnings: [] } };
+        }
+        return { ok: true, data: {} };
+      },
+    });
+    const form = { ...FORM, prompt: "", check: "collect", script_timeout: "", script_env: "WIZ_CLIENT_ID", handoff: "Fix {key}.", max_sessions: "", handoff_model: "" };
+    app.overlay.job = { job: "sweep", for_project: "", data: { ...opened(form), models: [{ id: "openai/gpt-5", thinking: true }], default_model: "google/gemini-2.5-pro" } };
+    mountSheet(bundle, root, app);
+    await wait(SETTLE);
+    const adv = () => root.one("job-advanced")!;
+    assert.equal(adv().getAttribute("aria-expanded"), "true", "unfolded: a handoff is set");
+    assert.equal(text(adv()), "Advanced: enabled, folder, touches, worktree, script, handoff, hours, limits");
+    for (const l of ["Script timeout", "Script env", "Handoff", "Max sessions", "Handoff model"]) assert.ok(fieldOf(root, l), l);
+    const input = (label: string) => fieldOf(root, label)!.find((el) => el.localName === "input" || el.localName === "textarea" || el.localName === "select")!;
+    assert.equal(input("Handoff").localName, "textarea", "a multi-line editor");
+    assert.equal(input("Handoff").value, "Fix {key}.");
+    assert.equal(input("Script env").value, "WIZ_CLIENT_ID");
+    assert.match(text(fieldOf(root, "Handoff")!.one("job-hint")), /\{key\} \{folder\} \{title\} \{item_file\}/);
+    assert.match(text(fieldOf(root, "Script env")!.one("job-hint")), /names only.*never saved in the note, sent here or shown/i);
+    // the handoff model: pi's default, the models, Custom… (as Model's)
+    const sel = input("Handoff model");
+    assert.deepEqual(sel.findAll((el) => el.localName === "option").map(text), ["pi's default (google/gemini-2.5-pro)", "openai/gpt-5", "Custom…"]);
+
+    writes.length = 0;
+    input("Handoff").typeIn("Fix {key} in {folder}.\nOne PR.");
+    input("Script env").typeIn("WIZ_CLIENT_ID, WIZ_CLIENT_SECRET");
+    input("Script timeout").typeIn("2m");
+    input("Max sessions").typeIn("3");
+    sel.value = "openai/gpt-5";
+    sel.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+    await wait(SETTLE);
+    const last = writes[writes.length - 1];
+    assert.deepEqual([last.handoff, last.script_env, last.script_timeout, last.max_sessions, last.handoff_model, last.model], ["Fix {key} in {folder}.\nOne PR.", "WIZ_CLIENT_ID, WIZ_CLIENT_SECRET", "2m", "3", "openai/gpt-5", ""]);
+    // Custom…: a text field for any provider/id
+    sel.value = "__custom__";
+    sel.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+    await flush();
+    const custom = fieldOf(root, "Handoff model")!.find((el) => el.localName === "input")!;
+    custom.typeIn("anthropic/claude-sonnet-4:high");
+    await wait(SETTLE);
+    assert.equal(writes[writes.length - 1].handoff_model, "anthropic/claude-sonnet-4:high");
+    // the parser's refusal is the footer's message, before Save
+    input("Max sessions").typeIn("21");
+    await wait(SETTLE);
+    assert.match(text(root.one("job-msg")), /max_sessions: a number from 1 to 20/);
   });
 });
 

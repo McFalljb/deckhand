@@ -212,8 +212,11 @@ jobs:
         run: |
           # -m: unpacked after the checkout, so newer than the sources
           for f in unit-build-src unit-build-core; do
+            # each archive's own commit stamp: a missing or empty one cannot pass on the other's
+            rm -f build/.ci-commit
             zstd -dc "$RUNNER_TEMP/$f.tar.zst" | tar -xmf -
-            [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::$f is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
+            built=$(cat build/.ci-commit 2>/dev/null || :)
+            [ "$built" = "$(git rev-parse HEAD)" ] || { echo "::error::$f is of '${built:-no commit}', not $(git rev-parse HEAD)"; exit 1; }
           done
       - name: Unit tests
         run: python3 tests/unit.py --no-build --shard ${{ matrix.shard }}/4

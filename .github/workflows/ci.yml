@@ -219,7 +219,10 @@ jobs:
           for f in unit-build-src unit-build-core; do
             # each archive's own commit stamp: a missing or empty one cannot pass on the other's
             rm -f build/.ci-commit
-            zstd -dc "$RUNNER_TEMP/$f.tar.zst" | tar -xmf -
+            # to a file, then tar: macOS tar may stop reading at the end-of-archive marker, and a pipe
+            # then fails zstd on its padding (EPIPE) under pipefail; this way each one's error counts
+            zstd -dqf "$RUNNER_TEMP/$f.tar.zst" -o "$RUNNER_TEMP/$f.tar"
+            tar -xmf "$RUNNER_TEMP/$f.tar"
             built=$(cat build/.ci-commit 2>/dev/null || :)
             [ "$built" = "$(git rev-parse HEAD)" ] || { echo "::error::$f is of '${built:-no commit}', not $(git rev-parse HEAD)"; exit 1; }
           done

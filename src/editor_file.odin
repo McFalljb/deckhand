@@ -103,8 +103,9 @@ fd_stamp :: proc(f: ^os.File) -> (st: core.Disk_Stamp, ok: bool) {
 // Opened non-blocking and checked again on the open file, so a FIFO or a
 // device (even one swapped in after the stat) never blocks or streams.
 // limit, binary_ok: an image's (image_view.odin). block_secrets: implicit Markdown reads, not
-// explicit file opens.
-disk_read :: proc(path: string, allocator := context.allocator, limit := i64(core.EDITOR_MAX_BYTES), binary_ok := false, block_secrets := false) -> (data: []u8, st: core.Disk_Stamp, refused: string) {
+// explicit file opens. prefix: a larger file is not refused, only its first `limit` bytes read
+// (an image's header: every other refusal stands; st is the whole file's).
+disk_read :: proc(path: string, allocator := context.allocator, limit := i64(core.EDITOR_MAX_BYTES), binary_ok := false, block_secrets := false, prefix := false) -> (data: []u8, st: core.Disk_Stamp, refused: string) {
 	// agents' sign-ins and state are never read, by any name (settings_files.odin)
 	if core.settings_credential(path) do return nil, {}, core.CREDENTIALS_NOT_OPENED
 	if block_secrets && (disk_secret_name(path) || disk_secret_name(core.fs_real(path))) do return nil, {}, core.CREDENTIALS_NOT_OPENED
@@ -115,7 +116,7 @@ disk_read :: proc(path: string, allocator := context.allocator, limit := i64(cor
 	case .Other:   return nil, {}, "Not a regular file (a pipe, device or socket): not opened"
 	case .File:
 	}
-	if pre.size > limit do return nil, {}, too_large(pre.size, limit)
+	if pre.size > limit && !prefix do return nil, {}, too_large(pre.size, limit)
 	f, oerr := os.open(path, {.Read, .Non_Blocking})
 	if oerr != nil do return nil, {}, fmt.tprintf("Cannot read: %v", oerr)
 	defer os.close(f)
@@ -127,12 +128,16 @@ disk_read :: proc(path: string, allocator := context.allocator, limit := i64(cor
 		real := core.fd_real_path(fd)
 		if real == "" || disk_secret_name(real) do return nil, {}, core.CREDENTIALS_NOT_OPENED
 	}
-	if ff.size > limit do return nil, {}, too_large(ff.size, limit)
-	buf := make([dynamic]u8, 0, int(ff.size), allocator)
+	if ff.size > limit && !prefix do return nil, {}, too_large(ff.size, limit)
+	buf := make([dynamic]u8, 0, int(min(ff.size, limit)), allocator)
 	chunk: [64 * 1024]u8
 	for {
 		n, rerr := core.disk_read_chunk(f, chunk[:])
 		if n > 0 do append(&buf, ..chunk[:n])
+		if prefix && i64(len(buf)) >= limit {
+			resize(&buf, int(limit))
+			break
+		}
 		if i64(len(buf)) > limit {
 			delete(buf)
 			return nil, {}, too_large(i64(len(buf)), limit)

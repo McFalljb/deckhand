@@ -98,6 +98,7 @@ fs_copy_paths :: proc(from, to: string, caller: Caller) -> (a, b: string, err: s
 	if !atlas_home_write_allowed(caller, b) {
 		return "", "", "only the local user can modify Atlas files under atlas/"
 	}
+	if !job_caller_write_allowed(caller, b) do return "", "", JOB_CALLER_WRITE_REFUSED // jobs_control.odin
 	return a, b, ""
 }
 

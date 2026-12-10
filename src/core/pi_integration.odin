@@ -12,7 +12,9 @@ package core
 //     the user's choice in the Settings tab's "pi extensions" group, Set_Pi_Extension, else the
 //     manifest's `default`). Jobs run `pi --mode json` and get none: the required parts are inert
 //     there (each starts only in the interactive TUI) and the optional ones are the user's choice
-//     for tabs.
+//     for tabs. Two exceptions: the optional `memory` (pi_job_memory_args), and for an `access:
+//     full` run the required `desk` with the deckhand-desk skill (pi_job_desk_args,
+//     jobs_control.odin), which then starts in JSON mode too (DECKHAND_JOB set).
 //   - Optional extensions: guardrails, shell, notes, agents, model-rules (bundled). A choice applies at a
 //     tab's next start: each pi tab records which it started with (Tab.reload.extras,
 //     pi_integration_extras), and one that differs from the choices now is outdated for the
@@ -224,6 +226,21 @@ pi_job_memory_args :: proc() -> []string {
 	out[0] = "-e"
 	out[1] = p
 	return out
+}
+
+// An `access: full` job run's Deckhand control (jobs_control.odin): `-e <dir>/extensions/desk`
+// (it starts in JSON mode when DECKHAND_JOB is set) and the deckhand-desk skill, as Atlas gets it.
+// None without the integration, its desk extension, or on a pi too old. Temp-allocated.
+pi_job_desk_args :: proc() -> []string {
+	if pi_too_old() do return nil
+	dir := pi_integration_dir()
+	if dir == "" do return nil
+	p := fmt.tprintf("%s/extensions/desk", dir)
+	if path_kind(p) != .Dir do return nil
+	out := make([dynamic]string, context.temp_allocator)
+	append(&out, "-e", p)
+	append(&out, ..pi_integration_atlas_args())
+	return out[:]
 }
 
 // Which optional extensions a pi start loads now: bit i = the manifest's entry i (the same choices

@@ -33,6 +33,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.kind == .Mod do return mod_caller_allows_spec(caller, s)
 	if s.type == "notify_post" do return false
+	if caller.job_run != 0 && job_type_refusal(s.type) != "" do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)

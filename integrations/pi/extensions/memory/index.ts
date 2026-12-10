@@ -643,7 +643,11 @@ export default function memory(pi: ExtensionAPI) {
 		closed = true;
 	});
 
-	const hasCoreConnection = () => control || inDesk();
+	// A job run (DECKHAND_JOB) keeps its memory as every job does (docs/ATLAS.md §6, "Job writes
+	// queue"): an access: full run's control connection (the desk extension) is for sessions and
+	// projects, not memory, so it is ignored here and memory_update still queues to the run dir.
+	const isJobRun = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
+	const hasCoreConnection = () => (control && !isJobRun) || inDesk();
 
 	function callCore(command: R, ms = CORE_MEMORY_TIMEOUT_MS, signal?: AbortSignal): Promise<R> {
 		if (closed) return Promise.reject(new Error("Deckhand: session shut down"));

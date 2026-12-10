@@ -10,6 +10,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -481,4 +482,68 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	_, h_ok := sp_button_text(s)
 	testing.expect_value(t, h_ok, "missing-prov/m1")
 	testing.expect_value(t, atlas_review_provider_err(), "")
+}
+
+// A nav row cut short (an ellipsis drawn) names its section whole in its tooltip, and its note
+// too when that is cut; a row drawn whole has none (settings_page_tip, from sp_nav's own clip).
+@(test)
+settings_nav_clipped_row_tip :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	sp_test_setup()
+	defer {
+		state.settings.jobs_paused = false
+		sp_test_setup()
+	}
+	settings_page_open(.Appearance)
+	core.inbox_drain()
+	state.settings.jobs_paused = true // the Jobs row's "Paused" note
+	check :: proc(t: ^testing.T, w, h: f32) -> (clipped, whole: int) {
+		_ = ui_layout(w, h)
+		cmds := ui_layout(w, h)
+		for it, k in spage.items do if it.do_ == .Nav {
+			d := clay.GetElementData(sp_id(k))
+			if !testing.expectf(t, d.found, "%v: row %v drawn", w, it.section) do continue
+			b := d.boundingBox
+			drawn: [dynamic]string
+			drawn.allocator = context.temp_allocator
+			for i in 0 ..< cmds.length {
+				c := &cmds.internalArray[i]
+				if c.commandType != .Text do continue
+				cb := c.boundingBox
+				if cb.x < b.x || cb.y < b.y || cb.x + cb.width > b.x + b.width + 0.5 || cb.y + cb.height > b.y + b.height + 0.5 do continue
+				append(&drawn, string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]))
+			}
+			name := it.section == .Project ? filepath.base(core.settings_project_cwd()) : core.SETTING_SECTION_NAMES[it.section]
+			name_cut := len(drawn) > 0 && strings.has_suffix(drawn[0], "…")
+			note_cut := len(drawn) > 1 && strings.has_suffix(drawn[1], "…")
+			tip, keys := hit_tip(Hit_Spage(k))
+			testing.expect_value(t, keys, "")
+			switch {
+			case note_cut:
+				testing.expectf(t, tip == fmt.tprintf("%s · %s", name, sp_note_of(it.section)), "%v: %v drew %v, tip %q", w, it.section, drawn[:], tip)
+				clipped += 1
+			case name_cut:
+				testing.expectf(t, tip == name, "%v: %v drew %v, tip %q", w, it.section, drawn[:], tip)
+				if it.section != .Project do clipped += 1 // the test's project: a long folder name
+			case:
+				testing.expectf(t, tip == "", "%v: %v drawn whole %v, yet tip %q", w, it.section, drawn[:], tip)
+				whole += 1
+			}
+		}
+		return
+	}
+	// the smallest window: the nav at its narrowest cuts the long names and the Jobs row's note
+	clipped, whole := check(t, WINDOW_MIN_W, AUDIT_H)
+	testing.expectf(t, clipped > 0 && whole > 0, "narrow: %d cut, %d whole", clipped, whole)
+	for it, k in spage.items do if it.do_ == .Nav && it.section == .Agents do testing.expect_value(t, settings_page_tip(k), "Harnesses & Accounts")
+	for it, k in spage.items do if it.do_ == .Nav && it.section == .Jobs do testing.expect_value(t, settings_page_tip(k), "Automation & Jobs · Paused")
+	// a wide window: every section's row whole, no tooltips
+	clipped, whole = check(t, 1600, 900)
+	testing.expectf(t, clipped == 0 && whole > 0, "wide: %d cut, %d whole", clipped, whole)
+}
+
+@(private = "file")
+sp_note_of :: proc(sec: core.Setting_Section) -> string {
+	return sec == .Jobs && state.settings.jobs_paused ? "Paused" : ""
 }

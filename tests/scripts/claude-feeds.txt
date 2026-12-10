@@ -107,6 +107,11 @@ assert_drawn CLAUDE CODE
 eventually
 assert_in_window sp_card_focus
 shot claude-feeds/hooks-settings
+# the clipped nav row's tooltip names the section whole (its "1 update" note is drawn whole)
+hover spi @Agents
+eventually
+assert_tip Harnesses & Accounts
+shot claude-feeds/nav-tip
 # Claude's settings.json (where its hooks are) is in the card, below this window's fold: the
 # page's search finds it
 type claude settings.json

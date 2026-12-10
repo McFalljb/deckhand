@@ -2387,7 +2387,8 @@ On the left is a 4-group list of sections:
 - **Atlas, Autonomy & Automation:** **Atlas & Learning** (Atlas name, grouped model pickers, learning switches including **Auto-investigate** (off by default; at most one budgeted background investigation a day, which only proposes changes for your approval; only you, at this Mac), safety dials, 24h review token budget, and transcript retention), **Policies & Guardrails** (runtime policies and vetted command guardrails CRUD), **Automation & Jobs** (pause all, custom `pi` path, and all 10 global job limits with presets and custom numeric input), **Extensions & Mods** (mod switches, Lua mods management, and integrity check)
 - **Connectivity:** **Machines & Web Access** (including machine SSH target and optional display name), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
 
-Click a section to show it. The body shows the section as cards or master-detail editors, with a global search box on top that searches settings, files, subagents, skills, policies, and mods across all sections.
+Click a section to show it. A section's name cut short (…) in a narrow list shows whole in its
+tooltip, with its note (such as "1 update") when that is cut too. The body shows the section as cards or master-detail editors, with a global search box on top that searches settings, files, subagents, skills, policies, and mods across all sections.
 A master-detail section fits the window instead of growing into one long page: its list and its
 detail each scroll on their own, and the detail's header (its name, badges and buttons such as
 Save and Delete…) stays at the top of the detail, where a confirmation also opens, next to the

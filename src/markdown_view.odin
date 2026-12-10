@@ -614,15 +614,16 @@ md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
 			tw, th := md_embed_fit(&m)
 			if m.pic.w > 0 && 2 * tw < 3 * m.pic.tw && 2 * th < 3 * m.pic.th do continue // held, large enough
 			if !on_screen && i64(m.w) * i64(m.h) > MD_EMBED_PREFETCH_SOURCE_MAX do continue
-			if waiting >= MD_EMBED_QUEUE_MAX {
-				// full: one on the screen takes the place of a decode only near one (any tab's); else
-				// the next finished decode brings a frame
-				if !on_screen || !md_images_bump() do break enqueue
-				waiting -= 1
-			}
 			if read > 0 && i64(read) + m.stamp.size > MD_EMBED_READ_BYTES_PER_FRAME {
 				more = true
 				break enqueue
+			}
+			if waiting >= MD_EMBED_QUEUE_MAX {
+				// full: one on the screen takes the place of a decode only near one (any tab's); else
+				// the next finished decode brings a frame (or md_images_frame_done, once another
+				// tab's queued decodes are no longer on a screen)
+				if !on_screen || !md_images_bump() do break enqueue
+				waiting -= 1
 			}
 			room := md_embeds_evict(v, i64(tw) * i64(th) - i64(m.pic.tw) * i64(m.pic.th), keep_near = !on_screen)
 			if !room && !on_screen do continue // a prefetch keeps what it holds
@@ -711,6 +712,7 @@ md_image_decode :: proc(job: ^Md_Image_Job) {
 md_images_bump :: proc() -> bool {
 	sync.lock(&md_images.mu)
 	defer sync.unlock(&md_images.mu)
+	if len(md_images.queue) < MD_EMBED_QUEUE_MAX do return true // the worker took one since the count: room, nothing dropped
 	for i := len(md_images.queue) - 1; i >= 0; i -= 1 {
 		j := md_images.queue[i]
 		if j.on_screen do continue
@@ -730,10 +732,16 @@ md_images_bump :: proc() -> bool {
 // shown now) is no longer one on a screen, so those on one go first. Not in md_images_tick, which
 // runs before the tabs draw (and in frames that draw nothing).
 md_images_frame_done :: proc() {
+	cleared := false
 	sync.lock(&md_images.mu)
-	for &j in md_images.queue do if j.seen != md_image_frames do j.on_screen = false
+	for &j in md_images.queue do if j.seen != md_image_frames && j.on_screen {
+		j.on_screen = false
+		cleared = true
+	}
 	sync.unlock(&md_images.mu)
 	md_image_frames += 1
+	// the shown tab's images may now take those decodes' places (md_images_bump): a frame for them
+	if cleared do app.redraw = true
 }
 
 @(private = "file")
@@ -818,11 +826,11 @@ md_images_cancel :: proc(gen: u64) {
 }
 
 // Tests: waits until the worker has finished every queued decode (none while paused), not adopting
-// them.
+// them. Never while a decode is held (md_images_hold): it returns, and the test's checks fail.
 md_images_wait :: proc() {
 	sync.lock(&md_images.mu)
 	defer sync.unlock(&md_images.mu)
-	for md_images.worker != nil && (md_images.running || (len(md_images.queue) > 0 && !md_images.paused)) do sync.cond_wait(&md_images.idle, &md_images.mu)
+	for md_images.worker != nil && !md_images.hold && (md_images.running || (len(md_images.queue) > 0 && !md_images.paused)) do sync.cond_wait(&md_images.idle, &md_images.mu)
 }
 
 // Tests: md_images_wait, then adopts what finished (md_images_tick). True: one arrived.
@@ -832,10 +840,17 @@ md_images_drain :: proc() -> bool {
 }
 
 // Tests: waits until the worker has taken a decode and holds it (md_images_hold), the queue empty.
-md_images_wait_running :: proc() {
+// False (at once) when that cannot happen: no worker, not holding, paused, more than one decode
+// queued, or nothing queued nor running.
+md_images_wait_running :: proc() -> bool {
 	sync.lock(&md_images.mu)
 	defer sync.unlock(&md_images.mu)
-	for md_images.worker != nil && !(md_images.running && len(md_images.queue) == 0) do sync.cond_wait(&md_images.idle, &md_images.mu)
+	for {
+		if md_images.worker == nil || !md_images.hold || md_images.paused do return false
+		if md_images.running do return len(md_images.queue) == 0
+		if len(md_images.queue) != 1 do return false
+		sync.cond_wait(&md_images.idle, &md_images.mu)
+	}
 }
 
 // Tests: the worker takes the next decode and waits before decoding it (held), or goes on.

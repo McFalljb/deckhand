@@ -1132,7 +1132,9 @@ markdown_image_worker_shutdown :: proc(t: ^testing.T) {
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
 	if !testing.expect_value(t, len(v.embeds), 3) do return
+	md_images_pause(true) // the queue stays full: the third waits (none of the queued is only near)
 	md_embeds_prepare(v, 0, 2000) // two queued
+	md_images_pause(false)
 	md_images_wait() // both finished, not adopted
 	md_images_pause(true)
 	md_embeds_prepare(v, 0, 2000) // the third queued, held there
@@ -1238,7 +1240,7 @@ markdown_image_running_decode_dropped :: proc(t: ^testing.T) {
 	// the document changes
 	md_images_hold(true)
 	md_embeds_prepare(v, 0, 600)
-	md_images_wait_running()
+	testing.expect(t, md_images_wait_running(), "the worker holds one decode")
 	testing.expect(t, v.embeds[0].job != 0 && v.embed_reserved == 400 * 300, "running, reserved")
 	md_image_fixture(t, dir, "a.md", "![a](a.png)\n\nchanged\n")
 	editor_check_disk(e)
@@ -1252,7 +1254,7 @@ markdown_image_running_decode_dropped :: proc(t: ^testing.T) {
 	// the tab closes
 	md_images_hold(true)
 	md_embeds_prepare(v, 0, 600)
-	md_images_wait_running()
+	testing.expect(t, md_images_wait_running(), "the worker holds one decode")
 	md_drop(tab)
 	md_images_hold(false)
 	md_images_wait()

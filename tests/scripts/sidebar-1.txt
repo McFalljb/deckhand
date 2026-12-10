@@ -121,8 +121,8 @@ command {"type":"set_filter","show_hidden":false}
 rclickid proj 0
 clickmenu Copy path
 wait 100
-# ---- filter: ⇧⌘F, fuzzy, Esc clears
-key f cmd shift
+# ---- filter: ⌥⇧⌘F (⇧⌘F is Search in project), fuzzy, Esc clears
+key f cmd shift alt
 eventually
 assert_state focus.id sidebar_filter
 type brav

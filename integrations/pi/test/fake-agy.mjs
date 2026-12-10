@@ -852,12 +852,16 @@ function serve() {
 					end(reason);
 				};
 				const mcpCall = client.req("tools/call", { name: "desk_state", arguments: {} });
-				// Complete a non-MCP tool while desk_state is parked so titles.size === 0 during park.
-				setTimeout(() => {
+				// Complete a non-MCP tool while desk_state is parked so titles.size === 0 during park: once
+				// FAKE_AGY_AUX_GATE (a file) exists, which the test makes when pi has parked the call
+				const aux = () => {
 					if (turn.cancelled || mcpDone) return;
+					if (env.FAKE_AGY_AUX_GATE && !fs.existsSync(env.FAKE_AGY_AUX_GATE)) return void setTimeout(aux, 10);
 					update(sid, { sessionUpdate: "tool_call", toolCallId: "aux_1", title: "Read aux.ts", kind: "read", status: "in_progress" });
 					update(sid, { sessionUpdate: "tool_call_update", toolCallId: "aux_1", status: "completed" });
-				}, 15);
+					log({ event: "aux-sent" });
+				};
+				setTimeout(aux, 15);
 				void mcpCall.then(() => {
 					if (turn.cancelled) return;
 					mcpDone = true;
@@ -1179,7 +1183,11 @@ function serve() {
 		update(sid, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] });
 		update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You said: " } });
 		update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${text}${images ? ` [+${images} image]` : ""} (model ${s.model}, mode ${s.mode}, thinking ${s.thinking}, turn ${s.turns})` } });
-		if (/late/.test(said)) setTimeout(() => update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE" } }), 30);
+		if (/late/.test(said))
+			setTimeout(() => {
+				update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE" } });
+				log({ event: "late-sent" });
+			}, 30);
 		end("end_turn", { inputTokens: 1200, outputTokens: 80, totalTokens: 1580, cachedReadTokens: 300, thoughtTokens: 20 });
 	}
 

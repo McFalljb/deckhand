@@ -463,9 +463,98 @@ jobs_script_note_changed_while_it_ran :: proc(t: ^testing.T) {
 		for rd in runs do meta = sx_read(fmt.tprintf("%s/meta.json", rd.fullpath))
 		testing.expectf(t, strings.contains(meta, `"status":"failed"`) && strings.contains(meta, "the note changed while its script ran"), "%s: %s", c.id, meta)
 		testing.expectf(t, !os.exists(fmt.tprintf("%s/jobs/%s/script.last", fx.data, c.id)), "%s: the output was kept as seen", c.id)
-		testing.expectf(t, !strings.contains(sx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, c.id)), `"script_hash":"0`) && !strings.contains(sx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, c.id)), `"script_hash":"9`), "%s: no hash", c.id)
+		// the state written at the run's end (c5's under the id its note says now): no hash
+		st := sx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, c.id == "c5" ? "c5x" : c.id))
+		testing.expectf(t, strings.contains(st, `"script_hash":""`), "%s: a hash kept: %s", c.id, st)
 	}
 	testing.expect_value(t, sx_pi_runs(fx), 0)
+
+	// the script's own failure comes first: check_failed with its stderr line, the note changed or not
+	started := fmt.tprintf("%s/c6.started", fx.dir)
+	go := fmt.tprintf("%s/c6.go", fx.dir)
+	path := sx_note(fx, "c6", fmt.tprintf("touch %s; while [ ! -f %s ]; do sleep 0.02; done; echo 'no token' >&2; exit 2", started, go), "x")
+	res := run_command(Job_Run_Now{job = "c6"}, Caller{kind = .UI})
+	testing.expect(t, res.ok, res.error)
+	for _ in 0 ..< 500 {
+		if os.exists(started) do break
+		time.sleep(10 * time.Millisecond)
+	}
+	time.sleep(20 * time.Millisecond)
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	full, _ := strings.replace(string(data), "access: full", "access: read", 1, context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)full)
+	jobs_scan(true)
+	_ = os.write_entire_file(go, transmute([]u8)string("1"))
+	for _ in 0 ..< 750 {
+		inbox_drain()
+		run_command(Jobs_Sync{})
+		if rw := sx_row("c6"); rw != nil && !rw.running && rw.last_status != "" do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect_value(t, sx_row("c6").last_status, "check_failed")
+	testing.expectf(t, strings.contains(sx_row("c6").last_headline, "exited with 2: no token"), "%q", sx_row("c6").last_headline)
+}
+
+// Review 2 (N1): Pause all, Pause or Disable while the script runs: pi does not start, the run
+// is not a failure (no streak, no auto-pause) and its output is not kept as seen. A job the user
+// ran by hand while it was disabled or paused still goes on.
+@(test)
+jobs_script_paused_while_it_ran :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	UI_ :: Caller{kind = .UI}
+	run_paused :: proc(t: ^testing.T, fx: Sx, id: string, pause: proc(id: string)) -> Job_Row {
+		started := fmt.tprintf("%s/%s.started", fx.dir, id)
+		go := fmt.tprintf("%s/%s.go", fx.dir, id)
+		os.remove(started)
+		os.remove(go)
+		res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
+		testing.expectf(t, res.ok, "%s: %s", id, res.error)
+		for _ in 0 ..< 500 {
+			if os.exists(started) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		pause(id)
+		_ = os.write_entire_file(go, transmute([]u8)string("1"))
+		for _ in 0 ..< 750 {
+			inbox_drain()
+			jobs_watch_all()
+			if !jobs_any_running() do break
+			time.sleep(20 * time.Millisecond)
+		}
+		run_command(Jobs_Sync{})
+		return sx_row(id)^
+	}
+	script :: proc(fx: Sx, id: string) -> string {
+		return fmt.tprintf("touch %s/%s.started; while [ ! -f %s/%s.go ]; do sleep 0.02; done; date +%%s%%N", fx.dir, id, fx.dir, id)
+	}
+	pausers := []proc(id: string){
+		proc(id: string) {run_command(Jobs_Pause{}, Caller{kind = .UI})},
+		proc(id: string) {run_command(Jobs_Pause{job = id}, Caller{kind = .UI})},
+		proc(id: string) {run_command(Job_Set_Enabled{job = id, on = false}, Caller{kind = .UI})},
+	}
+	sx_note(fx, "p1", script(fx, "p1"), "Fix {script_output}.")
+	for pause, i in pausers {
+		r := run_paused(t, fx, "p1", pause)
+		testing.expectf(t, r.last_status == JOB_STOPPED_PAUSED && r.last_headline == "paused while its script ran: pi not started", "%d: %s %q", i, r.last_status, r.last_headline)
+		// undo the pause (the user's), for the next one
+		run_command(Jobs_Resume{}, UI_)
+		run_command(Jobs_Resume{job = "p1"}, UI_)
+		run_command(Job_Set_Enabled{job = "p1", on = true}, UI_)
+		jobs_scan(true)
+	}
+	st := sx_read(fmt.tprintf("%s/jobs/p1/state.json", fx.data))
+	testing.expectf(t, strings.contains(st, `"failures":0`) && strings.contains(st, `"paused":false`) && strings.contains(st, `"script_hash":""`), "no streak, no hash: %s", st)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/jobs/p1/script.last", fx.data)), "the output not kept as seen")
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+	// the user's own Run now of a disabled job goes on to pi
+	sx_note(fx, "p2", script(fx, "p2"), "Fix {script_output}.")
+	run_command(Job_Set_Enabled{job = "p2", on = false}, UI_)
+	jobs_scan(true)
+	r := run_paused(t, fx, "p2", proc(id: string) {})
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, sx_pi_runs(fx), 1)
 }
 
 // Review 1 (P2): a script that writes past the cap and exits between two looks is still over it.
@@ -503,11 +592,31 @@ jobs_script_env_hidden_before_cuts :: proc(t: ^testing.T) {
 	r := sx_run(t, "h1")
 	testing.expect_value(t, r.last_status, "check_failed")
 	testing.expectf(t, !strings.contains(r.last_headline, "sv-strad"), "a cut value: %q", r.last_headline)
-	// the value straddles the start of the stderr tail Deckhand reads (one long last line)
-	sx_note(fx, "h0", `printf '%s%s\n' "$JS_STRADDLE" "$(head -c 4080 /dev/zero | tr '\0' z)" >&2; exit 1`, "x", "script_env: [JS_STRADDLE]")
-	r = sx_run(t, "h0")
-	testing.expect_value(t, r.last_status, "check_failed")
-	testing.expectf(t, !strings.contains(r.last_headline, "6789abcdef") && strings.contains(r.last_headline, SCRIPT_ENV_HIDDEN), "a cut value: %q", r.last_headline)
+	// a value straddles the start of the stderr tail Deckhand reads (lowered here to 256 bytes)
+	old_tail := SCRIPT_ERR_TAIL
+	defer SCRIPT_ERR_TAIL = old_tail
+	SCRIPT_ERR_TAIL = 256
+	tails := [][2]string{
+		// one long line: 10 + 28 + 240 + 1 bytes, the tail starts 13 bytes into the value
+		{`printf 'zzzzzzzzzz%s%s\n' "$JS_STRADDLE" "$(head -c 240 /dev/zero | tr '\0' z)" >&2; exit 1`, "6789abcdef"},
+		// the line holding it is the last one, blank lines after: 10 + 28 + 241 bytes
+		{`{ printf 'zzzzzzzzzz%s' "$JS_STRADDLE"; head -c 241 /dev/zero | tr '\0' '\n'; } >&2; exit 1`, "6789abcdef"},
+		// a value of two lines, the tail starting in its first: its second line is the last one
+		{`{ head -c 230 /dev/zero | tr '\0' z; printf '%s\n' "$JS_MULTI"; } >&2; exit 1`, "mlB-second"},
+	}
+	for c, i in tails {
+		sx_note(fx, "h0", c[0], "x", "script_env: [JS_STRADDLE, JS_MULTI]")
+		r = sx_run(t, "h0")
+		testing.expect_value(t, r.last_status, "check_failed")
+		testing.expectf(t, !strings.contains(r.last_headline, c[1]), "%d: a cut value: %q", i, r.last_headline)
+	}
+	SCRIPT_ERR_TAIL = old_tail
+	// a value inside the hiding text itself is hidden once (never "(a (a script_env value)…")
+	os.set_env("JS_WORD", "value")
+	defer os.unset_env("JS_WORD")
+	sx_note(fx, "h3", `echo "token $JS_WORD refused" >&2; exit 1`, "x", "script_env: [JS_WORD]")
+	r = sx_run(t, "h3")
+	testing.expect_value(t, r.last_headline, "the script exited with 1: token " + SCRIPT_ENV_HIDDEN + " refused")
 	// a value's second line alone; a longer value holding a shorter one
 	sx_note(fx, "h2", `printf '%s\n' "$JS_MULTI" | sed -n 2p; echo "$JS_LONG"`, "", "script_env: [JS_MULTI, JS_SHORT, JS_LONG]")
 	r = sx_run(t, "h2")
@@ -548,6 +657,25 @@ jobs_script_holds_the_run_lock :: proc(t: ^testing.T) {
 			time.sleep(20 * time.Millisecond)
 		}
 	}
+}
+
+// Review 2 (N2): a process the script left behind (in its own session, keeping the lock's fd)
+// does not hold the run lock past the run: the next run is not "previous run still going".
+@(test)
+jobs_script_lock_released_at_the_end :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	pidf := fmt.tprintf("%s/daemon.pid", fx.dir)
+	sx_note(fx, "u1", fmt.tprintf(`/usr/bin/perl -e 'use POSIX; POSIX::setsid(); open(F, ">%s"); print F $$; close F; close STDOUT; close STDERR; sleep 30' & while [ ! -s %s ]; do sleep 0.02; done; echo found`, pidf, pidf), "")
+	r := sx_run(t, "u1")
+	testing.expect_value(t, r.last_status, "ok")
+	n, _ := strconv.parse_int(strings.trim_space(sx_read(pidf)))
+	defer if n > 0 do posix.kill(posix.pid_t(n), .SIGKILL)
+	testing.expectf(t, n > 0 && posix.getpgid(posix.pid_t(n)) >= 0, "the daemon lives: %d", n)
+	fd := run_lock(fmt.tprintf("%s/jobs/u1/run.lock", fx.data))
+	testing.expect(t, fd >= 0, "the run lock is free after the run")
+	if fd >= 0 do posix.close(posix.FD(fd))
 }
 
 // Review 1 (P3): output that changed only in order or repeats says so, not an empty diff.

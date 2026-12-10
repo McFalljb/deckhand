@@ -24,7 +24,10 @@ package core
 // The worker reads only the run (r.script, r.dir, r.cwd, r.lock_fd, r.stop): job_script_launch
 // copies what it needs out of the job's definition, whose arena job_reparse may free mid-run. The
 // script inherits the run lock, as pi does, so a core that dies mid-script leaves the lock held
-// while the script lives (a process that leaves its group with setsid escapes the kill, as from pi).
+// while the script lives (a process that leaves its group with setsid escapes the kill, as from
+// pi; run_free unlocks the lock at the run's end, so such a process never holds it after).
+// Before pi (or a delivered change) job_finish asks job_run_gate: a changed note, or a pause or
+// disable since the run started, ends the run there.
 
 import "base:runtime"
 import "core:crypto/sha2"
@@ -43,7 +46,7 @@ SCRIPT_DIFF_CAP :: 4 * 1024
 SCRIPT_OUTPUT_PLACEHOLDER :: "{script_output}"
 SCRIPT_ENV_HIDDEN :: "(a script_env value)"
 SCRIPT_SECRET_MIN :: 4 // shorter values (and lines of a value) are not hidden
-SCRIPT_ERR_TAIL :: 64 * 1024 // the stderr tail read for check_failed's headline
+SCRIPT_ERR_TAIL := 64 * 1024 // the stderr tail read for check_failed's headline (tests lower it)
 
 // A run's script: what the worker needs (heap, set before it starts) and what it found (read
 // after it is joined).
@@ -137,7 +140,7 @@ job_script_thread :: proc(r: ^Job_Run) {
 		if last := script_last_line(err_path, s.secrets); last != "" do fail = fmt.tprintf("%s: %s", fail, last)
 	}
 	if fail != "" {
-		s.fail = strings.clone(script_hide(fail, s.secrets), h)
+		s.fail = strings.clone(fail, h) // its stderr line is hidden already (script_last_line); the rest holds no value
 		return
 	}
 	data, rerr := os.read_entire_file(out_path, context.temp_allocator)
@@ -278,7 +281,7 @@ script_last_line :: proc(path: string, secrets: []string) -> string {
 	defer os.close(f)
 	size, _ := os.file_size(f)
 	buf := make([]u8, SCRIPT_ERR_TAIL, context.temp_allocator)
-	at := max(size - SCRIPT_ERR_TAIL, 0)
+	at := max(size - i64(SCRIPT_ERR_TAIL), 0)
 	n, _ := os.read_at(f, buf, at)
 	text := string(buf[:max(n, 0)])
 	from := 0

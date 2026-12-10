@@ -3702,7 +3702,9 @@ your user's rights. **Stop** stops the script too. A run whose pi fails sees the
 new again next time. The job's `timeout` counts pi's time, not the script's. If you edit the note
 while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or
 whether it has a prompt, that run ends **failed** without starting pi; the next run uses the note
-as edited.
+as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
+(*stopped (paused)*, not a failure); **Run now** on a job that was already paused or disabled
+still runs pi. A script that itself fails is **check_failed** either way.
 
 **Upgrading:** Deckhand used to keep a `## Check` command without running it. It now runs, before
 the prompt, as the job's script. And `## Script` now starts the script's section in any job note:

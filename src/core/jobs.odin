@@ -1126,6 +1126,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	r.loop_calls = limit_loop()
 	r.stall = limit_stall()
 	r.access, r.had_prompt = j.def.access, j.def.prompt != ""
+	r.started_paused, r.started_disabled = j.paused, !job_enabled(j) // the user's Run now may start either
 	sched.dirty = true
 	// the folder must be there (§3.5): else folder_missing, paused, history kept
 	if !os.is_dir(j.def.folder) {
@@ -1154,7 +1155,22 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	return job_agent_start(j, r)
 }
 
-JOB_NOTE_CHANGED_MIDRUN :: "failed" // the run's status then
+// A run stopped before its next stage by Pause all, Pause or Disable (job_run_gate): not a
+// failure (no streak, no auto-pause), not delivered.
+JOB_STOPPED_PAUSED :: "stopped (paused)"
+
+// Whether run r may go on to its next stage (pi now; a later stage, such as a handoff, too):
+// status "" = it may; else the status and headline the run ends with, never that stage. The note
+// changed (job_run_note_changed) → failed; Pause all, or the job paused or disabled since the run
+// started (a user's Run now may start a paused or disabled job) → stopped (paused).
+@(private = "file")
+job_run_gate :: proc(j: ^Job, r: ^Job_Run) -> (status, headline: string) {
+	if job_run_note_changed(j, r) do return "failed", "the note changed while its script ran: pi not started"
+	if state.settings.jobs_paused || (j.paused && !r.started_paused) || (!job_enabled(j) && !r.started_disabled) {
+		return JOB_STOPPED_PAUSED, "paused while its script ran: pi not started"
+	}
+	return "", ""
+}
 
 // The job is no longer the one run r started as: its note went, no longer parses, or changed its
 // id, access, folder or whether it has a prompt (job_reparse rebuilds j.def from the note at any
@@ -1242,16 +1258,20 @@ job_finish :: proc(r: ^Job_Run) {
 			r.th = nil
 		}
 		if r.stop == .None {
-			if job_run_note_changed(j, r) {
-				// never pi (nor the change delivered) on a note other than the one this run started with
-				r.exit_code = r.script.code
-				r.outcome = strings.clone(JOB_NOTE_CHANGED_MIDRUN)
-				r.outcome_headline = strings.clone("the note changed while its script ran: pi not started")
-				sched_log("%s: %s: the note changed while its script ran", r.job_id, r.name)
-			} else if job_script_outcome(j.def, j.script_hash, r) {
-				// the script says go on: the prompt (a later stage branches here too)
-				job_agent_start(j, r)
-				return
+			// the script's own result first (check_failed, quiet, unchanged end the run as they are)
+			go_on := job_script_outcome(j.def, j.script_hash, r)
+			if go_on || r.outcome == "ok" { 	// pi next, or the change delivered
+				if status, headline := job_run_gate(j, r); status != "" {
+					delete(r.outcome)
+					delete(r.outcome_headline)
+					delete(r.outcome_summary)
+					r.outcome, r.outcome_headline, r.outcome_summary = strings.clone(status), strings.clone(headline), ""
+					sched_log("%s: %s: %s", r.job_id, r.name, headline)
+				} else if go_on {
+					// the script says go on: the prompt (a later stage branches here too)
+					job_agent_start(j, r)
+					return
+				}
 			}
 		}
 	}
@@ -1327,7 +1347,7 @@ job_finish :: proc(r: ^Job_Run) {
 	_ = os.write_entire_file(summary_path, transmute([]u8)strings.to_string(sb))
 	os.chmod(summary_path, {.Read_User, .Write_User})
 
-	delivered := j.def.notify != .Never && status != "quiet" && status != "unchanged"
+	delivered := j.def.notify != .Never && status != "quiet" && status != "unchanged" && status != JOB_STOPPED_PAUSED
 	// meta.json
 	mb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&mb, `{{"v":1,"job":`)
@@ -1371,7 +1391,8 @@ job_finish :: proc(r: ^Job_Run) {
 	if j.def.schedule.kind == .Every do j.next_due = now + j.def.schedule.every
 	if cost > 0 do append(&sched.ledger, Spent{now, cost})
 	// the script's output this run delivered: the next run compares with it
-	if r.script.hash != "" && r.script.hash != j.script_hash && (status == "ok" || status == "needs_you" || status == "quiet") {
+	// (only for the job the run started as: a quiet run's note may have changed under it)
+	if r.script.hash != "" && r.script.hash != j.script_hash && (status == "ok" || status == "needs_you" || status == "quiet") && !job_run_note_changed(j, r) {
 		set_str(&j.script_hash, r.script.hash)
 		job_script_keep(r)
 	}
@@ -1430,7 +1451,7 @@ jobs_deliver :: proc(j: ^Job, e: Job_Event, nudge: bool) {
 	if e.unread do append(&j.unread, strings.clone(e.run))
 	emit_event(e)
 	if sched.quitting do return
-	attention := e.status != "ok" && e.status != "quiet" && e.status != "unchanged"
+	attention := e.status != "ok" && e.status != "quiet" && e.status != "unchanged" && e.status != JOB_STOPPED_PAUSED
 	push := j.def.notify == .Always || (j.def.notify == .Attention && attention)
 	bell := j.def.notify != .Never // the bell's Jobs row decides collecting, banner and sound (notify.odin)
 	if bell {

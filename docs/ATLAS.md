@@ -238,9 +238,17 @@ the run `failed` ("the note changed while its script ran: pi not started"), with
 delivered change and the output not kept as seen (`job_run_note_changed`, `src/core/jobs.odin`:
 the check any later stage, such as a handoff, makes too).
 
+Pause all, or this job paused or disabled while its script runs, ends the run `stopped (paused)`
+("paused while its script ran: pi not started"): no pi, not delivered, not a failure (no streak,
+no auto-pause), the output not kept as seen. A user's **Run now** of a job that was already paused
+or disabled goes on. The script's own result comes first: a script that failed is `check_failed`,
+whatever happened to the note. Both checks are `job_run_gate` (`src/core/jobs.odin`).
+
 The script inherits the run lock, as pi does, so if Deckhand's core dies mid-script the lock stays
 held while the script lives and the next core does not start a second copy. A process that leaves
-the script's process group (`setsid`) escapes the kill and the lock's hold, as from pi's tree.
+the script's process group (`setsid`, a daemon) escapes the kill, as from pi's tree, and keeps the
+lock's file descriptor; when the run ends Deckhand unlocks the lock itself (not only its own
+descriptor), so such a process never blocks later runs ("previous run still going").
 
 **Upgrading** (the release that runs scripts): an existing note's `## Check` command, parsed and
 never run before, now runs before its prompt. `## Script` is now a section heading in every note:

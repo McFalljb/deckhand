@@ -60,6 +60,7 @@ when ODIN_OS == .Darwin {
 EVENTS_CAP :: 5 * 1024 * 1024
 LOCK_EX :: 2
 LOCK_NB :: 4
+LOCK_UN :: 8
 
 Run_Stop :: enum u8 {
 	None,
@@ -118,6 +119,7 @@ Job_Run :: struct {
 	agent_started: i64, // wall clock pi started (its timeout counts from there)
 	access:       Job_Access, // what the run started as (job_run_note_changed): its note may change mid-run
 	had_prompt:   bool,
+	started_paused, started_disabled: bool, // job_run_gate: a pause or disable since the start stops the next stage
 	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
 	outcome_headline: string,
 	outcome_summary:  string, // the report's Summary ("" = the headline)
@@ -454,7 +456,12 @@ run_free :: proc(r: ^Job_Run) {
 		thread.join(r.th)
 		thread.destroy(r.th)
 	}
-	if r.lock_fd >= 0 do posix.close(posix.FD(r.lock_fd))
+	// unlocked first: a process the run left behind with the lock's fd (a daemon in its own
+	// session) must not hold it for later runs. A run that never ended (a core that died) keeps it.
+	if r.lock_fd >= 0 {
+		flock(r.lock_fd, LOCK_UN)
+		posix.close(posix.FD(r.lock_fd))
+	}
 	delete(r.job_id)
 	delete(r.name)
 	delete(r.dir)

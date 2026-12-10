@@ -559,7 +559,9 @@ mod_vm_dispatch :: proc(vm: ^Mod_VM, event_name, event_json: string, action_id :
 		return true, ""
 	}
 
-	// 1. Invoke all deck.on(event_name, fn) listeners
+	// 1. Invoke all deck.on(event_name, fn) listeners. For mod.exec.done a failing listener's
+	// error waits for step 3: the exec's deck.exec callback runs (and is forgotten) regardless.
+	first_err := ""
 	lua_getfield(L, LUA_REGISTRYINDEX, MOD_REG_EVENTS)
 	lua_push_odin_string(L, event_name)
 	lua_rawget(L, -2)
@@ -570,6 +572,10 @@ mod_vm_dispatch :: proc(vm: ^Mod_VM, event_name, event_json: string, action_id :
 			if lua_type(L, -1) == LUA_TFUNCTION {
 				vm.last_ran = true
 				if iok, ierr := invoke_fn(L, sb, ev_val, allocator); !iok {
+					if event_name == "mod.exec.done" {
+						first_err = ierr
+						break // list + events table: popped below
+					}
 					lua_pop(L, 2) // list + events table
 					return false, ierr
 				}
@@ -612,6 +618,10 @@ mod_vm_dispatch :: proc(vm: ^Mod_VM, event_name, event_json: string, action_id :
 					vm.last_ran = true
 					if iok, ierr := invoke_fn(L, sb, ev_val, allocator); !iok {
 						lua_pop(L, 1) // execs table
+						if first_err != "" {
+							delete(ierr, allocator)
+							return false, first_err
+						}
 						return false, ierr
 					}
 				} else {
@@ -622,6 +632,7 @@ mod_vm_dispatch :: proc(vm: ^Mod_VM, event_name, event_json: string, action_id :
 		}
 	}
 
+	if first_err != "" do return false, first_err
 	return true, ""
 }
 

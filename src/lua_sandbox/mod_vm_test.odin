@@ -198,3 +198,49 @@ deck.action({
 	ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":43,"code":0}`, "", context.temp_allocator)
 	testing.expect(t, !ok && strings.contains(derr, "callback blew up"), "a callback's error is reported")
 }
+
+// A failing deck.on("mod.exec.done") listener: the exec's deck.exec callback still runs (and is
+// forgotten), and the listener's error is the one reported.
+@(test)
+mod_vm_exec_callback_runs_after_a_failing_listener :: proc(t: ^testing.T) {
+	Calls :: struct {
+		calls: [dynamic]string,
+	}
+	cl: Calls
+	defer delete(cl.calls)
+	call_fn :: proc(ud: rawptr, cmd_json: string) -> (string, string) {
+		c := (^Calls)(ud)
+		append(&c.calls, strings.clone(cmd_json, context.temp_allocator))
+		if strings.contains(cmd_json, `"type":"mod_exec"`) do return `{"ok":true,"data":{"exec_id":7,"state":"running"}}`, ""
+		return `{"ok":true}`, ""
+	}
+	src := `
+deck.on("mod.exec.done", function(ev) error("listener blew up") end)
+deck.action({
+  id = "run",
+  title = "Run",
+  handler = function(ev)
+    deck.exec({ argv = { "/usr/bin/true" } }, function(done) deck.call("mod.demo.cb", { id = done.exec_id }) end)
+  end
+})
+`
+	vm, err := mod_vm_create("demo", src, "@demo/init.lua", Config{call_fn = call_fn, call_ud = &cl}, context.temp_allocator)
+	testing.expectf(t, vm != nil && err == "", "mod_vm_create failed: %s", err)
+	defer mod_vm_destroy(vm)
+	ok, derr := mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"demo","action_id":"run"}`, "run", context.temp_allocator)
+	testing.expectf(t, ok, "run: %s", derr)
+
+	ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":7,"code":0}`, "", context.temp_allocator)
+	testing.expect(t, !ok && strings.contains(derr, "listener blew up"), "the listener's error is reported (a strike)")
+	cb := 0
+	for c in cl.calls do if strings.contains(c, `"mod.demo.cb"`) && strings.contains(c, `"id":7`) do cb += 1
+	testing.expect_value(t, cb, 1)
+	// forgotten: a second done for that id runs no callback
+	_, _ = mod_vm_dispatch(vm, "mod.exec.done", `{"event":"mod.exec.done","exec_id":7,"code":0}`, "", context.temp_allocator)
+	cb = 0
+	for c in cl.calls do if strings.contains(c, `"mod.demo.cb"`) do cb += 1
+	testing.expect_value(t, cb, 1)
+	// the Lua stack is balanced: actions still dispatch
+	ok, derr = mod_vm_dispatch(vm, "mod.action", `{"event":"mod.action","mod_id":"demo","action_id":"run"}`, "run", context.temp_allocator)
+	testing.expectf(t, ok, "run again: %s", derr)
+}

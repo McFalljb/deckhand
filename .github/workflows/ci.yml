@@ -150,9 +150,11 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # 4 + the PR scenes job, or 4 + scenes build on a push: the 5 macOS runners
+      max-parallel: 4
       matrix:
-        shard: [1, 2]
-    name: unit (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: unit (${{ matrix.shard }}/4)
     env:
       TEST_JOBS: "3"
       UNIT_JOBS: "3"
@@ -163,7 +165,7 @@ jobs:
       - uses: ./.github/actions/setup
         with: { cef: "false", web: "true", submodules: "true" }
       - name: Unit tests (shard 1 also runs the other test and compiler checks)
-        run: ./build.sh test ${{ matrix.shard }}/2
+        run: ./build.sh test ${{ matrix.shard }}/4
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
   # it builds, its wires', trust rules' and portable unit tests pass, and it serves

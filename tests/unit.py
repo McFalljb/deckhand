@@ -5,8 +5,8 @@ package main) in parallel processes.
 The tests share the global State, so each process runs one thread; the speed comes from running
 several processes at once, each with its own TMPDIR (temp folders, the control socket's runtime
 dir). One test binary is built per package (the core's links no sokol, Clay or CEF), then every
-file's tests run as one chunk; chunks go to -j workers, the slowest first (build/unit-times.json,
-from the last run). The timing tests
+file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several); chunks go to
+-j workers, the slowest first (build/unit-times.json, from the last run). The timing tests
 (TIMING below) run after the rest, one at a time, so the other chunks' load does not skew them.
 
 The perf layer: a time budget (perf_expect, src/core/cpu_clock_test.odin) never fails this run unless
@@ -17,7 +17,7 @@ it is 10x over (an accidentally quadratic change); over the budget it is a warni
 Fails if a test fails, or if the number of tests that ran is not the number of @(test) procs
 found in src/*.odin and src/core/*.odin (a test that silently stopped running is a failure too).
 
-Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--perf-strict]
+Usage: tests/unit.py [-j N] [--timeout S] [--no-build | --build-only] [--shard I/N] [--only NAME,...] [--timing-only] [--timing-after FILE] [--perf-strict]
 Logs: build/unit/<chunk>.log. Never runs a real pi or claude (the tests use stand-ins).
 """
 import argparse

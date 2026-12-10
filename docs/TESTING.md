@@ -23,7 +23,7 @@ merge, so don't run the whole suite locally to stand in for CI.
 
 | When | Command | Time (dev Mac) |
 |---|---|---|
-| Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1 min; scenes ~0.5–2 min |
+| Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1–1.5 min; scenes ~0.5–2 min |
 | A change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
 | A change to an `@all` file (the build, `vendor/`, the runner) or a large refactor | `./build.sh scenes --all` | ~3 min + the build |
@@ -108,9 +108,21 @@ with the rest.
 | `web/tests/*.test.ts` (`npm run check` in `web/`) | the browser client: the wire, pairing and its key, the state store, the app's helpers; then a typecheck and the bundle | CI's `web` job; by hand after a change in `web/` |
 | `tests/web-smoke.py [build/deckhand-core-serve]` | the listener end to end, in test mode on `127.0.0.1`: the page and its headers, whoami, `web pair`, `/api/pair` (wrong origin, wrong code, the right one), the WebSocket upgrade and hello, a command, a refused `User_Here` command, `web list`, `web revoke`, unpair | by hand after `./build.sh`, before a release that touches web access; not in CI |
 
+**How `./build.sh test` runs.** It is one sliding pool of jobs (`TEST_JOBS`, default 6 on 8+
+cores), each logging to `build/test/NAME.log`. The unit tests start first, as one job: the mod host
+and both test binaries build at once (with `-internal-module-per-file`, ~10–20 s), then
+`tests/unit.py` runs while the checks (JavaScript, guards, the runner tests, targets, wires, …)
+finish beside it. The timing group waits for those (`--timing-after build/test/.checks-done`) so it
+still runs alone. The last line prints each job's seconds (`build.sh: jobs (N s in all): unit …`).
+`./build.sh test I/N` runs share I of N of the unit tests (any `1 <= I <= N`); shard 1 also runs
+every other job.
+
 The unit tests share the global `State`, so each process runs one thread. `tests/unit.py` runs one
 process per source file, at most half the CPUs (max 6; `UNIT_JOBS=1` for one at a time), each with
-its own short `TMPDIR`. It fails when a test fails, and when the number of tests that ran differs
+its own short `TMPDIR`. The slowest single tests get a process of their own (`ALONE`), and the
+slowest files are dealt over several processes (`SPLIT`; each of their tests must pass when run
+alone), since the slowest process bounds the run. Shards are balanced by `CHUNK_WEIGHTS`, measured
+seconds per process (refresh them from `build/unit-times.json` when a file gets much slower). It fails when a test fails, and when the number of tests that ran differs
 from the number of `@(test)` procs, so a test can't silently drop out. Logs: `build/unit/`. Every
 test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`).
 Each process (including the timing-tests phase) has a wall-clock limit of **600 s** (10 minutes;

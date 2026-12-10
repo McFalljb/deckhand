@@ -290,6 +290,7 @@ Sp_Item :: struct {
 	action:  string, // .Action; .More: card key; .Toggle_Setting/.Edit_Setting: setting id
 	path:    string, // a row's or a file's; .Pi_Ext: the extension
 	pop:     Pop_Item, // .Grid
+	tip:     string, // .Nav: its name (and note) when cut short, else "" (settings_page_tip)
 }
 
 Sp_Edit_Kind :: enum u8 {
@@ -1406,10 +1407,15 @@ sp_nav :: proc(sec: core.Setting_Section, label, note: string, room: f32, row_h:
 		border = sp_ring(k),
 	}) {
 		nw := note != "" ? min(text_w(note, FONT_UI_SMALL), room * 0.45) : 0
-		clay.TextDynamic(clip(label, room - nw - (nw > 0 ? px(SP_2) : 0)), txt(on ? th.text : mix(th.text_secondary, th.text, em)))
+		shown := clip(label, room - nw - (nw > 0 ? px(SP_2) : 0))
+		shown_note := note != "" ? clip(note, nw, FONT_UI_SMALL) : ""
+		// cut short (clip draws an ellipsis): the tooltip names it whole
+		if shown_note != note do spage.items[k].tip = fmt.aprintf("%s · %s", label, note, allocator = virtual.arena_allocator(&spage.arena))
+		else if shown != label do spage.items[k].tip = strings.clone(label, virtual.arena_allocator(&spage.arena))
+		clay.TextDynamic(shown, txt(on ? th.text : mix(th.text_secondary, th.text, em)))
 		if note != "" {
 			spacer()
-			clay.TextDynamic(clip(note, nw, FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
+			clay.TextDynamic(shown_note, txt(th.text_muted, FONT_UI_SMALL))
 		}
 	}
 }
@@ -2133,7 +2139,11 @@ sp_file_edit :: proc() {
 
 settings_page_tip :: proc(k: int) -> string {
 	if k < 0 || k >= len(spage.items) do return ""
-	if it := spage.items[k]; it.do_ == .Grid do return bell_grid_tip(it.pop)
+	it := spage.items[k]
+	#partial switch it.do_ {
+	case .Grid: return bell_grid_tip(it.pop)
+	case .Nav:  return it.tip
+	}
 	return ""
 }
 

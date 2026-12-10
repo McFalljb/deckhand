@@ -143,29 +143,91 @@ jobs:
             scripts/test-js.sh pi
           fi
 
-  unit:
+  # The macOS unit tests: one job compiles their binaries (./build.sh test build), four run a
+  # quarter of them each on that build (tests/unit.py --shard I/4; the timing tests, alone and last,
+  # on 1/4), one runs every other test job (./build.sh test checks): each under 2 minutes, where a
+  # shard compiling the binaries itself was not (40-64 s of compile on a 3-core runner).
+  unit-build:
     needs: paths
     if: needs.paths.outputs.native == 'true'
     runs-on: macos-15 # arm64
-    timeout-minutes: 20
+    timeout-minutes: 15
+    name: unit build
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { cef: "false", web: "true", submodules: "true" }
+      - name: The unit tests' binaries and the mod host
+        run: ./build.sh test build
+      - name: Pack them for the unit jobs
+        run: |
+          git rev-parse HEAD > build/.ci-commit
+          # what the tests run (src/core/mod_host_test.odin runs build/deckhand-mod-host); the holder
+          # binaries a test wants it builds itself when absent (src/core/launchd_test.odin), as before
+          tar -cf - build/.ci-commit build/deckhand-core-tests* build/deckhand-core-unit-tests* build/deckhand-mod-host* \
+            | zstd -T0 -3 -q -o "$RUNNER_TEMP/unit-build.tar.zst"
+          ls -l "$RUNNER_TEMP/unit-build.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unit-build
+          path: ${{ runner.temp }}/unit-build.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  unit:
+    needs: [paths, unit-build]
+    if: needs.paths.outputs.native == 'true'
+    runs-on: macos-15 # arm64
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      # 4 + the PR scenes job, or 4 + scenes build on a push: the 5 macOS runners
       max-parallel: 4
       matrix:
         shard: [1, 2, 3, 4]
     name: unit (${{ matrix.shard }}/4)
     env:
-      TEST_JOBS: "3"
       UNIT_JOBS: "3"
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      # Odin: src/core/launchd_test.odin builds the holder when no fresh one is there
+      - uses: ./.github/actions/setup
+        with: { cef: "false" }
+      - uses: actions/download-artifact@v4
+        with: { name: unit-build, path: "${{ runner.temp }}" }
+      - name: Unpack the build (this commit's)
+        run: |
+          # -m: unpacked after the checkout, so newer than the sources
+          zstd -dc "$RUNNER_TEMP/unit-build.tar.zst" | tar -xmf -
+          [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::the build is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
+      - name: Unit tests
+        run: python3 tests/unit.py --no-build --shard ${{ matrix.shard }}/4
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-output-${{ matrix.shard }}
+          path: build/unit
+          if-no-files-found: ignore
+
+  unit-checks:
+    needs: paths
+    if: needs.paths.outputs.native == 'true'
+    runs-on: macos-15 # arm64
+    timeout-minutes: 15
+    name: unit checks
+    env:
+      TEST_JOBS: "3"
       DECKHAND_CI_MAC_UNIT: "1"
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { cef: "false", web: "true", submodules: "true" }
-      - name: Unit tests (shard 1 also runs the other test and compiler checks)
-        run: ./build.sh test ${{ matrix.shard }}/4
+      - name: The other test and compiler checks (bindings, wires and holder, targets, link, CLI, guards)
+        run: ./build.sh test checks
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
   # it builds, its wires', trust rules' and portable unit tests pass, and it serves
@@ -373,6 +435,8 @@ jobs:
       - uses: ./.github/actions/setup
         with: { cef: "${{ needs.paths.outputs.cef }}", web: "true", submodules: "true" }
       - name: Build the app and scene stand-in
+        # the unit checks job runs check_link_minos src (build.sh: DECKHAND_SKIP_LINK_MINOS)
+        env: { DECKHAND_SKIP_LINK_MINOS: "1" }
         run: |
           if [ "$WITH_CEF" = true ]; then
             ./build.sh debug
@@ -415,6 +479,8 @@ jobs:
       - uses: ./.github/actions/setup
         with: { cef: "true", web: "true", submodules: "true" }
       - name: Build (debug with CEF) and scene stand-in
+        # the unit checks job runs check_link_minos src (build.sh: DECKHAND_SKIP_LINK_MINOS)
+        env: { DECKHAND_SKIP_LINK_MINOS: "1" }
         run: ./build.sh debug && ./build.sh fake-app
       - name: Pack the build for the scene jobs
         run: |

@@ -8,6 +8,10 @@
 #                       the holder's, wires' and trust rules' tests (src/holder, src/holderwire, src/corewire,
 #                       src/trust),
 #                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
+#   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
+#   ./build.sh test build    CI (ci.yml): only what the unit tests run (their binaries, the mod host),
+#                       for `tests/unit.py --no-build --shard I/N` on other machines
+#   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
 #                       --changed, --all, NAME...): docs/TESTING.md
 # With CEF (default on macOS arm64): build/Deckhand.app (the framework and the five
@@ -452,19 +456,24 @@ build_app() {
 # the unit tests (tests/unit.py) for shard $1: their binaries and build/deckhand-mod-host (which they
 # run) at once, then the tests, beside the other test jobs; the timing group waits for those
 # (build/test/.checks-done) so it runs alone
-test_unit() {
+test_unit_build() {
   build_mod_host &
   _unit_mh=$!
   python3 tests/unit.py --build-only
   wait $_unit_mh
+}
+test_unit() {
+  test_unit_build
   python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done
 }
 
 case "$MODE" in
   debug|release|run)
     # the compiles don't depend on one another, and at -o:speed each is mostly LLVM on one core
-    # (one module per package): all at once, so the build takes about as long as the app's
-    TEST_JOBS=8
+    # (one module per package): all at once, so the build takes about as long as the app's; at most
+    # one per core (a debug compile keeps several busy: a 3-core CI runner took longer all at once)
+    cpus=$(sysctl -n hw.logicalcpu)
+    TEST_JOBS=$((cpus < 8 ? cpus : 8))
     sign_resolve
     job_init build/jobs
     if [ "$MODE" = debug ]; then
@@ -473,7 +482,14 @@ case "$MODE" in
       test_start app build_app -o:speed
     fi
     test_start core build_core
-    test_start minos check_link_minos src $DEFINES
+    # DECKHAND_SKIP_LINK_MINOS=1 (set only by ci.yml's scenes build): the probe is a second full
+    # compile of src, as long as the app's on a 3-core runner. CI's unit checks job runs
+    # check_link_minos src; the CEF-only inputs (dh_cef.a, cef_helper) are compiled above for
+    # MACOS_MIN; the prebuilt CEF framework is still checked by check-minos.sh on the bundle below.
+    # Local builds, release.sh and the nightly CI build keep it.
+    if [ "${DECKHAND_SKIP_LINK_MINOS:-0}" != 1 ]; then
+      test_start minos check_link_minos src $DEFINES
+    fi
     test_start cli build_cli
     test_start mod-host build_mod_host
     test_wait || { job_times; exit 1; }
@@ -489,7 +505,10 @@ case "$MODE" in
     default_jobs=3; if [ "$cpus" -ge 8 ]; then default_jobs=6; fi
     TEST_JOBS=${TEST_JOBS:-$default_jobs}
     case "$TEST_JOBS" in ''|0*|*[!0-9]*) echo "TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
-    # shard I/N: the unit tests' share I of N (tests/unit.py --shard); shard 1 runs every other job
+    # shard I/N: the unit tests' share I of N (tests/unit.py --shard); shard 1 runs every other job.
+    # `build`: only the unit tests' build half (test_unit_build); `checks`: shard 1 without the unit tests
+    part=all
+    case "${2:-}" in build|checks) part=$2; set -- "$1" 1/1 ;; esac
     shard=${2:-1/1}
     shard_i=${shard%/*} shard_n=${shard#*/}
     case "$shard" in
@@ -503,8 +522,11 @@ case "$MODE" in
     rm -f build/test/.checks-done
     # The unit tests are the longest job: first, and their tests start as soon as their binaries
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
-    test_start unit test_unit "$shard"
-    if [ "$shard_i" = 1 ]; then
+    case $part in
+      all) test_start unit test_unit "$shard" ;;
+      build) test_start unit-build test_unit_build ;;
+    esac
+    if [ "$shard_i" = 1 ] && [ $part != build ]; then
       # DECKHAND_CI_MAC_UNIT=1 (set only by ci.yml's macOS unit job) skips checks already covered by
       # dedicated Ubuntu jobs (pi, core-boundary, linux) and scenes (fake-app). Local runs stay 100% full.
       if [ "${DECKHAND_CI_MAC_UNIT:-0}" != 1 ]; then

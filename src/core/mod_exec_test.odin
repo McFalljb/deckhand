@@ -244,6 +244,18 @@ mod_exec_runs_reports_and_logs :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Mod_Exec{argv = {"/usr/bin/true"}, cmd = "true"}, caller).ok, "argv and cmd together")
 	testing.expect(t, !run_command(Mod_Exec{}, caller).ok, "neither argv nor cmd")
 	testing.expect(t, !run_command(Mod_Exec{argv = {"/usr/bin/true"}, cwd = "relative"}, caller).ok, "relative cwd")
+	// a cwd that is not a folder: the worker finds it (never the main thread, which a stale mount
+	// could hang); the command still answers an exec_id at once, and the end says why
+	rc := run_command(Mod_Exec{argv = {"/usr/bin/true"}, cwd = "/nonexistent/deckhand-no-such-dir"}, caller)
+	testing.expectf(t, rc.ok && exec_id_of(rc) != 0, "an exec_id at once: %s", rc.error)
+	if rc.ok {
+		ec := exec_wait(exec_id_of(rc))
+		testing.expect(t, ec != nil && ec.code == -1 && ec.error == "cwd is not a folder", "a missing cwd is the exec's error")
+	}
+	// argv[0] without a slash: found on the exec's own PATH (by the worker)
+	rw := run_command(Mod_Exec{argv = {"sh", "-c", "exit 5"}, env = `{"PATH":"/bin"}`}, caller)
+	ew := exec_wait(exec_id_of(rw))
+	testing.expect(t, ew != nil && ew.code == 5 && ew.error == "", "argv[0] found on the exec's PATH")
 	testing.expect(t, !run_command(Mod_Exec{argv = {"/usr/bin/true"}, env = `{"BAD NAME":"x"}`}, caller).ok, "bad env name")
 	testing.expect(t, !run_command(Mod_Exec{argv = {"/usr/bin/true"}, env = `{"N":1}`}, caller).ok, "env value not a string")
 	// a token that claims exec for a mod whose approved version lacks it

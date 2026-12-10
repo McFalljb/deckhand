@@ -6,7 +6,8 @@ package core
 //
 // - mod_exec answers {exec_id} at once; a worker thread runs the command in its own process
 //   group (cwd default: the home folder; env: the job PATH and a few basics, plus the mod's env).
-//   `cmd` runs through the login shell (shell_script_argv), `argv` directly.
+//   `cmd` runs through the login shell (shell_script_argv), `argv` directly. What touches the
+//   disk (the cwd check, argv[0]'s PATH lookup) is the worker's, never the main thread's.
 // - At most MOD_EXEC_RUNNING per mod run at once; more wait in a queue (MOD_EXEC_QUEUED).
 // - Timeout (default 10 min, at most 24 h) or cancel: SIGTERM to the group, a grace, then SIGKILL.
 //   When the command itself exits, what it left running in its group is killed.
@@ -122,6 +123,7 @@ Mod_Exec_Job :: struct {
 	stdin:       string,
 	env:         []string,
 	timeout:     time.Duration,
+	lookup:      bool, // argv[0] is a name to find on the exec's PATH (by the worker)
 	phase:       Mod_Exec_Phase,
 	stop:        bool, // atomic: cancel
 	done:        bool, // atomic: the worker finished; out and duration_ms are set
@@ -151,28 +153,14 @@ apply_mod_exec :: proc(c: Mod_Exec, caller: Caller) -> (Result, bool) {
 	if strings.index_byte(c.cmd, 0) >= 0 || strings.index_byte(c.cwd, 0) >= 0 do return fail("cmd or cwd holds a NUL byte"), false
 	cwd := c.cwd != "" ? c.cwd : strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	if !strings.has_prefix(cwd, "/") do return fail("cwd must be an absolute path"), false
-	if !os.is_dir(cwd) do return fail("cwd is not a folder"), false
 	queued := 0
 	for j in mod_exec_jobs do if j.mod_id == caller.mod_id && j.phase == .Queued do queued += 1
 	if queued >= MOD_EXEC_QUEUED do return fail("too many execs waiting for this mod"), false
 
 	env, eerr := mod_exec_env(c.env)
 	if eerr != "" do return fail(eerr), false
-	argv: []string
-	if has_argv {
-		argv = c.argv
-		if strings.index_byte(argv[0], '/') < 0 {
-			path, _ := env_lookup(env, "PATH")
-			if found := mod_exec_which(argv[0], path); found != "" {
-				resolved := make([]string, len(argv), context.temp_allocator)
-				copy(resolved, argv)
-				resolved[0] = found
-				argv = resolved
-			}
-		}
-	} else {
-		argv = shell_script_argv(login_shell(), c.cmd, "sh")[:]
-	}
+	// the cwd check and argv[0]'s PATH lookup touch the disk (a stale mount could hang): the worker's
+	argv := has_argv ? c.argv : shell_script_argv(login_shell(), c.cmd, "sh")[:]
 	timeout_s := c.timeout_s > 0 ? min(c.timeout_s, MOD_EXEC_MAX_TIMEOUT_S) : MOD_EXEC_DEFAULT_TIMEOUT_S
 
 	h := runtime.heap_allocator()
@@ -187,6 +175,7 @@ apply_mod_exec :: proc(c: Mod_Exec, caller: Caller) -> (Result, bool) {
 	j.stdin = strings.clone(c.stdin, h)
 	j.env = clone_strings(env, h)
 	j.timeout = time.Duration(timeout_s) * time.Second
+	j.lookup = has_argv && strings.index_byte(argv[0], '/') < 0
 	if mod_exec_jobs.allocator.procedure == nil do mod_exec_jobs = make([dynamic]^Mod_Exec_Job, 0, 8, h)
 	append(&mod_exec_jobs, j)
 	mod_exec_start_queued()
@@ -321,7 +310,21 @@ mod_exec_start_queued :: proc() {
 
 @(private = "file")
 mod_exec_worker :: proc(j: ^Mod_Exec_Job) {
-	o := mod_exec_run(j.argv, j.cwd, j.env, j.stdin, j.timeout, MOD_EXEC_OUT_CAP, &j.stop, context.temp_allocator)
+	o: Mod_Exec_Outcome
+	argv := j.argv
+	if j.lookup {
+		path, _ := env_lookup(j.env, "PATH")
+		if found := mod_exec_which(argv[0], path); found != "" {
+			argv = make([]string, len(j.argv), context.temp_allocator)
+			copy(argv, j.argv)
+			argv[0] = found
+		}
+	}
+	if os.is_dir(j.cwd) {
+		o = mod_exec_run(argv, j.cwd, j.env, j.stdin, j.timeout, MOD_EXEC_OUT_CAP, &j.stop, context.temp_allocator)
+	} else {
+		o = {code = -1, error = "cwd is not a folder"}
+	}
 	h := runtime.heap_allocator()
 	j.out = {
 		stdout    = strings.clone(o.stdout, h),

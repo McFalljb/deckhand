@@ -38,14 +38,15 @@ if os.environ.get("DECKHAND_SOCKET") and os.environ.get("DECKHAND_TOKEN"):
     send({"id": "s", "type": "pi.session", "pi_session_id": sid, "session_file": arg("--session") or "", "cwd": os.getcwd()})
     send({"id": "st", "type": "pi.status", "agent": "idle", "waiting": False, "blockers": []})
 
+# raw mode before the banner: tty.setraw flushes pending input (TCSAFLUSH), and a
+# script types as soon as it sees the banner
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
 out("\x1b[1mpi\x1b[0m  fake pi (dies)\n")
 out("session: %s\n" % os.path.basename(arg("--session") or arg("--session-id") or "-"))
 out("model: %s\n\n> " % (arg("--model") or "(the session's)"))
 out("\x1b[?2004h")
-
-fd = sys.stdin.fileno()
-old = termios.tcgetattr(fd)
-tty.setraw(fd)
 line = ""
 try:
     while True:

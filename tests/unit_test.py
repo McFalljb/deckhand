@@ -14,6 +14,9 @@ import time
 import unittest
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+# A deadline that only catches a hang: what a test waits for (the runner's own messages, its exit)
+# comes in seconds, but a loaded machine (other builds, load 50-150) has taken 12 s and more
+HANG = 60
 
 # Executable stand-in for an Odin test binary:
 # - Chunks with "hang" in -tests: print only a runner header (no test name), spawn a grandchild
@@ -142,6 +145,36 @@ def kill_pid(pid):
         pass
 
 
+class Output:
+    """A process's output, read on a thread as it comes: wait_for(text) returns once it is there (True)
+    or once the output ends without it or HANG passes (False)."""
+
+    def __init__(self, stream):
+        self._text, self._done, self._cond = "", False, threading.Condition()
+        threading.Thread(target=self._pump, args=(stream,), daemon=True).start()
+
+    def _pump(self, stream):
+        for line in stream:
+            with self._cond:
+                self._text += line
+                self._cond.notify_all()
+        with self._cond:
+            self._done = True
+            self._cond.notify_all()
+
+    def wait_for(self, text, timeout=HANG):
+        with self._cond:
+            return self._cond.wait_for(lambda: text in self._text or self._done, timeout) and text in self._text
+
+    def wait_end(self, timeout=HANG):
+        with self._cond:
+            return self._cond.wait_for(lambda: self._done, timeout)
+
+    def text(self):
+        with self._cond:
+            return self._text
+
+
 class UnitRunnerTimeout(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="unit-test-", dir="/tmp")
@@ -192,6 +225,26 @@ class UnitRunnerTimeout(unittest.TestCase):
             self._record_pids_for_cleanup()
             self.fail(f"unit.py hung past outer_timeout={outer_timeout}s; output:\n{out}")
 
+    def start_runner(self, timing=(), extra_args=(), env_extra=None):
+        """The runner started, its output read as it comes (Output): for a test that acts on what the
+        runner says (its wait for --timing-after's file) instead of on a timer."""
+        env = dict(os.environ, UNIT_JOBS="1")
+        env.pop("UNIT_TIMEOUT", None)
+        if env_extra:
+            env.update(env_extra)
+        cmd = [sys.executable, "-B", "-c", DRIVER, TESTS_DIR, self.tmp, json.dumps(list(timing)), "[]", *extra_args]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                             start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        return p, Output(p.stdout)
+
+    def ran(self):
+        path = os.path.join(self.tmp, "ran.txt")
+        if not os.path.exists(path):
+            return ""
+        with open(path) as fh:
+            return fh.read()
+
     def _record_pids_for_cleanup(self):
         pfile = os.path.join(self.tmp, "pids.txt")
         if os.path.exists(pfile):
@@ -204,11 +257,12 @@ class UnitRunnerTimeout(unittest.TestCase):
         # 2 tests in a_hang_test vs 1 in b_fast_test ensures a_hang_test is scheduled first.
         self.write_test_file("a_hang_test.odin", ["hang_stubborn_one", "hang_stubborn_two"])
         self.write_test_file("b_fast_test.odin", ["fast_followup"])
-        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "1"}, outer_timeout=12)
+        # (the fake hangs for good: the run ending at all is the timeout's kill; its 1 s, the sample's
+        # 2 s and the kill's grace took over 12 s under load, so only a hang fails it)
+        rc, out, secs = self.run_runner(env_extra={"UNIT_TIMEOUT": "1"}, outer_timeout=HANG)
         self._record_pids_for_cleanup()
 
         self.assertNotEqual(rc, 0, f"expected non-zero exit on timeout:\n{out}")
-        self.assertLess(secs, 12, f"timeout took too long ({secs:.1f}s):\n{out}")
         self.assertIn("unit: TIMEOUT: a_hang_test after ", out)
         self.assertIn("hang_stubborn_one", out)
         self.assertIn("hang_stubborn_two", out)
@@ -270,18 +324,24 @@ class UnitRunnerTimeout(unittest.TestCase):
         # --timing-after: the timing group starts only once the file exists (build.sh's other jobs done)
         self.write_test_file("fast_test.odin", ["fast_one"])
         self.write_test_file("perf_test.odin", ["timing_one"])
+        # The file is made once the runner says it waits for it (not on a timer: under load the runner
+        # reached its timing phase after the timer had fired, and never waited); the timing test must
+        # not have run until then, and must run after
         flag = os.path.join(self.tmp, "checks-done")
-        timer = threading.Timer(1.5, lambda: open(flag, "w").close())
-        timer.start()
-        try:
-            rc, out, secs = self.run_runner(timing=["timing_one"], extra_args=["--timing-after", flag],
-                                            env_extra={"UNIT_TIMEOUT": "5"})
-        finally:
-            timer.cancel()
-        self.assertEqual(rc, 0, f"run failed:\n{out}")
-        self.assertGreaterEqual(secs, 1.5)
-        self.assertIn("waiting for the other jobs", out)
-        self.assertIn("2/2 tests ran", out)
+        p, out = self.start_runner(timing=["timing_one"], extra_args=["--timing-after", flag],
+                                   env_extra={"UNIT_TIMEOUT": "5"})
+        self.assertTrue(out.wait_for("the timing tests wait for " + flag), f"never waited for the file:\n{out.text()}")
+        # still waiting (it cannot go on without the file): the summary counts a wait of 0.1 s or more
+        # from before that line, so this one is at least 0.2 s
+        time.sleep(0.2)
+        self.assertIn("fast_one", self.ran())
+        self.assertNotIn("timing_one", self.ran(), f"the timing group ran before the file existed:\n{out.text()}")
+        open(flag, "w").close()
+        self.assertTrue(out.wait_end(), f"runner still running after the file existed:\n{out.text()}")
+        self.assertEqual(p.wait(HANG), 0, f"run failed:\n{out.text()}")
+        self.assertIn("timing_one", self.ran())
+        self.assertIn("waiting for the other jobs", out.text())
+        self.assertIn("2/2 tests ran", out.text())
 
     def test_split_deals_by_cost(self):
         # the costliest tests spread over the parts, not dealt round robin; file order within a part
@@ -300,11 +360,14 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.write_test_file("perf_test.odin", ["timing_one"])
         rc, out, secs = self.run_runner(
             timing=["timing_one"], extra_args=["--timing-after", os.path.join(self.tmp, "never")],
-            env_extra={"UNIT_TIMEOUT": "5", "UNIT_TEST_TIMING_AFTER_TIMEOUT": "1"})
+            env_extra={"UNIT_TIMEOUT": "5", "UNIT_TEST_TIMING_AFTER_TIMEOUT": "1"}, outer_timeout=HANG)
         self.assertEqual(rc, 0, f"run failed:\n{out}")
         self.assertIn("the timing tests wait for", out)
         self.assertIn("gave up waiting", out)
-        self.assertIn("2/2 tests ran", out)
+        # the timing group ran after it gave up, not before
+        self.assertLess(out.index("gave up waiting"), out.index("2/2 tests ran"))
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            self.assertEqual(fh.read().split(), ["fast_one", "timing_one"])
 
     def test_timing_after_stops_when_orphaned(self):
         # build.sh killed (SIGKILL: no trap): unit.py must not wait for its file forever. As in
@@ -313,21 +376,43 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.write_test_file("fast_test.odin", ["fast_one"])
         self.write_test_file("perf_test.odin", ["timing_one"])
         log = os.path.join(self.tmp, "orphan.log")
-        env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="5", UNIT_TEST_TIMING_AFTER_TIMEOUT="60")
-        # the shell starts a job subshell running the runner, then exits while it waits
-        subprocess.run(["sh", "-c", '( "$@" --timing-after-pid $$ >"$0" 2>&1 & echo $! > "$0.pid"; wait ) & sleep 1.5', log,
-                        sys.executable, "-B", "-c", DRIVER, TESTS_DIR, self.tmp, '["timing_one"]', "[]",
-                        "--timing-after", os.path.join(self.tmp, "never")], env=env, timeout=10)
-        with open(log + ".pid") as fh:
-            pid = int(fh.read())
+        # (its own give-up far past HANG: only the shell's going can end the wait in time)
+        env = dict(os.environ, UNIT_JOBS="1", UNIT_TIMEOUT="5", UNIT_TEST_TIMING_AFTER_TIMEOUT="600")
+        # the shell starts a job subshell running the runner, then exits once the test makes $0.go:
+        # after the runner said it waits (not after a fixed sleep), so the wait is what ends
+        sh = subprocess.Popen(["sh", "-c", '( "$@" --timing-after-pid $$ >"$0" 2>&1 & echo $! > "$0.pid"; wait ) & '
+                               'while [ ! -e "$0.go" ]; do sleep 0.05; done', log,
+                               sys.executable, "-B", "-c", DRIVER, TESTS_DIR, self.tmp, '["timing_one"]', "[]",
+                               "--timing-after", os.path.join(self.tmp, "never")], env=env)
+        self.addCleanup(lambda: sh.poll() is None and sh.kill())
+
+        def read(path):
+            try:
+                with open(path) as fh:
+                    return fh.read()
+            except FileNotFoundError:
+                return ""
+        deadline = time.monotonic() + HANG
+        while not ("the timing tests wait for" in read(log) and read(log + ".pid").strip()) \
+                and time.monotonic() < deadline:
+            if read(log + ".pid").strip() and not pid_alive(int(read(log + ".pid"))):
+                break  # it ended without waiting
+            time.sleep(0.05)
+        out = read(log)
+        self.assertIn("the timing tests wait for", out, "the runner never waited for the file")
+        pid = int(read(log + ".pid"))
         self.pids_to_clean.append(pid)
-        deadline = time.monotonic() + 10
+        # its parent still runs: it waits
+        self.assertTrue(pid_alive(pid), f"unit.py ended before the shell did:\n{out}")
+        open(log + ".go", "w").close()
+        sh.wait(HANG)
+        deadline = time.monotonic() + HANG
         while pid_alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        with open(log) as fh:
-            out = fh.read()
+            time.sleep(0.05)
+        out = read(log)
         self.assertFalse(pid_alive(pid), f"unit.py still waiting after its parent left:\n{out}")
         self.assertIn("the process that started tests/unit.py is gone", out)
+        self.assertNotIn("timing_one", self.ran())
 
     def test_timing_phase_enforces_timeout(self):
         self.write_test_file("fast_test.odin", ["fast_one"])
@@ -335,11 +420,10 @@ class UnitRunnerTimeout(unittest.TestCase):
         rc, out, secs = self.run_runner(
             timing=["hang_timing_one"],
             env_extra={"UNIT_TIMEOUT": "1"},
-            outer_timeout=12,
+            outer_timeout=HANG,  # (the fake hangs for good: ending at all is the timeout's kill)
         )
         self._record_pids_for_cleanup()
         self.assertNotEqual(rc, 0, f"expected non-zero exit on timing timeout:\n{out}")
-        self.assertLess(secs, 12)
         self.assertIn("unit: TIMEOUT: timing after ", out)
         self.assertIn("hang_timing_one", out)
         pids_path = os.path.join(self.tmp, "pids.txt")
@@ -519,11 +603,11 @@ class UnitRunnerTimeout(unittest.TestCase):
     def test_timeout_reports_and_stops_setsid_child(self):
         self.write_test_file("a_hang_setsid_test.odin", ["hang_setsid_one", "hang_setsid_two"])
         self.write_test_file("b_fast_test.odin", ["fast_followup"])
-        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), outer_timeout=12)
+        # (the fake hangs for good: the run ending at all is the timeout's kill)
+        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), outer_timeout=HANG)
         self._record_pids_for_cleanup()
 
         self.assertNotEqual(rc, 0, f"expected non-zero exit on setsid hang timeout:\n{out}")
-        self.assertLess(secs, 12, f"timeout took too long ({secs:.1f}s):\n{out}")
 
         pids_path = os.path.join(self.tmp, "pids.txt")
         self.assertTrue(os.path.exists(pids_path), f"hung setsid fake binary never recorded pids:\n{out}")

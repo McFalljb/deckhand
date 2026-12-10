@@ -246,7 +246,13 @@ Nothing is ever deleted automatically.
   stops agents cannot undo (resuming is user-only); `enabled:` is in the note, so anything that
   edits notes can turn a disabled job back on. Unknown frontmatter keys are errors (`approved: true` too).
 - **Job runs cannot create or edit jobs.** `jobs/` is a protected path (§4.1, step 4; until then
-  the preamble says so) and runs get no Deckhand socket. A run may propose a job under its `Needs
+  the preamble says so). `read` runs get no Deckhand socket; an `access: full` run's own control
+  connection (§3.7) is refused every command that creates, edits, deletes, runs, stops or pauses
+  jobs (`job_create`, `job_save`, `job_delete`, `job_set_enabled`, `job_run_now`, `job_stop`,
+  `jobs_pause`, `jobs_resume`, `job_mark_read`, `job_sheet`, `set_pi_path`, `set_job_limits`;
+  `list_commands` leaves them out) and every file write under the notes folder's `jobs/`
+  (`create_file`, `create_dir`, `rename_path`, `delete_path`, `fs_copy`'s target, `save_file`):
+  no self-replicating job loops (Decision, 2026-12-10). A run may propose a job under its `Needs
   you` section.
 - **Delete:** the row's Delete moves the note to the Trash (`delete_path`, confirms). Deleting the
   file by hand removes the job; its data-dir runs age out.
@@ -284,7 +290,32 @@ a run can be opened in pi.
 **Environment** (an allowlist, not the user's shell): `HOME`, `USER`, `LANG`, `TMPDIR`, `PATH`
 (the login shell's, captured once as setting `jobs_path`), `PI_KIT_NOTES_DIR`, the access
 variables (§4.1), `DECKHAND_JOB`, `DECKHAND_RUN`, `DECKHAND_RUN_DIR`, `DECKHAND_SCHEDULED_AT`. No
-`DECKHAND_SOCKET` or tokens. pi reads its own credentials as in any terminal. stdin is `/dev/null`.
+`DECKHAND_SOCKET` or tokens, but for `access: full` (below). pi reads its own credentials as in any
+terminal. stdin is `/dev/null`.
+
+**Deckhand control for `access: full`** (built, `src/core/jobs_control.odin`). A full run gets
+`DECKHAND_SOCKET` and a single-use control token in `DECKHAND_CONTROL_TOKEN` (never the `PI_DESK_*`
+twins), and pi gets `-e <integration>/extensions/desk` and `--skill
+<integration>/skills/deckhand-desk`, as Atlas does; the desk extension starts in JSON mode when
+`DECKHAND_JOB` is set. `read` runs get none. The token's caller is `control` bound to the run
+(`Caller.job_run`, no tab): never more than a control caller (no `as_mod` downgrade), and:
+- **revoked with the run** on every end path (ok, failed, timeout, stopped, quit, a core's update
+  handover, a pi that never started), with the reconnect token its hello got; its connections hang
+  up, and a command from a run that has ended is refused (`this job run has ended`);
+- **never parks**: a command that would ask the user answers `needs_confirmation_unattended` at
+  once (`data.summary`), nothing is parked, and the run lists it under `## Needs you` (status
+  `needs_you`); where the user's confirmation policy lets a control caller confirm its own token
+  (`trusted`) or not ask (`auto`), it goes on;
+- **no jobs from jobs** (§3.6), and **this machine only**: a command for another machine's core
+  (its ids, `add_project` with `machine`) is refused, since there it would be a plain control
+  caller;
+- **attribution**: every command event carries `caller_job` and `caller_run`; a session it opens
+  carries `origin {job, run}` (get_state; the sidebar's "from job X"), and the run's `meta.json`
+  `opened[]` (`{kind: session|project, id, cwd, pi_session_id?}`) and `summary.md` (`## Opened`)
+  list the sessions and projects it opened. Those sessions keep running after the run exits;
+- **memory stays queued** (§6): the memory extension ignores a job's control connection.
+The preamble says the run has Deckhand control, that opened sessions keep running, that
+confirmations are refused and listed under Needs you, and that it cannot touch jobs.
 
 **`worktree: true`** (only when `folder` is a git repo): the run happens in a fresh
 `git worktree add` of HEAD under the data dir on branch `job/<slug>/<stamp>`; `workspace` write
@@ -431,7 +462,8 @@ file, op, short text). A curation that would drop more than ~25% of entries is r
 
 **Job writes queue** (**Decided**). In a job (`DECKHAND_JOB` set), `memory_update` does not touch
 the files: the batch goes to `<DECKHAND_RUN_DIR>/memory-pending.json`, the tool reports "queued
-for the user's approval", and the run carries on. The Jobs tab shows pending changes as a diff
+for the user's approval", and the run carries on. This holds for `access: full` runs too, though
+they have a Deckhand control connection (§3.7): the memory extension ignores it in a job. The Jobs tab shows pending changes as a diff
 with Approve / Reject (`memory_pending_decide`); Approve applies them via `pi-kit memory apply`
 under the lock and caps. Daily notes are written directly at any access level. Atlas and
 interactive sessions update directly, through the same checks.
@@ -900,7 +932,7 @@ folder and §8. Tests: `src/core/jobs_test.odin`, `src/jobs_*_test.odin`, and th
   `job_open {job, what: note|report|run_folder}`, `job_stop {job?}`, `jobs_pause` /
   `jobs_resume` with an optional `job` (one job, or all), `job_set_enabled`, the job sheet's
   `job_sheet` and `job_save`, `set_home_dir`, `set_pi_path`, `set_job_limits`. `jobs_resume`,
-  `job_set_enabled`, the sheet's and the settings are the user's only. A job run has no Deckhand socket or token, so jobs cannot create jobs.
+  `job_set_enabled`, the sheet's and the settings are the user's only. A `read` run has no Deckhand socket or token; a full run's own connection is refused every job command and writes in `jobs/` (§3.6, §3.7), so jobs cannot create jobs.
 - **Not yet:** `access: workspace` and `worktree: true` are refused on the job's row (step 4);
   `## Check` is parsed but not run (a warning on the row; step 5). The heartbeat's
   `HEARTBEAT_OK` → `quiet` is built.

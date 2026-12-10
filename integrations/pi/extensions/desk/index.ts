@@ -3,7 +3,8 @@
  * any Deckhand command, prompt and wait for other pi or Claude Code tabs (pi_prompt/pi_wait_idle,
  * claude_prompt/claude_wait_idle), and watch one on the user's request. Per
  * Deckhand's docs/PROTOCOL.md (§2 handshake, §3 commands, confirmation, events). Inert unless DECKHAND_SOCKET
- * and DECKHAND_CONTROL_TOKEN are set and pi runs in the interactive TUI.
+ * and DECKHAND_CONTROL_TOKEN are set and pi runs in the interactive TUI, or in an `access: full` job run
+ * (DECKHAND_JOB set, `pi --mode json`: its token's caller is that run's, docs/ATLAS.md §3.7).
  *
  * - Connects as caller `control` with DECKHAND_CONTROL_TOKEN, reconnects with backoff. A single-use
  *   env token is swapped for the hello result's `reconnect_token` (kept in memory, see envToken);
@@ -40,7 +41,7 @@
 import net from "node:net";
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { adoptEnv, backoff, browserRefusal, deskSocket, CONTROL_EVENT, CONTROL_READY, envToken, HelloFlow, line, parse, TAB_EVENT } from "../../lib/protocol.ts";
+import { adoptEnv, backoff, browserRefusal, deckhandEnv, deskSocket, CONTROL_EVENT, CONTROL_READY, envToken, HelloFlow, line, parse, TAB_EVENT } from "../../lib/protocol.ts";
 import { appCallCommand, appEventsText, appInputEvents, appReplyText, shotFile, shotText } from "../../lib/app.ts";
 import { type Cmd, COMMANDS, confirmedBy, parkedFor, parseCommands, runDescription } from "../../lib/commands.ts";
 import { agentTabOf, agentTarget, type AgentKind, alreadyTrue, errorText, eventsText, exited, filterState, findTab, fires, idleCommand, idleText, type Notice, noticeFor, type On, promptCommand, promptSent, refusal, resultText, type Seen, seenFrom, seenOf, stateText, tabLabel, tabLine, WATCH_ON, watchHits, watchText } from "../../lib/state.ts";
@@ -642,7 +643,8 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_e, c) => {
-		if (c.mode !== "tui" || !deskSocket() || !envToken(ENV, true)) return; // env-read-ok: ENV is DECKHAND_CONTROL_TOKEN
+		// the interactive TUI (Atlas), or a job run's own connection (JSON mode; Deckhand gives one to access: full runs only)
+		if ((c.mode !== "tui" && !deckhandEnv("DECKHAND_JOB")) || !deskSocket() || !envToken(ENV, true)) return; // env-read-ok: ENV is DECKHAND_CONTROL_TOKEN
 		ctx = c;
 		registerTools();
 		connect();

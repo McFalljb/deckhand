@@ -3716,9 +3716,27 @@ tools: `--tools read,grep,find,ls --exclude-tools 'mcp__*' --no-mcp`) and pi-kit
 hooks) still runs, an extension tool named like a read tool replaces it, and a `pi` wrapper that
 adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an older pi
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
-would ask you about is blocked instead, and the run reports it under "Needs you". A job never
-gets Deckhand's control socket, so it cannot create jobs through Deckhand (its prompt also tells
-it not to create or edit jobs).
+would ask you about is blocked instead, and the run reports it under "Needs you".
+
+**Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
+`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own, so it can open projects and
+sessions in Deckhand and prompt them. Read runs get none. That connection:
+
+- **is the job's**: every command it sends is recorded as that job's run. A session it opens shows
+  **from job *name*** in the sidebar, and the run's report lists what it opened under **Opened**
+  (and `meta.json`'s `opened`). Sessions it opens keep running after the run ends;
+- **never waits for you**: a command that would ask you to confirm is refused at once
+  (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
+  nobody answers. What your confirmation settings let an agent do without asking (Auto, or
+  Trusted) goes ahead;
+- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
+  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
+  prompt says so too. It acts on this Mac only, never on another machine's sessions;
+- **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
+  or updating), its token is revoked and the connection closed.
+
+A full run's memory writes (`memory_update`) still queue for your approval in the run's folder,
+as every job's do: its Deckhand connection is for sessions and projects, not memory.
 
 ## Notifications
 

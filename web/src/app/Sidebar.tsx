@@ -14,7 +14,7 @@ import { JobsPanel } from "./Jobs.tsx";
 import { openUsage } from "./UsagePage.tsx";
 import { isPlanAccount, localLine, usageAccounts, usageRow } from "./usage.ts";
 import { fold } from "./fold.ts";
-import { jobRows, originLabel } from "./jobs.ts";
+import { cachedJobRows, originLabel } from "./jobs.ts";
 import { FilesPanel } from "./Files.tsx";
 import { modStyleCssColor, resolveModStyle } from "./mods.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
@@ -454,7 +454,7 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
   const ms = resolveModStyle(store.modStyles, "session", String(s.id), s.pi_session_id);
   const modColor = modStyleCssColor(w?.mod_color ?? ms?.color);
   const modIcon = w?.mod_icon ?? ms?.icon;
-  const origin = originLabel(s, jobRows(store.jobs)); // a job run opened it (the window's "from job X")
+  const origin = originLabel(s, cachedJobRows(store.jobs)); // a job run opened it (the window's "from job X")
   return (
     <div
       class={"row open-row" + (current ? " current" : "")}

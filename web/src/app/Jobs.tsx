@@ -23,6 +23,7 @@ import {
   limitText,
   limitValue,
   openedSession,
+  tildePath,
   recentLine,
   runBlocked,
   type JobGroup,
@@ -233,14 +234,15 @@ function JobRowView({ j, all, now, again, remote }: { j: Job; all: Job[]; now: n
                 Opened {j.opened.length} {j.opened.length === 1 ? "session" : "sessions"}
               </div>
               {j.opened.map((l) => {
-                const s = openedSession(l, app.store.openSessions);
+                const s = openedSession(l, app.store.openSessions, j.id);
+                const where = tildePath(l.cwd, app.store.projects);
                 return s ? (
                   <button type="button" class="job-detail-line job-opened" title="Show this session (its last run opened it)" onClick={() => focusSession(app, s.id)}>
-                    • {l.cwd}
+                    • {where}
                     {s.title ? ` · ${s.title}` : ""}
                   </button>
                 ) : (
-                  <div class="job-detail-line job-opened muted">• {l.cwd} (closed)</div>
+                  <div class="job-detail-line job-opened muted">• {where} (closed)</div>
                 );
               })}
             </>

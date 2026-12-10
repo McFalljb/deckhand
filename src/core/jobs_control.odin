@@ -336,13 +336,14 @@ job_opened_links_free :: proc(l: ^[dynamic]Job_Opened_Link) {
 	l^ = {}
 }
 
-// The open session a job row's link names (nil = closed, or gone): this Mac's session with its
-// conversation id, else (none yet when it opened) the one with its id.
-job_opened_session :: proc(l: Job_Opened_Link) -> ^Open_Session {
-	for &s in state.open_sessions do if s.machine == 0 && l.pi_session_id != "" && s.pi_session_id == l.pi_session_id do return &s
-	if l.pi_session_id == "" && l.session != 0 {
-		if s := find_session(l.session); s != nil && s.machine == 0 do return s
+// The open session job's row link names (nil = closed, or gone): this Mac's session with its id
+// while job opened it (its conversation id may have changed since: /new), else the one with its
+// conversation id (after a restart the id is 0).
+job_opened_session :: proc(l: Job_Opened_Link, job: string) -> ^Open_Session {
+	if l.session != 0 {
+		if s := find_session(l.session); s != nil && s.machine == 0 && s.origin_job == job do return s
 	}
+	if l.pi_session_id != "" do for &s in state.open_sessions do if s.machine == 0 && s.pi_session_id == l.pi_session_id do return &s
 	return nil
 }
 

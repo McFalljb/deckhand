@@ -87,11 +87,34 @@ export function jobRows(raw: unknown): JobRow[] {
     }));
 }
 
-// The open session a job row's link names (core: job_opened_session): this Mac's with its
-// conversation id, else (it had none yet) the one with its id; undefined = closed or gone.
-export function openedSession<S extends { id: number; machine?: number; pi_session_id: string }>(l: OpenedLink, open: S[]): S | undefined {
-  if (l.pi_session_id) return open.find((s) => !s.machine && s.pi_session_id === l.pi_session_id);
-  return l.session ? open.find((s) => !s.machine && s.id === l.session) : undefined;
+// The open session job's row link names (core: job_opened_session): this Mac's with its id while
+// job opened it (its conversation id may have changed since: /new), else the one with its
+// conversation id (after a restart its id is 0); undefined = closed or gone.
+export function openedSession<S extends { id: number; machine?: number; pi_session_id: string; origin_job?: string }>(l: OpenedLink, open: S[], job: string): S | undefined {
+  const byId = l.session ? open.find((s) => !s.machine && s.id === l.session && s.origin_job === job) : undefined;
+  if (byId) return byId;
+  return l.pi_session_id ? open.find((s) => !s.machine && s.pi_session_id === l.pi_session_id) : undefined;
+}
+
+// A path as the window shows it (core: path_tilde): ~/… under the home folder, which a browser
+// learns from a project's ~/… label (as Changes does); else as it is.
+export function tildePath(path: string, projects: { cwd: string; label?: string }[]): string {
+  for (const p of projects) {
+    if (!p.label?.startsWith("~/") || !p.cwd.endsWith(p.label.slice(1))) continue;
+    const home = p.cwd.slice(0, p.cwd.length - p.label.length + 1);
+    if (path === home) return "~";
+    if (path.startsWith(home + "/")) return "~" + path.slice(home.length);
+  }
+  return path;
+}
+
+// jobRows of a list the store holds, parsed once per list (the sidebar asks for each open row).
+const rowsOf = new WeakMap<object, JobRow[]>();
+export function cachedJobRows(raw: unknown): JobRow[] {
+  if (!raw || typeof raw !== "object") return jobRows(raw);
+  let rows = rowsOf.get(raw);
+  if (!rows) rowsOf.set(raw, (rows = jobRows(raw)));
+  return rows;
 }
 
 // An open session's "from job X" (core: open_session_origin_label): the job's name from this

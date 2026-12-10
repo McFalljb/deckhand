@@ -19,6 +19,8 @@ import {
   limitValue,
   openedSession,
   originLabel,
+  tildePath,
+  cachedJobRows,
   recentLine,
   relFuture,
   runBlocked,
@@ -476,10 +478,25 @@ test("jobs: the sessions a job's last run opened, found again by conversation id
   const [row] = jobRows([job({ id: "sweep", name: "CVE sweep", opened: [{ pi_session_id: "conv-a", cwd: "/w/a", session: 7 }, { pi_session_id: "", cwd: "/w/b", session: 9 }, { pi_session_id: "conv-c", cwd: "/w/c", session: 0 }, null] })]);
   assert.deepEqual(row.opened, [{ pi_session_id: "conv-a", cwd: "/w/a", session: 7 }, { pi_session_id: "", cwd: "/w/b", session: 9 }, { pi_session_id: "conv-c", cwd: "/w/c", session: 0 }]);
   assert.deepEqual(jobRows([job({})])[0].opened, [], "an older core: none");
-  const open = [{ id: 70, pi_session_id: "conv-a" }, { id: 9, pi_session_id: "" }, { id: 11, machine: 2, pi_session_id: "conv-c" }];
-  assert.equal(openedSession(row.opened[0], open)?.id, 70, "by its conversation id (its id changed: a restart)");
-  assert.equal(openedSession(row.opened[1], open)?.id, 9, "no conversation id yet: by its id");
-  assert.equal(openedSession(row.opened[2], open), undefined, "another machine's is not it: closed");
+  const open = [{ id: 70, pi_session_id: "conv-a" }, { id: 9, pi_session_id: "", origin_job: "sweep" }, { id: 11, machine: 2, pi_session_id: "conv-c" }];
+  assert.equal(openedSession(row.opened[0], open, "sweep")?.id, 70, "by its conversation id (its id changed: a restart)");
+  assert.equal(openedSession(row.opened[1], open, "sweep")?.id, 9, "no conversation id yet: by its id");
+  assert.equal(openedSession(row.opened[2], open, "sweep"), undefined, "another machine's is not it: closed");
+  // its conversation id changed after the run (/new): by its id while this job opened it
+  const renewed = [{ id: 7, pi_session_id: "conv-new", origin_job: "sweep" }];
+  assert.equal(openedSession(row.opened[0], renewed, "sweep")?.id, 7, "after /new: still open");
+  assert.equal(openedSession(row.opened[0], [{ id: 7, pi_session_id: "conv-x", origin_job: "other" }], "sweep"), undefined, "the id now another job's session: closed");
+  assert.equal(openedSession(row.opened[0], [{ id: 7, pi_session_id: "conv-x" }], "sweep"), undefined, "the id now a session no job opened: closed");
+  // paths as the window shows them (path_tilde): the home folder from a project's ~/… label
+  const projects = [{ cwd: "/Users/me/code/app", label: "~/code/app" }, { cwd: "/srv/x", label: "x" }];
+  assert.equal(tildePath("/Users/me/code/cve/web", projects), "~/code/cve/web");
+  assert.equal(tildePath("/Users/me", projects), "~");
+  assert.equal(tildePath("/Users/meow/web", projects), "/Users/meow/web");
+  assert.equal(tildePath("/Users/me/web", []), "/Users/me/web", "no ~/… project: as it is");
+  // the sidebar's rows, parsed once per list
+  const raw = [job({ id: "sweep" })];
+  assert.equal(cachedJobRows(raw), cachedJobRows(raw));
+  assert.deepEqual(cachedJobRows(raw), jobRows(raw));
   const jobs = jobRows([job({ id: "sweep", name: "CVE\nsweep" })]);
   assert.equal(originLabel({ origin_job: "sweep" }, jobs), "from job CVE sweep");
   assert.equal(originLabel({ origin_job: "gone1" }, jobs), "from job gone1", "a job that is gone: its id");
@@ -491,15 +508,16 @@ test("JobsPanel: an open row lists the sessions its last run opened; an open one
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const sections = jobsSections();
-    sections.jobs.jobs = [job({ id: "sweep", name: "CVE sweep", last_run: "r1", last_status: "ok", last_headline: "opened 2 sessions", opened: [{ pi_session_id: "conv-a", cwd: "/w/svc-a", session: 7 }, { pi_session_id: "conv-b", cwd: "/w/svc-b", session: 8 }] })];
-    const { app, commands } = makeApp({ sections: { ...sections, sessions: { open_sessions: [{ id: 7, machine: 0, agent: "pi", pi_session_id: "conv-a", project_id: 1, cwd: "/w/svc-a", active_tab: 0, title: "Fix CVEs", origin_job: "sweep", origin_run: "r1" }], current_session: 0, home: 0 } } });
+    sections.jobs.jobs = [job({ id: "sweep", name: "CVE sweep", last_run: "r1", last_status: "ok", last_headline: "opened 2 sessions", opened: [{ pi_session_id: "conv-a", cwd: "/Users/me/code/svc-a", session: 7 }, { pi_session_id: "conv-b", cwd: "/w/svc-b", session: 8 }] })];
+    const projects = { projects: [{ id: 1, cwd: "/Users/me/code/app", label: "~/code/app" }] };
+    const { app, commands } = makeApp({ sections: { ...sections, projects, sessions: { open_sessions: [{ id: 7, machine: 0, agent: "pi", pi_session_id: "conv-a", project_id: 1, cwd: "/Users/me/code/svc-a", active_tab: 0, title: "Fix CVEs", origin_job: "sweep", origin_run: "r1" }], current_session: 0, home: 0 } } });
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.JobsPanel, {})), root as unknown as Element);
     await flush();
     rowOf(root, "CVE sweep").one("job-name")!.click();
     await flush();
     const row = rowOf(root, "CVE sweep");
     assert.deepEqual(row.all("job-detail-head").map(text), ["Opened 2 sessions"]);
-    assert.deepEqual(row.all("job-opened").map((el) => [el.localName, text(el)]), [["button", "• /w/svc-a · Fix CVEs"], ["div", "• /w/svc-b (closed)"]]);
+    assert.deepEqual(row.all("job-opened").map((el) => [el.localName, text(el)]), [["button", "• ~/code/svc-a · Fix CVEs"], ["div", "• /w/svc-b (closed)"]]);
     commands.length = 0;
     row.all("job-opened")[0].click();
     await flush();

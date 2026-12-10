@@ -5,8 +5,10 @@ package core
 // one, changing only the frontmatter keys it shows (script_timeout, script_env, max_sessions and
 // handoff_model too), the `# Title` line and the `## Prompt`, `## Script` and `## Handoff`
 // sections. Every other line (unknown keys, comments, `id`, run_agent, `## Recent runs`) stays as
-// it is, and so does a key or section whose value did not change. A note's
-// `## Check` (the old name of `## Script`) is the form's script too, and keeps its heading.
+// it is, and so does a key or section whose value did not change; an empty `## Prompt` or
+// `## Handoff` the form leaves empty goes. A note's `## Check` (the old name of `## Script`) is the
+// form's script too, and keeps its heading. A note with two of one of those sections does not read
+// as a form (job_form_from_note says which): it stays a note.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -169,6 +171,18 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	vals, ferr, ok := note_front_values(text)
 	if !ok do return f, ferr
 	_, body, _, _ := note_split(text)
+	// two of a section the form edits: which one it would write is a guess (a ## Check is a Script)
+	seen: [3]bool
+	heads := [3]string{"## Prompt", "## Script", "## Handoff"}
+	for l in strings.split_lines(body, context.temp_allocator) {
+		h := strings.trim_right(l, "\r")
+		if !strings.has_prefix(h, "## ") do continue
+		n := strings.to_lower(strings.trim_space(h[3:]), context.temp_allocator)
+		i := n == "prompt" ? 0 : n == "script" || n == "check" ? 1 : n == "handoff" ? 2 : -1
+		if i < 0 do continue
+		if seen[i] do return f, fmt.tprintf("it has two %s sections", heads[i])
+		seen[i] = true
+	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]
 	f.folder = vals["folder"]
@@ -319,6 +333,11 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		rest := out[at:]
 		for len(rest) > 0 && strings.trim_space(rest[0]) == "" do rest = rest[1:]
 		append(&final, ..rest)
+	} else if prompt == "" && strings.trim_space(strings.join(out[start + 1:end], "\n", context.temp_allocator)) == "" {
+		// an empty Prompt section, still empty (a script's job, a new one from the template): it goes
+		append(&final, ..out[:start])
+		if end >= len(out) do for len(final) > 0 && strings.trim_space(final[len(final) - 1]) == "" do pop(&final)
+		append(&final, ..out[end:])
 	} else {
 		append(&final, ..out[:start + 1])
 		append(&final, ..section[:])
@@ -404,7 +423,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 }
 
 // lines with the ## Handoff section's text set to want (temp): an unchanged one stays as it was;
-// a new one goes before ## Recent runs (else at the end); "" drops the section.
+// a new one goes before ## Recent runs (else at the end); "" drops the section (an empty one too).
 @(private = "file")
 form_set_handoff :: proc(lines: [dynamic]string, want: string) -> [dynamic]string {
 	start, end := -1, len(lines)
@@ -416,7 +435,7 @@ form_set_handoff :: proc(lines: [dynamic]string, want: string) -> [dynamic]strin
 		}
 		if start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "handoff") do start = i
 	}
-	if start >= 0 && strings.trim_space(strings.join(lines[start + 1:end], "\n", context.temp_allocator)) == want do return lines
+	if start >= 0 && want != "" && strings.trim_space(strings.join(lines[start + 1:end], "\n", context.temp_allocator)) == want do return lines
 	if start < 0 && want == "" do return lines
 	out := make([dynamic]string, context.temp_allocator)
 	sec := make([dynamic]string, context.temp_allocator)
@@ -453,9 +472,10 @@ form_set_handoff :: proc(lines: [dynamic]string, want: string) -> [dynamic]strin
 	return out
 }
 
-// A new note from the form: the template (id, date), with the form in it.
+// A new note from the form: the template (id, date; its Prompt empty: the form's, or none for a
+// script's job), with the form in it.
 job_form_new_note :: proc(f: Job_Form, id, date: string, check := true) -> (string, string) {
-	base := job_template(id, one_line(strings.trim_space(f.name) != "" ? f.name : "New job", context.temp_allocator), "manual", "-", "~", date, f.for_project)
+	base := job_template(id, one_line(strings.trim_space(f.name) != "" ? f.name : "New job", context.temp_allocator), "manual", "", "~", date, f.for_project)
 	return job_note_apply_form(base, f, check)
 }
 

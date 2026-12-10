@@ -715,7 +715,7 @@ job_row :: proc(row_idx: int, r: core.Job_Row, owner: core.Job_Owner, row_w: f32
 			small(fmt.tprintf("Opened %d session%s:", len(r.opened), len(r.opened) == 1 ? "" : "s"), th.text_secondary, inner)
 			for l in r.opened {
 				where_ := core.path_tilde(l.cwd)
-				s := core.job_opened_session(l)
+				s := core.job_opened_session(l, r.id)
 				if s == nil {
 					small(fmt.tprintf("• %s (closed)", where_), th.text_muted, inner)
 					continue

@@ -870,8 +870,9 @@ jobs_handoff_secrets_and_overflow :: proc(t: ^testing.T) {
 }
 
 // PR E: the job's row lists the sessions its last run opened (Opened N sessions, each a link to
-// its open session, found by its conversation id), also after its state is read again from disk
-// (a restarted core); a closed one is no link; a run that opened nothing clears the list.
+// its open session, found by its id while that session is still this job's, else by its
+// conversation id), also after its state is read again from disk (a restarted core); a closed one
+// is no link; a run that opened nothing keeps the list, one that opened a session replaces it.
 @(test)
 jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -887,13 +888,20 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(r1.opened), 2) do return
 	sa, sb := hx_session_in(a), hx_session_in(b)
 	testing.expect(t, sa != nil && sb != nil, "both open")
-	testing.expect(t, job_opened_session(r1.opened[0]) == sa && job_opened_session(r1.opened[1]) == sb, "each link names its session")
+	testing.expect(t, job_opened_session(r1.opened[0], "hl") == sa && job_opened_session(r1.opened[1], "hl") == sb, "each link names its session")
 	testing.expect_value(t, r1.opened[0].cwd, sa.cwd)
+	// its conversation id changed after the run (/new): still that session (by its id, opened by
+	// this job), never another job's session with that id
+	conv := sa.pi_session_id
+	sa.pi_session_id = "after-new"
+	testing.expect(t, job_opened_session(r1.opened[0], "hl") == sa, "after /new: still open")
+	testing.expect(t, job_opened_session(r1.opened[0], "other") == nil, "not this job's: closed")
+	sa.pi_session_id = conv
 	st := hx_read(fmt.tprintf("%s/jobs/hl/state.json", fx.data))
 	testing.expect(t, strings.contains(st, fmt.tprintf(`"opened":[{{"pi_session_id":"%s"`, sa.pi_session_id)), st)
 	// b closed: no link (the row says it is closed)
 	close_session(sb.id, Caller{kind = .Internal})
-	testing.expect(t, job_opened_session(hx_row("hl").opened[1]) == nil, "closed")
+	testing.expect(t, job_opened_session(hx_row("hl").opened[1], "hl") == nil, "closed")
 	// read again from disk: a still found by its conversation id
 	jobs_reset()
 	jobs_scan(true)
@@ -901,14 +909,22 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	row := hx_row("hl")
 	if testing.expect(t, row != nil && len(row.opened) == 2, "kept across a restart") {
 		testing.expect_value(t, row.opened[0].session, u64(0))
-		testing.expect(t, job_opened_session(row.opened[0]) == hx_session_in(a), "found again")
+		testing.expect(t, job_opened_session(row.opened[0], "hl") == hx_session_in(a), "found again")
 	}
-	// a run that opened nothing: the list goes
+	// a run that opened nothing (quiet, or every item still open): the last list stays
 	_ = os.write_entire_file(path, transmute([]u8)string(`{"items": []}`))
 	time.sleep(1100 * time.Millisecond) // a new run folder name after the reset
 	r2 := hx_run(t, "hl")
 	testing.expect_value(t, r2.last_status, "quiet")
-	testing.expect_value(t, len(r2.opened), 0)
+	testing.expect_value(t, len(r2.opened), 2)
+	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/jobs/hl/state.json", fx.data)), `"opened":[{`), "kept on disk too")
+	// a run that opened one: the list is that run's
+	c := hx_mkdir(fx, "c")
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"c", c, "", "", ""}))
+	time.sleep(1100 * time.Millisecond)
+	r3 := hx_run(t, "hl")
+	testing.expect_value(t, r3.last_headline, "opened 1 session")
+	if testing.expect_value(t, len(r3.opened), 1) do testing.expect(t, job_opened_session(r3.opened[0], "hl") == hx_session_in(c), "c's session")
 }
 
 // PR E: the worked example (docs/examples/jobs/, docs/GUIDE.md "A worked example"): its note parses
@@ -939,8 +955,18 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 	v, perr := json.parse_string(out, allocator = context.temp_allocator)
 	o, _ := v.(json.Object)
 	list, _ := o["items"].(json.Array)
-	if !testing.expectf(t, perr == nil && len(list) == 2, "items: %s", out) do return
-	want := [2][3]string{{"billing-api", "/Users/me/code/billing-api", "acme/billing-api: 2 CVEs (1 high), 1 Renovate PR"}, {"web", "/Users/me/code/web", "acme/web: 2 CVEs (1 critical)"}}
+	if !testing.expectf(t, perr == nil && len(list) == 2, "items (a repo that is no org/name is skipped): %s", out) do return
+	// made-up names no real folder has, and an unroutable host: a trial run opens no session in
+	// your own repositories and clones nothing (review round 1)
+	sample, _ := json.parse_string(#load("../../docs/examples/jobs/sample-findings.json", string), allocator = context.temp_allocator)
+	so, _ := sample.(json.Object)
+	sf, _ := so["findings"].(json.Array)
+	for x in sf {
+		fo, _ := x.(json.Object)
+		u, _ := fo["clone_url"].(json.String)
+		testing.expectf(t, strings.has_prefix(string(u), "https://example.invalid/"), "the sample's clone host: %s", u)
+	}
+	want := [2][3]string{{"example-deckhand-example-billing", "/Users/me/code/deckhand-example-billing", "example/deckhand-example-billing: 2 CVEs (1 high), 1 Renovate PR"}, {"example-deckhand-example-web", "/Users/me/code/deckhand-example-web", "example/deckhand-example-web: 2 CVEs (1 critical)"}}
 	for x, n in list {
 		it: Handoff_Item
 		body := ""
@@ -948,7 +974,8 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 		testing.expect_value(t, it.key, want[n][0])
 		testing.expect_value(t, it.folder, want[n][1])
 		testing.expect_value(t, it.title, want[n][2])
-		testing.expect(t, it.clone_url != "" && strings.contains(body, "CVE-2026-1000"), "a clone URL and the findings")
+		testing.expectf(t, strings.has_prefix(it.clone_url, "https://example.invalid/"), "an unroutable clone URL: %s", it.clone_url)
+		testing.expect(t, strings.contains(body, "CVE-2026-1000"), "the findings")
 		prompt := job_handoff_render(d.handoff, it, fmt.tprintf("/run/handoff/%s.md", it.key))
 		testing.expect(t, strings.contains(prompt, fmt.tprintf("/run/handoff/%s.md", it.key)) && strings.contains(prompt, it.folder) && strings.contains(prompt, fmt.tprintf("cve-sweep/%s", it.key)), prompt)
 		testing.expect(t, !strings.contains(prompt, "CVE-2026-1000"), "the item's text is not in the prompt")

@@ -105,7 +105,7 @@ Job_Row :: struct {
 	unread:        int,
 	recent:        [dynamic]string, // the note's run lines, newest first
 	needs_you:     [dynamic]string, // the last run's
-	opened:        [dynamic]Job_Opened_Link, // the sessions the last run opened (its row's "Opened N sessions"; this Mac's only)
+	opened:        [dynamic]Job_Opened_Link, // the sessions the last run that opened any opened (its row's "Opened N sessions"; this Mac's only)
 	machine:       u64, // another machine's (State.machine_jobs, machine_mirror.odin: read-only, its strings cleaned; 0 = this Mac's)
 	// whose it is, as its own machine's Jobs tab groups it (jobs_owners_refresh): display only. Another
 	// machine's: as that machine sent them, cleaned; owner_name "" = an older core that sends none
@@ -114,8 +114,9 @@ Job_Row :: struct {
 }
 
 // A session a job's last run opened (a handoff's, or its Deckhand connection's: jobs_control.odin),
-// as the job's row links to it: found by its conversation id (job_opened_session), also after a
-// restart; its id is the open session's when the run ended (0 once read from state.json).
+// as the job's row links to it: found by its id while that session is still the job's, else by its
+// conversation id (job_opened_session), also after a restart; its id is the open session's when
+// the run ended (0 once read from state.json). The last run that opened a session sets the list.
 Job_Opened_Link :: struct {
 	pi_session_id: string,
 	cwd:           string,
@@ -145,7 +146,7 @@ Job :: struct {
 	last_headline: string,
 	last_run:      string,
 	needs_you:     [dynamic]string,
-	last_opened:   [dynamic]Job_Opened_Link, // the last run's sessions (Job_Row.opened)
+	last_opened:   [dynamic]Job_Opened_Link, // the sessions of the last run that opened any (Job_Row.opened)
 	skip_reason:   string, // recent[0] is this skip, skip_count times
 	skip_count:    int,
 	script_hash:   string, // sha256 of the script output the last delivered run saw (jobs_script.odin)
@@ -1539,7 +1540,12 @@ job_finish :: proc(r: ^Job_Run) {
 	for n in j.needs_you do delete(n)
 	clear(&j.needs_you)
 	for n in needs do append(&j.needs_you, strings.clone(n))
-	job_opened_links(r, &j.last_opened) // the row's "Opened N sessions" (jobs_control.odin)
+	// the row's "Opened N sessions" (jobs_control.odin): a run that opened none (quiet, or every
+	// item still open) keeps the last list
+	for o in r.opened do if !o.project {
+		job_opened_links(r, &j.last_opened)
+		break
+	}
 	j.last_end = now
 	if j.def.schedule.kind == .Every do j.next_due = now + j.def.schedule.every
 	if cost > 0 do append(&sched.ledger, Spent{now, cost})

@@ -3586,8 +3586,9 @@ The group is only for showing: it never changes where or how a job runs (`folder
 
 Each row shows a status dot, the job's name, its folder when that is not its group's, the next
 run or the last result, and a dot while a run is unread. Click a row to open it: its warnings,
-what it needs from you, the sessions its last run opened (**Opened 3 sessions:**, one line each
-with its folder and title: click one to show that session; one you have closed says *(closed)*;
+what it needs from you, the sessions its runs last opened (**Opened 3 sessions:**,
+one line each with its folder and title: click one to show that session; one you have closed
+says *(closed)*; a later run that opens none, quiet or with every item still open, keeps the list;
 [handing work off](#handing-work-off-to-sessions), or a full run's
 [Deckhand control](#what-a-job-may-do)), its last runs (skipped ones too, with why), and buttons: **Run now**,
 **Stop**, **Edit**, **Open note**, **Last report** and **Mark read**. Its **…** menu (or a right
@@ -3616,7 +3617,8 @@ definition: the form only writes it.
     sheet never shows one.
   - **Handoff**: the prompt each session gets (several lines), written as the note's
     `## Handoff` section; under it a hint lists what it can say: `{key}` `{folder}` `{title}`
-    `{item_file}` ([Handing work off](#handing-work-off-to-sessions)). Empty removes the section.
+    `{item_file}` ([Handing work off](#handing-work-off-to-sessions)). Empty removes the section
+    (an empty `## Handoff` heading too).
   - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
     a dropdown like **Model**'s, pi's default, your models or **Custom model…**).
 
@@ -3635,7 +3637,9 @@ definition: the form only writes it.
   form shows, the title, the `## Prompt` section, the script's block and the `## Handoff`
   section, and of those only what you changed (other settings, such as `run_agent`, any text of
   yours outside those sections, and `## Recent runs` stay as they are, in their order; a job with
-  no prompt gets no empty `## Prompt` section; a `## Check` block
+  no prompt, new or edited, gets no empty `## Prompt` section, and an empty one it had goes; a
+  note with two `## Prompt`, two `## Handoff` or two script sections (`## Script`, `## Check`)
+  opens as a note, saying which, since the form could not tell which one you mean; a `## Check` block
   keeps its heading; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
@@ -3799,7 +3803,8 @@ one session never counts. **Stop**, **Pause** or
 the run (those are **failed (stopped)**, their sessions stay). `handoff/<key>.md` is in the run's
 folder, which goes after 30 days (or 100 newer runs), even under a session still open. A clone
 interrupted by a crash can leave a hidden `.dh-clone-…` folder next to the folder; delete it.
-The job's open row lists the sessions its last run opened, each a link to its session.
+The job's open row lists the sessions its runs last opened, each a link to its
+session (still the same session after a `/new` in it); a run that opens none keeps the list.
 
 ### A worked example
 
@@ -3825,8 +3830,12 @@ To use it: copy `cve-renovate-sweep.md` into your jobs folder (`<main folder>/jo
 in `~/code/<name>` (set `CODE_ROOT` in the script to change that), cloned there when missing. Open the job's
 **Edit** to look at it in the sheet, try it with **Run now**, and enable it once its first run did what you expected. (To see the flow without
 Wiz, make the `## Script` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
-with the sample copied there: its two repositories are made up, so their clones fail, and the
-run's report says so for each.)
+with the sample copied there. Its two repositories, `deckhand-example-billing` and
+`deckhand-example-web`, are made up and their clone URLs point at `example.invalid`, so a clone
+fails and the run's report says so for each. A folder that already exists gets a session without
+a clone: if you have a `~/code/deckhand-example-web` (or set `CODE_ROOT` somewhere that has
+one), Run now opens a pi session there and tells it to make a pull request. The script skips,
+on stderr, a repository that is not `<org>/<name>`; an item's key is `<org>-<name>`.)
 
 ### No approval step
 
@@ -4346,7 +4355,8 @@ USAGE section stays as it is).
   Deckhand's to know: Run now then answers with that reason. A job that paused itself can still
   be run by hand.
 - Click a job's name to open its row: its schedule and folder, its warnings, everything it needs
-  you for, the sessions its last run opened (click one to show it; a closed one says so), its
+  you for, the sessions its runs last opened (click one to show it; a closed one
+  says so; folders under your home read `~/…`), its
   recent runs, and **Edit**, **Run history** and **Mark read**. A session a job run opened says
   **from job *name*** in the session list, as in the window. Its **…** menu (or a
   right click) has Run now or Stop, Pause or Resume, Enable or Disable, **Edit…**, **Run

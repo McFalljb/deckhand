@@ -6,6 +6,7 @@ package core
 // form (Job_Draft), which does not show these fields, keeps them as the note has them.
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -247,4 +248,72 @@ jobs_draft_script_and_handoff_fields :: proc(t: ^testing.T) {
 		red := command_json(cmd, redact = true)
 		testing.expect(t, !strings.contains(red, "SECRET-HANDOFF") && !strings.contains(red, "SECRET_ENV"), red)
 	}
+}
+
+// PR E review round 1: a new script-only job gets no empty ## Prompt (and an empty one goes when
+// the prompt stays empty); an empty ## Handoff heading goes when the field is empty; a note with
+// two of a section the form edits stays a note and says why (window and browser); a CRLF note and
+// a ## Handoff after ## Recent runs round-trip and are edited in place.
+@(test)
+jobs_form_sections_in_place :: proc(t: ^testing.T) {
+	FRONT :: "---\nid: s1\nenabled: true\nschedule: manual\naccess: read\nnotify: always\nsummary: S\n---\n# S\n\n"
+	SCRIPT :: "## Script\n```sh\nlist\n```\n\n"
+	RECENT :: "## Recent runs\n" + RECENT_MARKER + "\n"
+	// a new job with only a script
+	f := Job_Form{name = "Only a script", for_project = "none", folder = "~", schedule = "manual", access = "read", notify = "always", check = "list"}
+	text, err := job_form_new_note(f, "os1234", "2026-12-10")
+	testing.expect_value(t, err, "")
+	testing.expectf(t, !strings.contains(text, "## Prompt"), "no empty ## Prompt: %s", text)
+	testing.expect(t, strings.contains(text, "# Only a script\n\n" + SCRIPT + RECENT), text)
+	testing.expect_value(t, job_parse(text, "/n/jobs/os.md", context.temp_allocator).err, "")
+	// an empty ## Prompt, the prompt still empty: it goes
+	ep := FRONT + "## Prompt\n\n" + SCRIPT + RECENT
+	g, gerr := job_form_from_note(ep)
+	testing.expect_value(t, gerr, "")
+	en, _ := job_note_apply_form(ep, g)
+	testing.expect_value(t, en, FRONT + SCRIPT + RECENT)
+
+	// an empty ## Handoff heading, the field empty: it goes (before ## Recent runs, and at the end)
+	for n in ([][2]string{{FRONT + SCRIPT + "## Handoff\n\n" + RECENT, FRONT + SCRIPT + RECENT}, {FRONT + SCRIPT + "## Handoff\n", FRONT + "## Script\n```sh\nlist\n```\n"}}) {
+		h, herr := job_form_from_note(n[0])
+		testing.expect(t, herr == "" && h.handoff == "", herr)
+		hn, _ := job_note_apply_form(n[0], h)
+		testing.expect_value(t, hn, n[1])
+	}
+
+	// two of a section the form edits: a note, and why
+	read_err :: proc(text: string) -> string {
+		r := job_draft_apply(Job_Draft{op = "read", text = text, path = "/n/jobs/s1.md"})
+		v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
+		o, _ := v.(json.Object)
+		e, _ := o["form_err"].(json.String)
+		return string(e)
+	}
+	for d in ([][2]string{{FRONT + SCRIPT + "## Handoff\nA.\n\n## Handoff\nB.\n", "## Handoff"}, {FRONT + "## Prompt\nA.\n\n## prompt\nB.\n", "## Prompt"}, {FRONT + SCRIPT + "## Check\n```sh\nother\n```\n", "## Script"}}) {
+		_, derr := job_form_from_note(d[0])
+		testing.expect_value(t, derr, fmt.tprintf("it has two %s sections", d[1]))
+		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: it has two %s sections", d[1]))
+	}
+
+	// CRLF, with a Handoff: unchanged stays byte for byte; an edit keeps CRLF
+	lf := FRONT + SCRIPT + "## Handoff\nOld {key}.\n\n" + RECENT + "- 2026-12-09 ok\n"
+	crlf, _ := strings.replace_all(lf, "\n", "\r\n", context.temp_allocator)
+	c, cerr := job_form_from_note(crlf)
+	testing.expect(t, cerr == "" && c.handoff == "Old {key}.", c.handoff)
+	same, _ := job_note_apply_form(crlf, c)
+	testing.expect_value(t, same, crlf)
+	c.handoff = "New {key}.\nLine two."
+	ce, _ := job_note_apply_form(crlf, c)
+	want, _ := strings.replace_all(FRONT + SCRIPT + "## Handoff\nNew {key}.\nLine two.\n\n" + RECENT + "- 2026-12-09 ok\n", "\n", "\r\n", context.temp_allocator)
+	testing.expect_value(t, ce, want)
+
+	// a ## Handoff after ## Recent runs: it stays there, edited in place
+	after := FRONT + SCRIPT + RECENT + "- 2026-12-09 ok\n\n## Handoff\nOld.\n"
+	a, aerr := job_form_from_note(after)
+	testing.expect(t, aerr == "" && a.handoff == "Old.", a.handoff)
+	as, _ := job_note_apply_form(after, a)
+	testing.expect_value(t, as, after)
+	a.handoff = "New."
+	ae, _ := job_note_apply_form(after, a)
+	testing.expect_value(t, ae, FRONT + SCRIPT + RECENT + "- 2026-12-09 ok\n\n## Handoff\nNew.\n")
 }

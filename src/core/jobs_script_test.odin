@@ -400,3 +400,164 @@ jobs_script_form_keeps_fields :: proc(t: ^testing.T) {
 	_, nerr2 := job_form_new_note(np, "w12345", "2026-12-10")
 	testing.expect(t, nerr2 != "", "no prompt and no script")
 }
+
+// Review 1 (P1): the note changed while its script ran. pi never starts on what the note says
+// now (read → full, another folder, the prompt removed, the note gone, another id): the run
+// ends failed, and the script's output is not kept as seen.
+@(test)
+jobs_script_note_changed_while_it_ran :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	other := fmt.tprintf("%s/other", fx.dir)
+	os.make_directory_all(other)
+	Case :: struct {
+		id, from, to: string,
+	}
+	cases := []Case{
+		{"c1", "access: read", "access: full"},
+		{"c2", "access: read", fmt.tprintf("access: read\nfolder: %s", other)},
+		{"c3", "access: read", "access: read"}, // and its ## Prompt removed
+		{"c4", "access: read", ""}, // the note deleted
+		{"c5", "access: read", "access: read"}, // another id
+	}
+	for c in cases {
+		started := fmt.tprintf("%s/%s.started", fx.dir, c.id)
+		go := fmt.tprintf("%s/%s.go", fx.dir, c.id)
+		script := fmt.tprintf("touch %s; while [ ! -f %s ]; do sleep 0.02; done; echo finding", started, go)
+		write :: proc(fx: Sx, id, front, script: string, prompt := true) -> string {
+			b := strings.builder_make(context.temp_allocator)
+			fmt.sbprintf(&b, "---\nid: %s\nenabled: true\nschedule: manual\n%s\n---\n# Job\n\n", id, front)
+			if prompt do strings.write_string(&b, "## Prompt\nFix {script_output}.\n\n")
+			fmt.sbprintf(&b, "## Script\n```sh\n%s\n```\n", script)
+			path := fmt.tprintf("%s/jobs/%s.md", fx.notes, id == "c5x" ? "c5" : id)
+			_ = os.write_entire_file(path, transmute([]u8)strings.to_string(b))
+			return path
+		}
+		path := write(fx, c.id, c.from, script)
+		jobs_scan(true)
+		run_command(Jobs_Sync{})
+		res := run_command(Job_Run_Now{job = c.id}, Caller{kind = .UI})
+		testing.expectf(t, res.ok, "%s: %s", c.id, res.error)
+		for _ in 0 ..< 500 {
+			if os.exists(started) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		time.sleep(20 * time.Millisecond) // a newer mtime for the scan
+		switch c.id {
+		case "c3": write(fx, c.id, c.to, script, prompt = false)
+		case "c4": os.remove(path)
+		case "c5": write(fx, "c5x", c.to, script)
+		case:      write(fx, c.id, c.to, script)
+		}
+		jobs_scan(true)
+		_ = os.write_entire_file(go, transmute([]u8)string("1"))
+		for _ in 0 ..< 750 {
+			inbox_drain()
+			jobs_watch_all()
+			if !jobs_any_running() do break
+			time.sleep(20 * time.Millisecond)
+		}
+		runs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/jobs/%s/runs", fx.data, c.id), context.temp_allocator)
+		meta := ""
+		for rd in runs do meta = sx_read(fmt.tprintf("%s/meta.json", rd.fullpath))
+		testing.expectf(t, strings.contains(meta, `"status":"failed"`) && strings.contains(meta, "the note changed while its script ran"), "%s: %s", c.id, meta)
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/jobs/%s/script.last", fx.data, c.id)), "%s: the output was kept as seen", c.id)
+		testing.expectf(t, !strings.contains(sx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, c.id)), `"script_hash":"0`) && !strings.contains(sx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, c.id)), `"script_hash":"9`), "%s: no hash", c.id)
+	}
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+}
+
+// Review 1 (P2): a script that writes past the cap and exits between two looks is still over it.
+@(test)
+jobs_script_cap_after_exit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	old_cap := SCRIPT_OUT_CAP
+	SCRIPT_OUT_CAP = 64 * 1024
+	defer SCRIPT_OUT_CAP = old_cap
+	sx_note(fx, "q1", "head -c 300000 /dev/zero", "x")
+	r := sx_run(t, "q1")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, strings.contains(r.last_headline, "wrote over 64 KiB"), "%q", r.last_headline)
+	fi, err := os.stat(fmt.tprintf("%s/script.out", sx_run_dir(fx, "q1", r)), context.temp_allocator)
+	testing.expect(t, err == nil && fi.size <= 64 * 1024, "script.out at most the cap")
+	testing.expect_value(t, sx_pi_runs(fx), 0)
+}
+
+// Review 1 (P2): script_env values are hidden before anything is cut (the 200-byte headline, the
+// stderr tail), line by line for a value of several lines, and where two values overlap.
+@(test)
+jobs_script_env_hidden_before_cuts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	os.set_env("JS_STRADDLE", "sv-straddle-0123456789abcdef")
+	os.set_env("JS_MULTI", "mlA-first-line-value\nmlB-second-line-value")
+	os.set_env("JS_SHORT", "ovl-abcdefgh")
+	os.set_env("JS_LONG", "ovl-abcdefgh-zq9x7")
+	defer for k in ([]string{"JS_STRADDLE", "JS_MULTI", "JS_SHORT", "JS_LONG"}) do os.unset_env(k)
+	// the value straddles the headline's 200-byte cut
+	sx_note(fx, "h1", `printf '%s%s end\n' "$(head -c 190 /dev/zero | tr '\0' z)" "$JS_STRADDLE" >&2; exit 1`, "x", "script_env: [JS_STRADDLE]")
+	r := sx_run(t, "h1")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, !strings.contains(r.last_headline, "sv-strad"), "a cut value: %q", r.last_headline)
+	// the value straddles the start of the stderr tail Deckhand reads (one long last line)
+	sx_note(fx, "h0", `printf '%s%s\n' "$JS_STRADDLE" "$(head -c 4080 /dev/zero | tr '\0' z)" >&2; exit 1`, "x", "script_env: [JS_STRADDLE]")
+	r = sx_run(t, "h0")
+	testing.expect_value(t, r.last_status, "check_failed")
+	testing.expectf(t, !strings.contains(r.last_headline, "6789abcdef") && strings.contains(r.last_headline, SCRIPT_ENV_HIDDEN), "a cut value: %q", r.last_headline)
+	// a value's second line alone; a longer value holding a shorter one
+	sx_note(fx, "h2", `printf '%s\n' "$JS_MULTI" | sed -n 2p; echo "$JS_LONG"`, "", "script_env: [JS_MULTI, JS_SHORT, JS_LONG]")
+	r = sx_run(t, "h2")
+	testing.expect_value(t, r.last_status, "ok")
+	dir := sx_run_dir(fx, "h2", r)
+	for p in ([]string{fmt.tprintf("%s/summary.md", dir), fmt.tprintf("%s/meta.json", dir)}) {
+		text := sx_read(p)
+		testing.expectf(t, !strings.contains(text, "mlB-second") && !strings.contains(text, "zq9x7") && !strings.contains(text, "abcdefgh"), "%s: %s", p, text)
+	}
+	testing.expectf(t, !strings.contains(r.last_headline, "mlB") && !strings.contains(r.last_headline, "zq9x7"), "%q", r.last_headline)
+}
+
+// Review 1 (P2): the script keeps the run lock while it lives, as pi does: a core that dies
+// mid-script leaves the lock held, so a next core cannot start a second copy.
+@(test)
+jobs_script_holds_the_run_lock :: proc(t: ^testing.T) {
+	when ODIN_TEST { 	// jobs_run_drop_lock is test-only
+		context.allocator = runtime.heap_allocator()
+		fx := sx_setup()
+		defer sx_done(fx)
+		started := fmt.tprintf("%s/l1.started", fx.dir)
+		go := fmt.tprintf("%s/l1.go", fx.dir)
+		sx_note(fx, "l1", fmt.tprintf("touch %s; while [ ! -f %s ]; do sleep 0.02; done", started, go), "")
+		res := run_command(Job_Run_Now{job = "l1"}, Caller{kind = .UI})
+		testing.expect(t, res.ok, res.error)
+		for _ in 0 ..< 500 {
+			if os.exists(started) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, jobs_run_drop_lock("l1"), "the run's lock")
+		fd := run_lock(fmt.tprintf("%s/jobs/l1/run.lock", fx.data))
+		testing.expect(t, fd < 0, "the script holds the run lock")
+		if fd >= 0 do posix.close(posix.FD(fd))
+		_ = os.write_entire_file(go, transmute([]u8)string("1"))
+		for _ in 0 ..< 750 {
+			inbox_drain()
+			if !jobs_any_running() do break
+			time.sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// Review 1 (P3): output that changed only in order or repeats says so, not an empty diff.
+@(test)
+jobs_script_order_only_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	r := Job_Run{}
+	r.script = {ran = true, want_diff = true, hash = "new"}
+	testing.expect(t, !job_script_outcome(Job_Def{}, "old", &r), "no prompt: no pi")
+	testing.expect_value(t, r.outcome, "ok")
+	testing.expect_value(t, r.outcome_headline, "the script's output changed (order or repeated lines only)")
+	testing.expect(t, !strings.contains(r.outcome_summary, "0 lines added"), r.outcome_summary)
+}

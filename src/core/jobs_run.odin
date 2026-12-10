@@ -116,6 +116,8 @@ Job_Run :: struct {
 	script:       Job_Script,
 	script_phase: bool, // the script runs (r.th is its worker); job_finish takes it from there
 	agent_started: i64, // wall clock pi started (its timeout counts from there)
+	access:       Job_Access, // what the run started as (job_run_note_changed): its note may change mid-run
+	had_prompt:   bool,
 	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
 	outcome_headline: string,
 	outcome_summary:  string, // the report's Summary ("" = the headline)

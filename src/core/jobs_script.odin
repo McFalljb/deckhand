@@ -20,6 +20,11 @@ package core
 //
 // The output's hash (state.json) and a copy (<data dir>/jobs/<id>/script.last) are kept when
 // the run ends ok, needs_you or quiet: after a failed agent run the next run sees the same change.
+//
+// The worker reads only the run (r.script, r.dir, r.cwd, r.lock_fd, r.stop): job_script_launch
+// copies what it needs out of the job's definition, whose arena job_reparse may free mid-run. The
+// script inherits the run lock, as pi does, so a core that dies mid-script leaves the lock held
+// while the script lives (a process that leaves its group with setsid escapes the kill, as from pi).
 
 import "base:runtime"
 import "core:crypto/sha2"
@@ -37,13 +42,15 @@ SCRIPT_OUT_CAP := 8 * 1024 * 1024 // per file (tests lower it)
 SCRIPT_DIFF_CAP :: 4 * 1024
 SCRIPT_OUTPUT_PLACEHOLDER :: "{script_output}"
 SCRIPT_ENV_HIDDEN :: "(a script_env value)"
+SCRIPT_SECRET_MIN :: 4 // shorter values (and lines of a value) are not hidden
+SCRIPT_ERR_TAIL :: 64 * 1024 // the stderr tail read for check_failed's headline
 
 // A run's script: what the worker needs (heap, set before it starts) and what it found (read
 // after it is joined).
 Job_Script :: struct {
 	cmd:       string,
 	env:       []string, // "K=V"; script_env's values are secrets
-	secrets:   []string, // script_env's values: cut out of the headline and the report
+	secrets:   []string, // script_env's values and each of their lines: hidden in the headline and the report
 	timeout:   i64, // seconds
 	want_diff: bool, // no prompt: the change is the report
 	last_path: string, // <data dir>/jobs/<id>/script.last
@@ -87,7 +94,12 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run) {
 		v, has := env_lookup(base, name) // env-read-ok: the job note's script_env names (DECKHAND_/PI_DESK_ refused by job_parse), handed to that job's script only, as its own shell could read them
 		if taken || !has do continue
 		append(&env, fmt.tprintf("%s=%s", name, v))
-		if len(v) >= 4 do append(&secrets, strings.clone(v, h))
+		if len(v) >= SCRIPT_SECRET_MIN do append(&secrets, strings.clone(v, h))
+		// each line of a value of several lines, as the script may print one alone
+		if strings.contains_any(v, "\r\n") do for l in strings.split_lines(v, context.temp_allocator) {
+			line := strings.trim_right(l, "\r")
+			if len(line) >= SCRIPT_SECRET_MIN && line != v do append(&secrets, strings.clone(line, h))
+		}
 	}
 	s.env = make([]string, len(env), h)
 	for e, i in env do s.env[i] = strings.clone(e, h)
@@ -102,7 +114,7 @@ job_script_free :: proc(s: ^Job_Script) {
 	for e in s.env do delete(e, h)
 	delete(s.env, h)
 	for v in s.secrets do delete(v, h)
-	delete(s.secrets)
+	delete(s.secrets, h)
 	delete(s.last_path, h)
 	delete(s.fail, h)
 	delete(s.hash, h)
@@ -122,10 +134,10 @@ job_script_thread :: proc(r: ^Job_Run) {
 	s.code = code
 	if fail == "" && code != 0 {
 		fail = fmt.tprintf("the script exited with %d", code)
-		if last := script_last_line(err_path); last != "" do fail = fmt.tprintf("%s: %s", fail, last)
+		if last := script_last_line(err_path, s.secrets); last != "" do fail = fmt.tprintf("%s: %s", fail, last)
 	}
 	if fail != "" {
-		s.fail = strings.clone(script_scrub(fail, s.secrets), h)
+		s.fail = strings.clone(script_hide(fail, s.secrets), h)
 		return
 	}
 	data, rerr := os.read_entire_file(out_path, context.temp_allocator)
@@ -145,8 +157,9 @@ job_script_thread :: proc(r: ^Job_Run) {
 	if s.want_diff && !s.quiet {
 		old := ""
 		if od, oerr := os.read_entire_file(s.last_path, context.temp_allocator); oerr == nil do old = string(od)
-		diff, added, removed := script_diff(old, out)
-		s.diff = strings.clone(script_scrub(diff, s.secrets), h)
+		// hidden before the diff cuts anything
+		diff, added, removed := script_diff(script_hide(old, s.secrets), script_hide(out, s.secrets))
+		s.diff = strings.clone(diff, h)
 		s.added, s.removed = added, removed
 	}
 }
@@ -182,12 +195,27 @@ script_run :: proc(r: ^Job_Run, out_path, err_path: string) -> (code: int, fail:
 	posix_spawn_file_actions_adddup2(&fa, i32(out_fd), 1)
 	posix_spawn_file_actions_adddup2(&fa, i32(err_fd), 2)
 	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(r.cwd, context.temp_allocator))
+	// the run lock, as pi keeps it (run_spawn): held while the script lives, even past a core that died
+	if lock := i32(r.lock_fd); lock >= 0 {
+		when ODIN_OS == .Darwin {
+			posix_spawn_file_actions_addinherit_np(&fa, lock)
+		} else {
+			posix_spawn_file_actions_adddup2(&fa, lock, lock)
+		}
+	}
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
 	serr := posix.posix_spawn(&pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
 	sync.rw_mutex_shared_unlock(&fork_lock)
 	if serr != .NONE do return 0, "the script could not start"
 	deadline := time.tick_add(time.tick_now(), time.Duration(s.timeout) * time.Second)
+	over_cap :: proc(out_fd, err_fd: posix.FD) -> bool {return script_size(out_fd) > i64(SCRIPT_OUT_CAP) || script_size(err_fd) > i64(SCRIPT_OUT_CAP)}
+	cap_text :: proc() -> string {
+		return SCRIPT_OUT_CAP % (1024 * 1024) == 0 ? fmt.tprintf("the script wrote over %d MiB", SCRIPT_OUT_CAP / (1024 * 1024)) : fmt.tprintf("the script wrote over %d KiB", SCRIPT_OUT_CAP / 1024)
+	}
+	cut_to_cap :: proc(out_fd, err_fd: posix.FD) {
+		for fd in ([2]posix.FD{out_fd, err_fd}) do if script_size(fd) > i64(SCRIPT_OUT_CAP) do posix.ftruncate(fd, posix.off_t(SCRIPT_OUT_CAP))
+	}
 	wstatus: i32
 	for {
 		si: posix.siginfo_t
@@ -205,16 +233,20 @@ script_run :: proc(r: ^Job_Run, out_path, err_path: string) -> (code: int, fail:
 		switch {
 		case stopped:                                          why = "stopped"
 		case time.tick_diff(time.tick_now(), deadline) <= 0:  why = fmt.tprintf("the script ran over its timeout (%s)", script_dur(s.timeout))
-		case script_size(out_fd) > i64(SCRIPT_OUT_CAP) || script_size(err_fd) > i64(SCRIPT_OUT_CAP):
-			why = SCRIPT_OUT_CAP % (1024 * 1024) == 0 ? fmt.tprintf("the script wrote over %d MiB", SCRIPT_OUT_CAP / (1024 * 1024)) : fmt.tprintf("the script wrote over %d KiB", SCRIPT_OUT_CAP / 1024)
+		case over_cap(out_fd, err_fd):                         why = cap_text()
 		}
 		if why != "" {
 			review_kill_tree(pid, .SIGKILL)
 			for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
-			for fd in ([2]posix.FD{out_fd, err_fd}) do if script_size(fd) > i64(SCRIPT_OUT_CAP) do posix.ftruncate(fd, posix.off_t(SCRIPT_OUT_CAP))
+			cut_to_cap(out_fd, err_fd)
 			return 0, why
 		}
 		time.sleep(20 * time.Millisecond)
+	}
+	// it may have written past the cap and exited between two looks
+	if over_cap(out_fd, err_fd) {
+		cut_to_cap(out_fd, err_fd)
+		return 0, cap_text()
 	}
 	switch {
 	case posix.WIFEXITED(wstatus):   code = int(posix.WEXITSTATUS(wstatus))
@@ -237,29 +269,69 @@ script_dur :: proc(s: i64) -> string {
 	return fmt.tprintf("%ds", s)
 }
 
-// The last non-empty line of the script's stderr (its last 4 KB), cut to 200 bytes.
+// The last non-empty line of the script's stderr (its last SCRIPT_ERR_TAIL bytes), the
+// script_env values hidden, then cut to 200 bytes.
 @(private = "file")
-script_last_line :: proc(path: string) -> string {
+script_last_line :: proc(path: string, secrets: []string) -> string {
 	f, err := os.open(path)
 	if err != nil do return ""
 	defer os.close(f)
 	size, _ := os.file_size(f)
-	buf: [4096]u8
-	at := max(size - len(buf), 0)
-	n, _ := os.read_at(f, buf[:], at)
-	lines := strings.split_lines(string(buf[:n]), context.temp_allocator)
+	buf := make([]u8, SCRIPT_ERR_TAIL, context.temp_allocator)
+	at := max(size - SCRIPT_ERR_TAIL, 0)
+	n, _ := os.read_at(f, buf, at)
+	text := string(buf[:max(n, 0)])
+	from := 0
+	if at > 0 {
+		// the tail may start inside a value: from the first whole line, or (one line longer than
+		// the tail) past where any value begun before the tail can end
+		if nl := strings.index_byte(text, '\n'); nl >= 0 && strings.trim_space(text[nl + 1:]) != "" do from = nl + 1
+		else {
+			longest := 0
+			for v in secrets do longest = max(longest, len(v))
+			from = min(max(longest - 1, 0), len(text))
+		}
+	}
+	lines := strings.split_lines(script_hide(text, secrets, from), context.temp_allocator)
 	for i := len(lines) - 1; i >= 0; i -= 1 {
 		if l := strings.trim_space(lines[i]); l != "" do return cut_utf8(l, 200)
 	}
 	return ""
 }
 
-// s with every script_env value hidden.
+// s[from:] with every script_env value hidden: each byte any value covers (values found in all
+// of s, so one that starts before from is hidden too; overlapping values as one), each run of
+// them SCRIPT_ENV_HIDDEN. Temp allocator.
 @(private = "file")
-script_scrub :: proc(s: string, secrets: []string) -> string {
-	out := s
-	for v in secrets do out, _ = strings.replace_all(out, v, SCRIPT_ENV_HIDDEN, context.temp_allocator)
-	return out
+script_hide :: proc(s: string, secrets: []string, from := 0) -> string {
+	if len(secrets) == 0 || len(s) == 0 do return s[from:]
+	hidden := make([]bool, len(s), context.temp_allocator)
+	found := false
+	for v in secrets {
+		if v == "" do continue
+		for i := 0; i <= len(s) - len(v); {
+			k := strings.index(s[i:], v)
+			if k < 0 do break
+			for x in i + k ..< i + k + len(v) do hidden[x] = true
+			found = true
+			i += k + 1
+		}
+	}
+	if !found do return s[from:]
+	b := strings.builder_make(context.temp_allocator)
+	i := from
+	for i < len(s) && hidden[i] do i += 1 // a value cut at from: all of it goes
+	if i > from do strings.write_string(&b, SCRIPT_ENV_HIDDEN)
+	for i < len(s) {
+		if !hidden[i] {
+			strings.write_byte(&b, s[i])
+			i += 1
+			continue
+		}
+		strings.write_string(&b, SCRIPT_ENV_HIDDEN)
+		for i < len(s) && hidden[i] do i += 1
+	}
+	return strings.to_string(b)
 }
 
 // The change from old to new by line: "+ line" for each line new has and old does not, then
@@ -315,6 +387,11 @@ job_script_outcome :: proc(def: Job_Def, last_hash: string, r: ^Job_Run) -> bool
 		first := ""
 		for l in strings.split_lines(s.diff, context.temp_allocator) do if l != "" {
 			first = l
+			break
+		}
+		if s.added == 0 && s.removed == 0 {
+			// the same lines in another order, or a line repeated more or fewer times
+			set(r, "ok", "the script's output changed (order or repeated lines only)")
 			break
 		}
 		summary := fmt.tprintf("The script's output changed: %d lines added, %d removed.\n\n````diff\n%s````\n", s.added, s.removed, s.diff)

@@ -231,6 +231,21 @@ The output's hash (`state.json` `script_hash`) and a copy (`<data dir>/jobs/<id>
 are kept when the run ends `ok`, `needs_you` or `quiet`: after a failed or stopped agent run the
 next run sees the same change again. Nothing of it is kept in the vault.
 
+`script_env` values (and each line of a value of several lines, at least 4 bytes) are hidden
+before anything is cut, wherever they overlap. A note that changes while its script runs (it no
+longer parses or is gone, or its `id`, `access`, `folder` or whether it has a prompt changed) ends
+the run `failed` ("the note changed while its script ran: pi not started"), with no pi, no
+delivered change and the output not kept as seen (`job_run_note_changed`, `src/core/jobs.odin`:
+the check any later stage, such as a handoff, makes too).
+
+The script inherits the run lock, as pi does, so if Deckhand's core dies mid-script the lock stays
+held while the script lives and the next core does not start a second copy. A process that leaves
+the script's process group (`setsid`) escapes the kill and the lock's hold, as from pi's tree.
+
+**Upgrading** (the release that runs scripts): an existing note's `## Check` command, parsed and
+never run before, now runs before its prompt. `## Script` is now a section heading in every note:
+a `## Script` line inside a prompt now ends the prompt there.
+
 ### 3.4 Heartbeat
 
 An ordinary user-created job, not a built-in: `jobs/heartbeat.md`, `schedule: "every 30m"`,

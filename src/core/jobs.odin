@@ -1125,6 +1125,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	r.timeout = j.def.timeout > 0 ? j.def.timeout : l.timeout
 	r.loop_calls = limit_loop()
 	r.stall = limit_stall()
+	r.access, r.had_prompt = j.def.access, j.def.prompt != ""
 	sched.dirty = true
 	// the folder must be there (§3.5): else folder_missing, paused, history kept
 	if !os.is_dir(j.def.folder) {
@@ -1151,6 +1152,18 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 		return ""
 	}
 	return job_agent_start(j, r)
+}
+
+JOB_NOTE_CHANGED_MIDRUN :: "failed" // the run's status then
+
+// The job is no longer the one run r started as: its note went, no longer parses, or changed its
+// id, access, folder or whether it has a prompt (job_reparse rebuilds j.def from the note at any
+// time, a running job's too). Then the run must not go on to its next stage (pi; a later stage
+// too, such as a handoff).
+@(private = "file")
+job_run_note_changed :: proc(j: ^Job, r: ^Job_Run) -> bool {
+	d := j.def
+	return j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || (d.prompt != "") != r.had_prompt
 }
 
 // The agent stage of a run: pi with the prompt. "" = started (or recorded as failed).
@@ -1228,10 +1241,18 @@ job_finish :: proc(r: ^Job_Run) {
 			thread.destroy(r.th)
 			r.th = nil
 		}
-		// the script says go on: the prompt (a later stage branches here too)
-		if r.stop == .None && job_script_outcome(j.def, j.script_hash, r) {
-			job_agent_start(j, r)
-			return
+		if r.stop == .None {
+			if job_run_note_changed(j, r) {
+				// never pi (nor the change delivered) on a note other than the one this run started with
+				r.exit_code = r.script.code
+				r.outcome = strings.clone(JOB_NOTE_CHANGED_MIDRUN)
+				r.outcome_headline = strings.clone("the note changed while its script ran: pi not started")
+				sched_log("%s: %s: the note changed while its script ran", r.job_id, r.name)
+			} else if job_script_outcome(j.def, j.script_hash, r) {
+				// the script says go on: the prompt (a later stage branches here too)
+				job_agent_start(j, r)
+				return
+			}
 		}
 	}
 	// a stopped run: whatever of its tree is left gets SIGKILL now, even if
@@ -1283,7 +1304,7 @@ job_finish :: proc(r: ^Job_Run) {
 		if stop == .User do headline = "stopped by the user"
 		else if r.spawn_error != "" do headline = r.spawn_error
 		else if err_text != "" do headline = one_line(redact_secrets(err_text), context.temp_allocator)
-		else if final == "" do headline = fmt.tprintf("pi exited with %d", exit_code)
+		else if final == "" && r.outcome == "" do headline = fmt.tprintf("pi exited with %d", exit_code)
 	}
 	headline = cut_utf8(headline, 200)
 	needs := make([dynamic]string, context.temp_allocator)
@@ -1843,6 +1864,17 @@ jobs_run_pid :: proc(id: string) -> (pid: int, reaped: bool) {
 }
 
 jobs_last_check :: proc() -> i64 {return sched.last_check}
+
+when ODIN_TEST {
+	// Tests: a core that died mid-run, as far as the run lock goes: Deckhand's own lock fd closes.
+	jobs_run_drop_lock :: proc(id: string) -> bool {
+		j := job_by_id(id)
+		if j == nil || j.run == nil || j.run.lock_fd < 0 do return false
+		posix.close(posix.FD(j.run.lock_fd))
+		j.run.lock_fd = -1
+		return true
+	}
+}
 
 // Every job's folder (temp).
 jobs_folders :: proc() -> []string {

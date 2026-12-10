@@ -98,6 +98,14 @@ image_ensure :: proc(e: ^Editor) {
 	e.refused = fmt.aprintf("%s image, %d × %d px (not text)", core.IMAGE_NAME[f], v.w, v.h)
 }
 
+// An image's size from its header, without decoding it (a Markdown preview lays out with it).
+image_info :: proc(data: []u8) -> (w, h: int, ok: bool) {
+	cw, ch, n: c.int
+	if len(data) == 0 || len(data) > int(max(c.int)) do return 0, 0, false
+	if stbi.info_from_memory(raw_data(data), c.int(len(data)), &cw, &ch, &n) == 0 || cw <= 0 || ch <= 0 do return 0, 0, false
+	return int(cw), int(ch), true
+}
+
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
 // freed before it returns), or why it cannot be shown. Pure: no GPU (tests).
 image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string, over_budget: bool) {

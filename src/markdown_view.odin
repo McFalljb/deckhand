@@ -13,7 +13,9 @@ package main
 // Code blocks are coloured by the editor's tree-sitter highlighting; a
 // fenced block whose language has a renderer (MD_FENCE_RENDERERS) is drawn
 // by it, or labelled while it has none (mermaid: "diagram (coming soon)").
-// Relative local images can show inline; remote images show only alt text. Links: http(s) and mailto
+// Relative local images can show inline; remote images show only alt text. Layout reads an image's
+// size from its header; its pixels are decoded only while it is on or near the screen
+// (md_embeds_prepare), at most MD_EMBED_PIXELS_MAX at once. Links: http(s) and mailto
 // open in the browser, relative .md files in a Markdown tab (other files in
 // the editor), #anchors scroll to the heading.
 
@@ -150,18 +152,23 @@ Md_Layout :: struct {
 	image_pieces: int,
 }
 
-MD_EMBEDS_MAX :: 64
+MD_EMBEDS_MAX :: 256 // distinct images per document
 MD_EMBED_PIECES_MAX :: 256 // repeated embeds still use draw commands
-MD_EMBED_PIXELS_MAX :: 16_000_000 // total original pixels, checked before decoding
-MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total compressed bytes attempted per document
+MD_EMBED_PIXELS_MAX :: 24_000_000 // decoded at once (pixels waiting for upload, or textures); a larger image shows its alt
+MD_EMBED_BYTES_MAX :: core.IMAGE_FILE_MAX // total compressed bytes read for sizes per document
+MD_EMBED_DECODES_PER_FRAME :: 2 // the rest wait for the next frame (a placeholder meanwhile)
 
 Md_Embed :: struct {
 	path:   string, // owned, cleaned absolute path
-	stamp:  core.Disk_Stamp,
+	stamp:  core.Disk_Stamp, // of the bytes the layout read
 	tried:  bool,
 	budget_skipped: bool,
-	bytes:  i64,
-	pic:    Image_View,
+	failed: bool, // could not be decoded or uploaded when drawn: its alt shows until the file changes
+	bytes:  i64, // read by the layout (its size), charged to embed_bytes
+	w, h:   int, // its pixels, from its header (0: not shown)
+	near:   u64, // the view's draw it was last on or near the screen
+	shown:  u64, // the view's draw it was last on the screen
+	pic:    Image_View, // decoded only near the screen
 }
 
 Md_View :: struct {
@@ -183,13 +190,14 @@ Md_View :: struct {
 	notice:   string, // a link that could not be followed (owned)
 	embed_doc_path: string, // owned; a move can change relative paths without changing text
 	embeds:         [dynamic]Md_Embed,
-	embed_pixels:   i64,
+	embed_pixels:   i64, // decoded now
 	embed_bytes:    i64,
 	embeds_changed: bool,
+	draws:          u64, // md_embeds_prepare calls
 }
 
 md_views: map[u64]^Md_View
-md_texture_redraw: bool // an upload failed while drawing; consumed at the end of the frame
+md_texture_redraw: bool // an upload failed or images wait to be decoded; consumed at the end of the frame
 
 md_view_of :: proc(tab_id: u64) -> ^Md_View {return md_views[tab_id] or_else nil}
 
@@ -331,10 +339,10 @@ md_embeds_check_disk :: proc(v: ^Md_View, e: ^Editor) {
 	for &m in v.embeds {
 		st, _ := disk_stamp(m.path)
 		if st == m.stamp do continue
-		v.embed_pixels -= i64(m.pic.w) * i64(m.pic.h)
+		md_embed_release(v, &m)
 		v.embed_bytes -= m.bytes
-		image_release(&m.pic)
 		m.stamp, m.tried, m.bytes, m.budget_skipped = st, false, 0, false
+		m.w, m.h, m.failed = 0, 0, false
 		changed = true
 	}
 	if !changed do return
@@ -368,7 +376,7 @@ md_embed :: proc(v: ^Md_View, src: string) -> i32 {
 		m.stamp, _ = disk_stamp(p)
 		remain := MD_EMBED_BYTES_MAX - v.embed_bytes
 		if m.stamp.size > MD_EMBED_BYTES_MAX do return -1
-		if remain <= 0 || m.stamp.size > remain || v.embed_pixels >= MD_EMBED_PIXELS_MAX {
+		if remain <= 0 || m.stamp.size > remain {
 			m.budget_skipped = true
 			return -1
 		}
@@ -381,15 +389,94 @@ md_embed :: proc(v: ^Md_View, src: string) -> i32 {
 		v.embed_bytes += m.bytes
 		f = core.image_sniff(data[:min(len(data), 16)])
 		if f == .None || f == .WebP do return -1
-		pic, why, over_budget := image_decode(data, f, MD_EMBED_PIXELS_MAX - v.embed_pixels)
-		if why != "" {
-			m.budget_skipped = over_budget
-			return -1
-		}
-		m.pic = pic
-		v.embed_pixels += i64(pic.w) * i64(pic.h)
+		// Only its size now: its pixels are decoded when it comes near the screen.
+		w, h, ok := image_info(data)
+		if !ok || i64(w) * i64(h) > MD_EMBED_PIXELS_MAX do return -1
+		m.w, m.h = w, h
 	}
-	return m.pic.w > 0 && (m.pic.pixels != nil || m.pic.image.id != 0) ? i32(slot) : -1
+	return m.w > 0 && !m.failed ? i32(slot) : -1
+}
+
+@(private = "file")
+md_embed_release :: proc(v: ^Md_View, m: ^Md_Embed) {
+	v.embed_pixels -= i64(m.pic.w) * i64(m.pic.h)
+	image_release(&m.pic)
+}
+
+// Makes room for `need` more decoded pixels, letting go of the least recently near images first;
+// never one on the screen this draw, nor (keep_near: for a prefetch) one near it. False: no room.
+@(private = "file")
+md_embeds_evict :: proc(v: ^Md_View, need: i64, keep_near: bool) -> bool {
+	for v.embed_pixels + need > MD_EMBED_PIXELS_MAX {
+		victim := -1
+		for m, i in v.embeds {
+			if m.pic.w == 0 || m.shown == v.draws || (keep_near && m.near == v.draws) do continue
+			if victim < 0 || m.near < v.embeds[victim].near do victim = i
+		}
+		if victim < 0 do return false
+		md_embed_release(v, &v.embeds[victim])
+	}
+	return true
+}
+
+// Reads and decodes an image the layout placed by its header. A file that is no longer the bytes
+// the layout read is read again at the next layout; one that cannot be decoded shows its alt.
+@(private = "file")
+md_embed_decode :: proc(v: ^Md_View, m: ^Md_Embed) {
+	data, st, refused := disk_read(m.path, limit = core.IMAGE_FILE_MAX, binary_ok = true, block_secrets = true)
+	defer delete(data)
+	if refused == "" && st == m.stamp {
+		if f := core.image_sniff(data[:min(len(data), 16)]); f != .None && f != .WebP {
+			pic, why, _ := image_decode(data, f, MD_EMBED_PIXELS_MAX)
+			if why == "" && pic.w == m.w && pic.h == m.h {
+				m.pic = pic
+				v.embed_pixels += i64(pic.w) * i64(pic.h)
+				return
+			}
+			image_release(&pic)
+		}
+		m.failed = true
+	} else {
+		v.embed_bytes -= m.bytes
+		m.tried, m.bytes, m.w, m.h = false, 0, 0, 0
+	}
+	v.embeds_changed = true
+}
+
+// Decodes the images on the screen (top..bottom, document px), then those within a screen above
+// and below it, at most MD_EMBED_DECODES_PER_FRAME a call, keeping at most MD_EMBED_PIXELS_MAX
+// decoded. True: call again next frame (more to decode, or a file changed and the layout must
+// follow). CPU only: the textures are made when drawn (image_paint).
+md_embeds_prepare :: proc(v: ^Md_View, top, bottom: f32) -> bool {
+	if len(v.embeds) == 0 do return false
+	v.draws += 1
+	L := &v.lay
+	reach := bottom - top
+	lo, hi := top - reach, bottom + reach
+	for i := first_piece_from(L, lo); i < len(L.pieces); i += 1 {
+		p := L.pieces[i]
+		if p.y > hi do break
+		if p.kind != .Image || p.y + p.h < lo do continue
+		m := &v.embeds[p.image]
+		m.near = v.draws
+		if p.y <= bottom && p.y + p.h >= top do m.shown = v.draws
+	}
+	decodes := 0
+	more := false
+	for pass in 0 ..< 2 {
+		for &m in v.embeds {
+			if m.near != v.draws || m.pic.w > 0 || m.failed || m.w == 0 do continue
+			if (pass == 0) != (m.shown == v.draws) do continue // on the screen first
+			if decodes == MD_EMBED_DECODES_PER_FRAME {
+				more = true
+				break
+			}
+			if !md_embeds_evict(v, i64(m.w) * i64(m.h), keep_near = pass == 1) do continue
+			decodes += 1
+			md_embed_decode(v, &m)
+		}
+	}
+	return more || v.embeds_changed
 }
 
 // ---- layout ----
@@ -705,7 +792,7 @@ add_text :: proc(lb: ^Lines, node: ^Md_Inline, st: Md_Style) {
 @(private = "file")
 place_image :: proc(lb: ^Lines, n: ^Md_Inline, st: Md_Style, slot: i32, width: f32) {
 	L := lb.L
-	m := &L.view.embeds[slot].pic
+	m := &L.view.embeds[slot]
 	scale := min(app.dpi, width / f32(m.w), px(900) / f32(m.h))
 	w, h := f32(m.w) * scale, f32(m.h) * scale
 	settle(lb)
@@ -1329,6 +1416,7 @@ md_draw :: proc(v: ^Md_View, e: ^Editor, x, y, w, h: f32) {
 	if e.bar == .Find || e.bar == .Replace do md_find_update(v, e)
 	top := v.scroll
 	bottom := top + h
+	if md_embeds_prepare(v, top, bottom) do md_texture_redraw = true
 	ox, oy := x, y - top
 	md_scissor(x, y, w, h)
 	i0 := first_piece_from(L, top)
@@ -1361,8 +1449,13 @@ md_draw :: proc(v: ^Md_View, e: ^Editor, x, y, w, h: f32) {
 		if p.y > bottom do break
 		if p.y + p.h < top do continue
 		if p.kind == .Image {
-			if !image_paint(&v.embeds[p.image].pic, ox + p.x, oy + p.y, p.w, p.h) {
+			m := &v.embeds[p.image]
+			if m.pic.w == 0 {
+				draw_rect(ox + p.x, oy + p.y, p.w, p.h, mix(th.bg_app, th.text, 0.04)) // not decoded yet
+			} else if !image_paint(&m.pic, ox + p.x, oy + p.y, p.w, p.h) {
 				// On a texture allocation failure the next layout shows the usual muted alt.
+				m.failed = true
+				md_embed_release(v, m)
 				v.embeds_changed = true
 				md_texture_redraw = true
 			}

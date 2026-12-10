@@ -362,9 +362,14 @@ markdown_relative_images :: proc(t: ^testing.T) {
 	testing.expect_value(t, images, 6)
 	testing.expect_value(t, image_textures, 0) // layout and offscreen images need no GPU
 	if !testing.expect(t, shot_slot >= 0 && int(shot_slot) < len(v.embeds), "shot cached") do return
+	testing.expect(t, v.embeds[shot_slot].pic.pixels == nil, "the layout reads sizes, it decodes nothing")
+	md_embeds_prepare(v, 0, 600)
 	before := raw_data(v.embeds[shot_slot].pic.pixels)
+	testing.expect(t, before != nil, "decoded on the screen")
 	md_ensure_layout(v, e, 400)
+	md_embeds_prepare(v, 0, 600)
 	testing.expect_value(t, raw_data(v.embeds[shot_slot].pic.pixels), before) // reused on resize
+	testing.expect_value(t, image_textures, 0) // decoding needs no GPU either
 	os.remove(shot)
 	md_embeds_check_disk(v, e)
 	testing.expect(t, v.embeds[shot_slot].pic.pixels == nil, "deleted file's decoded pixels freed")
@@ -499,29 +504,119 @@ markdown_link_beside_tall_image :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(opened), 1)
 }
 
+// A sparse 8 bpp BMP of side x side pixels (zero palette and pixels) with a .png name: as in image
+// tabs the sniffed content determines the format. One byte a pixel keeps many under the byte budget.
+@(private = "file")
+md_big_bmp :: proc(t: ^testing.T, dir, name: string, side: int) {
+	bmp := [54]u8{0 = 'B', 1 = 'M', 10 = 0x36, 11 = 0x04, 14 = 40, 26 = 1, 28 = 8} // pixels at 54 + 1024
+	(^u32le)(&bmp[18])^ = u32le(side)
+	(^u32le)(&bmp[22])^ = u32le(side)
+	p := md_image_fixture(t, dir, name, string(bmp[:]))
+	testing.expect(t, posix.truncate(strings.clone_to_cstring(p, context.temp_allocator), posix.off_t(54 + 1024 + side * side)) == .OK)
+}
+
+// More images than MD_EMBED_PIXELS_MAX decoded at once (a long document of screenshots): every
+// one is laid out at its size, those near the screen are decoded, and scrolling to the end lets
+// go of the first ones, never holding more than the budget.
 @(test)
-markdown_embed_budget_recovers :: proc(t: ^testing.T) {
+markdown_images_decode_near_the_screen :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir, tab := md_setup(t, "a.md", "![first](a.png) ![second](b.png)\n")
+	N :: 8
+	SIDE :: 2000
+	text := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< N do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
+	dir, tab := md_setup(t, "a.md", strings.to_string(text))
 	defer os.remove_all(dir)
 	defer editor_drop(tab)
 	defer md_drop(tab)
-	// Sparse BMP bytes with a .png name: as in image tabs the sniffed content determines format.
-	// 3,000 x 3,000, 24 bpp; two fit the byte budget but not the shared pixel budget.
-	bmp := [54]u8{0 = 'B', 1 = 'M', 10 = 54, 14 = 40, 18 = 0xb8, 19 = 0x0b, 22 = 0xb8, 23 = 0x0b, 26 = 1, 28 = 24}
-	for name in ([]string{"a.png", "b.png"}) {
-		p := md_image_fixture(t, dir, name, string(bmp[:]))
-		testing.expect(t, posix.truncate(strings.clone_to_cstring(p, context.temp_allocator), 54 + 3000 * 3000 * 3) == .OK)
-	}
+	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), SIDE)
+	testing.expect(t, i64(N) * SIDE * SIDE > MD_EMBED_PIXELS_MAX, "the fixture is over the budget")
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
-	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].pic.w == 3000 && v.embeds[1].pic.w == 0, "second didn't fit the pixel budget") do return
+	images := 0
+	for p in v.lay.pieces do if p.kind == .Image do images += 1
+	testing.expect_value(t, images, N)
+	testing.expect(t, !strings.contains(md_shown_text(), "🖼"), "every image is laid out, none falls back to alt")
+	if !testing.expect_value(t, len(v.embeds), N) do return
+	for m in v.embeds do testing.expect(t, m.w == SIDE && m.pic.w == 0, "sizes only after layout")
+	pane: f32 = 600
+	settle :: proc(v: ^Md_View, top, pane: f32) {
+		for _ in 0 ..< N do if !md_embeds_prepare(v, top, top + pane) do break
+	}
+	settle(v, 0, pane)
+	testing.expect(t, v.embeds[0].pic.w == SIDE, "the first image is decoded")
+	testing.expect(t, v.embeds[N - 1].pic.w == 0, "the last image waits until it is near")
+	// scroll to the end a half screen at a time, as a reader would
+	for top: f32 = 0; top < v.lay.height; top += pane / 2 {
+		settle(v, top, pane)
+		testing.expect(t, v.embed_pixels <= MD_EMBED_PIXELS_MAX, "never more than the budget decoded")
+	}
+	testing.expect(t, v.embeds[N - 1].pic.w == SIDE, "the last image is decoded at the end")
+	testing.expect(t, v.embeds[0].pic.w == 0 && v.embeds[0].pic.pixels == nil, "the first image was let go")
+	sum: i64
+	for m in v.embeds do sum += i64(m.pic.w) * i64(m.pic.h)
+	testing.expect_value(t, v.embed_pixels, sum)
+	// back to the top: it is decoded again
+	settle(v, 0, pane)
+	testing.expect(t, v.embeds[0].pic.w == SIDE, "the first image is decoded again")
+	testing.expect_value(t, image_textures, 0)
+}
+
+// An image larger than the decode budget on its own shows its alt; once the file is replaced by a
+// smaller one it shows.
+@(test)
+markdown_embed_over_budget_recovers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![huge](a.png) ![small](b.png)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_big_bmp(t, dir, "a.png", 5000) // 25 megapixels
+	md_image_fixture(t, dir, "b.png", TINY_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	if !testing.expect(t, len(v.embeds) == 2 && v.embeds[0].w == 0 && v.embeds[1].w == 2, "the huge one is refused, the small one laid out") do return
+	testing.expect(t, strings.contains(md_shown_text(), "huge"), "the huge one shows its alt")
 	md_image_fixture(t, dir, "a.png", TINY_PNG)
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
-	testing.expect_value(t, v.embeds[0].pic.w, 2)
-	testing.expect_value(t, v.embeds[1].pic.w, 3000)
+	testing.expect_value(t, v.embeds[0].w, 2)
+	testing.expect(t, !strings.contains(md_shown_text(), "🖼"), "both show")
+}
+
+// A file that changes between the layout and its decode is laid out again; one that only fails to
+// decode shows its alt.
+@(test)
+markdown_embed_changed_before_decode :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "a.md", "![pic](a.png)\n")
+	defer os.remove_all(dir)
+	defer editor_drop(tab)
+	defer md_drop(tab)
+	md_image_fixture(t, dir, "a.png", TINY_PNG)
+	v, e := md_view_of(tab), editor_of(tab)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	if !testing.expect_value(t, len(v.embeds), 1) do return
+	md_image_fixture(t, dir, "a.png", string(WIDE_PNG)) // another size, before the poll sees it
+	md_embeds_prepare(v, 0, 600)
+	testing.expect(t, v.embeds[0].pic.w == 0 && !v.embeds[0].tried && v.embeds_changed, "read again at the next layout")
+	md_layout_now(t, tab)
+	testing.expect_value(t, v.embeds[0].w, 8193)
+	md_embeds_prepare(v, 0, 600)
+	testing.expect_value(t, v.embeds[0].pic.w, 8193)
+	// a valid header over a corrupt body: laid out by its header, then its alt once it fails
+	bad := strings.concatenate({TINY_PNG[:37], "JUNK", TINY_PNG[41:]}, context.temp_allocator) // the IDAT chunk's type
+	md_image_fixture(t, dir, "a.png", bad)
+	md_embeds_check_disk(v, e)
+	md_layout_now(t, tab)
+	testing.expect_value(t, v.embeds[0].w, 2)
+	md_embeds_prepare(v, 0, 600)
+	testing.expect(t, v.embeds[0].failed, "the decode failed")
+	md_layout_now(t, tab)
+	testing.expect(t, strings.contains(md_shown_text(), "🖼"), "its alt shows")
 }
 
 // The preview's safety rules, over tests/markdown/corpus/safety.md: raw HTML is never shown as

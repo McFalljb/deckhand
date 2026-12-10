@@ -159,9 +159,9 @@ jobs:
       DECKHAND_CI_MAC_UNIT: "1"
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "false", web: "true" }
+        with: { cef: "false", web: "true", submodules: "true" }
       - name: Unit tests (shard 1 also runs the other test and compiler checks)
         run: ./build.sh test ${{ matrix.shard }}/2
 
@@ -178,30 +178,48 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
         with: { cef: "false" }
-      - name: Build the core and the session holder
+      - name: Build the core, the session holder and the test binaries (in parallel)
         run: |
-          mkdir -p build
-          scripts/build-zstd.sh # the zstd decoder the core links (src/zstd)
-          scripts/build-sqlite.sh # SQLite the core links, read only (src/sqlite)
-          scripts/build-lua.sh # Lua 5.4.7 for `deckhand do` (src/lua_sandbox)
+          mkdir -p build/logs
+          # the vendored C libraries the core links (cached): zstd (src/zstd), SQLite read only
+          # (src/sqlite), Lua 5.4.7 for `deckhand do` (src/lua_sandbox)
+          scripts/build-zstd.sh & z=$!; scripts/build-sqlite.sh & s=$!; scripts/build-lua.sh & l=$!
+          wait $z && wait $s && wait $l
+          pids=() names=()
+          job() { local name=$1; shift; "$@" > "build/logs/$name.log" 2>&1 & pids+=($!); names+=("$name"); }
+          # the longest first. -internal-module-per-file: one LLVM module per file, so the core's
+          # test build compiles on every core instead of one (the binary and its tests are the same)
+          job core-unit-tests odin build src/core -build-mode:test -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true -internal-module-per-file
           # Release -o:speed binaries are built and verified by release-linux.yml; -o:none keeps this lane fast.
-          odin build src/coremain -out:build/deckhand-core-serve -o:none
-          odin build src/holder -out:build/deckhand-core -o:none
-          odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
-          odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
-          odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
-          odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
+          job coremain odin build src/coremain -out:build/deckhand-core-serve -o:none
+          job holder odin build src/holder -out:build/deckhand-core -o:none
+          job holder-hooks odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
+          job cli odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
+          job mod-host odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
+          job check-coremain odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
+          # what `odin test` builds, run serially in the next steps (the holder's tests time under load)
+          job holderwire-tests odin build src/holderwire -build-mode:test -out:build/holderwire-tests
+          job corewire-tests odin build src/corewire -build-mode:test -out:build/corewire-tests
+          job trust-tests odin build src/trust -build-mode:test -out:build/trust-tests
+          job lua-sandbox-tests odin build src/lua_sandbox -build-mode:test -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+          job holder-tests odin build src/holder -build-mode:test -out:build/holder-tests
+          fail=0
+          for i in "${!pids[@]}"; do
+            if wait "${pids[$i]}"; then st=ok; else st=FAILED; fail=1; fi
+            echo "::group::${names[$i]}: $st"; cat "build/logs/${names[$i]}.log"; echo "::endgroup::"
+            if [ $st = FAILED ]; then echo "::error::${names[$i]} failed"; cat "build/logs/${names[$i]}.log"; fi
+          done
+          exit $fail
       - name: Wire, trust and lua_sandbox tests
         run: |
-          odin test src/holderwire -out:build/holderwire-tests
-          odin test src/corewire -out:build/corewire-tests
-          odin test src/trust -out:build/trust-tests
-          odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+          build/holderwire-tests
+          build/corewire-tests
+          build/trust-tests
+          build/lua-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
-        run: TMPDIR="$RUNNER_TEMP" odin test src/holder -out:build/holder-tests
+        run: TMPDIR="$RUNNER_TEMP" build/holder-tests
       - name: The core's unit tests (parallel per-file processes)
         run: |
-          odin build src/core -build-mode:test -out:build/deckhand-core-unit-tests -define:ODIN_TEST_THREADS=1 -define:DECKHAND_UPDATE_TEST=true
           python3 - <<'PY'
           import concurrent.futures as cf, glob, os, re, shutil, signal, subprocess, sys, tempfile, time
 
@@ -349,9 +367,9 @@ jobs:
       WITH_CEF: ${{ needs.paths.outputs.cef }}
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "${{ needs.paths.outputs.cef }}", web: "true" }
+        with: { cef: "${{ needs.paths.outputs.cef }}", web: "true", submodules: "true" }
       - name: Build the app and scene stand-in
         run: |
           if [ "$WITH_CEF" = true ]; then
@@ -379,34 +397,91 @@ jobs:
             build/**/*.log
           if-no-files-found: ignore
 
-  # Pushes to main and manual runs run all required scenes in 1 job with the debug CEF app
-  # (-o:speed is verified nightly in scenes-full.yml and by release.sh).
-  scenes-main:
+  # Pushes to main and manual runs: every required scene, with the core in its own process (the
+  # default) and in the window's (--in-process: DECKHAND_SEPARATE_CORE=0, still a setting; nightly
+  # in scenes-full.yml too), in the debug CEF app (-o:speed is verified nightly in scenes-full.yml
+  # and by release.sh). One job builds it; four run the scenes on that build, two per mode.
+  scenes-build:
     needs: paths
     if: github.event_name != 'pull_request' && needs.paths.outputs.native == 'true'
     runs-on: macos-15
-    timeout-minutes: 20
-    name: scenes (required)
+    timeout-minutes: 15
+    name: scenes build
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup
+        with: { cef: "true", web: "true", submodules: "true" }
+      - name: Build (debug with CEF) and scene stand-in
+        run: ./build.sh debug && ./build.sh fake-app
+      - name: Pack the build for the scene jobs
+        run: |
+          git rev-parse HEAD > build/.ci-commit
+          du -sh build/* | sort -h | tail -12
+          # what the scenes run: the app (signed, the CEF framework in it), its wrapper, the CLI,
+          # core and holder beside it, the fake app; not the objects and vendor archives behind them
+          tar -cf - --exclude 'build/*.o' --exclude 'build/*.a' --exclude 'build/zstd' --exclude 'build/sqlite' \
+            --exclude 'build/lua' --exclude 'build/clay-odin' --exclude 'build/.minos-probe-*' build | zstd -T0 -3 -q -o "$RUNNER_TEMP/scenes-build.tar.zst"
+          ls -l "$RUNNER_TEMP/scenes-build.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scenes-build
+          path: ${{ runner.temp }}/scenes-build.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenes-build-logs
+          path: build/**/*.log
+          if-no-files-found: ignore
+
+  scenes-main:
+    needs: [paths, scenes-build]
+    if: github.event_name != 'pull_request' && needs.paths.outputs.native == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        mode: [separate-core, in-process]
+        shard: [1, 2]
+    name: scenes (required, ${{ matrix.mode }}, ${{ matrix.shard }}/2)
     env:
       SCENE_JOBS: "2"
       SCENE_TIMEOUT_X: "5"
-      SCENE_MAX_MINUTES: "14"
+      SCENE_MAX_MINUTES: "10"
+      SCENES: --required --ci --shard ${{ matrix.shard }}/2${{ matrix.mode == 'in-process' && ' --in-process' || '' }}
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
-      - uses: ./.github/actions/setup
-        with: { cef: "true", web: "true" }
-      - name: Build (debug with CEF) and scene stand-in
-        run: ./build.sh debug && ./build.sh fake-app
+        with: { persist-credentials: false }
       - name: Which scenes
-        run: python3 tests/scenes.py --required --ci --list
+        id: which
+        run: |
+          python3 tests/scenes.py $SCENES --list | tee "$RUNNER_TEMP/scenes.txt"
+          # fetch-cef-test needs the CEF archive (the cache); the app has its own framework
+          if grep -q '^fetch-cef-test ' "$RUNNER_TEMP/scenes.txt"; then echo cef=true; else echo cef=false; fi >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup
+        with: { odin: "false", cef: "${{ steps.which.outputs.cef }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: scenes-build, path: "${{ runner.temp }}" }
+      - name: Unpack the build (this commit's, signed)
+        run: |
+          # -m: unpacked after the checkout, so newer than the sources (tests/scripts/fresh-build.sh);
+          # the commit check below is what proves it is this commit's build
+          zstd -dc "$RUNNER_TEMP/scenes-build.tar.zst" | tar -xmf -
+          [ "$(cat build/.ci-commit)" = "$(git rev-parse HEAD)" ] || { echo "::error::the build is of $(cat build/.ci-commit), not $(git rev-parse HEAD)"; exit 1; }
+          codesign --verify --deep --strict build/Deckhand.app
       - name: Scenes
-        run: python3 tests/scenes.py --required --ci --no-build
+        run: python3 tests/scenes.py $SCENES --no-build
       - name: Upload screenshots and logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: scene-output-main
+          name: scene-output-main-${{ matrix.mode }}-${{ matrix.shard }}
           path: |
             build/scenes
             build/shots

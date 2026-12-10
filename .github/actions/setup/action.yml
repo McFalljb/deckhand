@@ -8,18 +8,32 @@ inputs:
   web:
     description: install Node and restore web/dist (jobs that call build.sh on macOS)
     default: "false"
+  odin:
+    description: install Odin and restore the vendor archives (jobs that build; not the scene shards)
+    default: "true"
+  submodules:
+    description: fetch the vendor/sokol-odin and vendor/clay submodules, shallow (jobs that call build.sh); vendor/ghostty is never needed in CI
+    default: "false"
 runs:
   using: composite
   steps:
+    # Before the vendor cache: its key hashes files in both submodules
+    - name: Submodules (sokol-odin and clay, shallow)
+      if: inputs.submodules == 'true'
+      shell: bash
+      run: git submodule update --init --depth 1 --jobs 2 vendor/sokol-odin vendor/clay
+
     # The release tarball is cached by version and checksum (GitHub's release downloads sometimes
     # answer 504) and checked against ODIN_SHA256 on every run, cached or not
     - name: Cache Odin
+      if: inputs.odin == 'true'
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/odin-dl
         key: odin-${{ runner.os }}-${{ runner.os == 'Linux' && 'amd64' || 'arm64' }}-${{ env.ODIN_VERSION }}-${{ runner.os == 'Linux' && env.ODIN_SHA256_LINUX || env.ODIN_SHA256 }}
 
     - name: Odin (pinned, checksummed)
+      if: inputs.odin == 'true'
       shell: bash
       run: |
         dl="$RUNNER_TEMP/odin-dl/odin.tar.gz"
@@ -39,6 +53,7 @@ runs:
         "$RUNNER_TEMP/odin/odin" version
 
     - name: Vendor cache toolchain
+      if: inputs.odin == 'true'
       id: vendor
       shell: bash
       run: |
@@ -50,6 +65,7 @@ runs:
         echo "toolchain=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
         echo "DECKHAND_BUILD_CACHE=$RUNNER_TEMP/deckhand-build" >> "$GITHUB_ENV"
     - name: Cache compiled vendor archives
+      if: inputs.odin == 'true'
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/deckhand-build

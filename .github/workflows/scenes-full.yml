@@ -1,9 +1,9 @@
 # Every test-mode scene, nightly and on demand: tiers required and full in tests/scenes.txt (CEF
 # and app-tab scenes on the runner's virtual GPU, large-folder and many-file timings). A scene that
 # fails twice (the runner retries once; a pass on retry is reported FLAKY) fails the run, full tier
-# included: nine full-tier scenes once broke unnoticed for two weeks while they were only warnings. Also the required scenes with the core in the window's process (--in-process), nightly and
-# on every push to main (pull requests run only the separate-core smoke subset: ci.yml). What runs
-# where and why: docs/TESTING.md.
+# included: nine full-tier scenes once broke unnoticed for two weeks while they were only warnings. Also the required scenes with the core in the window's process (--in-process), nightly
+# (every push to main runs them in ci.yml; pull requests run only the separate-core smoke subset).
+# What runs where and why: docs/TESTING.md.
 #
 # NEVER here: bridge-e2e.sh, home-e2e.sh, text-pi.sh and LOOKS_PI=real looks.sh (real pi, paid
 # models; tier "paid", which tests/scenes.py refuses). Left out as well: the manual tier
@@ -12,10 +12,6 @@
 name: Scenes (full)
 
 on:
-  # the in-process scenes only (the other jobs skip a push); the same paths as ci.yml
-  push:
-    branches: [main]
-    paths: ["**", "!**.md", "!docs/**", "!LICENSE", "docs/GUIDE.md", "docs/PROTOCOL.md"]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -36,20 +32,18 @@ jobs:
   # The time budgets at their own limits (tests/unit.py --perf-strict): a report, never failing the
   # run (merges gate on ./build.sh test, where a budget fails only past 10x or 3x)
   perf:
-    if: github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { cef: "false" }
+        with: { cef: "false", submodules: "true" }
       - name: Time budgets, strict (a report)
         run: python3 tests/unit.py --timing-only --perf-strict || echo "::warning::time budgets over their limits (see the log)"
 
   scenes:
-    if: github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 45
     strategy:
@@ -65,9 +59,9 @@ jobs:
       SCENE_MAX_MINUTES: "32"
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { web: "true" }
+        with: { web: "true", submodules: "true" }
       - name: Build (with CEF) and the fake app
         run: ./build.sh && ./build.sh fake-app
       - name: Which scenes
@@ -87,9 +81,9 @@ jobs:
           if-no-files-found: ignore
 
   # The required scenes with the core in the window's process (DECKHAND_SEPARATE_CORE=0, still a
-  # setting): after the merge, so pull requests wait only for the default's run (ci.yml).
-  # Uses ./build.sh debug in 1 job to avoid 2x -o:speed CEF builds on every main push
-  # (nightly `scenes` above verifies the full -o:speed build).
+  # setting): after the merge, so pull requests wait only for the default's run (ci.yml, which
+  # also runs them on every push to main). ./build.sh debug, as there (nightly `scenes` above
+  # verifies the full -o:speed build).
   scenes-in-process:
     runs-on: macos-15
     timeout-minutes: 25
@@ -100,9 +94,9 @@ jobs:
       SCENE_MAX_MINUTES: "16"
     steps:
       - uses: actions/checkout@v4
-        with: { submodules: recursive, persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: ./.github/actions/setup
-        with: { web: "true" }
+        with: { web: "true", submodules: "true" }
       - name: Build (debug with CEF) and the fake app
         run: ./build.sh debug && ./build.sh fake-app
       - name: Which scenes

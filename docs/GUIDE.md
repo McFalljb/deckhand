@@ -2033,7 +2033,11 @@ as it does anywhere else.
   in your default browser (⇧⌘-click too; there is no **Open in browser tab** for it, and remote
   terminals never resolve local file paths). Both hyperlinks (OSC 8, a program's link whose text
   may differ from its address) and plain-text addresses/paths work, also when they wrap onto the
-  next row. Local file links match only existing regular files (never folders or credential files),
+  next row. Deckhand asks pi and Claude Code for hyperlinks (`PI_HYPERLINKS=1`,
+  `FORCE_HYPERLINK=1`; your own value of either wins), so a long link they break over several rows
+  (in a table cell too) underlines on every row and opens whole from any of them; a labelled
+  `[text](url)` link shows only its text, with the address in the ⌘-hover tip and the right-click
+  menu. Local file links match only existing regular files (never folders or credential files),
   and external OS launch still only allows http, https and mailto links (javascript, data, and
   file schemes never launch externally).
 - **Editing keys** work as in Ghostty, in pi and in shells (zsh, bash): ⌘⌫ deletes to the start

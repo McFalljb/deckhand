@@ -86,6 +86,30 @@ env_scrubs_are_explicit :: proc(t: ^testing.T) {
 	testing.expect(t, slice_has(env, "TERM_PROGRAM=Deckhand"))
 }
 
+// pi sends OSC 8 links in a tab (term.odin child_env), so a link it wraps over rows opens whole;
+// the user's own value wins, once. FORCE_HYPERLINK is never added: Node CLIs would write OSC 8 into
+// pipes and files too.
+@(test)
+child_env_hyperlinks :: proc(t: ^testing.T) {
+	count :: proc(env: []string, k: string) -> (n: int, last: string) {
+		for e in env do if strings.has_prefix(e, k) && strings.has_prefix(e[len(k):], "=") {n += 1; last = e}
+		return
+	}
+	os.unset_env("PI_HYPERLINKS")
+	os.unset_env("FORCE_HYPERLINK")
+	env := core.child_env()
+	testing.expect(t, slice_has(env, "PI_HYPERLINKS=1"), "pi sends OSC 8")
+	n, last := count(env, "FORCE_HYPERLINK")
+	testing.expect_value(t, n, 0)
+
+	os.set_env("PI_HYPERLINKS", "0")
+	defer os.unset_env("PI_HYPERLINKS")
+	env = core.child_env()
+	n, last = count(env, "PI_HYPERLINKS")
+	testing.expect_value(t, n, 1)
+	testing.expect_value(t, last, "PI_HYPERLINKS=0")
+}
+
 @(private = "file")
 slice_has :: proc(s: []string, x: string) -> bool {
 	for e in s do if e == x do return true

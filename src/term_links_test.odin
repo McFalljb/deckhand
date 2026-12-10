@@ -134,6 +134,86 @@ term_link_soft_wrap :: proc(t: ^testing.T) {
 	testing.expect(t, !ok2)
 }
 
+// A table whose link column a program broke over three rows itself (CRLF, no soft wrap), as pi
+// prints a long URL in a Markdown table: with OSC 8 (it re-opens the link on each row) a hover on
+// any of its rows is the whole URL, underlined on all three rows and only in its column.
+@(private = "file")
+table_rows :: proc(osc8: bool) -> string {
+	open := osc8 ? "\x1b]8;;https://github.com/acme/projects/pull/4242\x1b\\" : ""
+	close := osc8 ? "\x1b]8;;\x1b\\" : ""
+	return strings.concatenate({
+		"│ Kind │ Link           │ Stat │\r\n",
+		"│ PR   │ ", open, "https://github", close, " │ merg │\r\n",
+		"│      │ ", open, ".com/acme/proj", close, " │ ed   │\r\n",
+		"│      │ ", open, "ects/pull/4242", close, " │      │\r\n",
+		"└──────┴────────────────┴──────┘\r\n",
+	}, context.temp_allocator)
+}
+
+@(test)
+term_link_osc8_hard_wrapped_table :: proc(t: ^testing.T) {
+	g := vt(table_rows(true), 40, 8)
+	defer gh.terminal_free(g)
+	want := [3]core.Term_Link_Seg{{y = 1, x0 = 9, x1 = 22}, {y = 2, x0 = 9, x1 = 22}, {y = 3, x0 = 9, x1 = 22}}
+	for at in ([][2]int{{15, 2}, {9, 1}, {22, 3}}) {
+		l, ok := term_link_at_cell(g, 40, 8, at)
+		testing.expectf(t, ok, "a link at %v", at)
+		testing.expect_value(t, l.url, "https://github.com/acme/projects/pull/4242")
+		testing.expect(t, l.osc8)
+		testing.expect_value(t, l.a, [2]int{9, at.y}) // the hovered row's run
+		testing.expect_value(t, l.b, [2]int{22, at.y})
+		testing.expectf(t, l.nsegs == 3, "three rows underlined at %v: %d", at, l.nsegs)
+		if l.nsegs == 3 do for w, i in want do testing.expect_value(t, l.segs[i], w)
+	}
+	// the other columns are no link
+	for at in ([][2]int{{3, 1}, {26, 1}, {26, 2}, {12, 0}, {12, 4}}) {
+		_, ok := term_link_at_cell(g, 40, 8, at)
+		testing.expectf(t, !ok, "no link at %v", at)
+	}
+}
+
+// An OSC 8 link whose label is wide characters (CJK, emoji), broken over three rows: each row's
+// cells are one run (a wide character's second cell is the link's too), so the underline is one
+// segment per row, never one per character.
+@(test)
+term_link_osc8_wide_label_hard_wrapped :: proc(t: ^testing.T) {
+	open := "\x1b]8;;https://example.com/wide\x1b\\"
+	close := "\x1b]8;;\x1b\\"
+	text := strings.concatenate({
+		"a ", open, "链接链接链接", close, " b\r\n",
+		"a ", open, "🔗🔗🔗🔗🔗🔗", close, " b\r\n",
+		"a ", open, "文档文档文档", close, " b\r\n",
+	}, context.temp_allocator)
+	g := vt(text, 30, 5)
+	defer gh.terminal_free(g)
+	for y in 0 ..< 3 {
+		l, ok := term_link_at_cell(g, 30, 5, {4, y})
+		testing.expectf(t, ok, "a link on row %d", y)
+		testing.expect_value(t, l.url, "https://example.com/wide")
+		testing.expect_value(t, l.a, [2]int{2, y})
+		testing.expect_value(t, l.b, [2]int{13, y})
+		testing.expectf(t, l.nsegs == 3, "one segment per row from row %d: %d", y, l.nsegs)
+		if l.nsegs == 3 do for r in 0 ..< 3 do testing.expect_value(t, l.segs[r], core.Term_Link_Seg{y = r, x0 = 2, x1 = 13})
+	}
+}
+
+// The same table in plain text: no guessing which rows go together, so a hover reads its row only
+// (the first row's part is a URL, the others none), and nothing is underlined beyond a..b.
+@(test)
+term_link_plain_hard_wrapped_table :: proc(t: ^testing.T) {
+	g := vt(table_rows(false), 40, 8)
+	defer gh.terminal_free(g)
+	l, ok := term_link_at_cell(g, 40, 8, {12, 1})
+	testing.expect(t, ok)
+	testing.expect_value(t, l.url, "https://github")
+	testing.expect(t, !l.osc8)
+	testing.expect_value(t, l.a, [2]int{9, 1})
+	testing.expect_value(t, l.b, [2]int{22, 1})
+	testing.expect_value(t, l.nsegs, 0)
+	_, ok = term_link_at_cell(g, 40, 8, {12, 2})
+	testing.expect(t, !ok, "the middle row alone is no URL")
+}
+
 // A State with one open session holding a shell tab (no process) and Home.
 @(private = "file")
 link_setup :: proc() -> (shell_tab, home_tab_id: u64) {

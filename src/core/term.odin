@@ -300,7 +300,12 @@ term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = 
 
 // Environment for the child: ours, minus the identity of whatever terminal
 // launched Deckhand (and any Deckhand token it had, under either name), plus our own TERM and
-// `extra` (a pi tab's DECKHAND_SOCKET and DECKHAND_TOKEN).
+// `extra` (a pi tab's DECKHAND_SOCKET and DECKHAND_TOKEN). PI_HYPERLINKS=1 unless the user set
+// it: pi does not know TERM_PROGRAM=Deckhand, and without it prints links as plain text, breaking a
+// long one onto rows of its own that a click cannot join (term_links.odin); OSC 8 links open whole
+// from any row. pi reads it for its TUI only. Never FORCE_HYPERLINK: supports-hyperlinks honours it
+// before checking for a TTY, so Node CLIs would write OSC 8 into pipes and files too.
+// Holder tabs and a machine's core get theirs here too.
 child_env :: proc(extra: []string = nil) -> []string {
 	env := child_base_env() // after "Refresh shell environment", the refreshed one (login_env.odin)
 	out := make([dynamic]string, context.temp_allocator)
@@ -323,6 +328,9 @@ child_env :: proc(extra: []string = nil) -> []string {
 		append(&out, e)
 	}
 	append(&out, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Deckhand")
+	has_links := false
+	for e in out do if strings.has_prefix(e, "PI_HYPERLINKS=") do has_links = true
+	if !has_links do append(&out, "PI_HYPERLINKS=1")
 	for x in extra do if !strings.has_prefix(x, "!") do append(&out, x)
 	// Apps launched from the Dock or Finder receive no locale from macOS, leaving child tabs
 	// (and tools like pbcopy) in the C locale. Fall back to UTF-8 when none of LANG, LC_ALL

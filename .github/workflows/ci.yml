@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# bash: GitHub runs it with -e -o pipefail (`tar | zstd` fails when tar does); the default is -e only
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

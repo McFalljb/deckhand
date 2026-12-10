@@ -1244,7 +1244,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 			if !ok || mid != caller.mod_id do return false
 		}
 	}
-	if caller.job_run != 0 && job_type_refusal(spec.type) != "" do return false // a job run: no jobs, memory, skills, mods or Home (jobs_control.odin)
+	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
@@ -2931,10 +2931,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 	// a job run's connection never parks (nobody is there to answer): where its kind may confirm
 	// its own token it goes on, else it is refused at once and the run lists it under Needs you
 	if caller.job_run != 0 && token == "" {
-		if mode == .Trusted && !force_ask {
-			job_caller_trusted(caller, summary) // the run's summary.md lists it
-			return {}, true, false
-		}
+		if mode == .Trusted && !force_ask do return {}, true, false
 		return job_caller_unattended(caller, summary), false, false
 	}
 	if token == "" {
@@ -3255,7 +3252,7 @@ home_target_allowed :: proc(caller: Caller) -> bool {
 // (Set_Home{open=true} / Start_Home). home_bound, .Mod, .Panel, .App, .Tab_Host are refused.
 home_caller_allowed :: proc(caller: Caller, allow_control_open := false) -> bool {
 	if caller_is_user(caller) do return true
-	return caller.kind == .Control && allow_control_open && !home_bound(caller) && caller.job_run == 0 // never a job run's (jobs_control.odin)
+	return caller.kind == .Control && allow_control_open && !home_bound(caller)
 }
 
 // Makes Home's session on first use and starts its pi when it is not running (set_home's open,

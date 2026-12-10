@@ -437,83 +437,56 @@ drop_session :: proc(id: u64) {
 	}
 }
 
-// No self-improvement from a job's connection (ATLAS §6): every command that writes memory,
-// skills, rules, instructions, harness overlays or mods is refused (and not listed), whatever
-// command_table.odin adds later (each such name is refused or known harmless), and the job's
-// connection is never Atlas for memory's scope.
+// Atlas's control connection, with the plan's rules on top: what it may do beyond jobs is what
+// Atlas may (start Atlas, prompt the user's sessions), and its memory_write goes through core's
+// checks, attributed to the job in the ledger (job:<id>).
 @(test)
-jobs_control_no_self_improvement :: proc(t: ^testing.T) {
+jobs_control_as_atlas :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := fx_setup(t)
 	defer fx_done(fx)
 	ref, gate := start_gated(t, fx, "m1")
 	JC := core.Caller{kind = .Control, job_run = ref}
+	ATLAS :: core.Caller{kind = .Control}
 
-	// read-only, a .Mod caller's own, or an installed mod's action (the user's): kept
-	KEPT :: []string{"job_list", "job_runs", "job_open", "memory_recall", "ledger_list", "ledger_check", "atlas_case_get", "mod.command", "mod_register_action", "mod_report_error", "mod_ui_prompt", "mod_panel_set", "mod_panel_remove", "mod_style_set", "mod_style_clear"}
-	WORDS :: []string{"memory", "remember", "skill", "rule", "instruction", "overlay", "mod", "policy", "papercut", "job", "ledger", "home", "atlas", "agents_md", "subagent", "proposal", "curator"}
+	// listed and allowed as for Atlas, but the job commands
 	for s in core.COMMAND_SPECS {
-		if s.who != .Anyone && s.who != .Own_Session && s.who != .User_Control do continue
-		hit := false
-		for w in WORDS do if strings.contains(s.type, w) do hit = true
-		if !hit do continue
-		kept := false
-		for k in KEPT do if k == s.type do kept = true
-		testing.expectf(t, kept || core.job_type_refusal(s.type) != "", "%s (%v): refused for a job run, or listed as kept", s.type, s.who)
-		if !kept do testing.expectf(t, !core.caller_may_list(JC, s), "%s: not listed for a job run", s.type)
+		if core.job_command_type(s.type) {
+			testing.expectf(t, !core.caller_may_list(JC, s), "%s: not listed for a job run", s.type)
+			continue
+		}
+		testing.expectf(t, core.caller_may_list(JC, s) == core.caller_may_list(ATLAS, s), "%s: listed for a job run as for Atlas", s.type)
 	}
-	cmds := []core.Command{core.Memory_Write{}, core.Remember{}, core.Memory_Rebuild{}, core.Skill_Write{}, core.Rule_Propose{}, core.Instructions_Set{}, core.Instructions_Adopt{}, core.Harness_Overlay_Set{}, core.Harness_Overlay_Remove{}, core.Mod_Propose{}, core.Papercut_Report{}, core.Skill_Adopt{}}
-	for c in cmds {
-		r := core.run_command(c, JC)
-		testing.expectf(t, r.error == core.JOB_SELF_REFUSED, "%s: %q", core.command_type(c), r.error)
-	}
-	// unbound control, never Atlas: no all-accounts memory search
-	testing.expect(t, !core.memory_caller_may_search(JC, core.Memory_Search{all_accounts = true}), "a job run is not Atlas for memory")
-	testing.expect(t, core.memory_caller_may_search(core.Caller{kind = .Control}, core.Memory_Search{all_accounts = true}), "unbound control (Atlas) still is")
-	end_gated(t, "m1", gate)
-}
+	testing.expect(t, core.home_caller_allowed(JC, allow_control_open = true) == core.home_caller_allowed(ATLAS, allow_control_open = true), "Home as for Atlas")
+	testing.expect(t, core.memory_caller_may_search(JC, core.Memory_Search{all_accounts = true}) == core.memory_caller_may_search(ATLAS, core.Memory_Search{all_accounts = true}), "memory scope as for Atlas")
 
-// Not Atlas's, nor the user's: no Home (start, show, prompt), and prompts, text and clicks only
-// into sessions this run opened.
-@(test)
-jobs_control_home_and_input :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	fx := fx_setup(t)
-	defer fx_done(fx)
-	ref, gate := start_gated(t, fx, "h1")
-	JC := core.Caller{kind = .Control, job_run = ref}
-	run, _ := core.job_run_by_ref(ref)
-
-	testing.expect_value(t, core.run_command(core.Start_Home{}, JC).error, core.JOB_HOME_REFUSED)
-	testing.expect_value(t, core.run_command(core.Set_Home{open = true}, JC).error, core.JOB_HOME_REFUSED)
-	testing.expect(t, !core.home_caller_allowed(JC, allow_control_open = true), "never Home's for a job run")
-	testing.expect(t, core.home_caller_allowed(core.Caller{kind = .Control}, allow_control_open = true), "unbound control still may open it")
-
-	old_home := state.home
-	defer state.home = old_home
-	add_session(9_200_001, 9_200_002, fx.dir, home = true)
-	defer drop_session(9_200_001)
-	state.home = 9_200_001
-	add_session(9_200_011, 9_200_012, fx.dir) // the user's
+	// a user's session: prompted as Atlas would (past the job rules; no pi there: the command says so)
+	add_session(9_200_011, 9_200_012, fx.dir)
 	defer drop_session(9_200_011)
-	add_session(9_200_021, 9_200_022, fx.dir) // the run's
-	defer drop_session(9_200_021)
-	core.job_run_opened(run, session = 9_200_021)
+	r := core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, JC)
+	testing.expect_value(t, r.error, core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, ATLAS).error)
 
-	testing.expect_value(t, core.run_command(core.Pi_Prompt{tab_id = 9_200_002, text = "create a job"}, JC).error, core.JOB_HOME_REFUSED)
-	testing.expect_value(t, core.run_command(core.Pi_Wait_Idle{tab_id = 9_200_002}, JC).error, core.JOB_HOME_REFUSED)
-	testing.expect_value(t, core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, JC).error, core.JOB_INPUT_REFUSED)
-	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = 9_200_012, text = "hi"}, JC).error, core.JOB_INPUT_REFUSED)
-	testing.expect_value(t, core.run_command(core.Comments_Send_Now{session = 9_200_011}, JC).error, core.JOB_INPUT_REFUSED)
-	testing.expect_value(t, core.run_command(core.Browser_Open{url = "https://example.com"}, JC).error, core.JOB_INPUT_REFUSED) // no session named: the user's current one
-	for c in core.JOB_INPUT_COMMANDS do testing.expectf(t, core.command_spec(c) != nil, "%s: a command", c)
-	// its own: past the job rules (pi itself is not there: the command says so)
-	r := core.run_command(core.Pi_Prompt{tab_id = 9_200_022, text = "hi"}, JC)
-	testing.expectf(t, r.error != core.JOB_INPUT_REFUSED && r.error != core.JOB_HOME_REFUSED, "its own session: %q", r.error)
-	// the user prompts any
-	r = core.run_command(core.Pi_Prompt{tab_id = 9_200_012, text = "hi"}, UI)
-	testing.expect(t, r.error != core.JOB_INPUT_REFUSED)
-	end_gated(t, "h1", gate)
+	// memory_write: core's checks (learning on), and the ledger names the job
+	ddir := fmt.tprintf("%s/mem-data", fx.dir)
+	os.make_directory_all(ddir)
+	old_data := os.get_env("DECKHAND_DATA_DIR", context.allocator)
+	defer {
+		if old_data != "" do os.set_env("DECKHAND_DATA_DIR", old_data)
+		else do os.unset_env("DECKHAND_DATA_DIR")
+		delete(old_data)
+		core.memory_sync_reset()
+		core.ledger_reset()
+	}
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	core.memory_sync_reset()
+	core.ledger_reset(ddir)
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_memory = .Balanced
+	r = core.run_command(core.Memory_Write{op = "add", text = "Nightly sweep checks the release notes"}, JC)
+	testing.expectf(t, r.ok, "memory_write as Atlas: %q", r.error)
+	l := core.run_command(core.Ledger_List{kind = "memory"}, UI)
+	testing.expectf(t, strings.contains(l.data, `"who":"job:m1"`), "the ledger names the job: %s", l.data)
+	end_gated(t, "m1", gate)
 }
 
 // The jobs folder by another spelling (APFS is case-insensitive) or by a folder it is in: no
@@ -571,7 +544,7 @@ jobs_control_command_is_activity :: proc(t: ^testing.T) {
 // Attribution: only what the command itself created (its created_id), never a project's Files
 // session or anything else that appeared meanwhile; a session's conversation id as it is when the
 // run ends (none: no field); a command finishing after the run ended still names it; the
-// sidebar's tag shows the job with an account's; what Trusted let it do is in summary.md.
+// sidebar's tag shows the job with an account's; what a Trusted policy lets through goes on.
 @(test)
 jobs_control_attribution :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -618,8 +591,6 @@ jobs_control_attribution :: proc(t: ^testing.T) {
 	meta := last_run_file(fx, "t1", "meta.json")
 	testing.expectf(t, strings.contains(meta, fmt.tprintf(`{{"kind":"session","id":9300021,"cwd":"%s","pi_session_id":"claude-123"}}`, fx.dir)), "its id as it is now: %s", meta)
 	testing.expectf(t, strings.contains(meta, fmt.tprintf(`{{"kind":"session","id":9300031,"cwd":"%s"}}`, fx.dir)), "no id: no field: %s", meta)
-	sum := last_run_file(fx, "t1", "summary.md")
-	testing.expectf(t, strings.contains(sum, "## Done without asking (trusted)\n- Job Job t1 asks"), "summary.md: %s", sum)
 	// ended: a late command's event still names it, and it is still refused
 	ev := core.event_json(core.Command_Event{caller = JC, command = core.Get_State{}, result = {ok = true}})
 	testing.expect_value(t, core.json_path(ev, "caller_job"), "t1")

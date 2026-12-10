@@ -14,13 +14,16 @@ import "core:time"
 exec_events: [dynamic]Mod_Exec_Done_Event
 
 @(private = "file")
-exec_test_setup :: proc(tag: string) -> (dir: string, old_hook: proc(ev: Event)) {
+exec_e2e_args: string
+
+@(private = "file")
+exec_test_setup :: proc(tag: string, no_spawn := true) -> (dir: string, old_hook: proc(ev: Event)) {
 	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if base == "" do base = "/tmp"
 	dir = fmt.tprintf("%s/dh-modexec-%s-%d-%d", base, tag, posix.getpid(), time.now()._nsec % 1_000_000_000)
 	_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
 	ledger_reset(dir)
-	mod_host_reset(dir, no_spawn = true)
+	mod_host_reset(dir, no_spawn = no_spawn)
 	state.settings.mods_enabled = true
 	state.settings.mods_paused = false
 	state.settings.dial_mods = .Free
@@ -38,6 +41,13 @@ exec_test_setup :: proc(tag: string) -> (dir: string, old_hook: proc(ev: Event))
 			c.stdout = strings.clone(e.stdout, h)
 			c.stderr = strings.clone(e.stderr, h)
 			append(&exec_events, c)
+		}
+		// what a mod's callback sent back (mod_exec_e2e_real_host)
+		if ce, ok := ev.(Command_Event); ok {
+			if mc, is_mc := ce.command.(Mod_Command); is_mc && mc.cmd_type == "mod.e2e_exec.got" {
+				delete(exec_e2e_args, runtime.heap_allocator())
+				exec_e2e_args = strings.clone(mc.args, runtime.heap_allocator())
+			}
 		}
 	}
 	return
@@ -204,12 +214,12 @@ mod_exec_runs_reports_and_logs :: proc(t: ^testing.T) {
 
 	// the log line: the command secret-redacted, sizes instead of output
 	secret := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-	r3 := run_command(Mod_Exec{argv = {"/bin/sh", "-c", "echo \"$1\"", "visible", fmt.tprintf("--token=%s", secret)}}, caller)
+	r3 := run_command(Mod_Exec{argv = {"/bin/sh", "-c", "echo \"$1\"", "visible", fmt.tprintf("--token=%s", secret), "--password", "hunter2-not-logged"}}, caller)
 	e3 := exec_wait(exec_id_of(r3))
 	testing.expect(t, e3 != nil, "echo reports")
 	if e3 != nil {
 		line := event_json(e3^)
-		testing.expectf(t, !strings.contains(line, secret), "the log never holds the secret: %s", line)
+		testing.expectf(t, !strings.contains(line, secret) && !strings.contains(line, "hunter2-not-logged"), "the log never holds the secrets: %s", line)
 		testing.expect(t, strings.contains(line, `"mod_id":"runner"`) && strings.contains(line, `"cwd":`) && strings.contains(line, `"code":0`) && strings.contains(line, `"duration_ms":`), "the log line has mod, cwd, exit, duration")
 		testing.expect(t, strings.contains(line, "visible") && strings.contains(line, `"stdout_bytes":`), "the log line shows the command and the output's size")
 		testing.expect(t, !strings.contains(line, `"stdout":`), "never the output itself")
@@ -357,4 +367,55 @@ mod_exec_done_is_only_the_issuing_tokens :: proc(t: ^testing.T) {
 	// the log's copy never holds the output
 	testing.expect(t, !strings.contains(event_json(ev), "SECRET-OUTPUT"))
 	testing.expect(t, strings.contains(event_json(ev, full = true), "SECRET-OUTPUT"))
+}
+
+// The real mod host: a mod with exec and no read_state runs deck.exec from an action (after load),
+// hears its mod.exec.done without subscribing, and its callback runs with the output.
+@(test)
+mod_exec_e2e_real_host :: proc(t: ^testing.T) {
+	bin, bin_ok := mod_test_require_host_bin(t)
+	if !bin_ok do return
+	_, old := exec_test_setup("e2e", no_spawn = false)
+	defer {
+		exec_test_teardown(old)
+		socket_stop()
+		delete(exec_e2e_args, runtime.heap_allocator())
+		exec_e2e_args = ""
+	}
+	mod_host_set_bin_override(bin)
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	rdir := fmt.tprintf("%s/dh-modexec-sock-%d", base != "" ? base : "/tmp", posix.getpid())
+	_ = os.make_directory_all(rdir, {.Read_User, .Write_User, .Execute_User})
+	testing.expect(t, socket_start(rdir), "socket_start")
+
+	toml := "id = \"e2e_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\", \"exec\"]\n"
+	lua_src := `
+deck.action({
+  id = "run",
+  title = "Run",
+  handler = function(ev)
+    deck.exec({ argv = { "/bin/sh", "-c", "echo e2e-out; exit 4" } }, function(done)
+      deck.call("mod.e2e_exec.got", { args = { out = done.stdout, code = done.code } })
+    end)
+  end
+})
+`
+	r := run_command(Mod_Propose{id = "e2e_exec", manifest_toml = toml, init_lua = lua_src}, {kind = .UI})
+	testing.expectf(t, r.ok && strings.contains(r.data, `"host_mode":"isolated"`), "an exec mod runs in its own host: %s %s", r.error, r.data)
+	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
+	for time.tick_diff(time.tick_now(), deadline) > 0 && len(state.mod_actions) < 1 {
+		inbox_drain()
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, len(state.mod_actions) == 1, "the host registered the action")
+
+	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_exec", action_id = "run"}, {kind = .UI}).ok)
+	deadline = time.tick_add(time.tick_now(), 10 * time.Second)
+	for time.tick_diff(time.tick_now(), deadline) > 0 && exec_e2e_args == "" {
+		inbox_drain()
+		mod_host_tick()
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expectf(t, strings.contains(exec_e2e_args, `"out":"e2e-out\n"`) && strings.contains(exec_e2e_args, `"code":4`), "the callback ran with the result: %q (%s)", exec_e2e_args, run_command(Mod_List{}, {kind = .UI}).data)
+	testing.expect(t, len(exec_events) == 1 && exec_events[0].mod_id == "e2e_exec", "one mod.exec.done")
 }

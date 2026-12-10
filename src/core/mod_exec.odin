@@ -456,12 +456,8 @@ mod_exec_which :: proc(name, path: string) -> string {
 // argv (or [cmd]) as the command log shows it: secret-redacted, one line, capped. Temp.
 @(private = "file")
 mod_exec_shown :: proc(parts: []string) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	for p, i in parts {
-		if i > 0 do strings.write_byte(&b, ' ')
-		strings.write_string(&b, redact_secrets(p))
-	}
-	s := mod_exec_one_line(strings.to_string(b))
+	// joined first, so a flag and its value in two arguments (--password x) are redacted too
+	s := redact_secrets(mod_exec_one_line(strings.join(parts, " ", context.temp_allocator)))
 	if len(s) > MOD_EXEC_SHOWN_MAX do s = strings.concatenate({cut_utf8(s, MOD_EXEC_SHOWN_MAX - 3), "…"}, context.temp_allocator)
 	return s
 }

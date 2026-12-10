@@ -2,11 +2,14 @@
 """A fake `copilot` for Deckhand's Copilot-tab scene (never the real binary; no network, no ~/.copilot).
 
 Deckhand starts it in a Copilot tab's PTY as:
-  fake-copilot.py --plugin-dir <integrations/copilot> --additional-mcp-config <json> --session-id <uuid> [user flags...]
+  fake-copilot.py --plugin-dir <integrations/copilot> [--plugin-dir <staged skills/agents plugin>...]
+    --additional-mcp-config <json> --session-id <uuid> [user flags...]
 (src/core/copilot.odin).
 
 It verifies:
-- --plugin-dir is an absolute directory containing plugin.json and hooks/hooks.json
+- the first --plugin-dir (Deckhand's own) is an absolute directory containing plugin.json and
+  hooks/hooks.json; each further --plugin-dir (repeated, as Copilot allows) is an absolute
+  directory containing plugin.json
 - --additional-mcp-config is valid JSON with mcpServers.deckhand:
     type == "local", absolute command, args == ["mcp"], tools == ["*"],
     env mapping DECKHAND_SOCKET/DECKHAND_CLAUDE_TOKEN/DECKHAND_CLAUDE_TAB/DECKHAND_SHOTS_DIR
@@ -74,7 +77,7 @@ def check_args(argv):
             if tok in a:
                 return "", "", [], "raw DECKHAND_CLAUDE_TOKEN appeared in argv"
 
-    plugin_dir = ""
+    plugin_dirs = []
     mcp_raw = ""
     session_id = ""
     user_args = []
@@ -83,7 +86,7 @@ def check_args(argv):
     while i < len(argv):
         a = argv[i]
         if a == "--plugin-dir" and i + 1 < len(argv):
-            plugin_dir = argv[i + 1]
+            plugin_dirs.append(argv[i + 1])
             i += 2
         elif a == "--additional-mcp-config" and i + 1 < len(argv):
             mcp_raw = argv[i + 1]
@@ -95,10 +98,14 @@ def check_args(argv):
             user_args.append(a)
             i += 1
 
-    if not plugin_dir or not os.path.isabs(plugin_dir) or not os.path.isdir(plugin_dir):
-        return "", "", [], f"invalid --plugin-dir: {plugin_dir!r}"
-    if not os.path.isfile(os.path.join(plugin_dir, "plugin.json")):
-        return "", "", [], "plugin.json missing in --plugin-dir"
+    if not plugin_dirs:
+        return "", "", [], "missing --plugin-dir"
+    for d in plugin_dirs:
+        if not os.path.isabs(d) or not os.path.isdir(d):
+            return "", "", [], f"invalid --plugin-dir: {d!r}"
+        if not os.path.isfile(os.path.join(d, "plugin.json")):
+            return "", "", [], f"plugin.json missing in --plugin-dir {d!r}"
+    plugin_dir = plugin_dirs[0]
     hooks_path = os.path.join(plugin_dir, "hooks", "hooks.json")
     if not os.path.isfile(hooks_path):
         return "", "", [], "hooks/hooks.json missing in --plugin-dir"

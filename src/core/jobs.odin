@@ -1524,7 +1524,7 @@ job_finish :: proc(r: ^Job_Run) {
 	// the failure streak and auto-pause (§4.5)
 	nudge := false
 	switch {
-	case job_failure(status) || job_handoff_failing(r): // a handoff item that failed and may pass: retried, a few times in a row at most
+	case job_failure(status) || job_handoff_stalled(r, status): // a handoff that made no progress (jobs_handoff.odin): retried, a few times in a row at most
 		j.failures += 1
 		if j.failures >= limit_fail() && !j.paused {
 			job_pause(j, fmt.tprintf("%d failures in a row", j.failures))

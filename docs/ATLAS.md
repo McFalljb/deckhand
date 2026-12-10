@@ -461,7 +461,8 @@ under a session that is still open by then.
    folder behind, for the user to delete) → else `failed (clone)`; without one `failed (folder
    missing)`; anything else there (a file, a dangling symlink) → `failed (folder is not a
    directory)`. At most `max_sessions` clones are tried per run: a later item that needs one is
-   `skipped (cap)`;
+   `skipped (cap)`, so while the first `max_sessions` clones keep failing, later items that need a
+   clone are skipped (cap) until those are fixed;
 4. **Gate:** before any session opens, the run's gate (§3.3, `job_run_gate`) again: a note that
    changed (or lost its `## Handoff`) → `failed`, a pause or disable since the start → `stopped
    (paused)` ("… no sessions opened"); nothing opens;
@@ -473,8 +474,9 @@ under a session that is still open by then.
 6. **Delivery:** its prompt goes over its bridge on its first idle status (the bridge connected)
    → `opened`. The run waits for that, at most 2 minutes for all its sessions: pi exited first →
    `failed (pi exited)`, the session closed → `failed (session closed)`, not ready in time →
-   `failed (pi not ready)` (the session stays open, without the prompt); Stop, quit or a core's
-   handover → `failed (stopped)`.
+   `failed (pi not ready)` (the session, opened by this run with no conversation yet, is closed,
+   so retries never pile up empty sessions; one the user is looking at stays); Stop, quit or a
+   core's handover → `failed (stopped)` (the session stays).
 
 The handoff is a phase of the run, as the script is: the run stays running and holds its lock.
 Its longest: `max_sessions` clones of 10 minutes (≤ 200 minutes), then the 2-minute delivery
@@ -488,9 +490,12 @@ reason?, detail?, session?, pi_session_id?}`); the headline (the job row, the be
 `quiet`). A run in which an item was capped, or failed for a reason that may pass (a clone, pi, a
 missing folder, a Stop), does not keep the script's output as seen (§3.3), so the next run tries
 them again (the ones still open are skipped). An `invalid` item is not retried: the same output
-would fail the same way. A run with such a passing failure counts toward the job's failure streak
-(§4.5): after 3 in a row the job pauses and the user is told, so a failure that never clears does
-not run the job (and a paid agent before it) on every tick.
+would fail the same way. **Streak:** a handoff run counts toward the job's failure streak (§4.5)
+only when it made no progress while items needed it: it was not stopped (no Stop, pause, gate,
+quit or handover), no item was `opened`, and an item failed for a reason that may pass. A run that
+opened at least one session never counts; capped items retry without counting. After 3 such runs
+in a row the job pauses and the user is told, so a failure that never clears does not run the job
+(and a paid agent before it) on every tick.
 
 ## 4. Permissions and safety
 

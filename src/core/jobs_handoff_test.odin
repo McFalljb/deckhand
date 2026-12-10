@@ -647,7 +647,7 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(summary, l), "summary lacks %q:\n%s", l, summary)
 	}
 	testing.expect_value(t, job_handoff_pending(tc), "") // dropped at the end
-	testing.expect(t, hx_session_in(c) != nil, "a session not ready stays open")
+	testing.expect(t, hx_session_in(c) == nil, "a session not ready is closed (it has no conversation)")
 	st := hx_read(fmt.tprintf("%s/jobs/hw/state.json", fx.data))
 	testing.expect(t, strings.contains(st, `"handoff_open":{"b":"`) && !strings.contains(st, `"a":"`) && !strings.contains(st, `"c":"`), st)
 	testing.expect(t, strings.contains(st, `"script_hash":""`), "retried: the output is not kept as seen")
@@ -656,7 +656,7 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	r2 := hx_run(t, "hw")
 	testing.expect_value(t, r2.last_headline, "opened 2 sessions, skipped 1 (still open)")
 	testing.expect_value(t, hx_count_sessions_in(a), 2)
-	testing.expect_value(t, hx_count_sessions_in(c), 2)
+	testing.expect_value(t, hx_count_sessions_in(c), 1) // exactly one: the not-ready one was closed
 	// a prompt is dropped with its session (the user closed it): failed (session closed)
 	hx_auto = false
 	d := hx_mkdir(fx, "d")
@@ -753,13 +753,84 @@ jobs_handoff_retry_bounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, r1.last_status, "needs_you")
 	r2 := hx_run(t, "hr")
 	testing.expect_value(t, r2.last_status, "unchanged")
-	// a folder that is missing (no clone_url): retried each run, paused after 3
-	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok", ok, "", "", ""}, {"gone", fmt.tprintf("%s/work/gone", fx.dir), "", "", ""}))
+	// a folder that is missing (no clone_url), next to an item that opens: retried, but a run that
+	// opened something made progress and never counts
+	ok2 := hx_mkdir(fx, "ok2")
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok2", ok2, "", "", ""}, {"gone", fmt.tprintf("%s/work/gone", fx.dir), "", "", ""}))
+	r3 := hx_run(t, "hr")
+	testing.expect_value(t, r3.last_headline, "opened 1 session, failed 1")
+	testing.expect_value(t, hx_failures(fx, "hr"), 0)
+	// then runs that open nothing (ok2 still open, gone failing) count: paused after 3
 	for i in 0 ..< 3 {
 		r := hx_run(t, "hr")
 		testing.expectf(t, r.last_status == "needs_you", "run %d: %s", i, r.last_status)
+		testing.expect_value(t, hx_failures(fx, "hr"), i + 1)
 		testing.expect_value(t, r.paused, i == 2)
 	}
+}
+
+// The job's failure streak from its state.json.
+@(private = "file")
+hx_failures :: proc(fx: Hx, id: string) -> int {
+	st := hx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, id))
+	i := strings.index(st, `"failures":`)
+	if i < 0 do return -1
+	n := 0
+	for c in transmute([]u8)st[i + len(`"failures":`):] {
+		if c < '0' || c > '9' do break
+		n = n * 10 + int(c - '0')
+	}
+	return n
+}
+
+// A stopped run never counts toward the streak: a pause while a clone runs (the gate stops the
+// handoff: stopped (paused)), and a quit while sessions wait for their prompts (stopped (quit)).
+@(test)
+jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	bin := fmt.tprintf("%s/bin", fx.dir)
+	os.make_directory_all(bin)
+	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %s/git.ran\nsleep 30\n", fx.dir))
+	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
+	os.set_env("PATH", fmt.tprintf("%s:%s", bin, fx.old_path))
+	HANDOFF_CLONE_TIMEOUT = 1500 * time.Millisecond
+	there := hx_mkdir(fx, "there")
+	path := fmt.tprintf("%s/items.json", fx.dir)
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"slow", fmt.tprintf("%s/work/slow", fx.dir), "https://git.example.com/a/slow.git", "", ""}, {"there", there, "", "", ""}))
+	hx_note(fx, "hp", fmt.tprintf("cat %s", path), "", "Go.")
+	res := run_command(Job_Run_Now{job = "hp"}, Caller{kind = .UI})
+	testing.expect(t, res.ok, res.error)
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		if os.exists(fmt.tprintf("%s/git.ran", fx.dir)) do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, os.exists(fmt.tprintf("%s/git.ran", fx.dir)), "the clone runs")
+	run_command(Jobs_Pause{job = "hp"}, Caller{kind = .UI})
+	r1 := hx_wait(t, "hp", "")
+	testing.expect_value(t, r1.last_status, JOB_STOPPED_PAUSED)
+	testing.expect_value(t, r1.last_headline, "paused while its script ran: no sessions opened")
+	testing.expect_value(t, hx_failures(fx, "hp"), 0)
+	testing.expect_value(t, hx_count_sessions_in(there), 0)
+	run_command(Jobs_Resume{job = "hp"}, Caller{kind = .UI})
+	// quit mid-wait: the sessions' pi never comes up
+	hx_auto = false
+	_ = os.write_entire_file(path, transmute([]u8)hx_items({"there", there, "", "", ""}))
+	before := strings.clone(r1.last_run, context.temp_allocator)
+	run_command(Job_Run_Now{job = "hp"}, Caller{kind = .UI})
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		jobs_watch_all()
+		if hx_session_in(there) != nil do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, hx_session_in(there) != nil, "its session")
+	jobs_shutdown()
+	r2 := hx_row("hp")
+	testing.expect(t, r2 != nil && r2.last_run != before && r2.last_status == "stopped (quit)", r2 != nil ? r2.last_status : "")
+	testing.expect_value(t, hx_failures(fx, "hp"), 0)
 }
 
 // script_env values in an item's data and title are hidden in its file and its prompt; more than

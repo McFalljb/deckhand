@@ -3762,7 +3762,8 @@ For each item, in order, Deckhand:
   switched to; marked "from job …" in the sidebar), and sends it the prompt once pi is up.
   **opened** means the session took the prompt. The run waits up to 2 minutes for that: a pi that
   exits first is **failed (pi exited)**, a session you close **failed (session closed)**, one not
-  up in time **failed (pi not ready)** (it stays open, without the prompt).
+  up in time **failed (pi not ready)** (Deckhand closes it, since it has no conversation yet,
+  unless you are looking at it).
 
 The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`. An item's `data` (or the file
 named by its `file`) is never put into the prompt: it is saved as `handoff/<key>.md` in the run's
@@ -3771,7 +3772,9 @@ digits, `.`, `_` and `-`; a folder that is not absolute or `~/…`; another kind
 (invalid: …)**; the other items still go. The run's report and its row say what happened to each
 item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs you*. If an item was
 capped or failed (other than **invalid**), the next run tries it again even when the script prints
-the same; three such runs in a row pause the job, as three failures do. **Stop**, **Pause** or
+the same. A run that opened nothing while an item kept failing (and was not stopped or paused)
+counts as a failure: three in a row pause the job, as three failures do. A run that opened at least
+one session never counts. **Stop**, **Pause** or
 **Pause all** before the sessions open opens none; **Stop** while they wait for their prompts ends
 the run (those are **failed (stopped)**, their sessions stay). `handoff/<key>.md` is in the run's
 folder, which goes after 30 days (or 100 newer runs), even under a session still open. A clone

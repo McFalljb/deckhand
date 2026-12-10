@@ -40,8 +40,9 @@ package core
 //   4. the delivery wait: the run stays running until each session it opened took its prompt
 //      (sent over its bridge on its first idle status, job_handoff_on_status) → `opened`, its pi
 //      exited first → `failed (pi exited)`, it was closed → `failed (session closed)`, or
-//      HANDOFF_READY_WAIT passed → `failed (pi not ready)` (the session stays open); Stop, quit
-//      and a handover end the wait (`failed (stopped)`). The jobs' watch (jobs.odin) ends the
+//      HANDOFF_READY_WAIT passed → `failed (pi not ready)` (the session, with no conversation
+//      yet, is closed); Stop, quit and a handover end the wait (`failed (stopped)`, the session
+//      stays). The jobs' watch (jobs.odin) ends the
 //      run then. Only a delivered key goes into state.json, so dedupe never skips a session that
 //      never got its prompt, and nothing of a wait outlives the run.
 // Worst case for the phase: max_sessions (≤ 20) clones of HANDOFF_CLONE_TIMEOUT each, then
@@ -49,8 +50,9 @@ package core
 // The run's record (summary.md "## Handoff", meta.json handoff[], the job row's headline and the
 // bell) has one line per item. A run in which an item failed (not as invalid: the same items
 // would fail the same way) or was capped does not keep the script's output as seen, so the next
-// run tries those items again; a run with such a failure counts toward the job's failure streak
-// (§4.5: paused after 3 in a row), so a failure that never clears cannot run the job forever.
+// run tries those items again. A run that was not stopped, opened nothing and had such a failure
+// counts toward the job's failure streak (§4.5: paused after 3 in a row; job_handoff_stalled),
+// so a failure that never clears cannot run the job forever; a run that opened one never counts.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -651,15 +653,28 @@ job_handoff_wait :: proc(r: ^Job_Run) -> bool {
 	return false
 }
 
-// The handoff's end (job_finish): what did not take its prompt fails (stopped, or pi not ready:
-// its session stays open), and every prompt of the run goes.
+// The handoff's end (job_finish): what did not take its prompt fails, and every prompt of the
+// run goes. Stopped (Stop, quit, a handover): its session stays. Not ready in time: its session
+// (opened by this run, no conversation in it yet) is closed, so retries never pile up empty
+// sessions, unless it is the one the user is looking at.
 job_handoff_settle :: proc(r: ^Job_Run) {
 	sync.lock(&r.mu)
 	stopped := r.stop != .None
 	sync.unlock(&r.mu)
-	for &it in r.handoff.items do if it.status == .Sending do handoff_fail(&it, stopped ? "stopped" : "pi not ready")
 	r.handoff.waiting = false
 	handoff_prompts_drop(r.ref)
+	for &it in r.handoff.items do if it.status == .Sending {
+		handoff_fail(&it, stopped ? "stopped" : "pi not ready")
+		// (not one the user is looking at: it stays, as a stopped one does)
+		if stopped || state.current_session == it.session || find_session(it.session) == nil do continue
+		close_session(it.session, Caller{kind = .Internal}, "job_handoff_not_ready")
+		for o, i in r.opened do if !o.project && o.id == it.session { 	// not "keeps running" in the report
+			delete(o.cwd)
+			delete(o.pi_session_id)
+			ordered_remove(&r.opened, i)
+			break
+		}
+	}
 }
 
 // Tests: the prompt waiting for tab id ("" = none), and forget them all.
@@ -727,15 +742,34 @@ job_handoff_verdict :: proc(r: ^Job_Run) -> (status, headline: string) {
 job_handoff_retry :: proc(r: ^Job_Run) -> bool {
 	if !r.handoff.launched do return false
 	for it in r.handoff.items do if it.status == .Cap do return true
-	return job_handoff_failing(r)
+	for it in r.handoff.items do if handoff_retryable(it) do return true
+	return false
 }
 
-// Whether an item failed for a reason that may pass (a clone, pi, a missing folder, a Stop): such
-// a run counts toward the job's failure streak (jobs.odin), so it pauses after a few in a row.
-job_handoff_failing :: proc(r: ^Job_Run) -> bool {
-	if !r.handoff.launched do return false
-	for it in r.handoff.items do if (it.status == .Failed && !strings.has_prefix(it.reason, "invalid:")) || it.status == .Planned || it.status == .Sending do return true
-	return false
+// An item that failed for a reason that may pass (a clone, pi, a missing folder, a stop).
+@(private = "file")
+handoff_retryable :: proc(it: Handoff_Item) -> bool {
+	return (it.status == .Failed && !strings.has_prefix(it.reason, "invalid:")) || it.status == .Planned || it.status == .Sending
+}
+
+// Whether the handoff made no progress while items needed it: an item failed for a reason that
+// may pass, none opened, and the run was not stopped (Stop, a pause or the gate, quit, a core's
+// handover; status: the run's). Such a run counts toward the job's failure streak (jobs.odin),
+// so a failure that never clears pauses the job after a few runs in a row; a run that opened a
+// session never counts.
+job_handoff_stalled :: proc(r: ^Job_Run, status: string) -> bool {
+	if !r.handoff.launched || strings.has_prefix(status, "stopped") do return false
+	sync.lock(&r.mu)
+	stopped := r.stop != .None
+	sync.unlock(&r.mu)
+	if stopped do return false
+	failing := false
+	for it in r.handoff.items {
+		if it.status == .Opened do return false
+		if it.status == .Failed && (it.reason == "stopped" || it.reason == "not opened") do return false
+		if handoff_retryable(it) do failing = true
+	}
+	return failing
 }
 
 // The items that failed, for the run's Needs you (temp).

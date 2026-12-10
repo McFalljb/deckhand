@@ -120,7 +120,7 @@ export function UsagePage({ onClose }: { onClose: () => void }) {
             <div class="usage-empty-title">No usage data yet</div>
             <p class="usage-empty-text">Install Codex or Claude Code for plan-limit bars, or run pi or Antigravity sessions for local token and cost totals.</p>
             <button type="button" class="btn small" onClick={() => app.go({ screen: "settings" })}>
-              Coding agents settings…
+              Harnesses & Accounts settings…
             </button>
           </div>
         ) : null}

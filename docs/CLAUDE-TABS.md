@@ -57,7 +57,7 @@ running when the window closes (⌘Q), when the core restarts, and through an up
   - **Who.** `new_claude_session` is `Anyone` (the user, Atlas, scripts; never a pi or Claude
     tab). An agent's opens behind the user's view and cannot pass flags.
 - **Default flags** (`set_claude_default_flags`, off by default: **Skip permissions in new tabs**
-  under Settings › Coding agents › Claude Code, and the palette). `User_Here`: only the user at
+  under Settings › Harnesses & Accounts › Claude Code, and the palette). `User_Here`: only the user at
   this Mac changes it, never an agent, a script or a machine allowed to connect. Turning it on is
   confirmed. It adds `--dangerously-skip-permissions` after the tab's flags at each start the
   USER makes (`new_claude_tab`, `new_claude_session`, `claude_resume` with caller `ui`, a
@@ -79,8 +79,8 @@ running when the window closes (⌘Q), when the core restarts, and through an up
   `--tui-mode`, `--use-theme`, `--offline`, `--verbose`, `--no-mcp`; never a session, extension,
   print, RPC or tool-switching flag; a pi session uses them when it starts, and pi keeps the
   session's model when it resumes).
-- **Default Claude Code flags** (`set_harness_flags` with `"harness": "claude"`, Settings › Coding
-  agents › Claude Code › **Default flags…**, the palette's **Default Claude Code flags…**; `User_Here`, like the switch
+- **Default Claude Code flags** (`set_harness_flags` with `"harness": "claude"`, Settings › Harnesses &
+  Accounts › Claude Code › **Default flags…**, the palette's **Default Claude Code flags…**; `User_Here`, like the switch
   above). One line, checked by `claude_args_check` when set and again when used, put BEFORE the
   tab's own flags at the same starts as skip-permissions (`harness_with_defaults`): a default whose
   flag the tab's flags name too is left out (with the words after it), so the tab's own wins; all
@@ -428,7 +428,7 @@ is valid; it learns nothing it can use from outside the tab.
   user, whatever its confirm policy, and stays the agent's after the user's Confirm (its own
   session's tabs left out, no saved flags). `claude_reload_later` is the user's;
   `claude_restart`'s `pick_model` is honored for the user only.
-- **Settings page**: Claude Code's files under Coding agents › Claude Code and This project (once
+- **Settings page**: Claude Code's files under Harnesses & Accounts › Claude Code and This project (once
   the config folder exists; ui_settings_page.odin); Claude's settings JSON is saved only when valid (strict); a save of a
   restart-class file shows the Claude bar at once.
 - **Plugins and MCP servers (user)** (`claude_lists.odin`): two read-only lists in the Claude Code
@@ -603,8 +603,8 @@ terminal tab. Until then (an older Claude Code, §5a) they come from the hooks' 
   panels. When a full tab has had no turn report in this run (SessionStart's hook always sends
   one, also when Deckhand refuses its session id; a restored tab's saved id does not count) 20 s
   (`CLAUDE_HOOKS_GRACE`) after its prompt came up (bracketed paste on, or OSC 7501 other than
-  blocked), a bar over it names these causes, with **Show settings** (the Settings page: Coding
-  agents) and **Dismiss** (for this run of the tab); a redraw is scheduled when it becomes
+  blocked), a bar over it names these causes, with **Show settings** (the Settings page: Harnesses &
+  Accounts) and **Dismiss** (for this run of the tab); a redraw is scheduled when it becomes
   due. A startup dialog (folder trust, login) may have bracketed paste on too, and hooks run only
   after it: Deckhand cannot tell the two apart from outside, so the bar waits the grace and also
   says to answer such a dialog first. The snapshot says `"hooks":"silent"`.

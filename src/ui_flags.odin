@@ -9,7 +9,7 @@ package main
 //     from this window. Enter splits the line as a shell splits words (quotes honoured, nothing
 //     evaluated) and sends the start with them as `args`, through the inbox as the user; its row
 //     says why first when the harness's rule (the core's own check) or the quoting refuses them.
-//   - Settings › Coding agents › Default flags… (each harness's card): the page's field, sent as
+//   - Settings › Harnesses & Accounts › Default flags… (each harness's card): the page's field, sent as
 //     set_harness_flags (this Mac's user's only); the core says why when it refuses.
 //   - Another machine's start (its project's or open session's ids) takes them too: sent as the
 //     start's `args` as typed, never this Mac's defaults; that machine's core checks them by its own
@@ -191,7 +191,7 @@ flags_picker_any :: proc(pid: u64, cwd := "") -> bool {
 	return false
 }
 
-// Settings › Coding agents › <harness> › Default flags…: the page's field, with the line as set.
+// Settings › Harnesses & Accounts › <harness> › Default flags…: the page's field, with the line as set.
 settings_page_flags_edit :: proc(h: core.Harness) {
 	settings_page_open(.Agents)
 	sp_edit_begin(.Harness_Flags, core.HARNESS_KEYS[h], state.settings.harness_flags[h])

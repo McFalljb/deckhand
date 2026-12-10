@@ -93,7 +93,7 @@ hover newmenu
 wait 200
 hover cl_status_go
 eventually
-assert_tip Show Claude Code's settings files (Settings → Coding agents)
+assert_tip Show Claude Code's settings files (Settings → Harnesses & Accounts)
 clickid cl_status_go
 eventually
 assert_state focus.id settings_page

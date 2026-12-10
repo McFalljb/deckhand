@@ -1,5 +1,5 @@
 # Antigravity accounts (tests/scripts/agy-accounts.sh): the first-run sheet's Antigravity step,
-# then Settings › Coding agents › Antigravity.
+# then Settings › Harnesses & Accounts › Antigravity.
 wait 1500
 assert_state focus.id setup
 assert_state focus.steps 5
@@ -70,7 +70,7 @@ assert_state antigravity_accounts.2.label Job
 assert_state antigravity_accounts.2.chosen true
 assert_state antigravity_accounts.2.signed_in yes
 assert_state antigravity_accounts.3.source added
-# Settings › Coding agents › Antigravity: each account's row, Rename…
+# Settings › Harnesses & Accounts › Antigravity: each account's row, Rename…
 key comma cmd
 wait 300
 assert_state focus.id settings_page

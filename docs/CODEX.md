@@ -167,7 +167,7 @@ $SHELL -l -c '<CODEX_ACCOUNT_SH><CODEX_TAB_CMD>' codex resume <id> <user flags> 
   **approves for you** (`--approve-for-me`); never a safer-sounding one. Codex reports no mode:
   a Codex tab with no badge is not known to be in the default mode (a mode changed inside Codex
   or set in `config.toml` or a profile is not seen).
-- **Default Codex flags** (`set_harness_flags` with `"harness": "codex"`, Settings › Coding agents ›
+- **Default Codex flags** (`set_harness_flags` with `"harness": "codex"`, Settings › Harnesses & Accounts ›
   Codex › **Default flags…**, the palette's **Default Codex flags…**; `User_Here`; blank in a hub's
   or a browser's state stream): one line, checked by `codex_args_check` when set
   and again when used, put before the tab's own flags at each start the user makes (the same starts
@@ -175,7 +175,7 @@ $SHELL -l -c '<CODEX_ACCOUNT_SH><CODEX_TAB_CMD>' codex resume <id> <user flags> 
   by its key) is left out; never saved into a tab or its history entry
   (`harness_with_defaults`, `core/harness_flags.odin`).
 - **Full access in new Codex tabs** (`set_claude_default_flags` with `"harness": "codex"`, off by
-  default; Settings › Coding agents › Codex and the palette): `User_Here`, so only the user at this
+  default; Settings › Harnesses & Accounts › Codex and the palette): `User_Here`, so only the user at this
   Mac changes it (never an agent, a script or a machine allowed to connect). Turning it on is
   confirmed (`CODEX_FULL_ACCESS_CONFIRM`). It adds `--dangerously-bypass-approvals-and-sandbox` after
   the tab's flags at each start the user makes (as Claude's skip-permissions: new tab or session,
@@ -357,7 +357,7 @@ commands either.
   `command -v codex` (on a worker; there meanwhile), never run: the lookup pi and Claude Code use
   too (`harness_installed`, [HARNESSES.md §6](HARNESSES.md#6-the-harness-manifest)). Its version
   is read from the path either one found. The checklist (Settings →
-  Coding agents) has a Codex row: Install runs `npm install -g @openai/codex@latest` after the
+  Harnesses & Accounts) has a Codex row: Install runs `npm install -g @openai/codex@latest` after the
   user's click, as for the other harnesses.
 - **Version**: read from the install's own files, without running `codex`: the npm package's
   `package.json` next to where `codex` links, Homebrew's `Caskroom/codex/<v>/`, or Codex's own
@@ -410,7 +410,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
 
 - **Which**: the default, `CODEX_HOME` as tabs get it when absolute (never HOME or above it), else
   `~/.codex` (`codex_home`); `~/.codex` too while `CODEX_HOME` names another; then the folders the
-  user added (Settings › Coding agents › Codex › **Add account…**, a folder picker; the wire's
+  user added (Settings › Harnesses & Accounts › Codex › **Add account…**, a folder picker; the wire's
   `add_claude_account` with `"harness":"codex"`). Nothing is looked for (Claude's found folders
   have no Codex equivalent). The folder must exist: **Deckhand never makes or writes a home**. A
   home is refused when it is HOME or above it, holds a project, the main folder or the chats
@@ -436,7 +436,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
   name. Another machine's project or session: one row (its own accounts there).
 - **Found sessions** (§2b): each account's `sessions/` is scanned (the caps per home); a row
   resumes under the home it was found in.
-- **Settings** (Coding agents › Codex, once Codex is installed): with several accounts each with
+- **Settings** (Harnesses & Accounts › Codex, once Codex is installed): with several accounts each with
   **Rename…**, **Make default**, **Remove**; **Add account…** (one account: **More accounts…**).
   `rename_claude_account`, `remove_claude_account`, `set_claude_account_default` take
   `"harness":"codex"`; all `user` only, as Claude's. Saved as `codex_accounts`,
@@ -445,7 +445,7 @@ Claude's accounts code with harness `.Codex` (`src/core/claude_accounts.odin`; d
 - Not done: the setup sheet's accounts step (Claude's lists found folders; Codex finds none)
   and a copy button for the sign-in command. The settings bar (§9) is per account: a home's
   file marks only its tabs.
-- **Settings files** (Coding agents › Codex › Advanced): each home's `CODEX_CONFIG_FILES` and
+- **Settings files** (Harnesses & Accounts › Codex › Advanced): each home's `CODEX_CONFIG_FILES` and
   `CODEX_CONFIG_FOLDERS` (one group per account once there are several), edited by the user as
   Claude's; `CODEX_VIEW_FILES`/`CODEX_VIEW_FOLDERS` (`hooks.json`, `hooks/`) read-only in the editor
   (`codex_view_only`); never a Create. A save is refused over a credentials or state file by any

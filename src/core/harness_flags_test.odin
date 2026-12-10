@@ -145,7 +145,7 @@ harness_flags_merge :: proc(t: ^testing.T) {
 	testing.expect_value(t, why, CODEX_PROFILE_NAME_WHY)
 }
 
-// Settings › Coding agents › Default flags: only this Mac's user (never a machine viewing it, a
+// Settings › Harnesses & Accounts › Default flags: only this Mac's user (never a machine viewing it, a
 // browser, an agent, a script or a tab); the harness's own rule with its own reason; a saved one
 // comes back through the same rule; on the wire as set_harness_flags.
 @(test)

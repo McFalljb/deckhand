@@ -140,7 +140,7 @@ claude_tip :: proc(h: Hit_Claude) -> (label, keys: string) {
 	case 1: return "Drop the waiting messages (nothing is sent)", ""
 	case 2:
 		t, _, hooks := status_tab(hit_pane())
-		if hooks do return "Show Claude Code's settings files (Settings → Coding agents)", ""
+		if hooks do return "Show Claude Code's settings files (Settings → Harnesses & Accounts)", ""
 		if t != nil do return fmt.tprintf("Copy “%s” to paste into a shell tab", status_update_command(t)), ""
 		return "", ""
 	}

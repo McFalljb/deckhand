@@ -709,16 +709,16 @@ test("JobSheet Run history: the job's runs from job_runs, newest first, with Ref
   });
 });
 
-// ---- Settings › Coding agents: Antigravity's status rows (src/core/web_settings.odin) ----
+// ---- Settings › Harnesses & Accounts: Antigravity's status rows (src/core/web_settings.odin) ----
 
 const statusSetting = (id: string, card: string, items: any[]) => ({ id, section: "agents", card, label: card, hint: "Its version", keywords: "", kind: "status", web: false, here: false, applies: "", choices: [], value: "", show: true, button: "", items });
 const item = (label: string, detail: string, button = "") => ({ label, detail, button, acts: [], arg: "", codex: false });
 
-test("Settings: Antigravity's status rows show under Coding agents like pi's, Claude Code's, Codex's and Copilot's", async () => {
+test("Settings: Antigravity's status rows show under Harnesses & Accounts like pi's, Claude Code's, Codex's and Copilot's", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const webset = {
-      sections: [{ id: "appearance", name: "Appearance", note: "", empty: "" }, { id: "agents", name: "Coding agents", note: "1 update", empty: "" }],
+      sections: [{ id: "appearance", name: "Appearance", note: "", empty: "" }, { id: "agents", name: "Harnesses & Accounts", note: "1 update", empty: "" }],
       settings: [
         statusSetting("pi_status", "pi", [item("pi", "0.70.2 · npm"), item("Antigravity (through pi)", "1.5.30")]),
         statusSetting("claude_status", "Claude Code", [item("Claude Code", "2.1.0 · native")]),
@@ -731,7 +731,7 @@ test("Settings: Antigravity's status rows show under Coding agents like pi's, Cl
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SettingsPage, { onClose() {} })), root as unknown as Element);
     await flush();
     assert.deepEqual(commands, [{ type: "web_settings", open: true }]);
-    root.all("set-nav-item").find((b) => text(b.one("set-nav-name")) === "Coding agents")!.click();
+    root.all("set-nav-item").find((b) => text(b.one("set-nav-name")) === "Harnesses & Accounts")!.click();
     await flush();
     const cards = root.all("set-card");
     assert.deepEqual(cards.slice(0, 5).map((c) => text(c.one("set-card-title")).toLowerCase()), ["pi", "claude code", "codex", "antigravity", "copilot"], "Antigravity's card sits with the other agents'");
@@ -747,7 +747,7 @@ test("Settings: Antigravity's status rows show under Coding agents like pi's, Cl
     assert.deepEqual(cards[0].all("set-row").map((r) => text(r.one("set-label"))), ["pi", "Antigravity (through pi)"]);
   });
   await withDom(bundle, async ({ root }) => {
-    const webset = { sections: [{ id: "agents", name: "Coding agents", note: "", empty: "" }], settings: [statusSetting("agy_status", "Antigravity", [])] };
+    const webset = { sections: [{ id: "agents", name: "Harnesses & Accounts", note: "", empty: "" }], settings: [statusSetting("agy_status", "Antigravity", [])] };
     const { app } = makeApp({ sections: { webset } });
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.SettingsPage, { onClose() {} })), root as unknown as Element);
     await flush();

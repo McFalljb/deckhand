@@ -159,7 +159,7 @@ Deckhand finds more than one Claude Code account):
    installer, Homebrew, npm, bun and pnpm installs; for the others it shows the command with
    **Copy**. Deckhand never runs `sudo`: an npm folder that needs it is left to you. A pi package
    installed from git or a local folder counts as found, without a version; one only in a
-   project's `.pi/settings.json` never counts. Settings › **Coding agents** lists the same, and its
+   project's `.pi/settings.json` never counts. Settings › **Harnesses & Accounts** lists the same, and its
    **Install…** and **Update…** open this step.
 1. **The main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
    [Your folders](#your-folders)):
@@ -283,8 +283,8 @@ sidebar hands its sections to Deckhand's right column.
 With Google's Antigravity CLI installed (`agy` on your `PATH`, or another path set with
 `/antigravity path`; version 1.5.1 or newer, 1.5.25 recommended), a pi tab can use your Antigravity models. Without it, only
 **`/antigravity`** is there: it links to Google's download page for agy and offers to set agy's
-path (Settings › Coding agents can also install it for you: **Install agy…**, see
-[Coding agents](#coding-agents)); once it is set, the rest turns on in the same tab. Deckhand runs your own agy for each pi session (`agy acp`) and agy does the whole
+path (Settings › Harnesses & Accounts can also install it for you: **Install agy…**, see
+[Harnesses & Accounts](#harnesses--accounts)); once it is set, the rest turns on in the same tab. Deckhand runs your own agy for each pi session (`agy acp`) and agy does the whole
 turn: its model, its tools, its own instructions. Deckhand never reads or stores your Google
 sign-in; agy keeps it.
 
@@ -1080,14 +1080,14 @@ macOS window:
   together right away. Click a queued item before delivery to edit your answer.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
-- **Turning it off:** toggle **Action items** (`action-items`) in Settings › Coding agents › pi.
+- **Turning it off:** toggle **Action items** (`action-items`) in Settings › Harnesses & Accounts › pi.
 
 ### Usage
 
 The **USAGE** section at the bottom of the right sidebar (below Todos, Subagents and Background
 shells) shows how much of each coding-agent account's plan limits and recent local token/cost spend
-you have used: one row per Codex account (Settings › Coding agents › Codex), once Codex is
-installed; one per Claude Code account (Settings › Coding agents › Claude Code: each config folder
+you have used: one row per Codex account (Settings › Harnesses & Accounts › Codex), once Codex is
+installed; one per Claude Code account (Settings › Harnesses & Accounts › Claude Code: each config folder
 its own row, even two folders signed in to one account), once Claude Code is installed; and one per
 provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
@@ -1159,8 +1159,8 @@ Other machines' accounts come later.
   it doesn't start your MCP servers. Codex marks this request as experimental: after a Codex
   update a row may say *can't read* until Deckhand follows.
 
-**Claude Code's rows** get their numbers two ways, each with its own switch in Settings › Coding
-agents › Claude Code (both on by default; only you can change them):
+**Claude Code's rows** get their numbers two ways, each with its own switch in Settings › Harnesses &
+Accounts › Claude Code (both on by default; only you can change them):
 
 - **Show Claude usage (wraps your status line)**: a Claude tab reports its account's 5-hour and
   weekly percent, their reset times and any spend limit each time Claude Code redraws its status
@@ -1569,7 +1569,7 @@ Bedrock, Vertex) need no folder and keep working as before; Deckhand never store
   shell when it is set, else `~/.claude`. It is always there and cannot be removed.
 - Deckhand **finds** others by looking (no file is read) for Claude Code's account file in
   `~/.claude*` folders and in `~/.config/claude*` (or `$XDG_CONFIG_HOME/claude*`).
-- **Add account…** (Settings › Coding agents › Claude Code, or the palette: **Add Claude account…**)
+- **Add account…** (Settings › Harnesses & Accounts › Claude Code, or the palette: **Add Claude account…**)
   adds any folder, with a folder picker; not your home folder, nor one that holds a project,
   the main folder or the chats folder (Deckhand keeps an account's folder out of the editor and
   Files).
@@ -1578,7 +1578,7 @@ With one account nothing changes: no names on rows. With several, **New session*
 **Claude Code · Name** once per account (the project's last account first, else your default,
 else the last one used), the menus list one **New Claude tab · Name** row per account, and every
 Claude tab starts with its account's folder (`CLAUDE_CONFIG_DIR`, set again after your login
-profile ran; the default gets nothing). In Settings › Coding agents, the **Claude Code** card
+profile ran; the default gets nothing). In Settings › Harnesses & Accounts, the **Claude Code** card
 lists each account with **Rename…**, **Make default** and **Remove…** (asks for confirmation in the
 confirm bar before dropping it from Deckhand's list; its folder is untouched), then **Add account…** and **Scan again** (look for
 folders again; with one account there is only a quiet **More accounts…** row); each account
@@ -1588,7 +1588,7 @@ under an account you configured, never a folder of their own.
 #### Antigravity accounts
 
 pi's [Antigravity accounts](#google-antigravity-in-pi-tabs-preview) are listed beside Claude's, in
-Settings › Coding agents › **Antigravity**, once agy is installed (or there are several). An
+Settings › Harnesses & Accounts › **Antigravity**, once agy is installed (or there are several). An
 account is an **agy profile**, the folder agy keeps its sign-in, settings and
 conversations in (`~/.gemini` for agy itself), with its sign-in method. The list is one file Deckhand and pi share,
 `~/Library/Application Support/Deckhand/antigravity/accounts.json`: change it in Settings or with
@@ -1642,8 +1642,8 @@ flags. They start when you show them: if Atlas opens such a session first, its C
 wait ("not started") until you do, so your flags never run for an agent.
 
 **Skipping permission prompts by default.** If you want your own Claude tabs to start with
-`--dangerously-skip-permissions`, turn on **Skip permissions in new tabs** in Settings › Coding
-agents › Claude Code (⌘,), or use the palette's **Skip permissions in new tabs**. It is off until you turn it on. With
+`--dangerously-skip-permissions`, turn on **Skip permissions in new tabs** in Settings › Harnesses &
+Accounts › Claude Code (⌘,), or use the palette's **Skip permissions in new tabs**. It is off until you turn it on. With
 it, Claude edits files and runs commands without asking you first, so turn it on only if you
 trust what you run it on; Deckhand asks you to confirm when you turn it on. It applies each time
 you start Claude yourself: a new Claude tab, session or chat, your own resume, a restored tab when
@@ -1779,7 +1779,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   messages, comments or Deckhand's tools), and a bar says how to update; **Restart** the tab after
   updating. A Codex older than 0.157.0 does not start: the tab, and the refusal, say how to update
   for how it was installed (`npm install -g @openai/codex@latest` for npm; Codex's own installer run
-  again for its standalone install), as does Settings › **Coding agents**.
+  again for its standalone install), as does Settings › **Harnesses & Accounts**.
 - **Deckhand's tools**: Codex can show you files in tabs and use your session's browser and app
   tabs, as Claude can with the `deckhand` command (here Deckhand's MCP tools, for that run only).
   Codex asks you before a tool that changes something, if your approval settings say so.
@@ -1791,7 +1791,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   `model_reasoning_effort`, `developer_instructions`, and `[features] shell_tool = false` when shell
   access is excluded; never `sandbox_mode`, `approval_policy`, or `mcp_servers`), and is skipped if
   you pass `-c agents.enabled=false`.
-- **Full access by default**: turn on **Full access in new Codex tabs** in Settings › Coding agents
+- **Full access by default**: turn on **Full access in new Codex tabs** in Settings › Harnesses & Accounts
   › Codex (⌘,) or the palette to start your own Codex tabs with
   `--dangerously-bypass-approvals-and-sandbox`: Codex then edits files and runs commands without
   asking you, outside its sandbox. Deckhand asks you to confirm when you turn it on. It applies when
@@ -1822,7 +1822,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   new Codex tabs** is each machine's own setting: the switch on this Mac does not apply to Codex
   tabs started on another machine.
 - **Accounts**: a Codex account is a Codex home (the folder `CODEX_HOME` names). Make the folder
-  yourself, then add it in Settings › Coding agents › Codex › **Add account…** (or **More
+  yourself, then add it in Settings › Harnesses & Accounts › Codex › **Add account…** (or **More
   accounts…**, or the palette's **Add Codex account…**); Deckhand never creates or writes into it. Sign in on Codex's own screen in that
   account's first tab, or run `CODEX_HOME=<that folder> codex login` in a terminal. With several,
   New session's picker lists **Codex · Name** once per account, the menus **New Codex tab · Name**,
@@ -1859,7 +1859,7 @@ default folder, and the tab says so.
   here** in a session's menu, or the palette's **New Antigravity tab** (in the session on screen).
   **New Antigravity tab with flags…** (the tab strip's **+**, a project's menu, the palette) asks
   for flags first.
-- **Accounts**: Antigravity tabs share the accounts listed in Settings › Coding agents › Antigravity
+- **Accounts**: Antigravity tabs share the accounts listed in Settings › Harnesses & Accounts › Antigravity
   (`accounts.json`, see [Antigravity accounts](#antigravity-accounts)). With one account there is no
   account UI; with several, the picker and menus list each account and tabs show their account's
   name. Only the keychain account uses the system keychain; every other account runs with file token
@@ -1901,7 +1901,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   **New Copilot tab** in a project's menu, **New Copilot tab here** in a session's menu, or the
   palette's **New Copilot tab** (in the session on screen). **New Copilot tab with flags…** (the
   tab strip's **+**, a project's menu, the palette) asks for flags on one line first; **Default
-  Copilot flags…** (Settings › Coding agents › Copilot, or the palette) sets defaults for every
+  Copilot flags…** (Settings › Harnesses & Accounts › Copilot, or the palette) sets defaults for every
   Copilot tab you start.
 - **Session resume**: Deckhand gives each tab its own UUID via `--session-id <uuid>`, records it
   in Copilot history (`copilot_sessions` in `workspace.json`), and resumes the exact session on
@@ -2448,7 +2448,7 @@ Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notif
 (Atlas's macOS notifications while Deckhand is in the background). See
 [Notifications](#notifications).
 
-### Coding agents
+### Harnesses & Accounts
 
 Shared Global instructions, per-harness overrides, unified multi-file skills, and non-destructive native adoption are managed in **Settings → Instructions**, **Settings → Subagents** and **Settings → Skills**.
 
@@ -3275,7 +3275,7 @@ updated (for example `npm install -g` or `brew upgrade`), a bar says "pi updated
 Restart 2 idle tabs". **Restart** starts each idle tab's pi again on the same session; busy tabs
 restart once idle, with the same warning about background work. **Later** hides it until the
 next version. The same bar says "pi extensions changed" after you turn one of
-[Deckhand's pi extensions](#coding-agents) on or off, or "Deckhand updated" when an in-place
+[Deckhand's pi extensions](#harnesses--accounts) on or off, or "Deckhand updated" when an in-place
 Deckhand update leaves adopted pi and Atlas tabs running the previous release's bundled pi
 integration. Before stopping a tab, Deckhand asks its
 pi once more whether it is idle; if not, the tab waits. Atlas is a pi tab like the others: it is reloaded or restarted when idle, its
@@ -4009,7 +4009,7 @@ hooks not running, an old version, Codex signed out, the hot-reload bars) with t
 a browser may use them (**Send now**, **Drop**, **Reload**, **Restart**, **Restart anyway**,
 **Later**, copying the update command); their **Dismiss** and **Details** are the window's.
 
-Settings › **Coding agents** lists every agent's status rows as the window does: pi's, Claude
+Settings › **Harnesses & Accounts** lists every agent's status rows as the window does: pi's, Claude
 Code's, Codex's, **Antigravity**'s (Antigravity tabs with its version, or why it is not there, and
 Deckhand's integration once it is installed) and Copilot's. They are read-only in a browser:
 **Install…**, **Update…**, **Install agy…** and **Update agy…** show greyed with *Change this at
@@ -4111,7 +4111,7 @@ directly. It is the window's [Usage](#usage) page:
 - **Subagents breakdown** (only when subagents have run in the last 30 days): **Parent vs
   Subagents**, the subagents' share of spend (of tokens when nothing costs) as a bar, and a **By
   role** table: runs, tokens, cost and average duration per role in the period.
-- With no usage data at all, the page says so and offers **Coding agents settings…**.
+- With no usage data at all, the page says so and offers **Harnesses & Accounts settings…**.
 
 Deckhand reads usage by itself only while the Mac's window shows its USAGE section; a browser
 shows the last numbers with their age, and **Refresh** reads them now. On a phone the page takes

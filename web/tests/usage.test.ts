@@ -368,7 +368,7 @@ test("UsagePage: Refresh is busy until answered and while an account is read; a 
   });
 });
 
-test("UsagePage: with no usage data it says so, offers Coding agents settings, and has no Refresh", async () => {
+test("UsagePage: with no usage data it says so, offers Harnesses & Accounts settings, and has no Refresh", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const { app, commands } = makeApp({ phone: true });
@@ -382,7 +382,7 @@ test("UsagePage: with no usage data it says so, offers Coding agents settings, a
     assert.equal(root.one("usage-summary"), null);
     assert.equal(root.all("usage-section").length, 0);
     assert.ok(root.button("Close"));
-    root.button("Coding agents settings…")!.click();
+    root.button("Harnesses & Accounts settings…")!.click();
     assert.equal(app.route.screen, "settings");
     assert.deepEqual(commands, []);
   });

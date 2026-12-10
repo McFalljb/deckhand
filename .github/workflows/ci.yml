@@ -577,3 +577,20 @@ jobs:
             build/shots
             build/**/*.log
           if-no-files-found: ignore
+
+  # One check for all of them (e.g. to require in branch protection): fails when any job failed
+  # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
+  # (it is skipped), which is why the jobs it needs are listed here too.
+  ci-ok:
+    needs: [paths, holder-rev, core-boundary, web, pi, unit-build, unit, unit-checks, linux, scenes, scenes-build, scenes-main]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "results: $RESULTS"
+          if [ "$FAILED" = true ]; then echo "::error::a CI job failed or was cancelled"; exit 1; fi

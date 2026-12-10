@@ -65,6 +65,7 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
+- `ci-ok`: needs every other job and runs always; fails if any of them failed or was cancelled. A job skipped by the paths filter, or skipped because a job it needs failed, does not pass for it, since the failed one is in `needs` too. The one check to require in branch protection;
 - `scenes build`, `scenes` (PRs): one fast separate-core `--pr-smoke` job (`menu`, `restore`, `term-links`, `panes`, `no-window`) on the build of `scenes build`, which builds without CEF unless browser/packaging files changed (when `cef` is true, it builds with CEF and the smoke job also runs `tests/scripts/browser.sh browser`);
 - `scenes build`, `scenes (required, …)` (`main` and manual runs): `scenes build` builds the app once with `./build.sh debug` (with CEF; `DECKHAND_SKIP_LINK_MINOS=1`: `unit checks` runs the link check of `src`, which links no CEF, so the build checks only the CEF shim `build/dh_cef.a` itself; `check-minos.sh` still checks the bundle) and the fake app. It passes them, signed and tagged with their commit, to four jobs: `--required --shard I/2` with the separate core and with `--in-process`. Each job checks the commit and the signature (`.github/scripts/unpack-scenes-build.sh`) before running scenes.
 

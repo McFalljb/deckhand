@@ -62,6 +62,11 @@ job_tree() {
   for _jt in $(pgrep -P "$1" 2>/dev/null); do job_tree "$_jt"; done
   echo "$1"
 }
+# job_tree of a job this shell started, if it is still ours: a reaped job's pid may already be
+# another process's (only a child of this shell, $$, is walked)
+own_tree() {
+  if [ "$(ps -o ppid= -p "$1" 2>/dev/null | tr -d ' ')" = "$$" ]; then job_tree "$1"; fi
+}
 
 # app tabs' frame channel (Mach + IOSurface + Metal; docs/ENGINE-BRIDGE.md §2)
 build_frames() {
@@ -168,7 +173,7 @@ build_editor() {
 native_pids=
 native_stop() {
   trap - INT TERM HUP
-  _ns=; for _p in $native_pids; do _ns="$_ns $(job_tree "$_p")"; done
+  _ns=; for _p in $native_pids; do _ns="$_ns $(own_tree "$_p")"; done
   # shellcheck disable=SC2086
   [ -z "$_ns" ] || kill -TERM $_ns 2>/dev/null || true
   exit "$1"
@@ -403,7 +408,7 @@ test_stop() {
   code=$1
   trap - INT TERM HUP
   pids=
-  for job in $test_active; do pids="$pids $(job_tree "${job%%:*}")"; done
+  for job in $test_active; do pids="$pids $(own_tree "${job%%:*}")"; done
   # shellcheck disable=SC2086
   [ -z "$pids" ] || kill -TERM $pids 2>/dev/null || true
   exit "$code"
@@ -511,7 +516,7 @@ test_unit_build() { # [package: src or src/core (tests/unit.py --package); the m
 test_unit() {
   test_unit_build
   wait_job hooks
-  python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done
+  python3 tests/unit.py --no-build --shard "$1" --timing-after build/test/.checks-done --timing-after-pid $$
 }
 
 case "$MODE" in

@@ -428,9 +428,86 @@ row_wraps :: proc(gt: gh.Terminal, y: int) -> bool {
 	return wrap
 }
 
+// Viewport row y's cells into out (len cols; OSC 8 targets in the temp allocator).
+@(private = "file")
+link_row_read :: proc(gt: gh.Terminal, y: int, out: []Link_Cell) {
+	last_uri := ""
+	for x in 0 ..< len(out) {
+		lc := &out[x]
+		lc^ = {}
+		ref, ok := grid_ref_at(gt, x, y)
+		if !ok do continue
+		raw: gh.Cell
+		gh.grid_ref_cell(&ref, &raw)
+		wide: gh.Cell_Wide
+		gh.cell_get(raw, .Wide, &wide)
+		if wide == .Spacer_Tail || wide == .Spacer_Head do lc.r = SPACER
+		else {
+			buf: [16]u32
+			got: c.size_t
+			res := gh.grid_ref_graphemes(&ref, &buf[0], len(buf), &got)
+			if res == .Success && got > 0 do lc.r = rune(buf[0])
+			else if res == .Out_Of_Space do lc.r = 0xFFFD
+		}
+		has: bool
+		gh.cell_get(raw, .Has_Hyperlink, &has)
+		if !has do continue
+		ubuf: [512]u8
+		ulen: c.size_t
+		uri := ""
+		res := gh.grid_ref_hyperlink_uri(&ref, &ubuf[0], len(ubuf), &ulen)
+		if res == .Success {
+			uri = string(ubuf[:ulen])
+		} else if res == .Out_Of_Space && ulen <= 64 * 1024 {
+			big := make([]u8, ulen, context.temp_allocator)
+			if gh.grid_ref_hyperlink_uri(&ref, raw_data(big), len(big), &ulen) == .Success do uri = string(big[:ulen])
+		}
+		// neighbouring cells of one link share one copy
+		if uri != last_uri do last_uri = strings.clone(uri, context.temp_allocator)
+		lc.uri = last_uri
+	}
+}
+
+// l's segments: the runs of cells whose OSC 8 target is uri on row y and the rows above and
+// below it (at most LINK_MAX_ROWS each way), up to the first row without one. A program that breaks
+// a long hyperlink over rows itself (pi, in a table cell too) re-opens it on each: every row of it
+// is underlined, and only its cells (a table's other columns are not).
+@(private = "file")
+link_segments :: proc(l: ^core.Term_Link, gt: gh.Terminal, cols, rows, y: int, uri: string) {
+	row := make([]Link_Cell, cols, context.temp_allocator)
+	runs :: proc(l: ^core.Term_Link, row: []Link_Cell, y: int, uri: string) -> bool {
+		found := false
+		for x := 0; x < len(row); x += 1 {
+			if row[x].uri != uri do continue
+			found = true
+			x0 := x
+			for x + 1 < len(row) && row[x + 1].uri == uri do x += 1
+			if l.nsegs < len(l.segs) {
+				l.segs[l.nsegs] = {y = y, x0 = x0, x1 = x}
+				l.nsegs += 1
+			}
+		}
+		return found
+	}
+	top := y
+	up: for top > 0 && y - top < LINK_MAX_ROWS {
+		link_row_read(gt, top - 1, row)
+		for c in row do if c.uri == uri {
+			top -= 1
+			continue up
+		}
+		break
+	}
+	for r := top; r < rows && r - y <= LINK_MAX_ROWS; r += 1 {
+		link_row_read(gt, r, row)
+		if !runs(l, row, r, uri) do break
+	}
+}
+
 // The link under viewport cell vc of a terminal of cols x rows (URL in the
 // temp allocator). The pointer's row is read with the rows it soft-wraps
-// with, so a long URL or file path counts as one.
+// with, so a long URL or file path counts as one; an OSC 8 web link's
+// segments cover its rows hard-wrapped too (link_segments).
 term_link_at_cell :: proc(gt: gh.Terminal, cols, rows: int, vc: [2]int, cwd := "", allow_files := true) -> (core.Term_Link, bool) {
 	if vc.x < 0 || vc.y < 0 || vc.x >= cols || vc.y >= rows do return {}, false
 	top, bottom := vc.y, vc.y
@@ -438,46 +515,11 @@ term_link_at_cell :: proc(gt: gh.Terminal, cols, rows: int, vc: [2]int, cwd := "
 	for bottom < rows - 1 && bottom - vc.y < LINK_MAX_ROWS && row_wraps(gt, bottom) do bottom += 1
 	n := (bottom - top + 1) * cols
 	cells := make([]Link_Cell, n, context.temp_allocator)
-	last_uri := ""
-	for y in top ..= bottom {
-		for x in 0 ..< cols {
-			ref, ok := grid_ref_at(gt, x, y)
-			if !ok do continue
-			lc := &cells[(y - top) * cols + x]
-			raw: gh.Cell
-			gh.grid_ref_cell(&ref, &raw)
-			wide: gh.Cell_Wide
-			gh.cell_get(raw, .Wide, &wide)
-			if wide == .Spacer_Tail || wide == .Spacer_Head do lc.r = SPACER
-			else {
-				buf: [16]u32
-				got: c.size_t
-				res := gh.grid_ref_graphemes(&ref, &buf[0], len(buf), &got)
-				if res == .Success && got > 0 do lc.r = rune(buf[0])
-				else if res == .Out_Of_Space do lc.r = 0xFFFD
-			}
-			has: bool
-			gh.cell_get(raw, .Has_Hyperlink, &has)
-			if !has do continue
-			ubuf: [512]u8
-			ulen: c.size_t
-			uri := ""
-			res := gh.grid_ref_hyperlink_uri(&ref, &ubuf[0], len(ubuf), &ulen)
-			if res == .Success {
-				uri = string(ubuf[:ulen])
-			} else if res == .Out_Of_Space && ulen <= 64 * 1024 {
-				big := make([]u8, ulen, context.temp_allocator)
-				if gh.grid_ref_hyperlink_uri(&ref, raw_data(big), len(big), &ulen) == .Success do uri = string(big[:ulen])
-			}
-			// neighbouring cells of one link share one copy
-			if uri != last_uri do last_uri = strings.clone(uri, context.temp_allocator)
-			lc.uri = last_uri
-		}
-	}
+	for y in top ..= bottom do link_row_read(gt, y, cells[(y - top) * cols:][:cols])
 	at := (vc.y - top) * cols + vc.x
 	lo, hi, url, osc8, is_file, line, anchor, ok := link_in_cells(cells, at, cwd, allow_files)
 	if !ok do return {}, false
-	return core.Term_Link{
+	l := core.Term_Link{
 		url     = url,
 		a       = {lo % cols, top + lo / cols},
 		b       = {hi % cols, top + hi / cols},
@@ -485,7 +527,9 @@ term_link_at_cell :: proc(gt: gh.Terminal, cols, rows: int, vc: [2]int, cwd := "
 		is_file = is_file,
 		line    = line,
 		anchor  = anchor,
-	}, true
+	}
+	if osc8 && !is_file do link_segments(&l, gt, cols, rows, vc.y, cells[at].uri)
+	return l, true
 }
 
 @(private = "file")
@@ -570,7 +614,7 @@ term_link_tick :: proc(t: ^Term_View, pt: [2]f32) -> bool {
 		}
 		return false
 	}
-	if !t.link_on || t.link.url != l.url || t.link.a != l.a || t.link.b != l.b || t.link.is_file != l.is_file || t.link.line != l.line || t.link.anchor != l.anchor {
+	if !t.link_on || t.link.url != l.url || t.link.a != l.a || t.link.b != l.b || t.link.is_file != l.is_file || t.link.line != l.line || t.link.anchor != l.anchor || t.link.nsegs != l.nsegs || t.link.segs != l.segs {
 		delete(t.link.url)
 		delete(t.link.anchor)
 		t.link = l
@@ -660,8 +704,12 @@ term_link_mouse_down :: proc(t: ^Term_View, e: ^sapp.Event) -> bool {
 term_link_draw :: proc(t: ^Term_View, ox, oy: f32, col: core.Rgba) {
 	// only reads: term_link_tick looked it up before the layout
 	if !t.link_on || !link_cmd_held do return
-	l := t.link
+	l := &t.link
 	lt := max(font.line_thick, 1)
+	if l.nsegs > 0 {
+		for sg in l.segs[:l.nsegs] do draw_rect(ox + f32(sg.x0) * font.cell_w, oy + f32(sg.y) * font.cell_h + font.underline_y, f32(sg.x1 - sg.x0 + 1) * font.cell_w, lt, col)
+		return
+	}
 	for y in l.a.y ..= l.b.y {
 		x0 := y == l.a.y ? l.a.x : 0
 		x1 := y == l.b.y ? l.b.x : int(t.cols) - 1

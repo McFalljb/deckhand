@@ -25,6 +25,17 @@ Term_Link :: struct {
 	is_file: bool, // a local file path (opened inside Deckhand, never via Terminal_Link)
 	line:    int, // 1-based source line (0 = none)
 	anchor:  string, // Markdown heading id without '#' ("" = none)
+	// an OSC 8 web link's cells on its rows, hard-wrapped ones too (a program re-opens the link on
+	// each row it breaks it onto, as in a table cell): underlined instead of a..b when nsegs > 0
+	segs:    [TERM_LINK_SEGS]Term_Link_Seg,
+	nsegs:   int,
+}
+
+TERM_LINK_SEGS :: 24
+
+// A run of cells on viewport row y, columns x0 ..= x1.
+Term_Link_Seg :: struct {
+	y, x0, x1: int,
 }
 
 // What a hover lookup depended on: looked up again only when it changes.

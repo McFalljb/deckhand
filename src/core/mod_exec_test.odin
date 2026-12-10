@@ -330,6 +330,65 @@ mod_exec_keeps_the_core_and_the_quit_logs_its_kills :: proc(t: ^testing.T) {
 	testing.expectf(t, killed == MOD_EXEC_RUNNING && never == 1, "one log line per exec the quit ended (killed %d, never started %d): %s", killed, never, string(data))
 }
 
+// What a crashed core leaves: <data dir>/mod-execs names each running exec's group (its leader's
+// pid and start time); the next core start kills a recorded group only while its leader is that
+// very process, then drops the record. A clean quit leaves no record.
+@(test)
+mod_exec_crash_record_kills_orphans_at_start :: proc(t: ^testing.T) {
+	dir, old := exec_test_setup("reap")
+	defer exec_test_teardown(old)
+	caller := exec_test_mod(t, "orphan")
+	record := fmt.tprintf("%s/mod-execs", dir)
+	r := run_command(Mod_Exec{argv = {"/bin/sh", "-c", "sleep 300 & echo $!; wait"}}, caller)
+	testing.expectf(t, r.ok, "mod_exec: %s", r.error)
+	id := exec_id_of(r)
+	line := ""
+	for start := time.tick_now(); time.tick_since(start) < 5 * time.Second && line == ""; {
+		mod_exec_tick()
+		data, _ := os.read_entire_file(record, context.temp_allocator)
+		line = strings.trim_space(string(data))
+		time.sleep(10 * time.Millisecond)
+	}
+	f := strings.fields(line, context.temp_allocator)
+	testing.expectf(t, len(f) == 2, "the running exec is recorded: %q", line)
+	if len(f) != 2 do return
+	pid, _ := strconv.parse_int(f[0])
+	start, _ := strconv.parse_i64(f[1])
+	testing.expect(t, exec_pid_alive(pid) && holder_pid_start(i32(pid)) == start, "its leader, as it runs")
+
+	// a record whose start time is not the running process's (a reused pid): left alone
+	_ = os.write_entire_file(record, transmute([]u8)fmt.tprintf("%d %d\n", pid, start + 1))
+	mod_exec_reap_orphans()
+	testing.expect(t, !os.exists(record), "the record goes")
+	time.sleep(100 * time.Millisecond)
+	testing.expect(t, exec_pid_alive(pid), "another process with that pid is never signalled")
+	q, running := mod_exec_counts("orphan")
+	testing.expect(t, q == 0 && running == 1, "still running")
+
+	// the very process: its whole group is killed
+	_ = os.write_entire_file(record, transmute([]u8)fmt.tprintf("%d %d\n", pid, start))
+	mod_exec_reap_orphans()
+	testing.expect(t, !os.exists(record), "the record goes")
+	e := exec_wait(id)
+	testing.expect(t, e != nil && e.signal == 9 && !e.cancelled && !e.timed_out, "the recorded group was killed")
+	if e != nil {
+		child, _ := strconv.parse_int(strings.trim_space(e.stdout))
+		time.sleep(50 * time.Millisecond)
+		testing.expectf(t, child > 0 && !exec_pid_alive(child), "the leader's child %d died with its group", child)
+	}
+
+	// a clean quit leaves no record
+	r2 := run_command(Mod_Exec{argv = {"/bin/sleep", "300"}}, caller)
+	testing.expect(t, r2.ok)
+	for start := time.tick_now(); time.tick_since(start) < 5 * time.Second && !os.exists(record); {
+		mod_exec_tick()
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, os.exists(record), "recorded")
+	mod_exec_shutdown()
+	testing.expect(t, !os.exists(record), "no record after a clean quit")
+}
+
 @(test)
 mod_exec_output_cap :: proc(t: ^testing.T) {
 	_, old := exec_test_setup("cap")

@@ -1985,6 +1985,7 @@ mod_host_scan_disk :: proc() {
 }
 
 mod_host_on_startup :: proc(after_crash := false) {
+	mod_exec_reap_orphans() // what a crashed core's mod execs left running (mod_exec.odin)
 	mod_host_scan_disk()
 
 	if after_crash || hc.previous == "crash" {

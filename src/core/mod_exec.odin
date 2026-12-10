@@ -17,6 +17,9 @@ package core
 //   its one line in the command log (event_json without `full`: sizes, never the output).
 // - An exec dies with its mod: disabled, blamed, unloaded, its token revoked (mod_exec_tick checks
 //   each tick) or the core quitting (mod_exec_shutdown).
+// - A core that crashes cannot kill them: <data dir>/mod-execs records each running exec's group
+//   (its leader's pid and start time), and the next core start kills those still running
+//   (mod_exec_reap_orphans).
 // - A timeout is the command's outcome, not the mod's error: it never counts toward the 3-error
 //   auto-disable (only mod_report_error does).
 //
@@ -26,6 +29,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -111,6 +115,12 @@ Mod_Exec_Outcome :: struct {
 	error:          string, // it never started: why ("" = it ran)
 }
 
+// A running exec's group leader (the crash record, mod_exec_record_groups).
+Mod_Exec_Leader :: struct {
+	start: i64, // its start time (holder_pid_start), set before pid
+	pid:   i32, // atomic; 0 until it started
+}
+
 // One exec, heap-owned. The worker touches only argv..timeout (read), stop (read) and out/done.
 @(private = "file")
 Mod_Exec_Job :: struct {
@@ -134,6 +144,7 @@ Mod_Exec_Job :: struct {
 	finished:    time.Tick,
 	duration_ms: i64,
 	out:         Mod_Exec_Outcome, // heap strings
+	leader:      Mod_Exec_Leader, // the worker's
 }
 
 @(private = "file")
@@ -141,6 +152,9 @@ mod_exec_jobs: [dynamic]^Mod_Exec_Job
 
 @(private = "file")
 mod_exec_next_id: u64
+
+@(private = "file")
+mod_exec_recorded: string // the crash record as last written (heap)
 
 // ---- commands ----
 
@@ -225,6 +239,53 @@ mod_exec_tick :: proc() {
 	}
 	mod_exec_start_queued()
 	mod_exec_prune()
+	mod_exec_record_groups()
+}
+
+// The crash record: each running exec's group, its leader's "pid start" per line, rewritten when
+// they change and removed when none runs.
+@(private = "file")
+mod_exec_record_groups :: proc() {
+	b := strings.builder_make(context.temp_allocator)
+	for j in mod_exec_jobs do if j.phase == .Running && !sync.atomic_load(&j.done) {
+		if pid := sync.atomic_load(&j.leader.pid); pid > 0 && j.leader.start != 0 do fmt.sbprintf(&b, "%d %d\n", pid, j.leader.start)
+	}
+	s := strings.to_string(b)
+	if s == mod_exec_recorded do return
+	path := mod_exec_record_path()
+	if path == "" do return
+	if s == "" {
+		os.remove(path)
+	} else if write_atomic(path, s) != "" {
+		return
+	}
+	delete(mod_exec_recorded, runtime.heap_allocator())
+	mod_exec_recorded = strings.clone(s, runtime.heap_allocator())
+}
+
+@(private = "file")
+mod_exec_record_path :: proc() -> string {
+	base := mod_base_dir(context.temp_allocator)
+	return base != "" ? fmt.tprintf("%s/mod-execs", base) : ""
+}
+
+// Core start (mod_host_on_startup): the groups a crashed core's execs left running are killed,
+// each only while its leader is the very process recorded (pid and start time: never a reused
+// pid's); then the record goes.
+mod_exec_reap_orphans :: proc() {
+	path := mod_exec_record_path()
+	if path == "" do return
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return
+	for line in strings.split_lines(string(data), context.temp_allocator) {
+		f := strings.fields(line, context.temp_allocator)
+		if len(f) != 2 do continue
+		pid, pok := strconv.parse_int(f[0], 10)
+		start, sok := strconv.parse_i64(f[1], 10)
+		if !pok || !sok || pid <= 1 || pid > int(max(i32)) || start == 0 do continue
+		if holder_pid_start(i32(pid)) == start do posix.kill(-posix.pid_t(pid), .SIGKILL)
+	}
+	os.remove(path)
 }
 
 // Quit (and tests): every running exec's group is stopped (TERM, grace, KILL) and waited for.
@@ -261,6 +322,11 @@ mod_exec_shutdown :: proc() {
 	}
 	delete(mod_exec_jobs)
 	mod_exec_jobs = nil
+	if mod_exec_recorded != "" {
+		if path := mod_exec_record_path(); path != "" do os.remove(path)
+		delete(mod_exec_recorded, h)
+		mod_exec_recorded = ""
+	}
 }
 
 // An exec is queued or running: it keeps a windowless core from idling out (core_idle_facts).
@@ -348,7 +414,7 @@ mod_exec_worker :: proc(j: ^Mod_Exec_Job) {
 		}
 	}
 	if os.is_dir(j.cwd) {
-		o = mod_exec_run(argv, j.cwd, j.env, j.stdin, j.timeout, MOD_EXEC_OUT_CAP, &j.stop, context.temp_allocator)
+		o = mod_exec_run(argv, j.cwd, j.env, j.stdin, j.timeout, MOD_EXEC_OUT_CAP, &j.stop, context.temp_allocator, &j.leader)
 	} else {
 		o = {code = -1, error = "cwd is not a folder"}
 	}
@@ -522,7 +588,7 @@ mod_exec_write_result :: proc(b: ^strings.Builder, code: int, o: Mod_Exec_Outcom
 
 // Runs argv (argv[0] a path, or looked up on our PATH by posix_spawnp) in dir with exactly env,
 // input on stdin, in its own process group; see the top. Output in `a`.
-mod_exec_run :: proc(argv: []string, dir: string, env: []string, input: string, timeout: time.Duration, cap: int, stop: ^bool, a := context.temp_allocator, loc := #caller_location) -> (o: Mod_Exec_Outcome) {
+mod_exec_run :: proc(argv: []string, dir: string, env: []string, input: string, timeout: time.Duration, cap: int, stop: ^bool, a := context.temp_allocator, leader: ^Mod_Exec_Leader = nil, loc := #caller_location) -> (o: Mod_Exec_Outcome) {
 	o.code = -1
 	if len(argv) == 0 {
 		o.error = "nothing to run"
@@ -598,6 +664,10 @@ mod_exec_run :: proc(argv: []string, dir: string, env: []string, input: string, 
 		return
 	}
 
+	if leader != nil {
+		leader.start = holder_pid_start(i32(pid))
+		sync.atomic_store(&leader.pid, i32(pid))
+	}
 	bout := strings.builder_make(a)
 	berr := strings.builder_make(a)
 	// Reads what is there now; false once the stream is at its end.

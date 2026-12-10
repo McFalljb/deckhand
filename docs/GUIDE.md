@@ -4982,7 +4982,7 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
   output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
   mod host restart) or when Deckhand quits (a running command keeps a Deckhand with no window from
-  closing for being idle). Each run is one line in the command log: the mod, the command (secrets
+  closing for being idle); if Deckhand crashes, its next start stops the commands left running. Each run is one line in the command log: the mod, the command (secrets
   redacted), the folder, the exit and how long it took, and `killed: the core quit` for one that
   Deckhand's quit stopped; never its output. A
   command that times out does not count as one of the mod's errors. Example:

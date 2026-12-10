@@ -85,6 +85,11 @@ SETTING_SECTION_NAMES := [Setting_Section]string {
 	.Project       = "This project",
 }
 
+// More words a search finds a section by: its former names (Harnesses & Accounts was Coding agents).
+SETTING_SECTION_KEYWORDS := #partial [Setting_Section]string {
+	.Agents = "coding agents",
+}
+
 // What a setting's control is.
 Setting_Kind :: enum u8 {
 	Switch, // on and off
@@ -411,7 +416,7 @@ settings_search :: proc(query: string, rows: []Settings_File_Row = nil, deep := 
 		choices := make([dynamic]string, context.temp_allocator)
 		for c in s.choices do append(&choices, c.name)
 		names := strings.join(choices[:], " ", context.temp_allocator)
-		if sc, ok := settings_match(words, {setting_label(&s), s.keywords, s.hint, names, s.card, SETTING_SECTION_NAMES[s.section]}); ok {
+		if sc, ok := settings_match(words, {setting_label(&s), s.keywords, s.hint, names, s.card, SETTING_SECTION_NAMES[s.section], SETTING_SECTION_KEYWORDS[s.section]}); ok {
 			append(&out, Settings_Hit{kind = .Setting, setting = &s, section = s.section, card = s.card, score = sc, order = i})
 		}
 	}
@@ -426,13 +431,13 @@ settings_search :: proc(query: string, rows: []Settings_File_Row = nil, deep := 
 			// a list's row: its own words, and its setting's
 			st := setting_for_row(r.path)
 			extra := st != nil ? strings.concatenate({setting_label(st), " ", st.keywords}, context.temp_allocator) : ""
-			if sc, ok := settings_match(words, {r.label, r.detail, group, extra}); ok {
+			if sc, ok := settings_match(words, {r.label, r.detail, group, extra, SETTING_SECTION_KEYWORDS[sec]}); ok {
 				append(&out, Settings_Hit{kind = .Row, setting = st, row = r, section = sec, card = card, score = sc, order = len(SETTINGS) + i})
 			}
 			continue
 		}
 		base := filepath.base(r.path)
-		if sc, ok := settings_match(words, {r.label, base, r.detail, group, fs_display(r.path), card, SETTING_SECTION_NAMES[sec], "file"}, base); ok {
+		if sc, ok := settings_match(words, {r.label, base, r.detail, group, fs_display(r.path), card, SETTING_SECTION_NAMES[sec], SETTING_SECTION_KEYWORDS[sec], "file"}, base); ok {
 			append(&out, Settings_Hit{kind = .File, row = r, section = sec, card = card, score = sc, order = len(SETTINGS) + i})
 		}
 	}
@@ -450,7 +455,7 @@ settings_search :: proc(query: string, rows: []Settings_File_Row = nil, deep := 
 			if r.label == "" do r.label = cwd != "" && strings.has_prefix(f, cwd) ? f[len(cwd) + 1:] : filepath.base(f)
 			sec, card, _ := settings_group_section(r.group)
 			base := filepath.base(f)
-			if sc, ok := settings_match(words, {r.label, base, fs_display(f), card, SETTING_SECTION_NAMES[sec], "file"}, base); ok {
+			if sc, ok := settings_match(words, {r.label, base, fs_display(f), card, SETTING_SECTION_NAMES[sec], SETTING_SECTION_KEYWORDS[sec], "file"}, base); ok {
 				append(&out, Settings_Hit{kind = .File, row = r, section = sec, card = card, score = sc, order = len(SETTINGS) + len(list) + i})
 			}
 		}

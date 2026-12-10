@@ -9,7 +9,7 @@ package main
 //     Every Install or Update shows its exact command before the click; a layout Deckhand does not
 //     run (nix, mise, unknown, an npm folder that needs sudo) gets Copy instead. A run shows below
 //     the cards in a terminal: its output live, how it ended, Close.
-//   - The Settings page's Harnesses & Accounts rows: the same states as rows; Install… and Update… open the
+//   - The Settings page's Harnesses & Accounts section: the same states as rows; Install… and Update… open the
 //     sheet at that step (one place runs installs).
 
 import "core:fmt"
@@ -372,7 +372,7 @@ harness_step_event :: proc(e: ^sapp.Event) -> bool {
 	return true
 }
 
-// ---- the Settings page's Harnesses & Accounts rows ----
+// ---- the Settings page's Harnesses & Accounts section ----
 
 // A Harnesses & Accounts row's button: the sheet's checklist. False: not such a row.
 harness_settings_button :: proc(path: string) -> bool {

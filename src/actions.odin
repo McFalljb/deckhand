@@ -1025,7 +1025,7 @@ ACTIONS := [?]Action {
 		core.files_path_changed(ad)
 		for d in core.files_cached_dirs(ad) do core.files_path_changed(d)
 		if cwd := core.settings_project_cwd(); cwd != "" do core.fs_model_changed(strings.concatenate({cwd, "/.pi"}, context.temp_allocator))
-		core.harness_checklist_refresh() // the Harnesses & Accounts rows looks again (ui_harness.odin)
+		core.harness_checklist_refresh() // the Harnesses & Accounts rows look again (ui_harness.odin)
 		core.settings_gen += 1
 	}},
 	{id = "reveal_file", label = "Reveal in Finder", make = proc() -> (core.Command, bool) {

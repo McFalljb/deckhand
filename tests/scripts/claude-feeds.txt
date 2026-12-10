@@ -61,10 +61,16 @@ assert_finished data.background.1.label watch CI
 type !sub-work
 key enter
 waitstate 8000 open_sessions.0.tabs.1.turn idle
+# its card: the kind, Running, what it was asked to do, its current tool and its todos as chips
 eventually
-assert_drawn ● Plan
-assert_drawn · Read
 assert_drawn Plan the migration
+assert_state open_sessions.0.tabs.1.panels.0.panel subagents
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.title Plan
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.subtitle Plan the migration
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.badge Running
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.chips.0.label Read
+assert_state open_sessions.0.tabs.1.panels.0.rows.1.chips.1.label Todos 1/3
+assert_drawn Running
 assert_drawn Todos 1/3
 assert_drawn ▸ Drafting the steps
 shot claude-feeds/subagent

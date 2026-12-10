@@ -124,19 +124,27 @@ key enter
 waitstate 15000 open_sessions.0.tabs.3.turn idle
 waitstate 5000 open_sessions.0.tabs.3.panels.0.panel subagents
 assert_state open_sessions.0.tabs.3.panels.0.rows.0.text Subagents · 1 running
-assert_state open_sessions.0.tabs.3.panels.0.rows.2.text   Find the config files
+# its card: the kind, what it was asked to do (the Agent call's description), Running
+assert_state open_sessions.0.tabs.3.panels.0.rows.1.title Explore
+assert_state open_sessions.0.tabs.3.panels.0.rows.1.subtitle Find the config files
+assert_state open_sessions.0.tabs.3.panels.0.rows.1.badge Running
+assert_state open_sessions.0.tabs.3.panels.0.rows.# 2
 assert_state open_sessions.0.tabs.0.panels.# 0
 wait 300
 assert_drawn Fixing the header
 assert_drawn Find the config files
+assert_drawn Running
 shot claude/panels
 type !agent-done
 key enter
 waitstate 15000 open_sessions.0.tabs.3.turn idle
-# done (its row also says how long it ran: "✓ Explore · 2s")
+# done: its card says Done (and how long it ran)
 waitstate 5000 open_sessions.0.tabs.3.panels.0.rows.0.text Subagents
+assert_state open_sessions.0.tabs.3.panels.0.rows.1.title Explore
+assert_state open_sessions.0.tabs.3.panels.0.rows.1.badge Done
 wait 300
-assert_drawn ✓ Explore
+assert_drawn Explore
+assert_drawn Done
 # the pi tab's right column: pi's own (nothing from Claude)
 clickid tab 0
 eventually

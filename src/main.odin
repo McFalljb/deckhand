@@ -569,6 +569,7 @@ frame :: proc "c" () {
 	if panel_timer_tick() do app.redraw = true // structured panel 1 Hz timer or async error toast (ui_panel.odin)
 	if investigate_tick() do app.redraw = true // on-demand problem investigation finished (palette.odin)
 	if project_search_tick() do app.redraw = true // background project search results arrived (project_search.odin)
+	if md_images_tick() do app.redraw = true // Markdown images decoded off the main thread (markdown_view.odin)
 	if atlas_page_tick() do app.redraw = true // Atlas async separate-core loads arrived or timed out (ui_atlas_ops.odin)
 	if ui_async_tick() do app.redraw = true // non-blocking settings, browser, annotate and job-sheet replies (client_async.odin)
 	holder_ask_tick() // a session holder from another build: asked once (below)
@@ -671,6 +672,7 @@ frame :: proc "c" () {
 	app.redraw = font_frame_done() || md_texture_redraw // atlas changed or a Markdown texture needs alt text
 	md_texture_redraw = false
 	images_frame_done() // closed or reloaded image tabs' textures (image_view.odin)
+	md_images_frame_done() // queued Markdown image decodes of tabs not drawn: not on a screen (markdown_view.odin)
 	if t != nil do t.changed = false
 	for x in views_on_screen() do x.changed = false // every pane's terminal was drawn
 	if v := peek_view(); v != nil do v.changed = false // (looked up again: a pump since may have dropped it)
@@ -1938,6 +1940,7 @@ cleanup :: proc "c" () {
 		confirm_bar_reset()
 		ui_async_shutdown()
 		project_search_shutdown()
+		md_images_shutdown()
 		cw.sock_flush(client.sock)
 		browser_shutdown()
 		app_shutdown()
@@ -1966,6 +1969,7 @@ cleanup :: proc "c" () {
 	confirm_bar_reset()
 	ui_async_shutdown() // pending window async ops (client_async.odin)
 	project_search_shutdown() // background search worker & heap results (project_search.odin)
+	md_images_shutdown() // the Markdown image worker & its queued files and pictures (markdown_view.odin)
 	sgl.shutdown()
 	sg.shutdown()
 	if autotest.failures > 0 do os.exit(1)

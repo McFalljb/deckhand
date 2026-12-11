@@ -50,8 +50,7 @@ mm_replica :: proc(project_id, session_id: u64, tabs: int) -> State {
 
 @(private = "file")
 mm_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_reset()
 	append(&state.projects, Project{id = new_id(), group = .Projects, cwd = "/Users/me/local", label = "local"})
 	s := Open_Session{id = new_id(), project_id = state.projects[0].id, pi_session_id = strings.clone("local-1"), cwd = strings.clone("/Users/me/local"), restored = true}
 	append(&s.tabs, Tab{id = new_id(), kind = Shell_Tab{}, title = strings.clone("sh"), status = .Running})
@@ -236,8 +235,7 @@ rv_replica :: proc() -> State {
 
 @(private = "file")
 rv_on_screen :: proc(r: ^State, m: ^Machine_Mirror) -> u64 {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_reset()
 	state.machines = make([]Machine_View, 1)
 	state.machines[0] = {no = 3, name = "nuc", status = .Online}
 	mirror_merge(3, r, m)

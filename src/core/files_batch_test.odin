@@ -131,13 +131,14 @@ files_type_to_select_match :: proc(t: ^testing.T) {
 // A clean State with one project in a fresh temp folder (real path) and a fake Trash (a rename to
 // .trashed; one name may be made to fail).
 @(private = "file")
-bsetup :: proc(tag: string) -> string {
-	state = State{}
-	dir := fmt.tprintf("%s/dhx-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(dir)
-	dir = fs_real(dir, context.allocator)
+bsetup :: proc(t: ^testing.T, tag: string) -> string {
+	tk_state(t)
+	dir := strings.clone(tk_dir(t, fmt.tprintf("dhx-%s", tag)))
 	append(&state.projects, Project{id = new_id(), cwd = dir, label = "proj"})
 	batch_fail = ""
+	@(static) saved: type_of(fs_trash_fn)
+	saved = fs_trash_fn
+	testing.cleanup(t, proc(_: rawptr) {fs_trash_fn = saved}, nil)
 	fs_trash_fn = proc(path: string) -> bool {
 		if batch_fail != "" && strings.has_suffix(path, batch_fail) do return false
 		return os.rename(path, fmt.tprintf("%s.trashed", path)) == nil
@@ -158,10 +159,7 @@ bwrite :: proc(dir, rel: string) {
 @(test)
 delete_batch_checks_every_path_first :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchcheck")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchcheck")
 	for f in ([]string{"a.txt", "b.txt", "src/x.txt", ".git/config"}) do bwrite(dir, f)
 	UI :: Caller{kind = .UI}
 	a, b := fmt.tprintf("%s/a.txt", dir), fmt.tprintf("%s/b.txt", dir)
@@ -179,8 +177,7 @@ delete_batch_checks_every_path_first :: proc(t: ^testing.T) {
 	r := run_command(Delete_Path{paths = {a, fmt.tprintf("%s/src", dir)}}, UI)
 	testing.expectf(t, !r.ok && strings.contains(r.error, "build shell") && os.exists(a), "running tab: %q", r.error)
 	// a credential place, for anyone but the user here (pi's agent folder)
-	tk_env_keep(t, "PI_CODING_AGENT_DIR")
-	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/agent", dir))
+	tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/agent", dir))
 	bwrite(dir, "agent/auth.json")
 	state.settings.confirm[.Control][.Delete] = .Auto
 	r = run_command(Delete_Path{paths = {a, fmt.tprintf("%s/agent/auth.json", dir)}}, Caller{kind = .Control})
@@ -195,10 +192,7 @@ delete_batch_checks_every_path_first :: proc(t: ^testing.T) {
 @(test)
 delete_batch_nested_once :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchnest")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchnest")
 	for f in ([]string{"a.txt", "src/x.txt", "src/deep/y.txt", "srcfile"}) do bwrite(dir, f)
 	src := fmt.tprintf("%s/src", dir)
 	plan, err := fs_delete_plan({fmt.tprintf("%s/src/deep/y.txt", dir), fmt.tprintf("%s/a.txt", dir), src, fmt.tprintf("%s/src/x.txt", dir), fmt.tprintf("%s/a.txt", dir), fmt.tprintf("%s/srcfile", dir)}, Caller{kind = .UI})
@@ -209,10 +203,7 @@ delete_batch_nested_once :: proc(t: ^testing.T) {
 @(test)
 delete_batch_one_confirmation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchconfirm")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchconfirm")
 	for f in ([]string{"a.txt", "b.txt", "src/x.txt"}) do bwrite(dir, f)
 	UI :: Caller{kind = .UI}
 	paths := []string{fmt.tprintf("%s/a.txt", dir), fmt.tprintf("%s/b.txt", dir), fmt.tprintf("%s/src", dir), fmt.tprintf("%s/src/x.txt", dir)}
@@ -273,10 +264,7 @@ delete_batch_wire :: proc(t: ^testing.T) {
 @(test)
 delete_batch_summary_folders_first_and_bounded :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchsum")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchsum")
 	UI :: Caller{kind = .UI}
 	names := []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "src/k", "docs/k", ".github/k"}
 	for f in names do bwrite(dir, f)
@@ -327,10 +315,7 @@ delete_batch_summary_folders_first_and_bounded :: proc(t: ^testing.T) {
 @(test)
 delete_batch_rechecks_before_each_move :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchre")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchre")
 	bwrite(dir, "a.txt")
 	bwrite(dir, "src/x.txt")
 	batch_dir = dir
@@ -358,10 +343,7 @@ batch_dir: string
 @(test)
 delete_batch_merges_by_the_real_file :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("batchcase")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "batchcase")
 	bwrite(dir, "src/x.txt")
 	bwrite(dir, "a.txt")
 	if !os.exists(fmt.tprintf("%s/SRC", dir)) do return // a volume that keeps case: nothing to merge
@@ -377,10 +359,7 @@ delete_batch_merges_by_the_real_file :: proc(t: ^testing.T) {
 @(test)
 fs_check_nested_project_root_user_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved := fs_trash_fn
-	defer fs_trash_fn = saved
-	dir := bsetup("nestroot")
-	defer {os.remove_all(dir); state = State{}}
+	dir := bsetup(t, "nestroot")
 	inner := fmt.tprintf("%s/inner", dir)
 	bwrite(dir, "inner/x.txt")
 	bwrite(dir, "dest/keep.txt")

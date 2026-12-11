@@ -51,6 +51,16 @@ sp_find_profile :: proc(o: json.Object, role: string) -> (json.Object, bool) {
 	return nil, false
 }
 
+
+// home is the customization home until t ends.
+sp_custom_home :: proc(t: ^testing.T, home: string) {
+	heap := runtime.heap_allocator()
+	testing.cleanup(t, proc(p: rawptr) {
+		customization_home_override = (^string)(p)^
+		free(p, runtime.heap_allocator())
+	}, new_clone(customization_home_override, heap))
+	customization_home_override = home
+}
 @(test)
 subagent_profiles_frontmatter_and_defaults :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -108,11 +118,9 @@ subagent_profiles_get_set_cas_reset_and_auth :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-crud")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	ui := Caller{kind = .UI}
 	panel := Caller{kind = .Panel, tab_id = 7}
@@ -213,14 +221,12 @@ subagent_profiles_symlink_and_custom_discovery :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-sym")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	os.make_directory_all(fmt.tprintf("%s/instructions/agents", env.notes))
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent/agents", fake_home))
 	os.make_directory_all(fmt.tprintf("%s/.claude/agents", fake_home))
 	os.make_directory_all(fmt.tprintf("%s/.gemini/agents", fake_home))
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	// Plant symlinked worker.md pointing to an outside file
 	outside := fmt.tprintf("%s/outside.md", env.root)
@@ -774,11 +780,9 @@ subagent_profiles_structured_patch_and_custom_managed :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-patch-custom")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	ui := Caller{kind = .UI}
 
@@ -858,11 +862,9 @@ subagent_claude_yaml_injection_and_readonly_escalation_and_cap :: proc(t: ^testi
 	env := ir_env_begin(t, "subprof-sec-cap")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	ui := Caller{kind = .UI}
 
@@ -927,11 +929,9 @@ subagent_profiles_create_clone_delete_templates_and_project_scope :: proc(t: ^te
 	env := ir_env_begin(t, "subprof-crud-v2")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	ui := Caller{kind = .UI}
 	panel := Caller{kind = .Panel, tab_id = 7}
@@ -1060,11 +1060,9 @@ subagent_profiles_five_harness_discovery_shadowing_and_adopt :: proc(t: ^testing
 	env := ir_env_begin(t, "subprof-5h-adopt")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	// Seed all 5 global native roots + decoys (skills/**, .chain.md, ~/.gemini/agents/ignored.md)
 	dirs := []string{
@@ -1209,11 +1207,9 @@ subagent_profiles_drift_lint_checks :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-drift-lint")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fmt.tprintf("%s/.pi/agent/agents", fake_home))
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	gdir := fmt.tprintf("%s/instructions/agents", env.notes)
 	pdir := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
@@ -1269,11 +1265,9 @@ subagent_profiles_adopt_all_scoping_and_nested_docs :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-adopt-scope")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	// Register a second local project B alongside env.proj_dir (Project A)
 	proj_b_dir := fmt.tprintf("%s/proj-b", env.root)
@@ -1339,11 +1333,9 @@ subagent_profiles_get_caller_project_isolation :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-caller-iso")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	proj_b_dir := fmt.tprintf("%s/proj-b", env.root)
 	_ = os.make_directory_all(proj_b_dir)
@@ -1410,11 +1402,9 @@ subagent_adoption_restore_symlink_ancestor_guard :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-restore-sym")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	_ = os.make_directory_all(fmt.tprintf("%s/.claude/agents", env.proj_dir))
 	src := fmt.tprintf("%s/.claude/agents/sym-agent.md", env.proj_dir)
@@ -1482,11 +1472,9 @@ subagent_parse_codex_toml_unicode_quotes_and_unterminated :: proc(t: ^testing.T)
 
 	env := ir_env_begin(t, "subprof-bad-toml")
 	defer ir_env_end(&env)
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fmt.tprintf("%s/.codex/agents", fake_home))
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	bad_toml := fmt.tprintf("%s/.codex/agents/broken-codex.toml", fake_home)
 	_ = os.write_entire_file(bad_toml, transmute([]u8)raw_unterm_dbl)
@@ -1505,19 +1493,14 @@ subagent_drift_lint_bounds_per_root :: proc(t: ^testing.T) {
 	env := ir_env_begin(t, "subprof-lint-cap")
 	defer ir_env_end(&env)
 
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 
 	pdir := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
 	_ = os.make_directory_all(pdir)
 	for i in 0 ..< 70 {
-		_ = os.write_entire_file(
-			fmt.tprintf("%s/a-%02d.md", pdir, i),
-			transmute([]u8)string("---\nmode: writer\n---\nBody.\n"),
-		)
+		tk_write(fmt.tprintf("%s/a-%02d.md", pdir, i), "---\nmode: writer\n---\nBody.\n")
 	}
 
 	d := sp_parse_obj(t, run_command(Rule_Drift_Lint{}, Caller{kind = .UI}))

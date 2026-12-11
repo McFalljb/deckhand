@@ -14,9 +14,7 @@ import "core:time"
 
 @(test)
 web_view_section :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
+	context.allocator = tk_state(t)
 	p := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-view-alpha"}
 	append(&state.projects, p)
 	s := Open_Session{id = new_id(), project_id = p.id, pi_session_id = "pi-alpha", cwd = p.cwd}
@@ -88,10 +86,7 @@ web_view_section :: proc(t: ^testing.T) {
 // a change of what is installed computes the section again.
 @(test)
 web_view_new_choices_section :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	// never the developer's own Claude or Codex folders
 	tk_env_keep(t, "HOME")
 	home := tk_dir(t, "deckhand-web-new")
@@ -156,10 +151,7 @@ web_view_new_choices_section :: proc(t: ^testing.T) {
 // hot-reload bars once for every tab of their harness; another machine's tabs none.
 @(test)
 web_view_bars_section :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	p := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-bars"}
 	append(&state.projects, p)
 	s := Open_Session{id = new_id(), project_id = p.id, pi_session_id = "pi-bars", cwd = p.cwd}
@@ -204,10 +196,7 @@ web_view_bars_section :: proc(t: ^testing.T) {
 // browser's. Show hidden stays one setting.
 @(test)
 web_view_own_filter :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	defer web_filters_reset()
 	a := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-filter-alpha"}
 	b := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-filter-beta"}
@@ -260,10 +249,7 @@ web_view_own_filter :: proc(t: ^testing.T) {
 // installed, or Atlas open or running), so a phone can start it (start_home) with no Home yet.
 @(test)
 web_view_atlas_offered :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	defer harness_installed_probe[.Pi] = nil
 	atlas :: proc() -> string {
 		secs := state_sections(&state)
@@ -284,10 +270,7 @@ web_view_atlas_offered :: proc(t: ^testing.T) {
 // still queued when another browser (or the window) takes the view never lands on that one.
 @(test)
 web_view_filter_is_the_senders :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	defer web_filters_reset()
 	a := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-sender-alpha"}
 	b := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-sender-beta"}
@@ -377,10 +360,7 @@ web_view_status_table :: proc(t: ^testing.T) {
 
 	// and as a browser gets them: webst:<session>, each tab's [dot, mark, progress], and the tab
 	// the session's row shows (the strongest, the first of equals)
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	p := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-view-status"}
 	append(&state.projects, p)
 	s := Open_Session{id = new_id(), project_id = p.id, pi_session_id = "pi-status", cwd = p.cwd}
@@ -421,10 +401,7 @@ web_view_status_table :: proc(t: ^testing.T) {
 @(test)
 web_view_status_none :: proc(t: ^testing.T) {
 	// a session with nothing to show: from 0, every tab idle
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	s := Open_Session{id = new_id(), pi_session_id = "pi-quiet"}
 	append(&s.tabs, Tab{id = new_id(), kind = Shell_Tab{}, prog = {progress = -1}})
 	append(&s.tabs, Tab{id = new_id(), kind = Pi_Tab{}, agent = .Idle})
@@ -440,10 +417,7 @@ web_view_status_none :: proc(t: ^testing.T) {
 // projects; sidebar_projects and web_view_cached handle 500+ missing projects accurately.
 @(test)
 project_display_cached_and_many_missing :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 
 	p_clash_a := Project{id = new_id(), group = .Projects, cwd = "/work/a/app", label = "~/work/a/app"}
 	p_clash_b := Project{id = new_id(), group = .Projects, cwd = "/work/b/app", label = "~/work/b/app"}
@@ -515,11 +489,8 @@ web_view_atlas_files_dir :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
 	old_state := state
-	old_root := home_root
-	defer {
-		state = old_state
-		home_root = old_root
-	}
+	tk_home_keep(t)
+	defer state = old_state
 	state = State{}
 	dir := fmt.tprintf("/tmp/deckhand-web-view-atlas-%d", os.get_pid())
 	main_dir := fmt.tprintf("%s/main", dir)

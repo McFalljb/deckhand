@@ -114,18 +114,10 @@ fnm_multishell_resolved :: proc(t: ^testing.T) {
 	testing.expect_value(t, harness_real_dir(""), "")
 
 	// found on a PATH that has the per-shell folder: the install is what is kept
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator))
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	old_cbin := strings.clone(os.get_env("DECKHAND_CLAUDE_BIN", context.temp_allocator))
-	defer {
-		os.set_env("PATH", old_path)
-		os.set_env("HOME", old_home)
-		os.set_env("DECKHAND_CLAUDE_BIN", old_cbin)
-		harness_recheck(.Claude)
-	}
-	os.unset_env("DECKHAND_CLAUDE_BIN")
-	os.set_env("HOME", fmt.tprintf("%s/nohome", d))
-	os.set_env("PATH", fmt.tprintf("%s/bin:/usr/bin:/bin", multi))
+	testing.cleanup(t, proc(_: rawptr) {harness_recheck(.Claude)}, nil) // after the environment is back
+	tk_env_unset(t, "DECKHAND_CLAUDE_BIN")
+	tk_env(t, "HOME", fmt.tprintf("%s/nohome", d))
+	tk_env(t, "PATH", fmt.tprintf("%s/bin:/usr/bin:/bin", multi))
 	harness_installed_probe[.Claude] = nil
 	harness_recheck(.Claude)
 	path, ok := harness_installed(.Claude)
@@ -172,18 +164,7 @@ volta_shim_versions :: proc(t: ^testing.T) {
 // of the path its start decided (not a cached one), for Codex, Claude Code and pi alike.
 @(test)
 tab_cmd_names_the_checked_binary :: proc(t: ^testing.T) {
-	saved_cmds := [3]string{os.get_env("DECKHAND_CMD", context.temp_allocator), os.get_env("DECKHAND_CLAUDE_CMD", context.temp_allocator), os.get_env("DECKHAND_CODEX_CMD", context.temp_allocator)}
-	saved_script := os.get_env("DECKHAND_SCRIPT", context.temp_allocator)
-	defer {
-		os.set_env("DECKHAND_CMD", saved_cmds[0])
-		os.set_env("DECKHAND_CLAUDE_CMD", saved_cmds[1])
-		os.set_env("DECKHAND_CODEX_CMD", saved_cmds[2])
-		os.set_env("DECKHAND_SCRIPT", saved_script)
-	}
-	os.unset_env("DECKHAND_CMD")
-	os.unset_env("DECKHAND_CLAUDE_CMD")
-	os.unset_env("DECKHAND_CODEX_CMD")
-	os.unset_env("DECKHAND_SCRIPT")
+	for v in ([]string{"DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "DECKHAND_CODEX_CMD", "DECKHAND_SCRIPT"}) do tk_env_unset(t, v)
 	testing.expect_value(t, codex_tab_cmd("/v/new/bin/codex"), strings.concatenate({"_dh_found='/v/new/bin'; ", CODEX_TAB_CMD}, context.temp_allocator))
 	testing.expect_value(t, claude_tab_cmd("/v/new/bin/claude"), strings.concatenate({"_dh_found='/v/new/bin'; ", CLAUDE_TAB_CMD}, context.temp_allocator))
 	testing.expect_value(t, pi_tab_cmd("/v/new/bin/pi"), strings.concatenate({"_dh_found='/v/new/bin'; ", PI_TAB_CMD}, context.temp_allocator))

@@ -9,8 +9,10 @@ import "core:testing"
 import "core:time"
 
 @(private = "file")
-mod_test_setup :: proc(t: ^testing.T, tag: string, no_spawn := true) -> string {
+// A mods folder for t, mods on; mod_test_teardown when t ends (own_teardown: the test calls it).
+mod_test_setup :: proc(t: ^testing.T, tag: string, no_spawn := true, own_teardown := false) -> string {
 	dir := tk_dir(t, tag)
+	if !own_teardown do testing.cleanup(t, proc(_: rawptr) {mod_test_teardown()}, nil)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = no_spawn)
 	state.settings.mods_enabled = true
@@ -91,7 +93,6 @@ mod_isolation_policy_and_host_binary_location :: proc(t: ^testing.T) {
 
 	// Host binary resolution NEVER loads from <data_dir>
 	dir := mod_test_setup(t, "binloc")
-	defer mod_test_teardown()
 	fake_in_data := fmt.tprintf("%s/deckhand-mod-host", dir)
 	_ = os.write_entire_file(fake_in_data, transmute([]u8)string("#!/bin/sh\n"))
 	found := mod_host_bin_find(context.temp_allocator)
@@ -101,7 +102,6 @@ mod_isolation_policy_and_host_binary_location :: proc(t: ^testing.T) {
 @(test)
 mod_propose_safety_dial_and_user_protection :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "dial")
-	defer mod_test_teardown()
 
 	disp_toml := "id = \"disp_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
 	elev_toml := "id = \"elev_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"run_process\"]\n"
@@ -162,7 +162,6 @@ mod_propose_safety_dial_and_user_protection :: proc(t: ^testing.T) {
 @(test)
 mod_crash_pause_and_core_idle_facts :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "crash")
-	defer mod_test_teardown()
 
 	// Create a valid display-only mod on disk, then simulate startup after crash.
 	toml := "id = \"resume_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -209,7 +208,6 @@ mod_crash_pause_and_core_idle_facts :: proc(t: ^testing.T) {
 @(test)
 mod_crash_pause_resume_with_zero_mods_and_hc_previous_crash :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "crash-zero")
-	defer mod_test_teardown()
 
 	// Simulate fresh core restart after a crash with ZERO Lua mods installed and hc.previous == "crash".
 	saved_prev := hc.previous
@@ -238,7 +236,6 @@ mod_crash_pause_resume_with_zero_mods_and_hc_previous_crash :: proc(t: ^testing.
 @(test)
 mod_blame_auto_disable_and_failed_reload :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "blame")
-	defer mod_test_teardown()
 
 	toml := "id = \"flaky\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
 	r := run_command(Mod_Propose{id = "flaky", manifest_toml = toml, init_lua = "return 1\n"}, {kind = .UI})
@@ -267,7 +264,6 @@ mod_blame_auto_disable_and_failed_reload :: proc(t: ^testing.T) {
 @(test)
 mod_action_security_proof_ui_only_emits_event :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "secproof")
-	defer mod_test_teardown()
 
 	// Non-mod caller cannot call mod_register_action
 	r_bad := run_command(Mod_Register_Action{action_id = "run", title = "Run"}, {kind = .UI})
@@ -318,7 +314,6 @@ mod_prompt_test_fin: string
 @(test)
 mod_ui_prompt_no_window_cancel_accept_timeout :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "prompt")
-	defer mod_test_teardown()
 
 	mod_caller := Caller{kind = .Mod, mod_id = "prompter", mod_caps = {.Display}}
 
@@ -386,7 +381,6 @@ mod_ui_prompt_no_window_cancel_accept_timeout :: proc(t: ^testing.T) {
 @(test)
 mod_shared_host_crash_third_error_no_uaf :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "crashuaf")
-	defer mod_test_teardown()
 
 	toml1 := "id = \"m1\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
 	toml2 := "id = \"m2\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -426,7 +420,6 @@ mod_shared_host_crash_third_error_no_uaf :: proc(t: ^testing.T) {
 @(test)
 mod_reload_preserves_approval_and_disk_provenance :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "reloadgate")
-	defer mod_test_teardown()
 
 	// 1. Under Strict, agent proposes elevated mod -> Pending -> mod_reload{id} MUST keep it Pending!
 	state.settings.dial_mods = .Strict
@@ -459,7 +452,6 @@ mod_reload_preserves_approval_and_disk_provenance :: proc(t: ^testing.T) {
 @(test)
 mod_revert_shared_host_keeps_revoked :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "revertshared")
-	defer mod_test_teardown()
 
 	toml_a := "id = \"mod_a\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
 	toml_b := "id = \"mod_b\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -501,7 +493,7 @@ mod_host_e2e_real_binary_roundtrip :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)
 	if !bin_ok do return
 
-	dir := mod_test_setup(t, "e2e", no_spawn = false)
+	dir := mod_test_setup(t, "e2e", no_spawn = false, own_teardown = true)
 	defer {
 		mod_test_teardown()
 		socket_stop()
@@ -590,7 +582,6 @@ deck.action({
 @(test)
 mod_reload_all_keeps_holds_and_syntax_error_keeps_approved :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "reloadallholds")
-	defer mod_test_teardown()
 
 	toml_a := "id = \"hold_dis\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
 	toml_b := "id = \"hold_blm\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -628,7 +619,6 @@ mod_reload_all_keeps_holds_and_syntax_error_keeps_approved :: proc(t: ^testing.T
 @(test)
 mod_holds_and_revert_persist_across_restart :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "persist")
-	defer mod_test_teardown()
 
 	toml_d := "id = \"m_dis\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
 	toml_b := "id = \"m_blm\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -672,7 +662,6 @@ mod_holds_and_revert_persist_across_restart :: proc(t: ^testing.T) {
 @(test)
 mod_approve_hash_guard_and_approved_source_in_config :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "hashsrc")
-	defer mod_test_teardown()
 
 	state.settings.dial_mods = .Strict
 	toml := "id = \"guarded\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
@@ -712,7 +701,6 @@ mod_approve_hash_guard_and_approved_source_in_config :: proc(t: ^testing.T) {
 @(test)
 mod_hold_survives_agent_propose_and_dir_delete_recreate :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "holdsticky")
-	defer mod_test_teardown()
 
 	state.settings.dial_mods = .Free
 	toml := "id = \"sticky\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
@@ -751,7 +739,6 @@ mod_hold_survives_agent_propose_and_dir_delete_recreate :: proc(t: ^testing.T) {
 @(test)
 mod_corrupt_state_file_quarantined_and_fails_closed :: proc(t: ^testing.T) {
 	dir := mod_test_setup(t, "corruptstate")
-	defer mod_test_teardown()
 
 	// Install a valid display-only mod on disk
 	mod_dir := fmt.tprintf("%s/mods/auto_mod", dir)
@@ -795,7 +782,7 @@ mod_host_e2e_crash_error_reset_and_subscribe_replay_buffer :: proc(t: ^testing.T
 
 	// Part A: verify report_ok_pending starts true on a freshly started host so a successful
 	// handler resets prior crash-induced error_count to 0!
-	_ = mod_test_setup(t, "e2ereset", no_spawn = false)
+	_ = mod_test_setup(t, "e2ereset", no_spawn = false, own_teardown = true)
 	defer {
 		mod_test_teardown()
 		socket_stop()
@@ -1083,7 +1070,7 @@ mod_held_with_pending_update_enable_vs_approve_and_utf8 :: proc(t: ^testing.T) {
 	testing.expect(t, mod_validate_lua_source("local s = \"\xff\"") != "", "invalid UTF-8 must be rejected")
 
 	old_state := state
-	tmp_dir := mod_test_setup(t, "held-pending", no_spawn = true)
+	tmp_dir := mod_test_setup(t, "held-pending", own_teardown = true)
 	defer {
 		mod_test_teardown()
 		ledger_reset()

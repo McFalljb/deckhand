@@ -4,7 +4,6 @@ package core
 // unchanged folder answers same with no entries; a change in the folder answers in full. Old
 // callers (no since) get the entries as before, with the hash added.
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -14,10 +13,7 @@ import "core:testing"
 
 @(test)
 list_dir_since_same_until_changed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	tmpl := strings.clone_to_cstring(fmt.tprintf("%s/ld-XXXXXX", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")), context.temp_allocator)
 	proj := fs_real(fmt.tprintf("%s/p,\"q", string(posix.mkdtemp(([^]u8)(tmpl))))) // a comma and a quote in the path
 	os.make_directory_all(fmt.tprintf("%s/src", proj))

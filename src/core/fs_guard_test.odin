@@ -13,11 +13,9 @@ import "core:time"
 
 // A clean State with one project in a fresh temp folder (real path).
 @(private = "file")
-gsetup :: proc(tag: string) -> string {
-	state = State{}
-	dir := fmt.tprintf("%s/dhx-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(dir)
-	dir = fs_real(dir, context.allocator)
+gsetup :: proc(t: ^testing.T, tag: string) -> string {
+	tk_state(t)
+	dir := strings.clone(tk_dir(t, fmt.tprintf("dhx-%s", tag)))
 	append(&state.projects, Project{id = new_id(), cwd = dir, label = "proj"})
 	return dir
 }
@@ -35,8 +33,7 @@ listed :: proc(dir, name: string) -> bool {
 @(test)
 fs_rename_case_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("case")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "case")
 	UI :: Caller{kind = .UI}
 	gwrite(fmt.tprintf("%s/readme.md", dir))
 	err := fs_rename(fmt.tprintf("%s/readme.md", dir), fmt.tprintf("%s/README.md", dir), UI)
@@ -67,8 +64,7 @@ agent_in :: proc(t: ^testing.T, dir: string) -> (agent: string) {
 @(test)
 fs_rename_keeps_credential_names :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("cred")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "cred")
 	// a credential by its name only (Claude's account file's backup; no place around it)
 	os.make_directory_all(fmt.tprintf("%s/sub", dir))
 	bak := fmt.tprintf("%s/sub/.claude.json.backup", dir)
@@ -105,8 +101,7 @@ fs_rename_keeps_credential_names :: proc(t: ^testing.T) {
 @(test)
 fs_guard_running_tab_folder :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("busy")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "busy")
 	saved := fs_trash_fn
 	defer fs_trash_fn = saved
 	fs_trash_fn = proc(path: string) -> bool {return os.rename(path, fmt.tprintf("%s.trashed", path)) == nil}
@@ -172,8 +167,7 @@ fs_trash_xdg_home_trash :: proc(t: ^testing.T) {
 	testing.expect(t, os.is_dir(fmt.tprintf("%s/data/Trash/files/dir/sub", scratch)), "a folder")
 	testing.expect_value(t, trash_xdg(fmt.tprintf("%s/work/gone", scratch)), "no such file or folder")
 	// fs_delete says why the platform's Trash refused (another disk), and deletes nothing
-	dir := gsetup("xdgdel")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "xdgdel")
 	saved := fs_trash_fn
 	defer fs_trash_fn = saved
 	fs_trash_fn = proc(path: string) -> bool {fs_trash_why = TRASH_OTHER_DISK; return false}
@@ -213,8 +207,7 @@ files_new_row_place :: proc(t: ^testing.T) {
 @(test)
 fs_credential_names_ignore_case :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("credcase")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "credcase")
 	agent := agent_in(t, dir)
 	testing.expect(t, settings_credential(fmt.tprintf("%s/AUTH.JSON", agent)), "AUTH.JSON")
 	testing.expect(t, settings_credential(fmt.tprintf("%s/Models-Store.Json", agent)), "Models-Store.Json")
@@ -239,8 +232,7 @@ fs_credential_names_ignore_case :: proc(t: ^testing.T) {
 @(test)
 fs_env_files_are_ordinary :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("envok")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "envok")
 	for n in ([]string{".env", ".env.local", ".ENV"}) do testing.expect(t, !settings_credential(fmt.tprintf("%s/%s", dir, n)), n)
 	env := fmt.tprintf("%s/.env", dir)
 	_ = os.write_entire_file(env, transmute([]u8)string("K=V\n"))
@@ -254,8 +246,7 @@ fs_env_files_are_ordinary :: proc(t: ^testing.T) {
 @(test)
 fs_rename_keeps_credential_places :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("credplace")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "credplace")
 	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.make_directory_all(fmt.tprintf("%s/tools/agent", dir))
 	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/tools/agent", dir))
@@ -275,8 +266,7 @@ fs_rename_keeps_credential_places :: proc(t: ^testing.T) {
 @(test)
 fs_check_git_any_case :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := gsetup("gitcase")
-	defer {os.remove_all(dir); state = State{}}
+	dir := gsetup(t, "gitcase")
 	for p in ([]string{".GIT", ".Git/config", "sub/.gIt/HEAD"}) {
 		_, _, e := fs_check(fmt.tprintf("%s/%s", dir, p), Caller{kind = .UI})
 		testing.expect_value(t, e, "not inside .git")
@@ -310,12 +300,9 @@ fs_trash_xdg_makes_parents :: proc(t: ^testing.T) {
 @(test)
 fs_credential_places_one_rule :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	home := gsetup("homeproj") // the project is the (fake) home folder
-	defer {os.set_env("HOME", old_home); delete(old_home); os.remove_all(home); state = State{}}
-	os.set_env("HOME", home)
-	tk_env_keep(t, "PI_CODING_AGENT_DIR")
-	os.unset_env("PI_CODING_AGENT_DIR")
+	home := gsetup(t, "homeproj") // the project is the (fake) home folder
+	tk_env(t, "HOME", home)
+	tk_env_unset(t, "PI_CODING_AGENT_DIR")
 	for d in ([]string{".pi/agent/sessions", ".claude/projects", ".codex/sessions", "work/prof", "proj"}) do os.make_directory_all(fmt.tprintf("%s/%s", home, d))
 	gwrite(fmt.tprintf("%s/.pi/agent/sessions/s.jsonl", home))
 	gwrite(fmt.tprintf("%s/.claude/projects/p.jsonl", home))

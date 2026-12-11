@@ -13,13 +13,6 @@ import "core:testing"
 import jg "../jsonguard"
 
 @(private = "file")
-cpm_write :: proc(path, content: string) -> bool {
-	i := strings.last_index_byte(path, '/')
-	if i > 0 do os.make_directory_all(path[:i])
-	return os.write_entire_file(path, transmute([]u8)content) == nil
-}
-
-@(private = "file")
 cpm_parse :: proc(t: ^testing.T, data: string) -> (json.Object, bool) {
 	v, err := jg.parse(transmute([]u8)data, .JSON, false, context.temp_allocator)
 	testing.expectf(t, err == nil, "parse json failed: %v (%s)", err, data)
@@ -117,20 +110,20 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 		cpm_event("tool.execution_complete", "2026-12-01T10:00:06.000Z", `{"toolCallId":"t2","success":false,"result":{"content":"copilot_view_canary_6620 contents"}}`),
 		cpm_event("user.message", "2026-12-01T10:00:07.000Z", `{"content":"Third turn follow-up on copilot_aurora_kernel"}`),
 	}, context.temp_allocator)
-	testing.expect(t, cpm_write(fmt.tprintf("%s/%s/events.jsonl", ss, sid1), s1))
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s/events.jsonl", ss, sid1), s1))
 
 	// Session 2 (Beta): no cwd in session.start, so the cwd comes from workspace.yaml.
-	testing.expect(t, cpm_write(fmt.tprintf("%s/%s/workspace.yaml", ss, sid2), fmt.tprintf("id: %s\ncwd: %s\nsummary: beta work\n", sid2, proj2)))
-	testing.expect(t, cpm_write(fmt.tprintf("%s/%s/events.jsonl", ss, sid2), strings.concatenate({
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s/workspace.yaml", ss, sid2), fmt.tprintf("id: %s\ncwd: %s\nsummary: beta work\n", sid2, proj2)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s/events.jsonl", ss, sid2), strings.concatenate({
 		cpm_event("session.start", "2026-12-01T11:00:00.000Z", `{"sessionId":"22222222-2222-4222-8222-222222222222","version":1}`),
 		cpm_event("user.message", "2026-12-01T11:00:01.000Z", `{"content":"Beta copilot_equinox_relay question"}`),
 	}, context.temp_allocator)))
 
 	// Session 3: a symlinked session folder pointing outside session-state (never followed).
-	testing.expect(t, cpm_write(fmt.tprintf("%s/evil/events.jsonl", outside), cpm_event("user.message", "2026-12-01T12:00:00.000Z", `{"content":"copilot_symlink_dir_canary_8123"}`)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/evil/events.jsonl", outside), cpm_event("user.message", "2026-12-01T12:00:00.000Z", `{"content":"copilot_symlink_dir_canary_8123"}`)))
 	testing.expect(t, os.symlink(fmt.tprintf("%s/evil", outside), fmt.tprintf("%s/33333333-3333-4333-8333-333333333333", ss)) == nil)
 	// Session 4: events.jsonl itself a symlink (never followed).
-	testing.expect(t, cpm_write(fmt.tprintf("%s/evil-events.jsonl", outside), cpm_event("user.message", "2026-12-01T12:00:00.000Z", `{"content":"copilot_symlink_file_canary_8124"}`)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/evil-events.jsonl", outside), cpm_event("user.message", "2026-12-01T12:00:00.000Z", `{"content":"copilot_symlink_file_canary_8124"}`)))
 	os.make_directory_all(fmt.tprintf("%s/44444444-4444-4444-8444-444444444444", ss))
 	testing.expect(t, os.symlink(fmt.tprintf("%s/evil-events.jsonl", outside), fmt.tprintf("%s/44444444-4444-4444-8444-444444444444/events.jsonl", ss)) == nil)
 
@@ -263,7 +256,7 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(rt2.data, "copilot_truncated_canary_5150"), "fallback skips malformed lines")
 
 	// Disk-streaming fallback on a stale stamp (the file grew since indexing): the new turn reads.
-	testing.expect(t, cpm_write(ev1, strings.concatenate({s1, cpm_event("assistant.message", "2026-12-01T10:00:08.000Z", `{"content":"copilot_stale_turn_four_marker"}`)}, context.temp_allocator)))
+	testing.expect(t, tk_write(ev1, strings.concatenate({s1, cpm_event("assistant.message", "2026-12-01T10:00:08.000Z", `{"content":"copilot_stale_turn_four_marker"}`)}, context.temp_allocator)))
 	rs := run_command(Memory_Read_Session{session_id = s1_sid, from_turn = 3, to_turn = 4}, panel)
 	testing.expectf(t, rs.ok, "copilot read_session (stale stamp) failed: %s", rs.error)
 	testing.expect(t, strings.contains(rs.data, "[Turn 4]") && strings.contains(rs.data, "copilot_stale_turn_four_marker"), rs.data)
@@ -340,7 +333,7 @@ copilot_memory_parser_tolerates_malformed_and_oversized_lines :: proc(t: ^testin
 		`{"type":"assistant.message","data":{"content":"cut off copilot_parse_cut`,
 	}, context.temp_allocator)
 	path := fmt.tprintf("%s/events.jsonl", sdir)
-	testing.expect(t, cpm_write(path, body))
+	testing.expect(t, tk_write(path, body))
 
 	src := Memory_Source{path = path, root_real = ss, kind = "transcript", harness = "copilot", mtime_ns = 1}
 	chunks, title, proj, _, stats, ok := memory_chunk_copilot_transcript(src, context.temp_allocator)
@@ -358,7 +351,7 @@ copilot_memory_parser_tolerates_malformed_and_oversized_lines :: proc(t: ^testin
 
 	// A file with nothing usable reads cleanly with no chunks; a missing file fails the read.
 	junk := fmt.tprintf("%s/66666666-6666-4666-8666-666666666666/events.jsonl", ss)
-	testing.expect(t, cpm_write(junk, "garbage\n{\n[]\n"))
+	testing.expect(t, tk_write(junk, "garbage\n{\n[]\n"))
 	c2, t2, _, _, _, ok2 := memory_chunk_copilot_transcript(Memory_Source{path = junk, root_real = ss, kind = "transcript", harness = "copilot"}, context.temp_allocator)
 	testing.expect(t, ok2, "junk-only file reads")
 	testing.expect_value(t, len(c2), 0)
@@ -369,15 +362,15 @@ copilot_memory_parser_tolerates_malformed_and_oversized_lines :: proc(t: ^testin
 	// workspace.yaml cwd: quoted values work; a relative cwd or a symlinked workspace.yaml is ignored.
 	wdir := fmt.tprintf("%s/77777777-7777-4777-8777-777777777777", ss)
 	wpath := fmt.tprintf("%s/events.jsonl", wdir)
-	testing.expect(t, cpm_write(wpath, cpm_event("user.message", "2026-12-02T10:00:00.000Z", `{"content":"ws turn"}`)))
-	testing.expect(t, cpm_write(fmt.tprintf("%s/workspace.yaml", wdir), fmt.tprintf("id: x\ncwd: \"%s\"\n", root)))
+	testing.expect(t, tk_write(wpath, cpm_event("user.message", "2026-12-02T10:00:00.000Z", `{"content":"ws turn"}`)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/workspace.yaml", wdir), fmt.tprintf("id: x\ncwd: \"%s\"\n", root)))
 	_, _, p1, _, _, _ := memory_chunk_copilot_transcript(Memory_Source{path = wpath, root_real = ss, kind = "transcript", harness = "copilot"}, context.temp_allocator)
 	testing.expect_value(t, p1, root)
-	testing.expect(t, cpm_write(fmt.tprintf("%s/workspace.yaml", wdir), "cwd: relative/dir\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/workspace.yaml", wdir), "cwd: relative/dir\n"))
 	_, _, p2, _, _, _ := memory_chunk_copilot_transcript(Memory_Source{path = wpath, root_real = ss, kind = "transcript", harness = "copilot"}, context.temp_allocator)
 	testing.expect_value(t, p2, "")
 	os.remove(fmt.tprintf("%s/workspace.yaml", wdir))
-	testing.expect(t, cpm_write(fmt.tprintf("%s/outside.yaml", root), fmt.tprintf("cwd: %s\n", root)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/outside.yaml", root), fmt.tprintf("cwd: %s\n", root)))
 	testing.expect(t, os.symlink(fmt.tprintf("%s/outside.yaml", root), fmt.tprintf("%s/workspace.yaml", wdir)) == nil)
 	_, _, p3, _, _, _ := memory_chunk_copilot_transcript(Memory_Source{path = wpath, root_real = ss, kind = "transcript", harness = "copilot"}, context.temp_allocator)
 	testing.expect_value(t, p3, "")
@@ -392,13 +385,13 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	ss := fmt.tprintf("%s/copilot/session-state", root)
 	native := fmt.tprintf("%s/copilot/skills/cp-never-used/SKILL.md", root)
 	for d in ([]string{ddir, notes, ss}) do os.make_directory_all(d)
-	testing.expect(t, cpm_write(native, "---\nname: cp-never-used\ndescription: native\n---\nnative\n"))
+	testing.expect(t, tk_write(native, "---\nname: cp-never-used\ndescription: native\n---\nnative\n"))
 
 	// Mirrors sk_env_begin/sk_env_end: every data dir lives inside root, the memory sync worker
 	// a Skill_Write kicks is joined and the ledger store dropped BEFORE root is removed (this
 	// defer runs before the os.remove_all above), and the real user data dir is never touched.
 	prev_state := state
-	prev_home := home_root
+	tk_home_keep(t)
 	prev_cooldown := memory_sync_cooldown
 	tk_env(t, "DECKHAND_DATA_DIR", ddir)
 	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
@@ -416,7 +409,6 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 		ledger_reset()
 		memory_sync_cooldown = prev_cooldown
 		state = prev_state
-		home_root = prev_home
 		skills_snapshot_reset_for_test()
 	}
 	home_root = ddir
@@ -441,7 +433,7 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 
 	write_session :: proc(ss, sid, body: string) -> Memory_Source {
 		p := fmt.tprintf("%s/%s/events.jsonl", ss, sid)
-		cpm_write(p, body)
+		tk_write(p, body)
 		return Memory_Source{path = p, root_real = ss, kind = "transcript", harness = "copilot"}
 	}
 
@@ -570,7 +562,7 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 
 	// Project-scoped Copilot plugin export (<harness-skills>/copilot-projects/<hash>/skills/<slug>/SKILL.md) counts.
 	proj_exp_md := fmt.tprintf("%s/copilot-projects/deadbeef0123/skills/cp-never-used/SKILL.md", exp_root)
-	cpm_write(proj_exp_md, "# Exported project skill\n")
+	tk_write(proj_exp_md, "# Exported project skill\n")
 	sid_proj :: "bbbbbbbb-0000-4000-8000-aaaaaaaaaaaa"
 	src_proj := write_session(ss, sid_proj, strings.concatenate({
 		cpm_event("session.start", "2026-12-02T15:00:00.000Z", `{"sessionId":"bbbbbbbb-0000-4000-8000-aaaaaaaaaaaa"}`),
@@ -631,7 +623,7 @@ copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
 	}
 
 	ev := fmt.tprintf("%s/session-state/%s/events.jsonl", cp_home, sid)
-	testing.expect(t, cpm_write(ev, strings.concatenate({
+	testing.expect(t, tk_write(ev, strings.concatenate({
 		cpm_event("session.start", "2026-12-02T10:00:00.000Z", strings.concatenate({`{"sessionId":"`, sid, `","context":{"cwd":`, cpm_q(proj), `}}`}, context.temp_allocator)),
 		cpm_event("user.message", "2026-12-02T10:00:01.000Z", `{"content":"Copilot recent work"}`),
 	}, context.temp_allocator)))

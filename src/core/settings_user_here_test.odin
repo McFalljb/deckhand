@@ -45,8 +45,6 @@ settings_user_here_only :: proc(t: ^testing.T) {
 
 @(private = "file")
 suh_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
+	context.allocator = tk_reset()
 	core_detach_window()
 }

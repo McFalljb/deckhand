@@ -37,7 +37,7 @@ native_memory_import_discovery_security_dedup_readonly_and_surfacing :: proc(t: 
 	os.make_directory_all(outside)
 
 	old_state := state
-	old_home := home_root
+	tk_home_keep(t)
 	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
 	defer {
 		memory_sync_reset()
@@ -45,7 +45,6 @@ native_memory_import_discovery_security_dedup_readonly_and_surfacing :: proc(t: 
 		exposure_log_reset("")
 		native_memory_reset()
 		atlas_north_star_cache_reset()
-		home_root = old_home
 		state = old_state
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
 		else do os.unset_env("DECKHAND_DATA_DIR")
@@ -263,26 +262,19 @@ native_memory_scan_default_respects_env_and_refuses_symlink_roots :: proc(t: ^te
 	os.make_directory_all(data_root)
 	os.make_directory_all(fmt.tprintf("%s/projects/p1/memory", claude_d))
 	os.make_directory_all(fmt.tprintf("%s/memories", codex_d))
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/projects/p1/memory/notes.md", claude_d),
-		transmute([]u8)string("- Always pass explicit allocator to temporary Odin buffers\n"),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/memories/notes.md", codex_d),
-		transmute([]u8)string("- Symlinked codex root must never be traversed or read\n"),
-	)
+	tk_write(fmt.tprintf("%s/projects/p1/memory/notes.md", claude_d), "- Always pass explicit allocator to temporary Odin buffers\n")
+	tk_write(fmt.tprintf("%s/memories/notes.md", codex_d), "- Symlinked codex root must never be traversed or read\n")
 	testing.expect(t, posix.symlink(
 		strings.clone_to_cstring(codex_d, context.temp_allocator),
 		strings.clone_to_cstring(codex_link, context.temp_allocator),
 	) == .OK, "plant codex root symlink")
 
-	old_home := home_root
+	tk_home_keep(t)
 	old_state := state
 	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
 	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", runtime.heap_allocator())
 	old_cx, had_cx := os.lookup_env("CODEX_HOME", runtime.heap_allocator())
 	defer {
-		home_root = old_home
 		state = old_state
 		native_memory_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
@@ -335,11 +327,10 @@ native_memory_multiline_pem_html_comments_indented_code_and_secrets_blocked :: p
 	os.make_directory_all(data_root)
 	os.make_directory_all(fmt.tprintf("%s/projects/sec-proj/memory", claude_d))
 
-	old_home := home_root
+	tk_home_keep(t)
 	old_state := state
 	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
 	defer {
-		home_root = old_home
 		state = old_state
 		native_memory_reset()
 		if old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", old_data_env)
@@ -430,26 +421,19 @@ native_memory_curator_gated_on_atlas_learning_active_and_split_file_budget :: pr
 	// Plant 52 Claude files (> 48 budget) and 3 Codex files with distinct tokens per file so we
 	// verify the split 48/16 file budget prevents Codex starvation!
 	for i in 0 ..< 52 {
-		_ = os.write_entire_file(
-			fmt.tprintf("%s/projects/big/memory/file_%03d.md", claude_d, i),
-			transmute([]u8)fmt.tprintf("- claude_topic_%03d alpha_%03d beta_%03d gamma_%03d delta_%03d\n", i, i, i, i, i),
-		)
+		tk_write(fmt.tprintf("%s/projects/big/memory/file_%03d.md", claude_d, i), fmt.tprintf("- claude_topic_%03d alpha_%03d beta_%03d gamma_%03d delta_%03d\n", i, i, i, i, i))
 	}
 	for i in 0 ..< 3 {
-		_ = os.write_entire_file(
-			fmt.tprintf("%s/memories/codex_%02d.md", codex_d, i),
-			transmute([]u8)fmt.tprintf("- codex_topic_%02d omega_%02d sigma_%02d theta_%02d kappa_%02d\n", i, i, i, i, i),
-		)
+		tk_write(fmt.tprintf("%s/memories/codex_%02d.md", codex_d, i), fmt.tprintf("- codex_topic_%02d omega_%02d sigma_%02d theta_%02d kappa_%02d\n", i, i, i, i, i))
 	}
 
-	old_home := home_root
+	tk_home_keep(t)
 	old_state := state
 	old_allow := curator_allow_native_default_scan_for_test
 	old_data_env := strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
 	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", runtime.heap_allocator())
 	old_cx, had_cx := os.lookup_env("CODEX_HOME", runtime.heap_allocator())
 	defer {
-		home_root = old_home
 		state = old_state
 		curator_allow_native_default_scan_for_test = old_allow
 		native_memory_reset()

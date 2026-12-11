@@ -421,14 +421,11 @@ subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
 	os.make_directory_all(notes)
 
 	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	old_home := home_root
+	tk_home_keep(t)
 	memory_sync_reset()
 	home_root = ddir
 	os.set_env("DECKHAND_DATA_DIR", ddir)
-	defer {
-		memory_sync_reset()
-		home_root = old_home
-	}
+	defer memory_sync_reset()
 
 	db, oerr := memory_open_db(memory_db_path())
 	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
@@ -610,8 +607,7 @@ subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	os.set_env("DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {
@@ -765,14 +761,11 @@ subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^t
 	os.make_directory_all(ddir)
 
 	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	old_home := home_root
+	tk_home_keep(t)
 	memory_sync_reset()
 	home_root = ddir
 	os.set_env("DECKHAND_DATA_DIR", ddir)
-	defer {
-		memory_sync_reset()
-		home_root = old_home
-	}
+	defer memory_sync_reset()
 
 	db, oerr := memory_open_db(memory_db_path())
 	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
@@ -836,8 +829,7 @@ subagent_obs_r1_frontmatter_injection_refused_and_preserved :: proc(t: ^testing.
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	os.set_env("DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {
@@ -961,8 +953,7 @@ subagent_obs_r1_absent_file_hash_pinning_stale_and_refused :: proc(t: ^testing.T
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	os.set_env("DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {

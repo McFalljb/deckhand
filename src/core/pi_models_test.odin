@@ -100,8 +100,7 @@ pi_models_merge_orders_priority_first :: proc(t: ^testing.T) {
 pi_models_settings_ignores_models_json_and_globs :: proc(t: ^testing.T) {
 	dir := tk_dir(t, "dh-pimodels")
 
-	tk_env_keep(t, "PI_CODING_AGENT_DIR")
-	os.set_env("PI_CODING_AGENT_DIR", dir)
+	tk_env(t, "PI_CODING_AGENT_DIR", dir)
 
 	old_am := state.settings.agent_model
 	state.settings.agent_model = "openai/atlas-only-model"

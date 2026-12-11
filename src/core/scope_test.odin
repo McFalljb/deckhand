@@ -272,14 +272,8 @@ scope_canonical_repo_root_worktrees_and_synthetic_model :: proc(t: ^testing.T) {
 	os.make_directory_all(live_wt)
 
 	// 1. Live `.git`-file worktree WITHOUT commondir (verified by `<gitdir>/gitdir` back-link).
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.git", live_wt),
-		transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_git_dir),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/gitdir", wt_git_dir),
-		transmute([]u8)fmt.tprintf("%s/.git\n", live_wt),
-	)
+	tk_write(fmt.tprintf("%s/.git", live_wt), fmt.tprintf("gitdir: %s\n", wt_git_dir))
+	tk_write(fmt.tprintf("%s/gitdir", wt_git_dir), fmt.tprintf("%s/.git\n", live_wt))
 	main_real := fs_real(main_repo)
 	testing.expect_value(t, scope_canonical_repo_root(live_wt, context.temp_allocator), main_real)
 
@@ -288,17 +282,11 @@ scope_canonical_repo_root_worktrees_and_synthetic_model :: proc(t: ^testing.T) {
 	//     or `scope_matches`.
 	forged_wt := fmt.tprintf("%s/forged-wt", tmp)
 	os.make_directory_all(forged_wt)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.git", forged_wt),
-		transmute([]u8)fmt.tprintf("gitdir: %s/worktrees/nonexistent\n", main_git),
-	)
+	tk_write(fmt.tprintf("%s/.git", forged_wt), fmt.tprintf("gitdir: %s/worktrees/nonexistent\n", main_git))
 	forged_real := fs_real(forged_wt)
 	testing.expect_value(t, scope_canonical_repo_root(forged_wt, context.temp_allocator), forged_real)
 	// Even pointing at a real worktree gitdir belonging to `live_wt` must NOT spoof `main_real`.
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.git", forged_wt),
-		transmute([]u8)fmt.tprintf("gitdir: %s\n", wt_git_dir),
-	)
+	tk_write(fmt.tprintf("%s/.git", forged_wt), fmt.tprintf("gitdir: %s\n", wt_git_dir))
 	scope_canonical_project_cache_reset()
 	testing.expect_value(t, scope_canonical_repo_root(forged_wt, context.temp_allocator), forged_real)
 

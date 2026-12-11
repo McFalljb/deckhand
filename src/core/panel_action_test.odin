@@ -89,6 +89,31 @@ pa_captured_body: string
 pa_stub_ok: bool
 
 @(private = "file")
+pa_saved_send: type_of(panel_action_bridge_send)
+
+// pa_test_reset now and when t ends; the bridge stubbed (answering ok) until then.
+@(private = "file")
+pa_begin :: proc(t: ^testing.T) {
+	pa_test_reset()
+	testing.cleanup(t, proc(_: rawptr) {pa_test_reset()}, nil)
+	pa_saved_send = panel_action_bridge_send
+	panel_action_bridge_send = pa_bridge_stub
+	pa_stub_ok = true
+	testing.cleanup(t, proc(_: rawptr) {
+		panel_action_bridge_send = pa_saved_send
+		delete(pa_captured_body)
+		pa_captured_body = ""
+	}, nil)
+}
+
+// Tab 101's bridge publishes Subagents with row run-1 and its one Stop action.
+@(private = "file")
+pa_set_stop :: proc(text := "worker", label := "Stop", confirm := true) -> bool {
+	rows := []Panel_Row{{text = text, id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = label, confirm = confirm}}}}
+	return run_command(Panel_Set{tab_id = 101, panel = "subagents", title = "Subagents", rows = rows}, Caller{kind = .Panel, tab_id = 101}).ok
+}
+
+@(private = "file")
 pa_bridge_stub :: proc(tab_id: u64, request_id: u64, body: string) -> bool {
 	pa_captured_tab = tab_id
 	pa_captured_req = request_id
@@ -171,16 +196,7 @@ panel_set_structured_sanitizes_and_degrades_hostile_rows :: proc(t: ^testing.T) 
 
 @(test)
 panel_action_authority_and_caller_matrix :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	_, tab := pa_make_pi_tab(10, 101)
 	// Also add a non-pi (Claude/Codex/Copilot/Agy) tab in another session to test target refusal.
@@ -233,16 +249,7 @@ panel_action_authority_and_caller_matrix :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	_, _ = pa_make_pi_tab(10, 101)
 	r_set := run_command(Panel_Set{
@@ -293,16 +300,7 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	ui := Caller{kind = .UI}
 	bridge := Caller{kind = .Panel, tab_id = 101}
@@ -350,10 +348,7 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	// 3. Bridge drop (Pi_Status .Unknown) clears parked panel.action confirmation.
 	pa_test_reset()
 	_, _ = pa_make_pi_tab(10, 101)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 2)
 	testing.expect_value(t, len(state.pending_confirmations), 1)
 	_ = run_command(Pi_Status_Update{tab_id = 101, agent = .Unknown}, Caller{kind = .Internal})
@@ -362,10 +357,7 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	// 4. Close_Session clears parked panel.action confirmation.
 	pa_test_reset()
 	_, _ = pa_make_pi_tab(10, 101)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 3)
 	testing.expect_value(t, len(state.pending_confirmations), 1)
 	close_session(10, ui)
@@ -375,17 +367,11 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	//    Confirm refuses (0 forwards), clears bar; second attempt fails as unknown token; fresh click forwards.
 	pa_test_reset()
 	_, _ = pa_make_pi_tab(10, 101)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	r5 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 4)
 	tok5 := strings.clone(r5.confirm_token, context.temp_allocator)
 	testing.expect_value(t, len(state.pending_confirmations), 1)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = false}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop(confirm = false))
 	pa_captured_req = 0
 	r5_c1 := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok5}, ui, request_id = 5)
 	testing.expect(t, !r5_c1.ok, "confirm after confirm flag flipped must not forward")
@@ -403,16 +389,10 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	// 6. Action label changed while bar is up: Confirm refuses, bar goes away.
 	pa_test_reset()
 	_, _ = pa_make_pi_tab(10, 101)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker B (different)", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop(text = "worker B (different)"))
 	r6b := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 90)
 	tok6b := strings.clone(r6b.confirm_token, context.temp_allocator)
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker B (different)", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Kill everything", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop(text = "worker B (different)", label = "Kill everything"))
 	pa_captured_req = 0
 	r6b_c := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok6b}, ui, request_id = 91)
 	testing.expect(t, !r6b_c.ok, "confirm after action label changed must not forward")
@@ -437,16 +417,7 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_n1_does_not_drop_other_confirmations :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	ui := Caller{kind = .UI}
 
@@ -470,19 +441,13 @@ panel_action_n1_does_not_drop_other_confirmations :: proc(t: ^testing.T) {
 	_, pi_t := pa_make_pi_tab(10, 101)
 	pi_t.agent = .Working // so Pi_Reload asks for confirmation
 	bridge := Caller{kind = .Panel, tab_id = 101}
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	testing.expect_value(t, run_command(Pi_Reload{tab_id = 101}, ui).error, "needs_confirmation")
 	testing.expect_value(t, run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 1).error, "needs_confirmation")
 	testing.expect_value(t, len(state.pending_confirmations), 2)
 
 	// Panel refresh keeping run-1 preserves BOTH confirmations.
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker 5s", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop(text = "worker 5s"))
 	testing.expect_value(t, len(state.pending_confirmations), 2)
 
 	// Bridge drop (.Unknown) removes ONLY Panel_Action, leaving Pi_Reload intact.
@@ -497,20 +462,14 @@ panel_action_n1_does_not_drop_other_confirmations :: proc(t: ^testing.T) {
 	pa_test_reset()
 	s3, _ := pa_make_pi_tab(10, 100)
 	append(&s3.tabs, Tab{id = 101, kind = Pi_Tab{}, title = strings.clone("pi-2"), status = .Running, agent = .Idle})
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 2)
 	testing.expect_value(t, len(state.pending_confirmations), 1)
 	testing.expect(t, run_command(Panel_Remove{tab_id = 101, panel = "subagents"}, bridge).ok)
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 
 	// Re-park and close the second pi tab (idle closes without asking).
-	testing.expect(t, run_command(Panel_Set{
-		tab_id = 101, panel = "subagents", title = "Subagents",
-		rows = []Panel_Row{{text = "worker", id = "run-1", actions = []Panel_Row_Action{{id = "stop", label = "Stop", confirm = true}}}},
-	}, bridge).ok)
+	testing.expect(t, pa_set_stop())
 	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 3)
 	testing.expect_value(t, len(state.pending_confirmations), 1)
 	testing.expect(t, run_command(Close_Tab{tab_id = 101}, ui).ok)
@@ -519,16 +478,7 @@ panel_action_n1_does_not_drop_other_confirmations :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_n2_n7_n8_confirm_key_quotes_and_replace :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	ui := Caller{kind = .UI}
 	bridge := Caller{kind = .Panel, tab_id = 101}
@@ -659,16 +609,7 @@ panel_action_n2_n7_n8_confirm_key_quotes_and_replace :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_n5_home_atlas_focus_and_n3_more_count :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	tmp_dir := fmt.tprintf("/tmp/dh-panel-n5-%d", new_id())
 	os.make_directory(tmp_dir)
@@ -770,16 +711,7 @@ panel_set_consecutive_entries_duplicates_and_float_timestamps :: proc(t: ^testin
 
 @(test)
 panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	tmp_dir := fmt.tprintf("/tmp/dh-panel-late-%d", new_id())
 	os.make_directory(tmp_dir)
@@ -824,16 +756,7 @@ panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
 
 @(test)
 panel_action_focus_tab_id_strictly_scoped :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	tmp_dir := fmt.tprintf("/tmp/dh-panel-act-test-%d", new_id())
 	os.make_directory(tmp_dir)
@@ -925,16 +848,7 @@ panel_wire_old_and_new_compatibility :: proc(t: ^testing.T) {
 
 @(test)
 panel_subagent_card_title_and_confirm_lifecycle :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	ui := Caller{kind = .UI}
 	bridge := Caller{kind = .Panel, tab_id = 101}
@@ -1004,16 +918,7 @@ panel_subagent_card_title_and_confirm_lifecycle :: proc(t: ^testing.T) {
 
 @(test)
 panel_v2_fields_prompt_text_and_claude_transcript :: proc(t: ^testing.T) {
-	pa_test_reset()
-	defer pa_test_reset()
-	saved := panel_action_bridge_send
-	panel_action_bridge_send = pa_bridge_stub
-	pa_stub_ok = true
-	defer {
-		panel_action_bridge_send = saved
-		delete(pa_captured_body)
-		pa_captured_body = ""
-	}
+	pa_begin(t)
 
 	ui := Caller{kind = .UI}
 	bridge := Caller{kind = .Panel, tab_id = 101}

@@ -32,6 +32,26 @@ tk_dir :: proc(t: ^testing.T, tag := "t") -> string {
 	return dir
 }
 
+// home_root is path until t ends.
+tk_home :: proc(t: ^testing.T, path: string) {
+	tk_home_keep(t)
+	home_root = path
+}
+
+// home_root as it is now comes back when t ends.
+tk_home_keep :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(p: rawptr) {
+		home_root = (^string)(p)^
+		free(p, runtime.heap_allocator())
+	}, new_clone(home_root, runtime.heap_allocator()))
+}
+
+// Writes text to path, making its folders first; false if it could not.
+tk_write :: proc(path: string, text := "x") -> bool {
+	if i := strings.last_index_byte(path, '/'); i > 0 do os.make_directory_all(path[:i])
+	return os.write_entire_file(path, transmute([]u8)text) == nil
+}
+
 // Sets an environment variable until t ends.
 tk_env :: proc(t: ^testing.T, name, value: string) {
 	tk_env_keep(t, name)
@@ -70,6 +90,20 @@ tk_env_keep_one :: proc(t: ^testing.T, name: string) {
 		delete(e.value, heap)
 		free(e, heap)
 	}, e)
+}
+
+// tk_reset now, and an empty State again when t ends (after the test's own defers).
+tk_state :: proc(t: ^testing.T) -> runtime.Allocator {
+	testing.cleanup(t, proc(_: rawptr) {state = State{}}, nil)
+	return tk_reset()
+}
+
+// tk_state with no window attached, now and when t ends (after the state's reset).
+tk_detached :: proc(t: ^testing.T) -> runtime.Allocator {
+	testing.cleanup(t, proc(_: rawptr) {core_detach_window()}, nil)
+	a := tk_state(t)
+	core_detach_window()
+	return a
 }
 
 // The core's globals as a new process has them: no terminals, an empty inbox, a new State,

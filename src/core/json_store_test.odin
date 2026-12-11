@@ -135,13 +135,9 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		testing.expect(t, len(list) == 1 && list[0].name == "b")
 		// unreadable: kept when a pairing saves the file
 		context.allocator = runtime.heap_allocator()
-		saved_home := home_root
-		home_root = tk_dir(t, "jsw")
+		tk_home(t, tk_dir(t, "jsw"))
 		web_reset_for_test()
-		defer {
-			web_reset_for_test()
-			home_root = saved_home
-		}
+		defer web_reset_for_test()
 		js_put(web_devices_path(), "{oops")
 		web_reload_for_test()
 		now := time.to_unix_seconds(time.now())
@@ -195,14 +191,12 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		testing.expect_value(t, len(web_push_subs_decode(bad, context.temp_allocator)), 1)
 		// unreadable files: kept when the key is made and a subscription saved
 		context.allocator = runtime.heap_allocator()
-		saved_home := home_root
-		home_root = tk_dir(t, "jsp")
+		tk_home(t, tk_dir(t, "jsp"))
 		web_reset_for_test()
 		web_push_reload_for_test()
 		defer {
 			web_push_reset_for_test()
 			web_reset_for_test()
-			home_root = saved_home
 		}
 		js_put(web_push_vapid_path(), `{"v":1,"private_key":7}`)
 		js_put(web_push_subs_path(), `{"v":1,"subscriptions":{}}`)
@@ -276,12 +270,8 @@ json_store_update :: proc(t: ^testing.T) {
 @(test)
 json_store_claude_hints :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	home_root = tk_dir(t, "jsh")
-	defer {
-		claude_status_reset()
-		home_root = saved_home
-	}
+	tk_home(t, tk_dir(t, "jsh"))
+	defer claude_status_reset()
 	path := fmt.tprintf("%s/%s", update_data_dir(), CLAUDE_HINTS_FILE)
 	tab := Tab{id = 1 << 41, kind = Claude_Tab{harness = .Claude}, status = .Running}
 	tab.reload.version = "2.1.250" // older than CLAUDE_MIN_VERSION
@@ -353,11 +343,8 @@ when TEST_HOOKS { // web_reset_for_test and the like
 	@(test)
 	json_store_push_prune_waits_for_clean_devices :: proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
-		saved_home := home_root
-		defer {
-			js_web_end()
-			home_root = saved_home
-		}
+		tk_home_keep(t)
+		defer js_web_end()
 		now := js_web_begin(t, "jsq")
 		subs := fmt.tprintf(`{{"v":1,"subscriptions":[%s]}}`, js_sub("0123456789ab", "https://web.push.apple.com/a", now))
 		for devices in ([]string{"{oops", fmt.tprintf(`{{"v":1,"devices":[{{"id":"0123456789ab","paired":"x"}},%s]}}`, js_device("ba9876543210", now))}) {
@@ -402,11 +389,8 @@ when TEST_HOOKS { // web_reset_for_test and the like
 	@(test)
 	json_store_vapid_unusable_kept :: proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
-		saved_home := home_root
-		defer {
-			js_web_end()
-			home_root = saved_home
-		}
+		tk_home_keep(t)
+		defer js_web_end()
 		now := js_web_begin(t, "jsv")
 		BAD :: `{"v":1,"private_key":"","public_key":""}`
 		js_put(web_push_vapid_path(), BAD)
@@ -425,11 +409,8 @@ when TEST_HOOKS { // web_reset_for_test and the like
 	@(test)
 	json_store_intentional_drops_no_copy :: proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
-		saved_home := home_root
-		defer {
-			js_web_end()
-			home_root = saved_home
-		}
+		tk_home_keep(t)
+		defer js_web_end()
 		now := js_web_begin(t, "jsi")
 		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[%s,%s]}}`, js_device("0123456789ab", now, key = false), js_device("ba9876543210", now)))
 		a := js_sub("ba9876543210", "https://web.push.apple.com/a", now)

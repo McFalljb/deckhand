@@ -115,7 +115,7 @@ claude_status_dismiss                        internal      .  .   .   .   .     
 app_socket                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 harness_install                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 fs_changed                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-copy_control_token                           user          Y  Y   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+copy_control_token                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_confirm_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_close_confirm                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_theme                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
@@ -125,8 +125,8 @@ set_terminal_text_size                       anyone        Y  Y   Y   Y   Y     
 set_appearance                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_text_size                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 system_appearance                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-pi.session                                   report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      Y    .
-pi.status                                    report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      Y    .
+pi.session                                   report        Y  .   .   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      .    .
+pi.status                                    report        Y  .   .   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      .    .
 pi_prompt                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    send_text
 pi_reload                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 pi_restart                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process

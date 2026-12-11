@@ -4590,7 +4590,7 @@ is a new app to macOS after every rebuild. Who may control your sessions:
 **Release builds have no test or development switches**: no test mode, no `DECKHAND_*`
 overrides of where data and sockets live, and no token printed at start. To drive Deckhand from a
 terminal, take a token with **Copy a control token** (Settings › Deckhand, or the palette): it puts `export
-DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard for `deckhand --ctl`, `deckhand api`
+DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard (only at this Mac's own window: never another machine's nor a browser's) for `deckhand --ctl`, `deckhand api`
 (`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
 by the `list_commands` and `describe` queries), or `deckhand do <file.lua>` (sandboxed Lua 5.4
 scripts running as a capability-bounded `mod` caller with `deck.call`, `deck.args`, and `deck.log`),

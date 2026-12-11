@@ -75,7 +75,7 @@ The first message on a connection is `hello`:
 | Caller | Who | Capabilities |
 |---|---|---|
 | `control` | the Home pi, scripts started by the user | every command but user-only settings and pi-tab reports (`list_commands` lists them), state, events; Home's is bound to its own tab |
-| `panel` | the pi in a project session (bridge) | publish panels, pi-tab status, its own session's queries, its own session's browser and app tabs (`browser_*`, `app_call`, `app_screenshot`, `app_input`, `app_events`; `new_app_tab` by an `apps.json` name, `app_restart`, `app_close`, `app_declared`); `show_file` in its own session |
+| `panel` | the pi in a project session (bridge) | publish panels, pi-tab status (`pi.session` and `pi.status`, its own tab's; besides it `internal`, `script` and this Mac's own `ui` may send them, though nothing in the app sends them as `ui`; never a hub nor a browser), its own session's queries, its own session's browser and app tabs (`browser_*`, `app_call`, `app_screenshot`, `app_input`, `app_events`; `new_app_tab` by an `apps.json` name, `app_restart`, `app_close`, `app_declared`); `show_file` in its own session |
 | `claude` | a Claude tab's plugin (its hooks and `deckhand` command; [CLAUDE-TABS.md](CLAUDE-TABS.md)) | a `panel` caller with `claude` set: what a pi tab may do minus the pi bridge's reports (`pi.*`, `panel.*`), plus `claude.session`, `claude.turn`, `claude.model`, `claude.comments`, `claude.attached`, `claude.todos`, `claude.task`, `claude.subagent`, `claude.background`, `claude.usage` for its own tab (and `claude.readonly_ack`, kept for the grow-only API: always refused). Hello caps `["claude_tab", "state", "events"]`, no `reconnect_token` |
 | `ui` | the user, through Deckhand's window | every command, including user-only settings; confirms for others |
 | `script` | test mode | every command |
@@ -88,13 +88,16 @@ The first message on a connection is `hello`:
   only** (`who = .User_Here`) is the same, and never a command that came from a hub (another
   machine's core viewing this one, §5a "The hub"; its `on_behalf` `ui` or `control`), queued or
   not, nor any command while this core's window link is a hub's: every `machine_*` command,
-  `pi_handoff`, `holder_recover`, `show_no_session`, `set_sidebar_view` and `set_notifications`, and the
+  `pi_handoff`, `holder_recover`, `show_no_session`, `set_sidebar_view` and `set_notifications`,
+  `copy_control_token` (a control token never leaves this Mac), and the
   settings that bound what other machines and agents may do here: `set_machines_reachable`,
   `set_remote_machines`, `set_pi_extension`, `set_claude_default_flags` and `set_harness_flags`, and web access's
   `set_web_access`, `set_web_listen`, `web_pair`, `web_devices` and `web_revoke`. A machine viewing this one can't change them, nor answer their
   confirmation. A paired browser (§5b, `Caller.web`) is refused them too, but for `show_no_session`,
-  `set_sidebar_view` and `machine_connect`, and is refused `copy_control_token`. Any other command a hub sends on behalf of its user (`ui`) gets the `ui`
-  caller's rules here.
+  `set_sidebar_view` and `machine_connect`. Any other command a hub sends on behalf of its user (`ui`) gets the `ui`
+  caller's rules here, but for a pi tab's reports (`pi.session`, `pi.status`): only its bridge, Deckhand,
+  test scripts and this Mac's own window may send them, never a hub (by its `on_behalf`, or a `ui` command while the window link
+  is a hub's) nor a browser. This Mac's bridges report on while a hub is attached.
 - **Where tokens come from.** Every pi tab Deckhand starts gets a fresh 256-bit random token
   (caller `panel`, that tab) in `DECKHAND_TOKEN`, with `DECKHAND_SOCKET`, and where app
   screenshots go in `DECKHAND_SHOTS_DIR` (`<data dir>/apps/shots`, absolute; the pi integration
@@ -119,7 +122,7 @@ The first message on a connection is `hello`:
   DIR` (or `control`) mints one at startup and prints it once to stdout as
   `export DECKHAND_SOCKET='…' DECKHAND_TOKEN='…'` (development and test builds only: a release build
   has no `--print-token`, DEVELOPING.md "Releases"). In any build, `copy_control_token` (the
-  gear's **Copy a control token**, the user's only) mints a control token and puts that same line
+  gear's **Copy a control token**, this Mac's user's only) mints a control token and puts that same line
   on the clipboard. Tokens are never in State, events, replies or the log.
 - **The challenge hello.** A reconnect token never crosses the socket again: the
   client proves it knows it, and Deckhand proves it first, so a program listening where Deckhand
@@ -407,7 +410,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `agent_model_picker` | | **user only**: shows the drawer, gives the agent's terminal the keyboard and opens pi's own model selector there (its key, Ctrl+L; once pi reports its status if it is still starting) |
 | `set_agent_name` | `name` | **user only**: the agent's name (`""` = Atlas; cleaned, at most 32 bytes). It labels the drawer, the top bar and notifications, so the agent cannot set it |
 | `set_notify` | `on` | **user only**: OS notifications from the agent while Deckhand is in the background |
-| `copy_control_token` | — | **user only**: a new control token (unbound, `tab_id` 0) for `deckhand --ctl`, as `export DECKHAND_SOCKET='…' DECKHAND_TOKEN='…'`, onto the clipboard; the result and the log never hold it. The one way a release build mints a control token (§2) |
+| `copy_control_token` | — | **this Mac's user only** (never a hub nor a browser): a new control token (unbound, `tab_id` 0) for `deckhand --ctl`, as `export DECKHAND_SOCKET='…' DECKHAND_TOKEN='…'`, onto the clipboard; the result and the log never hold it. The one way a release build mints a control token (§2) |
 | `set_keep_sessions` | `on` | **user only**, on by default (off in test mode until a scene turns it on; `state.settings.keep_sessions`, always saved): run tabs' processes in the session holder, so they survive a core restart or crash, an update, and a quit without Stop All; the next core adopts them, and their tokens survive in a MAC'd `tokens.json` (§2) |
 | `set_separate_core` | `on` | **user only**, on by default (`separate_core_default_on`; `state.settings.separate_core`, saved when it differs from the default): read at the next launch: on, the core is its own process, `deckhand-core-serve serve`, and the window its client over `core.sock` (§5a); off, the core runs in the window's process. A change takes effect once the running core has stopped |
 | `set_remote_machines` | `on` | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core), on by default since M6-F (`remote_machines_default_on`, `src/core/machines.odin`; `state.settings.remote_machines`, saved when it differs from the default, so off is an opt-out): Settings › Machines over SSH. On, a separate core keeps a link to each machine in `machines.json` (§5a, "The hub"); with none, nothing runs |
@@ -1963,7 +1966,7 @@ an event: `web_pair`'s result goes to its caller only.
 **What a browser may do.** Its commands run as `{kind = ui, web = true}` (`caller_from_web`,
 `web_may_run`): every `Anyone` and `User` command, and of the `User_Here` ones only the view
 state `show_no_session`, `set_sidebar_view` and `machine_connect`; never `copy_control_token` nor
-web access's own commands. Its commands on other linked machines' ids are forwarded as the
+web access's own commands, nor a pi tab's reports (`pi.session`, `pi.status`). Its commands on other linked machines' ids are forwarded as the
 user's (unlike a hub's). Caps as a hub's: `window.facts`, `window.tab_facts`, `window.command`,
 `tab_host.event`, `finished` and `script.core` are refused; no `tab_host.call` (browser, app,
 Markdown and editor views: `no_window`; agents' browser commands `browser_not_here`); of the

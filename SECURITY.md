@@ -40,14 +40,15 @@ limits Deckhand sets, for example:
 - secrets (keys, tokens, Claude or Codex credentials) leaking into logs, saved state or other processes;
 - other machines (Machines over SSH): a machine connecting to this one while *Allow other machines
   to connect* is off, or other than over ssh as you; a connected machine running the commands
-  only the user at this Mac may run (`machine_*`, `pi_handoff`, `holder_recover`, and the settings
+  only the user at this Mac may run (`machine_*`, `pi_handoff`, `holder_recover`, `copy_control_token`, and the settings
   that bound other machines and agents: letting machines connect, the machine list, pi extensions,
-  Claude's default flags, notifications); this core forwarding a connected machine's commands on
+  Claude's default flags, notifications), or sending a pi tab's reports (`pi.session`, `pi.status`); a
+  control token going to a connected machine; this core forwarding a connected machine's commands on
   to a third machine; another machine's text (titles, errors, job output) acting as anything but
   data here;
 - web access ([docs/PROTOCOL.md](docs/PROTOCOL.md) §5b): a browser using this machine without a
   code typed while one is open, a page of another site driving the pairing or the WebSocket, a
-  paired browser running what only the user at this Mac may run, a paired browser reading or
+  paired browser running what only the user at this Mac may run or sending a pi tab's reports, a paired browser reading or
   writing a file outside a project folder, or a credentials file (`list_dir`, `find_files`,
   `create_file`, `rename_path`, `delete_path`, `fs_copy`), text from an agent, a terminal or a file
   running as script in the page, or the code or a token reaching a log, State or another process.

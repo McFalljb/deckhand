@@ -1504,8 +1504,9 @@ socket_tokens_write_unlocked :: proc(t: ^testing.T) {
 	testing.expect_value(t, locked, 0)
 }
 
-// Settings › Copy a control token (the one way a release build mints one, test_hooks.odin): the
-// user's only; the exports land on the clipboard, the token in no result; it says hello as control.
+// Settings › Copy a control token (the one way a release build mints one, test_hooks.odin): this
+// Mac's user's only (a hub's, queued and run once this window is back, puts nothing on its
+// clipboard); the exports land on the clipboard, the token in no result; it says hello as control.
 @(test)
 socket_copy_control_token :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -1517,6 +1518,10 @@ socket_copy_control_token :: proc(t: ^testing.T) {
 	for k in ([]core.Caller_Kind{.Control, .Script, .Panel}) {
 		r := core.run_command(core.Copy_Control_Token{}, {kind = k})
 		testing.expectf(t, !r.ok, "%v may not mint a control token", k)
+	}
+	for c in ([]core.Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}}) {
+		r := core.run_command(core.Copy_Control_Token{}, c)
+		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v: %v", c, r)
 	}
 	testing.expect_value(t, clip, "")
 	r := core.run_command(core.Copy_Control_Token{}, sk_ui)

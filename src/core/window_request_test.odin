@@ -229,6 +229,56 @@ window_request_no_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(lr.data, "code"), "no_window")
 }
 
+// A secret (a control token's exports) never goes to a hub: it would leave this Mac. The gate
+// refuses copy_control_token there first (authority_matrix); this is behind it.
+@(test)
+window_secret_never_to_a_hub :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	when TEST_HOOKS { // the link's hub flag set through a test hook (a release-hooks build has none)
+		l := window_link_swap_for_test(nil)
+		window_link_swap_for_test(l)
+		l.hub = true
+		_, marked := window_clipboard_secret("export X=1")
+		l.hub = false
+		testing.expect(t, !marked, "not on a hub's clipboard")
+		testing.expectf(t, len(fw.ops) == 0, "nothing asked of the hub: %v", fw.ops)
+		_, marked = window_clipboard_secret("export X=1")
+		testing.expect(t, marked, "this Mac's window: on its clipboard")
+	}
+}
+
+// While a hub (another machine's core) is this core's link, its ui caller may not send a pi tab's
+// reports, and this Mac's own still go: the tab's bridge, and Deckhand's unknown when the bridge
+// went (caller_may).
+@(test)
+pi_reports_while_a_hub_is_attached :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	append(&state.projects, Project{id = 1, cwd = strings.clone("/tmp/proj"), label = strings.clone("proj")})
+	tr_session(5, "five", "101:pi.idle", project = 1)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	when TEST_HOOKS {
+		l := window_link_swap_for_test(nil)
+		window_link_swap_for_test(l)
+		l.hub = true
+		defer l.hub = false
+		_, tab := pi_tab(101)
+		PANEL :: Caller{kind = .Panel, tab_id = 101}
+		r := run_command(Pi_Status_Update{tab_id = 101, agent = .Working}, {kind = .UI})
+		testing.expect(t, !r.ok && tab.agent == .Idle, "the hub's status: refused")
+		r = run_command(Pi_Session_Update{tab_id = 101, pi_session_id = "hub"}, {kind = .UI})
+		testing.expect(t, !r.ok, "the hub's session: refused")
+		r = run_command(Pi_Status_Update{tab_id = 101, agent = .Working}, PANEL)
+		testing.expect(t, r.ok && tab.agent == .Working, r.error)
+		r = run_command(Pi_Session_Update{tab_id = 101, pi_session_id = "s5b"}, PANEL)
+		testing.expect(t, r.ok, r.error)
+		r = run_command(Pi_Status_Update{tab_id = 101, agent = .Unknown}, {kind = .Internal})
+		testing.expect(t, r.ok && tab.agent == .Unknown, r.error)
+	}
+}
+
 @(test)
 confirmation_parked_reaches_the_window :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)

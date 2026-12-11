@@ -631,10 +631,15 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	// a: pi exits before its first idle status
 	run_command(Tab_Exited{tab_id = ta}, Caller{kind = .Internal})
 	testing.expect_value(t, job_handoff_pending(ta), "")
-	// b: not connected, then working: nothing sent; idle and connected: sent, once
+	// b: not connected, then working: nothing sent; a hub's or a browser's idle: refused, nothing
+	// sent (only its bridge says pi is up); idle and connected: sent, once
 	run_command(Pi_Status_Update{tab_id = tb, agent = .Idle}, Caller{kind = .Panel, tab_id = tb})
 	hx_connected[tb] = true
 	run_command(Pi_Status_Update{tab_id = tb, agent = .Working}, Caller{kind = .Panel, tab_id = tb})
+	for c in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}}) {
+		r := run_command(Pi_Status_Update{tab_id = tb, agent = .Idle}, c)
+		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v: %v", c, r)
+	}
 	testing.expect_value(t, len(hx_notified), 0)
 	hx_up(tb)
 	hx_up(tb)

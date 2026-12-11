@@ -3187,19 +3187,20 @@ it may step in per session, the harnesses (none picked: all three), **Projects �
 picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
 through recent sessions for loops a policy would have caught.
 
-**No long foreground sleep (7-day trial).** Deckhand ships one built-in command guardrail in
-shadow: `builtin-no-foreground-sleep`, rule `no_foreground_sleep`. It counts foreground shell calls
-in pi and Claude Code tabs that wait with a top-level `sleep` of 15 seconds or more (also inside
-`;`/`&&` chains and `for`/`while`/`until` loops; not `bash_bg` or Claude's background shells, not a
-`sleep` that a lone `&` backgrounds, alone or in a `( … ) &` group). It never tells the agent
-anything and needs no approval. Its row shows **Shadow** and "would have caught N calls this
-week"; the hits are lines with `"policy_id":"builtin-no-foreground-sleep"` and `"shadow":true` in
-`<data_dir>/metrics/policy-triggers.jsonl`. The trial ends at `NO_FOREGROUND_SLEEP_SHADOW_UNTIL`
-(`src/core/runtime_policies.odin`); after it the detector is silent, and its row stays for 7 more
-days while it has hits to show. To act on the counts, add a **Command guardrail** policy with the
-rule **No long foreground sleep** (shadow off): it replaces the built-in one and, like the other
-guardrails, sends the agent a short reminder to start long waits with `bash_bg` or `monitor`
-instead. It never blocks the command.
+**No long foreground sleep.** A **Command guardrail** with the rule **No long foreground sleep**
+(`no_foreground_sleep`) catches a foreground shell call that waits with a `sleep` of 15 seconds or
+more: also in `;`, `&&` and `|` chains, `if`, `case` and `for`/`while`/`until` loops, `timeout N
+sleep …` (at most N seconds), and a `wait` for a `sleep` started with `&`; not `bash_bg` or Claude
+Code's background shells, and not a `sleep` whose whole command, group or loop a lone `&`
+backgrounds. Nothing is on until you add the policy and save it: enabled, it sends the agent a
+short reminder (pi: start long waits with `bash_bg` or `monitor`; Claude Code: Bash with
+`run_in_background`, or `Monitor`); in shadow mode it only counts. It never blocks the command.
+Like every command guardrail it applies in pi tabs as well as Claude Code; pi subagent children
+don't get policies yet. To see how often it would fire, run
+`node scripts/policy-backtest.mjs --rule no_foreground_sleep --days 14` in a Deckhand checkout: it
+reads your pi, Deckhand subagent and Claude Code transcripts, writes nothing, and prints the
+matches by harness, parent or subagent child and project, the seconds slept, and up to 15
+redacted sample commands.
 
 ### Extensions & mods
 
@@ -3402,10 +3403,10 @@ One four-step loop governs everything:
 **Cross-harness policies, command guardrails & shadow mode:**
 - **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, end-of-session review suggestions, weekly Curator, and cross-harness policy scoping (`scope_harnesses` accepts `pi`, `claude`, `codex`, or empty for all harnesses; `policy_active` is queryable across all three harnesses).
 - **Live runtime enforcement by harness:**
-  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row), and the same deterministic command guardrails as Claude Code, checked as a foreground `bash` call starts (never `bash_bg`).
+  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row), and the same deterministic command guardrails as Claude Code, checked as a foreground `bash` call starts (never `bash_bg`); not yet in pi subagent children. `no_foreground_sleep` names each harness's own background tools; see [Policies & guardrails](#policies--guardrails), with the backtest (`scripts/policy-backtest.mjs`).
   - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`, `no_foreground_sleep`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
   - **Codex:** policies scoped to `codex` are schema-supported, persisted, and queryable via `policy_active` (live runtime hooks for Codex are not yet wired).
-- **7-day shadow mode:** policies can start in shadow mode (`shadow_mode`, default 7 days), logging matching calls (`shadow: true`) to `policy-triggers.jsonl` without nudging or interfering, and surfacing a 7-day summary (`"would have caught N calls this week"`) in **Settings → Policies** (`policy_list`). The built-in `no_foreground_sleep` trial is one too (see [Policies & guardrails](#policies--guardrails)).
+- **7-day shadow mode:** policies can start in shadow mode (`shadow_mode`, default 7 days), logging matching calls (`shadow: true`) to `policy-triggers.jsonl` without nudging or interfering, and surfacing a 7-day summary (`"would have caught N calls this week"`) in **Settings → Policies** (`policy_list`).
 - **Prose→guardrail escalation:** when a user-approved Loaded memory rule (e.g., preferring `rg` over `grep`) is still violated by actual Bash/shell tool calls in 3+ recent matching sessions over 14 days, Atlas stages a 7-day shadow `command_guard` proposal in **Atlas → Inbox** (local approval required; never auto-applied).
 - **Transient nudge notices:** when an enforced policy nudges a pi or Claude Code tab, a brief notice (`Deckhand nudged pi (…) · Why?` or `Deckhand nudged Claude (…) · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
 

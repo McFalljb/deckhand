@@ -5,7 +5,10 @@ import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import { browserRefusal, CONTROL_EVENT, CONTROL_READY } from "../lib/protocol.ts";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createRuntimePolicyTracker, matchCommandGuard, normalizeToolArgs, sanitizeActivePolicies } from "../lib/runtime-policies.ts";
 
 const stubs: Record<string, string> = {
@@ -385,5 +388,57 @@ describe("command_guard policies in pi", () => {
 			await hit();
 			assert.deepEqual([recorded.length, sent.length], [0, 2], "past the cap: neither recorded nor nudged");
 		});
+	});
+});
+
+describe("scripts/policy-backtest.mjs", () => {
+	it("counts foreground matches by harness, role and project in fixture transcripts; samples are redacted", () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), "bt-"));
+		try {
+			const now = Date.now(), iso = (agoS: number) => new Date(now - agoS * 1000).toISOString();
+			const write = (rel: string, lines: unknown[]) => {
+				const p = path.join(root, rel);
+				mkdirSync(path.dirname(p), { recursive: true });
+				writeFileSync(p, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+			};
+			const piCall = (id: string, name: string, command: string, agoS = 100) => ({ type: "message", timestamp: iso(agoS), message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: { command } }] } });
+			const piResult = (id: string, durationMs: number) => ({ type: "message", timestamp: iso(1), message: { role: "toolResult", toolCallId: id, toolName: "bash", durationMs, content: [{ type: "text", text: "secret output" }] } });
+			write("pi/--x--/s.jsonl", [
+				{ type: "session", cwd: "/w/deckhand-worktrees/feat", id: "s1" },
+				piCall("old", "bash", "sleep 60", 30 * 86400),
+				piCall("a", "bash", "sleep 60"), piResult("a", 60_000),
+				piCall("b", "bash_bg", "sleep 60"),
+				piCall("c", "bash", "sleep 5"),
+				piCall("d", "bash", "export K=AKIAABCDEFGHIJKLMNOP; sleep 30"), piResult("d", 30_000),
+			]);
+			write("pi/--x--/subagent-artifacts/c1_worker_transcript.jsonl", [{ recordType: "message", cwd: "/w/deckhand", ...piCall("e", "bash", "sleep 20") }]);
+			write("dh/123_x/worker/run-0/session.jsonl", [{ type: "session", cwd: "/w/deckhand", id: "c1", parentSession: "/p" }, piCall("e", "bash", "sleep 20")]);
+			const cl = (id: string, input: object, type = "assistant", agoS = 100) => ({ type, cwd: "/w/other", timestamp: iso(agoS), message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input }] } });
+			write("claude/-w-other/u1.jsonl", [
+				cl("f", { command: "sleep 90" }, "assistant", 100),
+				cl("f", { command: "sleep 90" }, "api-request-blob"),
+				cl("g", { command: "sleep 90", run_in_background: true }),
+				{ type: "user", timestamp: iso(10), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "f", content: "x" }] } },
+			]);
+			write("claude/-w-other/u1/subagents/agent-1.jsonl", [cl("h", { command: "until curl -s x; do sleep 45; done" })]);
+			const before = readdirSync(root, { recursive: true }).sort();
+			const run = (...extra: string[]) => execFileSync(process.execPath, [path.resolve("../../scripts/policy-backtest.mjs"), "--rule", "no_foreground_sleep", "--days", "14",
+				"--pi-root", path.join(root, "pi"), "--deckhand-root", path.join(root, "dh"), "--claude-root", path.join(root, "claude"), ...extra], { encoding: "utf8", env: { ...process.env, HOME: root } });
+			const o = JSON.parse(run("--json"));
+			assert.equal(o.matches, 5);
+			assert.equal(o.scanned_calls, 6, "foreground calls in the window, each Claude call once");
+			assert.deepEqual(o.by_harness, { pi: 3, claude: 2 });
+			assert.deepEqual(o.by_role, { parent: 3, "subagent child": 2 });
+			assert.deepEqual(o.by_project, { deckhand: 3, other: 2 });
+			assert.equal(o.sleep_seconds, 60 + 30 + 20 + 90 + 45);
+			assert.equal(o.wall_seconds, 60 + 30 + 90);
+			assert.equal(o.samples.length, 5);
+			assert.ok(o.samples.some((s: string) => s.includes("[REDACTED]")) && !o.samples.some((s: string) => s.includes("AKIA")), "redacted");
+			assert.ok(!JSON.stringify(o).includes("secret output"), "no other transcript text");
+			assert.match(run(), /no_foreground_sleep, last 14 days: 5 matches \(83\.33% of 6 foreground shell calls\)/);
+			assert.deepEqual(readdirSync(root, { recursive: true }).sort(), before, "writes nothing");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

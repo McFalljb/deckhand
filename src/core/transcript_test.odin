@@ -18,7 +18,11 @@ package core
 //   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N;
 //                           TEXT ends at the first `)` and must be whole: no `)` inside it; in a
 //                           fixture, set, show or check line too); $last(PATH) the field at PATH of
-//                           the last reply that had data, as JSON. Nothing may follow the JSON object
+//                           the last reply that had data, as JSON; $sent the request id of the last
+//                           request a stub was sent (`! bridge`, `! prompt`), for its answer
+//                           (bridge_done); $pane(TAB) the id of the pane that holds tab TAB,
+//                           $split(TAB) of the split right above it (pane ids come from the shared
+//                           id counter). Nothing may follow the JSON object
 //   $HOME                   in any line: the fixture home
 //   each C1 C2 .. > JSON    the same command as each caller in turn
 //   set NAME ARGS           a named poke (TR_SETS), else `set PATH VALUE`: a State field by path
@@ -78,6 +82,8 @@ Tr :: struct {
 	files:     map[string]string, // under home: path -> content, as last seen
 	areas:     [dynamic]Tr_Area, // TR_AREAS', begun
 	bridge_up: bool,
+	queue_full: bool, // the bridge is up but takes no pi.prompt (set bridge full)
+	sent_req:  u64, // the request id the last `! bridge` or `! prompt` carried ($sent)
 	mirrors:   [dynamic]^Tr_Mirror,
 	mark:      int, // where the current line's output starts (never)
 	failures:  int, // FAILED lines: the test fails at the end, golden or not
@@ -136,6 +142,7 @@ Tr_Area :: struct {
 TR_AREAS := [?]proc() -> Tr_Area {
 	tr_area_window,
 	tr_area_notify,
+	tr_area_comments,
 }
 
 // The script running (an area's stubs write under its line).
@@ -150,14 +157,25 @@ TR_FIXTURES := [?]Tr_Verb {
 		append(&state.projects, p)
 		state.selected_project = p.id
 	}},
-	// session id=5 title=T [project=1] [cwd=/x] tabs=SPEC,SPEC: an open session (tr_tab: SPEC)
-	{"session", "id title project cwd tabs", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
+	// session id=5 title=T [project=1] [cwd=/x] tabs=SPEC,SPEC [panes=101,102*|103*,104] [home=1]:
+	// an open session (tr_tab: SPEC); panes: its tabs' panes left to right (tabs not named stay in
+	// the first), * the tab a pane shows; the last pane has the keyboard. home=1: it is Home, with
+	// its pinned view tabs (home_ensure_pinned_tabs) in its first pane
+	{"session", "id title project cwd tabs panes home", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		if "tabs" not_in kv {
 			tr_fail(tr, "session: no tabs=")
 			return
 		}
 		pid := tr_u64(kv["project"]) if "project" in kv else state.selected_project
-		tr_session(tr_u64(tr_need(kv, "id")), kv["title"] or_else "", ..strings.split(tr_need(kv, "tabs"), ",", context.temp_allocator), project = pid, cwd = kv["cwd"] or_else "")
+		s := tr_session(tr_u64(tr_need(kv, "id")), kv["title"] or_else "", ..strings.split(tr_need(kv, "tabs"), ",", context.temp_allocator), project = pid, cwd = kv["cwd"] or_else "")
+		if h, ok := kv["home"]; ok {
+			if h != "1" do tr_fail(tr, "session: home=1")
+			s.home = true
+			home_ensure_pinned_tabs(s)
+			for &tab in s.tabs do if _, view := tab.kind.(Atlas_View_Tab); view do tab.title = strings.clone(tab.title) // literals: clear frees them
+			state.home = s.id
+		}
+		if spec, ok := kv["panes"]; ok do tr_panes(tr, s, spec)
 	}},
 	// history id=zz title=T: a closed session of the selected project's
 	{"history", "id title", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
@@ -255,6 +273,7 @@ TR_FIXTURES := [?]Tr_Verb {
 				ordered_remove(&state.open_sessions, i)
 			}
 			if state.current_session != 0 && find_session(state.current_session) == nil do state.current_session = 0
+			if state.home != 0 && find_session(state.home) == nil do state.home = 0
 		case "machines":
 			tr_mirrors_free(tr)
 			delete(state.machines)
@@ -280,9 +299,35 @@ tr_session :: proc(id: u64, title: string, tabs: ..string, project := u64(0), cw
 	return &state.open_sessions[len(state.open_sessions) - 1]
 }
 
+// A session's panes as `fixture session panes=` gives them.
+@(private = "file")
+tr_panes :: proc(tr: ^Tr, s: ^Open_Session, spec: string) {
+	pane := s.panes[0].id
+	shown := make([dynamic]u64, context.temp_allocator)
+	for group, g in strings.split(spec, "|", context.temp_allocator) {
+		if g > 0 do pane = pane_split(s, pane, .Right)
+		if pane == 0 {
+			tr_fail(tr, fmt.tprintf("panes=%s: no room for pane %d", spec, g + 1))
+			return
+		}
+		for w in strings.split(group, ",", context.temp_allocator) {
+			id := tr_u64(strings.trim_suffix(w, "*"))
+			_, tab, _ := find_tab(id)
+			if tab == nil || (g > 0 && !pane_move_tab(s, id, pane)) {
+				tr_fail(tr, fmt.tprintf("panes=%s: no tab %s of the session's", spec, w))
+				return
+			}
+			if strings.has_suffix(w, "*") do append(&shown, id)
+		}
+	}
+	for id, i in shown do session_show_tab(s, id, focus = i == len(shown) - 1)
+}
+
 // A tab: ID[:STATE[:AGO[:MSG]]]. STATE: idle, waiting, error, unseen, working (a shell tab, as its
 // program reports it over OSC 7501), question (a pi tab whose last answer asked), pi.AGENT (a pi
-// tab: pi.idle, pi.working); AGO: since when its mark shows (30s, 3m, 2h; none: not known).
+// tab: pi.idle, pi.working), browser, app, claude, editor (such a tab, with no page, program,
+// process or buffer);
+// AGO: since when its mark shows (30s, 3m, 2h; none: not known).
 tr_tab :: proc(spec: string) -> Tab {
 	f := strings.split_n(spec, ":", 4, context.temp_allocator)
 	t := Tab{id = tr_u64(f[0]), kind = Shell_Tab{}, title = fmt.aprintf("tab %s", f[0]), status = .Running}
@@ -294,6 +339,10 @@ tr_tab :: proc(spec: string) -> Tab {
 	case "unseen":  t.unseen = true
 	case "working": t.prog.state = .Working
 	case "question": t.kind, t.agent, t.question = Pi_Tab{}, .Idle, true
+	case "browser":  t.kind = Browser_Tab{url = strings.clone("file:///x.html")}
+	case "app":      t.kind = App_Tab{exit_code = -1}
+	case "claude":   t.kind = Claude_Tab{harness = .Claude}
+	case "editor":   t.kind = Editor_Tab{path = fmt.aprintf("/tmp/proj/%s.txt", f[0])}
 	case:
 		t.kind = Pi_Tab{}
 		if !strings.has_prefix(need, "pi.") || !tr_enum(&t.agent, need[3:]) do tr_bad(fmt.tprintf("tab %s: no state %s", spec, need))
@@ -330,10 +379,20 @@ tr_now :: proc() -> time.Time {
 // ---- pokes, views and checks ----
 
 TR_SETS := [?]Tr_Verb {
-	// bridge up | down: whether the pi bridge stub takes what is sent
+	// bridge up | down | full: whether the pi bridge stubs take what is sent (full: connected, but
+	// its queue takes no pi.prompt: the comments area's stub)
 	{"bridge", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if len(args) != 1 || (args[0] != "up" && args[0] != "down") do tr_fail(tr, "set bridge up|down")
-		else do tr.bridge_up = args[0] == "up"
+		if len(args) != 1 || (args[0] != "up" && args[0] != "down" && args[0] != "full") do tr_fail(tr, "set bridge up|down|full")
+		else do tr.bridge_up, tr.queue_full = args[0] != "down", args[0] == "full"
+	}},
+	// centre W H SCALE: the centre's size the window sent (pane_centre_set: framebuffer px, its
+	// scale); 0 0 0: not laid out
+	{"centre", "", 3, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		v: [3]f32
+		ok := len(args) == 3
+		for a, i in args do if ok do v[i], ok = strconv.parse_f32(a)
+		if ok do pane_centre_set(v[0], v[1], v[2])
+		else do tr_fail(tr, "set centre W H SCALE")
 	}},
 	// ledger fail | ok: whether the ledger's next writes fail (ledger_write_fail_hook)
 	{"ledger", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -390,6 +449,10 @@ tr_show_attention :: proc(tr: ^Tr) {
 }
 
 TR_CHECKS := [?]Tr_Verb {
+	// panes: every open session's panes are whole (session_check)
+	{"panes", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
+		for &s in state.open_sessions do if why := session_check(&s); why != "" do tr_fail(tr, fmt.tprintf("panes of session %d: %s", s.id, why))
+	}},
 	// attention_counts: each group's rows are the fleet's count of it (no filter)
 	{"attention_counts", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		counts: [Attention_Group]int
@@ -427,8 +490,10 @@ tr_need :: proc(kv: map[string]string, k: string) -> string {
 @(private = "file")
 tr_bridge :: proc(tab_id, request_id: u64, body: string) -> bool {
 	fmt.sbprintf(&tr_cur.out, "  ! bridge tab=%d req=%d up=%v {{%s}}\n", tab_id, request_id, tr_cur.bridge_up, body)
+	tr_cur.sent_req = request_id
 	return tr_cur.bridge_up
 }
+
 
 @(private = "file")
 tr_notify :: proc(title, body: string) {
@@ -498,6 +563,7 @@ tr_digits :: proc(s: string) -> bool {
 
 // Each $rep(N,TEXT): TEXT N times, comma-joined, %d = 1..N. TEXT ends at the first `)`, so it
 // must be whole there (its quotes, braces and brackets closed); false (the script fails) if not.
+// $sent: Tr.sent_req. $pane(TAB), $split(TAB): tr_pane_ref.
 @(private = "file")
 tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 	b := strings.builder_make(context.temp_allocator)
@@ -522,7 +588,33 @@ tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 		rest = body[end + 1:]
 	}
 	strings.write_string(&b, rest)
-	return strings.to_string(b), true
+	out, _ := strings.replace_all(strings.to_string(b), "$sent", fmt.tprint(tr.sent_req), context.temp_allocator)
+	for name in ([?]string{"$pane(", "$split("}) {
+		for {
+			i := strings.index(out, name)
+			if i < 0 do break
+			end := strings.index_byte(out[i:], ')')
+			ref: u64
+			if end > 0 do if tab, ok := strconv.parse_u64(out[i + len(name):i + end]); ok do ref = tr_pane_ref(tab, name == "$split(")
+			if ref == 0 {
+				tr_fail(tr, fmt.tprintf("%sTAB): TAB a tab in a pane (a split above it)", name))
+				return "", false
+			}
+			out = fmt.tprintf("%s%d%s", out[:i], ref, out[i + end + 1:])
+		}
+	}
+	return out, true
+}
+
+// The id of the pane that holds tab `tab`, or (split) of the split right above that pane; 0: none.
+@(private = "file")
+tr_pane_ref :: proc(tab: u64, split: bool) -> u64 {
+	s, _, _ := find_tab(tab)
+	p := pane_of_tab(s, tab)
+	if p == nil do return 0
+	if !split do return p.id
+	for n in s.nodes do if n.leaf && n.pane == p.id && n.parent >= 0 do return s.nodes[n.parent].id
+	return 0
 }
 
 // Each $last(PATH): the field at PATH of the last reply, as JSON (a string quoted), as `reply` writes
@@ -909,7 +1001,7 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 		tr_fail(tr, fmt.tprintf("> JSON: something after the JSON: %s", strings.trim_space(expanded[end:])))
 		return
 	}
-	cmd, err := parse_command(expanded, context.temp_allocator)
+	cmd, err := tr_parse(expanded, caller.kind == .Internal)
 	if err != "" {
 		fmt.sbprintf(&tr.out, "  [%s] parse: %s\n", who, err)
 		return
@@ -1004,6 +1096,21 @@ tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}) -> string {
 		}
 	}
 	return strings.to_string(b)
+}
+
+// What the core sends itself (COMMAND_SPECS who = .Internal: tab_exited, bridge_done,
+// comment_add) is read by the same reader, but only for `as internal`: for any other caller it
+// stays an unknown command, as on the wire.
+@(private = "file")
+tr_parse :: proc(text: string, internal: bool) -> (Command, string) {
+	if !internal do return parse_command(text, context.temp_allocator)
+	added := make([dynamic]string, context.temp_allocator)
+	for info, i in command_infos do if !info.parsed && info.name not_in command_by_name {
+		command_by_name[info.name] = i
+		append(&added, info.name)
+	}
+	defer for name in added do delete_key(&command_by_name, name)
+	return parse_command(text, context.temp_allocator)
 }
 
 @(private = "file")
@@ -1367,7 +1474,7 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set a bool to yes", "not true or false", {"set layout.left_open yes"}, nil},
 		{"set a float to a word", "not a number: wide", {"set layout.left_width wide"}, nil},
 		{"set an integer to a word", "not a number: x", {"set current_session x"}, nil},
-		{"set bridge sideways", "set bridge up|down", {"set bridge sideways"}, nil},
+		{"set bridge sideways", "set bridge up|down|full", {"set bridge sideways"}, nil},
 		{"indented line", "an indented line", {S, `  > {"type":"set_sidebar_view","view":"attention"}`}, nil},
 		{"unknown verb", "unknown line: frobnicate", {"frobnicate"}, nil},
 		{"each without >", "each C1 C2", {"each ui control {}"}, nil},
@@ -1375,6 +1482,18 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"age without a unit", "an age is N", {"fixture session id=5 tabs=1:waiting:30"}, nil},
 		{"unknown tab state", "no state wating", {"fixture session id=5 tabs=1:wating"}, nil},
 		{"no tabs=", "session: no tabs=", {"fixture session id=5"}, nil},
+		{"set centre short", "set centre W H SCALE", {"set centre 100 2"}, nil},
+		{"set centre not a number", "set centre W H SCALE", {"set centre 100 x 1"}, nil},
+		{"home not 1", "session: home=1", {"fixture session id=10 tabs=101:pi.idle home=yes"}, nil},
+		{"$pane of no tab", "$pane(TAB)", {S, `> {"type":"focus_pane","pane":$pane(999)}`}, nil},
+		{"$split of a lone pane", "$split(TAB)", {S, `> {"type":"set_split","split":$split(101),"ratio":0.5}`}, nil},
+		{"set exited with no tab", "set exited TAB", {"set exited"}, nil},
+		{"panes= with a tab not there", "no tab 7 of the session's", {"fixture session id=5 tabs=51,52 panes=51|7"}, nil},
+		{"panes broken", "panes of session 10", {S}, proc(tr: ^Tr) {
+			state.open_sessions[0].focused_pane = 999
+			tr_run(tr, {"check panes"})
+			state.open_sessions[0].focused_pane = state.open_sessions[0].panes[0].id
+		}},
 		{"$rep without a number", "$rep(N,TEXT)", {`> {"type":"action_items.set","tab_id":101,"items":[$rep(x,{"id":"a"})]}`}, nil},
 		{"$rep with ) inside", "$rep(N,TEXT)", {S, "as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[$rep(2,{"id":"ai-%d","title":"(a)","mode":"open"})]}`}, nil},
 		{"fixture with a key it does not take", "no key titel=", {"fixture session id=5 titel=Hello tabs=51:pi.working"}, nil},
@@ -1608,6 +1727,46 @@ cmd_harness_elements :: proc(t: ^testing.T) {
 	slice.sort(lines[:])
 	want := []string{`~ s.xs.# = 2`, `~ s.xs[0].a = 2`, `~ s.xs[1] = {a = 0, b = "", c = null, d.# = 1, d[0].e = 1}`, `~ s.ys.# = 2`, `~ s.ys[1] = "m"`, `~ s.zs.# = 0`, `~ s.zs[0] gone`}
 	testing.expectf(t, slice.equal(lines[:], want), "%#v", lines)
+}
+
+// An internal command (bridge_done) parses for `as internal` only; the stubs write what reaches
+// the bridge: a pushed comment, Send now's prompt (refused while the queue is full); `$sent`
+// answers it; `set exited` is tab_exited; `show snapshot` reads get_state's comments_wait.
+@(test)
+cmd_harness_internal_and_stubs :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {"fixture comments_bridge", "fixture session id=10 tabs=101:pi.idle,102:browser", "as ui", `> {"type":"bridge_done","request_id":1,"ok":true}`, "as internal",
+		`> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"hi"}`, "set bridge full", "as ui", `> {"type":"comments_send_now","session":10}`,
+		"show snapshot open_sessions.0.comments_wait", "set bridge up", `> {"type":"comments_send_now","session":10}`, "as internal", `> {"type":"bridge_done","request_id":$sent,"ok":true}`,
+		`> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"again"}`, "set exited 101", "show snapshot open_sessions.0.comments_wait"})
+	out := strings.to_string(tr.out)
+	testing.expectf(t, tr.failures == 0, "%s", out)
+	testing.expectf(t, strings.contains(out, "[ui] parse: unknown command bridge_done"), "ui may not send it:\n%s", out)
+	testing.expectf(t, strings.contains(out, "[internal] {\"ok\":true") && strings.contains(out, "! push tab=101 up=true {\"pi.attach\""), "internal added a comment, pushed to the bridge:\n%s", out)
+	testing.expectf(t, strings.contains(out, "! prompt tab=101 req=2 up=true full=true images=0  \"") && strings.contains(out, "busy, try again"), "a full queue:\n%s", out)
+	testing.expectf(t, strings.contains(out, `> {"type":"bridge_done","request_id":$sent,"ok":true}`+"\n  [internal] {\"ok\":true}\n  ~ sessions.open_sessions[0].attach.sending = 0"), "$sent answered the prompt:\n%s", out)
+	testing.expectf(t, strings.contains(out, "comments_wait = \nset bridge up\n") && strings.contains(out, "set exited 101\n  [internal] {\"ok\":true}\n") && strings.contains(out, "~ tabs:10[0].status = \"exited\"") && strings.contains(out, "comments_wait = pi is not running in this session\n"), "pi exited: they wait:\n%s", out)
+}
+
+// `fixture session home=1` is Home, with its pinned views; `set centre` is the size split_pane's room
+// check reads, and 0 0 0 none (a new script starts with none); $pane and $split name a tab's pane
+// and the split above it.
+@(test)
+cmd_harness_home_and_centre :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {"fixture session id=10 tabs=101:pi.idle,102 home=1"})
+	s := find_session(10)
+	testing.expect(t, s != nil && s.home && state.home == 10 && len(s.tabs) > 2 && s.tabs[1].pinned, "Home, its views pinned")
+	split := `> {"type":"split_pane","pane":$pane(101),"direction":"right","tab_id":102}`
+	tr_run(&tr, {"set centre 480 1000 1", split, "set centre 0 0 0", split, `> {"type":"set_split","split":$split(102),"ratio":0.7}`})
+	out := strings.to_string(tr.out)
+	testing.expectf(t, tr.failures == 0, "%s", out)
+	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":false,\"error\":\"not enough room\"}\nset centre 0 0 0\n") && strings.contains(out, "[ui] {\"ok\":true,\"created_id\""), "the room check reads it:\n%s", out)
+	testing.expectf(t, s.panes[0].id != s.panes[1].id && s.nodes[s.root].ratio == 0.7, "$pane and $split name them:\n%s", out)
 }
 
 // One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone

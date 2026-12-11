@@ -287,8 +287,6 @@ show_file_wire :: proc(t: ^testing.T) {
 	testing.expect(t, spec != nil && spec.who == .Own_Session, "own session, as browser_open")
 }
 
-// ---- review fixes ----
-
 @(private = "file")
 sf_refused :: proc(t: ^testing.T, r: core.Result, code: string, loc := #caller_location) {
 	testing.expectf(t, !r.ok && core.json_path(r.data, "code") == code, "refused %s: %s %s", code, r.error, r.data, loc = loc)

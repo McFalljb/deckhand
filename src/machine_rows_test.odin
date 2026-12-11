@@ -248,7 +248,7 @@ clay_found :: proc(name: string, i: u32) -> bool {
 	return clay.GetElementData(clay.ID(name, i)).found
 }
 
-// Review round 1: a remote Claude row never shows this Mac's account label; Enter in the filter
+// A remote Claude row never shows this Mac's account label; Enter in the filter
 // selects a remote project the filter left; renaming while this Mac is folded still shows the field.
 @(test)
 machine_rows_review :: proc(t: ^testing.T) {
@@ -308,7 +308,7 @@ machine_rows_review :: proc(t: ^testing.T) {
 	state.focus_widget = ""
 }
 
-// Review P2 (#114): another machine's session still waiting for its Claude id reads a bare "m3:".
+// Another machine's session still waiting for its Claude id reads a bare "m3:".
 // Its row's menu acts on that row (its packed id), never on another session found by that string:
 // Peek peeks it, and with no id there is nothing to mark.
 @(test)

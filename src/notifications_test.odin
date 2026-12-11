@@ -211,7 +211,7 @@ notification_reply_answers_open_action_item :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(notif_bridge_calls), 1)
 }
 
-// Regression test: replying from an old notification banner (rev 1) after the agent updated the
+// Replying from an old notification banner (rev 1) after the agent updated the
 // action item in place (rev 2) MUST be refused instead of answering rev 2.
 @(test)
 notification_reply_refuses_stale_or_missing_rev :: proc(t: ^testing.T) {
@@ -271,7 +271,7 @@ notification_reply_refuses_stale_or_missing_rev :: proc(t: ^testing.T) {
 	testing.expect(t, toast.err, "error toast shown for missing revision")
 }
 
-// Regression test: pending Action_Item_Answer does not falsely toast "Reply sent" before bridge
+// Pending Action_Item_Answer does not falsely toast "Reply sent" before bridge
 // confirmation, and late bridge rejection surfaces an error toast via Finished_Event.
 @(test)
 notification_reply_tracks_pending_and_surfaces_late_failure :: proc(t: ^testing.T) {
@@ -346,7 +346,7 @@ notification_reply_tracks_pending_and_surfaces_late_failure :: proc(t: ^testing.
 	testing.expect_value(t, toast.text, "Reply sent")
 }
 
-// Regression test: replies exceeding 4096 bytes (marked reply_truncated by native bridge or raw len)
+// Replies exceeding 4096 bytes (marked reply_truncated by native bridge or raw len)
 // are refused with an error toast instead of silently sending a truncated answer.
 @(test)
 notification_reply_refuses_truncated_text :: proc(t: ^testing.T) {

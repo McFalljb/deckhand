@@ -242,8 +242,6 @@ browser_polish_names_and_wire :: proc(t: ^testing.T) {
 	testing.expect(t, err != "", "an unknown op is refused")
 }
 
-// ---- review round 1 ----
-
 @(private = "file")
 bp_at :: proc(ms: i64) -> time.Tick {return time.Tick{_nsec = 1_000_000_000_000 + ms * 1_000_000}}
 
@@ -389,8 +387,6 @@ browser_file_links_only_from_file_pages :: proc(t: ^testing.T) {
 	r = core.run_command(core.Browser_Popup{tab_id = tf, open = true}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 }
-
-// ---- review round 2 ----
 
 // One timestamp per tab: any change in its set of bars (from state, not layout) or the tab coming
 // on screen again holds clicks for 500 ms, with or without a frame drawn in between.

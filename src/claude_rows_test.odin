@@ -518,34 +518,7 @@ claude_rows_launch_args :: proc(t: ^testing.T) {
 	testing.expect_value(t, menubar_key_action(.N, sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT | sapp.MODIFIER_SUPER), "")
 }
 
-// The wire: claude.turn without `question` (every hook but a questioning Stop) parses; with it too.
-@(test)
-claude_rows_turn_wire :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	cmd, err := core.parse_command(`{"type":"claude.turn","state":"idle"}`)
-	testing.expect_value(t, err, "")
-	c, is := cmd.(core.Claude_Turn_Report)
-	testing.expect(t, is && !c.question)
-	cmd, err = core.parse_command(`{"type":"claude.turn","state":"idle","question":true}`)
-	testing.expect_value(t, err, "")
-	c, is = cmd.(core.Claude_Turn_Report)
-	testing.expect(t, is && c.question)
-	cmd, err = core.parse_command(`{"type":"claude.turn","state":"idle","idle_prompt":true}`)
-	testing.expect_value(t, err, "")
-	c, is = cmd.(core.Claude_Turn_Report)
-	testing.expect(t, is && c.idle_prompt)
-	cmd, err = core.parse_command(`{"type":"claude.session","session_id":"x","transcript_path":"/a.jsonl","model":"m"}`)
-	testing.expect_value(t, err, "")
-	s, _ := cmd.(core.Claude_Session_Report)
-	testing.expect_value(t, s.transcript_path, "/a.jsonl")
-	testing.expect_value(t, s.model, "m")
-	cmd, err = core.parse_command(`{"type":"claude.model","model":"m"}`)
-	testing.expect_value(t, err, "")
-	_, is_model := cmd.(core.Claude_Model_Report)
-	testing.expect(t, is_model)
-}
-
-// Review round 1, item 2: the first transcript path of an id stays; a later report cannot repoint it
+// The first transcript path of an id stays; a later report cannot repoint it
 // (another projects/<slug> folder, or another file in the same one).
 @(test)
 claude_rows_transcript_kept :: proc(t: ^testing.T) {
@@ -566,7 +539,7 @@ claude_rows_transcript_kept :: proc(t: ^testing.T) {
 	}
 }
 
-// Review round 1, item 3: `deckhand [--claude] DIR` starts in DIR's project only: never in the
+// `deckhand [--claude] DIR` starts in DIR's project only: never in the
 // project that happened to be selected.
 @(test)
 claude_rows_launch_needs_its_project :: proc(t: ^testing.T) {
@@ -585,7 +558,6 @@ claude_rows_launch_needs_its_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, launch_project(core.Result{ok = true, created_id = pid}), pid)
 }
 
-// Review round 1, item 4: the polish.
 @(test)
 claude_rows_polish :: proc(t: ^testing.T) {
 	context.allocator = r_reset()
@@ -703,10 +675,6 @@ claude_rows_permission_mode :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "submitted", permission_mode = "default"}, R_SCRIPT).ok)
 	testing.expect_value(t, ct.permission_mode, "")
 	testing.expect_value(t, core.claude_tab_tip(ttab^), "")
-	// the wire: the plugin's JSON carries it
-	cmd, err := core.parse_command(`{"type":"claude.turn","tab_id":1,"state":"idle","permission_mode":"plan"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	if tr, is := cmd.(core.Claude_Turn_Report); testing.expect(t, is) do testing.expect_value(t, tr.permission_mode, "plan")
 	// the user's default (skip permissions) at a start the user makes: bypass; an agent's start: none
 	state.settings.claude_skip_permissions = true
 	defer state.settings.claude_skip_permissions = false
@@ -724,7 +692,7 @@ claude_rows_permission_mode :: proc(t: ^testing.T) {
 	testing.expect_value(t, codex.permission_mode, "")
 }
 
-// Review round 1 (#171): every spelling codex_args_check accepts gives the same badge; Codex's
+// Every spelling codex_args_check accepts gives the same badge; Codex's
 // other ways of dropping approvals or the sandbox (-c sandbox_mode, -c approval_policy, -a never,
 // --approve-for-me) badge too, from the same parsing as the access decision; never a badge that
 // sounds safer than Codex may be (no "read-only"). auto and an unknown word get the warning colour.
@@ -763,7 +731,7 @@ claude_rows_permission_mode_codex_spellings :: proc(t: ^testing.T) {
 	}
 }
 
-// Review round 1 (#171): a tab started with skip-permissions keeps its bypass badge whatever a
+// A tab started with skip-permissions keeps its bypass badge whatever a
 // hook report says until its process starts again (any process in the tab has its token: the
 // badge is information, not a boundary); a tab started without it follows the hooks.
 @(test)

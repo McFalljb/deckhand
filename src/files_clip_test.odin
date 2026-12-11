@@ -222,7 +222,7 @@ files_clip_paste_and_undo_through_event :: proc(t: ^testing.T) {
 	testing.expect(t, fc_has(dir, "it's.txt"), "undo: put back from the Trash")
 	testing.expect(t, !fc_sent_any(), "nothing reached a terminal")
 
-	// Review round 1: a cut is its tree's only. Another project on screen drops it (and its
+	// A cut is its tree's only. Another project on screen drops it (and its
 	// dimming); back in the first tree nothing is cut any more, nothing moves
 	fc_select(dir, "a.txt")
 	fc_key(.D) // an operation to undo, made before the root changes
@@ -250,7 +250,7 @@ files_clip_paste_and_undo_through_event :: proc(t: ^testing.T) {
 	fc_key(.Z)
 	testing.expect(t, fc_has(dir, "a copy.txt"), "the undo stack went with the root change")
 
-	// P3 (a): Paste from the empty space's menu (the root's) goes to the root, not the selected folder
+	// Paste from the empty space's menu (the root's) goes to the root, not the selected folder
 	fc_select(dir, "src/keep.txt")
 	fc_key(.C)
 	fc_select(dir, "src")

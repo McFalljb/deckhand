@@ -1,6 +1,6 @@
 package main
 
-// The Files tree's file clipboard (phase 5): ⌘C copies the selection (as paths; the system
+// The Files tree's file clipboard: ⌘C copies the selection (as paths; the system
 // clipboard gets them as text too, shell-quoted and space-separated, for a terminal), ⌘X cuts it
 // (its rows dim until a paste or Esc), ⌘V pastes into the selected folder, else the selected
 // file's folder, else the root: a copy is fs_copy per item ("name copy" on a clash), a cut is

@@ -226,7 +226,7 @@ files_drag_selection_and_safety :: proc(t: ^testing.T) {
 	os.remove_all(dir)
 }
 
-// Review round 1: with the tree's keyboard and no drag, a paste goes nowhere (never the active
+// With the tree's keyboard and no drag, a paste goes nowhere (never the active
 // terminal); during a drag a paste, ⌘K and ⌘P go nowhere either.
 // Every send_text run (core.after_command_check), as "tab:text" lines.
 @(private = "file")
@@ -305,7 +305,7 @@ files_drag_keys_go_nowhere :: proc(t: ^testing.T) {
 	os.remove_all(dir)
 }
 
-// Review round 1: a drag whose tree changes root mid-drag (another session on screen) ends: none
+// A drag whose tree changes root mid-drag (another session on screen) ends: none
 // of the first project's files go into the second.
 @(test)
 files_drag_root_change_cancels :: proc(t: ^testing.T) {

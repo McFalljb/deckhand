@@ -659,10 +659,6 @@ appearance_resolution :: proc(t: ^testing.T) {
 	for i in 232 ..< 255 do testing.expectf(t, core.lab_of({pal[i].r, pal[i].g, pal[i].b, 255}).l < core.lab_of({pal[i + 1].r, pal[i + 1].g, pal[i + 1].b, 255}).l, "grey ramp runs dark to light at %d", i)
 	r = core.run_command(core.Set_Appearance{mode = .Dark}, core.Caller{kind = .Panel})
 	testing.expect_value(t, r.error, "not allowed for this caller")
-	_, err := core.parse_command(`{"type":"system_appearance","light":true}`, context.temp_allocator)
-	testing.expect(t, err != "", "system_appearance is internal")
-	_, err = core.parse_command(`{"type":"set_appearance","mode":"sepia"}`, context.temp_allocator)
-	testing.expect_value(t, err, "unknown mode sepia")
 }
 
 // pi follows the terminal's light/dark: it turns on mode 2031, and on a

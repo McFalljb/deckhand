@@ -446,8 +446,6 @@ launch_dir_without_pi :: proc(t: ^testing.T) {
 	testing.expect(t, is_pi, "neither: pi (its tab says how to install it)")
 }
 
-// ---- review round 1 ----
-
 // The login shell is asked in this test (core.harness_lookup_in_unit_tests: a hook-only switch).
 @(private = "file")
 h_lookup_on :: proc(on: bool) {
@@ -637,7 +635,7 @@ claude_codex_found_through_login_shell :: proc(t: ^testing.T) {
 	}
 }
 
-// Review: a pi older than 1.4.0 that only the login shell finds (pi's own version probe found none)
+// A pi older than 1.4.0 that only the login shell finds (pi's own version probe found none)
 // is too old for the integration: no `-e`. Its version is read from the path the shell named.
 @(test)
 pi_too_old_found_through_login_shell :: proc(t: ^testing.T) {
@@ -857,7 +855,7 @@ harness_texts_use_the_manifest_commands :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(msg, "(pi update --self,"), msg)
 }
 
-// Review: `deckhand DIR` chooses its harness only once pi's detection has settled: on a cold
+// `deckhand DIR` chooses its harness only once pi's detection has settled: on a cold
 // launch pi counts as there while the login shell is asked, and a Codex-only user would get a pi
 // chat that exits 127.
 @(test)

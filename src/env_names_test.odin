@@ -166,7 +166,7 @@ apps_json_reads_both :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/.pi-desk/apps.json", proj)), "the old one is left where it is")
 }
 
-// Review M1: a development or test build reads a test hook's old PI_DESK_ name when the new one is
+// A development or test build reads a test hook's old PI_DESK_ name when the new one is
 // unset (the user's dev launcher and forge's scripts set PI_DESK_DATA_DIR), with a one-line
 // warning naming the new variable; the new name wins when both are set.
 @(test)
@@ -196,7 +196,7 @@ hook_env_reads_old_names :: proc(t: ^testing.T) {
 	}
 }
 
-// Review L2: both data dirs there: the old one while a holder answers under it (its held sessions
+// Both data dirs there: the old one while a holder answers under it (its held sessions
 // are never orphaned), else the new one; either way it is logged.
 @(test)
 data_dir_both_with_holder :: proc(t: ^testing.T) {

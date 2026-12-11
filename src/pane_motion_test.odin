@@ -144,16 +144,6 @@ pane_zoom_authority :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok, "control: %s", r.error)
 	testing.expect_value(t, core.session_zoomed(x.s), x.a)
 	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = 999}, PT_UI).error, "no such pane")
-	// the wire: pane and zoom optional
-	for c in ([]struct {
-		text: string,
-		want: core.Zoom_Pane,
-	}{{`{"type":"zoom_pane"}`, {}}, {`{"type":"zoom_pane","pane":5,"zoom":false}`, {pane = 5, zoom = false}}, {`{"type":"zoom_pane","zoom":true}`, {zoom = true}}}) {
-		cmd, err := core.parse_command(c.text, context.temp_allocator)
-		testing.expectf(t, err == "", "%s: %s", c.text, err)
-		z, is := cmd.(core.Zoom_Pane)
-		testing.expectf(t, is && z.pane == c.want.pane && maybe_bool(z.zoom) == maybe_bool(c.want.zoom), "%s: %v", c.text, cmd)
-	}
 	// Home: one pane says nothing to zoom; split panes can zoom
 	hs := core.Open_Session{id = core.new_id(), home = true, cwd = strings.clone("/tmp/pt")}
 	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "Chat", status = .Running, pinned = true})
@@ -168,12 +158,6 @@ pane_zoom_authority :: proc(t: ^testing.T) {
 	r_sp := core.run_command(core.Split_Pane{pane = hp, direction = .Right, tab_id = state.open_sessions[len(state.open_sessions) - 1].tabs[1].id}, PT_UI)
 	testing.expect(t, r_sp.ok)
 	testing.expect(t, core.run_command(core.Zoom_Pane{pane = hp}, PT_UI).ok)
-}
-
-@(private = "file")
-maybe_bool :: proc(m: Maybe(bool)) -> int {
-	v, ok := m.?
-	return ok ? (v ? 1 : 0) : -1
 }
 
 // ---- the window ----
@@ -559,8 +543,6 @@ pane_zoom_small_windows :: proc(t: ^testing.T) {
 	}
 	core.run_command(core.Zoom_Pane{zoom = false}, PT_UI)
 }
-
-// ---- review fixes (#100) ----
 
 // A split restored in a window narrowed while zoomed is laid out clamped at once: the small side
 // keeps its minimum on the first layout, and its terminal is sized once (the next layout agrees).

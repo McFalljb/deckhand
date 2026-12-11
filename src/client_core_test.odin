@@ -99,7 +99,7 @@ client_changes_action_reads_list_now :: proc(t: ^testing.T) {
 	client.sock = nil
 }
 
-// #204 review, item 1: a core from another login is replaced at most once per dial, and one that
+// A core from another login is replaced at most once per dial, and one that
 // can't be stopped is a reason, never a loop.
 @(private = "file")
 cc_stop_ok :: proc(pid: i32, start: i64, wait: time.Duration) -> bool {return true}

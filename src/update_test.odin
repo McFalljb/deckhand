@@ -501,8 +501,6 @@ update_swap_is_atomic :: proc(t: ^testing.T) {
 	testing.expect(t, !core.swap_paths(core.upath(root, "missing"), b), "nothing to swap with")
 }
 
-// ---- security review round 1 ----
-
 @(test)
 update_sig_file_format :: proc(t: ^testing.T) {
 	CD :: "abababababababababababababababababababab"
@@ -694,8 +692,6 @@ update_install_respects_job_sheet :: proc(t: ^testing.T) {
 	r := core.run_command(core.Update_Install{}, U_UI)
 	testing.expect(t, !r.ok && strings.contains(r.error, "job sheet"), r.error)
 }
-
-// ---- security review round 2 ----
 
 // The install-time check also refuses anything writable by group or others.
 @(test)

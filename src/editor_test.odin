@@ -522,8 +522,6 @@ any_git_loading :: proc() -> bool {
 	return false
 }
 
-// ---- review round 1 ----
-
 // A second project with an open session (not current); returns its folder and session.
 @(private = "file")
 second_session :: proc() -> (dir: string, s: ^core.Open_Session) {
@@ -787,8 +785,6 @@ review_save_refuses_read_only_files :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r.error, "read-only"), r.error)
 	testing.expect_value(t, read(p), "keep\n")
 }
-
-// ---- review round 2 ----
 
 @(private = "file")
 git_repo_with :: proc(t: ^testing.T, dir, name, text: string) -> (path: string, ok: bool) {

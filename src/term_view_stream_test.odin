@@ -440,7 +440,7 @@ stream_detach_window_then_attach :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(term_screen_text(term_view_peek(TS_TAB)), "live after the attach"))
 }
 
-// Round 1 of the G+H review. A RESIZE the link refuses is never lost: a snapshot follows instead.
+// A RESIZE the link refuses is never lost: a snapshot follows instead.
 // A snapshot that cannot be made backs off (not every tick) and, too large even with little
 // scrollback, falls back to fewer images, then the screen alone. A snapshot the window cannot
 // decode makes its copy stale (attached again), and the test check counts a copy with none.
@@ -507,7 +507,7 @@ stream_snapshot_screen_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, gt_screen_text(gt), gt_screen_text(tm.gt))
 }
 
-// Round 2: a snapshot that never decodes does not re-attach every frame (each attach makes the
+// A snapshot that never decodes does not re-attach every frame (each attach makes the
 // core encode one anew): the stale copy waits SNAP_FAIL_GAP, then attaches again.
 @(test)
 stream_snapshot_failure_gap :: proc(t: ^testing.T) {

@@ -318,7 +318,7 @@ harness_flags_menus :: proc(t: ^testing.T) {
 	testing.expect(t, palette_is_open() && is, "pi's field")
 }
 
-// Review round 1 (#171): the field is prefilled only with flags typed for the same machine and
+// The field is prefilled only with flags typed for the same machine and
 // project (never another project's or another machine's), and a start the core refuses saves
 // nothing.
 @(test)

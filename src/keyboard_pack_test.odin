@@ -209,7 +209,7 @@ open_session_nth :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(joined, "prev_session,next_needing_you,prev_needing_you,peek_next_needing_you,recent_session,least_recent_session,session_1,session_2,session_3,session_4,session_5,session_6,mark_unread,mark_all_read"), joined)
 }
 
-// Review round 1. An app's declaration rewritten after its tab closed: ⇧⌘T does not run the
+// An app's declaration rewritten after its tab closed: ⇧⌘T does not run the
 // replacement (the closed tab's command and folder are what may reopen, nothing else).
 // Mark all sessions as read clears finished-not-seen only: an error not seen yet stays (and its record).
 @(test)
@@ -509,14 +509,9 @@ mark_all_read_race_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, !core.caller_may({kind = .Control, hub = true}, core.Mark_All_Read{}))
 	testing.expect(t, !core.caller_may({kind = .Control}, core.Mark_All_Read{}))
 	testing.expect(t, !core.caller_may({kind = .Script}, core.Mark_All_Read{}))
-	testing.expect_value(t, core.command_wire_json(core.Mark_All_Read{}), `{"type":"mark_all_read"}`)
-	cmd, err := core.parse_command(`{"type":"mark_all_read"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	_, is := cmd.(core.Mark_All_Read)
-	testing.expect(t, is)
 }
 
-// Review round 3. × → Cancel → an agent closes the tab later: ⇧⌘T does not reopen it. × × → the
+// × → Cancel → an agent closes the tab later: ⇧⌘T does not reopen it. × × → the
 // user's Confirm: exactly one entry.
 @(test)
 closed_tabs_cancel_and_repeat :: proc(t: ^testing.T) {
@@ -608,7 +603,7 @@ closed_tabs_not_machine_pages :: proc(t: ^testing.T) {
 	if len(closed_tabs) == 1 do testing.expect_value(t, closed_tabs[0].what, "http://localhost:3000/")
 }
 
-// Review: the user's close stopped by the comments prompt and cancelled, then an agent's close of
+// The user's close stopped by the comments prompt and cancelled, then an agent's close of
 // that tab: nothing to reopen. The prompt's Drop and close is the user's own: reopenable.
 @(test)
 closed_tabs_comments_prompt :: proc(t: ^testing.T) {

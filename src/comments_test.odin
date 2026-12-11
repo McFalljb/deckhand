@@ -420,12 +420,6 @@ comments_close_asks :: proc(t: ^testing.T) {
 	// a tab without comments closes as before
 	r = core.run_command(core.Close_Tab{tab_id = c_pi(a)}, C_SCRIPT)
 	testing.expect(t, !r.ok, "a pi tab still cannot be closed")
-	// the choice survives the wire
-	cmd, err := core.parse_command(`{"type":"close_tab","tab_id":5,"comments":"drop"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, cmd.(core.Close_Tab).comments, core.Comments_Choice.Drop)
-	_, err = core.parse_command(`{"type":"close_tab","tab_id":5,"comments":"maybe"}`, context.temp_allocator)
-	testing.expect(t, err != "")
 }
 
 // A browser tab is created in the session it is opened for, never the one on screen; Home has

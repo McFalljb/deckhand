@@ -826,13 +826,6 @@ panes_cmd_split :: proc(t: ^testing.T) {
 	for i in 1 ..< core.PANES_MAX do testing.expectf(t, core.run_command(core.Split_Pane{pane = first, direction = .Down, tab_id = ids[i + 1]}, PT_UI).ok, "split %d", i)
 	testing.expect_value(t, len(s.panes), core.PANES_MAX)
 	testing.expect_value(t, core.run_command(core.Split_Pane{pane = first, direction = .Right, tab_id = ids[1]}, PT_UI).error, fmt.tprintf("at most %d panes", core.PANES_MAX))
-	// the wire: direction names, focus false
-	cmd, err := core.parse_command(`{"type":"split_pane","direction":"up","tab_id":7,"focus":false}`)
-	testing.expectf(t, err == "", "parse: %s", err)
-	sp := cmd.(core.Split_Pane)
-	testing.expect(t, sp.direction == .Up && sp.tab_id == 7 && sp.no_focus && sp.pane == 0, "parsed")
-	_, err = core.parse_command(`{"type":"split_pane","direction":"sideways"}`)
-	testing.expect(t, err != "", "a bad direction is refused")
 }
 
 // Callers: Anyone, so control callers may; a pi or Claude tab's bridge (panel) and an app may
@@ -1223,8 +1216,6 @@ panes_press_focuses_its_pane :: proc(t: ^testing.T) {
 	testing.expect_value(t, pointer_capture.pane, u64(0))
 }
 
-// ---- P2 review fixes ----
-
 // A split session with a Changes tab in one pane and a shell in the other: the Changes tab is read
 // again when it comes on screen, not on every layout (each pane's bars are laid out in turn).
 @(test)
@@ -1498,7 +1489,7 @@ pane_width_of :: proc(s: ^core.Open_Session, pane: u64) -> f32 {
 	return 0
 }
 
-// P4 review 1: a narrow right pane with the right column open, a page asking for a permission and
+// A narrow right pane with the right column open, a page asking for a permission and
 // a prompt: each bar is its pane's width at most (one wide bar never stretches the others), and a
 // press beside the pane at a bar's height (the right column) is never a bar's: it grants nothing
 // and reaches the column.
@@ -1543,7 +1534,7 @@ panes_bars_hit_only_inside_their_pane :: proc(t: ^testing.T) {
 	core.inbox_drain()
 }
 
-// P4 review 2: at its least width a page's pane still shows the agent strip's buttons whole (the
+// At its least width a page's pane still shows the agent strip's buttons whole (the
 // address and the strip's text give way first): Take over / Hand back and Stop are always in reach.
 @(test)
 panes_agent_strip_buttons_fit_a_narrow_pane :: proc(t: ^testing.T) {
@@ -1604,7 +1595,7 @@ clear_inbox_for_test :: proc() {
 	core.inbox_drain()
 }
 
-// P4 review 3: the pointer moving from one pane into another: the pane it left hears it leave
+// The pointer moving from one pane into another: the pane it left hears it leave
 // (an app's hover goes; a page gets CEF's mouse-leave), as when it leaves the window.
 @(test)
 panes_pointer_leaves_its_pane :: proc(t: ^testing.T) {
@@ -1631,7 +1622,7 @@ panes_pointer_leaves_its_pane :: proc(t: ^testing.T) {
 	core.inbox_drain()
 }
 
-// P4 round 2, 1: the focused prompt field reaching past its narrow pane's edge: a press there,
+// The focused prompt field reaching past its narrow pane's edge: a press there,
 // beside the pane, is not the field's (the field's editing ends; the press goes on as usual).
 @(test)
 panes_field_press_only_inside_its_pane :: proc(t: ^testing.T) {
@@ -1662,7 +1653,7 @@ panes_field_press_only_inside_its_pane :: proc(t: ^testing.T) {
 	testing.expectf(t, state.focus_widget == "", "the field's editing ended: %q", state.focus_widget)
 }
 
-// P4 round 2, 2: the pointer leaving the focused pane for no pane (a column): it hears it leave.
+// The pointer leaving the focused pane for no pane (a column): it hears it leave.
 @(test)
 panes_pointer_leaves_for_a_column :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

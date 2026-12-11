@@ -292,7 +292,7 @@ app_declared_size_cap :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok && !strings.contains(r.data, "big"), "%s %s", r.error, r.data)
 }
 
-// Round 2. apps.json that is a symlink (to /dev/zero), a FIFO or a folder: nothing read, no hang.
+// apps.json that is a symlink (to /dev/zero), a FIFO or a folder: nothing read, no hang.
 @(test)
 app_declared_not_a_regular_file :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -314,7 +314,7 @@ app_declared_not_a_regular_file :: proc(t: ^testing.T) {
 	os.remove(path)
 }
 
-// Round 2. A screenshot waiting on a hidden app that exits is answered (the last frame or
+// A screenshot waiting on a hidden app that exits is answered (the last frame or
 // no_frame), never left hanging.
 @(test)
 app_shot_wait_answered_when_the_app_exits :: proc(t: ^testing.T) {
@@ -331,7 +331,7 @@ app_shot_wait_answered_when_the_app_exits :: proc(t: ^testing.T) {
 	p.pid = 0
 }
 
-// Round 2. Restarting an exited app an agent opened counts against APP_AGENT_MAX too.
+// Restarting an exited app an agent opened counts against APP_AGENT_MAX too.
 @(test)
 app_restart_capped :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

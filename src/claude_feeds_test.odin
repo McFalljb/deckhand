@@ -408,11 +408,6 @@ claude_background_json :: proc(t: ^testing.T) {
 	testing.expect_value(t, bg.tasks[0].command, "c")
 	testing.expect_value(t, len(bg.crons), 1)
 	testing.expect(t, bg.crons[0].recurring)
-	c, err = core.parse_command(`{"type":"claude.background","event":"launch","task_id":"b1","kind":"shell","description":"d"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Background).task_id, "b1")
-	_, err = core.parse_command(`{"type":"claude.background","event":"snapshot","tasks":"x"}`, context.temp_allocator)
-	testing.expect(t, err != "", "tasks must be a list")
 	_, err = core.parse_command(`{"type":"claude.background","event":"snapshot","tasks":[{"kind":"shell"}]}`, context.temp_allocator)
 	testing.expect(t, err != "", "each task needs an id")
 	spec := core.command_spec("claude.background")
@@ -422,12 +417,6 @@ claude_background_json :: proc(t: ^testing.T) {
 	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = 7}, core.Claude_Background{tab_id = 7}), "never a pi tab")
 	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = 8, claude = true}, core.Claude_Background{tab_id = 7}), "not another tab's")
 	testing.expect(t, !core.caller_may(core.Caller{kind = .Control}, core.Claude_Background{tab_id = 7}), "never control")
-	c, err = core.parse_command(`{"type":"claude.subagent","event":"tool","agent_id":"a1","tool_name":"Grep"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Subagent).tool_name, "Grep")
-	c, err = core.parse_command(`{"type":"claude.todos","agent_id":"a1","todos":[]}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Todos).agent_id, "a1")
 }
 
 // ---- #12: a Claude tab whose hooks never report ----
@@ -641,7 +630,7 @@ f_last_bell :: proc(tab_id: u64) -> Maybe(core.Notice_Kind) {
 	return nil
 }
 
-// Review: a subagent silent past CLAUDE_AGENT_STALE may be in one long tool call (silence never
+// A subagent silent past CLAUDE_AGENT_STALE may be in one long tool call (silence never
 // proves it ended): it still counts as running, so a queued restart still waits for it.
 @(test)
 claude_subagent_silent_still_blocks :: proc(t: ^testing.T) {

@@ -311,7 +311,7 @@ diff_syntax_highlight_bounded :: proc(t: ^testing.T) {
 	}
 }
 
-// Regression 1 & 2: Emptying a tracked file (@@ -1,3 +0,0 @@) stages an empty file (NOT deletion),
+// Emptying a tracked file (@@ -1,3 +0,0 @@) stages an empty file (NOT deletion),
 // and adding lines to an empty tracked file (@@ -0,0 +1,2 @@) succeeds cleanly.
 @(test)
 diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
@@ -365,7 +365,7 @@ diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
 	testing.expect(t, show2_ok && show2 == "alpha\nbeta\n", show2)
 }
 
-// Regression 3: Unstaging 1 hunk of a 2-hunk staged rename preserves the rename in the index
+// Unstaging 1 hunk of a 2-hunk staged rename preserves the rename in the index
 // (ls-files -s shows new.txt only, HEAD:old.txt unchanged, hunk 1 reversed, hunk 2 still staged).
 @(test)
 diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
@@ -433,7 +433,7 @@ diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(idx_new, "EDIT HUNK TWO"), "hunk 2 must remain staged in index")
 }
 
-// Regression 4: Non-ASCII filename (café.txt) + hostile git config (core.quotePath=true,
+// Non-ASCII filename (café.txt) + hostile git config (core.quotePath=true,
 // diff.noprefix=true, diff.mnemonicPrefix=true, apply.whitespace=error) + trailing whitespace.
 @(test)
 diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
@@ -493,7 +493,7 @@ diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
 	testing.expect(t, ok2 && idx_after_unstage == "bonjour\nmonde\n", idx_after_unstage)
 }
 
-// Regression 5: Staged deletion of a 0755 executable file routed via Changes_Stage_Hunk{reverse = true}
+// Staged deletion of a 0755 executable file routed via Changes_Stage_Hunk{reverse = true}
 // through changes_apply routes to whole-file unstage and restores mode 100755 in the index.
 @(test)
 diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
@@ -635,7 +635,7 @@ diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
 	}
 }
 
-// Regression 7: Truncated hunks are marked complete == false (Stage/Unstage hunk button hidden).
+// Truncated hunks are marked complete == false (Stage/Unstage hunk button hidden).
 @(test)
 diff_truncated_hunk_incomplete :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
@@ -655,7 +655,7 @@ diff_truncated_hunk_incomplete :: proc(t: ^testing.T) {
 	}
 }
 
-// P2-1 regression: soft-wrap gutter hit-testing uses row_breaks() word-wrap at spaces.
+// soft-wrap gutter hit-testing uses row_breaks() word-wrap at spaces.
 @(test)
 editor_gutter_soft_wrap_word_break :: proc(t: ^testing.T) {
 	ed := Editor {
@@ -675,7 +675,7 @@ editor_gutter_soft_wrap_word_break :: proc(t: ^testing.T) {
 	testing.expect_value(t, editor_gutter_line_at_y(&ed, 65), 1)
 }
 
-// P2-2 regression: diff comment anchor strictly uses dl.new_line > 0 (never old_line on Removed).
+// Diff comment anchor strictly uses dl.new_line > 0 (never old_line on Removed).
 @(test)
 diff_comment_anchor_strictly_new_line :: proc(t: ^testing.T) {
 	raw := "@@ -10,3 +20,3 @@\n ctx_before\n-removed_line\n+added_line\n ctx_after\n"
@@ -689,7 +689,7 @@ diff_comment_anchor_strictly_new_line :: proc(t: ^testing.T) {
 	testing.expect_value(t, diff_comment_anchor_line(doc.lines[4]), 22) // context (old=12, new=22)
 }
 
-// P2-7 regression: diff_doc_ensure skips rebuilding when e.gen bumped on unchanged diff text.
+// diff_doc_ensure skips rebuilding when e.gen bumped on unchanged diff text.
 @(test)
 diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
 	tab_id := u64(999_123)
@@ -721,7 +721,7 @@ diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(doc3.raw, "+c"), "changed text must rebuild Diff_Doc")
 }
 
-// Regression 8: Nested repo & submodule code_comment_base round-trip + editor_comment_file caching (0 leaks).
+// Nested repo & submodule code_comment_base round-trip + editor_comment_file caching (0 leaks).
 @(test)
 code_comment_nested_repo_and_cache_roundtrip :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator

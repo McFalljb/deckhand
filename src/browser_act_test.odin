@@ -410,8 +410,6 @@ browser_act_log_and_strip :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(strings.to_string(b), `"acting":true`), strings.to_string(b))
 }
 
-// ---- security review round 1 ----
-
 // The tab's page waits to open (no "Browser not built in" here): its action stays pending.
 @(private = "file")
 act_page_pending :: proc(tab_id: u64) {

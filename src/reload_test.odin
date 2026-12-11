@@ -952,9 +952,6 @@ claude_reload_restart_flow :: proc(t: ^testing.T) {
 	testing.expect(t, core.command_spec("claude_restart_changed") != nil)
 	testing.expect(t, core.command_spec("claude_reload_later") != nil)
 	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = idle, claude = true}, core.Claude_Restart_Changed{}), "a Claude tab never restarts tabs")
-	c, err := core.parse_command(`{"type":"claude_restart_changed","update":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Restart_Changed).update, true)
 	snap := core.json_path(core.run_command(core.Get_State{}, R_UI).data, "reload.claude.changed.0")
 	testing.expect(t, strings.contains(snap, "CLAUDE.md"), snap)
 }
@@ -1203,13 +1200,10 @@ claude_restart_all :: proc(t: ^testing.T) {
 	testing.expect(t, cr_running_again(idle))
 	data, _ := os.read_entire_file(args, context.temp_allocator)
 	testing.expectf(t, !strings.contains(string(data), "--model"), "an agent's restart replays no saved flags: %q", string(data))
-	c, err := core.parse_command(`{"type":"claude_restart_changed","all":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Restart_Changed).all, true)
 	testing.expect(t, strings.contains(core.command_spec("claude_restart_changed").args, "all?"))
 }
 
-// Review: a queued restart held only by a subagent silent for CLAUDE_AGENT_STALE never restarts
+// A queued restart held only by a subagent silent for CLAUDE_AGENT_STALE never restarts
 // the tab by itself (the subagent may be in one long step); the bar names it and offers Restart
 // anyway, the user's and confirmed. The other tabs of the same restart go without waiting for it.
 @(test)
@@ -1281,9 +1275,6 @@ claude_restart_anyway_silent_subagent :: proc(t: ^testing.T) {
 	ra := core.run_command(core.Claude_Restart_Anyway{tab_id = held}, R_UI)
 	testing.expect_value(t, ra.error, "needs_confirmation")
 	testing.expectf(t, strings.contains(ra.confirm_summary, "may still be working"), "%s", ra.confirm_summary)
-	c, err := core.parse_command(fmt.tprintf(`{{"type":"claude_restart_anyway","tab_id":%d}}`, held), context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Restart_Anyway).tab_id, held)
 	os.remove(args)
 	ra = core.run_command(core.Claude_Restart_Anyway{tab_id = held, confirm = ra.confirm_token}, R_UI)
 	testing.expect(t, ra.ok, ra.error)

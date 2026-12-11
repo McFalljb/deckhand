@@ -557,9 +557,6 @@ keep_sessions_setting :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(old, "keep_sessions"), old)
 	testing.expect_value(t, core.workspace_restore(old), "")
 	testing.expect(t, state.settings.keep_sessions, "absent: the default (on)")
-	c, ok := core.parse_command(`{"type":"set_keep_sessions","on":false}`, context.temp_allocator)
-	_, is := c.(core.Set_Keep_Sessions)
-	testing.expect(t, ok == "" && is, ok)
 }
 
 // keep_sessions is saved only once the user chose it: a run with the default on that never

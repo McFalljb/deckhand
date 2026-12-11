@@ -18,6 +18,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
+import clay "../build/clay-odin"
 
 @(private = "file")
 Fx :: struct {
@@ -655,4 +656,50 @@ jobs_chats_above_job_folder :: proc(t: ^testing.T) {
 	state.settings.folders[.Chats] = work
 	core.chats_instructions_ensure("2026-11-01")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/AGENTS.md", work)), "no starter above a job's folder")
+}
+
+// PR E: an open job row lists the sessions its last run opened: one still open is a link (a click
+// shows it), a closed one says so and is no link.
+@(test)
+jobs_ui_open_row_opened_links :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	saved := state.settings.home_dir
+	state.settings.home_dir = strings.clone("/tmp/pd-opened-notes")
+	r := core.Job_Row{id = "o1", name = "Sweep", schedule = "manual", path = "/tmp/pd-opened-notes/jobs/o.md", last_run = "r1", last_status = "ok", last_headline = "opened 2 sessions"}
+	append(&r.opened, core.Job_Opened_Link{pi_session_id = "conv-open", cwd = "/tmp/pd-opened/svc-a"}, core.Job_Opened_Link{pi_session_id = "conv-gone", cwd = "/tmp/pd-opened/svc-b"})
+	append(&state.jobs, r)
+	append(&state.open_sessions, core.Open_Session{id = 9_400_001, pi_session_id = "conv-open", cwd = "/tmp/pd-opened/svc-a"})
+	old_left, old_tab, old_w, old_cur := state.layout.left_open, state.layout.left_tab, state.layout.left_width, state.current_session
+	state.layout.left_open, state.layout.left_tab, state.layout.left_width = true, .Jobs, 320
+	jobs_ui_set("o1", false)
+	defer {
+		jobs_ui_set("", false)
+		clear(&state.jobs)
+		for s, i in state.open_sessions do if s.id == 9_400_001 {
+			ordered_remove(&state.open_sessions, i)
+			break
+		}
+		state.settings.home_dir = saved
+		state.layout.left_open, state.layout.left_tab, state.layout.left_width, state.current_session = old_left, old_tab, old_w, old_cur
+	}
+	cmds := ui_layout(1000, 1400)
+	all := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType != .Text do continue
+		tx := c.renderData.text
+		strings.write_string(&all, string(tx.stringContents.chars[:tx.stringContents.length]))
+		strings.write_byte(&all, ' ')
+	}
+	got := strings.to_string(all)
+	testing.expectf(t, strings.contains(got, "Opened 2 sessions:"), "the heading: %s", got)
+	testing.expect(t, strings.contains(got, "/tmp/pd-opened/svc-b (closed)"), "a closed one says so")
+	testing.expect(t, clay.GetElementData(clay.ID("jobopened", 0)).found, "the open one is a link")
+	testing.expect(t, !clay.GetElementData(clay.ID("jobopened", 1)).found, "the closed one is not")
+	tip, _ := jobs_tip(Hit_Jobs{what = .Opened, index = 0})
+	testing.expect(t, strings.has_prefix(tip, "Show this session"), tip)
+	jobs_click(Hit_Jobs{what = .Opened, index = 0})
+	core.inbox_drain()
+	testing.expect_value(t, state.current_session, u64(9_400_001))
 }

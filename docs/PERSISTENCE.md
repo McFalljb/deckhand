@@ -95,6 +95,9 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   bad `focused`: the first pane). A pane shows its `active` tab, else the saved `active_tab` if it
   is there, else its first tab. A pane none of whose tabs came back (app tabs, diff views and the
   other tabs every restore drops) is removed and the split around it closes.
+- A session a job run opened (docs/ATLAS.md §3.7) also has `"origin_job"` (the job's id) and
+  `"origin_run"` (its run's folder name), so the sidebar still says "from job X" after a restart.
+  An older Deckhand ignores them; an `origin_job` that is not a job id is dropped on restore.
 - A project's Files session (no agent, file tabs only; `src/core/files_session.odin`) is not in
   `open_sessions` but in its own key, `"files_sessions":[{"project","tabs":[{"kind":"editor"|"markdown","path"}],"active_tab","current"?}]`,
   so an older Deckhand ignores it and keeps the rest. On restore a project no longer listed is

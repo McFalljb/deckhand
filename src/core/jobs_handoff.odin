@@ -303,8 +303,9 @@ handoff_read :: proc(path: string) -> (data: []u8, why: string) {
 }
 
 // Checks item n (0-based) and fills `it` (heap strings) and `body` (its text: data or its
-// file's, temp). "" = fine, else what is wrong (no item text in it).
-@(private = "file")
+// file's, temp). "" = fine, else what is wrong (no item text in it). Package-wide for the example
+// job's test (docs/examples/jobs/).
+@(private)
 handoff_item_check :: proc(x: json.Value, n: int, secrets: []string, home: string, it: ^Handoff_Item, body: ^string) -> string {
 	h := runtime.heap_allocator()
 	it.key = fmt.aprintf("#%d", n + 1, allocator = h) // until its own is known good

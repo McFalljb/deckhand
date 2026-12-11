@@ -2,11 +2,13 @@ package core
 
 // The job sheet's form (ui_job_sheet.odin) and the note it writes. The note
 // stays the source of truth: the form is read from a note and written into
-// one, changing only the frontmatter keys it shows, the `# Title` line and
-// the `## Prompt` and `## Script` sections. Every other line (unknown keys, comments, `id`,
-// script_timeout, script_env, run_agent, max_sessions, handoff_model, `## Handoff`, `## Recent runs`)
-// stays as it is. A note's
-// `## Check` (the old name of `## Script`) is the form's script too, and keeps its heading.
+// one, changing only the frontmatter keys it shows (script_timeout, script_env, max_sessions and
+// handoff_model too), the `# Title` line and the `## Prompt`, `## Script` and `## Handoff`
+// sections. Every other line (unknown keys, comments, `id`, run_agent, `## Recent runs`) stays as
+// it is, and so does a key or section whose value did not change; an empty `## Prompt` or
+// `## Handoff` the form leaves empty goes. A note's `## Check` (the old name of `## Script`) is the
+// form's script too, and keeps its heading. A note with two of one of those sections does not read
+// as a form (job_form_from_note says which): it stays a note.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -34,10 +36,23 @@ Job_Form :: struct {
 	touches:     string, // comma-separated paths/areas, an item holding a comma in double quotes (touches_split); written as a YAML [a, b] list
 	worktree:    string, // "" | "false" | "true"
 	check:       string, // the ## Script (or ## Check) section's command ("" = none)
+	script_timeout: string, // "" = not set (5m)
+	script_env:  string, // names, comma-separated (values: Deckhand's environment, never in the note); a YAML [A, B] list
+	handoff:     string, // the ## Handoff section's prompt ("" = none)
+	max_sessions: string, // "" = not set (5)
+	handoff_model: string, // "" = pi's default
 }
 
 // The frontmatter keys the form writes, in the order new ones are added.
-JOB_FORM_KEYS := [?]string{"summary", "enabled", "schedule", "folder", "for_project", "access", "worktree", "notify", "touches", "model", "hours", "max_cost", "timeout", "max_turns"}
+JOB_FORM_KEYS := [?]string{"summary", "enabled", "schedule", "folder", "for_project", "access", "worktree", "notify", "touches", "model", "hours", "max_cost", "timeout", "max_turns", "script_timeout", "script_env", "max_sessions", "handoff_model"}
+
+// The keys written as a YAML [a, b] list (compared as items: an unchanged list keeps its line).
+@(private = "file")
+form_list_key :: proc(k: string) -> bool {return k == "touches" || k == "script_env"}
+
+// The form's text of a list key.
+@(private = "file")
+form_list_text :: proc(f: Job_Form, k: string) -> string {return k == "touches" ? f.touches : f.script_env}
 
 // The form's touches text as items: split at commas outside double quotes; a quoted item keeps
 // its commas ("" inside quotes is a quote). Empty items go.
@@ -124,6 +139,10 @@ form_value :: proc(f: Job_Form, key: string, summary := "") -> string {
 	case "max_cost":    return f.max_cost
 	case "timeout":     return f.timeout
 	case "max_turns":   return f.max_turns
+	case "script_timeout": return f.script_timeout
+	case "script_env":  return format_touches_yaml(f.script_env)
+	case "max_sessions": return f.max_sessions
+	case "handoff_model": return f.handoff_model
 	}
 	return ""
 }
@@ -152,6 +171,18 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	vals, ferr, ok := note_front_values(text)
 	if !ok do return f, ferr
 	_, body, _, _ := note_split(text)
+	// two of a section the form edits: which one it would write is a guess (a ## Check is a Script)
+	seen: [3]bool
+	heads := [3]string{"## Prompt", "## Script", "## Handoff"}
+	for l in strings.split_lines(body, context.temp_allocator) {
+		h := strings.trim_right(l, "\r")
+		if !strings.has_prefix(h, "## ") do continue
+		n := strings.to_lower(strings.trim_space(h[3:]), context.temp_allocator)
+		i := n == "prompt" ? 0 : n == "script" || n == "check" ? 1 : n == "handoff" ? 2 : -1
+		if i < 0 do continue
+		if seen[i] do return f, fmt.tprintf("it has two %s sections", heads[i])
+		seen[i] = true
+	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]
 	f.folder = vals["folder"]
@@ -169,6 +200,9 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	chk_sec, has_chk := note_section(body, "script")
 	if !has_chk do chk_sec, has_chk = note_section(body, "check")
 	if has_chk do f.check = note_fenced(chk_sec)
+	f.script_timeout, f.max_sessions, f.handoff_model = vals["script_timeout"], vals["max_sessions"], vals["handoff_model"]
+	if list, has_e := note_front_list_values(text, "script_env"); has_e && len(list) > 0 do f.script_env = touches_join(list)
+	if ho, has_ho := note_section(body, "handoff"); has_ho do f.handoff = strings.trim_space(ho)
 	return f, ""
 }
 
@@ -185,6 +219,9 @@ job_form_check :: proc(f: Job_Form) -> string {
 			if strings.has_prefix(strings.trim_space(l), "```") do return "Script: do not include ``` fence lines"
 		}
 	}
+	for l in strings.split_lines(f.handoff, context.temp_allocator) do if note_known_heading(l) do return "Handoff: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+	// names only (the parser says which one is not a name; a ] or a quote would break the list)
+	for n in touches_split(f.script_env) do if strings.contains_any(n, "[]\"'\r\n") do return fmt.tprintf("Script env: %q is not an environment variable name", n)
 	for k in JOB_FORM_KEYS do if strings.contains_any(form_value(f, k), "\r\n") do return fmt.tprintf("%s: one line", k)
 	return ""
 }
@@ -197,7 +234,6 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	if check do if e := job_form_check(f); e != "" do return "", e
 	vals, ferr, ok := note_front_values(base)
 	if !ok do return "", ferr
-	old_touches_items, has_old_touches := note_front_list_values(base, "touches")
 	eol := note_eol(base)
 	_, body, front_end, _ := note_split(base)
 	head := base[:front_end]
@@ -218,7 +254,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 				if k == "enabled" && f.disabled do continue // no enabled line already means disabled
 				v := strings.trim_space(form_value(f, k, summary))
 				if v == "" do continue
-				if k == "touches" {
+				if form_list_key(k) {
 					fmt.sbprintf(&b, "%s: %s%s", k, v, eol)
 				} else {
 					fmt.sbprintf(&b, "%s: %s%s", k, yaml_quote(v), eol)
@@ -240,11 +276,12 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		done[key] = true
 		v := strings.trim_space(form_value(f, key, summary))
 		if v == "" do continue // cleared: the line goes
-		if key == "touches" {
+		if form_list_key(key) {
 			// the same items (compared as items, never as text): its line stays as it was
-			new_items := touches_split(f.touches)
-			same := has_old_touches && len(new_items) == len(old_touches_items)
-			if same do for it, n in new_items do if it != old_touches_items[n] do same = false
+			old_items, has_old := note_front_list_values(base, key)
+			new_items := touches_split(form_list_text(f, key))
+			same := has_old && len(new_items) == len(old_items)
+			if same do for it, n in new_items do if it != old_items[n] do same = false
 			if same {
 				strings.write_string(&b, l)
 				continue
@@ -283,7 +320,10 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	section := make([dynamic]string, context.temp_allocator)
 	for l in strings.split_lines(prompt, context.temp_allocator) do append(&section, strings.trim_right(l, "\r"))
 	final := make([dynamic]string, context.temp_allocator)
-	if start < 0 {
+	if start < 0 && prompt == "" {
+		// no Prompt section and none wanted (a script's job): none is added
+		append(&final, ..out[:])
+	} else if start < 0 {
 		// no Prompt section: after the title
 		at := title_index(out[:]) + 1
 		append(&final, ..out[:at])
@@ -293,6 +333,11 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		rest := out[at:]
 		for len(rest) > 0 && strings.trim_space(rest[0]) == "" do rest = rest[1:]
 		append(&final, ..rest)
+	} else if prompt == "" && strings.trim_space(strings.join(out[start + 1:end], "\n", context.temp_allocator)) == "" {
+		// an empty Prompt section, still empty (a script's job, a new one from the template): it goes
+		append(&final, ..out[:start])
+		if end >= len(out) do for len(final) > 0 && strings.trim_space(final[len(final) - 1]) == "" do pop(&final)
+		append(&final, ..out[end:])
 	} else {
 		append(&final, ..out[:start + 1])
 		append(&final, ..section[:])
@@ -366,6 +411,8 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		final = next_final
 	}
 
+	final = form_set_handoff(final, strings.trim_space(f.handoff))
+
 	for l, i in final {
 		if i > 0 do strings.write_string(&b, eol)
 		strings.write_string(&b, strings.trim_right(l, "\r"))
@@ -375,9 +422,60 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	return text, ""
 }
 
-// A new note from the form: the template (id, date), with the form in it.
+// lines with the ## Handoff section's text set to want (temp): an unchanged one stays as it was;
+// a new one goes before ## Recent runs (else at the end); "" drops the section (an empty one too).
+@(private = "file")
+form_set_handoff :: proc(lines: [dynamic]string, want: string) -> [dynamic]string {
+	start, end := -1, len(lines)
+	for l, i in lines {
+		n := strings.trim_right(l, "\r")
+		if start >= 0 && note_known_heading(n) {
+			end = i
+			break
+		}
+		if start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "handoff") do start = i
+	}
+	if start >= 0 && want != "" && strings.trim_space(strings.join(lines[start + 1:end], "\n", context.temp_allocator)) == want do return lines
+	if start < 0 && want == "" do return lines
+	out := make([dynamic]string, context.temp_allocator)
+	sec := make([dynamic]string, context.temp_allocator)
+	if want != "" {
+		append(&sec, start >= 0 ? strings.trim_right(lines[start], "\r") : "## Handoff")
+		for l in strings.split_lines(want, context.temp_allocator) do append(&sec, strings.trim_right(l, "\r"))
+	}
+	if start >= 0 {
+		append(&out, ..lines[:start])
+		if want == "" {
+			// dropped: no blank lines left where it was at the end
+			if end >= len(lines) do for len(out) > 0 && strings.trim_space(out[len(out) - 1]) == "" do pop(&out)
+		} else {
+			append(&out, ..sec[:])
+			if end < len(lines) do append(&out, "")
+		}
+		append(&out, ..lines[end:])
+		return out
+	}
+	at := len(lines)
+	for l, i in lines {
+		n := strings.trim_right(l, "\r")
+		if strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "recent runs") {
+			at = i
+			break
+		}
+	}
+	append(&out, ..lines[:at])
+	for len(out) > 0 && strings.trim_space(out[len(out) - 1]) == "" do pop(&out)
+	if len(out) > 0 do append(&out, "")
+	append(&out, ..sec[:])
+	if at < len(lines) do append(&out, "")
+	append(&out, ..lines[at:])
+	return out
+}
+
+// A new note from the form: the template (id, date; its Prompt empty: the form's, or none for a
+// script's job), with the form in it.
 job_form_new_note :: proc(f: Job_Form, id, date: string, check := true) -> (string, string) {
-	base := job_template(id, one_line(strings.trim_space(f.name) != "" ? f.name : "New job", context.temp_allocator), "manual", "-", "~", date, f.for_project)
+	base := job_template(id, one_line(strings.trim_space(f.name) != "" ? f.name : "New job", context.temp_allocator), "manual", "", "~", date, f.for_project)
 	return job_note_apply_form(base, f, check)
 }
 

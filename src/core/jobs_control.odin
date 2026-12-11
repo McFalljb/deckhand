@@ -315,6 +315,38 @@ job_opened_summary :: proc(b: ^strings.Builder, r: ^Job_Run) {
 	}
 }
 
+// The sessions run r opened (not its projects), into out (heap; what was there goes): the job
+// row's "Opened N sessions". A session's conversation id as it is now (job_opened_meta).
+job_opened_links :: proc(r: ^Job_Run, out: ^[dynamic]Job_Opened_Link) {
+	job_opened_links_free(out)
+	for o in r.opened {
+		if o.project do continue
+		sid := o.pi_session_id
+		if s := find_session(o.id); s != nil && s.pi_session_id != "" do sid = s.pi_session_id
+		append(out, Job_Opened_Link{pi_session_id = strings.clone(sid), cwd = strings.clone(o.cwd), session = o.id})
+	}
+}
+
+job_opened_links_free :: proc(l: ^[dynamic]Job_Opened_Link) {
+	for x in l^ {
+		delete(x.pi_session_id)
+		delete(x.cwd)
+	}
+	delete(l^)
+	l^ = {}
+}
+
+// The open session job's row link names (nil = closed, or gone): this Mac's session with its id
+// while job opened it (its conversation id may have changed since: /new), else the one with its
+// conversation id (after a restart the id is 0).
+job_opened_session :: proc(l: Job_Opened_Link, job: string) -> ^Open_Session {
+	if l.session != 0 {
+		if s := find_session(l.session); s != nil && s.machine == 0 && s.origin_job == job do return s
+	}
+	if l.pi_session_id != "" do for &s in state.open_sessions do if s.machine == 0 && s.pi_session_id == l.pi_session_id do return &s
+	return nil
+}
+
 // The sidebar row's tag of s: "from job X" (a job run opened it) before its account's tag, so
 // neither hides the other ("" = none).
 open_session_row_tag :: proc(s: ^Open_Session, account: string) -> string {

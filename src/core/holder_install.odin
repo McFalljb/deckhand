@@ -72,6 +72,8 @@ holder_install :: proc(bin, data: string) -> (path: string, ok: bool, why: strin
 	if rerr != nil do return "", false, fmt.tprintf("cannot read %s: %v", bin, rerr)
 	sum := holder_sha256(src)
 	dir := fmt.tprintf("%s/core/%d-%s", strings.trim_right(data, "/"), HOLDER_REV, sum[:12])
+	lock := core_install_lock(core_versions_dir(data), wait = true) // a core's collection never removes it while it is made or reused
+	defer core_install_unlock(lock)
 	if app := holder_bundle_of(bin); app != "" do return holder_install_bundle(app, dir, sum)
 	dest := fmt.tprintf("%s/%s", dir, HOLDER_BIN)
 	if have, err := os.read_entire_file(dest, context.temp_allocator); err == nil && holder_sha256(have) == sum {

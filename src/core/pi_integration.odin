@@ -6,6 +6,19 @@ package core
 //
 //   - Where: DECKHAND_PI_INTEGRATION (test mode only: scenes), else the bundle's Contents/Resources/pi (Deckhand Core.app's: Resources/integrations/pi), else
 //     pi next to the binary (a bare build). It must hold extensions.json.
+//   - The path a pi tab gets (pi_integration_launch_of): an installed core runs from
+//     <data>/core/<version>-<sha12>/ (core_versions.odin). When `current` points at that version,
+//     pi tabs get the same folder through the link, <data>/core/current/…, for every -e, Atlas's
+//     --skill and DECKHAND_PI_DIR (what the integration hands its subagents and reads
+//     later, lib/integration-dir.ts). pi keeps an -e path as given and reads it again on /reload
+//     (it imports the file's realpath, so import.meta.url names the version folder: hence the
+//     variable). After an update such a tab takes the new version's integration with /reload,
+//     keeping its conversation (holder_adopt: the reload bar, "Deckhand updated — Reload N idle
+//     tabs"). A core reached through `previous` (Use previous core), a bare or development build
+//     and the test-mode folder give the folder itself, as before. Each pi tab records which it got
+//     (Tab_Reload.origin, .build; Held_Start's in tokens.json): a version folder's tab keeps that
+//     version installed while it runs (core_collect_keep) and, once that version is not the
+//     running core's, is offered a restart ("on an older Deckhand version").
 //   - What: extensions.json lists the extensions in load order, each required or optional. Every
 //     pi start (start_pi: new tabs, chats, Atlas, restores, restarts) gets one `-e
 //     <dir>/extensions/<name>` per required one and per optional one turned on (pi_extension_on:
@@ -40,6 +53,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -73,6 +87,123 @@ Set_Pi_Extension :: struct {
 
 // The skill Atlas gets (pi_integration_atlas_args); the Atlas prompt names it.
 PI_ATLAS_SKILL :: "deckhand-desk"
+
+// The variable that tells a pi tab's integration the folder it was given (lib/integration-dir.ts).
+PI_DIR_ENV :: "DECKHAND_PI_DIR"
+
+// Where a pi tab loaded the integration from (Tab_Reload.origin, Held_Start.origin in tokens.json).
+Pi_Origin :: enum u8 {
+	Unknown, // no record: adopted from a core older than the record (an installed version's folder, most likely)
+	Other, // not an installed core's (a bare or development build, the test-mode folder), or none
+	Version, // <data>/core/<version>-<sha12>/… itself (a core reached through previous, or not current)
+	Link, // <data>/core/current/…: its /reload loads the version current points at then
+}
+
+PI_ORIGIN_NAMES := [Pi_Origin]string {
+	.Unknown = "",
+	.Other   = "other",
+	.Version = "version",
+	.Link    = "link",
+}
+
+// The build in an install dir's name (core_key's "<version>-<sha12>"): its sha12 as a number.
+core_key_build :: proc(key: string) -> (build: u64, ok: bool) {
+	if len(key) < 14 || key[len(key) - 13] != '-' do return 0, false
+	for c in key[len(key) - 12:] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return 0, false
+	build, ok = strconv.parse_u64_of_base(key[len(key) - 12:], 16)
+	return build, ok && build != 0
+}
+
+// The folder pi tabs get for the integration in dir (the running core's): through
+// <data>/core/current when dir is inside the installed version current points at (Link), dir
+// itself inside another installed version (Version) or anywhere else (Other). build: the version's
+// (core_key_build). Pure but for reading the links. Temp.
+pi_integration_link_of :: proc(dir: string) -> (out: string, origin: Pi_Origin, build: u64) {
+	d := dir
+	for _ in 0 ..< 12 {
+		parent := filepath.dir(d)
+		if parent == d || len(parent) >= len(d) || !strings.has_prefix(dir, d) do break
+		if filepath.base(parent) == CORE_VERSIONS_DIR {
+			name := filepath.base(d)
+			cur := core_link_read(parent, CORE_CURRENT)
+			if name == CORE_CURRENT {
+				if b, ok := core_key_build(cur); ok do return dir, .Link, b
+			} else if b, ok := core_key_build(name); ok {
+				if cur == name do return fmt.tprintf("%s/%s%s", parent, CORE_CURRENT, dir[len(d):]), .Link, b
+				return dir, .Version, b
+			}
+		}
+		d = parent
+	}
+	return dir, .Other, 0
+}
+
+// The folder pi tabs started now get for the integration in dir (pi_integration_dir()), and where
+// it is (pi_integration_given). Temp.
+pi_integration_launch_of :: proc(dir: string) -> (out: string, origin: Pi_Origin, build: u64) {
+	return pi_integration_given(dir, pi_integration_from_env(test_mode()))
+}
+
+// pi_integration_link_of, but the test-mode folder (test_dir: DECKHAND_PI_INTEGRATION's) is given
+// as it is. Temp.
+pi_integration_given :: proc(dir, test_dir: string) -> (out: string, origin: Pi_Origin, build: u64) {
+	if dir == "" do return "", .Other, 0
+	if test_dir != "" && test_dir == dir do return dir, .Other, 0
+	return pi_integration_link_of(dir)
+}
+
+// The integration's folder for one pi start, read once (pi_launch_now): the core's own (dir), the
+// one the start passes (given: its -e, Atlas's --skill, DECKHAND_PI_DIR) and where that is. A
+// start never reads `current` twice, so its arguments and its record agree.
+Pi_Launch :: struct {
+	dir, given: string,
+	origin:     Pi_Origin,
+	build:      u64,
+}
+
+// The folder a pi start uses now (pi_integration_launch_of of pi_integration_dir()). Temp.
+pi_launch_now :: proc() -> Pi_Launch {
+	dir := pi_integration_dir()
+	given, origin, build := pi_integration_launch_of(dir)
+	return {dir = dir, given = given, origin = origin, build = build}
+}
+
+// What a pi tab records when it starts (start_pi, restarts): the optional extensions, the
+// integration's content stamp, the -e list (pi_integration_names) and where it loads it from (l:
+// the folder its start used). Nothing outdated about it.
+pi_reload_record_start :: proc(tab: ^Tab, l: Pi_Launch) {
+	tab.reload.extras = pi_integration_extras() // which optional ones: a later change offers a restart (reload_outdated)
+	tab.reload.integration = pi_integration_stamp()
+	tab.reload.names = pi_integration_names()
+	tab.reload.integration_stale = false
+	tab.reload.origin, tab.reload.build = l.origin, l.build
+}
+
+// What an adopted pi tab needs (holder_adopt), from its start record and what a pi tab started now
+// gets: reload, when it loads through core/current, current is this core's version and the
+// integration's content changed (pi's /reload takes the new one); stale (a restart), when it runs
+// another integration's content, or from a version folder a start now would not use (an older
+// Deckhand version's), or from an unknown folder while this core is an installed one, or through
+// core/current while this core is not current's (its /reload and its children would load
+// current's, another core's), or with another -e list than a start now passes (now_names: a
+// /reload re-reads the paths it started with, so a renamed, added or dropped extension needs a
+// restart; 0 in an older record: not known). Pure.
+pi_adopt_needs :: proc(saved: Held_Start, now_origin: Pi_Origin, now_build, now_stamp: u64, now_names: u64 = 0) -> (reload, stale: bool) {
+	changed := now_stamp != 0 && saved.integration != now_stamp
+	if saved.names != 0 && now_names != 0 && saved.names != now_names do return false, true
+	switch saved.origin {
+	case .Link:
+		if now_origin == .Link do return changed, false
+		return false, true // this core is not current's: a restart gives it this core's folder
+	case .Version:
+		return false, changed || now_origin == .Link || (now_origin == .Version && now_build != saved.build)
+	case .Unknown:
+		return false, changed || now_origin == .Link || now_origin == .Version
+	case .Other:
+		return false, changed
+	}
+	return false, changed
+}
 
 @(private = "file")
 Pi_Extension :: struct {
@@ -210,7 +341,12 @@ pi_extension_on :: proc(name: string) -> bool {
 // to load, in the manifest's order. None without the integration or on a pi known to be too old.
 // A name that is not a plain folder name, or whose folder is missing, is left out. Temp-allocated.
 pi_integration_args :: proc() -> []string {
-	args, _ := integration_load_list()
+	return pi_integration_args_for(pi_launch_now())
+}
+
+// pi_integration_args through the folder l of one start (start_pi). Temp.
+pi_integration_args_for :: proc(l: Pi_Launch) -> []string {
+	args, _, _ := integration_load_list(l.dir, l.given)
 	return args
 }
 
@@ -218,13 +354,11 @@ pi_integration_args :: proc() -> []string {
 // extensions): gives jobs the frozen USER.md/MEMORY.md snapshot and queued memory_* tools.
 pi_job_memory_args :: proc() -> []string {
 	if pi_too_old() || !pi_extension_on("memory") do return nil
-	dir := pi_integration_dir()
-	if dir == "" do return nil
-	p := fmt.tprintf("%s/extensions/memory", dir)
-	if path_kind(p) != .Dir do return nil
+	l := pi_launch_now()
+	if l.dir == "" || path_kind(fmt.tprintf("%s/extensions/memory", l.dir)) != .Dir do return nil
 	out := make([]string, 2, context.temp_allocator)
 	out[0] = "-e"
-	out[1] = p
+	out[1] = fmt.tprintf("%s/extensions/memory", l.given)
 	return out
 }
 
@@ -233,21 +367,27 @@ pi_job_memory_args :: proc() -> []string {
 // None without the integration, its desk extension, or on a pi too old. Temp-allocated.
 pi_job_desk_args :: proc() -> []string {
 	if pi_too_old() do return nil
-	dir := pi_integration_dir()
-	if dir == "" do return nil
-	p := fmt.tprintf("%s/extensions/desk", dir)
-	if path_kind(p) != .Dir do return nil
+	l := pi_launch_now() // both through the same folder (core/current when that is this core's)
+	if l.dir == "" || path_kind(fmt.tprintf("%s/extensions/desk", l.dir)) != .Dir do return nil
 	out := make([dynamic]string, context.temp_allocator)
-	append(&out, "-e", p)
-	append(&out, ..pi_integration_atlas_args())
+	append(&out, "-e", fmt.tprintf("%s/extensions/desk", l.given))
+	append(&out, ..pi_integration_atlas_args_for(l))
 	return out[:]
 }
 
 // Which optional extensions a pi start loads now: bit i = the manifest's entry i (the same choices
 // as pi_integration_args). A pi tab keeps the value it started with (Tab.reload.extras).
 pi_integration_extras :: proc() -> u64 {
-	_, extras := integration_load_list()
+	_, extras, _ := integration_load_list(pi_integration_dir(), "")
 	return extras
+}
+
+// The extensions a pi start passes now, by name in order: a non-zero digest (Tab.reload.names,
+// Held_Start.names). pi's /reload loads the -e paths a process started with again, so a tab whose
+// list differs from this needs a restart, not a reload (pi_adopt_needs).
+pi_integration_names :: proc() -> u64 {
+	_, _, names := integration_load_list(pi_integration_dir(), "")
+	return names
 }
 
 // Non-zero FNV-1a content digest of the bundled pi integration folder this core runs with
@@ -319,22 +459,25 @@ integration_content_stamp :: proc(dir: string) -> u64 {
 	return h == 0 ? 1 : h
 }
 
+// The extensions of the integration in dir a pi start loads: the -e arguments through given (the
+// folder the start passes; "" = none wanted), the optional ones' bits, and the names' digest.
 @(private = "file")
-integration_load_list :: proc() -> (args: []string, extras: u64) {
-	if pi_too_old() do return nil, 0
-	dir := pi_integration_dir()
-	if dir == "" do return nil, 0
+integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u64, names: u64) {
+	h: u64 = 14695981039346656037
+	if pi_too_old() || dir == "" do return nil, 0, h
 	manifest_load(dir)
 	out := make([dynamic]string, context.temp_allocator)
+	sep := [1]u8{0}
 	for e, i in manifest {
 		if !plain_name(e.name) do continue
 		if !e.required && !pi_extension_on(e.name) do continue
-		p := fmt.tprintf("%s/extensions/%s", dir, e.name)
-		if path_kind(p) != .Dir do continue
-		append(&out, "-e", p)
+		if path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
+		if given != "" do append(&out, "-e", fmt.tprintf("%s/extensions/%s", given, e.name))
 		if !e.required && i < 64 do extras |= 1 << u64(i)
+		fnv1a_bytes(&h, transmute([]u8)e.name)
+		fnv1a_bytes(&h, sep[:])
 	}
-	return out[:], extras
+	return out[:], extras, h == 0 ? 1 : h
 }
 
 // A running pi tab started with other optional extensions than the user's choices now. The
@@ -369,13 +512,15 @@ pi_integration_optional :: proc() -> []Pi_Optional_Extension {
 // Atlas's extra arguments from the integration: `--skill <dir>/skills/deckhand-desk` when it has that skill
 // (and pi is new enough to load the integration at all). Temp-allocated.
 pi_integration_atlas_args :: proc() -> []string {
-	if pi_too_old() do return nil
-	dir := pi_integration_dir()
-	if dir == "" do return nil
-	p := fmt.tprintf("%s/skills/%s", dir, PI_ATLAS_SKILL)
-	if path_kind(fmt.tprintf("%s/SKILL.md", p)) != .File do return nil
+	return pi_integration_atlas_args_for(pi_launch_now())
+}
+
+// pi_integration_atlas_args through the folder l of one start (start_pi, pi_job_desk_args). Temp.
+pi_integration_atlas_args_for :: proc(l: Pi_Launch) -> []string {
+	if pi_too_old() || l.dir == "" do return nil
+	if path_kind(fmt.tprintf("%s/skills/%s/SKILL.md", l.dir, PI_ATLAS_SKILL)) != .File do return nil
 	out := make([]string, 2, context.temp_allocator)
-	out[0], out[1] = "--skill", p
+	out[0], out[1] = "--skill", fmt.tprintf("%s/skills/%s", l.given, PI_ATLAS_SKILL)
 	return out
 }
 

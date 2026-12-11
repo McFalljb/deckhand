@@ -64,6 +64,7 @@ TS_KNOWN = {
     "DECKHAND_JOB", "DECKHAND_RUN_DIR", "DECKHAND_NO_TOOLS",
     "DECKHAND_WORKER_BRIEF_FILE",
     "DECKHAND_SCRATCH",  # written, not read: a read-only session's scratch folder, for its shells (guardrails.ts)
+    "DECKHAND_PI_DIR",  # the folder Deckhand passed its -e paths in (core/current: lib/integration-dir.ts)
     "PI_CODING_AGENT_DIR", "PI_KIT_NOTES_DIR", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD",
     "PI_SUBAGENT_RUNNER_PID",  # pi-subagents' own: its async runner's pid, which tells a real child from a process one starts (subagent-child.ts)
     "PI_SUBAGENTS_TEMP_ROOT",

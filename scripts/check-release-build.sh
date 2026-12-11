@@ -55,6 +55,10 @@ DECKHAND_HOLDER_HOOKS"
 #   DECKHAND_WORKER_BRIEF_FILE: per-session 0600 read-only brief file path published by pi's
 #     memory extension for detached async subagent children (integrations/pi/extensions/memory/index.ts);
 #     never read by the Deckhand app binary (only named in the embedded GUIDE.md)
+#   DECKHAND_PI_DIR: the folder of Deckhand's pi integration that a pi tab's -e paths are in
+#     (src/core/pi_integration.odin: through <data>/core/current), set for the tab and read only
+#     by the integration (integrations/pi/lib/integration-dir.ts); never read by the app. Not
+#     DECKHAND_PI_INTEGRATION_DIR: a name holding a hook's (DECKHAND_PI_INTEGRATION) fails above
 ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
@@ -66,7 +70,8 @@ DECKHAND_AGY_ACP
 DECKHAND_AGY_FIRST
 DECKHAND_NO_TOOLS
 DECKHAND_COPILOT_SESSION
-DECKHAND_WORKER_BRIEF_FILE"
+DECKHAND_WORKER_BRIEF_FILE
+DECKHAND_PI_DIR"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x
 PI_DESK_$x"; done

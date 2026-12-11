@@ -9,11 +9,16 @@ package core
 //        idle pi tabs get pi.reload now; working, waiting or blocked ones
 //        (background shells or workers that /reload would stop: the
 //        bridge's blockers, which the confirmation lists) are queued and
-//        reloaded when they report idle with no blockers.
+//        reloaded when they report idle with no blockers. "Deckhand updated"
+//        when it is about pi tabs that load Deckhand's pi integration
+//        through core/current, adopted after an update changed it
+//        (holder_adopt, pi_adopt_needs): their /reload loads the new one.
 //   "pi updated to X — Restart N idle tabs"       pi_restart_updated: the
 //        pi package on disk has another version than a tab started with
 //        (or "pi extensions changed": the user turned an optional extension
-//        of Deckhand's pi integration on or off since: pi_integration.odin);
+//        of Deckhand's pi integration on or off since: pi_integration.odin;
+//        or "Deckhand updated": an adopted tab runs an older Deckhand's
+//        integration, its content or an older version's own folder);
 //        idle tabs start again on their session (`pi --session <file>`),
 //        busy ones are queued the same way.
 //
@@ -117,7 +122,10 @@ Tab_Reload :: struct {
 	all:       bool, // Claude tabs: a queued restart from restart-all (due though nothing changed)
 	extras:            u64, // pi tabs: the optional extensions of the pi integration it started with (pi_integration_extras)
 	integration:       u64, // pi tabs: stamp of pi_integration_dir() it started with (core-only; preserved across handovers)
-	integration_stale: bool, // pi tabs: adopted from an older Deckhand core whose bundled integrations/pi differs
+	integration_stale: bool, // pi tabs: adopted from an older Deckhand core whose bundled integrations/pi differs, or loading it from an older version's folder (pi_adopt_needs)
+	origin:            Pi_Origin, // pi tabs: where it loads the integration from (pi_integration.odin; core-only; preserved across handovers)
+	build:             u64, // pi tabs: the installed version of that folder (core_key_build; 0 = none; core-only)
+	names:             u64, // pi tabs: digest of the -e list it started with (pi_integration_names; 0 = not known; core-only)
 }
 
 // The bar's model (State.reload). Changed by commands only.
@@ -129,6 +137,7 @@ Reload_Info :: struct {
 	dismissed:         bool, // Later: the reload bar hides until the next change
 	pi_version:        string, // pi's version on disk now ("" = unknown)
 	restart_dismissed: bool, // Later on the restart bar: until the next version
+	deckhand:          bool, // the reload bar is about Deckhand's updated pi integration (holder_adopt: tabs that load it through core/current)
 	claude:            Claude_Reload_Info, // Claude Code's bars (claude_reload.odin)
 	codex:             Claude_Reload_Info, // Codex's settings bar (claude_reload.odin; no version, no update bar)
 	agy:               Claude_Reload_Info, // Antigravity's settings watcher state (claude_reload.odin; no version, no update bar)
@@ -408,6 +417,7 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				for p in info.changed do delete(p)
 				clear(&info.changed)
 				info.changed_more = 0
+				info.deckhand = false
 			}
 			info.gen += 1
 			for p in c.paths {
@@ -505,6 +515,23 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 	return fail("not a reload command"), false
 }
 
+// A pi tab reloaded: one that loads the integration through core/current, current being this
+// core's version, now runs this core's integration (its record in tokens.json too, so the next
+// handover compares with that). Not when its -e list is not what a start passes now: the reload
+// loaded the paths it started with, so it needs a restart (the restart bar).
+reload_took_integration :: proc(t: ^Tab) {
+	if t.reload.origin != .Link do return
+	_, origin, build := pi_integration_launch_of(pi_integration_dir())
+	stamp := pi_integration_stamp()
+	if origin != .Link || (t.reload.integration == stamp && t.reload.build == build) do return
+	if t.reload.names != 0 && t.reload.names != pi_integration_names() {
+		t.reload.integration_stale = true
+		return
+	}
+	t.reload.integration, t.reload.build = stamp, build
+	socket_tokens_restamp(t.id, stamp, build)
+}
+
 // Whether any running pi tab is stale, queued or reloading.
 reload_any_pending :: proc() -> bool {
 	for &s in state.open_sessions {
@@ -549,6 +576,7 @@ reload_bridge_done :: proc(c: Bridge_Done) {
 		case .Reload_Sent:
 			if c.ok {
 				if t.reload.stale_gen <= t.reload.sent_gen do t.reload.stale = false
+				reload_took_integration(t)
 				set_note(t, "reloaded")
 			} else if strings.has_prefix(c.error, "not idle") {
 				t.reload.queued = .Reload // it got busy meanwhile: again when idle

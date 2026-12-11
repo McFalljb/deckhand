@@ -13,8 +13,6 @@
  *   `/simplify`) through pi's `resources_discover` hook (stepping back for pi-kit's overlapping
  *   names when pi-kit is also installed).
  */
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	agentProfilesSignature,
 	discoverDeckhandResources,
@@ -25,9 +23,8 @@ import {
 } from "../../lib/agents.ts";
 import { commandPaths } from "../../lib/claims.ts";
 import { isKitGuardrails } from "../../lib/guardrails.ts";
+import { integrationDir } from "../../lib/integration-dir.ts";
 import { ANSI } from "../../lib/text.ts";
-
-const INTEGRATION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 /** Control characters and the invisible ones that reorder or hide text (bidi marks, overrides and isolates, zero-width, line separators). */
 const CONTROL_AND_INVISIBLE = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
@@ -142,7 +139,7 @@ export default function deckhandAgents(pi: any) {
 					}
 				: undefined;
 		if (active) active.disposeAll();
-		active = registerDeckhandAgents(pi, INTEGRATION_DIR, undefined, notesDir, opts);
+		active = registerDeckhandAgents(pi, integrationDir(), undefined, notesDir, opts); // through core/current (integration-dir.ts)
 		warnShadowed(ctx);
 		lastNotesDir = notesDir;
 		lastCwd = cwd;
@@ -174,7 +171,7 @@ export default function deckhandAgents(pi: any) {
 		register(ctx);
 	};
 
-	pi.on("resources_discover", () => discoverDeckhandResources(INTEGRATION_DIR, isPiKitLoaded(pi)));
+	pi.on("resources_discover", () => discoverDeckhandResources(integrationDir(), isPiKitLoaded(pi)));
 
 	pi.on("session_start", (_event: any, ctx?: any) => {
 		register(ctx);

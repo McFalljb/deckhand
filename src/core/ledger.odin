@@ -1,8 +1,8 @@
 package core
 
-// Shared provenance & content-hash ledger (#191 item 6 / #192 Step 4).
+// Shared provenance & content-hash ledger.
 //
-// Used by both Lua mods (#191) and the Atlas learning loop (#192: memory, skills, prompts).
+// Used by both Lua mods and the Atlas learning loop.
 // Stored at <data_dir>/ledger.json as plain 0600 atomic JSON (O_CREAT|O_EXCL|O_NOFOLLOW temp
 // file + fsync + rename), matching workspace.json.
 //
@@ -61,7 +61,6 @@ LEDGER_WHY_MAX :: 512
 LEDGER_ENTRY_DIFF_MAX :: 256
 LEDGER_CHANGE_DIFF_MAX :: 1024
 LEDGER_BACKUP_NAME_MAX :: 64
-LEDGER_OOB_MAX :: 64
 
 LEDGER_FILE_CAP :: 8 * 1024 * 1024 // 8 MiB hard file cap for ledger.json
 
@@ -271,17 +270,6 @@ ledger_reset :: proc(dir_override := "") {
 	delete(ledger_store.dir_override, runtime.heap_allocator())
 	ledger_store.dir_override = dir_override != "" ? strings.clone(dir_override, runtime.heap_allocator()) : ""
 	ledger_write_fail_hook = nil
-}
-
-// Returns the stored status of a ledger entry by id (thread-safe).
-ledger_entry_status :: proc(id: string) -> (Ledger_Status, bool) {
-	sync.lock(&ledger_store.mu)
-	defer sync.unlock(&ledger_store.mu)
-	ledger_ensure_loaded_locked()
-	for e in ledger_store.data.entries {
-		if e.id == id do return e.status, true
-	}
-	return .Active, false
 }
 
 // Returns whether `id` is tracked in the ledger, whether its on-disk hash matches the

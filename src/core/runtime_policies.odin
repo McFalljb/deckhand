@@ -114,7 +114,6 @@ POLICY_NUDGE_NO_FOREGROUND_SLEEP_OTHER :: "Deckhand guardrail (no_foreground_sle
 
 POLICY_NOTICE_ERROR_STREAK  :: "Deckhand nudged pi (repeated failing tool calls) · Why?"
 POLICY_NOTICE_EXACT_RETRY   :: "Deckhand nudged pi (repeated identical tool calls) · Why?"
-POLICY_NOTICE_COMMAND_GUARD :: "Deckhand guardrail nudged agent (command rule) · Why?"
 
 Runtime_Policy :: struct {
 	id:                       string,
@@ -282,12 +281,6 @@ policy_validate_harnesses :: proc(raw_harnesses: string, allocator := context.te
 		append(&dedup, h)
 	}
 	return strings.join(dedup[:], ", ", allocator), ""
-}
-
-// Kept for compatibility with pending_proposals.odin.
-policy_validate_pi_harness :: proc(raw_harnesses: string) -> (err: string) {
-	_, herr := policy_validate_harnesses(raw_harnesses)
-	return herr
 }
 
 policy_validate_threshold :: proc(kind: string, raw_threshold: int) -> (threshold: int, err: string) {

@@ -1,9 +1,9 @@
 package core
 
-// Atlas A5: Weekly Curator Report, Editable Curator Prompt & Stale-Skill Lifecycle (#192 A5).
+// Atlas A5: Weekly Curator Report, Editable Curator Prompt & Stale-Skill Lifecycle.
 //
 // Storage layout:
-//   - No prompt file: the LLM curator job is gone (PR 6), so prompts/curator.md is no longer
+//   - No prompt file: the LLM curator job is gone, so prompts/curator.md is no longer
 //     seeded; curator_report's prompt_seeded JSON field stays and is always false.
 //   - Curator run state: <data_dir>/metrics/curator-state.json (0600, O_NOFOLLOW, atomic, jsonguard;
 //     guarantees the first curator run is strictly report-only even if apply_archival is requested).
@@ -67,7 +67,7 @@ CURATOR_STATE_MAX_BYTES :: 64 * 1024
 @(private = "file")
 curator_mu: sync.Mutex
 
-// ---- retired opt-in weekly curator job (PR 6) ----
+// ---- retired opt-in weekly curator job ----
 
 CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
 CURATOR_JOB_ID :: "atlas-weekly-curator"

@@ -1,7 +1,7 @@
 package core
 
 // One typed Inbox staging path shared by the Per-Case Investigator and explicit /learn
-// (`review_run`) (Self-Improving Harness v3, PR 4). Every rule is enforced here in Odin; the
+// (`review_run`). Every rule is enforced here in Odin; the
 // model only suggests. Nothing is ever applied: each accepted fix stages exactly one v2 typed
 // proposal (`skill_patch`, `rule_proposal`, `triggered_lesson`, `fix_brief`), or, for /learn
 // only, a `subagent_profile` proposal. Callers do their own verdict / confidence / citation

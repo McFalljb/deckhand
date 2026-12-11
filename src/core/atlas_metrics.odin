@@ -39,7 +39,6 @@ REVIEW_QUALITY_MAX_ENTRIES :: 1024
 REVIEW_QUALITY_FILE_MAX :: 256 * 1024
 REVIEW_QUALITY_RETENTION_SECS :: i64(90 * 86400)
 REVIEW_CIRCUIT_BREAKER_MIN_DECISIONS :: 8
-REVIEW_CIRCUIT_BREAKER_DISMISS_RATIO :: 0.75
 REVIEW_CIRCUIT_BREAKER_DISMISS_REASON :: "Inbox dismissal rate reached 75% over last 8 decisions"
 
 // ---- path resolution & test override hooks ----
@@ -362,23 +361,6 @@ review_quality_is_paused :: proc(now_override: i64 = 0) -> bool {
 	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
 	decided, _, dismissed, _ := review_quality_stats(state.settings.learning_resumed_ts, now)
 	return review_quality_tripped_counts(decided, dismissed)
-}
-
-review_quality_latest_ts :: proc(now_override: i64 = 0) -> i64 {
-	path := review_quality_path(context.temp_allocator)
-	if path == "" do return 0
-	now := now_override > 0 ? now_override : (time.now()._nsec / 1_000_000_000)
-
-	sync.lock(&review_quality_mu)
-	defer sync.unlock(&review_quality_mu)
-
-	store, lerr := review_quality_load_locked(path, now, context.temp_allocator)
-	if lerr != "" do return 0
-	latest := store.reset_ts
-	for e in store.outcomes {
-		if e.ts > latest do latest = e.ts
-	}
-	return latest
 }
 
 // Clears outcomes and auto_paused in review-quality.json and advances reset_ts.

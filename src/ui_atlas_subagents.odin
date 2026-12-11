@@ -10,12 +10,6 @@ import "core:os"
 import "core:strings"
 import "core"
 
-atlas_subprof_reset_arena :: proc() -> runtime.Allocator {
-	a := atlas_res_reset_arena(.Subagents)
-	atlas_page.subagent_profiles = {}
-	return a
-}
-
 atlas_subprof_refresh :: proc(force := false) {
 	atlas_res_refresh(.Subagents, force)
 }

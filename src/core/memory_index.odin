@@ -1,6 +1,6 @@
 package core
 
-// Atlas A1 read-only SQLite FTS5 search index (issue #192): deterministic, zero-LLM retrieval
+// Atlas A1 read-only SQLite FTS5 search index: deterministic, zero-LLM retrieval
 // over Claude Code, pi, and Codex transcripts (across configured Claude/Codex accounts) and
 // Markdown memory notes & skills under Deckhand's configured notes root.
 //
@@ -537,7 +537,7 @@ memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: 
 }
 
 // Persistent core-thread read-only SQLite handle reused across memory_search, memory_open,
-// memory_recall, session_clusters, policy_check, and memory_has_prior_transcript_match.
+// memory_recall, session_clusters and policy_check.
 @(private = "file")
 Memory_Query_DB :: struct {
 	db:          ^sq.DB,
@@ -1256,12 +1256,6 @@ memory_notes_match :: proc(path: string) -> (rel_title, root_real: string, ok: b
 		}
 	}
 	return "", "", false
-}
-
-@(private = "file")
-memory_path_under_notes_root :: proc(path: string) -> bool {
-	_, _, ok := memory_notes_match(path)
-	return ok
 }
 
 // Verifies dir itself is a real non-symlink directory and returns its canonical path.
@@ -5589,47 +5583,4 @@ memory_is_prior_stopword :: proc(tok: string) -> bool {
 		return true
 	}
 	return false
-}
-
-// Fast non-blocking FTS5 lookup used by the deterministic review digest builder to detect
-// whether a user prompt repeats a topic from an earlier indexed transcript (excluding the
-// current transcript path). Never blocks for sync and never returns raw paths.
-@(private = "package")
-memory_has_prior_transcript_match :: proc(query, exclude_path: string) -> bool {
-	raw_tokens := memory_fts_tokens(query)
-	tokens := make([dynamic]string, 0, len(raw_tokens), context.temp_allocator)
-	for tok in raw_tokens {
-		if len(tok) < 3 || memory_is_prior_stopword(tok) do continue
-		append(&tokens, tok)
-		if len(tokens) >= 6 do break
-	}
-	if len(tokens) < 3 do return false
-	fts_expr := memory_fts_expr(tokens[:], use_or = false)
-	if fts_expr == "" do return false
-
-	db_path := memory_db_path()
-	if db_path == "" || !os.exists(db_path) do return false
-	db, oerr := memory_query_db_get(db_path, create_if_missing = false)
-	if oerr != "" do return false
-
-	sql_str :: `
-		SELECT 1
-		FROM transcript_fts
-		JOIN chunks c ON c.rowid = transcript_fts.rowid
-		WHERE transcript_fts MATCH ?1 AND c.kind = 'transcript' AND c.source_path != ?2
-		LIMIT 1
-	`
-	stmt, perr := sq.prepare(db, sql_str)
-	if perr != "" && memory_query_db_invalidate_on_err(db) {
-		if db2, e2 := memory_query_db_get(db_path, create_if_missing = false); e2 == "" {
-			db = db2
-			stmt, perr = sq.prepare(db, sql_str)
-		}
-	}
-	if perr != "" || stmt == nil do return false
-	defer sq.finalize(stmt)
-
-	sq.bind_text(stmt, 1, fts_expr)
-	sq.bind_text(stmt, 2, exclude_path)
-	return sq.step(stmt) == sq.ROW
 }

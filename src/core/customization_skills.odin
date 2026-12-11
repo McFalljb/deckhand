@@ -1,7 +1,7 @@
 package core
 
 // Unified Skills Inventory, Read-Only Native Skill Discovery, Single-Click Scope/Trust
-// Mutations, and Reversible Multi-File Skill Adoption (Phase 2b).
+// Mutations, and Reversible Multi-File Skill Adoption.
 
 import "base:runtime"
 import "core:crypto/sha2"

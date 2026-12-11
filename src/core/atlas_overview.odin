@@ -199,7 +199,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	memory_md := ""
 	forgotten_md := ""
 	review_prompt_md := ""
-	// The markdown curator report is gone (PR 6): `curator_report_md` stays in the JSON (grow-only) but is
+	// The markdown curator report is gone: `curator_report_md` stays in the JSON (grow-only) but is
 	// always "" so a stale curator-latest.md is never presented as current. Live counts are in
 	// `curator_inventory` (with the ts of the weekly pass that computed them).
 	curator_report_md := ""

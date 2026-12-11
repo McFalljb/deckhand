@@ -1,6 +1,6 @@
 package core
 
-// Shared Atlas runner (Self-Improving Harness v3, PR 4): the single execution slot every Atlas
+// Shared Atlas runner: the single execution slot every Atlas
 // LLM run uses (on-demand Investigate, explicit /learn `review_run`, budgeted auto-investigate),
 // its spawn + NDJSON harvest, provider isolation (pure text-in,
 // JSON-out pi with at most one providing extension and no skills / context files / prompt
@@ -755,7 +755,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 	atlas_live_state_sync()
 }
 
-// Harness Health banner's Retry (spec §3.3.A): clears the pause and the cached provider error so
+// Harness Health banner's Retry: clears the pause and the cached provider error so
 // the next background run tries the model again (its first auth error pauses it again at once).
 // Starts no run itself. Switch Model is set_atlas_model.
 Atlas_Health_Retry :: struct {}

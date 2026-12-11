@@ -1,6 +1,6 @@
 package core
 
-// Per-Case Investigator (Self-Improving Harness v3, PR 4; spec §3.3.B).
+// Per-Case Investigator.
 //
 // `atlas_investigate {case_id | problem_id}` runs one tool-less frontier call
 // (`pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* ...`) for one Case on
@@ -124,7 +124,7 @@ Investigate_Fix :: struct {
 	content:      string `json:"content"`,
 }
 
-// Investigate_Finding v2 (spec §3.3.B), exactly.
+// Investigate_Finding v2, exactly.
 Investigate_Finding :: struct {
 	verdict:       string                     `json:"verdict"`,
 	summary:       string                     `json:"summary"`,
@@ -375,7 +375,7 @@ investigate_looks_html :: proc(body: string) -> bool {
 	return false
 }
 
-// Strips a raw web-fetch / HTML tool output down to its status / error header (spec §5.1 #7):
+// Strips a raw web-fetch / HTML tool output down to its status / error header:
 // keeps the "[tool_result: <tool> <status>]" label plus, at most, one short first line that names
 // an HTTP status or error. Tool calls and non-web results pass through unchanged.
 @(private = "package")
@@ -403,7 +403,7 @@ investigate_strip_web_tool_note :: proc(note, last_call_tool: string, allocator 
 
 // Drops Atlas memory-entry lines whose source is untrusted (src:job / atlas_auto / web /
 // tool_output / pasted) wherever they appear in transcript text (e.g. an injected recall block):
-// such entries never reach an LLM prompt (spec §5.1 #1).
+// such entries never reach an LLM prompt.
 @(private = "package")
 investigate_strip_untrusted_entries :: proc(text: string, allocator := context.temp_allocator) -> string {
 	if !strings.contains(text, "src:") do return text
@@ -888,7 +888,7 @@ investigate_verified_refs :: proc(f: Investigate_Finding, allocator := context.t
 	return out
 }
 
-// Deterministic routing (spec §3.3.B), every rule enforced in Odin. benign / cannot_tell /
+// Deterministic routing, every rule enforced in Odin. benign / cannot_tell /
 // detector_noise and every refusal record on the Case only: 0 cards, 0 rejections written,
 // 0 problem-state.json mutations. real_problem with confidence != low and >= 1 Odin-verified ref
 // stages exactly one typed proposal linked to the Case (respecting Case mutes, proposal

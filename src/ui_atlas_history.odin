@@ -41,10 +41,6 @@ Atlas_Adopt_Restore_Req :: struct {
 
 // ---- Ledger, Rejections, Adoptions, Curator ----
 
-atlas_ledger_refresh :: proc(force := false) {
-	atlas_res_refresh(.Ledger, force)
-}
-
 atlas_ledger_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Ledger_List
 	if ok, _ := atlas_res_decode(.Ledger, r, &wire, "ledger"); ok {

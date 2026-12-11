@@ -173,6 +173,18 @@ memory_slot_index_for_rel :: proc(rel_in_mem: string) -> int {
 	return -1
 }
 
+// lstat of a store file for mtime-validated caches: whether it exists, whether it is a symlink
+// (refused by the stores' readers), and its mtime and size.
+@(private = "package")
+file_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
+	if path == "" do return false, false, 0, 0, 0
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+		return false, false, 0, 0, 0
+	}
+	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
+}
+
 @(private = "file")
 memory_file_stat_sig :: proc(path: string) -> Memory_File_Sig {
 	if path == "" do return {}

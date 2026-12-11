@@ -1,6 +1,6 @@
 package core
 
-// Opt-in background auto-investigation (Self-Improving Harness v3, PR 4). Off by default
+// Opt-in background auto-investigation. Off by default
 // (`settings.atlas_auto_investigate`, switched only by this Mac's user) and without UI. It is
 // propose-only: a launch is one ordinary Investigator run (priority 3 on the shared Atlas runner,
 // behind on-demand investigations and /learn) whose finding can only stage an Inbox proposal.

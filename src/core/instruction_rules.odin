@@ -1,7 +1,7 @@
 package core
 
 // Atlas A5: Learned Instruction Rules, Line Budgets, Safety-Rule Loosening Highlight,
-// 90-Day / Friction-Rate Pruning, and Cross-Harness Drift Lint (#192 A5).
+// 90-Day / Friction-Rate Pruning, and Cross-Harness Drift Lint.
 //
 // Storage layout:
 //   - Proposal & rule-tracking store: <data_dir>/metrics/instruction-rules.json (0600, O_NOFOLLOW, atomic, jsonguard)
@@ -264,13 +264,6 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 		return .Replace, true
 	}
 	return .Inherit, false
-}
-
-@(private = "package")
-instruction_overrides_path :: proc(allocator := context.temp_allocator) -> string {
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" do return ""
-	return fmt.aprintf("%s/overrides.json", idir, allocator = allocator)
 }
 
 // Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).

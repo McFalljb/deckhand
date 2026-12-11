@@ -29,10 +29,6 @@ ROUTING_MIN_Z_SCORE :: 1.96
 ROUTING_MAX_RECOMMENDATIONS :: 8
 ROUTING_CELL_SCAN_LIMIT :: 2048
 
-ROUTING_ERR_STREAK_THRESHOLD :: 3
-ROUTING_RETRY_STREAK_THRESHOLD :: 2
-ROUTING_INTERRUPT_THRESHOLD :: 2
-
 Routing_Cell :: struct {
 	project_root:        string, // internal grouping key only; never emitted raw in reports/JSON
 	project_name:        string, // sanitized basename only

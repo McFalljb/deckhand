@@ -769,9 +769,6 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	testing.expect_value(t, len(d.fail_to_succeed), 1)
 	testing.expect_value(t, len(d.post_interrupts), 0)
 
-	// 2. Stopword filter: fewer than 3 non-stopword tokens must return false without querying.
-	testing.expect(t, !memory_has_prior_transcript_match("please use the same and make it like this", tr_path), "stopwords-only query must not match")
-
 	// 3. v3: Idle tick and session close NEVER auto-dispatch background reviews, while close cleans up tracking.
 	@(static) idle_calls: int
 	idle_calls = 0

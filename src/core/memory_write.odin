@@ -1,7 +1,7 @@
 package core
 
 // Atlas A2 typed memory store, Loaded/Recall tiers, write scans, Safety Dial & ledger
-// integration, and cross-harness Loaded snapshot (#192 A2).
+// integration, and cross-harness Loaded snapshot.
 //
 // Files under <notes_root>/memory/:
 //   - USER.md         (Loaded tier, hard cap 1,500 chars; frozen at session start)

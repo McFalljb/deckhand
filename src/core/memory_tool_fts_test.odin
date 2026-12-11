@@ -502,8 +502,6 @@ memory_pr2_bm25_isolation_and_separate_budgets :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
 	// 1. BM25 isolation: adding 200 noisy tool chunks mentioning btree_iso_alpha must NOT dilute prose rankings
-	//    and memory_has_prior_transcript_match MUST ignore tool_fts!
-	testing.expect(t, !memory_has_prior_transcript_match("toolonly_prior_alpha toolonly_prior_beta toolonly_prior_gamma", tr_a), "memory_has_prior_transcript_match must NOT match tool_fts")
 
 	// Verify exact prose count, tool count, chunks_complete == 1, and error prioritization!
 	real_heavy := fs_real(tr_heavy)

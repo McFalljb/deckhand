@@ -1,6 +1,6 @@
 package core
 
-// Harness-rule overlays with 3 unconditional security guards (#191 item 13):
+// Harness-rule overlays with 3 unconditional security guards:
 //
 // Overlays let approved mods (with .Harness_Overlay capability) or the local user extend
 // HARNESS_MANIFEST rows with tighter minimum version pins, install/update command templates,

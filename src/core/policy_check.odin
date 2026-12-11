@@ -1,7 +1,7 @@
 package core
 
 // SQL "Check Against Past Sessions", Deterministic Cluster -> Policy Proposals &
-// Prose -> Guardrail Escalation (Self-Improving Harness v2 Slices 3 & 4 + Atlas Phase 2.2).
+// Prose -> Guardrail Escalation.
 //
 // Zero-LLM historical trigger-fit check over memory-index.db's `session_stats` & `transcript_fts`:
 // - `policy_check_past_sessions`: instant parameterized SQL supporting cross-harness filtering

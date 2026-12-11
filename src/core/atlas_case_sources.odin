@@ -1,6 +1,6 @@
 package core
 
-// Zero-LLM Atlas Case sources (Self-Improving Harness v3, PR 4; spec §3.2.D).
+// Zero-LLM Atlas Case sources.
 //
 // Runs on memory_sync_worker right after the problem-state -> Case sync (same read-only
 // connection), only while Atlas learning is active, at most once per

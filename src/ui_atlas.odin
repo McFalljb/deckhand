@@ -413,10 +413,6 @@ atlas_focus_clear :: proc() {
 	}
 }
 
-atlas_clear_atlas_focus :: proc() {
-	atlas_focus_clear()
-}
-
 atlas_active_input_kind :: proc() -> Atlas_Input_Kind {
 	switch state.focus_widget {
 	case "atlas_input":

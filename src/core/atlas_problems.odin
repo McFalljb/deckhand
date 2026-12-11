@@ -140,9 +140,6 @@ ATLAS_PROB_COMPACT_MIN_DAYS :: 2
 ATLAS_PROB_COMPACT_MINS_PER_RUN :: 1.5
 ATLAS_PROB_COMPACT_TREND_MIN_RUNS :: 5
 
-// Spread & rate-based trend thresholds
-ATLAS_PROB_SPREAD_SESSION_WEIGHT :: 0.25 // sublinear log bonus per additional distinct root session
-ATLAS_PROB_SPREAD_DAY_WEIGHT :: 0.25 // sublinear log bonus per additional active local day
 ATLAS_PROB_TREND_UP_RATIO :: 1.25 // +25% rate vs prior window marks trend "up"
 ATLAS_PROB_TREND_DOWN_RATIO :: 0.75 // -25% rate vs prior window marks trend "down"
 
@@ -381,7 +378,7 @@ atlas_problem_detector_valid :: proc(detector: string) -> bool {
 		detector == "cross_harness_failure"
 }
 
-// Deterministic explicit severity tier (Spec §3.2.B.4) — NEVER distorts friction_minutes.
+// Deterministic explicit severity tier — NEVER distorts friction_minutes.
 @(private = "package")
 atlas_problem_severity_tier :: proc(detector, group_key: string) -> int {
 	switch detector {
@@ -549,11 +546,6 @@ atlas_problem_sanitize_text :: proc(s: string, max_bytes := ATLAS_PROBLEMS_TITLE
 	}
 	cut := cut_utf8(memory_sanitize_title(strings.to_string(b), context.temp_allocator), max_bytes)
 	return allocator == context.temp_allocator ? cut : strings.clone(cut, allocator)
-}
-
-@(private = "package")
-atlas_problem_spread_mult :: proc(sessions, days: int) -> f64 {
-	return 1.0 + ATLAS_PROB_SPREAD_SESSION_WEIGHT * math.ln(f64(max(sessions, 1))) + ATLAS_PROB_SPREAD_DAY_WEIGHT * math.ln(f64(max(days, 1)))
 }
 
 @(private = "package")
@@ -1416,7 +1408,7 @@ atlas_detect_high_compaction :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Proble
 	return ""
 }
 
-// Swarm health detector 1: subagent failure-rate spikes grouped by agent_role (Spec §3.2.B.5).
+// Swarm health detector 1: subagent failure-rate spikes grouped by agent_role.
 @(private = "file")
 atlas_detect_subagent_failure_spike :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Problem, alloc: runtime.Allocator) -> string {
 	now_s := ctx.now_ms / 1000
@@ -1523,7 +1515,7 @@ atlas_detect_subagent_failure_spike :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas
 	return ""
 }
 
-// Swarm health detector 2: repeated rate-limit endings grouped by `<account>@<HH:00>` local hour bucket (Spec §3.2.B.5).
+// Swarm health detector 2: repeated rate-limit endings grouped by `<account>@<HH:00>` local hour bucket.
 @(private = "file")
 atlas_detect_rate_limit_hotspot :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Problem, alloc: runtime.Allocator) -> string {
 	now_s := ctx.now_ms / 1000
@@ -1854,7 +1846,7 @@ atlas_problems_detect_ex :: proc(
 }
 
 // Op-scoped rate counter for ONE Case's own `counter_query` (detector + group key) over [from_s, to_s),
-// used by the weekly curator's verification (Spec §3.6.B). Baseline and post-apply windows use the
+// used by the weekly curator's verification. Baseline and post-apply windows use the
 // SAME op set so "uses" means the fixed op actually ran:
 //   - recurring_failure: hits = non-benign calls with err_sig = key; uses = every call (success or
 //     failure, probes included) of the distinct (tool_id, op_id) that produced that err_sig in

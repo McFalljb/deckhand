@@ -389,7 +389,7 @@ mod_vm_dogfood_examples_and_wrappers :: proc(t: ^testing.T) {
 	}
 
 	// 1. Check syntax of all 3 example mods
-	for id in ([]string{"blocked-permission-bell", "worktree-session", "finished-sessions-panel"}) {
+	for id in ([]string{"blocked-permission-bell", "worktree-session", "finished-sessions-panel", "git-fetch-all"}) {
 		src, rerr := os.read_entire_file(fmt.tprintf("examples/mods/%s/init.lua", id), context.temp_allocator)
 		testing.expectf(t, rerr == nil, "failed reading examples/mods/%s/init.lua", id)
 		sok, serr := mod_vm_check_syntax(string(src), fmt.tprintf("@%s/init.lua", id), context.temp_allocator)
@@ -503,5 +503,55 @@ mod_vm_dogfood_examples_and_wrappers :: proc(t: ^testing.T) {
 			if strings.contains(c, `"type":"focus_session"`) && strings.contains(c, `"session":12`) do has_focus = true
 		}
 		testing.expect(t, has_focus, "finished-sessions-panel must focus session on button click")
+	}
+
+	// 5. Run git-fetch-all end-to-end: deck.exec per repository project, a panel filled by the callbacks
+	{
+		Fetch_Rec :: struct {
+			calls: [dynamic]string,
+			next:  int,
+		}
+		fetch_cb :: proc(ud: rawptr, cmd_json: string) -> (string, string) {
+			rec := (^Fetch_Rec)(ud)
+			a := runtime.heap_allocator()
+			if rec.calls.allocator.procedure == nil do rec.calls = make([dynamic]string, 0, 8, a)
+			append(&rec.calls, strings.clone(cmd_json, a))
+			if strings.contains(cmd_json, `"type":"get_state"`) {
+				return `{"ok":true,"data":{"projects":[{"id":1,"cwd":"/repo/a","name":"Alpha","repo":true},{"id":2,"cwd":"/notes","label":"notes"},{"id":3,"cwd":"/repo/b","label":"b","repo":true},{"id":4,"cwd":"/repo/gone","repo":true,"missing":true},{"id":5,"cwd":"/remote","repo":true,"machine":"mini"}]}}`, ""
+			}
+			if strings.contains(cmd_json, `"type":"mod_exec"`) {
+				rec.next += 1
+				return fmt.tprintf(`{{"ok":true,"data":{{"exec_id":%d,"state":"running"}}}}`, rec.next), ""
+			}
+			return `{"ok":true}`, ""
+		}
+		rec: Fetch_Rec
+		defer { for c in rec.calls do delete(c, runtime.heap_allocator()); delete(rec.calls) }
+		src, _ := os.read_entire_file("examples/mods/git-fetch-all/init.lua", context.temp_allocator)
+		vm, err := mod_vm_create("git-fetch-all", string(src), "@init.lua", Config{call_fn = fetch_cb, call_ud = &rec}, context.temp_allocator)
+		testing.expectf(t, vm != nil, "git-fetch-all load failed: %s", err)
+		defer mod_vm_destroy(vm)
+
+		ok, derr := mod_vm_dispatch(vm, "mod.action", `{"v":1,"type":"event","event":"mod.action","seq":1,"mod_id":"git-fetch-all","action_id":"git_fetch_all","caller":"ui"}`, "git_fetch_all", context.temp_allocator)
+		testing.expectf(t, ok, "git-fetch-all action failed: %s", derr)
+		execs, first_panel := 0, ""
+		for c in rec.calls {
+			if strings.contains(c, `"type":"mod_exec"`) {
+				execs += 1
+				testing.expectf(t, strings.contains(c, `"argv":["git","-C","/repo/`) && strings.contains(c, `"fetch","--all","--prune"]`), "a git fetch argv: %s", c)
+			}
+			if first_panel == "" && strings.contains(c, `"type":"mod_panel_set"`) do first_panel = c
+		}
+		testing.expect_value(t, execs, 2) // the two local, present repositories only
+		testing.expect(t, strings.contains(first_panel, "Alpha") && strings.contains(first_panel, "fetching") && strings.contains(first_panel, "2 running"), "the panel lists the fetches as they start")
+
+		// the callbacks fill the panel as each mod.exec.done arrives
+		ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"v":1,"type":"event","event":"mod.exec.done","seq":2,"exec_id":1,"code":0,"signal":0,"timed_out":false,"cancelled":false,"truncated":false,"duration_ms":40,"stdout":"","stderr":""}`, "", context.temp_allocator)
+		testing.expectf(t, ok, "done 1: %s", derr)
+		ok, derr = mod_vm_dispatch(vm, "mod.exec.done", `{"v":1,"type":"event","event":"mod.exec.done","seq":3,"exec_id":2,"code":128,"signal":0,"timed_out":false,"cancelled":false,"truncated":false,"duration_ms":40,"stdout":"","stderr":"fatal: could not read from remote repository\nmore"}`, "", context.temp_allocator)
+		testing.expectf(t, ok, "done 2: %s", derr)
+		last := ""
+		for c in rec.calls do if strings.contains(c, `"type":"mod_panel_set"`) do last = c
+		testing.expectf(t, strings.contains(last, `"fetched"`) && strings.contains(last, "failed: fatal: could not read from remote repository") && strings.contains(last, "Git fetch: done"), "the panel shows each result: %s", last)
 	}
 }

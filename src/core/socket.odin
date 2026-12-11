@@ -624,6 +624,8 @@ event_to_ring :: proc(ev: Event, line: string, origin_ref: u64) -> Ring_Event {
 		re.filterable = true
 		re.sessions[0] = e.session_id
 	case Mod_Action_Event, Core_Tick_Event:
+	case Mod_Exec_Done_Event:
+		re.private = true // a command's output: never replayed (socket_publish delivers it)
 	}
 	// Never store private Finished_Event payloads in the public replay ring.
 	if re.seq != 0 && !re.private && line != "" {
@@ -791,6 +793,7 @@ socket_publish :: proc(ev: Event, pre_line := "") {
 	case Command_Event:  request_id = e.request_id
 	case Finished_Event: request_id, fin, private = e.request_id, true, e.private
 	case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Session_Focused_Event, Prompt_Submitted_Event, Mod_Action_Event, Core_Tick_Event:
+	case Mod_Exec_Done_Event: private = true // its mod's token only (below)
 	}
 	full_line := private ? event_json(ev, full = true) : line // its requester's only (below)
 	sync.lock(&srv.mu)
@@ -809,6 +812,12 @@ socket_publish :: proc(ev: Event, pre_line := "") {
 		if c.ref == 0 do continue
 		if fin && has_origin && c.id == origin.conn {
 			conn_push(c, full_line, force = true) // completes this connection's own pending request
+			continue
+		}
+		// mod.exec.done: to the connections of the mod token that ran it, subscribed or not (a
+		// mod without read_state hears its own execs end), and to nobody else
+		if _, is_me := ev.(Mod_Exec_Done_Event); is_me {
+			if event_visible_to(ev, c.caller) do conn_push(c, full_line, force = true)
 			continue
 		}
 		// Always deliver mod.action events directly to the target mod's own .Mod connection
@@ -1472,7 +1481,7 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 							c.mod_cap_ceiling = cl.mod_caps
 						}
 					case .Script, .Control:
-						caps := m.has_caps ? m.mod_caps : Mod_Caps{.Display, .Read_State, .Focus}
+						caps := (m.has_caps ? m.mod_caps : Mod_Caps{.Display, .Read_State, .Focus}) - {.Exec} // exec only for an approved mod
 						srv_tokens_ensure_locked()
 						srv.next_ref += 1
 						tok_id := srv.next_ref

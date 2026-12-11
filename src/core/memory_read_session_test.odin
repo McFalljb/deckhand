@@ -634,7 +634,7 @@ memory_pr1_sessions_read_session_security_zst_and_async :: proc(t: ^testing.T) {
 				result     = result_clone(e.result, runtime.heap_allocator()),
 				private    = e.private,
 			})
-		case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Session_Focused_Event, Prompt_Submitted_Event, Mod_Action_Event, Core_Tick_Event:
+		case Job_Event, Tab_Status_Event, Turn_Finished_Event, Tab_Exited_Event, Session_Opened_Event, Session_Closed_Event, Session_Focused_Event, Prompt_Submitted_Event, Mod_Action_Event, Core_Tick_Event, Mod_Exec_Done_Event:
 		}
 	}
 	defer {

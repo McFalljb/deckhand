@@ -1,0 +1,10 @@
+id = "git-fetch-all"
+version = "0.1.0"
+api = 1
+name = "Git Fetch All Projects"
+description = "Adds a palette command that runs git fetch in every project's repository and shows the results in a panel."
+created_by = "user"
+claim = "Fetches every project's repository in one palette action."
+metric = "git_fetch_all_runs"
+enabled = true
+capabilities = ["display", "read_state", "exec"]

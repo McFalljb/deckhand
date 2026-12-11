@@ -1957,6 +1957,7 @@ cleanup :: proc "c" () {
 	core.titles_save()
 	core.socket_stop()
 	core.jobs_shutdown()
+	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
 	core.review_shutdown()
 	core.memory_sync_shutdown()

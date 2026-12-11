@@ -118,6 +118,7 @@ Event :: union {
 	Prompt_Submitted_Event,
 	Mod_Action_Event,
 	Core_Tick_Event,
+	Mod_Exec_Done_Event, // mod.exec.done (mod_exec.odin): its mod's token only
 }
 
 // Command log: <dir>/commands.log, rotated at LOG_CAP bytes into .1 and .2
@@ -208,6 +209,7 @@ event_seq_of :: proc(ev: Event) -> u64 {
 	case Prompt_Submitted_Event: return e.seq
 	case Mod_Action_Event:       return e.seq
 	case Core_Tick_Event:        return e.seq
+	case Mod_Exec_Done_Event:    return e.seq
 	}
 	return 0
 }
@@ -227,6 +229,7 @@ event_set_seq :: proc(ev: ^Event, seq: u64) {
 	case Prompt_Submitted_Event: e.seq = seq
 	case Mod_Action_Event:       e.seq = seq
 	case Core_Tick_Event:        e.seq = seq
+	case Mod_Exec_Done_Event:    e.seq = seq
 	}
 }
 
@@ -571,6 +574,8 @@ emit_event :: proc(ev: Event) {
 // bridge, Home's control connection) never receives events about its own tab
 // or session: its own status, panels, exit. Main thread.
 event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
+	// a command's output: the mod whose token ran it, never other mods, controls or the window
+	if e, ok := ev.(Mod_Exec_Done_Event); ok do return subscriber.kind == .Mod && e.mod_token_id != 0 && subscriber.mod_token_id == e.mod_token_id
 	if subscriber.tab_id == 0 do return true
 	switch e in ev {
 	case Command_Event:
@@ -605,6 +610,8 @@ event_visible_to :: proc(ev: Event, subscriber: Caller) -> bool {
 		return true
 	case Finished_Event, Job_Event, Mod_Action_Event, Core_Tick_Event:
 		return true
+	case Mod_Exec_Done_Event:
+		return false // above
 	}
 	return true
 }

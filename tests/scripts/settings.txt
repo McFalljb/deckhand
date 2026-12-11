@@ -5,7 +5,7 @@ wait 1500
 assert_state open_sessions.# 1
 # ---- ⌘, shows the page in the centre with the keyboard; no session on screen
 key comma cmd
-wait 300
+eventually
 assert_state focus.id settings_page
 assert_menu settings_tab checked
 assert_drawn Appearance
@@ -92,7 +92,7 @@ assert_state current_session 0
 assert_state focus.id settings_page
 assert_drawn Opened settings.json in
 clickid toast_action
-wait 300
+eventually
 assert_state focus.kind terminal
 wait 200
 # invalid JSON is not saved: the status line says where
@@ -114,24 +114,24 @@ wait 300
 assert_not_drawn pi settings changed
 # ---- Create: the project's missing .pi/settings.json, made on the click, then opened
 key comma cmd
-wait 300
+eventually
 assert_state focus.id settings_page
 clickid spi @Project
 eventually
 assert_drawn Create
 clickid spi @.pi/settings.json
-wait 400
+eventually
 assert_state open_sessions.0.tabs.2.title settings.json
 assert_file $homedir/proj/.pi/settings.json {}
 # ---- Esc goes back to the session; ⌘, again shows it, ⌘, closes it
 key escape
-wait 300
+eventually
 assert_state focus.kind terminal
 key comma cmd
-wait 300
+eventually
 assert_state focus.id settings_page
 key comma cmd
-wait 300
+eventually
 assert_state focus.kind terminal
 # ---- the palette has the files too
 key k cmd

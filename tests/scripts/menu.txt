@@ -182,7 +182,7 @@ eventually
 assert_state focus.id settings_page
 assert_menu settings_tab checked
 key escape
-wait 300
+eventually
 assert_menu settings_tab unchecked
 menu show_sessions
 menu quit_stop_sessions

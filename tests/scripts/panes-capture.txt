@@ -32,7 +32,7 @@ mousecell click 2 0 pane=1
 assert_state open_sessions.0.focused_pane $pane1
 # y shifted +26 for EDITOR_BREADCRUMBS_H below the editor toolbar
 drag 400 226 900 326 held
-wait 100
+eventually
 assert_state open_sessions.0.focused_pane $pane0
 command {"type":"editor_state","tab_id":$tab}
 assert_result data.selection.from.line 5

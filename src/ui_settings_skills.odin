@@ -3,9 +3,10 @@ package main
 // Settings › Skills: the skills Deckhand manages (its own, Atlas learned ones, archived ones) and
 // the native ones each harness loads by itself, on the master-detail layout (ui_settings_md.odin;
 // the layout itself: ui_settings_skills_md.odin). This file holds the state and the commands:
-//   - + New skill (skill_write add), the description and body edited in place (skill_write
-//     update, with the version they were loaded from), Lock, Pin, Atlas patches, Activate, the
-//     harness, project (sp_project_picker_open) and model scopes, Lint and Verify;
+//   - + New skill (skill_write add, then its SKILL.md opened behind the page), Open in editor (the
+//     description, body and models are the file's: settings_open_file, and an editor save is what
+//     changes them), Lock, Pin, Atlas patches, Activate, the harness and project
+//     (sp_project_picker_open) scopes, Lint and Verify;
 //   - Delete… on a Deckhand skill archives it (skill_write archive); a native one's is
 //     skill_remove kind=native, which keeps a backup. Archived lists both: archived skills
 //     (Restore: skill_write unarchive; Delete permanently: skill_purge) and removed skills'
@@ -43,7 +44,7 @@ SP_SKILL_FILTER_LABELS := [Sp_Skill_Filter]string{
 }
 
 Sp_Skill_View_Mode :: enum u8 {
-	Form,
+	Summary,
 	Raw,
 }
 
@@ -73,40 +74,21 @@ Sp_Skill_State :: struct {
 	sel_is_removed:    bool, // a removed skill's backup (Archived)
 	sel_key:           string, // heap; skill name, native source_path or backup (adoption) id
 	sel_pos:           int, // the selection's place in the list at the last layout: gone, the row there is next
-	pending:           Sp_Skill_Row, // a pick waiting on "Discard your changes?"
 	pending_name:      string, // heap; a skill just created: picked (sp_skill_pick) once the list has it
-	// the selected Deckhand skill's description and body, as edited (Save: skill_write update)
-	edit_name:         string, // heap; whose ("" = none)
-	edit_ver:          int, // the version they were loaded from: Save's expected_version
-	edit_seen:         int, // the newest version looked at (a newer one: reload unless edited)
-	edit_desc:         string, // heap; as loaded
-	edit_body:         string, // heap; as loaded (SKILL.md without its frontmatter)
-	desc_field:        Text_Field,
-	body_field:        Text_Field,
-	body_editing:      bool, // the body shows as a field (else in a scroll box)
-	// Per-selected skill scope_models field
-	models_for_skill:  string, // heap
-	models_field:      Text_Field,
+	open_after:        string, // heap; a skill just created: its SKILL.md opened once the list has it (sp_skill_tick)
 	// + New Skill drawer
 	new_open:          bool,
 	new_name_field:    Text_Field,
 	new_desc_field:    Text_Field,
-	new_body_field:    Text_Field,
-	body_caret_shown:  string, // temp (current layout): a body field's text as drawn, with its caret
-	body_caret_at:     int,
-	body_seen:         [4]int, // the focused body field, its caret, length and marked text at the last layout
-	body_follow:       u8, // layouts left to keep its caret in view (it moved)
-	body_used_y:       f32, // the detail's scroll offset the last layout drew the body field at
 	// the SKILL.md the detail shows (Raw, a native skill's), read once (sp_skill_file)
 	file_path:         string, // heap
 	file_text:         string, // heap
 	file_ok:           bool,
-	new_models_field:  Text_Field,
 	new_projects_csv:  string, // heap
 	new_harnesses:     [ATLAS_HARNESS_COUNT]bool,
 	new_err:           string, // heap
 	new_op:            Client_Async,
-	// Lock / scope_models update async
+	// Lock, Pin, Atlas patches and scope updates (async)
 	write_op:          Client_Async,
 	write_label:       string, // heap
 	// Verify / Lint async & latest result
@@ -141,8 +123,6 @@ sp_skill_select_deckhand_idx :: proc(idx: int) {
 	if idx < 0 || idx >= len(atlas_page.skills) do return
 	sk := atlas_page.skills[idx]
 	sp_skill_select_key(sk.name, false, false)
-	sp_skill_sync_models_field(sk)
-	sp_skill_draft_sync(sk)
 	if sp_skill.verify_for_skill != sk.name do sp_skill_clear_verify()
 	// shown in the list: a search jump to an archived skill shows Archived
 	q := strings.trim_space(tf_text(&sp_skill.search_field))
@@ -173,7 +153,6 @@ sp_skill_select_key :: proc(key: string, native, removed: bool) {
 	if spage.active_field != &sp_skill.search_field do sp_clear_active_field() // typing in the filter moves the selection: keep typing
 	sp_skill.sel_is_native, sp_skill.sel_is_removed = native, removed
 	sp_sections_set_str(&sp_skill.sel_key, key)
-	sp_skill.body_editing = false
 	sp_skill_file_forget()
 	// a native skill's Adopt panel belongs to the one it was opened on
 	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
@@ -191,20 +170,12 @@ sp_skill_select :: proc(r: Sp_Skill_Row) {
 }
 
 // A row the user picked (a click, ↑/↓, a search result, a skill just created): any + New skill or
-// Adopt all form showing in the detail closes first; then unsaved edits ask, in the detail (a
-// narrow window shows it).
+// Adopt all form showing in the detail closes first.
 sp_skill_pick :: proc(r: Sp_Skill_Row) {
 	if sp_skill.new_open && !sp_skill.new_op.active do sp_skill.new_open = false
 	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm) {
 		if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
 		atlas_drawer_clear()
-	}
-	cur, found := sp_skill_selected_row()
-	if !(found && cur == r) && sp_skill_dirty() {
-		sp_skill.pending = r
-		sp_md_confirm_open("discard", carry = true) // a drawer closed above: the detail's item changes
-		sp_md_show_detail()
-		return
 	}
 	sp_skill_select(r)
 	sp_md_selected()
@@ -260,29 +231,20 @@ sp_skill_selected_row :: proc() -> (Sp_Skill_Row, bool) {
 	return {}, false
 }
 
-// Every layout: the selection stays while the list shows it (or its edits are unsaved); else
-// (filtered out, deleted) the row at its place is selected. False: nothing to show.
+// Every layout: the selection stays while the list shows it; else (filtered out, deleted) the row
+// at its place is selected. False: nothing to show.
 sp_skill_ensure_selection :: proc(rows: []Sp_Skill_Row) -> (Sp_Skill_Row, bool) {
 	if sp_skill.pending_name != "" && !sp_md_confirm_any() {
 		for sk, i in atlas_page.skills do if sk.name == sp_skill.pending_name {
 			sp_sections_set_str(&sp_skill.pending_name, "")
-			sp_skill_pick({.Deckhand, i}) // edits to another skill ask first
+			sp_skill_pick({.Deckhand, i})
 			break
 		}
 	}
 	cur, found := sp_skill_selected_row()
 	if found {
-		shown := false
 		for r, i in rows do if r == cur {
-			sp_skill.sel_pos, shown = i, true
-			break
-		}
-		if shown || (cur.kind == .Deckhand && sp_skill_dirty()) {
-			if cur.kind == .Deckhand {
-				sk := atlas_page.skills[cur.idx]
-				if sp_skill.models_for_skill != sk.name do sp_skill_sync_models_field(sk)
-				sp_skill_draft_sync(sk)
-			}
+			sp_skill.sel_pos = i
 			return cur, true
 		}
 	}
@@ -290,86 +252,6 @@ sp_skill_ensure_selection :: proc(rows: []Sp_Skill_Row) -> (Sp_Skill_Row, bool) 
 	r := rows[clamp(sp_skill.sel_pos, 0, len(rows) - 1)]
 	sp_skill_select(r)
 	return r, true
-}
-
-// ---- the description and body, edited in place ----
-
-sp_skill_dirty :: proc() -> bool {
-	if sp_skill.edit_name == "" do return false
-	return strings.trim_space(tf_text(&sp_skill.desc_field)) != sp_skill.edit_desc || strings.trim_space(tf_text(&sp_skill.body_field)) != sp_skill.edit_body
-}
-
-// A skill's body: its SKILL.md without the frontmatter (temp; false: unreadable).
-@(private = "file")
-sp_skill_file_body :: proc(sk: core.Atlas_Wire_Deckhand_Skill) -> (string, bool) {
-	raw := sp_skill_read_raw_file(sk.path, context.temp_allocator)
-	if raw == "" do return "", false
-	_, body, ok, _ := core.skill_parse_frontmatter(raw)
-	return strings.trim_space(body), ok
-}
-
-@(private = "file")
-sp_skill_draft_load :: proc(sk: core.Atlas_Wire_Deckhand_Skill, body: string) {
-	sp_sections_set_str(&sp_skill.edit_name, sk.name)
-	sp_skill.edit_ver, sp_skill.edit_seen = sk.version, sk.version
-	sp_sections_set_str(&sp_skill.edit_desc, strings.trim_space(sk.description))
-	sp_sections_set_str(&sp_skill.edit_body, body)
-	tf_set(&sp_skill.desc_field, sp_skill.edit_desc)
-	sp_skill.body_field.multiline = true
-	tf_set(&sp_skill.body_field, body)
-}
-
-// The draft follows its skill: another skill loads afresh, and so does a newer version of this
-// one while nothing is edited. Edits stay: on the newer version when its description and body are
-// still the ones they started from (a Lock or a scope changed), else on the version they were
-// loaded from, where Save meets the core's version check.
-sp_skill_draft_sync :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
-	if sk.status == "archived" && sk.name == sp_skill.edit_name && sp_skill_dirty() {
-		// archived: its edits can't be saved any more, and would keep asking "Discard?"
-		body, _ := sp_skill_file_body(sk)
-		sp_skill_draft_load(sk, body)
-		sp_skill.body_editing = false
-		return
-	}
-	if sk.name == sp_skill.edit_name && (sk.version == sp_skill.edit_seen || sp_skill.write_op.active) do return
-	body, _ := sp_skill_file_body(sk)
-	if sk.name == sp_skill.edit_name && sp_skill_dirty() {
-		sp_skill.edit_seen = sk.version
-		desc := strings.trim_space(sk.description)
-		if desc == sp_skill.edit_desc && body == sp_skill.edit_body {
-			sp_skill.edit_ver = sk.version
-			return
-		}
-		if strings.trim_space(tf_text(&sp_skill.desc_field)) != desc || strings.trim_space(tf_text(&sp_skill.body_field)) != body do return
-	}
-	sp_skill_draft_load(sk, body)
-}
-
-sp_skill_revert :: proc() {
-	sp_clear_active_field()
-	for sk in atlas_page.skills do if sk.name == sp_skill.edit_name {
-		body, _ := sp_skill_file_body(sk)
-		sp_skill_draft_load(sk, body)
-		return
-	}
-	sp_sections_set_str(&sp_skill.edit_name, "")
-}
-
-sp_skill_save :: proc(dh_idx: int) {
-	if dh_idx < 0 || dh_idx >= len(atlas_page.skills) || sp_skill.write_op.active do return
-	sk := atlas_page.skills[dh_idx]
-	if sk.name != sp_skill.edit_name || sk.status == "archived" || !sp_skill_dirty() do return
-	desc := strings.trim_space(tf_text(&sp_skill.desc_field))
-	body := strings.trim_space(tf_text(&sp_skill.body_field))
-	if desc == "" || body == "" {
-		toast_show("A skill needs a description and a body", err = true)
-		return
-	}
-	cmd := core.Skill_Write{op = "update", name = sk.name, expected_version = sp_skill.edit_ver}
-	if desc != sp_skill.edit_desc do cmd.description = desc
-	if body != sp_skill.edit_body do cmd.body = body
-	sp_clear_active_field()
-	sp_skill_write_start(cmd, fmt.tprintf("Saved skill %s", sk.name))
 }
 
 // ---- keys ----
@@ -388,26 +270,14 @@ sp_skill_step :: proc(d: int) {
 	if next != pos do sp_skill_pick(rows[next])
 }
 
-// Esc, after the confirmation: + New skill closes, then the body's field.
+// Esc, after the confirmation: + New skill closes.
 sp_skill_escape :: proc() -> bool {
-	if sp_skill.new_open {
-		if !sp_skill.new_op.active {
-			sp_skill.new_open = false
-			sp_clear_active_field()
-		}
-		return true
+	if !sp_skill.new_open do return false
+	if !sp_skill.new_op.active {
+		sp_skill.new_open = false
+		sp_clear_active_field()
 	}
-	if sp_skill.body_editing {
-		sp_skill.body_editing = false
-		return true
-	}
-	return false
-}
-
-@(private = "file")
-sp_skill_sync_models_field :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
-	sp_sections_set_str(&sp_skill.models_for_skill, sk.name)
-	tf_set(&sp_skill.models_field, atlas_join_csv(sk.scope_models))
+	return true
 }
 
 @(private = "file")
@@ -422,16 +292,12 @@ sp_skill_clear_verify :: proc() {
 	clear(&sp_skill.verify_issues)
 }
 
-// ---- Async ops for + New Skill, Lock/Unlock, scope_models, Verify/Lint ----
+// ---- Async ops for + New Skill, Lock/Unlock, scopes, Verify/Lint ----
 
 sp_skill_new_open :: proc() {
 	sp_skill.new_open = true
-	sp_skill.new_body_field.multiline = true
 	tf_set(&sp_skill.new_name_field, "")
 	tf_set(&sp_skill.new_desc_field, "")
-	tf_set(&sp_skill.new_body_field, SP_NEW_SKILL_STARTER_BODY)
-	tf_end(&sp_skill.new_body_field, false)
-	tf_set(&sp_skill.new_models_field, "")
 	sp_sections_set_str(&sp_skill.new_projects_csv, "")
 	sp_skill.new_harnesses = {}
 	sp_sections_set_str(&sp_skill.new_err, "")
@@ -443,8 +309,6 @@ sp_skill_new_submit :: proc() {
 	if sp_skill.new_op.active do return
 	name := strings.to_lower(strings.trim_space(tf_text(&sp_skill.new_name_field)), context.temp_allocator)
 	desc := strings.trim_space(tf_text(&sp_skill.new_desc_field))
-	body := strings.trim_space(tf_text(&sp_skill.new_body_field))
-	models := strings.trim_space(tf_text(&sp_skill.new_models_field))
 	if name == "" {
 		sp_sections_set_str(&sp_skill.new_err, "A name is required (for example deploy-check).")
 		app.redraw = true
@@ -455,7 +319,6 @@ sp_skill_new_submit :: proc() {
 		app.redraw = true
 		return
 	}
-	if body == "" do body = SP_NEW_SKILL_STARTER_BODY
 	hp := make([dynamic]string, 0, ATLAS_HARNESS_COUNT, context.temp_allocator)
 	for hk, hi in ATLAS_HARNESS_KEYS do if sp_skill.new_harnesses[hi] do append(&hp, hk)
 	sh := strings.join(hp[:], ",", context.temp_allocator)
@@ -464,10 +327,9 @@ sp_skill_new_submit :: proc() {
 		op              = "add",
 		name            = name,
 		description     = desc,
-		body            = body,
+		body            = SP_NEW_SKILL_STARTER_BODY, // the user's own steps: in the editor, next
 		scope_projects  = sp_skill.new_projects_csv,
 		scope_harnesses = sh,
-		scope_models    = models,
 	}
 	r, ready, err := client_async_start(&sp_skill.new_op, cmd)
 	if err != "" {
@@ -493,7 +355,10 @@ sp_skill_new_apply :: proc(r: core.Result, name: string) {
 	}
 	sp_skill.new_open = false
 	sp_sections_set_str(&sp_skill.new_err, "")
-	if name != "" do sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
+	if name != "" {
+		sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
+		sp_sections_set_str(&sp_skill.open_after, name) // and its SKILL.md opened (sp_skill_tick)
+	}
 	sp_clear_active_field()
 	toast_show(fmt.tprintf("Created skill %s", name))
 	atlas_res_invalidate({.Skills}, refresh = true)
@@ -555,6 +420,12 @@ sp_skill_file :: proc(path: string) -> string {
 }
 
 sp_skill_file_forget :: proc() {sp_skill.file_ok = false}
+
+// Why a Deckhand skill's SKILL.md is not exported (core.skill_file_problem), "" when it is fine.
+sp_skill_problem :: proc(name: string) -> string {
+	for p in atlas_page.skill_problems do if p.name == name do return p.message
+	return ""
+}
 
 sp_skill_run_lint :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
 	if sp_skill.verify_op.active do return
@@ -641,6 +512,15 @@ sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 
 sp_skill_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	changed := false
+	if sp_skill.open_after != "" && settings_page_shown() {
+		for sk in atlas_page.skills do if sk.name == sp_skill.open_after {
+			path := strings.clone(sk.path, context.temp_allocator)
+			sp_sections_set_str(&sp_skill.open_after, "")
+			settings_open_file(path)
+			changed = true
+			break
+		}
+	}
 	if status, r := client_async_poll(&sp_skill.new_op, timeout); status != .Idle && status != .Pending {
 		changed = true
 		#partial switch status {
@@ -719,41 +599,12 @@ sp_skill_projects_label :: proc(projects: []string) -> string {
 
 // ---- Skills Enter & Click handlers ----
 
-sp_skill_body_caret_rect :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> ([4]f32, bool) {
-	if spage.section != .Skills || sp_skill.body_caret_shown == "" do return {}, false
-	if spage.active_field != &sp_skill.new_body_field && spage.active_field != &sp_skill.body_field do return {}, false
-	return multiline_caret_rect(cmds, sp_skill.body_caret_shown, sp_skill.body_caret_at)
-}
-
 sp_skill_enter :: proc() -> bool {
-	if sp_skill.new_open && (spage.active_field == &sp_skill.new_name_field ||
-	   spage.active_field == &sp_skill.new_desc_field ||
-	   spage.active_field == &sp_skill.new_models_field) {
+	if sp_skill.new_open && (spage.active_field == &sp_skill.new_name_field || spage.active_field == &sp_skill.new_desc_field) {
 		sp_skill_new_submit()
 		return true
 	}
-	if spage.active_field == &sp_skill.models_field || spage.active_field == &sp_skill.desc_field {
-		if cur, ok := sp_skill_selected_row(); ok && cur.kind == .Deckhand {
-			if spage.active_field == &sp_skill.models_field do sp_skill_save_models(cur.idx)
-			else do sp_skill_save(cur.idx)
-		}
-		return true
-	}
 	return false
-}
-
-@(private = "file")
-sp_skill_save_models :: proc(dh_idx: int) {
-	if dh_idx < 0 || dh_idx >= len(atlas_page.skills) do return
-	sk := atlas_page.skills[dh_idx]
-	raw := strings.trim_space(tf_text(&sp_skill.models_field))
-	sm := raw != "" ? raw : "*"
-	sp_skill_write_start(core.Skill_Write{
-		op               = "update",
-		name             = sk.name,
-		expected_version = sk.version,
-		scope_models     = sm,
-	}, fmt.tprintf("Updated models scope for %s", sk.name))
 }
 
 sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
@@ -785,10 +636,6 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 		sp_focus_field(&sp_skill.new_name_field, clay.ID("sp_sk_new_name_text"), clay.ID("sp_sk_new_name_box"))
 	case .Skill_New_Desc_Box:
 		sp_focus_field(&sp_skill.new_desc_field, clay.ID("sp_sk_new_desc_text"), clay.ID("sp_sk_new_desc_box"))
-	case .Skill_New_Body_Box:
-		sp_focus_field(&sp_skill.new_body_field, clay.ID("sp_sk_new_body_text"), clay.ID("sp_sk_new_body_box"))
-	case .Skill_New_Models_Box:
-		sp_focus_field(&sp_skill.new_models_field, clay.ID("sp_sk_new_mod_text"), clay.ID("sp_sk_new_mod_box"))
 	case .Skill_New_Harness_Toggle:
 		if h.idx >= 0 && h.idx < ATLAS_HARNESS_COUNT do sp_skill.new_harnesses[h.idx] = !sp_skill.new_harnesses[h.idx]
 	case .Skill_New_Projects_Pick:
@@ -857,10 +704,6 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			atlas_skill_picker_open_for_skill(atlas_page.skills[h.idx], anchor_of(clay.ID("sp_sk_proj_btn"), app.pointer))
 		}
-	case .Skill_Models_Box:
-		sp_focus_field(&sp_skill.models_field, clay.ID("sp_sk_mod_text"), clay.ID("sp_sk_mod_box"))
-	case .Skill_Models_Save:
-		sp_skill_save_models(h.idx)
 	case .Skill_Lint_Run:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_run_lint(atlas_page.skills[h.idx])
 	case .Skill_Verify_Run:
@@ -869,9 +712,10 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_run_verify(atlas_page.skills[h.idx], run_checks = true)
 	case .Skill_Open_Editor:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
-			sk := atlas_page.skills[h.idx]
-			atlas_open_file_path(sk.path, fmt.tprintf("%s/SKILL.md", sk.name))
+			settings_open_file(atlas_page.skills[h.idx].path)
 		}
+	case .Skill_Problem_Open:
+		if h.idx >= 0 && h.idx < len(atlas_page.skill_problems) do settings_open_file(atlas_page.skill_problems[h.idx].path)
 	case .Skill_Trust_Assets:
 		atlas_page_click(Hit_Atlas{what = .Skill_Trust_Assets, idx = h.idx})
 	case .Skill_Graduate:
@@ -909,28 +753,6 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 			id := strings.clone(ad.id, context.temp_allocator)
 			_ = atlas_op_start(.Adoption_Purge, core.Adoption_Purge{id = id}, key = id, arg2 = sp_skill_removed_name(ad))
 		}
-	// the description and body
-	case .Skill_Save:
-		sp_skill_save(h.idx)
-	case .Skill_Revert:
-		sp_skill_revert()
-	case .Skill_Discard:
-		sp_md_confirm_close()
-		sp_skill_revert()
-		sp_skill_pick(sp_skill.pending)
-	case .Skill_Desc_Box:
-		sp_focus_field(&sp_skill.desc_field, clay.ID("sp_sk_desc_text"), clay.ID("sp_sk_desc_box"))
-	case .Skill_Body_Box:
-		sp_skill.body_editing = true
-		sp_focus_field(&sp_skill.body_field, clay.ID("sp_sk_body_text"), clay.ID("sp_sk_body_box"))
-	case .Skill_Body_Edit:
-		sp_skill.body_editing = !sp_skill.body_editing
-		if sp_skill.body_editing {
-			// the caret at the body's start, nothing selected: typing never replaces the whole body, and
-			// the detail stays at the body's top (not 400 lines down at its end)
-			sp_skill.body_field.cursor, sp_skill.body_field.anchor = 0, 0
-			sp_focus_field(&sp_skill.body_field, clay.ID("sp_sk_body_text"), clay.ID("sp_sk_body_box"))
-		} else do sp_clear_active_field()
 	// native skills
 	case .Skill_Native_Open:
 		atlas_page_click(Hit_Atlas{what = .Native_Skill_Open, idx = h.idx})

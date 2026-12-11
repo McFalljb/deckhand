@@ -185,14 +185,16 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	sp_edit_commit()
 	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "Create_File must not block")
 	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.New_File)
-	testing.expect_value(t, toast.text, "") // sp_open_file not called prematurely
+	testing.expect_value(t, toast.text, "") // settings_open_file not called prematurely
 	if fid := ua_read_cmd_id(&sock_core, `"create_file"`); fid != "" {
 		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, fid))
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
-		// With no local session under settings, sp_open_file shows its guidance toast now (not earlier).
-		testing.expect(t, strings.contains(toast.text, "Open a session"), toast.text)
+		// With no session under Settings, settings_open_file starts Atlas Home quietly for it now
+		// (not earlier); this fake core never answers, which the toast says.
+		testing.expect(t, ua_read_cmd_id(&sock_core, `"start_home"`) != "", "start_home sent")
+		testing.expect(t, toast.err && toast.text != "", toast.text)
 	}
 
 	// 4. Timeout abandons request cleanly and surfaces error (0 leaks).

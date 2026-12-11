@@ -695,3 +695,58 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 	testing.expect(t, staged2 != staged1, "new codex hash staged")
 	testing.expect(t, !os.exists(staged1), "expired untracked codex-deckhand dir GC'd")
 }
+
+// A hand-edited profile naming a model pi doesn't list (the model picker's list) is an error
+// Settings shows (subagent_lint_raw_frontmatter: unknown_model) and is not exported until it is
+// fixed; a built-in role keeps its default meanwhile. A bare id pi lists under a provider is
+// known; before pi's list has come in, nothing is refused.
+@(test)
+subagent_export_unknown_model_not_exported :: proc(t: ^testing.T) {
+	when TEST_HOOKS { // pi_models_set_cli_for_test
+		sync.lock(&ir_test_mu)
+		defer sync.unlock(&ir_test_mu)
+		context.allocator = runtime.heap_allocator()
+		defer free_all(context.temp_allocator)
+
+		env := ir_env_begin(t, "subexp-model")
+		defer ir_env_end(&env)
+		pi_models_set_cli_for_test({"anthropic/claude-sonnet-4", "openai/gpt-5"})
+		defer pi_models_set_cli_for_test(nil)
+
+		agents_dir := fmt.tprintf("%s/instructions/agents", env.notes)
+		_ = os.make_directory_all(agents_dir)
+		write :: proc(dir, name, model, body: string) {
+			_ = os.write_entire_file(fmt.tprintf("%s/%s.md", dir, name), transmute([]u8)fmt.tprintf("---\ndescription: %s\nmodel: %s\n---\n%s\n", name, model, body))
+		}
+		write(agents_dir, "good", "anthropic/claude-sonnet-4:high", "Good body.")
+		write(agents_dir, "bare", "claude-sonnet-4", "Bare body.")
+		write(agents_dir, "bad", "anthropic/claude-sonet-9", "Bad body.")
+		write(agents_dir, "worker", "nope/x", "Custom worker body.")
+
+		bad_raw := "---\ndescription: bad\nmodel: anthropic/claude-sonet-9\n---\nBad body.\n"
+		issues := subagent_lint_raw_frontmatter(bad_raw, context.temp_allocator)
+		testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model" && issues[0].severity == "error", "the bad model is an error")
+		if len(issues) == 1 do testing.expect_value(t, issues[0].message, `unknown model "anthropic/claude-sonet-9"`)
+
+		for h in ([]string{"pi", "claude", "codex"}) {
+			entries := subagent_collect_for_harness(h, "", context.temp_allocator)
+			_, good := se_find_entry(entries[:], "good")
+			_, bare := se_find_entry(entries[:], "bare")
+			_, bad := se_find_entry(entries[:], "bad")
+			testing.expectf(t, good && bare, "%s: the good ones exported", h)
+			testing.expectf(t, !bad, "%s: the bad one not exported", h)
+			w, wok := se_find_entry(entries[:], "worker")
+			testing.expectf(t, wok && !strings.contains(w.body, "Custom worker body.") && w.model == "", "%s: worker keeps its default", h)
+		}
+
+		// fixed: exported
+		write(agents_dir, "bad", "openai/gpt-5", "Bad body.")
+		entries := subagent_collect_for_harness("pi", "", context.temp_allocator)
+		_, fixed := se_find_entry(entries[:], "bad")
+		testing.expect(t, fixed, "fixed: exported")
+
+		// pi's list not in yet: nothing to check against
+		pi_models_set_cli_for_test(nil)
+		testing.expect_value(t, len(subagent_lint_raw_frontmatter(bad_raw, context.temp_allocator)), 0)
+	}
+}

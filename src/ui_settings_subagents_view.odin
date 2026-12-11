@@ -5,13 +5,12 @@ package main
 //   - The list: the filter, chips (All, Built-in, Global, Project, Native, Archived) and rows that
 //     lead with the slug and carry compact badges.
 //   - The detail's pinned header: the slug, the title, badges, and the item's buttons (a profile's
-//     Save, Revert, Clone…, Delete… or Reset to default…; an archived one's Restore and Delete
-//     permanently…; a native file's Adopt…), with their confirmations inline.
-//   - Its body: the form (plain labels), the profile file and the harness preview in scroll boxes.
+//     Open in editor, Clone…, Delete… or Reset to default…; an archived one's Restore and Delete
+//     permanently…; a native file's Open in editor and Adopt…), with their confirmations inline.
+//   - Its body, read-only: a summary, the profile file and the harness preview.
 //   - + New subagent and Adopt all… show in the detail, in place of the selected item.
 
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 import "core"
 import clay "../build/clay-odin"
@@ -25,8 +24,6 @@ sp_section_subagents :: proc(w: f32) {
 	atlas_res_ensure(.Skills)
 	slot := &atlas_page.res[.Subagents]
 	sp := &atlas_page.subagent_profiles
-	// Esc, Cancel or another item closed the "discard" question: the switch is off
-	if sp_sub.pending_switch_active && !sp_md_confirm_shown("discard") do sp_sub.pending_switch_active = false
 	bar_w := min(w, px(SP_MD_MAX_W))
 	atlas_scope_chip(bar_w, model = false) // profiles match by project and harness (atlas_subprof_matches_scope)
 
@@ -114,7 +111,6 @@ sp_sub_list :: proc(md: Sp_Md) {
 	if sp_md_scroll(.List) {
 		items := sp_sub_visible_items()
 		sel := sp_sub_visible_pos(items)
-		dirty := sp_sub_sel_kind() == .Profile && sp_sub_draft_dirty()
 		row_w := max(px(60), inner - px(2 * SP_2))
 		for it, i in items {
 			on := i == sel
@@ -126,7 +122,7 @@ sp_sub_list :: proc(md: Sp_Md) {
 				lint_n := len(core.subagent_lint_raw_frontmatter(p.text != "" ? p.text : p.default_text, context.temp_allocator))
 				if lint_n > 0 do append(&badges, Sp_Md_Badge{fmt.tprintf("%d lint", lint_n), th.error})
 				else if len(p.shadowed_by) > 0 do append(&badges, Sp_Md_Badge{"Shadowed", th.waiting})
-				sp_sub_row(clay.ID("sp_sub_prow", u32(it.idx)), {kind = .Sub_Select_Profile, idx = it.idx}, on, p.slug, badges[:], sp_sub_mode_model(p), p.description, row_w, dirty = on && dirty)
+				sp_sub_row(clay.ID("sp_sub_prow", u32(it.idx)), {kind = .Sub_Select_Profile, idx = it.idx}, on, p.slug, badges[:], sp_sub_mode_model(p), p.description, row_w)
 			case .Archived:
 				p := sp.archived[it.idx]
 				append(&badges, Sp_Md_Badge{p.archived_ts > 0 ? fmt.tprintf("Archived %s", sp_sub_date(p.archived_ts)) : "Archived", th.text_muted})
@@ -143,10 +139,9 @@ sp_sub_list :: proc(md: Sp_Md) {
 	}
 }
 
-// A row: the name (a dot when it has unsaved changes) and the badges that fit beside it, then a
-// muted line and the description.
+// A row: the name and the badges that fit beside it, then a muted line and the description.
 @(private = "file")
-sp_sub_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, name: string, badges: []Sp_Md_Badge, sub, desc: string, row_w: f32, dim := false, dirty := false) {
+sp_sub_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, name: string, badges: []Sp_Md_Badge, sub, desc: string, row_w: f32, dim := false) {
 	th := theme()
 	ui_hit_reg(rid, hit)
 	bg, _ := overlay(rid, on, ui_hover == Hit(hit))
@@ -164,8 +159,7 @@ sp_sub_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, name: strin
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			label := dirty ? fmt.tprintf("● %s", name) : name
-			clay.TextDynamic(clip(label, max(px(50), row_w - bw - px(SP_1)), WEIGHT_BOLD), txt_single(dim ? th.text_secondary : th.text, WEIGHT_BOLD))
+			clay.TextDynamic(clip(name, max(px(50), row_w - bw - px(SP_1)), WEIGHT_BOLD), txt_single(dim ? th.text_secondary : th.text, WEIGHT_BOLD))
 			spacer()
 			for b in badges[:n] do ui_badge(b.text, b.col, max_w = px(SP_SUB_ROW_BADGE_W))
 		}
@@ -184,11 +178,11 @@ sp_sub_profile_detail :: proc(md: Sp_Md, idx: int) {
 	pk := atlas_subprof_key(p, context.temp_allocator)
 	slug := p.slug != "" ? p.slug : p.role
 	busy := sp_sub_busy(pk)
-	dirty := sp_sub_draft_dirty()
-	no_change := "No changes yet"
 	acts := make([dynamic]Sp_Md_Action, 0, 4, context.temp_allocator)
-	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_save"), label = atlas_op_in_flight(.Subprof_Patch, pk) ? "Saving…" : "Save", hit = {kind = .Sub_Form_Save}, primary = true, disabled = !dirty || busy, tip = dirty ? "Save the changes (Enter in a field)" : no_change})
-	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_revert"), label = "Revert", hit = {kind = .Sub_Form_Revert}, disabled = !dirty || busy, tip = dirty ? "Undo the changes you haven't saved" : no_change})
+	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_open"), label = "Open in editor", hit = {kind = .Sub_Open_Editor, idx = idx}, primary = true, tip = "Its file in an editor tab, behind Settings: saving it changes the profile"})
+	model := p.model == "" || p.model == "inherit" ? "Inherit" : p.model
+	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_model_btn"), label = fmt.tprintf("Model: %s ▾", model), hit = {kind = .Sub_Model_Pick, idx = idx}, disabled = busy, tip = "Its model (model: in its file); Inherit: the parent's"})
+	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_think_btn"), label = fmt.tprintf("Thinking: %s ▾", p.thinking != "" ? p.thinking : "Default"), hit = {kind = .Sub_Thinking_Pick, idx = idx}, disabled = busy, tip = "Its thinking level (thinking: in its file)"})
 	append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_clone"), label = "Clone…", hit = {kind = .Sub_Clone_Toggle}, active = sp_sub.clone_open, tip = "Copy it under a new slug"})
 	if !p.is_builtin {
 		append(&acts, Sp_Md_Action{id = clay.ID("sp_sub_reset"), label = "Delete…", hit = {kind = .Sub_Reset_Start, idx = idx}, warn = true, disabled = busy, tip = "Moves it to Archived, where you can restore it"})
@@ -201,8 +195,6 @@ sp_sub_profile_detail :: proc(md: Sp_Md, idx: int) {
 		confirm = {text = fmt.tprintf("Delete %s? It moves to Archived; you can restore it.", slug), ok_label = "Delete", ok = {kind = .Sub_Reset_Confirm, idx = idx}, busy = busy, busy_label = "Deleting…"}
 	} else if sp_md_confirm_shown("reset") && p.is_builtin {
 		confirm = {text = fmt.tprintf("Reset %s to Deckhand's built-in profile? Your version goes to Atlas's Change Log, where you can undo this.", slug), ok_label = "Reset", ok = {kind = .Sub_Reset_Confirm, idx = idx}, busy = busy, busy_label = "Resetting…"}
-	} else if sp_md_confirm_shown("discard") && sp_sub.pending_switch_active {
-		confirm = {text = fmt.tprintf("Discard your unsaved changes to %s?", slug), ok_label = "Discard", ok = {kind = .Sub_Discard_Confirm}}
 	} else {
 		cp = nil
 	}
@@ -210,26 +202,21 @@ sp_sub_profile_detail :: proc(md: Sp_Md, idx: int) {
 	if sp_sub.clone_open do sp_sub_clone_row(md, idx)
 	if sp_md_scroll(.Detail, SP_2) {
 		inner := md.detail_inner_w
-		// the view, and the file in an editor tab
-		vws := make([dynamic]f32, 0, 4, context.temp_allocator)
-		for vl in SP_SUB_VIEW_LABELS do append(&vws, sp_ex_btn_w(vl))
-		append(&vws, sp_ex_btn_w("Open in editor"))
+		// the view
+		vws: [len(Sp_Sub_View_Mode)]f32
+		for vl, v in SP_SUB_VIEW_LABELS do vws[int(v)] = sp_ex_btn_w(vl)
 		for r in ui_flow_rows(vws[:], inner, px(SP_1)) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 				for i in r[0] ..< r[1] {
-					if i < len(Sp_Sub_View_Mode) {
-						sp_ex_btn(clay.ID("sp_sub_vm", u32(i)), SP_SUB_VIEW_LABELS[Sp_Sub_View_Mode(i)], {kind = .Sub_View_Mode, idx = i}, active = sp_sub.view_mode == Sp_Sub_View_Mode(i))
-					} else {
-						sp_ex_btn(clay.ID("sp_sub_open"), "Open in editor", {kind = .Sub_Open_Editor, idx = idx})
-					}
+					sp_ex_btn(clay.ID("sp_sub_vm", u32(i)), SP_SUB_VIEW_LABELS[Sp_Sub_View_Mode(i)], {kind = .Sub_View_Mode, idx = i}, active = sp_sub.view_mode == Sp_Sub_View_Mode(i))
 				}
 			}
 		}
 		raw_md := p.text != "" ? p.text : p.default_text
 		sp_sub_lint_and_shadows(p, raw_md, inner)
 		switch sp_sub.view_mode {
-		case .Form:
-			sp_sub_form_view(p, inner)
+		case .Summary:
+			sp_sub_facts(sp_sub_profile_facts(p), inner)
 		case .Raw:
 			sp_long_text(clay.ID("sp_sub_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
 		case .Preview:
@@ -277,7 +264,7 @@ sp_sub_archived_detail :: proc(md: Sp_Md, idx: int) {
 		inner := md.detail_inner_w
 		nl, _ := wrap_clip("Archived: no harness gets it. Restore it to use it again.", inner, 2, FONT_UI_SMALL)
 		clay.TextDynamic(nl, txt_wrap(th.text_muted, FONT_UI_SMALL))
-		sp_sub_facts(sp_sub_profile_facts(p, full = true), inner)
+		sp_sub_facts(sp_sub_profile_facts(p), inner)
 		raw_md := p.text != "" ? p.text : p.default_text
 		clay.TextDynamic(fmt.tprintf("%s.md", slug), txt_single(th.text_muted, FONT_UI_SMALL | WEIGHT_BOLD))
 		sp_long_text(clay.ID("sp_sub_arch_md"), raw_md != "" ? raw_md : "(an empty profile)", inner)
@@ -410,6 +397,9 @@ sp_sub_lint_and_shadows :: proc(p: core.Atlas_Wire_Subagent_Profile, raw_md: str
 	if len(issues) > 0 {
 		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.error, 0.10), border_col = with_alpha(th.error, 0.6))) {
 			clay.TextDynamic(fmt.tprintf(len(issues) == 1 ? "%d problem in the frontmatter" : "%d problems in the frontmatter", len(issues)), txt_single(th.error, WEIGHT_BOLD))
+			has_err := false
+			for iss in issues do if iss.severity == "error" do has_err = true
+			if has_err do clay.Text("Not exported until it's fixed (Open in editor).", txt_single(th.error, FONT_UI_SMALL))
 			for iss in issues {
 				il, _ := wrap_clip(fmt.tprintf("%s: %s", iss.severity, iss.message), max(px(80), inner - px(2 * SP_2)), 3, FONT_UI_SMALL)
 				clay.TextDynamic(il, txt_wrap(iss.severity == "error" ? th.error : th.waiting, FONT_UI_SMALL))
@@ -420,129 +410,6 @@ sp_sub_lint_and_shadows :: proc(p: core.Atlas_Wire_Subagent_Profile, raw_md: str
 		msg := sh.pi_native_wins ? fmt.tprintf("Shadowed in pi by %s", core.fs_display(sh.source_path)) : fmt.tprintf("Collides with native %s (%s): %s", sp_sub_harness_label(sh.harness), sh.account, core.fs_display(sh.source_path))
 		sw, _ := wrap_clip(sh.reason != "" ? fmt.tprintf("%s. %s", msg, sh.reason) : msg, inner, 3, FONT_UI_SMALL)
 		clay.TextDynamic(sw, txt_wrap(th.waiting, FONT_UI_SMALL))
-	}
-}
-
-@(private = "file")
-sp_sub_form_view :: proc(p: core.Atlas_Wire_Subagent_Profile, inner: f32) {
-	th := theme()
-	d := &sp_sub.draft
-	fw := clamp(inner, px(120), px(460))
-
-	sp_sub_facts(sp_sub_profile_facts(p, full = false), inner)
-	sp_sub_heading("Description")
-	dbox := clay.ID("sp_sub_desc_box")
-	ui_hit_reg(dbox, Hit_Spage_Ex{kind = .Sub_Field_Desc})
-	ui_text_input({box_id = dbox, text_id = clay.ID("sp_sub_desc_text"), field = &d.desc_field, placeholder = "When to hand work to this subagent", focused = sp_field_focused(&d.desc_field), width = fw, height = FIELD_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
-
-	// where it runs: harnesses (none = all) and projects (none = all)
-	sp_sub_heading("Harnesses")
-	hws: [ATLAS_HARNESS_COUNT + 1]f32
-	hws[0] = sp_ex_btn_w("All")
-	for hl, hi in SP_SUB_HARNESS_LABELS do hws[hi + 1] = sp_ex_btn_w(hl)
-	for r in ui_flow_rows(hws[:], inner, px(SP_1)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			for idx in r[0] ..< r[1] {
-				if idx == 0 {
-					sp_ex_btn(clay.ID("sp_sub_h_all"), "All", {kind = .Sub_Harness_Toggle, idx = -1}, active = len(d.harnesses) == 0)
-				} else {
-					hi := idx - 1
-					sp_ex_btn(clay.ID("sp_sub_h", u32(hi)), SP_SUB_HARNESS_LABELS[hi], {kind = .Sub_Harness_Toggle, idx = hi}, active = atlas_subprof_has_str(d.harnesses[:], ATLAS_HARNESS_KEYS[hi]))
-				}
-			}
-		}
-	}
-	proj_lbl := len(d.projects) == 0 ? "Projects: All projects ▾" : fmt.tprintf("Projects: %d selected ▾", len(d.projects))
-	names := make([dynamic]string, 0, len(d.projects), context.temp_allocator)
-	for pr in d.projects do append(&names, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
-	sp_sub_pick_row(clay.ID("sp_sub_proj_pick"), proj_lbl, {kind = .Sub_Projects_Pick}, len(d.projects) > 0, strings.join(names[:], ", ", context.temp_allocator), inner)
-
-	// model
-	sp_sub_heading("Model")
-	{
-		m_lbl := fmt.tprintf("Model: %s ▾", d.model != "" ? clip(d.model, px(160), FONT_UI_SMALL) : "Inherit")
-		t_lbl := fmt.tprintf("Thinking: %s ▾", d.thinking != "" ? d.thinking : "Default")
-		x_lbl := "Fall back across providers"
-		rws := [3]f32{sp_ex_btn_w(m_lbl), sp_ex_btn_w(t_lbl), sp_ex_btn_w(x_lbl)}
-		for r in ui_flow_rows(rws[:], inner, px(SP_1)) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					switch idx {
-					case 0:
-						sp_ex_btn(clay.ID("sp_sub_model_btn"), m_lbl, {kind = .Sub_Model_Pick})
-					case 1:
-						sp_ex_btn(clay.ID("sp_sub_think_btn"), t_lbl, {kind = .Sub_Thinking_Pick})
-					case 2:
-						sp_ex_btn(clay.ID("sp_sub_xprov_btn"), x_lbl, {kind = .Sub_Cross_Provider_Toggle}, active = d.cross_provider, tip = "Fallback models may come from other providers")
-					}
-				}
-			}
-		}
-	}
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-		clay.Text("Fallback models", txt_single(th.text_muted, FONT_UI_SMALL))
-		sp_ex_btn(clay.ID("sp_sub_fb_add"), "+ Add ▾", {kind = .Sub_Fallback_Add})
-	}
-	for fm, fi in d.fallback_models {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			clay.TextDynamic(clip(fmt.tprintf("%d. %s", fi + 1, fm), max(px(80), inner - px(120)), FONT_MONO), txt_single(th.text_secondary, FONT_MONO))
-			spacer()
-			if fi > 0 do sp_ex_btn(clay.ID("sp_sub_fb_up", u32(fi)), "↑", {kind = .Sub_Fallback_Move, idx = fi, idx2 = -1}, tip = "Try it earlier")
-			if fi + 1 < len(d.fallback_models) do sp_ex_btn(clay.ID("sp_sub_fb_dn", u32(fi)), "↓", {kind = .Sub_Fallback_Move, idx = fi, idx2 = 1}, tip = "Try it later")
-			sp_ex_btn(clay.ID("sp_sub_fb_rm", u32(fi)), "×", {kind = .Sub_Fallback_Remove, idx = fi}, warn = true, tip = "Remove")
-		}
-	}
-
-	// what it may do and use
-	sp_sub_heading("Access")
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(clay.ID("sp_sub_mode_w"), "Writer", {kind = .Sub_Mode_Toggle, idx = 0}, active = d.mode != "read-only", tip = "May edit files and run commands")
-		sp_ex_btn(clay.ID("sp_sub_mode_r"), "Read-only", {kind = .Sub_Mode_Toggle, idx = 1}, active = d.mode == "read-only", tip = "May only read")
-	}
-	clay.Text("Tools", txt_single(th.text_muted, FONT_UI_SMALL))
-	{
-		tws := make([dynamic]f32, 0, len(SP_SUB_PORTABLE_TOOLS) + len(d.tools), context.temp_allocator)
-		tlabels := make([dynamic]string, 0, len(SP_SUB_PORTABLE_TOOLS) + len(d.tools), context.temp_allocator)
-		for pt in SP_SUB_PORTABLE_TOOLS {
-			append(&tlabels, pt)
-			append(&tws, sp_ex_btn_w(pt))
-		}
-		for ct in d.tools {
-			if !slice.contains(SP_SUB_PORTABLE_TOOLS[:], ct) {
-				l := fmt.tprintf("%s ×", ct)
-				append(&tlabels, l)
-				append(&tws, sp_ex_btn_w(l))
-			}
-		}
-		for r in ui_flow_rows(tws[:], inner, px(SP_1)) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-				for idx in r[0] ..< r[1] {
-					is_port := idx < len(SP_SUB_PORTABLE_TOOLS)
-					on := is_port ? atlas_subprof_has_str(d.tools[:], SP_SUB_PORTABLE_TOOLS[idx]) : true
-					sp_ex_btn(clay.ID("sp_sub_tool", u32(idx)), tlabels[idx], {kind = .Sub_Tool_Toggle, idx = idx}, active = on)
-				}
-			}
-		}
-	}
-	sp_sub_add_row(clay.ID("sp_sub_tool_cbox"), clay.ID("sp_sub_tool_ctext"), &d.tool_custom_field, .Sub_Tool_Custom_Box, "A tool by name…", clay.ID("sp_sub_tool_cadd"), "+ Add tool", .Sub_Tool_Custom_Add, fw)
-	clay.Text("Excluded tools (comma-separated)", txt_single(th.text_muted, FONT_UI_SMALL))
-	exbox := clay.ID("sp_sub_excl_box")
-	ui_hit_reg(exbox, Hit_Spage_Ex{kind = .Sub_Exclude_Tools_Box})
-	ui_text_input({box_id = exbox, text_id = clay.ID("sp_sub_excl_text"), field = &d.exclude_field, placeholder = "bash, write", focused = sp_field_focused(&d.exclude_field), width = fw, height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
-	sk_lbl := len(d.skills) == 0 ? "Skills: None ▾" : fmt.tprintf("Skills: %d attached ▾", len(d.skills))
-	sp_sub_pick_row(clay.ID("sp_sub_skills_btn"), sk_lbl, {kind = .Sub_Skills_Pick}, len(d.skills) > 0, atlas_join_csv(d.skills[:]), inner)
-	mcp_lbl := len(d.mcp_servers) == 0 ? "MCP servers: All ▾" : fmt.tprintf("MCP servers: %d selected ▾", len(d.mcp_servers))
-	sp_sub_pick_row(clay.ID("sp_sub_mcp_btn"), mcp_lbl, {kind = .Sub_Mcp_Pick}, len(d.mcp_servers) > 0, atlas_join_csv(d.mcp_servers[:]), inner)
-	sp_sub_add_row(clay.ID("sp_sub_mcp_cbox"), clay.ID("sp_sub_mcp_ctext"), &d.mcp_custom_field, .Sub_Mcp_Custom_Box, "An MCP server by name…", clay.ID("sp_sub_mcp_cadd"), "+ Add server", .Sub_Mcp_Custom_Add, fw)
-
-	// how it runs
-	sp_sub_heading("Running")
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(clay.ID("sp_sub_async"), "In the background", {kind = .Sub_Async_Toggle}, active = d.async, tip = "The agent that asks goes on working meanwhile")
-		clay.Text("Timeout (ms)", txt_single(th.text_muted, FONT_UI_SMALL))
-		tbox := clay.ID("sp_sub_tout_box")
-		ui_hit_reg(tbox, Hit_Spage_Ex{kind = .Sub_Timeout_Box})
-		ui_text_input({box_id = tbox, text_id = clay.ID("sp_sub_tout_text"), field = &d.timeout_field, placeholder = "Default", focused = sp_field_focused(&d.timeout_field), width = px(110), height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
 	}
 }
 
@@ -571,26 +438,6 @@ sp_sub_heading :: proc(text: string) {
 	clay.TextDynamic(text, txt_single(th.text, FONT_UI_SMALL | WEIGHT_BOLD))
 }
 
-// A picker's button, then what it holds.
-@(private = "file")
-sp_sub_pick_row :: proc(id: clay.ElementId, label: string, hit: Hit_Spage_Ex, active: bool, held: string, inner: f32) {
-	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(id, label, hit, active = active)
-		if held != "" do clay.TextDynamic(clip(held, max(px(60), inner - sp_ex_btn_w(label) - px(SP_2)), FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
-	}
-}
-
-// A field and its + Add button.
-@(private = "file")
-sp_sub_add_row :: proc(box, text: clay.ElementId, field: ^Text_Field, box_hit: Sp_Ex_Hit_Kind, placeholder: string, btn: clay.ElementId, btn_label: string, btn_hit: Sp_Ex_Hit_Kind, fw: f32) {
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		ui_hit_reg(box, Hit_Spage_Ex{kind = box_hit})
-		ui_text_input({box_id = box, text_id = text, field = field, placeholder = placeholder, focused = sp_field_focused(field), width = clamp(fw - sp_ex_btn_w(btn_label) - px(SP_2), px(90), px(260)), height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
-		sp_ex_btn(btn, btn_label, {kind = btn_hit})
-	}
-}
-
 // Label and value rows; an empty value is left out. Values wrap; none is long enough to be cut.
 @(private = "file")
 sp_sub_facts :: proc(rows: [][2]string, inner: f32) {
@@ -608,34 +455,32 @@ sp_sub_facts :: proc(rows: [][2]string, inner: f32) {
 	}
 }
 
-// What the form doesn't edit (full: everything, for an archived profile).
+// A profile's facts: its scope, every frontmatter key, its size and path.
 @(private = "file")
-sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile, full: bool) -> [][2]string {
+sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile) -> [][2]string {
 	out := make([dynamic][2]string, 0, 20, context.temp_allocator)
 	scope := "Global: every project"
 	if p.scope_kind == "project" do scope = fmt.tprintf("Project: %s", core.fs_display(p.project_path))
 	else if p.is_builtin do scope = p.customized ? "Built-in, customized" : "Built-in"
 	append(&out, [2]string{"Scope", scope})
-	if full {
-		append(&out, [2]string{"Description", p.description})
-		append(&out, [2]string{"Mode", p.read_only ? "Read-only" : "Writer"})
-		append(&out, [2]string{"Model", p.model != "" ? p.model : "Inherit"})
-		append(&out, [2]string{"Fallback models", strings.join(p.fallback_models, ", ", context.temp_allocator)})
-		append(&out, [2]string{"Thinking", p.thinking != "" ? p.thinking : "Default"})
-		append(&out, [2]string{"Cross-provider", p.cross_provider ? "On" : "Off"})
-		hs := make([dynamic]string, 0, len(p.harnesses), context.temp_allocator)
-		for h in p.harnesses do append(&hs, sp_sub_harness_label(h))
-		append(&out, [2]string{"Harnesses", len(hs) > 0 ? strings.join(hs[:], ", ", context.temp_allocator) : "All harnesses"})
-		ps := make([dynamic]string, 0, len(p.projects), context.temp_allocator)
-		for pr in p.projects do append(&ps, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
-		append(&out, [2]string{"Projects", len(ps) > 0 ? strings.join(ps[:], ", ", context.temp_allocator) : "All projects"})
-		append(&out, [2]string{"Skills", len(p.skills) > 0 ? strings.join(p.skills, ", ", context.temp_allocator) : "None"})
-		append(&out, [2]string{"MCP servers", len(p.mcp_servers) > 0 ? strings.join(p.mcp_servers, ", ", context.temp_allocator) : "All"})
-		append(&out, [2]string{"Tools", strings.join(p.tools, ", ", context.temp_allocator)})
-		append(&out, [2]string{"Excluded tools", strings.join(p.exclude_tools, ", ", context.temp_allocator)})
-		if p.async do append(&out, [2]string{"Runs", "In the background"})
-		if p.timeout_ms > 0 do append(&out, [2]string{"Timeout", fmt.tprintf("%d ms", p.timeout_ms)})
-	}
+	append(&out, [2]string{"Description", p.description})
+	append(&out, [2]string{"Mode", p.read_only ? "Read-only" : "Writer"})
+	append(&out, [2]string{"Model", p.model != "" ? p.model : "Inherit"})
+	append(&out, [2]string{"Fallback models", strings.join(p.fallback_models, ", ", context.temp_allocator)})
+	append(&out, [2]string{"Thinking", p.thinking != "" ? p.thinking : "Default"})
+	append(&out, [2]string{"Cross-provider", p.cross_provider ? "On" : "Off"})
+	hs := make([dynamic]string, 0, len(p.harnesses), context.temp_allocator)
+	for h in p.harnesses do append(&hs, sp_sub_harness_label(h))
+	append(&out, [2]string{"Harnesses", len(hs) > 0 ? strings.join(hs[:], ", ", context.temp_allocator) : "All harnesses"})
+	ps := make([dynamic]string, 0, len(p.projects), context.temp_allocator)
+	for pr in p.projects do append(&ps, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
+	append(&out, [2]string{"Projects", len(ps) > 0 ? strings.join(ps[:], ", ", context.temp_allocator) : "All projects"})
+	append(&out, [2]string{"Skills", len(p.skills) > 0 ? strings.join(p.skills, ", ", context.temp_allocator) : "None"})
+	append(&out, [2]string{"MCP servers", len(p.mcp_servers) > 0 ? strings.join(p.mcp_servers, ", ", context.temp_allocator) : "All"})
+	append(&out, [2]string{"Tools", strings.join(p.tools, ", ", context.temp_allocator)})
+	append(&out, [2]string{"Excluded tools", strings.join(p.exclude_tools, ", ", context.temp_allocator)})
+	if p.async do append(&out, [2]string{"Runs", "In the background"})
+	if p.timeout_ms > 0 do append(&out, [2]string{"Timeout", fmt.tprintf("%d ms", p.timeout_ms)})
 	append(&out, [2]string{"Size", sp_sub_size(p.lines, p.bytes, p.estimated_tokens)})
 	append(&out, [2]string{"Path", p.path != "" ? core.fs_display(p.path) : ""})
 	return out[:]

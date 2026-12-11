@@ -562,3 +562,38 @@ tab_host_links_checked_in_core :: proc(t: ^testing.T) {
 		break
 	}
 }
+
+// open_file background (the window's Settings page, shown over alpha: current_session 0,
+// shown_before alpha): the new tab opens in alpha's focused pane and is its shown tab, and an
+// open tab comes to the front there, with current_session and shown_before as they were;
+// without background the session is focused.
+@(test)
+tab_host_open_file_background :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	a, _, pa, _, _, _, _, _, _ := fh_begin()
+	defer fh_done()
+	state.shown_before, state.current_session = a, 0 // what show_no_session leaves
+	n := len(find_session(a).tabs)
+	path := fmt.tprintf("%s/new.txt", fh_dir)
+	r := run_command(Open_File{path = path, session = a, background = true}, {kind = .UI})
+	testing.expectf(t, r.ok && r.created_id != 0, "%v", r)
+	s := find_session(a)
+	testing.expect_value(t, len(s.tabs), n + 1)
+	testing.expect_value(t, s.active_tab, r.created_id)
+	testing.expect_value(t, session_focused_id(s), r.created_id) // in the session's focused pane, shown there
+	testing.expect_value(t, state.current_session, 0)
+	testing.expect_value(t, state.shown_before, a)
+	// an open tab: to the front, still behind
+	opened := r.created_id
+	session_show_tab(find_session(a), pa)
+	r = run_command(Open_File{path = path, session = a, background = true}, {kind = .UI})
+	testing.expectf(t, r.ok && r.created_id == opened, "%v", r)
+	testing.expect_value(t, session_focused_id(find_session(a)), opened)
+	testing.expect_value(t, len(find_session(a).tabs), n + 1)
+	testing.expect_value(t, state.current_session, 0)
+	testing.expect_value(t, state.shown_before, a)
+	// without background: the session focused
+	r = run_command(Open_File{path = path, session = a}, {kind = .UI})
+	testing.expect(t, r.ok)
+	testing.expect_value(t, state.current_session, a)
+}

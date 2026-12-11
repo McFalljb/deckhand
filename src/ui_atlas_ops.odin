@@ -221,20 +221,6 @@ Atlas_Drawer_Adopt_Restore :: struct {
 	force_overwrite:      bool,
 }
 
-Atlas_Drawer_Subprof_New :: struct {
-	tpl_idx:       int,
-	scope_project: bool,
-	err:           string, // heap
-}
-
-Atlas_Drawer_Subprof_Clone :: struct {
-	key: string, // heap
-}
-
-Atlas_Drawer_Subprof_Meta :: struct {
-	key: string, // heap
-}
-
 Atlas_Drawer_Subprof_Reset :: struct {
 	role_key: string, // heap
 }
@@ -259,9 +245,6 @@ Atlas_Drawer :: union {
 	Atlas_Drawer_Skills_Adopt_All,
 	Atlas_Drawer_Skill_Remove,
 	Atlas_Drawer_Adopt_Restore,
-	Atlas_Drawer_Subprof_New,
-	Atlas_Drawer_Subprof_Clone,
-	Atlas_Drawer_Subprof_Meta,
 	Atlas_Drawer_Subprof_Reset,
 	Atlas_Drawer_Subprof_Adopt,
 	Atlas_Drawer_Subprof_Adopt_All,
@@ -304,24 +287,6 @@ atlas_drawer_clear :: proc() {
 		delete(d.id, heap)
 		delete(d.source_path, heap)
 		delete(d.dest_path, heap)
-	case Atlas_Drawer_Subprof_New:
-		delete(d.err, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_New_Slug || state.focus_widget == "atlas_subprof_slug" {
-			atlas_focus_clear()
-		}
-	case Atlas_Drawer_Subprof_Clone:
-		delete(d.key, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_Clone_Slug || state.focus_widget == "atlas_subprof_clone_slug" {
-			atlas_focus_clear()
-		}
-	case Atlas_Drawer_Subprof_Meta:
-		delete(d.key, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_Meta_Input || state.focus_widget == "atlas_subprof_meta_input" {
-			atlas_focus_clear()
-		}
 	case Atlas_Drawer_Subprof_Reset:
 		delete(d.role_key, heap)
 	case Atlas_Drawer_Subprof_Adopt:
@@ -1017,7 +982,6 @@ atlas_page_cleanup :: proc() {
 	delete(atlas_page.mem_edit_text.buf)
 	delete(atlas_page.mem_edit_why.buf)
 	delete(atlas_page.sr_field.buf)
-	delete(atlas_page.drawer_field.buf)
 	atlas_page = {
 		tab                 = .Chat,
 		inbox_expanded      = -1,

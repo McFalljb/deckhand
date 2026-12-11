@@ -1093,6 +1093,17 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 		k := strings.to_lower(strings.trim_space(lt[:colon]), context.temp_allocator)
 		v := strings.trim_space(lt[colon + 1:])
 		switch k {
+		case "model":
+			// the model picker's list (pi_models.odin): a hand-edited name it doesn't have
+			val := subagent_fm_unquote(subagent_fm_strip_inline_comment(v), context.temp_allocator)
+			if !pi_model_known(val) {
+				append(&out, Subagent_Fm_Lint_Issue{
+					code     = "unknown_model",
+					severity = "error",
+					message  = fmt.aprintf("unknown model %q", val, allocator = allocator),
+				})
+			}
+			i += 1
 		case "mode":
 			val := subagent_fm_unquote(v, context.temp_allocator)
 			if _, ok := subagent_mode_normalize(val); !ok {

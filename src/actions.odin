@@ -40,7 +40,7 @@ turns :: proc(what: string, on_now: bool) -> string {return fmt.tprintf("%s %s",
 
 // The palette's Edit … settings entries (settings_files.odin): in the current session; while the
 // Settings page shows (no session is current there) in the one it was opened from, shown again
-// first, as the page's own rows do (sp_open_file) (#116).
+// first (#116). The page's own rows open behind it instead (settings_open_file).
 @(private = "file")
 settings_file_entry :: proc(group, label: string) -> (core.Command, bool) {
 	return core.settings_file_action(group, label, settings_page_shown() ? settings_page_session() : 0)

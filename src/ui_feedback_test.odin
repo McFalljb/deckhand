@@ -1586,7 +1586,7 @@ feedback_round2_ui_run_pending_and_detached_new_file :: proc(t: ^testing.T) {
 	testing.expect(t, !ok_s && strings.contains(err_s, "Timed out"), err_s)
 
 	// (b) Detached .New_File completes after user moved from Settings to Deck (current_session==0,
-	//     settings_page_shown()==false): toasts "Created note.md" instead of calling sp_open_file!
+	//     settings_page_shown()==false): toasts "Created note.md" instead of calling settings_open_file!
 	spage.on = false
 	deck.on = true
 	state.current_session = 0

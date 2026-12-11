@@ -97,33 +97,11 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Sub_Filter,
 	Sub_Select_Profile,
 	Sub_Select_Native,
-	Sub_Discard_Confirm,
-	Sub_Discard_Cancel,
 	Sub_View_Mode,
 	Sub_Preview_Harness,
-	Sub_Field_Desc,
-	Sub_Mode_Toggle,
-	Sub_Model_Pick,
-	Sub_Thinking_Pick,
-	Sub_Fallback_Add,
-	Sub_Fallback_Remove,
-	Sub_Fallback_Move,
-	Sub_Cross_Provider_Toggle,
-	Sub_Tool_Toggle,
-	Sub_Tool_Custom_Box,
-	Sub_Tool_Custom_Add,
-	Sub_Exclude_Tools_Box,
-	Sub_Skills_Pick,
-	Sub_Mcp_Pick,
-	Sub_Mcp_Custom_Box,
-	Sub_Mcp_Custom_Add,
-	Sub_Harness_Toggle,
-	Sub_Projects_Pick,
-	Sub_Async_Toggle,
-	Sub_Timeout_Box,
-	Sub_Form_Save,
-	Sub_Form_Revert,
 	Sub_Open_Editor,
+	Sub_Model_Pick, // the header's quick model control (idx: the profile)
+	Sub_Thinking_Pick, // and its thinking level
 	Sub_New_Toggle,
 	Sub_New_Template,
 	Sub_New_Scope,
@@ -158,8 +136,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Skill_New_Toggle,
 	Skill_New_Name_Box,
 	Skill_New_Desc_Box,
-	Skill_New_Body_Box,
-	Skill_New_Models_Box,
 	Skill_New_Harness_Toggle,
 	Skill_New_Projects_Pick,
 	Skill_New_Save,
@@ -169,12 +145,11 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Skill_Allow_Patches_Toggle,
 	Skill_Harness_Toggle,
 	Skill_Projects_Pick,
-	Skill_Models_Box,
-	Skill_Models_Save,
 	Skill_Lint_Run,
 	Skill_Verify_Run,
 	Skill_Verify_Exec,
 	Skill_Open_Editor,
+	Skill_Problem_Open, // idx: atlas_page.skill_problems
 	Skill_Trust_Assets,
 	Skill_Graduate,
 	Skill_Archive,
@@ -192,12 +167,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Skill_Removed_Restore,
 	Skill_Removed_Purge_Start,
 	Skill_Removed_Purge,
-	Skill_Discard, // "Discard your changes?"'s ok
-	Skill_Save,
-	Skill_Revert,
-	Skill_Desc_Box,
-	Skill_Body_Box,
-	Skill_Body_Edit,
 	Skill_Adopt_Confirm,
 	Skill_Adopt_Cancel,
 	Skill_Adopt_Archive_Toggle,
@@ -273,7 +242,7 @@ Sp_Do :: enum u8 {
 	Row_Reset,
 	Row_Reveal,
 	Rename, // a machine's Rename… (the page's field)
-	Open, // a file: in an editor tab of the session the page was opened from
+	Open, // a file: in an editor tab behind the page (settings_open_file)
 	Create, // a missing file: made on this click, then opened
 	Folder, // a folder: its files, in the search
 	More, // a card's "All files…"
@@ -445,14 +414,10 @@ sp_active_field_stale :: proc() -> bool {
 		if spage.section != .Subagents || !sp_sub.new_open do return true
 	} else if f == &sp_sub.clone_field {
 		if spage.section != .Subagents || !sp_sub.clone_open do return true
-	} else if f == &sp_sub.draft.desc_field || f == &sp_sub.draft.tool_custom_field || f == &sp_sub.draft.exclude_field || f == &sp_sub.draft.mcp_custom_field || f == &sp_sub.draft.timeout_field {
-		if spage.section != .Subagents || sp_sub.sel_is_native || sp_sub.view_mode != .Form do return true
 	} else if f == &sp_skill.search_field {
 		if spage.section != .Skills do return true
-	} else if f == &sp_skill.new_name_field || f == &sp_skill.new_desc_field || f == &sp_skill.new_body_field || f == &sp_skill.new_models_field {
+	} else if f == &sp_skill.new_name_field || f == &sp_skill.new_desc_field {
 		if spage.section != .Skills || !sp_skill.new_open do return true
-	} else if f == &sp_skill.models_field {
-		if spage.section != .Skills || sp_skill.sel_is_native || sp_skill.view_mode != .Form do return true
 	} else if f == &sp_pol.id_field || f == &sp_pol.threshold_field || f == &sp_pol.max_trig_field || f == &sp_pol.shadow_days_field || f == &sp_pol.projects_field || f == &sp_pol.models_field || f == &sp_pol.why_field {
 		if spage.section != .Policies || !sp_pol.editing do return true
 		if f == &sp_pol.id_field && !sp_pol.is_new do return true
@@ -520,7 +485,7 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 		deck.on = false
 		usage_page_off()
 		project_search_off()
-		spage.sel, spage.top = -1, true
+		spage.sel = -1 // the page as it was left: its section, selection and scroll (spbody's and the panes': chrome_scroll.odin)
 		sp_clear_active_field()
 		if opened_now do spage.on = true
 	}
@@ -673,7 +638,7 @@ sp_edit_apply :: proc(kind: Sp_Edit_Kind, r: core.Result, new_file_path: string)
 	if kind == .New_File && new_file_path != "" {
 		path_t := strings.clone(new_file_path, context.temp_allocator)
 		sp_edit_end()
-		sp_open_file(path_t)
+		settings_open_file(path_t)
 		return
 	}
 	back := machine_add_back && kind == .Add_Machine
@@ -826,7 +791,7 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 				toast_show(r.error != "" ? r.error : "Action failed", true)
 			} else if kind == .New_File && path_t != "" {
 				if settings_page_shown() && state.current_session == 0 {
-					sp_open_file(path_t)
+					settings_open_file(path_t)
 				} else {
 					toast_show(fmt.tprintf("Created %s", filepath.base(path_t)))
 				}
@@ -912,15 +877,15 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Subagents, true
-		sp_md_frame_begin(.Subagents) // now: a section switch would close the question below
-		sp_sub_pick(.Profile, h.idx) // unsaved changes ask first; narrow: the detail shows
+		sp_md_frame_begin(.Subagents) // now: a section switch would close a question below
+		sp_sub_pick(.Profile, h.idx) // narrow: the detail shows
 		return
 	case .Search_Jump_Skill:
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Skills, true
-		sp_md_frame_begin(.Skills) // now: a section switch would close the question below
-		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_pick({.Deckhand, h.idx}) // unsaved edits ask first
+		sp_md_frame_begin(.Skills) // now: a section switch would close a question below
+		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_pick({.Deckhand, h.idx})
 		return
 	case .Search_Jump_Native_Skill:
 		tf_set(&spage.search, "")
@@ -1048,12 +1013,9 @@ sp_run :: proc(k: int) {
 	case .Row_Reveal:     settings_row_op(it.path, .Reveal)
 	case .Rename:
 		if no, ok := core.machine_row_no(it.path); ok do for m in state.machines do if m.no == no do sp_edit_begin(.Rename_Machine, it.path, m.name)
-	case .Open:           sp_open_file(it.path)
+	case .Open:           settings_open_file(it.path)
 	case .Create:
-		if s := sp_file_session(); s != 0 {
-			ui_do(core.Focus_Session{session = s})
-			core.settings_create(it.path, s)
-		}
+		if core.settings_create(it.path, open = false) do settings_open_file(it.path)
 	case .Folder:
 		tf_set(&spage.search, fmt.tprintf("%s/", core.fs_display(it.path)))
 		tf_end(&spage.search, false)
@@ -1070,19 +1032,52 @@ sp_run :: proc(k: int) {
 	}
 }
 
+// ---- a file opened from the page, behind it ----
+
+// The session a file opens in from the page: the one it was opened over (settings_page_session),
+// else Atlas's, started quietly when there is none yet (Start_Home moves no focus). 0: none.
 @(private = "file")
 sp_file_session :: proc() -> u64 {
 	if s := settings_page_session(); s != 0 do return s
-	toast_show("Open a session on this Mac first: settings files open in its editor tabs")
-	return 0
+	if state.home == 0 {
+		r := ui_run(core.Start_Home{})
+		if state.home == 0 {
+			toast_show(r.error != "" ? r.error : fmt.tprintf("Could not start %s to open the file in", core.agent_name()), true)
+			return 0
+		}
+	}
+	return state.home
 }
 
-@(private = "file")
-sp_open_file :: proc(path: string) {
+// Every Open in editor and Open file of Settings and Atlas, and a file row, while the page shows:
+// the file opens in an editor tab of sp_file_session's session behind the page (open_file
+// background), so the page keeps its section, selection and scroll; a toast names the file and
+// the session, with Show to go there (a new one replaces it).
+settings_open_file :: proc(path: string, line := 0) {
+	if path == "" do return
 	s := sp_file_session()
 	if s == 0 do return
-	ui_do(core.Focus_Session{session = s})
-	ui_do(core.Open_File{path = path, session = s})
+	r := ui_run(core.Open_File{path = path, session = s, line = line, background = true})
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not open %s", filepath.base(path)), true)
+		return
+	}
+	sp_opened_toast(path, r.created_id, s)
+}
+
+// "Opened SKILL.md in Atlas", Show: the tab (its session made current, which ends the page).
+@(private = "file")
+sp_opened_toast :: proc(path: string, tab, sid: u64) {
+	in_s := find_session(sid)
+	if ts, t, _ := find_tab(tab); t != nil do in_s = ts // a Files session's, for a file outside the session's project
+	name := "its session"
+	if in_s != nil do name = in_s.home ? core.agent_name() : core.open_session_title(in_s)
+	text := fmt.tprintf("Opened %s in %s", filepath.base(path), name)
+	if tab == 0 {
+		toast_show(text)
+		return
+	}
+	toast_show_action(text, "Show", proc(tab: u64) {ui_do(core.Focus_Tab{tab_id = tab})}, tab)
 }
 
 // ---- keys ----
@@ -1092,7 +1087,6 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 	if sp_active_field_stale() do sp_clear_active_field()
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	editing := (spage.edit.kind != .None || spage.active_field != nil) && state.focus_widget == "settings_page"
-	multiline_active := spage.active_field != nil && spage.active_field.multiline && state.focus_widget == "settings_page"
 	#partial switch e.key_code {
 	case .ESCAPE:
 		// a field, then (the section showing) its confirmation, drawer, narrow detail, then the search, then back
@@ -1113,18 +1107,14 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 		}
 		sp_step(shift ? -1 : 1)
 	case .DOWN:
-		if multiline_active {
-			tf_line_move(spage.active_field, 1)
-		} else if (!editing || sp_md_filter_has_keys()) && sp_md_step(1) {
+		if (!editing || sp_md_filter_has_keys()) && sp_md_step(1) {
 		} else if editing {
 			return false
 		} else {
 			sp_step(1)
 		}
 	case .UP:
-		if multiline_active {
-			tf_line_move(spage.active_field, -1)
-		} else if (!editing || sp_md_filter_has_keys()) && sp_md_step(-1) {
+		if (!editing || sp_md_filter_has_keys()) && sp_md_step(-1) {
 		} else if editing {
 			return false
 		} else {
@@ -1134,9 +1124,7 @@ settings_page_key :: proc(e: ^sapp.Event) -> bool {
 		if spage.sel < 0 do return false
 		sp_step(e.key_code == .LEFT ? -1 : 1)
 	case .ENTER, .KP_ENTER:
-		if multiline_active {
-			tf_insert(spage.active_field, "\n")
-		} else if spage.active_field != nil {
+		if spage.active_field != nil {
 			if spage.edit.kind == .Add_Machine && (spage.active_field == &spage.edit.field || spage.active_field == &spage.edit.name_field) {
 				sp_edit_commit()
 			} else if !sp_active_field_enter() {

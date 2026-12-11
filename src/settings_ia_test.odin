@@ -21,6 +21,14 @@ import cw "corewire"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
+// Picks val in the open picker, as a click on its row would.
+@(private = "file")
+sp_ia_pick :: proc(val: string) {
+	cb := picker.cb
+	picker_close()
+	if cb.on_pick != nil do cb.on_pick(val, true, {}, cb.user_data)
+}
+
 @(private = "file")
 sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	context.allocator = runtime.heap_allocator()
@@ -44,11 +52,8 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_sub.clone_open = false
 	sp_sub.sel_is_archived = false
 	sp_sub.filter = .All
-	sp_sub.pending_switch_active = false
 	sp_sub.sel_is_native = false
 	sp_sections_set_str(&sp_sub.sel_key, "")
-	sp_sections_set_str(&sp_sub.draft.key, "")
-	sp_sub.draft.dirty = false
 	sp_skill.new_open = false
 	sp_overlays.loaded = false
 	sp_sections_set_str(&sp_overlays.err, "")
@@ -131,9 +136,10 @@ settings_ia_all_12_sections_layout_and_legacy_aliases :: proc(t: ^testing.T) {
 		}
 	}
 	// Also audit with open editors at narrow & standard widths:
-	// Subagents Form, Skills + New Skill, Policies editor, Agents Antigravity Add, Machines Add.
+	// a subagent's detail (its Model and Thinking quick controls), Skills + New Skill, Policies
+	// editor, Agents Antigravity Add, Machines Add.
 	atlas_subprof_refresh(force = true)
-	sp_sub.view_mode = .Form
+	if len(atlas_page.subagent_profiles.profiles) > 0 do sp_sub_select_profile_idx(0)
 	sp_skill_new_open()
 	sp_pol_start_new()
 	sp_agy_add_open()
@@ -268,8 +274,9 @@ sk_box_ia :: proc(name: string) -> (clay.BoundingBox, bool) {
 	return d.boundingBox, d.found && d.boundingBox.height > 0
 }
 
-// 3. Subagents Master-Detail form patches all 15 YAML frontmatter keys + live frontmatter lint
-//    + 5-harness export preview (pi, claude, codex, agy, copilot).
+// 3. Subagents: every key the old form edited (all 15 front-matter keys and the body) is edited
+//    in the profile's file, saved from an editor tab, + live frontmatter lint + 5-harness export
+//    preview (pi, claude, codex, agy, copilot).
 @(test)
 settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -285,25 +292,21 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == "full-spec" do idx = i
 	if !testing.expect(t, idx >= 0, "full-spec profile loaded") do return
 
-	sp_sub_select_profile_idx(idx)
-	tf_set(&sp_sub.draft.desc_field, "Audits every YAML field cleanly")
-	sp_sections_set_str(&sp_sub.draft.mode, "read-only")
-	sp_sections_set_str(&sp_sub.draft.model, "anthropic/claude-sonnet-4")
-	sp_sections_set_str(&sp_sub.draft.thinking, "high")
-	sp_sub.draft.cross_provider = true
-	append(&sp_sub.draft.fallback_models, strings.clone("openai/gpt-5", runtime.heap_allocator()))
-	append(&sp_sub.draft.tools, strings.clone("read", runtime.heap_allocator()))
-	append(&sp_sub.draft.tools, strings.clone("search", runtime.heap_allocator()))
-	tf_set(&sp_sub.draft.exclude_field, "bash, write")
-	append(&sp_sub.draft.skills, strings.clone("deploy-check", runtime.heap_allocator()))
-	append(&sp_sub.draft.mcp_servers, strings.clone("blender", runtime.heap_allocator()))
-	append(&sp_sub.draft.harnesses, strings.clone("pi", runtime.heap_allocator()))
-	append(&sp_sub.draft.harnesses, strings.clone("claude", runtime.heap_allocator()))
-	append(&sp_sub.draft.projects, strings.clone(core.scope_canonical_project(proj, context.temp_allocator), runtime.heap_allocator()))
-	sp_sub.draft.async = true
-	tf_set(&sp_sub.draft.timeout_field, "45000")
-
-	testing.expect(t, sp_sub_save_draft(), "save draft succeeded")
+	// the whole file, as a hand edit in its editor tab
+	text := fmt.tprintf(
+		"---\nname: full-spec\ndescription: Audits every YAML field cleanly\nmode: read-only\nmodel: anthropic/claude-sonnet-4\n" +
+		"thinking: high\nfallbackModels: [openai/gpt-5]\ncrossProvider: true\ntools: [read, search]\nexcludeTools: [bash, write]\n" +
+		"skills: [deploy-check]\nmcpServers: [blender]\nharnesses: [pi, claude]\nprojects: [%s]\nasync: true\ntimeoutMs: 45000\n---\n" +
+		"Audit the patch line by line.\n",
+		core.scope_canonical_project(proj, context.temp_allocator))
+	r := core.run_command(core.Open_File{path = atlas_page.subagent_profiles.profiles[idx].path}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	e := editor_of(r.created_id)
+	if !testing.expect(t, e != nil, "editor tab") do return
+	ed_select_all(e)
+	ed_insert(e, text)
+	r = core.run_command(core.Save_File{e.tab_id}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
 	atlas_subprof_refresh(force = true)
 
 	saved_idx := -1
@@ -324,6 +327,8 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	testing.expect(t, len(p.projects) == 1, "projects saved")
 	testing.expect_value(t, p.async, true)
 	testing.expect_value(t, p.timeout_ms, 45000)
+	testing.expect(t, strings.contains(p.text, "Audit the patch line by line."), "the body saved")
+
 
 	// Live frontmatter lint catches malformed YAML
 	bad_issues := core.subagent_lint_raw_frontmatter("---\nname: bad\nmode: invalid_mode\n---\nbody\n", context.temp_allocator)
@@ -344,6 +349,30 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(codex_out, "Custom subagent: open-spec"), "custom fallback desc matches real export")
 	empty_custom := core.subagent_preview_harness_export("claude", "empty-spec", "---\nname: empty-spec\n---\n   \n", false, "global", context.temp_allocator)
 	testing.expect(t, strings.contains(empty_custom, "empty prompt body"), "empty custom body preview reports skip")
+
+	when core.TEST_HOOKS { // pi_models_set_cli_for_test
+		// a model pi doesn't list (the model picker's), saved by hand: the save says so in a toast, the
+		// row's lint has it, and the profile is not exported until it's fixed
+		core.pi_models_set_cli_for_test({"anthropic/claude-sonnet-4", "openai/gpt-5"})
+		defer core.pi_models_set_cli_for_test(nil)
+		bad, _ := strings.replace(text, "model: anthropic/claude-sonnet-4", "model: anthropic/claude-sonet-9", 1, context.temp_allocator)
+		ed_select_all(e)
+		ed_insert(e, bad)
+		toast_clear()
+		r = core.run_command(core.Save_File{e.tab_id}, {kind = .UI})
+		testing.expect(t, r.ok, r.error)
+		core.inbox_drain()
+		testing.expect(t, toast.err && toast.text == `full-spec.md: unknown model "anthropic/claude-sonet-9" (not exported until it's fixed)`, toast.text)
+		atlas_subprof_refresh(force = true)
+		for q in atlas_page.subagent_profiles.profiles do if q.slug == "full-spec" {
+			issues := core.subagent_lint_raw_frontmatter(q.text, context.temp_allocator)
+			testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model", "its row's lint")
+		}
+		exported := false
+		for x in core.subagent_collect_for_harness("pi", proj, context.temp_allocator) do if x.slug == "full-spec" do exported = true
+		testing.expect(t, !exported, "not exported")
+	}
+	core.run_command(core.Close_Tab{tab_id = e.tab_id}, {kind = .UI})
 }
 
 // 4. Skills: + New Skill, Lock/Unlock, Pin, allow_atlas_patches, scope_models, Stale filter, Verify & Lint.
@@ -360,8 +389,6 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	sp_skill_new_open()
 	tf_set(&sp_skill.new_name_field, "ci-smoke")
 	tf_set(&sp_skill.new_desc_field, "Run fast CI smoke checks before push")
-	tf_set(&sp_skill.new_body_field, SP_NEW_SKILL_STARTER_BODY)
-	tf_set(&sp_skill.new_models_field, "sonnet")
 	sp_skill_new_submit()
 
 	testing.expect(t, !sp_skill.new_open, "new skill drawer closed on success")
@@ -371,7 +398,6 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	idx := -1
 	for sk, i in atlas_page.skills do if sk.name == "ci-smoke" do idx = i
 	if !testing.expect(t, idx >= 0, "ci-smoke present in skills inventory") do return
-	testing.expect(t, len(atlas_page.skills[idx].scope_models) == 1 && atlas_page.skills[idx].scope_models[0] == "sonnet", "scope_models saved on add")
 
 	// Lock -> Unlock
 	settings_ex_click({kind = .Skill_Lock_Toggle, idx = idx})
@@ -387,11 +413,6 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	before_ap := atlas_page.skills[idx].allow_atlas_patches
 	settings_ex_click({kind = .Skill_Allow_Patches_Toggle, idx = idx})
 	testing.expect_value(t, atlas_page.skills[idx].allow_atlas_patches, !before_ap)
-
-	// scope_models update
-	tf_set(&sp_skill.models_field, "opus, qwen")
-	settings_ex_click({kind = .Skill_Models_Save, idx = idx})
-	testing.expect_value(t, len(atlas_page.skills[idx].scope_models), 2)
 
 	// Lint SKILL.md, Static Verify, Execute Verify (confirm-gated), and parse error feedback
 	settings_ex_click({kind = .Skill_Lint_Run, idx = idx})
@@ -612,13 +633,11 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	testing.expect(t, slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies reply applied while Settings is open")
 }
 
-// 7. Regression: Subagent diff-only Save (untouched mcpServers/skills/crossProvider/async stay omitted),
-//    re-clicking selected profile preserves dirty draft, typing after save keeps sp_sub_draft_dirty()==true,
-//    editing during in-flight save + reply with new hash + refresh allows second Save with new expected_hash,
-//    separate-core async save keeps dirty=true with no optimistic toast until reply+refresh succeeds,
-//    failure preserves draft, dirty-switch prompt, built-in Reset with expected_hash, and custom Delete.
+// 7. The subagent detail header's quick controls (Model, Thinking) patch only that front-matter key
+//    through Subagent_Profile_Set (untouched keys stay omitted), with the file's hash; built-in Reset
+//    with expected_hash, and custom Delete.
 @(test)
-settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T) {
+settings_ia_subagent_quick_controls_reset_and_delete :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sp_ia_test_setup()
 	defer sp_ia_test_setup()
@@ -626,67 +645,58 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 	rc := core.run_command(core.Subagent_Profile_Create{slug = "diff-only", template = "blank", scope = "global"}, {kind = .UI})
 	testing.expectf(t, rc.ok, "create diff-only: %s", rc.error)
 	atlas_subprof_refresh(force = true)
-
-	idx := -1
-	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == "diff-only" do idx = i
-	if !testing.expect(t, idx >= 0, "diff-only loaded") do return
-
-	sp_sub_select_profile_idx(idx, force = true)
-	// Saving with zero changes must be a no-op (never writes untouched fields)
-	testing.expect(t, !sp_sub_draft_dirty(), "freshly loaded draft is clean")
-	testing.expect(t, !sp_sub_save_draft(), "unchanged draft is not written")
-
-	// Modify ONLY description; mcpServers, skills, crossProvider, async were untouched and MUST stay omitted
-	tf_set(&sp_sub.draft.desc_field, "Only description changed")
-	testing.expect(t, sp_sub_draft_dirty(), "editing description makes sp_sub_draft_dirty() true")
-	testing.expect(t, sp_sub_save_draft(), "diff-only save succeeded")
-	atlas_subprof_refresh(force = true)
-	idx = -1
-	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == "diff-only" do idx = i
-	if !testing.expect(t, idx >= 0, "diff-only reloaded") do return
-	p := atlas_page.subagent_profiles.profiles[idx]
-	testing.expect_value(t, p.description, "Only description changed")
-	testing.expect(t, !strings.contains(p.text, "mcpServers"), "untouched mcpServers must stay omitted from frontmatter")
-	testing.expect(t, !strings.contains(p.text, "skills"), "untouched skills must stay omitted from frontmatter")
-	testing.expect(t, !strings.contains(p.text, "crossProvider"), "untouched crossProvider must stay omitted from frontmatter")
-	testing.expect(t, !strings.contains(p.text, "async"), "untouched async must stay omitted from frontmatter")
-	testing.expect(t, !sp_sub_draft_dirty(), "draft is clean after synchronous save + refresh")
-
-	// Typing into a focused text field AFTER a save keeps sp_sub_draft_dirty() == true (triggers dirty-switch prompt)
 	settings_page_open(.Subagents)
 	core.inbox_drain()
-	sp_focus_field(&sp_sub.draft.desc_field, clay.ID("sp_sub_desc_text"), clay.ID("sp_sub_desc_box"))
-	tf_set(&sp_sub.draft.desc_field, "Unsaved draft edit")
-	testing.expect(t, sp_sub_draft_dirty(), "typing into focused desc_field after save makes sp_sub_draft_dirty() true")
 
-	// Re-clicking the already-selected profile must be a no-op and preserve the dirty draft
-	settings_ex_click({kind = .Sub_Select_Profile, idx = idx})
-	testing.expect(t, !sp_sub.pending_switch_active, "re-clicking selected profile does not open discard prompt")
-	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Unsaved draft edit")
-	testing.expect(t, sp_sub_draft_dirty(), "re-clicking selected profile preserves dirty draft")
-
-	// Dirty-switch protection: clicking another profile prompts instead of silently discarding edits
-	other_idx := idx == 0 ? 1 : 0
-	if testing.expect(t, other_idx < len(atlas_page.subagent_profiles.profiles), "another profile exists for switch test") {
-		settings_ex_click({kind = .Sub_Select_Profile, idx = other_idx})
-		testing.expect(t, sp_sub.pending_switch_active, "dirty switch prompts before discarding")
-		testing.expect_value(t, sp_sub.draft.role, "diff-only")
-		testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Unsaved draft edit")
-		settings_ex_click({kind = .Sub_Discard_Cancel})
-		testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role == "diff-only", "Keep editing preserves draft")
-		settings_ex_click({kind = .Sub_Select_Profile, idx = other_idx})
-		settings_ex_click({kind = .Sub_Discard_Confirm})
-		testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role != "diff-only", "Discard completes switch")
+	find :: proc(slug: string) -> int {
+		for p, i in atlas_page.subagent_profiles.profiles do if p.slug == slug do return i
+		return -1
 	}
+	idx := find("diff-only")
+	if !testing.expect(t, idx >= 0, "diff-only loaded") do return
+	sp_sub_select_profile_idx(idx)
+	desc_before := strings.clone(atlas_page.subagent_profiles.profiles[idx].description, context.temp_allocator)
+
+	// Model: the picker the old form had (pi's models, Inherit first), its pick written at once
+	settings_ex_click({kind = .Sub_Model_Pick, idx = idx})
+	testing.expect(t, picker_open() && picker.kind == .Subprof_Model, "the model picker opens")
+	sp_ia_pick("anthropic/claude-sonnet-4")
+	atlas_subprof_refresh(force = true)
+	idx = find("diff-only")
+	if !testing.expect(t, idx >= 0, "diff-only reloaded") do return
+	p := atlas_page.subagent_profiles.profiles[idx]
+	testing.expect_value(t, p.model, "anthropic/claude-sonnet-4")
+	testing.expect_value(t, p.description, desc_before)
+	testing.expect(t, strings.contains(p.text, "model: anthropic/claude-sonnet-4\n"), "model: in its file")
+	for key in ([?]string{"thinking", "mcpServers", "skills", "crossProvider", "async"}) {
+		testing.expectf(t, !strings.contains(p.text, key), "untouched %s stays omitted from frontmatter", key)
+	}
+
+	// Thinking: the level, the model kept
+	settings_ex_click({kind = .Sub_Thinking_Pick, idx = idx})
+	testing.expect(t, picker_open() && picker.kind == .Subprof_Thinking, "the thinking picker opens")
+	sp_ia_pick("high")
+	atlas_subprof_refresh(force = true)
+	idx = find("diff-only")
+	if !testing.expect(t, idx >= 0, "diff-only reloaded") do return
+	p = atlas_page.subagent_profiles.profiles[idx]
+	testing.expect_value(t, p.thinking, "high")
+	testing.expect_value(t, p.model, "anthropic/claude-sonnet-4")
+	// Inherit: the model key cleared
+	settings_ex_click({kind = .Sub_Model_Pick, idx = idx})
+	sp_ia_pick("")
+	atlas_subprof_refresh(force = true)
+	idx = find("diff-only")
+	if idx >= 0 do testing.expect_value(t, atlas_page.subagent_profiles.profiles[idx].model, "")
 
 	// Built-in Reset via .Sub_Reset_Confirm passes expected_hash = p.hash and restores built-in default
 	bi_idx := -1
 	for prof, i in atlas_page.subagent_profiles.profiles do if prof.is_builtin { bi_idx = i; break }
 	if testing.expect(t, bi_idx >= 0, "built-in profile present") {
 		bi_role := strings.clone(atlas_page.subagent_profiles.profiles[bi_idx].role, context.temp_allocator)
-		sp_sub_select_profile_idx(bi_idx, force = true)
-		tf_set(&sp_sub.draft.desc_field, "Customized builtin desc")
-		testing.expect(t, sp_sub_save_draft(), "built-in patch saved")
+		sp_sub_select_profile_idx(bi_idx)
+		settings_ex_click({kind = .Sub_Thinking_Pick, idx = bi_idx})
+		sp_ia_pick("low")
 		atlas_subprof_refresh(force = true)
 		bi_idx = -1
 		for prof, i in atlas_page.subagent_profiles.profiles do if prof.role == bi_role { bi_idx = i; break }
@@ -704,7 +714,7 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 	idx = -1
 	for prof, i in atlas_page.subagent_profiles.profiles do if prof.slug == "diff-only" do idx = i
 	if testing.expect(t, idx >= 0, "diff-only still present before delete") {
-		sp_sub_select_profile_idx(idx, force = true)
+		sp_sub_select_profile_idx(idx)
 		settings_ex_click({kind = .Sub_Reset_Confirm, idx = idx})
 		atlas_subprof_refresh(force = true)
 		still_there, archived := false, false
@@ -713,12 +723,7 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 		testing.expect(t, !still_there && archived, "custom profile archived via Subagent_Profile_Archive")
 	}
 
-	// Separate-core async save:
-	// - keeps dirty=true and shows NO optimistic toast until reply + refresh confirms
-	// - error reply preserves dirty=true and draft
-	// - ok reply with new "hash" updates expected_hash; refresh clears sp_sub_draft_dirty()
-	// - editing during in-flight save + reply with new "hash" + refresh preserves draft and
-	//   allows a second Save using the new expected_hash!
+	// Separate core: a quick control's patch shows no optimistic toast; "Saved" only on the reply
 	heap := runtime.heap_allocator()
 	fds: [2]posix.FD
 	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
@@ -755,60 +760,18 @@ settings_ia_subagent_diff_only_async_save_and_dirty_switch :: proc(t: ^testing.T
 		atlas_subprof_apply(core.Result{ok = true, data = payload})
 	}
 
+
 	seed_async_profiles("Orig desc", "h0")
-	sp_sub_select_profile_idx(0, force = true)
-	tf_set(&sp_sub.draft.desc_field, "Pending async save")
+	sp_sub_select_profile_idx(0)
 	toast.text = ""
-	testing.expect(t, sp_sub_save_draft(), "async save dispatched")
-	testing.expect(t, sp_sub_draft_dirty(), "dirty remains true while async save is in flight")
+	settings_ex_click({kind = .Sub_Model_Pick, idx = 0})
+	sp_ia_pick("openai/gpt-5")
+	if !testing.expect(t, len(atlas_page.ops) > 0, "async patch op queued") do return
 	testing.expect(t, !strings.contains(toast.text, "Saved subagent"), "no optimistic Saved toast before core reply")
-
-	// Deliver an error reply: draft stays dirty (unconditional len(ops) > 0 assertion)
-	if !testing.expect(t, len(atlas_page.ops) > 0, "async save op queued") do return
-	req_id_err := strings.clone(atlas_page.ops[0].async.req_id, heap)
-	client.results[req_id_err] = core.Result{ok = false, error = strings.clone("hash mismatch", heap)}
+	req_id := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req_id] = core.Result{ok = true, data = strings.clone(`{"hash":"h1"}`, heap)}
 	_ = settings_page_tick()
-	testing.expect(t, sp_sub_draft_dirty(), "failed async save preserves dirty=true")
-	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Pending async save")
-
-	// Dispatch again and deliver ok reply with new "hash", then apply refreshed profile: !sp_sub_draft_dirty()
-	testing.expect(t, sp_sub_save_draft(), "second async save dispatched")
-	if !testing.expect(t, len(atlas_page.ops) > 0, "second async save op queued") do return
-	req_id_ok := strings.clone(atlas_page.ops[0].async.req_id, heap)
-	client.results[req_id_ok] = core.Result{ok = true, data = strings.clone(`{"hash":"h1"}`, heap)}
-	_ = settings_page_tick()
-	testing.expect_value(t, sp_sub.draft.expected_hash, "h1")
-	testing.expect(t, strings.contains(toast.text, "Saved subagent"), "Saved toast shown after core reply")
-	seed_async_profiles("Pending async save", "h1")
-	_, _ = sp_sub_ensure_selection()
-	testing.expect(t, !sp_sub_draft_dirty(), "successful async save + refreshed profile clears dirty")
-
-	// Edit during in-flight save + reply with new "hash" + refresh preserves draft and allows second Save with new expected_hash
-	tf_set(&sp_sub.draft.desc_field, "Save wave 1")
-	testing.expect(t, sp_sub_save_draft(), "wave 1 save dispatched")
-	if !testing.expect(t, len(atlas_page.ops) > 0, "wave 1 op queued") do return
-	// User keeps editing while wave 1 is still in flight
-	tf_set(&sp_sub.draft.desc_field, "Save wave 2 in flight")
-	req_id_w1 := strings.clone(atlas_page.ops[0].async.req_id, heap)
-	client.results[req_id_w1] = core.Result{ok = true, data = strings.clone(`{"hash":"h2"}`, heap)}
-	_ = settings_page_tick()
-	testing.expect_value(t, sp_sub.draft.expected_hash, "h2")
-	// Wave 1's refreshed profile lands with hash "h2" and desc "Save wave 1"
-	seed_async_profiles("Save wave 1", "h2")
-	_, _ = sp_sub_ensure_selection()
-	testing.expect_value(t, tf_text(&sp_sub.draft.desc_field), "Save wave 2 in flight")
-	testing.expect(t, sp_sub_draft_dirty(), "in-flight follow-up edit remains dirty after wave 1 refresh")
-	// Second save uses the updated expected_hash "h2"
-	cmd2, ch2, err2 := sp_sub_build_patch(&atlas_page.subagent_profiles.profiles[0])
-	testing.expect(t, ch2 && err2 == "" && cmd2.expected_hash == "h2", "second save patch carries new expected_hash h2")
-	testing.expect(t, sp_sub_save_draft(), "wave 2 save dispatched with h2")
-	if !testing.expect(t, len(atlas_page.ops) > 0, "wave 2 op queued") do return
-	req_id_w2 := strings.clone(atlas_page.ops[0].async.req_id, heap)
-	client.results[req_id_w2] = core.Result{ok = true, data = strings.clone(`{"hash":"h3"}`, heap)}
-	_ = settings_page_tick()
-	seed_async_profiles("Save wave 2 in flight", "h3")
-	_, _ = sp_sub_ensure_selection()
-	testing.expect(t, !sp_sub_draft_dirty(), "wave 2 save + refresh clears dirty")
+	testing.expect(t, strings.contains(toast.text, "Saved subagent async-agent"), toast.text)
 }
 
 // 8. Regression: Policy edit preserves existing shadow deadline (shadow_days=0), duplicate ID on
@@ -878,11 +841,11 @@ settings_ia_policy_shadow_preserve_dup_id_and_validation :: proc(t: ^testing.T) 
 	testing.expect_value(t, atlas_page.policies[pol_idx].shadow_until_ts, orig_until)
 }
 
-// 9. Regression: active_field cleanup on view switch/close, multiline + New Skill Enter/Up/Down,
+// 9. Regression: active_field cleanup on view switch/close,
 //    Job Limits nan/inf rejection (UI & core), Mod_Check drift detection, Propose project switch,
 //    and Web Settings empty notes for Mac-only authoring sections.
 @(test)
-settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: proc(t: ^testing.T) {
+settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sp_ia_test_setup()
 	defer sp_ia_test_setup()
@@ -891,15 +854,16 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 	settings_page_open(.Subagents)
 	core.inbox_drain()
 	state.focus_widget = "settings_page"
-	sp_focus_field(&sp_sub.draft.desc_field, clay.ID("sp_sub_desc_text"), clay.ID("sp_sub_desc_box"))
-	testing.expect(t, spage.active_field == &sp_sub.draft.desc_field, "desc_field focused")
+	sp_sub.clone_open = true
+	sp_focus_field(&sp_sub.clone_field, clay.ID("sp_sub_clone_text"), clay.ID("sp_sub_clone_box"))
+	testing.expect(t, spage.active_field == &sp_sub.clone_field, "clone_field focused")
 	settings_ex_click({kind = .Sub_View_Mode, idx = int(Sp_Sub_View_Mode.Raw)})
 	testing.expect(t, spage.active_field == nil, "switching Subagents to Raw .md cleared active_field")
 
 	settings_page_open(.Skills)
 	core.inbox_drain()
 	state.focus_widget = "settings_page"
-	sp_focus_field(&sp_skill.models_field, clay.ID("sp_sk_mod_text"), clay.ID("sp_sk_mod_box"))
+	sp_focus_field(&sp_skill.search_field, clay.ID("sp_sk_search_text"), clay.ID("sp_sk_search_box"))
 	settings_ex_click({kind = .Skill_View_Mode, idx = int(Sp_Skill_View_Mode.Raw)})
 	testing.expect(t, spage.active_field == nil, "switching Skills to Raw SKILL.md cleared active_field")
 
@@ -948,24 +912,6 @@ settings_ia_active_field_cleanup_multiline_skill_limits_drift_and_web_empty :: p
 		testing.expect(t, !sp_inst_propose.op.active && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
 		testing.expect(t, sp_inst_propose.selected_project != "", "selected_project updated by picker")
 	}
-
-	// 2. Multiline + New Skill body: Enter inserts '\n' without submitting; Up/Down moves lines
-	settings_page_open(.Skills)
-	core.inbox_drain()
-	sp_skill_new_open()
-	tf_set(&sp_skill.new_name_field, "ml-skill")
-	tf_set(&sp_skill.new_desc_field, "Multiline test")
-	tf_set(&sp_skill.new_body_field, "line1")
-	tf_end(&sp_skill.new_body_field, false)
-	sp_focus_field(&sp_skill.new_body_field, clay.ID("sp_sk_new_body_text"), clay.ID("sp_sk_new_body_box"))
-	enter_ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	testing.expect(t, settings_page_key(&enter_ev), "Enter handled in multiline body")
-	testing.expect(t, sp_skill.new_open, "Enter in multiline body did NOT submit/close drawer")
-	testing.expect_value(t, tf_text(&sp_skill.new_body_field), "line1\n")
-	tf_insert(&sp_skill.new_body_field, "line2")
-	up_ev := sapp.Event{type = .KEY_DOWN, key_code = .UP}
-	testing.expect(t, settings_page_key(&up_ev), "Up handled in multiline body")
-	testing.expect(t, sp_skill.new_body_field.cursor <= len("line1"), "Up moved caret onto first line")
 
 	// 3. Job Limits rejects nan/inf in both UI and core money()
 	settings_page_open(.Jobs)

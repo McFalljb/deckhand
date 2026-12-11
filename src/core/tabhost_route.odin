@@ -669,14 +669,14 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 			if !tab_host_up() do return no_window(), false
 			session_show_tab(s, tab.id)
 			if et := &tab.kind.(Editor_Tab); !c.preview do et.preview = false // opened for good (double-click, Enter)
-			focus_session(s.id, caller)
+			if !c.background do focus_session(s.id, caller)
 			// by id: routed's wait may run the window's commands, which can move or free records
 			id := tab.id
 			if c.line > 0 do routed(Goto_Line{tab_id = id, line = c.line, col = c.col}, caller, request_id)
 			return {ok = true, created_id = id}, true
 		}
 		files_open_begin(s) // a Files session's open in flight: neither closed nor swept meanwhile
-		return routed(Open_File{path = p, line = c.line, col = c.col, session = s.id, preview = c.preview}, caller, request_id, new_id())
+		return routed(Open_File{path = p, line = c.line, col = c.col, session = s.id, preview = c.preview, background = c.background}, caller, request_id, new_id())
 	case Markdown_Open:
 		s, p, files, err := file_open_target(caller, c.session, c.path)
 		if err != "" do return fail(err), false
@@ -864,7 +864,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			pane_add_tab(s, tab)
 		}
 		session_show_tab(s, tab_id)
-		focus_session(s.id, caller)
+		if !c.background do focus_session(s.id, caller)
 		r.created_id = tab_id
 		return true
 	case Markdown_Open:

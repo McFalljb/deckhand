@@ -349,6 +349,48 @@ pi_models_refresh :: proc() {
 	}
 }
 
+// Whether a model a subagent names (its `model:`, "provider/id[:thinking]" or a bare id such as
+// Claude's own "claude-opus-5-5") is one pi lists: by its whole id, or a bare one by the part after
+// a provider. True until pi's own list (`pi --list-models`) has come in: nothing to check against
+// yet, and a model only pi's settings name is no reason to refuse one. "" and "inherit": true.
+pi_model_known :: proc(model: string) -> bool {
+	base, _ := agent_model_split(model)
+	if base == "" || strings.equal_fold(base, "inherit") do return true
+	bare := strings.index_byte(base, '/') < 0
+	matches :: proc(id, base: string, bare: bool) -> bool {
+		if id == base do return true
+		slash := strings.index_byte(id, '/')
+		return bare && slash >= 0 && id[slash + 1:] == base
+	}
+	// pi's list first (no file read: a row's lint runs at each layout), then the picker's others
+	sync.lock(&pi_models_cache.lock)
+	loaded := len(pi_models_cache.cli_list) > 0
+	hit := false
+	for e in pi_models_cache.cli_list do if matches(e.id, base, bare) {
+		hit = true
+		break
+	}
+	sync.unlock(&pi_models_cache.lock)
+	if !loaded || hit do return true
+	for e in pi_models_snapshot(context.temp_allocator) {
+		if matches(e.id, base, bare) do return true
+	}
+	return false
+}
+
+when TEST_HOOKS {
+	// Tests: pi's model list as `pi --list-models` would have given it (nil: none came in).
+	pi_models_set_cli_for_test :: proc(ids: []string) {
+		heap := runtime.heap_allocator()
+		sync.lock(&pi_models_cache.lock)
+		defer sync.unlock(&pi_models_cache.lock)
+		for e in pi_models_cache.cli_list do delete(e.id, heap)
+		clear(&pi_models_cache.cli_list)
+		if pi_models_cache.cli_list.allocator.procedure == nil do pi_models_cache.cli_list = make([dynamic]Pi_Model_Entry, heap)
+		for id in ids do append(&pi_models_cache.cli_list, Pi_Model_Entry{id = strings.clone(id, heap)})
+	}
+}
+
 // Returns the current merged & deduplicated pi model catalog (instant local sources first,
 // followed by cached `pi --list-models` entries alphabetically).
 pi_models_snapshot :: proc(allocator := context.temp_allocator) -> []Pi_Model_Entry {

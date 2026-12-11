@@ -387,7 +387,8 @@ settings_page_file_menu :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect(t, os.exists(fmt.tprintf("%s/.pi/agent/prompts/new.md", os.get_env("HOME", context.temp_allocator))), "made")
 	_ = ui_layout(1600, 900)
-	testing.expect(t, !settings_page_shown(), "opened: the session shows")
+	testing.expect(t, settings_page_shown(), "opened behind the page: Settings stays")
+	testing.expect(t, strings.has_prefix(toast.text, "Opened new.md in ") && toast.action == "Show", toast.text)
 	s := core.find_session(10)
 	testing.expect(t, s != nil && len(s.tabs) == 2 && s.tabs[1].title == "new.md", "in the session it was opened from")
 }

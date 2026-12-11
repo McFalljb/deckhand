@@ -607,6 +607,7 @@ subagent_export_load_custom_dir :: proc(
 			break
 		}
 
+		if !subagent_export_raw_ok(raw) do continue // a problem Settings shows: not exported until fixed
 		fm, parsed_body, _ := subagent_parse_md(raw, allocator)
 		body := subagent_export_sanitize_body(parsed_body, allocator)
 		if body == "" do continue
@@ -616,6 +617,14 @@ subagent_export_load_custom_dir :: proc(
 		dest[entry.slug] = entry
 		loaded += 1
 	}
+}
+
+// A profile file with an error Settings shows (subagent_lint_raw_frontmatter: bad YAML, an unknown
+// model, mode, thinking or harness) is not exported until it is fixed, so a hand edit never
+// half-applies; a built-in role keeps its default meanwhile.
+subagent_export_raw_ok :: proc(raw: string) -> bool {
+	for iss in subagent_lint_raw_frontmatter(raw, context.temp_allocator) do if iss.severity == "error" do return false
+	return true
 }
 
 // Collects all enabled Deckhand subagents for `(harness, project_cwd)` in deterministic order:
@@ -639,7 +648,7 @@ subagent_collect_for_harness :: proc(
 		fm := Subagent_Frontmatter{}
 		body := strings.clone(prof.default_text, allocator)
 
-		if prof.exists {
+		if prof.exists && subagent_export_raw_ok(prof.text) { // with a problem: the built-in default until it is fixed
 			parsed_fm, parsed_body, has_fm := subagent_parse_md(prof.text, allocator)
 			if has_fm {
 				fm = parsed_fm

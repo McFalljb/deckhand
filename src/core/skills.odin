@@ -134,6 +134,14 @@ Skill_Record :: struct {
 	abs_path:         string,
 	body:             string,
 	body_hash:        string, // SHA-256 hex of trimmed body
+	problem:          string, // skill_file_problem: why it is not exported ("" when none)
+}
+
+// A SKILL.md with a problem (skill_file_problem), for Settings: name is its folder's.
+Skill_Problem :: struct {
+	name:    string,
+	path:    string,
+	message: string,
 }
 
 // ---- validation & paths ----
@@ -997,6 +1005,7 @@ Skills_Snapshot_Cache :: struct {
 	last_check:       time.Tick,
 	file_sigs:        [dynamic]Skill_File_Stat_Sig,
 	records:          [dynamic]Skill_Record,
+	problems:         [dynamic]Skill_Problem, // the records' and the SKILL.md files' that can't be read
 	stats:            map[string]Skill_Stat,
 }
 
@@ -1162,6 +1171,7 @@ skills_clone_record :: proc(rec: Skill_Record, allocator: runtime.Allocator) -> 
 		abs_path         = strings.clone(rec.abs_path, allocator),
 		body             = strings.clone(rec.body, allocator),
 		body_hash        = strings.clone(rec.body_hash, allocator),
+		problem          = strings.clone(rec.problem, allocator),
 	}
 }
 
@@ -1242,6 +1252,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	skills_snapshot.stats_path = strings.clone(spath, ca)
 	skills_snapshot.file_sigs = make([dynamic]Skill_File_Stat_Sig, 0, 16, ca)
 	skills_snapshot.records = make([dynamic]Skill_Record, 0, 16, ca)
+	skills_snapshot.problems = make([dynamic]Skill_Problem, 0, 4, ca)
 	skills_snapshot.stats = make(map[string]Skill_Stat, 16, ca)
 	skills_snapshot.dir_exists, skills_snapshot.dir_mtime_sec, skills_snapshot.dir_mtime_nsec, _ = skills_stat_sig(sdir)
 	skills_snapshot.stats_exists, skills_snapshot.stats_mtime_sec, skills_snapshot.stats_mtime_nsec, skills_snapshot.stats_size = skills_stat_sig(spath)
@@ -1300,6 +1311,8 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		})
 		raw, exists, rerr := memory_read_text_nofollow(f, context.temp_allocator)
 		if rerr != "" || !exists do continue
+		problem := skill_file_problem(raw)
+		if problem != "" do append(&skills_snapshot.problems, Skill_Problem{name = strings.clone(nm, ca), path = f_owned, message = strings.clone(problem, ca)})
 		meta, body, fm_ok, _ := skill_parse_frontmatter(raw, ca)
 		if !fm_ok do continue
 		// Always key skill identity on the validated directory slug `nm` (ignoring mismatched frontmatter `name:`).
@@ -1317,6 +1330,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 			abs_path         = f_owned,
 			body             = body,
 			body_hash        = skill_body_sha256(body, ca),
+			problem          = strings.clone(problem, ca),
 		}
 		append(&skills_snapshot.records, rec)
 	}
@@ -1400,6 +1414,49 @@ skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: str
 	return skills_sync_harnesses_locked(export_root)
 }
 
+// A file of a Deckhand skill's folder saved from an editor tab (settings_after_save): what a
+// Settings write did after it, the inventory read again, the memory index and the harnesses'
+// exports (harness-skills/) brought up to date; a SKILL.md Deckhand can't load or would refuse to
+// write says why. Not ledgered and no version bump: the user's own hand edit. False: not a skill's.
+skills_after_editor_save :: proc(path: string) -> bool {
+	sdir := skills_store_dir(context.temp_allocator)
+	if sdir == "" do return false
+	rs, rp := fs_real(sdir), fs_real(path)
+	if rs == "" || rp == "" || !strings.has_prefix(rp, strings.concatenate({rs, "/"}, context.temp_allocator)) do return false
+	skills_snapshot_invalidate()
+	memory_sync_trigger()
+	_, _ = skills_sync_harnesses()
+	if filepath.base(rp) != "SKILL.md" do return true
+	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
+	if rerr != nil do return true
+	if msg := skill_file_problem(string(raw)); msg != "" {
+		window_toast(fmt.tprintf("%s/SKILL.md: %s (not exported until it's fixed)", filepath.base(filepath.dir(rp)), msg), err = true)
+	}
+	return true
+}
+
+// What Settings' Save of a SKILL.md refused (Skill_Write, Skill_Patch): front matter that can't be
+// read, a description too long, or text the write scan refuses. "" when none. Such a skill is not
+// exported (skills_sync_harnesses_locked) until it is fixed.
+skill_file_problem :: proc(raw: string) -> string {
+	meta, _, ok, ferr := skill_parse_frontmatter(raw)
+	if !ok do return ferr != "" ? ferr : "its front matter can't be read"
+	if len(meta.description) > SKILL_DESC_MAX do return fmt.tprintf("description exceeds %d bytes", SKILL_DESC_MAX)
+	return memory_scan_write_text_opts(raw, SKILL_BODY_MAX, allow_tabs = true)
+}
+
+// The skills whose SKILL.md has a problem (skill_file_problem), as of the last scan, in folder order.
+skills_problems :: proc(allocator := context.temp_allocator) -> []Skill_Problem {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	_, _ = skills_scan_all_locked(context.temp_allocator)
+	out := make([]Skill_Problem, len(skills_snapshot.problems), allocator)
+	for p, i in skills_snapshot.problems {
+		out[i] = {strings.clone(p.name, allocator), strings.clone(p.path, allocator), strings.clone(p.message, allocator)}
+	}
+	return out
+}
+
 CLAUDE_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\"}\n"
 CLAUDE_PROJECT_PLUGIN_JSON :: "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand project-scoped skills\",\"version\":\"1.0.0\"}\n"
 COPILOT_GLOBAL_PLUGIN_JSON :: "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed shared skills\",\"version\":\"1.0.0\",\"skills\":\"skills/\"}\n"
@@ -1453,6 +1510,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		}
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
+		if rec.problem != "" do continue // not exported until it is fixed (Settings shows why)
 		if len(rec.meta.scope.models) > 0 do continue
 		if len(rec.meta.scope.projects) > 0 {
 			append(&project_exportable, rec)

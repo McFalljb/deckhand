@@ -378,14 +378,18 @@ sheet_fill :: proc(form: Job_Form) {
 	sheet_owners_build()
 }
 
-// The step list's fields from f's list.
+// The step list's fields from f's list. f's texts may be views into these same fields (from
+// job_sheet_form, as Up, Down and Remove pass them): copied first, so a field set does not
+// change a text still to be set.
 @(private = "file")
 sheet_steps_set :: proc(f: Job_Form) {
 	u := &job_sheet
 	u.n_steps = f.n_steps
+	steps := f.steps
+	for &st in steps[:f.n_steps] do st.text, st.name = strings.clone(st.text, context.temp_allocator), strings.clone(st.name, context.temp_allocator)
 	for i in 0 ..< core.JOB_STEPS_MAX {
 		st: core.Job_Form_Step
-		if i < f.n_steps do st = f.steps[i]
+		if i < f.n_steps do st = steps[i]
 		u.step_kind[i], u.step_from[i] = st.kind, st.from
 		fset(sheet_step_field(i), st.text)
 		fset(sheet_step_field(i, name = true), st.name)

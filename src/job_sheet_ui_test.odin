@@ -645,12 +645,18 @@ job_sheet_steps_editor :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	testing.expect(t, strings.contains(text, "## Check: found\n```sh\ncollect\n```\n\n## Prompt\nFix {script_output}.\n\n## Prompt\nList them for the handoff.\n\n## Handoff\nFix {key} with {found}.\n\n## Recent runs\n"), text)
 	testing.expect(t, strings.contains(text, "# mine\n"), "its own line stays")
-	// Down on the Prompt above the Handoff: the parser's words
+	// Down on the Prompt above the Handoff: the parser's words; each text moves with its step
+	// (the fields swap their texts whole, a longer one over a shorter one too)
 	sheet_click({what = .Step_Down, index = 2})
 	testing.expect_value(t, job_sheet.focus, sheet_step_field(3))
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(2)]), "Fix {key} with {found}.")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(3)]), "List them for the handoff.")
 	_, err = job_sheet_note()
 	testing.expect_value(t, err, "## Handoff must be the last step")
 	sheet_click({what = .Step_Up, index = 3})
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(2)]), "List them for the handoff.")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(3)]), "Fix {key} with {found}.")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(0)]), "collect")
 	// Remove: the step goes, the keyboard leaves it
 	sheet_click({what = .Step_Remove, index = 2})
 	testing.expect(t, job_sheet.n_steps == 3 && job_sheet.step_kind[2] == .Handoff, "removed")

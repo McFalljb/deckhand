@@ -2523,6 +2523,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
   `/guardrails` lists the rules.
+  It also smooths tool calls the agent sends together in one message (in subagent workers too, and
+  even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the
+  same message is still creating waits for that command (until it ends, or Esc) and reads again
+  (pi's own `read` only); a `subagent` whose `cwd` doesn't exist yet while such a command that
+  names it is still running is refused with a note to send it again after that result; and a
+  `subagent` `tasks`/`chain` list or workflow `args` over about 15 KB has its longest task texts
+  moved, until it fits, to private brief files (`$TMPDIR/deckhand-briefs/<session>/`, removed after
+  7 days), each replaced by `Read and execute the brief at <path>.` so it stays under
+  pi-subagents' 16 KB limit. A text with a `{task}`, `{previous}` or `{outputs.<name>}` placeholder
+  stays inline, and a call on another `machine` is left as it is.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a
   **Shells** panel. When Deckhand's bundled `shell` extension is active (local Mac sessions), click

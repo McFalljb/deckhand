@@ -15,6 +15,9 @@
  *   and keeps the valid rules.
  * - In read-only sessions blocks file edits and mutating bash commands (always on).
  * - Redacts secret-shaped strings from tool output before the model sees it (always on).
+ * - Sibling tool calls in one message (lib/tool-batch.ts, always on, even when the rules step back):
+ *   a read that races a sibling bash creating its file waits and reads again; a subagent whose cwd a
+ *   running sibling bash names is held back; an oversized subagent input has long briefs moved to files.
  *
  * checkCommand() is the one command gate; extensions/shell calls it for its background tools.
  *
@@ -32,6 +35,7 @@ import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, commandPaths, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
+import { registerToolBatch } from "./tool-batch.ts";
 
 export { isMutatingCommand, mutatingReason };
 
@@ -424,6 +428,8 @@ export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }
 }
 
 function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): void {
+	// First, so a read it runs again is redacted by the tool_result hook below.
+	registerToolBatch(pi);
 	// Why this copy stepped back ("" = it acts). Another guardrails extension's hooks would run next
 	// to ours (pi runs every copy's), asking twice for one command: one that claims GUARDRAILS_CAP
 	// (then or later), or pi-kit's, which makes no claim: its /guardrails registered from its own
